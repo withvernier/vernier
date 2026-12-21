@@ -108,3 +108,95 @@ func TestMergeDiagTextLimits(t *testing.T) {
 		t.Fatalf("invalid caption %q", caption)
 	}
 }
+
+func TestMergeDiagMutationFailure(t *testing.T) {
+	suite := Suite{Commands: []string{"go test ./..."}, Scenarios: []string{"unit"}}
+	report := eval.Report{
+		CommitSHA: "c1",
+		TreeSHA:   "t1",
+		Passed:    false,
+		Checks:    []eval.CheckResult{{Command: "go test ./...", Passed: true}},
+		Mutation: &eval.MutationSummary{
+			Enabled:          true,
+			BaseRef:          "HEAD~1",
+			MutantsGenerated: 3,
+			MutantsTotal:     2,
+			MutantsKilled:    1,
+			MutantsSurvived:  0,
+			MutantsTimedOut:  1,
+			MutantsSkipped:   1,
+			MutationScore:    1.0 / 3.0,
+			Incomplete:       true,
+			FailureReason:    "истёк общий тайм-аут мутационного тестирования",
+			Findings: []eval.MutationFinding{
+				{File: "gate/gate.go", Line: 4, Kind: eval.MutationRelOp, Original: "<", Mutated: "<=", Status: eval.MutationKilled},
+				{File: "gate/gate.go", Line: 5, Kind: eval.MutationRelOp, Original: ">", Mutated: ">=", Status: eval.MutationTimeout},
+			},
+		},
+	}
+
+	d := suite.Diagnose("c1", "t1", report, nil, nil)
+	if d == nil || d.Code != MutationFailed || d.Scenario != "mutation" || !d.HasArtifact() {
+		t.Fatalf("expected MutationFailed diagnostic with artifact, got %+v", d)
+	}
+	for _, want := range []string{
+		"истёк общий тайм-аут мутационного тестирования",
+		"score=0.33",
+		"killed=1",
+		"survived=0",
+		"timed_out=1",
+		"skipped=1",
+	} {
+		if !strings.Contains(d.FirstFailure, want) {
+			t.Fatalf("expected FirstFailure %q to contain %q", d.FirstFailure, want)
+		}
+	}
+
+	formatted := d.Format()
+	for _, want := range []string{MutationFailed, "scenario=mutation", "tree_sha=t1", "Причина:"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("expected Format %q to contain %q", formatted, want)
+		}
+	}
+
+	caption := d.ArtifactCaption(300)
+	for _, want := range []string{MutationFailed, "scenario=mutation", "first_failure="} {
+		if !strings.Contains(caption, want) {
+			t.Fatalf("expected ArtifactCaption %q to contain %q", caption, want)
+		}
+	}
+
+	log := d.ArtifactLog()
+	for _, want := range []string{
+		"code: l4_mutation_failed",
+		"scenario: mutation",
+		"commit_sha: c1",
+		"tree_sha: t1",
+		"first_failure:",
+		"gate/gate.go:5",
+		"[timeout]",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("expected ArtifactLog %q to contain %q", log, want)
+		}
+	}
+	parsed, ok := ParseLog(log)
+	if !ok || parsed.Code != MutationFailed || parsed.Scenario != "mutation" || parsed.FirstFailure != d.FirstFailure {
+		t.Fatalf("ParseLog round-trip failed: ok=%v parsed=%+v", ok, parsed)
+	}
+
+	// Survived mutant failure (complete run, below score threshold) also classifies as MutationFailed.
+	survivedReport := report
+	survivedReport.Mutation = &eval.MutationSummary{
+		Enabled:          true,
+		MutantsGenerated: 1,
+		MutantsTotal:     1,
+		MutantsSurvived:  1,
+		MutationScore:    0,
+		FailureReason:    "mutation_score 0.00 ниже порога 0.80",
+	}
+	ds := suite.Diagnose("c1", "t1", survivedReport, nil, nil)
+	if ds == nil || ds.Code != MutationFailed || !ds.HasArtifact() || !strings.Contains(ds.FirstFailure, "survived=1") {
+		t.Fatalf("expected MutationFailed for survived mutant, got %+v", ds)
+	}
+}

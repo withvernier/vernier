@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -158,6 +159,9 @@ func ValidateReportEvidence(r Report) error {
 	if want := ComputeEvidenceSHA256(r); r.EvidenceSHA256 != want {
 		return fmt.Errorf("eval: evidence_sha256 %q не совпадает с каноническим хешем отчёта %q", r.EvidenceSHA256, want)
 	}
+	if err := validateMutationSummaryEvidence(r.Mutation, r.Passed); err != nil {
+		return err
+	}
 	if r.Passed {
 		if r.DirtyAfterEval {
 			return errors.New("eval: отчёт со статусом passed не допускает dirty_after_eval=true")
@@ -173,6 +177,31 @@ func ValidateReportEvidence(r Report) error {
 		if err := validatePassedTestFacts(r.FactsV1, "report"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateMutationSummaryEvidence(m *MutationSummary, reportPassed bool) error {
+	if m == nil || !m.Enabled {
+		return nil
+	}
+	if math.IsNaN(m.MutationScore) || math.IsInf(m.MutationScore, 0) || m.MutationScore < 0 || m.MutationScore > 1 {
+		return fmt.Errorf("eval: некорректный mutation_score %v (ожидается диапазон [0, 1])", m.MutationScore)
+	}
+	if m.MutantsGenerated < 0 || m.MutantsTotal < 0 || m.MutantsKilled < 0 ||
+		m.MutantsSurvived < 0 || m.MutantsTimedOut < 0 || m.MutantsErrored < 0 || m.MutantsSkipped < 0 {
+		return errors.New("eval: отрицательные счётчики в блоке mutation не допускаются")
+	}
+	accounted := m.MutantsKilled + m.MutantsSurvived + m.MutantsTimedOut + m.MutantsErrored
+	if m.MutantsTotal != accounted {
+		return fmt.Errorf("eval: несогласованные счётчики мутаций (mutants_total=%d != %d)", m.MutantsTotal, accounted)
+	}
+	if m.MutantsGenerated > 0 && m.MutantsTotal+m.MutantsSkipped != m.MutantsGenerated {
+		return fmt.Errorf("eval: несогласованное число мутантов (total=%d + skipped=%d != generated=%d)",
+			m.MutantsTotal, m.MutantsSkipped, m.MutantsGenerated)
+	}
+	if reportPassed && m.Incomplete {
+		return errors.New("eval: отчёт со статусом passed не допускает mutation.incomplete=true")
 	}
 	return nil
 }
