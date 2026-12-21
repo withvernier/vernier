@@ -181,6 +181,8 @@ function useChiefTurnActions(
         abortRef.current = null;
         setRunningSinceMs(null);
         setBusyAction(null);
+      } else if (res === null) {
+        cancelRequestedRef.current = false;
       }
       invalidateChiefQueries(queryClient);
       onHistoryMutated();
@@ -509,9 +511,11 @@ export function useChiefCoordinator(
 
   const cards = React.useMemo(() => {
     if (!enabled) return [];
-    if (!isViewingActiveSession && history.historyCards.length > 0) return history.historyCards;
+    if (!isViewingActiveSession) {
+      return history.historySession?.id === history.selectedSessionId ? history.historyCards : [];
+    }
     return Array.isArray(cardsQuery.data?.cards) ? cardsQuery.data.cards : history.historyCards;
-  }, [enabled, isViewingActiveSession, cardsQuery.data, history.historyCards]);
+  }, [enabled, isViewingActiveSession, cardsQuery.data, history.historyCards, history.historySession?.id, history.selectedSessionId]);
 
   const cardsStateDigest = cardsQuery.data?.state_digest || chiefStatus?.state_digest || "";
   const intakeJobs = React.useMemo(

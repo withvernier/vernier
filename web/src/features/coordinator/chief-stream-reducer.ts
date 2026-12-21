@@ -488,6 +488,36 @@ export function markTurnCancelling(
   };
 }
 
+export function clearTurnCancelling(
+  state: ChiefStreamReducerState,
+  turnId: number,
+): ChiefStreamReducerState {
+  const targetId = turnId > 0 ? turnId : (state.activeTurnId ?? 0);
+  if (targetId <= 0) return state;
+  const existing = state.turns[targetId];
+  if (!existing || existing.phase !== "cancelling") return state;
+
+  let restoredPhase: ChiefLivePhase = "thinking";
+  if (
+    existing.steps.some(
+      (s) => s.kind === "cards_generating" && s.status === "running",
+    )
+  ) {
+    restoredPhase = "cards_generating";
+  } else if (
+    existing.steps.some((s) => s.kind === "tool" && s.status === "running")
+  ) {
+    restoredPhase = "tools";
+  } else if (existing.streamedText.length > 0) {
+    restoredPhase = "streaming";
+  }
+
+  return {
+    ...state,
+    turns: { ...state.turns, [targetId]: { ...existing, phase: restoredPhase } },
+  };
+}
+
 export function reconcileSettledTurns(
   state: ChiefStreamReducerState,
   settledTurns: ReadonlyArray<{ id: number; status: string }>,
