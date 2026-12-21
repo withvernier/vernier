@@ -14,8 +14,8 @@ Vernier releases are built from Git tags. Before tagging, confirm that all inten
 Building a local release candidate from the repository root updates the target version folder in `dist/`:
 
 ```sh
-make release VERSION=v0.7.0
-cd dist/v0.7.0
+make release VERSION=v0.6.1
+cd dist/v0.6.1
 shasum -a 256 -c checksums.txt
 ```
 
@@ -31,10 +31,10 @@ The **`Vernier-<version>-<arch>.dmg`** disk image packages the standalone `Verni
 
 ```sh
 # 1. Standalone disk image with bundled PostgreSQL 17 (default)
-make macos-dmg VERSION=v0.7.0
+make macos-dmg VERSION=v0.6.1
 
 # 2. Verify the disk image SHA-256 checksum
-(cd dist && shasum -a 256 -c Vernier-v0.7.0-*.dmg.sha256)
+(cd dist && shasum -a 256 -c Vernier-v0.6.1-*.dmg.sha256)
 
 # 3. Lightweight app build without bundled PG17 (for machines with system PG17)
 BUNDLE_POSTGRES=0 make macos-app

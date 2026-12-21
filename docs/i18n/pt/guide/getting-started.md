@@ -29,7 +29,7 @@ Execute o bloco abaixo em um diretório vazio (exemplo para macOS Apple Silicon;
 (
   set -eu
   platform=darwin-arm64
-  gh release download v0.7.0 -R withvernier/vernier \
+  gh release download v0.6.1 -R withvernier/vernier \
     -p "vrn-$platform" -p "vrn-desk-$platform" -p checksums.txt
   for name in vrn vrn-desk; do
     awk -v file="$name-$platform" '$2 == file { print }' checksums.txt > "$name.sha256"

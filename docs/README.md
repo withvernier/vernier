@@ -86,7 +86,7 @@ Normative architectural artifacts validated automatically by `make spec-validate
 
 - **[C4 Architecture (`architecture/c4.md`)](architecture/c4.md)** -- C1-C4 overview, container and component diagrams, and merge sequence. Also see [C4 method notes](c4.md), [interactive map](c4.html), [diagram atlas](diagrams/README.md), [16:9 presentation (PDF)](../output/pdf/vernier-presentation.pdf), and [source specs](specs/README.md).
 - **[ADR Registry (`adr/README.md`)](adr/README.md)** -- all 45 accepted architectural decision records (`ADR-0001..ADR-0045`, including calm craft `ADR-0025`, guided onboarding `ADR-0030`, package boundaries `ADR-0031`, and ACP transport `ADR-0032`).
-- **[OpenSpec Catalog (`../openspec/README.md`)](../openspec/README.md)** -- 8 core capability specs (173 requirements, 330 scenarios) and the [`openspec/architecture.yaml`](../openspec/architecture.yaml) manifest (4 containers, 24 components -- `24/24` backed by ADRs -- and 114 code-to-test traces).
+- **[OpenSpec Catalog (`../openspec/README.md`)](../openspec/README.md)** -- 8 core capability specs (173 requirements, 330 scenarios, 16 verified `INV-*` invariants) and the [`openspec/architecture.yaml`](../openspec/architecture.yaml) manifest (4 containers, 24 components -- `24/24` backed by ADRs -- and 119 code-to-test traces).
 
 ### 5. Research Library (`research/`)
 

@@ -2,7 +2,7 @@
 
 
 
-> Document version: `v0.7.0`
+> Document version: `v0.6.1`
 
 > Core aesthetic: **Quiet Precision** (Engineer's Drafting Table, [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md))
 
