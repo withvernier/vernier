@@ -7,114 +7,153 @@ import (
 	"strings"
 )
 
+type goHTTPConsumerScanner struct {
+	collector   *reflexionCollector
+	rel         string
+	fromComp    string
+	ctx         goHTTPContext
+	providerPos map[token.Pos]bool
+	visited     map[token.Pos]bool
+}
+
 func (c *reflexionCollector) extractGoHTTPConsumers(
 	rel, fromComp string,
 	file *ast.File,
 	ctx goHTTPContext,
 	providerPos map[token.Pos]bool,
 ) {
-	visited := make(map[token.Pos]bool)
-
-	var scanScope func(body ast.Node)
-	scanScope = func(body ast.Node) {
-		if body == nil {
-			return
-		}
-		scopeHasSSE := scopeContainsSSE(body, ctx.sseAliases)
-		defaultSig := "http"
-		if scopeHasSSE {
-			defaultSig = "sse"
-		}
-
-		var walk func(n ast.Node, sig string)
-		walk = func(n ast.Node, sig string) {
-			if n == nil {
-				return
-			}
-			switch node := n.(type) {
-			case *ast.ImportSpec, *ast.StructType:
-				return
-			case *ast.FuncLit:
-				// Nested closure gets its own SSE scope.
-				scanScope(node.Body)
-				return
-			case *ast.CaseClause:
-				// Skip case pattern expressions (e.g. case "/api/state":), inspect body.
-				for _, st := range node.Body {
-					walk(st, sig)
-				}
-				return
-			case *ast.KeyValueExpr:
-				// Skip map/struct keys (e.g. allowlist map[string]bool{"/api/state": true}), inspect value.
-				walk(node.Value, sig)
-				return
-			case *ast.BinaryExpr:
-				if node.Op == token.EQL || node.Op == token.NEQ {
-					// Skip path equality checks in auth/routing middleware.
-					return
-				}
-				if node.Op == token.ADD {
-					if visited[node.Pos()] {
-						return
-					}
-					if route := extractConcatRoute(node, providerPos, visited); route != "" {
-						c.recordConsumer(fromComp, rel, route, sig)
-						return
-					}
-				}
-				walk(node.X, sig)
-				walk(node.Y, sig)
-				return
-			case *ast.CallExpr:
-				if isIgnoredConsumerCall(node, ctx.httpAlias, ctx.humaAlias) {
-					return
-				}
-				callSig := sig
-				if isDirectSSECall(node, ctx.sseAliases) {
-					callSig = "sse"
-				}
-				walk(node.Fun, sig)
-				for _, arg := range node.Args {
-					walk(arg, callSig)
-				}
-				return
-			case *ast.BasicLit:
-				if node.Kind != token.STRING || providerPos[node.Pos()] || visited[node.Pos()] {
-					return
-				}
-				val, err := strconv.Unquote(node.Value)
-				if err != nil {
-					return
-				}
-				if route := normalizeRouteTemplate(val); route != "" {
-					c.recordConsumer(fromComp, rel, route, sig)
-				}
-				return
-			}
-
-			ast.Inspect(n, func(child ast.Node) bool {
-				if child == nil || child == n {
-					return true
-				}
-				switch child.(type) {
-				case *ast.ImportSpec, *ast.StructType, *ast.FuncLit, *ast.CaseClause, *ast.KeyValueExpr, *ast.BinaryExpr, *ast.CallExpr, *ast.BasicLit:
-					walk(child, sig)
-					return false
-				}
-				return true
-			})
-		}
-
-		walk(body, defaultSig)
+	scanner := &goHTTPConsumerScanner{
+		collector:   c,
+		rel:         rel,
+		fromComp:    fromComp,
+		ctx:         ctx,
+		providerPos: providerPos,
+		visited:     make(map[token.Pos]bool),
 	}
-
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			scanScope(d.Body)
+			scanner.scanScope(d.Body)
 		case *ast.GenDecl:
-			scanGoPackageInitializers(d, scanScope)
+			scanGoPackageInitializers(d, scanner.scanScope)
 		}
+	}
+}
+
+func (s *goHTTPConsumerScanner) scanScope(body ast.Node) {
+	if body == nil {
+		return
+	}
+	defaultSig := "http"
+	if scopeContainsSSE(body, s.ctx.sseAliases) {
+		defaultSig = "sse"
+	}
+	s.walk(body, defaultSig)
+}
+
+func (s *goHTTPConsumerScanner) walk(n ast.Node, sig string) {
+	if n == nil {
+		return
+	}
+	if s.handleSpecialNode(n, sig) {
+		return
+	}
+	ast.Inspect(n, func(child ast.Node) bool {
+		if child == nil || child == n {
+			return true
+		}
+		if isSpecialConsumerNode(child) {
+			s.walk(child, sig)
+			return false
+		}
+		return true
+	})
+}
+
+func isSpecialConsumerNode(n ast.Node) bool {
+	switch n.(type) {
+	case *ast.ImportSpec, *ast.StructType, *ast.FuncLit, *ast.CaseClause,
+		*ast.KeyValueExpr, *ast.BinaryExpr, *ast.CallExpr, *ast.BasicLit:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *goHTTPConsumerScanner) handleSpecialNode(n ast.Node, sig string) bool {
+	switch node := n.(type) {
+	case *ast.ImportSpec, *ast.StructType:
+		return true
+	case *ast.FuncLit:
+		// Nested closure gets its own SSE scope.
+		s.scanScope(node.Body)
+		return true
+	case *ast.CaseClause:
+		// Skip case pattern expressions (e.g. case "/api/state":), inspect body.
+		for _, st := range node.Body {
+			s.walk(st, sig)
+		}
+		return true
+	case *ast.KeyValueExpr:
+		// Skip map/struct keys (e.g. allowlist map[string]bool{"/api/state": true}), inspect value.
+		s.walk(node.Value, sig)
+		return true
+	case *ast.BinaryExpr:
+		s.walkBinaryExpr(node, sig)
+		return true
+	case *ast.CallExpr:
+		s.walkCallExpr(node, sig)
+		return true
+	case *ast.BasicLit:
+		s.walkBasicLit(node, sig)
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *goHTTPConsumerScanner) walkBinaryExpr(node *ast.BinaryExpr, sig string) {
+	if node.Op == token.EQL || node.Op == token.NEQ {
+		// Skip path equality checks in auth/routing middleware.
+		return
+	}
+	if node.Op == token.ADD {
+		if s.visited[node.Pos()] {
+			return
+		}
+		if route := extractConcatRoute(node, s.providerPos, s.visited); route != "" {
+			s.collector.recordConsumer(s.fromComp, s.rel, route, sig)
+			return
+		}
+	}
+	s.walk(node.X, sig)
+	s.walk(node.Y, sig)
+}
+
+func (s *goHTTPConsumerScanner) walkCallExpr(node *ast.CallExpr, sig string) {
+	if isIgnoredConsumerCall(node, s.ctx.httpAlias, s.ctx.humaAlias) {
+		return
+	}
+	callSig := sig
+	if isDirectSSECall(node, s.ctx.sseAliases) {
+		callSig = "sse"
+	}
+	s.walk(node.Fun, sig)
+	for _, arg := range node.Args {
+		s.walk(arg, callSig)
+	}
+}
+
+func (s *goHTTPConsumerScanner) walkBasicLit(node *ast.BasicLit, sig string) {
+	if node.Kind != token.STRING || s.providerPos[node.Pos()] || s.visited[node.Pos()] {
+		return
+	}
+	val, err := strconv.Unquote(node.Value)
+	if err != nil {
+		return
+	}
+	if route := normalizeRouteTemplate(val); route != "" {
+		s.collector.recordConsumer(s.fromComp, s.rel, route, sig)
 	}
 }
 
@@ -147,25 +186,26 @@ func scopeContainsSSE(root ast.Node, sseAliases map[string]bool) bool {
 				return false
 			}
 		}
-		switch node := n.(type) {
-		case *ast.BasicLit:
-			if node.Kind == token.STRING {
-				if val, err := strconv.Unquote(node.Value); err == nil {
-					if strings.EqualFold(strings.TrimSpace(val), "text/event-stream") {
-						found = true
-						return false
-					}
-				}
-			}
-		case *ast.SelectorExpr:
-			if id, ok := node.X.(*ast.Ident); ok && sseAliases[id.Name] {
-				found = true
-				return false
-			}
+		if nodeMatchesSSE(n, sseAliases) {
+			found = true
+			return false
 		}
 		return true
 	})
 	return found
+}
+
+func nodeMatchesSSE(n ast.Node, sseAliases map[string]bool) bool {
+	switch node := n.(type) {
+	case *ast.BasicLit:
+		_, val, ok := stringLitValue(node)
+		return ok && strings.EqualFold(strings.TrimSpace(val), "text/event-stream")
+	case *ast.SelectorExpr:
+		id, ok := node.X.(*ast.Ident)
+		return ok && sseAliases[id.Name]
+	default:
+		return false
+	}
 }
 
 func isDirectSSECall(call *ast.CallExpr, sseAliases map[string]bool) bool {
@@ -184,71 +224,82 @@ func isDirectSSECall(call *ast.CallExpr, sseAliases map[string]bool) bool {
 	}
 }
 
+var (
+	ignoredConsumerIdentCalls = map[string]bool{
+		"writeSecurityError": true,
+		"panic":              true,
+		"println":            true,
+		"print":              true,
+	}
+	ignoredStringsCalls = map[string]bool{
+		"HasPrefix": true, "HasSuffix": true, "Contains": true, "TrimPrefix": true, "TrimSuffix": true,
+		"EqualFold": true, "Cut": true, "CutPrefix": true, "CutSuffix": true, "Index": true,
+		"Split": true, "Replace": true, "ReplaceAll": true,
+	}
+	ignoredBytesCalls = map[string]bool{
+		"HasPrefix": true, "HasSuffix": true, "Contains": true, "TrimPrefix": true, "TrimSuffix": true,
+		"Equal": true, "EqualFold": true, "Cut": true, "CutPrefix": true, "CutSuffix": true,
+		"Index": true, "Split": true, "Replace": true, "ReplaceAll": true,
+	}
+	ignoredPathCalls = map[string]bool{
+		"Match": true, "Base": true, "Dir": true, "Clean": true, "Join": true, "Rel": true,
+	}
+	ignoredFmtCalls = map[string]bool{
+		"Errorf": true, "Print": true, "Println": true, "Printf": true,
+		"Fprint": true, "Fprintln": true, "Fprintf": true,
+	}
+	ignoredLoggerMethods = map[string]bool{
+		"Debug": true, "Debugf": true, "Info": true, "Infof": true, "Warn": true, "Warnf": true,
+		"Error": true, "Errorf": true, "Print": true, "Printf": true, "Println": true,
+		"Fatal": true, "Fatalf": true, "Log": true, "Logf": true,
+	}
+)
+
 func isIgnoredConsumerCall(call *ast.CallExpr, httpAlias, humaAlias string) bool {
 	switch fn := call.Fun.(type) {
 	case *ast.Ident:
-		switch fn.Name {
-		case "writeSecurityError", "panic", "println", "print":
-			return true
-		}
+		return ignoredConsumerIdentCalls[fn.Name]
 	case *ast.SelectorExpr:
-		selName := fn.Sel.Name
-		if id, ok := fn.X.(*ast.Ident); ok {
-			pkg := id.Name
-			switch pkg {
-			case "strings":
-				switch selName {
-				case "HasPrefix", "HasSuffix", "Contains", "TrimPrefix", "TrimSuffix",
-					"EqualFold", "Cut", "CutPrefix", "CutSuffix", "Index", "Split", "Replace", "ReplaceAll":
-					return true
-				}
-			case "bytes":
-				switch selName {
-				case "HasPrefix", "HasSuffix", "Contains", "TrimPrefix", "TrimSuffix",
-					"Equal", "EqualFold", "Cut", "CutPrefix", "CutSuffix", "Index", "Split", "Replace", "ReplaceAll":
-					return true
-				}
-			case "path", "filepath":
-				switch selName {
-				case "Match", "Base", "Dir", "Clean", "Join", "Rel":
-					return true
-				}
-			case "errors":
-				if selName == "New" {
-					return true
-				}
-			case "fmt":
-				switch selName {
-				case "Errorf", "Print", "Println", "Printf", "Fprint", "Fprintln", "Fprintf":
-					return true
-				}
-			case "log", "slog":
-				return true
-			case "httptest", "regexp":
-				return true
-			case httpAlias:
-				if selName == "Error" {
-					return true
-				}
-			case humaAlias:
-				if strings.HasPrefix(selName, "Error") {
-					return true
-				}
-			}
+		id, ok := fn.X.(*ast.Ident)
+		if !ok {
+			return false
 		}
-		// Common logger receiver methods.
-		if id, ok := fn.X.(*ast.Ident); ok {
-			lower := strings.ToLower(id.Name)
-			if lower == "logger" || strings.HasSuffix(lower, "log") || strings.HasSuffix(lower, "logger") {
-				switch selName {
-				case "Debug", "Debugf", "Info", "Infof", "Warn", "Warnf", "Error", "Errorf",
-					"Print", "Printf", "Println", "Fatal", "Fatalf", "Log", "Logf":
-					return true
-				}
-			}
-		}
+		return isIgnoredPackageCall(id.Name, fn.Sel.Name, httpAlias, humaAlias) ||
+			isIgnoredLoggerCall(id.Name, fn.Sel.Name)
+	default:
+		return false
 	}
-	return false
+}
+
+func isIgnoredPackageCall(pkg, selName, httpAlias, humaAlias string) bool {
+	switch pkg {
+	case "strings":
+		return ignoredStringsCalls[selName]
+	case "bytes":
+		return ignoredBytesCalls[selName]
+	case "path", "filepath":
+		return ignoredPathCalls[selName]
+	case "errors":
+		return selName == "New"
+	case "fmt":
+		return ignoredFmtCalls[selName]
+	case "log", "slog", "httptest", "regexp":
+		return true
+	case httpAlias:
+		return selName == "Error"
+	case humaAlias:
+		return strings.HasPrefix(selName, "Error")
+	default:
+		return false
+	}
+}
+
+func isIgnoredLoggerCall(receiver, selName string) bool {
+	lower := strings.ToLower(receiver)
+	if lower != "logger" && !strings.HasSuffix(lower, "log") && !strings.HasSuffix(lower, "logger") {
+		return false
+	}
+	return ignoredLoggerMethods[selName]
 }
 
 func stringLitValue(expr ast.Expr) (*ast.BasicLit, string, bool) {
