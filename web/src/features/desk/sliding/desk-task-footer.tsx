@@ -33,6 +33,7 @@ import {
   canUseStandardDecisionFooter,
   disabledApproveTitle,
   isEntityMergeInFlight,
+  mergeSplitBtnProps,
   PRIMARY_KBD_CLASS,
   primaryBtnProps,
   scrollToCriticalGate,
@@ -118,21 +119,24 @@ function CriticalDecisionButtons({
 
 function MergeCleanupSplitMenu({
   approveDisabled,
+  isMerging,
   cleanupChecked,
   mergeMode,
   targetBranch,
   onToggleCleanup,
 }: {
   approveDisabled: boolean;
+  isMerging: boolean;
   cleanupChecked: boolean;
   mergeMode?: string;
   targetBranch: string;
   onToggleCleanup: () => void;
 }) {
-  const primary = primaryBtnProps(approveDisabled);
-  const splitDividerClass = approveDisabled
-    ? "border-l border-l-border"
-    : "border-l border-l-primary-foreground/20";
+  const primary = mergeSplitBtnProps(approveDisabled, isMerging);
+  const splitDividerClass =
+    approveDisabled && !isMerging
+      ? "border-l border-l-border"
+      : "border-l border-l-primary-foreground/20";
   return (
     <Menu>
       <MenuTrigger
@@ -143,7 +147,7 @@ function MergeCleanupSplitMenu({
             disabled={approveDisabled}
             aria-label={t("sheet.caliperCleanupWorktree")}
             data-merge-options-trigger="true"
-            className={[primary.className, "rounded-l-none px-1.5", splitDividerClass].filter(Boolean).join(" ")}
+            className={[primary.className, "rounded-l-none px-1.5 active:scale-100", splitDividerClass].filter(Boolean).join(" ")}
           >
             <ChevronDown className="size-3" />
           </Button>
@@ -204,7 +208,7 @@ function MergeActionButton({
     : isMerge
       ? <GitMerge className="size-3" />
       : <Check className="size-3" />;
-  const primary = primaryBtnProps(approveDisabled);
+  const primary = mergeSplitBtnProps(approveDisabled, isMerging);
   return (
     <Button
       {...primary}
@@ -214,7 +218,7 @@ function MergeActionButton({
       data-merge-pending={isMerging ? "true" : undefined}
       title={title}
       onClick={onClick}
-      className={[primary.className, showCleanupSplit ? "rounded-r-none border-r-0" : ""].filter(Boolean).join(" ") || undefined}
+      className={[primary.className, showCleanupSplit ? "rounded-r-none border-r-0 active:scale-100" : ""].filter(Boolean).join(" ") || undefined}
     >
       {approveIcon}
       {label}
@@ -316,6 +320,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
         {mergeActionBtn}
         <MergeCleanupSplitMenu
           approveDisabled={approveDisabled}
+          isMerging={isMerging}
           cleanupChecked={cleanupChecked}
           mergeMode={sheetEntity.liveRef?.merge?.mergeMode}
           targetBranch={sheetEntity.liveRef?.merge?.target || "main"}

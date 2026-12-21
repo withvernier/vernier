@@ -29,6 +29,16 @@ export function primaryBtnProps(disabled?: boolean) {
   };
 }
 
+export function mergeSplitBtnProps(disabled: boolean, isMerging: boolean) {
+  if (isMerging) {
+    return {
+      variant: "primary" as const,
+      className: `${PRIMARY_CTA_CLASS} disabled:opacity-70`,
+    };
+  }
+  return primaryBtnProps(disabled);
+}
+
 export function notifyOobDriftOutcome(
   reflexionOk: boolean | null | undefined,
   notifier: Pick<typeof toast, "success" | "warning"> = toast,
