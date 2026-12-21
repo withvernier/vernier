@@ -19,6 +19,10 @@ import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import {
+  type CatalogInvariantItem,
+  KnowledgeInvariantsSection,
+} from "@/features/desk/knowledge-invariants-section";
 import { cn } from "@/lib/cn";
 import { formatDateTime, t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -217,23 +221,30 @@ function KnowledgeCatalogSearchBar({
 
 export function KnowledgeCatalogTab({
   filteredDocs,
+  invariants = [],
   openDocIds,
   filter,
   isOverlay,
   searchInputRef,
   onFilterChange,
   onOpenDoc,
+  onOpenFile,
+  onCloseOverlay,
 }: {
   filteredDocs: KnowledgeDoc[];
+  invariants?: readonly CatalogInvariantItem[];
   openDocIds: string[];
   filter: string;
   isOverlay: boolean;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onFilterChange: (next: string) => void;
   onOpenDoc: (docQuery: string) => void;
+  onOpenFile?: (filePath: string) => void;
+  onCloseOverlay?: () => void;
 }) {
   const tr = useT();
   const trimmedFilter = filter.trim();
+  const hasAnyMatches = filteredDocs.length > 0 || invariants.length > 0;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <KnowledgeCatalogSearchBar
@@ -250,7 +261,7 @@ export function KnowledgeCatalogTab({
           isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
         )}
       >
-        {trimmedFilter.length > 0 && filteredDocs.length === 0 ? (
+        {trimmedFilter.length > 0 && !hasAnyMatches ? (
           <EmptyState
             data-knowledge-catalog-empty="true"
             icon={<Search className="size-5 opacity-60" />}
@@ -268,41 +279,50 @@ export function KnowledgeCatalogTab({
             }
           />
         ) : (
-          (["spec", "adr", "c4"] as const).map((cat) => {
-            const items = filteredDocs.filter((d) => d.category === cat);
-            if (items.length === 0) return null;
-            const meta = CAT_META[cat];
-            const Icon = meta.icon;
-            return (
-              <section key={cat} className="space-y-2">
-                <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Icon className="size-3" />
-                    {meta.label}
-                  </span>
-                  <span className="font-mono">{items.length}</span>
-                </div>
+          <>
+            {(["spec", "adr", "c4"] as const).map((cat) => {
+              const items = filteredDocs.filter((d) => d.category === cat);
+              if (items.length === 0) return null;
+              const meta = CAT_META[cat];
+              const Icon = meta.icon;
+              return (
+                <section key={cat} className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Icon className="size-3" />
+                      {meta.label}
+                    </span>
+                    <span className="font-mono">{items.length}</span>
+                  </div>
 
-                <div
-                  className={cn(
-                    isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
-                  )}
-                >
-                  {items.map((doc) => (
-                    <KnowledgeCatalogCard
-                      key={doc.id}
-                      doc={doc}
-                      cat={cat}
-                      isOpen={openDocIds.some((id) =>
-                        id.toLowerCase().includes(doc.code.toLowerCase()),
-                      )}
-                      onOpenDoc={onOpenDoc}
-                    />
-                  ))}
-                </div>
-              </section>
-            );
-          })
+                  <div
+                    className={cn(
+                      isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
+                    )}
+                  >
+                    {items.map((doc) => (
+                      <KnowledgeCatalogCard
+                        key={doc.id}
+                        doc={doc}
+                        cat={cat}
+                        isOpen={openDocIds.some((id) =>
+                          id.toLowerCase().includes(doc.code.toLowerCase()),
+                        )}
+                        onOpenDoc={onOpenDoc}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+            <KnowledgeInvariantsSection
+              invariants={invariants}
+              isOverlay={isOverlay}
+              onOpenDoc={onOpenDoc}
+              onOpenFile={onOpenFile}
+              onCloseOverlay={onCloseOverlay}
+            />
+          </>
         )}
       </ScrollFade>
     </div>

@@ -170,6 +170,8 @@ import type {
   TelemetryRecord,
   UniversalSearchRequest,
   UniversalSearchResponse,
+  WavePlanRequest,
+  WavePlanResponse,
   WaveSpawnRequest,
   WaveSpawnResponse,
   WaveStatusResponse,
@@ -8778,6 +8780,78 @@ export const usePostTelemetryEvent = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getPostTelemetryEventMutationOptions(options), queryClient);
+    }
+
+export const getPostWavePlanUrl = () => {
+
+
+
+
+  return `/api/waves/plan`
+}
+
+/**
+ * @summary Preview wave DAG layers, path overlaps, and Shared Convention Block without mutating state
+ */
+export const postWavePlan = async (wavePlanRequest: WavePlanRequest, options?: Parameters<typeof deskFetch>[1]): Promise<WavePlanResponse> => {
+
+  return deskFetch<WavePlanResponse>(getPostWavePlanUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(wavePlanRequest)
+  }
+);}
+
+
+
+
+
+export const getPostWavePlanMutationKey = () => ['postWavePlan'] as const;
+
+export const getPostWavePlanMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postWavePlan>>, TError,PostWavePlanMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postWavePlan>>, TError,PostWavePlanMutationVariables, TContext> => {
+
+const mutationKey = getPostWavePlanMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postWavePlan>>, PostWavePlanMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  postWavePlan(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostWavePlanMutationResult = NonNullable<Awaited<ReturnType<typeof postWavePlan>>>
+    export type PostWavePlanMutationBody = WavePlanRequest
+    export type PostWavePlanMutationError = ErrorModel
+    export type PostWavePlanMutationVariables = {data: WavePlanRequest}
+
+    /** @summary Preview wave DAG layers, path overlaps, and Shared Convention Block without mutating state */
+export const usePostWavePlan = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postWavePlan>>, TError,PostWavePlanMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postWavePlan>>,
+        TError,
+        PostWavePlanMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostWavePlanMutationOptions(options), queryClient);
     }
 
 export const getPostWaveSpawnUrl = () => {

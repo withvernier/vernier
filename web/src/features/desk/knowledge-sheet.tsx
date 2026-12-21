@@ -7,12 +7,17 @@ import {
   useGetContextZones,
   usePostContextZone,
 } from "@/api/generated/desk";
+import type { KnowledgeSpecDocument } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
+import {
+  collectCatalogInvariants,
+  useKnowledgeSpecs,
+} from "@/features/desk/knowledge-invariants-section";
 import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
 import { t, useT } from "@/lib/i18n";
 import { normalizeShortcutKey } from "@/lib/keyboard";
@@ -266,10 +271,12 @@ function useKnowledgeSearchFocusHotkey(
 
 export interface KnowledgeNavigatorSheetProps {
   docs: KnowledgeDoc[];
+  specs?: readonly KnowledgeSpecDocument[] | null;
   isLive: boolean;
   initialMode?: KnowledgeSheetTab | "search";
   openDocIds: string[];
   onOpenDoc: (docQuery: string) => void;
+  onOpenFile?: (filePath: string) => void;
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
   layout?: "sheet" | "overlay";
@@ -281,10 +288,12 @@ export interface KnowledgeNavigatorSheetProps {
  */
 export function KnowledgeNavigatorSheet({
   docs,
+  specs,
   isLive,
   initialMode = "catalog",
   openDocIds,
   onOpenDoc,
+  onOpenFile,
   onFoldSheet,
   onCloseSheet,
   layout = "sheet",
@@ -315,6 +324,8 @@ export function KnowledgeNavigatorSheet({
   const draft = useKnowledgeZoneDraft(isLive, zoneKind, upsertZone);
   useKnowledgeSearchFocusHotkey(!draft.addZoneOpen && !indexOpen && tab === "catalog", searchInputRef);
 
+  const resolvedSpecs = useKnowledgeSpecs(specs, isLive);
+
   const filteredDocs = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return docs;
@@ -322,6 +333,11 @@ export function KnowledgeNavigatorSheet({
       `${d.code} ${d.title} ${d.summary}`.toLowerCase().includes(q),
     );
   }, [docs, filter]);
+
+  const filteredInvariants = React.useMemo(
+    () => collectCatalogInvariants(resolvedSpecs, filter),
+    [resolvedSpecs, filter],
+  );
 
   const isOverlay = layout === "overlay";
 
@@ -340,12 +356,15 @@ export function KnowledgeNavigatorSheet({
       {!indexOpen && tab === "catalog" && (
         <KnowledgeCatalogTab
           filteredDocs={filteredDocs}
+          invariants={filteredInvariants}
           openDocIds={openDocIds}
           filter={filter}
           isOverlay={isOverlay}
           searchInputRef={searchInputRef}
           onFilterChange={setFilter}
           onOpenDoc={onOpenDoc}
+          onOpenFile={onOpenFile}
+          onCloseOverlay={isOverlay ? onCloseSheet : undefined}
         />
       )}
       {!indexOpen && tab === "zones" && (

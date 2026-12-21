@@ -20,6 +20,8 @@ import { useT } from "@/lib/i18n";
 import type { GraphNode } from "@/lib/reality-graph";
 import { SheetActions } from "./sheets/sheet-actions";
 
+export { C4InvariantsSection } from "@/features/desk/knowledge-invariants-section";
+
 export function C4NodeHeader({
   nodeId,
   c4,
