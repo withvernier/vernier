@@ -140,4 +140,198 @@ func TestReadActivityTimelineEmptyAndSyntheticGitRepo(t *testing.T) {
 	if merges != 1 {
 		t.Errorf("merge commits = %d, want 1", merges)
 	}
+	if resp.Oversight == nil || resp.Oversight.DecisionsTotal != 0 || resp.Oversight.RubberStampRisk != reports.RubberStampRiskLow {
+		t.Errorf("oversight = %+v, want zeroed low-risk oversight", resp.Oversight)
+	}
+}
+
+func TestComputeActivityOversightEmpty(t *testing.T) {
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	got := reports.ComputeActivityOversight(nil, now)
+	if got.DecisionsTotal != 0 || got.ApprovedCount != 0 || got.InterventionsCount != 0 {
+		t.Fatalf("empty counts = %+v, want all zero", got)
+	}
+	if got.InterventionRate != 0 || got.MedianReviewSec != 0 || got.FastStreakMax != 0 {
+		t.Fatalf("empty rates/medians = %+v, want all zero", got)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskLow || got.CooldownRecommended {
+		t.Fatalf("empty risk/cooldown = %+v, want low / false", got)
+	}
+}
+
+func TestComputeActivityOversightNormalRhythmAndMixedInterventions(t *testing.T) {
+	base := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
+	ts := func(sec int) *time.Time {
+		v := base.Add(time.Duration(sec) * time.Second)
+		return &v
+	}
+	samples := []reports.OperatorDecisionSample{
+		{CreatedAt: ts(0), DecidedAt: base.Add(60 * time.Second), Verdict: "approve"},
+		{CreatedAt: ts(100), DecidedAt: base.Add(190 * time.Second), Verdict: "return"},
+		{CreatedAt: ts(300), DecidedAt: base.Add(345 * time.Second), Verdict: "accepted"},
+		{CreatedAt: ts(500), DecidedAt: base.Add(575 * time.Second), Verdict: "edited"},
+	}
+
+	got := reports.ComputeActivityOversight(samples, base.Add(600*time.Second))
+	if got.DecisionsTotal != 4 || got.ApprovedCount != 2 || got.InterventionsCount != 2 {
+		t.Fatalf("counts = %+v, want 4/2/2", got)
+	}
+	if got.InterventionRate != 0.5 {
+		t.Errorf("intervention_rate = %v, want 0.5", got.InterventionRate)
+	}
+	// Durations: 60, 90, 45, 75 -> sorted [45, 60, 75, 90] -> median 67.5
+	if got.MedianReviewSec != 67.5 {
+		t.Errorf("median_review_sec = %v, want 67.5", got.MedianReviewSec)
+	}
+	if got.FastStreakMax != 0 {
+		t.Errorf("fast_streak_max = %d, want 0", got.FastStreakMax)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskLow || got.CooldownRecommended {
+		t.Errorf("risk/cooldown = (%q, %v), want (low, false)", got.RubberStampRisk, got.CooldownRecommended)
+	}
+}
+
+func TestComputeActivityOversightFastStreakTriggersHighAndCooldown(t *testing.T) {
+	base := time.Date(2026, 4, 20, 11, 0, 0, 0, time.UTC)
+	samples := make([]reports.OperatorDecisionSample, 0, 5)
+	for i := range 5 {
+		created := base.Add(time.Duration(i*10) * time.Second)
+		decided := created.Add(6 * time.Second)
+		samples = append(samples, reports.OperatorDecisionSample{
+			CreatedAt: &created,
+			DecidedAt: decided,
+			Verdict:   "approve",
+		})
+	}
+
+	got := reports.ComputeActivityOversight(samples, base.Add(2*time.Minute))
+	if got.DecisionsTotal != 5 || got.ApprovedCount != 5 || got.InterventionsCount != 0 {
+		t.Fatalf("counts = %+v, want 5/5/0", got)
+	}
+	if got.FastStreakMax != 5 {
+		t.Errorf("fast_streak_max = %d, want 5", got.FastStreakMax)
+	}
+	if got.MedianReviewSec != 6 {
+		t.Errorf("median_review_sec = %v, want 6", got.MedianReviewSec)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskHigh {
+		t.Errorf("rubber_stamp_risk = %q, want high", got.RubberStampRisk)
+	}
+	if !got.CooldownRecommended {
+		t.Errorf("cooldown_recommended = false, want true")
+	}
+}
+
+func TestComputeActivityOversightVolumeZeroInterventionsHighRisk(t *testing.T) {
+	base := time.Date(2026, 4, 20, 11, 0, 0, 0, time.UTC)
+	samples := make([]reports.OperatorDecisionSample, 0, 8)
+	// Each decision takes 18s (>= 15s so fast_streak_max == 0, but < 20s median with 0 interventions and >= 8 total).
+	for i := range 8 {
+		created := base.Add(time.Duration(i*60) * time.Second)
+		decided := created.Add(18 * time.Second)
+		samples = append(samples, reports.OperatorDecisionSample{
+			CreatedAt: &created,
+			DecidedAt: decided,
+			Verdict:   "merge",
+		})
+	}
+
+	got := reports.ComputeActivityOversight(samples, base.Add(10*time.Minute))
+	if got.FastStreakMax != 0 {
+		t.Errorf("fast_streak_max = %d, want 0", got.FastStreakMax)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskHigh || !got.CooldownRecommended {
+		t.Errorf("risk/cooldown = (%q, %v), want (high, true)", got.RubberStampRisk, got.CooldownRecommended)
+	}
+}
+
+func TestComputeActivityOversightElevatedAndStreakResetByIntervention(t *testing.T) {
+	base := time.Date(2026, 4, 20, 11, 0, 0, 0, time.UTC)
+	mk := func(offsetSec, durSec int, verdict string) reports.OperatorDecisionSample {
+		c := base.Add(time.Duration(offsetSec) * time.Second)
+		return reports.OperatorDecisionSample{
+			CreatedAt: &c,
+			DecidedAt: c.Add(time.Duration(durSec) * time.Second),
+			Verdict:   verdict,
+		}
+	}
+	samples := []reports.OperatorDecisionSample{
+		mk(0, 8, "approve"),
+		mk(20, 9, "approve"),
+		mk(40, 10, "approve"),
+		mk(70, 40, "changes_requested"),
+		mk(140, 11, "approve"),
+		mk(170, 12, "approve"),
+	}
+
+	got := reports.ComputeActivityOversight(samples, base.Add(5*time.Minute))
+	if got.DecisionsTotal != 6 || got.ApprovedCount != 5 || got.InterventionsCount != 1 {
+		t.Fatalf("counts = %+v, want 6/5/1", got)
+	}
+	if got.FastStreakMax != 3 {
+		t.Errorf("fast_streak_max = %d, want 3 (streak reset on intervention)", got.FastStreakMax)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskElevated || got.CooldownRecommended {
+		t.Errorf("risk/cooldown = (%q, %v), want (elevated, false)", got.RubberStampRisk, got.CooldownRecommended)
+	}
+}
+
+func TestComputeActivityOversightLongContinuousSessionCooldown(t *testing.T) {
+	base := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	buildContinuous := func(withBreak bool) []reports.OperatorDecisionSample {
+		out := make([]reports.OperatorDecisionSample, 0, 12)
+		cursor := base
+		for i := range 12 {
+			if withBreak && i == 6 {
+				cursor = cursor.Add(6 * time.Minute)
+			}
+			c := cursor
+			d := cursor.Add(45 * time.Second)
+			verdict := "approve"
+			if i%4 == 0 {
+				verdict = "return"
+			}
+			out = append(out, reports.OperatorDecisionSample{CreatedAt: &c, DecidedAt: d, Verdict: verdict})
+			cursor = d.Add(2 * time.Minute)
+		}
+		return out
+	}
+
+	continuous := buildContinuous(false)
+	windowEnd := continuous[len(continuous)-1].DecidedAt.Add(time.Minute)
+	gotCont := reports.ComputeActivityOversight(continuous, windowEnd)
+	if gotCont.RubberStampRisk != reports.RubberStampRiskLow {
+		t.Errorf("continuous slow risk = %q, want low", gotCont.RubberStampRisk)
+	}
+	if !gotCont.CooldownRecommended {
+		t.Errorf("continuous 12 decisions in <60m without >=5m pause must recommend cooldown")
+	}
+
+	withBreak := buildContinuous(true)
+	windowEndBreak := withBreak[len(withBreak)-1].DecidedAt.Add(time.Minute)
+	gotBreak := reports.ComputeActivityOversight(withBreak, windowEndBreak)
+	if gotBreak.CooldownRecommended {
+		t.Errorf("12 decisions split by 6m pause must NOT recommend cooldown, got %+v", gotBreak)
+	}
+}
+
+func TestComputeActivityOversightMissingCreatedAtAndInterShiftCutoff(t *testing.T) {
+	base := time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC)
+	// First decision has no CreatedAt; second is 2 hours later (>1h cutoff -> excluded from median);
+	// next 3 are 5s apart (consecutive approvals without CreatedAt -> fast streak).
+	samples := []reports.OperatorDecisionSample{
+		{DecidedAt: base, Verdict: "approve"},
+		{DecidedAt: base.Add(2 * time.Hour), Verdict: "approve"},
+		{DecidedAt: base.Add(2*time.Hour + 5*time.Second), Verdict: "approve"},
+		{DecidedAt: base.Add(2*time.Hour + 10*time.Second), Verdict: "approve"},
+	}
+
+	got := reports.ComputeActivityOversight(samples, base.Add(3*time.Hour))
+	// Only the two 5s intervals are <= 3600s -> median must be 5s (not skewed by 7200s pause).
+	if got.MedianReviewSec != 5 {
+		t.Errorf("median_review_sec = %v, want 5", got.MedianReviewSec)
+	}
+	if got.RubberStampRisk != reports.RubberStampRiskElevated {
+		t.Errorf("rubber_stamp_risk = %q, want elevated", got.RubberStampRisk)
+	}
 }

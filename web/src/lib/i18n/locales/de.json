@@ -1249,5 +1249,22 @@
   "today.shift.frictionPendingReviews": "Offene Reviews",
   "today.shift.frictionWaivers": "Ausnahmen",
   "today.shift.durationHm": "{hours} Std. {minutes} Min.",
-  "today.shift.durationM": "{minutes} Min."
+  "today.shift.durationM": "{minutes} Min.",
+  "today.shift.durationMs": "{minutes} Min. {seconds} Sek.",
+  "today.shift.durationS": "{seconds} Sek.",
+  "today.shift.oversightTitle": "Review-Aufsicht",
+  "today.shift.oversightEmpty": "In diesem Zeitraum wurden keine Operator-Entscheidungen erfasst.",
+  "today.shift.oversightDecisionsSummary": "{total} Entscheidungen · {approved} genehmigt · {interventions} Eingriffe",
+  "today.shift.oversightPaceLabel": "Median-Review-Tempo",
+  "today.shift.oversightPaceSub": "Aktive Zeit pro Entscheidung",
+  "today.shift.oversightInterventionLabel": "Eingriffsquote",
+  "today.shift.oversightInterventionSub": "{interventions} von {total} Entscheidungen",
+  "today.shift.oversightStreakLabel": "Schnelle Genehmigungsserie",
+  "today.shift.oversightStreakSub": "Aufeinanderfolgende Freigaben < 15s",
+  "today.shift.oversightRiskLabel": "Rubber-Stamp-Risiko",
+  "today.shift.oversightRiskLow": "Niedrig",
+  "today.shift.oversightRiskElevated": "Erhöht",
+  "today.shift.oversightRiskHigh": "Hoch",
+  "today.shift.oversightCooldownTitle": "Review-Pause",
+  "today.shift.oversightCooldownDesc": "Hohes Genehmigungstempo oder lange ununterbrochene Sitzung erkannt. Legen Sie vor dem nächsten Review-Stapel 5 Minuten Pause ein."
 }

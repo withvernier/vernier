@@ -1249,5 +1249,22 @@
   "today.shift.frictionPendingReviews": "未完了レビュー",
   "today.shift.frictionWaivers": "例外承認",
   "today.shift.durationHm": "{hours}時間{minutes}分",
-  "today.shift.durationM": "{minutes}分"
+  "today.shift.durationM": "{minutes}分",
+  "today.shift.durationMs": "{minutes}分{seconds}秒",
+  "today.shift.durationS": "{seconds}秒",
+  "today.shift.oversightTitle": "レビュー監視",
+  "today.shift.oversightEmpty": "この期間にオペレーターの判定は記録されていません。",
+  "today.shift.oversightDecisionsSummary": "{total}件の判定 · 承認 {approved} · 介入 {interventions}",
+  "today.shift.oversightPaceLabel": "レビュー中央値",
+  "today.shift.oversightPaceSub": "1判定あたりの実働時間",
+  "today.shift.oversightInterventionLabel": "介入率",
+  "today.shift.oversightInterventionSub": "{total}件中 {interventions}件",
+  "today.shift.oversightStreakLabel": "高速承認の連続数",
+  "today.shift.oversightStreakSub": "15秒未満の連続承認",
+  "today.shift.oversightRiskLabel": "形骸化承認リスク",
+  "today.shift.oversightRiskLow": "低",
+  "today.shift.oversightRiskElevated": "中",
+  "today.shift.oversightRiskHigh": "高",
+  "today.shift.oversightCooldownTitle": "レビュー休憩を推奨",
+  "today.shift.oversightCooldownDesc": "短時間での連続承認または長時間の連続レビューを検知しました。次のバッチの前に5分ほど休憩してください。"
 }

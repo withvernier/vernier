@@ -1,25 +1,27 @@
-import * as React from "react";
-import { motion } from "motion/react";
 import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
+import { motion } from "motion/react";
+import * as React from "react";
 import { useGetActivityTimeline } from "@/api/generated/desk";
+import type { ActivityTimelineOversight } from "@/api/generated/model/activityTimelineOversight";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import {
-  buildActivityTimeline,
-  formatClockHM,
-  formatClockHMS,
   type ActivityFrictionInput,
   type ActivityRangePreset,
   type ActivityTimelineInput,
   type ActivityTimelineKPI,
   type ActivityWindowKey,
+  buildActivityTimeline,
+  formatClockHM,
+  formatClockHMS,
   type HourlyDeliveryRow,
 } from "@/lib/activity-timeline";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { TodayShiftChart } from "./today-shift-chart";
+import { TodayShiftOversight } from "./today-shift-oversight";
 
 export interface TodayShiftOverlayProps {
   isLive: boolean;
@@ -28,6 +30,17 @@ export interface TodayShiftOverlayProps {
 }
 
 const DEMO_ANCHOR_TS = 1_745_000_000;
+
+const DEMO_OVERSIGHT: ActivityTimelineOversight = {
+  decisions_total: 5,
+  approved_count: 4,
+  interventions_count: 1,
+  intervention_rate: 0.2,
+  median_review_sec: 48,
+  fast_streak_max: 1,
+  rubber_stamp_risk: "low",
+  cooldown_recommended: false,
+};
 
 function buildDemoTimeline(windowKey: ActivityWindowKey): ActivityTimelineInput {
   const spanSec =
@@ -267,6 +280,11 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
     };
   }, [isLive, query.data, windowKey]);
 
+  const oversight = React.useMemo<ActivityTimelineOversight | undefined>(
+    () => (isLive ? query.data?.oversight : DEMO_OVERSIGHT),
+    [isLive, query.data?.oversight],
+  );
+
   const fullModel = React.useMemo(() => (normalizedData ? buildActivityTimeline(normalizedData) : null), [normalizedData]);
   const displayModel = React.useMemo(() => {
     if (!normalizedData || !fullModel) return null;
@@ -328,6 +346,7 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
           <div className="space-y-4">
             <ShiftKpiRow kpi={displayModel.kpi} />
             <TodayShiftChart data={normalizedData} model={displayModel} preset={preset} onSelectPreset={handleSelectPreset} onSelectTask={handleSelectTask} />
+            <TodayShiftOversight oversight={oversight} />
             {isEmptyShift && (
               <div className="rounded-2xl border border-border-subtle bg-surface/85 px-5 py-6 text-center">
                 <div className="text-[13.5px] font-semibold text-foreground">{tr("today.shift.emptyTitle")}</div>

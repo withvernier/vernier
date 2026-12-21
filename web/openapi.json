@@ -171,6 +171,52 @@
         ],
         "type": "object"
       },
+      "ActivityTimelineOversight": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cooldown_recommended": {
+            "type": "boolean"
+          },
+          "decisions_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fast_streak_max": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "intervention_rate": {
+            "format": "double",
+            "type": "number"
+          },
+          "interventions_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "median_review_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "rubber_stamp_risk": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decisions_total",
+          "approved_count",
+          "interventions_count",
+          "intervention_rate",
+          "median_review_sec",
+          "fast_streak_max",
+          "rubber_stamp_risk",
+          "cooldown_recommended"
+        ],
+        "type": "object"
+      },
       "ActivityTimelineResponse": {
         "additionalProperties": false,
         "properties": {
@@ -193,6 +239,9 @@
           "now": {
             "format": "int64",
             "type": "integer"
+          },
+          "oversight": {
+            "$ref": "#/components/schemas/ActivityTimelineOversight"
           },
           "runs": {
             "items": {
