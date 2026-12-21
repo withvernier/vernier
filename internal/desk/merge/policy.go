@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/mergepolicy"
@@ -33,6 +34,49 @@ func MatchCheck(checks map[string]mergepolicy.Check, scenario string) CheckMatch
 		return CheckVerified
 	}
 	return CheckMissing
+}
+
+// PathScopedCheckNames returns sorted names of non-wildcard checks that declare paths filters.
+func PathScopedCheckNames(checks map[string]mergepolicy.Check) []string {
+	var names []string
+	for name, check := range checks {
+		if name != "*" && len(check.Paths) > 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// HasPathScopedChecks reports whether any candidate check declares a paths filter.
+func HasPathScopedChecks(checks map[string]mergepolicy.Check, candidates []string) bool {
+	for _, name := range candidates {
+		if len(checks[name].Paths) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterChecksByPaths splits candidate checks into checks that must run and
+// checks skipped because changedFiles did not match their paths rules.
+// Unconditional checks (empty Paths) and unknown/empty changedFiles fail closed and run.
+func FilterChecksByPaths(checks map[string]mergepolicy.Check, candidates, changedFiles []string) (selected, skipped []string) {
+	sorted := slices.Clone(candidates)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	for _, name := range sorted {
+		check, ok := checks[name]
+		if !ok {
+			continue
+		}
+		if check.MatchesPaths(changedFiles) {
+			selected = append(selected, name)
+		} else {
+			skipped = append(skipped, name)
+		}
+	}
+	return selected, skipped
 }
 
 func ApprovedChecks(repo gitcheck.Repository) (map[string]mergepolicy.Check, error) {

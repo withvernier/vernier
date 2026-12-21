@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/mergepolicy"
 	"vernier/internal/gitcheck"
 )
 
@@ -17,6 +19,7 @@ type Suite struct {
 	Timeout             time.Duration
 	ID                  string
 	Commands, Scenarios []string
+	SkippedByPaths      []string
 }
 
 func validSHA(s string) bool {
@@ -32,6 +35,99 @@ func validSHA(s string) bool {
 	return true
 }
 
+func resolveDiffCommand(targetHead string, isBatch bool) (string, error) {
+	if isBatch {
+		if !validSHA(targetHead) {
+			return "", deskkit.Problem("Некорректный SHA целевой ветки для пакетной проверки.")
+		}
+		return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --", nil
+	}
+	if validSHA(targetHead) {
+		return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --", nil
+	}
+	return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check HEAD^1 HEAD --", nil
+}
+
+func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration) ([]string, bool) {
+	if strings.TrimSpace(repo.Path) == "" || len(plans) == 0 {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	var paths []string
+	for _, p := range plans {
+		tip := strings.TrimSpace(p.SyncHead)
+		if tip == "" {
+			tip = strings.TrimSpace(p.SHA)
+		}
+		stats, err := repo.DiffStats(ctx, p.TargetHead, tip)
+		if err != nil || len(stats.Paths) == 0 {
+			return nil, false
+		}
+		for _, changed := range stats.Paths {
+			if _, ok := seen[changed]; ok {
+				continue
+			}
+			seen[changed] = struct{}{}
+			paths = append(paths, changed)
+		}
+	}
+	slices.Sort(paths)
+	return paths, true
+}
+
+func verifyDocsOnlyDiff(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration, missing func(string) error) error {
+	for _, p := range plans {
+		stats, err := repo.DiffStats(ctx, p.TargetHead, p.SHA)
+		if err != nil || stats.Unknown {
+			return deskkit.Problem("Не удалось определить состав проверки. Настройте VRN_MERGE_CHECKS.")
+		}
+		for _, path := range stats.Paths {
+			if !strings.HasSuffix(path, ".txt") && !strings.HasSuffix(path, ".md") {
+				return missing("*")
+			}
+		}
+	}
+	return nil
+}
+
+type checkPathRule struct {
+	Name  string   `json:"name"`
+	Paths []string `json:"paths"`
+}
+
+func buildSuiteID(
+	approved map[string]mergepolicy.Check,
+	candidates, names, skippedByPaths, commands, shas, verified, changedPaths []string,
+	changedKnown, hasPathScoped bool,
+	targetHead string,
+	plans []gitcheck.Integration,
+	isBatch bool,
+	timeout mergepolicy.Seconds,
+) string {
+	var items []any
+	if isBatch {
+		sortedSHAs := slices.Clone(shas)
+		slices.Sort(sortedSHAs)
+		items = []any{"batch", names, commands, targetHead, sortedSHAs, approved["*"].AcceptVerified, verified}
+	} else {
+		items = []any{names, commands, plans[0].TargetHead, plans[0].SHA, approved["*"].AcceptVerified, verified}
+	}
+	if hasPathScoped {
+		rules := make([]checkPathRule, 0, len(candidates))
+		for _, name := range candidates {
+			if len(approved[name].Paths) > 0 {
+				rules = append(rules, checkPathRule{Name: name, Paths: approved[name].Paths})
+			}
+		}
+		items = append(items, rules, skippedByPaths, changedKnown, changedPaths)
+	}
+	policy, _ := json.Marshal(items)
+	if timeout != 0 {
+		policy = fmt.Appendf(policy, "/timeout=%d", timeout)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(policy))
+}
+
 func BuildIntegrationSuite[P any, R any](
 	ctx context.Context,
 	repo gitcheck.Repository,
@@ -44,14 +140,9 @@ func BuildIntegrationSuite[P any, R any](
 	if len(plans) == 0 {
 		return Suite{}, deskkit.Problem("Не указаны ветки для проверки слияния.")
 	}
-	diffCmd := "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check HEAD^1 HEAD --"
-	if isBatch {
-		if !validSHA(targetHead) {
-			return Suite{}, deskkit.Problem("Некорректный SHA целевой ветки для пакетной проверки.")
-		}
-		diffCmd = "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --"
-	} else if validSHA(targetHead) {
-		diffCmd = "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --"
+	diffCmd, err := resolveDiffCommand(targetHead, isBatch)
+	if err != nil {
+		return Suite{}, err
 	}
 	var snapshot struct {
 		Tasks []struct {
@@ -91,18 +182,9 @@ func BuildIntegrationSuite[P any, R any](
 				case CheckMissing:
 					return Suite{}, missing(name)
 				}
-				expectedTree := ""
-				if repo.Path != "" && partSHA != "" {
-					var cached bool
-					expectedTree, cached = commitTrees[partSHA]
-					if !cached {
-						var treeErr error
-						expectedTree, treeErr = repo.CommitTreeSHA(ctx, partSHA)
-						if treeErr != nil || expectedTree == "" {
-							return Suite{}, deskkit.Problem("Не удалось определить tree_sha принятого коммита для сверки проверки.")
-						}
-						commitTrees[partSHA] = expectedTree
-					}
+				expectedTree, err := resolvePartTreeSHA(ctx, repo, partSHA, commitTrees)
+				if err != nil {
+					return Suite{}, err
 				}
 				key, ok := verify(part, task.History, repo.Key, name, expectedTree)
 				if !ok {
@@ -116,19 +198,25 @@ func BuildIntegrationSuite[P any, R any](
 	if _, ok := approved["*"]; ok {
 		names = append(names, "*")
 	}
+	names = append(names, PathScopedCheckNames(approved)...)
 	slices.Sort(names)
 	names = slices.Compact(names)
-	if len(names) == 0 {
-		for _, p := range plans {
-			stats, err := repo.DiffStats(ctx, p.TargetHead, p.SHA)
-			if err != nil || stats.Unknown {
-				return Suite{}, deskkit.Problem("Не удалось определить состав проверки. Настройте VRN_MERGE_CHECKS.")
-			}
-			for _, path := range stats.Paths {
-				if !strings.HasSuffix(path, ".txt") && !strings.HasSuffix(path, ".md") {
-					return Suite{}, missing("*")
-				}
-			}
+	candidates := slices.Clone(names)
+
+	var skippedByPaths, changedPaths []string
+	var changedKnown bool
+	hasPathScoped := HasPathScopedChecks(approved, candidates)
+	if hasPathScoped {
+		changedPaths, changedKnown = collectChangedPaths(ctx, repo, plans)
+		names, skippedByPaths = FilterChecksByPaths(approved, candidates, changedPaths)
+		if len(skippedByPaths) > 0 {
+			slog.DebugContext(ctx, "skipped merge checks by paths",
+				"repo", repo.Key, "skipped_by_paths", skippedByPaths, "changed_files", len(changedPaths))
+		}
+	}
+	if len(names) == 0 && len(skippedByPaths) == 0 {
+		if err := verifyDocsOnlyDiff(ctx, repo, plans, missing); err != nil {
+			return Suite{}, err
 		}
 	}
 	commands := []string{diffCmd}
@@ -137,15 +225,27 @@ func BuildIntegrationSuite[P any, R any](
 		commands = append(commands, approved[name].Command)
 		scenarios = append(scenarios, name)
 	}
-	var policy []byte
-	if isBatch {
-		slices.Sort(shas)
-		policy, _ = json.Marshal([]any{"batch", names, commands, targetHead, shas, approved["*"].AcceptVerified, verified})
-	} else {
-		policy, _ = json.Marshal([]any{names, commands, plans[0].TargetHead, plans[0].SHA, approved["*"].AcceptVerified, verified})
+	id := buildSuiteID(approved, candidates, names, skippedByPaths, commands, shas, verified, changedPaths, changedKnown, hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout)
+	return Suite{
+		Timeout:        settings.ChecksTimeout.Duration(),
+		ID:             id,
+		Commands:       commands,
+		Scenarios:      scenarios,
+		SkippedByPaths: skippedByPaths,
+	}, nil
+}
+
+func resolvePartTreeSHA(ctx context.Context, repo gitcheck.Repository, partSHA string, cache map[string]string) (string, error) {
+	if repo.Path == "" || partSHA == "" {
+		return "", nil
 	}
-	if settings.ChecksTimeout != 0 {
-		policy = fmt.Appendf(policy, "/timeout=%d", settings.ChecksTimeout)
+	if tree, ok := cache[partSHA]; ok {
+		return tree, nil
 	}
-	return Suite{Timeout: settings.ChecksTimeout.Duration(), ID: fmt.Sprintf("%x", sha256.Sum256(policy)), Commands: commands, Scenarios: scenarios}, nil
+	tree, err := repo.CommitTreeSHA(ctx, partSHA)
+	if err != nil || tree == "" {
+		return "", deskkit.Problem("Не удалось определить tree_sha принятого коммита для сверки проверки.")
+	}
+	cache[partSHA] = tree
+	return tree, nil
 }
