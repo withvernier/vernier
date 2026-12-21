@@ -52,19 +52,23 @@ type integrationHistoryEntry struct {
 	PairRange *statePairRange `json:"pair_range"`
 }
 
+type integrationPartView struct {
+	Request    int64
+	State, Key string
+	Commits    map[string]string
+	Due        []string
+	PairRange  *statePairRange `json:"pair_range"`
+}
+
+type integrationTaskView struct {
+	Number              int
+	Repo, Branch, State string
+	Parts               []integrationPartView
+	History             []integrationHistoryEntry
+}
+
 type integrationStateView struct {
-	Tasks []struct {
-		Number              int
-		Repo, Branch, State string
-		Parts               []struct {
-			Request    int64
-			State, Key string
-			Commits    map[string]string
-			Due        []string
-			PairRange  *statePairRange `json:"pair_range"`
-		}
-		History []integrationHistoryEntry
-	}
+	Tasks []integrationTaskView
 }
 
 func (a *Service) ResolveMergeTargetRepo(ctx context.Context, repoKey, target string) (gitcheck.Repository, error) {
@@ -124,6 +128,20 @@ func (a *Service) Integrations(ctx context.Context, data json.RawMessage) []gitc
 }
 
 func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repository, view integrationStateView, data json.RawMessage) []gitcheck.Integration {
+	pending, blocked := collectBranchCandidates(repo, view)
+	if len(pending) == 0 {
+		return nil
+	}
+	intCtx, intCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer intCancel()
+	plans := repo.Integrations(intCtx, pending, blocked)
+	if hasReadyIntegrationPlan(plans) {
+		annotateReadyPlans(ctx, repo, plans, data)
+	}
+	return plans
+}
+
+func collectBranchCandidates(repo gitcheck.Repository, view integrationStateView) (map[string]*gitcheck.Candidate, map[string]string) {
 	pending := map[string]*gitcheck.Candidate{}
 	blocked := map[string]string{}
 	for _, t := range view.Tasks {
@@ -131,88 +149,102 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 			continue
 		}
 		code := fmt.Sprintf("VRN-%d", t.Number)
-		for _, p := range t.Parts {
-			sha := p.Commits[t.Repo]
-			if sha == "" {
-				continue
-			}
-			if t.State != "merge_due" || p.State != "accepted" {
-				if t.State != "evidence_complete" {
-					why := "проверка задачи ещё не завершена"
-					override := false
-					if p.State == "returned" {
-						why = "результат вернули на доработку"
-						override = true
-					}
-					reason := fmt.Sprintf("%s (%s), %s.", code, p.Key, why)
-					if override || blocked[sha] == "" {
-						blocked[sha] = reason
-					}
-					blockPairRangeCommits(blocked, p.PairRange, reason, override)
-				}
-				continue
-			}
-			if !slices.Contains(p.Due, t.Repo) {
-				continue
-			}
-			c := pending[sha]
-			if c == nil {
-				c = &gitcheck.Candidate{}
-				pending[sha] = c
-			}
-			if !slices.Contains(c.Tasks, code) {
-				c.Tasks = append(c.Tasks, code)
-			}
-			if p.PairRange != nil && c.AcceptedRange == nil {
-				c.AcceptedRange = p.PairRange.toAcceptedPairRange()
-			}
-			for _, r := range t.History {
-				if r.ID == p.Request && r.Checkout != nil && !slices.Contains(c.Branches, r.Checkout.Branch) {
-					c.Branches = append(c.Branches, r.Checkout.Branch)
-				}
-			}
-		}
+		collectTaskCandidates(t, code, pending, blocked)
 		blockReturnedHistoryPairRanges(blocked, t.Repo, code, t.State, t.History)
 	}
-	if len(pending) == 0 {
-		return nil
+	return pending, blocked
+}
+
+func collectTaskCandidates(t integrationTaskView, code string, pending map[string]*gitcheck.Candidate, blocked map[string]string) {
+	for _, p := range t.Parts {
+		sha := p.Commits[t.Repo]
+		if sha == "" {
+			continue
+		}
+		if t.State != "merge_due" || p.State != "accepted" {
+			blockNonReadyPart(blocked, code, t.State, p, sha)
+			continue
+		}
+		if !slices.Contains(p.Due, t.Repo) {
+			continue
+		}
+		addPendingCandidate(pending, code, t.History, p, sha)
 	}
-	intCtx, intCancel := context.WithTimeout(ctx, 8*time.Second)
-	defer intCancel()
-	plans := repo.Integrations(intCtx, pending, blocked)
-	hasReady := false
+}
+
+func blockNonReadyPart(blocked map[string]string, code, taskState string, p integrationPartView, sha string) {
+	if taskState == "evidence_complete" {
+		return
+	}
+	why := "проверка задачи ещё не завершена"
+	override := false
+	if p.State == "returned" {
+		why = "результат вернули на доработку"
+		override = true
+	}
+	reason := fmt.Sprintf("%s (%s), %s.", code, p.Key, why)
+	if override || blocked[sha] == "" {
+		blocked[sha] = reason
+	}
+	blockPairRangeCommits(blocked, p.PairRange, reason, override)
+}
+
+func addPendingCandidate(pending map[string]*gitcheck.Candidate, code string, history []integrationHistoryEntry, p integrationPartView, sha string) {
+	c := pending[sha]
+	if c == nil {
+		c = &gitcheck.Candidate{}
+		pending[sha] = c
+	}
+	if !slices.Contains(c.Tasks, code) {
+		c.Tasks = append(c.Tasks, code)
+	}
+	if p.PairRange != nil && c.AcceptedRange == nil {
+		c.AcceptedRange = p.PairRange.toAcceptedPairRange()
+	}
+	for _, r := range history {
+		if r.ID == p.Request && r.Checkout != nil && !slices.Contains(c.Branches, r.Checkout.Branch) {
+			c.Branches = append(c.Branches, r.Checkout.Branch)
+		}
+	}
+}
+
+func hasReadyIntegrationPlan(plans []gitcheck.Integration) bool {
 	for i := range plans {
 		if len(plans[i].Warnings) == 0 && len(plans[i].Conflicts) == 0 {
-			hasReady = true
-			break
+			return true
 		}
 	}
-	if hasReady {
-		checkoutCtx, checkoutCancel := context.WithTimeout(ctx, 8*time.Second)
-		defer checkoutCancel()
-		checkout, err := repo.CheckoutTarget(checkoutCtx)
-		for i := range plans {
-			if len(plans[i].Warnings) > 0 || len(plans[i].Conflicts) > 0 {
-				continue
-			}
-			if err != nil {
-				plans[i].MergeBlocked = err.Error()
-			} else {
-				plans[i].UpdateCheckout = checkout
-				if plans[i].MergeMode == gitcheck.MergeModeThreeWay {
-					if _, checkErr := IntegrationSuite(checkoutCtx, repo, plans[i], data); checkErr != nil {
-						plans[i].MergeBlocked = checkErr.Error()
-						continue
-					}
-				}
-				plans[i].CanMerge = true
-			}
+	return false
+}
+
+func annotateReadyPlans(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration, data json.RawMessage) {
+	checkoutCtx, checkoutCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer checkoutCancel()
+	checkout, err := repo.CheckoutTarget(checkoutCtx)
+	for i := range plans {
+		if len(plans[i].Warnings) > 0 || len(plans[i].Conflicts) > 0 {
+			continue
 		}
-		batchCtx, batchCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer batchCancel()
-		repo.AnnotateBatchCompatibility(batchCtx, plans)
+		annotateReadyPlan(checkoutCtx, repo, &plans[i], checkout, err, data)
 	}
-	return plans
+	batchCtx, batchCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer batchCancel()
+	repo.AnnotateBatchCompatibility(batchCtx, plans)
+}
+
+func annotateReadyPlan(ctx context.Context, repo gitcheck.Repository, plan *gitcheck.Integration, checkout bool, checkoutErr error, data json.RawMessage) {
+	if checkoutErr != nil {
+		plan.MergeBlocked = checkoutErr.Error()
+		return
+	}
+	plan.UpdateCheckout = checkout
+	if plan.MergeMode == gitcheck.MergeModeThreeWay {
+		if _, checkErr := IntegrationSuite(ctx, repo, *plan, data); checkErr != nil {
+			plan.MergeBlocked = checkErr.Error()
+			return
+		}
+	}
+	plan.CanMerge = true
 }
 
 func blockPairRangeCommits(blocked map[string]string, pr *statePairRange, reason string, override bool) {

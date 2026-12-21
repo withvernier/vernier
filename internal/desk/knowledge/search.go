@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -166,103 +167,99 @@ func (a *SearchService) Finalize(ctx context.Context, res rag.SearchResult, extr
 		Hits:        []rag.Hit{},
 	}
 
-	var issues []SearchIssue
-	addIssue := func(code, message string) {
-		message = strings.TrimSpace(message)
-		if code == "" || message == "" {
-			return
-		}
-		for _, existing := range issues {
-			if existing.Code == code && existing.Message == message {
-				return
-			}
-		}
-		issues = append(issues, SearchIssue{Code: code, Message: message})
-	}
-	for _, iss := range extraIssues {
-		addIssue(iss.Code, iss.Message)
-	}
-	if resp.Degraded && len(issues) == 0 {
-		msg := resp.Reason
-		if msg == "" {
-			msg = resp.Limitation
-		}
-		if msg == "" {
-			msg = "Поиск выполнен в режиме деградации."
-		}
-		addIssue("search_degraded", msg)
-	}
-	if resp.Mode == rag.ModeTextFallback {
-		msg := resp.Limitation
-		if msg == "" {
-			msg = "Выполнен резервный текстовый поиск вместо семантического."
-		}
-		addIssue("text_fallback", msg)
-	}
-	if resp.Mode == rag.ModeUndisclosed {
-		msg := resp.Limitation
-		if msg == "" {
-			msg = "Поисковый провайдер не раскрыл способ поиска."
-		}
-		addIssue("mode_undisclosed", msg)
-	}
-	if resp.Truncated > 0 {
-		addIssue("results_truncated", fmt.Sprintf("Часть результатов поиска усечена: скрыто %d совпадений.", resp.Truncated))
-	}
-	if resp.FilteredOut > 0 {
-		addIssue("results_filtered", fmt.Sprintf("Часть результатов отфильтрована: %d.", resp.FilteredOut))
-	}
-
+	var issues searchIssueCollector
+	collectResponseIssues(resp, extraIssues, &issues)
 	if len(res.Hits) > 0 {
-		hits := make([]rag.Hit, len(res.Hits))
-		copy(hits, res.Hits)
-		for i := range hits {
-			secretRedacted := false
-			if hits[i].Abstract != "" {
-				redacted, sf, err := security.Redact(ctx, hits[i].Abstract)
-				if err != nil {
-					hits[i].Abstract = "[REDACTED:detector-error]"
-					addIssue("audit_detector_error", fmt.Sprintf("Ошибка проверки секретов для %s; фрагмент скрыт.", hits[i].URI))
-				} else {
-					hits[i].Abstract = redacted
-					if len(sf) > 0 {
-						secretRedacted = true
-					}
-				}
-			}
-			if hits[i].Title != "" {
-				redacted, sf, err := security.Redact(ctx, hits[i].Title)
-				if err != nil {
-					hits[i].Title = "[REDACTED:detector-error]"
-					addIssue("audit_detector_error", fmt.Sprintf("Ошибка проверки секретов для %s; заголовок скрыт.", hits[i].URI))
-				} else {
-					hits[i].Title = redacted
-					if len(sf) > 0 {
-						secretRedacted = true
-					}
-				}
-			}
-			if secretRedacted {
-				addIssue("audit_secret_redacted", fmt.Sprintf("Возможные секреты в результате %s были отредактированы.", hits[i].URI))
-			}
-
-			if auditRep, auditErr := security.AuditText(ctx, hits[i].URI, hits[i].Title+"\n"+hits[i].Abstract); auditErr == nil && len(auditRep.Findings) > 0 {
-				hits[i].Title, _ = security.StripDangerousUnicode(hits[i].Title)
-				hits[i].Abstract, _ = security.StripDangerousUnicode(hits[i].Abstract)
-				ruleIDs := uniqueAuditRuleIDs(auditRep.Findings, false)
-				if len(ruleIDs) > 0 {
-					addIssue("audit_finding", fmt.Sprintf("Аудит безопасности выявил %s в результате %s.", strings.Join(ruleIDs, ", "), hits[i].URI))
-				}
-			}
-		}
-		resp.Hits = hits
+		resp.Hits = sanitizeSearchHits(ctx, res.Hits, &issues)
 	}
-	if len(issues) > 0 {
-		resp.Issues = issues
+	if len(issues.issues) > 0 {
+		resp.Issues = issues.issues
 	}
 	a.verifySearchOrigins(ctx, &resp)
 	a.verifyHybridSearchOrigins(ctx, &resp)
 	return resp
+}
+
+type searchIssueCollector struct {
+	issues []SearchIssue
+}
+
+func (c *searchIssueCollector) add(code, message string) {
+	message = strings.TrimSpace(message)
+	if code == "" || message == "" {
+		return
+	}
+	for _, existing := range c.issues {
+		if existing.Code == code && existing.Message == message {
+			return
+		}
+	}
+	c.issues = append(c.issues, SearchIssue{Code: code, Message: message})
+}
+
+func collectResponseIssues(resp SearchResponse, extraIssues []SearchIssue, issues *searchIssueCollector) {
+	for _, iss := range extraIssues {
+		issues.add(iss.Code, iss.Message)
+	}
+	if resp.Degraded && len(issues.issues) == 0 {
+		issues.add("search_degraded", cmp.Or(resp.Reason, resp.Limitation, "Поиск выполнен в режиме деградации."))
+	}
+	if resp.Mode == rag.ModeTextFallback {
+		issues.add("text_fallback", cmp.Or(resp.Limitation, "Выполнен резервный текстовый поиск вместо семантического."))
+	}
+	if resp.Mode == rag.ModeUndisclosed {
+		issues.add("mode_undisclosed", cmp.Or(resp.Limitation, "Поисковый провайдер не раскрыл способ поиска."))
+	}
+	if resp.Truncated > 0 {
+		issues.add("results_truncated", fmt.Sprintf("Часть результатов поиска усечена: скрыто %d совпадений.", resp.Truncated))
+	}
+	if resp.FilteredOut > 0 {
+		issues.add("results_filtered", fmt.Sprintf("Часть результатов отфильтрована: %d.", resp.FilteredOut))
+	}
+}
+
+func sanitizeSearchHits(ctx context.Context, rawHits []rag.Hit, issues *searchIssueCollector) []rag.Hit {
+	hits := make([]rag.Hit, len(rawHits))
+	copy(hits, rawHits)
+	for i := range hits {
+		sanitizeSearchHit(ctx, &hits[i], issues)
+	}
+	return hits
+}
+
+func sanitizeSearchHit(ctx context.Context, hit *rag.Hit, issues *searchIssueCollector) {
+	abstractRedacted := redactSearchHitField(ctx, &hit.Abstract, hit.URI, "фрагмент скрыт", issues)
+	titleRedacted := redactSearchHitField(ctx, &hit.Title, hit.URI, "заголовок скрыт", issues)
+	if abstractRedacted || titleRedacted {
+		issues.add("audit_secret_redacted", fmt.Sprintf("Возможные секреты в результате %s были отредактированы.", hit.URI))
+	}
+	auditSearchHit(ctx, hit, issues)
+}
+
+func redactSearchHitField(ctx context.Context, field *string, uri, hiddenLabel string, issues *searchIssueCollector) bool {
+	if *field == "" {
+		return false
+	}
+	redacted, sf, err := security.Redact(ctx, *field)
+	if err != nil {
+		*field = "[REDACTED:detector-error]"
+		issues.add("audit_detector_error", fmt.Sprintf("Ошибка проверки секретов для %s; %s.", uri, hiddenLabel))
+		return false
+	}
+	*field = redacted
+	return len(sf) > 0
+}
+
+func auditSearchHit(ctx context.Context, hit *rag.Hit, issues *searchIssueCollector) {
+	auditRep, auditErr := security.AuditText(ctx, hit.URI, hit.Title+"\n"+hit.Abstract)
+	if auditErr != nil || len(auditRep.Findings) == 0 {
+		return
+	}
+	hit.Title, _ = security.StripDangerousUnicode(hit.Title)
+	hit.Abstract, _ = security.StripDangerousUnicode(hit.Abstract)
+	if ruleIDs := uniqueAuditRuleIDs(auditRep.Findings, false); len(ruleIDs) > 0 {
+		issues.add("audit_finding", fmt.Sprintf("Аудит безопасности выявил %s в результате %s.", strings.Join(ruleIDs, ", "), hit.URI))
+	}
 }
 
 // verifyHybridSearchOrigins binds local PostgreSQL hybrid/lexical hits to exact files

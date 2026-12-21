@@ -19,61 +19,12 @@ func (t *requestTracer) analyzeGo(arch core.Architecture, goFiles []string, pre 
 	if err != nil {
 		return err
 	}
-	_ = fs.WalkDir(t.fsys, ".", func(cur string, d fs.DirEntry, werr error) error {
-		if werr == nil && d.IsDir() && cur != "." && skipTraceDirs[d.Name()] {
-			return fs.SkipDir
-		}
-		if rel := normalizeRelPath(cur); werr == nil && !d.IsDir() && isProdGoFile(rel) {
-			data, rerr := fs.ReadFile(t.fsys, rel)
-			fset := token.NewFileSet()
-			if af, perr := parser.ParseFile(fset, rel, string(data), parser.SkipObjectResolution); rerr == nil && perr == nil {
-				pkgDir := strings.TrimPrefix(path.Dir(rel), ".")
-				t.pkgNames[pkgDir], t.files[rel] = cmp.Or(af.Name.Name, t.pkgNames[pkgDir]), &parsedGoFile{pkgDir, fset, af, map[string]string{}}
-			}
-		}
-		return nil
-	})
+	t.loadGoFiles()
 	fileKeys := slices.Sorted(maps.Keys(t.files))
 	for _, rel := range fileKeys {
-		pf, comp, isCh := t.files[rel], MatchComponentPrefix(t.prefixes, rel), slices.Contains(goFiles, rel)
-		for _, imp := range pf.astFile.Imports {
-			if impPath := strings.Trim(imp.Path.Value, "\"`"); mod != "" && strings.HasPrefix(impPath, mod+"/") {
-				target := strings.TrimPrefix(impPath, mod+"/")
-				if imp.Name == nil {
-					pf.imports[cmp.Or(t.pkgNames[target], path.Base(target))] = target
-				} else if imp.Name.Name != "_" && imp.Name.Name != "." {
-					pf.imports[imp.Name.Name] = target
-				}
-				if isCh {
-					t.report.Resolutions = append(t.report.Resolutions, TraceResolution{Kind: TraceResolutionImport, File: rel, ImportPath: impPath, FromComponent: comp, ToComponent: MatchComponentPrefix(t.prefixes, target), Detail: "разрешение импорта (не доказывает вызов)"})
-				}
-			}
-		}
-		ast.Inspect(pf.astFile, func(n ast.Node) bool {
-			if ts, ok := n.(*ast.TypeSpec); ok {
-				tk := goTypeKey{pf.pkgDir, ts.Name.Name}
-				if it, ok := ts.Type.(*ast.InterfaceType); ok {
-					t.interfaces[tk] = map[string]bool{}
-					for _, f := range it.Methods.List {
-						for _, nm := range f.Names {
-							t.interfaces[tk][nm.Name] = true
-						}
-					}
-				} else if st, ok := ts.Type.(*ast.StructType); ok {
-					t.fields[tk] = map[string]goTypeKey{}
-					for _, f := range st.Fields.List {
-						fk, _ := resolveTypeKey(f.Type, pf.pkgDir, pf.imports)
-						if len(f.Names) == 0 && fk.name != "" {
-							t.fields[tk][fk.name] = fk
-						}
-						for _, nm := range f.Names {
-							t.fields[tk][nm.Name] = fk
-						}
-					}
-				}
-			}
-			return true
-		})
+		pf := t.files[rel]
+		t.indexGoFileImports(rel, mod, pf, slices.Contains(goFiles, rel))
+		t.indexGoFileTypes(pf)
 	}
 	for _, rel := range goFiles {
 		if pf := t.files[rel]; pf != nil {
@@ -88,6 +39,118 @@ func (t *requestTracer) analyzeGo(arch core.Architecture, goFiles []string, pre 
 	t.bindSymbols()
 	t.appendReflexion(arch, pre, matched, goFiles)
 	return nil
+}
+
+func (t *requestTracer) loadGoFiles() {
+	_ = fs.WalkDir(t.fsys, ".", func(cur string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if cur != "." && skipTraceDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		rel := normalizeRelPath(cur)
+		if !isProdGoFile(rel) {
+			return nil
+		}
+		t.parseGoFile(rel)
+		return nil
+	})
+}
+
+func (t *requestTracer) parseGoFile(rel string) {
+	data, err := fs.ReadFile(t.fsys, rel)
+	if err != nil {
+		return
+	}
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, rel, string(data), parser.SkipObjectResolution)
+	if err != nil {
+		return
+	}
+	pkgDir := strings.TrimPrefix(path.Dir(rel), ".")
+	t.pkgNames[pkgDir] = cmp.Or(af.Name.Name, t.pkgNames[pkgDir])
+	t.files[rel] = &parsedGoFile{pkgDir, fset, af, map[string]string{}}
+}
+
+func (t *requestTracer) indexGoFileImports(rel, mod string, pf *parsedGoFile, isChanged bool) {
+	if mod == "" {
+		return
+	}
+	comp := MatchComponentPrefix(t.prefixes, rel)
+	prefix := mod + "/"
+	for _, imp := range pf.astFile.Imports {
+		impPath := strings.Trim(imp.Path.Value, "\"`")
+		if !strings.HasPrefix(impPath, prefix) {
+			continue
+		}
+		target := strings.TrimPrefix(impPath, prefix)
+		registerGoImportAlias(pf.imports, imp.Name, target, t.pkgNames[target])
+		if isChanged {
+			t.report.Resolutions = append(t.report.Resolutions, TraceResolution{
+				Kind:          TraceResolutionImport,
+				File:          rel,
+				ImportPath:    impPath,
+				FromComponent: comp,
+				ToComponent:   MatchComponentPrefix(t.prefixes, target),
+				Detail:        "разрешение импорта (не доказывает вызов)",
+			})
+		}
+	}
+}
+
+func registerGoImportAlias(imports map[string]string, name *ast.Ident, target, pkgName string) {
+	if name == nil {
+		imports[cmp.Or(pkgName, path.Base(target))] = target
+		return
+	}
+	if name.Name != "_" && name.Name != "." {
+		imports[name.Name] = target
+	}
+}
+
+func (t *requestTracer) indexGoFileTypes(pf *parsedGoFile) {
+	ast.Inspect(pf.astFile, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		tk := goTypeKey{pf.pkgDir, ts.Name.Name}
+		switch typ := ts.Type.(type) {
+		case *ast.InterfaceType:
+			t.indexInterfaceMethods(tk, typ)
+		case *ast.StructType:
+			t.indexStructFields(tk, pf, typ)
+		}
+		return true
+	})
+}
+
+func (t *requestTracer) indexInterfaceMethods(tk goTypeKey, it *ast.InterfaceType) {
+	methods := map[string]bool{}
+	for _, f := range it.Methods.List {
+		for _, nm := range f.Names {
+			methods[nm.Name] = true
+		}
+	}
+	t.interfaces[tk] = methods
+}
+
+func (t *requestTracer) indexStructFields(tk goTypeKey, pf *parsedGoFile, st *ast.StructType) {
+	fields := map[string]goTypeKey{}
+	for _, f := range st.Fields.List {
+		fk, _ := resolveTypeKey(f.Type, pf.pkgDir, pf.imports)
+		if len(f.Names) == 0 && fk.name != "" {
+			fields[fk.name] = fk
+		}
+		for _, nm := range f.Names {
+			fields[nm.Name] = fk
+		}
+	}
+	t.fields[tk] = fields
 }
 
 func resolveTypeKey(expr ast.Expr, filePkg string, imports map[string]string) (goTypeKey, bool) {
