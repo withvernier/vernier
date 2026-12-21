@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, ChevronDown, ChevronUp, Clock, GitBranch, Play,
+  AlertTriangle, ChevronDown, ChevronUp, Clock, GitBranch, Layers, Play,
   PlayCircle, RefreshCw, RotateCcw, Settings, Square, Terminal,
 } from "lucide-react";
 import * as React from "react";
@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { t, useLocale, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   CONTROL_LEVELS, type CoordinatorAutonomyStatus, resolveEffectiveControlLevel,
@@ -22,6 +22,10 @@ import {
   normalizeRunners, normalizeWaiting, type ResumeRequest, resolveDefaultProfileId, type Waiting,
 } from "./types";
 import type { DispatchApprovalSelection } from "./use-coordinator";
+import {
+  getWavePlanCopy, WavePlanPreview, type WavePlanRequest,
+  type WavePlanResponse, type WavePlanSeedWorker,
+} from "./wave-plan-preview";
 
 export interface ChatLiveAgentsDockProps {
   status: CoordinatorStatusResponse | null;
@@ -33,8 +37,10 @@ export interface ChatLiveAgentsDockProps {
   busyAction: string | null;
   nowMs?: number;
   initialExpanded?: boolean;
+  initialWavePlanOpen?: boolean;
   initialLogDispatchId?: number | null;
   initialLogs?: LogsResponse | null;
+  planWaveFn?: (req: WavePlanRequest) => Promise<WavePlanResponse>;
   onOpenSettings?: () => void;
   onOpenTask?: (taskCode: string) => void;
   onApprove?: (selections: DispatchApprovalSelection[]) => Promise<unknown> | void;
@@ -67,6 +73,16 @@ function deriveDockState(props: ChatLiveAgentsDockProps) {
   };
 }
 type DockState = ReturnType<typeof deriveDockState>;
+
+function extractActiveWaveWorkers(state: DockState): WavePlanSeedWorker[] {
+  return [...state.liveDispatches, ...state.pendingDispatches]
+    .filter((d) => Array.isArray(d.paths) && d.paths.length > 0)
+    .map((d) => ({
+      label: d.part_key ? `${d.task_key}-${d.part_key}` : d.task_key,
+      branch: d.branch,
+      allowedPaths: d.paths ?? [],
+    }));
+}
 
 function DockDispatchActions(props: {
   dispatch: Dispatch; enabled: boolean; isBusy: boolean; elapsed: string; logsOpen: boolean;
@@ -314,7 +330,12 @@ function DockWaitingBar({ waiting, onOpenTask }: { waiting: Waiting[]; onOpenTas
   );
 }
 
-function DockHeaderActions({ props, state }: { props: ChatLiveAgentsDockProps; state: DockState }) {
+function DockHeaderActions({
+  props, state, wavePlanOpen, waveTriggerLabel, onToggleWavePlan,
+}: {
+  props: ChatLiveAgentsDockProps; state: DockState;
+  wavePlanOpen: boolean; waveTriggerLabel: string; onToggleWavePlan: () => void;
+}) {
   const { enabled, busyAction, onApprove, onRefreshPlan, onOpenSettings, onSetMode } = props;
   const dis = !enabled || Boolean(busyAction);
   const quietMeta = [
@@ -332,6 +353,14 @@ function DockHeaderActions({ props, state }: { props: ChatLiveAgentsDockProps; s
           {quietMeta}
         </span>
       )}
+      <Button
+        type="button" variant={wavePlanOpen ? "secondary" : "ghost"} size="xs"
+        data-chat-dock-wave-plan-toggle="true" aria-expanded={wavePlanOpen}
+        onClick={onToggleWavePlan}
+        className="h-6 px-1.5 text-[10.5px] text-muted-foreground hover:text-foreground"
+      >
+        <Layers className="size-3" /><span>{waveTriggerLabel}</span>
+      </Button>
       {state.waveLimitReached && onSetMode && (
         <Button type="button" variant="outline" size="xs" disabled={dis} onClick={() => void onSetMode({ reset_wave: true })} className="h-6 px-2 text-[10.5px] text-warning-fg">
           <AlertTriangle className="size-3" /><span>{t("coordinator.resetWave")}</span>
@@ -373,8 +402,12 @@ function DockHeaderActions({ props, state }: { props: ChatLiveAgentsDockProps; s
 }
 
 function DockHeaderStrip({
-  props, state, expanded, onToggleExpand,
-}: { props: ChatLiveAgentsDockProps; state: DockState; expanded: boolean; onToggleExpand: () => void }) {
+  props, state, expanded, wavePlanOpen, waveTriggerLabel, onToggleExpand, onToggleWavePlan,
+}: {
+  props: ChatLiveAgentsDockProps; state: DockState; expanded: boolean;
+  wavePlanOpen: boolean; waveTriggerLabel: string;
+  onToggleExpand: () => void; onToggleWavePlan: () => void;
+}) {
   const statusCode =
     state.notice?.code ??
     (state.hasActiveRuns ? "active" : state.readyCount > 0 ? "queued" : "idle");
@@ -437,18 +470,25 @@ function DockHeaderStrip({
           </span>
         )}
       </button>
-      <DockHeaderActions props={props} state={state} />
+      <DockHeaderActions
+        props={props} state={state} wavePlanOpen={wavePlanOpen}
+        waveTriggerLabel={waveTriggerLabel} onToggleWavePlan={onToggleWavePlan}
+      />
     </div>
   );
 }
 
 export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
   useT();
+  const [locale] = useLocale();
+  const waveCopy = getWavePlanCopy(locale);
   const state = deriveDockState(props);
   const [expanded, setExpanded] = React.useState(Boolean(props.initialExpanded));
+  const [wavePlanOpen, setWavePlanOpen] = React.useState(Boolean(props.initialWavePlanOpen));
   const [logDispatchId, setLogDispatchId] = React.useState<number | null>(props.initialLogDispatchId ?? null);
   const listScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 22 });
   const nowMs = props.nowMs ?? Date.now();
+  const activeWaveWorkers = extractActiveWaveWorkers(state);
 
   return (
     <section
@@ -488,8 +528,17 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
           </div>
         )}
       </SmoothCollapse>
+      <SmoothCollapse open={wavePlanOpen}>
+        {wavePlanOpen && (
+          <div data-chat-dock-wave-plan-panel="true" className="max-h-[46vh] overflow-y-auto border-b border-border-subtle bg-surface-subtle/20 p-3">
+            <WavePlanPreview enabled={props.enabled} activeWorkers={activeWaveWorkers} planWaveFn={props.planWaveFn} />
+          </div>
+        )}
+      </SmoothCollapse>
       <DockHeaderStrip
         props={props} state={state} expanded={expanded}
+        wavePlanOpen={wavePlanOpen} waveTriggerLabel={waveCopy.triggerLabel}
+        onToggleWavePlan={() => setWavePlanOpen((v) => !v)}
         onToggleExpand={() => {
           if (state.hasBodyContent) {
             setExpanded((v) => !v);
