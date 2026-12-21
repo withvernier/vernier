@@ -14,7 +14,7 @@ Daily work in Vernier revolves around **four spaces**, native macOS Spotlight, a
 | :--- | :--- | :--- |
 | **Desk** *(Sliding Desk)* | Horizontal chain of sliding sheets (Stream, Task, Diff, Plan, ADR, C4) with a pinned Anchor and the **Links** rail | Default view (`H` focuses Stream, `O` opens Exposé) |
 | **Coordinator Chat** | Live conversation with the Chief Coordinator, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer (automatic and manual runs, inline logs, 1-click wave launch) ([guide](coordinator.md)) | `M` or `S` |
-| **Knowledge** *(OpenSpec, ADR, C4)* | 6 baseline OpenSpec specifications, `ADR-0001..ADR-0032` registry, interactive C4 map (24 components, 68 code-to-test traces), and context zones | `B` |
+| **Knowledge** *(OpenSpec, ADR, C4)* | 8 baseline OpenSpec specifications, `ADR-0001..ADR-0045` registry, interactive C4 map (24 components, 114 code-to-test traces), and context zones | `B` |
 | **Graph** *(RealityGraph)* | Live dual-lens project graph (**Desk Horizon** and **Layer Map** via `V`), ADR coverage indicator, and route registry | `G` |
 | **Search** *(macOS Spotlight, Stream & CLI)* | Native macOS Spotlight floating over any window across tasks, docs, code, and commands + in-desk Stream filter and `vrn agent search` | `⌃⌥Space` / `⌥⌘K` (macOS), `/` (Stream filter) |
 
@@ -87,7 +87,7 @@ The top glass bar holds the operator-only **`A0 | A1 | A2 | A3 | A4`** cumulativ
 
 1. **Exposé (`O`)** -- thumbnail overview of all open sheets with drag-to-reorder and quick close.
 2. **Coordinator Chat (`M` or `S`)** -- live streaming conversation, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer ([details](coordinator.md)).
-3. **Knowledge (`B`)** -- 6 OpenSpec specifications, `ADR-0001..ADR-0032` registry, interactive C4 map (24 components), and context zones.
+3. **Knowledge (`B`)** -- 8 OpenSpec specifications, `ADR-0001..ADR-0045` registry, interactive C4 map (24 components), and context zones.
 4. **RealityGraph (`G`)** -- live project graph with **Desk Horizon** and **Layer Map** views, ADR coverage indicator, and route registry.
 5. **Native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`)** -- floating global search panel in `Vernier.app` with filter tabs and live preview (paired with the in-desk Stream filter `/` and `vrn agent search`).
 
@@ -97,7 +97,7 @@ The top glass bar holds the operator-only **`A0 | A1 | A2 | A3 | A4`** cumulativ
 
 To the right of your open chain sits the **Links** rail -- the live edge of `RealityGraph` focused on your active sheet:
 
-1. **Lens toggle (`Work | Architecture`):** Auto-selected from where you entered (`Stream / Task / Diff -> Work`, `C4 / ADR / Knowledge -> Architecture`) and switchable in one click.
+1. **Automatic lens selection (`defaultLensForNode`), Kind Lens, and Working Set:** The lens is chosen automatically from the active node (`Stream / Task / Diff / Signal -> Work`, `C4 / ADR / OpenSpec -> Architecture`) with no manual toggle; in Graph (`G`), you can further narrow the view with **Kind Lens** type filters and **Working Set** focus.
 2. **Focused list without clutter:** **`!= Divergences`** stays pinned at the top (only current actionable conflicts, never closed-history noise), followed by verification artifacts, architecture (`C4`, `ADR`, `OpenSpec`), active tasks, and a collapsed Archive row.
 3. **Collision Radar ([ADR-0016](../../adr/ADR-0016-temporal-reality-drift-and-collision-radar.md)):** Whenever two active tasks or a direct commit to `main` touch overlapping files, the graph raises a clear warning into `!= Divergences`.
 4. **No duplicate sheets:** Items already open in your trail show `<- in trail (#k)` and focus the existing sheet instead of opening a duplicate.
@@ -107,7 +107,7 @@ To the right of your open chain sits the **Links** rail -- the live edge of `Rea
 ## Decision Passport, Interactive C4, and Dual-Lens Graph (`G`)
 
 - **Decision Passport and inline claims:** Every ADR and OpenSpec sheet displays a structured passport header (status, last updated, active tasks, linked C4 components, and specs), while task sheets show an inline claims strip (`!=`, `ok`, outdated, `?`) with **Verify** and **Dispute** actions.
-- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 24 components (`24/24` ADR-mediated), 68 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
+- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 24 components (`24/24` ADR-mediated), 114 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
 - **Dual-lens RealityGraph (`G`):**
   - Switch between **Desk Horizon** and **Layer Map** with **`V`** (`Tab` stays reserved for standard keyboard focus);
   - Click the **ADR coverage indicator** in the Graph header to spotlight components or tasks missing an architecture decision;

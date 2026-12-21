@@ -63,7 +63,7 @@ Middleware `SecurityMiddleware` (`internal/desk/routes/security.go`) приме�
 
 | Метод и путь | OperationID | Назначение |
 | :--- | :--- | :--- |
-| `GET /api/knowledge` | `get-knowledge` | Читает каталог OpenSpec (6 спецификаций, 159 требований, 300 сценариев), `ADR-0001..ADR-0032` (32 ADR, все `accepted`), 24 C4-компонента (`24/24` ADR-медиированы, 68 трасс код -> тест), мультисигнальный `Reflexion` AST, чек-листы (`Checklist.adrs`, `Checklist.capabilities`) и URI ресурсов `vernier://resources/...` (с обратной совместимостью dual-accept для `viking://`) из одного коммита целевой ветки Git. |
+| `GET /api/knowledge` | `get-knowledge` | Читает каталог OpenSpec (8 спецификаций, 173 требования, 330 сценариев), `ADR-0001..ADR-0045` (45 ADR, все `accepted`), 24 C4-компонента (`24/24` ADR-медиированы, 114 трасс код -> тест), мультисигнальный `Reflexion` AST, чек-листы (`Checklist.adrs`, `Checklist.capabilities`) и URI ресурсов `vernier://resources/...` (с обратной совместимостью dual-accept для `viking://`) из одного коммита целевой ветки Git. |
 | `GET /api/knowledge/doc` | `get-knowledge-doc` | Читает содержимое выбранного документа OpenSpec, ADR или архитектурного файла из целевой ветки Git. |
 | `GET /api/git/diff` | `get-git-diff` | Возвращает дифф предъявленного коммита или рабочей ветки относительно целевой ветки. |
 | `GET /api/git/file` | `get-git-file` | Читает предпросмотр файла репозитория из целевой ветки или рабочей копии (`internal/desk/knowledge/git_file_preview.go`, только `operator`). |

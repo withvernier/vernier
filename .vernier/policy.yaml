@@ -2,6 +2,12 @@ version: 1
 profile: standard
 plan_preflight: warn
 
+erosion:
+  max_file_lines: 600
+  max_func_lines: 120
+  max_nesting: 7
+  max_cognitive_complexity: 60
+
 plan_coupling:
   - name: sql-migrations
     when:

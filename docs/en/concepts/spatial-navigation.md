@@ -24,7 +24,7 @@ Different roles enter the project from different angles, yet everyone shares the
    - The top link highlights the conflicting Diff -- one click slides the code right next to the email quote.
    - Pressing `G` reveals the verification triangle (*message <-> code <-> spec*), and any missing spec slides onto the desk in one click.
 
-Instead of heavy role-specific dashboards, one lightweight **`Work | Architecture`** toggle (auto-selected from your starting point) and a collapsed Archive row serve everyone cleanly.
+Instead of heavy role-specific dashboards or manual toggles, the lens is chosen automatically from the active node (`defaultLensForNode`: tasks, diffs, and signals focus on **Work**, while C4 components, ADRs, and OpenSpec specs focus on **Architecture**), paired with **Kind Lens** filtering, **Working Set** focus, and a collapsed Archive row.
 
 ---
 
@@ -97,7 +97,7 @@ flowchart LR
         S1["Sheet #1: Anchor (never evicted)"]
         SM["Folded spines (... +N)"]
         SF["Active sheet (760px / 860px)"]
-        SR["Links rail (Work | Architecture)"]
+        SR["Links rail (auto-lens + Working Set)"]
     end
 
     subgraph Graph["Dual-Lens Graph (key G)"]
