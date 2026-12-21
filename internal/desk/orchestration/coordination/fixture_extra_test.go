@@ -111,11 +111,6 @@ func (p Principal) canAccessAPI(method, path string) bool {
 	return defaultRouteRegistry.CanAccess(p.Role, method, path)
 }
 
-func isSingleSubpath(path, prefix string) bool {
-	rest, ok := strings.CutPrefix(path, prefix)
-	return ok && rest != "" && !strings.Contains(rest, "/")
-}
-
 func readState(a *App) func(context.Context) (json.RawMessage, error) {
 	return a.base().ReadRawState
 }

@@ -399,7 +399,6 @@ func NormalizeControlLevel(raw string) (string, bool) { return coord.NormalizeCo
 func ValidControlLevel(level string) bool             { return coord.ValidControlLevel(level) }
 func ControlLevelToLegacyMode(level string) string    { return coord.ControlLevelToLegacyMode(level) }
 func NormalizeGateStage(raw string) (string, bool)    { return deskkit.NormalizeGateStage(raw) }
-func controlLevelRank(level string) int               { return coord.ControlLevelRank(level) }
 
 func EvaluateControlGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
 	return EvaluateAutonomyGate(cfg, in)

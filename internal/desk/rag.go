@@ -2,7 +2,6 @@ package desk
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -78,8 +77,6 @@ func handleRAGPullModel(a *App) http.HandlerFunc {
 type SearchIssue = knowledge.SearchIssue
 type SearchResponse = knowledge.SearchResponse
 
-const maxLocalSearchDocBytes = knowledge.MaxLocalSearchDocBytes
-
 // SetEmbedder configures future searches. Active jobs keep their own configuration.
 func (a *App) SetEmbedder(e *rag.HTTPEmbedder) {
 	a.warmupMu.Lock()
@@ -143,8 +140,6 @@ func researchService(a *App) knowledge.ResearchService {
 	}
 }
 
-const maxGitFilePreviewBytes = knowledge.MaxGitFilePreviewBytes
-
 const (
 	ZoneConfirmed = knowledge.ZoneConfirmed
 	ZonePrivate   = knowledge.ZonePrivate
@@ -152,10 +147,7 @@ const (
 	maxBlobBytes  = knowledge.MaxBlobBytes
 )
 
-type (
-	telemetryListResponse = knowledge.TelemetryListResponse
-	syncSnapshotResponse  = knowledge.SyncSnapshotResponse
-)
+type syncSnapshotResponse = knowledge.SyncSnapshotResponse
 
 func registerZonesAPI(a *App, api huma.API) {
 	zones := func() *knowledge.Zones { return a.search().Zones() }
@@ -178,10 +170,6 @@ type (
 
 func CanonicalSourceInputsDigest(inputs []ClaimSourceInput) string {
 	return knowledge.CanonicalSourceInputsDigest(inputs)
-}
-
-func extractInputsFromSourceRef(raw json.RawMessage) []ClaimSourceInput {
-	return knowledge.ExtractInputsFromSourceRef(raw)
 }
 
 func claimsFor(a *App) *knowledge.Claims {

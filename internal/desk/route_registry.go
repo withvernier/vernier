@@ -97,16 +97,11 @@ const (
 	RoleUnknown   = deskkit.RoleUnknown
 )
 
-func withPrincipal(ctx context.Context, p Principal) context.Context {
-	return deskkit.WithPrincipal(ctx, deskkit.Principal(p))
-}
-
 func principalFromContext(ctx context.Context) Principal {
 	return Principal(deskkit.PrincipalFromContext(ctx))
 }
 
 const operatorSessionCookieName = auth.OperatorSessionCookieName
-const operatorTokenFileName = auth.OperatorTokenFileName
 
 func credentials(a *App) *auth.Credentials {
 	a.auth.EnsureAuth(a.authRoot)

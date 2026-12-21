@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	"vernier/internal/agentcli"
 )
@@ -18,14 +19,12 @@ type (
 	letterCriterion = agentcli.LetterCriterion
 	letter          = agentcli.Letter
 	binding         = agentcli.Binding
-	handoff         = agentcli.Handoff
 	task            = agentcli.Task
 	part            = agentcli.Part
 	review          = agentcli.Review
 	criticalRef     = agentcli.CriticalRef
 	criticalLetter  = agentcli.CriticalLetter
 	position        = agentcli.Position
-	checkpoint      = agentcli.Checkpoint
 	scheduleReport  = agentcli.ScheduleReport
 	hookExitError   = agentcli.HookExitError
 	initAction      = agentcli.InitAction
@@ -35,7 +34,6 @@ type (
 	questionImpact  = agentcli.QuestionImpact
 	fileSnapshot    = agentcli.FileSnapshot
 	participation   = agentcli.Participation
-	cliContext      = agentcli.CLIContext
 )
 
 const (
@@ -193,5 +191,25 @@ func runOperator(ctx context.Context, args []string, in io.Reader, out io.Writer
 		return agentcli.RunOperatorWorktree(ctx, rest[1:], out, port)
 	default:
 		return run(ctx, args, in, out)
+	}
+}
+
+func TestC4TraceDelegators(t *testing.T) {
+	t.Chdir("../..")
+	if got := formatPort(0); got != "8791" {
+		t.Fatalf("formatPort(0) = %q, want 8791", got)
+	}
+	if got := formatPort(9123); got != "9123" {
+		t.Fatalf("formatPort(9123) = %q, want 9123", got)
+	}
+	res, err := trace([]string{"ADR-0005"})
+	if err != nil || len(res) == 0 {
+		t.Fatalf("trace(ADR-0005) = (%v, %v), want non-empty object", res, err)
+	}
+	if err := checkWrite(t.Context(), 0, nil); err == nil {
+		t.Fatal("checkWrite with missing args unexpectedly succeeded")
+	}
+	if err := acknowledge(t.Context(), 0, nil); err == nil {
+		t.Fatal("acknowledge with missing args unexpectedly succeeded")
 	}
 }

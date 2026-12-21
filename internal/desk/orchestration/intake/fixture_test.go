@@ -120,9 +120,9 @@ func (a *App) base() *harness.Base {
 	return a.h
 }
 
-func (a *App) Close()                              {}
-func (a *App) OperatorToken() string               { return a.base().OperatorToken() }
-func (a *App) ConnectorToken() string              { return a.base().ConnectorToken() }
+func (a *App) Close()                                   {}
+func (a *App) OperatorToken() string                    { return a.base().OperatorToken() }
+func (a *App) ConnectorToken() string                   { return a.base().ConnectorToken() }
 func (a *App) ShutdownEvents(ctx context.Context) error { return a.base().ShutdownEvents(ctx) }
 
 func (a *App) SetEmbedder(emb *rag.HTTPEmbedder) {
@@ -168,10 +168,6 @@ func featureProject(t *testing.T, _ string) *App {
 	stateQuery = b.StateQuery
 	_, _ = b.DB.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key)
 	return &App{db: b.DB, authRoot: b.AuthRoot, project: b.Project, repos: b.Repos, h: b}
-}
-
-func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
-	return harness.OperatorCookie(h, host)
 }
 
 func attachOperatorSession(req *http.Request, h http.Handler, host string) {

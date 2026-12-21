@@ -2,7 +2,6 @@ package desk
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +11,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/desktest"
-	"vernier/internal/desk/merge"
 	"vernier/internal/desk/transaction"
-	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 
 	"github.com/google/go-cmp/cmp"
@@ -288,29 +285,6 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	return &mergeFixture{newProjectFixture(t)}
 }
 
-func (f *mergeFixture) accept(t *testing.T, title string) string {
-	t.Helper()
-	repo := f.app.repos[f.app.project]
-	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
-	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: title}}}, 200)
-	current := func() card { return f.Tasks[len(f.Tasks)-1] }
-	f.post(t, Command{Action: "approve", ID: current().Request}, 200)
-	start := Command{Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: f.git("rev-parse", "HEAD")}
-	run := acceptedAction(t, postFeature(f.handler, start)).Run
-	f.read(t)
-	if run == 0 {
-		t.Fatal("missing run")
-	}
-	f.git("commit", "--allow-empty", "-m", "test: "+title)
-	sha := f.git("rev-parse", "HEAD")
-	f.post(t, Command{Action: "submit", Task: id, Part: start.Part, Root: start.Root, Branch: start.Branch, Run: run, SHA: sha, Body: "tested"}, 200)
-	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
-	if current().State != "merge_due" {
-		t.Fatalf("not waiting for merge: %+v", current())
-	}
-	return sha
-}
-
 func (f *mergeFixture) confirmation(sha string) map[string]any {
 	return map[string]any{"rev": f.Rev, "repo": f.app.project, "source": "feat/one", "target": "main",
 		"sha": sha, "targetHead": f.git("rev-parse", "main"), "confirm_l4": true}
@@ -456,12 +430,6 @@ func (f *mergeFixture) acceptOnWorktree(t *testing.T, title, branch, file, conte
 		t.Fatalf("expected %s to be merge_due, got %s", title, current().State)
 	}
 	return id, sha, wtPath
-}
-
-func cleanupMergedWorktree(ctx context.Context, repo, source, target string) (string, string, string) {
-	sha, _ := (gitcheck.Repository{Path: repo}).Head(ctx, source)
-	pin := merge.CaptureCleanupPins(ctx, repo).ForSource(source, sha, "")
-	return merge.CleanupMergedWorktreesWithProtected(ctx, repo, source, target, nil, nil, pin)
 }
 
 func longRunningWriteDeadlineMiddleware(next http.Handler) http.Handler {

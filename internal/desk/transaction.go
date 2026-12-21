@@ -68,13 +68,9 @@ type PartDecision = transaction.PartDecision
 type QuestionImpact = transaction.QuestionImpact
 type SyncRequest = transaction.SyncRequest
 
-const inputCheckKey = transaction.InputCheckKey
 const missingConfirmation = transaction.MissingConfirmation
-const knowledgeRefreshTitle = transaction.KnowledgeRefreshTitle
 
 const commandStatusReserved = commands.CommandStatusReserved
-const commandStatusSucceeded = commands.CommandStatusSucceeded
-const commandStatusFailed = commands.CommandStatusFailed
 const commandStatusUncertain = commands.CommandStatusUncertain
 
 func commandsFor(a *App) *commands.Store { return &commands.Store{DB: a.db} }
