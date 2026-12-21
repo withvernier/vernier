@@ -577,5 +577,16 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     expect(explicitFalseHtml).toContain("Слить");
     expect(explicitFalseHtml).not.toContain("Слияние…");
     expect(explicitFalseHtml).not.toContain("animate-spin");
+
+    const inboxAliasMerge = makeEntity({
+      id: "task-alias", code: "VRN-779", kind: "merge", level: "L4",
+      inboxItem: makeInboxItem({ id: "live-merge-alias", task: "VRN-771", kind: "merge" }),
+      liveRef: { taskId: "task-alias", merge: { repo: "vernier", target: "main", sha: "f".repeat(40), mergeMode: "fast_forward", commits: ["f".repeat(40)], tasks: ["VRN-771"], canMerge: true } },
+    });
+    const aliasHtml = renderToStaticMarkup(
+      React.createElement(DeskTaskFooter, makeFooterArgs(inboxAliasMerge, { isMutating: false, mergingTaskKeys: mergingSet })),
+    );
+    expect(aliasHtml).toContain("Слияние…");
+    expect(aliasHtml).toContain('data-merge-pending="true"');
   });
 });

@@ -215,6 +215,7 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         isLive={desk.liveReady}
         isInboxZero={scope === "pending" && pendingCount === 0}
         isMutating={desk.isMutating}
+        mergingTaskKeys={desk.mergingTaskKeys}
         mergeErrorsByCode={desk.mergeErrorsByCode}
         onClearMergeError={desk.clearMergeError}
         nav={navigator}

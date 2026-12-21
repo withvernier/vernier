@@ -8,6 +8,7 @@ import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import type { SlidingDeskProps } from "./desk-props";
+import { isEntityMergeInFlight } from "./desk-task-footer-logic";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
 type DecisionDialogProps = { props: SlidingDeskProps; state: SlidingDeskState };
@@ -110,6 +111,7 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
   const { isMutating, onDecide } = props;
   const { approveConfirmTarget, setApproveConfirmTarget, isCleanupWorktree } = state;
   const target = resolveDeskApprovalTarget(props.entities, approveConfirmTarget);
+  const targetMerging = Boolean(target && isEntityMergeInFlight(target, props));
   return (
     <Dialog
       open={Boolean(approveConfirmTarget)}
@@ -149,9 +151,9 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
             <Button
               variant="primary"
               size="sm"
-              disabled={isMutating || !target}
+              disabled={isMutating || targetMerging || !target}
               onClick={() => {
-                if (!target) return;
+                if (!target || targetMerging) return;
                 setApproveConfirmTarget(null);
                 if (target.inboxItem) {
                   onDecide(

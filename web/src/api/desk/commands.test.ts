@@ -494,13 +494,13 @@ describe("useDeskMutations per-task background merge tracking", () => {
       fetch: mockFetch, IS_REACT_ACT_ENVIRONMENT: true,
     });
 
-    let invalidated = 0;
+    const invalidateAllCalls: Array<number | undefined> = [];
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let latest!: ReturnType<typeof useDeskMutations>;
     function Harness() {
       latest = useDeskMutations({
         mode: "live", liveReady: true, rev: 10, defaultRepo: "vernier",
-        invalidateAll: () => { invalidated += 1; }, demoItems: [], setDemoItems: () => {},
+        invalidateAll: (minRev) => { invalidateAllCalls.push(minRev); }, demoItems: [], setDemoItems: () => {},
       });
       return null;
     }
@@ -537,7 +537,7 @@ describe("useDeskMutations per-task background merge tracking", () => {
       expect(mergeAOk).toBe(true);
       expect(latest.isTaskMerging("VRN-771")).toBe(false);
       expect(latest.mergingTaskKeys.size).toBe(0);
-      expect(invalidated).toBeGreaterThanOrEqual(1);
+      expect(invalidateAllCalls).toContain(undefined);
 
       let mergeCOk = true;
       await React.act(async () => { mergeCOk = await latest.decideItems([mergeC], "approved"); });

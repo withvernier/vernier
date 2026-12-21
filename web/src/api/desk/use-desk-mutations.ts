@@ -142,6 +142,14 @@ export async function runDecideItems(
   }
 
   try {
+    let sawExplicitMergeRev = false;
+    const trackRev = <T,>(res: T): T => {
+      if (responseRev(res) !== undefined) sawExplicitMergeRev = true;
+      else if (res && typeof res === "object" && "result" in res && responseRev((res as { result?: unknown }).result) !== undefined) {
+        sawExplicitMergeRev = true;
+      }
+      return res;
+    };
     const nextRev = await executeDeskDecision({
       targets,
       verdict,
@@ -152,15 +160,21 @@ export async function runDecideItems(
       diffComments: options?.diffComments,
       backgroundMerge: deps.backgroundMerge,
       postAction: deps.postAction,
-      postMerge: deps.postMerge,
-      getCommandStatus: deps.getCommandStatus,
+      postMerge: async (data) => trackRev(await deps.postMerge(data)),
+      getCommandStatus: deps.getCommandStatus
+        ? async (id, sig) => trackRev(await deps.getCommandStatus!(id, sig))
+        : undefined,
       pollIntervalMs: deps.pollIntervalMs,
       pollTimeoutMs: deps.pollTimeoutMs,
       signal: deps.signal,
     }, deps.snapshot);
     clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
     const hasMerge = targets.some((t) => Boolean(t.liveRef?.merge));
-    await (hasMerge || !deps.invalidateState ? deps.invalidateAll : deps.invalidateState)(nextRev);
+    if (hasMerge) {
+      await deps.invalidateAll(sawExplicitMergeRev ? nextRev : undefined);
+    } else {
+      await (deps.invalidateState ?? deps.invalidateAll)(nextRev);
+    }
     notify.success(
       verdict === "approved" ? `Подтверждено в vrn-desk (${targets.length})` : returnSuccess(targets.length),
     );

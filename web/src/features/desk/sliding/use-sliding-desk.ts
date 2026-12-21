@@ -41,6 +41,8 @@ function useDeskContent(
 ) {
   const deskThread = useDeskThread({
     isMutating: props.isMutating,
+    isTaskMerging: props.isTaskMerging,
+    mergingTaskKeys: props.mergingTaskKeys,
     remarksByCode: deskDrafts.remarksByCode,
     projectKey: props.projectKey,
     entities: props.entities,

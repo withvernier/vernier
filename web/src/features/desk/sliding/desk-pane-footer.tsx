@@ -18,6 +18,7 @@ import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps, DeskPaneActionProps } from "./pane-props";
 import { DeskTaskFooter } from "./desk-task-footer";
+import { isEntityMergeInFlight } from "./desk-task-footer-logic";
 
 function KnowledgeSheetFooter({
   docsCount,
@@ -99,7 +100,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             <Button
               variant="primary"
               size="xs"
-              disabled={props.isMutating || !canApprove(sheetEntity)}
+              disabled={props.isMutating || isEntityMergeInFlight(sheetEntity, props) || !canApprove(sheetEntity)}
               onClick={() => state.requestApprove(sheetEntity)}
             >
               <Check className="size-3" />

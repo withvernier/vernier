@@ -117,6 +117,9 @@ export function isEntityMergeInFlight(
     if (props.mergingTaskKeys.has(entity.code)) return true;
     const taskId = entity.liveRef?.taskId?.trim();
     if (taskId && props.mergingTaskKeys.has(taskId)) return true;
+    const inboxTask = entity.inboxItem?.task?.trim();
+    if (inboxTask && props.mergingTaskKeys.has(inboxTask)) return true;
+    if (entity.inboxItem?.id && props.mergingTaskKeys.has(entity.inboxItem.id)) return true;
     if (entity.id && props.mergingTaskKeys.has(entity.id)) return true;
     return false;
   }

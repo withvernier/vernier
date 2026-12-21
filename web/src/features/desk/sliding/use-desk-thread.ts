@@ -8,6 +8,7 @@ import { saveReplyDrafts } from "@/lib/ergonomics";
 import { type StreamEntity } from "@/lib/stream-items";
 import type { LetterDiscrepancy } from "@/lib/thread-tree";
 import type { SlidingDeskProps } from "./desk-props";
+import { isEntityMergeInFlight } from "./desk-task-footer-logic";
 import type { DeskDraftsState } from "./use-desk-drafts";
 import type { DeskPointerState } from "./use-desk-pointer";
 
@@ -64,7 +65,7 @@ function notifyNextPendingEntity(
 
 type DeskThreadOptions = Pick<
   SlidingDeskProps,
-     | "projectKey" | "isMutating" | "entities" | "sheets" | "focusedSheetId" | "onStackEntitySheet"
+     | "projectKey" | "isMutating" | "isTaskMerging" | "mergingTaskKeys" | "entities" | "sheets" | "focusedSheetId" | "onStackEntitySheet"
      | "onStackDiffSheet" | "onStackSpecSheet" | "onStackDocSheet" | "onDecide"
 > & Pick<
   DeskDraftsState,
@@ -156,7 +157,7 @@ function useThreadRemarks({
 export function useDeskThread(options: DeskThreadOptions) {
   const {
     sheets, focusedSheetId, entities, onStackDiffSheet, onStackSpecSheet, onStackDocSheet,
-    onStackEntitySheet, queryClient, isMutating, remarksByCode, setApproveConfirmTarget,
+    onStackEntitySheet, queryClient, isMutating, isTaskMerging, mergingTaskKeys, remarksByCode, setApproveConfirmTarget,
     onDecide, isCleanupWorktree,
   } = options;
   const focusedSheet =
@@ -193,7 +194,14 @@ export function useDeskThread(options: DeskThreadOptions) {
 
   const requestApprove = React.useCallback<(entity: StreamEntity) => void>(
     async (entity: StreamEntity) => {
-      if (!entity.inboxItem || isMutating || !canApprove(entity)) return;
+      if (
+        !entity.inboxItem ||
+        isMutating ||
+        isEntityMergeInFlight(entity, { isMutating, isTaskMerging, mergingTaskKeys }) ||
+        !canApprove(entity)
+      ) {
+        return;
+      }
       const reasons = collectApproveConfirmReasons(entity, remarksByCode);
       if (reasons.length > 0) {
         setApproveConfirmTarget({ entity, reasons });
@@ -209,7 +217,7 @@ export function useDeskThread(options: DeskThreadOptions) {
       );
       if (accepted !== false) notifyNextPendingEntity(entities, entity.code, onStackEntitySheet);
     },
-    [entities, onDecide, onStackEntitySheet, isCleanupWorktree, isMutating, remarksByCode, setApproveConfirmTarget],
+    [entities, onDecide, onStackEntitySheet, isCleanupWorktree, isMutating, isTaskMerging, mergingTaskKeys, remarksByCode, setApproveConfirmTarget],
   );
 
   return {
