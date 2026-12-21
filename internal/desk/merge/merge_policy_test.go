@@ -176,3 +176,70 @@ func TestDerivedArtifactsPolicyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPathsScopedPolicyAndFiltering(t *testing.T) {
+	dir := isolateMergeHome(t)
+	repo := gitcheck.Repository{Key: "local-" + strings.Repeat("d", 64), Path: t.TempDir()}
+	p := filepath.Join(dir, repo.Key+".json")
+
+	validJSON := `{
+		"*": "go test ./internal/desk/merge",
+		"web": {"command": "bun --cwd web test", "paths": ["web/", "./web/package.json"]},
+		"sql": {"command": "make sqlc-check", "paths": ["**/*.sql", "Makefile"]}
+	}`
+	if err := os.WriteFile(p, []byte(validJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := merge.ApprovedChecks(repo)
+	if err != nil {
+		t.Fatalf("ApprovedChecks failed: %v", err)
+	}
+	if !slices.Equal(merge.PathScopedCheckNames(checks), []string{"sql", "web"}) {
+		t.Fatalf("PathScopedCheckNames = %v, want [sql web]", merge.PathScopedCheckNames(checks))
+	}
+	candidates := []string{"*", "sql", "web"}
+	if !merge.HasPathScopedChecks(checks, candidates) {
+		t.Fatal("expected HasPathScopedChecks=true")
+	}
+
+	// Docs-only diff skips both paths-scoped checks while keeping unconditional "*".
+	selected, skipped := merge.FilterChecksByPaths(checks, candidates, []string{"docs/guide.md"})
+	if !slices.Equal(selected, []string{"*"}) || !slices.Equal(skipped, []string{"sql", "web"}) {
+		t.Fatalf("docs diff: selected=%v skipped=%v", selected, skipped)
+	}
+
+	// Web diff selects "*" and "web", skipping "sql".
+	selected, skipped = merge.FilterChecksByPaths(checks, candidates, []string{"web/src/App.tsx"})
+	if !slices.Equal(selected, []string{"*", "web"}) || !slices.Equal(skipped, []string{"sql"}) {
+		t.Fatalf("web diff: selected=%v skipped=%v", selected, skipped)
+	}
+
+	// SQL glob and exact Makefile match select "sql".
+	selected, skipped = merge.FilterChecksByPaths(checks, candidates, []string{"internal/desk/sql/migrations/001.sql"})
+	if !slices.Equal(selected, []string{"*", "sql"}) || !slices.Equal(skipped, []string{"web"}) {
+		t.Fatalf("sql diff: selected=%v skipped=%v", selected, skipped)
+	}
+
+	// Fail-closed: empty or nil changedFiles runs every check.
+	for _, empty := range [][]string{nil, {}} {
+		selected, skipped = merge.FilterChecksByPaths(checks, candidates, empty)
+		if !slices.Equal(selected, []string{"*", "sql", "web"}) || len(skipped) != 0 {
+			t.Fatalf("empty changedFiles (%v): selected=%v skipped=%v", empty, selected, skipped)
+		}
+	}
+
+	// Invalid paths configs fail closed.
+	for _, raw := range []string{
+		`{"web":{"command":"bun test","paths":[]}}`,
+		`{"web":{"command":"bun test","paths":["/etc/passwd"]}}`,
+		`{"web":{"command":"bun test","paths":["../web/"]}}`,
+		`{"web":{"command":"bun test","paths":[""]}}`,
+	} {
+		if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := merge.ApprovedChecks(repo); err == nil {
+			t.Errorf("ApprovedChecks accepted invalid paths config: %s", raw)
+		}
+	}
+}

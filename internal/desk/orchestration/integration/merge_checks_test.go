@@ -580,3 +580,21 @@ func TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *testing.T
 		t.Fatalf("expected rejection when main moved past targetHead, got HTTP %d: %s", movedRec.Code, movedRec.Body.String())
 	}
 }
+
+func TestMergePathsScopedChecks(t *testing.T) {
+	f, marker := newMergeFixture(t), filepath.Join(t.TempDir(), "web-ran")
+	repo, prev, prevID := f.app.repos[f.app.project], f.git("rev-parse", "main"), ""
+	t.Setenv("VRN_MERGE_CHECKS", `{"web":{"command":"touch '`+marker+`'","paths":["web/"]}}`)
+	for i, rel := range []string{"docs/guide.md", "web/app.ts"} {
+		mErr, wErr := os.MkdirAll(filepath.Join(repo.Path, filepath.Dir(rel)), 0o755), os.WriteFile(filepath.Join(repo.Path, rel), []byte("ok\n"), 0o600)
+		f.git("add", rel)
+		f.git("commit", "-m", rel)
+		sha := f.git("rev-parse", "HEAD")
+		s, e1 := integrationSuite(t.Context(), repo, gitcheck.Integration{TargetHead: prev, SHA: sha, Commits: []string{sha}}, []byte("{}"))
+		_, e2 := s.Run(repo)(t.Context(), sha)
+		if _, st := os.Stat(marker); mErr != nil || wErr != nil || e1 != nil || e2 != nil || (len(s.SkippedByPaths) == 1) != (i == 0) || (st == nil) == (i == 0) || s.ID == prevID {
+			t.Fatalf("%s: suite=%+v err=(%v,%v,%v,%v) stat=%v", rel, s, mErr, wErr, e1, e2, st)
+		}
+		prev, prevID = sha, s.ID
+	}
+}

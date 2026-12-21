@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,5 +46,204 @@ func TestBuildIntegrationSuite(t *testing.T) {
 	bad := json.RawMessage(`{"tasks":[{"parts":[{"Commit":"abc","Required":["unknown"]}]}]}`)
 	if _, err = BuildIntegrationSuite(context.Background(), repo, part, verify, missing, sha, plans, bad, false); err == nil || err.Error() != "unknown" {
 		t.Fatalf("missing check: %v", err)
+	}
+}
+
+func initSuiteGitRepo(t *testing.T) (gitcheck.Repository, func(...string) string, func(string, string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commitFile := func(rel, body string) string {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", rel)
+		runGit("commit", "-m", "update "+rel)
+		return runGit("rev-parse", "HEAD")
+	}
+	runGit("init", "-b", "main")
+	commitFile("README.md", "base\n")
+	return gitcheck.Repository{Key: "repo", Path: dir, Branch: "main"}, runGit, commitFile
+}
+
+func buildTestSuite(t *testing.T, repo gitcheck.Repository, targetHead string, plans []gitcheck.Integration, data json.RawMessage, isBatch bool) (Suite, error) {
+	t.Helper()
+	part := func(p testSuitePart, _ string) (string, []string) { return p.Commit, p.Required }
+	verify := func(testSuitePart, []testSuiteReview, string, string, string) (string, bool) {
+		t.Fatal("unexpected proof lookup")
+		return "", false
+	}
+	missing := func(name string) error { return errors.New("missing:" + name) }
+	return BuildIntegrationSuite(t.Context(), repo, part, verify, missing, targetHead, plans, data, isBatch)
+}
+
+func TestBuildIntegrationSuitePathsFiltering(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	base := runGit("rev-parse", "main")
+
+	// Branch 1: docs-only change.
+	runGit("switch", "-c", "feat/docs", base)
+	docsSHA := commitFile("docs/guide.md", "updated docs\n")
+
+	// Branch 2: web change.
+	runGit("switch", "-c", "feat/web", base)
+	webSHA := commitFile("web/src/app.ts", "export const ok = true;\n")
+
+	// Branch 3: empty commit (changedFiles is empty -> fail-closed).
+	runGit("switch", "-c", "feat/empty", base)
+	runGit("commit", "--allow-empty", "-m", "empty commit")
+	emptySHA := runGit("rev-parse", "HEAD")
+
+	t.Setenv("VRN_MERGE_CHECKS", `{
+		"*": "echo always",
+		"web": {"command": "echo web-check", "paths": ["web/", "web/**/*.ts"]}
+	}`)
+
+	// 1. Docs-only diff skips "web" and runs unconditional "*".
+	docsPlan := []gitcheck.Integration{{TargetHead: base, SHA: docsSHA, Commits: []string{docsSHA}}}
+	docsSuite, err := buildTestSuite(t, repo, base, docsPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("docs suite failed: %v", err)
+	}
+	if !slices.Equal(docsSuite.Scenarios, []string{"git diff --check", "*"}) ||
+		!slices.Equal(docsSuite.SkippedByPaths, []string{"web"}) {
+		t.Fatalf("docs suite = %+v, want only * and skipped [web]", docsSuite)
+	}
+
+	// 2. Web diff runs both "*" and "web".
+	webPlan := []gitcheck.Integration{{TargetHead: base, SHA: webSHA, Commits: []string{webSHA}}}
+	webSuite, err := buildTestSuite(t, repo, base, webPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("web suite failed: %v", err)
+	}
+	if !slices.Equal(webSuite.Scenarios, []string{"git diff --check", "*", "web"}) || len(webSuite.SkippedByPaths) != 0 {
+		t.Fatalf("web suite = %+v, want [git diff --check * web] with no skips", webSuite)
+	}
+	if webSuite.ID == docsSuite.ID {
+		t.Fatal("expected distinct suite IDs for docs vs web diffs")
+	}
+
+	// 3. Fail-closed on empty commit diff (changedFiles empty).
+	emptyPlan := []gitcheck.Integration{{TargetHead: base, SHA: emptySHA, Commits: []string{emptySHA}}}
+	emptySuite, err := buildTestSuite(t, repo, base, emptyPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("empty suite failed: %v", err)
+	}
+	if !slices.Equal(emptySuite.Scenarios, []string{"git diff --check", "*", "web"}) || len(emptySuite.SkippedByPaths) != 0 {
+		t.Fatalf("empty commit must fail closed and run web check: %+v", emptySuite)
+	}
+
+	// 4. Fail-closed when repository path is unavailable (DiffStats unavailable).
+	noPathRepo := gitcheck.Repository{Key: "repo"}
+	unknownSuite, err := buildTestSuite(t, noPathRepo, base, docsPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("unknown diff suite failed: %v", err)
+	}
+	if !slices.Equal(unknownSuite.Scenarios, []string{"git diff --check", "*", "web"}) || len(unknownSuite.SkippedByPaths) != 0 {
+		t.Fatalf("unavailable DiffStats must fail closed and run web check: %+v", unknownSuite)
+	}
+
+	// 5. Batch suite unions changed paths across branches: docs + web runs "web".
+	batchPlans := []gitcheck.Integration{docsPlan[0], webPlan[0]}
+	batchSuite, err := buildTestSuite(t, repo, base, batchPlans, json.RawMessage(`{}`), true)
+	if err != nil {
+		t.Fatalf("batch suite failed: %v", err)
+	}
+	if !slices.Equal(batchSuite.Scenarios, []string{"git diff --check", "*", "web"}) || len(batchSuite.SkippedByPaths) != 0 {
+		t.Fatalf("batch suite = %+v, want web check triggered by second branch", batchSuite)
+	}
+
+	// 6. All-scoped policy on docs-only diff skips all scoped checks and leaves only git diff --check.
+	t.Setenv("VRN_MERGE_CHECKS", `{"web": {"command": "echo web-check", "paths": ["web/"]}}`)
+	onlyScopedSuite, err := buildTestSuite(t, repo, base, docsPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("all-scoped docs suite failed: %v", err)
+	}
+	if !slices.Equal(onlyScopedSuite.Scenarios, []string{"git diff --check"}) ||
+		!slices.Equal(onlyScopedSuite.SkippedByPaths, []string{"web"}) {
+		t.Fatalf("all-scoped docs suite = %+v, want only diff check and skipped [web]", onlyScopedSuite)
+	}
+}
+
+func TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	base := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/docs-a", base)
+	docsASHA := commitFile("docs/a.md", "same content\n")
+
+	runGit("switch", "-c", "feat/docs-b", base)
+	docsBSHA := commitFile("docs/b.md", "same content\n")
+
+	runLog := filepath.Join(t.TempDir(), "runs.log")
+	t.Setenv("VRN_TEST_PATHS_CACHE_LOG", runLog)
+	countRuns := func() int {
+		raw, err := os.ReadFile(runLog)
+		if err != nil || strings.TrimSpace(string(raw)) == "" {
+			return 0
+		}
+		return len(strings.Split(strings.TrimSpace(string(raw)), "\n"))
+	}
+
+	// Same policy on two branches with different touched paths produces distinct suite IDs.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"echo run >> \"$VRN_TEST_PATHS_CACHE_LOG\"","paths":["docs/"]}}`)
+	planA := []gitcheck.Integration{{TargetHead: base, SHA: docsASHA, Commits: []string{docsASHA}}}
+	planB := []gitcheck.Integration{{TargetHead: base, SHA: docsBSHA, Commits: []string{docsBSHA}}}
+	suiteA1, err := buildTestSuite(t, repo, base, planA, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suiteB, err := buildTestSuite(t, repo, base, planB, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suiteA1.ID == suiteB.ID {
+		t.Fatalf("expected distinct suite IDs for different changed paths: %s", suiteA1.ID)
+	}
+
+	// First run executes; identical suite+tree hits cache.
+	if _, err := suiteA1.Run(repo)(t.Context(), docsASHA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := suiteA1.Run(repo)(t.Context(), docsASHA); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRuns(); got != 1 {
+		t.Fatalf("expected cache hit on identical suite+tree, got %d runs", got)
+	}
+
+	// Changing policy paths for the exact same commit/tree MUST change suite ID and miss proof cache.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"echo run >> \"$VRN_TEST_PATHS_CACHE_LOG\"","paths":["docs/","*.md"]}}`)
+	suiteA2, err := buildTestSuite(t, repo, base, planA, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suiteA2.ID == suiteA1.ID {
+		t.Fatal("expected policy paths change to invalidate suite ID")
+	}
+	if _, err := suiteA2.Run(repo)(t.Context(), docsASHA); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRuns(); got != 2 {
+		t.Fatalf("expected cache miss after paths policy change on same tree, got %d runs", got)
 	}
 }
