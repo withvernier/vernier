@@ -8,4 +8,6 @@
 export type GetCoordinatorChiefTurnsParams = {
   session_id?: number;
   limit?: number;
+  before_id?: number;
+  after_id?: number;
 };

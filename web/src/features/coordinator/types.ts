@@ -448,11 +448,13 @@ export type CoordinatorTurnWithInstruction = CoordinatorTurnView;
 
 export type ChiefTurnsHistoryResponse = Omit<
   CoordinatorChiefTurnsResponse,
-  "session" | "turns" | "cards" | "state_digest" | "rev"
+  "session" | "turns" | "cards" | "has_more" | "next_before_id" | "state_digest" | "rev"
 > & {
   session?: CoordinatorSessionView | null;
   turns: CoordinatorTurnView[];
   cards: CoordinatorActionCardView[];
+  has_more?: boolean;
+  next_before_id?: number;
   state_digest?: string;
   rev?: number;
 };

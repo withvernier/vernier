@@ -11,6 +11,8 @@ import type { CoordinatorTurnView } from './coordinatorTurnView.ts';
 export interface CoordinatorChiefTurnsResponse {
   /** @nullable */
   cards: CoordinatorActionCardView[] | null;
+  has_more: boolean;
+  next_before_id?: number;
   rev: number;
   session?: CoordinatorSessionView;
   state_digest: string;

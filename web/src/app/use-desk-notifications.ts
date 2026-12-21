@@ -70,7 +70,7 @@ function useCoordinatorNotificationsSync(params: {
   if (!trackerRef.current) {
     trackerRef.current = createCoordinatorNotificationTracker();
   }
-  const coordinator = useCoordinator(dataMode === "live");
+  const coordinator = useCoordinator(dataMode === "live", { loadRunners: false });
 
   React.useEffect(() => {
     trackerRef.current!.sync({

@@ -13,7 +13,7 @@ import {
 } from "@/features/coordinator/coordinator-events";
 import { getTotalActiveRuns } from "@/features/coordinator/types";
 import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
-import { useChiefCoordinator } from "@/features/coordinator/use-chief-coordinator";
+import { useChiefCoordinatorBadge } from "@/features/coordinator/use-chief-coordinator";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
@@ -389,13 +389,10 @@ export function DeskCommands({
     getCoordinatorLiveMode,
     () => true,
   );
-  const coord = useCoordinator(liveFromStore);
-  const chief = useChiefCoordinator(liveFromStore);
+  const coord = useCoordinator(liveFromStore, { loadRunners: false });
+  const chief = useChiefCoordinatorBadge(liveFromStore);
   const totalActiveRuns = Math.max(activeRunsCount, getTotalActiveRuns(coord.status));
-  const pendingCardsCount =
-    chief.chiefStatus?.pending_cards ??
-    chief.cards.filter((c) => c.status === "pending").length;
-  const chatBadgeUnread = Math.max(chiefUnreadCount, pendingCardsCount);
+  const chatBadgeUnread = Math.max(chiefUnreadCount, chief.pendingCards);
   const stalledCount = coord.status?.stalled_count ?? 0;
   const hasCoordError = Boolean(
     liveFromStore && (coord.isError || coord.status?.config_error?.trim()),

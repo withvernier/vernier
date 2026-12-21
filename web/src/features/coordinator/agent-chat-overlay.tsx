@@ -76,6 +76,9 @@ export interface AgentChatOverlayViewProps {
   liveTurn?: ChiefLiveTurnState | null;
   liveTurns?: Record<number, ChiefLiveTurnState>;
   historyLoading?: boolean;
+  hasMoreHistory?: boolean;
+  loadingMoreHistory?: boolean;
+  onLoadOlderHistory?: () => Promise<unknown> | void;
   initialOnlyCards?: boolean;
   initialSettingsOpen?: boolean;
   initialSettingsSection?: ChatSettingsSection;
@@ -112,6 +115,68 @@ export interface AgentChatOverlayViewProps {
 }
 type ViewProps = AgentChatOverlayViewProps;
 
+function useChatPrependScroll(params: {
+  scrollFadeRef: (node: HTMLDivElement | null) => void;
+  handleScroll: (e: React.UIEvent<HTMLDivElement>) => void;
+  hasMoreHistory?: boolean;
+  loadingMoreHistory?: boolean;
+  onLoadOlderHistory?: () => Promise<unknown> | void;
+  timelineLength: number;
+}) {
+  const {
+    scrollFadeRef,
+    handleScroll,
+    hasMoreHistory,
+    loadingMoreHistory,
+    onLoadOlderHistory,
+    timelineLength,
+  } = params;
+  const scrollElRef = React.useRef<HTMLDivElement | null>(null);
+  const pendingPrependRef = React.useRef<{ prevHeight: number; prevTop: number; prevCount: number } | null>(null);
+
+  const mergedScrollRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollElRef.current = node;
+      scrollFadeRef(node);
+    },
+    [scrollFadeRef],
+  );
+
+  const triggerLoadOlder = React.useCallback(() => {
+    if (!hasMoreHistory || loadingMoreHistory || !onLoadOlderHistory) return;
+    const el = scrollElRef.current;
+    if (el) {
+      pendingPrependRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop, prevCount: timelineLength };
+    }
+    void onLoadOlderHistory();
+  }, [hasMoreHistory, loadingMoreHistory, onLoadOlderHistory, timelineLength]);
+
+  const handleChatScroll = React.useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      handleScroll(e);
+      if (e.currentTarget.scrollTop <= 80 && hasMoreHistory && !loadingMoreHistory) {
+        triggerLoadOlder();
+      }
+    },
+    [handleScroll, hasMoreHistory, loadingMoreHistory, triggerLoadOlder],
+  );
+
+  React.useLayoutEffect(() => {
+    const pending = pendingPrependRef.current;
+    const el = scrollElRef.current;
+    if (!pending || !el) return;
+    if (timelineLength > pending.prevCount) {
+      const delta = el.scrollHeight - pending.prevHeight;
+      if (delta > 0) el.scrollTop = pending.prevTop + delta;
+      pendingPrependRef.current = null;
+    } else if (!loadingMoreHistory) {
+      pendingPrependRef.current = null;
+    }
+  }, [timelineLength, loadingMoreHistory]);
+
+  return { mergedScrollRef, handleChatScroll, triggerLoadOlder };
+}
+
 function useAgentChatController(p: ViewProps) {
   const tr = useT();
   const [localDraft, setLocalDraft] = React.useState(p.draft ?? "");
@@ -146,9 +211,7 @@ function useAgentChatController(p: ViewProps) {
       const text = entry.text?.trim();
       if (!text) continue;
       const sid = entry.turn?.session_id ?? fallbackSessionId;
-      if (sid && !cache.has(sid)) {
-        cache.set(sid, text);
-      }
+      if (sid && !cache.has(sid)) cache.set(sid, text);
     }
     sessionPromptCacheRef.current = cache;
     return cache;
@@ -164,9 +227,7 @@ function useAgentChatController(p: ViewProps) {
     if (isViewingHistory) return null;
     for (let i = timeline.length - 1; i >= 0; i -= 1) {
       const item = timeline[i];
-      if (item.kind === "entry" && item.entry.role === "chief" && item.entry.turn?.id) {
-        return item.entry.turn.id;
-      }
+      if (item.kind === "entry" && item.entry.role === "chief" && item.entry.turn?.id) return item.entry.turn.id;
     }
     return null;
   }, [timeline, isViewingHistory]);
@@ -174,6 +235,11 @@ function useAgentChatController(p: ViewProps) {
     fadeSize: 26,
     isStreamingText: Boolean(live.activeLiveTurn?.streamedText),
     triggerKey: `${timeline.length}:${live.isRunning ? 1 : 0}:${live.activeLiveTurn?.streamedText.length ?? 0}:${live.activeLiveTurn?.steps.length ?? 0}`,
+  });
+  const { mergedScrollRef, handleChatScroll, triggerLoadOlder } = useChatPrependScroll({
+    scrollFadeRef, handleScroll, hasMoreHistory: p.hasMoreHistory,
+    loadingMoreHistory: p.loadingMoreHistory, onLoadOlderHistory: p.onLoadOlderHistory,
+    timelineLength: timeline.length,
   });
   const sendInstruction = (raw: string) => {
     const trimmed = raw.trim();
@@ -190,12 +256,20 @@ function useAgentChatController(p: ViewProps) {
   const handleCancel = p.onCancelTurn
     ? (turnId?: number) => p.onCancelTurn?.(turnId ?? live.runningTurnId)
     : p.onAbortWake ? () => p.onAbortWake?.() : undefined;
-  const openTask = p.onOpenTask ? (code: string) => { p.onClose(); p.onOpenTask?.(code); } : undefined;
+  const onCloseRef = React.useRef(p.onClose);
+  onCloseRef.current = p.onClose;
+  const onOpenTaskRef = React.useRef(p.onOpenTask);
+  onOpenTaskRef.current = p.onOpenTask;
+  const hasOpenTask = Boolean(p.onOpenTask);
+  const openTask = React.useMemo(
+    () => (hasOpenTask ? (code: string) => { onCloseRef.current(); onOpenTaskRef.current?.(code); } : undefined),
+    [hasOpenTask],
+  );
   return {
     draft, setDraft, includeIntake, setIncludeIntake, showIntake, setIntakeOpen, sessionsOpen, setSessionsOpen,
-    onlyCards, setOnlyCards, scrollEndRef, scrollFadeRef, handleScroll, textareaRef, runnerList,
-    activeSession, viewedSession, pendingCardsCount, sessionTitles, latestTurnId,
-    isRunning: live.isRunning, isBusy, isViewingHistory, activeLiveTurn: live.activeLiveTurn,
+    onlyCards, setOnlyCards, scrollEndRef, scrollFadeRef: mergedScrollRef, handleScroll: handleChatScroll,
+    triggerLoadOlder, textareaRef, runnerList, activeSession, viewedSession, pendingCardsCount, sessionTitles,
+    latestTurnId, isRunning: live.isRunning, isBusy, isViewingHistory, activeLiveTurn: live.activeLiveTurn,
     runningTurnId: live.runningTurnId, runningStartedAtMs: live.runningStartedAtMs,
     handleCancel, timeline, visibleTimeline, sendInstruction, startNewSession, openTask,
   };
@@ -405,6 +479,13 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               {ctl.viewedSession.compaction_summary}
             </div>
           )}
+          {(p.hasMoreHistory || p.loadingMoreHistory) && (
+            <div className="flex justify-center" data-agent-chat-load-older="true">
+              <Button type="button" variant="ghost" size="xs" disabled={p.loadingMoreHistory} onClick={ctl.triggerLoadOlder}>
+                {p.loadingMoreHistory ? tr("common.loading") : "Загрузить ранние сообщения"}
+              </Button>
+            </div>
+          )}
           <AgentChatTimelineFeed p={p} ctl={ctl} />
           {ctl.isRunning && (
             <ChiefLiveTurnBubble liveTurn={ctl.activeLiveTurn} fallbackTurnId={ctl.runningTurnId || null} startedAtMs={ctl.runningStartedAtMs} onCancel={ctl.handleCancel} />
@@ -484,7 +565,7 @@ export function AgentChatOverlay(p: {
   onClose: () => void; onOpenEntity: (code: string) => void;
 }) {
   const coord = useCoordinator(p.isLive);
-  const chief = useChiefCoordinator(p.isLive, { streamEnabled: true });
+  const chief = useChiefCoordinator(p.isLive, { streamEnabled: true, loadHistory: true, loadIntake: true });
   const autonomyCtl = useCoordinatorAutonomy(p.isLive);
   React.useEffect(() => { chief.markRead(); }, [chief.markRead]);
   return (
@@ -499,7 +580,9 @@ export function AgentChatOverlay(p: {
       onChangeIntakeProfile={chief.setIntakeProfile} enabled={p.isLive}
       busyAction={chief.busyAction || coord.busyAction || autonomyCtl.busyAction}
       runningSinceMs={chief.runningSinceMs} liveTurn={chief.liveTurn} liveTurns={chief.liveTurns}
-      historyLoading={chief.historyLoading} initialSettingsOpen={p.initialSettingsOpen}
+      historyLoading={chief.historyLoading} hasMoreHistory={chief.hasMoreHistory}
+      loadingMoreHistory={chief.loadingMoreHistory} onLoadOlderHistory={chief.loadOlderHistory}
+      initialSettingsOpen={p.initialSettingsOpen}
       initialSettingsSection={p.initialSettingsSection} draft={p.draft} onDraftChange={p.onDraftChange}
       autonomy={autonomyCtl.autonomy} onSetControlLevel={autonomyCtl.setControlLevel}
       onUpdateAutonomy={autonomyCtl.updateAutonomy} onOverrideGateDecision={autonomyCtl.overrideDecision}

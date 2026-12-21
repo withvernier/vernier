@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	defaultChiefTurnsLimit    = 100
-	maxChiefTurnsLimit        = 200
+	defaultChiefTurnsLimit    = 30
+	maxChiefTurnsLimit        = 100
 	defaultChiefSessionsLimit = 20
 	maxChiefSessionsLimit     = 100
 )
@@ -91,11 +91,22 @@ type CoordinatorActionCardView struct {
 }
 
 type CoordinatorChiefTurnsResponse struct {
-	Session     *CoordinatorSessionView     `json:"session,omitempty"`
-	Turns       []CoordinatorTurnView       `json:"turns"`
-	Cards       []CoordinatorActionCardView `json:"cards"`
-	StateDigest string                      `json:"state_digest"`
-	Rev         int64                       `json:"rev"`
+	Session      *CoordinatorSessionView     `json:"session,omitempty"`
+	Turns        []CoordinatorTurnView       `json:"turns"`
+	Cards        []CoordinatorActionCardView `json:"cards"`
+	HasMore      bool                        `json:"has_more"`
+	NextBeforeID int64                       `json:"next_before_id,omitempty"`
+	StateDigest  string                      `json:"state_digest"`
+	Rev          int64                       `json:"rev"`
+}
+
+type ChiefTurnsQuery struct {
+	SessionID   int64
+	Limit       int
+	BeforeID    int64
+	AfterID     int64
+	StateDigest string
+	Rev         int64
 }
 
 type CoordinatorChiefSessionsResponse struct {
@@ -196,28 +207,93 @@ func resolveSessionForHistory(ctx context.Context, q *dbgen.Queries, project str
 	return &latest[0], nil
 }
 
-func ListChiefTurns(ctx context.Context, q *dbgen.Queries, project string, sessionID int64, limit int, stateDigest string, rev int64, executable func(string, json.RawMessage) bool) (CoordinatorChiefTurnsResponse, error) {
-	sess, err := resolveSessionForHistory(ctx, q, project, sessionID)
+func fetchChiefTurnPage(ctx context.Context, q *dbgen.Queries, sessionID int64, limit int, beforeID, afterID int64) ([]dbgen.CoordinatorTurn, bool, int64, error) {
+	fetchLimit := int32(limit + 1)
+	if afterID > 0 {
+		rows, err := q.CoordinatorChiefListTurnsBySessionAfter(ctx, dbgen.CoordinatorChiefListTurnsBySessionAfterParams{
+			SessionID: sessionID, ID: afterID, Limit: fetchLimit,
+		})
+		if err != nil {
+			return nil, false, 0, err
+		}
+		hasMore := len(rows) > limit
+		if hasMore {
+			rows = rows[:limit]
+		}
+		return rows, hasMore, 0, nil
+	}
+	var (
+		rows []dbgen.CoordinatorTurn
+		err  error
+	)
+	if beforeID > 0 {
+		rows, err = q.CoordinatorChiefListTurnsBySessionBefore(ctx, dbgen.CoordinatorChiefListTurnsBySessionBeforeParams{
+			SessionID: sessionID, ID: beforeID, Limit: fetchLimit,
+		})
+	} else {
+		rows, err = q.CoordinatorChiefListTurnsBySession(ctx, dbgen.CoordinatorChiefListTurnsBySessionParams{
+			SessionID: sessionID, Limit: fetchLimit,
+		})
+	}
+	if err != nil {
+		return nil, false, 0, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	slices.Reverse(rows)
+	var nextBeforeID int64
+	if hasMore && len(rows) > 0 {
+		nextBeforeID = rows[0].ID
+	}
+	return rows, hasMore, nextBeforeID, nil
+}
+
+func resolveFallbackStateDigest(stateDigest string, turns []CoordinatorTurnView, cards []CoordinatorActionCardView) string {
+	if stateDigest != "" {
+		return stateDigest
+	}
+	for i := len(cards) - 1; i >= 0; i-- {
+		if cards[i].StateDigest != "" {
+			return cards[i].StateDigest
+		}
+	}
+	for i := len(turns) - 1; i >= 0; i-- {
+		if turns[i].InputDigest != "" {
+			return turns[i].InputDigest
+		}
+	}
+	return ""
+}
+
+func ListChiefTurns(ctx context.Context, q *dbgen.Queries, project string, opts ChiefTurnsQuery, executable func(string, json.RawMessage) bool) (CoordinatorChiefTurnsResponse, error) {
+	if opts.BeforeID < 0 || opts.AfterID < 0 {
+		return CoordinatorChiefTurnsResponse{}, deskkit.Problem("before_id и after_id должны быть неотрицательными")
+	}
+	if opts.BeforeID > 0 && opts.AfterID > 0 {
+		return CoordinatorChiefTurnsResponse{}, deskkit.Problem("нельзя одновременно указывать before_id и after_id")
+	}
+	sess, err := resolveSessionForHistory(ctx, q, project, opts.SessionID)
 	if err != nil {
 		return CoordinatorChiefTurnsResponse{}, err
 	}
 	emptyResp := CoordinatorChiefTurnsResponse{
 		Turns: []CoordinatorTurnView{}, Cards: []CoordinatorActionCardView{},
-		StateDigest: stateDigest, Rev: rev,
+		StateDigest: opts.StateDigest, Rev: opts.Rev,
 	}
 	if sess == nil {
 		return emptyResp, nil
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = defaultChiefTurnsLimit
 	}
-	turnRows, err := q.CoordinatorChiefListTurnsBySession(ctx, dbgen.CoordinatorChiefListTurnsBySessionParams{
-		SessionID: sess.ID, Limit: int32(min(limit, maxChiefTurnsLimit)),
-	})
+	limit = min(limit, maxChiefTurnsLimit)
+	turnRows, hasMore, nextBeforeID, err := fetchChiefTurnPage(ctx, q, sess.ID, limit, opts.BeforeID, opts.AfterID)
 	if err != nil {
 		return CoordinatorChiefTurnsResponse{}, err
 	}
-	slices.Reverse(turnRows)
 	turns := make([]CoordinatorTurnView, 0, len(turnRows))
 	turnIDs := make([]int64, 0, len(turnRows))
 	for _, r := range turnRows {
@@ -237,8 +313,11 @@ func ListChiefTurns(ctx context.Context, q *dbgen.Queries, project string, sessi
 		}
 	}
 	sessView := MapCoordinatorSessionRow(*sess)
+	digest := resolveFallbackStateDigest(opts.StateDigest, turns, cards)
 	return CoordinatorChiefTurnsResponse{
-		Session: &sessView, Turns: turns, Cards: cards, StateDigest: stateDigest, Rev: rev,
+		Session: &sessView, Turns: turns, Cards: cards,
+		HasMore: hasMore, NextBeforeID: nextBeforeID,
+		StateDigest: digest, Rev: opts.Rev,
 	}, nil
 }
 

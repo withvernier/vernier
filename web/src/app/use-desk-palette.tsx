@@ -426,7 +426,7 @@ export function useDeskPalette({
   const { key, suggestions } = useCodeSuggestions(dataMode === "live", entities);
   const workspace = key || dataMode;
   const { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll } =
-    useCoordinator(dataMode === "live");
+    useCoordinator(dataMode === "live", { loadRunners: false });
   const palette = React.useMemo<CommandAction[]>(() => {
     const actions: CommandAction[] = [
       ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet, tr),

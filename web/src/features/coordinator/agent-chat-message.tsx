@@ -31,6 +31,7 @@ export type ChatTimelineItem =
   | { kind: "card"; key: string; card: CoordinatorActionCardView };
 
 const parseTs = (iso?: string) => (iso ? Date.parse(iso) : Number.NaN);
+const EMPTY_CARDS: CoordinatorActionCardView[] = [];
 
 export function buildChatTimeline(
   chatEntries: ChiefChatEntry[],
@@ -45,7 +46,9 @@ export function buildChatTimeline(
   const orphans: CoordinatorActionCardView[] = [];
   for (const c of cards) {
     if (c.turn_id && visible.has(c.turn_id)) {
-      byTurn.set(c.turn_id, [...(byTurn.get(c.turn_id) ?? []), c]);
+      const list = byTurn.get(c.turn_id);
+      if (list) list.push(c);
+      else byTurn.set(c.turn_id, [c]);
     } else orphans.push(c);
   }
   return [
@@ -56,8 +59,8 @@ export function buildChatTimeline(
         entry,
         turnCards:
           entry.role === "chief" && entry.turn?.id
-            ? (byTurn.get(entry.turn.id) ?? [])
-            : [],
+            ? (byTurn.get(entry.turn.id) ?? EMPTY_CARDS)
+            : EMPTY_CARDS,
       },
       ms: parseTs(entry.timestamp),
       order,
@@ -243,14 +246,20 @@ function ChiefTurnMessageCard({
   );
 }
 
-export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
+const CONTENT_VISIBILITY_CLS =
+  "[content-visibility:auto] [contain-intrinsic-size:auto_120px]";
+
+function AgentChatMessageItemInner(p: AgentChatMessageItemProps) {
   const tr = useT();
   const { entry, turnCards, cardsStateDigest, expiredCardIds } = p;
   const timeStr = formatChatTime(entry.timestamp);
 
   if (entry.role === "system") {
     return (
-      <div data-agent-chat-entry="system" className="flex justify-center py-1">
+      <div
+        data-agent-chat-entry="system"
+        className={`flex justify-center py-1 ${CONTENT_VISIBILITY_CLS}`}
+      >
         <span className="rounded-full border border-border-subtle bg-surface/80 px-3 py-0.5 text-[11px] text-muted-foreground">
           {entry.text}
           {timeStr ? ` · ${timeStr}` : ""}
@@ -261,7 +270,10 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
 
   if (entry.role === "operator") {
     return (
-      <div data-agent-chat-entry="operator" className="flex justify-end">
+      <div
+        data-agent-chat-entry="operator"
+        className={`flex justify-end ${CONTENT_VISIBILITY_CLS}`}
+      >
         <div className="max-w-[85%] sm:max-w-[78%] rounded-xl border border-border bg-surface px-4 py-2.5 coss-panel space-y-1">
           <div className="flex items-center justify-between gap-3 text-[10.5px] text-muted-foreground">
             <span className="inline-flex items-center gap-1 font-medium text-foreground-secondary">
@@ -283,7 +295,7 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
       data-agent-chat-entry="chief"
       data-agent-chat-turn={entry.turn?.id}
       data-agent-chat-turn-status={entry.turn?.status}
-      className="space-y-2.5"
+      className={`space-y-2.5 ${CONTENT_VISIBILITY_CLS}`}
     >
       <ChiefTurnMessageCard
         entry={entry}
@@ -312,3 +324,48 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
     </article>
   );
 }
+
+function areTurnCardsEqual(
+  prev: CoordinatorActionCardView[],
+  next: CoordinatorActionCardView[],
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) return false;
+  }
+  return true;
+}
+
+function areChatMessagePropsEqual(
+  prev: AgentChatMessageItemProps,
+  next: AgentChatMessageItemProps,
+): boolean {
+  if (
+    prev.entry !== next.entry ||
+    prev.partialStreamedText !== next.partialStreamedText ||
+    prev.isLatestTurn !== next.isLatestTurn ||
+    !areTurnCardsEqual(prev.turnCards, next.turnCards)
+  ) {
+    return false;
+  }
+  if (next.turnCards.length === 0) return true;
+  return (
+    prev.enabled === next.enabled &&
+    prev.busyAction === next.busyAction &&
+    prev.cardsStateDigest === next.cardsStateDigest &&
+    prev.expiredCardIds === next.expiredCardIds &&
+    prev.autonomy === next.autonomy &&
+    prev.onDecideCard === next.onDecideCard &&
+    prev.onOverrideGateDecision === next.onOverrideGateDecision &&
+    prev.onVetoMerge === next.onVetoMerge &&
+    prev.onUndoMerge === next.onUndoMerge &&
+    prev.onRebuildExpiredCard === next.onRebuildExpiredCard &&
+    prev.onOpenTask === next.onOpenTask
+  );
+}
+
+export const AgentChatMessageItem = React.memo(
+  AgentChatMessageItemInner,
+  areChatMessagePropsEqual,
+);

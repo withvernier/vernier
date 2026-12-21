@@ -179,17 +179,26 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
     };
 
     const received: ChiefSSEEvent[] = [];
-    const detach = attachChiefCoordinatorSSE(fakeSource, (ev) => received.push(ev), 0);
+    let reconnects = 0;
+    const detach = attachChiefCoordinatorSSE(fakeSource, (ev) => received.push(ev), 0, () => {
+      reconnects += 1;
+    });
 
     const emit = (type: string, payload: unknown) => {
       const ev = { data: JSON.stringify(payload) } as unknown as Event;
       listeners.get(type)?.forEach((fn) => fn(ev));
     };
 
+    fakeSource.onopen?.(new Event("open"));
     emit("update", { kind: "connected" });
     emit("update", { kind: "coordinator_turn", rev: 43, request: 4 });
     emit("update", { kind: "coordinator_card", rev: 44, task: "VRN-389", request: 11 });
     emit("update", { kind: "coordinator_intake", rev: 45 });
+    expect(reconnects).toBe(0);
+
+    fakeSource.onerror?.(new Event("error"));
+    fakeSource.onopen?.(new Event("open"));
+    expect(reconnects).toBe(1);
 
     expect(received.map((e) => e.kind)).toEqual([
       "coordinator_turn",
@@ -466,11 +475,17 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     }) as typeof fetch;
 
     const turnsRes = await fetchChiefTurnsHistory({ sessionId: 7, limit: 50 });
+    const olderRes = await fetchChiefTurnsHistory({ sessionId: 7, beforeId: 40 });
+    const afterRes = await fetchChiefTurnsHistory({ sessionId: 7, afterId: 99 });
     const sessRes = await fetchChiefSessions(10);
     expect(turnsRes?.turns).toEqual([]);
+    expect(olderRes?.turns).toEqual([]);
+    expect(afterRes?.turns).toEqual([]);
     expect(sessRes?.active_session_id).toBe(7);
     expect(calls).toEqual([
       "/api/coordinator/chief/turns?session_id=7&limit=50",
+      "/api/coordinator/chief/turns?session_id=7&before_id=40&limit=30",
+      "/api/coordinator/chief/turns?session_id=7&after_id=99&limit=30",
       "/api/coordinator/chief/sessions?limit=10",
     ]);
   });
