@@ -78,8 +78,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
         publishWidgetSnapshot()
         for request in routes { route(request) }
         if !registered {
-            automationWarning("Global Search shortcut unavailable. Choose another in Desk.",
-                              "Сочетание для поиска занято. Выберите другое в меню «Стол».")
+            automationWarning("automation.warning.globalShortcutUnavailable")
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -265,25 +264,20 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func fallbackLaunchAgentURL() -> URL? {
-        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else {
-            return nil
-        }
+        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else { return nil }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
             .appendingPathComponent("\(bundleID).login-item.plist")
     }
 
     private func hasFallbackLaunchAgent() -> Bool {
-        guard let url = fallbackLaunchAgentURL() else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
+        fallbackLaunchAgentURL().map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
 
     private func installFallbackLaunchAgent() -> Bool {
         guard isRunningInsideAppBundle(),
               let bundleID = Bundle.main.bundleIdentifier,
-              let plistURL = fallbackLaunchAgentURL() else {
-            return false
-        }
+              let plistURL = fallbackLaunchAgentURL() else { return false }
         let payload: [String: Any] = [
             "Label": "\(bundleID).login-item",
             "ProgramArguments": ["/usr/bin/open", "-a", Bundle.main.bundleURL.path],
@@ -291,13 +285,8 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
             "ProcessType": "Interactive",
         ]
         do {
-            let dir = plistURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try PropertyListSerialization.data(
-                fromPropertyList: payload,
-                format: .xml,
-                options: 0
-            )
+            try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
             try data.write(to: plistURL, options: .atomic)
             return true
         } catch {
@@ -307,42 +296,27 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func removeFallbackLaunchAgent() {
-        guard let plistURL = fallbackLaunchAgentURL() else { return }
-        if FileManager.default.fileExists(atPath: plistURL.path) {
-            try? FileManager.default.removeItem(at: plistURL)
-        }
+        guard let plistURL = fallbackLaunchAgentURL(), FileManager.default.fileExists(atPath: plistURL.path) else { return }
+        try? FileManager.default.removeItem(at: plistURL)
     }
 
     var isLaunchAtLoginEnabled: Bool {
-        guard isRunningInsideAppBundle() else {
-            return VernierSettingsStore.shared.launchAtLogin
-        }
+        guard isRunningInsideAppBundle() else { return VernierSettingsStore.shared.launchAtLogin }
         let status = SMAppService.mainApp.status
-        if status == .enabled || status == .requiresApproval {
-            return true
-        }
-        return hasFallbackLaunchAgent()
+        return status == .enabled || status == .requiresApproval || hasFallbackLaunchAgent()
     }
 
     func launchAtLoginStatusDescription() -> String {
         guard isRunningInsideAppBundle() else {
-            return VernierSettingsStore.shared.launchAtLogin
-                ? VernierL10n.t("login.status.outsideAppSaved")
-                : VernierL10n.t("login.status.disabled")
+            return VernierL10n.t(VernierSettingsStore.shared.launchAtLogin ? "login.status.outsideAppSaved" : "login.status.disabled")
         }
         switch SMAppService.mainApp.status {
-        case .enabled:
-            return VernierL10n.t("login.status.enabledSMAppService")
-        case .requiresApproval:
-            return VernierL10n.t("login.status.requiresApproval")
+        case .enabled: return VernierL10n.t("login.status.enabledSMAppService")
+        case .requiresApproval: return VernierL10n.t("login.status.requiresApproval")
         case .notRegistered, .notFound:
-            return hasFallbackLaunchAgent()
-                ? VernierL10n.t("login.status.enabledLaunchAgent")
-                : VernierL10n.t("login.status.disabled")
+            return VernierL10n.t(hasFallbackLaunchAgent() ? "login.status.enabledLaunchAgent" : "login.status.disabled")
         @unknown default:
-            return hasFallbackLaunchAgent()
-                ? VernierL10n.t("login.status.enabled")
-                : VernierL10n.t("login.status.disabled")
+            return VernierL10n.t(hasFallbackLaunchAgent() ? "login.status.enabled" : "login.status.disabled")
         }
     }
 
@@ -397,107 +371,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     func syncLaunchAtLoginMenuItem() {
         launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled ? .on : .off
     }
-
-    // MARK: - Active Agent Run Detection
-
-    struct DeskProcessRow: Sendable {
-        let pid: Int32
-        let ppid: Int32
-        let stat: String
-        let comm: String
-    }
-
-    nonisolated private static let ignoredDeskChildProcessNames: Set<String> = [
-        "postgres", "pg_ctl", "initdb", "pg_isready", "pg_config", "pg_dump", "pg_restore", "psql",
-        "git", "git-remote-https", "git-remote-http", "ssh", "lsof", "ps", "osascript", "open", "afplay",
-    ]
-
-    nonisolated static func parseProcessTable(_ output: String) -> [DeskProcessRow] {
-        var rows: [DeskProcessRow] = []
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
-            let parts = trimmed.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
-            guard parts.count == 4, let pid = Int32(parts[0]), let ppid = Int32(parts[1]) else { continue }
-            rows.append(DeskProcessRow(pid: pid, ppid: ppid, stat: String(parts[2]), comm: String(parts[3]).trimmingCharacters(in: .whitespaces)))
-        }
-        return rows
-    }
-
-    nonisolated static func normalizedProcessName(_ comm: String) -> String {
-        URL(fileURLWithPath: comm).lastPathComponent.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "()"))
-    }
-
-    nonisolated static func countDeskChildAgentProcesses(in rows: [DeskProcessRow], appPID: Int32, bundlePath: String, resolvedBundlePath: String) -> Int {
-        let bundledDeskPaths = Set([
-            URL(fileURLWithPath: bundlePath).appendingPathComponent("Contents/Helpers/vrn-desk").path,
-            URL(fileURLWithPath: resolvedBundlePath).appendingPathComponent("Contents/Helpers/vrn-desk").path,
-        ])
-        var deskPIDs: Set<Int32> = []
-        for row in rows where !row.stat.hasPrefix("Z") {
-            let name = normalizedProcessName(row.comm)
-            if (row.ppid == appPID && name == "vrn-desk") || bundledDeskPaths.contains(row.comm) {
-                deskPIDs.insert(row.pid)
-            }
-        }
-        guard !deskPIDs.isEmpty else { return 0 }
-
-        var count = 0
-        for row in rows where deskPIDs.contains(row.ppid) && !row.stat.hasPrefix("Z") {
-            if row.comm.lowercased().hasPrefix("postgres:") { continue }
-            let name = normalizedProcessName(row.comm)
-            if !name.isEmpty && !ignoredDeskChildProcessNames.contains(name) {
-                count += 1
-            }
-        }
-        return count
-    }
-
-    nonisolated static func inspectDeskChildAgentProcessCount(appPID: Int32, bundlePath: String, resolvedBundlePath: String) -> Int {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,ppid=,stat=,comm="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            try? pipe.fileHandleForWriting.close()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            try? pipe.fileHandleForReading.close()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0, let output = String(data: data, encoding: .utf8) else { return 0 }
-            let rows = parseProcessTable(output)
-            return countDeskChildAgentProcesses(in: rows, appPID: appPID, bundlePath: bundlePath, resolvedBundlePath: resolvedBundlePath)
-        } catch {
-            try? pipe.fileHandleForWriting.close()
-            try? pipe.fileHandleForReading.close()
-            return 0
-        }
-    }
-
-    func uiReportedActiveRunsCount() -> Int {
-        windowRegistry.orderedControllers.reduce(0) { sum, controller in
-            sum + max(controller.menuActiveRunItems.count, controller.statusReportedActiveRunsCount ?? 0)
-        }
-    }
-
-    func resolveActiveAgentRunsCount() async -> Int {
-        let uiCount = uiReportedActiveRunsCount()
-        let appPID = ProcessInfo.processInfo.processIdentifier
-        let bundlePath = Bundle.main.bundlePath
-        let resolvedBundlePath = Bundle.main.bundleURL.resolvingSymlinksInPath().path
-        let procCount = await Task.detached(priority: .userInitiated) {
-            Self.inspectDeskChildAgentProcessCount(appPID: appPID, bundlePath: bundlePath, resolvedBundlePath: resolvedBundlePath)
-        }.value
-        return max(uiCount, procCount)
-    }
-
-    func formatActiveRunsCount(_ count: Int, locale: String? = nil) -> String {
-        VernierL10n.formatActiveRunsCount(count, locale: locale)
-    }
 }
-
 
 extension VernierAppDelegate {
     @objc func menuRecordConversation() {
@@ -586,15 +460,21 @@ extension VernierProjectWindowController {
     }
 }
 
-enum MeetingRecorderError: LocalizedError {
+enum MeetingRecorderError: LocalizedError, CaseIterable {
     case recordingFailed, logFailed, lineFormat, emptyLine
 
-    var errorDescription: String? {
+    var localizationKey: String {
         switch self {
-        case .recordingFailed: VernierMeetingRecorder.localized("Не удалось начать запись с микрофона.", "Could not start recording from the microphone.")
-        case .lineFormat: VernierMeetingRecorder.localized("Не удалось настроить аудиовыход.", "Could not configure system audio capture.")
-        case .emptyLine: VernierMeetingRecorder.localized("Аудиовыход не передал данные. Проверьте доступ Vernier к системному аудио.", "System audio delivered no data. Check Vernier’s system audio recording permission.")
-        case .logFailed: VernierMeetingRecorder.localized("Не удалось открыть журнал обработки.", "Could not open the transcription log.")
+        case .recordingFailed: "recorder.error.recordingFailed"
+        case .lineFormat: "recorder.error.lineFormat"
+        case .emptyLine: "recorder.error.emptyLine"
+        case .logFailed: "recorder.error.logFailed"
         }
     }
+
+    func localizedDescription(locale: String? = nil) -> String {
+        VernierL10n.t(localizationKey, locale: locale)
+    }
+
+    var errorDescription: String? { localizedDescription() }
 }

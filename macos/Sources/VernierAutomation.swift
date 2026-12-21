@@ -2,9 +2,9 @@ import AppKit
 import WebKit
 
 extension VernierAppDelegate {
-    func automationWarning(_ english: String, _ russian: String) {
+    func automationWarning(_ key: String, locale: String? = nil) {
         let alert = NSAlert()
-        alert.messageText = VernierL10n.currentLocale() == "ru" ? russian : english
+        alert.messageText = VernierL10n.t(key, locale: locale)
         presentAlert(alert)
     }
 
@@ -14,8 +14,7 @@ extension VernierAppDelegate {
                 ?? chooseAutomationProject(for: request) else {
             if let shareID { declineDraft(shareID) }
             else if request.project != nil {
-                automationWarning("This project is unavailable. Open its folder in Vernier first.",
-                                  "Проект недоступен. Сначала откройте его папку в Vernier.")
+                automationWarning("automation.warning.projectUnavailable")
             }
             return
         }
@@ -45,8 +44,7 @@ extension VernierAppDelegate {
             } else if let shareID {
                 self.declineDraft(shareID)
             } else {
-                self.automationWarning("Desk could not accept this command. Check the project and try again.",
-                                       "Стол не принял команду. Проверьте проект и повторите попытку.")
+                self.automationWarning("automation.warning.commandRejected")
             }
         }
     }
@@ -85,7 +83,7 @@ extension VernierAppDelegate {
             guard let id = (sheet as? String).flatMap(VernierRoute.sheetTask),
                   let url = VernierRoute(.task(id), project: VernierRoute.projectKey(controller.registryKey)).url
             else {
-                automationWarning("Select a task first.", "Сначала выберите задачу.")
+                automationWarning("automation.warning.selectTaskFirst")
                 return
             }
             NSPasteboard.general.clearContents()
@@ -120,14 +118,11 @@ extension VernierAppDelegate {
     }
 
     private func declineDraft(_ id: String) {
-        let ru = VernierL10n.currentLocale() == "ru"
         let alert = NSAlert()
-        alert.messageText = ru ? "Не удалось передать черновик в проект." : "Could not deliver the draft to the project."
-        alert.informativeText = ru
-            ? "Проверьте проект и вложения (до 8 файлов, всего 10 МиБ). Оставленный черновик вернётся при переключении в Vernier."
-            : "Check the project and files (up to 8 files, 10 MiB total). Keep the draft to retry when you return to Vernier."
-        alert.addButton(withTitle: ru ? "Оставить" : "Keep")
-        alert.addButton(withTitle: ru ? "Удалить черновик" : "Discard Draft").hasDestructiveAction = true
+        alert.messageText = VernierL10n.t("automation.draft.failedTitle")
+        alert.informativeText = VernierL10n.t("automation.draft.failedMessage")
+        alert.addButton(withTitle: VernierL10n.t("automation.draft.keep"))
+        alert.addButton(withTitle: VernierL10n.t("automation.draft.discard")).hasDestructiveAction = true
         presentAlert(alert) { [weak self] response in
             if response == .alertSecondButtonReturn { self?.finishDraft(id) }
             else { self?.finishDraft(id, deferUntilActive: true) }

@@ -427,12 +427,56 @@ private func testGlobalShortcutMenu() throws {
         try XCTAssertEqual(choices.items.compactMap { $0.representedObject as? String }, SearchShortcut.allCases.map(\.rawValue))
         try XCTAssertTrue(choices.items.allSatisfy { $0.target === delegate })
         try XCTAssertEqual(choices.items.filter { $0.state == .on }.count, 1)
+        try XCTAssertEqual(choices.title, VernierL10n.t("menu.desk.globalSearch", locale: locale))
+        try XCTAssertEqual(copy.title, VernierL10n.t("menu.desk.copyTaskLink", locale: locale))
         if locale == "ru" {
             try XCTAssertEqual(choices.title, "Глобальный поиск")
             try XCTAssertEqual(copy.title, "Скопировать ссылку на задачу")
         }
     }
     print("PASS global shortcuts, menu and preferences")
+}
+
+private func testNativeModuleLocalizationAndProcessProbe() throws {
+    let requiredKeys = [
+        "automation.warning.globalShortcutUnavailable",
+        "automation.warning.shortcutUnavailable",
+        "automation.warning.projectUnavailable",
+        "automation.warning.commandRejected",
+        "automation.warning.selectTaskFirst",
+        "automation.draft.failedTitle",
+        "automation.draft.failedMessage",
+        "automation.draft.keep",
+        "automation.draft.discard",
+        "menu.desk.copyTaskLink",
+        "menu.desk.globalSearch",
+        "recorder.error.recordingFailed",
+        "recorder.error.lineFormat",
+        "recorder.error.emptyLine",
+        "recorder.error.logFailed",
+        "liveAgents.panel", "liveAgents.pin", "liveAgents.empty", "liveAgents.open",
+        "liveAgents.editor", "liveAgents.changes", "liveAgents.result", "liveAgents.remind",
+    ]
+    for locale in VernierL10n.supportedLocales {
+        for key in requiredKeys {
+            let value = VernierL10n.t(key, locale: locale)
+            try XCTAssertTrue(value != key && !value.isEmpty, "translated \(key) for \(locale)")
+            if locale != "en" {
+                try XCTAssertTrue(value != VernierL10n.t(key, locale: "en"), "\(key) localized for \(locale)")
+            }
+        }
+        let live = LiveAgentLabels.localized(locale)
+        try XCTAssertEqual(live.panel, VernierL10n.t("liveAgents.panel", locale: locale))
+        try XCTAssertEqual(live.remind, VernierL10n.t("liveAgents.remind", locale: locale))
+        for error in MeetingRecorderError.allCases {
+            try XCTAssertEqual(error.localizedDescription(locale: locale), VernierL10n.t(error.localizationKey, locale: locale))
+        }
+    }
+    let ps = "100 10 S /Applications/Vernier.app/Contents/Helpers/vrn-desk\n101 100 S /usr/local/bin/claude\n102 100 Z /usr/local/bin/codex\n103 100 S postgres: writer\n104 100 S /usr/bin/git\n"
+    let rows = VernierAgentProcessProbe.parseProcessTable(ps)
+    try XCTAssertEqual(rows.count, 5, "parsed process table rows")
+    try XCTAssertEqual(VernierAgentProcessProbe.countDeskChildAgentProcesses(in: rows, appPID: 10, bundlePath: "/Applications/Vernier.app", resolvedBundlePath: "/Applications/Vernier.app"), 1)
+    print("PASS native module 9-locale coverage and agent process probe")
 }
 
 @MainActor
@@ -526,6 +570,7 @@ struct LocalizationTests {
         try testXCStringsAndInfoPlist(xcstringsPath: xcstringsPath, plistPath: plistPath)
         try testNativeMenusAndBootScreenHTML()
         try testGlobalShortcutMenu()
+        try testNativeModuleLocalizationAndProcessProbe()
         if CommandLine.arguments.dropFirst(3).first == "--menus-only" { return }
         try testNativeProjectMenu()
         try await testWKWebViewLocaleBridgeAndSync()
