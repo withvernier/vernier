@@ -11,6 +11,7 @@ private func label(_ size: CGFloat, _ weight: NSFont.Weight = .regular, secondar
 
 /// Only the panel samples the windows beneath it. Keep text and controls opaque.
 final class SearchBackdrop: NSVisualEffectView {
+    static let cornerRadius: CGFloat = 18
     private let tint = NSBox()
 
     init() {
@@ -18,12 +19,17 @@ final class SearchBackdrop: NSVisualEffectView {
         blendingMode = .behindWindow
         material = .sidebar
         state = .active
+        maskImage = Self.roundedMask(radius: Self.cornerRadius)
         wantsLayer = true
-        layer?.cornerRadius = 18
+        layer?.cornerRadius = Self.cornerRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         tint.boxType = .custom
         tint.borderWidth = 0
+        tint.wantsLayer = true
+        tint.layer?.cornerRadius = Self.cornerRadius
+        tint.layer?.cornerCurve = .continuous
+        tint.layer?.masksToBounds = true
         tint.frame = bounds
         tint.autoresizingMask = [.width, .height]
         addSubview(tint)
@@ -32,6 +38,18 @@ final class SearchBackdrop: NSVisualEffectView {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
         refreshContrast()
+    }
+
+    private static func roundedMask(radius: CGFloat) -> NSImage {
+        let side = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
     }
 
     required init?(coder: NSCoder) { nil }

@@ -115,6 +115,8 @@ struct SpotlightTests {
         }
         try XCTAssertTrue(glass.blendingMode == .behindWindow && glass.material == .sidebar && glass.state == .active)
         try XCTAssertTrue(!ui.panel.isOpaque && ui.panel.alphaValue == 1 && glass.layer?.masksToBounds == true)
+        let mask = try XCTUnwrap(glass.maskImage)
+        try XCTAssertTrue(mask.resizingMode == .stretch && mask.capInsets.top == SearchBackdrop.cornerRadius)
         try XCTAssertTrue(tint.frame == glass.bounds && glass.bounds.width < screen.width)
         glass.setContrast(opaque: false, highContrast: false)
         let normal = tint.fillColor.alphaComponent

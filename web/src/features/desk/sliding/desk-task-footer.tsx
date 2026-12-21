@@ -130,6 +130,9 @@ function MergeCleanupSplitMenu({
   onToggleCleanup: () => void;
 }) {
   const primary = primaryBtnProps(approveDisabled);
+  const splitDividerClass = approveDisabled
+    ? "border-l border-l-border"
+    : "border-l border-l-primary-foreground/20";
   return (
     <Menu>
       <MenuTrigger
@@ -140,7 +143,7 @@ function MergeCleanupSplitMenu({
             disabled={approveDisabled}
             aria-label={t("sheet.caliperCleanupWorktree")}
             data-merge-options-trigger="true"
-            className={[primary.className, "rounded-l-none border-l border-primary-foreground/20 px-1.5"].filter(Boolean).join(" ")}
+            className={[primary.className, "rounded-l-none px-1.5", splitDividerClass].filter(Boolean).join(" ")}
           >
             <ChevronDown className="size-3" />
           </Button>
@@ -210,7 +213,7 @@ function MergeActionButton({
       data-merge-pending={isMerging ? "true" : undefined}
       title={title}
       onClick={onClick}
-      className={[primary.className, showCleanupSplit ? "rounded-r-none" : ""].filter(Boolean).join(" ") || undefined}
+      className={[primary.className, showCleanupSplit ? "rounded-r-none border-r-0" : ""].filter(Boolean).join(" ") || undefined}
     >
       {approveIcon}
       {label}

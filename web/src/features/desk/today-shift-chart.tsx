@@ -19,6 +19,7 @@ const DEFAULT_SVG_W = 880;
 const SVG_H = 228;
 const PAD_L = 40;
 const PAD_R = 40;
+const PLOT_PAD_X = 28;
 const PAD_T = 18;
 const PAD_B = 30;
 const PLOT_H = SVG_H - PAD_T - PAD_B;
@@ -60,7 +61,7 @@ function buildStepPaths(
 ): { linePath: string; areaPath: string } {
   if (buckets.length === 0) return { linePath: "", areaPath: "" };
   const safeMax = Math.max(1, maxVal);
-  const toX = (ts: number) => PAD_L + ((ts - from) / span) * plotWidth;
+  const toX = (ts: number) => PLOT_PAD_X + ((ts - from) / span) * plotWidth;
   const toY = (v: number) => PAD_T + PLOT_H - (Math.min(v, safeMax) / safeMax) * PLOT_H;
   const baseY = PAD_T + PLOT_H;
 
@@ -90,18 +91,30 @@ function buildAxisTicks(from: number, to: number, count = 6): number[] {
 
 function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>, fallback: number): number {
   const [width, setWidth] = React.useState(fallback);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const sync = () => {
-      const next = Math.round(el.getBoundingClientRect().width);
-      if (next >= 240) setWidth((cur) => (cur === next ? cur : next));
+    const apply = (raw: number) => {
+      const next = Math.round(raw);
+      if (next >= 200) setWidth((cur) => (cur === next ? cur : next));
     };
+    const sync = () => apply(el.clientWidth || el.getBoundingClientRect().width);
     sync();
-    if (typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(sync);
-    obs.observe(el);
-    return () => obs.disconnect();
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync) : 0;
+    const obs = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver((entries) => {
+          const w = entries[0]?.contentRect?.width;
+          if (typeof w === "number" && w > 0) apply(w);
+          else sync();
+        })
+      : null;
+    obs?.observe(el);
+    window.addEventListener("resize", sync);
+    return () => {
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      obs?.disconnect();
+      window.removeEventListener("resize", sync);
+    };
   }, [ref]);
   return width;
 }
@@ -121,7 +134,7 @@ function resolveSvgClientX(
     pt.x = clientX;
     pt.y = 0;
     const svgX = pt.matrixTransform(ctm.inverse()).x;
-    const ratio = Math.max(0, Math.min(1, (svgX - PAD_L) / plotW));
+    const ratio = Math.max(0, Math.min(1, (svgX - PLOT_PAD_X) / plotW));
     return Math.round(from + ratio * span);
   }
   return mapPointerToTimelineTs({
@@ -129,8 +142,8 @@ function resolveSvgClientX(
     rect: svg.getBoundingClientRect(),
     svgWidth: svgW,
     svgHeight: SVG_H,
-    padLeft: PAD_L,
-    padRight: PAD_R,
+    padLeft: PLOT_PAD_X,
+    padRight: PLOT_PAD_X,
     from,
     to,
   });
@@ -148,26 +161,27 @@ function ShiftSvgPlot(props: {
   const draggingRef = React.useRef(false);
   const svgW = useContainerWidth(containerRef, DEFAULT_SVG_W);
 
-  const plotW = Math.max(1, svgW - PAD_L - PAD_R);
+  const plotW = Math.max(1, svgW - PLOT_PAD_X * 2);
   const span = Math.max(1, model.to - model.from);
   const agentScale = Math.max(1, model.maxAgents);
   const commitScale = Math.max(1, model.maxCommits10m);
+  const tickCount = svgW < 520 ? 4 : svgW > 1100 ? 8 : 6;
 
   const paths = React.useMemo(
     () => ({
       agents: buildStepPaths(model.buckets, model.from, span, agentScale, plotW, (b) => b.concurrentAgents),
       commits: buildStepPaths(model.buckets, model.from, span, commitScale, plotW, (b) => b.commitsWindow10m),
-      xTicks: buildAxisTicks(model.from, model.to, 6),
+      xTicks: buildAxisTicks(model.from, model.to, tickCount),
     }),
-    [model.buckets, model.from, model.to, span, agentScale, commitScale, plotW],
+    [model.buckets, model.from, model.to, span, agentScale, commitScale, plotW, tickCount],
   );
 
-  const cursorX = PAD_L + ((sample.ts - model.from) / span) * plotW;
+  const cursorX = PLOT_PAD_X + ((sample.ts - model.from) / span) * plotW;
   const cursorAgentY = PAD_T + PLOT_H - (Math.min(sample.concurrentAgents, agentScale) / agentScale) * PLOT_H;
   const cursorCommitY = PAD_T + PLOT_H - (Math.min(sample.commitsWindow10m, commitScale) / commitScale) * PLOT_H;
   const peakX =
     model.kpi.peakTs !== null && model.kpi.peakTs >= model.from && model.kpi.peakTs <= model.to
-      ? PAD_L + ((model.kpi.peakTs - model.from) / span) * plotW
+      ? PLOT_PAD_X + ((model.kpi.peakTs - model.from) / span) * plotW
       : null;
   const peakY =
     model.kpi.peakConcurrency > 0
@@ -207,14 +221,14 @@ function ShiftSvgPlot(props: {
           const y = PAD_T + PLOT_H * (1 - ratio);
           return (
             <g key={ratio}>
-              <line x1={PAD_L} x2={svgW - PAD_R} y1={y} y2={y} stroke="currentColor" strokeOpacity={ratio === 0 ? 0.18 : 0.08} strokeDasharray={ratio === 0 ? undefined : "3 4"} />
-              <text x={PAD_L - 8} y={y + 3} textAnchor="end" className="fill-emerald-600 dark:fill-emerald-400 font-mono text-[10px]">{Math.round(agentScale * ratio)}</text>
-              <text x={svgW - PAD_R + 8} y={y + 3} textAnchor="start" className="fill-amber-600 dark:fill-amber-400 font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
+              <line x1={PLOT_PAD_X} x2={svgW - PLOT_PAD_X} y1={y} y2={y} stroke="currentColor" strokeOpacity={ratio === 0 ? 0.18 : 0.08} strokeDasharray={ratio === 0 ? undefined : "3 4"} />
+              <text x={PLOT_PAD_X - 6} y={y + 3} textAnchor="end" className="fill-emerald-600 dark:fill-emerald-400 font-mono text-[10px]">{Math.round(agentScale * ratio)}</text>
+              <text x={svgW - PLOT_PAD_X + 6} y={y + 3} textAnchor="start" className="fill-amber-600 dark:fill-amber-400 font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
             </g>
           );
         })}
         {paths.xTicks.map((tickTs, idx) => (
-          <text key={`${tickTs}-${idx}`} x={PAD_L + ((tickTs - model.from) / span) * plotW} y={SVG_H - 8} textAnchor={idx === 0 ? "start" : idx === paths.xTicks.length - 1 ? "end" : "middle"} className="fill-muted-foreground font-mono text-[10px]">
+          <text key={`${tickTs}-${idx}`} x={PLOT_PAD_X + ((tickTs - model.from) / span) * plotW} y={SVG_H - 8} textAnchor={idx === 0 ? "start" : idx === paths.xTicks.length - 1 ? "end" : "middle"} className="fill-muted-foreground font-mono text-[10px]">
             {formatClockHM(tickTs)}
           </text>
         ))}
@@ -394,7 +408,7 @@ export function TodayShiftChart({
 
       <ShiftSvgPlot model={model} sample={sample} onScrubTs={setCursorTs} />
 
-      <div className="mt-1.5 px-[40px]">
+      <div className="mt-1.5 px-[28px]">
         <input
           type="range"
           min={model.from}

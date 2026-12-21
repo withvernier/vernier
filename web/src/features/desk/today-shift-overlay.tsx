@@ -286,7 +286,7 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
     <motion.div
       key="overlay-today" role="dialog" aria-modal="true" aria-label={tr("today.shift.title")} data-today-shift-overlay="true"
       variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit" onClick={(e) => e.stopPropagation()}
-      className="flex h-full w-full max-w-[1080px] flex-col overflow-hidden"
+      className="flex h-full w-full max-w-[1600px] flex-col overflow-hidden"
     >
       <OverlayHeader
         icon={<CalendarClock className="size-4 text-emerald-600 dark:text-emerald-400" />}
