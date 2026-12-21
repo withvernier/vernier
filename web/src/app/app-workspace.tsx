@@ -2,6 +2,7 @@ import * as React from "react";
 import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
 import { SlidingDesk } from "@/features/desk/sliding-desk";
 import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
+import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
 import { OnboardingController } from "@/features/onboarding/onboarding-dialog";
 import { setHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
@@ -262,6 +263,7 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     activeOverlay,
     closeOverlay,
     setActiveOverlay,
+    setNewTaskOpen,
     desk,
     scope,
     pendingCount,
@@ -281,6 +283,24 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     openKnowledgeSheet,
     openStreamSheet,
   } = navigation;
+  const handleCreateFrictionTask = React.useCallback(
+    (draft: FrictionTaskDraft) => {
+      closeOverlay();
+      if (typeof window !== "undefined") {
+        const event = new CustomEvent("vernier:compose", {
+          cancelable: true,
+          detail: { title: draft.title, body: draft.body, files: [] },
+        });
+        window.dispatchEvent(event);
+        if (!event.defaultPrevented) {
+          setNewTaskOpen(true);
+        }
+        return;
+      }
+      setNewTaskOpen(true);
+    },
+    [closeOverlay, setNewTaskOpen],
+  );
   return (
     <DeskOverlayStage
       mode={activeOverlay}
@@ -304,6 +324,7 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
         openStreamSheet();
       }}
       onRefresh={desk.refresh}
+      onCreateFrictionTask={handleCreateFrictionTask}
       chiefChatDraft={navigation.persistedChiefChatDraft}
       onChiefChatDraftChange={navigation.persistChiefChatDraft}
     />
