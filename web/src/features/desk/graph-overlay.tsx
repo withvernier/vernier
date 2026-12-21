@@ -20,6 +20,7 @@ import {
   type GraphEdge, type GraphLens, type GraphNode, type KindLensPresetId,
   type NodeKind, type RealityGraph,
 } from "@/lib/reality-graph";
+import { computeWorkingSetProjection, filterGraphToWorkingSet } from "@/lib/reality-graph/working-set";
 import type { StreamEntity } from "@/lib/stream-items";
 
 export { buildGraphBezier } from "@/features/desk/graph-overlay-canvas";
@@ -174,6 +175,7 @@ export function useAdrCoverageSpotlight(
 }
 
 function useGraphArchifyTools(graph: RealityGraph, preferredAnchorId: string | null) {
+  const [workingSetOnly, setWorkingSetOnly] = React.useState(false);
   const [kindPreset, setKindPreset] = React.useState<KindLensPresetId | "custom">("all");
   const [allowedKinds, setAllowedKinds] = React.useState<Set<NodeKind>>(() => new Set(ALL_NODE_KINDS));
   const [reachMode, setReachMode] = React.useState<GraphReachMode>("all");
@@ -188,9 +190,26 @@ function useGraphArchifyTools(graph: RealityGraph, preferredAnchorId: string | n
     return ALL_NODE_KINDS.filter((k) => present.has(k));
   }, [graph]);
 
+  const workingSetSeedId =
+    inspectedNodeId && graph.nodesById.has(inspectedNodeId)
+      ? inspectedNodeId
+      : preferredAnchorId && graph.nodesById.has(preferredAnchorId)
+        ? preferredAnchorId
+        : null;
+
+  const workingSetProjection = React.useMemo(
+    () => (workingSetOnly ? computeWorkingSetProjection(graph, workingSetSeedId ? [workingSetSeedId] : [], { hops: 1, includeActiveWork: true }) : null),
+    [graph, workingSetOnly, workingSetSeedId],
+  );
+
+  const workingSetGraph = React.useMemo(
+    () => (workingSetOnly && workingSetProjection?.hasSeeds ? filterGraphToWorkingSet(graph, workingSetProjection) : graph),
+    [graph, workingSetOnly, workingSetProjection],
+  );
+
   const filteredGraph = React.useMemo(
-    () => (kindPreset === "all" ? graph : filterByKindLens(graph, allowedKinds).graph),
-    [graph, kindPreset, allowedKinds],
+    () => (kindPreset === "all" ? workingSetGraph : filterByKindLens(workingSetGraph, allowedKinds).graph),
+    [workingSetGraph, kindPreset, allowedKinds],
   );
 
   const reachRootId = React.useMemo(() => {
@@ -251,7 +270,14 @@ function useGraphArchifyTools(graph: RealityGraph, preferredAnchorId: string | n
     }
   }, [effectiveRouteSourceId, routeTargetId]);
 
+  const toggleWorkingSet = React.useCallback(() => {
+    setWorkingSetOnly((prev) => !prev);
+  }, []);
+
+  const workingSetHiddenCount = workingSetOnly && workingSetProjection?.hasSeeds ? workingSetProjection.hiddenNodeCount : 0;
+
   return {
+    workingSetOnly, workingSetHiddenCount, toggleWorkingSet,
     availableKinds, kindPreset, allowedKinds, filteredGraph,
     reachMode, setReachMode, reachRootId, reachResult, setInspectedNodeId,
     routeActive, effectiveRouteSourceId, routeTargetId, routeResult,
@@ -432,6 +458,8 @@ function GraphOverlayPanel(props: {
           routeResult={archify.routeResult}
           routePathLabels={(archify.routeResult?.nodePath ?? []).map((id) => shortNodeLabel(activeGraph, id))}
           onToggleRouteProbe={archify.toggleRouteProbe} onClearRouteProbe={archify.clearRouteProbe}
+          workingSetOnly={archify.workingSetOnly} workingSetHiddenCount={archify.workingSetHiddenCount}
+          onToggleWorkingSet={archify.toggleWorkingSet}
         />
       )}
       {adrSpotlight.open && viewMode !== "http" && (
