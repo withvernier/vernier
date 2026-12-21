@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -280,7 +281,10 @@ func (s *DeskCoordinatorSupervisor) PrepareDispatchLaunch(ctx context.Context, d
 	}
 	return preparedDispatchLaunch{
 		repo: repo, q: q,
-		spec: managedDispatchSpec{isolation: iso, dispatch: d, profile: profile, taskID: taskID, binPath: binPath, repoPath: repo.Path},
+		spec: managedDispatchSpec{
+			isolation: iso, dispatch: d, profile: profile, taskID: taskID, binPath: binPath, repoPath: repo.Path,
+			allowedPaths: slices.Clone(d.Paths),
+		},
 	}, nil
 }
 
@@ -308,6 +312,7 @@ func (s *DeskCoordinatorSupervisor) RegisterAndLaunchDispatch(
 		}
 		return err
 	}
+	spec.allowedPaths = resolveDispatchAllowedPaths(ctx, launch.q, spec.dispatch, spec.taskID, spec.workRunID)
 	rollback := func() {
 		s.app.StopRunnerWorkRunBestEffort(spec.taskID, spec.workRunID, spec.holder)
 		cleanupWorktree()
@@ -441,3 +446,23 @@ func (launch *preparedDispatchLaunch) SetWorktree(path, branch, sha string, resu
 }
 func (launch preparedDispatchLaunch) Isolated() bool     { return launch.spec.isolation != nil }
 func (launch preparedDispatchLaunch) BinaryPath() string { return launch.spec.binPath }
+
+func resolveDispatchAllowedPaths(ctx context.Context, q *dbgen.Queries, d CoordinatorDispatch, taskID string, workRunID int64) []string {
+	if len(d.Paths) > 0 {
+		return slices.Clone(d.Paths)
+	}
+	if q == nil || workRunID <= 0 || strings.TrimSpace(taskID) == "" || strings.TrimSpace(d.PartKey) == "" {
+		return nil
+	}
+	row, err := q.RunGetActiveBinding(ctx, dbgen.RunGetActiveBindingParams{
+		ID: workRunID, TaskID: taskID, Part: d.PartKey,
+	})
+	if err != nil || len(row.Paths) == 0 {
+		return nil
+	}
+	var paths []string
+	if err := json.Unmarshal(row.Paths, &paths); err != nil || len(paths) == 0 {
+		return nil
+	}
+	return paths
+}

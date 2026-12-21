@@ -23,9 +23,11 @@ const (
 	ParserCodexJSONL  = "codex_jsonl"
 	ParserClaudeJSONL = "claude_jsonl"
 	ParserText        = "text"
+	ParserACP         = "acp"
 
 	PromptModeStdin = "stdin"
 	PromptModeArg   = "arg"
+	PromptModeACP   = "acp"
 
 	HookStatusReady         = "ready"
 	HookStatusNotConfigured = "not_configured"
@@ -329,10 +331,10 @@ func ValidateRunnersConfig(cfg RunnersConfig) error {
 		if strings.TrimSpace(prof.Binary) == "" {
 			return fmt.Errorf("runner profile %q: binary is required", id)
 		}
-		if prof.Parser != "" && prof.Parser != ParserCodexJSONL && prof.Parser != ParserClaudeJSONL && prof.Parser != ParserText {
+		if prof.Parser != "" && prof.Parser != ParserCodexJSONL && prof.Parser != ParserClaudeJSONL && prof.Parser != ParserText && prof.Parser != ParserACP {
 			return fmt.Errorf("runner profile %q: unsupported parser %q", id, prof.Parser)
 		}
-		if prof.PromptMode != "" && prof.PromptMode != PromptModeStdin && prof.PromptMode != PromptModeArg {
+		if prof.PromptMode != "" && prof.PromptMode != PromptModeStdin && prof.PromptMode != PromptModeArg && prof.PromptMode != PromptModeACP {
 			return fmt.Errorf("runner profile %q: unsupported prompt_mode %q", id, prof.PromptMode)
 		}
 		for _, k := range prof.EnvAllow {

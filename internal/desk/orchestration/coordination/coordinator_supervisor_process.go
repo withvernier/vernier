@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ type managedDispatchSpec struct {
 	wtPath          string
 	branch          string
 	baseSHA         string
+	allowedPaths    []string
 	prompt          string
 	resumeSessionID string
 	resumed         bool
@@ -92,9 +94,13 @@ func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSp
 	}
 	var sessionRecorded atomic.Bool
 	initialSessionID := strings.TrimSpace(spec.resumeSessionID)
+	allowedPaths := slices.Clone(spec.allowedPaths)
+	if len(allowedPaths) == 0 && len(d.Paths) > 0 {
+		allowedPaths = slices.Clone(d.Paths)
+	}
 	proc, err := coordinator.StartProcess(context.Background(), coordinator.StartProcessOptions{
 		Isolation: spec.isolation, Binary: spec.binPath, Profile: spec.profile, WorkDir: spec.wtPath, Prompt: spec.prompt,
-		ResumeSessionID: initialSessionID, ExtraEnv: extraEnv, StopGrace: s.stopGrace,
+		ResumeSessionID: initialSessionID, AllowedPaths: allowedPaths, ExtraEnv: extraEnv, StopGrace: s.stopGrace,
 		OnRawLine: func(stream coordinator.StreamKind, line string) {
 			spec.logStream.Append(stream, line)
 			wd.Heartbeat()
@@ -397,6 +403,7 @@ func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDisp
 	fallbackAD, err := s.launchManagedDispatch(managedDispatchSpec{
 		dispatch: d, profile: meta.profile, binPath: meta.binPath, taskID: ad.taskID, workRunID: ad.workRunID,
 		holder: ad.holder, repoPath: ad.repoPath, wtPath: ad.worktreePath, branch: ad.branch, baseSHA: ad.baseSHA,
+		allowedPaths: resolveDispatchAllowedPaths(ctx, q, d, ad.taskID, ad.workRunID),
 		prompt: prompt, resumeSessionID: "", resumed: true, logStream: ad.logStream,
 	})
 	if err != nil {
