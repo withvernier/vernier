@@ -16,11 +16,7 @@ import {
   LiveBinaryStaleIndicator,
 } from "@/app/binary-stale-banner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  ControlLevelSwitcherView,
-  HedwigCalibrationIndicator,
-  resolveHedwigStatus,
-} from "@/features/coordinator/control-level-switcher";
+import { ControlLevelSwitcherView } from "@/features/coordinator/control-level-switcher";
 import { BatchBlrdPreview } from "@/features/desk/batch-merge-dialog";
 import {
   buildDecideBatchPayload,
@@ -534,30 +530,34 @@ describe("BLRD merge-batch plan preview & Hedwig live calibration indicator", ()
       rubber_stamp_risk: "high", cooldown_recommended: true, degraded: true,
       reasons: ["rubber_stamp_high", "cooldown_recommended"],
     };
-    expect(resolveHedwigStatus(baseHedwig)).toBe("insufficient");
-    expect(resolveHedwigStatus(okHedwig)).toBe("ok");
-    expect(resolveHedwigStatus(degradedHedwig)).toBe("degraded");
 
-    const html = renderToStaticMarkup(
-      React.createElement(
-        TooltipProvider, null,
-        React.createElement(HedwigCalibrationIndicator, { hedwig: baseHedwig }),
-        React.createElement(HedwigCalibrationIndicator, { hedwig: okHedwig }),
-        React.createElement(ControlLevelSwitcherView, {
-          autonomy: {
-            control_level: "a2", autonomy_mode: "semi_auto", audit_sample_pct: 10, merge_veto_seconds: 15,
-            pending_merges: [], recent_merges: [], audit_log: [], rev: 5, hedwig: degradedHedwig,
-          },
-          enabled: true, busyAction: null, onSelectLevel: () => {},
-        }),
-      ),
-    );
-    expect(html).toContain('data-hedwig-status="insufficient"');
-    expect(html).toContain('data-hedwig-status="ok"');
-    expect(html).toContain('data-hedwig-status="degraded"');
-    expect(html).toContain("Hedwig no data");
-    expect(html).toContain("Hedwig OK");
-    expect(html).toContain("Hedwig degraded");
-    expect(html).not.toMatch(CYRILLIC_RE);
+    const renderWithHedwig = (hedwig: HedwigLiveSummary) =>
+      renderToStaticMarkup(
+        React.createElement(
+          TooltipProvider, null,
+          React.createElement(ControlLevelSwitcherView, {
+            autonomy: {
+              control_level: "a2", autonomy_mode: "semi_auto", audit_sample_pct: 10, merge_veto_seconds: 15,
+              pending_merges: [], recent_merges: [], audit_log: [], rev: 5, hedwig,
+            },
+            enabled: true, busyAction: null, onSelectLevel: () => {},
+          }),
+        ),
+      );
+
+    const insufficientHtml = renderWithHedwig(baseHedwig);
+    const okHtml = renderWithHedwig(okHedwig);
+    const degradedHtml = renderWithHedwig(degradedHedwig);
+
+    expect(insufficientHtml).toContain('data-control-level-switcher="true"');
+    expect(insufficientHtml).not.toContain("data-hedwig-indicator");
+    expect(insufficientHtml).not.toContain("Hedwig no data");
+    expect(okHtml).toContain('data-control-level-current="a2"');
+    expect(okHtml).not.toContain("data-hedwig-indicator");
+    expect(okHtml).not.toContain("Hedwig OK");
+    expect(degradedHtml).toContain('data-control-level-current="a2"');
+    expect(degradedHtml).not.toContain("data-hedwig-indicator");
+    expect(degradedHtml).not.toContain("Hedwig degraded");
+    expect(degradedHtml).not.toMatch(CYRILLIC_RE);
   });
 });

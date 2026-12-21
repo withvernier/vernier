@@ -166,7 +166,6 @@ interface GraphOverlayPanelProps {
   canvasScrollRef: React.RefObject<HTMLDivElement | null>;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onViewModeChange: (next: GraphViewMode) => void;
-  onLensChange?: (next: GraphLens) => void;
   onZoomChange: (next: "in" | "out" | "resetOrFit" | "fit") => void;
   onWheelZoom: (deltaY: number) => void;
   onSearchQueryChange: (next: string) => void;
@@ -258,8 +257,7 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
       <GraphOverlayHeader
         embedded={embedded} nodeCount={scene.nodes.length} edgeCount={scene.edges.length}
         hiddenArchiveCount={scene.hiddenArchiveCount} viewMode={viewMode} hasWavesData={hasWavesData}
-        effectiveLens={sceneState.effectiveLens} onViewModeChange={props.onViewModeChange}
-        onLensChange={props.onLensChange} onClose={onClose}
+        onViewModeChange={props.onViewModeChange} onClose={onClose}
       />
       {viewMode !== "http" && viewMode !== "waves" && (
         <GraphArchifyToolbar
@@ -320,7 +318,7 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
 }
 
 export function GraphOverlay({
-  open, graph, sheets, focusedSheetId, entities, docs, lens, onLensChange,
+  open, graph, sheets, focusedSheetId, entities, docs, lens,
   onClose, onSelectNode, onOpenEntity, embedded = false,
 }: GraphOverlayProps) {
   const hasWavesData = Boolean(entities && entities.length > 0);
@@ -391,7 +389,7 @@ export function GraphOverlay({
       searchQuery={searchQuery} kindLensOpen={kindLensOpen} sceneState={sceneState}
       adrSpotlight={adrSpotlight} archify={archify} entities={entities} docs={docs}
       canvasScrollRef={canvasScrollRef} searchInputRef={searchInputRef}
-      onViewModeChange={setViewMode} onLensChange={onLensChange}
+      onViewModeChange={setViewMode}
       onZoomChange={handleZoomChange} onWheelZoom={handleWheelZoom}
       onSearchQueryChange={setSearchQuery} onSubmitSearch={handleSubmitSearch}
       onKindLensOpenChange={setKindLensOpen} onHoverNode={setHoveredNodeId}
