@@ -3,15 +3,10 @@ package runtime
 import (
 	"cmp"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
-
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/gitcheck"
 )
 
 // WaveConventionSpec defines the inputs for building a deterministic Shared Convention Block.
@@ -147,10 +142,6 @@ func DiagnoseWaveParallelism(specs []WaveWorkerSpec) WaveDiagnostic {
 	if len(workers) == 0 {
 		return WaveDiagnostic{}
 	}
-	labels := make([]string, len(workers))
-	for i, w := range workers {
-		labels[i] = w.label
-	}
 
 	overlaps, overlapEdges := detectWaveOverlaps(workers)
 	coupling, coupledEdges, commonDirs, allSmall, avgPaths, writeCount := analyzePackageCoupling(workers)
@@ -163,23 +154,23 @@ func DiagnoseWaveParallelism(specs []WaveWorkerSpec) WaveDiagnostic {
 			"обнаружены перекрытия путей (%d) между воркерами; разнесите конфликтующие задачи на последовательные слои DAG",
 			len(overlaps),
 		)
-		diag.SuggestedLayers = buildSuggestedLayers(labels, overlapEdges)
+		diag.SuggestedLayers = buildSuggestedLayers(workers, overlapEdges)
 	case writeCount >= 2 && allSmall && len(commonDirs) > 0:
 		diag.RecommendSequential = true
 		diag.Reason = fmt.Sprintf(
 			"избыточный параллелизм: %d малых воркеров (<=2 файлов) работают в одном пакете (%s); рекомендуется последовательное выполнение",
 			writeCount, strings.Join(commonDirs, ", "),
 		)
-		diag.SuggestedLayers = buildSuggestedLayers(labels, coupledEdges)
+		diag.SuggestedLayers = buildSuggestedLayers(workers, coupledEdges)
 	case writeCount >= 2 && (coupling >= 0.75 || (coupling >= 0.5 && avgPaths <= 3.0)):
 		diag.RecommendSequential = true
 		diag.Reason = fmt.Sprintf(
 			"высокая связанность пакетов (%.0f%% пар воркеров делят общие каталоги); рекомендуется разделить волну на последовательные слои DAG",
 			coupling*100,
 		)
-		diag.SuggestedLayers = buildSuggestedLayers(labels, coupledEdges)
+		diag.SuggestedLayers = buildSuggestedLayers(workers, coupledEdges)
 	default:
-		diag.SuggestedLayers = buildSuggestedLayers(labels, nil)
+		diag.SuggestedLayers = buildSuggestedLayers(workers, nil)
 	}
 	return diag
 }
@@ -250,24 +241,24 @@ func canonicalizeWorkers(specs []WaveWorkerSpec) []canonicalWorker {
 		)
 	})
 
-	counts := make(map[string]int, len(out))
+	used := make(map[string]bool, len(out))
 	for i := range out {
 		base := out[i].holder
 		if base == "" {
 			base = fmt.Sprintf("worker-%d", i+1)
 		}
-		counts[base]++
-		if counts[base] == 1 {
-			out[i].label = base
-		} else {
-			out[i].label = fmt.Sprintf("%s#%d", base, counts[base])
+		label := base
+		for suffix := 2; used[label]; suffix++ {
+			label = fmt.Sprintf("%s#%d", base, suffix)
 		}
+		used[label] = true
+		out[i].label = label
 	}
 	return out
 }
 
-func detectWaveOverlaps(workers []canonicalWorker) ([]WavePathOverlap, map[string]map[string]bool) {
-	edges := make(map[string]map[string]bool)
+func detectWaveOverlaps(workers []canonicalWorker) ([]WavePathOverlap, map[int]map[int]bool) {
+	edges := make(map[int]map[int]bool)
 	seen := make(map[WavePathOverlap]bool)
 	var overlaps []WavePathOverlap
 
@@ -280,12 +271,12 @@ func detectWaveOverlaps(workers []canonicalWorker) ([]WavePathOverlap, map[strin
 				continue
 			}
 			for _, ov := range compareWorkerScopes(workers[i], workers[j]) {
+				addConflictEdge(edges, i, j)
 				if seen[ov] {
 					continue
 				}
 				seen[ov] = true
 				overlaps = append(overlaps, ov)
-				addConflictEdge(edges, ov.LeftWorker, ov.RightWorker)
 			}
 		}
 	}
@@ -317,16 +308,16 @@ func compareWorkerScopes(left, right canonicalWorker) []WavePathOverlap {
 	return out
 }
 
-func analyzePackageCoupling(workers []canonicalWorker) (coupling float64, edges map[string]map[string]bool, commonDirs []string, allSmall bool, avgPaths float64, writeCount int) {
+func analyzePackageCoupling(workers []canonicalWorker) (coupling float64, edges map[int]map[int]bool, commonDirs []string, allSmall bool, avgPaths float64, writeCount int) {
 	type writerInfo struct {
-		label string
-		dirs  map[string]bool
+		idx  int
+		dirs map[string]bool
 	}
 	writers := make([]writerInfo, 0, len(workers))
 	allSmall = true
 	totalPaths := 0
 
-	for _, w := range workers {
+	for idx, w := range workers {
 		if len(w.paths) == 0 {
 			continue
 		}
@@ -338,7 +329,7 @@ func analyzePackageCoupling(workers []canonicalWorker) (coupling float64, edges 
 			allSmall = false
 		}
 		totalPaths += len(w.paths)
-		writers = append(writers, writerInfo{label: w.label, dirs: dirs})
+		writers = append(writers, writerInfo{idx: idx, dirs: dirs})
 	}
 
 	writeCount = len(writers)
@@ -347,14 +338,14 @@ func analyzePackageCoupling(workers []canonicalWorker) (coupling float64, edges 
 	}
 	avgPaths = float64(totalPaths) / float64(writeCount)
 
-	edges = make(map[string]map[string]bool)
+	edges = make(map[int]map[int]bool)
 	totalPairs, coupledPairs := 0, 0
 	for i := 0; i < len(writers); i++ {
 		for j := i + 1; j < len(writers); j++ {
 			totalPairs++
 			if shareAnyKey(writers[i].dirs, writers[j].dirs) {
 				coupledPairs++
-				addConflictEdge(edges, writers[i].label, writers[j].label)
+				addConflictEdge(edges, writers[i].idx, writers[j].idx)
 			}
 		}
 	}
@@ -369,225 +360,39 @@ func analyzePackageCoupling(workers []canonicalWorker) (coupling float64, edges 
 	return coupling, edges, commonDirs, allSmall, avgPaths, writeCount
 }
 
-func buildSuggestedLayers(labels []string, conflicts map[string]map[string]bool) [][]string {
-	var layers [][]string
-	for _, label := range labels {
-		adj := conflicts[label]
-		idx := slices.IndexFunc(layers, func(layer []string) bool {
-			return !slices.ContainsFunc(layer, func(m string) bool { return adj[m] })
+func buildSuggestedLayers(workers []canonicalWorker, conflicts map[int]map[int]bool) [][]string {
+	var indexLayers [][]int
+	for idx := range workers {
+		adj := conflicts[idx]
+		layerIdx := slices.IndexFunc(indexLayers, func(layer []int) bool {
+			return !slices.ContainsFunc(layer, func(member int) bool { return adj[member] })
 		})
-		if idx >= 0 {
-			layers[idx] = append(layers[idx], label)
+		if layerIdx >= 0 {
+			indexLayers[layerIdx] = append(indexLayers[layerIdx], idx)
 		} else {
-			layers = append(layers, []string{label})
+			indexLayers = append(indexLayers, []int{idx})
+		}
+	}
+	layers := make([][]string, len(indexLayers))
+	for i, layer := range indexLayers {
+		layers[i] = make([]string, len(layer))
+		for j, workerIdx := range layer {
+			layers[i][j] = workers[workerIdx].label
 		}
 	}
 	return layers
 }
 
-func addConflictEdge(edges map[string]map[string]bool, a, b string) {
+func addConflictEdge(edges map[int]map[int]bool, a, b int) {
 	if a == b {
 		return
 	}
 	if edges[a] == nil {
-		edges[a] = make(map[string]bool)
+		edges[a] = make(map[int]bool)
 	}
 	if edges[b] == nil {
-		edges[b] = make(map[string]bool)
+		edges[b] = make(map[int]bool)
 	}
 	edges[a][b] = true
 	edges[b][a] = true
 }
-
-func detectPathOverlap(a, b string) (string, WaveOverlapKind, bool) {
-	if !hasGlobMeta(a) && !hasGlobMeta(b) {
-		details := gitcheck.OverlapDetails([]string{a}, []string{b})
-		if len(details) == 0 {
-			return "", "", false
-		}
-		kind := WaveOverlapNested
-		if foldPath(a) == foldPath(b) {
-			kind = WaveOverlapExact
-		}
-		return details[0].Path, kind, true
-	}
-	return detectGlobOverlap(a, b)
-}
-
-func detectGlobOverlap(a, b string) (string, WaveOverlapKind, bool) {
-	switch aGlob, bGlob := hasGlobMeta(a), hasGlobMeta(b); {
-	case aGlob && !bGlob && globMatchesConcrete(a, b):
-		return b, WaveOverlapGlob, true
-	case !aGlob && bGlob && globMatchesConcrete(b, a):
-		return a, WaveOverlapGlob, true
-	case aGlob && bGlob && globsOverlap(a, b):
-		if la, lb := len(globLiteralPrefix(a)), len(globLiteralPrefix(b)); la != lb {
-			if la > lb {
-				return a, WaveOverlapGlob, true
-			}
-			return b, WaveOverlapGlob, true
-		}
-		return min(a, b), WaveOverlapGlob, true
-	default:
-		return "", "", false
-	}
-}
-
-func globMatchesConcrete(pattern, target string) bool {
-	p, t := foldPath(pattern), foldPath(target)
-	if !strings.HasSuffix(t, "/") {
-		return globsOverlap(p, t)
-	}
-	pDir := globBaseDir(p)
-	if pDir == t || strings.HasPrefix(pDir, t) {
-		return true
-	}
-	if !strings.HasPrefix(t, pDir) {
-		return false
-	}
-	if strings.Contains(p, "**") {
-		return true
-	}
-	pSegs, tSegs := strings.Split(strings.TrimSuffix(p, "/"), "/"), strings.Split(strings.TrimSuffix(t, "/"), "/")
-	if len(pSegs) < len(tSegs) {
-		return false
-	}
-	for i := range tSegs {
-		if !matchGlobSegment(pSegs[i], tSegs[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func globsOverlap(a, b string) bool {
-	pa, pb := foldPath(a), foldPath(b)
-	if pa == pb {
-		return true
-	}
-	aSegs := strings.Split(strings.TrimSuffix(pa, "/"), "/")
-	bSegs := strings.Split(strings.TrimSuffix(pb, "/"), "/")
-	dp := make([][]bool, len(aSegs)+1)
-	for i := range dp {
-		dp[i] = make([]bool, len(bSegs)+1)
-	}
-	dp[0][0] = true
-	for i := 0; i <= len(aSegs); i++ {
-		for j := 0; j <= len(bSegs); j++ {
-			if i > 0 && aSegs[i-1] == "**" {
-				dp[i][j] = dp[i][j] || dp[i-1][j] || (j > 0 && dp[i][j-1])
-			}
-			if j > 0 && bSegs[j-1] == "**" {
-				dp[i][j] = dp[i][j] || dp[i][j-1] || (i > 0 && dp[i-1][j])
-			}
-			if i > 0 && j > 0 && dp[i-1][j-1] && globSegmentsOverlap(aSegs[i-1], bSegs[j-1]) {
-				dp[i][j] = true
-			}
-		}
-	}
-	return dp[len(aSegs)][len(bSegs)]
-}
-
-func globSegmentsOverlap(a, b string) bool {
-	aGlob, bGlob := hasGlobMeta(a), hasGlobMeta(b)
-	switch {
-	case !aGlob && !bGlob:
-		return a == b
-	case aGlob && !bGlob:
-		return matchGlobSegment(a, b)
-	case !aGlob && bGlob:
-		return matchGlobSegment(b, a)
-	default:
-		preA, sufA := segmentLiteralEdges(a)
-		preB, sufB := segmentLiteralEdges(b)
-		return (strings.HasPrefix(preA, preB) || strings.HasPrefix(preB, preA)) &&
-			(strings.HasSuffix(sufA, sufB) || strings.HasSuffix(sufB, sufA))
-	}
-}
-
-func segmentLiteralEdges(seg string) (prefix, suffix string) {
-	first := strings.IndexAny(seg, "*?[")
-	if first < 0 {
-		return seg, seg
-	}
-	last := max(strings.LastIndexAny(seg, "*?]"), first)
-	return seg[:first], seg[last+1:]
-}
-
-func matchGlobSegment(pattern, value string) bool {
-	ok, err := path.Match(pattern, value)
-	return err == nil && ok
-}
-
-func hasGlobMeta(p string) bool { return strings.ContainsAny(p, "*?[") }
-
-func globLiteralPrefix(p string) string {
-	if idx := strings.IndexAny(p, "*?["); idx >= 0 {
-		return p[:idx]
-	}
-	return p
-}
-
-func globBaseDir(p string) string {
-	lit := globLiteralPrefix(p)
-	if slash := strings.LastIndex(lit, "/"); slash >= 0 {
-		return lit[:slash+1]
-	}
-	return ""
-}
-
-func pathPackageDir(p string) string {
-	if hasGlobMeta(p) {
-		return cmp.Or(strings.TrimSuffix(globBaseDir(p), "/"), ".")
-	}
-	if strings.HasSuffix(p, "/") {
-		return cmp.Or(strings.TrimSuffix(p, "/"), ".")
-	}
-	return path.Dir(p)
-}
-
-func foldPath(p string) string { return norm.NFC.String(cases.Fold().String(p)) }
-
-func normalizeConventionPath(raw string) string {
-	p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
-	for strings.HasPrefix(p, "./") {
-		p = strings.TrimPrefix(p, "./")
-	}
-	for strings.Contains(p, "//") {
-		p = strings.ReplaceAll(p, "//", "/")
-	}
-	return p
-}
-
-func normalizeUniqueStrings(items []string, clean func(string) string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(items))
-	out := make([]string, 0, len(items))
-	for _, raw := range items {
-		s := clean(raw)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func shareAnyKey(a, b map[string]bool) bool {
-	for k := range a {
-		if b[k] {
-			return true
-		}
-	}
-	return false
-}
-
-func escapeTableCell(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ")
-}
-
-func nonEmptyOrDash(s string) string { return cmp.Or(s, "-") }

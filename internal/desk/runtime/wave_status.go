@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"vernier/internal/desk/dbgen"
@@ -41,16 +42,17 @@ type WaveTaintEntry struct {
 }
 
 type WaveStatusResponse struct {
-	WaveID         string           `json:"wave_id"`
-	ParentRunID    int64            `json:"parent_run_id"`
-	TaskID         string           `json:"task_id"`
-	TaskKey        string           `json:"task_key"`
-	Part           string           `json:"part"`
-	Status         string           `json:"status"`
-	ParentTainted  bool             `json:"parent_tainted"`
-	LineageTainted bool             `json:"lineage_tainted"`
-	TaintedRuns    []WaveTaintEntry `json:"tainted_runs"`
-	Workers        []WaveWorkerInfo `json:"workers"`
+	WaveID          string           `json:"wave_id"`
+	ParentRunID     int64            `json:"parent_run_id"`
+	TaskID          string           `json:"task_id"`
+	TaskKey         string           `json:"task_key"`
+	Part            string           `json:"part"`
+	Status          string           `json:"status"`
+	ConventionBlock string           `json:"convention_block,omitempty"`
+	ParentTainted   bool             `json:"parent_tainted"`
+	LineageTainted  bool             `json:"lineage_tainted"`
+	TaintedRuns     []WaveTaintEntry `json:"tainted_runs"`
+	Workers         []WaveWorkerInfo `json:"workers"`
 }
 
 // WaveReader only exposes the two lookups required for the status endpoint.
@@ -67,13 +69,14 @@ func WaveStatus(ctx context.Context, q WaveReader, waveID string) (WaveStatusRes
 	}
 
 	var (
-		workers        = make([]WaveWorkerInfo, 0, len(rows))
-		taintedRuns    = make([]WaveTaintEntry, 0)
-		parentRunID    int64
-		taskID, part   string
-		taskNum        int
-		anyActive      bool
-		lineageTainted bool
+		workers         = make([]WaveWorkerInfo, 0, len(rows))
+		taintedRuns     = make([]WaveTaintEntry, 0)
+		parentRunID     int64
+		taskID, part    string
+		conventionBlock string
+		taskNum         int
+		anyActive       bool
+		lineageTainted  bool
 	)
 	for _, row := range rows {
 		paths, err := deskkit.DecodeRunPaths(row.AllowedPaths)
@@ -86,6 +89,9 @@ func WaveStatus(ctx context.Context, q WaveReader, waveID string) (WaveStatusRes
 		taskID = row.TaskID
 		taskNum = deskkit.RunTaskNumber(row.Number)
 		part = row.Part
+		if conventionBlock == "" && strings.TrimSpace(row.ConventionBlock) != "" {
+			conventionBlock = row.ConventionBlock
+		}
 		item := WaveWorkerInfo{
 			RunID:           row.ID,
 			ParentRunID:     row.ParentRunID,
@@ -163,15 +169,16 @@ func WaveStatus(ctx context.Context, q WaveReader, waveID string) (WaveStatusRes
 		status = "active"
 	}
 	return WaveStatusResponse{
-		WaveID:         waveID,
-		ParentRunID:    parentRunID,
-		TaskID:         taskID,
-		TaskKey:        fmt.Sprintf("VRN-%d", taskNum),
-		Part:           part,
-		Status:         status,
-		ParentTainted:  parentTainted,
-		LineageTainted: lineageTainted,
-		TaintedRuns:    taintedRuns,
-		Workers:        workers,
+		WaveID:          waveID,
+		ParentRunID:     parentRunID,
+		TaskID:          taskID,
+		TaskKey:         fmt.Sprintf("VRN-%d", taskNum),
+		Part:            part,
+		Status:          status,
+		ConventionBlock: conventionBlock,
+		ParentTainted:   parentTainted,
+		LineageTainted:  lineageTainted,
+		TaintedRuns:     taintedRuns,
+		Workers:         workers,
 	}, nil
 }

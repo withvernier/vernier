@@ -7,6 +7,7 @@
 import type { WaveWorkerInfo } from './waveWorkerInfo.ts';
 
 export interface WaveSpawnResponse {
+  convention_block?: string;
   parent_run_id: number;
   part: string;
   rev: number;

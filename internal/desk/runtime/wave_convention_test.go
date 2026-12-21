@@ -323,6 +323,72 @@ func TestPrepareWaveConventionBlockAndHelpers(t *testing.T) {
 	}
 }
 
+func TestDiagnoseWaveParallelismCollidingLabels(t *testing.T) {
+	t.Run("overlapping alice, alice, alice#2 get unique labels and separate DAG layers", func(t *testing.T) {
+		specsA := []WaveWorkerSpec{
+			{Holder: "alice", Root: "/wt/1", Branch: "wave/1", AllowedPaths: []string{"internal/shared/a.go"}},
+			{Holder: "alice", Root: "/wt/2", Branch: "wave/2", AllowedPaths: []string{"internal/shared/a.go"}},
+			{Holder: "alice#2", Root: "/wt/3", Branch: "wave/3", AllowedPaths: []string{"internal/shared/"}},
+		}
+		specsB := []WaveWorkerSpec{specsA[2], specsA[0], specsA[1]}
+
+		diagA := DiagnoseWaveParallelism(specsA)
+		diagB := DiagnoseWaveParallelism(specsB)
+
+		if !diagA.RecommendSequential || len(diagA.Overlaps) != 3 {
+			t.Fatalf("expected 3 pairwise overlaps and RecommendSequential=true, got %+v", diagA)
+		}
+		if len(diagA.SuggestedLayers) != 3 {
+			t.Fatalf("expected 3 distinct DAG layers for 3 mutually overlapping workers, got %v", diagA.SuggestedLayers)
+		}
+		if !layersEqual(diagA.SuggestedLayers, diagB.SuggestedLayers) {
+			t.Fatalf("colliding-label layers must be order-independent: A=%v B=%v", diagA.SuggestedLayers, diagB.SuggestedLayers)
+		}
+
+		seen := make(map[string]bool)
+		for _, layer := range diagA.SuggestedLayers {
+			if len(layer) != 1 {
+				t.Fatalf("each layer in 3-clique must have 1 worker, got %v", diagA.SuggestedLayers)
+			}
+			if seen[layer[0]] {
+				t.Fatalf("duplicate worker label %q in DAG layers %v", layer[0], diagA.SuggestedLayers)
+			}
+			seen[layer[0]] = true
+		}
+		if len(seen) != 3 {
+			t.Fatalf("expected 3 unique labels across layers, got %v", seen)
+		}
+
+		block := BuildSharedConventionBlock(WaveConventionSpec{Task: "VRN-827", Part: "R1", Workers: specsA})
+		for label := range seen {
+			if !strings.Contains(block, "| "+label+" |") {
+				t.Fatalf("convention block missing unique label %q:\n%s", label, block)
+			}
+		}
+	})
+
+	t.Run("package coupling and empty or active holders keep unique labels", func(t *testing.T) {
+		specs := []WaveWorkerSpec{
+			{Holder: "", Root: "/wt/e1", Branch: "wave/e1", AllowedPaths: []string{"internal/pkg/a.go"}},
+			{Holder: "worker-1", Root: "/wt/w1", Branch: "wave/w1", AllowedPaths: []string{"internal/pkg/b.go"}},
+			{Holder: "active#7 (alice)", Root: "/wt/a1", Branch: "wave/a1", AllowedPaths: []string{"internal/pkg/c.go"}},
+			{Holder: "active#7 (alice)", Root: "/wt/a2", Branch: "wave/a2", AllowedPaths: []string{"internal/pkg/d.go"}},
+		}
+		workers := canonicalizeWorkers(specs)
+		unique := make(map[string]bool, len(workers))
+		for _, w := range workers {
+			unique[w.label] = true
+		}
+		if len(unique) != len(workers) {
+			t.Fatalf("canonicalizeWorkers produced duplicate labels: %+v", workers)
+		}
+		diag := DiagnoseWaveParallelism(specs)
+		if !diag.RecommendSequential || len(diag.SuggestedLayers) != 4 {
+			t.Fatalf("expected 4 sequential layers for 4 small coupled workers, got %+v", diag)
+		}
+	})
+}
+
 func layersEqual(a, b [][]string) bool {
 	if len(a) != len(b) {
 		return false

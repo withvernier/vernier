@@ -14,25 +14,32 @@ func BuildEnrichedPromptInput(
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
 ) coordinator.PromptInput {
 	partCtx := loadPromptPartContext(ctx, rawState, q, taskID, d.PartKey)
+	var waveConventionBlock string
+	if workRunID > 0 && q != nil {
+		if cb, err := q.WorkRunGetConventionBlock(ctx, workRunID); err == nil {
+			waveConventionBlock = strings.TrimSpace(cb)
+		}
+	}
 	return coordinator.PromptInput{
-		TaskKey:        d.TaskKey,
-		TaskTitle:      d.TaskTitle,
-		PartKey:        d.PartKey,
-		PlanVersion:    d.PlanVersion,
-		WorkRunID:      workRunID,
-		DeskRev:        partCtx.DeskRev,
-		Holder:         holder,
-		Branch:         branch,
-		BaseRef:        baseRef,
-		WorktreePath:   wtPath,
-		Criterion:      partCtx.Criterion,
-		ReturnReason:   partCtx.ReturnReason,
-		DiffComments:   partCtx.DiffComments,
-		AllowedPaths:   d.Paths,
-		FileBudgets:    CollectPromptFileBudgets(wtPath, d.Paths),
-		Components:     CollectPromptComponentBoundaries(wtPath, d.Paths),
-		GoPackages:     CollectPromptGoPackages(wtPath, d.Paths),
-		RequiredChecks: partCtx.RequiredChecks,
+		WaveConventionBlock: waveConventionBlock,
+		TaskKey:             d.TaskKey,
+		TaskTitle:           d.TaskTitle,
+		PartKey:             d.PartKey,
+		PlanVersion:         d.PlanVersion,
+		WorkRunID:           workRunID,
+		DeskRev:             partCtx.DeskRev,
+		Holder:              holder,
+		Branch:              branch,
+		BaseRef:             baseRef,
+		WorktreePath:        wtPath,
+		Criterion:           partCtx.Criterion,
+		ReturnReason:        partCtx.ReturnReason,
+		DiffComments:        partCtx.DiffComments,
+		AllowedPaths:        d.Paths,
+		FileBudgets:         CollectPromptFileBudgets(wtPath, d.Paths),
+		Components:          CollectPromptComponentBoundaries(wtPath, d.Paths),
+		GoPackages:          CollectPromptGoPackages(wtPath, d.Paths),
+		RequiredChecks:      partCtx.RequiredChecks,
 	}
 }
 

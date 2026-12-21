@@ -377,3 +377,65 @@ func TestBuildDispatchAndResumePromptIncludeOperatorLanguagePolicy(t *testing.T)
 		}
 	}
 }
+
+func TestBuildDispatchPromptWaveConventionBlockPrefix(t *testing.T) {
+	t.Parallel()
+	base := PromptInput{
+		TaskKey:      "VRN-827",
+		TaskTitle:    "Wave convention prefix",
+		PartKey:      "R1",
+		PlanVersion:  1,
+		WorkRunID:    101,
+		DeskRev:      500,
+		Holder:       "worker-1",
+		Branch:       "wave/w1",
+		BaseRef:      "main",
+		WorktreePath: "/repo/.worktrees/wave-w1",
+		AllowedPaths: []string{"internal/a/foo.go"},
+	}
+
+	withoutBlock, err := BuildDispatchPromptWithRedactions(base)
+	if err != nil {
+		t.Fatalf("BuildDispatchPromptWithRedactions empty: %v", err)
+	}
+	whitespaceOnly := base
+	whitespaceOnly.WaveConventionBlock = "  \n\t \n"
+	withWhitespace, err := BuildDispatchPromptWithRedactions(whitespaceOnly)
+	if err != nil {
+		t.Fatalf("BuildDispatchPromptWithRedactions whitespace: %v", err)
+	}
+	if withWhitespace != withoutBlock {
+		t.Fatalf("whitespace-only WaveConventionBlock must produce byte-identical prompt")
+	}
+
+	const conv = "## Wave Shared Convention Block\n- Task: VRN-827\n- Part: R1\n- Workers: 2\n\n### Cross-Worker Isolation Rules\n- No cross-worker path intrusion."
+	w1 := base
+	w1.WaveConventionBlock = conv + "\n"
+	w2 := base
+	w2.WorkRunID = 102
+	w2.Holder = "worker-2"
+	w2.Branch = "wave/w2"
+	w2.WorktreePath = "/repo/.worktrees/wave-w2"
+	w2.AllowedPaths = []string{"internal/b/bar.go"}
+	w2.WaveConventionBlock = conv
+
+	p1, err := BuildDispatchPromptWithRedactions(w1)
+	if err != nil {
+		t.Fatalf("BuildDispatchPromptWithRedactions w1: %v", err)
+	}
+	p2, err := BuildDispatchPromptWithRedactions(w2)
+	if err != nil {
+		t.Fatalf("BuildDispatchPromptWithRedactions w2: %v", err)
+	}
+
+	wantPrefix := conv + "\n\nTask: VRN-827"
+	if !strings.HasPrefix(p1, wantPrefix) {
+		t.Fatalf("w1 prompt must start with stable convention prefix before Task header:\n%s", p1)
+	}
+	if !strings.HasPrefix(p2, wantPrefix) {
+		t.Fatalf("w2 prompt must start with identical convention prefix before Task header:\n%s", p2)
+	}
+	if p1[len(conv)+2:] != withoutBlock {
+		t.Fatalf("body after convention prefix must match base prompt verbatim")
+	}
+}

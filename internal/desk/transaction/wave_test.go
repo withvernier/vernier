@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
@@ -368,5 +369,71 @@ func TestWaveDiagnoseAndActiveConflictLayers(t *testing.T) {
 	}
 	if body := conflictRec.Body.String(); !strings.Contains(body, "L1:") || !strings.Contains(body, "L2:") {
 		t.Fatalf("expected DAG layer suggestion in 400 overlap response, got: %s", body)
+	}
+}
+
+func TestWaveSpawnPersistsAndReturnsConventionBlock(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
+
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Persist wave convention block"}, 200)
+	f.post(t, Command{
+		Action: "plan",
+		Task:   task,
+		Rows:   []Criteria{{Text: "Parent scope", Paths: []string{"internal/a/", "internal/b/"}}},
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	parentHead := f.git("rev-parse", "HEAD")
+	parentRun := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1",
+		Root: repo.Path, Branch: "feat/one", SHA: parentHead, Holder: "coordinator",
+	}).Run
+
+	wt1, h1 := addTestWorktree(t, repo.Path, "wave/cb1")
+	wt2, h2 := addTestWorktree(t, repo.Path, "wave/cb2")
+
+	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w1", Root: wt1, Branch: "wave/cb1", BaseSHA: h1, AllowedPaths: []string{"internal/a/one.go"}},
+			{Holder: "w2", Root: wt2, Branch: "wave/cb2", BaseSHA: h2, AllowedPaths: []string{"internal/b/two.go"}},
+		},
+	}, agentAuth)
+	if spawnRec.Code != http.StatusOK {
+		t.Fatalf("wave spawn = HTTP %d: %s", spawnRec.Code, spawnRec.Body.String())
+	}
+	var spawned transaction.WaveSpawnResponse
+	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spawned); err != nil {
+		t.Fatal(err)
+	}
+	if spawned.ConventionBlock == "" || !strings.Contains(spawned.ConventionBlock, "## Wave Shared Convention Block") ||
+		!strings.Contains(spawned.ConventionBlock, "| w1 | wave_worker | wave/cb1 |") ||
+		!strings.Contains(spawned.ConventionBlock, "| w2 | wave_worker | wave/cb2 |") {
+		t.Fatalf("unexpected spawned ConventionBlock: %q", spawned.ConventionBlock)
+	}
+
+	q := dbgen.New(f.app.db)
+	for _, w := range spawned.Workers {
+		gotCB, err := q.WorkRunGetConventionBlock(t.Context(), w.RunID)
+		if err != nil {
+			t.Fatalf("WorkRunGetConventionBlock(%d): %v", w.RunID, err)
+		}
+		if gotCB != spawned.ConventionBlock {
+			t.Fatalf("worker %d convention_block mismatch:\ngot:  %q\nwant: %q", w.RunID, gotCB, spawned.ConventionBlock)
+		}
+	}
+
+	statusRec := doDeskJSON(t, f.handler, http.MethodGet, "/api/waves/"+spawned.WaveID, nil, agentAuth)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/waves/%s = HTTP %d: %s", spawned.WaveID, statusRec.Code, statusRec.Body.String())
+	}
+	var st transaction.WaveStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ConventionBlock != spawned.ConventionBlock {
+		t.Fatalf("WaveStatus ConventionBlock mismatch:\ngot:  %q\nwant: %q", st.ConventionBlock, spawned.ConventionBlock)
 	}
 }
