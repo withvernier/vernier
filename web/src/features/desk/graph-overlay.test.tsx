@@ -545,4 +545,44 @@ describe("GraphOverlay interactions, honest states, legend sync, and staged Esca
       env.cleanup();
     }
   });
+
+  it("omits manual Work/Architecture lens toggle from GraphOverlay header while keeping mode tabs, Kind Lens, and Working Set", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const graph = buildRealityGraph({ entities: [], docs: buildArchOnlyDocs() });
+    const env = createDomEnv();
+    let root: ReturnType<typeof createRoot> | null = null;
+
+    try {
+      root = createRoot(env.container);
+      await React.act(async () => {
+        root!.render(
+          <GraphOverlay
+            open
+            embedded
+            graph={graph}
+            sheets={[]}
+            focusedSheetId=""
+            lens="work"
+            onLensChange={() => {}}
+            onClose={() => {}}
+            onSelectNode={() => {}}
+          />,
+        );
+      });
+
+      expect(env.container.querySelector('[role="group"][aria-label="Перспектива графа"]')).toBeNull();
+      expect(env.container.querySelector('[role="group"][aria-label="Graph lens"]')).toBeNull();
+      const headerButtons = Array.from(env.container.querySelectorAll("header button")).map((b) => b.textContent?.trim());
+      expect(headerButtons).not.toContain("Работа");
+      expect(headerButtons).not.toContain("Архитектура");
+      expect(headerButtons).toContain("Горизонт");
+      expect(headerButtons).toContain("Слои");
+      expect(headerButtons).toContain("HTTP");
+      expect(env.container.querySelector('[data-working-set-toggle="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-kind-lens-trigger="true"]')).not.toBeNull();
+    } finally {
+      if (root) await React.act(async () => { root!.unmount(); });
+      env.cleanup();
+    }
+  });
 });

@@ -469,39 +469,25 @@ export function GraphZoomControls({
 }
 
 function GraphModeControls({
-  viewMode, hasWavesData, effectiveLens, onViewModeChange, onLensChange,
+  viewMode, hasWavesData, onViewModeChange,
 }: {
-  viewMode: GraphViewMode; hasWavesData: boolean; effectiveLens: GraphLens;
-  onViewModeChange: (next: GraphViewMode) => void; onLensChange?: (next: GraphLens) => void;
+  viewMode: GraphViewMode; hasWavesData: boolean;
+  onViewModeChange: (next: GraphViewMode) => void;
 }) {
   const t = useT();
   return (
-    <>
-      <SegmentedTrack role="tablist" aria-label={t("graph.modeAria")} title={`${t("graph.modeAria")} (V)`}>
-        <SegmentedItem active={viewMode === "horizon"} role="tab" aria-selected={viewMode === "horizon"} onClick={() => onViewModeChange("horizon")}>{t("graph.modeHorizon")}</SegmentedItem>
-        {hasWavesData && <SegmentedItem active={viewMode === "waves"} role="tab" aria-selected={viewMode === "waves"} data-graph-mode-tab="waves" onClick={() => onViewModeChange("waves")}>{t("graph.modeWaves")}</SegmentedItem>}
-        <SegmentedItem active={viewMode === "layers"} role="tab" aria-selected={viewMode === "layers"} onClick={() => onViewModeChange("layers")}>{t("graph.modeLayers")}</SegmentedItem>
-        <SegmentedItem active={viewMode === "http"} role="tab" aria-selected={viewMode === "http"} onClick={() => onViewModeChange("http")}>HTTP</SegmentedItem>
-      </SegmentedTrack>
-      {viewMode === "horizon" && onLensChange && (
-        <div role="group" aria-label={t("graph.lensAria")} className="hidden md:inline-flex items-center gap-1">
-          {(["work", "architecture"] as const).map((lensKey) => (
-            <button
-              key={lensKey} type="button" aria-pressed={effectiveLens === lensKey} onClick={() => onLensChange(lensKey)}
-              className={cn("inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap", effectiveLens === lensKey ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]" : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground")}
-            >
-              {lensKey === "work" ? t("graph.lensWork") : t("graph.lensArchitecture")}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
+    <SegmentedTrack role="tablist" aria-label={t("graph.modeAria")} title={`${t("graph.modeAria")} (V)`}>
+      <SegmentedItem active={viewMode === "horizon"} role="tab" aria-selected={viewMode === "horizon"} onClick={() => onViewModeChange("horizon")}>{t("graph.modeHorizon")}</SegmentedItem>
+      {hasWavesData && <SegmentedItem active={viewMode === "waves"} role="tab" aria-selected={viewMode === "waves"} data-graph-mode-tab="waves" onClick={() => onViewModeChange("waves")}>{t("graph.modeWaves")}</SegmentedItem>}
+      <SegmentedItem active={viewMode === "layers"} role="tab" aria-selected={viewMode === "layers"} onClick={() => onViewModeChange("layers")}>{t("graph.modeLayers")}</SegmentedItem>
+      <SegmentedItem active={viewMode === "http"} role="tab" aria-selected={viewMode === "http"} onClick={() => onViewModeChange("http")}>HTTP</SegmentedItem>
+    </SegmentedTrack>
   );
 }
 
 export function GraphOverlayHeader(p: {
   embedded: boolean; nodeCount: number; edgeCount: number; hiddenArchiveCount: number;
-  viewMode: GraphViewMode; hasWavesData: boolean; effectiveLens: GraphLens;
+  viewMode: GraphViewMode; hasWavesData: boolean; effectiveLens?: GraphLens;
   zoom?: number; zoomMin?: number; zoomMax?: number;
   adrCoverage?: AdrCoverageSummary; adrSpotlightOpen?: boolean; onToggleAdrSpotlight?: () => void;
   onViewModeChange: (next: GraphViewMode) => void; onLensChange?: (next: GraphLens) => void;
@@ -521,7 +507,7 @@ export function GraphOverlayHeader(p: {
         </>
       )}
       hint={p.viewMode === "http" ? t("graph.hintHttp") : t("graph.hintDefault")}
-      tabs={<GraphModeControls viewMode={p.viewMode} hasWavesData={p.hasWavesData} effectiveLens={p.effectiveLens} onViewModeChange={p.onViewModeChange} onLensChange={p.onLensChange} />}
+      tabs={<GraphModeControls viewMode={p.viewMode} hasWavesData={p.hasWavesData} onViewModeChange={p.onViewModeChange} />}
       onClose={p.onClose}
     />
   );

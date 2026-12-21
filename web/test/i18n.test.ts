@@ -553,8 +553,8 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(kgEn).toContain("Horizon");
     expect(kgEn).toContain("Waves");
     expect(kgEn).toContain("Layers");
-    expect(kgEn).toContain("Work");
-    expect(kgEn).toContain("Architecture");
+    expect(kgEn).toContain("HTTP");
+    expect(kgEn).not.toContain('aria-label="Graph lens"');
     expect(kgEn).toContain("ADR-001");
     expect(kgEn).not.toMatch(CYRILLIC_RE);
 
@@ -564,7 +564,9 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     );
     expect(kgRu).toContain("Граф реальности");
     expect(kgRu).toContain("Горизонт");
-    expect(kgRu).toContain("Архитектура");
+    expect(kgRu).toContain("Волны");
+    expect(kgRu).toContain("Слои");
+    expect(kgRu).not.toContain('aria-label="Перспектива графа"');
   });
 });
 

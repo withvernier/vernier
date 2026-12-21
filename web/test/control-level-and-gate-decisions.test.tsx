@@ -220,6 +220,7 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
     expect(html).not.toContain("never delegated");
     expect(html).toContain('data-control-level-auto-badge="3"');
     expect(html).toContain("3 auto");
+    expect(html).not.toContain("data-hedwig-indicator");
     expect(html).not.toMatch(CYRILLIC_RE);
 
     let switcherTree: React.ReactNode = null;
