@@ -1,4 +1,4 @@
-"""Quiet Luxury (Warm Alabaster) shared palette, font loader, and Git metadata for Vernier PDFs."""
+"""Quiet Precision (Warm Alabaster) shared palette, font loader, and Git metadata for Vernier PDFs."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
-# Quiet Luxury Warm Alabaster monochrome palette (sRGB conversions of web/src/styles/globals.css OKLCH tokens)
+# Quiet Precision Warm Alabaster monochrome palette (sRGB conversions of web/src/styles/globals.css OKLCH tokens)
 CANVAS = "#FAF9F6"
 PAPER = "#FFFFFF"
 SUBTLE = "#F4F3F0"
