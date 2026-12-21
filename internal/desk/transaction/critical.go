@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -94,7 +95,10 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 	}
 	q := dbgen.New(w.Tx)
 	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
-	if !ok || chiefEnabled || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA3) {
+	stage, maxRisk, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
+	if !ok || !axesOK || chiefEnabled ||
+		coord.AutoStageRank(stage) < coord.AutoStageRank(coord.AutoStageReview) ||
+		coord.AutoRiskRank(maxRisk) < coord.AutoRiskRank(coord.AutoRiskAll) {
 		return
 	}
 	detail, valid := w.loadPendingCriticalDetail(out.Letter)
@@ -113,11 +117,11 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 	}
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
 	untrusted := detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
-	dec := coord.EvaluateAutonomyGate(cfg, coord.AutonomyGateInput{
+	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, coord.AutonomyGateInput{
 		Stage: "A3", ItemKind: "critical", TaskID: taskID, PartKey: detail.Critical.Part,
 		PlanVersion: detail.Critical.Plan, LetterID: out.Letter, Risk: risk, Paths: allPaths,
 		Tainted: tainted, SourceUntrusted: untrusted,
-	})
+	}, allPaths)
 	RecordAutonomyDecisionLog(w.Context, q, taskID, "", detail.Critical.Part, detail.Critical.Plan, 0, "A3", "", "", "", cfg.AutonomyMode, risk, dec)
 	if !dec.Allowed {
 		return

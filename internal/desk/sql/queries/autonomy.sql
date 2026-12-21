@@ -1,5 +1,6 @@
 -- name: AutonomyGetSettings :one
-SELECT id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at
+SELECT id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at,
+	auto_stage, max_auto_risk, merge_target_mode, hedwig_policy, lease_until
 FROM coordinator_settings
 WHERE id = 1;
 
@@ -9,9 +10,15 @@ SET control_level = $1,
 	autonomy_mode = $2,
 	audit_sample_pct = $3,
 	merge_veto_seconds = $4,
+	auto_stage = $5,
+	max_auto_risk = $6,
+	merge_target_mode = $7,
+	hedwig_policy = $8,
+	lease_until = $9,
 	updated_at = now()
 WHERE id = 1
-RETURNING id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at;
+RETURNING id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at,
+	auto_stage, max_auto_risk, merge_target_mode, hedwig_policy, lease_until;
 
 -- name: AutonomyInsertDecision :exec
 INSERT INTO decision (request_id, actor_id, verdict, reason)

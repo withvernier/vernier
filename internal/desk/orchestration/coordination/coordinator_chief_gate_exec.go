@@ -119,7 +119,7 @@ func (e *ChiefEngine) autoExecuteGateA1Answer(
 		LetterID: qCtx.LetterID, Risk: risk, Paths: paths, Tainted: tainted, SourceUntrusted: untrusted,
 		CoordinatorActor: true, Answer: ans, AnswerValid: &ansValid,
 	}
-	dec := EvaluateAutonomyGate(cfg, in)
+	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, paths)
 	if !dec.Allowed {
 		action := "escalated"
 		if dec.AuditSampled {
@@ -150,7 +150,7 @@ func (e *ChiefEngine) autoExecuteGateA1Proposal(
 		Stage: "A1", ItemKind: "proposal", TaskID: fmt.Sprintf("letter:%d", prop.ID), PlanVersion: 1,
 		LetterID: prop.ID, Risk: reviewpolicy.RiskLow, Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
 	}
-	dec := EvaluateAutonomyGate(cfg, in)
+	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, in.Paths)
 	if !dec.Allowed {
 		action := "escalated"
 		if dec.AuditSampled {
@@ -186,7 +186,7 @@ func (e *ChiefEngine) autoExecuteGateA2Plan(
 		PlanVersion: int(planCtx.PlanRev), RequestID: p.RequestID, Risk: risk.Tier, Paths: allPaths,
 		Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1, CoordinatorActor: true,
 	}
-	dec := EvaluateAutonomyGate(cfg, in)
+	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, allPaths)
 	if !dec.Allowed {
 		action := "escalated"
 		if dec.AuditSampled {
@@ -216,7 +216,7 @@ func (e *ChiefEngine) autoExecuteGateA2Submit(
 		return e.leaveGateCardPending(ctx, q, card, "Не удалось проверить A0/A2 гейты: "+err.Error())
 	}
 	in.CoordinatorActor = true
-	dec := EvaluateAutonomyGate(cfg, in)
+	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, in.Paths)
 	if !dec.Allowed {
 		action := "escalated"
 		if dec.AuditSampled {
@@ -230,7 +230,8 @@ func (e *ChiefEngine) autoExecuteGateA2Submit(
 	}
 	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
 	e.recordChiefGateAudit(ctx, q, card.ID, sub.TaskID, in.TaskKey, sub.Part, int(sub.PlanRev), sub.ID, "A2", "auto_accept", sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec, nil)
-	if cfg.ControlLevel == ControlLevelA4 && sub.Repo != "" && sha != "" {
+	stage, _, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
+	if axesOK && stage == coord.AutoStageMerge && sub.Repo != "" && sha != "" {
 		e.app.AutonomyEngine().SchedulePostCommitA4(transaction.AutoCandidate{
 			TaskID: sub.TaskID, TaskKey: in.TaskKey, PartKey: sub.Part, PlanVersion: int(sub.PlanRev),
 			RequestID: sub.ID, CardID: card.ID, CommitSHA: sha, ActorID: AutonomyActorCoordinator, GateInput: in, Settings: cfg,
@@ -281,7 +282,7 @@ func (e *ChiefEngine) autoExecuteGateA3Critical(
 		PlanVersion: detail.Critical.Plan, LetterID: p.LetterID, Risk: risk, Paths: paths,
 		Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
 	}
-	dec := EvaluateAutonomyGate(cfg, in)
+	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, paths)
 	if !dec.Allowed {
 		action := "escalated"
 		if dec.AuditSampled {
@@ -345,6 +346,7 @@ func (e *Autonomy) scheduleQueuedA4Execution(entry AutonomyAuditEntry) {
 		return
 	}
 	a.RunBackground(func(ctx context.Context) {
+		defer e.untrackPendingVeto(entry.ID)
 		if entry.VetoUntil == nil || sleepCtx(ctx, time.Until(*entry.VetoUntil)) {
 			_, _ = e.executePendingAutoMerge(ctx, entry.ID)
 		}

@@ -19,7 +19,15 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/gitcheck"
 )
+
+type stubBranchResolver struct{}
+
+func (stubBranchResolver) ActiveRepo() (gitcheck.Repository, bool)            { return gitcheck.Repository{}, false }
+func (stubBranchResolver) ActiveBranch() string                               { return "main" }
+func (stubBranchResolver) RepoForBranch(string, string) (gitcheck.Repository, bool) { return gitcheck.Repository{}, false }
+func (stubBranchResolver) LoadActivePolicy() reviewpolicy.RiskPolicy          { return DefaultRiskPolicy() }
 
 type failingHedwigDBTX struct {
 	err error
@@ -365,4 +373,130 @@ func TestHedwigEvaluateAutonomyGateWithLiveSignalsPG17(t *testing.T) {
 			t.Fatalf("audit log snapshot blockers = %+v (err=%v)", snap.Blockers, err)
 		}
 	})
+}
+
+func seedLocalApprovedTaskForCritical(t *testing.T, pool *pgxpool.Pool, label string) string {
+	t.Helper()
+	ctx := t.Context()
+	taskID := uuid.NewString()
+	bodyRef := fmt.Sprintf("sha256:crit-local-%s-%s", label, taskID[:8])
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO task (id, kind, title, owner_id) VALUES ($1::uuid, 'work', $2, 'local')`, []any{taskID, "Critical Hedwig " + label}},
+		{`INSERT INTO item (task_id, repo, branch) VALUES ($1::uuid, 'demo', 'main')`, []any{taskID}},
+		{`INSERT INTO criterion (task_id, code, revision, meaning) VALUES ($1::uuid, 'R1', 1, 'Security criterion')`, []any{taskID}},
+		{`INSERT INTO plan (task_id, rev, body_ref) VALUES ($1::uuid, 1, $2)`, []any{taskID, bodyRef}},
+		{`INSERT INTO plan_part (task_id, plan_rev, part) VALUES ($1::uuid, 1, 'R1')`, []any{taskID}},
+		{`INSERT INTO part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1::uuid, 1, 'R1', 'R1', 1)`, []any{taskID}},
+	} {
+		if _, err := pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatalf("seed critical task (%s): %v", stmt.sql, err)
+		}
+	}
+	var planReqID int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
+		 VALUES ($1::uuid, 1, 'local', 'agent', $2) RETURNING id`,
+		taskID, bodyRef,
+	).Scan(&planReqID); err != nil {
+		t.Fatalf("insert plan review_request: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO decision (request_id, actor_id, verdict, decided_at) VALUES ($1, 'local', 'approve', now() - interval '10 minutes')`,
+		planReqID,
+	); err != nil {
+		t.Fatalf("insert plan approval: %v", err)
+	}
+	return taskID
+}
+
+func TestMaybeAutoApproveCriticalWiresLiveHedwigAndOrthogonalPolicyPG17(t *testing.T) {
+	var suite desktest.Suite
+	t.Cleanup(suite.Close)
+	_, pool := suite.Database(t, desktest.Project)
+	ctx := t.Context()
+	q := dbgen.New(pool)
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify orthogonal columns round-trip via LoadAutonomySettingsWithChief.
+	lease := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second)
+	if _, err := q.AutonomyUpdateSettings(ctx, dbgen.AutonomyUpdateSettingsParams{
+		ControlLevel: coord.ControlLevelA4, AutonomyMode: coord.AutonomyModeGreenAutopilot,
+		AuditSamplePct: 0, MergeVetoSeconds: 15,
+		AutoStage: coord.AutoStageMerge, MaxAutoRisk: coord.AutoRiskStandard,
+		MergeTargetMode: coord.MergeTargetShiftBranch, HedwigPolicy: coord.HedwigPolicyWarn,
+		LeaseUntil: &lease,
+	}); err != nil {
+		t.Fatalf("AutonomyUpdateSettings: %v", err)
+	}
+	loaded, _, ok := LoadAutonomySettingsWithChief(ctx, q)
+	if !ok || loaded.AutoStage != coord.AutoStageMerge || loaded.MaxAutoRisk != coord.AutoRiskStandard ||
+		loaded.MergeTargetMode != coord.MergeTargetShiftBranch || loaded.HedwigPolicy != coord.HedwigPolicyWarn ||
+		loaded.LeaseUntil == nil || !loaded.LeaseUntil.Equal(lease) {
+		t.Fatalf("loaded orthogonal settings = %+v", loaded)
+	}
+
+	// Seed 5 rapid operator approvals to trigger live Hedwig high rubber-stamp risk.
+	seedOperatorDecisionHistory(t, pool, 5, "operator", 5*time.Second)
+
+	runCritical := func(t *testing.T, label, autoStage, maxRisk, hedwigPolicy string) (letterID int64, verdict string) {
+		t.Helper()
+		taskID := seedLocalApprovedTaskForCritical(t, pool, label)
+		ctrl := coord.AxesToControlLevel(autoStage, maxRisk)
+		if _, err := q.AutonomyUpdateSettings(ctx, dbgen.AutonomyUpdateSettingsParams{
+			ControlLevel: ctrl, AutonomyMode: coord.ControlLevelToLegacyMode(ctrl),
+			AuditSamplePct: 0, MergeVetoSeconds: 0,
+			AutoStage: autoStage, MaxAutoRisk: maxRisk,
+			MergeTargetMode: coord.MergeTargetMain, HedwigPolicy: hedwigPolicy,
+		}); err != nil {
+			t.Fatalf("update settings: %v", err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		w := Work{
+			Context:  ctx,
+			Tx:       tx,
+			Services: &Services{BranchResolver: stubBranchResolver{}},
+		}
+		out := &Result{}
+		cmd := Command{Action: "critical", Task: taskID, Plan: 1, Part: "R1", Change: "Update security boundary", Body: "Critical impact"}
+		if _, err := w.requestCritical(cmd, out); err != nil {
+			t.Fatalf("requestCritical: %v", err)
+		}
+		w.maybeAutoApproveCritical(taskID, cmd, out)
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_ = pool.QueryRow(ctx, `SELECT verdict FROM critical_decision WHERE letter_id = $1`, out.Letter).Scan(&verdict)
+		return out.Letter, verdict
+	}
+
+	// 1. review+all with hedwig_policy=pause MUST block critical auto-approve under live rubber-stamp fatigue.
+	if _, verdict := runCritical(t, "pause", coord.AutoStageReview, coord.AutoRiskAll, coord.HedwigPolicyPause); verdict != "" {
+		t.Fatalf("hedwig_policy=pause must block maybeAutoApproveCritical under fatigue, got verdict=%q", verdict)
+	}
+	var lastReason string
+	if err := pool.QueryRow(ctx, `SELECT reason FROM autonomy_audit_log WHERE stage = 'A3' ORDER BY id DESC LIMIT 1`).Scan(&lastReason); err != nil || !strings.Contains(lastReason, coord.AntiRubberStampGuardReasonCode) {
+		t.Fatalf("expected anti_rubber_stamp_guard in A3 audit log, got reason=%q err=%v", lastReason, err)
+	}
+
+	// 2. merge+standard MUST NOT auto-approve A3 critical even with hedwig_policy=off.
+	if _, verdict := runCritical(t, "merge-std", coord.AutoStageMerge, coord.AutoRiskStandard, coord.HedwigPolicyOff); verdict != "" {
+		t.Fatalf("merge+standard must not auto-approve A3 critical, got verdict=%q", verdict)
+	}
+
+	// 3. review+all with hedwig_policy=warn allows critical auto-approve and records Hedwig warning in audit log.
+	if _, verdict := runCritical(t, "warn", coord.AutoStageReview, coord.AutoRiskAll, coord.HedwigPolicyWarn); verdict != "approve" {
+		t.Fatalf("hedwig_policy=warn must allow maybeAutoApproveCritical with warning, got verdict=%q", verdict)
+	}
+	if err := pool.QueryRow(ctx, `SELECT reason FROM autonomy_audit_log WHERE stage = 'A3' ORDER BY id DESC LIMIT 1`).Scan(&lastReason); err != nil || !strings.Contains(lastReason, coord.AntiRubberStampGuardReasonCode) {
+		t.Fatalf("expected Hedwig warning in A3 audit log under warn policy, got reason=%q err=%v", lastReason, err)
+	}
 }

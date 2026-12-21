@@ -145,11 +145,16 @@ func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibratio
 }
 
 type AutonomySettings struct {
-	ControlLevel     string    `json:"control_level"`
-	AutonomyMode     string    `json:"autonomy_mode"`
-	AuditSamplePct   int       `json:"audit_sample_pct"`
-	MergeVetoSeconds int       `json:"merge_veto_seconds"`
-	UpdatedAt        time.Time `json:"updated_at,omitempty"`
+	ControlLevel     string     `json:"control_level"`
+	AutonomyMode     string     `json:"autonomy_mode"`
+	AutoStage        string     `json:"auto_stage,omitempty"`
+	MaxAutoRisk      string     `json:"max_auto_risk,omitempty"`
+	MergeTargetMode  string     `json:"merge_target_mode,omitempty"`
+	HedwigPolicy     string     `json:"hedwig_policy,omitempty"`
+	LeaseUntil       *time.Time `json:"lease_until,omitempty"`
+	AuditSamplePct   int        `json:"audit_sample_pct"`
+	MergeVetoSeconds int        `json:"merge_veto_seconds"`
+	UpdatedAt        time.Time  `json:"updated_at,omitempty"`
 }
 type AutonomyGateInput struct {
 	Stage             string           `json:"stage"`
@@ -182,12 +187,21 @@ type AutonomyGateInput struct {
 }
 type AutonomyGateSnapshot struct {
 	AutonomyGateInput
-	ControlLevel   string   `json:"control_level"`
-	Mode           string   `json:"autonomy_mode"`
-	AuditSamplePct int      `json:"audit_sample_pct"`
-	AuditBucket    int      `json:"audit_bucket"`
-	AuditSampled   bool     `json:"audit_sampled"`
-	Blockers       []string `json:"blockers,omitempty"`
+	ControlLevel      string     `json:"control_level"`
+	Mode              string     `json:"autonomy_mode"`
+	AutoStage         string     `json:"auto_stage,omitempty"`
+	MaxAutoRisk       string     `json:"max_auto_risk,omitempty"`
+	MergeTargetMode   string     `json:"merge_target_mode,omitempty"`
+	HedwigPolicy      string     `json:"hedwig_policy,omitempty"`
+	LeaseUntil        *time.Time `json:"lease_until,omitempty"`
+	LeaseExpired      bool       `json:"lease_expired,omitempty"`
+	AuditSamplePct    int        `json:"audit_sample_pct"`
+	AuditBucket       int        `json:"audit_bucket"`
+	AuditSampled      bool       `json:"audit_sampled"`
+	PlannedCommits    []string   `json:"planned_commits,omitempty"`
+	PlannedHeadSHA    string     `json:"planned_head_sha,omitempty"`
+	PlannedTargetHead string     `json:"planned_target_head,omitempty"`
+	Blockers          []string   `json:"blockers,omitempty"`
 }
 type AutonomyDecision struct {
 	Allowed      bool                 `json:"allowed"`
@@ -234,6 +248,10 @@ func EvaluateControlGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDec
 }
 
 func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
+	return evaluateAutonomyGateAt(cfg, in, time.Now().UTC())
+}
+
+func evaluateAutonomyGateAt(cfg AutonomySettings, in AutonomyGateInput, now time.Time) AutonomyDecision {
 	in.ItemKind = strings.ToLower(strings.TrimSpace(in.ItemKind))
 	in.Paths = riskpath.Normalize(in.Paths)
 	stage, stageOK := deskkit.NormalizeGateStage(in.Stage)
@@ -242,9 +260,18 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 	} else {
 		in.Stage = strings.ToUpper(strings.TrimSpace(in.Stage))
 	}
-	ctrlLevel, levelOK := effectiveControlLevel(cfg)
+	autoStage, maxRisk, targetMode, hedwigPolicy, leaseExpired, axesOK := EffectiveAutonomyAxes(cfg, now)
+	ctrlLevel := ""
+	if axesOK {
+		ctrlLevel = AxesToControlLevel(autoStage, maxRisk)
+		if !leaseExpired && strings.TrimSpace(cfg.AutoStage) == "" && strings.TrimSpace(cfg.MaxAutoRisk) == "" {
+			if legacy, ok := effectiveControlLevel(cfg); ok {
+				ctrlLevel = legacy
+			}
+		}
+	}
 	legacyMode := ControlLevelToLegacyMode(ctrlLevel)
-	if !levelOK {
+	if !axesOK {
 		legacyMode = cfg.AutonomyMode
 	}
 	bucket := AutonomyAuditBucket(in.TaskID, in.PlanVersion)
@@ -252,19 +279,25 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 		AutonomyGateInput: in,
 		ControlLevel:      ctrlLevel,
 		Mode:              legacyMode,
+		AutoStage:         autoStage,
+		MaxAutoRisk:       maxRisk,
+		MergeTargetMode:   targetMode,
+		HedwigPolicy:      hedwigPolicy,
+		LeaseUntil:        cfg.LeaseUntil,
+		LeaseExpired:      leaseExpired,
 		AuditSamplePct:    cfg.AuditSamplePct,
 		AuditBucket:       bucket,
 	}
-	if !levelOK || ctrlLevel == ControlLevelA0 {
+	if !axesOK || autoStage == AutoStageManual {
 		snap.Blockers = []string{"Уровень контроля A0: требуется подтверждение оператора"}
 		return AutonomyDecision{AuditBucket: bucket, Reason: snap.Blockers[0], Blockers: snap.Blockers, GateSnapshot: snap}
 	}
-	if blockers := collectAutonomyBlockers(ctrlLevel, in, stageOK); len(blockers) > 0 {
+	if blockers := collectAutonomyBlockersByAxes(autoStage, maxRisk, in, stageOK); len(blockers) > 0 {
 		snap.Blockers = blockers
 		return AutonomyDecision{AuditBucket: bucket, Reason: strings.Join(blockers, "; "), Blockers: blockers, GateSnapshot: snap}
 	}
 	sampleDiffLOC := in.DiffLOC
-	if ControlLevelRank(ctrlLevel) >= ControlLevelRank(ControlLevelA3) {
+	if AutoRiskRank(maxRisk) >= AutoRiskRank(AutoRiskElevated) {
 		sampleDiffLOC = 0
 	}
 	if sampled, b, reason := ShouldAutonomyAuditSample(in.TaskID, in.PlanVersion, cfg.AuditSamplePct, sampleDiffLOC); sampled {
@@ -274,7 +307,7 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Принято автоматически (100% зелёные гейты)", GateSnapshot: snap}
 }
 
-// EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and enforces fail-closed Anti-Rubber-Stamp protection.
+// EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and applies Hedwig Anti-Rubber-Stamp policy.
 func EvaluateAutonomyGateWithHedwig(cfg AutonomySettings, in AutonomyGateInput, sig HedwigSignals, touchedPaths []string) (AutonomyDecision, AntiRubberStampCheck) {
 	dec := EvaluateAutonomyGate(cfg, in)
 	paths := make([]string, 0, len(in.Paths)+len(touchedPaths))
@@ -286,77 +319,16 @@ func EvaluateAutonomyGateWithHedwig(cfg AutonomySettings, in AutonomyGateInput, 
 		gate = "A3"
 	}
 	check := EvaluateAntiRubberStamp(sig, string(in.Risk), gate, paths)
-	if dec.Allowed && check.BlockAutoDelegation {
-		blocker := AntiRubberStampGuardReasonCode
-		if check.PromptReason != "" {
-			blocker = fmt.Sprintf("%s: %s", AntiRubberStampGuardReasonCode, check.PromptReason)
+	policy := dec.GateSnapshot.HedwigPolicy
+	if policy == "" {
+		if norm, ok := NormalizeHedwigPolicy(cfg.HedwigPolicy); ok {
+			policy = norm
+		} else {
+			policy = HedwigPolicyPause
 		}
-		dec.Allowed = false
-		dec.Reason = blocker
-		dec.Blockers = append(dec.Blockers, blocker)
-		dec.GateSnapshot.Blockers = append(dec.GateSnapshot.Blockers, blocker)
 	}
+	dec = applyHedwigPolicy(dec, check, policy)
 	return dec, check
-}
-
-func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK bool) []string {
-	var b, perim []string
-	add := func(cond bool, msg string) {
-		if cond {
-			b = append(b, msg)
-		}
-	}
-	allowA3 := ControlLevelRank(ctrlLevel) >= ControlLevelRank(ControlLevelA3)
-	add(!stageOK || in.Stage == "A0", "Неизвестная или недопустимая стадия: fail-closed эскалация")
-	if !allowA3 {
-		add(in.Stage == "A3" || in.ItemKind == "critical", "Гейт A3 (критические изменения) доступен с уровня контроля A3")
-		add(in.Tainted, "Активен IFC taint")
-		add(in.SourceUntrusted, "Недоверенный источник (integrity=untrusted) требует решения оператора")
-		for _, p := range in.Paths {
-			if IsProtectedPerimeterPath(p) {
-				perim = append(perim, p)
-			}
-		}
-		add(len(perim) > 0, "Затронут защищённый периметр: "+strings.Join(perim, ", "))
-		add(in.Risk != RiskLow && in.Risk != RiskMedium, "Риск high или не классифицирован")
-	}
-
-	isA1Kind := in.ItemKind == "ask" || in.ItemKind == "proposal"
-	switch {
-	case in.Stage == "A1" || isA1Kind:
-		add(in.Stage != "A1", "Уточнения и предложения допускаются только через гейт A1")
-		add(ControlLevelRank(ctrlLevel) < ControlLevelRank(ControlLevelA1), "Делегирование A1 доступно с уровня контроля A1")
-		add(in.ItemKind != "proposal" && !in.CoordinatorActor, "Делегирование A1 разрешено только Агенту-Координатору (fail-closed)")
-		add(!allowA3 && in.Risk != RiskLow, "Делегирование A1 допускается только при risk=low")
-		if in.ItemKind == "ask" {
-			add(strings.TrimSpace(in.Answer) == "", "Для A1-ответа требуется непустой выбранный вариант")
-			add(in.AnswerValid != nil && !*in.AnswerValid, "Выбранный вариант ответа не совпадает с вариантами вопроса")
-		}
-		if in.ItemKind == "proposal" {
-			add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
-		}
-	case in.Stage == "A3" || in.ItemKind == "critical":
-		add(!allowA3, "Делегирование A3 доступно с уровня контроля A3")
-		add(in.PreflightFailed, "Ошибки Plan Preflight")
-		if in.ItemKind == "submit" {
-			appendA0CheckBlockers(&b, in)
-		}
-	case in.Stage == "A2":
-		add(ControlLevelRank(ctrlLevel) < ControlLevelRank(ControlLevelA2), "Делегирование A2 доступно с уровня контроля A2")
-		add(in.HasOpenA1 || in.HasOpenL1, "Открыт A1/A3-блокер задачи")
-		add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
-		if in.ItemKind == "submit" {
-			appendA0CheckBlockers(&b, in)
-		}
-	case in.Stage == "A4":
-		add(ctrlLevel != ControlLevelA4, "Автослияние A4 доступно только на уровне контроля A4")
-		add(in.HasOpenA1 || in.HasOpenL1, "Открыт A1/A3-блокер задачи")
-		add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
-		appendA0CheckBlockers(&b, in)
-		add(in.MergeChecksPassed == nil || !*in.MergeChecksPassed, "Отсутствуют или не пройдены проверки слияния A4")
-		add(len(in.DirtyPaths) > 0, "Целевая ветка содержит dirtyPaths: "+strings.Join(in.DirtyPaths, ", "))
-	}
-	return b
 }
 
 func appendA0CheckBlockers(b *[]string, in AutonomyGateInput) {
