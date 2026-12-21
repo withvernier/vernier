@@ -1,3 +1,4 @@
+import * as React from "react";
 import { canApprove, decisionKey } from "@/features/task-timeline/decision";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { AlertTriangle, Check, Lightbulb } from "lucide-react";
@@ -110,8 +111,10 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
   const tr = useT();
   const { isMutating, onDecide } = props;
   const { approveConfirmTarget, setApproveConfirmTarget, isCleanupWorktree } = state;
+  const confirmBtnRef = React.useRef<HTMLButtonElement>(null);
   const target = resolveDeskApprovalTarget(props.entities, approveConfirmTarget);
   const targetMerging = Boolean(target && isEntityMergeInFlight(target, props));
+  const canConfirm = Boolean(target && !isMutating && !targetMerging);
   return (
     <Dialog
       open={Boolean(approveConfirmTarget)}
@@ -119,7 +122,7 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
         if (!open) setApproveConfirmTarget(null);
       }}
     >
-      <DialogContent>
+      <DialogContent initialFocus={canConfirm ? confirmBtnRef : undefined}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="size-4 text-warning-fg shrink-0" />
@@ -149,9 +152,11 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               {tr("common.cancel")}
             </Button>
             <Button
+              ref={confirmBtnRef}
+              data-approve-confirm="true"
               variant="primary"
               size="sm"
-              disabled={isMutating || targetMerging || !target}
+              disabled={!canConfirm}
               onClick={() => {
                 if (!target || targetMerging) return;
                 setApproveConfirmTarget(null);

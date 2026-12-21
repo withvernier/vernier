@@ -378,9 +378,10 @@ export function BatchMergeResultList({ result }: { result: MergeBatchResponse })
 }
 
 function BatchMergeDialogFooter({
-  result, submitting, canConfirm, count, onClose, onConfirm,
+  result, submitting, canConfirm, count, confirmBtnRef, onClose, onConfirm,
 }: {
-  result: MergeBatchResponse | null; submitting: boolean; canConfirm: boolean; count: number; onClose: () => void; onConfirm: () => void;
+  result: MergeBatchResponse | null; submitting: boolean; canConfirm: boolean; count: number;
+  confirmBtnRef: React.RefObject<HTMLButtonElement | null>; onClose: () => void; onConfirm: () => void;
 }) {
   return (
     <DialogFooter className="flex-wrap">
@@ -390,6 +391,7 @@ function BatchMergeDialogFooter({
         <>
           <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>Отмена</Button>
           <Button
+            ref={confirmBtnRef}
             variant="outline"
             size="sm"
             data-batch-merge-confirm="true"
@@ -467,7 +469,9 @@ export function BatchMergeDialog({
     errorMsg, setErrorMsg, submitting, setSubmitting } = useBatchMergeSession(open, batch);
   const blrd = useBatchBlrdPlan(open, batch, rev, Boolean(result), planMergeBatch, blrdPlan);
   const mergeBatchMutation = usePostGitMergeBatch();
+  const confirmBtnRef = React.useRef<HTMLButtonElement>(null);
   const count = batch?.items.length ?? 0;
+  const canConfirm = Boolean(batch) && !changed && count > 0;
   const targetBranch = result?.target ?? batch?.target ?? reviewed?.target;
 
   const handleConfirm = async () => {
@@ -501,7 +505,7 @@ export function BatchMergeDialog({
 
   return (
     <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}>
-      <DialogContent data-batch-merge-dialog="true" className="flex max-h-[92dvh] flex-col [overflow-wrap:anywhere]" hideClose={submitting}>
+      <DialogContent data-batch-merge-dialog="true" initialFocus={canConfirm && !result ? confirmBtnRef : undefined} className="flex max-h-[92dvh] flex-col [overflow-wrap:anywhere]" hideClose={submitting}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitMerge className="size-4 text-l4-fg" />
@@ -564,8 +568,9 @@ export function BatchMergeDialog({
         <BatchMergeDialogFooter
           result={result}
           submitting={submitting}
-          canConfirm={Boolean(batch) && !changed && count > 0}
+          canConfirm={canConfirm}
           count={count}
+          confirmBtnRef={confirmBtnRef}
           onClose={() => onOpenChange(false)}
           onConfirm={() => void handleConfirm()}
         />
