@@ -1,10 +1,15 @@
 ---
 status: accepted
-affects_c4: [ui-api, ui-desk, desk, spec-catalog, model]
+affects_c4: [ui-api, ui-desk, desk, desk-orchestration, knowledge, spec-catalog, model]
 capabilities: [spec-governance, context-sources, work-review, mail]
 ---
 
 # ADR-0014: Единый двунаправленный граф реальности, эпистемические уровни рёбер и защита от шума хабов
+
+> **Статус реализации и уточнение (v0.5.x):**
+> - **Реализовано:** Этапы 1–2 (единый двунаправленный `RealityGraph`, эпистемические уровни, Graph Firewall, экспорт `GET /api/claims` и геометрия нитей).
+> - **Отложено / не внедрено:** Этап 3 (`supersedes[]`/`relates_to[]` в `openspec.ADR` и вычисляемое поле `last_activity_at` в `state.sql` в коде отсутствуют).
+> - **Актуализация путей и терминов:** исторический `c4:mail-ui` разбит на 5 UI-компонентов ([ADR-0022](ADR-0022-polyglot-treesitter-analysis-and-ui-c4.md)), в `openspec/architecture.yaml` теперь 24 C4-компонента (с учётом [ADR-0031](ADR-0031-desk-package-boundaries.md)); клиентский граф разнесён по `web/src/lib/reality-graph/`, представления листов — в `web/src/features/desk/sheets/*`, а CLI-валидация выполняется командой `vrn agent spec validate` ([ADR-0018](ADR-0018-vernier-rebrand.md)).
 
 ## В трёх правилах (объяснение за 60 секунд)
 
@@ -110,7 +115,7 @@ capabilities: [spec-governance, context-sources, work-review, mail]
 
 - **Этап 1 — Фронтенд-ядро без изменений Go API** *(реализовано)*: починены ключи `risks`/`unblocks` в `use-desk-data.ts`; проецируются `components`, `traces`, `reflexion`, `affects_c4`, `capabilities`, `checklists`, `part.inputs`, `superseded_by`, `letter.provenance`; введён единый модуль `web/src/lib/reality-graph.ts` для `Связи`, `Граф (G)` и `DocSheet`; убраны фейковый фоллбек и подмена `docs[0]`.
 - **Этап 2 — Экспорт OpenAPI/Orval, инвариант точек входа и геометрия нитей** *(реализовано)*: подключён `GET /api/claims`, экспортированы `ADRs` и `Capabilities` в `openspec.Checklist`; усилен инвариант точек входа `RealityGraph` (мосты `plan:` ↔ C4/задача, каскадные цели `sheetTarget` для не-задачных `claims` по `c4_components`/`adrs`/`capabilities`, канонические ID OpenSpec); вынесена чистая геометрия `web/src/features/desk/flow-geometry.ts` для `DeskFlowLines` (sky-arch при препятствии, горизонтальный канал для переупорядоченных соседних листов, смещение перекрывающихся дуг и стабилизация слоёв в Safari) (`web/test/desk-flow-geometry.test.ts`, `web/test/reality-graph.test.ts`).
-- **Этап 3 — Эволюция метаданных** *(в работе / следующая волна)*: добавить опциональные валидируемые `supersedes[]` / `relates_to[]` в `openspec.ADR` (`internal/openspec/bundle.go`), зафиксировать каноническую схему ключей `claim.scope` (`task_ids`, `c4_components`, `capabilities`, `adrs`, `paths`) и вычисляемое поле свежести `last_activity_at` в `state.sql`.
+- **Этап 3 — Эволюция метаданных** *(отложено / не внедрено)*: добавить опциональные валидируемые `supersedes[]` / `relates_to[]` в `openspec.ADR` (`internal/openspec/bundle.go`), зафиксировать каноническую схему ключей `claim.scope` (`task_ids`, `c4_components`, `capabilities`, `adrs`, `paths`) и вычисляемое поле свежести `last_activity_at` в `state.sql`.
 
 ## Альтернативы и последствия
 

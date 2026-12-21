@@ -1,9 +1,11 @@
 ---
 status: accepted
-affects_c4: [ui-api, ui-desk, desk, model, gitcheck, jira]
+affects_c4: [ui-api, ui-desk, desk, desk-orchestration, merge, model, gitcheck, jira]
 capabilities: [work-review, worktree-git, context-sources]
 ---
 # ADR-0001: Как подтвердить завершение задачи с кодом
+
+> **Уточнение (ADR-0018 и ADR-0029):** названия `CTX` / `CTX Next` заменены на `Vernier` (`vrn` / `vrn-desk`) в [ADR-0018](ADR-0018-vernier-rebrand.md). Порядок opt-in делегирования гейтов `A3`/`A4` (включая слияния с обязательными проверками `A0`, `merge_checks`, окном вето и 1-click Undo) регламентирован в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md).
 
 ## Контекст
 

@@ -6,6 +6,11 @@ capabilities: [spec-governance, worktree-git, work-review]
 
 # ADR-0022: Полиглотный AST-движок на `gotreesitter` (Java 21 / Spring, Swift, TS/JS, Kotlin, Python, Rust) и C4-декомпозиция UI
 
+> **Статус реализации и уточнение (v0.5.x):**
+> - **Реализовано:** полиглотный слой `gotreesitter` (`internal/langast`), `reflexion` (`internal/openspec/reflexion/`), `erosion` (`internal/openspec/erosion/`), `test-guard` (`internal/gitcheck/testguard/`) и 5 UI C4-компонентов (`ui-kit`, `ui-api`, `ui-hq`, `ui-desk`, `macos-shell`; после [ADR-0031](ADR-0031-desk-package-boundaries.md) HTTP-связь UI с сервером проходит через `ui-api -> desk` и `ui-api -> desk-orchestration`).
+> - **Перенос движков:** реализации вынесены из корневых файлов в подпакеты `internal/openspec/reflexion/`, `internal/openspec/erosion/` и `internal/gitcheck/testguard/`.
+> - **Отложено / не внедрено:** поддержка Spring Boot DI в `request_trace.go` (`TraceGapAmbiguousDIWiring` в коде отсутствует; трассировка запросов поддерживает Go).
+
 ## В трёх правилах (объяснение за 60 секунд)
 
 1. **Один pure-Go AST-слой `internal/langast` вместо разрозненных Go-парсеров и TS-регулярок.** Все сенсоры Vernier (`C4 traces`, `CheckTest`, `arch check -reflexion`, `arch check -erosion`, `test-guard`, `arch trace`) переходят на единый декларативный реестр языков поверх уже встроенного в `go.mod` `github.com/odvcencio/gotreesitter v0.59.0` (без CGO) и `SourceTreeFS`, загружающий содержимое всех поддерживаемых исходников и build-маркеров.

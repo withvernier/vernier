@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [agent, desk, coordinator, model, gitcheck, spec-catalog, ui-kit, ui-api, ui-desk, ui-hq, macos-shell, skill-catalog]
+affects_c4: [agent, desk, desk-orchestration, desk-transaction, coord, coordinator, model, gitcheck, spec-catalog, ui-kit, ui-api, ui-desk, ui-hq, macos-shell, skill-catalog]
 capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
 ---
 
@@ -46,7 +46,7 @@ Canonical definition of the five Approval Gates (`A0..A4`):
 | Gate | Scope | Authority and Invariants |
 | :--- | :--- | :--- |
 | **`A0`** | Deterministic machine checks: unit/integration tests, `test-guard`, `spec validate`, `arch check -reflexion -strict`, `arch check -erosion`, isolated `evaluate` (`tree_sha` + `scenario_evidence`), and plan preflight. | Automated baseline. Must be 100% green before any delegated `A2` acceptance or `A4` merge can pass. |
-| **`A1`** | Clarifications and low-risk internal intake: worker `ask` questions with structured `-option` choices (and optional `-recommend` / `-recommend-reason`), and low-risk local `proposal` triage. | Delegable to Chief Coordinator when `control_level >= a1` and Chief is enabled. Never delegated to blind heuristics when Chief is disabled. |
+| **`A1`** | Clarifications and low-risk internal intake: worker `ask` questions with structured `-option` choices (and optional `-recommend` / `-recommend-reason`), and low-risk local `proposal` triage. | Delegable to Chief Coordinator when `control_level >= a1` and Chief is enabled. When Chief is disabled, `ask` questions remain fail-closed to Operator-only, while trusted local low-risk `proposal` items (server-verified) auto-accept at `control_level >= a1` (and auto-approve an attached green plan draft at `control_level >= a2`). |
 | **`A2`** | Plan approval (`plan`) and green part acceptance (`submit` review when `A0` is 100% green, `risk in {low, medium}`, `diff_loc <= 350`, no protected perimeter, no taint, not audit-sampled). | Delegable when `control_level >= a2`. |
 | **`A3`** | Critical blockers (`critical`), high-risk changes (`risk == high`), protected security perimeter paths, `diff_loc > 350`, active IFC `tainted` lineage, and quarantined `untrusted` external intake. | Operator-only by default at `a0`–`a2`. Explicitly opt-in delegable when Operator sets `control_level >= a3` (`a3` or `a4`); deterministic `A0` machine checks remain strictly mandatory. |
 | **`A4`** | Local Git integration and merge (`merge_result` / PR integration) after `A0` and `merge_checks` pass with clean target branch (`dirty_paths == []`). | Cumulatively delegates `A1` + `A2` + `A3` + `A4` when `control_level == a4`, always guarded by mandatory `A0` checks, `merge_checks`, clean target branch, a configurable veto window (`veto_pending`), and 1-click atomic Undo via `pre_merge_sha`. |
@@ -72,6 +72,15 @@ Originally this ADR excluded `a3` from `control_level` so that `A3` could never 
 - **Explicit operator opt-in for `A3`:** selecting `a3` or `a4` requires an explicit Operator-only `PUT /api/coordinator/autonomy` (`403 Forbidden` for agents and connectors). Selecting `a3` cumulatively delegates `A1` + `A2` + `A3` while keeping `A4` local Git merges Operator-only; selecting `a4` cumulatively delegates `A1` + `A2` + `A3` + `A4`.
 - **Non-negotiable `A0` fail-closed floor:** no `control_level` (including `a3` and `a4`) can bypass deterministic `A0` machine checks (`Evaluator`, `test-guard`, `spec validate`, `arch check -reflexion -strict`, `arch check -erosion`, plan preflight), `merge_checks`, clean target branch (`dirty_paths == []`), veto windows, 1-click Undo/Override, or audit logging.
 
+#### Implementation Reconciliation Addendum (v0.5.x)
+
+Subsequent implementation and migration work (`034_control_level_and_a_gates.sql`, `037_control_level_a3.sql`, and package extraction under [ADR-0031](ADR-0031-desk-package-boundaries.md)) refined four concrete contract details from the original design prose:
+
+- **Trusted local `A1` proposals when Chief is disabled:** while `ask` clarifications remain strictly fail-closed to Chief Coordinator / Operator, server-verified trusted local low-risk `A1` proposals auto-accept when `control_level >= a1` even if `chief_enabled == false` (`internal/desk/transaction/work_receive.go:maybeAutoAcceptProposal`, `internal/desk/coord/autonomy.go`); at `control_level >= a2`, an attached green plan draft is also auto-approved.
+- **Synchronized `autonomy_mode` mirror:** `ControlLevelToLegacyMode` (`internal/desk/coord/autonomy.go`) maps `a1 -> "a1"` and `a3 -> "a3"` (alongside `a0 -> "strict"`, `a2 -> "semi_auto"`, `a4 -> "green_autopilot"`), matching migrations `034_control_level_and_a_gates.sql` and `037_control_level_a3.sql`.
+- **`GateDecisionPayload` and `veto_pending` placement:** `GateDecisionPayload` is defined in `internal/coordinator/chief_gate.go` with action field `action` (6 values: `answer_question`, `accept_proposal`, `approve_plan`, `approve_submit`, `approve_critical`, `merge_result`); `veto_pending` status is stored on `autonomy_audit_log.status`, while `coordinator_action_card.status` uses `auto_executed` and `overridden`.
+- **Calibration telemetry shape:** `AutonomyCalibrationStats` (`internal/desk/coord/autonomy.go`) exposes `delegated_count`, `override_count`, `override_rate`, `a1_followed_count`, `a1_total_count`, `suggested_level`, and `suggestion_reason` (without a separate `agreement_rate` field).
+
 #### Legacy Compatibility Mapping and Input Normalization
 
 To support rolling transitions across API clients, scripts, and historical records during the hard-cut migration, Desk normalizes legacy inputs at API/CLI/storage boundaries while emitting canonical `A0..A4` and `a0 | a1 | a2 | a3 | a4` values:
@@ -79,9 +88,9 @@ To support rolling transitions across API clients, scripts, and historical recor
 | Legacy Input | Canonical Value | Compatibility Notes |
 | :--- | :--- | :--- |
 | `autonomy_mode = "strict"` | `control_level = "a0"` | Exact bidirectional mapping (`strict <-> a0`). |
-| *(no prior legacy mode)* | `control_level = "a1"` | New level for `A1` Chief delegation; legacy `autonomy_mode` mirror reports `"strict"` so legacy readers never over-estimate `A2` authority. |
+| `autonomy_mode = "a1"` | `control_level = "a1"` | Synchronized via `ControlLevelToLegacyMode` (`a1 -> "a1"`, migration `034_control_level_and_a_gates.sql`). |
 | `autonomy_mode = "semi_auto"` | `control_level = "a2"` | Exact bidirectional mapping (`semi_auto <-> a2`). |
-| *(no prior legacy mode)* | `control_level = "a3"` | Cumulative `A1`+`A2`+`A3` delegation; legacy `autonomy_mode` mirror reports `"semi_auto"` (`A4` merge stays Operator-only). |
+| `autonomy_mode = "a3"` | `control_level = "a3"` | Synchronized via `ControlLevelToLegacyMode` (`a3 -> "a3"`, migration `037_control_level_a3.sql`; `A4` merge stays Operator-only). |
 | `autonomy_mode = "green_autopilot"` | `control_level = "a4"` | Exact bidirectional mapping (`green_autopilot <-> a4`, now cumulative across `A1`–`A4`). |
 | Stage / gate input `"L0"`..`"L4"` | `"A0"`..`"A4"` | Normalized on input in `EvaluateControlGate` and CLI/API parsers; canonical responses and DB rows store `"A0"`..`"A4"`. |
 | `--tier l0\|l1\|l2` | `l0`, `l1`, `l2` | Never normalized to `A*`; strictly preserved for Context Disclosure Tiers. |
@@ -99,26 +108,27 @@ Rather than silently auto-accepting tasks behind the operator's back, Vernier ro
      - `safety.control_level`: current canonical control level (`a0 | a1 | a2 | a3 | a4`).
    - **IFC Exclusion Invariant:** `pending_decisions` structurally excludes `confidentiality == "private"` records and raw `integrity == "untrusted"` bodies per [ADR-0011](ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md) and [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md). Untrusted external ingress enters Chief context only through schema-validated `IntakeBrief` summaries and stays Operator-only at `a0`–`a2` (delegable only when the operator explicitly selects `a3` or `a4`).
 3. **Structured `gate_decision` Action Cards:**
-   - Chief Coordinator's closed Action Card schema (`internal/coordinator/chief_schema.go`) adds kind `gate_decision`.
-   - Each `gate_decision` card specifies a closed `proposed_action.decision_kind` enum:
+   - Chief Coordinator's closed Action Card schema (`internal/coordinator/chief_schema.go`, `internal/coordinator/chief_gate.go`) adds kind `gate_decision` with `GateDecisionPayload`.
+   - Each `gate_decision` card specifies a closed `proposed_action.action` enum (6 values):
      - `answer_question` (`A1`)
      - `accept_proposal` (`A1`)
      - `approve_plan` (`A2`)
      - `approve_submit` (`A2`)
+     - `approve_critical` (`A3`)
      - `merge_result` (`A4`)
    - Every card includes verifiable `rationale` references (task/request/letter/commit/evidence IDs), zero raw LLM confidence percentages ([ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md)), and an explicit stance on any worker recommendation: Chief may **agree** (`followed_recommendation = true`), **override** (`followed_recommendation = false`), or **escalate** to the Operator.
 4. **Always-Persist, Server-Verified Execution (`EvaluateControlGate`):**
    - Desk **always** persists every valid `gate_decision` Action Card into `coordinator_action_card` before checking delegation eligibility, guaranteeing 100% visibility regardless of outcome.
    - Desk then evaluates `EvaluateControlGate` (`internal/desk/coord/autonomy.go`) exclusively from authoritative server state (PostgreSQL rows, `AssessRisk` / `result_risk`, `internal/desk/riskpath`, active taint table, Evaluator `ScenarioEvidence` + `tree_sha`, `test-guard`, `reflexion`, `erosion`, `merge_checks`, `dirty_paths`, and `diff_loc`). LLM self-reported `risk_level` or prose claims are **never** trusted to bypass a gate.
    - **Allowed path:**
-     - Desk executes the domain command under `actor = "coordinator:chief"` (validated by the PostgreSQL `validate_answer()` trigger updated in migration 028).
-     - For `A1` and `A2`, the card transitions to status `auto_executed`. For `A4`, the merge enters the veto window with status `veto_pending` and executes only if unvetoed when the window expires.
+     - Desk executes the domain command under `actor = "coordinator:chief"` (validated by the PostgreSQL `validate_answer()` trigger updated in migrations `034_control_level_and_a_gates.sql` and `037_control_level_a3.sql`).
+     - For `A1`, `A2`, and (when `control_level >= a3`) `A3`, the card transitions to status `auto_executed`. For `A4`, the merge enters the veto window with `autonomy_audit_log.status = 'veto_pending'` and executes only if unvetoed when the window expires.
      - Desk records an `autonomy_audit_log` entry linked to `card_id` and `followed_recommendation`, storing the full `gate_snapshot` JSON and publishing an immediate SSE update.
    - **Blocked path (fail-closed):**
      - Execution is blocked whenever **any** of the following holds: `control_level` is lower than the item's required gate; any required `A0` check or plan preflight is missing or failed; deterministic `audit_sample_pct` sampling selects the item (`audit_sampled = true`); or, when `control_level < a3` (`a0`–`a2`), any `A3` blocker applies (gate is `A3`, server-computed `risk == high`, any changed/planned path touches the protected security perimeter, active IFC taint exists on the task/run, `diff_loc > 350`, an open `A3`/critical blocker exists, or the source is quarantined `untrusted` ingress). At `control_level >= a3` (`a3` or `a4`), those `A3` blockers are explicitly lifted while deterministic `A0` machine checks remain strictly mandatory.
      - The persisted `gate_decision` card stays in `pending` status for the human Operator with explicit, structured `blockers` attached and an `autonomy_audit_log` escalation record (`escalated` or `audit_sample`).
 5. **Fail-Closed Fallback When Chief Coordinator Is Disabled:**
-   - When `chief_enabled == false`, **`A1` always stays Operator-only** (`answer_question` and `accept_proposal` are never blind-answered or heuristically accepted without semantic review).
+   - When `chief_enabled == false`, **`ask` clarifications (`answer_question`) always stay Operator-only** (never blind-answered by heuristics). By contrast, server-verified trusted local low-risk `A1` proposals auto-accept at `control_level >= a1` (`internal/desk/transaction/work_receive.go:maybeAutoAcceptProposal`, `internal/desk/coord/autonomy.go`), and when `control_level >= a2`, an attached green plan draft is also auto-approved under full server checks.
    - Green **`A2`**, **`A3`** (when `control_level >= a3`), and **`A4`** (`merge_result` with 100% green `A0` and `merge_checks`) may still follow deterministic policy under `actor = "system:green_autopilot"` when `control_level` permits (`a2` / `a3` / `a4`), enforcing the exact same `EvaluateControlGate` invariants (mandatory `A0` checks, `audit_sample_pct`, `A3` blockers below `a3`, veto window, and Undo) and writing full visible `autonomy_audit_log` records.
 
 ### 4. Full Visibility, Reversibility, and Trust Calibration
@@ -134,21 +144,21 @@ Rather than silently auto-accepting tasks behind the operator's back, Vernier ro
    - Desk adds `POST /api/coordinator/autonomy/override` (Operator-only; `403 Forbidden` for agents/connectors) to reverse delegated `A1` or `A2` Coordinator decisions (`answer_question`, `accept_proposal`, `approve_plan`, `approve_submit`).
    - An override records the operator's replacement answer/verdict and reason, marks the audit entry and linked `gate_decision` card `overridden`, re-opens or updates the target task/request state transactionally, and publishes an immediate Desk SSE event so active or `watch`/`wait`-subscribed workers receive the updated decision without polling or acting on stale state.
 4. **Trust-Calibration Metrics Without Silent Escalation:**
-   - `GET /api/coordinator/autonomy` exposes server-computed calibration metrics derived deterministically from `autonomy_audit_log`:
-     - `delegated_count`: total delegated decisions executed in the calibration window.
+   - `GET /api/coordinator/autonomy` exposes server-computed `AutonomyCalibrationStats` (`internal/desk/coord/autonomy.go`) derived deterministically from `autonomy_audit_log`:
+     - `delegated_count` / `override_count`: total delegated decisions and operator reversals in the calibration window.
      - `override_rate`: fraction of delegated decisions reversed by Operator (`override`, `veto`, or `undo`).
-     - `agreement_rate`: `1 - override_rate` (and alignment ratio between Coordinator decisions and Operator outcomes).
-     - `suggested_level`: non-binding advisory level hint (for example, suggesting step-down when `override_rate` rises or step-up only after sustained low override volume).
+     - `a1_followed_count` / `a1_total_count`: how often delegated `A1` decisions followed the worker's `-recommend` option.
+     - `suggested_level` / `suggestion_reason`: non-binding advisory level hint (for example, suggesting step-down when `override_rate` rises or step-up only after sustained low override volume).
    - **Hard Invariant:** `suggested_level` is advisory UI information only. Desk **never** auto-escalates `control_level` without an explicit Operator `PUT /api/coordinator/autonomy` action.
 
 ### 5. Hard-Cut Migration Plan (`L0..L4 -> A0..A4`)
 
 To eliminate scale confusion cleanly without leaving dual terminology in user-facing surfaces, Vernier performs a coordinated hard-cut from `L0..L4` approval gates to `A0..A4`:
 
-- **Database (migrations in `internal/desk/sql/migrations/`):**
+- **Database (migrations `034_control_level_and_a_gates.sql` and `037_control_level_a3.sql` in `internal/desk/sql/migrations/extra/`):**
   - Store `control_level` (`a0 | a1 | a2 | a3 | a4`, default `a0`, backfilled from `autonomy_mode`) in `coordinator_settings`.
-  - Extend `coordinator_action_card` to accept kind `gate_decision` and statuses `auto_executed`, `veto_pending`, `overridden`.
-  - Extend `autonomy_audit_log` with `card_id`, `followed_recommendation`, `override_reason`, `overridden_at`, and `A1`/`A2`/`A3`/`A4` stage constraints.
+  - Extend `coordinator_action_card` to accept kind `gate_decision` / `escalation_a3` and statuses `auto_executed`, `overridden` (while `veto_pending` lives on `autonomy_audit_log.status`).
+  - Extend `autonomy_audit_log` with `card_id`, `followed_recommendation`, `override_reason`, `overridden_at`, `veto_pending` status, and `A1`/`A2`/`A3`/`A4` stage constraints.
   - Extend `validate_answer()` trigger to permit `actor_id = 'coordinator:chief'` alongside `'local'` and `'system:green_autopilot'` when server gate checks authorize execution.
   - Persist optional `recommended_option` and `recommended_reason` on `ask` questions.
 - **Backend & CLI (`internal/desk/`, `internal/coordinator/`, `internal/agentcli/`, `internal/gitcheck/`, `internal/openspec/`, `cmd/vrn-agent/`):**
@@ -163,9 +173,9 @@ To eliminate scale confusion cleanly without leaving dual terminology in user-fa
 | :--- | :--- | :--- | :--- |
 | **Gate naming** | Keep `L0..L4` for approval gates alongside `L0..L2` context tiers | Perpetuates daily confusion between `--tier l1` context disclosure and `L1` clarification gates across CLI, UI, and docs. | Hard-cut approval gates to `A0..A4`; reserve `L0..L2` strictly for `--tier l0\|l1\|l2` context disclosure. |
 | **Control Level enum** | Permanently forbid `a3` delegation in every workspace or allow bypassing `A0` checks | Forcing human clicks on every `>350 LOC` or perimeter refactor blocks trusted high-autonomy workflows, while disabling `A0` machine checks destroys deterministic verification. | Cumulative Operator-only `a0 \| a1 \| a2 \| a3 \| a4`: `A3` is Operator-only by default at `a0`–`a2`, explicitly delegable at `a3`/`a4`, and `A0` checks remain strictly mandatory. |
-| **A1 delegation when Chief is disabled** | Auto-pick the worker's `-recommend` option deterministically when Chief is off | Blind rubber-stamping without independent semantic review undermines clarification quality and masks requirement drift. | Fail closed: when Chief is disabled, `A1` always stays Operator-only; only green `A2`/`A3`/`A4` may use deterministic fallback when `control_level` permits. |
+| **A1 delegation when Chief is disabled** | Auto-pick the worker's `-recommend` option deterministically when Chief is off | Blind rubber-stamping without independent semantic review undermines clarification quality and masks requirement drift. | Fail closed for `ask` clarifications (always Operator-only when Chief is off); only server-verified trusted local low-risk proposals (`control_level >= a1`, plus green plan drafts at `>= a2`) and green `A2`/`A3`/`A4` may use deterministic fallback. |
 | **Risk verification for Chief cards** | Trust `risk_level` emitted by Chief Coordinator in `gate_decision` | LLM output is non-authoritative and susceptible to miscalibration or indirect prompt pressure. | Always run server-verified `EvaluateControlGate` over DB/Git/Evaluator truth; ignore LLM self-reported risk for authorization. |
-| **Trust calibration** | Automatically raise `control_level` after N un-overridden decisions | Silent escalation removes informed human consent and reintroduces automation complacency. | Compute `agreement_rate`, `override_rate`, `delegated_count`, and advisory `suggested_level` only; require explicit Operator action to change level. |
+| **Trust calibration** | Automatically raise `control_level` after N un-overridden decisions | Silent escalation removes informed human consent and reintroduces automation complacency. | Compute `override_rate`, `delegated_count`, `a1_followed_count`, `a1_total_count`, and advisory `suggested_level` only; require explicit Operator action to change level. |
 
 ## Consequences
 

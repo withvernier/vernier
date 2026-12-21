@@ -6,6 +6,8 @@ capabilities: [mail, work-review, context-sources, spec-governance]
 
 # ADR-0015: Вход с любой вершины графа, прогрессивная полнота в Sliding Desk, интерактивный C4 и двухлинзовый граф
 
+> **Уточнение (v0.5.x):** `GraphOverlay` расширен до 4 режимов просмотра (`horizon | waves | layers | http` в `web/src/features/desk/graph-overlay-controls.tsx`), ширина `C4NodeSheet` составляет `680px`, состояние маршрутов `trailsByRoot` вынесено из `app.tsx` в `web/src/app/use-desk-trail.ts` и `trail-storage.ts`, а `sheet-views.tsx` заменён модулями `web/src/features/desk/sheets/*` (термины `CTX -> VRN` и `L1–L4 -> A1–A4` обновлены в [ADR-0018](ADR-0018-vernier-rebrand.md) и [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)).
+
 ## В трёх правилах (объяснение за 60 секунд)
 
 Независимо от того, с какого узла человек попал в CTX Next Desk — архитектор на C4/ADR, разработчик на задачу/дифф или ревьюер на конфликт `≠` — интерфейс подчиняется трём простым пространственным правилам:

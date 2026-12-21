@@ -20,7 +20,7 @@ Vernier originated with Russian-first documentation, UI copy, and CLI messages. 
 At the same time, naive internationalization introduces three known failure modes in developer tools:
 
 - **Contract breakage for agents and scripts:** translating machine enums, JSON keys, or error codes breaks deterministic CLI parsing, hooks ([ADR-0006](ADR-0006-hooks-and-cli-split.md)), and cryptographic evidence digests ([ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md)).
-- **Maintenance collapse from over-promising full docs translation:** maintaining 9 full copies of 28 ADRs, OpenSpec specs, and deep research dossiers leads to silent staleness and contradictory specifications.
+- **Maintenance collapse from over-promising full docs translation:** maintaining 9 full copies of 32 ADRs, OpenSpec specs, and deep research dossiers leads to silent staleness and contradictory specifications.
 - **Bundle bloat and visual regressions:** heavyweight i18n runtimes or unverified translations inflate the embedded UI (`//go:embed ui`) and clip compact Sliding Desk controls, violating Quiet Precision ([ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)).
 
 ## Decision
@@ -49,9 +49,9 @@ All programmatic surfaces (`vrn agent` JSON output, `vrn-desk` HTTP/SSE API, MCP
 
 #### A. Sliding Desk Web UI (`ui-kit`, `ui-desk`, `ui-hq`)
 
-- Implement a lightweight, zero-dependency typed i18n module inside `web/src/lib/` (planned `i18n` submodule) instead of heavyweight external frameworks.
+- Implement a lightweight, zero-dependency typed i18n module inside `web/src/lib/i18n/` instead of heavyweight external frameworks.
 - Canonical English catalog defines the TypeScript key union and expected named placeholder parameters, giving compile-time verification via `tsc --noEmit`.
-- Interpolation uses safe named placeholders (`{count}`, `{task}`, `{path}`) without HTML injection or `eval`, respecting the strict `Content-Security-Policy` in `internal/desk/http.go`.
+- Interpolation uses safe named placeholders (`{count}`, `{task}`, `{path}`) without HTML injection or `eval`, respecting the strict `Content-Security-Policy` in `internal/desk/routes/security.go`.
 - Date, time, number, and plural formatting delegate to standard browser `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules`.
 - Canonical `en` loads synchronously; `ru` and Tier 2 locale bundles load lazily on demand so the default embedded bundle stays compact.
 
@@ -62,7 +62,7 @@ All programmatic surfaces (`vrn agent` JSON output, `vrn-desk` HTTP/SSE API, MCP
 
 #### C. Go CLI and Local Server (`agent`, `desk`)
 
-- Human-facing CLI output (`vrn`) and operator-facing server messages (`vrn-desk`) use a small Go package under `internal/` (planned `i18n` package) embedding message catalogs via `embed.FS`.
+- Human-facing CLI output (`vrn`) and operator-facing server messages (`vrn-desk`) use a small Go package under `internal/i18n/` embedding message catalogs via `embed.FS`.
 - The catalog loader parses BCP 47 tags with deterministic fallback (`zh-CN -> zh -> en`, `pt-BR -> pt -> en`), enforces compile/test-time key lookup, and never alters structured JSON machine fields.
 
 #### D. Multilingual Documentation Portal (`docs-site/`, `scripts/pagesgen/`)
@@ -84,16 +84,16 @@ Localization quality is protected by four automated gates as each wave lands:
 
 ### 5. Phased Rollout
 
-- **Wave 1 (Foundation and Docs):** accept `ADR-0028`, publish English root showcase (`README.md`, `README.ru.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/README.md`), and ship multilingual `pagesgen` + VitePress locales (`/` EN, `/ru/` RU, Tier 2 landing prefixes).
-- **Wave 2 (Web UI and CI Gates):** introduce the typed `web/src/lib/` i18n catalog, migrate Sliding Desk UI strings from hardcoded Russian to typed keys, add locale switcher and completeness/placeholder/layout CI gates.
-- **Wave 3 (macOS Shell and Go CLI/Server):** add `Localizable.xcstrings` in `macos/`, wire bridge locale sync, and introduce the `embed.FS` Go catalog package under `internal/` for human-facing CLI/server messages while keeping `vrn agent` JSON byte-stable.
+- **Wave 1 (Foundation and Docs, implemented):** accepted `ADR-0028`, published English root showcase (`README.md`, `README.ru.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/README.md`), and shipped multilingual `pagesgen` + VitePress locales (`/` EN, `/ru/` RU, Tier 2 landing prefixes).
+- **Wave 2 (Web UI and CI Gates, implemented):** introduced the typed `web/src/lib/i18n/` catalog, migrated Sliding Desk UI strings from hardcoded Russian to typed keys, and added locale switcher plus completeness/placeholder/layout CI gates.
+- **Wave 3 (macOS Shell and Go CLI/Server, implemented):** added `Localizable.xcstrings` in `macos/`, wired bridge locale sync, and introduced the `embed.FS` Go catalog package under `internal/i18n/` for human-facing CLI/server messages while keeping `vrn agent` JSON byte-stable.
 
 ## Considered Alternatives
 
 | Area | Rejected Alternative | Reason for Rejection | Selected Approach |
 | :--- | :--- | :--- | :--- |
 | **Default repository language** | Keep Russian as default `README.md` and `/` portal root, put English under `/en/` | Creates immediate friction for global MIT open-source contributors, package managers, and GitHub discovery. | Canonical English at `README.md` and `/`; full Russian parity at `README.ru.md` and `/ru/`. |
-| **Documentation scope for Tier 2** | Machine-translate all 28 ADRs and OpenSpec specs into 9 languages | Creates stale, contradictory normative specs and unsustainable maintenance load. | Full docs for Tier 1 (`en`, `ru`); localized landing + navigation for Tier 2 linking to canonical `en` deep specs. |
+| **Documentation scope for Tier 2** | Machine-translate all 32 ADRs and OpenSpec specs into 9 languages | Creates stale, contradictory normative specs and unsustainable maintenance load. | Full docs for Tier 1 (`en`, `ru`); localized landing + navigation for Tier 2 linking to canonical `en` deep specs. |
 | **Web UI i18n library** | Pull in `i18next` + plugins + runtime ICU parser | Adds unnecessary runtime weight to embedded `internal/desk/ui/` and weakens static TypeScript checks on placeholders. | Lightweight typed TypeScript catalog under `web/src/lib/` using native `Intl.*` APIs and lazy locale chunks. |
 | **API localization** | Localize `state`, `verdict`, or error `code` strings in JSON responses | Breaks `vrn agent`, hooks, tests, and external automation scripts. | Strict machine-field stability invariant: never localize machine tokens or keys. |
 

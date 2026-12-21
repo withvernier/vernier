@@ -1,10 +1,14 @@
 ---
 status: accepted
-affects_c4: [eval, gitcheck, spec-catalog, desk, agent]
+affects_c4: [eval, gitcheck, spec-catalog, desk, desk-transaction, merge, agent]
 capabilities: [worktree-git, work-review, spec-governance]
 ---
 
 # ADR-0008: Изолированный Evaluator по tree_sha, Spec-Driven PBT и слепая реконструкция RETRACE
+
+> **Статус реализации (v0.5.x):**
+> - **Реализовано:** изолированный read-only `Evaluator` по точному `tree_sha` (`dirty_after_eval`, `evidence_sha256`, `bootstrap`, `eval-*` evidence), блок `remediation` в `test-guard` и `AssessRisk` (шкала `L2–L4` заменена на `A2–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md), а полиглотная различимость и наблюдаемость среды расширены в [ADR-0027](ADR-0027-open-world-verification-observability-and-discovery.md)).
+> - **Отложено / не внедрено в код:** слепая реконструкция RETRACE, Spec-Driven PBT (секции `INVARIANT`/`PROPERTY` в OpenSpec), held-out сценарии и проверки `TestMain`/`os.Exit(0)`/глобального monkey-patching в `test-guard`.
 
 ## Контекст
 

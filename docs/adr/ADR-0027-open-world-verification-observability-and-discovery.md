@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [spec-catalog, eval, desk, agent, coordinator]
+affects_c4: [spec-catalog, eval, desk, desk-transaction, agent, coordinator]
 capabilities: [spec-governance, work-review, worktree-git, agent-inbox]
 ---
 
@@ -34,11 +34,11 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 Проверка исходников Vernier подтверждает конкретные точки проявления этой границы в текущей реализации:
 
 1. **Отождествление прогона и достаточности доказательства:** в `internal/openspec/evidence.go` готовность сводится к `s.Ready = s.RequiredTotal == s.RequiredPassed`. При этом в `internal/eval/regression.go` уже реализована семантика `EvaluateRegression` (`BASE -> assertion_failed`, `HEAD -> passed`, отбраковка `both_passed`), но только для Go (`internal/eval/regression_parse.go`), а остальные части [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md) (property/invariant-проверки и RETRACE) ещё не реализованы.
-2. **Неявная неполнота анализаторов кода:** `internal/langast/codemap.go` обрезает индексацию по лимиту `defaultMaxMapFiles = 1500` и при этом может сообщать `truncated: false`; в `internal/openspec/reflexion_typescript.go` (несмотря на уже выполненное слияние workspace-резолвера TypeScript и различение файловых циклов) компонент помечается `instrumentedComps[fromComp] = true` до успешного `parseReflexionAST(lang, data)`.
+2. **Неявная неполнота анализаторов кода:** `internal/langast/codemap.go` обрезает индексацию по лимиту `defaultMaxMapFiles = 1500` и при этом может сообщать `truncated: false`; в `internal/openspec/reflexion/reflexion_typescript.go` (несмотря на уже выполненное слияние workspace-резолвера TypeScript и различение файловых циклов) компонент помечается `instrumentedComps[fromComp] = true` до успешного `parseReflexionAST(lang, data)`.
 3. **Точки Harness Tax и размытая граница необратимости:**
    - в `internal/desk/transaction/work.go` (`applyTakePlanDraft`) значение по умолчанию `autoApprove := c.ApprovePlan == nil || *c.ApprovePlan` склеивает принятие предложения и утверждение плана;
-   - `internal/openspec/plan_preflight_arch.go` предупреждает о любом плане, затрагивающем два компонента без ребра в графе, хотя совместное редактирование не доказывает новую зависимость;
-   - `internal/openspec/plan_preflight.go` применяет порог 600 строк и к крупным интеграционным тестам;
+   - `internal/openspec/preflight/plan_preflight_arch.go` предупреждает о любом плане, затрагивающем два компонента без ребра в графе, хотя совместное редактирование не доказывает новую зависимость;
+   - `internal/openspec/preflight/plan_preflight.go` применяет порог 600 строк и к крупным интеграционным тестам;
    - `internal/eval/evaluator.go` содержит привязку к собственному фронтенду Vernier (`linkSharedWebNodeModules`) вместо общего проектного контракта подготовки worktree.
 
 Настоящее решение развивает [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md), [ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0024](ADR-0024-agent-dx-and-risk-proportional-autonomy.md) и [ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md).
@@ -106,9 +106,9 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 
 Новые проверки и проходы `Discovery` вводятся итеративно с опорой на экспериментальную валидацию (held-out выборка воспроизведённых дефектов реального brownfield-репозитория), прежде чем становиться обязательными:
 
-- **Этап 0 (граница необратимости):** убрать неявный `autoApprove` в `applyTakePlanDraft`; закрепить локальный draft/audit-артефакт до явного `promote`.
-- **Этап 1 (честная наблюдаемость и уборка шума):** закрыть пробелы индексатора (`codemap` / `impact` / `reflexion_typescript.go`), ввести контракт `observed` / `not_observed` / `unknown`, убрать ложные предупреждения `plan_preflight_arch.go` и порог 600 строк для интеграционных тестов.
-- **Этап 2 (полиглотный `Evaluator`):** перенести `EvaluateRegression` (`BASE`/`HEAD`) за пределы Go, внедрить проектный `worktree.bootstrap_cmd` и наблюдаемые метаданные среды прогона.
+- **Этап 0 (граница необратимости)** *(реализовано)*: убран неявный `autoApprove` по умолчанию в `applyTakePlanDraft`; принятие предложения и утверждение плана разделены.
+- **Этап 1 (честная наблюдаемость и уборка шума)** *(реализовано)*: закрыты пробелы индексатора (`codemap` / `impact` / `internal/openspec/reflexion/reflexion_typescript.go`), введён контракт `observed` / `not_observed` / `unknown`, убраны ложные предупреждения `internal/openspec/preflight/plan_preflight_arch.go` и порог 600 строк для интеграционных тестов.
+- **Этап 2 (полиглотный `Evaluator`)** *(реализовано)*: `EvaluateRegression` (`BASE`/`HEAD`) перенесён за пределы Go, внедрены проектный `worktree.bootstrap_cmd` и наблюдаемые метаданные среды прогона (`facts_v1`).
 - **Этап 3 (экспериментальный `Discovery`):** обкатать три прохода гипотез (`confirmed` / `refuted` / `inconclusive`) на эталонной выборке дефектов, замерить recall, долю `refuted`/`inconclusive` и расход токенов/времени.
 - **Этап 4 (кристаллизация):** перенести в постоянную практику только подтвердившие пользу механизмы с приоритетом на перенос гарантий в код и тесты самих проектов.
 

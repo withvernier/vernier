@@ -1,10 +1,14 @@
 ---
 status: accepted
-affects_c4: [ui-api, ui-desk, desk, spec-catalog, model, gitcheck]
+affects_c4: [ui-api, ui-desk, desk, desk-orchestration, knowledge, spec-catalog, model, gitcheck]
 capabilities: [spec-governance, context-sources, work-review, worktree-git, mail]
 ---
 
 # ADR-0016: Временная модель графа, событийный дрейф, эволюция имён и радар параллельных коллизий
+
+> **Статус реализации (v0.5.x):**
+> - **Реализовано (Этап 1):** радар коллизий `concurrent_touch`, авто-охлаждение `stale_conflict`/`resolved_by_change`, пер-файловые даты Git в `/api/knowledge`, 7-дневный TTL сохранённых троп `trailsByRoot` и дельта обновлений по `lastSeenRev`.
+> - **Отложено / не внедрено (Этапы 2–3):** `last_verified_sha` и детектор `drift_suspect`, поля `aliases`/`replaced_from` в `architecture.yaml`, двухвременной срез `@decision_sha` и холодный карантин `>14д`, а также `supersedes[]`/`relates_to[]` в `openspec.ADR`.
 
 ## В трёх правилах (объяснение за 60 секунд)
 
@@ -104,8 +108,8 @@ flowchart LR
   - Реализовано авто-охлаждение `stale_conflict` (живые `contradicted` и `concurrent_touch` ранжируются строго выше `stale_input` в Ghost Rail и Stratified Layer Map).
   - В `/api/knowledge` и `gitcheck` вычисляются реальные пер-файловые `updated_at` / `updated_sha` из `git log` вместо общего `HEAD` (`internal/gitcheck/documents_test.go`, `internal/desk/orchestration/search/knowledge_test.go`, `web/test/use-desk-data.test.ts`).
   - Реализованы 7-дневный TTL для сохранённых троп `trailsByRoot` и индикатор дельты обновлений по `lastSeenRev` (`hasTrailUpdates`) (`web/test/reality-graph.test.ts`).
-- **Этап 2 — Расширение `openspec` (Go, обратно-совместимо):** добавить опциональные `aliases[]` / `replaced_from[]` в `architecture.yaml`, опциональные `supersedes[]` / `relates_to[]` и `last_verified_sha` в `openspec.ADR`, детектор `drift_suspect` в `ctx agent arch check` и отчёт мёртвых `REQ-*`.
-- **Этап 3 — Битемпоральный срез `@sha` и холодный карантин:** добавить серверный фильтр холодного карантина (`> 14 дней` без касаний) и сравнение `@decision_sha` vs `main` (`post-hoc drift`) для закрытых задач.
+- **Этап 2 — Расширение `openspec` (Go, обратно-совместимо)** *(отложено / не внедрено)*: добавить опциональные `aliases[]` / `replaced_from[]` в `architecture.yaml`, опциональные `supersedes[]` / `relates_to[]` и `last_verified_sha` в `openspec.ADR`, детектор `drift_suspect` в `ctx agent arch check` и отчёт мёртвых `REQ-*`.
+- **Этап 3 — Битемпоральный срез `@sha` и холодный карантин** *(отложено / не внедрено)*: добавить серверный фильтр холодного карантина (`> 14 дней` без касаний) и сравнение `@decision_sha` vs `main` (`post-hoc drift`) для закрытых задач.
 
 ## Альтернативы и последствия
 

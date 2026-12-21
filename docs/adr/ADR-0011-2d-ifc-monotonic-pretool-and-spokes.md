@@ -1,10 +1,14 @@
 ---
 status: accepted
-affects_c4: [security, agent, desk, ui-api, ui-desk]
+affects_c4: [security, agent, desk, desk-orchestration, desk-transaction, coordinator, ui-api, ui-desk]
 capabilities: [worktree-git, context-sources, work-review]
 ---
 
 # ADR-0011: Двумерный IFC (Integrity × Confidentiality), монотонное сужение PreToolUse и карантинные spokes
+
+> **Статус реализации и уточнение (v0.5.x):**
+> - Заголовок `X-CTX-Actor` переименован в `X-VRN-Actor` ([ADR-0018](ADR-0018-vernier-rebrand.md)), гейты `L3`/`L4` — в `A3`/`A4` ([ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)); карантинный `IntakeSpoke` (0 тулов) реализован в [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md).
+> - **Отложено / не внедрено:** отдельные 2D-метки (`integrity × confidentiality`) непосредственно на таблице `work_run`, узкий `endorse_run` по `content_hash` и CI-метрики AgentDojo (*Benign Utility*, *Utility Under Attack*, *Targeted ASR*).
 
 ## Контекст
 
@@ -25,7 +29,7 @@ capabilities: [worktree-git, context-sources, work-review]
 
 [Тесты актора](../../internal/desk/orchestration/intake/actor_test.go), [taint](../../internal/desk/transaction/taint_test.go), [зон/receiveID](../../internal/desk/orchestration/intake/zones_test.go), [hook binding](../../internal/desk/orchestration/integration/api_hook_test.go) и [PreToolUse](../../internal/agentcli/hook_test.go) проверяют fail-closed `403`, изоляцию `private` и запрет опасных операций.
 
-**Прогресс:** подключены `EvaluatePreToolPolicy` и `GET /api/hook/binding` (fail-closed в worktree), `ErrTaintBlocked` → HTTP `403`, липкий taint через `stop`/`start`/`handoff`, защита `/api/zones`, `receiveID`, `operator.token` и `connector.token`. Далее: узкий `endorse_run` по `content_hash` и карантинные spokes.
+**Прогресс:** подключены `EvaluatePreToolPolicy` и `GET /api/hook/binding` (fail-closed в worktree), `ErrTaintBlocked` → HTTP `403`, липкий taint через `stop`/`start`/`handoff`, защита `/api/zones`, `receiveID`, `operator.token` и `connector.token`, а карантинный `IntakeSpoke` реализован в [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md). Отложено / не внедрено: 2D-метки на `work_run`, узкий `endorse_run` по `content_hash` и метрики AgentDojo.
 
 ## Исследовательские основания
 

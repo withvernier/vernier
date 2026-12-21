@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [agent, desk, ui-api, ui-desk, rag]
+affects_c4: [agent, desk, desk-orchestration, knowledge, ui-api, ui-desk, rag]
 capabilities: [agent-inbox, mail, context-sources]
 ---
 # ADR-0004: Восстановление работы по входящим и версиям источников

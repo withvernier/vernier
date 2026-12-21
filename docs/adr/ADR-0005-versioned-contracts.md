@@ -1,10 +1,12 @@
 ---
 status: accepted
-affects_c4: [agent, spec-catalog, desk, ui-api, ui-desk, model, gitcheck]
+affects_c4: [agent, spec-catalog, desk, desk-transaction, ui-api, ui-desk, model, gitcheck]
 capabilities: [spec-governance, work-review, worktree-git]
 ---
 
 # ADR-0005: Приёмка привязана к версии контракта в Git
+
+> **Уточнение (ADR-0018):** исторический префикс задач `CTX-N` переведён в `VRN-N` в [ADR-0018](ADR-0018-vernier-rebrand.md).
 
 ## Контекст
 

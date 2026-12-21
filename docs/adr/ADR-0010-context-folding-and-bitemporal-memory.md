@@ -1,12 +1,12 @@
 ---
 status: accepted
-affects_c4: [desk, rag, agent, model]
+affects_c4: [desk, desk-orchestration, knowledge, rag, agent, model]
 capabilities: [context-sources, agent-inbox, worktree-git]
 ---
 
 # ADR-0010: Effective Context Budget, Context-Folding, Provenance-память и централизованная оркестрация
 
-> **Уточнение:** упоминаемый в тексте внешний OpenViking заменён на встроенный гибридный RAG в PostgreSQL 17 в [ADR-0026](ADR-0026-embedded-pg17-rag-replaces-openviking.md).
+> **Уточнение (v0.5.x):** фактические имена в коде и схеме — `BudgetBytes` / `--tier`, `context_zones.zone` / `blob_sha256`, `claim_evidence.valid_until` и расширенная таблица `run_telemetry` ([ADR-0023](ADR-0023-crash-only-durability-telemetry-friction-and-research.md)); упоминаемый в тексте внешний OpenViking заменён на встроенный гибридный RAG в PostgreSQL 17 в [ADR-0026](ADR-0026-embedded-pg17-rag-replaces-openviking.md).
 
 ## Контекст
 
