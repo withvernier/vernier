@@ -87,12 +87,12 @@ SELECT gen_random_uuid()::text AS wave_id;
 -- name: WaveInsertWorkerRun :one
 INSERT INTO work_run (
     task_id, plan_rev, part, root, branch, base_sha, holder,
-    session_mode, wave_id, parent_run_id, allowed_paths
+    session_mode, wave_id, parent_run_id, allowed_paths, convention_block
 ) VALUES (
     sqlc.arg(task_id), sqlc.arg(plan_rev), sqlc.arg(part),
     sqlc.arg(root), sqlc.arg(branch), sqlc.arg(base_sha), sqlc.arg(holder),
     sqlc.arg(session_mode), sqlc.arg(wave_id)::uuid, sqlc.arg(parent_run_id)::bigint,
-    sqlc.arg(allowed_paths)::jsonb
+    sqlc.arg(allowed_paths)::jsonb, sqlc.arg(convention_block)
 )
 ON CONFLICT DO NOTHING
 RETURNING id, started_at;
@@ -126,6 +126,7 @@ SELECT u.id,
        u.branch,
        u.base_sha,
        coalesce(u.allowed_paths, '[]'::jsonb)::jsonb AS allowed_paths,
+       u.convention_block,
        u.tainted,
        coalesce(u.taint_source, '')::text AS taint_source,
        u.tainted_at,
@@ -138,6 +139,11 @@ FROM work_run u
 JOIN item i ON i.task_id = u.task_id
 WHERE u.wave_id = sqlc.arg(wave_id)::uuid
 ORDER BY u.id ASC;
+
+-- name: WorkRunGetConventionBlock :one
+SELECT convention_block
+FROM work_run
+WHERE id = $1;
 
 -- name: WaveGetParentRunTaint :one
 SELECT session_mode, tainted, taint_source, tainted_at, taint_endorsed_at, taint_endorsed_by

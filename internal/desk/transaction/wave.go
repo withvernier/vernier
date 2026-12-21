@@ -22,17 +22,18 @@ func insertWaveWorkers(ctx context.Context, q *dbgen.Queries, parent dbgen.PairL
 			return nil, err
 		}
 		inserted, err := q.WaveInsertWorkerRun(ctx, dbgen.WaveInsertWorkerRunParams{
-			TaskID:       parent.TaskID,
-			PlanRev:      parent.PlanRev,
-			Part:         parent.Part,
-			Root:         pw.Root,
-			Branch:       pw.Branch,
-			BaseSha:      pw.BaseSHA,
-			Holder:       pw.Holder,
-			SessionMode:  pw.Role,
-			WaveID:       waveID,
-			ParentRunID:  parentRunID,
-			AllowedPaths: json.RawMessage(pathsJSON),
+			TaskID:          parent.TaskID,
+			PlanRev:         parent.PlanRev,
+			Part:            parent.Part,
+			Root:            pw.Root,
+			Branch:          pw.Branch,
+			BaseSha:         pw.BaseSHA,
+			Holder:          pw.Holder,
+			SessionMode:     pw.Role,
+			WaveID:          waveID,
+			ParentRunID:     parentRunID,
+			AllowedPaths:    json.RawMessage(pathsJSON),
+			ConventionBlock: pw.ConventionBlock,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem(fmt.Sprintf("Рабочий каталог %q или ветка %q уже заняты активным запуском", pw.Root, pw.Branch))
@@ -121,14 +122,19 @@ func (a *Services) WaveSpawn(ctx context.Context, req WaveSpawnRequest) (WaveSpa
 		}); err != nil {
 			return err
 		}
+		conventionBlock := ""
+		if len(prepared) > 0 {
+			conventionBlock = prepared[0].ConventionBlock
+		}
 		resp = WaveSpawnResponse{
-			Rev:         newRev,
-			WaveID:      waveID,
-			ParentRunID: req.ParentRunID,
-			TaskID:      parent.TaskID,
-			TaskKey:     fmt.Sprintf("VRN-%d", RunTaskNumber(parent.Number)),
-			Part:        parent.Part,
-			Workers:     workers,
+			Rev:             newRev,
+			WaveID:          waveID,
+			ParentRunID:     req.ParentRunID,
+			TaskID:          parent.TaskID,
+			TaskKey:         fmt.Sprintf("VRN-%d", RunTaskNumber(parent.Number)),
+			Part:            parent.Part,
+			ConventionBlock: conventionBlock,
+			Workers:         workers,
 		}
 		return nil
 	})

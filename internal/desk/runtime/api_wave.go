@@ -17,13 +17,14 @@ type WaveSpawnRequest struct {
 }
 
 type WaveSpawnResponse struct {
-	Rev         int64            `json:"rev"`
-	WaveID      string           `json:"wave_id"`
-	ParentRunID int64            `json:"parent_run_id"`
-	TaskID      string           `json:"task_id"`
-	TaskKey     string           `json:"task_key"`
-	Part        string           `json:"part"`
-	Workers     []WaveWorkerInfo `json:"workers"`
+	Rev             int64            `json:"rev"`
+	WaveID          string           `json:"wave_id"`
+	ParentRunID     int64            `json:"parent_run_id"`
+	TaskID          string           `json:"task_id"`
+	TaskKey         string           `json:"task_key"`
+	Part            string           `json:"part"`
+	ConventionBlock string           `json:"convention_block,omitempty"`
+	Workers         []WaveWorkerInfo `json:"workers"`
 }
 
 // WaveService spawns isolated worker waves and reads wave statuses.

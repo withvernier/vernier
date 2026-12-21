@@ -9471,6 +9471,9 @@
       "WaveSpawnResponse": {
         "additionalProperties": false,
         "properties": {
+          "convention_block": {
+            "type": "string"
+          },
           "parent_run_id": {
             "format": "int64",
             "type": "integer"
@@ -9515,6 +9518,9 @@
       "WaveStatusResponse": {
         "additionalProperties": false,
         "properties": {
+          "convention_block": {
+            "type": "string"
+          },
           "lineage_tainted": {
             "type": "boolean"
           },

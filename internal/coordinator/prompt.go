@@ -44,27 +44,28 @@ type ComponentBoundary struct {
 
 // PromptInput carries structured task metadata used to build a safe dispatch prompt.
 type PromptInput struct {
-	TaskKey        string
-	TaskTitle      string
-	PartKey        string
-	PlanVersion    int64
-	WorkRunID      int64
-	DeskRev        int64
-	Holder         string
-	Branch         string
-	BaseRef        string
-	WorktreePath   string
-	Criterion      string
-	ReturnReason   string
-	DiffComments   []DiffCommentContext
-	AllowedPaths   []string
-	FileBudgets    []FileLineBudget
-	Components     []ComponentBoundary
-	GoPackages     []string
-	TestCmd        string
-	RequiredChecks []string
-	ExtraContext   string
-	Locale         string
+	WaveConventionBlock string
+	TaskKey             string
+	TaskTitle           string
+	PartKey             string
+	PlanVersion         int64
+	WorkRunID           int64
+	DeskRev             int64
+	Holder              string
+	Branch              string
+	BaseRef             string
+	WorktreePath        string
+	Criterion           string
+	ReturnReason        string
+	DiffComments        []DiffCommentContext
+	AllowedPaths        []string
+	FileBudgets         []FileLineBudget
+	Components          []ComponentBoundary
+	GoPackages          []string
+	TestCmd             string
+	RequiredChecks      []string
+	ExtraContext        string
+	Locale              string
 }
 
 const workerSubscriptionRule = "- Operator-reply subscription: after every `proposal`, `plan`, `ask`, `critical`, `submit`, and on `merge_due`, always subscribe in the background via `vrn agent wait -request <ID>` / `vrn agent wait -letter <ID>` or `vrn agent watch -consumer <NAME> -timeout 10m` (ack cursor, no polling) so you continue immediately when the operator responds.\n"
@@ -98,6 +99,10 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 	}
 
 	var b strings.Builder
+	if conv := sanitizeMultiline(in.WaveConventionBlock); conv != "" {
+		b.WriteString(conv)
+		b.WriteString("\n\n")
+	}
 	writePromptHeader(&b, in, taskKey, partKey)
 	writePromptCriterion(&b, in.Criterion)
 	writePromptReturnFeedback(&b, in.ReturnReason, in.DiffComments)

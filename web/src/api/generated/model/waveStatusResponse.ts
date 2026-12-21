@@ -8,6 +8,7 @@ import type { WaveTaintEntry } from './waveTaintEntry.ts';
 import type { WaveWorkerInfo } from './waveWorkerInfo.ts';
 
 export interface WaveStatusResponse {
+  convention_block?: string;
   lineage_tainted: boolean;
   parent_run_id: number;
   parent_tainted: boolean;

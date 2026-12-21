@@ -76,3 +76,23 @@ func TestWaveStatusRejectsIncompleteData(t *testing.T) {
 		t.Fatalf("missing parent taint must not look clean: %+v, %v", got, err)
 	}
 }
+
+func TestWaveStatusConventionBlock(t *testing.T) {
+	n := int32(827)
+	const conv = "## Wave Shared Convention Block\n- Task: VRN-827\n"
+	f := &waveReaderFixture{
+		rows: []dbgen.WaveListWorkersByWaveIDRow{
+			{ID: 20, ParentRunID: 19, TaskID: "t", Number: &n, Part: "R1", SessionMode: "wave_worker", ConventionBlock: "   "},
+			{ID: 21, ParentRunID: 19, TaskID: "t", Number: &n, Part: "R1", SessionMode: "wave_worker", ConventionBlock: conv},
+			{ID: 22, ParentRunID: 19, TaskID: "t", Number: &n, Part: "R1", SessionMode: "quarantine_spoke", ConventionBlock: "## Other"},
+		},
+		parent: dbgen.WaveGetParentRunTaintRow{},
+	}
+	got, err := WaveStatus(t.Context(), f, "wave")
+	if err != nil {
+		t.Fatalf("WaveStatus: %v", err)
+	}
+	if got.ConventionBlock != conv {
+		t.Fatalf("ConventionBlock = %q, want %q", got.ConventionBlock, conv)
+	}
+}
