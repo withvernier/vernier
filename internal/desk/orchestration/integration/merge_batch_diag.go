@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/riskpath"
 	"vernier/internal/gitcheck"
 )
 
@@ -82,46 +82,6 @@ func (a *Service) PlanSafeBatches(ctx context.Context, input MergeBatchRequest) 
 		Assessment:  assessment,
 		SafeBatches: safeBatches,
 	}, nil
-}
-
-// AssessBatchCandidates collects changed paths for selected plans via read-only Git inspection,
-// evaluates BLRD risk, and partitions candidates into non-overlapping safe sub-batches.
-func AssessBatchCandidates(
-	ctx context.Context,
-	repo gitcheck.Repository,
-	targetHead string,
-	selected []gitcheck.Integration,
-	cfg merge.BatchRiskConfig,
-) (BatchRiskPlan, error) {
-	if len(selected) == 0 {
-		return BatchRiskPlan{Assessment: merge.EvaluateBatchRisk(nil, cfg)}, nil
-	}
-	batchPlans, _, err := collectBatchPlanFiles(ctx, repo, targetHead, selected)
-	if err != nil {
-		return BatchRiskPlan{}, err
-	}
-	var assessment merge.BatchRiskProfile
-	if isZeroBatchRiskConfig(cfg) {
-		assessment = merge.AssessBatchRisk(batchPlans)
-		cfg = merge.DefaultBatchRiskConfig()
-	} else {
-		assessment = merge.EvaluateBatchRisk(batchPlans, cfg)
-	}
-	safeBatches := merge.PartitionSafeBatches(batchPlans, cfg)
-	safeBatches = splitOverlappingSafeBatches(safeBatches, cfg)
-	return BatchRiskPlan{
-		Assessment:  assessment,
-		SafeBatches: safeBatches,
-	}, nil
-}
-
-func isZeroBatchRiskConfig(cfg merge.BatchRiskConfig) bool {
-	return cfg.MaxBatchRisk == 0 &&
-		cfg.MaxBatchFiles == 0 &&
-		cfg.MaxBatchSize == 0 &&
-		cfg.ElevatedThreshold == 0 &&
-		cfg.HighThreshold == 0 &&
-		len(cfg.HighRiskZones) == 0
 }
 
 func toMergeBatchItems(items []mergeBatchItem) []merge.BatchItem {
@@ -201,72 +161,46 @@ func splitSubBatchOnFileOverlap(plans []merge.BatchPlan, cfg merge.BatchRiskConf
 		if len(current) == 0 {
 			return
 		}
-		chunk := slices.Clone(current)
-		risk := merge.EvaluateBatchRisk(chunk, cfg)
-		out = append(out, merge.SafeSubBatch{
-			Index:        startIdx + len(out),
-			Plans:        chunk,
-			Risk:         risk,
-			ExceedsLimit: exceedsSafeBatchLimit(len(chunk), risk, cfg),
-		})
+		for _, sub := range merge.PartitionSafeBatches(slices.Clone(current), cfg) {
+			sub.Index = startIdx + len(out)
+			out = append(out, sub)
+		}
 		current = current[:0]
 		clear(usedFiles)
 	}
 	for _, bp := range plans {
-		if len(current) > 0 && planOverlapsFiles(bp.Files, usedFiles) {
+		normFiles := normalizedBatchPaths(bp.Files)
+		if len(current) > 0 && planOverlapsFiles(normFiles, usedFiles) {
 			flush()
 		}
 		current = append(current, bp)
-		for _, f := range bp.Files {
-			if clean := cleanBatchPath(f); clean != "" {
-				usedFiles[clean] = struct{}{}
-			}
+		for _, f := range normFiles {
+			usedFiles[f] = struct{}{}
 		}
 	}
 	flush()
 	return out
 }
 
-func planOverlapsFiles(files []string, used map[string]struct{}) bool {
-	for _, f := range files {
-		if clean := cleanBatchPath(f); clean != "" {
-			if _, ok := used[clean]; ok {
-				return true
-			}
+func planOverlapsFiles(normFiles []string, used map[string]struct{}) bool {
+	for _, f := range normFiles {
+		if _, ok := used[f]; ok {
+			return true
 		}
 	}
 	return false
 }
 
-func cleanBatchPath(raw string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
-	for strings.HasPrefix(s, "./") || strings.HasPrefix(s, "/") {
-		s = strings.TrimPrefix(strings.TrimPrefix(s, "./"), "/")
+func normalizedBatchPaths(files []string) []string {
+	norm := riskpath.Normalize(files)
+	out := norm[:0]
+	for _, p := range norm {
+		if p == ".." || strings.HasPrefix(p, "../") {
+			continue
+		}
+		out = append(out, p)
 	}
-	cleaned := path.Clean(s)
-	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return ""
-	}
-	return cleaned
-}
-
-func exceedsSafeBatchLimit(size int, risk merge.BatchRiskProfile, cfg merge.BatchRiskConfig) bool {
-	if isZeroBatchRiskConfig(cfg) {
-		cfg = merge.DefaultBatchRiskConfig()
-	}
-	maxSize := cfg.MaxBatchSize
-	if maxSize <= 0 {
-		maxSize = merge.DefaultBatchRiskConfig().MaxBatchSize
-	}
-	maxFiles := cfg.MaxBatchFiles
-	if maxFiles <= 0 {
-		maxFiles = merge.DefaultBatchRiskConfig().MaxBatchFiles
-	}
-	maxRisk := cfg.MaxBatchRisk
-	if maxRisk <= 0 {
-		maxRisk = merge.DefaultBatchRiskConfig().MaxBatchRisk
-	}
-	return size > maxSize || risk.TotalFiles > maxFiles || risk.RiskScore > maxRisk
+	return out
 }
 
 func diagnoseFailedBatchWithBisect(

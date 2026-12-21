@@ -7,11 +7,18 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"vernier/internal/gitcheck/gitcmd"
 )
+
+// BatchIntegrationOptions configures optional inputs for CheckBatchIntegrationWithOptions.
+type BatchIntegrationOptions struct {
+	Transform         TreeTransform
+	PrecomputedCompat *BatchCompatibility
+}
 
 // VerifiedBatchIntegration binds one evaluated combined batch commit to the exact plans and policy checked.
 type VerifiedBatchIntegration struct {
@@ -46,11 +53,44 @@ func (r Engine) CheckBatchIntegrationWithTransform(
 	transform TreeTransform,
 	run IntegrationCheck,
 ) (VerifiedBatchIntegration, BatchCompatibility, error) {
+	return r.CheckBatchIntegrationWithOptions(ctx, targetHead, plans, checks, run, BatchIntegrationOptions{
+		Transform: transform,
+	})
+}
+
+// CheckBatchIntegrationWithCompat combines compatible plans contactlessly, reusing a validated
+// precomputed BatchCompatibility when it matches targetHead and plans so git merge-tree is not repeated.
+func (r Engine) CheckBatchIntegrationWithCompat(
+	ctx context.Context,
+	targetHead string,
+	plans []Integration,
+	checks string,
+	transform TreeTransform,
+	run IntegrationCheck,
+	precomputed *BatchCompatibility,
+) (VerifiedBatchIntegration, BatchCompatibility, error) {
+	return r.CheckBatchIntegrationWithOptions(ctx, targetHead, plans, checks, run, BatchIntegrationOptions{
+		Transform:         transform,
+		PrecomputedCompat: precomputed,
+	})
+}
+
+// CheckBatchIntegrationWithOptions combines compatible plans contactlessly (reusing a validated
+// PrecomputedCompat when provided), optionally transforms the combined treeOID, and runs the
+// verification suite ONCE against the resulting combined commit.
+func (r Engine) CheckBatchIntegrationWithOptions(
+	ctx context.Context,
+	targetHead string,
+	plans []Integration,
+	checks string,
+	run IntegrationCheck,
+	opts BatchIntegrationOptions,
+) (VerifiedBatchIntegration, BatchCompatibility, error) {
 	var zero VerifiedBatchIntegration
 	if strings.TrimSpace(checks) == "" || run == nil {
 		return zero, BatchCompatibility{}, errors.New("нет согласованной проверки пакетного слияния")
 	}
-	compat, lastParent1, lastParent2 := r.checkBatchCompatibility(ctx, targetHead, plans)
+	compat, lastParent1, lastParent2 := r.resolveBatchCompatibilityForApply(ctx, targetHead, plans, opts.PrecomputedCompat)
 	if len(compat.Compatible) == 0 || compat.CombinedCommit == "" || compat.CombinedTreeOID == "" {
 		return zero, compat, errors.New("нет совместимых веток для пакетного слияния")
 	}
@@ -68,8 +108,8 @@ func (r Engine) CheckBatchIntegrationWithTransform(
 	}
 	commit := compat.CombinedCommit
 	tree := compat.CombinedTreeOID
-	if transform != nil {
-		nextTree, err := transform(ctx, targetHead, commit, tree)
+	if opts.Transform != nil {
+		nextTree, err := opts.Transform(ctx, targetHead, commit, tree)
 		if err != nil {
 			return zero, compat, err
 		}
@@ -112,6 +152,118 @@ func (r Engine) CheckBatchIntegrationWithTransform(
 		appliedCommits: slices.Clone(compat.AppliedCommits),
 		updateCheckout: updateCheckout,
 	}, compat, nil
+}
+
+func (r Engine) resolveBatchCompatibilityForApply(
+	ctx context.Context,
+	targetHead string,
+	plans []Integration,
+	precomputed *BatchCompatibility,
+) (BatchCompatibility, string, string) {
+	if compat, p1, p2, ok := r.reusePrecomputedBatchCompat(ctx, targetHead, plans, precomputed); ok {
+		return compat, p1, p2
+	}
+	return r.checkBatchCompatibility(ctx, targetHead, plans)
+}
+
+func (r Engine) reusePrecomputedBatchCompat(
+	ctx context.Context,
+	targetHead string,
+	plans []Integration,
+	precomputed *BatchCompatibility,
+) (BatchCompatibility, string, string, bool) {
+	if precomputed == nil || !gitcmd.SHAPattern.MatchString(targetHead) || precomputed.TargetHead != targetHead {
+		return BatchCompatibility{}, "", "", false
+	}
+	if !gitcmd.SHAPattern.MatchString(precomputed.CombinedCommit) || !gitcmd.SHAPattern.MatchString(precomputed.CombinedTreeOID) {
+		return BatchCompatibility{}, "", "", false
+	}
+	ordered := sortEligibleBatchPlans(targetHead, plans)
+	if len(ordered) == 0 || !batchPlansMatchPrecomputed(ordered, precomputed.Compatible) {
+		return BatchCompatibility{}, "", "", false
+	}
+	tree, err := r.CommitTreeSHA(ctx, precomputed.CombinedCommit)
+	if err != nil || tree != precomputed.CombinedTreeOID {
+		return BatchCompatibility{}, "", "", false
+	}
+	applied, lastParent1, lastParent2, ok := r.resolvePrecomputedBatchChain(ctx, targetHead, ordered, precomputed)
+	if !ok {
+		return BatchCompatibility{}, "", "", false
+	}
+	compat := BatchCompatibility{
+		TargetHead:      targetHead,
+		Compatible:      slices.Clone(ordered),
+		CombinedTreeOID: precomputed.CombinedTreeOID,
+		CombinedCommit:  precomputed.CombinedCommit,
+		AppliedCommits:  applied,
+	}
+	return compat, lastParent1, lastParent2, true
+}
+
+func sortEligibleBatchPlans(targetHead string, plans []Integration) []Integration {
+	ordered := make([]Integration, 0, len(plans))
+	for _, p := range plans {
+		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" || !gitcmd.SHAPattern.MatchString(p.SHA) {
+			continue
+		}
+		if p.TargetHead != "" && p.TargetHead != targetHead {
+			continue
+		}
+		ordered = append(ordered, p)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].SHA != ordered[j].SHA {
+			return ordered[i].SHA < ordered[j].SHA
+		}
+		return ordered[i].Source < ordered[j].Source
+	})
+	return ordered
+}
+
+func batchPlansMatchPrecomputed(ordered, precomputed []Integration) bool {
+	if len(ordered) != len(precomputed) {
+		return false
+	}
+	for i := range ordered {
+		a, b := ordered[i], precomputed[i]
+		if a.Source != b.Source || a.SHA != b.SHA || a.SyncHead != b.SyncHead || a.TargetHead != b.TargetHead || a.Target != b.Target {
+			return false
+		}
+	}
+	return true
+}
+
+func (r Engine) resolvePrecomputedBatchChain(
+	ctx context.Context,
+	targetHead string,
+	ordered []Integration,
+	precomputed *BatchCompatibility,
+) ([]string, string, string, bool) {
+	var applied []string
+	if len(precomputed.AppliedCommits) == len(ordered) &&
+		precomputed.AppliedCommits[len(ordered)-1] == precomputed.CombinedCommit {
+		applied = slices.Clone(precomputed.AppliedCommits)
+	} else {
+		raw, err := r.Run(ctx, "rev-list", "--first-parent", "--reverse", targetHead+".."+precomputed.CombinedCommit)
+		if err != nil {
+			return nil, "", "", false
+		}
+		applied = strings.Fields(raw)
+		if len(applied) != len(ordered) || applied[len(ordered)-1] != precomputed.CombinedCommit {
+			return nil, "", "", false
+		}
+	}
+	lastParent1 := targetHead
+	if len(applied) >= 2 {
+		lastParent1 = applied[len(applied)-2]
+	}
+	lastParent2 := ordered[len(ordered)-1].sourceTip()
+	parentsRaw, err := r.Run(ctx, "rev-list", "--parents", "-n", "1", precomputed.CombinedCommit)
+	fields := strings.Fields(parentsRaw)
+	if err != nil || len(fields) != 3 || fields[0] != precomputed.CombinedCommit || fields[1] != lastParent1 || fields[2] != lastParent2 {
+		return nil, "", "", false
+	}
+	return applied, lastParent1, lastParent2, true
 }
 
 // CheckFastForwardWithTransform materializes a TreeTransform for a fast-forward integration

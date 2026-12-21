@@ -2,15 +2,23 @@ package integration_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
+	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/gitcmd"
+	gitmerge "vernier/internal/gitcheck/merge"
 )
 
 func TestMergePrewarmEventDrivenAfterApproveNotOnRead(t *testing.T) {
@@ -417,4 +425,173 @@ func TestMergePrewarmFastForwardWithoutDerivedArtifactsHitsCache(t *testing.T) {
 	if rawAfterMerge, _ := os.ReadFile(evalLog); strings.TrimSpace(string(rawAfterMerge)) != "warm-ff" {
 		t.Fatalf("FF merge missed prewarmed cache and re-ran eval: %q", string(rawAfterMerge))
 	}
+}
+
+func installMergeTreeCounterShim(t *testing.T) (logPath string, countLines func() int, resetLog func()) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("LookPath(git): %v", err)
+	}
+	shimDir := t.TempDir()
+	logPath = filepath.Join(shimDir, "merge-tree.log")
+	shimScript := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "merge-tree" ]; then
+    echo "merge-tree" >> %q
+    break
+  fi
+done
+exec %q "$@"
+`, logPath, realGit)
+	shimPath := filepath.Join(shimDir, "git")
+	if err := os.WriteFile(shimPath, []byte(shimScript), 0o700); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	countLines = func() int {
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			return 0
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" {
+			return 0
+		}
+		return len(strings.Split(trimmed, "\n"))
+	}
+	resetLog = func() { _ = os.Remove(logPath) }
+	return logPath, countLines, resetLog
+}
+
+func TestBatchCompatPrecomputedSkipsRedundantMergeTreeAndPrewarmReusesCache(t *testing.T) {
+	f := newMergeFixture(t)
+	git := f.git
+	repo := f.app.repos[f.app.project]
+	baseMain := git("rev-parse", "main")
+
+	_, sha1, _ := f.acceptOnWorktree(t, "mt batch one", "feat/mt1", "mt1.go", "package mt\nconst A = 1\n", baseMain)
+	_, sha2, _ := f.acceptOnWorktree(t, "mt batch two", "feat/mt2", "mt2.go", "package mt\nconst B = 2\n", baseMain)
+
+	waitSetup, cancelSetup := context.WithTimeout(t.Context(), 10*time.Second)
+	_ = f.app.mergeService().WaitMergePrewarmIdle(waitSetup)
+	cancelSetup()
+
+	git("switch", "main")
+	if err := os.WriteFile(filepath.Join(repo.Path, "main_mt.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "main_mt.txt")
+	git("commit", "-m", "main diverge mt")
+	targetHead := git("rev-parse", "main")
+	git("switch", "feat/one")
+
+	evalLog := filepath.Join(t.TempDir(), "mt-prewarm-eval.log")
+	t.Setenv("VRN_TEST_MT_LOG", evalLog)
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test -f mt1.go && test -f mt2.go && test -f main_mt.txt && echo warm >> \"$VRN_TEST_MT_LOG\""}`)
+
+	_, countMergeTree, resetLog := installMergeTreeCounterShim(t)
+	gitmerge.ClearBatchDryRunCache()
+
+	// 1. Direct CheckBatchIntegrationWithCompat skips merge-tree when PrecomputedCompat is valid.
+	f.read(t)
+	plans := []gitcheck.Integration{
+		{Repo: repo.Key, Target: "main", TargetHead: targetHead, Source: "feat/mt1", SHA: sha1, Commits: []string{sha1}, CanMerge: true, MergeMode: gitcheck.MergeModeThreeWay},
+		{Repo: repo.Key, Target: "main", TargetHead: targetHead, Source: "feat/mt2", SHA: sha2, Commits: []string{sha2}, CanMerge: true, MergeMode: gitcheck.MergeModeThreeWay},
+	}
+	engine := gitmerge.Engine{Repo: gitcmd.Repo{Key: repo.Key, Path: repo.Path, Branch: repo.Branch, Timeout: gitcmd.DefaultTimeout}}
+	resetLog()
+	compat := engine.CheckBatchCompatibility(t.Context(), targetHead, plans)
+	if len(compat.Compatible) != 2 || countMergeTree() != 2 {
+		t.Fatalf("CheckBatchCompatibility compatible=%d merge-tree=%d, want 2/2", len(compat.Compatible), countMergeTree())
+	}
+	verifyRun := func(ctx context.Context, commit string) (gitcheck.IntegrationProof, error) {
+		tree, err := repo.CommitTreeSHA(ctx, commit)
+		if err != nil {
+			return gitcheck.IntegrationProof{}, err
+		}
+		return gitcheck.IntegrationProof{Passed: true, Tree: tree, Checks: "mt-check"}, nil
+	}
+
+	resetLog()
+	verifiedReuse, reusedCompat, err := engine.CheckBatchIntegrationWithCompat(t.Context(), targetHead, plans, "mt-check", nil, verifyRun, &compat)
+	if err != nil {
+		t.Fatalf("CheckBatchIntegrationWithCompat(valid) failed: %v", err)
+	}
+	if got := countMergeTree(); got != 0 {
+		t.Fatalf("CheckBatchIntegrationWithCompat ran %d merge-tree calls with valid precomputed compat, want 0", got)
+	}
+	if verifiedReuse.Tree() != compat.CombinedTreeOID || verifiedReuse.Commit() != compat.CombinedCommit || len(reusedCompat.AppliedCommits) != 2 {
+		t.Fatalf("reused batch mismatch: verified=(%s,%s) compat=%+v", verifiedReuse.Commit(), verifiedReuse.Tree(), reusedCompat)
+	}
+
+	// Mismatched TargetHead in PrecomputedCompat safely falls back to computing merge-tree.
+	staleCompat := compat
+	staleCompat.TargetHead = baseMain
+	resetLog()
+	verifiedFallback, _, err := engine.CheckBatchIntegrationWithCompat(t.Context(), targetHead, plans, "mt-check", nil, verifyRun, &staleCompat)
+	if err != nil {
+		t.Fatalf("CheckBatchIntegrationWithCompat(stale) failed: %v", err)
+	}
+	if got := countMergeTree(); got != 2 {
+		t.Fatalf("stale precomputed compat fallback ran %d merge-tree calls, want 2", got)
+	}
+	if verifiedFallback.Tree() != verifiedReuse.Tree() {
+		t.Fatalf("fallback tree %s != reused tree %s", verifiedFallback.Tree(), verifiedReuse.Tree())
+	}
+
+	// 2. RunMergePrewarmPass reuses dry-run cache + precomputed compat (no duplicate batch merge-tree)
+	// and populates integrationProofCache so subsequent MergeBatchFromMail runs zero extra evals.
+	gitmerge.ClearBatchDryRunCache()
+	resetLog()
+	f.app.mergeService().RunMergePrewarmPass(t.Context(), integration.Trigger{Reason: "test"})
+	// Expect: 2 individual divergence merge-trees + 2 AnnotateBatchCompatibility merge-trees + 2 individual prewarmReadyPlan merge-trees = 6 total (0 extra in prewarmReadyBatches!).
+	if got := countMergeTree(); got > 6 {
+		t.Fatalf("RunMergePrewarmPass ran %d merge-tree calls (expected <= 6 with zero duplicate batch merge-tree)", got)
+	}
+	rawBeforeMerge, err := os.ReadFile(evalLog)
+	if err != nil || strings.TrimSpace(string(rawBeforeMerge)) == "" {
+		t.Fatalf("expected prewarm to evaluate batch once, got %q err=%v", string(rawBeforeMerge), err)
+	}
+
+	// Merging the batch now uses CheckBatchIntegrationWithCompat (0 duplicate merge-tree inside apply) and hits eval cache.
+	f.read(t)
+	rec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, []map[string]any{
+		{"source": "feat/mt1", "sha": sha1},
+		{"source": "feat/mt2", "sha": sha2},
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("MergeBatchFromMail failed: HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if rawAfterMerge, _ := os.ReadFile(evalLog); string(rawAfterMerge) != string(rawBeforeMerge) {
+		t.Fatalf("batch merge missed prewarmed eval cache:\nbefore=%q\nafter=%q", string(rawBeforeMerge), string(rawAfterMerge))
+	}
+}
+
+func seedAcceptedOverlapBranch(t *testing.T, f *mergeFixture, baseMain, branch, relFile, body string) {
+	t.Helper()
+	repo := f.app.repos[f.app.project]
+	wt := filepath.Join(filepath.Dir(repo.Path), "wt-"+strings.ReplaceAll(branch, "/", "-"))
+	f.git("worktree", "add", "-b", branch, wt, baseMain)
+	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = resolved
+	}
+	sha := writeWorktreeCommit(t, wt, relFile, body, "feat: "+branch)
+	ctx, taskID := t.Context(), uuid.NewString()
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.task(id, kind, title, owner_id) VALUES ($1::uuid, 'work', $2, 'operator')`, taskID, "overlap "+branch)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.item(task_id, repo, branch) VALUES ($1::uuid, $2, 'main')`, taskID, repo.Key)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.criterion(task_id, code, revision, meaning) VALUES ($1::uuid, 'R1', 1, 'C')`, taskID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan(task_id, rev, body_ref) VALUES ($1::uuid, 1, $2)`, taskID, "sha256:plan-"+branch)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan_part(task_id, plan_rev, part, target_branches) VALUES ($1::uuid, 1, 'R1', jsonb_build_object($2::text, 'main'))`, taskID, repo.Key)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.part_criterion(task_id, plan_rev, part, code, revision) VALUES ($1::uuid, 1, 'R1', 'R1', 1)`, taskID)
+	var planReqID, subReqID int64
+	if err := f.app.db.QueryRow(ctx, `INSERT INTO ctx_next.review_request(task_id, plan_rev, part, reviewer, requested_by, artifact_ref) VALUES ($1::uuid, 1, NULL, 'operator', 'agent', $2) RETURNING id`, taskID, "sha256:plan-"+branch).Scan(&planReqID); err != nil {
+		t.Fatalf("insert overlap plan request: %v", err)
+	}
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.decision(request_id, actor_id, verdict) VALUES ($1, 'operator', 'approve')`, planReqID)
+	if err := f.app.db.QueryRow(ctx, `INSERT INTO ctx_next.review_request(task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits) VALUES ($1::uuid, 1, 'R1', 'operator', 'agent', $2, jsonb_build_object($3::text, $4::text)) RETURNING id`, taskID, "sha256:sub-"+branch, repo.Key, sha).Scan(&subReqID); err != nil {
+		t.Fatalf("insert overlap submit request: %v", err)
+	}
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.work_run(task_id, plan_rev, part, root, branch, base_sha, ended_at, outcome, request_id) VALUES ($1::uuid, 1, 'R1', $2, $3, $4, clock_timestamp(), 'submitted', $5)`, taskID, wt, branch, baseMain, subReqID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.decision(request_id, actor_id, verdict) VALUES ($1, 'operator', 'approve')`, subReqID)
 }

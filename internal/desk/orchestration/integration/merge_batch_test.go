@@ -16,7 +16,6 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/orchestration/integration"
-	"vernier/internal/gitcheck"
 )
 
 func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
@@ -497,11 +496,10 @@ func TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *test
 func TestPlanSafeBatchesBLRD(t *testing.T) {
 	f := newMergeFixture(t)
 	git := f.git
-	repo := f.app.repos[f.app.project]
 	baseMain := git("rev-parse", "main")
 
 	_, _, _ = f.acceptOnWorktree(t, "plan alpha", "feat/p1", "pkg/alpha/a.go", "package alpha\n", baseMain)
-	_, sha2, _ := f.acceptOnWorktree(t, "plan beta", "feat/p2", "pkg/beta/b.go", "package beta\n", baseMain)
+	_, _, _ = f.acceptOnWorktree(t, "plan beta", "feat/p2", "pkg/beta/b.go", "package beta\n", baseMain)
 	_, _, _ = f.acceptOnWorktree(t, "plan sec", "feat/p3", "internal/security/rule.go", "package security\n", baseMain)
 
 	git("switch", "main")
@@ -526,17 +524,15 @@ func TestPlanSafeBatchesBLRD(t *testing.T) {
 		t.Fatalf("expected non-overlapping branches combined into 1 safe sub-batch, got %+v", disjointPlan.SafeBatches)
 	}
 
-	commitOverlap := func(branch, body string) string {
-		wt := filepath.Join(filepath.Dir(repo.Path), "wt-"+strings.ReplaceAll(branch, "/", "-"))
-		git("worktree", "add", "-b", branch, wt, baseMain)
-		return writeWorktreeCommit(t, wt, "shared/core.txt", body, "feat: "+branch)
-	}
-	shaOv1, shaOv2 := commitOverlap("feat/ov1", "v1\n"), commitOverlap("feat/ov2", "v2\n")
-	ovPlan, err := integration.AssessBatchCandidates(t.Context(), repo, targetHead, []gitcheck.Integration{
-		{Source: "feat/ov1", SHA: shaOv1}, {Source: "feat/ov2", SHA: shaOv2}, {Source: "feat/p2", SHA: sha2},
-	}, merge.DefaultBatchRiskConfig())
+	seedAcceptedOverlapBranch(t, f, baseMain, "feat/ov1", "shared/core.txt", "v1\n")
+	seedAcceptedOverlapBranch(t, f, baseMain, "feat/ov2", "shared/core.txt", "v2\n")
+	f.read(t)
+	ovPlan, err := svc.PlanSafeBatches(t.Context(), integration.MergeBatchRequest{
+		Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: targetHead,
+		Sources: []string{"feat/ov1", "feat/ov2", "feat/p2"},
+	})
 	if err != nil {
-		t.Fatalf("AssessBatchCandidates overlapping failed: %v", err)
+		t.Fatalf("PlanSafeBatches overlapping failed: %v", err)
 	}
 	if ovPlan.Assessment.OverlapFiles != 1 || ovPlan.Assessment.RiskScore <= 0 || len(ovPlan.SafeBatches) != 2 {
 		t.Fatalf("expected overlapping candidates split into 2 safe sub-batches with overlap risk, got %+v", ovPlan)
@@ -546,7 +542,7 @@ func TestPlanSafeBatchesBLRD(t *testing.T) {
 		t.Fatalf("expected feat/ov1 isolated and feat/ov2+feat/p2 combined without overlap, got %+v", ovPlan.SafeBatches)
 	}
 	if git("rev-parse", "main") != targetHead {
-		t.Fatal("PlanSafeBatches/AssessBatchCandidates mutated main HEAD")
+		t.Fatal("PlanSafeBatches mutated main HEAD")
 	}
 }
 
