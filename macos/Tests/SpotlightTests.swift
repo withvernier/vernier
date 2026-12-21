@@ -114,18 +114,23 @@ struct SpotlightTests {
               let tint = glass.subviews.first(where: { ($0 as? NSBox)?.boxType == .custom }) as? NSBox else {
             throw TestFailure(message: "Missing search material")
         }
-        try XCTAssertTrue(glass.blendingMode == .behindWindow && glass.material == .sidebar && glass.state == .active)
-        try XCTAssertTrue(!ui.panel.isOpaque && ui.panel.alphaValue == 1 && glass.layer?.masksToBounds == true)
+        try XCTAssertTrue(glass.blendingMode == .behindWindow && glass.material == .popover && glass.state == .active)
+        try XCTAssertTrue(!ui.panel.isOpaque && ui.panel.alphaValue == 1 && glass.layer?.masksToBounds != true)
         let mask = try XCTUnwrap(glass.maskImage)
         try XCTAssertTrue(mask.resizingMode == .stretch && mask.capInsets.top == SearchBackdrop.cornerRadius)
-        try XCTAssertTrue(tint.frame == glass.bounds && glass.bounds.width < screen.width)
+        try XCTAssertTrue(tint.frame == glass.bounds && tint.borderWidth == 1 && tint.cornerRadius == SearchBackdrop.cornerRadius && glass.bounds.width < screen.width)
         glass.setContrast(opaque: false, highContrast: false)
-        let normal = tint.fillColor.alphaComponent
-        try XCTAssertTrue(normal > 0 && normal < 1)
+        try XCTAssertTrue(tint.fillColor.alphaComponent == 0)
         glass.setContrast(opaque: false, highContrast: true)
-        try XCTAssertTrue(tint.fillColor.alphaComponent > normal)
+        let high = tint.fillColor.alphaComponent
+        try XCTAssertTrue(high > 0 && high < 1)
         glass.setContrast(opaque: true, highContrast: false)
         try XCTAssertTrue(tint.fillColor.alphaComponent == 1)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            ui.panel.appearance = NSAppearance(named: appearance)
+            glass.viewDidChangeEffectiveAppearance()
+            try XCTAssertTrue(tint.borderColor.alphaComponent > 0)
+        }
         print("PASS Window-only blur and contrast preferences with opaque controls")
     }
 
