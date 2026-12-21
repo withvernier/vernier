@@ -142,8 +142,8 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
   const tr = useT();
   const {
     status, runners, defaultProfile = "", chiefProfile = "", intakeProfile = "",
-    autonomy = null, enabled, busyAction, initialDryRuns, onSaveRunners,
-    onChangeChiefProfile, onChangeIntakeProfile, onDryRun, onSetMode, onUpdateAutonomy,
+    enabled, busyAction, initialDryRuns, onSaveRunners,
+    onChangeChiefProfile, onChangeIntakeProfile, onDryRun,
     onRefreshPlan, onOpenTask,
   } = props;
   const grouped = groupDispatches(normalizeDispatches(status));
@@ -190,10 +190,10 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
         ) : (
           <CoordinatorRunnersPanel
             runners={normalizeRunners(runners)} defaultProfile={defaultProfile} chiefProfile={chiefProfile}
-            intakeProfile={intakeProfile} enabled={enabled} busyAction={busyAction} status={status}
-            autonomy={autonomy} initialDryRuns={initialDryRuns} onSaveRunners={onSaveRunners ?? (() => {})}
+            intakeProfile={intakeProfile} enabled={enabled} busyAction={busyAction}
+            initialDryRuns={initialDryRuns} onSaveRunners={onSaveRunners ?? (() => {})}
             onChangeChiefProfile={onChangeChiefProfile} onChangeIntakeProfile={onChangeIntakeProfile}
-            onDryRun={onDryRun ?? (async () => null)} onUpdateLimits={onSetMode} onUpdateAutonomy={onUpdateAutonomy}
+            onDryRun={onDryRun ?? (async () => null)}
           />
         )}
       </div>

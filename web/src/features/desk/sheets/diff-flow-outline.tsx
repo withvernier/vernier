@@ -135,6 +135,7 @@ export function DiffFlowOutline({
   outOfPlanSet,
   highRiskSet,
   activeFilePath,
+  defaultExpanded = true,
   onSelectFile,
   locale: localeProp,
 }: {
@@ -144,12 +145,13 @@ export function DiffFlowOutline({
   outOfPlanSet: ReadonlySet<string>;
   highRiskSet: ReadonlySet<string>;
   activeFilePath?: string;
+  defaultExpanded?: boolean;
   onSelectFile: (filePath: string) => void;
   locale?: Locale;
 }) {
   const [activeLocale] = useLocale();
   const labels = getDiffFlowLabels(localeProp ?? activeLocale);
-  const [expanded, setExpanded] = React.useState(true);
+  const [expanded, setExpanded] = React.useState(defaultExpanded);
 
   const normalizedActivePath = React.useMemo(
     () => (activeFilePath ? normalizeDiffPath(activeFilePath) : undefined),

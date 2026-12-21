@@ -352,6 +352,13 @@ describe("DiffSheet revision switch, focus navigation, and serverPlanCheck regre
         seq: 1,
       });
 
+      const outlineToggle = env.container.querySelector<HTMLButtonElement>(
+        "[data-diff-flow-outline] button[aria-expanded]",
+      );
+      expect(outlineToggle?.getAttribute("aria-expanded")).toBe("false");
+      await React.act(async () => {
+        outlineToggle?.click();
+      });
       expect(env.container.querySelector('[data-flow-file="internal/desk/a.go"]')).not.toBeNull();
       expect(env.container.querySelector('[data-flow-file="internal/desk/b.go"]')).toBeNull();
       expect(
@@ -370,9 +377,7 @@ describe("DiffSheet revision switch, focus navigation, and serverPlanCheck regre
       expect(
         env.container.querySelector('[data-diff-drift-banner]')?.getAttribute("data-diff-drift-banner"),
       ).toBe("warning");
-      expect(
-        env.container.querySelector('[data-plan-check-badge]')?.getAttribute("data-plan-check-badge"),
-      ).toBe("drift");
+      expect(env.container.querySelector('[data-plan-check-badge]')).toBeNull();
 
       // Click B.go in DiffFlowOutline: must stay on rev 2 (not jump back to rev 1).
       env.scrolled.length = 0;
@@ -478,13 +483,19 @@ describe("DiffSheet revision switch, focus navigation, and serverPlanCheck regre
       expect(
         env.container.querySelector('[data-diff-drift-banner]')?.getAttribute("data-diff-drift-banner"),
       ).toBe("warning");
-      expect(
-        env.container.querySelector('[data-plan-check-badge]')?.getAttribute("data-plan-check-badge"),
-      ).toBe("drift");
-    } finally {
+      // DiffSheet suppresses the duplicate toolbar plan-check badge (DiffDriftBanner already shows it).
+      expect(env.container.querySelector('[data-plan-check-badge]')).toBeNull();
+      // Standalone StreamDiffPane still renders StreamDiffToolbar's authoritative plan-check badge.
       await React.act(async () => {
-        root.unmount();
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <StreamDiffPane entity={entity} isLive remarks={[]} onAddCodeRemark={() => {}} onDeleteRemark={() => {}} />
+          </QueryClientProvider>,
+        );
       });
+      expect(env.container.querySelector('[data-plan-check-badge]')?.getAttribute("data-plan-check-badge")).toBe("drift");
+    } finally {
+      await React.act(async () => { root.unmount(); });
       queryClient.clear();
       env.cleanup();
     }

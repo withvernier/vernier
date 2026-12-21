@@ -173,7 +173,7 @@ export function useEntityDiffQueries(
   return { gitDiffQuery, planDiffQuery, planCheckQuery };
 }
 
-function useDiffPaneData(
+export function useResolvedEntityDiffData(
   entity: StreamEntity,
   activeTarget: EntityDiffTarget | null,
   selectedTargetId: string | null,
@@ -231,6 +231,8 @@ function useDiffPaneData(
 
   return {
     activePart,
+    rawDiffFiles,
+    serverPlanCheck: planCheckQuery.data,
     annotatedFiles,
     diffFiles,
     effectivePlanCheck,
@@ -242,6 +244,8 @@ function useDiffPaneData(
   };
 }
 
+export type ResolvedEntityDiffData = ReturnType<typeof useResolvedEntityDiffData>;
+
 export interface StreamDiffPaneProps {
   entity: StreamEntity;
   docs?: KnowledgeDoc[];
@@ -250,6 +254,8 @@ export interface StreamDiffPaneProps {
   focusTarget?: DiffFocusTarget;
   selectedTargetId?: string | null;
   visibleOrderedPaths?: readonly string[];
+  preloadedData?: ResolvedEntityDiffData;
+  hideToolbarSummary?: boolean;
   onSelectTarget?: (targetId: string) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
   onDeleteRemark: (id: string) => void;
@@ -350,22 +356,24 @@ function DiffFilterEmptyState() {
   );
 }
 
-/**
- * Single-column stacked diff view for Sliding Panes with target switcher,
- * Risk-Spotlight file ordering, Unified/Split mode, and inline comments.
- */
-export function StreamDiffPane(props: StreamDiffPaneProps) {
-  const { entity, docs, isLive, remarks, focusTarget, visibleOrderedPaths } = props;
-  const [subTab, setSubTab] = React.useState<DiffSubTab>("files");
+interface StreamDiffPaneBodyProps {
+  props: StreamDiffPaneProps;
+  data: ResolvedEntityDiffData;
+  subTab: DiffSubTab;
+  setSubTab: (tab: DiffSubTab) => void;
+  diffTargets: EntityDiffTarget[];
+  activeTarget: EntityDiffTarget | null;
+  selectTarget: (targetId: string) => void;
+}
+
+function StreamDiffPaneBody({
+  props, data, subTab, setSubTab, diffTargets, activeTarget, selectTarget,
+}: StreamDiffPaneBodyProps) {
+  const { entity, remarks, focusTarget, visibleOrderedPaths, hideToolbarSummary = false } = props;
   const [viewMode, setViewMode] = React.useState<"unified" | "split">("unified");
   const [wrapLines, setWrapLines] = React.useState(true);
   const paneRef = React.useRef<HTMLDivElement | null>(null);
 
-  const { diffTargets, selectedTargetId, activeTarget, selectTarget } = useDiffPaneTargetSelection(
-    entity, focusTarget, props.selectedTargetId, props.onSelectTarget, setSubTab,
-  );
-
-  const data = useDiffPaneData(entity, activeTarget, selectedTargetId, isLive, docs);
   const visibleAnnotatedFiles = React.useMemo(
     () => applyVisibleOrderedPaths(data.annotatedFiles, visibleOrderedPaths),
     [data.annotatedFiles, visibleOrderedPaths],
@@ -414,6 +422,7 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
         planCheckOutside={data.effectivePlanCheck?.outside}
         planOutsideCount={data.planOutsideCount}
         hasPlanCheck={Boolean(data.effectivePlanCheck)}
+        hideSummary={hideToolbarSummary}
         allCollapsed={fileList.allCollapsed}
         viewMode={viewMode}
         wrapLines={wrapLines}
@@ -431,9 +440,7 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
             activePart={data.activePart}
             annotatedFiles={visibleAnnotatedFiles}
             viewedFiles={fileList.viewedFiles}
-            viewedCount={fileList.viewedCount}
             collapsedFiles={fileList.collapsedFiles}
-            showAllFileChips={fileList.showAllFileChips}
             codeCommentsByFile={codeCommentsByFile}
             fileCardRefs={fileList.fileCardRefs}
             viewMode={viewMode}
@@ -442,8 +449,6 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
             isPlanDiffFetching={data.isPlanDiffFetching}
             entityPaths={entity.paths}
             activeTargetHead={activeTarget?.head}
-            onToggleShowAll={() => fileList.setShowAllFileChips((v) => !v)}
-            onScrollToFile={fileList.scrollToFile}
             onToggleViewed={fileList.toggleViewed}
             onToggleCollapsed={fileList.toggleCollapsed}
             onAddCodeRemark={props.onAddCodeRemark}
@@ -456,5 +461,61 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
       {subTab === "scenarios" && <DiffScenariosTab scenarios={data.scenarios} />}
       {subTab === "openspec" && <DiffOpenSpecTab openspecFiles={entity.openspecFiles} />}
     </div>
+  );
+}
+
+function StreamDiffPaneStandalone({
+  props, subTab, setSubTab, diffTargets, selectedTargetId, activeTarget, selectTarget,
+}: Omit<StreamDiffPaneBodyProps, "data"> & { selectedTargetId: string | null }) {
+  const data = useResolvedEntityDiffData(
+    props.entity, activeTarget, selectedTargetId, props.isLive, props.docs,
+  );
+  return (
+    <StreamDiffPaneBody
+      props={props}
+      data={data}
+      subTab={subTab}
+      setSubTab={setSubTab}
+      diffTargets={diffTargets}
+      activeTarget={activeTarget}
+      selectTarget={selectTarget}
+    />
+  );
+}
+
+/**
+ * Single-column stacked diff view for Sliding Panes with target switcher,
+ * Risk-Spotlight file ordering, Unified/Split mode, and inline comments.
+ */
+export function StreamDiffPane(props: StreamDiffPaneProps) {
+  const [subTab, setSubTab] = React.useState<DiffSubTab>("files");
+  const { diffTargets, selectedTargetId, activeTarget, selectTarget } = useDiffPaneTargetSelection(
+    props.entity, props.focusTarget, props.selectedTargetId, props.onSelectTarget, setSubTab,
+  );
+
+  if (props.preloadedData) {
+    return (
+      <StreamDiffPaneBody
+        props={props}
+        data={props.preloadedData}
+        subTab={subTab}
+        setSubTab={setSubTab}
+        diffTargets={diffTargets}
+        activeTarget={activeTarget}
+        selectTarget={selectTarget}
+      />
+    );
+  }
+
+  return (
+    <StreamDiffPaneStandalone
+      props={props}
+      subTab={subTab}
+      setSubTab={setSubTab}
+      diffTargets={diffTargets}
+      selectedTargetId={selectedTargetId}
+      activeTarget={activeTarget}
+      selectTarget={selectTarget}
+    />
   );
 }

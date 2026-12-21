@@ -43,8 +43,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "High risk",
     codeOnly: "Code only",
     mutants: "Surviving mutants",
-    navShortcutHint: "[ / ] files",
-    navShortcutTitle: "Navigate visible files with [ (previous) and ] (next)",
+    navShortcutHint: "Alt+[ / ] files",
+    navShortcutTitle: "Navigate visible files with Alt+[ (previous) and Alt+] (next)",
   },
   ru: {
     toolbarAriaLabel: "Быстрые фильтры диффа",
@@ -53,8 +53,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "Высокий риск",
     codeOnly: "Только код",
     mutants: "Выжившие мутанты",
-    navShortcutHint: "[ / ] файлы",
-    navShortcutTitle: "Навигация по видимым файлам: [ (предыдущий) и ] (следующий)",
+    navShortcutHint: "Alt+[ / ] файлы",
+    navShortcutTitle: "Навигация по видимым файлам: Alt+[ (предыдущий) и Alt+] (следующий)",
   },
   de: {
     toolbarAriaLabel: "Schnellfilter für Diff",
@@ -63,8 +63,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "Hohes Risiko",
     codeOnly: "Nur Code",
     mutants: "Überlebende Mutanten",
-    navShortcutHint: "[ / ] Dateien",
-    navShortcutTitle: "Sichtbare Dateien mit [ (zurück) und ] (weiter) wechseln",
+    navShortcutHint: "Alt+[ / ] Dateien",
+    navShortcutTitle: "Sichtbare Dateien mit Alt+[ (zurück) und Alt+] (weiter) wechseln",
   },
   es: {
     toolbarAriaLabel: "Filtros rápidos del diff",
@@ -73,8 +73,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "Alto riesgo",
     codeOnly: "Solo código",
     mutants: "Mutantes vivos",
-    navShortcutHint: "[ / ] archivos",
-    navShortcutTitle: "Navegar archivos visibles con [ (anterior) y ] (siguiente)",
+    navShortcutHint: "Alt+[ / ] archivos",
+    navShortcutTitle: "Navegar archivos visibles con Alt+[ (anterior) y Alt+] (siguiente)",
   },
   fr: {
     toolbarAriaLabel: "Filtres rapides du diff",
@@ -83,8 +83,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "Haut risque",
     codeOnly: "Code seul",
     mutants: "Mutants survivants",
-    navShortcutHint: "[ / ] fichiers",
-    navShortcutTitle: "Naviguer entre les fichiers visibles avec [ (précédent) et ] (suivant)",
+    navShortcutHint: "Alt+[ / ] fichiers",
+    navShortcutTitle: "Naviguer entre les fichiers visibles avec Alt+[ (précédent) et Alt+] (suivant)",
   },
   ja: {
     toolbarAriaLabel: "差分のクイックフィルター",
@@ -93,8 +93,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "高リスク",
     codeOnly: "コードのみ",
     mutants: "生存ミュータント",
-    navShortcutHint: "[ / ] ファイル",
-    navShortcutTitle: "[ (前) と ] (次) で表示中のファイルを移動",
+    navShortcutHint: "Alt+[ / ] ファイル",
+    navShortcutTitle: "Alt+[ (前) と Alt+] (次) で表示中のファイルを移動",
   },
   ko: {
     toolbarAriaLabel: "Diff 빠른 필터",
@@ -103,8 +103,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "고위험",
     codeOnly: "코드만",
     mutants: "생존 뮤턴트",
-    navShortcutHint: "[ / ] 파일",
-    navShortcutTitle: "[ (이전) 및 ] (다음) 키로 표시된 파일 이동",
+    navShortcutHint: "Alt+[ / ] 파일",
+    navShortcutTitle: "Alt+[ (이전) 및 Alt+] (다음) 키로 표시된 파일 이동",
   },
   "pt-BR": {
     toolbarAriaLabel: "Filtros rápidos do diff",
@@ -113,8 +113,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "Alto risco",
     codeOnly: "Somente código",
     mutants: "Mutantes vivos",
-    navShortcutHint: "[ / ] arquivos",
-    navShortcutTitle: "Navegar pelos arquivos visíveis com [ (anterior) e ] (próximo)",
+    navShortcutHint: "Alt+[ / ] arquivos",
+    navShortcutTitle: "Navegar pelos arquivos visíveis com Alt+[ (anterior) e Alt+] (próximo)",
   },
   "zh-CN": {
     toolbarAriaLabel: "差异快速筛选",
@@ -123,8 +123,8 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
     highRisk: "高风险",
     codeOnly: "仅代码",
     mutants: "存活变异体",
-    navShortcutHint: "[ / ] 文件",
-    navShortcutTitle: "使用 [（上一个）和 ]（下一个）切换可见文件",
+    navShortcutHint: "Alt+[ / ] 文件",
+    navShortcutTitle: "使用 Alt+[（上一个）和 Alt+]（下一个）切换可见文件",
   },
 };
 
@@ -262,8 +262,10 @@ export function useDiffBracketFileNav({
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key !== "[" && e.key !== "]") return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || !e.altKey) return;
+      const isPrev = e.key === "[" || e.code === "BracketLeft";
+      const isNext = e.key === "]" || e.code === "BracketRight";
+      if (!isPrev && !isNext) return;
       if (isEditableKeyboardTarget(e.target) || isEditableKeyboardTarget(document.activeElement)) {
         return;
       }
@@ -277,7 +279,7 @@ export function useDiffBracketFileNav({
       const normalizedCurrent = currentPath ? normalizeDiffPath(currentPath) : "";
       const currentIdx = normalizedCurrent ? paths.indexOf(normalizedCurrent) : -1;
       const nextIdx =
-        e.key === "]"
+        isNext
           ? currentIdx < 0
             ? 0
             : (currentIdx + 1) % paths.length

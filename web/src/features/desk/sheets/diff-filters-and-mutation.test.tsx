@@ -253,8 +253,15 @@ describe("9-locale dictionary completeness for filters and mutation banner", () 
   it("renders DiffMutationBanner summary metrics, incomplete badge, and clickable finding chips", () => {
     const summary = parseMutationSummary(FULL_ARTIFACT_LOG);
     expect(getMutationFileSet(summary).size).toBe(2);
-    const html = renderToStaticMarkup(
+    const collapsedHtml = renderToStaticMarkup(
       <DiffMutationBanner summary={summary} onSelectFinding={() => {}} locale="en" />,
+    );
+    expect(collapsedHtml).toContain('data-diff-mutation-banner="danger"');
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).not.toContain('data-mutation-findings-list="true"');
+
+    const html = renderToStaticMarkup(
+      <DiffMutationBanner summary={summary} onSelectFinding={() => {}} defaultExpanded locale="en" />,
     );
     expect(html).toContain('data-diff-mutation-banner="danger"');
     expect(html).toContain('data-mutation-score="33"');
@@ -391,10 +398,18 @@ describe("DiffSheet interactive filters, [ / ] keyboard navigation, and mutant j
         );
       });
 
-      // Mutation banner and inline line annotations render in the diff cards.
+      // Mutation banner and inline line annotations render in the diff cards; outline & mutant findings start collapsed.
       expect(env.container.querySelector('[data-diff-mutation-banner="danger"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-mutation-findings-list="true"]')).toBeNull();
       expect(env.container.querySelector('[data-diff-line-annotation="danger"]')).not.toBeNull();
       expect(env.container.querySelector('[data-diff-line-annotation="warning"]')).not.toBeNull();
+      const outlineToggle = env.container.querySelector<HTMLButtonElement>(
+        "[data-diff-flow-outline] button[aria-expanded]",
+      );
+      expect(outlineToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(env.container.querySelector('[data-flow-file="internal/auth/policy.go"]')).toBeNull();
+      await React.act(async () => { outlineToggle?.click(); });
+      expect(outlineToggle?.getAttribute("aria-expanded")).toBe("true");
 
       // Switch to "code_only" filter: hides internal/desk/extra_test.go from both outline and diff pane body.
       const cardPaths = () =>
@@ -417,63 +432,66 @@ describe("DiffSheet interactive filters, [ / ] keyboard navigation, and mutant j
       const flowBtn = env.container.querySelector<HTMLButtonElement>('[data-diff-order-mode="flow"]');
       await React.act(async () => { flowBtn?.click(); });
 
-      // Navigate forward with "]" across visible files ("internal/auth/policy.go" -> "gate/gate.go").
+      const fireKey = (target: EventTarget | null | undefined, init: KeyboardEventInit) =>
+        React.act(async () => {
+          target?.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { bubbles: true, ...init }));
+        });
+
+      // Plain "[" and "]" must not be hijacked so SlidingDesk sheet navigation stays conflict-free.
       env.scrolled.length = 0;
-      await React.act(async () => {
-        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "]", bubbles: true }));
-      });
+      await fireKey(env.dom.window, { key: "]" });
+      await fireKey(env.dom.window, { key: "[" });
+      expect(env.scrolled).toHaveLength(0);
+
+      // Navigate forward with Alt+] across visible files ("internal/auth/policy.go" -> "gate/gate.go").
+      env.scrolled.length = 0;
+      await fireKey(env.dom.window, { key: "]", code: "BracketRight", altKey: true });
       expect(env.scrolled).toContain("flow:internal/auth/policy.go");
 
       env.scrolled.length = 0;
-      await React.act(async () => {
-        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "]", bubbles: true }));
-      });
+      await fireKey(env.dom.window, { key: "‘", code: "BracketRight", altKey: true });
       expect(env.scrolled).toContain("flow:gate/gate.go");
 
-      // Navigate backward with "[" -> back to "internal/auth/policy.go".
+      // Navigate backward with Alt+[ -> back to "internal/auth/policy.go".
       env.scrolled.length = 0;
-      await React.act(async () => {
-        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "[", bubbles: true }));
-      });
+      await fireKey(env.dom.window, { key: "[", code: "BracketLeft", altKey: true });
       expect(env.scrolled).toContain("flow:internal/auth/policy.go");
 
-      // Ignore "]" when focus/target is an input or contentEditable element.
+      // Ignore Alt+] when focus/target is an input or contentEditable element.
       const inputEl = env.container.querySelector<HTMLInputElement>("[data-test-input]");
       inputEl?.focus();
       env.scrolled.length = 0;
-      await React.act(async () => {
-        inputEl?.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "]", bubbles: true }));
-      });
+      await fireKey(inputEl, { key: "]", code: "BracketRight", altKey: true });
       expect(env.scrolled).toHaveLength(0);
 
       const editableEl = env.container.querySelector<HTMLDivElement>("[data-test-editable]");
       editableEl?.focus();
       env.scrolled.length = 0;
-      await React.act(async () => {
-        editableEl?.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "]", bubbles: true }));
-      });
+      await fireKey(editableEl, { key: "]", code: "BracketRight", altKey: true });
       expect(env.scrolled).toHaveLength(0);
       editableEl?.blur();
 
-      // Ignore "]" when enclosing sheet is not focused.
+      // Ignore Alt+] when enclosing sheet is not focused.
       const sheetHost = env.container.querySelector<HTMLDivElement>("[data-sheet-id]");
       sheetHost?.setAttribute("data-focused", "false");
       env.scrolled.length = 0;
-      await React.act(async () => {
-        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "]", bubbles: true }));
-      });
+      await fireKey(env.dom.window, { key: "]", code: "BracketRight", altKey: true });
       expect(env.scrolled).toHaveLength(0);
       sheetHost?.setAttribute("data-focused", "true");
 
-      // Click a surviving mutant chip -> jumps to file and line 3.
+      // Expand mutation findings and click a surviving mutant chip -> jumps to file and line 3.
+      const toggleMutantsBtn = env.container.querySelector<HTMLButtonElement>(
+        '[data-toggle-mutation-findings="true"]',
+      );
+      expect(toggleMutantsBtn?.getAttribute("aria-expanded")).toBe("false");
+      await React.act(async () => { toggleMutantsBtn?.click(); });
+      expect(toggleMutantsBtn?.getAttribute("aria-expanded")).toBe("true");
       env.scrolled.length = 0;
       const mutantChip = env.container.querySelector<HTMLButtonElement>(
         '[data-mutation-file="internal/auth/policy.go"][data-mutation-line="3"]',
       );
       expect(mutantChip).not.toBeNull();
-      await React.act(async () => {
-        mutantChip?.click();
-      });
+      await React.act(async () => { mutantChip?.click(); });
       await new Promise((resolve) => setTimeout(resolve, 160));
       expect(env.scrolled).toContain("line:3");
     } finally {
