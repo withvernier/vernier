@@ -2,7 +2,6 @@ import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { useGetActivityTimeline } from "@/api/generated/desk";
-import type { ActivityTimelineOversight } from "@/api/generated/model/activityTimelineOversight";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
@@ -23,7 +22,6 @@ import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { TodayShiftChart } from "./today-shift-chart";
 import { type FrictionTaskDraft, TodayShiftFriction } from "./today-shift-friction";
-import { TodayShiftOversight } from "./today-shift-oversight";
 
 export interface TodayShiftOverlayProps {
   isLive: boolean;
@@ -35,17 +33,6 @@ export interface TodayShiftOverlayProps {
 }
 
 const DEMO_ANCHOR_TS = 1_745_000_000;
-
-const DEMO_OVERSIGHT: ActivityTimelineOversight = {
-  decisions_total: 5,
-  approved_count: 4,
-  interventions_count: 1,
-  intervention_rate: 0.2,
-  median_review_sec: 48,
-  fast_streak_max: 1,
-  rubber_stamp_risk: "low",
-  cooldown_recommended: false,
-};
 
 function buildDemoTimeline(windowKey: ActivityWindowKey): ActivityTimelineInput {
   const spanSec =
@@ -187,7 +174,6 @@ function TodayShiftBody(props: {
   onRetry: () => void;
   normalizedData: ActivityTimelineInput | null;
   displayModel: ReturnType<typeof buildActivityTimeline> | null;
-  oversight: ActivityTimelineOversight | undefined;
   preset: ActivityRangePreset;
   onSelectPreset: (next: ActivityRangePreset) => void;
   onSelectTask: (taskKey: string) => void;
@@ -197,7 +183,7 @@ function TodayShiftBody(props: {
 }) {
   const {
     isLive, windowKey, isLoading, isError, onRetry, normalizedData, displayModel,
-    oversight, preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
+    preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
   } = props;
   const tr = useT();
   const isEmptyShift =
@@ -228,7 +214,6 @@ function TodayShiftBody(props: {
         data={normalizedData} model={displayModel} preset={preset}
         onSelectPreset={onSelectPreset} onSelectTask={onSelectTask}
       />
-      <TodayShiftOversight oversight={oversight} />
       {isEmptyShift && (
         <div className="rounded-2xl border border-border-subtle bg-surface/85 px-5 py-6 text-center">
           <div className="text-[13.5px] font-semibold text-foreground">{tr("today.shift.emptyTitle")}</div>
@@ -281,11 +266,6 @@ export function TodayShiftOverlay({
       friction: { ...query.data.friction, items: query.data.friction.items ?? [] },
     };
   }, [isLive, query.data, windowKey]);
-
-  const oversight = React.useMemo<ActivityTimelineOversight | undefined>(
-    () => (isLive ? query.data?.oversight : DEMO_OVERSIGHT),
-    [isLive, query.data?.oversight],
-  );
 
   const fullModel = React.useMemo(() => (normalizedData ? buildActivityTimeline(normalizedData) : null), [normalizedData]);
   const displayModel = React.useMemo(() => {
@@ -351,7 +331,6 @@ export function TodayShiftOverlay({
           onRetry={() => void query.refetch()}
           normalizedData={normalizedData}
           displayModel={displayModel}
-          oversight={oversight}
           preset={preset}
           onSelectPreset={handleSelectPreset}
           onSelectTask={handleSelectTask}

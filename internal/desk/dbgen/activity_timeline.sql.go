@@ -133,69 +133,6 @@ func (q *Queries) ActivityListFailedDispatches(ctx context.Context, arg Activity
 	return items, nil
 }
 
-const activityListOperatorDecisions = `-- name: ActivityListOperatorDecisions :many
-SELECT src.created_at::timestamptz AS created_at,
-       src.decided_at::timestamptz AS decided_at,
-       src.verdict::text AS verdict
-FROM (
-    SELECT r.requested_at AS created_at,
-           d.decided_at AS decided_at,
-           d.verdict AS verdict
-    FROM decision d
-    JOIN review_request r ON r.id = d.request_id
-    WHERE d.decided_at >= $1::timestamptz
-      AND d.decided_at <= $2::timestamptz
-      AND d.actor_id NOT IN ('system:green_autopilot', 'coordinator:chief')
-    UNION ALL
-    SELECT c.created_at AS created_at,
-           c.decided_at AS decided_at,
-           c.status AS verdict
-    FROM coordinator_action_card c
-    WHERE c.decided_at IS NOT NULL
-      AND c.decided_at >= $1::timestamptz
-      AND c.decided_at <= $2::timestamptz
-      AND c.status IN ('accepted', 'rejected', 'edited', 'overridden')
-      AND c.decided_by NOT IN ('system:green_autopilot', 'coordinator:chief')
-      AND NOT (
-          c.kind = 'gate_decision'
-          AND c.status = 'accepted'
-          AND COALESCE(c.proposed_action->>'action', '') IN ('approve_plan', 'approve_submit')
-      )
-) src
-ORDER BY src.decided_at ASC, src.created_at ASC
-`
-
-type ActivityListOperatorDecisionsParams struct {
-	SinceTs time.Time `json:"since_ts"`
-	UntilTs time.Time `json:"until_ts"`
-}
-
-type ActivityListOperatorDecisionsRow struct {
-	CreatedAt time.Time `json:"created_at"`
-	DecidedAt time.Time `json:"decided_at"`
-	Verdict   string    `json:"verdict"`
-}
-
-func (q *Queries) ActivityListOperatorDecisions(ctx context.Context, arg ActivityListOperatorDecisionsParams) ([]ActivityListOperatorDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, activityListOperatorDecisions, arg.SinceTs, arg.UntilTs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ActivityListOperatorDecisionsRow{}
-	for rows.Next() {
-		var i ActivityListOperatorDecisionsRow
-		if err := rows.Scan(&i.CreatedAt, &i.DecidedAt, &i.Verdict); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const activityListPendingReviews = `-- name: ActivityListPendingReviews :many
 SELECT r.id,
        COALESCE(i.number, 0)::integer AS task_number,

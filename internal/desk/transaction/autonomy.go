@@ -211,14 +211,14 @@ func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord
 	}, s.ChiefEnabled, true
 }
 
-// EvaluateAutonomyGateWithLiveHedwig evaluates the autonomy gate using live shift Hedwig signals.
+// EvaluateAutonomyGateWithLiveHedwig evaluates the autonomy gate using live shift agent reliability signals.
 func EvaluateAutonomyGateWithLiveHedwig(
 	ctx context.Context,
 	q *dbgen.Queries,
 	cfg coord.AutonomySettings,
 	in coord.AutonomyGateInput,
 	touchedPaths []string,
-) (coord.AutonomyDecision, coord.AntiRubberStampCheck) {
+) (coord.AutonomyDecision, coord.AgentReliabilityCheck) {
 	level := cfg.ControlLevel
 	if strings.TrimSpace(level) == "" {
 		level = cfg.AutonomyMode
@@ -233,7 +233,7 @@ func evaluateAutonomyGateWithLiveHedwig(
 	cfg coord.AutonomySettings,
 	in coord.AutonomyGateInput,
 	touchedPaths []string,
-) (coord.AutonomyDecision, coord.AntiRubberStampCheck) {
+) (coord.AutonomyDecision, coord.AgentReliabilityCheck) {
 	return EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, touchedPaths)
 }
 

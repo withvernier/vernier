@@ -298,7 +298,6 @@ traces:
   - {component: ui-api, file: web/src/lib/reality-graph/query.ts, symbol: computeReachability, test: "web/src/lib/reality-graph/query.test.ts#traverses upstream, downstream, and both directions with exact hop distances and counts"}
   - {component: agent, file: internal/agentcli/deskcmd/cmd_ask.go, symbol: NormalizeAskReason, test: internal/agentcli/cmd_ask_test.go#TestAskReasonSpecTestConflict}
   - {component: agent, file: internal/agentcli/deskcmd/friction_cmd.go, symbol: buildFrictionSubmitPayload, test: internal/agentcli/cmd_ask_test.go#TestFrictionSpecTestConflictCategory}
-  - {component: desk-orchestration, file: internal/desk/orchestration/reports/activity_timeline_oversight.go, symbol: ComputeActivityOversight, test: internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightFastStreakTriggersHighAndCooldown}
   - {component: ui-desk, file: web/src/features/desk/sheets/diff-flow-order.ts, symbol: orderDiffFiles, test: "web/src/features/desk/sheets/diff-flow-order.test.tsx#orders files by contracts -> domain -> adapters -> tests -> other in flow mode and alphabetically in alpha mode"}
   - {component: ui-desk, file: web/src/features/desk/sheets/diff-flow-order.ts, symbol: analyzeIntentDrift, test: "web/src/features/desk/sheets/diff-flow-order.test.tsx#supports exact paths, directory prefixes, globs, high-risk zones, and missing planned files"}
   - {component: desk, file: internal/desk/runtime/wave_convention.go, symbol: BuildSharedConventionBlock, test: internal/desk/runtime/wave_convention_test.go#TestBuildSharedConventionBlockDeterministicAndOrderIndependent}
@@ -318,7 +317,7 @@ traces:
   - {component: coordinator, file: internal/coordinator/acp/gatekeeper.go, symbol: EvaluatePermission, test: internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperWritePathPolicyAndProtectedPaths}
   - {component: coordinator, file: internal/coordinator/acp/protocol.go, symbol: ValidateReadOnlyMCPServers, test: internal/coordinator/acp/gatekeeper_test.go#TestValidateReadOnlyMCPServers}
   - {component: coord, file: internal/desk/coord/hedwig.go, symbol: EvaluateHedwigCalibration, test: internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationPromoteAndCeiling}
-  - {component: coord, file: internal/desk/coord/hedwig.go, symbol: EvaluateAntiRubberStamp, test: internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp}
+  - {component: coord, file: internal/desk/coord/hedwig.go, symbol: EvaluateAgentReliabilityGuard, test: internal/desk/coord/hedwig_test.go#TestEvaluateAgentReliabilityGuard}
   - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGateWithHedwig, test: internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig}
   - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ParseSpecInvariants, test: internal/openspec/invariants_test.go#TestParseSpecInvariantsValidAndFenced}
   - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ValidateInvariants, test: internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification}
@@ -337,7 +336,7 @@ traces:
   - {component: ui-desk, file: web/src/features/desk/sheets/diff-flow-outline.tsx, symbol: DiffFlowOutline, test: "web/src/features/desk/sheets/diff-flow-order.test.tsx#renders DiffFlowOutline with layer headers in flow mode and hides generated noise when enabled"}
   - {component: gitcheck, file: internal/gitcheck/merge/structural_optin.go, symbol: ResolveOptInStructuralMerger, test: internal/gitcheck/merge/structural_optin_test.go#TestResolveOptInStructuralMerger}
   - {component: gitcheck, file: internal/gitcheck/merge/structural_optin.go, symbol: NewStructuralMergeMetrics, test: internal/gitcheck/merge/structural_optin_test.go#TestStructuralMergeMetricsConcurrentAndReset}
-  - {component: desk-orchestration, file: internal/desk/orchestration/coordination/autonomy_hedwig.go, symbol: ComputeHedwigLiveSummary, test: internal/desk/orchestration/coordination/autonomy_hedwig_test.go#TestComputeHedwigLiveSummaryDegradedRubberStampAndReturns}
+  - {component: desk-orchestration, file: internal/desk/orchestration/coordination/autonomy_hedwig.go, symbol: ComputeHedwigLiveSummary, test: internal/desk/orchestration/coordination/autonomy_hedwig_test.go#TestComputeHedwigLiveSummaryDegradedAgentReliabilityAndReturns}
   - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ValidateInvariantsInFS, test: internal/openspec/invariants_test.go#TestValidateInvariantsInFSExistingAndMissingPaths}
   - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: ValidateCatalogInvariants, test: internal/openspec/bundle_test.go#TestValidateCatalogInvariants}
   - {component: coordinator, file: internal/coordinator/runner_acp.go, symbol: startACPProcess, test: internal/coordinator/runner_acp_test.go#TestStartProcessACPFullLifecycleGatekeeperAndLoopDetector}

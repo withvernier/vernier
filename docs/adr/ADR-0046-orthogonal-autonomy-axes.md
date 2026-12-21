@@ -14,7 +14,7 @@ capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, sp
 
 Одновременно укрепился базовый принцип Vernier ([ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md), [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md)): **Vernier — измерительный прибор и страховка, а не патерналистская нянька**. Система обязана честно измерять риск, исполнять неубиваемый оракул `A0`, фиксировать след в аудите и гарантировать мгновенный откат, но окончательный суверенитет над допустимой степенью автономии всегда принадлежит оператору.
 
-Данное решение заменяет (*supersedes*) [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) и согласуется с [ADR-0001](ADR-0001-git-and-decisions.md), [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md), [ADR-0011](ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), [ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md), [ADR-0043](ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md) и [ADR-0044](ADR-0044-openspec-invariants-and-holdout-checks.md).
+Данное решение заменяет (*supersedes*) [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) и согласуется с [ADR-0001](ADR-0001-git-and-decisions.md), [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md), [ADR-0011](ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), [ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md), [ADR-0044](ADR-0044-openspec-invariants-and-holdout-checks.md) и [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md).
 
 ## Решение
 
@@ -46,7 +46,7 @@ capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, sp
 | :--- | :--- | :--- |
 | **`merge_target_mode`** | `main \| shift_branch` | Выбор целевой ветки автослияния: напрямую в `main` либо в выделенную ветку смены (`shift_branch`) для единого финального ревью |
 | **`lease_until`** | `RFC3339 timestamp \| null` | Временная аренда повышенной автономности с автоматическим сбросом по истечении срока либо бессрочный режим (`null`) по выбору оператора |
-| **`hedwig_policy`** | `off \| warn \| pause` | Реакция на сигналы калибровки и усталости ревью (*Hedwig* / Anti-Rubber-Stamp из [ADR-0043](ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)): отключение тормоза (`off`), видимое предупреждение (`warn`) либо fail-closed пауза автоделегирования (`pause`, дефолт для защищённого режима) |
+| **`hedwig_policy`** | `off \| warn \| pause` | Реакция на объективные сигналы надёжности агентов и проверок кода (*Hedwig* / `EvaluateAgentReliabilityGuard` из [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md), без слежки за человеком): отключение тормоза (`off`), видимое предупреждение (`warn`) либо fail-closed пауза автоделегирования (`pause`, дефолт для защищённого режима) |
 
 ### 2. Неубиваемый фундамент `A0`, обратимый Undo и пост-аудит
 
@@ -89,5 +89,5 @@ capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, sp
   - Требуется поэтапная эволюция контрактов хранения, API (`GET/PUT /api/coordinator/autonomy`) и панели управления UI с поддержкой переходного маппинга `control_level`.
 - **Способ проверки:**
   - `vrn agent spec validate` подтверждает `valid: true`, `0` предупреждений и `0` unmediated компонентов/пар после перевода [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) в статус `superseded`.
-  - Инвариант `INV-013` в `openspec/specs/work-review/spec.md` и тесты `internal/desk/coord/autonomy_test.go`, `internal/desk/coord/hedwig_test.go` подтверждают дефолтную защиту, поведение Hedwig и fail-closed Anti-Rubber-Stamp Guard.
+  - Инвариант `INV-013` в `openspec/specs/work-review/spec.md` и тесты `internal/desk/coord/autonomy_test.go`, `internal/desk/coord/hedwig_test.go` подтверждают дефолтную защиту, объективную калибровку Hedwig и fail-closed `EvaluateAgentReliabilityGuard` ([ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md)).
   - Последующие волны реализации проверяют ортогональную матрицу `(auto_stage × max_auto_risk)`, `merge_target_mode`, `lease_until`, `hedwig_policy` и обратную совместимость `a0..a4` юнит- и PG17-тестами.

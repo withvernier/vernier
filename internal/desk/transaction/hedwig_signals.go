@@ -8,56 +8,118 @@ import (
 	"vernier/internal/desk/dbgen"
 )
 
-// loadLiveHedwigSignals loads operator decision telemetry for the active shift window on a best-effort basis.
-// Empty history or query errors return neutral low-risk signals to avoid false-positive gate blocks.
+// AgentTelemetrySnapshot aggregates objective shift-window agent and code verification outcomes.
+type AgentTelemetrySnapshot struct {
+	DelegatedDecisions int
+	OverriddenCount    int
+	SubmittedRuns      int
+	ReturnedDecisions  int
+	EvalFailures       int
+	TestGuardFindings  int
+	SpecTestConflicts  int
+}
+
+// LoadLiveHedwigSignals loads objective agent and code reliability signals for the active shift window.
+// Empty history or query errors return neutral zeroed signals to avoid false-positive gate blocks.
+func LoadLiveHedwigSignals(ctx context.Context, q *dbgen.Queries, currentLevel string, now time.Time) coord.HedwigSignals {
+	return loadLiveHedwigSignals(ctx, q, currentLevel, now)
+}
+
 func loadLiveHedwigSignals(ctx context.Context, q *dbgen.Queries, currentLevel string, now time.Time) coord.HedwigSignals {
 	level, ok := coord.NormalizeControlLevel(currentLevel)
 	if !ok {
 		level = coord.ControlLevelA0
 	}
-	neutral := coord.HedwigSignals{
-		CurrentLevel:    level,
-		RubberStampRisk: coord.HedwigRubberStampLow,
-	}
 	if q == nil {
-		return neutral
+		return coord.HedwigSignals{CurrentLevel: level}
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
 		now = now.UTC()
 	}
-	rows, err := q.ActivityListOperatorDecisions(ctx, dbgen.ActivityListOperatorDecisionsParams{
-		SinceTs: now.Add(-coord.OversightShiftWindow),
+	since := now.Add(-coord.HedwigReliabilityWindow)
+
+	var snap AgentTelemetrySnapshot
+	if rows, err := q.ActivityListReturnedDecisions(ctx, dbgen.ActivityListReturnedDecisionsParams{
+		SinceTs: since,
 		UntilTs: now,
-	})
-	if err != nil || len(rows) == 0 {
-		return neutral
+	}); err == nil {
+		snap.ReturnedDecisions = len(rows)
 	}
-	return buildHedwigSignalsFromDecisions(level, rows, now)
+	if rows, err := q.ActivityListTestGuardFailures(ctx, dbgen.ActivityListTestGuardFailuresParams{
+		SinceTs: since,
+		UntilTs: now,
+	}); err == nil {
+		for _, r := range rows {
+			if !r.Waived {
+				snap.TestGuardFindings++
+			}
+		}
+	}
+	if rows, err := q.ActivityListFailedDispatches(ctx, dbgen.ActivityListFailedDispatchesParams{
+		SinceTs: since,
+		UntilTs: now,
+	}); err == nil {
+		for _, r := range rows {
+			if r.Status == "failed" || r.Status == "stalled" {
+				snap.EvalFailures++
+			}
+		}
+	}
+	if rows, err := q.FrictionListReports(ctx, dbgen.FrictionListReportsParams{
+		StatusFilter:   "open",
+		CategoryFilter: "spec_test_conflict",
+		RowLimit:       50,
+	}); err == nil {
+		for _, r := range rows {
+			if !r.CreatedAt.Before(since) {
+				snap.SpecTestConflicts++
+			}
+		}
+	}
+	if rows, err := q.ActivityListWorkRuns(ctx, dbgen.ActivityListWorkRunsParams{
+		SinceTs: since,
+		UntilTs: now,
+	}); err == nil {
+		for _, r := range rows {
+			if r.Status == "submitted" {
+				snap.SubmittedRuns++
+			}
+		}
+	}
+	if cal, err := q.AutonomyCalibrationCounts(ctx); err == nil {
+		snap.DelegatedDecisions = int(cal.DelegatedCount)
+		snap.OverriddenCount = int(cal.OverrideCount)
+	}
+	return buildHedwigSignalsFromAgentTelemetry(level, snap)
 }
 
-func buildHedwigSignalsFromDecisions(currentLevel string, rows []dbgen.ActivityListOperatorDecisionsRow, windowEnd time.Time) coord.HedwigSignals {
+func buildHedwigSignalsFromAgentTelemetry(currentLevel string, snap AgentTelemetrySnapshot) coord.HedwigSignals {
 	level, ok := coord.NormalizeControlLevel(currentLevel)
 	if !ok {
 		level = coord.ControlLevelA0
 	}
-	decisions := make([]coord.OversightDecision, 0, len(rows))
-	for _, r := range rows {
-		decisions = append(decisions, coord.OversightDecision{
-			CreatedAt: r.CreatedAt,
-			DecidedAt: r.DecidedAt,
-			Verdict:   r.Verdict,
-		})
+	returns := max(0, snap.ReturnedDecisions)
+	submitted := max(0, snap.SubmittedRuns)
+	delegated := max(0, snap.DelegatedDecisions)
+	overridden := max(0, snap.OverriddenCount)
+	evalFailures := max(0, snap.EvalFailures)
+	tgFindings := max(0, snap.TestGuardFindings)
+	specConflicts := max(0, snap.SpecTestConflicts)
+
+	recentDecisions := max(delegated, submitted+returns)
+	cleanStreak := 0
+	if returns == 0 && overridden == 0 && evalFailures == 0 && tgFindings == 0 && specConflicts == 0 {
+		cleanStreak = recentDecisions
 	}
-	summary := coord.ComputeOperatorOversight(decisions, windowEnd)
 	return coord.HedwigSignals{
-		CurrentLevel:        level,
-		RecentDecisions:     summary.DecisionsTotal,
-		RecentReturns:       summary.InterventionsCount,
-		CleanStreak:         summary.CleanStreak,
-		MedianReviewSec:     summary.MedianReviewSec,
-		RubberStampRisk:     summary.RubberStampRisk,
-		CooldownRecommended: summary.CooldownRecommended,
+		CurrentLevel:      level,
+		RecentDecisions:   recentDecisions,
+		RecentReturns:     returns,
+		EvalFailures:      evalFailures,
+		TestGuardFindings: tgFindings,
+		SpecTestConflicts: specConflicts,
+		CleanStreak:       cleanStreak,
 	}
 }

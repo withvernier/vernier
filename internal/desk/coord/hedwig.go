@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/riskpath"
@@ -14,17 +15,14 @@ const (
 	HedwigDirectionHold    = "hold"
 	HedwigDirectionDemote  = "demote"
 
-	HedwigRubberStampLow      = "low"
-	HedwigRubberStampElevated = "elevated"
-	HedwigRubberStampHigh     = "high"
+	HedwigReasonCleanStreakReady    = "clean_streak_ready"
+	HedwigReasonHighReturnRate      = "high_return_rate"
+	HedwigReasonEvalOrGuard         = "eval_or_guard_incident"
+	HedwigReasonSpecConflictSpike   = "spec_conflict_spike"
+	HedwigReasonBalanced            = "balanced"
+	AgentReliabilityGuardReasonCode = "agent_reliability_guard"
 
-	HedwigReasonCleanStreakReady   = "clean_streak_ready"
-	HedwigReasonHighReturnRate     = "high_return_rate"
-	HedwigReasonEvalOrGuard        = "eval_or_guard_incident"
-	HedwigReasonSpecConflictSpike  = "spec_conflict_spike"
-	HedwigReasonRubberStampBrake   = "rubber_stamp_brake"
-	HedwigReasonBalanced           = "balanced"
-	AntiRubberStampGuardReasonCode = "anti_rubber_stamp_guard"
+	HedwigReliabilityWindow = 12 * time.Hour
 
 	hedwigMinReturnDecisions = 4
 	hedwigHighReturnRatePct  = 35
@@ -32,35 +30,31 @@ const (
 	hedwigPromoteMinStreak   = 8
 )
 
-// HedwigSignals captures calibration and oversight telemetry for dynamic A0-A4 control tuning.
+// HedwigSignals captures objective agent and code reliability telemetry for control calibration.
 type HedwigSignals struct {
-	CurrentLevel        string  `json:"current_level"`
-	RecentDecisions     int     `json:"recent_decisions"`
-	RecentReturns       int     `json:"recent_returns"`
-	EvalFailures        int     `json:"eval_failures"`
-	TestGuardFindings   int     `json:"test_guard_findings"`
-	SpecTestConflicts   int     `json:"spec_test_conflicts"`
-	CleanStreak         int     `json:"clean_streak"`
-	RubberStampRisk     string  `json:"rubber_stamp_risk"`
-	CooldownRecommended bool    `json:"cooldown_recommended"`
-	MedianReviewSec     float64 `json:"median_review_sec"`
+	CurrentLevel      string `json:"current_level"`
+	RecentDecisions   int    `json:"recent_decisions"`
+	RecentReturns     int    `json:"recent_returns"`
+	EvalFailures      int    `json:"eval_failures"`
+	TestGuardFindings int    `json:"test_guard_findings"`
+	SpecTestConflicts int    `json:"spec_test_conflicts"`
+	CleanStreak       int    `json:"clean_streak"`
 }
 
 // HedwigCalibrationAdvice is the deterministic A0-A4 calibration recommendation for one cycle.
 type HedwigCalibrationAdvice struct {
-	CurrentLevel          string `json:"current_level"`
-	SuggestedLevel        string `json:"suggested_level"`
-	Direction             string `json:"direction"`
-	ReasonCode            string `json:"reason_code"`
-	Reason                string `json:"reason"`
-	AntiRubberStampActive bool   `json:"anti_rubber_stamp_active"`
+	CurrentLevel   string `json:"current_level"`
+	SuggestedLevel string `json:"suggested_level"`
+	Direction      string `json:"direction"`
+	ReasonCode     string `json:"reason_code"`
+	Reason         string `json:"reason"`
 }
 
-// AntiRubberStampCheck describes whether a high-risk decision requires deliberate operator confirmation.
-type AntiRubberStampCheck struct {
-	RequireDeliberateConfirm bool   `json:"require_deliberate_confirm"`
-	BlockAutoDelegation      bool   `json:"block_auto_delegation"`
-	PromptReason             string `json:"prompt_reason"`
+// AgentReliabilityCheck describes whether objective agent or code incidents pause auto-delegation.
+type AgentReliabilityCheck struct {
+	BlockAutoDelegation bool     `json:"block_auto_delegation"`
+	Reason              string   `json:"reason,omitempty"`
+	Reasons             []string `json:"reasons,omitempty"`
 }
 
 var (
@@ -87,13 +81,10 @@ func EvaluateHedwigCalibration(sig HedwigSignals) HedwigCalibrationAdvice {
 	if !ok {
 		cur = ControlLevelA0
 	}
-	rsRisk := normalizeRubberStampRisk(sig.RubberStampRisk)
-	antiActive := rsRisk == HedwigRubberStampHigh || sig.CooldownRecommended
 
 	if sig.EvalFailures > 0 || sig.TestGuardFindings > 0 {
 		return buildDemoteAdvice(
 			cur,
-			antiActive,
 			HedwigReasonEvalOrGuard,
 			fmt.Sprintf("Зафиксированы инциденты Evaluator (%d) или test-guard (%d)", sig.EvalFailures, sig.TestGuardFindings),
 		)
@@ -101,7 +92,6 @@ func EvaluateHedwigCalibration(sig HedwigSignals) HedwigCalibrationAdvice {
 	if sig.SpecTestConflicts >= hedwigSpecConflictSpike {
 		return buildDemoteAdvice(
 			cur,
-			antiActive,
 			HedwigReasonSpecConflictSpike,
 			fmt.Sprintf("Всплеск конфликтов спецификаций и тестов (%d)", sig.SpecTestConflicts),
 		)
@@ -111,40 +101,16 @@ func EvaluateHedwigCalibration(sig HedwigSignals) HedwigCalibrationAdvice {
 		ratePct := float64(sig.RecentReturns) * 100 / float64(sig.RecentDecisions)
 		return buildDemoteAdvice(
 			cur,
-			antiActive,
 			HedwigReasonHighReturnRate,
 			fmt.Sprintf("Высокая доля возвратов (%.0f%% из %d решений)", ratePct, sig.RecentDecisions),
 		)
-	}
-
-	if antiActive {
-		if ControlLevelRank(cur) >= ControlLevelRank(ControlLevelA3) {
-			next := stepControlLevel(cur, -1)
-			return HedwigCalibrationAdvice{
-				CurrentLevel:          cur,
-				SuggestedLevel:        next,
-				Direction:             HedwigDirectionDemote,
-				ReasonCode:            HedwigReasonRubberStampBrake,
-				Reason:                fmt.Sprintf("Активен риск штамповки или требуется пауза: снижаем уровень до %s", strings.ToUpper(next)),
-				AntiRubberStampActive: true,
-			}
-		}
-		return HedwigCalibrationAdvice{
-			CurrentLevel:          cur,
-			SuggestedLevel:        cur,
-			Direction:             HedwigDirectionHold,
-			ReasonCode:            HedwigReasonRubberStampBrake,
-			Reason:                fmt.Sprintf("Активен риск штамповки или требуется пауза: повышение заблокировано, сохраняем %s", strings.ToUpper(cur)),
-			AntiRubberStampActive: true,
-		}
 	}
 
 	if sig.CleanStreak >= hedwigPromoteMinStreak &&
 		sig.RecentReturns == 0 &&
 		sig.EvalFailures == 0 &&
 		sig.TestGuardFindings == 0 &&
-		sig.SpecTestConflicts == 0 &&
-		rsRisk == HedwigRubberStampLow {
+		sig.SpecTestConflicts == 0 {
 		next := stepControlLevel(cur, 1)
 		if next == cur {
 			return HedwigCalibrationAdvice{
@@ -173,75 +139,68 @@ func EvaluateHedwigCalibration(sig HedwigSignals) HedwigCalibrationAdvice {
 	}
 }
 
-// EvaluateAntiRubberStamp checks whether active oversight fatigue requires deliberate operator confirmation.
-func EvaluateAntiRubberStamp(sig HedwigSignals, risk string, gate string, touchedPaths []string) AntiRubberStampCheck {
-	rsRisk := normalizeRubberStampRisk(sig.RubberStampRisk)
-	if rsRisk != HedwigRubberStampHigh && !sig.CooldownRecommended {
-		return AntiRubberStampCheck{}
+// EvaluateAgentReliabilityGuard checks whether objective agent/code failures require pausing auto-delegation.
+func EvaluateAgentReliabilityGuard(signals HedwigSignals, riskLevel string) AgentReliabilityCheck {
+	var codes []string
+	var details []string
+
+	if signals.EvalFailures > 0 {
+		codes = append(codes, "eval_failures")
+		details = append(details, fmt.Sprintf("ошибки Evaluator (%d)", signals.EvalFailures))
+	}
+	if signals.TestGuardFindings > 0 {
+		codes = append(codes, "test_guard_findings")
+		details = append(details, fmt.Sprintf("находки test-guard (%d)", signals.TestGuardFindings))
+	}
+	if signals.SpecTestConflicts > 0 {
+		codes = append(codes, "spec_test_conflicts")
+		details = append(details, fmt.Sprintf("конфликты спецификаций и тестов (%d)", signals.SpecTestConflicts))
+	}
+	if signals.RecentDecisions >= hedwigMinReturnDecisions && signals.RecentReturns > 0 &&
+		signals.RecentReturns*100 >= signals.RecentDecisions*hedwigHighReturnRatePct {
+		codes = append(codes, HedwigReasonHighReturnRate)
+		details = append(details, fmt.Sprintf("высокая доля возвратов (%d/%d)", signals.RecentReturns, signals.RecentDecisions))
+	}
+	if len(codes) == 0 {
+		return AgentReliabilityCheck{}
 	}
 
-	var triggers []string
-	if strings.EqualFold(strings.TrimSpace(risk), string(deskkit.RiskHigh)) {
-		triggers = append(triggers, "risk=high")
-	}
-	if normGate, ok := deskkit.NormalizeGateStage(gate); ok && normGate == "A3" {
-		triggers = append(triggers, "гейт A3")
-	}
-	criticalPaths := collectHedwigCriticalPaths(touchedPaths)
-	if len(criticalPaths) > 0 {
-		triggers = append(triggers, "критичные пути: "+strings.Join(criticalPaths, ", "))
-	}
-	if len(triggers) == 0 {
-		return AntiRubberStampCheck{}
+	normRisk := strings.ToLower(strings.TrimSpace(riskLevel))
+	if normRisk == string(deskkit.RiskLow) {
+		return AgentReliabilityCheck{}
 	}
 
-	cause := "рекомендована пауза для оператора"
-	switch {
-	case rsRisk == HedwigRubberStampHigh && sig.CooldownRecommended:
-		cause = "высокий риск штамповки и рекомендована пауза"
-	case rsRisk == HedwigRubberStampHigh:
-		cause = "высокий риск штамповки одобрений"
-	}
-
-	return AntiRubberStampCheck{
-		RequireDeliberateConfirm: true,
-		BlockAutoDelegation:      true,
-		PromptReason:             fmt.Sprintf("Требуется осознанное подтверждение оператора (%s; %s)", cause, strings.Join(triggers, ", ")),
+	return AgentReliabilityCheck{
+		BlockAutoDelegation: true,
+		Reasons:             codes,
+		Reason:              fmt.Sprintf("Зафиксированы объективные сбои агента или проверок кода (%s; risk=%s)", strings.Join(details, ", "), nonEmptyRisk(normRisk)),
 	}
 }
 
-func buildDemoteAdvice(cur string, antiActive bool, code, detail string) HedwigCalibrationAdvice {
+func nonEmptyRisk(normRisk string) string {
+	if normRisk == "" {
+		return "unknown"
+	}
+	return normRisk
+}
+
+func buildDemoteAdvice(cur, code, detail string) HedwigCalibrationAdvice {
 	next := stepControlLevel(cur, -1)
 	if next == cur {
 		return HedwigCalibrationAdvice{
-			CurrentLevel:          cur,
-			SuggestedLevel:        cur,
-			Direction:             HedwigDirectionHold,
-			ReasonCode:            code,
-			Reason:                fmt.Sprintf("%s: уровень контроля остаётся на минимуме %s", detail, strings.ToUpper(cur)),
-			AntiRubberStampActive: antiActive,
+			CurrentLevel:   cur,
+			SuggestedLevel: cur,
+			Direction:      HedwigDirectionHold,
+			ReasonCode:     code,
+			Reason:         fmt.Sprintf("%s: уровень контроля остаётся на минимуме %s", detail, strings.ToUpper(cur)),
 		}
 	}
 	return HedwigCalibrationAdvice{
-		CurrentLevel:          cur,
-		SuggestedLevel:        next,
-		Direction:             HedwigDirectionDemote,
-		ReasonCode:            code,
-		Reason:                fmt.Sprintf("%s: рекомендуется снизить уровень до %s", detail, strings.ToUpper(next)),
-		AntiRubberStampActive: antiActive,
-	}
-}
-
-func normalizeRubberStampRisk(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case HedwigRubberStampLow:
-		return HedwigRubberStampLow
-	case HedwigRubberStampElevated:
-		return HedwigRubberStampElevated
-	case HedwigRubberStampHigh:
-		return HedwigRubberStampHigh
-	default:
-		return ""
+		CurrentLevel:   cur,
+		SuggestedLevel: next,
+		Direction:      HedwigDirectionDemote,
+		ReasonCode:     code,
+		Reason:         fmt.Sprintf("%s: рекомендуется снизить уровень до %s", detail, strings.ToUpper(next)),
 	}
 }
 
@@ -269,7 +228,7 @@ func stepControlLevel(level string, delta int) string {
 func collectHedwigCriticalPaths(paths []string) []string {
 	var out []string
 	for _, p := range riskpath.Normalize(paths) {
-		if isHedwigCriticalPath(p) {
+		if riskpath.Protected(p) || isHedwigCriticalPath(p) {
 			out = append(out, p)
 		}
 	}

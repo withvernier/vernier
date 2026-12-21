@@ -520,15 +520,15 @@ describe("BLRD merge-batch plan preview & Hedwig live calibration indicator", ()
   it("renders Hedwig calibration status (insufficient, ok, degraded) in ControlLevelSwitcherView without Cyrillic in en", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const baseHedwig: HedwigLiveSummary = {
-      decision_count: 0, return_count: 0, agreement_rate: 0, false_positive_rate: 0,
-      rubber_stamp_rate: 0, rubber_stamp_risk: "low", median_review_sec: 0,
-      cooldown_recommended: false, degraded: false,
+      decision_count: 0, recent_returns: 0, eval_failures: 0, test_guard_findings: 0,
+      spec_test_conflicts: 0, clean_streak: 0, agreement_rate: 0, false_positive_rate: 0,
+      degraded: false,
     };
-    const okHedwig: HedwigLiveSummary = { ...baseHedwig, decision_count: 6, agreement_rate: 1, median_review_sec: 42 };
+    const okHedwig: HedwigLiveSummary = { ...baseHedwig, decision_count: 6, clean_streak: 6, agreement_rate: 1 };
     const degradedHedwig: HedwigLiveSummary = {
-      ...baseHedwig, decision_count: 5, agreement_rate: 0.4, rubber_stamp_rate: 0.8,
-      rubber_stamp_risk: "high", cooldown_recommended: true, degraded: true,
-      reasons: ["rubber_stamp_high", "cooldown_recommended"],
+      ...baseHedwig, decision_count: 5, recent_returns: 2, eval_failures: 1, test_guard_findings: 1,
+      agreement_rate: 0.6, false_positive_rate: 0.4, degraded: true,
+      reasons: ["eval_failures", "test_guard_findings"],
     };
 
     const renderWithHedwig = (hedwig: HedwigLiveSummary) =>

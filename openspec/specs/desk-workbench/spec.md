@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Рабочее пространство Sliding Desk (веб-приложение и нативная оболочка `Vernier.app`): HTTP API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay` и телеметрия Review Fatigue ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), 4 режима `GraphOverlay`, Archify и виртуальный Working-Set View ([ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md)), `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app` с тёмной подложкой Spotlight.
+Рабочее пространство Sliding Desk (веб-приложение и нативная оболочка `Vernier.app`): HTTP API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay`, 4 режима `GraphOverlay`, Archify и виртуальный Working-Set View ([ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md)), `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app` с тёмной подложкой Spotlight.
 
 ## Requirements
 
@@ -125,29 +125,6 @@ Sliding Desk SHALL поддерживать прямые URL-ссылки `?open
 - Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestReadActivityTimelineEmptyAndSyntheticGitRepo`
 - Test: `web/src/lib/activity-timeline.test.ts#computes overlapping runs, active open runs (end_ts=null), peak concurrency, and effective parallelism`
 - Test: `web/src/lib/activity-timeline.test.ts#renders TodayShiftOverlay with chart, scrubber, hourly delivery table, and shift friction card`
-
-### Requirement: Телеметрия Review Fatigue и когнитивной нагрузки смены в TodayShiftOverlay (ADR-0034)
-
-Компоненты `desk-orchestration`, `model`, `ui-api`, `ui-desk` и `ui-kit` SHALL детерминированно вычислять сводку `ActivityTimelineOversight` (`decisions_total`, `approved_count`, `interventions_count`, `intervention_rate`, `median_review_sec`, `fast_streak_max`, `rubber_stamp_risk`, `cooldown_recommended`) в `GET /api/reports/activity-timeline` и отображать её в `TodayShiftOverlay` через неблокирующую карточку `TodayShiftOversight` согласно [ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md).
-
-#### Scenario: Детерминированный расчёт Review Fatigue, rubber_stamp_risk и cooldown_recommended
-
-- **WHEN** `ComputeActivityOversight` обрабатывает пустую смену, сбалансированный ритм со вмешательствами, серию быстрых одобрений `< 15s`, высокий объём решений без вмешательств либо непрерывную 60-минутную сессию без пауз `>= 5m`
-- **THEN** расчёт отсекает межсменные паузы `> 3600s`, обнуляет fast streak при вмешательстве, классифицирует `rubber_stamp_risk` как `low`, `elevated` или `high` по заданным порогам и выставляет `cooldown_recommended = true` при высоком риске или непрерывной нагрузке
-- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightEmpty`
-- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightNormalRhythmAndMixedInterventions`
-- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightFastStreakTriggersHighAndCooldown`
-- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightVolumeZeroInterventionsHighRisk`
-- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightLongContinuousSessionCooldown`
-
-#### Scenario: Неблокирующая карточка TodayShiftOversight в TodayShiftOverlay
-
-- **WHEN** `TodayShiftOversight` рендерится с отсутствующим полем, нулевым числом решений либо состояниями `low`, `elevated` и `high` с рекомендацией перерыва
-- **THEN** компонент скрывается при отсутствии данных, показывает спокойное пустое состояние при нуле решений и отображает метрики смены, семантический бейдж риска и неблокирующее уведомление о перерыве внутри `TodayShiftOverlay`
-- Test: `web/src/features/desk/today-shift-chart.test.tsx#renders healthy low-risk oversight metrics without cooldown banner`
-- Test: `web/src/features/desk/today-shift-chart.test.tsx#renders high-risk rubber-stamp indicator and cooldown notice`
-- Test: `web/src/features/desk/today-shift-chart.test.tsx#renders elevated risk with semantic warning tone`
-- Test: `web/src/features/desk/today-shift-chart.test.tsx#integrates TodayShiftOversight into TodayShiftOverlay demo mode`
 
 ### Requirement: Architectural Flow Order и баннер Intent vs. Diff Drift в дифф-листах Sliding Desk (ADR-0034)
 

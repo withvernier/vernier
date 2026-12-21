@@ -307,18 +307,20 @@ func evaluateAutonomyGateAt(cfg AutonomySettings, in AutonomyGateInput, now time
 	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Принято автоматически (100% зелёные гейты)", GateSnapshot: snap}
 }
 
-// EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and applies Hedwig Anti-Rubber-Stamp policy.
-func EvaluateAutonomyGateWithHedwig(cfg AutonomySettings, in AutonomyGateInput, sig HedwigSignals, touchedPaths []string) (AutonomyDecision, AntiRubberStampCheck) {
+// EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and applies objective agent reliability policy.
+func EvaluateAutonomyGateWithHedwig(cfg AutonomySettings, in AutonomyGateInput, sig HedwigSignals, touchedPaths []string) (AutonomyDecision, AgentReliabilityCheck) {
 	dec := EvaluateAutonomyGate(cfg, in)
 	paths := make([]string, 0, len(in.Paths)+len(touchedPaths))
 	paths = append(paths, in.Paths...)
 	paths = append(paths, touchedPaths...)
 
-	gate := dec.GateSnapshot.Stage
-	if strings.EqualFold(strings.TrimSpace(in.ItemKind), "critical") {
-		gate = "A3"
+	effRisk := string(in.Risk)
+	if strings.EqualFold(strings.TrimSpace(in.ItemKind), "critical") ||
+		dec.GateSnapshot.Stage == "A3" ||
+		len(collectHedwigCriticalPaths(paths)) > 0 {
+		effRisk = string(deskkit.RiskHigh)
 	}
-	check := EvaluateAntiRubberStamp(sig, string(in.Risk), gate, paths)
+	check := EvaluateAgentReliabilityGuard(sig, effRisk)
 	policy := dec.GateSnapshot.HedwigPolicy
 	if policy == "" {
 		if norm, ok := NormalizeHedwigPolicy(cfg.HedwigPolicy); ok {

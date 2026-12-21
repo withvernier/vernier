@@ -17,20 +17,9 @@ capabilities: [desk-workbench, work-review]
 
 ## Решение
 
-### 1. Телеметрия Review Fatigue в `TodayShiftOverlay` (`ActivityTimelineOversight`)
+### 1. Телеметрия Review Fatigue в `TodayShiftOverlay` (выведено из эксплуатации по [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md))
 
-Сервер `vrn-desk` вычисляет детерминированную сводку когнитивной нагрузки смены (`ActivityTimelineOversight`) поверх фактических решений оператора в SQL-запросе `ActivityListOperatorDecisions` (`internal/desk/sql/queries/activity_timeline.sql`, кодогенерация `internal/desk/dbgen/activity_timeline.sql.go`) и возвращает её в поле `oversight` маршрута `GET /api/reports/activity-timeline` (`internal/desk/orchestration/reports/activity_timeline.go`, `internal/desk/orchestration/reports/activity_timeline_oversight.go`, схема `web/openapi.json` и `web/src/api/generated/model/activityTimelineOversight.ts`):
-
-| Метрика | Правило расчёта (`ComputeActivityOversight`) |
-| :--- | :--- |
-| `decisions_total`, `approved_count`, `interventions_count` | Общее число решений смены, разделённое на одобрения (`approve`/`accept`/`merge`) и вмешательства (`return`/`reject`/`edit`/`override`/`veto`). |
-| `intervention_rate` | Доля вмешательств `interventions_count / decisions_total` с округлением до `1e-4`. |
-| `median_review_sec` | Медианная длительность ревью в секундах (с отсечением межсменных пауз `> 3600s`). |
-| `fast_streak_max` | Максимальная серия подряд быстрых одобрений длительностью `< 15s`, обнуляемая любым вмешательством или длительным ревью. |
-| `rubber_stamp_risk` | `high` при `fast_streak_max >= 5` либо при `decisions_total >= 8`, `intervention_rate == 0` и `median_review_sec < 20s`; `elevated` при `fast_streak_max >= 3` либо `decisions_total >= 4` и `median_review_sec < 25s`; иначе `low`. |
-| `cooldown_recommended` | `true`, если `rubber_stamp_risk == "high"` либо в последние `60m` окна смены зафиксировано `>= 12` решений подряд без паузы `>= 5m`. |
-
-В интерфейсе Sliding Desk (`web/src/features/desk/today-shift-overlay.tsx`, `web/src/features/desk/today-shift-oversight.tsx`) сводка отображается как спокойная неблокирующая карточка внутри оверлея «Сегодня» с полной локализацией во всех 9 языках (`web/src/lib/i18n/locales/en.json`, `web/src/lib/i18n/locales/ru.json` и ещё 7 локалей). Система не блокирует действия оператора, не начисляет штрафов и не строит синтетические «оценки качества человека».
+> **Выведено из эксплуатации по [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md).** В соответствии с принципом *No Human Surveillance / Agent-First Deterministic Observability* телеметрия скорости кликов, серии быстрых одобрений, оценка «риска штамповки» оператора и карточка Review Fatigue полностью удалены из `GET /api/reports/activity-timeline`, SQL-запросов, OpenAPI, `TodayShiftOverlay` и локалей. Разделы 2 и 3 данного решения (Architectural Flow Order и баннер `Intent vs. Diff Drift`) продолжают действовать без изменений.
 
 ### 2. Architectural Flow Order в дифф-листах Sliding Desk
 
@@ -56,17 +45,15 @@ capabilities: [desk-workbench, work-review]
 
 | Вариант | Причина отклонения | Выбранный подход |
 | :--- | :--- | :--- |
-| Жёсткая блокировка кнопки `Approve` на таймере cooldown | Создаёт раздражающее трение в экстренных ситуациях и провоцирует обход инструмента; нарушает принцип тихой точности ([ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)). | Неблокирующая информационная карточка `TodayShiftOversight` с прозрачными измеримыми порогами. |
+| Жёсткая блокировка кнопки `Approve` на таймере cooldown | Создаёт раздражающее трение в экстренных ситуациях и провоцирует обход инструмента; нарушает принцип тихой точности ([ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)). | Отказ от любой слежки за человеком закреплён в [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md); фокус оставлен на детерминированной эргономике диффа. |
 | Переупорядочивание диффа и поиск дрейфа силами LLM | Недетерминировано, добавляет задержку и стоимость токенов, склонно к галлюцинациям по путям. | Детерминированная классификация слоёв и сопоставление glob/префиксов на клиенте. |
 | Скрытие внеплановых файлов по умолчанию | Повышает риск пропустить нежелательную правку в критичной зоне. | Все файлы видны; сворачивается только явный механический шум, а внеплановые пути вынесены в `DiffDriftBanner`. |
 
 ## Последствия и проверка
 
-- **Положительные:** оператор видит ритм собственной смены и риск «штамповки» без навязчивых барьеров, читает диффы от контрактов и домена к тестам и мгновенно замечает выход изменений за план или касание критичных путей.
+- **Положительные:** оператор читает диффы от контрактов и домена к тестам и мгновенно замечает выход изменений за план или касание критичных путей без навязчивых барьеров и без слежки за темпом кликов ([ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md)).
 - **Компромиссы:** эвристика слоёв опирается на каноническую структуру каталогов репозитория; файлы нестандартных путей попадают в слой `other`, но всегда остаются доступными в обоих режимах сортировки.
 - **Способ проверки:**
-  - `internal/desk/orchestration/reports/activity_timeline_test.go` — юнит-тесты `ComputeActivityOversight` (пустая смена, нормальный ритм, fast streak, большой объём без вмешательств, непрерывная сессия, отсечение межсменных пауз);
-  - `web/src/features/desk/today-shift-chart.test.tsx` — рендеринг `TodayShiftOversight` и интеграция с `TodayShiftOverlay`;
   - `web/src/features/desk/sheets/diff-flow-order.test.tsx` — классификация слоёв, порядок `flow`/`alpha`, `analyzeIntentDrift`, критичные зоны, 9 локалей и рендеринг `DiffDriftBanner`.
 
 ## Исследовательские основания

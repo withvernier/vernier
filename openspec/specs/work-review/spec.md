@@ -324,32 +324,32 @@ Evaluator SHALL сравнивать один тест из HEAD на BASE и HE
 - Test: `internal/desk/transaction/evidence_observations_test.go#TestSubmitObservedEvidence`
 - Test: `internal/desk/transaction/evidence_test.go#TestTreeSHAEvidenceAndCheckOutcomeBinding`
 
-### Requirement: Динамическая калибровка A0–A4 (Hedwig) и адаптивный Anti-Rubber-Stamp Guard (ADR-0043)
+### Requirement: Объективная калибровка надёжности агента (Hedwig) и AgentReliabilityGuard (ADR-0048)
 
-Компонент `coord` (`internal/desk/coord/hedwig.go`, `internal/desk/coord/autonomy.go`) SHALL вычислять детерминированную пошаговую рекомендацию калибровки `EvaluateHedwigCalibration` с шагом не более `+/-1` уровня в пределах `a0..a4` без автоматического изменения `control_level` (повышение при чистой серии `>= 8` без инцидентов и `rubber_stamp_risk == "low"`, понижение при `EvalFailures > 0`, `TestGuardFindings > 0`, `SpecTestConflicts >= 2`, доле возвратов `>= 35%` при `>= 4` решениях или активном тормозе штамповки на `a3`/`a4`), а также SHALL блокировать авто-делегирование fail-closed через `EvaluateAntiRubberStamp` и `EvaluateAutonomyGateWithHedwig` (`anti_rubber_stamp_guard`) на решениях с `risk == "high"`, гейтом `A3` или критичными путями (`openspec`, `docs/adr`, `internal/eval`, `internal/security`, `sql/migrations`, `testguard`) при `rubber_stamp_risk == "high"` или `cooldown_recommended == true` согласно [ADR-0043](../../../docs/adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md).
+Компонент `coord` (`internal/desk/coord/hedwig.go`, `internal/desk/coord/autonomy.go`) SHALL вычислять детерминированную пошаговую рекомендацию калибровки `EvaluateHedwigCalibration` с шагом не более `+/-1` уровня в пределах `a0..a4` без автоматического изменения `control_level` исключительно по объективным сигналам агента и кода (`EvalFailures`, `TestGuardFindings`, `SpecTestConflicts`, `RecentDecisions`, `RecentReturns`, `CleanStreak`) без метрик скорости или усталости человека (повышение при чистой серии `>= 8` без инцидентов и возвратов, понижение при `EvalFailures > 0`, `TestGuardFindings > 0`, `SpecTestConflicts >= 2` или доле возвратов `>= 35%` при `>= 4` решениях), а также SHALL защищать авто-делегирование через `EvaluateAgentReliabilityGuard` и `EvaluateAutonomyGateWithHedwig` (`agent_reliability_guard`) на не-низкорисковых решениях, гейте `A3` и защищённых/критичных путях (`riskpath.Protected`, `openspec`, `docs/adr`, `internal/eval`, `internal/security`, `sql/migrations`, `testguard`) с учётом политики `hedwig_policy` (`off | warn | pause`) согласно [ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md).
 
-#### Scenario: Пошаговая калибровка Hedwig (+/-1), границы a0..a4 и тормоз штамповки
+#### Scenario: Объективная пошаговая калибровка Hedwig (+/-1) и границы a0..a4
 
-- **WHEN** `EvaluateHedwigCalibration` получает чистую серию `>= 8` на `a0..a4`, инциденты `Evaluator`/`test-guard`, всплеск `spec_test_conflict >= 2`, высокую долю возвратов `>= 35%`, активный риск штамповки (`high` или `cooldown_recommended`) либо сбалансированные сигналы
-- **THEN** рекомендация изменяет `SuggestedLevel` строго на `+/-1` ступень с удержанием на границах `a0` и `a4`, тормоз штамповки снижает `a3`/`a4` на одну ступень и блокирует повышение на `a0..a2`, а стабильные сигналы возвращают `direction = "hold"` с кодом `balanced`
+- **WHEN** `EvaluateHedwigCalibration` получает чистую серию `>= 8` на `a0..a4`, инциденты `Evaluator`/`test-guard`, всплеск `spec_test_conflict >= 2`, высокую долю возвратов `>= 35%` при `>= 4` решениях либо сбалансированные сигналы
+- **THEN** рекомендация изменяет `SuggestedLevel` строго на `+/-1` ступень с удержанием на границах `a0` и `a4`, а стабильные сигналы возвращают `direction = "hold"` с кодом `balanced`
 - Test: `internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationPromoteAndCeiling`
 - Test: `internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationDemoteAndFloor`
-- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationRubberStampBrake`
 - Test: `internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationHoldBoundaries`
 
-#### Scenario: Fail-closed блокировка авто-делегирования Anti-Rubber-Stamp Guard на критичных решениях
+#### Scenario: Fail-closed блокировка авто-делегирования AgentReliabilityGuard на объективных сбоях агента
 
-- **WHEN** `EvaluateAntiRubberStamp` и `EvaluateAutonomyGateWithHedwig` оценивают решения при `rubber_stamp_risk == "high"` или `cooldown_recommended == true` для `risk == "high"`, гейта `A3` или критичных путей, а также для низкорисковых некритичных решений
-- **THEN** для high-risk, `A3` и критичных путей выставляются `RequireDeliberateConfirm == true` и `BlockAutoDelegation == true`, `EvaluateAutonomyGateWithHedwig` переводит `Allowed` в `false` с блокером `anti_rubber_stamp_guard`, тогда как низкорисковые некритичные решения и спокойная смена сохраняют штатное прохождение гейта
-- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp`
+- **WHEN** `EvaluateAgentReliabilityGuard` и `EvaluateAutonomyGateWithHedwig` оценивают решения при активных `EvalFailures > 0`, `TestGuardFindings > 0`, `SpecTestConflicts > 0` или высокой доле возвратов (`>= 35%` при `>= 4`) для high-risk, гейта `A3`, критичных путей и для низкорисковых некритичных решений в режимах `hedwig_policy = off | warn | pause`
+- **THEN** в режиме `pause` для high-risk, `A3` и критичных путей выставляется `BlockAutoDelegation == true` и `Allowed == false` с блокером `agent_reliability_guard`, в режиме `warn` решение допускается с записью предупреждения, в режиме `off` тормоз отключён, а низкорисковые некритичные решения и чистая смена сохраняют штатное прохождение гейта
+- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAgentReliabilityGuard`
 - Test: `internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig`
 
 ## Invariants
 
-### Invariant: INV-013 Дефолтная защита критических изменений, суверенный opt-in и Anti-Rubber-Stamp Guard
-- Property: Калибровка Hedwig никогда не повышает автономность автоматически и шагает не более чем на `+/-1` ступень; по умолчанию (`max_auto_risk < all`) критические изменения, high-risk и защищённый контур остаются за оператором, а явный операторский opt-in `max_auto_risk = all` (соответствующий `a3`/`a4` в переходном маппинге ADR-0046) сохраняет обязательный оракул `A0`, настраиваемую политику `hedwig_policy` (включая fail-closed Anti-Rubber-Stamp Guard при признаках усталости ревью) и обратимый атомарный Undo.
+### Invariant: INV-013 Защита A0, дефолтный max_auto_risk < all и объективная калибровка надёжности агента (ADR-0046, ADR-0048)
+- Property: Калибровка Hedwig опирается исключительно на объективные сигналы надёжности агента и кода (`EvalFailures`, `TestGuardFindings`, `SpecTestConflicts`, `RecentReturns`, `CleanStreak`) без слежки за человеком, никогда не повышает автономность автоматически и шагает не более чем на `+/-1` ступень; по умолчанию (`max_auto_risk < all`) критические изменения, high-risk и защищённый контур остаются за оператором, а явный операторский opt-in `max_auto_risk = all` сохраняет обязательный оракул `A0`, настраиваемую политику `hedwig_policy` (`off | warn | pause`) поверх `EvaluateAgentReliabilityGuard` и обратимый атомарный Undo.
 - Test: `internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig`
-- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp`
+- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAgentReliabilityGuard`
+- Test: `internal/desk/coord/autonomy_test.go#TestOrthogonalAutonomyAxesAndLease`
 
 ### Invariant: INV-014 Fail-closed diff-scoped мутационный гейт и целостность EvidenceSHA256
 - Property: Мутационный гейт проверяет только изменённые строки продакшен-диффа, fail-closed переводит прогон в отказ при падении `mutation_score` ниже порога или отмене/ошибке всех мутантов, фиксирует криптографическую целостность `EvidenceSHA256` и оставляет слот чистым.
