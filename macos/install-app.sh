@@ -16,7 +16,7 @@ if [[ "$APP_SRC" == "$APP_DST" ]]; then
   exit 1
 fi
 
-if [[ -e "$APP_DST" ]]; then
+if [[ -e "$APP_DST" || -L "$APP_DST" ]]; then
   verify_vernier_bundle "$APP_DST"
 fi
 if [[ ! -d "$APP_SRC" ]]; then
@@ -27,13 +27,9 @@ parent="$(dirname "$APP_DST")"
 mkdir -p "$parent"
 stage="$(mktemp -d "$parent/.vernier-install.XXXXXX")"
 cleanup() {
-  if [[ -d "$stage/previous.app" ]]; then
-    if [[ -e "$APP_DST" ]] || ! mv "$stage/previous.app" "$APP_DST"; then
-      printf 'Previous app remains at %s/previous.app\n' "$stage" >&2
-      return 1
-    fi
+  if [[ -n "${stage:-}" && -d "$stage" ]]; then
+    reject_unsafe_rm_target "$stage" && rm -rf -- "$stage"
   fi
-  rm -rf "$stage"
 }
 trap cleanup EXIT
 
@@ -41,10 +37,13 @@ cp -PR "$APP_SRC" "$stage/staged.app"
 verify_vernier_bundle "$stage/staged.app"
 if [[ -e "$APP_DST" || -L "$APP_DST" ]]; then
   verify_vernier_bundle "$APP_DST"
+  orig_id="$(stat -f '%d:%i' "$APP_DST")"
   stop_bundle_processes "$APP_DST"
-  mv "$APP_DST" "$stage/previous.app"
+  atomic_swap_vernier_bundle "$APP_DST" "$stage/staged.app" "$orig_id"
+  reject_unsafe_rm_target "$stage/staged.app"
+  rm -rf -- "$stage/staged.app"
+else
+  atomic_install_new_bundle "$APP_DST" "$stage/staged.app"
 fi
-mv "$stage/staged.app" "$APP_DST"
-if [[ -d "$stage/previous.app" ]]; then rm -rf "$stage/previous.app"; fi
 printf 'Installed: %s\n' "$APP_DST"
 if [[ "$NO_LAUNCH" != 1 ]]; then open "$APP_DST"; fi
