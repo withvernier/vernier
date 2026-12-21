@@ -80,6 +80,11 @@ func specValidateWithReport(root, key string) (openspec.ValidationReport, object
 		}
 		bundles = append(bundles, b)
 	}
+	invariants, err := openspec.ValidateCatalogInvariants(root, catalog, bundles)
+	if err != nil {
+		payload, wrapped := specValidateFail(key, "valid", err)
+		return openspec.ValidationReport{}, payload, wrapped
+	}
 	total, scenarios := 0, 0
 	for _, s := range catalog.Specs {
 		total += len(s.Requirements)
@@ -105,6 +110,7 @@ func specValidateWithReport(root, key string) (openspec.ValidationReport, object
 		"specs":         report.Specs,
 		"requirements":  report.Requirements,
 		"scenarios":     report.Scenarios,
+		"invariants":    len(invariants),
 		"adrs":          report.ADRs,
 		"components":    report.Components,
 		"traces":        report.Traces,

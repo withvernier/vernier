@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestParseSpecInvariantsValidAndFenced(t *testing.T) {
@@ -173,4 +174,146 @@ func TestBundleValidateChecksInvariants(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), InvariantIssueDuplicateID) {
 		t.Fatalf("expected %s error, got %v", InvariantIssueDuplicateID, err)
 	}
+}
+
+func TestExtractVerificationPaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{
+			name:  "backticked files and package dir",
+			input: "See `internal/foo/bar_test.go#TestBar`, `web/src/App.tsx`, `macos/Vernier/App.swift`, `scripts/check.sh`, and `go test -race -run TestBar/Sub ./internal/foo/...`.",
+			want:  []string{"internal/foo/bar_test.go", "web/src/App.tsx", "macos/Vernier/App.swift", "scripts/check.sh", "internal/foo"},
+		},
+		{
+			name:  "ignores urls flags test names bare wildcard and prose",
+			input: "go test -race -count=1 -run TestFoo/Sub ./... https://example.com/internal/foo/bar.go http://localhost:8080/web/app.ts manual holdout/canary GET /api/v1/tasks",
+			want:  nil,
+		},
+		{
+			name:  "extracts unsafe paths for rejection",
+			input: "Check `../outside/secret.go`, `internal/foo/../../etc/passwd`, and `/etc/passwd`",
+			want:  []string{"../outside/secret.go", "internal/foo/../../etc/passwd", "/etc/passwd"},
+		},
+		{
+			name:  "deduplicates paths and strips line numbers",
+			input: "`internal/foo/bar_test.go:42` and `internal/foo/bar_test.go#TestFoo`",
+			want:  []string{"internal/foo/bar_test.go"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractVerificationPaths(tc.input)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ExtractVerificationPaths(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateInvariantsInFSExistingAndMissingPaths(t *testing.T) {
+	repoFS := fstest.MapFS{
+		"internal/foo/bar_test.go": &fstest.MapFile{Data: []byte("package foo\n")},
+		"web/src/app.tsx":          &fstest.MapFile{Data: []byte("export {}\n")},
+	}
+
+	t.Run("existing file and package produce zero issues", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-001 Existing verification targets",
+				"System ALWAYS verifies through existing file and package.",
+				"- Verification: `internal/foo/bar_test.go` and `go test -race -run TestBar ./internal/foo/...`",
+				"- Test: `internal/foo/bar_test.go#TestBar`",
+			}, "\n"),
+		}
+		invs, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(invs) != 1 {
+			t.Fatalf("got %d invariants, want 1", len(invs))
+		}
+		if len(issues) != 0 {
+			t.Fatalf("expected 0 issues for existing paths, got %+v", issues)
+		}
+	})
+
+	t.Run("missing file reports invariant_verification_missing_path", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-002 Missing file reference",
+				"System MUST point to existing test file.",
+				"- Verification: `internal/foo/missing_test.go`",
+			}, "\n"),
+		}
+		_, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(issues) != 1 {
+			t.Fatalf("expected 1 issue, got %+v", issues)
+		}
+		if issues[0].Code != InvariantIssueVerificationMissingPath || issues[0].ID != "INV-002" {
+			t.Fatalf("unexpected issue: %+v", issues[0])
+		}
+		if !strings.Contains(issues[0].Message, "internal/foo/missing_test.go") {
+			t.Fatalf("expected missing path in message, got %q", issues[0].Message)
+		}
+	})
+
+	t.Run("missing go package reports invariant_verification_missing_path", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-003 Missing package reference",
+				"System MUST point to existing package directory.",
+				"- Verification: go test ./internal/doesnotexist/...",
+			}, "\n"),
+		}
+		_, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(issues) != 1 {
+			t.Fatalf("expected 1 issue, got %+v", issues)
+		}
+		if issues[0].Code != InvariantIssueVerificationMissingPath || issues[0].ID != "INV-003" {
+			t.Fatalf("unexpected issue: %+v", issues[0])
+		}
+		if !strings.Contains(issues[0].Message, "internal/doesnotexist") {
+			t.Fatalf("expected missing package path in message, got %q", issues[0].Message)
+		}
+	})
+
+	t.Run("text-only verification without paths is backward compatible", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-004 Text-only property",
+				"Account balance NEVER becomes negative.",
+				"- Property: balance >= 0 across arbitrary valid transfers (checked via go test ./...)",
+				"- Verification: ручная проверка holdout/canary и https://example.com/docs/spec.md",
+			}, "\n"),
+		}
+		invs, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(invs) != 1 || len(issues) != 0 {
+			t.Fatalf("expected 1 invariant and 0 issues, got invs=%+v issues=%+v", invs, issues)
+		}
+	})
+
+	t.Run("rejects traversal and absolute paths", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-005 Unsafe paths",
+				"System MUST reject path traversal and absolute paths.",
+				"- Verification: `../outside/bar_test.go` and `/etc/passwd`",
+			}, "\n"),
+		}
+		_, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(issues) != 2 {
+			t.Fatalf("expected 2 issues for traversal and absolute path, got %+v", issues)
+		}
+		for _, issue := range issues {
+			if issue.Code != InvariantIssueVerificationMissingPath {
+				t.Fatalf("expected code %s, got %+v", InvariantIssueVerificationMissingPath, issue)
+			}
+		}
+	})
 }
