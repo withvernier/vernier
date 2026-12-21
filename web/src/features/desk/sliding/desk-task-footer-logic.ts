@@ -102,6 +102,27 @@ export function isPlanReviewEntity(entity: StreamEntity): boolean {
   return !entity.part && !r?.partKey;
 }
 
+export function isEntityMergeInFlight(
+  entity: StreamEntity,
+  props: Pick<SlidingDeskProps, "isMutating" | "isTaskMerging" | "mergingTaskKeys">,
+): boolean {
+  const isMerge = entity.level === "L4" || entity.kind === "merge";
+  if (!isMerge || entity.liveRef?.merge?.mergeBlocked || !canApprove(entity)) {
+    return false;
+  }
+  if (typeof props.isTaskMerging === "boolean") {
+    return props.isTaskMerging;
+  }
+  if (props.mergingTaskKeys) {
+    if (props.mergingTaskKeys.has(entity.code)) return true;
+    const taskId = entity.liveRef?.taskId?.trim();
+    if (taskId && props.mergingTaskKeys.has(taskId)) return true;
+    if (entity.id && props.mergingTaskKeys.has(entity.id)) return true;
+    return false;
+  }
+  return Boolean(props.isMutating);
+}
+
 export function approveButtonLabel(
   entity: StreamEntity,
   proposal: boolean,

@@ -32,6 +32,7 @@ import {
   approveButtonLabel,
   canUseStandardDecisionFooter,
   disabledApproveTitle,
+  isEntityMergeInFlight,
   PRIMARY_KBD_CLASS,
   primaryBtnProps,
   scrollToCriticalGate,
@@ -247,7 +248,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     );
   }
   const canApproveEntity = canApprove(sheetEntity);
-  const isMerging = Boolean(isMerge && !blockedMerge && props.isMutating && canApproveEntity);
+  const isMerging = isEntityMergeInFlight(sheetEntity, props);
   const title = disabledApproveTitle(sheetEntity);
   const label = approveButtonLabel(sheetEntity, proposal, blockedMerge, isMerging);
   if (blockedMerge) {
@@ -261,7 +262,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       </>
     );
   }
-  const approveDisabled = props.isMutating || !canApproveEntity;
+  const approveDisabled = Boolean(props.isMutating || isMerging || !canApproveEntity);
   const showCleanupSplit =
     isMerge &&
     !blockedMerge &&
@@ -281,7 +282,9 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       showCleanupSplit={showCleanupSplit}
       title={title}
       label={label}
-      onClick={() => state.requestApprove(sheetEntity)}
+      onClick={() => {
+        if (!approveDisabled) state.requestApprove(sheetEntity);
+      }}
     />
   );
   const primaryBtn =

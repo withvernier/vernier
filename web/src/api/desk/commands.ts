@@ -1,6 +1,167 @@
-import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
+import { getCommandStatus } from "@/api/generated/desk";
+import type {
+  Command,
+  CommandRecord,
+  DiffCommentInput,
+  MergeRequest,
+  StateSnapshot,
+} from "@/api/generated/model";
 import { DeskApiError } from "@/api/mutator";
 import type { DeskInboxItem } from "./types";
+
+export const DEFAULT_COMMAND_POLL_INTERVAL_MS = 400;
+export const DEFAULT_COMMAND_POLL_TIMEOUT_MS = 15 * 60 * 1000;
+
+const PENDING_COMMAND_STATUSES = new Set([
+  "reserved",
+  "running",
+  "queued",
+  "pending",
+]);
+const SUCCEEDED_COMMAND_STATUSES = new Set(["succeeded", "done", "completed"]);
+const FAILED_COMMAND_STATUSES = new Set([
+  "failed",
+  "error",
+  "canceled",
+  "cancelled",
+  "uncertain",
+]);
+
+function createAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function extractCommandError(record: { error?: unknown; result?: unknown }, fallback: string): string {
+  if (typeof record.error === "string" && record.error.trim()) {
+    return record.error.trim();
+  }
+  if (record.result && typeof record.result === "object") {
+    const res = record.result as { error?: unknown; detail?: unknown };
+    if (typeof res.error === "string" && res.error.trim()) return res.error.trim();
+    if (typeof res.detail === "string" && res.detail.trim()) return res.detail.trim();
+  }
+  return fallback;
+}
+
+function unwrapSucceededCommandResult(record: CommandRecord & { rev?: unknown }): unknown {
+  const recRev = record.rev;
+  if (record.result && typeof record.result === "object" && !Array.isArray(record.result)) {
+    if (!("rev" in record.result) && typeof recRev === "number" && Number.isFinite(recRev)) {
+      return { ...(record.result as Record<string, unknown>), rev: recRev };
+    }
+    return record.result;
+  }
+  return record.result !== undefined && record.result !== null ? record.result : record;
+}
+
+export async function pollBackgroundCommand(params: {
+  commandId: string;
+  getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
+  intervalMs?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<unknown> {
+  const {
+    commandId,
+    getCommandStatus: fetchStatus = (id, sig) =>
+      getCommandStatus(id, sig ? { signal: sig } : undefined),
+    intervalMs = DEFAULT_COMMAND_POLL_INTERVAL_MS,
+    timeoutMs = DEFAULT_COMMAND_POLL_TIMEOUT_MS,
+    signal,
+  } = params;
+  if (signal?.aborted) throw createAbortError();
+  const deadline = Date.now() + Math.max(1, timeoutMs);
+  const maxAttempts = Math.max(20, Math.ceil(Math.max(1, timeoutMs) / Math.max(1, intervalMs)) + 5);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (signal?.aborted) throw createAbortError();
+    const record = await fetchStatus(commandId, signal);
+    const status = String(record?.status ?? "").trim().toLowerCase();
+    if (SUCCEEDED_COMMAND_STATUSES.has(status)) {
+      return unwrapSucceededCommandResult(record as CommandRecord & { rev?: unknown });
+    }
+    if (FAILED_COMMAND_STATUSES.has(status)) {
+      throw new Error(extractCommandError(record, "Команда слияния завершилась ошибкой"));
+    }
+    if (!PENDING_COMMAND_STATUSES.has(status)) {
+      throw new Error(
+        extractCommandError(
+          record,
+          `Неизвестный статус команды слияния: ${record?.status || "empty"}`,
+        ),
+      );
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error("Превышено время ожидания фонового слияния. Проверьте статус в Git.");
+    }
+    await sleepWithSignal(Math.min(intervalMs, remaining), signal);
+  }
+  throw new Error("Превышено время ожидания фонового слияния. Проверьте статус в Git.");
+}
+
+export async function resolveMergeCommandResult(params: {
+  response: unknown;
+  commandId?: string;
+  getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<unknown> {
+  const { response, commandId, getCommandStatus: fetchStatus, pollIntervalMs, pollTimeoutMs, signal } = params;
+  if (!response || typeof response !== "object") return response;
+  const r = response as Record<string, unknown>;
+  const responseCommandId =
+    typeof r.command_id === "string" && r.command_id.trim() ? r.command_id.trim() : undefined;
+  const rawStatus = typeof r.status === "string" ? r.status.trim().toLowerCase() : "";
+
+  if (rawStatus && SUCCEEDED_COMMAND_STATUSES.has(rawStatus)) {
+    return unwrapSucceededCommandResult(r as unknown as CommandRecord & { rev?: unknown });
+  }
+  if (rawStatus && FAILED_COMMAND_STATUSES.has(rawStatus)) {
+    throw new Error(extractCommandError(r, "Команда слияния завершилась ошибкой"));
+  }
+
+  const shouldPoll =
+    r.pending === true ||
+    (rawStatus !== "" && PENDING_COMMAND_STATUSES.has(rawStatus)) ||
+    Boolean(responseCommandId && r.merged !== true && r.rev === undefined && r.pending !== false);
+
+  if (!shouldPoll) return response;
+
+  const targetCommandId = responseCommandId || commandId?.trim();
+  if (!targetCommandId) {
+    throw new Error("Не удалось определить command_id для фонового слияния");
+  }
+  return pollBackgroundCommand({
+    commandId: targetCommandId,
+    getCommandStatus: fetchStatus,
+    intervalMs: pollIntervalMs,
+    timeoutMs: pollTimeoutMs,
+    signal,
+  });
+}
 
 export function makeCommand(partial: Partial<Command> & { Action: string; Rev: number }): Command {
   return {
@@ -77,7 +238,44 @@ export function resolveDefaultRepo(snap?: StateSnapshot): string {
 
 export type DeskMergeRequest = MergeRequest & {
   cleanup_worktree?: boolean;
+  background?: boolean;
 };
+
+function generateMergeCommandId(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `merge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function buildMergeRequest(params: {
+  merge: NonNullable<NonNullable<DeskInboxItem["liveRef"]>["merge"]>;
+  rev: number;
+  cleanupWorktree: boolean;
+  background: boolean;
+}): DeskMergeRequest {
+  const { merge: m, rev, cleanupWorktree, background } = params;
+  return {
+    repo: m.repo,
+    target: m.target,
+    sha: m.sha,
+    source: m.source,
+    targetHead: m.targetHead,
+    syncHead: m.syncHead,
+    updateCheckout: m.updateCheckout,
+    rev,
+    confirm_l4: true,
+    cleanup_worktree: cleanupWorktree,
+    background,
+    command_id: generateMergeCommandId(),
+  };
+}
+
+export function resolveMergeTaskKeys(targets: DeskInboxItem[]): string[] {
+  return targets
+    .filter((t) => Boolean(t.liveRef?.merge))
+    .map((t) => t.task?.trim() || t.liveRef?.taskId?.trim() || t.id)
+    .filter(Boolean);
+}
 
 export function isConflictError(err: unknown): boolean {
   if (err instanceof DeskApiError) return err.status === 409;
@@ -125,8 +323,13 @@ export async function executeDecideItemsBatch(params: {
   defaultRepo?: string;
   cleanupWorktree?: boolean;
   diffComments?: DiffCommentInput[];
+  backgroundMerge?: boolean;
   postAction: (data: Command) => Promise<unknown>;
   postMerge: (data: DeskMergeRequest) => Promise<unknown>;
+  getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<number> {
   const {
     targets,
@@ -136,38 +339,37 @@ export async function executeDecideItemsBatch(params: {
     defaultRepo,
     cleanupWorktree = false,
     diffComments,
+    backgroundMerge = true,
     postAction,
     postMerge,
+    getCommandStatus: fetchCommandStatus,
+    pollIntervalMs,
+    pollTimeoutMs,
+    signal,
   } = params;
   let curRev = initialRev;
   for (const item of targets) {
     if (item.liveRef?.merge) {
       if (verdict === "approved") {
-        const m = item.liveRef.merge;
-        const req: DeskMergeRequest = {
-          repo: m.repo,
-          target: m.target,
-          sha: m.sha,
-          source: m.source,
-          targetHead: m.targetHead,
-          syncHead: m.syncHead,
-          updateCheckout: m.updateCheckout,
+        const req = buildMergeRequest({
+          merge: item.liveRef.merge,
           rev: curRev,
-          confirm_l4: true,
-          cleanup_worktree: cleanupWorktree,
-          command_id: crypto.randomUUID?.() ?? `merge-${Date.now()}`,
-        };
-        const res = await postMerge(req);
+          cleanupWorktree,
+          background: backgroundMerge,
+        });
+        const initialRes = await postMerge(req);
+        const res = await resolveMergeCommandResult({
+          response: initialRes,
+          commandId: req.command_id,
+          getCommandStatus: fetchCommandStatus,
+          pollIntervalMs,
+          pollTimeoutMs,
+          signal,
+        });
         curRev = nextRevFromResponse(res, curRev);
       } else {
         const res = await postAction(
-          buildReturnMergeCommand({
-            item,
-            reason,
-            rev: curRev,
-            defaultRepo,
-            diffComments,
-          }),
+          buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }),
         );
         curRev = nextRevFromResponse(res, curRev);
       }

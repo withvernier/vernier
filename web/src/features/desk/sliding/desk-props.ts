@@ -31,6 +31,8 @@ export interface SlidingDeskProps {
   isLive: boolean;
   isInboxZero: boolean;
   isMutating?: boolean;
+  isTaskMerging?: boolean;
+  mergingTaskKeys?: ReadonlySet<string>;
   mergeErrorsByCode?: Record<string, string>;
   onClearMergeError?: (code: string) => void;
   nav: DeskNavigator;
