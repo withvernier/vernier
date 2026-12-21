@@ -30,8 +30,7 @@ func writeDerivedPolicy(t *testing.T, policyDir, repoKey string, checkCmd string
 
 func setupDerivedMergeScenario(t *testing.T, featFile, featContent, mainFile, mainContent string) (*mergeFixture, string, string, string) {
 	t.Helper()
-	f := newMergeFixture(t)
-	policyDir := isolateMergeHome(t)
+	f, policyDir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 
@@ -239,8 +238,7 @@ func TestMergeL4DerivedArtifactsFailClosedOnViolations(t *testing.T) {
 }
 
 func TestMergeL4DerivedArtifactsFastForwardTriggerAndMalformedPolicyFailClosed(t *testing.T) {
-	f := newMergeFixture(t)
-	policyDir := isolateMergeHome(t)
+	f, policyDir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 
@@ -307,8 +305,7 @@ func TestMergeL4DerivedArtifactsFastForwardTriggerAndMalformedPolicyFailClosed(t
 
 func setupDerivedConflictScenario(t *testing.T, policyYAML string, conflictSource bool) (*mergeFixture, string, string, string) {
 	t.Helper()
-	f := newMergeFixture(t)
-	policyDir := isolateMergeHome(t)
+	f, policyDir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 

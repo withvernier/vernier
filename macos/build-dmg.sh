@@ -47,13 +47,30 @@ cp -PR "$APP_BUNDLE" "$STAGE_DIR/Vernier.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 echo "[2/3] Creating compressed UDZO disk image..."
-hdiutil create \
-  -volname "Vernier" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$DMG_PATH" >/dev/null
+hdiutil_status=0
+for attempt in 1 2 3 4; do
+  rm -f "$DMG_PATH"
+  if hdiutil create \
+    -volname "Vernier" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    -imagekey zlib-level=9 \
+    "$DMG_PATH" >/dev/null; then
+    hdiutil_status=0
+    break
+  else
+    hdiutil_status=$?
+    echo "hdiutil create attempt ${attempt}/4 failed (exit ${hdiutil_status})" >&2
+    if [[ "$attempt" -lt 4 ]]; then
+      sleep $((attempt * 3))
+    fi
+  fi
+done
+if [[ "$hdiutil_status" -ne 0 ]]; then
+  echo "hdiutil create failed after 4 attempts (exit ${hdiutil_status})" >&2
+  exit "$hdiutil_status"
+fi
 
 if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
   echo "[3/3] Signing DMG with Developer ID..."

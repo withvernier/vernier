@@ -21,8 +21,7 @@ import (
 )
 
 func TestMergeRejectsIncompatibleGreenBranches(t *testing.T) {
-	f := newMergeFixture(t)
-	policyDir := isolateMergeHome(t)
+	f, policyDir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 	write := func(file string) string {
@@ -303,8 +302,7 @@ func TestMergeCheckDiagnosticsMissingCmd(t *testing.T) {
 	})
 
 	t.Run("missing wildcard check for code change", func(t *testing.T) {
-		f := newMergeFixture(t)
-		isolateMergeHome(t)
+		f, _ := newIsolatedMergeFixture(t)
 		repo := f.app.repos[f.app.project]
 		base := f.git("rev-parse", "main")
 		if err := os.WriteFile(filepath.Join(repo.Path, "code.go"), []byte("package p\n"), 0o600); err != nil {
@@ -326,8 +324,7 @@ func TestMergeCheckDiagnosticsMissingCmd(t *testing.T) {
 }
 
 func TestMergeCheckDiagnosticsCheckFailedPersistsArtifact(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "L4 check failed diagnostic")
 	reqID := f.Tasks[0].Parts[0].Request
 	treeSHA := f.git("rev-parse", sha+"^{tree}")
@@ -401,8 +398,7 @@ func TestMergeCheckDiagnosticsCheckFailedPersistsArtifact(t *testing.T) {
 }
 
 func TestMergeCheckDiagnosticsDirtyEval(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "L4 dirty eval diagnostic")
 	reqID := f.Tasks[0].Parts[0].Request
 	treeSHA := f.git("rev-parse", sha+"^{tree}")
