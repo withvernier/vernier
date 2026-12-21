@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [merge]
+affects_c4: [merge, desk-orchestration]
 capabilities: [worktree-git]
 ---
 
@@ -25,7 +25,7 @@ capabilities: [worktree-git]
 
 - **Сложность `O(log N)` и немедленное продвижение зелёных половин.** При провале полного батча (или немедленно при `BisectOptions.InitialFailed = true`) батч делится пополам (`left`, `right`). Если одна половина зелёная, её кандидаты сразу добавляются в `BisectResult.Passed` с сохранением исходного порядка, а бисекция рекурсивно продолжается только на падающей половине. Для одиночного виновника среди `N` кандидатов требуется не более `2*log2(N)` проб (плюс 1 при непроверенном батче), строго меньше линейного перебора.
 - **Обнаружение конфликта взаимодействия (`InteractionConflict`).** Если батч упал, но обе половины `left` и `right` по отдельности прошли пробу, выставляется `InteractionConflict = true`, а обе половины помещаются в `BisectResult.Sequential` (`[][]T`) для последовательного слияния. Ни один кандидат не теряется и не объявляется ложным виновником (`Culprits`).
-- **Операционная безопасность.** Функция проверяет `probe != nil` (`ErrNilBisectProbe`), соблюдает отмену `context.Context` до и после каждой пробы, немедленно прерывается при ошибке `probe` и поддерживает жёсткий лимит проб `BisectOptions.MaxProbes` (`ErrBisectProbeLimit`).
+- **Инвариант `probe(Passed) == true` и операционная безопасность.** Перед возвратом результата `BisectBatch` проверяет объединённый набор `passedChunks`: если две по отдельности зелёные части конфликтуют при совместном прогоне, они рекурсивно раскладываются и переводятся в `Sequential` с `InteractionConflict = true`, гарантируя, что возвращённый `Passed` действительно зелёный. Функция также проверяет `probe != nil` (`ErrNilBisectProbe`), соблюдает отмену `context.Context` до и после каждой пробы, немедленно прерывается при ошибке `probe` и поддерживает жёсткий лимит проб `BisectOptions.MaxProbes` (`ErrBisectProbeLimit`).
 
 ### 2. Batch-Level Risk Diagnostics (`EvaluateBatchRisk`, `PartitionSafeBatches`, `AssessBatchRisk`, `SelectSafeBatches`)
 
@@ -37,6 +37,13 @@ capabilities: [worktree-git]
 | `PartitionSafeBatches(plans, cfg)` | Детерминированно разбивает упорядоченный список `BatchPlan` на подбатчи `[]SafeSubBatch` с сохранением исходного приоритета, соблюдая пределы `MaxBatchRisk` (`0.60`), `MaxBatchFiles` (`30`) и `MaxBatchSize` (`6`). Одиночный кандидат никогда не дробится; при превышении лимитов в одиночку он выделяется в отдельный подбатч с флагом `ExceedsLimit = true`. |
 | `AssessBatchRisk(plans)` | Обёртка над `EvaluateBatchRisk` с консервативными порогами `DefaultBatchRiskConfig()` и зонами `DefaultHighRiskZones()` (`openspec/`, `docs/adr/`, `sql/migrations/`, `security/`, `eval/`, `transaction/`, `testguard/`). |
 | `SelectSafeBatches(livePlans, input, items, filesBySource, cfg)` | Объединяет валидацию `SelectBatchPlans` (целевая ветка, SHA, режимы, конфликты) с привязкой изменённых путей по имени ветки или `SHA` и разбиением на безопасные подбатчи через `PartitionSafeBatches`. |
+
+### 3. Боевое подключение BLRD-планирования и диагностики отказов батча (`merge_batch_diag.go`)
+
+В прикладном слое интеграции (`internal/desk/orchestration/integration/merge_batch_diag.go` и `merge_batch.go`) подключены оба механизма без изменения существующего контракта успешного батч-слияния:
+
+- Read-only метод `Service.PlanSafeBatches` оценивает кандидатов очереди через `AssessBatchCandidates` / `SelectSafeBatches`, дополнительно разбивает подбатчи при пересечении файлов (`splitOverlappingSafeBatches`) и возвращает безопасный план батчей `BatchRiskPlan`.
+- При отказе проверки совместимости или интеграционного прогона батча вызывается fail-closed диагностика `diagnoseFailedBatchWithBisect`, которая прогоняет `BisectBatch` по кандидатам, локализует виновников (`Culprits`) или конфликт взаимодействия (`InteractionConflict`) и добавляет структурированную подсказку в ошибку слияния (покрыто `TestPlanSafeBatchesBLRD` и `TestMergeBatchBisectDiagnosticsFailClosed` в `internal/desk/orchestration/integration/merge_batch_test.go`).
 
 ## Рассмотренные альтернативы
 

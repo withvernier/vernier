@@ -39,6 +39,13 @@ capabilities: [spec-governance]
 
 Все диагностики сортируются детерминированно (`sortStructuralDiagnostics`) и никогда не переводят `ReflexionReport.OK` в `false`, сохраняя обратную совместимость контракта и OpenAPI.
 
+### 3. Телеметрия когнитивной сложности и ratchet-бюджет (`goFuncCognitiveComplexity`, `treeSitterFuncCognitiveComplexity`)
+
+В развитие агентного и человеческого контуров модуль `internal/openspec/erosion/erosion_complexity.go` вычисляет SonarSource-совместимую когнитивную сложность функций Go (`go/ast`) и TypeScript/TSX (`gotreesitter`), учитывая ветвления, глубину вложенности, смену логических операторов и прямую рекурсию:
+
+- При значении по умолчанию `MaxCognitiveComplexity == 0` метрика публикуется как неблокирующая телеметрия (`Metrics.MaxCognitiveComplexity`, `Breakdown.Main.MaxCognitiveComplexity`).
+- При включении порога через флаг `--max-cognitive-complexity` или политику `.vernier/policy.yaml` (`erosion.max_cognitive_complexity`) превышения порождают нарушение `arch.func-too-complex` с рекомендацией по декомпозиции, а `CompareErosionFS` применяет ratchet-правило: существующий неизменённый долг фиксируется в `BaselineViolations`, тогда как новые или выросшие (`new`/`grown`) нарушения блокируют проход. Проверка покрыта `internal/openspec/erosion/complexity_test.go`.
+
 ## Рассмотренные альтернативы
 
 | Вариант | Причина отклонения | Выбранный подход |

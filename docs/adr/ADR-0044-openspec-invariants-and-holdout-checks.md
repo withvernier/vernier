@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [spec-catalog, merge]
+affects_c4: [spec-catalog, merge, desk-orchestration]
 capabilities: [spec-governance, worktree-git]
 ---
 
@@ -41,6 +41,14 @@ capabilities: [spec-governance, worktree-git]
 | `IsAlwaysRunCheck(c)` и `Check.MatchesPaths(changedFiles)` | Признак безусловного запуска holdout/canary проверки. | Если `c.Holdout \|\| c.Canary`, проверка всегда включается независимо от `c.Paths`. |
 | `SelectChecksWithHoldouts(checks, diffPaths)` | Отбор проверок для диффа с подсчётом `holdoutCount`. | Все проверки, совпадающие по `Paths`, плюс все `holdout`/`canary` проверки без дублей и с сохранением исходного порядка. |
 | `ValidateHoldoutIntegrity(checks, diffPaths)` и `ValidateNamedHoldoutIntegrity(checks, diffPaths)` | Защита замороженных тестовых путей от модификации в том же диффе. | Любое пересечение нормализованных путей диффа с `ProtectedPaths` holdout/canary проверки порождает структурированное нарушение `HoldoutViolation` (`kind: "holdout" \| "canary"`, `check_name`, `violated_path`, `pattern`), позволяя A4 немедленно остановить слияние. |
+
+### 3. Боевое принудительное исполнение в `merge` и батч-интеграции (`policy.go`, `suite.go`, `merge_batch.go`)
+
+Правила holdout/canary и `ProtectedPaths` подключены в рабочий контур проверок слияния:
+
+- `internal/desk/merge/policy.go` (`AlwaysRunCheckNames`, `HasProtectedHoldoutChecks`, `FilterChecksByPaths`, `CheckHoldoutIntegrity`) гарантирует, что все проверки с `holdout: true` или `canary: true` всегда попадают в исполняемый набор и никогда не пропускаются фильтром `paths`.
+- `internal/desk/merge/suite.go` вычисляет дифф кандидата относительно 3-way `git merge-base`, чтобы посторонние коммиты в целевой ветке не вызывали ложных срабатываний `ProtectedPaths`, тогда как любая правка защищённого пути в диффе кандидата fail-closed отклоняет слияние.
+- В `internal/desk/orchestration/integration/merge_batch.go` политика проверок и целостность `ProtectedPaths` повторно сверяются под блокировкой слияния перед публикацией батча (`internal/desk/merge/merge_policy_test.go`, `holdout_3way_test.go`).
 
 ## Рассмотренные альтернативы
 

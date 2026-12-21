@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [coord]
+affects_c4: [coord, desk-transaction]
 capabilities: [coordinator-waves, work-review]
 ---
 
@@ -44,6 +44,10 @@ capabilities: [coordinator-waves, work-review]
 - пути из `in.Paths` и `touchedPaths` объединяются, для `item_kind == "critical"` этап принудительно классифицируется как `A3`;
 - если базовый гейт вернул `Allowed == true`, но `AntiRubberStampCheck.BlockAutoDelegation == true`, решение fail-closed переводится в `Allowed = false` с добавлением блокера `anti_rubber_stamp_guard` в `Reason`, `Blockers` и `GateSnapshot.Blockers`;
 - на низкорисковых некритичных решениях авто-делегирование не блокируется, а при неактивном риске штамповки поведение полностью совпадает с `EvaluateAutonomyGate`.
+
+### 3. Боевое подключение живых сигналов в транзакционные гейты A2/A3 (`hedwig_signals.go`)
+
+В транзакционном слое Desk (`internal/desk/transaction/hedwig_signals.go`, `autonomy.go`, `work_plan.go`, `work_submit.go`) функция `loadLiveHedwigSignals` собирает историю операторских решений за активное окно смены (best-effort, без блокировки при недоступности выборки), вычисляет длительность ревью, серию быстрых одобрений, `RubberStampRisk` и `CooldownRecommended` и передаёт живой `coord.HedwigSignals` в `evaluateAutonomyGateWithLiveHedwig` -> `coord.EvaluateAutonomyGateWithHedwig`. Таким образом, Anti-Rubber-Stamp Guard работает в боевых гейтах одобрения планов (A2) и критичных/высокорисковых результатов (A3), что подтверждено интеграционным тестом PG17 `TestHedwigEvaluateAutonomyGateWithLiveSignalsPG17` в `internal/desk/transaction/hedwig_signals_test.go`.
 
 ## Рассмотренные альтернативы
 

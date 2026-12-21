@@ -38,12 +38,14 @@ capabilities: [coordinator-waves, worktree-git, agent-inbox]
 
 Read-only воркеры (`role == "quarantine_spoke"` или пустой `allowed_paths`) не вносят ложных конфликтов записи и могут исполняться параллельно с пишущими воркерами.
 
-### 3. Раскладка конфликтующих задач на последовательные DAG-слои (`SuggestedLayers`)
+### 3. Раскладка конфликтующих задач на последовательные DAG-слои (`SuggestedLayers`) и боевая доставка в рантайм
 
 На основе графа конфликтов (перекрытий путей или сильной пакетной связности) `DiagnoseWaveParallelism` выполняет детерминированную жадную раскраску вершин в `SuggestedLayers` (`[][]string`):
 
 - Воркеры внутри одного слоя `Lk` попарно бесконфликтны и безопасны для параллельного запуска.
 - Слои упорядочены в цепочку `L1 -> L2 -> ...` (`FormatSuggestedLayers`), а при отклонении `WaveSpawn` из-за перекрытия `FormatWaveOverlapProblem` возвращает в тексте ошибки конкретные конфликтующие пути и готовую рекомендацию по последовательным слоям DAG.
+- Граф конфликтов в `internal/desk/runtime/wave_convention.go` индексируется целочисленными позициями воркеров, а совпадающие базовые метки детерминированно разводятся суффиксами (`#2`, `#3`, ...), что исключает потерю узлов или коллизии рёбер при одинаковых именах частей.
+- Вычисленный `Shared Convention Block` сохраняется в `work_run.convention_block` (миграция `internal/desk/sql/migrations/extra/040_wave_convention_block.sql`, запросы `internal/desk/sql/queries/pair_wave.sql`), возвращается в ответах `WaveSpawn`/`WaveStatus` (`internal/desk/runtime/api_wave.go`, `wave_status.go`) и передаётся Координатором в стабильный префикс промпта воркера через `internal/desk/coord/prompt_enrich.go` и `PromptInput.WaveConventionBlock` (`internal/coordinator/prompt.go`).
 
 ## Рассмотренные альтернативы
 

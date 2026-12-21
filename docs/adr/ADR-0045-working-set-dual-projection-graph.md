@@ -24,18 +24,19 @@ capabilities: [desk-workbench]
   - определяет начальные узлы (`seeds`): использует валидные переданные `seedNodeIds` (в отсортированном порядке) либо, при пустом списке и `includeActiveWork !== false`, автоматически собирает все активные неархивированные и незакрытые узлы `task`/`work` (исключая терминальные статусы `archived`, `closed`, `completed`, `done`, `merged` и др.);
   - выполняет детерминированный ненаправленный BFS на глубину `hops` (по умолчанию `1`) по отсортированным спискам смежности без зацикливания;
   - при `hops >= 1` выполняет 2-й шаг архитектурного обогащения: для каждого попавшего в рабочий набор узла `c4_component` включает всех его непосредственных соседей видов `adr` и `openspec`, чтобы архитектурные ограничения оставались видимыми рядом с задачей;
-  - возвращает `WorkingSetProjection` (`visibleNodeIds`, `hiddenNodeCount`, `totalNodeCount`, `seedCount`, `countsByKind`, `hasSeeds`).
+  - возвращает `WorkingSetProjection` (`visibleNodeIds`, `hiddenNodeCount`, `totalNodeCount`, `seedCount`, `countsByKind`, `hasSeeds`, `emptyReason`). При отсутствии валидных seeds выставляется `emptyReason: "no_seeds"`, что позволяет UI показать честное пустое состояние вместо ложного бейджа полного графа.
 - `filterGraphToWorkingSet(graph, projection)`:
   - строит новый экземпляр `RealityGraph`, не мутируя исходный граф;
   - сохраняет только узлы из `projection.visibleNodeIds` и внутренние рёбра, у которых оба конца принадлежат рабочему набору, пересчитывая `adjByNodeId`, `outDegreeByNodeId`, `activeDegreeByNodeId` и `c4Nodes` при сохранении `adrMediation`.
 
-### 2. Интеграция в `GraphOverlay` и локализация на 9 языках
+### 2. Интеграция в модульный `GraphOverlay` и локализация на 9 языках
 
-В компоненте `ui-desk` (`web/src/features/desk/graph-overlay.tsx`, `web/src/features/desk/graph-overlay-controls.tsx`) проекция подключена в `useGraphArchifyTools` перед фильтром `Kind Lens` и раскладкой сцены:
+В компоненте `ui-desk` (`web/src/features/desk/graph-overlay.tsx`, `use-graph-archify.ts`, `graph-overlay-controls.tsx`, `graph-node-inspector.tsx`, `graph-floating-hud.tsx`, `graph-overlay-canvas.tsx`) проекция подключена перед фильтром `Kind Lens` и раскладкой сцены:
 
-- якорный узел выбирается в порядке `inspectedNodeId` -> `preferredAnchorId` (активный открытый лист) -> автоподбор активных задач;
-- в `GraphArchifyToolbar` добавлены переключатель `[data-working-set-toggle]` и кликабельный бейдж скрытых фоновых узлов `[data-working-set-hidden-badge]`, одним кликом возвращающий полный граф;
-- словарь `WORKING_SET_DICTIONARY` и помощник `getWorkingSetCopy(locale)` полностью покрывают все 9 локалей Vernier (`en`, `ru`, `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`) с обязательным плейсхолдером `{count}` в `hiddenBadgeTemplate`.
+- якорный узел выбирается в порядке `inspectedNodeId` -> `preferredAnchorId` (активный открытый лист) -> автоподбор активных задач; при `emptyReason: "no_seeds"` отображается честный баннер пустого рабочего набора с одношаговым переходом к полному графу;
+- панель управления переведена на 2-строчный chrome с поповером `Kind Lens`, быстрым поиском узлов по `/`, ступенчатым `Esc` и переключателем Working Set с кликабельным бейджем скрытых узлов (`[data-working-set-toggle]`, `[data-working-set-hidden-badge]`);
+- одиночный клик открывает правый 340 px `GraphNodeInspector` (`graph-node-inspector.tsx`) с BFS-окружением, закреплением в Working Set и встроенным `PinnedCodeExcerpt`, а управление масштабом/легендой вынесено в плавающий `GraphFloatingHud` (`graph-floating-hud.tsx`) с перетаскиванием сцены, `Cmd/Ctrl+wheel` зумом, авто-вписыванием в режиме `layers` и направленными SVG-стрелками рёбер;
+- словарь `WORKING_SET_DICTIONARY`, помощник `getWorkingSetCopy(locale)` и ключи `GraphOverlay` полностью покрывают все 9 локалей Vernier (`en`, `ru`, `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`).
 
 ## Рассмотренные альтернативы
 
@@ -48,9 +49,10 @@ capabilities: [desk-workbench]
 ## Последствия и проверка
 
 - **Положительные:** оператор мгновенно переключается между сфокусированным рабочим набором и полным графом реальности без мутации исходных данных, с сохранением видимости C4/ADR/OpenSpec и полной поддержкой 9 локалей без новых C4-рёбер.
-- **Компромиссы:** если в проекте нет ни выбранного узла, ни активных незакрытых задач (`hasSeeds == false`), проекция честно оставляет видимым полный граф, не показывая пустой холст.
+- **Компромиссы:** если в проекте нет ни выбранного узла, ни активных незакрытых задач (`emptyReason: "no_seeds"`), режим Working Set честно сообщает об отсутствии якорных узлов и предлагает переключиться на полный граф в один клик.
 - **Способ проверки:**
-  - `web/src/lib/reality-graph/working-set.test.ts` — 6 тестов Vitest на BFS + 2-й шаг ADR/OpenSpec, автовыбор активных задач, граничные случаи (`hops=0`, циклы, дубли, неизвестные seeds), немутируемость графа, паритет 9 локалей и рендеринг `GraphArchifyToolbar`/`GraphOverlay`;
+  - `web/src/lib/reality-graph/working-set.test.ts` — тесты Vitest на BFS + 2-й шаг ADR/OpenSpec, автовыбор активных задач, `emptyReason: "no_seeds"`, граничные случаи (`hops=0`, циклы, дубли, неизвестные seeds), немутируемость графа и паритет 9 локалей;
+  - `web/src/features/desk/graph-overlay.test.tsx` — тесты на 2-строчный chrome, поповер Kind Lens, `/` поиск, `GraphNodeInspector` + `PinnedCodeExcerpt`, `GraphFloatingHud`, SVG-стрелки, честный баннер пустого Working Set и ступенчатый `Esc`;
   - `bun test` в `web/`, `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
 
 ## Исследовательские основания
