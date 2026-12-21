@@ -7,6 +7,150 @@ export interface ScrollFadeOptions {
   disabled?: boolean;
 }
 
+function setAttrIfChanged(el: HTMLElement, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) {
+    el.setAttribute(name, value);
+  }
+}
+
+function readScrollMetrics(el: HTMLElement, axis: ScrollFadeAxis) {
+  if (axis === "x") {
+    return {
+      clientSize: el.clientWidth,
+      scrollSize: el.scrollWidth,
+      scrollPos: el.scrollLeft,
+    };
+  }
+  return {
+    clientSize: el.clientHeight,
+    scrollSize: el.scrollHeight,
+    scrollPos: el.scrollTop,
+  };
+}
+
+function applyScrollFadeAttributes(
+  el: HTMLElement,
+  axis: ScrollFadeAxis,
+  fadeSize: number,
+): void {
+  const { clientSize, scrollSize, scrollPos } = readScrollMetrics(el, axis);
+  const hasOverflow = scrollSize > clientSize + 2;
+  if (!hasOverflow || clientSize <= 0) {
+    setAttrIfChanged(el, "data-fade-start", "false");
+    setAttrIfChanged(el, "data-fade-end", "false");
+    return;
+  }
+
+  const effectiveFade = Math.max(
+    8,
+    Math.min(fadeSize, Math.floor(clientSize * 0.22)),
+  );
+  const fadeStr = `${effectiveFade}px`;
+  if (el.style.getPropertyValue("--scroll-fade-size") !== fadeStr) {
+    el.style.setProperty("--scroll-fade-size", fadeStr);
+  }
+
+  const startVal = scrollPos > 2 ? "true" : "false";
+  const endVal = scrollPos + clientSize < scrollSize - 2 ? "true" : "false";
+  setAttrIfChanged(el, "data-fade-start", startVal);
+  setAttrIfChanged(el, "data-fade-end", endVal);
+}
+
+function createRafScheduler(callback: () => void) {
+  let rafId = 0;
+  const hasRaf =
+    typeof window !== "undefined" &&
+    typeof window.requestAnimationFrame === "function";
+
+  const run = () => {
+    rafId = 0;
+    callback();
+  };
+
+  const schedule = () => {
+    if (!hasRaf) {
+      run();
+      return;
+    }
+    if (!rafId) {
+      rafId = window.requestAnimationFrame(run);
+    }
+  };
+
+  const cancel = () => {
+    if (
+      rafId &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(rafId);
+    }
+  };
+
+  return { schedule, cancel };
+}
+
+function syncObservedChildren(
+  el: HTMLElement,
+  ro: ResizeObserver | null,
+  observedChildren: Set<Element>,
+): void {
+  if (!ro) return;
+  const current = new Set<Element>(Array.from(el.children));
+  for (const child of observedChildren) {
+    if (!current.has(child)) {
+      ro.unobserve(child);
+      observedChildren.delete(child);
+    }
+  }
+  for (const child of current) {
+    if (!observedChildren.has(child)) {
+      ro.observe(child);
+      observedChildren.add(child);
+    }
+  }
+}
+
+function bindScrollFadeElement(
+  el: HTMLElement,
+  axis: ScrollFadeAxis,
+  fadeSize: number,
+): () => void {
+  const scheduler = createRafScheduler(() =>
+    applyScrollFadeAttributes(el, axis, fadeSize),
+  );
+
+  // Always schedule on rAF so re-enabling after tab drag never forces synchronous layout
+  scheduler.schedule();
+  el.addEventListener("scroll", scheduler.schedule, { passive: true });
+
+  const ro =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(scheduler.schedule)
+      : null;
+  ro?.observe(el);
+
+  const observedChildren = new Set<Element>();
+  syncObservedChildren(el, ro, observedChildren);
+
+  // Direct childList only (NO subtree: true!) — avoids layout thrash on tooltips/selection/typing
+  const mo =
+    typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+          syncObservedChildren(el, ro, observedChildren);
+          scheduler.schedule();
+        })
+      : null;
+  mo?.observe(el, { childList: true });
+
+  return () => {
+    scheduler.cancel();
+    el.removeEventListener("scroll", scheduler.schedule);
+    ro?.disconnect();
+    mo?.disconnect();
+  };
+}
+
 /**
  * Bind zero-re-render dynamic scroll-edge fade masks onto an actual DOM node.
  * - Observes the container + ALL direct children in ResizeObserver (catches Archive expand,
@@ -31,96 +175,7 @@ function useBindScrollFade<T extends HTMLElement>(
       return;
     }
 
-    let rafId = 0;
-
-    const update = () => {
-      rafId = 0;
-      const clientSize = axis === "x" ? el.clientWidth : el.clientHeight;
-      const scrollSize = axis === "x" ? el.scrollWidth : el.scrollHeight;
-      const scrollPos = axis === "x" ? el.scrollLeft : el.scrollTop;
-
-      const hasOverflow = scrollSize > clientSize + 2;
-      if (!hasOverflow || clientSize <= 0) {
-        if (el.getAttribute("data-fade-start") !== "false") {
-          el.setAttribute("data-fade-start", "false");
-        }
-        if (el.getAttribute("data-fade-end") !== "false") {
-          el.setAttribute("data-fade-end", "false");
-        }
-        return;
-      }
-
-      const effectiveFade = Math.max(8, Math.min(fadeSize, Math.floor(clientSize * 0.22)));
-      const fadeStr = `${effectiveFade}px`;
-      if (el.style.getPropertyValue("--scroll-fade-size") !== fadeStr) {
-        el.style.setProperty("--scroll-fade-size", fadeStr);
-      }
-
-      const startVal = scrollPos > 2 ? "true" : "false";
-      const endVal = scrollPos + clientSize < scrollSize - 2 ? "true" : "false";
-
-      if (el.getAttribute("data-fade-start") !== startVal) {
-        el.setAttribute("data-fade-start", startVal);
-      }
-      if (el.getAttribute("data-fade-end") !== endVal) {
-        el.setAttribute("data-fade-end", endVal);
-      }
-    };
-
-    const hasRaf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function";
-    const schedule = () => {
-      if (!hasRaf) {
-        update();
-        return;
-      }
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(update);
-      }
-    };
-
-    // Always schedule on rAF so re-enabling after tab drag never forces synchronous layout
-    schedule();
-    el.addEventListener("scroll", schedule, { passive: true });
-
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    ro?.observe(el);
-
-    const observedChildren = new Set<Element>();
-    const syncDirectChildren = () => {
-      if (!ro) return;
-      const current = new Set<Element>(Array.from(el.children));
-      for (const child of observedChildren) {
-        if (!current.has(child)) {
-          ro.unobserve(child);
-          observedChildren.delete(child);
-        }
-      }
-      for (const child of current) {
-        if (!observedChildren.has(child)) {
-          ro.observe(child);
-          observedChildren.add(child);
-        }
-      }
-    };
-    syncDirectChildren();
-
-    // Direct childList only (NO subtree: true!) — avoids layout thrash on tooltips/selection/typing
-    const mo = typeof MutationObserver !== "undefined"
-      ? new MutationObserver(() => {
-          syncDirectChildren();
-          schedule();
-        })
-      : null;
-    mo?.observe(el, { childList: true });
-
-    return () => {
-      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
-        window.cancelAnimationFrame(rafId);
-      }
-      el.removeEventListener("scroll", schedule);
-      ro?.disconnect();
-      mo?.disconnect();
-    };
+    return bindScrollFadeElement(el, axis, fadeSize);
   }, [el, axis, fadeSize, disabled]);
 }
 
