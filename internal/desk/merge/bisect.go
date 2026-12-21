@@ -347,22 +347,23 @@ type BisectOptions struct {
 // BisectResult holds the deterministic classification produced by BisectBatch.
 type BisectResult[T any] struct {
 	// Passed holds candidates proven healthy and ready to merge, in original order.
+	// Whenever Passed is non-empty, probe(ctx, Passed) is guaranteed to have returned true.
 	Passed []T
 	// Culprits holds individually failing candidates, in original order.
 	Culprits []T
 	// Sequential holds individually passing sub-batches whose combination failed
 	// due to an interaction conflict and should be merged sequentially.
 	Sequential [][]T
-	// InteractionConflict reports that a failing set split into two halves that
-	// each passed on their own.
+	// InteractionConflict reports that individually passing subsets failed when
+	// combined into a single batch.
 	InteractionConflict bool
 	// ProbeCount is the total number of probe executions performed.
 	ProbeCount int
 }
 
 // BisectBatch runs deterministic speculative binary bisection (SubmitQueue / Delta Debugging)
-// over an ordered batch of candidates to isolate failing culprits in O(log N) probes for a
-// single culprit while immediately promoting healthy halves into Passed.
+// over an ordered batch of candidates to isolate failing culprits in O(log N) probes while
+// verifying that the final combined Passed set passes probe before returning it.
 func BisectBatch[T any](
 	ctx context.Context,
 	candidates []T,
@@ -399,14 +400,18 @@ func BisectBatch[T any](
 	if err := b.bisectFailing(candidates); err != nil {
 		return res, err
 	}
+	if err := b.verifyPassedChunks(); err != nil {
+		return res, err
+	}
 	return res, nil
 }
 
 type batchBisector[T any] struct {
-	ctx   context.Context
-	probe BisectProbe[T]
-	opts  BisectOptions
-	res   *BisectResult[T]
+	ctx          context.Context
+	probe        BisectProbe[T]
+	opts         BisectOptions
+	res          *BisectResult[T]
+	passedChunks [][]T
 }
 
 func (b *batchBisector[T]) runProbe(subset []T) (bool, error) {
@@ -458,13 +463,13 @@ func (b *batchBisector[T]) bisectFailing(subset []T) error {
 		b.res.Sequential = append(b.res.Sequential, slices.Clone(left), slices.Clone(right))
 		return nil
 	case leftOK && !rightOK:
-		b.res.Passed = append(b.res.Passed, left...)
+		b.passedChunks = append(b.passedChunks, slices.Clone(left))
 		return b.bisectFailing(right)
 	case !leftOK && rightOK:
 		if err := b.bisectFailing(left); err != nil {
 			return err
 		}
-		b.res.Passed = append(b.res.Passed, right...)
+		b.passedChunks = append(b.passedChunks, slices.Clone(right))
 		return nil
 	default:
 		if err := b.bisectFailing(left); err != nil {
@@ -472,4 +477,102 @@ func (b *batchBisector[T]) bisectFailing(subset []T) error {
 		}
 		return b.bisectFailing(right)
 	}
+}
+
+func (b *batchBisector[T]) verifyPassedChunks() error {
+	switch len(b.passedChunks) {
+	case 0:
+		b.res.Passed = nil
+		return nil
+	case 1:
+		b.res.Passed = b.passedChunks[0]
+		return nil
+	default:
+		combined := flattenChunks(b.passedChunks)
+		ok, err := b.runProbe(combined)
+		if err != nil {
+			b.res.Passed = nil
+			return err
+		}
+		if ok {
+			b.res.Passed = combined
+			return nil
+		}
+		b.res.Passed = nil
+		b.res.InteractionConflict = true
+		return b.bisectConflictingChunks(b.passedChunks)
+	}
+}
+
+func (b *batchBisector[T]) bisectConflictingChunks(chunks [][]T) error {
+	if err := b.ctx.Err(); err != nil {
+		return err
+	}
+	switch len(chunks) {
+	case 0:
+		return nil
+	case 1:
+		b.res.Sequential = append(b.res.Sequential, slices.Clone(chunks[0]))
+		return nil
+	case 2:
+		b.res.Sequential = append(b.res.Sequential, slices.Clone(chunks[0]), slices.Clone(chunks[1]))
+		return nil
+	}
+
+	mid := len(chunks) / 2
+	leftChunks := chunks[:mid]
+	rightChunks := chunks[mid:]
+
+	leftFlat, leftOK, err := b.probeChunkGroup(leftChunks)
+	if err != nil {
+		return err
+	}
+	rightFlat, rightOK, err := b.probeChunkGroup(rightChunks)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case leftOK && rightOK:
+		b.res.Sequential = append(b.res.Sequential, leftFlat, rightFlat)
+		return nil
+	case leftOK && !rightOK:
+		b.res.Sequential = append(b.res.Sequential, leftFlat)
+		return b.bisectConflictingChunks(rightChunks)
+	case !leftOK && rightOK:
+		if err := b.bisectConflictingChunks(leftChunks); err != nil {
+			return err
+		}
+		b.res.Sequential = append(b.res.Sequential, rightFlat)
+		return nil
+	default:
+		if err := b.bisectConflictingChunks(leftChunks); err != nil {
+			return err
+		}
+		return b.bisectConflictingChunks(rightChunks)
+	}
+}
+
+func (b *batchBisector[T]) probeChunkGroup(chunks [][]T) ([]T, bool, error) {
+	if len(chunks) == 1 {
+		return slices.Clone(chunks[0]), true, nil
+	}
+	combined := flattenChunks(chunks)
+	ok, err := b.runProbe(combined)
+	if err != nil {
+		return nil, false, err
+	}
+	return combined, ok, nil
+}
+
+func flattenChunks[T any](chunks [][]T) []T {
+	total := 0
+	for _, chunk := range chunks {
+		total += len(chunk)
+	}
+	out := make([]T, 0, total)
+	for _, chunk := range chunks {
+		out = append(out, chunk...)
+	}
+	return out
 }

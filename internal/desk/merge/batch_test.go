@@ -1,6 +1,8 @@
 package merge
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 	"vernier/internal/gitcheck"
@@ -143,6 +145,153 @@ func TestSelectSafeBatches(t *testing.T) {
 	t.Run("propagates_select_batch_plans_validation_errors", func(t *testing.T) {
 		if _, err := SelectSafeBatches(livePlans, input, []BatchItem{{Source: "missing"}}, nil, DefaultBatchRiskConfig()); err == nil {
 			t.Fatalf("expected error for missing branch")
+		}
+	})
+}
+
+func TestBisectBatchMultiChunkConflictDecomposition(t *testing.T) {
+	t.Run("four_chunks_both_halves_pass", func(t *testing.T) {
+		candidates := []string{"A", "B", "C", "D", "E", "F"}
+		probe := func(_ context.Context, subset []string) (bool, error) {
+			if slices.Contains(subset, "B") || slices.Contains(subset, "E") {
+				return false, nil
+			}
+			if slices.Contains(subset, "A") && slices.Contains(subset, "F") {
+				return false, nil
+			}
+			return true, nil
+		}
+		res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+		if err != nil {
+			t.Fatalf("BisectBatch failed: %v", err)
+		}
+		if res.Passed != nil || !res.InteractionConflict {
+			t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
+		}
+		if !slices.Equal(res.Culprits, []string{"B", "E"}) {
+			t.Fatalf("Culprits = %v, want [B E]", res.Culprits)
+		}
+		if len(res.Sequential) != 2 || !slices.Equal(res.Sequential[0], []string{"A", "C"}) || !slices.Equal(res.Sequential[1], []string{"D", "F"}) {
+			t.Fatalf("Sequential = %v, want [[A C] [D F]]", res.Sequential)
+		}
+		assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
+	})
+
+	t.Run("three_chunks_nested_right_conflict", func(t *testing.T) {
+		candidates := []string{"A", "B", "C", "D", "E"}
+		probe := func(_ context.Context, subset []string) (bool, error) {
+			if slices.Contains(subset, "B") || slices.Contains(subset, "D") {
+				return false, nil
+			}
+			if slices.Contains(subset, "C") && slices.Contains(subset, "E") {
+				return false, nil
+			}
+			return true, nil
+		}
+		res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+		if err != nil {
+			t.Fatalf("BisectBatch failed: %v", err)
+		}
+		if res.Passed != nil || !res.InteractionConflict {
+			t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
+		}
+		if !slices.Equal(res.Culprits, []string{"B", "D"}) {
+			t.Fatalf("Culprits = %v, want [B D]", res.Culprits)
+		}
+		assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "E"})
+	})
+
+	t.Run("four_chunks_left_fails_right_passes_and_both_fail", func(t *testing.T) {
+		candidates := []string{"A", "B", "C", "D", "E", "F"}
+		for _, tc := range []struct {
+			name     string
+			conflict func([]string) bool
+			wantSeq  [][]string
+		}{
+			{
+				name: "left_only",
+				conflict: func(s []string) bool {
+					return slices.Contains(s, "A") && slices.Contains(s, "C")
+				},
+				wantSeq: [][]string{{"A"}, {"C"}, {"D", "F"}},
+			},
+			{
+				name: "both_halves",
+				conflict: func(s []string) bool {
+					return (slices.Contains(s, "A") && slices.Contains(s, "C")) ||
+						(slices.Contains(s, "D") && slices.Contains(s, "F"))
+				},
+				wantSeq: [][]string{{"A"}, {"C"}, {"D"}, {"F"}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				probe := func(_ context.Context, subset []string) (bool, error) {
+					if slices.Contains(subset, "B") || slices.Contains(subset, "E") || tc.conflict(subset) {
+						return false, nil
+					}
+					return true, nil
+				}
+				res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+				if err != nil {
+					t.Fatalf("BisectBatch failed: %v", err)
+				}
+				if res.Passed != nil || !res.InteractionConflict || !slices.Equal(res.Culprits, []string{"B", "E"}) {
+					t.Fatalf("unexpected res = %+v", res)
+				}
+				if len(res.Sequential) != len(tc.wantSeq) {
+					t.Fatalf("Sequential = %v, want %v", res.Sequential, tc.wantSeq)
+				}
+				for i := range tc.wantSeq {
+					if !slices.Equal(res.Sequential[i], tc.wantSeq[i]) {
+						t.Fatalf("Sequential[%d] = %v, want %v", i, res.Sequential[i], tc.wantSeq[i])
+					}
+				}
+				assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
+			})
+		}
+	})
+}
+
+func TestBisectBatchFinalVerificationErrors(t *testing.T) {
+	candidates := []string{"A", "B", "C"}
+	probe := func(_ context.Context, subset []string) (bool, error) {
+		if slices.Contains(subset, "C") {
+			return false, nil
+		}
+		if slices.Contains(subset, "A") && slices.Contains(subset, "B") {
+			return false, nil
+		}
+		return true, nil
+	}
+
+	t.Run("max_probes_exhausted_on_final_verify", func(t *testing.T) {
+		res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{
+			InitialFailed: true,
+			MaxProbes:     4,
+		})
+		if !errors.Is(err, ErrBisectProbeLimit) {
+			t.Fatalf("err = %v, want ErrBisectProbeLimit", err)
+		}
+		if res.ProbeCount != 4 || len(res.Passed) != 0 {
+			t.Fatalf("ProbeCount=%d Passed=%v, want 4 and empty", res.ProbeCount, res.Passed)
+		}
+	})
+
+	t.Run("ctx_canceled_on_final_verify", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		res, err := BisectBatch(ctx, candidates, func(_ context.Context, subset []string) (bool, error) {
+			if slices.Equal(subset, []string{"A", "B"}) {
+				cancel()
+				return true, nil
+			}
+			return !slices.Contains(subset, "C"), nil
+		}, BisectOptions{InitialFailed: true})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(res.Passed) != 0 {
+			t.Fatalf("Passed = %v, want empty on canceled final verification", res.Passed)
 		}
 	})
 }
