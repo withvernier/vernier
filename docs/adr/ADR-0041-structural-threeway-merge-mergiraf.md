@@ -25,14 +25,18 @@ capabilities: [worktree-git]
 - **Fail-closed валидация выхода:** функция `validateStructuralOutput` отклоняет пустой файл при непустых входах и любой вывод, содержащий маркеры конфликта (`<<<<<<<`, `=======`, `>>>>>>>`), даже если процесс завершился с кодом `0`.
 - **Явные причины отката:** любой неуспешный исход возвращает `StructuralMergeResult{Resolved: false, Tool: "mergiraf", FallbackReason: ...}` и `err == nil` с одной из машинных причин: `disabled`, `unavailable`, `unsupported_ext`, `conflict` (код выхода `1`), `timeout`, `invalid_output` или `error`.
 
-### 2. Бесконтактная интеграция с `git merge-tree` и атомарный откат
+### 2. Бесконтактная интеграция с `git merge-tree`, opt-in включение и атомарные метрики
 
-В `internal/gitcheck/merge/threeway.go` метод `Engine.WriteMergeTreeWithStructural(ctx, targetSHA, sourceSHA, merger)` (используется из `writeMergeTree` в `applyThreeWayMerge` и `CheckIntegrationWithTransform`) встраивает структурное разрешение строго вторым эшелоном:
+В `internal/gitcheck/merge/threeway.go` и `internal/gitcheck/merge/structural_optin.go` структурное разрешение подключено в `writeMergeTree` (вызывается из `applyThreeWayMerge` и `CheckIntegrationWithTransform`) строго вторым эшелоном и выключено по умолчанию:
 
-1. Сначала выполняется стандартный `git merge-tree --write-tree --name-only --no-messages -z`. Если слияние прошло чисто, `mergiraf` не запускается.
-2. При конфликте (`exit 1`) `tryStructuralResolveTree` разбирает дерево и список конфликтующих путей (`parseMergeTreeConflictOutput`), проверяет безопасность относительных путей (`safeStructuralRelPath`), поддержку всех расширений, единственность общего предка (`uniqueMergeBase`) и совпадение режимов обычных файлов (`100644`/`100755`) на обеих ветках (delete/modify конфликты и нестандартные объекты исключаются).
-3. Только если разрешены **все** конфликтующие файлы, `writeResolvedMergeTree` формирует итоговый `treeOID` во временном изолированном индексе (`GIT_INDEX_FILE` внутри `tmpDir`: `read-tree` → `hash-object -w` → `update-index --cacheinfo` → `write-tree` → `VerifyTreeOID`), не трогая ссылки, реальный индекс и рабочее дерево.
-4. При отсутствии `mergiraf`, таймауте, невалидном выводе, неподдерживаемом расширении или частичном разрешении происходит прозрачный откат к исходной ошибке конфликта `git merge-tree` (`vrn-agent merge-sync`). Итоговое дерево в любом случае проходит последующие обязательные проверки A0 до обновления целевой ветки.
+- **Opt-in через переменные окружения:** `ResolveOptInStructuralMerger` активирует `mergiraf` только при явном `VRN_STRUCTURAL_MERGE=1` (принимаются `1`, `true`, `yes`, `on` без учёта регистра; `IsStructuralMergeEnabled`). При выключенном флаге `PATH` не опрашивается. Переменная `VRN_MERGIRAF_BIN` позволяет переопределить путь к бинарнику; при отсутствии исполняемого файла возвращается безопасный `nil`-откат без вызова адаптера.
+- **Абстракция и контекстная инъекция:** интерфейс `StructuralResolver` (`Available`, `SupportsPath`, `TryResolveFile`) отделяет движок `Engine` от конкретного бинарника; функции `WithStructuralMerger(ctx, resolver)` (передача `nil` принудительно отключает структурное разрешение для вызова) и `WithStructuralMergeMetrics(ctx, metrics)` позволяют подменять резолвер и изолировать сбор метрик на уровне `context.Context`.
+- **Потокобезопасные атомарные метрики:** `StructuralMergeMetrics` (и пакетный реестр `DefaultStructuralMergeMetrics`) ведут счётчики `attempts`, `resolved`, `fallbacks` и `errors` на `atomic.Int64` с атомарным снимком `StructuralMergeSnapshot`.
+- **Последовательность fail-closed исполнения:**
+  1. Сначала выполняется стандартный `git merge-tree --write-tree --name-only --no-messages -z`. Если слияние прошло чисто, резолвер не вызывается и метрики не инкрементируются.
+  2. При конфликте (`exit 1`) `writeMergeTreeWithResolver` вызывает `attemptStructuralResolve` (фиксируется `attempts`), а `tryStructuralResolveTree` разбирает дерево и список конфликтующих путей (`parseMergeTreeConflictOutput`), проверяет безопасность относительных путей (`safeStructuralRelPath`), доступность резолвера, поддержку всех расширений, единственность общего предка (`uniqueMergeBase`) и совпадение режимов обычных файлов (`100644`/`100755`) на обеих ветках (delete/modify конфликты и нестандартные объекты исключаются).
+  3. Только если разрешены **все** конфликтующие файлы и прошли `validateStructuralOutput`, `writeResolvedMergeTree` формирует итоговый `treeOID` во временном изолированном индексе (`GIT_INDEX_FILE` внутри `tmpDir`: `read-tree` -> `hash-object -w` -> `update-index --cacheinfo` -> `write-tree` -> `VerifyTreeOID`), не трогая ссылки, реальный индекс и рабочее дерево, и инкрементирует `resolved`. Метод `Engine.WriteMergeTreeWithStructural(ctx, targetSHA, sourceSHA, merger)` делегирует в тот же `writeMergeTreeWithResolver`.
+  4. При отсутствии `mergiraf`, таймауте, инфраструктурной ошибке, невалидном выводе, неподдерживаемом расширении или частичном разрешении происходит прозрачный откат к исходной ошибке конфликта `git merge-tree` (`vrn-agent merge-sync`) с учётом `fallbacks` (и `errors` для инфраструктурных сбоев, таймаутов и невалидного вывода). Итоговое дерево в любом случае проходит последующие обязательные проверки A0 до обновления целевой ветки.
 
 ## Рассмотренные альтернативы
 
@@ -44,10 +48,11 @@ capabilities: [worktree-git]
 
 ## Последствия и проверка
 
-- **Положительные:** при наличии `mergiraf` в `PATH` бесконтактное 3-way слияние автоматически снимает ложные текстовые конфликты в поддерживаемых языках, не нарушая неприкосновенность рабочего дерева и обязательный гейт A0; без `mergiraf` поведение полностью совпадает со стандартным `git merge-tree`.
-- **Компромиссы:** каждый конфликтующий файл добавляет запуск внешнего процесса (ограниченный `DefaultStructuralMergeTimeout = 5s`); при delete/modify конфликтах или неподдерживаемых расширениях требуется штатный `vrn agent merge-sync`.
+- **Положительные:** по умолчанию поведение полностью совпадает со стандартным `git merge-tree`; при явном включении `VRN_STRUCTURAL_MERGE=1` (и наличии `mergiraf` в `PATH` или `VRN_MERGIRAF_BIN`) бесконтактное 3-way слияние автоматически снимает ложные текстовые конфликты в поддерживаемых языках с атомарным учётом попыток, успехов, откатов и ошибок, не нарушая неприкосновенность рабочего дерева и обязательный гейт A0.
+- **Компромиссы:** каждый конфликтующий файл при включённом opt-in добавляет запуск внешнего процесса (ограниченный `DefaultStructuralMergeTimeout = 5s`); при delete/modify конфликтах или неподдерживаемых расширениях требуется штатный `vrn agent merge-sync`.
 - **Способ проверки:**
   - `internal/gitcheck/merge/structural_test.go` — тесты `TestSupportsStructuralMerge`, `TestStructuralMergerDisabledAndNil`, `TestStructuralMergerUnavailableBinary`, `TestStructuralMergerUnsupportedExtension`, `TestStructuralMergerMockSuccessPreservesExtensionAndArgs`, `TestStructuralMergerMockConflictExit1`, `TestStructuralMergerRejectsInvalidOutputFailClosed`, `TestStructuralMergerMockTimeoutAndExitError`, `TestDetectMergiraf`, `TestWriteMergeTreeWithStructuralResolvesConflictContactlessly`, `TestWriteMergeTreeWithStructuralFallsBackFailClosed`;
+  - `internal/gitcheck/merge/structural_optin_test.go` — тесты `TestResolveOptInStructuralMerger`, `TestStructuralMergeMetricsConcurrentAndReset`, `TestWriteMergeTreeDefaultOptOutDoesNotInvokeMergiraf`, `TestWriteMergeTreeOptInCleanMergeSkipsResolver`, `TestMergeThreeWayOptInResolvesConflictAndTracksMetrics`, `TestMergeThreeWayOptInFailClosedFallbackAndErrors`, `TestWriteMergeTreeOptInEnvEndToEnd`;
   - `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
 
 ## Исследовательские основания

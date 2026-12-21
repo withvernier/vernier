@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [coord, desk-transaction]
+affects_c4: [coord, desk-transaction, desk-orchestration, ui-hq]
 capabilities: [coordinator-waves, work-review]
 ---
 
@@ -49,6 +49,15 @@ capabilities: [coordinator-waves, work-review]
 
 В транзакционном слое Desk (`internal/desk/transaction/hedwig_signals.go`, `autonomy.go`, `work_plan.go`, `work_submit.go`) функция `loadLiveHedwigSignals` собирает историю операторских решений за активное окно смены (best-effort, без блокировки при недоступности выборки), вычисляет длительность ревью, серию быстрых одобрений, `RubberStampRisk` и `CooldownRecommended` и передаёт живой `coord.HedwigSignals` в `evaluateAutonomyGateWithLiveHedwig` -> `coord.EvaluateAutonomyGateWithHedwig`. Таким образом, Anti-Rubber-Stamp Guard работает в боевых гейтах одобрения планов (A2) и критичных/высокорисковых результатов (A3), что подтверждено интеграционным тестом PG17 `TestHedwigEvaluateAutonomyGateWithLiveSignalsPG17` в `internal/desk/transaction/hedwig_signals_test.go`.
 
+### 4. Живая сводка калибровки в `GET /api/coordinator/autonomy` и индикатор в `ControlLevelSwitcher`
+
+В слое оркестрации Desk (`internal/desk/orchestration/coordination/autonomy_hedwig.go`, `internal/desk/orchestration/coordination/autonomy.go`) ответ `GET /api/coordinator/autonomy` расширен полем `hedwig` (`HedwigLiveSummary`):
+
+- **12-часовое окно смены:** `loadHedwigLiveSummary` в режиме best-effort запрашивает операторские решения через `ActivityListOperatorDecisions` за последние 12 часов (`hedwigLiveShiftWindow = 12 * time.Hour`) и передаёт выборку вместе с `AutonomyCalibrationStats` в `ComputeHedwigLiveSummary`.
+- **Метрики и коды деградации:** `HedwigLiveSummary` возвращает `decision_count`, `return_count`, `agreement_rate`, `false_positive_rate`, `rubber_stamp_rate`, `rubber_stamp_risk`, `median_review_sec`, `cooldown_recommended`, `suggested_level`, `direction`, флаг `degraded` и машинные коды `reasons` (`rubber_stamp_high`, `cooldown_recommended`, `high_return_rate`, `high_override_rate` и коды понижения из `coord.EvaluateHedwigCalibration`).
+- **Безопасный fallback при 0 решений:** при пустой истории решений за окно смены или ошибке чтения `ComputeHedwigLiveSummary` возвращает нейтральную сводку (`decision_count: 0`, `degraded: false`, `rubber_stamp_risk: "low"`, `direction: "hold"` и `suggested_level`, равный нормализованному текущему уровню), не создавая ложных тревог деградации.
+- **Индикатор в UI:** компонент `HedwigCalibrationIndicator` в `web/src/features/coordinator/control-level-switcher.tsx` (`ControlLevelSwitcher` / `ControlLevelSwitcherView`) отображает рядом с переключателем `A0-A4` компактный статус калибровки (`ok`, `elevated`, `degraded`, `insufficient`) и подсказку со счётчиком решений, долями согласия, быстрых одобрений, ложных срабатываний и локализованными причинами деградации.
+
 ## Рассмотренные альтернативы
 
 | Вариант | Причина отклонения | Выбранный подход |
@@ -64,6 +73,7 @@ capabilities: [coordinator-waves, work-review]
 - **Способ проверки:**
   - `internal/desk/coord/hedwig_test.go` — тесты `TestEvaluateHedwigCalibrationPromoteAndCeiling`, `TestEvaluateHedwigCalibrationDemoteAndFloor`, `TestEvaluateHedwigCalibrationRubberStampBrake`, `TestEvaluateHedwigCalibrationHoldBoundaries`, `TestEvaluateAntiRubberStamp`;
   - `internal/desk/coord/autonomy_test.go` — тест `TestEvaluateAutonomyGateWithHedwig`;
+  - `internal/desk/orchestration/coordination/autonomy_hedwig_test.go` — тесты `TestComputeHedwigLiveSummaryEmptyNeverDegraded`, `TestComputeHedwigLiveSummaryHealthyAndPromote`, `TestComputeHedwigLiveSummaryDegradedRubberStampAndReturns`, `TestAutonomyStatusEndpointIncludesHedwigSummary`;
   - `go test -race -count=1 ./internal/desk/coord/...`, `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
 
 ## Исследовательские основания

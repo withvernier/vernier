@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [spec-catalog, merge, desk-orchestration]
+affects_c4: [spec-catalog, merge, desk-orchestration, agent]
 capabilities: [spec-governance, worktree-git]
 ---
 
@@ -19,16 +19,14 @@ capabilities: [spec-governance, worktree-git]
 
 ## Решение
 
-### 1. Декларативные инварианты `INV-*` в OpenSpec (`internal/openspec/invariants.go`, `bundle.go`)
+### 1. Декларативные инварианты `INV-*` в OpenSpec (`internal/openspec/invariants.go`, `bundle.go`, `spec_validate.go`)
 
-В библиотеке `internal/openspec` добавлен парсер и валидатор декларативных инвариантов (`internal/openspec/invariants.go`) с интеграцией в `Bundle.Validate` (`internal/openspec/bundle.go`):
+В библиотеке `internal/openspec` добавлен парсер и валидатор декларативных инвариантов (`internal/openspec/invariants.go`) с интеграцией в `Bundle.ValidateFS` / `ValidateCatalogInvariants` (`internal/openspec/bundle.go`) и CLI `vrn agent spec validate` (`internal/agentcli/codecheck/spec_validate.go`):
 
-- **Синтаксис блока:** заголовок уровня 3 вида `### Invariant: INV-NNN <title>` (где `NNN` — не менее 3 цифр) с директивами `- Test: <ref>` и/или `- Property: <desc>` (поддерживаются также выделенные формы `- **Test**:` / `- **Property**:`).
+- **Синтаксис блока:** заголовок уровня 3 вида `### Invariant: INV-NNN <title>` (где `NNN` — не менее 3 цифр) с директивами `- Test: <ref>`, `- Property: <desc>` и/или `- Verification: <desc>` (поддерживаются также выделенные формы `- **Test**:`, `- **Property**:`, `- **Verification**:`).
 - **Изоляция от примеров:** парсер `ParseSpecInvariants(specName, markdown)` отслеживает fenced code blocks (` ``` ` и `~~~`) и игнорирует заголовки инвариантов внутри примеров кода.
-- **Глобальная валидация:** `ValidateInvariants(specs)` сортирует имена спецификаций для детерминизма и проверяет:
-  - глобальную уникальность `INV-NNN` по всему каталогу (ошибка `duplicate_invariant_id`);
-  - наличие хотя бы одной привязки `- Test:` или `- Property:` для каждого инварианта (ошибка `missing_invariant_verification`).
-- **Обратная совместимость:** спецификации без блоков `### Invariant:` возвращают `nil` и проходят валидацию без ошибок; в `Bundle.Validate` любая ошибка инварианта немедленно отклоняет пакет изменения.
+- **Глобальная валидация и проверка путей верификации по `fs.FS`:** `ValidateInvariants(specs)` сортирует имена спецификаций для детерминизма и проверяет глобальную уникальность `INV-NNN` (`duplicate_invariant_id`) и наличие хотя бы одной привязки `- Test:`, `- Property:` или `- Verification:` (`missing_invariant_verification`). Функция `ExtractVerificationPaths` извлекает явные относительные пути файлов и каталогов Go-пакетов (игнорируя флаги CLI, имена тестов, URL и общий шаблон `./...`), а `ValidateInvariantsInFS(specs, repoFS)` проверяет существование каждого извлечённого пути в `repoFS` и fail-closed отклоняет отсутствующие пути, абсолютные пути и обход `..` с кодом `invariant_verification_missing_path`. Текстовые формулировки свойств и верификаций без явных путей остаются обратно совместимыми.
+- **Интеграция в `Bundle.ValidateFS`, `ValidateCatalogInvariants` и `vrn agent spec validate`:** `Bundle.ValidateFS(task, fsys)` валидирует инварианты пакета изменения относительно `fsys` и возвращает `BundleValidationReport` (при этом `Bundle.Validate(task)` сохраняется как обёртка над `ValidateFS(task, nil)`). Функция `ValidateCatalogInvariants(dir, catalog, bundles)` проверяет `INV-*` во всех базовых спецификациях и активных изменениях через `os.OpenRoot(dir).FS()`, а `vrn agent spec validate` (`internal/agentcli/codecheck/spec_validate.go`) вызывает её и публикует число проверенных инвариантов в поле `"invariants"` JSON-сводки. Спецификации без блоков `### Invariant:` возвращают `nil` и проходят валидацию без ошибок.
 
 ### 2. Frozen holdout и canary проверки с защитой `ProtectedPaths` (`internal/desk/mergepolicy`)
 
@@ -63,7 +61,8 @@ capabilities: [spec-governance, worktree-git]
 - **Положительные:** команды получают трассируемый слой формальных инвариантов `INV-*` в OpenSpec и детерминированный заслон против обхода `paths`-фильтра и подмены замороженных holdout/canary тестов в `mergepolicy` без добавления новых C4-рёбер.
 - **Компромиссы:** легитимное обновление frozen holdout/canary тестов требует отдельного операторского изменения за пределами обычного агентского диффа либо явного пересмотра `protected_paths` в политике.
 - **Способ проверки:**
-  - `internal/openspec/invariants_test.go` — тесты `TestParseSpecInvariantsValidAndFenced`, `TestValidateInvariantsBackwardCompatibility`, `TestValidateInvariantsDuplicateIDAndMissingVerification`, `TestBundleValidateChecksInvariants`;
+  - `internal/openspec/invariants_test.go` — тесты `TestParseSpecInvariantsValidAndFenced`, `TestValidateInvariantsBackwardCompatibility`, `TestValidateInvariantsDuplicateIDAndMissingVerification`, `TestBundleValidateChecksInvariants`, `TestExtractVerificationPaths`, `TestValidateInvariantsInFSExistingAndMissingPaths`;
+  - `internal/openspec/bundle_test.go` — тесты `TestBundleValidateFSInvariants`, `TestValidateCatalogInvariants`;
   - `internal/desk/mergepolicy/holdout_test.go` — тесты `TestParseHoldoutAndCanaryChecks`, `TestCheckYAMLRoundTripWithHoldoutFields`, `TestParseRejectsInvalidHoldoutConfig`, `TestIsAlwaysRunCheckAndMatchesPaths`, `TestSelectChecksWithHoldouts`, `TestValidateHoldoutIntegrity`;
   - `go test -race -count=1 ./internal/openspec/... ./internal/desk/mergepolicy/...`, `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
 
