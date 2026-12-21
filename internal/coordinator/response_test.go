@@ -215,3 +215,38 @@ func TestResponseCaptureLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestOversizedEnvelopePreservesToolMetadata(t *testing.T) {
+	t.Parallel()
+	large := strings.Repeat("y", 80<<10)
+
+	// Codex oversized failed command_execution preserves ToolName, Command, CallID, ExitCode, and IsError.
+	codexFail := `{"type":"item.completed","item":{"id":"cmd_big","type":"command_execution","command":"go test ./...","aggregated_output":"` + large + `","exit_code":1,"status":"failed"}}`
+	var evCodex ParsedEvent
+	if err := ScanStream(strings.NewReader(codexFail), StreamStdout, NewLineParser(ParserCodexJSONL), DefaultMaxLineBytes, func(ev ParsedEvent) {
+		evCodex = ev
+	}); err != nil {
+		t.Fatalf("ScanStream codex: %v", err)
+	}
+	if evCodex.Kind != EventToolEnd || !evCodex.IsError || evCodex.ToolName != "command_execution" || evCodex.responseErr != nil {
+		t.Fatalf("unexpected oversized codex event: %+v", evCodex)
+	}
+	if evCodex.Tool == nil || evCodex.Tool.CallID != "cmd_big" || evCodex.Tool.Command != "go test ./..." || evCodex.Tool.ExitCode == nil || *evCodex.Tool.ExitCode != 1 {
+		t.Fatalf("oversized codex tool metadata lost: %+v", evCodex.Tool)
+	}
+
+	// Claude oversized error tool_result preserves CallID and IsError without propagating truncated content.
+	claudeFail := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_big","is_error":true,"content":"` + large + `"}]}}`
+	var evClaude ParsedEvent
+	if err := ScanStream(strings.NewReader(claudeFail), StreamStdout, NewLineParser(ParserClaudeJSONL), DefaultMaxLineBytes, func(ev ParsedEvent) {
+		evClaude = ev
+	}); err != nil {
+		t.Fatalf("ScanStream claude: %v", err)
+	}
+	if evClaude.Kind != EventToolEnd || !evClaude.IsError || evClaude.responseErr != nil {
+		t.Fatalf("unexpected oversized claude tool_result: %+v", evClaude)
+	}
+	if evClaude.Tool == nil || evClaude.Tool.CallID != "tu_big" {
+		t.Fatalf("oversized claude tool_result lost CallID: %+v", evClaude.Tool)
+	}
+}

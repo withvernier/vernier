@@ -211,11 +211,50 @@ func (e *eventEnvelope) event(parser LineParser, stream StreamKind, raw string) 
 		return ev
 	}
 	// Do not propagate placeholder IDs, deltas or usage from the compact
-	// representation. A tool start must still invalidate the previous answer
-	// and reach the zero-tool Intake guard.
+	// representation. Preserve tool metadata (ToolName, ExitCode, IsError,
+	// non-truncated Command/Paths/CallID) for oversized command_execution and
+	// tool_result frames.
 	ev.Kind, ev.Done, ev.IsError = parsed.Kind, parsed.Done, parsed.IsError
+	if parsed.ToolName != "" && parsed.ToolName != "[truncated]" {
+		ev.ToolName = parsed.ToolName
+	}
+	if parsed.Tool != nil {
+		ev.Tool = sanitizeTruncatedToolEvent(parsed.Tool)
+	}
 	ev.responseErr = nil
 	return ev
+}
+
+func sanitizeTruncatedToolEvent(src *ToolEvent) *ToolEvent {
+	if src == nil {
+		return nil
+	}
+	out := &ToolEvent{
+		Action: src.Action,
+		Denied: src.Denied,
+	}
+	if src.CallID != "" && src.CallID != "[truncated]" {
+		out.CallID = src.CallID
+	}
+	if src.ToolName != "" && src.ToolName != "[truncated]" {
+		out.ToolName = src.ToolName
+	}
+	if src.Command != "" && src.Command != "[truncated]" {
+		out.Command = src.Command
+	}
+	if src.DenyCode != "" && src.DenyCode != "[truncated]" {
+		out.DenyCode = src.DenyCode
+	}
+	for _, p := range src.Paths {
+		if p != "" && p != "[truncated]" {
+			out.Paths = append(out.Paths, p)
+		}
+	}
+	if src.ExitCode != nil {
+		code := *src.ExitCode
+		out.ExitCode = &code
+	}
+	return out
 }
 
 func isServiceEvent(parser LineParser, obj map[string]any, ev ParsedEvent) bool {

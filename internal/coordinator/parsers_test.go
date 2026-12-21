@@ -309,3 +309,65 @@ func TestOversizedEnvelopeClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestStructuredToolEventsAcrossAgyClaudeAndCodex(t *testing.T) {
+	t.Parallel()
+	cp := NewLineParser(ParserClaudeJSONL)
+
+	// agy step_update tool ACTIVE -> read, DONE -> write, ERROR -> exec with exit_code, search, plus usage.
+	evRead := cp.ParseLine(StreamStdout, `{"type":"step_update","step_update":{"step_index":3,"step_type":"tool","state":"ACTIVE","tool_name":"read_file","tool_info":{"parameters":{"Path":"internal/coordinator/ledger.go"}},"usage":{"input_tokens":12000,"cache_read_tokens":8000,"thinking_tokens":120,"output_tokens":90}}}`)
+	if evRead.Kind != EventToolStart || evRead.Tool == nil || evRead.Tool.Action != "read" || evRead.Tool.CallID != "step:3" || len(evRead.Tool.Paths) != 1 || evRead.Tool.Paths[0] != "internal/coordinator/ledger.go" {
+		t.Fatalf("unexpected agy read step_update: %+v tool=%+v", evRead, evRead.Tool)
+	}
+	if evRead.Usage == nil || evRead.Usage.MessageID != "step:3" || evRead.Usage.CachedTokens != 8000 || evRead.Usage.ThinkingTokens != 120 {
+		t.Fatalf("unexpected agy step_update usage: %+v", evRead.Usage)
+	}
+
+	evWrite := cp.ParseLine(StreamStdout, `{"step_update":{"step_index":4,"step_type":"tool","state":"DONE","tool_name":"edit_file","tool_info":{"parameters":{"TargetFile":"internal/coordinator/usage.go"}}}}`)
+	if evWrite.Kind != EventToolEnd || evWrite.IsError || evWrite.Tool == nil || evWrite.Tool.Action != "write" || len(evWrite.Tool.Paths) != 1 || evWrite.Tool.Paths[0] != "internal/coordinator/usage.go" {
+		t.Fatalf("unexpected agy write step_update: %+v tool=%+v", evWrite, evWrite.Tool)
+	}
+
+	evExec := cp.ParseLine(StreamStdout, `{"step_update":{"step_index":5,"step_type":"tool","state":"ERROR","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"go test ./..."},"exit_code":1}}}`)
+	if evExec.Kind != EventToolEnd || !evExec.IsError || evExec.Tool == nil || evExec.Tool.Action != "exec" || evExec.Tool.Command != "go test ./..." || evExec.Tool.ExitCode == nil || *evExec.Tool.ExitCode != 1 {
+		t.Fatalf("unexpected agy exec error step_update: %+v tool=%+v", evExec, evExec.Tool)
+	}
+
+	evSearch := cp.ParseLine(StreamStdout, `{"step_update":{"step_index":6,"step_type":"tool","state":"ACTIVE","tool_name":"grep_search","tool_info":{"parameters":{"SearchPath":"internal/coordinator"}}}}`)
+	if evSearch.Tool == nil || evSearch.Tool.Action != "search" {
+		t.Fatalf("unexpected agy search tool event: %+v", evSearch.Tool)
+	}
+
+	// claude assistant tool_use & user tool_result with hook deny markers.
+	evClEdit := cp.ParseLine(StreamStdout, `{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu_10","name":"Edit","input":{"file_path":"internal/a.go"}}]}}`)
+	if evClEdit.Tool == nil || evClEdit.Tool.CallID != "tu_10" || evClEdit.Tool.Action != "write" || len(evClEdit.Tool.Paths) != 1 || evClEdit.Tool.Paths[0] != "internal/a.go" {
+		t.Fatalf("unexpected claude Edit tool event: %+v", evClEdit.Tool)
+	}
+	evClBash := cp.ParseLine(StreamStdout, `{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"tu_11","name":"Bash","input":{"command":"go test ./internal/coordinator/..."}}]}}`)
+	if evClBash.Tool == nil || evClBash.Tool.Action != "exec" || evClBash.Tool.Command != "go test ./internal/coordinator/..." {
+		t.Fatalf("unexpected claude Bash tool event: %+v", evClBash.Tool)
+	}
+	evClDeny := cp.ParseLine(StreamStdout, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_10","is_error":true,"content":"write_scope_denied: path outside plan"}]}}`)
+	if evClDeny.Kind != EventToolEnd || !evClDeny.IsError || evClDeny.Tool == nil || evClDeny.Tool.CallID != "tu_10" || !evClDeny.Tool.Denied || evClDeny.Tool.DenyCode != "write_scope_denied" {
+		t.Fatalf("unexpected claude denied tool_result: %+v tool=%+v", evClDeny, evClDeny.Tool)
+	}
+	evClHookDeny := cp.ParseLine(StreamStdout, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_11","is_error":true,"content":[{"type":"text","text":"операция отклонена политикой хука"}]}]}}`)
+	if evClHookDeny.Tool == nil || !evClHookDeny.Tool.Denied || evClHookDeny.Tool.DenyCode != "hook_denied" {
+		t.Fatalf("expected hook_denied for array content block, got %+v", evClHookDeny.Tool)
+	}
+	evClNormalFail := cp.ParseLine(StreamStdout, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_12","is_error":true,"content":"FAIL internal/coordinator"}]}}`)
+	if evClNormalFail.Tool == nil || evClNormalFail.Tool.Denied || !evClNormalFail.IsError {
+		t.Fatalf("normal test failure must not be marked Denied: %+v", evClNormalFail.Tool)
+	}
+
+	// codex file_change & command_execution.
+	xp := NewLineParser(ParserCodexJSONL)
+	evFC := xp.ParseLine(StreamStdout, `{"type":"item.completed","item":{"id":"fc_1","type":"file_change","changes":[{"path":"internal/a.go","kind":"update"},{"path":"internal/b.go","kind":"add"}]}}`)
+	if evFC.Kind != EventToolEnd || evFC.Tool == nil || evFC.Tool.CallID != "fc_1" || evFC.Tool.Action != "write" || len(evFC.Tool.Paths) != 2 || evFC.Tool.Paths[0] != "internal/a.go" || evFC.Tool.Paths[1] != "internal/b.go" {
+		t.Fatalf("unexpected codex file_change tool event: %+v tool=%+v", evFC, evFC.Tool)
+	}
+	evCmd := xp.ParseLine(StreamStdout, `{"type":"item.completed","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","exit_code":2}}`)
+	if evCmd.Kind != EventToolEnd || !evCmd.IsError || evCmd.Tool == nil || evCmd.Tool.CallID != "cmd_1" || evCmd.Tool.Action != "exec" || evCmd.Tool.Command != "go test ./..." || evCmd.Tool.ExitCode == nil || *evCmd.Tool.ExitCode != 2 {
+		t.Fatalf("unexpected codex command_execution tool event: %+v tool=%+v", evCmd, evCmd.Tool)
+	}
+}

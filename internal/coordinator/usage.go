@@ -12,6 +12,8 @@ type UsageSnapshot struct {
 	OutputTokens        int64   `json:"output_tokens"`
 	CachedTokens        int64   `json:"cached_tokens"`
 	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	ThinkingTokens      int64   `json:"thinking_tokens,omitempty"`
+	StepInputTokens     int64   `json:"step_input_tokens,omitempty"`
 	CostUSD             float64 `json:"cost_usd"`
 	Model               string  `json:"model,omitempty"`
 	EventsCount         int     `json:"events_count"`
@@ -22,16 +24,17 @@ type UsageSnapshot struct {
 // without double-counting intermediate assistant turns against cumulative result summaries
 // or replayed chunks sharing the same message/turn identifier.
 type UsageAccumulator struct {
-	mu            sync.Mutex
-	parser        string
-	model         string
-	prior         UsageSnapshot
-	byID          map[string]TokenUsage
-	idOrder       []string
-	anonSteps     []TokenUsage
-	hasCumulative bool
-	cumulative    TokenUsage
-	eventsCount   int
+	mu                  sync.Mutex
+	parser              string
+	model               string
+	prior               UsageSnapshot
+	byID                map[string]TokenUsage
+	idOrder             []string
+	anonSteps           []TokenUsage
+	hasCumulative       bool
+	cumulative          TokenUsage
+	lastStepInputTokens int64
+	eventsCount         int
 }
 
 // NewUsageAccumulator constructs a thread-safe UsageAccumulator for a parser profile.
@@ -73,7 +76,7 @@ func (a *UsageAccumulator) addLocked(raw TokenUsage) {
 	if u.Model != "" {
 		a.model = u.Model
 	}
-	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 && u.CacheCreationTokens == 0 && u.CostUSD == 0 {
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 && u.CacheCreationTokens == 0 && u.ThinkingTokens == 0 && u.CostUSD == 0 {
 		return
 	}
 	a.eventsCount++
@@ -83,15 +86,23 @@ func (a *UsageAccumulator) addLocked(raw TokenUsage) {
 		return
 	}
 	if id := strings.TrimSpace(u.MessageID); id != "" {
+		merged := u
 		if prev, ok := a.byID[id]; ok {
-			a.byID[id] = mergeSameMessageUsage(prev, u)
+			merged = mergeSameMessageUsage(prev, u)
+			a.byID[id] = merged
 		} else {
-			a.byID[id] = u
+			a.byID[id] = merged
 			a.idOrder = append(a.idOrder, id)
+		}
+		if stepIn := stepInputSize(merged); stepIn > 0 {
+			a.lastStepInputTokens = stepIn
 		}
 		return
 	}
 	a.anonSteps = append(a.anonSteps, u)
+	if stepIn := stepInputSize(u); stepIn > 0 {
+		a.lastStepInputTokens = stepIn
+	}
 }
 
 // CommitSegment folds the active process segment into prior totals and resets per-process state.
@@ -107,6 +118,10 @@ func (a *UsageAccumulator) CommitSegment() {
 	a.prior.OutputTokens += seg.OutputTokens
 	a.prior.CachedTokens += seg.CachedTokens
 	a.prior.CacheCreationTokens += seg.CacheCreationTokens
+	a.prior.ThinkingTokens += seg.ThinkingTokens
+	if seg.StepInputTokens > 0 {
+		a.prior.StepInputTokens = seg.StepInputTokens
+	}
 	a.prior.CostUSD = roundUsageUSD(a.prior.CostUSD + seg.CostUSD)
 	a.prior.EventsCount += seg.EventsCount
 	a.prior.AuthoritativeResult = a.prior.AuthoritativeResult || seg.AuthoritativeResult
@@ -118,6 +133,7 @@ func (a *UsageAccumulator) CommitSegment() {
 	a.anonSteps = nil
 	a.hasCumulative = false
 	a.cumulative = TokenUsage{}
+	a.lastStepInputTokens = 0
 	a.eventsCount = 0
 }
 
@@ -129,11 +145,17 @@ func (a *UsageAccumulator) Snapshot() UsageSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	seg := a.segmentSnapshotLocked()
+	stepIn := seg.StepInputTokens
+	if stepIn == 0 {
+		stepIn = a.prior.StepInputTokens
+	}
 	out := UsageSnapshot{
 		InputTokens:         a.prior.InputTokens + seg.InputTokens,
 		OutputTokens:        a.prior.OutputTokens + seg.OutputTokens,
 		CachedTokens:        a.prior.CachedTokens + seg.CachedTokens,
 		CacheCreationTokens: a.prior.CacheCreationTokens + seg.CacheCreationTokens,
+		ThinkingTokens:      a.prior.ThinkingTokens + seg.ThinkingTokens,
+		StepInputTokens:     stepIn,
 		CostUSD:             roundUsageUSD(a.prior.CostUSD + seg.CostUSD),
 		Model:               firstNonEmpty(a.model, a.prior.Model),
 		EventsCount:         a.prior.EventsCount + seg.EventsCount,
@@ -150,6 +172,8 @@ func (a *UsageAccumulator) TokenUsage() TokenUsage {
 		OutputTokens:        s.OutputTokens,
 		CachedTokens:        s.CachedTokens,
 		CacheCreationTokens: s.CacheCreationTokens,
+		ThinkingTokens:      s.ThinkingTokens,
+		StepInputTokens:     s.StepInputTokens,
 		CostUSD:             s.CostUSD,
 		Model:               s.Model,
 	}
@@ -158,11 +182,11 @@ func (a *UsageAccumulator) TokenUsage() TokenUsage {
 // HasUsage reports whether any non-zero token or cost metric was observed.
 func (a *UsageAccumulator) HasUsage() bool {
 	s := a.Snapshot()
-	return s.InputTokens > 0 || s.OutputTokens > 0 || s.CachedTokens > 0 || s.CacheCreationTokens > 0 || s.CostUSD > 0
+	return s.InputTokens > 0 || s.OutputTokens > 0 || s.CachedTokens > 0 || s.CacheCreationTokens > 0 || s.ThinkingTokens > 0 || s.CostUSD > 0
 }
 
 func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
-	var stepIn, stepOut, stepCached, stepCacheCreate int64
+	var stepIn, stepOut, stepCached, stepCacheCreate, stepThinking int64
 	var stepCost float64
 	for _, id := range a.idOrder {
 		u := a.byID[id]
@@ -170,6 +194,7 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 		stepOut += u.OutputTokens
 		stepCached += u.CachedTokens
 		stepCacheCreate += u.CacheCreationTokens
+		stepThinking += u.ThinkingTokens
 		stepCost += u.CostUSD
 	}
 	for _, u := range a.anonSteps {
@@ -177,6 +202,7 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 		stepOut += u.OutputTokens
 		stepCached += u.CachedTokens
 		stepCacheCreate += u.CacheCreationTokens
+		stepThinking += u.ThinkingTokens
 		stepCost += u.CostUSD
 	}
 	if !a.hasCumulative {
@@ -185,6 +211,8 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 			OutputTokens:        stepOut,
 			CachedTokens:        stepCached,
 			CacheCreationTokens: stepCacheCreate,
+			ThinkingTokens:      stepThinking,
+			StepInputTokens:     a.lastStepInputTokens,
 			CostUSD:             roundUsageUSD(stepCost),
 			Model:               a.model,
 			EventsCount:         a.eventsCount,
@@ -196,9 +224,10 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 	resOut := a.cumulative.OutputTokens
 	resCached := a.cumulative.CachedTokens
 	resCacheCreate := a.cumulative.CacheCreationTokens
-	hasCumTokens := resIn > 0 || resOut > 0 || resCached > 0 || resCacheCreate > 0
+	resThinking := a.cumulative.ThinkingTokens
+	hasCumTokens := resIn > 0 || resOut > 0 || resCached > 0 || resCacheCreate > 0 || resThinking > 0
 	if !hasCumTokens {
-		resIn, resOut, resCached, resCacheCreate = stepIn, stepOut, stepCached, stepCacheCreate
+		resIn, resOut, resCached, resCacheCreate, resThinking = stepIn, stepOut, stepCached, stepCacheCreate, stepThinking
 	} else {
 		if resCached == 0 && stepCached > 0 {
 			resCached = stepCached
@@ -206,21 +235,37 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 		if resCacheCreate == 0 && stepCacheCreate > 0 {
 			resCacheCreate = stepCacheCreate
 		}
+		if resThinking == 0 && stepThinking > 0 {
+			resThinking = stepThinking
+		}
 	}
 	resCost := a.cumulative.CostUSD
 	if resCost == 0 {
 		resCost = stepCost
+	}
+	lastStep := a.lastStepInputTokens
+	if lastStep == 0 {
+		lastStep = stepInputSize(a.cumulative)
 	}
 	return UsageSnapshot{
 		InputTokens:         resIn,
 		OutputTokens:        resOut,
 		CachedTokens:        resCached,
 		CacheCreationTokens: resCacheCreate,
+		ThinkingTokens:      resThinking,
+		StepInputTokens:     lastStep,
 		CostUSD:             roundUsageUSD(resCost),
 		Model:               a.model,
 		EventsCount:         a.eventsCount,
 		AuthoritativeResult: true,
 	}
+}
+
+func stepInputSize(u TokenUsage) int64 {
+	if u.StepInputTokens > 0 {
+		return u.StepInputTokens
+	}
+	return u.InputTokens
 }
 
 func sanitizeTokenUsage(u TokenUsage) TokenUsage {
@@ -236,6 +281,12 @@ func sanitizeTokenUsage(u TokenUsage) TokenUsage {
 	if u.CacheCreationTokens < 0 {
 		u.CacheCreationTokens = 0
 	}
+	if u.ThinkingTokens < 0 {
+		u.ThinkingTokens = 0
+	}
+	if u.StepInputTokens < 0 {
+		u.StepInputTokens = 0
+	}
 	if math.IsNaN(u.CostUSD) || math.IsInf(u.CostUSD, 0) || u.CostUSD < 0 {
 		u.CostUSD = 0
 	}
@@ -249,6 +300,8 @@ func mergeSameMessageUsage(prev, next TokenUsage) TokenUsage {
 		OutputTokens:        max(prev.OutputTokens, next.OutputTokens),
 		CachedTokens:        max(prev.CachedTokens, next.CachedTokens),
 		CacheCreationTokens: max(prev.CacheCreationTokens, next.CacheCreationTokens),
+		ThinkingTokens:      max(prev.ThinkingTokens, next.ThinkingTokens),
+		StepInputTokens:     max(prev.StepInputTokens, next.StepInputTokens),
 		CostUSD:             max(prev.CostUSD, next.CostUSD),
 		MessageID:           prev.MessageID,
 		Model:               firstNonEmpty(next.Model, prev.Model),
@@ -268,6 +321,12 @@ func mergeCumulativeUsage(prev, next TokenUsage) TokenUsage {
 	}
 	if next.CacheCreationTokens > 0 {
 		out.CacheCreationTokens = max(prev.CacheCreationTokens, next.CacheCreationTokens)
+	}
+	if next.ThinkingTokens > 0 {
+		out.ThinkingTokens = max(prev.ThinkingTokens, next.ThinkingTokens)
+	}
+	if next.StepInputTokens > 0 {
+		out.StepInputTokens = max(prev.StepInputTokens, next.StepInputTokens)
 	}
 	if next.CostUSD > 0 {
 		out.CostUSD = max(prev.CostUSD, next.CostUSD)
@@ -291,20 +350,27 @@ func extractTokenUsage(obj map[string]any) *TokenUsage {
 	u := firstMapField(obj, "usage", "usage_metadata", "usageMetadata", "token_usage")
 	inTok, hasIn := firstIntField(u, "input_tokens", "prompt_tokens", "promptTokenCount", "inputTokenCount")
 	outTok, hasOut := firstIntField(u, "output_tokens", "completion_tokens", "candidatesTokenCount", "outputTokenCount")
-	cachedTok, hasCached := firstIntField(u, "cached_tokens", "cached_input_tokens", "cache_read_input_tokens", "cachedContentTokenCount")
+	cachedTok, hasCached := firstIntField(u, "cached_tokens", "cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens", "cachedContentTokenCount")
 	cacheCreateTok, hasCacheCreate := firstIntField(u, "cache_creation_input_tokens")
+	thinkingTok, hasThinking := firstIntField(u, "thinking_tokens", "thoughtsTokenCount", "reasoning_tokens")
 	cost, hasCost := floatField(obj, "total_cost_usd", "cost_usd")
 	if !hasCost && u != nil {
 		cost, hasCost = floatField(u, "total_cost_usd", "cost_usd")
 	}
-	if !hasIn && !hasOut && !hasCached && !hasCacheCreate && !hasCost {
+	if !hasIn && !hasOut && !hasCached && !hasCacheCreate && !hasThinking && !hasCost {
 		return nil
+	}
+	stepIn := max(inTok, 0)
+	if _, hasAnthropicRead := intField(u, "cache_read_input_tokens"); hasAnthropicRead || hasCacheCreate {
+		stepIn += max(cachedTok, 0) + max(cacheCreateTok, 0)
 	}
 	return &TokenUsage{
 		InputTokens:         max(inTok, 0),
 		OutputTokens:        max(outTok, 0),
 		CachedTokens:        max(cachedTok, 0),
 		CacheCreationTokens: max(cacheCreateTok, 0),
+		ThinkingTokens:      max(thinkingTok, 0),
+		StepInputTokens:     stepIn,
 		CostUSD:             max(cost, 0),
 		Model:               extractEventModel(obj),
 	}

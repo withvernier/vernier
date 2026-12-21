@@ -457,4 +457,41 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
 	if !sawTool || !sawDelta || !sawResult {
 		t.Fatalf("OnEvent missed expected events: tool=%v delta=%v result=%v (total=%d)", sawTool, sawDelta, sawResult, len(events))
 	}
+	if res.Ledger.SchemaVersion != RunLedgerSchemaVersion || res.Ledger.Coverage != LedgerCoverageFull || res.Ledger.ToolCallsTotal != 1 {
+		t.Fatalf("unexpected ChiefExecResult.Ledger: %+v", res.Ledger)
+	}
+}
+
+func TestShouldCompactSessionWithRot(t *testing.T) {
+	t.Parallel()
+	// Healthy state stays below compaction thresholds.
+	if compact, reason := ShouldCompactSessionWithRot(3, 20, 5000, 200000, ChiefRotState{
+		ConsecutiveParseErrors: 1, RejectedCards: 1, TotalCards: 3, DeniedActions: 4, IdenticalToolLoops: 4,
+		StepInputTokens: 150000, ContextWindowTokens: 200000,
+	}); compact {
+		t.Fatalf("unexpected compaction below thresholds: reason=%q", reason)
+	}
+
+	cases := []struct {
+		name               string
+		turn, maxT, tok, m int
+		rot                ChiefRotState
+	}{
+		{"turn limit", 20, 20, 100, 200000, ChiefRotState{}},
+		{"token budget", 2, 20, 200000, 200000, ChiefRotState{}},
+		{"parse errors", 2, 20, 1000, 200000, ChiefRotState{ConsecutiveParseErrors: 2}},
+		{"rejected cards ratio", 2, 20, 1000, 200000, ChiefRotState{RejectedCards: 2, TotalCards: 4}},
+		{"denied actions", 2, 20, 1000, 200000, ChiefRotState{DeniedActions: 5}},
+		{"identical tool loops", 2, 20, 1000, 200000, ChiefRotState{IdenticalToolLoops: 5}},
+		{"context window 80pct", 2, 20, 1000, 200000, ChiefRotState{StepInputTokens: 160000, ContextWindowTokens: 200000}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			compact, reason := ShouldCompactSessionWithRot(tc.turn, tc.maxT, tc.tok, tc.m, tc.rot)
+			if !compact || reason == "" {
+				t.Fatalf("expected compaction for %s, got compact=%v reason=%q", tc.name, compact, reason)
+			}
+		})
+	}
 }

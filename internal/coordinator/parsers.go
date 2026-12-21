@@ -46,10 +46,24 @@ type TokenUsage struct {
 	OutputTokens        int64   `json:"output_tokens,omitempty"`
 	CachedTokens        int64   `json:"cached_tokens,omitempty"`
 	CacheCreationTokens int64   `json:"cache_creation_tokens,omitempty"`
+	ThinkingTokens      int64   `json:"thinking_tokens,omitempty"`
+	StepInputTokens     int64   `json:"step_input_tokens,omitempty"`
 	CostUSD             float64 `json:"cost_usd,omitempty"`
 	Cumulative          bool    `json:"cumulative,omitempty"`
 	MessageID           string  `json:"message_id,omitempty"`
 	Model               string  `json:"model,omitempty"`
+}
+
+// ToolEvent carries normalized structured metadata for a tool invocation or result.
+type ToolEvent struct {
+	CallID   string   `json:"call_id,omitempty"`
+	Action   string   `json:"action,omitempty"` // "read" | "write" | "exec" | "search" | "other"
+	ToolName string   `json:"tool_name,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
+	Command  string   `json:"command,omitempty"`
+	ExitCode *int     `json:"exit_code,omitempty"`
+	Denied   bool     `json:"denied,omitempty"`
+	DenyCode string   `json:"deny_code,omitempty"`
 }
 
 // ParsedEvent is a normalized event extracted from a single stdout/stderr line.
@@ -66,6 +80,7 @@ type ParsedEvent struct {
 	IsError   bool        `json:"is_error,omitempty"`
 	Done      bool        `json:"done,omitempty"`
 	Usage     *TokenUsage `json:"usage,omitempty"`
+	Tool      *ToolEvent  `json:"tool,omitempty"`
 
 	response    *string
 	responseErr error
@@ -266,24 +281,7 @@ func parseCodexItemEvent(ev *ParsedEvent, evType string, obj map[string]any) {
 		}
 		ev.Kind = EventText
 	case "command_execution", "mcp_tool_call", "file_change", "tool_call":
-		ev.ToolName = firstNonEmpty(stringField(item, "tool"), stringField(item, "name"), itemType)
-		detail := firstNonEmpty(stringField(item, "command"), stringField(item, "path"), stringField(item, "server"), ev.ToolName)
-		if evType == "item.completed" {
-			ev.Kind = EventToolEnd
-			if code, ok := intField(item, "exit_code"); ok && code != 0 {
-				ev.IsError = true
-				ev.Summary = truncateSummary(fmt.Sprintf("%s failed (exit=%d)", detail, code))
-				return
-			}
-			if strings.EqualFold(stringField(item, "status"), "failed") {
-				ev.IsError = true
-			}
-		} else if evType == "item.updated" {
-			ev.Kind = EventProgress
-		} else {
-			ev.Kind = EventToolStart
-		}
-		ev.Summary = truncateSummary(detail)
+		parseCodexToolItem(ev, evType, itemType, item)
 	default:
 		ev.Kind = EventProgress
 		ev.Summary = truncateSummary(firstNonEmpty(stringField(item, "text"), itemType, evType))
@@ -334,13 +332,7 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 		ev.Model = model
 		ev.Summary = truncateSummary(strings.TrimSpace(fmt.Sprintf("init %s", model)))
 	case "step_update":
-		step := firstNonEmpty(
-			stringField(obj, "status"),
-			stringField(obj, "step"),
-			stringField(mapField(obj, "step_update"), "status"),
-			stringField(mapField(obj, "step_update"), "step"),
-		)
-		ev.Summary = truncateSummary(strings.TrimSpace(fmt.Sprintf("step_update %s", step)))
+		parseAgyStepUpdate(&ev, obj)
 	case "stream_event":
 		parseClaudeStreamEvent(&ev, obj)
 	case "assistant":

@@ -100,16 +100,20 @@ func assertACPLifecycleEvents(t *testing.T, mu *sync.Mutex, events []ParsedEvent
 	defer mu.Unlock()
 
 	var (
-		sawSession     bool
-		sawDelta       bool
-		sawToolStart   bool
-		sawToolEnd     bool
-		sawResult      bool
-		sawEnvChecked  bool
-		sawGateLog     bool
-		sawLoopLog     bool
-		sawScopeLog    bool
-		sawShellLog    bool
+		sawSession    bool
+		sawDelta      bool
+		sawToolStart  bool
+		sawToolEnd    bool
+		sawToolPath   bool
+		sawResult     bool
+		sawEnvChecked bool
+		sawGateLog    bool
+		sawLoopLog    bool
+		sawScopeLog   bool
+		sawShellLog   bool
+		deniedScopeEv bool
+		deniedShellEv bool
+		deniedLoopEv  bool
 	)
 	for _, ev := range events {
 		if ev.SessionID == "acp-sess-851" {
@@ -123,9 +127,22 @@ func assertACPLifecycleEvents(t *testing.T, mu *sync.Mutex, events []ParsedEvent
 		}
 		if ev.Kind == EventToolStart {
 			sawToolStart = true
+			if ev.Tool != nil && ev.Tool.Action == "write" && len(ev.Tool.Paths) > 0 && ev.Tool.Paths[0] == "internal/coordinator/runner_acp.go" {
+				sawToolPath = true
+			}
 		}
 		if ev.Kind == EventToolEnd {
 			sawToolEnd = true
+		}
+		if ev.Tool != nil && ev.Tool.Denied {
+			switch ev.Tool.DenyCode {
+			case acp.ReasonPathOutsideScope:
+				deniedScopeEv = true
+			case acp.ReasonShellWriteBlocked:
+				deniedShellEv = true
+			case acp.ReasonLoopDetected:
+				deniedLoopEv = true
+			}
 		}
 		if ev.Kind == EventResult && ev.Done {
 			sawResult = true
@@ -145,9 +162,12 @@ func assertACPLifecycleEvents(t *testing.T, mu *sync.Mutex, events []ParsedEvent
 			sawLoopLog = true
 		}
 	}
-	if !sawSession || !sawDelta || !sawToolStart || !sawToolEnd || !sawResult {
-		t.Fatalf("missing expected ACP events: session=%v delta=%v toolStart=%v toolEnd=%v result=%v events=%+v",
-			sawSession, sawDelta, sawToolStart, sawToolEnd, sawResult, events)
+	if !sawSession || !sawDelta || !sawToolStart || !sawToolEnd || !sawToolPath || !sawResult {
+		t.Fatalf("missing expected ACP events: session=%v delta=%v toolStart=%v toolEnd=%v toolPath=%v result=%v events=%+v",
+			sawSession, sawDelta, sawToolStart, sawToolEnd, sawToolPath, sawResult, events)
+	}
+	if !deniedScopeEv || !deniedShellEv || !deniedLoopEv {
+		t.Fatalf("missing structured gatekeeper deny events in OnEvent: scope=%v shell=%v loop=%v", deniedScopeEv, deniedShellEv, deniedLoopEv)
 	}
 	if !sawEnvChecked {
 		t.Fatalf("expected stripped env and VRN_TASK in ACP delta, events=%+v", events)
@@ -412,6 +432,8 @@ func handleHelperACPPrompt(mode string, msg helperRPCFrame, sc *bufio.Scanner, e
 		Kind:          "edit",
 		Title:         "Edit runner_acp.go",
 		Status:        "in_progress",
+		Locations:     []acp.ToolCallLocation{{Path: "internal/coordinator/runner_acp.go", Line: 10}},
+		RawInput:      json.RawMessage(`{"path":"internal/coordinator/runner_acp.go"}`),
 	})
 
 	if !runHelperPermissionChecks(sc, enc) {
