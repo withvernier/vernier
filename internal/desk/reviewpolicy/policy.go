@@ -48,6 +48,7 @@ type PolicyRule struct {
 
 // RiskPolicy holds the Effective risk classification and pair escalation policy.
 type RiskPolicy struct {
+	Project                ProjectConfig
 	Erosion                openspec.ErosionPolicy
 	Profile, PlanPreflight string
 	Thresholds             PolicyThresholds
@@ -59,6 +60,7 @@ type RiskPolicy struct {
 }
 
 type rawPolicyFile struct {
+	Project       ProjectConfig           `yaml:"project"`
 	Erosion       openspec.ErosionPolicy  `yaml:"erosion"`
 	Worktree      eval.WorktreePolicy     `yaml:"worktree"`
 	Version       int                     `yaml:"version"`
@@ -90,6 +92,7 @@ type rawPolicyRuleConfig struct {
 // DefaultRiskPolicy returns the built-in standard policy with non-downgradable security floor.
 func DefaultRiskPolicy() RiskPolicy {
 	return RiskPolicy{
+		Project:    DefaultProjectConfig(),
 		Profile:    DefaultPolicyProfile,
 		Thresholds: StandardPolicyThresholds(),
 		Rules:      builtInFloorRules(),
@@ -188,6 +191,7 @@ func FailClosedPolicy(err error) RiskPolicy {
 		msg = err.Error()
 	}
 	return RiskPolicy{
+		Project:    DefaultProjectConfig(),
 		Profile:    FailClosedPolicyProfile,
 		Thresholds: StrictPolicyThresholds(),
 		Rules:      builtInFloorRules(),
@@ -256,6 +260,10 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 		return RiskPolicy{}, fmt.Errorf("неизвестный профиль политики %q (допустимы: standard, strict)", cfg.Profile)
 	}
 
+	projectCfg, err := ParseProjectConfig(cfg.Project)
+	if err != nil {
+		return RiskPolicy{}, err
+	}
 	if _, _, err := cfg.Erosion.Resolve(); err != nil {
 		return RiskPolicy{}, err
 	}
@@ -276,6 +284,7 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 		return RiskPolicy{}, err
 	}
 	return RiskPolicy{
+		Project:          projectCfg,
 		Profile:          profileName,
 		Erosion:          cfg.Erosion,
 		PlanPreflight:    planPreflight,
