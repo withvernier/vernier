@@ -157,6 +157,9 @@ func (a *Service) inspectOnboardingRunners(
 	for _, d := range detected {
 		seen[d.ID] = true
 		_, configured := runnersCfg.Profiles[d.ID]
+		if d.Builtin && coordinator.IsACPProfile(d.Profile) && !d.Available && !configured && !d.Default {
+			continue
+		}
 		ver := ""
 		if d.Available && d.ResolvedPath != "" {
 			ver = probeFn(ctx, d.ResolvedPath)
@@ -274,11 +277,18 @@ func (a *Service) seedRunnersConfig(
 		EnvAllow: coordinator.DefaultEnvAllow(),
 	}
 
-	seeded := make([]string, 0, 4)
+	seedOrder := []string{
+		"codex", "claude", "agy", "gemini",
+		"agy-acp", "gemini-acp", "claude-acp", "codex-acp", "opencode-acp",
+	}
+	seeded := make([]string, 0, len(seedOrder))
 	firstDetected := ""
 	changed := !existed
-	for _, id := range []string{"codex", "claude", "agy", "gemini"} {
-		prof := builtins[id]
+	for _, id := range seedOrder {
+		prof, ok := builtins[id]
+		if !ok {
+			continue
+		}
 		if _, err := lookFn(prof.Binary); err != nil {
 			continue
 		}

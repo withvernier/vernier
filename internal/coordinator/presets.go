@@ -11,7 +11,16 @@ import (
 	"time"
 )
 
-var builtinPresetOrder = []string{"codex", "claude", "agy"}
+var builtinPresetOrder = []string{
+	"codex",
+	"claude",
+	"agy",
+	"agy-acp",
+	"gemini-acp",
+	"claude-acp",
+	"codex-acp",
+	"opencode-acp",
+}
 
 // DefaultEnvAllow returns the safe allowlist of environment variables forwarded to child CLI agents.
 // Operator and connector tokens are never included.
@@ -19,7 +28,8 @@ func DefaultEnvAllow() []string {
 	return []string{"PATH", "HOME", "TERM", "LANG", "LC_ALL", "USER", "SHELL", "TMPDIR"}
 }
 
-// BuiltinPresets returns the built-in headless CLI presets for codex, claude, and agy.
+// BuiltinPresets returns the built-in CLI and ACP runner presets.
+// ACP presets omit permission bypass flags because acp.Gatekeeper mediates tool approvals.
 func BuiltinPresets() map[string]RunnerProfile {
 	allow := DefaultEnvAllow()
 	return map[string]RunnerProfile{
@@ -45,6 +55,44 @@ func BuiltinPresets() map[string]RunnerProfile {
 			Args:       []string{"--dangerously-skip-permissions", "--output-format", "stream-json", "-p={{prompt}}"},
 			Parser:     ParserClaudeJSONL,
 			PromptMode: PromptModeArg,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"agy-acp": {
+			Label:      "Antigravity ACP (agy acp)",
+			Binary:     "agy",
+			Args:       []string{"acp", "--stdio"},
+			Parser:     ParserACP,
+			PromptMode: PromptModeACP,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"gemini-acp": {
+			Label:      "Gemini CLI ACP (gemini --acp)",
+			Binary:     "gemini",
+			Args:       []string{"--acp"},
+			Parser:     ParserACP,
+			PromptMode: PromptModeACP,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"claude-acp": {
+			Label:      "Claude Code ACP (claude-agent-acp)",
+			Binary:     "claude-agent-acp",
+			Parser:     ParserACP,
+			PromptMode: PromptModeACP,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"codex-acp": {
+			Label:      "Codex ACP (codex-acp)",
+			Binary:     "codex-acp",
+			Parser:     ParserACP,
+			PromptMode: PromptModeACP,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"opencode-acp": {
+			Label:      "OpenCode ACP (opencode acp)",
+			Binary:     "opencode",
+			Args:       []string{"acp"},
+			Parser:     ParserACP,
+			PromptMode: PromptModeACP,
 			EnvAllow:   slices.Clone(allow),
 		},
 	}

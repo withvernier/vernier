@@ -11,7 +11,7 @@ import (
 func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 	t.Parallel()
 	presets := BuiltinPresets()
-	wantIDs := []string{"codex", "claude", "agy"}
+	wantIDs := []string{"codex", "claude", "agy", "agy-acp", "gemini-acp", "claude-acp", "codex-acp", "opencode-acp"}
 	if !slices.Equal(builtinPresetOrder, wantIDs) {
 		t.Fatalf("expected built-in runner order %v, got %v", wantIDs, builtinPresetOrder)
 	}
@@ -241,5 +241,82 @@ func TestDetectRunnersMarksACPProfileHooksReadyWithoutDiskHooks(t *testing.T) {
 		if r.ID == "acp-agent" && (!r.HookSupported || r.HookStatus != HookStatusReady) {
 			t.Fatalf("acp-agent with empty projectDir: got supported=%v status=%q", r.HookSupported, r.HookStatus)
 		}
+	}
+}
+
+func TestBuiltinACPPresetsUseGatekeeperWithoutBypassFlags(t *testing.T) {
+	t.Parallel()
+	presets := BuiltinPresets()
+	wantEnv := DefaultEnvAllow()
+
+	expected := []struct {
+		id     string
+		label  string
+		binary string
+		args   []string
+	}{
+		{id: "agy-acp", label: "Antigravity ACP (agy acp)", binary: "agy", args: []string{"acp", "--stdio"}},
+		{id: "gemini-acp", label: "Gemini CLI ACP (gemini --acp)", binary: "gemini", args: []string{"--acp"}},
+		{id: "claude-acp", label: "Claude Code ACP (claude-agent-acp)", binary: "claude-agent-acp", args: nil},
+		{id: "codex-acp", label: "Codex ACP (codex-acp)", binary: "codex-acp", args: nil},
+		{id: "opencode-acp", label: "OpenCode ACP (opencode acp)", binary: "opencode", args: []string{"acp"}},
+	}
+
+	for _, tc := range expected {
+		prof, ok := presets[tc.id]
+		if !ok {
+			t.Fatalf("missing built-in ACP preset %q", tc.id)
+		}
+		if !IsACPProfile(prof) || prof.Parser != ParserACP || prof.PromptMode != PromptModeACP {
+			t.Fatalf("%s: expected ACP profile, got parser=%q prompt_mode=%q", tc.id, prof.Parser, prof.PromptMode)
+		}
+		if prof.Label != tc.label || prof.Binary != tc.binary || !slices.Equal(prof.Args, tc.args) {
+			t.Fatalf("%s: mismatch label=%q binary=%q args=%v", tc.id, prof.Label, prof.Binary, prof.Args)
+		}
+		if slices.Contains(prof.Args, "--dangerously-skip-permissions") || slices.Contains(prof.Args, "--full-auto") {
+			t.Fatalf("%s: ACP preset must not include permission bypass flags, got %v", tc.id, prof.Args)
+		}
+		if !slices.Equal(prof.EnvAllow, wantEnv) {
+			t.Fatalf("%s: expected EnvAllow %v, got %v", tc.id, wantEnv, prof.EnvAllow)
+		}
+	}
+
+	detected := DetectRunners(DefaultRunnersConfig(), func(name string) (string, error) {
+		return "/usr/local/bin/" + name, nil
+	}, t.TempDir())
+	byID := make(map[string]DetectedRunner, len(detected))
+	for _, r := range detected {
+		byID[r.ID] = r
+	}
+	for _, tc := range expected {
+		got, ok := byID[tc.id]
+		if !ok {
+			t.Fatalf("missing detected ACP runner %q", tc.id)
+		}
+		if !got.Builtin || !got.Available || !got.HookSupported || got.HookStatus != HookStatusReady {
+			t.Fatalf("%s: expected builtin available ready ACP runner, got %+v", tc.id, got)
+		}
+	}
+
+	idBase, profBase, ok := ResolveProfile(DefaultRunnersConfig(), "", func(name string) (string, error) {
+		switch name {
+		case "agy", "gemini", "claude-agent-acp":
+			return "/usr/local/bin/" + name, nil
+		default:
+			return "", errors.New("not found")
+		}
+	})
+	if !ok || idBase != "agy" || IsACPProfile(profBase) {
+		t.Fatalf("expected ResolveProfile to prefer base CLI preset agy, got id=%q ok=%v prof=%+v", idBase, ok, profBase)
+	}
+
+	idACP, profACP, ok := ResolveProfile(DefaultRunnersConfig(), "", func(name string) (string, error) {
+		if name == "gemini" {
+			return "/usr/local/bin/gemini", nil
+		}
+		return "", errors.New("not found")
+	})
+	if !ok || idACP != "gemini-acp" || !IsACPProfile(profACP) {
+		t.Fatalf("expected ResolveProfile to fall back to gemini-acp when base CLI binaries are absent, got id=%q ok=%v prof=%+v", idACP, ok, profACP)
 	}
 }
