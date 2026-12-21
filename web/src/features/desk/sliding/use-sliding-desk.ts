@@ -226,7 +226,6 @@ export function useSlidingDesk(props: SlidingDeskProps) {
     entities: props.entities,
     docs: props.docs,
     realityGraph: props.realityGraph,
-    graphLens: props.graphLens,
     sheets: props.sheets,
     onFocusSheet: props.onFocusSheet,
     onStackEntitySheet: props.onStackEntitySheet,

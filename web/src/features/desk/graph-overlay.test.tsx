@@ -563,7 +563,6 @@ describe("GraphOverlay interactions, honest states, legend sync, and staged Esca
             sheets={[]}
             focusedSheetId=""
             lens="work"
-            onLensChange={() => {}}
             onClose={() => {}}
             onSelectNode={() => {}}
           />,

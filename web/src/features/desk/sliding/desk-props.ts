@@ -5,7 +5,7 @@ import type { KnowledgeDoc, RiskLevel } from "@/data/mock-desk-types";
 import { type StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { type DeskNavigator } from "@/lib/nav-graph";
-import { type GraphLens, type RealityGraph } from "@/lib/reality-graph";
+import { type RealityGraph } from "@/lib/reality-graph";
 import { type StreamEntity } from "@/lib/stream-items";
 import { type DeskSheet } from "./desk-sheets";
 
@@ -14,8 +14,6 @@ export interface SlidingDeskProps {
   entities: StreamEntity[];
   docs: KnowledgeDoc[];
   realityGraph: RealityGraph;
-  graphLens?: GraphLens;
-  onGraphLensChange?: (lens: GraphLens) => void;
   onOpenGraph?: () => void;
   sheets: DeskSheet[];
   focusedSheetId: string;

@@ -9,7 +9,7 @@ import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { DeskNavContext } from "@/lib/nav-graph";
-import { buildRealityGraph, type GraphLens } from "@/lib/reality-graph";
+import { buildRealityGraph } from "@/lib/reality-graph";
 import { buildStreamEntities, reuseUnchangedEntities, type StreamEntity } from "@/lib/stream-items";
 import { dismissBootSplash } from "./app/boot-splash";
 import {
@@ -209,9 +209,6 @@ function useAppWorkspace() {
   const [query, setQuery] = React.useState("");
   const [levels, setLevels] = React.useState<DecisionLevel[]>([]);
   const [risks, setRisks] = React.useState<RiskLevel[]>([]);
-  const [graphLens, setGraphLens] = React.useState<GraphLens | undefined>(
-    undefined,
-  );
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [uiUpdateAvailable, setUiUpdateAvailable] = React.useState(hasUIUpdate);
@@ -278,8 +275,6 @@ function useAppWorkspace() {
     setLevels,
     risks,
     setRisks,
-    graphLens,
-    setGraphLens,
     newTaskOpen,
     setNewTaskOpen,
     shortcutsOpen,

@@ -7,7 +7,7 @@ import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
-import type { GraphLens, GraphNode, RealityGraph } from "@/lib/reality-graph";
+import type { GraphNode, RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
 
 type BunImportMeta = ImportMeta & {
@@ -163,8 +163,6 @@ export interface DeskOverlayStageProps {
   isLive: boolean;
   isInboxZero: boolean;
   realityGraph: RealityGraph;
-  graphLens?: GraphLens;
-  onGraphLensChange?: (next: GraphLens) => void;
   onFocusSheet: (sheetId: string) => void;
   onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void;
@@ -200,7 +198,7 @@ function renderOverlayContent(
 ): React.ReactNode {
   const {
     mode, onClose, sheets, focusedSheetId, entities, docs, openDocIds,
-    isLive, realityGraph, graphLens, onGraphLensChange,
+    isLive, realityGraph,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
     onOpenEntityFromOverlay, onOpenDocFromOverlay, chiefChatDraft, onChiefChatDraftChange,
   } = props;
@@ -254,7 +252,7 @@ function renderOverlayContent(
     <React.Suspense fallback={<OverlayLoadingFallback label={tr("overlay.loadingGraph")} />}>
       <LazyGraphOverlay
         embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
-        entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
+        entities={entities} docs={docs}
         onClose={onClose} onSelectNode={onSelectGraphNode}
         onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
       />
