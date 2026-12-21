@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 33 решения: все 33 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012, ADR-0017, ADR-0021 и ADR-0024 дополнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031, ADR-0032 и ADR-0033). Приёмка реализации задачи сама по себе не меняет статус ADR.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 35 решений: все 35 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012, ADR-0017, ADR-0021 и ADR-0024 дополнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031, ADR-0032, ADR-0033, ADR-0034 и ADR-0035). Приёмка реализации задачи сама по себе не меняет статус ADR.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -37,6 +37,8 @@
 | [ADR-0031](ADR-0031-desk-package-boundaries.md) | `accepted` | Как выделять пакеты Desk, сохраняя общую транзакцию и изоляцию тестовых баз |
 | [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | `accepted` | Поэтапное внедрение транспорта Agent Client Protocol (ACP) и листового stdlib-клиента Координатора |
 | [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md) | `accepted` | Принцип A0-as-Oracle, роль LLM-as-Advisor и blameless Escape Hatch `spec_test_conflict` |
+| [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md) | `accepted` | Когнитивная эргономика надзора: телеметрия Review Fatigue в `TodayShiftOverlay`, Architectural Flow Order и баннер `Intent vs. Diff Drift` |
+| [ADR-0035](ADR-0035-wave-conventions-and-dag-scheduling.md) | `accepted` | Протокол координации параллельных волн: `Shared Convention Block`, диагностика перекрытий (`exact`/`nested`/`glob`) и DAG-слои |
 
 ## Когда создавать запись
 
@@ -52,6 +54,8 @@
 
 | Решение | Где проходит граница | Проверка |
 |---|---|---|
+| [ADR-0035](ADR-0035-wave-conventions-and-dag-scheduling.md) | [Конвенции и диагностика волн](../../internal/desk/runtime/wave_convention.go) строят детерминированный `Shared Convention Block`, проверяют перекрытия `exact`/`nested`/`glob` и раскладывают конфликты на DAG-слои до [транзакции волны](../../internal/desk/transaction/wave.go). | [Тесты волн](../../internal/desk/runtime/wave_convention_test.go) и [транзакционные тесты](../../internal/desk/transaction/wave_test.go) проверяют порядконезависимость блока, перекрытия и `SuggestedLayers`. |
+| [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md) | [Телеметрия смены](../../internal/desk/orchestration/reports/activity_timeline_oversight.go) вычисляет Review Fatigue без блокирующих модалок; [дифф-поток](../../web/src/features/desk/sheets/diff-flow-order.ts) сортирует слои и выявляет дрейф плана. | [Тесты oversight](../../internal/desk/orchestration/reports/activity_timeline_test.go) и [тесты Diff Flow](../../web/src/features/desk/sheets/diff-flow-order.test.tsx) проверяют пороги `rubber_stamp_risk`, `cooldown_recommended`, слои и `highRiskOutOfPlan`. |
 | [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md) | [Команда `ask`](../../internal/agentcli/deskcmd/cmd_ask.go) валидирует `-reason` и размечает `[spec_test_conflict]`; [команда `friction`](../../internal/agentcli/deskcmd/friction_cmd.go) принимает blameless-категорию `spec_test_conflict`. | [Тесты CLI](../../internal/agentcli/cmd_ask_test.go) проверяют `-reason spec_test_conflict`, отказ на невалидном `-reason` и `friction` с `spec_test_conflict`. |
 | [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | [Листовой ACP-клиент](../../internal/coordinator/acp/client.go) изолирован от Координатора и отклоняет запросы разрешений по умолчанию (fail-closed). | [Тесты клиента и подпроцесса](../../internal/coordinator/acp/client_test.go) проверяют отказ без обработчика, очистку секретов, завершение `-pgid` и отсутствие утечек горутин. |
 | [ADR-0030](ADR-0030-guided-onboarding-and-project-bootstrap.md) | [Диагностика проекта](../../internal/desk/orchestration/coordination/onboarding.go) отделена от его настройки. | [Запрос статуса](../../internal/desk/orchestration/coordination/onboarding_test.go) оставляет рабочее дерево чистым и домашний каталог теста пустым. |

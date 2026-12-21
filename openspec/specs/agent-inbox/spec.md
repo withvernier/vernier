@@ -203,9 +203,9 @@ CLI SHALL разделять операторские команды верхн�
 - **THEN** read-only операции разрешаются, а мутации отклоняются fail-closed (`deny`, или `ask` при `VRN_HOOK_UNBOUND_MAIN=ask`) с указанием открыть `vrn pair start` или `vrn agent start`
 - Test: `internal/agentcli/hook_test.go#TestHookPreToolFailClosedOnUnboundMain`
 
-### Requirement: Операторский режим vrn pair и монотонные волны Progent (vrn agent wave) с lineage-scoped taint
+### Requirement: Операторский режим vrn pair с автоматической эскалацией A2/A3
 
-Операторский CLI `vrn pair start|finish|abort` (`/api/pair/*`) SHALL быть доступен строго оператору (HTTP `403` для `X-VRN-Actor: agent`), открывать изолированный worktree-запуск с `session_mode="pair"` и автоматически эскалировать `finish` в A2/A3 Почту при изменении защищённых контрактов (`openspec/*`, `docs/adr/*`), высоком риске (`> 400` строк или `RiskHigh`), провале `test-guard`/проверок/`reflexion` или ручном `--escalate`, разрешая `--auto-merge` только для чистого fast-forward. Команда `vrn agent wave spawn|status` (`/api/waves/*`) SHALL допускать строго монотонное сужение `allowed_paths` родительского запуска в попарно непересекающиеся worktree-воркеры и распространять IFC taint в пределах линии запусков (`lineage-scoped`), не замораживая посторонние задачи.
+Операторский CLI `vrn pair start|finish|abort` (`/api/pair/*`) SHALL быть доступен строго оператору (HTTP `403` для `X-VRN-Actor: agent`), открывать изолированный worktree-запуск с `session_mode="pair"` и автоматически эскалировать `finish` в A2/A3 Почту при изменении защищённых контрактов (`openspec/*`, `docs/adr/*`), высоком риске (`> 400` строк или `RiskHigh`), провале `test-guard`/проверок/`reflexion` или ручном `--escalate`, разрешая `--auto-merge` только для чистого fast-forward.
 
 #### Scenario: Операторская граница vrn pair, auto-merge и автоматическая эскалация A2/A3
 
@@ -213,13 +213,6 @@ CLI SHALL разделять операторские команды верхн�
 - **THEN** агентские запросы отклоняются с HTTP `403`, чистая низкорисковая парная правка принимается и поддерживает `--auto-merge` fast-forward, а выход за scope, taint, правка `openspec/*`/`docs/adr/*`, высокий риск или провал проверок блокируют быстрое принятие или эскалируют результат в Почту
 - Test: `internal/desk/transaction/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge`
 - Test: `internal/desk/transaction/pair_test.go#TestPairFinishEscalationTaintScopeAndAbort`
-
-#### Scenario: Монотонное сужение Progent в vrn agent wave и lineage-scoped IFC taint
-
-- **WHEN** родительский запуск порождает волну воркеров через `vrn agent wave spawn` и один из запусков линии получает метку IFC taint
-- **THEN** попытки расширить `allowed_paths` сверх родителя или создать пересекающиеся области/worktree отклоняются, валидные попарно непересекающиеся воркеры получают суженные области и видны в `wave status`, а taint блокирует линию волны/родителя без заморозки несвязанных задач в том же проекте
-- Test: `internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`
-- Test: `internal/desk/transaction/taint_test.go#TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks`
 
 ### Requirement: Единый CLI Vernier (vrn и vrn agent) и операторский close
 
@@ -340,109 +333,21 @@ CLI SHALL создавать и проверять локальный JSON-че�
 - **THEN** в Desk поступает одно предложение с доказательствами выбранной находки, остальные записи остаются локальными
 - Test: `internal/agentcli/discovery_test.go#TestDiscoveryDraft`
 
-### Requirement: Событийный Event Coalescer с приоритетами P0..P3 и бюджетом вмешательств
+### Requirement: Принцип A0-as-Oracle и легитимный blameless Escape Hatch spec_test_conflict (ADR-0033)
 
-Компонент `coordinator` SHALL принимать поток событий Desk через Event Coalescer, схлопывать повторяющиеся события в пределах настраиваемого окна `coalesce_window_ms` (по умолчанию `3000ms`, верхний предел `15000ms`), выполнять немедленный сброс (`0ms`) для приоритета `P0` (`operator_message`, `taint`, `breaker_tripped`) и подавлять запуск хода Chief Coordinator при неизменном `state_digest` и отсутствии `operator_message`.
+Команды `vrn agent ask -reason spec_test_conflict` и `vrn agent friction -category spec_test_conflict` SHALL предоставлять агенту структурированный blameless-канал эскалации противоречий между OpenSpec, существующим тестом и требованием задачи без подгонки тестов, сохраняя детерминированный слой A0 конечным арбитром согласно [ADR-0033](../../../docs/adr/ADR-0033-a0-oracle-and-escape-hatch.md).
 
-#### Scenario: Схлопывание шторма событий P2/P3 и немедленный приоритет P0
+#### Scenario: Эскалация конфликта спецификации и теста через vrn agent ask -reason spec_test_conflict
 
-- **WHEN** за 1500ms поступает серия из 10 событий `mail`/`git` по одной задаче, а затем приходит событие приоритета `P0` (`taint` или `operator_message`)
-- **THEN** события `P2`/`P3` дедуплицируются по `(kind, entity_key)` в один батч со счётчиком `collapsed_count`, а событие `P0` немедленно закрывает окно ожидания и передаёт батч на синтез хода Chief Coordinator
-- Test: `internal/coordinator/coalescer_test.go#TestEventCoalescerStormDeduplicationAndP0ImmediateFlush`
+- **WHEN** агент вызывает `vrn agent ask -reason spec_test_conflict` либо передаёт неизвестное значение флага `-reason`
+- **THEN** CLI идемпотентно размечает тело вопроса структурированным маркером `[spec_test_conflict]` поверх существующего контракта `/api/action`, а невалидное значение `-reason` отклоняет до обращения к серверу
+- Test: `internal/agentcli/cmd_ask_test.go#TestAskReasonSpecTestConflict`
 
-#### Scenario: Подавление холостого хода при неизменном state_digest
+#### Scenario: Безоценочная фиксация конфликта через vrn agent friction -category spec_test_conflict
 
-- **WHEN** Event Coalescer получает фоновое событие `P3`, при котором вычисленный `state_digest` совпадает с `input_digest` последнего завершённого хода и в батче отсутствует `operator_message`
-- **THEN** Event Coalescer не запускает новый ход Chief Coordinator и не создаёт новых Action Cards
-- Test: `internal/coordinator/coalescer_test.go#TestEventCoalescerStateDigestQuietGuard`
-
-### Requirement: Выполнение Chief Coordinator на Per-Turn CLI Resume с эфемерным синтезом и границами Progent
-
-Сервер `vrn-desk` и компонент `coordinator` SHALL запускать Chief Coordinator серией ограниченных ходов (`turn`) через Per-Turn CLI Resume (`coordinator_session.cli_session_id`) с эфемерным пакетом контекста `CoordinatorTurnPacket <= 16 KiB`, очищенным окружением без `VRN_OPERATOR_TOKEN`/`VRN_CONNECTOR_TOKEN` и ролью `X-VRN-Actor: agent`. При достижении `max_turns_per_session` или ошибке возобновления CLI-сессии сервер MUST закрывать сессию со статусом `compacted`/`failed` и стартовать новую сессию со свёрткой активных задач и открытых карточек.
-
-#### Scenario: Сохранение cli_session_id и автоматическая свёртка при достижении лимита ходов
-
-- **WHEN** Chief Coordinator завершает `max_turns_per_session` ходов подряд в рамках одной `coordinator_session` либо внешний CLI возвращает ошибку на флаг `--resume`
-- **THEN** текущая запись `coordinator_session` переводится в `compacted` (или `failed`) с сохранением `compaction_summary`, а следующий ход запускается в новой сессии без потери открытых Action Cards
-- Test: `internal/coordinator/chief_test.go#TestChiefCompactionAndResumeArgs`
-- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefPerTurnResumeCompactionAndFallback`
-
-#### Scenario: Изоляция привилегий Chief Coordinator от операторских действий и записи в Git
-
-- **WHEN** процесс Chief Coordinator пытается вызвать операторский эндпоинт (`/api/coordinator/chief/*`, `/api/coordinator/cards/*/decide`, `/api/pair/*`, `/api/git/merge`) или прочитать переменную `VRN_OPERATOR_TOKEN`
-- **THEN** сервер отклоняет HTTP-запрос со статусом `403 Forbidden`, а `BuildAgentEnv` гарантирует отсутствие операторских и коннекторных токенов в окружении дочернего процесса
-- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefOperatorOnlyForbidden`
-- Test: `internal/coordinator/chief_test.go#TestChiefCLIExecutorResumeEphemeralAndEnvIsolation`
-
-### Requirement: Встроенный справочник навыка coordinator-chief.md в skills.FS и индексе SKILL.md
-
-Пакет `skills` SHALL встраивать справочник `skills/vernier/references/coordinator-chief.md` через `//go:embed all:vernier` и возвращать путь `references/coordinator-chief.md` в `skills.ListSkillFiles()`, а `skills/vernier/SKILL.md` MUST содержать явную ссылку на `references/coordinator-chief.md` в таблице справочников.
-
-#### Scenario: Проверка встраивания и индексации справочника coordinator-chief.md
-
-- **WHEN** выполняются `skills.ListSkillFiles()`, `skills.ReadFile("vernier/references/coordinator-chief.md")` и проверка ссылок в `skills/vernier/SKILL.md`
-- **THEN** справочник присутствует в отсортированном списке `skills.FS`, читается непустым UTF-8 документом и проиндексирован в `skills/vernier/SKILL.md` без сиротских файлов
-- Test: `skills/embed_test.go#TestListSkillFilesAndReadFile`
-
-### Requirement: Bounded IFC-Filtered pending_decisions and control_level in CoordinatorTurnPacket
-
-Components `coordinator` and `desk` SHALL include bounded `pending_decisions` and `safety.control_level` inside `CoordinatorTurnPacket` within the `<= 16 KiB` packet budget, and MUST structurally exclude all `confidentiality == "private"` records and raw `integrity == "untrusted"` bodies before serialization.
-
-#### Scenario: CoordinatorTurnPacket exposes eligible pending_decisions and current control_level
-- **WHEN** Desk builds a `CoordinatorTurnPacket` while open `A1`, `A2`, `A3`, or `A4` decision items exist on a public trusted task
-- **THEN** `CoordinatorTurnPacket.safety.control_level` contains the canonical control level (`a0`, `a1`, `a2`, `a3`, or `a4`), `pending_decisions` marks `A3` items non-delegable on `a0`–`a2` and delegable on `a3`/`a4` while keeping `A0` checks mandatory, and serialized packet size does not exceed `16384` bytes
-- Test: `internal/coordinator/chief_gate_test.go#TestChiefTurnPacketPendingDecisionsIFCAndBudget`
-- Test: `internal/desk/orchestration/coordination/coordinator_chief_gate_test.go#TestChiefPendingControlLevels`
-
-#### Scenario: Private records and raw untrusted bodies are excluded from pending_decisions
-- **WHEN** open items include a `confidentiality == "private"` letter or a quarantined `integrity == "untrusted"` external email body
-- **THEN** `pending_decisions` omits the private record and omits any raw untrusted body text, preserving 2D IFC isolation
-- Test: `internal/coordinator/chief_gate_test.go#TestChiefTurnPacketPendingDecisionsIFCAndBudget`
-
-### Requirement: Immediate Desk SSE Notification to Workers on Delegated Decision or Operator Override
-
-Component `desk` SHALL publish an immediate SSE event whenever Chief Coordinator executes a delegated `A1`/`A2` decision or an Operator overrides a delegated decision via `POST /api/coordinator/autonomy/override` so active `watch` and `wait` worker subscriptions wake without polling.
-
-#### Scenario: Watching worker wakes immediately after Coordinator answer or Operator override
-- **WHEN** a worker is blocked on `vrn agent wait` or `vrn agent watch` for an `A1` question and Chief Coordinator answers it or the Operator later overrides that answer via `POST /api/coordinator/autonomy/override`
-- **THEN** Desk publishes a new revision SSE event immediately and the subscribed worker receives the updated decision state on its open stream
-- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
-
-### Requirement: Атомарный resumed_by_dispatch_id, fallback протухшей CLI-сессии и монотонный watchdog
-
-Компоненты `desk` и `coordinator` SHALL защищать `resumeDispatch` атомарной колонкой `coordinator_dispatch.resumed_by_dispatch_id` (миграция 021, CAS `WHERE resumed_by_dispatch_id IS NULL`), выполнять автоматический fallback в свежую CLI-сессию в том же worktree при ошибке `--resume` с записью события `session_resume_fallback` и измерять `IdleTimeout`/`MaxDuration` в `RunWatchdog` по монотонным часам от `startedAt`.
-
-#### Scenario: Отклонение конкурентного двойного resumeDispatch
-
-- **WHEN** два параллельных запроса вызывают `resumeDispatch` для одной и той же прерванной записи `coordinator_dispatch`
-- **THEN** ровно один запрос атомарно записывает `resumed_by_dispatch_id`, а второй получает конфликт `409` без создания дублирующего воркера
-- Test: `internal/desk/orchestration/coordination/coordinator_supervisor_lifecycle_test.go#TestCoordinatorResumeClaimConcurrentCancellationAndRetry`
-- Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestCoordinatorAutoResumePriorityOverMWISAndAtomicBarrier`
-
-#### Scenario: Fallback воркера при протухшей CLI-сессии и устойчивость watchdog к скачку NTP
-
-- **WHEN** внешний CLI отклоняет флаг `--resume` из-за устаревшей сессии либо системные часы сдвигаются вперёд на 10 минут во время работы воркера
-- **THEN** супервизор запускает чистую сессию в том же worktree с git-сводкой и фиксирует `session_resume_fallback` в `harness_event`, а `RunWatchdog` не генерирует ложный таймаут при скачке wall-clock времени
-- Test: `internal/coordinator/runner_test.go#TestBuildResumeCommandArgsBuiltinPresetsAndFallback`
-- Test: `internal/coordinator/watchdog_test.go#TestRunWatchdogMonotonicTicksResilientToLidSleepAndClockJump`
-
-### Requirement: UsageAccumulator без двойного счёта и детерминированный отпечаток skills.SkillSHA256()
-
-Компонент `coordinator` SHALL агрегировать токены и стоимость потоков `claude_jsonl`, `agy` и `codex_jsonl` через `UsageAccumulator`, используя финальный `result.usage` как authoritative итог без сложения с промежуточными событиями `assistant` и учитывая `cache_read_tokens` и `cache_creation_tokens`. Пакет `skills` SHALL предоставлять детерминированный `skills.SkillSHA256()` по отсортированным файлам `embed.FS`, записываемый в `run_telemetry` и `harness_event`.
-
-#### Scenario: Исключение двойного подсчёта assistant и result в claude_jsonl
-
-- **WHEN** поток `claude_jsonl` содержит три события `assistant` с промежуточным usage и финальное событие `result` с кумулятивным итогом токенов и `cache_read_tokens`
-- **THEN** `UsageAccumulator` возвращает значения из `result` без двойного суммирования и привязывает запись `run_telemetry` к текущему `skills.SkillSHA256()` и `profile_id`
-- Test: `internal/coordinator/usage_test.go#TestUsageAccumulatorClaudeNoDoubleCounting`
-- Test: `skills/embed_test.go#TestSkillSHA256Deterministic`
-
-#### Scenario: Аварийный обрыв потока до события result
-
-- **WHEN** дочерний CLI завершается по `SIGKILL` после двух событий `assistant` без финального события `result`
-- **THEN** `UsageAccumulator` возвращает сумму уникальных промежуточных шагов без потери уже накопленной телеметрии
-- Test: `internal/coordinator/usage_test.go#TestUsageAccumulatorClaudeCostOnlyResultFallsBackToSteps`
-- Test: `internal/coordinator/usage_test.go#TestUsageAccumulatorCommitSegmentAndConcurrency`
+- **WHEN** агент отправляет отчёт через `vrn agent friction -category spec_test_conflict`
+- **THEN** CLI принимает blameless-категорию `spec_test_conflict` и формирует валидный payload трения без штрафа для исполнителя
+- Test: `internal/agentcli/cmd_ask_test.go#TestFrictionSpecTestConflictCategory`
 
 ### Requirement: Двойная доказательная база (harness_event и blameless vrn agent friction) со скрытой сверкой и защитой Intervention Budget
 
@@ -472,23 +377,3 @@ Component `desk` SHALL publish an immediate SSE event whenever Chief Coordinator
 - **THEN** вывод Prometheus содержит исключительно разрешённые низкокардинальные лейблы (`runner_profile`, `status`, `token_type`, `kind`, `code`, `phase`) и `vernier_skill_info{skill_sha="..."}` без `task_id`, `run_id` и `prompt`, а детальные срезы доступны через SQL-когорты PG17 и `OTel GenAI JSONL`
 - Test: `internal/desk/observability/prometheus_test.go#TestPrometheusLabelsAndUnavailableNumbers`
 - Test: `internal/desk/orchestration/coordination/metrics_optimization_test.go#TestOTelGenAIJSONLExportAndCLIMetrics`
-
-### Requirement: Листовой stdlib-клиент ACP (internal/coordinator/acp, ADR-0032)
-
-Компонент `coordinator` SHALL предоставлять листовой клиент Agent Client Protocol (`internal/coordinator/acp`) на стандартной библиотеке Go поверх NDJSON JSON-RPC 2.0 с лимитом фрейма `4 MiB`, fail-closed отказом `OnPermission` при отсутствии обработчика, изоляцией группы процессов (`Setpgid`) и санитизацией секретов окружения дочернего процесса согласно [ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md).
-
-#### Scenario: Жизненный цикл ACP-клиента, лимит фрейма 4 MiB и fail-closed OnPermission
-
-- **WHEN** ACP-клиент выполняет handshake `initialize`, создаёт сессию, получает уведомления `session/update`, входящий запрос `session/request_permission` без обработчика или кадр сверх лимита `4 MiB`
-- **THEN** корректные вызовы доставляют обновления по порядку, запрос разрешения без обработчика отклоняется fail-closed без автоодобрения, а превышение лимита фрейма прерывает чтение с ошибкой
-- Test: `internal/coordinator/acp/client_test.go#TestClientFullLifecycleUpdatesAndPermissions`
-- Test: `internal/coordinator/acp/client_test.go#TestClientPermissionFailClosedByDefault`
-- Test: `internal/coordinator/acp/client_test.go#TestClientOversizedFrameAndBrokenPipe`
-
-#### Scenario: Изоляция группы процессов Setpgid и санитизация секретов окружения в Spawn
-
-- **WHEN** `acp.Spawn` запускает дочерний агентский процесс и затем закрывает клиент или отменяет контекст
-- **THEN** секреты и запрещённые ключи окружения удалены до запуска, процесс выполняется в изолированной группе (`Setpgid`), а `Close` завершает всю группу без утечки процессов
-- Test: `internal/coordinator/acp/process_test.go#TestSanitizeEnvStripsSecretsAndForbiddenKeys`
-- Test: `internal/coordinator/acp/process_test.go#TestSpawnSubprocessLifecycleEnvAndStderrTail`
-- Test: `internal/coordinator/acp/process_test.go#TestSpawnCloseTerminatesStubbornProcessGroup`

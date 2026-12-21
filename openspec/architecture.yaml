@@ -20,32 +20,32 @@ components:
     name: Дизайн-система, локализация и типы UI
     container: mailbox
     code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/strip-markdown.ts, web/src/lib/thread-tree.ts, web/src/lib/use-desk-hotkeys.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
-    capabilities: [mail, work-review]
+    capabilities: [mail, desk-workbench, work-review]
   - id: ui-api
     name: HTTP/SSE-клиент, проверка входящих событий, модели данных и клиентские графы
     container: mailbox
     code: [web/src/api, web/src/data, web/src/lib/activity-timeline.ts, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-entity-labels.ts, web/src/lib/stream-items.ts, web/src/lib/stream-task-builder.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
-    capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
+    capabilities: [mail, desk-workbench, work-review, worktree-git, context-sources, spec-governance]
   - id: ui-hq
     name: Чат с агентом, карточки решений, карантин входящих и управление Координатором
     container: mailbox
     code: [web/src/features/coordinator]
-    capabilities: [work-review, worktree-git, context-sources]
+    capabilities: [coordinator-waves, work-review, worktree-git, context-sources]
   - id: ui-desk
     name: Рабочее пространство Sliding Desk, единый поиск, поток, инбокс и таймлайн
     container: mailbox
     code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/onboarding, web/src/features/search, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
-    capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
+    capabilities: [mail, desk-workbench, work-review, worktree-git, context-sources, spec-governance]
   - id: macos-shell
     name: Нативная macOS-оболочка Vernier.app (AppKit и WKWebView)
     container: mailbox
     code: [macos]
-    capabilities: [mail, work-review]
+    capabilities: [mail, desk-workbench, work-review]
   - id: agent
     name: Команды CLI, хуки и позиция чтения
     container: cli
     code: [cmd/vrn, cmd/vrn-agent, internal/agentcli, internal/hook]
-    capabilities: [agent-inbox, mail, work-review, worktree-git, spec-governance]
+    capabilities: [agent-inbox, coordinator-waves, mail, work-review, worktree-git, spec-governance]
   - id: skill-catalog
     name: Каталог skills/vernier и его SHA-256, локализация и управляемые правила Codex
     container: cli
@@ -55,22 +55,22 @@ components:
     name: HTTP и обработка команд
     container: server
     code: [cmd/vrn-desk, internal/desk]
-    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+    capabilities: [mail, desk-workbench, coordinator-waves, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
   - id: desk-orchestration
     name: Прикладные сценарии Desk (orchestration/*)
     container: server
     code: [internal/desk/orchestration]
-    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+    capabilities: [mail, desk-workbench, coordinator-waves, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
   - id: desk-transaction
     name: Транзакционный движок команд, ядро правил и проекция состояния
     container: server
     code: [internal/desk/transaction, internal/desk/core, internal/desk/reviewpolicy, internal/desk/projection]
-    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+    capabilities: [mail, coordinator-waves, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
   - id: coord
     name: Политика автономии и состояние Координатора
     container: server
     code: [internal/desk/coord]
-    capabilities: [agent-inbox, work-review, worktree-git]
+    capabilities: [agent-inbox, coordinator-waves, work-review, worktree-git]
   - id: merge
     name: Проверки слияния и диагностика
     container: server
@@ -90,7 +90,7 @@ components:
     name: Координатор, карантин и CLI-воркеры
     container: server
     code: [internal/coordinator]
-    capabilities: [agent-inbox, work-review, worktree-git, context-sources]
+    capabilities: [agent-inbox, coordinator-waves, work-review, worktree-git, context-sources]
   - id: spec-catalog
     name: Библиотека проверки OpenSpec и ADR
     container: cli
@@ -307,3 +307,9 @@ traces:
   - {component: ui-api, file: web/src/lib/reality-graph/query.ts, symbol: computeReachability, test: "web/src/lib/reality-graph/query.test.ts#traverses upstream, downstream, and both directions with exact hop distances and counts"}
   - {component: agent, file: internal/agentcli/deskcmd/cmd_ask.go, symbol: NormalizeAskReason, test: internal/agentcli/cmd_ask_test.go#TestAskReasonSpecTestConflict}
   - {component: agent, file: internal/agentcli/deskcmd/friction_cmd.go, symbol: buildFrictionSubmitPayload, test: internal/agentcli/cmd_ask_test.go#TestFrictionSpecTestConflictCategory}
+  - {component: desk-orchestration, file: internal/desk/orchestration/reports/activity_timeline_oversight.go, symbol: ComputeActivityOversight, test: internal/desk/orchestration/reports/activity_timeline_test.go#TestComputeActivityOversightFastStreakTriggersHighAndCooldown}
+  - {component: ui-desk, file: web/src/features/desk/sheets/diff-flow-order.ts, symbol: orderDiffFiles, test: "web/src/features/desk/sheets/diff-flow-order.test.tsx#orders files by contracts -> domain -> adapters -> tests -> other in flow mode and alphabetically in alpha mode"}
+  - {component: ui-desk, file: web/src/features/desk/sheets/diff-flow-order.ts, symbol: analyzeIntentDrift, test: "web/src/features/desk/sheets/diff-flow-order.test.tsx#supports exact paths, directory prefixes, globs, high-risk zones, and missing planned files"}
+  - {component: desk, file: internal/desk/runtime/wave_convention.go, symbol: BuildSharedConventionBlock, test: internal/desk/runtime/wave_convention_test.go#TestBuildSharedConventionBlockDeterministicAndOrderIndependent}
+  - {component: desk, file: internal/desk/runtime/wave_convention.go, symbol: DiagnoseWaveParallelism, test: internal/desk/runtime/wave_convention_test.go#TestDiagnoseWaveParallelismOverlaps}
+  - {component: gitcheck, file: internal/gitcheck/testguard/prod_diff.go, symbol: AnalyzeProdDiff, test: internal/gitcheck/testguard/prod_diff_test.go#TestProdDiffExitCalls}

@@ -211,16 +211,6 @@ Desk и `agentcli` SHALL выполнять поиск и локальную н�
 - Test: `internal/agentcli/catalog_compact_test.go#TestVikingCLIBrowseRejectsRemoteAndUnsafeURIs`
 - Test: `internal/agentcli/catalog_compact_test.go#TestLocalVikingFallbackModesAndSecurity`
 
-### Requirement: Упаковка Vernier в Docker с безопасной привязкой к loopback
-
-Проект SHALL предоставлять reproducible Docker-упаковку (`Dockerfile`, `.dockerignore`, `docker-compose.yml`) для запуска `vrn-desk` с PostgreSQL 17 от непривилегированного пользователя и опциональным локальным сервисом `ollama`, сохраняя строгую проверку `Host`/`Origin` на loopback-адресе.
-
-#### Scenario: Запуск в Docker с привязкой к loopback и опциональным Ollama
-
-- **WHEN** `vrn-desk` запускается с `-listen 0.0.0.0 -public-host 127.0.0.1:8791` внутри контейнера с публикацией порта `127.0.0.1:8791:8791`
-- **THEN** сервер принимает запросы с `Host: 127.0.0.1:8791`, отклоняет посторонние заголовки `Host`, а конфигурация Compose описывает том данных и опциональный профиль `semantic` с сервисом `ollama`
-- Test: `cmd/vrn-desk/main_test.go#TestDockerLoopbackHostHeaderAndPackagingFiles`
-
 ### Requirement: Лимит индексации 4096 файлов, исключение архивов и пер-файловая история Git
 
 Desk и `gitcheck` SHALL индексировать документы целевой ветки до лимита 4096 файлов с исключением архивных изменений (`openspec/changes/archive/`) из базовой выдачи и вычислять пер-файловые `updated_at` и `updated_sha` по реальной истории коммитов Git вместо подстановки одного `HEAD`.
@@ -333,19 +323,6 @@ Desk SHALL хранить операторскую политику обязат
 - Test: `internal/rag/reranker_test.go#TestRerankerGracefulFallback`
 - Test: `internal/rag/llama_runtime_test.go#TestLlamaRuntimeCrashAndTimeoutDegradeCleanly`
 
-### Requirement: Честная фильтрация коллизий в ленте Stream
-
-Лента Stream в Sliding Desk SHALL исключать пути уже принятых частей из расчёта коллизий между задачами (сохраняя их для ожидающего слияния A4), сопоставлять внеполосные OOB-коммиты строго по точному совпадению файлов (исключая закрытые OOB и пары MAIL-vs-MAIL) и ранжировать живые `active_run` коллизии `VRN-*` выше `oob_overlap`.
-
-#### Scenario: Исключение принятых частей, точный файловый OOB и приоритет active_run
-
-- **WHEN** UI вычисляет коллизии в ленте Stream для задач с уже принятыми частями, OOB-коммитов `Git · main` и активных запусков `VRN-*`
-- **THEN** принятые части не создают ложных коллизий между задачами, `oob_overlap` срабатывает только по точному совпадению файлов активных OOB-коммитов, а `active_run` коллизии `VRN-*` ранжируются выше `MAIL-*` `oob_overlap`
-- Test: `web/test/stream-collisions-and-dot.test.tsx#excludes already-accepted parts from collectEntityPaths even when e.paths was flattened`
-- Test: `web/test/stream-collisions-and-dot.test.tsx#keeps honest exact-file oob_overlap and ignores resolved or MAIL-vs-MAIL OOB pairs`
-- Test: `web/test/stream-collisions-and-dot.test.tsx#ranks live VRN-* active_run collisions above MAIL-* oob_overlap in stream map, blockers, and row alarm`
-- Test: `web/test/stream-collisions-and-dot.test.tsx#ignores accepted part paths when checking collisions between two VRN-* tasks`
-
 ### Requirement: Контур 1 — Quarantined Intake Spoke с 0 инструментов и Map-Reduce разбором
 
 Сервер `vrn-desk` и компонент `coordinator` SHALL обрабатывать недоверенные внешние входы (`eml`, `jira`, `mcp`, `external_ai`, `derived`) через изолированный Quarantined Intake Spoke со статически нулевым набором инструментов (`0` tools), предварительной очисткой секретов и zero-width Unicode через `internal/security`, разбиением длинных документов на чанки `<= 8 KiB` (Map) и схемной свёрткой (Reduce) в `IntakeBrief <= 4 KiB` с записью состояния в `coordinator_intake_job`.
@@ -438,15 +415,3 @@ Desk SHALL предоставлять HTTP-маршруты управления
 - Test: `internal/desk/orchestration/search/rag_test.go#TestRAGRoleACLBoundaries`
 - Test: `internal/desk/orchestration/search/rag_test.go#TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint`
 - Test: `internal/desk/knowledge/rag_http_test.go#TestRAGRejectsInvalidRequestsBeforeRuntimeAccess`
-
-### Requirement: Правила mergepolicy с фильтрацией по путям (paths-scoped)
-
-Пакет `internal/desk/mergepolicy` SHALL разбирать необязательный список glob-шаблонов `paths` в правилах проверок слияния, отклоняя пустые, абсолютные, некорректные и содержащие `..` шаблоны, и применять `MatchesPaths` fail-closed при пустом или неизвестном списке изменённых файлов.
-
-#### Scenario: Разбор paths-scoped правил, отклонение небезопасных шаблонов и сопоставление MatchesPaths
-
-- **WHEN** `mergepolicy.Parse` загружает политику с допустимыми и некорректными шаблонами `paths`, а `Check.MatchesPaths` проверяет изменённые файлы коммита
-- **THEN** корректные glob-шаблоны нормализуются и сопоставляют только затронутые файлы, небезопасные шаблоны отклоняют политику целиком, а пустой список файлов активирует проверку fail-closed
-- Test: `internal/desk/mergepolicy/parse_test.go#TestParsePathsScopedChecks`
-- Test: `internal/desk/mergepolicy/parse_test.go#TestParseRejectsInvalidPaths`
-- Test: `internal/desk/mergepolicy/parse_test.go#TestCheckMatchesPaths`

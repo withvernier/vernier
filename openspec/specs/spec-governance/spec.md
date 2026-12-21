@@ -182,7 +182,7 @@ Desk SHALL присоединять очередное обновление к �
 
 ### Requirement: Типобезопасный SQL-слой sqlc и AST-страж запрета inline SQL в internal/desk
 
-Все SQL-запросы и миграции пакета `internal/desk/...` SHALL храниться в декларативных файлах `internal/desk/sql/migrations/*.sql`, `internal/desk/sql/migrations/extra/*.sql` (`016`–`037`) и `internal/desk/sql/queries/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL во всех продакшен Go-файлах дерева `internal/desk/...`.
+Все SQL-запросы и миграции пакета `internal/desk/...` SHALL храниться в декларативных файлах `internal/desk/sql/migrations/*.sql`, `internal/desk/sql/migrations/extra/*.sql` (`016`–`038`) и `internal/desk/sql/queries/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL во всех продакшен Go-файлах дерева `internal/desk/...`.
 
 #### Scenario: AST-проверка отсутствия inline SQL во всём дереве internal/desk/...
 
@@ -268,7 +268,7 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 
 #### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
 - **WHEN** выполняется генерация портала VitePress через `scripts/gen_pages.go` (`make pages` / `make test-pages`)
-- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 6 спецификаций OpenSpec, 32 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 35 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
 - **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
 - Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
@@ -314,11 +314,11 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/agentcli/code_impact_test.go#TestCodeImpactRiskpathAndForwardHorizon`
 - Test: `internal/agentcli/code_cmd_test.go#TestCodeCLIMapOutlineRefsAndImpactPolyglot`
 
-### Requirement: Декларативные миграции 016–037 через sqlc и анти-эрозийное разбиение sibling-файлов
+### Requirement: Декларативные миграции 016–038 через sqlc и анти-эрозийное разбиение sibling-файлов
 
-Все дополнительные изменения схемы БД (миграции `016`–`037`) MUST размещаться в `internal/desk/sql/migrations/extra/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL во всём дереве `internal/desk/...` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
+Все дополнительные изменения схемы БД (миграции `016`–`038`) MUST размещаться в `internal/desk/sql/migrations/extra/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL во всём дереве `internal/desk/...` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
 
-#### Scenario: Проверка sqlc-гигиены и бюджета эрозии для миграций 016–037 и sibling-файлов
+#### Scenario: Проверка sqlc-гигиены и бюджета эрозии для миграций 016–038 и sibling-файлов
 
 - **WHEN** выполняются `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`
 - **THEN** каталог OpenSpec валиден без ошибок, C4-граф не содержит несогласованных рёбер, а каждый продакшен-файл укладывается в лимиты эрозии
