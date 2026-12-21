@@ -110,6 +110,18 @@ func HTTPCalls(ctx context.Context, dir string) ([]HTTPCall, Coverage, error) {
 	return calls, cov, err
 }
 
+// ExtractHTTPCalls extracts server route registrations and HTTP client calls from one Go or TS/JS source file.
+func ExtractHTTPCalls(file string, src []byte) ([]HTTPCall, bool, error) {
+	lang := DetectByPath(file)
+	if lang == LangGo {
+		return goHTTPCalls(file, src)
+	}
+	if isImpactTS(lang) {
+		return readHTTPCalls(file, src)
+	}
+	return nil, false, nil
+}
+
 func HTTPTestFile(file string) bool {
 	if IsTestPath(file) {
 		return true

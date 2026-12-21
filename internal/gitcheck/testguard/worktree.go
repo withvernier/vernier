@@ -40,7 +40,7 @@ func CheckWorktreeTestWeakening(ctx context.Context, r gitcmd.Repo, base, worktr
 		return report, err
 	}
 
-	candidates, prodCandidates, err := collectWorktreeCandidates(ctx, wt, base)
+	candidates, prodCandidates, deletedProdDirs, err := collectWorktreeCandidates(ctx, wt, base)
 	if err != nil {
 		return report, err
 	}
@@ -58,6 +58,7 @@ func CheckWorktreeTestWeakening(ctx context.Context, r gitcmd.Repo, base, worktr
 	slices.Sort(paths)
 
 	analyzed := make([]analyzedTestFile, 0, len(paths))
+	deletedIdx := make([]int, 0)
 	testSources := map[string][]byte{}
 	for _, name := range paths {
 		if !gitcmd.ValidPath(name) {
@@ -91,6 +92,9 @@ func CheckWorktreeTestWeakening(ctx context.Context, r gitcmd.Repo, base, worktr
 		if err != nil {
 			return report, err
 		}
+		if c.isDeleted && afterSrc == nil {
+			deletedIdx = append(deletedIdx, len(analyzed))
+		}
 		analyzed = append(analyzed, analyzedTestFile{
 			path:        name,
 			lang:        classifyTestFile(name),
@@ -104,6 +108,7 @@ func CheckWorktreeTestWeakening(ctx context.Context, r gitcmd.Repo, base, worktr
 		return report, err
 	}
 
+	markRemovedPackageTests(analyzed, deletedIdx, deletedProdDirs, worktreeHasRemainingProdFiles(worktreeRoot))
 	report.Findings = compareAnalyzedTestFiles(analyzed)
 	if len(prodChanges) > 0 {
 		report.Findings = append(report.Findings, analyzeProdDiffChanges(prodChanges, testSources, worktreeSiblingTestsLoader(worktreeRoot, rootFS))...)
@@ -115,39 +120,42 @@ func CheckWorktreeTestWeakening(ctx context.Context, r gitcmd.Repo, base, worktr
 type worktreeTestCandidate struct {
 	hasBefore bool
 	isSymlink bool
+	isDeleted bool
 }
 
-func collectWorktreeCandidates(ctx context.Context, r gitcmd.Repo, base string) (testMap, prodMap map[string]worktreeTestCandidate, err error) {
+func collectWorktreeCandidates(ctx context.Context, r gitcmd.Repo, base string) (testMap, prodMap map[string]worktreeTestCandidate, deletedProdDirs map[dirLangKey]bool, err error) {
 	raw, err := r.Raw(ctx, "diff", "--raw", "--no-renames", "-z",
 		"--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--ignore-submodules=none",
 		base, "--")
 	if err != nil {
-		return nil, nil, errors.New("не удалось сравнить рабочее дерево с базовым коммитом Git")
+		return nil, nil, nil, errors.New("не удалось сравнить рабочее дерево с базовым коммитом Git")
 	}
 	diffEntries, err := parseRawDiffZ(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
+	deletedProdDirs = collectDeletedProdDirs(diffEntries)
 	testMap = map[string]worktreeTestCandidate{}
 	prodMap = map[string]worktreeTestCandidate{}
 	for _, e := range diffEntries {
 		cand := worktreeTestCandidate{
 			hasBefore: e.status != "A" && e.oldMode != "000000",
 			isSymlink: e.newMode == "120000",
+			isDeleted: e.status == "D" || e.newMode == "000000",
 		}
 		if classifyTestFile(e.path) != langNone {
 			testMap[e.path] = cand
 			continue
 		}
-		if classifyProdFile(e.path) != prodLangNone && e.status != "D" && e.newMode != "000000" {
+		if classifyProdFile(e.path) != prodLangNone && !cand.isDeleted {
 			prodMap[e.path] = cand
 		}
 	}
 
 	untrackedRaw, err := r.Raw(ctx, "ls-files", "--others", "--exclude-standard", "-z", "--")
 	if err != nil {
-		return nil, nil, errors.New("не удалось получить список неотслеживаемых файлов Git")
+		return nil, nil, nil, errors.New("не удалось получить список неотслеживаемых файлов Git")
 	}
 	for name := range strings.SplitSeq(string(untrackedRaw), "\x00") {
 		if name == "" {
@@ -165,7 +173,37 @@ func collectWorktreeCandidates(ctx context.Context, r gitcmd.Repo, base string) 
 			}
 		}
 	}
-	return testMap, prodMap, nil
+	return testMap, prodMap, deletedProdDirs, nil
+}
+
+func worktreeHasRemainingProdFiles(worktreeRoot string) func(dir string, lang prodLang) bool {
+	return func(dir string, lang prodLang) bool {
+		fullDir := worktreeRoot
+		if dir != "" && dir != "." {
+			fullDir = filepath.Join(worktreeRoot, filepath.FromSlash(dir))
+		}
+		entries, err := os.ReadDir(fullDir)
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err != nil {
+			// Fail-closed: if directory cannot be inspected, assume prod files remain.
+			return true
+		}
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			rel := ent.Name()
+			if dir != "" && dir != "." {
+				rel = dir + "/" + rel
+			}
+			if classifyProdFile(rel) == lang {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func loadWorktreeProdChanges(ctx context.Context, wt gitcmd.Repo, base string, rootFS *os.Root, prodCandidates map[string]worktreeTestCandidate) ([]ProdFileChange, error) {

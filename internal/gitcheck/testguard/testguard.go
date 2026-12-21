@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -229,7 +230,9 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 		return report, err
 	}
 
+	deletedProdDirs := collectDeletedProdDirs(entries)
 	analyzed := make([]analyzedTestFile, 0, len(entries))
+	deletedIdx := make([]int, 0)
 	prodChanges := make([]ProdFileChange, 0)
 	testSources := map[string][]byte{}
 	for _, e := range entries {
@@ -271,7 +274,8 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 				return report, err
 			}
 		}
-		if e.status != "D" && e.newMode != "000000" {
+		isDeleted := e.status == "D" || e.newMode == "000000"
+		if !isDeleted {
 			afterSrc, err = r.Blob(ctx, head, e.path)
 			if err != nil {
 				return report, err
@@ -286,6 +290,9 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 		if err != nil {
 			return report, err
 		}
+		if isDeleted {
+			deletedIdx = append(deletedIdx, len(analyzed))
+		}
 		analyzed = append(analyzed, analyzedTestFile{
 			path:        e.path,
 			lang:        lang,
@@ -294,6 +301,7 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 		})
 	}
 
+	markRemovedPackageTests(analyzed, deletedIdx, deletedProdDirs, commitHasRemainingProdFiles(ctx, r, head))
 	report.Findings = compareAnalyzedTestFiles(analyzed)
 	if len(prodChanges) > 0 {
 		report.Findings = append(report.Findings, analyzeProdDiffChanges(prodChanges, testSources, commitSiblingTestsLoader(ctx, r, head))...)
@@ -301,6 +309,95 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 	slices.Sort(report.FilesChecked)
 	finalizeTestWeakeningReport(&report)
 	return report, nil
+}
+
+type dirLangKey struct {
+	dir  string
+	lang prodLang
+}
+
+func prodLangForTestLang(kind testLang) prodLang {
+	switch kind {
+	case langGo:
+		return prodLangGo
+	case langTS, langTSX, langJS:
+		return prodLangJS
+	case langPython:
+		return prodLangPython
+	case langJava:
+		return prodLangJava
+	case langSwift:
+		return prodLangSwift
+	default:
+		return prodLangNone
+	}
+}
+
+func collectDeletedProdDirs(entries []rawDiffEntry) map[dirLangKey]bool {
+	out := map[dirLangKey]bool{}
+	for _, e := range entries {
+		if e.status != "D" && e.newMode != "000000" {
+			continue
+		}
+		if e.oldMode == "120000" || !gitcmd.ValidPath(e.path) {
+			continue
+		}
+		if pl := classifyProdFile(e.path); pl != prodLangNone {
+			out[dirLangKey{dir: path.Dir(e.path), lang: pl}] = true
+		}
+	}
+	return out
+}
+
+func markRemovedPackageTests(
+	analyzed []analyzedTestFile,
+	deletedIdx []int,
+	deletedProdDirs map[dirLangKey]bool,
+	hasRemainingProd func(dir string, lang prodLang) bool,
+) {
+	if len(deletedIdx) == 0 || len(deletedProdDirs) == 0 {
+		return
+	}
+	cache := map[dirLangKey]bool{}
+	for _, idx := range deletedIdx {
+		f := &analyzed[idx]
+		pl := prodLangForTestLang(f.lang)
+		if pl == prodLangNone {
+			continue
+		}
+		key := dirLangKey{dir: path.Dir(f.path), lang: pl}
+		if !deletedProdDirs[key] {
+			continue
+		}
+		remaining, checked := cache[key]
+		if !checked {
+			remaining = hasRemainingProd(key.dir, key.lang)
+			cache[key] = remaining
+		}
+		if !remaining {
+			f.packageRemoved = true
+		}
+	}
+}
+
+func commitHasRemainingProdFiles(ctx context.Context, r gitcmd.Repo, commit string) func(dir string, lang prodLang) bool {
+	return func(dir string, lang prodLang) bool {
+		args := []string{"ls-tree", "-z", "--name-only", commit}
+		if dir != "" && dir != "." {
+			args = append(args, "--", dir+"/")
+		}
+		raw, err := r.Raw(ctx, args...)
+		if err != nil {
+			// Fail-closed: if git inspection fails, treat prod code as still present.
+			return true
+		}
+		for name := range strings.SplitSeq(string(raw), "\x00") {
+			if name != "" && classifyProdFile(name) == lang {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func commitSiblingTestsLoader(ctx context.Context, r gitcmd.Repo, commit string) func(dir string) map[string][]byte {
