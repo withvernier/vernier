@@ -470,3 +470,42 @@ Desk SHALL проверять актуальность одиночного и �
 - Test: `internal/gitcheck/pair_merge_range_test.go#TestIntegrationsPairRangeScopedCoverageAndLegacyStrictMode`
 - Test: `internal/gitcheck/pair_merge_range_test.go#TestIntegrationsPairRangeRejectsTamperedTreeHistoryMergeBlockedAndShallow`
 - Test: `internal/desk/orchestration/integration/pair_merge_range_test.go#TestPairRangeScopedIsolationBlockedAndLegacyStrict`
+
+### Requirement: Diff-scoped AST-мутационный гейт в read-only Evaluator (ADR-0036)
+
+Компоненты `eval` (`internal/eval/mutation.go`, `internal/eval/evaluator.go`) и `agent` (`vrn agent evaluate -mutate`, `-mutate-base`, `-mutate-max`, `-mutate-min-score`) SHALL генерировать до `MaxMutants` (по умолчанию `16`) детерминированных Go AST-мутантов (`rel_op`, `bool_op`, `bool_lit`, `boundary`) строго на добавленных и изменённых строках продакшен-файлов диффа (исключая `*_test.go`, `*.pb.go`, `*.sql.go`, `const` и сгенерированный код), возвращать `MutationSummary` в `Report.Mutation`, переводить `Passed` в `false` при `MinMutationScore > 0` и `mutation_score < MinMutationScore`, и восстанавливать слот до `dirty_after_eval == false` согласно [ADR-0036](../../../docs/adr/ADR-0036-diff-scoped-mutation-gate.md).
+
+#### Scenario: Дифф-мутация Go AST, проверка порога mutation_score и сохранение dirty_after_eval == false
+
+- **WHEN** `Evaluator` или `vrn agent evaluate -mutate` запускается на Go-диффе с сильными тестами, слабыми тестами при `-mutate-min-score 0.8`, падающей базой либо нулём применимых мутантов
+- **THEN** сильные тесты убивают мутантов (`mutation_score == 1.0`), слабые тесты ниже порога переводят `Passed` в `false`, падающая база пропускает мутации, ноль мутантов даёт `mutation_score == 1.0`, а инвариант `dirty_after_eval == false` соблюдается во всех случаях
+- Test: `internal/eval/mutation_test.go#TestExtractGoMutantsDiffScoped`
+- Test: `internal/eval/mutation_test.go#TestParseUnifiedDiffAddedLinesFiltering`
+- Test: `internal/eval/mutation_test.go#TestEvaluateMutateStrongTests`
+- Test: `internal/eval/mutation_test.go#TestEvaluateMutateWeakTests`
+- Test: `internal/eval/mutation_test.go#TestEvaluateMutateSkippedAndZeroMutants`
+- Test: `internal/eval/mutation_test.go#TestClassifyMutantFailureAndValidation`
+- Test: `internal/agentcli/eval_test.go#TestAgentCLIEvaluateMutate`
+
+### Requirement: Спекулятивная бинарная бисекция батча и Batch-Level Risk Diagnostics (ADR-0038)
+
+Компонент `merge` (`internal/desk/merge/bisect.go`, `internal/desk/merge/batch.go`) SHALL изолировать падающих кандидатов батча через `BisectBatch` за `O(log N)` проб с немедленным продвижением зелёных половин в `Passed`, обнаружением конфликтов взаимодействия `InteractionConflict` в `Sequential` и соблюдением отмены контекста и `MaxProbes`, а также SHALL рассчитывать риск батча `EvaluateBatchRisk`/`AssessBatchRisk` и детерминированно разбивать очередь на порядкосохраняющие подбатчи `PartitionSafeBatches`/`SelectSafeBatches` по `MaxBatchRisk`, `MaxBatchFiles` и `MaxBatchSize` без дробления одиночного кандидата согласно [ADR-0038](../../../docs/adr/ADR-0038-speculative-batch-bisection-and-blrd.md).
+
+#### Scenario: Бинарная бисекция падающего батча за O(log N) проб и выявление InteractionConflict
+
+- **WHEN** `BisectBatch` получает батч из `8` или `16` кандидатов с одним или двумя виновниками, конфликт взаимодействия двух зелёных половин либо отмену контекста и предел `MaxProbes`
+- **THEN** одиночный виновник выделяется за `<= 7` проб для `N=8` (`<= 9` для `N=16`) с продвижением здоровых половин в `Passed`, конфликт половин выставляет `InteractionConflict == true` и помещает обе половины в `Sequential` без потери кандидатов, а отмена или лимит проб останавливают бисекцию с ошибкой
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchSingleCulpritOfEight`
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchLogarithmicScalingSixteen`
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchTwoCulpritsInDifferentHalves`
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchInteractionConflict`
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchContextCancellationAndLimits`
+
+#### Scenario: Расчёт риска BLRD и разбиение на безопасные подбатчи с сохранением порядка
+
+- **WHEN** `EvaluateBatchRisk`/`AssessBatchRisk` и `PartitionSafeBatches`/`SelectSafeBatches` обрабатывают батчи с путями критичных зон, межплановыми пересечениями и одиночным крупным кандидатом
+- **THEN** профиль BLRD точно подсчитывает файлы, пакеты, критичные зоны и `RiskLevel`, очередь детерминированно делится на подбатчи в пределах `MaxBatchRisk`/`MaxBatchFiles`/`MaxBatchSize` с сохранением исходного порядка, а одиночный крупный кандидат не дробится и помечается `ExceedsLimit == true`
+- Test: `internal/desk/merge/bisect_test.go#TestEvaluateBatchRiskBLRD`
+- Test: `internal/desk/merge/bisect_test.go#TestPartitionSafeBatches`
+- Test: `internal/desk/merge/batch_test.go#TestAssessBatchRisk`
+- Test: `internal/desk/merge/batch_test.go#TestSelectSafeBatches`

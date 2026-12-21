@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 35 решений: все 35 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012, ADR-0017, ADR-0021 и ADR-0024 дополнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031, ADR-0032, ADR-0033, ADR-0034 и ADR-0035). Приёмка реализации задачи сама по себе не меняет статус ADR.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 38 решений: все 38 в статусе `accepted`, 0 в статусе `proposed` (ADR-0007, ADR-0008, ADR-0009, ADR-0012, ADR-0017, ADR-0021 и ADR-0024 дополнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031, ADR-0032, ADR-0033, ADR-0034, ADR-0035, ADR-0036, ADR-0037 и ADR-0038). Приёмка реализации задачи сама по себе не меняет статус ADR.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -39,6 +39,9 @@
 | [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md) | `accepted` | Принцип A0-as-Oracle, роль LLM-as-Advisor и blameless Escape Hatch `spec_test_conflict` |
 | [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md) | `accepted` | Когнитивная эргономика надзора: телеметрия Review Fatigue в `TodayShiftOverlay`, Architectural Flow Order и баннер `Intent vs. Diff Drift` |
 | [ADR-0035](ADR-0035-wave-conventions-and-dag-scheduling.md) | `accepted` | Протокол координации параллельных волн: `Shared Convention Block`, диагностика перекрытий (`exact`/`nested`/`glob`) и DAG-слои |
+| [ADR-0036](ADR-0036-diff-scoped-mutation-gate.md) | `accepted` | Diff-scoped Go AST-мутационный гейт в изолированном A0 Evaluator (`-mutate`, `MutationSummary`, `dirty_after_eval == false`) |
+| [ADR-0037](ADR-0037-dual-contour-arch-antifragmentation.md) | `accepted` | Двухконтурная неблокирующая оценка рисков (`AgentRisk`/`HumanRisk`), антифрагментация в `erosion` и диагностики `hub_autonomy_risk`/`over_fragmentation` в `reflexion` |
+| [ADR-0038](ADR-0038-speculative-batch-bisection-and-blrd.md) | `accepted` | Спекулятивная бинарная бисекция падающего батча (`BisectBatch`, `O(log N)`, `InteractionConflict`) и Batch-Level Risk Diagnostics (`EvaluateBatchRisk`, `PartitionSafeBatches`) |
 
 ## Когда создавать запись
 
@@ -54,6 +57,9 @@
 
 | Решение | Где проходит граница | Проверка |
 |---|---|---|
+| [ADR-0038](ADR-0038-speculative-batch-bisection-and-blrd.md) | [Бисекция и BLRD батчей](../../internal/desk/merge/bisect.go) изолируют виновников слияния за `O(log N)` проб с выявлением `InteractionConflict` и детерминированно дробят рискованные батчи вместе с [отбором безопасных подбатчей](../../internal/desk/merge/batch.go). | [Тесты бисекции и BLRD](../../internal/desk/merge/bisect_test.go) и [тесты `SelectSafeBatches`](../../internal/desk/merge/batch_test.go) проверяют `O(log N)`, `InteractionConflict`, профили риска и сохранение порядка. |
+| [ADR-0037](ADR-0037-dual-contour-arch-antifragmentation.md) | [Двухконтурная телеметрия эрозии](../../internal/openspec/erosion/dual_contour.go) и [структурные диагностики Reflexion](../../internal/openspec/reflexion/diagnostics_structural.go) оценивают риски агентов и микрофрагментацию неблокирующе без изменения схемы `StructuralDiagnostic`. | [Тесты `DualContourSummary`](../../internal/openspec/erosion/dual_contour_test.go) и [тесты `hub_autonomy_risk` / `over_fragmentation`](../../internal/openspec/reflexion/diagnostics_archify_test.go) проверяют пороги, исключения и `OK == true`. |
+| [ADR-0036](ADR-0036-diff-scoped-mutation-gate.md) | [AST-мутационный гейт](../../internal/eval/mutation.go) и [Evaluator](../../internal/eval/evaluator.go) мутируют только изменённые строки Go-диффа в изолированном слоте с восстановлением байтов и проверкой `dirty_after_eval == false`. | [Тесты мутационного гейта](../../internal/eval/mutation_test.go) и [CLI-тест `evaluate -mutate`](../../internal/agentcli/eval_test.go) проверяют 4 оператора, порог `-mutate-min-score` и чистоту дерева. |
 | [ADR-0035](ADR-0035-wave-conventions-and-dag-scheduling.md) | [Конвенции и диагностика волн](../../internal/desk/runtime/wave_convention.go) строят детерминированный `Shared Convention Block`, проверяют перекрытия `exact`/`nested`/`glob` и раскладывают конфликты на DAG-слои до [транзакции волны](../../internal/desk/transaction/wave.go). | [Тесты волн](../../internal/desk/runtime/wave_convention_test.go) и [транзакционные тесты](../../internal/desk/transaction/wave_test.go) проверяют порядконезависимость блока, перекрытия и `SuggestedLayers`. |
 | [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md) | [Телеметрия смены](../../internal/desk/orchestration/reports/activity_timeline_oversight.go) вычисляет Review Fatigue без блокирующих модалок; [дифф-поток](../../web/src/features/desk/sheets/diff-flow-order.ts) сортирует слои и выявляет дрейф плана. | [Тесты oversight](../../internal/desk/orchestration/reports/activity_timeline_test.go) и [тесты Diff Flow](../../web/src/features/desk/sheets/diff-flow-order.test.tsx) проверяют пороги `rubber_stamp_risk`, `cooldown_recommended`, слои и `highRiskOutOfPlan`. |
 | [ADR-0033](ADR-0033-a0-oracle-and-escape-hatch.md) | [Команда `ask`](../../internal/agentcli/deskcmd/cmd_ask.go) валидирует `-reason` и размечает `[spec_test_conflict]`; [команда `friction`](../../internal/agentcli/deskcmd/friction_cmd.go) принимает blameless-категорию `spec_test_conflict`. | [Тесты CLI](../../internal/agentcli/cmd_ask_test.go) проверяют `-reason spec_test_conflict`, отказ на невалидном `-reason` и `friction` с `spec_test_conflict`. |

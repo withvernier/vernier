@@ -182,7 +182,7 @@ Desk SHALL присоединять очередное обновление к �
 
 ### Requirement: Типобезопасный SQL-слой sqlc и AST-страж запрета inline SQL в internal/desk
 
-Все SQL-запросы и миграции пакета `internal/desk/...` SHALL храниться в декларативных файлах `internal/desk/sql/migrations/*.sql`, `internal/desk/sql/migrations/extra/*.sql` (`016`–`038`) и `internal/desk/sql/queries/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL во всех продакшен Go-файлах дерева `internal/desk/...`.
+Все SQL-запросы и миграции пакета `internal/desk/...` SHALL храниться в декларативных файлах `internal/desk/sql/migrations/*.sql`, `internal/desk/sql/migrations/extra/*.sql` (`016`–`039`) и `internal/desk/sql/queries/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL во всех продакшен Go-файлах дерева `internal/desk/...`.
 
 #### Scenario: AST-проверка отсутствия inline SQL во всём дереве internal/desk/...
 
@@ -268,7 +268,7 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 
 #### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
 - **WHEN** выполняется генерация портала VitePress через `scripts/gen_pages.go` (`make pages` / `make test-pages`)
-- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 35 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 38 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
 - **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
 - Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
@@ -314,11 +314,11 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/agentcli/code_impact_test.go#TestCodeImpactRiskpathAndForwardHorizon`
 - Test: `internal/agentcli/code_cmd_test.go#TestCodeCLIMapOutlineRefsAndImpactPolyglot`
 
-### Requirement: Декларативные миграции 016–038 через sqlc и анти-эрозийное разбиение sibling-файлов
+### Requirement: Декларативные миграции 016–039 через sqlc и анти-эрозийное разбиение sibling-файлов
 
-Все дополнительные изменения схемы БД (миграции `016`–`038`) MUST размещаться в `internal/desk/sql/migrations/extra/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL во всём дереве `internal/desk/...` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
+Все дополнительные изменения схемы БД (миграции `016`–`039`) MUST размещаться в `internal/desk/sql/migrations/extra/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL во всём дереве `internal/desk/...` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
 
-#### Scenario: Проверка sqlc-гигиены и бюджета эрозии для миграций 016–038 и sibling-файлов
+#### Scenario: Проверка sqlc-гигиены и бюджета эрозии для миграций 016–039 и sibling-файлов
 
 - **WHEN** выполняются `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`
 - **THEN** каталог OpenSpec валиден без ошибок, C4-граф не содержит несогласованных рёбер, а каждый продакшен-файл укладывается в лимиты эрозии
@@ -361,3 +361,24 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - **WHEN** выполняется архитектурный тест `TestDeskRootOwnership` поверх корневого каталога `internal/desk/`
 - **THEN** тест подтверждает отсутствие глобальных `map[*App]` и `sync.Map`, а число продакшен-файлов и методов `App` не превышает установленные бюджеты
 - Test: `internal/desk/archtest/ownership_test.go#TestDeskRootOwnership`
+
+### Requirement: Двухконтурная неблокирующая оценка рисков и антифрагментация в arch check (ADR-0037)
+
+Компонент `spec-catalog` (`internal/openspec/erosion/dual_contour.go`, `internal/openspec/erosion/erosion_policy.go`, `internal/openspec/reflexion/diagnostics_structural.go`) SHALL вычислять в `CheckErosionFS` неблокирующую сводку `DualContourSummary` (`AgentRisk` с подсчётом `deep_nesting_files`, `near_limit_files`, `clone_ratio` и `HumanRisk` с `micro_files_count`, `over_fragmented_dirs`, `fragmentation_ratio` при исключении тестов, сгенерированных файлов и маркерных файлов и поддержке секции политики `erosion.anti_fragmentation`), а в `CheckReflexionFS` SHALL формировать неблокирующие диагностики `hub_autonomy_risk` и `over_fragmentation` в существующей схеме `StructuralDiagnostic` без перевода `OK` в `false` согласно [ADR-0037](../../../docs/adr/ADR-0037-dual-contour-arch-antifragmentation.md).
+
+#### Scenario: Расчёт DualContourSummary (AgentRisk и HumanRisk) и политики erosion.anti_fragmentation без блокировки OK
+
+- **WHEN** `CheckErosionFS` анализирует чистый репозиторий, каталог микрофайлов, набор маркерных файлов (`doc.go`, `embed.go`, `index.ts`, `types.ts`, тесты), файлы на `>= 90%` лимита длины или вложенности `max_nesting - 1`, а `ProjectErosionBudget` загружает валидную или невалидную секцию `erosion.anti_fragmentation`
+- **THEN** `DualContour` классифицирует уровни `low`/`elevated`/`high`, выявляет `over_fragmented_dirs`, не учитывает исключённые маркерные и тестовые файлы, сохраняет `ErosionReport.OK == true`, а невалидные пороги политики отклоняются с ошибкой
+- Test: `internal/openspec/erosion/dual_contour_test.go#TestDualContourCleanRepoLowRisk`
+- Test: `internal/openspec/erosion/dual_contour_test.go#TestDualContourOverFragmentationAndNonBlocking`
+- Test: `internal/openspec/erosion/dual_contour_test.go#TestDualContourMicroFileExemptions`
+- Test: `internal/openspec/erosion/dual_contour_test.go#TestDualContourAgentRiskSignalsAndNonBlocking`
+- Test: `internal/openspec/erosion/dual_contour_test.go#TestDualContourAntiFragmentationPolicyAndJSON`
+
+#### Scenario: Неблокирующие структурные диагностики hub_autonomy_risk и over_fragmentation в Reflexion
+
+- **WHEN** `CheckReflexionFS` анализирует граф зависимостей с двусторонним хабом (`fan_in >= 3`, `fan_out >= 3`, суммарная степень `>= 7`) либо компонентом с `>= 4` путями кода и связностью `<= 1`
+- **THEN** в `ReflexionReport.StructuralDiagnostics` добавляются детерминированно отсортированные записи `hub_autonomy_risk` и `over_fragmentation` в действующей схеме `StructuralDiagnostic` при сохранении `ReflexionReport.OK == true`
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionHubAutonomyRiskNonBlocking`
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionOverFragmentationDiagnostic`
