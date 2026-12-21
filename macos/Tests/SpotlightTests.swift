@@ -564,12 +564,16 @@ struct SpotlightTests {
 
         let ui = VernierSpotlight()
         defer { ui.dismiss() }
+        try XCTAssertNil(ui.panel.appearance)
+        let recorder = MeetingRecorderWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        VernierProjectWindowController.syncAuxiliaryPanelsAppearance(NSAppearance(named: .darkAqua), in: [ui.panel, recorder])
+        try XCTAssertNil(ui.panel.appearance)
+        try XCTAssertTrue(recorder.appearance?.name == .darkAqua)
         ui.panel.appearance = NSAppearance(named: .aqua)
         ui.prepare(source: Fixture(), screen: NSRect(x: 0, y: 0, width: 1200, height: 800))
         try await waitFor { ui.rows.count == 2 }
         let lightColor = try XCTUnwrap(ui.motion.highlightColor)
-        VernierProjectWindowController.syncAuxiliaryPanelsAppearance(NSAppearance(named: .darkAqua), in: [ui.panel])
-        try XCTAssertTrue(ui.panel.appearance?.name == .darkAqua)
+        ui.panel.appearance = NSAppearance(named: .darkAqua)
         try XCTAssertTrue(lightColor != (try XCTUnwrap(ui.motion.highlightColor)))
 
         ui.panel.makeFirstResponder(ui.input)

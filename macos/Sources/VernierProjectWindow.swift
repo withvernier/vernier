@@ -277,8 +277,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         let candidates = windows ?? NSApp?.windows ?? []
         for candidate in candidates {
             guard let panel = candidate as? NSPanel,
-                  panel is SpotlightWindow
-                      || panel is MeetingRecorderWindow
+                  panel is MeetingRecorderWindow
                       || panel.frameAutosaveName == "VernierAgentPanel"
             else { continue }
             panel.appearance = appearance

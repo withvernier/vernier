@@ -168,9 +168,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        if let dark = VernierSettingsStore.shared.lastThemeDark {
-            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        }
+        panel.appearance = nil
         panel.contentView = glass
         table.wantsLayer = true
         lens.image = makeMenuSymbol("magnifyingglass", pointSize: 16, weight: .regular)
