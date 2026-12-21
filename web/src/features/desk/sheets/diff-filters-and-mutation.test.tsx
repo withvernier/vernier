@@ -264,6 +264,20 @@ describe("9-locale dictionary completeness for filters and mutation banner", () 
     expect(html).toContain('data-mutation-file="gate/gate.go"');
     expect(html).toContain('data-mutation-line="5"');
   });
+
+  it("renders summary.errored counter in MutationBannerMetrics when errored > 0", () => {
+    const summary = parseMutationSummary(
+      "mutation_score: 0.00\nmutants: generated=2 total=2 killed=0 survived=0 timed_out=0 errored=2 skipped=0 incomplete=false\nfailure_reason: runner errored",
+    );
+    expect(summary?.errored).toBe(2);
+    const htmlEn = renderToStaticMarkup(<DiffMutationBanner summary={summary} locale="en" />);
+    expect(htmlEn).toContain('data-diff-mutation-banner="danger"');
+    expect(htmlEn).toContain('data-mutation-errored="2"');
+    expect(htmlEn).toContain("2 errored");
+    const htmlRu = renderToStaticMarkup(<DiffMutationBanner summary={summary} locale="ru" />);
+    expect(htmlRu).toContain('data-mutation-errored="2"');
+    expect(htmlRu).toContain("2 ошибок");
+  });
 });
 
 function createInteractiveDom() {
@@ -321,54 +335,15 @@ function createInteractiveDom() {
 
 function makeEntityWithDiff(): StreamEntity {
   return {
-    id: "VRN-874",
-    code: "VRN-874",
-    number: 874,
-    title: "Fast filters and mutation gate UI",
-    kind: "work",
-    level: "L2",
-    risk: "medium",
-    riskReason: "",
-    origin: "internal",
-    isPending: true,
-    state: "results_due",
-    unread: false,
-    time: "12:00",
-    author: "Agent",
-    summary: "Diff review speedups",
-    branch: "feat/vrn-874-r1",
-    parentTaskId: null,
-    part: "R1",
-    paths: ["internal/auth/policy.go", "gate/gate.go"],
-    unblocks: [],
-    openspecFiles: [],
-    parts: [
-      {
-        key: "R1",
-        text: "Policy and gate",
-        state: "pending",
-        paths: ["internal/auth/policy.go", "gate/gate.go"],
-        requiredChecks: [],
-      },
-    ],
-    runs: [],
-    inputChecks: [],
-    history: [
-      {
-        id: 201,
-        key: "R1",
-        decision: "",
-        at: "12:00",
-        reason: "rev1",
-        baseSha: "1111111",
-        commitSha: "2222222",
-      },
-    ],
-    letters: [],
-    timeline: [],
-    markdownBody: "",
-    hasConversation: false,
-    hasDiff: true,
+    id: "VRN-874", code: "VRN-874", number: 874, title: "Fast filters and mutation gate UI",
+    kind: "work", level: "L2", risk: "medium", riskReason: "", origin: "internal",
+    isPending: true, state: "results_due", unread: false, time: "12:00", author: "Agent",
+    summary: "Diff review speedups", branch: "feat/vrn-874-r1", parentTaskId: null, part: "R1",
+    paths: ["internal/auth/policy.go", "gate/gate.go"], unblocks: [], openspecFiles: [],
+    parts: [{ key: "R1", text: "Policy and gate", state: "pending", paths: ["internal/auth/policy.go", "gate/gate.go"], requiredChecks: [] }],
+    runs: [], inputChecks: [],
+    history: [{ id: 201, key: "R1", decision: "", at: "12:00", reason: "rev1", baseSha: "1111111", commitSha: "2222222" }],
+    letters: [], timeline: [], markdownBody: "", hasConversation: false, hasDiff: true,
   };
 }
 
@@ -377,34 +352,13 @@ function makeSeededClient() {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(getGetTaskDetailQueryKey("VRN-874"), {});
-  client.setQueryData(
-    getGetGitDiffQueryKey({ repo: undefined, base: "1111111", head: "2222222" }),
-    {
-      files: [
-        {
-          path: "internal/auth/policy.go",
-          status: "modified",
-          additions: 2,
-          deletions: 0,
-          patch: "@@ -1,2 +1,4 @@\n package auth\n func Allow() bool {\n+\treturn true\n }",
-        },
-        {
-          path: "gate/gate.go",
-          status: "modified",
-          additions: 2,
-          deletions: 0,
-          patch: "@@ -3,2 +3,4 @@\n func Check(a, b int) bool {\n \t_ = a < b\n+\treturn a > b\n }",
-        },
-        {
-          path: "internal/desk/extra_test.go",
-          status: "modified",
-          additions: 1,
-          deletions: 0,
-          patch: "@@ -1,1 +1,2 @@\n package desk\n+// test",
-        },
-      ],
-    },
-  );
+  client.setQueryData(getGetGitDiffQueryKey({ repo: undefined, base: "1111111", head: "2222222" }), {
+    files: [
+      { path: "internal/auth/policy.go", status: "modified", additions: 2, deletions: 0, patch: "@@ -1,2 +1,4 @@\n package auth\n func Allow() bool {\n+\treturn true\n }" },
+      { path: "gate/gate.go", status: "modified", additions: 2, deletions: 0, patch: "@@ -3,2 +3,4 @@\n func Check(a, b int) bool {\n \t_ = a < b\n+\treturn a > b\n }" },
+      { path: "internal/desk/extra_test.go", status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n package desk\n+// test" },
+    ],
+  });
   return client;
 }
 
@@ -442,15 +396,26 @@ describe("DiffSheet interactive filters, [ / ] keyboard navigation, and mutant j
       expect(env.container.querySelector('[data-diff-line-annotation="danger"]')).not.toBeNull();
       expect(env.container.querySelector('[data-diff-line-annotation="warning"]')).not.toBeNull();
 
-      // Switch to "code_only" filter: hides internal/desk/extra_test.go from outline.
+      // Switch to "code_only" filter: hides internal/desk/extra_test.go from both outline and diff pane body.
+      const cardPaths = () =>
+        Array.from(
+          env.container.querySelectorAll<HTMLElement>(
+            '[data-slot="code-diff-card"] [data-slot="code-diff-header"] span[title]',
+          ),
+        ).map((el) => el.getAttribute("title"));
       const codeOnlyBtn = env.container.querySelector<HTMLButtonElement>('[data-diff-filter="code_only"]');
       expect(codeOnlyBtn).not.toBeNull();
-      await React.act(async () => {
-        codeOnlyBtn?.click();
-      });
+      await React.act(async () => { codeOnlyBtn?.click(); });
       expect(env.container.querySelector('[data-flow-file="internal/desk/extra_test.go"]')).toBeNull();
       expect(env.container.querySelector('[data-flow-file="gate/gate.go"]')).not.toBeNull();
       expect(env.container.querySelector('[data-flow-file="internal/auth/policy.go"]')).not.toBeNull();
+      expect(cardPaths()).toEqual(["internal/auth/policy.go", "gate/gate.go"]);
+
+      const alphaBtn = env.container.querySelector<HTMLButtonElement>('[data-diff-order-mode="alpha"]');
+      await React.act(async () => { alphaBtn?.click(); });
+      expect(cardPaths()).toEqual(["gate/gate.go", "internal/auth/policy.go"]);
+      const flowBtn = env.container.querySelector<HTMLButtonElement>('[data-diff-order-mode="flow"]');
+      await React.act(async () => { flowBtn?.click(); });
 
       // Navigate forward with "]" across visible files ("internal/auth/policy.go" -> "gate/gate.go").
       env.scrolled.length = 0;
@@ -515,6 +480,83 @@ describe("DiffSheet interactive filters, [ / ] keyboard navigation, and mutant j
       await React.act(async () => {
         root.unmount();
       });
+      queryClient.clear();
+      env.cleanup();
+    }
+  });
+
+  it("scopes mutation artifacts strictly to activeRequestId across revisions and tolerates fetch rejections", async () => {
+    const env = createInteractiveDom();
+    const queryClient = makeSeededClient();
+    const entity: StreamEntity = {
+      ...makeEntityWithDiff(),
+      history: [
+        { id: 301, key: "R1", decision: "return", at: "12:00", reason: "rev1", baseSha: "1111111", commitSha: "2222222" },
+        { id: 302, key: "R2", decision: "", at: "12:05", reason: "rev2", baseSha: "1111111", commitSha: "3333333" },
+      ],
+    };
+    queryClient.setQueryData(getGetGitDiffQueryKey({ repo: undefined, base: "1111111", head: "3333333" }), {
+      files: [{ path: "internal/auth/policy.go", status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n package auth\n+return false" }],
+    });
+
+    const requestedUrls: string[] = [];
+    const prevFetch = globalThis.fetch;
+    let failNetwork = false;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (failNetwork) throw new Error("network down");
+      if (url.includes("request_id=301")) {
+        return new Response(JSON.stringify({
+          artifacts: [{
+            id: 1, request_id: 301, task_key: "VRN-874", part_key: "R1", kind: "command_log",
+            caption: "A4 l4_mutation_failed: scenario=mutation (score=0.33, killed=1, survived=1, timed_out=0, skipped=0)",
+            content_url: "/api/review-artifacts/1/content", tree_sha: "t1", provenance: "harness_captured",
+            variant: "", group_key: "", created_at: "2026-12-21T12:00:00Z",
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/review-artifacts/1/content")) {
+        return new Response(FULL_ARTIFACT_LOG, { status: 200, headers: { "Content-Type": "text/plain" } });
+      }
+      return new Response(JSON.stringify({ artifacts: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const root = createRoot(env.container);
+    const flush = () => React.act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    try {
+      await React.act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <DiffSheet
+              entity={entity} isLive remarks={[]}
+              focusTarget={{ requestId: 301, partKey: "R1", commitSha: "2222222", seq: 1 }}
+              onAddCodeRemark={() => {}} onDeleteRemark={() => {}} onOpenSpecSheet={() => {}} onCloseSheet={() => {}}
+            />
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+      expect(requestedUrls.some((u) => u.includes("request_id=301"))).toBe(true);
+      expect(requestedUrls.some((u) => u.includes("request_id=302"))).toBe(false);
+      expect(env.container.querySelector('[data-diff-mutation-banner="danger"]')).not.toBeNull();
+
+      requestedUrls.length = 0;
+      const pills = Array.from(env.container.querySelectorAll<HTMLButtonElement>("[data-diff-target-pill]"));
+      expect(pills).toHaveLength(2);
+      await React.act(async () => { pills[1].click(); });
+      await flush();
+      expect(requestedUrls.some((u) => u.includes("request_id=302"))).toBe(true);
+      expect(requestedUrls.some((u) => u.includes("request_id=301"))).toBe(false);
+      expect(env.container.querySelector("[data-diff-mutation-banner]")).toBeNull();
+
+      failNetwork = true;
+      await React.act(async () => { pills[0].click(); });
+      await flush();
+      expect(env.container.querySelector("[data-diff-mutation-banner]")).toBeNull();
+    } finally {
+      globalThis.fetch = prevFetch;
+      await React.act(async () => { root.unmount(); });
       queryClient.clear();
       env.cleanup();
     }

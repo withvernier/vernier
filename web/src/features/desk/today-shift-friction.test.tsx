@@ -13,6 +13,7 @@ import {
   buildFrictionTaskDraft,
   FRICTION_COPY,
   type FrictionTaskDraft,
+  mapOptimizationRows,
   type ShiftFrictionCategory,
   TodayShiftFriction,
 } from "./today-shift-friction";
@@ -257,6 +258,51 @@ describe("aggregateShiftFriction", () => {
       tasks: ["VRN-810"],
     });
   });
+
+  it("preserves row.events weights from optimization metrics and avoids double-counting categories already present in timeline.friction", () => {
+    const friction = makeEmptyFriction({
+      returns: 2,
+      total_events: 2,
+      items: [
+        { kind: "return", task: "VRN-801", summary: "Fix boundary", ts: 1_745_000_100 },
+        { kind: "return", task: "VRN-802", summary: "Add unit test", ts: 1_745_000_200 },
+      ],
+    });
+    const optReports = mapOptimizationRows([
+      {
+        kind: "review_return",
+        code: "return",
+        target: "internal/desk",
+        events: 5,
+        first_error_events: 2,
+        avg_duration_ms: 100,
+        total_bytes: 0,
+      },
+      {
+        kind: "hook_block",
+        code: "pre_commit_lint",
+        target: "web/src",
+        events: 7,
+        first_error_events: 3,
+        avg_duration_ms: 120,
+        total_bytes: 0,
+      },
+    ]);
+
+    expect(optReports.map((r) => ({ category: r.category, count: r.count, source: r.source }))).toEqual([
+      { category: "return", count: 5, source: "optimization" },
+      { category: "pre_commit_lint", count: 7, source: "optimization" },
+    ]);
+
+    const summary = aggregateShiftFriction(friction, [], SAMPLE_C4_NODES, optReports);
+    // "return" already covered by timeline.friction (2) is not summed with optimization (5),
+    // while uncovered "other" (pre_commit_lint) preserves its real weight of 7.
+    expect(summary.totalEvents).toBe(9);
+    const byCategory = Object.fromEntries(summary.categories.map((c) => [c.category, c.count]));
+    expect(byCategory).toEqual({ other: 7, return: 2 });
+    expect(summary.hotspots[0].category).toBe("other");
+    expect(summary.hotspots[0].count).toBe(7);
+  });
 });
 
 describe("buildFrictionTaskDraft", () => {
@@ -393,6 +439,69 @@ describe("TodayShiftFriction component", () => {
       expect(container.textContent).toContain("Top shift friction sources");
       expect(container.textContent).toContain("VRN-880");
       expect(container.textContent).toContain("runner timeout");
+    } finally {
+      globalThis.fetch = prevFetch;
+      await cleanup();
+    }
+  });
+
+  it("queries /api/metrics/optimization with the selected windowKey and weights returned events", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const prevFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          top_friction: [
+            {
+              kind: "hook_block",
+              code: "hook_block",
+              target: "web/src",
+              events: 4,
+              first_error_events: 1,
+              avg_duration_ms: 50,
+              total_bytes: 0,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const { container, root, cleanup } = mountWithJsdom();
+    try {
+      await React.act(async () => {
+        root.render(
+          <TodayShiftFriction
+            friction={makeEmptyFriction()}
+            isLive
+            windowKey="6h"
+            onSelectTask={() => {}}
+          />,
+        );
+      });
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(requestedUrls.some((u) => u.includes("/api/metrics/optimization?window=6h"))).toBe(true);
+      expect(container.querySelector('[data-friction-category="other"]')?.textContent).toContain("4");
+
+      await React.act(async () => {
+        root.render(
+          <TodayShiftFriction
+            friction={makeEmptyFriction()}
+            isLive
+            windowKey="1h"
+            onSelectTask={() => {}}
+          />,
+        );
+      });
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(requestedUrls.some((u) => u.includes("/api/metrics/optimization?window=1h"))).toBe(true);
     } finally {
       globalThis.fetch = prevFetch;
       await cleanup();

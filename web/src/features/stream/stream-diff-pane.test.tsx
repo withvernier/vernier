@@ -21,6 +21,7 @@ import {
   buildDiffCommentsByFile,
   type DiffFocusTarget,
   type EntityDiffTarget,
+  StreamDiffPane,
   type UnifiedRemark,
 } from "./stream-diff-pane";
 
@@ -480,6 +481,82 @@ describe("DiffSheet revision switch, focus navigation, and serverPlanCheck regre
       expect(
         env.container.querySelector('[data-plan-check-badge]')?.getAttribute("data-plan-check-badge"),
       ).toBe("drift");
+    } finally {
+      await React.act(async () => {
+        root.unmount();
+      });
+      queryClient.clear();
+      env.cleanup();
+    }
+  });
+
+  it("filters and orders StreamDiffPane cards by visibleOrderedPaths and renders filter empty state on 0 matches", async () => {
+    const env = createDiffTestDom();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const entity = makeTwoRevisionEntity();
+    queryClient.setQueryData(
+      getGetGitDiffQueryKey({ repo: undefined, base: "1111111", head: "aaaaaaa" }),
+      {
+        files: [
+          {
+            path: "internal/desk/a.go",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            patch: "@@ -1,1 +1,2 @@\n package desk\n+const A = 1",
+          },
+          {
+            path: "internal/desk/b.go",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            patch: "@@ -1,1 +1,2 @@\n package desk\n+const B = 2",
+          },
+          {
+            path: "internal/desk/c_test.go",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            patch: "@@ -1,1 +1,2 @@\n package desk\n+// test",
+          },
+        ],
+      },
+    );
+
+    const root = createRoot(env.container);
+    const renderPane = async (visibleOrderedPaths?: string[]) => {
+      await React.act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <StreamDiffPane
+              entity={entity}
+              isLive
+              remarks={[]}
+              selectedTargetId="hist:101:R1"
+              visibleOrderedPaths={visibleOrderedPaths}
+              onAddCodeRemark={() => {}}
+              onDeleteRemark={() => {}}
+            />
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    try {
+      await renderPane(["internal/desk/b.go", "internal/desk/a.go"]);
+      const paths = Array.from(
+        env.container.querySelectorAll<HTMLElement>(
+          '[data-slot="code-diff-card"] [data-slot="code-diff-header"] span[title]',
+        ),
+      ).map((el) => el.getAttribute("title"));
+      expect(paths).toEqual(["internal/desk/b.go", "internal/desk/a.go"]);
+      expect(env.container.querySelector('[data-diff-filter-empty="true"]')).toBeNull();
+
+      await renderPane([]);
+      expect(env.container.querySelectorAll('[data-slot="code-diff-card"]')).toHaveLength(0);
+      expect(env.container.querySelector('[data-diff-filter-empty="true"]')).not.toBeNull();
     } finally {
       await React.act(async () => {
         root.unmount();

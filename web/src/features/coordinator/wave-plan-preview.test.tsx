@@ -165,6 +165,34 @@ describe("computeLocalWavePlan", () => {
     expect(plan.recommend_sequential).toBe(true);
     expect(plan.suggested_layers).toEqual([["alpha", "alpha#3"], ["alpha#2"]]);
   });
+
+  it("handles invalid glob patterns like [z-a], [^], and unclosed [ without throwing and matches glob suffixes accurately", () => {
+    expect(() =>
+      computeLocalWavePlan({
+        workers: [
+          { label: "w1", allowed_paths: ["internal/a/[z-a].go", "internal/b/[^].go", "internal/c/foo[bar"] },
+          { label: "w2", allowed_paths: ["internal/a/m.go", "internal/b/x.go", "internal/c/foo[baz"] },
+        ],
+      }),
+    ).not.toThrow();
+
+    const suffixOverlap = computeLocalWavePlan({
+      workers: [
+        { label: "w1", allowed_paths: ["internal/a/*.go"] },
+        { label: "w2", allowed_paths: ["internal/a/*foo.go"] },
+      ],
+    });
+    expect(suffixOverlap.overlaps).toHaveLength(1);
+    expect(suffixOverlap.overlaps[0].kind).toBe("glob");
+
+    const suffixDisjoint = computeLocalWavePlan({
+      workers: [
+        { label: "w1", allowed_paths: ["internal/a/*.go"] },
+        { label: "w2", allowed_paths: ["internal/a/*.ts"] },
+      ],
+    });
+    expect(suffixDisjoint.overlaps).toHaveLength(0);
+  });
 });
 
 describe("WavePlanPreview interactive UI", () => {
@@ -300,6 +328,88 @@ describe("WavePlanPreview interactive UI", () => {
         "Safe parallel launch",
       );
       expect(env.container.textContent).not.toMatch(/[А-Яа-яЁё]/);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("surfaces 400 server errors in live mode without falling back to local plan and omits extra worker label field on the wire", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const env = createDomEnv();
+    const prevFetch = globalThis.fetch;
+    let sentBody: Record<string, unknown> | null = null;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({ title: "Bad Request", detail: "too many workers (max 32)" }),
+        { status: 400, headers: { "Content-Type": "application/problem+json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      await env.render(
+        React.createElement(WavePlanPreview, {
+          enabled: true,
+          taskKey: "VRN-894",
+          part: "R1",
+          initialWorkers: [
+            { label: "w-1", allowedPaths: ["web/src/a.ts"] },
+            { label: "w-2", allowedPaths: ["web/src/b.ts"] },
+          ],
+        }),
+      );
+
+      const computeBtn = env.container.querySelector<HTMLButtonElement>('[data-wave-compute="true"]');
+      await React.act(async () => {
+        computeBtn?.click();
+      });
+
+      expect(sentBody).not.toBeNull();
+      const sentWorkers = (sentBody as unknown as { workers: Record<string, unknown>[] }).workers;
+      expect(sentWorkers).toHaveLength(2);
+      expect("label" in sentWorkers[0]).toBe(false);
+      expect(sentWorkers[0].holder).toBe("w-1");
+
+      const errorEl = env.container.querySelector('[data-wave-plan-error="true"]');
+      expect(errorEl?.textContent).toContain("too many workers (max 32)");
+      expect(env.container.querySelector('[data-wave-plan-result="true"]')).toBeNull();
+    } finally {
+      globalThis.fetch = prevFetch;
+      await env.cleanup();
+    }
+  });
+
+  it("renders plan.reason and plan.package_coupling even when overlaps is empty", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const env = createDomEnv();
+    const coupledPlan: WavePlanResponse = {
+      task_key: "VRN-894",
+      part: "R1",
+      workers: [
+        { label: "w1", role: "wave_worker", allowed_paths: ["internal/desk/a.go"] },
+        { label: "w2", role: "wave_worker", allowed_paths: ["internal/desk/b.go"] },
+      ],
+      overlaps: [],
+      suggested_layers: [["w1"], ["w2"]],
+      recommend_sequential: true,
+      package_coupling: 0.75,
+      reason: "High shared package coupling across internal/desk",
+      convention_block: "## Wave Shared Convention Block",
+    };
+
+    try {
+      await env.render(
+        React.createElement(WavePlanPreview, {
+          enabled: true,
+          initialPlan: coupledPlan,
+        }),
+      );
+
+      expect(env.container.querySelector('[data-wave-recommend-sequential="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-wave-package-coupling="0.75"]')?.textContent).toContain("75%");
+      expect(env.container.querySelector('[data-wave-plan-reason="true"]')?.textContent).toContain(
+        "High shared package coupling across internal/desk",
+      );
     } finally {
       await env.cleanup();
     }

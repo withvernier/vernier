@@ -188,6 +188,7 @@ export const C4SheetPane = React.memo(
         <LazyC4NodeSheet
           nodeId={sheet.nodeId}
           graph={props.realityGraph}
+          docs={props.docs}
           {...handlers}
         />
       </React.Suspense>
@@ -196,5 +197,6 @@ export const C4SheetPane = React.memo(
   (prev, next) =>
     prev.sheet.id === next.sheet.id &&
     prev.sheet.nodeId === next.sheet.nodeId &&
-    prev.props.realityGraph === next.props.realityGraph,
+    prev.props.realityGraph === next.props.realityGraph &&
+    prev.props.docs === next.props.docs,
 );
