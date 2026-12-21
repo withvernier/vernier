@@ -220,7 +220,7 @@ func TestExtractVerificationPaths(t *testing.T) {
 
 func TestValidateInvariantsInFSExistingAndMissingPaths(t *testing.T) {
 	repoFS := fstest.MapFS{
-		"internal/foo/bar_test.go": &fstest.MapFile{Data: []byte("package foo\n")},
+		"internal/foo/bar_test.go": &fstest.MapFile{Data: []byte("package foo\n\nimport \"testing\"\n\nfunc TestBar(t *testing.T) {}\n")},
 		"web/src/app.tsx":          &fstest.MapFile{Data: []byte("export {}\n")},
 	}
 
@@ -317,6 +317,56 @@ func TestValidateInvariantsInFSExistingAndMissingPaths(t *testing.T) {
 		for _, issue := range issues {
 			if issue.Code != InvariantIssueVerificationMissingPath {
 				t.Fatalf("expected code %s, got %+v", InvariantIssueVerificationMissingPath, issue)
+			}
+		}
+	})
+}
+
+func TestValidateInvariantsInFSSymbolVerification(t *testing.T) {
+	repoFS := fstest.MapFS{
+		"foo_test.go": &fstest.MapFile{Data: []byte("package foo\n\nimport \"testing\"\n\ntype suite struct{}\n\nfunc TestExists(t *testing.T) {}\nfunc (s *suite) TestMethodExists(t *testing.T) {}\n")},
+		"web/test/sample.test.ts": &fstest.MapFile{Data: []byte("test('handles invariant check', () => {});\n")},
+	}
+
+	t.Run("existing Go and TS symbols pass", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-010 Valid symbols",
+				"- Property: symbols exist",
+				"- Test: `foo_test.go#TestExists`",
+				"- Test: `foo_test.go#TestMethodExists`",
+				"- Test: `web/test/sample.test.ts#handles invariant check`",
+			}, "\n"),
+		}
+		_, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(issues) != 0 {
+			t.Fatalf("expected 0 issues for existing symbols, got %+v", issues)
+		}
+	})
+
+	t.Run("missing Go and TS symbols are rejected with INV-ID, file, and #symbol", func(t *testing.T) {
+		specs := map[string]string{
+			"openspec/specs/foo/spec.md": strings.Join([]string{
+				"## Invariants",
+				"### Invariant: INV-011 Broken symbols",
+				"- Property: renamed tests must fail validation",
+				"- Test: `foo_test.go#TestDoesNotExist`",
+				"- Test: `foo_test.go#TestExist`",
+				"- Test: `web/test/sample.test.ts#missing scenario name`",
+			}, "\n"),
+		}
+		_, issues := ValidateInvariantsInFS(specs, repoFS)
+		if len(issues) != 3 {
+			t.Fatalf("expected 3 missing symbol issues, got %+v", issues)
+		}
+		wantSyms := []string{"#TestDoesNotExist", "#TestExist", "#missing scenario name"}
+		for i, wantSym := range wantSyms {
+			if issues[i].Code != InvariantIssueVerificationMissingSymbol || issues[i].ID != "INV-011" {
+				t.Fatalf("issues[%d] = %+v, want code=%s id=INV-011", i, issues[i], InvariantIssueVerificationMissingSymbol)
+			}
+			if !strings.Contains(issues[i].Message, wantSym) || !strings.Contains(issues[i].Message, "INV-011") {
+				t.Fatalf("issues[%d].Message = %q, want %q and INV-011", i, issues[i].Message, wantSym)
 			}
 		}
 	})

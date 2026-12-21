@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 affects_c4: [agent, desk, desk-orchestration, desk-transaction, coord, coordinator, model, gitcheck, spec-catalog, ui-kit, ui-api, ui-desk, ui-hq, macos-shell, skill-catalog]
 capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
 ---
 
 # ADR-0029: Approval Gates (A0-A4), Unified Control Level, and Coordinator-Delegated Decisions
+
+> **Superseded by [ADR-0046](ADR-0046-orthogonal-autonomy-axes.md).** Одномерная кумулятивная шкала `A0–A4` заменена на ортогональные оси автономности (`auto_stage`, `max_auto_risk`, параметры смены) с сохранением фундамента `A0`, разделения шкалы контекста `L0–L2` и совместимого маппинга `control_level` на переходный период.
 
 ## Summary in Four Rules
 
