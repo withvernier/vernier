@@ -370,3 +370,200 @@ func TestClassifyMutantFailureAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateMutateFailClosedAuditScenario(t *testing.T) {
+	t.Run("unit 3 mutants: 1 killed, 1 timeout, 1 skipped", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		mutants := []astMutant{
+			{File: "gate/gate.go", Line: 4, Kind: MutationRelOp, Original: "<", Mutated: "<="},
+			{File: "gate/gate.go", Line: 5, Kind: MutationRelOp, Original: ">", Mutated: ">="},
+			{File: "gate/gate.go", Line: 6, Kind: MutationRelOp, Original: "==", Mutated: "!="},
+		}
+		calls := 0
+		summary, err := runMutants(ctx, mutants, "HEAD~1", func(_ context.Context, m astMutant) (MutationFinding, error) {
+			calls++
+			f := MutationFinding{File: m.File, Line: m.Line, Kind: m.Kind, Original: m.Original, Mutated: m.Mutated}
+			if calls == 1 {
+				f.Status = MutationKilled
+				return f, nil
+			}
+			f.Status = MutationTimeout
+			cancel()
+			return f, nil
+		})
+		if err != nil {
+			t.Fatalf("runMutants failed: %v", err)
+		}
+		if calls != 2 || !summary.Incomplete || summary.FailureReason == "" {
+			t.Fatalf("expected fail-closed incomplete summary after 2 calls, got calls=%d summary=%+v", calls, summary)
+		}
+		if summary.MutantsGenerated != 3 || summary.MutantsTotal != 2 || summary.MutantsKilled != 1 || summary.MutantsTimedOut != 1 || summary.MutantsSkipped != 1 {
+			t.Fatalf("unexpected audit counts: %+v", summary)
+		}
+		if summary.MutationScore >= 1.0 || summary.MutationScore <= 0.3 || summary.MutationScore >= 0.35 {
+			t.Fatalf("expected score 1/3 (< 1.0), got %v", summary.MutationScore)
+		}
+	})
+
+	t.Run("end-to-end timeout forces Passed=false even with min score 0", func(t *testing.T) {
+		pool := newSlotPool(t.TempDir())
+		repoDir := t.TempDir()
+		if resolved, err := filepath.EvalSymlinks(repoDir); err == nil {
+			repoDir = resolved
+		}
+		runMutTestGit(t, repoDir, "init", "-b", "main", "--template=")
+		writeMutTestFile(t, repoDir, "go.mod", "module example.com/audit\n\ngo 1.24\n")
+		writeMutTestFile(t, repoDir, "gate/gate.go", "package gate\n\nfunc Check(a, b, c int) bool { return false }\n")
+		runMutTestGit(t, repoDir, "add", "-A")
+		runMutTestGit(t, repoDir, "commit", "-m", "base")
+
+		writeMutTestFile(t, repoDir, "gate/gate.go", "package gate\n\nfunc Check(a, b, c int) bool {\n\tif a < b {\n\t\treturn b > c\n\t}\n\treturn c == 0\n}\n")
+		runMutTestGit(t, repoDir, "add", "-A")
+		runMutTestGit(t, repoDir, "commit", "-m", "add three conditions")
+
+		cmd := `if grep -q 'a <= b' gate/gate.go; then echo "FAIL: killed"; exit 1; fi; if grep -q 'b >= c' gate/gate.go; then sleep 5; fi; exit 0`
+		report, err := evaluateWithPool(t.Context(), Request{
+			RepoDir:          repoDir,
+			Ref:              "HEAD",
+			Mutate:           true,
+			MinMutationScore: 0,
+			Commands:         []string{cmd},
+			Timeout:          700 * time.Millisecond,
+		}, pool)
+		if err != nil {
+			t.Fatalf("evaluateWithPool failed: %v", err)
+		}
+		if report.Passed || report.DirtyAfterEval || report.Mutation == nil {
+			t.Fatalf("expected fail-closed Passed=false with clean tree, got %+v", report)
+		}
+		m := report.Mutation
+		if !m.Incomplete || m.FailureReason == "" || m.MutantsGenerated != 3 || m.MutantsTotal != 2 || m.MutantsKilled != 1 || m.MutantsTimedOut != 1 || m.MutantsSkipped != 1 || m.MutationScore >= 1.0 {
+			t.Fatalf("unexpected fail-closed mutation summary: %+v", m)
+		}
+		if err := ValidateReportEvidence(report); err != nil {
+			t.Fatalf("ValidateReportEvidence failed: %v", err)
+		}
+	})
+}
+
+func TestEvaluateMutateCanceledBeforeFirstMutantAndAllErrors(t *testing.T) {
+	mutants := []astMutant{
+		{File: "gate/gate.go", Line: 4, Kind: MutationRelOp, Original: "<", Mutated: "<="},
+		{File: "gate/gate.go", Line: 5, Kind: MutationRelOp, Original: ">", Mutated: ">="},
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledSum, err := runMutants(canceledCtx, mutants, "HEAD~1", func(context.Context, astMutant) (MutationFinding, error) {
+		t.Fatal("runner must not be called when ctx is already canceled")
+		return MutationFinding{}, nil
+	})
+	if err != nil {
+		t.Fatalf("runMutants canceled: %v", err)
+	}
+	if !canceledSum.Incomplete || canceledSum.MutantsSkipped != canceledSum.MutantsGenerated || canceledSum.MutantsTotal != 0 || canceledSum.MutationScore != 0 {
+		t.Fatalf("unexpected canceled summary: %+v", canceledSum)
+	}
+
+	expiredCtx, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	expiredSum, err := runMutants(expiredCtx, mutants, "HEAD~1", func(context.Context, astMutant) (MutationFinding, error) {
+		t.Fatal("runner must not be called when ctx deadline already exceeded")
+		return MutationFinding{}, nil
+	})
+	if err != nil {
+		t.Fatalf("runMutants deadline: %v", err)
+	}
+	if !expiredSum.Incomplete || expiredSum.MutantsSkipped != expiredSum.MutantsGenerated || expiredSum.MutationScore != 0 {
+		t.Fatalf("unexpected deadline summary: %+v", expiredSum)
+	}
+	if canceledSum.FailureReason == "" || expiredSum.FailureReason == "" || canceledSum.FailureReason == expiredSum.FailureReason {
+		t.Fatalf("expected distinct non-empty reasons for canceled vs deadline: %q vs %q", canceledSum.FailureReason, expiredSum.FailureReason)
+	}
+
+	// All mutants failing with build error must fail-closed with score 0 and Incomplete=true.
+	pool := newSlotPool(t.TempDir())
+	repoDir, _ := initMutateSyntheticRepo(t, "package gate\n\nimport \"testing\"\n\nfunc TestOk(t *testing.T) {}\n")
+	errCmd := `if grep -q 'age > 18' gate/gate.go; then echo "FAIL example.com/mutgate [build failed]"; exit 2; fi; exit 0`
+	errReport, err := evaluateWithPool(t.Context(), Request{
+		RepoDir:  repoDir,
+		Ref:      "HEAD",
+		Mutate:   true,
+		Commands: []string{errCmd},
+		Timeout:  30 * time.Second,
+	}, pool)
+	if err != nil {
+		t.Fatalf("evaluateWithPool all-errors failed: %v", err)
+	}
+	if errReport.Passed || errReport.Mutation == nil || !errReport.Mutation.Incomplete || errReport.Mutation.MutationScore != 0 || errReport.Mutation.MutantsErrored != 1 || errReport.Mutation.FailureReason != "все мутанты завершились ошибкой сборки или окружения" {
+		t.Fatalf("expected fail-closed all-errors report, got %+v (mut=%+v)", errReport, errReport.Mutation)
+	}
+}
+
+func TestEvaluateMutateEvidenceIntegrityAndValidation(t *testing.T) {
+	pool := newSlotPool(t.TempDir())
+	strongTest := "package gate\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tif IsAdult(17) || !IsAdult(18) { t.Fatal(\"bad\") }\n}\n"
+	repoDir, baseSHA := initMutateSyntheticRepo(t, strongTest)
+	report, err := evaluateWithPool(t.Context(), Request{
+		RepoDir:          repoDir,
+		Ref:              "HEAD",
+		Mutate:           true,
+		MutateBaseRef:    baseSHA,
+		MinMutationScore: 1.0,
+		Commands:         []string{"go test ./..."},
+		Timeout:          45 * time.Second,
+	}, pool)
+	if err != nil {
+		t.Fatalf("evaluateWithPool failed: %v", err)
+	}
+	if err := ValidateReportEvidence(report); err != nil {
+		t.Fatalf("valid report rejected: %v", err)
+	}
+
+	// Tampering Report.Mutation must invalidate EvidenceSHA256.
+	tampered := report
+	mutCopy := *report.Mutation
+	mutCopy.MutationScore = 0.5
+	tampered.Mutation = &mutCopy
+	if err := ValidateReportEvidence(tampered); err == nil {
+		t.Fatal("expected tampering Report.Mutation.MutationScore to fail ValidateReportEvidence")
+	}
+
+	// Re-signed reports with illegal mutation invariants must still be rejected.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Report)
+	}{
+		{"passed with incomplete", func(r *Report) {
+			m := *r.Mutation
+			m.Incomplete = true
+			r.Passed = true
+			r.Mutation = &m
+		}},
+		{"score out of range", func(r *Report) {
+			m := *r.Mutation
+			m.MutationScore = 1.2
+			r.Mutation = &m
+		}},
+		{"total plus skipped mismatches generated", func(r *Report) {
+			m := *r.Mutation
+			m.MutantsGenerated = 3
+			m.MutantsSkipped = 0
+			r.Mutation = &m
+		}},
+		{"total mismatches sum of outcomes", func(r *Report) {
+			m := *r.Mutation
+			m.MutantsTotal = 2
+			r.Mutation = &m
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := report
+			tc.mutate(&bad)
+			bad.EvidenceSHA256 = ComputeEvidenceSHA256(bad)
+			if err := ValidateReportEvidence(bad); err == nil {
+				t.Fatalf("expected ValidateReportEvidence rejection for %s", tc.name)
+			}
+		})
+	}
+}

@@ -331,7 +331,7 @@ type EvaluateCmd struct {
 	Base           string        `name:"base" help:"Базовая Git-ссылка или SHA."`
 	CompareBase    bool          `name:"compare-base" help:"Сравнить код возврата -cmd с базовым коммитом."`
 	Mutate         bool          `name:"mutate" help:"Включить diff-scoped мутационное тестирование после зелёного прогона."`
-	MutateBase     string        `name:"mutate-base" default:"HEAD~1" help:"Базовый Git-ref для выделения изменённых строк при мутационном тестировании."`
+	MutateBase     string        `name:"mutate-base" help:"Базовый Git-ref для выделения изменённых строк при мутационном тестировании (по умолчанию <ref>~1 или HEAD~1)."`
 	MutateMax      int           `name:"mutate-max" default:"16" help:"Максимальное число мутантов."`
 	MutateMinScore float64       `name:"mutate-min-score" default:"0" help:"Минимальный порог mutation_score (0..1) для блокировки гейта."`
 	Runner         string        `name:"runner" help:"Раннер регрессии: go, bun или junit."`

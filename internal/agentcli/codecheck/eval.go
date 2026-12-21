@@ -45,7 +45,7 @@ type RegressionCLIReport struct {
 }
 
 const evaluateUsage = `использование:
-  vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-mutate [-mutate-base HEAD~1] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME] -cmd "<cmd>" [-cmd ...]
+  vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME] -cmd "<cmd>" [-cmd ...]
   vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME]`
 
 type EvaluateOptions struct {
@@ -170,12 +170,13 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 		return err
 	}
 	if !report.Passed {
-		return formatEvaluateFailure(report, opts.MutateMinScore)
+		return FormatEvaluateFailure(report, opts.MutateMinScore)
 	}
 	return nil
 }
 
-func formatEvaluateFailure(report eval.Report, minMutationScore float64) error {
+// FormatEvaluateFailure formats a concise operator-facing error message for a failed evaluation report.
+func FormatEvaluateFailure(report eval.Report, minMutationScore float64) error {
 	if report.DirtyAfterEval {
 		return fmt.Errorf("evaluator обнаружил модификацию дерева во время проверки (%d файлов): tree:%s", len(report.DirtyFiles), report.TreeSHA)
 	}
@@ -183,9 +184,23 @@ func formatEvaluateFailure(report eval.Report, minMutationScore float64) error {
 		return fmt.Errorf("проверки evaluator завершились с ошибкой (preexisting_base_failure=true, base_exit_code=%d, head_exit_code=%d): tree:%s evidence:%s",
 			report.BaselineCompare.BaseExitCode, report.BaselineCompare.HeadExitCode, report.TreeSHA, report.EvidenceSHA256)
 	}
-	if report.Mutation != nil && report.Mutation.Enabled && minMutationScore > 0 && report.Mutation.MutationScore < minMutationScore {
-		return fmt.Errorf("мутационный гейт не пройден (mutation_score=%.2f < %.2f, killed=%d, survived=%d): tree:%s evidence:%s",
-			report.Mutation.MutationScore, minMutationScore, report.Mutation.MutantsKilled, report.Mutation.MutantsSurvived, report.TreeSHA, report.EvidenceSHA256)
+	if m := report.Mutation; m != nil && m.Enabled {
+		if m.Incomplete || strings.TrimSpace(m.FailureReason) != "" {
+			reason := strings.TrimSpace(m.FailureReason)
+			if reason == "" {
+				reason = "мутационное тестирование не завершено полностью"
+			}
+			return fmt.Errorf(
+				"мутационный гейт не пройден (%s; score=%.2f, killed=%d, survived=%d, timed_out=%d, skipped=%d, errored=%d): tree:%s evidence:%s",
+				reason, m.MutationScore, m.MutantsKilled, m.MutantsSurvived, m.MutantsTimedOut, m.MutantsSkipped, m.MutantsErrored, report.TreeSHA, report.EvidenceSHA256,
+			)
+		}
+		if minMutationScore > 0 && m.MutationScore < minMutationScore {
+			return fmt.Errorf(
+				"мутационный гейт не пройден (mutation_score=%.2f < %.2f, score=%.2f, killed=%d, survived=%d, timed_out=%d, skipped=%d, errored=%d): tree:%s evidence:%s",
+				m.MutationScore, minMutationScore, m.MutationScore, m.MutantsKilled, m.MutantsSurvived, m.MutantsTimedOut, m.MutantsSkipped, m.MutantsErrored, report.TreeSHA, report.EvidenceSHA256,
+			)
+		}
 	}
 	return fmt.Errorf("проверки evaluator завершились с ошибкой: tree:%s evidence:%s", report.TreeSHA, report.EvidenceSHA256)
 }

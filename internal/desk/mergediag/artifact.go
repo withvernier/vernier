@@ -14,7 +14,7 @@ const MaxLogBytes = 128 << 10
 // HasArtifact reports whether this failure contains evidence worth saving.
 func (d Diagnostic) HasArtifact() bool {
 	switch d.Code {
-	case CheckFailed:
+	case CheckFailed, MutationFailed:
 		return true
 	case DirtyEval:
 		return len(d.DirtyFiles) > 0 || strings.TrimSpace(d.Output) != ""
@@ -55,7 +55,11 @@ func (d Diagnostic) ArtifactLog() string {
 	}
 	b.WriteString("--- output ---\n")
 	if strings.TrimSpace(d.Output) == "" {
-		b.WriteString("(empty command output)\n")
+		if d.Code == MutationFailed {
+			b.WriteString("(empty mutation output)\n")
+		} else {
+			b.WriteString("(empty command output)\n")
+		}
 	} else {
 		b.WriteString(d.Output)
 		if !strings.HasSuffix(d.Output, "\n") {
@@ -74,6 +78,11 @@ func (d Diagnostic) ArtifactCaption(maxRunes int) string {
 		raw = fmt.Sprintf("A4 %s: scenario=%s tree_sha=%s dirty_files=%s", d.Code, scenario, d.TreeSHA, formatDirtyFilesSummary(d.DirtyFiles))
 	case CheckFailed:
 		raw = fmt.Sprintf("A4 %s: scenario=%s exit_code=%d tree_sha=%s", d.Code, scenario, d.ExitCode, d.TreeSHA)
+		if d.FirstFailure != "" {
+			raw += " first_failure=" + d.FirstFailure
+		}
+	case MutationFailed:
+		raw = fmt.Sprintf("A4 %s: scenario=%s tree_sha=%s", d.Code, scenario, d.TreeSHA)
 		if d.FirstFailure != "" {
 			raw += " first_failure=" + d.FirstFailure
 		}

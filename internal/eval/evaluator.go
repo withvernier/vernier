@@ -225,10 +225,7 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		}
 	}
 
-	passed := allChecksPassed && !dirtyAfterEval
-	if mutationSummary != nil && req.MinMutationScore > 0 && mutationSummary.MutationScore < req.MinMutationScore {
-		passed = false
-	}
+	passed := applyMutationGateOutcome(allChecksPassed && !dirtyAfterEval, mutationSummary, req.MinMutationScore)
 
 	report := Report{
 		Bootstrap:      boot.profile,
@@ -265,6 +262,7 @@ type canonicalEvidence struct {
 	DirtyAfterEval bool             `json:"dirty_after_eval"`
 	FactsV1        *TestRunFacts    `json:"facts_v1,omitempty"`
 	Checks         []canonicalCheck `json:"checks"`
+	Mutation       *MutationSummary `json:"mutation,omitempty"`
 }
 
 // ComputeEvidenceSHA256 returns a deterministic lowercase hex SHA-256 digest over
@@ -293,6 +291,7 @@ func (r Report) payloadDigest() string {
 		DirtyAfterEval: r.DirtyAfterEval,
 		FactsV1:        r.FactsV1,
 		Checks:         checks,
+		Mutation:       r.Mutation,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

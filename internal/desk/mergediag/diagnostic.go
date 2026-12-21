@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	MissingCmd  = "l4_missing_cmd"
-	CheckFailed = "l4_check_failed"
-	DirtyEval   = "l4_dirty_eval"
-	Interrupted = "l4_interrupted"
-	EvalFailed  = "l4_eval_failed"
+	MissingCmd     = "l4_missing_cmd"
+	CheckFailed    = "l4_check_failed"
+	DirtyEval      = "l4_dirty_eval"
+	Interrupted    = "l4_interrupted"
+	MutationFailed = "l4_mutation_failed"
+	EvalFailed     = "l4_eval_failed"
 
 	maxDirtyFilesInSummary = 20
 	maxFirstFailureRunes   = 240
@@ -121,6 +122,13 @@ func (s Suite) Diagnose(commit, tree string, report eval.Report, evalErr, ctxErr
 		if report.Passed {
 			return nil
 		}
+		if isMutationGateFailure(report.Mutation) {
+			d.Code = MutationFailed
+			d.Scenario = "mutation"
+			d.FirstFailure = formatMutationFirstFailure(report.Mutation)
+			d.Output = formatMutationOutput(report.Mutation)
+			return d
+		}
 		d.Code = EvalFailed
 	}
 	return d
@@ -167,6 +175,11 @@ func (d Diagnostic) Format() string {
 		} else {
 			msg = fmt.Sprintf("Проверка слияния прервана [%s: tree_sha=%s]. Сверьте состояние Git.", Interrupted, d.TreeSHA)
 		}
+	case MutationFailed:
+		msg = fmt.Sprintf(
+			"Мутационный гейт A4 («%s») не пройден [%s: scenario=%s, tree_sha=%s]. Ветка не изменена. Усильте тесты или устраните причину сбоя и повторите слияние.",
+			scenario, MutationFailed, scenario, d.TreeSHA,
+		)
 	default:
 		msg = fmt.Sprintf("Не удалось проверить итоговое дерево [%s: tree_sha=%s]. Повторите слияние.", EvalFailed, d.TreeSHA)
 	}
@@ -301,4 +314,48 @@ func combinedEvalOutput(checks []eval.CheckResult) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func isMutationGateFailure(m *eval.MutationSummary) bool {
+	if m == nil || !m.Enabled {
+		return false
+	}
+	return m.Incomplete ||
+		strings.TrimSpace(m.FailureReason) != "" ||
+		m.MutantsSurvived > 0 ||
+		m.MutantsTimedOut > 0 ||
+		m.MutantsSkipped > 0
+}
+
+func formatMutationFirstFailure(m *eval.MutationSummary) string {
+	stats := fmt.Sprintf("score=%.2f, killed=%d, survived=%d, timed_out=%d, skipped=%d",
+		m.MutationScore, m.MutantsKilled, m.MutantsSurvived, m.MutantsTimedOut, m.MutantsSkipped)
+	if m.MutantsErrored > 0 {
+		stats += fmt.Sprintf(", errored=%d", m.MutantsErrored)
+	}
+	reason := strings.TrimSpace(m.FailureReason)
+	if reason == "" {
+		reason = "мутационный гейт не пройден"
+	}
+	return SingleLine(fmt.Sprintf("%s (%s)", reason, stats), maxFirstFailureRunes)
+}
+
+func formatMutationOutput(m *eval.MutationSummary) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "mutation_score: %.2f\n", m.MutationScore)
+	if m.BaseRef != "" {
+		fmt.Fprintf(&b, "base_ref: %s\n", m.BaseRef)
+	}
+	fmt.Fprintf(&b, "mutants: generated=%d total=%d killed=%d survived=%d timed_out=%d errored=%d skipped=%d incomplete=%t\n",
+		m.MutantsGenerated, m.MutantsTotal, m.MutantsKilled, m.MutantsSurvived, m.MutantsTimedOut, m.MutantsErrored, m.MutantsSkipped, m.Incomplete)
+	if reason := strings.TrimSpace(m.FailureReason); reason != "" {
+		fmt.Fprintf(&b, "failure_reason: %s\n", reason)
+	}
+	if len(m.Findings) > 0 {
+		b.WriteString("findings:\n")
+		for _, f := range m.Findings {
+			fmt.Fprintf(&b, "- [%s] %s:%d (%s): %q -> %q\n", f.Status, f.File, f.Line, f.Kind, f.Original, f.Mutated)
+		}
+	}
+	return b.String()
 }
