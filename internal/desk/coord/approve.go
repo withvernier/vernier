@@ -37,7 +37,7 @@ func (c Dispatcher) Reserve(ctx context.Context, q *dbgen.Queries, ids []int64, 
 		return nil, profile, err
 	}
 	if len(ids) > int(settings.MaxParallel-running) {
-		return nil, profile, deskkit.Problem(fmt.Sprintf("Для %d задач недостаточно мест. Лимит max_parallel=%d, занято %d", len(ids), settings.MaxParallel, running))
+		return nil, profile, deskkit.Problem(fmt.Sprintf("Для %d %s недостаточно мест. Лимит max_parallel=%d, занято %d", len(ids), pluralRu(len(ids), "задачи", "задач", "задач"), settings.MaxParallel, running))
 	}
 	for _, id := range ids {
 		row, err := q.CoordinatorGetDispatchByID(ctx, id)
@@ -95,5 +95,22 @@ func DispatchBatchNote(rows []coordinator.Dispatch) string {
 			queued++
 		}
 	}
-	return fmt.Sprintf("Контур 3 (MWIS) запустил %d из %d задач. В очереди %d", started, len(rows), queued)
+	return fmt.Sprintf("Контур 3 (MWIS) запустил %d из %d %s. В очереди %d", started, len(rows), pluralRu(len(rows), "задачи", "задач", "задач"), queued)
+}
+
+func pluralRu(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
+		return many
+	}
+	switch n % 10 {
+	case 1:
+		return one
+	case 2, 3, 4:
+		return few
+	default:
+		return many
+	}
 }

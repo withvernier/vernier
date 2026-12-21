@@ -287,7 +287,7 @@ func (e *Autonomy) queueA4AutoMerge(ctx context.Context, cand transaction.AutoCa
 		TaskID: cand.TaskID, TaskKey: cand.TaskKey, PartKey: cand.PartKey, PlanVersion: int32(cand.PlanVersion), RequestID: cand.RequestID,
 		Stage: "A4", Action: "veto_queued", ActorID: actorID, AutonomyMode: cfg.AutonomyMode, RiskTier: string(a4In.Risk),
 		CommitSha: cand.CommitSHA, SourceBranch: plan.Source, TargetBranch: plan.Target, PreMergeSha: plan.TargetHead,
-		Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %dс перед A4 авто-слиянием", cfg.MergeVetoSeconds),
+		Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %d с перед A4 автослиянием", cfg.MergeVetoSeconds),
 		GateSnapshot: snapJSON, CardID: cand.CardID,
 	})
 	if err != nil {
@@ -331,7 +331,7 @@ func (e *Autonomy) executePendingAutoMerge(ctx context.Context, id int64) (Auton
 	if strings.TrimSpace(actor) == "" {
 		actor = AutonomyActorSystem
 	}
-	updated, err := q.AutonomyMarkMerged(ctx, dbgen.AutonomyMarkMergedParams{ID: id, PreMergeSha: preMergeSHA, MergedSha: mergedSHA, Reason: "Авто-слияние (" + actor + ")", GateSnapshot: row.GateSnapshot})
+	updated, err := q.AutonomyMarkMerged(ctx, dbgen.AutonomyMarkMergedParams{ID: id, PreMergeSha: preMergeSHA, MergedSha: mergedSHA, Reason: "Автослияние (" + actor + ")", GateSnapshot: row.GateSnapshot})
 	if err == nil {
 		e.publishEvent(ctx, q, "", id)
 	}
@@ -339,7 +339,7 @@ func (e *Autonomy) executePendingAutoMerge(ctx context.Context, id int64) (Auton
 }
 func (e *Autonomy) transitionA4(ctx context.Context, id int64, reason string, undo bool) (AutonomyAuditEntry, error) {
 	if id <= 0 {
-		return AutonomyAuditEntry{}, deskkit.Problem("Укажите id записи авто-слияния")
+		return AutonomyAuditEntry{}, deskkit.Problem("Укажите id записи автослияния")
 	}
 	e.mergeMu.Lock()
 	defer e.mergeMu.Unlock()
@@ -369,7 +369,7 @@ func (e *Autonomy) transitionA4(ctx context.Context, id int64, reason string, un
 			return AutonomyAuditEntry{}, rErr
 		}
 		if reason == "" {
-			reason = "Откат A4 авто-слияния оператором"
+			reason = "Откат A4 автослияния оператором"
 		}
 		updated, err = q.AutonomyMarkReverted(ctx, dbgen.AutonomyMarkRevertedParams{ID: id, RevertedSha: revertedSHA, Reason: reason})
 	}

@@ -59,7 +59,7 @@ private struct WidgetStrings {
             return Self(
                 active: "В работе", pending: "Ожидают", taskPrefix: "Задача", desk: "Стол",
                 openProject: "Откройте проект в Vernier", displayName: "Vernier — Стол",
-                description: "Активные запуски и ожидающие решения"
+                description: "Активные запуски и очередь решений"
             )
         case "zh-CN":
             return Self(

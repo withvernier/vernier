@@ -49,9 +49,29 @@ func indexDocuments(ctx context.Context, repo gitcheck.Repository, sha, partial 
 	}
 	if skipped := total - len(files); skipped > 0 {
 		issues = append(issues, SearchIssue{
-			Code:    "local_index_skipped_docs",
-			Message: fmt.Sprintf("Пропущено %d локальных документов (не-UTF-8 или превышен лимит размера).", skipped),
+			Code: "local_index_skipped_docs",
+			Message: fmt.Sprintf("%s %d %s (не-UTF-8 или превышен лимит размера).",
+				pluralRu(skipped, "Пропущен", "Пропущено", "Пропущено"),
+				skipped,
+				pluralRu(skipped, "локальный документ", "локальных документа", "локальных документов")),
 		})
 	}
 	return files, issues, nil
+}
+
+func pluralRu(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
+		return many
+	}
+	switch n % 10 {
+	case 1:
+		return one
+	case 2, 3, 4:
+		return few
+	default:
+		return many
+	}
 }

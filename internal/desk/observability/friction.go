@@ -88,13 +88,13 @@ func CorroborateFriction(req FrictionReport, rows []metricsdb.HarnessEvent, now 
 		if len(errIDs) > 0 {
 			return Corroboration{
 				Status:   FrictionContradicted,
-				Note:     fmt.Sprintf("harness_event зафиксировал %d ошибок/блокировок при category=none", len(errIDs)),
+				Note:     fmt.Sprintf("harness_event зафиксировал %d %s при category=none", len(errIDs), pluralRu(len(errIDs), "ошибку/блокировку", "ошибки/блокировки", "ошибок/блокировок")),
 				EventIDs: clampIDs(errIDs, 10),
 			}
 		}
 		return Corroboration{
 			Status:   FrictionCorroborated,
-			Note:     fmt.Sprintf("чистая телеметрия harness_event (%d событий без ошибок)", len(scoped)),
+			Note:     fmt.Sprintf("чистая телеметрия harness_event (%d %s без ошибок)", len(scoped), pluralRu(len(scoped), "событие", "события", "событий")),
 			EventIDs: allIDs,
 		}
 	}
@@ -107,7 +107,7 @@ func CorroborateFriction(req FrictionReport, rows []metricsdb.HarnessEvent, now 
 	if len(matched) > 0 {
 		return Corroboration{
 			Status:   FrictionCorroborated,
-			Note:     fmt.Sprintf("подтверждено %d событиями harness_event", len(matched)),
+			Note:     fmt.Sprintf("подтверждено %d %s harness_event", len(matched), pluralRu(len(matched), "событием", "событиями", "событиями")),
 			EventIDs: clampIDs(matched, 10),
 		}
 	}
@@ -206,4 +206,21 @@ func clampIDs(ids []int64, limit int) []int64 {
 		return ids
 	}
 	return ids[:limit]
+}
+
+func pluralRu(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
+		return many
+	}
+	switch n % 10 {
+	case 1:
+		return one
+	case 2, 3, 4:
+		return few
+	default:
+		return many
+	}
 }

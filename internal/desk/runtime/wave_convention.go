@@ -158,8 +158,11 @@ func DiagnoseWaveParallelism(specs []WaveWorkerSpec) WaveDiagnostic {
 	case writeCount >= 2 && allSmall && len(commonDirs) > 0:
 		diag.RecommendSequential = true
 		diag.Reason = fmt.Sprintf(
-			"избыточный параллелизм: %d малых воркеров (<=2 файлов) работают в одном пакете (%s); рекомендуется последовательное выполнение",
-			writeCount, strings.Join(commonDirs, ", "),
+			"избыточный параллелизм: %d %s (не более 2 файлов) %s в одном пакете (%s); рекомендуется последовательное выполнение",
+			writeCount,
+			pluralRu(writeCount, "малый воркер", "малых воркера", "малых воркеров"),
+			pluralRu(writeCount, "работает", "работают", "работают"),
+			strings.Join(commonDirs, ", "),
 		)
 		diag.SuggestedLayers = buildSuggestedLayers(workers, coupledEdges)
 	case writeCount >= 2 && (coupling >= 0.75 || (coupling >= 0.5 && avgPaths <= 3.0)):
@@ -204,7 +207,7 @@ func FormatWaveOverlapProblem(diag WaveDiagnostic) string {
 	msg := fmt.Sprintf("пересечение allowed_paths между воркерами %s и %s: %s",
 		first.LeftWorker, first.RightWorker, deskkit.FormatOverlapPaths(conflictPaths))
 	if extra := len(diag.Overlaps) - len(conflictPaths); extra > 0 {
-		msg += fmt.Sprintf(" (и ещё %d конфликтов)", extra)
+		msg += fmt.Sprintf(" (и ещё %d %s)", extra, pluralRu(extra, "конфликт", "конфликта", "конфликтов"))
 	}
 	if layers := FormatSuggestedLayers(diag.SuggestedLayers); layers != "" {
 		msg += fmt.Sprintf("; рекомендуемые последовательные слои DAG: %s", layers)
@@ -395,4 +398,21 @@ func addConflictEdge(edges map[int]map[int]bool, a, b int) {
 	}
 	edges[a][b] = true
 	edges[b][a] = true
+}
+
+func pluralRu(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
+		return many
+	}
+	switch n % 10 {
+	case 1:
+		return one
+	case 2, 3, 4:
+		return few
+	default:
+		return many
+	}
 }

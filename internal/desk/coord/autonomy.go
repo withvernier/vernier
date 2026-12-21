@@ -138,7 +138,7 @@ func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibratio
 			stats.SuggestedLevel = ControlLevelA4
 		}
 		if stats.SuggestedLevel != norm {
-			stats.SuggestionReason = fmt.Sprintf("Серия из %d решений без переопределений: можно повысить уровень до %s", stats.DelegatedCount, strings.ToUpper(stats.SuggestedLevel))
+			stats.SuggestionReason = fmt.Sprintf("Серия из %d %s без переопределений: можно повысить уровень до %s", stats.DelegatedCount, pluralRu(stats.DelegatedCount, "решения", "решений", "решений"), strings.ToUpper(stats.SuggestedLevel))
 		}
 	}
 	return stats
@@ -202,7 +202,7 @@ const (
 	RiskLow                   = deskkit.RiskLow
 	RiskMedium                = deskkit.RiskMedium
 	AutonomyMaxAutoLOC        = 350
-	AutonomyAuditSampleReason = "Выборочный аудит (анти-дрейф)"
+	AutonomyAuditSampleReason = "Выборочный аудит (антидрейф)"
 )
 
 func IsProtectedPerimeterPath(raw string) bool { return riskpath.Protected(raw) }
@@ -271,7 +271,7 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 		snap.AuditSampled, snap.Blockers = true, []string{reason}
 		return AutonomyDecision{AuditSampled: true, AuditBucket: b, Reason: reason, Blockers: snap.Blockers, GateSnapshot: snap}
 	}
-	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Авто-принято (100% зелёные гейты)", GateSnapshot: snap}
+	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Принято автоматически (100% зелёные гейты)", GateSnapshot: snap}
 }
 
 // EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and enforces fail-closed Anti-Rubber-Stamp protection.
@@ -349,7 +349,7 @@ func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK boo
 			appendA0CheckBlockers(&b, in)
 		}
 	case in.Stage == "A4":
-		add(ctrlLevel != ControlLevelA4, "Авто-слияние A4 доступно только на уровне контроля A4")
+		add(ctrlLevel != ControlLevelA4, "Автослияние A4 доступно только на уровне контроля A4")
 		add(in.HasOpenA1 || in.HasOpenL1, "Открыт A1/A3-блокер задачи")
 		add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
 		appendA0CheckBlockers(&b, in)

@@ -509,10 +509,10 @@ func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Reposit
 func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA, mergedSHA string) (string, error) {
 	repo, err := a.ResolveMergeTargetRepo(ctx, a.Project, targetBranch)
 	if err != nil {
-		return "", problem("Проверьте проект и целевую ветку для отката авто-слияния.")
+		return "", problem("Проверьте проект и целевую ветку для отката автослияния.")
 	}
 	if !isValidHexSHA40(preMergeSHA) || !isValidHexSHA40(mergedSHA) {
-		return "", problem("Некорректные SHA коммитов для отката авто-слияния.")
+		return "", problem("Некорректные SHA коммитов для отката автослияния.")
 	}
 	unlock, err := LockRepoMerge(ctx, repo.Path)
 	if err != nil {
