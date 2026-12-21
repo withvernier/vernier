@@ -17,9 +17,6 @@ services:
       VRN_EMBED_KEY: "${VRN_EMBED_KEY:-}"
       VRN_EMBED_PROVIDER: "${VRN_EMBED_PROVIDER:-auto}"
       VRN_EMBED_ALLOW_INSECURE_HTTP: "${VRN_EMBED_ALLOW_INSECURE_HTTP:-0}"
-      VRN_OV_URL: "${VRN_OV_URL:-}"
-      VRN_OV_SCOPE: "${VRN_OV_SCOPE:-}"
-      VRN_OV_KEY: "${VRN_OV_KEY:-}"
     command:
       - "-listen"
       - "0.0.0.0"

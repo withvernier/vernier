@@ -24,7 +24,17 @@ MOUNT_DIR="$WORK_DIR/mount"
 mounted=0
 cleanup() {
   if [[ "$mounted" == 1 ]]; then
-    hdiutil detach -quiet "$MOUNT_DIR" || return 1
+    local attempt detached=0
+    for attempt in 1 2 3 4; do
+      if hdiutil detach -quiet "$MOUNT_DIR" 2>/dev/null; then
+        detached=1
+        break
+      fi
+      sleep "$attempt"
+    done
+    if [[ "$detached" != 1 ]]; then
+      hdiutil detach -force -quiet "$MOUNT_DIR" || return 1
+    fi
   fi
   rm -rf "$WORK_DIR"
 }
