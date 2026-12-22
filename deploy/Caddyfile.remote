@@ -1,0 +1,22 @@
+{$VRN_PUBLIC_HOST} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	reverse_proxy vernier:8791 {
+		# Disable response buffering so SSE streams (/api/events and
+		# /api/coordinator/chief/stream) flush events immediately.
+		flush_interval -1
+
+		header_up Host {http.request.host}
+		header_up X-Forwarded-Proto {http.request.scheme}
+		header_up X-Forwarded-Host {http.request.host}
+		header_up X-Forwarded-For {http.request.remote.host}
+
+		header_down X-Accel-Buffering no
+	}
+}

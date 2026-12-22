@@ -1,167 +1,17 @@
 import AppKit
 import AuthenticationServices
-import CryptoKit
 import Foundation
-import Security
 import WebKit
 
-enum VernierTLSValidator {
-    static func certificateSHA256(_ certificate: SecCertificate) -> String {
-        let data = SecCertificateCopyData(certificate) as Data
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    static func leafCertificateSHA256(from serverTrust: SecTrust) -> String? {
-        guard let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
-              let leaf = chain.first else {
-            return nil
-        }
-        return certificateSHA256(leaf)
-    }
-
-    static func evaluatePinning(leafSHA256: String?, expectedSHA256: String?) -> Bool {
-        guard let expected = RemoteServerProfile.normalizePinnedSHA256(expectedSHA256) else {
-            return true
-        }
-        guard let actual = RemoteServerProfile.normalizePinnedSHA256(leafSHA256) else {
-            return false
-        }
-        return actual == expected
-    }
-
-    static func handleAuthChallenge(
-        _ challenge: URLAuthenticationChallenge,
-        profile: RemoteServerProfile?,
-        secretStore: VernierSecretStore
-    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        let method = challenge.protectionSpace.authenticationMethod
-        if method == NSURLAuthenticationMethodClientCertificate {
-            guard let ref = profile?.clientCertPersistentRef,
-                  !ref.isEmpty,
-                  let identity = try? secretStore.copyIdentity(persistentRef: ref) else {
-                return (.performDefaultHandling, nil)
-            }
-            return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
-        }
-        if method == NSURLAuthenticationMethodServerTrust {
-            guard let expectedPin = RemoteServerProfile.normalizePinnedSHA256(profile?.pinnedCertSHA256) else {
-                return (.performDefaultHandling, nil)
-            }
-            guard let serverTrust = challenge.protectionSpace.serverTrust else {
-                return (.cancelAuthenticationChallenge, nil)
-            }
-            let actualPin = leafCertificateSHA256(from: serverTrust)
-            if evaluatePinning(leafSHA256: actualPin, expectedSHA256: expectedPin) {
-                return (.useCredential, URLCredential(trust: serverTrust))
-            }
-            VernierLog.bridge.warning("Security: rejected TLS server certificate due to SHA-256 pin mismatch")
-            return (.cancelAuthenticationChallenge, nil)
-        }
-        return (.performDefaultHandling, nil)
-    }
+struct RemoteAuthProvider: Equatable, Sendable {
+    let id: String
+    let name: String
+    let loginURL: String?
 }
 
-enum VernierRemoteProbe {
-    static let defaultTimeout: TimeInterval = 8.0
-
-    enum Outcome: Equatable, Sendable {
-        case reachable(statusCode: Int)
-        case unreachable(reason: String)
-    }
-
-    static func isAcceptableStatusCode(_ statusCode: Int) -> Bool {
-        if (200...299).contains(statusCode) {
-            return true
-        }
-        switch statusCode {
-        case 301, 302, 303, 307, 308, 401:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private final class ProbeSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        let profile: RemoteServerProfile
-        let secretStore: VernierSecretStore
-
-        init(profile: RemoteServerProfile, secretStore: VernierSecretStore) {
-            self.profile = profile
-            self.secretStore = secretStore
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
-            let (disposition, credential) = VernierTLSValidator.handleAuthChallenge(
-                challenge,
-                profile: profile,
-                secretStore: secretStore
-            )
-            completionHandler(disposition, credential)
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            // Stop at the first redirect so SSO 302 counts as reachable immediately.
-            completionHandler(nil)
-        }
-    }
-
-    static func probe(
-        profile: RemoteServerProfile,
-        bearerToken: String? = nil,
-        secretStore: VernierSecretStore = VernierKeychain.shared,
-        timeout: TimeInterval = defaultTimeout
-    ) async -> Outcome {
-        guard profile.isTransportAllowed else {
-            return .unreachable(reason: "Insecure HTTP is disabled for this server profile.")
-        }
-        let config = URLSessionConfiguration.default
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout
-        let delegate = ProbeSessionDelegate(profile: profile, secretStore: secretStore)
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        let candidates = [profile.healthCheckURL(), profile.baseURL]
-        var lastError = "HTTP error"
-        for (index, url) in candidates.enumerated() {
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.timeoutInterval = timeout
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
-            do {
-                let (_, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse else {
-                    lastError = "Unexpected non-HTTP response"
-                    continue
-                }
-                if isAcceptableStatusCode(http.statusCode) {
-                    return .reachable(statusCode: http.statusCode)
-                }
-                lastError = "HTTP \(http.statusCode)"
-                if index == 0 && http.statusCode == 404 {
-                    continue
-                }
-                return .unreachable(reason: lastError)
-            } catch {
-                return .unreachable(reason: error.localizedDescription)
-            }
-        }
-        return .unreachable(reason: lastError)
-    }
+struct RemoteSessionCookie: Equatable, Sendable {
+    let name: String
+    let value: String
 }
 
 enum RemoteAuthCallbackResult: Equatable, Sendable {
@@ -196,12 +46,118 @@ enum VernierRemoteAuthError: Error, LocalizedError, Equatable, Sendable {
 final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
     nonisolated static let callbackScheme = "vernier"
     nonisolated static let callbackURLString = "vernier://auth-callback"
+    nonisolated static let defaultSessionCookieName = "vrn_user_session"
+    nonisolated static let defaultOAuthProvider = "github"
 
     private weak var anchorWindow: NSWindow?
     private var activeSession: ASWebAuthenticationSession?
 
+    nonisolated static func sanitizeProviderID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty,
+              cleaned.unicodeScalars.allSatisfy({
+                  ("a"..."z").contains(Character($0)) || ("0"..."9").contains(Character($0)) || $0 == "-" || $0 == "_"
+              }) else {
+            return nil
+        }
+        return cleaned
+    }
+
+    nonisolated static func sanitizedRelativeLoginPath(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("//"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\u{0}"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#") else {
+            return nil
+        }
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") || segments.contains(".") {
+            return nil
+        }
+        return trimmed
+    }
+
+    nonisolated static func parseAuthProviders(from data: Data) -> [RemoteAuthProvider] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawList = obj["auth_providers"] as? [Any] else {
+            return []
+        }
+        var seen: Set<String> = []
+        var result: [RemoteAuthProvider] = []
+        for item in rawList {
+            if let rawString = item as? String {
+                guard let id = sanitizeProviderID(rawString), !seen.contains(id) else { continue }
+                seen.insert(id)
+                let label = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.append(RemoteAuthProvider(id: id, name: label, loginURL: nil))
+                continue
+            }
+            if let dict = item as? [String: Any] {
+                guard let id = sanitizeProviderID(dict["id"] as? String), !seen.contains(id) else { continue }
+                seen.insert(id)
+                let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let name = rawName.isEmpty ? id : rawName
+                let loginURL = sanitizedRelativeLoginPath(dict["login_url"] as? String)
+                result.append(RemoteAuthProvider(id: id, name: name, loginURL: loginURL))
+            }
+        }
+        return result
+    }
+
+    nonisolated static func selectAuthProvider(
+        preferred: String?,
+        discovered: [RemoteAuthProvider]
+    ) -> RemoteAuthProvider {
+        if let clean = sanitizeProviderID(preferred) {
+            if let match = discovered.first(where: { $0.id == clean }) {
+                return match
+            }
+            return RemoteAuthProvider(id: clean, name: clean, loginURL: nil)
+        }
+        if let first = discovered.first {
+            return first
+        }
+        return RemoteAuthProvider(id: defaultOAuthProvider, name: defaultOAuthProvider, loginURL: nil)
+    }
+
+    nonisolated static func fetchAuthProviders(
+        profile: RemoteServerProfile,
+        secretStore: VernierSecretStore = VernierKeychain.shared,
+        timeout: TimeInterval = VernierRemoteProbe.defaultTimeout
+    ) async -> [RemoteAuthProvider] {
+        guard profile.isTransportAllowed else { return [] }
+        let session = RemoteTLSSessionDelegate.makeSession(
+            profile: profile,
+            secretStore: secretStore,
+            timeout: timeout
+        )
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: profile.capabilitiesURL())
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                return []
+            }
+            return parseAuthProviders(from: data)
+        } catch {
+            return []
+        }
+    }
+
     nonisolated static func buildSSOStartURL(
         for profile: RemoteServerProfile,
+        provider: String? = nil,
+        loginURLPath: String? = nil,
         redirectURI: String = callbackURLString
     ) -> URL? {
         guard profile.isTransportAllowed,
@@ -212,11 +168,20 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
         while basePath.hasSuffix("/") {
             basePath.removeLast()
         }
-        parts.path = "\(basePath)/auth/login"
+        if let customPath = sanitizedRelativeLoginPath(loginURLPath) {
+            if !basePath.isEmpty && !customPath.hasPrefix("\(basePath)/") && customPath != basePath {
+                parts.path = "\(basePath)\(customPath)"
+            } else {
+                parts.path = customPath
+            }
+        } else {
+            let resolvedProvider = sanitizeProviderID(provider) ?? defaultOAuthProvider
+            parts.path = "\(basePath)/api/auth/login/\(resolvedProvider)"
+        }
         parts.queryItems = [
-            URLQueryItem(name: "redirect_uri", value: redirectURI),
-            URLQueryItem(name: "client", value: "macos"),
+            URLQueryItem(name: "redirect", value: redirectURI),
         ]
+        parts.fragment = nil
         return parts.url
     }
 
@@ -237,7 +202,7 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
             return .failed(desc.isEmpty ? err : desc)
         }
         if let session = params["session_token"] ?? params["session"], !session.isEmpty {
-            let name = params["cookie_name"].flatMap { $0.isEmpty ? nil : $0 } ?? "ctx_operator_session"
+            let name = params["cookie_name"].flatMap { $0.isEmpty ? nil : $0 } ?? defaultSessionCookieName
             return .sessionCookie(name: name, value: session)
         }
         if let token = params["token"] ?? params["access_token"], !token.isEmpty {
@@ -247,6 +212,104 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
             return .authorizationCode(code: code, state: params["state"])
         }
         return .completed
+    }
+
+    nonisolated static func makeBearerSessionExchangeRequest(
+        for profile: RemoteServerProfile,
+        bearerToken: String,
+        timeout: TimeInterval = VernierRemoteProbe.defaultTimeout
+    ) -> URLRequest? {
+        let trimmed = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard profile.isTransportAllowed, !trimmed.isEmpty else { return nil }
+        var request = URLRequest(url: profile.authSessionURL(includeToken: true))
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
+        request.setValue("1", forHTTPHeaderField: "X-VRN-Desk")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    nonisolated static func parseSessionExchangeResponse(
+        data: Data,
+        response: HTTPURLResponse?,
+        for profile: RemoteServerProfile
+    ) -> RemoteSessionCookie? {
+        var preferredName = defaultSessionCookieName
+        if !data.isEmpty,
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let rawName = (obj["cookie_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawName.isEmpty {
+                preferredName = rawName
+            }
+            let rawToken = (obj["session_token"] as? String) ?? (obj["session"] as? String)
+            if let token = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                return RemoteSessionCookie(name: preferredName, value: token)
+            }
+        }
+        guard let http = response else { return nil }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let k = key as? String, let v = value as? String {
+                headers[k] = v
+            }
+        }
+        let cookieURL = http.url ?? profile.baseURL
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: cookieURL)
+        if let exact = cookies.first(where: { $0.name == preferredName && !$0.value.isEmpty }) {
+            return RemoteSessionCookie(name: exact.name, value: exact.value)
+        }
+        if let first = cookies.first(where: { !$0.value.isEmpty }) {
+            return RemoteSessionCookie(name: first.name, value: first.value)
+        }
+        return nil
+    }
+
+    static func exchangeBearerTokenForSessionCookie(
+        profile: RemoteServerProfile,
+        bearerToken: String,
+        websiteDataStore: WKWebsiteDataStore,
+        secretStore: VernierSecretStore = VernierKeychain.shared,
+        timeout: TimeInterval = VernierRemoteProbe.defaultTimeout
+    ) async -> Bool {
+        guard let request = makeBearerSessionExchangeRequest(
+            for: profile,
+            bearerToken: bearerToken,
+            timeout: timeout
+        ) else {
+            return false
+        }
+        let session = RemoteTLSSessionDelegate.makeSession(
+            profile: profile,
+            secretStore: secretStore,
+            timeout: timeout,
+            allowCookies: false
+        )
+        defer { session.invalidateAndCancel() }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return false }
+            guard (200...299).contains(http.statusCode) else {
+                if http.statusCode == 404 {
+                    VernierLog.bridge.info("Remote server returned 404 on /api/auth/session; falling back to Bearer header")
+                } else {
+                    VernierLog.bridge.warning("Remote /api/auth/session exchange returned HTTP \(http.statusCode)")
+                }
+                return false
+            }
+            guard let parsed = parseSessionExchangeResponse(data: data, response: http, for: profile),
+                  let cookie = makeSessionCookie(name: parsed.name, value: parsed.value, for: profile) else {
+                return false
+            }
+            await websiteDataStore.httpCookieStore.setCookie(cookie)
+            return true
+        } catch {
+            VernierLog.bridge.warning("Remote /api/auth/session exchange failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     nonisolated static func makeSessionCookie(
@@ -274,11 +337,18 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
 
     func signIn(
         profile: RemoteServerProfile,
+        provider: String? = nil,
         anchorWindow: NSWindow?,
         websiteDataStore: WKWebsiteDataStore,
         secretStore: VernierSecretStore = VernierKeychain.shared
     ) async -> Result<RemoteAuthCallbackResult, Error> {
-        guard let authURL = Self.buildSSOStartURL(for: profile) else {
+        let discovered = await Self.fetchAuthProviders(profile: profile, secretStore: secretStore)
+        let selected = Self.selectAuthProvider(preferred: provider, discovered: discovered)
+        guard let authURL = Self.buildSSOStartURL(
+            for: profile,
+            provider: selected.id,
+            loginURLPath: selected.loginURL
+        ) else {
             return .failure(VernierRemoteAuthError.invalidAuthURL)
         }
         self.anchorWindow = anchorWindow

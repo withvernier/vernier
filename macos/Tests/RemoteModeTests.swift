@@ -58,7 +58,10 @@ private func testDeskTargetAndProfileSerialization() throws {
     try XCTAssertEqual(decodedProfile, profile)
     try XCTAssertEqual(profile.hostDisplay, "vernier.example.com")
     try XCTAssertEqual(profile.entryURL().absoluteString, "https://vernier.example.com/p/billing/")
-    try XCTAssertEqual(profile.healthCheckURL().absoluteString, "https://vernier.example.com/api/health")
+    try XCTAssertEqual(profile.readyzURL().absoluteString, "https://vernier.example.com/readyz")
+    try XCTAssertEqual(profile.capabilitiesURL().absoluteString, "https://vernier.example.com/api/capabilities")
+    try XCTAssertEqual(profile.authSessionURL().absoluteString, "https://vernier.example.com/api/auth/session?include_token=1")
+    try XCTAssertEqual(profile.healthCheckURL().absoluteString, "https://vernier.example.com/readyz")
     try XCTAssertTrue(profile.isTrustedOrigin(try XCTUnwrap(URL(string: "https://vernier.example.com/p/billing/"))))
     try XCTAssertFalse(profile.isTrustedOrigin(try XCTUnwrap(URL(string: "http://vernier.example.com/p/billing/"))))
     try XCTAssertFalse(profile.isTrustedOrigin(try XCTUnwrap(URL(string: "https://evil.example.com/"))))
@@ -120,6 +123,11 @@ private func testNavigationProbeAndAuthHelpers() throws {
 
     try XCTAssertTrue(VernierNavigationPolicy.isAllowedMainFramePath("/login", isRemote: true))
     try XCTAssertTrue(VernierNavigationPolicy.isAllowedMainFramePath("/auth/oidc/callback", isRemote: true))
+    try XCTAssertTrue(VernierNavigationPolicy.isAllowedMainFramePath("/api/auth/login/github", isRemote: true))
+    try XCTAssertTrue(VernierNavigationPolicy.isAllowedMainFramePath("/api/auth/callback/github", isRemote: true))
+    try XCTAssertFalse(VernierNavigationPolicy.isAllowedMainFramePath("/api/auth/login/github", isRemote: false))
+    try XCTAssertFalse(VernierNavigationPolicy.isAllowedMainFramePath("/api/auth/callback/github", isRemote: false))
+    try XCTAssertFalse(VernierNavigationPolicy.isAllowedMainFramePath("/api/auth/login/../tokens", isRemote: true))
     try XCTAssertTrue(VernierNavigationPolicy.isAllowedMainFramePath("/p/acme/tasks/VRN-1", isRemote: true))
     try XCTAssertFalse(VernierNavigationPolicy.isAllowedMainFramePath("/p/../admin", isRemote: true))
     try XCTAssertFalse(VernierNavigationPolicy.isAllowedMainFramePath("/api/backup/export", isRemote: true))
@@ -130,22 +138,101 @@ private func testNavigationProbeAndAuthHelpers() throws {
     for badCode in [404, 500, 502, 503] {
         try XCTAssertFalse(VernierRemoteProbe.isAcceptableStatusCode(badCode), "status \(badCode) is unreachable")
     }
+    try XCTAssertTrue(VernierRemoteProbe.isAcceptableStatusCode(204, for: .readyz))
+    try XCTAssertTrue(VernierRemoteProbe.isAcceptableStatusCode(200, for: .readyz))
+    try XCTAssertFalse(VernierRemoteProbe.isAcceptableStatusCode(404, for: .readyz))
+    try XCTAssertTrue(VernierRemoteProbe.shouldFallback(statusCode: 404, for: .readyz))
+    try XCTAssertTrue(VernierRemoteProbe.shouldFallback(statusCode: 403, for: .readyz))
+    try XCTAssertFalse(VernierRemoteProbe.shouldFallback(statusCode: 500, for: .readyz))
+    try XCTAssertTrue(VernierRemoteProbe.isAcceptableStatusCode(200, for: .capabilities))
+    try XCTAssertTrue(VernierRemoteProbe.isAcceptableStatusCode(401, for: .capabilities))
+    try XCTAssertTrue(VernierRemoteProbe.isAcceptableStatusCode(302, for: .capabilities))
+    try XCTAssertTrue(VernierRemoteProbe.shouldFallback(statusCode: 404, for: .capabilities))
+    try XCTAssertFalse(VernierRemoteProbe.shouldFallback(statusCode: 404, for: .root))
 
     let profile = RemoteServerProfile(
         name: "Prod",
         baseURL: try XCTUnwrap(URL(string: "https://vernier.corp.test")),
         authMode: .oidc
     )
-    let startURL = try XCTUnwrap(VernierRemoteAuthCoordinator.buildSSOStartURL(for: profile))
-    try XCTAssertTrue(startURL.absoluteString.hasPrefix("https://vernier.corp.test/auth/login?"))
-    let startComponents = try XCTUnwrap(URLComponents(url: startURL, resolvingAgainstBaseURL: false))
-    let redirectItem = startComponents.queryItems?.first { $0.name == "redirect_uri" }
-    try XCTAssertEqual(redirectItem?.value, "vernier://auth-callback")
-
-    let sessionCB = VernierRemoteAuthCoordinator.parseCallbackURL(
-        try XCTUnwrap(URL(string: "vernier://auth-callback?session_token=abc123&cookie_name=ctx_operator_session"))
+    let candidates = VernierRemoteProbe.probeCandidates(for: profile)
+    try XCTAssertEqual(candidates.map(\.0), [.readyz, .capabilities, .root])
+    try XCTAssertEqual(
+        candidates.map { $0.1.absoluteString },
+        [
+            "https://vernier.corp.test/readyz",
+            "https://vernier.corp.test/api/capabilities",
+            "https://vernier.corp.test",
+        ]
     )
-    try XCTAssertEqual(sessionCB, .sessionCookie(name: "ctx_operator_session", value: "abc123"))
+
+    let pin = String(repeating: "f0", count: 32)
+    try XCTAssertTrue(VernierTLSValidator.evaluatePinning(leafSHA256: pin, expectedSHA256: pin))
+    try XCTAssertFalse(VernierTLSValidator.evaluatePinning(leafSHA256: String(repeating: "00", count: 32), expectedSHA256: pin))
+    try XCTAssertTrue(VernierTLSValidator.evaluatePinning(leafSHA256: nil, expectedSHA256: nil))
+    print("PASS remote navigation policy, probe endpoints and cert pinning")
+}
+
+private func testOAuthDiscoveryCallbackAndSessionExchange() throws {
+    let profile = RemoteServerProfile(
+        name: "Prod",
+        baseURL: try XCTUnwrap(URL(string: "https://vernier.corp.test")),
+        authMode: .oidc
+    )
+
+    let stringProvidersJSON = Data(#"{"auth_providers":["gitlab","github"]}"#.utf8)
+    let stringProviders = VernierRemoteAuthCoordinator.parseAuthProviders(from: stringProvidersJSON)
+    try XCTAssertEqual(
+        stringProviders,
+        [
+            RemoteAuthProvider(id: "gitlab", name: "gitlab", loginURL: nil),
+            RemoteAuthProvider(id: "github", name: "github", loginURL: nil),
+        ]
+    )
+
+    let objectProvidersJSON = Data(
+        #"{"auth_providers":[{"id":"gitea","name":"Corp Gitea","login_url":"/api/auth/login/gitea"}]}"#.utf8
+    )
+    let objectProviders = VernierRemoteAuthCoordinator.parseAuthProviders(from: objectProvidersJSON)
+    try XCTAssertEqual(
+        objectProviders,
+        [RemoteAuthProvider(id: "gitea", name: "Corp Gitea", loginURL: "/api/auth/login/gitea")]
+    )
+    try XCTAssertEqual(
+        VernierRemoteAuthCoordinator.selectAuthProvider(preferred: nil, discovered: objectProviders).id,
+        "gitea"
+    )
+    try XCTAssertEqual(
+        VernierRemoteAuthCoordinator.selectAuthProvider(preferred: nil, discovered: []).id,
+        "github"
+    )
+
+    let startURL = try XCTUnwrap(VernierRemoteAuthCoordinator.buildSSOStartURL(for: profile))
+    try XCTAssertEqual(
+        startURL.absoluteString,
+        "https://vernier.corp.test/api/auth/login/github?redirect=vernier://auth-callback"
+    )
+    let gitlabStartURL = try XCTUnwrap(
+        VernierRemoteAuthCoordinator.buildSSOStartURL(
+            for: profile,
+            provider: "gitlab",
+            loginURLPath: "/api/auth/login/gitlab"
+        )
+    )
+    try XCTAssertEqual(
+        gitlabStartURL.absoluteString,
+        "https://vernier.corp.test/api/auth/login/gitlab?redirect=vernier://auth-callback"
+    )
+
+    let defaultSessionCB = VernierRemoteAuthCoordinator.parseCallbackURL(
+        try XCTUnwrap(URL(string: "vernier://auth-callback?session_token=abc123"))
+    )
+    try XCTAssertEqual(defaultSessionCB, .sessionCookie(name: "vrn_user_session", value: "abc123"))
+
+    let explicitSessionCB = VernierRemoteAuthCoordinator.parseCallbackURL(
+        try XCTUnwrap(URL(string: "vernier://auth-callback?session_token=abc123&cookie_name=vrn_user_session"))
+    )
+    try XCTAssertEqual(explicitSessionCB, .sessionCookie(name: "vrn_user_session", value: "abc123"))
 
     let codeCB = VernierRemoteAuthCoordinator.parseCallbackURL(
         try XCTUnwrap(URL(string: "vernier://auth-callback?code=xyz&state=s1"))
@@ -157,15 +244,44 @@ private func testNavigationProbeAndAuthHelpers() throws {
     )
     try XCTAssertEqual(errCB, .failed("Denied"))
 
-    let cookie = try XCTUnwrap(VernierRemoteAuthCoordinator.makeSessionCookie(name: "ctx_operator_session", value: "abc", for: profile))
+    let cookie = try XCTUnwrap(VernierRemoteAuthCoordinator.makeSessionCookie(name: "vrn_user_session", value: "abc", for: profile))
     try XCTAssertEqual(cookie.domain, "vernier.corp.test")
+    try XCTAssertEqual(cookie.name, "vrn_user_session")
     try XCTAssertTrue(cookie.isSecure)
 
-    let pin = String(repeating: "f0", count: 32)
-    try XCTAssertTrue(VernierTLSValidator.evaluatePinning(leafSHA256: pin, expectedSHA256: pin))
-    try XCTAssertFalse(VernierTLSValidator.evaluatePinning(leafSHA256: String(repeating: "00", count: 32), expectedSHA256: pin))
-    try XCTAssertTrue(VernierTLSValidator.evaluatePinning(leafSHA256: nil, expectedSHA256: nil))
-    print("PASS remote navigation policy, probe status codes, SSO callback and cert pinning")
+    let exchangeReq = try XCTUnwrap(
+        VernierRemoteAuthCoordinator.makeBearerSessionExchangeRequest(for: profile, bearerToken: "vrn_pat_demo123")
+    )
+    try XCTAssertEqual(exchangeReq.httpMethod, "POST")
+    try XCTAssertEqual(exchangeReq.url?.absoluteString, "https://vernier.corp.test/api/auth/session?include_token=1")
+    try XCTAssertEqual(exchangeReq.value(forHTTPHeaderField: "Authorization"), "Bearer vrn_pat_demo123")
+    try XCTAssertEqual(exchangeReq.value(forHTTPHeaderField: "X-VRN-Desk"), "1")
+
+    let exchangeBody = Data(#"{"session_token":"sess_tok_1","cookie_name":"vrn_user_session"}"#.utf8)
+    let parsedExchange = try XCTUnwrap(
+        VernierRemoteAuthCoordinator.parseSessionExchangeResponse(data: exchangeBody, response: nil, for: profile)
+    )
+    try XCTAssertEqual(parsedExchange, RemoteSessionCookie(name: "vrn_user_session", value: "sess_tok_1"))
+
+    let defaultNameBody = Data(#"{"session_token":"sess_tok_2"}"#.utf8)
+    let parsedDefaultExchange = try XCTUnwrap(
+        VernierRemoteAuthCoordinator.parseSessionExchangeResponse(data: defaultNameBody, response: nil, for: profile)
+    )
+    try XCTAssertEqual(parsedDefaultExchange, RemoteSessionCookie(name: "vrn_user_session", value: "sess_tok_2"))
+
+    let setCookieResp = try XCTUnwrap(
+        HTTPURLResponse(
+            url: profile.authSessionURL(),
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Set-Cookie": "vrn_user_session=cookie_tok_3; Path=/; HttpOnly; Secure"]
+        )
+    )
+    let parsedHeaderExchange = try XCTUnwrap(
+        VernierRemoteAuthCoordinator.parseSessionExchangeResponse(data: Data(), response: setCookieResp, for: profile)
+    )
+    try XCTAssertEqual(parsedHeaderExchange, RemoteSessionCookie(name: "vrn_user_session", value: "cookie_tok_3"))
+    print("PASS remote OAuth discovery, SSO callback and PAT session exchange")
 }
 
 @MainActor
@@ -339,6 +455,7 @@ struct RemoteModeTests {
         try testKeychainErrorMappingAndSecretStore()
         try testLegacyExternalURLMigration()
         try testNavigationProbeAndAuthHelpers()
+        try testOAuthDiscoveryCallbackAndSessionExchange()
         try testSimultaneousLocalAndRemoteWindows()
         try await testRemoteMenuValidationAndLocalCommandsDisabled()
     }

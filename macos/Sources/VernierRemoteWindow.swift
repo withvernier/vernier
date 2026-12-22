@@ -156,11 +156,18 @@ extension VernierProjectWindowController {
                 secretStore: store
             )
             guard !Task.isCancelled, self.isCurrentBootGeneration(gen) else { return }
-            self.clearBootTask()
             switch outcome {
             case .reachable:
-                self.loadRemoteEntryURL(targetURL, bearerToken: token)
+                await self.loadRemoteWithOptionalBearerExchange(
+                    profile: profile,
+                    url: targetURL,
+                    bearerToken: token,
+                    bootGeneration: gen
+                )
+                guard !Task.isCancelled, self.isCurrentBootGeneration(gen) else { return }
+                self.clearBootTask()
             case .unreachable(let reason):
+                self.clearBootTask()
                 self.activeDeskURL = nil
                 self.renderBootScreen(
                     title: VernierL10n.t("remote.error.unavailableTitle"),
@@ -172,6 +179,33 @@ extension VernierProjectWindowController {
                 )
             }
         }
+    }
+
+    private func loadRemoteWithOptionalBearerExchange(
+        profile: RemoteServerProfile,
+        url: URL,
+        bearerToken: String?,
+        bootGeneration expectedGen: UInt64? = nil
+    ) async {
+        let trimmedToken = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedToken.isEmpty {
+            let exchanged = await VernierRemoteAuthCoordinator.exchangeBearerTokenForSessionCookie(
+                profile: profile,
+                bearerToken: trimmedToken,
+                websiteDataStore: webView.configuration.websiteDataStore,
+                secretStore: secretStore
+            )
+            if let expectedGen {
+                guard !Task.isCancelled, isCurrentBootGeneration(expectedGen) else { return }
+            }
+            if exchanged {
+                loadRemoteEntryURL(url)
+                return
+            }
+            loadRemoteEntryURL(url, bearerToken: trimmedToken)
+            return
+        }
+        loadRemoteEntryURL(url)
     }
 
     func loadRemoteEntryURL(_ url: URL, bearerToken: String? = nil) {
@@ -203,15 +237,16 @@ extension VernierProjectWindowController {
         let targetURL = profile.entryURL(projectID: target.remoteProjectID)
         let token = profile.authMode == .bearerToken ? (try? secretStore.loadToken(for: profile.id)) : nil
         if case .reachable = await VernierRemoteProbe.probe(profile: profile, bearerToken: token, secretStore: secretStore) {
-            loadRemoteEntryURL(targetURL, bearerToken: token)
+            await loadRemoteWithOptionalBearerExchange(profile: profile, url: targetURL, bearerToken: token)
         }
     }
 
-    func startRemoteSSOSignIn() async {
+    func startRemoteSSOSignIn(provider: String? = nil) async {
         guard let profile = remoteProfile else { return }
         let coordinator = VernierRemoteAuthCoordinator()
         let result = await coordinator.signIn(
             profile: profile,
+            provider: provider,
             anchorWindow: window,
             websiteDataStore: webView.configuration.websiteDataStore,
             secretStore: secretStore
@@ -220,13 +255,17 @@ extension VernierProjectWindowController {
         case .success(let outcome):
             switch outcome {
             case .authorizationCode(let code, let state):
-                if let callbackURL = Self.makeServerAuthCallbackURL(for: profile, code: code, state: state) {
+                if let callbackURL = Self.makeServerAuthCallbackURL(for: profile, code: code, state: state, provider: provider) {
                     loadRemoteEntryURL(callbackURL)
                     return
                 }
                 loadRemoteEntryURL(profile.entryURL(projectID: target.remoteProjectID))
             case .bearerToken(let token):
-                loadRemoteEntryURL(profile.entryURL(projectID: target.remoteProjectID), bearerToken: token)
+                await loadRemoteWithOptionalBearerExchange(
+                    profile: profile,
+                    url: profile.entryURL(projectID: target.remoteProjectID),
+                    bearerToken: token
+                )
             case .sessionCookie, .completed:
                 loadRemoteEntryURL(profile.entryURL(projectID: target.remoteProjectID))
             case .failed:
@@ -251,7 +290,8 @@ extension VernierProjectWindowController {
     nonisolated static func makeServerAuthCallbackURL(
         for profile: RemoteServerProfile,
         code: String,
-        state: String?
+        state: String?,
+        provider: String? = nil
     ) -> URL? {
         guard var parts = URLComponents(url: profile.baseURL, resolvingAgainstBaseURL: false) else {
             return nil
@@ -260,7 +300,9 @@ extension VernierProjectWindowController {
         while basePath.hasSuffix("/") {
             basePath.removeLast()
         }
-        parts.path = "\(basePath)/auth/callback"
+        let resolvedProvider = VernierRemoteAuthCoordinator.sanitizeProviderID(provider)
+            ?? VernierRemoteAuthCoordinator.defaultOAuthProvider
+        parts.path = "\(basePath)/api/auth/callback/\(resolvedProvider)"
         var queryItems = [URLQueryItem(name: "code", value: code)]
         if let state, !state.isEmpty {
             queryItems.append(URLQueryItem(name: "state", value: state))

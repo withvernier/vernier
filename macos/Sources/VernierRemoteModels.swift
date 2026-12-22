@@ -100,18 +100,36 @@ struct RemoteServerProfile: Codable, Hashable, Identifiable, Sendable {
         return parts.url ?? baseURL
     }
 
-    func healthCheckURL() -> URL {
+    private func endpointURL(path: String, queryItems: [URLQueryItem]? = nil) -> URL {
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         guard var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            return baseURL.appendingPathComponent("api/health")
+            return baseURL.appendingPathComponent(String(normalizedPath.dropFirst()))
         }
         var basePath = parts.path
         while basePath.hasSuffix("/") {
             basePath.removeLast()
         }
-        parts.path = "\(basePath)/api/health"
-        parts.query = nil
+        parts.path = "\(basePath)\(normalizedPath)"
+        parts.queryItems = queryItems
         parts.fragment = nil
-        return parts.url ?? baseURL.appendingPathComponent("api/health")
+        return parts.url ?? baseURL.appendingPathComponent(String(normalizedPath.dropFirst()))
+    }
+
+    func readyzURL() -> URL {
+        endpointURL(path: "/readyz")
+    }
+
+    func capabilitiesURL() -> URL {
+        endpointURL(path: "/api/capabilities")
+    }
+
+    func authSessionURL(includeToken: Bool = true) -> URL {
+        let query = includeToken ? [URLQueryItem(name: "include_token", value: "1")] : nil
+        return endpointURL(path: "/api/auth/session", queryItems: query)
+    }
+
+    func healthCheckURL() -> URL {
+        readyzURL()
     }
 
     func isTrustedOrigin(_ url: URL) -> Bool {

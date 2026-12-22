@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+
+FROM oven/bun:1.4.4 AS ui-builder
+
+WORKDIR /src/web
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
+
+COPY web/ ./
+RUN bun run build
+
+FROM golang:1.26.10-bookworm@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473 AS go-builder
+
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_TIME=unknown
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=ui-builder /src/internal/desk/ui/dist ./internal/desk/ui/dist
+RUN LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT} -X main.buildTime=${BUILD_TIME}" && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn ./cmd/vrn && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-agent ./cmd/vrn-agent && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl git && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 10001 vernier && \
+    useradd --uid 10001 --gid 10001 --create-home --home-dir /home/vernier --shell /usr/sbin/nologin vernier && \
+    mkdir -p /data /workspace /var/tmp/vernier-eval && \
+    chown -R vernier:vernier /data /workspace /var/tmp/vernier-eval && \
+    chmod 0700 /data /var/tmp/vernier-eval
+
+COPY --from=go-builder /out/vrn /usr/local/bin/vrn
+COPY --from=go-builder /out/vrn-agent /usr/local/bin/vrn-agent
+COPY --from=go-builder /out/vrn-desk /usr/local/bin/vrn-desk
+
+USER vernier
+WORKDIR /workspace
+
+ENV HOME=/home/vernier \
+    VRN_MODE=remote \
+    VRN_CONTAINER_MODE=1 \
+    VRN_TMPDIR=/var/tmp/vernier-eval
+
+EXPOSE 8791
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+  CMD sh -c 'HOST="${VRN_PUBLIC_URL#*://}"; HOST="${HOST%%/*}"; HOST="${HOST:-${VRN_DOCKER_PUBLIC_HOST:-127.0.0.1:8791}}"; test "$(curl -fsS --noproxy "*" -o /dev/null -w "%{http_code}" -H "Host: ${HOST}" http://127.0.0.1:8791/readyz)" = 204'
+
+ENTRYPOINT ["/usr/local/bin/vrn-desk"]
+CMD ["-mode", "remote", "-listen", "0.0.0.0", "-port", "8791", "-data", "/data", "-repo", "/workspace"]

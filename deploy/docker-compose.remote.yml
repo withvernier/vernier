@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: "${VRN_DB_USER:-vernier}"
+      POSTGRES_PASSWORD: "${VRN_DB_PASSWORD:?Set VRN_DB_PASSWORD}"
+      POSTGRES_DB: "${VRN_DB_NAME:-vernier}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  vernier:
+    build:
+      context: ..
+      dockerfile: Dockerfile.remote
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # For the internal Docker network sidecar postgres above, sslmode=disable
+      # requires VRN_DB_ALLOW_INSECURE_TLS=1. For an external managed PostgreSQL 17
+      # (RDS, Cloud SQL, Patroni, Yandex Managed PG), set VRN_DB_ALLOW_INSECURE_TLS=0
+      # and use sslmode=verify-full in DATABASE_URL.
+      DATABASE_URL: "${DATABASE_URL:-postgres://${VRN_DB_USER:-vernier}:${VRN_DB_PASSWORD:?Set VRN_DB_PASSWORD}@postgres:5432/${VRN_DB_NAME:-vernier}?sslmode=disable}"
+      VRN_DB_ALLOW_INSECURE_TLS: "${VRN_DB_ALLOW_INSECURE_TLS:-1}"
+      VRN_DB_MAX_CONNS: "${VRN_DB_MAX_CONNS:-20}"
+      VRN_MODE: "remote"
+      VRN_CONTAINER_MODE: "1"
+      VRN_PUBLIC_URL: "${VRN_PUBLIC_URL:?Set VRN_PUBLIC_URL, e.g. https://vernier.example.com}"
+      VRN_TRUSTED_PROXIES: "${VRN_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
+      VRN_ADMIN_LOGINS: "${VRN_ADMIN_LOGINS:-}"
+      VRN_MASTER_KEY: "${VRN_MASTER_KEY:-}"
+      VRN_TMPDIR: "/var/tmp/vernier-eval"
+      VRN_OAUTH_GITHUB_CLIENT_ID: "${VRN_OAUTH_GITHUB_CLIENT_ID:-}"
+      VRN_OAUTH_GITHUB_CLIENT_SECRET: "${VRN_OAUTH_GITHUB_CLIENT_SECRET:-}"
+      VRN_OAUTH_GITHUB_URL: "${VRN_OAUTH_GITHUB_URL:-}"
+      VRN_OAUTH_GITHUB_API_URL: "${VRN_OAUTH_GITHUB_API_URL:-}"
+      VRN_OAUTH_GITLAB_CLIENT_ID: "${VRN_OAUTH_GITLAB_CLIENT_ID:-}"
+      VRN_OAUTH_GITLAB_CLIENT_SECRET: "${VRN_OAUTH_GITLAB_CLIENT_SECRET:-}"
+      VRN_OAUTH_GITLAB_URL: "${VRN_OAUTH_GITLAB_URL:-}"
+      VRN_OAUTH_GITEA_CLIENT_ID: "${VRN_OAUTH_GITEA_CLIENT_ID:-}"
+      VRN_OAUTH_GITEA_CLIENT_SECRET: "${VRN_OAUTH_GITEA_CLIENT_SECRET:-}"
+      VRN_OAUTH_GITEA_URL: "${VRN_OAUTH_GITEA_URL:-}"
+      VRN_OAUTH_ISSUER_ALLOWLIST: "${VRN_OAUTH_ISSUER_ALLOWLIST:-}"
+      VRN_OAUTH_DEFAULT_ROLE: "${VRN_OAUTH_DEFAULT_ROLE:-viewer}"
+      VRN_GIT_AUTO_FETCH: "${VRN_GIT_AUTO_FETCH:-0}"
+      VRN_GIT_PUSH_ON_MERGE: "${VRN_GIT_PUSH_ON_MERGE:-0}"
+    volumes:
+      - vernier_data:/data
+      # Replace with a host bind mount (e.g. /srv/vernier/repo:/workspace) when
+      # serving a pre-cloned server Git mirror for Topology C1.
+      - vernier_workspace:/workspace
+      - vernier_eval:/var/tmp/vernier-eval
+    expose:
+      - "8791"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      vernier:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      VRN_PUBLIC_HOST: "${VRN_PUBLIC_HOST:?Set VRN_PUBLIC_HOST, e.g. vernier.example.com}"
+    volumes:
+      - ./Caddyfile.remote:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  vernier_data:
+  vernier_workspace:
+  vernier_eval:
+  caddy_data:
+  caddy_config:

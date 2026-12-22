@@ -213,6 +213,7 @@ relations:
   - {from: ui-desk, to: ui-api, label: "Читает состояние и граф реальности, запрашивает результаты поиска и отправляет решения"}
   - {from: ui-desk, to: ui-kit, label: Собирает листы и панели из примитивов дизайн-системы}
   - {from: macos-shell, to: ui-desk, via: bridge, label: Обменивается нативными командами и уведомлениями через WKWebView bridge}
+  - {from: macos-shell, to: desk, via: http, label: "Проверяет /readyz, читает /api/capabilities и выполняет OAuth2/PAT аутентификацию в remote-режиме"}
   - {from: agent, to: desk, via: http, label: Сверяет запуск и все пути операции}
   - {from: agent, to: desk-orchestration, via: http, label: "Читает журнал Координатора, метрики и отправляет действия по HTTP"}
   - {from: agent, to: repository, label: Читает ветку и SHA рабочей копии}

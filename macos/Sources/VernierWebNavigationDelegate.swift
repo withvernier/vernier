@@ -30,6 +30,12 @@ enum VernierNavigationPolicy {
             if rawPath == "/auth" || rawPath.hasPrefix("/auth/") {
                 return true
             }
+            if rawPath == "/api/auth/login" || rawPath.hasPrefix("/api/auth/login/") {
+                return true
+            }
+            if rawPath == "/api/auth/callback" || rawPath.hasPrefix("/api/auth/callback/") {
+                return true
+            }
         }
         return false
     }
