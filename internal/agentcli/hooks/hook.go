@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/hook"
 )
 
@@ -199,11 +200,18 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	var initialState deskclient.State
 	var initialStateErr error
 	if workDir != "" || explicitBinding {
-		if bound, st, _, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run); stateErr != nil {
-			initialStateErr = stateErr
-		} else if runErr == nil {
-			initialBinding = bound
-			initialState = st
+		if opts.eventKind == hook.EventPreTool && workflow.IsRemoteOrigin(c.Origin) {
+			if cached, ok := LookupCachedPolicyLease(c, workDir, opts.task, opts.part, opts.run); ok {
+				initialBinding, initialState = cachedLeaseToBindingAndState(cached, opts.holder)
+			}
+		}
+		if initialBinding == nil {
+			if bound, st, _, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run); stateErr != nil {
+				initialStateErr = stateErr
+			} else if runErr == nil {
+				initialBinding = bound
+				initialState = st
+			}
 		}
 	}
 

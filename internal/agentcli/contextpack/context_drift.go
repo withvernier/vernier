@@ -3,6 +3,7 @@ package contextpack
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +144,7 @@ func TaskApprovedOpenSpec(t task) (*openspec.Bundle, int64) {
 func ContextDrift(c deskclient.Client, s state, t task, checkout object) (object, string) {
 	bundle, _ := TaskApprovedOpenSpec(t)
 	pins, sourceDiffs, sourceByPart := ProjectSources(c, s, t)
-	pathDriftsByPart := checkTaskCodePathDrift(s, t)
+	pathDriftsByPart := checkTaskCodePathDrift(c.Origin, s, t)
 	if bundle == nil && len(pins) == 0 && len(pathDriftsByPart) == 0 {
 		return nil, ""
 	}
@@ -222,7 +223,11 @@ func ContextDrift(c deskclient.Client, s state, t task, checkout object) (object
 	return out, topWarning
 }
 
-func checkTaskCodePathDrift(s state, t task) map[string][]gitcheck.PathDrift {
+func checkTaskCodePathDrift(origin string, s state, t task) map[string][]gitcheck.PathDrift {
+	if workflow.IsRemoteOrigin(origin) {
+		cwd, _ := os.Getwd()
+		s = workflow.ResolveStateForRemote(s, cwd, true)
+	}
 	if t.Repo == "" || s.Repos[t.Repo].Path == "" {
 		return nil
 	}

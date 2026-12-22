@@ -42,19 +42,21 @@ type CheckOutcomeItem struct {
 }
 
 type CheckOutcomeRequest struct {
-	Rev     int64              `json:"rev" required:"false"`
-	Run     int64              `json:"run" required:"false"`
-	Plan    int                `json:"plan" required:"false"`
-	Task    string             `json:"task" required:"false"`
-	Part    string             `json:"part" required:"false"`
-	Repo    string             `json:"repo" required:"false"`
-	Root    string             `json:"root" required:"false"`
-	Branch  string             `json:"branch" required:"false"`
-	SHA     string             `json:"sha" required:"false"`
-	TreeSHA string             `json:"tree_sha,omitempty"`
-	Holder  string             `json:"holder,omitempty"`
-	Source  string             `json:"source,omitempty"`
-	Checks  []CheckOutcomeItem `json:"checks" required:"false"`
+	Rev          int64              `json:"rev" required:"false"`
+	Run          int64              `json:"run" required:"false"`
+	Plan         int                `json:"plan" required:"false"`
+	Task         string             `json:"task" required:"false"`
+	Part         string             `json:"part" required:"false"`
+	Repo         string             `json:"repo" required:"false"`
+	Root         string             `json:"root" required:"false"`
+	Branch       string             `json:"branch" required:"false"`
+	SHA          string             `json:"sha" required:"false"`
+	TreeSHA      string             `json:"tree_sha,omitempty"`
+	Holder       string             `json:"holder,omitempty"`
+	Source       string             `json:"source,omitempty"`
+	Checks       []CheckOutcomeItem `json:"checks" required:"false"`
+	RemoteClient bool               `json:"remote_client,omitempty" required:"false"`
+	RemoteRef    string             `json:"remote_ref,omitempty" required:"false"`
 }
 
 type CheckOutcomeResponse struct {
@@ -229,10 +231,45 @@ func (a *Services) preflightCheckOutcome(ctx context.Context, in CheckOutcomeReq
 	if err := a.validateOutcomeBinding(scope, cmd, in.Plan); err != nil {
 		return runScope{}, err
 	}
+	if in.RemoteClient || strings.TrimSpace(in.RemoteRef) != "" {
+		if err := a.verifyRemoteOutcomeGit(ctx, scope, in); err != nil {
+			return runScope{}, err
+		}
+		return scope, nil
+	}
 	if err := a.verifyRunWorktreeHead(ctx, scope, in.Part, in.SHA); err != nil {
 		return runScope{}, err
 	}
 	return scope, nil
+}
+
+func (a *Services) verifyRemoteOutcomeGit(ctx context.Context, scope runScope, in CheckOutcomeRequest) error {
+	r, ok := a.RepoForBranch(scope.repo, scope.targetBranch)
+	if !ok {
+		return problem(in.Part + ": репозиторий не подключен на сервере.")
+	}
+	if remoteRef := strings.TrimSpace(in.RemoteRef); remoteRef != "" {
+		if _, err := verifyRemoteRunSubmitCommit(ctx, r, scope, in.Run, in.Part, in.SHA, remoteRef); err != nil {
+			return err
+		}
+	} else {
+		if err := r.CheckCommit(ctx, in.SHA); err != nil {
+			return problem(in.Part + ": " + err.Error())
+		}
+		if !r.Contains(ctx, scope.base, in.SHA) {
+			return problem(in.Part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
+		}
+	}
+	if in.TreeSHA != "" {
+		commitTree, err := r.CommitTreeSHA(ctx, in.SHA)
+		if err != nil {
+			return problem(in.Part + ": не удалось подтвердить tree_sha коммита на сервере.")
+		}
+		if commitTree != in.TreeSHA {
+			return problem(in.Part + ": tree_sha не совпадает с деревом коммита на сервере.")
+		}
+	}
+	return nil
 }
 
 // ExecuteRecordCheckOutcome persists authoritative Stop-gate check outcomes for an active work_run.

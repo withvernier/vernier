@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
 	"vernier/internal/agentcli/delivery"
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -22,10 +24,20 @@ func NewFileSnapshot(scope string, files map[string]string) FileSnapshot {
 }
 
 // Resolve one immutable target tip for inclusion, active-run divergence, plan comparisons, and Git catalog loading.
-func contextGit(ctx context.Context, s state, t task, checkout object, files map[string]string) (object, FileSnapshot, *openspec.Library, string, string) {
+func contextGit(ctx context.Context, origin string, s state, t task, checkout object, files map[string]string) (object, FileSnapshot, *openspec.Library, string, string) {
 	out := object{"verified": false, "checkout": checkout}
 	repo := s.Repos[t.Repo]
-	if s.Project == "" || s.Project != t.Repo || repo.Path == "" || t.Branch == "" {
+	remote := workflow.IsRemoteOrigin(origin)
+	cwd := ""
+	if remote {
+		if root, ok := checkout["root"].(string); ok && strings.TrimSpace(root) != "" {
+			cwd = root
+		} else {
+			cwd, _ = os.Getwd()
+		}
+	}
+	repoPath := workflow.ResolveLocalRepoRootContext(ctx, repo.Path, cwd, remote)
+	if s.Project == "" || s.Project != t.Repo || repoPath == "" || t.Branch == "" {
 		out["warning"] = "Нет привязки Git. Включение коммитов не проверено."
 		if runs := unverifiedRunChecks(t, checkout, "Нет привязки Git. Расхождение веток не проверено."); len(runs) > 0 {
 			out["runs"] = runs
@@ -33,7 +45,7 @@ func contextGit(ctx context.Context, s state, t task, checkout object, files map
 		return out, FileSnapshot{}, nil, "", ""
 	}
 	snap := contextScopeFingerprints(t, checkout, out)
-	r := gitcheck.Repository{Key: t.Repo, Path: repo.Path, Branch: t.Branch}
+	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
 	head, err := r.Head(ctx, t.Branch)
 	if err != nil {
 		out["warning"] = "Целевая ветка недоступна. Включение коммитов не проверено."

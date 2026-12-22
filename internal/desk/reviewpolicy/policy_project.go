@@ -1,10 +1,7 @@
 package reviewpolicy
 
 import (
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,20 +41,21 @@ func (p RiskPolicy) EffectiveTaskPrefix() string {
 	return riskpath.NormalizeTaskPrefix(p.Project.TaskPrefix)
 }
 
-// LoadTaskPrefix reads <repoRoot>/.vernier/policy.yaml and returns the validated project.task_prefix.
-// When the file does not exist, it returns riskpath.DefaultTaskPrefix; invalid configs fail closed.
+// LoadTaskPrefix reads <repoRoot>/.vernier/policy.yaml (falling back to Git blob in bare repos)
+// and returns the validated project.task_prefix. Missing file returns DefaultTaskPrefix; invalid configs fail closed.
 func LoadTaskPrefix(repoRoot string) (string, error) {
-	repoRoot = strings.TrimSpace(repoRoot)
-	if repoRoot == "" {
-		return riskpath.DefaultTaskPrefix, nil
-	}
-	full := filepath.Join(repoRoot, filepath.FromSlash(RepoPolicyRelPath))
-	raw, err := os.ReadFile(full)
-	if errors.Is(err, os.ErrNotExist) {
-		return riskpath.DefaultTaskPrefix, nil
-	}
+	return LoadTaskPrefixForBranch(repoRoot, "")
+}
+
+// LoadTaskPrefixForBranch reads .vernier/policy.yaml from the live working tree first, falling
+// back to git show <targetBranch>:.vernier/policy.yaml when the working-tree file is absent.
+func LoadTaskPrefixForBranch(repoRoot, targetBranch string) (string, error) {
+	raw, found, err := readRepoPolicyBytes(repoRoot, targetBranch)
 	if err != nil {
 		return "", fmt.Errorf("не удалось прочитать %s: %w", RepoPolicyRelPath, err)
+	}
+	if !found {
+		return riskpath.DefaultTaskPrefix, nil
 	}
 	policy, err := ParsePolicyYAML(raw)
 	if err != nil {

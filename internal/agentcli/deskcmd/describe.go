@@ -139,7 +139,7 @@ func BriefFor(c deskclient.Client, s state, holder string) object {
 		"decisions":     c.BriefDecisions(s),
 		"merges":        merges,
 		"participation": levels,
-		"schedule":      workflow.BuildSchedule(s, holder),
+		"schedule":      workflow.BuildScheduleForOrigin(c.Origin, s, holder),
 	}
 	if s.Merges != nil {
 		links := make([]object, 0, len(s.Merges))

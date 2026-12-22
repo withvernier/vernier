@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"unicode/utf8"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/workflow"
 
+	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
@@ -20,7 +22,11 @@ func validPath(path string) bool {
 }
 
 func workingBranch(ctx context.Context, s state, t task) (object, error) {
-	work, err := workflow.WorkingCopy(ctx, s, t)
+	return workingBranchForOrigin(ctx, "", s, t)
+}
+
+func workingBranchForOrigin(ctx context.Context, origin string, s state, t task) (object, error) {
+	work, err := workflow.WorkingCopyForOrigin(ctx, origin, s, t)
 	if err != nil {
 		return nil, err
 	}
@@ -73,17 +79,35 @@ func CheckWriteWithOptions(c deskclient.Client, ctx context.Context, s state, t 
 	if opts.All && len(paths) == 0 {
 		paths = slices.Clone(t.Parts[i].Paths)
 	}
-	work, err := workingBranch(ctx, s, t)
+	work, err := workingBranchForOrigin(ctx, c.Origin, s, t)
 	if err != nil {
 		return nil, err
 	}
 	if !taskMatchesRun(t, opts.RunID, opts.Part, work) {
 		return nil, fmt.Errorf("для %s сверьте запуск, версию плана, каталог и ветку через next", opts.Part)
 	}
-	raw, err := json.Marshal(object{
+	workRoot, _ := work["root"].(string)
+	remote := workflow.IsRemoteOrigin(c.Origin)
+	sendPaths := paths
+	if remote {
+		cwd, _ := os.Getwd()
+		sendPaths = workflow.NormalizeRelativeWritePaths(cwd, workRoot, paths)
+		if scopeErr := gitcheck.CheckWritePaths(workRoot, t.Parts[i].Paths, sendPaths); scopeErr != nil {
+			detail := opts.Part + ": " + scopeErr.Error()
+			if hints := openspec.ResolvePathHintsFromDir(workRoot, sendPaths); len(hints) > 0 {
+				detail += " " + openspec.FormatPathHintsSummary(hints)
+			}
+			return nil, errors.New(detail)
+		}
+	}
+	payload := object{
 		"rev": s.Data.Rev, "task": t.ID, "plan": t.Plan, "part": opts.Part, "run": opts.RunID,
-		"repo": s.Project, "root": work["root"], "branch": work["branch"], "sha": work["head"], "paths": paths,
-	})
+		"repo": s.Project, "root": work["root"], "branch": work["branch"], "sha": work["head"], "paths": sendPaths,
+	}
+	if remote {
+		payload["remote_client"] = true
+	}
+	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 128<<10 {
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
@@ -94,10 +118,9 @@ func CheckWriteWithOptions(c deskclient.Client, ctx context.Context, s state, t 
 		Part      string              `json:"part"`
 		PathHints []openspec.PathHint `json:"path_hints,omitempty"`
 	}
-	workRoot, _ := work["root"].(string)
 	if err := c.RequestForPart(ctx, "POST", "/api/check-write", raw, &reply, opts.Part); err != nil {
 		if !strings.Contains(err.Error(), "path_hints:") {
-			if hints := openspec.ResolvePathHintsFromDir(workRoot, paths); len(hints) > 0 {
+			if hints := openspec.ResolvePathHintsFromDir(workRoot, sendPaths); len(hints) > 0 {
 				return nil, fmt.Errorf("%s %s", err.Error(), openspec.FormatPathHintsSummary(hints))
 			}
 		}
@@ -108,7 +131,7 @@ func CheckWriteWithOptions(c deskclient.Client, ctx context.Context, s state, t 
 	}
 	hints := reply.PathHints
 	if len(hints) == 0 {
-		hints = openspec.ResolvePathHintsFromDir(workRoot, paths)
+		hints = openspec.ResolvePathHintsFromDir(workRoot, sendPaths)
 	}
 	out := object{"allowed": true, "rev": reply.Rev, "part": reply.Part, "run": reply.Run}
 	if len(hints) > 0 {

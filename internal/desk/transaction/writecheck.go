@@ -2,30 +2,43 @@ package transaction
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
 )
 
 type WriteRequest struct {
-	Rev    int64    `json:"rev" required:"false"`
-	Run    int64    `json:"run" required:"false"`
-	Plan   int      `json:"plan" required:"false"`
-	Task   string   `json:"task" required:"false"`
-	Part   string   `json:"part" required:"false"`
-	Repo   string   `json:"repo" required:"false"`
-	Root   string   `json:"root" required:"false"`
-	Branch string   `json:"branch" required:"false"`
-	SHA    string   `json:"sha" required:"false"`
-	Holder string   `json:"holder,omitempty"`
-	Paths  []string `json:"paths" required:"false"`
+	Rev          int64    `json:"rev" required:"false"`
+	Run          int64    `json:"run" required:"false"`
+	Plan         int      `json:"plan" required:"false"`
+	Task         string   `json:"task" required:"false"`
+	Part         string   `json:"part" required:"false"`
+	Repo         string   `json:"repo" required:"false"`
+	Root         string   `json:"root" required:"false"`
+	Branch       string   `json:"branch" required:"false"`
+	SHA          string   `json:"sha" required:"false"`
+	Holder       string   `json:"holder,omitempty"`
+	Paths        []string `json:"paths" required:"false"`
+	RemoteClient bool     `json:"remote_client,omitempty" required:"false"`
+	RemoteRef    string   `json:"remote_ref,omitempty" required:"false"`
 }
 
 type CheckWriteResponse struct {
@@ -81,7 +94,14 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 		scope = b
 		return nil
 	})
-	if err == nil {
+	remoteRef := strings.TrimSpace(in.RemoteRef)
+	remote := in.RemoteClient || remoteRef != ""
+	if remoteRef != "" {
+		if err := validateRemoteRunRef(in.Run, remoteRef); err != nil {
+			return CheckWriteResponse{}, deskkit.BadRequest(err.Error())
+		}
+	}
+	if err == nil && !remote {
 		err = a.verifyRunWorktreeHead(ctx, scope, in.Part, in.SHA)
 	}
 	if errors.Is(err, ErrTaintBlocked) {
@@ -93,8 +113,16 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 	if err != nil {
 		return CheckWriteResponse{}, err
 	}
-	scopeErr := gitcheck.CheckWritePaths(scope.root, scope.paths, in.Paths)
-	hints := openspec.ResolvePathHintsFromDir(scope.root, in.Paths)
+	var (
+		scopeErr error
+		hints    []openspec.PathHint
+	)
+	if remote {
+		scopeErr = checkRemoteRelativeWritePaths(scope.paths, in.Paths)
+	} else {
+		scopeErr = gitcheck.CheckWritePaths(scope.root, scope.paths, in.Paths)
+		hints = openspec.ResolvePathHintsFromDir(scope.root, in.Paths)
+	}
 	if scopeErr != nil {
 		detail := in.Part + ": " + scopeErr.Error() + ". Проверьте пути, зафиксируйте находку через vrn agent discover или согласуйте новый план."
 		if summary := openspec.FormatPathHintsSummary(hints); summary != "" {
@@ -115,4 +143,244 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 		Holder:    scope.holder,
 		PathHints: hints,
 	}, nil
+}
+
+const remoteRunRefPrefix = "refs/vernier/runs/"
+
+func isRemoteStartCommand(c Command) bool {
+	return strings.EqualFold(strings.TrimSpace(c.Source), "remote")
+}
+
+func commandRemoteRef(c Command) string {
+	target := strings.TrimSpace(c.Target)
+	if strings.HasPrefix(target, remoteRunRefPrefix) {
+		return target
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Source), "remote") {
+		return target
+	}
+	return ""
+}
+
+func isRemoteSubmitCommand(c Command) bool {
+	return strings.HasPrefix(strings.TrimSpace(c.Target), remoteRunRefPrefix) ||
+		strings.EqualFold(strings.TrimSpace(c.Source), "remote")
+}
+
+func validateRemoteRunRef(runID int64, ref string) error {
+	ref = strings.TrimSpace(ref)
+	if runID <= 0 {
+		return errors.New("некорректный идентификатор запуска для remote_ref")
+	}
+	want := fmt.Sprintf("%s%d", remoteRunRefPrefix, runID)
+	if ref != want {
+		return fmt.Errorf("некорректный remote_ref %q: ожидается %s", ref, want)
+	}
+	return nil
+}
+
+func resolveServerRefCommit(ctx context.Context, repoPath, ref string) (string, error) {
+	if strings.TrimSpace(repoPath) == "" || strings.TrimSpace(ref) == "" {
+		return "", errors.New("не задан репозиторий или ссылка Git")
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "git",
+		"-C", repoPath,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"rev-parse", "--verify", "--quiet", ref+"^{commit}",
+	)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"LC_ALL=C",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_OPTIONAL_LOCKS=0",
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ссылка %s не найдена в серверном Git", ref)
+	}
+	sha := strings.TrimSpace(string(out))
+	if !GitSHAPattern.MatchString(sha) {
+		return "", fmt.Errorf("ссылка %s не указывает на корректный коммит", ref)
+	}
+	return sha, nil
+}
+
+func verifyRemoteStartCommit(ctx context.Context, r gitcheck.Repository, c Command) (string, error) {
+	if strings.TrimSpace(c.Root) == "" || strings.TrimSpace(c.Branch) == "" || strings.TrimSpace(c.Branch) == r.Branch {
+		return "", errors.New("нужна рабочая ветка и каталог запуска")
+	}
+	if err := r.CheckCommit(ctx, c.SHA); err != nil {
+		return "", err
+	}
+	return c.SHA, nil
+}
+
+func verifyRemoteRunSubmitCommit(ctx context.Context, r gitcheck.Repository, b runScope, runID int64, part, sha, remoteRef string) (string, error) {
+	if err := validateRemoteRunRef(runID, remoteRef); err != nil {
+		return "", problem(part + ": " + err.Error())
+	}
+	refSHA, err := resolveServerRefCommit(ctx, r.Path, remoteRef)
+	if err != nil {
+		return "", problem(part + ": " + err.Error() + ". Выполните git push в " + remoteRef + ".")
+	}
+	if refSHA != sha {
+		return "", problem(part + ": SHA в " + remoteRef + " не совпадает с переданным -sha.")
+	}
+	if err := r.CheckCommit(ctx, sha); err != nil {
+		return "", problem(part + ": " + err.Error())
+	}
+	if !r.Contains(ctx, b.base, sha) {
+		return "", problem(part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
+	}
+	return refSHA, nil
+}
+
+func remoteCandidateStillCurrent(ctx context.Context, r gitcheck.Repository, d gitcheck.Divergence, sha, remoteRef string) bool {
+	if d.Target != r.Branch || d.BranchSHA != sha || d.TargetSHA == "" {
+		return false
+	}
+	target, err := r.Head(ctx, r.Branch)
+	if err != nil || target != d.TargetSHA {
+		return false
+	}
+	if remoteRef != "" {
+		refSHA, err := resolveServerRefCommit(ctx, r.Path, remoteRef)
+		return err == nil && refSHA == sha
+	}
+	return r.CheckCommit(ctx, sha) == nil
+}
+
+func preflightCandidateForCommand(
+	ctx context.Context,
+	q *dbgen.Queries,
+	c Command,
+	r gitcheck.Repository,
+	scope []string,
+	submitting, isRemote bool,
+	remoteRef string,
+) (gitcheck.Divergence, string, error) {
+	d, digest, err := preflightCandidate(ctx, q, c, r, scope, submitting)
+	if isRemote && errors.Is(err, stale) && remoteCandidateStillCurrent(ctx, r, d, c.SHA, remoteRef) {
+		return d, digest, nil
+	}
+	return d, digest, err
+}
+
+func checkCandidateForCommand(w Work, c Command, r gitcheck.Repository, scope []string, submitting, isRemote bool, remoteRef string) error {
+	if !isRemote {
+		return w.checkCandidate(c, r, scope, submitting)
+	}
+	parts, err := merge.LoadPendingParts(w.Context, dbgen.New(w.Tx), r, reviewpolicy.JSONPathsToStrings)
+	if err != nil {
+		return err
+	}
+	if pf := ActionPreflightFromContext(w.Context); pf.matchesCandidate(c, r.Key, scope, submitting) {
+		if pf.candDigest == merge.PendingPartsDigest(parts) {
+			if pf.candErr != nil {
+				return pf.candErr
+			}
+			if !remoteCandidateStillCurrent(w.Context, r, pf.candDiv, c.SHA, remoteRef) {
+				return stale
+			}
+			return nil
+		}
+	}
+	d, err := merge.EvaluateCandidate(w.Context, candidateFromCommand(c), r, scope, parts, submitting)
+	if errors.Is(err, stale) && remoteCandidateStillCurrent(w.Context, r, d, c.SHA, remoteRef) {
+		return nil
+	}
+	return err
+}
+
+// checkRemoteRelativeWritePaths validates client-supplied relative write paths purely against
+// allowed scope rules without touching the client's filesystem.
+func checkRemoteRelativeWritePaths(scope, paths []string) error {
+	if len(paths) == 0 {
+		return errors.New("укажите все пути для записи")
+	}
+	allowed, err := gitcheck.NormalizeScope(scope)
+	if err != nil {
+		return err
+	}
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, entry := range allowed {
+		allowedSet[entry] = true
+	}
+	for _, raw := range paths {
+		norm, err := normalizeAndValidateRemoteRelativePath(raw)
+		if err != nil {
+			return err
+		}
+		if !remoteScopeContains(allowedSet, norm) {
+			return fmt.Errorf("путь %q вне утверждённой области изменений", raw)
+		}
+	}
+	return nil
+}
+
+func normalizeAndValidateRemoteRelativePath(raw string) (string, error) {
+	if raw == "" || strings.TrimSpace(raw) != raw || !utf8.ValidString(raw) {
+		return "", fmt.Errorf("недопустимый путь %q в рабочем дереве", raw)
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("недопустимый путь %q в рабочем дереве", raw)
+		}
+	}
+	if strings.Contains(raw, "\\") || filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || (len(raw) >= 2 && raw[1] == ':') {
+		return "", fmt.Errorf("недопустимый абсолютный путь %q: удалённый клиент должен передавать относительный путь", raw)
+	}
+	name := raw
+	for strings.HasPrefix(name, "./") && len(name) > 2 {
+		name = name[2:]
+	}
+	if name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("недопустимый путь %q в рабочем дереве", raw)
+	}
+	trimmed := strings.TrimSuffix(name, "/")
+	if trimmed == "" {
+		return "", fmt.Errorf("недопустимый путь %q в рабочем дереве", raw)
+	}
+	for seg := range strings.SplitSeq(trimmed, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("недопустимый путь %q в рабочем дереве", raw)
+		}
+	}
+	return name, nil
+}
+
+func remoteScopeContains(allowed map[string]bool, name string) bool {
+	if allowed[name] {
+		return true
+	}
+	for i, r := range name {
+		if r == '/' && allowed[name[:i+1]] {
+			return true
+		}
+	}
+	return false
+}
+
+func DecodeRunPaths(raw json.RawMessage) ([]string, error) { return deskkit.DecodeRunPaths(raw) }
+func RunTaskNumber(p *int32) int                           { return deskkit.RunTaskNumber(p) }
+func FormatOverlapPaths(paths []string) string             { return deskkit.FormatOverlapPaths(paths) }
+
+func (a *Services) verifyRunWorktreeHead(ctx context.Context, b runScope, part, sha string) error {
+	r, _ := a.RepoForBranch(b.repo, b.targetBranch)
+	head, err := r.WorktreeHead(ctx, b.root, b.branch)
+	if err != nil {
+		return problem(part + ": " + err.Error() + ". Проверьте next.")
+	}
+	if head != sha || !r.Contains(ctx, b.base, head) {
+		return problem(part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
+	}
+	return nil
 }

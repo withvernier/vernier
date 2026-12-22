@@ -73,7 +73,7 @@ func RunHandoffPrepare(c deskclient.Client, ctx context.Context, opts HandoffPre
 		return nil, errors.New("получатель передачи должен отличаться от текущего владельца запуска")
 	}
 
-	work, changedPaths, err := workflow.WorkingCopyChanges(ctx, s, t)
+	work, changedPaths, err := workflow.WorkingCopyChangesForOrigin(ctx, c.Origin, s, t)
 	if err != nil {
 		return nil, err
 	}

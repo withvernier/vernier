@@ -25,14 +25,30 @@ func WorkingCopy(ctx context.Context, s deskclient.State, t deskclient.Task) (de
 	return info, err
 }
 
+func WorkingCopyForOrigin(ctx context.Context, origin string, s deskclient.State, t deskclient.Task) (deskclient.Object, error) {
+	info, _, err := WorkingCopyChangesForOrigin(ctx, origin, s, t)
+	return info, err
+}
+
 func WorkingCopyChanges(ctx context.Context, s deskclient.State, t deskclient.Task) (deskclient.Object, []string, error) {
+	return WorkingCopyChangesForOrigin(ctx, "", s, t)
+}
+
+func WorkingCopyChangesForOrigin(ctx context.Context, origin string, s deskclient.State, t deskclient.Task) (deskclient.Object, []string, error) {
 	repo := s.Repos[t.Repo]
-	if s.Project == "" || repo.Path == "" || s.Project != t.Repo || t.Branch == "" {
+	remote := IsRemoteOrigin(origin)
+	if s.Project == "" || s.Project != t.Repo || t.Branch == "" || (!remote && repo.Path == "") {
 		return nil, nil, errors.New("проверьте проект и целевую ветку задачи")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, nil, err
+	}
+	if remote {
+		if ResolveLocalRepoRootContext(ctx, repo.Path, cwd, true) == "" {
+			return nil, nil, errors.New("текущий каталог не является локальным Git-репозиторием")
+		}
+		return InspectLocalCheckoutChanges(ctx, cwd)
 	}
 	return InspectCheckoutChanges(ctx, repo.Path, cwd)
 }
@@ -42,16 +58,30 @@ func BuildSchedule(s deskclient.State, requestedHolder string) ScheduleReport {
 	return BuildScheduleContext(context.Background(), s, requestedHolder)
 }
 
+func BuildScheduleForOrigin(origin string, s deskclient.State, requestedHolder string) ScheduleReport {
+	return BuildScheduleContextForOrigin(context.Background(), origin, s, requestedHolder)
+}
+
 func BuildScheduleContext(ctx context.Context, s deskclient.State, requestedHolder string) ScheduleReport {
-	snap := ToScheduleSnapshot(s)
+	return BuildScheduleContextForOrigin(ctx, "", s, requestedHolder)
+}
+
+func BuildScheduleContextForOrigin(ctx context.Context, origin string, s deskclient.State, requestedHolder string) ScheduleReport {
+	remote := IsRemoteOrigin(origin)
+	localState := s
+	if remote {
+		cwd, _ := os.Getwd()
+		localState = ResolveStateForRemoteContext(ctx, s, cwd, true)
+	}
+	snap := ToScheduleSnapshot(localState)
 	snap.LoadRepoDerivedPaths(ctx)
 	opts := schedule.Options{
 		WorkingCopy: func(ctx context.Context, _ schedule.Snapshot, t schedule.Task) (string, string, error) {
-			orig, err := s.Lookup(t.Key())
+			orig, err := localState.Lookup(t.Key())
 			if err != nil {
 				return "", "", err
 			}
-			checkout, err := WorkingCopy(ctx, s, orig)
+			checkout, err := WorkingCopyForOrigin(ctx, origin, localState, orig)
 			if err != nil {
 				return "", "", err
 			}

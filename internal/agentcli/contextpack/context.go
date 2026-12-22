@@ -121,7 +121,7 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 	} else {
 		expandPrimaryTaskLetter(s, t, letters, false)
 	}
-	git, snap, gitLib, gitVersion, catalogWarning := contextGit(ctx, s, t, checkout, files)
+	git, snap, gitLib, gitVersion, catalogWarning := contextGit(ctx, c.Origin, s, t, checkout, files)
 	attachContextBranchMismatch(step, git, s, t)
 	if warning := divergenceWarning(git); warning != "" {
 		step["divergence_warning"] = warning
@@ -208,9 +208,14 @@ const (
 // Match both the physical worktree and its active branch. A title is never a binding.
 func ContextTask(c deskclient.Client, ctx context.Context, s state, key string) (task, object, []object, error) {
 	var checkout object
-	if repo := s.Repos[s.Project]; s.Project != "" && repo.Path != "" {
+	remote := workflow.IsRemoteOrigin(c.Origin)
+	if repo := s.Repos[s.Project]; s.Project != "" && (remote || repo.Path != "") {
 		if cwd, err := os.Getwd(); err == nil {
-			checkout, _ = workflow.InspectCheckout(ctx, repo.Path, cwd)
+			if remote {
+				checkout, _ = workflow.InspectLocalCheckout(ctx, cwd)
+			} else {
+				checkout, _ = workflow.InspectCheckout(ctx, repo.Path, cwd)
+			}
 		}
 	}
 	activeBranch := effectiveActiveBranch(s)

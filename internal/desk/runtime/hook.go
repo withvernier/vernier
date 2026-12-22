@@ -2,14 +2,62 @@ package runtime
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/security"
 )
+
+const (
+	defaultHookPolicyLeaseTTL = 45 * time.Second
+	maxHookPolicyLeaseTTL     = 60 * time.Second
+)
+
+// HookPolicyLease matches the wire contract verified by internal/hook.VerifyPolicyLease.
+type HookPolicyLease struct {
+	RunID        int64    `json:"run_id"`
+	TaskKey      string   `json:"task_key"`
+	PartKey      string   `json:"part_key"`
+	PlanVersion  int      `json:"plan_version"`
+	AllowedPaths []string `json:"allowed_paths"`
+	Rev          int64    `json:"rev"`
+	TaintBlocked bool     `json:"taint_blocked"`
+	IssuedAt     int64    `json:"issued_at"`
+	ExpiresAt    int64    `json:"expires_at"`
+}
+
+// HookLeaseConfig controls optional HMAC-SHA256 signing of PolicyLease on /api/hook/binding.
+type HookLeaseConfig struct {
+	Secret []byte
+	KeyID  string
+	TTL    time.Duration
+	Now    func() time.Time
+}
+
+type hookLeaseConfigCtxKey struct{}
+
+// WithHookLeaseConfig attaches HookLeaseConfig to ctx for RegisterHookAPI handlers.
+func WithHookLeaseConfig(ctx context.Context, cfg HookLeaseConfig) context.Context {
+	return context.WithValue(ctx, hookLeaseConfigCtxKey{}, cfg)
+}
+
+func hookLeaseConfigFromContext(ctx context.Context) (HookLeaseConfig, bool) {
+	if ctx == nil {
+		return HookLeaseConfig{}, false
+	}
+	cfg, ok := ctx.Value(hookLeaseConfigCtxKey{}).(HookLeaseConfig)
+	return cfg, ok
+}
 
 type HookBindingFilter struct {
 	Task     string
@@ -44,11 +92,133 @@ type HookBindingItem struct {
 }
 
 type HookBindingResponse struct {
-	Rev      int64             `json:"rev"`
-	Project  string            `json:"project"`
-	RepoRoot string            `json:"repo_root,omitempty"`
-	Binding  *HookBindingItem  `json:"binding,omitempty"`
-	Bindings []HookBindingItem `json:"bindings"`
+	Rev            int64             `json:"rev"`
+	Project        string            `json:"project"`
+	RepoRoot       string            `json:"repo_root,omitempty"`
+	Binding        *HookBindingItem  `json:"binding,omitempty"`
+	Bindings       []HookBindingItem `json:"bindings"`
+	PolicyLease    *HookPolicyLease  `json:"policy_lease,omitempty"`
+	PolicyLeaseSig string            `json:"policy_lease_sig,omitempty"`
+	LeaseKeyID     string            `json:"lease_key_id,omitempty"`
+}
+
+func deriveBearerLeaseSecret(token string) []byte {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte("vernier:policy-lease:v1:" + trimmed))
+	return sum[:]
+}
+
+func hookLeaseKeyID(secret []byte, explicit string) string {
+	if id := strings.TrimSpace(explicit); id != "" {
+		return id
+	}
+	if len(secret) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(secret)
+	return "hmac-" + hex.EncodeToString(sum[:6])
+}
+
+func resolveEffectiveHookLeaseConfig(ctx context.Context, explicit HookLeaseConfig) HookLeaseConfig {
+	cfg := explicit
+	if ctxCfg, ok := hookLeaseConfigFromContext(ctx); ok && len(ctxCfg.Secret) > 0 {
+		cfg = ctxCfg
+	}
+	if len(cfg.Secret) == 0 {
+		if raw := strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_SECRET")); raw != "" {
+			cfg.Secret = []byte(raw)
+		} else if tok := strings.TrimSpace(os.Getenv("VRN_AGENT_TOKEN")); tok != "" {
+			cfg.Secret = deriveBearerLeaseSecret(tok)
+		}
+	}
+	if strings.TrimSpace(cfg.KeyID) == "" {
+		cfg.KeyID = strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_KEY_ID"))
+	}
+	if cfg.TTL <= 0 {
+		cfg.TTL = defaultHookPolicyLeaseTTL
+	}
+	if cfg.TTL > maxHookPolicyLeaseTTL {
+		cfg.TTL = maxHookPolicyLeaseTTL
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return cfg
+}
+
+func signHookPolicyLease(lease HookPolicyLease, secret []byte) (string, error) {
+	paths := make([]string, len(lease.AllowedPaths))
+	copy(paths, lease.AllowedPaths)
+	slices.Sort(paths)
+	canon := HookPolicyLease{
+		RunID:        lease.RunID,
+		TaskKey:      strings.TrimSpace(lease.TaskKey),
+		PartKey:      strings.TrimSpace(lease.PartKey),
+		PlanVersion:  lease.PlanVersion,
+		AllowedPaths: paths,
+		Rev:          lease.Rev,
+		TaintBlocked: lease.TaintBlocked,
+		IssuedAt:     lease.IssuedAt,
+		ExpiresAt:    lease.ExpiresAt,
+	}
+	raw, err := json.Marshal(canon)
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write(raw)
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// AttachPolicyLease signs and attaches a short-lived PolicyLease to resp when a signing secret
+// is configured and resp has an active primary binding.
+func AttachPolicyLease(resp *HookBindingResponse, cfg HookLeaseConfig) {
+	if resp == nil || resp.Binding == nil || len(cfg.Secret) == 0 {
+		return
+	}
+	ttl := cfg.TTL
+	if ttl <= 0 {
+		ttl = defaultHookPolicyLeaseTTL
+	}
+	if ttl > maxHookPolicyLeaseTTL {
+		ttl = maxHookPolicyLeaseTTL
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	b := resp.Binding
+	taint := security.TaintState{
+		Tainted:    b.Tainted,
+		Source:     b.TaintSource,
+		TaintedAt:  b.TaintedAt,
+		EndorsedAt: b.TaintEndorsedAt,
+		EndorsedBy: b.TaintEndorsedBy,
+	}
+	paths := make([]string, len(b.AllowedPaths))
+	copy(paths, b.AllowedPaths)
+	lease := HookPolicyLease{
+		RunID:        b.RunID,
+		TaskKey:      b.TaskKey,
+		PartKey:      b.Part,
+		PlanVersion:  int(b.Plan),
+		AllowedPaths: paths,
+		Rev:          resp.Rev,
+		TaintBlocked: taint.IsActiveTaint(),
+		IssuedAt:     now.Unix(),
+		ExpiresAt:    now.Add(ttl).Unix(),
+	}
+	sig, err := signHookPolicyLease(lease, cfg.Secret)
+	if err != nil {
+		return
+	}
+	resp.PolicyLease = &lease
+	resp.PolicyLeaseSig = sig
+	resp.LeaseKeyID = hookLeaseKeyID(cfg.Secret, cfg.KeyID)
 }
 
 func hookBindingPhase(verdict, partState string) string {

@@ -172,7 +172,7 @@ func (c *PlanCmd) Run(r *Context) error {
 		return errors.New("выберите -spec или -change с необязательным -draft")
 	}
 	if p.changeSlug != "" {
-		work, err := workflow.WorkingCopy(r.Ctx, s, t)
+		work, err := workflow.WorkingCopyForOrigin(r.Ctx, r.Client.Origin, s, t)
 		if err != nil {
 			return err
 		}
@@ -208,7 +208,7 @@ func (c *PlanCmd) Run(r *Context) error {
 	if err := codecheck.CheckPlanArchitectureRatchet(r.Ctx, s, t, p.draftDir, rows); err != nil {
 		return err
 	}
-	warnings := detectBroadPlanPathWarnings(s, t, rows)
+	warnings := detectBroadPlanPathWarnings(r.Client.Origin, s, t, rows)
 	return postPlanAction(r, deskclient.EffectiveWriteRev(s, p.rev), t, msg, warnings)
 }
 
@@ -268,12 +268,14 @@ func filterMergeCheckWarnings(warnings []planPathWarning) []planPathWarning {
 	return out
 }
 
-func detectBroadPlanPathWarnings(s state, t task, rows []row) []planPathWarning {
+func detectBroadPlanPathWarnings(origin string, s state, t task, rows []row) []planPathWarning {
 	repoPath := ""
 	if t.Repo != "" {
-		if repo, ok := s.Repos[t.Repo]; ok && repo.Path != "" {
-			if info, err := os.Stat(repo.Path); err == nil && info.IsDir() {
-				repoPath = repo.Path
+		cwd, _ := os.Getwd()
+		cand := workflow.ResolveLocalRepoRoot(s.Repos[t.Repo].Path, cwd, workflow.IsRemoteOrigin(origin))
+		if cand != "" {
+			if info, err := os.Stat(cand); err == nil && info.IsDir() {
+				repoPath = cand
 			}
 		}
 	}

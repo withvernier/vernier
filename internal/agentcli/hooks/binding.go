@@ -59,11 +59,14 @@ type hookBindingItemWire struct {
 }
 
 type hookBindingResponseWire struct {
-	Rev      int64                 `json:"rev"`
-	Project  string                `json:"project"`
-	RepoRoot string                `json:"repo_root"`
-	Binding  *hookBindingItemWire  `json:"binding"`
-	Bindings []hookBindingItemWire `json:"bindings"`
+	Rev            int64                 `json:"rev"`
+	Project        string                `json:"project"`
+	RepoRoot       string                `json:"repo_root"`
+	Binding        *hookBindingItemWire  `json:"binding"`
+	Bindings       []hookBindingItemWire `json:"bindings"`
+	PolicyLease    *hook.PolicyLease     `json:"policy_lease,omitempty"`
+	PolicyLeaseSig string                `json:"policy_lease_sig,omitempty"`
+	LeaseKeyID     string                `json:"lease_key_id,omitempty"`
 }
 
 type hookRunQuery struct {
@@ -174,6 +177,7 @@ func readHookStateWithTaint(ctx context.Context, c deskclient.Client) (deskclien
 }
 
 func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, error, error) {
+	remote := workflow.IsRemoteOrigin(c.Origin)
 	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
 	resp, err := readHookBinding(ctx, c, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {
@@ -181,11 +185,17 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 		if err != nil {
 			return nil, deskclient.State{}, nil, err, nil
 		}
-		matched, runErr := query.fromState(ctx, s)
+		if remote {
+			InvalidatePolicyLeaseOnRev(c.Origin, workDir, s.Data.Rev)
+		}
+		matched, runErr := query.fromState(ctx, s, remote)
 		return matched, s, taints, nil, runErr
 	}
 	if err != nil {
 		return nil, deskclient.State{}, nil, err, nil
+	}
+	if remote {
+		InvalidatePolicyLeaseOnRev(c.Origin, workDir, resp.Rev)
 	}
 
 	var s deskclient.State
@@ -251,11 +261,15 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 		Rev: resp.Rev, Repo: resp.Project, TaskID: matched.TaskID, TaskKey: key,
 		Plan: int(matched.Plan), Part: matched.Part, RunID: matched.RunID,
 		Root: matched.WorktreePath, Branch: matched.Branch, HeadSHA: matched.BaseSHA, Holder: matched.Holder,
-	})
+	}, remote)
+	if remote {
+		phase, _ := ResolveRunPhaseAndPaths(s, bound)
+		StoreCachedPolicyLease(ctx, c, workDir, bound, string(phase), resp.PolicyLease, resp.PolicyLeaseSig, resp.LeaseKeyID)
+	}
 	return bound, s, taintByRun, nil, nil
 }
 
-func (q hookRunQuery) fromState(ctx context.Context, s deskclient.State) (*RunBinding, error) {
+func (q hookRunQuery) fromState(ctx context.Context, s deskclient.State, remote bool) (*RunBinding, error) {
 	tasks := s.Data.Tasks
 	if q.task != "" {
 		t, err := s.Lookup(q.task)
@@ -274,14 +288,14 @@ func (q hookRunQuery) fromState(ctx context.Context, s deskclient.State) (*RunBi
 				Rev: s.Data.Rev, Repo: s.Project, TaskID: t.ID, TaskKey: t.Key(),
 				Plan: int(run.Plan), Part: run.Part, RunID: run.ID,
 				Root: run.Root, Branch: run.Branch, HeadSHA: run.Base, Holder: run.Holder,
-			}), nil
+			}, remote), nil
 		}
 	}
 	return nil, q.missing()
 }
 
 // Keep the recorded checkout when the local Git inspection fails.
-func (q hookRunQuery) resolveCheckout(ctx context.Context, repoRoot string, bound RunBinding) *RunBinding {
+func (q hookRunQuery) resolveCheckout(ctx context.Context, repoRoot string, bound RunBinding, remote bool) *RunBinding {
 	dir := q.workDir
 	if dir == "" {
 		dir = bound.Root
@@ -289,7 +303,16 @@ func (q hookRunQuery) resolveCheckout(ctx context.Context, repoRoot string, boun
 		dir = bound.Root
 	}
 	bound.Holder = cmp.Or(q.holder, bound.Holder)
-	if info, err := workflow.InspectCheckout(ctx, cmp.Or(repoRoot, bound.Root), dir); err == nil {
+	var (
+		info deskclient.Object
+		err  error
+	)
+	if remote {
+		info, err = workflow.InspectLocalCheckout(ctx, dir)
+	} else {
+		info, err = workflow.InspectCheckout(ctx, cmp.Or(repoRoot, bound.Root), dir)
+	}
+	if err == nil {
 		root, _ := info["root"].(string)
 		branch, _ := info["branch"].(string)
 		head, _ := info["head"].(string)

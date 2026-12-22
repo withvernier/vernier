@@ -13,7 +13,6 @@ import (
 
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
@@ -33,6 +32,8 @@ type ActionPreflight struct {
 	base        string
 	sha         string
 	scope       []string
+	remote      bool
+	remoteRef   string
 	head        string
 	headErr     error
 	contains    bool
@@ -61,7 +62,7 @@ func (pf *ActionPreflight) matchesStart(c Command, plan int, repo string, scope 
 	return pf != nil && pf.action == "start" &&
 		pf.task == c.Task && pf.part == c.Part && pf.plan == plan &&
 		pf.repo == repo && pf.root == c.Root && pf.branch == c.Branch &&
-		pf.sha == c.SHA && slices.Equal(pf.scope, scope)
+		pf.sha == c.SHA && pf.remote == isRemoteStartCommand(c) && slices.Equal(pf.scope, scope)
 }
 
 func (pf *ActionPreflight) matchesSubmit(c Command, b runScope) bool {
@@ -69,6 +70,7 @@ func (pf *ActionPreflight) matchesSubmit(c Command, b runScope) bool {
 		pf.run == c.Run && pf.task == c.Task && pf.part == c.Part &&
 		pf.plan == b.plan && pf.repo == b.repo && pf.root == b.root &&
 		pf.branch == b.branch && pf.base == b.base && pf.sha == c.SHA &&
+		pf.remote == isRemoteSubmitCommand(c) && pf.remoteRef == commandRemoteRef(c) &&
 		slices.Equal(pf.scope, b.paths)
 }
 
@@ -132,20 +134,18 @@ func (a *Services) PreflightStart(ctx context.Context, q *dbgen.Queries, c Comma
 	if err != nil {
 		return nil, err
 	}
+	isRemote := isRemoteStartCommand(c)
 	pf := &ActionPreflight{
-		action: "start",
-		task:   c.Task,
-		part:   c.Part,
-		plan:   int(cand.PlanRev),
-		repo:   cand.Repo,
-		root:   c.Root,
-		branch: c.Branch,
-		sha:    c.SHA,
-		scope:  scope,
+		action: "start", task: c.Task, part: c.Part, plan: int(cand.PlanRev),
+		repo: cand.Repo, root: c.Root, branch: c.Branch, sha: c.SHA, scope: scope, remote: isRemote,
 	}
-	pf.head, pf.headErr = r.WorktreeHead(ctx, c.Root, c.Branch)
+	if isRemote {
+		pf.head, pf.headErr = verifyRemoteStartCommit(ctx, r, c)
+	} else {
+		pf.head, pf.headErr = r.WorktreeHead(ctx, c.Root, c.Branch)
+	}
 	if pf.headErr == nil && pf.head == c.SHA {
-		pf.candDiv, pf.candDigest, pf.candErr = preflightCandidate(ctx, q, c, r, scope, false)
+		pf.candDiv, pf.candDigest, pf.candErr = preflightCandidateForCommand(ctx, q, c, r, scope, false, isRemote, "")
 		pf.candChecked = true
 	}
 	return pf, nil
@@ -177,42 +177,33 @@ func (a *Services) PreflightSubmit(ctx context.Context, q *dbgen.Queries, c Comm
 	if err != nil {
 		return nil, err
 	}
+	isRemote, remoteRef := isRemoteSubmitCommand(c), commandRemoteRef(c)
 	pf := &ActionPreflight{
-		action: "submit",
-		task:   c.Task,
-		part:   c.Part,
-		plan:   int(row.PlanRev),
-		run:    c.Run,
-		repo:   row.Repo,
-		root:   row.Root,
-		branch: row.Branch,
-		base:   row.BaseSha,
-		sha:    c.SHA,
-		scope:  paths,
+		action: "submit", task: c.Task, part: c.Part, plan: int(row.PlanRev), run: c.Run,
+		repo: row.Repo, root: row.Root, branch: row.Branch, base: row.BaseSha, sha: c.SHA,
+		scope: paths, remote: isRemote, remoteRef: remoteRef,
 	}
-	pf.head, pf.headErr = r.WorktreeHead(ctx, row.Root, row.Branch)
-	if pf.headErr == nil && pf.head == c.SHA {
-		pf.contains = r.Contains(ctx, row.BaseSha, pf.head)
-		if pf.contains {
-			pf.diffErr = r.CheckDiff(ctx, row.BaseSha, c.SHA, paths)
-			pf.diffChecked = true
-			if pf.diffErr == nil {
-				pf.candDiv, pf.candDigest, pf.candErr = preflightCandidate(ctx, q, c, r, paths, true)
-				pf.candChecked = true
-				pf.factSheet = preflightCommitFactSheet(ctx, q, c, r, row.BaseSha)
-			}
+	if isRemote {
+		pf.head, pf.headErr = verifyRemoteRunSubmitCommit(ctx, r, runScope{base: row.BaseSha}, c.Run, c.Part, c.SHA, remoteRef)
+		pf.contains = pf.headErr == nil
+	} else {
+		pf.head, pf.headErr = r.WorktreeHead(ctx, row.Root, row.Branch)
+		if pf.headErr == nil && pf.head == c.SHA {
+			pf.contains = r.Contains(ctx, row.BaseSha, pf.head)
+		}
+	}
+	if pf.headErr == nil && pf.head == c.SHA && pf.contains {
+		pf.diffErr = r.CheckDiff(ctx, row.BaseSha, c.SHA, paths)
+		pf.diffChecked = true
+		if pf.diffErr == nil {
+			pf.candDiv, pf.candDigest, pf.candErr = preflightCandidateForCommand(ctx, q, c, r, paths, true, isRemote, remoteRef)
+			pf.candChecked = true
+			pf.factSheet = preflightCommitFactSheet(ctx, q, c, r, row.BaseSha)
 		}
 	}
 	return pf, nil
 }
 
-func DecodeRunPaths(raw json.RawMessage) ([]string, error) {
-	return deskkit.DecodeRunPaths(raw)
-}
-
-func RunTaskNumber(p *int32) int {
-	return deskkit.RunTaskNumber(p)
-}
 
 func (w Work) CheckStartAdmission(c Command, cand dbgen.RunGetStartCandidateRow) ([]string, error) {
 	plan, repo := int(cand.PlanRev), cand.Repo
@@ -262,9 +253,12 @@ func (w Work) startRun(c Command) (int64, error) {
 	}
 	r, _ := w.Services.RepoForBranch(repo, cand.TargetBranch)
 	pf := ActionPreflightFromContext(w.Context)
+	isRemote := isRemoteStartCommand(c)
 	var sha string
 	if pf.matchesStart(c, plan, repo, scope) {
 		sha, err = pf.head, pf.headErr
+	} else if isRemote {
+		sha, err = verifyRemoteStartCommit(w.Context, r, c)
 	} else {
 		sha, err = r.WorktreeHead(w.Context, c.Root, c.Branch)
 	}
@@ -281,7 +275,7 @@ func (w Work) startRun(c Command) (int64, error) {
 	if err := w.CheckStartOccupation(q, c, holder); err != nil {
 		return 0, err
 	}
-	if err := w.checkCandidate(c, r, scope, false); err != nil {
+	if err := checkCandidateForCommand(w, c, r, scope, false, isRemote, ""); err != nil {
 		return 0, err
 	}
 	var inheritTainted bool
@@ -425,9 +419,6 @@ func (w Work) checkDependencies(task string, plan int, part string, depends []st
 	return nil
 }
 
-func FormatOverlapPaths(paths []string) string {
-	return deskkit.FormatOverlapPaths(paths)
-}
 
 func (w Work) CheckOverlap(repo, part string, scope []string, excludeRun int64, derived ...string) error {
 	if len(scope) == 0 {
@@ -459,17 +450,6 @@ type runScope struct {
 	paths                                          []string
 }
 
-func (a *Services) verifyRunWorktreeHead(ctx context.Context, b runScope, part, sha string) error {
-	r, _ := a.RepoForBranch(b.repo, b.targetBranch)
-	head, err := r.WorktreeHead(ctx, b.root, b.branch)
-	if err != nil {
-		return problem(part + ": " + err.Error() + ". Проверьте next.")
-	}
-	if head != sha || !r.Contains(ctx, b.base, head) {
-		return problem(part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
-	}
-	return nil
-}
 
 // activeRunBinding resolves and validates DB-side run ownership, checkout coordinates,
 // and critical gate without running any Git subprocesses.
@@ -517,10 +497,20 @@ func (w Work) activeRun(c Command) (runScope, error) {
 	}
 	if pf := ActionPreflightFromContext(w.Context); pf.matchesSubmit(c, b) {
 		if pf.headErr != nil {
+			if pf.remote {
+				return b, pf.headErr
+			}
 			return b, problem(c.Part + ": " + pf.headErr.Error() + ". Проверьте next.")
 		}
 		if pf.head != c.SHA || !pf.contains {
 			return b, problem(c.Part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
+		}
+		return b, nil
+	}
+	if isRemoteSubmitCommand(c) {
+		r, _ := w.Services.RepoForBranch(b.repo, b.targetBranch)
+		if _, err := verifyRemoteRunSubmitCommit(w.Context, r, b, c.Run, c.Part, c.SHA, commandRemoteRef(c)); err != nil {
+			return b, err
 		}
 		return b, nil
 	}
@@ -558,7 +548,7 @@ func (w Work) checkRun(c Command) error {
 	if diffErr != nil {
 		return problem(c.Part + ": " + diffErr.Error() + ". Исправьте изменения или согласуйте новый план.")
 	}
-	return w.checkCandidate(c, r, b.paths, true)
+	return checkCandidateForCommand(w, c, r, b.paths, true, isRemoteSubmitCommand(c), commandRemoteRef(c))
 }
 
 func (w Work) endRun(c Command, request int64) error {

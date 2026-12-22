@@ -19,7 +19,23 @@ func InspectCheckout(ctx context.Context, expectedRoot, cwd string) (object, err
 	return info, err
 }
 
+// InspectLocalCheckout inspects the Git worktree containing cwd without querying a server repo path.
+func InspectLocalCheckout(ctx context.Context, cwd string) (object, error) {
+	info, _, err := InspectLocalCheckoutChanges(ctx, cwd)
+	return info, err
+}
+
+// InspectLocalCheckoutChanges inspects the local Git worktree containing cwd and returns
+// checkout metadata and sorted changed paths without touching any server-side path.
+func InspectLocalCheckoutChanges(ctx context.Context, cwd string) (object, []string, error) {
+	return inspectCheckoutChangesInternal(ctx, "", cwd, false)
+}
+
 func InspectCheckoutChanges(ctx context.Context, expectedRoot, cwd string) (object, []string, error) {
+	return inspectCheckoutChangesInternal(ctx, expectedRoot, cwd, true)
+}
+
+func inspectCheckoutChangesInternal(ctx context.Context, expectedRoot, cwd string, verifyExpected bool) (object, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	git := func(dir string, args ...string) (string, error) {
@@ -52,16 +68,18 @@ func InspectCheckoutChanges(ctx context.Context, expectedRoot, cwd string) (obje
 	}
 
 	// Linked worktrees share the common directory but have independent indexes.
-	expected, err := resolve(expectedRoot, "--git-common-dir")
-	if err != nil {
-		return nil, nil, err
-	}
 	actual, err := resolve(cwd, "--git-common-dir")
 	if err != nil {
 		return nil, nil, err
 	}
-	if actual != expected {
-		return nil, nil, errors.New("текущий каталог относится к другому репозиторию Git")
+	if verifyExpected {
+		expected, err := resolve(expectedRoot, "--git-common-dir")
+		if err != nil {
+			return nil, nil, err
+		}
+		if actual != expected {
+			return nil, nil, errors.New("текущий каталог относится к другому репозиторию Git")
+		}
 	}
 	root, err := resolve(cwd, "--show-toplevel")
 	if err != nil {

@@ -1,12 +1,17 @@
 package deskcmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"time"
 	"vernier/internal/agentcli/codecheck"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/workflow"
 
 	"github.com/alecthomas/kong"
 
@@ -34,7 +39,7 @@ func (c *StartCmd) Run(r *Context) error {
 	if err := validatePartNotCritical(t, c.Part); err != nil {
 		return err
 	}
-	work, err := workingBranch(r.Ctx, s, t)
+	work, err := workingBranchForOrigin(r.Ctx, r.Client.Origin, s, t)
 	if err != nil {
 		return err
 	}
@@ -53,6 +58,9 @@ func (c *StartCmd) Run(r *Context) error {
 		"branch": work["branch"],
 		"sha":    work["head"],
 		"part":   c.Part,
+	}
+	if workflow.IsRemoteOrigin(r.Client.Origin) {
+		msg["source"] = "remote"
 	}
 	if holder != "" {
 		msg["holder"] = holder
@@ -105,6 +113,7 @@ type SubmitCmd struct {
 	Evidence   string `name:"evidence" help:"Путь к JSON-файлу с доказательствами или '-' для stdin."`
 	Issue      string `name:"issue" help:"Ключ задачи Jira."`
 	JiraBody   string `name:"jira-body" help:"Черновик комментария Jira."`
+	NoPush     bool   `name:"no-push" help:"Не выполнять git push refs/vernier/runs/<id> перед отправкой на удалённый сервер."`
 	Proof      string `name:"proof" hidden:""`
 	Summary    string `name:"summary" hidden:""`
 	hasProof   bool
@@ -158,7 +167,54 @@ func (c *SubmitCmd) Run(r *Context) error {
 	if err := c.attachJiraFields(msg); err != nil {
 		return err
 	}
+	if err := c.attachRemoteSubmitRef(r, workRoot, msg); err != nil {
+		return err
+	}
 	return postWriteAction(r, "submit", deskclient.EffectiveWriteRev(s, c.Rev), t, c.Part, holder, msg)
+}
+
+func remoteRunRef(runID int64) string {
+	return fmt.Sprintf("refs/vernier/runs/%d", runID)
+}
+
+func (c *SubmitCmd) attachRemoteSubmitRef(r *Context, workRoot string, msg object) error {
+	if !workflow.IsRemoteOrigin(r.Client.Origin) || c.RunID <= 0 || c.SHA == "" {
+		return nil
+	}
+	ref := remoteRunRef(c.RunID)
+	if !c.NoPush {
+		if err := pushRunRefToRemote(r.Ctx, workRoot, c.SHA, ref); err != nil {
+			return err
+		}
+	}
+	msg["remote_ref"] = ref
+	msg["target"] = ref
+	msg["source"] = "remote"
+	return nil
+}
+
+func pushRunRefToRemote(ctx context.Context, workRoot, sha, ref string) error {
+	remote := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE"))
+	if remote == "" {
+		remote = "origin"
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(pushCtx, "git",
+		"-C", workRoot,
+		"-c", "core.hooksPath=/dev/null",
+		"push", remote, sha+":"+ref,
+	)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("не удалось отправить коммит %s в %s (%s): %w: %s", sha, remote, ref, err, detail)
+		}
+		return fmt.Errorf("не удалось отправить коммит %s в %s (%s): %w", sha, remote, ref, err)
+	}
+	return nil
 }
 
 func (c *SubmitCmd) prepareSubmit(r *Context) (state, task, string, error) {
@@ -195,7 +251,7 @@ func (c *SubmitCmd) attachRunContext(r *Context, s state, t task, msg object) (s
 	if c.RunID == 0 {
 		return "", nil
 	}
-	work, err := workingBranch(r.Ctx, s, t)
+	work, err := workingBranchForOrigin(r.Ctx, r.Client.Origin, s, t)
 	if err != nil {
 		return "", err
 	}
@@ -244,7 +300,7 @@ func (c *SubmitCmd) attachEvidence(r *Context, s state, t task, workRoot string,
 		msg["evidence"] = items
 		return nil
 	}
-	treeDir, err := resolveEvidenceTreeDir(s, t.Repo, workRoot)
+	treeDir, err := resolveEvidenceTreeDir(s, t.Repo, workRoot, workflow.IsRemoteOrigin(r.Client.Origin))
 	if err != nil {
 		return err
 	}
@@ -261,12 +317,13 @@ func (c *SubmitCmd) attachEvidence(r *Context, s state, t task, workRoot string,
 	return nil
 }
 
-func resolveEvidenceTreeDir(s state, repo, workRoot string) (string, error) {
+func resolveEvidenceTreeDir(s state, repo, workRoot string, remote bool) (string, error) {
 	if workRoot != "" {
 		return workRoot, nil
 	}
-	if repoInfo, ok := s.Repos[repo]; ok && repoInfo.Path != "" {
-		return repoInfo.Path, nil
+	cwd, _ := os.Getwd()
+	if resolved := workflow.ResolveLocalRepoRoot(s.Repos[repo].Path, cwd, remote); resolved != "" {
+		return resolved, nil
 	}
 	return "", errors.New("не удалось определить рабочий каталог для сверки tree_sha доказательств")
 }

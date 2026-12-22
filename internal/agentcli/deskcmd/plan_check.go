@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"vernier/internal/agentcli/workflow"
 
 	"vernier/internal/gitcheck"
 )
 
 func (c *ReviewCmd) CheckPlan(ctx context.Context, s state) (object, error) {
+	return c.CheckPlanForOrigin(ctx, "", s)
+}
+
+func (c *ReviewCmd) CheckPlanForOrigin(ctx context.Context, origin string, s state) (object, error) {
 	if (c.Base == "") != (c.SHA == "") {
 		return nil, errors.New("для сверки укажите вместе -base и -sha")
 	}
@@ -22,13 +27,13 @@ func (c *ReviewCmd) CheckPlan(ctx context.Context, s state) (object, error) {
 			if plan.Key != "" {
 				return nil, errors.New("для сверки укажите номер запроса плана")
 			}
-			return c.checkSnapshot(ctx, s, t, plan)
+			return c.checkSnapshot(ctx, origin, s, t, plan)
 		}
 	}
 	return nil, errors.New("нет такого запроса плана")
 }
 
-func (c *ReviewCmd) checkSnapshot(ctx context.Context, s state, t task, plan review) (object, error) {
+func (c *ReviewCmd) checkSnapshot(ctx context.Context, origin string, s state, t task, plan review) (object, error) {
 	// Historical plans must use their own paths, even when a newer revision has the same part key.
 	var rows []row
 	if json.Unmarshal([]byte(plan.Body), &rows) != nil || len(rows) == 0 {
@@ -52,7 +57,9 @@ func (c *ReviewCmd) checkSnapshot(ctx context.Context, s state, t task, plan rev
 		return out, nil
 	}
 	repo := s.Repos[t.Repo]
-	if t.Repo == "" || s.Project != t.Repo || repo.Path == "" || t.Branch == "" {
+	cwd, _ := os.Getwd()
+	repoPath := workflow.ResolveLocalRepoRootContext(ctx, repo.Path, cwd, workflow.IsRemoteOrigin(origin))
+	if t.Repo == "" || s.Project != t.Repo || repoPath == "" || t.Branch == "" {
 		return nil, errors.New("проверьте проект и целевую ветку задачи")
 	}
 
@@ -64,7 +71,7 @@ func (c *ReviewCmd) checkSnapshot(ctx context.Context, s state, t task, plan rev
 			files[file.Path] = file.Body
 		}
 	}
-	git := gitcheck.Repository{Key: t.Repo, Path: repo.Path, Branch: t.Branch}
+	git := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
 	report, err := git.CheckPlan(ctx, c.Base, c.SHA, rows[n-1].Paths, dir, files)
 	if err != nil {
 		return nil, err

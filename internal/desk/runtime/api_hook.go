@@ -23,7 +23,16 @@ type hookBindingOutput struct {
 	Body HookBindingResponse
 }
 
-func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot func() string) {
+// HookAPIOptions configures optional behavior for RegisterHookAPI.
+type HookAPIOptions struct {
+	Lease HookLeaseConfig
+}
+
+func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot func() string, opts ...HookAPIOptions) {
+	var apiOpts HookAPIOptions
+	if len(opts) > 0 {
+		apiOpts = opts[0]
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "get-hook-binding",
 		Method:      http.MethodGet,
@@ -52,6 +61,7 @@ func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot fu
 		if err != nil {
 			return nil, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
 		}
+		AttachPolicyLease(&resp, resolveEffectiveHookLeaseConfig(ctx, apiOpts.Lease))
 		return &hookBindingOutput{Body: resp}, nil
 	})
 }

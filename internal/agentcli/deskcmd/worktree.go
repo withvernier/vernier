@@ -230,7 +230,8 @@ func worktreeRunLookup(c deskclient.Client, ctx context.Context, mainRoot string
 	if err != nil {
 		return nil, nil, "unavailable"
 	}
-	if mainRoot == "" || workflow.NormalizeHookHintPath(mainRoot) != workflow.NormalizeHookHintPath(s.Repos[s.Project].Path) {
+	expectedRoot := workflow.ResolveLocalRepoRootContext(readCtx, s.Repos[s.Project].Path, mainRoot, workflow.IsRemoteOrigin(c.Origin))
+	if mainRoot == "" || expectedRoot == "" || workflow.NormalizeHookHintPath(mainRoot) != workflow.NormalizeHookHintPath(expectedRoot) {
 		return nil, nil, "unlinked"
 	}
 

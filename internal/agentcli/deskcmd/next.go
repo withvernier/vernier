@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ func nextWithOptions(c deskclient.Client, ctx context.Context, s state, t task, 
 	var checkout object
 	if t.Repo != "" && s.Project != "" {
 		var err error
-		checkout, err = workflow.WorkingCopy(ctx, s, t)
+		checkout, err = workflow.WorkingCopyForOrigin(ctx, c.Origin, s, t)
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +100,7 @@ func ProjectNextCtx(c deskclient.Client, ctx context.Context, s state, t task, c
 			}
 		}
 		out["next"] = progress.next(len(questions) > 0)
-		enrichNextPreflight(ctx, s, t, progress.ready, out)
+		enrichNextPreflight(ctx, c.Origin, s, t, progress.ready, out)
 	default:
 		out["next"] = "inspect"
 	}
@@ -188,15 +189,16 @@ func (r resultProgress) next(hasQuestions bool) string {
 	}
 }
 
-func enrichNextPreflight(ctx context.Context, s state, t task, ready []string, out object) {
+func enrichNextPreflight(ctx context.Context, origin string, s state, t task, ready []string, out object) {
 	if len(ready) == 0 || t.Repo == "" {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	preflightCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if workflow.IsRemoteOrigin(origin) {
+		cwd, _ := os.Getwd()
+		s = workflow.ResolveStateForRemoteContext(preflightCtx, s, cwd, true)
+	}
 
 	headCache := targetHeadCache{}
 	var firstStack *scheduleStackBase

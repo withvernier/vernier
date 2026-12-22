@@ -34,7 +34,7 @@ func (w Work) evaluatePlanPreflightForTask(repoKey, branch, taskID string, rows 
 			branch = activeRepo.Branch
 		}
 	}
-	policy := reviewpolicy.LoadRepoPolicy(repo.Path)
+	policy := reviewpolicy.LoadRepoPolicyForBranch(repo.Path, branch)
 	existing := w.loadActiveBranchCheckScenarios(repoKey, branch, taskID)
 	return runDeskPlanPreflightWithChecks(w.Context, repo.Path, policy, branch, taskID, rows, existing)
 }

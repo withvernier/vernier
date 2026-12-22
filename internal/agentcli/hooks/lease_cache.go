@@ -1,0 +1,344 @@
+package hooks
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/ops"
+	"vernier/internal/agentcli/workflow"
+	"vernier/internal/gitcheck"
+	"vernier/internal/hook"
+)
+
+const maxLocalPolicyLeaseCacheTTL = hook.DefaultPolicyLeaseTTL
+
+var (
+	policyLeaseCacheMu sync.RWMutex
+	policyLeaseCache   = map[string]CachedPolicyLease{}
+	policyLeaseNow     = time.Now
+)
+
+// CachedPolicyLease stores a verified server-signed PolicyLease bound to (origin, cwd).
+type CachedPolicyLease struct {
+	Origin     string           `json:"origin"`
+	WorkDir    string           `json:"work_dir"`
+	LocalRoot  string           `json:"local_root"`
+	Branch     string           `json:"branch"`
+	HeadSHA    string           `json:"head_sha"`
+	Repo       string           `json:"repo"`
+	TaskID     string           `json:"task_id"`
+	Phase      string           `json:"phase"`
+	Holder     string           `json:"holder,omitempty"`
+	Lease      hook.PolicyLease `json:"lease"`
+	Sig        string           `json:"sig"`
+	LeaseKeyID string           `json:"lease_key_id,omitempty"`
+	CachedAt   int64            `json:"cached_at"`
+}
+
+func resolveClientLeaseSecret(c deskclient.Client) []byte {
+	if raw := strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_SECRET")); raw != "" {
+		return []byte(raw)
+	}
+	if tok := strings.TrimSpace(c.Bearer); tok != "" {
+		return hook.DeriveBearerLeaseSecret(tok)
+	}
+	return nil
+}
+
+func policyLeaseCacheKey(origin, workDir string) string {
+	normOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	normDir := workflow.NormalizeHookHintPath(workDir)
+	return normOrigin + "\x00" + normDir
+}
+
+func policyLeaseCacheFilePath(cacheKey string) string {
+	baseDir := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
+	if baseDir != "" {
+		baseDir = filepath.Join(baseDir, "vrn-agent", "hook-leases")
+	} else if envDir := strings.TrimSpace(os.Getenv("VRN_AGENT_STATE_DIR")); envDir != "" {
+		baseDir = filepath.Join(envDir, "hook-leases")
+	} else {
+		home, err := UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return ""
+		}
+		baseDir = filepath.Join(home, ".local", "state", "vrn-agent", "hook-leases")
+	}
+	digest := ops.SHA256Hex([]byte(cacheKey))
+	if len(digest) > 24 {
+		digest = digest[:24]
+	}
+	return filepath.Join(baseDir, digest+".json")
+}
+
+func readDiskPolicyLease(cacheKey string) (CachedPolicyLease, bool) {
+	path := policyLeaseCacheFilePath(cacheKey)
+	if path == "" {
+		return CachedPolicyLease{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return CachedPolicyLease{}, false
+	}
+	var entry CachedPolicyLease
+	if json.Unmarshal(raw, &entry) != nil {
+		return CachedPolicyLease{}, false
+	}
+	return entry, true
+}
+
+func writeDiskPolicyLease(cacheKey string, entry CachedPolicyLease) {
+	path := policyLeaseCacheFilePath(cacheKey)
+	if path == "" {
+		return
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".lease-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
+func deletePolicyLeaseKey(cacheKey string) {
+	policyLeaseCacheMu.Lock()
+	delete(policyLeaseCache, cacheKey)
+	policyLeaseCacheMu.Unlock()
+	if path := policyLeaseCacheFilePath(cacheKey); path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// InvalidatePolicyLeaseCache removes any cached lease for (origin, workDir).
+func InvalidatePolicyLeaseCache(origin, workDir string) {
+	if strings.TrimSpace(origin) == "" || strings.TrimSpace(workDir) == "" {
+		return
+	}
+	deletePolicyLeaseKey(policyLeaseCacheKey(origin, workDir))
+}
+
+// InvalidatePolicyLeaseOnRev evicts a cached lease when the server reports a different rev.
+func InvalidatePolicyLeaseOnRev(origin, workDir string, rev int64) {
+	if rev < 1 || strings.TrimSpace(origin) == "" || strings.TrimSpace(workDir) == "" {
+		return
+	}
+	key := policyLeaseCacheKey(origin, workDir)
+	policyLeaseCacheMu.RLock()
+	entry, ok := policyLeaseCache[key]
+	policyLeaseCacheMu.RUnlock()
+	if !ok {
+		entry, ok = readDiskPolicyLease(key)
+	}
+	if ok && entry.Lease.Rev != rev {
+		deletePolicyLeaseKey(key)
+	}
+}
+
+// LookupCachedPolicyLease returns a cryptographically verified, non-expired, non-tainted
+// PolicyLease cached for (c.Origin, workDir) in remote mode.
+func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64) (*CachedPolicyLease, bool) {
+	if !workflow.IsRemoteOrigin(c.Origin) || strings.TrimSpace(workDir) == "" {
+		return nil, false
+	}
+	secret := resolveClientLeaseSecret(c)
+	if len(secret) == 0 {
+		return nil, false
+	}
+	key := policyLeaseCacheKey(c.Origin, workDir)
+	policyLeaseCacheMu.RLock()
+	entry, ok := policyLeaseCache[key]
+	policyLeaseCacheMu.RUnlock()
+	if !ok {
+		entry, ok = readDiskPolicyLease(key)
+		if !ok {
+			return nil, false
+		}
+		policyLeaseCacheMu.Lock()
+		policyLeaseCache[key] = entry
+		policyLeaseCacheMu.Unlock()
+	}
+
+	now := policyLeaseNow()
+	if now.Unix()-entry.CachedAt > int64(maxLocalPolicyLeaseCacheTTL/time.Second) {
+		deletePolicyLeaseKey(key)
+		return nil, false
+	}
+	if err := hook.VerifyPolicyLease(entry.Lease, entry.Sig, secret, now); err != nil {
+		deletePolicyLeaseKey(key)
+		return nil, false
+	}
+	if runFlag > 0 && entry.Lease.RunID != runFlag {
+		return nil, false
+	}
+	if taskFlag != "" && entry.Lease.TaskKey != taskFlag && entry.TaskID != taskFlag {
+		return nil, false
+	}
+	if partFlag != "" && entry.Lease.PartKey != partFlag {
+		return nil, false
+	}
+	if strings.TrimSpace(entry.LocalRoot) == "" {
+		return nil, false
+	}
+	cp := entry
+	return &cp, true
+}
+
+// StoreCachedPolicyLease verifies and caches a server-signed PolicyLease for (c.Origin, workDir).
+func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir string, bound *RunBinding, phase string, lease *hook.PolicyLease, sig, keyID string) {
+	if !workflow.IsRemoteOrigin(c.Origin) || bound == nil {
+		return
+	}
+	if lease == nil || strings.TrimSpace(sig) == "" || lease.TaintBlocked {
+		InvalidatePolicyLeaseCache(c.Origin, workDir)
+		if bound.Root != "" && bound.Root != workDir {
+			InvalidatePolicyLeaseCache(c.Origin, bound.Root)
+		}
+		return
+	}
+	secret := resolveClientLeaseSecret(c)
+	if len(secret) == 0 {
+		return
+	}
+	now := policyLeaseNow()
+	if err := hook.VerifyPolicyLease(*lease, sig, secret, now); err != nil {
+		InvalidatePolicyLeaseCache(c.Origin, workDir)
+		return
+	}
+	localRoot := bound.Root
+	if localRoot == "" {
+		localRoot = workflow.ResolveLocalRepoRootContext(ctx, "", workDir, true)
+	}
+	entry := CachedPolicyLease{
+		Origin:     strings.TrimRight(strings.TrimSpace(c.Origin), "/"),
+		WorkDir:    workflow.NormalizeHookHintPath(workDir),
+		LocalRoot:  localRoot,
+		Branch:     bound.Branch,
+		HeadSHA:    bound.HeadSHA,
+		Repo:       bound.Repo,
+		TaskID:     bound.TaskID,
+		Phase:      phase,
+		Holder:     bound.Holder,
+		Lease:      *lease,
+		Sig:        sig,
+		LeaseKeyID: keyID,
+		CachedAt:   now.Unix(),
+	}
+	storeEntry := func(dir string) {
+		if strings.TrimSpace(dir) == "" {
+			return
+		}
+		key := policyLeaseCacheKey(c.Origin, dir)
+		policyLeaseCacheMu.Lock()
+		policyLeaseCache[key] = entry
+		policyLeaseCacheMu.Unlock()
+		writeDiskPolicyLease(key, entry)
+	}
+	storeEntry(workDir)
+	if localRoot != "" && workflow.NormalizeHookHintPath(localRoot) != workflow.NormalizeHookHintPath(workDir) {
+		storeEntry(localRoot)
+	}
+}
+
+func cachedLeaseToBindingAndState(entry *CachedPolicyLease, holderFlag string) (*RunBinding, deskclient.State) {
+	bound := &RunBinding{
+		Rev:     entry.Lease.Rev,
+		TaskID:  cmp.Or(entry.TaskID, entry.Lease.TaskKey),
+		TaskKey: entry.Lease.TaskKey,
+		Plan:    entry.Lease.PlanVersion,
+		Part:    entry.Lease.PartKey,
+		RunID:   entry.Lease.RunID,
+		Repo:    entry.Repo,
+		Root:    entry.LocalRoot,
+		Branch:  entry.Branch,
+		HeadSHA: entry.HeadSHA,
+		Holder:  cmp.Or(holderFlag, entry.Holder),
+	}
+	verdict := "approve"
+	partState := ""
+	switch hook.Phase(entry.Phase) {
+	case hook.PhaseSpec:
+		verdict = ""
+	case hook.PhaseReview:
+		partState = "review"
+	case hook.PhaseImplement:
+	default:
+	}
+	var s deskclient.State
+	s.Project = entry.Repo
+	s.Data.Rev = entry.Lease.Rev
+	s.Data.Tasks = []deskclient.Task{{
+		ID:      bound.TaskID,
+		Verdict: verdict,
+		Plan:    int64(entry.Lease.PlanVersion),
+		Parts: []deskclient.Part{{
+			Key:   entry.Lease.PartKey,
+			State: partState,
+			Paths: append([]string(nil), entry.Lease.AllowedPaths...),
+		}},
+	}}
+	return bound, s
+}
+
+func remotePreToolCheckWithLease(workDir string, entry *CachedPolicyLease, ev hook.HookEvent) hook.LifecycleResult {
+	hasCmd := strings.TrimSpace(ev.Command) != ""
+	hasPaths := len(ev.FilePaths) > 0
+	phase := hook.Phase(entry.Phase)
+	if phase == "" {
+		phase = hook.PhaseImplement
+	}
+	if hasCmd {
+		polDir, boundRoot := resolveBoundShellDirs(workDir, entry.LocalRoot)
+		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{
+			Phase:        phase,
+			Command:      ev.Command,
+			WorkDir:      polDir,
+			BoundRoot:    boundRoot,
+			AllowedPaths: entry.Lease.AllowedPaths,
+		})
+		if !dec.Allowed {
+			return hook.LifecycleResult{Allowed: false, Reason: dec.Reason}
+		}
+	}
+	if !hasPaths || workflow.IsReadOnlyToolName(ev.ToolName) {
+		return hook.LifecycleResult{Allowed: true}
+	}
+	relPaths := workflow.NormalizeRelativeWritePaths(workDir, entry.LocalRoot, ev.FilePaths)
+	if err := gitcheck.CheckWritePaths(entry.LocalRoot, entry.Lease.AllowedPaths, relPaths); err != nil {
+		return hook.LifecycleResult{
+			Allowed: false,
+			Reason:  enrichHookWriteDenialReason(entry.Lease.PartKey+": "+err.Error(), entry.LocalRoot, workDir, relPaths),
+		}
+	}
+	return hook.LifecycleResult{Allowed: true}
+}

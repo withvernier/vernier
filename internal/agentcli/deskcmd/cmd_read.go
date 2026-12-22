@@ -118,7 +118,7 @@ type ReadyBlocked struct {
 }
 
 func BriefReady(c deskclient.Client, s state, holder string) object {
-	sched := workflow.BuildSchedule(s, holder)
+	sched := workflow.BuildScheduleForOrigin(c.Origin, s, holder)
 	ready := make([]ReadyPart, 0, len(sched.Compatible))
 	for _, item := range sched.Compatible {
 		ready = append(ready, ReadyPart{
@@ -306,7 +306,7 @@ func (c *ReviewCmd) Run(r *Context) error {
 		return err
 	}
 	if c.Part != "" || c.SHA != "" || c.Base != "" {
-		result, err := c.CheckPlan(r.Ctx, s)
+		result, err := c.CheckPlanForOrigin(r.Ctx, r.Client.Origin, s)
 		return r.WriteJSON(result, err)
 	}
 	res, err := r.Client.Review(s, c.Request)

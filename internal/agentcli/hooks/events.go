@@ -22,7 +22,17 @@ import (
 	"vernier/internal/security"
 )
 
-const hookTelemetryTimeout = 400 * time.Millisecond
+const (
+	hookTelemetryTimeout       = 400 * time.Millisecond
+	remoteHookTelemetryTimeout = 3 * time.Second
+)
+
+func effectiveHookTelemetryTimeout(origin string) time.Duration {
+	if workflow.IsRemoteOrigin(origin) {
+		return remoteHookTelemetryTimeout
+	}
+	return hookTelemetryTimeout
+}
 
 func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, ev hook.HookEvent) (hook.LifecycleResult, error) {
 	if ev.Event == hook.EventGitPreCommit || ev.Event == hook.EventGitPrePush {
@@ -32,6 +42,13 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	hasPaths := len(ev.FilePaths) > 0
 	if !hasCmd && !hasPaths {
 		return hook.LifecycleResult{Allowed: true}, nil
+	}
+
+	remote := workflow.IsRemoteOrigin(c.Origin)
+	if remote {
+		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
+			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
+		}
 	}
 
 	bound, s, taintByRun, resolvedFromHint, stateErr, runErr := resolveHookRunForPreTool(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev)
@@ -88,11 +105,28 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
+	if remote {
+		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
+			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
+		}
+		relPaths := workflow.NormalizeRelativeWritePaths(workDir, bound.Root, ev.FilePaths)
+		if err := gitcheck.CheckWritePaths(bound.Root, allowedPaths, relPaths); err != nil {
+			return hook.LifecycleResult{
+				Allowed: false,
+				Reason:  enrichHookWriteDenialReason(bound.Part+": "+err.Error(), bound.Root, workDir, relPaths),
+			}, nil
+		}
+		return postCheckWriteHook(ctx, c, bound, workDir, relPaths, true)
+	}
+
 	checkPaths := ev.FilePaths
 	if resolvedFromHint || (workDir != "" && bound.Root != "" && filepath.Clean(workDir) != filepath.Clean(bound.Root)) {
 		checkPaths = workflow.PrepareCheckWritePathsForBoundRoot(workDir, bound.Root, ev.FilePaths)
 	}
+	return postCheckWriteHook(ctx, c, bound, workDir, checkPaths, false)
+}
 
+func postCheckWriteHook(ctx context.Context, c deskclient.Client, bound *RunBinding, workDir string, checkPaths []string, remote bool) (hook.LifecycleResult, error) {
 	payload := deskclient.Object{
 		"rev":    bound.Rev,
 		"task":   bound.TaskID,
@@ -107,6 +141,9 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	}
 	if bound.Holder != "" {
 		payload["holder"] = bound.Holder
+	}
+	if remote {
+		payload["remote_client"] = true
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 128<<10 {
@@ -215,6 +252,9 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 	}
 	if bound.Holder != "" {
 		payload["holder"] = bound.Holder
+	}
+	if workflow.IsRemoteOrigin(c.Origin) {
+		payload["remote_client"] = true
 	}
 
 	raw, err := json.Marshal(payload)
@@ -433,7 +473,7 @@ func postTelemetryBestEffort(ctx context.Context, c deskclient.Client, path stri
 	if err != nil || len(raw) == 0 {
 		return
 	}
-	tCtx, cancel := context.WithTimeout(ctx, hookTelemetryTimeout)
+	tCtx, cancel := context.WithTimeout(ctx, effectiveHookTelemetryTimeout(c.Origin))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, c.Origin+path, bytes.NewReader(raw))

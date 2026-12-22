@@ -2,12 +2,15 @@ package reviewpolicy
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
@@ -200,26 +203,111 @@ func FailClosedPolicy(err error) RiskPolicy {
 	}
 }
 
-// LoadRepoPolicy loads <repoPath>/.vernier/policy.yaml using strict YAML decoding.
+// LoadRepoPolicy loads <repoPath>/.vernier/policy.yaml using strict YAML decoding, falling back
+// to reading the Git blob on HEAD/main/master when the live file is absent (e.g. bare mirror).
 // Missing file returns DefaultRiskPolicy(); any syntax/schema error returns a fail-closed policy.
 func LoadRepoPolicy(repoPath string) RiskPolicy {
-	repoPath = strings.TrimSpace(repoPath)
-	if repoPath == "" {
-		return DefaultRiskPolicy()
-	}
-	full := filepath.Join(repoPath, filepath.FromSlash(RepoPolicyRelPath))
-	raw, err := os.ReadFile(full)
-	if errors.Is(err, os.ErrNotExist) {
-		return DefaultRiskPolicy()
-	}
+	return LoadRepoPolicyForBranch(repoPath, "")
+}
+
+// LoadRepoPolicyForBranch loads .vernier/policy.yaml from the live working tree first, falling
+// back to git show <targetBranch>:.vernier/policy.yaml when the working-tree file is absent.
+func LoadRepoPolicyForBranch(repoPath, targetBranch string) RiskPolicy {
+	raw, found, err := readRepoPolicyBytes(repoPath, targetBranch)
 	if err != nil {
 		return FailClosedPolicy(fmt.Errorf("не удалось прочитать %s: %w", RepoPolicyRelPath, err))
+	}
+	if !found {
+		return DefaultRiskPolicy()
 	}
 	policy, err := ParsePolicyYAML(raw)
 	if err != nil {
 		return FailClosedPolicy(err)
 	}
 	return policy
+}
+
+const maxPolicyBlobBytes = 1 << 20
+
+func readRepoPolicyBytes(repoPath, targetBranch string) ([]byte, bool, error) {
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		return nil, false, nil
+	}
+	full := filepath.Join(repoPath, filepath.FromSlash(RepoPolicyRelPath))
+	raw, err := os.ReadFile(full)
+	if err == nil {
+		return raw, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	return readRepoPolicyFromGitBlob(repoPath, targetBranch)
+}
+
+func isGitRepoDir(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+		if _, objErr := os.Stat(filepath.Join(dir, "objects")); objErr == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func safePolicyGitRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n\x00:") {
+		return false
+	}
+	return !strings.Contains(ref, "..")
+}
+
+func readRepoPolicyFromGitBlob(repoPath, targetBranch string) ([]byte, bool, error) {
+	if !isGitRepoDir(repoPath) {
+		return nil, false, nil
+	}
+	var refs []string
+	if b := strings.TrimSpace(targetBranch); b != "" {
+		if !safePolicyGitRef(b) {
+			return nil, false, fmt.Errorf("некорректная ветка %q", b)
+		}
+		refs = []string{b}
+	} else {
+		refs = []string{"HEAD", "main", "master"}
+	}
+	for _, ref := range refs {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, "git",
+			"-C", repoPath,
+			"-c", "core.hooksPath=/dev/null",
+			"-c", "core.fsmonitor=false",
+			"show", ref+":"+RepoPolicyRelPath,
+		)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"LC_ALL=C",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_ALLOW_PROTOCOL=",
+			"GIT_NO_LAZY_FETCH=1",
+			"GIT_NO_REPLACE_OBJECTS=1",
+			"GIT_OPTIONAL_LOCKS=0",
+		}
+		out, err := cmd.Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		if len(out) > maxPolicyBlobBytes {
+			return nil, false, fmt.Errorf("файл %s в Git превышает %d байт", RepoPolicyRelPath, maxPolicyBlobBytes)
+		}
+		return out, true, nil
+	}
+	return nil, false, nil
 }
 
 // ParsePolicyYAML strictly parses .vernier/policy.yaml bytes and enforces monotonic tightening
