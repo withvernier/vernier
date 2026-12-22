@@ -6,10 +6,14 @@ import type { StreamEntity } from "@/lib/stream-items";
 import { stripMarkdownInline } from "@/lib/strip-markdown";
 import { resolveTaskReviewContexts } from "./entity-provenance-footer";
 import {
-  formatArtifactCaption,
-  isA4DiagnosticArtifact,
-  type ReviewArtifact,
-} from "./review-artifacts-model";
+  buildOutcomeIndex,
+  matchArtifactForCheck,
+  matchOutcomeForCheck,
+  partitionCheckLogs,
+} from "./result-check-matching";
+import type { ReviewArtifact } from "./review-artifacts-model";
+
+export { matchArtifactForCheck, matchOutcomeForCheck };
 
 const GIT_COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
@@ -423,50 +427,6 @@ export function resolveLatestResultMeta(
 
 export type LatestResultMeta = ReturnType<typeof resolveLatestResultMeta>;
 
-export function matchArtifactForCheck(
-  scenario: string,
-  primaryLogs: readonly ReviewArtifact[],
-  usedIds: Set<number>,
-  totalChecks: number,
-): ReviewArtifact | undefined {
-  const normScenario = scenario.trim().toLowerCase();
-  if (normScenario) {
-    const byCaption = primaryLogs.find(
-      (a) =>
-        !usedIds.has(a.id) && a.caption.toLowerCase().includes(normScenario),
-    );
-    if (byCaption) {
-      usedIds.add(byCaption.id);
-      return byCaption;
-    }
-  }
-  if (totalChecks === 1) {
-    const single = primaryLogs.find((a) => !usedIds.has(a.id));
-    if (single) {
-      usedIds.add(single.id);
-      return single;
-    }
-  }
-  return undefined;
-}
-
-export function matchOutcomeForCheck(
-  scenario: string,
-  outcomes: readonly DeskCheckOutcome[],
-  totalChecks: number,
-): DeskCheckOutcome | undefined {
-  const normScenario = scenario.trim().toLowerCase();
-  if (normScenario) {
-    const exact = outcomes.find(
-      (o) =>
-        o.check_key.trim().toLowerCase() === normScenario ||
-        normScenario.includes(o.check_key.trim().toLowerCase()),
-    );
-    if (exact) return exact;
-  }
-  return totalChecks === 1 && outcomes.length === 1 ? outcomes[0] : undefined;
-}
-
 export function buildUnifiedCheckSummary({
   summarized,
   primaryLogs,
@@ -482,6 +442,9 @@ export function buildUnifiedCheckSummary({
   expectedTreeSha?: string;
   guardPassed: boolean | null;
 }): UnifiedCheckSummaryData {
+  const { classified, diagnosticLogs, scenarioCandidateLogs } =
+    partitionCheckLogs(primaryLogs);
+  const outcomeIndex = buildOutcomeIndex(effectiveOutcomes);
   const usedIds = new Set<number>();
   const unifiedRows: UnifiedCheckItem[] = summarized.rows.map(
     ({ row, state }) => ({
@@ -493,25 +456,20 @@ export function buildUnifiedCheckSummary({
         row.scenario,
         effectiveOutcomes,
         summarized.rows.length,
+        outcomeIndex,
       ),
       artifact: matchArtifactForCheck(
         row.scenario,
-        primaryLogs,
+        scenarioCandidateLogs,
         usedIds,
         summarized.rows.length,
       ),
     }),
   );
-  const diagnosticLogs: ReviewArtifact[] = [];
   const extraLogs: ReviewArtifact[] = [];
-  for (const item of primaryLogs) {
-    if (usedIds.has(item.id)) continue;
-    const verdict = formatArtifactCaption(item.caption).verdict;
-    if (isA4DiagnosticArtifact(item) || verdict === "fail") {
-      diagnosticLogs.push(item);
-    } else {
-      extraLogs.push(item);
-    }
+  for (const item of classified) {
+    if (item.kind === "diagnostic" || usedIds.has(item.artifact.id)) continue;
+    extraLogs.push(item.artifact);
   }
 
   const hasGuardRow = guardPassed !== null;
