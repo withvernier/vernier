@@ -513,7 +513,7 @@ export function SettingsBackupSection({
           data-backup-admin-only="true"
           className="rounded-lg border border-border-subtle bg-surface-subtle/50 px-3 py-2 text-[11px] text-muted-foreground"
         >
-          Резервное копирование и восстановление доступны только администраторам сервера.
+          {tr("coordinator.backup.adminOnly")}
         </p>
       ) : (
         <>

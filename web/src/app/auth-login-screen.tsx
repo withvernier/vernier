@@ -3,14 +3,14 @@ import * as React from "react";
 import {
   clearAuthRequired,
   exchangeTokenForSession,
-  getDeskBaseUrl,
   resolveDeskUrl,
-  setDeskBaseUrl,
   type AuthRequiredDetail,
 } from "@/api/desk/auth-session";
 import type { AuthProviderInfo, ServerCapabilities } from "@/api/desk/capabilities";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useT } from "@/lib/i18n";
+import { DeskServerUrlForm } from "./desk-server-url-form";
 
 export interface AuthLoginScreenProps {
   capabilities: ServerCapabilities;
@@ -45,6 +45,7 @@ function AuthTokenLoginForm({
   hasProviders: boolean;
   onAuthenticated: () => void;
 }) {
+  const t = useT();
   const [token, setToken] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -78,7 +79,7 @@ function AuthTokenLoginForm({
         htmlFor="vrn-auth-token"
         className="block text-[11.5px] font-medium text-foreground"
       >
-        Вход по токену доступа
+        {t("auth.tokenLoginLabel")}
       </label>
       <div className="flex items-center gap-2">
         <Input
@@ -106,7 +107,7 @@ function AuthTokenLoginForm({
           ) : (
             <KeyRound className="size-3.5" />
           )}
-          <span>Войти</span>
+          <span>{t("auth.signIn")}</span>
         </Button>
       </div>
       {error && (
@@ -122,56 +123,6 @@ function AuthTokenLoginForm({
   );
 }
 
-function AuthServerUrlForm({
-  onAuthenticated,
-  onNavigate,
-}: {
-  onAuthenticated: () => void;
-  onNavigate?: (url: string) => void;
-}) {
-  const [serverInput, setServerInput] = React.useState(() => getDeskBaseUrl());
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = serverInput.trim();
-    if (/^https?:\/\//i.test(cleaned)) {
-      if (onNavigate) onNavigate(cleaned);
-      else if (typeof window !== "undefined") window.location.assign(cleaned);
-      return;
-    }
-    setDeskBaseUrl(cleaned || null);
-    clearAuthRequired();
-    onAuthenticated();
-  };
-
-  return (
-    <form
-      onSubmit={handleSubmit}
-      data-auth-server-form="true"
-      className="space-y-2 border-t border-border-subtle pt-3"
-    >
-      <label
-        htmlFor="vrn-auth-server-url"
-        className="block text-[11.5px] font-medium text-foreground"
-      >
-        Адрес сервера или префикс проекта
-      </label>
-      <div className="flex items-center gap-2">
-        <Input
-          id="vrn-auth-server-url"
-          value={serverInput}
-          onChange={(e) => setServerInput(e.target.value)}
-          placeholder="https://vernier.example.com или /p/project"
-          className="h-8 flex-1 font-mono text-[12px]"
-        />
-        <Button type="submit" variant="outline" size="sm">
-          Применить
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 export function AuthLoginScreen({
   capabilities,
   detail,
@@ -179,6 +130,7 @@ export function AuthLoginScreen({
   onOpenDemo,
   onNavigate,
 }: AuthLoginScreenProps) {
+  const t = useT();
   const [showServerInput, setShowServerInput] = React.useState(false);
   const providers = capabilities.auth_providers;
   const showTokenLogin =
@@ -199,10 +151,10 @@ export function AuthLoginScreen({
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-[15px] font-semibold text-foreground">
             <ShieldAlert className="size-4 shrink-0 text-warning-fg" />
-            <span>Требуется вход в Vernier</span>
+            <span>{t("auth.loginTitle")}</span>
           </div>
           <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-            Сессия истекла или сервер требует аутентификацию. Войдите через Git-аккаунт или подключитесь по токену.
+            {t("auth.loginDescription")}
           </p>
           {detail?.detail && (
             <p
@@ -227,7 +179,7 @@ export function AuthLoginScreen({
                 className="w-full justify-center"
               >
                 <LogIn className="size-3.5" />
-                <span>Войти через {provider.name}</span>
+                <span>{t("auth.signInWithProvider", { provider: provider.name })}</span>
               </Button>
             ))}
           </div>
@@ -241,8 +193,12 @@ export function AuthLoginScreen({
         )}
 
         {showServerInput && (
-          <AuthServerUrlForm
-            onAuthenticated={onAuthenticated}
+          <DeskServerUrlForm
+            inputId="vrn-auth-server-url"
+            formKind="auth"
+            submitLabel={t("serverUrl.apply")}
+            submitVariant="outline"
+            onApplied={() => onAuthenticated()}
             onNavigate={onNavigate}
           />
         )}
@@ -259,7 +215,7 @@ export function AuthLoginScreen({
             }}
           >
             <RefreshCw className="size-3.5" />
-            <span>Переподключиться</span>
+            <span>{t("auth.reconnect")}</span>
           </Button>
           <Button
             type="button"
@@ -269,7 +225,7 @@ export function AuthLoginScreen({
             onClick={() => setShowServerInput((v) => !v)}
           >
             <Server className="size-3.5" />
-            <span>Сменить сервер</span>
+            <span>{t("auth.changeServer")}</span>
           </Button>
           <Button
             type="button"
@@ -278,7 +234,7 @@ export function AuthLoginScreen({
             onClick={onOpenDemo}
             className="ml-auto"
           >
-            Демо
+            {t("auth.demo")}
           </Button>
         </div>
       </div>

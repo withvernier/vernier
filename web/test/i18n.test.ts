@@ -4,12 +4,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { normalizeCapabilities } from "@/api/desk/capabilities";
+import { AuthLoginScreen } from "@/app/auth-login-screen";
 import { BinaryStaleToastCard } from "@/app/binary-stale-banner";
-import { LiveConnectionFallback } from "@/app/live-connection-fallback";
+import {
+  deriveLiveConnectionState,
+  LiveConnectionBanner,
+  LiveConnectionFallback,
+} from "@/app/live-connection-fallback";
 import { LocaleMenu, LocaleMenuBody } from "@/app/locale-menu";
 import { THEME_PRESET_BY_ID } from "@/app/theme";
 import { ThemeMenu } from "@/app/theme-menu";
 import { extractLocaleFromBridgeEvent } from "@/app/use-macos-bridge";
+import { UserAccountBadge, UserAccountBadgeMenuBody } from "@/app/user-account-badge";
 import { Menu } from "@/components/ui/menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
@@ -34,21 +41,9 @@ import { StreamHeaderBar, StreamSearchBar } from "@/features/desk/stream-header-
 import { StreamWaitingSection } from "@/features/desk/stream-sheet-sections";
 import { LEVEL_COLOR, RISK_COLOR } from "@/lib/color-coding";
 import {
-  applyExternalLocale,
-  BUNDLED_LOCALES,
-  DEFAULT_LOCALE,
-  detectInitialLocale,
-  formatDateTime,
-  formatShortDate,
-  formatTime,
-  getLocale,
-  LOCALE_STORAGE_KEY,
-  normalizeLocale,
-  plural,
-  SUPPORTED_LOCALES,
-  setLocale,
-  subscribeLocale,
-  t,
+  applyExternalLocale, BUNDLED_LOCALES, DEFAULT_LOCALE, detectInitialLocale,
+  formatDateTime, formatShortDate, formatTime, getLocale, LOCALE_STORAGE_KEY,
+  normalizeLocale, plural, SUPPORTED_LOCALES, setLocale, subscribeLocale, t,
 } from "@/lib/i18n";
 import enMessages from "@/lib/i18n/locales/en.json";
 import ruMessages from "@/lib/i18n/locales/ru.json";
@@ -140,26 +135,12 @@ describe("i18n dictionary completeness and parity", () => {
 
 describe("normalizeLocale and detectInitialLocale", () => {
   it("normalizes BCP-47 tags, underscores, script tags, and unknown values", () => {
-    expect(normalizeLocale("en")).toBe("en");
-    expect(normalizeLocale("en-US")).toBe("en");
-    expect(normalizeLocale("en_GB")).toBe("en");
-    expect(normalizeLocale("ru-RU")).toBe("ru");
-    expect(normalizeLocale("ru_RU")).toBe("ru");
-    expect(normalizeLocale("zh_CN")).toBe("zh-CN");
-    expect(normalizeLocale("zh-Hans")).toBe("zh-CN");
-    expect(normalizeLocale("zh-Hans-CN")).toBe("zh-CN");
-    expect(normalizeLocale("zh")).toBe("zh-CN");
-    expect(normalizeLocale("ja-JP")).toBe("ja");
-    expect(normalizeLocale("de-AT")).toBe("de");
-    expect(normalizeLocale("es-419")).toBe("es");
-    expect(normalizeLocale("fr-CA")).toBe("fr");
-    expect(normalizeLocale("ko-KR")).toBe("ko");
-    expect(normalizeLocale("pt_BR")).toBe("pt-BR");
-    expect(normalizeLocale("pt-PT")).toBe("pt-BR");
-    expect(normalizeLocale("xx-YY")).toBe("en");
-    expect(normalizeLocale("")).toBe("en");
-    expect(normalizeLocale(null)).toBe("en");
-    expect(normalizeLocale(undefined, "ru")).toBe("ru");
+    expect(normalizeLocale("en")).toBe("en"); expect(normalizeLocale("en-US")).toBe("en"); expect(normalizeLocale("en_GB")).toBe("en");
+    expect(normalizeLocale("ru-RU")).toBe("ru"); expect(normalizeLocale("ru_RU")).toBe("ru");
+    expect(normalizeLocale("zh_CN")).toBe("zh-CN"); expect(normalizeLocale("zh-Hans")).toBe("zh-CN"); expect(normalizeLocale("zh-Hans-CN")).toBe("zh-CN"); expect(normalizeLocale("zh")).toBe("zh-CN");
+    expect(normalizeLocale("ja-JP")).toBe("ja"); expect(normalizeLocale("de-AT")).toBe("de"); expect(normalizeLocale("es-419")).toBe("es"); expect(normalizeLocale("fr-CA")).toBe("fr");
+    expect(normalizeLocale("ko-KR")).toBe("ko"); expect(normalizeLocale("pt_BR")).toBe("pt-BR"); expect(normalizeLocale("pt-PT")).toBe("pt-BR");
+    expect(normalizeLocale("xx-YY")).toBe("en"); expect(normalizeLocale("")).toBe("en"); expect(normalizeLocale(null)).toBe("en"); expect(normalizeLocale(undefined, "ru")).toBe("ru");
   });
 
   it("resolves locale in strict priority: localStorage -> __VERNIER_LOCALE__ -> navigator.language -> en", () => {
@@ -188,32 +169,18 @@ describe("translation interpolation, pluralization, and Intl formatters", () => 
 
   it("formats plural forms with Intl.PluralRules for en and ru", () => {
     const enForms = { one: "{count} task", other: "{count} tasks" };
-    const ruForms = {
-      one: "{count} задача",
-      few: "{count} задачи",
-      many: "{count} задач",
-      other: "{count} задачи",
-    };
-
-    expect(plural(1, enForms, "en")).toBe("1 task");
-    expect(plural(3, enForms, "en")).toBe("3 tasks");
-    expect(plural(1, ruForms, "ru")).toBe("1 задача");
-    expect(plural(2, ruForms, "ru")).toBe("2 задачи");
-    expect(plural(5, ruForms, "ru")).toBe("5 задач");
-    expect(plural(21, ruForms, "ru")).toBe("21 задача");
+    const ruForms = { one: "{count} задача", few: "{count} задачи", many: "{count} задач", other: "{count} задачи" };
+    expect(plural(1, enForms, "en")).toBe("1 task"); expect(plural(3, enForms, "en")).toBe("3 tasks");
+    expect(plural(1, ruForms, "ru")).toBe("1 задача"); expect(plural(2, ruForms, "ru")).toBe("2 задачи");
+    expect(plural(5, ruForms, "ru")).toBe("5 задач"); expect(plural(21, ruForms, "ru")).toBe("21 задача");
   });
 
   it("formats dates and times cleanly via Intl and rejects invalid dates", () => {
     const sample = new Date("2026-04-15T14:30:00Z");
-    const enDate = formatShortDate(sample, "en");
-    const ruDate = formatShortDate(sample, "ru");
-    const enTime = formatTime(sample, "en");
-    const enDateTime = formatDateTime(sample, "en");
-
-    expect(enDate.length).toBeGreaterThan(0);
-    expect(ruDate.length).toBeGreaterThan(0);
-    expect(enTime.length).toBeGreaterThan(0);
-    expect(enDateTime.length).toBeGreaterThan(0);
+    expect(formatShortDate(sample, "en").length).toBeGreaterThan(0);
+    expect(formatShortDate(sample, "ru").length).toBeGreaterThan(0);
+    expect(formatTime(sample, "en").length).toBeGreaterThan(0);
+    expect(formatDateTime(sample, "en").length).toBeGreaterThan(0);
     expect(formatShortDate("not-a-date", "en")).toBe("");
     expect(formatTime("not-a-date", "en")).toBe("");
     expect(formatDateTime("not-a-date", "en")).toBe("");
@@ -241,17 +208,11 @@ describe("setLocale persistence, document lang, subscribers, and macOS bridge", 
         {
           localStorage: {
             getItem: (k: string) => storageMap.get(k) ?? null,
-            setItem: (k: string, v: string) => {
-              storageMap.set(k, v);
-            },
+            setItem: (k: string, v: string) => { storageMap.set(k, v); },
           },
           webkit: {
             messageHandlers: {
-              vernierSetLocale: {
-                postMessage: (loc: string) => {
-                  posted.push(loc);
-                },
-              },
+              vernierSetLocale: { postMessage: (loc: string) => { posted.push(loc); } },
             },
           },
         },
@@ -261,7 +222,6 @@ describe("setLocale persistence, document lang, subscribers, and macOS bridge", 
           expect(storageMap.get(LOCALE_STORAGE_KEY)).toBe("en");
           expect(docRoot.lang).toBe("en");
           expect(posted).toEqual(["en"]);
-
           // Inbound native locale applies without echoing back to vernierSetLocale
           applyExternalLocale("ru-RU");
           expect(getLocale()).toBe("ru");
@@ -300,11 +260,7 @@ describe("LocaleMenu and localized shell components", () => {
     expect(triggerEn).toContain(">EN<");
 
     const bodyEn = renderToStaticMarkup(
-      React.createElement(
-        Menu,
-        { open: true },
-        React.createElement(LocaleMenuBody, { activeLocale: "en", onSelect: () => {} }),
-      ),
+      React.createElement(Menu, { open: true }, React.createElement(LocaleMenuBody, { activeLocale: "en", onSelect: noop })),
     );
     expect(bodyEn).toContain("Available languages");
     expect(bodyEn).toContain('data-locale-option="en" data-selected="true"');
@@ -313,9 +269,7 @@ describe("LocaleMenu and localized shell components", () => {
     expect(bodyEn).toContain("Русский");
 
     setLocale("ru", { persist: false, notifyBridge: false });
-    const triggerRu = renderToStaticMarkup(
-      React.createElement(TooltipProvider, null, React.createElement(LocaleMenu)),
-    );
+    const triggerRu = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(LocaleMenu)));
     expect(triggerRu).toContain('data-active-locale="ru"');
     expect(triggerRu).toContain('aria-label="Выбор языка"');
     expect(triggerRu).toContain(">RU<");
@@ -324,33 +278,22 @@ describe("LocaleMenu and localized shell components", () => {
   it("renders shell components in English when locale is en", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const themeHtml = renderToStaticMarkup(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ThemeMenu, {
-          preference: "midnight",
-          activePreset: THEME_PRESET_BY_ID.midnight,
-          systemPreset: THEME_PRESET_BY_ID.graphite,
-          onSelect: () => {},
-        }),
-      ),
+      React.createElement(TooltipProvider, null, React.createElement(ThemeMenu, {
+        preference: "midnight", activePreset: THEME_PRESET_BY_ID.midnight,
+        systemPreset: THEME_PRESET_BY_ID.graphite, onSelect: noop,
+      })),
     );
     expect(themeHtml).toContain('aria-label="Choose theme"');
 
     const fallbackHtml = renderToStaticMarkup(
-      React.createElement(LiveConnectionFallback, {
-        onRetry: () => {},
-        onOpenDemo: () => {},
-      }),
+      React.createElement(LiveConnectionFallback, { onRetry: noop, onOpenDemo: noop }),
     );
     expect(fallbackHtml).toContain("Cannot connect to vrn-desk");
     expect(fallbackHtml).toContain("Retry");
     expect(fallbackHtml).toContain("Open Demo");
 
     const staleHtml = renderToStaticMarkup(
-      React.createElement(BinaryStaleToastCard, {
-        onDismiss: () => {},
-      }),
+      React.createElement(BinaryStaleToastCard, { onDismiss: noop }),
     );
     expect(staleHtml).toContain("Update binary");
     expect(staleHtml).toContain("Dismiss notification");
@@ -569,16 +512,79 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
   });
 });
 
+describe("remote auth and live connection components in en without Cyrillic leakage", () => {
+  it("renders AuthLoginScreen, UserAccountBadge, LiveConnectionBanner, and LiveConnectionFallback in English with zero Cyrillic", () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const caps = normalizeCapabilities({
+      mode: "remote", auth_required: true, token_login_enabled: true, auth_providers: ["github", "gitlab"],
+    });
+    const user = {
+      authenticated: true, actor_id: "usr:1", display_name: "Alice Johnson",
+      login: "ajohnson", git_email: "alice@example.com", provider: "github", role: "maintainer",
+    };
+    const loginHtml = renderToStaticMarkup(
+      React.createElement(AuthLoginScreen, {
+        capabilities: caps, detail: { status: 401, detail: "session expired", at: 1 },
+        onAuthenticated: noop, onOpenDemo: noop,
+      }),
+    );
+    expect(loginHtml).toContain("Sign in to Vernier");
+    expect(loginHtml).toContain("Sign in with GitHub");
+    expect(loginHtml).not.toMatch(CYRILLIC_RE);
+
+    const badgeHtml = renderToStaticMarkup(
+      React.createElement(
+        "div", null,
+        React.createElement(UserAccountBadge, { user, isRemote: true }),
+        React.createElement(Menu, { open: true }, React.createElement(UserAccountBadgeMenuBody, { user, onLogout: noop })),
+      ),
+    );
+    expect(badgeHtml).toContain("User profile Alice Johnson");
+    expect(badgeHtml).toContain("Sign out");
+    expect(badgeHtml).not.toMatch(CYRILLIC_RE);
+
+    const degraded = deriveLiveConnectionState({ dataMode: "live", sseConnected: false, liveReady: true, liveError: false });
+    const errored = deriveLiveConnectionState({ dataMode: "live", sseConnected: false, liveReady: false, liveError: true });
+    const bannersHtml = renderToStaticMarkup(
+      React.createElement(
+        "div", null,
+        React.createElement(LiveConnectionBanner, { state: degraded, onRefresh: noop }),
+        React.createElement(LiveConnectionBanner, { state: errored, onRefresh: noop }),
+        React.createElement(LiveConnectionFallback, { isRemote: true, onRetry: noop, onOpenDemo: noop }),
+      ),
+    );
+    expect(bannersHtml).toContain("SSE disconnected");
+    expect(bannersHtml).toContain("Disconnected from vrn-desk");
+    expect(bannersHtml).toContain("Refresh");
+    expect(bannersHtml).toContain("Sign in again");
+    expect(bannersHtml).toContain("Change server");
+    expect(bannersHtml).not.toMatch(CYRILLIC_RE);
+
+    const germanState = deriveLiveConnectionState({
+      dataMode: "live", sseConnected: false, liveReady: true, liveError: false, locale: "de",
+    });
+    expect(germanState.label).toBe("SSE getrennt");
+    expect(germanState.label).not.toMatch(CYRILLIC_RE);
+  });
+});
+
 describe('no hardcoded locale === "ru" branches in web/src', () => {
-  it("forbids locale === / !== 'ru' checks in production TypeScript files", () => {
-    const srcDir = fileURLToPath(new URL("../src", import.meta.url));
-    const forbidden = /\blocale\s*[!=]==?\s*["']ru["']/;
+  const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+  const scanSrc = (re: RegExp, allow = new Set<string>()) => {
     const offenders: string[] = [];
     for (const rel of readdirSync(srcDir, { recursive: true })) {
-      const p = String(rel);
-      if (!/\.tsx?$/.test(p) || /\.test\.tsx?$/.test(p)) continue;
-      if (forbidden.test(readFileSync(join(srcDir, p), "utf8"))) offenders.push(p);
+      const p = String(rel).replaceAll("\\", "/");
+      if (!/\.tsx?$/.test(p) || /\.test\.tsx?$/.test(p) || allow.has(p)) continue;
+      if (re.test(readFileSync(join(srcDir, p), "utf8"))) offenders.push(p);
     }
-    expect(offenders).toEqual([]);
+    return offenders;
+  };
+  it("forbids locale === / !== 'ru' checks in production TypeScript files", () => {
+    expect(scanSrc(/\blocale\s*[!=]==?\s*["']ru["']/)).toEqual([]);
+  });
+  it("forbids hardcoded locale literal comparisons for any locale in production TypeScript files outside selector allowlist", () => {
+    const allowlist = new Set(["lib/i18n/index.ts", "app/locale-menu.tsx", "features/onboarding/onboarding-preferences-section.tsx"]);
+    const forbidden = /\blocale\s*[!=]==?\s*["'](?!string|number|boolean|undefined|object|function|symbol|bigint)[a-zA-Z]{2,}(?:-[a-zA-Z0-9]+)*["']/;
+    expect(scanSrc(forbidden, allowlist)).toEqual([]);
   });
 });

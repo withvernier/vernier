@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   AUTH_REQUIRED_EVENT,
+  buildAuthHeaders,
   clearAuthRequired,
   detectProjectBasePath,
   exchangeTokenForSession,
   getSessionAuthToken,
   isAuthRequired,
+  isRemoteServerMode,
   notifyAuthRequired,
   probeAuthSession,
   resetAuthSessionStateForTests,
@@ -19,6 +21,7 @@ import { verifyBackupArchive } from "@/api/desk/backup";
 import {
   fetchCurrentUser,
   fetchServerCapabilities,
+  getServerCapabilitiesSnapshot,
   LOCAL_DEFAULT_CAPABILITIES,
   normalizeCapabilities,
   normalizeCurrentUser,
@@ -187,6 +190,60 @@ describe("capabilities, current user profile, and actor attribution", () => {
     const user = await fetchCurrentUser();
     expect(user).toBeNull();
     expect(resolveCurrentActorSender()).toBe("Вы");
+  });
+
+  it("preserves remote capabilities snapshot on 502/503/network errors and falls back to local defaults only on 404", async () => {
+    globalThis.fetch = (async () =>
+      Response.json({
+        mode: "remote",
+        local_workspace_tools: false,
+        can_admin: false,
+        auth_required: true,
+        auth_providers: ["github"],
+        token_login_enabled: true,
+      })) as typeof fetch;
+
+    const remoteCaps = await fetchServerCapabilities();
+    expect(remoteCaps.mode).toBe("remote");
+    expect(isRemoteServerMode()).toBe(true);
+
+    // 502 Bad Gateway must NOT downgrade an active remote client to local defaults
+    globalThis.fetch = (async () => new Response("Bad Gateway", { status: 502 })) as typeof fetch;
+    const after502 = await fetchServerCapabilities();
+    expect(after502).toEqual(remoteCaps);
+    expect(getServerCapabilitiesSnapshot()).toEqual(remoteCaps);
+    expect(isRemoteServerMode()).toBe(true);
+
+    // 503 Service Unavailable must preserve remote capabilities
+    globalThis.fetch = (async () =>
+      new Response("Service Unavailable", { status: 503 })) as typeof fetch;
+    const after503 = await fetchServerCapabilities();
+    expect(after503).toEqual(remoteCaps);
+    expect(getServerCapabilitiesSnapshot()).toEqual(remoteCaps);
+    expect(isRemoteServerMode()).toBe(true);
+
+    // Network outage must preserve remote capabilities
+    globalThis.fetch = (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as typeof fetch;
+    const afterNetwork = await fetchServerCapabilities();
+    expect(afterNetwork).toEqual(remoteCaps);
+    expect(getServerCapabilitiesSnapshot()).toEqual(remoteCaps);
+    expect(isRemoteServerMode()).toBe(true);
+
+    // Only explicit 404 falls back to LOCAL_DEFAULT_CAPABILITIES
+    globalThis.fetch = (async () => new Response("Not Found", { status: 404 })) as typeof fetch;
+    const after404 = await fetchServerCapabilities();
+    expect(after404).toEqual(LOCAL_DEFAULT_CAPABILITIES);
+    expect(getServerCapabilitiesSnapshot()).toEqual(LOCAL_DEFAULT_CAPABILITIES);
+    expect(isRemoteServerMode()).toBe(false);
+
+    setSessionAuthToken("vrn_pat_hdr");
+    const hdrs = buildAuthHeaders();
+    expect(hdrs.get("X-VRN-Desk")).toBe("1");
+    expect(hdrs.get("Authorization")).toBe("Bearer vrn_pat_hdr");
+    const overrideHdrs = buildAuthHeaders("vrn_pat_override");
+    expect(overrideHdrs.get("Authorization")).toBe("Bearer vrn_pat_override");
   });
 
   it("normalizes remote capabilities, current user, and replaces hardcoded Вы with actor_name/actor_id", async () => {

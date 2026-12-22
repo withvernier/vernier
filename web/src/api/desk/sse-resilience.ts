@@ -120,6 +120,12 @@ export function useOnlineAndVisibility(
   React.useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
 
+    const currentOnline = isBrowserOnline();
+    const currentVisible = isDocumentVisible();
+    setOnline(currentOnline);
+    setVisible(currentVisible);
+    wasPausedRef.current = !currentOnline || !currentVisible;
+
     const handleOnline = () => {
       setOnline(true);
       if (isDocumentVisible()) {

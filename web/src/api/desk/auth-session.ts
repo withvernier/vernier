@@ -1,4 +1,5 @@
 import * as React from "react";
+import { t } from "@/lib/i18n";
 import { scopedStorageKey } from "@/lib/scoped-storage";
 
 export const AUTH_REQUIRED_EVENT = "vernier:auth-required";
@@ -200,6 +201,14 @@ let probeInFlight: Promise<AuthProbeResult> | null = null;
 let lastProbeAt = 0;
 let lastProbeResult: AuthProbeResult = "unavailable";
 
+export function buildAuthHeaders(tokenOverride?: string): Headers {
+  const headers = new Headers({ "X-VRN-Desk": "1" });
+  const token =
+    tokenOverride !== undefined ? tokenOverride.trim() : getSessionAuthToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  return headers;
+}
+
 export async function probeAuthSession(
   opts: { force?: boolean; baseURL?: string } = {},
 ): Promise<AuthProbeResult> {
@@ -212,9 +221,7 @@ export async function probeAuthSession(
 
   const run = (async (): Promise<AuthProbeResult> => {
     try {
-      const headers = new Headers({ "X-VRN-Desk": "1" });
-      const token = getSessionAuthToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const headers = buildAuthHeaders();
       const url = resolveDeskUrl("/api/auth/me", opts.baseURL);
       const res = await fetch(url, {
         method: "GET",
@@ -280,12 +287,9 @@ export async function exchangeTokenForSession(
 ): Promise<TokenSessionExchangeResult> {
   const token = rawToken.trim();
   if (!token) {
-    return { ok: false, status: 400, detail: "Введите токен доступа." };
+    return { ok: false, status: 400, detail: t("auth.errorTokenEmpty") };
   }
-  const headers = new Headers({
-    "X-VRN-Desk": "1",
-    Authorization: `Bearer ${token}`,
-  });
+  const headers = buildAuthHeaders(token);
 
   try {
     const sessionUrl = resolveDeskUrl("/api/auth/session", baseURL);
@@ -317,29 +321,27 @@ export async function exchangeTokenForSession(
       }
       const detail = await readAuthErrorDetail(
         meRes,
-        "Сервер отклонил токен доступа.",
+        t("auth.errorTokenRejected"),
       );
       return { ok: false, status: meRes.status, detail };
     }
 
     const detail = await readAuthErrorDetail(
       res,
-      "Не удалось выполнить вход по токену.",
+      t("auth.errorTokenLoginFailed"),
     );
     return { ok: false, status: res.status, detail };
   } catch {
     return {
       ok: false,
       status: 0,
-      detail: "Не удалось связаться с сервером.",
+      detail: t("auth.errorServerUnreachable"),
     };
   }
 }
 
 export async function logoutSession(baseURL?: string): Promise<void> {
-  const headers = new Headers({ "X-VRN-Desk": "1" });
-  const token = getSessionAuthToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const headers = buildAuthHeaders();
   setSessionAuthToken(null);
   try {
     await fetch(resolveDeskUrl("/api/auth/logout", baseURL), {

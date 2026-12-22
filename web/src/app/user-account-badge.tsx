@@ -9,6 +9,7 @@ import {
 } from "@/api/desk/capabilities";
 import { Badge } from "@/components/ui/badge";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { useT } from "@/lib/i18n";
 
 export interface UserAccountBadgeProps {
   user?: CurrentUser | null;
@@ -23,6 +24,7 @@ export function UserAccountBadgeMenuBody({
   user: CurrentUser;
   onLogout: () => void;
 }) {
+  const t = useT();
   const displayName = user.display_name || user.login || user.actor_id;
   const email = user.email?.trim() || user.git_email?.trim() || "";
   const providerLabel = user.provider ? formatAuthProviderName(user.provider) : "";
@@ -77,7 +79,7 @@ export function UserAccountBadgeMenuBody({
       <MenuSeparator />
       <MenuItem data-user-logout="true" onClick={onLogout}>
         <LogOut />
-        <span>Выйти</span>
+        <span>{t("auth.signOut")}</span>
       </MenuItem>
     </>
   );
@@ -98,6 +100,7 @@ export function UserAccountBadge({
   isRemote: propIsRemote,
   onLogout,
 }: UserAccountBadgeProps) {
+  const t = useT();
   const storeUser = useCurrentUserSnapshot();
   const capabilities = useServerCapabilitiesSnapshot();
   const user = propUser !== undefined ? propUser : storeUser;
@@ -123,7 +126,7 @@ export function UserAccountBadge({
           <button
             type="button"
             data-user-account-badge="true"
-            aria-label={`Профиль пользователя ${displayName}`}
+            aria-label={t("auth.userProfileAria", { name: displayName })}
             className="inline-flex h-7 max-w-[160px] shrink-0 items-center gap-1.5 rounded-xl border border-border-subtle/80 bg-surface-subtle/50 px-2 text-[11.5px] font-medium text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
           >
             <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[9.5px] font-semibold text-foreground">

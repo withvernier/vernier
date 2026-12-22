@@ -561,4 +561,27 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
     expect(html).toContain('data-user-role="maintainer"');
     expect(html).toContain('data-user-email="true"');
   });
+
+  it("ignores late list responses after SettingsAuthTokensSection unmounts", async () => {
+    const resolvers: Array<(res: Response) => void> = [];
+    const fetchMock = (async () =>
+      await new Promise<Response>((resolve) => {
+        resolvers.push(resolve);
+      })) as typeof fetch;
+
+    const harness = await mountComponent(
+      <SettingsAuthTokensSection enabled isRemote canAdmin />,
+      fetchMock,
+    );
+    expect(resolvers).toHaveLength(3);
+
+    await harness.unmount();
+
+    await React.act(async () => {
+      for (const resolve of resolvers) {
+        resolve(Response.json({ tokens: [], secrets: [], members: [] }));
+      }
+      await flushMicrotasks();
+    });
+  });
 });

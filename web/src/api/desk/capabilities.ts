@@ -256,8 +256,11 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
       setServerCapabilitiesSnapshot(remoteUnauth);
       return remoteUnauth;
     }
-    setServerCapabilitiesSnapshot(LOCAL_DEFAULT_CAPABILITIES);
-    return LOCAL_DEFAULT_CAPABILITIES;
+    if (err instanceof DeskApiError && err.status === 404) {
+      setServerCapabilitiesSnapshot(LOCAL_DEFAULT_CAPABILITIES);
+      return LOCAL_DEFAULT_CAPABILITIES;
+    }
+    return capabilitiesSnapshot;
   }
 }
 
