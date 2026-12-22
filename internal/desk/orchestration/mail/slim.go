@@ -1,10 +1,15 @@
 package mail
 
 import (
+	"bytes"
 	"encoding/json"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+var depTaskNumberPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]{0,17})(?::R[1-9][0-9]?)?$`)
 
 func projectStateData(raw json.RawMessage, opts StateOptions) (json.RawMessage, error) {
 	summary := strings.EqualFold(strings.TrimSpace(opts.Mode), StateModeSummary)
@@ -40,17 +45,58 @@ func projectStateTasks(rawTasks json.RawMessage, summary bool, closedLimit int) 
 		return rawTasks, nil
 	}
 	keepClosed := selectKeptClosedIndices(tasks, closedLimit)
+	var depNumbers map[int64]bool
+	if closedLimit >= 0 {
+		depNumbers = referencedClosedTaskNumbers(tasks)
+	}
 	out := make([]map[string]json.RawMessage, 0, len(tasks))
 	for i, task := range tasks {
-		if isClosedTaskJSON(task) && closedLimit >= 0 && !keepClosed[i] {
+		closed := isClosedTaskJSON(task)
+		if closed && closedLimit >= 0 && !keepClosed[i] && !depNumbers[jsonInt64Field(task, "number")] {
 			continue
 		}
 		if summary {
-			slimTaskPayload(task)
+			slimTaskPayload(task, closed)
 		}
 		out = append(out, task)
 	}
 	return json.Marshal(out)
+}
+
+func referencedClosedTaskNumbers(tasks []map[string]json.RawMessage) map[int64]bool {
+	var refs map[int64]bool
+	for _, task := range tasks {
+		if isClosedTaskJSON(task) {
+			continue
+		}
+		rawParts, ok := task["parts"]
+		if !ok || len(rawParts) == 0 || string(rawParts) == "null" {
+			continue
+		}
+		var parts []struct {
+			Depends []string `json:"depends"`
+		}
+		if err := json.Unmarshal(rawParts, &parts); err != nil {
+			continue
+		}
+		for _, part := range parts {
+			for _, rawDep := range part.Depends {
+				m := depTaskNumberPattern.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(rawDep)))
+				if len(m) != 2 {
+					continue
+				}
+				num, err := strconv.ParseInt(m[1], 10, 64)
+				if err != nil {
+					continue
+				}
+				if refs == nil {
+					refs = make(map[int64]bool)
+				}
+				refs[num] = true
+			}
+		}
+	}
+	return refs
 }
 
 func selectKeptClosedIndices(tasks []map[string]json.RawMessage, closedLimit int) map[int]bool {
@@ -93,9 +139,9 @@ func isClosedTaskJSON(task map[string]json.RawMessage) bool {
 	}
 }
 
-func slimTaskPayload(task map[string]json.RawMessage) {
+func slimTaskPayload(task map[string]json.RawMessage, closed bool) {
 	if rawHistory, ok := task["history"]; ok && len(rawHistory) > 0 && string(rawHistory) != "null" {
-		if slimmed, changed := slimHistoryArray(rawHistory); changed {
+		if slimmed, changed := slimHistoryArray(rawHistory, closed); changed {
 			task["history"] = slimmed
 		}
 	}
@@ -111,16 +157,52 @@ func slimTaskPayload(task map[string]json.RawMessage) {
 	}
 }
 
-func slimHistoryArray(raw json.RawMessage) (json.RawMessage, bool) {
+type slimOpenSpecFile struct {
+	Path string `json:"path"`
+}
+
+type slimOpenSpecManifest struct {
+	Change string             `json:"change"`
+	Files  []slimOpenSpecFile `json:"files"`
+}
+
+func slimOpenSpecBundle(raw json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
+	var manifest slimOpenSpecManifest
+	if err := json.Unmarshal(trimmed, &manifest); err != nil {
+		return nil, false
+	}
+	if manifest.Files == nil {
+		manifest.Files = []slimOpenSpecFile{}
+	}
+	out, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func slimHistoryArray(raw json.RawMessage, closed bool) (json.RawMessage, bool) {
 	var history []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &history); err != nil {
 		return raw, false
 	}
 	changed := false
 	for _, entry := range history {
-		if _, has := entry["openspec"]; has {
-			delete(entry, "openspec")
-			changed = true
+		if rawOS, has := entry["openspec"]; has {
+			if closed {
+				delete(entry, "openspec")
+				changed = true
+			} else if slimOS, ok := slimOpenSpecBundle(rawOS); ok {
+				entry["openspec"] = slimOS
+				changed = true
+			} else {
+				delete(entry, "openspec")
+				changed = true
+			}
 		}
 		if _, has := entry["spec"]; has {
 			delete(entry, "spec")

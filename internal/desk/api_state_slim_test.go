@@ -190,6 +190,16 @@ func TestStateSlimSummaryAndBackwardCompat(t *testing.T) {
 			Title      string `json:"title"`
 			State      string `json:"state"`
 			UpdatedRev int64  `json:"updated_rev"`
+			History    []struct {
+				Key      string `json:"key"`
+				OpenSpec *struct {
+					Change string `json:"change"`
+					Files  []struct {
+						Path string `json:"path"`
+						Body string `json:"body"`
+					} `json:"files"`
+				} `json:"openspec"`
+			} `json:"history"`
 		} `json:"tasks"`
 		Sources []json.RawMessage `json:"sources"`
 	}
@@ -199,13 +209,26 @@ func TestStateSlimSummaryAndBackwardCompat(t *testing.T) {
 	if len(slimData.Tasks) != 1 || slimData.Tasks[0].ID != activeID || slimData.Tasks[0].Title != "Active slim task" || slimData.Tasks[0].UpdatedRev == 0 {
 		t.Fatalf("unexpected slim tasks: %+v", slimData.Tasks)
 	}
+	foundSlimOpenSpec := false
+	for _, h := range slimData.Tasks[0].History {
+		if h.Key != "" || h.OpenSpec == nil {
+			continue
+		}
+		if h.OpenSpec.Change != "vrn-728" || len(h.OpenSpec.Files) != 1 || h.OpenSpec.Files[0].Path != "openspec/changes/vrn-728/specs/state/spec.md" || h.OpenSpec.Files[0].Body != "" {
+			t.Fatalf("unexpected slim openspec manifest: %+v", h.OpenSpec)
+		}
+		foundSlimOpenSpec = true
+	}
+	if !foundSlimOpenSpec {
+		t.Fatalf("slim summary response missing lightweight openspec manifest on active task")
+	}
 	if len(slimData.Sources) != 0 {
 		t.Fatalf("slim include_sources=false kept %d sources", len(slimData.Sources))
 	}
 	slimBodyStr := slimRec.Body.String()
-	for _, forbidden := range []string{`"openspec"`, `"report"`, `"output_excerpt"`, `"spec"`} {
+	for _, forbidden := range []string{`"report"`, `"output_excerpt"`, `"spec"`, "Requirement text"} {
 		if strings.Contains(slimBodyStr, forbidden) {
-			t.Fatalf("slim summary response still contains stripped key %s", forbidden)
+			t.Fatalf("slim summary response still contains stripped content %s", forbidden)
 		}
 	}
 	t.Logf("state payload bytes: full=%d slim=%d (%.1f%% reduction)",
