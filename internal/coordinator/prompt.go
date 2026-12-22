@@ -82,6 +82,69 @@ func buildWorkerLanguageRule(locale string) string {
 	return "- Language policy: Write all human-readable prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) in the operator's selected language (VRN_LANG or task/conversation language); keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n"
 }
 
+type intakeMapTemplateData struct {
+	ChunkIndex  int
+	ChunkNumber int
+	TotalChunks int
+	StartOffset int
+	EndOffset   int
+	Payload     string
+}
+
+type intakeReduceTemplateData struct {
+	SourceKind     string
+	SourceRef      string
+	MaxBriefBytes  int
+	AggregatedJSON string
+}
+
+type dispatchPromptTemplateData struct {
+	WaveConventionBlock string
+	TaskKey             string
+	PartKey             string
+	PlanVersion         int64
+	HeaderSection       string
+	CriterionSection    string
+	ReturnSection       string
+	AllowedPathsSection string
+	ComponentsSection   string
+	RequiredChecks      string
+	ContextStep         string
+	CheckWriteCmd       string
+	TestCmdStyleHint    string
+	LocalVerifyChainCmd string
+	EvaluateCmd         string
+	SubmitCmd           string
+	FrictionSection     string
+	LanguageRule        string
+	SubscriptionRule    string
+	TestOutputRule      string
+	ExtraContext        string
+}
+
+type resumePromptTemplateData struct {
+	TaskKey             string
+	PartKey             string
+	PlanVersion         int64
+	DeskRev             int64
+	ResumeBlock         string
+	ReturnSection       string
+	AllowedPathsSection string
+	CheckWriteCmd       string
+	TestCmdStyleHint    string
+	LocalVerifyChainCmd string
+	EvaluateCmd         string
+	SubmitCmd           string
+	LanguageRule        string
+	SubscriptionRule    string
+}
+
+func renderPromptSection(fn func(*strings.Builder)) string {
+	var b strings.Builder
+	fn(&b)
+	return b.String()
+}
+
 // BuildDispatchPrompt builds a sanitized agent instruction prompt for one dispatched part.
 func BuildDispatchPrompt(in PromptInput) (string, error) {
 	return BuildDispatchPromptWithRedactions(in)
@@ -98,35 +161,41 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 		return "", fmt.Errorf("prompt requires non-empty part_key")
 	}
 
-	var b strings.Builder
-	if conv := sanitizeMultiline(in.WaveConventionBlock); conv != "" {
-		b.WriteString(conv)
-		b.WriteString("\n\n")
-	}
-	writePromptHeader(&b, in, taskKey, partKey)
-	writePromptCriterion(&b, in.Criterion)
-	writePromptReturnFeedback(&b, in.ReturnReason, in.DiffComments)
-	writePromptAllowedPaths(&b, in.AllowedPaths, in.FileBudgets)
-	writePromptComponents(&b, in.Components)
-	writePromptRequiredChecks(&b, in.RequiredChecks)
 	testCmd := resolveProjectTestCmd(in)
 	baseRef := resolvePromptBaseRef(in.BaseRef)
-	writePromptWorkflowCommands(&b, in, taskKey, partKey, testCmd, baseRef)
-	writePromptFrictionSection(&b, taskKey)
-
-	b.WriteString("\nSafety & efficiency rules:\n- Work only inside the assigned worktree and allowed paths.\n- Never access operator/connector tokens, hook configs, or run operator-only vrn commands.\n- Do not read SKILL.md or references/* unless a vrn command fails and you need troubleshooting.\n")
-	b.WriteString(buildWorkerLanguageRule(in.Locale))
-	b.WriteString(workerSubscriptionRule)
+	ctxStep := "Read compact task context"
+	if sanitizeInline(in.Criterion) != "" {
+		ctxStep = "Context is pre-computed above; refresh only if needed"
+	}
+	testOutputRule := "- Keep test output concise and chain verification commands with `&&`."
 	if strings.HasPrefix(testCmd, "go test") {
-		b.WriteString("- Keep `go test -race` quiet (omit `-v` unless debugging a failure) and chain checks with `&&`.\n")
-	} else {
-		b.WriteString("- Keep test output concise and chain verification commands with `&&`.\n")
-	}
-	if extra := truncateRunes(sanitizeMultiline(in.ExtraContext), maxExtraContextRunes); extra != "" {
-		b.WriteString("\nAdditional context:\n" + extra + "\n")
+		testOutputRule = "- Keep `go test -race` quiet (omit `-v` unless debugging a failure) and chain checks with `&&`."
 	}
 
-	return finalizePrompt(b.String(), secretLiterals), nil
+	rendered := renderEmbeddedOrUserPrompt(PromptTemplateDispatch, dispatchPromptTemplateData{
+		WaveConventionBlock: sanitizeMultiline(in.WaveConventionBlock),
+		TaskKey:             taskKey,
+		PartKey:             partKey,
+		PlanVersion:         max(in.PlanVersion, 1),
+		HeaderSection:       renderPromptSection(func(b *strings.Builder) { writePromptHeader(b, in, taskKey, partKey) }),
+		CriterionSection:    renderPromptSection(func(b *strings.Builder) { writePromptCriterion(b, in.Criterion) }),
+		ReturnSection:       renderPromptSection(func(b *strings.Builder) { writePromptReturnFeedback(b, in.ReturnReason, in.DiffComments) }),
+		AllowedPathsSection: renderPromptSection(func(b *strings.Builder) { writePromptAllowedPaths(b, in.AllowedPaths, in.FileBudgets) }),
+		ComponentsSection:   renderPromptSection(func(b *strings.Builder) { writePromptComponents(b, in.Components) }),
+		RequiredChecks:      renderPromptSection(func(b *strings.Builder) { writePromptRequiredChecks(b, in.RequiredChecks) }),
+		ContextStep:         ctxStep,
+		CheckWriteCmd:       formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
+		TestCmdStyleHint:    testCmdStyleHint(testCmd),
+		LocalVerifyChainCmd: formatLocalVerifyChainCmd(testCmd, baseRef),
+		EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
+		SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
+		FrictionSection:     renderPromptSection(func(b *strings.Builder) { writePromptFrictionSection(b, taskKey) }),
+		LanguageRule:        strings.TrimSuffix(buildWorkerLanguageRule(in.Locale), "\n"),
+		SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
+		TestOutputRule:      testOutputRule,
+		ExtraContext:        truncateRunes(sanitizeMultiline(in.ExtraContext), maxExtraContextRunes),
+	})
+	return finalizePrompt(rendered, secretLiterals), nil
 }
 
 // ResumePromptInput carries context needed to resume an interrupted or failed dispatch in its worktree.
@@ -145,17 +214,7 @@ func BuildResumePrompt(in ResumePromptInput) (string, error) {
 	return BuildResumePromptWithRedactions(in)
 }
 
-// BuildResumePromptWithRedactions builds a sanitized resume prompt and strips any supplied secret literals.
-func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...string) (string, error) {
-	taskKey := sanitizeInline(in.TaskKey)
-	partKey := sanitizeInline(in.PartKey)
-	if taskKey == "" {
-		return "", fmt.Errorf("resume prompt requires non-empty task_key")
-	}
-	if partKey == "" {
-		return "", fmt.Errorf("resume prompt requires non-empty part_key")
-	}
-
+func buildResumeNoticeBlock(in ResumePromptInput) string {
 	var resumeBlock strings.Builder
 	resumeBlock.WriteString("Resume notice:\n")
 	if in.InterruptedByRestart {
@@ -192,31 +251,48 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 		resumeBlock.WriteString(note)
 		resumeBlock.WriteString("\n")
 	}
+	return resumeBlock.String()
+}
 
+// BuildResumePromptWithRedactions builds a sanitized resume prompt and strips any supplied secret literals.
+func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...string) (string, error) {
+	taskKey := sanitizeInline(in.TaskKey)
+	partKey := sanitizeInline(in.PartKey)
+	if taskKey == "" {
+		return "", fmt.Errorf("resume prompt requires non-empty task_key")
+	}
+	if partKey == "" {
+		return "", fmt.Errorf("resume prompt requires non-empty part_key")
+	}
+
+	resumeBlock := buildResumeNoticeBlock(in)
 	if in.HasProviderSession {
-		var b strings.Builder
-		fmt.Fprintf(&b, "Resume Task: %s (%s, plan v%d)\n", taskKey, partKey, max(in.PlanVersion, 1))
-		if in.DeskRev > 0 {
-			fmt.Fprintf(&b, "Desk Rev: %d\n", in.DeskRev)
-		}
-		b.WriteString("\n" + resumeBlock.String())
-		writePromptReturnFeedback(&b, in.ReturnReason, in.DiffComments)
+		allowedPathsSection := ""
 		if len(in.FileBudgets) > 0 {
-			writePromptAllowedPaths(&b, in.AllowedPaths, in.FileBudgets)
+			allowedPathsSection = renderPromptSection(func(b *strings.Builder) { writePromptAllowedPaths(b, in.AllowedPaths, in.FileBudgets) })
 		}
 		testCmd, baseRef := resolveProjectTestCmd(in.PromptInput), resolvePromptBaseRef(in.BaseRef)
-		fmt.Fprintf(&b, "\nUpdated workflow commands:\n- Refresh context if needed: vrn agent context %s --part %s --tier l0\n- Batch check-write (once; PreToolUse enforces AllowedPaths): %s\n- Verify in one chain (%s): %s\n- Evaluate HEAD and submit with -evidence:\n  %s\n  %s\n- Do not re-read SKILL.md or references/* unless a vrn command fails.\n",
-			taskKey, partKey, formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
-			testCmdStyleHint(testCmd), formatLocalVerifyChainCmd(testCmd, baseRef),
-			formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
-			formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev))
-		b.WriteString(buildWorkerLanguageRule(in.Locale))
-		b.WriteString(workerSubscriptionRule)
-		return finalizePrompt(b.String(), secretLiterals), nil
+		rendered := renderEmbeddedOrUserPrompt(PromptTemplateResume, resumePromptTemplateData{
+			TaskKey:             taskKey,
+			PartKey:             partKey,
+			PlanVersion:         max(in.PlanVersion, 1),
+			DeskRev:             in.DeskRev,
+			ResumeBlock:         resumeBlock,
+			ReturnSection:       renderPromptSection(func(b *strings.Builder) { writePromptReturnFeedback(b, in.ReturnReason, in.DiffComments) }),
+			AllowedPathsSection: allowedPathsSection,
+			CheckWriteCmd:       formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
+			TestCmdStyleHint:    testCmdStyleHint(testCmd),
+			LocalVerifyChainCmd: formatLocalVerifyChainCmd(testCmd, baseRef),
+			EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
+			SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
+			LanguageRule:        strings.TrimSuffix(buildWorkerLanguageRule(in.Locale), "\n"),
+			SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
+		})
+		return finalizePrompt(rendered, secretLiterals), nil
 	}
 
 	fallbackIn := in.PromptInput
-	extra := resumeBlock.String()
+	extra := resumeBlock
 	if existing := sanitizeMultiline(fallbackIn.ExtraContext); existing != "" {
 		extra = extra + "\n" + existing
 	}
@@ -371,16 +447,4 @@ func writePromptRequiredChecks(b *strings.Builder, checks []string) {
 			fmt.Fprintf(b, "- %s\n", chk)
 		}
 	}
-}
-
-func writePromptWorkflowCommands(b *strings.Builder, in PromptInput, taskKey, partKey, testCmd, baseRef string) {
-	ctxStep := "Read compact task context"
-	if sanitizeInline(in.Criterion) != "" {
-		ctxStep = "Context is pre-computed above; refresh only if needed"
-	}
-	fmt.Fprintf(b, "\nWorkflow commands:\n1. %s: vrn agent context %s --part %s --tier l0\n2. Check write scope once in batch (PreToolUse hook already enforces AllowedPaths): %s\n3. Run tests & verify in one chain (%s): %s\n4. Commit one clean commit, evaluate HEAD, and submit with -evidence:\n   %s\n   %s\n",
-		ctxStep, taskKey, partKey, formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
-		testCmdStyleHint(testCmd), formatLocalVerifyChainCmd(testCmd, baseRef),
-		formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
-		formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev))
 }
