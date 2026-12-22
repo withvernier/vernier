@@ -52,6 +52,13 @@ func (c Dispatcher) reportErr(op string, err error, ignored ...error) {
 	}
 }
 
+func (c Dispatcher) projectKey() string {
+	if p, ok := c.Runtime.(interface{ ProjectKey() string }); ok && p != nil {
+		return strings.TrimSpace(p.ProjectKey())
+	}
+	return ""
+}
+
 func (c Dispatcher) SyncCompatible(
 	ctx context.Context, q *dbgen.Queries, settings dbgen.CoordinatorSetting,
 	compatible []schedule.Part, taskByKey map[string]schedule.Task, triggerKind string, rev int64,
@@ -68,7 +75,12 @@ func (c Dispatcher) SyncCompatible(
 	}
 	waveUsed := settings.WaveUsed
 	changed := false
+	project := c.projectKey()
 	for _, part := range compatible {
+		partRepo := strings.TrimSpace(part.Repo)
+		if partRepo == "" || (project != "" && partRepo != project) {
+			continue
+		}
 		blocked, err := c.PartBlockedForPlan(ctx, q, part)
 		if err != nil {
 			return changed, err
@@ -126,9 +138,12 @@ func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Pa
 	baseRef, sbPart, sbBranch, sbSHA := t.Branch, "", "", ""
 	if part.StackBase != nil {
 		sbPart, sbBranch, sbSHA = part.StackBase.Part, part.StackBase.Branch, part.StackBase.SHA
-		if sbBranch != "" {
+		switch {
+		case isCommitSHA(sbSHA):
+			baseRef = sbSHA
+		case sbBranch != "":
 			baseRef = sbBranch
-		} else if sbSHA != "" {
+		case sbSHA != "":
 			baseRef = sbSHA
 		}
 	}
@@ -256,6 +271,20 @@ func (c Dispatcher) PartRetryCapReached(ctx context.Context, q *dbgen.Queries, t
 		TaskKey: taskKey, PartKey: partKey, PlanVersion: planVersion,
 	})
 	return int(failed) >= c.Runtime.RetryCap(), err
+}
+
+func isCommitSHA(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func UnsubmittedPartState(state string) bool {

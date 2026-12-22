@@ -349,24 +349,86 @@ func RepoDerivedPaths(ctx context.Context, repo Repo) []string {
 	return paths
 }
 
-// LoadRepoDerivedPaths populates conflict exceptions from each target independently.
+// LoadRepoDerivedPaths populates conflict exceptions per repository and target branch.
 func (s *Snapshot) LoadRepoDerivedPaths(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	s.DerivedByRepo = make(map[string][]string, len(s.Repos))
+	s.derivedByBranch = make(map[pendingTarget][]string, len(s.Repos))
 	s.derivedProbeErr = nil
+
+	activeBranch := strings.TrimSpace(s.ActiveBranch)
+	loadFor := func(repoKey, branch string) []string {
+		repo, ok := s.Repos[repoKey]
+		if !ok || repo.Path == "" {
+			return nil
+		}
+		branch = strings.TrimSpace(branch)
+		if branch == "" {
+			branch = strings.TrimSpace(repo.Branch)
+		}
+		if branch == "" {
+			return nil
+		}
+		target := pendingTarget{repo: repoKey, branch: branch}
+		if cached, ok := s.derivedByBranch[target]; ok {
+			return cached
+		}
+		paths := RepoDerivedPaths(ctx, Repo{Path: repo.Path, Branch: branch})
+		s.derivedByBranch[target] = paths
+		return paths
+	}
+
 	for key, repo := range s.Repos {
 		if ctx.Err() != nil {
 			break
 		}
-		s.DerivedByRepo[key] = RepoDerivedPaths(ctx, repo)
+		branch := strings.TrimSpace(repo.Branch)
+		if activeBranch != "" {
+			branch = activeBranch
+		}
+		s.DerivedByRepo[key] = loadFor(key, branch)
+	}
+	for _, t := range s.Tasks {
+		if ctx.Err() != nil {
+			break
+		}
+		taskBranch := strings.TrimSpace(t.Branch)
+		if t.Repo == "" || taskBranch == "" || t.Verdict != "approve" || t.State != "results_due" {
+			continue
+		}
+		if activeBranch != "" && taskBranch != activeBranch {
+			continue
+		}
+		loadFor(t.Repo, taskBranch)
 	}
 	s.derivedProbeErr = ctx.Err()
 }
 
+// DerivedPathsFor returns cached derived paths for repo and target branch.
+func (s Snapshot) DerivedPathsFor(repo, branch string) []string {
+	return s.derivedPathsForBranch(repo, branch, nil)
+}
+
 func (s Snapshot) derivedPaths(repo string, fallback []string) []string {
-	if s.DerivedByRepo == nil {
+	return s.derivedPathsForBranch(repo, s.ActiveBranch, fallback)
+}
+
+func (s Snapshot) derivedPathsForBranch(repo, branch string, fallback []string) []string {
+	if s.DerivedByRepo == nil && s.derivedByBranch == nil {
 		return fallback
 	}
-	return s.DerivedByRepo[repo]
+	branch = strings.TrimSpace(branch)
+	if branch != "" && s.derivedByBranch != nil {
+		if paths, ok := s.derivedByBranch[pendingTarget{repo: repo, branch: branch}]; ok {
+			return paths
+		}
+	}
+	if active := strings.TrimSpace(s.ActiveBranch); active != "" && branch != "" && branch != active {
+		return nil
+	}
+	if s.DerivedByRepo != nil {
+		return s.DerivedByRepo[repo]
+	}
+	return fallback
 }

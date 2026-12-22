@@ -265,7 +265,7 @@ func evaluatePartReasons(
 		reasons = append(reasons, *specReason)
 	}
 
-	derived := s.derivedPaths(t.Repo, opts.DerivedPaths)
+	derived := s.derivedPathsForBranch(t.Repo, t.Branch, opts.DerivedPaths)
 	reasons = append(reasons, activePathConflicts(t, p, active, derived)...)
 	if busy := requestedHolderReason(holderRuns, requestedHolder); busy != nil {
 		reasons = append(reasons, *busy)

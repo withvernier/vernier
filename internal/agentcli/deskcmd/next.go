@@ -200,6 +200,7 @@ func enrichNextPreflight(ctx context.Context, s state, t task, ready []string, o
 
 	headCache := targetHeadCache{}
 	var firstStack *scheduleStackBase
+	var stackBases map[string]*scheduleStackBase
 	var driftParts []object
 	var driftedKeys []string
 	var driftMessages []string
@@ -207,8 +208,14 @@ func enrichNextPreflight(ctx context.Context, s state, t task, ready []string, o
 	for _, key := range ready {
 		p := workflow.LookupPart(t, key)
 		sb := workflow.StackBaseForPart(preflightCtx, s, t, p)
-		if firstStack == nil && sb != nil {
-			firstStack = sb
+		if sb != nil {
+			if firstStack == nil {
+				firstStack = sb
+			}
+			if stackBases == nil {
+				stackBases = make(map[string]*scheduleStackBase, len(ready))
+			}
+			stackBases[p.Key] = sb
 		}
 		if reason := workflow.CheckPartPathDrift(preflightCtx, s, t, p, sb, headCache); reason != nil && len(reason.Drifts) > 0 {
 			driftedKeys = append(driftedKeys, p.Key)
@@ -223,6 +230,9 @@ func enrichNextPreflight(ctx context.Context, s state, t task, ready []string, o
 	}
 	if firstStack != nil {
 		out["stack_base"] = firstStack
+	}
+	if len(ready) > 1 && len(stackBases) > 0 {
+		out["stack_bases"] = stackBases
 	}
 	if len(driftParts) > 0 {
 		var changeSlug string

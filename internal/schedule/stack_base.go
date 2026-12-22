@@ -40,7 +40,7 @@ func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *Stac
 	if best == nil {
 		return nil
 	}
-	return buildStackBase(t, p, best.part)
+	return buildStackBaseOnline(ctx, r, t, p, best.part)
 }
 
 func offlineStackBaseForPart(t Task, p PartSpec) *StackBase {
@@ -151,7 +151,7 @@ func verifyStackCandidates(ctx context.Context, r gitcheck.Repository, branch st
 		sha := siblings[i].sha
 		if targetHead != "" {
 			siblings[i].verified = r.VerifyAcceptedLineage(ctx, targetHead, sha, accepted) == nil
-		} else {
+		} else if branch == "" {
 			siblings[i].verified = accepted[sha] && r.CheckCommit(ctx, sha) == nil
 		}
 	}
@@ -159,7 +159,7 @@ func verifyStackCandidates(ctx context.Context, r gitcheck.Repository, branch st
 
 func collectRequiredStackSiblings(ctx context.Context, r gitcheck.Repository, s Snapshot, t Task, p PartSpec, siblings []stackCandidate) (map[string]bool, []stackCandidate) {
 	deps := transitiveSameTaskDeps(t, p)
-	derived := s.derivedPaths(t.Repo, nil)
+	derived := s.derivedPathsForBranch(t.Repo, t.Branch, nil)
 	requiredSet := make(map[string]bool, len(siblings))
 	var requiredList []stackCandidate
 	for _, cand := range siblings {
@@ -229,12 +229,31 @@ func candidateCoversAll(ctx context.Context, r gitcheck.Repository, candSHA stri
 	return true
 }
 
+func buildStackBaseOnline(ctx context.Context, r gitcheck.Repository, t Task, p, bestPart PartSpec) *StackBase {
+	sha := bestPart.Commits[t.Repo]
+	branch, _ := PartReviewCheckout(t, bestPart, sha)
+	verifiedBranch := ""
+	if branch != "" {
+		if head, err := r.Head(ctx, branch); err == nil && head == sha {
+			verifiedBranch = branch
+		}
+	}
+	return formatStackBase(t, p, bestPart.Key, sha, verifiedBranch, verifiedBranch != "")
+}
+
 func buildStackBase(t Task, p, bestPart PartSpec) *StackBase {
 	sha := bestPart.Commits[t.Repo]
 	branch, _ := PartReviewCheckout(t, bestPart, sha)
-	ref := branch
+	return formatStackBase(t, p, bestPart.Key, sha, branch, false)
+}
+
+func formatStackBase(t Task, p PartSpec, partKey, sha, branch string, useBranchRef bool) *StackBase {
+	ref := sha
+	if useBranchRef && branch != "" {
+		ref = branch
+	}
 	if ref == "" {
-		ref = sha
+		ref = branch
 	}
 	slug := strings.ToLower(t.Key() + "-" + p.Key)
 	cmd := fmt.Sprintf("git worktree add -b feat/%s .worktrees/%s %s", slug, slug, ref)
@@ -242,12 +261,12 @@ func buildStackBase(t Task, p, bestPart PartSpec) *StackBase {
 	if len(shortSHA) > 7 {
 		shortSHA = shortSHA[:7]
 	}
-	hint := fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (%s): %s", p.Key, bestPart.Key, shortSHA, cmd)
+	hint := fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (%s): %s", p.Key, partKey, shortSHA, cmd)
 	if branch != "" {
-		hint = fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (ветка %s, %s): %s", p.Key, bestPart.Key, branch, shortSHA, cmd)
+		hint = fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (ветка %s, %s): %s", p.Key, partKey, branch, shortSHA, cmd)
 	}
 	return &StackBase{
-		Part:    bestPart.Key,
+		Part:    partKey,
 		Branch:  branch,
 		SHA:     sha,
 		Command: cmd,

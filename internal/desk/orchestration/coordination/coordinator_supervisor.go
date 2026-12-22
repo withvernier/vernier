@@ -200,6 +200,12 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 		s.breaker.RecordFailure(err)
 		return err
 	}
+	if expectedSHA := strings.TrimSpace(d.StackBaseSHA); expectedSHA != "" && baseSHA != expectedSHA {
+		deskruntime.CleanupRunnerWorktreeContext(ctx, launch.repo.Path, wtPath, branch)
+		err = fmt.Errorf("фактическая база worktree (%.7s) не совпадает с подтверждённой принятой основой (%.7s)", baseSHA, expectedSHA)
+		s.breaker.RecordFailure(err)
+		return err
+	}
 	if deskruntime.PathsTouchWebUI(d.Paths) {
 		deskruntime.ProvisionWorktreeNodeModules(ctx, launch.repo.Path, wtPath)
 	}

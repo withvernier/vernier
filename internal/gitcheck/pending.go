@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"vernier/internal/gitcheck/gitcmd"
 )
 
 const maxAncestorCacheEntries = 4096
@@ -123,20 +121,26 @@ func (r Repository) PendingOutside(ctx context.Context, result, target, base str
 	return true, nil
 }
 
-// VerifyAcceptedLineage verifies that commitSHA shares history with targetSHA
-// and that every commit in targetSHA..commitSHA is marked accepted.
+// VerifyAcceptedLineage verifies that commitSHA shares history with targetSHA,
+// merges cleanly against targetSHA without divergence conflicts, and that every
+// commit in targetSHA..commitSHA is marked accepted.
 func (r Repository) VerifyAcceptedLineage(ctx context.Context, targetSHA, commitSHA string, accepted map[string]bool) error {
 	if !shaPattern.MatchString(targetSHA) || !shaPattern.MatchString(commitSHA) {
 		return errors.New("не удалось подтвердить SHA для проверки истории принятой базы")
 	}
-	if err := r.CheckCommit(ctx, commitSHA); err != nil {
-		return err
+	checkRepo := r
+	if checkRepo.Branch == "" {
+		checkRepo.Branch = targetSHA
 	}
-	if _, err := r.cmd().MergeBase(ctx, targetSHA, commitSHA); err != nil {
-		if errors.Is(err, gitcmd.ErrNoMergeBase) {
-			return errors.New("кандидат базы не имеет общего предка с целевой веткой")
-		}
-		return errors.New("не удалось определить общий предок кандидата базы и целевой ветки")
+	d := checkRepo.CheckDivergence(ctx, targetSHA, commitSHA, commitSHA)
+	if d.Status == DivergenceUnverified {
+		return fmt.Errorf("не удалось проверить расхождение кандидата базы: %s", d.Reason)
+	}
+	if d.Status == DivergenceConflict {
+		return fmt.Errorf("конфликт кандидата базы с целевой веткой (%.7s): %s", targetSHA, strings.Join(d.Conflicts, ", "))
+	}
+	if d.Ahead == 0 && d.Behind > 0 {
+		return fmt.Errorf("кандидат базы устарел относительно целевой ветки (%.7s)", targetSHA)
 	}
 	list, err := r.git(ctx, "rev-list", "--topo-order", "--max-count=4097", commitSHA, "^"+targetSHA, "--")
 	if err != nil {

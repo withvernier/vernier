@@ -83,7 +83,18 @@ func CollectScheduleActiveRuns(tasks []deskclient.Task) ([]ScheduleActive, []Sch
 }
 
 func StackBaseForPart(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part) *ScheduleStackBase {
-	return schedule.StackBaseForPart(ctx, ToScheduleSnapshot(s), ToScheduleTask(t), ToSchedulePartSpec(p))
+	snap := ToScheduleSnapshot(s)
+	st := ToScheduleTask(t)
+	if st.Repo != "" {
+		if branch := strings.TrimSpace(st.Branch); branch != "" {
+			if repo, ok := snap.Repos[st.Repo]; ok {
+				repo.Branch = branch
+				snap.Repos[st.Repo] = repo
+			}
+		}
+	}
+	snap.LoadRepoDerivedPaths(ctx)
+	return schedule.StackBaseForPart(ctx, snap, st, ToSchedulePartSpec(p))
 }
 
 func CheckPartPathDrift(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part, stackBase *ScheduleStackBase, headCache TargetHeadCache) *ScheduleReason {

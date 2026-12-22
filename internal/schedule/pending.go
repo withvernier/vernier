@@ -18,6 +18,11 @@ type pendingResult struct {
 	base   string
 }
 
+type diffCacheKey struct {
+	base string
+	sha  string
+}
+
 type diffCacheEntry struct {
 	paths []string
 	ok    bool
@@ -31,7 +36,7 @@ type PendingIndex map[pendingTarget]*pendingGroup
 type pendingGroup struct {
 	results   []pendingResult
 	accepted  map[string]bool
-	diffCache map[string]diffCacheEntry
+	diffCache map[diffCacheKey]diffCacheEntry
 	check     func(string) (bool, error)
 }
 
@@ -52,7 +57,7 @@ func NewPendingIndex(tasks []Task) PendingIndex {
 			if g == nil {
 				g = &pendingGroup{
 					accepted:  map[string]bool{},
-					diffCache: map[string]diffCacheEntry{},
+					diffCache: map[diffCacheKey]diffCacheEntry{},
 				}
 				idx[key] = g
 			}
@@ -75,26 +80,39 @@ func NewPendingIndex(tasks []Task) PendingIndex {
 
 // PartReviewCheckout locates the submitted checkout branch and base for a task part.
 func PartReviewCheckout(t Task, p PartSpec, sha string) (branch, base string) {
-	for i := len(t.History) - 1; i >= 0; i-- {
-		r := t.History[i]
-		if r.Key != p.Key || r.Checkout == nil {
-			continue
-		}
-		if p.Request > 0 && r.ID == p.Request {
-			return strings.TrimSpace(r.Checkout.Branch), strings.TrimSpace(r.Checkout.Base)
-		}
-		if sha != "" && r.Commits[t.Repo] == sha {
-			return strings.TrimSpace(r.Checkout.Branch), strings.TrimSpace(r.Checkout.Base)
+	if p.Request > 0 {
+		for _, r := range t.History {
+			if r.Key == p.Key && r.Checkout != nil && r.ID == p.Request {
+				return strings.TrimSpace(r.Checkout.Branch), strings.TrimSpace(r.Checkout.Base)
+			}
 		}
 	}
-	return "", ""
+	if sha == "" {
+		return "", ""
+	}
+	var best *Checkout
+	var bestID int64
+	for _, r := range t.History {
+		if r.Key != p.Key || r.Checkout == nil || r.Commits[t.Repo] != sha {
+			continue
+		}
+		if best == nil || r.ID > bestID {
+			best = r.Checkout
+			bestID = r.ID
+		}
+	}
+	if best == nil {
+		return "", ""
+	}
+	return strings.TrimSpace(best.Branch), strings.TrimSpace(best.Base)
 }
 
 func (g *pendingGroup) effectivePaths(ctx context.Context, s Snapshot, t Task, res pendingResult) []string {
 	if res.state != "accepted" {
 		return res.paths
 	}
-	if entry, ok := g.diffCache[res.owner.SHA]; ok {
+	cacheKey := diffCacheKey{base: res.base, sha: res.owner.SHA}
+	if entry, ok := g.diffCache[cacheKey]; ok {
 		if entry.ok {
 			return entry.paths
 		}
@@ -102,16 +120,16 @@ func (g *pendingGroup) effectivePaths(ctx context.Context, s Snapshot, t Task, r
 	}
 	repoPath := s.Repos[t.Repo].Path
 	if repoPath == "" {
-		g.diffCache[res.owner.SHA] = diffCacheEntry{ok: false}
+		g.diffCache[cacheKey] = diffCacheEntry{ok: false}
 		return res.paths
 	}
 	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
 	paths, err := r.CommitChangedPaths(ctx, res.base, res.owner.SHA)
-	if err != nil {
-		g.diffCache[res.owner.SHA] = diffCacheEntry{ok: false}
+	if err != nil || len(paths) == 0 {
+		g.diffCache[cacheKey] = diffCacheEntry{ok: false}
 		return res.paths
 	}
-	g.diffCache[res.owner.SHA] = diffCacheEntry{paths: paths, ok: true}
+	g.diffCache[cacheKey] = diffCacheEntry{paths: paths, ok: true}
 	return paths
 }
 
@@ -187,6 +205,9 @@ func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t 
 		comparePaths := g.effectivePaths(ctx, s, t, res)
 		paths := NonDerivedOverlappingPaths(p.Paths, comparePaths, derived)
 		if len(paths) == 0 {
+			continue
+		}
+		if res.state == "accepted" && sbCheck.covers(ctx, o.SHA) {
 			continue
 		}
 		if g.check == nil {

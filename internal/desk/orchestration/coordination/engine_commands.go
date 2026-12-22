@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,6 +47,13 @@ func (r engineDispatchRuntime) TryResume(
 
 func (engineDispatchRuntime) ReportErr(op string, err error, ignored ...error) {
 	pgops.LogNonFatalErr(op, err, ignored...)
+}
+
+func (r engineDispatchRuntime) ProjectKey() string {
+	if r.engine == nil || r.engine.app == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.engine.app.Project)
 }
 
 func (c *Engine) UpdateMode(ctx context.Context, req CoordinatorModeRequest) (CoordinatorStatusResponse, error) {
@@ -225,13 +233,12 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	if !ok {
 		return CoordinatorDispatch{}, deskkit.Problem(fmt.Sprintf("Профиль CLI-агента %q не найден", profileID))
 	}
-	created, err := q.CoordinatorInsertQueuedRetry(ctx, dbgen.CoordinatorInsertQueuedRetryParams{
-		TaskID: prev.TaskID, TaskKey: prev.TaskKey, TaskTitle: prev.TaskTitle, PartKey: prev.PartKey,
-		PlanVersion: prev.PlanVersion, Repo: prev.Repo, Priority: prev.Priority, ProfileID: resolvedID,
-		Holder: coord.Holder(resolvedID, prev.TaskKey, prev.PartKey), BaseRef: prev.BaseRef,
-		StackBasePart: prev.StackBasePart, StackBaseBranch: prev.StackBaseBranch, StackBaseSha: prev.StackBaseSha,
-		TriggerEvent: "retry", TriggerRev: prev.TriggerRev, Paths: prev.Paths,
-	})
+	retryParams := c.buildRetryDispatchParams(ctx, prev, resolvedID)
+	repoKey := strings.TrimSpace(retryParams.Repo)
+	if repoKey == "" || (c.app.Project != "" && repoKey != c.app.Project) {
+		return CoordinatorDispatch{}, deskkit.Problem("Повтор запуска недоступен: задача не привязана к репозиторию рабочего проекта")
+	}
+	created, err := q.CoordinatorInsertQueuedRetry(ctx, retryParams)
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
@@ -241,6 +248,68 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	rev, _ := q.GetDeskRev(ctx)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return MapDispatchRow(created), nil
+}
+
+func (c *Engine) buildRetryDispatchParams(ctx context.Context, prev dbgen.CoordinatorDispatch, resolvedID string) dbgen.CoordinatorInsertQueuedRetryParams {
+	params := dbgen.CoordinatorInsertQueuedRetryParams{
+		TaskID: prev.TaskID, TaskKey: prev.TaskKey, TaskTitle: prev.TaskTitle, PartKey: prev.PartKey,
+		PlanVersion: prev.PlanVersion, Repo: prev.Repo, Priority: prev.Priority, ProfileID: resolvedID,
+		Holder: coord.Holder(resolvedID, prev.TaskKey, prev.PartKey), BaseRef: prev.BaseRef,
+		StackBasePart: prev.StackBasePart, StackBaseBranch: prev.StackBaseBranch, StackBaseSha: prev.StackBaseSha,
+		TriggerEvent: "retry", TriggerRev: prev.TriggerRev, Paths: prev.Paths,
+	}
+	snap, err := c.LoadScheduleSnapshot(ctx)
+	if err != nil {
+		return params
+	}
+	task, part, ok := findRetryTaskPart(snap, prev)
+	if !ok {
+		return params
+	}
+	if deskkit.IsUUID(task.ID) {
+		idCopy := task.ID
+		params.TaskID = &idCopy
+	}
+	params.TaskTitle = task.Title
+	params.PlanVersion = task.Plan
+	params.Repo = task.Repo
+	params.Priority = int32((schedule.Part{Title: task.Title, Priority: task.Priority}).PriorityTier())
+	params.TriggerRev = snap.Rev
+	pathsJSON, mErr := json.Marshal(part.Paths)
+	pgops.LogNonFatalErr("coordinator.retry_marshal_paths", mErr)
+	if len(pathsJSON) == 0 {
+		pathsJSON = []byte("[]")
+	}
+	params.Paths = pathsJSON
+	params.BaseRef = task.Branch
+	params.StackBasePart, params.StackBaseBranch, params.StackBaseSha = "", "", ""
+	if sb := schedule.StackBaseForPart(ctx, snap, task, part); sb != nil {
+		params.StackBasePart, params.StackBaseBranch, params.StackBaseSha = sb.Part, sb.Branch, sb.SHA
+		if sb.SHA != "" {
+			params.BaseRef = sb.SHA
+		} else if sb.Branch != "" {
+			params.BaseRef = sb.Branch
+		}
+	}
+	return params
+}
+
+func findRetryTaskPart(snap schedule.Snapshot, prev dbgen.CoordinatorDispatch) (schedule.Task, schedule.PartSpec, bool) {
+	wantID := ""
+	if prev.TaskID != nil {
+		wantID = strings.TrimSpace(*prev.TaskID)
+	}
+	wantKey := strings.TrimSpace(prev.TaskKey)
+	for _, t := range snap.Tasks {
+		if (wantID != "" && t.ID == wantID) || (wantKey != "" && t.Key() == wantKey) {
+			for _, p := range t.Parts {
+				if p.Key == prev.PartKey {
+					return t, p, true
+				}
+			}
+		}
+	}
+	return schedule.Task{}, schedule.PartSpec{}, false
 }
 
 func (c *Engine) stopAll(ctx context.Context) (CoordinatorStatusResponse, error) {

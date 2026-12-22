@@ -3,6 +3,7 @@ package runners
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 const runnerMaxPromptRunes = 4000
@@ -139,9 +141,20 @@ func (a *Service) Launch(ctx context.Context, host string, req RunnerLaunchReque
 		return RunnerSession{}, deskkit.Problem("Репозиторий рабочего проекта не подключен")
 	}
 
-	wtPath, branch, baseSHA, err := deskruntime.CreateRunnerWorktree(ctx, repo, taskKey, part, preset)
+	sb := a.resolveRunnerStackBase(ctx, q, repo, taskID, part)
+	baseRef := repo.Branch
+	expectedBaseSHA := ""
+	if sb != nil && strings.TrimSpace(sb.SHA) != "" {
+		expectedBaseSHA = strings.TrimSpace(sb.SHA)
+		baseRef = expectedBaseSHA
+	}
+	wtPath, branch, baseSHA, err := deskruntime.CreateRunnerWorktree(ctx, repo, taskKey, part, preset, baseRef)
 	if err != nil {
 		return RunnerSession{}, err
+	}
+	if expectedBaseSHA != "" && baseSHA != expectedBaseSHA {
+		deskruntime.CleanupRunnerWorktreeContext(ctx, repo.Path, wtPath, branch)
+		return RunnerSession{}, deskkit.Problem(fmt.Sprintf("фактическая база worktree (%.7s) не совпадает с подтверждённой принятой основой (%.7s)", baseSHA, expectedBaseSHA))
 	}
 	rev := req.Rev
 	if rev <= 0 {
@@ -250,12 +263,9 @@ func (a *Service) ResolveRunnerTask(ctx context.Context, rawTask string) (taskID
 		return trimmed, fmt.Sprintf("VRN-%d", deskkit.RunTaskNumber(numPtr)), nil
 	}
 	upper := strings.ToUpper(trimmed)
-	if !planning.IsTask(upper) {
-		return "", "", deskkit.Problem("Некорректный идентификатор задачи (ожидается VRN-N или UUID)")
-	}
-	num, convErr := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
-	if convErr != nil || num <= 0 {
-		return "", "", deskkit.Problem("Некорректный номер задачи")
+	num, ok := parseRunnerTaskKey(upper)
+	if !ok {
+		return "", "", deskkit.Problem("Некорректный идентификатор задачи (ожидается PREFIX-N или UUID)")
 	}
 	n32 := int32(num)
 	row, rowErr := q.WorkGetTaskForCloseByNumber(ctx, &n32)
@@ -265,7 +275,90 @@ func (a *Service) ResolveRunnerTask(ctx context.Context, rawTask string) (taskID
 	if rowErr != nil {
 		return "", "", rowErr
 	}
-	return row.ID, fmt.Sprintf("VRN-%d", num), nil
+	return row.ID, upper, nil
+}
+
+func parseRunnerTaskKey(upper string) (int, bool) {
+	if !planning.IsTask(upper) {
+		return 0, false
+	}
+	dash := strings.IndexByte(upper, '-')
+	if dash <= 0 || dash >= len(upper)-1 {
+		return 0, false
+	}
+	num, err := strconv.Atoi(upper[dash+1:])
+	if err != nil || num <= 0 {
+		return 0, false
+	}
+	return num, true
+}
+
+func (a *Service) resolveRunnerStackBase(ctx context.Context, q *dbgen.Queries, repo gitcheck.Repository, taskID, part string) *schedule.StackBase {
+	detail, err := q.MailGetTaskDetailJSON(ctx, dbgen.MailGetTaskDetailJSONParams{TaskID: taskID})
+	if err != nil || len(detail.Task) == 0 {
+		return nil
+	}
+	var task schedule.Task
+	if err := json.Unmarshal(detail.Task, &task); err != nil {
+		return nil
+	}
+	if task.Repo == "" {
+		task.Repo = repo.Key
+	}
+	if task.Branch == "" {
+		task.Branch = repo.Branch
+	}
+	var targetPart schedule.PartSpec
+	found := false
+	for _, p := range task.Parts {
+		if p.Key == part {
+			targetPart = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	tasks := []schedule.Task{task}
+	if rows, pErr := q.CandidateListPendingParts(ctx, dbgen.CandidateListPendingPartsParams{Repo: repo.Key, Branch: repo.Branch}); pErr == nil {
+		tasks = appendPendingPeerTasks(tasks, task.ID, repo.Key, repo.Branch, rows)
+	}
+	snap := schedule.Snapshot{
+		Rev:   detail.Rev,
+		Repos: map[string]schedule.Repo{repo.Key: {Path: repo.Path, Branch: repo.Branch}},
+		Tasks: tasks,
+	}
+	snap.LoadRepoDerivedPaths(ctx)
+	return schedule.StackBaseForPart(ctx, snap, task, targetPart)
+}
+
+func appendPendingPeerTasks(tasks []schedule.Task, selfTaskID, repoKey, branch string, rows []dbgen.CandidateListPendingPartsRow) []schedule.Task {
+	byTask := make(map[string]int)
+	for _, row := range rows {
+		if row.TaskID == selfTaskID || strings.TrimSpace(row.Sha) == "" {
+			continue
+		}
+		idx, ok := byTask[row.TaskID]
+		if !ok {
+			idx = len(tasks)
+			byTask[row.TaskID] = idx
+			tasks = append(tasks, schedule.Task{
+				ID:      row.TaskID,
+				Number:  int64(deskkit.RunTaskNumber(row.Number)),
+				Repo:    repoKey,
+				Branch:  branch,
+				Verdict: "approve",
+			})
+		}
+		tasks[idx].Parts = append(tasks[idx].Parts, schedule.PartSpec{
+			Key:     row.Part,
+			State:   row.State,
+			Commits: map[string]string{repoKey: row.Sha},
+			Due:     []string{repoKey},
+		})
+	}
+	return tasks
 }
 
 // RunnerPresetInfo preserves the Desk API for available runner presets.

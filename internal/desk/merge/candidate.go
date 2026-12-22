@@ -100,10 +100,6 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 	if err != nil {
 		return d, deskkit.Problem(c.Part + ": " + err.Error())
 	}
-	effectiveScope := scope
-	if submitting && c.SHA != "" && hasOtherPendingParts(parts, c) {
-		effectiveScope = AcceptedCommitPaths(ctx, r, d.TargetSHA, c.SHA, scope)
-	}
 	// Only a start may share generated outputs. Submissions still compare
 	// the actual changed files, including those outputs. Pin the policy to
 	// the same target commit as the divergence check and fail closed.
@@ -120,9 +116,10 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		if p.task == c.Task && p.part == c.Part {
 			continue
 		}
-		paths := schedule.NonDerivedOverlappingPaths(effectiveScope, p.paths, derived)
-		if len(paths) == 0 {
-			continue
+		if !submitting {
+			if len(schedule.NonDerivedOverlappingPaths(scope, p.paths, derived)) == 0 {
+				continue
+			}
 		}
 		outside, err := r.PendingOutside(ctx, p.sha, d.TargetSHA, c.SHA)
 		if err != nil {
@@ -131,12 +128,19 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		if !outside {
 			continue
 		}
+		candScope := scope
+		if submitting && c.SHA != "" {
+			candBase := resolveDeltaBase(ctx, r, d.TargetSHA, p.sha, c.SHA, accepted)
+			candScope = commitDiffPaths(ctx, r, candBase, c.SHA, scope)
+		}
+		peerScope := p.paths
 		if p.state == "accepted" {
-			actual := AcceptedCommitPaths(ctx, r, d.TargetSHA, p.sha, p.paths)
-			paths = schedule.NonDerivedOverlappingPaths(effectiveScope, actual, derived)
-			if len(paths) == 0 {
-				continue
-			}
+			peerBase := resolveDeltaBase(ctx, r, d.TargetSHA, c.SHA, p.sha, accepted)
+			peerScope = commitDiffPaths(ctx, r, peerBase, p.sha, p.paths)
+		}
+		paths := schedule.NonDerivedOverlappingPaths(candScope, peerScope, derived)
+		if len(paths) == 0 {
+			continue
 		}
 		return d, deskkit.Problem(fmt.Sprintf("%s: пересечение с VRN-%d %s. Коммит %.7s. %s Дождитесь включения результата или уточните область работы.", c.Part, p.number, p.part, p.sha, OverlapReason(paths)))
 	}
@@ -162,9 +166,56 @@ func AcceptedCommitPaths(ctx context.Context, r gitcheck.Repository, targetSHA, 
 	if !isGitObjectID(targetSHA) || !isGitObjectID(commitSHA) || strings.TrimSpace(r.Path) == "" {
 		return declared
 	}
+	baseSHA := gitMergeBase(ctx, r.Path, targetSHA, commitSHA)
+	if baseSHA == "" {
+		return declared
+	}
+	return commitDiffPaths(ctx, r, baseSHA, commitSHA, declared)
+}
+
+func resolveDeltaBase(ctx context.Context, r gitcheck.Repository, targetSHA, otherSHA, subjectSHA string, accepted map[string]bool) string {
+	if !isGitObjectID(targetSHA) || !isGitObjectID(subjectSHA) || strings.TrimSpace(r.Path) == "" {
+		return ""
+	}
+	mbTarget := gitMergeBase(ctx, r.Path, targetSHA, subjectSHA)
+	if mbTarget == "" {
+		return ""
+	}
+	if !isGitObjectID(otherSHA) || otherSHA == targetSHA {
+		return mbTarget
+	}
+	mbOther := gitMergeBase(ctx, r.Path, otherSHA, subjectSHA)
+	if mbOther == "" || mbOther == mbTarget || mbOther == subjectSHA {
+		return mbTarget
+	}
+	if mbOther != targetSHA && !accepted[mbOther] && !r.Contains(ctx, mbOther, targetSHA) {
+		return mbTarget
+	}
+	if r.Contains(ctx, mbTarget, mbOther) {
+		return mbOther
+	}
+	return mbTarget
+}
+
+func gitMergeBase(ctx context.Context, repoPath, a, b string) string {
+	baseRaw, err := RunReadOnlyGit(ctx, repoPath, "merge-base", a, b)
+	if err != nil {
+		return ""
+	}
+	baseSHA := strings.TrimSpace(baseRaw)
+	if !isGitObjectID(baseSHA) {
+		return ""
+	}
+	return baseSHA
+}
+
+func commitDiffPaths(ctx context.Context, r gitcheck.Repository, baseSHA, commitSHA string, declared []string) []string {
+	if !isGitObjectID(baseSHA) || !isGitObjectID(commitSHA) || strings.TrimSpace(r.Path) == "" {
+		return declared
+	}
 	key := acceptedDiffCacheKey{
 		repoPath:  r.Path,
-		targetSHA: targetSHA,
+		targetSHA: baseSHA,
 		commitSHA: commitSHA,
 	}
 	acceptedDiffCache.mu.RLock()
@@ -174,14 +225,6 @@ func AcceptedCommitPaths(ctx context.Context, r gitcheck.Repository, targetSHA, 
 	}
 	acceptedDiffCache.mu.RUnlock()
 
-	baseRaw, err := RunReadOnlyGit(ctx, r.Path, "merge-base", targetSHA, commitSHA)
-	if err != nil {
-		return declared
-	}
-	baseSHA := strings.TrimSpace(baseRaw)
-	if !isGitObjectID(baseSHA) {
-		return declared
-	}
 	raw, err := RunReadOnlyGit(ctx, r.Path,
 		"diff", "--name-only", "-z", "--no-renames",
 		"--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none",

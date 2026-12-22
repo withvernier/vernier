@@ -1,8 +1,16 @@
 package runners
 
 import (
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+
+	"vernier/internal/desk/dbgen"
+	deskruntime "vernier/internal/desk/runtime"
+	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 func TestShutdownBeforeLaunchClosesOnlyOwnedManager(t *testing.T) {
@@ -33,5 +41,87 @@ func TestConcurrentFirstUseAndShutdown(t *testing.T) {
 	wg.Wait()
 	if !m.processManager().Closed() {
 		t.Fatal("a late first use reopened a stopped manager")
+	}
+}
+
+func TestParseRunnerTaskKeySupportsCustomPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		key     string
+		wantNum int
+		wantOK  bool
+	}{
+		{"VRN-42", 42, true},
+		{"PROJ-7", 7, true},
+		{"AB12-999", 999, true},
+		{"VRN-0", 0, false},
+		{"NOHYPHEN", 0, false},
+		{"VRN-abc", 0, false},
+	} {
+		num, ok := parseRunnerTaskKey(tc.key)
+		if ok != tc.wantOK || num != tc.wantNum {
+			t.Errorf("parseRunnerTaskKey(%q) = (%d, %v), want (%d, %v)", tc.key, num, ok, tc.wantNum, tc.wantOK)
+		}
+	}
+}
+
+func TestCreateRunnerWorktreeSupportsStackBaseAndFallback(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = root
+		cmd.Env = deskruntime.RunnerGitEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "main base")
+	mainHead := git("rev-parse", "HEAD")
+	git("checkout", "-b", "feat/r1")
+	git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "r1 accepted")
+	r1SHA := git("rev-parse", "HEAD")
+	git("checkout", "main")
+
+	repo := gitcheck.Repository{Key: "repo", Path: root, Branch: "main"}
+	wt1, br1, sha1, err := deskruntime.CreateRunnerWorktree(t.Context(), repo, "PROJ-7", "R2", "codex", r1SHA)
+	if err != nil {
+		t.Fatalf("stacked CreateRunnerWorktree: %v", err)
+	}
+	t.Cleanup(func() { deskruntime.CleanupRunnerWorktree(root, wt1, br1) })
+	if sha1 != r1SHA {
+		t.Fatalf("stacked baseSHA = %q, want %q", sha1, r1SHA)
+	}
+
+	wt2, br2, sha2, err := deskruntime.CreateRunnerWorktree(t.Context(), repo, "PROJ-7", "R3", "codex", "")
+	if err != nil {
+		t.Fatalf("fallback CreateRunnerWorktree: %v", err)
+	}
+	t.Cleanup(func() { deskruntime.CleanupRunnerWorktree(root, wt2, br2) })
+	if sha2 != mainHead {
+		t.Fatalf("fallback baseSHA = %q, want %q", sha2, mainHead)
+	}
+}
+
+func TestAppendPendingPeerTasksExcludesSelfAndGroupsPeers(t *testing.T) {
+	n2 := int32(2)
+	tasks := appendPendingPeerTasks(
+		[]schedule.Task{{ID: "self", Number: 1}},
+		"self",
+		"repo",
+		"main",
+		[]dbgen.CandidateListPendingPartsRow{
+			{TaskID: "self", Part: "R1", State: "accepted", Sha: "aaaa"},
+			{TaskID: "peer", Number: &n2, Part: "R1", State: "review", Sha: "bbbb"},
+			{TaskID: "peer", Number: &n2, Part: "R2", State: "accepted", Sha: "cccc"},
+		},
+	)
+	if len(tasks) != 2 || tasks[1].ID != "peer" || len(tasks[1].Parts) != 2 {
+		t.Fatalf("unexpected peer tasks: %+v", tasks)
 	}
 }
