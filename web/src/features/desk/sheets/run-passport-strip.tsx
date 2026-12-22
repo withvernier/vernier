@@ -223,6 +223,28 @@ function shaPrefixMatch(a: string, b: string): boolean {
   return Boolean(a && b && (a === b || a.startsWith(b) || b.startsWith(a)));
 }
 
+function candidateMatchesSha(candidate: FactSheetCandidate, targetSha: string): boolean {
+  return candidate.shas.some((sha) => shaPrefixMatch(sha, targetSha));
+}
+
+function isCandidateCompatible(
+  candidate: FactSheetCandidate,
+  targetRequestId: number,
+  targetSha: string,
+  targetPartKey: string,
+): boolean {
+  if (targetRequestId > 0 && candidate.requestId > 0 && candidate.requestId !== targetRequestId) {
+    return false;
+  }
+  if (targetSha && candidate.shas.length > 0 && !candidateMatchesSha(candidate, targetSha)) {
+    return false;
+  }
+  if (targetPartKey && candidate.partKey && candidate.partKey !== targetPartKey) {
+    return false;
+  }
+  return true;
+}
+
 export function extractEntityFactSheet(
   entity: StreamEntity,
   opts: {
@@ -244,24 +266,25 @@ export function extractEntityFactSheet(
   const targetSha = normalizeKey(opts.commitSha);
   const targetPartKey = normalizeKey(opts.partKey);
   const hasExplicitTarget = Boolean(targetRequestId > 0 || targetSha || targetPartKey);
+  const eligible = hasExplicitTarget
+    ? candidates.filter((c) =>
+        isCandidateCompatible(c, targetRequestId, targetSha, targetPartKey),
+      )
+    : candidates;
 
   if (targetRequestId > 0) {
-    const byRequest = candidates.find((c) => c.requestId === targetRequestId);
+    const byRequest = eligible.find((c) => c.requestId === targetRequestId);
     if (byRequest) return byRequest.sheet;
   }
   if (targetSha) {
-    const shaMatches = candidates.filter(
-      (c) =>
-        c.shas.some((sha) => shaPrefixMatch(sha, targetSha)) &&
-        (!targetPartKey || !c.partKey || c.partKey === targetPartKey),
-    );
+    const shaMatches = eligible.filter((c) => candidateMatchesSha(c, targetSha));
     const bySha = targetPartKey
       ? (shaMatches.find((c) => c.partKey === targetPartKey) ?? shaMatches[0])
       : shaMatches[0];
     if (bySha) return bySha.sheet;
   }
-  if (targetPartKey) {
-    const byPart = candidates.find((c) => c.partKey === targetPartKey);
+  if (targetPartKey && targetRequestId === 0 && !targetSha) {
+    const byPart = eligible.find((c) => c.partKey === targetPartKey);
     if (byPart) return byPart.sheet;
   }
   if (hasExplicitTarget) return null;

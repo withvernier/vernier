@@ -576,4 +576,19 @@ describe("Multi-part result coherence and part switcher (VRN-961)", () => {
       })?.summary?.unwired_exports,
     ).toBe(8);
   });
+
+  it("rejects previous attempt fact_sheet for the same part on requestId/SHA mismatch (VRN-974 Q10)", () => {
+    const entity = { ...makeResultEntity(), history: [], parts: [] };
+    const sha = "a".repeat(40);
+    const r1 = { id: 11, key: "R1", commits: { repo: sha } };
+    const old = { id: 9, key: "R1", commits: { repo: "d".repeat(40) }, fact_sheet: { summary: { unwired_exports: 8 } } };
+    const pick = (history: unknown[], parts: unknown[] = []) =>
+      extractEntityFactSheet(entity, { requestId: 11, partKey: "R1", commitSha: sha, rawTask: { history, parts } })?.summary?.unwired_exports ?? null;
+
+    expect(pick([r1, old])).toBeNull();
+    expect(pick([old, r1])).toBeNull();
+    expect(pick([r1, { ...old, key: "R2" }])).toBeNull();
+    expect(pick([r1, old], [{ request: 11, key: "R1", fact_sheet: { summary: { unwired_exports: 1 } } }])).toBe(1);
+    expect(extractEntityFactSheet(entity, { partKey: "R1", rawTask: { history: [old] } })?.summary?.unwired_exports).toBe(8);
+  });
 });
