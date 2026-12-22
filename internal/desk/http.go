@@ -433,13 +433,15 @@ func serverPolicyContextMiddleware(a *App, next http.Handler) http.Handler {
 }
 
 func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handler) http.Handler {
-	cfg := credentials(a).ServerConfig()
+	creds := credentials(a)
+	cfg := creds.ServerConfig()
 	policy := &routes.ServerPolicy{
 		Mode:                  string(cfg.NormalizedMode()),
 		PublicOrigin:          cfg.PublicOrigin,
 		RAGAllowedRoots:       cfg.RAGAllowedRoots,
 		RunnerAllowedBinaries: cfg.RunnerAllowedBinaries,
 		MCPAllowedOrigins:     cfg.MCPAllowedOrigins,
+		AuthProviders:         creds.OAuthProviderNames(),
 	}
 	return routes.SecurityMiddleware(routes.SecurityOptions{
 		Host:           host,
@@ -466,7 +468,7 @@ func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handl
 			return deskkit.Principal(resolveReviewArtifactImgPrincipal(a, r, h, Principal(p)))
 		},
 		CanAccess: func(p deskkit.Principal, method, path string) bool {
-			return reg.CanAccess(p.Role, method, path)
+			return reg.CanAccessPrincipal(p, method, path, cfg.IsRemote())
 		},
 		CheckFilesACL: true,
 	})

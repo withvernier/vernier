@@ -194,8 +194,8 @@ func (a *PRService) Preview(ctx context.Context, in *prPreviewInput) (prPreviewR
 }
 
 func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishResponse, error) {
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return prPublishResponse{}, deskkit.Forbidden("PR publish is restricted to operator.")
+	if !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge() {
+		return prPublishResponse{}, deskkit.Forbidden("PR publish is restricted to maintainer or admin.")
 	}
 	if a == nil || a.DB == nil {
 		return prPublishResponse{}, deskkit.ServiceUnavailable("Database unavailable.")
@@ -224,7 +224,7 @@ func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishRespo
 	}
 	createURL := gitcheck.BuildCreatePRURL(remoteInfo, source, target, title, description)
 
-	headSHA, pushErr := a.executePRPush(ctx, repo, source, target, mode)
+	headSHA, pushErr := a.executePRPush(ctx, repo, source, target, mode, remoteInfo)
 	if pushErr != nil {
 		return prPublishResponse{}, deskkit.BadGateway(pushErr.Error(), pushErr)
 	}
@@ -258,8 +258,8 @@ func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishRespo
 }
 
 func (a *PRService) Sync(ctx context.Context, rawBody []byte) (prSyncResponse, error) {
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return prSyncResponse{}, deskkit.Forbidden("PR sync is restricted to operator.")
+	if !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge() {
+		return prSyncResponse{}, deskkit.Forbidden("PR sync is restricted to maintainer or admin.")
 	}
 	if a == nil || a.DB == nil {
 		return prSyncResponse{}, deskkit.ServiceUnavailable("Database unavailable.")
@@ -369,7 +369,7 @@ func (a *PRService) preparePRPublishMetadata(
 	return title, description, remoteInfo, nil
 }
 
-func (a *PRService) executePRPush(ctx context.Context, repo gitcheck.Repository, source, target, mode string) (string, error) {
+func (a *PRService) executePRPush(ctx context.Context, repo gitcheck.Repository, source, target, mode string, remoteInfo gitcheck.PRRemoteInfo) (string, error) {
 	unlock, err := a.Lock(ctx, repo.Path)
 	if err != nil {
 		return "", err
@@ -379,9 +379,11 @@ func (a *PRService) executePRPush(ctx context.Context, repo gitcheck.Repository,
 	if push == nil {
 		push = gitcheck.PushBranch
 	}
+	scopedToken, _ := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host)
 	return push(ctx, repo, prDefaultRemote, source, gitcheck.PushBranchOptions{
 		Mode:         mode,
 		TargetBranch: target,
+		ScopedToken:  scopedToken,
 	})
 }
 
@@ -392,8 +394,20 @@ func (a *PRService) executePRSyncCheck(ctx context.Context, repo gitcheck.Reposi
 	}
 	defer unlock()
 
-	if err := gitcheck.FetchOrigin(ctx, repo, prDefaultRemote); err != nil {
-		return gitcheck.RemoteMergeStatus{}, err
+	var fetchErr error
+	if remoteInfo, err := gitcheck.DetectPRRemote(ctx, repo, prDefaultRemote); err == nil {
+		if tok, _ := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host); tok != "" {
+			fetchErr = gitcheck.FetchOriginWithOptions(ctx, repo, prDefaultRemote, gitcheck.FetchOriginOptions{
+				ScopedToken: tok,
+			})
+		} else {
+			fetchErr = gitcheck.FetchOrigin(ctx, repo, prDefaultRemote)
+		}
+	} else {
+		fetchErr = gitcheck.FetchOrigin(ctx, repo, prDefaultRemote)
+	}
+	if fetchErr != nil {
+		return gitcheck.RemoteMergeStatus{}, fetchErr
 	}
 	sha := strings.TrimSpace(savedSHA)
 	if sha == "" {

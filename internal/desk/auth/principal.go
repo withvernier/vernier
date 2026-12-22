@@ -126,6 +126,45 @@ func (a *Credentials) IsRemote() bool {
 	return a.ServerConfig().IsRemote()
 }
 
+// SetIdentityStore attaches a PostgreSQL-backed IdentityStore for DB sessions and scoped API tokens.
+func (a *Credentials) SetIdentityStore(store *IdentityStore) {
+	a.cfgMu.Lock()
+	a.identityStore = store
+	a.cfgMu.Unlock()
+}
+
+// IdentityStore returns the active IdentityStore, if configured.
+func (a *Credentials) IdentityStore() *IdentityStore {
+	a.cfgMu.RLock()
+	store := a.identityStore
+	a.cfgMu.RUnlock()
+	return store
+}
+
+// SetOAuthConfig overrides the OAuth2/OIDC provider configuration for this Desk instance.
+func (a *Credentials) SetOAuthConfig(cfg OAuthConfig) {
+	cp := cfg
+	a.cfgMu.Lock()
+	a.oauthCfg = &cp
+	a.cfgMu.Unlock()
+}
+
+// EffectiveOAuthConfig returns the explicit OAuthConfig if set, or loads it from VRN_OAUTH_* env vars.
+func (a *Credentials) EffectiveOAuthConfig() OAuthConfig {
+	a.cfgMu.RLock()
+	cfg := a.oauthCfg
+	a.cfgMu.RUnlock()
+	if cfg != nil {
+		return *cfg
+	}
+	return LoadOAuthConfigFromEnv()
+}
+
+// OAuthProviderNames returns the sorted list of enabled OAuth providers.
+func (a *Credentials) OAuthProviderNames() []string {
+	return a.EffectiveOAuthConfig().EnabledProviders()
+}
+
 func (a *Credentials) ExpectedSessionCookie(host string) string {
 
 	mac := hmac.New(sha256.New, a.sessionSecret)
@@ -220,7 +259,49 @@ func (a *Credentials) resolveBearerPrincipal(r *http.Request) (deskkit.Principal
 	if constantTimeEqual(tok, a.connectorToken) {
 		return deskkit.Principal{Role: RoleConnector, ID: "connector:token"}, true
 	}
+	if store := a.IdentityStore(); store != nil && IsScopedAPIToken(tok) {
+		if p, found, err := store.ResolveAPIToken(r.Context(), tok, r.Method, r.URL.Path); err == nil && found {
+			return p, true
+		}
+	}
 	return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}, true
+}
+
+func isSafeUserSessionRequest(r *http.Request, path string) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site == "cross-site" || site == "same-site" {
+		return false
+	}
+	if !strings.HasPrefix(path, "/api/") {
+		return site == "" || site == "none" || site == "same-origin"
+	}
+	if r.Method == http.MethodGet && (path == "/api/auth/me" || path == "/api/capabilities") {
+		return site == "" || site == "none" || site == "same-origin"
+	}
+	if path == "/api/events" || path == "/api/coordinator/chief/stream" || strings.HasSuffix(path, "/logs/stream") ||
+		(strings.HasPrefix(path, "/api/review-artifacts/") && strings.HasSuffix(path, "/content")) {
+		return site == "same-origin" || (site == "" && r.Header.Get("X-VRN-Desk") == "1")
+	}
+	return r.Header.Get("X-VRN-Desk") == "1" && (site == "same-origin" || site == "")
+}
+
+func (a *Credentials) resolveUserSessionPrincipal(r *http.Request, path string) (deskkit.Principal, bool) {
+	store := a.IdentityStore()
+	if store == nil {
+		return deskkit.Principal{}, false
+	}
+	c, err := r.Cookie(UserSessionCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return deskkit.Principal{}, false
+	}
+	if !isSafeUserSessionRequest(r, path) {
+		return deskkit.Principal{}, false
+	}
+	p, found, err := store.ResolveSession(r.Context(), c.Value)
+	if err != nil || !found {
+		return deskkit.Principal{}, false
+	}
+	return p, true
 }
 
 // ResolvePrincipal computes the caller's role strictly from verified transport credentials.
@@ -240,13 +321,18 @@ func (a *Credentials) ResolvePrincipal(r *http.Request, host string) deskkit.Pri
 		return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}
 	}
 
-	// 1. Bearer token authentication (operator.token, agent.token / VRN_AGENT_TOKEN, or connector.token).
+	// 1. Bearer token authentication (static tokens or DB-backed vrn_pat_/vrn_agt_/vrn_con_).
 	if p, hasAuthz := a.resolveBearerPrincipal(r); hasAuthz {
 		return p
 	}
 
-	// 2. Browser HttpOnly SameSite=Strict session cookie bound to host (port-scoped with legacy fallback).
-	if a.HasValidOperatorSessionCookie(r, host) {
+	// 2. DB-backed OAuth2/OIDC user session cookie (vrn_user_session).
+	if p, ok := a.resolveUserSessionPrincipal(r, path); ok {
+		return p
+	}
+
+	// 3. Local browser HttpOnly SameSite=Strict session cookie bound to host (local mode only).
+	if !remote && a.HasValidOperatorSessionCookie(r, host) {
 		site := r.Header.Get("Sec-Fetch-Site")
 		if strings.HasPrefix(path, "/api/") {
 			if site == "same-origin" {
@@ -265,14 +351,14 @@ func (a *Credentials) ResolvePrincipal(r *http.Request, host string) deskkit.Pri
 		return deskkit.Principal{Role: RoleOperator, ID: "operator:session"}
 	}
 
-	// 3. Local agent CLI / hooks explicitly identifying as agent (forbidden in remote mode).
+	// 4. Local agent CLI / hooks explicitly identifying as agent (forbidden in remote mode).
 	if !remote && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-VRN-Actor")), "agent") {
 		if r.Header.Get("X-VRN-Desk") == "1" {
 			return deskkit.Principal{Role: RoleAgent, ID: "agent:local"}
 		}
 	}
 
-	// 4. Fail-closed: everything else (including bare X-VRN-Actor: operator or empty actor) is unknown.
+	// 5. Fail-closed: everything else (including bare X-VRN-Actor: operator or empty actor) is unknown.
 	return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}
 }
 
@@ -280,6 +366,8 @@ type Credentials struct {
 	authOnce                                  sync.Once
 	cfgMu                                     sync.RWMutex
 	serverCfg                                 ServerConfig
+	identityStore                             *IdentityStore
+	oauthCfg                                  *OAuthConfig
 	operatorToken, connectorToken, agentToken string
 	sessionSecret                             []byte
 }

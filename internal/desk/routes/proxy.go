@@ -18,6 +18,7 @@ type ServerPolicy struct {
 	RAGAllowedRoots       []string
 	RunnerAllowedBinaries []string
 	MCPAllowedOrigins     []string
+	AuthProviders         []string
 }
 
 // IsRemote reports whether the server is running in remote mode.
@@ -165,6 +166,7 @@ type CapabilitiesResponse struct {
 	LocalWorkspaceTools bool     `json:"local_workspace_tools"`
 	CanManageRunners    bool     `json:"can_manage_runners"`
 	CanBackup           bool     `json:"can_backup"`
+	CanAdmin            bool     `json:"can_admin"`
 	SyncCheckoutEnabled bool     `json:"sync_checkout_enabled"`
 	AuthRequired        bool     `json:"auth_required"`
 	AuthProviders       []string `json:"auth_providers" nullable:"false"`
@@ -172,24 +174,34 @@ type CapabilitiesResponse struct {
 
 // BuildCapabilities computes the thin-client capability payload for the active server policy and caller.
 func BuildCapabilities(policy ServerPolicy, p deskkit.Principal) CapabilitiesResponse {
+	providers := make([]string, 0, len(policy.AuthProviders))
+	for _, raw := range policy.AuthProviders {
+		if name := strings.TrimSpace(raw); name != "" {
+			providers = append(providers, name)
+		}
+	}
 	if policy.IsRemote() {
+		canAdmin := p.CanAdmin()
 		return CapabilitiesResponse{
 			Mode:                "remote",
 			LocalWorkspaceTools: false,
 			CanManageRunners:    false,
-			CanBackup:           p.IsOperator(),
+			CanBackup:           canAdmin,
+			CanAdmin:            canAdmin,
 			SyncCheckoutEnabled: false,
 			AuthRequired:        true,
-			AuthProviders:       []string{},
+			AuthProviders:       providers,
 		}
 	}
+	canAdmin := p.Role == deskkit.RoleUnknown || p.CanAdmin()
 	return CapabilitiesResponse{
 		Mode:                "local",
 		LocalWorkspaceTools: true,
 		CanManageRunners:    true,
 		CanBackup:           true,
+		CanAdmin:            canAdmin,
 		SyncCheckoutEnabled: true,
 		AuthRequired:        false,
-		AuthProviders:       []string{},
+		AuthProviders:       providers,
 	}
 }

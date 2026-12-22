@@ -32,6 +32,9 @@ func newDeskRouteRegistry() *RouteRegistry {
 	reg.MustRegisterMux("http-registry", func(mux *http.ServeMux, a *App) {
 		mux.HandleFunc("GET "+httpRegistryPath, func(w http.ResponseWriter, r *http.Request) { handleHTTPRegistry(a, w, r) })
 	})
+	reg.MustRegisterMux("auth", func(mux *http.ServeMux, a *App) {
+		auth.RegisterAuthMux(mux, credentials(a))
+	})
 	registerCoreFeatureRoutes(reg)
 	registerMetricsFeatureRoutes(reg)
 	registerRetrievalFeatureRoutes(reg)
@@ -95,10 +98,12 @@ type PrincipalRole = deskkit.PrincipalRole
 // Principal keeps Desk principal helpers compatible with callers in package desk.
 type Principal deskkit.Principal
 
-func (p Principal) IsOperator() bool     { return deskkit.Principal(p).IsOperator() }
-func (p Principal) IsAgent() bool        { return deskkit.Principal(p).IsAgent() }
-func (p Principal) IsConnector() bool    { return deskkit.Principal(p).IsConnector() }
-func (p Principal) CommandActor() string { return deskkit.Principal(p).CommandActor() }
+func (p Principal) IsOperator() bool       { return deskkit.Principal(p).IsOperator() }
+func (p Principal) IsAgent() bool          { return deskkit.Principal(p).IsAgent() }
+func (p Principal) IsConnector() bool      { return deskkit.Principal(p).IsConnector() }
+func (p Principal) CanAdmin() bool         { return deskkit.Principal(p).CanAdmin() }
+func (p Principal) CanReviewOrMerge() bool { return deskkit.Principal(p).CanReviewOrMerge() }
+func (p Principal) CommandActor() string   { return deskkit.Principal(p).CommandActor() }
 
 const (
 	RoleOperator  = deskkit.RoleOperator
@@ -125,13 +130,29 @@ func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
 }
 func NormalizePublicURL(raw string) (string, string, error) { return auth.NormalizePublicURL(raw) }
 func ParseCSVList(raw string) []string                      { return auth.ParseCSVList(raw) }
-func ConfigureServer(a *App, cfg ServerConfig)              { credentials(a).SetServerConfig(cfg) }
-func AgentToken(a *App) string                              { return credentials(a).AgentToken() }
+func ConfigureServer(a *App, cfg ServerConfig)    { credentials(a).SetServerConfig(cfg) }
+func ConfigureOAuth(a *App, cfg auth.OAuthConfig) { credentials(a).SetOAuthConfig(cfg) }
+func AgentToken(a *App) string                    { return credentials(a).AgentToken() }
 
 const operatorSessionCookieName = auth.OperatorSessionCookieName
 
+func projectIDForIdentity(a *App) string {
+	if a == nil {
+		return ""
+	}
+	if a.identity.ProjectID != "" {
+		return a.identity.ProjectID
+	}
+	return a.project
+}
+
 func credentials(a *App) *auth.Credentials {
 	a.auth.EnsureAuth(a.authRoot)
+	if a.db != nil && a.auth.IdentityStore() == nil {
+		a.auth.SetIdentityStore(auth.NewIdentityStore(a.db, func() string {
+			return projectIDForIdentity(a)
+		}))
+	}
 	return &a.auth
 }
 func (a *App) OperatorToken() string  { return credentials(a).OperatorToken() }

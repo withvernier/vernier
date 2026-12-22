@@ -83,10 +83,11 @@ func (e *Autonomy) overrideDecision(ctx context.Context, req CoordinatorAutonomy
 		overriddenTaskID, overriddenLetterID = taskID, letterID
 	}
 
+	actorID := autonomyActorForPrincipal(ctx)
 	updated, err := q.AutonomyMarkOverridden(ctx, dbgen.AutonomyMarkOverriddenParams{
 		ID:             entry.ID,
 		OverrideReason: reason,
-		OverrideActor:  "operator",
+		OverrideActor:  actorID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AutonomyAuditEntry{}, errAutonomyConflict
@@ -102,7 +103,7 @@ func (e *Autonomy) overrideDecision(ctx context.Context, req CoordinatorAutonomy
 	if cardID > 0 {
 		if card, cErr := q.CoordinatorCardMarkOverridden(ctx, dbgen.CoordinatorCardMarkOverriddenParams{
 			ID:           cardID,
-			DecidedBy:    "operator",
+			DecidedBy:    actorID,
 			DecisionNote: reason,
 		}); cErr == nil {
 			rev, _ := q.GetDeskRev(ctx)
@@ -180,7 +181,7 @@ func (e *Autonomy) applyOperatorQuestionOverride(ctx context.Context, letterID i
 	}
 	taskID, err := q.QuestionOverrideAnswer(ctx, dbgen.QuestionOverrideAnswerParams{
 		Answer:     answer,
-		AnsweredBy: "operator",
+		AnsweredBy: autonomyActorForPrincipal(ctx),
 		LetterID:   letterID,
 	})
 	if err != nil {
@@ -195,14 +196,47 @@ func (e *Autonomy) applyOperatorQuestionOverride(ctx context.Context, letterID i
 	return taskID, nil
 }
 
+func autonomyActorForPrincipal(ctx context.Context) string {
+	p := deskkit.PrincipalFromContext(ctx)
+	if strings.TrimSpace(p.ActorID) != "" {
+		return p.CommandActor()
+	}
+	return "operator"
+}
+
+func revertGitAuthorEnv(ctx context.Context) []string {
+	env := merge.ScratchGitEnv("", "", "")
+	p := deskkit.PrincipalFromContext(ctx)
+	name := sanitizeRevertGitIdentity(p.GitName)
+	email := sanitizeRevertGitIdentity(p.GitEmail)
+	if name == "" {
+		name = sanitizeRevertGitIdentity(p.DisplayName)
+	}
+	if name != "" && email != "" {
+		env = append(env,
+			"GIT_AUTHOR_NAME="+name,
+			"GIT_AUTHOR_EMAIL="+email,
+			"GIT_COMMITTER_NAME=Vernier Desk",
+			"GIT_COMMITTER_EMAIL=vrn-desk@local",
+		)
+	}
+	return env
+}
+
+func sanitizeRevertGitIdentity(raw string) string {
+	clean := strings.NewReplacer("\r", " ", "\n", " ", "\x00", "", "<", "", ">", "").Replace(raw)
+	return strings.TrimSpace(clean)
+}
+
 func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, preMergeSHA, mergedSHA string) (string, error) {
 	checkout, err := repo.CheckoutTarget(ctx)
 	if err != nil {
 		return "", err
 	}
+	gitEnv := revertGitAuthorEnv(ctx)
 	runGit := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo.Path}, args...)...)
-		cmd.Env = merge.ScratchGitEnv("", "", "")
+		cmd.Env = gitEnv
 		return cmd.CombinedOutput()
 	}
 	if checkout {

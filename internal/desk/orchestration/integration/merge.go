@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,6 +228,7 @@ func (a *Service) applyPendingMerge(ctx context.Context, repo gitcheck.Repositor
 			return mergeReceipt{}, err
 		}
 	}
+	plan = applyPrincipalMergeAuthor(ctx, plan)
 	requests, task, err := a.pendingMergeRequests(ctx, repo, input.Rev, plan.Commits, prep.expectedReqs)
 	if err != nil {
 		return mergeReceipt{}, mapMergeTimeoutErr(ctx, err)
@@ -276,6 +278,7 @@ func (a *Service) PrepareMerge(ctx context.Context, input MergeRequest, repo git
 		if !input.matches(p) {
 			continue
 		}
+		p = applyPrincipalMergeAuthor(ctx, p)
 		prep, err := pinMergePlan(snap, input.Rev, p)
 		if err != nil {
 			return empty, err
@@ -364,7 +367,7 @@ func (a *Service) prepareDerivedConflictMerge(ctx context.Context, repo gitcheck
 	if checkout != input.UpdateCheckout {
 		return empty, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
 	}
-	resolved := p
+	resolved := applyPrincipalMergeAuthor(ctx, p)
 	resolved.Conflicts, resolved.Warnings = nil, nil
 	resolved.MergeMode, resolved.UpdateCheckout, resolved.CanMerge = gitcheck.MergeModeThreeWay, checkout, true
 	suite, err := IntegrationSuite(ctx, repo, resolved, data)
@@ -556,4 +559,21 @@ func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA
 	}
 	_ = a.ObserveGit(ctx)
 	return revertedSHA, nil
+}
+
+func applyPrincipalMergeAuthor(ctx context.Context, plan gitcheck.Integration) gitcheck.Integration {
+	p := deskkit.PrincipalFromContext(ctx)
+	if strings.TrimSpace(plan.AuthorName) == "" {
+		if name := strings.TrimSpace(p.GitName); name != "" {
+			plan.AuthorName = name
+		} else if name := strings.TrimSpace(p.DisplayName); name != "" {
+			plan.AuthorName = name
+		}
+	}
+	if strings.TrimSpace(plan.AuthorEmail) == "" {
+		if email := strings.TrimSpace(p.GitEmail); email != "" {
+			plan.AuthorEmail = email
+		}
+	}
+	return plan
 }

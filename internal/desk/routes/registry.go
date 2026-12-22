@@ -19,6 +19,16 @@ type FeatureAPIMount[Host any] func(huma.API, Host)
 // FeatureMuxMount mounts raw net/http handlers under /api/ for a feature module.
 type FeatureMuxMount[Host any] func(*http.ServeMux, Host)
 
+// OperatorAccessLevel defines the minimum remote project role required for RoleOperator.
+type OperatorAccessLevel int
+
+const (
+	AccessViewer OperatorAccessLevel = iota
+	AccessMember
+	AccessMaintainer
+	AccessAdmin
+)
+
 // RouteACLRule declares an explicit role allowlist for a registered /api/ route.
 // Exactly one of Path or PathPrefix must be set.
 // Path matches exact paths (e.g. "/api/demo/items") or single-segment templates
@@ -30,6 +40,7 @@ type RouteACLRule struct {
 	PathPrefix   string
 	ExcludePaths []string
 	AllowedRoles []deskkit.PrincipalRole
+	MinAccess    OperatorAccessLevel
 }
 
 type routeSegment struct {
@@ -48,6 +59,7 @@ type compiledACLRule struct {
 	excludeSet   map[string]bool
 	allowedRoles []deskkit.PrincipalRole
 	roleSet      map[deskkit.PrincipalRole]bool
+	minAccess    OperatorAccessLevel
 }
 
 // RouteRegistry stores modular feature HTTP/Huma mounts and explicit deny-by-default ACL rules.
@@ -206,6 +218,38 @@ func (r *RouteRegistry[Host]) CanAccess(role deskkit.PrincipalRole, method, reqP
 	return matched && allowed
 }
 
+// AuthorizePrincipal checks registered ACL rules and, in remote mode, enforces RBAC
+// project role levels (admin/maintainer/member/viewer) for RoleOperator principals.
+func (r *RouteRegistry[Host]) AuthorizePrincipal(p deskkit.Principal, method, reqPath string, remote bool) (allowed bool, matched bool) {
+	if !isSafeAPIRequestPath(reqPath) {
+		return false, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, rule := range r.aclRules {
+		if rule.method != method || !rule.matches(reqPath) {
+			continue
+		}
+		if p.Role == deskkit.RoleUnknown || !rule.roleSet[p.Role] {
+			return false, true
+		}
+		if remote && p.IsOperator() {
+			return operatorSatisfiesAccessLevel(p, rule.minAccess), true
+		}
+		return true, true
+	}
+	return false, false
+}
+
+// CanAccessPrincipal enforces deny-by-default route ACL and remote RBAC checks for p.
+func (r *RouteRegistry[Host]) CanAccessPrincipal(p deskkit.Principal, method, reqPath string, remote bool) bool {
+	if r == nil {
+		return false
+	}
+	allowed, matched := r.AuthorizePrincipal(p, method, reqPath, remote)
+	return matched && allowed
+}
+
 // ApplyRoutes invokes all registered API and mux mount hooks in deterministic sorted name order.
 func (r *RouteRegistry[Host]) ApplyRoutes(api huma.API, mux *http.ServeMux, a Host) {
 	r.mu.RLock()
@@ -278,6 +322,7 @@ func (r *RouteRegistry[Host]) Rules() []RouteACLRule {
 			PathPrefix:   rule.prefix,
 			ExcludePaths: slices.Clone(rule.excludePaths),
 			AllowedRoles: slices.Clone(rule.allowedRoles),
+			MinAccess:    rule.minAccess,
 		}
 	}
 	return out
