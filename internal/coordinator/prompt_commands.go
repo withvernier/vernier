@@ -71,7 +71,7 @@ var pathTestRules = []pathTestRule{
 		return strings.HasSuffix(p, ".go") || base == "go.mod" || base == "go.sum"
 	}},
 	{"./gradlew test", "jvm", 1, func(p string) bool {
-		return strings.HasSuffix(p, ".java") || strings.HasSuffix(p, ".kt") || strings.HasSuffix(p, ".kts") || strings.Contains(p, "gradle")
+		return strings.HasSuffix(p, ".java") || strings.HasSuffix(p, ".kt") || strings.HasSuffix(p, ".kts") || isGradleFile(p)
 	}},
 	{"mvn test", "jvm", 4, func(p string) bool { return path.Base(p) == "pom.xml" }},
 	{"swift test", "swift", 5, func(p string) bool { return strings.HasSuffix(p, ".swift") || path.Base(p) == "package.swift" }},
@@ -219,6 +219,25 @@ func detectMarkerInDir(wt, dir, kind string) (repoTestMarker, int, bool) {
 		}
 	}
 	return repoTestMarker{}, -1, false
+}
+
+func isGradleFile(p string) bool {
+	if strings.HasSuffix(p, "/") {
+		return false
+	}
+	base := path.Base(p)
+	if strings.HasSuffix(base, ".gradle") || strings.HasSuffix(base, ".gradle.kts") {
+		return true
+	}
+	switch base {
+	case "build.gradle", "build.gradle.kts",
+		"settings.gradle", "settings.gradle.kts",
+		"gradlew", "gradlew.bat",
+		"gradle.properties", "gradle-wrapper.properties", "gradle-wrapper.jar":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchPathTestRule(cleanPath string) (pathTestRule, bool) {

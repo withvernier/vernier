@@ -314,6 +314,126 @@ func TestResolveProjectTestCmdNoWorktreeMultiLanguagePaths(t *testing.T) {
 	}
 }
 
+func TestResolveProjectTestCmdGradleExactMatching(t *testing.T) {
+	t.Parallel()
+	sharedFiles := []string{
+		"package.json",
+		"bun.lock",
+		"gradlew",
+		"gradlew.bat",
+		"build.gradle",
+		"build.gradle.kts",
+		"settings.gradle",
+		"settings.gradle.kts",
+		"gradle.properties",
+		"gradle/wrapper/gradle-wrapper.properties",
+		"gradle/wrapper/gradle-wrapper.jar",
+		"scripts/custom.gradle",
+		"scripts/custom.gradle.kts",
+		"src/Foo.java",
+		"src/Bar.kt",
+		"parser.test.ts",
+		"gradle-parser.test.ts",
+		"gradle/parser.test.ts",
+		"build.gradle.ts",
+	}
+
+	runResolveTestCmdCases(t, []resolveTestCmdCase{
+		{
+			name:      "ts file alongside gradlew selects bun",
+			files:     sharedFiles,
+			paths:     []string{"parser.test.ts"},
+			wantCmd:   "bun test",
+			forbidSub: "gradlew",
+		},
+		{
+			name:      "ts file with gradle substring in filename selects bun",
+			files:     sharedFiles,
+			paths:     []string{"gradle-parser.test.ts"},
+			wantCmd:   "bun test",
+			forbidSub: "gradlew",
+		},
+		{
+			name:      "ts file inside gradle directory selects bun",
+			files:     sharedFiles,
+			paths:     []string{"gradle/parser.test.ts"},
+			wantCmd:   "bun test",
+			forbidSub: "gradlew",
+		},
+		{
+			name:      "ts file named build.gradle.ts selects bun",
+			files:     sharedFiles,
+			paths:     []string{"build.gradle.ts"},
+			wantCmd:   "bun test",
+			forbidSub: "gradlew",
+		},
+		{
+			name:      "build.gradle selects gradlew",
+			files:     sharedFiles,
+			paths:     []string{"build.gradle"},
+			wantCmd:   "./gradlew test",
+			forbidSub: "bun test",
+		},
+		{
+			name:      "build.gradle.kts selects gradlew",
+			files:     sharedFiles,
+			paths:     []string{"build.gradle.kts"},
+			wantCmd:   "./gradlew test",
+			forbidSub: "bun test",
+		},
+		{
+			name:      "settings and properties and wrapper files select gradlew",
+			files:     sharedFiles,
+			paths:     []string{"settings.gradle", "settings.gradle.kts", "gradlew", "gradlew.bat", "gradle.properties", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar"},
+			wantCmd:   "./gradlew test",
+			forbidSub: "bun test",
+		},
+		{
+			name:      "custom gradle extension scripts select gradlew",
+			files:     sharedFiles,
+			paths:     []string{"scripts/custom.gradle", "scripts/custom.gradle.kts"},
+			wantCmd:   "./gradlew test",
+			forbidSub: "bun test",
+		},
+		{
+			name:      "java and kotlin files select gradlew",
+			files:     sharedFiles,
+			paths:     []string{"src/Foo.java", "src/Bar.kt"},
+			wantCmd:   "./gradlew test",
+			forbidSub: "bun test",
+		},
+		{
+			name:    "gradle ts file combined with java selects both runners",
+			files:   sharedFiles,
+			paths:   []string{"gradle/parser.test.ts", "src/Foo.java"},
+			wantCmd: "./gradlew test && bun test",
+		},
+	})
+}
+
+func TestResolveProjectTestCmdNoWorktreeGradleExactMatching(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{path: "gradle-parser.test.ts", want: "bun test"},
+		{path: "gradle/parser.test.ts", want: "bun test"},
+		{path: "build.gradle", want: "./gradlew test"},
+		{path: "gradle/wrapper/gradle-wrapper.properties", want: "./gradlew test"},
+		{path: "gradlew/", want: neutralTestCmdFallback},
+	} {
+		got := resolveProjectTestCmd(PromptInput{
+			TaskKey:      "VRN-986",
+			PartKey:      "R2",
+			AllowedPaths: []string{tc.path},
+		})
+		if got != tc.want {
+			t.Fatalf("resolveProjectTestCmd(no worktree, %q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testing.T) {
 	t.Parallel()
 	got := formatLocalVerifyChainCmd("cd web && bun test", "main")
