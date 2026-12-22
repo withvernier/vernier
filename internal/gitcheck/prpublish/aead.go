@@ -4,6 +4,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,8 @@ const (
 )
 
 var (
+	// ErrMissingMasterKey indicates VRN_MASTER_KEY is empty or unset.
+	ErrMissingMasterKey = errors.New("master secret key is not configured")
 	// ErrInvalidSecretKey indicates a missing key_id or a key that is not 32 bytes.
 	ErrInvalidSecretKey = errors.New("secret key must have a non-empty key_id and a 32-byte AES-256 key")
 	// ErrInvalidSecretAAD indicates missing or malformed AAD context fields.
@@ -77,6 +81,53 @@ func NewSecretCipher(active SecretKey, legacy ...SecretKey) (*SecretCipher, erro
 		active:  SecretKey{ID: activeID, Key: ring[activeID]},
 		keyring: ring,
 	}, nil
+}
+
+// ParseSecretCipherFromEnv parses VRN_MASTER_KEY in "k1:<hex/base64>,k2:<hex/base64>"
+// or bare "<hex/base64>" (default key_id) format. The first entry is the active
+// encryption key and subsequent entries are legacy decryption keys for rotation.
+func ParseSecretCipherFromEnv(rawEnv string) (*SecretCipher, error) {
+	trimmed := strings.TrimSpace(rawEnv)
+	if trimmed == "" {
+		return nil, ErrMissingMasterKey
+	}
+	var keys []SecretKey
+	for _, entry := range strings.Split(trimmed, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		keyID := "default"
+		encoded := entry
+		if id, val, hasID := strings.Cut(entry, ":"); hasID {
+			keyID = strings.TrimSpace(id)
+			encoded = strings.TrimSpace(val)
+		}
+		rawKey, ok := decodeAES256SecretKey(encoded)
+		if !ok || keyID == "" {
+			return nil, fmt.Errorf("%w: expected 32-byte AES-256 key in hex or base64", ErrInvalidSecretKey)
+		}
+		keys = append(keys, SecretKey{ID: keyID, Key: rawKey})
+	}
+	if len(keys) == 0 {
+		return nil, ErrMissingMasterKey
+	}
+	return NewSecretCipher(keys[0], keys[1:]...)
+}
+
+func decodeAES256SecretKey(raw string) ([]byte, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) == SecretKeySize*2 {
+		if b, err := hex.DecodeString(s); err == nil && len(b) == SecretKeySize {
+			return b, true
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(s); err == nil && len(b) == SecretKeySize {
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // Encrypt seals plaintext under the active key using AES-256-GCM and canonical AAD.

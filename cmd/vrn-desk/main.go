@@ -359,9 +359,6 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
-	if resolved.ServerConfig.IsRemote() && strings.TrimSpace(os.Getenv("VRN_MODE")) == "" {
-		_ = os.Setenv("VRN_MODE", string(desk.ModeRemote))
-	}
 	if len(resolved.ServerConfig.MCPAllowedOrigins) > 0 {
 		_ = os.Setenv("VRN_TRUSTED_MCP_ORIGINS", strings.Join(resolved.ServerConfig.MCPAllowedOrigins, ","))
 	}
@@ -378,6 +375,7 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 		DatabaseURL:   resolved.DatabaseURL,
 		DBMaxConns:    resolved.DBMaxConns,
 		ContainerMode: resolved.ContainerMode,
+		RemoteMode:    resolved.ServerConfig.IsRemote(),
 	}
 	var app *desk.App
 	switch {

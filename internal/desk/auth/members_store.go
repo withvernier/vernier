@@ -23,18 +23,8 @@ func (s *IdentityStore) ListProjectMembers(ctx context.Context) ([]dbgen.Identit
 	return dbgen.New(s.db).IdentityListProjectMembers(ctx, s.currentProjectID())
 }
 
-func countProjectAdminsTx(ctx context.Context, q *dbgen.Queries, projID string) (int, error) {
-	members, err := q.IdentityListProjectMembers(ctx, projID)
-	if err != nil {
-		return 0, err
-	}
-	count := 0
-	for _, m := range members {
-		if m.Role == deskkit.ProjectRoleAdmin {
-			count++
-		}
-	}
-	return count, nil
+func countProjectAdminsTx(ctx context.Context, q *dbgen.Queries, projID string) (int64, error) {
+	return q.IdentityCountProjectAdmins(ctx, projID)
 }
 
 // SetProjectMemberRole updates actorID's role in the active project while preventing demotion of the last admin.
@@ -52,7 +42,7 @@ func (s *IdentityStore) SetProjectMemberRole(ctx context.Context, actorID, role,
 	}
 	projID := s.currentProjectID()
 	var out dbgen.ProjectMember
-	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+	err := s.runSerializableTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := q.IdentityGetActor(ctx, actorID); errors.Is(err, pgx.ErrNoRows) {
 			return ErrActorNotFound
@@ -103,7 +93,7 @@ func (s *IdentityStore) DeleteProjectMember(ctx context.Context, actorID string)
 		return ErrMemberNotFound
 	}
 	projID := s.currentProjectID()
-	return pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+	return s.runSerializableTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		existing, err := q.IdentityGetProjectMemberRole(ctx, dbgen.IdentityGetProjectMemberRoleParams{
 			ProjectID: projID,
@@ -131,12 +121,15 @@ func (s *IdentityStore) DeleteProjectMember(ctx context.Context, actorID string)
 	})
 }
 
-// EffectiveSessionTTL resolves the DB user session lifetime from OAuthConfig, runtimeconfig,
-// or VRN_AUTH_SESSION_TTL, falling back to UserSessionTTL (7d).
+// EffectiveSessionTTL resolves the DB user session lifetime from explicit OAuthConfig,
+// runtimeconfig, or VRN_AUTH_SESSION_TTL, falling back to UserSessionTTL (7d).
 func (a *Credentials) EffectiveSessionTTL() time.Duration {
 	if a != nil {
-		if ttl := a.EffectiveOAuthConfig().SessionTTL; ttl > 0 {
-			return ttl
+		a.cfgMu.RLock()
+		cfg := a.oauthCfg
+		a.cfgMu.RUnlock()
+		if cfg != nil && cfg.SessionTTL > 0 {
+			return cfg.SessionTTL
 		}
 	}
 	if rc, err := runtimeconfig.Load(); err == nil && rc.Auth.SessionTTL > 0 {

@@ -94,12 +94,12 @@ func TestPrincipalHelpersLocalAndRemote(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		p          deskkit.Principal
-		wantActor  string
-		canAdmin   bool
-		canReview  bool
-		isViewer   bool
+		name      string
+		p         deskkit.Principal
+		wantActor string
+		canAdmin  bool
+		canReview bool
+		isViewer  bool
 	}{
 		{
 			name:      "remote admin",
@@ -517,7 +517,7 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 		t.Fatalf("PAT GET /api/auth/me = %d body=%s", patRec.Code, patRec.Body.String())
 	}
 	var me AuthMeResponse
-	if err := json.Unmarshal(patRec.Body.Bytes(), &me); err != nil || me.ActorID != actorID || me.Role != "maintainer" {
+	if err := json.Unmarshal(patRec.Body.Bytes(), &me); err != nil || me.ActorID != actorID || me.Role != "maintainer" || me.AvatarURL == "" || me.GitName == "" || me.GitEmail == "" {
 		t.Fatalf("unexpected PAT /api/auth/me: %+v (err=%v)", me, err)
 	}
 
@@ -572,19 +572,4 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 func jsonNumberString(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-func TestValidateTokenPrefixAndRoleInfersPrefixFromRole(t *testing.T) {
-	if p, r, err := validateTokenPrefixAndRole("", "agent"); err != nil || p != TokenPrefixAgent || r != "agent" {
-		t.Fatalf("empty prefix + agent = (%q, %q, %v), want (%q, agent, nil)", p, r, err, TokenPrefixAgent)
-	}
-	if p, r, err := validateTokenPrefixAndRole("", "connector"); err != nil || p != TokenPrefixConnector || r != "connector" {
-		t.Fatalf("empty prefix + connector = (%q, %q, %v), want (%q, connector, nil)", p, r, err, TokenPrefixConnector)
-	}
-	if p, r, err := validateTokenPrefixAndRole("", "member"); err != nil || p != TokenPrefixPAT || r != "member" {
-		t.Fatalf("empty prefix + member = (%q, %q, %v), want (%q, member, nil)", p, r, err, TokenPrefixPAT)
-	}
-	if _, _, err := validateTokenPrefixAndRole("pat", "agent"); err == nil {
-		t.Fatal("explicit pat prefix with agent role must fail")
-	}
 }

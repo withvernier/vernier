@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -159,7 +160,7 @@ func (s *IdentityStore) CreateAPIToken(ctx context.Context, in CreateAPITokenInp
 	if err != nil {
 		return CreatedAPIToken{}, err
 	}
-	_ = s.LogAudit(ctx, actorID, "token_created", "api_token", strconv.FormatInt(row.ID, 10), "ok", map[string]any{
+	s.logAuditBestEffort(ctx, actorID, "token_created", "api_token", strconv.FormatInt(row.ID, 10), "ok", map[string]any{
 		"prefix": prefix,
 		"role":   role,
 		"label":  label,
@@ -225,7 +226,7 @@ func (s *IdentityStore) RevokeAPIToken(ctx context.Context, actorID string, toke
 	}); err != nil {
 		return err
 	}
-	_ = s.LogAudit(ctx, actorID, "token_revoked", "api_token", strconv.FormatInt(tokenID, 10), "ok", nil)
+	s.logAuditBestEffort(ctx, actorID, "token_revoked", "api_token", strconv.FormatInt(tokenID, 10), "ok", nil)
 	return nil
 }
 
@@ -253,7 +254,9 @@ func (s *IdentityStore) ResolveAPIToken(ctx context.Context, rawToken, reqMethod
 	if !tokenMatchesScope(row.Scopes, reqMethod, reqPath) {
 		return deskkit.Principal{}, false, nil
 	}
-	_ = q.IdentityTouchAPIToken(ctx, row.ID)
+	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
+		log.Printf("auth: failed to touch api token: %v", err)
+	}
 
 	switch row.Role {
 	case string(deskkit.RoleAgent):
@@ -271,41 +274,72 @@ func (s *IdentityStore) ResolveAPIToken(ctx context.Context, rawToken, reqMethod
 			DisplayName: row.ActorDisplayName,
 		}, true, nil
 	default:
-		projectRole := s.resolveEffectiveTokenProjectRole(ctx, q, row.ActorID, row.Role)
-		actor, aErr := q.IdentityGetActor(ctx, row.ActorID)
-		p := deskkit.Principal{
+		projectRole, err := s.resolveEffectiveTokenProjectRole(ctx, q, row.ActorID, row.Role)
+		if err != nil {
+			return deskkit.Principal{}, false, err
+		}
+		return deskkit.Principal{
 			Role:        deskkit.RoleOperator,
 			ID:          "pat:" + row.ActorID,
 			ActorID:     row.ActorID,
 			DisplayName: row.ActorDisplayName,
+			AvatarURL:   row.ActorAvatarUrl,
+			GitName:     row.ActorGitName,
+			GitEmail:    row.ActorGitEmail,
 			ProjectRole: projectRole,
-		}
-		if aErr == nil {
-			p.DisplayName = actor.DisplayName
-			p.AvatarURL = actor.AvatarUrl
-			p.GitName = actor.GitName
-			p.GitEmail = actor.GitEmail
-		}
-		return p, true, nil
+		}, true, nil
 	}
 }
 
-func (s *IdentityStore) resolveEffectiveTokenProjectRole(ctx context.Context, q *dbgen.Queries, actorID, tokenRole string) string {
+func (s *IdentityStore) resolveEffectiveTokenProjectRole(ctx context.Context, q *dbgen.Queries, actorID, tokenRole string) (string, error) {
 	normTok := normalizeProjectRole(tokenRole)
 	if normTok == "" {
-		return deskkit.ProjectRoleViewer
+		return deskkit.ProjectRoleViewer, nil
 	}
 	pm, err := q.IdentityGetProjectMemberRole(ctx, dbgen.IdentityGetProjectMemberRoleParams{
 		ProjectID: s.currentProjectID(),
 		ActorID:   actorID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if strings.TrimSpace(actorID) != "local" {
+			return deskkit.ProjectRoleViewer, nil
+		}
+		return normTok, nil
+	}
 	if err != nil {
-		return normTok
+		return "", err
 	}
-	if projectRoleRank(pm.Role) < projectRoleRank(normTok) {
-		return normalizeProjectRole(pm.Role)
+	memberRole := normalizeProjectRole(pm.Role)
+	if memberRole == "" {
+		return deskkit.ProjectRoleViewer, nil
 	}
-	return normTok
+	if projectRoleRank(memberRole) < projectRoleRank(normTok) {
+		return memberRole, nil
+	}
+	return normTok, nil
+}
+
+func callerCanMintTokenRole(p deskkit.Principal, prefix, role string) bool {
+	if !p.IsOperator() {
+		return false
+	}
+	if p.CanAdmin() {
+		return true
+	}
+	switch prefix {
+	case TokenPrefixConnector:
+		return false
+	case TokenPrefixAgent:
+		return p.CanReviewOrMerge()
+	case TokenPrefixPAT:
+		callerRank := projectRoleRank(p.ProjectRole)
+		if callerRank == 0 && strings.TrimSpace(p.ActorID) == "" {
+			return true
+		}
+		return projectRoleRank(role) > 0 && projectRoleRank(role) <= callerRank
+	default:
+		return false
+	}
 }
 
 func tokenMatchesProject(allowed []string, currentProjectID string) bool {

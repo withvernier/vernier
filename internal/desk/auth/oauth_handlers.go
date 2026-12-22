@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -249,7 +250,7 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		return
 	}
-	_ = store.LogAudit(r.Context(), actor.ID, "login", "user_session", actor.ID, "ok", map[string]any{
+	store.logAuditBestEffort(r.Context(), actor.ID, "login", "user_session", actor.ID, "ok", map[string]any{
 		"provider": profile.Provider,
 		"host":     profile.Host,
 		"role":     role,
@@ -276,13 +277,15 @@ func (a *Credentials) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	p := deskkit.PrincipalFromContext(r.Context())
 	if store := a.IdentityStore(); store != nil {
 		if c, err := r.Cookie(UserSessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-			_ = store.RevokeSession(r.Context(), c.Value)
+			if err := store.RevokeSession(r.Context(), c.Value); err != nil {
+				log.Printf("auth: failed to revoke user session: %v", err)
+			}
 		}
 		actorID := p.CommandActor()
 		if actorID == "" || actorID == string(RoleUnknown) {
 			actorID = "unknown"
 		}
-		_ = store.LogAudit(r.Context(), actorID, "logout", "user_session", actorID, "ok", nil)
+		store.logAuditBestEffort(r.Context(), actorID, "logout", "user_session", actorID, "ok", nil)
 	}
 	ClearUserSessionCookie(w, r, cfg)
 	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})

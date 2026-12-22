@@ -2,9 +2,8 @@ package integrations
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -350,7 +349,11 @@ func (a *PRService) resolveScopedTokenForRemoteRequest(ctx context.Context, reqR
 	if err != nil {
 		return ""
 	}
-	tok, _ := a.resolveActorScopedPRToken(ctx, string(remote.Provider), remote.Host)
+	tok, err := a.resolveActorScopedPRToken(ctx, string(remote.Provider), remote.Host)
+	if err != nil {
+		log.Printf("prpublish: failed to resolve scoped actor secret for %s/%s: %v", remote.Provider, remote.Host, err)
+		return ""
+	}
 	return tok
 }
 
@@ -375,17 +378,20 @@ func (a *PRService) resolveActorScopedPRToken(ctx context.Context, provider, hos
 		Host:      host,
 		ScopeKind: actorSecretScopePRPublish,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	if sec.ExpiresAt != nil && !sec.ExpiresAt.After(time.Now().UTC()) {
 		return "", nil
 	}
-	key, ok := resolveMasterSecretKey(rawMasterKey, sec.KeyID)
-	if !ok {
-		return "", nil
+	cipher, err := prpublish.ParseSecretCipherFromEnv(rawMasterKey)
+	if err != nil {
+		return "", err
 	}
-	plain, err := prpublish.DecryptSecret(key, prpublish.EncryptedSecret{
+	plain, err := cipher.Decrypt(prpublish.EncryptedSecret{
 		KeyID:      sec.KeyID,
 		Nonce:      sec.Nonce,
 		Ciphertext: sec.Ciphertext,
@@ -398,45 +404,4 @@ func (a *PRService) resolveActorScopedPRToken(ctx context.Context, provider, hos
 		return "", err
 	}
 	return strings.TrimSpace(string(plain)), nil
-}
-
-func resolveMasterSecretKey(rawEnv, targetKeyID string) (prpublish.SecretKey, bool) {
-	targetID := strings.TrimSpace(targetKeyID)
-	if targetID == "" {
-		return prpublish.SecretKey{}, false
-	}
-	for _, entry := range strings.Split(rawEnv, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if id, encoded, hasID := strings.Cut(entry, ":"); hasID {
-			if strings.TrimSpace(id) != targetID {
-				continue
-			}
-			if rawKey, ok := decodeAES256Key(encoded); ok {
-				return prpublish.SecretKey{ID: targetID, Key: rawKey}, true
-			}
-			continue
-		}
-		if rawKey, ok := decodeAES256Key(entry); ok {
-			return prpublish.SecretKey{ID: targetID, Key: rawKey}, true
-		}
-	}
-	return prpublish.SecretKey{}, false
-}
-
-func decodeAES256Key(raw string) ([]byte, bool) {
-	s := strings.TrimSpace(raw)
-	if len(s) == prpublish.SecretKeySize*2 {
-		if b, err := hex.DecodeString(s); err == nil && len(b) == prpublish.SecretKeySize {
-			return b, true
-		}
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if b, err := enc.DecodeString(s); err == nil && len(b) == prpublish.SecretKeySize {
-			return b, true
-		}
-	}
-	return nil, false
 }

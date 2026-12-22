@@ -246,4 +246,12 @@ func TestBuildExternalPoolConfigRemoteTLSEnforcement(t *testing.T) {
 	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: badURI}); err != nil {
 		t.Fatalf("expected local mode to allow sslmode=disable: %v", err)
 	}
+
+	// Explicit RemoteMode=true enforces TLS even when VRN_MODE=local in env.
+	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{
+		DatabaseURL: badURI,
+		RemoteMode:  true,
+	}); err == nil {
+		t.Fatal("expected explicit RemoteMode=true to reject sslmode=disable even when VRN_MODE=local")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"strings"
 	"time"
 
@@ -379,7 +380,10 @@ func (a *PRService) executePRPush(ctx context.Context, repo gitcheck.Repository,
 	if push == nil {
 		push = gitcheck.PushBranch
 	}
-	scopedToken, _ := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host)
+	scopedToken, tokErr := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host)
+	if tokErr != nil {
+		log.Printf("prpublish: failed to resolve scoped actor secret for %s/%s: %v", remoteInfo.Provider, remoteInfo.Host, tokErr)
+	}
 	return push(ctx, repo, prDefaultRemote, source, gitcheck.PushBranchOptions{
 		Mode:         mode,
 		TargetBranch: target,
@@ -396,7 +400,11 @@ func (a *PRService) executePRSyncCheck(ctx context.Context, repo gitcheck.Reposi
 
 	var fetchErr error
 	if remoteInfo, err := gitcheck.DetectPRRemote(ctx, repo, prDefaultRemote); err == nil {
-		if tok, _ := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host); tok != "" {
+		tok, tokErr := a.resolveActorScopedPRToken(ctx, string(remoteInfo.Provider), remoteInfo.Host)
+		if tokErr != nil {
+			log.Printf("prpublish: failed to resolve scoped actor secret for %s/%s: %v", remoteInfo.Provider, remoteInfo.Host, tokErr)
+		}
+		if tok != "" {
 			fetchErr = gitcheck.FetchOriginWithOptions(ctx, repo, prDefaultRemote, gitcheck.FetchOriginOptions{
 				ScopedToken: tok,
 			})
