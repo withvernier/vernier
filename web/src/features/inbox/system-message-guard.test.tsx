@@ -204,4 +204,135 @@ describe("isSystemThreadMessage and ThreadMessageCard actions guard", () => {
     });
     expect(isSystemThreadMessage(legacyExternalChannel)).toBe(false);
   });
+
+  it("does not classify a human comment after the close phrase without senderKind as system", () => {
+    const annaDispute = makeLetter({
+      id: 30,
+      sender: "Анна",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена». Я не согласна, прошу восстановить.",
+    });
+    expect(isSystemThreadMessage(annaDispute)).toBe(false);
+    expect(isClosedReasonInLetters("прошу восстановить", [annaDispute])).toBe(
+      false,
+    );
+    const html = renderCard(annaDispute);
+    expect(html).toContain('aria-label="Действия с сообщением"');
+    expect(html).toContain('aria-haspopup="menu"');
+
+    const duplicateDispute = makeLetter({
+      id: 31,
+      sender: "Анна",
+      senderKind: undefined,
+      body: "Задача закрыта оператором как дубликат VRN-551. Не согласна, прошу восстановить.",
+    });
+    expect(isSystemThreadMessage(duplicateDispute)).toBe(false);
+    expect(
+      isClosedReasonInLetters("прошу восстановить", [duplicateDispute]),
+    ).toBe(false);
+    expect(renderCard(duplicateDispute)).toContain(
+      'aria-label="Действия с сообщением"',
+    );
+
+    const nonReasonParagraph = makeLetter({
+      id: 32,
+      sender: "Анна",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена».\n\nЯ не согласна, прошу восстановить.",
+    });
+    expect(isSystemThreadMessage(nonReasonParagraph)).toBe(false);
+    expect(
+      isClosedReasonInLetters("прошу восстановить", [nonReasonParagraph]),
+    ).toBe(false);
+    expect(renderCard(nonReasonParagraph)).toContain(
+      'aria-label="Действия с сообщением"',
+    );
+
+    const singleNewlineComment = makeLetter({
+      id: 33,
+      sender: "Анна",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена».\nПричина: не согласна",
+    });
+    expect(isSystemThreadMessage(singleNewlineComment)).toBe(false);
+
+    const emptyReasonParagraph = makeLetter({
+      id: 34,
+      sender: "Анна",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена».\n\nПричина:   ",
+    });
+    expect(isSystemThreadMessage(emptyReasonParagraph)).toBe(false);
+
+    const englishHumanComment = makeLetter({
+      id: 35,
+      sender: "Anna",
+      senderKind: undefined,
+      body: "Task closed by operator. I disagree, please restore.",
+    });
+    expect(isSystemThreadMessage(englishHumanComment)).toBe(false);
+    expect(
+      isClosedReasonInLetters("please restore", [englishHumanComment]),
+    ).toBe(false);
+  });
+
+  it("recognizes strict close notices both with and without a separate reason paragraph", () => {
+    const cancelledNoReason = makeLetter({
+      id: 40,
+      sender: "Оператор",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена».",
+    });
+    expect(isSystemThreadMessage(cancelledNoReason)).toBe(true);
+    expect(renderCard(cancelledNoReason)).not.toContain(
+      'aria-label="Действия с сообщением"',
+    );
+    expect(isClosedReasonInLetters("отменена", [cancelledNoReason])).toBe(
+      false,
+    );
+
+    const cancelledWithReasonCrlf = makeLetter({
+      id: 41,
+      sender: "Оператор",
+      senderKind: undefined,
+      body: "Задача закрыта оператором со статусом «отменена».\r\n\r\nПричина: Неактуально\r\nПодробности",
+    });
+    expect(isSystemThreadMessage(cancelledWithReasonCrlf)).toBe(true);
+    expect(
+      isClosedReasonInLetters("Неактуально\nПодробности", [
+        cancelledWithReasonCrlf,
+      ]),
+    ).toBe(true);
+    expect(renderCard(cancelledWithReasonCrlf)).not.toContain(
+      'aria-label="Действия с сообщением"',
+    );
+
+    const duplicateNoKey = makeLetter({
+      id: 42,
+      sender: "Оператор",
+      senderKind: undefined,
+      body: "Задача закрыта оператором как дубликат.",
+    });
+    expect(isSystemThreadMessage(duplicateNoKey)).toBe(true);
+
+    const duplicateWithReason = makeLetter({
+      id: 43,
+      sender: "Оператор",
+      senderKind: undefined,
+      body: "Задача закрыта оператором как дубликат VRN-551.\n\nПричина: Уже исправлено",
+    });
+    expect(isSystemThreadMessage(duplicateWithReason)).toBe(true);
+    expect(
+      isClosedReasonInLetters("Уже исправлено", [duplicateWithReason]),
+    ).toBe(true);
+
+    const englishWithReason = makeLetter({
+      id: 44,
+      sender: "Operator",
+      senderKind: undefined,
+      body: "Task closed by operator.\n\nReason: Outdated",
+    });
+    expect(isSystemThreadMessage(englishWithReason)).toBe(true);
+    expect(isClosedReasonInLetters("Outdated", [englishWithReason])).toBe(true);
+  });
 });
