@@ -11,7 +11,31 @@ import (
 )
 
 var operatorOnlyCommands = map[string]bool{
-	"setup": true, "init": true, "hook": true, "desk": true, "demo": true, "backup": true, "open": true, "status": true, "close": true, "pair": true,
+	"setup": true, "init": true, "hook": true, "desk": true, "demo": true, "backup": true, "open": true, "status": true, "close": true, "pair": true, "login": true, "logout": true,
+}
+
+var globalValueFlags = map[string]bool{
+	"port":           true,
+	"lang":           true,
+	"server":         true,
+	"project":        true,
+	"remote-project": true,
+	"token":          true,
+	"ca-cert":        true,
+	"profile":        true,
+	"remote-profile": true,
+}
+
+func matchGlobalValueFlag(arg string) (takesNext bool, matched bool) {
+	if !strings.HasPrefix(arg, "-") {
+		return false, false
+	}
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+	name, _, hasEq := strings.Cut(trimmed, "=")
+	if !globalValueFlags[name] {
+		return false, false
+	}
+	return !hasEq, true
 }
 
 func firstCommandToken(args []string) string { cmd, _ := splitCommandAndArgs(args); return cmd }
@@ -27,18 +51,15 @@ func splitCommandFlagsAndArgs(args []string) (cmd string, rest []string, pretty 
 		switch {
 		case arg == "--":
 			return "", nil, pretty
-		case arg == "-port" || arg == "--port":
-			i++
-		case strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port="):
-		case arg == "-lang" || arg == "--lang":
-			i++
-		case strings.HasPrefix(arg, "-lang=") || strings.HasPrefix(arg, "--lang="):
 		case arg == "-pretty" || arg == "--pretty":
 			pretty = true
 		case strings.HasPrefix(arg, "-pretty=") || strings.HasPrefix(arg, "--pretty="):
 			_, val, _ := strings.Cut(arg, "=")
 			pretty, _ = strconv.ParseBool(val)
 		case strings.HasPrefix(arg, "-"):
+			if takesNext, matched := matchGlobalValueFlag(arg); matched && takesNext {
+				i++
+			}
 		default:
 			return arg, args[i+1:], pretty
 		}
