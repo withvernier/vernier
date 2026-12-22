@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -516,6 +517,55 @@ func TestEvaluatePreToolPolicyChiefRoleFailClosed(t *testing.T) {
 		dec := EvaluatePreToolPolicy(PolicyInput{Phase: PhaseImplement, Command: cmd, WorkDir: "/repo", AllowedPaths: []string{"."}})
 		if !dec.Allowed {
 			t.Errorf("chief read-only cmd=%q unexpectedly denied: %+v", cmd, dec)
+		}
+	}
+}
+
+func TestPreToolVernierPromptsPerimeterDenied(t *testing.T) {
+	protectedPaths := []string{
+		"/Users/demo/.vernier/prompts/chief_main.tmpl.md",
+		"~/.vernier/prompts/dispatch.tmpl.md",
+		".vernier/prompts/chief_main.tmpl.md",
+		"~/.vernier/prompts",
+		"/Users/demo/.VERNIER/PROMPTS/dispatch.tmpl.md",
+	}
+	for _, p := range protectedPaths {
+		reason, blocked := CheckHarnessPerimeterPath(p)
+		if !blocked || !strings.Contains(reason, ".vernier/prompts") {
+			t.Fatalf("CheckHarnessPerimeterPath(%q) = (%q, %v), want blocked with .vernier/prompts", p, reason, blocked)
+		}
+		res := evalPreTool(context.Background(), LifecycleConfig{Phase: PhaseImplement}, HookEvent{
+			ToolName:  "Write",
+			FilePaths: []string{p},
+		}, t.TempDir())
+		if res.Allowed || !strings.Contains(res.Reason, ".vernier/prompts") {
+			t.Fatalf("evalPreTool(Write, %q) = %+v, want denied with .vernier/prompts", p, res)
+		}
+	}
+	if reason, blocked := CheckHarnessPerimeterPath("internal/coordinator/prompts/chief_main.tmpl.md"); blocked {
+		t.Fatalf("repo prompt template unexpectedly blocked: %q", reason)
+	}
+
+	deniedCommands := []string{
+		`cp foo /Users/demo/.vernier/prompts/chief_main.tmpl.md`,
+		`cp foo ~/.vernier/prompts/dispatch.tmpl.md`,
+		`echo x | tee /Users/demo/.vernier/prompts/chief_main.tmpl.md`,
+		`echo x | tee ~/.vernier/prompts/dispatch.tmpl.md`,
+		`echo x > /Users/demo/.vernier/prompts/chief_main.tmpl.md`,
+		`echo x > ~/.vernier/prompts/dispatch.tmpl.md`,
+		`echo x >> .vernier/prompts/chief_main.tmpl.md`,
+	}
+	for _, phase := range []Phase{PhaseSpec, PhaseReview, PhaseImplement} {
+		for _, cmd := range deniedCommands {
+			dec := EvaluatePreToolPolicy(PolicyInput{
+				Phase:        phase,
+				Command:      cmd,
+				WorkDir:      t.TempDir(),
+				AllowedPaths: []string{"."},
+			})
+			if dec.Allowed || dec.Rule != RuleHarnessPerimeterDenied {
+				t.Fatalf("phase=%s cmd=%q: got %+v, want Allowed=false Rule=%q", phase, cmd, dec, RuleHarnessPerimeterDenied)
+			}
 		}
 	}
 }
