@@ -166,16 +166,16 @@ func InvalidatePolicyLeaseOnRev(origin, workDir string, rev int64) {
 }
 
 // LookupCachedPolicyLease returns a cryptographically verified, non-expired, non-tainted
-// PolicyLease cached for (c.Origin, workDir) in remote mode.
+// PolicyLease cached for (c.EffectiveBaseURL(), workDir) in remote mode.
 func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64) (*CachedPolicyLease, bool) {
-	if !workflow.IsRemoteOrigin(c.Origin) || strings.TrimSpace(workDir) == "" {
+	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || strings.TrimSpace(workDir) == "" {
 		return nil, false
 	}
 	secret := resolveClientLeaseSecret(c)
 	if len(secret) == 0 {
 		return nil, false
 	}
-	key := policyLeaseCacheKey(c.Origin, workDir)
+	key := policyLeaseCacheKey(c.EffectiveBaseURL(), workDir)
 	policyLeaseCacheMu.RLock()
 	entry, ok := policyLeaseCache[key]
 	policyLeaseCacheMu.RUnlock()
@@ -214,15 +214,16 @@ func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag st
 	return &cp, true
 }
 
-// StoreCachedPolicyLease verifies and caches a server-signed PolicyLease for (c.Origin, workDir).
+// StoreCachedPolicyLease verifies and caches a server-signed PolicyLease for (c.EffectiveBaseURL(), workDir).
 func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir string, bound *RunBinding, phase string, lease *hook.PolicyLease, sig, keyID string) {
-	if !workflow.IsRemoteOrigin(c.Origin) || bound == nil {
+	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || bound == nil {
 		return
 	}
+	baseURL := c.EffectiveBaseURL()
 	if lease == nil || strings.TrimSpace(sig) == "" || lease.TaintBlocked {
-		InvalidatePolicyLeaseCache(c.Origin, workDir)
+		InvalidatePolicyLeaseCache(baseURL, workDir)
 		if bound.Root != "" && bound.Root != workDir {
-			InvalidatePolicyLeaseCache(c.Origin, bound.Root)
+			InvalidatePolicyLeaseCache(baseURL, bound.Root)
 		}
 		return
 	}
@@ -232,7 +233,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 	}
 	now := policyLeaseNow()
 	if err := hook.VerifyPolicyLease(*lease, sig, secret, now); err != nil {
-		InvalidatePolicyLeaseCache(c.Origin, workDir)
+		InvalidatePolicyLeaseCache(baseURL, workDir)
 		return
 	}
 	localRoot := bound.Root
@@ -240,7 +241,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 		localRoot = workflow.ResolveLocalRepoRootContext(ctx, "", workDir, true)
 	}
 	entry := CachedPolicyLease{
-		Origin:     strings.TrimRight(strings.TrimSpace(c.Origin), "/"),
+		Origin:     baseURL,
 		WorkDir:    workflow.NormalizeHookHintPath(workDir),
 		LocalRoot:  localRoot,
 		Branch:     bound.Branch,
@@ -258,7 +259,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 		if strings.TrimSpace(dir) == "" {
 			return
 		}
-		key := policyLeaseCacheKey(c.Origin, dir)
+		key := policyLeaseCacheKey(baseURL, dir)
 		policyLeaseCacheMu.Lock()
 		policyLeaseCache[key] = entry
 		policyLeaseCacheMu.Unlock()

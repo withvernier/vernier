@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 func testServerPort(t *testing.T, srv *httptest.Server) int {
@@ -378,5 +380,56 @@ func TestOperatorClientSendsBearerToken(t *testing.T) {
 	}
 	if seenAuth[1] != "" || seenActor[1] != "agent" {
 		t.Fatalf("agent client must not send operator Bearer header, got auth=%v actor=%v", seenAuth, seenActor)
+	}
+}
+
+func TestRunOperatorStatusUsesRemoteEffectiveBaseURL(t *testing.T) {
+	t.Setenv("VRN_CONFIG_DIR", t.TempDir())
+	t.Setenv("VRN_SERVER_URL", "")
+	t.Setenv("VRN_PROJECT", "")
+	t.Setenv("VRN_TOKEN", "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/p/demo-proj/api/state" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(deskclient.HeaderProjectID, "demo-proj")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"project": "demo-proj",
+			"data": map[string]any{
+				"rev": 77,
+				"tasks": []map[string]any{
+					{"id": "u-947", "number": 947, "kind": "work", "title": "Remote status URL", "state": "results_due", "plan": 2},
+				},
+				"letters": []map[string]any{},
+			},
+			"merges": []map[string]any{},
+			"repos":  map[string]any{},
+		})
+	}))
+	defer srv.Close()
+
+	restore := deskclient.PushActiveTarget(deskclient.ActiveTarget{
+		Server:         srv.URL,
+		ServerExplicit: true,
+		Project:        "demo-proj",
+		Token:          "vrn_pat_remote",
+	})
+	defer restore()
+
+	var human bytes.Buffer
+	if err := RunOperatorStatus(t.Context(), deskclient.DefaultPort, false, &human); err != nil {
+		t.Fatalf("RunOperatorStatus remote failed: %v", err)
+	}
+	got := human.String()
+	wantInbox := srv.URL + "/p/demo-proj/#inbox"
+	wantTask := srv.URL + "/p/demo-proj/#task-947"
+	if !strings.Contains(got, wantInbox) || !strings.Contains(got, wantTask) {
+		t.Fatalf("remote status missing expected URLs (%q, %q):\n%s", wantInbox, wantTask, got)
+	}
+	if strings.Contains(got, "http://127.0.0.1:8791") {
+		t.Fatalf("remote status must not print hardcoded loopback URL:\n%s", got)
 	}
 }

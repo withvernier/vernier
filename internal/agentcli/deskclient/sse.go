@@ -30,6 +30,9 @@ var (
 // WaitRevisionEvent subscribes to GET /api/events and blocks until an update event
 // reports a revision different from lastRev, the stream closes, or ctx ends.
 func (c Client) WaitRevisionEvent(ctx context.Context, lastRev int64) error {
+	if c.ConfigErr != nil {
+		return c.ConfigErr
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.EffectiveBaseURL()+"/api/events", nil)
 	if err != nil {
 		return err

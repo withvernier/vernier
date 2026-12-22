@@ -38,10 +38,22 @@ type Client struct {
 	CACert     string
 	Remote     bool
 	AutoPort   bool
+	ConfigErr  error
 	HTTP       *http.Client
 	Stream     *http.Client
 	LookupPort PortLookup
 	OnRebind   func(origin string, httpClient, streamClient *http.Client)
+}
+
+// ErrorClient returns a Client whose HTTP and SSE calls surface err instead of falling back to loopback.
+func ErrorClient(err error, actor string) Client {
+	return Client{
+		Actor:     actor,
+		Remote:    true,
+		ConfigErr: err,
+		HTTP:      &http.Client{},
+		Stream:    &http.Client{},
+	}
 }
 
 func Local(port int) Client {
@@ -58,14 +70,22 @@ func LocalWithActor(port int, actor string) Client {
 			CACert:         active.CACert,
 			Profile:        active.Profile,
 			Port:           port,
-			PortExplicit:   active.PortExplicit || port != DefaultPort,
+			PortExplicit:   active.PortExplicit,
 			Actor:          actor,
 		}
-		if c, err := ResolveClient(opts); err == nil && c.Remote {
+		c, err := ResolveClient(opts)
+		if err != nil {
+			return ErrorClient(err, actor)
+		}
+		if c.Remote {
 			return c
 		}
-	} else if port == DefaultPort && !hasExplicitPortFlag(os.Args[1:]) {
-		if c, err := ResolveClient(TargetOptions{Port: port, Actor: actor}); err == nil && c.Remote {
+	} else if (port == DefaultPort || IsEnvVRNPort(port)) && !hasExplicitPortFlag(os.Args[1:]) {
+		c, err := ResolveClient(TargetOptions{Port: port, Actor: actor})
+		if err != nil {
+			return ErrorClient(err, actor)
+		}
+		if c.Remote {
 			return c
 		}
 	}
@@ -99,10 +119,15 @@ func NewLocalClient(resolvedPort int, actor string, pinned bool) Client {
 
 // EffectiveBaseURL returns the base URL without trailing slash (including /p/<project> if set).
 func (c Client) EffectiveBaseURL() string {
-	if trimmed := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/"); trimmed != "" {
-		return trimmed
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	origin := strings.TrimRight(strings.TrimSpace(c.Origin), "/")
+	if base != "" {
+		if !c.Remote && origin != "" && OriginFromURL(base) != OriginFromURL(origin) {
+			return origin
+		}
+		return base
 	}
-	return strings.TrimRight(strings.TrimSpace(c.Origin), "/")
+	return origin
 }
 
 // EffectiveOrigin returns the canonical scheme://host[:port] origin without path.
@@ -175,6 +200,9 @@ func (c *Client) TryReResolvePort() bool {
 }
 
 func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
+	if c.ConfigErr != nil {
+		return nil, c.ConfigErr
+	}
 	if c.Remote {
 		return c.doDeskRemote(ctx, method, rawPath, data, bearer)
 	}
@@ -198,6 +226,9 @@ func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte
 }
 
 func (c *Client) DoDeskOnce(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
+	if c.ConfigErr != nil {
+		return nil, c.ConfigErr
+	}
 	if c.HTTP == nil {
 		hc, sc, err := BuildDeskHTTPClientsWithOptions(HTTPClientOptions{
 			Origin:            c.EffectiveOrigin(),
@@ -217,7 +248,7 @@ func (c *Client) DoDeskOnce(ctx context.Context, method, rawPath string, data []
 }
 
 func (c *Client) RequestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
-	return Request(c.DoDesk).RequestForPart(ctx, method, path, data, result, part)
+	return Request(c.DoDesk).requestForPart(ctx, method, path, data, result, part, c.Remote)
 }
 
 func (c *Client) RequestSearch(ctx context.Context, payload []byte) (SearchResponse, error) {
@@ -225,7 +256,7 @@ func (c *Client) RequestSearch(ctx context.Context, payload []byte) (SearchRespo
 }
 
 func (c *Client) RequestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
-	return Request(c.DoDesk).RequestWithProblem(ctx, method, path, data, out)
+	return Request(c.DoDesk).requestWithProblem(ctx, method, path, data, out, c.Remote)
 }
 
 func (c *Client) Exchange(ctx context.Context, data []byte, result any) error {

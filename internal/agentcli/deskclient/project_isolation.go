@@ -182,6 +182,17 @@ func SleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// HasExplicitPortFlag reports whether args contain an explicit -port/--port CLI flag.
+func HasExplicitPortFlag(args []string) bool {
+	return hasExplicitPortFlag(args)
+}
+
+// IsEnvVRNPort reports whether port matches a valid VRN_PORT environment variable.
+func IsEnvVRNPort(port int) bool {
+	envPort, ok := parsePortString(os.Getenv("VRN_PORT"))
+	return ok && port == envPort
+}
+
 func hasExplicitPortFlag(args []string) bool {
 	for _, arg := range args {
 		if arg == "--" {

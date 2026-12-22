@@ -277,3 +277,107 @@ func TestEffectiveHookTelemetryTimeout(t *testing.T) {
 		t.Fatalf("remote telemetry timeout = %v, want 3s", got)
 	}
 }
+
+func TestRemoteHooksPreserveProjectPrefixOnBindingAndTelemetry(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("VRN_HOOK_LEASE_SECRET", "")
+
+	workDir, headSHA := initHookGitWorktree(t)
+	if err := os.MkdirAll(filepath.Join(workDir, "internal", "hook"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "internal", "hook", "ok.go"), []byte("package hook\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const bearerTok = "vrn_agt_myproj_token"
+	now := time.Unix(1_766_200_000, 0).UTC()
+	origNow := policyLeaseNow
+	policyLeaseNow = func() time.Time { return now }
+	t.Cleanup(func() { policyLeaseNow = origNow })
+
+	var mu sync.Mutex
+	var seenBindingPath, seenTelemetryPath, seenBindingAuth, seenTelemetryAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/p/myproj/api/hook/binding":
+			seenBindingPath = r.URL.Path
+			seenBindingAuth = r.Header.Get("Authorization")
+			secret := hook.DeriveBearerLeaseSecret(bearerTok)
+			lease := hook.PolicyLease{
+				RunID:        2001,
+				TaskKey:      "VRN-947",
+				PartKey:      "R1",
+				PlanVersion:  1,
+				AllowedPaths: []string{"internal/hook/"},
+				Rev:          12,
+				TaintBlocked: false,
+				IssuedAt:     now.Unix(),
+				ExpiresAt:    now.Add(45 * time.Second).Unix(),
+			}
+			sig, err := hook.SignPolicyLease(lease, secret)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			item := map[string]any{
+				"run_id": 2001, "task_id": "task-947", "task_key": "VRN-947", "task_number": 947,
+				"part": "R1", "plan": 1, "phase": "implement", "verdict": "approve", "part_state": "missing",
+				"allowed_paths": []string{"internal/hook/"}, "worktree_path": workDir,
+				"branch": "feat/vrn-943", "base_sha": headSHA, "holder": "worker-947",
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rev":              12,
+				"project":          "myproj",
+				"repo_root":        "/srv/nonexistent",
+				"binding":          item,
+				"bindings":         []any{item},
+				"policy_lease":     lease,
+				"policy_lease_sig": sig,
+				"lease_key_id":     "bearer-derived",
+			})
+		case "/p/myproj/api/telemetry/event":
+			seenTelemetryPath = r.URL.Path
+			seenTelemetryAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newRemoteDeskClient(t, srv, bearerTok)
+	c.BaseURL = "https://desk.remote.test/p/myproj"
+	c.ProjectID = "myproj"
+	c.Remote = true
+	t.Cleanup(func() { InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), workDir) })
+
+	res, err := PreToolCheck(t.Context(), c, workDir, "", "", "", 0, hook.HookEvent{
+		Event:     hook.EventPreTool,
+		ToolName:  "edit_file",
+		FilePaths: []string{filepath.Join(workDir, "internal/hook/ok.go")},
+	})
+	if err != nil || !res.Allowed {
+		t.Fatalf("PreToolCheck with /p/myproj failed: res=%+v err=%v", res, err)
+	}
+
+	ReportHookBlockTelemetry(t.Context(), c, hook.HarnessCodex, &RunBinding{
+		TaskKey: "VRN-947", Part: "R1", RunID: 2001, Repo: "myproj",
+	}, "", "", 0, workDir, hook.HookEvent{
+		Event:     hook.EventPreTool,
+		ToolName:  "write_file",
+		FilePaths: []string{"internal/desk/blocked.go"},
+	}, hook.LifecycleResult{Allowed: false, Reason: "вне области"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if seenBindingPath != "/p/myproj/api/hook/binding" || seenBindingAuth != "Bearer "+bearerTok {
+		t.Fatalf("binding request = (%q, %q), want (/p/myproj/api/hook/binding, Bearer %s)", seenBindingPath, seenBindingAuth, bearerTok)
+	}
+	if seenTelemetryPath != "/p/myproj/api/telemetry/event" || seenTelemetryAuth != "Bearer "+bearerTok {
+		t.Fatalf("telemetry request = (%q, %q), want (/p/myproj/api/telemetry/event, Bearer %s)", seenTelemetryPath, seenTelemetryAuth, bearerTok)
+	}
+}

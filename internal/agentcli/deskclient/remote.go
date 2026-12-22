@@ -283,11 +283,12 @@ func selectRemoteSource(opts TargetOptions) (serverURL, profName, profProject, p
 	if strings.TrimSpace(opts.Server) != "" && !opts.PortExplicit {
 		return strings.TrimSpace(opts.Server), "", "", "", nil
 	}
-	if opts.PortExplicit {
+	explicitProfile := strings.TrimSpace(opts.Profile)
+	if opts.PortExplicit && explicitProfile == "" {
 		return "", "", "", "", nil
 	}
 
-	profileName := strings.TrimSpace(opts.Profile)
+	profileName := explicitProfile
 	if profileName == "" {
 		profileName = strings.TrimSpace(os.Getenv("VRN_PROFILE"))
 	}

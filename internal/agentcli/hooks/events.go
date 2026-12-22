@@ -44,7 +44,7 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
-	remote := workflow.IsRemoteOrigin(c.Origin)
+	remote := c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin())
 	if remote {
 		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
 			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
@@ -253,7 +253,7 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 	if bound.Holder != "" {
 		payload["holder"] = bound.Holder
 	}
-	if workflow.IsRemoteOrigin(c.Origin) {
+	if c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin()) {
 		payload["remote_client"] = true
 	}
 
@@ -347,7 +347,7 @@ func ReportHookBlockTelemetry(
 	ev hook.HookEvent,
 	res hook.LifecycleResult,
 ) {
-	if c.Origin == "" || c.HTTP == nil {
+	if c.EffectiveBaseURL() == "" || c.HTTP == nil || c.ConfigErr != nil {
 		return
 	}
 	payload := deskclient.Object{
@@ -401,7 +401,7 @@ func ReportManualStopTelemetry(
 	runFlag int64,
 	tracker *hook.TrajectoryTracker,
 ) {
-	if c.Origin == "" || c.HTTP == nil || tracker == nil {
+	if c.EffectiveBaseURL() == "" || c.HTTP == nil || c.ConfigErr != nil || tracker == nil {
 		return
 	}
 	if strings.TrimSpace(os.Getenv("VRN_DISPATCH_ID")) != "" {
@@ -469,14 +469,17 @@ func compactManualLedgerMeta(snap hook.SessionLedgerSnapshot) deskclient.Object 
 }
 
 func postTelemetryBestEffort(ctx context.Context, c deskclient.Client, path string, payload any) {
+	if c.ConfigErr != nil {
+		return
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) == 0 {
 		return
 	}
-	tCtx, cancel := context.WithTimeout(ctx, effectiveHookTelemetryTimeout(c.Origin))
+	tCtx, cancel := context.WithTimeout(ctx, effectiveHookTelemetryTimeout(c.EffectiveOrigin()))
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, c.Origin+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, c.EffectiveBaseURL()+path, bytes.NewReader(raw))
 	if err != nil {
 		return
 	}

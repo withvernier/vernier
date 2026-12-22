@@ -21,6 +21,7 @@ import (
 const (
 	defaultHookPolicyLeaseTTL = 45 * time.Second
 	maxHookPolicyLeaseTTL     = 60 * time.Second
+	bearerDerivedLeaseKeyID   = "bearer-derived"
 )
 
 // HookPolicyLease matches the wire contract verified by internal/hook.VerifyPolicyLease.
@@ -122,7 +123,16 @@ func hookLeaseKeyID(secret []byte, explicit string) string {
 	return "hmac-" + hex.EncodeToString(sum[:6])
 }
 
-func resolveEffectiveHookLeaseConfig(ctx context.Context, explicit HookLeaseConfig) HookLeaseConfig {
+func extractBearerToken(authHeader string) string {
+	trimmed := strings.TrimSpace(authHeader)
+	const prefix = "Bearer "
+	if len(trimmed) < len(prefix) || !strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(trimmed[len(prefix):])
+}
+
+func resolveEffectiveHookLeaseConfig(ctx context.Context, explicit HookLeaseConfig, bearerToken string) HookLeaseConfig {
 	cfg := explicit
 	if ctxCfg, ok := hookLeaseConfigFromContext(ctx); ok && len(ctxCfg.Secret) > 0 {
 		cfg = ctxCfg
@@ -130,6 +140,11 @@ func resolveEffectiveHookLeaseConfig(ctx context.Context, explicit HookLeaseConf
 	if len(cfg.Secret) == 0 {
 		if raw := strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_SECRET")); raw != "" {
 			cfg.Secret = []byte(raw)
+		} else if tok := strings.TrimSpace(bearerToken); tok != "" {
+			cfg.Secret = deriveBearerLeaseSecret(tok)
+			if strings.TrimSpace(cfg.KeyID) == "" {
+				cfg.KeyID = bearerDerivedLeaseKeyID
+			}
 		} else if tok := strings.TrimSpace(os.Getenv("VRN_AGENT_TOKEN")); tok != "" {
 			cfg.Secret = deriveBearerLeaseSecret(tok)
 		}

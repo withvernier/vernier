@@ -90,6 +90,9 @@ func (q hookRunQuery) missing() error {
 }
 
 func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuery) (hookBindingResponseWire, error) {
+	if c.ConfigErr != nil {
+		return hookBindingResponseWire{}, c.ConfigErr
+	}
 	q := url.Values{}
 	if query.task != "" {
 		q.Set("task", query.task)
@@ -103,7 +106,7 @@ func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuer
 	if query.run == 0 && query.workDir != "" {
 		q.Set("worktree", query.workDir)
 	}
-	target := c.Origin + "/api/hook/binding"
+	target := c.EffectiveBaseURL() + "/api/hook/binding"
 	if encoded := q.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
@@ -177,7 +180,7 @@ func readHookStateWithTaint(ctx context.Context, c deskclient.Client) (deskclien
 }
 
 func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, error, error) {
-	remote := workflow.IsRemoteOrigin(c.Origin)
+	remote := c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin())
 	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
 	resp, err := readHookBinding(ctx, c, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {
@@ -186,7 +189,7 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 			return nil, deskclient.State{}, nil, err, nil
 		}
 		if remote {
-			InvalidatePolicyLeaseOnRev(c.Origin, workDir, s.Data.Rev)
+			InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, s.Data.Rev)
 		}
 		matched, runErr := query.fromState(ctx, s, remote)
 		return matched, s, taints, nil, runErr
@@ -195,7 +198,7 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 		return nil, deskclient.State{}, nil, err, nil
 	}
 	if remote {
-		InvalidatePolicyLeaseOnRev(c.Origin, workDir, resp.Rev)
+		InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, resp.Rev)
 	}
 
 	var s deskclient.State
