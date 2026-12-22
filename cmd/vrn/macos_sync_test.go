@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -293,6 +294,7 @@ func assertRejectedMacosVersions(t *testing.T, env macosVersionTestEnv) {
 		buildNum string
 		wantText string
 	}{
+		{name: "bare_git_sha", version: "a1b2c3d", buildNum: "", wantText: "a1b2c3d"},
 		{name: "underscore_version", version: "v1.2.3_rc1", buildNum: "42", wantText: "v1.2.3_rc1"},
 		{name: "underscore_version_no_build", version: "v1.2.3_rc1", buildNum: "", wantText: "v1.2.3_rc1"},
 		{name: "invalid_build_number", version: "v1.2.3", buildNum: "42_bad", wantText: "42_bad"},
@@ -350,6 +352,8 @@ func assertAcceptedMacosVersions(t *testing.T, env macosVersionTestEnv) {
 		{version: "1.2.3-rc.1", buildNum: "42", wantShort: "1.2.3-rc.1", wantBuild: "42"},
 		{version: "1.2.3-rc.1", buildNum: "", wantShort: "1.2.3-rc.1", wantBuild: "1"},
 		{version: "0.6.2-dev", buildNum: "", wantShort: "0.6.2-dev", wantBuild: "1"},
+		{version: "0.0.0-dev.a1b2c3d", buildNum: "", wantShort: "0.0.0-dev.a1b2c3d", wantBuild: "1"},
+		{version: "v0.6.2-151-gf11e23b", buildNum: "", wantShort: "0.6.2-151-gf11e23b", wantBuild: "1"},
 	}
 	for _, tc := range accepted {
 		label := tc.version + "_build_" + tc.buildNum
@@ -480,6 +484,117 @@ func initSignedAppFixture(t *testing.T, repo, target string, binary []byte) {
 	for _, item := range []string{desk, target} {
 		if out, cerr := exec.CommandContext(t.Context(), "codesign", "--force", "--sign", "-", item).CombinedOutput(); cerr != nil {
 			t.Fatalf("codesign %s failed: %v\n%s", item, cerr, out)
+		}
+	}
+}
+
+func TestMakefileUntaggedRepoMacosVersion(t *testing.T) {
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(repoDir, "mk"), 0755)
+	mkData, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil || os.WriteFile(filepath.Join(repoDir, "Makefile"), mkData, 0644) != nil {
+		t.Fatalf("copy Makefile: %v", err)
+	}
+	if testMk, rerr := os.ReadFile(filepath.Join(repoRoot, "mk", "test.mk")); rerr != nil || os.WriteFile(filepath.Join(repoDir, "mk", "test.mk"), testMk, 0644) != nil {
+		t.Fatalf("copy mk/test.mk: %v", rerr)
+	}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, gerr := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if gerr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, gerr, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	initCommit := func(dir, file string) string {
+		t.Helper()
+		for _, a := range [][]string{{"init", "-q"}, {"add", file}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"}} {
+			runGit(dir, a...)
+		}
+		return runGit(dir, "rev-parse", "--short", "HEAD")
+	}
+	shortSHA := initCommit(repoDir, "Makefile")
+	makeVersion := func() string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "make", "-n", "macos-sync")
+		cmd.Dir = repoDir
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "VERSION=") && !strings.HasPrefix(kv, "BUILD_NUMBER=") && !strings.HasPrefix(kv, "MAKEFLAGS=") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		out, merr := cmd.CombinedOutput()
+		m := regexp.MustCompile(`VERSION="([^"]+)"`).FindStringSubmatch(string(out))
+		if merr != nil || len(m) != 2 {
+			t.Fatalf("make -n macos-sync failed (%v):\n%s", merr, out)
+		}
+		return m[1]
+	}
+
+	untaggedVer, wantClean := makeVersion(), "0.0.0-dev."+shortSHA
+	if untaggedVer != wantClean {
+		t.Fatalf("untagged Makefile VERSION = %q, want %q", untaggedVer, wantClean)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "Makefile"), append(append([]byte(nil), mkData...), "\n# dirty\n"...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if dirtyVer := makeVersion(); dirtyVer != wantClean+"-dirty" {
+		t.Fatalf("dirty untagged Makefile VERSION = %q, want %q", dirtyVer, wantClean+"-dirty")
+	}
+	runGit(repoDir, "checkout", "--", "Makefile")
+	runGit(repoDir, "-c", "tag.gpgsign=false", "tag", "v0.6.2")
+	if taggedVer := makeVersion(); taggedVer != "v0.6.2" {
+		t.Fatalf("tagged Makefile VERSION = %q, want v0.6.2", taggedVer)
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	sandbox, fakeRepo, trueBin := setupMacosVersionSandbox(t, repoRoot)
+	fakeSHA := initCommit(fakeRepo, "macos/Info.plist")
+	syncTarget := filepath.Join(sandbox, "SyncTarget", "Vernier.app")
+	initSignedAppFixture(t, fakeRepo, syncTarget, trueBin)
+	env := macosVersionTestEnv{
+		fakeRepo: fakeRepo, syncTarget: syncTarget, appBundle: filepath.Join(fakeRepo, "macos", "build", "Vernier.app"),
+		traceFile: filepath.Join(sandbox, "build.trace"), stagedPlist: filepath.Join(sandbox, "staged-Info.plist"),
+		baseEnv: append(os.Environ(), "PATH="+filepath.Join(sandbox, "fakebin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"TRACE_FILE="+filepath.Join(sandbox, "build.trace"), "STAGED_PLIST="+filepath.Join(sandbox, "staged-Info.plist"),
+			"BUNDLE_POSTGRES=0", "BUNDLE_LLAMA=0", "DEVELOPER_ID=-", "VERNIER_RELEASE_PROFILE=local", "VERNIER_WAIT_PID=", "VERNIER_WAIT_DESK_PID="),
+	}
+	plists := []string{filepath.Join(env.appBundle, "Contents", "Info.plist"), env.stagedPlist, filepath.Join(syncTarget, "Contents", "Info.plist")}
+	scriptCmds := [][]string{
+		{filepath.Join(fakeRepo, "macos", "build-app.sh")},
+		{filepath.Join(fakeRepo, "macos", "build-dmg.sh")},
+		{filepath.Join(fakeRepo, "macos", "sync-app.sh"), "--skip-build", "--app-dst", syncTarget, "--no-launch"},
+	}
+	for _, tc := range []struct {
+		idx       int
+		ver, want string
+	}{{0, untaggedVer, untaggedVer}, {1, untaggedVer, untaggedVer}, {2, untaggedVer, untaggedVer}, {1, "", "0.0.0-dev." + fakeSHA}} {
+		for _, p := range []string{env.appBundle, filepath.Join(fakeRepo, "dist"), env.stagedPlist} {
+			_ = os.RemoveAll(p)
+		}
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", scriptCmds[tc.idx]...)
+		cmd.Env = env.env(tc.ver, "")
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			t.Fatalf("%s failed for VERSION=%q: %v\n%s", filepath.Base(scriptCmds[tc.idx][0]), tc.ver, cerr, out)
+		} else if got, _ := readPlistVersions(t, plists[tc.idx]); got != tc.want {
+			t.Fatalf("%s CFBundleShortVersionString = %q, want %q", filepath.Base(scriptCmds[tc.idx][0]), got, tc.want)
+		}
+	}
+	for _, bad := range []string{shortSHA, "v1.2.3_rc1"} {
+		for _, args := range scriptCmds {
+			_ = os.Remove(env.traceFile)
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", args...)
+			cmd.Env = env.env(bad, "")
+			if out, cerr := cmd.CombinedOutput(); cerr == nil {
+				t.Fatalf("%s accepted invalid VERSION=%q:\n%s", filepath.Base(args[0]), bad, out)
+			} else if data, rerr := os.ReadFile(env.traceFile); rerr == nil {
+				t.Fatalf("%s ran build tools for invalid VERSION=%q:\n%s", filepath.Base(args[0]), bad, data)
+			}
 		}
 	}
 }

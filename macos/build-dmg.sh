@@ -5,8 +5,20 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
 APP_BUNDLE="$MACOS_DIR/build/Vernier.app"
 DIST_DIR="$ROOT_DIR/dist"
-VERSION="${VERSION:-$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)}"
 SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+if [[ -z "${VERSION:-}" ]]; then
+  _git_desc="$(git -C "$ROOT_DIR" describe --tags --dirty 2>/dev/null || true)"
+  if [[ "$_git_desc" =~ $SEMVER_RE ]]; then
+    VERSION="$_git_desc"
+  else
+    _git_sha="$(git -C "$ROOT_DIR" describe --always --dirty --exclude '*' 2>/dev/null || true)"
+    if [[ -n "$_git_sha" ]]; then
+      VERSION="0.0.0-dev.${_git_sha}"
+    else
+      VERSION="0.0.0-dev"
+    fi
+  fi
+fi
 if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
   echo "Invalid release version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
   exit 1

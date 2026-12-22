@@ -528,10 +528,6 @@ func runBackupCommand(ctx context.Context, args []string, in io.Reader, out, err
 	return runDeskDelegated(ctx, append([]string{"backup"}, args...), in, out, errOut)
 }
 
-func mailSectionURL(port int, section string) (string, error) {
-	return mailSectionURLForBase(deskclient.LocalBaseURL(port), section)
-}
-
 func mailSectionURLForBase(baseURL, section string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	sec := strings.TrimSpace(strings.TrimPrefix(section, "#"))
