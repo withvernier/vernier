@@ -103,7 +103,8 @@ func (a *App) mergeFromMail(ctx context.Context, r coordination.MergeRequest) (c
 		if mode == "" {
 			mode = gitcheck.MergeModeFastForward
 		}
-		return coordination.MergeResult{Mode: mode, Verified: true}, nil
+		mergedSHA, _ := repo.Head(ctx, repo.Branch)
+		return coordination.MergeResult{Mode: mode, Verified: true, MergedSHA: mergedSHA}, nil
 	}
 	return coordination.MergeResult{}, deskkit.Problem("Ветка не готова к слиянию.")
 }

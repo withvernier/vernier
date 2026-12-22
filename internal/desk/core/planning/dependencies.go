@@ -10,8 +10,34 @@ import (
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/riskpath"
 )
+
+const defaultTaskPrefix = "VRN"
+
+func normalizeTaskPrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 2 || len(trimmed) > 10 {
+		return defaultTaskPrefix
+	}
+	var buf [10]byte
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b >= 'a' && b <= 'z' {
+			b -= 'a' - 'A'
+		}
+		isLetter := b >= 'A' && b <= 'Z'
+		isDigit := b >= '0' && b <= '9'
+		if (i == 0 && !isLetter) || (i > 0 && !isLetter && !isDigit) {
+			return defaultTaskPrefix
+		}
+		buf[i] = b
+	}
+	return string(buf[:len(trimmed)])
+}
+
+func formatTaskKey(prefix string, number int) string {
+	return normalizeTaskPrefix(prefix) + "-" + strconv.Itoa(number)
+}
 
 var (
 	depPartPattern     = regexp.MustCompile(`^R[1-9][0-9]?$`)
@@ -20,13 +46,13 @@ var (
 )
 
 func NormalizeDepends(rows []action.Criteria, taskNumber int) error {
-	return NormalizeDependsWithPrefix(rows, taskNumber, riskpath.DefaultTaskPrefix)
+	return NormalizeDependsWithPrefix(rows, taskNumber, defaultTaskPrefix)
 }
 
 func NormalizeDependsWithPrefix(rows []action.Criteria, taskNumber int, taskPrefix string) error {
-	prefix := riskpath.NormalizeTaskPrefix(taskPrefix)
-	selfTask := riskpath.FormatTaskKey(prefix, int64(taskNumber))
-	exampleTask := riskpath.FormatTaskKey(prefix, 101)
+	prefix := normalizeTaskPrefix(taskPrefix)
+	selfTask := formatTaskKey(prefix, taskNumber)
+	exampleTask := formatTaskKey(prefix, 101)
 	edges := make(map[int][]int, len(rows))
 	for i := range rows {
 		if len(rows[i].Depends) == 0 {
