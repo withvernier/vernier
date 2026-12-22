@@ -50,11 +50,20 @@ type Snapshot struct {
 
 // DecodeSnapshot decodes raw Desk state JSON (from state.sql) into a Snapshot.
 func DecodeSnapshot(rawStateJSON []byte, repos map[string]Repo) (Snapshot, error) {
+	return DecodeSnapshotWithPrefix(rawStateJSON, repos, DefaultTaskPrefix)
+}
+
+// DecodeSnapshotWithPrefix decodes raw Desk state JSON and applies defaultPrefix when the JSON omits task_prefix.
+func DecodeSnapshotWithPrefix(rawStateJSON []byte, repos map[string]Repo, defaultPrefix string) (Snapshot, error) {
 	var snap Snapshot
 	if err := json.Unmarshal(rawStateJSON, &snap); err != nil {
 		return Snapshot{}, fmt.Errorf("decode desk state for scheduler: %w", err)
 	}
-	snap.TaskPrefix = NormalizeTaskPrefix(snap.TaskPrefix)
+	if strings.TrimSpace(snap.TaskPrefix) == "" {
+		snap.TaskPrefix = NormalizeTaskPrefix(defaultPrefix)
+	} else {
+		snap.TaskPrefix = NormalizeTaskPrefix(snap.TaskPrefix)
+	}
 	for i := range snap.Tasks {
 		if strings.TrimSpace(snap.Tasks[i].TaskPrefix) == "" {
 			snap.Tasks[i].TaskPrefix = snap.TaskPrefix
@@ -69,6 +78,24 @@ func DecodeSnapshot(rawStateJSON []byte, repos map[string]Repo) (Snapshot, error
 		snap.Repos[k] = v
 	}
 	return snap, nil
+}
+
+// ApplyTaskPrefix updates the snapshot prefix and any task inheriting the previous default prefix.
+func (s *Snapshot) ApplyTaskPrefix(prefix string) {
+	if s == nil {
+		return
+	}
+	oldDefault := NormalizeTaskPrefix(s.TaskPrefix)
+	norm := NormalizeTaskPrefix(prefix)
+	s.TaskPrefix = norm
+	for i := range s.Tasks {
+		tp := strings.TrimSpace(s.Tasks[i].TaskPrefix)
+		if tp == "" || NormalizeTaskPrefix(tp) == oldDefault {
+			s.Tasks[i].TaskPrefix = norm
+		} else {
+			s.Tasks[i].TaskPrefix = NormalizeTaskPrefix(tp)
+		}
+	}
 }
 
 // Run represents an active work_run binding on a task part.

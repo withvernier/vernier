@@ -415,7 +415,7 @@ func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (sched
 	for k, r := range e.app.Repos {
 		repos[k] = schedule.Repo{Path: r.Path, Branch: r.Branch}
 	}
-	snap, err := schedule.DecodeSnapshot(rawState, repos)
+	snap, err := schedule.DecodeSnapshotWithPrefix(rawState, repos, effectiveTaskPrefix(e.app))
 	if err != nil {
 		return schedule.Report{}, rawState, err
 	}

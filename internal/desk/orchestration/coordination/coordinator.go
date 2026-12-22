@@ -447,7 +447,7 @@ func (c *Engine) liveActiveRuns(ctx context.Context, fallback []schedule.Active)
 		pgops.LogNonFatalErr("coordinator.status.read_state", err)
 		return fallback
 	}
-	snap, err := schedule.DecodeSnapshot(rawState, nil)
+	snap, err := schedule.DecodeSnapshotWithPrefix(rawState, nil, effectiveTaskPrefix(c.app))
 	if err != nil {
 		pgops.LogNonFatalErr("coordinator.status.decode_state", err)
 		return fallback

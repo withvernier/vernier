@@ -528,3 +528,38 @@ func TestCustomTaskPrefixDecodeAndSchedule(t *testing.T) {
 		t.Fatalf("expected unmet dep only on RINT-43:R1 (PROJ2-7 is complete), got %+v", report.Waiting[0].Reasons)
 	}
 }
+
+func TestDecodeSnapshotWithPrefixAndApplyTaskPrefix(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"rev":1,"tasks":[` +
+		`{"id":"t1","number":101,"kind":"work","repo":"r","branch":"main","state":"results_due","verdict":"approve","plan":1,` +
+		`"parts":[{"key":"R1","state":"accepted","paths":["a.go"]},{"key":"R2","state":"missing","paths":["b.go"]}]},` +
+		`{"id":"t2","number":102,"kind":"work","repo":"r","branch":"main","state":"results_due","verdict":"approve","plan":1,` +
+		`"parts":[{"key":"R1","state":"missing","paths":["c.go"],"depends":["APP-101:R1"]}]},` +
+		`{"id":"t3","number":7,"task_prefix":"proj2","kind":"work","repo":"r","branch":"main","state":"evidence_complete","verdict":"approve","plan":1}]}`)
+
+	snap, err := DecodeSnapshotWithPrefix(raw, nil, " app ")
+	if err != nil {
+		t.Fatalf("DecodeSnapshotWithPrefix: %v", err)
+	}
+	if snap.TaskPrefix != "APP" || snap.Tasks[0].Key() != "APP-101" || snap.Tasks[1].Key() != "APP-102" || snap.Tasks[2].Key() != "PROJ2-7" {
+		t.Fatalf("unexpected decoded keys: prefix=%q tasks=%+v", snap.TaskPrefix, snap.Tasks)
+	}
+	rep := Build(t.Context(), snap, "", Options{})
+	if len(rep.Compatible) != 2 || len(rep.Waiting) != 0 || rep.Compatible[0].Task != "APP-101" || rep.Compatible[1].Task != "APP-102" {
+		t.Fatalf("expected APP-101:R2 and APP-102:R1 ready, got compat=%+v waiting=%+v", rep.Compatible, rep.Waiting)
+	}
+
+	snap2, err := DecodeSnapshot(raw, nil)
+	if err != nil {
+		t.Fatalf("DecodeSnapshot: %v", err)
+	}
+	snap2.ApplyTaskPrefix("APP")
+	if snap2.TaskPrefix != "APP" || snap2.Tasks[0].Key() != "APP-101" || snap2.Tasks[1].Key() != "APP-102" || snap2.Tasks[2].Key() != "PROJ2-7" {
+		t.Fatalf("unexpected keys after ApplyTaskPrefix: prefix=%q tasks=%+v", snap2.TaskPrefix, snap2.Tasks)
+	}
+	rep2 := Build(t.Context(), snap2, "", Options{})
+	if len(rep2.Compatible) != 2 || len(rep2.Waiting) != 0 {
+		t.Fatalf("expected 2 ready parts after ApplyTaskPrefix, got compat=%+v waiting=%+v", rep2.Compatible, rep2.Waiting)
+	}
+}
