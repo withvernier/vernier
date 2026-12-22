@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
 
@@ -197,104 +196,6 @@ func (a *Service) ObserveOutOfBandCommits(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (a *Service) observeOutOfBandCommitsRepo(ctx context.Context, repo gitcheck.Repository) error {
-	headSHA, err := repo.Head(ctx, repo.Branch)
-	if err != nil || headSHA == "" {
-		return nil
-	}
-
-	q := dbgen.New(a.DB)
-	lastSeenSHA, err := q.GitWatchGetMainCursor(ctx, dbgen.GitWatchGetMainCursorParams{
-		Repo:   repo.Key,
-		Branch: repo.Branch,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return q.GitWatchInsertMainCursor(ctx, dbgen.GitWatchInsertMainCursorParams{
-			Repo:        repo.Key,
-			Branch:      repo.Branch,
-			LastSeenSha: headSHA,
-		})
-	}
-	if err != nil || lastSeenSHA == headSHA {
-		return err
-	}
-
-	walkRes, err := repo.WalkFirstParentCommits(ctx, lastSeenSHA, headSHA, 50)
-	if err != nil {
-		return err
-	}
-	whitelisted, harnessSources, existingOOB, err := a.loadOOBFilterSets(ctx, repo.Key, repo.Branch)
-	if err != nil {
-		return err
-	}
-
-	var candidates []gitcheck.MainCommit
-	for _, c := range walkRes.Commits {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if c.SHA == "" || whitelisted[c.SHA] || existingOOB[c.SHA] || isAncestorOfAny(ctx, repo, c.SHA, harnessSources) {
-			continue
-		}
-		candidates = append(candidates, c)
-	}
-	slices.Reverse(candidates)
-
-	if len(candidates) == 0 {
-		return q.GitWatchUpdateMainCursor(ctx, dbgen.GitWatchUpdateMainCursorParams{
-			Repo:        repo.Key,
-			Branch:      repo.Branch,
-			LastSeenSha: headSHA,
-		})
-	}
-
-	knowledge, kErr := a.ReadKnowledge(ctx)
-	activeScopes, err := a.loadActiveTaskScopes(ctx, repo.Key)
-	if err != nil {
-		return err
-	}
-	prepared := make([]preparedOOBCommit, 0, len(candidates))
-	for _, c := range candidates {
-		prepared = append(prepared, a.prepareOOBCommit(ctx, repo, c, knowledge, kErr == nil, activeScopes))
-	}
-
-	var nextRev int64
-	err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
-		tq := dbgen.New(tx)
-		if _, err := tq.LockDeskRevForUpdate(ctx); err != nil {
-			return err
-		}
-
-		inserted := 0
-		for _, item := range prepared {
-			ok, err := a.insertOOBCommit(ctx, tx, repo, item)
-			if err != nil {
-				return err
-			}
-			if ok {
-				inserted++
-			}
-		}
-		if err := tq.GitWatchUpsertMainCursor(ctx, dbgen.GitWatchUpsertMainCursorParams{
-			Repo:        repo.Key,
-			Branch:      repo.Branch,
-			LastSeenSha: headSHA,
-		}); err != nil {
-			return err
-		}
-		if inserted > 0 {
-			var bumpErr error
-			nextRev, bumpErr = tq.BumpDeskRev(ctx)
-			return bumpErr
-		}
-		return nil
-	})
-	if err == nil && nextRev > 0 {
-		a.PublishEvent(deskkit.StreamEvent{Rev: nextRev, Kind: "git"})
-	}
-	return err
 }
 
 func (a *Service) loadOOBFilterSets(ctx context.Context, repoKey, branch string) (map[string]bool, []string, map[string]bool, error) {
