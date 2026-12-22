@@ -305,9 +305,12 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 	cmd := exec.CommandContext(ctx, "sh", "-c", script)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdout = buf
+	var junit *junitStdoutCapture
 	if events != nil {
 		cmd.Stdout = io.MultiWriter(buf, events)
+	} else {
+		junit = newJUnitStdoutCapture(maxJUnitCaptureBytes)
+		cmd.Stdout = io.MultiWriter(buf, junit)
 	}
 	cmd.Stderr = buf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -340,10 +343,11 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 		events.Finish()
 		facts := events.Facts()
 		res.FactsV1 = &facts
-	} else if looksLikeJUnitXML(res.Output) {
-		facts, ok := parseJUnitFacts([]byte(res.Output))
-		res.FactsV1 = &facts
-		junitParsed = ok
+	} else if junit != nil {
+		if facts, ok, detected := junit.Facts(); detected {
+			res.FactsV1 = &facts
+			junitParsed = ok
+		}
 	}
 	if err != nil {
 		res.Passed = false
@@ -473,6 +477,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 		"-C", dir,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
+		"-c", "core.quotePath=false",
 	}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Env = []string{
