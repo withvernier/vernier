@@ -119,6 +119,16 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(bannerHtml).toContain("SSE разорван");
       expect(bannerHtml).not.toContain("bg-success-");
 
+      const disconnectedEn = deriveLiveConnectionState({
+        dataMode: "live",
+        sseConnected: false,
+        liveReady: true,
+        liveError: false,
+        locale: "en",
+      });
+      expect(disconnectedEn.label).toBe("SSE disconnected");
+      expect(disconnectedEn.detail).toContain("Data may be stale");
+
       // liveError MUST show red error banner even if SSE claims connected
       const errored = deriveLiveConnectionState({
         dataMode: "live",

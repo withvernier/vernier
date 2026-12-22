@@ -86,11 +86,20 @@ func NormalizeTokenPrefix(raw string) (string, error) {
 }
 
 func validateTokenPrefixAndRole(prefix, role string) (string, string, error) {
-	normPrefix, err := NormalizeTokenPrefix(prefix)
+	normRole := strings.ToLower(strings.TrimSpace(role))
+	rawPrefix := strings.TrimSpace(prefix)
+	if rawPrefix == "" {
+		switch normRole {
+		case string(deskkit.RoleAgent):
+			rawPrefix = TokenPrefixAgent
+		case string(deskkit.RoleConnector):
+			rawPrefix = TokenPrefixConnector
+		}
+	}
+	normPrefix, err := NormalizeTokenPrefix(rawPrefix)
 	if err != nil {
 		return "", "", err
 	}
-	normRole := strings.ToLower(strings.TrimSpace(role))
 	switch normPrefix {
 	case TokenPrefixPAT:
 		if normRole == "" {

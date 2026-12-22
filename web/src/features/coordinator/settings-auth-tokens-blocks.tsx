@@ -214,7 +214,7 @@ export function GitSecretsBlock({ enabled }: { enabled: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      const saved = await saveGitSecret({ provider, host, scope_kind: "prpublish", token });
+      const saved = await saveGitSecret({ provider, host, scope_kind: "pr_publish", token });
       setToken("");
       if (saved) {
         setSecrets((prev) => [saved, ...prev.filter((s) => !sameGitSecret(s, saved))]);

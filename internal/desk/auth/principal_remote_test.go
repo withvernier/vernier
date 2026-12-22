@@ -178,3 +178,17 @@ func TestResolvePrincipalRemoteFailClosed(t *testing.T) {
 		t.Fatalf("local /mcp resolved to %+v, want agent:mcp", p)
 	}
 }
+
+func TestIsSafeUserSessionRequestAllowsCoordinatorEvents(t *testing.T) {
+	for _, path := range []string{"/api/events", "/api/coordinator/events", "/api/coordinator/chief/stream"} {
+		req := httptest.NewRequest(http.MethodGet, "https://desk.example.com"+path, nil)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if !isSafeUserSessionRequest(req, path) {
+			t.Fatalf("same-origin %s must be allowed for user session", path)
+		}
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		if isSafeUserSessionRequest(req, path) {
+			t.Fatalf("cross-site %s must be rejected for user session", path)
+		}
+	}
+}

@@ -278,7 +278,7 @@ func isSafeUserSessionRequest(r *http.Request, path string) bool {
 	if r.Method == http.MethodGet && (path == "/api/auth/me" || path == "/api/capabilities") {
 		return site == "" || site == "none" || site == "same-origin"
 	}
-	if path == "/api/events" || path == "/api/coordinator/chief/stream" || strings.HasSuffix(path, "/logs/stream") ||
+	if path == "/api/events" || path == "/api/coordinator/events" || path == "/api/coordinator/chief/stream" || strings.HasSuffix(path, "/logs/stream") ||
 		(strings.HasPrefix(path, "/api/review-artifacts/") && strings.HasSuffix(path, "/content")) {
 		return site == "same-origin" || (site == "" && r.Header.Get("X-VRN-Desk") == "1")
 	}

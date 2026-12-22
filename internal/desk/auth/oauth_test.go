@@ -573,3 +573,18 @@ func jsonNumberString(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestValidateTokenPrefixAndRoleInfersPrefixFromRole(t *testing.T) {
+	if p, r, err := validateTokenPrefixAndRole("", "agent"); err != nil || p != TokenPrefixAgent || r != "agent" {
+		t.Fatalf("empty prefix + agent = (%q, %q, %v), want (%q, agent, nil)", p, r, err, TokenPrefixAgent)
+	}
+	if p, r, err := validateTokenPrefixAndRole("", "connector"); err != nil || p != TokenPrefixConnector || r != "connector" {
+		t.Fatalf("empty prefix + connector = (%q, %q, %v), want (%q, connector, nil)", p, r, err, TokenPrefixConnector)
+	}
+	if p, r, err := validateTokenPrefixAndRole("", "member"); err != nil || p != TokenPrefixPAT || r != "member" {
+		t.Fatalf("empty prefix + member = (%q, %q, %v), want (%q, member, nil)", p, r, err, TokenPrefixPAT)
+	}
+	if _, _, err := validateTokenPrefixAndRole("pat", "agent"); err == nil {
+		t.Fatal("explicit pat prefix with agent role must fail")
+	}
+}

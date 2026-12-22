@@ -215,7 +215,7 @@ function normalizeGitSecret(raw: Partial<GitSecretSummary>): GitSecretSummary | 
     id: typeof raw.id === "number" ? raw.id : undefined,
     provider,
     host,
-    scope_kind: (raw.scope_kind ?? "prpublish").trim() || "prpublish",
+    scope_kind: (raw.scope_kind ?? "pr_publish").trim() || "pr_publish",
     key_id: raw.key_id?.trim() || undefined,
     expires_at: raw.expires_at ?? null,
     updated_at: raw.updated_at?.trim() || raw.created_at?.trim() || undefined,
@@ -246,7 +246,7 @@ export async function saveGitSecret(
     body: JSON.stringify({
       provider: params.provider,
       host: params.host.trim(),
-      scope_kind: params.scope_kind?.trim() || "prpublish",
+      scope_kind: params.scope_kind?.trim() || "pr_publish",
       token: params.token.trim(),
     }),
   });
@@ -263,7 +263,7 @@ export async function deleteGitSecret(target: {
   const query = new URLSearchParams({
     provider: target.provider,
     host: target.host,
-    scope_kind: target.scope_kind || "prpublish",
+    scope_kind: target.scope_kind || "pr_publish",
   });
   await deskFetchResponse(`/api/auth/git-secrets?${query.toString()}`, {
     method: "DELETE",

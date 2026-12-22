@@ -10,6 +10,7 @@ import { GlobalSettingsDialog } from "@/features/coordinator/global-settings-dia
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
+import { useLocale } from "@/lib/i18n";
 import { DeskNavContext } from "@/lib/nav-graph";
 import { buildRealityGraph } from "@/lib/reality-graph";
 import { setActiveStorageProjectKey } from "@/lib/scoped-storage";
@@ -453,12 +454,14 @@ function useWorkspaceControls(workspace: AppWorkspace) {
     stackDocSheet,
   });
 
+  const [locale] = useLocale();
   const liveConnection = deriveLiveConnectionState({
     dataMode,
     sseConnected: desk.sseConnected,
     liveReady: desk.liveReady,
     liveError: desk.liveError,
     liveLoading: desk.liveLoading,
+    locale,
   });
   const statusDotClass = liveConnection.dotClass;
   return {

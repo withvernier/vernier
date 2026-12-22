@@ -513,7 +513,7 @@ func normalizeGitSecretTarget(rawProvider, rawHost, rawScope string) (provider, 
 		return "", "", "", errors.New("укажите корректное имя хоста Git-провайдера")
 	}
 	scopeKind = strings.ToLower(strings.TrimSpace(rawScope))
-	if scopeKind == "" {
+	if scopeKind == "" || scopeKind == "prpublish" {
 		scopeKind = defaultGitSecretScopeKind
 	}
 	if len(scopeKind) > 64 || strings.ContainsAny(scopeKind, " \t\r\n\x00/") {

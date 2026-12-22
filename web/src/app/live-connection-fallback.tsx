@@ -10,7 +10,7 @@ import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import type { DataMode } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useT } from "@/lib/i18n";
+import { useLocale, useT } from "@/lib/i18n";
 
 export interface LiveConnectionIndicatorState {
   tone: "verified" | "degraded" | "error" | "demo";
@@ -26,14 +26,16 @@ export function deriveLiveConnectionState(params: {
   liveReady: boolean;
   liveError: boolean;
   liveLoading?: boolean;
+  locale?: string;
 }): LiveConnectionIndicatorState {
+  const en = params.locale === "en";
   if (params.dataMode !== "live") {
     return {
       tone: "demo",
       dotClass: "bg-muted-foreground",
       showDisconnectBanner: false,
       label: "Demo",
-      detail: "Демо-режим",
+      detail: en ? "Demo mode" : "Демо-режим",
     };
   }
   if (params.liveError) {
@@ -41,8 +43,10 @@ export function deriveLiveConnectionState(params: {
       tone: "error",
       dotClass: "bg-danger-fg",
       showDisconnectBanner: true,
-      label: "Нет связи с vrn-desk",
-      detail: "Запрос состояния завершился ошибкой · автоповтор каждые 5с",
+      label: en ? "Disconnected from vrn-desk" : "Нет связи с vrn-desk",
+      detail: en
+        ? "State request failed · retrying every 5s"
+        : "Запрос состояния завершился ошибкой · автоповтор каждые 5с",
     };
   }
   if (params.sseConnected && params.liveReady && !params.liveError) {
@@ -51,15 +55,17 @@ export function deriveLiveConnectionState(params: {
       dotClass: "bg-success-fg",
       showDisconnectBanner: false,
       label: "Live",
-      detail: "SSE подключён",
+      detail: en ? "SSE connected" : "SSE подключён",
     };
   }
   return {
     tone: "degraded",
     dotClass: "bg-warning-fg animate-pulse",
     showDisconnectBanner: !params.liveLoading,
-    label: "SSE разорван",
-    detail: "Данные могут быть устаревшими · опрос каждые 5с",
+    label: en ? "SSE disconnected" : "SSE разорван",
+    detail: en
+      ? "Data may be stale · polling every 5s"
+      : "Данные могут быть устаревшими · опрос каждые 5с",
   };
 }
 
@@ -70,8 +76,10 @@ export function LiveConnectionBanner({
   state: LiveConnectionIndicatorState;
   onRefresh?: () => void;
 }) {
+  const [locale] = useLocale();
   if (!state.showDisconnectBanner) return null;
   const isError = state.tone === "error";
+  const refreshLabel = locale === "en" ? "Refresh" : "Обновить";
   return (
     <div
       role={isError ? "alert" : "status"}
@@ -90,7 +98,7 @@ export function LiveConnectionBanner({
       {onRefresh && (
         <Button variant="outline" size="xs" onClick={onRefresh}>
           <RefreshCw className="size-3" />
-          Обновить
+          {refreshLabel}
         </Button>
       )}
     </div>

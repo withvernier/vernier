@@ -318,7 +318,7 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
             {
               provider: "github",
               host: "github.com",
-              scope_kind: "prpublish",
+              scope_kind: "pr_publish",
               updated_at: "2026-12-21T10:00:00Z",
             },
           ],
@@ -331,7 +331,7 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
         return Response.json({
           provider: "gitlab",
           host: "gitlab.corp.local",
-          scope_kind: "prpublish",
+          scope_kind: "pr_publish",
           updated_at: "2026-12-22T12:00:00Z",
         });
       }
@@ -366,7 +366,7 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
 
     try {
       expect(
-        harness.container.querySelector('[data-git-secret-row="github:github.com:prpublish"]'),
+        harness.container.querySelector('[data-git-secret-row="github:github.com:pr_publish"]'),
       ).not.toBeNull();
 
       const providerSelect = harness.container.querySelector<HTMLSelectElement>(
@@ -398,11 +398,11 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
       expect(JSON.parse(putCall?.body ?? "{}")).toEqual({
         provider: "gitlab",
         host: "gitlab.corp.local",
-        scope_kind: "prpublish",
+        scope_kind: "pr_publish",
         token: "sample-provider-val",
       });
       expect(
-        harness.container.querySelector('[data-git-secret-row="gitlab:gitlab.corp.local:prpublish"]'),
+        harness.container.querySelector('[data-git-secret-row="gitlab:gitlab.corp.local:pr_publish"]'),
       ).not.toBeNull();
       // Saved plaintext secret must never appear in the rendered DOM
       expect(harness.container.textContent).not.toContain("sample-provider-val");
@@ -421,7 +421,7 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
 
       // Delete existing git secret
       const delSecretBtn = harness.container.querySelector<HTMLButtonElement>(
-        '[data-git-secret-delete="github:github.com:prpublish"]',
+        '[data-git-secret-delete="github:github.com:pr_publish"]',
       );
       await React.act(async () => {
         delSecretBtn?.click();
@@ -431,7 +431,7 @@ describe("SettingsAuthTokensSection and PAT cookie login", () => {
         calls.some(
           (c) =>
             c.method === "DELETE" &&
-            c.url === "/api/auth/git-secrets?provider=github&host=github.com&scope_kind=prpublish",
+            c.url === "/api/auth/git-secrets?provider=github&host=github.com&scope_kind=pr_publish",
         ),
       ).toBe(true);
 

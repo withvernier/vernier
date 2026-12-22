@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
+import { clearAuthRequired, notifyAuthRequired } from "@/api/desk/auth-session";
 import {
   attachDeskSSE,
   getSharedDeskEventSubscriberCount,
@@ -29,6 +30,7 @@ class MockSharedEventSource implements DeskEventSourceLike {
   onopen: ((ev: Event) => unknown) | null = null;
   onerror: ((ev: Event) => unknown) | null = null;
   onmessage: ((ev: MessageEvent) => unknown) | null = null;
+  readyState = 1;
   closed = false;
 
   constructor(url: string) {
@@ -60,6 +62,7 @@ class MockSharedEventSource implements DeskEventSourceLike {
 
   close(): void {
     this.closed = true;
+    this.readyState = 2;
   }
 }
 
@@ -89,6 +92,7 @@ function createDomEnv() {
 }
 
 afterEach(() => {
+  clearAuthRequired();
   markChiefRead();
 });
 
@@ -193,6 +197,78 @@ describe("shared SSE transport hub and over-invalidation guard", () => {
       unsubCoord1();
       unsubCoord2();
       unsubRaw();
+      client.clear();
+      restore();
+      env.cleanup();
+    }
+  });
+
+  it("tears down a 401-closed EventSource on authRequired and reconnects cleanly after login even with sibling subscribers", async () => {
+    const created: MockSharedEventSource[] = [];
+    const env = createDomEnv();
+    const restore = overrideGlobals({
+      EventSource: class TrackingEventSource extends MockSharedEventSource {
+        constructor(url: string) {
+          super(url);
+          created.push(this);
+        }
+      },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const root = createRoot(env.container);
+    let sseConnected = false;
+
+    function DeskSyncProbe() {
+      const sync = useDeskSync("live");
+      sseConnected = sync.sseConnected;
+      return null;
+    }
+
+    const chiefEvents: ChiefSSEEvent[] = [];
+    const unsubChief = subscribeSharedChiefSSE((ev) => chiefEvents.push(ev));
+    const unsubCoord = subscribeSharedCoordinatorSSE(() => {});
+
+    try {
+      await React.act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <DeskSyncProbe />
+          </QueryClientProvider>,
+        );
+      });
+      expect(created).toHaveLength(1);
+
+      // Browser closes EventSource (readyState=2) on 401 and auth gate triggers.
+      await React.act(async () => {
+        created[0].readyState = 2;
+        created[0].onerror?.(new Event("error"));
+        notifyAuthRequired({ status: 401, url: "/api/events" });
+      });
+      expect(created[0].closed).toBe(true);
+      expect(sseConnected).toBe(false);
+
+      // User completes PAT/OAuth login -> hub must create a fresh EventSource and rebind listeners.
+      await React.act(async () => {
+        clearAuthRequired();
+      });
+      expect(created).toHaveLength(2);
+      expect(created[1].closed).toBe(false);
+
+      await React.act(async () => {
+        created[1].open();
+      });
+      expect(sseConnected).toBe(true);
+
+      created[1].emit("update", { kind: "coordinator_turn", rev: 42, task: "VRN-951" });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(chiefEvents.map((e) => e.kind)).toEqual(["coordinator_turn"]);
+
+      await React.act(async () => {
+        root.unmount();
+      });
+    } finally {
+      unsubChief();
+      unsubCoord();
       client.clear();
       restore();
       env.cleanup();

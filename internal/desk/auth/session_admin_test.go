@@ -285,3 +285,12 @@ func verifyGitSecretsAEADCRUD(
 		t.Fatalf("expected 0 git secrets after delete, got %+v (err=%v)", afterList.Secrets, err)
 	}
 }
+
+func TestNormalizeGitSecretTargetAliasesPRPublish(t *testing.T) {
+	for _, raw := range []string{"", "prpublish", "PRPUBLISH", "pr_publish"} {
+		_, _, scope, err := normalizeGitSecretTarget("github", "github.com", raw)
+		if err != nil || scope != defaultGitSecretScopeKind {
+			t.Fatalf("normalizeGitSecretTarget(%q) = (%q, %v), want (%q, nil)", raw, scope, err, defaultGitSecretScopeKind)
+		}
+	}
+}

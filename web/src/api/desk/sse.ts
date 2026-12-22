@@ -12,6 +12,7 @@ import {
   isAuthRequired,
   probeAuthSession,
   resolveDeskUrl,
+  subscribeAuthRequired,
   useAuthRequired,
 } from "./auth-session";
 import {
@@ -37,6 +38,7 @@ export {
 };
 
 export interface DeskEventSourceLike {
+  readonly readyState?: number;
   onopen: ((ev: Event) => unknown) | null;
   onerror: ((ev: Event) => unknown) | null;
   onmessage: ((ev: MessageEvent) => unknown) | null;
@@ -107,8 +109,25 @@ interface HubEntry {
 
 const hubEntries = new Set<HubEntry>();
 const attachedEventTypes = new Map<string, EventListener>();
+const EVENT_SOURCE_CLOSED = 2;
 let sharedEventSource: DeskEventSourceLike | null = null;
 let sharedConnected = false;
+let authResetSubscribed = false;
+
+function ensureAuthResetSubscription(): void {
+  if (authResetSubscribed) return;
+  authResetSubscribed = true;
+  subscribeAuthRequired(() => {
+    if (isAuthRequired()) teardownSharedEventSource();
+    else if (hubEntries.size > 0) ensureSharedEventSource();
+  });
+}
+
+function attachAllHubEventTypes(source: DeskEventSourceLike): void {
+  for (const entry of hubEntries) {
+    for (const type of entry.listeners.keys()) ensureSharedEventType(source, type);
+  }
+}
 
 function invokeEventListener(listener: EventListenerOrEventListenerObject, ev: Event): void {
   if (typeof listener === "function") listener(ev);
@@ -131,6 +150,11 @@ function ensureSharedEventType(source: DeskEventSourceLike, type: string): void 
 }
 
 function ensureSharedEventSource(): DeskEventSourceLike | null {
+  ensureAuthResetSubscription();
+  if (isAuthRequired()) return null;
+  if (sharedEventSource?.readyState === EVENT_SOURCE_CLOSED) {
+    teardownSharedEventSource();
+  }
   if (sharedEventSource) return sharedEventSource;
   if (typeof EventSource === "undefined") return null;
   const source = new EventSource(resolveDeskUrl("/api/events")) as DeskEventSourceLike;
@@ -150,6 +174,7 @@ function ensureSharedEventSource(): DeskEventSourceLike | null {
   source.onmessage = (ev) => {
     for (const entry of Array.from(hubEntries)) entry.onMessage?.(ev);
   };
+  attachAllHubEventTypes(source);
   return source;
 }
 
