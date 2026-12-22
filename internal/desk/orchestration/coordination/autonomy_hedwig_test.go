@@ -129,9 +129,9 @@ func seedTestGuardFailureCoord(t *testing.T, f *mergeFixture) {
 	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan_part (task_id, plan_rev, part) VALUES ($1::uuid, 1, 'R1')`, taskID)
 	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1::uuid, 1, 'R1', 'R1', 1)`, taskID)
 	mustExec(t, ctx, f.app.db,
-		`INSERT INTO ctx_next.test_guard_outcome (task_id, plan_rev, part, base_sha, head_sha, passed, findings_digest, findings, observed_at)
-		 VALUES ($1::uuid, 1, 'R1', 'base', 'head', false, 'digest-coord-1', '[]'::jsonb, now())`,
-		taskID,
+		`INSERT INTO ctx_next.test_guard_outcome (task_id, plan_rev, part, code_sha, passed, findings_digest, findings, evidence_ref, observed_at)
+		 VALUES ($1::uuid, 1, 'R1', $2, false, $3, '[]'::jsonb, $4, now())`,
+		taskID, strings.Repeat("1", 40), strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64),
 	)
 }
 

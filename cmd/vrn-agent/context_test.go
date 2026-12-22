@@ -503,6 +503,8 @@ func TestContextSearchDiagnosticsAndInvariants(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/state":
 			io.WriteString(w, string(snapshotJSON))
+		case "GET /api/agent/coordinator/journal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
 		case "POST /api/search":
 			searchCalls.Add(1)
 			raw, _ := io.ReadAll(r.Body)

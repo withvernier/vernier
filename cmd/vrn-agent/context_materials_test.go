@@ -113,6 +113,20 @@ func assertMaterialProvenance(t *testing.T, items []any) {
 	}
 }
 
+func newMaterialsStateServer(t *testing.T, snap *atomic.Value) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/agent/coordinator/journal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
+		case "/api/state":
+			io.WriteString(w, snap.Load().(string))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+}
+
 func TestContextMaterialsThreeStages(t *testing.T) {
 	root, head := materialsGitRepo(t, 0)
 	t.Chdir(root)
@@ -159,12 +173,7 @@ func TestContextMaterialsThreeStages(t *testing.T) {
 	}}
 	store(s)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/state" {
-			t.Errorf("unexpected path %s", r.URL.Path)
-		}
-		io.WriteString(w, snap.Load().(string))
-	}))
+	server := newMaterialsStateServer(t, &snap)
 	defer server.Close()
 	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
 
@@ -517,6 +526,8 @@ func TestContextMaterialsGitSurvivesUnavailableSearchIndex(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/state":
 			w.Write(raw)
+		case "/api/agent/coordinator/journal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
 		case "/api/search":
 			finds.Add(1)
 			w.Header().Set("Content-Type", "application/json")
