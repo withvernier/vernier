@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Агент продолжает работу через vrn-agent после перезапуска, видит ответы разработчика и открывает конкретное решение. Исторические материалы: [сводка](../../../docs/specs/agent.md), [полный цикл через CLI](../../../docs/specs/agent-inbox.md).
+Агент продолжает работу через vrn-agent после перезапуска, видит ответы разработчика и открывает конкретное решение как в локальном режиме `local` (100% обратная совместимость), так и в удалённом режиме `remote` (`--server`, `vrn login`, `vrn mcp` и Policy Lease согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md) и [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)). Исторические материалы: [сводка](../../../docs/specs/agent.md), [полный цикл через CLI](../../../docs/specs/agent-inbox.md).
 
 ## Requirements
 
@@ -51,9 +51,9 @@
 - **THEN** после восстановления watch выдаёт один пакет, до ack тот же пакет можно получить через inbox
 - Test: `cmd/vrn-agent/inbox_test.go#TestWatchAfterDisconnect`
 
-### Requirement: Смена порта Desk во время ожидания
+### Requirement: Смена порта Desk (local) и удалённый транспорт CLI (remote) во время ожидания
 
-При автоматическом выборе порта `watch` SHALL восстановить подписку на события того же проекта после перезапуска Desk. Явно заданный порт SHALL оставаться фиксированным.
+В режиме `local` при автоматическом выборе порта `watch` SHALL восстановить подписку на события того же проекта после перезапуска Desk с барьером `X-VRN-Repo-Hash`, а явно заданный порт SHALL оставаться фиксированным. В режиме `remote` CLI SHALL подключаться по `--server`/`VRN_SERVER_URL` с `http.ProxyFromEnvironment`, `Authorization: Bearer` (`vrn login`), логической проверкой `X-VRN-Project-ID` вместо абсолютного пути диска, ретраями с backoff+jitter на `429`/`502`/`503`/`504` и явной ошибкой аутентификации при `401`/`403` в SSE согласно [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md).
 
 #### Scenario: Новое письмо появилось во время перезапуска
 
@@ -160,9 +160,9 @@ CLI SHALL разделять операторские команды верхн�
 - **THEN** конфликт сохраняет локальную редакцию
 - Test: `internal/agentcli/setup_test.go#TestSetupThreeWayAutoUpgradeAndLocalConflict`
 
-### Requirement: Фазовая политика EvaluatePreToolPolicy, привязка /api/hook/binding и липкий IFC taint (HTTP 403)
+### Requirement: Фазовая политика EvaluatePreToolPolicy, привязка /api/hook/binding (local), signed Policy Lease (remote) и липкий IFC taint (HTTP 403)
 
-Хук `vrn hook pre_tool` SHALL применять фазовую политику `EvaluatePreToolPolicy`, получать активную привязку запуска и статус taint через read-only маршрут `GET /api/hook/binding` (fail-closed в worktree при недоступности сервера), защищать `operator.token`/`connector.token` и периметр harness, а сервер SHALL отклонять побочные эффекты tainted-запуска ошибкой `ErrTaintBlocked` (HTTP 403) и сохранять taint липко через `stop`, `start` и `handoff` до явного подтверждения человеком.
+Хук `vrn hook pre_tool` SHALL применять фазовую политику `EvaluatePreToolPolicy`, защищать `operator.token`/`connector.token` и периметр harness, а сервер SHALL отклонять побочные эффекты tainted-запуска ошибкой `ErrTaintBlocked` (HTTP 403) и сохранять taint липко через `stop`, `start` и `handoff` до явного подтверждения человеком. В режиме `local` привязка запуска и статус taint запрашиваются через локальный read-only маршрут `GET /api/hook/binding` (fail-closed в worktree при недоступности сервера); в режиме `remote` клиент локально проверяет containment/symlink и опирается на короткоживущий (30–60s) подписанный Ed25519/HMAC **Policy Lease** с мгновенной инвалидацией по SSE и fail-closed блокировкой при истечении или отзыве согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md) и [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md).
 
 #### Scenario: Фазовая политика EvaluatePreToolPolicy, /api/hook/binding и защита токенов
 
@@ -298,9 +298,9 @@ CLI SHALL разделять операторские команды верхн�
 - Test: `internal/agentcli/schedule_pending_test.go#TestSchedulePendingUnverified`
 - Test: `internal/gitcheck/pending_test.go#TestPendingUnavailable`
 
-### Requirement: Серверная авторизация акторов и проекции чтения
+### Requirement: Серверная авторизация акторов, RBAC и проекции чтения (local и remote)
 
-Desk SHALL определять актора на стороне сервера (`ResolvePrincipal`) fail-closed, отклонять операторские команды, слияние, зоны и снимок синхронизации для `agent`/`connector`/`unknown` (`HTTP 403`), исключать `private`-письма и редактировать тело публичных `untrusted`-писем (`body_redacted: true`) в проекции `/api/state` для агента, разделять потоки SSE и запрещать чтение приватных blobs без оракула существования.
+Desk SHALL определять актора на стороне сервера (`ResolvePrincipal`) fail-closed, отклонять операторские команды, слияние, зоны и снимок синхронизации для `agent`/`connector`/`unknown` (`HTTP 403`), исключать `private`-письма и редактировать тело публичных `untrusted`-писем (`body_redacted: true`) в проекции `/api/state` для агента, разделять потоки SSE и запрещать чтение приватных blobs без оракула существования. В режиме `local` сохраняется 100% обратная совместимость с локальными файлами `operator.token`/`connector.token` и loopback `X-VRN-Actor: agent`; в режиме `remote` (`--mode=remote`) автовыдача cookie на `GET /`, бестокеновый `X-VRN-Actor: agent` и открытый `/mcp` MUST быть запрещены, все не-браузерные вызовы (CLI, агенты, коннекторы, `/p/{project_id}/mcp` и `vrn mcp`) требуют `Authorization: Bearer` (`vrn_pat_`/`vrn_agt_`/`vrn_con_`), права проверяются по `actor`/`project_member` (`admin`/`maintainer`/`member`/`viewer`), а граница `private` соответствует `project-human-only` (`admin` и `maintainer`) согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md) и [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md).
 
 #### Scenario: Fail-closed авторизация, проекция /api/state, SSE и защита blobs
 
@@ -369,7 +369,7 @@ CLI SHALL создавать и проверять локальный JSON-че�
 
 ### Requirement: Низкокардинальный Prometheus GET /metrics, когортная аналитика PG17 и OTel GenAI JSONL
 
-Компонент `desk` SHALL экспортировать метрики на `GET /metrics` со строгим allowlist низкокардинальных лейблов (`runner_profile` до 16 значений + `other`, `status`, `token_type`, `kind`, `code` до 16 значений + `other`, `phase`) и gauge `vernier_skill_info` с укороченным 12-символьным `skill_sha`, запрещая высококардинальные лейблы (`task_id`, `run_id`, `worktree`, `path`, `branch`, `holder`, `prompt`), а также предоставлять когортную аналитику по `(skill_sha, profile_id)` в PostgreSQL 17 через `sqlc` и локальный экспорт `OTel GenAI JSONL`.
+Компонент `desk` SHALL экспортировать метрики на `GET /metrics` (в режиме `remote` — строго на внутреннем admin-порту или за аутентификацией `admin` согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md)) со строгим allowlist низкокардинальных лейблов (`runner_profile` до 16 значений + `other`, `status`, `token_type`, `kind`, `code` до 16 значений + `other`, `phase`) и gauge `vernier_skill_info` с укороченным 12-символьным `skill_sha`, запрещая высококардинальные лейблы (`task_id`, `run_id`, `worktree`, `path`, `branch`, `holder`, `prompt`) и любые метрики слежки за людьми ([ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md)), а также предоставлять когортную аналитику по `(skill_sha, profile_id)` в PostgreSQL 17 через `sqlc` и локальный экспорт `OTel GenAI JSONL`.
 
 #### Scenario: Отклонение высококардинальных лейблов в GET /metrics
 

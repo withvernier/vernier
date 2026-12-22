@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)) и ACP Wave 2 Client Gatekeeper ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md)), структурированные Action Cards, ортогональные оси автономности и совместимый маппинг A0–A4 ([ADR-0046](../../../docs/adr/ADR-0046-orthogonal-autonomy-axes.md)), объективная калибровка надёжности агента Hedwig без слежки за человеком ([ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md)), атомарный `resumeDispatch`, монотонный watchdog, а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
+Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)) и ACP Wave 2 Client Gatekeeper ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md), расширенный для доверенного удалённого HTTPS `vrn-desk` в [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)), структурированные Action Cards, ортогональные оси автономности и совместимый маппинг A0–A4 ([ADR-0046](../../../docs/adr/ADR-0046-orthogonal-autonomy-axes.md)), объективная калибровка надёжности агента Hedwig без слежки за человеком ([ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md)), атомарный `resumeDispatch`, монотонный watchdog, а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
 
 ## Requirements
 
@@ -308,9 +308,9 @@ Desk SHALL транслировать события активного хода
 - Test: `internal/desk/transaction/wave_test.go#TestWaveConventionBlockIntegration`
 - Test: `internal/desk/transaction/wave_test.go#TestWaveDiagnoseAndActiveConflictLayers`
 
-### Requirement: ACP Wave 2 Client Gatekeeper: write-time контроль paths, LoopDetector и read-only MCP (ADR-0042)
+### Requirement: ACP Wave 2 Client Gatekeeper: write-time контроль paths, LoopDetector и read-only MCP (ADR-0042, ADR-0053)
 
-Компонент `coordinator` (`internal/coordinator/acp/gatekeeper.go`, `internal/coordinator/acp/protocol.go`, `internal/coordinator/acp/client.go`) SHALL проверять входящие запросы `session/request_permission` через `Gatekeeper.EvaluatePermission` (подключаемый через `WithGatekeeper`) с контролем `WorktreeRoot` и `AllowedPaths`, защитой `.git` и `openspec/specs`, белым списком read-only shell-команд при `DenyShellWrites`, отказом на неизвестных инструментах и возвратом `CancelledPermission` при отсутствии опции отказа, вести ограниченный журнал `AuditLog`, останавливать повторяющиеся вызовы и ошибки в скользящем окне `LoopDetector` (`DefaultMaxIdenticalCalls = 3`, `DefaultLoopWindow = 12`) и вызывать `ValidateReadOnlyMCPServers` в `Client.NewSession` для отклонения не-read-only, мутирующих или не-loopback MCP-серверов без добавления внешних зависимостей согласно [ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md).
+Компонент `coordinator` (`internal/coordinator/acp/gatekeeper.go`, `internal/coordinator/acp/protocol.go`, `internal/coordinator/acp/client.go`) SHALL проверять входящие запросы `session/request_permission` через `Gatekeeper.EvaluatePermission` (подключаемый через `WithGatekeeper`) с контролем `WorktreeRoot` и `AllowedPaths`, защитой `.git` и `openspec/specs`, белым списком read-only shell-команд при `DenyShellWrites`, отказом на неизвестных инструментах и возвратом `CancelledPermission` при отсутствии опции отказа, вести ограниченный журнал `AuditLog`, останавливать повторяющиеся вызовы и ошибки в скользящем окне `LoopDetector` (`DefaultMaxIdenticalCalls = 3`, `DefaultLoopWindow = 12`) и вызывать `ValidateReadOnlyMCPServers` в `Client.NewSession`: в режиме `local` допускаются исключительно read-only loopback HTTP/SSE и secret-free `stdio` MCP-серверы ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md)), а в режиме `remote` дополнительно допускается явно доверенный HTTPS URL `vrn-desk` со scoped read-only токеном (`mcp:read`) при сохранении fail-closed отклонения посторонних внешних хостов и write/exec скоупов ([ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)).
 
 #### Scenario: Write-time проверка AllowedPaths, защищённых зон, read-only shell и fail-closed отказа
 
@@ -332,7 +332,7 @@ Desk SHALL транслировать события активного хода
 ## Invariants
 
 ### Invariant: INV-005 Write-time Gatekeeper, LoopDetector и read-only MCP в ACP-раннере
-- Property: ACP Client Gatekeeper отклоняет fail-closed запись вне `AllowedPaths`, правку защищённых каталогов и мутирующий shell, останавливает зацикливание в скользящем окне `LoopDetector` и допускает в `NewSession` только read-only loopback или secret-free MCP-серверы.
+- Property: ACP Client Gatekeeper отклоняет fail-closed запись вне `AllowedPaths`, правку защищённых каталогов и мутирующий shell, останавливает зацикливание в скользящем окне `LoopDetector` и допускает в `NewSession` только read-only MCP-серверы — в режиме `local` строго loopback HTTP/SSE или secret-free `stdio` (ADR-0042), а в режиме `remote` дополнительно явно доверенный HTTPS URL `vrn-desk` со scoped read-only токеном при fail-closed блокировке любых иных внешних хостов и write-скоупов (ADR-0053).
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperWritePathPolicyAndProtectedPaths`
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestClientIntegrationWithGatekeeperAndMCPValidation`
 

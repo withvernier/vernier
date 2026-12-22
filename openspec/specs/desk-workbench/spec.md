@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Рабочее пространство Sliding Desk (веб-приложение и нативная оболочка `Vernier.app`): HTTP API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay`, 4 режима `GraphOverlay`, Archify и виртуальный Working-Set View ([ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md)), `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app` с тёмной подложкой Spotlight.
+Рабочее пространство Sliding Desk (веб-приложение / PWA и нативная оболочка `Vernier.app` в режимах `local` и `remote`): HTTP/HTTPS API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, аутентификация и RBAC в `remote` ([ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md), [ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md), [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)), 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay`, 4 режима `GraphOverlay`, Archify и виртуальный Working-Set View ([ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md)), `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app` с тёмной подложкой Spotlight.
 
 ## Requirements
 
 ### Requirement: Контракт Huma v2, OpenAPI 3.1 и живые события SSE
 
-Локальный сервер `vrn-desk` SHALL публиковать типизированный HTTP API на Huma v2 со схемой OpenAPI 3.1 и строгой проверкой неизвестных полей, а также доставлять живые обновления Почте и CLI-наблюдателям по SSE (`go-sse`) после фиксации транзакций PostgreSQL и сверки Git.
+Сервер `vrn-desk` (в режимах `local` и `remote`) SHALL публиковать типизированный HTTP/HTTPS API на Huma v2 со схемой OpenAPI 3.1 и строгой проверкой неизвестных полей, доставлять живые обновления Почте и CLI-наблюдателям по SSE (`go-sse`) после фиксации транзакций PostgreSQL и сверки Git, а в режиме `remote` поддерживать same-origin HTTPS сессии, прекращение реконнекта SSE на `401`/`403` и устойчивые WAN-дедлайны длинных операций согласно [ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md) и [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md).
 
 #### Scenario: Схема OpenAPI 3.1 и строгий контракт API
 
@@ -200,7 +200,7 @@ Sliding Desk SHALL поддерживать прямые URL-ссылки `?open
 
 ### Requirement: Сохранение операторских cookie, изоляция localStorage по projectKey и восстановление macOS-оболочки
 
-Компоненты `desk`, веб-интерфейс Sliding Desk (`ui-desk` и `ui-kit`) и нативная оболочка macOS (`macos/Sources/DeskProcessLifecycle.swift` с `DeskProcessManager`/`DeskLifecyclePolicy` и `macos/Sources/VernierApp.swift` с `SMAppService`) SHALL обеспечивать детерминированный `sessionSecret` как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, изоляцию рабочих ключей `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, отслеживание падения управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реакцию на `NSWorkspace.didWakeNotification` и опциональный автозапуск.
+В режиме `local` (с сохранением 100% обратной совместимости) компоненты `desk`, веб-интерфейс Sliding Desk (`ui-desk` и `ui-kit`) и нативная оболочка macOS (`macos/Sources/DeskProcessLifecycle.swift` с `DeskProcessManager`/`DeskLifecyclePolicy` и `macos/Sources/VernierApp.swift` с `SMAppService`) SHALL обеспечивать детерминированный `sessionSecret` как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, изоляцию рабочих ключей `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, отслеживание падения управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реакцию на `NSWorkspace.didWakeNotification` и опциональный автозапуск. В режиме `remote` (`--mode=remote`) автовыдача операторской cookie на `GET /` MUST быть отключена fail-closed в пользу OIDC/OAuth2 `user_session` cookie (`HttpOnly; Secure; SameSite=Lax`), `localStorage` скоупится по `origin + projectId`, локальные инструменты скрываются по серверным `capabilities`, Web UI предоставляется как PWA, а `Vernier.app` поддерживает Dual-Mode `DeskTarget` (одновременные Local и Remote окна с macOS Keychain, `ASWebAuthenticationSession`, `WKWebsiteDataStore(forIdentifier:)`, mTLS и разделением `isTrustedDeskOrigin`/`isTrustedLocalLoopbackOrigin`) согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md) и [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md).
 
 #### Scenario: Сохранение валидности cookie оператора после рестарта vrn-desk и сброс при ротации токена
 
@@ -215,9 +215,9 @@ Sliding Desk SHALL поддерживать прямые URL-ссылки `?open
 - Test: `web/test/workspace-storage.test.ts#preserves drafts and filters through quota errors and retries without crossing workspaces`
 - Test: `macos/Tests/DeskProcessTests.swift#testPostmasterAndSafetyHelpers`
 
-### Requirement: Упаковка Vernier в Docker с безопасной привязкой к loopback
+### Requirement: Упаковка Vernier в Docker с безопасной привязкой к loopback (local) и headless HTTPS-развёртыванием (remote)
 
-Проект SHALL предоставлять воспроизводимую Docker-упаковку (`Dockerfile`, `.dockerignore`, `docker-compose.yml`) для запуска `vrn-desk` с PostgreSQL 17 от непривилегированного пользователя и опциональным локальным сервисом `ollama`, сохраняя строгую проверку `Host`/`Origin` на loopback-адресе.
+Проект SHALL предоставлять воспроизводимую Docker-упаковку (`Dockerfile`, `.dockerignore`, `docker-compose.yml`) для запуска `vrn-desk` с PostgreSQL 17 от непривилегированного пользователя: в режиме `local` сохраняется 100% обратная совместимость с `-listen 0.0.0.0 -public-host 127.0.0.1:8791`, опциональным локальным сервисом `ollama` и строгой проверкой `Host`/`Origin` на loopback-адресе, а в режиме `remote` (`--mode=remote`) поддерживаются 12-factor конфигурация, `--public-url https://...`, `TrustedProxies` с разбором `X-Forwarded-Proto/Host/For`, внешний PostgreSQL 17 по `DATABASE_URL` с TLS, дисковый `VRN_TMPDIR` и топология 1 инстанс на проект за reverse-proxy (`/p/<slug>/`) согласно [ADR-0050](../../../docs/adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md) и [ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md).
 
 #### Scenario: Запуск в Docker с привязкой к loopback и опциональным Ollama
 

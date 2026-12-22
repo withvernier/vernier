@@ -2,7 +2,7 @@
 
 ## Purpose
 
-В рабочем проекте запуск ограничивает изменения согласованными путями. Слияние выполняет разработчик. Исторические материалы: [проверка записи](../../../docs/specs/write-check.md), [проверка Git](../../../docs/specs/git.md), [слияние из письма](../../../docs/specs/merge-mail.md).
+В рабочем проекте запуск ограничивает изменения согласованными путями, а слияние выполняет уполномоченный человек в режимах `local` (100% обратная совместимость) и `remote` ([ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md), [ADR-0052](../../../docs/adr/ADR-0052-git-account-identity-binding-and-scoped-prpublish.md), [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)). Исторические материалы: [проверка записи](../../../docs/specs/write-check.md), [проверка Git](../../../docs/specs/git.md), [слияние из письма](../../../docs/specs/merge-mail.md).
 
 ## Requirements
 
@@ -81,7 +81,7 @@ Desk SHALL привязывать запуск к части утверждён�
 
 ### Requirement: Сверка результата с запуском
 
-Desk SHALL сверять текущий HEAD рабочего дерева с предъявленным полным SHA, проверять достижимость базы запуска и сравнивать деревья обоих коммитов. Область проверки включает добавления, удаления, изменения и оба имени при переименовании.
+Desk SHALL сверять предъявленный полный SHA, проверять достижимость базы запуска и сравнивать деревья обоих коммитов (включая добавления, удаления, изменения и оба имени при переименовании): в режиме `local` сверка выполняется по текущему `HEAD` локального рабочего дерева, а в режиме `remote` (Топология C1, [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)) клиент предварительно отправляет коммит в `refs/vernier/runs/<run_id>` удалённого зеркала, после чего сервер независимо проверяет Git-объекты без обращения к клиентской файловой системе.
 
 #### Scenario: Исправление отклонённого коммита
 
@@ -111,9 +111,9 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 - **THEN** и во время проверки первого результата, и после его приёмки Desk отклоняет второй `submit` с HTTP 400, указывает общий путь и сохраняет ревизию проекта
 - Test: `internal/desk/transaction/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
 
-### Requirement: Локальное слияние A4
+### Requirement: Локальное и удалённое слияние A4
 
-Почта и Desk SHALL запрашивать отдельное подтверждение разработчика для локального слияния (fast-forward или бесконтактное 3-way слияние через `git merge-tree` под блокировкой `gofrs/flock` согласно [ADR-0007](../../../docs/adr/ADR-0007-contactless-merge-and-sync.md)), сверять ревизию проекта, пару веток, обе вершины, рабочие копии и приёмку всей входящей цепочки, а также обновлять открытую чистую целевую ветку (`updateCheckout`), блокируя грязное рабочее дерево, устаревшую вкладку и нерассмотренные коммиты; при конфликте расхождения ветка синхронизируется через `request_sync` и `merge-sync`, а сама приёмка оставляет задачу в состоянии `merge_due`.
+Почта и Desk SHALL запрашивать отдельное подтверждение уполномоченного человека (`maintainer`/`admin` в `remote`) для слияния (fast-forward или бесконтактное 3-way слияние через `git merge-tree` согласно [ADR-0007](../../../docs/adr/ADR-0007-contactless-merge-and-sync.md)), сверять ревизию проекта/задачи, пару веток, обе вершины и приёмку всей входящей цепочки; в режиме `local` сохраняется блокировка `gofrs/flock` и обновление открытой чистой целевой ветки (`updateCheckout`), а в режиме `remote` глобальный `sync_checkout` на общем `repo.Path` MUST быть отключён, авторство 3-way merge/отката проставляется из проверенного профиля `actor` (`GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`), а публикация ветки/PR (`prpublish`) использует repo-scoped учётную запись (GitHub App / GitLab Project Token / Gitea App) через эфемерный `GIT_ASKPASS` без `SSH_AUTH_SOCK` согласно [ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md) и [ADR-0052](../../../docs/adr/ADR-0052-git-account-identity-binding-and-scoped-prpublish.md); при конфликте расхождения ветка синхронизируется через `request_sync` и `merge-sync`, а сама приёмка оставляет задачу в состоянии `merge_due`.
 
 #### Scenario: Общее слияние двух задач
 
@@ -374,9 +374,9 @@ Desk SHALL проверять актуальность одиночного и �
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitFactsAndValidation`
 - Test: `internal/eval/regression_junit_test.go#TestEvaluateJUnitStdoutCommands`
 
-### Requirement: Защита postmaster.pid от PID-recycling и долговечная запись файлов на APFS и POSIX
+### Requirement: Защита postmaster.pid от PID-recycling (local), долговечная запись и внешний PostgreSQL 17 (remote)
 
-Компонент `desk` SHALL проверять три независимых признака перед удалением stale `postmaster.pid` (`proc_pidpath`/`/proc/<pid>/exe`, совпадение `start epoch` с допуском `±2s` и отсутствие отвечающего Unix-сокета `.s.PGSQL.<port>`), выставлять `wal_sync_method = fsync_writethrough` в `postgresql.conf` на `darwin` и записывать критичные файлы (`postgresql.conf`, `desk.v1`, `operator.token`, `connector.token`, конфиги координатора, манифесты бэкапов и состояние мигратора) через `WriteFileDurable` (`F_FULLFSYNC`/`fsync` временного файла, `os.Rename` и `fsync` родительского каталога).
+В режиме `local` (100% обратная совместимость) компонент `desk` SHALL проверять три независимых признака перед удалением stale `postmaster.pid` (`proc_pidpath`/`/proc/<pid>/exe`, совпадение `start epoch` с допуском `±2s` и отсутствие отвечающего Unix-сокета `.s.PGSQL.<port>`), выставлять `wal_sync_method = fsync_writethrough` в `postgresql.conf` на `darwin` и записывать критичные файлы (`postgresql.conf`, `desk.v1`, `operator.token`, `connector.token`, конфиги координатора, манифесты бэкапов и состояние мигратора) через `WriteFileDurable` (`F_FULLFSYNC`/`fsync` временного файла, `os.Rename` и `fsync` родительского каталога). В режиме `remote` с заданным `DATABASE_URL` ([ADR-0051](../../../docs/adr/ADR-0051-external-postgresql-and-headless-server-deployment.md)) локальный `pgops`, `postmaster.pid`, файловый `desk.lock` и встроенный `BackupScheduler` MUST отключаться в пользу внешнего PostgreSQL 17 с TLS, слоты `Evaluator` размещаются на дисковом `VRN_TMPDIR` без общего mutable symlink `node_modules`, а очистка stale worktree/веток и блокировок выполняется без зависимости от `lsof`/`ps lstart`.
 
 #### Scenario: Безопасное удаление stale postmaster.pid при переиспользованном PID не-postgres процесса
 

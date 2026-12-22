@@ -1,19 +1,20 @@
 system: {id: vernier, name: Vernier}
 people:
-  - {id: developer, name: Разработчик}
+  - {id: developer, name: "Разработчик и команда (local и remote)"}
 external:
   - {id: executor, name: Агент и внешний harness}
-  - {id: repository, name: Локальный Git и рабочие копии}
+  - {id: repository, name: "Git-репозиторий (локальные рабочие копии и серверное зеркало)"}
+  - {id: git-idp, name: "Git IdP и хостинг (GitHub, GitLab, Gitea OAuth2/OIDC и repo-scoped App)"}
   - {id: maildir, name: Каталог входящих файлов .eml}
   - {id: tracker, name: Jira}
   - {id: arxiv, name: Каталог научных статей arXiv}
   - {id: openalex, name: Каталог научных публикаций OpenAlex}
   - {id: embeddings, name: Эмбеддинги Ollama или OpenAI API}
 containers:
-  - {id: mailbox, name: Sliding Desk (браузер и macOS Vernier.app)}
-  - {id: cli, name: Клиент vrn и vrn agent}
-  - {id: server, name: Локальный сервер vrn-desk}
-  - {id: postgres, name: Локальный PostgreSQL 17}
+  - {id: mailbox, name: "Sliding Desk (Web UI / PWA и macOS Vernier.app Local+Remote)"}
+  - {id: cli, name: "Клиент vrn, vrn agent, vrn hook и vrn mcp"}
+  - {id: server, name: "Сервер vrn-desk (режимы local и remote)"}
+  - {id: postgres, name: "PostgreSQL 17 (локальный или внешний DATABASE_URL с TLS)"}
 components:
   - id: ui-kit
     name: Дизайн-система, локализация и типы UI
@@ -195,9 +196,10 @@ relations:
   - {from: rag, to: security, label: Читает доверенный таймаут HTTP-эмбеддера}
   - {from: developer, to: mailbox, label: Читает письма и подтверждает решения}
   - {from: executor, to: cli, label: Вызывает команды от имени исполнителя}
-  - {from: mailbox, to: server, label: Запрашивает состояние и отправляет решения по HTTP}
-  - {from: cli, to: server, label: Читает состояние и предъявляет работу по HTTP}
-  - {from: server, to: postgres, label: Читает и меняет данные через Unix-сокет}
+  - {from: mailbox, to: server, label: "Запрашивает состояние и отправляет решения по HTTP/HTTPS"}
+  - {from: cli, to: server, label: "Читает состояние, MCP и предъявляет работу по HTTP/HTTPS"}
+  - {from: server, to: postgres, label: "Читает и меняет данные через Unix-сокет (local) или TLS DATABASE_URL (remote)"}
+  - {from: server, to: git-idp, label: "Выполняет OAuth2/OIDC аутентификацию, синхронизацию прав и repo-scoped prpublish"}
   - {from: agent, to: merge, via: http, label: Читает проверки слияния}
   - {from: ui-api, to: merge, via: http, label: Читает проверки слияния}
   - {from: ui-api, to: knowledge, via: http, label: Читает снимок и сохраняет черновики claims}
