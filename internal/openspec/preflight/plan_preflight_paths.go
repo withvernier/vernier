@@ -290,3 +290,86 @@ func absInt(v int) int {
 	}
 	return v
 }
+
+type preflightPathEntry struct {
+	raw   string
+	clean string
+	isDir bool
+}
+
+func checkSharedDirectoryReservations(idx *repoTreeIndex, parts []PlanPreflightPart) []PlanPreflightWarning {
+	if len(parts) < 2 {
+		return nil
+	}
+	parsed := make([][]preflightPathEntry, len(parts))
+	for i, part := range parts {
+		entries := make([]preflightPathEntry, 0, len(part.Paths))
+		for _, raw := range part.Paths {
+			clean, hasSlash := normalizePreflightPath(raw)
+			if clean == "" {
+				continue
+			}
+			_, existsDir := idx.dirs[clean]
+			entries = append(entries, preflightPathEntry{
+				raw:   raw,
+				clean: clean,
+				isDir: hasSlash || existsDir,
+			})
+		}
+		parsed[i] = entries
+	}
+	var warnings []PlanPreflightWarning
+	for i, part := range parts {
+		seenDir := make(map[string]bool)
+		for _, entry := range parsed[i] {
+			if !entry.isDir || seenDir[entry.clean] {
+				continue
+			}
+			seenDir[entry.clean] = true
+			overlaps := overlappingPartsForDir(entry.clean, i, parts, parsed)
+			if len(overlaps) == 0 {
+				continue
+			}
+			dirLabel := entry.clean + "/"
+			warnings = append(warnings, PlanPreflightWarning{
+				Code:       "shared_directory_reservation",
+				Part:       part.Part,
+				Path:       entry.raw,
+				Overlaps:   overlaps,
+				Message:    fmt.Sprintf("Резервирование общего каталога %s пересекается с частями %s и сериализует их в графе конфликтов", entry.raw, strings.Join(overlaps, ", ")),
+				Suggestion: fmt.Sprintf("укажите раздельные пути файлов (например %sa.go и %sb.go), если целевые файлы известны и не пересекаются, чтобы разрешить параллельное выполнение", dirLabel, dirLabel),
+			})
+		}
+	}
+	return warnings
+}
+
+func overlappingPartsForDir(cleanDir string, selfIdx int, parts []PlanPreflightPart, parsed [][]preflightPathEntry) []string {
+	var overlaps []string
+	prefix := cleanDir + "/"
+	for j, other := range parts {
+		if j == selfIdx {
+			continue
+		}
+		if partEntriesOverlapDir(cleanDir, prefix, parsed[j]) {
+			overlaps = append(overlaps, other.Part)
+		}
+	}
+	if len(overlaps) == 0 {
+		return nil
+	}
+	slices.Sort(overlaps)
+	return slices.Compact(overlaps)
+}
+
+func partEntriesOverlapDir(cleanDir, prefix string, entries []preflightPathEntry) bool {
+	for _, entry := range entries {
+		if entry.clean == cleanDir || strings.HasPrefix(entry.clean, prefix) {
+			return true
+		}
+		if entry.isDir && strings.HasPrefix(cleanDir, entry.clean+"/") {
+			return true
+		}
+	}
+	return false
+}

@@ -159,9 +159,19 @@ func (g *pendingGroup) probe(ctx context.Context, s Snapshot, t Task, workingCop
 
 // Blocker returns a scheduling blocker when part p overlaps an unmerged pending result.
 func (idx PendingIndex) Blocker(ctx context.Context, s Snapshot, t Task, p PartSpec, workingCopy WorkingCopyFunc, derived ...string) *Reason {
+	return idx.BlockerWithStackBase(ctx, s, t, p, StackBaseForPart(ctx, s, t, p), workingCopy, derived...)
+}
+
+// BlockerWithStackBase evaluates pending-result blockers using a precomputed stackBase.
+func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, workingCopy WorkingCopyFunc, derived ...string) *Reason {
 	g := idx[pendingTarget{t.Repo, t.Branch}]
-	if g == nil || len(p.Paths) == 0 {
+	if g == nil || (len(p.Paths) == 0 && len(p.Depends) == 0) {
 		return nil
+	}
+	sbCheck := stackBaseChecker{
+		repo:      gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch},
+		accepted:  g.accepted,
+		stackBase: stackBase,
 	}
 	for _, res := range g.results {
 		o := res.owner
@@ -169,6 +179,9 @@ func (idx PendingIndex) Blocker(ctx context.Context, s Snapshot, t Task, p PartS
 			continue
 		}
 		if o.Task == t.Key() && res.state == "accepted" {
+			if reason := checkSameTaskAcceptedPending(ctx, g, s, t, p, res, stackBase, &sbCheck, workingCopy, derived); reason != nil {
+				return reason
+			}
 			continue
 		}
 		comparePaths := g.effectivePaths(ctx, s, t, res)
@@ -183,108 +196,9 @@ func (idx PendingIndex) Blocker(ctx context.Context, s Snapshot, t Task, p PartS
 		if !outside && err == nil {
 			continue
 		}
-		reason := &Reason{Code: "pending_result", Owner: &o, Paths: paths, Status: res.state, Next: "wait_merge"}
-		action := "Дождитесь включения в " + t.Branch + " или проверьте принятую основу."
-		if res.state == "review" {
-			reason.Next = "wait_review"
-			action = "Дождитесь решения по результату."
-		}
-		if err != nil {
-			reason.Code = "git_unverified"
-			reason.Next = "check_git"
-			action = "Проверьте основу запуска в Git. " + err.Error()
-		}
-		reason.Message = fmt.Sprintf("Пересечение с %s %s (%.7s). Общие пути: %s. %s", o.Task, o.Part, o.SHA, strings.Join(paths, ", "), action)
-		return reason
+		return pendingBlockerReason(t, o, paths, res.state, err)
 	}
 	return nil
-}
-
-// StackBaseForPart returns the accepted, unmerged sibling part of the same task
-// that part p should stack its worktree on, or nil if p should branch from target.
-func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *StackBase {
-	if t.Repo == "" {
-		return nil
-	}
-	repoPath := s.Repos[t.Repo].Path
-	var r gitcheck.Repository
-	if repoPath != "" {
-		r = gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
-	}
-	var bestPart *PartSpec
-	bestScore := -1
-	bestOrder := -1
-	for i := range t.Parts {
-		other := t.Parts[i]
-		if other.Key == p.Key || other.State != "accepted" {
-			continue
-		}
-		sha := other.Commits[t.Repo]
-		if sha == "" || !slices.Contains(other.Due, t.Repo) {
-			continue
-		}
-		if repoPath != "" {
-			if _, err := r.Verify(ctx, sha); err == nil {
-				continue
-			}
-		}
-		score := 0
-		if partDependsOn(t, p, other.Key) {
-			score = 3
-		} else if len(p.Paths) > 0 && len(other.Paths) > 0 && gitcheck.ScopesOverlap(p.Paths, other.Paths) {
-			score = 2
-		} else if PartOrder(other.Key) < PartOrder(p.Key) {
-			score = 1
-		}
-		if score == 0 {
-			continue
-		}
-		ord := PartOrder(other.Key)
-		if score > bestScore || (score == bestScore && ord > bestOrder) {
-			cp := other
-			bestPart = &cp
-			bestScore = score
-			bestOrder = ord
-		}
-	}
-	if bestPart == nil {
-		return nil
-	}
-	sha := bestPart.Commits[t.Repo]
-	branch, _ := PartReviewCheckout(t, *bestPart, sha)
-	ref := branch
-	if ref == "" {
-		ref = sha
-	}
-	slug := strings.ToLower(t.Key() + "-" + p.Key)
-	cmd := fmt.Sprintf("git worktree add -b feat/%s .worktrees/%s %s", slug, slug, ref)
-	shortSHA := sha
-	if len(shortSHA) > 7 {
-		shortSHA = shortSHA[:7]
-	}
-	hint := fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (%s): %s", p.Key, bestPart.Key, shortSHA, cmd)
-	if branch != "" {
-		hint = fmt.Sprintf("Создайте стекированный worktree для %s от принятой части %s (ветка %s, %s): %s", p.Key, bestPart.Key, branch, shortSHA, cmd)
-	}
-	return &StackBase{
-		Part:    bestPart.Key,
-		Branch:  branch,
-		SHA:     sha,
-		Command: cmd,
-		Hint:    hint,
-	}
-}
-
-func partDependsOn(t Task, p PartSpec, otherKey string) bool {
-	wantTaskPart := strings.ToUpper(t.Key() + ":" + otherKey)
-	wantKey := strings.ToUpper(otherKey)
-	for _, raw := range p.Depends {
-		dep := strings.ToUpper(strings.TrimSpace(raw))
-		if dep == wantKey || dep == wantTaskPart {
-			return true
-		}
-	}
-	return false
 }
 
 func lookupPart(t Task, key string) PartSpec {

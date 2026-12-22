@@ -3,8 +3,12 @@ package gitcheck
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
+
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 const maxAncestorCacheEntries = 4096
@@ -117,4 +121,38 @@ func (r Repository) PendingOutside(ctx context.Context, result, target, base str
 		}
 	}
 	return true, nil
+}
+
+// VerifyAcceptedLineage verifies that commitSHA shares history with targetSHA
+// and that every commit in targetSHA..commitSHA is marked accepted.
+func (r Repository) VerifyAcceptedLineage(ctx context.Context, targetSHA, commitSHA string, accepted map[string]bool) error {
+	if !shaPattern.MatchString(targetSHA) || !shaPattern.MatchString(commitSHA) {
+		return errors.New("не удалось подтвердить SHA для проверки истории принятой базы")
+	}
+	if err := r.CheckCommit(ctx, commitSHA); err != nil {
+		return err
+	}
+	if _, err := r.cmd().MergeBase(ctx, targetSHA, commitSHA); err != nil {
+		if errors.Is(err, gitcmd.ErrNoMergeBase) {
+			return errors.New("кандидат базы не имеет общего предка с целевой веткой")
+		}
+		return errors.New("не удалось определить общий предок кандидата базы и целевой ветки")
+	}
+	list, err := r.git(ctx, "rev-list", "--topo-order", "--max-count=4097", commitSHA, "^"+targetSHA, "--")
+	if err != nil {
+		return errors.New("не удалось проверить историю коммитов кандидата базы")
+	}
+	commits := strings.Fields(list)
+	if len(commits) > 4096 {
+		return errors.New("слишком много коммитов в истории кандидата базы")
+	}
+	for _, id := range commits {
+		if !shaPattern.MatchString(id) {
+			return errors.New("не удалось проверить SHA коммита в истории кандидата базы")
+		}
+		if !accepted[id] {
+			return fmt.Errorf("нет приёмки коммита %.7s в истории кандидата базы", id)
+		}
+	}
+	return nil
 }

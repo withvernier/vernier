@@ -10,7 +10,10 @@ import (
 	"vernier/internal/openspec"
 )
 
-const SharedCheckScenarioCode = "shared_check_scenario"
+const (
+	SharedCheckScenarioCode        = "shared_check_scenario"
+	SharedDirectoryReservationCode = "shared_directory_reservation"
+)
 
 type CheckEntry struct {
 	TaskID string
@@ -104,7 +107,7 @@ func FormatBlockError(warnings []openspec.PlanPreflightWarning) string {
 func CountBlockingWarnings(warnings []openspec.PlanPreflightWarning) int {
 	n := 0
 	for _, w := range warnings {
-		if w.Code != SharedCheckScenarioCode {
+		if w.Code != SharedCheckScenarioCode && w.Code != SharedDirectoryReservationCode {
 			n++
 		}
 	}

@@ -1,0 +1,250 @@
+package merge
+
+import (
+	"strings"
+	"testing"
+
+	"vernier/internal/schedule"
+)
+
+func buildStackBaseTestTask(r1SHA, r2SHA, r2State, r1Base, r2Base string, r3Paths []string) schedule.Task {
+	return schedule.Task{
+		ID:      "t1",
+		Number:  1,
+		Title:   "P1 · stack base scenario",
+		Kind:    "work",
+		Repo:    "repo",
+		Branch:  "main",
+		State:   "results_due",
+		Verdict: "approve",
+		Plan:    1,
+		Parts: []schedule.PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"docs/"}, Commits: map[string]string{"repo": r1SHA}, Due: []string{"repo"}},
+			{Key: "R2", State: r2State, Paths: []string{"tests/"}, Depends: []string{"R1"}, Commits: map[string]string{"repo": r2SHA}, Due: []string{"repo"}},
+			{Key: "R3", State: "missing", Paths: r3Paths, Depends: []string{"R1"}},
+		},
+		History: []schedule.Review{
+			{ID: 1, Plan: 1, Key: "R1", Commits: map[string]string{"repo": r1SHA}, Checkout: &schedule.Checkout{Branch: "feat/vrn-1-r1", Base: r1Base}},
+			{ID: 2, Plan: 1, Key: "R2", Commits: map[string]string{"repo": r2SHA}, Checkout: &schedule.Checkout{Branch: "feat/vrn-1-r2", Base: r2Base}},
+		},
+	}
+}
+
+func stackBaseSnapshot(repoPath string, task schedule.Task) schedule.Snapshot {
+	return schedule.Snapshot{
+		Rev:   10,
+		Repos: map[string]schedule.Repo{"repo": {Path: repoPath, Branch: "main"}},
+		Tasks: []schedule.Task{task},
+	}
+}
+
+func TestStackBaseIntegrationLinearStack(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r2", shaA)
+	shaB := commitFile("tests/a.go", "package tests\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r3-from-b", shaB)
+	runGit("switch", "-c", "feat/vrn-1-r3-from-a", shaA)
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "accepted", mainHead, shaA, []string{"tests/"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2])
+	if sb == nil || sb.Part != "R2" || sb.SHA != shaB {
+		t.Fatalf("StackBaseForPart = %+v, want R2 (%s)", sb, shaB)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 1 || adm.Eligible[0].Part != "R3" || adm.Eligible[0].StackBase == nil || adm.Eligible[0].StackBase.SHA != shaB {
+		t.Fatalf("expected R3 eligible with StackBase=%s, got eligible=%+v waiting=%+v", shaB, adm.Eligible, adm.Waiting)
+	}
+
+	pendingParts := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"docs/"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaB, paths: []string{"tests/"}},
+	}
+
+	// Branch from B passes EvaluateCandidate.
+	candFromB := Candidate{Action: "start", Task: "t1", Part: "R3", Branch: "feat/vrn-1-r3-from-b", SHA: shaB}
+	if _, err := EvaluateCandidate(t.Context(), candFromB, repo, []string{"tests/"}, pendingParts, false); err != nil {
+		t.Fatalf("EvaluateCandidate from B failed unexpectedly: %v", err)
+	}
+
+	// Control: branch from A is rejected due to overlap on tests/a.go.
+	candFromA := Candidate{Action: "start", Task: "t1", Part: "R3", Branch: "feat/vrn-1-r3-from-a", SHA: shaA}
+	if _, err := EvaluateCandidate(t.Context(), candFromA, repo, []string{"tests/"}, pendingParts, false); err == nil || !strings.Contains(err.Error(), "tests/a.go") {
+		t.Fatalf("expected overlap error on tests/a.go from A, got: %v", err)
+	}
+}
+
+func TestStackBaseIntegrationDivergingBranchesBlocksBeforeDispatch(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r2", mainHead)
+	shaB := commitFile("tests/a.go", "package tests\n")
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "accepted", mainHead, mainHead, []string{"tests/"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	if sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb != nil {
+		t.Fatalf("expected nil StackBaseForPart on diverging branches, got %+v", sb)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 0 || len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R3" {
+		t.Fatalf("expected R3 waiting, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+	r := adm.Waiting[0].Reasons[0]
+	if r.Code != "pending_result" || r.Next != "wait_merge" {
+		t.Fatalf("expected pending_result/wait_merge, got %+v", r)
+	}
+}
+
+func TestStackBaseIntegrationUnacceptedReviewDescendantBlocked(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r2", shaA)
+	shaB := commitFile("tests/a.go", "package tests\n")
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "review", mainHead, shaA, []string{"tests/"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	if sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb != nil && sb.SHA == shaB {
+		t.Fatalf("StackBaseForPart must not select review commit B: %+v", sb)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 0 || len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R3" {
+		t.Fatalf("expected R3 waiting on review R2, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+	r := adm.Waiting[0].Reasons[0]
+	if r.Code != "pending_result" || r.Next != "wait_review" {
+		t.Fatalf("expected pending_result/wait_review, got %+v", r)
+	}
+}
+
+func TestStackBaseIntegrationUnacceptedIntermediateCommitRejected(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r2", shaA)
+	shaU := commitFile("tmp/unaccepted.txt", "unreviewed\n")
+	shaB := commitFile("tests/a.go", "package tests\n")
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "accepted", mainHead, shaU, []string{"tests/"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	if sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb != nil {
+		t.Fatalf("StackBaseForPart must reject lineage with unaccepted commit U, got %+v", sb)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 0 || len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R3" {
+		t.Fatalf("expected R3 blocked before dispatch, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+	if adm.Waiting[0].Reasons[0].Code != "pending_result" {
+		t.Fatalf("expected pending_result blocker, got %+v", adm.Waiting[0].Reasons)
+	}
+}
+
+func TestStackBaseIntegrationOrphanHistoryRejected(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("checkout", "--orphan", "feat/vrn-1-r2")
+	runGit("rm", "-rf", "--quiet", ".")
+	shaB := commitFile("tests/a.go", "package tests\n")
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "accepted", mainHead, "", []string{"tests/"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	if sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb != nil {
+		t.Fatalf("StackBaseForPart must reject orphan history B, got %+v", sb)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 0 || len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R3" {
+		t.Fatalf("expected R3 blocked on orphan R2, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+	if adm.Waiting[0].Reasons[0].Code != "pending_result" {
+		t.Fatalf("expected pending_result blocker, got %+v", adm.Waiting[0].Reasons)
+	}
+}
+
+func TestStackBaseIntegrationDivergingNonOverlappingScopeAllowed(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", mainHead)
+	shaA := commitFile("docs/plan.md", "# plan\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r2", mainHead)
+	shaB := commitFile("tests/a.go", "package tests\n")
+
+	runGit("switch", "-c", "feat/vrn-1-r3", shaA)
+	runGit("switch", "main")
+
+	task := buildStackBaseTestTask(shaA, shaB, "accepted", mainHead, mainHead, []string{"pkg/c.go"})
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[2])
+	if sb == nil || sb.Part != "R1" || sb.SHA != shaA {
+		t.Fatalf("StackBaseForPart = %+v, want R1 (%s)", sb, shaA)
+	}
+
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 1 || adm.Eligible[0].Part != "R3" || adm.Eligible[0].StackBase == nil || adm.Eligible[0].StackBase.SHA != shaA {
+		t.Fatalf("expected R3 eligible with StackBase=%s, got eligible=%+v waiting=%+v", shaA, adm.Eligible, adm.Waiting)
+	}
+
+	pendingParts := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"docs/"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaB, paths: []string{"tests/"}},
+	}
+	cand := Candidate{Action: "start", Task: "t1", Part: "R3", Branch: "feat/vrn-1-r3", SHA: shaA}
+	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/c.go"}, pendingParts, false); err != nil {
+		t.Fatalf("EvaluateCandidate from A with non-overlapping scope failed: %v", err)
+	}
+}

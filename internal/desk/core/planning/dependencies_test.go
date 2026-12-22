@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/core/action"
+	"vernier/internal/openspec"
 )
 
 func TestNormalizeDependsCanonicalizesLocalReferences(t *testing.T) {
@@ -56,5 +57,21 @@ func TestNormalizeDependsSupportsCustomTaskPrefixes(t *testing.T) {
 		if IsTaskPart(invalid + ":R1") {
 			t.Errorf("IsTaskPart(%q) = true, want false", invalid+":R1")
 		}
+	}
+}
+
+func TestCountBlockingWarningsExcludesInformationalCodes(t *testing.T) {
+	warnings := []openspec.PlanPreflightWarning{
+		{Code: SharedCheckScenarioCode, Part: "R1", Path: "suite"},
+		{Code: SharedDirectoryReservationCode, Part: "R2", Path: "tests/"},
+		{Code: "ghost_path_typo", Part: "R1", Path: "missing.go"},
+		{Code: "erosion_headroom_low", Part: "R2", Path: "large.go"},
+	}
+	if got := CountBlockingWarnings(warnings); got != 2 {
+		t.Fatalf("CountBlockingWarnings = %d, want 2", got)
+	}
+	infoOnly := warnings[:2]
+	if got := CountBlockingWarnings(infoOnly); got != 0 {
+		t.Fatalf("CountBlockingWarnings(informational only) = %d, want 0", got)
 	}
 }

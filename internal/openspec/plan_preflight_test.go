@@ -534,3 +534,45 @@ func TestRunPlanPreflightDepsNegativeNoSpuriousWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestRunPlanPreflightSharedDirectoryReservation(t *testing.T) {
+	repo := setupPreflightRepo(t)
+	writeTestFiles(t, repo, map[string]string{"tests/a.go": "package tests\n", "tests/b.go": "package tests\n"})
+
+	filter := func(ws []PlanPreflightWarning) []PlanPreflightWarning {
+		var out []PlanPreflightWarning
+		for _, w := range ws {
+			if w.Code == "shared_directory_reservation" {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+
+	// 1. Both parts reserve the same directory -> warning for each part.
+	w1 := filter(RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R1", Paths: []string{"tests/"}},
+		{Part: "R2", Paths: []string{"tests/"}},
+	}, PlanPreflightOptions{}))
+	if len(w1) != 2 || !slices.Equal(w1[0].Overlaps, []string{"R2"}) || !slices.Equal(w1[1].Overlaps, []string{"R1"}) {
+		t.Fatalf("both dirs: got %+v", w1)
+	}
+
+	// 2. Directory reservation vs concrete file (including dir without trailing slash present in repo).
+	w2 := filter(RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R2", Paths: []string{"tests"}},
+		{Part: "R3", Paths: []string{"tests/b.go"}},
+	}, PlanPreflightOptions{}))
+	if len(w2) != 1 || w2[0].Part != "R2" || w2[0].Path != "tests" || !slices.Equal(w2[0].Overlaps, []string{"R3"}) {
+		t.Fatalf("dir vs file: got %+v", w2)
+	}
+
+	// 3. Disjoint concrete files in same directory -> no shared_directory_reservation warning.
+	w3 := filter(RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R2", Paths: []string{"tests/a.go"}},
+		{Part: "R3", Paths: []string{"tests/b.go"}},
+	}, PlanPreflightOptions{}))
+	if len(w3) != 0 {
+		t.Fatalf("disjoint files must not warn, got %+v", w3)
+	}
+}

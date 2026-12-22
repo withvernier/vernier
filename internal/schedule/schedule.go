@@ -272,7 +272,7 @@ func evaluatePartReasons(
 	}
 
 	if len(reasons) == 0 {
-		if reason := pending.Blocker(ctx, s, t, p, opts.WorkingCopy, derived...); reason != nil {
+		if reason := pending.BlockerWithStackBase(ctx, s, t, p, stackBase, opts.WorkingCopy, derived...); reason != nil {
 			reasons = append(reasons, *reason)
 		}
 	}

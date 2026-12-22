@@ -61,6 +61,7 @@ func RunPlanPreflight(repoDir string, parts []PlanPreflightPart, opts PlanPrefli
 	var warnings []PlanPreflightWarning
 
 	warnings = append(warnings, checkGhostPathTypos(idx, parts)...)
+	warnings = append(warnings, checkSharedDirectoryReservations(idx, parts)...)
 	warnings = append(warnings, checkErosionHeadroom(repoDir, idx, parts, opts)...)
 	warnings = append(warnings, checkMissingC4Manifest(repoDir, idx, parts)...)
 	warnings = append(warnings, checkMissingCodeDependencies(repoDir, idx, parts)...)
