@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,33 +176,15 @@ const ephemeralIntakeBatchLimit = 8
 func (e *ChiefEngine) runEphemeralIntakeTurn(
 	ctx context.Context, q *dbgen.Queries, snap ChiefStateSnapshot, sessionID int64, requestedProfile string,
 ) (dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, bool) {
-	e.mu.RLock()
-	sinceID := e.lastIntakeID
-	e.mu.RUnlock()
-	if persisted := e.app.IntakeEngine().lastSynthesizedIntakeID(ctx); persisted > sinceID {
-		sinceID = persisted
-	}
-	jobs, err := q.CoordinatorIntakeListPublicCompletedSince(ctx, dbgen.CoordinatorIntakeListPublicCompletedSinceParams{
-		ID:    sinceID,
-		Limit: ephemeralIntakeBatchLimit + 1,
-	})
-	if err != nil || len(jobs) == 0 {
+	sinceID, above := e.loadIntakeWatermarkState(ctx)
+	items, hasMoreInDB, err := selectPendingIntakeBriefs(ctx, q, sinceID, above)
+	if err != nil {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
-	hasMoreInDB := len(jobs) > ephemeralIntakeBatchLimit
-	if hasMoreInDB {
-		jobs = jobs[:ephemeralIntakeBatchLimit]
-	}
-	items := make([]coordinator.ChiefIntakeBrief, 0, len(jobs))
-	for _, j := range jobs {
-		if j.Confidentiality == coordinator.IntakeConfidentialityPublic && j.Integrity == coordinator.IntakeIntegrityUntrusted {
-			var b coordinator.IntakeBrief
-			if json.Unmarshal(j.IntakeBrief, &b) == nil && b.SourceBlobSHA256 != "" {
-				items = append(items, coordinator.ChiefIntakeBrief{JobID: j.ID, Brief: b})
-			}
-		}
-	}
 	if len(items) == 0 {
+		if len(above) > 0 && e.commitIntakeWatermark(ctx, q, sinceID, nil, above) {
+			e.scheduleRemainingIntakeTail(snap.Rev)
+		}
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
 	now := time.Now().UTC()
@@ -256,16 +239,132 @@ func (e *ChiefEngine) runEphemeralIntakeTurn(
 		pgops.LogNonFatalErrf(fErr, "chief.ephemeral_finish_completed_turn(id=%d)", turn.ID)
 		return fin, cards, deferred, rejected, true
 	}
-	cursorJobID := pktRes.CursorJobID
-	persisted := e.app.IntakeEngine().advanceLastSynthesizedIntakeID(ctx, cursorJobID)
-	e.mu.Lock()
-	e.lastIntakeID = max(e.lastIntakeID, max(cursorJobID, persisted))
-	e.mu.Unlock()
+	handledIDs := slices.Clone(pktRes.IncludedIntakeJobIDs)
+	for _, item := range items {
+		if item.JobID <= pktRes.CursorJobID && !slices.Contains(handledIDs, item.JobID) {
+			handledIDs = append(handledIDs, item.JobID)
+		}
+	}
+	hasUnsynthesizedCompleted := e.commitIntakeWatermark(ctx, q, sinceID, handledIDs, above)
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: fin.ID, Private: true})
-	if pktRes.HasMore || hasMoreInDB {
+	if pktRes.HasMore || hasMoreInDB || hasUnsynthesizedCompleted {
 		e.scheduleRemainingIntakeTail(snap.Rev)
 	}
 	return fin, cards, deferred, rejected, true
+}
+
+func parsePublicIntakeBrief(j dbgen.CoordinatorIntakeJob) (coordinator.ChiefIntakeBrief, bool) {
+	if j.Confidentiality != coordinator.IntakeConfidentialityPublic || j.Integrity != coordinator.IntakeIntegrityUntrusted {
+		return coordinator.ChiefIntakeBrief{}, false
+	}
+	var b coordinator.IntakeBrief
+	if json.Unmarshal(j.IntakeBrief, &b) != nil || b.SourceBlobSHA256 == "" {
+		return coordinator.ChiefIntakeBrief{}, false
+	}
+	return coordinator.ChiefIntakeBrief{JobID: j.ID, Brief: b}, true
+}
+
+func selectPendingIntakeBriefs(
+	ctx context.Context, q *dbgen.Queries, sinceID int64, synthesizedAbove map[int64]struct{},
+) ([]coordinator.ChiefIntakeBrief, bool, error) {
+	fetchLimit := int32(ephemeralIntakeBatchLimit + len(synthesizedAbove) + 1)
+	jobs, err := q.CoordinatorIntakeListPublicCompletedSince(ctx, dbgen.CoordinatorIntakeListPublicCompletedSinceParams{
+		ID: sinceID, Limit: fetchLimit,
+	})
+	if err != nil || len(jobs) == 0 {
+		return nil, false, err
+	}
+	items := make([]coordinator.ChiefIntakeBrief, 0, min(len(jobs), ephemeralIntakeBatchLimit))
+	for _, j := range jobs {
+		if _, done := synthesizedAbove[j.ID]; done {
+			continue
+		}
+		item, ok := parsePublicIntakeBrief(j)
+		if !ok {
+			continue
+		}
+		if len(items) >= ephemeralIntakeBatchLimit {
+			return items, true, nil
+		}
+		items = append(items, item)
+	}
+	return items, false, nil
+}
+
+func minInFlightPublicIntakeID(ctx context.Context, q *dbgen.Queries, sinceID int64) (int64, error) {
+	var minID int64
+	for _, st := range publicInFlightIntakeStatuses {
+		rows, err := q.CoordinatorIntakeListJobs(ctx, dbgen.CoordinatorIntakeListJobsParams{
+			StatusFilter: st, IncludePrivate: false, RowLimit: intakeInFlightScanLimit,
+		})
+		if err != nil {
+			return 0, err
+		}
+		for _, r := range rows {
+			if r.ID > sinceID && (minID == 0 || r.ID < minID) {
+				minID = r.ID
+			}
+		}
+		if int32(len(rows)) >= intakeInFlightScanLimit && rows[len(rows)-1].ID > sinceID {
+			return sinceID + 1, nil
+		}
+	}
+	return minID, nil
+}
+
+func minUnsynthesizedPublicCompletedID(
+	ctx context.Context, q *dbgen.Queries, sinceID int64, covered map[int64]struct{},
+) (int64, error) {
+	rows, err := q.CoordinatorIntakeListPublicCompletedSince(ctx, dbgen.CoordinatorIntakeListPublicCompletedSinceParams{
+		ID: sinceID, Limit: int32(len(covered) + ephemeralIntakeBatchLimit + 1),
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, j := range rows {
+		if _, done := covered[j.ID]; done {
+			continue
+		}
+		if _, ok := parsePublicIntakeBrief(j); ok {
+			return j.ID, nil
+		}
+	}
+	return 0, nil
+}
+
+func (e *ChiefEngine) commitIntakeWatermark(
+	ctx context.Context, q *dbgen.Queries, sinceID int64, handledIDs []int64, above map[int64]struct{},
+) bool {
+	covered := make(map[int64]struct{}, len(above)+len(handledIDs))
+	for id := range above {
+		if id > sinceID {
+			covered[id] = struct{}{}
+		}
+	}
+	for _, id := range handledIDs {
+		if id > sinceID {
+			covered[id] = struct{}{}
+		}
+	}
+	minInFlight, inFlightErr := minInFlightPublicIntakeID(ctx, q, sinceID)
+	minCompletedGap, gapErr := minUnsynthesizedPublicCompletedID(ctx, q, sinceID, covered)
+	if inFlightErr != nil || gapErr != nil {
+		e.storeIntakeWatermarkState(sinceID, covered)
+		return minCompletedGap > 0
+	}
+	blockingID := minInFlight
+	if minCompletedGap > 0 && (blockingID == 0 || minCompletedGap < blockingID) {
+		blockingID = minCompletedGap
+	}
+	newWatermark, remaining := ComputeSafeIntakeWatermark(sinceID, handledIDs, above, blockingID)
+	if newWatermark > sinceID {
+		persisted := e.app.IntakeEngine().advanceLastSynthesizedIntakeID(ctx, newWatermark)
+		if persisted > newWatermark {
+			newWatermark = persisted
+		}
+	}
+	e.storeIntakeWatermarkState(newWatermark, remaining)
+	return minCompletedGap > 0
 }
 
 func (e *ChiefEngine) scheduleRemainingIntakeTail(rev int64) {
