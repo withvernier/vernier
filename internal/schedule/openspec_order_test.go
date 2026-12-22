@@ -286,3 +286,195 @@ func TestOpenSpecThreePartsCompletenessOrderAndUnblock(t *testing.T) {
 		})
 	}
 }
+
+func runGitInDir(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(
+		t.Context(),
+		"git",
+		append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"}, args...)...,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestOpenSpecMissingFileWithoutOwner(t *testing.T) {
+	t.Parallel()
+
+	fx := setupOpenSpecOrderFixture(t)
+	repo := gitcheck.Repository{Key: "r", Branch: "main", Path: fx.dir}
+	if err := repo.CheckPinnedFiles(t.Context(), fx.partialSHA, fx.prefix+"specs", fx.contents); err == nil {
+		t.Fatal("expected partial commit to fail CheckPinnedFiles when spec.md is absent")
+	}
+
+	task := Task{
+		Number:   101,
+		Priority: "P1",
+		Repo:     "r",
+		Branch:   "main",
+		Plan:     1,
+		Request:  1,
+		State:    "results_due",
+		Verdict:  "approve",
+		History:  []Review{{ID: 1, Plan: 1, OpenSpec: &fx.bundle}},
+		Parts: []PartSpec{
+			{Key: "R1", State: "missing", Paths: []string{fx.prefix + "proposal.md"}},
+			{Key: "R2", State: "missing", Paths: []string{"src/export.go"}},
+			{Key: "R3", State: "missing", Paths: []string{"src/export_test.go"}},
+		},
+	}
+	report := Build(t.Context(), Snapshot{
+		Repos: map[string]Repo{"r": {Path: fx.dir, Branch: "main"}},
+		Tasks: []Task{task},
+	}, "", Options{})
+	if report.Failure != nil {
+		t.Fatalf("unexpected failure: %+v", report.Failure)
+	}
+	if len(report.Compatible) != 0 {
+		t.Fatalf("expected no compatible parts when pinned spec.md has no owner, got %+v", report.Compatible)
+	}
+	if len(report.Waiting) != 3 {
+		t.Fatalf("expected all 3 parts waiting, got %+v", report.Waiting)
+	}
+	missingPath := fx.prefix + "specs/mail/spec.md"
+	for _, w := range report.Waiting {
+		if len(w.Reasons) != 1 || w.Reasons[0].Code != "openspec_missing_owner" ||
+			!slices.Contains(w.Reasons[0].Files, missingPath) ||
+			!strings.Contains(w.Reason, missingPath) {
+			t.Fatalf("expected %s blocked by openspec_missing_owner for %s, got %+v", w.Part, missingPath, w)
+		}
+	}
+}
+
+func TestOpenSpecExistingSpecOnBase(t *testing.T) {
+	t.Parallel()
+
+	fx := setupOpenSpecOrderFixture(t)
+	runGitInDir(t, fx.dir, "switch", "main")
+	runGitInDir(t, fx.dir, "restore", "--source=complete", "--", fx.prefix+"specs/")
+	runGitInDir(t, fx.dir, "add", fx.prefix+"specs/")
+	runGitInDir(t, fx.dir, "commit", "-m", "add pinned spec on main")
+
+	runGitInDir(t, fx.dir, "switch", "-c", "proposal-only")
+	runGitInDir(t, fx.dir, "restore", "--source=complete", "--", fx.prefix+"proposal.md")
+	runGitInDir(t, fx.dir, "add", fx.prefix+"proposal.md")
+	runGitInDir(t, fx.dir, "commit", "-m", "proposal only")
+	proposalOnlySHA := runGitInDir(t, fx.dir, "rev-parse", "HEAD")
+
+	repo := gitcheck.Repository{Key: "r", Branch: "main", Path: fx.dir}
+	if err := repo.CheckPinnedFiles(t.Context(), proposalOnlySHA, fx.prefix+"specs", fx.contents); err != nil {
+		t.Fatalf("expected proposal-only commit to pass CheckPinnedFiles when spec is on main: %v", err)
+	}
+
+	tasks := []Task{
+		{
+			Number:   101,
+			Priority: "P0",
+			Repo:     "r",
+			Branch:   "main",
+			Plan:     1,
+			Request:  1,
+			State:    "results_due",
+			Verdict:  "approve",
+			History:  []Review{{ID: 1, Plan: 1, OpenSpec: &fx.bundle}},
+			Parts: []PartSpec{
+				{Key: "R1", State: "missing", Paths: []string{fx.prefix + "proposal.md"}},
+				{Key: "R2", State: "missing", Paths: []string{fx.prefix}, Depends: []string{"VRN-102:R1"}},
+				{Key: "R3", State: "missing", Paths: []string{"src/export.go"}},
+			},
+		},
+		{
+			Number:   102,
+			Priority: "P3",
+			Repo:     "r",
+			Branch:   "main",
+			Plan:     1,
+			Request:  1,
+			State:    "results_due",
+			Verdict:  "approve",
+			Parts: []PartSpec{
+				{Key: "R1", State: "missing", Paths: []string{"src/independent.go"}},
+			},
+		},
+	}
+	report := Build(t.Context(), Snapshot{
+		Repos: map[string]Repo{"r": {Path: fx.dir, Branch: "main"}},
+		Tasks: tasks,
+	}, "", Options{})
+	if report.Failure != nil {
+		t.Fatalf("unexpected failure: %+v", report.Failure)
+	}
+	foundR1 := slices.ContainsFunc(report.Compatible, func(p Part) bool {
+		return p.Task == "VRN-101" && p.Part == "R1"
+	})
+	if !foundR1 {
+		t.Fatalf("expected VRN-101:R1 to be compatible when spec.md already matches main, got compatible=%+v waiting=%+v", report.Compatible, report.Waiting)
+	}
+}
+
+func TestOpenSpecModifiedSpecOnBase(t *testing.T) {
+	t.Parallel()
+
+	fx := setupOpenSpecOrderFixture(t)
+	runGitInDir(t, fx.dir, "switch", "main")
+	specPath := filepath.Join(fx.dir, fx.prefix+"specs/mail/spec.md")
+	if err := os.MkdirAll(filepath.Dir(specPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	staleSpec := "## ADDED Requirements\n\n### Requirement: Export\nSystem SHALL export old format.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export old\n"
+	if err := os.WriteFile(specPath, []byte(staleSpec), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGitInDir(t, fx.dir, "add", fx.prefix+"specs/mail/spec.md")
+	runGitInDir(t, fx.dir, "commit", "-m", "stale spec on main")
+
+	// Without any owner for specs/mail/spec.md, modified base file must block with openspec_missing_owner.
+	noOwnerTask := Task{
+		Number:  101,
+		Repo:    "r",
+		Branch:  "main",
+		Plan:    1,
+		Request: 1,
+		State:   "results_due",
+		Verdict: "approve",
+		History: []Review{{ID: 1, Plan: 1, OpenSpec: &fx.bundle}},
+		Parts: []PartSpec{
+			{Key: "R1", State: "missing", Paths: []string{fx.prefix + "proposal.md"}},
+			{Key: "R2", State: "missing", Paths: []string{"src/export.go"}},
+		},
+	}
+	noOwnerRep := Build(t.Context(), Snapshot{
+		Repos: map[string]Repo{"r": {Path: fx.dir, Branch: "main"}},
+		Tasks: []Task{noOwnerTask},
+	}, "", Options{})
+	if len(noOwnerRep.Compatible) != 0 {
+		t.Fatalf("expected no compatible parts when base spec differs and has no owner, got %+v", noOwnerRep.Compatible)
+	}
+	missingPath := fx.prefix + "specs/mail/spec.md"
+	if len(noOwnerRep.Waiting) != 2 || noOwnerRep.Waiting[0].Reasons[0].Code != "openspec_missing_owner" ||
+		!slices.Contains(noOwnerRep.Waiting[0].Reasons[0].Files, missingPath) {
+		t.Fatalf("expected openspec_missing_owner for modified base spec %s, got %+v", missingPath, noOwnerRep.Waiting)
+	}
+
+	// With an explicit owner R2 covering the full prefix, R2 must run before proposal-only R1.
+	withOwnerTask := noOwnerTask
+	withOwnerTask.Parts = []PartSpec{
+		{Key: "R1", State: "missing", Paths: []string{fx.prefix + "proposal.md"}},
+		{Key: "R2", State: "missing", Paths: []string{fx.prefix}},
+	}
+	withOwnerRep := Build(t.Context(), Snapshot{
+		Repos: map[string]Repo{"r": {Path: fx.dir, Branch: "main"}},
+		Tasks: []Task{withOwnerTask},
+	}, "", Options{})
+	if len(withOwnerRep.Compatible) != 1 || withOwnerRep.Compatible[0].Part != "R2" {
+		t.Fatalf("expected full owner R2 compatible when base spec differs, got compatible=%+v waiting=%+v", withOwnerRep.Compatible, withOwnerRep.Waiting)
+	}
+	if len(withOwnerRep.Waiting) != 1 || withOwnerRep.Waiting[0].Part != "R1" ||
+		withOwnerRep.Waiting[0].Reasons[0].Code != "openspec_not_ready" ||
+		!slices.Contains(withOwnerRep.Waiting[0].Reasons[0].Files, missingPath) {
+		t.Fatalf("expected R1 waiting on R2 for modified base spec %s, got %+v", missingPath, withOwnerRep.Waiting)
+	}
+}

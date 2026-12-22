@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
@@ -87,6 +88,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 			return PartOrder(a.Key) - PartOrder(b.Key)
 		})
 		bundle := ApprovedOpenSpec(t)
+		specState := buildOpenSpecTaskState(probeCtx, s, t, bundle, headCache)
 
 		for _, p := range parts {
 			if !p.Unfinished() {
@@ -96,7 +98,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 				continue
 			}
 			stackBase := StackBaseForPart(probeCtx, s, t, p)
-			reasons := evaluatePartReasons(probeCtx, s, t, p, bundle, byKey, report.Active, holderRuns, requestedHolder, pending, stackBase, headCache, opts)
+			reasons := evaluatePartReasons(probeCtx, s, t, p, specState, byKey, report.Active, holderRuns, requestedHolder, pending, stackBase, headCache, opts)
 			if err := probeCtx.Err(); err != nil {
 				return interruptedReport(report, tasks, activeByTaskPart, err), byKey
 			}
@@ -219,7 +221,7 @@ func evaluatePartReasons(
 	s Snapshot,
 	t Task,
 	p PartSpec,
-	bundle *openspec.Bundle,
+	specState *openSpecTaskState,
 	byKey map[string]Task,
 	active []Active,
 	holderRuns map[string]Active,
@@ -261,7 +263,7 @@ func evaluatePartReasons(
 		reasons = append(reasons, unmet...)
 	}
 
-	if specReason := OpenSpecReadinessBlocker(t, p, bundle); specReason != nil {
+	if specReason := openSpecReadinessBlockerWithState(t, p, specState); specReason != nil {
 		reasons = append(reasons, *specReason)
 	}
 
@@ -380,22 +382,89 @@ func ScopeCoversPath(scope []string, target string) bool {
 	return false
 }
 
-// OpenSpecReadinessBlocker reports if pinned OpenSpec files can only be authored by an unaccepted sibling part.
-func OpenSpecReadinessBlocker(t Task, p PartSpec, bundle *openspec.Bundle) *Reason {
+func buildOpenSpecTaskState(ctx context.Context, s Snapshot, t Task, bundle *openspec.Bundle, headCache TargetHeadCache) *openSpecTaskState {
 	if bundle == nil || len(bundle.Files) == 0 || t.Repo == "" {
 		return nil
 	}
-	unaccepted := unacceptedOpenSpecFiles(t, bundle)
-	if len(unaccepted) == 0 {
+	baseMatched, baseVerified := matchPinnedFilesOnBase(ctx, s, t, bundle, headCache)
+	return buildOpenSpecTaskStateWithBase(t, bundle, baseMatched, baseVerified)
+}
+
+func missingOpenSpecOwners(t Task, unaccepted []openspec.File) []string {
+	var missing []string
+	for _, f := range unaccepted {
+		if !slices.ContainsFunc(t.Parts, func(part PartSpec) bool { return ScopeCoversPath(part.Paths, f.Path) }) {
+			missing = append(missing, f.Path)
+		}
+	}
+	if len(missing) == 0 {
 		return nil
 	}
-	allowed := openSpecAllowedProviders(t, unaccepted, bundle)[p.Key]
+	slices.Sort(missing)
+	return slices.Compact(missing)
+}
+
+func matchPinnedFilesOnBase(ctx context.Context, s Snapshot, t Task, bundle *openspec.Bundle, headCache TargetHeadCache) (map[string]bool, bool) {
+	repo, ok := s.Repos[t.Repo]
+	if !ok || strings.TrimSpace(repo.Path) == "" {
+		return nil, false
+	}
+	branch := strings.TrimSpace(t.Branch)
+	if branch == "" {
+		branch = strings.TrimSpace(repo.Branch)
+	}
+	if branch == "" {
+		return nil, false
+	}
+	tForHead := t
+	tForHead.Branch = branch
+	head := ResolveTargetHead(ctx, s, tForHead, headCache)
+	if head == "" {
+		return nil, false
+	}
+	paths := make([]string, len(bundle.Files))
+	for i, f := range bundle.Files {
+		paths[i] = f.Path
+	}
+	r := gitcheck.Repository{Key: t.Repo, Path: repo.Path, Branch: branch}
+	docs, err := r.Documents(ctx, head, func(p string) bool { return slices.Contains(paths, p) }, paths...)
+	if err != nil {
+		return nil, false
+	}
+	matched := make(map[string]bool, len(bundle.Files))
+	for _, f := range bundle.Files {
+		if body, exists := docs[f.Path]; exists && body == f.Body {
+			matched[f.Path] = true
+		}
+	}
+	return matched, true
+}
+
+// OpenSpecReadinessBlocker reports if pinned OpenSpec files can only be authored by an unaccepted sibling part.
+func OpenSpecReadinessBlocker(t Task, p PartSpec, bundle *openspec.Bundle) *Reason {
+	return openSpecReadinessBlockerWithState(t, p, buildOpenSpecTaskStateWithBase(t, bundle, nil, false))
+}
+
+func openSpecReadinessBlockerWithState(t Task, p PartSpec, state *openSpecTaskState) *Reason {
+	if state == nil || len(state.unaccepted) == 0 {
+		return nil
+	}
+	if len(state.missingOwner) > 0 {
+		files := slices.Clone(state.missingOwner)
+		return &Reason{
+			Code:    "openspec_missing_owner",
+			Message: fmt.Sprintf("закреплённые файлы OpenSpec (%s) отсутствуют на целевой ветке и не покрыты ни одной частью плана", strings.Join(files, ", ")),
+			Files:   files,
+			Next:    "replan",
+		}
+	}
+	allowed := state.allowed[p.Key]
 	if len(allowed) == 0 {
 		return nil
 	}
 	var blockedFiles []string
 	providerSet := map[string]bool{}
-	for _, f := range unaccepted {
+	for _, f := range state.unaccepted {
 		if ScopeCoversPath(p.Paths, f.Path) {
 			continue
 		}

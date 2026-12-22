@@ -1,6 +1,7 @@
 package transaction
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -58,7 +59,7 @@ func (w Work) planWithWarnings(c Command) (int64, []openspec.PlanPreflightWarnin
 	if err = w.normalizePlanCriteria(task, repo, number, rows); err != nil {
 		return 0, nil, err
 	}
-	if err = validatePlanOpenSpecDependencies(c.OpenSpec, rows); err != nil {
+	if err = w.validatePlanOpenSpecDependencies(repo, branch, c.OpenSpec, rows); err != nil {
 		return 0, nil, err
 	}
 	warnings, err := w.evaluatePlanPreflightForTask(repo, branch, task, rows)
@@ -96,13 +97,13 @@ func (w Work) validatePlanSpec(c *Command, repo string, number int) error {
 	if c.OpenSpec == nil {
 		return nil
 	}
-	if repo == "" || repo != w.Services.Project {
+	if repo == "" || w.Services == nil || repo != w.Services.Project {
 		return problem("Для OpenSpec нужна задача с кодом рабочего проекта")
 	}
 	if c.Spec != "" {
 		return problem("Выберите OpenSpec или отдельный Markdown, укажите только один источник")
 	}
-	if err := c.OpenSpec.Validate(fmt.Sprintf("VRN-%d", number)); err != nil {
+	if err := c.OpenSpec.Validate(fmt.Sprintf("%s-%d", w.effectiveTaskPrefix(repo), number)); err != nil {
 		return problem(err.Error())
 	}
 	c.Spec = c.OpenSpec.Markdown()
@@ -156,27 +157,100 @@ func (w Work) taskPrefixForRepo(repo string) string {
 	return ""
 }
 
+func (w Work) effectiveTaskPrefix(repo string) string {
+	if prefix := strings.TrimSpace(w.taskPrefixForRepo(repo)); prefix != "" {
+		return prefix
+	}
+	return "VRN"
+}
+
 type openSpecRequirement struct {
 	providers []int
 	covered   []bool
 }
 
-func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {
-	if bundle == nil || len(bundle.Files) == 0 || len(rows) < 2 {
+func (w Work) validatePlanOpenSpecDependencies(repo, branch string, bundle *openspec.Bundle, rows []Criteria) error {
+	if bundle == nil || len(bundle.Files) == 0 || len(rows) == 0 {
 		return nil
 	}
-	explicitDeps := make([][]int, len(rows))
-	for i, row := range rows {
-		for _, dep := range row.Depends {
-			if planning.IsPart(dep) {
-				if target, err := strconv.Atoi(dep[1:]); err == nil && target >= 1 && target <= len(rows) {
-					explicitDeps[i] = append(explicitDeps[i], target-1)
-				}
+	baseMatched, baseVerified := w.matchPlanOpenSpecOnBase(repo, branch, bundle)
+	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, baseMatched, baseVerified)
+}
+
+func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.Bundle) (map[string]bool, bool) {
+	if w.Services == nil || bundle == nil || len(bundle.Files) == 0 {
+		return nil, false
+	}
+	repoKey = strings.TrimSpace(repoKey)
+	if repoKey == "" {
+		repoKey = strings.TrimSpace(w.Services.Project)
+	}
+	if repoKey == "" {
+		return nil, false
+	}
+	branch = strings.TrimSpace(branch)
+	repo, ok := w.Services.Repos[repoKey]
+	if w.Services.BranchResolver != nil && branch != "" {
+		if br, brOK := w.Services.RepoForBranch(repoKey, branch); brOK && strings.TrimSpace(br.Path) != "" {
+			repo = br
+			ok = true
+		}
+	}
+	if !ok || strings.TrimSpace(repo.Path) == "" {
+		return nil, false
+	}
+	if branch == "" {
+		branch = strings.TrimSpace(repo.Branch)
+		if w.Services.BranchResolver != nil {
+			if activeRepo, activeOK := w.Services.ActiveRepo(); activeOK && activeRepo.Key == repoKey && strings.TrimSpace(activeRepo.Branch) != "" {
+				branch = activeRepo.Branch
 			}
 		}
 	}
+	if branch == "" {
+		return nil, false
+	}
+	ctx := w.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	head, err := repo.Head(ctx, branch)
+	if err != nil || head == "" {
+		return nil, false
+	}
+	paths := make([]string, 0, len(bundle.Files))
+	want := make(map[string]string, len(bundle.Files))
+	for _, f := range bundle.Files {
+		paths = append(paths, f.Path)
+		want[f.Path] = f.Body
+	}
+	docs, err := repo.Documents(ctx, head, func(p string) bool { _, exists := want[p]; return exists }, paths...)
+	if err != nil {
+		return nil, false
+	}
+	matched := make(map[string]bool, len(bundle.Files))
+	for _, f := range bundle.Files {
+		if body, exists := docs[f.Path]; exists && body == f.Body {
+			matched[f.Path] = true
+		}
+	}
+	return matched, true
+}
+
+func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {
+	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, nil, false)
+}
+
+func validatePlanOpenSpecDependenciesWithBase(bundle *openspec.Bundle, rows []Criteria, baseMatched map[string]bool, baseVerified bool) error {
+	if bundle == nil || len(bundle.Files) == 0 || len(rows) == 0 {
+		return nil
+	}
+	var missing []string
 	reqs := make([]openSpecRequirement, 0, len(bundle.Files))
 	for _, f := range bundle.Files {
+		if baseVerified && baseMatched[f.Path] {
+			continue
+		}
 		var owners []int
 		covered := make([]bool, len(rows))
 		for i, row := range rows {
@@ -190,6 +264,26 @@ func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) 
 				providers: owners,
 				covered:   covered,
 			})
+		} else if baseVerified {
+			missing = append(missing, f.Path)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		missing = slices.Compact(missing)
+		return problem(fmt.Sprintf("Закреплённый файл OpenSpec %s отсутствует на целевой ветке и не покрыт ни одной частью плана: добавьте путь в одну из частей плана", strings.Join(missing, ", ")))
+	}
+	if len(rows) < 2 {
+		return nil
+	}
+	explicitDeps := make([][]int, len(rows))
+	for i, row := range rows {
+		for _, dep := range row.Depends {
+			if planning.IsPart(dep) {
+				if target, err := strconv.Atoi(dep[1:]); err == nil && target >= 1 && target <= len(rows) {
+					explicitDeps[i] = append(explicitDeps[i], target-1)
+				}
+			}
 		}
 	}
 	done := make([]bool, len(rows))
@@ -404,7 +498,7 @@ func (w Work) maybeAutoAcceptPlan(taskID string, c Command, out *Result) {
 	risk := reviewpolicy.AssessRiskWithPolicy(allPaths, 0, w.Services.LoadActivePolicy())
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
-	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
+	taskKey := fmt.Sprintf("%s-%d", w.effectiveTaskPrefix(""), planCtx.Number)
 	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, coord.AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: taskID, TaskKey: taskKey,
 		PlanVersion: int(planCtx.PlanRev), RequestID: out.Request,
