@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"vernier/internal/agentcli"
+	"vernier/internal/agentcli/deskclient"
 )
 
 func init() {
@@ -30,12 +31,12 @@ type RAGCmd struct {
 }
 
 func (c *RAGCmd) Run(env *ctxRunEnv) error {
-	return runRAGCommand(env.ctx, env.port, c.Args, env.out)
+	return runRAGCommandEnv(env, c.Args)
 }
 
-func runRAGCommand(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGCommandEnv(env *ctxRunEnv, args []string) error {
 	if len(args) == 0 || agentcli.WantsHelp(args) {
-		_, err := fmt.Fprintln(out, `Использование:
+		_, err := fmt.Fprintln(env.out, `Использование:
   vrn rag mount -key KEY -path DIR [-title TITLE] [-authority 1..4] [-trust trusted|untrusted]
   vrn rag unmount <KEY>
   vrn rag reindex [-source KEY] [-force]
@@ -49,21 +50,21 @@ func runRAGCommand(ctx context.Context, port int, args []string, out io.Writer) 
 	tail := args[1:]
 	switch sub {
 	case "mount":
-		return runRAGMount(ctx, port, tail, out)
+		return runRAGMount(env, tail)
 	case "unmount":
-		return runRAGUnmount(ctx, port, tail, out)
+		return runRAGUnmount(env, tail)
 	case "reindex":
-		return runRAGReindex(ctx, port, tail, out)
+		return runRAGReindex(env, tail)
 	case "status":
-		return runRAGStatus(ctx, port, tail, out)
+		return runRAGStatus(env, tail)
 	case "model":
-		return runRAGModel(ctx, port, tail, out)
+		return runRAGModel(env, tail)
 	default:
 		return fmt.Errorf("неизвестная подкоманда vrn rag %q (доступны: mount, unmount, reindex, status, model)", sub)
 	}
 }
 
-func runRAGMount(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGMount(env *ctxRunEnv, args []string) error {
 	fs := flag.NewFlagSet("rag mount", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	key := fs.String("key", "", "")
@@ -95,26 +96,26 @@ func runRAGMount(ctx context.Context, port int, args []string, out io.Writer) er
 		"authority":  *authority,
 		"trust":      t,
 	}
-	raw, err := callDeskOperatorRAG(ctx, port, http.MethodPost, "/api/rag/sources", payload, 15*time.Second)
+	raw, err := callDeskOperatorRAG(env, http.MethodPost, "/api/rag/sources", payload, 15*time.Second)
 	if err != nil {
 		return err
 	}
-	return writePrettyJSON(out, raw)
+	return writePrettyJSON(env.out, raw)
 }
 
-func runRAGUnmount(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGUnmount(env *ctxRunEnv, args []string) error {
 	if len(args) != 1 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
 		return errors.New("использование: vrn rag unmount <KEY>")
 	}
 	key := strings.TrimSpace(args[0])
-	raw, err := callDeskOperatorRAG(ctx, port, http.MethodDelete, "/api/rag/sources/"+url.PathEscape(key), nil, 15*time.Second)
+	raw, err := callDeskOperatorRAG(env, http.MethodDelete, "/api/rag/sources/"+url.PathEscape(key), nil, 15*time.Second)
 	if err != nil {
 		return err
 	}
-	return writePrettyJSON(out, raw)
+	return writePrettyJSON(env.out, raw)
 }
 
-func runRAGReindex(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGReindex(env *ctxRunEnv, args []string) error {
 	fs := flag.NewFlagSet("rag reindex", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	source := fs.String("source", "", "")
@@ -129,11 +130,11 @@ func runRAGReindex(ctx context.Context, port int, args []string, out io.Writer) 
 	if *force {
 		payload["force"] = true
 	}
-	raw, err := callDeskOperatorRAG(ctx, port, http.MethodPost, "/api/rag/reindex", payload, 5*time.Minute)
+	raw, err := callDeskOperatorRAG(env, http.MethodPost, "/api/rag/reindex", payload, 5*time.Minute)
 	if err != nil {
 		return err
 	}
-	return writePrettyJSON(out, raw)
+	return writePrettyJSON(env.out, raw)
 }
 
 type ragModelStatusView struct {
@@ -171,25 +172,25 @@ type ragStatusResponseView struct {
 	Runtime *ragRuntimeStatusView `json:"runtime,omitempty"`
 }
 
-func runRAGStatus(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGStatus(env *ctxRunEnv, args []string) error {
 	fs := flag.NewFlagSet("rag status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "")
 	if err := fs.Parse(normalizeRAGFlags(args)); err != nil || fs.NArg() > 0 {
 		return errors.New("использование: vrn rag status [-json]")
 	}
-	raw, err := callDeskOperatorRAG(ctx, port, http.MethodGet, "/api/rag/sources", nil, 15*time.Second)
+	raw, err := callDeskOperatorRAG(env, http.MethodGet, "/api/rag/sources", nil, 15*time.Second)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writePrettyJSON(out, raw)
+		return writePrettyJSON(env.out, raw)
 	}
 	var st ragStatusResponseView
 	if json.Unmarshal(raw, &st) != nil {
-		return writePrettyJSON(out, raw)
+		return writePrettyJSON(env.out, raw)
 	}
-	return writeRAGStatusSummary(out, st)
+	return writeRAGStatusSummary(env.out, st)
 }
 
 func writeRAGStatusSummary(out io.Writer, st ragStatusResponseView) error {
@@ -243,7 +244,7 @@ func formatRAGModelLine(m ragModelStatusView) string {
 	return fmt.Sprintf("%s (%s, %d MB) - %s", m.ID, m.File, m.SizeMB, state)
 }
 
-func runRAGModel(ctx context.Context, port int, args []string, out io.Writer) error {
+func runRAGModel(env *ctxRunEnv, args []string) error {
 	if len(args) == 0 || agentcli.WantsHelp(args) {
 		return errors.New("использование: vrn rag model pull [embed|rerank] [-json]")
 	}
@@ -264,12 +265,12 @@ func runRAGModel(ctx context.Context, port int, args []string, out io.Writer) er
 	if role != "embed" && role != "rerank" {
 		return errors.New("укажите роль embed или rerank")
 	}
-	raw, err := callDeskOperatorRAG(ctx, port, http.MethodPost, "/api/rag/models/pull", map[string]any{"role": role}, 15*time.Minute)
+	raw, err := callDeskOperatorRAG(env, http.MethodPost, "/api/rag/models/pull", map[string]any{"role": role}, 15*time.Minute)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writePrettyJSON(out, raw)
+		return writePrettyJSON(env.out, raw)
 	}
 	var resp struct {
 		Role     string             `json:"role"`
@@ -280,9 +281,9 @@ func runRAGModel(ctx context.Context, port int, args []string, out io.Writer) er
 		} `json:"embedder"`
 	}
 	if json.Unmarshal(raw, &resp) != nil || resp.Model.ID == "" {
-		return writePrettyJSON(out, raw)
+		return writePrettyJSON(env.out, raw)
 	}
-	_, err = fmt.Fprintf(out, "Модель %s (%s) установлена: %s (режим: %s)\n", resp.Role, resp.Model.ID, resp.Model.Path, resp.Embedder.Mode)
+	_, err = fmt.Fprintf(env.out, "Модель %s (%s) установлена: %s (режим: %s)\n", resp.Role, resp.Model.ID, resp.Model.Path, resp.Embedder.Mode)
 	return err
 }
 
@@ -298,7 +299,8 @@ func normalizeRAGFlags(args []string) []string {
 	return out
 }
 
-func callDeskOperatorRAG(ctx context.Context, port int, method, reqPath string, payload any, timeout time.Duration) ([]byte, error) {
+func callDeskOperatorRAG(env *ctxRunEnv, method, reqPath string, payload any, timeout time.Duration) ([]byte, error) {
+	ctx := env.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -310,11 +312,18 @@ func callDeskOperatorRAG(ctx context.Context, port int, method, reqPath string, 
 			return nil, err
 		}
 	}
-	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if env.target.Remote {
+		return callRemoteDeskOperatorRAG(ctx, env, method, reqPath, reqBody, timeout)
+	}
+	origin := deskclient.LocalBaseURL(env.port)
 	fullURL := origin + reqPath
-	hc := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}}
+	tr, err := deskclient.BuildHTTPTransport(env.target.CACert)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: timeout, Transport: tr}
 
-	tokens := loadOperatorTokenCandidates(port, probeDataDirFromContext(ctx))
+	tokens := loadOperatorTokenCandidates(env.port, probeDataDirFromContext(ctx))
 	if envTok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); envTok != "" {
 		tokens = append([]string{envTok}, tokens...)
 	}
@@ -356,6 +365,28 @@ func callDeskOperatorRAG(ctx context.Context, port int, method, reqPath string, 
 		}
 	}
 	return nil, fmt.Errorf("сервер vrn-desk вернул HTTP %d: %s", lastStatus, strings.TrimSpace(string(lastBody)))
+}
+
+func callRemoteDeskOperatorRAG(ctx context.Context, env *ctxRunEnv, method, reqPath string, reqBody []byte, timeout time.Duration) ([]byte, error) {
+	c, err := env.deskClient("operator")
+	if err != nil {
+		return nil, err
+	}
+	c.HTTP.Timeout = timeout
+	defer c.HTTP.CloseIdleConnections()
+	res, err := c.DoDesk(ctx, method, reqPath, reqBody, "")
+	if err != nil {
+		return nil, fmt.Errorf("запрос %s %s%s: %w", method, c.EffectiveBaseURL(), reqPath, deskclient.UnwrapProjectIsolationError(err))
+	}
+	body, readErr := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	_ = res.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated {
+		return body, nil
+	}
+	return nil, fmt.Errorf("сервер vrn-desk вернул HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))
 }
 
 func writePrettyJSON(out io.Writer, raw []byte) error {

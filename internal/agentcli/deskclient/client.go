@@ -40,6 +40,9 @@ func (send Request) RequestForPart(ctx context.Context, method, path string, dat
 			return errors.New(reason)
 		}
 	}
+	if res.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+	}
 	if res.StatusCode == 409 {
 		return ErrStale
 	}
@@ -222,6 +225,9 @@ func (send Request) RequestWithProblem(ctx context.Context, method, path string,
 		return UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+	}
 	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity || res.StatusCode == http.StatusBadGateway {
 		if reason := RefusalReason(res); reason != "" {
 			return errors.New(reason)

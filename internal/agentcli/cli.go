@@ -80,9 +80,13 @@ func (r *cliContext) readTask(key string) (state, task, error) {
 // Operator commands (setup, init, hook, worktree prune, desk, backup, open, status, close) are
 // intentionally excluded from this tree and exposed only on the root `vrn` CLI.
 type CLI struct {
-	Port   int    `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
-	Pretty bool   `name:"pretty" help:"Форматировать JSON-вывод с отступами для чтения человеком."`
-	Lang   string `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
+	Port       int    `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
+	Server     string `name:"server" placeholder:"URL" env:"VRN_SERVER_URL" help:"URL удалённого сервера vrn-desk (например https://desk.example.com)."`
+	RemoteProj string `name:"remote-project" placeholder:"ID" env:"VRN_PROJECT" help:"Идентификатор или slug проекта на удалённом сервере (/p/<project>)."`
+	Token      string `name:"token" placeholder:"TOK" env:"VRN_TOKEN" help:"Bearer-токен аутентификации (перекрывает credentials.json)."`
+	CACert     string `name:"ca-cert" placeholder:"FILE" env:"VRN_CA_CERT" help:"Путь к PEM-файлу дополнительного корневого CA-сертификата."`
+	Pretty     bool   `name:"pretty" help:"Форматировать JSON-вывод с отступами для чтения человеком."`
+	Lang       string `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
 
 	// Read-only commands (deskcmd).
 	Brief  BriefCmd  `cmd:"" help:"Сводка по задачам, письмам и очередям."`
@@ -137,9 +141,26 @@ type CLI struct {
 }
 
 // AfterApply resolves the project port from .vernier/port when neither an explicit
-// CLI -port/--port flag nor VRN_PORT was provided.
+// CLI -port/--port flag nor VRN_PORT nor remote server configuration was provided.
 func (c *CLI) AfterApply(kctx *kong.Context) error {
-	if isKongFlagExplicit(kctx, "port") {
+	portExplicit := isKongFlagExplicit(kctx, "port")
+	serverExplicit := isKongFlagExplicit(kctx, "server")
+	if serverExplicit || c.Server != "" || c.RemoteProj != "" || c.Token != "" || c.CACert != "" || portExplicit {
+		setPendingAgentTarget(pendingAgentTarget{
+			server:         c.Server,
+			serverExplicit: serverExplicit,
+			project:        c.RemoteProj,
+			token:          c.Token,
+			caCert:         c.CACert,
+			portExplicit:   portExplicit,
+		})
+	} else {
+		clearPendingAgentTarget()
+	}
+	if serverExplicit || strings.TrimSpace(c.Server) != "" {
+		return nil
+	}
+	if portExplicit {
 		return nil
 	}
 	if _, hasEnv := os.LookupEnv("VRN_PORT"); hasEnv && (c.Port < 1 || c.Port > 65535) {
@@ -227,6 +248,7 @@ func normalizeLegacyFlags(args []string) []string {
 	out := make([]string, len(args))
 	stop := false
 	expectValue := false
+	seenSubcommand := false
 	for i, arg := range args {
 		if stop {
 			out[i] = arg
@@ -243,19 +265,40 @@ func normalizeLegacyFlags(args []string) []string {
 			continue
 		}
 		if strings.HasPrefix(arg, "--") {
-			out[i] = arg
 			name, hasEq := splitFlagName(arg[2:])
+			if !seenSubcommand && name == "project" {
+				if hasEq {
+					out[i] = "--remote-project" + arg[len("--project"):]
+				} else {
+					out[i] = "--remote-project"
+					expectValue = true
+				}
+				continue
+			}
+			out[i] = arg
 			if !hasEq && name != "" && !legacyBoolFlags[name] {
 				expectValue = true
 			}
 			continue
 		}
 		if name, hasEq, ok := parseLegacySingleDashFlag(arg); ok {
+			if !seenSubcommand && name == "project" {
+				if hasEq {
+					out[i] = "--remote-project" + arg[len("-project"):]
+				} else {
+					out[i] = "--remote-project"
+					expectValue = true
+				}
+				continue
+			}
 			out[i] = "--" + arg[1:]
 			if !hasEq && !legacyBoolFlags[name] {
 				expectValue = true
 			}
 			continue
+		}
+		if !strings.HasPrefix(arg, "-") {
+			seenSubcommand = true
 		}
 		out[i] = arg
 	}

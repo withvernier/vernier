@@ -13,18 +13,26 @@ import (
 	"github.com/alecthomas/kong"
 
 	"vernier/internal/agentcli"
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/i18n"
 )
 
 type ctxRunEnv struct {
-	ctx          context.Context
-	port         int
-	portExplicit bool
-	locale       i18n.Locale
-	langExplicit bool
-	in           io.Reader
-	out          io.Writer
-	errOut       io.Writer
+	ctx            context.Context
+	port           int
+	portExplicit   bool
+	target         deskclient.TargetConfig
+	rawServer      string
+	serverExplicit bool
+	rawProject     string
+	rawToken       string
+	rawCACert      string
+	rawProfile     string
+	locale         i18n.Locale
+	langExplicit   bool
+	in             io.Reader
+	out            io.Writer
+	errOut         io.Writer
 }
 
 // CLI defines the root Kong command tree for `vrn`.
@@ -32,10 +40,17 @@ type ctxRunEnv struct {
 // while unprivileged AI agent commands live strictly under `vrn agent`.
 type CLI struct {
 	Port        int         `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
+	Server      string      `name:"server" env:"VRN_SERVER_URL" help:"URL удалённого сервера vrn-desk (например https://desk.example.com)."`
+	Project     string      `name:"project" env:"VRN_PROJECT" help:"Идентификатор или slug проекта на удалённом сервере (/p/<project>)."`
+	Token       string      `name:"token" env:"VRN_TOKEN" help:"Bearer-токен аутентификации (перекрывает credentials.json)."`
+	CACert      string      `name:"ca-cert" env:"VRN_CA_CERT" help:"Путь к PEM-файлу дополнительного корневого CA-сертификата."`
+	Profile     string      `name:"profile" env:"VRN_PROFILE" help:"Имя профиля из ~/.config/vernier/config.yaml."`
 	Lang        string      `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
 	VersionFlag versionFlag `name:"version" short:"V" help:"Показать версию сборки vrn и выйти."`
 
 	// Operator commands (require human intent; excluded from `vrn agent`).
+	Login    LoginCmd    `cmd:"" group:"Операторские команды:" help:"Войти на удалённый сервер vrn-desk и сохранить токен в credentials.json."`
+	Logout   LogoutCmd   `cmd:"" group:"Операторские команды:" help:"Удалить сохранённый токен удалённого сервера vrn-desk."`
 	Setup    SetupCmd    `cmd:"" group:"Операторские команды:" help:"Настроить навыки agy/codex, правила vrn.rules и окружение."`
 	Init     InitCmd     `cmd:"" passthrough:"" group:"Операторские команды:" help:"Инициализировать OpenSpec и хуки agy/codex в репозитории."`
 	Doctor   DoctorCmd   `cmd:"" passthrough:"" group:"Операторские команды:" help:"Проверить состояние среды, хуков, правил и vrn-desk."`
@@ -52,6 +67,7 @@ type CLI struct {
 	RAG      RAGCmd      `cmd:"" name:"rag" passthrough:"" group:"Операторские команды:" help:"Управление локальной базой знаний RAG (mount, unmount, reindex, status)."`
 
 	// Diagnostics and shell helpers.
+	MCP        MCPCmd        `cmd:"" name:"mcp" group:"Диагностика и оболочка:" help:"Локальный stdio-прокси MCP (JSON-RPC 2.0 -> POST <BaseURL>/mcp)."`
 	Version    VersionCmd    `cmd:"" group:"Диагностика и оболочка:" help:"Показать версию, коммит и параметры сборки vrn."`
 	Completion CompletionCmd `cmd:"" group:"Диагностика и оболочка:" help:"Сгенерировать скрипт автодополнения для bash, zsh или fish."`
 	I18n       I18nCmd       `cmd:"" name:"i18n" group:"Диагностика и оболочка:" help:"Показать активную локаль CLI и встроенные каталоги локализации."`
@@ -127,7 +143,7 @@ type OpenCmd struct {
 }
 
 func (c *OpenCmd) Run(env *ctxRunEnv) error {
-	url, err := mailSectionURL(env.port, c.Section)
+	url, err := mailSectionURLForBase(env.baseURL(), c.Section)
 	if err != nil {
 		return err
 	}
@@ -146,7 +162,7 @@ func (c *DeskCmd) Run(env *ctxRunEnv) error {
 	if agentcli.WantsHelp(c.Args) {
 		return printOperatorHelpLocalized(env.out, env.locale, "desk")
 	}
-	return runDeskCommand(env.ctx, env.port, c.Args, env.in, env.out, env.errOut)
+	return runDeskCommandEnv(env, c.Args)
 }
 
 type BackupCmd struct {
@@ -206,13 +222,16 @@ type AgentCmd struct {
 }
 
 func (c *AgentCmd) Run(env *ctxRunEnv) error {
-	forwarded := make([]string, 0, len(c.Args)+5)
+	forwarded := make([]string, 0, len(c.Args)+10)
 	forwarded = append(forwarded, "agent")
 	if env.langExplicit && !hasLangFlag(c.Args) {
 		forwarded = append(forwarded, "--lang", env.locale)
 	}
-	if len(c.Args) > 0 && !hasPortFlag(c.Args) && !isTopLevelHelpArg(c.Args) {
-		forwarded = append(forwarded, "-port", fmt.Sprintf("%d", env.port))
+	if len(c.Args) > 0 && !isTopLevelHelpArg(c.Args) {
+		forwarded = appendForwardedRemoteFlags(forwarded, env, c.Args)
+		if !env.target.Remote && !hasPortFlag(c.Args) && !hasNamedFlag(c.Args, "server") {
+			forwarded = append(forwarded, "-port", fmt.Sprintf("%d", env.port))
+		}
 	}
 	forwarded = append(forwarded, c.Args...)
 	return agentcli.RunAgent(env.ctx, "vrn", forwarded, env.in, env.out)
@@ -298,17 +317,55 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		return errors.New(i18n.T(loc, "cli.error.invalid_port"))
 	}
 	portExplicit := hasExplicitPortFlag(args) && hasKongFlagExplicit(kctx, "port")
+	serverExplicit := hasNamedFlag(args, "server") && hasKongFlagExplicit(kctx, "server")
 	langExplicit := explicitLang != "" || hasKongFlagExplicit(kctx, "lang")
-	resolvedPort := agentcli.ResolveProjectPort(".", cli.Port, portExplicit)
+	resolvedPort := cli.Port
+
+	target, isRemote, err := deskclient.ResolveRemoteTarget(deskclient.TargetOptions{
+		Server:         cli.Server,
+		ServerExplicit: serverExplicit,
+		Project:        cli.Project,
+		Token:          cli.Token,
+		CACert:         cli.CACert,
+		Profile:        cli.Profile,
+		Port:           cli.Port,
+		PortExplicit:   portExplicit,
+		Actor:          "operator",
+	})
+	if err != nil {
+		return err
+	}
+	if !isRemote {
+		resolvedPort = agentcli.ResolveProjectPort(".", cli.Port, portExplicit)
+		target = deskclient.LocalTargetConfig(resolvedPort, portExplicit, cli.Token, cli.CACert, "operator")
+	}
+	restoreTarget := deskclient.PushActiveTarget(deskclient.ActiveTarget{
+		Server:         cli.Server,
+		ServerExplicit: serverExplicit,
+		Project:        cli.Project,
+		Token:          cli.Token,
+		CACert:         cli.CACert,
+		Profile:        cli.Profile,
+		PortExplicit:   portExplicit,
+	})
+	defer restoreTarget()
+
 	return kctx.Run(&ctxRunEnv{
-		ctx:          ctx,
-		port:         resolvedPort,
-		portExplicit: portExplicit,
-		locale:       loc,
-		langExplicit: langExplicit,
-		in:           in,
-		out:          out,
-		errOut:       errOut,
+		ctx:            ctx,
+		port:           resolvedPort,
+		portExplicit:   portExplicit,
+		target:         target,
+		rawServer:      cli.Server,
+		serverExplicit: serverExplicit,
+		rawProject:     cli.Project,
+		rawToken:       cli.Token,
+		rawCACert:      cli.CACert,
+		rawProfile:     cli.Profile,
+		locale:         loc,
+		langExplicit:   langExplicit,
+		in:             in,
+		out:            out,
+		errOut:         errOut,
 	})
 }
 
@@ -330,11 +387,10 @@ func firstRootCommandToken(args []string) string {
 		if arg == "--" {
 			return ""
 		}
-		if arg == "-port" || arg == "--port" || arg == "-lang" || arg == "--lang" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port=") || strings.HasPrefix(arg, "-lang=") || strings.HasPrefix(arg, "--lang=") {
+		if _, hasEq, ok := isRootValueFlag(arg); ok {
+			if !hasEq {
+				i++
+			}
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {
@@ -345,43 +401,18 @@ func firstRootCommandToken(args []string) string {
 	return ""
 }
 
-// normalizeTopFlags converts single-dash top-level flags (like -port) before the subcommand
+// normalizeTopFlags converts single-dash top-level flags (like -port, -server) before the subcommand
 // while leaving passthrough subcommand arguments untouched for their own parsers.
 func normalizeTopFlags(args []string) []string {
 	out := make([]string, len(args))
 	copy(out, args)
 	for i := 0; i < len(out); i++ {
 		arg := out[i]
-		if arg == "-port" {
-			out[i] = "--port"
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-port=") {
-			out[i] = "--" + arg[1:]
-			continue
-		}
-		if arg == "--port" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--port=") {
-			continue
-		}
-		if arg == "-lang" {
-			out[i] = "--lang"
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-lang=") {
-			out[i] = "--" + arg[1:]
-			continue
-		}
-		if arg == "--lang" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--lang=") {
+		if canon, hasEq, ok := isRootValueFlag(arg); ok {
+			out[i] = canon
+			if !hasEq {
+				i++
+			}
 			continue
 		}
 		if arg == "-version" {
@@ -391,7 +422,7 @@ func normalizeTopFlags(args []string) []string {
 		if !strings.HasPrefix(arg, "-") {
 			// Subcommand reached; normalize single-dash flags for structured subcommands
 			// while leaving passthrough subcommand arguments untouched.
-			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" || arg == "i18n" {
+			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" || arg == "i18n" || arg == "login" || arg == "logout" || arg == "mcp" {
 				normalizeStructuredSubcommandFlags(out[i+1:], arg)
 			}
 			break
@@ -401,20 +432,23 @@ func normalizeTopFlags(args []string) []string {
 }
 
 func normalizeStructuredSubcommandFlags(args []string, subcmd string) {
-	valueFlags := map[string]bool{}
+	valueFlags := map[string]bool{
+		"port": true, "lang": true, "server": true, "project": true, "token": true, "ca-cert": true, "profile": true,
+	}
 	boolFlags := map[string]bool{}
 	switch subcmd {
 	case "setup":
 		boolFlags = map[string]bool{"dry-run": true, "force": true, "install-bin": true, "diff": true}
 	case "close":
-		valueFlags = map[string]bool{"status": true, "by": true, "reason": true}
-	case "status", "version", "i18n":
+		valueFlags["status"], valueFlags["by"], valueFlags["reason"] = true, true, true
+	case "status", "version", "i18n", "login", "logout":
 		boolFlags = map[string]bool{"json": true}
 	case "open":
 		boolFlags = map[string]bool{"print": true}
 	case "demo":
 		boolFlags = map[string]bool{"open": true, "reset": true}
-		valueFlags = map[string]bool{"port": true, "data": true, "pg-mode": true, "ui-dir": true}
+		valueFlags["data"], valueFlags["pg-mode"], valueFlags["ui-dir"] = true, true, true
+	case "mcp":
 	default:
 		return
 	}

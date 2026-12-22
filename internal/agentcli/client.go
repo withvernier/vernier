@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
 	"vernier/internal/agentcli/codecheck"
 	"vernier/internal/agentcli/contextpack"
@@ -17,13 +18,70 @@ import (
 	"vernier/internal/security"
 )
 
+type pendingAgentTarget struct {
+	server         string
+	serverExplicit bool
+	project        string
+	token          string
+	caCert         string
+	portExplicit   bool
+}
+
+var (
+	pendingAgentTargetMu  sync.Mutex
+	pendingAgentTargetVal *pendingAgentTarget
+)
+
+func setPendingAgentTarget(t pendingAgentTarget) {
+	pendingAgentTargetMu.Lock()
+	cp := t
+	pendingAgentTargetVal = &cp
+	pendingAgentTargetMu.Unlock()
+}
+
+func clearPendingAgentTarget() {
+	pendingAgentTargetMu.Lock()
+	pendingAgentTargetVal = nil
+	pendingAgentTargetMu.Unlock()
+}
+
+func takePendingAgentTarget() (pendingAgentTarget, bool) {
+	pendingAgentTargetMu.Lock()
+	defer pendingAgentTargetMu.Unlock()
+	if pendingAgentTargetVal == nil {
+		return pendingAgentTarget{}, false
+	}
+	out := *pendingAgentTargetVal
+	pendingAgentTargetVal = nil
+	return out, true
+}
+
 type client struct {
-	origin   string
-	actor    string
-	bearer   string
-	autoPort bool
-	http     *http.Client
-	stream   *http.Client
+	origin    string
+	baseURL   string
+	projectID string
+	actor     string
+	bearer    string
+	caCert    string
+	remote    bool
+	autoPort  bool
+	http      *http.Client
+	stream    *http.Client
+}
+
+func clientFromDesk(dc deskclient.Client) client {
+	return client{
+		origin:    dc.Origin,
+		baseURL:   dc.BaseURL,
+		projectID: dc.ProjectID,
+		actor:     dc.Actor,
+		bearer:    dc.Bearer,
+		caCert:    dc.CACert,
+		remote:    dc.Remote,
+		autoPort:  dc.AutoPort,
+		http:      dc.HTTP,
+		stream:    dc.Stream,
+	}
 }
 
 func local(port int) client {
@@ -31,6 +89,28 @@ func local(port int) client {
 }
 
 func localWithActor(port int, actor string) client {
+	if pending, ok := takePendingAgentTarget(); ok {
+		opts := deskclient.TargetOptions{
+			Server:         pending.server,
+			ServerExplicit: pending.serverExplicit,
+			Project:        pending.project,
+			Token:          pending.token,
+			CACert:         pending.caCert,
+			Port:           port,
+			PortExplicit:   pending.portExplicit,
+			Actor:          actor,
+		}
+		if dc, err := deskclient.ResolveClient(opts); err == nil && dc.Remote {
+			return clientFromDesk(dc)
+		}
+		if pending.portExplicit {
+			return newLocalClient(port, actor, true)
+		}
+	} else if port == deskclient.DefaultPort {
+		if dc, err := deskclient.ResolveClient(deskclient.TargetOptions{Port: port, Actor: actor}); err == nil && dc.Remote {
+			return clientFromDesk(dc)
+		}
+	}
 	resolvedPort, pinned := lookupLivePortFn.ResolveLocalClientPort(port)
 	return newLocalClient(resolvedPort, actor, pinned)
 }
@@ -40,12 +120,14 @@ func newLocalClient(resolvedPort int, actor string, pinned bool) client {
 	if actor == "operator" {
 		bearer = deskcmd.LoadOperatorBearerToken()
 	}
-	origin := fmt.Sprintf("http://127.0.0.1:%d", resolvedPort)
+	origin := deskclient.LocalBaseURL(resolvedPort)
 	httpClient, streamClient := deskclient.BuildDeskHTTPClients(origin)
 	return client{
 		origin:   origin,
+		baseURL:  origin,
 		actor:    actor,
 		bearer:   bearer,
+		remote:   false,
 		autoPort: !pinned,
 		http:     httpClient,
 		stream:   streamClient,
@@ -55,14 +137,19 @@ func newLocalClient(resolvedPort int, actor string, pinned bool) client {
 func (c *client) desk() *deskclient.Client {
 	return &deskclient.Client{
 		Origin:     c.origin,
+		BaseURL:    c.baseURL,
+		ProjectID:  c.projectID,
 		Actor:      c.actor,
 		Bearer:     c.bearer,
+		CACert:     c.caCert,
+		Remote:     c.remote,
 		AutoPort:   c.autoPort,
 		HTTP:       c.http,
 		Stream:     c.stream,
 		LookupPort: lookupLivePortFn,
 		OnRebind: func(origin string, httpClient, streamClient *http.Client) {
 			c.origin = origin
+			c.baseURL = origin
 			c.http = httpClient
 			c.stream = streamClient
 		},
@@ -72,8 +159,12 @@ func (c *client) desk() *deskclient.Client {
 func (c client) deskVal() deskclient.Client {
 	return deskclient.Client{
 		Origin:     c.origin,
+		BaseURL:    c.baseURL,
+		ProjectID:  c.projectID,
 		Actor:      c.actor,
 		Bearer:     c.bearer,
+		CACert:     c.caCert,
+		Remote:     c.remote,
 		AutoPort:   c.autoPort,
 		HTTP:       c.http,
 		Stream:     c.stream,

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"vernier/internal/agentcli"
+	"vernier/internal/agentcli/deskclient"
 )
 
 var (
@@ -69,6 +70,26 @@ func runDeskDelegated(ctx context.Context, subArgs []string, in io.Reader, out, 
 	cmd.Stdout = out
 	cmd.Stderr = errOut
 	return cmd.Run()
+}
+
+func runDeskCommandEnv(env *ctxRunEnv, args []string) error {
+	if agentcli.WantsHelp(args) {
+		return printOperatorHelp(env.out, "desk")
+	}
+	if len(args) == 0 {
+		return errors.New("использование: vrn desk <start|stop|restart|status> [флаги vrn-desk]")
+	}
+	if env.target.Remote {
+		switch args[0] {
+		case "status":
+			return runRemoteDeskStatus(env)
+		case "start", "serve", "stop", "restart":
+			return formatRemoteDeskUnsupported(args[0])
+		default:
+			return fmt.Errorf("неизвестная подкоманда vrn desk %q (доступны: start, stop, restart, status)", args[0])
+		}
+	}
+	return runDeskCommand(env.ctx, env.port, args, env.in, env.out, env.errOut)
 }
 
 func runDeskCommand(ctx context.Context, port int, args []string, in io.Reader, out, errOut io.Writer) error {
@@ -189,19 +210,20 @@ func runDeskStop(ctx context.Context, port int, args []string, out io.Writer) er
 		return err
 	}
 	pids, stopErr := stopDeskOnPort(ctx, effectivePort)
+	deskURL := deskclient.LocalBaseURL(effectivePort)
 	if errors.Is(stopErr, errDeskNotRunning) {
 		return json.NewEncoder(out).Encode(map[string]any{
 			"ok":      true,
 			"stopped": false,
 			"running": false,
-			"url":     fmt.Sprintf("http://127.0.0.1:%d", effectivePort),
+			"url":     deskURL,
 		})
 	}
 	if stopErr != nil {
 		_ = json.NewEncoder(out).Encode(map[string]any{
 			"ok":      false,
 			"stopped": false,
-			"url":     fmt.Sprintf("http://127.0.0.1:%d", effectivePort),
+			"url":     deskURL,
 			"error":   stopErr.Error(),
 		})
 		return stopErr
@@ -211,7 +233,7 @@ func runDeskStop(ctx context.Context, port int, args []string, out io.Writer) er
 		"stopped":      true,
 		"running":      false,
 		"stopped_pids": pids,
-		"url":          fmt.Sprintf("http://127.0.0.1:%d", effectivePort),
+		"url":          deskURL,
 	})
 }
 
@@ -238,13 +260,14 @@ func runDeskRestart(ctx context.Context, port int, args []string, out io.Writer)
 	}
 	probeCtx := withProbeDataDir(ctx, extractDataDirFromArgs(forwarded))
 	rev, err := waitDeskReadyWithProgress(probeCtx, effectivePort, exitCh, startupDir, deskReadyTimeout)
+	deskURL := deskclient.LocalBaseURL(effectivePort)
 	if err != nil {
 		_ = json.NewEncoder(out).Encode(map[string]any{
 			"ok":           false,
 			"restarted":    false,
 			"stopped_pids": stoppedPIDs,
 			"pid":          pid,
-			"url":          fmt.Sprintf("http://127.0.0.1:%d", effectivePort),
+			"url":          deskURL,
 			"log_path":     logPath,
 			"error":        err.Error(),
 		})
@@ -255,7 +278,7 @@ func runDeskRestart(ctx context.Context, port int, args []string, out io.Writer)
 		"restarted":    true,
 		"stopped_pids": stoppedPIDs,
 		"pid":          pid,
-		"url":          fmt.Sprintf("http://127.0.0.1:%d", effectivePort),
+		"url":          deskURL,
 		"rev":          rev,
 		"args":         forwarded,
 	}
@@ -413,12 +436,16 @@ func doProbeDeskRevision(ctx context.Context, hc *http.Client, url, bearerToken 
 }
 
 func probeDeskRevision(ctx context.Context, port int) (int64, int, error) {
-	url := fmt.Sprintf("http://127.0.0.1:%d/api/revision", port)
-	hc := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	probeURL := deskclient.LocalBaseURL(port) + "/api/revision"
+	tr, err := deskclient.BuildHTTPTransport("")
+	if err != nil {
+		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	hc := &http.Client{Timeout: 3 * time.Second, Transport: tr}
 	dataDir := probeDataDirFromContext(ctx)
 
 	for _, tok := range loadOperatorTokenCandidates(port, dataDir) {
-		rev, status, err := doProbeDeskRevision(ctx, hc, url, tok, false)
+		rev, status, err := doProbeDeskRevision(ctx, hc, probeURL, tok, false)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -430,16 +457,48 @@ func probeDeskRevision(ctx context.Context, port int) (int64, int, error) {
 		}
 	}
 	// Fallback to read-only agent allowlist on GET /api/revision when no matching operator.token exists.
-	return doProbeDeskRevision(ctx, hc, url, "", true)
+	return doProbeDeskRevision(ctx, hc, probeURL, "", true)
+}
+
+func runRemoteDeskStatus(env *ctxRunEnv) error {
+	deskURL := env.baseURL()
+	c, err := env.deskClient("operator")
+	if err != nil {
+		_ = json.NewEncoder(env.out).Encode(map[string]any{
+			"ok": false, "running": false, "url": deskURL, "error": err.Error(),
+		})
+		return err
+	}
+	defer c.HTTP.CloseIdleConnections()
+	res, err := c.DoDesk(env.ctx, http.MethodGet, "/api/revision", nil, "")
+	if err != nil {
+		unwrapped := deskclient.UnwrapProjectIsolationError(err)
+		_ = json.NewEncoder(env.out).Encode(map[string]any{
+			"ok": false, "running": false, "url": deskURL, "error": unwrapped.Error(),
+		})
+		return unwrapped
+	}
+	defer res.Body.Close()
+	var rev int64
+	_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&rev)
+	ok := res.StatusCode == http.StatusOK
+	_ = json.NewEncoder(env.out).Encode(map[string]any{
+		"ok": ok, "running": ok, "url": deskURL, "rev": rev, "status": res.StatusCode,
+	})
+	if !ok {
+		return fmt.Errorf("vrn-desk HTTP %d", res.StatusCode)
+	}
+	return nil
 }
 
 func runDeskStatus(ctx context.Context, port int, out io.Writer) error {
+	deskURL := deskclient.LocalBaseURL(port)
 	rev, statusCode, err := probeDeskRevisionFn(ctx, port)
 	if err != nil {
 		_ = json.NewEncoder(out).Encode(map[string]any{
 			"ok":      false,
 			"running": false,
-			"url":     fmt.Sprintf("http://127.0.0.1:%d", port),
+			"url":     deskURL,
 			"error":   err.Error(),
 		})
 		return err
@@ -448,7 +507,7 @@ func runDeskStatus(ctx context.Context, port int, out io.Writer) error {
 	_ = json.NewEncoder(out).Encode(map[string]any{
 		"ok":      ok,
 		"running": ok,
-		"url":     fmt.Sprintf("http://127.0.0.1:%d", port),
+		"url":     deskURL,
 		"rev":     rev,
 		"status":  statusCode,
 	})
@@ -469,6 +528,11 @@ func runBackupCommand(ctx context.Context, args []string, in io.Reader, out, err
 }
 
 func mailSectionURL(port int, section string) (string, error) {
+	return mailSectionURLForBase(deskclient.LocalBaseURL(port), section)
+}
+
+func mailSectionURLForBase(baseURL, section string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	sec := strings.TrimSpace(strings.TrimPrefix(section, "#"))
 	if sec == "" {
 		sec = "inbox"
@@ -476,18 +540,18 @@ func mailSectionURL(port int, section string) (string, error) {
 	lower := strings.ToLower(sec)
 	switch lower {
 	case "inbox", "tasks", "proposals", "knowledge", "threads", "mail", "day":
-		return fmt.Sprintf("http://127.0.0.1:%d/#%s", port, lower), nil
+		return fmt.Sprintf("%s/#%s", base, lower), nil
 	case "activity", "tasks/activity":
-		return fmt.Sprintf("http://127.0.0.1:%d/#tasks/activity", port), nil
+		return fmt.Sprintf("%s/#tasks/activity", base), nil
 	}
 	if m := openTaskKeyRe.FindStringSubmatch(sec); len(m) == 2 {
-		return fmt.Sprintf("http://127.0.0.1:%d/#task-%s", port, m[1]), nil
+		return fmt.Sprintf("%s/#task-%s", base, m[1]), nil
 	}
 	if m := openReviewKeyRe.FindStringSubmatch(sec); len(m) == 2 {
-		return fmt.Sprintf("http://127.0.0.1:%d/#review-%s", port, m[1]), nil
+		return fmt.Sprintf("%s/#review-%s", base, m[1]), nil
 	}
 	if m := openMsgKeyRe.FindStringSubmatch(sec); len(m) == 2 {
-		return fmt.Sprintf("http://127.0.0.1:%d/#msg-%s", port, m[1]), nil
+		return fmt.Sprintf("%s/#msg-%s", base, m[1]), nil
 	}
 	return "", fmt.Errorf("неизвестная цель Почты %q (доступны: inbox, tasks, proposals, knowledge, threads, mail, day, activity, VRN-N, review-N, msg-N)", section)
 }

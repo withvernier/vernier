@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vernier/internal/agentcli"
+	"vernier/internal/agentcli/deskclient"
 )
 
 func init() {
@@ -28,7 +29,7 @@ type MetricsCmd struct {
 }
 
 func (c *MetricsCmd) Run(env *ctxRunEnv) error {
-	return runMetricsCommand(env.ctx, env.port, c.Args, env.out)
+	return runMetricsCommandEnv(env, c.Args)
 }
 
 type cliOptimizationMetrics struct {
@@ -108,9 +109,9 @@ type cliCyclePhase struct {
 	P95MS   int64 `json:"p95_ms"`
 }
 
-func runMetricsCommand(ctx context.Context, port int, args []string, out io.Writer) error {
+func runMetricsCommandEnv(env *ctxRunEnv, args []string) error {
 	if agentcli.WantsHelp(args) {
-		_, err := fmt.Fprintln(out, `Использование:
+		_, err := fmt.Fprintln(env.out, `Использование:
   vrn metrics [-window 7d] [-export json|jsonl|prometheus] [-out PATH]
 
 Показывает метрики оптимизации харнеса и встроенного скилла (skill_sha):
@@ -143,7 +144,7 @@ func runMetricsCommand(ctx context.Context, port int, args []string, out io.Writ
 	var err error
 	switch mode {
 	case "":
-		raw, fetchErr := fetchDeskMetrics(ctx, port, "/api/metrics/optimization?window="+url.QueryEscape(win), true)
+		raw, fetchErr := fetchDeskMetricsEnv(env, "/api/metrics/optimization?window="+url.QueryEscape(win), true)
 		if fetchErr != nil {
 			return fetchErr
 		}
@@ -153,7 +154,7 @@ func runMetricsCommand(ctx context.Context, port int, args []string, out io.Writ
 		}
 		payload = []byte(formatMetricsReport(report))
 	case "json":
-		payload, err = fetchDeskMetrics(ctx, port, "/api/metrics/optimization?window="+url.QueryEscape(win), true)
+		payload, err = fetchDeskMetricsEnv(env, "/api/metrics/optimization?window="+url.QueryEscape(win), true)
 		if err != nil {
 			return err
 		}
@@ -161,12 +162,12 @@ func runMetricsCommand(ctx context.Context, port int, args []string, out io.Writ
 			payload = append(payload, '\n')
 		}
 	case "jsonl":
-		payload, err = fetchDeskMetrics(ctx, port, "/api/metrics/otel?window="+url.QueryEscape(win), true)
+		payload, err = fetchDeskMetricsEnv(env, "/api/metrics/otel?window="+url.QueryEscape(win), true)
 		if err != nil {
 			return err
 		}
 	case "prometheus", "prom":
-		payload, err = fetchDeskMetrics(ctx, port, "/metrics", false)
+		payload, err = fetchDeskMetricsEnv(env, "/metrics", false)
 		if err != nil {
 			return err
 		}
@@ -178,19 +179,44 @@ func runMetricsCommand(ctx context.Context, port int, args []string, out io.Writ
 		if err := os.WriteFile(target, payload, 0o600); err != nil {
 			return fmt.Errorf("запись %s: %w", target, err)
 		}
-		_, err = fmt.Fprintf(out, "метрики сохранены в %s (%d байт)\n", target, len(payload))
+		_, err = fmt.Fprintf(env.out, "метрики сохранены в %s (%d байт)\n", target, len(payload))
 		return err
 	}
-	_, err = out.Write(payload)
+	_, err = env.out.Write(payload)
 	return err
 }
 
-func fetchDeskMetrics(ctx context.Context, port int, reqPath string, needAPIHeaders bool) ([]byte, error) {
+func fetchDeskMetricsEnv(env *ctxRunEnv, reqPath string, needAPIHeaders bool) ([]byte, error) {
+	ctx := env.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	fullURL := fmt.Sprintf("http://127.0.0.1:%d%s", port, reqPath)
-	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	if env.target.Remote {
+		c, err := env.deskClient("operator")
+		if err != nil {
+			return nil, err
+		}
+		defer c.HTTP.CloseIdleConnections()
+		res, err := c.DoDesk(ctx, http.MethodGet, reqPath, nil, "")
+		if err != nil {
+			return nil, fmt.Errorf("запрос %s%s: %w", c.EffectiveBaseURL(), reqPath, deskclient.UnwrapProjectIsolationError(err))
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("сервер vrn-desk вернул HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))
+		}
+		return body, nil
+	}
+	fullURL := deskclient.LocalBaseURL(env.port) + reqPath
+	tr, err := deskclient.BuildHTTPTransport(env.target.CACert)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: tr}
 
 	doReq := func(bearer string, asAgent bool) ([]byte, int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
@@ -225,7 +251,7 @@ func fetchDeskMetrics(ctx context.Context, port int, reqPath string, needAPIHead
 		return body, nil
 	}
 
-	for _, tok := range loadOperatorTokenCandidates(port, probeDataDirFromContext(ctx)) {
+	for _, tok := range loadOperatorTokenCandidates(env.port, probeDataDirFromContext(ctx)) {
 		body, status, err := doReq(tok, false)
 		if err != nil {
 			return nil, fmt.Errorf("запрос %s: %w", fullURL, err)

@@ -28,11 +28,15 @@ var DefaultLookupPort PortLookup = LookupLiveRepoPort
 // OperatorBearerTokenLoader loads the optional operator bearer token for actor=="operator".
 var OperatorBearerTokenLoader func() string
 
-// Client is the HTTP transport client for communicating with a local vrn-desk daemon.
+// Client is the HTTP transport client for communicating with a local or remote vrn-desk server.
 type Client struct {
 	Origin     string
+	BaseURL    string
+	ProjectID  string
 	Actor      string
 	Bearer     string
+	CACert     string
+	Remote     bool
 	AutoPort   bool
 	HTTP       *http.Client
 	Stream     *http.Client
@@ -45,6 +49,26 @@ func Local(port int) Client {
 }
 
 func LocalWithActor(port int, actor string) Client {
+	if active, ok := currentActiveTarget(); ok {
+		opts := TargetOptions{
+			Server:         active.Server,
+			ServerExplicit: active.ServerExplicit,
+			Project:        active.Project,
+			Token:          active.Token,
+			CACert:         active.CACert,
+			Profile:        active.Profile,
+			Port:           port,
+			PortExplicit:   active.PortExplicit || port != DefaultPort,
+			Actor:          actor,
+		}
+		if c, err := ResolveClient(opts); err == nil && c.Remote {
+			return c
+		}
+	} else if port == DefaultPort && !hasExplicitPortFlag(os.Args[1:]) {
+		if c, err := ResolveClient(TargetOptions{Port: port, Actor: actor}); err == nil && c.Remote {
+			return c
+		}
+	}
 	lookup := DefaultLookupPort
 	if lookup == nil {
 		lookup = LookupLiveRepoPort
@@ -58,17 +82,35 @@ func NewLocalClient(resolvedPort int, actor string, pinned bool) Client {
 	if actor == "operator" && OperatorBearerTokenLoader != nil {
 		bearer = OperatorBearerTokenLoader()
 	}
-	origin := fmt.Sprintf("http://127.0.0.1:%d", resolvedPort)
+	origin := LocalBaseURL(resolvedPort)
 	httpClient, streamClient := BuildDeskHTTPClients(origin)
 	return Client{
 		Origin:     origin,
+		BaseURL:    origin,
 		Actor:      actor,
 		Bearer:     bearer,
+		Remote:     false,
 		AutoPort:   !pinned,
 		HTTP:       httpClient,
 		Stream:     streamClient,
 		LookupPort: DefaultLookupPort,
 	}
+}
+
+// EffectiveBaseURL returns the base URL without trailing slash (including /p/<project> if set).
+func (c Client) EffectiveBaseURL() string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/"); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimRight(strings.TrimSpace(c.Origin), "/")
+}
+
+// EffectiveOrigin returns the canonical scheme://host[:port] origin without path.
+func (c Client) EffectiveOrigin() string {
+	if trimmed := strings.TrimSpace(c.Origin); trimmed != "" {
+		return OriginFromURL(trimmed)
+	}
+	return OriginFromURL(c.BaseURL)
 }
 
 func (c Client) lookupFn() PortLookup {
@@ -83,7 +125,9 @@ func (c Client) lookupFn() PortLookup {
 
 func (c Client) ApplyHeaders(req *http.Request) {
 	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Origin", c.Origin)
+	if origin := c.EffectiveOrigin(); origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	if c.Actor != "" {
 		req.Header.Set("X-VRN-Actor", c.Actor)
 	}
@@ -93,11 +137,11 @@ func (c Client) ApplyHeaders(req *http.Request) {
 }
 
 func (c *Client) RebindPort(port int) {
-	if c == nil || !ValidPort(port) {
+	if c == nil || c.Remote || !ValidPort(port) {
 		return
 	}
-	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
-	if c.Origin == origin {
+	origin := LocalBaseURL(port)
+	if c.Origin == origin && c.BaseURL == origin {
 		return
 	}
 	if c.HTTP != nil {
@@ -107,6 +151,7 @@ func (c *Client) RebindPort(port int) {
 		c.Stream.CloseIdleConnections()
 	}
 	c.Origin = origin
+	c.BaseURL = origin
 	c.HTTP, c.Stream = BuildDeskHTTPClients(origin)
 	if c.OnRebind != nil {
 		c.OnRebind(c.Origin, c.HTTP, c.Stream)
@@ -114,7 +159,7 @@ func (c *Client) RebindPort(port int) {
 }
 
 func (c *Client) TryReResolvePort() bool {
-	if c == nil || !c.AutoPort {
+	if c == nil || c.Remote || !c.AutoPort {
 		return false
 	}
 	cwd, err := os.Getwd()
@@ -130,6 +175,9 @@ func (c *Client) TryReResolvePort() bool {
 }
 
 func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
+	if c.Remote {
+		return c.doDeskRemote(ctx, method, rawPath, data, bearer)
+	}
 	res, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
 	if err == nil || !c.AutoPort || !IsConnectionRefused(err) {
 		return res, err
@@ -150,7 +198,22 @@ func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte
 }
 
 func (c *Client) DoDeskOnce(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
-	return Do(ctx, c.Origin, c.HTTP, c.ApplyHeaders, method, rawPath, data, bearer)
+	if c.HTTP == nil {
+		hc, sc, err := BuildDeskHTTPClientsWithOptions(HTTPClientOptions{
+			Origin:            c.EffectiveOrigin(),
+			Remote:            c.Remote,
+			ExpectedProjectID: c.ProjectID,
+			CACertPath:        c.CACert,
+		})
+		if err != nil {
+			return nil, err
+		}
+		c.HTTP = hc
+		if c.Stream == nil {
+			c.Stream = sc
+		}
+	}
+	return Do(ctx, c.EffectiveBaseURL(), c.HTTP, c.ApplyHeaders, method, rawPath, data, bearer)
 }
 
 func (c *Client) RequestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
@@ -190,7 +253,7 @@ func (c *Client) Read(ctx context.Context) (State, error) {
 }
 
 func (c Client) Link(kind string, id int64) string {
-	return fmt.Sprintf("%s/#%s-%d", c.Origin, kind, id)
+	return fmt.Sprintf("%s/#%s-%d", c.EffectiveBaseURL(), kind, id)
 }
 
 func (c Client) LetterCriterionView(l Letter) Object {
