@@ -163,9 +163,15 @@ func main() {
 		log.Fatal(err)
 	}
 	dir := flag.String("data", filepath.Join(home, ".vernier"), "Отдельный каталог приложения")
-	listen := flag.String("listen", "127.0.0.1", "Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker)")
+	mode := flag.String("mode", strings.TrimSpace(os.Getenv("VRN_MODE")), "Режим сервера: local (по умолчанию) или remote (или VRN_MODE)")
+	listen := flag.String("listen", "127.0.0.1", "Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker; любой IP в remote)")
 	port := flag.Int("port", 8791, "Локальный порт HTTP")
-	publicHost := flag.String("public-host", os.Getenv("VRN_DOCKER_PUBLIC_HOST"), "Ожидаемый заголовок Host на loopback (по умолчанию 127.0.0.1:<port>)")
+	publicHost := flag.String("public-host", os.Getenv("VRN_DOCKER_PUBLIC_HOST"), "Ожидаемый заголовок Host (loopback в local, произвольный хост в remote)")
+	publicURL := flag.String("public-url", strings.TrimSpace(os.Getenv("VRN_PUBLIC_URL")), "Публичный URL сервера, например https://desk.example.com (или VRN_PUBLIC_URL)")
+	trustedProxies := flag.String("trusted-proxies", strings.TrimSpace(os.Getenv("VRN_TRUSTED_PROXIES")), "Список доверенных reverse-proxy IP/CIDR через запятую (или VRN_TRUSTED_PROXIES)")
+	ragAllowedRoots := flag.String("rag-allowed-roots", strings.TrimSpace(os.Getenv("VRN_RAG_ALLOWED_ROOTS")), "Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)")
+	runnerAllowedBinaries := flag.String("runner-allowed-binaries", strings.TrimSpace(os.Getenv("VRN_RUNNER_ALLOWED_BINARIES")), "Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)")
+	mcpAllowedOrigins := flag.String("mcp-allowed-origins", strings.TrimSpace(os.Getenv("VRN_TRUSTED_MCP_ORIGINS")), "Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)")
 	repo := flag.String("repo", "", "Локальный Git-репозиторий для проверки своих задач")
 	branch := flag.String("branch", "", "Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)")
 	project := flag.Bool("project", false, "Рабочий режим без учебных данных, требуется -repo")
@@ -174,6 +180,12 @@ func main() {
 	uiDir := flag.String("ui-dir", strings.TrimSpace(os.Getenv("VRN_UI_DIR")), "Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)")
 	pgMode := flag.String("pg-mode", strings.TrimSpace(os.Getenv("VRN_PG_MODE")), "Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)")
 	flag.Parse()
+	notifyExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "notify" {
+			notifyExplicit = true
+		}
+	})
 	if strings.TrimSpace(*pgMode) != "" {
 		parsedMode, err := desk.ParsePGMode(*pgMode)
 		if err != nil {
@@ -186,7 +198,25 @@ func main() {
 	if !*project && *dir == filepath.Join(home, ".vernier") {
 		*dir = filepath.Join(home, ".vernier-demo")
 	}
-	if err := serve(ctx, *dir, *listen, *port, *publicHost, *repo, *branch, *project, *maildir, *notify, *uiDir); err != nil {
+	if err := serveWithOptions(ctx, serveOptions{
+		Dir:                   *dir,
+		Listen:                *listen,
+		Port:                  *port,
+		Mode:                  *mode,
+		PublicHost:            *publicHost,
+		PublicURL:             *publicURL,
+		TrustedProxies:        *trustedProxies,
+		RAGAllowedRoots:       *ragAllowedRoots,
+		RunnerAllowedBinaries: *runnerAllowedBinaries,
+		MCPAllowedOrigins:     *mcpAllowedOrigins,
+		Repo:                  *repo,
+		Branch:                *branch,
+		Project:               *project,
+		Maildir:               *maildir,
+		Notify:                *notify,
+		NotifyExplicit:        notifyExplicit,
+		UIDir:                 *uiDir,
+	}); err != nil {
 		os.Exit(writeServeError(os.Stderr, err))
 	}
 }
@@ -306,71 +336,59 @@ func resolveBackupTarget(backupFlag, fileFlag string, args []string) (string, er
 }
 
 func resolveServeAddresses(listen string, port int, publicHost string) (string, string, error) {
-	bind := strings.TrimSpace(listen)
-	if bind == "" {
-		bind = "127.0.0.1"
+	resolved, err := resolveServeConfig(serveOptions{
+		Listen:     listen,
+		Port:       port,
+		Mode:       string(desk.ModeLocal),
+		PublicHost: publicHost,
+	})
+	if err != nil {
+		return "", "", err
 	}
-	if bind != "127.0.0.1" && bind != "0.0.0.0" {
-		return "", "", errors.New("параметр -listen допускает только 127.0.0.1 или 0.0.0.0")
-	}
-	if port < 0 || port > 65535 {
-		return "", "", errors.New("некорректный номер порта")
-	}
-	bindAddr := fmt.Sprintf("%s:%d", bind, port)
-
-	expected := strings.TrimSpace(publicHost)
-	if expected == "" {
-		if bind == "0.0.0.0" {
-			if port == 0 {
-				return "", "", errors.New("для -listen 0.0.0.0 требуется ненулевой -port или явный -public-host")
-			}
-			expected = fmt.Sprintf("127.0.0.1:%d", port)
-		}
-		return bindAddr, expected, nil
-	}
-	host, p, err := net.SplitHostPort(expected)
-	if err != nil || p == "" || (host != "127.0.0.1" && host != "localhost") {
-		return "", "", errors.New("параметр -public-host допускает только loopback-адрес 127.0.0.1:<port> или localhost:<port>")
-	}
-	return bindAddr, expected, nil
+	return resolved.BindAddr, resolved.ExpectedHost, nil
 }
 
-func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, branch string, project bool, maildir string, notify bool, uiDir string) error {
-	bindAddr, expectedHost, err := resolveServeAddresses(listen, port, publicHost)
+func serveWithOptions(ctx context.Context, opts serveOptions) error {
+	resolved, err := resolveServeConfig(opts)
 	if err != nil {
 		return err
 	}
-	l, err := net.Listen("tcp4", bindAddr)
+	if len(resolved.ServerConfig.MCPAllowedOrigins) > 0 {
+		_ = os.Setenv("VRN_TRUSTED_MCP_ORIGINS", strings.Join(resolved.ServerConfig.MCPAllowedOrigins, ","))
+	}
+	l, err := net.Listen(resolved.Network, resolved.BindAddr)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
+	expectedHost := resolved.ExpectedHost
 	if expectedHost == "" {
 		expectedHost = l.Addr().String()
 	}
 	opener := desk.Open
-	if project {
+	if opts.Project {
 		opener = desk.OpenProject
 	}
-	app, err := opener(ctx, dir, repo, branch)
+	app, err := opener(ctx, opts.Dir, opts.Repo, opts.Branch)
 	if err != nil {
 		return err
 	}
 	defer app.Close()
-	actualPort := port
+	desk.ConfigureServer(app, resolved.ServerConfig)
+	actualPort := opts.Port
 	if addr, ok := l.Addr().(*net.TCPAddr); ok && addr.Port > 0 {
 		actualPort = addr.Port
 	}
 	unregisterPort := app.RegisterRuntimePort(actualPort)
 	defer unregisterPort()
 	desk.SetBuildInfo(resolveDeskBuildInfo())
-	if notify {
+	if resolved.Notify {
 		app.SetNotifier(desk.NewOSNotifier())
 	}
-	if trimmedUI := strings.TrimSpace(uiDir); trimmedUI != "" {
+	if trimmedUI := strings.TrimSpace(opts.UIDir); trimmedUI != "" {
 		app.SetUIDir(trimmedUI)
 	}
-	if project {
+	if opts.Project {
 		watcher, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -379,7 +397,7 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 		}()
 		defer func() { stop(); <-done }()
 	}
-	if maildir != "" {
+	if opts.Maildir != "" {
 		watcher, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -388,7 +406,7 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 			defer ticker.Stop()
 			last := ""
 			for {
-				count, problem := app.ImportMail(watcher, maildir)
+				count, problem := app.ImportMail(watcher, opts.Maildir)
 				if watcher.Err() != nil {
 					return
 				}
@@ -412,11 +430,14 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 		}()
 		defer func() { stop(); <-done }()
 	}
-	srv := &http.Server{Handler: withReadinessProbe(expectedHost, app.Handler(expectedHost)), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 15 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := newDeskHTTPServer(expectedHost, resolved, app) //nolint:contextcheck // App.Handler does not take context; internal prewarm listener binds to App's lifecycle context.
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
-	log.Printf("Vernier  http://%s (listen %s)  |  %s", expectedHost, l.Addr(), dir)
+	displayURL := resolved.PublicOrigin
+	if displayURL == "" {
+		displayURL = "http://" + expectedHost
+	}
+	log.Printf("Vernier [%s]  %s (listen %s)  |  %s", resolved.ServerConfig.NormalizedMode(), displayURL, l.Addr(), opts.Dir)
 	select {
 	case err := <-done:
 		return err
@@ -430,22 +451,15 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 
 // The server starts serving this probe after Desk has opened its database.
 func withReadinessProbe(host string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/readyz" {
-			next.ServeHTTP(w, r)
-			return
-		}
+	return withReadinessProbeConfig(host, nil, next)
+}
 
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Host != host {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
+func newDeskHTTPServer(expectedHost string, resolved resolvedServeConfig, app *desk.App) *http.Server {
+	return &http.Server{
+		Handler:           withReadinessProbeConfig(expectedHost, resolved.ServerConfig.TrustedProxies, app.Handler(expectedHost)),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      25 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }

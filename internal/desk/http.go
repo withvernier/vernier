@@ -25,8 +25,13 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/events"
+	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/orchestration/branches"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/routes"
+	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
+	"vernier/internal/desk/workspace"
 )
 
 //go:embed ui
@@ -356,6 +361,7 @@ func (a *App) Handler(host string) http.Handler {
 	reg := newDeskRouteRegistry()
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
+	r.Use(func(next http.Handler) http.Handler { return serverPolicyContextMiddleware(a, next) })
 	r.Use(func(next http.Handler) http.Handler { return writeDeadlineMiddleware(a, next) })
 	featureMux := http.NewServeMux()
 	r.Use(routes.DispatchMiddleware(featureMux))
@@ -384,7 +390,7 @@ func (a *App) Handler(host string) http.Handler {
 	}
 	uiHandler := serveUIHandler(ui)
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/" || req.URL.Path == "/index.html" {
+		if (req.URL.Path == "/" || req.URL.Path == "/index.html") && !credentials(a).IsRemote() {
 			credentials(a).IssueOperatorSessionCookie(w, req, host)
 		}
 		uiHandler.ServeHTTP(w, req)
@@ -393,10 +399,55 @@ func (a *App) Handler(host string) http.Handler {
 	return branchesFor(a).WithProjectIdentityHeader(branchesFor(a).ProjectRoutes(r))
 }
 
+func serverPolicyContextMiddleware(a *App, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg := credentials(a).ServerConfig()
+		ctx := r.Context()
+		extendDeadline := func(d time.Duration) error {
+			return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
+		}
+		if cfg.IsRemote() {
+			repoRoot := ""
+			if repo, ok := branchesFor(a).PrimaryRepo(); ok {
+				repoRoot = repo.Path
+			}
+			ctx = knowledge.WithRAGPathPolicy(ctx, knowledge.RAGPathPolicy{
+				Remote:       true,
+				RepoRoot:     repoRoot,
+				AllowedRoots: cfg.RAGAllowedRoots,
+			})
+			ctx = workspace.WithRemoteMode(ctx, true)
+			ctx = branches.WithRemoteMode(ctx, true)
+			ctx = runtime.WithRunnerRemotePolicy(ctx, runtime.RunnerRemotePolicy{
+				Remote:          true,
+				AllowedBinaries: cfg.RunnerAllowedBinaries,
+			})
+		}
+		ctx = coordination.WithRunnerRemotePolicy(ctx, coordination.RunnerRemotePolicy{
+			Remote:              cfg.IsRemote(),
+			AllowedBinaries:     cfg.RunnerAllowedBinaries,
+			ExtendWriteDeadline: extendDeadline,
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handler) http.Handler {
+	cfg := credentials(a).ServerConfig()
+	policy := &routes.ServerPolicy{
+		Mode:                  string(cfg.NormalizedMode()),
+		PublicOrigin:          cfg.PublicOrigin,
+		RAGAllowedRoots:       cfg.RAGAllowedRoots,
+		RunnerAllowedBinaries: cfg.RunnerAllowedBinaries,
+		MCPAllowedOrigins:     cfg.MCPAllowedOrigins,
+	}
 	return routes.SecurityMiddleware(routes.SecurityOptions{
-		Host:      host,
-		UIVersion: uiVersion,
+		Host:           host,
+		Mode:           string(cfg.NormalizedMode()),
+		PublicOrigin:   cfg.PublicOrigin,
+		TrustedProxies: cfg.TrustedProxies,
+		ServerPolicy:   policy,
+		UIVersion:      uiVersion,
 		ResolvePrincipal: func(r *http.Request, h string) deskkit.Principal {
 			return deskkit.Principal(a.ResolvePrincipal(r, h))
 		},

@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -317,6 +318,70 @@ func validateProjectOverride(project string, ov ProjectOverride) error {
 		}
 		if d, err := time.ParseDuration(raw); err != nil || d <= 0 {
 			return fmt.Errorf("project %q: invalid %s duration %q", project, label, raw)
+		}
+	}
+	return nil
+}
+
+// RunnersValidationOptions controls optional strict runner validation rules
+// enforced in remote server mode.
+type RunnersValidationOptions struct {
+	RestrictBinaries bool
+	AllowedBinaries  []string
+}
+
+// DefaultAllowedRunnerBinaries returns the default bare binary names allowed
+// for CLI/ACP runners in remote server mode.
+func DefaultAllowedRunnerBinaries() []string {
+	return []string{
+		"claude",
+		"codex",
+		"agy",
+		"gemini",
+		"claude-agent-acp",
+		"codex-acp",
+		"opencode",
+	}
+}
+
+// ValidateRunnerBinaryAllowlist ensures binary is a bare executable name without
+// path separators or traversal segments and matches the configured allowlist.
+func ValidateRunnerBinaryAllowlist(binary string, allowed []string) error {
+	bin := strings.TrimSpace(binary)
+	if bin == "" {
+		return fmt.Errorf("runner binary is required")
+	}
+	if strings.ContainsAny(bin, "/\\") || bin == "." || bin == ".." || strings.Contains(bin, "..") || filepath.Base(bin) != bin {
+		return fmt.Errorf("runner binary %q must be a bare executable name without path separators", binary)
+	}
+	list := allowed
+	if len(list) == 0 {
+		list = DefaultAllowedRunnerBinaries()
+	}
+	for _, entry := range list {
+		norm := strings.TrimSpace(entry)
+		if norm == "" || strings.ContainsAny(norm, "/\\") || strings.Contains(norm, "..") {
+			continue
+		}
+		if bin == norm {
+			return nil
+		}
+	}
+	return fmt.Errorf("runner binary %q is not in the allowed remote runner binary list", binary)
+}
+
+// ValidateRunnersConfigWithOptions validates runner profiles and, when RestrictBinaries
+// is enabled, restricts every profile's Binary to the configured allowlist.
+func ValidateRunnersConfigWithOptions(cfg RunnersConfig, opts RunnersValidationOptions) error {
+	if err := ValidateRunnersConfig(cfg); err != nil {
+		return err
+	}
+	if !opts.RestrictBinaries {
+		return nil
+	}
+	for id, prof := range cfg.Profiles {
+		if err := ValidateRunnerBinaryAllowlist(prof.Binary, opts.AllowedBinaries); err != nil {
+			return fmt.Errorf("runner profile %q: %w", id, err)
 		}
 	}
 	return nil

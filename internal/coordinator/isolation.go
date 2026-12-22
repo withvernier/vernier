@@ -91,17 +91,141 @@ func (i Isolation) dockerArgs(root, binary, name string, args []string) ([]strin
 	if strings.TrimSpace(binary) == "" {
 		return nil, errors.New("isolation: missing container executable")
 	}
-	mount := "type=bind,src=" + root + ",dst=/workspace,bind-recursive=disabled"
-	if i.Access == "ro" {
-		mount += ",readonly"
+	gitMounts, err := resolveWorktreeGitMounts(root)
+	if err != nil {
+		return nil, err
 	}
+	mount := formatBindMount(root, "/workspace", i.Access == "ro")
 	memory := strconv.Itoa(i.MemoryMiB) + "m"
 	prefix := []string{"run", "--rm", "--pull=never", "--init", "--name", name, "-i", "--read-only",
 		"--network", i.Network, "--cpus", strconv.Itoa(i.CPUs), "--memory", memory, "--memory-swap", memory,
 		"--pids-limit", "256", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
-		"--env", "HOME=/tmp", "--workdir", "/workspace", "--mount", mount, "--entrypoint", binary, i.Image}
+		"--env", "HOME=/tmp", "--workdir", "/workspace", "--mount", mount}
+	for _, gm := range gitMounts {
+		prefix = append(prefix, "--mount", formatBindMount(gm, gm, i.Access == "ro"))
+	}
+	prefix = append(prefix, "--entrypoint", binary, i.Image)
 	return append(prefix, args...), nil
+}
+
+func formatBindMount(src, dst string, readonly bool) string {
+	mount := "type=bind,src=" + src + ",dst=" + dst + ",bind-recursive=disabled"
+	if readonly {
+		mount += ",readonly"
+	}
+	return mount
+}
+
+// resolveWorktreeGitMounts detects a linked Git worktree (.git regular file with "gitdir: ...")
+// and returns the canonical git-common-dir (plus gitdir if outside common-dir) to bind-mount
+// at the same absolute path so git commands inside the container can access objects and refs.
+func resolveWorktreeGitMounts(root string) ([]string, error) {
+	dotGit := filepath.Join(root, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("isolation: inspect .git: %w", err)
+	}
+	if info.IsDir() {
+		return nil, nil
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("isolation: unsupported .git entry in worktree")
+	}
+	gitDirRaw, err := readGitPointerFile(dotGit, "gitdir:")
+	if err != nil {
+		return nil, err
+	}
+	gitDir, err := resolveSafeGitDir(root, gitDirRaw)
+	if err != nil {
+		return nil, err
+	}
+	commonDir := gitDir
+	commonFile := filepath.Join(gitDir, "commondir")
+	if cInfo, err := os.Lstat(commonFile); err == nil && cInfo.Mode().IsRegular() {
+		relCommon, err := readBoundedSingleLine(commonFile)
+		if err != nil {
+			return nil, fmt.Errorf("isolation: read commondir: %w", err)
+		}
+		commonDir, err = resolveSafeGitDir(gitDir, relCommon)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !looksLikeGitCommonDir(commonDir) {
+		return nil, errors.New("isolation: worktree git-common-dir is not a valid git repository directory")
+	}
+	mounts := []string{commonDir}
+	if !pathWithin(commonDir, gitDir) {
+		mounts = append(mounts, gitDir)
+	}
+	return mounts, nil
+}
+
+func readGitPointerFile(path, prefix string) (string, error) {
+	line, err := readBoundedSingleLine(path)
+	if err != nil {
+		return "", fmt.Errorf("isolation: read %s: %w", filepath.Base(path), err)
+	}
+	rest, ok := strings.CutPrefix(line, prefix)
+	if !ok {
+		return "", fmt.Errorf("isolation: invalid %s format", filepath.Base(path))
+	}
+	target := strings.TrimSpace(rest)
+	if target == "" {
+		return "", fmt.Errorf("isolation: empty %s target", filepath.Base(path))
+	}
+	return target, nil
+}
+
+func readBoundedSingleLine(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return "", err
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	return strings.TrimSpace(line), nil
+}
+
+func resolveSafeGitDir(baseDir, rawTarget string) (string, error) {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" {
+		return "", errors.New("isolation: empty gitdir path")
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(baseDir, target)
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Clean(target))
+	if err != nil {
+		return "", fmt.Errorf("isolation: resolve gitdir: %w", err)
+	}
+	if !filepath.IsAbs(canonical) || canonical == "/" || strings.ContainsAny(canonical, ",\"\r\n") {
+		return "", errors.New("isolation: invalid resolved gitdir mount")
+	}
+	fi, err := os.Stat(canonical)
+	if err != nil || !fi.IsDir() {
+		return "", errors.New("isolation: resolved gitdir is not a directory")
+	}
+	return canonical, nil
+}
+
+func looksLikeGitCommonDir(dir string) bool {
+	headInfo, headErr := os.Stat(filepath.Join(dir, "HEAD"))
+	objInfo, objErr := os.Stat(filepath.Join(dir, "objects"))
+	return headErr == nil && !headInfo.IsDir() && objErr == nil && objInfo.IsDir()
+}
+
+func pathWithin(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Keep Docker CLI credentials on the host. No --env from the provider or

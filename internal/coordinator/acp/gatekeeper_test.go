@@ -327,6 +327,44 @@ func TestValidateReadOnlyMCPServers(t *testing.T) {
 	}
 }
 
+func TestValidateReadOnlyMCPServersAllowlistedHTTPS(t *testing.T) {
+	// Non-loopback http:// must always be rejected even when listed in allowlist.
+	httpNonLoopback := []MCPServerConfig{
+		{Name: "desk-http", Type: "http", URL: "http://desk.example.com/mcp", ReadOnly: true},
+	}
+	if err := ValidateReadOnlyMCPServersWithOptions(httpNonLoopback, MCPValidationOptions{
+		TrustedOrigins: []string{"http://desk.example.com", "https://desk.example.com"},
+	}); err == nil {
+		t.Fatal("expected non-loopback http:// MCP URL to be rejected")
+	}
+
+	// Non-loopback https:// not in allowlist must be rejected.
+	httpsServer := []MCPServerConfig{
+		{Name: "desk-https", Type: "http", URL: "https://desk.example.com/mcp", ReadOnly: true, Scopes: []string{"read"}},
+	}
+	if err := ValidateReadOnlyMCPServersWithOptions(httpsServer, MCPValidationOptions{
+		TrustedOrigins: []string{"https://other.example.com"},
+	}); err == nil {
+		t.Fatal("expected non-allowlisted https:// MCP URL to be rejected")
+	}
+
+	// Non-loopback https:// explicitly allowlisted via options (with :443 normalization) is allowed.
+	if err := ValidateReadOnlyMCPServersWithOptions(httpsServer, MCPValidationOptions{
+		TrustedOrigins: []string{"https://desk.example.com:443"},
+	}); err != nil {
+		t.Fatalf("expected allowlisted https:// MCP URL to succeed: %v", err)
+	}
+
+	// Non-loopback https:// allowlisted via VRN_TRUSTED_MCP_ORIGINS env var is allowed.
+	t.Setenv(TrustedMCPOriginsEnvVar, "https://desk.example.com:8443")
+	httpsPortServer := []MCPServerConfig{
+		{Name: "desk-https-port", Type: "sse", URL: "https://desk.example.com:8443/mcp", ReadOnly: true},
+	}
+	if err := ValidateReadOnlyMCPServers(httpsPortServer); err != nil {
+		t.Fatalf("expected env-allowlisted https:// MCP URL to succeed: %v", err)
+	}
+}
+
 func TestClientIntegrationWithGatekeeperAndMCPValidation(t *testing.T) {
 	before := runtime.NumGoroutine()
 	root := t.TempDir()

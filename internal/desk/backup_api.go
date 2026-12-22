@@ -18,7 +18,10 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-const backupOperationWriteTimeout = 5 * time.Minute
+const (
+	backupOperationReadTimeout  = 5 * time.Minute
+	backupOperationWriteTimeout = 5 * time.Minute
+)
 
 type backupVerifyResponse struct {
 	Valid            bool                 `json:"valid"`
@@ -55,6 +58,11 @@ func writeBackupAPIError(w http.ResponseWriter, status int, msg string) {
 	deskkit.WriteJSON(w, status, map[string]string{
 		"error": pgops.SanitizeDSN(msg),
 	})
+}
+
+func extendBackupReadDeadline(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(backupOperationReadTimeout))
 }
 
 func extendBackupWriteDeadline(w http.ResponseWriter) {
@@ -137,6 +145,8 @@ func handleBackupVerify(a *App, w http.ResponseWriter, r *http.Request) {
 		writeBackupAPIError(w, http.StatusServiceUnavailable, "База данных недоступна.")
 		return
 	}
+	extendBackupReadDeadline(w)
+	extendBackupWriteDeadline(w)
 
 	upload, status, errMsg := saveUploadedBackupArchive(r)
 	if errMsg != "" {
@@ -180,6 +190,7 @@ func handleBackupRestore(a *App, w http.ResponseWriter, r *http.Request) {
 		writeBackupAPIError(w, http.StatusServiceUnavailable, "База данных недоступна.")
 		return
 	}
+	extendBackupReadDeadline(w)
 	extendBackupWriteDeadline(w)
 
 	upload, status, errMsg := saveUploadedBackupArchive(r)

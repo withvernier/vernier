@@ -19,10 +19,12 @@ type PermissionHandler func(context.Context, PermissionRequest) (PermissionRespo
 type ClientOption func(*clientOptions)
 
 type clientOptions struct {
-	maxFrameBytes int
-	onUpdate      UpdateHandler
-	onPermission  PermissionHandler
-	onReadError   func(error)
+	maxFrameBytes     int
+	onUpdate          UpdateHandler
+	onPermission      PermissionHandler
+	onReadError       func(error)
+	trustedMCPOrigins []string
+	hasTrustedOrigins bool
 }
 
 // WithMaxFrameBytes overrides the maximum allowed NDJSON frame size in bytes.
@@ -68,15 +70,25 @@ func WithOnReadError(fn func(error)) ClientOption {
 	}
 }
 
+// WithTrustedMCPOrigins configures explicit trusted non-loopback HTTPS MCP origins for session/new.
+func WithTrustedMCPOrigins(origins []string) ClientOption {
+	return func(o *clientOptions) {
+		o.trustedMCPOrigins = append([]string(nil), origins...)
+		o.hasTrustedOrigins = true
+	}
+}
+
 // Client is a high-level Agent Client Protocol client over stdio JSON-RPC 2.0.
 type Client struct {
 	transport *transport
 	proc      *managedProcess
 
-	cbMu         sync.RWMutex
-	onUpdate     UpdateHandler
-	onPermission PermissionHandler
-	onReadError  func(error)
+	cbMu              sync.RWMutex
+	onUpdate          UpdateHandler
+	onPermission      PermissionHandler
+	onReadError       func(error)
+	trustedMCPOrigins []string
+	hasTrustedOrigins bool
 }
 
 // NewClient constructs an ACP Client over arbitrary streams (e.g., in-memory pipes).
@@ -84,9 +96,11 @@ type Client struct {
 func NewClient(r io.Reader, w io.Writer, opts ...ClientOption) *Client {
 	cfg := applyClientOptions(opts)
 	c := &Client{
-		onUpdate:     cfg.onUpdate,
-		onPermission: cfg.onPermission,
-		onReadError:  cfg.onReadError,
+		onUpdate:          cfg.onUpdate,
+		onPermission:      cfg.onPermission,
+		onReadError:       cfg.onReadError,
+		trustedMCPOrigins: cfg.trustedMCPOrigins,
+		hasTrustedOrigins: cfg.hasTrustedOrigins,
 	}
 	closer := func() error {
 		var errs []error
@@ -182,10 +196,18 @@ func (c *Client) Initialize(ctx context.Context, params InitializeParams) (Initi
 }
 
 // NewSession opens a new ACP session in the target working directory.
-// Any configured MCPServers are validated against read-only and loopback rules before sending.
+// Any configured MCPServers are validated against read-only and loopback/allowlisted HTTPS rules before sending.
 func (c *Client) NewSession(ctx context.Context, params NewSessionParams) (NewSessionResult, error) {
 	if len(params.MCPServers) > 0 {
-		if err := ValidateReadOnlyMCPServers(params.MCPServers); err != nil {
+		var err error
+		if c.hasTrustedOrigins {
+			err = ValidateReadOnlyMCPServersWithOptions(params.MCPServers, MCPValidationOptions{
+				TrustedOrigins: c.trustedMCPOrigins,
+			})
+		} else {
+			err = ValidateReadOnlyMCPServers(params.MCPServers)
+		}
+		if err != nil {
 			return NewSessionResult{}, err
 		}
 	}

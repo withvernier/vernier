@@ -19,7 +19,11 @@ var (
 	aclOperatorOnly   = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator}}
 	aclOperatorAgent  = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent}}
 	aclOperatorConn   = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleConnector}}
+	aclAllRoles       = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector}}
 	defaultACLRuleMap = map[string]aclRuleSpec{
+		// Server mode and thin-client capability discovery (also readable unauthenticated).
+		"GET /api/capabilities": aclAllRoles,
+
 		// OpenAPI specification documents served by Huma.
 		"GET /api/openapi.json":     aclOperatorAgent,
 		"GET /api/openapi.yaml":     aclOperatorAgent,

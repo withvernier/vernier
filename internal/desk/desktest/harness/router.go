@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ var AgentAllowedActions = routes.AgentAllowedActions
 // SecurityOptions configures SecurityMiddleware for test handlers.
 type SecurityOptions struct {
 	Host                   string
+	Mode                   string
+	PublicOrigin           string
+	TrustedProxies         []netip.Prefix
+	ServerPolicy           *routes.ServerPolicy
 	Creds                  *auth.Credentials
 	Permissive             bool
 	SecurityHeaders        bool
@@ -52,6 +57,10 @@ func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
 	}
 	return routes.SecurityMiddleware(routes.SecurityOptions{
 		Host:                   opts.Host,
+		Mode:                   opts.Mode,
+		PublicOrigin:           opts.PublicOrigin,
+		TrustedProxies:         opts.TrustedProxies,
+		ServerPolicy:           opts.ServerPolicy,
 		ResolvePrincipal:       resolve,
 		Permissive:             opts.Permissive,
 		AllowMCP:               opts.AllowMCP,

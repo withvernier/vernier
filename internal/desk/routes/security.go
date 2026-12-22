@@ -3,6 +3,7 @@ package routes
 import (
 	"mime"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"vernier/internal/desk/deskkit"
@@ -35,6 +36,10 @@ var AgentAllowedActions = map[string]bool{
 // SecurityOptions configures the shared production and test Desk security middleware.
 type SecurityOptions struct {
 	Host                   string
+	Mode                   string
+	PublicOrigin           string
+	TrustedProxies         []netip.Prefix
+	ServerPolicy           *ServerPolicy
 	UIVersion              string
 	ResolvePrincipal       func(*http.Request, string) deskkit.Principal
 	Permissive             bool
@@ -49,40 +54,75 @@ type SecurityOptions struct {
 	CheckFilesACL          bool
 }
 
+func (o SecurityOptions) isRemote() bool {
+	if o.ServerPolicy != nil && o.ServerPolicy.IsRemote() {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(o.Mode), "remote")
+}
+
+func (o SecurityOptions) resolvedPolicy() ServerPolicy {
+	if o.ServerPolicy != nil {
+		p := *o.ServerPolicy
+		if p.Mode == "" {
+			p.Mode = o.Mode
+		}
+		if p.PublicOrigin == "" {
+			p.PublicOrigin = o.PublicOrigin
+		}
+		return p
+	}
+	return ServerPolicy{Mode: o.Mode, PublicOrigin: o.PublicOrigin}
+}
+
 // SecurityMiddleware enforces security headers, Host/Origin/CrossOriginProtection checks,
 // MCP guards, body limits, /files/ ACL, and deny-by-default /api/* route authorization.
 func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
+	expectedOrigin := ExpectedOrigin(opts.Host, opts.PublicOrigin)
+	policy := opts.resolvedPolicy()
 	cp := http.NewCrossOriginProtection()
+	if strings.TrimSpace(opts.PublicOrigin) != "" {
+		_ = cp.AddTrustedOrigin(expectedOrigin)
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			applySecurityHeaders(w, r, opts.UIVersion)
+			r = r.WithContext(WithServerPolicy(r.Context(), policy))
 			if opts.Permissive {
 				p := resolvePrincipal(opts, r)
 				next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
 				return
 			}
-			if r.Host != opts.Host || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте приложение по локальному адресу")
+			eff := ResolveEffectiveRequest(r, opts.TrustedProxies)
+			if !HostMatches(eff.Host, opts.Host) || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+				deskkit.WriteSecurityError(w, r, http.StatusForbidden, hostMismatchMessage(opts.isRemote()))
 				return
 			}
 			if opts.AllowMCP && r.URL.Path == "/mcp" {
-				if !checkMCPRequest(w, r, cp, opts) {
+				if !checkMCPRequest(w, r, cp, opts, expectedOrigin) {
 					return
 				}
 				p := resolvePrincipal(opts, r)
+				if !checkMCPPrincipal(w, r, p, opts) {
+					return
+				}
 				next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
 				return
 			}
-			if cp.Check(r) != nil {
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || cp.Check(r) != nil {
 				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 				return
 			}
-			if !checkAPIOriginAndLimits(w, r, opts) {
+			hasBearer := hasBearerAuthorization(r)
+			if !checkAPIOriginAndLimits(w, r, opts, expectedOrigin, hasBearer) {
 				return
 			}
 			p := resolvePrincipal(opts, r)
 			if opts.OverridePrincipal != nil {
 				p = opts.OverridePrincipal(r, opts.Host, p)
+			}
+			if !checkMergeSameOrigin(w, r, p, opts, hasBearer) {
+				return
 			}
 			if !checkRequestACL(w, r, p, opts) {
 				return
@@ -90,6 +130,17 @@ func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
 		})
 	}
+}
+
+func hostMismatchMessage(remote bool) string {
+	if remote {
+		return "Недопустимый заголовок Host"
+	}
+	return "Откройте приложение по локальному адресу"
+}
+
+func hasBearerAuthorization(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
 }
 
 func applySecurityHeaders(w http.ResponseWriter, r *http.Request, uiVersion string) {
@@ -109,12 +160,12 @@ func resolvePrincipal(opts SecurityOptions, r *http.Request) deskkit.Principal {
 	return opts.ResolvePrincipal(r, opts.Host)
 }
 
-func checkMCPRequest(w http.ResponseWriter, r *http.Request, cp *http.CrossOriginProtection, opts SecurityOptions) bool {
+func checkMCPRequest(w http.ResponseWriter, r *http.Request, cp *http.CrossOriginProtection, opts SecurityOptions, expectedOrigin string) bool {
 	if cp.Check(r) != nil || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		http.Error(w, "Межсайтовые запросы к /mcp запрещены", http.StatusForbidden)
 		return false
 	}
-	if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+opts.Host {
+	if orig := r.Header.Get("Origin"); orig != "" && !strings.EqualFold(orig, expectedOrigin) {
 		http.Error(w, "Недоступный источник для /mcp", http.StatusForbidden)
 		return false
 	}
@@ -131,12 +182,31 @@ func checkMCPRequest(w http.ResponseWriter, r *http.Request, cp *http.CrossOrigi
 	return true
 }
 
-func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts SecurityOptions) bool {
-	hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
+func checkMCPPrincipal(w http.ResponseWriter, r *http.Request, p deskkit.Principal, opts SecurityOptions) bool {
+	if !opts.isRemote() {
+		return true
+	}
+	if p.IsAgent() || p.IsOperator() {
+		return true
+	}
+	if p.Role == deskkit.RoleUnknown {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Для доступа к /mcp требуется Bearer-токен.")
+		return false
+	}
+	deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для доступа к /mcp.")
+	return false
+}
+
+func isPublicCapabilitiesRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/capabilities"
+}
+
+func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts SecurityOptions, expectedOrigin string, hasBearer bool) bool {
 	if r.Method == http.MethodGet && opts.StreamGetMatch != nil && opts.StreamGetMatch(r.URL.Path) {
 		site, orig := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
 		if site == "cross-site" || site == "same-site" ||
-			(orig != "" && orig != "http://"+opts.Host) ||
+			(orig != "" && !strings.EqualFold(orig, expectedOrigin)) ||
 			(!hasBearer && r.Header.Get("X-VRN-Desk") != "1" && site != "same-origin") {
 			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 			return false
@@ -146,21 +216,21 @@ func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts Securi
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		return true
 	}
-	if hasBearer {
-		if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+opts.Host {
+	if isPublicCapabilitiesRequest(r) {
+		if orig := r.Header.Get("Origin"); orig != "" && !strings.EqualFold(orig, expectedOrigin) {
 			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 			return false
 		}
-	} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+opts.Host) {
-		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-		return false
+		return true
 	}
-	if opts.RequireMergeSameOrigin != nil && opts.RequireMergeSameOrigin(r) {
-		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || media != "application/json" || r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
+	if hasBearer {
+		if orig := r.Header.Get("Origin"); orig != "" && !strings.EqualFold(orig, expectedOrigin) {
+			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 			return false
 		}
+	} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && !strings.EqualFold(r.Header.Get("Origin"), expectedOrigin)) {
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
+		return false
 	}
 	if opts.BodyLimit != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, opts.BodyLimit(r))
@@ -168,7 +238,46 @@ func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts Securi
 	return true
 }
 
+func checkMergeSameOrigin(w http.ResponseWriter, r *http.Request, p deskkit.Principal, opts SecurityOptions, hasBearer bool) bool {
+	if opts.RequireMergeSameOrigin == nil || !opts.RequireMergeSameOrigin(r) {
+		return true
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
+		return false
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	if opts.isRemote() && hasBearer && p.IsOperator() {
+		if site == "" || site == "none" || site == "same-origin" {
+			return true
+		}
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
+		return false
+	}
+	if site != "same-origin" {
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
+		return false
+	}
+	return true
+}
+
 func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal, opts SecurityOptions) bool {
+	if isPublicCapabilitiesRequest(r) {
+		return true
+	}
+	if opts.isRemote() && r.URL.Path == "/metrics" {
+		if p.IsOperator() {
+			return true
+		}
+		if p.Role == deskkit.RoleUnknown {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Для доступа к /metrics требуется авторизация оператора.")
+			return false
+		}
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Доступ к /metrics разрешён только оператору.")
+		return false
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		allowed := opts.CanAccess != nil && opts.CanAccess(p, r.Method, r.URL.Path)
 		if !allowed {

@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,11 +25,74 @@ import (
 	"vernier/internal/security"
 )
 
+const ragReindexWriteTimeout = 10 * time.Minute
+
 var ragSourceKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// RAGPathPolicy restricts allowed RAG source root directories in remote server mode.
+type RAGPathPolicy struct {
+	Remote       bool
+	RepoRoot     string
+	AllowedRoots []string
+}
+
+type ragPathPolicyCtxKey struct{}
+
+// WithRAGPathPolicy attaches RAGPathPolicy to ctx.
+func WithRAGPathPolicy(ctx context.Context, policy RAGPathPolicy) context.Context {
+	return context.WithValue(ctx, ragPathPolicyCtxKey{}, policy)
+}
+
+// RAGPathPolicyFromContext returns the RAGPathPolicy from ctx if present.
+func RAGPathPolicyFromContext(ctx context.Context) (RAGPathPolicy, bool) {
+	if ctx == nil {
+		return RAGPathPolicy{}, false
+	}
+	p, ok := ctx.Value(ragPathPolicyCtxKey{}).(RAGPathPolicy)
+	return p, ok
+}
 
 // RAGHandler serves authorized requests with the project's managed runtime.
 type RAGHandler struct {
 	Service *RAGService
+	Policy  *RAGPathPolicy
+}
+
+func (a *RAGHandler) effectivePathPolicy(ctx context.Context) RAGPathPolicy {
+	if p, ok := RAGPathPolicyFromContext(ctx); ok {
+		return p
+	}
+	if a != nil && a.Policy != nil {
+		return *a.Policy
+	}
+	return RAGPathPolicy{}
+}
+
+func resolveAllowedRAGRoot(cleanRoot string, policy RAGPathPolicy) (string, bool) {
+	resolvedTarget, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		return "", false
+	}
+	candidates := make([]string, 0, 1+len(policy.AllowedRoots))
+	if r := strings.TrimSpace(policy.RepoRoot); r != "" {
+		candidates = append(candidates, r)
+	}
+	candidates = append(candidates, policy.AllowedRoots...)
+	for _, rawRoot := range candidates {
+		trimmed := strings.TrimSpace(rawRoot)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		resolvedAllowed, err := filepath.EvalSymlinks(filepath.Clean(trimmed))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(resolvedAllowed, resolvedTarget)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return resolvedTarget, true
+		}
+	}
+	return "", false
 }
 
 func (a *RAGHandler) ListSources(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +139,14 @@ func (a *RAGHandler) UpsertSource(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Проверьте source_key, существующий абсолютный root_path, authority (1..4) и trust.")
 		return
 	}
+	if policy := a.effectivePathPolicy(r.Context()); policy.Remote {
+		resolved, ok := resolveAllowedRAGRoot(cleanRoot, policy)
+		if !ok {
+			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Путь root_path находится вне разрешённых каталогов в удалённом режиме.")
+			return
+		}
+		cleanRoot = resolved
+	}
 	globs := slices.DeleteFunc(append([]string{}, req.IncludeGlobs...), func(s string) bool { return strings.TrimSpace(s) == "" })
 	for i := range globs {
 		globs[i] = strings.TrimSpace(globs[i])
@@ -113,6 +185,7 @@ func (a *RAGHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *RAGHandler) Reindex(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ragReindexWriteTimeout))
 	var req struct {
 		SourceKey string `json:"source_key"`
 		Force     bool   `json:"force"`

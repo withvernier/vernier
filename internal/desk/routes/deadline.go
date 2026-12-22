@@ -26,6 +26,16 @@ func isCoordinatorCardDecideRoute(path string) bool {
 	return ok && id != "" && !strings.Contains(id, "/")
 }
 
+// IsCoordinatorRunnerDryRunRoute reports whether path matches /api/coordinator/runners/{id}/dry-run.
+func IsCoordinatorRunnerDryRunRoute(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/coordinator/runners/")
+	if !ok {
+		return false
+	}
+	id, ok := strings.CutSuffix(rest, "/dry-run")
+	return ok && id != "" && !strings.Contains(id, "/")
+}
+
 func IsLongRunningWriteRoute(method, path string) bool {
 	if method != http.MethodPost {
 		return false
@@ -37,9 +47,10 @@ func IsLongRunningWriteRoute(method, path string) bool {
 		"/api/coordinator/intake",
 		"/api/coordinator/intake/enqueue",
 		"/api/git/merge",
-		"/api/git/merge-batch":
+		"/api/git/merge-batch",
+		"/api/rag/reindex":
 		return true
 	default:
-		return isCoordinatorCardDecideRoute(normalized)
+		return isCoordinatorCardDecideRoute(normalized) || IsCoordinatorRunnerDryRunRoute(normalized)
 	}
 }

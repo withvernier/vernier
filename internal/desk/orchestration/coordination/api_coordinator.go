@@ -4,12 +4,38 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/deskkit"
 )
+
+const coordinatorDryRunWriteTimeout = 2 * time.Minute
+
+// RunnerRemotePolicy carries remote runner binary restrictions and deadline extension for HTTP handlers.
+type RunnerRemotePolicy struct {
+	Remote              bool
+	AllowedBinaries     []string
+	ExtendWriteDeadline func(time.Duration) error
+}
+
+type runnerRemotePolicyCtxKey struct{}
+
+// WithRunnerRemotePolicy attaches RunnerRemotePolicy to ctx.
+func WithRunnerRemotePolicy(ctx context.Context, policy RunnerRemotePolicy) context.Context {
+	return context.WithValue(ctx, runnerRemotePolicyCtxKey{}, policy)
+}
+
+func runnerRemotePolicyFromContext(ctx context.Context) RunnerRemotePolicy {
+	if ctx == nil {
+		return RunnerRemotePolicy{}
+	}
+	p, _ := ctx.Value(runnerRemotePolicyCtxKey{}).(RunnerRemotePolicy)
+	return p
+}
 
 type CoordinatorModeRequest = coordinator.ModeRequest
 type CoordinatorApproveRequest = coordinator.ApproveRequest
@@ -175,6 +201,14 @@ func registerCoordinatorRunnerRoutes(api huma.API, coord *Engine, errs []int) {
 		Summary:      "Validate and atomically save runners.yaml with 0600 permissions (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorRunnersPutInput) (*coordinatorRunnersOutput, error) {
+		if policy := runnerRemotePolicyFromContext(ctx); policy.Remote {
+			if err := coordinator.ValidateRunnersConfigWithOptions(in.Body, coordinator.RunnersValidationOptions{
+				RestrictBinaries: true,
+				AllowedBinaries:  policy.AllowedBinaries,
+			}); err != nil {
+				return nil, huma.Error403Forbidden(err.Error())
+			}
+		}
 		res, err := coord.saveRunners(ctx, in.Body)
 		return &coordinatorRunnersOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -183,9 +217,21 @@ func registerCoordinatorRunnerRoutes(api huma.API, coord *Engine, errs []int) {
 		OperationID: "post-coordinator-runner-dry-run", Method: http.MethodPost, Path: "/api/coordinator/runners/{id}/dry-run",
 		Summary: "Verify binary availability and version for a CLI agent profile without mutating state (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorDryRunInput) (*coordinatorDryRunOutput, error) {
+		policy := runnerRemotePolicyFromContext(ctx)
+		if policy.ExtendWriteDeadline != nil {
+			_ = policy.ExtendWriteDeadline(coordinatorDryRunWriteTimeout)
+		}
 		coord.mu.RLock()
 		cfg, look := coord.runnersCfg, coord.lookPath
 		coord.mu.RUnlock()
+		if policy.Remote {
+			merged := coordinator.MergeProfiles(cfg)
+			if prof, ok := merged[strings.TrimSpace(in.ID)]; ok {
+				if err := coordinator.ValidateRunnerBinaryAllowlist(prof.Binary, policy.AllowedBinaries); err != nil {
+					return nil, huma.Error403Forbidden(err.Error())
+				}
+			}
+		}
 		return &coordinatorDryRunOutput{Body: coordinator.DryRunProfile(ctx, in.ID, cfg, look)}, nil
 	})
 }
