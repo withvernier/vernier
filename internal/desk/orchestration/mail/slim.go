@@ -2,7 +2,9 @@ package mail
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -158,7 +160,19 @@ func slimTaskPayload(task map[string]json.RawMessage, closed bool) {
 }
 
 type slimOpenSpecFile struct {
-	Path string `json:"path"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256,omitempty"`
+}
+
+type rawOpenSpecFile struct {
+	Path       string  `json:"path"`
+	Body       *string `json:"body"`
+	BodySHA256 string  `json:"body_sha256"`
+}
+
+type rawOpenSpecManifest struct {
+	Change string            `json:"change"`
+	Files  []rawOpenSpecFile `json:"files"`
 }
 
 type slimOpenSpecManifest struct {
@@ -171,12 +185,24 @@ func slimOpenSpecBundle(raw json.RawMessage) (json.RawMessage, bool) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, false
 	}
-	var manifest slimOpenSpecManifest
-	if err := json.Unmarshal(trimmed, &manifest); err != nil {
+	var src rawOpenSpecManifest
+	if err := json.Unmarshal(trimmed, &src); err != nil {
 		return nil, false
 	}
-	if manifest.Files == nil {
-		manifest.Files = []slimOpenSpecFile{}
+	files := make([]slimOpenSpecFile, len(src.Files))
+	for i, f := range src.Files {
+		sha := f.BodySHA256
+		if f.Body != nil {
+			sha = fmt.Sprintf("%x", sha256.Sum256([]byte(*f.Body)))
+		}
+		files[i] = slimOpenSpecFile{
+			Path:       f.Path,
+			BodySHA256: sha,
+		}
+	}
+	manifest := slimOpenSpecManifest{
+		Change: src.Change,
+		Files:  files,
 	}
 	out, err := json.Marshal(manifest)
 	if err != nil {
