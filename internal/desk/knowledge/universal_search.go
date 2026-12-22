@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 	"vernier/internal/security"
@@ -188,6 +189,7 @@ func (a *UniversalSearch) collectUniversalDBEntities(ctx context.Context) univer
 	if a.Queries == nil {
 		return universalDBEntry{}
 	}
+	canSeePrivate := deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
 	load := func(loadCtx context.Context) (universalDBEntry, error) {
 		var (
 			entry    universalDBEntry
@@ -200,10 +202,13 @@ func (a *UniversalSearch) collectUniversalDBEntities(ctx context.Context) univer
 			} else if uErr := json.Unmarshal(raw, &entry.snap); uErr != nil {
 				firstErr = uErr
 			} else {
+				if !canSeePrivate {
+					entry.snap = filterPrivateSnapshot(entry.snap)
+				}
 				entry.hasSnap = true
 			}
 		}
-		rows, err := a.Queries.ZoneListAll(loadCtx)
+		rows, err := a.loadUniversalZones(loadCtx, canSeePrivate)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -216,12 +221,43 @@ func (a *UniversalSearch) collectUniversalDBEntities(ctx context.Context) univer
 	}
 	if store := a.SearchService.universalStore(); store != nil {
 		if rev, err := a.Queries.GetDeskRev(ctx); err == nil && rev > 0 {
-			entry, _ := store.getDBSnapshot(ctx, rev, load)
+			entry, _ := store.getDBSnapshotForVisibility(ctx, rev, canSeePrivate, load)
 			return entry
 		}
 	}
 	entry, _ := load(ctx)
 	return entry
+}
+
+func (a *UniversalSearch) loadUniversalZones(ctx context.Context, canSeePrivate bool) ([]dbgen.ZoneListAllRow, error) {
+	if canSeePrivate {
+		return a.Queries.ZoneListAll(ctx)
+	}
+	excluded, err := a.Queries.ZoneListExcludingZone(ctx, ZonePrivate)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]dbgen.ZoneListAllRow, len(excluded))
+	for i, r := range excluded {
+		rows[i] = dbgen.ZoneListAllRow(r)
+	}
+	return rows, nil
+}
+
+func filterPrivateSnapshot(snap universalStateSnapshot) universalStateSnapshot {
+	if len(snap.Letters) == 0 {
+		return snap
+	}
+	n := 0
+	for _, l := range snap.Letters {
+		if l.Private || (l.Provenance != nil && strings.EqualFold(strings.TrimSpace(l.Provenance.Confidentiality), ZonePrivate)) {
+			continue
+		}
+		snap.Letters[n] = l
+		n++
+	}
+	snap.Letters = snap.Letters[:n:n]
+	return snap
 }
 
 func (a *UniversalSearch) loadUniversalCodeFileList(ctx context.Context, repo gitcheck.Repository, sha string) []universalCodeFile {

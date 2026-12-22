@@ -145,6 +145,9 @@ func (a *Claims) CreateClaim(ctx context.Context, p deskkit.Principal, req Claim
 		id := *req.OriginMessageID
 		originArg = &id
 	}
+	if confidentiality == "private" && !p.CanReviewOrMerge() {
+		return ClaimView{}, deskkit.Forbidden("Создание приватного утверждения запрещено.")
+	}
 
 	var topicArg *string
 	if tk := strings.TrimSpace(req.TopicKey); tk != "" {
@@ -168,39 +171,46 @@ func (a *Claims) CreateClaim(ctx context.Context, p deskkit.Principal, req Claim
 	return v, nil
 }
 
-func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, claimID string, req ClaimEvidenceCreateRequest) (ClaimEvidenceRecord, error) {
-	claimID = strings.TrimSpace(claimID)
-	if !deskkit.IsUUID(claimID) {
-		return ClaimEvidenceRecord{}, deskkit.Problem("Некорректный идентификатор утверждения")
+func normalizeClaimEvidenceRequest(claimID string, req ClaimEvidenceCreateRequest) (id, kind, relation, supersedesID string, sourceRef json.RawMessage, err error) {
+	id = strings.TrimSpace(claimID)
+	if !deskkit.IsUUID(id) {
+		return "", "", "", "", nil, deskkit.Problem("Некорректный идентификатор утверждения")
 	}
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	kind = strings.ToLower(strings.TrimSpace(req.Kind))
 	switch kind {
 	case "observation", "attestation", "decision":
 	default:
-		return ClaimEvidenceRecord{}, deskkit.Problem("Укажите kind: observation, attestation или decision")
+		return "", "", "", "", nil, deskkit.Problem("Укажите kind: observation, attestation или decision")
 	}
-	relation := strings.ToLower(strings.TrimSpace(req.Relation))
+	relation = strings.ToLower(strings.TrimSpace(req.Relation))
 	switch relation {
 	case "supports", "contradicts", "supersedes":
 	default:
-		return ClaimEvidenceRecord{}, deskkit.Problem("Укажите relation: supports, contradicts или supersedes")
+		return "", "", "", "", nil, deskkit.Problem("Укажите relation: supports, contradicts или supersedes")
 	}
-	supersedesID := strings.TrimSpace(req.SupersedesID)
+	supersedesID = strings.TrimSpace(req.SupersedesID)
 	if relation == "supersedes" && !deskkit.IsUUID(supersedesID) {
-		return ClaimEvidenceRecord{}, deskkit.Problem("Для relation=supersedes укажите корректный supersedes_id")
+		return "", "", "", "", nil, deskkit.Problem("Для relation=supersedes укажите корректный supersedes_id")
 	}
 	if relation != "supersedes" && supersedesID != "" {
-		return ClaimEvidenceRecord{}, deskkit.Problem("Поле supersedes_id допускается только при relation=supersedes")
+		return "", "", "", "", nil, deskkit.Problem("Поле supersedes_id допускается только при relation=supersedes")
 	}
 	if req.ValidFrom != nil && req.ValidUntil != nil && !req.ValidUntil.After(*req.ValidFrom) {
-		return ClaimEvidenceRecord{}, deskkit.Problem("valid_until должно быть позже valid_from")
+		return "", "", "", "", nil, deskkit.Problem("valid_until должно быть позже valid_from")
 	}
-
-	sourceRef := req.SourceRef
+	sourceRef = req.SourceRef
 	if len(sourceRef) == 0 {
 		sourceRef = json.RawMessage(`{}`)
 	} else if !json.Valid(sourceRef) {
-		return ClaimEvidenceRecord{}, deskkit.Problem("Поле source_ref должно содержать валидный JSON")
+		return "", "", "", "", nil, deskkit.Problem("Поле source_ref должно содержать валидный JSON")
+	}
+	return id, kind, relation, supersedesID, sourceRef, nil
+}
+
+func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, claimID string, req ClaimEvidenceCreateRequest) (ClaimEvidenceRecord, error) {
+	claimID, kind, relation, supersedesID, sourceRef, err := normalizeClaimEvidenceRequest(claimID, req)
+	if err != nil {
+		return ClaimEvidenceRecord{}, err
 	}
 	if err := a.CheckSecrets(ctx, string(sourceRef)); err != nil {
 		return ClaimEvidenceRecord{}, err
@@ -214,6 +224,9 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 	if err != nil {
 		return ClaimEvidenceRecord{}, err
 	}
+	if claimConf == "private" && !p.CanReviewOrMerge() {
+		return ClaimEvidenceRecord{}, deskkit.NotFound("Утверждение не найдено")
+	}
 
 	if supersedesID != "" {
 		target, err := q.ClaimGetEvidenceTarget(ctx, supersedesID)
@@ -226,7 +239,7 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 		if target.ClaimID != claimID {
 			return ClaimEvidenceRecord{}, deskkit.Problem("Замещаемое основание относится к другому утверждению")
 		}
-		if target.Integrity == "trusted" && !p.IsOperator() {
+		if target.Integrity == "trusted" && !p.CanReviewOrMerge() {
 			return ClaimEvidenceRecord{}, deskkit.Forbidden("Отмена доверенного основания доступна только уполномоченному оператору.")
 		}
 	}
@@ -242,9 +255,12 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 	if claimConf == "private" {
 		conf = "private"
 	}
+	if conf == "private" && !p.CanReviewOrMerge() {
+		return ClaimEvidenceRecord{}, deskkit.Forbidden("Добавление приватного основания запрещено.")
+	}
 
 	integrity := "untrusted"
-	if p.IsOperator() {
+	if p.CanReviewOrMerge() {
 		integrity = "trusted"
 	}
 
@@ -302,6 +318,9 @@ func (a *Claims) CreateClaimCriterionDraft(ctx context.Context, p deskkit.Princi
 	}
 	originMsgID := meta.OriginMessageID
 	claimConf := meta.Confidentiality
+	if claimConf == "private" && !p.CanReviewOrMerge() {
+		return ClaimEvidenceRecord{}, deskkit.NotFound("Утверждение не найдено")
+	}
 
 	refObj := map[string]any{
 		"draft_target":       target,
@@ -338,7 +357,7 @@ func (a *Claims) CreateClaimCriterionDraft(ctx context.Context, p deskkit.Princi
 
 func (a *Claims) ListClaims(ctx context.Context, p deskkit.Principal, originMsgID int64, topicKey string, recordedAt, validAt *time.Time) (ClaimsListResponse, error) {
 	q := a.Queries
-	excludePrivate := !p.IsOperator()
+	excludePrivate := !p.CanReviewOrMerge()
 	claimRows, err := q.ClaimList(ctx, dbgen.ClaimListParams{
 		ExcludePrivate:  excludePrivate,
 		OriginMessageID: originMsgID,
