@@ -2,6 +2,7 @@ package gitcheck
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,11 +96,11 @@ func TestDetectGitCouplingRealRepoAndCacheSpeed(t *testing.T) {
 	var loads atomic.Int64
 	couplingCacheMu.Lock()
 	prevLog := runCouplingGitLog
-	runCouplingGitLog = func(ctx context.Context, repoPath string, maxCommits int) (string, error) {
+	runCouplingGitLog = func(ctx context.Context, repoPath, headSHA string, maxCommits int) (string, error) {
 		if repoPath == dir {
 			loads.Add(1)
 		}
-		return prevLog(ctx, repoPath, maxCommits)
+		return prevLog(ctx, repoPath, headSHA, maxCommits)
 	}
 	couplingCacheMu.Unlock()
 	t.Cleanup(func() {
@@ -146,6 +147,83 @@ func TestDetectGitCouplingRealRepoAndCacheSpeed(t *testing.T) {
 	}
 	if len(coupled3) != 1 || coupled3[0].Target != "pkg/router.go" || coupled3[0].CoCommits != 5 || coupled3[0].SourceCommits != 5 || coupled3[0].Confidence < 0.99 {
 		t.Fatalf("expected updated pkg/router.go coupling (5/5) after HEAD change, got %+v", coupled3)
+	}
+}
+
+func TestDetectGitCouplingPinnedToHeadSHA(t *testing.T) {
+	dir, runGit, write := setupCouplingTestRepo(t)
+	clearCouplingCacheForRepo(dir)
+	t.Cleanup(func() {
+		clearCouplingCacheForRepo(dir)
+	})
+
+	runGit("checkout", "-b", "other")
+	for i := 1; i <= 4; i++ {
+		write("pkg/api.go", fmt.Sprintf("package pkg // other v%d\n", i))
+		write("pkg/another.go", fmt.Sprintf("package pkg // other v%d\n", i))
+		runGit("add", "pkg/api.go", "pkg/another.go")
+		runGit("commit", "-m", fmt.Sprintf("other co-change %d", i))
+	}
+	runGit("checkout", "main")
+
+	mainHead := fastReadGitHeadSHA(t.Context(), dir)
+	if mainHead == "" {
+		t.Fatal("expected non-empty main HEAD SHA")
+	}
+
+	var loads atomic.Int64
+	var switched atomic.Bool
+	couplingCacheMu.Lock()
+	prevLog := runCouplingGitLog
+	runCouplingGitLog = func(ctx context.Context, repoPath, headSHA string, maxCommits int) (string, error) {
+		if repoPath != dir {
+			return prevLog(ctx, repoPath, headSHA, maxCommits)
+		}
+		loads.Add(1)
+		if headSHA != mainHead {
+			return "", fmt.Errorf("expected pinned headSHA %q, got %q", mainHead, headSHA)
+		}
+		if switched.CompareAndSwap(false, true) {
+			// Simulate concurrent branch switch between reading HEAD and running git log.
+			runGit("checkout", "other")
+			defer runGit("checkout", "main")
+		}
+		return prevLog(ctx, repoPath, headSHA, maxCommits)
+	}
+	couplingCacheMu.Unlock()
+	t.Cleanup(func() {
+		couplingCacheMu.Lock()
+		runCouplingGitLog = prevLog
+		couplingCacheMu.Unlock()
+	})
+
+	coupledDuring, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+	if err != nil {
+		t.Fatalf("DetectGitCoupling during branch switch failed: %v", err)
+	}
+	if len(coupledDuring) != 1 || coupledDuring[0].Target != "pkg/router.go" || coupledDuring[0].CoCommits != 4 || coupledDuring[0].SourceCommits != 4 {
+		t.Fatalf("expected pkg/router.go (4/4) from pinned main HEAD, got %+v", coupledDuring)
+	}
+
+	// Second call on main must reuse the cached main history rather than poisoned other-branch history.
+	coupledCached, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+	if err != nil {
+		t.Fatalf("cached DetectGitCoupling failed: %v", err)
+	}
+	if got := loads.Load(); got != 1 {
+		t.Fatalf("expected cache hit with 1 git log load, got %d", got)
+	}
+	if len(coupledCached) != 1 || coupledCached[0].Target != "pkg/router.go" || coupledCached[0].CoCommits != 4 || coupledCached[0].SourceCommits != 4 {
+		t.Fatalf("cached result for main must keep pkg/router.go (4/4), got %+v", coupledCached)
+	}
+
+	clearCouplingCacheForRepo(dir)
+	coupledFresh, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+	if err != nil {
+		t.Fatalf("fresh DetectGitCoupling failed: %v", err)
+	}
+	if !slices.Equal(coupledCached, coupledFresh) {
+		t.Fatalf("cached main result %+v disagrees with fresh main result %+v", coupledCached, coupledFresh)
 	}
 }
 

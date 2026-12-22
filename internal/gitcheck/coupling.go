@@ -272,7 +272,7 @@ func loadRecentCommitsCached(ctx context.Context, repoPath string, maxCommits in
 	logFn := runCouplingGitLog
 	couplingCacheMu.RUnlock()
 
-	out, err := logFn(ctx, repoPath, maxCommits)
+	out, err := logFn(ctx, repoPath, headSHA, maxCommits)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +289,14 @@ func loadRecentCommitsCached(ctx context.Context, repoPath string, maxCommits in
 	return commits, nil
 }
 
-func defaultCouplingGitLog(ctx context.Context, repoPath string, maxCommits int) (string, error) {
+func defaultCouplingGitLog(ctx context.Context, repoPath, headSHA string, maxCommits int) (string, error) {
 	r := Repository{Path: repoPath}
-	return r.git(ctx, "log", "-n", strconv.Itoa(maxCommits), "--no-merges", "--no-renames", "--name-only", "--pretty=format:---COMMIT---")
+	args := []string{"log"}
+	if headSHA = strings.TrimSpace(headSHA); headSHA != "" {
+		args = append(args, headSHA)
+	}
+	args = append(args, "-n", strconv.Itoa(maxCommits), "--no-merges", "--no-renames", "--name-only", "--pretty=format:---COMMIT---")
+	return r.git(ctx, args...)
 }
 
 func parseGitLogNameOnly(raw string) [][]string {

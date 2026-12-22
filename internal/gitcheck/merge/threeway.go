@@ -135,7 +135,10 @@ func (r Engine) writeMergeTreeWithResolver(
 	resolver StructuralResolver,
 	metrics *StructuralMergeMetrics,
 ) (string, error) {
-	args := r.isolatedMergeConfigArgs(ctx)
+	args, err := r.isolatedMergeConfigArgs(ctx)
+	if err != nil {
+		return "", err
+	}
 	args = append(args, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", targetSHA, sourceSHA)
 
 	cmd := r.Command(ctx, args...)
@@ -144,7 +147,7 @@ func (r Engine) writeMergeTreeWithResolver(
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ALLOW_PROTOCOL=",
 	)
-	out, err := cmd.Output()
+	out, err := gitcmd.CommandOutput(ctx, cmd)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -225,7 +228,10 @@ func (r Engine) writeResolvedMergeTree(
 		return "", false
 	}
 
-	runGit := r.isolatedIndexRunner(ctx, commonDir, "", filepath.Join(idxDir, "index"))
+	runGit, err := r.isolatedIndexRunner(ctx, commonDir, "", filepath.Join(idxDir, "index"))
+	if err != nil {
+		return "", false
+	}
 	if _, err := runGit(nil, "read-tree", conflictTreeOID); err != nil {
 		return "", false
 	}
@@ -245,24 +251,29 @@ func (r Engine) writeResolvedMergeTree(
 	return treeOID, true
 }
 
-func (r Engine) isolatedMergeConfigArgs(ctx context.Context) []string {
+func (r Engine) isolatedMergeConfigArgs(ctx context.Context) ([]string, error) {
 	args := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
 	// Disable any local executable merge drivers or content filters.
-	if keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list"); err == nil {
-		for key := range strings.SplitSeq(keys, "\x00") {
-			if isExecutableGitConfig(key) {
-				args = append(args, "-c", key+"=")
-			}
+	keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list")
+	if err != nil {
+		return nil, gitcmd.OpError{Operation: "не удалось прочитать конфигурацию Git", Cause: err}
+	}
+	for key := range strings.SplitSeq(keys, "\x00") {
+		if isExecutableGitConfig(key) {
+			args = append(args, "-c", key+"=")
 		}
 	}
-	return args
+	return args, nil
 }
 
 func (r Engine) isolatedIndexRunner(
 	ctx context.Context,
 	commonDir, workDir, indexFile string,
-) func(stdin []byte, args ...string) (string, error) {
-	baseArgs := r.isolatedMergeConfigArgs(ctx)
+) (func(stdin []byte, args ...string) (string, error), error) {
+	baseArgs, err := r.isolatedMergeConfigArgs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return func(stdin []byte, args ...string) (string, error) {
 		full := append(slices.Clone(baseArgs), args...)
 		cmd := exec.CommandContext(ctx, "git", full...)
@@ -293,7 +304,7 @@ func (r Engine) isolatedIndexRunner(
 		}
 		out, err := gitcmd.CommandOutput(ctx, cmd)
 		return strings.TrimSpace(string(out)), err
-	}
+	}, nil
 }
 
 const (
@@ -374,7 +385,7 @@ func (r Engine) createMergeCommit(ctx context.Context, treeOID string, plan Inte
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ALLOW_PROTOCOL=",
 	), authorName, authorEmail, committerName, committerEmail)
-	out, err := cmd.Output()
+	out, err := gitcmd.CommandOutput(ctx, cmd)
 	if err != nil {
 		return "", errors.New("не удалось создать merge-коммит")
 	}
@@ -532,7 +543,10 @@ func (r Engine) PublishVerifiedTree(ctx context.Context, baseTreeOID, expectedTr
 	}
 	indexFile := filepath.Join(idxDir, "index")
 
-	runGit := r.isolatedIndexRunner(ctx, commonDir, workDir, indexFile)
+	runGit, err := r.isolatedIndexRunner(ctx, commonDir, workDir, indexFile)
+	if err != nil {
+		return err
+	}
 
 	if _, err := runGit(nil, "read-tree", baseTreeOID); err != nil {
 		return errors.New("не удалось загрузить базовое дерево во временный индекс")
