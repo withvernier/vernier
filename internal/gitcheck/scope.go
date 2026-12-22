@@ -47,6 +47,93 @@ type OverlapDetail struct {
 	Right string
 }
 
+type preparedEntry struct {
+	raw    string
+	folded string
+	trim   string
+	isDir  bool
+}
+
+// PreparedScope holds pre-normalized path entries for repeated overlap checks.
+type PreparedScope struct {
+	entries []preparedEntry
+	hasDir  bool
+}
+
+// PrepareScope normalizes scope paths once (case-folding, NFC Unicode, directory flags)
+// for reuse across multiple overlap checks.
+func PrepareScope(paths []string) PreparedScope {
+	if len(paths) == 0 {
+		return PreparedScope{}
+	}
+	var fold cases.Caser
+	var foldInit bool
+	entries := make([]preparedEntry, len(paths))
+	hasDir := false
+	for i, p := range paths {
+		f := foldAndNormalizePath(p, &fold, &foldInit)
+		isDir := strings.HasSuffix(f, "/")
+		trim := f
+		if isDir {
+			trim = f[:len(f)-1]
+			hasDir = true
+		}
+		entries[i] = preparedEntry{
+			raw:    p,
+			folded: f,
+			trim:   trim,
+			isDir:  isDir,
+		}
+	}
+	return PreparedScope{entries: entries, hasDir: hasDir}
+}
+
+// Empty reports whether the prepared scope contains no paths.
+func (s PreparedScope) Empty() bool {
+	return len(s.entries) == 0
+}
+
+// HasDir reports whether the prepared scope contains any directory path.
+func (s PreparedScope) HasDir() bool {
+	return s.hasDir
+}
+
+// VisitNormalized calls fn for each normalized path entry in declaration order.
+func (s PreparedScope) VisitNormalized(fn func(trim, folded string, isDir bool)) {
+	for _, e := range s.entries {
+		fn(e.trim, e.folded, e.isDir)
+	}
+}
+
+func foldAndNormalizePath(p string, fold *cases.Caser, foldInit *bool) string {
+	hasUpper := false
+	for i := range len(p) {
+		c := p[i]
+		if c >= 0x80 {
+			if !*foldInit {
+				*fold = cases.Fold()
+				*foldInit = true
+			}
+			return norm.NFC.String(fold.String(p))
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return p
+	}
+	b := make([]byte, len(p))
+	for i := range len(p) {
+		c := p[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b)
+}
+
 // ScopesOverlap also detects aliases on case-insensitive, normalization-insensitive volumes.
 // Write permissions themselves always compare exact Git names.
 func ScopesOverlap(a, b []string) bool {
@@ -57,19 +144,28 @@ func ScopesOverlap(a, b []string) bool {
 // overlapping paths (files or directories) between scopes a and b, preserving
 // directory prefix and case/normalization alias semantics.
 func OverlappingPaths(a, b []string) []string {
-	details := OverlapDetails(a, b)
+	return uniqueOverlapPaths(OverlapDetails(a, b))
+}
+
+// OverlappingPreparedPaths returns a deterministic, sorted, deduplicated list of concrete
+// overlapping paths between two pre-normalized scopes.
+func OverlappingPreparedPaths(a, b PreparedScope) []string {
+	return uniqueOverlapPaths(OverlapPreparedDetails(a, b))
+}
+
+func uniqueOverlapPaths(details []OverlapDetail) []string {
 	if len(details) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(details))
+	if len(details) == 1 {
+		return []string{details[0].Path}
+	}
 	out := make([]string, 0, len(details))
 	for _, d := range details {
-		if !seen[d.Path] {
-			seen[d.Path] = true
+		if len(out) == 0 || out[len(out)-1] != d.Path {
 			out = append(out, d.Path)
 		}
 	}
-	slices.Sort(out)
 	return out
 }
 
@@ -79,31 +175,19 @@ func OverlapDetails(a, b []string) []OverlapDetail {
 	if len(a) == 0 || len(b) == 0 {
 		return nil
 	}
-	fold := cases.Fold()
-	type entry struct {
-		raw    string
-		folded string
-		trim   string
-		isDir  bool
+	return OverlapPreparedDetails(PrepareScope(a), PrepareScope(b))
+}
+
+// OverlapPreparedDetails returns deterministic, sorted details for every overlapping pair
+// between two pre-normalized scopes.
+func OverlapPreparedDetails(a, b PreparedScope) []OverlapDetail {
+	if len(a.entries) == 0 || len(b.entries) == 0 {
+		return nil
 	}
-	prepare := func(paths []string) []entry {
-		entries := make([]entry, 0, len(paths))
-		for _, p := range paths {
-			f := norm.NFC.String(fold.String(p))
-			entries = append(entries, entry{
-				raw:    p,
-				folded: f,
-				trim:   strings.TrimSuffix(f, "/"),
-				isDir:  strings.HasSuffix(f, "/"),
-			})
-		}
-		return entries
-	}
-	left, right := prepare(a), prepare(b)
-	seen := make(map[OverlapDetail]bool)
+	var seen map[OverlapDetail]bool
 	var details []OverlapDetail
-	for _, l := range left {
-		for _, r := range right {
+	for _, l := range a.entries {
+		for _, r := range b.entries {
 			var path string
 			switch {
 			case l.folded == r.folded:
@@ -125,21 +209,34 @@ func OverlapDetails(a, b []string) []OverlapDetail {
 				continue
 			}
 			d := OverlapDetail{Path: path, Left: l.raw, Right: r.raw}
+			if len(details) == 0 {
+				details = append(details, d)
+				continue
+			}
+			if seen == nil {
+				if details[0] == d {
+					continue
+				}
+				seen = make(map[OverlapDetail]bool, 4)
+				seen[details[0]] = true
+			}
 			if !seen[d] {
 				seen[d] = true
 				details = append(details, d)
 			}
 		}
 	}
-	slices.SortFunc(details, func(x, y OverlapDetail) int {
-		if x.Path != y.Path {
-			return strings.Compare(x.Path, y.Path)
-		}
-		if x.Left != y.Left {
-			return strings.Compare(x.Left, y.Left)
-		}
-		return strings.Compare(x.Right, y.Right)
-	})
+	if len(details) > 1 {
+		slices.SortFunc(details, func(x, y OverlapDetail) int {
+			if x.Path != y.Path {
+				return strings.Compare(x.Path, y.Path)
+			}
+			if x.Left != y.Left {
+				return strings.Compare(x.Left, y.Left)
+			}
+			return strings.Compare(x.Right, y.Right)
+		})
+	}
 	return details
 }
 
