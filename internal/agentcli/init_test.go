@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -204,7 +205,8 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 	prePushRaw, _ := os.ReadFile(prePushPath)
 	if !strings.Contains(string(prePushRaw), "command -v vrn") ||
 		strings.Contains(string(prePushRaw), "command -v ctx") ||
-		!strings.Contains(string(prePushRaw), "vrn hook --harness git --event pre_push") {
+		!strings.Contains(string(prePushRaw), "vrn hook --harness git --event pre_push") ||
+		strings.Contains(string(prePushRaw), "# BEGIN vernier managed pre-push stdin") {
 		t.Fatalf("unexpected pre-push content: %s", prePushRaw)
 	}
 
@@ -229,4 +231,142 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 			t.Fatalf("expected unchanged from ops.InstallGitHooks, got %+v", a)
 		}
 	}
+}
+
+const prePushPreambleBegin = "# BEGIN vernier managed pre-push stdin"
+
+func verifyPrePushHookPreservesStdin(t *testing.T, initialHook string) {
+	t.Helper()
+	const refLines = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n" +
+		"refs/tags/v0.7.0 1111111111111111111111111111111111111111 refs/tags/v0.7.0 0000000000000000000000000000000000000000\n"
+
+	repo := initTestGitRepoBranch(t, "main")
+	prePushPath := filepath.Join(repo, ".git", "hooks", "pre-push")
+	if err := os.MkdirAll(filepath.Dir(prePushPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prePushPath, []byte(initialHook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := runInit(context.Background(), repo, false, false, true)
+	if err != nil {
+		t.Fatalf("runInit --git-hooks failed: %v", err)
+	}
+	var prePushAction string
+	for _, act := range res["actions"].([]ops.InitAction) {
+		if act.Path == ".git/hooks/pre-push" {
+			prePushAction = act.Action
+		}
+	}
+	if prePushAction != "merge" {
+		t.Fatalf("expected merge action for .git/hooks/pre-push, got %q", prePushAction)
+	}
+
+	raw, err := os.ReadFile(prePushPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), prePushPreambleBegin) || !strings.Contains(string(raw), ops.GitHookBeginMarker) {
+		t.Fatalf("expected preamble and managed block in pre-push:\n%s", raw)
+	}
+
+	// Second init run must be strictly idempotent.
+	res2, err := runInit(context.Background(), repo, false, false, true)
+	if err != nil {
+		t.Fatalf("second runInit --git-hooks failed: %v", err)
+	}
+	for _, act := range res2["actions"].([]ops.InitAction) {
+		if act.Action != "unchanged" {
+			t.Fatalf("expected unchanged on second runInit, got %+v", act)
+		}
+	}
+
+	// Fake vrn binary in PATH that captures its stdin into $OUT_VRN.
+	fakeBin := t.TempDir()
+	fakeVrn := filepath.Join(fakeBin, "vrn")
+	if err := os.WriteFile(fakeVrn, []byte("#!/bin/sh\ncat > \"$OUT_VRN\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	outForeign := filepath.Join(t.TempDir(), "foreign.txt")
+	outVrn := filepath.Join(t.TempDir(), "vrn.txt")
+
+	cmd := exec.Command("/bin/sh", prePushPath, "origin", "https://example.invalid/repo.git")
+	cmd.Dir = repo
+	cmd.Stdin = strings.NewReader(refLines)
+	cmd.Env = []string{
+		"PATH=" + fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TMPDIR=" + tmpDir,
+		"OUT_FOREIGN=" + outForeign,
+		"OUT_VRN=" + outVrn,
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("pre-push hook failed: %v\noutput: %s\nscript:\n%s", err, out, raw)
+	}
+
+	gotForeign, err := os.ReadFile(outForeign)
+	if err != nil {
+		t.Fatalf("read OUT_FOREIGN: %v", err)
+	}
+	gotVrn, err := os.ReadFile(outVrn)
+	if err != nil {
+		t.Fatalf("read OUT_VRN: %v", err)
+	}
+	if string(gotForeign) != refLines {
+		t.Fatalf("foreign hook stdin mismatch:\ngot:  %q\nwant: %q", string(gotForeign), refLines)
+	}
+	if string(gotVrn) != refLines {
+		t.Fatalf("vrn hook stdin mismatch:\ngot:  %q\nwant: %q", string(gotVrn), refLines)
+	}
+
+	leftovers, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("read TMPDIR: %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("expected TMPDIR cleaned up after hook exit, found %d leftover entries", len(leftovers))
+	}
+}
+
+func TestInitGitPrePushPreservesStdinForForeignAndVernierHooks(t *testing.T) {
+	t.Run("foreign_hook_only", func(t *testing.T) {
+		verifyPrePushHookPreservesStdin(t, "#!/bin/sh\ncat > \"$OUT_FOREIGN\"\n")
+	})
+
+	t.Run("upgrade_existing_merged_hook", func(t *testing.T) {
+		legacyMerged := `#!/bin/sh
+cat > "$OUT_FOREIGN"
+
+# BEGIN vernier managed hook
+if command -v vrn >/dev/null 2>&1; then
+  vrn hook --harness git --event pre_push || exit $?
+elif [ -x ./bin/vrn ]; then
+  ./bin/vrn hook --harness git --event pre_push || exit $?
+fi
+# END vernier managed hook
+`
+		verifyPrePushHookPreservesStdin(t, legacyMerged)
+	})
+
+	t.Run("skip_preamble_for_non_posix_shebang", func(t *testing.T) {
+		repo := initTestGitRepoBranch(t, "main")
+		prePushPath := filepath.Join(repo, ".git", "hooks", "pre-push")
+		if err := os.MkdirAll(filepath.Dir(prePushPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(prePushPath, []byte("#!/usr/bin/env python3\nimport sys\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runInit(context.Background(), repo, false, false, true); err != nil {
+			t.Fatalf("runInit --git-hooks failed: %v", err)
+		}
+		raw, err := os.ReadFile(prePushPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), prePushPreambleBegin) {
+			t.Fatalf("non-POSIX pre-push must not receive sh preamble:\n%s", raw)
+		}
+	})
 }
