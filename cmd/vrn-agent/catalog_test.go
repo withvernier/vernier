@@ -85,7 +85,7 @@ func TestAgentOpenSpecDraft(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	plan := cli("plan", task, "-rev", fmt.Sprint(cli("next", task).Rev), "-change", "check-export", "-draft", draft, "-row", "Verify", "-path", "openspec/")
+	plan := cli("plan", task, "-rev", fmt.Sprint(cli("next", task).Rev), "-change", "check-export", "-draft", draft, "-row", "Verify", "-path", "openspec/", "-path", "docs/adr/")
 	if _, err := os.Stat(filepath.Join(repo, "openspec")); !os.IsNotExist(err) {
 		t.Fatal("plan wrote into worktree")
 	}
