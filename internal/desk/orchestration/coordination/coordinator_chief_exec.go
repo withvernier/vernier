@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,12 +17,24 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/desk/riskpath"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
 
 func hasValidCriteriaRows(rows []Criteria) bool {
 	return slices.ContainsFunc(rows, func(r Criteria) bool { return strings.TrimSpace(r.Text) != "" })
+}
+
+func (e *ChiefEngine) taskPrefix() string {
+	if e == nil {
+		return riskpath.DefaultTaskPrefix
+	}
+	return effectiveTaskPrefix(e.app)
+}
+
+func (e *ChiefEngine) resolveTaskID(ctx context.Context, q *dbgen.Queries, ref string) (string, error) {
+	return ResolveChiefTaskIDWithPrefix(ctx, q, ref, e.taskPrefix())
 }
 
 func (e *ChiefEngine) applyDeskCmd(ctx context.Context, q *dbgen.Queries, cmd Command) (ActionResult, error) {
@@ -154,7 +167,7 @@ func (e *ChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, card 
 	if err := e.app.DB.QueryRow(ctx, e.app.StateQuery).Scan(&rawState); err != nil {
 		return nil, "", err
 	}
-	rev, sha, err := resolveUnblockMergeTarget(rawState, repoKey, card, req)
+	rev, sha, err := resolveUnblockMergeTarget(rawState, repoKey, e.taskPrefix(), card, req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -178,12 +191,13 @@ func (e *ChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, card 
 	return nil, fmt.Sprintf("результат влит через штатный A4-гейт (%s -> %s, режим %s, verified=%v)", matched.Source, target, resp.Mode, resp.Verified), nil
 }
 
-func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) (int64, string, error) {
+func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey, taskPrefix string, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) (int64, string, error) {
 	var snap struct {
-		Rev   int64 `json:"rev"`
-		Tasks []struct {
+		Rev        int64  `json:"rev"`
+		TaskPrefix string `json:"task_prefix"`
+		Tasks      []struct {
 			ID     string `json:"id"`
-			Number int    `json:"number"`
+			Number int64  `json:"number"`
 			Parts  []struct {
 				Key, State string
 				Request    int64
@@ -197,12 +211,13 @@ func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card db
 	if sha := strings.TrimSpace(req.SHA); sha != "" {
 		return snap.Rev, sha, nil
 	}
+	prefix := riskpath.NormalizeTaskPrefix(FirstNonEmptyTrimmed(taskPrefix, snap.TaskPrefix))
 	reqID := max(req.ReviewRequestID, req.RequestID)
 	taskRef := FirstNonEmptyTrimmed(req.TaskKey, card.TaskKey)
 	partRef := FirstNonEmptyTrimmed(req.Part, req.PartKey, card.PartKey)
 	var matches []string
 	for _, t := range snap.Tasks {
-		if taskRef != "" && t.ID != taskRef && !strings.EqualFold(fmt.Sprintf("VRN-%d", t.Number), taskRef) {
+		if !matchesTaskRef(t.ID, t.Number, prefix, taskRef) {
 			continue
 		}
 		for _, p := range t.Parts {
@@ -221,6 +236,35 @@ func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card db
 		return snap.Rev, "", deskkit.Problem("Найдено несколько принятых коммитов для задачи; укажите part, sha или review_request_id")
 	}
 	return snap.Rev, "", nil
+}
+
+func matchesTaskRef(taskID string, taskNumber int64, prefix, taskRef string) bool {
+	ref := strings.TrimSpace(taskRef)
+	if ref == "" {
+		return true
+	}
+	if taskID != "" && ref == taskID {
+		return true
+	}
+	if taskNumber <= 0 {
+		return false
+	}
+	n, ok := parseTaskNumberRef(prefix, ref)
+	return ok && n == taskNumber
+}
+
+func parseTaskNumberRef(prefix, raw string) (int64, bool) {
+	ref := strings.TrimSpace(raw)
+	if ref == "" {
+		return 0, false
+	}
+	if n, ok := riskpath.ParseTaskKey(prefix, ref); ok {
+		return n, true
+	}
+	if n, err := strconv.ParseInt(ref, 10, 64); err == nil && n > 0 && strconv.FormatInt(n, 10) == ref {
+		return n, true
+	}
+	return 0, false
 }
 
 func selectIntegrationPlan(plans []gitcheck.Integration, sha, source string) (gitcheck.Integration, error) {
@@ -246,7 +290,7 @@ func selectIntegrationPlan(plans []gitcheck.Integration, sha, source string) (gi
 }
 
 func (e *ChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
-	taskID, err := ResolveChiefTaskID(ctx, q, FirstNonEmptyTrimmed(req.TaskKey, card.TaskKey))
+	taskID, err := e.resolveTaskID(ctx, q, FirstNonEmptyTrimmed(req.TaskKey, card.TaskKey))
 	if err != nil {
 		return nil, "", err
 	}
@@ -317,7 +361,7 @@ func (e *ChiefEngine) routeTriageLinkTask(ctx context.Context, q *dbgen.Queries,
 	if taskRef == "" {
 		return nil, "", deskkit.Problem("Для triage_intake=link_task укажите task_key")
 	}
-	taskID, err := ResolveChiefTaskID(ctx, q, taskRef)
+	taskID, err := e.resolveTaskID(ctx, q, taskRef)
 	if err != nil {
 		return nil, "", err
 	}
@@ -377,7 +421,7 @@ func (e *ChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbgen.Qu
 			return nil, "", deskkit.Problem("Для plan_proposal=plan укажите непустые rows")
 		}
 		taskRef = FirstNonEmptyTrimmed(taskRef, card.TaskKey)
-		taskID, err := ResolveChiefTaskID(ctx, q, taskRef)
+		taskID, err := e.resolveTaskID(ctx, q, taskRef)
 		if err != nil {
 			return nil, "", err
 		}
@@ -399,7 +443,7 @@ func (e *ChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbgen.Qu
 		var taskID string
 		if action != "create_proposal" && taskRef != "" {
 			var err error
-			if taskID, err = ResolveChiefTaskID(ctx, q, taskRef); err != nil {
+			if taskID, err = e.resolveTaskID(ctx, q, taskRef); err != nil {
 				return nil, "", err
 			}
 		}
@@ -416,22 +460,28 @@ func (e *ChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbgen.Qu
 }
 
 func ResolveChiefTaskID(ctx context.Context, q *dbgen.Queries, ref string) (string, error) {
+	return ResolveChiefTaskIDWithPrefix(ctx, q, ref, riskpath.DefaultTaskPrefix)
+}
+
+func ResolveChiefTaskIDWithPrefix(ctx context.Context, q *dbgen.Queries, ref, taskPrefix string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" || deskkit.IsUUID(ref) {
 		return ref, nil
 	}
-	upper := strings.ToUpper(ref)
-	if strings.HasPrefix(upper, "VRN-") {
-		n, err := strconv.ParseInt(strings.TrimPrefix(upper, "VRN-"), 10, 32)
-		if err != nil || n <= 0 {
+	prefix := riskpath.NormalizeTaskPrefix(taskPrefix)
+	if n, ok := parseTaskNumberRef(prefix, ref); ok {
+		if n > math.MaxInt32 {
 			return "", deskkit.Problem(fmt.Sprintf("Некорректный ключ задачи %q", ref))
 		}
 		num := int32(n)
 		id, err := q.SubmitGetTaskIDByNumber(ctx, &num)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", deskkit.Problem(fmt.Sprintf("Задача %s не найдена", upper))
+			return "", deskkit.Problem(fmt.Sprintf("Задача %s не найдена", riskpath.FormatTaskKey(prefix, n)))
 		}
 		return id, err
+	}
+	if strings.HasPrefix(strings.ToUpper(ref), prefix+"-") {
+		return "", deskkit.Problem(fmt.Sprintf("Некорректный ключ задачи %q", ref))
 	}
 	return "", deskkit.Problem(fmt.Sprintf("Некорректный идентификатор задачи %q", ref))
 }
