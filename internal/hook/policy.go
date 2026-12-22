@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 )
 
@@ -155,33 +154,33 @@ func EvaluatePreToolPolicy(in PolicyInput) PolicyDecision {
 	if dec, denied := validatePolicyPhase(in.Phase); denied {
 		return dec
 	}
-	unwrapped, dec, denied := parseAndUnwrapCommand(in.Command)
+	scoped, dec, denied := parseAndUnwrapScopedCommand(in.Command)
 	if denied {
 		return dec
 	}
 	// Invariant 1: Reject dynamic command names and shell bypass builtins fail-closed.
-	if dec, denied := checkDynamicCommands(unwrapped); denied {
+	if dec, denied := checkDynamicCommandsScoped(scoped); denied {
 		return dec
 	}
 	// Invariant 2: Unconditionally deny sensitive file access and embedded secrets in ALL phases.
-	if dec, denied := checkUnwrappedSecrets(in.Command, unwrapped); denied {
+	if dec, denied := checkScopedSecrets(in.Command, scoped, in.WorkDir, in.BoundRoot); denied {
 		return dec
 	}
 	// Invariant 2b: Unconditionally protect harness perimeter (operator ctx commands,
 	// bypass env vars, and harness config/rules/skills/.git/hooks files) in ALL phases.
-	if dec, denied := checkUnwrappedHarnessPerimeter(in.Command, unwrapped); denied {
+	if dec, denied := checkScopedHarnessPerimeter(in.Command, scoped, in.WorkDir, in.BoundRoot); denied {
 		return dec
 	}
 	// Invariant 2c: Chief Coordinator role (VRN_COORDINATOR_ROLE=chief) is strictly read-only fail-closed in all phases.
 	if isChiefCoordinatorRole(in.CoordinatorRole) {
-		return evaluateChiefPolicy(unwrapped)
+		return evaluateChiefPolicyScoped(scoped)
 	}
 	// Invariant 3: Phases spec and review allow strictly read-only commands and vrn-agent.
 	if in.Phase == PhaseSpec || in.Phase == PhaseReview {
-		return evaluateReadOnlyPhasePolicy(in.Phase, unwrapped)
+		return evaluateReadOnlyPhasePolicyScoped(in.Phase, scoped)
 	}
 	// Invariant 4: Phase implement protects contract paths and enforces AllowedPaths write scope.
-	return evaluateImplementPhasePolicy(unwrapped, in.WorkDir, in.BoundRoot, in.AllowedPaths)
+	return evaluateImplementPhasePolicyScoped(scoped, in.WorkDir, in.BoundRoot, in.AllowedPaths)
 }
 
 func validatePolicyPhase(phase Phase) (PolicyDecision, bool) {
@@ -193,20 +192,21 @@ func validatePolicyPhase(phase Phase) (PolicyDecision, bool) {
 	}
 }
 
-func parseAndUnwrapCommand(rawCmd string) ([]ShellCommand, PolicyDecision, bool) {
+func parseAndUnwrapScopedCommand(rawCmd string) ([]scopedCommand, PolicyDecision, bool) {
 	if strings.TrimSpace(rawCmd) == "" {
 		return nil, deny(RuleInvalidCommand, "empty shell command"), true
 	}
-	parsed, err := TokenizeShell(rawCmd)
+	alloc := newScopeIDAlloc()
+	parsed, err := tokenizeShellScoped(rawCmd, 0, alloc)
 	if err != nil {
 		return nil, deny(RuleInvalidCommand, err.Error()), true
 	}
 	if len(parsed) == 0 {
 		return nil, deny(RuleInvalidCommand, "no command parsed"), true
 	}
-	unwrapped := make([]ShellCommand, 0, len(parsed))
-	for _, cmd := range parsed {
-		expanded, err := UnwrapCommand(cmd)
+	unwrapped := make([]scopedCommand, 0, len(parsed))
+	for _, sc := range parsed {
+		expanded, err := unwrapScopedCommand(sc, 0, alloc)
 		if err != nil {
 			return nil, deny(RuleInvalidCommand, err.Error()), true
 		}
@@ -218,12 +218,42 @@ func parseAndUnwrapCommand(rawCmd string) ([]ShellCommand, PolicyDecision, bool)
 	return unwrapped, PolicyDecision{}, false
 }
 
-func checkDynamicCommands(unwrapped []ShellCommand) (PolicyDecision, bool) {
-	for _, cmd := range unwrapped {
-		if len(cmd.Args) == 0 {
+func parseAndUnwrapScopedForOperatorCtx(rawCmd string) ([]scopedCommand, string, bool) {
+	alloc := newScopeIDAlloc()
+	parsed, err := tokenizeShellScoped(rawCmd, 0, alloc)
+	if err != nil {
+		return nil, fmt.Sprintf("не удалось разобрать shell-команду (%v); выполнение отклонено fail-closed", err), true
+	}
+	if len(parsed) == 0 {
+		return nil, "не удалось выделить shell-команду; выполнение отклонено fail-closed", true
+	}
+	unwrapped := make([]scopedCommand, 0, len(parsed))
+	for _, sc := range parsed {
+		expanded, err := unwrapScopedCommand(sc, 0, alloc)
+		if err != nil {
+			return nil, fmt.Sprintf("не удалось развернуть обёртку shell-команды (%v); выполнение отклонено fail-closed", err), true
+		}
+		unwrapped = append(unwrapped, expanded...)
+	}
+	return unwrapped, "", false
+}
+
+func extractShellCommands(scoped []scopedCommand) []ShellCommand {
+	out := make([]ShellCommand, 0, len(scoped))
+	for _, sc := range scoped {
+		if !sc.isDirInit {
+			out = append(out, sc.cmd)
+		}
+	}
+	return out
+}
+
+func checkDynamicCommandsScoped(scoped []scopedCommand) (PolicyDecision, bool) {
+	for _, sc := range scoped {
+		if sc.isDirInit || len(sc.cmd.Args) == 0 {
 			continue
 		}
-		prog := cmd.Args[0]
+		prog := sc.cmd.Args[0]
 		if strings.ContainsAny(prog, "$`") {
 			return deny(RuleDynamicCommand, fmt.Sprintf("dynamic command name %q is not allowed", prog)), true
 		}
@@ -234,143 +264,116 @@ func checkDynamicCommands(unwrapped []ShellCommand) (PolicyDecision, bool) {
 	return PolicyDecision{}, false
 }
 
-func checkUnwrappedHarnessPerimeter(rawCmd string, unwrapped []ShellCommand) (PolicyDecision, bool) {
-	if reason, blocked := checkHarnessBypassEnv(rawCmd, unwrapped); blocked {
+func checkScopedSecrets(rawCmd string, scoped []scopedCommand, workDir, boundRoot string) (PolicyDecision, bool) {
+	tracker := newDirScopeTracker(workDir, boundRoot)
+	for _, sc := range scoped {
+		tracker.syncScope(sc.scopePath)
+		if sc.isDirInit {
+			tracker.current().applyWrapperDirs(sc.wrapperDirs)
+			continue
+		}
+		cmdState := tracker.current().clone()
+		cmdState.applyWrapperDirs(sc.wrapperDirs)
+		if dir := cmdState.checkDir(); dir != "" {
+			if m, blocked := checkCommandSecretsWithDir(sc.cmd, dir, cmdState.chroot); blocked {
+				return deny(RuleSecretReadDenied, m.Reason), true
+			}
+		}
+		if isDirChangeCommand(sc.cmd) && len(sc.wrapperDirs) == 0 {
+			tracker.current().applyDirChange(sc.cmd.Args)
+		}
+	}
+	return checkUnwrappedSecrets(rawCmd, extractShellCommands(scoped))
+}
+
+func checkScopedHarnessPerimeter(rawCmd string, scoped []scopedCommand, workDir, boundRoot string) (PolicyDecision, bool) {
+	if reason, blocked := checkHarnessBypassEnv(rawCmd, extractShellCommands(scoped)); blocked {
 		return deny(RuleHarnessPerimeterDenied, reason), true
 	}
-	for _, cmd := range unwrapped {
-		if reason, blocked := checkCommandHarnessPerimeter(cmd); blocked {
-			return deny(RuleHarnessPerimeterDenied, reason), true
-		}
+	if reason, blocked := checkScopedHarnessPerimeterCommands(scoped, workDir, boundRoot); blocked {
+		return deny(RuleHarnessPerimeterDenied, reason), true
 	}
 	return PolicyDecision{}, false
 }
 
-func evaluateChiefPolicy(unwrapped []ShellCommand) PolicyDecision {
-	for _, cmd := range unwrapped {
-		if ok, reason := isChiefReadOnlyCommand(cmd); !ok {
+func checkScopedHarnessPerimeterCommands(scoped []scopedCommand, workDir, boundRoot string) (string, bool) {
+	tracker := newDirScopeTracker(workDir, boundRoot)
+	for _, sc := range scoped {
+		tracker.syncScope(sc.scopePath)
+		if sc.isDirInit {
+			tracker.current().applyWrapperDirs(sc.wrapperDirs)
+			continue
+		}
+		if reason, blocked := checkCommandHarnessPerimeter(sc.cmd); blocked {
+			return reason, true
+		}
+		cmdState := tracker.current().clone()
+		cmdState.applyWrapperDirs(sc.wrapperDirs)
+		if dir := cmdState.checkDir(); dir != "" || cmdState.chroot {
+			if reason, blocked := checkCommandHarnessPerimeterWithDir(sc.cmd, dir, cmdState.chroot); blocked {
+				return reason, true
+			}
+		}
+		if isDirChangeCommand(sc.cmd) && len(sc.wrapperDirs) == 0 {
+			tracker.current().applyDirChange(sc.cmd.Args)
+		}
+	}
+	return "", false
+}
+
+func evaluateChiefPolicyScoped(scoped []scopedCommand) PolicyDecision {
+	for _, sc := range scoped {
+		if sc.isDirInit {
+			continue
+		}
+		if ok, reason := isChiefReadOnlyCommand(sc.cmd); !ok {
 			return deny(RuleChiefReadOnly, "VRN_COORDINATOR_ROLE=chief: "+reason)
 		}
 	}
 	return allow("read-only command allowed for chief coordinator")
 }
 
-func evaluateReadOnlyPhasePolicy(phase Phase, unwrapped []ShellCommand) PolicyDecision {
-	for _, cmd := range unwrapped {
-		if ok, reason := isReadOnlyCommand(cmd); !ok {
+func evaluateReadOnlyPhasePolicyScoped(phase Phase, scoped []scopedCommand) PolicyDecision {
+	for _, sc := range scoped {
+		if sc.isDirInit {
+			continue
+		}
+		if ok, reason := isReadOnlyCommand(sc.cmd); !ok {
 			return deny(RulePhaseReadOnly, reason)
 		}
 	}
 	return allow("read-only command allowed in " + string(phase) + " phase")
 }
 
-type dirStackEntry struct {
-	dir     string
-	unknown bool
-}
-
-type shellDirState struct {
-	boundRoot, effectiveDir string
-	stack                   []dirStackEntry
-	unknown                 bool
-	savedSub                *shellDirState
-}
-
-func newShellDirState(workDir, boundRoot string) shellDirState {
-	wd, br := strings.TrimSpace(workDir), strings.TrimSpace(boundRoot)
-	if br == "" {
-		br = wd
-	} else if wd == "" {
-		wd = br
-	}
-	if br != "" {
-		br, wd = filepath.Clean(br), filepath.Clean(wd)
-	}
-	return shellDirState{boundRoot: br, effectiveDir: wd}
-}
-
-func (s *shellDirState) applyDirChange(args []string) {
-	base := path.Base(args[0])
-	if base == "popd" {
-		if len(args) > 1 || len(s.stack) == 0 {
-			s.unknown = true
-			return
+func evaluateImplementPhasePolicyScoped(scoped []scopedCommand, workDir, boundRoot string, allowedPaths []string) PolicyDecision {
+	tracker := newDirScopeTracker(workDir, boundRoot)
+	for _, sc := range scoped {
+		tracker.syncScope(sc.scopePath)
+		if sc.isDirInit {
+			tracker.current().applyWrapperDirs(sc.wrapperDirs)
+			continue
 		}
-		top := s.stack[len(s.stack)-1]
-		s.stack, s.effectiveDir, s.unknown = s.stack[:len(s.stack)-1], top.dir, top.unknown
-		return
-	}
-	if base == "pushd" {
-		s.stack = append(s.stack, dirStackEntry{dir: s.effectiveDir, unknown: s.unknown})
-	}
-	var pos []string
-	endOpts := false
-	for _, a := range args[1:] {
-		if !endOpts && a == "--" {
-			endOpts = true
-		} else if !endOpts && len(a) > 1 && (a[0] == '-' || a[0] == '+') {
-			if a != "-L" && a != "-P" && a != "-e" && a != "-@" {
-				s.unknown = true
-				return
-			}
-		} else {
-			pos = append(pos, a)
-		}
-	}
-	if len(pos) != 1 || pos[0] == "-" {
-		s.unknown = true
-		return
-	}
-	s.cdTo(pos[0])
-}
-
-func (s *shellDirState) cdTo(target string) {
-	norm := NormalizeTokenPath(strings.TrimSpace(target))
-	if norm == "" || norm == "~" || strings.HasPrefix(norm, "~/") || strings.ContainsAny(norm, "$`\x00") {
-		s.unknown = true
-		return
-	}
-	if strings.HasPrefix(norm, "/") {
-		s.effectiveDir, s.unknown = filepath.Clean(norm), false
-		return
-	}
-	if s.unknown {
-		return
-	}
-	if s.boundRoot != "" {
-		s.effectiveDir = filepath.Clean(filepath.Join(s.effectiveDir, filepath.FromSlash(norm)))
-		return
-	}
-	if joined := path.Clean(path.Join(s.effectiveDir, norm)); joined == "." {
-		s.effectiveDir = ""
-	} else {
-		s.effectiveDir = joined
-	}
-}
-
-func evaluateImplementPhasePolicy(unwrapped []ShellCommand, workDir, boundRoot string, allowedPaths []string) PolicyDecision {
-	dirState := newShellDirState(workDir, boundRoot)
-	for _, cmd := range unwrapped {
-		if !cmd.HasSubshell && dirState.savedSub != nil {
-			dirState = *dirState.savedSub
-		}
-		if len(cmd.Args) > 0 && (path.Base(cmd.Args[0]) == "cd" || path.Base(cmd.Args[0]) == "pushd" || path.Base(cmd.Args[0]) == "popd") {
-			if len(cmd.Redirections) > 0 {
-				if dec, denied := checkImplementWrites(cmd, dirState, allowedPaths); denied {
+		cmdState := tracker.current().clone()
+		cmdState.applyWrapperDirs(sc.wrapperDirs)
+		if isDirChangeCommand(sc.cmd) {
+			if len(sc.cmd.Redirections) > 0 {
+				if dec, denied := checkImplementWrites(sc.cmd, cmdState, allowedPaths); denied {
 					return dec
 				}
 			}
-			if cmd.HasSubshell && dirState.savedSub == nil {
-				snap := dirState
-				snap.savedSub = nil
-				snap.stack = append([]dirStackEntry(nil), dirState.stack...)
-				dirState.savedSub = &snap
+			if cmdState.chroot {
+				return deny(RuleWriteScopeDenied, "sudo chroot (-R/--chroot) is not allowed in implement phase")
 			}
-			dirState.applyDirChange(cmd.Args)
+			if len(sc.wrapperDirs) == 0 {
+				tracker.current().applyDirChange(sc.cmd.Args)
+			}
 			continue
 		}
-		if dec, denied := checkImplementWrites(cmd, dirState, allowedPaths); denied {
+		if dec, denied := checkImplementWrites(sc.cmd, cmdState, allowedPaths); denied {
 			return dec
+		}
+		if cmdState.chroot {
+			return deny(RuleWriteScopeDenied, "sudo chroot (-R/--chroot) is not allowed in implement phase")
 		}
 	}
 	return allow("command allowed in implement phase")
@@ -501,25 +504,11 @@ func CheckOperatorCtxCommand(rawCmd string) (string, bool) {
 	if reason, blocked := checkHarnessBypassEnv(rawCmd, nil); blocked {
 		return reason, true
 	}
-	parsed, err := TokenizeShell(rawCmd)
-	if err != nil {
-		return fmt.Sprintf("не удалось разобрать shell-команду (%v); выполнение отклонено fail-closed", err), true
+	scoped, reason, blocked := parseAndUnwrapScopedForOperatorCtx(rawCmd)
+	if blocked {
+		return reason, true
 	}
-	if len(parsed) == 0 {
-		return "не удалось выделить shell-команду; выполнение отклонено fail-closed", true
-	}
-	for _, cmd := range parsed {
-		expanded, err := UnwrapCommand(cmd)
-		if err != nil {
-			return fmt.Sprintf("не удалось развернуть обёртку shell-команды (%v); выполнение отклонено fail-closed", err), true
-		}
-		for _, sub := range expanded {
-			if reason, blocked := checkCommandHarnessPerimeter(sub); blocked {
-				return reason, true
-			}
-		}
-	}
-	return "", false
+	return checkScopedHarnessPerimeterCommands(scoped, "", "")
 }
 
 func checkOperatorCtxShellCommand(cmd ShellCommand) (string, bool) {
