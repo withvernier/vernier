@@ -13,7 +13,7 @@ import {
   isConflictError,
   isMergeBatchLimitError,
 } from "./commands";
-import { executeDeskDecision } from "./decision-refresh";
+import { executeDeskDecisionWithOutcome } from "./decision-refresh";
 import type { DeskInboxItem } from "./types";
 
 const DEFAULT_ACTION_ERROR = "Ошибка отправки команды";
@@ -141,7 +141,7 @@ async function executeLiveDecision(
   };
   const getCommandStatus = deps.getCommandStatus;
   const postMergeBatch = deps.postMergeBatch;
-  const outcome = await executeDeskDecision(
+  const outcome = await executeDeskDecisionWithOutcome(
     {
       targets,
       verdict,

@@ -57,7 +57,7 @@ function decisionContext(snapshot: StateSnapshot, item: DeskInboxItem): string |
   return JSON.stringify(normalizeContextValue([scope, thread]));
 }
 
-export async function executeDeskDecision(
+export async function executeDeskDecisionWithOutcome(
   input: Decision,
   snapshot?: StateSnapshot,
 ): Promise<DecideItemsBatchOutcome> {
@@ -82,4 +82,12 @@ export async function executeDeskDecision(
     // A changed Rev needs a new command_id. This call cannot recursively retry.
     return executeDecideItemsBatchWithOutcome({ ...input, initialRev: rev });
   }
+}
+
+export async function executeDeskDecision(
+  input: Decision,
+  snapshot?: StateSnapshot,
+): Promise<number> {
+  const outcome = await executeDeskDecisionWithOutcome(input, snapshot);
+  return outcome.rev;
 }
