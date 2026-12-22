@@ -1,9 +1,13 @@
 import { getState } from "@/api/generated/desk";
 import type { StateSnapshot } from "@/api/generated/model";
-import { executeDecideItemsBatch, isConflictError } from "./commands";
+import {
+  type DecideItemsBatchOutcome,
+  executeDecideItemsBatchWithOutcome,
+  isConflictError,
+} from "./commands";
 import type { DeskInboxItem, RawDeskData } from "./types";
 
-type Decision = Parameters<typeof executeDecideItemsBatch>[0];
+type Decision = Parameters<typeof executeDecideItemsBatchWithOutcome>[0];
 
 function normalizeContextValue(value: unknown): unknown {
   if (value === null || value === undefined) return null;
@@ -53,9 +57,12 @@ function decisionContext(snapshot: StateSnapshot, item: DeskInboxItem): string |
   return JSON.stringify(normalizeContextValue([scope, thread]));
 }
 
-export async function executeDeskDecision(input: Decision, snapshot?: StateSnapshot) {
+export async function executeDeskDecision(
+  input: Decision,
+  snapshot?: StateSnapshot,
+): Promise<DecideItemsBatchOutcome> {
   try {
-    return await executeDecideItemsBatch(input);
+    return await executeDecideItemsBatchWithOutcome(input);
   } catch (error) {
     if (!snapshot || input.verdict !== "approved" || input.targets.length !== 1 ||
         !isConflictError(error) || !(error instanceof Error) ||
@@ -73,6 +80,6 @@ export async function executeDeskDecision(input: Decision, snapshot?: StateSnaps
         decisionContext(fresh, item) !== original) throw error;
 
     // A changed Rev needs a new command_id. This call cannot recursively retry.
-    return executeDecideItemsBatch({ ...input, initialRev: rev });
+    return executeDecideItemsBatchWithOutcome({ ...input, initialRev: rev });
   }
 }

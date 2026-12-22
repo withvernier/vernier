@@ -7,7 +7,12 @@ import type {
   MergeBatchRequest,
   StateSnapshot,
 } from "@/api/generated/model";
-import { isAbortError, isConflictError, type DeskMergeRequest } from "./commands";
+import {
+  type DeskMergeRequest,
+  isAbortError,
+  isConflictError,
+  isMergeBatchLimitError,
+} from "./commands";
 import { executeDeskDecision } from "./decision-refresh";
 import type { DeskInboxItem } from "./types";
 
@@ -123,7 +128,12 @@ async function executeLiveDecision(
   verdict: DecideVerdict,
   reason?: string,
   options?: DecideItemsOptions,
-): Promise<{ nextRev: number; sawExplicitMergeRev: boolean }> {
+): Promise<{
+  nextRev: number;
+  sawExplicitMergeRev: boolean;
+  verified?: boolean;
+  cleanupWarnings?: string[];
+}> {
   let sawExplicitMergeRev = false;
   const trackRev = <T,>(res: T): T => {
     if (hasExplicitRev(res)) sawExplicitMergeRev = true;
@@ -131,7 +141,7 @@ async function executeLiveDecision(
   };
   const getCommandStatus = deps.getCommandStatus;
   const postMergeBatch = deps.postMergeBatch;
-  const nextRev = await executeDeskDecision(
+  const outcome = await executeDeskDecision(
     {
       targets,
       verdict,
@@ -155,7 +165,12 @@ async function executeLiveDecision(
     },
     deps.snapshot,
   );
-  return { nextRev, sawExplicitMergeRev };
+  return {
+    nextRev: outcome.rev,
+    sawExplicitMergeRev,
+    verified: outcome.verified,
+    cleanupWarnings: outcome.cleanupWarnings,
+  };
 }
 
 async function invalidateAfterDecision(
@@ -217,6 +232,36 @@ function formatFailureTitle(verdict: DecideVerdict, allProposals: boolean): stri
   return allProposals ? "Не удалось отклонить предложение" : "Не удалось вернуть на доработку";
 }
 
+function notifyDecisionSuccess(
+  notify: DeskToastNotifier,
+  targetCount: number,
+  verdict: DecideVerdict,
+  allProposals: boolean,
+  verified?: boolean,
+  cleanupWarnings?: string[],
+): void {
+  if (verdict !== "approved") {
+    notify.success(formatReturnSuccessToast(targetCount, allProposals));
+    return;
+  }
+  const warnings = cleanupWarnings ?? [];
+  if (verified === false) {
+    const description =
+      warnings.length > 0
+        ? `Финальная проверка Git ещё не подтверждена — не повторяйте слияние. Предупреждения очистки: ${warnings.join("; ")}`
+        : "Изменения применены, но финальная проверка Git ещё не подтверждена. Не повторяйте слияние — дождитесь обновления статуса или проверьте целевую ветку.";
+    notify.warning(`Слияние применено, проверка Git не подтверждена (${targetCount})`, { description });
+    return;
+  }
+  if (warnings.length > 0) {
+    notify.warning(`Слияние применено с предупреждениями очистки (${targetCount})`, {
+      description: `Не удалось завершить очистку worktree/ветки: ${warnings.join("; ")}`,
+    });
+    return;
+  }
+  notify.success(`Подтверждено в vrn-desk (${targetCount})`);
+}
+
 async function handleDecisionError(
   deps: RunDecideItemsDeps,
   targets: DeskInboxItem[],
@@ -226,7 +271,9 @@ async function handleDecisionError(
   err: unknown,
 ): Promise<void> {
   const msg = formatMutationError(err);
-  await deps.invalidateAll();
+  if (!isMergeBatchLimitError(err)) {
+    await deps.invalidateAll();
+  }
   if (isConflictError(err)) {
     notifyConflictError(notify, targets.length, allProposals, msg);
     return;
@@ -255,7 +302,7 @@ export async function runDecideItems(
   }
 
   try {
-    const { nextRev, sawExplicitMergeRev } = await executeLiveDecision(
+    const { nextRev, sawExplicitMergeRev, verified, cleanupWarnings } = await executeLiveDecision(
       deps,
       targets,
       verdict,
@@ -264,11 +311,7 @@ export async function runDecideItems(
     );
     clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
     await invalidateAfterDecision(deps, targets, nextRev, sawExplicitMergeRev);
-    notify.success(
-      verdict === "approved"
-        ? `Подтверждено в vrn-desk (${targets.length})`
-        : formatReturnSuccessToast(targets.length, allProposals),
-    );
+    notifyDecisionSuccess(notify, targets.length, verdict, allProposals, verified, cleanupWarnings);
     return true;
   } catch (err) {
     if (isAbortError(err) || deps.signal?.aborted) return false;

@@ -317,7 +317,46 @@ function buildReturnMergeCommand(params: {
   });
 }
 
-const MAX_ATOMIC_MERGE_BATCH_ITEMS = 24;
+export const MAX_ATOMIC_MERGE_BATCH_ITEMS = 24;
+
+export class MergeBatchLimitError extends Error {
+  constructor(count: number, limit = MAX_ATOMIC_MERGE_BATCH_ITEMS) {
+    super(`Превышен лимит пакетного слияния: выбрано ${count} веток (максимум ${limit}). Выберите не более ${limit} веток и повторите слияние.`);
+    this.name = "MergeBatchLimitError";
+  }
+}
+
+export function isMergeBatchLimitError(err: unknown): boolean {
+  return err instanceof MergeBatchLimitError || (err instanceof Error && err.name === "MergeBatchLimitError");
+}
+
+export interface DecideItemsBatchOutcome {
+  rev: number;
+  verified?: boolean;
+  cleanupWarnings?: string[];
+}
+
+function sharedMergeTargetHeader(targets: DeskInboxItem[]) {
+  if (targets.length < 2) return null;
+  const first = targets[0]?.liveRef?.merge;
+  const repo = first?.repo?.trim() ?? "";
+  const target = first?.target?.trim() ?? "";
+  const targetHead = first?.targetHead?.trim() ?? "";
+  return repo && target && targetHead
+    ? { repo, target, targetHead, updateCheckout: Boolean(first?.updateCheckout) }
+    : null;
+}
+
+function hasSharedMergeTargetHead(targets: DeskInboxItem[]): boolean {
+  const header = sharedMergeTargetHeader(targets);
+  return Boolean(
+    header &&
+      targets.every((item) => {
+        const m = item.liveRef?.merge;
+        return (m?.repo?.trim() ?? "") === header.repo && (m?.target?.trim() ?? "") === header.target && (m?.targetHead?.trim() ?? "") === header.targetHead;
+      }),
+  );
+}
 
 function isCompatibleBatchMergeItem(
   item: DeskInboxItem,
@@ -345,16 +384,9 @@ export function canUseAtomicMergeBatch(
   targets: DeskInboxItem[],
   verdict: "approved" | "returned",
 ): boolean {
-  if (verdict !== "approved" || targets.length < 2 || targets.length > MAX_ATOMIC_MERGE_BATCH_ITEMS) {
-    return false;
-  }
-  const first = targets[0]?.liveRef?.merge;
-  if (!first) return false;
-  const repo = first.repo?.trim() ?? "";
-  const target = first.target?.trim() ?? "";
-  const targetHead = first.targetHead?.trim() ?? "";
-  if (!repo || !target || !targetHead) return false;
-  const expected = { repo, target, targetHead, updateCheckout: Boolean(first.updateCheckout) };
+  if (verdict !== "approved" || targets.length > MAX_ATOMIC_MERGE_BATCH_ITEMS) return false;
+  const expected = sharedMergeTargetHeader(targets);
+  if (!expected) return false;
   const seenSources = new Set<string>();
   return targets.every((item) => isCompatibleBatchMergeItem(item, expected, seenSources));
 }
@@ -413,24 +445,46 @@ export interface ExecuteDecideItemsBatchParams {
   signal?: AbortSignal;
 }
 
+function pushUniqueWarning(list: string[], raw: unknown, source?: string): void {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return;
+  const entry = source ? `${source}: ${text}` : text;
+  if (!list.includes(entry)) list.push(entry);
+}
+
+function extractMergeOutcome(res: unknown, fallbackSource?: string): { verified?: boolean; cleanupWarnings: string[] } {
+  if (!res || typeof res !== "object") return { cleanupWarnings: [] };
+  const r = res as Record<string, unknown>;
+  const verified = typeof r.verified === "boolean" ? r.verified : undefined;
+  const cleanupWarnings: string[] = [];
+  pushUniqueWarning(cleanupWarnings, r.cleanup_warning, fallbackSource);
+  const items = Array.isArray(r.mergedItems) ? r.mergedItems : Array.isArray(r.merged_items) ? r.merged_items : [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const src = typeof rec.source === "string" ? rec.source.trim() : "";
+    pushUniqueWarning(cleanupWarnings, rec.cleanup_warning, src || undefined);
+  }
+  return { verified, cleanupWarnings };
+}
+
+function buildBatchOutcome(rev: number, verified?: boolean, cleanupWarnings?: string[]): DecideItemsBatchOutcome {
+  return {
+    rev,
+    ...(verified !== undefined ? { verified } : {}),
+    ...(cleanupWarnings && cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
+  };
+}
+
 async function executeSingleDecideItem(
   item: DeskInboxItem,
   curRev: number,
   params: ExecuteDecideItemsBatchParams,
-): Promise<number> {
+): Promise<DecideItemsBatchOutcome> {
   const {
-    verdict,
-    reason,
-    defaultRepo,
-    cleanupWorktree = false,
-    diffComments,
-    backgroundMerge = true,
-    postAction,
-    postMerge,
-    getCommandStatus: fetchCommandStatus,
-    pollIntervalMs,
-    pollTimeoutMs,
-    signal,
+    verdict, reason, defaultRepo, cleanupWorktree = false, diffComments,
+    backgroundMerge = true, postAction, postMerge,
+    getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal,
   } = params;
   if (item.liveRef?.merge) {
     if (verdict === "approved") {
@@ -449,12 +503,13 @@ async function executeSingleDecideItem(
         pollTimeoutMs,
         signal,
       });
-      return nextRevFromResponse(res, curRev);
+      const { verified, cleanupWarnings } = extractMergeOutcome(res, item.liveRef.merge.source?.trim() || undefined);
+      return buildBatchOutcome(nextRevFromResponse(res, curRev), verified, cleanupWarnings);
     }
     const res = await postAction(
       buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }),
     );
-    return nextRevFromResponse(res, curRev);
+    return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.requestId) {
     const res = await postAction(
@@ -467,7 +522,7 @@ async function executeSingleDecideItem(
         diff_comments: verdict === "returned" && diffComments?.length ? diffComments : undefined,
       }),
     );
-    return nextRevFromResponse(res, curRev);
+    return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.critical && item.liveRef?.letterId) {
     if (verdict === "returned" && !reason?.trim()) {
@@ -487,7 +542,7 @@ async function executeSingleDecideItem(
         confirm_l3: true,
       }),
     );
-    return nextRevFromResponse(res, curRev);
+    return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.letterId) {
     const res = await postAction(
@@ -500,30 +555,41 @@ async function executeSingleDecideItem(
         Rev: curRev,
       }),
     );
-    return nextRevFromResponse(res, curRev);
+    return { rev: nextRevFromResponse(res, curRev) };
   }
   throw new Error(
     `Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`,
   );
 }
 
-export async function executeDecideItemsBatch(
+export async function executeDecideItemsBatchWithOutcome(
   params: ExecuteDecideItemsBatchParams,
-): Promise<number> {
+): Promise<DecideItemsBatchOutcome> {
   const { targets, verdict, initialRev, cleanupWorktree = false, postMergeBatch } = params;
+  if (verdict === "approved" && targets.length > MAX_ATOMIC_MERGE_BATCH_ITEMS && hasSharedMergeTargetHead(targets)) {
+    throw new MergeBatchLimitError(targets.length);
+  }
   let curRev = initialRev;
   if (postMergeBatch && canUseAtomicMergeBatch(targets, verdict)) {
-    const req = buildTaskMergeBatchRequest({
-      targets,
-      rev: curRev,
-      cleanupWorktree,
-    });
+    const req = buildTaskMergeBatchRequest({ targets, rev: curRev, cleanupWorktree });
     const res = await postMergeBatch(req);
-    curRev = nextRevFromResponse(res, curRev);
-    return curRev;
+    const { verified, cleanupWarnings } = extractMergeOutcome(res);
+    return buildBatchOutcome(nextRevFromResponse(res, curRev), verified, cleanupWarnings);
   }
+  let verified: boolean | undefined;
+  const cleanupWarnings: string[] = [];
   for (const item of targets) {
-    curRev = await executeSingleDecideItem(item, curRev, params);
+    const step = await executeSingleDecideItem(item, curRev, params);
+    curRev = step.rev;
+    if (step.verified === false) verified = false;
+    else if (step.verified === true && verified === undefined) verified = true;
+    for (const warning of step.cleanupWarnings ?? []) {
+      if (!cleanupWarnings.includes(warning)) cleanupWarnings.push(warning);
+    }
   }
-  return curRev;
+  return buildBatchOutcome(curRev, verified, cleanupWarnings);
+}
+
+export async function executeDecideItemsBatch(params: ExecuteDecideItemsBatchParams): Promise<number> {
+  return (await executeDecideItemsBatchWithOutcome(params)).rev;
 }
