@@ -82,6 +82,8 @@ func TestCountBlockingWarningsExcludesInformationalCodes(t *testing.T) {
 	warnings := []openspec.PlanPreflightWarning{
 		{Code: SharedCheckScenarioCode, Part: "R1", Path: "suite"},
 		{Code: SharedDirectoryReservationCode, Part: "R2", Path: "tests/"},
+		{Code: openspec.OversizedPlanPartCode, Part: "R1", Path: "internal/desk/a.go", FileCount: 8},
+		{Code: openspec.MixedPartConcernsCode, Part: "R1", Path: "internal/desk/a.go"},
 		{Code: "git_history_unavailable", Part: "R1", Path: ""},
 		{Code: "ghost_path_typo", Part: "R1", Path: "missing.go"},
 		{Code: "erosion_headroom_low", Part: "R2", Path: "large.go"},
@@ -90,11 +92,14 @@ func TestCountBlockingWarningsExcludesInformationalCodes(t *testing.T) {
 	if got := CountBlockingWarnings(warnings); got != 4 {
 		t.Fatalf("CountBlockingWarnings = %d, want 4", got)
 	}
-	infoOnly := warnings[:2]
+	infoOnly := warnings[:4]
 	if got := CountBlockingWarnings(infoOnly); got != 0 {
 		t.Fatalf("CountBlockingWarnings(informational only) = %d, want 0", got)
 	}
-	if IsInformationalWarning("directory_missing_trailing_slash") || !IsInformationalWarning(SharedDirectoryReservationCode) {
+	if IsInformationalWarning("directory_missing_trailing_slash") ||
+		!IsInformationalWarning(SharedDirectoryReservationCode) ||
+		!IsInformationalWarning(openspec.OversizedPlanPartCode) ||
+		!IsInformationalWarning(openspec.MixedPartConcernsCode) {
 		t.Fatal("unexpected IsInformationalWarning classification")
 	}
 }
