@@ -22,10 +22,7 @@ const (
 	maxFrictionItems      = 25
 )
 
-var (
-	commitTaskKeyRE        = regexp.MustCompile(`(?i)\bVRN-[1-9][0-9]*\b`)
-	genericCommitTaskKeyRE = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-)
+var commitTaskKeyRE = regexp.MustCompile(`(?i)\bVRN-([1-9][0-9]*)\b`)
 
 // ActivityTimelineOptions configures project-specific task prefix and target branch for timeline reads.
 type ActivityTimelineOptions struct {
@@ -127,7 +124,7 @@ func ParseGitLogOutput(raw string, fromTS, toTS int64) []ActivityTimelineCommit 
 	return ParseGitLogOutputWithPrefix(raw, fromTS, toTS, "")
 }
 
-// ParseGitLogOutputWithPrefix parses git log output within [fromTS, toTS], prioritizing taskPrefix keys.
+// ParseGitLogOutputWithPrefix parses git log output within [fromTS, toTS], extracting only taskPrefix keys.
 func ParseGitLogOutputWithPrefix(raw string, fromTS, toTS int64, taskPrefix string) []ActivityTimelineCommit {
 	prefixRE := commitTaskKeyMatcher(taskPrefix)
 	commits := []ActivityTimelineCommit{}
@@ -181,19 +178,40 @@ func commitTaskKeyMatcher(taskPrefix string) *regexp.Regexp {
 	if prefix == riskpath.DefaultTaskPrefix {
 		return commitTaskKeyRE
 	}
-	return regexp.MustCompile(`(?i)\b` + prefix + `-[1-9][0-9]*\b`)
+	return regexp.MustCompile(`(?i)\b` + prefix + `-([1-9][0-9]*)\b`)
 }
 
 func extractCommitTaskKey(subject string, prefixRE *regexp.Regexp) string {
-	if prefixRE != nil {
-		if match := prefixRE.FindString(subject); match != "" {
-			return strings.ToUpper(match)
+	if prefixRE == nil {
+		return ""
+	}
+	for _, match := range prefixRE.FindAllStringSubmatch(subject, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if n, err := strconv.ParseInt(match[1], 10, 32); err == nil && n > 0 {
+			return strings.ToUpper(match[0])
 		}
 	}
-	if match := genericCommitTaskKeyRE.FindString(subject); match != "" {
-		return strings.ToUpper(match)
-	}
 	return ""
+}
+
+func gitLogTargetRefs(target string) []string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return []string{"refs/heads/main", "HEAD"}
+	}
+	if strings.HasPrefix(target, "-") {
+		return nil
+	}
+	if target == "HEAD" || strings.HasPrefix(target, "refs/") || isGitRevExpression(target) {
+		return []string{target}
+	}
+	return []string{"refs/heads/" + target, target}
+}
+
+func isGitRevExpression(ref string) bool {
+	return strings.Contains(ref, "..") || strings.ContainsAny(ref, "^~:@")
 }
 
 // ReadMainGitCommits fetches commits from main (falling back to HEAD) in [from, to].
@@ -210,12 +228,9 @@ func ReadGitCommits(ctx context.Context, repoPath string, from, to time.Time, op
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	refs := []string{"main", "HEAD"}
-	if target := strings.TrimSpace(opts.TargetBranch); target != "" {
-		if strings.HasPrefix(target, "-") {
-			return []ActivityTimelineCommit{}
-		}
-		refs = []string{target}
+	refs := gitLogTargetRefs(opts.TargetBranch)
+	if len(refs) == 0 {
+		return []ActivityTimelineCommit{}
 	}
 
 	sinceArg := fmt.Sprintf("--since=%d", from.Unix())

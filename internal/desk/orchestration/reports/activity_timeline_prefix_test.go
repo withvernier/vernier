@@ -23,7 +23,7 @@ func TestParseGitLogOutputWithPrefixPrioritizesProjectPrefixAndSupportsGenericKe
 		t.Fatalf("len(commits) = %d, want 5 (%+v)", len(commits), commits)
 	}
 
-	wantTasks := []string{"APP-102", "APP-103", "APP-104", "VRN-101", ""}
+	wantTasks := []string{"APP-102", "APP-103", "APP-104", "", ""}
 	for i, want := range wantTasks {
 		if commits[i].Task != want {
 			t.Errorf("commits[%d] (%q): task = %q, want %q", i, commits[i].Subject, commits[i].Task, want)
@@ -33,16 +33,64 @@ func TestParseGitLogOutputWithPrefixPrioritizesProjectPrefixAndSupportsGenericKe
 		t.Errorf("commits[1] should be marked as merge")
 	}
 
-	// Default / empty prefix still extracts both VRN and non-VRN uppercase task keys.
+	// Default / empty prefix extracts only VRN keys and ignores other project prefixes.
 	defaultCommits := reports.ParseGitLogOutput(raw, 1000, 2000)
 	if len(defaultCommits) != 5 {
 		t.Fatalf("len(defaultCommits) = %d, want 5", len(defaultCommits))
 	}
-	if defaultCommits[0].Task != "APP-102" {
-		t.Errorf("defaultCommits[0].Task = %q, want APP-102", defaultCommits[0].Task)
+	if defaultCommits[0].Task != "" {
+		t.Errorf("defaultCommits[0].Task = %q, want empty for non-VRN key", defaultCommits[0].Task)
 	}
 	if defaultCommits[2].Task != "VRN-101" {
-		t.Errorf("defaultCommits[2].Task = %q, want VRN-101 (project default VRN has priority)", defaultCommits[2].Task)
+		t.Errorf("defaultCommits[2].Task = %q, want VRN-101 (project default VRN matches)", defaultCommits[2].Task)
+	}
+	if defaultCommits[3].Task != "VRN-101" {
+		t.Errorf("defaultCommits[3].Task = %q, want VRN-101", defaultCommits[3].Task)
+	}
+}
+
+func TestParseGitLogOutputWithPrefixIgnoresStandardsAndOtherPrefixes(t *testing.T) {
+	cases := []struct {
+		subject string
+		wantAPP string
+		wantVRN string
+	}{
+		{"fix UTF-8 encoding", "", ""},
+		{"fix utf-8 encoding", "", ""},
+		{"ISO-8601 dates", "", ""},
+		{"SHA-256 digest", "", ""},
+		{"TLS-1 handshake", "", ""},
+		{"RFC-9110 headers", "", ""},
+		{"HTTP-2 push", "", ""},
+		{"APP-2147483648 overflow", "", ""},
+		{"fix UTF-8 for APP-24", "APP-24", ""},
+		{"fix UTF-8 for VRN-24", "", "VRN-24"},
+	}
+
+	var b strings.Builder
+	for i, tc := range cases {
+		fmt.Fprintf(&b, "%040x\x1f%d\x1fparent0\x1f%s\n", i+1, 1100+i, tc.subject)
+	}
+	raw := b.String()
+
+	appCommits := reports.ParseGitLogOutputWithPrefix(raw, 1000, 2000, "APP")
+	if len(appCommits) != len(cases) {
+		t.Fatalf("len(appCommits) = %d, want %d", len(appCommits), len(cases))
+	}
+	for i, tc := range cases {
+		if appCommits[i].Task != tc.wantAPP {
+			t.Errorf("APP %q: task = %q, want %q", tc.subject, appCommits[i].Task, tc.wantAPP)
+		}
+	}
+
+	vrnCommits := reports.ParseGitLogOutput(raw, 1000, 2000)
+	if len(vrnCommits) != len(cases) {
+		t.Fatalf("len(vrnCommits) = %d, want %d", len(vrnCommits), len(cases))
+	}
+	for i, tc := range cases {
+		if vrnCommits[i].Task != tc.wantVRN {
+			t.Errorf("VRN %q: task = %q, want %q", tc.subject, vrnCommits[i].Task, tc.wantVRN)
+		}
 	}
 }
 
@@ -78,7 +126,7 @@ func TestReadGitCommitsRespectsTargetBranchAndDefaultFallback(t *testing.T) {
 	if len(mainFallback) != 2 {
 		t.Fatalf("main fallback len = %d, want 2 (%+v)", len(mainFallback), mainFallback)
 	}
-	assertCommitTasks(t, mainFallback, []string{"VRN-101", "APP-102"})
+	assertCommitTasks(t, mainFallback, []string{"", "APP-102"})
 
 	// Rename main -> trunk while HEAD remains on release.
 	runGit("branch", "-m", "main", "trunk")
@@ -91,7 +139,7 @@ func TestReadGitCommitsRespectsTargetBranchAndDefaultFallback(t *testing.T) {
 	if len(trunkCommits) != 2 {
 		t.Fatalf("trunk len = %d, want 2 (%+v)", len(trunkCommits), trunkCommits)
 	}
-	assertCommitTasks(t, trunkCommits, []string{"VRN-101", "APP-102"})
+	assertCommitTasks(t, trunkCommits, []string{"", "APP-102"})
 	for _, c := range trunkCommits {
 		if strings.Contains(c.Subject, "APP-103") {
 			t.Errorf("trunk history must not include release-only commit %+v", c)
@@ -106,7 +154,7 @@ func TestReadGitCommitsRespectsTargetBranchAndDefaultFallback(t *testing.T) {
 	if len(releaseCommits) != 3 {
 		t.Fatalf("release len = %d, want 3 (%+v)", len(releaseCommits), releaseCommits)
 	}
-	assertCommitTasks(t, releaseCommits, []string{"VRN-101", "APP-102", "APP-103"})
+	assertCommitTasks(t, releaseCommits, []string{"", "APP-102", "APP-103"})
 
 	// Empty targetBranch without main falls back to HEAD (release, 3 commits).
 	headFallback := reports.ReadGitCommits(ctx, dir, from, to, reports.ActivityTimelineOptions{
@@ -115,7 +163,7 @@ func TestReadGitCommitsRespectsTargetBranchAndDefaultFallback(t *testing.T) {
 	if len(headFallback) != 3 {
 		t.Fatalf("HEAD fallback len = %d, want 3 (%+v)", len(headFallback), headFallback)
 	}
-	assertCommitTasks(t, headFallback, []string{"VRN-101", "APP-102", "APP-103"})
+	assertCommitTasks(t, headFallback, []string{"", "APP-102", "APP-103"})
 
 	// Missing explicit targetBranch does not silently fall back to HEAD or main.
 	missingCommits := reports.ReadGitCommits(ctx, dir, from, to, reports.ActivityTimelineOptions{
@@ -124,6 +172,54 @@ func TestReadGitCommitsRespectsTargetBranchAndDefaultFallback(t *testing.T) {
 	})
 	if len(missingCommits) != 0 {
 		t.Fatalf("missing targetBranch len = %d, want 0 (%+v)", len(missingCommits), missingCommits)
+	}
+}
+
+func TestReadGitCommitsPrefersLocalBranchOverSameNameTag(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", append([]string{
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", "user.email=test@example.invalid",
+			"-c", "commit.gpgSign=false",
+		}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit("init", "--template=", "-b", "release")
+	runGit("commit", "--allow-empty", "-m", "APP-1 base")
+	firstSHA := runGit("rev-parse", "HEAD")
+	runGit("commit", "--allow-empty", "-m", "APP-2 new")
+	// Lightweight tag with the same name as the branch pointing to the older commit.
+	runGit("tag", "--no-sign", "release", "HEAD~1")
+
+	from := time.Now().UTC().Add(-time.Hour)
+	to := time.Now().UTC().Add(time.Hour)
+
+	for _, ref := range []string{"release", "refs/heads/release", "HEAD"} {
+		commits := reports.ReadGitCommits(ctx, dir, from, to, reports.ActivityTimelineOptions{
+			TaskPrefix:   "APP",
+			TargetBranch: ref,
+		})
+		if len(commits) != 2 {
+			t.Fatalf("ref %q: len(commits) = %d, want 2 (%+v)", ref, len(commits), commits)
+		}
+		assertCommitTasks(t, commits, []string{"APP-1", "APP-2"})
+	}
+
+	shaCommits := reports.ReadGitCommits(ctx, dir, from, to, reports.ActivityTimelineOptions{
+		TaskPrefix:   "APP",
+		TargetBranch: firstSHA,
+	})
+	if len(shaCommits) != 1 || shaCommits[0].Task != "APP-1" {
+		t.Fatalf("SHA ref %q: got %+v, want single APP-1 commit", firstSHA, shaCommits)
 	}
 }
 
