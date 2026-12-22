@@ -18,6 +18,21 @@ import (
 	"vernier/internal/gitcheck"
 )
 
+type remoteModeCtxKey struct{}
+
+// WithRemoteMode marks ctx as executing under remote server mode, disabling sync_checkout.
+func WithRemoteMode(ctx context.Context, remote bool) context.Context {
+	return context.WithValue(ctx, remoteModeCtxKey{}, remote)
+}
+
+func isRemoteMode(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	remote, _ := ctx.Value(remoteModeCtxKey{}).(bool)
+	return remote
+}
+
 type ProjectBranchItem = project.ProjectBranchItem
 
 // ProjectBranchActiveRun describes an active work run targeting a branch other than active_branch.
@@ -318,7 +333,12 @@ func (a *Service) PostProjectBranch(ctx context.Context, rawBody []byte) (Projec
 	var synced bool
 	var skipReason, checkoutBranch string
 	if req.SyncCheckout {
-		synced, skipReason, checkoutBranch = project.TrySyncMainCheckout(ctx, repo.Path, req.Branch)
+		if isRemoteMode(ctx) {
+			skipReason = "remote_mode_disabled"
+			checkoutBranch, _ = project.InspectCheckout(ctx, repo.Path)
+		} else {
+			synced, skipReason, checkoutBranch = project.TrySyncMainCheckout(ctx, repo.Path, req.Branch)
+		}
 	} else {
 		checkoutBranch, _ = project.InspectCheckout(ctx, repo.Path)
 	}

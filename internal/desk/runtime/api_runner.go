@@ -4,11 +4,34 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/deskkit"
 )
+
+// RunnerRemotePolicy restricts which runner presets may be launched in remote mode.
+type RunnerRemotePolicy struct {
+	Remote          bool
+	AllowedBinaries []string
+}
+
+type runnerRemotePolicyCtxKey struct{}
+
+// WithRunnerRemotePolicy attaches RunnerRemotePolicy to ctx.
+func WithRunnerRemotePolicy(ctx context.Context, policy RunnerRemotePolicy) context.Context {
+	return context.WithValue(ctx, runnerRemotePolicyCtxKey{}, policy)
+}
+
+func runnerRemotePolicyFromContext(ctx context.Context) RunnerRemotePolicy {
+	if ctx == nil {
+		return RunnerRemotePolicy{}
+	}
+	p, _ := ctx.Value(runnerRemotePolicyCtxKey{}).(RunnerRemotePolicy)
+	return p
+}
 
 // RunnersListResponse is returned by GET /api/runners.
 type RunnersListResponse struct {
@@ -82,6 +105,12 @@ func RegisterRunnerAPI(api huma.API, service RunnerService, host string) {
 		SkipValidateBody: true,
 		Errors:           errs,
 	}, func(ctx context.Context, in *runnerLaunchInput) (*runnerSessionOutput, error) {
+		if policy := runnerRemotePolicyFromContext(ctx); policy.Remote {
+			preset := strings.ToLower(strings.TrimSpace(in.Body.Preset))
+			if err := coordinator.ValidateRunnerBinaryAllowlist(preset, policy.AllowedBinaries); err != nil {
+				return nil, huma.Error403Forbidden(err.Error())
+			}
+		}
 		sess, err := service.Launch(ctx, host, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)

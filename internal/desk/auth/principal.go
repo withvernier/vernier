@@ -69,11 +69,21 @@ func (a *Credentials) EnsureAuth(root string) {
 				a.connectorToken = tok
 			}
 		}
+		if envAgent := strings.TrimSpace(os.Getenv(AgentTokenEnvVar)); envAgent != "" {
+			a.agentToken = envAgent
+		} else if root != "" {
+			if tok, err := loadOrCreateTokenFile(filepath.Join(root, AgentTokenFileName)); err == nil {
+				a.agentToken = tok
+			}
+		}
 		if a.operatorToken == "" {
 			a.operatorToken = RandomHexToken(32)
 		}
 		if a.connectorToken == "" {
 			a.connectorToken = RandomHexToken(32)
+		}
+		if a.agentToken == "" {
+			a.agentToken = RandomHexToken(32)
 		}
 		a.sessionSecret = deriveSessionSecret(a.operatorToken)
 	})
@@ -89,6 +99,31 @@ func (a *Credentials) OperatorToken() string {
 func (a *Credentials) ConnectorToken() string {
 
 	return a.connectorToken
+}
+
+// AgentToken returns the per-instance agent bearer token (from VRN_AGENT_TOKEN or $DATA_DIR/agent.token).
+func (a *Credentials) AgentToken() string {
+	return a.agentToken
+}
+
+// SetServerConfig updates the runtime server perimeter configuration for this Desk instance.
+func (a *Credentials) SetServerConfig(cfg ServerConfig) {
+	a.cfgMu.Lock()
+	a.serverCfg = cfg
+	a.cfgMu.Unlock()
+}
+
+// ServerConfig returns the active server perimeter configuration.
+func (a *Credentials) ServerConfig() ServerConfig {
+	a.cfgMu.RLock()
+	cfg := a.serverCfg
+	a.cfgMu.RUnlock()
+	return cfg
+}
+
+// IsRemote reports whether this Desk instance is running in remote server mode.
+func (a *Credentials) IsRemote() bool {
+	return a.ServerConfig().IsRemote()
 }
 
 func (a *Credentials) ExpectedSessionCookie(host string) string {
@@ -127,7 +162,8 @@ func (a *Credentials) HasValidOperatorSessionCookie(r *http.Request, host string
 }
 
 func (a *Credentials) IssueOperatorSessionCookie(w http.ResponseWriter, r *http.Request, host string) {
-	if r.Host != host {
+	cfg := a.ServerConfig()
+	if !strings.EqualFold(EffectiveHost(r, cfg), strings.TrimSpace(host)) {
 		return
 	}
 	expected := a.ExpectedSessionCookie(host)
@@ -135,11 +171,13 @@ func (a *Credentials) IssueOperatorSessionCookie(w http.ResponseWriter, r *http.
 	if c, err := r.Cookie(cookieName); err == nil && constantTimeEqual(c.Value, expected) {
 		return
 	}
+	secure := IsRequestHTTPS(r, cfg)
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    expected,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
 	if cookieName != OperatorSessionCookieName {
@@ -150,6 +188,7 @@ func (a *Credentials) IssueOperatorSessionCookie(w http.ResponseWriter, r *http.
 			Value:    expected,
 			Path:     "/",
 			HttpOnly: true,
+			Secure:   secure,
 			SameSite: http.SameSiteStrictMode,
 		})
 	}
@@ -162,31 +201,48 @@ func constantTimeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+func (a *Credentials) resolveBearerPrincipal(r *http.Request) (deskkit.Principal, bool) {
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if authz == "" {
+		return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}, false
+	}
+	scheme, tok, ok := strings.Cut(authz, " ")
+	tok = strings.TrimSpace(tok)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
+		return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}, true
+	}
+	if constantTimeEqual(tok, a.operatorToken) {
+		return deskkit.Principal{Role: RoleOperator, ID: "operator:token"}, true
+	}
+	if constantTimeEqual(tok, a.agentToken) {
+		return deskkit.Principal{Role: RoleAgent, ID: "agent:token"}, true
+	}
+	if constantTimeEqual(tok, a.connectorToken) {
+		return deskkit.Principal{Role: RoleConnector, ID: "connector:token"}, true
+	}
+	return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}, true
+}
+
 // ResolvePrincipal computes the caller's role strictly from verified transport credentials.
 // Client-declared X-VRN-Actor NEVER grants operator or connector privileges.
 func (a *Credentials) ResolvePrincipal(r *http.Request, host string) deskkit.Principal {
-
 	path := r.URL.Path
+	remote := a.IsRemote()
 
-	// Loopback /mcp is strictly agent-scoped (read-only + quarantine sdd_propose_note).
+	// Loopback /mcp is agent-scoped in local mode; remote mode requires a verified Bearer token.
 	if path == "/mcp" {
-		return deskkit.Principal{Role: RoleAgent, ID: "agent:mcp"}
-	}
-
-	// 1. Bearer token authentication (operator.token or connector.token).
-	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
-		scheme, tok, ok := strings.Cut(authz, " ")
-		tok = strings.TrimSpace(tok)
-		if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
-			return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}
+		if !remote {
+			return deskkit.Principal{Role: RoleAgent, ID: "agent:mcp"}
 		}
-		if constantTimeEqual(tok, a.operatorToken) {
-			return deskkit.Principal{Role: RoleOperator, ID: "operator:token"}
-		}
-		if constantTimeEqual(tok, a.connectorToken) {
-			return deskkit.Principal{Role: RoleConnector, ID: "connector:token"}
+		if p, hasAuthz := a.resolveBearerPrincipal(r); hasAuthz {
+			return p
 		}
 		return deskkit.Principal{Role: RoleUnknown, ID: "unknown"}
+	}
+
+	// 1. Bearer token authentication (operator.token, agent.token / VRN_AGENT_TOKEN, or connector.token).
+	if p, hasAuthz := a.resolveBearerPrincipal(r); hasAuthz {
+		return p
 	}
 
 	// 2. Browser HttpOnly SameSite=Strict session cookie bound to host (port-scoped with legacy fallback).
@@ -209,8 +265,8 @@ func (a *Credentials) ResolvePrincipal(r *http.Request, host string) deskkit.Pri
 		return deskkit.Principal{Role: RoleOperator, ID: "operator:session"}
 	}
 
-	// 3. Local agent CLI / hooks explicitly identifying as agent (restricted to agent allowlist & public projection).
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-VRN-Actor")), "agent") {
+	// 3. Local agent CLI / hooks explicitly identifying as agent (forbidden in remote mode).
+	if !remote && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-VRN-Actor")), "agent") {
 		if r.Header.Get("X-VRN-Desk") == "1" {
 			return deskkit.Principal{Role: RoleAgent, ID: "agent:local"}
 		}
@@ -221,9 +277,11 @@ func (a *Credentials) ResolvePrincipal(r *http.Request, host string) deskkit.Pri
 }
 
 type Credentials struct {
-	authOnce                      sync.Once
-	operatorToken, connectorToken string
-	sessionSecret                 []byte
+	authOnce                                  sync.Once
+	cfgMu                                     sync.RWMutex
+	serverCfg                                 ServerConfig
+	operatorToken, connectorToken, agentToken string
+	sessionSecret                             []byte
 }
 
 func (a *Credentials) SessionSecret() []byte { return bytes.Clone(a.sessionSecret) }

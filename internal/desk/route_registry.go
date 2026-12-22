@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"vernier/internal/desk/auth"
@@ -48,7 +49,8 @@ func isLongRunningWriteRoute(method, path string) bool {
 }
 
 func operationResponseTimeout(a *App, path string) time.Duration {
-	switch routes.StripProjectAPIPrefix(path) {
+	normalized := routes.StripProjectAPIPrefix(path)
+	switch normalized {
 	case "/api/coordinator/chief/wake":
 		return max(longRunningWriteTimeout, coord.ChiefRecoveryBudget(a.coordination().CoordinatorEngine().ExecutionConfig()))
 	case "/api/coordinator/journal/digest":
@@ -57,7 +59,12 @@ func operationResponseTimeout(a *App, path string) time.Duration {
 		return synchronousIntakeJobBudget(a.coordination().CoordinatorEngine().ExecutionConfig().IntakeExecutionTimeout()) + 15*time.Second
 	case "/api/git/merge", "/api/git/merge-batch":
 		return mergeResponseTimeout(a)
+	case "/api/rag/reindex":
+		return 10 * time.Minute
 	default:
+		if routes.IsCoordinatorRunnerDryRunRoute(normalized) {
+			return 2 * time.Minute
+		}
 		return longRunningWriteTimeout
 	}
 }
@@ -68,6 +75,9 @@ func mergeResponseTimeout(a *App) time.Duration {
 
 func writeDeadlineMiddleware(a *App, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(routes.WithWriteDeadlineExtender(r.Context(), func(d time.Duration) error {
+			return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
+		}))
 		if isLongRunningWriteRoute(r.Method, r.URL.Path) {
 			var deadline time.Time
 			if timeout := operationResponseTimeout(a, r.URL.Path); timeout > 0 {
@@ -100,6 +110,23 @@ const (
 func principalFromContext(ctx context.Context) Principal {
 	return Principal(deskkit.PrincipalFromContext(ctx))
 }
+
+type ServerMode = auth.ServerMode
+type ServerConfig = auth.ServerConfig
+
+const (
+	ModeLocal  = auth.ModeLocal
+	ModeRemote = auth.ModeRemote
+)
+
+func ParseServerMode(raw string) (ServerMode, error) { return auth.ParseServerMode(raw) }
+func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	return auth.ParseTrustedProxies(raw)
+}
+func NormalizePublicURL(raw string) (string, string, error) { return auth.NormalizePublicURL(raw) }
+func ParseCSVList(raw string) []string                      { return auth.ParseCSVList(raw) }
+func ConfigureServer(a *App, cfg ServerConfig)              { credentials(a).SetServerConfig(cfg) }
+func AgentToken(a *App) string                              { return credentials(a).AgentToken() }
 
 const operatorSessionCookieName = auth.OperatorSessionCookieName
 

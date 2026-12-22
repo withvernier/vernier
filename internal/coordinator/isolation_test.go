@@ -72,6 +72,73 @@ func TestIsolationCommand(t *testing.T) {
 	}
 }
 
+func TestIsolationWorktreeGitCommonDirMount(t *testing.T) {
+	repoDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{
+			"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+			"-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+		}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repoDir, "init", "--template=", "-b", "main")
+	runGit(repoDir, "commit", "--allow-empty", "-m", "init")
+
+	wtBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtDir := filepath.Join(wtBase, "wt-1")
+	runGit(repoDir, "worktree", "add", "-b", "feat/wt-1", wtDir)
+
+	commonDir := filepath.Join(repoDir, ".git")
+	for _, access := range []string{"rw", "ro"} {
+		p := Isolation{Image: "test:1", CPUs: 2, MemoryMiB: 512, Network: "none", Access: access}
+		argv, err := p.dockerArgs(wtDir, "sol", "test-wt", []string{"status"})
+		if err != nil {
+			t.Fatalf("dockerArgs(%s): %v", access, err)
+		}
+		wantMount := "type=bind,src=" + commonDir + ",dst=" + commonDir + ",bind-recursive=disabled"
+		if access == "ro" {
+			wantMount += ",readonly"
+		}
+		found := false
+		for _, arg := range argv {
+			if arg == wantMount {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("access=%s missing git-common-dir mount %q in argv=%v", access, wantMount, argv)
+		}
+	}
+
+	// Tampered .git pointer targeting a non-git directory must fail closed.
+	fakeWT, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	notGitDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeWT, ".git"), []byte("gitdir: "+notGitDir+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := Isolation{Image: "test:1", CPUs: 1, MemoryMiB: 256, Network: "none", Access: "rw"}
+	if _, err := p.dockerArgs(fakeWT, "sol", "bad-wt", nil); err == nil {
+		t.Fatal("expected tampered .git pointer to non-git directory to fail closed")
+	}
+}
+
 func TestIsolationDockerSmoke(t *testing.T) {
 	image := os.Getenv("VRN_TEST_ISOLATION_IMAGE")
 	var binary string

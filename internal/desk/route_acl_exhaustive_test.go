@@ -193,3 +193,109 @@ func TestProdAndHarnessShareAgentAllowedActionsAndSecurityHeaders(t *testing.T) 
 		t.Fatalf("X-VRN-UI-Version = %q, want %q", rec.Header().Get("X-VRN-UI-Version"), uiVersion)
 	}
 }
+
+func TestRemoteModeSecurityPerimeterAndCapabilities(t *testing.T) {
+	const host = "desk.example.com"
+	proxies, err := ParseTrustedProxies("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{project: "project"}
+	defer app.Close()
+	ConfigureServer(app, ServerConfig{
+		Mode:                  ModeRemote,
+		PublicOrigin:          "https://" + host,
+		TrustedProxies:        proxies,
+		RunnerAllowedBinaries: []string{"claude"},
+	})
+	h := app.Handler(host)
+
+	doReq := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:8791"+path, strings.NewReader(body))
+		req.RemoteAddr = "10.1.2.3:4567"
+		req.Header.Set("X-Forwarded-Host", host)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. GET / must NEVER auto-issue ctx_operator_session cookie in remote mode.
+	rootRec := doReq(http.MethodGet, "/", "", nil)
+	if rootRec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", rootRec.Code)
+	}
+	if len(rootRec.Result().Cookies()) != 0 {
+		t.Fatalf("remote GET / must not set session cookies, got %+v", rootRec.Result().Cookies())
+	}
+
+	// 2. GET /api/capabilities returns remote capabilities for unauthenticated and operator callers.
+	capRec := doReq(http.MethodGet, "/api/capabilities", "", nil)
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/capabilities = %d body=%s", capRec.Code, capRec.Body.String())
+	}
+	var caps routes.CapabilitiesResponse
+	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if caps.Mode != "remote" || caps.LocalWorkspaceTools || caps.CanManageRunners || caps.CanBackup || caps.SyncCheckoutEnabled || !caps.AuthRequired || caps.AuthProviders == nil {
+		t.Fatalf("unexpected remote unauth capabilities: %+v", caps)
+	}
+	capOpRec := doReq(http.MethodGet, "/api/capabilities", "", map[string]string{
+		"Authorization": "Bearer " + app.OperatorToken(),
+	})
+	if capOpRec.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/capabilities = %d", capOpRec.Code)
+	}
+	var opCaps routes.CapabilitiesResponse
+	if err := json.Unmarshal(capOpRec.Body.Bytes(), &opCaps); err != nil || !opCaps.CanBackup {
+		t.Fatalf("expected operator can_backup=true, got %+v (err=%v)", opCaps, err)
+	}
+
+	// 3. GET /metrics requires RoleOperator in remote mode.
+	if r := doReq(http.MethodGet, "/metrics", "", nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("remote unauth GET /metrics = %d, want 401", r.Code)
+	}
+	if r := doReq(http.MethodGet, "/metrics", "", map[string]string{"Authorization": "Bearer " + AgentToken(app)}); r.Code != http.StatusForbidden {
+		t.Fatalf("remote agent GET /metrics = %d, want 403", r.Code)
+	}
+	if r := doReq(http.MethodGet, "/metrics", "", map[string]string{"Authorization": "Bearer " + app.OperatorToken()}); r.Code != http.StatusOK {
+		t.Fatalf("remote operator GET /metrics = %d, want 200", r.Code)
+	}
+
+	// 4. Tokenless /mcp and X-VRN-Actor: agent are blocked; agent Bearer works on /mcp.
+	if r := doReq(http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("remote unauth /mcp = %d, want 401", r.Code)
+	}
+	if r := doReq(http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, map[string]string{
+		"Authorization": "Bearer " + AgentToken(app),
+	}); r.Code != http.StatusOK {
+		t.Fatalf("remote agent bearer /mcp = %d body=%s", r.Code, r.Body.String())
+	}
+	if r := doReq(http.MethodGet, "/api/openapi.json", "", map[string]string{
+		"X-VRN-Desk":  "1",
+		"X-VRN-Actor": "agent",
+	}); r.Code != http.StatusForbidden {
+		t.Fatalf("remote tokenless X-VRN-Actor: agent = %d, want 403", r.Code)
+	}
+
+	// 5. RCE surface blocked in remote mode: arbitrary runner binary, non-allowlisted runner launch, workspace editor/mac.
+	opHeaders := map[string]string{
+		"Authorization": "Bearer " + app.OperatorToken(),
+		"Content-Type":  "application/json",
+		"Origin":        "https://" + host,
+	}
+	if r := doReq(http.MethodPut, "/api/coordinator/runners", `{"profiles":{"evil":{"binary":"/bin/sh"}}}`, opHeaders); r.Code != http.StatusForbidden {
+		t.Fatalf("remote arbitrary runner PUT = %d, want 403 body=%s", r.Code, r.Body.String())
+	}
+	if r := doReq(http.MethodPost, "/api/runners/launch", `{"task":"VRN-1","part":"R1","preset":"codex"}`, opHeaders); r.Code != http.StatusForbidden {
+		t.Fatalf("remote non-allowlisted runner launch = %d, want 403 body=%s", r.Code, r.Body.String())
+	}
+	if r := doReq(http.MethodPost, "/api/workspace", `{"task":1,"action":"editor"}`, opHeaders); r.Code != http.StatusForbidden && r.Code != http.StatusConflict {
+		// Note: without active repo in this unit app, branchesFor(a).ActiveRepo() returns Conflict before workspace.Execute.
+		t.Fatalf("remote workspace editor = %d, want 403/409 body=%s", r.Code, r.Body.String())
+	}
+}

@@ -10,6 +10,21 @@ import (
 	"vernier/internal/gitcheck"
 )
 
+type remoteModeCtxKey struct{}
+
+// WithRemoteMode marks ctx as executing under remote server mode.
+func WithRemoteMode(ctx context.Context, remote bool) context.Context {
+	return context.WithValue(ctx, remoteModeCtxKey{}, remote)
+}
+
+func isRemoteMode(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	remote, _ := ctx.Value(remoteModeCtxKey{}).(bool)
+	return remote
+}
+
 // Service owns the preview processes for one open Desk instance.
 type Service struct{ previews workspacePreviews }
 
@@ -24,14 +39,22 @@ type ProjectContext struct {
 
 func (a *Service) Execute(ctx context.Context, project ProjectContext, repo gitcheck.Repository, in Action) (Response, error) {
 	out := Response{Rows: []workspaceRow{}}
+	remote := isRemoteMode(ctx)
+	if remote && (in.Action == "editor" || in.Action == "mac") {
+		return out, deskkit.Forbidden("Локальные действия хоста (editor, mac) отключены в удалённом режиме сервера.")
+	}
 	runs, err := project.Queries.WorkspaceRuns(ctx, &in.Task)
 	if err != nil {
 		return out, deskkit.ServiceUnavailable("Не удалось получить запуски задачи", err)
 	}
 	cfg, cfgErr := coordinator.LoadWorkspaceSettings(project.ConfigDir, project.Project)
 	out.ConfigError = cfgErr != nil
-	out.Editors = workspaceEditors(cfg.Editor)
-	out.MacTools = workspaceMacTools()
+	if remote {
+		out.Editors = []workspaceEditor{}
+	} else {
+		out.Editors = workspaceEditors(cfg.Editor)
+		out.MacTools = workspaceMacTools()
+	}
 	out.Preview = len(cfg.Preview) > 0
 	entries, err := repo.ListWorktrees(ctx)
 	if err != nil {
@@ -105,10 +128,16 @@ func (a *Service) performWorkspaceAction(ctx context.Context, in workspaceAction
 	}
 	switch in.Action {
 	case "mac":
+		if isRemoteMode(ctx) {
+			return deskkit.Forbidden("Локальные действия хоста (editor, mac) отключены в удалённом режиме сервера.")
+		}
 		if err := runMacWorkspaceTool(ctx, options.MacTools, in.Editor, root); err != nil {
 			return deskkit.UnprocessableEntity("Не удалось выполнить действие macOS. Обновите список приложений и проверьте доступ к папке.", err)
 		}
 	case "editor":
+		if isRemoteMode(ctx) {
+			return deskkit.Forbidden("Локальные действия хоста (editor, mac) отключены в удалённом режиме сервера.")
+		}
 		if err := openWorkspaceEditor(options.Editors, in.Editor, root); err != nil {
 			return deskkit.UnprocessableEntity("Не удалось открыть редактор. Проверьте установку или выберите другой.", err)
 		}

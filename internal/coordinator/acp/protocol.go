@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -313,10 +314,46 @@ func CancelledPermission() PermissionResponse {
 	}
 }
 
+// TrustedMCPOriginsEnvVar names the comma-separated allowlist of trusted HTTPS MCP origins.
+const TrustedMCPOriginsEnvVar = "VRN_TRUSTED_MCP_ORIGINS"
+
+// MCPValidationOptions configures non-loopback trusted HTTPS MCP origins for INV-005.
+type MCPValidationOptions struct {
+	TrustedOrigins []string
+}
+
+// ParseTrustedMCPOrigins parses a comma-separated list of HTTPS MCP origins.
+func ParseTrustedMCPOrigins(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// TrustedMCPOriginsFromEnv reads VRN_TRUSTED_MCP_ORIGINS from the process environment.
+func TrustedMCPOriginsFromEnv() []string {
+	return ParseTrustedMCPOrigins(os.Getenv(TrustedMCPOriginsEnvVar))
+}
+
 // ValidateReadOnlyMCPServers verifies that every configured MCP server is marked
-// ReadOnly without write scopes, and uses either a secret-free local stdio process
-// or a strictly loopback HTTP/SSE endpoint.
+// ReadOnly without write scopes, and uses a secret-free local stdio process, a
+// loopback HTTP/SSE endpoint, or an explicitly allowlisted HTTPS origin.
 func ValidateReadOnlyMCPServers(servers []MCPServerConfig) error {
+	return ValidateReadOnlyMCPServersWithOptions(servers, MCPValidationOptions{
+		TrustedOrigins: TrustedMCPOriginsFromEnv(),
+	})
+}
+
+// ValidateReadOnlyMCPServersWithOptions validates read-only MCP servers using explicit options.
+func ValidateReadOnlyMCPServersWithOptions(servers []MCPServerConfig, opts MCPValidationOptions) error {
+	allowedOrigins := normalizeTrustedHTTPSOrigins(opts.TrustedOrigins)
 	for i, srv := range servers {
 		name := strings.TrimSpace(srv.Name)
 		if name == "" {
@@ -336,7 +373,7 @@ func ValidateReadOnlyMCPServers(servers []MCPServerConfig) error {
 		}
 		switch {
 		case srvType == "http" || srvType == "sse" || (srvType == "" && rawURL != ""):
-			if err := validateLoopbackMCPURL(name, rawURL, srv.Headers); err != nil {
+			if err := validateLoopbackMCPURL(name, rawURL, srv.Headers, allowedOrigins); err != nil {
 				return err
 			}
 		case srvType == "" || srvType == "stdio":
@@ -353,7 +390,7 @@ func ValidateReadOnlyMCPServers(servers []MCPServerConfig) error {
 	return nil
 }
 
-func validateLoopbackMCPURL(name, rawURL string, headers []EnvVar) error {
+func validateLoopbackMCPURL(name, rawURL string, headers []EnvVar, allowedHTTPSOrigins map[string]bool) error {
 	u, err := url.Parse(rawURL)
 	if rawURL == "" || err != nil {
 		return fmt.Errorf("acp mcp server %q: invalid url: %v", name, err)
@@ -363,9 +400,19 @@ func validateLoopbackMCPURL(name, rawURL string, headers []EnvVar) error {
 		return fmt.Errorf("acp mcp server %q: unsupported url scheme or userinfo", name)
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host != "localhost" {
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("acp mcp server %q: host %q is not loopback", name, host)
+	isLoopback := host == "localhost"
+	if !isLoopback {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	if !isLoopback {
+		if scheme != "https" {
+			return fmt.Errorf("acp mcp server %q: host %q is not loopback and non-https urls are forbidden", name, host)
+		}
+		origin, ok := canonicalHTTPSOrigin(u)
+		if !ok || !allowedHTTPSOrigins[origin] {
+			return fmt.Errorf("acp mcp server %q: host %q is not loopback and origin %q is not allowlisted", name, host, origin)
 		}
 	}
 	for _, h := range headers {
@@ -374,6 +421,44 @@ func validateLoopbackMCPURL(name, rawURL string, headers []EnvVar) error {
 		}
 	}
 	return nil
+}
+
+func normalizeTrustedHTTPSOrigins(raw []string) map[string]bool {
+	if len(raw) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(raw))
+	for _, entry := range raw {
+		u, err := url.Parse(strings.TrimSpace(entry))
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			continue
+		}
+		if origin, ok := canonicalHTTPSOrigin(u); ok {
+			allowed[origin] = true
+		}
+	}
+	return allowed
+}
+
+func canonicalHTTPSOrigin(u *url.URL) (string, bool) {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if hostname == "" {
+		return "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "443" {
+		port = ""
+	}
+	host := hostname
+	if port != "" {
+		host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		host = "[" + hostname + "]"
+	}
+	return "https://" + host, true
 }
 
 func validateStdioMCPEnv(name string, env []EnvVar, allowList []string) error {
