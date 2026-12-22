@@ -2,7 +2,6 @@ package schedule
 
 import (
 	"cmp"
-	"fmt"
 	"math/bits"
 	"slices"
 	"strings"
@@ -155,8 +154,8 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 		weights[i] = TierWeight(p.PriorityTier()) + 20*demand[key] + finalBonus
 	}
 
-	adj := buildConflictGraph(ready, func(repo string) []string { return s.derivedPaths(repo, derived) })
-	selected := SolveMWIS(weights, adj)
+	graph := buildConflictGraphState(ready, func(repo string) []string { return s.derivedPaths(repo, derived) })
+	selected := SolveMWIS(weights, graph.adj)
 
 	chosen := make([]Part, 0, len(ready))
 	for i, p := range ready {
@@ -170,7 +169,7 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 		if selected[i] {
 			continue
 		}
-		reasons := candidateConflicts(p, report.Compatible, s.derivedPaths(p.Repo, derived))
+		reasons := graph.candidateConflicts(i, ready, selected)
 		t := byKey[p.Task]
 		partObj := lookupPart(t, p.Part)
 		unblockText, unblockStruct := BuildUnblock(s, t, partObj, reasons, byKey, p.StackBase)
@@ -191,31 +190,6 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 			Unblock:     unblockStruct,
 		})
 	}
-}
-
-// BuildConflictGraph connects candidate parts that share overlapping declared paths in the same repo.
-func BuildConflictGraph(ready []Part) [][]int {
-	return buildConflictGraph(ready, func(string) []string { return nil })
-}
-
-func buildConflictGraph(ready []Part, derived func(string) []string) [][]int {
-	n := len(ready)
-	adj := make([][]int, n)
-	for i := range n {
-		if ready[i].Repo == "" || len(ready[i].Paths) == 0 {
-			continue
-		}
-		for j := i + 1; j < n; j++ {
-			if ready[j].Repo != ready[i].Repo || len(ready[j].Paths) == 0 {
-				continue
-			}
-			if len(NonDerivedOverlappingPaths(ready[i].Paths, ready[j].Paths, derived(ready[i].Repo))) > 0 {
-				adj[i] = append(adj[i], j)
-				adj[j] = append(adj[j], i)
-			}
-		}
-	}
-	return adj
 }
 
 // SolveMWIS computes a maximum-weight independent set across all connected components.
@@ -399,30 +373,6 @@ func mwisGreedy(comp []int, weights []int, adj [][]int) []bool {
 		}
 	}
 	return picked
-}
-
-func candidateConflicts(p Part, compatible []Part, derived []string) []Reason {
-	var reasons []Reason
-	if p.Repo != "" && len(p.Paths) > 0 {
-		for _, sel := range compatible {
-			if sel.Repo != p.Repo || len(sel.Paths) == 0 {
-				continue
-			}
-			if overlap := NonDerivedOverlappingPaths(p.Paths, sel.Paths, derived); len(overlap) > 0 {
-				reasons = append(reasons, Reason{
-					Code:    "path_conflict",
-					Message: fmt.Sprintf("общий путь %s с предложенной частью %s %s (ещё не запущена)", strings.Join(overlap, ", "), sel.Task, sel.Part),
-					Paths:   overlap,
-					Owner: &Owner{
-						Kind: "compatible_part",
-						Task: sel.Task,
-						Part: sel.Part,
-					},
-				})
-			}
-		}
-	}
-	return reasons
 }
 
 type openSpecTaskState struct {
