@@ -18,6 +18,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/orchestration/coordination"
 )
 
@@ -563,5 +564,35 @@ func TestCoordinatorChiefWakeExtendsWriteTimeout(t *testing.T) {
 	if isLongRunningWriteRoute(http.MethodGet, "/api/coordinator/chief/wake") ||
 		isLongRunningWriteRoute(http.MethodPost, "/api/coordinator/status") {
 		t.Fatal("non-long-running routes must not extend WriteDeadline")
+	}
+}
+
+func TestCoordinatorCustomTaskPrefixScheduleAndActiveRuns(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	f.git("switch", "main")
+	head := desktest.WriteAndCommit(t, repo.Path, ".vernier/policy.yaml", "version: 1\nproject:\n  task_prefix: APP\n", "policy")
+	t1 := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "APP provider"}, 200)
+	f.post(t, Command{Action: "plan", Task: t1, Rows: []Criteria{{Text: "R1", Paths: []string{"a.go"}}, {Text: "R2", Paths: []string{"b.go"}}}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+	k1 := fmt.Sprintf("APP-%d", f.Tasks[0].Number)
+	f.git("switch", "-C", "feat/r1", "main")
+	run := criticalAccept(t, &f.client, Command{Action: "start", Task: t1, Part: "R1", Root: repo.Path, Branch: "feat/r1", SHA: head, Holder: "alice"})
+	if st, err := f.app.coordination().CoordinatorEngine().Status(t.Context()); err != nil || len(st.ManualRuns) != 1 || st.ManualRuns[0].TaskKey != k1 {
+		t.Fatalf("Status manual runs = %+v, err = %v", st.ManualRuns, err)
+	}
+	sha := desktest.WriteAndCommit(t, repo.Path, "a.go", "package p\n", "r1")
+	f.post(t, Command{Action: "submit", Task: t1, Part: "R1", Root: repo.Path, Branch: "feat/r1", Run: run.Run, SHA: sha, Body: "done"}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Parts[0].Request}, 200)
+	t2 := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "APP consumer"}, 200)
+	f.post(t, Command{Action: "plan", Task: t2, Rows: []Criteria{{Text: "R1", Paths: []string{"c.go"}, Depends: []string{k1 + ":R1"}}}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[1].Request}, 200)
+	k2 := fmt.Sprintf("APP-%d", f.Tasks[1].Number)
+	snap, coordRep, err := f.app.coordination().CoordinatorEngine().BuildScheduleSnapshot(t.Context())
+	if err != nil || snap.TaskPrefix != "APP" || len(coordRep.Compatible) != 2 || len(coordRep.Waiting) != 0 {
+		t.Fatalf("Coordinator snapshot/report = prefix=%q compat=%+v waiting=%+v err=%v", snap.TaskPrefix, coordRep.Compatible, coordRep.Waiting, err)
+	}
+	if chiefRep, err := f.app.coordination().ChiefEngine().ComputeScheduleReport(t.Context()); err != nil || len(chiefRep.Compatible) != 2 || len(chiefRep.Waiting) != 0 || chiefRep.Compatible[0].Task != k1 || chiefRep.Compatible[1].Task != k2 {
+		t.Fatalf("Chief report = compat=%+v waiting=%+v err=%v", chiefRep.Compatible, chiefRep.Waiting, err)
 	}
 }

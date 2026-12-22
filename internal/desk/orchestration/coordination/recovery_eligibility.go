@@ -14,6 +14,13 @@ import (
 	"vernier/internal/schedule"
 )
 
+func effectiveTaskPrefix(app *Services) string {
+	if app == nil || app.BranchResolver == nil {
+		return schedule.DefaultTaskPrefix
+	}
+	return app.LoadActivePolicy().EffectiveTaskPrefix()
+}
+
 func (c *Engine) LoadScheduleSnapshot(ctx context.Context) (schedule.Snapshot, error) {
 	var rawState json.RawMessage
 	if err := c.app.DB.QueryRow(ctx, c.app.StateQuery).Scan(&rawState); err != nil {
@@ -26,7 +33,7 @@ func (c *Engine) LoadScheduleSnapshot(ctx context.Context) (schedule.Snapshot, e
 	if activeRepo, ok := c.app.ActiveRepo(); ok && activeRepo.Key != "" {
 		repos[activeRepo.Key] = schedule.Repo{Path: activeRepo.Path, Branch: activeRepo.Branch}
 	}
-	snap, err := schedule.DecodeSnapshot(rawState, repos)
+	snap, err := schedule.DecodeSnapshotWithPrefix(rawState, repos, effectiveTaskPrefix(c.app))
 	if err != nil {
 		return schedule.Snapshot{}, err
 	}
