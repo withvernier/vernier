@@ -74,6 +74,16 @@ extension VernierProjectWindowController {
         return DeskProcessManager.effectivePort(for: url) == DeskProcessManager.effectivePort(for: active)
     }
 
+    func isTrustedDeskOrigin(_ url: URL) -> Bool {
+        guard isActiveDeskOrigin(url) else {
+            return false
+        }
+        if isRemote {
+            return remoteProfile?.isTrustedOrigin(url) == true
+        }
+        return DeskProcessManager.isLoopbackHost(url.host)
+    }
+
     func isTrustedMainFrameOrigin(_ frameInfo: WKFrameInfo) -> Bool {
         guard frameInfo.isMainFrame, let active = activeDeskURL else {
             return false
@@ -87,14 +97,28 @@ extension VernierProjectWindowController {
             return false
         }
         let originPort = origin.port == 0 ? (originScheme == "https" ? 443 : 80) : origin.port
-        return originPort == DeskProcessManager.effectivePort(for: active)
+        guard originPort == DeskProcessManager.effectivePort(for: active) else {
+            return false
+        }
+        if isRemote {
+            return remoteProfile?.isTrustedSecurityOrigin(
+                protocol: originScheme,
+                host: originHost,
+                port: originPort
+            ) == true
+        }
+        return DeskProcessManager.isLoopbackHost(originHost)
     }
 
-    func isTrustedLoopbackDeskMessage(_ frameInfo: WKFrameInfo) -> Bool {
-        guard isTrustedMainFrameOrigin(frameInfo) else {
+    func isTrustedLocalLoopbackOrigin(_ frameInfo: WKFrameInfo) -> Bool {
+        guard !isRemote, isTrustedMainFrameOrigin(frameInfo) else {
             return false
         }
         return DeskProcessManager.isLoopbackHost(frameInfo.securityOrigin.host)
+    }
+
+    func isTrustedLoopbackDeskMessage(_ frameInfo: WKFrameInfo) -> Bool {
+        isTrustedLocalLoopbackOrigin(frameInfo)
     }
 
     func isTrustedLauncherMessage(_ frameInfo: WKFrameInfo) -> Bool {
@@ -116,7 +140,7 @@ extension VernierProjectWindowController {
         }
 
         if message.name == "vernierRebuildApp" {
-            guard isTrustedLoopbackDeskMessage(message.frameInfo) else {
+            guard isTrustedLocalLoopbackOrigin(message.frameInfo) else {
                 VernierLog.bridge.warning("Security: blocked vernierRebuildApp from untrusted origin")
                 return
             }

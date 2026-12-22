@@ -80,6 +80,8 @@ swiftc \
   -framework AppKit \
   -framework WebKit \
   -framework UserNotifications \
+  -framework Security \
+  -framework AuthenticationServices \
   "${SWIFT_SOURCES[@]}" \
   -o "$MACOS_BIN"
 

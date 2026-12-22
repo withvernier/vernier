@@ -21,10 +21,10 @@ final class ProjectWindowRegistry {
 
     weak var appDelegate: VernierAppDelegate?
 
-    private let settings: VernierSettingsStore
-    private let environment: [String: String]
-    private let autoStartOnOpen: Bool
-    private let directoryChecker: (String) -> Bool
+    let settings: VernierSettingsStore
+    let environment: [String: String]
+    let autoStartOnOpen: Bool
+    let directoryChecker: (String) -> Bool
     private let portAvailabilityChecker: (Int) -> Bool
     private let noteOpenedDocument: @MainActor (String) -> Void
     private let syncRecentDocuments: @MainActor ([String]) -> Void
@@ -72,6 +72,10 @@ final class ProjectWindowRegistry {
         Set(controllersByRepo.values.filter { !$0.isExternal }.map(\.port))
     }
 
+    var hasRunningManagedDesk: Bool {
+        controllersByRepo.values.contains { $0.hasRunningManagedDesk }
+    }
+
     var orderedControllers: [VernierProjectWindowController] {
         openOrder.compactMap { controllersByRepo[$0] }
     }
@@ -80,6 +84,13 @@ final class ProjectWindowRegistry {
         openOrder.compactMap { key in
             guard let controller = controllersByRepo[key], controller.isLocalRepo else { return nil }
             return controller.repoPath
+        }
+    }
+
+    var openTargets: [DeskTarget] {
+        openOrder.compactMap { key in
+            guard let controller = controllersByRepo[key], !controller.isDemo else { return nil }
+            return controller.target
         }
     }
 
@@ -102,7 +113,10 @@ final class ProjectWindowRegistry {
     func automationTarget(for request: VernierRoute, recents: [String]) -> VernierProjectWindowController? {
         if let key = request.project {
             if let open = orderedControllers.first(where: { $0.notificationWindow == .secondary(key) }) {
-                return open.projectDirectory == nil ? nil : open
+                return open.canAcceptDeskAutomation ? open : nil
+            }
+            if let profile = matchingRemoteProfile(forAutomationKey: key) {
+                return openOrFocusRemote(profile: profile, projectID: profile.lastProjectID)
             }
             guard let known = recents.first(where: { VernierRoute.projectKey($0) == key }),
                   known.hasPrefix("/"), directoryChecker(known),
@@ -110,7 +124,7 @@ final class ProjectWindowRegistry {
             return openOrFocus(repoPath: known)
         }
         if let current = mostRecentController {
-            if current.projectDirectory != nil { return current }
+            if current.canAcceptDeskAutomation { return current }
             if current.isDemo && (request.action == .search || request.action == .show) { return current }
             return nil
         }
@@ -253,33 +267,27 @@ final class ProjectWindowRegistry {
 
     @discardableResult
     func openOrFocusExternal(url: URL) -> VernierProjectWindowController? {
-        let key = Self.externalKey(for: url)
-        if let existing = controllersByRepo[key] {
-            if autoStartOnOpen {
-                existing.focusWindow()
-            } else {
-                markControllerActive(existing)
-            }
-            return existing
-        }
-
-        let deskManager = DeskProcessManager(
-            repoPath: "",
-            port: DeskProcessManager.effectivePort(for: url),
-            serverMode: .external,
-            externalURL: url,
-            preferIsolatedDataDir: false,
-            settings: settings
-        )
-        return registerAndPresent(
-            registryKey: key,
-            repoPath: "",
-            deskManager: deskManager
-        )
+        let profile = existingOrMigratedRemoteProfile(for: url)
+        return openOrFocusRemote(profile: profile, projectID: profile.lastProjectID, persistProfile: false)
     }
 
     func restoreWindowsOnLaunch(envRepo: String? = ProcessInfo.processInfo.environment["VRN_DESK_REPO"]) {
         syncRecentDocuments(settings.existingRecentRepos())
+        if let envURLRaw = environment["VRN_DESK_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envURLRaw.isEmpty,
+           let envURL = DeskProcessHelpers.validatedHTTPURL(envURLRaw) {
+            _ = openOrFocusExternal(url: envURL)
+            return
+        }
+        if let env = envRepo?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty, directoryChecker(env) {
+            _ = openOrFocus(repoPath: env)
+            return
+        }
+        if let savedTargets = settings.openTargets {
+            restorePersistedTargets(savedTargets)
+            return
+        }
         if settings.resolveServerMode(env: environment) == .external {
             _ = openOrFocusExternal(url: settings.resolveExternalURL(env: environment))
             return
@@ -291,16 +299,7 @@ final class ProjectWindowRegistry {
             directoryExists: directoryChecker
         )
         if persisted.isEmpty {
-            if let delegate = appDelegate,
-               !VernierRecentDocuments.closedRecentRepos(
-                   allRecents: settings.existingRecentRepos(),
-                   openRepos: openRepoPaths,
-                   directoryExists: directoryChecker
-               ).isEmpty {
-                delegate.presentRecentLauncher()
-                return
-            }
-            _ = openOrFocusDemo()
+            presentLauncherOrDemo()
             return
         }
 
@@ -327,6 +326,7 @@ final class ProjectWindowRegistry {
             settings.saveLastRepoPath(controller.repoPath)
         }
         appDelegate?.rebuildRecentReposMenu()
+        appDelegate?.rebuildRemoteServersMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
         appDelegate?.publishWidgetSnapshot()
@@ -352,6 +352,7 @@ final class ProjectWindowRegistry {
             persistCurrentOpenRepos()
         }
         appDelegate?.rebuildRecentReposMenu()
+        appDelegate?.rebuildRemoteServersMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
         appDelegate?.publishWidgetSnapshot()
@@ -490,15 +491,21 @@ final class ProjectWindowRegistry {
 
     // MARK: - Internals
 
-    private func registerAndPresent(
+    func registerAndPresent(
         registryKey: String,
         repoPath: String,
-        deskManager: DeskProcessManager
+        target: DeskTarget? = nil,
+        remoteProfile: RemoteServerProfile? = nil,
+        deskManager: DeskProcessManager?,
+        secretStore: VernierSecretStore = VernierKeychain.shared
     ) -> VernierProjectWindowController {
         let controller = VernierProjectWindowController(
             registryKey: registryKey,
             repoPath: repoPath,
+            target: target,
+            remoteProfile: remoteProfile,
             deskManager: deskManager,
+            secretStore: secretStore,
             cascadeIndex: controllersByRepo.count,
             appDelegate: appDelegate,
             onActivate: { [weak self] activated in
@@ -520,14 +527,16 @@ final class ProjectWindowRegistry {
             controller.showAndStart()
         }
         appDelegate?.rebuildRecentReposMenu()
+        appDelegate?.rebuildRemoteServersMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
         appDelegate?.publishWidgetSnapshot()
         return controller
     }
 
-    private func persistCurrentOpenRepos() {
+    func persistCurrentOpenRepos() {
         Self.persistOpenRepos(openRepoPaths, defaults: settings.defaults)
+        settings.openTargets = openTargets
     }
 
     private func presentWarning(title: String, detail: String, over window: NSWindow?) {

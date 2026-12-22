@@ -169,7 +169,7 @@ if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
   exit 1
 fi
 swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
-  -framework AppKit -framework WebKit -framework UserNotifications \
+  -framework AppKit -framework WebKit -framework UserNotifications -framework Security -framework AuthenticationServices \
   "${SWIFT_SOURCES[@]}" -o "$MACOS_BIN"
 bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${SWIFT_SOURCES[@]}"
 

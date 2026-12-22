@@ -61,8 +61,8 @@ extension VernierProjectWindowController {
         let agentURL = binDirURL.appendingPathComponent("vrn-agent")
         let cliInstalled = fm.isExecutableFile(atPath: cliURL.path)
         let agentInstalled = fm.isExecutableFile(atPath: agentURL.path)
-        let fromDmg = deskManager.isRunningFromDiskImage()
-        let hasBundledHelper = deskManager.bundledHelperURL("vrn") != nil
+        let fromDmg = deskManager?.isRunningFromDiskImage() ?? false
+        let hasBundledHelper = deskManager?.bundledHelperURL("vrn") != nil
 
         return MacosCLIInstallStatus(
             ok: ok,
@@ -79,7 +79,7 @@ extension VernierProjectWindowController {
     }
 
     func handleInstallCLIMessage(_ message: WKScriptMessage) {
-        guard isTrustedLoopbackDeskMessage(message.frameInfo) else {
+        guard isTrustedLocalLoopbackOrigin(message.frameInfo), let deskManager else {
             VernierLog.bridge.warning("Security: blocked vernierInstallCLI from untrusted origin")
             return
         }

@@ -12,6 +12,9 @@ final class VernierSettingsStore: @unchecked Sendable {
         static let devLiveUIDir = "vrn.desktop.devLiveUIDir"
         static let defaultDataRepo = "vrn.desktop.defaultDataRepo"
         static let openRepos = "vrn.desktop.openRepos"
+        static let openTargets = "vrn.desktop.openTargets"
+        static let remoteServerProfiles = "vrn.desktop.remoteServerProfiles"
+        static let migratedLegacyExternalURL = "vrn.desktop.migratedLegacyExternalURL"
         static let notificationsEnabled = "vrn.desktop.notificationsEnabled"
         static let launchAtLogin = "vrn.desktop.launchAtLogin"
         static let globalSearchShortcut = "vrn.desktop.globalSearchShortcut"
@@ -78,6 +81,65 @@ final class VernierSettingsStore: @unchecked Sendable {
             if let newValue { defaults.set(newValue, forKey: Key.openRepos) }
             else { defaults.removeObject(forKey: Key.openRepos) }
         }
+    }
+
+    var openTargets: [DeskTarget]? {
+        get {
+            guard let data = defaults.data(forKey: Key.openTargets) else { return nil }
+            return try? JSONDecoder().decode([DeskTarget].self, from: data)
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.openTargets)
+            } else {
+                defaults.removeObject(forKey: Key.openTargets)
+            }
+        }
+    }
+
+    var remoteServerProfiles: [RemoteServerProfile] {
+        get {
+            if let data = defaults.data(forKey: Key.remoteServerProfiles),
+               let decoded = try? JSONDecoder().decode([RemoteServerProfile].self, from: data) {
+                return decoded
+            }
+            if !defaults.bool(forKey: Key.migratedLegacyExternalURL),
+               let rawURL = savedExternalURLRaw?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawURL.isEmpty,
+               let url = DeskProcessHelpers.validatedHTTPURL(rawURL) {
+                let migrated = [RemoteServerProfile.migratedFromLegacyExternalURL(url)]
+                defaults.set(true, forKey: Key.migratedLegacyExternalURL)
+                if let encoded = try? JSONEncoder().encode(migrated) {
+                    defaults.set(encoded, forKey: Key.remoteServerProfiles)
+                }
+                return migrated
+            }
+            return []
+        }
+        set {
+            defaults.set(true, forKey: Key.migratedLegacyExternalURL)
+            if let encoded = try? JSONEncoder().encode(newValue) {
+                defaults.set(encoded, forKey: Key.remoteServerProfiles)
+            }
+        }
+    }
+
+    func remoteProfile(id: UUID) -> RemoteServerProfile? {
+        remoteServerProfiles.first { $0.id == id }
+    }
+
+    func upsertRemoteProfile(_ profile: RemoteServerProfile) {
+        var list = remoteServerProfiles
+        if let index = list.firstIndex(where: { $0.id == profile.id }) {
+            list[index] = profile
+        } else {
+            list.append(profile)
+        }
+        remoteServerProfiles = list
+    }
+
+    func removeRemoteProfile(id: UUID) {
+        remoteServerProfiles = remoteServerProfiles.filter { $0.id != id }
     }
 
     var notificationsEnabled: Bool {

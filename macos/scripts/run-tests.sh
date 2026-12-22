@@ -64,6 +64,8 @@ swiftc \
   -framework WebKit \
   -framework UserNotifications \
   -framework CryptoKit \
+  -framework Security \
+  -framework AuthenticationServices \
   "${SWIFT_SOURCES[@]}" \
   -emit-module-path "$TMP_DIR/VernierShell.swiftmodule" \
   -o "$TMP_DIR/libVernierShell.dylib"
@@ -142,3 +144,13 @@ swiftc \
   "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/SpotlightTests.swift" -o "$SPOTLIGHT_BIN"
 "$SPOTLIGHT_BIN"
+
+REMOTE_BIN="$TMP_DIR/remote-mode-tests"
+swiftc \
+  -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  -framework AppKit -framework WebKit -framework Security -framework AuthenticationServices \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
+  "$MACOS_DIR/Tests/RemoteModeTests.swift" -o "$REMOTE_BIN"
+"$REMOTE_BIN"

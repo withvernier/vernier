@@ -97,12 +97,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         btn.title = pendingCount > 0 ? " \(pendingCount)" : (activeCount > 0 ? " \(activeCount)" : "")
 
         let projectName = active?.menuProjectName ?? "Vernier"
-        let modeBadge: String
-        if let active {
-            modeBadge = t(active.deskManager.isOwningChild ? "status.mode.embedded" : "status.mode.connected", [:])
-        } else {
-            modeBadge = t("status.mode.noWindows", [:])
-        }
+        let modeBadge = statusModeLabel(for: active, locale: locale)
         let coord = active?.effectiveCoordinatorState ?? CoordinatorMenuState()
         let breakerNote = coord.pausedByBreaker ? t("status.breakerNote", [:]) : ""
         btn.toolTip = [
@@ -133,12 +128,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
 
         let active = activeController
         let projectName = active?.menuProjectName ?? "Vernier"
-        let headerSuffix: String
-        if let active {
-            headerSuffix = VernierL10n.t(active.deskManager.isOwningChild ? "status.mode.embedded" : "status.mode.connected", locale: locale)
-        } else {
-            headerSuffix = VernierL10n.t("status.mode.noWindows", locale: locale)
-        }
+        let headerSuffix = statusModeLabel(for: active, locale: locale)
         menu.addItem(.sectionHeader(title: "Vernier · \(projectName) (\(headerSuffix))"))
         menu.addItem(.separator())
 
@@ -146,7 +136,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         appendStatusActiveRuns(to: menu, for: active, locale: locale)
         appendStatusCoordinatorSection(to: menu, for: active, locale: locale)
         appendStatusOpenWindowsSection(to: menu, active: active, locale: locale)
-        appendStatusActionItems(to: menu, locale: locale)
+        appendStatusActionItems(to: menu, active: active, locale: locale)
         item.menu = menu
     }
 
@@ -184,7 +174,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
             let badge = part.isEmpty ? run.code : "\(run.code) · \(part)"
             let shortTitle = truncateMenuText(run.title, limit: 38)
             let row = NSMenuItem(title: "\(badge) — \(shortTitle)", action: nil, keyEquivalent: "")
-            row.submenu = liveAgentMenu(run, project: controller.notificationWindow, locale: locale)
+            row.submenu = liveAgentMenu(run, project: controller.notificationWindow, locale: locale, isRemote: controller.isRemote)
             row.image = makeMenuSymbol("circle.fill", tint: .systemGreen, pointSize: 8.5, weight: .semibold)
             row.toolTip = "\(badge) — \(run.title)"
             menu.addItem(row)
@@ -249,12 +239,12 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
                 duplicateDisplayNames: duplicates,
                 branch: nil
             )
-            let title = "\(label) (:\(controller.port))"
+            let title = Self.formatStatusWindowTitle(controller: controller, label: label)
             let row = NSMenuItem(title: title, action: #selector(statusMenuSelectWindow(_:)), keyEquivalent: "")
             row.target = self
             row.representedObject = controller.registryKey
             row.state = (controller === active) ? .on : .off
-            row.image = makeMenuSymbol("macwindow", tint: nil, pointSize: 10)
+            row.image = makeMenuSymbol(controller.isRemote ? "server.rack" : "macwindow", tint: nil, pointSize: 10)
             menu.addItem(row)
         }
     }
@@ -274,7 +264,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
     }
 
-    private func makeActionMenuItem(
+    func makeActionMenuItem(
         _ title: String,
         symbol: String,
         action: Selector,
@@ -287,24 +277,6 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         item.target = target ?? self
         item.image = makeMenuSymbol(symbol, tint: nil, pointSize: 10)
         return item
-    }
-
-    private func appendStatusActionItems(to menu: NSMenu, locale: String?) {
-        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
-        menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem(t("status.action.showDesk"), symbol: "macwindow", action: #selector(statusMenuShowDesk)))
-        menu.addItem(makeActionMenuItem(LiveAgentLabels.localized(locale).panel, symbol: "rectangle.inset.filled", action: #selector(showAgentPanel)))
-        menu.addItem(makeActionMenuItem(t("status.action.openCoordinator"), symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
-        menu.addItem(makeActionMenuItem(t("status.action.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
-
-        menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
-        menu.addItem(makeActionMenuItem(t("menu.file.newWindow"), symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n"))
-        menu.addItem(makeActionMenuItem(t("menu.file.rebuild"), symbol: "hammer", action: #selector(menuRebuildAndRelaunch), key: "b", mods: [.command, .shift]))
-        menu.addItem(makeActionMenuItem(t("menu.app.settings"), symbol: "gearshape", action: #selector(menuOpenSettings), key: ","))
-
-        menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem(t("menu.app.quit"), symbol: "power", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp))
     }
 
     func menuWillOpen(_ menu: NSMenu) {

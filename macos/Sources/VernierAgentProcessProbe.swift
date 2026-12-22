@@ -111,6 +111,9 @@ extension VernierAppDelegate {
 
     func resolveActiveAgentRunsCount() async -> Int {
         let uiCount = uiReportedActiveRunsCount()
+        guard windowRegistry.hasRunningManagedDesk else {
+            return uiCount
+        }
         let appPID = ProcessInfo.processInfo.processIdentifier
         let bundlePath = Bundle.main.bundlePath
         let resolvedBundlePath = Bundle.main.bundleURL.resolvingSymlinksInPath().path
