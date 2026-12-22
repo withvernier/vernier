@@ -157,10 +157,8 @@ func RunLogout(opts LogoutOptions, out io.Writer) error {
 }
 
 // RunLogoutContext is the context-aware variant of RunLogout.
+// Callers must pass a non-nil ctx.
 func RunLogoutContext(ctx context.Context, opts LogoutOptions, out io.Writer) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	targetURL, project, caCert, err := resolveLogoutTarget(opts)
 	if err != nil {
 		return err
@@ -261,9 +259,6 @@ func revokeRemoteLogoutBestEffort(ctx context.Context, serverURL, project, caCer
 		return
 	}
 	defer c.Close()
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	res, err := c.DoDeskOnce(reqCtx, http.MethodPost, "/api/auth/logout", nil, token)
