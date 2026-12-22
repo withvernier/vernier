@@ -460,6 +460,8 @@ func matchHarnessPerimeterNorm(raw string) (string, bool) {
 		return "изменение .codex/rules/vrn.rules запрещено для агента (периметр harness)", true
 	case checkDir(".codex/skills/vernier"):
 		return "изменение установленного навыка .codex/skills/vernier запрещено для агента (периметр harness)", true
+	case checkDir(".vernier/prompts"):
+		return "изменение каталога промптов .vernier/prompts запрещено для агента (периметр harness)", true
 	case checkDir(".gemini/config/skills/vernier"):
 		return "изменение установленного навыка .gemini/config/skills/vernier запрещено для агента (периметр harness)", true
 	case checkDir(".git/hooks"):
