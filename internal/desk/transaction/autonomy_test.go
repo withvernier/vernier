@@ -142,33 +142,34 @@ func TestBuildSubmitAutonomyInputBlocksMissingRequiredScenarioEvidence(t *testin
 	}, 200)
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
 
-	f.git("checkout", "-B", "feat/req-scenario", "main")
-	baseSHA := f.git("rev-parse", "HEAD")
+	baseSHA := f.git("rev-parse", "main")
 	targetFile := filepath.Join(repo.Path, "internal/demo/helper.go")
-	if err := os.MkdirAll(filepath.Dir(targetFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(targetFile, []byte("package demo\n\nfunc Helper() int { return 1 }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.git("add", "internal/demo/helper.go")
-	f.git("commit", "-m", "demo: add helper")
-	commitSHA := f.git("rev-parse", "HEAD")
-	treeSHA, err := repo.CommitTreeSHA(ctx, commitSHA)
-	if err != nil {
-		t.Fatalf("CommitTreeSHA: %v", err)
-	}
 
-	submitWithScenario := func(scenario, ref string) (int64, coord.AutonomyGateInput) {
+	submitWithScenario := func(branch, scenario, ref string) (int64, coord.AutonomyGateInput) {
 		t.Helper()
+		f.git("checkout", "-B", branch, "main")
 		runID := acceptedAction(t, postFeature(f.handler, Command{
-			Rev: f.Rev, Action: "start", Task: taskID, Part: "R1", Root: repo.Path, Branch: "feat/req-scenario", SHA: baseSHA,
+			Rev: f.Rev, Action: "start", Task: taskID, Part: "R1", Root: repo.Path, Branch: branch, SHA: baseSHA,
 		})).Run
 		f.read(t)
-		f.recordPassedCheckOutcome(t, runID, taskID, repo, "feat/req-scenario", commitSHA, treeSHA, ref)
+		if err := os.MkdirAll(filepath.Dir(targetFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(targetFile, []byte("package demo\n\nfunc Helper() int { return 1 }\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.git("add", "internal/demo/helper.go")
+		f.git("commit", "-m", "demo: add helper")
+		commitSHA := f.git("rev-parse", "HEAD")
+		treeSHA, err := repo.CommitTreeSHA(ctx, commitSHA)
+		if err != nil {
+			t.Fatalf("CommitTreeSHA: %v", err)
+		}
+		f.recordPassedCheckOutcome(t, runID, taskID, repo, branch, commitSHA, treeSHA, ref)
+		f.read(t)
 		f.post(t, Command{
 			Action: "submit", Task: taskID, Part: "R1", Run: runID,
-			Root: repo.Path, Branch: "feat/req-scenario", SHA: commitSHA, Body: "Submit " + scenario,
+			Root: repo.Path, Branch: branch, SHA: commitSHA, Body: "Submit " + scenario,
 			Evidence: []openspec.ScenarioEvidence{{
 				Scenario: scenario, Test: reqScenario, Status: openspec.EvidencePassed,
 				SHA: commitSHA, TreeSHA: treeSHA, Report: validEvalScenarioReport(commitSHA, treeSHA),
@@ -188,7 +189,7 @@ func TestBuildSubmitAutonomyInputBlocksMissingRequiredScenarioEvidence(t *testin
 		return reqID, in
 	}
 
-	mismatchReq, mismatchIn := submitWithScenario("short-slug", "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+	mismatchReq, mismatchIn := submitWithScenario("feat/req-scenario-1", "short-slug", "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
 	var missingCount int
 	if err := f.app.db.QueryRow(ctx,
 		"SELECT COUNT(*) FROM review_scenario_evidence WHERE request_id = $1 AND required AND status <> 'passed'",
@@ -210,11 +211,25 @@ func TestBuildSubmitAutonomyInputBlocksMissingRequiredScenarioEvidence(t *testin
 	}
 
 	f.post(t, Command{Action: "return", ID: mismatchReq, Body: "Use exact plan scenario name"}, 200)
-	_, exactIn := submitWithScenario(reqScenario, "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+	exactReq, exactIn := submitWithScenario("feat/req-scenario-2", reqScenario, "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+	var exactMissingCount int
+	if err := f.app.db.QueryRow(ctx,
+		"SELECT COUNT(*) FROM review_scenario_evidence WHERE request_id = $1 AND required AND status <> 'passed'",
+		exactReq,
+	).Scan(&exactMissingCount); err != nil || exactMissingCount != 0 {
+		t.Fatalf("expected 0 unpassed required scenario evidence rows for exact submit, got count=%d err=%v", exactMissingCount, err)
+	}
 	if exactIn.EvaluatorPassed == nil || !*exactIn.EvaluatorPassed {
 		t.Fatalf("expected EvaluatorPassed=true for exact passed required scenario, got %v", exactIn.EvaluatorPassed)
 	}
 	if exactIn.TreeSHAMatched == nil || !*exactIn.TreeSHAMatched {
 		t.Fatalf("expected TreeSHAMatched=true for exact passed required scenario, got %v", exactIn.TreeSHAMatched)
+	}
+	exactIn.TestGuardPassed, exactIn.ReflexionPassed, exactIn.ErosionPassed = &yes, &yes, &yes
+	if dec := coord.EvaluateAutonomyGate(a4Cfg, exactIn); !dec.Allowed {
+		t.Fatalf("expected A2/A4 gate to allow exact passed required scenario, got denied: %+v", dec)
+	}
+	if exactReq <= mismatchReq {
+		t.Fatalf("expected new review request id after return, got exactReq=%d mismatchReq=%d", exactReq, mismatchReq)
 	}
 }
