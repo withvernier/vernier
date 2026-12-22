@@ -1,9 +1,8 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import {
   getGetDaySummaryQueryKey,
   getGetStateQueryKey,
 } from "@/api/generated/desk";
-import type { StateSnapshot } from "@/api/generated/model";
 import { parseDeskSSEEvent } from "@/lib/runtime-schemas";
 import { isAuthRequired } from "./auth-session";
 import { bindEventSourceHandlers, type DeskEventSourceLike } from "./sse-hub";
@@ -75,10 +74,6 @@ function readQueryRev(data: unknown): number | null {
   if (!data || typeof data !== "object") return null;
   const raw = data as { rev?: unknown; data?: { rev?: unknown } };
   return normalizeMinRev(raw.rev ?? raw.data?.rev) ?? null;
-}
-
-function readLoadedStateRev(client: QueryClient): number | null {
-  return readQueryRev(client.getQueryData<StateSnapshot>(getGetStateQueryKey()));
 }
 
 export function attachDeskSSE(
@@ -174,11 +169,31 @@ export function attachDeskSSE(
   };
 }
 
+type QueryRefreshFn = (minRev?: number) => Promise<void>;
+
+interface QueryRefreshOptions {
+  refetchType?: "active" | "inactive" | "all" | "none";
+  onIdle?: () => void;
+}
+
 // An update during a GET may be newer than that GET's snapshot. Join the
 // in-flight request without cancelling it, then fetch once only if the loaded
 // snapshot is still older than targetRev (or an unconditional refresh arrived).
-export function createStateRefresh(client: QueryClient) {
-  const filter = { queryKey: getGetStateQueryKey(), exact: true };
+function createQueryRefresh(
+  client: QueryClient,
+  queryKey: QueryKey,
+  options?: QueryRefreshOptions,
+): QueryRefreshFn {
+  const refetchType = options?.refetchType;
+  const filter = {
+    queryKey,
+    exact: true,
+    ...(refetchType ? { refetchType } : {}),
+  };
+  const fetchFilter =
+    refetchType === "active"
+      ? { queryKey, exact: true, type: "active" as const }
+      : { queryKey, exact: true };
   const refresh = () => client.invalidateQueries(filter, { cancelRefetch: false });
   let queued: Promise<void> | undefined;
   let queuedForce = false;
@@ -187,8 +202,11 @@ export function createStateRefresh(client: QueryClient) {
   return (minRev?: number): Promise<void> => {
     const targetRev = normalizeMinRev(minRev);
     if (targetRev !== undefined) {
-      const loadedRev = readLoadedStateRev(client);
-      if (loadedRev !== null && loadedRev >= targetRev) return Promise.resolve();
+      const loadedRev = readQueryRev(client.getQueryData(queryKey));
+      if (loadedRev !== null && loadedRev >= targetRev) {
+        if (!queued) options?.onIdle?.();
+        return Promise.resolve();
+      }
     }
     if (queued) {
       if (targetRev === undefined) queuedForce = true;
@@ -198,7 +216,10 @@ export function createStateRefresh(client: QueryClient) {
       }
       return queued;
     }
-    if (!client.isFetching(filter)) return refresh();
+    if (!client.isFetching(fetchFilter)) {
+      options?.onIdle?.();
+      return refresh();
+    }
 
     queuedForce = targetRev === undefined;
     queuedTargetRev = targetRev;
@@ -209,8 +230,9 @@ export function createStateRefresh(client: QueryClient) {
         queued = undefined;
         queuedForce = false;
         queuedTargetRev = undefined;
+        options?.onIdle?.();
         if (!needForce && needRev !== undefined) {
-          const loadedRev = readLoadedStateRev(client);
+          const loadedRev = readQueryRev(client.getQueryData(queryKey));
           if (loadedRev !== null && loadedRev >= needRev) return;
         }
         return refresh();
@@ -219,6 +241,7 @@ export function createStateRefresh(client: QueryClient) {
         queued = undefined;
         queuedForce = false;
         queuedTargetRev = undefined;
+        options?.onIdle?.();
         throw err;
       },
     );
@@ -226,9 +249,14 @@ export function createStateRefresh(client: QueryClient) {
   };
 }
 
-const stateRefreshByClient = new WeakMap<QueryClient, (minRev?: number) => Promise<void>>();
+export function createStateRefresh(client: QueryClient): QueryRefreshFn {
+  return createQueryRefresh(client, getGetStateQueryKey());
+}
 
-function getSharedStateRefresh(client: QueryClient): (minRev?: number) => Promise<void> {
+const stateRefreshByClient = new WeakMap<QueryClient, QueryRefreshFn>();
+const queryRefreshByClient = new WeakMap<QueryClient, Map<string, QueryRefreshFn>>();
+
+function getSharedStateRefresh(client: QueryClient): QueryRefreshFn {
   let fn = stateRefreshByClient.get(client);
   if (!fn) {
     fn = createStateRefresh(client);
@@ -237,21 +265,57 @@ function getSharedStateRefresh(client: QueryClient): (minRev?: number) => Promis
   return fn;
 }
 
+function getQueryRefreshMap(client: QueryClient): Map<string, QueryRefreshFn> {
+  let map = queryRefreshByClient.get(client);
+  if (!map) {
+    map = new Map();
+    queryRefreshByClient.set(client, map);
+  }
+  return map;
+}
+
+function refreshTrackedQuery(
+  client: QueryClient,
+  queryHash: string,
+  queryKey: QueryKey,
+  targetRev: number | undefined,
+): Promise<void> {
+  const map = getQueryRefreshMap(client);
+  let fn = map.get(queryHash);
+  if (!fn) {
+    if (targetRev !== undefined) {
+      const loadedRev = readQueryRev(client.getQueryData(queryKey));
+      if (loadedRev !== null && loadedRev >= targetRev) return Promise.resolve();
+    }
+    const filter = { queryKey, exact: true, refetchType: "active" as const };
+    if (!client.isFetching({ queryKey, exact: true, type: "active" })) {
+      return client.invalidateQueries(filter, { cancelRefetch: false });
+    }
+    fn = createQueryRefresh(client, queryKey, {
+      refetchType: "active",
+      onIdle: () => {
+        if (map.get(queryHash) === fn) map.delete(queryHash);
+      },
+    });
+    map.set(queryHash, fn);
+  }
+  return fn(targetRev);
+}
+
 export function invalidateDeskState(client: QueryClient, minRev?: number): Promise<void> {
   const targetRev = normalizeMinRev(minRev);
   const dayKey = getGetDaySummaryQueryKey();
-  const dayRev = readQueryRev(client.getQueryData(dayKey));
-  if (targetRev === undefined || dayRev === null || dayRev < targetRev) {
-    void client.invalidateQueries({ queryKey: dayKey });
+  const pending: Promise<void>[] = [];
+
+  for (const query of client.getQueryCache().findAll({ queryKey: dayKey })) {
+    pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
   }
-  void client.invalidateQueries({
-    predicate: (query) => {
-      if (!isDeskDetailQueryKey(query.queryKey)) return false;
-      if (targetRev === undefined) return true;
-      const rev = readQueryRev(query.state.data);
-      return rev === null || rev < targetRev;
-    },
-    refetchType: "active",
-  });
-  return getSharedStateRefresh(client)(targetRev);
+  for (const query of client.getQueryCache().findAll({
+    predicate: (candidate) => isDeskDetailQueryKey(candidate.queryKey),
+  })) {
+    pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
+  }
+  pending.push(getSharedStateRefresh(client)(targetRev));
+
+  return Promise.all(pending).then(() => undefined);
 }
