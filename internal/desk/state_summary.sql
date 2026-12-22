@@ -181,7 +181,17 @@ SELECT jsonb_build_object(
                  SELECT jsonb_build_object('openspec', jsonb_build_object(
                    'change', coalesce(o.bundle ->> 'change', ''),
                    'files', COALESCE((
-                     SELECT jsonb_agg(jsonb_build_object('path', coalesce(f ->> 'path', '')) ORDER BY ord)
+                     SELECT jsonb_agg(
+                       jsonb_build_object('path', coalesce(f ->> 'path', ''))
+                       || CASE
+                         WHEN f ->> 'body' IS NOT NULL
+                           THEN jsonb_build_object('body_sha256', encode(sha256(convert_to(f ->> 'body', 'UTF8')), 'hex'))
+                         WHEN coalesce(f ->> 'body_sha256', '') <> ''
+                           THEN jsonb_build_object('body_sha256', f ->> 'body_sha256')
+                         ELSE '{}'::jsonb
+                       END
+                       ORDER BY ord
+                     )
                      FROM jsonb_array_elements(
                        CASE WHEN jsonb_typeof(o.bundle -> 'files') = 'array' THEN o.bundle -> 'files' ELSE '[]'::jsonb END
                      ) WITH ORDINALITY AS t(f, ord)
