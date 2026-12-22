@@ -527,20 +527,20 @@ func checkOperatorCtxShellCommand(cmd ShellCommand) (string, bool) {
 }
 
 func skipCtxPortFlags(rest []string) []string {
-	for len(rest) > 0 {
-		a := rest[0]
-		if a == "-port" || a == "--port" {
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		k, _, hasEq := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(rest[0], "-"), "-"), "=")
+		switch k {
+		case "port", "server", "project", "remote-project", "token", "ca-cert", "profile", "remote-profile", "lang":
+			if hasEq {
+				rest = rest[1:]
+				continue
+			}
 			if len(rest) >= 2 {
 				rest = rest[2:]
 				continue
 			}
-			break
 		}
-		if strings.HasPrefix(a, "-port=") || strings.HasPrefix(a, "--port=") {
-			rest = rest[1:]
-			continue
-		}
-		break
+		return rest
 	}
 	return rest
 }
@@ -567,7 +567,7 @@ func checkOperatorCtxArgs(args []string) (string, bool) {
 
 	sub := rest[0]
 	switch sub {
-	case "setup", "init", "hook", "backup", "desk", "pair", "close", "open", "status":
+	case "setup", "init", "hook", "backup", "desk", "demo", "pair", "close", "open", "status", "login", "logout":
 		return fmt.Sprintf("операторская команда \"vrn %s\" запрещена для агента (периметр harness)", sub), true
 	case "worktree":
 		for _, a := range rest[1:] {
