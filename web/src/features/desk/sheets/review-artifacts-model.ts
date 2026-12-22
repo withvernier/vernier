@@ -32,14 +32,32 @@ export const logKindLabelOf = (k: Exclude<ReviewArtifactKind, "screenshot">) =>
   k === "command_log" ? t("sheet.artifactsLogCommand") : k === "http_trace" ? t("sheet.artifactsLogHttp") : t("sheet.artifactsLogTerminal");
 
 const EVALUATE_PREFIX_RE = /^\s*evaluate\s+(pass(?:ed)?|fail(?:ed)?)\s*[:-]\s*/i;
+const A4_PASS_PREFIX_RE = /^\s*a4\s+(?:l4_check_)?pass(?:ed)?\s*[:-]\s*/i;
 const FAILURE_CAPTION_RE =
   /\b(?:l4_check_failed|check_failed|failed|error)\b|\bexit_code=[1-9]\d*\b/i;
 const A4_DIAGNOSTIC_RE = /^\s*A4\b|\bl4_check_failed\b/i;
+const A4_GROUP_KEY = "l4-merge-check";
+const A4_SCENARIO_RE = /\bscenario=([^\s]+)/i;
+
+function isA4ArtifactSource(
+  artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
+): boolean {
+  return (
+    A4_DIAGNOSTIC_RE.test(artifact.caption ?? "") ||
+    (artifact.group_key ?? "").trim().toLowerCase() === A4_GROUP_KEY
+  );
+}
 
 export function isA4DiagnosticArtifact(
-  artifact: Pick<ReviewArtifact, "caption">,
+  artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
 ): boolean {
-  return A4_DIAGNOSTIC_RE.test(artifact.caption ?? "");
+  const caption = artifact.caption ?? "";
+  if (A4_PASS_PREFIX_RE.test(caption)) return false;
+  if (A4_DIAGNOSTIC_RE.test(caption)) return true;
+  return (
+    (artifact.group_key ?? "").trim().toLowerCase() === A4_GROUP_KEY &&
+    formatArtifactCaption(caption).verdict === "fail"
+  );
 }
 
 export function formatA4DiagnosticCaption(
@@ -80,6 +98,10 @@ export function formatArtifactCaption(caption: string): FormattedArtifactCaption
   if (match) {
     const verdict: ArtifactCaptionVerdict = match[1].toLowerCase().startsWith("fail") ? "fail" : "pass";
     return { text: trimmed.slice(match[0].length).trim() || trimmed, verdict };
+  }
+  const a4PassMatch = A4_PASS_PREFIX_RE.exec(trimmed);
+  if (a4PassMatch) {
+    return { text: trimmed.slice(a4PassMatch[0].length).trim() || trimmed, verdict: "pass" };
   }
   if (FAILURE_CAPTION_RE.test(trimmed)) {
     return { text: trimmed, verdict: "fail" };
@@ -125,11 +147,25 @@ function compareAttemptOrder(a: ReviewArtifact, b: ReviewArtifact): number {
   return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.id - b.id;
 }
 
+function evalScenarioKey(a: ReviewArtifact, isA4: boolean): string {
+  if (isA4) {
+    const scenarioMatch = A4_SCENARIO_RE.exec(a.caption ?? "");
+    if (scenarioMatch?.[1]) return scenarioMatch[1].trim().toLowerCase();
+  }
+  return formatArtifactCaption(a.caption).text.trim().toLowerCase();
+}
+
 function evalGroupKey(a: ReviewArtifact): string | null {
-  const base = `${a.task_key.trim().toLowerCase()}\0${a.part_key.trim().toLowerCase()}`;
-  const tree = a.tree_sha.trim().toLowerCase();
-  if (tree) return `${base}\0${tree}`;
-  return a.run_id != null && a.run_id > 0 ? `${base}\0run:${a.run_id}` : null;
+  const base = `${(a.task_key ?? "").trim().toLowerCase()}\0${(a.part_key ?? "").trim().toLowerCase()}`;
+  const tree = (a.tree_sha ?? "").trim().toLowerCase();
+  const scope = tree || (a.run_id != null && a.run_id > 0 ? `run:${a.run_id}` : "");
+  if (!scope) return null;
+  const groupKey = (a.group_key ?? "").trim().toLowerCase();
+  const isA4 = isA4ArtifactSource(a);
+  const source = isA4 ? `a4:${groupKey || A4_GROUP_KEY}` : `eval:${groupKey}`;
+  const scenario = evalScenarioKey(a, isA4);
+  if (!scenario) return null;
+  return `${base}\0${scope}\0${source}\0${scenario}`;
 }
 
 const logPriorityRank = (verdict: ArtifactCaptionVerdict, stale: boolean): number =>

@@ -14,7 +14,7 @@ import {
   collectEntityDiffTargets,
   matchFocusTarget,
   type DiffFocusTarget,
-} from "@/features/stream/stream-diff-pane";
+} from "@/features/stream/stream-diff-comments";
 import { currentProof, summarizeProof } from "@/features/task-timeline/review-proof";
 import type { StreamEntity } from "@/lib/stream-items";
 import { resolveTaskReviewContexts } from "./entity-provenance-footer";
@@ -171,14 +171,21 @@ function useWorkResultProofData(
     meta.latestReview?.checkOutcomes ?? proof.outcomes ?? [];
   const activeRequestId =
     meta.latestReview?.id ?? meta.latestPart?.requestId ?? undefined;
+  const activePartKey =
+    meta.latestPart?.key ?? meta.latestReview?.key ?? undefined;
+  const activePartUpper = activePartKey?.trim().toUpperCase();
+  const hasMultiplePartsInTreeMap =
+    Object.keys(reviewCtx.expectedTreeShaByPart).length > 1;
   const activeExpectedTreeSha =
     (activeRequestId
       ? reviewCtx.expectedTreeShaByRequest[activeRequestId]
       : undefined) ??
-    (meta.latestPart?.key
-      ? reviewCtx.expectedTreeShaByPart[meta.latestPart.key]
+    (activePartUpper
+      ? reviewCtx.expectedTreeShaByPart[activePartUpper]
       : undefined) ??
-    reviewCtx.expectedTreeSha;
+    (hasMultiplePartsInTreeMap && activePartUpper
+      ? undefined
+      : reviewCtx.expectedTreeSha);
 
   const summarized = React.useMemo(
     () =>
@@ -236,6 +243,8 @@ function useWorkResultProofData(
         effectiveOutcomes,
         commitSha: meta.commitSha,
         expectedTreeSha: activeExpectedTreeSha,
+        requestId: activeRequestId,
+        partKey: activePartKey,
         guardPassed: meta.guardPassed,
       }),
     [
@@ -244,6 +253,8 @@ function useWorkResultProofData(
       effectiveOutcomes,
       meta.commitSha,
       activeExpectedTreeSha,
+      activeRequestId,
+      activePartKey,
       meta.guardPassed,
     ],
   );

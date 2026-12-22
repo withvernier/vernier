@@ -7,7 +7,10 @@ import { stripMarkdownInline } from "@/lib/strip-markdown";
 import { resolveTaskReviewContexts } from "./entity-provenance-footer";
 import {
   buildOutcomeIndex,
+  buildScenarioLogIndex,
+  filterCheckLogsForScope,
   matchArtifactForCheck,
+  matchFailedLogForCheck,
   matchOutcomeForCheck,
   partitionCheckLogs,
 } from "./result-check-matching";
@@ -28,7 +31,9 @@ export interface UnifiedCheckItem {
 
 export interface UnifiedCheckSummaryData {
   unifiedRows: UnifiedCheckItem[];
+  a4DiagnosticLogs: ReviewArtifact[];
   diagnosticLogs: ReviewArtifact[];
+  failedCheckLogs: ReviewArtifact[];
   extraLogs: ReviewArtifact[];
   hasA4Failure: boolean;
   passedChecks: number;
@@ -433,6 +438,8 @@ export function buildUnifiedCheckSummary({
   effectiveOutcomes,
   commitSha,
   expectedTreeSha,
+  requestId,
+  partKey,
   guardPassed,
 }: {
   summarized: ReturnType<typeof summarizeProof>;
@@ -440,11 +447,23 @@ export function buildUnifiedCheckSummary({
   effectiveOutcomes: readonly DeskCheckOutcome[];
   commitSha: string;
   expectedTreeSha?: string;
+  requestId?: number | null;
+  partKey?: string | null;
   guardPassed: boolean | null;
 }): UnifiedCheckSummaryData {
-  const { classified, diagnosticLogs, scenarioCandidateLogs } =
-    partitionCheckLogs(primaryLogs);
+  const scopedLogs = filterCheckLogsForScope(primaryLogs, {
+    expectedTreeSha,
+    requestId,
+    partKey,
+  });
+  const {
+    classified,
+    a4DiagnosticLogs,
+    failedCheckLogs: rawFailedCheckLogs,
+    scenarioCandidateLogs,
+  } = partitionCheckLogs(scopedLogs);
   const outcomeIndex = buildOutcomeIndex(effectiveOutcomes);
+  const scenarioLogIndex = buildScenarioLogIndex(scenarioCandidateLogs);
   const usedIds = new Set<number>();
   const unifiedRows: UnifiedCheckItem[] = summarized.rows.map(
     ({ row, state }) => ({
@@ -458,39 +477,63 @@ export function buildUnifiedCheckSummary({
         summarized.rows.length,
         outcomeIndex,
       ),
-      artifact: matchArtifactForCheck(
-        row.scenario,
-        scenarioCandidateLogs,
-        usedIds,
-        summarized.rows.length,
-      ),
+      artifact:
+        matchArtifactForCheck(
+          row.scenario,
+          scenarioCandidateLogs,
+          usedIds,
+          summarized.rows.length,
+          scenarioLogIndex,
+        ) ??
+        (state !== "passed"
+          ? matchFailedLogForCheck(row.scenario, rawFailedCheckLogs, usedIds)
+          : undefined),
     }),
+  );
+  const failedCheckLogs = rawFailedCheckLogs.filter(
+    (item) => !usedIds.has(item.id),
   );
   const extraLogs: ReviewArtifact[] = [];
   for (const item of classified) {
-    if (item.kind === "diagnostic" || usedIds.has(item.artifact.id)) continue;
+    if (
+      item.kind === "a4_diagnostic" ||
+      item.kind === "check_failure" ||
+      usedIds.has(item.artifact.id)
+    ) {
+      continue;
+    }
     extraLogs.push(item.artifact);
   }
 
   const hasGuardRow = guardPassed !== null;
-  const hasA4Failure = diagnosticLogs.length > 0;
+  const hasA4Failure = a4DiagnosticLogs.length > 0;
   const passedChecks = summarized.passed + (guardPassed === true ? 1 : 0);
   const failedScenarioChecks = unifiedRows.filter(
     (r) => r.state !== "passed",
   ).length;
   const failedGuardChecks = guardPassed === false ? 1 : 0;
+  const unmatchedFailedLogsCount = failedCheckLogs.length;
   const failedChecksCount =
-    failedScenarioChecks + failedGuardChecks + (hasA4Failure ? 1 : 0);
+    failedScenarioChecks +
+    failedGuardChecks +
+    (hasA4Failure ? 1 : 0) +
+    unmatchedFailedLogsCount;
   const totalChecks =
-    unifiedRows.length + (hasGuardRow ? 1 : 0) + (hasA4Failure ? 1 : 0);
+    unifiedRows.length +
+    (hasGuardRow ? 1 : 0) +
+    (hasA4Failure ? 1 : 0) +
+    unmatchedFailedLogsCount;
   const hasExplicitFailure =
     hasA4Failure ||
+    unmatchedFailedLogsCount > 0 ||
     failedGuardChecks > 0 ||
     unifiedRows.some((r) => r.state === "failed" || r.state === "dirty");
 
   return {
     unifiedRows,
-    diagnosticLogs,
+    a4DiagnosticLogs,
+    diagnosticLogs: a4DiagnosticLogs,
+    failedCheckLogs,
     extraLogs,
     hasA4Failure,
     passedChecks,
