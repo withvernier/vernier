@@ -3,10 +3,13 @@ import type { Command, Integration, MergeBatchRequest } from "@/api/generated/mo
 import {
   buildTaskMergeBatchRequest,
   canUseAtomicMergeBatch,
-  executeDecideItemsBatch,
   type DeskMergeRequest,
+  executeDecideItemsBatch,
+  executeDecideItemsBatchWithOutcome,
+  isMergeBatchLimitError,
+  MAX_ATOMIC_MERGE_BATCH_ITEMS,
 } from "./commands";
-import { runDecideItems, type DeskToastNotifier } from "./decide-runner";
+import { type DeskToastNotifier, runDecideItems } from "./decide-runner";
 import type { DeskInboxItem } from "./types";
 
 const TARGET_HEAD = "1111111111111111111111111111111111111111";
@@ -317,5 +320,261 @@ describe("atomic merge-batch in executeDecideItemsBatch and runDecideItems", () 
     expect(toasts).toHaveLength(1);
     expect(toasts[0].kind).toBe("success");
     expect(toasts[0].message).toContain("2");
+  });
+});
+
+function makeBatchMergeTargets(count: number): DeskInboxItem[] {
+  return Array.from({ length: count }, (_, idx) =>
+    makePartMergeItem(`R${idx + 1}`, (idx + 1).toString(16).padStart(40, "0")),
+  );
+}
+
+function createToastCollector() {
+  const toasts: Array<{ kind: "success" | "warning" | "error"; message: string; description?: string }> = [];
+  const notify: DeskToastNotifier = {
+    success: (message, opts) => toasts.push({ kind: "success", message, description: opts?.description }),
+    warning: (message, opts) => toasts.push({ kind: "warning", message, description: opts?.description }),
+    error: (message, opts) => toasts.push({ kind: "error", message, description: opts?.description }),
+  };
+  return { toasts, notify };
+}
+
+function makeBatchRunDeps(
+  postMergeBatch: (req: MergeBatchRequest) => Promise<unknown>,
+  notify: DeskToastNotifier,
+  rev = 70,
+) {
+  return {
+    liveReady: true,
+    rev,
+    defaultRepo: "vernier",
+    invalidateAll: () => {},
+    setDemoItems: () => {},
+    setMergeErrorsByCode: () => {},
+    postAction: async () => ({ rev: rev + 1 }),
+    postMerge: async () => ({ merged: true, verified: true, rev: rev + 1 }),
+    postMergeBatch,
+    notify,
+  };
+}
+
+describe("R10 merge-batch verified and cleanup_warning propagation", () => {
+  it("shows notify.warning (not notify.success) when merge-batch returns verified: false", async () => {
+    const targets = makeBatchMergeTargets(2);
+    const { toasts, notify } = createToastCollector();
+    const postMergeBatch = async (req: MergeBatchRequest) => ({
+      merged: true,
+      verified: false,
+      mode: "batch",
+      target: "main",
+      mergedCount: 2,
+      requestCount: 2,
+      rev: 72,
+      mergedItems: (req.items ?? []).map((item) => ({ source: item.source, sha: item.sha })),
+    });
+
+    const outcome = await executeDecideItemsBatchWithOutcome({
+      targets,
+      verdict: "approved",
+      initialRev: 70,
+      cleanupWorktree: true,
+      postAction: async () => ({ rev: 71 }),
+      postMerge: async () => ({ merged: true, verified: true, rev: 71 }),
+      postMergeBatch,
+    });
+    expect(outcome).toEqual({ rev: 72, verified: false });
+
+    const ok = await runDecideItems(makeBatchRunDeps(postMergeBatch, notify, 70), targets, "approved", undefined, {
+      cleanupWorktree: true,
+    });
+    expect(ok).toBe(true);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].kind).toBe("warning");
+    expect(toasts[0].message).toContain("проверка Git не подтверждена");
+    expect(toasts[0].description).toContain("Не повторяйте слияние");
+  });
+
+  it("shows notify.warning with warning text when mergedItems or top-level cleanup_warning is present", async () => {
+    const targets = makeBatchMergeTargets(2);
+
+    const itemCollector = createToastCollector();
+    const okItemWarn = await runDecideItems(
+      makeBatchRunDeps(
+        async (req) => ({
+          merged: true,
+          verified: true,
+          mode: "batch",
+          target: "main",
+          mergedCount: 2,
+          requestCount: 2,
+          rev: 82,
+          mergedItems: (req.items ?? []).map((item, idx) => ({
+            source: item.source,
+            sha: item.sha,
+            ...(idx === 0 ? { cleanup_warning: "worktree занят процессом" } : {}),
+          })),
+        }),
+        itemCollector.notify,
+        80,
+      ),
+      targets,
+      "approved",
+      undefined,
+      { cleanupWorktree: true },
+    );
+    expect(okItemWarn).toBe(true);
+    expect(itemCollector.toasts).toHaveLength(1);
+    expect(itemCollector.toasts[0].kind).toBe("warning");
+    expect(itemCollector.toasts[0].message).toContain("предупреждениями очистки");
+    expect(itemCollector.toasts[0].description).toContain("feat/vrn-970-r1: worktree занят процессом");
+
+    const combinedCollector = createToastCollector();
+    const okCombined = await runDecideItems(
+      makeBatchRunDeps(
+        async (req) => ({
+          merged: true,
+          verified: false,
+          cleanup_warning: "git push skipped",
+          mode: "batch",
+          target: "main",
+          mergedCount: 2,
+          requestCount: 2,
+          rev: 84,
+          mergedItems: (req.items ?? []).map((item) => ({
+            source: item.source,
+            sha: item.sha,
+            cleanup_warning: "cleanup deferred",
+          })),
+        }),
+        combinedCollector.notify,
+        82,
+      ),
+      targets,
+      "approved",
+      undefined,
+      { cleanupWorktree: true },
+    );
+    expect(okCombined).toBe(true);
+    expect(combinedCollector.toasts).toHaveLength(1);
+    expect(combinedCollector.toasts[0].kind).toBe("warning");
+    expect(combinedCollector.toasts[0].description).toContain("git push skipped");
+    expect(combinedCollector.toasts[0].description).toContain("feat/vrn-970-r1: cleanup deferred");
+    expect(combinedCollector.toasts[0].description).toContain("feat/vrn-970-r2: cleanup deferred");
+  });
+
+  it("keeps notify.success when merge-batch returns verified: true without cleanup warnings", async () => {
+    const targets = makeBatchMergeTargets(2);
+    const { toasts, notify } = createToastCollector();
+    const ok = await runDecideItems(
+      makeBatchRunDeps(
+        async (req) => ({
+          merged: true,
+          verified: true,
+          mode: "batch",
+          target: "main",
+          mergedCount: 2,
+          requestCount: 2,
+          rev: 92,
+          mergedItems: (req.items ?? []).map((item) => ({ source: item.source, sha: item.sha })),
+        }),
+        notify,
+        90,
+      ),
+      targets,
+      "approved",
+      undefined,
+      { cleanupWorktree: true },
+    );
+    expect(ok).toBe(true);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].kind).toBe("success");
+    expect(toasts[0].message).toBe("Подтверждено в vrn-desk (2)");
+  });
+});
+
+describe("R13 fail-closed atomic merge-batch limit (24 items)", () => {
+  it("fails closed before any HTTP request when 25 homogeneous merge targets are approved", async () => {
+    const targets25 = makeBatchMergeTargets(MAX_ATOMIC_MERGE_BATCH_ITEMS + 1);
+    expect(canUseAtomicMergeBatch(targets25, "approved")).toBe(false);
+
+    const savedFetch = globalThis.fetch;
+    const counts = { fetch: 0, batch: 0, single: 0, action: 0, invalidate: 0 };
+    globalThis.fetch = (async () => {
+      counts.fetch += 1;
+      throw new Error("unexpected network fetch");
+    }) as unknown as typeof fetch;
+
+    const handlers = {
+      postAction: async () => { counts.action += 1; return { rev: 62 }; },
+      postMerge: async () => { counts.single += 1; return { merged: true, verified: true, rev: 62 }; },
+      postMergeBatch: async () => { counts.batch += 1; return { merged: true, verified: true, rev: 62 }; },
+    };
+
+    try {
+      let caught: unknown;
+      try {
+        await executeDecideItemsBatch({ targets: targets25, verdict: "approved", initialRev: 61, ...handlers });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(isMergeBatchLimitError(caught)).toBe(true);
+      expect(caught instanceof Error ? caught.message : "").toContain("24");
+      expect(counts).toEqual({ fetch: 0, batch: 0, single: 0, action: 0, invalidate: 0 });
+
+      const { toasts, notify } = createToastCollector();
+      let mergeErrors: Record<string, string> = {};
+      const ok = await runDecideItems(
+        {
+          liveReady: true,
+          rev: 61,
+          defaultRepo: "vernier",
+          invalidateAll: () => { counts.invalidate += 1; },
+          setDemoItems: () => {},
+          setMergeErrorsByCode: (updater) => {
+            mergeErrors = typeof updater === "function" ? updater(mergeErrors) : updater;
+          },
+          ...handlers,
+          notify,
+        },
+        targets25,
+        "approved",
+      );
+
+      expect(ok).toBe(false);
+      expect(counts).toEqual({ fetch: 0, batch: 0, single: 0, action: 0, invalidate: 0 });
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0].kind).toBe("error");
+      expect(toasts[0].description).toContain("24");
+      expect(mergeErrors["VRN-970"]).toContain("24");
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  it("sends exactly one POST /api/git/merge-batch for 24 homogeneous merge targets", async () => {
+    const targets24 = makeBatchMergeTargets(MAX_ATOMIC_MERGE_BATCH_ITEMS);
+    expect(canUseAtomicMergeBatch(targets24, "approved")).toBe(true);
+
+    const batchCalls: MergeBatchRequest[] = [];
+    let singleCalls = 0;
+
+    const nextRev = await executeDecideItemsBatch({
+      targets: targets24,
+      verdict: "approved",
+      initialRev: 61,
+      cleanupWorktree: true,
+      postAction: async () => ({ rev: 62 }),
+      postMerge: async () => { singleCalls += 1; return { merged: true, verified: true, rev: 62 }; },
+      postMergeBatch: async (req) => {
+        batchCalls.push(req);
+        return { merged: true, verified: true, mergedCount: 24, requestCount: 24, rev: 65 };
+      },
+    });
+
+    expect(nextRev).toBe(65);
+    expect(singleCalls).toBe(0);
+    expect(batchCalls).toHaveLength(1);
+    expect(batchCalls[0].items).toHaveLength(24);
   });
 });
