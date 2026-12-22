@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,15 +35,24 @@ func registerActivityTimelineRoute(api huma.API, a *App) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *activityTimelineInput) (*activityTimelineOutput, error) {
-		var db *pgxpool.Pool
-		var repoPath string
+		var (
+			db       *pgxpool.Pool
+			repoPath string
+			opts     reports.ActivityTimelineOptions
+		)
 		if a != nil {
 			db = a.db
+			br := branchesFor(a)
+			opts.TaskPrefix = br.LoadActivePolicy().EffectiveTaskPrefix()
+			opts.TargetBranch = strings.TrimSpace(br.ActiveBranch())
 			if repo, ok := a.repos[a.project]; ok {
 				repoPath = repo.Path
+				if opts.TargetBranch == "" {
+					opts.TargetBranch = strings.TrimSpace(repo.Branch)
+				}
 			}
 		}
-		resp, err := reports.ReadActivityTimeline(ctx, db, repoPath, in.Window)
+		resp, err := reports.ReadActivityTimelineWithOptions(ctx, db, repoPath, in.Window, opts)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}

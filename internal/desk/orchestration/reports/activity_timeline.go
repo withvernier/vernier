@@ -14,6 +14,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/riskpath"
 )
 
 const (
@@ -21,7 +22,16 @@ const (
 	maxFrictionItems      = 25
 )
 
-var commitTaskKeyRE = regexp.MustCompile(`(?i)\bVRN-\d+\b`)
+var (
+	commitTaskKeyRE        = regexp.MustCompile(`(?i)\bVRN-[1-9][0-9]*\b`)
+	genericCommitTaskKeyRE = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
+)
+
+// ActivityTimelineOptions configures project-specific task prefix and target branch for timeline reads.
+type ActivityTimelineOptions struct {
+	TaskPrefix   string
+	TargetBranch string
+}
 
 // ActivityTimelineRun describes one agent work_run or coordinator dispatch active in the window.
 type ActivityTimelineRun struct {
@@ -114,6 +124,12 @@ func ClampActivityRunInterval(startTS int64, endTS *int64, fromTS, toTS int64) (
 
 // ParseGitLogOutput parses `git log --format=%H%x1f%ct%x1f%P%x1f%s` output within [fromTS, toTS].
 func ParseGitLogOutput(raw string, fromTS, toTS int64) []ActivityTimelineCommit {
+	return ParseGitLogOutputWithPrefix(raw, fromTS, toTS, "")
+}
+
+// ParseGitLogOutputWithPrefix parses git log output within [fromTS, toTS], prioritizing taskPrefix keys.
+func ParseGitLogOutputWithPrefix(raw string, fromTS, toTS int64, taskPrefix string) []ActivityTimelineCommit {
+	prefixRE := commitTaskKeyMatcher(taskPrefix)
 	commits := []ActivityTimelineCommit{}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
@@ -138,7 +154,7 @@ func ParseGitLogOutput(raw string, fromTS, toTS int64) []ActivityTimelineCommit 
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
-		taskKey := strings.ToUpper(commitTaskKeyRE.FindString(subject))
+		taskKey := extractCommitTaskKey(subject, prefixRE)
 		commits = append(commits, ActivityTimelineCommit{
 			SHA:      sha,
 			ShortSHA: shortSHA,
@@ -160,8 +176,33 @@ func ParseGitLogOutput(raw string, fromTS, toTS int64) []ActivityTimelineCommit 
 	return commits
 }
 
+func commitTaskKeyMatcher(taskPrefix string) *regexp.Regexp {
+	prefix := riskpath.NormalizeTaskPrefix(taskPrefix)
+	if prefix == riskpath.DefaultTaskPrefix {
+		return commitTaskKeyRE
+	}
+	return regexp.MustCompile(`(?i)\b` + prefix + `-[1-9][0-9]*\b`)
+}
+
+func extractCommitTaskKey(subject string, prefixRE *regexp.Regexp) string {
+	if prefixRE != nil {
+		if match := prefixRE.FindString(subject); match != "" {
+			return strings.ToUpper(match)
+		}
+	}
+	if match := genericCommitTaskKeyRE.FindString(subject); match != "" {
+		return strings.ToUpper(match)
+	}
+	return ""
+}
+
 // ReadMainGitCommits fetches commits from main (falling back to HEAD) in [from, to].
 func ReadMainGitCommits(ctx context.Context, repoPath string, from, to time.Time) []ActivityTimelineCommit {
+	return ReadGitCommits(ctx, repoPath, from, to, ActivityTimelineOptions{})
+}
+
+// ReadGitCommits fetches commits from opts.TargetBranch (or main falling back to HEAD when empty) in [from, to].
+func ReadGitCommits(ctx context.Context, repoPath string, from, to time.Time, opts ActivityTimelineOptions) []ActivityTimelineCommit {
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
 		return []ActivityTimelineCommit{}
@@ -169,18 +210,26 @@ func ReadMainGitCommits(ctx context.Context, repoPath string, from, to time.Time
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
+	refs := []string{"main", "HEAD"}
+	if target := strings.TrimSpace(opts.TargetBranch); target != "" {
+		if strings.HasPrefix(target, "-") {
+			return []ActivityTimelineCommit{}
+		}
+		refs = []string{target}
+	}
+
 	sinceArg := fmt.Sprintf("--since=%d", from.Unix())
 	untilArg := fmt.Sprintf("--until=%d", to.Unix())
-	for _, ref := range []string{"main", "HEAD"} {
+	for _, ref := range refs {
 		cmd := exec.CommandContext(
 			gitCtx,
 			"git", "-C", repoPath, "log",
 			"--format=%H%x1f%ct%x1f%P%x1f%s",
-			sinceArg, untilArg, ref,
+			sinceArg, untilArg, ref, "--",
 		)
 		out, err := cmd.Output()
 		if err == nil {
-			return ParseGitLogOutput(string(out), from.Unix(), to.Unix())
+			return ParseGitLogOutputWithPrefix(string(out), from.Unix(), to.Unix(), opts.TaskPrefix)
 		}
 	}
 	return []ActivityTimelineCommit{}
@@ -188,10 +237,15 @@ func ReadMainGitCommits(ctx context.Context, repoPath string, from, to time.Time
 
 // ReadActivityTimeline builds the shift activity timeline from Postgres runs/friction and git history.
 func ReadActivityTimeline(ctx context.Context, db *pgxpool.Pool, repoPath, windowRaw string) (ActivityTimelineResponse, error) {
-	return readActivityTimelineAt(ctx, db, repoPath, windowRaw, time.Now().UTC())
+	return ReadActivityTimelineWithOptions(ctx, db, repoPath, windowRaw, ActivityTimelineOptions{})
 }
 
-func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, windowRaw string, now time.Time) (ActivityTimelineResponse, error) {
+// ReadActivityTimelineWithOptions builds the shift activity timeline with explicit task prefix and target branch.
+func ReadActivityTimelineWithOptions(ctx context.Context, db *pgxpool.Pool, repoPath, windowRaw string, opts ActivityTimelineOptions) (ActivityTimelineResponse, error) {
+	return readActivityTimelineAt(ctx, db, repoPath, windowRaw, time.Now().UTC(), opts)
+}
+
+func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, windowRaw string, now time.Time, opts ActivityTimelineOptions) (ActivityTimelineResponse, error) {
 	window, dur, err := ParseActivityWindow(windowRaw)
 	if err != nil {
 		return ActivityTimelineResponse{}, err
@@ -199,6 +253,7 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 	to := now.UTC()
 	from := to.Add(-dur)
 	fromTS, toTS := from.Unix(), to.Unix()
+	taskPrefix := riskpath.NormalizeTaskPrefix(opts.TaskPrefix)
 
 	resp := ActivityTimelineResponse{
 		Window:  window,
@@ -206,7 +261,7 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 		To:      toTS,
 		Now:     toTS,
 		Runs:    []ActivityTimelineRun{},
-		Commits: ReadMainGitCommits(ctx, repoPath, from, to),
+		Commits: ReadGitCommits(ctx, repoPath, from, to, opts),
 		Friction: ActivityTimelineFriction{
 			Items: []ActivityFrictionItem{},
 		},
@@ -216,13 +271,13 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 	}
 
 	q := dbgen.New(db)
-	runs, stoppedRuns, err := collectActivityRuns(ctx, q, from, to)
+	runs, stoppedRuns, err := collectActivityRuns(ctx, q, from, to, taskPrefix)
 	if err != nil {
 		return ActivityTimelineResponse{}, err
 	}
 	resp.Runs = runs
 
-	friction, err := collectActivityFriction(ctx, q, from, to, stoppedRuns)
+	friction, err := collectActivityFriction(ctx, q, from, to, stoppedRuns, taskPrefix)
 	if err != nil {
 		return ActivityTimelineResponse{}, err
 	}
@@ -238,7 +293,7 @@ type stoppedRunRecord struct {
 	ts     int64
 }
 
-func collectActivityRuns(ctx context.Context, q *dbgen.Queries, from, to time.Time) ([]ActivityTimelineRun, []stoppedRunRecord, error) {
+func collectActivityRuns(ctx context.Context, q *dbgen.Queries, from, to time.Time, taskPrefix string) ([]ActivityTimelineRun, []stoppedRunRecord, error) {
 	fromTS, toTS := from.Unix(), to.Unix()
 	workRuns, err := q.ActivityListWorkRuns(ctx, dbgen.ActivityListWorkRunsParams{
 		UntilTs: to,
@@ -270,7 +325,7 @@ func collectActivityRuns(ctx context.Context, q *dbgen.Queries, from, to time.Ti
 		if !ok {
 			continue
 		}
-		taskKey := formatTaskKey(r.TaskNumber)
+		taskKey := FormatActivityTaskKey(taskPrefix, r.TaskNumber)
 		runs = append(runs, ActivityTimelineRun{
 			ID:      fmt.Sprintf("run-%d", r.ID),
 			Task:    taskKey,
@@ -335,7 +390,7 @@ func collectActivityRuns(ctx context.Context, q *dbgen.Queries, from, to time.Ti
 	return runs, stoppedRuns, nil
 }
 
-func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to time.Time, stoppedRuns []stoppedRunRecord) (ActivityTimelineFriction, error) {
+func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to time.Time, stoppedRuns []stoppedRunRecord, taskPrefix string) (ActivityTimelineFriction, error) {
 	friction := ActivityTimelineFriction{Items: []ActivityFrictionItem{}}
 
 	returns, err := q.ActivityListReturnedDecisions(ctx, dbgen.ActivityListReturnedDecisionsParams{
@@ -349,7 +404,7 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 		friction.Returns++
 		friction.Items = append(friction.Items, ActivityFrictionItem{
 			Kind:    "return",
-			Task:    formatTaskKey(r.TaskNumber),
+			Task:    FormatActivityTaskKey(taskPrefix, r.TaskNumber),
 			Part:    r.Part,
 			Summary: strings.TrimSpace(r.Reason),
 			TS:      r.DecidedAt.Unix(),
@@ -411,7 +466,7 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 		}
 		friction.Items = append(friction.Items, ActivityFrictionItem{
 			Kind:    kind,
-			Task:    formatTaskKey(tg.TaskNumber),
+			Task:    FormatActivityTaskKey(taskPrefix, tg.TaskNumber),
 			Part:    tg.Part,
 			Summary: kind,
 			TS:      tg.ObservedAt.Unix(),
@@ -426,7 +481,7 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 		friction.PendingReviews++
 		friction.Items = append(friction.Items, ActivityFrictionItem{
 			Kind:    "pending_review",
-			Task:    formatTaskKey(p.TaskNumber),
+			Task:    FormatActivityTaskKey(taskPrefix, p.TaskNumber),
 			Part:    p.Part,
 			Summary: "pending_review",
 			TS:      p.RequestedAt.Unix(),
@@ -449,9 +504,10 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 	return friction, nil
 }
 
-func formatTaskKey(number int32) string {
+// FormatActivityTaskKey formats a positive task number using the normalized project prefix.
+func FormatActivityTaskKey(taskPrefix string, number int32) string {
 	if number <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("VRN-%d", number)
+	return riskpath.FormatTaskKey(taskPrefix, int64(number))
 }
