@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,20 +174,20 @@ func (w Work) validatePlanOpenSpecDependencies(repo, branch string, bundle *open
 	if bundle == nil || len(bundle.Files) == 0 || len(rows) == 0 {
 		return nil
 	}
-	baseMatched, baseVerified := w.matchPlanOpenSpecOnBase(repo, branch, bundle)
-	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, baseMatched, baseVerified)
+	baseMatched, baseExtra, baseVerified := w.matchPlanOpenSpecOnBase(repo, branch, bundle)
+	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, baseMatched, baseExtra, baseVerified)
 }
 
-func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.Bundle) (map[string]bool, bool) {
+func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.Bundle) (map[string]bool, []string, bool) {
 	if w.Services == nil || bundle == nil || len(bundle.Files) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
 	repoKey = strings.TrimSpace(repoKey)
 	if repoKey == "" {
 		repoKey = strings.TrimSpace(w.Services.Project)
 	}
 	if repoKey == "" {
-		return nil, false
+		return nil, nil, false
 	}
 	branch = strings.TrimSpace(branch)
 	repo, ok := w.Services.Repos[repoKey]
@@ -197,7 +198,7 @@ func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.B
 		}
 	}
 	if !ok || strings.TrimSpace(repo.Path) == "" {
-		return nil, false
+		return nil, nil, false
 	}
 	if branch == "" {
 		branch = strings.TrimSpace(repo.Branch)
@@ -208,7 +209,7 @@ func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.B
 		}
 	}
 	if branch == "" {
-		return nil, false
+		return nil, nil, false
 	}
 	ctx := w.Context
 	if ctx == nil {
@@ -216,17 +217,27 @@ func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.B
 	}
 	head, err := repo.Head(ctx, branch)
 	if err != nil || head == "" {
-		return nil, false
+		return nil, nil, false
 	}
-	paths := make([]string, 0, len(bundle.Files))
+	paths := make([]string, 0, len(bundle.Files)+1)
 	want := make(map[string]string, len(bundle.Files))
 	for _, f := range bundle.Files {
 		paths = append(paths, f.Path)
 		want[f.Path] = f.Body
 	}
-	docs, err := repo.Documents(ctx, head, func(p string) bool { _, exists := want[p]; return exists }, paths...)
+	specsPrefix := ""
+	if change := strings.TrimSpace(bundle.Change); change != "" {
+		specsPrefix = "openspec/changes/" + change + "/specs/"
+		paths = append(paths, specsPrefix)
+	}
+	docs, err := repo.Documents(ctx, head, func(p string) bool {
+		if _, exists := want[p]; exists {
+			return true
+		}
+		return specsPrefix != "" && strings.HasPrefix(p, specsPrefix) && strings.EqualFold(path.Ext(p), ".md")
+	}, paths...)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	matched := make(map[string]bool, len(bundle.Files))
 	for _, f := range bundle.Files {
@@ -234,31 +245,34 @@ func (w Work) matchPlanOpenSpecOnBase(repoKey, branch string, bundle *openspec.B
 			matched[f.Path] = true
 		}
 	}
-	return matched, true
+	var extra []string
+	if specsPrefix != "" {
+		for p := range docs {
+			if _, pinned := want[p]; !pinned && strings.HasPrefix(p, specsPrefix) && strings.EqualFold(path.Ext(p), ".md") {
+				extra = append(extra, p)
+			}
+		}
+		slices.Sort(extra)
+	}
+	return matched, extra, true
 }
 
 func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {
-	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, nil, false)
+	return validatePlanOpenSpecDependenciesWithBase(bundle, rows, nil, nil, false)
 }
 
-func validatePlanOpenSpecDependenciesWithBase(bundle *openspec.Bundle, rows []Criteria, baseMatched map[string]bool, baseVerified bool) error {
+func validatePlanOpenSpecDependenciesWithBase(bundle *openspec.Bundle, rows []Criteria, baseMatched map[string]bool, baseExtra []string, baseVerified bool) error {
 	if bundle == nil || len(bundle.Files) == 0 || len(rows) == 0 {
 		return nil
 	}
 	var missing []string
-	reqs := make([]openSpecRequirement, 0, len(bundle.Files))
+	var extraMissing []string
+	reqs := make([]openSpecRequirement, 0, len(bundle.Files)+len(baseExtra))
 	for _, f := range bundle.Files {
 		if baseVerified && baseMatched[f.Path] {
 			continue
 		}
-		var owners []int
-		covered := make([]bool, len(rows))
-		for i, row := range rows {
-			if scopeCoversPath(row.Paths, f.Path) {
-				owners = append(owners, i)
-				covered[i] = true
-			}
-		}
+		owners, covered := openSpecOwners(rows, f.Path)
 		if len(owners) > 0 {
 			reqs = append(reqs, openSpecRequirement{
 				providers: owners,
@@ -268,10 +282,28 @@ func validatePlanOpenSpecDependenciesWithBase(bundle *openspec.Bundle, rows []Cr
 			missing = append(missing, f.Path)
 		}
 	}
+	if baseVerified {
+		for _, extraPath := range baseExtra {
+			owners, covered := openSpecOwners(rows, extraPath)
+			if len(owners) > 0 {
+				reqs = append(reqs, openSpecRequirement{
+					providers: owners,
+					covered:   covered,
+				})
+			} else {
+				extraMissing = append(extraMissing, extraPath)
+			}
+		}
+	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		missing = slices.Compact(missing)
 		return problem(fmt.Sprintf("Закреплённый файл OpenSpec %s отсутствует на целевой ветке и не покрыт ни одной частью плана: добавьте путь в одну из частей плана", strings.Join(missing, ", ")))
+	}
+	if len(extraMissing) > 0 {
+		slices.Sort(extraMissing)
+		extraMissing = slices.Compact(extraMissing)
+		return problem(fmt.Sprintf("Лишний файл OpenSpec %s присутствует на целевой ветке вне утверждённого пакета и не покрыт ни одной частью плана: добавьте путь в одну из частей плана для удаления", strings.Join(extraMissing, ", ")))
 	}
 	if len(rows) < 2 {
 		return nil
@@ -334,6 +366,18 @@ func partOpenSpecSatisfied(partIdx int, reqs []openSpecRequirement, done []bool)
 		}
 	}
 	return true
+}
+
+func openSpecOwners(rows []Criteria, target string) ([]int, []bool) {
+	var owners []int
+	covered := make([]bool, len(rows))
+	for i, row := range rows {
+		if scopeCoversPath(row.Paths, target) {
+			owners = append(owners, i)
+			covered[i] = true
+		}
+	}
+	return owners, covered
 }
 
 func scopeCoversPath(scope []string, target string) bool {

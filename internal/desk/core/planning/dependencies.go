@@ -67,7 +67,15 @@ func NormalizeDependsWithPrefix(rows []action.Criteria, taskNumber int, taskPref
 			if dep == "" {
 				return deskkit.Problem(fmt.Sprintf("%s: пустая зависимость", selfPart))
 			}
-			if depTaskPartPattern.MatchString(dep) {
+			isTaskDep := depTaskPattern.MatchString(dep)
+			isTaskPartDep := depTaskPartPattern.MatchString(dep)
+			if isTaskDep || isTaskPartDep {
+				depPrefix, _, _ := strings.Cut(dep, "-")
+				if depPrefix != prefix {
+					return deskkit.Problem(fmt.Sprintf("%s: зависимость %q использует неверный префикс проекта %s, ожидается %s (укажите R1, %s или %s:R1)", selfPart, raw, depPrefix, prefix, exampleTask, exampleTask))
+				}
+			}
+			if isTaskPartDep {
 				taskKey, partKey, _ := strings.Cut(dep, ":")
 				if taskKey == selfTask {
 					dep = partKey
@@ -83,12 +91,12 @@ func NormalizeDependsWithPrefix(rows []action.Criteria, taskNumber int, taskPref
 					return deskkit.Problem(fmt.Sprintf("%s: часть не может зависеть сама от себя", selfPart))
 				}
 				edges[i+1] = append(edges[i+1], target)
-			case depTaskPattern.MatchString(dep):
+			case isTaskDep:
 				if dep == selfTask {
 					return deskkit.Problem(fmt.Sprintf("%s: часть не может зависеть от своей задачи %s", selfPart, dep))
 				}
-			case depTaskPartPattern.MatchString(dep):
-				// Valid cross-task part dependency.
+			case isTaskPartDep:
+				// Valid cross-task part dependency with matching project prefix.
 			default:
 				return deskkit.Problem(fmt.Sprintf("%s: недопустимая зависимость %q. Укажите R1, %s или %s:R1", selfPart, raw, exampleTask, exampleTask))
 			}
