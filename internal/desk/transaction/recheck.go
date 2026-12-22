@@ -235,6 +235,7 @@ func (w Work) recordInputCheck(c Command, out *Result) (string, error) {
 		CheckID:     c.ID,
 		Passed:      *c.Passed,
 		EvidenceRef: evidence,
+		ActorID:     currentActorID(w.Context),
 	}); err != nil {
 		return "", err
 	}

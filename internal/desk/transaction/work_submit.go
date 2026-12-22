@@ -146,6 +146,9 @@ func (w Work) saveDiffComments(requestID int64, comments []DiffCommentInput, aut
 	}
 	author = strings.TrimSpace(author)
 	if author == "" {
+		author = currentActorDisplayName(w.Context)
+	}
+	if author == "" {
 		author = "Вы"
 	}
 	q := dbgen.New(w.Tx)

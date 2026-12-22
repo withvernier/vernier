@@ -7,7 +7,7 @@ VALUES (
     NULLIF(sqlc.arg(parent_id)::text, '')::uuid,
     sqlc.arg(kind)::text,
     sqlc.arg(title)::text,
-    'local',
+    COALESCE(NULLIF(sqlc.arg(owner_id)::text, ''), 'local'),
     NULLIF(sqlc.arg(proposal_id)::text, '')
 )
 RETURNING id::text AS id;
@@ -29,7 +29,15 @@ WHERE p.task_id = $1
 
 -- name: WorkInsertResultReviewRequest :one
 INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits)
-VALUES ($1, $2, $3, 'local', 'local', $4, $5)
+VALUES (
+    $1,
+    $2,
+    $3,
+    COALESCE(NULLIF(sqlc.arg(reviewer)::text, ''), 'local'),
+    COALESCE(NULLIF(sqlc.arg(requested_by)::text, ''), 'local'),
+    $4,
+    $5
+)
 RETURNING id;
 
 -- name: WorkInsertSubmission :exec
@@ -38,7 +46,7 @@ VALUES ($1, $2);
 
 -- name: WorkInsertDecision :exec
 INSERT INTO decision (request_id, actor_id, verdict, reason)
-VALUES ($1, 'local', $2, $3);
+VALUES ($1, COALESCE(NULLIF(sqlc.arg(actor_id)::text, ''), 'local'), $2, $3);
 
 -- name: WorkListMergeDueItems :many
 SELECT p.request_id, i.repo, (p.commits ->> i.repo)::text AS sha
@@ -59,10 +67,33 @@ FROM inbox i
 WHERE i.task_id::text = sqlc.arg(task_id)::text
   AND i.id = ANY(sqlc.arg(request_ids)::bigint[])
   AND i.part IS NOT NULL
-  AND i.reviewer = 'local'
+  AND (i.reviewer IN ('local', '*') OR i.reviewer = COALESCE(NULLIF(sqlc.arg(actor_id)::text, ''), 'local'))
   AND NOT EXISTS (
       SELECT 1 FROM jira_comment j WHERE j.request_id = i.id
   );
+
+-- name: WorkHasTaskAuthority :one
+SELECT (
+    (
+        sqlc.arg(owner_id)::text = 'local'
+        OR EXISTS (
+            SELECT 1 FROM project_member pm
+            JOIN actor a ON a.id = pm.actor_id
+            WHERE pm.actor_id = sqlc.arg(owner_id)::text
+              AND a.disabled_at IS NULL
+        )
+    )
+    AND (
+        sqlc.arg(reviewer)::text IN ('local', '*')
+        OR EXISTS (
+            SELECT 1 FROM project_member pm
+            JOIN actor a ON a.id = pm.actor_id
+            WHERE pm.actor_id = sqlc.arg(reviewer)::text
+              AND pm.role IN ('admin', 'maintainer')
+              AND a.disabled_at IS NULL
+        )
+    )
+)::boolean AS allowed;
 
 -- name: GetLetterDraftByID :one
 SELECT
@@ -200,8 +231,12 @@ FROM (
             'diff_comments', (SELECT jsonb_agg(jsonb_build_object(
                 'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
                 'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
-                'author', dc.author, 'created_at', dc.created_at) ORDER BY dc.id)
-                FROM review_diff_comment dc WHERE dc.request_id = a.request_id),
+                'author', dc.author, 'actor_id', dca.id,
+                'actor_name', COALESCE(NULLIF(dca.display_name, ''), dc.author),
+                'created_at', dc.created_at) ORDER BY dc.id)
+                FROM review_diff_comment dc
+                LEFT JOIN actor dca ON dca.id = dc.author
+                WHERE dc.request_id = a.request_id),
             'inputs', (SELECT jsonb_agg(jsonb_build_object(
                 'task_id', pi.input_task_id, 'task', 'VRN-' || ii.number, 'title', it.title, 'part', pi.input_part,
                 'request_id', aiv.request_id, 'version', aiv.version, 'criterion_rev', aiv.criterion_rev, 'artifact_ref', aiv.artifact_ref)
@@ -263,6 +298,7 @@ FROM (
             'result_risk', (SELECT profile FROM desk_result_risk WHERE request_id = r.id),
             'ref', r.artifact_ref, 'body', s.body, 'commits', r.commits, 'at', r.requested_at,
             'decision', dd.verdict, 'reason', dd.reason, 'when', dd.decided_at,
+            'actor_id', dd.actor_id, 'actor_name', COALESCE(NULLIF(da.display_name, ''), dd.actor_id),
             'checkout', (SELECT jsonb_build_object('branch', u.branch, 'base', u.base_sha, 'run', u.id, 'holder', u.holder) FROM work_run u WHERE u.request_id = r.id),
             'proof', (SELECT observed_head FROM git_proof WHERE request_id = r.id LIMIT 1))
             || COALESCE((SELECT jsonb_build_object('openspec', bundle) FROM desk_openspec WHERE request_id = r.id), '{}'::jsonb)
@@ -276,12 +312,15 @@ FROM (
             || COALESCE((SELECT jsonb_build_object('diff_comments', jsonb_agg(jsonb_build_object(
                  'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
                  'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
-                 'author', dc.author, 'created_at', dc.created_at
+                 'author', dc.author, 'actor_id', dca.id,
+                 'actor_name', COALESCE(NULLIF(dca.display_name, ''), dc.author),
+                 'created_at', dc.created_at
                ) ORDER BY dc.id))
-               FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+               FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id = dc.author WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
             || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
             ORDER BY r.id DESC)
          FROM review_request r LEFT JOIN decision dd ON r.id = dd.request_id
+         LEFT JOIN actor da ON da.id = dd.actor_id
          LEFT JOIN submission s ON s.request_id = r.id WHERE r.task_id = t.id) AS history
     FROM task t
     JOIN item i ON i.task_id = t.id
@@ -368,6 +407,7 @@ SELECT
         'result_risk', (SELECT profile FROM desk_result_risk WHERE request_id = r.id),
         'ref', r.artifact_ref, 'body', s.body, 'commits', r.commits, 'at', r.requested_at,
         'decision', dd.verdict, 'reason', dd.reason, 'when', dd.decided_at,
+        'actor_id', dd.actor_id, 'actor_name', COALESCE(NULLIF(da.display_name, ''), dd.actor_id),
         'checkout', (SELECT jsonb_build_object('branch', u.branch, 'base', u.base_sha, 'run', u.id, 'holder', u.holder) FROM work_run u WHERE u.request_id = r.id),
         'proof', (SELECT observed_head FROM git_proof WHERE request_id = r.id LIMIT 1))
         || COALESCE((SELECT jsonb_build_object('openspec', bundle) FROM desk_openspec WHERE request_id = r.id), '{}'::jsonb)
@@ -381,14 +421,17 @@ SELECT
         || COALESCE((SELECT jsonb_build_object('diff_comments', jsonb_agg(jsonb_build_object(
              'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
              'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
-             'author', dc.author, 'created_at', dc.created_at
+             'author', dc.author, 'actor_id', dca.id,
+             'actor_name', COALESCE(NULLIF(dca.display_name, ''), dc.author),
+             'created_at', dc.created_at
            ) ORDER BY dc.id))
-           FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+           FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id = dc.author WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
         || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
     )::jsonb AS review
 FROM review_request r
 JOIN item i ON i.task_id = r.task_id
 LEFT JOIN decision dd ON r.id = dd.request_id
+LEFT JOIN actor da ON da.id = dd.actor_id
 LEFT JOIN submission s ON s.request_id = r.id
 WHERE r.id = $1
 LIMIT 1;

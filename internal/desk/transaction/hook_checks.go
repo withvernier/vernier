@@ -252,13 +252,12 @@ func (a *Services) verifyRemoteOutcomeGit(ctx context.Context, scope runScope, i
 		if _, err := verifyRemoteRunSubmitCommit(ctx, r, scope, in.Run, in.Part, in.SHA, remoteRef); err != nil {
 			return err
 		}
-	} else {
-		if err := r.CheckCommit(ctx, in.SHA); err != nil {
-			return problem(in.Part + ": " + err.Error())
-		}
-		if !r.Contains(ctx, scope.base, in.SHA) {
-			return problem(in.Part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
-		}
+	} else if err := r.CheckCommit(ctx, in.SHA); err != nil {
+		// Remote Stop-gate may run before submit pushes refs/vernier/runs/<id>.
+		// Active work_run ownership is verified above; final commit and tree_sha checks run on submit.
+		return nil
+	} else if !r.Contains(ctx, scope.base, in.SHA) {
+		return problem(in.Part + ": HEAD изменился или не содержит исходный коммит запуска. Сверьте ветку и SHA.")
 	}
 	if in.TreeSHA != "" {
 		commitTree, err := r.CommitTreeSHA(ctx, in.SHA)

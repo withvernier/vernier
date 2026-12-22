@@ -99,6 +99,7 @@ func (w Work) decideParts(c Command) ([]string, error) {
 	eligible, err := dbgen.New(w.Tx).DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
 		TaskID:     c.Task,
 		RequestIds: ids,
+		ActorID:    currentActorID(w.Context),
 	})
 	if err != nil {
 		return nil, err
@@ -179,6 +180,7 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 		eligible, err := q.DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
 			TaskID:     taskID,
 			RequestIds: reqIDs,
+			ActorID:    currentActorID(w.Context),
 		})
 		if err != nil {
 			return nil, err

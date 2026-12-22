@@ -44,7 +44,7 @@ WHERE task_id = $1;
 
 -- name: RecheckInsertInputCheckOutcome :exec
 INSERT INTO input_check_outcome (check_id, actor_id, passed, evidence_ref)
-VALUES ($1, 'local', $2, $3);
+VALUES ($1, COALESCE(NULLIF(sqlc.arg(actor_id)::text, ''), 'local'), $2, $3);
 
 -- name: RecheckGetCurrentPartRequestID :one
 SELECT COALESCE(request_id, 0)::bigint AS request_id

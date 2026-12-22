@@ -335,7 +335,13 @@ func (q *Queries) PlanInsertPartCriterion(ctx context.Context, arg PlanInsertPar
 
 const planInsertReviewRequest = `-- name: PlanInsertReviewRequest :one
 INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
-VALUES ($1, $2, 'local', 'local', $3)
+VALUES (
+    $1,
+    $2,
+    COALESCE(NULLIF($4::text, ''), 'local'),
+    COALESCE(NULLIF($5::text, ''), 'local'),
+    $3
+)
 RETURNING id
 `
 
@@ -343,10 +349,18 @@ type PlanInsertReviewRequestParams struct {
 	TaskID      string `json:"task_id"`
 	PlanRev     int32  `json:"plan_rev"`
 	ArtifactRef string `json:"artifact_ref"`
+	Reviewer    string `json:"reviewer"`
+	RequestedBy string `json:"requested_by"`
 }
 
 func (q *Queries) PlanInsertReviewRequest(ctx context.Context, arg PlanInsertReviewRequestParams) (int64, error) {
-	row := q.db.QueryRow(ctx, planInsertReviewRequest, arg.TaskID, arg.PlanRev, arg.ArtifactRef)
+	row := q.db.QueryRow(ctx, planInsertReviewRequest,
+		arg.TaskID,
+		arg.PlanRev,
+		arg.ArtifactRef,
+		arg.Reviewer,
+		arg.RequestedBy,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err

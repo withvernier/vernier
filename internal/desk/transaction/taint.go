@@ -186,7 +186,8 @@ func (w Work) taintRun(c Command, out *Result) (string, error) {
 
 // endorseRun records explicit human Endorsed confirmation to lift an active taint block.
 func (w Work) endorseRun(c Command, out *Result) (string, error) {
-	if p := deskkit.PrincipalFromContext(w.Context); p.Role != deskkit.RoleUnknown && !p.IsOperator() {
+	p := deskkit.PrincipalFromContext(w.Context)
+	if p.Role != deskkit.RoleUnknown && !p.IsOperator() {
 		return "", TaintBlockedError{Message: "IFC taint: подтверждение Endorsed доступно только оператору"}
 	}
 	if c.Run <= 0 || !deskkit.IsUUID(strings.TrimSpace(c.Task)) {
@@ -195,7 +196,10 @@ func (w Work) endorseRun(c Command, out *Result) (string, error) {
 	if !c.Endorsed {
 		return "", TaintBlockedError{Message: "IFC taint: требуется явное подтверждение Endorsed человеком"}
 	}
-	actor := strings.TrimSpace(c.EndorsedBy)
+	actor := strings.TrimSpace(p.ActorID)
+	if actor == "" {
+		actor = strings.TrimSpace(c.EndorsedBy)
+	}
 	if actor == "" {
 		actor = "local"
 	}

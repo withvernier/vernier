@@ -127,6 +127,7 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 		return
 	}
 	_, _ = q.CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
+		ActorID:    AutonomyActorSystem,
 		Verdict:    "approve",
 		Reason:     dec.Reason,
 		LetterID:   out.Letter,
@@ -160,6 +161,7 @@ func (w Work) decideCritical(c Command) (string, error) {
 		return "", problem("Укажите, что доработать")
 	}
 	_, err := dbgen.New(w.Tx).CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
+		ActorID:    currentActorID(w.Context),
 		Verdict:    c.Verdict,
 		Reason:     c.Body,
 		LetterID:   c.ID,

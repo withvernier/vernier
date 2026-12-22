@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 func (w Work) ask(c Command, out *Result) (string, error) {
@@ -109,7 +110,9 @@ func (w Work) ask(c Command, out *Result) (string, error) {
 
 func (w Work) answer(c Command) (string, error) {
 	answeredBy := "operator"
-	if strings.TrimSpace(c.Sender) == AutonomyActorCoordinator {
+	if actorID := strings.TrimSpace(deskkit.PrincipalFromContext(w.Context).ActorID); actorID != "" {
+		answeredBy = actorID
+	} else if strings.TrimSpace(c.Sender) == AutonomyActorCoordinator {
 		answeredBy = AutonomyActorCoordinator
 	}
 	return dbgen.New(w.Tx).QuestionAnswer(w.Context, dbgen.QuestionAnswerParams{
