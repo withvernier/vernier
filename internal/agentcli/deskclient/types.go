@@ -4,25 +4,65 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"vernier/internal/openspec"
 )
 
+const defaultTaskPrefix = "VRN"
+
+var taskPrefixPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func normalizeTaskPrefix(raw string) string {
+	norm := strings.ToUpper(strings.TrimSpace(raw))
+	if taskPrefixPattern.MatchString(norm) {
+		return norm
+	}
+	return defaultTaskPrefix
+}
+
 type State struct {
 	DetailSupported bool   `json:"-"`
 	BaseBranch      string `json:"base_branch,omitempty"`
-	ActiveBranch   string `json:"active_branch,omitempty"`
-	CheckoutBranch string `json:"checkout_branch,omitempty"`
-	CheckoutDirty  bool   `json:"checkout_dirty,omitempty"`
-	Merges         []Object
-	Unblocks       map[string]DecisionUnblocks
-	Project        string
-	Repos          map[string]struct{ Path, Branch string }
-	Data           struct {
+	ActiveBranch    string `json:"active_branch,omitempty"`
+	CheckoutBranch  string `json:"checkout_branch,omitempty"`
+	CheckoutDirty   bool   `json:"checkout_dirty,omitempty"`
+	TaskPrefix      string `json:"task_prefix,omitempty"`
+	Merges          []Object
+	Unblocks        map[string]DecisionUnblocks
+	Project         string
+	Repos           map[string]struct{ Path, Branch string }
+	Data            struct {
 		Rev     int64
 		Tasks   []Task
 		Letters []Letter
 		Sources []Source
+	}
+}
+
+func (s *State) UnmarshalJSON(data []byte) error {
+	type stateAlias State
+	aux := stateAlias(*s)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*s = State(aux)
+	s.NormalizeTaskPrefixes()
+	return nil
+}
+
+func (s *State) NormalizeTaskPrefixes() {
+	if s == nil {
+		return
+	}
+	s.TaskPrefix = normalizeTaskPrefix(s.TaskPrefix)
+	for i := range s.Data.Tasks {
+		if strings.TrimSpace(s.Data.Tasks[i].TaskPrefix) == "" {
+			s.Data.Tasks[i].TaskPrefix = s.TaskPrefix
+		} else {
+			s.Data.Tasks[i].TaskPrefix = normalizeTaskPrefix(s.Data.Tasks[i].TaskPrefix)
+		}
 	}
 }
 
@@ -91,6 +131,7 @@ type Handoff struct {
 
 type Task struct {
 	Priority                                              string                          `json:"priority,omitempty"`
+	TaskPrefix                                            string                          `json:"task_prefix,omitempty"`
 	MergeCheckWarnings                                    []openspec.PlanPreflightWarning `json:"merge_check_warnings,omitempty"`
 	Runs                                                  []Binding
 	Handoffs                                              []Handoff
@@ -266,15 +307,22 @@ type JournalQueryParams struct {
 // Participation levels describe individual actions. They grant no authority over a task.
 type Participation map[string]string
 
-func (t Task) Key() string { return fmt.Sprintf("VRN-%d", t.Number) }
+func (t Task) Key() string {
+	return fmt.Sprintf("%s-%d", normalizeTaskPrefix(t.TaskPrefix), t.Number)
+}
 
 func (t Task) Closed() bool {
 	return t.State == "cancelled" || t.State == "superseded"
 }
 
 func (s State) Lookup(key string) (Task, error) {
+	want := strings.ToUpper(strings.TrimSpace(key))
+	statePrefix := normalizeTaskPrefix(s.TaskPrefix)
 	for _, t := range s.Data.Tasks {
-		if t.Key() == key {
+		if strings.TrimSpace(t.TaskPrefix) == "" {
+			t.TaskPrefix = statePrefix
+		}
+		if t.Key() == want {
 			return t, nil
 		}
 	}
@@ -326,6 +374,7 @@ func (p Part) Unfinished() bool {
 
 // A task can remain blocked even when its letter is not visible to the agent.
 func (s *State) FilterCriticalLinks() {
+	s.NormalizeTaskPrefixes()
 	visible := make(map[int64]string)
 	for _, l := range s.Data.Letters {
 		if l.Critical != nil && l.Private != nil && !*l.Private {

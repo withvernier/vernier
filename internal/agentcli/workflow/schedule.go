@@ -114,7 +114,7 @@ func CollectScheduleActiveRuns(tasks []deskclient.Task) ([]ScheduleActive, []Sch
 
 func StackBaseForPart(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part) *ScheduleStackBase {
 	snap := ToScheduleSnapshot(s)
-	st := ToScheduleTask(t)
+	st := toScheduleTaskWithPrefix(t, snap.TaskPrefix)
 	if st.Repo != "" {
 		if branch := strings.TrimSpace(st.Branch); branch != "" {
 			if repo, ok := snap.Repos[st.Repo]; ok {
@@ -128,7 +128,8 @@ func StackBaseForPart(ctx context.Context, s deskclient.State, t deskclient.Task
 }
 
 func CheckPartPathDrift(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part, stackBase *ScheduleStackBase, headCache TargetHeadCache) *ScheduleReason {
-	return schedule.CheckPartPathDrift(ctx, ToScheduleSnapshot(s), ToScheduleTask(t), ToSchedulePartSpec(p), stackBase, headCache)
+	snap := ToScheduleSnapshot(s)
+	return schedule.CheckPartPathDrift(ctx, snap, toScheduleTaskWithPrefix(t, snap.TaskPrefix), ToSchedulePartSpec(p), stackBase, headCache)
 }
 
 func FormatPathDriftList(drifts []gitcheck.PathDrift) string {
@@ -149,20 +150,32 @@ func LookupPart(t deskclient.Task, key string) deskclient.Part {
 }
 
 func ToScheduleSnapshot(s deskclient.State) schedule.Snapshot {
+	taskPrefix := schedule.NormalizeTaskPrefix(s.TaskPrefix)
 	repos := make(map[string]schedule.Repo, len(s.Repos))
 	for k, v := range s.Repos {
 		repos[k] = schedule.Repo{Path: v.Path, Branch: v.Branch}
 	}
 	tasks := make([]schedule.Task, 0, len(s.Data.Tasks))
 	for _, t := range s.Data.Tasks {
-		tasks = append(tasks, ToScheduleTask(t))
+		tasks = append(tasks, toScheduleTaskWithPrefix(t, taskPrefix))
 	}
 	return schedule.Snapshot{
 		Rev:          s.Data.Rev,
 		ActiveBranch: strings.TrimSpace(s.ActiveBranch),
+		TaskPrefix:   taskPrefix,
 		Repos:        repos,
 		Tasks:        tasks,
 	}
+}
+
+func toScheduleTaskWithPrefix(t deskclient.Task, fallbackPrefix string) schedule.Task {
+	st := ToScheduleTask(t)
+	if strings.TrimSpace(st.TaskPrefix) == "" {
+		st.TaskPrefix = fallbackPrefix
+	} else {
+		st.TaskPrefix = schedule.NormalizeTaskPrefix(st.TaskPrefix)
+	}
+	return st
 }
 
 func ToScheduleTask(t deskclient.Task) schedule.Task {
@@ -204,21 +217,22 @@ func ToScheduleTask(t deskclient.Task) schedule.Task {
 		})
 	}
 	return schedule.Task{
-		ID:       t.ID,
-		Title:    t.Title,
-		Priority: t.Priority,
-		Kind:     t.Kind,
-		Repo:     t.Repo,
-		Branch:   t.Branch,
-		Parent:   t.Parent,
-		State:    t.State,
-		Verdict:  t.Verdict,
-		Number:   t.Number,
-		Plan:     t.Plan,
-		Request:  t.Request,
-		Runs:     runs,
-		Parts:    parts,
-		History:  history,
+		ID:         t.ID,
+		Title:      t.Title,
+		Priority:   t.Priority,
+		TaskPrefix: t.TaskPrefix,
+		Kind:       t.Kind,
+		Repo:       t.Repo,
+		Branch:     t.Branch,
+		Parent:     t.Parent,
+		State:      t.State,
+		Verdict:    t.Verdict,
+		Number:     t.Number,
+		Plan:       t.Plan,
+		Request:    t.Request,
+		Runs:       runs,
+		Parts:      parts,
+		History:    history,
 	}
 }
 
