@@ -313,14 +313,23 @@ func (e *ChiefEngine) autoExecuteGateA4Merge(
 	var taskID, taskKey, partKey string
 	var planRev int
 	if p.RequestID > 0 {
-		if sub, err := q.AutonomyGetSubmitContext(ctx, p.RequestID); err == nil {
-			if built, subSHA, bErr := e.buildSubmitInputInTx(ctx, sub); bErr == nil {
-				gateIn, taskID, taskKey, partKey, planRev = built, sub.TaskID, built.TaskKey, sub.Part, int(sub.PlanRev)
-				if sha == "" {
-					sha = subSHA
-				}
-			}
+		sub, err := q.AutonomyGetSubmitContext(ctx, p.RequestID)
+		if err != nil {
+			return e.leaveGateCardPending(ctx, q, card, "Запрос приёмки для A4 автослияния не найден")
 		}
+		built, subSHA, bErr := e.buildSubmitInputInTx(ctx, sub)
+		if bErr != nil {
+			return e.leaveGateCardPending(ctx, q, card, "Не удалось проверить A0/A2 гейты для A4: "+bErr.Error())
+		}
+		subSHA = strings.TrimSpace(subSHA)
+		if subSHA == "" {
+			return e.leaveGateCardPending(ctx, q, card, "В запросе приёмки отсутствует SHA коммита для A4 автослияния")
+		}
+		if sha != "" && sha != subSHA {
+			return e.leaveGateCardPending(ctx, q, card, fmt.Sprintf("Несоответствие SHA в A4 gate_decision: sha=%s не совпадает с request_id=%d (%s)", shortSHA(sha), p.RequestID, shortSHA(subSHA)))
+		}
+		sha = subSHA
+		gateIn, taskID, taskKey, partKey, planRev = built, sub.TaskID, built.TaskKey, sub.Part, int(sub.PlanRev)
 	}
 	if sha == "" {
 		return e.leaveGateCardPending(ctx, q, card, "Для A4 автослияния требуется sha или request_id")
@@ -386,8 +395,14 @@ func (e *ChiefEngine) buildSubmitInputInTx(ctx context.Context, sub dbgen.Autono
 		return AutonomyGateInput{}, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var runID int64
+	if sub.ID > 0 {
+		if row, rErr := dbgen.New(tx).AutonomyGetRunByRequest(ctx, sub.ID); rErr == nil {
+			runID = row.ID
+		}
+	}
 	w := e.app.NewWork(ctx, tx)
-	in, sha := w.BuildSubmitAutonomyInput(sub.TaskID, Command{}, sub)
+	in, sha := w.BuildSubmitAutonomyInput(sub.TaskID, Command{Run: runID}, sub)
 	return in, sha, nil
 }
 

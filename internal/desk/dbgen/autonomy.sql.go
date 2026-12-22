@@ -150,6 +150,28 @@ func (q *Queries) AutonomyGetAuditByID(ctx context.Context, id int64) (AutonomyA
 	return i, err
 }
 
+const autonomyGetPartScopePaths = `-- name: AutonomyGetPartScopePaths :one
+SELECT COALESCE(paths, '[]'::jsonb) AS paths
+FROM desk_scope
+WHERE task_id = $1::uuid
+	AND plan_rev = $2::integer
+	AND part = $3::text
+LIMIT 1
+`
+
+type AutonomyGetPartScopePathsParams struct {
+	TaskID  string `json:"task_id"`
+	PlanRev int32  `json:"plan_rev"`
+	Part    string `json:"part"`
+}
+
+func (q *Queries) AutonomyGetPartScopePaths(ctx context.Context, arg AutonomyGetPartScopePathsParams) (interface{}, error) {
+	row := q.db.QueryRow(ctx, autonomyGetPartScopePaths, arg.TaskID, arg.PlanRev, arg.Part)
+	var paths interface{}
+	err := row.Scan(&paths)
+	return paths, err
+}
+
 const autonomyGetPlanContext = `-- name: AutonomyGetPlanContext :one
 SELECT r.task_id::text AS task_id,
 	COALESCE(i.number, 0)::integer AS number,
@@ -180,6 +202,20 @@ func (q *Queries) AutonomyGetPlanContext(ctx context.Context, id int64) (Autonom
 		&i.Branch,
 	)
 	return i, err
+}
+
+const autonomyGetProjectBaseBranch = `-- name: AutonomyGetProjectBaseBranch :one
+SELECT base_branch
+FROM desk_project
+WHERE repo = $1
+LIMIT 1
+`
+
+func (q *Queries) AutonomyGetProjectBaseBranch(ctx context.Context, repo string) (string, error) {
+	row := q.db.QueryRow(ctx, autonomyGetProjectBaseBranch, repo)
+	var base_branch string
+	err := row.Scan(&base_branch)
+	return base_branch, err
 }
 
 const autonomyGetProposalContext = `-- name: AutonomyGetProposalContext :one
@@ -285,6 +321,30 @@ func (q *Queries) AutonomyGetQuestionContext(ctx context.Context, letterID int64
 		&i.Integrity,
 		&i.Imported,
 	)
+	return i, err
+}
+
+const autonomyGetRunByRequest = `-- name: AutonomyGetRunByRequest :one
+SELECT u.id,
+	u.base_sha,
+	COALESCE(b.paths, '[]'::jsonb) AS paths
+FROM work_run u
+LEFT JOIN desk_scope b
+	ON b.task_id = u.task_id AND b.plan_rev = u.plan_rev AND b.part = u.part
+WHERE u.request_id = $1::bigint
+LIMIT 1
+`
+
+type AutonomyGetRunByRequestRow struct {
+	ID      int64       `json:"id"`
+	BaseSha string      `json:"base_sha"`
+	Paths   interface{} `json:"paths"`
+}
+
+func (q *Queries) AutonomyGetRunByRequest(ctx context.Context, requestID int64) (AutonomyGetRunByRequestRow, error) {
+	row := q.db.QueryRow(ctx, autonomyGetRunByRequest, requestID)
+	var i AutonomyGetRunByRequestRow
+	err := row.Scan(&i.ID, &i.BaseSha, &i.Paths)
 	return i, err
 }
 
@@ -594,6 +654,78 @@ func (q *Queries) AutonomyInsertDecision(ctx context.Context, arg AutonomyInsert
 		arg.Reason,
 	)
 	return err
+}
+
+const autonomyListApprovedSubmitsByCommit = `-- name: AutonomyListApprovedSubmitsByCommit :many
+SELECT r.id,
+	r.task_id::text AS task_id,
+	COALESCE(i.number, 0)::integer AS number,
+	r.plan_rev,
+	COALESCE(r.part, '')::text AS part,
+	i.repo,
+	i.branch,
+	r.commits,
+	COALESCE(pp.required_checks, '{}'::text[]) AS required_checks,
+	rr.profile AS risk_profile
+FROM review_request r
+JOIN item i USING (task_id)
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+LEFT JOIN plan_part pp
+	ON pp.task_id = r.task_id AND pp.plan_rev = r.plan_rev AND pp.part = r.part
+LEFT JOIN desk_result_risk rr ON rr.request_id = r.id
+WHERE r.part IS NOT NULL
+	AND i.repo = $1::text
+	AND r.commits ->> $1::text = $2::text
+ORDER BY r.id DESC
+`
+
+type AutonomyListApprovedSubmitsByCommitParams struct {
+	Repo      string `json:"repo"`
+	CommitSha string `json:"commit_sha"`
+}
+
+type AutonomyListApprovedSubmitsByCommitRow struct {
+	ID             int64           `json:"id"`
+	TaskID         string          `json:"task_id"`
+	Number         int32           `json:"number"`
+	PlanRev        int32           `json:"plan_rev"`
+	Part           string          `json:"part"`
+	Repo           string          `json:"repo"`
+	Branch         string          `json:"branch"`
+	Commits        json.RawMessage `json:"commits"`
+	RequiredChecks []string        `json:"required_checks"`
+	RiskProfile    json.RawMessage `json:"risk_profile"`
+}
+
+func (q *Queries) AutonomyListApprovedSubmitsByCommit(ctx context.Context, arg AutonomyListApprovedSubmitsByCommitParams) ([]AutonomyListApprovedSubmitsByCommitRow, error) {
+	rows, err := q.db.Query(ctx, autonomyListApprovedSubmitsByCommit, arg.Repo, arg.CommitSha)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AutonomyListApprovedSubmitsByCommitRow{}
+	for rows.Next() {
+		var i AutonomyListApprovedSubmitsByCommitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.Number,
+			&i.PlanRev,
+			&i.Part,
+			&i.Repo,
+			&i.Branch,
+			&i.Commits,
+			&i.RequiredChecks,
+			&i.RiskProfile,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const autonomyListAuditLog = `-- name: AutonomyListAuditLog :many

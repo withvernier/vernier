@@ -384,3 +384,57 @@ func applyHedwigPolicy(dec AutonomyDecision, check AgentReliabilityCheck, policy
 		return dec
 	}
 }
+
+// CheckA4MergeTarget validates the A4 merge target branch against merge_target_mode fail-closed.
+func CheckA4MergeTarget(targetMode, targetBranch, baseBranch string) string {
+	mode, ok := NormalizeMergeTargetMode(targetMode)
+	if !ok {
+		return "Недопустимый merge_target_mode: fail-closed эскалация"
+	}
+	if mode == MergeTargetMain {
+		return ""
+	}
+	target := strings.TrimSpace(targetBranch)
+	base := strings.TrimSpace(baseBranch)
+	if target == "" {
+		return "Режим merge_target_mode=shift_branch требует целевую ветку смены (целевая ветка не определена)"
+	}
+	if base == "" {
+		return "Режим merge_target_mode=shift_branch требует известную базовую ветку для проверки цели слияния"
+	}
+	if target == base {
+		return fmt.Sprintf("Режим merge_target_mode=shift_branch запрещает A4 автослияние в базовую ветку %q", base)
+	}
+	return ""
+}
+
+// ApplyMergeTargetBlocker enforces merge_target_mode on A4 gate decisions.
+func ApplyMergeTargetBlocker(dec AutonomyDecision, targetMode, targetBranch, baseBranch string) AutonomyDecision {
+	if !strings.EqualFold(strings.TrimSpace(dec.GateSnapshot.Stage), "A4") {
+		return dec
+	}
+	blocker := CheckA4MergeTarget(targetMode, targetBranch, baseBranch)
+	if blocker == "" {
+		return dec
+	}
+	wasAllowed := dec.Allowed
+	dec.Allowed = false
+	dec.Blockers = append(dec.Blockers, blocker)
+	dec.GateSnapshot.Blockers = append(dec.GateSnapshot.Blockers, blocker)
+	if wasAllowed || strings.TrimSpace(dec.Reason) == "" {
+		dec.Reason = blocker
+	} else {
+		dec.Reason = strings.Join(dec.Blockers, "; ")
+	}
+	return dec
+}
+
+// EvaluateAutonomyGateByAxes evaluates the autonomy gate including A4 merge_target_mode enforcement.
+func EvaluateAutonomyGateByAxes(cfg AutonomySettings, in AutonomyGateInput, targetBranch, baseBranch string) AutonomyDecision {
+	dec := EvaluateAutonomyGate(cfg, in)
+	_, _, targetMode, _, _, axesOK := EffectiveAutonomyAxes(cfg, time.Now().UTC())
+	if !axesOK {
+		return dec
+	}
+	return ApplyMergeTargetBlocker(dec, targetMode, targetBranch, baseBranch)
+}

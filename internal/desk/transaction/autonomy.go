@@ -12,6 +12,8 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/riskpath"
+	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/gitcmd"
 	"vernier/internal/openspec"
 )
 
@@ -36,15 +38,12 @@ func (w Work) BuildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	if sha == "" {
 		sha = strings.TrimSpace(c.SHA)
 	}
-	var paths []string
-	var baseSHA string
+	runID, baseSHA, paths := w.resolveSubmitRunScope(q, c.Run, sub)
 	var diffLOC int
-	if c.Run > 0 {
-		if row, err := q.ResultRiskGetRunBaseScope(w.Context, dbgen.ResultRiskGetRunBaseScopeParams{ID: c.Run, TaskID: sub.TaskID, Part: sub.Part}); err == nil {
-			baseSHA, paths = row.BaseSha, append(paths, reviewpolicy.JSONPathsToStrings(row.Paths)...)
-		}
-	}
 	if repo, ok := w.Services.Repos[sub.Repo]; ok && sha != "" {
+		if baseSHA == "" {
+			baseSHA = resolveFallbackBaseSHA(w.Context, repo, sub.Branch, sha)
+		}
 		if stats, err := repo.DiffStats(w.Context, baseSHA, sha); err == nil {
 			paths, diffLOC = append(paths, stats.Paths...), stats.Lines+stats.BuiltLines
 		}
@@ -58,17 +57,72 @@ func (w Work) BuildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 		riskTier = reviewpolicy.RiskMedium
 	}
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
-	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
-	evalOK, treeOK := w.checkSubmitEvaluatorGate(c.Run, sub, sha)
+	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: runID})
+	evalOK, treeOK := w.checkSubmitEvaluatorGate(runID, sub, sha)
 	reqID := sub.ID
 	tgRow, tgErr := q.AutonomyGetTestGuardOutcome(w.Context, &reqID)
 	tgOK := tgErr == nil && tgRow.Passed && tgRow.WaivedByLetter == nil
-	refOK, eroOK := w.checkSubmitArchGates(c.Run, sub.Repo, sha)
+	refOK, eroOK := w.checkSubmitArchGates(runID, sub.Repo, sha)
 	return coord.AutonomyGateInput{
 		Stage: "A2", ItemKind: "submit", TaskID: taskID, TaskKey: fmt.Sprintf("VRN-%d", sub.Number), PartKey: sub.Part, PlanVersion: int(sub.PlanRev), RequestID: sub.ID,
 		Risk: riskTier, Paths: riskpath.Normalize(paths), DiffLOC: diffLOC, Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1,
 		EvaluatorPassed: &evalOK, TreeSHAMatched: &treeOK, TestGuardPassed: &tgOK, ReflexionPassed: &refOK, ErosionPassed: &eroOK,
 	}, sha
+}
+
+func (w Work) resolveSubmitRunScope(
+	q *dbgen.Queries, runID int64, sub dbgen.AutonomyGetSubmitContextRow,
+) (int64, string, []string) {
+	var baseSHA string
+	var paths []string
+	if runID > 0 {
+		if row, err := q.ResultRiskGetRunBaseScope(w.Context, dbgen.ResultRiskGetRunBaseScopeParams{
+			ID: runID, TaskID: sub.TaskID, Part: sub.Part,
+		}); err == nil {
+			baseSHA = strings.TrimSpace(row.BaseSha)
+			paths = append(paths, reviewpolicy.JSONPathsToStrings(row.Paths)...)
+		}
+	}
+	if (runID <= 0 || baseSHA == "") && sub.ID > 0 {
+		if row, err := q.AutonomyGetRunByRequest(w.Context, sub.ID); err == nil {
+			if runID <= 0 {
+				runID = row.ID
+			}
+			if baseSHA == "" {
+				baseSHA = strings.TrimSpace(row.BaseSha)
+			}
+			paths = append(paths, reviewpolicy.JSONPathsToStrings(row.Paths)...)
+		}
+	}
+	if len(paths) == 0 && sub.TaskID != "" && sub.Part != "" {
+		if rawPaths, err := q.AutonomyGetPartScopePaths(w.Context, dbgen.AutonomyGetPartScopePathsParams{
+			TaskID: sub.TaskID, PlanRev: sub.PlanRev, Part: sub.Part,
+		}); err == nil {
+			paths = append(paths, reviewpolicy.JSONPathsToStrings(rawPaths)...)
+		}
+	}
+	return runID, baseSHA, paths
+}
+
+func resolveFallbackBaseSHA(ctx context.Context, repo gitcheck.Repository, targetBranch, sha string) string {
+	target := strings.TrimSpace(targetBranch)
+	if target == "" {
+		target = strings.TrimSpace(repo.Branch)
+	}
+	cmdRepo := gitcmd.Repo{Key: repo.Key, Path: repo.Path, Branch: target}
+	if target != "" {
+		if targetHead, err := repo.Head(ctx, target); err == nil && strings.TrimSpace(targetHead) != "" {
+			if mb, err := cmdRepo.MergeBase(ctx, strings.TrimSpace(targetHead), sha); err == nil && mb != "" && mb != sha {
+				return mb
+			}
+		}
+	}
+	if parent, err := cmdRepo.Run(ctx, "rev-parse", "--verify", sha+"^"); err == nil {
+		if trimmed := strings.TrimSpace(parent); gitcmd.SHAPattern.MatchString(trimmed) {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (w Work) checkSubmitEvaluatorGate(runID int64, sub dbgen.AutonomyGetSubmitContextRow, sha string) (bool, bool) {
