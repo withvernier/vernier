@@ -1,4 +1,5 @@
 import { Check, FolderOpen, GitFork, Terminal } from "lucide-react";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import type { WorkspaceEditor } from "@/api/generated/model";
 import { cn } from "@/lib/cn";
 
@@ -34,14 +35,21 @@ export function WorkspaceMacActions({
   busy,
   run,
   openedToolId,
+  localToolsEnabled,
   onChoose,
 }: {
   tools: WorkspaceEditor[];
   busy: boolean;
   run: number;
   openedToolId?: string;
+  localToolsEnabled?: boolean;
   onChoose: (tool: string) => void;
 }) {
+  const capabilities = useServerCapabilitiesSnapshot();
+  const allowLocal =
+    localToolsEnabled ??
+    (capabilities.mode !== "remote" && capabilities.local_workspace_tools);
+  if (!allowLocal) return null;
   const visibleTools = tools.filter((tool) => tool.id !== "copy-path");
   if (!visibleTools.length) return null;
   return (

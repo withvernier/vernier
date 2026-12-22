@@ -23,6 +23,20 @@ function resolveWorkBranch(
   return "";
 }
 
+const GENERIC_LOCAL_ACTORS = new Set(["local", "operator", "developer"]);
+
+export function resolveActorLabel(
+  actorName?: string | null,
+  actorId?: string | null,
+  fallback?: string,
+): string | undefined {
+  const name = actorName?.trim();
+  if (name) return name;
+  const id = actorId?.trim();
+  if (id && !GENERIC_LOCAL_ACTORS.has(id.toLowerCase())) return id;
+  return fallback;
+}
+
 export function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[] | undefined {
   if (!raw?.length) return undefined;
   return raw.map((c) => ({
@@ -32,7 +46,7 @@ export function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[
     lineKey: c.line_key || undefined,
     commitSha: c.commit_sha || undefined,
     body: c.body,
-    author: c.author || "Вы",
+    author: resolveActorLabel(c.author || c.actor_name, c.actor_id, "Вы") ?? "Вы",
     createdAt: c.created_at || undefined,
   }));
 }
@@ -77,6 +91,8 @@ export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "re
     evidence: h.evidence ?? undefined,
     resultRisk: mapResultRisk(h.result_risk),
     diffComments: mapDiffComments(h.diff_comments),
+    actorId: h.actor_id?.trim() || undefined,
+    actorName: resolveActorLabel(h.actor_name, h.actor_id),
   };
 }
 

@@ -28,6 +28,7 @@ import {
 import { LocaleMenu } from "./locale-menu";
 import { resolveTheme, type ThemePreference, type ThemePreset } from "./theme";
 import { ThemeMenu } from "./theme-menu";
+import { UserAccountBadge } from "./user-account-badge";
 
 interface DeskCommandsProps {
   activeOverlay: DeskOverlayMode;
@@ -448,6 +449,8 @@ export function DeskCommands({
         systemPreset={resolvedSystemPreset}
         onSelect={handleSelectTheme}
       />
+
+      <UserAccountBadge />
 
       <DeskCommandsOverflowMenu
         toggleOverlay={toggleOverlay}

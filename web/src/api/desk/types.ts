@@ -77,6 +77,8 @@ export interface RawDiffComment {
   commit_sha?: string | null;
   body: string;
   author?: string | null;
+  actor_id?: string | null;
+  actor_name?: string | null;
   created_at?: string | null;
 }
 
@@ -171,6 +173,8 @@ export interface DeskTaskItem {
     evidence?: DeskScenarioEvidence[];
     resultRisk?: DeskResultRisk;
     diffComments?: DeskDiffComment[];
+    actorId?: string;
+    actorName?: string;
   }[];
 }
 
@@ -265,6 +269,8 @@ export interface RawReview {
   checkout?: { branch: string; base: string; run: number } | null;
   result_risk?: RawResultRisk | null;
   diff_comments?: RawDiffComment[] | null;
+  actor_id?: string | null;
+  actor_name?: string | null;
 }
 
 export interface RawPart {

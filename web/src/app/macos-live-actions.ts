@@ -2,6 +2,7 @@ import { toast } from "sonner";
 import { postWorkspace } from "@/api/generated/desk";
 import { workspaceLabels } from "@/features/desk/sheets/workspace-labels";
 import { getLocale } from "@/lib/i18n";
+import { readScopedStorageItem } from "@/lib/scoped-storage";
 import type { StreamEntity } from "@/lib/stream-items";
 
 export function openAgentChanges(code: string) {
@@ -14,11 +15,7 @@ export function openAgentChanges(code: string) {
 }
 
 function editorPreference() {
-  try {
-    return localStorage.getItem("vernier.workspace.editor");
-  } catch {
-    return null;
-  }
+  return readScopedStorageItem("vernier.workspace.editor");
 }
 
 export async function launchLiveWorkspace(

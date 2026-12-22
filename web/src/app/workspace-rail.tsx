@@ -1,6 +1,7 @@
 import { Check, ChevronDown, FolderGit2, Palette, Radio } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
+import { detectProjectBasePath } from "@/api/desk/auth-session";
 import type { DataMode } from "@/api/use-desk-data";
 import {
   Menu,
@@ -27,6 +28,57 @@ export interface ProjectItem {
   id: string;
   name: string;
   branch: string;
+  slug?: string;
+  port?: number;
+  href?: string;
+}
+
+export function buildProjectSwitcherHref(
+  entry: { id: string; name: string; port?: number },
+  opts: { isRemote: boolean; currentPathname?: string },
+): string {
+  const slug = encodeURIComponent(entry.id.trim());
+  if (opts.isRemote || Boolean(detectProjectBasePath(opts.currentPathname))) {
+    return `/p/${slug}/`;
+  }
+  if (typeof entry.port === "number" && entry.port > 0) {
+    return `http://127.0.0.1:${entry.port}/`;
+  }
+  return `/p/${slug}/`;
+}
+
+export function buildLiveProjectItems(params: {
+  projects?: ReadonlyArray<{ id: string; name: string; port?: number }>;
+  currentProjectId?: string;
+  currentProjectName: string;
+  liveBranch: string;
+  isRemote: boolean;
+  currentPathname?: string;
+}): ProjectItem[] {
+  const { projects, currentProjectId, currentProjectName, liveBranch, isRemote, currentPathname } =
+    params;
+  if (projects && projects.length > 0) {
+    return projects.map((entry) => {
+      const isCurrent =
+        entry.id === currentProjectId || entry.name === currentProjectName;
+      return {
+        id: entry.id,
+        name: entry.name || entry.id,
+        branch: isCurrent ? liveBranch : "",
+        slug: entry.id,
+        port: entry.port,
+        href: buildProjectSwitcherHref(entry, { isRemote, currentPathname }),
+      };
+    });
+  }
+  const fallbackName = currentProjectName.trim() || "Vernier Desk";
+  return [
+    {
+      id: currentProjectId?.trim() || "live",
+      name: fallbackName,
+      branch: liveBranch,
+    },
+  ];
 }
 
 function VernierMark() {
@@ -60,10 +112,25 @@ function VernierMark() {
   );
 }
 
+function ProjectBadgeMark({ statusDotClass }: { statusDotClass: string }) {
+  return (
+    <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-primary text-[10px] font-bold text-primary-foreground coss-keycap-primary dark:border dark:border-border-strong dark:bg-surface-subtle dark:text-foreground">
+      <VernierMark />
+      <span
+        className={cn(
+          "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface",
+          statusDotClass,
+        )}
+      />
+    </span>
+  );
+}
+
 function ProjectBadgeControl({
   availableProjects,
   project,
   setProject,
+  onSelectProject,
   displayProject,
   statusDotClass,
   dataMode,
@@ -76,6 +143,7 @@ function ProjectBadgeControl({
   | "availableProjects"
   | "project"
   | "setProject"
+  | "onSelectProject"
   | "displayProject"
   | "statusDotClass"
   | "dataMode"
@@ -92,15 +160,7 @@ function ProjectBadgeControl({
           data-project-badge="live"
           className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left select-none"
         >
-          <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-primary text-[10px] font-bold text-primary-foreground coss-keycap-primary dark:border dark:border-border-strong dark:bg-surface-subtle dark:text-foreground">
-            <VernierMark />
-            <span
-              className={cn(
-                "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface",
-                statusDotClass,
-              )}
-            />
-          </span>
+          <ProjectBadgeMark statusDotClass={statusDotClass} />
           <span className="hidden xl:inline max-w-[126px] truncate text-[12px] font-semibold text-foreground">
             {displayProject}
           </span>
@@ -108,24 +168,31 @@ function ProjectBadgeControl({
       </Tooltip>
     );
   }
+
+  const handleChooseProject = (p: ProjectItem, isCurrent: boolean) => {
+    if (onSelectProject) {
+      onSelectProject(p);
+      return;
+    }
+    if (dataMode === "live" && p.href && !isCurrent && typeof window !== "undefined") {
+      window.location.assign(p.href);
+      return;
+    }
+    setProject(p);
+    toast.info(t("header.project", { name: p.name }));
+  };
+
   return (
     <Menu>
       <MenuTrigger
         render={
           <button
             type="button"
+            data-project-switcher-trigger="true"
             aria-label={t("header.project", { name: displayProject })}
             className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left hover:bg-surface-hover/70 active:scale-[0.98] transition-all cursor-pointer"
           >
-            <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-primary text-[10px] font-bold text-primary-foreground coss-keycap-primary dark:border dark:border-border-strong dark:bg-surface-subtle dark:text-foreground">
-              <VernierMark />
-              <span
-                className={cn(
-                  "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface",
-                  statusDotClass,
-                )}
-              />
-            </span>
+            <ProjectBadgeMark statusDotClass={statusDotClass} />
             <span className="hidden xl:inline max-w-[118px] truncate text-[12px] font-semibold text-foreground">
               {displayProject}
             </span>
@@ -134,37 +201,34 @@ function ProjectBadgeControl({
         }
       />
       <MenuContent align="start">
-        {availableProjects.map((p) => (
-          <MenuItem
-            key={p.id}
-            onClick={() => {
-              setProject(p);
-              toast.info(t("header.project", { name: p.name }));
-            }}
-          >
-            <FolderGit2 />
-            <span className="flex-1 truncate">{p.name}</span>
-            {p.id === project.id && (
-              <Check className="size-3.5 text-foreground" />
-            )}
-          </MenuItem>
-        ))}
+        {availableProjects.map((p) => {
+          const isCurrent = p.id === project.id || p.name === displayProject;
+          return (
+            <MenuItem
+              key={p.id}
+              data-project-option={p.id}
+              onClick={() => handleChooseProject(p, isCurrent)}
+            >
+              <FolderGit2 />
+              <span className="flex-1 truncate">{p.name}</span>
+              {p.href?.startsWith("/p/") && (
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {p.href.replace(/\/$/, "")}
+                </span>
+              )}
+              {isCurrent && <Check className="size-3.5 text-foreground" />}
+            </MenuItem>
+          );
+        })}
         <MenuSeparator />
-        <MenuItem
-          onClick={() => setDataMode((m) => (m === "live" ? "demo" : "live"))}
-        >
+        <MenuItem onClick={() => setDataMode((m) => (m === "live" ? "demo" : "live"))}>
           <Radio />
           <span className="flex-1">
             {t("header.mode", {
-              mode:
-                dataMode === "live"
-                  ? t("header.modeLive")
-                  : t("header.modeDemo"),
+              mode: dataMode === "live" ? t("header.modeLive") : t("header.modeDemo"),
             })}
           </span>
-          <span className="font-mono text-[10px] text-muted-foreground">
-            r{rev}
-          </span>
+          <span className="font-mono text-[10px] text-muted-foreground">r{rev}</span>
         </MenuItem>
         <MenuItem onClick={() => setKitOpen((v) => !v)}>
           <Palette />
@@ -179,6 +243,7 @@ interface WorkspaceRailProps {
   availableProjects: ProjectItem[];
   project: ProjectItem;
   setProject: (project: ProjectItem) => void;
+  onSelectProject?: (project: ProjectItem) => void;
   displayProject: string;
   activeBranch: string;
   baseBranch?: string;
@@ -255,6 +320,7 @@ export function WorkspaceRail({
   availableProjects,
   project,
   setProject,
+  onSelectProject,
   displayProject,
   activeBranch,
   baseBranch,
@@ -310,6 +376,7 @@ export function WorkspaceRail({
           availableProjects={availableProjects}
           project={project}
           setProject={setProject}
+          onSelectProject={onSelectProject}
           displayProject={displayProject}
           statusDotClass={statusDotClass}
           dataMode={dataMode}

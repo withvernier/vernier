@@ -3,6 +3,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { postGitMerge, usePostAction } from "@/api/generated/desk";
 import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
+import { resolveCurrentActorSender } from "./capabilities";
 import { isConflictError, makeCommand, resolveMergeTaskKeys } from "./commands";
 import {
   clearMergeErrorsForCodes,
@@ -97,7 +98,7 @@ function useQuestionAnswer({ liveReady, rev, postActionMutation, invalidateAll, 
       setDemoItems((prev) =>
         prev.map((x) => x.id === item.id ? {
           ...x, status: "approved", unread: false,
-          messages: [...x.messages, { id: `ans-${Date.now()}`, author: "Вы", role: "human", time: "только что", tag: "A1 ответ", text: answer }],
+          messages: [...x.messages, { id: `ans-${Date.now()}`, author: resolveCurrentActorSender(), role: "human", time: "только что", tag: "A1 ответ", text: answer }],
         } : x),
       );
       toast.success(`Ответ выбран: ${answer}`);
@@ -127,7 +128,7 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       const res = await postActionMutation.mutateAsync({
         data: makeCommand({
           Action: "receive", ID: targetLetterId ?? item.liveRef?.letterId ?? 0,
-          Task: item.liveRef?.taskId ?? "", Title: item.title.slice(0, 155), Body: text, Sender: "Вы", Rev: rev,
+          Task: item.liveRef?.taskId ?? "", Title: item.title.slice(0, 155), Body: text, Sender: resolveCurrentActorSender(), Rev: rev,
         }),
       });
       invalidateState(responseRev(res));
@@ -148,7 +149,7 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       const res = await postActionMutation.mutateAsync({
         data: makeCommand({
           Action: "receive", ID: targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0,
-          Task: task.id, Title: task.title.slice(0, 155), Body: text, Sender: "Вы", Rev: rev,
+          Task: task.id, Title: task.title.slice(0, 155), Body: text, Sender: resolveCurrentActorSender(), Rev: rev,
         }),
       });
       invalidateState(responseRev(res));

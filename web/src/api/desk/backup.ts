@@ -1,3 +1,5 @@
+import { deskFetchResponse } from "@/api/mutator";
+
 export interface BackupManifestDTO {
   version: number;
   created_at: string;
@@ -34,7 +36,7 @@ export interface BackupExportResult {
 }
 
 const DEFAULT_BACKUP_FILENAME = "vernier-backup.vrnbak";
-const DESK_HEADERS: Readonly<Record<string, string>> = { "X-VRN-Desk": "1" };
+const BLOB_REVOKE_DELAY_MS = 60_000;
 
 function sanitizeFilename(raw: string): string {
   const trimmed = raw.trim().replace(/^["']|["']$/g, "");
@@ -61,35 +63,10 @@ export function parseBackupFilename(contentDisposition: string | null): string {
   return candidate ? sanitizeFilename(candidate) : DEFAULT_BACKUP_FILENAME;
 }
 
-function extractErrorField(parsed: Record<string, unknown>): string | null {
-  for (const key of ["detail", "error", "title"] as const) {
-    const val = parsed[key];
-    if (typeof val === "string" && val.trim()) return val.trim();
-  }
-  return null;
+function normalizeBackupError(err: unknown, fallback: string): Error {
+  if (err instanceof Error && err.message.trim()) return err;
+  return new Error(fallback);
 }
-
-async function readBackupErrorMessage(
-  res: Response,
-  fallback: string,
-): Promise<string> {
-  try {
-    const trimmed = (await res.text()).trim();
-    if (!trimmed) return res.statusText || `${fallback} (HTTP ${res.status})`;
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      const extracted = extractErrorField(parsed);
-      if (extracted) return extracted;
-    } catch {
-      return trimmed;
-    }
-  } catch {
-    // Fall back to status text when response body cannot be read.
-  }
-  return res.statusText || `${fallback} (HTTP ${res.status})`;
-}
-
-const BLOB_REVOKE_DELAY_MS = 60_000;
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
@@ -107,19 +84,19 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 export async function exportBackupArchive(
   fallbackError: string,
 ): Promise<BackupExportResult> {
-  const res = await fetch("/api/backup/export", {
-    method: "GET",
-    credentials: "same-origin",
-    headers: DESK_HEADERS,
-  });
-  if (!res.ok) {
-    throw new Error(await readBackupErrorMessage(res, fallbackError));
+  try {
+    const res = await deskFetchResponse("/api/backup/export", {
+      method: "GET",
+      credentials: "same-origin",
+    });
+    const blob = await res.blob();
+    const filename = parseBackupFilename(res.headers.get("Content-Disposition"));
+    const sha256 = res.headers.get("X-Vernier-Backup-SHA256")?.trim() || undefined;
+    triggerBlobDownload(blob, filename);
+    return { filename, sha256 };
+  } catch (err) {
+    throw normalizeBackupError(err, fallbackError);
   }
-  const blob = await res.blob();
-  const filename = parseBackupFilename(res.headers.get("Content-Disposition"));
-  const sha256 = res.headers.get("X-Vernier-Backup-SHA256")?.trim() || undefined;
-  triggerBlobDownload(blob, filename);
-  return { filename, sha256 };
 }
 
 export async function verifyBackupArchive(
@@ -128,16 +105,36 @@ export async function verifyBackupArchive(
 ): Promise<BackupVerifyResponse> {
   const formData = new FormData();
   formData.set("file", file);
-  const res = await fetch("/api/backup/verify", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: DESK_HEADERS,
-    body: formData,
-  });
-  if (!res.ok) {
-    throw new Error(await readBackupErrorMessage(res, fallbackError));
+  try {
+    const res = await deskFetchResponse("/api/backup/verify", {
+      method: "POST",
+      credentials: "same-origin",
+      body: formData,
+    });
+    return (await res.json()) as BackupVerifyResponse;
+  } catch (err) {
+    throw normalizeBackupError(err, fallbackError);
   }
-  return (await res.json()) as BackupVerifyResponse;
+}
+
+export function formatBackupSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function canTriggerBackupRestore(
+  verify: BackupVerifyResponse | null,
+  allowProjectMismatch: boolean,
+): boolean {
+  if (!verify || !verify.valid) return false;
+  if (verify.active_runs > 0) return false;
+  if (!verify.project_matches) return allowProjectMismatch;
+  return verify.can_restore;
 }
 
 export async function restoreBackupArchive(
@@ -153,14 +150,14 @@ export async function restoreBackupArchive(
   const url = allowMismatch
     ? "/api/backup/restore?allow_project_mismatch=true"
     : "/api/backup/restore";
-  const res = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: DESK_HEADERS,
-    body: formData,
-  });
-  if (!res.ok) {
-    throw new Error(await readBackupErrorMessage(res, fallbackError));
+  try {
+    const res = await deskFetchResponse(url, {
+      method: "POST",
+      credentials: "same-origin",
+      body: formData,
+    });
+    return (await res.json()) as BackupRestoreResponse;
+  } catch (err) {
+    throw normalizeBackupError(err, fallbackError);
   }
-  return (await res.json()) as BackupRestoreResponse;
 }

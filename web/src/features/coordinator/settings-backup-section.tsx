@@ -13,11 +13,14 @@ import {
   type BackupManifestDTO,
   type BackupRestoreResponse,
   type BackupVerifyResponse,
+  canTriggerBackupRestore,
   exportBackupArchive,
+  formatBackupSize,
   parseBackupFilename,
   restoreBackupArchive,
   verifyBackupArchive,
 } from "@/api/desk/backup";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import {
@@ -29,24 +32,16 @@ import {
 } from "@/lib/i18n";
 
 export type { BackupManifestDTO, BackupRestoreResponse, BackupVerifyResponse };
-export { parseBackupFilename };
+export { canTriggerBackupRestore, formatBackupSize, parseBackupFilename };
 
 export interface SettingsBackupSectionProps {
   enabled?: boolean;
+  canBackup?: boolean;
+  isRemote?: boolean;
   onRestored?: (result: BackupRestoreResponse) => void;
 }
 
 type BackupPhase = "idle" | "exporting" | "verifying" | "restoring";
-
-export function formatBackupSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 export function formatBackupTimestamp(iso: string, locale: Locale): string {
   const date = new Date(iso);
@@ -64,31 +59,14 @@ export function formatBackupTimestamp(iso: string, locale: Locale): string {
   }
 }
 
-export function canTriggerBackupRestore(
-  verify: BackupVerifyResponse | null,
-  allowProjectMismatch: boolean,
-): boolean {
-  if (!verify || !verify.valid) return false;
-  if (verify.active_runs > 0) return false;
-  if (!verify.project_matches) return allowProjectMismatch;
-  return verify.can_restore;
-}
-
 function toErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-function BackupVerifyMeta({
-  fileName,
-  fileSize,
-  verify,
-  locale,
-}: {
-  fileName: string;
-  fileSize: number;
-  verify: BackupVerifyResponse;
-  locale: Locale;
+function BackupVerifyMeta(props: {
+  fileName: string; fileSize: number; verify: BackupVerifyResponse; locale: Locale;
 }) {
+  const { fileName, fileSize, verify, locale } = props;
   const tr = useT();
   const shortSha = (verify.manifest.sha256 || "").slice(0, 12);
   const displaySize = formatBackupSize(verify.archive_size_bytes || fileSize);
@@ -97,21 +75,13 @@ function BackupVerifyMeta({
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
       <dt className="text-muted-foreground">{tr("coordinator.backup.fieldFile")}</dt>
-      <dd className="truncate font-medium text-foreground" title={fileName}>
-        {fileName}
-      </dd>
+      <dd className="truncate font-medium text-foreground" title={fileName}>{fileName}</dd>
       <dt className="text-muted-foreground">{tr("coordinator.backup.fieldCreated")}</dt>
-      <dd data-backup-verify-created="true" className="text-foreground-secondary">
-        {createdLabel}
-      </dd>
+      <dd data-backup-verify-created="true" className="text-foreground-secondary">{createdLabel}</dd>
       <dt className="text-muted-foreground">{tr("coordinator.backup.fieldSize")}</dt>
-      <dd data-backup-verify-size="true" className="font-mono text-foreground-secondary">
-        {displaySize}
-      </dd>
+      <dd data-backup-verify-size="true" className="font-mono text-foreground-secondary">{displaySize}</dd>
       <dt className="text-muted-foreground">{tr("coordinator.backup.fieldSha256")}</dt>
-      <dd data-backup-verify-sha256="true" className="font-mono text-foreground-secondary">
-        {shortSha}
-      </dd>
+      <dd data-backup-verify-sha256="true" className="font-mono text-foreground-secondary">{shortSha}</dd>
       <dt className="text-muted-foreground">{tr("coordinator.backup.fieldProject")}</dt>
       <dd
         data-backup-project-status={verify.project_matches ? "match" : "mismatch"}
@@ -209,43 +179,22 @@ function BackupVerifyAlerts({
   );
 }
 
-function BackupVerifyCard({
-  fileName,
-  fileSize,
-  verify,
-  locale,
-  allowProjectMismatch,
-  canRestore,
-  isRestoring,
-  isBusy,
-  onToggleAllowMismatch,
-  onRestore,
-  onCancel,
-}: {
-  fileName: string;
-  fileSize: number;
-  verify: BackupVerifyResponse;
-  locale: Locale;
-  allowProjectMismatch: boolean;
-  canRestore: boolean;
-  isRestoring: boolean;
-  isBusy: boolean;
-  onToggleAllowMismatch: (checked: boolean) => void;
-  onRestore: () => void;
-  onCancel: () => void;
+function BackupVerifyCard(props: {
+  fileName: string; fileSize: number; verify: BackupVerifyResponse; locale: Locale;
+  allowProjectMismatch: boolean; canRestore: boolean; isRestoring: boolean; isBusy: boolean;
+  onToggleAllowMismatch: (checked: boolean) => void; onRestore: () => void; onCancel: () => void;
 }) {
+  const {
+    fileName, fileSize, verify, locale, allowProjectMismatch, canRestore,
+    isRestoring, isBusy, onToggleAllowMismatch, onRestore, onCancel,
+  } = props;
   const tr = useT();
   return (
     <div
       data-backup-verify-card="true"
       className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-subtle/60 p-3"
     >
-      <BackupVerifyMeta
-        fileName={fileName}
-        fileSize={fileSize}
-        verify={verify}
-        locale={locale}
-      />
+      <BackupVerifyMeta fileName={fileName} fileSize={fileSize} verify={verify} locale={locale} />
       <BackupVerifyAlerts
         verify={verify}
         allowProjectMismatch={allowProjectMismatch}
@@ -261,25 +210,12 @@ function BackupVerifyCard({
           disabled={!canRestore}
           onClick={onRestore}
         >
-          {isRestoring ? (
-            <Loader2 className="size-3 animate-spin" />
-          ) : (
-            <RotateCcw className="size-3" />
-          )}
+          {isRestoring ? <Loader2 className="size-3 animate-spin" /> : <RotateCcw className="size-3" />}
           <span>
-            {isRestoring
-              ? tr("coordinator.backup.restoring")
-              : tr("coordinator.backup.restoreButton")}
+            {isRestoring ? tr("coordinator.backup.restoring") : tr("coordinator.backup.restoreButton")}
           </span>
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          data-backup-cancel="true"
-          disabled={isBusy}
-          onClick={onCancel}
-        >
+        <Button type="button" variant="ghost" size="xs" data-backup-cancel="true" disabled={isBusy} onClick={onCancel}>
           {tr("coordinator.backup.cancelButton")}
         </Button>
       </div>
@@ -291,10 +227,12 @@ function BackupStatusNotices({
   exportNotice,
   error,
   restoreNotice,
+  isRemote = false,
 }: {
   exportNotice: BackupExportResult | null;
   error: string | null;
   restoreNotice: BackupRestoreResponse | null;
+  isRemote?: boolean;
 }) {
   const tr = useT();
   return (
@@ -337,7 +275,7 @@ function BackupStatusNotices({
           <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 space-y-0.5">
             <div>{tr("coordinator.backup.restoreSuccess")}</div>
-            {restoreNotice.safety_backup_path && (
+            {!isRemote && restoreNotice.safety_backup_path && (
               <div
                 data-backup-safety-path="true"
                 className="font-mono text-[10.5px] break-all opacity-90"
@@ -541,14 +479,21 @@ function useBackupSectionState(onRestored?: (result: BackupRestoreResponse) => v
 
 export function SettingsBackupSection({
   enabled = true,
+  canBackup,
+  isRemote,
   onRestored,
 }: SettingsBackupSectionProps) {
   const tr = useT();
   const locale = getLocale();
+  const capabilities = useServerCapabilitiesSnapshot();
+  const effectiveCanBackup =
+    canBackup ?? (capabilities.can_admin && capabilities.can_backup);
+  const effectiveIsRemote = isRemote ?? capabilities.mode === "remote";
   const state = useBackupSectionState(onRestored);
   const isBusy = state.phase !== "idle";
   const canRestore =
     enabled &&
+    effectiveCanBackup &&
     !isBusy &&
     canTriggerBackupRestore(state.verifyResult, state.allowProjectMismatch);
 
@@ -563,34 +508,46 @@ export function SettingsBackupSection({
         </p>
       </div>
 
-      <BackupActionBar
-        enabled={enabled}
-        phase={state.phase}
-        fileInputRef={state.fileInputRef}
-        onExport={() => void state.handleExport()}
-        onFileChange={(event) => void state.handleFileChange(event)}
-      />
+      {!effectiveCanBackup ? (
+        <p
+          data-backup-admin-only="true"
+          className="rounded-lg border border-border-subtle bg-surface-subtle/50 px-3 py-2 text-[11px] text-muted-foreground"
+        >
+          Резервное копирование и восстановление доступны только администраторам сервера.
+        </p>
+      ) : (
+        <>
+          <BackupActionBar
+            enabled={enabled}
+            phase={state.phase}
+            fileInputRef={state.fileInputRef}
+            onExport={() => void state.handleExport()}
+            onFileChange={(event) => void state.handleFileChange(event)}
+          />
 
-      <BackupStatusNotices
-        exportNotice={state.exportNotice}
-        error={state.error}
-        restoreNotice={state.restoreNotice}
-      />
+          <BackupStatusNotices
+            exportNotice={state.exportNotice}
+            error={state.error}
+            restoreNotice={state.restoreNotice}
+            isRemote={effectiveIsRemote}
+          />
 
-      {state.selectedFile && state.verifyResult && (
-        <BackupVerifyCard
-          fileName={state.selectedFile.name}
-          fileSize={state.selectedFile.size}
-          verify={state.verifyResult}
-          locale={locale}
-          allowProjectMismatch={state.allowProjectMismatch}
-          canRestore={canRestore}
-          isRestoring={state.phase === "restoring"}
-          isBusy={isBusy}
-          onToggleAllowMismatch={state.setAllowProjectMismatch}
-          onRestore={() => void state.handleRestore()}
-          onCancel={state.handleCancel}
-        />
+          {state.selectedFile && state.verifyResult && (
+            <BackupVerifyCard
+              fileName={state.selectedFile.name}
+              fileSize={state.selectedFile.size}
+              verify={state.verifyResult}
+              locale={locale}
+              allowProjectMismatch={state.allowProjectMismatch}
+              canRestore={canRestore}
+              isRestoring={state.phase === "restoring"}
+              isBusy={isBusy}
+              onToggleAllowMismatch={state.setAllowProjectMismatch}
+              onRestore={() => void state.handleRestore()}
+              onCancel={state.handleCancel}
+            />
+          )}
+        </>
       )}
     </div>
   );

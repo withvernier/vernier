@@ -1,5 +1,7 @@
 import * as React from "react";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { useAuthRequired } from "@/api/desk/auth-session";
+import { useCurrentUser, useServerCapabilities } from "@/api/desk/capabilities";
 import { hasUIUpdate, subscribeToUIVersion } from "@/api/mutator";
 import { useDeskData, type DataMode } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
@@ -10,6 +12,7 @@ import type { StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { DeskNavContext } from "@/lib/nav-graph";
 import { buildRealityGraph } from "@/lib/reality-graph";
+import { setActiveStorageProjectKey } from "@/lib/scoped-storage";
 import { buildStreamEntities, reuseUnchangedEntities, type StreamEntity } from "@/lib/stream-items";
 import { dismissBootSplash } from "./app/boot-splash";
 import {
@@ -18,7 +21,12 @@ import {
 } from "./app/deep-links";
 import { NewTaskDialog, ShortcutsDialog } from "./app/desk-dialogs";
 import { AppDeskView, AppWorkspaceHeader } from "./app/app-workspace";
-import type { ProjectItem } from "./app/workspace-rail";
+import {
+  deriveLiveConnectionState,
+  LiveConnectionBanner,
+  type LiveConnectionIndicatorState,
+} from "./app/live-connection-fallback";
+import { buildLiveProjectItems, type ProjectItem } from "./app/workspace-rail";
 import { useDeskNavigation } from "./app/use-desk-navigation";
 import { useDeskNotifications } from "./app/use-desk-notifications";
 import { useDeskPalette } from "./app/use-desk-palette";
@@ -104,90 +112,11 @@ function useOverlayState(
   };
 }
 
-export interface LiveConnectionIndicatorState {
-  tone: "verified" | "degraded" | "error" | "demo";
-  dotClass: string;
-  showDisconnectBanner: boolean;
-  label: string;
-  detail: string;
-}
-
-export function deriveLiveConnectionState(params: {
-  dataMode: DataMode;
-  sseConnected: boolean;
-  liveReady: boolean;
-  liveError: boolean;
-  liveLoading?: boolean;
-}): LiveConnectionIndicatorState {
-  if (params.dataMode !== "live") {
-    return {
-      tone: "demo",
-      dotClass: "bg-muted-foreground",
-      showDisconnectBanner: false,
-      label: "Demo",
-      detail: "Демо-режим",
-    };
-  }
-  if (params.liveError) {
-    return {
-      tone: "error",
-      dotClass: "bg-danger-fg",
-      showDisconnectBanner: true,
-      label: "Нет связи с vrn-desk",
-      detail: "Запрос состояния завершился ошибкой · автоповтор каждые 5с",
-    };
-  }
-  if (params.sseConnected && params.liveReady && !params.liveError) {
-    return {
-      tone: "verified",
-      dotClass: "bg-success-fg",
-      showDisconnectBanner: false,
-      label: "Live",
-      detail: "SSE подключён",
-    };
-  }
-  return {
-    tone: "degraded",
-    dotClass: "bg-warning-fg animate-pulse",
-    showDisconnectBanner: !params.liveLoading,
-    label: "SSE разорван",
-    detail: "Данные могут быть устаревшими · опрос каждые 5с",
-  };
-}
-
-export function LiveConnectionBanner({
-  state,
-  onRefresh,
-}: {
-  state: LiveConnectionIndicatorState;
-  onRefresh?: () => void;
-}) {
-  if (!state.showDisconnectBanner) return null;
-  const isError = state.tone === "error";
-  return (
-    <div
-      role={isError ? "alert" : "status"}
-      data-live-connection-badge={isError ? "error" : "disconnected"}
-      className={
-        isError
-          ? "shrink-0 mx-3 mt-1.5 flex items-center justify-between gap-3 rounded-xl border border-danger-border bg-danger-bg px-3.5 py-1.5 text-[12px] text-danger-fg"
-          : "shrink-0 mx-3 mt-1.5 flex items-center justify-between gap-3 rounded-xl border border-warning-border bg-warning-bg px-3.5 py-1.5 text-[12px] text-warning-fg"
-      }
-    >
-      <span className="inline-flex items-center gap-2 min-w-0">
-        <AlertTriangle className="size-3.5 shrink-0" />
-        <span className="font-medium shrink-0">{state.label}</span>
-        <span className="truncate opacity-85">· {state.detail}</span>
-      </span>
-      {onRefresh && (
-        <Button variant="outline" size="xs" onClick={onRefresh}>
-          <RefreshCw className="size-3" />
-          Обновить
-        </Button>
-      )}
-    </div>
-  );
-}
+export {
+  deriveLiveConnectionState,
+  LiveConnectionBanner,
+  type LiveConnectionIndicatorState,
+};
 
 function useAppWorkspace() {
   const [dataMode, setDataMode] = React.useState<DataMode>(initialDataMode);
@@ -214,6 +143,13 @@ function useAppWorkspace() {
   const [uiUpdateAvailable, setUiUpdateAvailable] = React.useState(hasUIUpdate);
 
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const { authRequired, detail: authDetail } = useAuthRequired();
+  const { capabilities, refetch: refetchCapabilities } = useServerCapabilities(
+    dataMode === "live",
+  );
+  const { user: currentUser, refetch: refetchUser } = useCurrentUser(
+    dataMode === "live" && !authRequired,
+  );
   const desk = useDeskData(dataMode);
 
   const entitiesRef = React.useRef<StreamEntity[]>([]);
@@ -282,6 +218,12 @@ function useAppWorkspace() {
     uiUpdateAvailable,
     setUiUpdateAvailable,
     searchInputRef,
+    authRequired,
+    authDetail,
+    capabilities,
+    refetchCapabilities,
+    currentUser,
+    refetchUser,
     desk,
     entities,
     entitiesRef,
@@ -385,6 +327,44 @@ function useWorkspaceNotifications(
   return { effectiveNotifyEnabled, toggleNotifications };
 }
 
+function useLiveProjectSelection(workspace: AppWorkspace) {
+  const { dataMode, project, desk, capabilities } = workspace;
+  const liveBranch = desk.activeBranch || desk.baseBranch || "";
+  const isRemote = capabilities.mode === "remote";
+  const availableProjects = React.useMemo<ProjectItem[]>(() => {
+    if (dataMode === "demo") return DEMO_PROJECTS;
+    return buildLiveProjectItems({
+      projects: desk.projects,
+      currentProjectId: desk.projectId,
+      currentProjectName: desk.projectName,
+      liveBranch,
+      isRemote,
+    });
+  }, [dataMode, desk.projects, desk.projectId, desk.projectName, liveBranch, isRemote]);
+
+  const activeLiveProject = React.useMemo(
+    () =>
+      availableProjects.find(
+        (p) => p.id === desk.projectId || p.name === desk.projectName,
+      ) ?? availableProjects[0],
+    [availableProjects, desk.projectId, desk.projectName],
+  );
+
+  const displayProject =
+    dataMode === "live" ? activeLiveProject.name : project.name;
+  React.useEffect(() => {
+    setActiveStorageProjectKey(
+      dataMode === "live" ? desk.projectId || displayProject : project.id,
+    );
+  }, [dataMode, desk.projectId, displayProject, project.id]);
+
+  return {
+    availableProjects,
+    activeProject: dataMode === "live" ? activeLiveProject : project,
+    displayProject,
+  };
+}
+
 function useWorkspaceControls(workspace: AppWorkspace) {
   const {
     dataMode,
@@ -419,15 +399,8 @@ function useWorkspaceControls(workspace: AppWorkspace) {
     stackC4Sheet,
     stackDocSheet,
   } = navigation;
-  const liveBranch = desk.activeBranch || desk.baseBranch || "";
-  const availableProjects = React.useMemo<ProjectItem[]>(() => {
-    if (dataMode === "demo") return DEMO_PROJECTS;
-    const liveName = desk.projectName?.trim() || "Vernier Desk";
-    return [{ id: "live", name: liveName, branch: liveBranch }];
-  }, [dataMode, desk.projectName, liveBranch]);
-
-  const displayProject =
-    dataMode === "live" ? availableProjects[0].name : project.name;
+  const { availableProjects, activeProject, displayProject } =
+    useLiveProjectSelection(workspace);
   const activeBranch = dataMode === "live" ? desk.activeBranch : project.branch;
   const baseBranch = dataMode === "live" ? desk.baseBranch : project.branch;
   const checkoutBranch = dataMode === "live" ? desk.checkoutBranch : "";
@@ -490,6 +463,7 @@ function useWorkspaceControls(workspace: AppWorkspace) {
   const statusDotClass = liveConnection.dotClass;
   return {
     availableProjects,
+    activeProject,
     displayProject,
     activeBranch,
     baseBranch,
