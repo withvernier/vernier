@@ -39,6 +39,8 @@ import type {
   CheckOutcomeResponse,
   CheckPreparedCommitParams,
   CheckWriteResponse,
+  ChronicleEntryInput,
+  ChronicleEntryView,
   ClaimCreateRequest,
   ClaimDraftRequest,
   ClaimEvidenceCreateRequest,
@@ -80,6 +82,8 @@ import type {
   DispatchesResponse,
   DryRunResult,
   ErrorModel,
+  ExitInterviewRequest,
+  ExitInterviewResponse,
   GetActivityTimelineParams,
   GetAgentCoordinatorFleetLogsParams,
   GetAgentCoordinatorIntakeParams,
@@ -832,6 +836,78 @@ export function useGetAgentCoordinatorJournal<TData = Awaited<ReturnType<typeof 
 
 
 
+
+export const getPostAgentCoordinatorJournalUrl = () => {
+
+
+
+
+  return `/api/agent/coordinator/journal`
+}
+
+/**
+ * @summary Record a bounded worker chronicle_note with IFC taint gate and normative firewall
+ */
+export const postAgentCoordinatorJournal = async (chronicleEntryInput: ChronicleEntryInput, options?: Parameters<typeof deskFetch>[1]): Promise<ChronicleEntryView> => {
+
+  return deskFetch<ChronicleEntryView>(getPostAgentCoordinatorJournalUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(chronicleEntryInput)
+  }
+);}
+
+
+
+
+
+export const getPostAgentCoordinatorJournalMutationKey = () => ['postAgentCoordinatorJournal'] as const;
+
+export const getPostAgentCoordinatorJournalMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postAgentCoordinatorJournal>>, TError,PostAgentCoordinatorJournalMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postAgentCoordinatorJournal>>, TError,PostAgentCoordinatorJournalMutationVariables, TContext> => {
+
+const mutationKey = getPostAgentCoordinatorJournalMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postAgentCoordinatorJournal>>, PostAgentCoordinatorJournalMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  postAgentCoordinatorJournal(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostAgentCoordinatorJournalMutationResult = NonNullable<Awaited<ReturnType<typeof postAgentCoordinatorJournal>>>
+    export type PostAgentCoordinatorJournalMutationBody = ChronicleEntryInput
+    export type PostAgentCoordinatorJournalMutationError = ErrorModel
+    export type PostAgentCoordinatorJournalMutationVariables = {data: ChronicleEntryInput}
+
+    /** @summary Record a bounded worker chronicle_note with IFC taint gate and normative firewall */
+export const usePostAgentCoordinatorJournal = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postAgentCoordinatorJournal>>, TError,PostAgentCoordinatorJournalMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postAgentCoordinatorJournal>>,
+        TError,
+        PostAgentCoordinatorJournalMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostAgentCoordinatorJournalMutationOptions(options), queryClient);
+    }
 
 export const getGetAgentCoordinatorJournalByIdUrl = (id: number,) => {
 
@@ -4477,6 +4553,79 @@ export const usePostCoordinatorRunnerDryRun = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getPostCoordinatorRunnerDryRunMutationOptions(options), queryClient);
+    }
+
+export const getPostCoordinatorRunExitInterviewUrl = (id: number,) => {
+
+
+
+
+  return `/api/coordinator/runs/${id}/exit-interview`
+}
+
+/**
+ * @summary Evaluate and prepare or execute a read-only Guided Exit Interview for a worker run (operator-only)
+ */
+export const postCoordinatorRunExitInterview = async (id: number,
+    exitInterviewRequest: ExitInterviewRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ExitInterviewResponse> => {
+
+  return deskFetch<ExitInterviewResponse>(getPostCoordinatorRunExitInterviewUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(exitInterviewRequest)
+  }
+);}
+
+
+
+
+
+export const getPostCoordinatorRunExitInterviewMutationKey = () => ['postCoordinatorRunExitInterview'] as const;
+
+export const getPostCoordinatorRunExitInterviewMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>, TError,PostCoordinatorRunExitInterviewMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>, TError,PostCoordinatorRunExitInterviewMutationVariables, TContext> => {
+
+const mutationKey = getPostCoordinatorRunExitInterviewMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>, PostCoordinatorRunExitInterviewMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  postCoordinatorRunExitInterview(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostCoordinatorRunExitInterviewMutationResult = NonNullable<Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>>
+    export type PostCoordinatorRunExitInterviewMutationBody = ExitInterviewRequest
+    export type PostCoordinatorRunExitInterviewMutationError = ErrorModel
+    export type PostCoordinatorRunExitInterviewMutationVariables = {id: number;data: ExitInterviewRequest}
+
+    /** @summary Evaluate and prepare or execute a read-only Guided Exit Interview for a worker run (operator-only) */
+export const usePostCoordinatorRunExitInterview = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>, TError,PostCoordinatorRunExitInterviewMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postCoordinatorRunExitInterview>>,
+        TError,
+        PostCoordinatorRunExitInterviewMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostCoordinatorRunExitInterviewMutationOptions(options), queryClient);
     }
 
 export const getGetCoordinatorStatusUrl = () => {

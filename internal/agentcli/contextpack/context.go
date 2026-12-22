@@ -129,6 +129,12 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 	materials := ContextMaterialsWithOptions(c, ctx, s, t, step, git, gitLib, gitVersion, catalogWarning, focus, otherParts, MaterialsOptions{
 		Tier: tier,
 	})
+	if chronicleL0 := fetchChronicleL0ForContext(ctx, c, t.Key(), collectContextFocusPaths(t, focus)); len(chronicleL0) > 0 {
+		if materials == nil {
+			materials = object{}
+		}
+		materials["chronicle_l0"] = chronicleL0
+	}
 	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
 	applyContextPacket(step, scope, opts, s.Data.Rev, compactL0, work, letters, git, snap, materials)
 
@@ -154,6 +160,22 @@ func applyContextPacket(step object, scope string, opts ContextOptions, rev int6
 	if packet.PromptCache != nil {
 		step["prompt_cache"] = packet.PromptCache
 	}
+	if materials != nil {
+		if ch, ok := materials["chronicle_l0"]; ok && ch != nil {
+			step["chronicle_l0"] = ch
+		}
+	}
+}
+
+func collectContextFocusPaths(t task, focus *part) []string {
+	if focus != nil && len(focus.Paths) > 0 {
+		return focus.Paths
+	}
+	var out []string
+	for _, p := range t.Parts {
+		out = append(out, p.Paths...)
+	}
+	return out
 }
 
 // ContextChanges augments the CLI action with the sections updated since the supplied cursor.

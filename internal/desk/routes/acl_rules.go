@@ -127,12 +127,13 @@ var (
 		"POST /api/runners/launch":       aclOperatorOnly,
 		"POST /api/runners/{id}/stop":    aclOperatorOnly,
 
-		// Agent read-only coordinator views.
+		// Agent coordinator views and bounded chronicle writes.
 		"GET /api/agent/coordinator/intake":          aclOperatorAgent,
 		"GET /api/agent/coordinator/intake/{id}":     aclOperatorAgent,
 		"GET /api/agent/coordinator/fleet/status":    aclOperatorAgent,
 		"GET /api/agent/coordinator/fleet/logs/{id}": aclOperatorAgent,
 		"GET /api/agent/coordinator/journal":         aclOperatorAgent,
+		"POST /api/agent/coordinator/journal":        aclOperatorAgent,
 		"GET /api/agent/coordinator/journal/{id}":    aclOperatorAgent,
 
 		// Operator-only coordinator control plane, autonomy, cards, chief, dispatches, intake, journal, runners.
@@ -172,6 +173,7 @@ var (
 		"GET /api/coordinator/runners":                  aclOperatorOnly,
 		"PUT /api/coordinator/runners":                  aclOperatorOnly,
 		"POST /api/coordinator/runners/{id}/dry-run":    aclOperatorOnly,
+		"POST /api/coordinator/runs/{id}/exit-interview": aclOperatorOnly,
 	}
 )
 

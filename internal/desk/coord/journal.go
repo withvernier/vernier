@@ -44,6 +44,8 @@ type JournalListFilter struct {
 	DateFrom   string
 	DateTo     string
 	Query      string
+	Task       string
+	Paths      []string
 	Limit      int
 }
 
@@ -52,7 +54,7 @@ func (e Journal) List(ctx context.Context, f JournalListFilter) (CoordinatorJour
 		return CoordinatorJournalListResponse{}, errors.New("база данных не инициализирована")
 	}
 	kind := strings.ToLower(strings.TrimSpace(f.Kind))
-	if kind != "" && !coordinator.ValidJournalKind(kind) {
+	if kind != "" && !validDeskJournalKind(kind) {
 		return CoordinatorJournalListResponse{}, deskkit.Problem(fmt.Sprintf("Недопустимый тип записи дневника %q", kind))
 	}
 	dateExact, err := parseOptionalJournalDate(f.EntryDate)
@@ -66,6 +68,9 @@ func (e Journal) List(ctx context.Context, f JournalListFilter) (CoordinatorJour
 	dateTo, err := parseOptionalJournalDate(f.DateTo)
 	if err != nil {
 		return CoordinatorJournalListResponse{}, err
+	}
+	if strings.TrimSpace(f.Task) != "" || len(f.Paths) > 0 || kind == JournalKindChronicleNote {
+		return e.listChronicleAsJournalResponse(ctx, f)
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -199,6 +204,9 @@ func JournalContext(ctx context.Context, q *dbgen.Queries) []coordinator.ChiefJo
 	}
 	recent := make([]coordinator.ChiefJournalContext, 0, len(recentRows))
 	for _, r := range recentRows {
+		if r.Kind == JournalKindChronicleNote && !r.Pinned {
+			continue
+		}
 		recent = append(recent, toCtx(r.ID, r.EntryDate, r.Kind, r.Title, r.BodyMarkdown, r.RefsJson, r.Confidentiality, r.Pinned))
 	}
 	return coordinator.SelectJournalPacketEntries(pinned, recent, coordinator.MaxChiefJournalPacketBytes)
@@ -335,4 +343,146 @@ func (e Journal) verifyJournalRef(ctx context.Context, rawRef string) error {
 		}
 	}
 	return e.References.VerifySingleActionCardRef(ctx, e.Queries, ref)
+}
+
+func (e Journal) listChronicleAsJournalResponse(ctx context.Context, f JournalListFilter) (CoordinatorJournalListResponse, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultJournalListLimit
+	}
+	limit = min(limit, maxJournalListLimit)
+	rows, err := e.Queries.CoordinatorJournalListChronicleForContext(ctx, dbgen.CoordinatorJournalListChronicleForContextParams{
+		TaskKey: normalizeChronicleTaskKey(f.Task), PinnedOnly: f.PinnedOnly,
+		SearchQuery: strings.TrimSpace(f.Query), RowLimit: int32(limit),
+	})
+	if err != nil {
+		return CoordinatorJournalListResponse{}, err
+	}
+	wantPaths, _ := NormalizeChroniclePaths(f.Paths)
+	out := make([]CoordinatorJournalEntryView, 0, len(rows))
+	for _, r := range rows {
+		paths := decodeChroniclePaths(r.PathsJson)
+		if len(wantPaths) > 0 && !chroniclePathsOverlap(paths, wantPaths) {
+			continue
+		}
+		freshness := EvaluateChronicleFreshness(ChronicleFreshnessInput{
+			WorkDir: e.WorkDir, Paths: paths, CommitSHA: r.CommitSha,
+			SourceInputsDigest: r.SourceInputsDigest, CreatedAt: r.CreatedAt, Pinned: r.Pinned,
+		})
+		view := mapJournalRow(r.ID, r.EntryDate, r.Kind, r.Title, r.BodyMarkdown, r.FactsJson, r.RefsJson, r.SkillSha, r.TurnID, r.Confidentiality, r.Pinned, r.CreatedAt, r.UpdatedAt)
+		if view.FactsJSON == nil {
+			view.FactsJSON = map[string]any{}
+		}
+		view.FactsJSON["task_key"], view.FactsJSON["part_key"] = r.TaskKey, r.PartKey
+		view.FactsJSON["run_id"], view.FactsJSON["author_role"] = r.RunID, r.AuthorRole
+		view.FactsJSON["paths"], view.FactsJSON["commit_sha"] = paths, r.CommitSha
+		view.FactsJSON["blob_sha256"], view.FactsJSON["epistemic_class"] = r.BlobSha256, r.EpistemicClass
+		view.FactsJSON["freshness"] = freshness
+		out = append(out, view)
+	}
+	return CoordinatorJournalListResponse{Entries: out, Total: len(out)}, nil
+}
+
+func decodeChroniclePaths(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func chroniclePathsOverlap(entryPaths, queryPaths []string) bool {
+	for _, ep := range entryPaths {
+		for _, qp := range queryPaths {
+			if ep == qp || strings.HasPrefix(ep, strings.TrimSuffix(qp, "/")+"/") || strings.HasPrefix(qp, strings.TrimSuffix(ep, "/")+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CreateChronicleNote validates, sanitizes, and persists a chronicle_note into coordinator_journal.
+func (e Journal) CreateChronicleNote(ctx context.Context, req ChronicleWriteRequest) (ChronicleEntryView, error) {
+	if e.Queries == nil {
+		return ChronicleEntryView{}, errors.New("база данных не инициализирована")
+	}
+	entryDate, err := normalizeJournalDate(req.EntryDate)
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	clean, err := SanitizeChronicleInput(ctx, req)
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	refs := mergeJournalRefs(clean.Refs, coordinator.ExtractVerifiableRefs([]string{clean.Title, clean.BodyMarkdown}))
+	if clean.TaskKey != "" {
+		refs = mergeJournalRefs(refs, []string{clean.TaskKey})
+	}
+	for _, ref := range refs {
+		if err := e.verifyJournalRef(ctx, ref); err != nil {
+			return ChronicleEntryView{}, deskkit.Problem(fmt.Sprintf("Неподтверждённая ссылка %q в chronicle_note: %v", ref, err))
+		}
+	}
+	if clean.SourceInputsDigest == "" && len(clean.Paths) > 0 && strings.TrimSpace(e.WorkDir) != "" {
+		clean.SourceInputsDigest = ComputeChronicleSourceInputsDigest(e.WorkDir, clean.Paths)
+	}
+	facts := clean.FactsJSON
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	factsRaw, err := json.Marshal(facts)
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	refsRaw, err := json.Marshal(refs)
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	pathsRaw, err := json.Marshal(clean.Paths)
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	inserted, err := e.Queries.CoordinatorJournalInsertChronicle(ctx, dbgen.CoordinatorJournalInsertChronicleParams{
+		EntryDate: entryDate, Title: clean.Title, BodyMarkdown: clean.BodyMarkdown,
+		FactsJson: factsRaw, RefsJson: refsRaw, SkillSha: e.computeProjectSkillSHA(),
+		Pinned: clean.Pinned, TaskKey: clean.TaskKey, PartKey: clean.PartKey,
+		RunID: clean.RunID, AuthorRole: clean.AuthorRole, PathsJson: pathsRaw,
+		CommitSha: clean.CommitSHA, SourceInputsDigest: clean.SourceInputsDigest,
+		BlobSha256: clean.BlobSHA256, EpistemicClass: clean.EpistemicClass,
+	})
+	if err != nil {
+		return ChronicleEntryView{}, err
+	}
+	if err := e.syncJournalDateMirror(ctx, inserted.EntryDate); err != nil {
+		return ChronicleEntryView{}, err
+	}
+	rev, _ := e.Queries.GetDeskRev(ctx)
+	if e.Events != nil {
+		e.Events.PublishEvent(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: inserted.ID, Private: false})
+	}
+	return mapChronicleInsertRow(inserted, e.WorkDir), nil
+}
+
+func mapChronicleInsertRow(r dbgen.CoordinatorJournalInsertChronicleRow, workDir string) ChronicleEntryView {
+	var facts map[string]any
+	if len(r.FactsJson) > 2 {
+		_ = json.Unmarshal(r.FactsJson, &facts)
+	}
+	paths := decodeChroniclePaths(r.PathsJson)
+	freshness := EvaluateChronicleFreshness(ChronicleFreshnessInput{
+		WorkDir: workDir, Paths: paths, CommitSHA: r.CommitSha,
+		SourceInputsDigest: r.SourceInputsDigest, CreatedAt: r.CreatedAt, Pinned: r.Pinned,
+	})
+	return ChronicleEntryView{
+		ID: r.ID, EntryDate: r.EntryDate, Kind: r.Kind, Title: r.Title, BodyMarkdown: r.BodyMarkdown,
+		TaskKey: r.TaskKey, PartKey: r.PartKey, RunID: r.RunID, AuthorRole: r.AuthorRole,
+		Paths: paths, CommitSHA: r.CommitSha, SourceInputsDigest: r.SourceInputsDigest,
+		BlobSHA256: r.BlobSha256, EpistemicClass: r.EpistemicClass, Freshness: freshness,
+		FactsJSON: facts, RefsJSON: decodeJournalRefs(r.RefsJson), SkillSHA: r.SkillSha,
+		Confidentiality: r.Confidentiality, Pinned: r.Pinned, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
 }
