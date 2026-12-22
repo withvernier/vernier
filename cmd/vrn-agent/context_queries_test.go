@@ -27,6 +27,8 @@ func TestContextCleanSession(t *testing.T) {
 		case "GET /api/state":
 			reads.Add(1)
 			io.WriteString(w, snapshot.Load().(string))
+		case "GET /api/agent/coordinator/journal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
 		case "POST /api/search":
 			data, _ := io.ReadAll(r.Body)
 			if string(data) != `{"query":"OpenSpec"}` {
@@ -130,6 +132,10 @@ func TestContextWorktreeAndTarget(t *testing.T) {
 	var calls atomic.Int32
 	payload, _ := json.Marshal(s)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/agent/coordinator/journal" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
+			return
+		}
 		calls.Add(1)
 		w.Write(payload)
 	}))
@@ -239,6 +245,10 @@ func TestContextRevRollbackKeepsInboxUntouched(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Path == "/api/state" {
 			io.WriteString(w, snapshot.Load().(string))
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == "/api/agent/coordinator/journal" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []any{}})
 			return
 		}
 		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)

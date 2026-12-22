@@ -125,17 +125,31 @@ func seedTestGuardFailure(t *testing.T, pool *pgxpool.Pool, waived bool) string 
 	var waivedLetter *int64
 	if waived {
 		var letterID int64
+		waiverKey := "waiver-" + taskID
 		if err := pool.QueryRow(ctx,
-			`INSERT INTO message (sender, subject, body, origin) VALUES ('operator', 'waiver', 'approved', 'local') RETURNING id`,
+			`INSERT INTO message (account, thread_key, external_id) VALUES ('local', $1, $2) RETURNING id`,
+			waiverKey, waiverKey,
 		).Scan(&letterID); err != nil {
 			t.Fatalf("insert waiver message: %v", err)
+		}
+		for _, stmt := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO letter (id, sender, title, body, private, status) VALUES ($1, 'operator', 'waiver', 'approved', false, 'linked')`, []any{letterID}},
+			{`INSERT INTO message_task (message_id, task_id) VALUES ($1, $2::uuid)`, []any{letterID, taskID}},
+			{`INSERT INTO critical_request (letter_id, task_id, plan_rev, part, baseline, change_text, page_sha256) VALUES ($1, $2::uuid, 1, 'R1', 'baseline', 'waiver', $3)`, []any{letterID, taskID, strings.Repeat("b", 64)}},
+		} {
+			if _, err := pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+				t.Fatalf("seed waiver critical_request (%s): %v", stmt.sql, err)
+			}
 		}
 		waivedLetter = &letterID
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO test_guard_outcome (task_id, plan_rev, part, base_sha, head_sha, passed, findings_digest, findings, waived_by_letter, observed_at)
-		 VALUES ($1::uuid, 1, 'R1', 'base', 'head', false, 'digest-1', '[]'::jsonb, $2, now())`,
-		taskID, waivedLetter,
+		`INSERT INTO test_guard_outcome (task_id, plan_rev, part, code_sha, passed, findings_digest, findings, waived_by_letter, evidence_ref, observed_at)
+		 VALUES ($1::uuid, 1, 'R1', $2, false, $3, '[]'::jsonb, $4, $5, now())`,
+		taskID, strings.Repeat("1", 40), strings.Repeat("a", 64), waivedLetter, "sha256:"+strings.Repeat("c", 64),
 	); err != nil {
 		t.Fatalf("insert test_guard_outcome: %v", err)
 	}
