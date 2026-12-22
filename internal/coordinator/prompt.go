@@ -3,16 +3,17 @@ package coordinator
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	// MaxDispatchPromptBytes caps rendered prompt size to keep stdin delivery bounded.
-	MaxDispatchPromptBytes = 32 * 1024
-	maxExtraContextRunes   = 4000
-	maxCriterionRunes      = 2000
+	MaxDispatchPromptBytes  = 32 * 1024
+	maxExtraContextRunes    = 4000
+	maxCriterionRunes       = 2000
 	maxDiffCommentsInPrompt = 20
-	defaultMaxFileLines    = 600
-	defaultMaxFuncLines    = 120
+	defaultMaxFileLines     = 600
+	defaultMaxFuncLines     = 120
 )
 
 // FileLineBudget reports the current line count of an allowed file against erosion limits.
@@ -172,14 +173,13 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 		testOutputRule = "- Keep `go test -race` quiet (omit `-v` unless debugging a failure) and chain checks with `&&`."
 	}
 
-	rendered := renderEmbeddedOrUserPrompt(PromptTemplateDispatch, dispatchPromptTemplateData{
+	data := dispatchPromptTemplateData{
 		WaveConventionBlock: sanitizeMultiline(in.WaveConventionBlock),
 		TaskKey:             taskKey,
 		PartKey:             partKey,
 		PlanVersion:         max(in.PlanVersion, 1),
 		HeaderSection:       renderPromptSection(func(b *strings.Builder) { writePromptHeader(b, in, taskKey, partKey) }),
 		CriterionSection:    renderPromptSection(func(b *strings.Builder) { writePromptCriterion(b, in.Criterion) }),
-		ReturnSection:       renderPromptSection(func(b *strings.Builder) { writePromptReturnFeedback(b, in.ReturnReason, in.DiffComments) }),
 		AllowedPathsSection: renderPromptSection(func(b *strings.Builder) { writePromptAllowedPaths(b, in.AllowedPaths, in.FileBudgets) }),
 		ComponentsSection:   renderPromptSection(func(b *strings.Builder) { writePromptComponents(b, in.Components) }),
 		RequiredChecks:      renderPromptSection(func(b *strings.Builder) { writePromptRequiredChecks(b, in.RequiredChecks) }),
@@ -194,7 +194,15 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 		SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
 		TestOutputRule:      testOutputRule,
 		ExtraContext:        truncateRunes(sanitizeMultiline(in.ExtraContext), maxExtraContextRunes),
-	})
+	}
+	rendered := renderEmbeddedOrUserPrompt(PromptTemplateDispatch, data)
+	if strings.TrimSpace(in.ReturnReason) != "" || len(in.DiffComments) > 0 {
+		baseBytes := len(redactPromptSecrets(rendered, secretLiterals))
+		data.ReturnSection = renderPromptReturnFeedback(in.ReturnReason, in.DiffComments, MaxDispatchPromptBytes-baseBytes, secretLiterals)
+		if data.ReturnSection != "" {
+			rendered = renderEmbeddedOrUserPrompt(PromptTemplateDispatch, data)
+		}
+	}
 	return finalizePrompt(rendered, secretLiterals), nil
 }
 
@@ -214,44 +222,82 @@ func BuildResumePrompt(in ResumePromptInput) (string, error) {
 	return BuildResumePromptWithRedactions(in)
 }
 
-func buildResumeNoticeBlock(in ResumePromptInput) string {
-	var resumeBlock strings.Builder
-	resumeBlock.WriteString("Resume notice:\n")
-	if in.InterruptedByRestart {
-		resumeBlock.WriteString("- Previous worker process was interrupted by a vrn-desk restart.\n")
-	} else if st := sanitizeInline(in.PreviousStatus); st != "" {
-		fmt.Fprintf(&resumeBlock, "- Previous dispatch ended with status: %s.\n", st)
-	} else {
-		resumeBlock.WriteString("- Continuing previously interrupted or failed work in the preserved worktree.\n")
+func buildResumeNoticeBlock(in ResumePromptInput, maxRunes int) string {
+	var opBlock strings.Builder
+	if note := sanitizeMultiline(in.OperatorNote); note != "" {
+		opBlock.WriteString("Operator instruction:\n")
+		opBlock.WriteString(note)
+		opBlock.WriteString("\n\n")
 	}
-	if prevErr := sanitizeInline(in.PreviousError); prevErr != "" {
-		fmt.Fprintf(&resumeBlock, "- Previous error: %s\n", prevErr)
+
+	var hdr strings.Builder
+	hdr.WriteString("Resume notice:\n")
+	if in.InterruptedByRestart {
+		hdr.WriteString("- Previous worker process was interrupted by a vrn-desk restart.\n")
+	} else if st := sanitizeInline(in.PreviousStatus); st != "" {
+		fmt.Fprintf(&hdr, "- Previous dispatch ended with status: %s.\n", st)
+	} else {
+		hdr.WriteString("- Continuing previously interrupted or failed work in the preserved worktree.\n")
 	}
 	if in.WorkRunID > 0 {
-		fmt.Fprintf(&resumeBlock, "- Active Run ID for this resumed session: %d (use -run %d for check-write and submit).\n", in.WorkRunID, in.WorkRunID)
+		fmt.Fprintf(&hdr, "- Active Run ID for this resumed session: %d (use -run %d for check-write and submit).\n", in.WorkRunID, in.WorkRunID)
 	}
 	if wt := sanitizeInline(in.WorktreePath); wt != "" {
-		fmt.Fprintf(&resumeBlock, "- Preserved worktree: %s\n", wt)
+		fmt.Fprintf(&hdr, "- Preserved worktree: %s\n", wt)
 	}
 	if branch := sanitizeInline(in.Branch); branch != "" {
-		fmt.Fprintf(&resumeBlock, "- Preserved branch: %s\n", branch)
+		fmt.Fprintf(&hdr, "- Preserved branch: %s\n", branch)
 	}
-	resumeBlock.WriteString("- Inspect `git status`, `git diff`, and `git log` first; preserve valid work already done and finish remaining steps.\n")
-	if gs := sanitizeMultiline(in.GitStatusSummary); gs != "" {
-		runes := []rune(gs)
-		if len(runes) > maxExtraContextRunes/2 {
-			gs = string(runes[:maxExtraContextRunes/2]) + "..."
-		}
-		resumeBlock.WriteString("\nCurrent worktree git status:\n")
-		resumeBlock.WriteString(gs)
-		resumeBlock.WriteString("\n")
+	hdr.WriteString("- Inspect `git status`, `git diff`, and `git log` first; preserve valid work already done and finish remaining steps.\n")
+
+	prevErr := sanitizeInline(in.PreviousError)
+	gs := sanitizeMultiline(in.GitStatusSummary)
+	used := utf8.RuneCountInString(opBlock.String()) + utf8.RuneCountInString(hdr.String())
+	errBudget, gsBudget := allocateResumeDiagnosticBudgets(max(maxRunes-used, 0), prevErr, gs)
+
+	var out strings.Builder
+	out.WriteString(opBlock.String())
+	out.WriteString(hdr.String())
+	if prevErr != "" && errBudget > 0 {
+		fmt.Fprintf(&out, "- Previous error: %s\n", truncateRunesWithin(prevErr, errBudget))
 	}
-	if note := sanitizeMultiline(in.OperatorNote); note != "" {
-		resumeBlock.WriteString("\nOperator instruction:\n")
-		resumeBlock.WriteString(note)
-		resumeBlock.WriteString("\n")
+	if gs != "" && gsBudget > 0 {
+		out.WriteString("\nCurrent worktree git status:\n")
+		out.WriteString(truncateRunesWithin(gs, gsBudget))
+		out.WriteString("\n")
 	}
-	return resumeBlock.String()
+	return out.String()
+}
+
+func allocateResumeDiagnosticBudgets(diagBudget int, prevErr, gitStatus string) (int, int) {
+	const (
+		errOverhead = len("- Previous error: \n")
+		gsOverhead  = len("\nCurrent worktree git status:\n\n")
+		maxGSRunes  = maxExtraContextRunes / 2
+	)
+	hasErr, hasGS := prevErr != "", gitStatus != ""
+	switch {
+	case hasErr && !hasGS:
+		return max(diagBudget-errOverhead, 0), 0
+	case !hasErr && hasGS:
+		return 0, min(maxGSRunes, max(diagBudget-gsOverhead, 0))
+	case !hasErr && !hasGS:
+		return 0, 0
+	}
+	avail := max(diagBudget-errOverhead-gsOverhead, 0)
+	if avail == 0 {
+		return 0, 0
+	}
+	errLen := utf8.RuneCountInString(prevErr)
+	gsLen := min(maxGSRunes, utf8.RuneCountInString(gitStatus))
+	half := avail / 2
+	if errLen <= half {
+		return errLen, min(maxGSRunes, avail-errLen)
+	}
+	if gsLen <= half {
+		return avail - gsLen, gsLen
+	}
+	return half, min(maxGSRunes, avail-half)
 }
 
 // BuildResumePromptWithRedactions builds a sanitized resume prompt and strips any supplied secret literals.
@@ -265,20 +311,19 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 		return "", fmt.Errorf("resume prompt requires non-empty part_key")
 	}
 
-	resumeBlock := buildResumeNoticeBlock(in)
+	resumeBlock := buildResumeNoticeBlock(in, maxExtraContextRunes)
 	if in.HasProviderSession {
 		allowedPathsSection := ""
 		if len(in.FileBudgets) > 0 {
 			allowedPathsSection = renderPromptSection(func(b *strings.Builder) { writePromptAllowedPaths(b, in.AllowedPaths, in.FileBudgets) })
 		}
 		testCmd, baseRef := resolveProjectTestCmd(in.PromptInput), resolvePromptBaseRef(in.BaseRef)
-		rendered := renderEmbeddedOrUserPrompt(PromptTemplateResume, resumePromptTemplateData{
+		data := resumePromptTemplateData{
 			TaskKey:             taskKey,
 			PartKey:             partKey,
 			PlanVersion:         max(in.PlanVersion, 1),
 			DeskRev:             in.DeskRev,
 			ResumeBlock:         resumeBlock,
-			ReturnSection:       renderPromptSection(func(b *strings.Builder) { writePromptReturnFeedback(b, in.ReturnReason, in.DiffComments) }),
 			AllowedPathsSection: allowedPathsSection,
 			CheckWriteCmd:       formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
 			TestCmdStyleHint:    testCmdStyleHint(testCmd),
@@ -287,7 +332,15 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
 			LanguageRule:        strings.TrimSuffix(buildWorkerLanguageRule(in.Locale), "\n"),
 			SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
-		})
+		}
+		rendered := renderEmbeddedOrUserPrompt(PromptTemplateResume, data)
+		if strings.TrimSpace(in.ReturnReason) != "" || len(in.DiffComments) > 0 {
+			baseBytes := len(redactPromptSecrets(rendered, secretLiterals))
+			data.ReturnSection = renderPromptReturnFeedback(in.ReturnReason, in.DiffComments, MaxDispatchPromptBytes-baseBytes, secretLiterals)
+			if data.ReturnSection != "" {
+				rendered = renderEmbeddedOrUserPrompt(PromptTemplateResume, data)
+			}
+		}
 		return finalizePrompt(rendered, secretLiterals), nil
 	}
 
@@ -326,21 +379,14 @@ func writePromptCriterion(b *strings.Builder, rawCriterion string) {
 	}
 }
 
-func writePromptReturnFeedback(b *strings.Builder, rawReason string, comments []DiffCommentContext) {
-	reason := truncateRunes(sanitizeMultiline(rawReason), maxCriterionRunes/2)
-	if reason == "" && len(comments) == 0 {
-		return
-	}
-	b.WriteString("\nReturn feedback (address before submitting):\n")
-	if reason != "" {
-		fmt.Fprintf(b, "Reason: %s\n", reason)
-	}
-	shown := 0
+type formattedDiffComment struct {
+	prefix string
+	body   string
+}
+
+func collectFormattedDiffComments(comments []DiffCommentContext, secretLiterals []string) []formattedDiffComment {
+	items := make([]formattedDiffComment, 0, len(comments))
 	for _, dc := range comments {
-		if shown >= maxDiffCommentsInPrompt {
-			fmt.Fprintf(b, "- ... +%d more diff comments\n", len(comments)-shown)
-			break
-		}
 		fp := sanitizeInline(dc.FilePath)
 		body := sanitizeInline(dc.Body)
 		if fp == "" && body == "" {
@@ -360,9 +406,84 @@ func writePromptReturnFeedback(b *strings.Builder, rawReason string, comments []
 		if author := sanitizeInline(dc.Author); author != "" {
 			meta += " (" + author + ")"
 		}
-		fmt.Fprintf(b, "- %s%s: %s\n", loc, meta, body)
-		shown++
+		items = append(items, formattedDiffComment{
+			prefix: redactPromptSecrets(fmt.Sprintf("- %s%s: ", loc, meta), secretLiterals),
+			body:   redactPromptSecrets(body, secretLiterals),
+		})
 	}
+	return items
+}
+
+func renderPromptReturnFeedback(rawReason string, comments []DiffCommentContext, budgetBytes int, secretLiterals []string) string {
+	items := collectFormattedDiffComments(comments, secretLiterals)
+	cleanReason := sanitizeMultiline(rawReason)
+	reason := ""
+	if len(items) == 0 || !isDiffCommentsAutoSummary(cleanReason, comments) {
+		reason = redactPromptSecrets(truncateRunes(cleanReason, maxCriterionRunes/2), secretLiterals)
+	}
+	if reason == "" && len(items) == 0 {
+		return ""
+	}
+	const returnHeader = "\nReturn feedback (address before submitting):\n"
+	if budgetBytes <= len(returnHeader) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(returnHeader)
+	remaining := budgetBytes - len(returnHeader)
+
+	omissionReserve := 0
+	if len(items) > 0 {
+		omissionReserve = len(fmt.Sprintf("- ... +%d more diff comments\n", len(items)))
+	}
+	if reason != "" {
+		const reasonPrefix = "Reason: "
+		reasonMax := remaining - omissionReserve
+		if len(items) == 0 {
+			reasonMax = remaining
+		}
+		if avail := reasonMax - len(reasonPrefix) - 1; avail > 0 {
+			line := reasonPrefix + truncateUTF8BytesWithEllipsis(reason, avail) + "\n"
+			b.WriteString(line)
+			remaining -= len(line)
+		}
+	}
+
+	total := len(items)
+	limit := min(total, maxDiffCommentsInPrompt)
+	shown := 0
+	for i := 0; i < limit; i++ {
+		line := items[i].prefix + items[i].body + "\n"
+		needForOmission := 0
+		if moreAfter := total - (i + 1); moreAfter > 0 {
+			needForOmission = len(fmt.Sprintf("- ... +%d more diff comments\n", moreAfter))
+		}
+		if len(line)+needForOmission <= remaining {
+			b.WriteString(line)
+			remaining -= len(line)
+			shown++
+			continue
+		}
+		if shown == 0 {
+			if avail := remaining - needForOmission - len(items[i].prefix) - 1; avail >= 4 {
+				truncLine := items[i].prefix + truncateUTF8BytesWithEllipsis(items[i].body, avail) + "\n"
+				b.WriteString(truncLine)
+				remaining -= len(truncLine)
+				shown++
+			}
+		}
+		break
+	}
+	if omitted := total - shown; omitted > 0 {
+		omissionLine := fmt.Sprintf("- ... +%d more diff comments\n", omitted)
+		if len(omissionLine) <= remaining {
+			b.WriteString(omissionLine)
+		}
+	}
+	if b.Len() == len(returnHeader) {
+		return ""
+	}
+	return b.String()
 }
 
 func writePromptAllowedPaths(b *strings.Builder, allowedPaths []string, budgets []FileLineBudget) {
