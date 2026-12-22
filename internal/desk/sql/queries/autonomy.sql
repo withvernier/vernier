@@ -324,3 +324,49 @@ SELECT COALESCE(ds.paths, '[]'::jsonb) AS paths
 FROM review_request r
 JOIN desk_scope ds ON ds.task_id = r.task_id AND ds.plan_rev = r.plan_rev
 WHERE r.id = $1;
+
+-- name: AutonomyGetRunByRequest :one
+SELECT u.id,
+	u.base_sha,
+	COALESCE(b.paths, '[]'::jsonb) AS paths
+FROM work_run u
+LEFT JOIN desk_scope b
+	ON b.task_id = u.task_id AND b.plan_rev = u.plan_rev AND b.part = u.part
+WHERE u.request_id = sqlc.arg(request_id)::bigint
+LIMIT 1;
+
+-- name: AutonomyGetPartScopePaths :one
+SELECT COALESCE(paths, '[]'::jsonb) AS paths
+FROM desk_scope
+WHERE task_id = sqlc.arg(task_id)::uuid
+	AND plan_rev = sqlc.arg(plan_rev)::integer
+	AND part = sqlc.arg(part)::text
+LIMIT 1;
+
+-- name: AutonomyListApprovedSubmitsByCommit :many
+SELECT r.id,
+	r.task_id::text AS task_id,
+	COALESCE(i.number, 0)::integer AS number,
+	r.plan_rev,
+	COALESCE(r.part, '')::text AS part,
+	i.repo,
+	i.branch,
+	r.commits,
+	COALESCE(pp.required_checks, '{}'::text[]) AS required_checks,
+	rr.profile AS risk_profile
+FROM review_request r
+JOIN item i USING (task_id)
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+LEFT JOIN plan_part pp
+	ON pp.task_id = r.task_id AND pp.plan_rev = r.plan_rev AND pp.part = r.part
+LEFT JOIN desk_result_risk rr ON rr.request_id = r.id
+WHERE r.part IS NOT NULL
+	AND i.repo = sqlc.arg(repo)::text
+	AND r.commits ->> sqlc.arg(repo)::text = sqlc.arg(commit_sha)::text
+ORDER BY r.id DESC;
+
+-- name: AutonomyGetProjectBaseBranch :one
+SELECT base_branch
+FROM desk_project
+WHERE repo = $1
+LIMIT 1;
