@@ -6,8 +6,13 @@ MACOS_DIR="$ROOT_DIR/macos"
 APP_BUNDLE="$MACOS_DIR/build/Vernier.app"
 DIST_DIR="$ROOT_DIR/dist"
 VERSION="${VERSION:-$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)}"
-if [[ ! "$VERSION" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]]; then
-  echo "Invalid release version: $VERSION" >&2
+SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+  echo "Invalid release version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
+  exit 1
+fi
+if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
   exit 1
 fi
 ARCH="$(uname -m)"
@@ -27,7 +32,7 @@ case "$RELEASE_PROFILE" in
 esac
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
-  bash "$MACOS_DIR/build-app.sh"
+  VERSION="$VERSION" bash "$MACOS_DIR/build-app.sh"
 fi
 
 if [[ "$RELEASE_PROFILE" == public ]]; then
