@@ -39,15 +39,17 @@ type BackupManifest struct {
 
 // BackupCreateOptions configures BackupCreate.
 type BackupCreateOptions struct {
-	DataDir   string
-	OutDir    string
-	BackupDir string
-	DSN       string
+	DataDir     string
+	OutDir      string
+	BackupDir   string
+	ArchiveFile string
+	DSN         string
 }
 
 // BackupCreateResult describes a created backup.
 type BackupCreateResult struct {
-	Dir      string         `json:"dir"`
+	Dir      string         `json:"dir,omitempty"`
+	File     string         `json:"file,omitempty"`
 	Manifest BackupManifest `json:"manifest"`
 }
 

@@ -114,6 +114,11 @@ var (
 		"POST /api/onboarding/prepare-project": aclOperatorOnly,
 		"POST /api/onboarding/setup-skills":    aclOperatorOnly,
 
+		// Operator-only backup archive export, verification, and live restore.
+		"GET /api/backup/export":   aclOperatorOnly,
+		"POST /api/backup/verify":  aclOperatorOnly,
+		"POST /api/backup/restore": aclOperatorOnly,
+
 		// Hook binding, pair sessions, waves, OOB drift checks, and Desk runners.
 		"GET /api/hook/binding":          aclOperatorAgent,
 		"POST /api/pair/start":           aclOperatorOnly,

@@ -104,9 +104,9 @@ func writeServeError(w io.Writer, err error) int {
 }
 
 const backupUsage = `vrn-desk backup COMMAND
-  backup create  -data DIR [-out DIR] [-backup DIR] [-dsn DSN]
-  backup verify  [-backup] DIR
-  backup restore -backup DIR [-data DIR] [--dry-run]
+  backup create  -data DIR [-out DIR] [-backup DIR] [-file FILE] [-dsn DSN]
+  backup verify  [-backup PATH | -file FILE] [PATH]
+  backup restore [-backup PATH | -file FILE] [-data DIR] [--dry-run] [PATH]
   backup prune   [-dir DIR] [--keep N]`
 
 func printRuntimeConfig(out io.Writer, args []string) error {
@@ -209,28 +209,31 @@ func runBackup(ctx context.Context, args []string, out io.Writer) error {
 		dataDir := f.String("data", "", "")
 		outDir := f.String("out", "", "")
 		backupDir := f.String("backup", "", "")
+		archiveFile := f.String("file", "", "")
 		dsn := f.String("dsn", "", "")
 		if f.Parse(rest) != nil || f.NArg() != 0 {
 			return errors.New(backupUsage)
 		}
+		if strings.TrimSpace(*archiveFile) != "" && strings.TrimSpace(*backupDir) != "" {
+			return errors.New("нельзя одновременно указывать -file и -backup")
+		}
 		payload, err = desk.BackupCreate(ctx, desk.BackupCreateOptions{
-			DataDir:   strings.TrimSpace(*dataDir),
-			OutDir:    strings.TrimSpace(*outDir),
-			BackupDir: strings.TrimSpace(*backupDir),
-			DSN:       strings.TrimSpace(*dsn),
+			DataDir:     strings.TrimSpace(*dataDir),
+			OutDir:      strings.TrimSpace(*outDir),
+			BackupDir:   strings.TrimSpace(*backupDir),
+			ArchiveFile: strings.TrimSpace(*archiveFile),
+			DSN:         strings.TrimSpace(*dsn),
 		})
 	case "verify":
 		f := newFlags("verify")
 		backupDir := f.String("backup", "", "")
+		archiveFile := f.String("file", "", "")
 		if f.Parse(rest) != nil || f.NArg() > 1 {
 			return errors.New(backupUsage)
 		}
-		target := strings.TrimSpace(*backupDir)
-		if target == "" && f.NArg() == 1 {
-			target = strings.TrimSpace(f.Arg(0))
-		}
-		if target == "" {
-			return errors.New(backupUsage)
+		target, targetErr := resolveBackupTarget(*backupDir, *archiveFile, f.Args())
+		if targetErr != nil {
+			return targetErr
 		}
 		var m desk.BackupManifest
 		m, err = desk.BackupVerify(ctx, target)
@@ -240,17 +243,15 @@ func runBackup(ctx context.Context, args []string, out io.Writer) error {
 	case "restore":
 		f := newFlags("restore")
 		backupDir := f.String("backup", "", "")
+		archiveFile := f.String("file", "", "")
 		dataDir := f.String("data", "", "")
 		dryRun := f.Bool("dry-run", false, "")
 		if f.Parse(rest) != nil || f.NArg() > 1 {
 			return errors.New(backupUsage)
 		}
-		target := strings.TrimSpace(*backupDir)
-		if target == "" && f.NArg() == 1 {
-			target = strings.TrimSpace(f.Arg(0))
-		}
-		if target == "" {
-			return errors.New(backupUsage)
+		target, targetErr := resolveBackupTarget(*backupDir, *archiveFile, f.Args())
+		if targetErr != nil {
+			return targetErr
 		}
 		payload, err = desk.BackupRestore(ctx, desk.BackupRestoreOptions{
 			BackupDir: target,
@@ -283,6 +284,25 @@ func runBackup(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(out).Encode(payload)
+}
+
+func resolveBackupTarget(backupFlag, fileFlag string, args []string) (string, error) {
+	b := strings.TrimSpace(backupFlag)
+	f := strings.TrimSpace(fileFlag)
+	if b != "" && f != "" {
+		return "", errors.New("нельзя одновременно указывать -backup и -file")
+	}
+	target := b
+	if target == "" {
+		target = f
+	}
+	if target == "" && len(args) == 1 {
+		target = strings.TrimSpace(args[0])
+	}
+	if target == "" {
+		return "", errors.New(backupUsage)
+	}
+	return target, nil
 }
 
 func resolveServeAddresses(listen string, port int, publicHost string) (string, string, error) {
