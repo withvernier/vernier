@@ -70,6 +70,7 @@ type App struct {
 	authRoot         string
 	uiDir            string
 	backupSched      *pgops.BackupScheduler
+	backupRestoreMu  sync.Mutex
 }
 
 // SetUIDir configures an optional filesystem directory to serve live UI files

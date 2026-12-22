@@ -106,6 +106,9 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 		{http.MethodPost, "/api/agent/research/search"},
 		{http.MethodGet, "/api/agent/research/paper/arxiv:2401.00001"},
 		{http.MethodGet, "/api/git/file"},
+		{http.MethodGet, "/api/backup/export"},
+		{http.MethodPost, "/api/backup/verify"},
+		{http.MethodPost, "/api/backup/restore"},
 	}
 	for _, rt := range muxRoutes {
 		req := httptest.NewRequest(rt.method, "http://"+host+rt.path, nil)

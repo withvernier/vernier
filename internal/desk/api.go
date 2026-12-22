@@ -29,6 +29,7 @@ import (
 
 const (
 	maxAPIBodyBytes         = deskkit.MaxAPIBodyBytes
+	maxBackupUploadBytes    = 128 << 20
 	internalAPIErrorMessage = deskkit.InternalAPIErrorMessage
 )
 
@@ -100,6 +101,7 @@ func registerCoreFeatureRoutes(reg *RouteRegistry) {
 		})
 	})
 	reg.MustRegisterMux("review-artifacts", registerReviewArtifactsMux)
+	reg.MustRegisterMux("backup", registerBackupMux)
 }
 
 type AgentMergeChecksResponse = merge.AgentMergeChecksResponse
@@ -170,8 +172,13 @@ func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
 func isReviewArtifactContentPath(path string) bool { return artifacts.IsContentPath(path) }
 
 func apiBodyLimitForRequest(r *http.Request) int64 {
-	if r != nil && r.Method == http.MethodPost && r.URL.Path == "/api/review-artifacts" {
-		return artifacts.MaxRequestBytes
+	if r != nil && r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/api/review-artifacts":
+			return artifacts.MaxRequestBytes
+		case "/api/backup/verify", "/api/backup/restore":
+			return maxBackupUploadBytes
+		}
 	}
 	return maxAPIBodyBytes
 }
