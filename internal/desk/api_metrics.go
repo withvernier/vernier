@@ -44,13 +44,14 @@ func registerActivityTimelineRoute(api huma.API, a *App) {
 			db = a.db
 			br := branchesFor(a)
 			opts.TaskPrefix = br.LoadActivePolicy().EffectiveTaskPrefix()
-			opts.TargetBranch = strings.TrimSpace(br.ActiveBranch())
+			targetBranch := strings.TrimSpace(br.ActiveBranch())
 			if repo, ok := a.repos[a.project]; ok {
 				repoPath = repo.Path
-				if opts.TargetBranch == "" {
-					opts.TargetBranch = strings.TrimSpace(repo.Branch)
+				if targetBranch == "" {
+					targetBranch = strings.TrimSpace(repo.Branch)
 				}
 			}
+			opts.TargetBranch = qualifyLocalBranchRef(targetBranch)
 		}
 		resp, err := reports.ReadActivityTimelineWithOptions(ctx, db, repoPath, in.Window, opts)
 		if err != nil {
@@ -58,6 +59,14 @@ func registerActivityTimelineRoute(api huma.API, a *App) {
 		}
 		return &activityTimelineOutput{Body: resp}, nil
 	})
+}
+
+func qualifyLocalBranchRef(branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || branch == "HEAD" || strings.HasPrefix(branch, "refs/") || strings.HasPrefix(branch, "-") {
+		return branch
+	}
+	return "refs/heads/" + branch
 }
 
 func registerMetricsFeatureRoutes(reg *RouteRegistry) {
