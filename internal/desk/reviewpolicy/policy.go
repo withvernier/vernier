@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/riskpath"
 	"vernier/internal/eval"
 	"vernier/internal/openspec"
 )
@@ -123,69 +124,24 @@ func StrictPolicyThresholds() PolicyThresholds {
 }
 
 func builtInFloorRules() []PolicyRule {
-	return []PolicyRule{
-		{
-			Name:         "floor:sql-migrations",
-			Patterns:     []string{"**/*.sql", "**/migrations/**", "**/migrations.go"},
-			Tier:         RiskHigh,
-			Level:        "A3",
+	src := riskpath.ProtectedPerimeterRules()
+	out := make([]PolicyRule, 0, len(src))
+	for _, r := range src {
+		tier := RiskTier("")
+		if r.HighRisk {
+			tier = RiskHigh
+		}
+		out = append(out, PolicyRule{
+			Name:         r.Name,
+			Patterns:     r.Patterns,
+			Tier:         tier,
+			Level:        r.Level,
 			EscalatePair: true,
-			Reason:       "Затронуты SQL-схема или миграции БД",
+			Reason:       r.Reason,
 			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:security-hooks",
-			Patterns:     []string{"**/security/**", "internal/security/**", "internal/hook/**"},
-			Tier:         RiskHigh,
-			Level:        "A3",
-			EscalatePair: true,
-			Reason:       "Затронуты контур безопасности или хуки",
-			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:gitcheck",
-			Patterns:     []string{"internal/gitcheck/**"},
-			Tier:         RiskHigh,
-			Level:        "A3",
-			EscalatePair: true,
-			Reason:       "Затронуты проверки Git-инвариантов",
-			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:architecture",
-			Patterns:     []string{"openspec/architecture.yaml"},
-			Tier:         RiskHigh,
-			Level:        "A3",
-			EscalatePair: true,
-			Reason:       "Затронута архитектурная карта C4",
-			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:policy-config",
-			Patterns:     []string{".vernier/policy.yaml", "**/.vernier/policy.yaml"},
-			Tier:         RiskHigh,
-			Level:        "A3",
-			EscalatePair: true,
-			Reason:       "Затронута политика риска .vernier/policy.yaml",
-			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:openspec",
-			Patterns:     []string{"openspec/**"},
-			Level:        "A2",
-			EscalatePair: true,
-			Reason:       "Затронуты контракты OpenSpec",
-			BuiltInFloor: true,
-		},
-		{
-			Name:         "floor:adr",
-			Patterns:     []string{"docs/adr/**"},
-			Level:        "A2",
-			EscalatePair: true,
-			Reason:       "Затронуты архитектурные решения ADR",
-			BuiltInFloor: true,
-		},
+		})
 	}
+	return out
 }
 
 func FailClosedPolicy(err error) RiskPolicy {

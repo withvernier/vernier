@@ -116,10 +116,115 @@ func LowRisk(p string) bool {
 	return false
 }
 
-var (
-	protectedDirPfx     = []string{"internal/hook/", "internal/security/", "skills/", "docs/adr/", ".agents/", ".codex/", ".git/hooks/"}
-	protectedExactPaths = []string{"openspec/architecture.yaml"}
-)
+// PerimeterRule defines a single built-in protected perimeter and review floor rule.
+// Patterns use lowercase normalized slash-separated globs shared between riskpath and reviewpolicy.
+type PerimeterRule struct {
+	Name       string
+	Patterns   []string
+	HighRisk   bool
+	Level      string
+	Reason     string
+	InBoundary bool
+}
+
+var protectedPerimeterRules = []PerimeterRule{
+	{
+		Name:       "floor:sql-migrations",
+		Patterns:   []string{"**/*.sql", "**/migrations/**", "**/migrations.go"},
+		HighRisk:   true,
+		Level:      "A3",
+		Reason:     "Затронуты SQL-схема или миграции БД",
+		InBoundary: true,
+	},
+	{
+		Name: "floor:security-hooks",
+		Patterns: []string{
+			"**/security/**",
+			"internal/security/**",
+			"internal/hook/**",
+			".git/hooks/**",
+			"skills/**",
+			".agents/**",
+			".codex/**",
+		},
+		HighRisk:   true,
+		Level:      "A3",
+		Reason:     "Затронуты контур безопасности, хуки или правила агентов",
+		InBoundary: true,
+	},
+	{
+		Name:       "floor:gitcheck",
+		Patterns:   []string{"internal/gitcheck/**"},
+		HighRisk:   true,
+		Level:      "A3",
+		Reason:     "Затронуты проверки Git-инвариантов",
+		InBoundary: true,
+	},
+	{
+		Name:       "floor:architecture",
+		Patterns:   []string{"openspec/architecture.yaml"},
+		HighRisk:   true,
+		Level:      "A3",
+		Reason:     "Затронута архитектурная карта C4",
+		InBoundary: true,
+	},
+	{
+		Name:       "floor:policy-config",
+		Patterns:   []string{".vernier/policy.yaml", "**/.vernier/policy.yaml"},
+		HighRisk:   true,
+		Level:      "A3",
+		Reason:     "Затронута политика риска .vernier/policy.yaml",
+		InBoundary: true,
+	},
+	{
+		Name:       "floor:openspec",
+		Patterns:   []string{"openspec/**"},
+		HighRisk:   false,
+		Level:      "A2",
+		Reason:     "Затронуты контракты OpenSpec",
+		InBoundary: false,
+	},
+	{
+		Name:       "floor:adr",
+		Patterns:   []string{"docs/adr/**"},
+		HighRisk:   false,
+		Level:      "A2",
+		Reason:     "Затронуты архитектурные решения ADR",
+		InBoundary: true,
+	},
+}
+
+// ProtectedPerimeterRules returns a defensive copy of the unified built-in perimeter rules.
+func ProtectedPerimeterRules() []PerimeterRule {
+	out := make([]PerimeterRule, len(protectedPerimeterRules))
+	for i, rule := range protectedPerimeterRules {
+		rule.Patterns = slices.Clone(rule.Patterns)
+		out[i] = rule
+	}
+	return out
+}
+
+func matchPerimeterPattern(pattern, lower string) bool {
+	if !strings.Contains(pattern, "*") {
+		return lower == pattern
+	}
+	if strings.HasPrefix(pattern, "**/*") {
+		suffix := strings.TrimPrefix(pattern, "**/*")
+		return suffix != "" && !strings.Contains(suffix, "*") && strings.HasSuffix(lower, suffix)
+	}
+	if strings.HasPrefix(pattern, "**/") {
+		rest := strings.TrimPrefix(pattern, "**/")
+		if strings.HasSuffix(rest, "/**") {
+			seg := strings.TrimSuffix(rest, "/**")
+			return lower == seg || strings.HasPrefix(lower, seg+"/") || strings.HasSuffix(lower, "/"+seg) || strings.Contains(lower, "/"+seg+"/")
+		}
+		return lower == rest || strings.HasSuffix(lower, "/"+rest)
+	}
+	if strings.HasSuffix(pattern, "/**") {
+		return hasPathPrefix(lower, strings.TrimSuffix(pattern, "/**"))
+	}
+	return false
+}
 
 // Protected recognizes paths outside the autonomous review perimeter.
 func Protected(raw string) bool {
@@ -128,7 +233,15 @@ func Protected(raw string) bool {
 		return false
 	}
 	lower := strings.ToLower(clean)
-	return slices.Contains(protectedExactPaths, lower) || slices.ContainsFunc(protectedDirPfx, func(pfx string) bool {
-		return lower == strings.TrimSuffix(pfx, "/") || strings.HasPrefix(lower, pfx)
-	})
+	for _, rule := range protectedPerimeterRules {
+		if !rule.InBoundary {
+			continue
+		}
+		if slices.ContainsFunc(rule.Patterns, func(pat string) bool {
+			return matchPerimeterPattern(pat, lower)
+		}) {
+			return true
+		}
+	}
+	return false
 }
