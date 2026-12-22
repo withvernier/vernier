@@ -1,7 +1,19 @@
-import type { DeskOobCommit, DeskOobOverlap, DeskSessionMode, MockInboxItem } from "@/data/mock-desk-types";
+import type {
+  DeskOobCommit,
+  DeskOobOverlap,
+  DeskSessionMode,
+  MockInboxItem,
+} from "@/data/mock-desk-types";
 import { formatShortDate, getLocale, INTL_LOCALE_BY_CODE, t } from "@/lib/i18n";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
-import type { DeskResultRisk, RawLetter, RawOobCommit, RawOobOverlap, RawProvenance, RawResultRisk } from "./types";
+import type {
+  DeskResultRisk,
+  RawLetter,
+  RawOobCommit,
+  RawOobOverlap,
+  RawProvenance,
+  RawResultRisk,
+} from "./types";
 
 // A snapshot can format thousands of historical letters and reviews.
 const durationFormatters = new Map<string, Intl.NumberFormat>();
@@ -11,7 +23,11 @@ function formatDuration(value: number, unit: "minute" | "hour"): string {
   const key = `${locale}:${unit}`;
   let formatter = durationFormatters.get(key);
   if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" });
+    formatter = new Intl.NumberFormat(locale, {
+      style: "unit",
+      unit,
+      unitDisplay: "narrow",
+    });
     durationFormatters.set(key, formatter);
   }
   return formatter.format(value);
@@ -20,7 +36,8 @@ function formatDuration(value: number, unit: "minute" | "hour"): string {
 export function formatShortTime(iso?: string): string {
   if (!iso) return t("snapshot.timeLive");
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || t("snapshot.timeLive");
+  if (Number.isNaN(d.getTime()))
+    return iso.slice(11, 16) || t("snapshot.timeLive");
   const diffMin = Math.floor((Date.now() - d.getTime()) / 60_000);
   if (diffMin < 1) return t("snapshot.timeNow");
   if (diffMin < 60) return formatDuration(diffMin, "minute");
@@ -57,7 +74,9 @@ function normalizeAuditFindings(
   return out.length > 0 ? Array.from(new Set(out)) : undefined;
 }
 
-function normalizeSessionMode(raw?: string | null): DeskSessionMode | undefined {
+function normalizeSessionMode(
+  raw?: string | null,
+): DeskSessionMode | undefined {
   const mode = (raw ?? "").trim().toLowerCase();
   if (
     mode === "standard" ||
@@ -88,18 +107,25 @@ export function resolveSessionMode(
 export function mapRawOobCommit(raw: RawOobCommit): DeskOobCommit {
   const overlaps: DeskOobOverlap[] = Array.isArray(raw.active_task_overlaps)
     ? raw.active_task_overlaps
-        .filter((o): o is RawOobOverlap => Boolean(o && (o.task_key || o.task_id)))
+        .filter((o): o is RawOobOverlap =>
+          Boolean(o && (o.task_key || o.task_id)),
+        )
         .map((o) => ({
           taskKey: (o.task_key ?? "").trim(),
           taskId: o.task_id?.trim() || undefined,
           overlappingPaths: Array.isArray(o.overlapping_paths)
-            ? o.overlapping_paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+            ? o.overlapping_paths.filter(
+                (p): p is string =>
+                  typeof p === "string" && p.trim().length > 0,
+              )
             : [],
         }))
     : [];
   const toStrList = (arr?: string[] | null): string[] =>
     Array.isArray(arr)
-      ? arr.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      ? arr.filter(
+          (s): s is string => typeof s === "string" && s.trim().length > 0,
+        )
       : [];
 
   return {
@@ -116,7 +142,10 @@ export function mapRawOobCommit(raw: RawOobCommit): DeskOobCommit {
     affectedSpecs: toStrList(raw.affected_specs),
     affectedAdrs: toStrList(raw.affected_adrs),
     activeTaskOverlaps: overlaps,
-    reflexionOk: typeof raw.reflexion_ok === "boolean" ? raw.reflexion_ok : raw.reflexion_ok ?? null,
+    reflexionOk:
+      typeof raw.reflexion_ok === "boolean"
+        ? raw.reflexion_ok
+        : (raw.reflexion_ok ?? null),
     letterId: typeof raw.letter_id === "number" ? raw.letter_id : undefined,
     status: (raw.status ?? "").trim() || "unreviewed",
     linkedTaskId: raw.linked_task_id?.trim() || undefined,
@@ -124,7 +153,9 @@ export function mapRawOobCommit(raw: RawOobCommit): DeskOobCommit {
   };
 }
 
-export function buildOobDiscrepancy(oob: DeskOobCommit): MockInboxItem["discrepancy"] | undefined {
+export function buildOobDiscrepancy(
+  oob: DeskOobCommit,
+): MockInboxItem["discrepancy"] | undefined {
   const st = (oob.status ?? "").trim().toLowerCase();
   if (st === "dismissed") return undefined;
   const hasOverlaps =
@@ -207,13 +238,28 @@ function normalizeThreadSenderKind(
   if (origin === "external_ai") return "external_ai";
   const sk = (rawSenderKind ?? "").trim().toLowerCase();
   if (!sk) return undefined;
-  if (sk === "external_ai" || sk === "ai" || sk === "agent_external") return "external_ai";
+  if (sk === "external_ai" || sk === "ai" || sk === "agent_external")
+    return "external_ai";
   if (sk === "agent") return "agent";
   if (sk === "human") return "human";
+  if (sk === "system") return "system";
   return "unknown";
 }
 
-interface ProjectedProvenance {
+export function normalizeLetterProvenance(
+  provenance?: RawLetter["provenance"],
+): DeskThreadLetter["provenance"] {
+  if (provenance === undefined) return undefined;
+  if (provenance === null) return null;
+  return {
+    channel: provenance.channel ?? null,
+    sender_kind: provenance.sender_kind ?? null,
+    integrity: provenance.integrity ?? null,
+    confidentiality: provenance.confidentiality ?? null,
+  };
+}
+
+export interface ProjectedProvenance {
   origin: "internal" | "external_human" | "external_ai";
   channelLabel?: string;
   senderKind?: string;
@@ -279,14 +325,19 @@ export function projectLetterProvenance(
       oobCommit?.branch,
     ),
     senderKind: prov?.sender_kind?.trim() || undefined,
-    threadSenderKind: normalizeThreadSenderKind(prov?.sender_kind ?? undefined, origin),
+    threadSenderKind: normalizeThreadSenderKind(
+      prov?.sender_kind ?? undefined,
+      origin,
+    ),
     suggestedTaskId: prov?.suggested_task_id?.trim() || undefined,
     auditFindings: normalizeAuditFindings(prov?.audit_findings),
     quarantined,
   };
 }
 
-export function mapResultRisk(raw?: RawResultRisk | null): DeskResultRisk | undefined {
+export function mapResultRisk(
+  raw?: RawResultRisk | null,
+): DeskResultRisk | undefined {
   if (!raw) return undefined;
   const tier = raw.tier?.trim() || undefined;
   const sourceLines =
