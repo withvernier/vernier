@@ -1,10 +1,12 @@
 package integration_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/desk/merge"
 )
@@ -13,9 +15,14 @@ func newIsolatedMergeFixture(t *testing.T) (*mergeFixture, string) {
 	t.Helper()
 	f := newMergeFixture(t)
 	dir := isolateMergeHome(t)
-	// Register Close after isolateMergeHome so LIFO t.Cleanup stops background
-	// merge_prewarm before t.TempDir removes the isolated HOME cache directory.
-	t.Cleanup(f.app.Close)
+	// Register cleanup after isolateMergeHome so LIFO t.Cleanup drains and stops
+	// background merge_prewarm before t.TempDir removes the isolated HOME cache.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = f.app.mergeService().WaitMergePrewarmIdle(ctx)
+		f.app.Close()
+	})
 	return f, dir
 }
 

@@ -188,13 +188,7 @@ sleep 30
 	if !ok || stopped.Status != coordinator.DispatchStopped || !stopped.InterruptedByRestart {
 		t.Fatalf("App.Close() must persist stopped + interrupted_by_restart=true before db.Close(), got %+v", stopped)
 	}
-	var resumed coordination.CoordinatorDispatch
-	for _, d := range f2.getStatus(t).Dispatches {
-		if d.ID != first.ID && d.TriggerEvent == "auto_resume" {
-			resumed = d
-			break
-		}
-	}
+	resumed := waitForAutoResumeDispatch(t, f2, first.ID, 10*time.Second)
 	if resumed.ID == 0 {
 		t.Fatalf("expected auto_resume dispatch after App.Close(), got %+v", f2.getStatus(t).Dispatches)
 	}
@@ -376,4 +370,16 @@ func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(
 	if resp2.EphemeralTurn != nil {
 		t.Fatalf("persisted last_synthesized_intake_id must prevent re-synthesizing old intake after restart, got %+v", resp2.EphemeralTurn)
 	}
+}
+
+func waitForAutoResumeDispatch(t *testing.T, f *coordTestFixture, prevID int64, timeout time.Duration) coordination.CoordinatorDispatch {
+	t.Helper()
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(30 * time.Millisecond) {
+		for _, d := range f.getStatus(t).Dispatches {
+			if d.ID != prevID && d.TriggerEvent == "auto_resume" {
+				return d
+			}
+		}
+	}
+	return coordination.CoordinatorDispatch{}
 }

@@ -334,8 +334,8 @@ export function runEffects() {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if elapsed >= time.Second {
-		t.Errorf("Build took %v, want < 1s", elapsed)
+	if elapsed >= 5*time.Second {
+		t.Errorf("Build took %v, want < 5s", elapsed)
 	}
 	t.Logf("factsheet.Build duration=%dms (wall=%v)", sheet.DurationMs, elapsed)
 

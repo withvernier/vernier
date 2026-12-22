@@ -162,13 +162,7 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 	allowTestBinaries(&coordTestFixture{app: app2}, fakeAgy)
 	f2 := &coordTestFixture{app: app2, handler: app2.Handler(host), host: host, cfgDir: cfgDir}
 
-	var resumed coordination.CoordinatorDispatch
-	for _, d := range f2.getStatus(t).Dispatches {
-		if d.ID != first.ID && d.TriggerEvent == "auto_resume" {
-			resumed = d
-			break
-		}
-	}
+	resumed := waitForAutoResumeDispatch(t, f2, first.ID, 10*time.Second)
 	if resumed.ID == 0 || resumed.WorktreePath != stopped.WorktreePath || resumed.Branch != stopped.Branch || resumed.ProviderSessionID != "conv-auto-resume-e2e" {
 		t.Fatalf("expected auto_resume preserving worktree/branch/session, resumed=%+v stopped=%+v", resumed, stopped)
 	}
