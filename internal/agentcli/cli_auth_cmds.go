@@ -100,7 +100,7 @@ func RunLogin(ctx context.Context, opts LoginOptions, in io.Reader, out, errOut 
 	if err != nil {
 		return err
 	}
-	defer c.HTTP.CloseIdleConnections()
+	defer c.Close()
 
 	actor, validatedVia, err := validateRemoteLoginToken(ctx, &c)
 	if err != nil {
@@ -153,6 +153,14 @@ func RunLogin(ctx context.Context, opts LoginOptions, in io.Reader, out, errOut 
 // RunLogout performs a best-effort remote POST /api/auth/logout, removes the stored bearer
 // token for the target host from credentials.json, and clears current_profile when it matches.
 func RunLogout(opts LogoutOptions, out io.Writer) error {
+	return RunLogoutContext(context.Background(), opts, out)
+}
+
+// RunLogoutContext is the context-aware variant of RunLogout.
+func RunLogoutContext(ctx context.Context, opts LogoutOptions, out io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	targetURL, project, caCert, err := resolveLogoutTarget(opts)
 	if err != nil {
 		return err
@@ -167,7 +175,7 @@ func RunLogout(opts LogoutOptions, out io.Writer) error {
 		token = strings.TrimSpace(os.Getenv("VRN_TOKEN"))
 	}
 	if token != "" {
-		revokeRemoteLogoutBestEffort(targetURL, project, caCert, token)
+		revokeRemoteLogoutBestEffort(ctx, targetURL, project, caCert, token)
 	}
 	removed, err := deskclient.DeleteHostToken(targetURL)
 	if err != nil {
@@ -241,7 +249,7 @@ func resolveLogoutTarget(opts LogoutOptions) (targetURL, project, caCert string,
 	return targetURL, project, caCert, nil
 }
 
-func revokeRemoteLogoutBestEffort(serverURL, project, caCert, token string) {
+func revokeRemoteLogoutBestEffort(ctx context.Context, serverURL, project, caCert, token string) {
 	c, err := deskclient.NewRemoteClient(deskclient.RemoteConfig{
 		ServerURL: serverURL,
 		Project:   project,
@@ -252,10 +260,13 @@ func revokeRemoteLogoutBestEffort(serverURL, project, caCert, token string) {
 	if err != nil {
 		return
 	}
-	defer c.HTTP.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer c.Close()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	res, err := c.DoDeskOnce(ctx, http.MethodPost, "/api/auth/logout", nil, token)
+	res, err := c.DoDeskOnce(reqCtx, http.MethodPost, "/api/auth/logout", nil, token)
 	if err != nil || res == nil {
 		return
 	}

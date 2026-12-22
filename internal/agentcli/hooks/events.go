@@ -34,6 +34,13 @@ func effectiveHookTelemetryTimeout(origin string) time.Duration {
 	return hookTelemetryTimeout
 }
 
+func effectiveHookTelemetryTimeoutForClient(c deskclient.Client) time.Duration {
+	if c.IsRemote() {
+		return remoteHookTelemetryTimeout
+	}
+	return effectiveHookTelemetryTimeout(c.EffectiveOrigin())
+}
+
 func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, ev hook.HookEvent) (hook.LifecycleResult, error) {
 	if ev.Event == hook.EventGitPreCommit || ev.Event == hook.EventGitPrePush {
 		return GitCheck(ctx, workDir, ev)
@@ -44,7 +51,7 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
-	remote := c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin())
+	remote := c.IsRemote()
 	if remote {
 		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
 			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
@@ -253,7 +260,7 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 	if bound.Holder != "" {
 		payload["holder"] = bound.Holder
 	}
-	if c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin()) {
+	if c.IsRemote() {
 		payload["remote_client"] = true
 	}
 
@@ -476,7 +483,7 @@ func postTelemetryBestEffort(ctx context.Context, c deskclient.Client, path stri
 	if err != nil || len(raw) == 0 {
 		return
 	}
-	tCtx, cancel := context.WithTimeout(ctx, effectiveHookTelemetryTimeout(c.EffectiveOrigin()))
+	tCtx, cancel := context.WithTimeout(ctx, effectiveHookTelemetryTimeoutForClient(c))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, c.EffectiveBaseURL()+path, bytes.NewReader(raw))

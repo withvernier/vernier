@@ -11,6 +11,7 @@ import (
 
 	"github.com/alecthomas/kong"
 
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/deskcmd"
 )
 
@@ -85,6 +86,7 @@ type CLI struct {
 	RemoteProj string `name:"remote-project" placeholder:"ID" env:"VRN_PROJECT" help:"Идентификатор или slug проекта на удалённом сервере (/p/<project>)."`
 	Token      string `name:"token" placeholder:"TOK" env:"VRN_TOKEN" help:"Bearer-токен аутентификации (перекрывает credentials.json)."`
 	CACert     string `name:"ca-cert" placeholder:"FILE" env:"VRN_CA_CERT" help:"Путь к PEM-файлу дополнительного корневого CA-сертификата."`
+	Profile    string `name:"remote-profile" placeholder:"NAME" env:"VRN_PROFILE" help:"Имя профиля из ~/.config/vernier/config.yaml."`
 	Pretty     bool   `name:"pretty" help:"Форматировать JSON-вывод с отступами для чтения человеком."`
 	Lang       string `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
 
@@ -145,19 +147,20 @@ type CLI struct {
 func (c *CLI) AfterApply(kctx *kong.Context) error {
 	portExplicit := isKongFlagExplicit(kctx, "port")
 	serverExplicit := isKongFlagExplicit(kctx, "server")
-	if serverExplicit || c.Server != "" || c.RemoteProj != "" || c.Token != "" || c.CACert != "" || portExplicit {
-		setPendingAgentTarget(pendingAgentTarget{
-			server:         c.Server,
-			serverExplicit: serverExplicit,
-			project:        c.RemoteProj,
-			token:          c.Token,
-			caCert:         c.CACert,
-			portExplicit:   portExplicit,
+	profileExplicit := isKongFlagExplicit(kctx, "remote-profile")
+	if serverExplicit || c.Server != "" || c.RemoteProj != "" || c.Token != "" || c.CACert != "" || profileExplicit || c.Profile != "" || portExplicit {
+		_ = deskclient.PushActiveTarget(deskclient.ActiveTarget{
+			Server:         c.Server,
+			ServerExplicit: serverExplicit,
+			Project:        c.RemoteProj,
+			Token:          c.Token,
+			CACert:         c.CACert,
+			Profile:        c.Profile,
+			Port:           c.Port,
+			PortExplicit:   portExplicit,
 		})
-	} else {
-		clearPendingAgentTarget()
 	}
-	if serverExplicit || strings.TrimSpace(c.Server) != "" {
+	if serverExplicit || strings.TrimSpace(c.Server) != "" || profileExplicit || strings.TrimSpace(c.Profile) != "" {
 		return nil
 	}
 	if portExplicit {
@@ -266,11 +269,11 @@ func normalizeLegacyFlags(args []string) []string {
 		}
 		if strings.HasPrefix(arg, "--") {
 			name, hasEq := splitFlagName(arg[2:])
-			if !seenSubcommand && name == "project" {
+			if !seenSubcommand && (name == "project" || name == "profile") {
 				if hasEq {
-					out[i] = "--remote-project" + arg[len("--project"):]
+					out[i] = "--remote-" + arg[2:]
 				} else {
-					out[i] = "--remote-project"
+					out[i] = "--remote-" + name
 					expectValue = true
 				}
 				continue
@@ -282,11 +285,11 @@ func normalizeLegacyFlags(args []string) []string {
 			continue
 		}
 		if name, hasEq, ok := parseLegacySingleDashFlag(arg); ok {
-			if !seenSubcommand && name == "project" {
+			if !seenSubcommand && (name == "project" || name == "profile") {
 				if hasEq {
-					out[i] = "--remote-project" + arg[len("-project"):]
+					out[i] = "--remote-" + arg[1:]
 				} else {
-					out[i] = "--remote-project"
+					out[i] = "--remote-" + name
 					expectValue = true
 				}
 				continue

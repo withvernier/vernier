@@ -55,6 +55,7 @@ type ActiveTarget struct {
 	Token          string
 	CACert         string
 	Profile        string
+	Port           int
 	PortExplicit   bool
 }
 
@@ -75,6 +76,13 @@ func PushActiveTarget(t ActiveTarget) func() {
 		activeTarget = prev
 		activeTargetMu.Unlock()
 	}
+}
+
+// ClearActiveTarget resets the process-scoped active target override.
+func ClearActiveTarget() {
+	activeTargetMu.Lock()
+	activeTarget = nil
+	activeTargetMu.Unlock()
 }
 
 func currentActiveTarget() (ActiveTarget, bool) {
@@ -111,6 +119,16 @@ func IsLoopbackURL(rawURL string) bool {
 		return false
 	}
 	return strings.EqualFold(u.Scheme, "http") && IsLoopbackHost(u.Hostname())
+}
+
+// IsRemote reports whether c targets a remote vrn-desk server, including remote
+// servers accessed via an HTTPS or localhost SSH tunnel.
+func (c Client) IsRemote() bool {
+	if c.Remote {
+		return true
+	}
+	origin := c.EffectiveOrigin()
+	return origin != "" && !IsLoopbackURL(origin)
 }
 
 // OriginFromURL extracts the canonical "scheme://host[:port]" origin without path or default port.

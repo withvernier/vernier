@@ -11,7 +11,6 @@ import (
 
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
-	"vernier/internal/agentcli/workflow"
 	"vernier/internal/hook"
 )
 
@@ -200,7 +199,7 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	var initialState deskclient.State
 	var initialStateErr error
 	if workDir != "" || explicitBinding {
-		if opts.eventKind == hook.EventPreTool && workflow.IsRemoteOrigin(c.Origin) {
+		if opts.eventKind == hook.EventPreTool && c.IsRemote() {
 			if cached, ok := LookupCachedPolicyLease(c, workDir, opts.task, opts.part, opts.run); ok {
 				initialBinding, initialState = cachedLeaseToBindingAndState(cached, opts.holder)
 			}

@@ -30,7 +30,7 @@ type LogoutCmd struct {
 }
 
 func (c *LogoutCmd) Run(env *ctxRunEnv) error {
-	return agentcli.RunLogout(agentcli.LogoutOptions{
+	return agentcli.RunLogoutContext(env.ctx, agentcli.LogoutOptions{
 		Server:  env.rawServer,
 		Profile: env.rawProfile,
 		JSON:    c.JSON,
@@ -77,6 +77,30 @@ func hasNamedFlag(args []string, name string) bool {
 	return false
 }
 
+func hasLeadingNamedFlag(args []string, name string) bool {
+	short := "-" + name
+	long := "--" + name
+	shortEq := short + "="
+	longEq := long + "="
+	expectValue := false
+	for _, a := range args {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if a == "--" || !strings.HasPrefix(a, "-") {
+			return false
+		}
+		if a == short || a == long || strings.HasPrefix(a, shortEq) || strings.HasPrefix(a, longEq) {
+			return true
+		}
+		if !strings.Contains(a, "=") && a != "--pretty" && a != "-pretty" {
+			expectValue = true
+		}
+	}
+	return false
+}
+
 func appendForwardedRemoteFlags(dst []string, env *ctxRunEnv, agentArgs []string) []string {
 	if env.rawServer != "" && !hasNamedFlag(agentArgs, "server") {
 		dst = append(dst, "--server="+env.rawServer)
@@ -89,6 +113,9 @@ func appendForwardedRemoteFlags(dst []string, env *ctxRunEnv, agentArgs []string
 	}
 	if env.rawCACert != "" && !hasNamedFlag(agentArgs, "ca-cert") {
 		dst = append(dst, "--ca-cert="+env.rawCACert)
+	}
+	if env.rawProfile != "" && !hasLeadingNamedFlag(agentArgs, "profile") && !hasNamedFlag(agentArgs, "remote-profile") {
+		dst = append(dst, "--remote-profile="+env.rawProfile)
 	}
 	return dst
 }

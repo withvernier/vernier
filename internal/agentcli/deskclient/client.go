@@ -80,25 +80,37 @@ func formatPartRefusal(part, reason string) error {
 	return errors.New(reason)
 }
 
+// InspectAuthStatus checks HTTP 401 and remote auth-related HTTP 403 responses,
+// returning ErrUnauthorized when authentication failed.
+func InspectAuthStatus(res *http.Response, method, path string, remote bool) (reason string, authErr error) {
+	_, reason, authErr = inspectAuthStatusRaw(res, method, path, remote)
+	return reason, authErr
+}
+
 func inspectAuthStatus(res *http.Response, method, path string, remote bool) (reason string, authErr error) {
+	_, reason, authErr = inspectAuthStatusRaw(res, method, path, remote)
+	return reason, authErr
+}
+
+func inspectAuthStatusRaw(res *http.Response, method, path string, remote bool) (raw []byte, reason string, authErr error) {
 	if res.StatusCode == http.StatusUnauthorized {
 		detail := RefusalReason(res)
 		if detail != "" {
-			return detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
+			return nil, detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
 		}
-		return "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+		return nil, "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusForbidden {
-		return "", nil
+		return nil, "", nil
 	}
 	media, raw, detail := readResponseRefusal(res)
 	if (remote || isRemoteHTTPResponse(res)) && isRemoteAuthForbidden(res, media, raw) {
 		if detail != "" {
-			return detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
+			return raw, detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
 		}
-		return "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+		return raw, "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
 	}
-	return detail, nil
+	return raw, detail, nil
 }
 
 func isRemoteHTTPResponse(res *http.Response) bool {
@@ -217,21 +229,34 @@ func sanitizeReasonText(raw string) string {
 }
 
 func (send Request) RequestSearch(ctx context.Context, payload []byte) (SearchResponse, error) {
+	return send.requestSearch(ctx, payload, false)
+}
+
+func (send Request) requestSearch(ctx context.Context, payload []byte, remote bool) (SearchResponse, error) {
 	res, err := send(ctx, http.MethodPost, "/api/search", payload, "")
 	if err != nil {
 		return SearchResponse{}, UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
-		return send.requestLegacyFind(ctx, payload)
+		return send.requestLegacyFind(ctx, payload, remote)
 	}
-	const limit = 64 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		return SearchResponse{}, fmt.Errorf("%w: %w", ErrTemporary, err)
+	authRaw, _, authErr := inspectAuthStatusRaw(res, http.MethodPost, "/api/search", remote)
+	if authErr != nil {
+		return SearchResponse{}, authErr
 	}
-	if len(raw) > limit {
-		return SearchResponse{}, errors.New("не удалось прочитать ответ Vernier")
+	var raw []byte
+	if res.StatusCode == http.StatusForbidden && len(authRaw) > 0 {
+		raw = authRaw
+	} else {
+		const limit = 64 << 20
+		raw, err = io.ReadAll(io.LimitReader(res.Body, limit+1))
+		if err != nil {
+			return SearchResponse{}, fmt.Errorf("%w: %w", ErrTemporary, err)
+		}
+		if len(raw) > limit {
+			return SearchResponse{}, errors.New("не удалось прочитать ответ Vernier")
+		}
 	}
 	switch res.StatusCode {
 	case http.StatusForbidden:
@@ -257,12 +282,15 @@ func (send Request) RequestSearch(ctx context.Context, payload []byte) (SearchRe
 	}
 }
 
-func (send Request) requestLegacyFind(ctx context.Context, payload []byte) (SearchResponse, error) {
+func (send Request) requestLegacyFind(ctx context.Context, payload []byte, remote bool) (SearchResponse, error) {
 	res, err := send(ctx, http.MethodPost, "/api/find", payload, "")
 	if err != nil {
 		return SearchResponse{}, UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
+	if _, authErr := inspectAuthStatus(res, http.MethodPost, "/api/find", remote); authErr != nil {
+		return SearchResponse{}, authErr
+	}
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotImplemented || res.StatusCode == http.StatusServiceUnavailable {
 			return fallbackSearchStatus(res.StatusCode), nil
