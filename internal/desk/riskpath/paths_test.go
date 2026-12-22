@@ -101,13 +101,69 @@ func TestPathRulesUseOnlyPureDependencies(t *testing.T) {
 
 func TestProtected(t *testing.T) {
 	for path, want := range map[string]bool{
-		"": false, " /INTERNAL/security ": true, `internal\hook\file.go`: true,
-		"internal/hooks": false, ".git/hooks/pre-commit": true, "docs/adr-note": false,
-		"openspec/architecture.yaml": true, "openspec/architecture.yaml.bak": false,
-		"./web/../skills/catalog": true,
+		"":                                   false,
+		" /INTERNAL/security ":               true,
+		`internal\hook\file.go`:              true,
+		"internal/hooks":                     false,
+		".git/hooks/pre-commit":              true,
+		".git/hooks/pre-push":                true,
+		"docs/adr-note":                      false,
+		"docs/adr/ADR-0001.md":               true,
+		"openspec/architecture.yaml":         true,
+		"openspec/architecture.yaml.bak":     false,
+		"openspec/changes/foo/proposal.md":   false,
+		"./web/../skills/catalog":            true,
+		"skills/vernier/SKILL.md":            true,
+		".agents/rules.md":                   true,
+		".codex/config.toml":                 true,
+		".vernier/policy.yaml":               true,
+		"sub/.vernier/policy.yaml":           true,
+		".vernier/policy.yaml.bak":           false,
+		"internal/gitcheck/repo.go":          true,
+		"internal/gitcheck/testguard/a.go":   true,
+		"pkg/auth/security/policy.go":        true,
+		"pkg/insecurity/policy.go":           false,
+		"db/migrations/001.sql":              true,
+		"db/migrations/2026_add_idx.go":      true,
+		"internal/desk/migrations.go":        true,
+		"internal/desk/migrations_helper.go": false,
+		"schema.sql":                         true,
+		"internal/desk/dbgen/queries.sql.go": false,
 	} {
 		if got := Protected(path); got != want {
 			t.Errorf("Protected(%q) = %t, want %t", path, got, want)
 		}
+	}
+}
+
+func TestProtectedPerimeterParityKeyPaths(t *testing.T) {
+	keyPaths := []string{
+		".vernier/policy.yaml",
+		"internal/hook/policy.go",
+		"internal/security/lease.go",
+		"internal/gitcheck/repo.go",
+		"skills/vernier/SKILL.md",
+		".agents/rules.md",
+		".codex/config.toml",
+		".git/hooks/pre-push",
+		"openspec/architecture.yaml",
+		"db/migrations/001.sql",
+	}
+	for _, p := range keyPaths {
+		if !Protected(p) {
+			t.Errorf("Protected(%q) = false, want true", p)
+		}
+		if LowRisk(p) {
+			t.Errorf("LowRisk(%q) = true, want false for protected perimeter path", p)
+		}
+	}
+
+	rules := ProtectedPerimeterRules()
+	if len(rules) == 0 {
+		t.Fatal("ProtectedPerimeterRules returned empty slice")
+	}
+	rules[0].Patterns[0] = "mutated/**"
+	if got := ProtectedPerimeterRules()[0].Patterns[0]; got == "mutated/**" {
+		t.Fatal("ProtectedPerimeterRules must return defensive copy of patterns")
 	}
 }
