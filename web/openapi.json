@@ -659,6 +659,26 @@
         ],
         "type": "object"
       },
+      "AuthProviderInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "login_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "login_url"
+        ],
+        "type": "object"
+      },
       "AutonomyAuditLog": {
         "additionalProperties": false,
         "properties": {
@@ -1110,6 +1130,60 @@
         ],
         "type": "object"
       },
+      "CapabilitiesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_providers": {
+            "items": {
+              "$ref": "#/components/schemas/AuthProviderInfo"
+            },
+            "type": "array"
+          },
+          "auth_required": {
+            "type": "boolean"
+          },
+          "can_admin": {
+            "type": "boolean"
+          },
+          "can_backup": {
+            "type": "boolean"
+          },
+          "can_manage_rag": {
+            "type": "boolean"
+          },
+          "can_manage_runners": {
+            "type": "boolean"
+          },
+          "local_workspace_tools": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "project_prefix": {
+            "type": "string"
+          },
+          "sync_checkout_enabled": {
+            "type": "boolean"
+          },
+          "token_login_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "local_workspace_tools",
+          "can_manage_runners",
+          "can_backup",
+          "can_admin",
+          "can_manage_rag",
+          "sync_checkout_enabled",
+          "auth_required",
+          "token_login_enabled",
+          "auth_providers"
+        ],
+        "type": "object"
+      },
       "CheckOutcomeItem": {
         "additionalProperties": false,
         "properties": {
@@ -1165,6 +1239,12 @@
           "plan": {
             "format": "int64",
             "type": "integer"
+          },
+          "remote_client": {
+            "type": "boolean"
+          },
+          "remote_ref": {
+            "type": "string"
           },
           "repo": {
             "type": "string"
@@ -1982,6 +2062,9 @@
             "type": "string"
           },
           "recommended_option": {
+            "type": "string"
+          },
+          "remote_ref": {
             "type": "string"
           },
           "source": {
@@ -4958,6 +5041,15 @@
               "null"
             ]
           },
+          "lease_key_id": {
+            "type": "string"
+          },
+          "policy_lease": {
+            "$ref": "#/components/schemas/HookPolicyLease"
+          },
+          "policy_lease_sig": {
+            "type": "string"
+          },
           "project": {
             "type": "string"
           },
@@ -4973,6 +5065,61 @@
           "rev",
           "project",
           "bindings"
+        ],
+        "type": "object"
+      },
+      "HookPolicyLease": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issued_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "part_key": {
+            "type": "string"
+          },
+          "plan_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rev": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "taint_blocked": {
+            "type": "boolean"
+          },
+          "task_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "task_key",
+          "part_key",
+          "plan_version",
+          "allowed_paths",
+          "rev",
+          "taint_blocked",
+          "issued_at",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -8041,6 +8188,9 @@
           "name": {
             "type": "string"
           },
+          "origin": {
+            "type": "string"
+          },
           "port": {
             "format": "int64",
             "type": "integer"
@@ -8048,8 +8198,7 @@
         },
         "required": [
           "id",
-          "name",
-          "port"
+          "name"
         ],
         "type": "object"
       },
@@ -11159,6 +11308,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "remote_client": {
+            "type": "boolean"
+          },
+          "remote_ref": {
+            "type": "string"
+          },
           "repo": {
             "type": "string"
           },
@@ -12111,6 +12266,34 @@
           }
         },
         "summary": "Read and verify a content-addressed blob by SHA-256"
+      }
+    },
+    "/api/capabilities": {
+      "get": {
+        "operationId": "get-capabilities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilitiesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read server operating mode and thin-client UI capabilities"
       }
     },
     "/api/check-outcome": {

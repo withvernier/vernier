@@ -74,6 +74,7 @@ export interface Command {
   reason?: string;
   recommend_reason?: string;
   recommended_option?: string;
+  remote_ref?: string;
   source?: string;
   status?: string;
   superseded_by?: string;

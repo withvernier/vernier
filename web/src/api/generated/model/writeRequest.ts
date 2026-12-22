@@ -12,6 +12,8 @@ export interface WriteRequest {
   /** @nullable */
   paths?: string[] | null;
   plan?: number;
+  remote_client?: boolean;
+  remote_ref?: string;
   repo?: string;
   rev?: number;
   root?: string;

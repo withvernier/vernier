@@ -8,5 +8,6 @@
 export interface ProjectEntry {
   id: string;
   name: string;
-  port: number;
+  origin?: string;
+  port?: number;
 }
