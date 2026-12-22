@@ -67,6 +67,15 @@ func TestLoadADRsSummaryPrefersThreeRulesWithContextFallback(t *testing.T) {
 	}
 }
 
+func TestEscapeMDTableCellEscapesAngleBracketsOutsideCode(t *testing.T) {
+	t.Parallel()
+	got := escapeMDTableCell("http://127.0.0.1:<port> и `refs/vernier/runs/<id>` | ok")
+	want := "http://127.0.0.1:&lt;port&gt; и `refs/vernier/runs/<id>` \\| ok"
+	if got != want {
+		t.Fatalf("escapeMDTableCell() = %q, want %q", got, want)
+	}
+}
+
 func TestRewriteLinkVitePressAllPortalSectionsAndFallbacks(t *testing.T) {
 	t.Parallel()
 

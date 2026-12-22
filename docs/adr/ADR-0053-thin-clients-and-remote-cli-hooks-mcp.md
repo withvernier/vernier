@@ -10,7 +10,7 @@ capabilities: [desk-workbench, agent-inbox, worktree-git, coordinator-waves]
 
 ## Контекст
 
-Все клиентские поверхности Vernier создавались под локальный `http://127.0.0.1:<port>` и общую файловую систему с `vrn-desk`:
+Все клиентские поверхности Vernier создавались под локальный loopback `127.0.0.1` и общую файловую систему с `vrn-desk`:
 
 1. **Web UI (`web/`):** `web/src/api/mutator.ts` не обрабатывает `401` (а на `403` вызывает `GET /` ради автовыдачи cookie); `web/src/api/desk/backup.ts` вызывает `fetch` в обход `deskFetch`; `web/src/features/coordinator/use-chief-stream.ts` при `401` уходит в бесконечный reconnect каждые `1500ms`, а `web/src/api/desk/sse.ts` запускает polling каждые `5s` без учёта `navigator.onLine`, `document.visibilityState` и `401`; `web/src/api/use-desk-data.ts` отключает retry на транзиентные 502/503/504; в интерфейсе отображаются локальные действия IDE/Finder/Terminal (`web/src/features/desk/sheets/agent-workspace.tsx`), `make dogfood` (`web/src/app/binary-stale-banner.tsx`), хардкод `"Вы"` (`web/src/api/desk/use-desk-mutations.ts`) и project-wide `rev`, порождающий `409 Conflict` при одновременной работе команды.
 2. **macOS `Vernier.app` (`macos/`):** приложение различает только `.managed`/`.external` (`macos/Sources/DeskProcessHelpers.swift`, `macos/Sources/VernierSettingsStore.swift`), проверяет готовность через `probeDesk` с таймаутом `0.9s`, отключённым прокси и ожиданием `200` + `<title>Vernier</title>` (`macos/Sources/DeskProcessManager.swift`), не использует Keychain, блокирует нативные мосты (`macos/Sources/VernierSpotlightBridge.swift`) вне loopback и опрашивает локальный `/bin/ps` (`macos/Sources/VernierAgentProcessProbe.swift`).
