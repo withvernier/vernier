@@ -11,10 +11,20 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
-// DefaultBlobCacheMaxEntries is the default bounded capacity of BlobOutlineCache.
-const DefaultBlobCacheMaxEntries = 4096
+const (
+	// DefaultBlobCacheMaxEntries is the default bounded capacity of BlobOutlineCache.
+	DefaultBlobCacheMaxEntries = 4096
+	// DefaultBlobCacheMaxBytes is the default bounded estimated memory budget (16 MiB)
+	// shared across cached outlines and identifier token lists.
+	DefaultBlobCacheMaxBytes int64 = 16 << 20
+
+	lruListElementBytes = int64(unsafe.Sizeof(list.Element{}))
+	lruMapEntryOverhead = int64(unsafe.Sizeof(BlobCacheKey{})) + 32
+	stringHeaderBytes   = int64(unsafe.Sizeof(""))
+)
 
 // BlobCacheKey uniquely identifies a cached AST artifact by language, normalized path or mode, and Git blob OID.
 type BlobCacheKey struct {
@@ -23,23 +33,32 @@ type BlobCacheKey struct {
 	BlobOID  string
 }
 
-// BlobCacheStats reports telemetry counters for BlobOutlineCache.
+// BlobCacheStats reports telemetry counters and estimated memory usage for BlobOutlineCache.
 type BlobCacheStats struct {
-	Hits      int64 `json:"hits"`
-	Misses    int64 `json:"misses"`
-	Evictions int64 `json:"evictions"`
-	Entries   int   `json:"entries"`
+	Hits           int64 `json:"hits"`
+	Misses         int64 `json:"misses"`
+	Evictions      int64 `json:"evictions"`
+	Entries        int   `json:"entries"`
+	OutlineBytes   int64 `json:"outline_bytes"`
+	IdentBytes     int64 `json:"ident_bytes"`
+	TotalBytes     int64 `json:"total_bytes"`
+	IdentEntries   int   `json:"ident_entries"`
+	IdentHits      int64 `json:"ident_hits"`
+	IdentMisses    int64 `json:"ident_misses"`
+	IdentEvictions int64 `json:"ident_evictions"`
 }
 
 type blobLRUEntry[V any] struct {
 	key   BlobCacheKey
 	value V
+	bytes int64
 }
 
 type blobLRU[V any] struct {
 	maxEntries int
 	entries    map[BlobCacheKey]*list.Element
 	order      *list.List
+	totalBytes int64
 	hits       int64
 	misses     int64
 	evictions  int64
@@ -65,28 +84,60 @@ func (l *blobLRU[V]) get(key BlobCacheKey) (V, bool) {
 	return elem.Value.(*blobLRUEntry[V]).value, true
 }
 
-func (l *blobLRU[V]) put(key BlobCacheKey, value V) {
+func (l *blobLRU[V]) put(key BlobCacheKey, value V, sizeBytes int64) {
 	if elem, ok := l.entries[key]; ok {
-		elem.Value.(*blobLRUEntry[V]).value = value
+		entry := elem.Value.(*blobLRUEntry[V])
+		l.totalBytes += sizeBytes - entry.bytes
+		entry.value = value
+		entry.bytes = sizeBytes
 		l.order.MoveToFront(elem)
 		return
 	}
-	elem := l.order.PushFront(&blobLRUEntry[V]{key: key, value: value})
+	elem := l.order.PushFront(&blobLRUEntry[V]{key: key, value: value, bytes: sizeBytes})
 	l.entries[key] = elem
+	l.totalBytes += sizeBytes
 	for l.order.Len() > l.maxEntries {
-		back := l.order.Back()
-		if back == nil {
+		if !l.evictOldest() {
 			break
 		}
-		l.order.Remove(back)
-		delete(l.entries, back.Value.(*blobLRUEntry[V]).key)
-		l.evictions++
 	}
 }
 
+func (l *blobLRU[V]) remove(key BlobCacheKey) bool {
+	elem, ok := l.entries[key]
+	if !ok {
+		return false
+	}
+	entry := elem.Value.(*blobLRUEntry[V])
+	l.order.Remove(elem)
+	delete(l.entries, key)
+	l.totalBytes -= entry.bytes
+	if l.totalBytes < 0 {
+		l.totalBytes = 0
+	}
+	return true
+}
+
+func (l *blobLRU[V]) evictOldest() bool {
+	back := l.order.Back()
+	if back == nil {
+		return false
+	}
+	entry := back.Value.(*blobLRUEntry[V])
+	l.order.Remove(back)
+	delete(l.entries, entry.key)
+	l.totalBytes -= entry.bytes
+	if l.totalBytes < 0 {
+		l.totalBytes = 0
+	}
+	l.evictions++
+	return true
+}
+
 func (l *blobLRU[V]) reset() {
-	clear(l.entries)
+	l.entries = make(map[BlobCacheKey]*list.Element)
 	l.order.Init()
+	l.totalBytes = 0
 	l.hits = 0
 	l.misses = 0
 	l.evictions = 0
@@ -96,6 +147,7 @@ func (l *blobLRU[V]) reset() {
 type BlobOutlineCache struct {
 	mu         sync.Mutex
 	maxEntries int
+	maxBytes   int64
 	outlines   blobLRU[FileOutline]
 	idents     blobLRU[[]identToken]
 }
@@ -108,11 +160,21 @@ func init() {
 
 // NewBlobOutlineCache creates a bounded LRU cache. Non-positive maxEntries uses DefaultBlobCacheMaxEntries.
 func NewBlobOutlineCache(maxEntries int) *BlobOutlineCache {
+	return NewBlobOutlineCacheWithLimits(maxEntries, DefaultBlobCacheMaxBytes)
+}
+
+// NewBlobOutlineCacheWithLimits creates a bounded LRU cache with explicit entry and byte-budget limits.
+// Non-positive limits fall back to DefaultBlobCacheMaxEntries and DefaultBlobCacheMaxBytes.
+func NewBlobOutlineCacheWithLimits(maxEntries int, maxBytes int64) *BlobOutlineCache {
 	if maxEntries <= 0 {
 		maxEntries = DefaultBlobCacheMaxEntries
 	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultBlobCacheMaxBytes
+	}
 	return &BlobOutlineCache{
 		maxEntries: maxEntries,
+		maxBytes:   maxBytes,
 		outlines:   newBlobLRU[FileOutline](maxEntries),
 		idents:     newBlobLRU[[]identToken](maxEntries),
 	}
@@ -170,6 +232,31 @@ func (c *BlobOutlineCache) MaxEntries() int {
 	return c.maxEntries
 }
 
+// MaxBytes returns the configured byte-budget limit shared across cached outlines and identifiers.
+func (c *BlobOutlineCache) MaxBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.maxBytes
+}
+
+// SetMaxBytes updates the shared byte budget and evicts LRU entries if current usage exceeds it.
+// Non-positive values reset the budget to DefaultBlobCacheMaxBytes.
+func (c *BlobOutlineCache) SetMaxBytes(maxBytes int64) {
+	if c == nil {
+		return
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultBlobCacheMaxBytes
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maxBytes = maxBytes
+	c.evictToBudgetLocked(false, false)
+}
+
 // Get returns a deep copy of the cached FileOutline for key and updates LRU recency and hit/miss counters.
 func (c *BlobOutlineCache) Get(key BlobCacheKey) (FileOutline, bool) {
 	if c == nil {
@@ -184,18 +271,24 @@ func (c *BlobOutlineCache) Get(key BlobCacheKey) (FileOutline, bool) {
 	return cloneFileOutline(val), true
 }
 
-// Put stores a deep copy of outline under key and evicts least-recently-used entries beyond MaxEntries.
+// Put stores a deep copy of outline under key and evicts least-recently-used entries beyond MaxEntries and MaxBytes.
 func (c *BlobOutlineCache) Put(key BlobCacheKey, outline FileOutline) {
 	if c == nil {
 		return
 	}
 	cloned := cloneFileOutline(outline)
+	sizeBytes := estimateOutlineBytes(key, cloned)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.outlines.put(key, cloned)
+	if sizeBytes > c.maxBytes {
+		c.outlines.remove(key)
+		return
+	}
+	c.outlines.put(key, cloned, sizeBytes)
+	c.evictToBudgetLocked(true, false)
 }
 
-// Stats returns a snapshot of cache hit, miss, eviction, and current entry counts.
+// Stats returns a snapshot of cache hit, miss, eviction, entry, and estimated byte-usage telemetry.
 func (c *BlobOutlineCache) Stats() BlobCacheStats {
 	if c == nil {
 		return BlobCacheStats{}
@@ -203,10 +296,17 @@ func (c *BlobOutlineCache) Stats() BlobCacheStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return BlobCacheStats{
-		Hits:      c.outlines.hits,
-		Misses:    c.outlines.misses,
-		Evictions: c.outlines.evictions,
-		Entries:   len(c.outlines.entries),
+		Hits:           c.outlines.hits,
+		Misses:         c.outlines.misses,
+		Evictions:      c.outlines.evictions,
+		Entries:        len(c.outlines.entries),
+		OutlineBytes:   c.outlines.totalBytes,
+		IdentBytes:     c.idents.totalBytes,
+		TotalBytes:     c.outlines.totalBytes + c.idents.totalBytes,
+		IdentEntries:   len(c.idents.entries),
+		IdentHits:      c.idents.hits,
+		IdentMisses:    c.idents.misses,
+		IdentEvictions: c.idents.evictions,
 	}
 }
 
@@ -239,9 +339,15 @@ func (c *BlobOutlineCache) putIdents(key BlobCacheKey, tokens []identToken) {
 		return
 	}
 	cloned := slices.Clone(tokens)
+	sizeBytes := estimateIdentsBytes(key, cloned)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.idents.put(key, cloned)
+	if sizeBytes > c.maxBytes {
+		c.idents.remove(key)
+		return
+	}
+	c.idents.put(key, cloned, sizeBytes)
+	c.evictToBudgetLocked(false, true)
 }
 
 func (c *BlobOutlineCache) identStats() BlobCacheStats {
@@ -251,10 +357,37 @@ func (c *BlobOutlineCache) identStats() BlobCacheStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return BlobCacheStats{
-		Hits:      c.idents.hits,
-		Misses:    c.idents.misses,
-		Evictions: c.idents.evictions,
-		Entries:   len(c.idents.entries),
+		Hits:           c.idents.hits,
+		Misses:         c.idents.misses,
+		Evictions:      c.idents.evictions,
+		Entries:        len(c.idents.entries),
+		IdentBytes:     c.idents.totalBytes,
+		TotalBytes:     c.idents.totalBytes,
+		IdentEntries:   len(c.idents.entries),
+		IdentHits:      c.idents.hits,
+		IdentMisses:    c.idents.misses,
+		IdentEvictions: c.idents.evictions,
+	}
+}
+
+func (c *BlobOutlineCache) evictToBudgetLocked(protectOutlines, protectIdents bool) {
+	for c.outlines.totalBytes+c.idents.totalBytes > c.maxBytes {
+		canEvictOutlines := c.outlines.order.Len() > 0 && (!protectOutlines || c.outlines.order.Len() > 1)
+		canEvictIdents := c.idents.order.Len() > 0 && (!protectIdents || c.idents.order.Len() > 1)
+		switch {
+		case canEvictOutlines && canEvictIdents:
+			if c.idents.totalBytes >= c.outlines.totalBytes {
+				c.idents.evictOldest()
+			} else {
+				c.outlines.evictOldest()
+			}
+		case canEvictIdents:
+			c.idents.evictOldest()
+		case canEvictOutlines:
+			c.outlines.evictOldest()
+		default:
+			return
+		}
 	}
 }
 
@@ -301,4 +434,67 @@ func cloneSymbolOutlines(in []SymbolOutline) []SymbolOutline {
 		out[i] = sym
 	}
 	return out
+}
+
+func estimateOutlineBytes(key BlobCacheKey, out FileOutline) int64 {
+	total := estimateEntryOverhead(key, int64(unsafe.Sizeof(blobLRUEntry[FileOutline]{})))
+	total += estimateStringDataBytes(out.Path)
+	total += estimateStringDataBytes(string(out.Language))
+	total += estimateStringDataBytes(out.Package)
+	total += estimateStringSliceBytes(out.Imports)
+	total += estimateStringSliceBytes(out.Annotations)
+	total += estimateSymbolSliceBytes(out.Symbols)
+	return total
+}
+
+func estimateIdentsBytes(key BlobCacheKey, tokens []identToken) int64 {
+	total := estimateEntryOverhead(key, int64(unsafe.Sizeof(blobLRUEntry[[]identToken]{})))
+	total += int64(len(tokens)) * int64(unsafe.Sizeof(identToken{}))
+	for i := range tokens {
+		total += estimateStringDataBytes(tokens[i].name)
+	}
+	return total
+}
+
+func estimateEntryOverhead(key BlobCacheKey, nodeBytes int64) int64 {
+	return nodeBytes + lruListElementBytes + lruMapEntryOverhead +
+		estimateStringDataBytes(string(key.Language)) +
+		estimateStringDataBytes(key.Scope) +
+		estimateStringDataBytes(key.BlobOID)
+}
+
+func estimateStringDataBytes(s string) int64 {
+	n := int64(len(s))
+	if n == 0 {
+		return 0
+	}
+	return (n + 7) &^ 7
+}
+
+func estimateStringSliceBytes(items []string) int64 {
+	if len(items) == 0 {
+		return 0
+	}
+	total := int64(len(items)) * stringHeaderBytes
+	for _, s := range items {
+		total += estimateStringDataBytes(s)
+	}
+	return total
+}
+
+func estimateSymbolSliceBytes(syms []SymbolOutline) int64 {
+	if len(syms) == 0 {
+		return 0
+	}
+	total := int64(len(syms)) * int64(unsafe.Sizeof(SymbolOutline{}))
+	for i := range syms {
+		s := &syms[i]
+		total += estimateStringDataBytes(s.Name)
+		total += estimateStringDataBytes(s.Qualified)
+		total += estimateStringDataBytes(s.Kind)
+		total += estimateStringDataBytes(s.Signature)
+		total += estimateStringSliceBytes(s.Annotations)
+		total += estimateSymbolSliceBytes(s.Children)
+	}
+	return total
 }
