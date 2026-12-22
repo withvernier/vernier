@@ -3,6 +3,8 @@ import type {
   Command,
   CommandRecord,
   DiffCommentInput,
+  MergeBatchItem,
+  MergeBatchRequest,
   MergeRequest,
   StateSnapshot,
 } from "@/api/generated/model";
@@ -315,7 +317,85 @@ function buildReturnMergeCommand(params: {
   });
 }
 
-export async function executeDecideItemsBatch(params: {
+const MAX_ATOMIC_MERGE_BATCH_ITEMS = 24;
+
+function isCompatibleBatchMergeItem(
+  item: DeskInboxItem,
+  expected: { repo: string; target: string; targetHead: string; updateCheckout: boolean },
+  seenSources: Set<string>,
+): boolean {
+  const merge = item.liveRef?.merge;
+  if (!merge) return false;
+  if (merge.canMerge === false) return false;
+  if (merge.mergeBlocked?.trim()) return false;
+  if (Array.isArray(merge.conflicts) && merge.conflicts.length > 0) return false;
+  if (Array.isArray(merge.warnings) && merge.warnings.length > 0) return false;
+  if ((merge.repo?.trim() ?? "") !== expected.repo) return false;
+  if ((merge.target?.trim() ?? "") !== expected.target) return false;
+  if ((merge.targetHead?.trim() ?? "") !== expected.targetHead) return false;
+  if (Boolean(merge.updateCheckout) !== expected.updateCheckout) return false;
+  const source = merge.source?.trim() ?? "";
+  const sha = merge.sha?.trim() ?? "";
+  if (!source || !sha || seenSources.has(source)) return false;
+  seenSources.add(source);
+  return true;
+}
+
+export function canUseAtomicMergeBatch(
+  targets: DeskInboxItem[],
+  verdict: "approved" | "returned",
+): boolean {
+  if (verdict !== "approved" || targets.length < 2 || targets.length > MAX_ATOMIC_MERGE_BATCH_ITEMS) {
+    return false;
+  }
+  const first = targets[0]?.liveRef?.merge;
+  if (!first) return false;
+  const repo = first.repo?.trim() ?? "";
+  const target = first.target?.trim() ?? "";
+  const targetHead = first.targetHead?.trim() ?? "";
+  if (!repo || !target || !targetHead) return false;
+  const expected = { repo, target, targetHead, updateCheckout: Boolean(first.updateCheckout) };
+  const seenSources = new Set<string>();
+  return targets.every((item) => isCompatibleBatchMergeItem(item, expected, seenSources));
+}
+
+export function buildTaskMergeBatchRequest(params: {
+  targets: DeskInboxItem[];
+  rev: number;
+  cleanupWorktree?: boolean;
+  commandId?: string;
+}): MergeBatchRequest {
+  const { targets, rev, cleanupWorktree = false, commandId } = params;
+  const first = targets[0]?.liveRef?.merge;
+  if (!first) {
+    throw new Error("Не удалось сформировать пакетное слияние: отсутствуют данные merge");
+  }
+  const items: MergeBatchItem[] = targets.map((item) => {
+    const merge = item.liveRef?.merge;
+    if (!merge) {
+      throw new Error("Не удалось сформировать пакетное слияние: отсутствуют данные merge");
+    }
+    const syncHead = merge.syncHead?.trim();
+    return {
+      source: (merge.source ?? "").trim(),
+      sha: merge.sha.trim(),
+      ...(syncHead ? { syncHead } : {}),
+    };
+  });
+  return {
+    command_id: commandId ?? generateMergeCommandId(),
+    rev,
+    repo: first.repo.trim(),
+    target: first.target.trim(),
+    targetHead: (first.targetHead ?? "").trim(),
+    updateCheckout: Boolean(first.updateCheckout),
+    confirm_l4: true,
+    cleanup_worktree: cleanupWorktree,
+    items,
+  };
+}
+
+export interface ExecuteDecideItemsBatchParams {
   targets: DeskInboxItem[];
   verdict: "approved" | "returned";
   reason?: string;
@@ -326,16 +406,21 @@ export async function executeDecideItemsBatch(params: {
   backgroundMerge?: boolean;
   postAction: (data: Command) => Promise<unknown>;
   postMerge: (data: DeskMergeRequest) => Promise<unknown>;
+  postMergeBatch?: (data: MergeBatchRequest) => Promise<unknown>;
   getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<number> {
+}
+
+async function executeSingleDecideItem(
+  item: DeskInboxItem,
+  curRev: number,
+  params: ExecuteDecideItemsBatchParams,
+): Promise<number> {
   const {
-    targets,
     verdict,
     reason,
-    initialRev,
     defaultRepo,
     cleanupWorktree = false,
     diffComments,
@@ -347,80 +432,98 @@ export async function executeDecideItemsBatch(params: {
     pollTimeoutMs,
     signal,
   } = params;
-  let curRev = initialRev;
-  for (const item of targets) {
-    if (item.liveRef?.merge) {
-      if (verdict === "approved") {
-        const req = buildMergeRequest({
-          merge: item.liveRef.merge,
-          rev: curRev,
-          cleanupWorktree,
-          background: backgroundMerge,
-        });
-        const initialRes = await postMerge(req);
-        const res = await resolveMergeCommandResult({
-          response: initialRes,
-          commandId: req.command_id,
-          getCommandStatus: fetchCommandStatus,
-          pollIntervalMs,
-          pollTimeoutMs,
-          signal,
-        });
-        curRev = nextRevFromResponse(res, curRev);
-      } else {
-        const res = await postAction(
-          buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }),
-        );
-        curRev = nextRevFromResponse(res, curRev);
-      }
-    } else if (item.liveRef?.requestId) {
-      const res = await postAction(
-        makeCommand({
-          Action: verdict === "approved" ? "approve" : "return",
-          ID: item.liveRef.requestId,
-          Body: reason ?? "",
-          Rev: curRev,
-          confirm_l3: item.level === "L3" ? true : undefined,
-          diff_comments: verdict === "returned" && diffComments?.length ? diffComments : undefined,
-        }),
-      );
-      curRev = nextRevFromResponse(res, curRev);
-    } else if (item.liveRef?.critical && item.liveRef?.letterId) {
-      if (verdict === "returned" && !reason?.trim()) {
-        throw new Error("Укажите, что доработать");
-      }
-      const res = await postAction(
-        makeCommand({
-          Action: "decide_critical",
-          ID: item.liveRef.letterId,
-          Task: item.liveRef.taskId ?? "",
-          Plan: item.liveRef.critical.plan ?? 1,
-          Part: item.liveRef.critical.part,
-          Verdict: verdict === "approved" ? "approve" : "return",
-          Body: reason ?? "",
-          Rev: curRev,
-          page_sha256: item.liveRef.critical.page_sha256 ?? "",
-          confirm_l3: true,
-        }),
-      );
-      curRev = nextRevFromResponse(res, curRev);
-    } else if (item.liveRef?.letterId) {
-      const res = await postAction(
-        makeCommand({
-          Action: verdict === "approved" ? "take" : "dismiss",
-          ID: item.liveRef.letterId,
-          Task: item.liveRef.taskId ?? "",
-          Repo: verdict === "approved" ? (defaultRepo ?? "") : "",
-          Body: reason ?? "",
-          Rev: curRev,
-        }),
-      );
-      curRev = nextRevFromResponse(res, curRev);
-    } else {
-      throw new Error(
-        `Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`,
-      );
+  if (item.liveRef?.merge) {
+    if (verdict === "approved") {
+      const req = buildMergeRequest({
+        merge: item.liveRef.merge,
+        rev: curRev,
+        cleanupWorktree,
+        background: backgroundMerge,
+      });
+      const initialRes = await postMerge(req);
+      const res = await resolveMergeCommandResult({
+        response: initialRes,
+        commandId: req.command_id,
+        getCommandStatus: fetchCommandStatus,
+        pollIntervalMs,
+        pollTimeoutMs,
+        signal,
+      });
+      return nextRevFromResponse(res, curRev);
     }
+    const res = await postAction(
+      buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }),
+    );
+    return nextRevFromResponse(res, curRev);
+  }
+  if (item.liveRef?.requestId) {
+    const res = await postAction(
+      makeCommand({
+        Action: verdict === "approved" ? "approve" : "return",
+        ID: item.liveRef.requestId,
+        Body: reason ?? "",
+        Rev: curRev,
+        confirm_l3: item.level === "L3" ? true : undefined,
+        diff_comments: verdict === "returned" && diffComments?.length ? diffComments : undefined,
+      }),
+    );
+    return nextRevFromResponse(res, curRev);
+  }
+  if (item.liveRef?.critical && item.liveRef?.letterId) {
+    if (verdict === "returned" && !reason?.trim()) {
+      throw new Error("Укажите, что доработать");
+    }
+    const res = await postAction(
+      makeCommand({
+        Action: "decide_critical",
+        ID: item.liveRef.letterId,
+        Task: item.liveRef.taskId ?? "",
+        Plan: item.liveRef.critical.plan ?? 1,
+        Part: item.liveRef.critical.part,
+        Verdict: verdict === "approved" ? "approve" : "return",
+        Body: reason ?? "",
+        Rev: curRev,
+        page_sha256: item.liveRef.critical.page_sha256 ?? "",
+        confirm_l3: true,
+      }),
+    );
+    return nextRevFromResponse(res, curRev);
+  }
+  if (item.liveRef?.letterId) {
+    const res = await postAction(
+      makeCommand({
+        Action: verdict === "approved" ? "take" : "dismiss",
+        ID: item.liveRef.letterId,
+        Task: item.liveRef.taskId ?? "",
+        Repo: verdict === "approved" ? (defaultRepo ?? "") : "",
+        Body: reason ?? "",
+        Rev: curRev,
+      }),
+    );
+    return nextRevFromResponse(res, curRev);
+  }
+  throw new Error(
+    `Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`,
+  );
+}
+
+export async function executeDecideItemsBatch(
+  params: ExecuteDecideItemsBatchParams,
+): Promise<number> {
+  const { targets, verdict, initialRev, cleanupWorktree = false, postMergeBatch } = params;
+  let curRev = initialRev;
+  if (postMergeBatch && canUseAtomicMergeBatch(targets, verdict)) {
+    const req = buildTaskMergeBatchRequest({
+      targets,
+      rev: curRev,
+      cleanupWorktree,
+    });
+    const res = await postMergeBatch(req);
+    curRev = nextRevFromResponse(res, curRev);
+    return curRev;
+  }
+  for (const item of targets) {
+    curRev = await executeSingleDecideItem(item, curRev, params);
   }
   return curRev;
 }

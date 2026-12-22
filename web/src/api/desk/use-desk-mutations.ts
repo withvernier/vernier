@@ -1,8 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { toast } from "sonner";
-import { postGitMerge, usePostAction } from "@/api/generated/desk";
-import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
+import { postGitMerge, postGitMergeBatch, usePostAction } from "@/api/generated/desk";
+import type {
+  Command,
+  DiffCommentInput,
+  MergeBatchRequest,
+  MergeRequest,
+  StateSnapshot,
+} from "@/api/generated/model";
 import { resolveCurrentActorSender } from "./capabilities";
 import { isConflictError, makeCommand, resolveMergeTaskKeys } from "./commands";
 import {
@@ -339,6 +345,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
               backgroundMerge: true,
               signal,
               postMerge: (data) => postGitMerge(data as MergeRequest, { signal }),
+              postMergeBatch: (data: MergeBatchRequest) => postGitMergeBatch(data, { signal }),
             },
             targets,
             verdict,
@@ -352,7 +359,11 @@ export function useDeskMutations(options: DeskMutationOptions) {
       setIsDeciding(true);
       try {
         return await runDecideItems(
-          { ...baseDeps, postMerge: (data) => postGitMerge(data as MergeRequest) },
+          {
+            ...baseDeps,
+            postMerge: (data) => postGitMerge(data as MergeRequest),
+            postMergeBatch: (data: MergeBatchRequest) => postGitMergeBatch(data),
+          },
           targets,
           verdict,
           reason,
