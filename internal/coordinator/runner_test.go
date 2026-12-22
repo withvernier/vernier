@@ -232,7 +232,7 @@ func TestBuildCommandArgsBuiltinPresets(t *testing.T) {
 	}
 
 	codexArgs, codexStdin := BuildCommandArgs(presets["codex"], "hello task")
-	wantCodex := []string{"exec", "--full-auto", "--json", "-"}
+	wantCodex := []string{"--sandbox", "workspace-write", "exec", "--json", "-"}
 	if !slices.Equal(codexArgs, wantCodex) || codexStdin != "hello task" {
 		t.Fatalf("codex BuildCommandArgs mismatch: args=%v stdin=%q", codexArgs, codexStdin)
 	}
@@ -343,7 +343,7 @@ func TestBuildResumeCommandArgsBuiltinPresetsAndFallback(t *testing.T) {
 	}
 
 	codexArgs, codexStdin := BuildResumeCommandArgs(presets["codex"], "thr-codex-3", "resume task")
-	wantCodex := []string{"exec", "resume", "--full-auto", "--json", "thr-codex-3", "-"}
+	wantCodex := []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-codex-3", "-"}
 	if !slices.Equal(codexArgs, wantCodex) || codexStdin != "resume task" {
 		t.Fatalf("codex resume args=%v stdin=%q; want args=%v stdin=%q", codexArgs, codexStdin, wantCodex, "resume task")
 	}
@@ -366,6 +366,31 @@ func TestBuildResumeCommandArgsBuiltinPresetsAndFallback(t *testing.T) {
 	}
 	if SupportsNativeResume(custom) || SupportsNativeResume(RunnerProfile{Binary: "/bin/sh"}) {
 		t.Fatal("expected custom profile and /bin/sh to not report native resume support")
+	}
+}
+
+func TestCodexResumePreservesGlobalFlags(t *testing.T) {
+	t.Parallel()
+	want := []string{"--no-daemon", "-s", "workspace-write", "exec", "resume", "--json", "thr-42", "-"}
+	for _, args := range [][]string{
+		{"--no-daemon", "-s", "workspace-write", "exec", "--json", "-"},
+		{"--no-daemon", "-s", "workspace-write", "exec", "resume", "--json", "-"},
+	} {
+		profile := RunnerProfile{Binary: "codex", Args: slices.Clone(args), PromptMode: PromptModeStdin}
+		got, stdin := BuildResumeCommandArgs(profile, "thr-42", "continue")
+		if !slices.Equal(got, want) || stdin != "continue" || !slices.Equal(profile.Args, args) {
+			t.Fatalf("profile=%v: got args=%v stdin=%q, want %v and unmodified prompt and profile", profile.Args, got, stdin, want)
+		}
+	}
+}
+
+func TestCodexResumeDistinguishesPromptFromSubcommand(t *testing.T) {
+	t.Parallel()
+	profile := RunnerProfile{Binary: "codex", Args: []string{"exec", "{{prompt}}"}, PromptMode: PromptModeArg}
+	got, stdin := BuildResumeCommandArgs(profile, "thr-42", "resume")
+	want := []string{"exec", "resume", "thr-42", "resume"}
+	if !slices.Equal(got, want) || stdin != "" {
+		t.Fatalf("got args=%v stdin=%q, want %v and empty stdin", got, stdin, want)
 	}
 }
 

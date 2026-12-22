@@ -23,7 +23,7 @@ var catalog = []struct {
 	args      []string
 }{
 	{"agy", "Antigravity (agy)", []string{"--dangerously-skip-permissions", "-p", "--"}},
-	{"codex", "Codex CLI (codex)", []string{"exec", "--full-auto", "--"}},
+	{"codex", "Codex CLI (codex)", []string{"--sandbox", "workspace-write", "exec", "--"}},
 	{"claude", "Claude Code (claude)", []string{"--dangerously-skip-permissions", "-p", "--"}},
 }
 

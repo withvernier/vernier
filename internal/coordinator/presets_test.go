@@ -23,9 +23,6 @@ func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 			t.Fatalf("missing built-in preset %q", id)
 		}
 	}
-	if !slices.Contains(presets["codex"].Args, "--full-auto") {
-		t.Fatalf("codex preset must include --full-auto, got %v", presets["codex"].Args)
-	}
 	if !slices.Contains(presets["claude"].Args, "--dangerously-skip-permissions") {
 		t.Fatalf("claude preset must include --dangerously-skip-permissions, got %v", presets["claude"].Args)
 	}
@@ -39,7 +36,7 @@ func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 		t.Fatalf("unexpected agy parser: %q", presets["agy"].Parser)
 	}
 
-	wantCodexArgs := []string{"exec", "--full-auto", "--json", "-"}
+	wantCodexArgs := []string{"--sandbox", "workspace-write", "exec", "--json", "-"}
 	if !slices.Equal(presets["codex"].Args, wantCodexArgs) || presets["codex"].PromptMode != PromptModeStdin {
 		t.Fatalf("codex preset mismatch: args=%v prompt_mode=%q", presets["codex"].Args, presets["codex"].PromptMode)
 	}

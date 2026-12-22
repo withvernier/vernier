@@ -54,7 +54,7 @@ func TestPresetsCommandPreservesPromptAndArguments(t *testing.T) {
 		args       []string
 	}{
 		{" AGY ", "agy", []string{"--dangerously-skip-permissions", "-p", "--", prompt}},
-		{"codex", "codex", []string{"exec", "--full-auto", "--", prompt}},
+		{"codex", "codex", []string{"--sandbox", "workspace-write", "exec", "--", prompt}},
 		{"claude", "claude", []string{"--dangerously-skip-permissions", "-p", "--", prompt}},
 	} {
 		for range 2 {

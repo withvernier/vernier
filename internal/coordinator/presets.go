@@ -26,7 +26,7 @@ func BuiltinPresets() map[string]RunnerProfile {
 		"codex": {
 			Label:      "Codex CLI (codex)",
 			Binary:     "codex",
-			Args:       []string{"exec", "--full-auto", "--json", "-"},
+			Args:       []string{"--sandbox", "workspace-write", "exec", "--json", "-"},
 			Parser:     ParserCodexJSONL,
 			PromptMode: PromptModeStdin,
 			EnvAllow:   slices.Clone(allow),
