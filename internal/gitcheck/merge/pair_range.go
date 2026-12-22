@@ -35,13 +35,9 @@ func (r Engine) checkIncomingCommits(
 	pending map[string]*Candidate,
 	blocked map[string]string,
 ) error {
-	var scoped map[string]bool
-	if cand := pending[sha]; cand != nil && cand.AcceptedRange != nil {
-		var err error
-		scoped, err = r.verifyAcceptedPairRange(ctx, sha, cand.AcceptedRange)
-		if err != nil {
-			return err
-		}
+	scoped, err := r.expandAcceptedPairRanges(ctx, sha, commits, pending)
+	if err != nil {
+		return err
 	}
 	for _, id := range commits {
 		if reason := blocked[id]; reason != "" {
@@ -52,6 +48,47 @@ func (r Engine) checkIncomingCommits(
 		}
 	}
 	return nil
+}
+
+func (r Engine) expandAcceptedPairRanges(
+	ctx context.Context,
+	sha string,
+	commits []string,
+	pending map[string]*Candidate,
+) (map[string]bool, error) {
+	var scoped map[string]bool
+	seen := make(map[string]bool)
+	expand := func(id string) error {
+		if seen[id] {
+			return nil
+		}
+		seen[id] = true
+		cand := pending[id]
+		if cand == nil || cand.AcceptedRange == nil {
+			return nil
+		}
+		verified, err := r.verifyAcceptedPairRange(ctx, id, cand.AcceptedRange)
+		if err != nil {
+			return err
+		}
+		if scoped == nil {
+			scoped = verified
+			return nil
+		}
+		for cid := range verified {
+			scoped[cid] = true
+		}
+		return nil
+	}
+	if err := expand(sha); err != nil {
+		return nil, err
+	}
+	for _, id := range commits {
+		if err := expand(id); err != nil {
+			return nil, err
+		}
+	}
+	return scoped, nil
 }
 
 func (r Engine) verifyAcceptedPairRange(ctx context.Context, sha string, ar *AcceptedPairRange) (map[string]bool, error) {

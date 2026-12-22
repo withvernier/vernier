@@ -222,22 +222,31 @@ func (r Engine) finalizeIntegrationPlans(
 		}
 		return len(out[i].Commits) > len(out[j].Commits)
 	})
+	cleanSHAs := make(map[string]bool, len(out))
+	for _, entry := range out {
+		if len(entry.Warnings) == 0 && len(entry.Conflicts) == 0 && entry.MergeMode != "" {
+			cleanSHAs[entry.SHA] = true
+		}
+	}
 	covered := map[string]bool{}
 	plans := make([]Integration, 0, len(out))
 	for _, entry := range out {
 		if covered[entry.SHA] {
 			continue
 		}
-		collectCoveredTasks(&entry, covered, pending)
+		collectCoveredTasks(&entry, covered, cleanSHAs, pending)
 		r.maybeAttachPatchMatch(ctx, &entry, snap)
 		plans = append(plans, entry)
 	}
 	return plans
 }
 
-func collectCoveredTasks(entry *Integration, covered map[string]bool, pending map[string]*Candidate) {
+func collectCoveredTasks(entry *Integration, covered, cleanSHAs map[string]bool, pending map[string]*Candidate) {
+	blocked := len(entry.Conflicts) > 0 || len(entry.Warnings) > 0
 	for _, id := range entry.Commits {
-		covered[id] = true
+		if id == entry.SHA || !blocked || !cleanSHAs[id] {
+			covered[id] = true
+		}
 		cand := pending[id]
 		if cand == nil {
 			continue

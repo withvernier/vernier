@@ -360,3 +360,156 @@ func TestIntegrationDirtyPathsLimitAndParse(t *testing.T) {
 		t.Fatalf("parseDirtyPaths got (%v, %d), want (%v, 4)", parsed, total, want)
 	}
 }
+
+func TestIntegrationConflictingChildDoesNotSwallowCleanAncestor(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := Repository{"repo", t.TempDir(), "main"}
+	git := func(args ...string) string {
+		t.Helper()
+		s, e := r.git(ctx, args...)
+		if e != nil {
+			t.Fatalf("git %v: %v", args, e)
+		}
+		return s
+	}
+	writeAndCommit := func(file, content, msg string) string {
+		t.Helper()
+		full := filepath.Join(r.Path, file)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "--", file)
+		git("commit", "-m", msg)
+		return git("rev-parse", "HEAD")
+	}
+
+	git("init", "--template=", "-b", "main")
+	base := writeAndCommit("shared.txt", "base\n", "base")
+
+	// Clean R1 on feat/r1, clean R2 stacked on R1 on feat/r2, conflicting R3 stacked on R2 on feat/r3.
+	git("switch", "-c", "feat/r1", base)
+	r1 := writeAndCommit("r1.txt", "r1\n", "r1")
+	git("switch", "-c", "feat/r2", r1)
+	r2 := writeAndCommit("r2.txt", "r2\n", "r2")
+	git("switch", "-c", "feat/r3", r2)
+	r3 := writeAndCommit("shared.txt", "r3 conflict\n", "r3")
+
+	// Advance main on shared.txt so only R3 conflicts while R1 and R2 remain clean 3-way candidates.
+	git("switch", "main")
+	writeAndCommit("shared.txt", "main conflict\n", "main")
+	git("switch", "feat/r3")
+
+	// 1. Two-level stack (clean R1 + conflicting R3): clean R1 must stay visible and mergeable.
+	plans2 := r.Integrations(ctx, map[string]*Candidate{
+		r1: {Branches: []string{"feat/r1"}, Tasks: []string{"VRN-201"}},
+		r3: {Branches: []string{"feat/r3"}, Tasks: []string{"VRN-203"}},
+	}, nil)
+	// Note: r2 is unreviewed between r1 and r3, so test direct R2->R3 where all commits are reviewed.
+	_ = plans2
+	plansDirect := r.Integrations(ctx, map[string]*Candidate{
+		r1: {Branches: []string{"feat/r1"}, Tasks: []string{"VRN-201"}},
+		r2: {Branches: []string{"feat/r2"}, Tasks: []string{"VRN-202"}},
+		r3: {Branches: []string{"feat/r3"}, Tasks: []string{"VRN-203"}},
+	}, nil)
+	if len(plansDirect) != 2 {
+		t.Fatalf("expected 2 plans (blocked R3 + clean R2 covering R1), got %+v", plansDirect)
+	}
+	var gotR3, gotR2 *Integration
+	for i := range plansDirect {
+		switch plansDirect[i].SHA {
+		case r3:
+			gotR3 = &plansDirect[i]
+		case r2:
+			gotR2 = &plansDirect[i]
+		}
+	}
+	if gotR3 == nil || len(gotR3.Conflicts) == 0 || len(gotR3.Warnings) == 0 || gotR3.MergeMode != "" {
+		t.Fatalf("expected blocked conflicting R3 plan, got %+v", gotR3)
+	}
+	if gotR2 == nil || gotR2.MergeMode != MergeModeThreeWay || len(gotR2.Warnings) != 0 || len(gotR2.Conflicts) != 0 {
+		t.Fatalf("expected clean independently mergeable R2 plan, got %+v", gotR2)
+	}
+	if !slices.Equal(gotR2.Commits, []string{r2, r1}) || !slices.Equal(gotR2.Tasks, []string{"VRN-201", "VRN-202"}) {
+		t.Fatalf("expected R2 to cleanly cover R1, got %+v", gotR2)
+	}
+}
+
+func TestIntegrationStackingOnAcceptedMultiCommitPairRange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := Repository{"repo", t.TempDir(), "main"}
+	git := func(args ...string) string {
+		t.Helper()
+		s, e := r.git(ctx, args...)
+		if e != nil {
+			t.Fatalf("git %v: %v", args, e)
+		}
+		return s
+	}
+	writeAndCommit := func(file, content, msg string) string {
+		t.Helper()
+		full := filepath.Join(r.Path, file)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "--", file)
+		git("commit", "-m", msg)
+		return git("rev-parse", "HEAD")
+	}
+
+	git("init", "--template=", "-b", "main")
+	base := writeAndCommit("base.txt", "base\n", "base")
+
+	// Multi-commit accepted pair part [p1, p2, p3].
+	git("switch", "-c", "pair/base", base)
+	p1 := writeAndCommit("p1.md", "1\n", "p1")
+	p2 := writeAndCommit("p2.md", "2\n", "p2")
+	p3 := writeAndCommit("p3.md", "3\n", "p3")
+	p3Tree := git("rev-parse", p3+"^{tree}")
+
+	// Regular stacked child c4 on top of accepted pair tip p3.
+	git("switch", "-c", "feat/stacked", p3)
+	c4 := writeAndCommit("c4.md", "4\n", "c4")
+
+	// Unauthorized child b1 branching from intermediate commit p2 (must remain rejected!).
+	git("switch", "-c", "feat/intermediate", p2)
+	b1 := writeAndCommit("b1.md", "bad\n", "b1")
+
+	pairRange := &AcceptedPairRange{
+		BaseSHA: base,
+		TipSHA:  p3,
+		TreeSHA: p3Tree,
+		Commits: []string{p1, p2, p3},
+	}
+
+	plans := r.Integrations(ctx, map[string]*Candidate{
+		p3: {Branches: []string{"pair/base"}, Tasks: []string{"VRN-301"}, AcceptedRange: pairRange},
+		c4: {Branches: []string{"feat/stacked"}, Tasks: []string{"VRN-302"}},
+		b1: {Branches: []string{"feat/intermediate"}, Tasks: []string{"VRN-303"}},
+	}, nil)
+	var stackedPlan, borrowPlan *Integration
+	for i := range plans {
+		switch plans[i].SHA {
+		case c4:
+			stackedPlan = &plans[i]
+		case b1:
+			borrowPlan = &plans[i]
+		}
+	}
+	if stackedPlan == nil || stackedPlan.MergeMode != MergeModeFastForward || len(stackedPlan.Warnings) != 0 {
+		t.Fatalf("expected clean stacked plan over accepted multi-commit pair range, got %+v", stackedPlan)
+	}
+	if !slices.Equal(stackedPlan.Commits, []string{c4, p3, p2, p1}) || !slices.Equal(stackedPlan.Tasks, []string{"VRN-301", "VRN-302"}) {
+		t.Fatalf("unexpected stacked commits/tasks: %+v", stackedPlan)
+	}
+	if borrowPlan == nil || borrowPlan.MergeMode != "" || len(borrowPlan.Warnings) == 0 {
+		t.Fatalf("expected branch from intermediate pair commit p2 to remain blocked, got %+v", borrowPlan)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
 
@@ -23,6 +24,10 @@ func (a *Services) PairStart(ctx context.Context, req PairStartRequest) (PairSta
 		return PairStartResponse{}, err
 	}
 	repoKey, title, normPaths, holder, root, branch, baseSHA := prepared.RepoKey, prepared.Title, prepared.Paths, prepared.Holder, prepared.Root, prepared.Branch, prepared.BaseSHA
+	repo, ok := a.RepoForBranch(repoKey, a.ActiveBranch())
+	if !ok {
+		return PairStartResponse{}, problem("Репозиторий не подключен")
+	}
 
 	txCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -34,7 +39,7 @@ func (a *Services) PairStart(ctx context.Context, req PairStartRequest) (PairSta
 			return err
 		}
 		w := Work{txCtx, tx, a}
-		if err := w.checkPairStartScope(q, repoKey, root, branch, normPaths); err != nil {
+		if err := w.checkPairStartScope(q, repo, repoKey, root, branch, baseSHA, normPaths); err != nil {
 			return err
 		}
 
@@ -100,8 +105,8 @@ func (a *Services) PairStart(ctx context.Context, req PairStartRequest) (PairSta
 	return resp, nil
 }
 
-func (w Work) checkPairStartScope(q *dbgen.Queries, repoKey, root, branch string, paths []string) error {
-	if err := w.CheckOverlap(repoKey, "R1", paths, 0); err != nil {
+func (w Work) checkPairStartScope(q *dbgen.Queries, repo gitcheck.Repository, repoKey, root, branch, baseSHA string, paths []string) error {
+	if err := w.CheckOverlap(repoKey, "R1", paths, 0, schedule.RepoDerivedPaths(w.Context, schedule.Repo{Path: repo.Path, Branch: repo.Branch})...); err != nil {
 		return err
 	}
 	occ, occErr := q.PairFindActiveOccupation(w.Context, dbgen.PairFindActiveOccupationParams{
@@ -118,7 +123,7 @@ func (w Work) checkPairStartScope(q *dbgen.Queries, repoKey, root, branch string
 	if !errors.Is(occErr, pgx.ErrNoRows) {
 		return occErr
 	}
-	return nil
+	return w.checkPairPendingOutside(q, repo, "", "R1", "", baseSHA, paths, false)
 }
 
 func (a *Services) PairFinish(ctx context.Context, req PairFinishRequest) (PairFinishResponse, error) {
@@ -255,7 +260,7 @@ func (w Work) checkPairFinishCheckout(run dbgen.PairLockActiveRunRow, req PairFi
 	if err != nil {
 		return pairFinishCheckout{}, problem(err.Error())
 	}
-	if err := w.checkPairRangeProvenanceAndBlocked(repo, run, checked.Range); err != nil {
+	if err := w.checkPairRangeProvenanceAndBlocked(repo, run, checked.Range, allowedPaths); err != nil {
 		return pairFinishCheckout{}, err
 	}
 	diffStats, statsErr := repo.DiffStats(w.Context, run.BaseSha, checked.Range.TipSHA)

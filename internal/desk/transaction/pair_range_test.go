@@ -297,17 +297,25 @@ func TestPairFinishRejectsTamperedHistoryMergeForeignAndIntermediateScope(t *tes
 
 	// 5. Foreign / blocked commit from another task included in pair range -> rejected before acceptance.
 	wtOther, baseOther := addTestWorktree(t, repo.Path, "pair/other-task")
+	wtForeign, baseForeign := addTestWorktree(t, repo.Path, "pair/foreign")
 	sOther := startPairTestSession(t, f, "Other task", []string{"shared/"}, wtOther, "pair/other-task", baseOther)
 	otherC1 := commitFileInWorktree(t, wtOther, "shared/1.md", "1\n", "other 1")
 	otherTip := commitFileInWorktree(t, wtOther, "shared/2.md", "2\n", "other 2")
 	finOther := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
-		RunID: sOther.RunID, SHA: otherTip, Summary: "other finished", ChecksPassed: true,
+		RunID: sOther.RunID, SHA: otherTip, Summary: "other finished", ChecksPassed: true, AutoMerge: true,
 	}, opAuth)
 	if finOther.Code != http.StatusOK {
 		t.Fatalf("other finish: %d %s", finOther.Code, finOther.Body.String())
 	}
+	var resOther transaction.PairFinishResponse
+	if err := json.Unmarshal(finOther.Body.Bytes(), &resOther); err != nil {
+		t.Fatal(err)
+	}
+	if !resOther.Merged {
+		t.Fatalf("expected sOther auto-merge to succeed: %+v", resOther)
+	}
+	gitInDir(t, repo.Path, "branch", "-f", "main", otherTip)
 
-	wtForeign, baseForeign := addTestWorktree(t, repo.Path, "pair/foreign")
 	sForeign := startPairTestSession(t, f, "Foreign include", []string{"shared/"}, wtForeign, "pair/foreign", baseForeign)
 	// Fast-forward pair/foreign to include otherC1 (an intermediate commit of sOther's pair_result_range!) and add own commit.
 	gitInDir(t, wtForeign, "reset", "--hard", otherC1)
@@ -415,4 +423,99 @@ func TestPairFinishProtectedZoneIntermediateA3AndMainShift(t *testing.T) {
 		t.Fatalf("expected 403 on tainted multi-commit pair, got %d %s", taintRec.Code, taintRec.Body.String())
 	}
 	_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: sTaint.RunID}, opAuth)
+}
+
+func TestPairPendingOutsideBlocksOverlappingReviewAndAccepted(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
+
+	// 1. Unmerged review task (escalated pair on docs/adr/) blocks PairStart on overlapping path.
+	wtRev, baseRev := addTestWorktree(t, repo.Path, "pair/pending-review")
+	sRev := startPairTestSession(t, f, "Pending review", []string{"docs/adr/"}, wtRev, "pair/pending-review", baseRev)
+	revSHA := commitFileInWorktree(t, wtRev, "docs/adr/ADR-100.md", "# ADR\n", "add adr")
+	finRev := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
+		RunID: sRev.RunID, SHA: revSHA, Summary: "Escalated ADR", ChecksPassed: true,
+	}, opAuth)
+	if finRev.Code != http.StatusOK {
+		t.Fatalf("pending review finish: %d %s", finRev.Code, finRev.Body.String())
+	}
+
+	wtRevOverlap, baseRevOverlap := addTestWorktree(t, repo.Path, "pair/review-overlap")
+	recRevOverlap := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
+		Title: "Overlap review", Paths: []string{"docs/adr/ADR-101.md"}, Root: wtRevOverlap, Branch: "pair/review-overlap", BaseSHA: baseRevOverlap, Holder: "dev-op",
+	}, opAuth)
+	if recRevOverlap.Code != http.StatusBadRequest || !strings.Contains(recRevOverlap.Body.String(), "пересечение с "+sRev.TaskKey) {
+		t.Fatalf("expected PairStart overlap block with pending review %s, got %d %s", sRev.TaskKey, recRevOverlap.Code, recRevOverlap.Body.String())
+	}
+
+	// 2. Unmerged accepted pair touching area/a.md blocks PairStart on area/ and area/a.md,
+	//    allows PairStart on disjoint area/b.md, and allows PairStart stacked on top of accepted tip.
+	wtAcc, baseAcc := addTestWorktree(t, repo.Path, "pair/pending-accepted")
+	sAcc := startPairTestSession(t, f, "Pending accepted", []string{"area/"}, wtAcc, "pair/pending-accepted", baseAcc)
+	accSHA := commitFileInWorktree(t, wtAcc, "area/a.md", "a\n", "touch area/a")
+	finAcc := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
+		RunID: sAcc.RunID, SHA: accSHA, Summary: "Accepted unmerged", ChecksPassed: true, AutoMerge: false,
+	}, opAuth)
+	if finAcc.Code != http.StatusOK {
+		t.Fatalf("pending accepted finish: %d %s", finAcc.Code, finAcc.Body.String())
+	}
+
+	wtAccOverlap, baseAccOverlap := addTestWorktree(t, repo.Path, "pair/accepted-overlap")
+	recAccOverlap := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
+		Title: "Overlap accepted", Paths: []string{"area/a.md"}, Root: wtAccOverlap, Branch: "pair/accepted-overlap", BaseSHA: baseAccOverlap, Holder: "dev-op",
+	}, opAuth)
+	if recAccOverlap.Code != http.StatusBadRequest || !strings.Contains(recAccOverlap.Body.String(), "пересечение с "+sAcc.TaskKey) {
+		t.Fatalf("expected PairStart overlap block with pending accepted %s, got %d %s", sAcc.TaskKey, recAccOverlap.Code, recAccOverlap.Body.String())
+	}
+
+	// Disjoint file in the same directory passes because accepted parts narrow to actual changed files.
+	wtDisjoint, baseDisjoint := addTestWorktree(t, repo.Path, "pair/disjoint-file")
+	sDisjoint := startPairTestSession(t, f, "Disjoint file", []string{"area/b.md"}, wtDisjoint, "pair/disjoint-file", baseDisjoint)
+	_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: sDisjoint.RunID}, opAuth)
+
+	// Stacking directly on top of the accepted commit passes PendingOutside.
+	wtStacked := filepath.Join(t.TempDir(), "pair-stacked")
+	gitInDir(t, repo.Path, "worktree", "add", "-b", "pair/stacked-on-acc", wtStacked, accSHA)
+	if resolved, err := filepath.EvalSymlinks(wtStacked); err == nil {
+		wtStacked = resolved
+	}
+	sStacked := startPairTestSession(t, f, "Stacked on accepted", []string{"area/a.md"}, wtStacked, "pair/stacked-on-acc", accSHA)
+	stackedTip := commitFileInWorktree(t, wtStacked, "area/a.md", "a v2\n", "extend area/a")
+	finStacked := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
+		RunID: sStacked.RunID, SHA: stackedTip, Summary: "Stacked finish", ChecksPassed: true, AutoMerge: false,
+	}, opAuth)
+	if finStacked.Code != http.StatusOK {
+		t.Fatalf("expected stacked pair finish to succeed, got %d %s", finStacked.Code, finStacked.Body.String())
+	}
+
+	// 3. PairFinish blocks when another overlapping task enters review/accepted after PairStart.
+	wtFin, baseFin := addTestWorktree(t, repo.Path, "pair/finish-guard")
+	sFin := startPairTestSession(t, f, "Finish guard", []string{"race/"}, wtFin, "pair/finish-guard", baseFin)
+	finTip := commitFileInWorktree(t, wtFin, "race/item.md", "pair edit\n", "pair race edit")
+
+	// Start and submit a competing regular task on race/item.md after sFin started.
+	f.read(t)
+	otherID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Competing review"}, http.StatusOK)
+	f.post(t, Command{Action: "plan", Task: otherID, Rows: []Criteria{{Text: "Competing", Paths: []string{"race/item.md"}}}}, http.StatusOK)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[len(f.Tasks)-1].Request}, http.StatusOK)
+	wtComp, _ := addTestWorktree(t, repo.Path, "feat/competing-review")
+	compSHA := commitFileInWorktree(t, wtComp, "race/item.md", "competing\n", "competing edit")
+	var compReqID int64
+	if err := f.app.db.QueryRow(t.Context(),
+		`INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits)
+		 VALUES ($1::uuid, 1, 'R1', 'local', 'agent', 'competing-ref', jsonb_build_object($2::text, $3::text))
+		 RETURNING id`,
+		otherID, repo.Key, compSHA,
+	).Scan(&compReqID); err != nil || compReqID <= 0 {
+		t.Fatalf("insert competing review_request: id=%d err=%v", compReqID, err)
+	}
+
+	recFinBlocked := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
+		RunID: sFin.RunID, SHA: finTip, Summary: "Should be blocked", ChecksPassed: true,
+	}, opAuth)
+	if recFinBlocked.Code != http.StatusBadRequest || !strings.Contains(recFinBlocked.Body.String(), "пересечение с VRN-") {
+		t.Fatalf("expected PairFinish PendingOutside rejection, got %d %s", recFinBlocked.Code, recFinBlocked.Body.String())
+	}
+	_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: sFin.RunID}, opAuth)
 }
