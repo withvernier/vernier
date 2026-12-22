@@ -33,6 +33,7 @@ type ExternalDBOptions struct {
 	DatabaseURL        string
 	MaxConns           int
 	StatementTimeoutMS int
+	RemoteMode         bool
 }
 
 // ResolveDatabaseURL returns the first non-empty external DSN from explicit options,
@@ -109,7 +110,7 @@ func BuildExternalPoolConfig(opts ExternalDBOptions) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("некорректный DATABASE_URL (%s): %s", SanitizeDSN(dsn), SanitizeLogMessage(err.Error(), dsn))
 	}
-	if err := validateExternalPGTLS(dsn, cfg); err != nil {
+	if err := validateExternalPGTLS(dsn, cfg, opts.RemoteMode); err != nil {
 		return nil, err
 	}
 	if cfg.ConnConfig.RuntimeParams == nil {
@@ -126,8 +127,8 @@ func BuildExternalPoolConfig(opts ExternalDBOptions) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-func validateExternalPGTLS(dsn string, cfg *pgxpool.Config) error {
-	if !runtimeconfig.IsRemoteMode() || strings.TrimSpace(os.Getenv("VRN_DB_ALLOW_INSECURE_TLS")) == "1" {
+func validateExternalPGTLS(dsn string, cfg *pgxpool.Config, remoteMode bool) error {
+	if (!remoteMode && !runtimeconfig.IsRemoteMode()) || strings.TrimSpace(os.Getenv("VRN_DB_ALLOW_INSECURE_TLS")) == "1" {
 		return nil
 	}
 	if cfg == nil || cfg.ConnConfig == nil {

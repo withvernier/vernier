@@ -3,6 +3,8 @@ package prpublish
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"testing"
 )
@@ -138,5 +140,73 @@ func TestAEADSecretCipherRotationAndValidation(t *testing.T) {
 	}
 	if _, err := EncryptSecret(newKey, []byte("x"), SecretAAD{ActorID: "", Provider: "gitea", Host: "h"}); !errors.Is(err, ErrInvalidSecretAAD) {
 		t.Fatalf("empty AAD actor: got %v, want ErrInvalidSecretAAD", err)
+	}
+}
+
+func TestParseSecretCipherFromEnvFormatsAndRotation(t *testing.T) {
+	for _, empty := range []string{"", "   ", " , , "} {
+		if _, err := ParseSecretCipherFromEnv(empty); !errors.Is(err, ErrMissingMasterKey) {
+			t.Fatalf("ParseSecretCipherFromEnv(%q): got %v, want ErrMissingMasterKey", empty, err)
+		}
+	}
+
+	k1 := mustRandomSecretKey(t, "k1")
+	k2 := mustRandomSecretKey(t, "k2")
+	aad := SecretAAD{ActorID: "usr:alice", Provider: "github", Host: "github.com"}
+
+	// Bare hex key uses "default" key_id.
+	bareCipher, err := ParseSecretCipherFromEnv(hex.EncodeToString(k1.Key))
+	if err != nil {
+		t.Fatalf("ParseSecretCipherFromEnv bare hex: %v", err)
+	}
+	sealedBare, err := bareCipher.Encrypt([]byte("bare-secret"), aad)
+	if err != nil || sealedBare.KeyID != "default" {
+		t.Fatalf("bare Encrypt = (%+v, %v), want key_id=default", sealedBare, err)
+	}
+	if plain, err := bareCipher.Decrypt(sealedBare, aad); err != nil || string(plain) != "bare-secret" {
+		t.Fatalf("bare Decrypt = (%q, %v), want bare-secret", plain, err)
+	}
+
+	// Bare raw-URL base64 key also decodes cleanly.
+	b64Cipher, err := ParseSecretCipherFromEnv(base64.RawURLEncoding.EncodeToString(k1.Key))
+	if err != nil {
+		t.Fatalf("ParseSecretCipherFromEnv bare base64: %v", err)
+	}
+	if plain, err := b64Cipher.Decrypt(sealedBare, aad); err != nil || string(plain) != "bare-secret" {
+		t.Fatalf("base64 Decrypt = (%q, %v), want bare-secret", plain, err)
+	}
+
+	// Multi-key rotation: k2 (hex) active, k1 (base64) legacy.
+	oldSealed, err := EncryptSecret(k1, []byte("legacy-token"), aad)
+	if err != nil {
+		t.Fatalf("EncryptSecret k1: %v", err)
+	}
+	rotEnv := "k2:" + hex.EncodeToString(k2.Key) + ", k1:" + base64.StdEncoding.EncodeToString(k1.Key)
+	rotCipher, err := ParseSecretCipherFromEnv(rotEnv)
+	if err != nil {
+		t.Fatalf("ParseSecretCipherFromEnv rotation: %v", err)
+	}
+	if plain, err := rotCipher.Decrypt(oldSealed, aad); err != nil || string(plain) != "legacy-token" {
+		t.Fatalf("rotation decrypt legacy = (%q, %v), want legacy-token", plain, err)
+	}
+	newSealed, err := rotCipher.Encrypt([]byte("fresh-token"), aad)
+	if err != nil || newSealed.KeyID != "k2" {
+		t.Fatalf("rotation encrypt = (%+v, %v), want key_id=k2", newSealed, err)
+	}
+	if plain, err := rotCipher.Decrypt(newSealed, aad); err != nil || string(plain) != "fresh-token" {
+		t.Fatalf("rotation decrypt fresh = (%q, %v), want fresh-token", plain, err)
+	}
+
+	// Invalid entries are rejected.
+	badInputs := []string{
+		"k1:not-valid-key",
+		":" + hex.EncodeToString(k1.Key),
+		"k1:" + hex.EncodeToString(k1.Key) + ",k1:" + hex.EncodeToString(k2.Key),
+		"k1:" + hex.EncodeToString(k1.Key[:16]),
+	}
+	for _, bad := range badInputs {
+		if _, err := ParseSecretCipherFromEnv(bad); err == nil {
+			t.Fatalf("ParseSecretCipherFromEnv(%q) unexpectedly succeeded", bad)
+		}
 	}
 }

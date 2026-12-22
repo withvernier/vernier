@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/dbgen"
@@ -146,7 +147,9 @@ func (s *IdentityStore) ResolveSession(ctx context.Context, rawToken string) (de
 	if err != nil {
 		return deskkit.Principal{}, false, err
 	}
-	_ = q.IdentityTouchUserSession(ctx, row.TokenHash)
+	if err := q.IdentityTouchUserSession(ctx, row.TokenHash); err != nil {
+		log.Printf("auth: failed to touch user session: %v", err)
+	}
 	role := s.resolveActorProjectRole(ctx, q, row.ActorID)
 	return deskkit.Principal{
 		Role:        deskkit.RoleOperator,
@@ -158,17 +161,6 @@ func (s *IdentityStore) ResolveSession(ctx context.Context, rawToken string) (de
 		GitEmail:    row.ActorGitEmail,
 		ProjectRole: role,
 	}, true, nil
-}
-
-// TouchSession updates last_seen_at for an active session token.
-func (s *IdentityStore) TouchSession(ctx context.Context, rawToken string) error {
-	if s == nil || s.db == nil {
-		return ErrIdentityStoreUnavailable
-	}
-	if strings.TrimSpace(rawToken) == "" {
-		return nil
-	}
-	return dbgen.New(s.db).IdentityTouchUserSession(ctx, HashToken(strings.TrimSpace(rawToken)))
 }
 
 // RevokeSession marks the user session identified by rawToken as revoked.
@@ -246,7 +238,7 @@ func (s *IdentityStore) UpsertActorFromGitIdentity(
 		gitRow  dbgen.ActorGitIdentity
 		outRole string
 	)
-	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+	err := s.runSerializableTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		actorID := ""
 		existing, gErr := q.IdentityGetGitIdentityBySubject(ctx, dbgen.IdentityGetGitIdentityBySubjectParams{
@@ -399,25 +391,6 @@ func (s *IdentityStore) PrimaryGitIdentity(ctx context.Context, actorID string) 
 	return rows[0], true, nil
 }
 
-// SyncProjectMember upserts the project_member role for actorID in the active project.
-func (s *IdentityStore) SyncProjectMember(ctx context.Context, actorID, role, gitPerm string) (dbgen.ProjectMember, error) {
-	if s == nil || s.db == nil {
-		return dbgen.ProjectMember{}, ErrIdentityStoreUnavailable
-	}
-	normRole := normalizeProjectRole(role)
-	if normRole == "" {
-		return dbgen.ProjectMember{}, fmt.Errorf("%w: %q", ErrInvalidProjectRole, role)
-	}
-	now := s.currentTime()
-	return dbgen.New(s.db).IdentityUpsertProjectMember(ctx, dbgen.IdentityUpsertProjectMemberParams{
-		ProjectID:         s.currentProjectID(),
-		ActorID:           strings.TrimSpace(actorID),
-		Role:              normRole,
-		SyncedFromGitPerm: strings.TrimSpace(gitPerm),
-		SyncedAt:          &now,
-	})
-}
-
 // LogAudit appends a security fact attribution record to security_audit_log (ADR-0048 compliant).
 func (s *IdentityStore) LogAudit(ctx context.Context, actorID, action, targetType, targetID, outcome string, detail map[string]any) error {
 	if s == nil || s.db == nil {
@@ -441,6 +414,33 @@ func (s *IdentityStore) LogAudit(ctx context.Context, actorID, action, targetTyp
 		DetailJson: raw,
 	})
 	return err
+}
+
+func (s *IdentityStore) logAuditBestEffort(ctx context.Context, actorID, action, targetType, targetID, outcome string, detail map[string]any) {
+	if err := s.LogAudit(ctx, actorID, action, targetType, targetID, outcome, detail); err != nil {
+		log.Printf("auth: security audit log failed (action=%s target=%s): %v", action, targetType, err)
+	}
+}
+
+func isSerializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40001"
+}
+
+func (s *IdentityStore) runSerializableTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.Serializable}, fn)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isSerializationFailure(err) || attempt == maxAttempts-1 || ctx.Err() != nil {
+			return err
+		}
+	}
+	return lastErr
 }
 
 func (s *IdentityStore) resolveActorProjectRole(ctx context.Context, q *dbgen.Queries, actorID string) string {

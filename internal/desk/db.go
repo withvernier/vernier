@@ -89,6 +89,7 @@ type Options struct {
 	DatabaseURL   string
 	DBMaxConns    int
 	ContainerMode bool
+	RemoteMode    bool
 }
 
 func Open(ctx context.Context, root, path, branch string) (*App, error) {
@@ -163,7 +164,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		}
 		a.started = true
 	}
-	if err = connectAndInitializeDBWithOptions(a, ctx, root, project, databaseURL, opts.DBMaxConns); err != nil {
+	if err = connectAndInitializeDBWithOptions(a, ctx, root, project, databaseURL, opts.DBMaxConns, opts.RemoteMode); err != nil {
 		return nil, err
 	}
 	if err = a.mergeService().ReconcileMerges(ctx); err != nil {
@@ -299,15 +300,11 @@ func resolveDBStatementTimeoutMS() int {
 	return v
 }
 
-func resolveDBMaxConns() int32 {
-	return pgops.ResolveDBMaxConns(0, false)
-}
-
 func connectAndInitializeDB(a *App, ctx context.Context, root string, project bool) error {
-	return connectAndInitializeDBWithOptions(a, ctx, root, project, "", 0)
+	return connectAndInitializeDBWithOptions(a, ctx, root, project, "", 0, false)
 }
 
-func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string, project bool, databaseURL string, maxConns int) error {
+func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string, project bool, databaseURL string, maxConns int, remoteMode bool) error {
 	externalDB := strings.TrimSpace(databaseURL) != ""
 	var err error
 	if externalDB {
@@ -315,6 +312,7 @@ func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string,
 			DatabaseURL:        databaseURL,
 			MaxConns:           maxConns,
 			StatementTimeoutMS: resolveDBStatementTimeoutMS(),
+			RemoteMode:         remoteMode,
 		})
 		if err != nil {
 			return err

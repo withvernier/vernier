@@ -243,79 +243,194 @@ func (c *PRProviderClient) GetPRStatus(ctx context.Context, ref PRRef) (PRStatus
 	if err != nil {
 		return PRStatus{}, err
 	}
-	suffix := map[PRProvider]string{
-		PRProviderGitLab:    "/merge_requests/",
-		PRProviderBitbucket: "/pull-requests/",
-		PRProviderGitHub:    "/pulls/",
-		PRProviderGitea:     "/pulls/",
-	}[c.remote.Provider]
+	suffix := prStatusPathSuffix(c.remote.Provider)
 	var pr prWireResp
 	if err := c.doJSON(ctx, http.MethodGet, c.repoPath(suffix+idStr), nil, &pr); err != nil {
 		return PRStatus{}, err
 	}
-	approvals, ci, webURL := 0, "unknown", firstNonEmpty(pr.WebURL, pr.HTMLURL)
+	webURL := firstNonEmpty(pr.WebURL, pr.HTMLURL)
 	if len(pr.Links.Self) > 0 {
 		webURL = pr.Links.Self[0].Href
 	}
+	approvals, ci := c.fetchPRStatusDetails(ctx, idStr, pr)
+	return PRStatus{
+		Provider:  string(c.remote.Provider),
+		Number:    num,
+		State:     normalizePRState(pr.State, pr.Merged),
+		Approvals: approvals,
+		CIStatus:  ci,
+		WebURL:    webURL,
+		Title:     pr.Title,
+	}, nil
+}
+
+func prStatusPathSuffix(provider PRProvider) string {
+	switch provider {
+	case PRProviderGitLab:
+		return "/merge_requests/"
+	case PRProviderBitbucket:
+		return "/pull-requests/"
+	case PRProviderGitHub, PRProviderGitea:
+		return "/pulls/"
+	default:
+		return ""
+	}
+}
+
+func (c *PRProviderClient) fetchPRStatusDetails(ctx context.Context, idStr string, pr prWireResp) (int, string) {
 	switch c.remote.Provider {
 	case PRProviderGitLab:
-		if pr.HeadPipeline != nil {
-			ci = firstNonEmpty(prCIStatusMap[strings.ToLower(strings.TrimSpace(pr.HeadPipeline.Status))], "unknown")
-		}
-		var app struct {
-			ApprovedBy []json.RawMessage `json:"approved_by"`
-		}
-		_ = c.doJSON(ctx, http.MethodGet, c.repoPath("/merge_requests/"+idStr+"/approvals"), nil, &app)
-		approvals = len(app.ApprovedBy)
+		return c.getGitLabPRStatus(ctx, idStr, pr)
 	case PRProviderBitbucket:
-		for _, r := range pr.Reviewers {
-			if r.Approved || strings.EqualFold(r.Status, "APPROVED") {
-				approvals++
-			}
-		}
-		if sha := strings.TrimSpace(pr.FromRef.LatestCommit); sha != "" {
-			var builds struct{ Values []struct{ State string } }
-			if c.doJSON(ctx, http.MethodGet, "/rest/build-status/1.0/commits/"+url.PathEscape(sha), nil, &builds) == nil {
-				for _, b := range builds.Values {
-					if st := firstNonEmpty(prCIStatusMap[strings.ToLower(strings.TrimSpace(b.State))], "unknown"); st == "failed" || (st == "running" && ci != "failed") || (st == "success" && ci == "unknown") {
-						ci = st
-					}
-				}
-			}
-		}
+		return c.getBitbucketPRStatus(ctx, pr)
 	case PRProviderGitHub, PRProviderGitea:
-		var reviews []struct {
-			State string
-			User  struct {
-				Login    string `json:"login"`
-				Username string `json:"username"`
-			}
-		}
-		if c.doJSON(ctx, http.MethodGet, c.repoPath("/pulls/"+idStr+"/reviews"), nil, &reviews) == nil {
-			latest := make(map[string]string, len(reviews))
-			for _, rev := range reviews {
-				st := strings.ToUpper(strings.TrimSpace(rev.State))
-				if st == "APPROVED" || st == "CHANGES_REQUESTED" || st == "REQUEST_CHANGES" || st == "DISMISSED" {
-					user := strings.ToLower(firstNonEmpty(rev.User.Login, rev.User.Username))
-					if user != "" {
-						latest[user] = st
-					}
-				}
-			}
-			for _, st := range latest {
-				if st == "APPROVED" {
-					approvals++
-				}
-			}
-		}
-		if sha := strings.TrimSpace(pr.Head.SHA); sha != "" {
-			var combined struct{ State string }
-			if c.doJSON(ctx, http.MethodGet, c.repoPath("/commits/"+url.PathEscape(sha)+"/status"), nil, &combined) == nil {
-				ci = firstNonEmpty(prCIStatusMap[strings.ToLower(strings.TrimSpace(combined.State))], "unknown")
-			}
+		return c.getGitHubLikePRStatus(ctx, idStr, pr)
+	default:
+		return 0, "unknown"
+	}
+}
+
+func (c *PRProviderClient) getGitLabPRStatus(ctx context.Context, idStr string, pr prWireResp) (int, string) {
+	ci := "unknown"
+	if pr.HeadPipeline != nil {
+		ci = normalizeCIStatus(pr.HeadPipeline.Status)
+	}
+	var app struct {
+		ApprovedBy []json.RawMessage `json:"approved_by"`
+	}
+	_ = c.doJSON(ctx, http.MethodGet, c.repoPath("/merge_requests/"+idStr+"/approvals"), nil, &app)
+	return len(app.ApprovedBy), ci
+}
+
+func (c *PRProviderClient) getBitbucketPRStatus(ctx context.Context, pr prWireResp) (int, string) {
+	approvals := 0
+	for _, r := range pr.Reviewers {
+		if r.Approved || strings.EqualFold(r.Status, "APPROVED") {
+			approvals++
 		}
 	}
-	return PRStatus{Provider: string(c.remote.Provider), Number: num, State: normalizePRState(pr.State, pr.Merged), Approvals: approvals, CIStatus: ci, WebURL: webURL, Title: pr.Title}, nil
+	ci := "unknown"
+	sha := strings.TrimSpace(pr.FromRef.LatestCommit)
+	if sha == "" {
+		return approvals, ci
+	}
+	var builds struct{ Values []struct{ State string } }
+	if c.doJSON(ctx, http.MethodGet, "/rest/build-status/1.0/commits/"+url.PathEscape(sha), nil, &builds) != nil {
+		return approvals, ci
+	}
+	for _, b := range builds.Values {
+		ci = combineCIStatus(ci, normalizeCIStatus(b.State))
+	}
+	return approvals, ci
+}
+
+type githubLikeReviewWire struct {
+	State string
+	User  struct {
+		Login    string `json:"login"`
+		Username string `json:"username"`
+	}
+}
+
+func (c *PRProviderClient) getGitHubLikePRStatus(ctx context.Context, idStr string, pr prWireResp) (int, string) {
+	approvals := 0
+	var reviews []githubLikeReviewWire
+	if c.doJSON(ctx, http.MethodGet, c.repoPath("/pulls/"+idStr+"/reviews"), nil, &reviews) == nil {
+		approvals = countGitHubLikeApprovals(reviews)
+	}
+	ci := "unknown"
+	if sha := strings.TrimSpace(pr.Head.SHA); sha != "" {
+		var combined struct{ State string }
+		if c.doJSON(ctx, http.MethodGet, c.repoPath("/commits/"+url.PathEscape(sha)+"/status"), nil, &combined) == nil {
+			ci = normalizeCIStatus(combined.State)
+		}
+	}
+	return approvals, ci
+}
+
+func countGitHubLikeApprovals(reviews []githubLikeReviewWire) int {
+	latest := make(map[string]string, len(reviews))
+	for _, rev := range reviews {
+		st := strings.ToUpper(strings.TrimSpace(rev.State))
+		if st != "APPROVED" && st != "CHANGES_REQUESTED" && st != "REQUEST_CHANGES" && st != "DISMISSED" {
+			continue
+		}
+		if user := strings.ToLower(firstNonEmpty(rev.User.Login, rev.User.Username)); user != "" {
+			latest[user] = st
+		}
+	}
+	approvals := 0
+	for _, st := range latest {
+		if st == "APPROVED" {
+			approvals++
+		}
+	}
+	return approvals
+}
+
+func normalizeCIStatus(raw string) string {
+	return firstNonEmpty(prCIStatusMap[strings.ToLower(strings.TrimSpace(raw))], "unknown")
+}
+
+func combineCIStatus(current, next string) string {
+	if next == "failed" || (next == "running" && current != "failed") || (next == "success" && current == "unknown") {
+		return next
+	}
+	return current
+}
+
+type prCommentCollector struct {
+	out  []PRReviewComment
+	seen map[int64]bool
+}
+
+func newPRCommentCollector() *prCommentCollector {
+	return &prCommentCollector{
+		out:  make([]PRReviewComment, 0),
+		seen: make(map[int64]bool),
+	}
+}
+
+func (col *prCommentCollector) walk(n *prCommentWire, fp string, ln int) {
+	if n == nil || n.System || len(col.out) >= 200 || (n.ID != 0 && col.seen[n.ID]) {
+		return
+	}
+	col.seen[n.ID] = true
+	fp, ln = resolveCommentLocation(n, fp, ln)
+	created := n.CreatedAt
+	if created == "" && n.CreatedDate > 0 {
+		created = time.UnixMilli(n.CreatedDate).UTC().Format(time.RFC3339)
+	}
+	col.out = append(col.out, PRReviewComment{
+		CommentID: strconv.FormatInt(n.ID, 10),
+		Author:    firstNonEmpty(n.Author.Username, n.Author.Slug, n.Author.Name, n.Author.DisplayName, n.User.Login, n.User.Username),
+		FilePath:  fp,
+		Line:      ln,
+		Body:      firstNonEmpty(n.Body, n.Text),
+		CreatedAt: created,
+	})
+	for i := range n.Comments {
+		col.walk(&n.Comments[i], fp, ln)
+	}
+}
+
+func resolveCommentLocation(n *prCommentWire, fp string, ln int) (string, int) {
+	if n.Position != nil {
+		fp = firstNonEmpty(n.Position.NewPath, n.Position.OldPath)
+		ln = n.Position.NewLine
+		if ln == 0 {
+			ln = n.Position.OldLine
+		}
+		return fp, ln
+	}
+	fp = firstNonEmpty(fp, n.Path)
+	if ln == 0 {
+		ln = int(n.Line)
+	}
+	if ln == 0 {
+		ln = int(n.OriginalLine)
+	}
+	return fp, ln
 }
 
 // ListPRComments fetches reviewer comments and inline review notes for a PR/MR.
@@ -324,80 +439,83 @@ func (c *PRProviderClient) ListPRComments(ctx context.Context, ref PRRef) ([]PRR
 	if err != nil {
 		return nil, err
 	}
-	out, seen := make([]PRReviewComment, 0), make(map[int64]bool)
-	var walk func(n *prCommentWire, fp string, ln int)
-	walk = func(n *prCommentWire, fp string, ln int) {
-		if n == nil || n.System || len(out) >= 200 || (n.ID != 0 && seen[n.ID]) {
-			return
-		}
-		seen[n.ID] = true
-		if n.Position != nil {
-			if fp, ln = firstNonEmpty(n.Position.NewPath, n.Position.OldPath), n.Position.NewLine; ln == 0 {
-				ln = n.Position.OldLine
-			}
-		} else if fp = firstNonEmpty(fp, n.Path); ln == 0 {
-			if ln = int(n.Line); ln == 0 {
-				ln = int(n.OriginalLine)
-			}
-		}
-		created := n.CreatedAt
-		if created == "" && n.CreatedDate > 0 {
-			created = time.UnixMilli(n.CreatedDate).UTC().Format(time.RFC3339)
-		}
-		out = append(out, PRReviewComment{CommentID: strconv.FormatInt(n.ID, 10), Author: firstNonEmpty(n.Author.Username, n.Author.Slug, n.Author.Name, n.Author.DisplayName, n.User.Login, n.User.Username), FilePath: fp, Line: ln, Body: firstNonEmpty(n.Body, n.Text), CreatedAt: created})
-		for i := range n.Comments {
-			walk(&n.Comments[i], fp, ln)
-		}
-	}
+	col := newPRCommentCollector()
 	switch c.remote.Provider {
 	case PRProviderGitLab:
-		var discs []struct{ Notes []prCommentWire }
-		if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/merge_requests/"+idStr+"/discussions"), nil, &discs); err != nil {
-			return nil, err
-		}
-		for i := range discs {
-			for j := range discs[i].Notes {
-				walk(&discs[i].Notes[j], "", 0)
-			}
-		}
+		err = c.listGitLabPRComments(ctx, idStr, col)
 	case PRProviderBitbucket:
-		var resp struct {
-			Values []struct {
-				Action                 string
-				Comment, CommentAnchor *prCommentWire
-			}
-		}
-		if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/pull-requests/"+idStr+"/activities"), nil, &resp); err != nil {
-			return nil, err
-		}
-		for _, act := range resp.Values {
-			if strings.EqualFold(act.Action, "COMMENTED") && act.Comment != nil {
-				fp, ln := "", 0
-				if act.CommentAnchor != nil {
-					fp, ln = act.CommentAnchor.Path, int(act.CommentAnchor.Line)
-				}
-				walk(act.Comment, fp, ln)
-			}
-		}
+		err = c.listBitbucketPRComments(ctx, idStr, col)
 	case PRProviderGitHub:
-		var rev, iss []prCommentWire
-		if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/pulls/"+idStr+"/comments"), nil, &rev); err != nil {
-			return nil, err
-		}
-		_ = c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss)
-		for i, all := 0, append(rev, iss...); i < len(all); i++ {
-			walk(&all[i], "", 0)
-		}
+		err = c.listGitHubPRComments(ctx, idStr, col)
 	case PRProviderGitea:
-		var iss []prCommentWire
-		if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss); err != nil {
-			return nil, err
-		}
-		for i := range iss {
-			walk(&iss[i], "", 0)
+		err = c.listGiteaPRComments(ctx, idStr, col)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return col.out, nil
+}
+
+func (c *PRProviderClient) listGitLabPRComments(ctx context.Context, idStr string, col *prCommentCollector) error {
+	var discs []struct{ Notes []prCommentWire }
+	if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/merge_requests/"+idStr+"/discussions"), nil, &discs); err != nil {
+		return err
+	}
+	for i := range discs {
+		for j := range discs[i].Notes {
+			col.walk(&discs[i].Notes[j], "", 0)
 		}
 	}
-	return out, nil
+	return nil
+}
+
+func (c *PRProviderClient) listBitbucketPRComments(ctx context.Context, idStr string, col *prCommentCollector) error {
+	var resp struct {
+		Values []struct {
+			Action                 string
+			Comment, CommentAnchor *prCommentWire
+		}
+	}
+	if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/pull-requests/"+idStr+"/activities"), nil, &resp); err != nil {
+		return err
+	}
+	for _, act := range resp.Values {
+		if !strings.EqualFold(act.Action, "COMMENTED") || act.Comment == nil {
+			continue
+		}
+		fp, ln := "", 0
+		if act.CommentAnchor != nil {
+			fp, ln = act.CommentAnchor.Path, int(act.CommentAnchor.Line)
+		}
+		col.walk(act.Comment, fp, ln)
+	}
+	return nil
+}
+
+func (c *PRProviderClient) listGitHubPRComments(ctx context.Context, idStr string, col *prCommentCollector) error {
+	var rev, iss []prCommentWire
+	if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/pulls/"+idStr+"/comments"), nil, &rev); err != nil {
+		return err
+	}
+	_ = c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss)
+	for i := range rev {
+		col.walk(&rev[i], "", 0)
+	}
+	for i := range iss {
+		col.walk(&iss[i], "", 0)
+	}
+	return nil
+}
+
+func (c *PRProviderClient) listGiteaPRComments(ctx context.Context, idStr string, col *prCommentCollector) error {
+	var iss []prCommentWire
+	if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss); err != nil {
+		return err
+	}
+	for i := range iss {
+		col.walk(&iss[i], "", 0)
+	}
+	return nil
 }
 func normalizePRState(raw string, merged bool) string {
 	if merged {

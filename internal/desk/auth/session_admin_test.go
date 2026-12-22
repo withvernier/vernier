@@ -284,6 +284,34 @@ func verifyGitSecretsAEADCRUD(
 	if err := json.Unmarshal(getAfterDel.Body.Bytes(), &afterList); err != nil || len(afterList.Secrets) != 0 {
 		t.Fatalf("expected 0 git secrets after delete, got %+v (err=%v)", afterList.Secrets, err)
 	}
+
+	// Regression: custom self-hosted host stored directly without any security_audit_log entry
+	// must be returned via direct SELECT (IdentityListActorSecrets).
+	customSealed, err := prpublish.EncryptSecret(
+		prpublish.SecretKey{ID: "k1", Key: keyBytes},
+		[]byte("gitea_custom_host_token"),
+		prpublish.SecretAAD{ActorID: actorID, Provider: "gitea", Host: "git.custom-corp.internal"},
+	)
+	if err != nil {
+		t.Fatalf("EncryptSecret custom host: %v", err)
+	}
+	if _, err := dbgen.New(store.db).IdentityUpsertActorSecret(t.Context(), dbgen.IdentityUpsertActorSecretParams{
+		ActorID: actorID, Provider: "gitea", Host: "git.custom-corp.internal", ScopeKind: "pr_publish",
+		KeyID: customSealed.KeyID, Nonce: customSealed.Nonce, Ciphertext: customSealed.Ciphertext,
+	}); err != nil {
+		t.Fatalf("IdentityUpsertActorSecret custom host: %v", err)
+	}
+	getCustomRec := doCookieReq(http.MethodGet, "/api/auth/git-secrets", "", sessionCookie)
+	if getCustomRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/git-secrets custom host = %d body=%s", getCustomRec.Code, getCustomRec.Body.String())
+	}
+	var customList struct {
+		Secrets []ActorGitSecretSummary `json:"secrets"`
+	}
+	if err := json.Unmarshal(getCustomRec.Body.Bytes(), &customList); err != nil || len(customList.Secrets) != 1 ||
+		customList.Secrets[0].Provider != "gitea" || customList.Secrets[0].Host != "git.custom-corp.internal" {
+		t.Fatalf("expected custom host secret from direct SELECT without audit log, got %+v (err=%v)", customList.Secrets, err)
+	}
 }
 
 func TestNormalizeGitSecretTargetAliasesPRPublish(t *testing.T) {

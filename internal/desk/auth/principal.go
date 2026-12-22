@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -64,9 +65,13 @@ func (a *Credentials) EnsureAuth(root string) {
 		if root != "" {
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, OperatorTokenFileName)); err == nil {
 				a.operatorToken = tok
+			} else {
+				log.Printf("auth: failed to load or persist %s: %v", OperatorTokenFileName, err)
 			}
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, connectorTokenFileName)); err == nil {
 				a.connectorToken = tok
+			} else {
+				log.Printf("auth: failed to load or persist %s: %v", connectorTokenFileName, err)
 			}
 		}
 		if envAgent := strings.TrimSpace(os.Getenv(AgentTokenEnvVar)); envAgent != "" {
@@ -74,6 +79,8 @@ func (a *Credentials) EnsureAuth(root string) {
 		} else if root != "" {
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, AgentTokenFileName)); err == nil {
 				a.agentToken = tok
+			} else {
+				log.Printf("auth: failed to load or persist %s: %v", AgentTokenFileName, err)
 			}
 		}
 		if a.operatorToken == "" {
@@ -260,7 +267,10 @@ func (a *Credentials) resolveBearerPrincipal(r *http.Request) (deskkit.Principal
 		return deskkit.Principal{Role: RoleConnector, ID: "connector:token"}, true
 	}
 	if store := a.IdentityStore(); store != nil && IsScopedAPIToken(tok) {
-		if p, found, err := store.ResolveAPIToken(r.Context(), tok, r.Method, r.URL.Path); err == nil && found {
+		p, found, err := store.ResolveAPIToken(r.Context(), tok, r.Method, r.URL.Path)
+		if err != nil {
+			log.Printf("auth: failed to resolve api token: %v", err)
+		} else if found {
 			return p, true
 		}
 	}
@@ -298,7 +308,11 @@ func (a *Credentials) resolveUserSessionPrincipal(r *http.Request, path string) 
 		return deskkit.Principal{}, false
 	}
 	p, found, err := store.ResolveSession(r.Context(), c.Value)
-	if err != nil || !found {
+	if err != nil {
+		log.Printf("auth: failed to resolve user session: %v", err)
+		return deskkit.Principal{}, false
+	}
+	if !found {
 		return deskkit.Principal{}, false
 	}
 	return p, true

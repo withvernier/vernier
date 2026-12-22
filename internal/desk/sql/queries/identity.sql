@@ -103,6 +103,12 @@ JOIN actor a ON a.id = pm.actor_id
 WHERE pm.project_id = $1
 ORDER BY pm.created_at ASC, pm.actor_id ASC;
 
+-- name: IdentityCountProjectAdmins :one
+SELECT count(*)
+FROM project_member
+WHERE project_id = $1
+  AND role = 'admin';
+
 -- name: IdentityDeleteProjectMember :exec
 DELETE FROM project_member
 WHERE project_id = $1
@@ -134,7 +140,8 @@ WHERE s.token_hash = $1
 UPDATE user_session
 SET last_seen_at = now()
 WHERE token_hash = $1
-  AND revoked_at IS NULL;
+  AND revoked_at IS NULL
+  AND (last_seen_at IS NULL OR last_seen_at < now() - interval '1 minute');
 
 -- name: IdentityRevokeUserSession :exec
 UPDATE user_session
@@ -166,7 +173,8 @@ RETURNING id, prefix, token_hash, actor_id, role, project_ids, scopes, label, ex
 -- name: IdentityGetActiveAPITokenByHash :one
 SELECT t.id, t.prefix, t.token_hash, t.actor_id, t.role, t.project_ids, t.scopes,
        t.label, t.expires_at, t.revoked_at, t.last_used_at, t.created_at,
-       a.kind AS actor_kind, a.display_name AS actor_display_name
+       a.kind AS actor_kind, a.display_name AS actor_display_name,
+       a.avatar_url AS actor_avatar_url, a.git_name AS actor_git_name, a.git_email AS actor_git_email
 FROM api_token t
 JOIN actor a ON a.id = t.actor_id
 WHERE t.token_hash = $1
@@ -184,7 +192,8 @@ ORDER BY created_at DESC, id DESC;
 UPDATE api_token
 SET last_used_at = now()
 WHERE id = $1
-  AND revoked_at IS NULL;
+  AND revoked_at IS NULL
+  AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');
 
 -- name: IdentityRevokeAPIToken :exec
 UPDATE api_token
@@ -221,6 +230,12 @@ WHERE actor_id = $1
   AND provider = $2
   AND host = $3
   AND scope_kind = $4;
+
+-- name: IdentityListActorSecrets :many
+SELECT provider, host, scope_kind, expires_at, updated_at
+FROM actor_encrypted_secret
+WHERE actor_id = $1
+ORDER BY provider, host, scope_kind;
 
 -- name: IdentityDeleteActorSecret :exec
 DELETE FROM actor_encrypted_secret
