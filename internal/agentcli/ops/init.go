@@ -56,8 +56,19 @@ type InitAction struct {
 }
 
 const (
-	GitHookBeginMarker = "# BEGIN vernier managed hook"
-	gitHookEndMarker   = "# END vernier managed hook"
+	GitHookBeginMarker         = "# BEGIN vernier managed hook"
+	gitHookEndMarker           = "# END vernier managed hook"
+	gitPrePushStdinBeginMarker = "# BEGIN vernier managed pre-push stdin"
+	gitPrePushStdinEndMarker   = "# END vernier managed pre-push stdin"
+	prePushStdinPreamble       = gitPrePushStdinBeginMarker + `
+_vrn_pre_push_stdin=""
+if [ ! -t 0 ]; then
+  _vrn_pre_push_stdin="$(mktemp "${TMPDIR:-/tmp}/vrn-pre-push.XXXXXX")" || exit 1
+  trap 'rm -f "$_vrn_pre_push_stdin"' EXIT HUP INT TERM
+  cat > "$_vrn_pre_push_stdin"
+  exec < "$_vrn_pre_push_stdin"
+fi
+` + gitPrePushStdinEndMarker
 )
 
 // RunInit initializes OpenSpec, harness hooks, checks starter, ignore rules, and optional port marker.
@@ -233,6 +244,21 @@ func resolveGitHooksDir(ctx context.Context, root string) (string, error) {
 }
 
 func managedGitHookBlock(event string) string {
+	if event == "pre_push" {
+		return fmt.Sprintf(`%s
+if [ -n "${_vrn_pre_push_stdin:-}" ] && [ -r "$_vrn_pre_push_stdin" ]; then
+  if command -v vrn >/dev/null 2>&1; then
+    vrn hook --harness git --event pre_push < "$_vrn_pre_push_stdin" || exit $?
+  elif [ -x ./bin/vrn ]; then
+    ./bin/vrn hook --harness git --event pre_push < "$_vrn_pre_push_stdin" || exit $?
+  fi
+elif command -v vrn >/dev/null 2>&1; then
+  vrn hook --harness git --event pre_push || exit $?
+elif [ -x ./bin/vrn ]; then
+  ./bin/vrn hook --harness git --event pre_push || exit $?
+fi
+%s`, GitHookBeginMarker, gitHookEndMarker)
+	}
 	return fmt.Sprintf(`%s
 if command -v vrn >/dev/null 2>&1; then
   vrn hook --harness git --event %s || exit $?
@@ -240,6 +266,56 @@ elif [ -x ./bin/vrn ]; then
   ./bin/vrn hook --harness git --event %s || exit $?
 fi
 %s`, GitHookBeginMarker, event, event, gitHookEndMarker)
+}
+
+func replaceManagedBlock(text, beginMarker, endMarker, replacement string) (string, bool) {
+	if i := strings.Index(text, beginMarker); i >= 0 {
+		if j := strings.Index(text[i:], endMarker); j >= 0 {
+			return text[:i] + replacement + text[i+j+len(endMarker):], true
+		}
+	}
+	return text, false
+}
+
+func isPOSIXShellShebang(text string) (hasShebang, compatible bool) {
+	first, _, _ := strings.Cut(text, "\n")
+	if !strings.HasPrefix(first, "#!") {
+		return false, true
+	}
+	f := strings.Fields(first[2:])
+	return true, len(f) > 0 && (f[0] == "/bin/sh" || f[0] == "/bin/bash" ||
+		(f[0] == "/usr/bin/env" && len(f) >= 2 && (f[1] == "sh" || f[1] == "bash")))
+}
+
+func hasForeignHookCode(text string) bool {
+	for _, m := range [][2]string{{GitHookBeginMarker, gitHookEndMarker}, {gitPrePushStdinBeginMarker, gitPrePushStdinEndMarker}} {
+		for next, ok := replaceManagedBlock(text, m[0], m[1], ""); ok; next, ok = replaceManagedBlock(text, m[0], m[1], "") {
+			text = next
+		}
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
+			return true
+		}
+	}
+	return false
+}
+
+func mergePrePushStdinPreamble(text string) string {
+	hasShebang, ok := isPOSIXShellShebang(text)
+	if !ok || !hasForeignHookCode(text) {
+		return text
+	}
+	if updated, replaced := replaceManagedBlock(text, gitPrePushStdinBeginMarker, gitPrePushStdinEndMarker, prePushStdinPreamble); replaced {
+		return updated
+	}
+	if hasShebang {
+		if head, rest, found := strings.Cut(text, "\n"); found {
+			return head + "\n" + prePushStdinPreamble + "\n" + rest
+		}
+		return text + "\n" + prePushStdinPreamble + "\n"
+	}
+	return prePushStdinPreamble + "\n" + text
 }
 
 func planOrMergeGitHook(hooksDir, hookName, event string, dryRun bool) (InitAction, error) {
@@ -250,56 +326,44 @@ func planOrMergeGitHook(hooksDir, hookName, event string, dryRun bool) (InitActi
 	}
 	block := managedGitHookBlock(event)
 
-	info, err := os.Lstat(full)
-	existed := true
 	var existing []byte
 	var existingMode os.FileMode
-	if errors.Is(err, os.ErrNotExist) {
+	existed := true
+	switch info, err := os.Lstat(full); {
+	case errors.Is(err, os.ErrNotExist):
 		existed = false
-	} else if err != nil {
+	case err != nil:
 		return InitAction{}, err
-	} else if !info.Mode().IsRegular() {
+	case !info.Mode().IsRegular():
 		return InitAction{Path: displayPath, Action: "skip_conflict", Reason: "путь занят не обычным файлом"}, nil
-	} else {
+	default:
 		existingMode = info.Mode()
-		existing, err = os.ReadFile(full)
-		if err != nil {
+		if existing, err = os.ReadFile(full); err != nil {
 			return InitAction{}, err
 		}
 	}
 
-	var updated string
-	if !existed {
-		updated = "#!/bin/sh\n" + block + "\n"
-	} else {
+	updated, action := "#!/bin/sh\n"+block+"\n", "create"
+	if existed {
+		action = "merge"
 		origText := string(existing)
-		beginIdx := strings.Index(origText, GitHookBeginMarker)
-		endIdx := -1
-		if beginIdx >= 0 {
-			if relEnd := strings.Index(origText[beginIdx:], gitHookEndMarker); relEnd >= 0 {
-				endIdx = beginIdx + relEnd + len(gitHookEndMarker)
-			}
-		}
-		if beginIdx >= 0 && endIdx > beginIdx {
-			updated = origText[:beginIdx] + block + origText[endIdx:]
-		} else {
+		var replaced bool
+		if updated, replaced = replaceManagedBlock(origText, GitHookBeginMarker, gitHookEndMarker, block); !replaced {
 			updated = origText
-			if len(updated) > 0 && !strings.HasSuffix(updated, "\n") {
+			if updated != "" && !strings.HasSuffix(updated, "\n") {
 				updated += "\n"
 			}
-			if len(updated) > 0 && !strings.HasSuffix(updated, "\n\n") {
+			if updated != "" && !strings.HasSuffix(updated, "\n\n") {
 				updated += "\n"
 			}
 			updated += block + "\n"
 		}
+		if event == "pre_push" {
+			updated = mergePrePushStdinPreamble(updated)
+		}
 		if updated == origText && existingMode&0o111 != 0 {
 			return InitAction{Path: displayPath, Action: "unchanged"}, nil
 		}
-	}
-
-	action := "merge"
-	if !existed {
-		action = "create"
 	}
 	if !dryRun {
 		if err := AtomicWriteFile(full, []byte(updated), 0o755); err != nil {
