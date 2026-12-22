@@ -32,9 +32,17 @@ bunMock?.module("@base-ui/utils/useIsoLayoutEffect", () => ({
 
 import type { Integration } from "@/api/generated/model";
 import type { DeskInboxItem, DeskTaskItem } from "@/api/use-desk-data";
+import { decisionKey } from "@/features/task-timeline/decision";
 import { t } from "@/lib/i18n";
-import { buildStreamEntities, type StreamEntity } from "@/lib/stream-items";
-import { DeskDecisionDialogs } from "./desk-decision-dialogs";
+import {
+  buildStreamEntities,
+  reuseUnchangedEntities,
+  type StreamEntity,
+} from "@/lib/stream-items";
+import {
+  DeskDecisionDialogs,
+  resolveDeskApprovalTarget,
+} from "./desk-decision-dialogs";
 import type { SlidingDeskProps } from "./desk-props";
 import {
   approveButtonLabel,
@@ -46,6 +54,8 @@ import type { SlidingDeskState } from "./use-sliding-desk";
 const SHA_HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_R1 = "1111111111111111111111111111111111111111";
 const SHA_R2 = "2222222222222222222222222222222222222222";
+const SHA_R2_NEXT = "3333333333333333333333333333333333333333";
+const SHA_R3 = "4444444444444444444444444444444444444444";
 const SHA_HEAD_OTHER = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 function makeTask(overrides: Partial<DeskTaskItem> = {}): DeskTaskItem {
@@ -135,6 +145,71 @@ function captureHook<T>(run: () => T): T {
   );
   if (value === undefined) throw new Error("Hook did not return");
   return value;
+}
+
+function makePartMerge(part: string, sha: string, id = `merge-${part}`) {
+  return makeMergeInboxItem(id, { source: `feat/vrn-969-${part}`, sha });
+}
+
+type DecideCall = {
+  items: DeskInboxItem[];
+  decision: "approved" | "returned";
+  reason?: string;
+  options?: { cleanupWorktree?: boolean };
+};
+
+async function renderApproveDialog(
+  root: Root,
+  dom: JSDOM,
+  entities: StreamEntity[],
+  confirmedEntity: StreamEntity,
+  confirmCalls: DecideCall[],
+) {
+  const noop = () => {};
+  const props = {
+    entities,
+    isMutating: false,
+    isTaskMerging: false,
+    mergingTaskKeys: new Set<string>(),
+    onDecide: (
+      items: DeskInboxItem[],
+      decision: "approved" | "returned",
+      reason?: string,
+      options?: { cleanupWorktree?: boolean },
+    ) => confirmCalls.push({ items, decision, reason, options }),
+  } as unknown as SlidingDeskProps;
+  const state = {
+    returnTargetCode: null,
+    setReturnTargetCode: noop,
+    returnReason: "",
+    setReturnReason: noop,
+    returnEntity: undefined,
+    returnRemarks: [],
+    handleReturnSubmit: noop,
+    approveConfirmTarget: {
+      entity: confirmedEntity,
+      reasons: ["High risk confirmation"],
+    },
+    setApproveConfirmTarget: noop,
+    isCleanupWorktree: (code: string) => code === "VRN-969",
+    closeTargetCode: null,
+    setCloseTargetCode: noop,
+    closeReason: "",
+    setCloseReason: noop,
+    closeEntity: undefined,
+    handleCloseSubmit: noop,
+  } as unknown as SlidingDeskState;
+  await React.act(async () => {
+    root.render(React.createElement(DeskDecisionDialogs, { props, state }));
+  });
+  return {
+    descText:
+      dom.window.document.querySelector('[data-slot="dialog-description"]')
+        ?.textContent ?? "",
+    confirmBtn: dom.window.document.querySelector(
+      '[data-approve-confirm="true"]',
+    ) as HTMLButtonElement | null,
+  };
 }
 
 function createDomEnv() {
@@ -265,8 +340,16 @@ describe("multi-part merge batching on task cards", () => {
     });
 
     const incompatibleCases: Array<Partial<Integration>> = [
-      { source: "feat/vrn-969-r2", sha: SHA_R2, warnings: ["Branch is behind"] },
-      { source: "feat/vrn-969-r2", sha: SHA_R2, conflicts: ["web/src/app.tsx"] },
+      {
+        source: "feat/vrn-969-r2",
+        sha: SHA_R2,
+        warnings: ["Branch is behind"],
+      },
+      {
+        source: "feat/vrn-969-r2",
+        sha: SHA_R2,
+        conflicts: ["web/src/app.tsx"],
+      },
       { source: "feat/vrn-969-r2", sha: SHA_R2, targetHead: SHA_HEAD_OTHER },
       { source: "feat/vrn-969-r2", sha: SHA_R2, batchCompatible: false },
       { source: "feat/vrn-969-r2", sha: SHA_R2, updateCheckout: true },
@@ -345,57 +428,16 @@ describe("multi-part merge batching on task cards", () => {
     }
 
     env = createDomEnv();
-    const confirmCalls: Array<{
-      items: DeskInboxItem[];
-      decision: "approved" | "returned";
-      reason?: string;
-      options?: { cleanupWorktree?: boolean };
-    }> = [];
+    const confirmCalls: DecideCall[] = [];
     const highRiskEntity: StreamEntity = { ...entity, risk: "high" };
-    const props = {
-      entities: [highRiskEntity],
-      isMutating: false,
-      isTaskMerging: false,
-      mergingTaskKeys: new Set<string>(),
-      onDecide: (
-        items: DeskInboxItem[],
-        decision: "approved" | "returned",
-        reason?: string,
-        options?: { cleanupWorktree?: boolean },
-      ) => {
-        confirmCalls.push({ items, decision, reason, options });
-      },
-    } as unknown as SlidingDeskProps;
-    const state = {
-      returnTargetCode: null,
-      setReturnTargetCode: () => {},
-      returnReason: "",
-      setReturnReason: () => {},
-      returnEntity: undefined,
-      returnRemarks: [],
-      handleReturnSubmit: () => {},
-      approveConfirmTarget: {
-        entity: highRiskEntity,
-        reasons: ["High risk confirmation"],
-      },
-      setApproveConfirmTarget: () => {},
-      isCleanupWorktree: (code: string) => code === "VRN-969",
-      closeTargetCode: null,
-      setCloseTargetCode: () => {},
-      closeReason: "",
-      setCloseReason: () => {},
-      closeEntity: undefined,
-      handleCloseSubmit: () => {},
-    } as unknown as SlidingDeskState;
-
     root = createRoot(env.container);
-    await React.act(async () => {
-      root?.render(React.createElement(DeskDecisionDialogs, { props, state }));
-    });
-
-    const confirmBtn = env.dom.window.document.querySelector(
-      '[data-approve-confirm="true"]',
-    ) as HTMLButtonElement | null;
+    const { confirmBtn } = await renderApproveDialog(
+      root,
+      env.dom,
+      [highRiskEntity],
+      highRiskEntity,
+      confirmCalls,
+    );
     expect(confirmBtn).not.toBeNull();
     await React.act(async () => {
       confirmBtn?.click();
@@ -408,5 +450,109 @@ describe("multi-part merge batching on task cards", () => {
       reason: undefined,
       options: { cleanupWorktree: true },
     });
+  });
+
+  it("blocks DeskApproveDialog confirmation when R2 SHA changes, R3 is added, or R2 disappears while dialog is open", async () => {
+    const task = makeTask({ risk: "high" });
+    const mergeR1 = makePartMerge("r1", SHA_R1);
+    const mergeR2 = makePartMerge("r2", SHA_R2);
+    const [original] = buildStreamEntities([task], [mergeR1, mergeR2], []);
+    const confirm = { entity: original, reasons: ["High risk confirmation"] };
+    const driftBatches: DeskInboxItem[][] = [
+      [mergeR1, makePartMerge("r2", SHA_R2_NEXT)],
+      [mergeR1, mergeR2, makePartMerge("r3", SHA_R3)],
+      [mergeR1],
+      [mergeR2, mergeR1],
+      [mergeR1, makePartMerge("r2", SHA_R2, "merge-r2-renamed")],
+    ];
+
+    env = createDomEnv();
+    root = createRoot(env.container);
+    for (const items of driftBatches) {
+      const updated = reuseUnchangedEntities(
+        [original],
+        buildStreamEntities([task], items, []),
+      );
+      expect(decisionKey(updated[0])).not.toBe(decisionKey(original));
+      expect(resolveDeskApprovalTarget(updated, confirm)).toBeUndefined();
+
+      const confirmCalls: DecideCall[] = [];
+      const { descText, confirmBtn } = await renderApproveDialog(
+        root,
+        env.dom,
+        updated,
+        original,
+        confirmCalls,
+      );
+      expect(descText).toBe(t("sheet.confirmApproveChanged"));
+      expect(confirmBtn?.disabled).toBe(true);
+      await React.act(async () => {
+        confirmBtn?.click();
+      });
+      expect(confirmCalls).toHaveLength(0);
+    }
+  });
+
+  it("keeps DeskApproveDialog confirmable when an unrelated task updates in state", async () => {
+    const task = makeTask({ risk: "high" });
+    const otherTask = makeTask({
+      id: "task-vrn-970",
+      code: "VRN-970",
+      number: 970,
+      title: "Unrelated task",
+      branch: "feat/vrn-970-r1",
+    });
+    const mergeR1 = makePartMerge("r1", SHA_R1);
+    const mergeR2 = makePartMerge("r2", SHA_R2);
+    const makeOther = (sha: string, title: string) =>
+      makeMergeInboxItem(
+        "merge-other-1",
+        { source: "feat/vrn-970-r1", sha, tasks: ["VRN-970"] },
+        { task: "VRN-970", title },
+      );
+
+    const initialEntities = buildStreamEntities(
+      [task, otherTask],
+      [mergeR1, mergeR2, makeOther(SHA_R1, "Unrelated task")],
+      [],
+    );
+    const original = initialEntities.find((e) => e.code === "VRN-969")!;
+    const nextEntities = reuseUnchangedEntities(
+      initialEntities,
+      buildStreamEntities(
+        [task, { ...otherTask, title: "Unrelated task updated" }],
+        [mergeR1, mergeR2, makeOther(SHA_R3, "Unrelated task updated")],
+        [],
+      ),
+    );
+    const refreshed = nextEntities.find((e) => e.code === "VRN-969")!;
+    const confirm = { entity: original, reasons: ["High risk confirmation"] };
+
+    expect(decisionKey(refreshed)).toBe(decisionKey(original));
+    expect(resolveDeskApprovalTarget(nextEntities, confirm)).toBe(refreshed);
+
+    env = createDomEnv();
+    const confirmCalls: DecideCall[] = [];
+    root = createRoot(env.container);
+    const { descText, confirmBtn } = await renderApproveDialog(
+      root,
+      env.dom,
+      nextEntities,
+      original,
+      confirmCalls,
+    );
+    expect(descText).toBe(t("sheet.confirmApproveDesc"));
+    expect(confirmBtn?.disabled).toBe(false);
+    await React.act(async () => {
+      confirmBtn?.click();
+    });
+    expect(confirmCalls).toEqual([
+      {
+        items: [mergeR1, mergeR2],
+        decision: "approved",
+        reason: undefined,
+        options: { cleanupWorktree: true },
+      },
+    ]);
   });
 });
