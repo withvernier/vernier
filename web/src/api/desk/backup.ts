@@ -89,19 +89,19 @@ async function readBackupErrorMessage(
   return res.statusText || `${fallback} (HTTP ${res.status})`;
 }
 
+const BLOB_REVOKE_DELAY_MS = 60_000;
+
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  // Defer revocation so WebKit/WKWebView finishes reading the blob URL asynchronously.
+  globalThis.setTimeout(() => URL.revokeObjectURL(objectUrl), BLOB_REVOKE_DELAY_MS);
 }
 
 export async function exportBackupArchive(

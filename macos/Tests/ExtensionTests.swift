@@ -190,6 +190,21 @@ private func customTaskPrefixes(_ group: VernierGroup) throws {
     precondition(LiveAgentCommand.workspaceID(MenuQueueItem(code: "RINT-42", title: "Custom", subtitle: "R2 · #9")) == "RINT-42:R2:9")
     precondition(VernierProjectWindowController.openTaskCommand(12) == "open:VRN-12")
     precondition(VernierProjectWindowController.openTaskCommand(42, prefix: "RINT") == "open:RINT-42")
+    precondition(VernierDownloadPolicy.shouldAllowDownload(scheme: "blob", isActiveDeskOrigin: false, isTrustedSource: true))
+    precondition(VernierDownloadPolicy.shouldAllowDownload(scheme: "http", isActiveDeskOrigin: true, isTrustedSource: true))
+    precondition(!VernierDownloadPolicy.shouldAllowDownload(scheme: "blob", isActiveDeskOrigin: false, isTrustedSource: false))
+    precondition(!VernierDownloadPolicy.shouldAllowDownload(scheme: "https", isActiveDeskOrigin: false, isTrustedSource: true))
+    precondition(VernierDownloadPolicy.sanitizedFilename("vernier-backup-20261222.vrnbak") == "vernier-backup-20261222.vrnbak")
+    precondition(VernierDownloadPolicy.sanitizedFilename("../evil/backup.vrnbak") == "backup.vrnbak")
+    precondition(VernierDownloadPolicy.sanitizedFilename("..") == VernierDownloadPolicy.defaultFilename)
+    precondition(VernierDownloadPolicy.sanitizedFilename(".hidden") == VernierDownloadPolicy.defaultFilename)
+    let dlDir = group.root.appendingPathComponent("downloads-test", isDirectory: true)
+    try FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
+    let firstDest = VernierDownloadPolicy.uniqueDestinationURL(in: dlDir, filename: "backup.vrnbak")
+    precondition(firstDest.lastPathComponent == "backup.vrnbak")
+    try Data([1]).write(to: firstDest)
+    let secondDest = VernierDownloadPolicy.uniqueDestinationURL(in: dlDir, filename: "backup.vrnbak")
+    precondition(secondDest.lastPathComponent == "backup-2.vrnbak")
     #endif
 }
 

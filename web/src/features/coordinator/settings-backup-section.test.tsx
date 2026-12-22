@@ -183,8 +183,10 @@ describe("SettingsBackupSection UI flows", () => {
 
     const createdUrls: string[] = [];
     const revokedUrls: string[] = [];
+    const scheduledTimeouts: Array<{ fn: () => void; delay: number }> = [];
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
+    const origSetTimeout = globalThis.setTimeout;
     URL.createObjectURL = (() => {
       const next = "blob:http://127.0.0.1:8791/mock-backup-1";
       createdUrls.push(next);
@@ -193,6 +195,12 @@ describe("SettingsBackupSection UI flows", () => {
     URL.revokeObjectURL = ((url: string) => {
       revokedUrls.push(url);
     }) as typeof URL.revokeObjectURL;
+    globalThis.setTimeout = ((fn: TimerHandler, delay?: number) => {
+      if (typeof fn === "function") {
+        scheduledTimeouts.push({ fn: fn as () => void, delay: Number(delay ?? 0) });
+      }
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout;
 
     const harness = await mountSection(<SettingsBackupSection enabled />, fetchMock);
     const downloads: Array<{ href: string; download: string }> = [];
@@ -221,6 +229,11 @@ describe("SettingsBackupSection UI flows", () => {
       ).toBe("1");
 
       expect(createdUrls).toEqual(["blob:http://127.0.0.1:8791/mock-backup-1"]);
+      expect(revokedUrls).toEqual([]);
+      expect(scheduledTimeouts.some((t) => t.delay >= 60_000)).toBe(true);
+      for (const timer of scheduledTimeouts) {
+        timer.fn();
+      }
       expect(revokedUrls).toEqual(["blob:http://127.0.0.1:8791/mock-backup-1"]);
       expect(downloads).toEqual([
         {
@@ -238,6 +251,7 @@ describe("SettingsBackupSection UI flows", () => {
       harness.dom.window.HTMLAnchorElement.prototype.click = origAnchorClick;
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
+      globalThis.setTimeout = origSetTimeout;
       await harness.unmount();
     }
   });
