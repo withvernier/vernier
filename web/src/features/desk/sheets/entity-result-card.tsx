@@ -12,6 +12,7 @@ import type { MockDiffFile } from "@/data/mock-desk-types";
 import { buildRawDiffFiles } from "@/features/stream/stream-diff-data";
 import {
   collectEntityDiffTargets,
+  matchFocusTarget,
   type DiffFocusTarget,
 } from "@/features/stream/stream-diff-pane";
 import { currentProof, summarizeProof } from "@/features/task-timeline/review-proof";
@@ -49,6 +50,9 @@ const INERT_RESULT_QUERY_CLIENT = new QueryClient({
 function useHonestGitDiffData(
   entity: StreamEntity,
   enabled: boolean,
+  selectedCommitSha?: string,
+  selectedPartKey?: string,
+  selectedRequestId?: number,
 ): { files: MockDiffFile[]; additions: number; deletions: number } {
   const contextClient = React.useContext(QueryClientContext);
   const isLive = isDeskLiveMode();
@@ -56,7 +60,36 @@ function useHonestGitDiffData(
     () => (enabled ? collectEntityDiffTargets(entity) : []),
     [entity, enabled],
   );
-  const primaryTarget = diffTargets[0] ?? null;
+  const primaryTarget = React.useMemo(() => {
+    if (diffTargets.length === 0) {
+      return selectedCommitSha ? { head: selectedCommitSha } : null;
+    }
+    const matched = matchFocusTarget(diffTargets, {
+      requestId: selectedRequestId,
+      commitSha: selectedCommitSha,
+      partKey: selectedPartKey,
+    });
+    if (matched) return matched;
+    if (selectedCommitSha) {
+      const baseTarget = diffTargets[0];
+      return {
+        repo: baseTarget?.repo,
+        base: baseTarget?.base,
+        head: selectedCommitSha,
+      };
+    }
+    if (selectedPartKey) {
+      const first = diffTargets[0];
+      if (
+        first?.partKey &&
+        first.partKey.trim().toLowerCase() !==
+          selectedPartKey.trim().toLowerCase()
+      ) {
+        return null;
+      }
+    }
+    return diffTargets[0] ?? null;
+  }, [diffTargets, selectedCommitSha, selectedPartKey, selectedRequestId]);
   const shouldFetch =
     enabled && isLive && Boolean(contextClient) && Boolean(primaryTarget?.head);
 
@@ -131,11 +164,21 @@ function useWorkResultProofData(
 ) {
   const proof = React.useMemo(() => currentProof(entity), [entity]);
   const effectiveEvidence =
-    proof.evidence.length > 0
-      ? proof.evidence
-      : meta.latestReview?.evidence ?? [];
+    meta.latestReview?.evidence?.length
+      ? meta.latestReview.evidence
+      : proof.evidence;
   const effectiveOutcomes =
     meta.latestReview?.checkOutcomes ?? proof.outcomes ?? [];
+  const activeRequestId =
+    meta.latestReview?.id ?? meta.latestPart?.requestId ?? undefined;
+  const activeExpectedTreeSha =
+    (activeRequestId
+      ? reviewCtx.expectedTreeShaByRequest[activeRequestId]
+      : undefined) ??
+    (meta.latestPart?.key
+      ? reviewCtx.expectedTreeShaByPart[meta.latestPart.key]
+      : undefined) ??
+    reviewCtx.expectedTreeSha;
 
   const summarized = React.useMemo(
     () =>
@@ -143,7 +186,7 @@ function useWorkResultProofData(
         evidence: effectiveEvidence,
         expectedSha: meta.commitSha || proof.expectedSha,
         partKey: meta.latestPart?.key ?? proof.partKey,
-        requestId: reviewCtx.requestIds[0] ?? proof.requestId,
+        requestId: activeRequestId ?? reviewCtx.requestIds[0] ?? proof.requestId,
         requiredChecks: meta.latestPart?.requiredChecks ?? proof.requiredChecks,
         outcomes: effectiveOutcomes,
         guardPassed: meta.guardPassed ?? proof.guardPassed,
@@ -154,6 +197,7 @@ function useWorkResultProofData(
       meta.latestPart?.key,
       meta.latestPart?.requiredChecks,
       meta.guardPassed,
+      activeRequestId,
       proof.expectedSha,
       proof.partKey,
       proof.requestId,
@@ -172,13 +216,13 @@ function useWorkResultProofData(
     () =>
       partitionAndOrderLogArtifacts(
         artifacts.filter((a) => a.kind !== "screenshot"),
-        reviewCtx.expectedTreeSha,
+        activeExpectedTreeSha,
         reviewCtx.expectedTreeShaByRequest,
         reviewCtx.expectedTreeShaByPart,
       ),
     [
       artifacts,
-      reviewCtx.expectedTreeSha,
+      activeExpectedTreeSha,
       reviewCtx.expectedTreeShaByRequest,
       reviewCtx.expectedTreeShaByPart,
     ],
@@ -191,7 +235,7 @@ function useWorkResultProofData(
         primaryLogs: logGroups.primary,
         effectiveOutcomes,
         commitSha: meta.commitSha,
-        expectedTreeSha: reviewCtx.expectedTreeSha,
+        expectedTreeSha: activeExpectedTreeSha,
         guardPassed: meta.guardPassed,
       }),
     [
@@ -199,7 +243,7 @@ function useWorkResultProofData(
       logGroups.primary,
       effectiveOutcomes,
       meta.commitSha,
-      reviewCtx.expectedTreeSha,
+      activeExpectedTreeSha,
       meta.guardPassed,
     ],
   );
@@ -229,6 +273,53 @@ function useResultFactSheet(entity: StreamEntity, meta: LatestResultMeta, visibl
   );
 }
 
+function useSelectedResultPart(entityCode: string) {
+  const [selectedPartState, setSelectedPartState] = React.useState<{
+    entityCode: string;
+    partKey?: string;
+  }>({ entityCode });
+  const selectedPartKey =
+    selectedPartState.entityCode === entityCode
+      ? selectedPartState.partKey
+      : undefined;
+  const selectPartKey = React.useCallback(
+    (partKey: string) => {
+      setSelectedPartState({ entityCode, partKey });
+    },
+    [entityCode],
+  );
+  return { selectedPartKey, selectPartKey };
+}
+
+function useResultChecksOpen(
+  entityCode: string,
+  defaultChecksOpen: boolean,
+  hasExplicitFailure: boolean,
+) {
+  const [checksOpen, setChecksOpen] = React.useState(defaultChecksOpen);
+  const userToggledRef = React.useRef(false);
+  const prevEntityCodeRef = React.useRef(entityCode);
+
+  React.useEffect(() => {
+    if (prevEntityCodeRef.current !== entityCode) {
+      prevEntityCodeRef.current = entityCode;
+      userToggledRef.current = false;
+      setChecksOpen(defaultChecksOpen);
+      return;
+    }
+    if (!userToggledRef.current && hasExplicitFailure) {
+      setChecksOpen(true);
+    }
+  }, [entityCode, defaultChecksOpen, hasExplicitFailure]);
+
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    userToggledRef.current = true;
+    setChecksOpen(next);
+  }, []);
+
+  return { checksOpen, handleOpenChange };
+}
+
 export function WorkResultSummaryCard({
   entity,
   activeCollisionsCount = 0,
@@ -245,7 +336,20 @@ export function WorkResultSummaryCard({
   onHoverLinkSheet?: (sheetId: string | null) => void;
 }) {
   const visible = React.useMemo(() => hasWorkResultContent(entity), [entity]);
-  const diffData = useHonestGitDiffData(entity, visible);
+  const { selectedPartKey, selectPartKey } = useSelectedResultPart(entity.code);
+  const meta = React.useMemo(
+    () => resolveLatestResultMeta(entity, selectedPartKey),
+    [entity, selectedPartKey],
+  );
+  const activeRequestId =
+    meta.latestReview?.id ?? meta.latestPart?.requestId ?? undefined;
+  const diffData = useHonestGitDiffData(
+    entity,
+    visible,
+    meta.commitSha || undefined,
+    meta.latestPart?.key,
+    activeRequestId,
+  );
   const reviewCtx = React.useMemo(
     () =>
       visible
@@ -258,7 +362,6 @@ export function WorkResultSummaryCard({
           },
     [entity, visible],
   );
-  const meta = React.useMemo(() => resolveLatestResultMeta(entity), [entity]);
   const factSheet = useResultFactSheet(entity, meta, visible);
   const artifacts = useResultArtifacts(visible, reviewCtx.requestIds.join(","));
   const { screenshots, checkData } = useWorkResultProofData(
@@ -267,24 +370,25 @@ export function WorkResultSummaryCard({
     reviewCtx,
     artifacts,
   );
-
+  const handleOpenDiffSheet = React.useCallback(
+    (focusTarget?: DiffFocusTarget) => {
+      onOpenDiffSheet({
+        section: "diff",
+        partKey: meta.latestPart?.key,
+        commitSha: meta.commitSha || undefined,
+        requestId: activeRequestId,
+        ...focusTarget,
+      });
+    },
+    [onOpenDiffSheet, meta.latestPart?.key, meta.commitSha, activeRequestId],
+  );
   const defaultChecksOpen =
     checkData.hasExplicitFailure || meta.isMergeDue || meta.isInReview;
-  const [checksOpen, setChecksOpen] = React.useState(defaultChecksOpen);
-  const userToggledChecksRef = React.useRef(false);
-  const prevEntityCodeRef = React.useRef(entity.code);
-
-  React.useEffect(() => {
-    if (prevEntityCodeRef.current !== entity.code) {
-      prevEntityCodeRef.current = entity.code;
-      userToggledChecksRef.current = false;
-      setChecksOpen(defaultChecksOpen);
-      return;
-    }
-    if (!userToggledChecksRef.current && checkData.hasExplicitFailure) {
-      setChecksOpen(true);
-    }
-  }, [entity.code, defaultChecksOpen, checkData.hasExplicitFailure]);
+  const { checksOpen, handleOpenChange } = useResultChecksOpen(
+    entity.code,
+    defaultChecksOpen,
+    checkData.hasExplicitFailure,
+  );
 
   if (!visible) return null;
 
@@ -296,7 +400,8 @@ export function WorkResultSummaryCard({
         diffFilesCount={diffData.files.length}
         hasA4Failure={checkData.hasA4Failure}
         activeCollisionsCount={activeCollisionsCount}
-        onOpenDiffSheet={onOpenDiffSheet}
+        onSelectPartKey={selectPartKey}
+        onOpenDiffSheet={handleOpenDiffSheet}
         onHoverLinkSheet={onHoverLinkSheet}
       />
 
@@ -308,10 +413,7 @@ export function WorkResultSummaryCard({
 
       <ResultChecksCard
         checksOpen={checksOpen}
-        onOpenChange={(next) => {
-          userToggledChecksRef.current = true;
-          setChecksOpen(next);
-        }}
+        onOpenChange={handleOpenChange}
         checkData={checkData}
         guardPassed={meta.guardPassed}
         screenshots={screenshots}
@@ -326,7 +428,7 @@ export function WorkResultSummaryCard({
         additions={diffData.additions}
         deletions={diffData.deletions}
         rawPaths={meta.rawPaths}
-        onOpenDiffSheet={onOpenDiffSheet}
+        onOpenDiffSheet={handleOpenDiffSheet}
         onHoverLinkSheet={onHoverLinkSheet}
       />
     </div>

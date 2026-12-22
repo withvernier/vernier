@@ -124,6 +124,49 @@ function ResultOverviewIcon({
   return <FileCode2 className="size-3.5 text-l1-fg" />;
 }
 
+function ResultPartSwitcher({
+  parts,
+  activePartKey,
+  onSelectPartKey,
+}: {
+  parts: LatestResultMeta["submittedParts"];
+  activePartKey?: string;
+  onSelectPartKey?: (partKey: string) => void;
+}) {
+  if (parts.length <= 1 || !onSelectPartKey) return null;
+  const activeNorm = (activePartKey ?? "").trim().toLowerCase();
+  return (
+    <div
+      data-result-part-switcher="true"
+      className="inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-surface-subtle/60 p-0.5"
+    >
+      {parts.map((part) => {
+        const active = part.key.trim().toLowerCase() === activeNorm;
+        return (
+          <button
+            key={part.key}
+            type="button"
+            data-result-part-tab={part.key}
+            aria-pressed={active}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectPartKey(part.key);
+            }}
+            className={cn(
+              "inline-flex h-5 items-center rounded px-1.5 font-mono text-[10.5px] font-medium transition-colors cursor-pointer",
+              active
+                ? "bg-surface text-foreground shadow-2xs ring-1 ring-border/70"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {part.key}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ResultOverviewDiffButton({
   entityCode,
   diffFilesCount,
@@ -162,6 +205,7 @@ export function ResultOverviewCard({
   diffFilesCount,
   hasA4Failure,
   activeCollisionsCount,
+  onSelectPartKey,
   onOpenDiffSheet,
   onHoverLinkSheet,
 }: {
@@ -170,12 +214,19 @@ export function ResultOverviewCard({
   diffFilesCount: number;
   hasA4Failure: boolean;
   activeCollisionsCount: number;
+  onSelectPartKey?: (partKey: string) => void;
   onOpenDiffSheet: (focusTarget?: DiffFocusTarget) => void;
   onHoverLinkSheet?: (sheetId: string | null) => void;
 }) {
   const tr = useT();
   const merge = meta.isMergeDue ? entity.liveRef?.merge : undefined;
-  if (!meta.rawSummary && !merge && !meta.commitSha && !meta.branch) {
+  if (
+    !meta.rawSummary &&
+    !merge &&
+    !meta.commitSha &&
+    !meta.branch &&
+    meta.submittedParts.length <= 1
+  ) {
     return null;
   }
 
@@ -215,13 +266,20 @@ export function ResultOverviewCard({
         />
       }
       headerActions={
-        <ResultOverviewDiffButton
-          entityCode={entity.code}
-          diffFilesCount={diffFilesCount}
-          label={tr("nav.diff")}
-          onOpenDiffSheet={onOpenDiffSheet}
-          onHoverLinkSheet={onHoverLinkSheet}
-        />
+        <>
+          <ResultPartSwitcher
+            parts={meta.submittedParts}
+            activePartKey={meta.latestPart?.key}
+            onSelectPartKey={onSelectPartKey}
+          />
+          <ResultOverviewDiffButton
+            entityCode={entity.code}
+            diffFilesCount={diffFilesCount}
+            label={tr("nav.diff")}
+            onOpenDiffSheet={onOpenDiffSheet}
+            onHoverLinkSheet={onHoverLinkSheet}
+          />
+        </>
       }
     >
       <div className="space-y-2.5">

@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as React from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 import { getGetGitDiffQueryKey, getGetTaskDetailQueryKey } from "@/api/generated/desk";
 import type { MockDiffFile } from "@/data/mock-desk-types";
+import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
 import { getLocale, setLocale } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { overrideGlobals } from "../../../../test/with-window";
 import { computeDiffFilterCounts, filterOrderedDiffFiles } from "./diff-filter-bar";
 import { orderDiffFiles } from "./diff-flow-order";
 import { DiffSheet } from "./diff-sheet";
-import { WorkResultSummaryCard } from "./entity-result-card";
+import { resolveLatestResultMeta, WorkResultSummaryCard } from "./entity-result-card";
 import {
   type CommitFactSheet,
   extractEntityFactSheet,
@@ -370,5 +375,149 @@ describe("RunPassportStrip and CommitFactSheet helpers", () => {
     expect(html).toContain('data-diff-filter="unevaluated"');
     expect(html).toContain('data-diff-filter="claims"');
     client.clear();
+  });
+});
+
+function makeReverseMultiPartEntity(): StreamEntity {
+  const r1Paths = ["a.go", "b.go", "c.go", "d.go", "e.go", "f.go"].map((f) => `internal/api/${f}`);
+  const r2Paths = ["a.tsx", "b.tsx", "c.tsx", "d.tsx"].map((f) => `web/src/${f}`);
+  return {
+    ...makeResultEntity(),
+    id: "VRN-959", code: "VRN-959", number: 959, title: "Multi-part reverse submission order",
+    branch: "feat/vrn-959-r1", paths: [...r1Paths, ...r2Paths],
+    parts: [
+      { key: "R1", text: "Backend part R1", body: "R1 backend submission with six files.", state: "review", paths: r1Paths, requiredChecks: [], requestId: 2082, testGuardPassed: true },
+      { key: "R2", text: "Frontend part R2", body: "R2 frontend submission with four files.", state: "accepted", paths: r2Paths, requiredChecks: [], requestId: 2081, testGuardPassed: true },
+    ],
+    runs: [
+      { id: 101, part: "R1", branch: "feat/vrn-959-r1", base: "aaa1111", root: "/tmp/r1" },
+      { id: 102, part: "R2", branch: "feat/vrn-959-r2", base: "bbb2222", root: "/tmp/r2" },
+    ],
+    history: [
+      { id: 2081, key: "R2", decision: "approve", at: "13:30", reason: "R2 approved", baseSha: "bbb2222", commitSha: "33fe0c9a1b2c", guardPassed: true },
+      { id: 2082, key: "R1", decision: "", at: "14:00", reason: "R1 pending", baseSha: "aaa1111", commitSha: "c4a54ef9d8e7", guardPassed: true },
+    ],
+  };
+}
+
+function makeFakeDiffFiles(paths: readonly string[]) {
+  return paths.map((path) => ({ path, status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n+line" }));
+}
+
+function createPartSwitcherDom() {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://127.0.0.1:8791/" });
+  const restore = overrideGlobals({
+    IS_REACT_ACT_ENVIRONMENT: true, window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    HTMLElement: dom.window.HTMLElement, Node: dom.window.Node, Element: dom.window.Element, Event: dom.window.Event, MouseEvent: dom.window.MouseEvent,
+  });
+  return {
+    container: dom.window.document.getElementById("root") as HTMLDivElement,
+    cleanup: () => { restore(); dom.window.close(); },
+  };
+}
+
+describe("Multi-part result coherence and part switcher (VRN-961)", () => {
+  it("matches latest review to its own part (R1) by default and switches cleanly to R2", () => {
+    const entity = makeReverseMultiPartEntity();
+    const defaultMeta = resolveLatestResultMeta(entity);
+
+    expect(defaultMeta.latestPart?.key).toBe("R1");
+    expect(defaultMeta.latestReview?.id).toBe(2082);
+    expect(defaultMeta.commitSha).toBe("c4a54ef9d8e7");
+    expect(defaultMeta.rawSummary).toContain("R1 backend submission");
+    expect(defaultMeta.filePathsCount).toBe(6);
+    expect(defaultMeta.submittedParts.map((p) => p.key)).toEqual(["R1", "R2"]);
+
+    const r2Meta = resolveLatestResultMeta(entity, "r2");
+    expect(r2Meta.latestPart?.key).toBe("R2");
+    expect(r2Meta.latestReview?.id).toBe(2081);
+    expect(r2Meta.commitSha).toBe("33fe0c9a1b2c");
+    expect(r2Meta.rawSummary).toContain("R2 frontend submission");
+    expect(r2Meta.filePathsCount).toBe(4);
+    expect(r2Meta.branch).toBe("feat/vrn-959-r2");
+
+    const liveR2Entity: StreamEntity = {
+      ...entity,
+      liveRef: { taskId: "VRN-959", partKey: "R2", requestId: 2081 },
+    };
+    const liveMeta = resolveLatestResultMeta(liveR2Entity);
+    expect(liveMeta.latestPart?.key).toBe("R2");
+    expect(liveMeta.commitSha).toBe("33fe0c9a1b2c");
+    expect(liveMeta.filePathsCount).toBe(4);
+  });
+
+  it("renders R1 by default and switches text, SHA, and diff count to R2 on tab click", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const entity = makeReverseMultiPartEntity();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(getGetTaskDetailQueryKey("VRN-959"), {
+      task: { id: "VRN-959", number: 959, parts: [], history: [] },
+    });
+    client.setQueryData(
+      getGetGitDiffQueryKey({ repo: undefined, base: "aaa1111", head: "c4a54ef9d8e7" }),
+      { files: makeFakeDiffFiles(entity.parts[0].paths) },
+    );
+    client.setQueryData(
+      getGetGitDiffQueryKey({ repo: undefined, base: "bbb2222", head: "33fe0c9a1b2c" }),
+      { files: makeFakeDiffFiles(entity.parts[1].paths) },
+    );
+
+    const openedTargets: Array<DiffFocusTarget | undefined> = [];
+    const env = createPartSwitcherDom();
+    const root = createRoot(env.container);
+
+    try {
+      await React.act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <WorkResultSummaryCard
+              entity={entity}
+              diffOpen={false}
+              onOpenDiffSheet={(target) => openedTargets.push(target)}
+            />
+          </QueryClientProvider>,
+        );
+      });
+
+      const r1Tab = env.container.querySelector('[data-result-part-tab="R1"]') as HTMLButtonElement | null;
+      const r2Tab = env.container.querySelector('[data-result-part-tab="R2"]') as HTMLButtonElement | null;
+      expect(r1Tab?.getAttribute("aria-pressed")).toBe("true");
+      expect(r2Tab?.getAttribute("aria-pressed")).toBe("false");
+      expect(env.container.textContent).toContain("R1 backend submission");
+      expect(env.container.textContent).not.toContain("R2 frontend submission");
+      expect(env.container.textContent).toContain("c4a54ef");
+      expect(env.container.textContent).toContain("Дифф (6)");
+
+      await React.act(async () => {
+        r2Tab?.click();
+      });
+
+      expect(r1Tab?.getAttribute("aria-pressed")).toBe("false");
+      expect(r2Tab?.getAttribute("aria-pressed")).toBe("true");
+      expect(env.container.textContent).toContain("R2 frontend submission");
+      expect(env.container.textContent).not.toContain("R1 backend submission");
+      expect(env.container.textContent).toContain("33fe0c9");
+      expect(env.container.textContent).not.toContain("c4a54ef");
+      expect(env.container.textContent).toContain("Дифф (4)");
+
+      const diffBtn = env.container.querySelector('[data-open-work-result="VRN-959"]') as HTMLButtonElement | null;
+      await React.act(async () => {
+        diffBtn?.click();
+      });
+      expect(openedTargets[0]).toEqual({
+        section: "diff",
+        partKey: "R2",
+        commitSha: "33fe0c9a1b2c",
+        requestId: 2081,
+      });
+    } finally {
+      await React.act(async () => {
+        root.unmount();
+      });
+      client.clear();
+      env.cleanup();
+    }
   });
 });

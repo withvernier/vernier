@@ -136,16 +136,123 @@ export function hasWorkResultContent(entity: StreamEntity): boolean {
   );
 }
 
+type ResultPart = StreamEntity["parts"][number];
+type ResultHistoryEntry = StreamEntity["history"][number];
+
+function normPartKey(value?: string | null): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+function findReviewForPart(
+  part: ResultPart | undefined,
+  resultHistory: readonly ResultHistoryEntry[],
+): ResultHistoryEntry | undefined {
+  if (!part) return undefined;
+  if (typeof part.requestId === "number" && part.requestId > 0) {
+    const byReq = resultHistory.find((h) => h.id === part.requestId);
+    if (byReq) return byReq;
+  }
+  const partNorm = normPartKey(part.key);
+  if (!partNorm) return undefined;
+  return resultHistory.find((h) => normPartKey(h.key) === partNorm);
+}
+
+function findPartForReview(
+  review: ResultHistoryEntry | undefined,
+  resultParts: readonly ResultPart[],
+): ResultPart | undefined {
+  if (!review) return undefined;
+  const byReq = resultParts.find(
+    (p) => typeof p.requestId === "number" && p.requestId === review.id,
+  );
+  if (byReq) return byReq;
+  const reviewNorm = normPartKey(review.key);
+  if (!reviewNorm) return undefined;
+  return resultParts.find((p) => normPartKey(p.key) === reviewNorm);
+}
+
+function isPartSubmitted(
+  part: ResultPart,
+  resultHistory: readonly ResultHistoryEntry[],
+): boolean {
+  if (Boolean(part.body?.trim() && !isPlanBodyText(part.body))) return true;
+  if (typeof part.requestId === "number" && part.requestId > 0) return true;
+  return Boolean(findReviewForPart(part, resultHistory));
+}
+
+function resolveActiveResultPair(
+  entity: StreamEntity,
+  resultParts: readonly ResultPart[],
+  resultHistory: readonly ResultHistoryEntry[],
+  selectedPartKey?: string,
+): { activePart: ResultPart | undefined; activeReview: ResultHistoryEntry | undefined } {
+  const selectedNorm = normPartKey(selectedPartKey);
+  if (selectedNorm) {
+    const selectedPart = resultParts.find((p) => normPartKey(p.key) === selectedNorm);
+    if (selectedPart) {
+      return {
+        activePart: selectedPart,
+        activeReview: findReviewForPart(selectedPart, resultHistory),
+      };
+    }
+    const selectedReview = resultHistory.find((h) => normPartKey(h.key) === selectedNorm);
+    if (selectedReview) {
+      return { activePart: undefined, activeReview: selectedReview };
+    }
+  }
+
+  const livePartNorm = normPartKey(entity.liveRef?.partKey);
+  if (livePartNorm && livePartNorm !== "plan") {
+    const livePart = resultParts.find((p) => normPartKey(p.key) === livePartNorm);
+    const liveReview =
+      (typeof entity.liveRef?.requestId === "number" && entity.liveRef.requestId > 0
+        ? resultHistory.find((h) => h.id === entity.liveRef?.requestId)
+        : undefined) ??
+      findReviewForPart(livePart, resultHistory) ??
+      resultHistory.find((h) => normPartKey(h.key) === livePartNorm);
+    if (livePart || liveReview) {
+      return { activePart: livePart, activeReview: liveReview };
+    }
+  }
+
+  const latestReview = resultHistory[0];
+  if (latestReview) {
+    return {
+      activePart: findPartForReview(latestReview, resultParts),
+      activeReview: latestReview,
+    };
+  }
+
+  const fallbackPart =
+    [...resultParts]
+      .reverse()
+      .find((p) => Boolean(p.body?.trim() && !isPlanBodyText(p.body))) ??
+    resultParts[0];
+  return { activePart: fallbackPart, activeReview: undefined };
+}
+
 function resolveResultCheckCounts(
   entity: StreamEntity,
-  latestReview: StreamEntity["history"][number] | undefined,
+  activeReview: ResultHistoryEntry | undefined,
 ): { checksPassed: number; checksTotal: number } {
-  const evidenceItems = entity.reviewItem?.evidence?.length
-    ? entity.reviewItem.evidence
-    : entity.liveRef?.evidence?.length
-      ? entity.liveRef.evidence
-      : latestReview?.evidence ?? [];
-  const checkOutcomes = latestReview?.checkOutcomes ?? [];
+  const reviewItemMatches =
+    Boolean(entity.reviewItem?.evidence?.length) &&
+    (!activeReview ||
+      !entity.reviewItem?.requestId ||
+      entity.reviewItem.requestId === activeReview.id);
+  const liveRefMatches =
+    Boolean(entity.liveRef?.evidence?.length) &&
+    (!activeReview ||
+      !entity.liveRef?.requestId ||
+      entity.liveRef.requestId === activeReview.id);
+  const evidenceItems = activeReview?.evidence?.length
+    ? activeReview.evidence
+    : reviewItemMatches
+      ? entity.reviewItem!.evidence
+      : liveRefMatches
+        ? entity.liveRef!.evidence!
+        : [];
+  const checkOutcomes = activeReview?.checkOutcomes ?? [];
 
   if (checkOutcomes.length > 0) {
     return {
@@ -164,7 +271,7 @@ function resolveResultCheckCounts(
 
 function resolveResultStatusFlags(
   entity: StreamEntity,
-  latestReview: StreamEntity["history"][number] | undefined,
+  latestReview: ResultHistoryEntry | undefined,
 ) {
   const isMergeDue = Boolean(
     entity.liveRef?.merge && entity.isPending && !entity.closedStatus,
@@ -194,34 +301,78 @@ function resolveResultStatusFlags(
   return { decision, isMergeDue, isInReview, isAccepted };
 }
 
-export function resolveLatestResultMeta(entity: StreamEntity) {
-  const resultParts = entity.parts.filter(
-    (p) => p.key.trim().toLowerCase() !== "plan",
-  );
-  const latestPart =
-    [...resultParts].reverse().find((p) => Boolean(p.body?.trim())) ??
-    resultParts[0];
-  const resultHistory = [...entity.history]
-    .filter((h) => Boolean(h.key && h.key.trim().toLowerCase() !== "plan"))
-    .sort((a, b) => b.id - a.id);
-  const latestReview = resultHistory[0];
+function resolveCommitShaForPair(
+  entity: StreamEntity,
+  activePart: ResultPart | undefined,
+  activeReview: ResultHistoryEntry | undefined,
+  resultHistory: readonly ResultHistoryEntry[],
+): string {
+  if (isRealCommitSha(activeReview?.commitSha)) {
+    return activeReview!.commitSha!.trim();
+  }
+  const activeNorm = normPartKey(activePart?.key);
+  const belongsToOtherPart = (sha?: string | null) => {
+    const norm = (sha ?? "").trim().toLowerCase();
+    if (!norm || !activeNorm) return false;
+    return resultHistory.some(
+      (h) =>
+        normPartKey(h.key) !== activeNorm &&
+        (h.commitSha ?? "").trim().toLowerCase() === norm,
+    );
+  };
+  if (
+    isRealCommitSha(entity.liveRef?.merge?.sha) &&
+    !belongsToOtherPart(entity.liveRef?.merge?.sha)
+  ) {
+    return entity.liveRef!.merge!.sha!.trim();
+  }
+  if (isRealCommitSha(entity.sha) && !belongsToOtherPart(entity.sha)) {
+    return entity.sha!.trim();
+  }
+  return "";
+}
 
-  const commitSha =
-    (isRealCommitSha(latestReview?.commitSha) ? latestReview?.commitSha : "") ||
-    (isRealCommitSha(entity.liveRef?.merge?.sha)
-      ? entity.liveRef?.merge?.sha
-      : "") ||
-    (isRealCommitSha(entity.sha) ? entity.sha : "") ||
-    "";
+export function resolveLatestResultMeta(
+  entity: StreamEntity,
+  selectedPartKey?: string,
+) {
+  const resultParts = entity.parts.filter(
+    (p) => normPartKey(p.key) !== "plan",
+  );
+  const resultHistory = [...entity.history]
+    .filter((h) => Boolean(h.key && normPartKey(h.key) !== "plan"))
+    .sort((a, b) => b.id - a.id);
+  const submittedParts: readonly ResultPart[] = resultParts.filter((p) =>
+    isPartSubmitted(p, resultHistory),
+  );
+  const { activePart: latestPart, activeReview: latestReview } =
+    resolveActiveResultPair(entity, resultParts, resultHistory, selectedPartKey);
+
+  const commitSha = resolveCommitShaForPair(
+    entity,
+    latestPart,
+    latestReview,
+    resultHistory,
+  );
+  const activePartRun = latestPart
+    ? entity.runs.find((r) => normPartKey(r.part) === normPartKey(latestPart.key))
+    : undefined;
   const branch =
+    activePartRun?.branch ||
     entity.liveRef?.merge?.source ||
     entity.runs[0]?.branch ||
     entity.branch ||
     "";
 
+  const reviewItemMatchesActive =
+    Boolean(entity.reviewItem?.body?.trim()) &&
+    (!latestPart ||
+      (typeof entity.reviewItem?.requestId === "number" &&
+        (entity.reviewItem.requestId === latestReview?.id ||
+          entity.reviewItem.requestId === latestPart.requestId)));
   const candidateSummaries = [
     latestPart?.body?.trim(),
-    entity.reviewItem?.body?.trim(),
+    reviewItemMatchesActive ? entity.reviewItem?.body?.trim() : undefined,
     latestReview?.reason?.trim(),
   ].filter((s): s is string => Boolean(s && !isPlanBodyText(s)));
   const rawSummary = candidateSummaries[0] ?? "";
@@ -234,24 +385,26 @@ export function resolveLatestResultMeta(entity: StreamEntity) {
   const guardPassed =
     latestPart?.testGuardPassed ??
     latestReview?.guardPassed ??
-    (entity.parts.some((p) => p.testGuardPassed === false)
-      ? false
-      : entity.parts.some((p) => p.testGuardPassed === true)
-        ? true
-        : null);
+    (!latestPart && !latestReview
+      ? entity.parts.some((p) => p.testGuardPassed === false)
+        ? false
+        : entity.parts.some((p) => p.testGuardPassed === true)
+          ? true
+          : null
+      : null);
   const { decision, isMergeDue, isInReview, isAccepted } =
     resolveResultStatusFlags(entity, latestReview);
 
-  const rawPaths =
-    latestPart?.paths?.length
-      ? latestPart.paths
-      : entity.paths.length
-        ? entity.paths
-        : entity.openspecFiles.map((f) => f.path);
+  const rawPaths = latestPart?.paths?.length
+    ? latestPart.paths
+    : entity.paths.length
+      ? entity.paths
+      : entity.openspecFiles.map((f) => f.path);
 
   return {
     latestPart,
     latestReview,
+    submittedParts,
     commitSha,
     branch,
     summary,
