@@ -20,8 +20,11 @@ import (
 )
 
 const (
-	maxCheckCommandBytes = 1024
-	maxCheckFactsBytes   = 8192
+	maxCheckCommandBytes           = 1024
+	maxCheckFactsBytes             = 8192
+	localCheckOutcomePreflightTTL  = 5 * time.Second
+	remoteCheckOutcomePreflightTTL = 30 * time.Second
+	checkOutcomeTxTimeout          = 5 * time.Second
 )
 
 var (
@@ -195,20 +198,21 @@ func (a *Services) validateOutcomeBinding(b runScope, c Command, plan int) error
 	return nil
 }
 
-func decodeOutcomeScope(planRev int32, repo string, updatedRev int64, root, branch, baseSha, holder string, rawPaths []byte) (runScope, error) {
+func decodeOutcomeScope(planRev int32, repo, targetBranch string, updatedRev int64, root, branch, baseSha, holder string, rawPaths []byte) (runScope, error) {
 	paths, err := DecodeRunPaths(rawPaths)
 	if err != nil {
 		return runScope{}, err
 	}
 	return runScope{
-		plan:       int(planRev),
-		updatedRev: updatedRev,
-		repo:       repo,
-		root:       root,
-		branch:     branch,
-		base:       baseSha,
-		holder:     holder,
-		paths:      paths,
+		plan:         int(planRev),
+		updatedRev:   updatedRev,
+		repo:         repo,
+		targetBranch: targetBranch,
+		root:         root,
+		branch:       branch,
+		base:         baseSha,
+		holder:       holder,
+		paths:        paths,
 	}, nil
 }
 
@@ -221,7 +225,7 @@ func (a *Services) preflightCheckOutcome(ctx context.Context, in CheckOutcomeReq
 	if err != nil {
 		return runScope{}, err
 	}
-	scope, err := decodeOutcomeScope(row.PlanRev, row.Repo, row.UpdatedRev, row.Root, row.Branch, row.BaseSha, row.Holder, row.Paths)
+	scope, err := decodeOutcomeScope(row.PlanRev, row.Repo, row.TargetBranch, row.UpdatedRev, row.Root, row.Branch, row.BaseSha, row.Holder, row.Paths)
 	if err != nil {
 		return runScope{}, err
 	}
@@ -271,17 +275,89 @@ func (a *Services) verifyRemoteOutcomeGit(ctx context.Context, scope runScope, i
 	return nil
 }
 
+type checkOutcomeTxResult struct {
+	newRev    int64
+	openReqID int64
+	ids       []int64
+	allPassed bool
+}
+
+func (a *Services) applyCheckOutcomeTx(ctx context.Context, in CheckOutcomeRequest, cmd Command, source string, preflightScope runScope) (checkOutcomeTxResult, error) {
+	var res checkOutcomeTxResult
+	err := pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		itemRev, err := q.LockItemRevForUpdate(ctx, in.Task)
+		if err != nil {
+			return err
+		}
+		if itemRev.UpdatedRev > in.Rev {
+			return stale
+		}
+		row, err := q.HookLockActiveRunForOutcome(ctx, dbgen.HookLockActiveRunForOutcomeParams{
+			ID:     in.Run,
+			TaskID: in.Task,
+			Part:   in.Part,
+		})
+		if err != nil {
+			return err
+		}
+		scope, err := decodeOutcomeScope(row.PlanRev, row.Repo, row.TargetBranch, row.UpdatedRev, row.Root, row.Branch, row.BaseSha, row.Holder, row.Paths)
+		if err != nil {
+			return err
+		}
+		if err := a.validateOutcomeBinding(scope, cmd, in.Plan); err != nil {
+			return err
+		}
+		if scope.base != preflightScope.base {
+			return stale
+		}
+		wk := Work{ctx, tx, a}
+		if err := wk.CheckCritical(in.Task, in.Part); err != nil {
+			return err
+		}
+		if err := wk.CheckRunTaint(in.Run, in.Task, "check-outcome"); err != nil {
+			return err
+		}
+
+		// Mirror to check_attempt/check_outcome when an open review_request already exists.
+		part := in.Part
+		res.openReqID, err = q.HookGetOpenReviewRequest(ctx, dbgen.HookGetOpenReviewRequestParams{
+			TaskID:  in.Task,
+			PlanRev: int32(in.Plan),
+			Part:    &part,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			res.openReqID = 0
+		} else if err != nil {
+			return err
+		}
+
+		res.ids, res.allPassed, err = recordRunCheckOutcomes(ctx, q, in, source, res.openReqID)
+		if err != nil {
+			return err
+		}
+
+		res.newRev, err = q.BumpDeskRev(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = q.BumpItemRev(ctx, dbgen.BumpItemRevParams{
+			TaskID:    in.Task,
+			GlobalRev: res.newRev,
+		})
+		return err
+	})
+	return res, err
+}
+
 // ExecuteRecordCheckOutcome persists authoritative Stop-gate check outcomes for an active work_run.
-// Git WorktreeHead verification runs lock-free before opening a short DB transaction that locks
-// only the target item and work_run row, avoiding global desk_meta contention and false 409s.
+// Git preflight runs lock-free under its own timeout budget before opening a fresh 5s DB write
+// transaction so a slow remote git fetch never starves the Postgres write transaction.
 func (a *Services) ExecuteRecordCheckOutcome(ctx context.Context, in CheckOutcomeRequest) (CheckOutcomeResponse, error) {
 	source, valErr := validateCheckOutcomeRequest(&in, a.Project)
 	if valErr != nil {
 		return CheckOutcomeResponse{}, valErr
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 
 	cmd := Command{
 		Task:   in.Task,
@@ -292,77 +368,19 @@ func (a *Services) ExecuteRecordCheckOutcome(ctx context.Context, in CheckOutcom
 		SHA:    in.SHA,
 		Holder: in.Holder,
 	}
-	preflightScope, err := a.preflightCheckOutcome(ctx, in, cmd)
-	var (
-		newRev    int64
-		openReqID int64
-		ids       []int64
-		allPassed bool
-	)
+	preflightTimeout := localCheckOutcomePreflightTTL
+	if in.RemoteClient || strings.TrimSpace(in.RemoteRef) != "" {
+		preflightTimeout = remoteCheckOutcomePreflightTTL
+	}
+	preflightCtx, cancelPreflight := context.WithTimeout(ctx, preflightTimeout)
+	preflightScope, err := a.preflightCheckOutcome(preflightCtx, in, cmd)
+	cancelPreflight()
+
+	var txRes checkOutcomeTxResult
 	if err == nil {
-		err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
-			q := dbgen.New(tx)
-			itemRev, err := q.LockItemRevForUpdate(ctx, in.Task)
-			if err != nil {
-				return err
-			}
-			if itemRev.UpdatedRev > in.Rev {
-				return stale
-			}
-			row, err := q.HookLockActiveRunForOutcome(ctx, dbgen.HookLockActiveRunForOutcomeParams{
-				ID:     in.Run,
-				TaskID: in.Task,
-				Part:   in.Part,
-			})
-			if err != nil {
-				return err
-			}
-			scope, err := decodeOutcomeScope(row.PlanRev, row.Repo, row.UpdatedRev, row.Root, row.Branch, row.BaseSha, row.Holder, row.Paths)
-			if err != nil {
-				return err
-			}
-			if err := a.validateOutcomeBinding(scope, cmd, in.Plan); err != nil {
-				return err
-			}
-			if scope.base != preflightScope.base {
-				return stale
-			}
-			wk := Work{ctx, tx, a}
-			if err := wk.CheckCritical(in.Task, in.Part); err != nil {
-				return err
-			}
-			if err := wk.CheckRunTaint(in.Run, in.Task, "check-outcome"); err != nil {
-				return err
-			}
-
-			// Mirror to check_attempt/check_outcome when an open review_request already exists.
-			part := in.Part
-			openReqID, err = q.HookGetOpenReviewRequest(ctx, dbgen.HookGetOpenReviewRequestParams{
-				TaskID:  in.Task,
-				PlanRev: int32(in.Plan),
-				Part:    &part,
-			})
-			if errors.Is(err, pgx.ErrNoRows) {
-				openReqID = 0
-			} else if err != nil {
-				return err
-			}
-
-			ids, allPassed, err = recordRunCheckOutcomes(ctx, q, in, source, openReqID)
-			if err != nil {
-				return err
-			}
-
-			newRev, err = q.BumpDeskRev(ctx)
-			if err != nil {
-				return err
-			}
-			_, err = q.BumpItemRev(ctx, dbgen.BumpItemRevParams{
-				TaskID:    in.Task,
-				GlobalRev: newRev,
-			})
-			return err
-		})
+		txCtx, cancelTx := context.WithTimeout(ctx, checkOutcomeTxTimeout)
+		txRes, err = a.applyCheckOutcomeTx(txCtx, in, cmd, source, preflightScope)
+		cancelTx()
 	}
 	if errors.Is(err, ErrTaintBlocked) {
 		return CheckOutcomeResponse{}, deskkit.Forbidden(err.Error(), err)
@@ -375,22 +393,22 @@ func (a *Services) ExecuteRecordCheckOutcome(ctx context.Context, in CheckOutcom
 	}
 
 	a.PublishEvent(StreamEvent{
-		Rev:     newRev,
+		Rev:     txRes.newRev,
 		Kind:    "check",
 		Task:    in.Task,
-		Request: openReqID,
+		Request: txRes.openReqID,
 	})
 
 	reply := CheckOutcomeResponse{
-		Recorded: len(ids),
-		Passed:   allPassed,
-		Rev:      newRev,
+		Recorded: len(txRes.ids),
+		Passed:   txRes.allPassed,
+		Rev:      txRes.newRev,
 		Run:      in.Run,
 		Part:     in.Part,
-		IDs:      ids,
+		IDs:      txRes.ids,
 	}
-	if openReqID > 0 {
-		reply.ReviewRequest = openReqID
+	if txRes.openReqID > 0 {
+		reply.ReviewRequest = txRes.openReqID
 	}
 	return reply, nil
 }

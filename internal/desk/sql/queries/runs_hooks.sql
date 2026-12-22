@@ -42,6 +42,7 @@ ORDER BY i.number ASC, u.id ASC;
 -- name: HookGetActiveRunForOutcome :one
 SELECT u.plan_rev,
        i.repo,
+       i.branch AS target_branch,
        i.updated_rev,
        u.root,
        u.branch,
@@ -63,6 +64,7 @@ WHERE u.id = $1
 -- name: HookLockActiveRunForOutcome :one
 SELECT u.plan_rev,
        i.repo,
+       i.branch AS target_branch,
        i.updated_rev,
        u.root,
        u.branch,

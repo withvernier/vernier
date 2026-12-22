@@ -2,13 +2,12 @@ package runtime
 
 import (
 	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
+
+	"vernier/internal/security"
 )
 
 func TestBindingPhaseAndWorktreeFilter(t *testing.T) {
@@ -57,6 +56,9 @@ func TestPerBearerPolicyLeaseIssuanceAndVerification(t *testing.T) {
 			TaskKey:      "VRN-947",
 			Part:         "R1",
 			Plan:         2,
+			Phase:        "review",
+			Verdict:      "approve",
+			PartState:    "review",
 			AllowedPaths: []string{"internal/desk/runtime/hook.go", "internal/agentcli/hooks/"},
 		},
 	}
@@ -67,28 +69,48 @@ func TestPerBearerPolicyLeaseIssuanceAndVerification(t *testing.T) {
 	if resp.LeaseKeyID != "bearer-derived" {
 		t.Fatalf("LeaseKeyID = %q, want bearer-derived", resp.LeaseKeyID)
 	}
-
-	// Independently verify using the exact client derivation formula from internal/hook.DeriveBearerLeaseSecret + VerifyPolicyLease.
-	clientSecret := sha256.Sum256([]byte("vernier:policy-lease:v1:" + bearerTok))
-	sortedPaths := slices.Clone(resp.PolicyLease.AllowedPaths)
-	slices.Sort(sortedPaths)
-	canon := *resp.PolicyLease
-	canon.AllowedPaths = sortedPaths
-	rawCanon, err := json.Marshal(canon)
-	if err != nil {
-		t.Fatalf("marshal canon lease: %v", err)
+	if resp.PolicyLease.Phase != "review" {
+		t.Fatalf("PolicyLease.Phase = %q, want review", resp.PolicyLease.Phase)
 	}
-	mac := hmac.New(sha256.New, clientSecret[:])
-	_, _ = mac.Write(rawCanon)
-	wantSig := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(resp.PolicyLeaseSig), []byte(wantSig)) {
-		t.Fatalf("signature mismatch: got %q want %q", resp.PolicyLeaseSig, wantSig)
+
+	clientSecret := security.DeriveBearerLeaseSecret(bearerTok)
+	if err := security.VerifyPolicyLease(*resp.PolicyLease, resp.PolicyLeaseSig, clientSecret, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("VerifyPolicyLease failed: %v", err)
+	}
+
+	// Tampering Phase must invalidate the HMAC signature.
+	tampered := *resp.PolicyLease
+	tampered.Phase = "implement"
+	if err := security.VerifyPolicyLease(tampered, resp.PolicyLeaseSig, clientSecret, now.Add(5*time.Second)); !errors.Is(err, security.ErrPolicyLeaseSignature) {
+		t.Fatalf("tampered phase err=%v, want ErrPolicyLeaseSignature", err)
+	}
+
+	// Empty Binding.Phase falls back to hookBindingPhase(Verdict, PartState).
+	derivedResp := HookBindingResponse{
+		Rev:     43,
+		Project: "demo",
+		Binding: &HookBindingItem{
+			RunID:        1255,
+			TaskKey:      "VRN-954",
+			Part:         "R1",
+			Plan:         1,
+			Verdict:      "approve",
+			PartState:    "active",
+			AllowedPaths: []string{"internal/security/"},
+		},
+	}
+	AttachPolicyLease(&derivedResp, cfg)
+	if derivedResp.PolicyLease == nil || derivedResp.PolicyLease.Phase != "implement" {
+		t.Fatalf("derived Phase = %+v, want implement", derivedResp.PolicyLease)
+	}
+	if err := security.VerifyPolicyLease(*derivedResp.PolicyLease, derivedResp.PolicyLeaseSig, clientSecret, now); err != nil {
+		t.Fatalf("VerifyPolicyLease derived phase: %v", err)
 	}
 
 	// Missing Authorization header falls back to VRN_AGENT_TOKEN.
 	fallbackCfg := resolveEffectiveHookLeaseConfig(t.Context(), HookLeaseConfig{Now: func() time.Time { return now }}, "")
-	wantFallbackSecret := sha256.Sum256([]byte("vernier:policy-lease:v1:fallback_agent_tok"))
-	if !hmac.Equal(fallbackCfg.Secret, wantFallbackSecret[:]) {
+	wantFallbackSecret := security.DeriveBearerLeaseSecret("fallback_agent_tok")
+	if !hmac.Equal(fallbackCfg.Secret, wantFallbackSecret) {
 		t.Fatal("expected fallback to VRN_AGENT_TOKEN when Authorization header is absent")
 	}
 
