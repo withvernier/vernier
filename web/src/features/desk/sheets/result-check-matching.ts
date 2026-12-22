@@ -6,26 +6,94 @@ import {
 } from "./review-artifacts-model";
 
 export type ClassifiedCheckLog =
-  | { kind: "diagnostic"; artifact: ReviewArtifact }
+  | { kind: "a4_diagnostic"; artifact: ReviewArtifact }
+  | { kind: "check_failure"; artifact: ReviewArtifact; label: string }
   | { kind: "scenario"; artifact: ReviewArtifact; label: string }
   | { kind: "other"; artifact: ReviewArtifact };
 
 export interface PartitionedCheckLogs {
   classified: ClassifiedCheckLog[];
-  diagnosticLogs: ReviewArtifact[];
+  a4DiagnosticLogs: ReviewArtifact[];
+  failedCheckLogs: ReviewArtifact[];
   scenarioCandidateLogs: ReviewArtifact[];
   otherLogs: ReviewArtifact[];
+}
+
+export interface CheckLogScope {
+  expectedTreeSha?: string | null;
+  partKey?: string | null;
+  requestId?: number | null;
+}
+
+export interface ScenarioLogIndex {
+  byLabel: Map<string, ReviewArtifact>;
+  ambiguousLabels: Set<string>;
+  candidates: ReviewArtifact[];
 }
 
 export function normalizeCheckKey(value?: string | null): string {
   return (value ?? "").trim().toLowerCase();
 }
 
+export function treeShaMatches(
+  actual?: string | null,
+  expected?: string | null,
+): boolean {
+  const normActual = (actual ?? "").trim().toLowerCase();
+  const normExpected = (expected ?? "").trim().toLowerCase();
+  if (!normActual || !normExpected) return true;
+  if (normActual === normExpected) return true;
+  const minLen = Math.min(normActual.length, normExpected.length);
+  if (minLen < 7) return false;
+  return (
+    normActual.startsWith(normExpected) || normExpected.startsWith(normActual)
+  );
+}
+
+export function filterCheckLogsForScope(
+  logs: readonly ReviewArtifact[],
+  scope: CheckLogScope,
+): ReviewArtifact[] {
+  const normScopePart = normalizeCheckKey(scope.partKey);
+  const scopeReqId =
+    typeof scope.requestId === "number" &&
+    Number.isFinite(scope.requestId) &&
+    scope.requestId > 0
+      ? scope.requestId
+      : 0;
+
+  return logs.filter((artifact) => {
+    if (!treeShaMatches(artifact.tree_sha, scope.expectedTreeSha)) {
+      return false;
+    }
+    const normLogPart = normalizeCheckKey(artifact.part_key);
+    if (normScopePart && normLogPart && normLogPart !== normScopePart) {
+      return false;
+    }
+    const logReqId =
+      typeof artifact.request_id === "number" &&
+      Number.isFinite(artifact.request_id) &&
+      artifact.request_id > 0
+        ? artifact.request_id
+        : 0;
+    if (scopeReqId > 0 && logReqId > 0 && logReqId !== scopeReqId) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function isDiagnosticCheckLog(
-  artifact: Pick<ReviewArtifact, "caption">,
+  artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
+): boolean {
+  return isA4DiagnosticArtifact(artifact);
+}
+
+export function isFailedCheckLog(
+  artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
 ): boolean {
   return (
-    isA4DiagnosticArtifact(artifact) ||
+    !isA4DiagnosticArtifact(artifact) &&
     formatArtifactCaption(artifact.caption).verdict === "fail"
   );
 }
@@ -39,11 +107,14 @@ export function extractArtifactCheckLabel(
 export function classifyCheckLogArtifact(
   artifact: ReviewArtifact,
 ): ClassifiedCheckLog {
-  if (isDiagnosticCheckLog(artifact)) {
-    return { kind: "diagnostic", artifact };
+  if (isA4DiagnosticArtifact(artifact)) {
+    return { kind: "a4_diagnostic", artifact };
   }
   const formatted = formatArtifactCaption(artifact.caption);
   const label = normalizeCheckKey(formatted.text);
+  if (formatted.verdict === "fail") {
+    return { kind: "check_failure", artifact, label };
+  }
   if (
     label &&
     (formatted.verdict === "pass" || artifact.kind === "command_log")
@@ -57,7 +128,8 @@ export function partitionCheckLogs(
   logs: readonly ReviewArtifact[],
 ): PartitionedCheckLogs {
   const classified: ClassifiedCheckLog[] = [];
-  const diagnosticLogs: ReviewArtifact[] = [];
+  const a4DiagnosticLogs: ReviewArtifact[] = [];
+  const failedCheckLogs: ReviewArtifact[] = [];
   const scenarioCandidateLogs: ReviewArtifact[] = [];
   const otherLogs: ReviewArtifact[] = [];
 
@@ -65,8 +137,11 @@ export function partitionCheckLogs(
     const entry = classifyCheckLogArtifact(artifact);
     classified.push(entry);
     switch (entry.kind) {
-      case "diagnostic":
-        diagnosticLogs.push(entry.artifact);
+      case "a4_diagnostic":
+        a4DiagnosticLogs.push(entry.artifact);
+        break;
+      case "check_failure":
+        failedCheckLogs.push(entry.artifact);
         break;
       case "scenario":
         scenarioCandidateLogs.push(entry.artifact);
@@ -77,7 +152,13 @@ export function partitionCheckLogs(
     }
   }
 
-  return { classified, diagnosticLogs, scenarioCandidateLogs, otherLogs };
+  return {
+    classified,
+    a4DiagnosticLogs,
+    failedCheckLogs,
+    scenarioCandidateLogs,
+    otherLogs,
+  };
 }
 
 export function buildOutcomeIndex(
@@ -110,7 +191,42 @@ export function matchOutcomeForCheck(
     ? outcomeIndex.get(normScenario)
     : buildOutcomeIndex(outcomes).get(normScenario);
   if (exact) return exact;
-  return totalChecks === 1 && outcomes.length === 1 ? outcomes[0] : undefined;
+  if (totalChecks === 1 && outcomes.length === 1) {
+    const single = outcomes[0];
+    return normalizeCheckKey(single?.check_key) ? single : undefined;
+  }
+  return undefined;
+}
+
+export function buildScenarioLogIndex(
+  logs: readonly ReviewArtifact[],
+): ScenarioLogIndex {
+  const byLabel = new Map<string, ReviewArtifact>();
+  const ambiguousLabels = new Set<string>();
+  const candidates: ReviewArtifact[] = [];
+
+  for (const artifact of logs) {
+    const entry = classifyCheckLogArtifact(artifact);
+    if (entry.kind !== "scenario") continue;
+    candidates.push(artifact);
+
+    const keys = new Set<string>();
+    if (entry.label) keys.add(entry.label);
+    const captionKey = normalizeCheckKey(artifact.caption);
+    if (captionKey) keys.add(captionKey);
+
+    for (const key of keys) {
+      if (ambiguousLabels.has(key)) continue;
+      if (byLabel.has(key)) {
+        byLabel.delete(key);
+        ambiguousLabels.add(key);
+      } else {
+        byLabel.set(key, artifact);
+      }
+    }
+  }
+
+  return { byLabel, ambiguousLabels, candidates };
 }
 
 export function matchArtifactForCheck(
@@ -118,38 +234,47 @@ export function matchArtifactForCheck(
   primaryLogs: readonly ReviewArtifact[],
   usedIds: Set<number>,
   totalChecks: number,
+  logIndex?: ScenarioLogIndex,
 ): ReviewArtifact | undefined {
   const normScenario = normalizeCheckKey(scenario);
   if (!normScenario) return undefined;
 
-  const nonDiagnosticLogs = primaryLogs.filter((a) => !isDiagnosticCheckLog(a));
-  const available = nonDiagnosticLogs.filter((a) => !usedIds.has(a.id));
-  if (available.length === 0) return undefined;
+  const index = logIndex ?? buildScenarioLogIndex(primaryLogs);
+  if (index.ambiguousLabels.has(normScenario)) return undefined;
 
-  const exactMatches = available.filter((a) => {
-    const label = extractArtifactCheckLabel(a);
-    return (
-      label === normScenario || normalizeCheckKey(a.caption) === normScenario
-    );
-  });
-  if (exactMatches.length === 1) {
-    const matched = exactMatches[0];
-    usedIds.add(matched.id);
-    return matched;
-  }
-  if (exactMatches.length > 1) {
-    return undefined;
+  const exact = index.byLabel.get(normScenario);
+  if (exact) {
+    if (usedIds.has(exact.id)) return undefined;
+    usedIds.add(exact.id);
+    return exact;
   }
 
-  if (
-    totalChecks === 1 &&
-    nonDiagnosticLogs.length === 1 &&
-    available.length === 1
-  ) {
-    const single = available[0];
-    usedIds.add(single.id);
-    return single;
+  if (totalChecks === 1 && index.candidates.length === 1) {
+    const single = index.candidates[0];
+    if (single && !usedIds.has(single.id)) {
+      usedIds.add(single.id);
+      return single;
+    }
   }
 
   return undefined;
+}
+
+export function matchFailedLogForCheck(
+  scenario: string,
+  failedCheckLogs: readonly ReviewArtifact[],
+  usedIds: Set<number>,
+): ReviewArtifact | undefined {
+  const normScenario = normalizeCheckKey(scenario);
+  if (!normScenario) return undefined;
+  const available = failedCheckLogs.filter((a) => !usedIds.has(a.id));
+  const exactMatches = available.filter(
+    (a) =>
+      extractArtifactCheckLabel(a) === normScenario ||
+      normalizeCheckKey(a.caption) === normScenario,
+  );
+  if (exactMatches.length !== 1) return undefined;
+  const matched = exactMatches[0];
+  usedIds.add(matched.id);
+  return matched;
 }

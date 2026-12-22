@@ -21,6 +21,7 @@ import { QuietTerminalPanel } from "./result-terminal-panel";
 import {
   formatA4DiagnosticCaption,
   formatArtifactBytes,
+  formatArtifactCaption,
   resolveExpectedTreeSha,
   type ReviewArtifact,
 } from "./review-artifacts-model";
@@ -311,6 +312,68 @@ export function A4MergeCheckRow({ logs }: { logs: readonly ReviewArtifact[] }) {
   );
 }
 
+export function FailedCheckLogRow({ artifact }: { artifact: ReviewArtifact }) {
+  const tr = useT();
+  const [open, setOpen] = React.useState(false);
+  const label =
+    formatArtifactCaption(artifact.caption).text || artifact.caption;
+  const sourceTag =
+    artifact.provenance === "harness_captured" ? "Харнес" : undefined;
+  const sizeText =
+    artifact.size_bytes > 0
+      ? formatArtifactBytes(artifact.size_bytes)
+      : undefined;
+
+  return (
+    <div
+      data-unified-check-row="failed-check-log"
+      data-failed-check-log-row={artifact.id}
+      data-proof-state="failed"
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover/45 cursor-pointer"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <XCircle className="size-4 shrink-0 text-danger-fg" />
+          <span className="min-w-0 truncate font-mono text-[12px] font-medium text-foreground">
+            {label}
+          </span>
+          {sourceTag && (
+            <span className="inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/70 px-1.5 text-[10.5px] font-medium leading-none text-muted-foreground">
+              {sourceTag}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+          {sizeText && <span>{sizeText}</span>}
+          <span className="inline-flex h-5 items-center rounded-md border border-danger-border/75 bg-danger-bg/50 px-1.5 font-sans text-[11px] font-medium leading-none text-danger-fg">
+            {tr("sheet.resultCheckErrorBadge")}
+          </span>
+          <ChevronRight
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
+        </div>
+      </button>
+
+      <SmoothCollapse open={open}>
+        <div className="px-3.5 pb-3 pt-1">
+          <QuietTerminalPanel
+            artifact={artifact}
+            open={open}
+            treeSha={artifact.tree_sha}
+          />
+        </div>
+      </SmoothCollapse>
+    </div>
+  );
+}
+
 function ResultChecksRows({
   checkData,
   guardPassed,
@@ -326,11 +389,21 @@ function ResultChecksRows({
   expectedTreeShaByRequest?: Readonly<Record<number, string>>;
   expectedTreeShaByPart?: Readonly<Record<string, string>>;
 }) {
-  const { unifiedRows, diagnosticLogs, extraLogs, hasA4Failure } = checkData;
+  const {
+    unifiedRows,
+    a4DiagnosticLogs,
+    failedCheckLogs,
+    extraLogs,
+    hasA4Failure,
+  } = checkData;
   return (
     <>
       <div className="divide-y divide-border/50">
-        {hasA4Failure && <A4MergeCheckRow logs={diagnosticLogs} />}
+        {hasA4Failure && <A4MergeCheckRow logs={a4DiagnosticLogs} />}
+
+        {failedCheckLogs.map((logItem) => (
+          <FailedCheckLogRow key={logItem.id} artifact={logItem} />
+        ))}
 
         {unifiedRows.map((item, idx) => (
           <UnifiedCheckRow
