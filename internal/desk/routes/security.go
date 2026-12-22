@@ -94,7 +94,15 @@ func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
 				return
 			}
 			eff := ResolveEffectiveRequest(r, opts.TrustedProxies)
-			if !HostMatches(eff.Host, opts.Host) || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+			if !HostMatches(eff.Host, opts.Host) {
+				deskkit.WriteSecurityError(w, r, http.StatusForbidden, hostMismatchMessage(opts.isRemote()))
+				return
+			}
+			if isPublicAuthFlowRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 				deskkit.WriteSecurityError(w, r, http.StatusForbidden, hostMismatchMessage(opts.isRemote()))
 				return
 			}
@@ -202,6 +210,17 @@ func isPublicCapabilitiesRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == "/api/capabilities"
 }
 
+func isAuthMeRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/auth/me"
+}
+
+func isPublicAuthFlowRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	return strings.HasPrefix(r.URL.Path, "/api/auth/login/") || strings.HasPrefix(r.URL.Path, "/api/auth/callback/")
+}
+
 func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts SecurityOptions, expectedOrigin string, hasBearer bool) bool {
 	if r.Method == http.MethodGet && opts.StreamGetMatch != nil && opts.StreamGetMatch(r.URL.Path) {
 		site, orig := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
@@ -216,7 +235,7 @@ func checkAPIOriginAndLimits(w http.ResponseWriter, r *http.Request, opts Securi
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		return true
 	}
-	if isPublicCapabilitiesRequest(r) {
+	if isPublicCapabilitiesRequest(r) || isAuthMeRequest(r) {
 		if orig := r.Header.Get("Origin"); orig != "" && !strings.EqualFold(orig, expectedOrigin) {
 			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 			return false
@@ -248,7 +267,7 @@ func checkMergeSameOrigin(w http.ResponseWriter, r *http.Request, p deskkit.Prin
 		return false
 	}
 	site := r.Header.Get("Sec-Fetch-Site")
-	if opts.isRemote() && hasBearer && p.IsOperator() {
+	if opts.isRemote() && hasBearer && p.CanReviewOrMerge() {
 		if site == "" || site == "none" || site == "same-origin" {
 			return true
 		}
@@ -263,11 +282,11 @@ func checkMergeSameOrigin(w http.ResponseWriter, r *http.Request, p deskkit.Prin
 }
 
 func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal, opts SecurityOptions) bool {
-	if isPublicCapabilitiesRequest(r) {
+	if isPublicCapabilitiesRequest(r) || isAuthMeRequest(r) {
 		return true
 	}
 	if opts.isRemote() && r.URL.Path == "/metrics" {
-		if p.IsOperator() {
+		if p.CanAdmin() {
 			return true
 		}
 		if p.Role == deskkit.RoleUnknown {
@@ -275,7 +294,7 @@ func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal
 			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Для доступа к /metrics требуется авторизация оператора.")
 			return false
 		}
-		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Доступ к /metrics разрешён только оператору.")
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Доступ к /metrics разрешён только администратору.")
 		return false
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {

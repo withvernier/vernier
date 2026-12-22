@@ -28,6 +28,7 @@ func compileACLRule(rule RouteACLRule) (compiledACLRule, error) {
 		prefix:       rule.PathPrefix,
 		allowedRoles: roles,
 		roleSet:      roleSet,
+		minAccess:    rule.MinAccess,
 	}
 	if rule.Path != "" {
 		segs, canonical, err := parseACLPath(rule.Path)
@@ -299,4 +300,17 @@ func (r compiledACLRule) matches(reqPath string) bool {
 		}
 	}
 	return true
+}
+
+func operatorSatisfiesAccessLevel(p deskkit.Principal, level OperatorAccessLevel) bool {
+	switch level {
+	case AccessAdmin:
+		return p.CanAdmin()
+	case AccessMaintainer:
+		return p.CanReviewOrMerge()
+	case AccessMember:
+		return !p.IsViewer()
+	default:
+		return true
+	}
 }

@@ -177,3 +177,81 @@ func TestLongRunningWriteRoutesIncludeRAGReindexAndDryRun(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteRBACRouteMatrixAndCapabilities(t *testing.T) {
+	reg := DefaultACLRegistry()
+	admin := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}
+	maintainer := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}
+	member := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:mem", ProjectRole: deskkit.ProjectRoleMember}
+	viewer := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:view", ProjectRole: deskkit.ProjectRoleViewer}
+
+	cases := []struct {
+		method, path                          string
+		adminOK, maintOK, memberOK, viewerOK bool
+	}{
+		// Admin-only routes
+		{http.MethodGet, "/api/backup/export", true, false, false, false},
+		{http.MethodPost, "/api/backup/restore", true, false, false, false},
+		{http.MethodPut, "/api/coordinator/runners", true, false, false, false},
+		{http.MethodPost, "/api/runners/launch", true, false, false, false},
+		{http.MethodPost, "/api/rag/sources", true, false, false, false},
+		{http.MethodPut, "/api/coordinator/autonomy", true, false, false, false},
+		// Maintainer+ review/merge/PR routes
+		{http.MethodPost, "/api/git/merge", true, true, false, false},
+		{http.MethodPost, "/api/decisions/batch", true, true, false, false},
+		{http.MethodPost, "/api/pr/publish", true, true, false, false},
+		{http.MethodPost, "/api/coordinator/autonomy/override", true, true, false, false},
+		// Member+ write routes
+		{http.MethodPost, "/api/action", true, true, true, false},
+		// Viewer+ read and self-auth routes
+		{http.MethodGet, "/api/state", true, true, true, true},
+		{http.MethodGet, "/api/auth/me", true, true, true, true},
+		{http.MethodPost, "/api/auth/logout", true, true, true, true},
+		{http.MethodPost, "/api/auth/tokens", true, true, true, true},
+	}
+
+	for _, tc := range cases {
+		for _, pair := range []struct {
+			name string
+			p    deskkit.Principal
+			want bool
+		}{
+			{"admin", admin, tc.adminOK},
+			{"maintainer", maintainer, tc.maintOK},
+			{"member", member, tc.memberOK},
+			{"viewer", viewer, tc.viewerOK},
+		} {
+			if got := reg.CanAccessPrincipal(pair.p, tc.method, tc.path, true); got != pair.want {
+				t.Errorf("%s %s role=%s: got %v, want %v", tc.method, tc.path, pair.name, got, pair.want)
+			}
+		}
+		// Local mode preserves full RoleOperator access regardless of remote RBAC levels.
+		if !reg.CanAccessPrincipal(deskkit.Principal{Role: deskkit.RoleOperator}, tc.method, tc.path, false) {
+			t.Errorf("local operator must be allowed %s %s", tc.method, tc.path)
+		}
+	}
+
+	// Capabilities reflect configured auth_providers and can_admin.
+	policy := ServerPolicy{Mode: "remote", AuthProviders: []string{"github", "gitlab", "gitea"}}
+	if caps := BuildCapabilities(policy, admin); !caps.CanAdmin || !caps.CanBackup || len(caps.AuthProviders) != 3 {
+		t.Fatalf("unexpected admin capabilities: %+v", caps)
+	}
+	if caps := BuildCapabilities(policy, maintainer); caps.CanAdmin || caps.CanBackup || len(caps.AuthProviders) != 3 {
+		t.Fatalf("unexpected maintainer capabilities: %+v", caps)
+	}
+
+	// OAuth callback allows cross-site top-level navigation when Host matches, but still rejects wrong Host.
+	h := newRemoteTestSecurityHandler()
+	if r := invokeRemoteHandler(h, http.MethodGet, "/api/auth/callback/github?code=abc&state=xyz", "10.0.0.2:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"Sec-Fetch-Site":   "cross-site",
+	}); r.Code != http.StatusOK {
+		t.Fatalf("oauth callback cross-site with valid host = %d, want 200", r.Code)
+	}
+	if r := invokeRemoteHandler(h, http.MethodGet, "/api/auth/callback/github?code=abc&state=xyz", "198.51.100.9:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"Sec-Fetch-Site":   "cross-site",
+	}); r.Code != http.StatusForbidden {
+		t.Fatalf("oauth callback with untrusted host = %d, want 403", r.Code)
+	}
+}

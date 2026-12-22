@@ -131,8 +131,17 @@ func (a API[Record]) Register(api huma.API) {
 		},
 	}, func(ctx context.Context, in *actionInput) (*actionOutput[transaction.Result], error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && (!p.IsAgent() || !a.AgentActions[strings.TrimSpace(in.Body.Action)]) {
+		op := strings.TrimSpace(in.Body.Action)
+		if !p.IsOperator() && (!p.IsAgent() || !a.AgentActions[op]) {
 			return nil, huma.Error403Forbidden("Действие доступно только разработчику в Почте.")
+		}
+		if p.IsOperator() {
+			if p.IsViewer() {
+				return nil, huma.Error403Forbidden("Роль viewer не допускает изменение состояния.")
+			}
+			if isReviewOrDecisionAction(op) && !p.CanReviewOrMerge() {
+				return nil, huma.Error403Forbidden("Для решений и приёмки требуется роль maintainer или admin.")
+			}
 		}
 		result, err := a.apply(ctx, p, in.Body)
 		if err != nil {
@@ -158,7 +167,7 @@ func (a API[Record]) Register(api huma.API) {
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
-		if !p.IsOperator() && actor != string(p.Role) {
+		if !p.IsOperator() && actor != p.CommandActor() && actor != string(p.Role) {
 			return nil, huma.Error403Forbidden("Доступ к чужой команде запрещён.")
 		}
 		return &commandStatusOutput[Record]{Body: rec}, nil
@@ -190,4 +199,15 @@ func (a API[Record]) apply(ctx context.Context, p deskkit.Principal, body action
 		result.Warnings = append(result.Warnings, a.Commands.PlanWarnings().CurrentPlanMergeWarnings(ctx, result.Task, result.Request)...)
 	}
 	return result, nil
+}
+
+func isReviewOrDecisionAction(op string) bool {
+	switch op {
+	case "approve", "return", "return_merge", "decide", "decide_critical",
+		"answer", "take", "link", "dismiss", "endorse_run", "verify",
+		"request_sync", "close_task":
+		return true
+	default:
+		return false
+	}
 }

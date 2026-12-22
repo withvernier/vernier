@@ -1,6 +1,8 @@
 package desk
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +11,16 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/auth"
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest/harness"
+	"vernier/internal/desk/integrations"
 	"vernier/internal/desk/routes"
+	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/prpublish"
 )
 
 var routePlaceholderRE = regexp.MustCompile(`\{[^}]+\}`)
@@ -109,6 +118,13 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 		{http.MethodGet, "/api/backup/export"},
 		{http.MethodPost, "/api/backup/verify"},
 		{http.MethodPost, "/api/backup/restore"},
+		{http.MethodGet, "/api/auth/me"},
+		{http.MethodGet, "/api/auth/login/github"},
+		{http.MethodGet, "/api/auth/callback/github"},
+		{http.MethodPost, "/api/auth/logout"},
+		{http.MethodGet, "/api/auth/tokens"},
+		{http.MethodPost, "/api/auth/tokens"},
+		{http.MethodDelete, "/api/auth/tokens/42"},
 	}
 	for _, rt := range muxRoutes {
 		req := httptest.NewRequest(rt.method, "http://"+host+rt.path, nil)
@@ -297,5 +313,160 @@ func TestRemoteModeSecurityPerimeterAndCapabilities(t *testing.T) {
 	if r := doReq(http.MethodPost, "/api/workspace", `{"task":1,"action":"editor"}`, opHeaders); r.Code != http.StatusForbidden && r.Code != http.StatusConflict {
 		// Note: without active repo in this unit app, branchesFor(a).ActiveRepo() returns Conflict before workspace.Execute.
 		t.Fatalf("remote workspace editor = %d, want 403/409 body=%s", r.Code, r.Body.String())
+	}
+
+	// 6. Unauthenticated GET /api/auth/me returns 401 in remote mode.
+	if r := doReq(http.MethodGet, "/api/auth/me", "", nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("remote unauth GET /api/auth/me = %d, want 401", r.Code)
+	}
+}
+
+func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := initTempPGPool(t, "ctx-rbac-pr-")
+	app := &App{db: pool, project: "proj-remote"}
+	defer app.Close()
+	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
+		t.Fatalf("migrateWithTrace: %v", err)
+	}
+
+	const host = "desk.example.com"
+	proxies, err := ParseTrustedProxies("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ConfigureServer(app, ServerConfig{
+		Mode:           ModeRemote,
+		PublicOrigin:   "https://" + host,
+		TrustedProxies: proxies,
+	})
+	ConfigureOAuth(app, auth.OAuthConfig{
+		GitHub: &auth.OAuthProviderConfig{ClientID: "gh-id", ClientSecret: "gh-sec"},
+		Gitea:  &auth.OAuthProviderConfig{BaseURL: "https://gitea.corp.local", ClientID: "gt-id", ClientSecret: "gt-sec"},
+		IssuerAllowlist: []string{"https://github.com", "https://api.github.com", "https://gitea.corp.local"},
+	})
+
+	store := credentials(app).IdentityStore()
+	if store == nil {
+		t.Fatal("expected IdentityStore to be attached when app.db != nil")
+	}
+
+	// Seed viewer, member, maintainer, admin actors with PATs.
+	mintUserToken := func(subID, login, role string) (string, string) {
+		t.Helper()
+		actor, _, _, err := store.UpsertActorFromGitIdentity(ctx, auth.GitUserProfile{
+			Provider: "github", Host: "github.com", ExternalSubjectID: subID,
+			Login: login, DisplayName: strings.ToUpper(role), Email: login + "@example.org", EmailVerified: true,
+		}, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := store.CreateAPIToken(ctx, auth.CreateAPITokenInput{
+			ActorID: actor.ID, Prefix: auth.TokenPrefixPAT, Role: role, Label: role + "-pat",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return actor.ID, tok.Token
+	}
+	_, viewerTok := mintUserToken("9001", "viewer1", deskkit.ProjectRoleViewer)
+	_, memberTok := mintUserToken("9002", "member1", deskkit.ProjectRoleMember)
+	maintID, maintTok := mintUserToken("9003", "maint1", deskkit.ProjectRoleMaintainer)
+	_, adminTok := mintUserToken("9004", "admin1", deskkit.ProjectRoleAdmin)
+
+	h := app.Handler(host)
+	call := func(method, path, body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:8791"+path, strings.NewReader(body))
+		req.RemoteAddr = "10.0.0.9:1234"
+		req.Header.Set("X-Forwarded-Host", host)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Origin", "https://"+host)
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Capabilities expose configured auth_providers and role-dependent can_admin.
+	capMaint := call(http.MethodGet, "/api/capabilities", "", maintTok)
+	var mCaps routes.CapabilitiesResponse
+	if err := json.Unmarshal(capMaint.Body.Bytes(), &mCaps); err != nil || mCaps.CanAdmin || strings.Join(mCaps.AuthProviders, ",") != "github,gitea" {
+		t.Fatalf("unexpected maintainer capabilities: %+v (err=%v)", mCaps, err)
+	}
+	capAdmin := call(http.MethodGet, "/api/capabilities", "", adminTok)
+	var aCaps routes.CapabilitiesResponse
+	if err := json.Unmarshal(capAdmin.Body.Bytes(), &aCaps); err != nil || !aCaps.CanAdmin {
+		t.Fatalf("unexpected admin capabilities: %+v (err=%v)", aCaps, err)
+	}
+
+	// Viewer and member get 403 on admin and merge/PR endpoints; maintainer gets 403 on admin endpoints.
+	for _, tc := range []struct {
+		name, tok, method, path string
+	}{
+		{"viewer backup", viewerTok, http.MethodGet, "/api/backup/export"},
+		{"viewer merge", viewerTok, http.MethodPost, "/api/git/merge"},
+		{"viewer action", viewerTok, http.MethodPost, "/api/action"},
+		{"member merge", memberTok, http.MethodPost, "/api/git/merge"},
+		{"member pr publish", memberTok, http.MethodPost, "/api/pr/publish"},
+		{"member autonomy put", memberTok, http.MethodPut, "/api/coordinator/autonomy"},
+		{"maintainer backup", maintTok, http.MethodGet, "/api/backup/export"},
+		{"maintainer runners", maintTok, http.MethodPut, "/api/coordinator/runners"},
+		{"maintainer rag sources", maintTok, http.MethodPost, "/api/rag/sources"},
+		{"maintainer autonomy put", maintTok, http.MethodPut, "/api/coordinator/autonomy"},
+	} {
+		if rec := call(tc.method, tc.path, `{}`, tc.tok); rec.Code != http.StatusForbidden {
+			t.Errorf("%s (%s %s) = %d, want 403 body=%s", tc.name, tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify actor_encrypted_secret AEAD decryption in PRService.ConnectForPrincipal.
+	verifyActorEncryptedPRSecretConnect(t, pool, maintID)
+}
+
+func verifyActorEncryptedPRSecretConnect(t *testing.T, pool *pgxpool.Pool, actorID string) {
+	t.Helper()
+	ctx := t.Context()
+	keyBytes := bytes.Repeat([]byte{0x2a}, prpublish.SecretKeySize)
+	t.Setenv("VRN_MASTER_KEY", "k1:"+hex.EncodeToString(keyBytes))
+	sealed, err := prpublish.EncryptSecret(
+		prpublish.SecretKey{ID: "k1", Key: keyBytes},
+		[]byte("scoped-actor-pr-credential"),
+		prpublish.SecretAAD{ActorID: actorID, Provider: "github", Host: "github.com"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbgen.New(pool).IdentityUpsertActorSecret(ctx, dbgen.IdentityUpsertActorSecretParams{
+		ActorID: actorID, Provider: "github", Host: "github.com", ScopeKind: "pr_publish",
+		KeyID: sealed.KeyID, Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenAuthHeader string
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuthHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":7,"number":7,"state":"open","title":"Scoped PR","html_url":"https://github.com/org/repo/pull/7"}`))
+	}))
+	defer mockGH.Close()
+
+	prSvc := &integrations.PRService{
+		DB:       pool,
+		Provider: &integrations.ProviderConfig{BaseURL: mockGH.URL, Client: mockGH.Client()},
+	}
+	actorCtx := deskkit.WithPrincipal(ctx, deskkit.Principal{Role: deskkit.RoleOperator, ActorID: actorID, ProjectRole: deskkit.ProjectRoleMaintainer})
+	client, _, err := prSvc.ConnectForPrincipal(actorCtx, "https://github.com/org/repo.git", "github")
+	if err != nil || client == nil {
+		t.Fatalf("ConnectForPrincipal = (%v, %v), want non-nil client", client, err)
+	}
+	if _, err := client.GetPRStatus(actorCtx, gitcheck.PRRef{Number: 7}); err != nil {
+		t.Fatalf("GetPRStatus: %v", err)
+	}
+	if seenAuthHeader != "Bearer scoped-actor-pr-credential" {
+		t.Fatalf("PR provider saw Authorization=%q, want decrypted per-actor scoped token", seenAuthHeader)
 	}
 }

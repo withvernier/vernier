@@ -243,7 +243,7 @@ func (e *Autonomy) updateSettings(ctx context.Context, req CoordinatorAutonomyUp
 		"merge_veto_seconds": params.MergeVetoSeconds,
 	})
 	_, _ = q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
-		Stage: "config", Action: "config_change", ActorID: "operator", AutonomyMode: params.AutonomyMode, Status: "recorded",
+		Stage: "config", Action: "config_change", ActorID: autonomyActorForPrincipal(ctx), AutonomyMode: params.AutonomyMode, Status: "recorded",
 		GateSnapshot: snapJSON, Reason: fmt.Sprintf("Уровень контроля %s / %s (stage=%s, risk=%s, hedwig=%s, audit=%d%%, veto=%ds)", strings.ToUpper(params.ControlLevel), params.AutonomyMode, params.AutoStage, params.MaxAutoRisk, params.HedwigPolicy, params.AuditSamplePct, params.MergeVetoSeconds),
 	})
 	res, err := e.status(ctx)

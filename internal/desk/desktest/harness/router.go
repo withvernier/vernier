@@ -77,7 +77,12 @@ func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
 
 // DefaultCanAccess enforces the production declarative RouteRegistry ACL rules.
 func DefaultCanAccess(p deskkit.Principal, method, path string) bool {
-	return routes.DefaultACLRegistry().CanAccess(p.Role, method, path)
+	return routes.DefaultACLRegistry().CanAccessPrincipal(p, method, path, p.ProjectRole != "")
+}
+
+// RegisterAuthMux mounts /api/auth/* handlers onto mux for integration test harnesses.
+func RegisterAuthMux(mux *http.ServeMux, creds *auth.Credentials) {
+	auth.RegisterAuthMux(mux, creds)
 }
 
 // NewHumaRouter creates a Chi router with the provided middleware and a Huma API.
@@ -263,7 +268,7 @@ func RegisterPRAPI(
 		if provider != nil {
 			cl.Provider = provider()
 		}
-		return cl.Connect(ctx, url, prov)
+		return cl.ConnectForPrincipal(ctx, url, prov)
 	}}
 	integrations.RegisterPRAPI(api, svc, remote, func(ctx context.Context, raw []byte) (integrations.PublishResponse, error) {
 		del := *svc

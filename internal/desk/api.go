@@ -77,7 +77,7 @@ func registerPRAPI(a *App, api huma.API) {
 	remote := integrations.PullRequests{Connect: func(ctx context.Context, url, provider string) (*gitcheck.PRProviderClient, gitcheck.PRAPIRemoteInfo, error) {
 		client := *svc
 		client.Provider = a.prProvider.Load()
-		return client.Connect(ctx, url, provider)
+		return client.ConnectForPrincipal(ctx, url, provider)
 	}}
 
 	integrations.RegisterPRAPI(api, svc, remote, func(ctx context.Context, raw []byte) (integrations.PublishResponse, error) {
@@ -199,7 +199,8 @@ func apiBodyLimitForRequest(r *http.Request) int64 {
 
 func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p Principal) Principal {
 	if p.Role == RoleUnknown && r.Method == http.MethodGet && isReviewArtifactContentPath(r.URL.Path) &&
-		r.Header.Get("Sec-Fetch-Site") == "same-origin" && credentials(a).HasValidOperatorSessionCookie(r, host) {
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" && !credentials(a).IsRemote() &&
+		credentials(a).HasValidOperatorSessionCookie(r, host) {
 		return Principal{Role: RoleOperator, ID: "operator:session"}
 	}
 	return p

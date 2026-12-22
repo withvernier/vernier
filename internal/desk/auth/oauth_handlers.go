@@ -1,0 +1,384 @@
+package auth
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"vernier/internal/desk/deskkit"
+)
+
+// AuthMeResponse is returned by GET /api/auth/me.
+type AuthMeResponse struct {
+	Authenticated bool   `json:"authenticated"`
+	ActorID       string `json:"actor_id"`
+	DisplayName   string `json:"display_name"`
+	AvatarURL     string `json:"avatar_url"`
+	GitName       string `json:"git_name"`
+	GitEmail      string `json:"git_email"`
+	Role          string `json:"role"`
+	Mode          string `json:"mode"`
+}
+
+// CreateTokenRequest is the JSON request body for POST /api/auth/tokens.
+type CreateTokenRequest struct {
+	Label         string     `json:"label"`
+	Kind          string     `json:"kind,omitempty"`
+	Prefix        string     `json:"prefix,omitempty"`
+	Role          string     `json:"role,omitempty"`
+	ProjectIDs    []string   `json:"project_ids,omitempty"`
+	Scopes        []string   `json:"scopes,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	ExpiresInDays int        `json:"expires_in_days,omitempty"`
+}
+
+// RegisterAuthMux mounts /api/auth/* HTTP handlers onto mux.
+func RegisterAuthMux(mux *http.ServeMux, creds *Credentials) {
+	if mux == nil || creds == nil {
+		return
+	}
+	mux.HandleFunc("GET /api/auth/me", creds.HandleAuthMe)
+	mux.HandleFunc("GET /api/auth/login/{provider}", creds.HandleOAuthLogin)
+	mux.HandleFunc("GET /api/auth/callback/{provider}", creds.HandleOAuthCallback)
+	mux.HandleFunc("POST /api/auth/logout", creds.HandleAuthLogout)
+	mux.HandleFunc("GET /api/auth/tokens", creds.HandleListTokens)
+	mux.HandleFunc("POST /api/auth/tokens", creds.HandleCreateToken)
+	mux.HandleFunc("DELETE /api/auth/tokens/{id}", creds.HandleRevokeToken)
+}
+
+// HandleAuthMe returns the authenticated caller's profile or 401 in remote mode.
+func (a *Credentials) HandleAuthMe(w http.ResponseWriter, r *http.Request) {
+	p := deskkit.PrincipalFromContext(r.Context())
+	cfg := a.ServerConfig()
+	mode := string(cfg.NormalizedMode())
+
+	if p.Role == RoleUnknown {
+		if cfg.IsRemote() {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
+			return
+		}
+		deskkit.WriteJSON(w, http.StatusOK, AuthMeResponse{
+			Authenticated: false,
+			Mode:          mode,
+		})
+		return
+	}
+
+	role := strings.TrimSpace(p.ProjectRole)
+	if role == "" {
+		if p.CanAdmin() {
+			role = deskkit.ProjectRoleAdmin
+		} else {
+			role = string(p.Role)
+		}
+	}
+	displayName := strings.TrimSpace(p.DisplayName)
+	if displayName == "" {
+		displayName = p.CommandActor()
+	}
+	deskkit.WriteJSON(w, http.StatusOK, AuthMeResponse{
+		Authenticated: true,
+		ActorID:       p.CommandActor(),
+		DisplayName:   displayName,
+		AvatarURL:     p.AvatarURL,
+		GitName:       p.GitName,
+		GitEmail:      p.GitEmail,
+		Role:          role,
+		Mode:          mode,
+	})
+}
+
+// HandleOAuthLogin generates PKCE S256 + state + nonce, sets an encrypted state cookie,
+// and redirects the browser to the Git OAuth2/OIDC provider.
+func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
+	providerName := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	oauthCfg := a.EffectiveOAuthConfig()
+	provider, err := oauthCfg.ResolveProvider(providerName)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Провайдер аутентификации недоступен.")
+		return
+	}
+	redirectTarget, err := ValidateOAuthRedirectTarget(r.URL.Query().Get("redirect"))
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Недопустимый параметр redirect.")
+		return
+	}
+
+	state := randomURLSafeToken(32)
+	nonce := randomURLSafeToken(32)
+	codeVerifier := randomURLSafeToken(32)
+	sealed, err := sealOAuthState(a.SessionSecret(), oauthStatePayload{
+		Provider:     provider.Name,
+		State:        state,
+		Nonce:        nonce,
+		CodeVerifier: codeVerifier,
+		Redirect:     redirectTarget,
+		ExpiresAt:    time.Now().UTC().Add(oauthStateCookieTTL).Unix(),
+	})
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+
+	cfg := a.ServerConfig()
+	http.SetCookie(w, &http.Cookie{
+		Name:     OAuthStateCookieName,
+		Value:    sealed,
+		Path:     "/api/auth/callback/",
+		HttpOnly: true,
+		Secure:   IsRequestHTTPS(r, cfg),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(oauthStateCookieTTL.Seconds()),
+	})
+
+	authURL, _, scopes := providerEndpoints(provider)
+	redirectURI := oauthCallbackURL(r, cfg, provider.Name)
+	q := url.Values{
+		"client_id":             {provider.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"scope":                 {strings.Join(scopes, " ")},
+		"state":                 {state},
+		"nonce":                 {nonce},
+		"code_challenge":        {ComputePKCEChallenge(codeVerifier)},
+		"code_challenge_method": {"S256"},
+	}
+	http.Redirect(w, r, authURL+"?"+q.Encode(), http.StatusFound)
+}
+
+// HandleOAuthCallback validates state and PKCE, exchanges the code, upserts actor and
+// actor_git_identity by immutable subject ID, issues vrn_user_session, and redirects.
+func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	providerName := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	cfg := a.ServerConfig()
+	clearOAuthStateCookie(w, r, cfg)
+
+	if strings.TrimSpace(r.URL.Query().Get("error")) != "" {
+		deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Провайдер отклонил аутентификацию.")
+		return
+	}
+	oauthCfg := a.EffectiveOAuthConfig()
+	provider, err := oauthCfg.ResolveProvider(providerName)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Провайдер аутентификации недоступен.")
+		return
+	}
+	store := a.IdentityStore()
+	if store == nil {
+		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище пользователей недоступно.")
+		return
+	}
+
+	cookie, err := r.Cookie(OAuthStateCookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Отсутствует состояние OAuth.")
+		return
+	}
+	st, err := openOAuthState(a.SessionSecret(), cookie.Value)
+	if err != nil || st.Provider != provider.Name || !constantTimeEqual(st.State, strings.TrimSpace(r.URL.Query().Get("state"))) {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный или истёкший параметр state.")
+		return
+	}
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if code == "" {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Отсутствует код авторизации.")
+		return
+	}
+
+	redirectURI := oauthCallbackURL(r, cfg, provider.Name)
+	accessToken, err := oauthCfg.exchangeOAuthCode(r.Context(), provider, code, st.CodeVerifier, redirectURI)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось обменять код авторизации у провайдера.")
+		return
+	}
+	profile, err := oauthCfg.fetchGitUserProfile(r.Context(), provider, accessToken)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось получить профиль пользователя у провайдера.")
+		return
+	}
+
+	actor, _, role, err := store.UpsertActorFromGitIdentity(r.Context(), profile, oauthCfg.DefaultRole)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+	rawSession, _, err := store.CreateSession(r.Context(), actor.ID, r.UserAgent(), UserSessionTTL)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+	_ = store.LogAudit(r.Context(), actor.ID, "login", "user_session", actor.ID, "ok", map[string]any{
+		"provider": profile.Provider,
+		"host":     profile.Host,
+		"role":     role,
+	})
+	SetUserSessionCookie(w, r, cfg, rawSession, UserSessionTTL)
+
+	target := st.Redirect
+	if target == "" {
+		target = "/"
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// HandleAuthLogout revokes the DB user_session cookie, clears it, and logs the event.
+func (a *Credentials) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	cfg := a.ServerConfig()
+	p := deskkit.PrincipalFromContext(r.Context())
+	if store := a.IdentityStore(); store != nil {
+		if c, err := r.Cookie(UserSessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+			_ = store.RevokeSession(r.Context(), c.Value)
+		}
+		actorID := p.CommandActor()
+		if actorID == "" || actorID == string(RoleUnknown) {
+			actorID = "unknown"
+		}
+		_ = store.LogAudit(r.Context(), actorID, "logout", "user_session", actorID, "ok", nil)
+	}
+	ClearUserSessionCookie(w, r, cfg)
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// HandleListTokens lists scoped API token metadata owned by the current authenticated operator.
+func (a *Credentials) HandleListTokens(w http.ResponseWriter, r *http.Request) {
+	p, store, ok := a.requireTokenManagementCaller(w, r)
+	if !ok {
+		return
+	}
+	tokens, err := store.ListAPITokens(r.Context(), tokenOwnerActorID(p))
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
+}
+
+// HandleCreateToken mints a scoped vrn_pat_/vrn_agt_/vrn_con_ token and returns its value once.
+func (a *Credentials) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
+	p, store, ok := a.requireTokenManagementCaller(w, r)
+	if !ok {
+		return
+	}
+	var req CreateTokenRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, deskkit.MaxAPIBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный JSON-запрос создания токена.")
+		return
+	}
+	rawPrefix := req.Prefix
+	if strings.TrimSpace(rawPrefix) == "" {
+		rawPrefix = req.Kind
+	}
+	reqRole := strings.TrimSpace(req.Role)
+	if reqRole == "" && (rawPrefix == "" || rawPrefix == "pat" || rawPrefix == TokenPrefixPAT) {
+		if p.ProjectRole != "" {
+			reqRole = p.ProjectRole
+		} else if p.CanAdmin() {
+			reqRole = deskkit.ProjectRoleAdmin
+		} else {
+			reqRole = deskkit.ProjectRoleViewer
+		}
+	}
+	prefix, role, err := validateTokenPrefixAndRole(rawPrefix, reqRole)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !callerCanMintTokenRole(p, prefix, role) {
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выпуска токена с указанной ролью.")
+		return
+	}
+	expiresAt := req.ExpiresAt
+	if expiresAt == nil && req.ExpiresInDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+		expiresAt = &t
+	}
+	created, err := store.CreateAPIToken(r.Context(), CreateAPITokenInput{
+		ActorID:    tokenOwnerActorID(p),
+		Prefix:     prefix,
+		Role:       role,
+		ProjectIDs: req.ProjectIDs,
+		Scopes:     req.Scopes,
+		Label:      req.Label,
+		ExpiresAt:  expiresAt,
+	})
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+	deskkit.WriteJSON(w, http.StatusCreated, created)
+}
+
+// HandleRevokeToken revokes a scoped API token owned by the current authenticated operator.
+func (a *Credentials) HandleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	p, store, ok := a.requireTokenManagementCaller(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || id <= 0 {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный идентификатор токена.")
+		return
+	}
+	if err := store.RevokeAPIToken(r.Context(), tokenOwnerActorID(p), id); err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return
+	}
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": id})
+}
+
+func (a *Credentials) requireTokenManagementCaller(w http.ResponseWriter, r *http.Request) (deskkit.Principal, *IdentityStore, bool) {
+	p := deskkit.PrincipalFromContext(r.Context())
+	if !p.IsOperator() {
+		if a.IsRemote() && p.Role == RoleUnknown {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
+			return deskkit.Principal{}, nil, false
+		}
+		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Управление токенами доступно только оператору.")
+		return deskkit.Principal{}, nil, false
+	}
+	store := a.IdentityStore()
+	if store == nil {
+		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище токенов недоступно.")
+		return deskkit.Principal{}, nil, false
+	}
+	return p, store, true
+}
+
+func tokenOwnerActorID(p deskkit.Principal) string {
+	if actor := strings.TrimSpace(p.ActorID); actor != "" {
+		return actor
+	}
+	return "local"
+}
+
+func oauthCallbackURL(r *http.Request, cfg ServerConfig, provider string) string {
+	origin := strings.TrimRight(strings.TrimSpace(cfg.PublicOrigin), "/")
+	if origin == "" {
+		scheme := "http"
+		if IsRequestHTTPS(r, cfg) {
+			scheme = "https"
+		}
+		origin = scheme + "://" + EffectiveHost(r, cfg)
+	}
+	return origin + "/api/auth/callback/" + provider
+}
+
+func clearOAuthStateCookie(w http.ResponseWriter, r *http.Request, cfg ServerConfig) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     OAuthStateCookieName,
+		Value:    "",
+		Path:     "/api/auth/callback/",
+		HttpOnly: true,
+		Secure:   IsRequestHTTPS(r, cfg),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
