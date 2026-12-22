@@ -320,7 +320,7 @@ func TestPlanPreflightUnavailableHistoryRequiresManualApproval(t *testing.T) {
 	dir := t.TempDir()
 	shim := fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  *" log -n "*" --name-only "*) exit 42 ;;
+  *" log "*" --name-only "*) exit 42 ;;
 esac
 exec "%s" "$@"
 `, git)
