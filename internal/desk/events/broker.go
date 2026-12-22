@@ -3,8 +3,10 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -20,115 +22,109 @@ const (
 	SseTopicOperator    = "events:operator"
 	SseTopicAgent       = "events:agent"
 	sseReplayCapacity   = 128
+	sseSubBufferSize    = 64
+	sseWriteTimeout     = 10 * time.Second
 	DefaultSSEHeartbeat = 15 * time.Second
 )
 
 type StreamEvent = deskkit.StreamEvent
 
-type safeMessageWriter struct {
-	mu     sync.Mutex
-	closed bool
-	inner  sse.MessageWriter
+var errSubscriberEvicted = errors.New("sse: slow subscriber evicted")
+
+type replayRing struct {
+	buf   [sseReplayCapacity]*sse.Message
+	head  int
+	count int
 }
 
-func (s *safeMessageWriter) Send(m *sse.Message) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return context.Canceled
+func (r *replayRing) push(msg *sse.Message) {
+	if r.count < len(r.buf) {
+		r.buf[(r.head+r.count)%len(r.buf)] = msg
+		r.count++
+		return
 	}
-	return s.inner.Send(m)
+	r.buf[r.head] = msg
+	r.head = (r.head + 1) % len(r.buf)
 }
 
-func (s *safeMessageWriter) Flush() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return context.Canceled
-	}
-	return s.inner.Flush()
-}
-
-func (s *safeMessageWriter) close() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-}
-
-type countingMessageWriter struct {
-	sse.MessageWriter
-	sent int
-}
-
-func (w *countingMessageWriter) Send(m *sse.Message) error {
-	w.sent++
-	return w.MessageWriter.Send(m)
-}
-
-type brokerReplayer struct {
-	operator *sse.FiniteReplayer
-	agent    *sse.FiniteReplayer
-	lastRev  *atomic.Int64
-}
-
-func (r *brokerReplayer) Put(m *sse.Message, topics []string) (*sse.Message, error) {
-	if !m.ID.IsSet() {
-		// Heartbeats and ID-less messages are delivered live without polluting replay rings.
-		return m, nil
-	}
-	for _, topic := range topics {
-		switch topic {
-		case SseTopicOperator:
-			if _, err := r.operator.Put(m, []string{SseTopicOperator}); err != nil {
-				return nil, err
-			}
-		case SseTopicAgent:
-			if _, err := r.agent.Put(m, []string{SseTopicAgent}); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return m, nil
-}
-
-func (r *brokerReplayer) Replay(sub sse.Subscription) error {
-	cw := &countingMessageWriter{MessageWriter: sub.Client}
-	if sub.LastEventID.IsSet() {
-		wrapped := sub
-		wrapped.Client = cw
-		for _, topic := range sub.Topics {
-			var inner *sse.FiniteReplayer
-			switch topic {
-			case SseTopicOperator:
-				inner = r.operator
-			case SseTopicAgent:
-				inner = r.agent
-			}
-			if inner != nil {
-				wrapped.Topics = []string{topic}
-				if err := inner.Replay(wrapped); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if cw.sent > 0 {
+func (r *replayRing) after(lastID sse.EventID) []*sse.Message {
+	if !lastID.IsSet() || r.count == 0 {
 		return nil
 	}
-	msg := buildUpdateMessage(StreamEvent{
-		Rev:  r.lastRev.Load(),
-		Kind: "connected",
-		TS:   time.Now().UTC().Format(time.RFC3339Nano),
-	})
-	if err := sub.Client.Send(msg); err != nil {
-		return err
+	match := -1
+	for i := range r.count {
+		if r.buf[(r.head+i)%len(r.buf)].ID == lastID {
+			match = i
+			break
+		}
 	}
-	return sub.Client.Flush()
+	if match < 0 || match+1 >= r.count {
+		return nil
+	}
+	start := match + 1
+	out := make([]*sse.Message, r.count-start)
+	for i := start; i < r.count; i++ {
+		out[i-start] = r.buf[(r.head+i)%len(r.buf)]
+	}
+	return out
+}
+
+type subscriber struct {
+	topics    []string
+	ch        chan *sse.Message
+	evicted   chan struct{}
+	evictOnce sync.Once
+}
+
+func (s *subscriber) matchesAny(topics []string) bool {
+	for _, t := range topics {
+		if slices.Contains(s.topics, t) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *subscriber) evict() {
+	s.evictOnce.Do(func() {
+		close(s.evicted)
+	})
+}
+
+type deadlineMessageWriter struct {
+	inner   sse.MessageWriter
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (w *deadlineMessageWriter) Send(m *sse.Message) error {
+	if w.timeout > 0 {
+		_ = w.rc.SetWriteDeadline(time.Now().Add(w.timeout))
+	}
+	return w.inner.Send(m)
+}
+
+func (w *deadlineMessageWriter) Flush() error {
+	if w.timeout > 0 {
+		_ = w.rc.SetWriteDeadline(time.Now().Add(w.timeout))
+	}
+	err := w.inner.Flush()
+	if w.timeout > 0 {
+		_ = w.rc.SetWriteDeadline(time.Time{})
+	}
+	return err
 }
 
 type EventBroker struct {
-	joe       *sse.Joe
-	server    *sse.Server
+	mu           sync.Mutex
+	operatorRing replayRing
+	agentRing    replayRing
+	subs         map[*subscriber]struct{}
+	activeSubs   int
+	closedCh     chan struct{}
+	subsDone     chan struct{}
+	subsDoneOnce sync.Once
+
 	lastRev   atomic.Int64
 	closed    atomic.Bool
 	stopPing  context.CancelFunc
@@ -141,36 +137,11 @@ func NewEventBroker(heartbeat time.Duration) *EventBroker {
 	if heartbeat <= 0 {
 		heartbeat = DefaultSSEHeartbeat
 	}
-	opReplayer, err := sse.NewFiniteReplayer(sseReplayCapacity, false)
-	if err != nil {
-		panic(fmt.Sprintf("invalid SSE replay capacity: %v", err))
-	}
-	agReplayer, err := sse.NewFiniteReplayer(sseReplayCapacity, false)
-	if err != nil {
-		panic(fmt.Sprintf("invalid SSE replay capacity: %v", err))
-	}
 	b := &EventBroker{
+		subs:     make(map[*subscriber]struct{}),
+		closedCh: make(chan struct{}),
+		subsDone: make(chan struct{}),
 		pingDone: make(chan struct{}),
-	}
-	b.joe = &sse.Joe{
-		Replayer: &brokerReplayer{
-			operator: opReplayer,
-			agent:    agReplayer,
-			lastRev:  &b.lastRev,
-		},
-	}
-	b.server = &sse.Server{
-		Provider: b.joe,
-		OnSession: func(_ http.ResponseWriter, r *http.Request) ([]string, bool) {
-			p := deskkit.PrincipalFromContext(r.Context())
-			if p.IsOperator() {
-				return []string{SseTopicOperator}, true
-			}
-			if p.IsAgent() {
-				return []string{SseTopicAgent}, true
-			}
-			return nil, false
-		},
 	}
 	pingCtx, cancel := context.WithCancel(context.Background())
 	b.stopPing = cancel
@@ -198,7 +169,7 @@ func (b *EventBroker) publishPing(now time.Time) {
 	}
 	msg := &sse.Message{Type: sse.Type("ping")}
 	msg.AppendData(fmt.Sprintf(`{"ts":%q}`, now.UTC().Format(time.RFC3339Nano)))
-	pgops.LogNonFatalErr("sse.publish_ping", b.server.Publish(msg, SseTopicOperator, SseTopicAgent), sse.ErrProviderClosed)
+	b.publishMessage(msg, false, SseTopicOperator, SseTopicAgent)
 }
 
 func (b *EventBroker) ObserveRev(rev int64) {
@@ -242,10 +213,134 @@ func (b *EventBroker) Publish(ev StreamEvent) {
 	b.ObserveRev(ev.Rev)
 	msg := buildUpdateMessage(ev)
 	if ev.Private {
-		pgops.LogNonFatalErr("sse.publish_operator", b.server.Publish(msg, SseTopicOperator), sse.ErrProviderClosed)
+		b.publishMessage(msg, true, SseTopicOperator)
 		return
 	}
-	pgops.LogNonFatalErr("sse.publish_all", b.server.Publish(msg, SseTopicOperator, SseTopicAgent), sse.ErrProviderClosed)
+	b.publishMessage(msg, true, SseTopicOperator, SseTopicAgent)
+}
+
+func (b *EventBroker) publishMessage(msg *sse.Message, storeReplay bool, topics ...string) {
+	if b == nil || b.closed.Load() {
+		return
+	}
+	b.mu.Lock()
+	if b.closed.Load() {
+		b.mu.Unlock()
+		return
+	}
+	if storeReplay && msg.ID.IsSet() {
+		for _, topic := range topics {
+			if ring := b.ringForTopicLocked(topic); ring != nil {
+				ring.push(msg)
+			}
+		}
+	}
+	for s := range b.subs {
+		if !s.matchesAny(topics) {
+			continue
+		}
+		select {
+		case s.ch <- msg:
+		default:
+			delete(b.subs, s)
+			s.evict()
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *EventBroker) ringForTopicLocked(topic string) *replayRing {
+	switch topic {
+	case SseTopicOperator:
+		return &b.operatorRing
+	case SseTopicAgent:
+		return &b.agentRing
+	default:
+		return nil
+	}
+}
+
+func (b *EventBroker) replayLocked(topics []string, lastID sse.EventID) []*sse.Message {
+	if !lastID.IsSet() {
+		return nil
+	}
+	var out []*sse.Message
+	for _, topic := range topics {
+		if ring := b.ringForTopicLocked(topic); ring != nil {
+			out = append(out, ring.after(lastID)...)
+		}
+	}
+	return out
+}
+
+func normalizeTopics(topics []string) []string {
+	out := make([]string, 0, len(topics))
+	for _, t := range topics {
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (b *EventBroker) registerSubscriber(sub sse.Subscription) (*subscriber, []*sse.Message, error) {
+	topics := normalizeTopics(sub.Topics)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return nil, nil, sse.ErrProviderClosed
+	}
+
+	initial := b.replayLocked(topics, sub.LastEventID)
+	if len(initial) == 0 {
+		initial = []*sse.Message{buildUpdateMessage(StreamEvent{
+			Rev:  b.lastRev.Load(),
+			Kind: "connected",
+			TS:   time.Now().UTC().Format(time.RFC3339Nano),
+		})}
+	}
+
+	s := &subscriber{
+		topics:  topics,
+		ch:      make(chan *sse.Message, sseSubBufferSize),
+		evicted: make(chan struct{}),
+	}
+	b.subs[s] = struct{}{}
+	b.activeSubs++
+	return s, initial, nil
+}
+
+func (b *EventBroker) unregisterSubscriber(s *subscriber) {
+	b.mu.Lock()
+	delete(b.subs, s)
+	b.activeSubs--
+	if b.closed.Load() && b.activeSubs == 0 {
+		b.markSubsDone()
+	}
+	b.mu.Unlock()
+}
+
+func (b *EventBroker) markSubsDone() {
+	b.subsDoneOnce.Do(func() {
+		close(b.subsDone)
+	})
+}
+
+func writeBatch(w sse.MessageWriter, msgs []*sse.Message) error {
+	for _, msg := range msgs {
+		if err := w.Send(msg); err != nil {
+			return err
+		}
+	}
+	return w.Flush()
+}
+
+func writeOne(w sse.MessageWriter, msg *sse.Message) error {
+	if err := w.Send(msg); err != nil {
+		return err
+	}
+	return w.Flush()
 }
 
 func (b *EventBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -268,37 +363,99 @@ func (b *EventBroker) ServeTopic(w http.ResponseWriter, r *http.Request, topic s
 		http.Error(w, "Поток событий не поддерживается", http.StatusInternalServerError)
 		return
 	}
-	sw := &safeMessageWriter{inner: sess}
-	defer sw.close()
+	w.Header().Set("Cache-Control", "no-cache")
+
+	writer := &deadlineMessageWriter{
+		inner:   sess,
+		rc:      rc,
+		timeout: sseWriteTimeout,
+	}
 	sub := sse.Subscription{
-		Client:      sw,
+		Client:      writer,
 		LastEventID: sess.LastEventID,
 		Topics:      []string{topic},
 	}
-	pgops.LogNonFatalErr("sse.subscribe", b.joe.Subscribe(r.Context(), sub), context.Canceled, sse.ErrProviderClosed)
+	pgops.LogNonFatalErr("sse.subscribe", b.Subscribe(r.Context(), sub), context.Canceled, sse.ErrProviderClosed)
 }
 
 func (b *EventBroker) Shutdown(ctx context.Context) error {
 	if b == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	b.closeOnce.Do(func() {
+		b.mu.Lock()
 		b.closed.Store(true)
+		close(b.closedCh)
+		clear(b.subs)
+		if b.activeSubs == 0 {
+			b.markSubsDone()
+		}
+		b.mu.Unlock()
+
 		if b.stopPing != nil {
 			b.stopPing()
 		}
 		select {
 		case <-b.pingDone:
 		case <-ctx.Done():
+			b.closeErr = ctx.Err()
+			return
 		}
-		err := b.server.Shutdown(ctx)
-		if err != nil && err != sse.ErrProviderClosed {
-			b.closeErr = err
+		select {
+		case <-b.subsDone:
+		case <-ctx.Done():
+			b.closeErr = ctx.Err()
 		}
 	})
 	return b.closeErr
 }
 
 func (b *EventBroker) Subscribe(ctx context.Context, sub sse.Subscription) error {
-	return b.joe.Subscribe(ctx, sub)
+	if b == nil {
+		return sse.ErrProviderClosed
+	}
+	if sub.Client == nil {
+		return errors.New("sse: nil message writer")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s, initial, err := b.registerSubscriber(sub)
+	if err != nil {
+		return err
+	}
+	defer b.unregisterSubscriber(s)
+
+	if err := writeBatch(sub.Client, initial); err != nil {
+		return err
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.closedCh:
+			return sse.ErrProviderClosed
+		case <-s.evicted:
+			return errSubscriberEvicted
+		default:
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.closedCh:
+			return sse.ErrProviderClosed
+		case <-s.evicted:
+			return errSubscriberEvicted
+		case msg := <-s.ch:
+			if err := writeOne(sub.Client, msg); err != nil {
+				return err
+			}
+		}
+	}
 }
