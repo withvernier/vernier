@@ -552,16 +552,18 @@ func TestProposalAutoAcceptA1AndA2Gates(t *testing.T) {
 
 func TestA4VetoCommitSetDriftAndRestartReconcile(t *testing.T) {
 	t.Run("commit_set_drift_during_veto_cancels_and_reschedules", func(t *testing.T) {
-		f := newMergeFixture(t)
-		putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
-			ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(2),
-		})
-		mainBefore := f.git("rev-parse", "main")
-		subReqA, shaA := setupA4DriftTask(t, f, "Veto drift A", "feat/drift", "main", "docs/drift-a.md", "# A\n")
-		firstID := waitForPendingVetoID(t, f, subReqA)
-		setupA4DriftTask(t, f, "Veto drift B", "feat/drift", shaA, "docs/drift-b.md", "# B\n")
-		if !waitForDriftedVeto(t, f, firstID) {
-			t.Fatalf("expected original veto_pending #%d to be cancelled on commit drift", firstID)
+		f, mainBefore, first, subReqB, shaA, shaB := setupA4VetoCommitSetDrift(t)
+		if !waitForDriftedVeto(t, f, first.ID) {
+			t.Fatalf("expected original veto_pending #%d to be cancelled on commit drift", first.ID)
+		}
+		second := waitForRescheduledPendingVeto(t, f, first.ID)
+		assertRescheduledDriftVeto(t, f, mainBefore, first, second, subReqB, shaA, shaB)
+		vetoed := vetoPendingMergeAPI(t, f, second.ID, "Отмена повторно запланированного автослияния оператором")
+		if vetoed.ID != second.ID || vetoed.Status != "vetoed" {
+			t.Fatalf("expected operator veto of rescheduled entry #%d, got %+v", second.ID, vetoed)
+		}
+		if st := getAutonomyStatus(t, f); len(st.PendingMerges) != 0 {
+			t.Fatalf("expected no pending vetoes after operator cancellation, got %+v", st.PendingMerges)
 		}
 		if head := f.git("rev-parse", "main"); head != mainBefore {
 			t.Fatalf("drifted commit set must not be silently merged: got %s want %s", head, mainBefore)
