@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,60 @@ import (
 	"slices"
 	"strings"
 )
+
+// ChiefIntakeBrief pairs an IntakeBrief with its durable intake job ID for ordered cursor tracking.
+type ChiefIntakeBrief struct {
+	JobID int64
+	Brief IntakeBrief
+}
+
+// ChiefIntakeTurnPacket holds an assembled ephemeral intake packet and job-level inclusion metadata.
+type ChiefIntakeTurnPacket struct {
+	Packet               CoordinatorTurnPacket
+	Raw                  []byte
+	IncludedIntakeJobIDs []int64
+	IncludedIntakeCount  int
+	CursorJobID          int64
+	HasMore              bool
+}
+
+// BuildChiefIntakeTurnPacket assembles a <= 16 KiB ephemeral CoordinatorTurnPacket for job-tracked
+// IntakeBriefs ordered by ascending JobID, returning exact included job IDs and a safe cursor.
+func BuildChiefIntakeTurnPacket(in ChiefPacketInput, items []ChiefIntakeBrief) (ChiefIntakeTurnPacket, error) {
+	ordered := slices.Clone(items)
+	slices.SortStableFunc(ordered, func(a, b ChiefIntakeBrief) int {
+		return cmp.Compare(a.JobID, b.JobID)
+	})
+	validBriefs := make([]IntakeBrief, 0, len(ordered))
+	validJobIDs := make([]int64, 0, len(ordered))
+	for _, item := range ordered {
+		if sanitized, ok := sanitizePublicIntakeBrief(item.Brief); ok {
+			validBriefs = append(validBriefs, sanitized)
+			validJobIDs = append(validJobIDs, item.JobID)
+		}
+	}
+	in.EphemeralIntake = true
+	in.IntakeBriefs = validBriefs
+	pkt, raw, err := BuildChiefTurnPacket(in)
+	if err != nil {
+		return ChiefIntakeTurnPacket{}, err
+	}
+	included := len(pkt.IntakeBriefs)
+	var includedIDs []int64
+	var cursorJobID int64
+	if included > 0 {
+		includedIDs = slices.Clone(validJobIDs[:included])
+		cursorJobID = includedIDs[included-1]
+	}
+	return ChiefIntakeTurnPacket{
+		Packet:               pkt,
+		Raw:                  raw,
+		IncludedIntakeJobIDs: includedIDs,
+		IncludedIntakeCount:  included,
+		CursorJobID:          cursorJobID,
+		HasMore:              included < len(validJobIDs),
+	}, nil
+}
 
 // BuildChiefTurnPacket assembles a <= 16 KiB CoordinatorTurnPacket with strict IFC filtering.
 // Main-session packets omit IntakeBriefs so the persistent Chief session remains untainted;
@@ -63,18 +118,24 @@ func filterPublicOpenCards(cards []ChiefOpenCard) []ChiefOpenCard {
 	return out
 }
 
+func sanitizePublicIntakeBrief(b IntakeBrief) (IntakeBrief, bool) {
+	if !strings.EqualFold(strings.TrimSpace(b.Confidentiality), IntakeConfidentialityPublic) ||
+		!strings.EqualFold(strings.TrimSpace(b.Integrity), IntakeIntegrityUntrusted) ||
+		strings.TrimSpace(b.SourceBlobSHA256) == "" || !ValidIntakeSourceKind(b.SourceKind) ||
+		intakeDirectiveRe.MatchString(b.Summary) {
+		return IntakeBrief{}, false
+	}
+	b.Confidentiality, b.Integrity = IntakeConfidentialityPublic, IntakeIntegrityUntrusted
+	b.Claims, b.RiskSignals, b.Entities = nonNilSlice(slices.Clone(b.Claims)), nonNilSlice(slices.Clone(b.RiskSignals)), nonNilSlice(slices.Clone(b.Entities))
+	return b, true
+}
+
 func filterPublicIntakeBriefs(briefs []IntakeBrief) []IntakeBrief {
 	out := make([]IntakeBrief, 0, len(briefs))
 	for _, b := range briefs {
-		if !strings.EqualFold(strings.TrimSpace(b.Confidentiality), IntakeConfidentialityPublic) ||
-			!strings.EqualFold(strings.TrimSpace(b.Integrity), IntakeIntegrityUntrusted) ||
-			strings.TrimSpace(b.SourceBlobSHA256) == "" || !ValidIntakeSourceKind(b.SourceKind) ||
-			intakeDirectiveRe.MatchString(b.Summary) {
-			continue
+		if sanitized, ok := sanitizePublicIntakeBrief(b); ok {
+			out = append(out, sanitized)
 		}
-		b.Confidentiality, b.Integrity = IntakeConfidentialityPublic, IntakeIntegrityUntrusted
-		b.Claims, b.RiskSignals, b.Entities = nonNilSlice(slices.Clone(b.Claims)), nonNilSlice(slices.Clone(b.RiskSignals)), nonNilSlice(slices.Clone(b.Entities))
-		out = append(out, b)
 	}
 	return out
 }
@@ -85,7 +146,7 @@ func marshalBoundedTurnPacket(pkt *CoordinatorTurnPacket, limit int) ([]byte, er
 		return raw, err
 	}
 	pkt.Trimmed = true
-	for stage := 0; stage < 8 && len(raw) > limit; stage++ {
+	for stage := 0; stage < 9 && len(raw) > limit; stage++ {
 		for len(raw) > limit && shrinkPacketStage(pkt, stage) {
 			if raw, err = json.Marshal(pkt); err != nil {
 				return nil, err
@@ -140,6 +201,10 @@ func shrinkPacketStage(pkt *CoordinatorTurnPacket, stage int) bool {
 			pkt.Instruction = truncateUTF8Bytes(pkt.Instruction, len(pkt.Instruction)/2)
 			return true
 		}
+	case 8:
+		if len(pkt.IntakeBriefs) == 1 {
+			return shrinkSingleBriefHard(&pkt.IntakeBriefs[0])
+		}
 	}
 	return false
 }
@@ -157,11 +222,64 @@ func shrinkBriefBodies(briefs []IntakeBrief) (changed bool) {
 		if len(briefs[i].Claims) > 2 {
 			briefs[i].Claims, changed = briefs[i].Claims[:2], true
 		}
+		for j := range briefs[i].Claims {
+			if len(briefs[i].Claims[j].Statement) > 256 {
+				briefs[i].Claims[j].Statement, changed = truncateUTF8Bytes(briefs[i].Claims[j].Statement, 256), true
+			}
+		}
 		if len(briefs[i].Summary) > 256 {
 			briefs[i].Summary, changed = truncateUTF8Bytes(briefs[i].Summary, 256), true
 		}
+		if len(briefs[i].RiskSignals) > 4 {
+			briefs[i].RiskSignals, changed = briefs[i].RiskSignals[:4], true
+		}
+		for j := range briefs[i].RiskSignals {
+			if len(briefs[i].RiskSignals[j]) > 128 {
+				briefs[i].RiskSignals[j], changed = truncateUTF8Bytes(briefs[i].RiskSignals[j], 128), true
+			}
+		}
+		if len(briefs[i].Entities) > 4 {
+			briefs[i].Entities, changed = briefs[i].Entities[:4], true
+		}
+		for j := range briefs[i].Entities {
+			if len(briefs[i].Entities[j]) > 128 {
+				briefs[i].Entities[j], changed = truncateUTF8Bytes(briefs[i].Entities[j], 128), true
+			}
+		}
+		if len(briefs[i].SourceRef) > 256 {
+			briefs[i].SourceRef, changed = truncateUTF8Bytes(briefs[i].SourceRef, 256), true
+		}
 	}
 	return changed
+}
+
+func shrinkSingleBriefHard(b *IntakeBrief) bool {
+	if halveSlice(&b.Claims, 0) {
+		return true
+	}
+	if halveSlice(&b.RiskSignals, 0) {
+		return true
+	}
+	if halveSlice(&b.Entities, 0) {
+		return true
+	}
+	if len(b.Summary) > 32 {
+		if next := truncateUTF8Bytes(b.Summary, len(b.Summary)/2); len(next) < len(b.Summary) {
+			b.Summary = next
+			return true
+		}
+	}
+	if b.Summary != "" {
+		b.Summary = ""
+		return true
+	}
+	if len(b.SourceRef) > 32 {
+		if next := truncateUTF8Bytes(b.SourceRef, len(b.SourceRef)/2); len(next) < len(b.SourceRef) {
+			b.SourceRef = next
+			return true
+		}
+	}
+	return false
 }
 
 // ChiefLocaleFromEnv resolves the preferred Chief prompt locale from VRN_LANG/LC_ALL/LC_MESSAGES/LANG.

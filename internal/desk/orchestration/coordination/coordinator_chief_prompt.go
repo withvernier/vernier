@@ -168,6 +168,8 @@ func IsChiefTurnCancelled(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
 }
 
+const ephemeralIntakeBatchLimit = 8
+
 // runEphemeralIntakeTurn runs an isolated one-shot synthesis turn for new public IntakeBriefs
 // without passing or updating coordinator_session.cli_session_id so the main session stays untainted.
 func (e *ChiefEngine) runEphemeralIntakeTurn(
@@ -179,35 +181,42 @@ func (e *ChiefEngine) runEphemeralIntakeTurn(
 	if persisted := e.app.IntakeEngine().lastSynthesizedIntakeID(ctx); persisted > sinceID {
 		sinceID = persisted
 	}
-	jobs, err := q.CoordinatorIntakeListPublicCompletedSince(ctx, dbgen.CoordinatorIntakeListPublicCompletedSinceParams{ID: sinceID, Limit: 8})
+	jobs, err := q.CoordinatorIntakeListPublicCompletedSince(ctx, dbgen.CoordinatorIntakeListPublicCompletedSinceParams{
+		ID:    sinceID,
+		Limit: ephemeralIntakeBatchLimit + 1,
+	})
 	if err != nil || len(jobs) == 0 {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
-	briefs, maxJobID := make([]coordinator.IntakeBrief, 0, len(jobs)), sinceID
+	hasMoreInDB := len(jobs) > ephemeralIntakeBatchLimit
+	if hasMoreInDB {
+		jobs = jobs[:ephemeralIntakeBatchLimit]
+	}
+	items := make([]coordinator.ChiefIntakeBrief, 0, len(jobs))
 	for _, j := range jobs {
-		maxJobID = max(maxJobID, j.ID)
 		if j.Confidentiality == coordinator.IntakeConfidentialityPublic && j.Integrity == coordinator.IntakeIntegrityUntrusted {
 			var b coordinator.IntakeBrief
 			if json.Unmarshal(j.IntakeBrief, &b) == nil && b.SourceBlobSHA256 != "" {
-				briefs = append(briefs, b)
+				items = append(items, coordinator.ChiefIntakeBrief{JobID: j.ID, Brief: b})
 			}
 		}
 	}
-	if len(briefs) == 0 {
+	if len(items) == 0 {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
 	now := time.Now().UTC()
 	batch := coordinator.CoalescedBatch{
 		BatchID: fmt.Sprintf("intake-eph-%d", now.UnixMilli()), Priority: coordinator.PriorityP2,
 		TriggerKinds: []string{"intake_ready"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
-		RawEventCount: len(briefs), FirstEventAt: now, FlushedAt: now,
+		RawEventCount: len(items), FirstEventAt: now, FlushedAt: now,
 	}
-	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, IntakeBriefs: briefs, Safety: snap.Safety, EphemeralIntake: true,
-	})
-	if err != nil {
+	pktRes, err := coordinator.BuildChiefIntakeTurnPacket(coordinator.ChiefPacketInput{
+		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, Safety: snap.Safety, EphemeralIntake: true,
+	}, items)
+	if err != nil || pktRes.IncludedIntakeCount == 0 {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
+	pktRaw := pktRes.Raw
 	kindsJSON, kErr := json.Marshal(batch.TriggerKinds)
 	pgops.LogNonFatalErr("chief.ephemeral_marshal_trigger_kinds", kErr)
 	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
@@ -243,13 +252,28 @@ func (e *ChiefEngine) runEphemeralIntakeTurn(
 	fin, fErr := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
 		ID: turn.ID, Status: coordinator.TurnStatusCompleted, TurnSummary: parsed.TurnSummary, RawOutputBlobSha256: rawBlobSHA,
 	})
-	pgops.LogNonFatalErrf(fErr, "chief.ephemeral_finish_completed_turn(id=%d)", turn.ID)
-	persisted := e.app.IntakeEngine().advanceLastSynthesizedIntakeID(ctx, maxJobID)
+	if fErr != nil {
+		pgops.LogNonFatalErrf(fErr, "chief.ephemeral_finish_completed_turn(id=%d)", turn.ID)
+		return fin, cards, deferred, rejected, true
+	}
+	cursorJobID := pktRes.CursorJobID
+	persisted := e.app.IntakeEngine().advanceLastSynthesizedIntakeID(ctx, cursorJobID)
 	e.mu.Lock()
-	e.lastIntakeID = max(e.lastIntakeID, max(maxJobID, persisted))
+	e.lastIntakeID = max(e.lastIntakeID, max(cursorJobID, persisted))
 	e.mu.Unlock()
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: fin.ID, Private: true})
+	if pktRes.HasMore || hasMoreInDB {
+		e.scheduleRemainingIntakeTail(snap.Rev)
+	}
 	return fin, cards, deferred, rejected, true
+}
+
+func (e *ChiefEngine) scheduleRemainingIntakeTail(rev int64) {
+	if e.coalescer != nil {
+		e.coalescer.SetLastProcessedDigest("")
+		e.coalescer.Push(coordinator.CoalescerEvent{Kind: "intake_ready", Rev: rev})
+	}
+	e.app.PublishEvent(StreamEvent{Rev: rev, Kind: "intake_ready", Private: false})
 }
 
 func (e *ChiefEngine) failChiefTurn(ctx context.Context, q *dbgen.Queries, sess dbgen.CoordinatorSession, turnID int64, status, rawBlobSHA, msg string, rev int64) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, error) {
