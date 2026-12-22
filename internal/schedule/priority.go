@@ -461,6 +461,16 @@ func openSpecPartTier(p PartSpec, bundle *openspec.Bundle) int {
 	return tier
 }
 
+func openSpecCoveredCount(p PartSpec, unaccepted []openspec.File) int {
+	count := 0
+	for _, f := range unaccepted {
+		if ScopeCoversPath(p.Paths, f.Path) {
+			count++
+		}
+	}
+	return count
+}
+
 func openSpecAllowedProviders(t Task, unaccepted []openspec.File, bundle *openspec.Bundle) map[string]map[string]bool {
 	parts := slices.Clone(t.Parts)
 	slices.SortFunc(parts, func(a, b PartSpec) int {
@@ -470,10 +480,15 @@ func openSpecAllowedProviders(t Task, unaccepted []openspec.File, bundle *opensp
 		return strings.Compare(a.Key, b.Key)
 	})
 	tiers := make(map[string]int, len(parts))
+	coveredCount := make(map[string]int, len(parts))
+	coversAll := make(map[string]bool, len(parts))
 	accepted := make(map[string]bool, len(parts))
 	adj := make(map[string]map[string]bool, len(parts))
 	for _, p := range parts {
 		tiers[p.Key] = openSpecPartTier(p, bundle)
+		covered := openSpecCoveredCount(p, unaccepted)
+		coveredCount[p.Key] = covered
+		coversAll[p.Key] = len(unaccepted) > 0 && covered == len(unaccepted)
 		accepted[p.Key] = p.State == "accepted"
 		adj[p.Key] = make(map[string]bool)
 	}
@@ -496,7 +511,7 @@ func openSpecAllowedProviders(t Task, unaccepted []openspec.File, bundle *opensp
 	allowed := make(map[string]map[string]bool, len(parts))
 	for _, u := range parts {
 		for _, v := range parts {
-			if u.Key == v.Key || accepted[v.Key] || !openSpecPrecedes(v, u, tiers) {
+			if u.Key == v.Key || accepted[v.Key] || !openSpecPrecedes(v, u, tiers, coveredCount, coversAll) {
 				continue
 			}
 			if !partNeedsOpenSpecFrom(u, v, unaccepted) || partReachable(adj, v.Key, u.Key) {
@@ -512,7 +527,13 @@ func openSpecAllowedProviders(t Task, unaccepted []openspec.File, bundle *opensp
 	return allowed
 }
 
-func openSpecPrecedes(a, b PartSpec, tiers map[string]int) bool {
+func openSpecPrecedes(a, b PartSpec, tiers, coveredCount map[string]int, coversAll map[string]bool) bool {
+	if coversAll[a.Key] != coversAll[b.Key] {
+		return coversAll[a.Key]
+	}
+	if coveredCount[a.Key] != coveredCount[b.Key] {
+		return coveredCount[a.Key] > coveredCount[b.Key]
+	}
 	if tiers[a.Key] != tiers[b.Key] {
 		return tiers[a.Key] < tiers[b.Key]
 	}
