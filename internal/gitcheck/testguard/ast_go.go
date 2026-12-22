@@ -84,6 +84,10 @@ func isGoTestName(name string) bool {
 	return !unicode.IsLower(r)
 }
 
+func isExecutableGoTest(fn testFuncSummary) bool {
+	return isGoTestName(fn.name) && fn.moveBody.pkg != ""
+}
+
 func isTopLevelTestFunc(fn *ast.FuncDecl, ti testingImport) bool {
 	if fn.Recv != nil || !isGoTestName(fn.Name.Name) {
 		return false
@@ -196,18 +200,28 @@ func analyzeGoTestSource(filename string, src []byte) (map[string]testFuncSummar
 	// Pass 2: summarize every top-level Test* function and local testing helper using 1-level helper resolution.
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || (!isTopLevelTestFunc(fn, ti) && !isLocalHelperFunc(fn, ti)) {
+		if !ok {
+			continue
+		}
+		isTopLevel := isTopLevelTestFunc(fn, ti)
+		if !isTopLevel && !isLocalHelperFunc(fn, ti) {
 			continue
 		}
 		count, skips := inspectFuncBody(fset, ti, fn.Type.Params, fn.Body, fn.Name.Name, helpers)
-		result[fn.Name.Name] = testFuncSummary{
+		summary := testFuncSummary{
 			name:       fn.Name.Name,
 			line:       fset.Position(fn.Pos()).Line,
 			assertions: count,
 			skipLines:  skips,
 			bodyHash:   hashGoFuncBody(fset, fn.Body, src),
-			moveBody:   summarizeGoMove(fset, file.Name.Name, fn.Body, src),
 		}
+		if isTopLevel {
+			summary.moveBody = summarizeGoMove(fset, file.Name.Name, fn.Body, src)
+			if summary.moveBody.pkg == "" {
+				summary.moveBody.pkg = file.Name.Name
+			}
+		}
+		result[fn.Name.Name] = summary
 	}
 	return result, nil
 }
