@@ -216,7 +216,7 @@ func resolveServerRefCommit(ctx context.Context, repoPath, ref string) (string, 
 		return "", err
 	}
 	if fetchErr := fetchServerRefFromRemote(ctx, repoPath, "+"+ref+":"+ref); fetchErr != nil {
-		return "", fmt.Errorf("%w (%v)", err, fetchErr)
+		return "", fmt.Errorf("%w (%w)", err, fetchErr)
 	}
 	if fetched, retryErr := revParseServerRefCommit(ctx, repoPath, ref); retryErr == nil {
 		return fetched, nil

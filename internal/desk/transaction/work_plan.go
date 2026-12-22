@@ -156,58 +156,90 @@ func (w Work) taskPrefixForRepo(repo string) string {
 	return ""
 }
 
+type openSpecRequirement struct {
+	providers []int
+	covered   []bool
+}
+
 func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {
 	if bundle == nil || len(bundle.Files) == 0 || len(rows) < 2 {
 		return nil
 	}
-	edges := make([]map[int]bool, len(rows))
+	explicitDeps := make([][]int, len(rows))
 	for i, row := range rows {
-		edges[i] = make(map[int]bool)
 		for _, dep := range row.Depends {
 			if planning.IsPart(dep) {
 				if target, err := strconv.Atoi(dep[1:]); err == nil && target >= 1 && target <= len(rows) {
-					edges[i][target-1] = true
+					explicitDeps[i] = append(explicitDeps[i], target-1)
 				}
 			}
 		}
 	}
+	reqs := make([]openSpecRequirement, 0, len(bundle.Files))
 	for _, f := range bundle.Files {
 		var owners []int
+		covered := make([]bool, len(rows))
 		for i, row := range rows {
 			if scopeCoversPath(row.Paths, f.Path) {
 				owners = append(owners, i)
+				covered[i] = true
 			}
 		}
-		if len(owners) == 0 {
-			continue
+		if len(owners) > 0 {
+			reqs = append(reqs, openSpecRequirement{
+				providers: owners,
+				covered:   covered,
+			})
 		}
-		for i, row := range rows {
-			if scopeCoversPath(row.Paths, f.Path) {
+	}
+	done := make([]bool, len(rows))
+	doneCount := 0
+	for {
+		progressed := false
+		for i := range rows {
+			if done[i] || !partDepsSatisfied(explicitDeps[i], done) || !partOpenSpecSatisfied(i, reqs, done) {
 				continue
 			}
-			for _, owner := range owners {
-				edges[i][owner] = true
-			}
+			done[i] = true
+			doneCount++
+			progressed = true
+		}
+		if !progressed {
+			break
 		}
 	}
-	color := make([]int, len(rows))
-	var visit func(int) bool
-	visit = func(u int) bool {
-		color[u] = 1
-		for v := range edges[u] {
-			if color[v] == 1 || (color[v] == 0 && visit(v)) {
-				return true
-			}
-		}
-		color[u] = 2
-		return false
-	}
-	for i := range rows {
-		if color[i] == 0 && visit(i) {
-			return problem("Обнаружена циклическая зависимость между частями плана с учётом файлов OpenSpec: объедините владение закреплёнными файлами OpenSpec в одной части или уберите встречную зависимость")
-		}
+	if doneCount < len(rows) {
+		return problem("Обнаружена циклическая зависимость между частями плана с учётом файлов OpenSpec: объедините владение закреплёнными файлами OpenSpec в одной части или уберите встречную зависимость")
 	}
 	return nil
+}
+
+func partDepsSatisfied(deps []int, done []bool) bool {
+	for _, dep := range deps {
+		if !done[dep] {
+			return false
+		}
+	}
+	return true
+}
+
+func partOpenSpecSatisfied(partIdx int, reqs []openSpecRequirement, done []bool) bool {
+	for _, req := range reqs {
+		if req.covered[partIdx] {
+			continue
+		}
+		satisfied := false
+		for _, owner := range req.providers {
+			if done[owner] {
+				satisfied = true
+				break
+			}
+		}
+		if !satisfied {
+			return false
+		}
+	}
+	return true
 }
 
 func scopeCoversPath(scope []string, target string) bool {
