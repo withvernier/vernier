@@ -227,7 +227,102 @@ func LoadRepoPolicyForBranch(repoPath, targetBranch string) RiskPolicy {
 	return policy
 }
 
-const maxPolicyBlobBytes = 1 << 20
+const (
+	maxPolicyBlobBytes      = 1 << 20
+	maxPolicyGitStderrBytes = 4096
+)
+
+type limitedPolicyStderr struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedPolicyStderr) Write(p []byte) (int, error) {
+	remain := b.limit - b.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func isMissingGitPolicyBlobErr(ctx context.Context, err error, stderr string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 128 {
+		return false
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" ||
+		strings.Contains(msg, "is corrupt") ||
+		strings.Contains(msg, "not a git repository") ||
+		strings.Contains(msg, "unable to ") ||
+		strings.Contains(msg, "error:") {
+		return false
+	}
+	return strings.Contains(msg, "does not exist in ") ||
+		strings.Contains(msg, "exists on disk, but not in ") ||
+		strings.Contains(msg, "invalid object name ") ||
+		strings.Contains(msg, "unknown revision or path not in the working tree")
+}
+
+func readGitPolicyBlobAtRef(repoPath, ref string) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git",
+		"-C", repoPath,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"show", ref+":"+RepoPolicyRelPath,
+	)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"LC_ALL=C",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_OPTIONAL_LOCKS=0",
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, fmt.Errorf("git show %s:%s: %w", ref, RepoPolicyRelPath, err)
+	}
+	stderr := &limitedPolicyStderr{limit: maxPolicyGitStderrBytes}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, false, fmt.Errorf("git show %s:%s: %w", ref, RepoPolicyRelPath, err)
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, maxPolicyBlobBytes+1))
+	if len(out) > maxPolicyBlobBytes {
+		cancel()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return nil, false, fmt.Errorf("файл %s в Git превышает %d байт", RepoPolicyRelPath, maxPolicyBlobBytes)
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, false, fmt.Errorf("git show %s:%s: %w", ref, RepoPolicyRelPath, readErr)
+	}
+	if waitErr == nil {
+		return out, true, nil
+	}
+	errMsg := strings.Join(strings.Fields(stderr.buf.String()), " ")
+	if isMissingGitPolicyBlobErr(ctx, waitErr, errMsg) {
+		return nil, false, nil
+	}
+	if errMsg != "" {
+		return nil, false, fmt.Errorf("git show %s:%s: %w: %s", ref, RepoPolicyRelPath, waitErr, errMsg)
+	}
+	return nil, false, fmt.Errorf("git show %s:%s: %w", ref, RepoPolicyRelPath, waitErr)
+}
 
 func readRepoPolicyBytes(repoPath, targetBranch string) ([]byte, bool, error) {
 	repoPath = strings.TrimSpace(repoPath)
@@ -279,33 +374,13 @@ func readRepoPolicyFromGitBlob(repoPath, targetBranch string) ([]byte, bool, err
 		refs = []string{"HEAD", "main", "master"}
 	}
 	for _, ref := range refs {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cmd := exec.CommandContext(ctx, "git",
-			"-C", repoPath,
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "core.fsmonitor=false",
-			"show", ref+":"+RepoPolicyRelPath,
-		)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-			"GIT_TERMINAL_PROMPT=0",
-			"GIT_ALLOW_PROTOCOL=",
-			"GIT_NO_LAZY_FETCH=1",
-			"GIT_NO_REPLACE_OBJECTS=1",
-			"GIT_OPTIONAL_LOCKS=0",
-		}
-		out, err := cmd.Output()
-		cancel()
+		out, found, err := readGitPolicyBlobAtRef(repoPath, ref)
 		if err != nil {
-			continue
+			return nil, false, err
 		}
-		if len(out) > maxPolicyBlobBytes {
-			return nil, false, fmt.Errorf("файл %s в Git превышает %d байт", RepoPolicyRelPath, maxPolicyBlobBytes)
+		if found {
+			return out, true, nil
 		}
-		return out, true, nil
 	}
 	return nil, false, nil
 }

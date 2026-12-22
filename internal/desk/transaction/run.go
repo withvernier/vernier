@@ -79,11 +79,16 @@ func (pf *ActionPreflight) matchesCandidate(c Command, repo string, scope []stri
 		return false
 	}
 	wantAction := "start"
+	wantRemote := isRemoteStartCommand(c)
+	wantRemoteRef := ""
 	if submitting {
 		wantAction = "submit"
+		wantRemote = isRemoteSubmitCommand(c)
+		wantRemoteRef = commandRemoteRef(c)
 	}
 	return pf.action == wantAction && pf.task == c.Task && pf.part == c.Part &&
 		pf.repo == repo && pf.branch == c.Branch && pf.sha == c.SHA &&
+		pf.remote == wantRemote && pf.remoteRef == wantRemoteRef &&
 		slices.Equal(pf.scope, scope)
 }
 
@@ -255,7 +260,10 @@ func (w Work) startRun(c Command) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	r, _ := w.Services.RepoForBranch(repo, cand.TargetBranch)
+	r, ok := w.Services.RepoForBranch(repo, cand.TargetBranch)
+	if !ok {
+		return 0, problem(c.Part + ": репозиторий не подключен на сервере.")
+	}
 	pf := ActionPreflightFromContext(w.Context)
 	isRemote := isRemoteStartCommand(c)
 	var sha string
@@ -512,7 +520,10 @@ func (w Work) activeRun(c Command) (runScope, error) {
 		return b, nil
 	}
 	if isRemoteSubmitCommand(c) {
-		r, _ := w.Services.RepoForBranch(b.repo, b.targetBranch)
+		r, ok := w.Services.RepoForBranch(b.repo, b.targetBranch)
+		if !ok {
+			return b, problem(c.Part + ": репозиторий не подключен на сервере.")
+		}
 		if _, err := verifyRemoteRunSubmitCommit(w.Context, r, b, c.Run, c.Part, c.SHA, commandRemoteRef(c)); err != nil {
 			return b, err
 		}
@@ -542,7 +553,10 @@ func (w Work) checkRun(c Command) error {
 	if err != nil {
 		return err
 	}
-	r, _ := w.Services.RepoForBranch(b.repo, b.targetBranch)
+	r, ok := w.Services.RepoForBranch(b.repo, b.targetBranch)
+	if !ok {
+		return problem(c.Part + ": репозиторий не подключен на сервере.")
+	}
 	var diffErr error
 	if pf := ActionPreflightFromContext(w.Context); pf.matchesSubmit(c, b) && pf.diffChecked {
 		diffErr = pf.diffErr

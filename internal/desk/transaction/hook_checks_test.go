@@ -415,3 +415,58 @@ func TestHookChecksCommandAndFactsPersistence(t *testing.T) {
 		f.postCheckOutcome(t, bad, 400)
 	}
 }
+
+func TestHookCheckOutcomePropagatesTargetBranch(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	f.git("branch", "release/2.0")
+
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Branch: "release/2.0", Title: "Check outcome target_branch"}, 200)
+	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
+		{Text: "Work on release branch", Paths: []string{"internal/hook/"}},
+	}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	head := f.git("rev-parse", "release/2.0")
+	headTree := f.git("rev-parse", "--verify", head+"^{tree}")
+	runID := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/release-outcome", SHA: head, Holder: "agent",
+	}).Run
+
+	row, err := dbgen.New(f.app.db).HookGetActiveRunForOutcome(t.Context(), dbgen.HookGetActiveRunForOutcomeParams{
+		ID:     runID,
+		TaskID: task,
+		Part:   "R1",
+	})
+	if err != nil {
+		t.Fatalf("HookGetActiveRunForOutcome: %v", err)
+	}
+	if row.TargetBranch != "release/2.0" {
+		t.Fatalf("TargetBranch = %q, want release/2.0", row.TargetBranch)
+	}
+
+	reply, err := f.app.transactions().ExecuteRecordCheckOutcome(t.Context(), transaction.CheckOutcomeRequest{
+		Rev:          f.Rev,
+		Run:          runID,
+		Plan:         1,
+		Task:         task,
+		Part:         "R1",
+		Repo:         repo.Key,
+		Root:         repo.Path,
+		Branch:       "feat/release-outcome",
+		SHA:          head,
+		TreeSHA:      headTree,
+		Holder:       "agent",
+		RemoteClient: true,
+		Checks: []transaction.CheckOutcomeItem{{
+			CheckKey:    "unit",
+			Passed:      true,
+			ExitCode:    0,
+			DurationMS:  12,
+			EvidenceRef: "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+		}},
+	})
+	if err != nil || !reply.Passed || reply.Recorded != 1 {
+		t.Fatalf("ExecuteRecordCheckOutcome on release/2.0 failed: reply=%+v err=%v", reply, err)
+	}
+}

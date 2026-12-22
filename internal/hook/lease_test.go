@@ -16,6 +16,7 @@ func TestPolicyLeaseSignAndVerify(t *testing.T) {
 		TaskKey:      "VRN-943",
 		PartKey:      "R1",
 		PlanVersion:  2,
+		Phase:        string(PhaseImplement),
 		AllowedPaths: []string{"internal/hook/", "internal/agentcli/hooks/"},
 		Rev:          7788,
 		TaintBlocked: false,
@@ -37,6 +38,14 @@ func TestPolicyLeaseSignAndVerify(t *testing.T) {
 		reordered.AllowedPaths = []string{"internal/agentcli/hooks/", "internal/hook/"}
 		if err := VerifyPolicyLease(reordered, sig, secret, now.Add(10*time.Second)); err != nil {
 			t.Fatalf("VerifyPolicyLease reordered paths: %v", err)
+		}
+	})
+
+	t.Run("tampered phase rejected", func(t *testing.T) {
+		tampered := base
+		tampered.Phase = string(PhaseReview)
+		if err := VerifyPolicyLease(tampered, sig, secret, now.Add(5*time.Second)); !errors.Is(err, ErrPolicyLeaseSignature) {
+			t.Fatalf("tampered phase err=%v, want ErrPolicyLeaseSignature", err)
 		}
 	})
 
@@ -106,6 +115,7 @@ func TestPolicyLeaseTTLCanonicalAndKeyDerivation(t *testing.T) {
 		TaskKey:      "VRN-943",
 		PartKey:      "R1",
 		PlanVersion:  2,
+		Phase:        string(PhaseImplement),
 		AllowedPaths: []string{"internal/hook/"},
 		Rev:          7788,
 		IssuedAt:     now.Unix(),

@@ -98,6 +98,7 @@ func newRemoteLeaseMockServer(t *testing.T, workDir, headSHA string, secret []by
 				TaskKey:      "VRN-943",
 				PartKey:      "R1",
 				PlanVersion:  1,
+				Phase:        string(hook.PhaseImplement),
 				AllowedPaths: []string{"internal/hook/"},
 				Rev:          st.rev,
 				TaintBlocked: st.tainted,
@@ -311,6 +312,7 @@ func TestRemoteHooksPreserveProjectPrefixOnBindingAndTelemetry(t *testing.T) {
 				TaskKey:      "VRN-947",
 				PartKey:      "R1",
 				PlanVersion:  1,
+				Phase:        string(hook.PhaseImplement),
 				AllowedPaths: []string{"internal/hook/"},
 				Rev:          12,
 				TaintBlocked: false,
@@ -380,4 +382,119 @@ func TestRemoteHooksPreserveProjectPrefixOnBindingAndTelemetry(t *testing.T) {
 	if seenTelemetryPath != "/p/myproj/api/telemetry/event" || seenTelemetryAuth != "Bearer "+bearerTok {
 		t.Fatalf("telemetry request = (%q, %q), want (/p/myproj/api/telemetry/event, Bearer %s)", seenTelemetryPath, seenTelemetryAuth, bearerTok)
 	}
+}
+
+func TestPolicyLeaseCacheSignedPhaseAndDualKeyInvalidation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("VRN_HOOK_LEASE_SECRET", "signed-phase-secret")
+
+	now := time.Unix(1_766_400_000, 0).UTC()
+	origNow := policyLeaseNow
+	policyLeaseNow = func() time.Time { return now }
+	t.Cleanup(func() { policyLeaseNow = origNow })
+
+	secret := []byte("signed-phase-secret")
+	c := deskclient.Client{Origin: "https://desk.remote.test", Remote: true}
+
+	t.Run("tampered cached phase rejected and review phase enforces read-only", func(t *testing.T) {
+		workDir, headSHA := initHookGitWorktree(t)
+		subDir := filepath.Join(workDir, "internal", "hook")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), workDir) })
+
+		lease := hook.PolicyLease{
+			RunID:        3001,
+			TaskKey:      "VRN-954",
+			PartKey:      "R1",
+			PlanVersion:  1,
+			Phase:        string(hook.PhaseReview),
+			AllowedPaths: []string{"internal/hook/"},
+			Rev:          77,
+			IssuedAt:     now.Unix(),
+			ExpiresAt:    now.Add(45 * time.Second).Unix(),
+		}
+		sig, err := hook.SignPolicyLease(lease, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound := &RunBinding{
+			Rev: 77, TaskID: "task-954", TaskKey: "VRN-954", Plan: 1, Part: "R1",
+			RunID: 3001, Repo: "demo", Root: workDir, Branch: "feat/vrn-954", HeadSHA: headSHA,
+		}
+		StoreCachedPolicyLease(t.Context(), c, subDir, bound, string(hook.PhaseReview), &lease, sig, "k1")
+
+		cached, ok := LookupCachedPolicyLease(c, workDir, "", "", 0)
+		if !ok || cached.Phase != string(hook.PhaseReview) || cached.Lease.Phase != string(hook.PhaseReview) {
+			t.Fatalf("expected review phase cached lease, got ok=%v cached=%+v", ok, cached)
+		}
+		res := remotePreToolCheckWithLease(subDir, cached, hook.HookEvent{
+			Event:   hook.EventPreTool,
+			Command: "touch internal/hook/x.go",
+		})
+		if res.Allowed {
+			t.Fatal("review phase lease must deny mutating shell commands")
+		}
+
+		// Tampering outer Phase field on disk/memory must invalidate cache entry.
+		key := policyLeaseCacheKey(c.EffectiveBaseURL(), workDir)
+		policyLeaseCacheMu.Lock()
+		tampered := policyLeaseCache[key]
+		tampered.Phase = string(hook.PhaseImplement)
+		policyLeaseCache[key] = tampered
+		policyLeaseCacheMu.Unlock()
+		if _, ok := LookupCachedPolicyLease(c, subDir, "", "", 0); ok {
+			t.Fatal("expected tampered outer Phase to be rejected and evicted")
+		}
+	})
+
+	t.Run("rev invalidation evicts both workDir and localRoot keys", func(t *testing.T) {
+		rootDir := t.TempDir()
+		subDir := filepath.Join(rootDir, "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), subDir)
+			InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), rootDir)
+		})
+
+		lease := hook.PolicyLease{
+			RunID:        3002,
+			TaskKey:      "VRN-954",
+			PartKey:      "R1",
+			PlanVersion:  1,
+			Phase:        string(hook.PhaseImplement),
+			AllowedPaths: []string{"sub/"},
+			Rev:          88,
+			IssuedAt:     now.Unix(),
+			ExpiresAt:    now.Add(45 * time.Second).Unix(),
+		}
+		sig, err := hook.SignPolicyLease(lease, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound := &RunBinding{
+			Rev: 88, TaskID: "task-954", TaskKey: "VRN-954", Plan: 1, Part: "R1",
+			RunID: 3002, Repo: "demo", Root: rootDir, Branch: "feat/vrn-954",
+		}
+		StoreCachedPolicyLease(t.Context(), c, subDir, bound, string(hook.PhaseImplement), &lease, sig, "k1")
+
+		if _, ok := LookupCachedPolicyLease(c, subDir, "", "", 0); !ok {
+			t.Fatal("expected cache hit for subDir")
+		}
+		if _, ok := LookupCachedPolicyLease(c, rootDir, "", "", 0); !ok {
+			t.Fatal("expected cache hit for rootDir")
+		}
+
+		// Invalidating via subDir must also evict rootDir (both memory and disk).
+		InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), subDir, 89)
+		if _, ok := LookupCachedPolicyLease(c, subDir, "", "", 0); ok {
+			t.Fatal("expected subDir evicted after rev bump")
+		}
+		if _, ok := LookupCachedPolicyLease(c, rootDir, "", "", 0); ok {
+			t.Fatal("expected rootDir evicted after rev bump via subDir")
+		}
+	})
 }

@@ -52,9 +52,26 @@ func resolveClientLeaseSecret(c deskclient.Client) []byte {
 	return nil
 }
 
+func nearestGitWorktreeRoot(dir string) string {
+	cur := workflow.NormalizeHookHintPath(dir)
+	if cur == "" {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return workflow.NormalizeHookHintPath(dir)
+		}
+		cur = parent
+	}
+}
+
 func policyLeaseCacheKey(origin, workDir string) string {
 	normOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
-	normDir := workflow.NormalizeHookHintPath(workDir)
+	normDir := nearestGitWorktreeRoot(workDir)
 	return normOrigin + "\x00" + normDir
 }
 
@@ -140,28 +157,71 @@ func deletePolicyLeaseKey(cacheKey string) {
 	}
 }
 
-// InvalidatePolicyLeaseCache removes any cached lease for (origin, workDir).
+func loadPolicyLeaseEntry(key string) (CachedPolicyLease, bool) {
+	policyLeaseCacheMu.RLock()
+	entry, ok := policyLeaseCache[key]
+	policyLeaseCacheMu.RUnlock()
+	if ok {
+		return entry, true
+	}
+	return readDiskPolicyLease(key)
+}
+
+func deletePolicyLeaseForEntry(origin, primaryKey string, entry CachedPolicyLease) {
+	deletePolicyLeaseKey(primaryKey)
+	if entry.WorkDir != "" {
+		if k := policyLeaseCacheKey(origin, entry.WorkDir); k != primaryKey {
+			deletePolicyLeaseKey(k)
+		}
+	}
+	if entry.LocalRoot != "" {
+		if k := policyLeaseCacheKey(origin, entry.LocalRoot); k != primaryKey {
+			deletePolicyLeaseKey(k)
+		}
+	}
+}
+
+// InvalidatePolicyLeaseCache removes any cached lease for (origin, workDir) and its bound localRoot.
 func InvalidatePolicyLeaseCache(origin, workDir string) {
 	if strings.TrimSpace(origin) == "" || strings.TrimSpace(workDir) == "" {
 		return
 	}
-	deletePolicyLeaseKey(policyLeaseCacheKey(origin, workDir))
+	key := policyLeaseCacheKey(origin, workDir)
+	if entry, ok := loadPolicyLeaseEntry(key); ok {
+		deletePolicyLeaseForEntry(origin, key, entry)
+		return
+	}
+	deletePolicyLeaseKey(key)
 }
 
-// InvalidatePolicyLeaseOnRev evicts a cached lease when the server reports a different rev.
+// InvalidatePolicyLeaseOnRev evicts a cached lease (both workDir and localRoot keys) when the server reports a different rev.
 func InvalidatePolicyLeaseOnRev(origin, workDir string, rev int64) {
 	if rev < 1 || strings.TrimSpace(origin) == "" || strings.TrimSpace(workDir) == "" {
 		return
 	}
 	key := policyLeaseCacheKey(origin, workDir)
-	policyLeaseCacheMu.RLock()
-	entry, ok := policyLeaseCache[key]
-	policyLeaseCacheMu.RUnlock()
-	if !ok {
-		entry, ok = readDiskPolicyLease(key)
+	entry, ok := loadPolicyLeaseEntry(key)
+	if !ok || entry.Lease.Rev == rev {
+		return
 	}
-	if ok && entry.Lease.Rev != rev {
-		deletePolicyLeaseKey(key)
+	deletePolicyLeaseForEntry(origin, key, entry)
+	if entry.LocalRoot == "" {
+		return
+	}
+	normOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	normRoot := workflow.NormalizeHookHintPath(entry.LocalRoot)
+	policyLeaseCacheMu.RLock()
+	var staleKeys []string
+	for k, e := range policyLeaseCache {
+		if strings.TrimRight(strings.TrimSpace(e.Origin), "/") == normOrigin &&
+			workflow.NormalizeHookHintPath(e.LocalRoot) == normRoot &&
+			e.Lease.Rev != rev {
+			staleKeys = append(staleKeys, k)
+		}
+	}
+	policyLeaseCacheMu.RUnlock()
+	for _, k := range staleKeys {
+		deletePolicyLeaseKey(k)
 	}
 }
 
@@ -191,11 +251,16 @@ func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag st
 
 	now := policyLeaseNow()
 	if now.Unix()-entry.CachedAt > int64(maxLocalPolicyLeaseCacheTTL/time.Second) {
-		deletePolicyLeaseKey(key)
+		deletePolicyLeaseForEntry(c.EffectiveBaseURL(), key, entry)
 		return nil, false
 	}
 	if err := hook.VerifyPolicyLease(entry.Lease, entry.Sig, secret, now); err != nil {
-		deletePolicyLeaseKey(key)
+		deletePolicyLeaseForEntry(c.EffectiveBaseURL(), key, entry)
+		return nil, false
+	}
+	signedPhase := strings.TrimSpace(entry.Lease.Phase)
+	if signedPhase == "" || (strings.TrimSpace(entry.Phase) != "" && strings.TrimSpace(entry.Phase) != signedPhase) {
+		deletePolicyLeaseForEntry(c.EffectiveBaseURL(), key, entry)
 		return nil, false
 	}
 	if runFlag > 0 && entry.Lease.RunID != runFlag {
@@ -211,6 +276,7 @@ func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag st
 		return nil, false
 	}
 	cp := entry
+	cp.Phase = signedPhase
 	return &cp, true
 }
 
@@ -234,6 +300,17 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 	now := policyLeaseNow()
 	if err := hook.VerifyPolicyLease(*lease, sig, secret, now); err != nil {
 		InvalidatePolicyLeaseCache(baseURL, workDir)
+		if bound.Root != "" && bound.Root != workDir {
+			InvalidatePolicyLeaseCache(baseURL, bound.Root)
+		}
+		return
+	}
+	signedPhase := strings.TrimSpace(lease.Phase)
+	if signedPhase == "" || (strings.TrimSpace(phase) != "" && signedPhase != strings.TrimSpace(phase)) {
+		InvalidatePolicyLeaseCache(baseURL, workDir)
+		if bound.Root != "" && bound.Root != workDir {
+			InvalidatePolicyLeaseCache(baseURL, bound.Root)
+		}
 		return
 	}
 	localRoot := bound.Root
@@ -248,7 +325,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 		HeadSHA:    bound.HeadSHA,
 		Repo:       bound.Repo,
 		TaskID:     bound.TaskID,
-		Phase:      phase,
+		Phase:      signedPhase,
 		Holder:     bound.Holder,
 		Lease:      *lease,
 		Sig:        sig,
@@ -266,7 +343,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 		writeDiskPolicyLease(key, entry)
 	}
 	storeEntry(workDir)
-	if localRoot != "" && workflow.NormalizeHookHintPath(localRoot) != workflow.NormalizeHookHintPath(workDir) {
+	if localRoot != "" && policyLeaseCacheKey(baseURL, localRoot) != policyLeaseCacheKey(baseURL, workDir) {
 		storeEntry(localRoot)
 	}
 }
@@ -287,7 +364,7 @@ func cachedLeaseToBindingAndState(entry *CachedPolicyLease, holderFlag string) (
 	}
 	verdict := "approve"
 	partState := ""
-	switch hook.Phase(entry.Phase) {
+	switch hook.Phase(strings.TrimSpace(entry.Lease.Phase)) {
 	case hook.PhaseSpec:
 		verdict = ""
 	case hook.PhaseReview:
@@ -314,10 +391,7 @@ func cachedLeaseToBindingAndState(entry *CachedPolicyLease, holderFlag string) (
 func remotePreToolCheckWithLease(workDir string, entry *CachedPolicyLease, ev hook.HookEvent) hook.LifecycleResult {
 	hasCmd := strings.TrimSpace(ev.Command) != ""
 	hasPaths := len(ev.FilePaths) > 0
-	phase := hook.Phase(entry.Phase)
-	if phase == "" {
-		phase = hook.PhaseImplement
-	}
+	phase := hook.Phase(strings.TrimSpace(entry.Lease.Phase))
 	if hasCmd {
 		polDir, boundRoot := resolveBoundShellDirs(workDir, entry.LocalRoot)
 		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{

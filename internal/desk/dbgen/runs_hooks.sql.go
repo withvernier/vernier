@@ -14,6 +14,7 @@ import (
 const hookGetActiveRunForOutcome = `-- name: HookGetActiveRunForOutcome :one
 SELECT u.plan_rev,
        i.repo,
+       i.branch AS target_branch,
        i.updated_rev,
        u.root,
        u.branch,
@@ -40,14 +41,15 @@ type HookGetActiveRunForOutcomeParams struct {
 }
 
 type HookGetActiveRunForOutcomeRow struct {
-	PlanRev    int32           `json:"plan_rev"`
-	Repo       string          `json:"repo"`
-	UpdatedRev int64           `json:"updated_rev"`
-	Root       string          `json:"root"`
-	Branch     string          `json:"branch"`
-	BaseSha    string          `json:"base_sha"`
-	Holder     string          `json:"holder"`
-	Paths      json.RawMessage `json:"paths"`
+	PlanRev      int32           `json:"plan_rev"`
+	Repo         string          `json:"repo"`
+	TargetBranch string          `json:"target_branch"`
+	UpdatedRev   int64           `json:"updated_rev"`
+	Root         string          `json:"root"`
+	Branch       string          `json:"branch"`
+	BaseSha      string          `json:"base_sha"`
+	Holder       string          `json:"holder"`
+	Paths        json.RawMessage `json:"paths"`
 }
 
 func (q *Queries) HookGetActiveRunForOutcome(ctx context.Context, arg HookGetActiveRunForOutcomeParams) (HookGetActiveRunForOutcomeRow, error) {
@@ -56,6 +58,7 @@ func (q *Queries) HookGetActiveRunForOutcome(ctx context.Context, arg HookGetAct
 	err := row.Scan(
 		&i.PlanRev,
 		&i.Repo,
+		&i.TargetBranch,
 		&i.UpdatedRev,
 		&i.Root,
 		&i.Branch,
@@ -294,6 +297,7 @@ func (q *Queries) HookListActiveBindings(ctx context.Context, arg HookListActive
 const hookLockActiveRunForOutcome = `-- name: HookLockActiveRunForOutcome :one
 SELECT u.plan_rev,
        i.repo,
+       i.branch AS target_branch,
        i.updated_rev,
        u.root,
        u.branch,
@@ -321,14 +325,15 @@ type HookLockActiveRunForOutcomeParams struct {
 }
 
 type HookLockActiveRunForOutcomeRow struct {
-	PlanRev    int32           `json:"plan_rev"`
-	Repo       string          `json:"repo"`
-	UpdatedRev int64           `json:"updated_rev"`
-	Root       string          `json:"root"`
-	Branch     string          `json:"branch"`
-	BaseSha    string          `json:"base_sha"`
-	Holder     string          `json:"holder"`
-	Paths      json.RawMessage `json:"paths"`
+	PlanRev      int32           `json:"plan_rev"`
+	Repo         string          `json:"repo"`
+	TargetBranch string          `json:"target_branch"`
+	UpdatedRev   int64           `json:"updated_rev"`
+	Root         string          `json:"root"`
+	Branch       string          `json:"branch"`
+	BaseSha      string          `json:"base_sha"`
+	Holder       string          `json:"holder"`
+	Paths        json.RawMessage `json:"paths"`
 }
 
 func (q *Queries) HookLockActiveRunForOutcome(ctx context.Context, arg HookLockActiveRunForOutcomeParams) (HookLockActiveRunForOutcomeRow, error) {
@@ -337,6 +342,7 @@ func (q *Queries) HookLockActiveRunForOutcome(ctx context.Context, arg HookLockA
 	err := row.Scan(
 		&i.PlanRev,
 		&i.Repo,
+		&i.TargetBranch,
 		&i.UpdatedRev,
 		&i.Root,
 		&i.Branch,

@@ -278,3 +278,122 @@ func TestRemoteStopGateRejectsMismatchedTreeWhenCommitPresent(t *testing.T) {
 		t.Fatalf("expected tree_sha mismatch rejection when commit is present on server, got %v", err)
 	}
 }
+
+func TestRemoteC1FetchFailureIncludesGitStderrAndBareMirrorStart(t *testing.T) {
+	f, devClone, serverMirror := setupRemoteC1Fixture(t, "origin")
+	repo := f.app.repos[f.app.project]
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Remote fetch diagnostics"}, 200)
+	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
+		{Text: "Part 1", Paths: []string{"reports/"}},
+	}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	head := runC1Git(t, devClone, "rev-parse", "HEAD")
+	runRes := execAsActor(t, f, t.Context(), Command{
+		Action: "start", Task: task, Part: "R1", Root: "/remote/dev/wt-diag",
+		Branch: "feat/diag", SHA: head, Source: "remote", Holder: "remote-diag",
+	})
+	f.read(t)
+
+	// Point server mirror origin to a nonexistent path so git fetch fails with stderr.
+	runC1Git(t, serverMirror, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing-origin.git"))
+	remoteRef := "refs/vernier/runs/" + strconv.FormatInt(runRes.Run, 10)
+	_, err := f.app.change(t.Context(), Command{
+		Rev:    f.Rev,
+		Action: "submit",
+		Task:   task,
+		Part:   "R1",
+		Run:    runRes.Run,
+		Root:   "/remote/dev/wt-diag",
+		Branch: "feat/diag",
+		SHA:    head,
+		Source: "remote",
+		Target: remoteRef,
+		Holder: "remote-diag",
+		Body:   "Should surface fetch stderr",
+	})
+	if err == nil || !strings.Contains(err.Error(), "git fetch origin") {
+		t.Fatalf("expected git fetch error details with stderr, got %v", err)
+	}
+}
+
+func TestRemoteC1BareMirrorAutoFetchOnStart(t *testing.T) {
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_GIT_REMOTE", "origin")
+
+	root := t.TempDir()
+	originBare := filepath.Join(root, "origin.git")
+	devClone := filepath.Join(root, "dev")
+	serverBare := filepath.Join(root, "server.git")
+
+	if err := os.MkdirAll(originBare, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runC1Git(t, originBare, "init", "--bare", "-b", "main")
+	runC1Git(t, root, "clone", originBare, devClone)
+	runC1Git(t, devClone, "config", "user.name", "Dev User")
+	runC1Git(t, devClone, "config", "user.email", "dev@example.test")
+	runC1Git(t, devClone, "commit", "--allow-empty", "-m", "init: baseline")
+	runC1Git(t, devClone, "push", "-u", "origin", "main")
+	runC1Git(t, root, "clone", "--bare", originBare, serverBare)
+
+	repo := gitcheck.Repository{Key: "local-bare-c1", Path: serverBare, Branch: "main"}
+	jiraClient, err := jira.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authRoot := filepath.Join(root, "desk")
+	if err := os.MkdirAll(authRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := harness.NewBase(t, &pgSuite, authRoot, repo, jiraClient)
+	harness.EnsureSimpleDeskProject(t, b.DB, repo)
+	stateQuery = b.StateQuery
+	a := &App{db: b.DB, project: b.Project, repos: b.Repos, jira: b.Jira, authRoot: b.AuthRoot, h: b}
+	f := &projectFixture{
+		client: newClient(a.Handler(testHost)),
+		app:    a,
+		git: func(args ...string) string {
+			t.Helper()
+			return runTestGit(t, serverBare, args...)
+		},
+	}
+	f.read(t)
+
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Bare mirror C1 start"}, 200)
+	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
+		{Text: "Part 1", Paths: []string{"reports/"}},
+	}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	if err := os.WriteFile(filepath.Join(devClone, "README.md"), []byte("bare-c1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runC1Git(t, devClone, "add", "--", "README.md")
+	runC1Git(t, devClone, "commit", "-m", "chore: advance main for bare mirror")
+	runC1Git(t, devClone, "push", "origin", "main")
+	newMainSHA := runC1Git(t, devClone, "rev-parse", "HEAD")
+
+	startCmd := Command{
+		Rev:    f.Rev,
+		Action: "start",
+		Task:   task,
+		Part:   "R1",
+		Root:   "/remote/dev/wt-bare",
+		Branch: "feat/bare-c1",
+		SHA:    newMainSHA,
+		Source: "remote",
+		Holder: "remote-bare",
+	}
+	pf, err := f.app.transactions().PreflightAction(t.Context(), startCmd)
+	if err != nil || pf == nil {
+		t.Fatalf("PreflightStart on bare mirror failed: pf=%+v err=%v", pf, err)
+	}
+	res, err := f.app.change(transaction.WithActionPreflight(t.Context(), pf), startCmd)
+	if err != nil || res.Run <= 0 {
+		t.Fatalf("remote start on bare mirror failed: res=%+v err=%v", res, err)
+	}
+	if got := runC1Git(t, serverBare, "rev-parse", "refs/heads/main"); got != newMainSHA {
+		t.Fatalf("server bare refs/heads/main = %q, want %q", got, newMainSHA)
+	}
+}
