@@ -1,7 +1,0 @@
-package: deskapi
-generate:
-  client: true
-  models: true
-output: client.gen.go
-output-options:
-  skip-prune: true

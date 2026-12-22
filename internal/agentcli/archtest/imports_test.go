@@ -16,8 +16,6 @@ func allowed(from, to string) bool {
 		return true
 	}
 	switch from {
-	case "deskclient":
-		return to == "deskapi"
 	case "ops", "delivery", "workflow":
 		switch to {
 		case "deskclient", "contextdelta", "freshness":
