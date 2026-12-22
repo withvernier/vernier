@@ -141,75 +141,86 @@ function readRecordFactSheet(record: unknown): CommitFactSheet | null {
   return parseCommitFactSheet(record.fact_sheet ?? record.factSheet);
 }
 
-function listRawItems(container: unknown, key: "history" | "parts"): Record<string, unknown>[] {
+interface FactSheetCandidate {
+  requestId: number;
+  partKey: string;
+  shas: string[];
+  sheet: CommitFactSheet;
+  allowEmptyKeyFallback: boolean;
+}
+
+function toPositiveInt(value: unknown): number {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function normalizeKey(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function collectRecordShas(record: Record<string, unknown>): string[] {
+  const shas: string[] = [];
+  for (const raw of [record.commitSha, record.commit_sha, record.proof]) {
+    const cleaned = normalizeKey(raw);
+    if (cleaned) shas.push(cleaned);
+  }
+  if (isRecord(record.commits)) {
+    for (const value of Object.values(record.commits)) {
+      const cleaned = normalizeKey(value);
+      if (cleaned) shas.push(cleaned);
+    }
+  }
+  return shas;
+}
+
+function toFactSheetCandidate(
+  item: unknown,
+  kind: "review" | "history" | "part",
+): FactSheetCandidate | null {
+  if (!isRecord(item)) return null;
+  const sheet = readRecordFactSheet(item);
+  if (!sheet) return null;
+  const requestId =
+    kind === "part"
+      ? toPositiveInt(item.request ?? item.requestId)
+      : toPositiveInt(item.id ?? item.request ?? item.requestId);
+  return {
+    requestId,
+    partKey: normalizeKey(item.key ?? item.part_key ?? item.partKey),
+    shas: collectRecordShas(item),
+    sheet,
+    allowEmptyKeyFallback: kind === "review",
+  };
+}
+
+function collectHistoryCandidates(items: readonly unknown[] | undefined): FactSheetCandidate[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const candidates: FactSheetCandidate[] = [];
+  for (const item of items) {
+    const candidate = toFactSheetCandidate(item, "history");
+    if (candidate) candidates.push(candidate);
+  }
+  return candidates.sort((a, b) => b.requestId - a.requestId);
+}
+
+function collectPartCandidates(items: readonly unknown[] | undefined): FactSheetCandidate[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const candidates: FactSheetCandidate[] = [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const candidate = toFactSheetCandidate(items[i], "part");
+    if (candidate) candidates.push(candidate);
+  }
+  return candidates;
+}
+
+function listRawItems(container: unknown, key: "history" | "parts"): readonly unknown[] {
   if (!isRecord(container)) return [];
   const raw = container[key];
-  return Array.isArray(raw) ? raw.filter(isRecord) : [];
+  return Array.isArray(raw) ? raw : [];
 }
 
 function shaPrefixMatch(a: string, b: string): boolean {
   return Boolean(a && b && (a === b || a.startsWith(b) || b.startsWith(a)));
-}
-
-function historyEntryMatchesSha(entry: Record<string, unknown>, normSha: string): boolean {
-  const direct = String(entry.commitSha ?? entry.proof ?? "").trim().toLowerCase();
-  if (shaPrefixMatch(direct, normSha)) return true;
-  if (isRecord(entry.commits)) {
-    return Object.values(entry.commits).some((v) => shaPrefixMatch(String(v ?? "").trim().toLowerCase(), normSha));
-  }
-  return false;
-}
-
-function matchHistorySheet(
-  items: readonly Record<string, unknown>[],
-  opts: { requestId?: number | null; partKey?: string | null; commitSha?: string | null },
-): CommitFactSheet | null {
-  const sorted = [...items].sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0));
-  if (opts.requestId && opts.requestId > 0) {
-    const sheet = readRecordFactSheet(sorted.find((h) => Number(h.id) === opts.requestId));
-    if (sheet) return sheet;
-  }
-  if (opts.commitSha) {
-    const normSha = opts.commitSha.trim().toLowerCase();
-    const sheet = readRecordFactSheet(sorted.find((h) => historyEntryMatchesSha(h, normSha)));
-    if (sheet) return sheet;
-  }
-  if (opts.partKey) {
-    const normKey = opts.partKey.trim().toLowerCase();
-    const sheet = readRecordFactSheet(sorted.find((h) => String(h.key ?? "").trim().toLowerCase() === normKey));
-    if (sheet) return sheet;
-  }
-  for (const h of sorted) {
-    const key = String(h.key ?? "").trim().toLowerCase();
-    if (key && key !== "plan") {
-      const sheet = readRecordFactSheet(h);
-      if (sheet) return sheet;
-    }
-  }
-  return null;
-}
-
-function matchPartSheet(
-  items: readonly Record<string, unknown>[],
-  opts: { requestId?: number | null; partKey?: string | null },
-): CommitFactSheet | null {
-  if (opts.requestId && opts.requestId > 0) {
-    const sheet = readRecordFactSheet(items.find((p) => Number(p.request ?? p.requestId ?? 0) === opts.requestId));
-    if (sheet) return sheet;
-  }
-  if (opts.partKey) {
-    const normKey = opts.partKey.trim().toLowerCase();
-    const sheet = readRecordFactSheet(items.find((p) => String(p.key ?? "").trim().toLowerCase() === normKey));
-    if (sheet) return sheet;
-  }
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const key = String(items[i].key ?? "").trim().toLowerCase();
-    if (key && key !== "plan") {
-      const sheet = readRecordFactSheet(items[i]);
-      if (sheet) return sheet;
-    }
-  }
-  return null;
 }
 
 export function extractEntityFactSheet(
@@ -219,21 +230,46 @@ export function extractEntityFactSheet(
     requestId?: number | null; partKey?: string | null; commitSha?: string | null;
   } = {},
 ): CommitFactSheet | null {
-  const reviewSheet = readRecordFactSheet(opts.rawReview);
-  if (reviewSheet) {
-    const rawRevId = isRecord(opts.rawReview) ? Number(opts.rawReview.id ?? 0) : 0;
-    if (!opts.requestId || rawRevId === opts.requestId) return reviewSheet;
+  const reviewCandidate = toFactSheetCandidate(opts.rawReview, "review");
+  const candidates: FactSheetCandidate[] = [
+    ...(reviewCandidate ? [reviewCandidate] : []),
+    ...collectHistoryCandidates(listRawItems(opts.rawTask, "history")),
+    ...collectPartCandidates(listRawItems(opts.rawTask, "parts")),
+    ...collectHistoryCandidates(entity.history),
+    ...collectPartCandidates(entity.parts),
+  ];
+  if (candidates.length === 0) return null;
+
+  const targetRequestId = toPositiveInt(opts.requestId);
+  const targetSha = normalizeKey(opts.commitSha);
+  const targetPartKey = normalizeKey(opts.partKey);
+  const hasExplicitTarget = Boolean(targetRequestId > 0 || targetSha || targetPartKey);
+
+  if (targetRequestId > 0) {
+    const byRequest = candidates.find((c) => c.requestId === targetRequestId);
+    if (byRequest) return byRequest.sheet;
   }
-  const rawHistory = listRawItems(opts.rawTask, "history");
-  const rawParts = listRawItems(opts.rawTask, "parts");
-  const entityHistory = entity.history as unknown as Record<string, unknown>[];
-  const entityParts = entity.parts as unknown as Record<string, unknown>[];
-  return (
-    matchHistorySheet(rawHistory, opts) ??
-    matchPartSheet(rawParts, opts) ??
-    matchHistorySheet(entityHistory, opts) ??
-    matchPartSheet(entityParts, opts)
+  if (targetSha) {
+    const shaMatches = candidates.filter(
+      (c) =>
+        c.shas.some((sha) => shaPrefixMatch(sha, targetSha)) &&
+        (!targetPartKey || !c.partKey || c.partKey === targetPartKey),
+    );
+    const bySha = targetPartKey
+      ? (shaMatches.find((c) => c.partKey === targetPartKey) ?? shaMatches[0])
+      : shaMatches[0];
+    if (bySha) return bySha.sheet;
+  }
+  if (targetPartKey) {
+    const byPart = candidates.find((c) => c.partKey === targetPartKey);
+    if (byPart) return byPart.sheet;
+  }
+  if (hasExplicitTarget) return null;
+
+  const fallback = candidates.find((c) =>
+    c.allowEmptyKeyFallback ? c.partKey !== "plan" : Boolean(c.partKey && c.partKey !== "plan"),
   );
+  return fallback?.sheet ?? null;
 }
 
 function computeImpactCounts(sheet: CommitFactSheet) {
