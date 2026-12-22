@@ -15,7 +15,7 @@ var depTaskNumberPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]{0
 
 func projectStateData(raw json.RawMessage, opts StateOptions) (json.RawMessage, error) {
 	summary := strings.EqualFold(strings.TrimSpace(opts.Mode), StateModeSummary)
-	if len(raw) == 0 || (!summary && opts.ClosedLimit < 0 && opts.IncludeSources) {
+	if len(raw) == 0 || (!summary && opts.ClosedLimit < 0 && opts.IncludeSources && !opts.OmitLetterBodies) {
 		return raw, nil
 	}
 	var doc map[string]json.RawMessage
@@ -32,7 +32,56 @@ func projectStateData(raw json.RawMessage, opts StateOptions) (json.RawMessage, 
 		}
 		doc["tasks"] = projectedTasks
 	}
+	if opts.OmitLetterBodies {
+		if rawLetters, ok := doc["letters"]; ok && hasNonNullJSON(rawLetters) {
+			if projectedLetters, changed := slimLettersArray(rawLetters); changed {
+				doc["letters"] = projectedLetters
+			}
+		}
+	}
 	return json.Marshal(doc)
+}
+
+func omitLetterBodiesFromStateData(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return raw, nil
+	}
+	rawLetters, ok := doc["letters"]
+	if !ok || !hasNonNullJSON(rawLetters) {
+		return raw, nil
+	}
+	slimmed, changed := slimLettersArray(rawLetters)
+	if !changed {
+		return raw, nil
+	}
+	doc["letters"] = slimmed
+	return json.Marshal(doc)
+}
+
+func slimLettersArray(raw json.RawMessage) (json.RawMessage, bool) {
+	var letters []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &letters); err != nil {
+		return raw, false
+	}
+	changed := false
+	for _, letter := range letters {
+		if _, has := letter["body"]; has {
+			delete(letter, "body")
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(letters)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
 }
 
 type taskSortEntry struct {
