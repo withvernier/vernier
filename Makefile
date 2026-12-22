@@ -4,7 +4,7 @@ SQLC_VERSION ?= v1.29.0
 SQLC_FORCE ?= 0
 SQLC_STAMP := .vrn/sqlc.sha256
 LINT_BASE ?= main
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell v="$$(git describe --tags --dirty 2>/dev/null || true)"; if printf '%s\n' "$$v" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$$'; then printf '%s' "$$v"; else sha="$$(git describe --always --dirty --exclude '*' 2>/dev/null || true)"; if [ -n "$$sha" ]; then printf '0.0.0-dev.%s' "$$sha"; else printf '0.0.0-dev'; fi; fi)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
