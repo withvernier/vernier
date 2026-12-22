@@ -197,42 +197,126 @@ export function humanDecisionLabel(decision?: string | null): string {
   return decision || tr("sheet.decisionWaiting");
 }
 
+const DOC_STATUS_ACCEPTED: ReadonlySet<string> = new Set([
+  "accepted",
+  "amended",
+  "принято",
+  "принят",
+  "принята",
+  "приняты",
+  "утверждено",
+  "утвержден",
+  "утверждён",
+  "действует",
+  "изменено",
+]);
+
+const DOC_STATUS_PROPOSED: ReadonlySet<string> = new Set([
+  "proposed",
+  "draft",
+  "предложено",
+  "предложен",
+  "предложена",
+  "черновик",
+  "на рассмотрении",
+]);
+
+const DOC_STATUS_SUPERSEDED: ReadonlySet<string> = new Set([
+  "superseded",
+  "заменено",
+  "заменен",
+  "заменён",
+]);
+
+const DOC_STATUS_DEPRECATED: ReadonlySet<string> = new Set([
+  "deprecated",
+  "устарело",
+  "устаревшее",
+  "устаревший",
+]);
+
+const DOC_STATUS_CURRENT: ReadonlySet<string> = new Set([
+  "verified",
+  "верифицировано",
+  "верифицирован",
+  "верифицирована",
+  "верифицирован (live)",
+  "current",
+  "актуально",
+  "актуален",
+  "актуальна",
+  "live",
+  "active",
+]);
+
+const DOC_STATUS_INACTIVE: ReadonlySet<string> = new Set([
+  "неактуально",
+  "не актуально",
+  "не верифицировано",
+  "не верифицирован",
+  "не верифицирована",
+  "unverified",
+  "outdated",
+  "stale",
+  "archived",
+  "rejected",
+  "отклонено",
+  "отклонен",
+  "отклонён",
+]);
+
+const LIVE_BRANCH_PREFIX = "live · ";
+
+function isLiveBranchStatus(normalized: string): boolean {
+  return (
+    normalized.startsWith(LIVE_BRANCH_PREFIX) &&
+    normalized.length > LIVE_BRANCH_PREFIX.length
+  );
+}
+
 export function humanDocStatusMeta(status?: string | null): {
   label: string;
   tooltip: string;
   variant: "success" | "warning" | "neutral";
 } {
   const raw = (status || "").trim();
-  const s = raw.toLowerCase();
-  if (s === "accepted" || s === "принято") {
+  const s = raw.toLowerCase().replace(/\s+/g, " ");
+  if (DOC_STATUS_ACCEPTED.has(s)) {
     return {
       label: tr("sheet.docAccepted"),
       tooltip: tr("sheet.docAcceptedTooltip"),
       variant: "success",
     };
   }
-  if (s === "proposed" || s === "draft" || s === "предложено") {
+  if (DOC_STATUS_PROPOSED.has(s)) {
     return {
       label: tr("sheet.docProposed"),
       tooltip: tr("sheet.docProposedTooltip"),
       variant: "warning",
     };
   }
-  if (s === "superseded" || s === "заменено") {
+  if (DOC_STATUS_SUPERSEDED.has(s)) {
     return {
       label: tr("sheet.docSuperseded"),
       tooltip: tr("sheet.docSupersededTooltip"),
       variant: "neutral",
     };
   }
-  if (s === "deprecated" || s === "устарело") {
+  if (DOC_STATUS_DEPRECATED.has(s)) {
     return {
       label: tr("sheet.docDeprecated"),
       tooltip: tr("sheet.docDeprecatedTooltip"),
       variant: "neutral",
     };
   }
-  if (s.includes("верифицир") || s.includes("актуал") || s.startsWith("live")) {
+  if (DOC_STATUS_INACTIVE.has(s)) {
+    return {
+      label: raw,
+      tooltip: tr("sheet.docStatusTooltip"),
+      variant: "neutral",
+    };
+  }
+  if (DOC_STATUS_CURRENT.has(s) || isLiveBranchStatus(s)) {
     return {
       label: raw || tr("sheet.docCurrent"),
       tooltip: tr("sheet.docCurrentTooltip"),
