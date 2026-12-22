@@ -101,11 +101,13 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 		call++
 		switch call {
 		case 1:
-			// Turn 1: return 1 valid card + 2 invalid cards (missing foil & LLM confidence %).
+			// Turn 1: return 3 valid cards + 2 invalid cards (40% rejected stays below the 50% context-rot threshold).
 			return coordinator.ChiefExecResult{
 				SessionID: "cli-sess-1", Usage: coordinator.TokenUsage{InputTokens: 100, OutputTokens: 40},
 				Output: chiefVrnActionsOutput("Ход 1 выполнен", false, []coordinator.ActionCardDraft{
 					{Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "plan:VRN-377", TaskKey: "VRN-377", Title: "Уточнить план", Rationale: []string{"VRN-377"}, ProposedAction: json.RawMessage(`{"action":"draft"}`)},
+					{Kind: coordinator.CardKindPlanProposal, Priority: 2, RiskLevel: coordinator.RiskLow, DedupeKey: "plan:VRN-377:check", TaskKey: "VRN-377", Title: "Проверить тесты", Rationale: []string{"VRN-377"}, ProposedAction: json.RawMessage(`{"action":"draft"}`)},
+					{Kind: coordinator.CardKindPlanProposal, Priority: 3, RiskLevel: coordinator.RiskLow, DedupeKey: "plan:VRN-377:docs", TaskKey: "VRN-377", Title: "Обновить документацию", Rationale: []string{"VRN-377"}, ProposedAction: json.RawMessage(`{"action":"draft"}`)},
 					{Kind: coordinator.CardKindEscalationL3, Priority: 0, RiskLevel: coordinator.RiskHigh, DedupeKey: "bad:no-foil", Title: "Без foil", Rationale: []string{"VRN-377"}},
 					{Kind: coordinator.CardKindPlanProposal, Priority: 2, RiskLevel: coordinator.RiskLow, DedupeKey: "bad:conf", Title: "95% confidence", Rationale: []string{"VRN-377"}},
 				}),
@@ -142,7 +144,7 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 	}
 	var w1 coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(r1.Body.Bytes(), &w1)
-	if w1.Session.CliSessionID != "cli-sess-1" || w1.Session.TurnCount != 1 || len(w1.Cards) != 1 || len(w1.RejectedCards) != 2 {
+	if w1.Session.CliSessionID != "cli-sess-1" || w1.Session.TurnCount != 1 || len(w1.Cards) != 3 || len(w1.RejectedCards) != 2 {
 		t.Fatalf("unexpected wake #1: %+v", w1)
 	}
 
@@ -193,8 +195,8 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 	}
 	var st coordination.CoordinatorChiefStatusResponse
 	_ = json.Unmarshal(resetRec.Body.Bytes(), &st)
-	if st.Session != nil || st.PendingCards != 1 {
-		t.Fatalf("expected nil active session & 1 pending card after reset, got %+v", st)
+	if st.Session != nil || st.PendingCards != 3 {
+		t.Fatalf("expected nil active session & 3 pending cards after reset, got %+v", st)
 	}
 }
 
