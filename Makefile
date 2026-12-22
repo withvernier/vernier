@@ -30,7 +30,7 @@ dogfood: build
 	./bin/vrn doctor
 	@if [ "$$(uname -s)" = "Darwin" ] && [ -d "$${VERNIER_APP_DST}" ]; then \
 		echo "Syncing $${VERNIER_APP_DST} in-place..."; \
-		bash macos/sync-app.sh --skip-build --no-launch; \
+		VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )bash macos/sync-app.sh --skip-build --no-launch; \
 	fi
 
 sqlc:
@@ -71,16 +71,16 @@ web-build: web-deps
 	cd web && $(BUN) run build
 
 macos-app: build
-	BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
 
 macos-dmg: macos-app
-	VERSION=$(VERSION) bash macos/build-dmg.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )bash macos/build-dmg.sh
 
 macos-install: macos-app
 	bash macos/install-app.sh
 
 macos-sync:
-	BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/sync-app.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/sync-app.sh
 
 macos-test:
 	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh

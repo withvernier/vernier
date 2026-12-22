@@ -34,6 +34,15 @@ echo "[3/6] Assembling Vernier.app bundle..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$HELPERS" "$RESOURCES"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
+if [[ -n "${VERSION:-}" ]]; then
+  APP_VERSION="${VERSION#v}"
+  if [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
+  fi
+fi
+if [[ -n "${BUILD_NUMBER:-}" && "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  /usr/bin/plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS/Info.plist"
+fi
 cp "$ICON_FILE" "$RESOURCES/Vernier.icns"
 if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
   cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/Localizable.xcstrings"
