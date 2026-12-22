@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { DeskInboxItem } from "@/api/use-desk-data";
 import { canApprove } from "@/features/task-timeline/decision";
 import { needsQuarantine } from "@/features/task-timeline/timeline";
 import { t } from "@/lib/i18n";
@@ -136,6 +137,17 @@ export function isEntityMergeInFlight(
   return Boolean(props.isMutating);
 }
 
+export function resolveEntityMergeTargets(entity: StreamEntity): DeskInboxItem[] {
+  if (
+    (entity.kind === "merge" || entity.level === "L4") &&
+    entity.pendingMergeItems &&
+    entity.pendingMergeItems.length >= 2
+  ) {
+    return entity.pendingMergeItems;
+  }
+  return entity.inboxItem ? [entity.inboxItem] : [];
+}
+
 export function approveButtonLabel(
   entity: StreamEntity,
   proposal: boolean,
@@ -144,7 +156,11 @@ export function approveButtonLabel(
 ): string {
   if (entity.kind === "merge" || entity.level === "L4") {
     if (blockedMerge) return t("footer.mergeBlocked");
-    return isMerging ? t("footer.merging") : t("footer.merge");
+    if (isMerging) return t("footer.merging");
+    const mergeCount = entity.pendingMergeItems?.length ?? 0;
+    return mergeCount > 1
+      ? `${t("footer.merge")} (${mergeCount})`
+      : t("footer.merge");
   }
   if (proposal) return t("footer.acceptProposal");
   if (entity.level !== "L2") return t("sheet.approve");

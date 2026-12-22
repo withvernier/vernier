@@ -8,7 +8,10 @@ import { saveReplyDrafts } from "@/lib/ergonomics";
 import { type StreamEntity } from "@/lib/stream-items";
 import type { LetterDiscrepancy } from "@/lib/thread-tree";
 import type { SlidingDeskProps } from "./desk-props";
-import { isEntityMergeInFlight } from "./desk-task-footer-logic";
+import {
+  isEntityMergeInFlight,
+  resolveEntityMergeTargets,
+} from "./desk-task-footer-logic";
 import type { DeskDraftsState } from "./use-desk-drafts";
 import type { DeskPointerState } from "./use-desk-pointer";
 
@@ -194,8 +197,9 @@ export function useDeskThread(options: DeskThreadOptions) {
 
   const requestApprove = React.useCallback<(entity: StreamEntity) => void>(
     async (entity: StreamEntity) => {
+      const targets = resolveEntityMergeTargets(entity);
       if (
-        !entity.inboxItem ||
+        targets.length === 0 ||
         isMutating ||
         isEntityMergeInFlight(entity, { isMutating, isTaskMerging, mergingTaskKeys }) ||
         !canApprove(entity)
@@ -208,7 +212,7 @@ export function useDeskThread(options: DeskThreadOptions) {
         return;
       }
       const accepted = await onDecide(
-        [entity.inboxItem],
+        targets,
         "approved",
         undefined,
         entity.kind === "merge"

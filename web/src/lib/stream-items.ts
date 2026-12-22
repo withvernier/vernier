@@ -78,6 +78,8 @@ export interface StreamEntity {
   liveRef?: DeskItemRef;
   /** Original references for mutations */
   inboxItem?: DeskInboxItem;
+  /** Compatible pending merge items for this task when >= 2 branches can merge together */
+  pendingMergeItems?: DeskInboxItem[];
   taskItem?: DeskTaskItem;
   reviewItem?: DeskReviewItem;
   /** True if entity belongs to active threads lens */

@@ -9,7 +9,10 @@ import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import type { SlidingDeskProps } from "./desk-props";
-import { isEntityMergeInFlight } from "./desk-task-footer-logic";
+import {
+  isEntityMergeInFlight,
+  resolveEntityMergeTargets,
+} from "./desk-task-footer-logic";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
 type DecisionDialogProps = { props: SlidingDeskProps; state: SlidingDeskState };
@@ -160,9 +163,10 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               onClick={() => {
                 if (!target || targetMerging) return;
                 setApproveConfirmTarget(null);
-                if (target.inboxItem) {
+                const targets = resolveEntityMergeTargets(target);
+                if (targets.length > 0) {
                   onDecide(
-                    [target.inboxItem],
+                    targets,
                     "approved",
                     undefined,
                     target.kind === "merge"

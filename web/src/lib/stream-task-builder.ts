@@ -277,6 +277,65 @@ function buildTaskDetails(
   };
 }
 
+function isMergePlanBatchEligible(
+  m: NonNullable<NonNullable<DeskInboxItem["liveRef"]>["merge"]>,
+): boolean {
+  return (
+    m.canMerge !== false &&
+    m.batchCompatible !== false &&
+    !m.mergeBlocked?.trim() &&
+    !m.conflicts?.length &&
+    !m.warnings?.length &&
+    !m.batchConflicts?.length
+  );
+}
+
+function collectPendingMergeItems(
+  primaryInbox: DeskInboxItem | undefined,
+  matchedInbox: DeskInboxItem[],
+): DeskInboxItem[] | undefined {
+  if (
+    primaryInbox?.status !== "pending" ||
+    primaryInbox.kind !== "merge" ||
+    !primaryInbox.liveRef?.merge
+  ) {
+    return undefined;
+  }
+  const primary = primaryInbox.liveRef.merge;
+  if (!isMergePlanBatchEligible(primary)) return undefined;
+  const repo = primary.repo?.trim() ?? "";
+  const target = primary.target?.trim() ?? "";
+  const targetHead = primary.targetHead?.trim() ?? "";
+  const primarySource = primary.source?.trim() ?? "";
+  const primarySha = primary.sha?.trim() ?? "";
+  if (!repo || !target || !targetHead || !primarySource || !primarySha) {
+    return undefined;
+  }
+  const updateCheckout = Boolean(primary.updateCheckout);
+  const compatible: DeskInboxItem[] = [primaryInbox];
+  const seenSources = new Set<string>([primarySource]);
+  for (const item of matchedInbox) {
+    if (item === primaryInbox) continue;
+    if (item.status !== "pending" || item.kind !== "merge") continue;
+    const m = item.liveRef?.merge;
+    if (!m || !isMergePlanBatchEligible(m)) continue;
+    const source = m.source?.trim() ?? "";
+    const sha = m.sha?.trim() ?? "";
+    if (!source || !sha || seenSources.has(source)) continue;
+    if (
+      (m.repo?.trim() ?? "") !== repo ||
+      (m.target?.trim() ?? "") !== target ||
+      (m.targetHead?.trim() ?? "") !== targetHead ||
+      Boolean(m.updateCheckout) !== updateCheckout
+    ) {
+      continue;
+    }
+    seenSources.add(source);
+    compatible.push(item);
+  }
+  return compatible.length >= 2 ? compatible : undefined;
+}
+
 export function buildTaskEntity(
   task: DeskTaskItem,
   matchedInbox: DeskInboxItem[],
@@ -374,6 +433,7 @@ export function buildTaskEntity(
     ),
     liveRef: primaryInbox?.liveRef,
     inboxItem: primaryInbox,
+    pendingMergeItems: collectPendingMergeItems(primaryInbox, matchedInbox),
     taskItem: task,
     reviewItem: matchedReview,
     hasConversation: letters.length > 0 || Boolean(primaryInbox),
