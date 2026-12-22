@@ -104,10 +104,19 @@ func FormatBlockError(warnings []openspec.PlanPreflightWarning) string {
 	}
 	return b.String()
 }
+
 // IsInformationalWarning reports whether a preflight warning code is advisory
 // and should not block plan submission or A1/A2 autonomy gates.
 func IsInformationalWarning(code string) bool {
-	return code == SharedCheckScenarioCode || code == SharedDirectoryReservationCode
+	switch code {
+	case SharedCheckScenarioCode,
+		SharedDirectoryReservationCode,
+		openspec.OversizedPlanPartCode,
+		openspec.MixedPartConcernsCode:
+		return true
+	default:
+		return false
+	}
 }
 
 func CountBlockingWarnings(warnings []openspec.PlanPreflightWarning) int {

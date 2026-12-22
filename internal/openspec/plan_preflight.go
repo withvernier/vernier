@@ -2,6 +2,13 @@ package openspec
 
 import "vernier/internal/openspec/preflight"
 
+const (
+	OversizedPlanPartCode       = preflight.OversizedPlanPartCode
+	MixedPartConcernsCode       = preflight.MixedPartConcernsCode
+	DefaultMaxProdPathsPerPart  = preflight.DefaultMaxProdPathsPerPart
+	DefaultMaxTotalPathsPerPart = preflight.DefaultMaxTotalPathsPerPart
+)
+
 type (
 	PlanPreflightWarning = preflight.PlanPreflightWarning
 	PlanPreflightPart    = preflight.PlanPreflightPart

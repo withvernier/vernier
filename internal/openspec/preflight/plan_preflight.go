@@ -41,7 +41,8 @@ type PlanPreflightPart struct {
 }
 
 // RunPlanPreflight runs deterministic static checks over plan/proposal paths:
-// ghost_path_typo, erosion_headroom_low, missing_c4_manifest, and missing code/API/contract dependencies.
+// ghost_path_typo, erosion_headroom_low, missing_c4_manifest, missing code/API/contract dependencies,
+// and part granularity (oversized_plan_part, mixed_part_concerns).
 func RunPlanPreflight(repoDir string, parts []PlanPreflightPart, opts PlanPreflightOptions) []PlanPreflightWarning {
 	repoDir = strings.TrimSpace(repoDir)
 	if repoDir == "" || len(parts) == 0 {
@@ -66,6 +67,7 @@ func RunPlanPreflight(repoDir string, parts []PlanPreflightPart, opts PlanPrefli
 	warnings = append(warnings, checkErosionHeadroom(repoDir, idx, parts, opts)...)
 	warnings = append(warnings, checkMissingC4Manifest(repoDir, idx, parts)...)
 	warnings = append(warnings, checkMissingCodeDependencies(repoDir, idx, parts)...)
+	warnings = append(warnings, checkPartGranularity(repoDir, parts)...)
 
 	return warnings
 }
