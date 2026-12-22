@@ -36,8 +36,9 @@ type CoupledPath struct {
 }
 
 var (
-	couplingCacheMu sync.RWMutex
-	couplingCache   = map[string][][]string{}
+	couplingCacheMu   sync.RWMutex
+	couplingCache     = map[string][][]string{}
+	runCouplingGitLog = defaultCouplingGitLog
 )
 
 func normalizeCouplingOptions(opts CouplingOptions) CouplingOptions {
@@ -267,8 +268,11 @@ func loadRecentCommitsCached(ctx context.Context, repoPath string, maxCommits in
 		}
 	}
 
-	r := Repository{Path: repoPath}
-	out, err := r.git(ctx, "log", "-n", strconv.Itoa(maxCommits), "--no-merges", "--no-renames", "--name-only", "--pretty=format:---COMMIT---")
+	couplingCacheMu.RLock()
+	logFn := runCouplingGitLog
+	couplingCacheMu.RUnlock()
+
+	out, err := logFn(ctx, repoPath, maxCommits)
 	if err != nil {
 		return nil, err
 	}
@@ -283,6 +287,11 @@ func loadRecentCommitsCached(ctx context.Context, repoPath string, maxCommits in
 		couplingCacheMu.Unlock()
 	}
 	return commits, nil
+}
+
+func defaultCouplingGitLog(ctx context.Context, repoPath string, maxCommits int) (string, error) {
+	r := Repository{Path: repoPath}
+	return r.git(ctx, "log", "-n", strconv.Itoa(maxCommits), "--no-merges", "--no-renames", "--name-only", "--pretty=format:---COMMIT---")
 }
 
 func parseGitLogNameOnly(raw string) [][]string {
