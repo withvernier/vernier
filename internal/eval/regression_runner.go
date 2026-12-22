@@ -82,12 +82,15 @@ func (req RegressionRequest) runJUnit(ctx, parent context.Context, dir string, e
 	defer os.RemoveAll(tmp)
 	xmlPath := filepath.Join(tmp, "result.xml")
 	env = append(env, "VRN_TEST_FILE="+file, "VRN_TEST_NAME="+name, "VRN_JUNIT_XML="+xmlPath)
-	command := req.Command
+	execCommand := req.Command
+	recordedCommand := req.Command
 	if req.Runner == "bun" {
-		env = append(env, "VRN_TEST_PATTERN=^"+regexp.QuoteMeta(name)+"$")
-		command = `bun test "./$VRN_TEST_FILE" -t "$VRN_TEST_PATTERN" --reporter=junit --reporter-outfile "$VRN_JUNIT_XML"`
+		pattern := "^" + regexp.QuoteMeta(name) + "$"
+		env = append(env, "VRN_TEST_PATTERN="+pattern)
+		execCommand = `bun test "./$VRN_TEST_FILE" -t "$VRN_TEST_PATTERN" --reporter=junit --reporter-outfile "$VRN_JUNIT_XML"`
+		recordedCommand = "bun test " + shellSingleQuote("./"+file) + " -t " + shellSingleQuote(pattern) + " --reporter=junit"
 	}
-	check := runSingleCommand(ctx, dir, env, command)
+	check := runSingleCommand(ctx, dir, env, execCommand)
 	if parent.Err() != nil {
 		return RegressionRunResult{}, parent.Err()
 	}
@@ -99,6 +102,10 @@ func (req RegressionRequest) runJUnit(ctx, parent context.Context, dir string, e
 			r = parseJUnitRegression(raw, req.Runner, file, name, check.ExitCode)
 		}
 	}
-	r.Command, r.ExitCode, r.Output, r.DurationMS = command, check.ExitCode, check.Output, check.DurationMS
+	r.Command, r.ExitCode, r.Output, r.DurationMS = recordedCommand, check.ExitCode, check.Output, check.DurationMS
 	return r, nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

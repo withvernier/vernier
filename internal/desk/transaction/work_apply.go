@@ -12,6 +12,11 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 	case "create":
 		return w.create(c.Title, c.Parent, "", c.Repo, c.Group)
 	case "receive":
+		if !c.Private && c.ID == 0 {
+			if err := w.validateProposalPlanDraft(c); err != nil {
+				return "", err
+			}
+		}
 		if len(c.Rows) > 0 {
 			var err error
 			c.Body, err = AppendProposalPlanDraft(c.Body, c.Rows)
@@ -31,7 +36,7 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 				out.Private = priv
 			}
 			if task == "" && c.ID == 0 && !c.Private && !out.Private {
-				task = w.maybeAutoAcceptProposal(id, c, out)
+				task, err = w.maybeAutoAcceptProposal(id, c, out)
 			}
 		}
 		return task, err

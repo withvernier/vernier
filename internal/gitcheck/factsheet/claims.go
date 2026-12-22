@@ -283,20 +283,29 @@ func symbolPresentInDiff(sym string, corpus diffSymbolCorpus) bool {
 }
 
 func checkTestCountClaims(body string, outcomes []EvalOutcomeInput) []ClaimMismatch {
-	actualPassed := 0
+	passedByKey := make(map[string]int, len(outcomes))
 	hasMeasuredTests := false
 	for _, out := range outcomes {
 		if out.TestsPassed > 0 || out.TestsRun > 0 {
 			hasMeasuredTests = true
 		}
+		passed := 0
 		if out.TestsPassed > 0 {
-			actualPassed += out.TestsPassed
+			passed = out.TestsPassed
 		} else if out.Passed && out.TestsRun > 0 && out.TestsFailed == 0 {
-			actualPassed += out.TestsRun - out.TestsSkipped
+			passed = max(out.TestsRun-out.TestsSkipped, 0)
+		}
+		key := evalOutcomeDedupKey(out)
+		if passed > passedByKey[key] {
+			passedByKey[key] = passed
 		}
 	}
 	if !hasMeasuredTests {
 		return nil
+	}
+	actualPassed := 0
+	for _, n := range passedByKey {
+		actualPassed += n
 	}
 	maxClaimed := 0
 	maxPhrase := ""
@@ -320,6 +329,22 @@ func checkTestCountClaims(body string, outcomes []EvalOutcomeInput) []ClaimMisma
 		}}
 	}
 	return nil
+}
+
+func evalOutcomeDedupKey(out EvalOutcomeInput) string {
+	cmd := strings.Join(strings.Fields(out.Command), " ")
+	var pkgs []string
+	if len(out.Packages) > 0 {
+		pkgs = make([]string, 0, len(out.Packages))
+		for _, p := range out.Packages {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				pkgs = append(pkgs, trimmed)
+			}
+		}
+		slices.Sort(pkgs)
+		pkgs = slices.Compact(pkgs)
+	}
+	return cmd + "\x00" + strings.Join(pkgs, "\x00")
 }
 
 // FilterNonexistentPathClaims separates nonexistent_path_claim entries that correspond

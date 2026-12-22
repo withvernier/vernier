@@ -239,3 +239,46 @@ func TestValidateHoldoutIntegrity(t *testing.T) {
 		t.Fatalf("unexpected namedViolations[1]: %+v", namedViolations[1])
 	}
 }
+
+func TestProtectedPathsCaseFoldingUnicodeNFCAndDirectoryMatching(t *testing.T) {
+	checks := map[string]Check{
+		"holdout-dir-no-slash": {
+			Command:        "go test ./tests/holdout",
+			Holdout:        true,
+			ProtectedPaths: []string{"tests/holdout", "tests/caf\u00e9/frozen_test.go"},
+		},
+		"canary-glob": {
+			Command:        "go test ./tests/canary",
+			Canary:         true,
+			ProtectedPaths: []string{"tests/canary/*.go", "tests/deep/**/*.go"},
+		},
+	}
+
+	// Case-folding, Unicode NFD vs NFC, and bare directory without trailing '/' must match.
+	diffViolations := ValidateNamedHoldoutIntegrity(checks, []string{
+		"TESTS/Holdout/auth_test.go",
+		"tests/cafe\u0301/FROZEN_TEST.go",
+		"tests/holdout_other/ok_test.go",
+	})
+	if len(diffViolations) != 2 {
+		t.Fatalf("got %d diff violations, want 2: %+v", len(diffViolations), diffViolations)
+	}
+
+	// Plan paths with trailing '/' must catch protected files/globs nested underneath,
+	// while narrower non-overlapping subdirectories must not false-positive.
+	planViolations := ValidateNamedHoldoutPlanPaths(checks, []string{
+		"tests/canary/sub/",
+		"tests/deep/v1/",
+		"tests/holdout/",
+		"tests/holdout_other/",
+	})
+	if len(planViolations) != 2 {
+		t.Fatalf("got %d plan violations, want 2: %+v", len(planViolations), planViolations)
+	}
+	if planViolations[0].CheckName != "canary-glob" || planViolations[0].ViolatedPath != "tests/deep/v1/" {
+		t.Fatalf("unexpected planViolations[0]: %+v", planViolations[0])
+	}
+	if planViolations[1].CheckName != "holdout-dir-no-slash" || planViolations[1].ViolatedPath != "tests/holdout/" {
+		t.Fatalf("unexpected planViolations[1]: %+v", planViolations[1])
+	}
+}

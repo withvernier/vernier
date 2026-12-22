@@ -76,8 +76,29 @@ func RecordRegressionReportOutcome(c deskclient.Client, ctx context.Context, dir
 		EvidenceRef:   evidenceRef,
 		OutputExcerpt: trimEvalExcerpt(report.HeadRun.Output, evalOutcomeMaxExcerpt),
 		Command:       strings.TrimSpace(report.HeadRun.Command),
+		Facts:         regressionRunFacts(report),
 	}}
 	return postEvalOutcomeForActiveRun(c, ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, checks)
+}
+
+func regressionRunFacts(report eval.RegressionReport) *eval.TestRunFacts {
+	var pkgs []string
+	if pkg := strings.TrimSpace(report.Package); pkg != "" {
+		pkgs = []string{pkg}
+	} else if len(report.TestFiles) > 0 {
+		pkgs = make([]string, 0, len(report.TestFiles))
+		for _, f := range report.TestFiles {
+			if trimmed := strings.TrimSpace(f); trimmed != "" {
+				pkgs = append(pkgs, trimmed)
+			}
+		}
+	}
+	return &eval.TestRunFacts{
+		TestsRun:        1,
+		TestsPassed:     1,
+		RunnerCompleted: true,
+		Packages:        pkgs,
+	}
 }
 
 func postEvalOutcomeForActiveRun(c deskclient.Client, ctx context.Context, dir, commitSHA, treeSHA string, checks []evalOutcomeWireCheck) bool {

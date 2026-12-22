@@ -559,12 +559,21 @@ func TestRunPlanPreflightSharedDirectoryReservation(t *testing.T) {
 	}
 
 	// 2. Directory reservation vs concrete file (including dir without trailing slash present in repo).
-	w2 := filter(RunPlanPreflight(repo, []PlanPreflightPart{
+	raw2 := RunPlanPreflight(repo, []PlanPreflightPart{
 		{Part: "R2", Paths: []string{"tests"}},
 		{Part: "R3", Paths: []string{"tests/b.go"}},
-	}, PlanPreflightOptions{}))
+	}, PlanPreflightOptions{})
+	w2 := filter(raw2)
 	if len(w2) != 1 || w2[0].Part != "R2" || w2[0].Path != "tests" || !slices.Equal(w2[0].Overlaps, []string{"R3"}) {
 		t.Fatalf("dir vs file: got %+v", w2)
+	}
+	if !slices.ContainsFunc(raw2, func(w PlanPreflightWarning) bool {
+		return w.Code == "directory_missing_trailing_slash" && w.Part == "R2" && w.Path == "tests" && slices.Contains(w.Candidates, "tests/")
+	}) {
+		t.Fatalf("expected directory_missing_trailing_slash for bare existing dir: %+v", raw2)
+	}
+	if slices.ContainsFunc(w1, func(w PlanPreflightWarning) bool { return w.Code == "directory_missing_trailing_slash" }) {
+		t.Fatalf("trailing slash dir must not emit directory_missing_trailing_slash: %+v", w1)
 	}
 
 	// 3. Disjoint concrete files in same directory -> no shared_directory_reservation warning.

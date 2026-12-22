@@ -98,3 +98,22 @@ func NormalizeDependsWithPrefix(rows []action.Criteria, taskNumber int, taskPref
 func IsPart(key string) bool     { return depPartPattern.MatchString(key) }
 func IsTask(key string) bool     { return depTaskPattern.MatchString(key) }
 func IsTaskPart(key string) bool { return depTaskPartPattern.MatchString(key) }
+
+// ParseTaskNumber extracts the positive task number from a "<PREFIX>-<N>" or "<PREFIX>-<N>:R<K>" dependency key.
+func ParseTaskNumber(dep string) (int, bool) {
+	key := strings.ToUpper(strings.TrimSpace(dep))
+	taskKey, _, hasPart := strings.Cut(key, ":")
+	if hasPart {
+		if !depTaskPartPattern.MatchString(key) {
+			return 0, false
+		}
+	} else if !depTaskPattern.MatchString(key) {
+		return 0, false
+	}
+	_, rawNum, ok := strings.Cut(taskKey, "-")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rawNum)
+	return n, err == nil && n > 0
+}

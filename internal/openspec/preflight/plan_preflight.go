@@ -16,6 +16,7 @@ import (
 const (
 	DefaultPreflightErosionWarnLines  = erosion.DefaultPreflightErosionWarnLines
 	DefaultPreflightErosionLimitLines = erosion.DefaultPreflightErosionLimitLines
+	DirectoryMissingTrailingSlashCode = "directory_missing_trailing_slash"
 )
 
 type PlanPreflightOptions = erosion.PlanPreflightOptions

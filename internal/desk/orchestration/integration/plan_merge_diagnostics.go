@@ -21,8 +21,11 @@ import (
 	"vernier/internal/openspec"
 )
 
+const ProtectedPathConflictCode = "protected_path_conflict"
+
 type PlanMergePart struct {
 	Key            string   `json:"key"`
+	Paths          []string `json:"paths,omitempty"`
 	RequiredChecks []string `json:"required_checks"`
 }
 
@@ -48,12 +51,14 @@ func loadPlanMergePolicy(repo gitcheck.Repository) planMergePolicy {
 	return planMergePolicy{checks: checks, err: err}
 }
 
-func hasPlanMergeScenarios(parts []PlanMergePart) bool {
-	return slices.ContainsFunc(parts, func(part PlanMergePart) bool { return len(part.RequiredChecks) > 0 })
+func hasPlanMergeTargets(parts []PlanMergePart) bool {
+	return slices.ContainsFunc(parts, func(part PlanMergePart) bool {
+		return len(part.RequiredChecks) > 0 || len(part.Paths) > 0
+	})
 }
 
 func PlanMergeWarnings(repo gitcheck.Repository, parts []PlanMergePart) []openspec.PlanPreflightWarning {
-	if !hasPlanMergeScenarios(parts) {
+	if !hasPlanMergeTargets(parts) {
 		return nil
 	}
 	return loadPlanMergePolicy(repo).warnings(repo.Key, parts)
@@ -90,6 +95,17 @@ func (policy planMergePolicy) warnings(repoKey string, parts []PlanMergePart) []
 				Code: "merge_check_unavailable", Part: part.Key, Path: path, Message: message,
 				Suggestion: suggestion, Candidates: candidates,
 			})
+		}
+		if policy.err == nil && len(policy.checks) > 0 && len(part.Paths) > 0 {
+			for _, v := range mergepolicy.ValidateNamedHoldoutPlanPaths(policy.checks, part.Paths) {
+				warnings = append(warnings, openspec.PlanPreflightWarning{
+					Code:       ProtectedPathConflictCode,
+					Part:       part.Key,
+					Path:       v.ViolatedPath,
+					Message:    fmt.Sprintf("Защищённый путь A4: %s-проверка «%s» запрещает изменять %s (совпадение с %s).", v.Kind, v.CheckName, v.ViolatedPath, v.Pattern),
+					Suggestion: fmt.Sprintf("Уберите %s из -path плана: защищённые пути %s-проверок нельзя изменять в рамках задачи.", v.ViolatedPath, v.Kind),
+				})
+			}
 		}
 	}
 	return warnings
@@ -190,18 +206,23 @@ func absDiffInt(a, b int) int {
 func planMergePartsFromCriteria(rows []action.Criteria) []PlanMergePart {
 	parts := make([]PlanMergePart, 0, len(rows))
 	for i, row := range rows {
-		if len(row.RequiredChecks) == 0 {
+		if len(row.RequiredChecks) == 0 && len(row.Paths) == 0 {
 			continue
 		}
-		checks, err := openspec.NormalizeRequiredChecks(row.RequiredChecks)
-		if err != nil {
-			checks = row.RequiredChecks
+		var checks []string
+		if len(row.RequiredChecks) > 0 {
+			var err error
+			checks, err = openspec.NormalizeRequiredChecks(row.RequiredChecks)
+			if err != nil {
+				checks = row.RequiredChecks
+			}
 		}
-		if len(checks) == 0 {
+		if len(checks) == 0 && len(row.Paths) == 0 {
 			continue
 		}
 		parts = append(parts, PlanMergePart{
 			Key:            "R" + strconv.Itoa(i+1),
+			Paths:          slices.Clone(row.Paths),
 			RequiredChecks: checks,
 		})
 	}
@@ -220,7 +241,7 @@ func (a *Service) ProposalPlanMergeWarnings(c action.Command) []openspec.PlanPre
 		}
 	}
 	parts := planMergePartsFromCriteria(rows)
-	if !hasPlanMergeScenarios(parts) {
+	if !hasPlanMergeTargets(parts) {
 		return nil
 	}
 	repoKey := strings.TrimSpace(c.Repo)
@@ -247,7 +268,7 @@ func AnnotatePlanMergeWarnings(raw json.RawMessage, repos map[string]gitcheck.Re
 			return nil, err
 		}
 		repo, ok := repos[task.Repo]
-		if !ok || task.Request == 0 || task.State == "evidence_complete" || task.State == "cancelled" || task.State == "superseded" || !hasPlanMergeScenarios(task.Parts) {
+		if !ok || task.Request == 0 || task.State == "evidence_complete" || task.State == "cancelled" || task.State == "superseded" || !hasPlanMergeTargets(task.Parts) {
 			continue
 		}
 		policy, cached := policies[task.Repo]

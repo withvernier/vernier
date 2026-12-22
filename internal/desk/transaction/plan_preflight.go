@@ -96,7 +96,7 @@ func runDeskPlanPreflightWithChecks(
 	if policy.EffectivePlanPreflight() == reviewpolicy.PlanPreflightModeBlock {
 		var blockers []openspec.PlanPreflightWarning
 		for _, warning := range warnings {
-			if warning.Code != reviewpolicy.GitHistoryUnavailable && warning.Code != planning.SharedCheckScenarioCode {
+			if !planning.IsInformationalWarning(warning.Code) && warning.Code != reviewpolicy.GitHistoryUnavailable {
 				blockers = append(blockers, warning)
 			}
 		}

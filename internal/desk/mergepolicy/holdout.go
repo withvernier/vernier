@@ -46,7 +46,18 @@ func ValidateHoldoutIntegrity(checks []Check, diffPaths []string) []HoldoutViola
 // in deterministic check-name order.
 func ValidateNamedHoldoutIntegrity(checks map[string]Check, diffPaths []string) []HoldoutViolation {
 	files := dedupeNormalizedFiles(diffPaths)
-	if len(files) == 0 || len(checks) == 0 {
+	return validateNamedHoldoutTargets(checks, files)
+}
+
+// ValidateNamedHoldoutPlanPaths validates declared plan paths (preserving trailing '/'
+// on directory entries) against protected paths of holdout and canary checks.
+func ValidateNamedHoldoutPlanPaths(checks map[string]Check, planPaths []string) []HoldoutViolation {
+	targets := dedupeNormalizedPlanPaths(planPaths)
+	return validateNamedHoldoutTargets(checks, targets)
+}
+
+func validateNamedHoldoutTargets(checks map[string]Check, targets []string) []HoldoutViolation {
+	if len(targets) == 0 || len(checks) == 0 {
 		return nil
 	}
 	names := make([]string, 0, len(checks))
@@ -57,7 +68,7 @@ func ValidateNamedHoldoutIntegrity(checks map[string]Check, diffPaths []string) 
 
 	var violations []HoldoutViolation
 	for _, name := range names {
-		violations = append(violations, validateCheckHoldoutIntegrity(name, checks[name], files)...)
+		violations = append(violations, validateCheckHoldoutIntegrity(name, checks[name], targets)...)
 	}
 	return violations
 }
@@ -86,16 +97,11 @@ func validateCheckHoldoutIntegrity(name string, c Check, files []string) []Holdo
 	if !IsAlwaysRunCheck(c) || len(c.ProtectedPaths) == 0 {
 		return nil
 	}
-	guard := Check{Paths: c.ProtectedPaths}
-	if !guard.MatchesPaths(files) {
-		return nil
-	}
 	kind := holdoutKind(c)
 	var violations []HoldoutViolation
 	for _, file := range files {
 		for _, pattern := range c.ProtectedPaths {
-			patCheck := Check{Paths: []string{pattern}}
-			if !patCheck.MatchesPaths([]string{file}) {
+			if !MatchProtectedPath(pattern, file) {
 				continue
 			}
 			violations = append(violations, HoldoutViolation{
@@ -123,6 +129,26 @@ func checkLabel(c Check, index int) string {
 		return cmd
 	}
 	return fmt.Sprintf("check[%d]", index)
+}
+
+func dedupeNormalizedPlanPaths(planPaths []string) []string {
+	if len(planPaths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(planPaths))
+	out := make([]string, 0, len(planPaths))
+	for _, raw := range planPaths {
+		norm, _ := normalizePlanPath(raw)
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
 }
 
 func dedupeNormalizedFiles(diffPaths []string) []string {

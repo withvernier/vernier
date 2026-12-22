@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -386,7 +385,10 @@ func (w Work) checkDependencies(task string, plan int, part string, depends []st
 			}
 		case planning.IsTaskPart(dep):
 			taskKey, depPart, _ := strings.Cut(dep, ":")
-			num, _ := strconv.Atoi(strings.TrimPrefix(taskKey, "VRN-"))
+			num, ok := planning.ParseTaskNumber(taskKey)
+			if !ok {
+				return problem(fmt.Sprintf("%s: некорректная зависимость %q.", part, raw))
+			}
 			state, err := q.RunGetCrossTaskPartState(w.Context, dbgen.RunGetCrossTaskPartStateParams{
 				Part:       depPart,
 				TaskNumber: int32(num),
@@ -401,7 +403,10 @@ func (w Work) checkDependencies(task string, plan int, part string, depends []st
 				return problem(fmt.Sprintf("%s: зависимость %s ещё не принята (статус: %s). Дождитесь приёмки %s.", part, dep, state, dep))
 			}
 		case planning.IsTask(dep):
-			num, _ := strconv.Atoi(strings.TrimPrefix(dep, "VRN-"))
+			num, ok := planning.ParseTaskNumber(dep)
+			if !ok {
+				return problem(fmt.Sprintf("%s: некорректная зависимость %q.", part, raw))
+			}
 			taskNum := int32(num)
 			state, err := q.RunGetTaskProgressState(w.Context, &taskNum)
 			if errors.Is(err, pgx.ErrNoRows) {

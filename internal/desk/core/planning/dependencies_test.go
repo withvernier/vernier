@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/core/action"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/openspec"
 )
 
@@ -60,18 +61,41 @@ func TestNormalizeDependsSupportsCustomTaskPrefixes(t *testing.T) {
 	}
 }
 
+func TestParseTaskNumberSupportsAnyValidPrefix(t *testing.T) {
+	for raw, want := range map[string]int{
+		"VRN-42":     42,
+		"rint-99":    99,
+		"PROJ2-7:R2": 7,
+		"ABC123-1":   1,
+	} {
+		if got, ok := ParseTaskNumber(raw); !ok || got != want {
+			t.Errorf("ParseTaskNumber(%q) = (%d, %v), want (%d, true)", raw, got, ok, want)
+		}
+	}
+	for _, invalid := range []string{"", "R1", "VRN-0", "A-1", "BAD_KEY-5", "VRN-12:R0"} {
+		if got, ok := ParseTaskNumber(invalid); ok || got != 0 {
+			t.Errorf("ParseTaskNumber(%q) = (%d, %v), want (0, false)", invalid, got, ok)
+		}
+	}
+}
+
 func TestCountBlockingWarningsExcludesInformationalCodes(t *testing.T) {
 	warnings := []openspec.PlanPreflightWarning{
 		{Code: SharedCheckScenarioCode, Part: "R1", Path: "suite"},
 		{Code: SharedDirectoryReservationCode, Part: "R2", Path: "tests/"},
+		{Code: reviewpolicy.GitHistoryUnavailable, Part: "R1", Path: ""},
 		{Code: "ghost_path_typo", Part: "R1", Path: "missing.go"},
 		{Code: "erosion_headroom_low", Part: "R2", Path: "large.go"},
+		{Code: "directory_missing_trailing_slash", Part: "R3", Path: "tests"},
 	}
-	if got := CountBlockingWarnings(warnings); got != 2 {
-		t.Fatalf("CountBlockingWarnings = %d, want 2", got)
+	if got := CountBlockingWarnings(warnings); got != 4 {
+		t.Fatalf("CountBlockingWarnings = %d, want 4", got)
 	}
 	infoOnly := warnings[:2]
 	if got := CountBlockingWarnings(infoOnly); got != 0 {
 		t.Fatalf("CountBlockingWarnings(informational only) = %d, want 0", got)
+	}
+	if IsInformationalWarning("directory_missing_trailing_slash") || !IsInformationalWarning(SharedDirectoryReservationCode) {
+		t.Fatal("unexpected IsInformationalWarning classification")
 	}
 }

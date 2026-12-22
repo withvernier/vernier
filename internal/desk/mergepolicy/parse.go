@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"vernier/internal/gitcheck"
 )
 
@@ -326,6 +329,73 @@ func MatchAnyPath(patterns, files []string) bool {
 			if matchNormalizedPattern(pat, file) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func normalizePlanPath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	p := strings.ReplaceAll(trimmed, "\\", "/")
+	isDir := strings.HasSuffix(p, "/")
+	p = path.Clean(strings.TrimSuffix(p, "/"))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	if p == "" || p == "." {
+		return "", false
+	}
+	if isDir {
+		return p + "/", true
+	}
+	return p, false
+}
+
+func foldProtectedPath(p string) string {
+	return norm.NFC.String(cases.Fold().String(p))
+}
+
+// MatchProtectedPath reports whether a changed file or plan scope path overlaps a protected
+// holdout/canary pattern using gitcheck-consistent Unicode NFC and case-folding semantics.
+// Non-glob patterns match both exact files and directory prefixes with or without trailing '/'.
+func MatchProtectedPath(pattern, target string) bool {
+	normPat, err := normalizePathPattern(pattern)
+	if err != nil {
+		return false
+	}
+	normTarget, targetIsDir := normalizePlanPath(target)
+	if normTarget == "" {
+		return false
+	}
+	foldedPat := foldProtectedPath(normPat)
+	foldedTarget := foldProtectedPath(strings.TrimSuffix(normTarget, "/"))
+	patHasGlob := strings.ContainsAny(foldedPat, "*?[")
+	patTrim := strings.TrimSuffix(foldedPat, "/")
+	if !patHasGlob {
+		if foldedTarget == patTrim || strings.HasPrefix(foldedTarget, patTrim+"/") {
+			return true
+		}
+		return targetIsDir && strings.HasPrefix(patTrim, foldedTarget+"/")
+	}
+	if matchNormalizedPattern(foldedPat, foldedTarget) {
+		return true
+	}
+	return targetIsDir && matchGlobUnderDir(foldedPat, foldedTarget)
+}
+
+func matchGlobUnderDir(foldedPat, foldedDir string) bool {
+	patIsDir := strings.HasSuffix(foldedPat, "/")
+	patTrim := strings.TrimSuffix(foldedPat, "/")
+	patSegs := strings.Split(patTrim, "/")
+	dirSegs := strings.Split(foldedDir, "/")
+	for k := 1; k <= len(patSegs); k++ {
+		if !matchGlobSegments(patSegs[:k], dirSegs) {
+			continue
+		}
+		if k < len(patSegs) || patIsDir || patSegs[k-1] == "**" {
+			return true
 		}
 	}
 	return false

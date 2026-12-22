@@ -111,7 +111,7 @@ func (w Work) validatePlanSpec(c *Command, repo string, number int) error {
 
 func (w Work) normalizePlanCriteria(task, repo string, number int, rows []Criteria) error {
 	for i := range rows {
-		if len(rows[i].Paths) > 0 && (repo == "" || w.Services.Project == "") {
+		if len(rows[i].Paths) > 0 && (repo == "" || w.Services == nil || w.Services.Project == "") {
 			return problem("Пути доступны только для кода рабочего проекта")
 		}
 		paths, e := gitcheck.NormalizeScope(rows[i].Paths)
@@ -136,7 +136,24 @@ func (w Work) normalizePlanCriteria(task, repo string, number int, rows []Criter
 	if err := w.normalizePlanInputs(task, rows); err != nil {
 		return err
 	}
-	return planning.NormalizeDepends(rows, number)
+	return planning.NormalizeDependsWithPrefix(rows, number, w.taskPrefixForRepo(repo))
+}
+
+func (w Work) taskPrefixForRepo(repo string) string {
+	if w.Services == nil {
+		return ""
+	}
+	repoKey := strings.TrimSpace(repo)
+	if repoKey == "" {
+		repoKey = strings.TrimSpace(w.Services.Project)
+	}
+	if r, ok := w.Services.Repos[repoKey]; ok && strings.TrimSpace(r.Path) != "" {
+		return reviewpolicy.LoadRepoPolicy(r.Path).EffectiveTaskPrefix()
+	}
+	if w.Services.BranchResolver != nil {
+		return w.Services.LoadActivePolicy().EffectiveTaskPrefix()
+	}
+	return ""
 }
 
 func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {

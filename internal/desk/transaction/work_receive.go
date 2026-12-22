@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -377,24 +378,63 @@ func (w Work) resolveIncomingLetterTask(c *Command, prov *ProvenanceInput) error
 	return nil
 }
 
-func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) string {
+func (w Work) validateProposalPlanDraft(c Command) error {
+	var rows []Criteria
+	if len(c.Rows) > 0 {
+		rows = cloneCriteriaRows(c.Rows)
+	} else if strings.Contains(c.Body, "vrn-plan") {
+		extracted, found, err := ExtractProposalPlanDraft(c.Body)
+		if err != nil || !found {
+			return nil
+		}
+		rows = extracted
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if len(rows) > 24 {
+		return problem("Нужно от 1 до 24 критериев")
+	}
+	repoKey := strings.TrimSpace(c.Repo)
+	if repoKey == "" && w.Services != nil {
+		repoKey = strings.TrimSpace(w.Services.Project)
+	}
+	if strings.EqualFold(repoKey, "none") {
+		repoKey = ""
+	}
+	return w.normalizePlanCriteria("", repoKey, 0, rows)
+}
+
+func cloneCriteriaRows(rows []Criteria) []Criteria {
+	out := make([]Criteria, len(rows))
+	for i, row := range rows {
+		row.Paths = slices.Clone(row.Paths)
+		row.Depends = slices.Clone(row.Depends)
+		row.RequiredChecks = slices.Clone(row.RequiredChecks)
+		row.Inputs = slices.Clone(row.Inputs)
+		out[i] = row
+	}
+	return out
+}
+
+func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) (string, error) {
 	if w.Services == nil {
-		return ""
+		return "", nil
 	}
 	q := dbgen.New(w.Tx)
 	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
 	if !ok || chiefEnabled || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA1) {
-		return ""
+		return "", nil
 	}
 	prop, err := q.AutonomyGetProposalContext(w.Context, letterID)
 	if err != nil || prop.Private || prop.Status != "pending" || prop.IsQuestion || prop.IsCritical {
-		return ""
+		return "", nil
 	}
 	rows := c.Rows
 	if len(rows) == 0 && strings.Contains(prop.Body, "vrn-plan") {
 		extracted, found, exErr := ExtractProposalPlanDraft(prop.Body)
 		if exErr != nil {
-			return ""
+			return "", exErr
 		}
 		if found {
 			rows = extracted
@@ -428,7 +468,7 @@ func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) st
 	})
 	if !dec.Allowed {
 		RecordAutonomyDecisionLog(w.Context, q, "", "", "", 1, 0, "A1", "", "", "", cfg.AutonomyMode, risk, dec)
-		return ""
+		return "", nil
 	}
 	repoKey := strings.TrimSpace(c.Repo)
 	if repoKey == "" {
@@ -439,31 +479,38 @@ func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) st
 		}
 	} else if !strings.EqualFold(repoKey, "none") {
 		if _, hasRepo := w.Services.Repos[repoKey]; !hasRepo {
-			return ""
+			return "", nil
 		}
 	}
 	subTx, err := w.Tx.Begin(w.Context)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	subWork := Work{Context: w.Context, Tx: subTx, Services: w.Services}
 	newTaskID, err := subWork.resolve(Command{Action: "take", ID: letterID, Repo: repoKey}, out)
-	if err != nil || newTaskID == "" {
+	if err != nil {
 		_ = subTx.Rollback(w.Context)
 		if out != nil {
 			out.Request = 0
 		}
-		return ""
+		return "", err
+	}
+	if newTaskID == "" {
+		_ = subTx.Rollback(w.Context)
+		if out != nil {
+			out.Request = 0
+		}
+		return "", nil
 	}
 	if err := subTx.Commit(w.Context); err != nil {
 		if out != nil {
 			out.Request = 0
 		}
-		return ""
+		return "", err
 	}
 	RecordAutonomyDecisionLog(w.Context, q, newTaskID, "", "", 1, 0, "A1", "", "", "", cfg.AutonomyMode, risk, dec)
 	if out != nil && out.Request > 0 && coord.ControlLevelRank(cfg.ControlLevel) >= coord.ControlLevelRank(coord.ControlLevelA2) {
 		w.maybeAutoAcceptPlan(newTaskID, Command{Action: "plan", Task: newTaskID, Rows: rows}, out)
 	}
-	return newTaskID
+	return newTaskID, nil
 }

@@ -114,6 +114,15 @@ func checkGhostPathTypos(idx *repoTreeIndex, parts []PlanPreflightPart) []PlanPr
 				continue
 			}
 			if _, ok := idx.dirs[clean]; ok {
+				suggested := clean + "/"
+				warnings = append(warnings, PlanPreflightWarning{
+					Code:       DirectoryMissingTrailingSlashCode,
+					Part:       part.Part,
+					Path:       raw,
+					Candidates: []string{suggested},
+					Message:    fmt.Sprintf("Проверка путей: путь %s указывает на существующий каталог без завершающего '/' — без '/' запись файлов внутри каталога будет отклонена", raw),
+					Suggestion: fmt.Sprintf("добавьте завершающий '/' (%s) в -path плана или перечислите конкретные файлы внутри каталога", suggested),
+				})
 				continue
 			}
 			cands := findSimilarFiles(idx, clean)

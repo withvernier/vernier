@@ -3,6 +3,7 @@ package factsheet
 import (
 	"encoding/json"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -349,12 +350,14 @@ func collectEvaluatedPackages(outcomes []EvalOutcomeInput, goModule string) []st
 		if !out.Passed {
 			continue
 		}
+		hasAuthoritativePkgs := false
 		for _, pkg := range out.Packages {
 			if norm := normalizeEvalPattern(pkg, goModule); norm != "" {
 				set[norm] = true
+				hasAuthoritativePkgs = true
 			}
 		}
-		for _, pkg := range parseCommandPackages(out.Command, goModule) {
+		for _, pkg := range parseCommandPackagesWithMode(out.Command, goModule, hasAuthoritativePkgs) {
 			if norm := normalizeEvalPattern(pkg, goModule); norm != "" {
 				set[norm] = true
 			}
@@ -397,11 +400,26 @@ func isPackageEvaluated(pkg string, patterns []string) bool {
 				return true
 			}
 		}
-		if path.Dir(pat) == pkg {
+		if isSourceOrTestFilePattern(pat) && path.Dir(pat) == pkg {
 			return true
 		}
 	}
 	return false
+}
+
+func isSourceOrTestFilePattern(pat string) bool {
+	ext := strings.ToLower(filepath.Ext(pat))
+	if ext == "" || ext == "." {
+		return false
+	}
+	switch ext {
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
+		".py", ".java", ".kt", ".scala", ".rs", ".swift", ".rb", ".php",
+		".c", ".cc", ".cpp", ".h", ".hpp", ".cs":
+		return true
+	default:
+		return false
+	}
 }
 
 func mapKeysSorted(m map[string]bool) []string {
