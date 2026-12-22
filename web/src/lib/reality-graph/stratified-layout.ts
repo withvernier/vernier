@@ -255,7 +255,7 @@ function placeNodes(
     rawCols.flatMap((c) => c.items.map((n) => n.id)),
   );
 
-  // Map hidden child artifact nodes (plan:VRN-N, diff:VRN-N) onto their visible parent task:VRN-N
+  // Map hidden child artifact nodes (plan:<KEY>, diff:<KEY>) onto their visible parent task:<KEY>
   // so task <-> ADR / OpenSpec / C4 links never vanish when plan/diff isn't in its own column!
   const projectVisibleId = (rawId: string): string | null => {
     if (visibleIdSet.has(rawId)) return rawId;

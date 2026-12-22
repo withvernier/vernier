@@ -29,9 +29,52 @@ struct VernierRoute: Equatable, Sendable {
         return number
     }
 
+    static let defaultTaskPrefix = "VRN"
+
+    static func normalizeTaskPrefix(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard trimmed.range(of: #"\A[A-Z][A-Z0-9]{1,9}\z"#, options: .regularExpression) != nil else {
+            return defaultTaskPrefix
+        }
+        return trimmed
+    }
+
+    static func formatTaskKey(_ number: Int, prefix: String? = nil) -> String {
+        "\(normalizeTaskPrefix(prefix))-\(number)"
+    }
+
+    static func extractTaskPrefix(_ code: String) -> String? {
+        guard let sep = code.firstIndex(of: "-") else { return nil }
+        let rawPrefix = String(code[..<sep])
+        let rawNumber = String(code[code.index(after: sep)...])
+        guard rawPrefix != "MAIL",
+              rawPrefix.range(of: #"\A[A-Z][A-Z0-9]{1,9}\z"#, options: .regularExpression) != nil,
+              taskNumber(rawNumber) != nil else { return nil }
+        return rawPrefix
+    }
+
+    static func parseTaskKey(_ code: String, prefix: String? = nil) -> Int? {
+        guard let sep = code.firstIndex(of: "-") else { return nil }
+        let rawPrefix = String(code[..<sep])
+        let rawNumber = String(code[code.index(after: sep)...])
+        guard rawPrefix.range(of: #"\A[A-Z][A-Z0-9]{1,9}\z"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        if let expected = prefix?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty {
+            guard rawPrefix == normalizeTaskPrefix(expected) else { return nil }
+        } else if rawPrefix == "MAIL" {
+            return nil
+        }
+        return taskNumber(rawNumber)
+    }
+
     static func sheetTask(_ sheet: String) -> Int? {
-        for prefix in ["entity:VRN-", "diff:VRN-", "spec:VRN-"] where sheet.hasPrefix(prefix) {
-            return taskNumber(String(sheet.dropFirst(prefix.count)))
+        sheetTask(sheet, prefix: nil)
+    }
+
+    static func sheetTask(_ sheet: String, prefix: String?) -> Int? {
+        for kind in ["entity:", "diff:", "spec:"] where sheet.hasPrefix(kind) {
+            return parseTaskKey(String(sheet.dropFirst(kind.count)), prefix: prefix)
         }
         return nil
     }

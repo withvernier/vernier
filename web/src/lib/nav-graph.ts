@@ -1,4 +1,5 @@
 import * as React from "react";
+import { taskKeyRegex } from "./task-prefix";
 
 export type RepositoryFileTarget = {
   kind: "repository";
@@ -103,17 +104,31 @@ export function normalizeSpecSlug(raw: string): string {
     .replace(/^spec:/, "");
 }
 
+const RESERVED_NON_TASK_PREFIXES = new Set(["ADR", "MAIL"]);
+
 /**
- * Extracts referenced CTX task codes, ADR IDs, and OpenSpec capability paths
+ * Extracts referenced task codes, ADR IDs, and OpenSpec capability paths
  * from arbitrary letter/plan text for 1-click cross-navigation.
  */
-export function extractEntityLinks(text: string): {
+export function extractEntityLinks(
+  text: string,
+  taskPrefix?: string,
+): {
   tasks: string[];
   docs: { label: string; query: string }[];
 } {
   const tasks = new Set<string>();
-  for (const m of text.matchAll(/\bVRN-\d+\b/gi)) {
-    tasks.add(m[0].toUpperCase());
+  const trimmedPrefix = taskPrefix?.trim();
+  const pattern = trimmedPrefix
+    ? taskKeyRegex(trimmedPrefix)
+    : /\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b/g;
+  for (const m of text.matchAll(pattern)) {
+    const key = m[0].toUpperCase();
+    if (!trimmedPrefix) {
+      const prefix = key.slice(0, key.indexOf("-"));
+      if (RESERVED_NON_TASK_PREFIXES.has(prefix)) continue;
+    }
+    tasks.add(key);
   }
 
   const docsMap = new Map<string, string>();

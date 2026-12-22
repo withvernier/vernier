@@ -1,3 +1,4 @@
+import { taskKeyRegex } from "@/lib/task-prefix";
 import type { AdrMediationTracker } from "./adr-mediation";
 import { type EpistemicTier } from "./types";
 import { matchPathToC4Component } from "./rules";
@@ -21,6 +22,7 @@ type WorkEdgeInputs = Pick<GraphBuildInputs, "entities"> &
   Pick<GraphWriter, "nodesById" | "addEdge"> &
   Pick<GraphNodeIndex, "c4Nodes" | "entityById" | "entityByTaskUuid"> & {
     mediation: AdrMediationTracker;
+    taskPrefix?: string;
   };
 type Entity = GraphBuildInputs["entities"][number];
 type WorkEdge = Parameters<GraphWriter["addEdge"]>[0];
@@ -41,7 +43,8 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
 
     for (const edge of structuralEdges(ent, taskId, planId, diffId, inputs))
       addEdge(edge);
-    for (const edge of dependencyEdges(ent, taskId, code)) addEdge(edge);
+    for (const edge of dependencyEdges(ent, taskId, code, inputs.taskPrefix))
+      addEdge(edge);
     for (const edge of componentEdges(
       ent,
       taskId,
@@ -195,6 +198,7 @@ function* dependencyEdges(
   ent: Entity,
   taskId: string,
   code: string,
+  taskPrefix?: string,
 ): Generator<WorkEdge> {
   // Part inputs (plan_input)
   const failedParts = new Set(
@@ -230,10 +234,17 @@ function* dependencyEdges(
   }
 
   // Unblocks
+  const trimmedPrefix = taskPrefix?.trim();
+  const keyPattern = taskKeyRegex(trimmedPrefix);
   for (const rawUnblock of ent.unblocks) {
-    const m = rawUnblock.match(/\b(VRN-\d+)\b/i);
-    if (!m) continue;
-    const targetCode = m[1].toUpperCase();
+    const matches = rawUnblock.match(keyPattern);
+    const matched = matches?.find((token) => {
+      if (trimmedPrefix) return true;
+      const prefix = token.toUpperCase().split("-")[0];
+      return prefix !== "ADR" && prefix !== "MAIL";
+    });
+    if (!matched) continue;
+    const targetCode = matched.toUpperCase();
     yield {
       from: taskId,
       to: `task:${targetCode}`,

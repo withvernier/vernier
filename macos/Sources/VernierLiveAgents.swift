@@ -2,7 +2,16 @@ import AppKit
 
 enum LiveAgentCommand {
     static func isTask(_ code: String) -> Bool {
-        code.range(of: #"\AVRN-[1-9][0-9]{0,14}\z"#, options: .regularExpression) != nil
+        isTask(code, prefix: nil)
+    }
+
+    static func isTask(_ code: String, prefix: String?) -> Bool {
+        if let expected = prefix?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty {
+            let norm = VernierRoute.normalizeTaskPrefix(expected)
+            return code.range(of: #"\A\#(norm)-[1-9][0-9]{0,14}\z"#, options: .regularExpression) != nil
+        }
+        guard !code.hasPrefix("MAIL-") else { return false }
+        return code.range(of: #"\A[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}\z"#, options: .regularExpression) != nil
     }
 
     static func workspaceID(_ run: MenuQueueItem) -> String? {

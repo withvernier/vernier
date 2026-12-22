@@ -1,11 +1,16 @@
 import { t } from "@/lib/i18n";
+import { taskKeyRegex } from "./task-prefix";
 
-export function dedupeUnblocks(entries: string[]): string[] {
+export function dedupeUnblocks(
+  entries: string[],
+  taskPrefix?: string,
+): string[] {
+  const pattern = taskKeyRegex(taskPrefix);
   const byKey = new Map<string, string>();
   for (const raw of entries) {
     const entry = raw.trim();
     if (!entry) continue;
-    const key = entry.match(/\bVRN-\d+\b/i)?.[0]?.toUpperCase() ?? entry;
+    const key = entry.match(pattern)?.[0]?.toUpperCase() ?? entry;
     const prev = byKey.get(key);
     if (!prev || entry.length > prev.length) {
       byKey.set(key, entry);

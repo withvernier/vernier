@@ -1,5 +1,8 @@
 import AppKit
 import UniformTypeIdentifiers
+#if canImport(VernierShell)
+@testable import VernierShell
+#endif
 
 private func rejects<T>(_ action: () throws -> T) {
     do {
@@ -154,6 +157,42 @@ private func delivery(_ group: VernierGroup) async throws {
     precondition(next == nil)
 }
 
+private func customTaskPrefixes(_ group: VernierGroup) throws {
+    let validPattern = #"\A[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}\z"#
+    for code in ["VRN-12", "RINT-42", "PROJ2-7"] {
+        precondition(code.range(of: validPattern, options: .regularExpression) != nil, "expected valid key \(code)")
+        var material = SharedMaterial()
+        try material.append(text: "\(code): review custom prefix")
+        let id = try group.enqueue(material)
+        let draft = try group.draft(id)
+        precondition(draft.title.hasPrefix(code) && draft.body.contains(code))
+        try group.remove(id)
+    }
+    for invalid in ["A-1", "1ABC-2", "ABCDEFGHIJK-1", "VRN-0", "VRN-01", "rint-42", "BAD_KEY-1"] {
+        precondition(invalid.range(of: validPattern, options: .regularExpression) == nil, "expected invalid key \(invalid)")
+    }
+    #if canImport(VernierShell)
+    precondition(VernierRoute.formatTaskKey(12) == "VRN-12")
+    precondition(VernierRoute.formatTaskKey(42, prefix: " rint ") == "RINT-42")
+    precondition(VernierRoute.formatTaskKey(7, prefix: "PROJ2") == "PROJ2-7")
+    for kind in ["entity", "diff", "spec"] {
+        precondition(VernierRoute.sheetTask("\(kind):VRN-12") == 12)
+        precondition(VernierRoute.sheetTask("\(kind):RINT-42") == 42)
+        precondition(VernierRoute.sheetTask("\(kind):PROJ2-7") == 7)
+        precondition(VernierRoute.sheetTask("\(kind):RINT-42", prefix: "RINT") == 42)
+        precondition(VernierRoute.sheetTask("\(kind):VRN-42", prefix: "RINT") == nil)
+    }
+    for invalid in ["doc:RINT-1", "entity:MAIL-1", "entity:RINT-0", "entity:RINT-01", "entity:A-1", "entity:1ABC-2"] {
+        precondition(VernierRoute.sheetTask(invalid) == nil)
+    }
+    precondition(LiveAgentCommand.isTask("VRN-12") && LiveAgentCommand.isTask("RINT-42") && LiveAgentCommand.isTask("PROJ2-7"))
+    precondition(!LiveAgentCommand.isTask("MAIL-1") && !LiveAgentCommand.isTask("A-1") && !LiveAgentCommand.isTask("RINT-0"))
+    precondition(LiveAgentCommand.workspaceID(MenuQueueItem(code: "RINT-42", title: "Custom", subtitle: "R2 · #9")) == "RINT-42:R2:9")
+    precondition(VernierProjectWindowController.openTaskCommand(12) == "open:VRN-12")
+    precondition(VernierProjectWindowController.openTaskCommand(42, prefix: "RINT") == "open:RINT-42")
+    #endif
+}
+
 @main
 struct ExtensionTests {
     @MainActor static func main() async throws {
@@ -166,6 +205,7 @@ struct ExtensionTests {
         try limits(group)
         try invalidPackage(group)
         try await delivery(group)
-        print("PASS widget counts and routes, Share providers, file limits, draft delivery and acknowledgement")
+        try customTaskPrefixes(group)
+        print("PASS widget counts and routes, Share providers, file limits, draft delivery, custom task prefixes and acknowledgement")
     }
 }

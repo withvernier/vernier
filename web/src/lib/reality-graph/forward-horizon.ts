@@ -187,7 +187,7 @@ function scoreHorizonCandidate(
     specificity *= 1 / Math.log2(2 + Math.max(1, deg));
   }
   let urgency = computeUrgencyAndFreshness(target, nowMs);
-  // Hub suppression for maintenance aggregators (VRN-212, VRN-259, out-degree > 15)
+  // Hub suppression for maintenance aggregators (out-degree > 15)
   const targetOutDeg = graph.outDegreeByNodeId.get(target.id) ?? 0;
   if (
     (target.kind === "task" ||
