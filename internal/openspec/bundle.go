@@ -2,7 +2,9 @@
 package openspec
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,12 +18,92 @@ import (
 )
 
 type Bundle struct {
-	Change string `json:"change"`
-	Files  []File `json:"files"`
+	Change      string            `json:"change"`
+	Files       []File            `json:"files"`
+	FileDigests map[string]string `json:"-"`
 }
 type File struct {
 	Path string `json:"path"`
 	Body string `json:"body"`
+}
+
+type wireBundleFile struct {
+	Path       string `json:"path"`
+	Body       string `json:"body"`
+	BodySHA256 string `json:"body_sha256,omitempty"`
+}
+
+type wireBundle struct {
+	Change string           `json:"change"`
+	Files  []wireBundleFile `json:"files"`
+}
+
+// SHA256Hex returns the lowercase hexadecimal SHA-256 digest of body.
+func SHA256Hex(body string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+}
+
+// FileBodySHA256 returns the recorded SHA-256 hex digest for filePath, if any.
+func (b *Bundle) FileBodySHA256(filePath string) string {
+	if b == nil || len(b.FileDigests) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(b.FileDigests[filePath])
+}
+
+// MatchesFileBody reports whether actual matches the pinned file body or its recorded SHA-256 digest.
+func (b *Bundle) MatchesFileBody(f File, actual string) bool {
+	if f.Body != "" {
+		return actual == f.Body
+	}
+	if digest := b.FileBodySHA256(f.Path); digest != "" {
+		return strings.EqualFold(SHA256Hex(actual), digest)
+	}
+	return actual == f.Body
+}
+
+// MarshalJSON encodes the bundle wire form, preserving per-file body_sha256 digests when present.
+func (b Bundle) MarshalJSON() ([]byte, error) {
+	wb := wireBundle{Change: b.Change}
+	if b.Files != nil {
+		wb.Files = make([]wireBundleFile, len(b.Files))
+		for i, f := range b.Files {
+			wb.Files[i] = wireBundleFile{
+				Path:       f.Path,
+				Body:       f.Body,
+				BodySHA256: b.FileBodySHA256(f.Path),
+			}
+		}
+	}
+	return json.Marshal(wb)
+}
+
+// UnmarshalJSON decodes a full or slim bundle wire form and stores per-file body_sha256 digests.
+func (b *Bundle) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var wb wireBundle
+	if err := json.Unmarshal(data, &wb); err != nil {
+		return err
+	}
+	b.Change = wb.Change
+	b.FileDigests = nil
+	if wb.Files == nil {
+		b.Files = nil
+		return nil
+	}
+	b.Files = make([]File, len(wb.Files))
+	for i, wf := range wb.Files {
+		b.Files[i] = File{Path: wf.Path, Body: wf.Body}
+		if digest := strings.TrimSpace(wf.BodySHA256); digest != "" {
+			if b.FileDigests == nil {
+				b.FileDigests = make(map[string]string, len(wb.Files))
+			}
+			b.FileDigests[wf.Path] = digest
+		}
+	}
+	return nil
 }
 type ADR struct {
 	ID           string   `json:"id" yaml:"-"`
