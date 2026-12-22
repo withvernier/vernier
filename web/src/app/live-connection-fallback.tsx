@@ -1,16 +1,11 @@
 import { AlertTriangle, LogIn, RefreshCw, Server } from "lucide-react";
 import * as React from "react";
-import {
-  clearAuthRequired,
-  getDeskBaseUrl,
-  notifyAuthRequired,
-  setDeskBaseUrl,
-} from "@/api/desk/auth-session";
+import { notifyAuthRequired } from "@/api/desk/auth-session";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import type { DataMode } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { useLocale, useT } from "@/lib/i18n";
+import { type Locale, type MessageKey, normalizeLocale, t, useT } from "@/lib/i18n";
+import { DeskServerUrlForm } from "./desk-server-url-form";
 
 export interface LiveConnectionIndicatorState {
   tone: "verified" | "degraded" | "error" | "demo";
@@ -26,16 +21,18 @@ export function deriveLiveConnectionState(params: {
   liveReady: boolean;
   liveError: boolean;
   liveLoading?: boolean;
-  locale?: string;
+  locale?: Locale | string;
 }): LiveConnectionIndicatorState {
-  const en = params.locale === "en";
+  const resolvedLocale = params.locale ? normalizeLocale(params.locale) : undefined;
+  const tr = (key: MessageKey) => t(key, undefined, resolvedLocale);
+
   if (params.dataMode !== "live") {
     return {
       tone: "demo",
       dotClass: "bg-muted-foreground",
       showDisconnectBanner: false,
       label: "Demo",
-      detail: en ? "Demo mode" : "Демо-режим",
+      detail: tr("liveConnection.demoDetail"),
     };
   }
   if (params.liveError) {
@@ -43,10 +40,8 @@ export function deriveLiveConnectionState(params: {
       tone: "error",
       dotClass: "bg-danger-fg",
       showDisconnectBanner: true,
-      label: en ? "Disconnected from vrn-desk" : "Нет связи с vrn-desk",
-      detail: en
-        ? "State request failed · retrying every 5s"
-        : "Запрос состояния завершился ошибкой · автоповтор каждые 5с",
+      label: tr("liveConnection.errorLabel"),
+      detail: tr("liveConnection.errorDetail"),
     };
   }
   if (params.sseConnected && params.liveReady && !params.liveError) {
@@ -55,17 +50,15 @@ export function deriveLiveConnectionState(params: {
       dotClass: "bg-success-fg",
       showDisconnectBanner: false,
       label: "Live",
-      detail: en ? "SSE connected" : "SSE подключён",
+      detail: tr("liveConnection.verifiedDetail"),
     };
   }
   return {
     tone: "degraded",
     dotClass: "bg-warning-fg animate-pulse",
     showDisconnectBanner: !params.liveLoading,
-    label: en ? "SSE disconnected" : "SSE разорван",
-    detail: en
-      ? "Data may be stale · polling every 5s"
-      : "Данные могут быть устаревшими · опрос каждые 5с",
+    label: tr("liveConnection.degradedLabel"),
+    detail: tr("liveConnection.degradedDetail"),
   };
 }
 
@@ -76,10 +69,9 @@ export function LiveConnectionBanner({
   state: LiveConnectionIndicatorState;
   onRefresh?: () => void;
 }) {
-  const [locale] = useLocale();
+  const tr = useT();
   if (!state.showDisconnectBanner) return null;
   const isError = state.tone === "error";
-  const refreshLabel = locale === "en" ? "Refresh" : "Обновить";
   return (
     <div
       role={isError ? "alert" : "status"}
@@ -98,7 +90,7 @@ export function LiveConnectionBanner({
       {onRefresh && (
         <Button variant="outline" size="xs" onClick={onRefresh}>
           <RefreshCw className="size-3" />
-          {refreshLabel}
+          {tr("liveConnection.refresh")}
         </Button>
       )}
     </div>
@@ -113,60 +105,6 @@ export interface LiveConnectionFallbackProps {
   isRemote?: boolean;
 }
 
-function FallbackServerForm({
-  onRetry,
-  onServerChanged,
-  onClose,
-}: {
-  onRetry: () => void;
-  onServerChanged?: (nextServer: string) => void;
-  onClose: () => void;
-}) {
-  const [serverValue, setServerValue] = React.useState(() => getDeskBaseUrl());
-
-  const handleApplyServer = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = serverValue.trim();
-    if (/^https?:\/\//i.test(cleaned)) {
-      if (onServerChanged) onServerChanged(cleaned);
-      else if (typeof window !== "undefined") window.location.assign(cleaned);
-      return;
-    }
-    setDeskBaseUrl(cleaned || null);
-    clearAuthRequired();
-    onClose();
-    if (onServerChanged) onServerChanged(cleaned);
-    else onRetry();
-  };
-
-  return (
-    <form
-      onSubmit={handleApplyServer}
-      data-fallback-server-form="true"
-      className="space-y-2 border-t border-border-subtle pt-3"
-    >
-      <label
-        htmlFor="vrn-fallback-server-url"
-        className="block text-[11.5px] font-medium text-foreground"
-      >
-        Адрес сервера или префикс проекта
-      </label>
-      <div className="flex items-center gap-2">
-        <Input
-          id="vrn-fallback-server-url"
-          value={serverValue}
-          onChange={(e) => setServerValue(e.target.value)}
-          placeholder="https://vernier.example.com или /p/project"
-          className="h-8 flex-1 font-mono text-[12px]"
-        />
-        <Button type="submit" variant="primary" size="sm">
-          Подключить
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 export function LiveConnectionFallback({
   onRetry,
   onOpenDemo,
@@ -174,7 +112,7 @@ export function LiveConnectionFallback({
   onServerChanged,
   isRemote,
 }: LiveConnectionFallbackProps) {
-  const t = useT();
+  const tr = useT();
   const capabilities = useServerCapabilitiesSnapshot();
   const remoteMode = isRemote ?? capabilities.mode === "remote";
   const [serverEditorOpen, setServerEditorOpen] = React.useState(false);
@@ -192,17 +130,17 @@ export function LiveConnectionFallback({
       <div className="w-full max-w-[440px] rounded-2xl border border-border bg-surface p-6 coss-panel space-y-4">
         <div className="space-y-1.5">
           <div className="text-[15px] font-semibold text-foreground">
-            {t("header.fallbackTitle")}
+            {tr("header.fallbackTitle")}
           </div>
           <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-            {t("header.fallbackDescription")}
+            {tr("header.fallbackDescription")}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="primary" size="sm" onClick={onRetry}>
             <RefreshCw className="size-3.5" />
-            {t("header.fallbackRetry")}
+            {tr("header.fallbackRetry")}
           </Button>
 
           {(remoteMode || Boolean(onReauthenticate)) && (
@@ -213,7 +151,7 @@ export function LiveConnectionFallback({
               onClick={handleReauth}
             >
               <LogIn className="size-3.5" />
-              Войти снова
+              {tr("header.fallbackReauth")}
             </Button>
           )}
 
@@ -224,7 +162,7 @@ export function LiveConnectionFallback({
             onClick={() => setServerEditorOpen((v) => !v)}
           >
             <Server className="size-3.5" />
-            Сменить сервер
+            {tr("header.fallbackChangeServer")}
           </Button>
 
           {typeof window !== "undefined" &&
@@ -238,20 +176,27 @@ export function LiveConnectionFallback({
                   )
                 }
               >
-                {t("header.fallbackSettings")}
+                {tr("header.fallbackSettings")}
               </Button>
             )}
 
           <Button variant="ghost" size="sm" onClick={onOpenDemo}>
-            {t("header.fallbackDemo")}
+            {tr("header.fallbackDemo")}
           </Button>
         </div>
 
         {serverEditorOpen && (
-          <FallbackServerForm
-            onRetry={onRetry}
-            onServerChanged={onServerChanged}
-            onClose={() => setServerEditorOpen(false)}
+          <DeskServerUrlForm
+            inputId="vrn-fallback-server-url"
+            formKind="fallback"
+            submitLabel={tr("header.fallbackConnect")}
+            submitVariant="primary"
+            onNavigate={onServerChanged}
+            onApplied={(nextServer) => {
+              setServerEditorOpen(false);
+              if (onServerChanged) onServerChanged(nextServer);
+              else onRetry();
+            }}
           />
         )}
       </div>

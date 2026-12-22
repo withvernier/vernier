@@ -346,6 +346,7 @@ function RunnersRow({
 
 export function OnboardingEnvironmentSection(props: OnboardingEnvironmentSectionProps) {
   const { status } = props;
+  const t = useT();
   const capabilities = useServerCapabilitiesSnapshot();
   const remoteMode =
     props.isRemote ??
@@ -370,7 +371,7 @@ export function OnboardingEnvironmentSection(props: OnboardingEnvironmentSection
           data-onboarding-remote-env="true"
           className="px-4 py-3 text-[11.5px] text-muted-foreground"
         >
-          Удалённый сервер Vernier: локальная установка CLI и системные пути хоста отключены в браузерном режиме.
+          {t("onboarding.remoteEnvironmentNote")}
         </div>
       ) : (
         <CLIRow

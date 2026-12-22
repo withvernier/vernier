@@ -19,7 +19,7 @@ components:
   - id: ui-kit
     name: Дизайн-система, локализация и типы UI
     container: mailbox
-    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/strip-markdown.ts, web/src/lib/thread-tree.ts, web/src/lib/use-desk-hotkeys.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
+    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/scoped-storage.ts, web/src/lib/strip-markdown.ts, web/src/lib/thread-tree.ts, web/src/lib/use-desk-hotkeys.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
     capabilities: [mail, desk-workbench, work-review]
   - id: ui-api
     name: HTTP/SSE-клиент, проверка входящих событий, модели данных и клиентские графы
@@ -34,7 +34,7 @@ components:
   - id: ui-desk
     name: Рабочее пространство Sliding Desk, единый поиск, поток, инбокс и таймлайн
     container: mailbox
-    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/onboarding, web/src/features/search, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
+    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/lib/pwa.ts, web/src/features/desk, web/src/features/onboarding, web/src/features/search, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
     capabilities: [mail, desk-workbench, work-review, worktree-git, context-sources, spec-governance]
   - id: macos-shell
     name: Нативная macOS-оболочка Vernier.app (AppKit и WKWebView)

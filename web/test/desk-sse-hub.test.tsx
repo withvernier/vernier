@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { clearAuthRequired, notifyAuthRequired } from "@/api/desk/auth-session";
 import {
+  acquireSharedDeskEventSource,
   attachDeskSSE,
   getSharedDeskEventSubscriberCount,
   shouldInvalidateClaimsForSSEKind,
@@ -13,6 +14,7 @@ import {
   useDeskSync,
   type DeskEventSourceLike,
 } from "@/api/desk/sse";
+import { useOnlineAndVisibility } from "@/api/desk/sse-resilience";
 import {
   type ChiefSSEEvent,
   markChiefRead,
@@ -346,6 +348,142 @@ describe("shared SSE transport hub and over-invalidation guard", () => {
       expect(claimsHits).toBe(1);
     } finally {
       detach();
+    }
+  });
+
+  it("reconnects with backoff when shared EventSource errors in CLOSED state, cancels timer on teardown, and detaches unused event types", async () => {
+    const created: MockSharedEventSource[] = [];
+    const scheduled: Array<{ id: number; fn: () => void; delay: number; cleared: boolean }> = [];
+    let nextTimerId = 1;
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const env = createDomEnv();
+    const restore = overrideGlobals({
+      EventSource: class TrackingEventSource extends MockSharedEventSource {
+        constructor(url: string) {
+          super(url);
+          created.push(this);
+        }
+      },
+      fetch: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
+      setTimeout: ((fn: (...args: unknown[]) => void, delay?: number) => {
+        const entry = {
+          id: nextTimerId++,
+          fn: () => fn(),
+          delay: Number(delay ?? 0),
+          cleared: false,
+        };
+        scheduled.push(entry);
+        return entry.id as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout,
+      clearTimeout: ((id: ReturnType<typeof setTimeout>) => {
+        const num = Number(id);
+        const match = scheduled.find((item) => item.id === num);
+        if (match) match.cleared = true;
+      }) as typeof clearTimeout,
+    });
+
+    const s1 = acquireSharedDeskEventSource();
+    const s2 = acquireSharedDeskEventSource();
+    const logListener: EventListener = () => {};
+    const updateListener1: EventListener = () => {};
+    const updateListener2: EventListener = () => {};
+
+    try {
+      expect(created).toHaveLength(1);
+      s1.addEventListener("coordinator_log", logListener);
+      s1.addEventListener("update", updateListener1);
+      s2.addEventListener("update", updateListener2);
+      expect(created[0].listeners.get("coordinator_log")?.size).toBe(1);
+      expect(created[0].listeners.get("update")?.size).toBe(1);
+
+      // Removing last listener for coordinator_log must detach it from shared EventSource
+      s1.removeEventListener("coordinator_log", logListener);
+      expect(created[0].listeners.get("coordinator_log")?.size ?? 0).toBe(0);
+      // Removing one of two update listeners must keep update attached
+      s1.removeEventListener("update", updateListener1);
+      expect(created[0].listeners.get("update")?.size).toBe(1);
+
+      // Re-attach custom event on s1 and verify close() detaches it when sibling s2 remains
+      s1.addEventListener("custom_only_s1", logListener);
+      expect(created[0].listeners.get("custom_only_s1")?.size).toBe(1);
+      s1.close();
+      expect(created[0].listeners.get("custom_only_s1")?.size ?? 0).toBe(0);
+      expect(created[0].listeners.get("update")?.size).toBe(1);
+
+      // Simulate browser closing EventSource (readyState=2) on transient network/502 error
+      created[0].readyState = 2;
+      created[0].onerror?.(new Event("error"));
+      expect(created[0].closed).toBe(true);
+      expect(scheduled.length).toBeGreaterThanOrEqual(1);
+      const firstReconnect = scheduled[scheduled.length - 1];
+      expect(firstReconnect.delay).toBeGreaterThanOrEqual(1_500);
+      expect(firstReconnect.cleared).toBe(false);
+
+      // Firing the reconnect timer opens a fresh EventSource with s2's listeners reattached
+      firstReconnect.fn();
+      expect(created).toHaveLength(2);
+      expect(created[1].closed).toBe(false);
+      expect(created[1].listeners.get("update")?.size).toBe(1);
+
+      // Error again into CLOSED -> schedules another timer; closing last subscriber cancels it
+      created[1].readyState = 2;
+      created[1].onerror?.(new Event("error"));
+      const secondReconnect = scheduled[scheduled.length - 1];
+      expect(secondReconnect.cleared).toBe(false);
+      s2.close();
+      expect(secondReconnect.cleared).toBe(true);
+      expect(getSharedDeskEventSubscriberCount()).toBe(0);
+    } finally {
+      s1.close();
+      s2.close();
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      restore();
+      env.cleanup();
+    }
+  });
+
+  it("syncs online and visibility state in useOnlineAndVisibility when enabled flips false to true", async () => {
+    const env = createDomEnv();
+    let onlineVal = true;
+    let visVal = "visible";
+    Object.defineProperty(globalThis.navigator, "onLine", {
+      configurable: true,
+      get: () => onlineVal,
+    });
+    Object.defineProperty(globalThis.document, "visibilityState", {
+      configurable: true,
+      get: () => visVal,
+    });
+
+    const root = createRoot(env.container);
+    let latest = { online: true, visible: true };
+    function Probe({ enabled }: { enabled: boolean }) {
+      latest = useOnlineAndVisibility(enabled);
+      return null;
+    }
+
+    try {
+      await React.act(async () => {
+        root.render(<Probe enabled={false} />);
+      });
+      expect(latest).toEqual({ online: true, visible: true });
+
+      // Environment changes while disabled (no listeners attached)
+      onlineVal = false;
+      visVal = "hidden";
+
+      await React.act(async () => {
+        root.render(<Probe enabled />);
+      });
+      expect(latest).toEqual({ online: false, visible: false });
+
+      await React.act(async () => {
+        root.unmount();
+      });
+    } finally {
+      env.cleanup();
     }
   });
 });

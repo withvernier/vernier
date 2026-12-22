@@ -5,7 +5,10 @@ import {
   resolveDeskUrl,
   useAuthRequired,
 } from "@/api/desk/auth-session";
-import type { DeskEventSourceLike } from "@/api/desk/sse";
+import {
+  bindEventSourceHandlers,
+  type DeskEventSourceLike,
+} from "@/api/desk/sse-hub";
 import {
   computeReconnectDelayMs,
   isBrowserOnline,
@@ -63,36 +66,25 @@ export function attachChiefStreamSSE(
   source: DeskEventSourceLike,
   handlers: ChiefStreamSSEHandlers,
 ): () => void {
-  const bound = new Map<string, (ev: Event) => void>();
+  const events: Array<readonly [string, EventListener]> = CHIEF_STREAM_EVENT_TYPES.map(
+    (eventType) => [
+      eventType,
+      (ev: Event) => {
+        const parsed = parseChiefStreamEvent((ev as MessageEvent).data, eventType);
+        if (parsed) handlers.onEvent(parsed);
+      },
+    ],
+  );
 
-  for (const eventType of CHIEF_STREAM_EVENT_TYPES) {
-    const listener = (ev: Event) => {
-      const parsed = parseChiefStreamEvent(
-        (ev as MessageEvent).data,
-        eventType,
-      );
+  return bindEventSourceHandlers(source, {
+    events,
+    onMessage: (ev: MessageEvent) => {
+      const parsed = parseChiefStreamEvent(ev.data);
       if (parsed) handlers.onEvent(parsed);
-    };
-    bound.set(eventType, listener);
-    source.addEventListener(eventType, listener);
-  }
-
-  source.onmessage = (ev: MessageEvent) => {
-    const parsed = parseChiefStreamEvent(ev.data);
-    if (parsed) handlers.onEvent(parsed);
-  };
-  source.onopen = () => handlers.onOpen?.();
-  source.onerror = () => handlers.onError?.();
-
-  return () => {
-    for (const [eventType, listener] of bound) {
-      source.removeEventListener(eventType, listener);
-    }
-    source.onmessage = null;
-    source.onopen = null;
-    source.onerror = null;
-    source.close();
-  };
+    },
+    onOpen: () => handlers.onOpen?.(),
+    onError: () => handlers.onError?.(),
+  });
 }
 
 export async function cancelChiefTurn(

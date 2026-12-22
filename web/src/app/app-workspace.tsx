@@ -7,7 +7,7 @@ import { OnboardingController } from "@/features/onboarding/onboarding-dialog";
 import { setHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
 
-import type { AppWorkspace, AppWorkspaceControls } from "@/app";
+import type { AppWorkspace, AppWorkspaceControls } from "./use-app-workspace";
 import { AuthLoginScreen } from "./auth-login-screen";
 import { DeskCommands } from "./desk-commands";
 import { LiveConnectionFallback } from "./live-connection-fallback";
@@ -144,11 +144,12 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
       (capabilities.auth_required &&
         !currentUser?.authenticated &&
         !desk.liveReady));
+  const { refresh: refreshDesk } = desk;
   const handleAuthenticated = React.useCallback(() => {
     void refetchCapabilities();
     void refetchUser();
-    void desk.refresh();
-  }, [refetchCapabilities, refetchUser, desk]);
+    void refreshDesk();
+  }, [refetchCapabilities, refetchUser, refreshDesk]);
   return (
     <main className="relative min-h-0 flex-1 w-full overflow-hidden">
       {kitOpen ? (

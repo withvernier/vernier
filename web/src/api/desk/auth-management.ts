@@ -1,4 +1,5 @@
-import { DeskApiError, deskFetchResponse } from "@/api/mutator";
+import { DeskApiError, deskFetch } from "@/api/mutator";
+import { t } from "@/lib/i18n";
 import { getDeskBaseUrl } from "./auth-session";
 
 export type CreateTokenRoleOption = "operator" | "member" | "agent";
@@ -60,11 +61,72 @@ export interface ProjectMemberSummary {
 
 export type AuthManagementScope = "tokens" | "git-secrets" | "members";
 
+interface ApiTokenListResponse {
+  tokens?: Partial<ApiTokenSummary>[];
+}
+
+interface CreateApiTokenRequestBody {
+  label: string;
+  kind: "agent" | "pat";
+  role?: "agent" | "member";
+  expires_in_days?: number;
+}
+
+interface CreatedApiTokenPayload {
+  token?: string;
+  record?: Partial<ApiTokenSummary>;
+}
+
+interface GitSecretListResponse {
+  secrets?: Partial<GitSecretSummary>[];
+  items?: Partial<GitSecretSummary>[];
+}
+
+interface SaveGitSecretResponse extends Partial<GitSecretSummary> {
+  secret?: Partial<GitSecretSummary>;
+}
+
+interface RawMemberRecord {
+  actor_id?: string;
+  role?: string;
+  display_name?: string;
+  actor_display_name?: string;
+  login?: string;
+  email?: string;
+  git_email?: string;
+  actor_git_email?: string;
+  git_name?: string;
+  actor_git_name?: string;
+  synced_from_git_perm?: string;
+  updated_at?: string;
+}
+
+interface ProjectMemberListResponse {
+  members?: RawMemberRecord[];
+}
+
 const DEFAULT_GIT_HOSTS: Record<GitSecretProvider, string> = {
   github: "github.com",
   gitlab: "gitlab.com",
   gitea: "",
 };
+
+export function isProjectMemberRole(value: string): value is ProjectMemberRole {
+  return (
+    value === "admin" ||
+    value === "maintainer" ||
+    value === "member" ||
+    value === "viewer"
+  );
+}
+
+export function isGitSecretProvider(value: string): value is GitSecretProvider {
+  return value === "github" || value === "gitlab" || value === "gitea";
+}
+
+export function isCreateTokenRoleOption(value: string): value is CreateTokenRoleOption {
+  return value === "operator" || value === "member" || value === "agent";
+}
 
 export function defaultGitHostForProvider(provider: GitSecretProvider): string {
   return DEFAULT_GIT_HOSTS[provider] ?? "";
@@ -100,36 +162,22 @@ export function formatAuthManagementError(
       /^(Unauthorized|Forbidden|Service Unavailable)$/i.test(rawDetail);
 
     if (err.status === 401) {
-      return isGeneric
-        ? "Сессия истекла. Выполните повторный вход."
-        : rawDetail;
+      return isGeneric ? t("auth.errorSessionExpired") : rawDetail;
     }
     if (err.status === 403) {
-      return isGeneric
-        ? "Недостаточно прав для выполнения этого действия."
-        : rawDetail;
+      return isGeneric ? t("auth.errorForbidden") : rawDetail;
     }
     if (err.status === 503) {
       if (scope === "git-secrets") {
         if (/VRN_MASTER_KEY|master/i.test(rawDetail)) return rawDetail;
-        const base =
-          "Хранилище Git-секретов недоступно: на сервере не настроен ключ шифрования VRN_MASTER_KEY.";
+        const base = t("auth.errorMasterKeyMissing");
         return isGeneric ? base : `${base} (${rawDetail})`;
       }
-      return isGeneric
-        ? "Сервис управления доступом временно недоступен (503)."
-        : rawDetail;
+      return isGeneric ? t("auth.errorServiceUnavailable") : rawDetail;
     }
     return isGeneric ? fallback : rawDetail;
   }
   return err instanceof Error && err.message ? err.message : fallback;
-}
-
-async function readJsonBody<T>(response: Response): Promise<T | null> {
-  if (response.status === 204) return null;
-  const text = await response.text();
-  if (!text.trim()) return null;
-  return JSON.parse(text) as T;
 }
 
 function normalizeToken(raw: Partial<ApiTokenSummary>): ApiTokenSummary | null {
@@ -150,11 +198,13 @@ function normalizeToken(raw: Partial<ApiTokenSummary>): ApiTokenSummary | null {
 }
 
 export async function listApiTokens(): Promise<ApiTokenSummary[]> {
-  const res = await deskFetchResponse("/api/auth/tokens", {
-    method: "GET",
-    credentials: "same-origin",
-  });
-  const data = await readJsonBody<{ tokens?: Partial<ApiTokenSummary>[] } | Partial<ApiTokenSummary>[]>(res);
+  const data = await deskFetch<ApiTokenListResponse | Partial<ApiTokenSummary>[] | undefined>(
+    "/api/auth/tokens",
+    {
+      method: "GET",
+      credentials: "same-origin",
+    },
+  );
   const rawList = Array.isArray(data) ? data : (data?.tokens ?? []);
   return rawList
     .map(normalizeToken)
@@ -164,28 +214,22 @@ export async function listApiTokens(): Promise<ApiTokenSummary[]> {
 export async function createApiToken(
   params: CreateApiTokenParams,
 ): Promise<CreatedApiTokenResponse> {
-  const payload: Record<string, unknown> = {
+  const payload: CreateApiTokenRequestBody = {
     label: params.label.trim(),
     kind: params.role === "agent" ? "agent" : "pat",
   };
-  if (params.role === "agent") {
-    payload.role = "agent";
-  } else if (params.role === "member") {
-    payload.role = "member";
+  if (params.role === "agent" || params.role === "member") {
+    payload.role = params.role;
   }
   if (params.expiresInDays && params.expiresInDays > 0) {
     payload.expires_in_days = params.expiresInDays;
   }
 
-  const res = await deskFetchResponse("/api/auth/tokens", {
+  const data = await deskFetch<CreatedApiTokenPayload | undefined>("/api/auth/tokens", {
     method: "POST",
     credentials: "same-origin",
     body: JSON.stringify(payload),
   });
-  const data = await readJsonBody<{
-    token?: string;
-    record?: Partial<ApiTokenSummary>;
-  }>(res);
   const token = (data?.token ?? "").trim();
   const record = normalizeToken(data?.record ?? {}) ?? {
     id: Date.now(),
@@ -201,7 +245,7 @@ export async function createApiToken(
 }
 
 export async function revokeApiToken(id: number): Promise<void> {
-  await deskFetchResponse(`/api/auth/tokens/${encodeURIComponent(String(id))}`, {
+  await deskFetch<void>(`/api/auth/tokens/${encodeURIComponent(String(id))}`, {
     method: "DELETE",
     credentials: "same-origin",
   });
@@ -224,13 +268,13 @@ function normalizeGitSecret(raw: Partial<GitSecretSummary>): GitSecretSummary | 
 }
 
 export async function listGitSecrets(): Promise<GitSecretSummary[]> {
-  const res = await deskFetchResponse("/api/auth/git-secrets", {
-    method: "GET",
-    credentials: "same-origin",
-  });
-  const data = await readJsonBody<
-    { secrets?: Partial<GitSecretSummary>[]; items?: Partial<GitSecretSummary>[] } | Partial<GitSecretSummary>[]
-  >(res);
+  const data = await deskFetch<GitSecretListResponse | Partial<GitSecretSummary>[] | undefined>(
+    "/api/auth/git-secrets",
+    {
+      method: "GET",
+      credentials: "same-origin",
+    },
+  );
   const rawList = Array.isArray(data) ? data : (data?.secrets ?? data?.items ?? []);
   return rawList
     .map(normalizeGitSecret)
@@ -240,7 +284,7 @@ export async function listGitSecrets(): Promise<GitSecretSummary[]> {
 export async function saveGitSecret(
   params: UpsertGitSecretParams,
 ): Promise<GitSecretSummary | null> {
-  const res = await deskFetchResponse("/api/auth/git-secrets", {
+  const data = await deskFetch<SaveGitSecretResponse | undefined>("/api/auth/git-secrets", {
     method: "PUT",
     credentials: "same-origin",
     body: JSON.stringify({
@@ -250,7 +294,6 @@ export async function saveGitSecret(
       token: params.token.trim(),
     }),
   });
-  const data = await readJsonBody<Partial<GitSecretSummary> & { secret?: Partial<GitSecretSummary> }>(res);
   if (!data) return null;
   return normalizeGitSecret(data.secret ?? data);
 }
@@ -265,41 +308,17 @@ export async function deleteGitSecret(target: {
     host: target.host,
     scope_kind: target.scope_kind || "pr_publish",
   });
-  await deskFetchResponse(`/api/auth/git-secrets?${query.toString()}`, {
+  await deskFetch<void>(`/api/auth/git-secrets?${query.toString()}`, {
     method: "DELETE",
     credentials: "same-origin",
   });
 }
 
-interface RawMemberRecord {
-  actor_id?: string;
-  role?: string;
-  display_name?: string;
-  actor_display_name?: string;
-  login?: string;
-  email?: string;
-  git_email?: string;
-  actor_git_email?: string;
-  git_name?: string;
-  actor_git_name?: string;
-  synced_from_git_perm?: string;
-  updated_at?: string;
-}
-
-const VALID_MEMBER_ROLES: ReadonlySet<string> = new Set([
-  "admin",
-  "maintainer",
-  "member",
-  "viewer",
-]);
-
 function normalizeMember(raw: RawMemberRecord): ProjectMemberSummary | null {
   const actorId = (raw.actor_id ?? "").trim();
   if (!actorId) return null;
   const rawRole = (raw.role ?? "member").trim().toLowerCase();
-  const role: ProjectMemberRole = VALID_MEMBER_ROLES.has(rawRole)
-    ? (rawRole as ProjectMemberRole)
-    : "member";
+  const role: ProjectMemberRole = isProjectMemberRole(rawRole) ? rawRole : "member";
   const displayName = (
     raw.display_name ||
     raw.actor_display_name ||
@@ -321,11 +340,13 @@ function normalizeMember(raw: RawMemberRecord): ProjectMemberSummary | null {
 }
 
 export async function listProjectMembers(): Promise<ProjectMemberSummary[]> {
-  const res = await deskFetchResponse("/api/auth/members", {
-    method: "GET",
-    credentials: "same-origin",
-  });
-  const data = await readJsonBody<{ members?: RawMemberRecord[] } | RawMemberRecord[]>(res);
+  const data = await deskFetch<ProjectMemberListResponse | RawMemberRecord[] | undefined>(
+    "/api/auth/members",
+    {
+      method: "GET",
+      credentials: "same-origin",
+    },
+  );
   const rawList = Array.isArray(data) ? data : (data?.members ?? []);
   return rawList
     .map(normalizeMember)
@@ -336,7 +357,7 @@ export async function upsertProjectMember(
   actorId: string,
   role: ProjectMemberRole,
 ): Promise<void> {
-  await deskFetchResponse("/api/auth/members", {
+  await deskFetch<void>("/api/auth/members", {
     method: "POST",
     credentials: "same-origin",
     body: JSON.stringify({
@@ -347,7 +368,7 @@ export async function upsertProjectMember(
 }
 
 export async function deleteProjectMember(actorId: string): Promise<void> {
-  await deskFetchResponse(`/api/auth/members/${encodeURIComponent(actorId.trim())}`, {
+  await deskFetch<void>(`/api/auth/members/${encodeURIComponent(actorId.trim())}`, {
     method: "DELETE",
     credentials: "same-origin",
   });
