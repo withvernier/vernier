@@ -173,6 +173,78 @@ private func testNavigationProbeAndAuthHelpers() throws {
     print("PASS remote navigation policy, probe endpoints and cert pinning")
 }
 
+private final class DummyChallengeSender: NSObject, URLAuthenticationChallengeSender {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
+}
+
+private final class SpySecretStore: VernierSecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var copyIdentityCalls = 0
+    private(set) var deletedProfileIDs: [UUID] = []
+
+    func saveToken(_ token: String, for profileID: UUID) throws {}
+    func loadToken(for profileID: UUID) throws -> String? { nil }
+    func deleteToken(for profileID: UUID) throws { lock.lock(); deletedProfileIDs.append(profileID); lock.unlock() }
+    func copyIdentity(persistentRef: Data) throws -> SecIdentity? {
+        lock.lock(); copyIdentityCalls += 1; lock.unlock()
+        return nil
+    }
+}
+
+private func makeChallenge(host: String, port: Int, proto: String?, method: String) -> URLAuthenticationChallenge {
+    let space = URLProtectionSpace(host: host, port: port, protocol: proto, realm: nil, authenticationMethod: method)
+    return URLAuthenticationChallenge(
+        protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+        failureResponse: nil, error: nil, sender: DummyChallengeSender()
+    )
+}
+
+private func testTLSOriginGuardAndEphemeralSession() throws {
+    let pin = String(repeating: "f0", count: 32)
+    let profile = RemoteServerProfile(
+        name: "Prod",
+        baseURL: try XCTUnwrap(URL(string: "https://vernier.corp.test")),
+        authMode: .mtls,
+        clientCertPersistentRef: Data([0x01, 0x02, 0x03]),
+        pinnedCertSHA256: pin
+    )
+    let spy = SpySecretStore()
+
+    // mTLS client certificate must never be offered to foreign hosts or wrong ports.
+    let foreignCert = makeChallenge(host: "evil.example.com", port: 443, proto: NSURLProtectionSpaceHTTPS, method: NSURLAuthenticationMethodClientCertificate)
+    let (foreignCertDisp, foreignCertCred) = VernierTLSValidator.handleAuthChallenge(foreignCert, profile: profile, secretStore: spy)
+    try XCTAssertEqual(foreignCertDisp, .performDefaultHandling)
+    try XCTAssertNil(foreignCertCred)
+    try XCTAssertEqual(spy.copyIdentityCalls, 0, "mTLS identity must not be fetched for foreign host")
+
+    let wrongPortCert = makeChallenge(host: "vernier.corp.test", port: 8443, proto: NSURLProtectionSpaceHTTPS, method: NSURLAuthenticationMethodClientCertificate)
+    let (wrongPortDisp, _) = VernierTLSValidator.handleAuthChallenge(wrongPortCert, profile: profile, secretStore: spy)
+    try XCTAssertEqual(wrongPortDisp, .performDefaultHandling)
+    try XCTAssertEqual(spy.copyIdentityCalls, 0, "mTLS identity must not be fetched for mismatched port")
+
+    let matchingCert = makeChallenge(host: "vernier.corp.test", port: 443, proto: NSURLProtectionSpaceHTTPS, method: NSURLAuthenticationMethodClientCertificate)
+    _ = VernierTLSValidator.handleAuthChallenge(matchingCert, profile: profile, secretStore: spy)
+    try XCTAssertEqual(spy.copyIdentityCalls, 1, "mTLS identity lookup runs for profile origin")
+
+    // ServerTrust pinning applies only to profile origin; foreign hosts use default handling.
+    let foreignTrust = makeChallenge(host: "cdn.thirdparty.example", port: 443, proto: NSURLProtectionSpaceHTTPS, method: NSURLAuthenticationMethodServerTrust)
+    let (foreignTrustDisp, _) = VernierTLSValidator.handleAuthChallenge(foreignTrust, profile: profile, secretStore: spy)
+    try XCTAssertEqual(foreignTrustDisp, .performDefaultHandling)
+
+    let matchingTrust = makeChallenge(host: "vernier.corp.test", port: 443, proto: NSURLProtectionSpaceHTTPS, method: NSURLAuthenticationMethodServerTrust)
+    let (matchingTrustDisp, _) = VernierTLSValidator.handleAuthChallenge(matchingTrust, profile: profile, secretStore: spy)
+    try XCTAssertEqual(matchingTrustDisp, .cancelAuthenticationChallenge, "pinning enforced on profile origin")
+
+    // Probe/auth sessions use ephemeral config and never touch HTTPCookieStorage.shared.
+    let session = RemoteTLSSessionDelegate.makeSession(profile: profile, secretStore: spy, timeout: 5)
+    defer { session.invalidateAndCancel() }
+    try XCTAssertTrue(session.configuration.httpCookieStorage !== HTTPCookieStorage.shared)
+    try XCTAssertNil(session.configuration.httpCookieStorage)
+    print("PASS TLS origin guard for mTLS/pinning and ephemeral URLSession")
+}
+
 private func testOAuthDiscoveryCallbackAndSessionExchange() throws {
     let profile = RemoteServerProfile(
         name: "Prod",
@@ -237,7 +309,7 @@ private func testOAuthDiscoveryCallbackAndSessionExchange() throws {
     let codeCB = VernierRemoteAuthCoordinator.parseCallbackURL(
         try XCTUnwrap(URL(string: "vernier://auth-callback?code=xyz&state=s1"))
     )
-    try XCTAssertEqual(codeCB, .authorizationCode(code: "xyz", state: "s1"))
+    try XCTAssertEqual(codeCB, .authorizationCode(code: "xyz", state: "s1", provider: "github"))
 
     let errCB = VernierRemoteAuthCoordinator.parseCallbackURL(
         try XCTUnwrap(URL(string: "vernier://auth-callback?error=access_denied&error_description=Denied"))
@@ -282,6 +354,36 @@ private func testOAuthDiscoveryCallbackAndSessionExchange() throws {
     )
     try XCTAssertEqual(parsedHeaderExchange, RemoteSessionCookie(name: "vrn_user_session", value: "cookie_tok_3"))
     print("PASS remote OAuth discovery, SSO callback and PAT session exchange")
+}
+
+private func testOAuthCallbackProviderPropagation() throws {
+    let profile = RemoteServerProfile(
+        name: "Prod",
+        baseURL: try XCTUnwrap(URL(string: "https://vernier.corp.test")),
+        authMode: .oidc
+    )
+    for expectedProvider in ["gitlab", "gitea"] {
+        let providerCB = VernierRemoteAuthCoordinator.parseCallbackURL(
+            try XCTUnwrap(URL(string: "vernier://auth-callback?code=abc&state=st9")),
+            provider: expectedProvider
+        )
+        try XCTAssertEqual(providerCB, .authorizationCode(code: "abc", state: "st9", provider: expectedProvider))
+        if case .authorizationCode(let code, let state, let resolvedProvider) = providerCB {
+            let cbURL = try XCTUnwrap(
+                VernierProjectWindowController.makeServerAuthCallbackURL(
+                    for: profile,
+                    code: code,
+                    state: state,
+                    provider: resolvedProvider
+                )
+            )
+            try XCTAssertEqual(
+                cbURL.absoluteString,
+                "https://vernier.corp.test/api/auth/callback/\(expectedProvider)?code=abc&state=st9"
+            )
+        }
+    }
+    print("PASS SSO authorizationCode preserves gitlab and gitea providers in callback URL")
 }
 
 @MainActor
@@ -405,7 +507,7 @@ private func testRemoteMenuValidationAndLocalCommandsDisabled() async throws {
     delegate.buildMainMenu(locale: "en")
     let allItems = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
     let connectItem = try XCTUnwrap(allItems.first { $0.action == #selector(VernierAppDelegate.menuConnectToServer) })
-    try XCTAssertEqual(connectItem.keyEquivalent.lowercased(), "k")
+    try XCTAssertEqual(connectItem.keyEquivalent, "k")
     try XCTAssertTrue(connectItem.keyEquivalentModifierMask.contains([.command, .shift]))
 
     let remoteProfile = RemoteServerProfile(
@@ -419,7 +521,6 @@ private func testRemoteMenuValidationAndLocalCommandsDisabled() async throws {
         #selector(VernierAppDelegate.menuRebuildAndRelaunch),
         #selector(VernierAppDelegate.menuRestartServer),
         #selector(VernierAppDelegate.menuInstallCLI),
-        #selector(VernierAppDelegate.menuChooseRepository),
         #selector(VernierAppDelegate.menuRevealProject),
         #selector(VernierAppDelegate.menuOpenTerminal),
         #selector(VernierAppDelegate.menuCopyProjectPath),
@@ -428,14 +529,16 @@ private func testRemoteMenuValidationAndLocalCommandsDisabled() async throws {
         let item = NSMenuItem(title: "test", action: sel, keyEquivalent: "")
         try XCTAssertFalse(delegate.validateMenuItem(item), "selector \(sel) must be disabled for remote window")
     }
+    let openLocalItem = NSMenuItem(title: "Open Repo", action: #selector(VernierAppDelegate.menuChooseRepository), keyEquivalent: "o")
+    try XCTAssertTrue(delegate.validateMenuItem(openLocalItem), "Open Local Repository (Cmd+O) stays enabled in remote mode")
     let ssoItem = NSMenuItem(title: "SSO", action: #selector(VernierAppDelegate.menuSignInRemoteSSO), keyEquivalent: "")
     try XCTAssertTrue(delegate.validateMenuItem(ssoItem), "SSO sign-in enabled for OIDC remote window")
 
-    // Status action menu hides Open Repository and Rebuild when active window is remote.
+    // Status action menu keeps Open Local Repository and hides Rebuild when active window is remote.
     let statusMenu = NSMenu()
     delegate.appendStatusActionItems(to: statusMenu, active: remote, locale: "en")
     let statusActions = statusMenu.items.compactMap(\.action)
-    try XCTAssertFalse(statusActions.contains(#selector(VernierAppDelegate.menuChooseRepository)))
+    try XCTAssertTrue(statusActions.contains(#selector(VernierAppDelegate.menuChooseRepository)))
     try XCTAssertFalse(statusActions.contains(#selector(VernierAppDelegate.menuRebuildAndRelaunch)))
     try XCTAssertTrue(statusActions.contains(#selector(VernierAppDelegate.menuConnectToServer)))
 
@@ -443,6 +546,12 @@ private func testRemoteMenuValidationAndLocalCommandsDisabled() async throws {
     remote.statusReportedActiveRunsCount = 2
     let runsCount = await delegate.resolveActiveAgentRunsCount()
     try XCTAssertEqual(runsCount, 2, "remote-only mode reports UI active runs without managed desk")
+
+    // Removing a remote profile closes its open windows and deletes its token.
+    let spyStore = SpySecretStore()
+    delegate.removeRemoteProfile(id: remoteProfile.id, secretStore: spyStore)
+    try XCTAssertFalse(registry.isRemoteProfileOpen(remoteProfile.id))
+    try XCTAssertTrue(spyStore.deletedProfileIDs.contains(remoteProfile.id))
     print("PASS remote menu items and local command disabling")
 }
 
@@ -455,7 +564,9 @@ struct RemoteModeTests {
         try testKeychainErrorMappingAndSecretStore()
         try testLegacyExternalURLMigration()
         try testNavigationProbeAndAuthHelpers()
+        try testTLSOriginGuardAndEphemeralSession()
         try testOAuthDiscoveryCallbackAndSessionExchange()
+        try testOAuthCallbackProviderPropagation()
         try testSimultaneousLocalAndRemoteWindows()
         try await testRemoteMenuValidationAndLocalCommandsDisabled()
     }

@@ -26,25 +26,60 @@ enum VernierTLSValidator {
         return actual == expected
     }
 
+    static func isTrustedChallengeOrigin(
+        _ protectionSpace: URLProtectionSpace,
+        profile: RemoteServerProfile
+    ) -> Bool {
+        let rawProto = (protectionSpace.protocol ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let effectiveProto: String
+        switch rawProto {
+        case "", "https", "wss":
+            effectiveProto = "https"
+        default:
+            effectiveProto = rawProto
+        }
+        return profile.isTrustedSecurityOrigin(
+            protocol: effectiveProto,
+            host: protectionSpace.host,
+            port: protectionSpace.port
+        )
+    }
+
     static func handleAuthChallenge(
         _ challenge: URLAuthenticationChallenge,
         profile: RemoteServerProfile?,
         secretStore: VernierSecretStore
     ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        let method = challenge.protectionSpace.authenticationMethod
+        let space = challenge.protectionSpace
+        let method = space.authenticationMethod
         if method == NSURLAuthenticationMethodClientCertificate {
-            guard let ref = profile?.clientCertPersistentRef,
-                  !ref.isEmpty,
-                  let identity = try? secretStore.copyIdentity(persistentRef: ref) else {
+            guard let profile,
+                  isTrustedChallengeOrigin(space, profile: profile),
+                  let ref = profile.clientCertPersistentRef,
+                  !ref.isEmpty else {
                 return (.performDefaultHandling, nil)
             }
-            return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+            do {
+                guard let identity = try secretStore.copyIdentity(persistentRef: ref) else {
+                    return (.performDefaultHandling, nil)
+                }
+                return (.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+            } catch {
+                VernierLog.bridge.warning(
+                    "Security: failed to load client certificate identity: \(error.localizedDescription, privacy: .public)"
+                )
+                return (.performDefaultHandling, nil)
+            }
         }
         if method == NSURLAuthenticationMethodServerTrust {
-            guard let expectedPin = RemoteServerProfile.normalizePinnedSHA256(profile?.pinnedCertSHA256) else {
+            guard let profile,
+                  isTrustedChallengeOrigin(space, profile: profile),
+                  let expectedPin = RemoteServerProfile.normalizePinnedSHA256(profile.pinnedCertSHA256) else {
                 return (.performDefaultHandling, nil)
             }
-            guard let serverTrust = challenge.protectionSpace.serverTrust else {
+            guard let serverTrust = space.serverTrust else {
                 return (.cancelAuthenticationChallenge, nil)
             }
             let actualPin = leafCertificateSHA256(from: serverTrust)
@@ -74,13 +109,17 @@ final class RemoteTLSSessionDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         secretStore: VernierSecretStore,
         timeout: TimeInterval,
         stopOnRedirect: Bool = true,
-        allowCookies: Bool = true
+        allowCookies: Bool = false
     ) -> URLSession {
-        let config = URLSessionConfiguration.default
+        let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
         config.httpShouldSetCookies = allowCookies
+        if !allowCookies {
+            config.httpCookieStorage = nil
+            config.httpCookieAcceptPolicy = .never
+        }
         let delegate = RemoteTLSSessionDelegate(
             profile: profile,
             secretStore: secretStore,

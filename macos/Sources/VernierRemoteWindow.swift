@@ -146,7 +146,7 @@ extension VernierProjectWindowController {
         )
 
         let store = secretStore
-        let token = profile.authMode == .bearerToken ? (try? store.loadToken(for: profile.id)) : nil
+        let token = loadBearerTokenIfNeeded(for: profile)
 
         bootTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -222,6 +222,18 @@ extension VernierProjectWindowController {
         webView.load(request)
     }
 
+    private func loadBearerTokenIfNeeded(for profile: RemoteServerProfile) -> String? {
+        guard profile.authMode == .bearerToken else { return nil }
+        do {
+            return try secretStore.loadToken(for: profile.id)
+        } catch {
+            VernierLog.window.error(
+                "Failed to load remote bearer token from Keychain: \(error.localizedDescription, privacy: .public)"
+            )
+            return nil
+        }
+    }
+
     func handleRemoteSystemDidWake() async {
         guard let profile = remoteProfile else { return }
         if activeDeskURL != nil && !isShowingBootScreen {
@@ -234,16 +246,36 @@ extension VernierProjectWindowController {
             }
             return
         }
+        bootTask?.cancel()
+        bootTask = nil
+        bootGeneration &+= 1
+        let gen = bootGeneration
         let targetURL = profile.entryURL(projectID: target.remoteProjectID)
-        let token = profile.authMode == .bearerToken ? (try? secretStore.loadToken(for: profile.id)) : nil
+        let token = loadBearerTokenIfNeeded(for: profile)
         if case .reachable = await VernierRemoteProbe.probe(profile: profile, bearerToken: token, secretStore: secretStore) {
-            await loadRemoteWithOptionalBearerExchange(profile: profile, url: targetURL, bearerToken: token)
+            guard !didClose, !Task.isCancelled, isCurrentBootGeneration(gen) else { return }
+            await loadRemoteWithOptionalBearerExchange(
+                profile: profile,
+                url: targetURL,
+                bearerToken: token,
+                bootGeneration: gen
+            )
         }
     }
 
     func startRemoteSSOSignIn(provider: String? = nil) async {
-        guard let profile = remoteProfile else { return }
+        guard let profile = remoteProfile, !didClose else { return }
+        guard activeSSOAuthCoordinator == nil else {
+            VernierLog.window.info("Ignoring concurrent SSO sign-in request: session already active")
+            return
+        }
         let coordinator = VernierRemoteAuthCoordinator()
+        activeSSOAuthCoordinator = coordinator
+        defer {
+            if activeSSOAuthCoordinator === coordinator {
+                activeSSOAuthCoordinator = nil
+            }
+        }
         let result = await coordinator.signIn(
             profile: profile,
             provider: provider,
@@ -251,11 +283,17 @@ extension VernierProjectWindowController {
             websiteDataStore: webView.configuration.websiteDataStore,
             secretStore: secretStore
         )
+        guard !didClose else { return }
         switch result {
         case .success(let outcome):
             switch outcome {
-            case .authorizationCode(let code, let state):
-                if let callbackURL = Self.makeServerAuthCallbackURL(for: profile, code: code, state: state, provider: provider) {
+            case .authorizationCode(let code, let state, let callbackProvider):
+                if let callbackURL = Self.makeServerAuthCallbackURL(
+                    for: profile,
+                    code: code,
+                    state: state,
+                    provider: callbackProvider
+                ) {
                     loadRemoteEntryURL(callbackURL)
                     return
                 }
@@ -315,6 +353,13 @@ extension VernierProjectWindowController {
 extension ProjectWindowRegistry {
     func isRemoteProfileOpen(_ profileID: UUID) -> Bool {
         controllersByRepo.values.contains { $0.target.remoteProfileID == profileID }
+    }
+
+    func closeRemoteWindows(forProfileID profileID: UUID) {
+        let matching = orderedControllers.filter { $0.target.remoteProfileID == profileID }
+        for controller in matching {
+            closeController(controller)
+        }
     }
 
     func existingOrMigratedRemoteProfile(for url: URL) -> RemoteServerProfile {
