@@ -1,9 +1,13 @@
 package transaction
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
@@ -96,5 +100,163 @@ func TestValidatePlanOpenSpecDependencies(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "циклическая зависимость") || !strings.Contains(err.Error(), "OpenSpec") {
 		t.Fatalf("expected cycle error for explicit R1 -> R2 -> R1 cycle, got %v", err)
+	}
+}
+
+func runPlanGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(
+		t.Context(),
+		"git",
+		append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"}, args...)...,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
+
+func writePlanTestFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	full := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidatePlanSpecCustomPrefix(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePlanTestFile(t, dir, ".vernier/policy.yaml", "project:\n  task_prefix: APP\n")
+
+	w := Work{
+		Context: t.Context(),
+		Services: &Services{
+			Project: "r",
+			Repos:   map[string]gitcheck.Repository{"r": {Key: "r", Path: dir, Branch: "main"}},
+		},
+	}
+	if got := w.effectiveTaskPrefix("r"); got != "APP" {
+		t.Fatalf("effectiveTaskPrefix(r) = %q, want APP", got)
+	}
+	if got := (Work{}).effectiveTaskPrefix("r"); got != "VRN" {
+		t.Fatalf("default effectiveTaskPrefix = %q, want VRN", got)
+	}
+
+	rows := []Criteria{
+		{Text: "Part 1", Paths: []string{"pkg/a.go"}},
+		{Text: "Part 2", Paths: []string{"pkg/b.go"}, Depends: []string{"APP-101:R1", "APP-102:R1"}},
+	}
+	if err := w.normalizePlanCriteria("t1", "r", 101, rows); err != nil {
+		t.Fatalf("normalizePlanCriteria with APP prefix failed: %v", err)
+	}
+	if len(rows[1].Depends) != 2 || rows[1].Depends[0] != "APP-102:R1" || rows[1].Depends[1] != "R1" {
+		t.Fatalf("unexpected normalized APP depends: %+v", rows[1].Depends)
+	}
+
+	makeBundle := func(taskKey string) *openspec.Bundle {
+		return &openspec.Bundle{
+			Change: "add-export",
+			Files: []openspec.File{
+				{Path: "docs/adr/ADR-0001-export.md", Body: "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n"},
+				{Path: "openspec/architecture.yaml", Body: "components:\n  - {id: desk, capabilities: [mail]}\n"},
+				{Path: "openspec/changes/add-export/proposal.md", Body: "---\ntask: " + taskKey + "\nadrs: [ADR-0001]\n---\n# Export\n"},
+				{Path: "openspec/changes/add-export/specs/mail/spec.md", Body: "## ADDED Requirements\n\n### Requirement: Export\nSystem SHALL export.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export\n"},
+			},
+		}
+	}
+
+	// In an APP-prefixed repo, a bundle targeting VRN-101 must be rejected.
+	vrnCmd := Command{OpenSpec: makeBundle("VRN-101")}
+	if err := w.validatePlanSpec(&vrnCmd, "r", 101); err == nil {
+		t.Fatal("expected validatePlanSpec to reject VRN-101 bundle in APP-prefixed repository")
+	}
+
+	// In an APP-prefixed repo, validatePlanSpec must validate against APP-101, never hardcoded VRN-101.
+	appCmd := Command{OpenSpec: makeBundle("APP-101")}
+	if err := w.validatePlanSpec(&appCmd, "r", 101); err != nil && strings.Contains(err.Error(), "VRN-101") {
+		t.Fatalf("validatePlanSpec used hardcoded VRN-101 instead of APP-101: %v", err)
+	}
+}
+
+func TestValidatePlanOpenSpecBaseAwareMissingOwner(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	const (
+		manifestPath = "openspec/architecture.yaml"
+		adrPath      = "docs/adr/ADR-0001-export.md"
+		prefix       = "openspec/changes/add-export/"
+		proposalBody = "---\ntask: VRN-101\nadrs: [ADR-0001]\n---\n# Export\n"
+		deltaBody    = "## ADDED Requirements\n\n### Requirement: Export\nSystem SHALL export data.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export\n"
+	)
+	manifestBody := "components:\n  - {id: desk, capabilities: [mail]}\n"
+	adrBody := "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n"
+
+	writePlanTestFile(t, dir, manifestPath, manifestBody)
+	writePlanTestFile(t, dir, adrPath, adrBody)
+	runPlanGit(t, dir, "init", "--template=", "-b", "main")
+	runPlanGit(t, dir, "add", manifestPath, adrPath)
+	runPlanGit(t, dir, "commit", "-m", "base")
+
+	bundle := &openspec.Bundle{
+		Change: "add-export",
+		Files: []openspec.File{
+			{Path: adrPath, Body: adrBody},
+			{Path: manifestPath, Body: manifestBody},
+			{Path: prefix + "proposal.md", Body: proposalBody},
+			{Path: prefix + "specs/mail/spec.md", Body: deltaBody},
+		},
+	}
+
+	w := Work{
+		Context: t.Context(),
+		Services: &Services{
+			Project: "r",
+			Repos:   map[string]gitcheck.Repository{"r": {Key: "r", Path: dir, Branch: "main"}},
+		},
+	}
+
+	// Missing spec.md on base with no owning part must be rejected with the missing path.
+	rowsMissing := []Criteria{
+		{Text: "Proposal", Paths: []string{prefix + "proposal.md"}},
+		{Text: "Code", Paths: []string{"src/export.go"}},
+		{Text: "Tests", Paths: []string{"src/export_test.go"}},
+	}
+	err := w.validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing)
+	if err == nil || !strings.Contains(err.Error(), prefix+"specs/mail/spec.md") {
+		t.Fatalf("expected missing OpenSpec owner error naming %sspecs/mail/spec.md, got %v", prefix, err)
+	}
+
+	// Single-row plan missing spec.md on base must also be rejected.
+	err = w.validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing[:1])
+	if err == nil || !strings.Contains(err.Error(), prefix+"specs/mail/spec.md") {
+		t.Fatalf("expected single-row missing OpenSpec owner error naming %sspecs/mail/spec.md, got %v", prefix, err)
+	}
+
+	// Without repo services, validation stays backward-compatible.
+	if err := (Work{}).validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing); err != nil {
+		t.Fatalf("expected nil error when repo services are unavailable, got %v", err)
+	}
+
+	// Committing stale spec.md on main still requires an owning part because content differs.
+	writePlanTestFile(t, dir, prefix+"specs/mail/spec.md", strings.Replace(deltaBody, "export data", "export old", 1))
+	runPlanGit(t, dir, "add", prefix+"specs/mail/spec.md")
+	runPlanGit(t, dir, "commit", "-m", "stale spec")
+	err = w.validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing)
+	if err == nil || !strings.Contains(err.Error(), prefix+"specs/mail/spec.md") {
+		t.Fatalf("expected modified base spec without owner to be rejected, got %v", err)
+	}
+
+	// Once main has the exact pinned spec.md, a plan without a spec owner is valid.
+	writePlanTestFile(t, dir, prefix+"specs/mail/spec.md", deltaBody)
+	runPlanGit(t, dir, "add", prefix+"specs/mail/spec.md")
+	runPlanGit(t, dir, "commit", "-m", "exact pinned spec")
+	if err := w.validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing); err != nil {
+		t.Fatalf("expected plan without spec owner to pass when main matches pinned spec, got %v", err)
 	}
 }
