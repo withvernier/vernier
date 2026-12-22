@@ -29,6 +29,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+APP_VERSION=""
+if [[ -n "${VERSION:-}" ]]; then
+  if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+    echo "Invalid version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
+    exit 1
+  fi
+  APP_VERSION="${VERSION#v}"
+fi
+if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
+  exit 1
+fi
+
 source "$MACOS_DIR/scripts/app-destination.sh"
 source "$MACOS_DIR/scripts/build-extensions.sh"
 source "$MACOS_DIR/scripts/swift-sources.sh"
@@ -154,13 +168,10 @@ verify_vernier_bundle "$APP_BUNDLE"
 rm -rf "$CONTENTS/PlugIns" "$RESOURCES/Metadata.appintents" "$CONTENTS/_CodeSignature"
 rm -f "$MACOS_BIN" "$RESOURCES/Vernier.icns" "$RESOURCES/Localizable.xcstrings"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
-if [[ -n "${VERSION:-}" ]]; then
-  APP_VERSION="${VERSION#v}"
-  if [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-    /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
-  fi
+if [[ -n "$APP_VERSION" ]]; then
+  /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
 fi
-if [[ -n "${BUILD_NUMBER:-}" && "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/bin/plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS/Info.plist"
 fi
 cp "$MACOS_DIR/Resources/Vernier.icns" "$RESOURCES/"

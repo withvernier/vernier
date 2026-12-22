@@ -16,6 +16,20 @@ SIGN_IDENTITY="${DEVELOPER_ID:--}"
 ARCH="$(uname -m)"
 SWIFT_TARGET="${ARCH}-apple-macosx14.0"
 
+SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+APP_VERSION=""
+if [[ -n "${VERSION:-}" ]]; then
+  if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+    echo "Invalid version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
+    exit 1
+  fi
+  APP_VERSION="${VERSION#v}"
+fi
+if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
+  exit 1
+fi
+
 echo "[1/6] Ensuring Vernier Go binaries are built..."
 if [[ ! -x "$ROOT_DIR/bin/vrn-desk" || ! -x "$ROOT_DIR/bin/vrn" || ! -x "$ROOT_DIR/bin/vrn-agent" ]]; then
   (cd "$ROOT_DIR" && make build)
@@ -34,13 +48,10 @@ echo "[3/6] Assembling Vernier.app bundle..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$HELPERS" "$RESOURCES"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
-if [[ -n "${VERSION:-}" ]]; then
-  APP_VERSION="${VERSION#v}"
-  if [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-    /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
-  fi
+if [[ -n "$APP_VERSION" ]]; then
+  /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
 fi
-if [[ -n "${BUILD_NUMBER:-}" && "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/bin/plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS/Info.plist"
 fi
 cp "$ICON_FILE" "$RESOURCES/Vernier.icns"
