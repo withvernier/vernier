@@ -439,3 +439,111 @@ func TestBuildDispatchPromptWaveConventionBlockPrefix(t *testing.T) {
 		t.Fatalf("body after convention prefix must match base prompt verbatim")
 	}
 }
+
+func TestEmbeddedWorkerAndIntakePromptTemplatesRender(t *testing.T) {
+	isolateUserPromptsHome(t)
+	logBuf := captureStandardLog(t)
+
+	mapOut, err := RenderPromptTemplate(PromptTemplateIntakeMap, intakeMapTemplateData{
+		ChunkIndex: 0, ChunkNumber: 1, TotalChunks: 3, StartOffset: 0, EndOffset: 42,
+		Payload: "Subject: Test\n\nBody text",
+	})
+	if err != nil {
+		t.Fatalf("render %s: %v", PromptTemplateIntakeMap, err)
+	}
+	for _, want := range []string{"Contour 1 Quarantined Intake Spoke (0 tools).", `"chunk_index":0`, `"quote_span":{"start":0,"end":42}`, "Chunk 1/3 (offsets 0..42):", "Subject: Test\n\nBody text"} {
+		if !strings.Contains(mapOut, want) {
+			t.Fatalf("intake_map missing %q:\n%s", want, mapOut)
+		}
+	}
+
+	reduceOut := buildIntakeReducePrompt(
+		IntakeInput{SourceKind: IntakeSourceEML, SourceRef: "letter:99"},
+		IntakeBrief{
+			SourceBlobSHA256: strings.Repeat("c", 64), SourceKind: IntakeSourceEML, SourceRef: "letter:99",
+			Integrity: IntakeIntegrityUntrusted, Confidentiality: IntakeConfidentialityPrivate,
+			Intent: "clarification", Summary: "short summary", Claims: []IntakeClaim{}, RiskSignals: []string{}, Entities: []string{}, ChunkCount: 2,
+		},
+	)
+	for _, want := range []string{"Contour 1 Quarantined Intake Spoke Reduce phase (0 tools).", "Condense eml (letter:99) into ONE JSON ReducePayload", `"summary":"short summary"`} {
+		if !strings.Contains(reduceOut, want) {
+			t.Fatalf("intake_reduce missing %q:\n%s", want, reduceOut)
+		}
+	}
+
+	dispatchOut, err := BuildDispatchPrompt(PromptInput{TaskKey: "VRN-960", PartKey: "R2"})
+	if err != nil {
+		t.Fatalf("BuildDispatchPrompt: %v", err)
+	}
+	for _, want := range []string{"Task: VRN-960 (R2, plan v1)", "Workflow commands:", "Safety & efficiency rules:"} {
+		if !strings.Contains(dispatchOut, want) {
+			t.Fatalf("dispatch missing %q:\n%s", want, dispatchOut)
+		}
+	}
+
+	resumeOut, err := BuildResumePrompt(ResumePromptInput{
+		PromptInput: PromptInput{TaskKey: "VRN-960", PartKey: "R2", DeskRev: 777}, HasProviderSession: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildResumePrompt: %v", err)
+	}
+	for _, want := range []string{"Resume Task: VRN-960 (R2, plan v1)", "Desk Rev: 777", "Resume notice:", "Updated workflow commands:"} {
+		if !strings.Contains(resumeOut, want) {
+			t.Fatalf("resume missing %q:\n%s", want, resumeOut)
+		}
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("absent overrides must not log warnings, got: %s", logBuf.String())
+	}
+}
+
+func TestUserPromptOverridesForDispatchResumeAndIntakeRedactSecrets(t *testing.T) {
+	promptsDir := isolateUserPromptsHome(t)
+	if err := os.MkdirAll(promptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const opSecret = "op-override-secret-token-424242"
+
+	overrides := map[string]string{
+		PromptTemplateDispatch:  "CUSTOM DISPATCH OVERRIDE {{.TaskKey}}/{{.PartKey}}\nEnv: VRN_OPERATOR_TOKEN=inline-leak-1\nExtra: {{.ExtraContext}}\n",
+		PromptTemplateResume:    "CUSTOM RESUME OVERRIDE {{.TaskKey}} rev={{.DeskRev}}\nEnv: VRN_CONNECTOR_TOKEN=conn-leak-2\n{{.ResumeBlock}}",
+		PromptTemplateIntakeMap: "CUSTOM INTAKE MAP #{{.ChunkNumber}}/{{.TotalChunks}}\nEnv: VRN_OPERATOR_TOKEN=intake-leak-3\nPayload:\n{{.Payload}}\n",
+	}
+	for name, body := range overrides {
+		if err := os.WriteFile(filepath.Join(promptsDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gotDispatch, err := BuildDispatchPromptWithRedactions(PromptInput{TaskKey: "VRN-960", PartKey: "R2", ExtraContext: "secret=" + opSecret}, opSecret)
+	if err != nil {
+		t.Fatalf("BuildDispatchPromptWithRedactions override: %v", err)
+	}
+	if !strings.HasPrefix(gotDispatch, "CUSTOM DISPATCH OVERRIDE VRN-960/R2\n") ||
+		strings.Contains(gotDispatch, opSecret) || strings.Contains(gotDispatch, "inline-leak-1") ||
+		!strings.Contains(gotDispatch, "VRN_OPERATOR_TOKEN=[REDACTED]") || !strings.Contains(gotDispatch, "secret=[REDACTED]") {
+		t.Fatalf("unexpected overridden dispatch prompt:\n%s", gotDispatch)
+	}
+
+	gotResume, err := BuildResumePromptWithRedactions(ResumePromptInput{
+		PromptInput: PromptInput{TaskKey: "VRN-960", PartKey: "R2", DeskRev: 99}, HasProviderSession: true, PreviousError: "failed with " + opSecret,
+	}, opSecret)
+	if err != nil {
+		t.Fatalf("BuildResumePromptWithRedactions override: %v", err)
+	}
+	if !strings.HasPrefix(gotResume, "CUSTOM RESUME OVERRIDE VRN-960 rev=99\n") ||
+		strings.Contains(gotResume, opSecret) || strings.Contains(gotResume, "conn-leak-2") ||
+		!strings.Contains(gotResume, "VRN_CONNECTOR_TOKEN=[REDACTED]") || !strings.Contains(gotResume, "failed with [REDACTED]") {
+		t.Fatalf("unexpected overridden resume prompt:\n%s", gotResume)
+	}
+
+	gotIntake := buildIntakeMapPrompt(IntakeChunk{
+		Index: 1, Total: 4, StartOffset: 10, EndOffset: 50,
+		Payload: "line with VRN_CONNECTOR_TOKEN=payload-leak-4",
+	})
+	if !strings.HasPrefix(gotIntake, "CUSTOM INTAKE MAP #2/4\n") ||
+		strings.Contains(gotIntake, "intake-leak-3") || strings.Contains(gotIntake, "payload-leak-4") ||
+		!strings.Contains(gotIntake, "VRN_OPERATOR_TOKEN=[REDACTED]") || !strings.Contains(gotIntake, "VRN_CONNECTOR_TOKEN=[REDACTED]") {
+		t.Fatalf("unexpected overridden intake_map prompt:\n%s", gotIntake)
+	}
+}
