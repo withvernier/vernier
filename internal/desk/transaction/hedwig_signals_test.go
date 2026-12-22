@@ -174,7 +174,7 @@ func TestHedwigEvaluateAutonomyGateWithLiveSignalsPG17(t *testing.T) {
 	}
 	testguardPlan := coord.AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: "vrn-832-a2-plan", PlanVersion: 1,
-		Risk: coord.RiskMedium, Paths: []string{"internal/gitcheck/testguard/rules.go"},
+		Risk: coord.RiskMedium, Paths: []string{"internal/schedule/priority.go"},
 	}
 	safeDocsPlan := coord.AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: "vrn-832-a2-docs", PlanVersion: 1,
