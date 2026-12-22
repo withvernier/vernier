@@ -10,7 +10,7 @@ export interface DeskThreadLetter {
   id: number;
   parent: number | null;
   sender: string;
-  senderKind?: "human" | "agent" | "external_ai" | "unknown";
+  senderKind?: "human" | "agent" | "external_ai" | "system" | "unknown";
   channelLabel?: string;
   fluffNote?: string;
   discrepancy?: LetterDiscrepancy;
@@ -171,4 +171,73 @@ export function pluralMessages(n: number): string {
     return `${n} сообщения`;
   }
   return `${n} сообщений`;
+}
+
+const LEGACY_SYSTEM_CLOSE_BODY_RE =
+  /^Задача закрыта оператором(?:\s+со статусом\s+«отменена»|\s+как дубликат(?:\s+[A-Z]+-\d+)?)\.(?:\s|$)/;
+
+export type SystemThreadMessageInput = Pick<
+  DeskThreadLetter,
+  "sender" | "senderKind" | "body"
+> & {
+  channelLabel?: string;
+  kind?: string;
+  provenance?: DeskThreadLetter["provenance"];
+};
+
+/**
+ * Reports whether a thread message is an internal system notice rather than a
+ * human, agent, or external message.
+ */
+export function isSystemThreadMessage(
+  letter: SystemThreadMessageInput,
+): boolean {
+  const senderKind = (letter.senderKind ?? "").trim().toLowerCase();
+  const provSenderKind = (letter.provenance?.sender_kind ?? "")
+    .trim()
+    .toLowerCase();
+  const provChannel = (letter.provenance?.channel ?? "").trim().toLowerCase();
+  const provIntegrity = (letter.provenance?.integrity ?? "")
+    .trim()
+    .toLowerCase();
+  const channelLabel = (letter.channelLabel ?? "").trim().toLowerCase();
+  const kind = (letter.kind ?? "").trim().toLowerCase();
+  const sender = letter.sender.trim().toLowerCase();
+
+  if (
+    senderKind === "system" ||
+    provSenderKind === "system" ||
+    kind === "system_close" ||
+    channelLabel === "system" ||
+    provChannel === "system"
+  ) {
+    return true;
+  }
+
+  if (
+    senderKind === "external_ai" ||
+    senderKind.startsWith("external_") ||
+    provSenderKind.startsWith("external_") ||
+    provIntegrity === "untrusted"
+  ) {
+    return false;
+  }
+
+  if (sender === "система") {
+    return true;
+  }
+
+  if (senderKind || provSenderKind) {
+    return false;
+  }
+
+  if (
+    channelLabel.startsWith("external_") ||
+    channelLabel.startsWith("внешний") ||
+    (provChannel && provChannel !== "local")
+  ) {
+    return false;
+  }
+
+  return LEGACY_SYSTEM_CLOSE_BODY_RE.test(letter.body.trimStart());
 }

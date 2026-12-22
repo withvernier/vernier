@@ -28,8 +28,11 @@ import {
   avatarInitial,
   avatarToneClass,
   type DeskThreadLetter,
+  isSystemThreadMessage,
   type LetterDiscrepancy,
 } from "@/lib/thread-tree";
+
+export { isSystemThreadMessage } from "@/lib/thread-tree";
 
 function ObsoleteThreadRow({
   letter,
@@ -316,14 +319,6 @@ function ThreadMessageHeader(props: ThreadMessageHeaderProps) {
         onDisputeMessage={props.onDisputeMessage}
       />
     </div>
-  );
-}
-
-export function isSystemThreadMessage(letter: DeskThreadLetter): boolean {
-  return (
-    letter.sender.trim() === "Система" ||
-    (letter.senderKind as string | undefined) === "system" ||
-    letter.body.trimStart().startsWith("Задача закрыта оператором")
   );
 }
 

@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { cn } from "@/lib/cn";
 import type { StreamEntity } from "@/lib/stream-items";
+import { isSystemThreadMessage } from "@/lib/thread-tree";
 import { type Review, splitProposal } from "./timeline";
 
 /** Shorten long raw hex digests (e.g. evidence_sha256=64-hex) so prose cards never break mid-hash. */
@@ -49,13 +50,9 @@ export function isClosedReasonInLetters(
 ): boolean {
   const reason = closedReason?.trim();
   if (!reason || letters.length === 0) return false;
-  return letters.some((letter) => {
-    const isSystem =
-      letter.sender.trim().toLowerCase() === "система" ||
-      (letter.senderKind as string | undefined) === "system" ||
-      letter.body.trimStart().startsWith("Задача закрыта оператором");
-    return isSystem && letter.body.includes(reason);
-  });
+  return letters.some(
+    (letter) => isSystemThreadMessage(letter) && letter.body.includes(reason),
+  );
 }
 
 export { EvidenceList } from "./review-proof";
