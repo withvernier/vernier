@@ -26,21 +26,69 @@ func testCmdStyleHint(testCmd string) string {
 type repoTestMarker struct {
 	file string
 	cmd  string
+	kind string
+}
+
+type moduleKey struct {
+	dir string
+	cmd string
 }
 
 type matchedTestModule struct {
 	dir    string
 	marker repoTestMarker
+	order  int
 	paths  []string
+}
+
+type pathTestRule struct {
+	cmd     string
+	kind    string
+	order   int
+	matches func(string) bool
 }
 
 const neutralTestCmdFallback = "git diff --check"
 
 var repoTestMarkers = []repoTestMarker{
-	{"go.mod", ""}, {"gradlew", "./gradlew test"}, {"build.gradle", "gradle test"},
-	{"build.gradle.kts", "gradle test"}, {"pom.xml", "mvn test"}, {"Package.swift", "swift test"},
-	{"Cargo.toml", "cargo test"}, {"pyproject.toml", "pytest"}, {"pytest.ini", "pytest"},
-	{"bun.lock", "bun test"}, {"bun.lockb", "bun test"}, {"package.json", "npm test"},
+	{"go.mod", "", "go"},
+	{"gradlew", "./gradlew test", "jvm"},
+	{"build.gradle", "gradle test", "jvm"},
+	{"build.gradle.kts", "gradle test", "jvm"},
+	{"pom.xml", "mvn test", "jvm"},
+	{"Package.swift", "swift test", "swift"},
+	{"Cargo.toml", "cargo test", "rust"},
+	{"pyproject.toml", "pytest", "python"},
+	{"pytest.ini", "pytest", "python"},
+	{"bun.lock", "bun test", "js"},
+	{"bun.lockb", "bun test", "js"},
+	{"package.json", "npm test", "js"},
+}
+
+var pathTestRules = []pathTestRule{
+	{"", "go", 0, func(p string) bool {
+		base := path.Base(p)
+		return strings.HasSuffix(p, ".go") || base == "go.mod" || base == "go.sum"
+	}},
+	{"./gradlew test", "jvm", 1, func(p string) bool {
+		return strings.HasSuffix(p, ".java") || strings.HasSuffix(p, ".kt") || strings.HasSuffix(p, ".kts") || strings.Contains(p, "gradle")
+	}},
+	{"mvn test", "jvm", 4, func(p string) bool { return path.Base(p) == "pom.xml" }},
+	{"swift test", "swift", 5, func(p string) bool { return strings.HasSuffix(p, ".swift") || path.Base(p) == "package.swift" }},
+	{"cargo test", "rust", 6, func(p string) bool {
+		base := path.Base(p)
+		return strings.HasSuffix(p, ".rs") || base == "cargo.toml" || base == "cargo.lock"
+	}},
+	{"pytest", "python", 7, func(p string) bool {
+		base := path.Base(p)
+		return strings.HasSuffix(p, ".py") || base == "pyproject.toml" || base == "pytest.ini"
+	}},
+	{"bun test", "js", 9, func(p string) bool {
+		base := path.Base(p)
+		return strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".tsx") || strings.HasSuffix(p, ".mts") || strings.HasSuffix(p, ".cts") ||
+			strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".jsx") || strings.HasSuffix(p, ".mjs") || strings.HasSuffix(p, ".cjs") ||
+			base == "package.json" || base == "bun.lock" || base == "bun.lockb"
+	}},
 }
 
 func resolveProjectTestCmd(in PromptInput) string {
@@ -72,24 +120,30 @@ func resolveProjectTestCmd(in PromptInput) string {
 
 func resolveWorktreeTestCmd(wt string, allowedPaths, goPackages []string) string {
 	if len(allowedPaths) > 0 {
-		modules := make(map[string]*matchedTestModule)
+		modules := make(map[moduleKey]*matchedTestModule)
+		var unmatched []string
 		for _, raw := range allowedPaths {
-			modDir, rel, marker, ok := findClosestManifest(wt, raw)
+			modDir, rel, marker, order, ok := findClosestManifest(wt, raw)
 			if !ok {
+				if clean, _, valid := cleanWorktreeRelPath(raw); valid {
+					unmatched = append(unmatched, clean)
+				}
 				continue
 			}
-			mod := modules[modDir]
+			key := moduleKey{dir: modDir, cmd: marker.cmd}
+			mod := modules[key]
 			if mod == nil {
-				mod = &matchedTestModule{dir: modDir, marker: marker}
-				modules[modDir] = mod
+				mod = &matchedTestModule{dir: modDir, marker: marker, order: order}
+				modules[key] = mod
 			}
 			mod.paths = append(mod.paths, rel)
 		}
+		appendUnmatchedPathModules(modules, unmatched)
 		if len(modules) > 0 {
 			return formatModuleTestCommands(modules, goPackages)
 		}
 	}
-	if marker, ok := detectMarkerInDir(wt, "."); ok {
+	if marker, _, ok := detectMarkerInDir(wt, ".", ""); ok {
 		if marker.cmd == "" {
 			return "go test -race " + strings.Join(resolveGoTestTargets(goPackages, allowedPaths), " ")
 		}
@@ -98,43 +152,90 @@ func resolveWorktreeTestCmd(wt string, allowedPaths, goPackages []string) string
 	return ""
 }
 
-func findClosestManifest(wt, rawPath string) (string, string, repoTestMarker, bool) {
+func appendUnmatchedPathModules(modules map[moduleKey]*matchedTestModule, unmatched []string) {
+	for _, rel := range unmatched {
+		rule, ok := matchPathTestRule(rel)
+		if !ok {
+			continue
+		}
+		key := moduleKey{dir: ".", cmd: rule.cmd}
+		mod := modules[key]
+		if mod == nil {
+			mod = &matchedTestModule{
+				dir:    ".",
+				marker: repoTestMarker{cmd: rule.cmd, kind: rule.kind},
+				order:  rule.order,
+			}
+			modules[key] = mod
+		}
+		mod.paths = append(mod.paths, rel)
+	}
+}
+
+func findClosestManifest(wt, rawPath string) (string, string, repoTestMarker, int, bool) {
 	rel, isDirHint, ok := cleanWorktreeRelPath(rawPath)
 	if !ok {
-		return "", "", repoTestMarker{}, false
+		return "", "", repoTestMarker{}, -1, false
 	}
 	startDir := rel
-	if !isDirHint && rel != "." {
-		if info, err := os.Stat(filepath.Join(wt, filepath.FromSlash(rel))); err != nil || !info.IsDir() {
+	isDir := isDirHint || rel == "."
+	if !isDir {
+		if info, err := os.Stat(filepath.Join(wt, filepath.FromSlash(rel))); err == nil && info.IsDir() {
+			isDir = true
+		} else {
 			startDir = path.Dir(rel)
 		}
 	}
+	kind := ""
+	if !isDir {
+		kind = detectPathKind(rel)
+	}
 	for dir := startDir; ; {
-		if marker, found := detectMarkerInDir(wt, dir); found {
-			return dir, rel, marker, true
+		if marker, order, found := detectMarkerInDir(wt, dir, kind); found {
+			return dir, rel, marker, order, true
 		}
 		if dir == "." || dir == "/" || dir == "" {
-			return "", "", repoTestMarker{}, false
+			return "", "", repoTestMarker{}, -1, false
 		}
 		next := path.Dir(dir)
 		if next == dir {
-			return "", "", repoTestMarker{}, false
+			return "", "", repoTestMarker{}, -1, false
 		}
 		dir = next
 	}
 }
 
-func detectMarkerInDir(wt, dir string) (repoTestMarker, bool) {
+func detectMarkerInDir(wt, dir, kind string) (repoTestMarker, int, bool) {
 	base := wt
 	if dir != "." && dir != "" {
 		base = filepath.Join(wt, filepath.FromSlash(dir))
 	}
-	for _, m := range repoTestMarkers {
+	for i, m := range repoTestMarkers {
+		if kind != "" && m.kind != kind {
+			continue
+		}
 		if info, err := os.Stat(filepath.Join(base, m.file)); err == nil && !info.IsDir() {
-			return m, true
+			return m, i, true
 		}
 	}
-	return repoTestMarker{}, false
+	return repoTestMarker{}, -1, false
+}
+
+func matchPathTestRule(cleanPath string) (pathTestRule, bool) {
+	p := strings.ToLower(cleanPath)
+	for _, rule := range pathTestRules {
+		if rule.matches(p) {
+			return rule, true
+		}
+	}
+	return pathTestRule{}, false
+}
+
+func detectPathKind(cleanPath string) string {
+	if rule, ok := matchPathTestRule(cleanPath); ok {
+		return rule.kind
+	}
+	return ""
 }
 
 func cleanWorktreeRelPath(raw string) (string, bool, bool) {
@@ -150,35 +251,44 @@ func cleanWorktreeRelPath(raw string) (string, bool, bool) {
 	return clean, isDirHint, true
 }
 
-func formatModuleTestCommands(modules map[string]*matchedTestModule, goPackages []string) string {
-	dirs := make([]string, 0, len(modules))
-	for dir := range modules {
-		dirs = append(dirs, dir)
+func formatModuleTestCommands(modules map[moduleKey]*matchedTestModule, goPackages []string) string {
+	mods := make([]*matchedTestModule, 0, len(modules))
+	goModDirs := make([]string, 0, len(modules))
+	for _, mod := range modules {
+		mods = append(mods, mod)
+		if mod.marker.cmd == "" {
+			goModDirs = append(goModDirs, mod.dir)
+		}
 	}
-	slices.SortFunc(dirs, func(a, b string) int {
-		if a == "." && b != "." {
-			return -1
+	slices.SortFunc(mods, func(a, b *matchedTestModule) int {
+		if a.dir != b.dir {
+			if a.dir == "." {
+				return -1
+			}
+			if b.dir == "." {
+				return 1
+			}
+			return strings.Compare(a.dir, b.dir)
 		}
-		if b == "." && a != "." {
-			return 1
+		if a.order != b.order {
+			return a.order - b.order
 		}
-		return strings.Compare(a, b)
+		return strings.Compare(a.marker.cmd, b.marker.cmd)
 	})
 
-	multi := len(dirs) > 1
-	seen := make(map[string]struct{}, len(dirs))
-	cmds := make([]string, 0, len(dirs))
-	for _, dir := range dirs {
-		mod := modules[dir]
+	multi := len(mods) > 1
+	seen := make(map[string]struct{}, len(mods))
+	cmds := make([]string, 0, len(mods))
+	for _, mod := range mods {
 		baseCmd := mod.marker.cmd
 		if baseCmd == "" {
-			modGoPkgs := filterGoPackagesForModule(goPackages, dir, dirs)
-			modPaths := rebasePathsForModule(mod.paths, dir)
+			modGoPkgs := filterGoPackagesForModule(goPackages, mod.dir, goModDirs)
+			modPaths := rebasePathsForModule(mod.paths, mod.dir)
 			baseCmd = "go test -race " + strings.Join(resolveGoTestTargets(modGoPkgs, modPaths), " ")
 		}
 		cmd := baseCmd
-		if dir != "." {
-			cmd = formatSubdirTestCmd(dir, baseCmd, multi)
+		if mod.dir != "." {
+			cmd = formatSubdirTestCmd(mod.dir, baseCmd, multi)
 		}
 		if _, dup := seen[cmd]; dup {
 			continue
@@ -281,33 +391,38 @@ func isSimpleShellToken(s string) bool {
 }
 
 func detectTestCmdFromPaths(paths []string, goCmd func() string) (string, bool) {
-	order := []struct {
-		cmd     string
-		matches func(string) bool
-	}{
-		{"", func(p string) bool { return strings.HasSuffix(p, ".go") || path.Base(p) == "go.mod" }},
-		{"./gradlew test", func(p string) bool {
-			return strings.HasSuffix(p, ".java") || strings.HasSuffix(p, ".kt") || strings.HasSuffix(p, ".kts") || strings.Contains(p, "gradle")
-		}},
-		{"mvn test", func(p string) bool { return path.Base(p) == "pom.xml" }},
-		{"swift test", func(p string) bool { return strings.HasSuffix(p, ".swift") || path.Base(p) == "package.swift" }},
-		{"pytest", func(p string) bool { return strings.HasSuffix(p, ".py") || path.Base(p) == "pyproject.toml" }},
-		{"cargo test", func(p string) bool { return strings.HasSuffix(p, ".rs") || path.Base(p) == "cargo.toml" }},
-		{"bun test", func(p string) bool {
-			return strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".tsx") || strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".jsx") || path.Base(p) == "package.json"
-		}},
-	}
-	for _, rule := range order {
-		for _, raw := range paths {
-			if rule.matches(strings.ToLower(sanitizeInline(raw))) {
-				if rule.cmd == "" {
-					return goCmd(), true
-				}
-				return rule.cmd, true
-			}
+	matched := make(map[int]string)
+	for _, raw := range paths {
+		clean := strings.ReplaceAll(sanitizeInline(raw), "\\", "/")
+		if clean == "" {
+			continue
+		}
+		rule, ok := matchPathTestRule(clean)
+		if !ok {
+			continue
+		}
+		if _, exists := matched[rule.order]; exists {
+			continue
+		}
+		if rule.cmd == "" {
+			matched[rule.order] = goCmd()
+		} else {
+			matched[rule.order] = rule.cmd
 		}
 	}
-	return "", false
+	if len(matched) == 0 {
+		return "", false
+	}
+	orders := make([]int, 0, len(matched))
+	for ord := range matched {
+		orders = append(orders, ord)
+	}
+	slices.Sort(orders)
+	cmds := make([]string, 0, len(orders))
+	for _, ord := range orders {
+		cmds = append(cmds, matched[ord])
+	}
+	return strings.Join(cmds, " && "), true
 }
 
 func resolveGoTestTargets(explicit, allowedPaths []string) []string {

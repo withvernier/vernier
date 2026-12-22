@@ -175,6 +175,145 @@ func TestResolveProjectTestCmdSubmodulesAndFallbacks(t *testing.T) {
 	})
 }
 
+func TestResolveProjectTestCmdSameDirMultipleManifests(t *testing.T) {
+	t.Parallel()
+	sharedDirFiles := []string{
+		"web/go.mod",
+		"web/main.go",
+		"web/package.json",
+		"web/bun.lock",
+		"web/src/add.test.ts",
+		"web/src/sub.js",
+		"web/README.md",
+	}
+
+	runResolveTestCmdCases(t, []resolveTestCmdCase{
+		{
+			name:      "same dir go and bun with only ts selects bun without go",
+			files:     sharedDirFiles,
+			paths:     []string{"web/src/add.test.ts"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "same dir go and bun with multiple js and ts deduplicates bun without go",
+			files:     sharedDirFiles,
+			paths:     []string{"web/src/add.test.ts", "web/src/sub.js", "web/package.json"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "same dir go and bun with only go selects go without bun",
+			files:     sharedDirFiles,
+			paths:     []string{"web/main.go"},
+			wantCmd:   "cd web && go test -race .",
+			forbidSub: "bun test",
+		},
+		{
+			name:    "same dir go and bun with both go and ts selects both deterministically",
+			files:   sharedDirFiles,
+			paths:   []string{"web/main.go", "web/src/add.test.ts"},
+			wantCmd: "(cd web && go test -race .) && (cd web && bun test)",
+		},
+		{
+			name:    "same dir go and bun reverse path order and duplicates stays deterministic",
+			files:   sharedDirFiles,
+			paths:   []string{"web/src/add.test.ts", "web/package.json", "web/main.go"},
+			wantCmd: "(cd web && go test -race .) && (cd web && bun test)",
+		},
+		{
+			name:    "same dir go.mod and ts selects full go module and bun",
+			files:   sharedDirFiles,
+			paths:   []string{"web/go.mod", "web/src/add.test.ts"},
+			wantCmd: "(cd web && go test -race ./...) && (cd web && bun test)",
+		},
+		{
+			name:    "same dir neutral file falls back to closest manifest",
+			files:   sharedDirFiles,
+			paths:   []string{"web/README.md"},
+			wantCmd: "cd web && go test -race ./...",
+		},
+		{
+			name:      "same dir go.mod and package.json without bun.lock selects npm for ts",
+			files:     []string{"web/go.mod", "web/package.json", "web/src/add.test.ts"},
+			paths:     []string{"web/src/add.test.ts"},
+			wantCmd:   "cd web && npm test",
+			forbidSub: "go test",
+		},
+	})
+}
+
+func TestResolveProjectTestCmdUnmatchedPathsMergedWithManifests(t *testing.T) {
+	t.Parallel()
+	mixedUnmatchedFiles := []string{
+		"test_calc.py",
+		"other_test.py",
+		"README.md",
+		"web/package.json",
+		"web/bun.lock",
+		"web/src/add.test.ts",
+	}
+
+	runResolveTestCmdCases(t, []resolveTestCmdCase{
+		{
+			name:    "python without manifest plus web bun selects both",
+			files:   mixedUnmatchedFiles,
+			paths:   []string{"test_calc.py", "web/src/add.test.ts"},
+			wantCmd: "pytest && (cd web && bun test)",
+		},
+		{
+			name:    "web bun plus python without manifest in reverse order selects both",
+			files:   mixedUnmatchedFiles,
+			paths:   []string{"web/src/add.test.ts", "test_calc.py"},
+			wantCmd: "pytest && (cd web && bun test)",
+		},
+		{
+			name:      "python without manifest plus web with go.mod and bun skips go",
+			files:     append(append([]string(nil), mixedUnmatchedFiles...), "web/go.mod"),
+			paths:     []string{"test_calc.py", "web/src/add.test.ts"},
+			wantCmd:   "pytest && (cd web && bun test)",
+			forbidSub: "go test",
+		},
+		{
+			name:      "python without manifest under root go.mod selects pytest without go",
+			files:     []string{"go.mod", "test_calc.py"},
+			paths:     []string{"test_calc.py"},
+			wantCmd:   "pytest",
+			forbidSub: "go test",
+		},
+		{
+			name:    "multiple unmatched languages merge deduplicated in deterministic order",
+			files:   append(append([]string(nil), mixedUnmatchedFiles...), "scripts/lib.rs"),
+			paths:   []string{"web/src/add.test.ts", "other_test.py", "test_calc.py", "scripts/lib.rs"},
+			wantCmd: "cargo test && pytest && (cd web && bun test)",
+		},
+		{
+			name:      "neutral unmatched readme alongside web bun keeps only bun",
+			files:     mixedUnmatchedFiles,
+			paths:     []string{"README.md", "web/src/add.test.ts"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "git diff",
+		},
+	})
+}
+
+func TestResolveProjectTestCmdNoWorktreeMultiLanguagePaths(t *testing.T) {
+	t.Parallel()
+	for _, paths := range [][]string{
+		{"test_calc.py", "web/src/add.test.ts"},
+		{"web/src/add.test.ts", "test_calc.py"},
+	} {
+		got := resolveProjectTestCmd(PromptInput{
+			TaskKey:      "VRN-983",
+			PartKey:      "R1",
+			AllowedPaths: paths,
+		})
+		if got != "pytest && bun test" {
+			t.Fatalf("resolveProjectTestCmd(%v) = %q, want %q", paths, got, "pytest && bun test")
+		}
+	}
+}
+
 func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testing.T) {
 	t.Parallel()
 	got := formatLocalVerifyChainCmd("cd web && bun test", "main")
