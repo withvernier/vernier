@@ -3,7 +3,10 @@ import { useMemo, useState } from "react";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { cn } from "@/lib/cn";
 import type { StreamEntity } from "@/lib/stream-items";
-import { isSystemThreadMessage } from "@/lib/thread-tree";
+import {
+  isSystemThreadMessage,
+  matchSystemCloseNoticeBody,
+} from "@/lib/thread-tree";
 import { type Review, splitProposal } from "./timeline";
 
 /** Shorten long raw hex digests (e.g. evidence_sha256=64-hex) so prose cards never break mid-hash. */
@@ -50,9 +53,17 @@ export function isClosedReasonInLetters(
 ): boolean {
   const reason = closedReason?.trim();
   if (!reason || letters.length === 0) return false;
-  return letters.some(
-    (letter) => isSystemThreadMessage(letter) && letter.body.includes(reason),
-  );
+  const normalizedReason = reason.replace(/\r\n/g, "\n");
+  return letters.some((letter) => {
+    if (!isSystemThreadMessage(letter)) return false;
+    const closeNotice = matchSystemCloseNoticeBody(letter.body);
+    if (closeNotice.matched) {
+      return Boolean(
+        closeNotice.reason && closeNotice.reason.includes(normalizedReason),
+      );
+    }
+    return letter.body.replace(/\r\n/g, "\n").includes(normalizedReason);
+  });
 }
 
 export { EvidenceList } from "./review-proof";
@@ -103,7 +114,12 @@ function resolveTaskDescription({
   cleanTitle,
 }: Pick<
   TaskDescriptionBlockProps,
-  "entity" | "incoming" | "sourceBody" | "renderedBody" | "excludeText" | "cleanTitle"
+  | "entity"
+  | "incoming"
+  | "sourceBody"
+  | "renderedBody"
+  | "excludeText"
+  | "cleanTitle"
 >): string {
   if (incoming) return "";
   let candidate = "";
@@ -161,14 +177,7 @@ export function TaskDescriptionBlock({
         excludeText,
         cleanTitle,
       }),
-    [
-      entity,
-      incoming,
-      sourceBody,
-      renderedBody,
-      excludeText,
-      cleanTitle,
-    ],
+    [entity, incoming, sourceBody, renderedBody, excludeText, cleanTitle],
   );
 
   const descNeedsClamp = useMemo(() => {

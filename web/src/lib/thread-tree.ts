@@ -75,7 +75,8 @@ export function buildThreadTree(
 
   const seen = new Set<number>();
   const rows: ThreadTreeRow[] = [];
-  const stack: { letter: DeskThreadLetter; depth: number; hidden: boolean }[] = [];
+  const stack: { letter: DeskThreadLetter; depth: number; hidden: boolean }[] =
+    [];
 
   for (const root of [...roots, ...letters]) {
     if (seen.has(root.id)) continue;
@@ -174,7 +175,28 @@ export function pluralMessages(n: number): string {
 }
 
 const LEGACY_SYSTEM_CLOSE_BODY_RE =
-  /^Задача закрыта оператором(?:\s+со статусом\s+«отменена»|\s+как дубликат(?:\s+[A-Z]+-\d+)?)\.(?:\s|$)/;
+  /^(?:Задача закрыта оператором(?:[ \t]+со статусом[ \t]+«отменена»|[ \t]+как дубликат(?:[ \t]+[A-Z]+-\d+)?)|Task closed by operator(?:[ \t]+(?:with status[ \t]+(?:«cancelled»|"cancelled")|as[ \t]+(?:cancelled|duplicate(?:[ \t]+[A-Z]+-\d+)?)))?)\.(?:\n\n(?:Причина|Reason):[ \t]*(\S[\s\S]*))?$/;
+
+export type SystemCloseNoticeMatch =
+  { matched: true; reason?: string } | { matched: false };
+
+/**
+ * Matches a complete system close notice body (exact close sentence with an
+ * optional separate Причина/Reason paragraph) and extracts its reason if present.
+ */
+export function matchSystemCloseNoticeBody(
+  body: string,
+): SystemCloseNoticeMatch {
+  const normalized = body.replace(/\r\n/g, "\n").trim();
+  const match = LEGACY_SYSTEM_CLOSE_BODY_RE.exec(normalized);
+  if (!match) {
+    return { matched: false };
+  }
+  return {
+    matched: true,
+    reason: match[1]?.trim() || undefined,
+  };
+}
 
 export type SystemThreadMessageInput = Pick<
   DeskThreadLetter,
@@ -239,5 +261,5 @@ export function isSystemThreadMessage(
     return false;
   }
 
-  return LEGACY_SYSTEM_CLOSE_BODY_RE.test(letter.body.trimStart());
+  return matchSystemCloseNoticeBody(letter.body).matched;
 }
