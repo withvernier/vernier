@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 )
@@ -54,12 +55,19 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 		return false, errors.New("целевая ветка разошлась (требуется 3-way merge в Почте)")
 	}
 	repo.Branch = firstNonEmptyTrimmed(matched.Target, repo.Branch)
+	rules, err := merge.ApprovedDerivedArtifactRules(repo)
+	if err != nil {
+		return false, err
+	}
 	prep, err := pinMergePlan(snap, finish.Rev, *matched)
 	if err != nil {
 		return false, err
 	}
 	if !slices.Contains(prep.expectedReqs, finish.RequestID) {
 		return false, stale
+	}
+	if err := a.verifyPairDerivedArtifacts(ctx, repo, *matched, rules); err != nil {
+		return false, err
 	}
 	prep.Suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, *matched, data)
 	if err != nil {
@@ -91,4 +99,27 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	}
 	_ = a.ObserveGit(ctx)
 	return true, nil
+}
+
+func (a *Service) verifyPairDerivedArtifacts(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	plan gitcheck.Integration,
+	rules []merge.DerivedArtifactRule,
+) error {
+	triggered, sourceTree, err := merge.PlanTriggersDerivedRules(ctx, repo, plan, rules)
+	if err != nil {
+		return problem(err.Error())
+	}
+	if !triggered {
+		return nil
+	}
+	nextTree, err := merge.MaterializeDerivedArtifacts(ctx, repo, plan.TargetHead, sourceTree, rules, a.Worker.commandTimeout())
+	if err != nil {
+		return problem(err.Error())
+	}
+	if nextTree != sourceTree {
+		return problem("Материализация derived_artifacts требует слияния через Почту.")
+	}
+	return nil
 }

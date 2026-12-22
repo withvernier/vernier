@@ -48,6 +48,22 @@ func resolveDiffCommand(targetHead string, isBatch bool) (string, error) {
 	return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check HEAD^1 HEAD --", nil
 }
 
+func resolvePlanDiffEndpoints(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration) (base, tip string) {
+	tip = strings.TrimSpace(p.SyncHead)
+	if tip == "" {
+		tip = strings.TrimSpace(p.SHA)
+	}
+	base = strings.TrimSpace(p.TargetHead)
+	if strings.TrimSpace(repo.Path) != "" && validSHA(base) && validSHA(tip) {
+		if mbRaw, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", base, tip); err == nil {
+			if mb := strings.TrimSpace(mbRaw); validSHA(mb) {
+				base = mb
+			}
+		}
+	}
+	return base, tip
+}
+
 func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration) ([]string, bool) {
 	if strings.TrimSpace(repo.Path) == "" || len(plans) == 0 {
 		return nil, false
@@ -55,18 +71,7 @@ func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []
 	seen := make(map[string]struct{})
 	var paths []string
 	for _, p := range plans {
-		tip := strings.TrimSpace(p.SyncHead)
-		if tip == "" {
-			tip = strings.TrimSpace(p.SHA)
-		}
-		base := strings.TrimSpace(p.TargetHead)
-		if validSHA(base) && validSHA(tip) {
-			if mbRaw, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", base, tip); err == nil {
-				if mb := strings.TrimSpace(mbRaw); validSHA(mb) {
-					base = mb
-				}
-			}
-		}
+		base, tip := resolvePlanDiffEndpoints(ctx, repo, p)
 		stats, err := repo.DiffStats(ctx, base, tip)
 		if err != nil {
 			return nil, false
@@ -85,7 +90,8 @@ func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []
 
 func verifyDocsOnlyDiff(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration, missing func(string) error) error {
 	for _, p := range plans {
-		stats, err := repo.DiffStats(ctx, p.TargetHead, p.SHA)
+		base, tip := resolvePlanDiffEndpoints(ctx, repo, p)
+		stats, err := repo.DiffStats(ctx, base, tip)
 		if err != nil || stats.Unknown {
 			return deskkit.Problem("Не удалось определить состав проверки. Настройте VRN_MERGE_CHECKS.")
 		}

@@ -130,8 +130,10 @@ func changedPathsForPlan(ctx context.Context, repo gitcheck.Repository, targetHe
 	}
 	base := ""
 	if isValidHexSHA40(targetHead) {
-		if mb, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", targetHead, tip); err == nil && isValidHexSHA40(mb) {
-			base = mb
+		if mbRaw, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", targetHead, tip); err == nil {
+			if mb := strings.TrimSpace(mbRaw); isValidHexSHA40(mb) {
+				base = mb
+			}
 		}
 	}
 	return repo.CommitChangedPaths(ctx, base, tip)

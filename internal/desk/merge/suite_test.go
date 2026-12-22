@@ -247,3 +247,39 @@ func TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths(t *testing.T) {
 		t.Fatalf("expected cache miss after paths policy change on same tree, got %d runs", got)
 	}
 }
+
+func TestVerifyDocsOnlyDiffIgnoresUnrelatedMainGoCommit(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	base := runGit("rev-parse", "main")
+
+	// Docs-only 3-way branch.
+	runGit("switch", "-c", "feat/docs-3way", base)
+	docsSHA := commitFile("docs/notes.md", "docs update\n")
+
+	// Code 3-way branch.
+	runGit("switch", "-c", "feat/code-3way", base)
+	codeSHA := commitFile("pkg/code.go", "package pkg\n")
+
+	// Advance main with a Go commit so two-dot diff(mainHead, docsSHA) would include main_only.go.
+	runGit("switch", "main")
+	mainHead := commitFile("main_only.go", "package main\n")
+
+	t.Setenv("VRN_MERGE_CHECKS", "")
+	if err := os.Unsetenv("VRN_MERGE_CHECKS"); err != nil {
+		t.Fatal(err)
+	}
+
+	docsPlan := []gitcheck.Integration{{TargetHead: mainHead, SHA: docsSHA, Commits: []string{docsSHA}}}
+	suite, err := buildTestSuite(t, repo, mainHead, docsPlan, json.RawMessage(`{}`), false)
+	if err != nil {
+		t.Fatalf("expected docs-only 3-way branch to pass when main added .go file, got: %v", err)
+	}
+	if !slices.Equal(suite.Scenarios, []string{"git diff --check"}) {
+		t.Fatalf("unexpected scenarios for docs-only 3-way suite: %+v", suite)
+	}
+
+	codePlan := []gitcheck.Integration{{TargetHead: mainHead, SHA: codeSHA, Commits: []string{codeSHA}}}
+	if _, err := buildTestSuite(t, repo, mainHead, codePlan, json.RawMessage(`{}`), false); err == nil || err.Error() != "missing:*" {
+		t.Fatalf("expected code 3-way branch without checks to fail with missing:*, got %v", err)
+	}
+}

@@ -238,7 +238,7 @@ func annotateReadyPlan(ctx context.Context, repo gitcheck.Repository, plan *gitc
 		return
 	}
 	plan.UpdateCheckout = checkout
-	if plan.MergeMode == gitcheck.MergeModeThreeWay {
+	if plan.MergeMode == gitcheck.MergeModeThreeWay || plan.MergeMode == gitcheck.MergeModeFastForward {
 		if _, checkErr := IntegrationSuite(ctx, repo, *plan, data); checkErr != nil {
 			plan.MergeBlocked = checkErr.Error()
 			return

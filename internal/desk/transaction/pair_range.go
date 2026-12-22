@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 func shortPairSHA(sha string) string {
@@ -24,6 +27,7 @@ func (w Work) checkPairRangeProvenanceAndBlocked(
 	repo gitcheck.Repository,
 	run dbgen.PairLockActiveRunRow,
 	pairRange gitcheck.PairCommitRange,
+	allowedPaths []string,
 ) error {
 	if msg, found, err := w.describeBlockedPairCommit(run.Repo, run.TaskID, pairRange.Commits); err != nil {
 		return err
@@ -51,10 +55,90 @@ func (w Work) checkPairRangeProvenanceAndBlocked(
 			return err
 		}
 	}
+	effectiveScope := pairRange.TouchedPaths
+	if len(effectiveScope) == 0 {
+		effectiveScope = allowedPaths
+	} else if norm, normErr := gitcheck.NormalizeScope(effectiveScope); normErr == nil && len(norm) > 0 {
+		effectiveScope = norm
+	}
+	if err := w.checkPairPendingOutside(dbgen.New(w.Tx), repo, run.TaskID, run.Part, div.TargetSHA, pairRange.TipSHA, effectiveScope, true); err != nil {
+		return err
+	}
 	if !repo.StillCurrent(w.Context, div) {
 		return stale
 	}
 	return nil
+}
+
+func (w Work) checkPairPendingOutside(
+	q *dbgen.Queries,
+	repo gitcheck.Repository,
+	taskID, part, targetSHA, commitSHA string,
+	scope []string,
+	submitting bool,
+) error {
+	if len(scope) == 0 {
+		return nil
+	}
+	rows, err := q.CandidateListPendingParts(w.Context, dbgen.CandidateListPendingPartsParams{
+		Repo:   repo.Key,
+		Branch: repo.Branch,
+	})
+	if err != nil {
+		return err
+	}
+	if !hasOtherPendingPairRows(rows, taskID, part) {
+		return nil
+	}
+	if targetSHA == "" {
+		targetSHA, err = repo.Head(w.Context, repo.Branch)
+		if err != nil {
+			return problem("не удалось определить вершину целевой ветки " + repo.Branch + ": " + err.Error())
+		}
+	}
+	var derived []string
+	if !submitting {
+		if rules, rErr := schedule.LoadDerivedRules(w.Context, schedule.Repo{Path: repo.Path, Branch: repo.Branch}, targetSHA); rErr == nil {
+			for _, rule := range rules {
+				derived = append(derived, rule.Paths...)
+			}
+		}
+	}
+	for _, row := range rows {
+		if taskID != "" && row.TaskID == taskID && row.Part == part {
+			continue
+		}
+		rowPaths := reviewpolicy.JSONPathsToStrings(row.Paths)
+		overlap := schedule.NonDerivedOverlappingPaths(scope, rowPaths, derived)
+		if len(overlap) == 0 {
+			continue
+		}
+		outside, err := repo.PendingOutside(w.Context, row.Sha, targetSHA, commitSHA)
+		if err != nil {
+			return problem(fmt.Sprintf("%s: VRN-%d %s (%.7s): %s", part, RunTaskNumber(row.Number), row.Part, row.Sha, err))
+		}
+		if !outside {
+			continue
+		}
+		if row.State == "accepted" {
+			actual := merge.AcceptedCommitPaths(w.Context, repo, targetSHA, row.Sha, rowPaths)
+			overlap = schedule.NonDerivedOverlappingPaths(scope, actual, derived)
+			if len(overlap) == 0 {
+				continue
+			}
+		}
+		return problem(fmt.Sprintf("%s: пересечение с VRN-%d %s. Коммит %.7s. %s Дождитесь включения результата или уточните область работы.", part, RunTaskNumber(row.Number), row.Part, row.Sha, merge.OverlapReason(overlap)))
+	}
+	return nil
+}
+
+func hasOtherPendingPairRows(rows []dbgen.CandidateListPendingPartsRow, taskID, part string) bool {
+	for _, row := range rows {
+		if taskID == "" || row.TaskID != taskID || row.Part != part {
+			return true
+		}
+	}
+	return false
 }
 
 func (w Work) checkPairCommitsBeforeBase(
