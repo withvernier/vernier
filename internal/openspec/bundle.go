@@ -40,7 +40,7 @@ const manifest = "openspec/architecture.yaml"
 
 var slug = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 var decisionPath = regexp.MustCompile(`^docs/adr/(ADR-[0-9]{4})-[a-z0-9]+(-[a-z0-9]+)*\.md$`)
-var ticket = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
+var ticket = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 var adrBacktickRef = regexp.MustCompile("`([^`\n]+)`")
 var adrMarkdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
 var adrRepoPrefixes = []string{"cmd/", "internal/", "web/", "docs/", "openspec/"}

@@ -78,6 +78,56 @@ func TestBundle(t *testing.T) {
 		t.Fatal("linked proposal")
 	}
 }
+
+func TestBundleCustomTaskPrefix(t *testing.T) {
+	dir := t.TempDir()
+	const prefix = "openspec/changes/add-export/"
+	appProposal := strings.Replace(proposalBody, "VRN-101", "APP-101", 1)
+	files := map[string]string{
+		manifest:                      "components:\n  - {id: desk, capabilities: [mail]}\n",
+		"docs/adr/ADR-0001-export.md": "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n",
+		prefix + "proposal.md":        appProposal,
+		prefix + "specs/mail/spec.md": deltaBody,
+		prefix + "design.md":          "# Design",
+		prefix + "tasks.md":           "- [ ] Export",
+	}
+	for rel, body := range files {
+		name := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	b, err := Change(dir, "add-export", "APP-101")
+	if err != nil {
+		t.Fatalf("Change(APP-101) rejected valid custom prefix: %v", err)
+	}
+	if err := b.Validate("APP-101"); err != nil {
+		t.Fatalf("Validate(APP-101) rejected matching custom prefix: %v", err)
+	}
+	if _, err := Change(dir, "add-export", ""); err != nil {
+		t.Fatalf("Change with empty task rejected custom prefix proposal: %v", err)
+	}
+
+	for _, mismatched := range []string{"VRN-101", "APP-102", "A-101", "app-101", "APP-0"} {
+		if err := b.Validate(mismatched); err == nil {
+			t.Fatalf("Validate(%q) unexpectedly accepted bundle for APP-101", mismatched)
+		}
+	}
+	if _, err := Change(dir, "add-export", "VRN-101"); err == nil {
+		t.Fatal("Change(VRN-101) unexpectedly accepted APP-101 proposal")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, prefix+"proposal.md"), []byte(proposalBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Change(dir, "add-export", "APP-101"); err == nil {
+		t.Fatal("Change(APP-101) unexpectedly accepted VRN-101 proposal")
+	}
+}
 func TestRequirements(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {

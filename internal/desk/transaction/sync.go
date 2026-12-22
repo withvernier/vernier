@@ -20,7 +20,7 @@ import (
 type SyncRequest = action.SyncRequest
 
 var (
-	syncTaskCodePattern = regexp.MustCompile(`^VRN-([1-9][0-9]*)$`)
+	syncTaskCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)$`)
 	SyncUUIDPattern     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	syncSHAPattern      = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 )

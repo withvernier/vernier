@@ -162,8 +162,10 @@ func (tc *preLockTaskCollector) addRef(ref string) {
 	if !planning.IsTask(upper) {
 		return
 	}
-	if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil {
-		tc.addByNumber(num)
+	if _, numPart, ok := strings.Cut(upper, "-"); ok {
+		if num, err := strconv.Atoi(numPart); err == nil {
+			tc.addByNumber(num)
+		}
 	}
 }
 

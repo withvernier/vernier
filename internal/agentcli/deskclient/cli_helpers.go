@@ -24,8 +24,8 @@ const ArtifactMaxTextBytes = 256 << 10
 
 var (
 	PartKey        = regexp.MustCompile("^R[1-9][0-9]?$")
-	TaskKey        = regexp.MustCompile("^VRN-[1-9][0-9]*$")
-	TaskPartKey    = regexp.MustCompile("^VRN-[1-9][0-9]*:R[1-9][0-9]?$")
+	TaskKey        = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+	TaskPartKey    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*:R[1-9][0-9]?$`)
 	FullSHAPattern = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 )
 
