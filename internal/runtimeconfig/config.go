@@ -58,6 +58,8 @@ type Config struct {
 	Backup       Backup            `yaml:"backup"`
 	Startup      Startup           `yaml:"startup"`
 	Integrations Integrations      `yaml:"integrations"`
+	Server       Server            `yaml:"server,omitempty"`
+	Auth         Auth              `yaml:"auth,omitempty"`
 	Sources      map[string]string `yaml:"-"`
 }
 
@@ -74,9 +76,12 @@ func Defaults() Config {
 	}
 }
 
-func readPrivate(path string) ([]byte, error) {
+func readPrivate(path string, required bool) ([]byte, error) {
 	before, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if required {
+			return nil, err
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -111,17 +116,26 @@ func Load() (Config, error) { return LoadForProject("") }
 // LoadForProject accepts only backup overrides for a project. No repository
 // file can select service endpoints or influence another project's retention.
 func LoadForProject(project string) (Config, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return Config{}, errors.New("нет абсолютного домашнего каталога для runtime.yaml")
-	}
-	path := filepath.Join(home, ".vernier", "runtime.yaml")
-	data, err := readPrivate(path)
+	path, explicit, err := resolveConfigPath()
 	if err != nil {
-		return Config{}, fmt.Errorf("%s: %w", path, err)
+		return Config{}, err
+	}
+	var data []byte
+	if path != "" {
+		if IsContainerMode() {
+			data, err = readContainerConfig(path, explicit)
+		} else {
+			data, err = readPrivate(path, explicit)
+		}
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	cfg, err := parse(data, project)
 	if err != nil {
+		if path == "" {
+			return Config{}, err
+		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
@@ -191,6 +205,20 @@ func strict(raw []byte, dst any) error {
 }
 
 func recordSources(node *yaml.Node, path string, src map[string]string, depth int) error {
+	if node.Kind == yaml.SequenceNode {
+		if depth > 5 {
+			return fmt.Errorf("строка %d: недопустимое поле", node.Line)
+		}
+		for _, item := range node.Content {
+			if item.Kind != yaml.ScalarNode || item.Tag == "!!null" {
+				return fmt.Errorf("%s: ожидается значение", path)
+			}
+		}
+		if !strings.HasPrefix(path, "projects.") {
+			src[path] = "runtime.yaml"
+		}
+		return nil
+	}
 	if node.Kind != yaml.MappingNode {
 		if node.Kind != yaml.ScalarNode || node.Tag == "!!null" {
 			return fmt.Errorf("%s: ожидается значение", path)
@@ -242,7 +270,7 @@ func envOverrides(c *Config) error {
 		c.Backup.Keep = n
 		c.Sources["backup.keep"] = "VRN_BACKUP_KEEP"
 	}
-	return nil
+	return envServerOverrides(c)
 }
 
 func checkBackup(b Backup) error {
@@ -288,14 +316,17 @@ func validate(c Config) error {
 		return errors.New("integrations.tree_max_files: от 1 до 65536")
 	}
 	for host, item := range i.PRHosts {
-		if item.Provider != "github" && item.Provider != "gitlab" {
-			return errors.New("integrations.pr_hosts: provider должен быть github или gitlab")
+		if item.Provider != "github" && item.Provider != "gitlab" && item.Provider != "gitea" {
+			return errors.New("integrations.pr_hosts: provider должен быть github, gitlab или gitea")
 		}
 		if host != strings.ToLower(host) || !validEndpoint("https://"+host, host) || (item.APIBase != "" && !validEndpoint(item.APIBase, host)) {
 			return errors.New("integrations.pr_hosts: ожидается хост в нижнем регистре и HTTPS API на том же хосте и порте без авторизации, запроса и фрагмента")
 		}
 	}
-	return nil
+	if err := checkServer(c.Server); err != nil {
+		return err
+	}
+	return checkAuth(c.Auth)
 }
 
 func validEndpoint(raw, host string) bool {

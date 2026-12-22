@@ -12,7 +12,11 @@ func testHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, key := range []string{"VRN_BACKUP_INTERVAL", "VRN_BACKUP_KEEP", "VRN_BACKUP_TIMEOUT", "VRN_MIGRATION_IDLE_TIMEOUT"} {
+	for _, key := range []string{
+		"VRN_BACKUP_INTERVAL", "VRN_BACKUP_KEEP", "VRN_BACKUP_TIMEOUT", "VRN_MIGRATION_IDLE_TIMEOUT",
+		"VRN_CONFIG_FILE", "VRN_CONTAINER_MODE", "VRN_MODE", "VRN_PUBLIC_URL",
+		"VRN_TRUSTED_PROXIES", "VRN_DB_MAX_CONNS", "VRN_AUTH_SESSION_TTL",
+	} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)

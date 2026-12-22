@@ -108,6 +108,7 @@ func SanitizeDSN(raw string) string {
 		if sanitized, ok := sanitizeURIDSN(trimmed); ok {
 			return sanitized
 		}
+		trimmed = embeddedURICredPattern.ReplaceAllString(trimmed, "$1:***@")
 	}
 	return kvSecretPattern.ReplaceAllString(trimmed, "$1=***")
 }

@@ -147,25 +147,9 @@ func (p *slotPool) resolveEvalSlotsRoot() (string, error) {
 }
 
 func resolveDefaultEvalSlotsRoot() (string, error) {
-	cacheDir, err := os.UserCacheDir()
-	usingFallback := err != nil || strings.TrimSpace(cacheDir) == ""
-	if usingFallback {
-		tmpBase := filepath.Clean(os.TempDir())
-		if resolved, evalErr := filepath.EvalSymlinks(tmpBase); evalErr == nil {
-			tmpBase = resolved
-		}
-		cacheDir = filepath.Join(tmpBase, fmt.Sprintf("vernier-cache-%d", os.Getuid()))
-		if err := ensureRealDir(cacheDir, 0o700); err != nil {
-			return "", fmt.Errorf("eval: create fallback cache dir: %w", err)
-		}
-	} else {
-		cacheDir = filepath.Clean(cacheDir)
-		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-			return "", fmt.Errorf("eval: create cache dir: %w", err)
-		}
-		if resolved, evalErr := filepath.EvalSymlinks(cacheDir); evalErr == nil {
-			cacheDir = resolved
-		}
+	cacheDir, err := resolveEvalSlotsBaseDir()
+	if err != nil {
+		return "", err
 	}
 
 	vernierDir := filepath.Join(cacheDir, "vernier")
@@ -510,10 +494,7 @@ func cleanupOrphanedEvalWorktrees(repoRoot, commonGitDir string, minAge time.Dur
 		return
 	}
 
-	tmpRoot := filepath.Clean(os.TempDir())
-	if resolved, evalErr := filepath.EvalSymlinks(tmpRoot); evalErr == nil {
-		tmpRoot = resolved
-	}
+	tmpRoot := evalTempRoot()
 	now := time.Now()
 
 	for _, entry := range entries {
