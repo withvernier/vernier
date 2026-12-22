@@ -172,5 +172,29 @@ func adrBadgeType(status string) string {
 func escapeMDTableCell(s string) string {
 	s = strings.ReplaceAll(s, "|", `\|`)
 	s = strings.ReplaceAll(s, "\n", " ")
-	return strings.TrimSpace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	inCode := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '`':
+			inCode = !inCode
+			b.WriteByte('`')
+		case '<':
+			if !inCode {
+				b.WriteString("&lt;")
+			} else {
+				b.WriteByte('<')
+			}
+		case '>':
+			if !inCode {
+				b.WriteString("&gt;")
+			} else {
+				b.WriteByte('>')
+			}
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
