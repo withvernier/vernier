@@ -326,6 +326,13 @@ func BuildJournalDigestPrompt(entryDate, kind string, factsJSON []byte) string {
 	return BuildJournalDigestPromptForLocale(entryDate, kind, factsJSON, ChiefLocaleFromEnv())
 }
 
+type journalDigestTemplateData struct {
+	Label        string
+	EntryDate    string
+	LanguageRule string
+	FactsJSON    string
+}
+
 // BuildJournalDigestPromptForLocale builds a compact ephemeral journal digest prompt with operator locale guidance.
 func BuildJournalDigestPromptForLocale(entryDate, kind string, factsJSON []byte, locale string) string {
 	label := "daily digest (daily_digest)"
@@ -337,16 +344,12 @@ func BuildJournalDigestPromptForLocale(entryDate, kind string, factsJSON []byte,
 	if ok && loc != "en" {
 		langRule = fmt.Sprintf("Write human-readable prose (`title`, `body_markdown`) in %s (%s) unless operator notes clearly request another language; keep JSON keys strictly in English.", chiefLanguageDisplayName(loc), loc)
 	}
-	return fmt.Sprintf(
-		"Generate a concise %s for the Chief Coordinator Journal for %s strictly grounded in the PostgreSQL facts below.\n"+
-			"Rules:\n"+
-			"- Use ONLY facts and identifiers from the JSON below (never invent tasks, commits, cards, or counts).\n"+
-			"- NEVER emit LLM confidence percentages or include private data or secrets.\n"+
-			"- %s\n"+
-			"- Return a single ```vrn-journal JSON block: {\"title\":\"...\",\"body_markdown\":\"...\",\"refs\":[\"VRN-...\"]}.\n\n"+
-			"PG17 facts:\n```json\n%s\n```\n",
-		label, entryDate, langRule, string(factsJSON),
-	)
+	return renderEmbeddedOrUserPrompt(PromptTemplateChiefJournalDigest, journalDigestTemplateData{
+		Label:        label,
+		EntryDate:    entryDate,
+		LanguageRule: langRule,
+		FactsJSON:    string(factsJSON),
+	})
 }
 
 // ParseJournalDigestOutput parses an ephemeral Chief digest response into ChiefDigestOutput.
