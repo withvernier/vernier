@@ -283,10 +283,6 @@ func (a API[Record]) readReviewDetail(ctx context.Context, rawID string) (Review
 	}, nil
 }
 
-func parseTaskDetailID(raw string) (string, int32, bool) {
-	return parseTaskDetailIDWithPrefix(raw, riskpath.DefaultTaskPrefix)
-}
-
 func parseTaskDetailIDWithPrefix(raw, projectPrefix string) (string, int32, bool) {
 	ref := strings.TrimSpace(raw)
 	if ref == "" {

@@ -43,7 +43,7 @@ func registerActivityTimelineRoute(api huma.API, a *App) {
 		if a != nil {
 			db = a.db
 			br := branchesFor(a)
-			opts.TaskPrefix = br.LoadActivePolicy().EffectiveTaskPrefix()
+			opts.TaskPrefix = br.LoadActivePolicy().EffectiveTaskPrefix() //nolint:contextcheck // branches.Service.LoadActivePolicy takes no context
 			targetBranch := strings.TrimSpace(br.ActiveBranch())
 			if repo, ok := a.repos[a.project]; ok {
 				repoPath = repo.Path
