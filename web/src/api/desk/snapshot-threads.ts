@@ -1,17 +1,23 @@
-import { t } from "@/lib/i18n";
-import type { RiskLevel, TriageKind } from "@/data/mock-desk-types";
+import type {
+  DeskOobCommit,
+  RiskLevel,
+  TriageKind,
+} from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
+import { t } from "@/lib/i18n";
 import { summarizePlanOrText } from "@/lib/plan-rows";
 import { humanStateLabel } from "@/lib/stream-items";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
+import type { SnapshotContext } from "./snapshot";
 import {
   buildOobDiscrepancy,
   formatShortTime,
   mapResultRisk,
+  normalizeLetterProvenance,
+  type ProjectedProvenance,
   projectLetterProvenance,
   shortCommitRef,
 } from "./snapshot-provenance";
-import type { SnapshotContext } from "./snapshot";
 import type { DeskInboxItem, RawLetter } from "./types";
 
 const MAX_CLOSED_ARCHIVE_THREADS = 40;
@@ -117,9 +123,7 @@ function mapThreadItem(
     senderKind: primaryProj.senderKind,
     suggestedTaskId,
     auditFindings:
-      aggregatedAuditFindings.length > 0
-        ? aggregatedAuditFindings
-        : undefined,
+      aggregatedAuditFindings.length > 0 ? aggregatedAuditFindings : undefined,
     quarantined,
     supersededBy: task?.superseded_by ?? null,
     obsolete: Boolean(latest.obsolete),
@@ -150,7 +154,9 @@ function mapThreadItem(
           task?.closed_status || task?.state || latest.status,
           "Обсуждение",
         ),
-        time: pending ? t("snapshot.timeNow") : formatShortTime(latest.created_at),
+        time: pending
+          ? t("snapshot.timeNow")
+          : formatShortTime(latest.created_at),
         state: pending ? "current" : "done",
       },
     ],
@@ -256,38 +262,116 @@ function mapThreadProvenance(
   };
 }
 
+export interface MapThreadLetterOptions {
+  existing?: DeskThreadLetter;
+  oobCommit?: DeskOobCommit;
+  projected?: ProjectedProvenance;
+}
+
+export function mapThreadLetter(
+  rawLetter: RawLetter,
+  options: MapThreadLetterOptions = {},
+): DeskThreadLetter {
+  const { existing, oobCommit } = options;
+  const hasProvenance = rawLetter.provenance !== undefined;
+  const hasImported = rawLetter.imported !== undefined;
+  const imported = hasImported
+    ? Boolean(rawLetter.imported) || undefined
+    : existing?.imported;
+  const provenance = hasProvenance
+    ? normalizeLetterProvenance(rawLetter.provenance)
+    : existing?.provenance;
+
+  const projected =
+    options.projected ??
+    projectLetterProvenance(
+      {
+        ...rawLetter,
+        imported: imported ?? false,
+        provenance: hasProvenance
+          ? rawLetter.provenance
+          : (existing?.provenance ?? undefined),
+      },
+      oobCommit,
+    );
+
+  const senderKind = hasProvenance
+    ? projected.threadSenderKind
+    : (existing?.senderKind ?? projected.threadSenderKind);
+  const resetImportedEmailLabel =
+    !hasProvenance &&
+    hasImported &&
+    !imported &&
+    Boolean(existing?.imported) &&
+    existing?.channelLabel === "Email" &&
+    !existing?.provenance?.channel;
+  const channelLabel = hasProvenance
+    ? projected.channelLabel
+    : resetImportedEmailLabel
+      ? undefined
+      : (projected.channelLabel ?? existing?.channelLabel);
+  const suggestedTaskId = hasProvenance
+    ? projected.suggestedTaskId
+    : existing?.suggestedTaskId;
+  const auditFindings = hasProvenance
+    ? projected.auditFindings
+    : existing?.auditFindings;
+  const quarantined = hasProvenance
+    ? projected.quarantined || undefined
+    : projected.quarantined || existing?.quarantined || undefined;
+
+  return {
+    ...(existing?.fluffNote !== undefined
+      ? { fluffNote: existing.fluffNote }
+      : {}),
+    ...(existing?.discrepancy !== undefined
+      ? { discrepancy: existing.discrepancy }
+      : {}),
+    id: rawLetter.id,
+    parent:
+      rawLetter.parent !== undefined
+        ? rawLetter.parent
+        : (existing?.parent ?? null),
+    sender: rawLetter.sender || existing?.sender || "Vernier",
+    senderKind,
+    channelLabel,
+    title: rawLetter.title || existing?.title || "",
+    body: rawLetter.body || existing?.body || rawLetter.title || "",
+    createdAt: rawLetter.created_at || existing?.createdAt || "",
+    timeLabel: rawLetter.created_at
+      ? formatShortTime(rawLetter.created_at)
+      : (existing?.timeLabel ?? formatShortTime(undefined)),
+    status: rawLetter.status || existing?.status || "open",
+    private:
+      rawLetter.private !== undefined
+        ? Boolean(rawLetter.private)
+        : existing?.private,
+    imported,
+    obsolete:
+      rawLetter.obsolete !== undefined
+        ? Boolean(rawLetter.obsolete)
+        : Boolean(existing?.obsolete),
+    provenance,
+    suggestedTaskId,
+    auditFindings,
+    quarantined,
+    options:
+      rawLetter.options !== undefined ? rawLetter.options : existing?.options,
+    answer:
+      rawLetter.answer !== undefined ? rawLetter.answer : existing?.answer,
+    criterion:
+      rawLetter.criterion !== undefined
+        ? rawLetter.criterion
+        : (existing?.criterion ?? null),
+  };
+}
+
 function mapThreadLetters(
   letterProjs: ReturnType<typeof mapThreadProvenance>["letterProjs"],
 ): DeskThreadLetter[] {
-  return letterProjs.map(({ letter: l, proj }) => ({
-    id: l.id,
-    parent: l.parent ?? null,
-    sender: l.sender || "Vernier",
-    senderKind: proj.threadSenderKind,
-    channelLabel: proj.channelLabel,
-    title: l.title,
-    body: l.body || l.title,
-    createdAt: l.created_at,
-    timeLabel: formatShortTime(l.created_at),
-    status: l.status,
-    private: l.private,
-    imported: Boolean(l.imported) || undefined,
-    obsolete: Boolean(l.obsolete),
-    provenance: l.provenance
-      ? {
-          channel: l.provenance.channel ?? null,
-          sender_kind: l.provenance.sender_kind ?? null,
-          integrity: l.provenance.integrity ?? null,
-          confidentiality: l.provenance.confidentiality ?? null,
-        }
-      : undefined,
-    suggestedTaskId: proj.suggestedTaskId,
-    auditFindings: proj.auditFindings,
-    quarantined: proj.quarantined || undefined,
-    options: l.options,
-    answer: l.answer,
-    criterion: l.criterion ?? null,
-  }));
+  return letterProjs.map(({ letter, proj }) =>
+    mapThreadLetter(letter, { projected: proj }),
+  );
 }
 
 function mapThreadTaskContext(
