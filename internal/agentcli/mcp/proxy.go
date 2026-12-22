@@ -262,7 +262,7 @@ func (p *Proxy) writeHTTPResponse(ctx context.Context, res *http.Response, reqID
 
 func (p *Proxy) forwardSSEResponse(ctx context.Context, body io.Reader, reqID json.RawMessage, hasID bool, out io.Writer) error {
 	responded := false
-	for ev, err := range sse.Read(body, nil) {
+	for ev, err := range sse.Read(body, &sse.ReadConfig{MaxEventSize: maxResponseBytes}) {
 		if err != nil {
 			p.logf("mcp: sse stream error: %v", err)
 			if ctx.Err() != nil {
