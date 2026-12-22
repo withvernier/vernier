@@ -167,6 +167,13 @@ func (set pathSet) checkAllowed(name string) error {
 	return nil
 }
 
+func trimLeadingDotSlash(name string) string {
+	for strings.HasPrefix(name, "./") && len(name) > 2 {
+		name = name[2:]
+	}
+	return name
+}
+
 // CheckWritePaths checks every operand, including both names of a rename.
 func CheckWritePaths(root string, scope, paths []string) error {
 	if len(paths) == 0 {
@@ -190,6 +197,7 @@ func CheckWritePaths(root string, scope, paths []string) error {
 				return fmt.Errorf("путь %q вне рабочего дерева", raw)
 			}
 		}
+		name = trimLeadingDotSlash(name)
 		if err := allowed.checkAllowed(name); err != nil {
 			return err
 		}

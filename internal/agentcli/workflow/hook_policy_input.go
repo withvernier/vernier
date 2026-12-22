@@ -439,18 +439,36 @@ func ExtractHookCdDirs(workDir, command string) ([]string, bool) {
 	return dirs, true
 }
 
+func trimLeadingDotSlash(p string) string {
+	for strings.HasPrefix(p, "./") && len(p) > 2 {
+		p = p[2:]
+	}
+	return p
+}
+
 func PrepareCheckWritePathsForBoundRoot(workDir, boundRoot string, paths []string) []string {
 	out := make([]string, len(paths))
 	base := strings.TrimRight(workDir, string(filepath.Separator))
-	rootSlash := filepath.ToSlash(boundRoot)
+	cleanRoot := strings.TrimRight(boundRoot, string(filepath.Separator))
+	rootSlash := filepath.ToSlash(cleanRoot)
 	for i, raw := range paths {
 		p := raw
-		if !filepath.IsAbs(p) && base != "" {
-			p = base + string(filepath.Separator) + p
+		if !filepath.IsAbs(p) {
+			p = trimLeadingDotSlash(p)
+			if base != "" {
+				p = base + string(filepath.Separator) + p
+			}
 		}
-		if boundRoot != "" && filepath.IsAbs(p) && !strings.HasPrefix(filepath.ToSlash(p), rootSlash+"/") {
-			if rewritten, ok := rebasePrefixToBoundRoot(p, boundRoot); ok {
-				p = rewritten
+		if cleanRoot != "" && filepath.IsAbs(p) {
+			pSlash := filepath.ToSlash(p)
+			if rel, ok := strings.CutPrefix(pSlash, rootSlash+"/"); ok {
+				p = cleanRoot + string(filepath.Separator) + filepath.FromSlash(trimLeadingDotSlash(rel))
+			} else if rewritten, ok := rebasePrefixToBoundRoot(p, cleanRoot); ok {
+				if rel, ok := strings.CutPrefix(filepath.ToSlash(rewritten), rootSlash+"/"); ok {
+					p = cleanRoot + string(filepath.Separator) + filepath.FromSlash(trimLeadingDotSlash(rel))
+				} else {
+					p = rewritten
+				}
 			}
 		}
 		out[i] = p

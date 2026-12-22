@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -38,6 +39,7 @@ type PolicyInput struct {
 	Phase           Phase
 	Command         string
 	WorkDir         string
+	BoundRoot       string
 	AllowedPaths    []string
 	CoordinatorRole string
 }
@@ -179,7 +181,7 @@ func EvaluatePreToolPolicy(in PolicyInput) PolicyDecision {
 		return evaluateReadOnlyPhasePolicy(in.Phase, unwrapped)
 	}
 	// Invariant 4: Phase implement protects contract paths and enforces AllowedPaths write scope.
-	return evaluateImplementPhasePolicy(unwrapped, in.WorkDir, in.AllowedPaths)
+	return evaluateImplementPhasePolicy(unwrapped, in.WorkDir, in.BoundRoot, in.AllowedPaths)
 }
 
 func validatePolicyPhase(phase Phase) (PolicyDecision, bool) {
@@ -262,9 +264,112 @@ func evaluateReadOnlyPhasePolicy(phase Phase, unwrapped []ShellCommand) PolicyDe
 	return allow("read-only command allowed in " + string(phase) + " phase")
 }
 
-func evaluateImplementPhasePolicy(unwrapped []ShellCommand, workDir string, allowedPaths []string) PolicyDecision {
+type dirStackEntry struct {
+	dir     string
+	unknown bool
+}
+
+type shellDirState struct {
+	boundRoot, effectiveDir string
+	stack                   []dirStackEntry
+	unknown                 bool
+	savedSub                *shellDirState
+}
+
+func newShellDirState(workDir, boundRoot string) shellDirState {
+	wd, br := strings.TrimSpace(workDir), strings.TrimSpace(boundRoot)
+	if br == "" {
+		br = wd
+	} else if wd == "" {
+		wd = br
+	}
+	if br != "" {
+		br, wd = filepath.Clean(br), filepath.Clean(wd)
+	}
+	return shellDirState{boundRoot: br, effectiveDir: wd}
+}
+
+func (s *shellDirState) applyDirChange(args []string) {
+	base := path.Base(args[0])
+	if base == "popd" {
+		if len(args) > 1 || len(s.stack) == 0 {
+			s.unknown = true
+			return
+		}
+		top := s.stack[len(s.stack)-1]
+		s.stack, s.effectiveDir, s.unknown = s.stack[:len(s.stack)-1], top.dir, top.unknown
+		return
+	}
+	if base == "pushd" {
+		s.stack = append(s.stack, dirStackEntry{dir: s.effectiveDir, unknown: s.unknown})
+	}
+	var pos []string
+	endOpts := false
+	for _, a := range args[1:] {
+		if !endOpts && a == "--" {
+			endOpts = true
+		} else if !endOpts && len(a) > 1 && (a[0] == '-' || a[0] == '+') {
+			if a != "-L" && a != "-P" && a != "-e" && a != "-@" {
+				s.unknown = true
+				return
+			}
+		} else {
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 || pos[0] == "-" {
+		s.unknown = true
+		return
+	}
+	s.cdTo(pos[0])
+}
+
+func (s *shellDirState) cdTo(target string) {
+	norm := NormalizeTokenPath(strings.TrimSpace(target))
+	if norm == "" || norm == "~" || strings.HasPrefix(norm, "~/") || strings.ContainsAny(norm, "$`\x00") {
+		s.unknown = true
+		return
+	}
+	if strings.HasPrefix(norm, "/") {
+		s.effectiveDir, s.unknown = filepath.Clean(norm), false
+		return
+	}
+	if s.unknown {
+		return
+	}
+	if s.boundRoot != "" {
+		s.effectiveDir = filepath.Clean(filepath.Join(s.effectiveDir, filepath.FromSlash(norm)))
+		return
+	}
+	if joined := path.Clean(path.Join(s.effectiveDir, norm)); joined == "." {
+		s.effectiveDir = ""
+	} else {
+		s.effectiveDir = joined
+	}
+}
+
+func evaluateImplementPhasePolicy(unwrapped []ShellCommand, workDir, boundRoot string, allowedPaths []string) PolicyDecision {
+	dirState := newShellDirState(workDir, boundRoot)
 	for _, cmd := range unwrapped {
-		if dec, denied := checkImplementWrites(cmd, workDir, allowedPaths); denied {
+		if !cmd.HasSubshell && dirState.savedSub != nil {
+			dirState = *dirState.savedSub
+		}
+		if len(cmd.Args) > 0 && (path.Base(cmd.Args[0]) == "cd" || path.Base(cmd.Args[0]) == "pushd" || path.Base(cmd.Args[0]) == "popd") {
+			if len(cmd.Redirections) > 0 {
+				if dec, denied := checkImplementWrites(cmd, dirState, allowedPaths); denied {
+					return dec
+				}
+			}
+			if cmd.HasSubshell && dirState.savedSub == nil {
+				snap := dirState
+				snap.savedSub = nil
+				snap.stack = append([]dirStackEntry(nil), dirState.stack...)
+				dirState.savedSub = &snap
+			}
+			dirState.applyDirChange(cmd.Args)
+			continue
+		}
+		if dec, denied := checkImplementWrites(cmd, dirState, allowedPaths); denied {
 			return dec
 		}
 	}
