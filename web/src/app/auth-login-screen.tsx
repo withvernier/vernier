@@ -1,11 +1,11 @@
-import { KeyRound, LogIn, RefreshCw, Server, ShieldAlert } from "lucide-react";
+import { KeyRound, Loader2, LogIn, RefreshCw, Server, ShieldAlert } from "lucide-react";
 import * as React from "react";
 import {
   clearAuthRequired,
+  exchangeTokenForSession,
   getDeskBaseUrl,
   resolveDeskUrl,
   setDeskBaseUrl,
-  setSessionAuthToken,
   type AuthRequiredDetail,
 } from "@/api/desk/auth-session";
 import type { AuthProviderInfo, ServerCapabilities } from "@/api/desk/capabilities";
@@ -22,19 +22,20 @@ export interface AuthLoginScreenProps {
 
 export function buildProviderLoginUrl(
   provider: AuthProviderInfo,
-  returnTo?: string,
+  redirectTarget?: string,
 ): string {
-  const baseTarget =
+  const rawBase =
     provider.login_url?.trim() ||
-    resolveDeskUrl(`/api/auth/login/${encodeURIComponent(provider.id)}`);
-  const targetReturn =
-    returnTo ??
+    `/api/auth/login/${encodeURIComponent(provider.id)}`;
+  const baseTarget = resolveDeskUrl(rawBase);
+  const targetRedirect =
+    redirectTarget ??
     (typeof window !== "undefined"
       ? `${window.location.pathname}${window.location.search}${window.location.hash}`
       : "/");
-  if (!targetReturn || baseTarget.includes("return_to=")) return baseTarget;
+  if (!targetRedirect || /[?&]redirect=/.test(baseTarget)) return baseTarget;
   const separator = baseTarget.includes("?") ? "&" : "?";
-  return `${baseTarget}${separator}return_to=${encodeURIComponent(targetReturn)}`;
+  return `${baseTarget}${separator}redirect=${encodeURIComponent(targetRedirect)}`;
 }
 
 function AuthTokenLoginForm({
@@ -45,19 +46,31 @@ function AuthTokenLoginForm({
   onAuthenticated: () => void;
 }) {
   const [token, setToken] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = token.trim();
-    if (!cleaned) return;
-    setSessionAuthToken(cleaned);
-    clearAuthRequired();
-    onAuthenticated();
+    if (!cleaned || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const result = await exchangeTokenForSession(cleaned);
+      if (!result.ok) {
+        setError(result.detail);
+        return;
+      }
+      setToken("");
+      onAuthenticated();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <form
-      onSubmit={handleSubmit}
+      onSubmit={(e) => void handleSubmit(e)}
       data-auth-token-form="true"
       className="space-y-2 border-t border-border-subtle pt-4"
     >
@@ -73,7 +86,11 @@ function AuthTokenLoginForm({
           type="password"
           autoComplete="off"
           value={token}
-          onChange={(e) => setToken(e.target.value)}
+          disabled={submitting}
+          onChange={(e) => {
+            setToken(e.target.value);
+            if (error) setError(null);
+          }}
           placeholder="vrn_pat_..."
           className="h-8 flex-1 font-mono text-[12px]"
         />
@@ -82,12 +99,25 @@ function AuthTokenLoginForm({
           variant={hasProviders ? "outline" : "primary"}
           size="sm"
           data-auth-token-submit="true"
-          disabled={!token.trim()}
+          disabled={!token.trim() || submitting}
         >
-          <KeyRound className="size-3.5" />
+          {submitting ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <KeyRound className="size-3.5" />
+          )}
           <span>Войти</span>
         </Button>
       </div>
+      {error && (
+        <p
+          role="alert"
+          data-auth-token-error="true"
+          className="rounded-lg border border-danger-border/75 bg-danger-bg/45 px-2.5 py-1.5 text-[11px] text-danger-fg break-words"
+        >
+          {error}
+        </p>
+      )}
     </form>
   );
 }

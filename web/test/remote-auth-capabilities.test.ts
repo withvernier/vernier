@@ -4,6 +4,8 @@ import {
   AUTH_REQUIRED_EVENT,
   clearAuthRequired,
   detectProjectBasePath,
+  exchangeTokenForSession,
+  getSessionAuthToken,
   isAuthRequired,
   notifyAuthRequired,
   probeAuthSession,
@@ -18,6 +20,8 @@ import {
   fetchCurrentUser,
   fetchServerCapabilities,
   LOCAL_DEFAULT_CAPABILITIES,
+  normalizeCapabilities,
+  normalizeCurrentUser,
   resetCapabilitiesAndUserForTests,
   resolveCurrentActorSender,
   setCurrentUserSnapshot,
@@ -245,6 +249,138 @@ describe("capabilities, current user profile, and actor attribution", () => {
     });
     expect(hist.actorId).toBe("usr:42");
     expect(hist.actorName).toBe("Елена Смирнова");
+  });
+
+  it("parses auth_providers as string[] and AuthProviderInfo[], plus token_login_enabled, can_manage_rag, project_prefix, and git_email", () => {
+    const fromStrings = normalizeCapabilities({
+      mode: "remote",
+      auth_required: true,
+      auth_providers: ["github", "gitlab", "gitea", "github"],
+      can_admin: false,
+      can_manage_rag: true,
+      token_login_enabled: false,
+      project_prefix: "/p/alpha",
+    });
+    expect(fromStrings.auth_providers).toEqual([
+      { id: "github", name: "GitHub", login_url: "/api/auth/login/github" },
+      { id: "gitlab", name: "GitLab", login_url: "/api/auth/login/gitlab" },
+      { id: "gitea", name: "Gitea", login_url: "/api/auth/login/gitea" },
+    ]);
+    expect(fromStrings.can_manage_rag).toBe(true);
+    expect(fromStrings.token_login_enabled).toBe(false);
+    expect(fromStrings.project_prefix).toBe("/p/alpha");
+
+    const fromObjects = normalizeCapabilities({
+      mode: "remote",
+      auth_providers: [
+        { id: "github", name: "GitHub Enterprise", login_url: "/p/core/api/auth/login/github" },
+        { id: "gitea" },
+      ],
+    });
+    expect(fromObjects.auth_providers).toEqual([
+      { id: "github", name: "GitHub Enterprise", login_url: "/p/core/api/auth/login/github" },
+      { id: "gitea", name: "Gitea" },
+    ]);
+    expect(fromObjects.token_login_enabled).toBe(true);
+    expect(fromObjects.can_manage_rag).toBe(false);
+
+    const localFallback = normalizeCapabilities({ mode: "local" });
+    expect(localFallback.token_login_enabled).toBe(false);
+    expect(localFallback.can_manage_rag).toBe(true);
+    expect(localFallback.project_prefix).toBeUndefined();
+
+    const userFromGo = normalizeCurrentUser({
+      authenticated: true,
+      actor_id: "usr:0195",
+      display_name: "Елена Смирнова",
+      git_name: "Elena Smirnova",
+      git_email: "elena@example.com",
+      login: "esmirnova",
+      provider: "github",
+      role: "admin",
+      mode: "remote",
+    });
+    expect(userFromGo).toEqual({
+      authenticated: true,
+      actor_id: "usr:0195",
+      display_name: "Елена Смирнова",
+      email: "elena@example.com",
+      git_name: "Elena Smirnova",
+      git_email: "elena@example.com",
+      avatar_url: undefined,
+      login: "esmirnova",
+      provider: "github",
+      role: "admin",
+      mode: "remote",
+    });
+  });
+
+  it("exchanges PAT via POST /api/auth/session for HttpOnly cookie and gracefully falls back on 404 to Bearer + /api/auth/me", async () => {
+    const calls: Array<{ url: string; method?: string; auth: string | null; desk: string | null; creds?: RequestCredentials }> = [];
+    notifyAuthRequired({ status: 401 });
+    setSessionAuthToken("stale_token");
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        auth: headers.get("Authorization"),
+        desk: headers.get("X-VRN-Desk"),
+        creds: init?.credentials,
+      });
+      return Response.json({ ok: true }, { status: 200 });
+    }) as typeof fetch;
+
+    const cookieResult = await exchangeTokenForSession("vrn_pat_demo1");
+    expect(cookieResult).toEqual({ ok: true, mode: "cookie" });
+    expect(calls).toEqual([
+      {
+        url: "/api/auth/session",
+        method: "POST",
+        auth: "Bearer vrn_pat_demo1",
+        desk: "1",
+        creds: "same-origin",
+      },
+    ]);
+    expect(getSessionAuthToken()).toBe("");
+    expect(isAuthRequired()).toBe(false);
+
+    // Legacy server returning 404 on POST /api/auth/session -> fallback to GET /api/auth/me + sessionStorage Bearer
+    calls.length = 0;
+    notifyAuthRequired({ status: 401 });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        method: init?.method,
+        auth: headers.get("Authorization"),
+        desk: headers.get("X-VRN-Desk"),
+        creds: init?.credentials,
+      });
+      if (url === "/api/auth/session") {
+        return new Response("Not Found", { status: 404 });
+      }
+      return Response.json({ authenticated: true, actor_id: "usr:1" }, { status: 200 });
+    }) as typeof fetch;
+
+    const bearerResult = await exchangeTokenForSession("vrn_pat_legacy");
+    expect(bearerResult).toEqual({ ok: true, mode: "bearer" });
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/auth/session",
+      "GET /api/auth/me",
+    ]);
+    expect(getSessionAuthToken()).toBe("vrn_pat_legacy");
+    expect(isAuthRequired()).toBe(false);
+
+    // Invalid token -> rejected without saving
+    setSessionAuthToken(null);
+    globalThis.fetch = (async () =>
+      Response.json({ detail: "Неверный токен" }, { status: 401 })) as typeof fetch;
+    const failed = await exchangeTokenForSession("vrn_pat_bad");
+    expect(failed).toEqual({ ok: false, status: 401, detail: "Неверный токен" });
+    expect(getSessionAuthToken()).toBe("");
   });
 });
 

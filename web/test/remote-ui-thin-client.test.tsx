@@ -38,9 +38,9 @@ describe("Remote thin-client UI adaptation by server capabilities", () => {
       auth_required: true,
       token_login_enabled: true,
       auth_providers: [
-        { id: "github", name: "GitHub" },
+        "github",
         { id: "gitlab", name: "GitLab", login_url: "/p/core/api/auth/login/gitlab" },
-        { id: "gitea", name: "Gitea" },
+        "gitea",
       ],
     });
     const loginHtml = renderToStaticMarkup(
@@ -55,11 +55,18 @@ describe("Remote thin-client UI adaptation by server capabilities", () => {
     expect(loginHtml).toContain('data-auth-provider="github"');
     expect(loginHtml).toContain('data-auth-provider="gitlab"');
     expect(loginHtml).toContain('data-auth-provider="gitea"');
+    expect(loginHtml).toContain("Войти через GitHub");
     expect(loginHtml).toContain('data-auth-token-form="true"');
     expect(loginHtml).toContain("session expired");
     expect(buildProviderLoginUrl({ id: "github", name: "GitHub" }, "/p/core/")).toBe(
-      "/api/auth/login/github?return_to=%2Fp%2Fcore%2F",
+      "/api/auth/login/github?redirect=%2Fp%2Fcore%2F",
     );
+    expect(
+      buildProviderLoginUrl(
+        { id: "gitlab", name: "GitLab", login_url: "/p/core/api/auth/login/gitlab" },
+        "/p/core/tasks",
+      ),
+    ).toBe("/p/core/api/auth/login/gitlab?redirect=%2Fp%2Fcore%2Ftasks");
 
     const badgeHtml = renderToStaticMarkup(
       React.createElement(UserAccountBadge, {
@@ -69,6 +76,8 @@ describe("Remote thin-client UI adaptation by server capabilities", () => {
           actor_id: "usr:1",
           display_name: "Елена Смирнова",
           login: "esmirnova",
+          git_email: "elena@example.com",
+          provider: "github",
           role: "maintainer",
         },
       }),

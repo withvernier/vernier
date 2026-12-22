@@ -25,6 +25,7 @@ import {
 } from "./chat-settings-drawer";
 import { AutonomyAxesControl } from "./control-level-switcher";
 import { CoordinatorLimitsEditor } from "./coordinator-runners-panel";
+import { SettingsAuthTokensSection } from "./settings-auth-tokens-section";
 import { SettingsBackupSection } from "./settings-backup-section";
 import { normalizeRunners } from "./types";
 import { useCoordinatorUIStore } from "./ui-store";
@@ -117,6 +118,8 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
           />
         )}
       </div>
+
+      <SettingsAuthTokensSection enabled={enabled} />
 
       <SettingsBackupSection enabled={enabled} />
     </div>
