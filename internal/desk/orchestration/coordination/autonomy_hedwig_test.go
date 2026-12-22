@@ -1,6 +1,7 @@
 package coordination_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -358,22 +359,27 @@ func setupA4DriftTask(t *testing.T, f *mergeFixture, title, branch, baseRef, rel
 	return subReq, sha
 }
 
-func waitForPendingVetoID(t *testing.T, f *mergeFixture, reqID int64) int64 {
+func waitForPendingVetoEntry(t *testing.T, f *mergeFixture, reqID int64) coordination.AutonomyAuditEntry {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		for _, m := range getAutonomyStatus(t, f).PendingMerges {
 			if m.RequestID == reqID && m.Status == "veto_pending" {
-				return m.ID
+				return m
 			}
 		}
 	}
 	t.Fatalf("expected veto_pending entry for req %d", reqID)
-	return 0
+	return coordination.AutonomyAuditEntry{}
+}
+
+func waitForPendingVetoID(t *testing.T, f *mergeFixture, reqID int64) int64 {
+	t.Helper()
+	return waitForPendingVetoEntry(t, f, reqID).ID
 }
 
 func waitForDriftedVeto(t *testing.T, f *mergeFixture, id int64) bool {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
 		for _, m := range getAutonomyStatus(t, f).RecentMerges {
 			if m.ID == id && m.Status == "vetoed" && strings.Contains(m.Reason, "Состав коммитов изменился") {
 				return true
@@ -381,4 +387,140 @@ func waitForDriftedVeto(t *testing.T, f *mergeFixture, id int64) bool {
 		}
 	}
 	return false
+}
+
+func waitForRescheduledPendingVeto(t *testing.T, f *mergeFixture, origID int64) coordination.AutonomyAuditEntry {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		for _, m := range getAutonomyStatus(t, f).PendingMerges {
+			if m.ID != origID && m.Status == "veto_pending" {
+				return m
+			}
+		}
+	}
+	st := getAutonomyStatus(t, f)
+	t.Fatalf("expected rescheduled veto_pending entry (id != %d), pending=%+v recent=%+v", origID, st.PendingMerges, st.RecentMerges)
+	return coordination.AutonomyAuditEntry{}
+}
+
+func setChiefEnabledForTest(t *testing.T, f *mergeFixture, enabled bool) {
+	t.Helper()
+	q := dbgen.New(f.app.db)
+	if err := q.CoordinatorEnsureSettings(t.Context()); err != nil {
+		t.Fatalf("ensure coordinator settings: %v", err)
+	}
+	if _, err := q.CoordinatorChiefUpdateSettings(t.Context(), dbgen.CoordinatorChiefUpdateSettingsParams{
+		ChiefEnabled: enabled, ChiefProfile: "claude", IntakeProfile: "claude",
+		CoalesceWindowMs: 3000, MaxTurnsPerSession: 20, InterventionBudgetPct: 15,
+	}); err != nil {
+		t.Fatalf("set chief_enabled=%v: %v", enabled, err)
+	}
+}
+
+func decodeAutonomyGateSnapshot(t *testing.T, raw json.RawMessage) coordination.AutonomyGateSnapshot {
+	t.Helper()
+	var snap coordination.AutonomyGateSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("decode gate_snapshot: %v (raw=%s)", err, string(raw))
+	}
+	return snap
+}
+
+func vetoPendingMergeAPI(t *testing.T, f *mergeFixture, id int64, reason string) coordination.AutonomyAuditEntry {
+	t.Helper()
+	rec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/veto", coordination.CoordinatorAutonomyActionRequest{
+		ID: id, Reason: reason,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/coordinator/autonomy/veto #%d HTTP %d: %s", id, rec.Code, rec.Body.String())
+	}
+	var out coordination.AutonomyAuditEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode veto response: %v", err)
+	}
+	return out
+}
+
+func setupA4VetoCommitSetDrift(t *testing.T) (*mergeFixture, string, coordination.AutonomyAuditEntry, int64, string, string) {
+	t.Helper()
+	f := newMergeFixture(t)
+	repo := f.app.repos[f.app.project]
+	mainBefore := f.git("rev-parse", "main")
+
+	// Pre-create and approve task B's plan before opening A's veto window so adding commit B is fast.
+	setChiefEnabledForTest(t, f, true)
+	tidB := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Veto drift B"}, 200)
+	f.read(t)
+	planB := postActionRes(t, f, Command{
+		Action: "plan", Task: tidB,
+		Rows: []Criteria{{Text: "Veto drift B", Paths: []string{"docs/drift-b.md"}, RequiredChecks: []string{"unit"}}},
+	})
+	postActionRes(t, f, Command{Action: "approve", ID: planB.Request, Body: "ok"})
+
+	// Open A's veto window with a comfortable margin so commit B lands strictly before expiration.
+	setChiefEnabledForTest(t, f, false)
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(4),
+	})
+	subReqA, shaA := setupA4DriftTask(t, f, "Veto drift A", "feat/drift", "main", "docs/drift-a.md", "# A\n")
+	first := waitForPendingVetoEntry(t, f, subReqA)
+	if first.VetoUntil == nil || first.CommitSha != shaA {
+		t.Fatalf("unexpected initial veto_pending entry: %+v (want sha=%s)", first, shaA)
+	}
+	firstSnap := decodeAutonomyGateSnapshot(t, first.GateSnapshot)
+	if firstSnap.PlannedHeadSHA != shaA || !slices.Equal(firstSnap.PlannedCommits, []string{shaA}) {
+		t.Fatalf("unexpected initial planned scope: head=%q commits=%v want [%s]", firstSnap.PlannedHeadSHA, firstSnap.PlannedCommits, shaA)
+	}
+
+	// Keep chief_enabled=true while submitting/approving B so B's submit does not spawn a competing A4 queue;
+	// the only source of a new veto_pending entry must be drift rescheduling when first expires.
+	setChiefEnabledForTest(t, f, true)
+	subReqB, shaB := submitGreenPartCoord(t, f, tidB, "feat/drift", shaA, "docs/drift-b.md", "# B\n")
+	postActionRes(t, f, Command{Action: "approve", ID: subReqB, Body: "ok"})
+	setChiefEnabledForTest(t, f, false)
+	if shaB == "" || shaB == shaA {
+		t.Fatalf("expected distinct commit B on feat/drift, got shaB=%q shaA=%q", shaB, shaA)
+	}
+
+	// Synchronization barrier: verify first veto window is still active after commit B is ready.
+	stBeforeExpiry := getAutonomyStatus(t, f)
+	if len(stBeforeExpiry.PendingMerges) != 1 || stBeforeExpiry.PendingMerges[0].ID != first.ID || stBeforeExpiry.PendingMerges[0].Status != "veto_pending" {
+		t.Fatalf("expected only original veto #%d still pending after adding B, got pending=%+v recent=%+v", first.ID, stBeforeExpiry.PendingMerges, stBeforeExpiry.RecentMerges)
+	}
+	if head := f.git("rev-parse", "main"); head != mainBefore {
+		t.Fatalf("main must not advance before first veto expires: got %s want %s", head, mainBefore)
+	}
+
+	// Give the rescheduled entry a wide veto window so we can inspect and explicitly cancel it without races.
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(15),
+	})
+	return f, mainBefore, first, subReqB, shaA, shaB
+}
+
+func assertRescheduledDriftVeto(
+	t *testing.T, f *mergeFixture, mainBefore string,
+	first, second coordination.AutonomyAuditEntry,
+	subReqB int64, shaA, shaB string,
+) {
+	t.Helper()
+	if second.ID == first.ID || second.Status != "veto_pending" {
+		t.Fatalf("expected distinct rescheduled veto_pending entry, got %+v (orig=%d)", second, first.ID)
+	}
+	if second.RequestID != subReqB || second.CommitSha != shaB || second.SourceBranch != "feat/drift" || second.TargetBranch != "main" {
+		t.Fatalf("unexpected rescheduled entry metadata: %+v (want req=%d sha=%s feat/drift->main)", second, subReqB, shaB)
+	}
+	if second.VetoUntil == nil || !second.VetoUntil.After(*first.VetoUntil) {
+		t.Fatalf("expected rescheduled veto_until after original %v, got %v", first.VetoUntil, second.VetoUntil)
+	}
+	wantCommits := []string{shaA, shaB}
+	slices.Sort(wantCommits)
+	secondSnap := decodeAutonomyGateSnapshot(t, second.GateSnapshot)
+	if secondSnap.PlannedHeadSHA != shaB || secondSnap.PlannedTargetHead != mainBefore || !slices.Equal(secondSnap.PlannedCommits, wantCommits) {
+		t.Fatalf("unexpected rescheduled planned scope: head=%q target=%q commits=%v want head=%q target=%q commits=%v",
+			secondSnap.PlannedHeadSHA, secondSnap.PlannedTargetHead, secondSnap.PlannedCommits, shaB, mainBefore, wantCommits)
+	}
+	if head := f.git("rev-parse", "main"); head != mainBefore {
+		t.Fatalf("main must not advance while rescheduled veto #%d is pending: got %s want %s", second.ID, head, mainBefore)
+	}
 }
