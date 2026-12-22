@@ -69,6 +69,11 @@ func (h *pipeHarness) closeServer() {
 	_ = h.srvIn.Close()
 }
 
+func (h *pipeHarness) closeAll() {
+	_ = h.client.Close()
+	h.closeServer()
+}
+
 func readServerMessage(t *testing.T, sc *bufio.Scanner) rawMessage {
 	t.Helper()
 	if !sc.Scan() {
@@ -287,8 +292,7 @@ func TestClientPermissionFailClosedByDefault(t *testing.T) {
 	}()
 
 	<-srvDone
-	_ = h.client.Close()
-	h.closeServer()
+	h.closeAll()
 	assertNoGoroutineLeak(t, before)
 }
 
@@ -333,8 +337,7 @@ func TestClientPermissionHandlerErrorAndEmptyOutcome(t *testing.T) {
 	}()
 
 	<-srvDone
-	_ = h.client.Close()
-	h.closeServer()
+	h.closeAll()
 	assertNoGoroutineLeak(t, before)
 }
 
@@ -353,57 +356,68 @@ func decodePromptSessionID(t *testing.T, msg rawMessage) string {
 
 func promptResponseForSession(t *testing.T, id json.RawMessage, sessionID string) map[string]any {
 	t.Helper()
+	resp := map[string]any{"jsonrpc": JSONRPCVersion, "id": id}
 	switch sessionID {
 	case "s1":
-		return map[string]any{
-			"jsonrpc": JSONRPCVersion,
-			"id":      id,
-			"result":  PromptResult{StopReason: "ok-first"},
-		}
+		resp["result"] = PromptResult{StopReason: "ok-first"}
 	case "s2":
-		return map[string]any{
-			"jsonrpc": JSONRPCVersion,
-			"id":      id,
-			"error":   &RPCError{Code: ErrCodeInvalidParams, Message: "bad prompt"},
-		}
+		resp["error"] = &RPCError{Code: ErrCodeInvalidParams, Message: "bad prompt"}
 	default:
 		t.Errorf("unexpected prompt sessionID %q", sessionID)
-		return map[string]any{
-			"jsonrpc": JSONRPCVersion,
-			"id":      id,
-			"error":   &RPCError{Code: ErrCodeInvalidParams, Message: "unexpected session"},
-		}
+		resp["error"] = &RPCError{Code: ErrCodeInvalidParams, Message: "unexpected session"}
+	}
+	return resp
+}
+
+func awaitFirstPrompt(ctx context.Context, firstRead, firstDone, srvDone <-chan struct{}) string {
+	select {
+	case <-firstRead:
+		return "read"
+	case <-firstDone:
+		return "early_exit"
+	case <-srvDone:
+		return "server_exit"
+	case <-ctx.Done():
+		return "timeout"
+	}
+}
+
+func waitServerDone(t *testing.T, ctx context.Context, h *pipeHarness, srvDone <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-srvDone:
+	case <-ctx.Done():
+		h.closeAll()
+		<-srvDone
+		t.Fatalf("timed out waiting for server exit: %v", ctx.Err())
 	}
 }
 
 func runCancelConcurrentAndRPCErrorCase(t *testing.T, firstSession string) {
 	before := runtime.NumGoroutine()
 	h := newPipeHarness()
-
-	firstRead := make(chan struct{})
-	srvDone := make(chan struct{})
+	t.Cleanup(h.closeAll)
+	firstRead, firstDone, srvDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(srvDone)
 		sc := bufio.NewScanner(h.srvIn)
-
-		// Read both concurrent prompt calls; release the second caller only after req1 is read.
-		req1 := readServerMessage(t, sc)
+		if !sc.Scan() {
+			return
+		}
+		var req1 rawMessage
+		if err := json.Unmarshal(sc.Bytes(), &req1); err != nil {
+			t.Errorf("unmarshal client frame %q: %v", sc.Text(), err)
+			return
+		}
 		sid1 := decodePromptSessionID(t, req1)
 		close(firstRead)
-
 		req2 := readServerMessage(t, sc)
 		sid2 := decodePromptSessionID(t, req2)
-
-		seen := map[string]bool{sid1: true, sid2: true}
-		if sid1 != firstSession || !seen["s1"] || !seen["s2"] {
+		if sid1 != firstSession || (sid1 != "s1" && sid2 != "s1") || (sid1 != "s2" && sid2 != "s2") {
 			t.Errorf("expected %s first with both s1 and s2, got req1=%q req2=%q", firstSession, sid1, sid2)
 		}
-
-		// Respond in reverse receipt order (req2 then req1), binding each outcome to SessionID.
 		h.writeServer(t, promptResponseForSession(t, req2.ID, sid2))
 		h.writeServer(t, promptResponseForSession(t, req1.ID, sid1))
-
-		// Read cancel notification
 		cancelNotif := readServerMessage(t, sc)
 		if cancelNotif.Method != MethodSessionCancel || hasNonNullID(cancelNotif.ID) {
 			t.Errorf("expected session/cancel notification, got %+v", cancelNotif)
@@ -416,12 +430,9 @@ func runCancelConcurrentAndRPCErrorCase(t *testing.T, firstSession string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
 	var wg sync.WaitGroup
-	var (
-		res1       PromptResult
-		err1, err2 error
-	)
+	var res1 PromptResult
+	var err1, err2 error
 	launchS1 := func() {
 		defer wg.Done()
 		res1, err1 = h.client.Prompt(ctx, PromptParams{SessionID: "s1", Prompt: []ContentBlock{TextBlock("first")}})
@@ -434,21 +445,20 @@ func runCancelConcurrentAndRPCErrorCase(t *testing.T, firstSession string) {
 	if firstSession == "s2" {
 		firstFn, secondFn = launchS2, launchS1
 	}
-
 	wg.Add(1)
-	go firstFn()
-	select {
-	case <-firstRead:
-	case <-srvDone:
-		_ = h.client.Close()
-		h.closeServer()
+	go func() {
+		defer close(firstDone)
+		firstFn()
+	}()
+	if state := awaitFirstPrompt(ctx, firstRead, firstDone, srvDone); state != "read" {
+		h.closeAll()
 		wg.Wait()
-		t.Fatal("server exited before reading first prompt request")
+		<-srvDone
+		t.Fatalf("first prompt did not reach server (%s): err1=%v err2=%v ctx=%v", state, err1, err2, ctx.Err())
 	}
 	wg.Add(1)
 	go secondFn()
 	wg.Wait()
-
 	if err1 != nil || res1.StopReason != "ok-first" {
 		t.Fatalf("s1 expected ok-first, got res=%+v err=%v", res1, err1)
 	}
@@ -456,24 +466,50 @@ func runCancelConcurrentAndRPCErrorCase(t *testing.T, firstSession string) {
 	if !errors.As(err2, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams {
 		t.Fatalf("s2 expected RPCError -32602, got %v", err2)
 	}
-
 	if err := h.client.Cancel(ctx, "sess-cancel"); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
+	waitServerDone(t, ctx, h, srvDone)
+	h.closeAll()
+	assertNoGoroutineLeak(t, before)
+}
 
-	<-srvDone
-	_ = h.client.Close()
-	h.closeServer()
+func runEarlyPromptValidationErrorCase(t *testing.T) {
+	before := runtime.NumGoroutine()
+	h := newPipeHarness()
+	t.Cleanup(h.closeAll)
+	firstRead, firstDone, srvDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		if bufio.NewScanner(h.srvIn).Scan() {
+			close(firstRead)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	var promptErr error
+	go func() {
+		defer close(firstDone)
+		_, promptErr = h.client.Prompt(ctx, PromptParams{SessionID: "", Prompt: []ContentBlock{TextBlock("bad")}})
+	}()
+	state := awaitFirstPrompt(ctx, firstRead, firstDone, srvDone)
+	h.closeAll()
+	<-firstDone
+	waitServerDone(t, ctx, h, srvDone)
+	if state != "early_exit" || promptErr == nil || !strings.Contains(promptErr.Error(), "sessionId is required") {
+		t.Fatalf("expected early_exit with sessionId validation error, got state=%s err=%v", state, promptErr)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("early validation error took %v, expected < 500ms", elapsed)
+	}
 	assertNoGoroutineLeak(t, before)
 }
 
 func TestClientCancelConcurrentAndRPCError(t *testing.T) {
-	t.Run("s1_first", func(t *testing.T) {
-		runCancelConcurrentAndRPCErrorCase(t, "s1")
-	})
-	t.Run("s2_first", func(t *testing.T) {
-		runCancelConcurrentAndRPCErrorCase(t, "s2")
-	})
+	t.Run("s1_first", func(t *testing.T) { runCancelConcurrentAndRPCErrorCase(t, "s1") })
+	t.Run("s2_first", func(t *testing.T) { runCancelConcurrentAndRPCErrorCase(t, "s2") })
+	t.Run("early_validation_error", runEarlyPromptValidationErrorCase)
 }
 
 func TestClientOversizedFrameAndBrokenPipe(t *testing.T) {
@@ -508,8 +544,7 @@ func TestClientOversizedFrameAndBrokenPipe(t *testing.T) {
 		if !errors.Is(err, ErrFrameTooLarge) {
 			t.Fatalf("expected ErrFrameTooLarge, got %v", err)
 		}
-		_ = h.client.Close()
-		h.closeServer()
+		h.closeAll()
 		<-srvDone
 
 		readErrMu.Lock()
@@ -539,8 +574,7 @@ func TestClientOversizedFrameAndBrokenPipe(t *testing.T) {
 		if !errors.Is(err, ErrTransportClosed) {
 			t.Fatalf("expected ErrTransportClosed on EOF, got %v", err)
 		}
-		_ = h.client.Close()
-		h.closeServer()
+		h.closeAll()
 		<-srvDone
 		assertNoGoroutineLeak(t, before)
 	})
