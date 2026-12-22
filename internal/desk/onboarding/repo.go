@@ -18,8 +18,15 @@ const (
 	onboardingShadowBegin = "# >>> vernier shadow >>>"
 	onboardingShadowEnd   = "# <<< vernier shadow <<<"
 
-	onboardingGitHookBegin = "# BEGIN vernier managed hook"
-	onboardingGitHookEnd   = "# END vernier managed hook"
+	onboardingGitHookBegin      = "# BEGIN vernier managed hook"
+	onboardingGitHookEnd        = "# END vernier managed hook"
+	onboardingPrePushStdinBegin = "# BEGIN vernier managed pre-push stdin"
+	onboardingPrePushStdinEnd   = "# END vernier managed pre-push stdin"
+
+	onboardingPrePushStdinBlock = onboardingPrePushStdinBegin + "\n_vrn_pre_push_stdin=\"\"\nif [ ! -t 0 ]; then\n" +
+		"  _vrn_pre_push_stdin=\"$(mktemp \"${TMPDIR:-/tmp}/vrn-pre-push.XXXXXX\")\" || exit 1\n" +
+		"  trap 'rm -f \"$_vrn_pre_push_stdin\"' EXIT HUP INT TERM\n" +
+		"  cat > \"$_vrn_pre_push_stdin\"\n  exec < \"$_vrn_pre_push_stdin\"\nfi\n" + onboardingPrePushStdinEnd
 
 	onboardingDefaultOpenSpecConfig = `schema: spec-driven
 
@@ -458,8 +465,7 @@ func planOrMergeOnboardingGitHook(hooksDir, hookName, event string, dryRun bool)
 	if err != nil {
 		return OnboardingInitAction{}, err
 	}
-	block := fmt.Sprintf("%s\nif command -v vrn >/dev/null 2>&1; then\n  vrn hook --harness git --event %s || exit $?\nelif [ -x ./bin/vrn ]; then\n  ./bin/vrn hook --harness git --event %s || exit $?\nfi\n%s",
-		onboardingGitHookBegin, event, event, onboardingGitHookEnd)
+	block := onboardingManagedGitHookBlock(event)
 
 	info, err := os.Lstat(full)
 	existed := true
@@ -482,7 +488,11 @@ func planOrMergeOnboardingGitHook(hooksDir, hookName, event string, dryRun bool)
 	if !existed {
 		updated = "#!/bin/sh\n" + block + "\n"
 	} else {
-		updated = mergeMarkedBlock(string(existing), true, onboardingGitHookBegin, onboardingGitHookEnd, block)
+		updated = string(existing)
+		if event == "pre_push" && isPOSIXShellHook(updated) && hasForeignGitHookCode(updated) {
+			updated = mergeGitHookPreamble(updated, onboardingPrePushStdinBlock)
+		}
+		updated = mergeMarkedBlock(updated, true, onboardingGitHookBegin, onboardingGitHookEnd, block)
 		if updated == string(existing) && mode&0o111 != 0 {
 			return OnboardingInitAction{Path: display, Action: "unchanged", Tracked: false}, nil
 		}
@@ -499,18 +509,78 @@ func planOrMergeOnboardingGitHook(hooksDir, hookName, event string, dryRun bool)
 	return OnboardingInitAction{Path: display, Action: action, Tracked: false, Preview: truncateOnboardingPreview(block + "\n")}, nil
 }
 
+func onboardingManagedGitHookBlock(event string) string {
+	if event != "pre_push" {
+		return fmt.Sprintf("%s\nif command -v vrn >/dev/null 2>&1; then\n  vrn hook --harness git --event %s || exit $?\nelif [ -x ./bin/vrn ]; then\n  ./bin/vrn hook --harness git --event %s || exit $?\nfi\n%s",
+			onboardingGitHookBegin, event, event, onboardingGitHookEnd)
+	}
+	return onboardingGitHookBegin +
+		"\n_vrn_hook_cmd=\"\"\nif command -v vrn >/dev/null 2>&1; then\n  _vrn_hook_cmd=\"vrn\"\nelif [ -x ./bin/vrn ]; then\n  _vrn_hook_cmd=\"./bin/vrn\"\nfi\n" +
+		"if [ -n \"$_vrn_hook_cmd\" ]; then\n  if [ -n \"${_vrn_pre_push_stdin:-}\" ] && [ -r \"$_vrn_pre_push_stdin\" ]; then\n" +
+		"    \"$_vrn_hook_cmd\" hook --harness git --event pre_push < \"$_vrn_pre_push_stdin\" || exit $?\n  else\n" +
+		"    \"$_vrn_hook_cmd\" hook --harness git --event pre_push || exit $?\n  fi\nfi\n" + onboardingGitHookEnd
+}
+
+func isPOSIXShellHook(content string) bool {
+	if !strings.HasPrefix(content, "#!") {
+		return true
+	}
+	line, _, _ := strings.Cut(content[2:], "\n")
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	return fields[0] == "/bin/sh" || fields[0] == "/bin/bash" ||
+		(fields[0] == "/usr/bin/env" && len(fields) >= 2 && (fields[1] == "sh" || fields[1] == "bash"))
+}
+
+func hasForeignGitHookCode(orig string) bool {
+	s := stripMarkedBlock(stripMarkedBlock(orig, onboardingGitHookBegin, onboardingGitHookEnd), onboardingPrePushStdinBegin, onboardingPrePushStdinEnd)
+	for line := range strings.SplitSeq(s, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeGitHookPreamble(orig, block string) string {
+	if beginIdx, endIdx, ok := findMarkedBlock(orig, onboardingPrePushStdinBegin, onboardingPrePushStdinEnd); ok {
+		return orig[:beginIdx] + block + orig[endIdx:]
+	}
+	if strings.HasPrefix(orig, "#!") {
+		if nl := strings.IndexByte(orig, '\n'); nl >= 0 {
+			return orig[:nl+1] + block + "\n" + orig[nl+1:]
+		}
+		return orig + "\n" + block + "\n"
+	}
+	return block + "\n" + orig
+}
+
+func stripMarkedBlock(s, beginMarker, endMarker string) string {
+	for beginIdx, endIdx, ok := findMarkedBlock(s, beginMarker, endMarker); ok; beginIdx, endIdx, ok = findMarkedBlock(s, beginMarker, endMarker) {
+		s = s[:beginIdx] + s[endIdx:]
+	}
+	return s
+}
+
+func findMarkedBlock(s, beginMarker, endMarker string) (int, int, bool) {
+	beginIdx := strings.Index(s, beginMarker)
+	if beginIdx < 0 {
+		return 0, 0, false
+	}
+	afterBegin := beginIdx + len(beginMarker)
+	if relEnd := strings.Index(s[afterBegin:], endMarker); relEnd >= 0 {
+		return beginIdx, afterBegin + relEnd + len(endMarker), true
+	}
+	return 0, 0, false
+}
+
 func mergeMarkedBlock(orig string, existed bool, beginMarker, endMarker, block string) string {
 	if !existed {
 		return block + "\n"
 	}
-	beginIdx := strings.Index(orig, beginMarker)
-	endIdx := -1
-	if beginIdx >= 0 {
-		if relEnd := strings.Index(orig[beginIdx:], endMarker); relEnd >= 0 {
-			endIdx = beginIdx + relEnd + len(endMarker)
-		}
-	}
-	if beginIdx >= 0 && endIdx > beginIdx {
+	if beginIdx, endIdx, ok := findMarkedBlock(orig, beginMarker, endMarker); ok {
 		return orig[:beginIdx] + block + orig[endIdx:]
 	}
 	updated := orig
