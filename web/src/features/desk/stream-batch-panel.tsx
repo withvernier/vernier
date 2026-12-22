@@ -29,7 +29,6 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
-import { BatchMergeDialog } from "./batch-merge-dialog";
 import {
   buildDecideBatchPayload,
   selectCompatibleMergeBatch,
@@ -37,6 +36,26 @@ import {
   type CompatibleMergeBatch,
   type GreenBatchCandidate,
 } from "./batch-selection";
+
+type BunImportMeta = ImportMeta & {
+  require?: (specifier: string) => Record<string, unknown>;
+};
+
+const bunRequire =
+  typeof window === "undefined"
+    ? (import.meta as BunImportMeta).require
+    : undefined;
+const isBunSsr = typeof bunRequire === "function";
+
+const LazyBatchMergeDialog = (
+  typeof bunRequire === "function"
+    ? bunRequire("./batch-merge-dialog").BatchMergeDialog
+    : React.lazy(() =>
+        import("./batch-merge-dialog").then((m) => ({
+          default: m.BatchMergeDialog,
+        })),
+      )
+) as typeof import("./batch-merge-dialog").BatchMergeDialog;
 
 export interface StreamBatchState {
   compatibleMergeBatch: CompatibleMergeBatch | null;
@@ -318,15 +337,17 @@ export function StreamBatchControls({
         </div>
       )}
 
-      {onOpenMergeDialog === undefined && (
-        <BatchMergeDialog
-          open={localOpen}
-          onOpenChange={setLocalOpen}
-          batch={batchState.compatibleMergeBatch}
-          rev={batchState.rev}
-          onRefresh={onRefresh}
-          submitMergeBatch={submitMergeBatch}
-        />
+      {onOpenMergeDialog === undefined && (localOpen || isBunSsr) && (
+        <React.Suspense fallback={null}>
+          <LazyBatchMergeDialog
+            open={localOpen}
+            onOpenChange={setLocalOpen}
+            batch={batchState.compatibleMergeBatch}
+            rev={batchState.rev}
+            onRefresh={onRefresh}
+            submitMergeBatch={submitMergeBatch}
+          />
+        </React.Suspense>
       )}
     </>
   );

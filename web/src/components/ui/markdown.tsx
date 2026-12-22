@@ -2,7 +2,6 @@ import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/ui/markdown-code-block";
-import { MermaidBlock } from "@/components/ui/mermaid-block";
 import { PlanDraftBlock, type PlanDraftBlockRole } from "@/components/ui/plan-draft-block";
 import { TaskFileLink } from "@/components/ui/task-file-link";
 import { cn } from "@/lib/cn";
@@ -17,6 +16,25 @@ import {
   parseProposalPlanDraftPayload,
   type ProposalPlanBlockMatch,
 } from "@/lib/proposal-plan-draft";
+
+type BunImportMeta = ImportMeta & {
+  require?: (specifier: string) => Record<string, unknown>;
+};
+
+const bunRequire =
+  typeof window === "undefined"
+    ? (import.meta as BunImportMeta).require
+    : undefined;
+
+const LazyMermaidBlock = (
+  typeof bunRequire === "function"
+    ? bunRequire("./mermaid-block").MermaidBlock
+    : React.lazy(() =>
+        import("@/components/ui/mermaid-block").then((m) => ({
+          default: m.MermaidBlock,
+        })),
+      )
+) as typeof import("@/components/ui/mermaid-block").MermaidBlock;
 
 const INLINE_REF_RE =
   /\b(VRN-\d+|ADR-\d{3,4})\b|(openspec\/specs\/[a-z0-9-]+(?:\/spec\.md)?)(?![a-z0-9/_-])/gi;
@@ -387,7 +405,11 @@ function MarkdownPreBlock({
   }
 
   if (isMermaid) {
-    return <MermaidBlock code={rawCode} />;
+    return (
+      <React.Suspense fallback={null}>
+        <LazyMermaidBlock code={rawCode} />
+      </React.Suspense>
+    );
   }
 
   if (!isExactVrnPlan || inBlockquote) {

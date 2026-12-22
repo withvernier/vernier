@@ -1,7 +1,7 @@
 import * as React from "react";
 import { toast } from "sonner";
 import type { DiffCommentInput } from "@/api/generated/model";
-import { resolveEntityGitDiffTarget, type UnifiedRemark } from "@/features/stream/stream-diff-pane";
+import { resolveEntityGitDiffTarget, type UnifiedRemark } from "@/features/stream/stream-diff-comments";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 import type { StreamEntity } from "@/lib/stream-items";

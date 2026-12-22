@@ -3,7 +3,7 @@ import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
 import { SlidingDesk } from "@/features/desk/sliding-desk";
 import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
 import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
-import { OnboardingController } from "@/features/onboarding/onboarding-dialog";
+import { useOnboardingUIStore } from "@/features/onboarding/onboarding-store";
 import { setHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
 
@@ -16,6 +16,11 @@ import { WorkspaceRail } from "./workspace-rail";
 const LazyDesignSystemView = React.lazy(() =>
   import("@/features/design-system/design-system-view").then((m) => ({
     default: m.DesignSystemView,
+  })),
+);
+const LazyOnboardingController = React.lazy(() =>
+  import("@/features/onboarding/onboarding-dialog").then((m) => ({
+    default: m.OnboardingController,
   })),
 );
 
@@ -138,6 +143,9 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
     navigation,
   } = workspace;
   const { sheets } = navigation;
+  const onboardingManualOpen = useOnboardingUIStore((s) => s.manualOpen);
+  const shouldMountOnboarding =
+    onboardingManualOpen || (dataMode === "live" && desk.liveReady);
   const needsAuthScreen =
     dataMode === "live" &&
     (authRequired ||
@@ -181,16 +189,20 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
       ) : (
         <AppDeskCanvas workspace={workspace} controls={controls} />
       )}
-      <OnboardingController
-        dataMode={dataMode}
-        liveReady={desk.liveReady}
-        themePreference={themePreference}
-        activeThemePreset={activeThemePreset}
-        setThemePreference={setThemePreference}
-        onOpenDemo={() => setDataMode("demo")}
-        onOpenTask={(taskKey) => navigation.openPrimaryEntity(taskKey)}
-        onRefreshDesk={desk.refresh}
-      />
+      {shouldMountOnboarding && (
+        <React.Suspense fallback={null}>
+          <LazyOnboardingController
+            dataMode={dataMode}
+            liveReady={desk.liveReady}
+            themePreference={themePreference}
+            activeThemePreset={activeThemePreset}
+            setThemePreference={setThemePreference}
+            onOpenDemo={() => setDataMode("demo")}
+            onOpenTask={(taskKey) => navigation.openPrimaryEntity(taskKey)}
+            onRefreshDesk={desk.refresh}
+          />
+        </React.Suspense>
+      )}
     </main>
   );
 }
