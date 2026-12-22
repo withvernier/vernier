@@ -52,3 +52,72 @@ func TestHTTPGoRegistrations(t *testing.T) {
 		t.Fatal(err, partial, calls)
 	}
 }
+
+func TestHTTPGoConstConcatAndChiRoutes(t *testing.T) {
+	src := `package example
+const httpRegistryPath = "/api/graph/http"
+func routes(r chi.Router, mux *http.ServeMux) {
+	mux.HandleFunc("GET "+httpRegistryPath, handleGraph)
+	r.Post("/api/rag/models/pull", handlePull)
+	r.Get("/api/events", handleEvents)
+	_ = repo.Head(ctx, branch)
+}`
+	calls, partial, err := goHTTPCalls("routes.go", []byte(src))
+	if err != nil || partial {
+		t.Fatalf("unexpected error=%v partial=%v", err, partial)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("got %d calls, want 3: %+v", len(calls), calls)
+	}
+	if calls[0].Method != "GET" || calls[0].Path != "/api/graph/http" {
+		t.Fatalf("const concat route mismatch: %+v", calls[0])
+	}
+	if calls[1].Method != "POST" || calls[1].Path != "/api/rag/models/pull" || calls[1].Handler.Symbol != "handlePull" {
+		t.Fatalf("chi POST route mismatch: %+v", calls[1])
+	}
+	if calls[2].Method != "GET" || calls[2].Path != "/api/events" {
+		t.Fatalf("chi GET route mismatch: %+v", calls[2])
+	}
+}
+
+func TestHTTPGoChiOnlyFilePassesEarlyFilter(t *testing.T) {
+	src := `package example
+func mount(r chi.Router) {
+	r.Post("/api/rag/models/pull", pullHandler)
+}`
+	calls, partial, err := goHTTPCalls("chi_only.go", []byte(src))
+	if err != nil || partial || len(calls) != 1 || calls[0].Method != "POST" || calls[0].Path != "/api/rag/models/pull" {
+		t.Fatalf("got err=%v partial=%v calls=%+v", err, partial, calls)
+	}
+}
+
+func TestHTTPCallsResolveDeskUrlAndConstBinding(t *testing.T) {
+	src := `
+async function authFlow(baseURL?: string) {
+	const meUrl = resolveDeskUrl("/api/auth/me", baseURL);
+	await fetch(meUrl, { method: "GET" });
+	const sessionUrl = resolveDeskUrl("/api/auth/session", baseURL);
+	await fetch(sessionUrl, { method: "POST" });
+	await fetch(resolveDeskUrl("/api/auth/logout", baseURL), { method: "POST" });
+	await deskFetch(` + "`/api/rag/read?${new URLSearchParams({ uri, max_bytes: String(100) })}`" + `);
+}
+`
+	calls, partial, err := readHTTPCalls("auth-session.ts", []byte(src))
+	if err != nil || partial {
+		t.Fatalf("err=%v partial=%v", err, partial)
+	}
+	if len(calls) != 4 {
+		t.Fatalf("got %d calls, want 4: %+v", len(calls), calls)
+	}
+	want := []struct{ method, path string }{
+		{"GET", "/api/auth/me"},
+		{"POST", "/api/auth/session"},
+		{"POST", "/api/auth/logout"},
+		{"GET", "/api/rag/read"},
+	}
+	for i, w := range want {
+		if calls[i].Method != w.method || calls[i].Path != w.path {
+			t.Errorf("call[%d] = %s %q, want %s %q", i, calls[i].Method, calls[i].Path, w.method, w.path)
+		}
+	}
+}

@@ -17,28 +17,22 @@ import (
 )
 
 func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
-	ragRoutes := []struct {
-		method, path string
-		fn           func(*knowledge.RAGHandler, http.ResponseWriter, *http.Request)
-	}{
-		{http.MethodGet, "/api/rag/sources", (*knowledge.RAGHandler).ListSources},
-		{http.MethodPost, "/api/rag/sources", (*knowledge.RAGHandler).UpsertSource},
-		{http.MethodDelete, "/api/rag/sources/{key}", (*knowledge.RAGHandler).DeleteSource},
-		{http.MethodPost, "/api/rag/reindex", (*knowledge.RAGHandler).Reindex},
-		{http.MethodGet, "/api/rag/search", (*knowledge.RAGHandler).Search},
-		{http.MethodGet, "/api/rag/read", (*knowledge.RAGHandler).Read},
-	}
 	reg.MustRegisterMux("rag", func(mux *http.ServeMux, a *App) {
-		for _, rt := range ragRoutes {
-			fn := rt.fn
-			mux.HandleFunc(rt.method+" "+rt.path, func(w http.ResponseWriter, r *http.Request) {
+		wrap := func(fn func(*knowledge.RAGHandler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
 				if a == nil || a.db == nil {
 					writeSecurityError(w, r, http.StatusServiceUnavailable, "База данных недоступна.")
 					return
 				}
 				fn(ragHandler(a), w, r)
-			})
+			}
 		}
+		mux.HandleFunc("GET /api/rag/sources", wrap((*knowledge.RAGHandler).ListSources))
+		mux.HandleFunc("POST /api/rag/sources", wrap((*knowledge.RAGHandler).UpsertSource))
+		mux.HandleFunc("DELETE /api/rag/sources/{key}", wrap((*knowledge.RAGHandler).DeleteSource))
+		mux.HandleFunc("POST /api/rag/reindex", wrap((*knowledge.RAGHandler).Reindex))
+		mux.HandleFunc("GET /api/rag/search", wrap((*knowledge.RAGHandler).Search))
+		mux.HandleFunc("GET /api/rag/read", wrap((*knowledge.RAGHandler).Read))
 	})
 	reg.MustRegisterMux("research", func(mux *http.ServeMux, a *App) {
 		handler := search.Research{ResearchService: researchService(a)}.Handler()
@@ -46,7 +40,10 @@ func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
 		mux.HandleFunc("GET /api/agent/research/paper/{id...}", handler.FetchPaper)
 	})
 	reg.MustRegisterMux("git-file-preview", func(mux *http.ServeMux, a *App) {
-		mux.HandleFunc("GET "+knowledge.GitFilePreviewPath, func(w http.ResponseWriter, r *http.Request) {
+		if knowledge.GitFilePreviewPath != "/api/git/file" {
+			panic("unexpected GitFilePreviewPath: " + knowledge.GitFilePreviewPath)
+		}
+		mux.HandleFunc("GET /api/git/file", func(w http.ResponseWriter, r *http.Request) {
 			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
 			preview.ServeHTTP(w, r)
 		})

@@ -50,6 +50,7 @@ type httpBinding struct {
 	start, end uint32
 	server     bool
 	definition HTTPSource
+	value      *ts.Node
 }
 
 func (s httpSource) lookup(name string, at *ts.Node) (httpBinding, bool) {
@@ -86,9 +87,13 @@ func (s httpSource) definition(n *ts.Node) {
 	}
 	b.server = strings.Contains(s.text(s.field(n, "type")), "FastifyInstance")
 	if kind == "variable_declarator" {
-		n = s.field(n, "value")
-		ctor := strings.ToLower(s.text(s.field(n, "function")))
+		val := s.field(n, "value")
+		ctor := strings.ToLower(s.text(s.field(val, "function")))
 		b.server = b.server || ctor == "fastify"
+		if parent := n.Parent(); parent != nil && parent.Type(s.lang) == "lexical_declaration" && strings.HasPrefix(s.text(parent), "const") {
+			b.value = val
+		}
+		n = val
 	}
 	if n != nil && (kind == "function_declaration" || n.Type(s.lang) == "arrow_function" || n.Type(s.lang) == "function_expression") {
 		b.definition = s.at(n)
@@ -127,8 +132,45 @@ func (s httpSource) handler(n *ts.Node) HTTPSource {
 var httpSubstitution = regexp.MustCompile(`\$\{[^{}]+\}`)
 var httpReply = regexp.MustCompile(`\bReply\s*:\s*([A-Za-z_$][\w.$]*(?:\[\])?)\s*[,;}]`)
 
+func (s httpSource) firstArg(n *ts.Node) *ts.Node {
+	args := s.field(n, "arguments")
+	if args == nil {
+		return nil
+	}
+	var first *ts.Node
+	eachChild(args, func(arg *ts.Node) {
+		if first == nil && arg.Type(s.lang) != "comment" {
+			first = arg
+		}
+	})
+	return first
+}
+
 func (s httpSource) path(n *ts.Node, server bool) string {
-	if n == nil {
+	return s.pathDepth(n, server, 0)
+}
+
+func (s httpSource) pathDepth(n *ts.Node, server bool, depth int) string {
+	if n == nil || depth > 4 {
+		return ""
+	}
+	switch n.Type(s.lang) {
+	case "parenthesized_expression":
+		if n.NamedChildCount() > 0 {
+			return s.pathDepth(n.NamedChild(0), server, depth+1)
+		}
+		return ""
+	case "call_expression":
+		if !server && s.text(s.field(n, "function")) == "resolveDeskUrl" {
+			return s.pathDepth(s.firstArg(n), server, depth+1)
+		}
+		return ""
+	case "identifier":
+		if !server {
+			if b, ok := s.lookup(s.text(n), n); ok && b.value != nil && b.value.EndByte() < n.StartByte() {
+				return s.pathDepth(b.value, server, depth+1)
+			}
+		}
 		return ""
 	}
 	raw := s.literal(n)
@@ -139,6 +181,8 @@ func (s httpSource) path(n *ts.Node, server bool) string {
 				return ""
 			}
 			raw = httpSubstitution.ReplaceAllString(raw, ":param")
+			raw, _, _ = strings.Cut(raw, "?")
+			raw, _, _ = strings.Cut(raw, "#")
 			if strings.Contains(raw, "${") {
 				return ""
 			}
