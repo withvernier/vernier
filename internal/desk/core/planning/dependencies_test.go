@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"vernier/internal/desk/core/action"
-	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/openspec"
 )
 
@@ -83,7 +82,7 @@ func TestCountBlockingWarningsExcludesInformationalCodes(t *testing.T) {
 	warnings := []openspec.PlanPreflightWarning{
 		{Code: SharedCheckScenarioCode, Part: "R1", Path: "suite"},
 		{Code: SharedDirectoryReservationCode, Part: "R2", Path: "tests/"},
-		{Code: reviewpolicy.GitHistoryUnavailable, Part: "R1", Path: ""},
+		{Code: "git_history_unavailable", Part: "R1", Path: ""},
 		{Code: "ghost_path_typo", Part: "R1", Path: "missing.go"},
 		{Code: "erosion_headroom_low", Part: "R2", Path: "large.go"},
 		{Code: "directory_missing_trailing_slash", Part: "R3", Path: "tests"},

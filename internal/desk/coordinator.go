@@ -57,7 +57,7 @@ func (m coordinationMerges) MergeFromMail(ctx context.Context, r coordination.Me
 		SHA: r.SHA, TargetHead: r.TargetHead, SyncHead: r.SyncHead,
 		UpdateCheckout: r.UpdateCheckout, Confirm: r.Confirm, CleanupWorktree: r.CleanupWorktree,
 	})
-	return coordination.MergeResult{Mode: resp.Mode, Verified: resp.Verified}, err
+	return coordination.MergeResult{Mode: resp.Mode, Verified: resp.Verified, MergedSHA: resp.MergedSHA}, err
 }
 
 func (m coordinationMerges) RevertAutoMerge(ctx context.Context, target, preMerge, merged string) (string, error) {

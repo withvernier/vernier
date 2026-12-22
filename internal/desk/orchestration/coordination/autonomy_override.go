@@ -223,10 +223,20 @@ func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, pre
 	if !checkout {
 		return "", errors.New("целевая ветка не активна для revert")
 	}
+	if out, err := runGit("merge-base", "--is-ancestor", mergedSHA, head); err != nil {
+		return "", fmt.Errorf("откат отменён: %s не является предком текущей вершины %s (%s)", shortSHA(mergedSHA), shortSHA(head), strings.TrimSpace(string(out)))
+	}
 	if err := revertAutoMergeRange(runGit, preMergeSHA, mergedSHA); err != nil {
 		return "", err
 	}
-	return repo.Head(ctx, repo.Branch)
+	revertSHA, err := repo.Head(ctx, repo.Branch)
+	if err != nil {
+		return "", err
+	}
+	if revertSHA == "" || revertSHA == head {
+		return "", errors.New("откат не создал новый revert-коммит")
+	}
+	return revertSHA, nil
 }
 
 func checkUntrackedRevertCollisions(

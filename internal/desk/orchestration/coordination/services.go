@@ -30,8 +30,9 @@ type MergeRequest struct {
 }
 
 type MergeResult struct {
-	Mode     string
-	Verified bool
+	Mode      string
+	Verified  bool
+	MergedSHA string
 }
 
 // BranchResolver supplies active branch state, per-branch repository lookup and review policy.

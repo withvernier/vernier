@@ -53,6 +53,7 @@ type MergeResponse struct {
 	Merged          bool   `json:"merged"`
 	Verified        bool   `json:"verified"`
 	Mode            string `json:"mode,omitempty"`
+	MergedSHA       string `json:"-"`
 	CleanedWorktree string `json:"cleaned_worktree,omitempty"`
 	CleanedBranch   string `json:"cleaned_branch,omitempty"`
 	CleanupWarning  string `json:"cleanup_warning,omitempty"`
@@ -100,7 +101,7 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 	if input.CleanupWorktree {
 		pins = merge.CaptureCleanupPins(ctx, a.Repos[a.Project].Path)
 	}
-	requests, mode, err := a.MergeReviewed(ctx, input)
+	requests, mode, mergedSHA, err := a.mergeReviewedWithHead(ctx, input)
 	if err != nil {
 		return MergeResponse{}, err
 	}
@@ -119,7 +120,7 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 		log.Printf("Ожидается сверка Git после слияния: %T", err)
 	}
 	a.StopBranch(input.Source)
-	resp := MergeResponse{Merged: true, Verified: verified, Mode: mode}
+	resp := MergeResponse{Merged: true, Verified: verified, Mode: mode, MergedSHA: mergedSHA}
 	if input.CleanupWorktree {
 		if repo, ok := a.Repos[a.Project]; ok {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -145,33 +146,38 @@ func (a *Service) CleanupMergedWorktree(ctx context.Context, repoPath, sourceBra
 }
 
 func (a *Service) MergeReviewed(ctx context.Context, input MergeRequest) ([]int64, string, error) {
+	requests, mode, _, err := a.mergeReviewedWithHead(ctx, input)
+	return requests, mode, err
+}
+
+func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest) ([]int64, string, string, error) {
 	repo, err := a.ResolveMergeTargetRepo(ctx, input.Repo, input.Target)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if !input.Confirm {
-		return nil, "", problem("Подтвердите слияние в Почте.")
+		return nil, "", "", problem("Подтвердите слияние в Почте.")
 	}
 	prep, err := a.PrepareMerge(ctx, input, repo)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	unlock, err := LockRepoMerge(ctx, repo.Path)
 	if err != nil {
-		return nil, "", mapMergeTimeoutErr(ctx, err)
+		return nil, "", "", mapMergeTimeoutErr(ctx, err)
 	}
 	defer unlock()
 
 	receipt, err := a.applyPendingMerge(ctx, repo, input, prep)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	mode := firstNonEmptyTrimmed(receipt.Plan.MergeMode, gitcheck.MergeModeFastForward)
-	a.recordReviewedMerge(ctx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
-	return receipt.requests, mode, nil
+	appliedSHA := a.recordReviewedMerge(ctx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
+	return receipt.requests, mode, appliedSHA, nil
 }
 
 type mergeReceipt struct {
@@ -468,7 +474,7 @@ func updateDerivedTargetRef(ctx context.Context, repo gitcheck.Repository, p git
 	return nil
 }
 
-func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, mode, primaryTaskID string, requests []int64) {
+func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, mode, primaryTaskID string, requests []int64) string {
 	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
@@ -504,6 +510,24 @@ func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Reposit
 	}); logErr != nil {
 		log.Printf("Не удалось записать harness_merge_log: %v", logErr)
 	}
+	return appliedSHA
+}
+
+func (a *Service) recordRevertCommit(ctx context.Context, repo gitcheck.Repository, revertSHA string) {
+	if a.DB == nil || revertSHA == "" {
+		return
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if logErr := dbgen.New(a.DB).MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
+		Repo:       repo.Key,
+		Branch:     repo.Branch,
+		AppliedSha: revertSHA,
+		SourceSha:  "",
+		MergeKind:  "three_way",
+	}); logErr != nil {
+		log.Printf("Не удалось записать revert в harness_merge_log: %v", logErr)
+	}
 }
 
 func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA, mergedSHA string) (string, error) {
@@ -526,6 +550,9 @@ func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA
 	revertedSHA, err := a.RevertAutoMergeGit(ctx, repo, head, preMergeSHA, mergedSHA)
 	if err != nil {
 		return "", problem(err.Error())
+	}
+	if revertedSHA != "" && revertedSHA != preMergeSHA && revertedSHA != head {
+		a.recordRevertCommit(ctx, repo, revertedSHA)
 	}
 	_ = a.ObserveGit(ctx)
 	return revertedSHA, nil
