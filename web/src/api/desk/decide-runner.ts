@@ -4,6 +4,7 @@ import type {
   Command,
   CommandRecord,
   DiffCommentInput,
+  MergeBatchRequest,
   StateSnapshot,
 } from "@/api/generated/model";
 import { isAbortError, isConflictError, type DeskMergeRequest } from "./commands";
@@ -36,6 +37,7 @@ export interface RunDecideItemsDeps {
   setMergeErrorsByCode: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   postAction: (data: Command) => Promise<unknown>;
   postMerge: (data: DeskMergeRequest) => Promise<unknown>;
+  postMergeBatch?: (data: MergeBatchRequest) => Promise<unknown>;
   getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
@@ -128,6 +130,7 @@ async function executeLiveDecision(
     return res;
   };
   const getCommandStatus = deps.getCommandStatus;
+  const postMergeBatch = deps.postMergeBatch;
   const nextRev = await executeDeskDecision(
     {
       targets,
@@ -140,6 +143,9 @@ async function executeLiveDecision(
       backgroundMerge: deps.backgroundMerge,
       postAction: deps.postAction,
       postMerge: async (data) => trackRev(await deps.postMerge(data)),
+      postMergeBatch: postMergeBatch
+        ? async (data) => trackRev(await postMergeBatch(data))
+        : undefined,
       getCommandStatus: getCommandStatus
         ? async (id, sig) => trackRev(await getCommandStatus(id, sig))
         : undefined,
