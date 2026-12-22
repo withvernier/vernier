@@ -161,7 +161,7 @@ func TestRecordReviewedBatchMergeFreshTimeoutPerAttempt(t *testing.T) {
 		firstDeadline time.Time
 		sleepEndedAt  time.Time
 		sleepDelays   []time.Duration
-		secondChecked bool
+		retryChecked  bool
 		recorded      []dbgen.MergeInsertHarnessLogParams
 	)
 	policy := batchJournalRetryPolicy{
@@ -198,16 +198,16 @@ func TestRecordReviewedBatchMergeFreshTimeoutPerAttempt(t *testing.T) {
 				return callCtx.Err()
 			}
 			if err := callCtx.Err(); err != nil {
-				t.Errorf("retry call %d received expired/canceled context: %v", calls, err)
+				t.Errorf("call %d received expired/canceled context: %v", calls, err)
 				return err
 			}
-			if !secondChecked {
-				secondChecked = true
-				if !deadline.After(firstDeadline) {
-					t.Errorf("second attempt deadline %v is not after first attempt deadline %v", deadline, firstDeadline)
-				}
+			if !deadline.After(firstDeadline) {
+				t.Errorf("call %d deadline %v is not after first timed-out deadline %v", calls, deadline, firstDeadline)
+			}
+			if arg.AppliedSha == commitA && !retryChecked {
+				retryChecked = true
 				if sleepEndedAt.IsZero() {
-					t.Errorf("expected backoff sleep before second attempt")
+					t.Errorf("expected backoff sleep before retrying timed-out entry")
 				} else if remaining := deadline.Sub(sleepEndedAt); remaining < attemptTimeout/2 {
 					t.Errorf("backoff consumed second attempt deadline: remaining=%v, attemptTimeout=%v", remaining, attemptTimeout)
 				}
@@ -222,13 +222,16 @@ func TestRecordReviewedBatchMergeFreshTimeoutPerAttempt(t *testing.T) {
 		t.Fatalf("recorded count=%d len=%d, want 2", count, len(recorded))
 	}
 	if calls != 3 {
-		t.Fatalf("total insert calls = %d, want 3 (1 timed out + 2 succeeded on fresh attempt)", calls)
+		t.Fatalf("total insert calls = %d, want 3 (1 timed out + 1 sibling in round 1 + 1 retried on fresh attempt)", calls)
+	}
+	if !retryChecked {
+		t.Fatalf("expected timed-out entry A to be retried on a fresh attempt after backoff")
 	}
 	if !slices.Equal(sleepDelays, []time.Duration{baseBackoff}) {
 		t.Fatalf("sleep delays = %v, want [%v]", sleepDelays, baseBackoff)
 	}
-	if recorded[0].AppliedSha != commitA || recorded[1].AppliedSha != commitB {
-		t.Fatalf("recorded SHAs = [%s, %s], want [%s, %s]", recorded[0].AppliedSha, recorded[1].AppliedSha, commitA, commitB)
+	if recorded[0].AppliedSha != commitB || recorded[1].AppliedSha != commitA {
+		t.Fatalf("recorded SHAs = [%s, %s], want [%s, %s]", recorded[0].AppliedSha, recorded[1].AppliedSha, commitB, commitA)
 	}
 }
 
@@ -332,6 +335,109 @@ func TestRecordReviewedBatchMergeParentIsolationAndPartialRetry(t *testing.T) {
 		)
 		if count != 2 || calls != 3 || !slices.Equal(recorded, []string{commitB, commitA}) {
 			t.Fatalf("count=%d calls=%d recorded=%v, want count=2 calls=3 recorded=[%s %s]", count, calls, recorded, commitB, commitA)
+		}
+	})
+}
+
+func TestRecordReviewedBatchMergeNoStarvationWhenFirstEntryAlwaysHangs(t *testing.T) {
+	repo := gitcheck.Repository{Key: "repo-v01", Branch: "main"}
+	commitA := strings.Repeat("a", 40)
+	commitB := strings.Repeat("b", 40)
+	planReqs := []batchPlanRequests{
+		{Plan: gitcheck.Integration{SHA: strings.Repeat("1", 40)}, requestIDs: []int64{21}, primaryTaskID: "task-a"},
+		{Plan: gitcheck.Integration{SHA: strings.Repeat("2", 40)}, requestIDs: []int64{22}, primaryTaskID: "task-b"},
+	}
+
+	for _, tc := range []struct {
+		name string
+		hang bool
+	}{
+		{name: "fast_error_on_A_records_B_once", hang: false},
+		{name: "timeout_hang_on_A_all_5_attempts_records_B_once", hang: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts := map[string]int{}
+			var recorded []string
+			policy := defaultBatchJournalRetryPolicy()
+			policy.attemptTimeout = 20 * time.Millisecond
+			policy.baseBackoff = 0
+			policy.sleep = func(time.Duration) {}
+
+			start := time.Now()
+			count := recordReviewedBatchMergeWith(
+				t.Context(),
+				repo,
+				commitB,
+				[]string{commitA, commitB},
+				planReqs,
+				func(callCtx context.Context, arg dbgen.MergeInsertHarnessLogParams) error {
+					counts[arg.AppliedSha]++
+					if arg.AppliedSha == commitA {
+						if tc.hang {
+							<-callCtx.Done()
+							return callCtx.Err()
+						}
+						return errors.New("persistent error")
+					}
+					if err := callCtx.Err(); err != nil {
+						return err
+					}
+					recorded = append(recorded, arg.AppliedSha)
+					return nil
+				},
+				policy,
+			)
+			elapsed := time.Since(start)
+
+			if counts[commitA] != defaultBatchJournalMaxAttempts {
+				t.Fatalf("attempts(A) = %d, want %d", counts[commitA], defaultBatchJournalMaxAttempts)
+			}
+			if counts[commitB] != 1 {
+				t.Fatalf("attempts(B) = %d, want 1", counts[commitB])
+			}
+			if count != 1 || !slices.Equal(recorded, []string{commitB}) {
+				t.Fatalf("count=%d recorded=%v, want 1 [%s]", count, recorded, commitB)
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("retry loop took too long: %v", elapsed)
+			}
+		})
+	}
+
+	t.Run("round_overrun_rotates_untried_entry_first_on_next_round", func(t *testing.T) {
+		var order []string
+		counts := map[string]int{}
+		policy := batchJournalRetryPolicy{
+			maxAttempts:    3,
+			attemptTimeout: 20 * time.Millisecond,
+			baseBackoff:    0,
+			sleep:          func(time.Duration) {},
+		}
+
+		count := recordReviewedBatchMergeWith(
+			t.Context(),
+			repo,
+			commitB,
+			[]string{commitA, commitB},
+			planReqs,
+			func(callCtx context.Context, arg dbgen.MergeInsertHarnessLogParams) error {
+				counts[arg.AppliedSha]++
+				order = append(order, arg.AppliedSha)
+				if arg.AppliedSha == commitA {
+					// Simulate an unresponsive insert that ignores entryCtx and overruns the round deadline.
+					time.Sleep(25 * time.Millisecond)
+					return context.DeadlineExceeded
+				}
+				return callCtx.Err()
+			},
+			policy,
+		)
+
+		if count != 1 || counts[commitB] != 1 {
+			t.Fatalf("count=%d counts[B]=%d order=%v, want count=1 counts[B]=1", count, counts[commitB], order)
+		}
+		if len(order) < 2 || order[0] != commitA || order[1] != commitB {
+			t.Fatalf("call order = %v, want A first then untried B rotated to start of round 2", order)
 		}
 	})
 }

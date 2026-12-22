@@ -382,8 +382,9 @@ func (b *EventBroker) Shutdown(ctx context.Context) error {
 	if b == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
 	}
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
@@ -400,13 +401,13 @@ func (b *EventBroker) Shutdown(ctx context.Context) error {
 		}
 		select {
 		case <-b.pingDone:
-		case <-ctx.Done():
+		case <-ctxDone:
 			b.closeErr = ctx.Err()
 			return
 		}
 		select {
 		case <-b.subsDone:
-		case <-ctx.Done():
+		case <-ctxDone:
 			b.closeErr = ctx.Err()
 		}
 	})

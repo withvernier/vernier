@@ -256,9 +256,6 @@ func recordReviewedBatchMergeWith(
 	if len(entries) == 0 {
 		return 0
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	policy = policy.normalized()
 	baseCtx := context.WithoutCancel(ctx)
 	pending := entries
@@ -288,22 +285,50 @@ func attemptBatchMergeLogRound(
 	attemptNum int,
 	maxAttempts int,
 ) ([]dbgen.MergeInsertHarnessLogParams, int) {
-	attemptCtx, cancel := context.WithTimeout(baseCtx, attemptTimeout)
-	defer cancel()
-
-	var nextPending []dbgen.MergeInsertHarnessLogParams
-	succeeded := 0
+	roundDeadline := time.Now().Add(attemptTimeout)
+	var (
+		failed    []dbgen.MergeInsertHarnessLogParams
+		untried   []dbgen.MergeInsertHarnessLogParams
+		succeeded int
+	)
 	for i, entry := range pending {
-		if err := insert(attemptCtx, entry); err != nil {
+		remaining := time.Until(roundDeadline)
+		if remaining <= 0 {
+			untried = pending[i:]
+			break
+		}
+		entryTimeout := remaining / time.Duration(len(pending)-i)
+		if entryTimeout <= 0 {
+			entryTimeout = remaining
+		}
+		if err := insertBatchMergeLogEntry(baseCtx, entry, insert, entryTimeout); err != nil {
 			log.Printf("Не удалось записать harness_merge_log для пачки (попытка %d/%d, sha=%s): %v", attemptNum, maxAttempts, entry.AppliedSha, err)
-			nextPending = append(nextPending, entry)
-			if attemptCtx.Err() != nil {
-				nextPending = append(nextPending, pending[i+1:]...)
-				break
-			}
+			failed = append(failed, entry)
 			continue
 		}
 		succeeded++
 	}
+	if len(untried) == 0 && len(failed) == 0 {
+		return nil, succeeded
+	}
+	nextPending := make([]dbgen.MergeInsertHarnessLogParams, 0, len(untried)+len(failed))
+	nextPending = append(nextPending, untried...)
+	if len(untried) == 0 && len(failed) > 1 {
+		nextPending = append(nextPending, failed[1:]...)
+		nextPending = append(nextPending, failed[0])
+	} else {
+		nextPending = append(nextPending, failed...)
+	}
 	return nextPending, succeeded
+}
+
+func insertBatchMergeLogEntry(
+	baseCtx context.Context,
+	entry dbgen.MergeInsertHarnessLogParams,
+	insert batchJournalInsertFunc,
+	timeout time.Duration,
+) error {
+	entryCtx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+	return insert(entryCtx, entry)
 }
