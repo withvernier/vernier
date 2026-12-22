@@ -365,7 +365,7 @@ func (e Journal) listChronicleAsJournalResponse(ctx context.Context, f JournalLi
 		if len(wantPaths) > 0 && !chroniclePathsOverlap(paths, wantPaths) {
 			continue
 		}
-		freshness := EvaluateChronicleFreshness(ChronicleFreshnessInput{
+		freshness := EvaluateChronicleFreshnessContext(ctx, ChronicleFreshnessInput{
 			WorkDir: e.WorkDir, Paths: paths, CommitSHA: r.CommitSha,
 			SourceInputsDigest: r.SourceInputsDigest, CreatedAt: r.CreatedAt, Pinned: r.Pinned,
 		})
@@ -464,16 +464,16 @@ func (e Journal) CreateChronicleNote(ctx context.Context, req ChronicleWriteRequ
 	if e.Events != nil {
 		e.Events.PublishEvent(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: inserted.ID, Private: false})
 	}
-	return mapChronicleInsertRow(inserted, e.WorkDir), nil
+	return mapChronicleInsertRow(ctx, inserted, e.WorkDir), nil
 }
 
-func mapChronicleInsertRow(r dbgen.CoordinatorJournalInsertChronicleRow, workDir string) ChronicleEntryView {
+func mapChronicleInsertRow(ctx context.Context, r dbgen.CoordinatorJournalInsertChronicleRow, workDir string) ChronicleEntryView {
 	var facts map[string]any
 	if len(r.FactsJson) > 2 {
 		_ = json.Unmarshal(r.FactsJson, &facts)
 	}
 	paths := decodeChroniclePaths(r.PathsJson)
-	freshness := EvaluateChronicleFreshness(ChronicleFreshnessInput{
+	freshness := EvaluateChronicleFreshnessContext(ctx, ChronicleFreshnessInput{
 		WorkDir: workDir, Paths: paths, CommitSHA: r.CommitSha,
 		SourceInputsDigest: r.SourceInputsDigest, CreatedAt: r.CreatedAt, Pinned: r.Pinned,
 	})

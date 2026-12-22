@@ -342,6 +342,11 @@ func ComputeChronicleSourceInputsDigest(workDir string, paths []string) string {
 
 // EvaluateChronicleFreshness determines fresh, indirectly_stale, directly_stale, or expired status.
 func EvaluateChronicleFreshness(in ChronicleFreshnessInput) string {
+	return EvaluateChronicleFreshnessContext(context.Background(), in)
+}
+
+// EvaluateChronicleFreshnessContext evaluates freshness using the caller's context for git checks.
+func EvaluateChronicleFreshnessContext(ctx context.Context, in ChronicleFreshnessInput) string {
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -372,7 +377,7 @@ func EvaluateChronicleFreshness(in ChronicleFreshnessInput) string {
 		return FreshnessFresh
 	}
 	if commit := strings.TrimSpace(in.CommitSHA); commit != "" {
-		return evaluateChronicleGitFreshness(dir, commit, norm)
+		return evaluateChronicleGitFreshness(ctx, dir, commit, norm)
 	}
 	return FreshnessFresh
 }
@@ -505,10 +510,10 @@ func collectTSHop1Imports(workDir, relPath string, add func(string)) {
 	}
 }
 
-func evaluateChronicleGitFreshness(workDir, commitSHA string, directPaths []string) string {
+func evaluateChronicleGitFreshness(ctx context.Context, workDir, commitSHA string, directPaths []string) string {
 	repo := gitcmd.Repo{Path: workDir, Timeout: 3 * time.Second}
 	args := append([]string{"diff", "--name-only", commitSHA, "HEAD", "--"}, directPaths...)
-	if out, err := repo.Run(context.Background(), args...); err == nil && strings.TrimSpace(out) != "" {
+	if out, err := repo.Run(ctx, args...); err == nil && strings.TrimSpace(out) != "" {
 		return FreshnessDirectlyStale
 	}
 	hop1 := collectHop1Dependencies(workDir, directPaths)
@@ -516,7 +521,7 @@ func evaluateChronicleGitFreshness(workDir, commitSHA string, directPaths []stri
 		return FreshnessFresh
 	}
 	hopArgs := append([]string{"diff", "--name-only", commitSHA, "HEAD", "--"}, hop1...)
-	if out, err := repo.Run(context.Background(), hopArgs...); err == nil && strings.TrimSpace(out) != "" {
+	if out, err := repo.Run(ctx, hopArgs...); err == nil && strings.TrimSpace(out) != "" {
 		return FreshnessIndirectlyStale
 	}
 	return FreshnessFresh

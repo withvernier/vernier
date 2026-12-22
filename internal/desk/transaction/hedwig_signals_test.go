@@ -48,7 +48,7 @@ type failingHedwigRow struct {
 func (r failingHedwigRow) Scan(...any) error { return r.err }
 
 func (f failingHedwigDBTX) QueryRow(context.Context, string, ...interface{}) pgx.Row {
-	return failingHedwigRow{err: f.err}
+	return failingHedwigRow(f)
 }
 
 func (f failingHedwigDBTX) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {

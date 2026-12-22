@@ -420,9 +420,6 @@ func postTelemetryBestEffort(ctx context.Context, c deskclient.Client, path stri
 	if err != nil || len(raw) == 0 {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	tCtx, cancel := context.WithTimeout(ctx, hookTelemetryTimeout)
 	defer cancel()
 

@@ -83,9 +83,6 @@ func (ad *ActiveDispatch) FinalizeEpisode(ctx context.Context) (coordinator.Epis
 	if rec == nil {
 		return coordinator.EpisodeTrace{}, false
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	gitCtx, cancel := context.WithTimeout(ctx, episodeFinalizeGitTimeout)
 	defer cancel()
 
