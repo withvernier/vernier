@@ -62,4 +62,39 @@ func TestValidatePlanOpenSpecDependencies(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("expected nil error without OpenSpec bundle, got %v", err)
 	}
+
+	// Single initial owner R1 covers the whole OpenSpec bundle, while R2 and R3 depend on R1
+	// and re-touch distinct OpenSpec files; the plan is executable and must be accepted.
+	if err := validatePlanOpenSpecDependencies(bundle, []Criteria{
+		{Text: "Contract", Paths: []string{prefix, "docs/adr/ADR-0001-export.md", "openspec/architecture.yaml"}},
+		{Text: "Code and proposal update", Paths: []string{"src/export.go", prefix + "proposal.md"}, Depends: []string{"R1"}},
+		{Text: "Tests and specs update", Paths: []string{"src/export_test.go", prefix + "specs/"}, Depends: []string{"R1"}},
+	}); err != nil {
+		t.Fatalf("expected executable single-owner-first plan with follow-up OpenSpec touches to pass, got %v", err)
+	}
+
+	// Real cycle across split OpenSpec owners (proposal.md vs tasks.md with no common initial provider).
+	tasksBundle := &openspec.Bundle{
+		Change: "add-export",
+		Files: []openspec.File{
+			{Path: prefix + "proposal.md"},
+			{Path: prefix + "tasks.md"},
+		},
+	}
+	err = validatePlanOpenSpecDependencies(tasksBundle, []Criteria{
+		{Text: "Proposal", Paths: []string{prefix + "proposal.md"}},
+		{Text: "Tasks", Paths: []string{prefix + "tasks.md"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "циклическая зависимость") || !strings.Contains(err.Error(), "OpenSpec") {
+		t.Fatalf("expected OpenSpec cycle error when R1 owns only proposal.md and R2 owns only tasks.md, got %v", err)
+	}
+
+	// Explicit cycle R1 -> R2 -> R1 must be rejected.
+	err = validatePlanOpenSpecDependencies(bundle, []Criteria{
+		{Text: "Part 1", Paths: []string{prefix, "src/a.go"}, Depends: []string{"R2"}},
+		{Text: "Part 2", Paths: []string{"src/b.go"}, Depends: []string{"R1"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "циклическая зависимость") || !strings.Contains(err.Error(), "OpenSpec") {
+		t.Fatalf("expected cycle error for explicit R1 -> R2 -> R1 cycle, got %v", err)
+	}
 }

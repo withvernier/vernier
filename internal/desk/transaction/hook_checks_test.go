@@ -420,6 +420,8 @@ func TestHookCheckOutcomePropagatesTargetBranch(t *testing.T) {
 	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	f.git("branch", "release/2.0")
+	f.git("checkout", "-b", "feat/release-outcome", "release/2.0")
+	f.app.base().SetBranchMirror("main", "release/2.0")
 
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Branch: "release/2.0", Title: "Check outcome target_branch"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
