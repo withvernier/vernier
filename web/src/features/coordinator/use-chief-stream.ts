@@ -1,5 +1,16 @@
 import * as React from "react";
+import {
+  isAuthRequired,
+  probeAuthSession,
+  resolveDeskUrl,
+  useAuthRequired,
+} from "@/api/desk/auth-session";
 import type { DeskEventSourceLike } from "@/api/desk/sse";
+import {
+  computeReconnectDelayMs,
+  isBrowserOnline,
+  useOnlineAndVisibility,
+} from "@/api/desk/sse-resilience";
 import { postCoordinatorChiefTurnCancel } from "@/api/generated/desk";
 import type { CoordinatorChiefCancelTurnResponse } from "@/api/generated/model";
 import {
@@ -109,6 +120,58 @@ export interface UseChiefStreamResult {
   ) => void;
 }
 
+export { computeReconnectDelayMs };
+
+function connectChiefStreamSource(params: {
+  url: string;
+  attemptRef: React.MutableRefObject<number>;
+  onConnected: (connected: boolean) => void;
+  onEvent: (ev: ChiefStreamEvent) => void;
+  onReconnect: () => void;
+}): () => void {
+  const { url, attemptRef, onConnected, onEvent, onReconnect } = params;
+  const source = new EventSource(url);
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const scheduleReconnect = () => {
+    if (disposed || reconnectTimer !== null || isAuthRequired() || !isBrowserOnline()) {
+      return;
+    }
+    const delay = computeReconnectDelayMs(attemptRef.current);
+    attemptRef.current += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!disposed && !isAuthRequired() && isBrowserOnline()) onReconnect();
+    }, delay);
+  };
+
+  const detach = attachChiefStreamSSE(source, {
+    onOpen: () => {
+      attemptRef.current = 0;
+      onConnected(true);
+    },
+    onError: () => {
+      onConnected(false);
+      if (disposed || reconnectTimer !== null) return;
+      detach();
+      if (isAuthRequired() || !isBrowserOnline()) return;
+      void probeAuthSession().then((probe) => {
+        if (!disposed && probe !== "unauthorized" && !isAuthRequired()) {
+          scheduleReconnect();
+        }
+      });
+    },
+    onEvent,
+  });
+
+  return () => {
+    disposed = true;
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    detach();
+  };
+}
+
 export function useChiefStream(
   options: UseChiefStreamOptions,
 ): UseChiefStreamResult {
@@ -117,6 +180,8 @@ export function useChiefStream(
     createInitialChiefStreamState,
   );
   const [reconnectNonce, setReconnectNonce] = React.useState(0);
+  const { authRequired } = useAuthRequired();
+  const attemptRef = React.useRef(0);
   const stateRef = React.useRef(state);
   stateRef.current = state;
   const onTurnStartRef = React.useRef(onTurnStart);
@@ -124,54 +189,37 @@ export function useChiefStream(
   const onTurnEndRef = React.useRef(onTurnEnd);
   onTurnEndRef.current = onTurnEnd;
 
+  const { online } = useOnlineAndVisibility(
+    enabled && !authRequired,
+    React.useCallback(() => {
+      attemptRef.current = 0;
+      setReconnectNonce((n) => n + 1);
+    }, []),
+  );
+
   React.useEffect(() => {
-    if (!enabled || typeof EventSource === "undefined") {
-      setState((prev) =>
-        prev.connected ? { ...prev, connected: false } : prev,
-      );
+    if (!enabled || authRequired || !online || typeof EventSource === "undefined") {
+      setState((prev) => (prev.connected ? { ...prev, connected: false } : prev));
       return;
     }
-
     const snap = stateRef.current;
-    const activeId = snap.activeTurnId;
-    const afterSeq = activeId ? snap.lastSeqByTurn[activeId] : undefined;
-    const url = buildChiefStreamUrl({
-      afterSeq: reconnectNonce > 0 ? afterSeq : undefined,
-    });
-    const source = new EventSource(url);
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let disposed = false;
-
-    const detach = attachChiefStreamSSE(source, {
-      onOpen: () => {
-        setState((prev) =>
-          prev.connected ? prev : { ...prev, connected: true },
-        );
-      },
-      onError: () => {
-        setState((prev) =>
-          prev.connected ? { ...prev, connected: false } : prev,
-        );
-        if (disposed || reconnectTimer !== null) return;
-        detach();
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          if (!disposed) setReconnectNonce((n) => n + 1);
-        }, 1500);
-      },
+    const afterSeq = snap.activeTurnId ? snap.lastSeqByTurn[snap.activeTurnId] : undefined;
+    const url = resolveDeskUrl(
+      buildChiefStreamUrl({ afterSeq: reconnectNonce > 0 ? afterSeq : undefined }),
+    );
+    return connectChiefStreamSource({
+      url,
+      attemptRef,
+      onConnected: (connected) =>
+        setState((prev) => (prev.connected === connected ? prev : { ...prev, connected })),
       onEvent: (ev) => {
         setState((prev) => reduceChiefStreamState(prev, ev));
         if (ev.type === "turn_start") onTurnStartRef.current?.(ev);
         if (ev.type === "turn_end") onTurnEndRef.current?.(ev);
       },
+      onReconnect: () => setReconnectNonce((n) => n + 1),
     });
-
-    return () => {
-      disposed = true;
-      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-      detach();
-    };
-  }, [enabled, reconnectNonce]);
+  }, [enabled, authRequired, online, reconnectNonce]);
 
   const cancelTurn = React.useCallback(
     async (

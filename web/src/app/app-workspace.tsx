@@ -8,6 +8,7 @@ import { setHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
 
 import type { AppWorkspace, AppWorkspaceControls } from "@/app";
+import { AuthLoginScreen } from "./auth-login-screen";
 import { DeskCommands } from "./desk-commands";
 import { LiveConnectionFallback } from "./live-connection-fallback";
 import { WorkspaceRail } from "./workspace-rail";
@@ -28,7 +29,6 @@ export function AppWorkspaceHeader({
   controls,
 }: WorkspaceViewProps) {
   const {
-    project,
     setProject,
     dataMode,
     setDataMode,
@@ -78,7 +78,7 @@ export function AppWorkspaceHeader({
     >
       <WorkspaceRail
         availableProjects={availableProjects}
-        project={project}
+        project={controls.activeProject}
         setProject={setProject}
         displayProject={displayProject}
         activeBranch={activeBranch}
@@ -128,10 +128,27 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
     themePreference,
     activeThemePreset,
     setThemePreference,
+    authRequired,
+    authDetail,
+    capabilities,
+    refetchCapabilities,
+    currentUser,
+    refetchUser,
     desk,
     navigation,
   } = workspace;
   const { sheets } = navigation;
+  const needsAuthScreen =
+    dataMode === "live" &&
+    (authRequired ||
+      (capabilities.auth_required &&
+        !currentUser?.authenticated &&
+        !desk.liveReady));
+  const handleAuthenticated = React.useCallback(() => {
+    void refetchCapabilities();
+    void refetchUser();
+    void desk.refresh();
+  }, [refetchCapabilities, refetchUser, desk]);
   return (
     <main className="relative min-h-0 flex-1 w-full overflow-hidden">
       {kitOpen ? (
@@ -147,8 +164,16 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
             onClose={() => setKitOpen(false)}
           />
         </React.Suspense>
+      ) : needsAuthScreen ? (
+        <AuthLoginScreen
+          capabilities={capabilities}
+          detail={authDetail}
+          onAuthenticated={handleAuthenticated}
+          onOpenDemo={() => setDataMode("demo")}
+        />
       ) : dataMode === "live" && desk.liveError && sheets.length === 0 ? (
         <LiveConnectionFallback
+          isRemote={capabilities.mode === "remote"}
           onRetry={() => desk.refresh()}
           onOpenDemo={() => setDataMode("demo")}
         />

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Check, Copy, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import {
   deleteRAGSourceByKey,
   getRAGRead,
@@ -51,7 +52,13 @@ export interface KnowledgeRAGInitialState {
   available?: boolean; sources?: RAGSource[]; embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; addFormOpen?: boolean;
   searchQuery?: string; searchResult?: RAGSearchResponse | null; activePreview?: RAGReadResponse | null;
 }
-export interface KnowledgeRAGSectionProps { isLive?: boolean; isOverlay?: boolean; initialState?: KnowledgeRAGInitialState; }
+export interface KnowledgeRAGSectionProps {
+  isLive?: boolean;
+  isOverlay?: boolean;
+  initialState?: KnowledgeRAGInitialState;
+  canManage?: boolean;
+  isRemote?: boolean;
+}
 
 export const RAG_AUTHORITY_META: Record<
   RAGAuthority,
@@ -174,8 +181,8 @@ function RAGAddSourceForm({ open, submitting, onSubmit, onCancel }: {
   );
 }
 
-function RAGSourceRow({ source, busyKey, onReindex, onDelete }: {
-  source: RAGSource; busyKey: string | null; onReindex: (k: string) => void; onDelete: (k: string) => void;
+function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelete }: {
+  source: RAGSource; busyKey: string | null; canManage: boolean; isRemote: boolean; onReindex: (k: string) => void; onDelete: (k: string) => void;
 }) {
   const auth = RAG_AUTHORITY_META[source.authority] ?? RAG_AUTHORITY_META[4];
   const isBusy = busyKey === source.source_key || busyKey === "__all__";
@@ -190,17 +197,19 @@ function RAGSourceRow({ source, busyKey, onReindex, onDelete }: {
           </div>
           <div className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground">
             <span>{source.source_key}</span>
-            <span className="truncate opacity-80" title={source.root_path}>{source.root_path}</span>
+            {!isRemote && <span className="truncate opacity-80" title={source.root_path}>{source.root_path}</span>}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.reindexSourceAria", { key: source.source_key })} title={t("rag.reindexSourceTitle")} onClick={() => onReindex(source.source_key)}>
-            <RefreshCw className={cn("size-3.5", isBusy && "animate-spin")} />
-          </Button>
-          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.deleteSourceAria", { key: source.source_key })} title={t("rag.deleteSourceTitle")} onClick={() => onDelete(source.source_key)}>
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+        {canManage && (
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.reindexSourceAria", { key: source.source_key })} title={t("rag.reindexSourceTitle")} onClick={() => onReindex(source.source_key)}>
+              <RefreshCw className={cn("size-3.5", isBusy && "animate-spin")} />
+            </Button>
+            <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.deleteSourceAria", { key: source.source_key })} title={t("rag.deleteSourceTitle")} onClick={() => onDelete(source.source_key)}>
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-x-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
         <span>{t("rag.docsShort", { count: source.doc_count })}</span>
@@ -262,8 +271,8 @@ function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onTo
   );
 }
 
-function RAGRuntimeBar({ embedder, runtime, pulling, onPullModel }: {
-  embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; pulling: boolean; onPullModel: (role: "embed" | "rerank") => void;
+function RAGRuntimeBar({ embedder, runtime, pulling, canManage, onPullModel }: {
+  embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; pulling: boolean; canManage: boolean; onPullModel: (role: "embed" | "rerank") => void;
 }) {
   if (!runtime) return null;
   const info = describeRAGRuntime(embedder, runtime);
@@ -275,7 +284,7 @@ function RAGRuntimeBar({ embedder, runtime, pulling, onPullModel }: {
         <span className="font-mono text-[11px] tabular-nums">rerank: {info.rerankText}</span>
         {info.idleLabel && <span className="font-mono text-[10.5px] opacity-80">{info.idleLabel}</span>}
       </div>
-      {info.canPullEmbed && (
+      {canManage && info.canPullEmbed && (
         <Button variant="outline" size="xs" data-rag-pull-model="embed" disabled={pulling} onClick={() => onPullModel("embed")}>
           <Download className="size-3" />
           {pulling ? t("rag.downloading") : t("rag.downloadModel")}
@@ -463,8 +472,18 @@ function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: R
   );
 }
 
-export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialState }: KnowledgeRAGSectionProps) {
+export function KnowledgeRAGSection({
+  isLive = true,
+  isOverlay = false,
+  initialState,
+  canManage,
+  isRemote,
+}: KnowledgeRAGSectionProps) {
   const tr = useT();
+  const capabilities = useServerCapabilitiesSnapshot();
+  const effectiveCanManage =
+    canManage ?? (capabilities.can_admin && capabilities.can_manage_rag);
+  const effectiveIsRemote = isRemote ?? capabilities.mode === "remote";
   const src = useRAGSourcesState(isLive, initialState);
   const search = useRAGSearchState(initialState);
   const pill = describeEmbedderStatus(src.embedder, src.runtime);
@@ -481,7 +500,7 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
           )}
           {src.available && isLive && <Badge variant={pill.variant} dot data-rag-embedder-mode={pill.mode}>{pill.label}</Badge>}
         </div>
-        {src.available && isLive && (
+        {src.available && isLive && effectiveCanManage && (
           <div className="flex items-center gap-1.5">
             <Button variant="outline" size="xs" disabled={src.busyKey !== null || src.loading} onClick={() => void src.reindex()}>
               <RefreshCw className={cn("size-3", src.busyKey === "__all__" && "animate-spin")} />
@@ -507,8 +526,18 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
           />
         ) : (
           <>
-            <RAGRuntimeBar embedder={src.embedder} runtime={src.runtime} pulling={src.pulling} onPullModel={(role) => void src.pullModel(role)} />
-            <RAGAddSourceForm open={src.addFormOpen} submitting={src.submitting} onSubmit={src.addSource} onCancel={() => src.setAddFormOpen(false)} />
+            {(!effectiveIsRemote || effectiveCanManage) && (
+              <RAGRuntimeBar
+                embedder={src.embedder}
+                runtime={src.runtime}
+                pulling={src.pulling}
+                canManage={effectiveCanManage}
+                onPullModel={(role) => void src.pullModel(role)}
+              />
+            )}
+            {effectiveCanManage && (
+              <RAGAddSourceForm open={src.addFormOpen} submitting={src.submitting} onSubmit={src.addSource} onCancel={() => src.setAddFormOpen(false)} />
+            )}
             <section className="space-y-2">
               <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <span>{tr("rag.sourcesHeading")}</span>
@@ -521,7 +550,15 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
               ) : (
                 <div className="space-y-1.5">
                   {src.sources.map((item) => (
-                    <RAGSourceRow key={item.source_key} source={item} busyKey={src.busyKey} onReindex={(k) => void src.reindex(k)} onDelete={(k) => void src.removeSource(k)} />
+                    <RAGSourceRow
+                      key={item.source_key}
+                      source={item}
+                      busyKey={src.busyKey}
+                      canManage={effectiveCanManage}
+                      isRemote={effectiveIsRemote}
+                      onReindex={(k) => void src.reindex(k)}
+                      onDelete={(k) => void src.removeSource(k)}
+                    />
                   ))}
                 </div>
               )}

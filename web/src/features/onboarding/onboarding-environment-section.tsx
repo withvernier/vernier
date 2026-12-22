@@ -9,6 +9,7 @@ import {
   Wrench,
 } from "lucide-react";
 import * as React from "react";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import type {
   OnboardingRunnerItem,
   OnboardingSetupSkillsRequest,
@@ -32,6 +33,7 @@ export interface OnboardingEnvironmentSectionProps {
   setupSkillsPending: boolean;
   lastSkillsResult: OnboardingSetupSkillsResponse | null;
   defaultOpen?: boolean;
+  isRemote?: boolean;
 }
 
 const COMPACT_RUNNERS_LIMIT = 4;
@@ -225,10 +227,12 @@ function RunnersRow({
   status,
   selectedProfile,
   onSelectProfile,
+  isRemote = false,
 }: {
   status: OnboardingStatusResponse;
   selectedProfile: string;
   onSelectProfile: (profile: string) => void;
+  isRemote?: boolean;
 }) {
   const t = useT();
   const [showAllRunners, setShowAllRunners] = React.useState(false);
@@ -250,11 +254,13 @@ function RunnersRow({
         </Badge>
       </div>
 
-      <p className="truncate font-mono text-[11px] text-muted-foreground">
-        {status.runners.config_exists
-          ? t("onboarding.runnersConfigExists", { path: status.runners.config_path })
-          : t("onboarding.runnersConfigMissing", { path: status.runners.config_path })}
-      </p>
+      {!isRemote && (
+        <p className="truncate font-mono text-[11px] text-muted-foreground">
+          {status.runners.config_exists
+            ? t("onboarding.runnersConfigExists", { path: status.runners.config_path })
+            : t("onboarding.runnersConfigMissing", { path: status.runners.config_path })}
+        </p>
+      )}
 
       {availableRunners.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -340,6 +346,10 @@ function RunnersRow({
 
 export function OnboardingEnvironmentSection(props: OnboardingEnvironmentSectionProps) {
   const { status } = props;
+  const capabilities = useServerCapabilitiesSnapshot();
+  const remoteMode =
+    props.isRemote ??
+    (capabilities.mode === "remote" || !capabilities.local_workspace_tools);
   const defaultChoice =
     status.runners.default_profile || status.runners.recommended_profile || "";
   const [selectedProfile, setSelectedProfile] = React.useState(defaultChoice);
@@ -355,13 +365,22 @@ export function OnboardingEnvironmentSection(props: OnboardingEnvironmentSection
       data-testid="onboarding-environment-section"
       className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35"
     >
-      <CLIRow
-        status={status}
-        hasMacosCLIBridge={props.hasMacosCLIBridge}
-        cliInstalling={props.cliInstalling}
-        cliBridgeStatus={props.cliBridgeStatus}
-        onInstallMacosCLI={props.onInstallMacosCLI}
-      />
+      {remoteMode ? (
+        <div
+          data-onboarding-remote-env="true"
+          className="px-4 py-3 text-[11.5px] text-muted-foreground"
+        >
+          Удалённый сервер Vernier: локальная установка CLI и системные пути хоста отключены в браузерном режиме.
+        </div>
+      ) : (
+        <CLIRow
+          status={status}
+          hasMacosCLIBridge={props.hasMacosCLIBridge}
+          cliInstalling={props.cliInstalling}
+          cliBridgeStatus={props.cliBridgeStatus}
+          onInstallMacosCLI={props.onInstallMacosCLI}
+        />
+      )}
       <SkillsRow
         status={status}
         selectedProfile={selectedProfile}
@@ -373,6 +392,7 @@ export function OnboardingEnvironmentSection(props: OnboardingEnvironmentSection
         status={status}
         selectedProfile={selectedProfile}
         onSelectProfile={setSelectedProfile}
+        isRemote={remoteMode}
       />
     </div>
   );

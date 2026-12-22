@@ -13,6 +13,7 @@ import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { LEVEL_COLOR } from "@/lib/color-coding";
 import type { DeskNavigator } from "@/lib/nav-graph";
+import { readScopedStorageItem, writeScopedStorageItem } from "@/lib/scoped-storage";
 import {
   computeEntityProgress,
   entityStateMeta,
@@ -92,7 +93,7 @@ export interface EntitySheetProps {
 
 function readHiddenClaimsFromStorage(): Set<string> {
   try {
-    const raw = localStorage.getItem("vrn-hidden-claims-v1");
+    const raw = readScopedStorageItem("vrn-hidden-claims-v1");
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed)
@@ -111,12 +112,10 @@ function useClaimVisibility() {
     readHiddenClaimsFromStorage,
   );
   const persistHiddenClaims = React.useCallback((next: Set<string>) => {
-    try {
-      localStorage.setItem(
-        "vrn-hidden-claims-v1",
-        JSON.stringify(Array.from(next)),
-      );
-    } catch {}
+    writeScopedStorageItem(
+      "vrn-hidden-claims-v1",
+      JSON.stringify(Array.from(next)),
+    );
   }, []);
 
   return {

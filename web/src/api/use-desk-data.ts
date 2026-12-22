@@ -9,6 +9,7 @@ import {
   useGetState,
 } from "@/api/generated/desk";
 import type { StateSnapshot, DaySummaryResponse } from "@/api/generated/model";
+import { DeskApiError } from "@/api/mutator";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { resolveDefaultRepo } from "./desk/commands";
 import { buildInitialDemoItems } from "./desk/demo";
@@ -143,15 +144,45 @@ function applyDefaultBranchToMappedLive(
   };
 }
 
+const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409]);
+
+export function shouldRetryDeskQuery(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 2) return false;
+  if (error instanceof DeskApiError && NON_RETRYABLE_STATUSES.has(error.status)) {
+    return false;
+  }
+  return true;
+}
+
+function useDeskSnapshotMeta(snap: StateSnapshot | undefined) {
+  const rev = React.useMemo(() => {
+    const raw = (snap?.data ?? {}) as RawDeskData;
+    return raw.rev ?? 0;
+  }, [snap]);
+  const projectName = React.useMemo(() => resolveProjectName(snap), [snap]);
+  const projectId = React.useMemo(
+    () => snap?.projectId || snap?.project || "",
+    [snap],
+  );
+  const projects = React.useMemo(() => snap?.projects ?? [], [snap]);
+  const defaultRepo = React.useMemo(() => resolveDefaultRepo(snap), [snap]);
+  return { rev, projectName, projectId, projects, defaultRepo };
+}
+
 export function useDeskData(mode: DataMode) {
   const { demoItems, setDemoItems, demoKnowledgeDocs, demoTasks } =
     useDeskDemo(mode);
 
-  const { sseConnected, invalidateAll } = useDeskSync(mode);
-  const fallbackPollInterval = getLiveFallbackPollMs(mode, sseConnected);
+  const { sseConnected, invalidateAll, online, visible, authRequired } =
+    useDeskSync(mode);
+  const fallbackPollInterval = getLiveFallbackPollMs(mode, sseConnected, {
+    online,
+    visible,
+    authRequired,
+  });
 
   const { stateQuery, knowledgeQuery, daySummaryQuery, claimsQuery } =
-    useLiveQueries(mode, fallbackPollInterval);
+    useLiveQueries(mode, fallbackPollInterval, !authRequired);
 
   // Keep stale data mounted across transient background refetch errors so open sheets never unmount.
   const liveReady = resolveLiveQueryReady(mode, Boolean(stateQuery.data));
@@ -193,20 +224,8 @@ export function useDeskData(mode: DataMode) {
     return demoKnowledgeDocs;
   }, [mode, knowledgeQuery.data, demoKnowledgeDocs]);
 
-  const rev = React.useMemo(() => {
-    const raw = (stateQuery.data?.data ?? {}) as RawDeskData;
-    return raw.rev ?? 0;
-  }, [stateQuery.data]);
-
-  const projectName = React.useMemo(
-    () => resolveProjectName(stateQuery.data),
-    [stateQuery.data],
-  );
-
-  const defaultRepo = React.useMemo(
-    () => resolveDefaultRepo(stateQuery.data),
-    [stateQuery.data],
-  );
+  const { rev, projectName, projectId, projects, defaultRepo } =
+    useDeskSnapshotMeta(stateQuery.data);
 
   const activeRunsCount = React.useMemo(() => {
     const ds = daySummaryQuery.data as DaySummaryResponse | undefined;
@@ -235,6 +254,8 @@ export function useDeskData(mode: DataMode) {
     graphInputs,
     rev,
     projectName,
+    projectId,
+    projects,
     activeBranch: branchState.activeBranch,
     baseBranch: branchState.baseBranch,
     checkoutBranch: branchState.checkoutBranch,
@@ -327,12 +348,20 @@ function mapDemoTasks(demoItems: DeskInboxItem[]): DeskTaskItem[] {
     }));
 }
 
-function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
+function useLiveQueries(
+  mode: DataMode,
+  fallbackPollInterval: number | false,
+  canFetch = true,
+) {
+  const enabled = mode === "live" && canFetch;
+  const retryDelay = (attempt: number) => Math.min(1_000 * 2 ** attempt, 4_000);
+
   const stateQuery = useGetState(DEFAULT_DESK_STATE_PARAMS, {
     query: {
       queryKey: getGetStateQueryKey(),
-      enabled: mode === "live",
-      retry: false,
+      enabled,
+      retry: shouldRetryDeskQuery,
+      retryDelay,
       staleTime: 10_000,
       refetchInterval: fallbackPollInterval,
       placeholderData: keepPreviousData,
@@ -341,8 +370,9 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
 
   const knowledgeQuery = useGetKnowledge({
     query: {
-      enabled: mode === "live",
-      retry: false,
+      enabled,
+      retry: shouldRetryDeskQuery,
+      retryDelay,
       staleTime: 30_000,
       placeholderData: keepPreviousData,
     },
@@ -350,8 +380,9 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
 
   const daySummaryQuery = useGetDaySummary({
     query: {
-      enabled: mode === "live",
-      retry: false,
+      enabled,
+      retry: shouldRetryDeskQuery,
+      retryDelay,
       staleTime: 15_000,
       refetchInterval: fallbackPollInterval,
       placeholderData: keepPreviousData,
@@ -360,8 +391,9 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
 
   const claimsQuery = useGetClaims(undefined, {
     query: {
-      enabled: mode === "live",
-      retry: false,
+      enabled,
+      retry: shouldRetryDeskQuery,
+      retryDelay,
       staleTime: 15_000,
       refetchInterval: fallbackPollInterval,
       placeholderData: keepPreviousData,

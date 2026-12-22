@@ -330,6 +330,14 @@ function ProvenanceReviewItem({
               <Icon className="size-3" />
             </span>
             <span className="font-medium text-foreground/90">{label}</span>
+            {review.actorName && (
+              <span
+                data-provenance-actor={review.actorName}
+                className="truncate text-[11px] text-muted-foreground"
+              >
+                {review.actorName}
+              </span>
+            )}
             <span className="font-mono text-[11px] text-muted-foreground">
               {[review.commitSha?.slice(0, 8), review.at].filter(Boolean).join(" · ")}
             </span>
@@ -370,6 +378,14 @@ function ProvenanceReviewItem({
             <Icon className="size-3" />
           </span>
           <span className="font-medium text-foreground/90">{label}</span>
+          {review.actorName && (
+            <span
+              data-provenance-actor={review.actorName}
+              className="truncate text-[11px] text-muted-foreground"
+            >
+              {review.actorName}
+            </span>
+          )}
           {review.at && (
             <span className="font-mono text-[11px] text-muted-foreground">
               {review.at}

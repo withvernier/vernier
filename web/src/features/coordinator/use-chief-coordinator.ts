@@ -15,6 +15,7 @@ import {
   type ChiefSSEEvent,
 } from "./chief-sse";
 import { t } from "@/lib/i18n";
+import { readScopedStorageItem, writeScopedStorageItem } from "@/lib/scoped-storage";
 import { useChiefStream, type ChiefLiveTurnState, type CoordinatorChiefCancelTurnResponse } from "./use-chief-stream";
 import {
   getResumableDispatches, type ChiefChatEntry, type CoordinatorActionCardView,
@@ -35,19 +36,11 @@ const CHIEF_PROFILE_STORAGE_KEY = "vrn.coordinator.chief_profile";
 const INTAKE_PROFILE_STORAGE_KEY = "vrn.coordinator.intake_profile";
 
 function readStoredProfile(key: string): string {
-  try {
-    return typeof window !== "undefined" && window.localStorage ? (window.localStorage.getItem(key) ?? "") : "";
-  } catch {
-    return "";
-  }
+  return readScopedStorageItem(key) ?? "";
 }
 
 function writeStoredProfile(key: string, value: string): void {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return;
-    if (value) window.localStorage.setItem(key, value);
-    else window.localStorage.removeItem(key);
-  } catch {}
+  writeScopedStorageItem(key, value || null);
 }
 
 export function isConflict409Error(err: unknown): boolean {

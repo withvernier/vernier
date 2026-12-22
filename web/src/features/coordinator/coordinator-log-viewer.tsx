@@ -11,6 +11,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -111,14 +112,14 @@ function LogViewerActionButtons(props: {
 
 function LogViewerToolbar(props: {
   dispatch: Dispatch; status?: string; logPath?: string; hasLines: boolean; copied: boolean;
-  autoScroll: boolean; viewMode: LogViewMode; loading: boolean; isBusy: boolean;
+  autoScroll: boolean; viewMode: LogViewMode; loading: boolean; isBusy: boolean; isRemote?: boolean;
   onOpenTask?: (taskCode: string) => void; onChangeViewMode: (mode: LogViewMode) => void;
   onCopyLogs: () => void; onToggleAutoScroll: () => void; onReload: () => void;
   onResumeDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
 }) {
-  const { dispatch, status, logPath, onOpenTask } = props;
+  const { dispatch, status, logPath, onOpenTask, isRemote = false } = props;
   const statusMeta = getDispatchStatusMeta(status || dispatch.status);
   const hasMeta = Boolean(dispatch.branch || dispatch.worktree_path || logPath || dispatch.work_run_id || dispatch.pid);
 
@@ -164,8 +165,30 @@ function LogViewerToolbar(props: {
               <CopyChip value={dispatch.branch} display={dispatch.branch} />
             </span>
           )}
-          {dispatch.worktree_path && <CopyChip value={dispatch.worktree_path} display="Worktree" />}
-          {logPath && <CopyChip value={logPath} display="Лог" />}
+          {dispatch.worktree_path &&
+            (isRemote ? (
+              <span
+                data-server-path-readonly="worktree"
+                title="Серверный путь (только чтение)"
+                className="inline-flex items-center rounded border border-border-subtle bg-surface-subtle/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground select-none"
+              >
+                Worktree (сервер)
+              </span>
+            ) : (
+              <CopyChip value={dispatch.worktree_path} display="Worktree" />
+            ))}
+          {logPath &&
+            (isRemote ? (
+              <span
+                data-server-path-readonly="log"
+                title="Серверный путь лога (только чтение)"
+                className="inline-flex items-center rounded border border-border-subtle bg-surface-subtle/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground select-none"
+              >
+                Лог (сервер)
+              </span>
+            ) : (
+              <CopyChip value={logPath} display="Лог" />
+            ))}
           {dispatch.work_run_id ? (
             <span className="font-mono text-[10px] text-muted-foreground">run #{dispatch.work_run_id}</span>
           ) : null}
@@ -252,16 +275,19 @@ function LogLinesViewport({
 }
 
 export function CoordinatorLogViewerView({
-  dispatch, logData, loading, error, busyAction, initialViewMode = "readable", className,
+  dispatch, logData, loading, error, busyAction, initialViewMode = "readable", className, isRemote,
   onReload, onOpenTask, onResumeDispatch, onStopDispatch, onRetryDispatch,
 }: {
   dispatch: Dispatch | null; logData: LogsResponse | null; loading: boolean; error: string | null;
-  busyAction?: string | null; initialViewMode?: LogViewMode; className?: string; onReload: () => void;
+  busyAction?: string | null; initialViewMode?: LogViewMode; className?: string; isRemote?: boolean; onReload: () => void;
   onOpenTask?: (taskCode: string) => void;
   onResumeDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
 }) {
+  const capabilities = useServerCapabilitiesSnapshot();
+  const effectiveIsRemote =
+    isRemote ?? (capabilities.mode === "remote" || !capabilities.local_workspace_tools);
   const [autoScroll, setAutoScroll] = React.useState(true);
   const [viewMode, setViewMode] = React.useState<LogViewMode>(initialViewMode);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -308,6 +334,7 @@ export function CoordinatorLogViewerView({
         viewMode={viewMode}
         loading={loading}
         isBusy={Boolean(busyAction)}
+        isRemote={effectiveIsRemote}
         onOpenTask={onOpenTask}
         onChangeViewMode={setViewMode}
         onCopyLogs={handleCopyLogs}

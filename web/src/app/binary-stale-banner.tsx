@@ -1,6 +1,7 @@
 import { AlertTriangle, RefreshCw, Terminal, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { useGetState } from "@/api/generated/desk";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { cn } from "@/lib/cn";
@@ -14,6 +15,7 @@ export interface BinaryStaleIndicatorProps {
   reason?: string;
   headSha?: string;
   buildVersion?: string;
+  isRemote?: boolean;
   onRefresh?: () => void;
 }
 
@@ -120,6 +122,7 @@ export function resolveBinaryStaleKey({
 export interface BinaryStaleToastCardProps {
   reason?: string;
   defaultExpanded?: boolean;
+  isRemote?: boolean;
   onDismiss: () => void;
   onRefresh?: () => void;
 }
@@ -131,14 +134,17 @@ export interface BinaryStaleToastCardProps {
 export function BinaryStaleToastCard({
   reason,
   defaultExpanded = false,
+  isRemote,
   onDismiss,
   onRefresh,
 }: BinaryStaleToastCardProps) {
   const t = useT();
+  const capabilities = useServerCapabilitiesSnapshot();
+  const remoteMode = isRemote ?? capabilities.mode === "remote";
   const [expanded, setExpanded] = React.useState(defaultExpanded);
   const trimmedReason = reason?.trim() || "";
   const description = trimmedReason || t("header.binaryStaleDefaultReason");
-  const useMacosBridge = !onRefresh && hasMacosRebuildBridge();
+  const useMacosBridge = !remoteMode && !onRefresh && hasMacosRebuildBridge();
 
   const handleRefresh = () => {
     if (onRefresh) {
@@ -166,12 +172,14 @@ export function BinaryStaleToastCard({
             {description}
           </p>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <CopyChip
-              value={DOGFOOD_COMMAND}
-              kind="cmd"
-              icon={<Terminal />}
-              className="h-6 border-warning-border bg-surface-subtle text-[10.5px] text-foreground"
-            />
+            {!remoteMode && (
+              <CopyChip
+                value={DOGFOOD_COMMAND}
+                kind="cmd"
+                icon={<Terminal />}
+                className="h-6 border-warning-border bg-surface-subtle text-[10.5px] text-foreground"
+              />
+            )}
             {useMacosBridge ? (
               <MacosRebuildButton />
             ) : (
@@ -224,8 +232,11 @@ export function BinaryStaleIndicator({
   reason,
   headSha,
   buildVersion,
+  isRemote,
   onRefresh,
 }: BinaryStaleIndicatorProps) {
+  const capabilities = useServerCapabilitiesSnapshot();
+  const remoteMode = isRemote ?? capabilities.mode === "remote";
   const trimmedReason = reason?.trim() || "";
   const staleKey = resolveBinaryStaleKey({ headSha, buildVersion, reason });
 
@@ -264,6 +275,7 @@ export function BinaryStaleIndicator({
       (toastId) => (
         <BinaryStaleToastCard
           reason={trimmedReason}
+          isRemote={remoteMode}
           onRefresh={
             onRefreshRef.current ? () => onRefreshRef.current?.() : undefined
           }
@@ -291,7 +303,7 @@ export function BinaryStaleIndicator({
         },
       },
     );
-  }, [stale, staleKey, trimmedReason]);
+  }, [stale, staleKey, trimmedReason, remoteMode]);
 
   React.useEffect(() => {
     return () => {

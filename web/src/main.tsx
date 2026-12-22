@@ -8,9 +8,11 @@ import { App } from "@/app";
 import { startBootSplashTelemetry } from "@/app/boot-splash";
 import { ensureLocaleLoaded, getLocale } from "@/lib/i18n";
 import { TRANSITION } from "@/lib/motion";
+import { registerVernierServiceWorker } from "@/lib/pwa";
 import "@/styles/globals.css";
 
 startBootSplashTelemetry();
+registerVernierServiceWorker();
 
 const queryClient = new QueryClient({
   defaultOptions: {

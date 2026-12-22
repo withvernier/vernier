@@ -1,5 +1,6 @@
 import { Check, ChevronDown, CodeXml, Copy, ExternalLink, RotateCw, Square } from "lucide-react";
 import * as React from "react";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { postWorkspace } from "@/api/generated/desk";
 import type {
   WorkspaceAction,
@@ -8,9 +9,11 @@ import type {
   WorkspaceRow,
 } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
+import { CopyChip } from "@/components/ui/copy-chip";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLocale } from "@/lib/i18n";
+import { readScopedStorageItem, writeScopedStorageItem } from "@/lib/scoped-storage";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { workspaceLabels } from "./workspace-labels";
 import { WorkspaceMacActions } from "./workspace-mac";
@@ -19,26 +22,39 @@ const preference = "vernier.workspace.editor";
 const feedbackMs = 1500;
 
 function readPreference() {
-  try {
-    return localStorage.getItem(preference) ?? "";
-  } catch {
-    return "";
-  }
+  return readScopedStorageItem(preference) ?? "";
 }
 
 function writePreference(id: string) {
-  try {
-    localStorage.setItem(preference, id);
-  } catch {
-    /* private storage */
-  }
+  writeScopedStorageItem(preference, id);
 }
 
-export function previewLink(port: number | undefined, deskHost: string) {
+export function previewLink(
+  port: number | undefined,
+  deskHost: string,
+  allowLoopback = true,
+) {
+  if (!allowLoopback) return undefined;
+  const normalizedHost = deskHost.trim().toLowerCase();
+  if (
+    normalizedHost &&
+    normalizedHost !== "127.0.0.1" &&
+    normalizedHost !== "localhost" &&
+    normalizedHost !== "::1" &&
+    normalizedHost !== "[::1]"
+  ) {
+    return undefined;
+  }
   if (!port || !Number.isInteger(port) || port < 1 || port > 65535)
     return undefined;
-  const host = deskHost === "127.0.0.1" ? "localhost" : "127.0.0.1";
+  const host = normalizedHost === "127.0.0.1" ? "localhost" : "127.0.0.1";
   return "http://" + host + ":" + port + "/";
+}
+
+export function buildRemoteCheckoutCommand(branch: string): string {
+  const clean = branch.trim();
+  if (!clean) return "git fetch";
+  return `git fetch && git checkout ${clean}`;
 }
 
 export function AgentWorkspace({ task }: { task: number }) {
@@ -91,6 +107,7 @@ type WorkspaceViewProps = {
   busy: boolean;
   error: string;
   opened?: WorkspaceOpened;
+  localToolsEnabled?: boolean;
   perform: (action: Action) => Promise<void>;
   select: (id: string) => void;
 };
@@ -189,10 +206,15 @@ export function WorkspacePanelView({
   busy,
   error,
   opened,
+  localToolsEnabled,
   perform,
   select,
 }: WorkspaceViewProps) {
   const [locale] = useLocale();
+  const capabilities = useServerCapabilitiesSnapshot();
+  const allowLocalTools =
+    localToolsEnabled ??
+    (capabilities.mode !== "remote" && capabilities.local_workspace_tools);
   const t = workspaceLabels[locale];
   const rows = data?.rows ?? [];
   const header = rows.length > 1 ? `${t.title} · ${rows.length}` : t.title;
@@ -219,9 +241,10 @@ export function WorkspacePanelView({
           perform={perform}
           select={select}
           configured={Boolean(data?.preview)}
+          allowLocalTools={allowLocalTools}
         />
       ))}
-      {data?.configError && (
+      {allowLocalTools && data?.configError && (
         <p role="alert" className="break-words text-[11px] text-warning-fg">
           {t.invalid} <code>~/.vernier/workspace.yaml</code>
         </p>
@@ -455,6 +478,7 @@ type WorktreeItemProps = {
   perform: (action: Action) => Promise<void>;
   select: (id: string) => void;
   configured: boolean;
+  allowLocalTools: boolean;
 };
 
 function WorktreeItem({
@@ -468,10 +492,11 @@ function WorktreeItem({
   perform,
   select,
   configured,
+  allowLocalTools,
 }: WorktreeItemProps) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
-  const hasCopyPath = tools.some((tool) => tool.id === "copy-path");
+  const hasCopyPath = allowLocalTools && tools.some((tool) => tool.id === "copy-path");
   const isCopied = opened?.run === row.run && opened.kind === "mac" && opened.id === "copy-path";
   const isEditorOpened = opened?.run === row.run && opened.kind === "editor";
   const openedMacTool = opened?.run === row.run && opened.kind === "mac" ? opened.id : undefined;
@@ -484,39 +509,56 @@ function WorktreeItem({
         busy={busy}
         onCopyPath={() => void perform({ action: "mac", run: row.run, head: row.head, editor: "copy-path" })}
       />
-      {row.blocked || !row.head ? (
-        <p className="text-warning-fg">{row.blocked ? t.blocked : t.missing}</p>
-      ) : editor ? (
-        <EditorSplitButton
-          editor={editor}
-          editors={editors}
-          busy={busy}
-          isOpened={isEditorOpened}
-          onOpen={() => void perform({ action: "editor", run: row.run, head: row.head, editor: editor.id })}
-          onSelect={select}
-        />
+      {!allowLocalTools ? (
+        row.blocked || !row.head ? (
+          <p className="text-warning-fg">{row.blocked ? t.blocked : t.missing}</p>
+        ) : (
+          <div data-remote-git-checkout={row.run} className="space-y-1">
+            <CopyChip
+              value={buildRemoteCheckoutCommand(row.branch)}
+              kind="cmd"
+              className="w-full justify-between"
+            />
+          </div>
+        )
       ) : (
-        <p className="text-muted-foreground">{t.missing}</p>
+        <>
+          {row.blocked || !row.head ? (
+            <p className="text-warning-fg">{row.blocked ? t.blocked : t.missing}</p>
+          ) : editor ? (
+            <EditorSplitButton
+              editor={editor}
+              editors={editors}
+              busy={busy}
+              isOpened={isEditorOpened}
+              onOpen={() => void perform({ action: "editor", run: row.run, head: row.head, editor: editor.id })}
+              onSelect={select}
+            />
+          ) : (
+            <p className="text-muted-foreground">{t.missing}</p>
+          )}
+          {!!row.head && !row.blocked && (
+            <WorkspaceMacActions
+              run={row.run}
+              tools={tools}
+              busy={busy}
+              localToolsEnabled={allowLocalTools}
+              openedToolId={openedMacTool}
+              onChoose={(id) => void perform({ action: "mac", run: row.run, head: row.head, editor: id })}
+            />
+          )}
+          {[false, true].map((base) => (
+            <PreviewControls
+              key={String(base)}
+              row={row}
+              base={base}
+              perform={perform}
+              busy={busy}
+              configured={configured}
+            />
+          ))}
+        </>
       )}
-      {!!row.head && !row.blocked && (
-        <WorkspaceMacActions
-          run={row.run}
-          tools={tools}
-          busy={busy}
-          openedToolId={openedMacTool}
-          onChoose={(id) => void perform({ action: "mac", run: row.run, head: row.head, editor: id })}
-        />
-      )}
-      {[false, true].map((base) => (
-        <PreviewControls
-          key={String(base)}
-          row={row}
-          base={base}
-          perform={perform}
-          busy={busy}
-          configured={configured}
-        />
-      ))}
     </article>
   );
 }

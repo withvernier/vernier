@@ -1,0 +1,100 @@
+import { LogOut, User } from "lucide-react";
+import { logoutSession } from "@/api/desk/auth-session";
+import {
+  setCurrentUserSnapshot,
+  useCurrentUserSnapshot,
+  useServerCapabilitiesSnapshot,
+  type CurrentUser,
+} from "@/api/desk/capabilities";
+import { Badge } from "@/components/ui/badge";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+
+export interface UserAccountBadgeProps {
+  user?: CurrentUser | null;
+  isRemote?: boolean;
+  onLogout?: () => Promise<void> | void;
+}
+
+function userInitials(user: CurrentUser): string {
+  const source = (user.display_name || user.login || user.actor_id).trim();
+  if (!source) return "U";
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+export function UserAccountBadge({
+  user: propUser,
+  isRemote: propIsRemote,
+  onLogout,
+}: UserAccountBadgeProps) {
+  const storeUser = useCurrentUserSnapshot();
+  const capabilities = useServerCapabilitiesSnapshot();
+  const user = propUser !== undefined ? propUser : storeUser;
+  const remoteMode = propIsRemote ?? capabilities.mode === "remote";
+
+  if (!user?.authenticated || !remoteMode) return null;
+
+  const displayName = user.display_name || user.login || user.actor_id;
+
+  const handleLogout = async () => {
+    if (onLogout) {
+      await onLogout();
+      return;
+    }
+    await logoutSession();
+    setCurrentUserSnapshot(null);
+  };
+
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <button
+            type="button"
+            data-user-account-badge="true"
+            aria-label={`Профиль пользователя ${displayName}`}
+            className="inline-flex h-7 max-w-[160px] shrink-0 items-center gap-1.5 rounded-xl border border-border-subtle/80 bg-surface-subtle/50 px-2 text-[11.5px] font-medium text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[9.5px] font-semibold text-foreground">
+              {userInitials(user)}
+            </span>
+            <span className="hidden lg:inline truncate">{displayName}</span>
+          </button>
+        }
+      />
+      <MenuContent align="end" className="min-w-[210px]">
+        <div className="space-y-1 px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[12px] font-semibold text-foreground">
+              {displayName}
+            </span>
+            {user.role && (
+              <Badge variant="outline" mono className="h-4 px-1.5 py-0 text-[9.5px]">
+                {user.role}
+              </Badge>
+            )}
+          </div>
+          {(user.login || user.email) && (
+            <div className="flex items-center gap-1 text-[11px] text-muted-foreground truncate">
+              <User className="size-3 shrink-0" />
+              <span className="truncate">
+                {user.login ? `@${user.login}` : user.email}
+              </span>
+            </div>
+          )}
+        </div>
+        <MenuSeparator />
+        <MenuItem
+          data-user-logout="true"
+          onClick={() => void handleLogout()}
+        >
+          <LogOut />
+          <span>Выйти</span>
+        </MenuItem>
+      </MenuContent>
+    </Menu>
+  );
+}

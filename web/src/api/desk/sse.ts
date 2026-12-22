@@ -8,7 +8,33 @@ import {
 } from "@/api/generated/desk";
 import type { StateSnapshot } from "@/api/generated/model";
 import { parseDeskSSEEvent } from "@/lib/runtime-schemas";
+import {
+  isAuthRequired,
+  probeAuthSession,
+  resolveDeskUrl,
+  useAuthRequired,
+} from "./auth-session";
+import {
+  fallbackPollMs,
+  isBrowserOnline,
+  isDeskDetailQueryKey,
+  isDocumentVisible,
+  shouldInvalidateClaimsForSSEKind,
+  shouldInvalidateKnowledgeForSSEKind,
+  shouldInvalidateStateForSSEKind,
+  SSE_FALLBACK_POLL_MS,
+  useOnlineAndVisibility,
+} from "./sse-resilience";
 import type { DataMode } from "./types";
+
+export {
+  fallbackPollMs,
+  isDeskDetailQueryKey,
+  shouldInvalidateClaimsForSSEKind,
+  shouldInvalidateKnowledgeForSSEKind,
+  shouldInvalidateStateForSSEKind,
+  SSE_FALLBACK_POLL_MS,
+};
 
 export interface DeskEventSourceLike {
   onopen: ((ev: Event) => unknown) | null;
@@ -40,84 +66,23 @@ export interface DeskEventSubscriptionHandlers {
   onError?: (ev: Event) => void;
 }
 
-const KNOWLEDGE_SSE_EVENT_KINDS = new Set(["git", "catalog", "knowledge", "merge"]);
-const CLAIMS_SSE_EVENT_KINDS = new Set([
-  "claim",
-  "claims",
-  "review",
-  "merge",
-  "git",
-  "knowledge",
-  "catalog",
-  "decision",
-  "spec",
-  "plan",
-  "state",
-  "refresh",
-]);
-const NON_STATE_SSE_EVENT_KINDS = new Set([
-  "connected",
-  "ping",
-  "heartbeat",
-  "chat",
-  "dispatch",
-  "dispatches",
-  "coordinator",
-  "coordinator_log",
-  "coordinator_turn",
-  "coordinator_card",
-  "coordinator_intake",
-  "coordinator_journal",
-  "autonomy",
-  "intake_ready",
-]);
-const NON_CLAIMS_SSE_EVENT_KINDS = new Set([
-  ...NON_STATE_SSE_EVENT_KINDS,
-  "run",
-  "runs",
-  "progress",
-  "mail",
-]);
 const IGNORED_SSE_EVENT_KINDS = new Set(["ping", "heartbeat"]);
 
-export function shouldInvalidateStateForSSEKind(kind: string | undefined): boolean {
-  const normalized = kind?.trim().toLowerCase() ?? "";
-  if (!normalized) return false;
-  return !NON_STATE_SSE_EVENT_KINDS.has(normalized);
+export interface LiveFallbackPollOptions {
+  online?: boolean;
+  visible?: boolean;
+  authRequired?: boolean;
 }
 
-export function shouldInvalidateKnowledgeForSSEKind(kind: string | undefined): boolean {
-  if (!kind) return false;
-  return KNOWLEDGE_SSE_EVENT_KINDS.has(kind.trim().toLowerCase());
-}
-
-export function shouldInvalidateClaimsForSSEKind(kind: string | undefined): boolean {
-  const normalized = kind?.trim().toLowerCase() ?? "";
-  if (!normalized) return true;
-  if (NON_CLAIMS_SSE_EVENT_KINDS.has(normalized)) return false;
-  if (CLAIMS_SSE_EVENT_KINDS.has(normalized)) return true;
-  return true;
-}
-
-export function isDeskDetailQueryKey(queryKey: readonly unknown[]): boolean {
-  const first = queryKey[0];
-  return (
-    typeof first === "string" &&
-    (first.startsWith("/api/tasks/") ||
-      first.startsWith("/api/letters/") ||
-      first.startsWith("/api/reviews/"))
-  );
-}
-
-export const SSE_FALLBACK_POLL_MS = 5_000;
-
-export function fallbackPollMs(raw: string | null): number {
-  const ms = raw && /^\d+$/.test(raw) ? Number(raw) : 0;
-  return ms >= 1_000 && ms <= 60_000 ? ms : SSE_FALLBACK_POLL_MS;
-}
-
-export function getLiveFallbackPollMs(mode: DataMode, sseConnected: boolean): number | false {
+export function getLiveFallbackPollMs(
+  mode: DataMode,
+  sseConnected: boolean,
+  opts?: LiveFallbackPollOptions,
+): number | false {
   if (mode !== "live" || sseConnected) return false;
+  if (opts?.authRequired ?? isAuthRequired()) return false;
+  if ((opts?.online ?? isBrowserOnline()) === false) return false;
+  if ((opts?.visible ?? isDocumentVisible()) === false) return false;
   try {
     return fallbackPollMs(globalThis.localStorage?.getItem("vernier.sseFallbackMs") ?? null);
   } catch {
@@ -168,7 +133,7 @@ function ensureSharedEventType(source: DeskEventSourceLike, type: string): void 
 function ensureSharedEventSource(): DeskEventSourceLike | null {
   if (sharedEventSource) return sharedEventSource;
   if (typeof EventSource === "undefined") return null;
-  const source = new EventSource("/api/events") as DeskEventSourceLike;
+  const source = new EventSource(resolveDeskUrl("/api/events")) as DeskEventSourceLike;
   sharedEventSource = source;
   sharedConnected = false;
   source.onopen = (ev) => {
@@ -177,6 +142,9 @@ function ensureSharedEventSource(): DeskEventSourceLike | null {
   };
   source.onerror = (ev) => {
     sharedConnected = false;
+    if (isBrowserOnline() && !isAuthRequired()) {
+      void probeAuthSession();
+    }
     for (const entry of Array.from(hubEntries)) entry.onError?.(ev);
   };
   source.onmessage = (ev) => {
@@ -550,20 +518,18 @@ export function invalidateDeskState(client: QueryClient, minRev?: number): Promi
 export function useDeskSync(mode: DataMode) {
   const queryClient = useQueryClient();
   const [sseConnected, setSseConnected] = React.useState(false);
+  const { authRequired } = useAuthRequired();
 
   const invalidateState = React.useCallback(
     (minRev?: number) => invalidateDeskState(queryClient, minRev),
     [queryClient],
   );
-
   const invalidateKnowledge = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetKnowledgeQueryKey() });
   }, [queryClient]);
-
   const invalidateClaims = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetClaimsQueryKey() });
   }, [queryClient]);
-
   const invalidateAll = React.useCallback(
     (minRev?: number) => {
       const refreshed = invalidateState(normalizeMinRev(minRev));
@@ -574,8 +540,19 @@ export function useDeskSync(mode: DataMode) {
     [invalidateState, invalidateKnowledge, invalidateClaims],
   );
 
+  const { online, visible } = useOnlineAndVisibility(
+    mode === "live" && !authRequired,
+    React.useCallback(() => {
+      void invalidateAll();
+    }, [invalidateAll]),
+  );
+
   React.useEffect(() => {
     if (mode === "live") {
+      if (authRequired || !online) {
+        setSseConnected(false);
+        return;
+      }
       const source = acquireSharedDeskEventSource();
       return attachDeskSSE(source, {
         invalidateState,
@@ -590,7 +567,7 @@ export function useDeskSync(mode: DataMode) {
     return () => {
       demoModeTokens.delete(token);
     };
-  }, [mode, invalidateState, invalidateKnowledge, invalidateClaims]);
+  }, [mode, authRequired, online, invalidateState, invalidateKnowledge, invalidateClaims]);
 
-  return { sseConnected, invalidateAll };
+  return { sseConnected, invalidateAll, online, visible, authRequired };
 }
