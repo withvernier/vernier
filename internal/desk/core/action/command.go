@@ -71,6 +71,7 @@ type Command struct {
 	EndorsedBy                                                 string        `json:"endorsed_by,omitempty"`
 	Source                                                     string        `json:"source,omitempty"`
 	Target                                                     string        `json:"target,omitempty"`
+	RemoteRef                                                  string        `json:"remote_ref,omitempty"`
 	Conflicts                                                  []string      `json:"conflicts,omitempty"`
 	Tasks                                                      []string      `json:"tasks,omitempty"`
 	SyncItems                                                  []SyncRequest `json:"sync_items,omitempty"`

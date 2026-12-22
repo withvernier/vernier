@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sync"
 
 	"vernier/internal/agentcli/codecheck"
@@ -65,6 +66,7 @@ type client struct {
 	caCert    string
 	remote    bool
 	autoPort  bool
+	configErr error
 	http      *http.Client
 	stream    *http.Client
 }
@@ -79,6 +81,7 @@ func clientFromDesk(dc deskclient.Client) client {
 		caCert:    dc.CACert,
 		remote:    dc.Remote,
 		autoPort:  dc.AutoPort,
+		configErr: dc.ConfigErr,
 		http:      dc.HTTP,
 		stream:    dc.Stream,
 	}
@@ -100,14 +103,22 @@ func localWithActor(port int, actor string) client {
 			PortExplicit:   pending.portExplicit,
 			Actor:          actor,
 		}
-		if dc, err := deskclient.ResolveClient(opts); err == nil && dc.Remote {
+		dc, err := deskclient.ResolveClient(opts)
+		if err != nil {
+			return clientFromDesk(deskclient.ErrorClient(err, actor))
+		}
+		if dc.Remote {
 			return clientFromDesk(dc)
 		}
 		if pending.portExplicit {
 			return newLocalClient(port, actor, true)
 		}
-	} else if port == deskclient.DefaultPort {
-		if dc, err := deskclient.ResolveClient(deskclient.TargetOptions{Port: port, Actor: actor}); err == nil && dc.Remote {
+	} else if (port == deskclient.DefaultPort || deskclient.IsEnvVRNPort(port)) && !deskclient.HasExplicitPortFlag(os.Args[1:]) {
+		dc, err := deskclient.ResolveClient(deskclient.TargetOptions{Port: port, Actor: actor})
+		if err != nil {
+			return clientFromDesk(deskclient.ErrorClient(err, actor))
+		}
+		if dc.Remote {
 			return clientFromDesk(dc)
 		}
 	}
@@ -144,6 +155,7 @@ func (c *client) desk() *deskclient.Client {
 		CACert:     c.caCert,
 		Remote:     c.remote,
 		AutoPort:   c.autoPort,
+		ConfigErr:  c.configErr,
 		HTTP:       c.http,
 		Stream:     c.stream,
 		LookupPort: lookupLivePortFn,
@@ -166,6 +178,7 @@ func (c client) deskVal() deskclient.Client {
 		CACert:     c.caCert,
 		Remote:     c.remote,
 		AutoPort:   c.autoPort,
+		ConfigErr:  c.configErr,
 		HTTP:       c.http,
 		Stream:     c.stream,
 		LookupPort: lookupLivePortFn,

@@ -63,7 +63,10 @@ func startRemoteMockTLSServer(t *testing.T, validToken, projectSlug string) (*ht
 		switch subPath {
 		case "/api/auth/me":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"actor":{"id":"usr:1","login":"alex","display_name":"Alex"}}`))
+			_, _ = w.Write([]byte(`{"authenticated":true,"actor":{"id":"usr:1","login":"alex","display_name":"Alex"}}`))
+		case "/api/auth/logout":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		case "/api/revision":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`88`))
@@ -215,7 +218,7 @@ func TestRemoteLoginLogoutAndCommandsOverTLS(t *testing.T) {
 		t.Fatal("expected vrn agent brief to send Bearer token with X-VRN-Actor: agent")
 	}
 
-	// 6. Logout removes credentials and clears current_profile.
+	// 6. Logout invokes best-effort POST /api/auth/logout, removes credentials, and clears current_profile.
 	out.Reset()
 	if err := runWithProgram(t.Context(), "vrn", []string{"logout", "--json"}, strings.NewReader(""), &out, &errOut); err != nil {
 		t.Fatalf("vrn logout: %v", err)
@@ -225,6 +228,17 @@ func TestRemoteLoginLogoutAndCommandsOverTLS(t *testing.T) {
 	}
 	if got := deskclient.LookupHostToken(srv.URL); got != "" {
 		t.Fatalf("expected token removed after logout, got %q", got)
+	}
+	foundLogoutPost := false
+	mu.Lock()
+	for _, r := range *seen {
+		if r.method == http.MethodPost && r.path == "/p/"+projectSlug+"/api/auth/logout" && r.auth == "Bearer "+validToken {
+			foundLogoutPost = true
+		}
+	}
+	mu.Unlock()
+	if !foundLogoutPost {
+		t.Fatal("expected vrn logout to POST /p/<project>/api/auth/logout with Bearer token")
 	}
 }
 
@@ -239,27 +253,40 @@ func TestLoginFallbackToCapabilitiesAndInteractiveStdin(t *testing.T) {
 		case "/api/auth/me":
 			w.WriteHeader(http.StatusNotFound)
 		case "/api/capabilities":
+			// Public capabilities endpoint returns 200 regardless of token and must NOT validate login.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"mode":"remote","auth_required":true}`))
+		case "/api/revision":
 			if r.Header.Get("Authorization") != "Bearer vrn_agt_stdin_tok" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"mode":"remote","auth_required":true}`))
+			_, _ = w.Write([]byte(`42`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
 
+	// Invalid token must be rejected via protected /api/revision even when public /api/capabilities returns 200.
+	var badOut, badErr bytes.Buffer
+	badLoginErr := runWithProgram(t.Context(), "vrn", []string{
+		"login", "--server", srv.URL, "--token", "vrn_agt_invalid",
+	}, strings.NewReader(""), &badOut, &badErr)
+	if !errors.Is(badLoginErr, deskclient.ErrUnauthorized) {
+		t.Fatalf("bad login fallback err = %v, want ErrUnauthorized", badLoginErr)
+	}
+
 	var out, errOut bytes.Buffer
 	err := runWithProgram(t.Context(), "vrn", []string{
 		"login", "--server", srv.URL, "--json",
 	}, strings.NewReader("vrn_agt_stdin_tok\n"), &out, &errOut)
 	if err != nil {
-		t.Fatalf("vrn login via capabilities fallback: %v", err)
+		t.Fatalf("vrn login via revision fallback: %v", err)
 	}
-	if !strings.Contains(out.String(), `"/api/capabilities"`) {
-		t.Fatalf("expected /api/capabilities fallback, got: %s", out.String())
+	if !strings.Contains(out.String(), `"/api/revision"`) {
+		t.Fatalf("expected /api/revision fallback, got: %s", out.String())
 	}
 	if got := deskclient.LookupHostToken(srv.URL); got != "vrn_agt_stdin_tok" {
 		t.Fatalf("saved token = %q, want vrn_agt_stdin_tok", got)

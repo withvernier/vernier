@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"vernier/internal/agentcli/deskclient"
@@ -54,8 +55,8 @@ type LogoutResult struct {
 }
 
 // RunLogin validates a bearer token against a remote vrn-desk server via
-// GET /api/auth/me (with fallback to GET /api/capabilities) and saves the token
-// in ~/.config/vernier/credentials.json (0600) and the profile in config.yaml.
+// GET /api/auth/me (with fallback to protected GET /api/revision on legacy servers)
+// and saves the token in ~/.config/vernier/credentials.json (0600) and the profile in config.yaml.
 func RunLogin(ctx context.Context, opts LoginOptions, in io.Reader, out, errOut io.Writer) error {
 	server := strings.TrimSpace(opts.Server)
 	if server == "" {
@@ -149,35 +150,24 @@ func RunLogin(ctx context.Context, opts LoginOptions, in io.Reader, out, errOut 
 	return err
 }
 
-// RunLogout removes the stored bearer token for the target host from credentials.json
-// and clears current_profile in config.yaml when it matches the logged-out host.
+// RunLogout performs a best-effort remote POST /api/auth/logout, removes the stored bearer
+// token for the target host from credentials.json, and clears current_profile when it matches.
 func RunLogout(opts LogoutOptions, out io.Writer) error {
-	targetURL := strings.TrimSpace(opts.Server)
-	if targetURL == "" {
-		targetURL = strings.TrimSpace(os.Getenv("VRN_SERVER_URL"))
-	}
-	if targetURL == "" {
-		cfg, err := deskclient.LoadCLIConfig()
-		if err != nil {
-			return err
-		}
-		profileName := strings.TrimSpace(opts.Profile)
-		if profileName == "" {
-			profileName = strings.TrimSpace(cfg.CurrentProfile)
-		}
-		if profileName != "" {
-			if prof, ok := cfg.Profiles[profileName]; ok {
-				targetURL = strings.TrimSpace(prof.URL)
-			}
-		}
-	}
-	if targetURL == "" {
-		return errors.New("не указан --server и не найден активный профиль для выхода")
+	targetURL, project, caCert, err := resolveLogoutTarget(opts)
+	if err != nil {
+		return err
 	}
 
 	host, err := deskclient.NormalizeCredentialHost(targetURL)
 	if err != nil {
 		return err
+	}
+	token := deskclient.LookupHostToken(targetURL)
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("VRN_TOKEN"))
+	}
+	if token != "" {
+		revokeRemoteLogoutBestEffort(targetURL, project, caCert, token)
 	}
 	removed, err := deskclient.DeleteHostToken(targetURL)
 	if err != nil {
@@ -201,6 +191,76 @@ func RunLogout(opts LogoutOptions, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Сохранённый токен для %s не найден\n", host)
 	return err
+}
+
+func resolveLogoutTarget(opts LogoutOptions) (targetURL, project, caCert string, err error) {
+	targetURL = strings.TrimSpace(opts.Server)
+	if targetURL == "" {
+		targetURL = strings.TrimSpace(os.Getenv("VRN_SERVER_URL"))
+	}
+	project = strings.TrimSpace(os.Getenv("VRN_PROJECT"))
+	caCert = strings.TrimSpace(os.Getenv("VRN_CA_CERT"))
+	cfg, cfgErr := deskclient.LoadCLIConfig()
+	if targetURL == "" {
+		if cfgErr != nil {
+			return "", "", "", cfgErr
+		}
+		profileName := strings.TrimSpace(opts.Profile)
+		if profileName == "" {
+			profileName = strings.TrimSpace(cfg.CurrentProfile)
+		}
+		if profileName != "" {
+			if prof, ok := cfg.Profiles[profileName]; ok {
+				targetURL = strings.TrimSpace(prof.URL)
+				if project == "" {
+					project = strings.TrimSpace(prof.Project)
+				}
+				if caCert == "" {
+					caCert = strings.TrimSpace(prof.CACert)
+				}
+			}
+		}
+	} else if cfgErr == nil {
+		if targetHost, herr := deskclient.NormalizeCredentialHost(targetURL); herr == nil {
+			for _, prof := range cfg.Profiles {
+				if profHost, perr := deskclient.NormalizeCredentialHost(prof.URL); perr == nil && strings.EqualFold(profHost, targetHost) {
+					if project == "" {
+						project = strings.TrimSpace(prof.Project)
+					}
+					if caCert == "" {
+						caCert = strings.TrimSpace(prof.CACert)
+					}
+					break
+				}
+			}
+		}
+	}
+	if targetURL == "" {
+		return "", "", "", errors.New("не указан --server и не найден активный профиль для выхода")
+	}
+	return targetURL, project, caCert, nil
+}
+
+func revokeRemoteLogoutBestEffort(serverURL, project, caCert, token string) {
+	c, err := deskclient.NewRemoteClient(deskclient.RemoteConfig{
+		ServerURL: serverURL,
+		Project:   project,
+		Token:     token,
+		CACert:    caCert,
+		Actor:     inferTokenActor(token),
+	})
+	if err != nil {
+		return
+	}
+	defer c.HTTP.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := c.DoDeskOnce(ctx, http.MethodPost, "/api/auth/logout", nil, token)
+	if err != nil || res == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+	_ = res.Body.Close()
 }
 
 func readTokenInteractive(in io.Reader, errOut io.Writer) (string, error) {
@@ -252,18 +312,22 @@ func validateRemoteLoginToken(ctx context.Context, c *deskclient.Client) (actor 
 	}
 	switch res.StatusCode {
 	case http.StatusOK:
-		return extractActorFromAuthMe(body), "/api/auth/me", nil
+		authActor, ok := parseAuthenticatedAuthMe(body)
+		if !ok {
+			return "", "", fmt.Errorf("%w: сервер не подтвердил аутентификацию токена на /api/auth/me", deskclient.ErrUnauthorized)
+		}
+		return authActor, "/api/auth/me", nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return "", "", fmt.Errorf("%w: сервер отклонил токен на /api/auth/me (HTTP %d)", deskclient.ErrUnauthorized, res.StatusCode)
 	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
-		return validateViaCapabilities(ctx, c)
+		return validateViaRevision(ctx, c)
 	default:
 		return "", "", fmt.Errorf("проверка токена /api/auth/me: HTTP %d", res.StatusCode)
 	}
 }
 
-func validateViaCapabilities(ctx context.Context, c *deskclient.Client) (string, string, error) {
-	res, err := c.DoDesk(ctx, http.MethodGet, "/api/capabilities", nil, "")
+func validateViaRevision(ctx context.Context, c *deskclient.Client) (string, string, error) {
+	res, err := c.DoDesk(ctx, http.MethodGet, "/api/revision", nil, "")
 	if err != nil {
 		return "", "", deskclient.UnwrapProjectIsolationError(err)
 	}
@@ -271,30 +335,32 @@ func validateViaCapabilities(ctx context.Context, c *deskclient.Client) (string,
 	_ = res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
-		return "", "/api/capabilities", nil
+		return "", "/api/revision", nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", "", fmt.Errorf("%w: сервер отклонил токен на /api/capabilities (HTTP %d)", deskclient.ErrUnauthorized, res.StatusCode)
+		return "", "", fmt.Errorf("%w: сервер отклонил токен на /api/revision (HTTP %d)", deskclient.ErrUnauthorized, res.StatusCode)
 	default:
-		return "", "", fmt.Errorf("проверка токена /api/capabilities: HTTP %d", res.StatusCode)
+		return "", "", fmt.Errorf("проверка токена /api/revision: HTTP %d", res.StatusCode)
 	}
 }
 
-func extractActorFromAuthMe(body []byte) string {
+func parseAuthenticatedAuthMe(body []byte) (string, bool) {
 	var payload struct {
-		ID          string `json:"id"`
-		ActorID     string `json:"actor_id"`
-		Login       string `json:"login"`
-		DisplayName string `json:"display_name"`
-		Role        string `json:"role"`
-		Actor       struct {
+		Authenticated *bool  `json:"authenticated"`
+		ID            string `json:"id"`
+		ActorID       string `json:"actor_id"`
+		Login         string `json:"login"`
+		DisplayName   string `json:"display_name"`
+		Role          string `json:"role"`
+		Actor         struct {
 			ID          string `json:"id"`
 			Login       string `json:"login"`
 			DisplayName string `json:"display_name"`
 		} `json:"actor"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
-		return ""
+		return "", false
 	}
+	actor := ""
 	for _, cand := range []string{
 		payload.Actor.Login,
 		payload.Actor.DisplayName,
@@ -306,8 +372,12 @@ func extractActorFromAuthMe(body []byte) string {
 		payload.Role,
 	} {
 		if trimmed := strings.TrimSpace(cand); trimmed != "" {
-			return trimmed
+			actor = trimmed
+			break
 		}
 	}
-	return ""
+	if payload.Authenticated != nil {
+		return actor, *payload.Authenticated
+	}
+	return actor, actor != ""
 }

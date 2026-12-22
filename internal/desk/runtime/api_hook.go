@@ -13,10 +13,16 @@ import (
 )
 
 type hookBindingInput struct {
-	Task     string `query:"task"`
-	Part     string `query:"part"`
-	Worktree string `query:"worktree"`
-	Run      string `query:"run"`
+	Task       string `query:"task"`
+	Part       string `query:"part"`
+	Worktree   string `query:"worktree"`
+	Run        string `query:"run"`
+	authHeader string
+}
+
+func (i *hookBindingInput) Resolve(ctx huma.Context) []error {
+	i.authHeader = ctx.Header("Authorization")
+	return nil
 }
 
 type hookBindingOutput struct {
@@ -61,7 +67,7 @@ func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot fu
 		if err != nil {
 			return nil, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
 		}
-		AttachPolicyLease(&resp, resolveEffectiveHookLeaseConfig(ctx, apiOpts.Lease))
+		AttachPolicyLease(&resp, resolveEffectiveHookLeaseConfig(ctx, apiOpts.Lease, extractBearerToken(in.authHeader)))
 		return &hookBindingOutput{Body: resp}, nil
 	})
 }

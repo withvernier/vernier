@@ -87,18 +87,19 @@ func RunOperatorStatus(ctx context.Context, port int, asJSON bool, out io.Writer
 	if asJSON {
 		return json.NewEncoder(out).Encode(res)
 	}
-	fmt.Fprintf(out, "Vernier  http://127.0.0.1:%d/#inbox  (rev %v)\n", port, res["rev"])
+	baseURL := c.EffectiveBaseURL()
+	fmt.Fprintf(out, "Vernier  %s/#inbox  (rev %v)\n", baseURL, res["rev"])
 	if proj, _ := res["project"].(string); proj != "" {
 		fmt.Fprintf(out, "Проект:      %s\n", proj)
 	}
-	writeStatusTasks(out, port, res)
+	writeStatusTasks(out, baseURL, res)
 	writeStatusSchedule(out, res)
 	writeStatusDecisions(out, res)
 	writeStatusMerges(out, res)
 	return nil
 }
 
-func writeStatusTasks(out io.Writer, port int, res object) {
+func writeStatusTasks(out io.Writer, baseURL string, res object) {
 	tasks, ok := res["tasks"].([]object)
 	if !ok {
 		return
@@ -110,7 +111,7 @@ func writeStatusTasks(out io.Writer, port int, res object) {
 		title, _ := t["title"].(string)
 		link := ""
 		if num := strings.TrimPrefix(key, "VRN-"); num != key && num != "" {
-			link = fmt.Sprintf("  http://127.0.0.1:%d/#task-%s", port, num)
+			link = fmt.Sprintf("  %s/#task-%s", baseURL, num)
 		}
 		if title != "" {
 			fmt.Fprintf(out, "  - %s [%s] %s%s\n", key, state, title, link)
@@ -315,11 +316,14 @@ func parseCloseArgs(args []string) (status, by, reason string, tasks []string, e
 }
 
 func postOperatorAction(c deskclient.Client, ctx context.Context, payload object) error {
+	if c.ConfigErr != nil {
+		return c.ConfigErr
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Origin+"/api/action", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.EffectiveBaseURL()+"/api/action", bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -330,6 +334,9 @@ func postOperatorAction(c deskclient.Client, ctx context.Context, payload object
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: POST /api/action: HTTP %d", deskclient.ErrUnauthorized, res.StatusCode)
+	}
 	if res.StatusCode == http.StatusConflict {
 		return deskclient.ErrStale
 	}

@@ -24,32 +24,32 @@ var ErrTemporary = errors.New("временная ошибка Vernier")
 var ErrStale = errors.New("снимок устарел, заново прочитайте brief или show и сверьте изменения")
 
 func (send Request) RequestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
+	return send.requestForPart(ctx, method, path, data, result, part, false)
+}
+
+func (send Request) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string, remote bool) error {
 	res, err := send(ctx, method, path, data, "")
 	if err != nil {
 		return UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
-	if part != "" && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity) {
-		if reason := RefusalReason(res); reason != "" {
-			if !strings.HasPrefix(reason, part+":") && !strings.HasPrefix(reason, "Проверка "+part+" ") {
-				reason = part + ": " + reason
-			}
-			if !strings.HasSuffix(reason, ".") {
-				reason += ". Проверьте next"
-			}
-			return errors.New(reason)
+	if reason, authErr := inspectAuthStatus(res, method, path, remote); authErr != nil {
+		return authErr
+	} else if part != "" && isPartRefusalStatus(res.StatusCode) {
+		if reason == "" && res.StatusCode != http.StatusForbidden {
+			reason = RefusalReason(res)
+		}
+		if reason != "" {
+			return formatPartRefusal(part, reason)
 		}
 	}
-	if res.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
-	}
-	if res.StatusCode == 409 {
+	if res.StatusCode == http.StatusConflict {
 		return ErrStale
 	}
 	if res.StatusCode >= 500 {
 		return fmt.Errorf("%w: HTTP %d", ErrTemporary, res.StatusCode)
 	}
-	if res.StatusCode != 200 {
+	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
 	}
 	const limit = 64 << 20
@@ -63,37 +63,147 @@ func (send Request) RequestForPart(ctx context.Context, method, path string, dat
 	return nil
 }
 
-func RefusalReason(res *http.Response) string {
-	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
+func isPartRefusalStatus(code int) bool {
+	return code == http.StatusBadRequest ||
+		code == http.StatusForbidden ||
+		code == http.StatusConflict ||
+		code == http.StatusUnprocessableEntity
+}
+
+func formatPartRefusal(part, reason string) error {
+	if !strings.HasPrefix(reason, part+":") && !strings.HasPrefix(reason, "Проверка "+part+" ") {
+		reason = part + ": " + reason
+	}
+	if !strings.HasSuffix(reason, ".") {
+		reason += ". Проверьте next"
+	}
+	return errors.New(reason)
+}
+
+func inspectAuthStatus(res *http.Response, method, path string, remote bool) (reason string, authErr error) {
+	if res.StatusCode == http.StatusUnauthorized {
+		detail := RefusalReason(res)
+		if detail != "" {
+			return detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
+		}
+		return "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+	}
+	if res.StatusCode != http.StatusForbidden {
+		return "", nil
+	}
+	media, raw, detail := readResponseRefusal(res)
+	if (remote || isRemoteHTTPResponse(res)) && isRemoteAuthForbidden(res, media, raw) {
+		if detail != "" {
+			return detail, fmt.Errorf("%w: %s %s: HTTP %d (%s)", ErrUnauthorized, method, path, res.StatusCode, detail)
+		}
+		return "", fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+	}
+	return detail, nil
+}
+
+func isRemoteHTTPResponse(res *http.Response) bool {
+	if res == nil || res.Request == nil || res.Request.URL == nil {
+		return false
+	}
+	u := res.Request.URL
+	return u.Scheme != "" && !IsLoopbackURL(u.String())
+}
+
+func isRemoteAuthForbidden(res *http.Response, media string, raw []byte) bool {
+	if strings.TrimSpace(res.Header.Get("WWW-Authenticate")) != "" {
+		return true
+	}
+	if media != "application/json" && media != "application/problem+json" {
+		return false
+	}
+	var payload struct {
+		Error   string `json:"error"`
+		Code    string `json:"code"`
+		Title   string `json:"title"`
+		Detail  string `json:"detail"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return false
+	}
+	for _, code := range []string{payload.Error, payload.Code} {
+		switch strings.ToLower(strings.TrimSpace(code)) {
+		case "unauthorized", "unauthenticated", "invalid_token", "token_expired", "auth_required", "authentication_required":
+			return true
+		}
+	}
+	for _, msg := range []string{payload.Detail, payload.Message, payload.Title} {
+		if isAuthErrorText(msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAuthErrorText(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"unauthorized",
+		"unauthenticated",
+		"invalid token",
+		"expired token",
+		"missing token",
+		"bearer",
+		"vrn login",
+		"аутентификац",
+		"авторизац",
+		"токен",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func readResponseRefusal(res *http.Response) (media string, raw []byte, reason string) {
+	media, _, _ = strings.Cut(res.Header.Get("Content-Type"), ";")
 	media = strings.ToLower(strings.TrimSpace(media))
 	switch media {
-	case "application/problem+json":
+	case "application/problem+json", "application/json":
 		const limit = 4096
-		raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || len(raw) > limit {
-			return ""
+		data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+		if err != nil || len(data) > limit {
+			return media, nil, ""
 		}
 		var problem struct {
-			Detail string `json:"detail"`
-			Title  string `json:"title"`
+			Detail  string `json:"detail"`
+			Message string `json:"message"`
+			Title   string `json:"title"`
+			Error   string `json:"error"`
 		}
-		if json.Unmarshal(raw, &problem) != nil {
-			return ""
+		if json.Unmarshal(data, &problem) != nil {
+			return media, data, ""
 		}
-		if text := sanitizeReasonText(problem.Detail); text != "" {
-			return text
+		for _, cand := range []string{problem.Detail, problem.Message, problem.Title, problem.Error} {
+			if text := sanitizeReasonText(cand); text != "" {
+				return media, data, text
+			}
 		}
-		return sanitizeReasonText(problem.Title)
+		return media, data, ""
 	case "text/plain":
 		const limit = 1024
-		raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || len(raw) > limit {
-			return ""
+		data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+		if err != nil || len(data) > limit {
+			return media, nil, ""
 		}
-		return sanitizeReasonText(string(raw))
+		return media, data, sanitizeReasonText(string(data))
 	default:
-		return ""
+		return media, nil, ""
 	}
+}
+
+func RefusalReason(res *http.Response) string {
+	_, _, reason := readResponseRefusal(res)
+	return reason
 }
 
 func sanitizeReasonText(raw string) string {
@@ -220,16 +330,24 @@ func fallbackSearchStatus(code int) SearchResponse {
 }
 
 func (send Request) RequestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
+	return send.requestWithProblem(ctx, method, path, data, out, false)
+}
+
+func (send Request) requestWithProblem(ctx context.Context, method, path string, data []byte, out any, remote bool) error {
 	res, err := send(ctx, method, path, data, "")
 	if err != nil {
 		return UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s %s: HTTP %d", ErrUnauthorized, method, path, res.StatusCode)
+	reason, authErr := inspectAuthStatus(res, method, path, remote)
+	if authErr != nil {
+		return authErr
 	}
 	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity || res.StatusCode == http.StatusBadGateway {
-		if reason := RefusalReason(res); reason != "" {
+		if reason == "" && res.StatusCode != http.StatusForbidden {
+			reason = RefusalReason(res)
+		}
+		if reason != "" {
 			return errors.New(reason)
 		}
 		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
