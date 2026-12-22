@@ -92,6 +92,7 @@ SELECT jsonb_build_object(
           st.closed_status,
           st.closed_reason,
           COALESCE((SELECT 'VRN-'||si.number FROM item si WHERE si.task_id::text = st.superseded_by_task), st.superseded_by_task) AS superseded_by,
+          (SELECT si.number FROM item si WHERE si.task_id::text = st.superseded_by_task) AS superseded_by_number,
           st.closed_at,
           st.plan_rev AS plan,st.request_id AS request,st.verdict,
           (SELECT jsonb_agg(jsonb_build_object('key',pc.part,'text',c.meaning,'source',c.source_version_id,
@@ -111,7 +112,7 @@ SELECT jsonb_build_object(
                      'created_at',dc.created_at) ORDER BY dc.id)
                  FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id=dc.author WHERE dc.request_id=a.request_id),
                'inputs',(SELECT jsonb_agg(jsonb_build_object(
-                     'task_id',pi.input_task_id,'task','VRN-'||ii.number,'title',it.title,'part',pi.input_part,
+                     'task_id',pi.input_task_id,'task','VRN-'||ii.number,'task_number',ii.number,'title',it.title,'part',pi.input_part,
                      'request_id',aiv.request_id,'version',aiv.version,'criterion_rev',aiv.criterion_rev,'artifact_ref',aiv.artifact_ref)
                    ORDER BY pi.input_task_id,pi.input_part)
                  FROM plan_input pi JOIN task it ON it.id=pi.input_task_id JOIN item ii ON ii.task_id=pi.input_task_id
