@@ -1,5 +1,5 @@
-import * as React from "react";
 import { GitPullRequest } from "lucide-react";
+import * as React from "react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -9,23 +9,23 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  PRPublishPanel,
   extractPRNumberFromUrl,
   fetchPRPreview,
   type PRDeliveryStatus,
   type PRImportedComment,
   type PRPreviewResponse,
   type PRPreviewResult,
+  PRPublishPanel,
   type PRRemoteStatusResponse,
 } from "@/features/desk/sheets/pr-publish-panel";
 import { cn } from "@/lib/cn";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   formatCheckoutSkipNotice,
-  switchProjectBranch,
   type ProjectBranchSwitchRequest,
   type ProjectBranchSwitchResponse,
-} from "./workspace-branch-control";
+  switchProjectBranch,
+} from "./workspace-branch-actions";
 
 export interface BranchPRChipState {
   status: PRDeliveryStatus | null;
@@ -34,9 +34,12 @@ export interface BranchPRChipState {
   aheadCount: number;
 }
 
-export function deriveBranchPRChipState(preview: PRPreviewResponse | null): BranchPRChipState {
+export function deriveBranchPRChipState(
+  preview: PRPreviewResponse | null,
+): BranchPRChipState {
   const status = preview?.delivery?.status ?? null;
-  const aheadCount = typeof preview?.ahead === "number" && preview.ahead > 0 ? preview.ahead : 0;
+  const aheadCount =
+    typeof preview?.ahead === "number" && preview.ahead > 0 ? preview.ahead : 0;
   if (status === "merged") {
     return { status, statusLabel: "Влит", statusTone: "success", aheadCount };
   }
@@ -74,7 +77,11 @@ export function BranchPRDialogBody({
   switchingToBaseBranch,
 }: BranchPRDialogBodyProps) {
   return (
-    <ScrollFade fadeSize={20} data-branch-pr-dialog-body="true" className="max-h-[82vh] overflow-y-auto">
+    <ScrollFade
+      fadeSize={20}
+      data-branch-pr-dialog-body="true"
+      className="max-h-[82vh] overflow-y-auto"
+    >
       <div className="px-5 pt-5 pb-3 pr-11">
         <div
           data-branch-pr-dialog-title="true"
@@ -83,7 +90,8 @@ export function BranchPRDialogBody({
           PR: {source} -&gt; {target}
         </div>
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-          Доставка ветки и всех влитых задач в {target} с явным A4-подтверждением.
+          Доставка ветки и всех влитых задач в {target} с явным
+          A4-подтверждением.
         </p>
       </div>
       <PRPublishPanel
@@ -108,7 +116,9 @@ export function BranchPRDialogBody({
 
 export async function switchBackToBaseBranch(params: {
   baseBranch: string;
-  switchBranch?: (payload: ProjectBranchSwitchRequest) => Promise<ProjectBranchSwitchResponse>;
+  switchBranch?: (
+    payload: ProjectBranchSwitchRequest,
+  ) => Promise<ProjectBranchSwitchResponse>;
   onBranchChanged?: () => void;
 }): Promise<ProjectBranchSwitchResponse> {
   const execSwitch = params.switchBranch ?? switchProjectBranch;
@@ -139,7 +149,9 @@ export interface UseBranchPRControllerOptions {
     target: string;
     mode: "branch";
   }) => Promise<PRPreviewResult>;
-  switchBranch?: (payload: ProjectBranchSwitchRequest) => Promise<ProjectBranchSwitchResponse>;
+  switchBranch?: (
+    payload: ProjectBranchSwitchRequest,
+  ) => Promise<ProjectBranchSwitchResponse>;
 }
 
 export interface BranchPRController {
@@ -173,7 +185,9 @@ export function useBranchPRController({
   const visible = Boolean(liveReady && source && target && source !== target);
 
   const [open, setOpen] = React.useState(defaultOpen);
-  const [preview, setPreview] = React.useState<PRPreviewResponse | null>(initialPreview ?? null);
+  const [preview, setPreview] = React.useState<PRPreviewResponse | null>(
+    initialPreview ?? null,
+  );
   const [switchingBase, setSwitchingBase] = React.useState(false);
 
   const branchPairRef = React.useRef(`${source}\0${target}`);
@@ -217,7 +231,16 @@ export function useBranchPRController({
     return () => {
       cancelled = true;
     };
-  }, [fetchKey, fetchPreview, initialPreview, initialUnavailable, shouldLoad, source, target, visible]);
+  }, [
+    fetchKey,
+    fetchPreview,
+    initialPreview,
+    initialUnavailable,
+    shouldLoad,
+    source,
+    target,
+    visible,
+  ]);
 
   const handleSwitchToBaseBranch = React.useCallback(async () => {
     if (!target || switchingBase) return;
@@ -230,7 +253,10 @@ export function useBranchPRController({
       });
       setOpen(false);
     } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : "Не удалось переключить ветку";
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось переключить ветку";
       toast.error(msg);
     } finally {
       setSwitchingBase(false);
@@ -265,8 +291,12 @@ function resolveBranchPRMenuDisplay(
   preview: PRPreviewResponse | null | undefined,
   chipState: BranchPRChipState,
 ) {
-  const rawStatus = (preview?.delivery?.status ?? chipState.status ?? null) as string | null;
-  const prNumber = extractPRNumberFromUrl(preview?.delivery?.create_pr_url || preview?.create_pr_url);
+  const rawStatus = (preview?.delivery?.status ?? chipState.status ?? null) as
+    | string
+    | null;
+  const prNumber = extractPRNumberFromUrl(
+    preview?.delivery?.create_pr_url || preview?.create_pr_url,
+  );
   if (rawStatus === "merged") {
     return {
       statusAttr: "merged",
@@ -401,7 +431,9 @@ export function BranchPRDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(94vw,640px)] p-0 overflow-hidden">
         <DialogHeader className="sr-only">
-          <DialogTitle>PR: {source} -&gt; {target}</DialogTitle>
+          <DialogTitle>
+            PR: {source} -&gt; {target}
+          </DialogTitle>
           <DialogDescription>
             Доставка ветки {source} в {target}
           </DialogDescription>
