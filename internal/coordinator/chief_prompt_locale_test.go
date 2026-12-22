@@ -94,3 +94,31 @@ func TestBuildChiefPromptLanguageAdaptationAndEnglishSchemaContract(t *testing.T
 		t.Fatalf("unexpected empty compaction summary: %q", emptyHandoff)
 	}
 }
+
+func TestBuildChiefPromptIncludesPlanGranularityRule(t *testing.T) {
+	t.Parallel()
+
+	wantTokens := []string{
+		"monolithic R1",
+		"<= 8 production files",
+		"R1..Rk",
+		`"Depends":["R1"]`,
+		"security/SQL",
+		"structural refactoring",
+		"i18n/docs",
+	}
+
+	for _, locale := range []string{"en", "ru_RU.UTF-8"} {
+		prompt := BuildChiefPromptForLocale([]byte(`{"instruction":"plan task"}`), false, locale)
+		for _, want := range wantTokens {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("main prompt (locale=%q) missing plan granularity clause %q:\n%s", locale, want, prompt)
+			}
+		}
+	}
+
+	intakePrompt := BuildChiefPromptForLocale([]byte(`{"instruction":"triage"}`), true, "en")
+	if strings.Contains(intakePrompt, "monolithic R1") {
+		t.Fatalf("ephemeral intake prompt must not include main-mode plan granularity instructions:\n%s", intakePrompt)
+	}
+}

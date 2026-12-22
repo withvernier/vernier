@@ -68,6 +68,7 @@ func chiefCardInstructions(ephemeral bool) string {
 		fmt.Fprintf(&b, ` For %s proposing a plan for an existing task, include these card fields with the actual task key in both places: `, CardKindPlanProposal)
 		b.WriteString(`{"task_key":"VRN-N","proposed_action":{"action":"plan","task_key":"VRN-N","rows":[{"Text":"Verifiable outcome","Paths":["path/to/file"]}]}}. `)
 		b.WriteString(`Give each row nonempty Text and repo-relative Paths. Verify paths against the repository. End directory scopes with a slash (path/to/dir/), otherwise they match only an exact file. Include Depends only for actual dependencies, e.g. "Depends":["R1"] when a later row requires the first.`)
+		b.WriteString(` Plan granularity: do not pack large or cross-layer changes into a single monolithic R1; keep each part <= 8 production files within a single layer and risk tier, splitting larger work into R1..Rk (parallel with disjoint Paths or sequential via "Depends":["R1"]), and separate security/SQL, structural refactoring, and i18n/docs into distinct parts.`)
 	}
 	if cardKindAllowed(CardKindHarnessImprovement, ephemeral) {
 		fields := slices.Sorted(maps.Keys(card.Then.Properties["proposed_action"].Properties))

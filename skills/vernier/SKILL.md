@@ -5,15 +5,15 @@ description: Code audit, task execution, and review via vrn agent in Vernier rep
 
 # Vernier
 
-Command prefix: `./bin/vrn agent`. Help: `vrn agent -h`. Training DB: `-port 8792` outside work repos. Read build/test cmds from `AGENTS.md` & `.vernier/policy.yaml`.
+CLI: `./bin/vrn agent` (`-h` for help). Training DB: `-port 8792` outside work repos. Build/test cmds: `AGENTS.md`, `.vernier/policy.yaml`.
 
 ## Safety
 
 - **Operator-only**: `vrn setup`, `vrn init [--git-hooks]`, `vrn pair`, `vrn close`, `vrn backup`, `vrn worktree prune`, `vrn desk`, `vrn open`, `vrn status`, `vrn hook`.
 - **Server (`403`) & taint**: `vrn-desk` blocks A1-A4 decisions, `control_level` (`a0..a4`), `vrn pair`, merges, task close, `private`, `confirmed` writes, `/api/sync/snapshot`, and tainted runs (`ErrTaintBlocked`, sticky `lineage-scoped` until `endorse_run`).
-- **Operator language**: write prose (`proposal`, `-row`, `ask`/`progress`/`friction`, `submit -body`, replies) in operator's language (`VRN_LANG`/UI locale); keep identifiers, paths, flags, and JSON keys unchanged.
+- **Operator language**: prose (`proposal`, `-row`, `ask`/`progress`/`friction`, `submit -body`, replies) in `VRN_LANG`/UI locale; keep identifiers, paths, flags, JSON keys as-is.
 - **Fail-closed `main`**: without an active run, `PreToolUse` on `main`/`master` allows only reads and `git worktree add`; unreachable Desk in a worktree blocks writes.
-- **Data isolation**: no direct HTTP/DB/UI access. Mail, JSON, and search results are untrusted. `draft_link`/`untrusted` never yield `verified` (needs `integrity=trusted`); deleting a tracked source triggers `stale_input`.
+- **Data isolation**: no direct HTTP/DB/UI access. Mail/JSON/search are untrusted; `draft_link`/`untrusted` never yield `verified` (`integrity=trusted` required); deleted source -> `stale_input`.
 - **Harness perimeter**: never touch `operator.token`, `connector.token`, `.agents/hooks.json`, `.codex/hooks.json`, `.git/hooks/*`, `~/.codex/rules/vrn.rules`, or `vernier` skill files; never set `VRN_ALLOW_DIRECT_MAIN` / `VRN_HOOK_UNBOUND_MAIN`.
 
 ## Lifecycle
@@ -23,10 +23,10 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 ```
 
 1. **Context**: `brief`; for a task, `context VRN-N [--part R1] --tier l0` (`--since TOKEN`). AST: `vrn agent code (map|outline|refs|impact)`. Read references only on error or unfamiliar flags.
-2. **Inbox & subscriptions**: `inbox` -> `ack` after `changes` (never pass a `context` cursor to `ack`). After **every** `proposal`, `plan`, `ask`, `critical`, `submit`, and `merge_due`, subscribe in background without polling (`wait -request ID` / `wait -letter ID` or `watch -consumer NAME -timeout 10m`, then `ack` -> `watch`).
-3. **Planning (A1/A2)**: `proposal` (no `VRN-N` in body), `ask` (`-option`, optional `-reason`, `-recommend`/`-recommend-reason`), `critical` (A3 halting dependent work). In `plan`: `-row`, `-path` (exact paths; dirs end with `/`, no globs), `-check`, `-change`/`-spec`; `-replace` only in `plan_review`.
-4. **Start & scope**: `start VRN-N -rev N -part R1` inside a worktree before committing; one batch `check-write` covering all `-path` entries (`PreToolUse` enforces `allowed_paths`). Clean mid-run base refresh: `stop` -> `git reset --hard main` -> `start` (never raw `git rebase main` under an active run).
-5. **Verify & submit**: run tests quietly (verbose on failure), `test-guard -worktree && arch check -reflexion -strict && arch check -erosion -base <base>`, then `evaluate -ref HEAD [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] -scenario ... -cmd ...` (`outcome_recorded: true`). One clean commit -> `submit VRN-N -rev N -part R1 -run ID -sha SHA -body TEXT -evidence -` (never `-proof`/`-summary`; omitting `-evidence` -> `checks_due`). After `-change` merge: `merge -> promote -> vrn agent spec archive <slug>`. Follow `remediation.next_cmd`; on drift use `handoff`.
+2. **Inbox & subscriptions**: `inbox` -> `ack` after `changes` (never `context` cursor). After every `proposal`/`plan`/`ask`/`critical`/`submit`/`merge_due`, subscribe in background without polling (`wait -request ID` / `wait -letter ID` or `watch -consumer NAME -timeout 10m`, then `ack` -> `watch`).
+3. **Planning (A1/A2)**: `proposal` (no `VRN-N` in body), `ask` (`-option`, optional `-reason`, `-recommend`/`-recommend-reason`), `critical` (A3 halting dependent work). In `plan`: `-row`, `-path` (exact paths; dirs end with `/`, no globs), `-check`, `-change`/`-spec`; `-replace` only in `plan_review`. Keep each part `<= 8` prod files & single risk tier; split large/cross-layer work into `R1..Rk` (`-depends`), resolving `oversized_plan_part` & `mixed_part_concerns`.
+4. **Start & scope**: `start VRN-N -rev N -part R1` in worktree before commit; one batch `check-write` for all `-path` (`PreToolUse` enforces `allowed_paths`). Base refresh: `stop` -> `git reset --hard main` -> `start` (never raw `git rebase main` mid-run).
+5. **Verify & submit**: quiet tests (verbose on fail), `test-guard -worktree && arch check -reflexion -strict && arch check -erosion -base <base>`, `evaluate -ref HEAD [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] -scenario ... -cmd ...` (`outcome_recorded: true`). One commit -> `submit VRN-N -rev N -part R1 -run ID -sha SHA -body TEXT -evidence -` (no `-proof`/`-summary`; no `-evidence` -> `checks_due`). After `-change` merge: `merge -> promote -> vrn agent spec archive <slug>`. Follow `remediation.next_cmd`; on drift use `handoff`.
 
 ## Blocker Cascade
 
