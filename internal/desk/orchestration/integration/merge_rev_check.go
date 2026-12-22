@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -128,7 +129,7 @@ func (input MergeRequest) matches(p gitcheck.Integration) bool {
 func verifyPlanPairRange(ctx context.Context, repo gitcheck.Repository, data json.RawMessage, plan gitcheck.Integration) error {
 	var view integrationStateView
 	if err := json.Unmarshal(data, &view); err != nil {
-		return nil
+		return fmt.Errorf("не удалось разобрать снимок состояния для проверки диапазона pair: %w", err)
 	}
 	for _, t := range view.Tasks {
 		if t.Repo != plan.Repo || t.Branch != plan.Target || t.State != "merge_due" {

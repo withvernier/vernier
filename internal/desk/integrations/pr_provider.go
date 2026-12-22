@@ -23,7 +23,10 @@ func (a *PRService) Connect(ctx context.Context, reqRemoteURL, reqProvider strin
 // ConnectWithToken resolves a GitHub, GitLab, Gitea, or Bitbucket PR provider client
 // using an explicit per-actor scoped token when supplied, falling back to operator config.
 func (a *PRService) ConnectWithToken(ctx context.Context, reqRemoteURL, reqProvider, scopedToken string) (*gitcheck.PRProviderClient, gitcheck.PRAPIRemoteInfo, error) {
-	ov := a.Provider
+	var ov *ProviderConfig
+	if a != nil {
+		ov = a.Provider
+	}
 	hasOverride := ov != nil
 	remoteURL := strings.TrimSpace(reqRemoteURL)
 	provider := strings.TrimSpace(reqProvider)

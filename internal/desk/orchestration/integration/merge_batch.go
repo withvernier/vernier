@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -189,6 +190,7 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 		RequestCount: len(requests),
 		MergedItems:  make([]mergeBatchMergedItem, 0, len(mergedPlans)),
 	}
+	pushWarn := pushOnMergeIfEnabled(ctx, repo.Path, repo.Branch)
 	for _, p := range mergedPlans {
 		a.StopBranch(p.Source)
 		item := mergeBatchMergedItem{
@@ -208,8 +210,27 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 		}
 		resp.MergedItems = append(resp.MergedItems, item)
 	}
+	if pushWarn != "" && len(resp.MergedItems) > 0 {
+		resp.MergedItems[0].CleanupWarning = strings.Trim(strings.Join([]string{pushWarn, resp.MergedItems[0].CleanupWarning}, "; "), "; ")
+	}
 	a.TriggerMergePrewarm("merge_batch", "")
 	return resp, nil
+}
+
+func pushOnMergeIfEnabled(ctx context.Context, repoPath, target string) string {
+	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") != "1" {
+		return ""
+	}
+	target = strings.TrimSpace(target)
+	if strings.TrimSpace(repoPath) == "" || target == "" {
+		return ""
+	}
+	remote := configuredIntegrationRemote()
+	if pushErr := runBestEffortRemoteGit(ctx, repoPath, "push", "--", remote, target); pushErr != nil {
+		log.Printf("git push %s %s после пакетного слияния не выполнен: %v", remote, target, pushErr)
+		return fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, target, pushErr)
+	}
+	return ""
 }
 
 func (a *Service) prepareBatchMerge(
