@@ -23,8 +23,8 @@ func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 			t.Fatalf("missing built-in preset %q", id)
 		}
 	}
-	if !slices.Contains(presets["codex"].Args, "--full-auto") {
-		t.Fatalf("codex preset must include --full-auto, got %v", presets["codex"].Args)
+	if !slices.Contains(presets["codex"].Args, "--sandbox") || !slices.Contains(presets["codex"].Args, "workspace-write") {
+		t.Fatalf("codex preset must include --sandbox workspace-write, got %v", presets["codex"].Args)
 	}
 	if !slices.Contains(presets["claude"].Args, "--dangerously-skip-permissions") {
 		t.Fatalf("claude preset must include --dangerously-skip-permissions, got %v", presets["claude"].Args)
@@ -39,9 +39,12 @@ func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 		t.Fatalf("unexpected agy parser: %q", presets["agy"].Parser)
 	}
 
-	wantCodexArgs := []string{"exec", "--full-auto", "--json", "-"}
+	wantCodexArgs := []string{"--sandbox", "workspace-write", "exec", "--json", "-"}
 	if !slices.Equal(presets["codex"].Args, wantCodexArgs) || presets["codex"].PromptMode != PromptModeStdin {
 		t.Fatalf("codex preset mismatch: args=%v prompt_mode=%q", presets["codex"].Args, presets["codex"].PromptMode)
+	}
+	if slices.Index(presets["codex"].Args, "--sandbox") >= slices.Index(presets["codex"].Args, "exec") {
+		t.Fatalf("codex preset must place --sandbox before exec, got %v", presets["codex"].Args)
 	}
 
 	wantClaudeArgs := []string{"--dangerously-skip-permissions", "-p", "--output-format", "stream-json", "--verbose"}
@@ -273,7 +276,7 @@ func TestBuiltinACPPresetsUseGatekeeperWithoutBypassFlags(t *testing.T) {
 		if prof.Label != tc.label || prof.Binary != tc.binary || !slices.Equal(prof.Args, tc.args) {
 			t.Fatalf("%s: mismatch label=%q binary=%q args=%v", tc.id, prof.Label, prof.Binary, prof.Args)
 		}
-		if slices.Contains(prof.Args, "--dangerously-skip-permissions") || slices.Contains(prof.Args, "--full-auto") {
+		if slices.Contains(prof.Args, "--dangerously-skip-permissions") || slices.Contains(prof.Args, "--full-auto") || slices.Contains(prof.Args, "--sandbox") {
 			t.Fatalf("%s: ACP preset must not include permission bypass flags, got %v", tc.id, prof.Args)
 		}
 		if !slices.Equal(prof.EnvAllow, wantEnv) {

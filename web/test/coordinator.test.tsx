@@ -42,7 +42,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 
 function makeRunners(): DetectedRunner[] {
   return [
-    { id: "codex", label: "Codex CLI (codex)", binary: "codex", resolved_path: "/usr/local/bin/codex", available: true, hook_supported: true, hook_status: "ready", default: true, builtin: true, profile: { label: "Codex CLI (codex)", binary: "codex", args: ["exec", "--full-auto", "--json", "-"], parser: "codex_jsonl", prompt_mode: "stdin", enabled: true } },
+    { id: "codex", label: "Codex CLI (codex)", binary: "codex", resolved_path: "/usr/local/bin/codex", available: true, hook_supported: true, hook_status: "ready", default: true, builtin: true, profile: { label: "Codex CLI (codex)", binary: "codex", args: ["--sandbox", "workspace-write", "exec", "--json", "-"], parser: "codex_jsonl", prompt_mode: "stdin", enabled: true } },
     { id: "claude", label: "Claude Code (claude)", binary: "claude", resolved_path: "/usr/local/bin/claude", available: true, hook_supported: true, hook_status: "not_configured", default: false, builtin: true, profile: { label: "Claude Code (claude)", binary: "claude", args: ["-p", "--output-format", "stream-json"], parser: "claude_jsonl", prompt_mode: "stdin", enabled: true } },
     { id: "agy", label: "Antigravity (agy)", binary: "agy", resolved_path: "/usr/local/bin/agy", available: true, hook_supported: true, hook_status: "ready", default: false, builtin: true, profile: { label: "Antigravity (agy)", binary: "agy", args: ["-p"], parser: "text", prompt_mode: "stdin", enabled: true } },
     { id: "synthetic-runner", label: "synthetic-runner", binary: "synthetic-runner", available: false, hook_supported: false, hook_status: "unsupported", default: false, builtin: false, profile: { label: "synthetic-runner", binary: "synthetic-runner", args: ["--non-interactive"], parser: "text", prompt_mode: "stdin", enabled: true } },
@@ -258,7 +258,7 @@ describe("#coordinator sheet: stalled state, live logs, and runner settings", ()
 
   it("renders runner settings panel with hook statuses and dry-run diagnostics", () => {
     const dryRuns: Record<string, DryRunResult> = {
-      codex: { profile_id: "codex", binary: "codex", resolved_path: "/usr/local/bin/codex", args: ["exec", "--full-auto"], available: true, version: "codex-cli 0.28.0" },
+      codex: { profile_id: "codex", binary: "codex", resolved_path: "/usr/local/bin/codex", args: ["--sandbox", "workspace-write", "exec", "--json", "-"], available: true, version: "codex-cli 0.28.0" },
       "synthetic-runner": { profile_id: "synthetic-runner", binary: "synthetic-runner", args: ["--non-interactive"], available: false, error: 'бинарный файл "synthetic-runner" не найден в PATH' },
     };
     const html = renderToStaticMarkup(React.createElement(CoordinatorRunnersPanel, {

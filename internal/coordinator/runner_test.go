@@ -232,7 +232,7 @@ func TestBuildCommandArgsBuiltinPresets(t *testing.T) {
 	}
 
 	codexArgs, codexStdin := BuildCommandArgs(presets["codex"], "hello task")
-	wantCodex := []string{"exec", "--full-auto", "--json", "-"}
+	wantCodex := []string{"--sandbox", "workspace-write", "exec", "--json", "-"}
 	if !slices.Equal(codexArgs, wantCodex) || codexStdin != "hello task" {
 		t.Fatalf("codex BuildCommandArgs mismatch: args=%v stdin=%q", codexArgs, codexStdin)
 	}
@@ -343,7 +343,7 @@ func TestBuildResumeCommandArgsBuiltinPresetsAndFallback(t *testing.T) {
 	}
 
 	codexArgs, codexStdin := BuildResumeCommandArgs(presets["codex"], "thr-codex-3", "resume task")
-	wantCodex := []string{"exec", "resume", "--full-auto", "--json", "thr-codex-3", "-"}
+	wantCodex := []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-codex-3", "-"}
 	if !slices.Equal(codexArgs, wantCodex) || codexStdin != "resume task" {
 		t.Fatalf("codex resume args=%v stdin=%q; want args=%v stdin=%q", codexArgs, codexStdin, wantCodex, "resume task")
 	}
@@ -366,6 +366,100 @@ func TestBuildResumeCommandArgsBuiltinPresetsAndFallback(t *testing.T) {
 	}
 	if SupportsNativeResume(custom) || SupportsNativeResume(RunnerProfile{Binary: "/bin/sh"}) {
 		t.Fatal("expected custom profile and /bin/sh to not report native resume support")
+	}
+}
+
+func TestCodexResumePreservesGlobalFlags(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		args     []string
+		wantArgs []string
+	}{
+		{
+			name:     "builtin sandbox before exec",
+			args:     []string{"--sandbox", "workspace-write", "exec", "--json", "-"},
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-1", "-"},
+		},
+		{
+			name:     "multiple global flags before exec",
+			args:     []string{"--model", "o3", "--sandbox", "workspace-write", "exec", "--json", "-"},
+			wantArgs: []string{"--model", "o3", "--sandbox", "workspace-write", "exec", "resume", "--json", "thr-1", "-"},
+		},
+		{
+			name:     "already contains exec resume after global flags",
+			args:     []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "-"},
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-1", "-"},
+		},
+		{
+			name:     "exec at end of args",
+			args:     []string{"--sandbox", "workspace-write", "exec"},
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "resume", "thr-1"},
+		},
+		{
+			name:     "no exec subcommand prepends exec resume",
+			args:     []string{"--json", "-"},
+			wantArgs: []string{"exec", "resume", "--json", "thr-1", "-"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			origArgs := slices.Clone(tc.args)
+			prof := RunnerProfile{Binary: "codex", Args: tc.args, PromptMode: PromptModeStdin}
+			gotArgs, gotStdin := BuildResumeCommandArgs(prof, "thr-1", "continue")
+			if !slices.Equal(gotArgs, tc.wantArgs) || gotStdin != "continue" {
+				t.Fatalf("got args=%v stdin=%q; want args=%v stdin=%q", gotArgs, gotStdin, tc.wantArgs, "continue")
+			}
+			if !slices.Equal(prof.Args, origArgs) {
+				t.Fatalf("BuildResumeCommandArgs mutated profile.Args: got %v, want %v", prof.Args, origArgs)
+			}
+		})
+	}
+}
+
+func TestCodexResumeDistinguishesPromptFromSubcommand(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		args     []string
+		prompt   string
+		wantArgs []string
+	}{
+		{
+			name:     "prompt equal to exec does not match exec subcommand",
+			args:     []string{"{{prompt}}"},
+			prompt:   "exec",
+			wantArgs: []string{"exec", "resume", "thr-2", "exec"},
+		},
+		{
+			name:     "prompt equal to resume after exec placeholder is not treated as resume subcommand",
+			args:     []string{"--sandbox", "workspace-write", "exec", "{{prompt}}"},
+			prompt:   "resume",
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "resume", "thr-2", "resume"},
+		},
+		{
+			name:     "appended prompt equal to resume after trailing exec is not treated as resume subcommand",
+			args:     []string{"--sandbox", "workspace-write", "exec"},
+			prompt:   "resume",
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "resume", "thr-2", "resume"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			origArgs := slices.Clone(tc.args)
+			prof := RunnerProfile{Binary: "codex", Args: tc.args, PromptMode: PromptModeArg}
+			gotArgs, gotStdin := BuildResumeCommandArgs(prof, "thr-2", tc.prompt)
+			if !slices.Equal(gotArgs, tc.wantArgs) || gotStdin != "" {
+				t.Fatalf("got args=%v stdin=%q; want args=%v stdin=\"\"", gotArgs, gotStdin, tc.wantArgs)
+			}
+			if !slices.Equal(prof.Args, origArgs) {
+				t.Fatalf("BuildResumeCommandArgs mutated profile.Args: got %v, want %v", prof.Args, origArgs)
+			}
+		})
 	}
 }
 

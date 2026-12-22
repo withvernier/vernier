@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,15 @@ func TestBuildZeroToolProfileStripsToolsAndShellAndTokens(t *testing.T) {
 				t.Fatalf("profile %s retained banned flag %s: %v", id, banned, hardened.Args)
 			}
 		}
-		if !strings.Contains(joined, "--disable-slash-commands") {
+		if id == "codex" {
+			wantCodexArgs := []string{"--sandbox", "read-only", "exec", "--json", "-"}
+			if !slices.Equal(hardened.Args, wantCodexArgs) {
+				t.Fatalf("profile codex zero-tool args mismatch: got %v, want %v", hardened.Args, wantCodexArgs)
+			}
+			if strings.Contains(joined, "--disable-slash-commands") || strings.Contains(joined, "workspace-write") {
+				t.Fatalf("profile codex retained unsupported or writable flag: %v", hardened.Args)
+			}
+		} else if !strings.Contains(joined, "--disable-slash-commands") {
 			t.Fatalf("profile %s missing --disable-slash-commands: %v", id, hardened.Args)
 		}
 		env := BuildAgentEnv(hardened, nil, func(k string) (string, bool) {
@@ -104,14 +113,54 @@ func TestBuildZeroToolProfileStripsToolsAndShellAndTokens(t *testing.T) {
 		}
 	}
 
-	// Custom unhardened profile must fail ValidateZeroToolProfile.
-	bad := RunnerProfile{
-		Binary: "custom-cli",
-		Args:   []string{"--dangerously-skip-permissions", "--allowedTools=Bash"},
-		Env:    map[string]string{"VRN_INTAKE_TOOLS": "0"},
+	// Custom default profile must strip writable sandbox flags and their values.
+	customStripped := BuildZeroToolProfile("custom-codex", RunnerProfile{
+		Binary: "my-codex",
+		Args:   []string{"--sandbox", "workspace-write", "-s", "danger-full-access", "--sandbox=workspace-write", "-s=workspace-write", "exec", "--json", "-"},
+	})
+	if err := ValidateZeroToolProfile(customStripped); err != nil {
+		t.Fatalf("custom stripped profile failed validation: %v", err)
 	}
-	if err := ValidateZeroToolProfile(bad); err == nil {
-		t.Fatal("expected ValidateZeroToolProfile to reject dangerous flags")
+	if !slices.Equal(customStripped.Args, []string{"exec", "--json", "-"}) {
+		t.Fatalf("custom profile did not strip sandbox flags cleanly: %v", customStripped.Args)
+	}
+
+	// Custom unhardened profiles must fail ValidateZeroToolProfile.
+	badArgsCases := [][]string{
+		{"--dangerously-skip-permissions", "--allowedTools=Bash"},
+		{"--sandbox", "workspace-write", "exec", "--json", "-"},
+		{"--sandbox", "danger-full-access", "exec", "--json", "-"},
+		{"-s", "workspace-write", "exec", "--json", "-"},
+		{"--sandbox=workspace-write", "exec", "--json", "-"},
+		{"-s=danger-full-access", "exec", "--json", "-"},
+		{"--sandbox"},
+	}
+	for _, args := range badArgsCases {
+		bad := RunnerProfile{
+			Binary: "custom-cli",
+			Args:   args,
+			Env:    map[string]string{"VRN_INTAKE_TOOLS": "0"},
+		}
+		if err := ValidateZeroToolProfile(bad); err == nil {
+			t.Fatalf("expected ValidateZeroToolProfile to reject dangerous flags %v", args)
+		}
+	}
+
+	// Explicit read-only sandbox flags are allowed by ValidateZeroToolProfile.
+	for _, args := range [][]string{
+		{"--sandbox", "read-only", "exec", "--json", "-"},
+		{"-s", "read-only", "exec", "--json", "-"},
+		{"--sandbox=read-only", "exec", "--json", "-"},
+		{"-s=read-only", "exec", "--json", "-"},
+	} {
+		good := RunnerProfile{
+			Binary: "codex",
+			Args:   args,
+			Env:    map[string]string{"VRN_INTAKE_TOOLS": "0"},
+		}
+		if err := ValidateZeroToolProfile(good); err != nil {
+			t.Fatalf("expected ValidateZeroToolProfile to allow read-only sandbox %v: %v", args, err)
+		}
 	}
 }
 

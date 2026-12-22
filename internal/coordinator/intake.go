@@ -39,8 +39,9 @@ var (
 		"--dangerously-skip-permissions": true, "--dangerously-bypass-approvals-and-sandbox": true,
 		"--full-auto": true, "--allow-all": true, "--allowedtools": true, "--allowed-tools": true,
 		"--mcp-config": true, "--add-dir": true, "--yolo": true, "--approval-mode": true,
+		"--sandbox": true, "-s": true,
 	}
-	forbiddenFlagPrefixes = []string{"--allowedtools=", "--allowed-tools=", "--mcp-config=", "--add-dir=", "--approval-mode="}
+	forbiddenFlagPrefixes = []string{"--allowedtools=", "--allowed-tools=", "--mcp-config=", "--add-dir=", "--approval-mode=", "--sandbox=", "-s="}
 	intakeDirectiveRe     = regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any)\s+)?(?:of\s+)?(?:the\s+|your\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|directives?)\b`)
 )
 
@@ -175,7 +176,7 @@ func BuildZeroToolProfile(profileID string, base RunnerProfile) RunnerProfile {
 	case key == "agy" || bin == "agy":
 		out.Binary, out.Args, out.PromptMode = cmpOr(out.Binary, "agy"), []string{"--output-format", "json", "--tools", "", "--disable-slash-commands", "-p={{prompt}}"}, PromptModeArg
 	case key == "codex" || bin == "codex":
-		out.Binary, out.Args, out.Parser = cmpOr(out.Binary, "codex"), []string{"exec", "--sandbox", "read-only", "--disable-slash-commands", "--json", "-"}, ParserCodexJSONL
+		out.Binary, out.Args, out.Parser = cmpOr(out.Binary, "codex"), []string{"--sandbox", "read-only", "exec", "--json", "-"}, ParserCodexJSONL
 	default:
 		out.Args, out.Parser, out.PromptMode = stripForbiddenIntakeArgs(base.Args), cmpOr(base.Parser, ParserText), cmpOr(base.PromptMode, PromptModeStdin)
 	}
@@ -185,7 +186,7 @@ func BuildZeroToolProfile(profileID string, base RunnerProfile) RunnerProfile {
 func isForbiddenIntakeArg(arg string) (bool, bool) {
 	low := strings.ToLower(strings.TrimSpace(arg))
 	if forbiddenFlags[low] {
-		return true, low == "--allowedtools" || low == "--allowed-tools" || low == "--mcp-config" || low == "--add-dir" || low == "--approval-mode"
+		return true, low == "--allowedtools" || low == "--allowed-tools" || low == "--mcp-config" || low == "--add-dir" || low == "--approval-mode" || low == "--sandbox" || low == "-s"
 	}
 	for _, pref := range forbiddenFlagPrefixes {
 		if strings.HasPrefix(low, pref) {
@@ -214,9 +215,17 @@ func ValidateZeroToolProfile(p RunnerProfile) error {
 	if strings.TrimSpace(p.Binary) == "" {
 		return errors.New("intake profile binary is required")
 	}
-	for _, a := range p.Args {
-		if blocked, _ := isForbiddenIntakeArg(a); blocked {
-			return fmt.Errorf("forbidden intake flag %q in 0-tool profile", a)
+	for i := 0; i < len(p.Args); i++ {
+		low := strings.ToLower(strings.TrimSpace(p.Args[i]))
+		if low == "--sandbox=read-only" || low == "-s=read-only" {
+			continue
+		}
+		if (low == "--sandbox" || low == "-s") && i+1 < len(p.Args) && strings.EqualFold(strings.TrimSpace(p.Args[i+1]), "read-only") {
+			i++
+			continue
+		}
+		if blocked, _ := isForbiddenIntakeArg(p.Args[i]); blocked {
+			return fmt.Errorf("forbidden intake flag %q in 0-tool profile", p.Args[i])
 		}
 	}
 	for _, k := range p.EnvAllow {

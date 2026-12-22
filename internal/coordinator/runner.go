@@ -163,7 +163,7 @@ func BuildResumeCommandArgs(profile RunnerProfile, sessionID, prompt string) (ar
 	case "claude":
 		return injectFlagBeforePrompt(args, "--resume", cleanID, []string{"--resume", "-r"}), stdinPrompt
 	case "codex":
-		return buildCodexResumeArgs(args, cleanID, profile.PromptMode, prompt), stdinPrompt
+		return buildCodexResumeArgs(profile, args, cleanID, prompt), stdinPrompt
 	default:
 		return args, stdinPrompt
 	}
@@ -191,19 +191,14 @@ func injectFlagBeforePrompt(args []string, flag, value string, existingFlags []s
 	return out
 }
 
-func buildCodexResumeArgs(args []string, sessionID, promptMode, prompt string) []string {
-	var out []string
+func buildCodexResumeArgs(profile RunnerProfile, args []string, sessionID, prompt string) []string {
+	out := slices.Clone(args)
+	i := slices.Index(profile.Args, "exec")
 	switch {
-	case len(args) >= 2 && args[0] == "exec" && args[1] == "resume":
-		out = slices.Clone(args)
-	case len(args) >= 1 && args[0] == "exec":
-		out = make([]string, 0, len(args)+2)
-		out = append(out, "exec", "resume")
-		out = append(out, args[1:]...)
-	default:
-		out = make([]string, 0, len(args)+3)
-		out = append(out, "exec", "resume")
-		out = append(out, args...)
+	case i < 0:
+		out = slices.Insert(out, 0, "exec", "resume")
+	case i+1 == len(profile.Args) || profile.Args[i+1] != "resume":
+		out = slices.Insert(out, i+1, "resume")
 	}
 	if slices.Contains(out, sessionID) {
 		return out
@@ -212,15 +207,11 @@ func buildCodexResumeArgs(args []string, sessionID, promptMode, prompt string) [
 	if n := len(out); n > 0 {
 		if out[n-1] == "-" {
 			insertIdx = n - 1
-		} else if strings.EqualFold(strings.TrimSpace(promptMode), PromptModeArg) && prompt != "" && out[n-1] == prompt {
+		} else if strings.EqualFold(strings.TrimSpace(profile.PromptMode), PromptModeArg) && prompt != "" && out[n-1] == prompt {
 			insertIdx = n - 1
 		}
 	}
-	res := make([]string, 0, len(out)+1)
-	res = append(res, out[:insertIdx]...)
-	res = append(res, sessionID)
-	res = append(res, out[insertIdx:]...)
-	return res
+	return slices.Insert(out, insertIdx, sessionID)
 }
 
 // StartProcessOptions configures launching a supervised CLI agent process group.

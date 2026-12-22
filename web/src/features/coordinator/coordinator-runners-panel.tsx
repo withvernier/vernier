@@ -349,7 +349,7 @@ function RunnerEditorForm({
       </div>
       <label className="block space-y-1">
         <span className="text-[10.5px] font-medium text-muted-foreground">Аргументы запуска</span>
-        <Input value={draft.argsText} onChange={(e) => onChange({ ...draft, argsText: e.target.value })} placeholder="exec --full-auto --json -" className="h-7 px-2 font-mono text-[11px]" />
+        <Input value={draft.argsText} onChange={(e) => onChange({ ...draft, argsText: e.target.value })} placeholder="--sandbox workspace-write exec --json -" className="h-7 px-2 font-mono text-[11px]" />
       </label>
       <RunnerEditorOptionsGrid draft={draft} onChange={onChange} />
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

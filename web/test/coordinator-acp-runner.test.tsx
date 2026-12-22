@@ -81,7 +81,7 @@ function makeRunners(): DetectedRunner[] {
       profile: {
         label: "Codex CLI (codex)",
         binary: "codex",
-        args: ["exec", "--full-auto", "--json", "-"],
+        args: ["--sandbox", "workspace-write", "exec", "--json", "-"],
         parser: "codex_jsonl",
         prompt_mode: "stdin",
         enabled: true,

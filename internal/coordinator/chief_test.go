@@ -197,8 +197,9 @@ func TestChiefCompactionAndResumeArgs(t *testing.T) {
 	if !slices.Contains(claudeArgs, "--resume") || !slices.Contains(claudeArgs, "sess-2") {
 		t.Fatalf("claude resume args missing --resume: %v", claudeArgs)
 	}
-	if len(codexArgs) < 2 || codexArgs[0] != "exec" || codexArgs[1] != "resume" || !slices.Contains(codexArgs, "thr-3") {
-		t.Fatalf("codex resume args missing exec resume: %v", codexArgs)
+	wantCodex := []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-3", "-"}
+	if !slices.Equal(codexArgs, wantCodex) {
+		t.Fatalf("codex resume args mismatch: got %v, want %v", codexArgs, wantCodex)
 	}
 	ephClaude := PrepareChiefProfile(presets["claude"], true)
 	if !slices.Contains(ephClaude.Args, "--no-session-persistence") {
