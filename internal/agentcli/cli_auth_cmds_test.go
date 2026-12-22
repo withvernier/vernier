@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"vernier/internal/agentcli/deskclient"
 )
@@ -149,6 +151,46 @@ func TestRunLogoutBestEffortRevocationAndUnreachableFallback(t *testing.T) {
 		}
 		if tok := deskclient.LookupHostToken(deadURL); tok != "" {
 			t.Fatalf("expected credentials removed offline, got %q", tok)
+		}
+	})
+
+	t.Run("RunLogoutContext propagates caller context cancellation while still clearing local credentials", func(t *testing.T) {
+		t.Setenv("VRN_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+		t.Setenv("VRN_SERVER_URL", "")
+		t.Setenv("VRN_TOKEN", "")
+
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		if err := deskclient.SaveHostToken(srv.URL, "vrn_pat_canceled", "carol"); err != nil {
+			t.Fatalf("SaveHostToken: %v", err)
+		}
+		if err := deskclient.UpsertProfile("corp", deskclient.ProfileConfig{
+			URL: srv.URL,
+		}, true); err != nil {
+			t.Fatalf("UpsertProfile: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		start := time.Now()
+		var out bytes.Buffer
+		if err := RunLogoutContext(ctx, LogoutOptions{JSON: true}, &out); err != nil {
+			t.Fatalf("RunLogoutContext with canceled ctx: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("RunLogoutContext ignored canceled caller context and took %v", elapsed)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("expected canceled caller context to skip remote HTTP call, got %d hits", hits.Load())
+		}
+		if tok := deskclient.LookupHostToken(srv.URL); tok != "" {
+			t.Fatalf("expected credentials removed after canceled remote logout, got %q", tok)
 		}
 	})
 }
