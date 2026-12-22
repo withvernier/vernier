@@ -5,8 +5,8 @@ import { externalTitle, taskTitle, test } from "./fixture";
 
 const sheet = (page: Page, id: string) => page.locator(`[data-sheet-id="${id}"]`);
 const taskSheet = (page: Page) => sheet(page, "entity:VRN-280");
-const agentChat = (page: Page) => page.getByRole("dialog", { name: "Чат с агентом", exact: true });
-const todayShift = (page: Page) => page.getByRole("dialog", { name: "Сегодня — смена", exact: true });
+const agentChat = (page: Page) => page.getByRole("dialog", { name: /^(Чат с агентом|Agent chat)$/ });
+const todayShift = (page: Page) => page.getByRole("dialog", { name: /^(Сегодня — смена|Today — Shift)$/ });
 
 async function expectNoOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() =>
@@ -52,7 +52,7 @@ test("#day opens Today Shift overlay", async ({ page, openDesk }) => {
   await openDesk("#day");
   const dialog = todayShift(page);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("Коммитов в main", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/^(Коммитов в main|Commits to main)$/)).toBeVisible();
   await expect(dialog.locator('[data-today-shift-chart="true"]')).toBeVisible();
   await expect(dialog.locator('[data-today-scrubber="true"]')).toBeVisible();
   await expect(dialog.locator('[data-today-hourly-table="true"]')).toBeVisible();
@@ -63,9 +63,9 @@ test("#day opens Today Shift overlay", async ({ page, openDesk }) => {
 test("#day opens Agent Chat", async ({ page, openDesk, viewport }) => {
   await openDesk("#chat");
   await expect(agentChat(page)).toBeVisible();
-  await expect(agentChat(page).getByRole("heading", { name: "Чат с агентом-координатором" })).toBeVisible();
-  await expect(agentChat(page).getByRole("button", { name: "Статус активных задач и рисков" })).toBeVisible();
-  await expect(agentChat(page).locator("[data-chat-live-dock]")).toContainText("Агенты не запущены");
+  await expect(agentChat(page).getByRole("heading", { name: /^(Чат с агентом-координатором|Chat with Agent Coordinator)$/ })).toBeVisible();
+  await expect(agentChat(page).getByRole("button", { name: /^(Статус активных задач и рисков|Status of active tasks and risks)$/ })).toBeVisible();
+  await expect(agentChat(page).locator("[data-chat-live-dock]")).toContainText(/Агенты не запущены|No active agents/);
   await expect(agentChat(page).locator("[data-chat-dock-open-settings]")).toBeVisible();
   if (viewport && viewport.width >= 768) {
     await expect(page.locator("[data-desk-global-settings-trigger]")).toBeVisible();
@@ -81,7 +81,7 @@ test("#task-280 stays selected after returning from Agent Chat and checks respon
   await page.keyboard.press("m");
   await expect(agentChat(page)).toBeVisible();
   await expectNoOverflow(page);
-  await agentChat(page).getByRole("button", { name: "Вернуться" }).click();
+  await agentChat(page).getByRole("button", { name: /^(Вернуться|Back)(\s+Esc)?$/ }).click();
   await expect(agentChat(page)).toBeHidden();
   await expect(task).toHaveAttribute("data-focused", "true");
   await expect(task.getByRole("heading", { name: taskTitle })).toBeInViewport();
@@ -115,11 +115,11 @@ test("unlinked external mail offers quarantine actions", async ({ page, openDesk
   const mail = sheet(page, "entity:MAIL-3");
   await expect(mail.getByRole("heading", { name: externalTitle })).toBeVisible();
   const quarantine = mail.locator("[data-quarantine-banner]");
-  await expect(quarantine.getByText("Карантин", { exact: true })).toBeVisible();
-  await quarantine.getByRole("combobox", { name: "Выбрать задачу для привязки" }).selectOption("VRN-280");
-  await expect(quarantine.getByRole("button", { name: "Привязать к VRN-280" })).toBeEnabled();
-  await expect(quarantine.getByRole("button", { name: "Создать задачу" })).toBeEnabled();
-  await expect(quarantine.getByRole("button", { name: "Оставить в карантине / отклонить" })).toBeEnabled();
+  await expect(quarantine.getByText(/^(Карантин|Quarantine)$/)).toBeVisible();
+  await quarantine.getByRole("combobox", { name: /^(Выбрать задачу для привязки|Select task to link)$/ }).selectOption("VRN-280");
+  await expect(quarantine.getByRole("button", { name: /^(Привязать к VRN-280|Link to VRN-280)$/ })).toBeEnabled();
+  await expect(quarantine.getByRole("button", { name: /^(Создать задачу|Create task)$/ })).toBeEnabled();
+  await expect(quarantine.getByRole("button", { name: /^(Оставить в карантине \/ отклонить|Keep in quarantine \/ dismiss)$/ })).toBeEnabled();
 });
 
 test("#review-12 discussion R2 and back: opens the plan and links to the R1 diff", async ({ page, openDesk }, info) => {
@@ -127,7 +127,7 @@ test("#review-12 discussion R2 and back: opens the plan and links to the R1 diff
   const task = taskSheet(page);
   await expect(task.getByRole("heading", { name: taskTitle })).toBeVisible();
   const plan = task.locator('[data-collapsible-plan="VRN-280"]');
-  await plan.getByRole("button", { name: /План/ }).click();
+  await plan.getByRole("button", { name: /План|Plan/ }).click();
   await expect(plan.locator('[data-plan-part="R1"]')).toContainText("Подготовить CSV");
   await expect(plan.locator('[data-plan-part="R2"]')).toContainText("Подготовить Excel");
   await expectNoOverflow(page);
@@ -135,7 +135,7 @@ test("#review-12 discussion R2 and back: opens the plan and links to the R1 diff
 
   await task.locator('[data-open-work-result="VRN-280"]').click();
   const diff = sheet(page, "diff:VRN-280");
-  const targets = diff.getByRole("tablist", { name: "Выбор части или коммита диффа" });
+  const targets = diff.getByRole("tablist", { name: /^(Выбор части или коммита диффа|Select diff part or commit)$/ });
   const diffLines = diff.locator("table");
   await expect(targets.getByRole("tab", { name: "R2", selected: true })).toBeVisible();
   await expect(diffLines.getByText("Подготовить Excel", { exact: true })).toBeVisible();
