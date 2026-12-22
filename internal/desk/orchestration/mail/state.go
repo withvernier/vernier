@@ -52,9 +52,10 @@ type StateSnapshot struct {
 
 // StateOptions controls optional payload projection for GET /api/state.
 type StateOptions struct {
-	Mode           string
-	ClosedLimit    int
-	IncludeSources bool
+	Mode             string
+	ClosedLimit      int
+	IncludeSources   bool
+	OmitLetterBodies bool
 }
 
 // DefaultStateOptions returns the full backward-compatible snapshot options.
@@ -76,9 +77,10 @@ func normalizeStateOptions(opts StateOptions) StateOptions {
 		closedLimit = -1
 	}
 	return StateOptions{
-		Mode:           mode,
-		ClosedLimit:    closedLimit,
-		IncludeSources: opts.IncludeSources,
+		Mode:             mode,
+		ClosedLimit:      closedLimit,
+		IncludeSources:   opts.IncludeSources,
+		OmitLetterBodies: opts.OmitLetterBodies,
 	}
 }
 
@@ -110,11 +112,12 @@ type StateEnricher interface {
 }
 
 type stateCacheKey struct {
-	rev            int64
-	canSeePrivate  bool
-	mode           string
-	closedLimit    int
-	includeSources bool
+	rev              int64
+	canSeePrivate    bool
+	mode             string
+	closedLimit      int
+	includeSources   bool
+	omitLetterBodies bool
 }
 
 func (k stateCacheKey) flightKey() string {
@@ -126,7 +129,11 @@ func (k stateCacheKey) flightKey() string {
 	if k.includeSources {
 		src = "src"
 	}
-	return fmt.Sprintf("%d:%s:%s:%d:%s", k.rev, visibility, k.mode, k.closedLimit, src)
+	bodies := "bodies"
+	if k.omitLetterBodies {
+		bodies = "nobodies"
+	}
+	return fmt.Sprintf("%d:%s:%s:%d:%s:%s", k.rev, visibility, k.mode, k.closedLimit, src, bodies)
 }
 
 type cachedStatePayload struct {
@@ -308,11 +315,12 @@ func (s State) loadDBState(ctx context.Context, opts StateOptions, canSeePrivate
 		return s.readAndFilterState(ctx, opts, canSeePrivate)
 	}
 	key := stateCacheKey{
-		rev:            rev,
-		canSeePrivate:  canSeePrivate,
-		mode:           opts.Mode,
-		closedLimit:    opts.ClosedLimit,
-		includeSources: opts.IncludeSources,
+		rev:              rev,
+		canSeePrivate:    canSeePrivate,
+		mode:             opts.Mode,
+		closedLimit:      opts.ClosedLimit,
+		includeSources:   opts.IncludeSources,
+		omitLetterBodies: opts.OmitLetterBodies,
 	}
 	if hit, found := s.Cache.get(key); found {
 		return hit, nil
@@ -369,6 +377,12 @@ func (s State) readAndFilterState(ctx context.Context, opts StateOptions, canSee
 			return cachedStatePayload{}, err
 		}
 	}
+	if opts.OmitLetterBodies {
+		raw, err = omitLetterBodiesFromStateData(raw)
+		if err != nil {
+			return cachedStatePayload{}, err
+		}
+	}
 	return cachedStatePayload{
 		raw:            raw,
 		fromSummarySQL: fromSummarySQL,
@@ -416,10 +430,7 @@ func applyTaskPrefixToStateData(raw json.RawMessage, prefix string) (json.RawMes
 }
 
 func rewriteTaskPrefixLinks(task map[string]json.RawMessage, prefix string) bool {
-	changed := false
-	if rewriteTaskKeyField(task, "superseded_by", "superseded_by_number", prefix) {
-		changed = true
-	}
+	changed := rewriteTaskKeyField(task, "superseded_by", "superseded_by_number", prefix)
 	if rawParts, ok := task["parts"]; ok && hasNonNullJSON(rawParts) {
 		if rewritten, partsChanged := rewritePartTaskLinks(rawParts, prefix); partsChanged {
 			task["parts"] = rewritten
