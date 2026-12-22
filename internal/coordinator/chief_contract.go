@@ -64,6 +64,11 @@ func chiefCardInstructions(ephemeral bool) string {
 	fmt.Fprintf(&b, "Each action card requires %s. Allowed kinds: %v. ", strings.Join(card.Required, ", "), chiefKindEnum(ephemeral))
 	p := card.Properties["priority"]
 	fmt.Fprintf(&b, "priority: %s %g..%g. risk_level: %v.", p.Type, *p.Minimum, *p.Maximum, card.Properties["risk_level"].Enum)
+	if !ephemeral {
+		fmt.Fprintf(&b, ` For %s proposing a plan for an existing task, include these card fields with the actual task key in both places: `, CardKindPlanProposal)
+		b.WriteString(`{"task_key":"VRN-N","proposed_action":{"action":"plan","task_key":"VRN-N","rows":[{"Text":"Verifiable outcome","Paths":["path/to/file"]}]}}. `)
+		b.WriteString(`Give each row nonempty Text and repo-relative Paths. Verify paths against the repository. End directory scopes with a slash (path/to/dir/), otherwise they match only an exact file. Include Depends only for actual dependencies, e.g. "Depends":["R1"] when a later row requires the first.`)
+	}
 	if cardKindAllowed(CardKindHarnessImprovement, ephemeral) {
 		fields := slices.Sorted(maps.Keys(card.Then.Properties["proposed_action"].Properties))
 		fmt.Fprintf(&b, " For %s (only when action_recommended is true), nest fields under proposed_action (%s). Include body and friction_ids using only actual report_ids from the relevant friction group.", CardKindHarnessImprovement, strings.Join(fields, ", "))
