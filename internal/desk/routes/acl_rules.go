@@ -26,14 +26,21 @@ var (
 	aclAllRoles           = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector}}
 	defaultACLRuleMap     = map[string]aclRuleSpec{
 		// Server mode, thin-client capability discovery, and OAuth2/OIDC auth endpoints.
-		"GET /api/capabilities":             aclAllRoles,
-		"GET /api/auth/me":                  aclAllRoles,
-		"GET /api/auth/login/{provider}":    aclAllRoles,
-		"GET /api/auth/callback/{provider}": aclAllRoles,
-		"POST /api/auth/logout":             aclAllRoles,
-		"GET /api/auth/tokens":              aclOperatorOnly,
-		"POST /api/auth/tokens":             aclOperatorOnly,
-		"DELETE /api/auth/tokens/{id}":      aclOperatorOnly,
+		"GET /api/capabilities":              aclAllRoles,
+		"GET /api/auth/me":                   aclAllRoles,
+		"GET /api/auth/login/{provider}":     aclAllRoles,
+		"GET /api/auth/callback/{provider}":  aclAllRoles,
+		"POST /api/auth/session":             aclAllRoles,
+		"POST /api/auth/logout":              aclAllRoles,
+		"GET /api/auth/tokens":               aclOperatorOnly,
+		"POST /api/auth/tokens":              aclOperatorOnly,
+		"DELETE /api/auth/tokens/{id}":       aclOperatorOnly,
+		"GET /api/auth/members":              aclOperatorAdmin,
+		"POST /api/auth/members":             aclOperatorAdmin,
+		"DELETE /api/auth/members/{actor_id}": aclOperatorAdmin,
+		"GET /api/auth/git-secrets":          aclOperatorOnly,
+		"PUT /api/auth/git-secrets":          aclOperatorOnly,
+		"DELETE /api/auth/git-secrets":       aclOperatorOnly,
 
 		// OpenAPI specification documents served by Huma.
 		"GET /api/openapi.json":     aclOperatorAgent,

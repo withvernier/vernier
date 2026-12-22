@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -35,6 +36,12 @@ var (
 	ErrInvalidGitIdentity = errors.New("git identity requires provider, host, and external_subject_id")
 	// ErrInvalidProjectRole indicates an unsupported project_member role.
 	ErrInvalidProjectRole = errors.New("invalid project role")
+	// ErrLastProjectAdmin indicates removing or demoting the only project admin is forbidden.
+	ErrLastProjectAdmin = errors.New("cannot remove or demote the last project admin")
+	// ErrMemberNotFound indicates the target actor is not a member of the active project.
+	ErrMemberNotFound = errors.New("project member not found")
+	// ErrActorNotFound indicates the target actor does not exist.
+	ErrActorNotFound = errors.New("actor not found")
 )
 
 // GitUserProfile holds verified provider attributes retrieved from GitHub, GitLab, or Gitea.
@@ -239,7 +246,7 @@ func (s *IdentityStore) UpsertActorFromGitIdentity(
 		gitRow  dbgen.ActorGitIdentity
 		outRole string
 	)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		actorID := ""
 		existing, gErr := q.IdentityGetGitIdentityBySubject(ctx, dbgen.IdentityGetGitIdentityBySubjectParams{
@@ -284,7 +291,7 @@ func (s *IdentityStore) UpsertActorFromGitIdentity(
 			return err
 		}
 
-		outRole, err = s.ensureProjectMembershipTx(ctx, q, actorID, defaultRole)
+		outRole, err = s.ensureProjectMembershipTx(ctx, q, actorID, login, defaultRole)
 		return err
 	})
 	if err != nil {
@@ -293,17 +300,44 @@ func (s *IdentityStore) UpsertActorFromGitIdentity(
 	return actor, gitRow, outRole, nil
 }
 
-func (s *IdentityStore) ensureProjectMembershipTx(ctx context.Context, q *dbgen.Queries, actorID, defaultRole string) (string, error) {
+func isBootstrapAdminLogin(login string) bool {
+	target := strings.ToLower(strings.TrimSpace(login))
+	if target == "" {
+		return false
+	}
+	for _, item := range ParseCSVList(os.Getenv("VRN_ADMIN_LOGINS")) {
+		if strings.EqualFold(item, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *IdentityStore) ensureProjectMembershipTx(ctx context.Context, q *dbgen.Queries, actorID, login, defaultRole string) (string, error) {
 	projID := s.currentProjectID()
+	isEnvAdmin := isBootstrapAdminLogin(login)
 	existing, err := q.IdentityGetProjectMemberRole(ctx, dbgen.IdentityGetProjectMemberRoleParams{
 		ProjectID: projID,
 		ActorID:   actorID,
 	})
 	if err == nil {
+		if isEnvAdmin && existing.Role != deskkit.ProjectRoleAdmin {
+			return s.bootstrapAdminTx(ctx, q, projID, actorID, login, "env_admin_logins")
+		}
 		return existing.Role, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
+	}
+	if isEnvAdmin {
+		return s.bootstrapAdminTx(ctx, q, projID, actorID, login, "env_admin_logins")
+	}
+	adminCount, err := countProjectAdminsTx(ctx, q, projID)
+	if err != nil {
+		return "", err
+	}
+	if adminCount == 0 {
+		return s.bootstrapAdminTx(ctx, q, projID, actorID, login, "first_project_admin")
 	}
 	role := normalizeProjectRole(defaultRole)
 	if role == "" {
@@ -321,6 +355,48 @@ func (s *IdentityStore) ensureProjectMembershipTx(ctx context.Context, q *dbgen.
 		return "", err
 	}
 	return pm.Role, nil
+}
+
+func (s *IdentityStore) bootstrapAdminTx(ctx context.Context, q *dbgen.Queries, projID, actorID, login, reason string) (string, error) {
+	now := s.currentTime()
+	pm, err := q.IdentityUpsertProjectMember(ctx, dbgen.IdentityUpsertProjectMemberParams{
+		ProjectID:         projID,
+		ActorID:           actorID,
+		Role:              deskkit.ProjectRoleAdmin,
+		SyncedFromGitPerm: "bootstrap_admin",
+		SyncedAt:          &now,
+	})
+	if err != nil {
+		return "", err
+	}
+	detailRaw, _ := json.Marshal(map[string]any{
+		"project_id": projID,
+		"login":      strings.TrimSpace(login),
+		"reason":     reason,
+	})
+	if _, err := q.IdentityInsertSecurityAuditLog(ctx, dbgen.IdentityInsertSecurityAuditLogParams{
+		ActorID:    actorID,
+		Action:     "bootstrap_admin",
+		TargetType: "project_member",
+		TargetID:   actorID,
+		Outcome:    "ok",
+		DetailJson: detailRaw,
+	}); err != nil {
+		return "", err
+	}
+	return pm.Role, nil
+}
+
+// PrimaryGitIdentity returns the first linked Git identity for actorID, if any.
+func (s *IdentityStore) PrimaryGitIdentity(ctx context.Context, actorID string) (dbgen.ActorGitIdentity, bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(actorID) == "" {
+		return dbgen.ActorGitIdentity{}, false, nil
+	}
+	rows, err := dbgen.New(s.db).IdentityListGitIdentitiesByActor(ctx, strings.TrimSpace(actorID))
+	if err != nil || len(rows) == 0 {
+		return dbgen.ActorGitIdentity{}, false, err
+	}
+	return rows[0], true, nil
 }
 
 // SyncProjectMember upserts the project_member role for actorID in the active project.

@@ -195,3 +195,55 @@ func TestConnectExternalPoolOverTCP(t *testing.T) {
 		t.Fatalf("expected VerifyPGMajorVersion to reject PG %d when %d+ required", major, major+1)
 	}
 }
+
+func TestBuildExternalPoolConfigRemoteTLSEnforcement(t *testing.T) {
+	t.Setenv("VRN_MODE", "remote")
+	t.Setenv("VRN_DB_ALLOW_INSECURE_TLS", "")
+
+	// Non-loopback host with sslmode=disable must be rejected in remote mode without leaking password.
+	badURI := "postgres://vernier:DontLeakMe123@pg.prod.internal:5432/vernier?sslmode=disable"
+	_, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: badURI})
+	if err == nil {
+		t.Fatal("expected remote mode to reject sslmode=disable for non-loopback PostgreSQL host")
+	}
+	if strings.Contains(err.Error(), "DontLeakMe123") {
+		t.Fatalf("TLS error leaked password: %v", err)
+	}
+
+	// Keyword/value DSN with sslmode=disable on non-loopback host is also rejected.
+	badKV := "host=pg.prod.internal port=5432 user=vernier password=SecretKV dbname=vernier sslmode=disable"
+	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: badKV}); err == nil {
+		t.Fatal("expected remote mode to reject keyword/value sslmode=disable for non-loopback host")
+	}
+
+	// Non-loopback host with sslmode=require succeeds.
+	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{
+		DatabaseURL: "postgres://vernier:s3cret@pg.prod.internal:5432/vernier?sslmode=require",
+	}); err != nil {
+		t.Fatalf("expected sslmode=require to succeed in remote mode: %v", err)
+	}
+
+	// Loopback hosts allow sslmode=disable for tests and local docker-compose.
+	for _, dsn := range []string{
+		"postgres://vernier:s3cret@127.0.0.1:5432/vernier?sslmode=disable",
+		"postgres://vernier:s3cret@localhost:5432/vernier?sslmode=disable",
+		"postgres://vernier:s3cret@[::1]:5432/vernier?sslmode=disable",
+	} {
+		if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: dsn}); err != nil {
+			t.Fatalf("expected loopback DSN %q to succeed in remote mode: %v", dsn, err)
+		}
+	}
+
+	// Explicit VRN_DB_ALLOW_INSECURE_TLS=1 allows sslmode=disable on non-loopback hosts.
+	t.Setenv("VRN_DB_ALLOW_INSECURE_TLS", "1")
+	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: badURI}); err != nil {
+		t.Fatalf("expected VRN_DB_ALLOW_INSECURE_TLS=1 override to succeed: %v", err)
+	}
+
+	// Local mode permits sslmode=disable regardless of host.
+	t.Setenv("VRN_DB_ALLOW_INSECURE_TLS", "")
+	t.Setenv("VRN_MODE", "local")
+	if _, err := pgops.BuildExternalPoolConfig(pgops.ExternalDBOptions{DatabaseURL: badURI}); err != nil {
+		t.Fatalf("expected local mode to allow sslmode=disable: %v", err)
+	}
+}

@@ -12,12 +12,17 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
-// AuthMeResponse is returned by GET /api/auth/me.
+const bearerAuthChallenge = `Bearer realm="vernier"`
+
+// AuthMeResponse is returned by GET /api/auth/me and embedded in POST /api/auth/session.
 type AuthMeResponse struct {
 	Authenticated bool   `json:"authenticated"`
 	ActorID       string `json:"actor_id"`
 	DisplayName   string `json:"display_name"`
+	Login         string `json:"login,omitempty"`
+	Email         string `json:"email,omitempty"`
 	AvatarURL     string `json:"avatar_url"`
+	Provider      string `json:"provider,omitempty"`
 	GitName       string `json:"git_name"`
 	GitEmail      string `json:"git_email"`
 	Role          string `json:"role"`
@@ -44,10 +49,17 @@ func RegisterAuthMux(mux *http.ServeMux, creds *Credentials) {
 	mux.HandleFunc("GET /api/auth/me", creds.HandleAuthMe)
 	mux.HandleFunc("GET /api/auth/login/{provider}", creds.HandleOAuthLogin)
 	mux.HandleFunc("GET /api/auth/callback/{provider}", creds.HandleOAuthCallback)
+	mux.HandleFunc("POST /api/auth/session", creds.HandleAuthSession)
 	mux.HandleFunc("POST /api/auth/logout", creds.HandleAuthLogout)
 	mux.HandleFunc("GET /api/auth/tokens", creds.HandleListTokens)
 	mux.HandleFunc("POST /api/auth/tokens", creds.HandleCreateToken)
 	mux.HandleFunc("DELETE /api/auth/tokens/{id}", creds.HandleRevokeToken)
+	mux.HandleFunc("GET /api/auth/members", creds.HandleListMembers)
+	mux.HandleFunc("POST /api/auth/members", creds.HandleUpsertMember)
+	mux.HandleFunc("DELETE /api/auth/members/{actor_id}", creds.HandleDeleteMember)
+	mux.HandleFunc("GET /api/auth/git-secrets", creds.HandleListGitSecrets)
+	mux.HandleFunc("PUT /api/auth/git-secrets", creds.HandleUpsertGitSecret)
+	mux.HandleFunc("DELETE /api/auth/git-secrets", creds.HandleDeleteGitSecret)
 }
 
 // HandleAuthMe returns the authenticated caller's profile or 401 in remote mode.
@@ -58,7 +70,7 @@ func (a *Credentials) HandleAuthMe(w http.ResponseWriter, r *http.Request) {
 
 	if p.Role == RoleUnknown {
 		if cfg.IsRemote() {
-			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
 			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
 			return
 		}
@@ -69,6 +81,11 @@ func (a *Credentials) HandleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deskkit.WriteJSON(w, http.StatusOK, a.buildAuthMeResponse(r, p))
+}
+
+func (a *Credentials) buildAuthMeResponse(r *http.Request, p deskkit.Principal) AuthMeResponse {
+	mode := string(a.ServerConfig().NormalizedMode())
 	role := strings.TrimSpace(p.ProjectRole)
 	if role == "" {
 		if p.CanAdmin() {
@@ -81,16 +98,31 @@ func (a *Credentials) HandleAuthMe(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = p.CommandActor()
 	}
-	deskkit.WriteJSON(w, http.StatusOK, AuthMeResponse{
+	email := strings.TrimSpace(p.GitEmail)
+	login := ""
+	provider := ""
+	if store := a.IdentityStore(); store != nil && strings.TrimSpace(p.ActorID) != "" {
+		if gitID, found, err := store.PrimaryGitIdentity(r.Context(), p.ActorID); err == nil && found {
+			login = strings.TrimSpace(gitID.Login)
+			provider = strings.TrimSpace(gitID.Provider)
+			if email == "" {
+				email = strings.TrimSpace(gitID.Email)
+			}
+		}
+	}
+	return AuthMeResponse{
 		Authenticated: true,
 		ActorID:       p.CommandActor(),
 		DisplayName:   displayName,
+		Login:         login,
+		Email:         email,
 		AvatarURL:     p.AvatarURL,
+		Provider:      provider,
 		GitName:       p.GitName,
 		GitEmail:      p.GitEmail,
 		Role:          role,
 		Mode:          mode,
-	})
+	}
 }
 
 // HandleOAuthLogin generates PKCE S256 + state + nonce, sets an encrypted state cookie,
@@ -103,7 +135,11 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Провайдер аутентификации недоступен.")
 		return
 	}
-	redirectTarget, err := ValidateOAuthRedirectTarget(r.URL.Query().Get("redirect"))
+	rawRedirect := strings.TrimSpace(r.URL.Query().Get("redirect"))
+	if rawRedirect == "" {
+		rawRedirect = strings.TrimSpace(r.URL.Query().Get("return_to"))
+	}
+	redirectTarget, err := ValidateOAuthRedirectTarget(rawRedirect)
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Недопустимый параметр redirect.")
 		return
@@ -207,7 +243,8 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		return
 	}
-	rawSession, _, err := store.CreateSession(r.Context(), actor.ID, r.UserAgent(), UserSessionTTL)
+	sessionTTL := a.EffectiveSessionTTL()
+	rawSession, _, err := store.CreateSession(r.Context(), actor.ID, r.UserAgent(), sessionTTL)
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		return
@@ -217,11 +254,18 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		"host":     profile.Host,
 		"role":     role,
 	})
-	SetUserSessionCookie(w, r, cfg, rawSession, UserSessionTTL)
+	SetUserSessionCookie(w, r, cfg, rawSession, sessionTTL)
 
 	target := st.Redirect
 	if target == "" {
 		target = "/"
+	}
+	if target == NativeAuthCallbackURL {
+		params := url.Values{
+			"session_token": {rawSession},
+			"cookie_name":   {UserSessionCookieName},
+		}
+		target = NativeAuthCallbackURL + "?" + params.Encode()
 	}
 	http.Redirect(w, r, target, http.StatusFound)
 }
@@ -337,7 +381,7 @@ func (a *Credentials) requireTokenManagementCaller(w http.ResponseWriter, r *htt
 	p := deskkit.PrincipalFromContext(r.Context())
 	if !p.IsOperator() {
 		if a.IsRemote() && p.Role == RoleUnknown {
-			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
 			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
 			return deskkit.Principal{}, nil, false
 		}

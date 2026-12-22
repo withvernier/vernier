@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -55,15 +56,30 @@ type OAuthConfig struct {
 	Gitea                    *OAuthProviderConfig
 	IssuerAllowlist          []string
 	DefaultRole              string
+	SessionTTL               time.Duration
 	HTTPClient               *http.Client
 	AllowInsecureHTTPForTest bool
 }
 
-// LoadOAuthConfigFromEnv reads OAuth provider settings from standard VRN_OAUTH_* env vars.
+// LoadOAuthConfigFromEnv reads OAuth provider settings from standard VRN_OAUTH_* env vars
+// and runtimeconfig (auth.allowed_oauth_issuers and auth.session_ttl / VRN_AUTH_SESSION_TTL).
 func LoadOAuthConfigFromEnv() OAuthConfig {
+	allowlist := ParseCSVList(os.Getenv("VRN_OAUTH_ISSUER_ALLOWLIST"))
+	var sessionTTL time.Duration
+	if rc, err := runtimeconfig.Load(); err == nil {
+		allowlist = mergeUniqueStrings(allowlist, rc.Auth.AllowedOAuthIssuers)
+		if rc.Auth.SessionTTL > 0 {
+			sessionTTL = rc.Auth.SessionTTL
+		}
+	} else if rawTTL := strings.TrimSpace(os.Getenv("VRN_AUTH_SESSION_TTL")); rawTTL != "" {
+		if d, pErr := time.ParseDuration(rawTTL); pErr == nil && d > 0 {
+			sessionTTL = d
+		}
+	}
 	cfg := OAuthConfig{
-		IssuerAllowlist: ParseCSVList(os.Getenv("VRN_OAUTH_ISSUER_ALLOWLIST")),
+		IssuerAllowlist: allowlist,
 		DefaultRole:     normalizeProjectRole(os.Getenv("VRN_OAUTH_DEFAULT_ROLE")),
+		SessionTTL:      sessionTTL,
 	}
 	if id, sec := strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_CLIENT_ID")), strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_CLIENT_SECRET")); id != "" && sec != "" {
 		base := strings.TrimRight(strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_URL")), "/")

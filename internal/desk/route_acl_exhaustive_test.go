@@ -2,6 +2,7 @@ package desk
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -121,10 +123,17 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 		{http.MethodGet, "/api/auth/me"},
 		{http.MethodGet, "/api/auth/login/github"},
 		{http.MethodGet, "/api/auth/callback/github"},
+		{http.MethodPost, "/api/auth/session"},
 		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/api/auth/tokens"},
 		{http.MethodPost, "/api/auth/tokens"},
 		{http.MethodDelete, "/api/auth/tokens/42"},
+		{http.MethodGet, "/api/auth/members"},
+		{http.MethodPost, "/api/auth/members"},
+		{http.MethodDelete, "/api/auth/members/usr:1"},
+		{http.MethodGet, "/api/auth/git-secrets"},
+		{http.MethodPut, "/api/auth/git-secrets"},
+		{http.MethodDelete, "/api/auth/git-secrets"},
 	}
 	for _, rt := range muxRoutes {
 		req := httptest.NewRequest(rt.method, "http://"+host+rt.path, nil)
@@ -257,7 +266,7 @@ func TestRemoteModeSecurityPerimeterAndCapabilities(t *testing.T) {
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode capabilities: %v", err)
 	}
-	if caps.Mode != "remote" || caps.LocalWorkspaceTools || caps.CanManageRunners || caps.CanBackup || caps.SyncCheckoutEnabled || !caps.AuthRequired || caps.AuthProviders == nil {
+	if caps.Mode != "remote" || caps.LocalWorkspaceTools || caps.CanManageRunners || caps.CanBackup || caps.CanManageRAG || caps.SyncCheckoutEnabled || !caps.AuthRequired || !caps.TokenLoginEnabled || caps.AuthProviders == nil {
 		t.Fatalf("unexpected remote unauth capabilities: %+v", caps)
 	}
 	capOpRec := doReq(http.MethodGet, "/api/capabilities", "", map[string]string{
@@ -294,8 +303,8 @@ func TestRemoteModeSecurityPerimeterAndCapabilities(t *testing.T) {
 	if r := doReq(http.MethodGet, "/api/openapi.json", "", map[string]string{
 		"X-VRN-Desk":  "1",
 		"X-VRN-Actor": "agent",
-	}); r.Code != http.StatusForbidden {
-		t.Fatalf("remote tokenless X-VRN-Actor: agent = %d, want 403", r.Code)
+	}); r.Code != http.StatusUnauthorized || r.Header().Get("WWW-Authenticate") != `Bearer realm="vernier"` {
+		t.Fatalf("remote tokenless X-VRN-Actor: agent = (%d, %q), want 401 with WWW-Authenticate", r.Code, r.Header().Get("WWW-Authenticate"))
 	}
 
 	// 5. RCE surface blocked in remote mode: arbitrary runner binary, non-allowlisted runner launch, workspace editor/mac.
@@ -369,10 +378,10 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		}
 		return actor.ID, tok.Token
 	}
+	_, adminTok := mintUserToken("9004", "admin1", deskkit.ProjectRoleAdmin)
 	_, viewerTok := mintUserToken("9001", "viewer1", deskkit.ProjectRoleViewer)
 	_, memberTok := mintUserToken("9002", "member1", deskkit.ProjectRoleMember)
 	maintID, maintTok := mintUserToken("9003", "maint1", deskkit.ProjectRoleMaintainer)
-	_, adminTok := mintUserToken("9004", "admin1", deskkit.ProjectRoleAdmin)
 
 	h := app.Handler(host)
 	call := func(method, path, body, token string) *httptest.ResponseRecorder {
@@ -390,15 +399,16 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		return rec
 	}
 
-	// Capabilities expose configured auth_providers and role-dependent can_admin.
+	// Capabilities expose structured auth_providers and role-dependent can_admin/can_manage_rag.
 	capMaint := call(http.MethodGet, "/api/capabilities", "", maintTok)
 	var mCaps routes.CapabilitiesResponse
-	if err := json.Unmarshal(capMaint.Body.Bytes(), &mCaps); err != nil || mCaps.CanAdmin || strings.Join(mCaps.AuthProviders, ",") != "github,gitea" {
+	if err := json.Unmarshal(capMaint.Body.Bytes(), &mCaps); err != nil || mCaps.CanAdmin || mCaps.CanManageRAG || !mCaps.TokenLoginEnabled ||
+		len(mCaps.AuthProviders) != 2 || mCaps.AuthProviders[0].ID != "github" || mCaps.AuthProviders[1].ID != "gitea" || mCaps.AuthProviders[0].LoginURL != "/api/auth/login/github" {
 		t.Fatalf("unexpected maintainer capabilities: %+v (err=%v)", mCaps, err)
 	}
 	capAdmin := call(http.MethodGet, "/api/capabilities", "", adminTok)
 	var aCaps routes.CapabilitiesResponse
-	if err := json.Unmarshal(capAdmin.Body.Bytes(), &aCaps); err != nil || !aCaps.CanAdmin {
+	if err := json.Unmarshal(capAdmin.Body.Bytes(), &aCaps); err != nil || !aCaps.CanAdmin || !aCaps.CanManageRAG {
 		t.Fatalf("unexpected admin capabilities: %+v (err=%v)", aCaps, err)
 	}
 
@@ -422,8 +432,93 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		}
 	}
 
+	// Verify private letter isolation: admin/maintainer see private letters, member/viewer NEVER do (including cached state & detail).
+	verifyPrivateLetterIsolationPG(t, app, call, adminTok, maintTok, memberTok, viewerTok)
+
 	// Verify actor_encrypted_secret AEAD decryption in PRService.ConnectForPrincipal.
 	verifyActorEncryptedPRSecretConnect(t, pool, maintID)
+}
+
+func verifyPrivateLetterIsolationPG(t *testing.T, app *App, call func(method, path, body, token string) *httptest.ResponseRecorder, adminTok, maintTok, memberTok, viewerTok string) {
+	t.Helper()
+	rev, err := dbgen.New(app.db).GetDeskRev(t.Context())
+	if err != nil {
+		t.Fatalf("GetDeskRev: %v", err)
+	}
+	res, err := app.change(t.Context(), Command{Action: "receive", Rev: rev, Sender: "Оператор", Title: "Private Strategy", Body: "top-secret-salary-note", Private: true})
+	if err != nil || res.Letter <= 0 {
+		t.Fatalf("create private note: res=%+v err=%v", res, err)
+	}
+	letterPath := "/api/letters/" + strings.TrimSpace(string(mustJSONBytes(t, res.Letter)))
+	// Populate cache with admin first so any cache key leak into viewer/member would be caught immediately.
+	if rec := call(http.MethodGet, "/api/state", "", adminTok); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "top-secret-salary-note") {
+		t.Fatalf("admin GET /api/state missing private note: code=%d", rec.Code)
+	}
+	if rec := call(http.MethodGet, "/api/state", "", maintTok); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "top-secret-salary-note") {
+		t.Fatalf("maintainer GET /api/state missing private note: code=%d", rec.Code)
+	}
+	for role, tok := range map[string]string{"member": memberTok, "viewer": viewerTok} {
+		if rec := call(http.MethodGet, "/api/state", "", tok); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "top-secret-salary-note") {
+			t.Fatalf("%s GET /api/state leaked private note! code=%d", role, rec.Code)
+		}
+		if rec := call(http.MethodGet, letterPath, "", tok); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s GET %s = %d, want 404 for private letter", role, letterPath, rec.Code)
+		}
+	}
+	if rec := call(http.MethodGet, letterPath, "", maintTok); rec.Code != http.StatusOK {
+		t.Fatalf("maintainer GET %s = %d, want 200", letterPath, rec.Code)
+	}
+
+	// Verify private SSE isolation: member/viewer stream receives public events only, never Private=true.
+	verifyPrivateSSEIsolation(t, app)
+}
+
+func verifyPrivateSSEIsolation(t *testing.T, app *App) {
+	t.Helper()
+	sub := func(p deskkit.Principal) (*httptest.ResponseRecorder, context.CancelFunc, <-chan struct{}) {
+		sCtx, cancel := context.WithCancel(deskkit.WithPrincipal(t.Context(), p))
+		req := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/events", nil).WithContext(sCtx)
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			handleEvents(app, rec, req)
+		}()
+		return rec, cancel, done
+	}
+	maintRec, cancelMaint, doneMaint := sub(deskkit.Principal{Role: RoleOperator, ActorID: "usr:m", ProjectRole: deskkit.ProjectRoleMaintainer})
+	viewerRec, cancelViewer, doneViewer := sub(deskkit.Principal{Role: RoleOperator, ActorID: "usr:v", ProjectRole: deskkit.ProjectRoleViewer})
+	memberRec, cancelMember, doneMember := sub(deskkit.Principal{Role: RoleOperator, ActorID: "usr:mem", ProjectRole: deskkit.ProjectRoleMember})
+	time.Sleep(40 * time.Millisecond)
+	app.stream.Publish(StreamEvent{Rev: 991, Kind: "mail", Letter: 777, Private: true})
+	app.stream.Publish(StreamEvent{Rev: 992, Kind: "mail", Letter: 888, Private: false})
+	time.Sleep(40 * time.Millisecond)
+	cancelMaint()
+	cancelViewer()
+	cancelMember()
+	<-doneMaint
+	<-doneViewer
+	<-doneMember
+	if !strings.Contains(maintRec.Body.String(), `"rev":991`) {
+		t.Fatalf("maintainer SSE did not receive private event 991: %s", maintRec.Body.String())
+	}
+	for name, body := range map[string]string{"viewer": viewerRec.Body.String(), "member": memberRec.Body.String()} {
+		if strings.Contains(body, `"rev":991`) {
+			t.Fatalf("%s SSE leaked private event 991: %s", name, body)
+		}
+		if !strings.Contains(body, `"rev":992`) {
+			t.Fatalf("%s SSE missing public event 992: %s", name, body)
+		}
+	}
+}
+
+func mustJSONBytes(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func verifyActorEncryptedPRSecretConnect(t *testing.T, pool *pgxpool.Pool, actorID string) {

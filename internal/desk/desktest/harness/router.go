@@ -219,7 +219,11 @@ func HandleEvents(db *pgxpool.Pool, stream *events.Hub, internalErrMsg string) h
 		topic := ""
 		switch p.Role {
 		case deskkit.RoleOperator:
-			topic = events.SseTopicOperator
+			if p.CanReviewOrMerge() {
+				topic = events.SseTopicOperator
+			} else {
+				topic = events.SseTopicAgent
+			}
 		case deskkit.RoleAgent:
 			topic = events.SseTopicAgent
 		default:

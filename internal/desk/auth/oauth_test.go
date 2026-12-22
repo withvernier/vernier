@@ -320,8 +320,9 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 	if err := json.Unmarshal(meRec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	if !me.Authenticated || me.ActorID != aliceActorID || me.GitName != "Alice Engineer" || me.GitEmail != "alice@example.org" || me.Role != "maintainer" || me.Mode != "remote" {
-		t.Fatalf("unexpected /api/auth/me payload: %+v", me)
+	if !me.Authenticated || me.ActorID != aliceActorID || me.Login != "alice-old" || me.Email != "alice@example.org" || me.Provider != "github" ||
+		me.GitName != "Alice Engineer" || me.GitEmail != "alice@example.org" || me.Role != "admin" || me.Mode != "remote" {
+		t.Fatalf("unexpected /api/auth/me payload (first user must bootstrap admin): %+v", me)
 	}
 
 	// 4. Changing login at GitHub while keeping immutable numeric external_subject_id preserves the same actor_id.
@@ -336,8 +337,8 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 	if glActorID == aliceActorID {
 		t.Fatalf("unverified GitLab email must never auto-merge with GitHub actor %q", aliceActorID)
 	}
-	// Gitea login also creates a distinct actor with verified git_email.
-	_, gtActorID := runOAuthLoginFlow(t, handler, "gitea", "/", gtVerifier)
+	// Gitea login also creates a distinct actor with DefaultRole (maintainer, since admin already exists).
+	gtSessionCookie, gtActorID := runOAuthLoginFlow(t, handler, "gitea", "/", gtVerifier)
 	if gtActorID == "" || gtActorID == aliceActorID || gtActorID == glActorID {
 		t.Fatalf("unexpected gitea actor_id %q", gtActorID)
 	}
@@ -350,8 +351,8 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 		t.Fatalf("tampered callback = %d, want 400", badRec.Code)
 	}
 
-	// 7. Scoped API token CRUD + auth + privilege escalation block + revoke.
-	verifyTokenLifecycleHTTP(t, ctx, pool, handler, sessionCookie, aliceActorID)
+	// 7. Scoped API token CRUD + auth + privilege escalation block + revoke (using maintainer Gitea user).
+	verifyTokenLifecycleHTTP(t, ctx, pool, handler, gtSessionCookie, gtActorID)
 
 	// 8. Logout + audit log verification.
 	verifyLogoutAndAuditLogPG(t, ctx, pool, handler, sessionCookie)
@@ -385,7 +386,7 @@ func verifyLogoutAndAuditLogPG(t *testing.T, ctx context.Context, pool *pgxpool.
 	for _, row := range auditRows {
 		seenActions[row.Action] = true
 	}
-	for _, required := range []string{"login", "token_created", "token_revoked", "logout"} {
+	for _, required := range []string{"bootstrap_admin", "login", "token_created", "token_revoked", "logout"} {
 		if !seenActions[required] {
 			t.Errorf("missing %q event in security_audit_log (seen=%v)", required, seenActions)
 		}
@@ -432,17 +433,6 @@ func runOAuthLoginFlow(t *testing.T, h http.Handler, provider, redirect string, 
 	if cbRec.Code != http.StatusFound {
 		t.Fatalf("callback %s = %d body=%s", provider, cbRec.Code, cbRec.Body.String())
 	}
-	wantRedirect := redirect
-	if wantRedirect == "" {
-		wantRedirect = "/"
-	}
-	if got := cbRec.Header().Get("Location"); got != wantRedirect {
-		t.Fatalf("callback redirect = %q, want %q", got, wantRedirect)
-	}
-	if seenVerifier != nil && *seenVerifier != "" && ComputePKCEChallenge(*seenVerifier) != loc.Query().Get("code_challenge") {
-		t.Fatalf("PKCE code_verifier does not match S256 code_challenge")
-	}
-
 	var sessionCookie *http.Cookie
 	for _, ck := range cbRec.Result().Cookies() {
 		if ck.Name == UserSessionCookieName {
@@ -451,6 +441,27 @@ func runOAuthLoginFlow(t *testing.T, h http.Handler, provider, redirect string, 
 	}
 	if sessionCookie == nil {
 		t.Fatalf("callback %s did not set %s", provider, UserSessionCookieName)
+	}
+	wantRedirect := redirect
+	if wantRedirect == "" {
+		wantRedirect = "/"
+	}
+	gotLoc := cbRec.Header().Get("Location")
+	if wantRedirect == NativeAuthCallbackURL {
+		parsedLoc, err := url.Parse(gotLoc)
+		if err != nil || parsedLoc.Scheme+"://"+parsedLoc.Host != NativeAuthCallbackURL {
+			t.Fatalf("native callback redirect = %q, want %s?...", gotLoc, NativeAuthCallbackURL)
+		}
+		if parsedLoc.Query().Get("session_token") != sessionCookie.Value || parsedLoc.Query().Get("cookie_name") != UserSessionCookieName {
+			t.Fatalf("native callback query missing session_token/cookie_name: %q", gotLoc)
+		}
+	} else {
+		if gotLoc != wantRedirect || strings.Contains(gotLoc, "session_token") {
+			t.Fatalf("callback redirect = %q, want %q without session_token", gotLoc, wantRedirect)
+		}
+	}
+	if seenVerifier != nil && *seenVerifier != "" && ComputePKCEChallenge(*seenVerifier) != loc.Query().Get("code_challenge") {
+		t.Fatalf("PKCE code_verifier does not match S256 code_challenge")
 	}
 
 	meReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/me", nil)

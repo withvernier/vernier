@@ -9,7 +9,10 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
-const contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'"
+const (
+	contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'"
+	bearerAuthChallenge   = `Bearer realm="vernier"`
+)
 
 // AgentAllowedActions is the strict fail-closed allowlist of /api/action commands
 // permitted for agent principals. Human decision commands (approve, return, decide,
@@ -198,7 +201,7 @@ func checkMCPPrincipal(w http.ResponseWriter, r *http.Request, p deskkit.Princip
 		return true
 	}
 	if p.Role == deskkit.RoleUnknown {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
 		deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Для доступа к /mcp требуется Bearer-токен.")
 		return false
 	}
@@ -212,6 +215,14 @@ func isPublicCapabilitiesRequest(r *http.Request) bool {
 
 func isAuthMeRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == "/api/auth/me"
+}
+
+func isAuthLogoutRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/auth/logout"
+}
+
+func isAuthSessionRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/auth/session"
 }
 
 func isPublicAuthFlowRequest(r *http.Request) bool {
@@ -282,7 +293,7 @@ func checkMergeSameOrigin(w http.ResponseWriter, r *http.Request, p deskkit.Prin
 }
 
 func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal, opts SecurityOptions) bool {
-	if isPublicCapabilitiesRequest(r) || isAuthMeRequest(r) {
+	if isPublicCapabilitiesRequest(r) || isAuthMeRequest(r) || isAuthLogoutRequest(r) || isAuthSessionRequest(r) {
 		return true
 	}
 	if opts.isRemote() && r.URL.Path == "/metrics" {
@@ -290,7 +301,7 @@ func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal
 			return true
 		}
 		if p.Role == deskkit.RoleUnknown {
-			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
 			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Для доступа к /metrics требуется авторизация оператора.")
 			return false
 		}
@@ -300,6 +311,11 @@ func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		allowed := opts.CanAccess != nil && opts.CanAccess(p, r.Method, r.URL.Path)
 		if !allowed {
+			if opts.isRemote() && p.Role == deskkit.RoleUnknown {
+				w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
+				deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
+				return false
+			}
 			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
 			return false
 		}
@@ -307,6 +323,11 @@ func checkRequestACL(w http.ResponseWriter, r *http.Request, p deskkit.Principal
 	}
 	if opts.CheckFilesACL && strings.HasPrefix(r.URL.Path, "/files/") {
 		if !p.IsOperator() && !p.IsAgent() {
+			if opts.isRemote() && p.Role == deskkit.RoleUnknown {
+				w.Header().Set("WWW-Authenticate", bearerAuthChallenge)
+				deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Требуется аутентификация.")
+				return false
+			}
 			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте документ из письма")
 			return false
 		}

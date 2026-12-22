@@ -206,8 +206,16 @@ func TestRemoteRBACRouteMatrixAndCapabilities(t *testing.T) {
 		// Viewer+ read and self-auth routes
 		{http.MethodGet, "/api/state", true, true, true, true},
 		{http.MethodGet, "/api/auth/me", true, true, true, true},
+		{http.MethodPost, "/api/auth/session", true, true, true, true},
 		{http.MethodPost, "/api/auth/logout", true, true, true, true},
 		{http.MethodPost, "/api/auth/tokens", true, true, true, true},
+		{http.MethodGet, "/api/auth/git-secrets", true, true, true, true},
+		{http.MethodPut, "/api/auth/git-secrets", true, true, true, true},
+		{http.MethodDelete, "/api/auth/git-secrets", true, true, true, true},
+		// Admin-only member management routes
+		{http.MethodGet, "/api/auth/members", true, false, false, false},
+		{http.MethodPost, "/api/auth/members", true, false, false, false},
+		{http.MethodDelete, "/api/auth/members/usr:1", true, false, false, false},
 	}
 
 	for _, tc := range cases {
@@ -231,17 +239,62 @@ func TestRemoteRBACRouteMatrixAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// Capabilities reflect configured auth_providers and can_admin.
-	policy := ServerPolicy{Mode: "remote", AuthProviders: []string{"github", "gitlab", "gitea"}}
-	if caps := BuildCapabilities(policy, admin); !caps.CanAdmin || !caps.CanBackup || len(caps.AuthProviders) != 3 {
-		t.Fatalf("unexpected admin capabilities: %+v", caps)
+	// Capabilities reflect configured auth_providers, token_login_enabled, can_manage_rag, project_prefix and can_admin.
+	policy := ServerPolicy{Mode: "remote", ProjectPrefix: "/p/proj-1", AuthProviders: []string{"github", "gitlab", "gitea"}}
+	adminCaps := BuildCapabilities(policy, admin)
+	if !adminCaps.CanAdmin || !adminCaps.CanBackup || !adminCaps.CanManageRAG || !adminCaps.TokenLoginEnabled || adminCaps.ProjectPrefix != "/p/proj-1" || len(adminCaps.AuthProviders) != 3 {
+		t.Fatalf("unexpected admin capabilities: %+v", adminCaps)
 	}
-	if caps := BuildCapabilities(policy, maintainer); caps.CanAdmin || caps.CanBackup || len(caps.AuthProviders) != 3 {
-		t.Fatalf("unexpected maintainer capabilities: %+v", caps)
+	if adminCaps.AuthProviders[0] != (AuthProviderInfo{ID: "github", Name: "GitHub", LoginURL: "/api/auth/login/github"}) ||
+		adminCaps.AuthProviders[1] != (AuthProviderInfo{ID: "gitlab", Name: "GitLab", LoginURL: "/api/auth/login/gitlab"}) ||
+		adminCaps.AuthProviders[2] != (AuthProviderInfo{ID: "gitea", Name: "Gitea", LoginURL: "/api/auth/login/gitea"}) {
+		t.Fatalf("unexpected AuthProviderInfo list: %+v", adminCaps.AuthProviders)
+	}
+	maintCaps := BuildCapabilities(policy, maintainer)
+	if maintCaps.CanAdmin || maintCaps.CanBackup || maintCaps.CanManageRAG || !maintCaps.TokenLoginEnabled || len(maintCaps.AuthProviders) != 3 {
+		t.Fatalf("unexpected maintainer capabilities: %+v", maintCaps)
+	}
+	localCaps := BuildCapabilities(ServerPolicy{Mode: "local"}, deskkit.Principal{Role: deskkit.RoleOperator})
+	if localCaps.Mode != "local" || localCaps.AuthRequired || localCaps.TokenLoginEnabled || !localCaps.CanAdmin || !localCaps.CanManageRAG {
+		t.Fatalf("unexpected local capabilities: %+v", localCaps)
+	}
+}
+
+func TestRemoteUnauth401LogoutSessionAndOAuthCallback(t *testing.T) {
+	// Remote RoleUnknown on protected API routes gets 401 + WWW-Authenticate, while authenticated RBAC denial gets 403.
+	h := newRemoteTestSecurityHandler()
+	if r := invokeRemoteHandler(h, http.MethodGet, "/api/state", "10.0.0.2:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"X-VRN-Desk":       "1",
+	}); r.Code != http.StatusUnauthorized || r.Header().Get("WWW-Authenticate") != `Bearer realm="vernier"` {
+		t.Fatalf("remote unauth GET /api/state = (%d, %q), want (401, Bearer realm=\"vernier\")", r.Code, r.Header().Get("WWW-Authenticate"))
+	}
+	if r := invokeRemoteHandler(h, http.MethodPost, "/api/git/merge", "10.0.0.2:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"Origin":           "https://desk.example.com",
+		"Content-Type":     "application/json",
+		"Sec-Fetch-Site":   "same-origin",
+		"Authorization":    "Bearer ag-tok",
+	}); r.Code != http.StatusForbidden {
+		t.Fatalf("remote agent POST /api/git/merge = %d, want 403", r.Code)
+	}
+	// POST /api/auth/logout and POST /api/auth/session pass ACL even for RoleUnknown (expired cookie / JSON PAT).
+	if r := invokeRemoteHandler(h, http.MethodPost, "/api/auth/logout", "10.0.0.2:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"Origin":           "https://desk.example.com",
+		"X-VRN-Desk":       "1",
+	}); r.Code != http.StatusOK {
+		t.Fatalf("remote unauth POST /api/auth/logout = %d, want 200", r.Code)
+	}
+	if r := invokeRemoteHandler(h, http.MethodPost, "/api/auth/session", "10.0.0.2:9000", map[string]string{
+		"X-Forwarded-Host": "desk.example.com",
+		"Origin":           "https://desk.example.com",
+		"X-VRN-Desk":       "1",
+	}); r.Code != http.StatusOK {
+		t.Fatalf("remote unauth POST /api/auth/session = %d, want 200 (delegated to handler)", r.Code)
 	}
 
 	// OAuth callback allows cross-site top-level navigation when Host matches, but still rejects wrong Host.
-	h := newRemoteTestSecurityHandler()
 	if r := invokeRemoteHandler(h, http.MethodGet, "/api/auth/callback/github?code=abc&state=xyz", "10.0.0.2:9000", map[string]string{
 		"X-Forwarded-Host": "desk.example.com",
 		"Sec-Fetch-Site":   "cross-site",

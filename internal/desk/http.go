@@ -435,9 +435,14 @@ func serverPolicyContextMiddleware(a *App, next http.Handler) http.Handler {
 func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handler) http.Handler {
 	creds := credentials(a)
 	cfg := creds.ServerConfig()
+	projectPrefix := ""
+	if pid := strings.TrimSpace(a.identity.ProjectID); pid != "" {
+		projectPrefix = "/p/" + pid
+	}
 	policy := &routes.ServerPolicy{
 		Mode:                  string(cfg.NormalizedMode()),
 		PublicOrigin:          cfg.PublicOrigin,
+		ProjectPrefix:         projectPrefix,
 		RAGAllowedRoots:       cfg.RAGAllowedRoots,
 		RunnerAllowedBinaries: cfg.RunnerAllowedBinaries,
 		MCPAllowedOrigins:     cfg.MCPAllowedOrigins,
@@ -511,7 +516,11 @@ func handleEvents(a *App, w http.ResponseWriter, r *http.Request) {
 	topic := ""
 	switch p.Role {
 	case RoleOperator:
-		topic = sseTopicOperator
+		if p.CanReviewOrMerge() {
+			topic = sseTopicOperator
+		} else {
+			topic = sseTopicAgent
+		}
 	case RoleAgent:
 		topic = sseTopicAgent
 	default:

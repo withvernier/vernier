@@ -1,16 +1,26 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/desk"
 	"vernier/internal/desk/routes"
+	"vernier/internal/runtimeconfig"
+)
+
+const (
+	defaultWorktreeGCInterval = time.Hour
+	defaultWorktreeGCAge      = 24 * time.Hour
+	worktreeGCRunTimeout      = 2 * time.Minute
 )
 
 type serveOptions struct {
@@ -24,6 +34,9 @@ type serveOptions struct {
 	RAGAllowedRoots       string
 	RunnerAllowedBinaries string
 	MCPAllowedOrigins     string
+	DatabaseURL           string
+	DBMaxConns            int
+	ContainerMode         bool
 	Repo                  string
 	Branch                string
 	Project               bool
@@ -34,12 +47,17 @@ type serveOptions struct {
 }
 
 type resolvedServeConfig struct {
-	Network      string
-	BindAddr     string
-	ExpectedHost string
-	PublicOrigin string
-	ServerConfig desk.ServerConfig
-	Notify       bool
+	Network            string
+	BindAddr           string
+	ExpectedHost       string
+	PublicOrigin       string
+	DatabaseURL        string
+	DBMaxConns         int
+	ContainerMode      bool
+	WorktreeGCInterval time.Duration
+	WorktreeGCAge      time.Duration
+	ServerConfig       desk.ServerConfig
+	Notify             bool
 }
 
 func resolveServeConfig(opts serveOptions) (resolvedServeConfig, error) {
@@ -69,6 +87,25 @@ func resolveServeConfig(opts serveOptions) (resolvedServeConfig, error) {
 		notify = false
 	}
 
+	dbMaxConns := opts.DBMaxConns
+	containerMode := opts.ContainerMode || mode == desk.ModeRemote
+	gcInterval := defaultWorktreeGCInterval
+	gcAge := defaultWorktreeGCAge
+	if rc, rcErr := runtimeconfig.Load(); rcErr == nil {
+		if dbMaxConns <= 0 && rc.Server.DBMaxConns > 0 {
+			dbMaxConns = rc.Server.DBMaxConns
+		}
+		if rc.Server.ContainerMode {
+			containerMode = true
+		}
+		if rc.Server.WorktreeGCInterval > 0 {
+			gcInterval = rc.Server.WorktreeGCInterval
+		}
+		if rc.Server.WorktreeGCAge > 0 {
+			gcAge = rc.Server.WorktreeGCAge
+		}
+	}
+
 	cfg := desk.ServerConfig{
 		Mode:                  mode,
 		PublicOrigin:          publicOrigin,
@@ -78,12 +115,17 @@ func resolveServeConfig(opts serveOptions) (resolvedServeConfig, error) {
 		MCPAllowedOrigins:     desk.ParseCSVList(opts.MCPAllowedOrigins),
 	}
 	return resolvedServeConfig{
-		Network:      network,
-		BindAddr:     bindAddr,
-		ExpectedHost: expectedHost,
-		PublicOrigin: publicOrigin,
-		ServerConfig: cfg,
-		Notify:       notify,
+		Network:            network,
+		BindAddr:           bindAddr,
+		ExpectedHost:       expectedHost,
+		PublicOrigin:       publicOrigin,
+		DatabaseURL:        strings.TrimSpace(opts.DatabaseURL),
+		DBMaxConns:         dbMaxConns,
+		ContainerMode:      containerMode,
+		WorktreeGCInterval: gcInterval,
+		WorktreeGCAge:      gcAge,
+		ServerConfig:       cfg,
+		Notify:             notify,
 	}, nil
 }
 
@@ -171,4 +213,44 @@ func withReadinessProbeConfig(host string, trustedProxies []netip.Prefix, next h
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+func startWorktreeGCLoop(parent context.Context, app *desk.App, interval, olderThan time.Duration) func() {
+	if interval <= 0 {
+		interval = defaultWorktreeGCInterval
+	}
+	if olderThan <= 0 {
+		olderThan = defaultWorktreeGCAge
+	}
+	gcCtx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-gcCtx.Done():
+				return
+			case <-ticker.C:
+				runCtx, runCancel := context.WithTimeout(gcCtx, worktreeGCRunTimeout)
+				report, err := desk.RunWorktreeGC(runCtx, app, olderThan)
+				runCancel()
+				if gcCtx.Err() != nil {
+					return
+				}
+				if err != nil {
+					log.Printf("worktree GC warning: %v", err)
+					continue
+				}
+				if len(report.PrunedWorktrees) > 0 || len(report.PrunedBranches) > 0 {
+					log.Printf("worktree GC pruned %d worktrees, %d branches", len(report.PrunedWorktrees), len(report.PrunedBranches))
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

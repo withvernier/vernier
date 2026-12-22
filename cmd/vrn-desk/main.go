@@ -172,6 +172,9 @@ func main() {
 	ragAllowedRoots := flag.String("rag-allowed-roots", strings.TrimSpace(os.Getenv("VRN_RAG_ALLOWED_ROOTS")), "Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)")
 	runnerAllowedBinaries := flag.String("runner-allowed-binaries", strings.TrimSpace(os.Getenv("VRN_RUNNER_ALLOWED_BINARIES")), "Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)")
 	mcpAllowedOrigins := flag.String("mcp-allowed-origins", strings.TrimSpace(os.Getenv("VRN_TRUSTED_MCP_ORIGINS")), "Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)")
+	databaseURL := flag.String("database-url", strings.TrimSpace(os.Getenv("VRN_DATABASE_URL")), "Строка подключения внешнего PostgreSQL 17+ (или VRN_DATABASE_URL / DATABASE_URL)")
+	dbMaxConns := flag.Int("db-max-conns", 0, "Максимальное число подключений к PostgreSQL (или VRN_DB_MAX_CONNS)")
+	containerMode := flag.Bool("container-mode", runtimeconfig.IsContainerMode(), "Контейнерный режим прав доступа к каталогам и конфигам (или VRN_CONTAINER_MODE)")
 	repo := flag.String("repo", "", "Локальный Git-репозиторий для проверки своих задач")
 	branch := flag.String("branch", "", "Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)")
 	project := flag.Bool("project", false, "Рабочий режим без учебных данных, требуется -repo")
@@ -209,6 +212,9 @@ func main() {
 		RAGAllowedRoots:       *ragAllowedRoots,
 		RunnerAllowedBinaries: *runnerAllowedBinaries,
 		MCPAllowedOrigins:     *mcpAllowedOrigins,
+		DatabaseURL:           *databaseURL,
+		DBMaxConns:            *dbMaxConns,
+		ContainerMode:         *containerMode,
 		Repo:                  *repo,
 		Branch:                *branch,
 		Project:               *project,
@@ -353,6 +359,9 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
+	if resolved.ServerConfig.IsRemote() && strings.TrimSpace(os.Getenv("VRN_MODE")) == "" {
+		_ = os.Setenv("VRN_MODE", string(desk.ModeRemote))
+	}
 	if len(resolved.ServerConfig.MCPAllowedOrigins) > 0 {
 		_ = os.Setenv("VRN_TRUSTED_MCP_ORIGINS", strings.Join(resolved.ServerConfig.MCPAllowedOrigins, ","))
 	}
@@ -365,11 +374,22 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if expectedHost == "" {
 		expectedHost = l.Addr().String()
 	}
-	opener := desk.Open
-	if opts.Project {
-		opener = desk.OpenProject
+	deskOpts := desk.Options{
+		DatabaseURL:   resolved.DatabaseURL,
+		DBMaxConns:    resolved.DBMaxConns,
+		ContainerMode: resolved.ContainerMode,
 	}
-	app, err := opener(ctx, opts.Dir, opts.Repo, opts.Branch)
+	var app *desk.App
+	switch {
+	case opts.Project:
+		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
+	case (deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote()) && strings.TrimSpace(opts.Repo) != "":
+		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
+	case deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote() || deskOpts.DBMaxConns > 0 || deskOpts.ContainerMode:
+		app, err = desk.OpenWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
+	default:
+		app, err = desk.Open(ctx, opts.Dir, opts.Repo, opts.Branch)
+	}
 	if err != nil {
 		return err
 	}
@@ -388,7 +408,7 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if trimmedUI := strings.TrimSpace(opts.UIDir); trimmedUI != "" {
 		app.SetUIDir(trimmedUI)
 	}
-	if opts.Project {
+	if opts.Project || (resolved.ServerConfig.IsRemote() && strings.TrimSpace(opts.Repo) != "") {
 		watcher, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -396,6 +416,10 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 			app.WatchGit(watcher)
 		}()
 		defer func() { stop(); <-done }()
+	}
+	if resolved.ServerConfig.IsRemote() && (opts.Project || strings.TrimSpace(opts.Repo) != "") {
+		stopGC := startWorktreeGCLoop(ctx, app, resolved.WorktreeGCInterval, resolved.WorktreeGCAge)
+		defer stopGC()
 	}
 	if opts.Maildir != "" {
 		watcher, stop := context.WithCancel(ctx)

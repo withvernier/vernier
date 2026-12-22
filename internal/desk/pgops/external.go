@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -12,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -106,6 +109,9 @@ func BuildExternalPoolConfig(opts ExternalDBOptions) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("некорректный DATABASE_URL (%s): %s", SanitizeDSN(dsn), SanitizeLogMessage(err.Error(), dsn))
 	}
+	if err := validateExternalPGTLS(dsn, cfg); err != nil {
+		return nil, err
+	}
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
 	}
@@ -118,6 +124,67 @@ func BuildExternalPoolConfig(opts ExternalDBOptions) (*pgxpool.Config, error) {
 	}
 	cfg.MaxConns = ResolveDBMaxConns(opts.MaxConns, true)
 	return cfg, nil
+}
+
+func validateExternalPGTLS(dsn string, cfg *pgxpool.Config) error {
+	if !runtimeconfig.IsRemoteMode() || strings.TrimSpace(os.Getenv("VRN_DB_ALLOW_INSECURE_TLS")) == "1" {
+		return nil
+	}
+	if cfg == nil || cfg.ConnConfig == nil {
+		return nil
+	}
+	if !hasNonLoopbackPGTarget(cfg) {
+		return nil
+	}
+	if cfg.ConnConfig.TLSConfig == nil || hasSSLModeDisable(dsn) {
+		return fmt.Errorf("в режиме remote запрещён sslmode=disable для внешнего PostgreSQL (%s); используйте sslmode=require/verify-full или VRN_DB_ALLOW_INSECURE_TLS=1", SanitizeDSN(dsn))
+	}
+	return nil
+}
+
+func hasNonLoopbackPGTarget(cfg *pgxpool.Config) bool {
+	if !isLoopbackOrLocalPGHost(cfg.ConnConfig.Host) {
+		return true
+	}
+	for _, fb := range cfg.ConnConfig.Fallbacks {
+		if fb != nil && !isLoopbackOrLocalPGHost(fb.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackOrLocalPGHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "" || h == "localhost" || strings.HasPrefix(h, "/") {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func hasSSLModeDisable(dsn string) bool {
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		if u, err := url.Parse(dsn); err == nil {
+			for k, vals := range u.Query() {
+				if strings.EqualFold(k, "sslmode") && len(vals) > 0 && strings.EqualFold(strings.TrimSpace(vals[0]), "disable") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, field := range strings.Fields(dsn) {
+		k, v, ok := strings.Cut(field, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "sslmode") {
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			if strings.EqualFold(v, "disable") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ParseServerVersionNum converts PostgreSQL server_version_num (e.g. "170004") to its major version (17).
