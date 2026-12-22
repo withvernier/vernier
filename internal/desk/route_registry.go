@@ -2,15 +2,21 @@ package desk
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/auth"
 	"vernier/internal/desk/coord"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/routes"
+	"vernier/internal/gitcheck"
 )
 
 type FeatureAPIMount = routes.FeatureAPIMount[*App]
@@ -159,4 +165,46 @@ func (a *App) OperatorToken() string  { return credentials(a).OperatorToken() }
 func (a *App) ConnectorToken() string { return credentials(a).ConnectorToken() }
 func (a *App) ResolvePrincipal(r *http.Request, host string) Principal {
 	return Principal(credentials(a).ResolvePrincipal(r, host))
+}
+
+// RunWorktreeGC prunes stale managed worktrees for the active repository while
+// protecting every worktree root currently referenced by an active work_run.
+func RunWorktreeGC(ctx context.Context, a *App, olderThan time.Duration) (gitcheck.StaleWorktreeGCReport, error) {
+	if a == nil || a.project == "" {
+		return gitcheck.StaleWorktreeGCReport{}, nil
+	}
+	repo, ok := branchesFor(a).PrimaryRepo()
+	if !ok || strings.TrimSpace(repo.Path) == "" {
+		return gitcheck.StaleWorktreeGCReport{}, nil
+	}
+	protected := map[string]bool{repo.Path: true}
+	if a.db != nil {
+		q := dbgen.New(a.db)
+		activeRuns, err := q.DayListActiveRuns(ctx)
+		if err != nil {
+			return gitcheck.StaleWorktreeGCReport{}, err
+		}
+		for _, run := range activeRuns {
+			meta, mErr := q.CoordinatorJournalGetWorkRunExitMeta(ctx, run.ID)
+			if errors.Is(mErr, pgx.ErrNoRows) {
+				continue
+			}
+			if mErr != nil {
+				return gitcheck.StaleWorktreeGCReport{}, mErr
+			}
+			if trimmed := strings.TrimSpace(meta.WorktreePath); trimmed != "" {
+				protected[trimmed] = true
+			}
+		}
+	}
+	targetBranch := strings.TrimSpace(branchesFor(a).ActiveBranch())
+	if targetBranch == "" {
+		targetBranch = repo.Branch
+	}
+	return gitcheck.PruneStaleWorktrees(ctx, repo.Path, gitcheck.StaleWorktreeGCOptions{
+		TargetBranch:        targetBranch,
+		OlderThan:           olderThan,
+		ProtectedRoots:      protected,
+		PruneMergedBranches: true,
+	})
 }

@@ -110,22 +110,22 @@ type StateEnricher interface {
 
 type stateCacheKey struct {
 	rev            int64
-	isOperator     bool
+	canSeePrivate  bool
 	mode           string
 	closedLimit    int
 	includeSources bool
 }
 
 func (k stateCacheKey) flightKey() string {
-	role := "agent"
-	if k.isOperator {
-		role = "operator"
+	visibility := "shared"
+	if k.canSeePrivate {
+		visibility = "private"
 	}
 	src := "nosrc"
 	if k.includeSources {
 		src = "src"
 	}
-	return fmt.Sprintf("%d:%s:%s:%d:%s", k.rev, role, k.mode, k.closedLimit, src)
+	return fmt.Sprintf("%d:%s:%s:%d:%s", k.rev, visibility, k.mode, k.closedLimit, src)
 }
 
 type cachedStatePayload struct {
@@ -254,9 +254,9 @@ func (s State) Snapshot(ctx context.Context) (StateSnapshot, error) {
 
 func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (StateSnapshot, error) {
 	normOpts := normalizeStateOptions(opts)
-	isOperator := deskkit.PrincipalFromContext(ctx).IsOperator()
+	canSeePrivate := deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
 
-	loaded, err := s.loadDBState(ctx, normOpts, isOperator)
+	loaded, err := s.loadDBState(ctx, normOpts, canSeePrivate)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
@@ -287,24 +287,24 @@ func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (Stat
 	return snapshot, nil
 }
 
-func (s State) loadDBState(ctx context.Context, opts StateOptions, isOperator bool) (cachedStatePayload, error) {
+func (s State) loadDBState(ctx context.Context, opts StateOptions, canSeePrivate bool) (cachedStatePayload, error) {
 	if s.Cache == nil {
-		return s.readAndFilterState(ctx, opts, isOperator)
+		return s.readAndFilterState(ctx, opts, canSeePrivate)
 	}
 	revSource, ok := s.Source.(RevisionedStateSource)
 	if !ok {
-		return s.readAndFilterState(ctx, opts, isOperator)
+		return s.readAndFilterState(ctx, opts, canSeePrivate)
 	}
 	rev, err := revSource.Revision(ctx)
 	if err != nil {
 		return cachedStatePayload{}, err
 	}
 	if rev <= 0 {
-		return s.readAndFilterState(ctx, opts, isOperator)
+		return s.readAndFilterState(ctx, opts, canSeePrivate)
 	}
 	key := stateCacheKey{
 		rev:            rev,
-		isOperator:     isOperator,
+		canSeePrivate:  canSeePrivate,
 		mode:           opts.Mode,
 		closedLimit:    opts.ClosedLimit,
 		includeSources: opts.IncludeSources,
@@ -321,7 +321,7 @@ func (s State) loadDBState(ctx context.Context, opts StateOptions, isOperator bo
 		}
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateCacheLoadTimeout)
 		defer cancel()
-		loaded, loadErr := s.readAndFilterState(loadCtx, opts, isOperator)
+		loaded, loadErr := s.readAndFilterState(loadCtx, opts, canSeePrivate)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -339,7 +339,7 @@ func (s State) loadDBState(ctx context.Context, opts StateOptions, isOperator bo
 	}
 }
 
-func (s State) readAndFilterState(ctx context.Context, opts StateOptions, isOperator bool) (cachedStatePayload, error) {
+func (s State) readAndFilterState(ctx context.Context, opts StateOptions, canSeePrivate bool) (cachedStatePayload, error) {
 	var (
 		raw            json.RawMessage
 		fromSummarySQL bool
@@ -358,7 +358,7 @@ func (s State) readAndFilterState(ctx context.Context, opts StateOptions, isOper
 	if err != nil {
 		return cachedStatePayload{}, err
 	}
-	if !isOperator {
+	if !canSeePrivate {
 		raw, err = s.Enricher.FilterAgent(raw)
 		if err != nil {
 			return cachedStatePayload{}, err

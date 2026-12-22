@@ -90,14 +90,23 @@ func registerPRAPI(a *App, api huma.API) {
 }
 
 func registerCoreFeatureRoutes(reg *RouteRegistry) {
-	reg.MustRegisterAPI("capabilities", func(api huma.API, _ *App) {
+	reg.MustRegisterAPI("capabilities", func(api huma.API, a *App) {
 		huma.Register(api, huma.Operation{
 			OperationID: "get-capabilities",
 			Method:      http.MethodGet,
 			Path:        "/api/capabilities",
 			Summary:     "Read server operating mode and thin-client UI capabilities",
 		}, func(ctx context.Context, _ *struct{}) (*struct{ Body routes.CapabilitiesResponse }, error) {
-			resp := routes.BuildCapabilities(routes.ServerPolicyFromContext(ctx), deskkit.PrincipalFromContext(ctx))
+			policy := routes.ServerPolicyFromContext(ctx)
+			if a != nil {
+				if policy.ProjectPrefix == "" && strings.TrimSpace(a.identity.ProjectID) != "" {
+					policy.ProjectPrefix = "/p/" + strings.TrimSpace(a.identity.ProjectID)
+				}
+				if len(policy.AuthProviders) == 0 {
+					policy.AuthProviders = credentials(a).OAuthProviderNames()
+				}
+			}
+			resp := routes.BuildCapabilities(policy, deskkit.PrincipalFromContext(ctx))
 			return &struct{ Body routes.CapabilitiesResponse }{Body: resp}, nil
 		})
 	})

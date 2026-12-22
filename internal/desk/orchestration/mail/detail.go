@@ -152,7 +152,7 @@ func (a API[Record]) enrichSingleTask(ctx context.Context, taskRaw json.RawMessa
 		return nil, err
 	}
 	raw := json.RawMessage(wrapped)
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
+	if !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge() {
 		raw, err = a.State.Enricher.FilterAgent(raw)
 		if err != nil {
 			return nil, err
@@ -191,7 +191,7 @@ func (a API[Record]) readLetterDetail(ctx context.Context, rawID string) (Letter
 	if err != nil {
 		return LetterDetailResponse{}, deskkit.MapAPIError(err)
 	}
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
+	if !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge() {
 		filtered, visible, filterErr := a.filterSingleLetterForAgent(letterRaw)
 		if filterErr != nil {
 			return LetterDetailResponse{}, deskkit.MapAPIError(filterErr)

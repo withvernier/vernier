@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/desk"
 )
@@ -219,4 +221,62 @@ func TestRemoteModeRAGAllowlistWorkspaceAndBranchSyncCheckout(t *testing.T) {
 	if headBranch := runGit("rev-parse", "--abbrev-ref", "HEAD"); headBranch != "main" {
 		t.Fatalf("shared server checkout switched to %q, must stay on main", headBranch)
 	}
+}
+
+func TestResolveServeConfigDBFlagsAndWorktreeGC(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "runtime.yaml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  db_max_conns: 32\n  worktree_gc_interval: 15m\n  worktree_gc_age: 12h\n  container_mode: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VRN_CONFIG_FILE", cfgPath)
+
+	resolved, err := resolveServeConfig(serveOptions{
+		Mode:        "remote",
+		Listen:      "0.0.0.0",
+		Port:        8791,
+		PublicURL:   "https://desk.example.com",
+		DatabaseURL: "postgres://u:p@pg.internal:5432/vernier?sslmode=require",
+	})
+	if err != nil {
+		t.Fatalf("resolveServeConfig: %v", err)
+	}
+	if resolved.DatabaseURL != "postgres://u:p@pg.internal:5432/vernier?sslmode=require" ||
+		resolved.DBMaxConns != 32 || !resolved.ContainerMode ||
+		resolved.WorktreeGCInterval != 15*time.Minute || resolved.WorktreeGCAge != 12*time.Hour {
+		t.Fatalf("unexpected resolved DB/GC config: %+v", resolved)
+	}
+
+	// Verify RunWorktreeGC and startWorktreeGCLoop lifecycle cleanly prune stale merged worktrees
+	// and cancel immediately when parent context closes.
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_EMBED_URL", "")
+	repoDir, runGit := setupRemoteTestGitRepo(t)
+	wtRoot := filepath.Join(repoDir, ".worktrees", "coord-stale-1")
+	runGit("worktree", "add", "-b", "coord/stale-1", wtRoot, "main")
+	time.Sleep(15 * time.Millisecond)
+
+	dataDir := newTestDeskDataDir(t, "vrn-desk-wtgc-")
+	app, err := desk.OpenProjectWithOptions(t.Context(), dataDir, repoDir, "main", desk.Options{ContainerMode: true})
+	if err != nil {
+		t.Fatalf("OpenProjectWithOptions: %v", err)
+	}
+	t.Cleanup(app.Close)
+
+	report, err := desk.RunWorktreeGC(t.Context(), app, time.Millisecond)
+	if err != nil {
+		t.Fatalf("RunWorktreeGC: %v", err)
+	}
+	if len(report.PrunedWorktrees) != 1 || report.PrunedWorktrees[0].Branch != "coord/stale-1" {
+		t.Fatalf("expected coord-stale-1 to be pruned, got %+v", report)
+	}
+
+	gcCtx, cancel := context.WithCancel(t.Context())
+	stopGC := startWorktreeGCLoop(gcCtx, app, 50*time.Millisecond, time.Hour)
+	cancel()
+	stopGC()
 }

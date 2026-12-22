@@ -15,6 +15,7 @@ import (
 type ServerPolicy struct {
 	Mode                  string
 	PublicOrigin          string
+	ProjectPrefix         string
 	RAGAllowedRoots       []string
 	RunnerAllowedBinaries []string
 	MCPAllowedOrigins     []string
@@ -160,26 +161,61 @@ func HostMatches(actual, expected string) bool {
 	return strings.EqualFold(strings.TrimSpace(actual), strings.TrimSpace(expected))
 }
 
+// AuthProviderInfo describes an enabled OAuth2/OIDC sign-in provider for thin clients.
+type AuthProviderInfo struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	LoginURL string `json:"login_url"`
+}
+
 // CapabilitiesResponse is returned by GET /api/capabilities for thin-client UI adaptation.
 type CapabilitiesResponse struct {
-	Mode                string   `json:"mode"`
-	LocalWorkspaceTools bool     `json:"local_workspace_tools"`
-	CanManageRunners    bool     `json:"can_manage_runners"`
-	CanBackup           bool     `json:"can_backup"`
-	CanAdmin            bool     `json:"can_admin"`
-	SyncCheckoutEnabled bool     `json:"sync_checkout_enabled"`
-	AuthRequired        bool     `json:"auth_required"`
-	AuthProviders       []string `json:"auth_providers" nullable:"false"`
+	Mode                string             `json:"mode"`
+	LocalWorkspaceTools bool               `json:"local_workspace_tools"`
+	CanManageRunners    bool               `json:"can_manage_runners"`
+	CanBackup           bool               `json:"can_backup"`
+	CanAdmin            bool               `json:"can_admin"`
+	CanManageRAG        bool               `json:"can_manage_rag"`
+	SyncCheckoutEnabled bool               `json:"sync_checkout_enabled"`
+	AuthRequired        bool               `json:"auth_required"`
+	TokenLoginEnabled   bool               `json:"token_login_enabled"`
+	AuthProviders       []AuthProviderInfo `json:"auth_providers" nullable:"false"`
+	ProjectPrefix       string             `json:"project_prefix,omitempty"`
+}
+
+func authProviderDisplayName(id string) string {
+	switch id {
+	case "github":
+		return "GitHub"
+	case "gitlab":
+		return "GitLab"
+	case "gitea":
+		return "Gitea"
+	default:
+		return id
+	}
+}
+
+func buildAuthProviderInfos(raw []string) []AuthProviderInfo {
+	providers := make([]AuthProviderInfo, 0, len(raw))
+	for _, entry := range raw {
+		id := strings.ToLower(strings.TrimSpace(entry))
+		if id == "" {
+			continue
+		}
+		providers = append(providers, AuthProviderInfo{
+			ID:       id,
+			Name:     authProviderDisplayName(id),
+			LoginURL: "/api/auth/login/" + id,
+		})
+	}
+	return providers
 }
 
 // BuildCapabilities computes the thin-client capability payload for the active server policy and caller.
 func BuildCapabilities(policy ServerPolicy, p deskkit.Principal) CapabilitiesResponse {
-	providers := make([]string, 0, len(policy.AuthProviders))
-	for _, raw := range policy.AuthProviders {
-		if name := strings.TrimSpace(raw); name != "" {
-			providers = append(providers, name)
-		}
-	}
+	providers := buildAuthProviderInfos(policy.AuthProviders)
+	projectPrefix := strings.TrimSpace(policy.ProjectPrefix)
 	if policy.IsRemote() {
 		canAdmin := p.CanAdmin()
 		return CapabilitiesResponse{
@@ -188,9 +224,12 @@ func BuildCapabilities(policy ServerPolicy, p deskkit.Principal) CapabilitiesRes
 			CanManageRunners:    false,
 			CanBackup:           canAdmin,
 			CanAdmin:            canAdmin,
+			CanManageRAG:        canAdmin,
 			SyncCheckoutEnabled: false,
 			AuthRequired:        true,
+			TokenLoginEnabled:   true,
 			AuthProviders:       providers,
+			ProjectPrefix:       projectPrefix,
 		}
 	}
 	canAdmin := p.Role == deskkit.RoleUnknown || p.CanAdmin()
@@ -200,8 +239,11 @@ func BuildCapabilities(policy ServerPolicy, p deskkit.Principal) CapabilitiesRes
 		CanManageRunners:    true,
 		CanBackup:           true,
 		CanAdmin:            canAdmin,
+		CanManageRAG:        canAdmin,
 		SyncCheckoutEnabled: true,
 		AuthRequired:        false,
+		TokenLoginEnabled:   false,
 		AuthProviders:       providers,
+		ProjectPrefix:       projectPrefix,
 	}
 }
