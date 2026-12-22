@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 const defaultDemoPort = 8792
@@ -45,11 +47,12 @@ func (c *DemoCmd) Run(env *ctxRunEnv) error {
 	if err != nil {
 		return err
 	}
+	demoURL := deskclient.LocalBaseURL(port) + "/#inbox"
 	if isPortListeningFn(port) {
 		if c.Reset {
 			return fmt.Errorf("порт %d уже занят; остановите учебный сервер командой \"vrn desk stop --port %d\" перед --reset", port, port)
 		}
-		return fmt.Errorf("порт %d уже занят; откройте http://127.0.0.1:%d/#inbox или остановите сервер командой \"vrn desk stop --port %d\"", port, port, port)
+		return fmt.Errorf("порт %d уже занят; откройте %s или остановите сервер командой \"vrn desk stop --port %d\"", port, demoURL, port)
 	}
 	if c.Reset {
 		if err := resetDemoDataDir(dataDir); err != nil {
@@ -66,7 +69,6 @@ func (c *DemoCmd) Run(env *ctxRunEnv) error {
 		deskArgs = append(deskArgs, "-ui-dir", uiDir)
 	}
 
-	demoURL := fmt.Sprintf("http://127.0.0.1:%d/#inbox", port)
 	fmt.Fprintf(env.out, "Vernier demo -> %s (data: %s, pg-mode: %s)\n", demoURL, dataDir, pgMode)
 
 	runCtx, cancel := context.WithCancel(env.ctx)

@@ -202,7 +202,12 @@ func ExtractLangFlag(args []string) string {
 		if val, ok := strings.CutPrefix(arg, "--lang="); ok {
 			return val
 		}
-		if arg == "-port" || arg == "--port" {
+		if arg == "-port" || arg == "--port" ||
+			arg == "-server" || arg == "--server" ||
+			arg == "-project" || arg == "--project" ||
+			arg == "-token" || arg == "--token" ||
+			arg == "-ca-cert" || arg == "--ca-cert" ||
+			arg == "-profile" || arg == "--profile" {
 			i++
 			continue
 		}

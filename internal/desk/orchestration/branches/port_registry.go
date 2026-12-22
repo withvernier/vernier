@@ -18,6 +18,9 @@ import (
 // HeaderRepoHash carries the SHA-256 hash of the Desk server's canonical git repository root.
 const HeaderRepoHash = projectid.HeaderRepoHash
 
+// HeaderProjectID carries the logical project identifier (UUID or slug) served by Desk.
+const HeaderProjectID = "X-VRN-Project-ID"
+
 const DefaultListenPort = "8791"
 
 // RuntimePortRecord is the JSON payload published under ~/.vernier/runtime/ports/<sha16>.json.
@@ -120,18 +123,38 @@ func (a *Service) RegisterRuntimePortInDir(dir string, port int) func() {
 }
 
 func (a *Service) WithProjectIdentityHeader(next http.Handler) http.Handler {
-	repoPath := a.ProjectRepoPath()
-	if repoPath == "" {
+	if a == nil {
 		return next
 	}
-	hash := RepoRootHash(CanonicalRepoRoot(repoPath))
-	if hash == "" {
+	repoPath := a.ProjectRepoPath()
+	hash := ""
+	if repoPath != "" {
+		hash = RepoRootHash(CanonicalRepoRoot(repoPath))
+	}
+	if hash == "" && a.Identity == nil && strings.TrimSpace(a.Project) == "" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(HeaderRepoHash, hash)
+		if hash != "" {
+			w.Header().Set(HeaderRepoHash, hash)
+		}
+		if projectID := a.logicalProjectID(); projectID != "" {
+			w.Header().Set(HeaderProjectID, projectID)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (a *Service) logicalProjectID() string {
+	if a == nil {
+		return ""
+	}
+	if a.Identity != nil {
+		if id := strings.TrimSpace(a.Identity.ProjectID); id != "" {
+			return id
+		}
+	}
+	return strings.TrimSpace(a.Project)
 }
 
 func (a *Service) ProjectRepoPath() string {

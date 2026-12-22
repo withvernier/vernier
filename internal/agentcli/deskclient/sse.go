@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,18 +15,22 @@ import (
 	"github.com/tmaxmax/go-sse"
 )
 
-var ErrSSEUnavailable = errors.New("SSE-эндпоинт /api/events недоступен")
+var (
+	ErrSSEUnavailable = errors.New("SSE-эндпоинт /api/events недоступен")
+	ErrUnauthorized   = errors.New("ошибка аутентификации vrn-desk: выполните vrn login или проверьте VRN_TOKEN")
+)
 
 var (
-	WaitIntervalFunc          = func() time.Duration { return time.Second }
-	WatchReconnectInitialFunc = func() time.Duration { return 200 * time.Millisecond }
-	WatchReconnectMaxFunc     = func() time.Duration { return time.Second }
+	WaitIntervalFunc            = func() time.Duration { return time.Second }
+	WatchReconnectInitialFunc   = func() time.Duration { return 200 * time.Millisecond }
+	WatchReconnectMaxFunc       = func() time.Duration { return 10 * time.Second }
+	WatchRemoteReconnectMaxFunc = func() time.Duration { return 10 * time.Second }
 )
 
 // WaitRevisionEvent subscribes to GET /api/events and blocks until an update event
 // reports a revision different from lastRev, the stream closes, or ctx ends.
 func (c Client) WaitRevisionEvent(ctx context.Context, lastRev int64) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Origin+"/api/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.EffectiveBaseURL()+"/api/events", nil)
 	if err != nil {
 		return err
 	}
@@ -33,14 +38,26 @@ func (c Client) WaitRevisionEvent(ctx context.Context, lastRev int64) error {
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Last-Event-ID", strconv.FormatInt(lastRev, 10))
 	if c.Stream == nil {
-		_, c.Stream = BuildDeskHTTPClients(c.Origin)
+		_, sc, buildErr := BuildDeskHTTPClientsWithOptions(HTTPClientOptions{
+			Origin:            c.EffectiveOrigin(),
+			Remote:            c.Remote,
+			ExpectedProjectID: c.ProjectID,
+			CACertPath:        c.CACert,
+		})
+		if buildErr != nil {
+			return buildErr
+		}
+		c.Stream = sc
 	}
 	res, err := c.Stream.Do(req)
 	if err != nil {
-		return err
+		return UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
 
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%w: HTTP %d", ErrUnauthorized, res.StatusCode)
+	}
 	if res.StatusCode >= 500 && res.StatusCode != http.StatusNotImplemented {
 		return ErrTemporary
 	}
@@ -76,6 +93,9 @@ func (c Client) WaitRevisionEvent(ctx context.Context, lastRev int64) error {
 }
 
 func IsWatchRetryableError(err error) bool {
+	if errors.Is(err, ErrUnauthorized) {
+		return false
+	}
 	var network net.Error
 	return errors.As(err, &network) || errors.Is(err, ErrTemporary) || IsConnectionRefused(err)
 }
@@ -92,19 +112,19 @@ const RevisionRefresh = 30 * time.Second
 
 func (w *RevisionWaiter) Next(ctx context.Context, c *Client) (State, error) {
 	refresh := time.Now().Add(RevisionRefresh)
-	var delay time.Duration
+	attempt := 0
 	for {
-		origin := c.Origin
-		changed, err := w.changed(ctx, c, refresh, delay != 0)
+		origin := c.EffectiveBaseURL()
+		changed, err := w.changed(ctx, c, refresh, attempt > 0)
 		var s State
 		if changed && err == nil {
 			s, err = c.ReadSummary(ctx)
 		}
 		if err == nil {
-			if c.Origin != origin || delay != 0 {
+			if c.EffectiveBaseURL() != origin || attempt > 0 {
 				w.RetryAt = time.Time{}
 			}
-			delay = 0
+			attempt = 0
 			if !changed {
 				continue
 			}
@@ -118,16 +138,27 @@ func (w *RevisionWaiter) Next(ctx context.Context, c *Client) (State, error) {
 		if ctx.Err() != nil {
 			return State{}, ctx.Err()
 		}
-		if !w.Watch || !IsWatchRetryableError(err) {
+		if errors.Is(err, ErrUnauthorized) || !w.Watch || !IsWatchRetryableError(err) {
 			return State{}, err
 		}
 		c.TryReResolvePort()
-		delay = min(max(2*delay, WatchReconnectInitialFunc()), WatchReconnectMaxFunc())
-		if err := SleepWithContext(ctx, delay); err != nil {
+		sleepDelay := backoffWithJitter(attempt, WatchReconnectInitialFunc(), effectiveWatchReconnectMax(c))
+		attempt++
+		if err := SleepWithContext(ctx, sleepDelay); err != nil {
 			return State{}, err
 		}
 		c.TryReResolvePort()
 	}
+}
+
+func effectiveWatchReconnectMax(c *Client) time.Duration {
+	maxDelay := WatchReconnectMaxFunc()
+	if c != nil && c.Remote && WatchRemoteReconnectMaxFunc != nil && maxDelay == time.Second {
+		if rm := WatchRemoteReconnectMaxFunc(); rm > maxDelay {
+			return rm
+		}
+	}
+	return maxDelay
 }
 
 func (w *RevisionWaiter) changed(ctx context.Context, c *Client, refresh time.Time, recovering bool) (bool, error) {
@@ -145,6 +176,8 @@ func (w *RevisionWaiter) changed(ctx context.Context, c *Client, refresh time.Ti
 		expired := stream.Err() != nil
 		stop()
 		switch {
+		case errors.Is(err, ErrUnauthorized):
+			return false, err
 		case err == nil || ctx.Err() != nil || w.Watch && expired:
 			return true, ctx.Err()
 		case errors.Is(err, ErrSSEUnavailable):
@@ -163,10 +196,15 @@ func (w *RevisionWaiter) changed(ctx context.Context, c *Client, refresh time.Ti
 	}
 	var rev int64
 	err := c.Request(ctx, "GET", "/api/revision", nil, &rev)
-	if err != nil && !w.Watch {
-		// Legacy servers may serve /api/state only.
-		w.NoRevision = !IsWatchRetryableError(err)
-		return true, nil
+	if err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			return false, err
+		}
+		if !w.Watch {
+			// Legacy servers may serve /api/state only.
+			w.NoRevision = !IsWatchRetryableError(err)
+			return true, nil
+		}
 	}
 	return rev != w.Last, err
 }

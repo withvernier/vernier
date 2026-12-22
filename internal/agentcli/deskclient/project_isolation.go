@@ -19,7 +19,10 @@ import (
 	"vernier/internal/projectid"
 )
 
-const HeaderRepoHash = projectid.HeaderRepoHash
+const (
+	HeaderRepoHash  = projectid.HeaderRepoHash
+	HeaderProjectID = "X-VRN-Project-ID"
+)
 
 // ErrProjectIsolationMismatch indicates that the contacted vrn-desk server serves
 // a different git repository than the caller's current working directory.
@@ -263,8 +266,10 @@ func isPIDAlive(pid int) bool {
 }
 
 type repoGuardTransport struct {
-	origin string
-	base   http.RoundTripper
+	origin            string
+	remote            bool
+	expectedProjectID string
+	base              http.RoundTripper
 
 	once      sync.Once
 	localHash string
@@ -272,16 +277,44 @@ type repoGuardTransport struct {
 }
 
 func newRepoGuardTransport(origin string, base http.RoundTripper) *repoGuardTransport {
+	return newRepoGuardTransportWithOptions(origin, false, "", base)
+}
+
+func newRepoGuardTransportWithOptions(origin string, remote bool, expectedProjectID string, base http.RoundTripper) *repoGuardTransport {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &repoGuardTransport{origin: origin, base: base}
+	return &repoGuardTransport{
+		origin:            origin,
+		remote:            remote,
+		expectedProjectID: strings.TrimSpace(expectedProjectID),
+		base:              base,
+	}
 }
 
 func (t *repoGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	res, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
+	}
+	if t.remote {
+		expected := strings.TrimSpace(t.expectedProjectID)
+		if expected == "" {
+			return res, nil
+		}
+		serverProjectID := strings.TrimSpace(res.Header.Get(HeaderProjectID))
+		if serverProjectID == "" {
+			return res, nil
+		}
+		if !strings.EqualFold(expected, serverProjectID) {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+			_ = res.Body.Close()
+			return nil, fmt.Errorf(
+				"%w: ожидался проект %q, но сервер %s обслуживает проект %q (проверьте --project или профиль)",
+				ErrProjectIsolationMismatch, expected, t.origin, serverProjectID,
+			)
+		}
+		return res, nil
 	}
 	serverHash := strings.TrimSpace(res.Header.Get(HeaderRepoHash))
 	if serverHash == "" {

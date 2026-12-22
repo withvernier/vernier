@@ -11,9 +11,9 @@ import (
 )
 
 var publicRootCommands = []string{
-	"setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
+	"login", "logout", "setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
 	"worktree", "pair", "close", "journal", "metrics", "rag",
-	"version", "completion", "i18n", "agent",
+	"mcp", "version", "completion", "i18n", "agent",
 }
 
 var operatorHelpTopics = map[string]string{
@@ -72,11 +72,11 @@ _vrn_completions() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local root_cmds="setup init doctor status open desk demo backup worktree pair close journal metrics rag version completion i18n agent"
+  local root_cmds="login logout setup init doctor status open desk demo backup worktree pair close journal metrics rag mcp version completion i18n agent"
   local agent_cmds="brief show next thread review search proposal discover progress ask critical plan start stop submit metrics inbox watch ack doctor worktree spec adr arch code context check check-write test-guard evaluate artifact discovery audit consult handoff wait wave journal rag research friction merge-checks merge-sync intake fleet"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W "$root_cmds --port --version --help" -- "$cur") )
+    COMPREPLY=( $(compgen -W "$root_cmds --server --project --token --ca-cert --profile --port --version --help" -- "$cur") )
     return 0
   fi
 
@@ -129,6 +129,8 @@ const zshCompletionScript = `#compdef vrn
 _vrn() {
   local -a root_cmds agent_cmds
   root_cmds=(
+    'login:Войти на удалённый сервер vrn-desk'
+    'logout:Удалить сохранённый токен удалённого сервера vrn-desk'
     'setup:Настроить навыки agy/codex, правила vrn.rules и окружение'
     'init:Инициализировать OpenSpec и хуки agy/codex в репозитории'
     'doctor:Проверить состояние среды, хуков, правил и vrn-desk'
@@ -143,6 +145,7 @@ _vrn() {
     'journal:Экспорт Дневника Координатора в Markdown/JSON'
     'metrics:Метрики оптимизации харнеса и скилла (skill_sha), FPY и OTel'
     'rag:Управление локальной базой знаний RAG'
+    'mcp:Локальный stdio-прокси MCP'
     'version:Показать версию и метаданные сборки'
     'completion:Сгенерировать автодополнение для bash, zsh или fish'
     'i18n:Показать активную локаль CLI и каталоги локализации'
@@ -207,6 +210,8 @@ compdef _vrn vrn
 
 const fishCompletionScript = `# fish completion for vrn
 complete -c vrn -f
+complete -c vrn -n '__fish_use_subcommand' -a 'login' -d 'Войти на удалённый сервер vrn-desk'
+complete -c vrn -n '__fish_use_subcommand' -a 'logout' -d 'Удалить сохранённый токен удалённого сервера'
 complete -c vrn -n '__fish_use_subcommand' -a 'setup' -d 'Настроить навыки, правила и окружение'
 complete -c vrn -n '__fish_use_subcommand' -a 'init' -d 'Инициализировать OpenSpec и хуки'
 complete -c vrn -n '__fish_use_subcommand' -a 'doctor' -d 'Проверить среду и vrn-desk'
@@ -221,6 +226,7 @@ complete -c vrn -n '__fish_use_subcommand' -a 'close' -d 'Закрыть зад�
 complete -c vrn -n '__fish_use_subcommand' -a 'journal' -d 'Экспорт Дневника Координатора'
 complete -c vrn -n '__fish_use_subcommand' -a 'metrics' -d 'Метрики оптимизации, FPY и OTel'
 complete -c vrn -n '__fish_use_subcommand' -a 'rag' -d 'Управление базой знаний RAG'
+complete -c vrn -n '__fish_use_subcommand' -a 'mcp' -d 'Локальный stdio-прокси MCP'
 complete -c vrn -n '__fish_use_subcommand' -a 'version' -d 'Показать версию сборки'
 complete -c vrn -n '__fish_use_subcommand' -a 'completion' -d 'Сгенерировать автодополнение оболочки'
 complete -c vrn -n '__fish_use_subcommand' -a 'i18n' -d 'Показать локаль CLI и каталоги локализации'
