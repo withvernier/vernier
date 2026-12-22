@@ -1,11 +1,14 @@
 package gitcheck
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestAnalyzeCommitCouplingThresholds(t *testing.T) {
@@ -33,27 +36,28 @@ func TestAnalyzeCommitCouplingThresholds(t *testing.T) {
 	}
 }
 
-func TestDetectGitCouplingRealRepoAndCacheSpeed(t *testing.T) {
-	dir := t.TempDir()
+func setupCouplingTestRepo(tb testing.TB) (string, func(args ...string), func(rel, content string)) {
+	tb.Helper()
+	dir := tb.TempDir()
 	runGit := func(args ...string) {
-		t.Helper()
+		tb.Helper()
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 		cmd.Env = append(os.Environ(),
 			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
 			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			tb.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 		}
 	}
 	write := func(rel, content string) {
-		t.Helper()
+		tb.Helper()
 		full := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 
@@ -67,25 +71,106 @@ func TestDetectGitCouplingRealRepoAndCacheSpeed(t *testing.T) {
 		runGit("add", ".")
 		runGit("commit", "-m", "co-change commit")
 	}
+	return dir, runGit, write
+}
+
+func clearCouplingCacheForRepo(repoPath string) {
+	prefix := repoPath + "\x00"
+	couplingCacheMu.Lock()
+	for k := range couplingCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(couplingCache, k)
+		}
+	}
+	couplingCacheMu.Unlock()
+}
+
+func TestDetectGitCouplingRealRepoAndCacheSpeed(t *testing.T) {
+	dir, runGit, write := setupCouplingTestRepo(t)
+	clearCouplingCacheForRepo(dir)
+	t.Cleanup(func() {
+		clearCouplingCacheForRepo(dir)
+	})
+
+	var loads atomic.Int64
+	couplingCacheMu.Lock()
+	prevLog := runCouplingGitLog
+	runCouplingGitLog = func(ctx context.Context, repoPath string, maxCommits int) (string, error) {
+		if repoPath == dir {
+			loads.Add(1)
+		}
+		return prevLog(ctx, repoPath, maxCommits)
+	}
+	couplingCacheMu.Unlock()
+	t.Cleanup(func() {
+		couplingCacheMu.Lock()
+		runCouplingGitLog = prevLog
+		couplingCacheMu.Unlock()
+	})
 
 	coupled, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
 	if err != nil {
 		t.Fatalf("DetectGitCoupling failed: %v", err)
 	}
-	if len(coupled) != 1 || coupled[0].Target != "pkg/router.go" || coupled[0].Confidence < 0.99 {
-		t.Fatalf("expected pkg/router.go coupled at 100%%, got %+v", coupled)
+	if len(coupled) != 1 || coupled[0].Target != "pkg/router.go" || coupled[0].Confidence < 0.99 || coupled[0].CoCommits != 4 || coupled[0].SourceCommits != 4 {
+		t.Fatalf("expected pkg/router.go coupled at 100%% (4/4), got %+v", coupled)
+	}
+	if got := loads.Load(); got != 1 {
+		t.Fatalf("expected 1 git log load on cold cache, got %d", got)
 	}
 
-	// Warm call should hit HEAD-keyed cache and complete in well under 50ms.
-	start := time.Now()
+	// Warm call with identical HEAD and options must hit the cache without re-running git log.
 	coupled2, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
 	if err != nil {
 		t.Fatalf("warm DetectGitCoupling failed: %v", err)
 	}
-	if len(coupled2) != 1 {
-		t.Fatalf("expected cached result, got %+v", coupled2)
+	if got := loads.Load(); got != 1 {
+		t.Fatalf("expected cache hit with 1 total git log load, got %d", got)
 	}
-	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
-		t.Fatalf("warm DetectGitCoupling too slow: %v", elapsed)
+	if !slices.Equal(coupled, coupled2) {
+		t.Fatalf("cached result mismatch: got %+v, want %+v", coupled2, coupled)
+	}
+
+	// Advancing HEAD must invalidate the cache key and reload history.
+	write("pkg/api.go", "package pkg // v5\n")
+	write("pkg/router.go", "package pkg // v5\n")
+	runGit("add", ".")
+	runGit("commit", "-m", "co-change commit 5")
+
+	coupled3, err := DetectGitCoupling(t.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+	if err != nil {
+		t.Fatalf("DetectGitCoupling after HEAD update failed: %v", err)
+	}
+	if got := loads.Load(); got != 2 {
+		t.Fatalf("expected 2 git log loads after HEAD change, got %d", got)
+	}
+	if len(coupled3) != 1 || coupled3[0].Target != "pkg/router.go" || coupled3[0].CoCommits != 5 || coupled3[0].SourceCommits != 5 || coupled3[0].Confidence < 0.99 {
+		t.Fatalf("expected updated pkg/router.go coupling (5/5) after HEAD change, got %+v", coupled3)
+	}
+}
+
+func BenchmarkDetectGitCouplingCached(b *testing.B) {
+	dir, _, _ := setupCouplingTestRepo(b)
+	clearCouplingCacheForRepo(dir)
+	b.Cleanup(func() {
+		clearCouplingCacheForRepo(dir)
+	})
+
+	coupled, err := DetectGitCoupling(b.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+	if err != nil {
+		b.Fatalf("warm-up DetectGitCoupling failed: %v", err)
+	}
+	if len(coupled) != 1 {
+		b.Fatalf("expected 1 coupled path on warm-up, got %+v", coupled)
+	}
+
+	for b.Loop() {
+		got, err := DetectGitCoupling(b.Context(), dir, []string{"pkg/api.go"}, CouplingOptions{})
+		if err != nil {
+			b.Fatalf("cached DetectGitCoupling failed: %v", err)
+		}
+		if len(got) != 1 {
+			b.Fatalf("expected 1 coupled path, got %+v", got)
+		}
 	}
 }
