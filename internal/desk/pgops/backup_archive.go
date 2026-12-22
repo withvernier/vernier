@@ -250,14 +250,14 @@ func ExtractVerifiedArchiveDump(ctx context.Context, archivePath string) (Backup
 	return manifest, dumpBuf.Bytes(), nil
 }
 
-// VerifyArchiveForRestore validates a single-file backup archive and checks
-// that a compatible psql client is available for the dump header.
+// VerifyArchiveForRestore validates a single-file backup archive, verifies its SQL dump
+// contains no unsafe psql meta-commands, and checks that a compatible psql client with \restrict is available.
 func VerifyArchiveForRestore(ctx context.Context, primaryBin, archivePath string) (BackupManifest, error) {
-	manifest, header, err := inspectBackupArchive(ctx, archivePath, nil)
+	manifest, _, err := inspectBackupArchive(ctx, archivePath, nil)
 	if err != nil {
 		return BackupManifest{}, err
 	}
-	if _, err := resolvePGRestoreClient(ctx, primaryBin, header); err != nil {
+	if _, err := resolveRestrictedPGRestoreClient(ctx, primaryBin); err != nil {
 		return BackupManifest{}, err
 	}
 	return manifest, nil
@@ -271,6 +271,7 @@ type archiveScanState struct {
 	dumpSHA       string
 	dumpSize      int64
 	dumpHeader    []byte
+	dumpScanErr   error
 	seen          map[string]struct{}
 }
 
@@ -400,7 +401,7 @@ func readTarEntry(tr *tar.Reader, hdr *tar.Header, state *archiveScanState, dump
 	if hdr.Size > maxArchiveDumpBytes {
 		return fmt.Errorf("файл дампа %q превышает допустимый лимит %d байт", hdr.Name, maxArchiveDumpBytes)
 	}
-	digest, size, header, err := streamArchiveDump(tr, dumpSink)
+	digest, size, header, scanErr, err := streamArchiveDump(tr, dumpSink)
 	if err != nil {
 		return err
 	}
@@ -409,24 +410,26 @@ func readTarEntry(tr *tar.Reader, hdr *tar.Header, state *archiveScanState, dump
 	state.dumpSHA = digest
 	state.dumpSize = size
 	state.dumpHeader = header
+	state.dumpScanErr = scanErr
 	return nil
 }
 
-func streamArchiveDump(r io.Reader, dumpSink io.Writer) (string, int64, []byte, error) {
+func streamArchiveDump(r io.Reader, dumpSink io.Writer) (string, int64, []byte, error, error) {
 	hasher := sha256.New()
 	headerCap := &cappedBuffer{limit: dumpHeaderProbeBytes}
-	writers := []io.Writer{hasher, headerCap}
+	scanner := newDumpSafetyScanner(nil)
+	writers := []io.Writer{hasher, headerCap, scanner}
 	if dumpSink != nil {
 		writers = append(writers, dumpSink)
 	}
 	n, err := io.Copy(io.MultiWriter(writers...), io.LimitReader(r, maxArchiveDumpBytes+1))
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("чтение дампа из архива: %w", err)
+		return "", 0, nil, nil, fmt.Errorf("чтение дампа из архива: %w", err)
 	}
 	if n > maxArchiveDumpBytes {
-		return "", 0, nil, fmt.Errorf("распакованный дамп превышает допустимый лимит %d байт", maxArchiveDumpBytes)
+		return "", 0, nil, nil, fmt.Errorf("распакованный дамп превышает допустимый лимит %d байт", maxArchiveDumpBytes)
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), n, headerCap.buf.Bytes(), nil
+	return hex.EncodeToString(hasher.Sum(nil)), n, headerCap.buf.Bytes(), scanner.Finish(), nil
 }
 
 type cappedBuffer struct {
@@ -468,6 +471,9 @@ func verifyScannedArchive(state archiveScanState) (BackupManifest, error) {
 	}
 	if state.dumpSize != m.SizeBytes {
 		return BackupManifest{}, fmt.Errorf("несовпадение размера дампа: ожидалось %d, получено %d", m.SizeBytes, state.dumpSize)
+	}
+	if state.dumpScanErr != nil {
+		return BackupManifest{}, state.dumpScanErr
 	}
 	return m, nil
 }

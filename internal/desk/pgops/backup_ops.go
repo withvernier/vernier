@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -269,39 +268,10 @@ func verifyBackupDir(absDir string) (BackupManifest, error) {
 	if m.SizeBytes > 0 && actualSize != m.SizeBytes {
 		return BackupManifest{}, fmt.Errorf("несовпадение размера дампа: ожидалось %d, получено %d", m.SizeBytes, actualSize)
 	}
+	if err := ValidateBackupDumpFile(dumpPath); err != nil {
+		return BackupManifest{}, err
+	}
 	return m, nil
-}
-
-func readPGDumpHeader(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	// pg_dump emits the optional \restrict command at the start of the header.
-	return io.ReadAll(io.LimitReader(file, dumpHeaderProbeBytes))
-}
-
-func verifyBackupSourceHeader(ctx context.Context, absSource string) (BackupManifest, []byte, error) {
-	info, err := os.Stat(absSource)
-	if err != nil {
-		return BackupManifest{}, nil, err
-	}
-	if !info.IsDir() {
-		if !info.Mode().IsRegular() {
-			return BackupManifest{}, nil, fmt.Errorf("резервная копия %q должна быть каталогом или обычным файлом", filepath.Base(absSource))
-		}
-		return inspectBackupArchive(ctx, absSource, nil)
-	}
-	manifest, err := verifyBackupDir(absSource)
-	if err != nil {
-		return BackupManifest{}, nil, err
-	}
-	header, err := readPGDumpHeader(filepath.Join(absSource, manifest.DumpFile))
-	if err != nil {
-		return BackupManifest{}, nil, err
-	}
-	return manifest, header, nil
 }
 
 func loadVerifiedBackupDump(ctx context.Context, absSource string) (BackupManifest, []byte, error) {
@@ -350,20 +320,17 @@ func RestoreRunningBackup(ctx context.Context, absRoot, pgData, pgBin, sourcePat
 			return BackupRestoreResult{}, err
 		}
 	}
-	header := dumpData
-	if len(header) > dumpHeaderProbeBytes {
-		header = header[:dumpHeaderProbeBytes]
-	}
-	psqlBin, err := resolvePGRestoreClient(ctx, bin, header)
+	psqlBin, err := resolveRestrictedPGRestoreClient(ctx, bin)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
 
-	var script bytes.Buffer
-	script.WriteString("DROP SCHEMA IF EXISTS ctx_next CASCADE;\n")
-	WriteSchemaDump(&script, dumpData, extensionSQL)
+	script, err := buildRestrictedRestoreScript(dumpData, extensionSQL)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
 
-	if _, err := runPGTool(ctx, psqlBin, "psql", &script,
+	if _, err := runPGTool(ctx, psqlBin, "psql", script,
 		"-h", absRoot,
 		"-p", localPGPort,
 		"-U", localPGUser,
@@ -412,7 +379,7 @@ func BackupRestore(ctx context.Context, opts BackupRestoreOptions, extensionSQL 
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
-	manifest, header, err := verifyBackupSourceHeader(ctx, absBackup)
+	manifest, err := BackupVerify(ctx, absBackup)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
@@ -427,7 +394,7 @@ func BackupRestore(ctx context.Context, opts BackupRestoreOptions, extensionSQL 
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
-	if _, err := resolvePGRestoreClient(ctx, bin, header); err != nil {
+	if _, err := resolveRestrictedPGRestoreClient(ctx, bin); err != nil {
 		return BackupRestoreResult{}, err
 	}
 
