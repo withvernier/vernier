@@ -253,6 +253,28 @@ const activityTimeline = {
 };
 
 const jsonFixtures: Record<string, unknown> = {
+  "/api/capabilities": {
+    mode: "local",
+    local_workspace_tools: true,
+    can_manage_runners: true,
+    can_backup: true,
+    can_admin: true,
+    can_manage_rag: true,
+    sync_checkout_enabled: true,
+    auth_required: false,
+    token_login_enabled: false,
+    auth_providers: [],
+  },
+  "/api/auth/me": {
+    authenticated: false,
+    actor_id: "",
+    display_name: "",
+    avatar_url: "",
+    git_name: "",
+    git_email: "",
+    role: "",
+    mode: "local",
+  },
   "/api/state": state,
   "/api/knowledge": knowledge,
   "/api/revision": state.data.rev,

@@ -56,7 +56,7 @@ test("task links open a pinned file and a private attachment in the deck", async
   await expect(file).toHaveCount(0);
   await expect(card).toHaveAttribute("data-focused", "true");
 
-  await card.getByRole("button", { name: "Свойства задачи" }).click();
+  await card.getByRole("button", { name: /^(Свойства задачи|Task properties)$/ }).click();
   await page.locator('[data-task-file-path="reports/excel.txt"]').click();
   await expect(file.getByRole("heading", { name: "reports/excel.txt" })).toBeVisible();
   await file.locator("[data-sheet-close]").click();
@@ -117,9 +117,9 @@ test("file sheet renders Markdown, highlights code and follows links in the same
   await expect(guide.getByRole("heading", { name: "Project guide" })).toBeVisible();
   await expect(guide.getByRole("table")).toContainText("Two");
   await expect(guide.locator('[data-file-code="go"] [data-code-token="keyword"]')).toHaveText("func");
-  await guide.getByRole("button", { name: "Исходник" }).click();
+  await guide.getByRole("button", { name: /^(Исходник|Source)$/ }).click();
   await expect(guide.locator('[data-file-markdown="source"]')).toContainText("# Project guide");
-  await guide.getByRole("button", { name: "Просмотр" }).click();
+  await guide.getByRole("button", { name: /^(Просмотр|Preview)$/ }).click();
   await expect(guide.getByRole("heading", { name: "Project guide" })).toBeInViewport();
   await page.screenshot({ path: info.outputPath("markdown-preview.png"), animations: "disabled" });
 
