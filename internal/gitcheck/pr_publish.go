@@ -14,6 +14,8 @@ const (
 	PRProviderGitLab    = prpublish.PRProviderGitLab
 	PRProviderBitbucket = prpublish.PRProviderBitbucket
 	PRProviderGitHub    = prpublish.PRProviderGitHub
+	PRProviderGitea     = prpublish.PRProviderGitea
+	ProviderGitea       = prpublish.ProviderGitea
 	PRProviderUnknown   = prpublish.PRProviderUnknown
 )
 
@@ -38,6 +40,21 @@ type PRPreviewTask = prpublish.PRPreviewTask
 // PushBranchOptions configures guarded branch pushing.
 type PushBranchOptions = prpublish.PushBranchOptions
 
+// FetchOriginOptions configures optional scoped HTTPS auth for FetchOriginWithOptions.
+type FetchOriginOptions = prpublish.FetchOriginOptions
+
+// SecretKey binds an immutable key_id to a 32-byte AES-256 key for AEAD sealing.
+type SecretKey = prpublish.SecretKey
+
+// SecretAAD binds ciphertext to a specific (actor_id, provider, host) identity tuple.
+type SecretAAD = prpublish.SecretAAD
+
+// EncryptedSecret holds an AES-256-GCM sealed payload with key_id and nonce metadata.
+type EncryptedSecret = prpublish.EncryptedSecret
+
+// SecretCipher seals and opens actor secrets with AES-256-GCM and supports key_id rotation.
+type SecretCipher = prpublish.SecretCipher
+
 // RemoteMergeStatus reports whether a commit is already merged in a remote target branch.
 type RemoteMergeStatus = prpublish.RemoteMergeStatus
 
@@ -52,6 +69,12 @@ type PRProviderClient = prpublish.PRProviderClient
 
 // CreatePRRequest describes parameters for creating a pull or merge request.
 type CreatePRRequest = prpublish.CreatePRRequest
+
+// UpdatePRRequest describes fields that can be updated on an existing pull/merge request.
+type UpdatePRRequest = prpublish.UpdatePRRequest
+
+// ListPRsOptions filters pull/merge requests returned by ListPRs.
+type ListPRsOptions = prpublish.ListPRsOptions
 
 // PRInfo describes a created or existing pull or merge request.
 type PRInfo = prpublish.PRInfo
@@ -91,6 +114,26 @@ func PushBranch(ctx context.Context, repo Repository, remoteName, source string,
 // FetchOrigin updates remote-tracking refs from the configured remote.
 func FetchOrigin(ctx context.Context, repo Repository, remoteName string) error {
 	return prpublish.FetchOrigin(ctx, repo.cmd(), remoteName)
+}
+
+// FetchOriginWithOptions updates remote-tracking refs using optional scoped HTTPS auth.
+func FetchOriginWithOptions(ctx context.Context, repo Repository, remoteName string, opts FetchOriginOptions) error {
+	return prpublish.FetchOriginWithOptions(ctx, repo.cmd(), remoteName, opts)
+}
+
+// NewSecretCipher constructs a cipher with an active key and optional legacy keys for rotation.
+func NewSecretCipher(active SecretKey, legacy ...SecretKey) (*SecretCipher, error) {
+	return prpublish.NewSecretCipher(active, legacy...)
+}
+
+// EncryptSecret seals plaintext with key using AES-256-GCM and AAD=(actor_id, provider, host).
+func EncryptSecret(key SecretKey, plaintext []byte, aad SecretAAD) (EncryptedSecret, error) {
+	return prpublish.EncryptSecret(key, plaintext, aad)
+}
+
+// DecryptSecret verifies and opens sealed with key and AAD=(actor_id, provider, host).
+func DecryptSecret(key SecretKey, sealed EncryptedSecret, aad SecretAAD) ([]byte, error) {
+	return prpublish.DecryptSecret(key, sealed, aad)
 }
 
 // CheckRemoteMerged checks whether sha is included in refs/remotes/<remote>/<target>.

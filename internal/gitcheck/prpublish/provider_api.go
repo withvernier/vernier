@@ -116,7 +116,7 @@ func ParsePRRemoteWithProfile(remoteURL, providerOverride string, cfg runtimecon
 	if raw == "" || strings.ContainsAny(raw, " \t\r\n\x00") {
 		return PRAPIRemoteInfo{}, errors.New("invalid remote URL")
 	}
-	if provider != "" && provider != PRProviderGitLab && provider != PRProviderBitbucket && provider != PRProviderGitHub {
+	if provider != "" && provider != PRProviderGitLab && provider != PRProviderBitbucket && provider != PRProviderGitHub && provider != PRProviderGitea {
 		return PRAPIRemoteInfo{}, fmt.Errorf("unsupported PR provider %q", providerOverride)
 	}
 	scheme, host, port, rawPath := "ssh", "", "", ""
@@ -174,7 +174,7 @@ func parseProviderRepoPath(provider PRProvider, rawPath string) (string, string,
 			return "", "", fmt.Errorf("invalid %s repository path", provider)
 		}
 	}
-	if provider == PRProviderGitHub {
+	if provider == PRProviderGitHub || provider == PRProviderGitea {
 		return parts[0], strings.TrimSuffix(parts[1], ".git"), nil
 	}
 	return strings.Join(parts[:len(parts)-1], "/"), parts[len(parts)-1], nil
@@ -192,7 +192,7 @@ func validatePRToken(token string) error {
 
 // NewPRProviderClient constructs a validated REST API client for the parsed remote.
 func NewPRProviderClient(remote PRAPIRemoteInfo, token string, cfg PRProviderClientConfig) (*PRProviderClient, error) {
-	if (remote.Provider != PRProviderGitLab && remote.Provider != PRProviderBitbucket && remote.Provider != PRProviderGitHub) ||
+	if (remote.Provider != PRProviderGitLab && remote.Provider != PRProviderBitbucket && remote.Provider != PRProviderGitHub && remote.Provider != PRProviderGitea) ||
 		strings.TrimSpace(remote.Namespace) == "" || strings.TrimSpace(remote.Repo) == "" {
 		return nil, errors.New("remote provider, namespace, and repository are required")
 	}
@@ -246,6 +246,12 @@ func (c *PRProviderClient) repoPath(suffix string) string {
 		return "/api/v4/projects/" + url.PathEscape(c.remote.ProjectPath) + suffix
 	case PRProviderBitbucket:
 		return "/rest/api/1.0/projects/" + url.PathEscape(c.remote.Namespace) + "/repos/" + url.PathEscape(c.remote.Repo) + suffix
+	case PRProviderGitea:
+		prefix := "/api/v1/repos/"
+		if strings.HasSuffix(strings.TrimRight(c.baseURL, "/"), "/api/v1") {
+			prefix = "/repos/"
+		}
+		return prefix + url.PathEscape(c.remote.Namespace) + "/" + url.PathEscape(c.remote.Repo) + suffix
 	default:
 		return "/repos/" + url.PathEscape(c.remote.Namespace) + "/" + url.PathEscape(c.remote.Repo) + suffix
 	}
@@ -277,6 +283,8 @@ func (c *PRProviderClient) doJSON(ctx context.Context, method, path string, reqB
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	case PRProviderGitea:
+		req.Header.Set("Authorization", "token "+c.token)
 	default:
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

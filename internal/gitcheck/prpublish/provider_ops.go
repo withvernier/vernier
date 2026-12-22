@@ -21,9 +21,15 @@ type prWireResp struct {
 	SourceBranch    string                   `json:"source_branch"`
 	TargetBranch    string                   `json:"target_branch"`
 	HeadPipeline    *struct{ Status string } `json:"head_pipeline"`
-	Head            struct{ SHA string }
-	FromRef         struct{ LatestCommit string }
-	Reviewers       []struct {
+	Head            struct {
+		SHA string `json:"sha"`
+		Ref string `json:"ref"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	FromRef   struct{ LatestCommit string }
+	Reviewers []struct {
 		Approved bool
 		Status   string
 	}
@@ -36,14 +42,32 @@ type prCommentWire struct {
 	Body, Text, Path      string
 	CreatedAt             string `json:"created_at"`
 	Author                struct{ Username, Slug, Name, DisplayName string }
-	User                  struct{ Login string }
-	Position              *struct {
+	User                  struct {
+		Login    string `json:"login"`
+		Username string `json:"username"`
+	}
+	Position *struct {
 		NewPath string `json:"new_path"`
 		OldPath string `json:"old_path"`
 		NewLine int    `json:"new_line"`
 		OldLine int    `json:"old_line"`
 	}
 	Comments []prCommentWire
+}
+
+// UpdatePRRequest describes fields that can be updated on an existing pull/merge request.
+type UpdatePRRequest struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	State       string `json:"state,omitempty"`
+	Target      string `json:"target_branch,omitempty"`
+}
+
+// ListPRsOptions filters pull/merge requests returned by ListPRs.
+type ListPRsOptions struct {
+	State        string
+	SourceBranch string
+	TargetBranch string
 }
 
 // CreatePR creates a pull/merge request on the configured remote provider.
@@ -64,12 +88,134 @@ func (c *PRProviderClient) CreatePR(ctx context.Context, req CreatePRRequest) (P
 		path, payload = c.repoPath("/pull-requests"), map[string]any{"title": title, "description": req.Description, "fromRef": map[string]string{"id": "refs/heads/" + src}, "toRef": map[string]string{"id": "refs/heads/" + dst}}
 	case PRProviderGitHub:
 		path, payload = c.repoPath("/pulls"), map[string]any{"title": title, "body": req.Description, "head": src, "base": dst, "draft": req.Draft}
+	case PRProviderGitea:
+		if req.Draft && !strings.HasPrefix(strings.ToLower(title), "wip:") {
+			title = "WIP: " + title
+		}
+		path, payload = c.repoPath("/pulls"), map[string]any{"title": title, "body": req.Description, "head": src, "base": dst}
 	default:
 		return PRInfo{}, fmt.Errorf("unsupported PR provider %q", c.remote.Provider)
 	}
 	if err := c.doJSON(ctx, http.MethodPost, path, payload, &r); err != nil {
 		return PRInfo{}, err
 	}
+	return c.prInfoFromWire(r, src, dst), nil
+}
+
+// UpdatePR updates title, description, target branch, or state on an existing pull/merge request.
+func (c *PRProviderClient) UpdatePR(ctx context.Context, ref PRRef, req UpdatePRRequest) (PRInfo, error) {
+	idStr, _, err := ref.idString()
+	if err != nil {
+		return PRInfo{}, err
+	}
+	title, desc := strings.TrimSpace(req.Title), req.Description
+	state, target := strings.ToLower(strings.TrimSpace(req.State)), strings.TrimSpace(req.Target)
+	if strings.ContainsAny(title+state+target, "\r\n\x00") {
+		return PRInfo{}, errors.New("invalid pull request update fields")
+	}
+	method, path, payload := http.MethodPatch, "", map[string]any{}
+	switch c.remote.Provider {
+	case PRProviderGitHub, PRProviderGitea:
+		path = c.repoPath("/pulls/" + idStr)
+		if title != "" {
+			payload["title"] = title
+		}
+		if desc != "" {
+			payload["body"] = desc
+		}
+		if state != "" {
+			payload["state"] = state
+		}
+		if target != "" {
+			payload["base"] = target
+		}
+	case PRProviderGitLab:
+		method, path = http.MethodPut, c.repoPath("/merge_requests/"+idStr)
+		if title != "" {
+			payload["title"] = title
+		}
+		if desc != "" {
+			payload["description"] = desc
+		}
+		if target != "" {
+			payload["target_branch"] = target
+		}
+		switch state {
+		case "closed":
+			payload["state_event"] = "close"
+		case "open":
+			payload["state_event"] = "reopen"
+		}
+	default:
+		return PRInfo{}, fmt.Errorf("unsupported PR provider %q", c.remote.Provider)
+	}
+	if len(payload) == 0 {
+		return PRInfo{}, errors.New("at least one PR field is required for update")
+	}
+	var r prWireResp
+	if err := c.doJSON(ctx, method, path, payload, &r); err != nil {
+		return PRInfo{}, err
+	}
+	return c.prInfoFromWire(r, "", target), nil
+}
+
+// ListPRs lists pull/merge requests on the remote repository with optional branch/state filters.
+func (c *PRProviderClient) ListPRs(ctx context.Context, opts ListPRsOptions) ([]PRInfo, error) {
+	state := strings.ToLower(strings.TrimSpace(opts.State))
+	src := strings.TrimSpace(opts.SourceBranch)
+	dst := strings.TrimSpace(opts.TargetBranch)
+	q := url.Values{}
+	var path string
+	switch c.remote.Provider {
+	case PRProviderGitea, PRProviderGitHub:
+		if state == "" {
+			state = "open"
+		}
+		q.Set("state", state)
+		if c.remote.Provider == PRProviderGitHub {
+			if src != "" {
+				q.Set("head", c.remote.Namespace+":"+src)
+			}
+			if dst != "" {
+				q.Set("base", dst)
+			}
+		}
+		path = c.repoPath("/pulls") + "?" + q.Encode()
+	case PRProviderGitLab:
+		if state == "" || state == "open" {
+			q.Set("state", "opened")
+		} else {
+			q.Set("state", state)
+		}
+		if src != "" {
+			q.Set("source_branch", src)
+		}
+		if dst != "" {
+			q.Set("target_branch", dst)
+		}
+		path = c.repoPath("/merge_requests") + "?" + q.Encode()
+	default:
+		return nil, fmt.Errorf("unsupported PR provider %q", c.remote.Provider)
+	}
+	var raw []prWireResp
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]PRInfo, 0, len(raw))
+	for _, item := range raw {
+		info := c.prInfoFromWire(item, "", "")
+		if src != "" && info.SourceBranch != "" && info.SourceBranch != src {
+			continue
+		}
+		if dst != "" && info.TargetBranch != "" && info.TargetBranch != dst {
+			continue
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+func (c *PRProviderClient) prInfoFromWire(r prWireResp, fallbackSrc, fallbackDst string) PRInfo {
 	num, webURL := r.ID, firstNonEmpty(r.WebURL, r.HTMLURL)
 	if r.IID > 0 {
 		num = r.IID
@@ -79,7 +225,16 @@ func (c *PRProviderClient) CreatePR(ctx context.Context, req CreatePRRequest) (P
 	if len(r.Links.Self) > 0 {
 		webURL = r.Links.Self[0].Href
 	}
-	return PRInfo{Provider: string(c.remote.Provider), ID: strconv.Itoa(r.ID), Number: num, State: normalizePRState(r.State, r.Merged), Title: r.Title, WebURL: webURL, SourceBranch: firstNonEmpty(r.SourceBranch, src), TargetBranch: firstNonEmpty(r.TargetBranch, dst)}, nil
+	return PRInfo{
+		Provider:     string(c.remote.Provider),
+		ID:           strconv.Itoa(r.ID),
+		Number:       num,
+		State:        normalizePRState(r.State, r.Merged),
+		Title:        r.Title,
+		WebURL:       webURL,
+		SourceBranch: firstNonEmpty(r.SourceBranch, r.Head.Ref, fallbackSrc),
+		TargetBranch: firstNonEmpty(r.TargetBranch, r.Base.Ref, fallbackDst),
+	}
 }
 
 // GetPRStatus fetches live state, approval count, CI status, and web URL for a PR/MR.
@@ -88,7 +243,12 @@ func (c *PRProviderClient) GetPRStatus(ctx context.Context, ref PRRef) (PRStatus
 	if err != nil {
 		return PRStatus{}, err
 	}
-	suffix := map[PRProvider]string{PRProviderGitLab: "/merge_requests/", PRProviderBitbucket: "/pull-requests/", PRProviderGitHub: "/pulls/"}[c.remote.Provider]
+	suffix := map[PRProvider]string{
+		PRProviderGitLab:    "/merge_requests/",
+		PRProviderBitbucket: "/pull-requests/",
+		PRProviderGitHub:    "/pulls/",
+		PRProviderGitea:     "/pulls/",
+	}[c.remote.Provider]
 	var pr prWireResp
 	if err := c.doJSON(ctx, http.MethodGet, c.repoPath(suffix+idStr), nil, &pr); err != nil {
 		return PRStatus{}, err
@@ -123,16 +283,23 @@ func (c *PRProviderClient) GetPRStatus(ctx context.Context, ref PRRef) (PRStatus
 				}
 			}
 		}
-	case PRProviderGitHub:
+	case PRProviderGitHub, PRProviderGitea:
 		var reviews []struct {
 			State string
-			User  struct{ Login string }
+			User  struct {
+				Login    string `json:"login"`
+				Username string `json:"username"`
+			}
 		}
 		if c.doJSON(ctx, http.MethodGet, c.repoPath("/pulls/"+idStr+"/reviews"), nil, &reviews) == nil {
 			latest := make(map[string]string, len(reviews))
 			for _, rev := range reviews {
-				if st := strings.ToUpper(strings.TrimSpace(rev.State)); st == "APPROVED" || st == "CHANGES_REQUESTED" || st == "DISMISSED" {
-					latest[strings.ToLower(rev.User.Login)] = st
+				st := strings.ToUpper(strings.TrimSpace(rev.State))
+				if st == "APPROVED" || st == "CHANGES_REQUESTED" || st == "REQUEST_CHANGES" || st == "DISMISSED" {
+					user := strings.ToLower(firstNonEmpty(rev.User.Login, rev.User.Username))
+					if user != "" {
+						latest[user] = st
+					}
 				}
 			}
 			for _, st := range latest {
@@ -177,7 +344,7 @@ func (c *PRProviderClient) ListPRComments(ctx context.Context, ref PRRef) ([]PRR
 		if created == "" && n.CreatedDate > 0 {
 			created = time.UnixMilli(n.CreatedDate).UTC().Format(time.RFC3339)
 		}
-		out = append(out, PRReviewComment{CommentID: strconv.FormatInt(n.ID, 10), Author: firstNonEmpty(n.Author.Username, n.Author.Slug, n.Author.Name, n.Author.DisplayName, n.User.Login), FilePath: fp, Line: ln, Body: firstNonEmpty(n.Body, n.Text), CreatedAt: created})
+		out = append(out, PRReviewComment{CommentID: strconv.FormatInt(n.ID, 10), Author: firstNonEmpty(n.Author.Username, n.Author.Slug, n.Author.Name, n.Author.DisplayName, n.User.Login, n.User.Username), FilePath: fp, Line: ln, Body: firstNonEmpty(n.Body, n.Text), CreatedAt: created})
 		for i := range n.Comments {
 			walk(&n.Comments[i], fp, ln)
 		}
@@ -220,6 +387,14 @@ func (c *PRProviderClient) ListPRComments(ctx context.Context, ref PRRef) ([]PRR
 		_ = c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss)
 		for i, all := 0, append(rev, iss...); i < len(all); i++ {
 			walk(&all[i], "", 0)
+		}
+	case PRProviderGitea:
+		var iss []prCommentWire
+		if err := c.doJSON(ctx, http.MethodGet, c.repoPath("/issues/"+idStr+"/comments"), nil, &iss); err != nil {
+			return nil, err
+		}
+		for i := range iss {
+			walk(&iss[i], "", 0)
 		}
 	}
 	return out, nil

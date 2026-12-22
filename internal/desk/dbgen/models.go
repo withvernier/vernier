@@ -9,6 +9,45 @@ import (
 	"time"
 )
 
+type Actor struct {
+	ID          string     `json:"id"`
+	Kind        string     `json:"kind"`
+	DisplayName string     `json:"display_name"`
+	AvatarUrl   string     `json:"avatar_url"`
+	GitName     string     `json:"git_name"`
+	GitEmail    string     `json:"git_email"`
+	DisabledAt  *time.Time `json:"disabled_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type ActorEncryptedSecret struct {
+	ID         int64      `json:"id"`
+	ActorID    string     `json:"actor_id"`
+	Provider   string     `json:"provider"`
+	Host       string     `json:"host"`
+	ScopeKind  string     `json:"scope_kind"`
+	KeyID      string     `json:"key_id"`
+	Nonce      []byte     `json:"nonce"`
+	Ciphertext []byte     `json:"ciphertext"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+type ActorGitIdentity struct {
+	ID                int64     `json:"id"`
+	ActorID           string    `json:"actor_id"`
+	Provider          string    `json:"provider"`
+	Host              string    `json:"host"`
+	ExternalSubjectID string    `json:"external_subject_id"`
+	Login             string    `json:"login"`
+	Email             string    `json:"email"`
+	EmailVerified     bool      `json:"email_verified"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
 type AgentFrictionReport struct {
 	ID                    int64           `json:"id"`
 	CreatedAt             time.Time       `json:"created_at"`
@@ -29,6 +68,21 @@ type AgentFrictionReport struct {
 	Status                string          `json:"status"`
 	ResolvedCardID        *int64          `json:"resolved_card_id"`
 	UpdatedAt             time.Time       `json:"updated_at"`
+}
+
+type ApiToken struct {
+	ID         int64      `json:"id"`
+	Prefix     string     `json:"prefix"`
+	TokenHash  string     `json:"token_hash"`
+	ActorID    string     `json:"actor_id"`
+	Role       string     `json:"role"`
+	ProjectIds []string   `json:"project_ids"`
+	Scopes     []string   `json:"scopes"`
+	Label      string     `json:"label"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
 type AutonomyAuditLog struct {
@@ -202,6 +256,16 @@ type CoordinatorTurn struct {
 	OperatorInstruction string          `json:"operator_instruction"`
 }
 
+type ProjectMember struct {
+	ProjectID         string     `json:"project_id"`
+	ActorID           string     `json:"actor_id"`
+	Role              string     `json:"role"`
+	SyncedFromGitPerm string     `json:"synced_from_git_perm"`
+	SyncedAt          *time.Time `json:"synced_at"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
 type ResearchQueryCache struct {
 	QueryHash string          `json:"query_hash"`
 	QueryText string          `json:"query_text"`
@@ -233,4 +297,25 @@ type RunTelemetry struct {
 	ThinkingTokens      int64           `json:"thinking_tokens"`
 	TelemetryStatus     string          `json:"telemetry_status"`
 	Ledger              json.RawMessage `json:"ledger"`
+}
+
+type SecurityAuditLog struct {
+	ID         int64           `json:"id"`
+	OccurredAt time.Time       `json:"occurred_at"`
+	ActorID    string          `json:"actor_id"`
+	Action     string          `json:"action"`
+	TargetType string          `json:"target_type"`
+	TargetID   string          `json:"target_id"`
+	Outcome    string          `json:"outcome"`
+	DetailJson json.RawMessage `json:"detail_json"`
+}
+
+type UserSession struct {
+	TokenHash  string     `json:"token_hash"`
+	ActorID    string     `json:"actor_id"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+	UserAgent  string     `json:"user_agent"`
+	LastSeenAt time.Time  `json:"last_seen_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 }

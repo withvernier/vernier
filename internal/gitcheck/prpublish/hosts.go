@@ -43,6 +43,8 @@ func resolveConfiguredPRHost(cfg runtimeconfig.Integrations, authority, hostname
 		return PRProviderBitbucket, ""
 	case strings.Contains(host, "gitlab"):
 		return PRProviderGitLab, ""
+	case strings.Contains(host, "gitea") || strings.Contains(host, "forgejo") || strings.Contains(host, "codeberg"):
+		return PRProviderGitea, ""
 	default:
 		return PRProviderUnknown, ""
 	}

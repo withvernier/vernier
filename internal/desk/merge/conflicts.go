@@ -157,22 +157,60 @@ func parseNullPaths(raw []byte) []string {
 	return slices.Compact(out)
 }
 
-func createDerivedMergeCommit(ctx context.Context, repo gitcheck.Repository, treeOID string, plan gitcheck.Integration) (string, error) {
-	authorName := strings.TrimSpace(os.Getenv("GIT_AUTHOR_NAME"))
+const (
+	derivedCommitterName  = "Vernier Desk"
+	derivedCommitterEmail = "vrn-desk@local"
+)
+
+func sanitizeDerivedGitIdentity(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.ContainsAny(v, "\r\n\x00<>") {
+		return ""
+	}
+	return v
+}
+
+func resolveDerivedMergeIdentity(plan gitcheck.Integration) (authorName, authorEmail, committerName, committerEmail string) {
+	committerName = derivedCommitterName
+	committerEmail = derivedCommitterEmail
+
+	planName := sanitizeDerivedGitIdentity(plan.AuthorName)
+	planEmail := sanitizeDerivedGitIdentity(plan.AuthorEmail)
+	if planName != "" || planEmail != "" {
+		if planName == "" {
+			planName = derivedCommitterName
+		}
+		if planEmail == "" {
+			planEmail = derivedCommitterEmail
+		}
+		return planName, planEmail, committerName, committerEmail
+	}
+
+	authorName = sanitizeDerivedGitIdentity(os.Getenv("GIT_AUTHOR_NAME"))
 	if authorName == "" {
-		authorName = "Vernier Desk"
+		authorName = derivedCommitterName
 	}
-	authorEmail := strings.TrimSpace(os.Getenv("GIT_AUTHOR_EMAIL"))
+	authorEmail = sanitizeDerivedGitIdentity(os.Getenv("GIT_AUTHOR_EMAIL"))
 	if authorEmail == "" {
-		authorEmail = "vrn-desk@local"
+		authorEmail = derivedCommitterEmail
 	}
+	return authorName, authorEmail, committerName, committerEmail
+}
+
+func createDerivedMergeCommit(ctx context.Context, repo gitcheck.Repository, treeOID string, plan gitcheck.Integration) (string, error) {
+	authorName, authorEmail, committerName, committerEmail := resolveDerivedMergeIdentity(plan)
 	cmd := exec.CommandContext(ctx, "git", "-C", repo.Path,
 		"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false",
-		"-c", "user.name="+authorName, "-c", "user.email="+authorEmail,
+		"-c", "user.name="+committerName, "-c", "user.email="+committerEmail,
 		"commit-tree", treeOID, "-p", plan.TargetHead, "-p", plan.SHA,
 		"-m", fmt.Sprintf("Vernier: merge %s into %s", plan.Source, plan.Target),
 	)
-	cmd.Env = ScratchGitEnv("", "", "")
+	cmd.Env = append(ScratchGitEnv("", "", ""),
+		"GIT_AUTHOR_NAME="+authorName,
+		"GIT_AUTHOR_EMAIL="+authorEmail,
+		"GIT_COMMITTER_NAME="+committerName,
+		"GIT_COMMITTER_EMAIL="+committerEmail,
+	)
 	out, err := cmd.Output()
 	commitSHA := strings.TrimSpace(string(out))
 	if err != nil || !validSHA(commitSHA) {

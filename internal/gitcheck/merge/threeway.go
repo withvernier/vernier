@@ -296,32 +296,84 @@ func (r Engine) isolatedIndexRunner(
 	}
 }
 
-func (r Engine) createMergeCommit(ctx context.Context, treeOID string, plan Integration) (string, error) {
-	authorName := strings.TrimSpace(os.Getenv("GIT_AUTHOR_NAME"))
+const (
+	defaultMergeCommitterName  = "Vernier Desk"
+	defaultMergeCommitterEmail = "vrn-desk@local"
+)
+
+func sanitizeGitIdentityValue(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.ContainsAny(v, "\r\n\x00<>") {
+		return ""
+	}
+	return v
+}
+
+func resolveMergeCommitIdentity(plan Integration) (authorName, authorEmail, committerName, committerEmail string) {
+	committerName = defaultMergeCommitterName
+	committerEmail = defaultMergeCommitterEmail
+
+	planName := sanitizeGitIdentityValue(plan.AuthorName)
+	planEmail := sanitizeGitIdentityValue(plan.AuthorEmail)
+	if planName != "" || planEmail != "" {
+		if planName == "" {
+			planName = defaultMergeCommitterName
+		}
+		if planEmail == "" {
+			planEmail = defaultMergeCommitterEmail
+		}
+		return planName, planEmail, committerName, committerEmail
+	}
+
+	authorName = sanitizeGitIdentityValue(os.Getenv("GIT_AUTHOR_NAME"))
 	if authorName == "" {
-		authorName = "Vernier Desk"
+		authorName = defaultMergeCommitterName
 	}
-	authorEmail := strings.TrimSpace(os.Getenv("GIT_AUTHOR_EMAIL"))
+	authorEmail = sanitizeGitIdentityValue(os.Getenv("GIT_AUTHOR_EMAIL"))
 	if authorEmail == "" {
-		authorEmail = "vrn-desk@local"
+		authorEmail = defaultMergeCommitterEmail
 	}
+	return authorName, authorEmail, committerName, committerEmail
+}
+
+func withGitCommitIdentityEnv(env []string, authorName, authorEmail, committerName, committerEmail string) []string {
+	filtered := make([]string, 0, len(env)+4)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_AUTHOR_NAME=") ||
+			strings.HasPrefix(entry, "GIT_AUTHOR_EMAIL=") ||
+			strings.HasPrefix(entry, "GIT_COMMITTER_NAME=") ||
+			strings.HasPrefix(entry, "GIT_COMMITTER_EMAIL=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered,
+		"GIT_AUTHOR_NAME="+authorName,
+		"GIT_AUTHOR_EMAIL="+authorEmail,
+		"GIT_COMMITTER_NAME="+committerName,
+		"GIT_COMMITTER_EMAIL="+committerEmail,
+	)
+}
+
+func (r Engine) createMergeCommit(ctx context.Context, treeOID string, plan Integration) (string, error) {
+	authorName, authorEmail, committerName, committerEmail := resolveMergeCommitIdentity(plan)
 	message := fmt.Sprintf("merge %s into %s", plan.Source, plan.Target)
 	cmd := r.Command(ctx,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "commit.gpgSign=false",
 		"-c", "core.fsmonitor=false",
-		"-c", "user.name="+authorName,
-		"-c", "user.email="+authorEmail,
+		"-c", "user.name="+committerName,
+		"-c", "user.email="+committerEmail,
 		"commit-tree", treeOID,
 		"-p", plan.TargetHead,
 		"-p", plan.SHA,
 		"-m", message,
 	)
-	cmd.Env = append(cmd.Env,
+	cmd.Env = withGitCommitIdentityEnv(append(cmd.Env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ALLOW_PROTOCOL=",
-	)
+	), authorName, authorEmail, committerName, committerEmail)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", errors.New("не удалось создать merge-коммит")
