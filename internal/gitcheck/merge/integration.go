@@ -51,6 +51,8 @@ type Integration struct {
 	BatchConflicts  []string   `json:"batchConflicts,omitempty"`
 	BatchReason     string     `json:"batchReason,omitempty"`
 	BatchSize       int        `json:"batchSize,omitempty"`
+	AuthorName      string     `json:"-"`
+	AuthorEmail     string     `json:"-"`
 }
 
 type integrationSnapshot struct {

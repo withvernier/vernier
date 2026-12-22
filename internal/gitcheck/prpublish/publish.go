@@ -1,5 +1,5 @@
 // Package prpublish implements remote PR host detection, branch pushing,
-// remote merge checking, PR preview building, and GitHub/GitLab/Bitbucket provider APIs.
+// remote merge checking, PR preview building, AEAD secret sealing, and GitHub/GitLab/Gitea/Bitbucket provider APIs.
 package prpublish
 
 import (
@@ -23,6 +23,8 @@ const (
 	PRProviderGitLab    PRProvider = "gitlab"
 	PRProviderBitbucket PRProvider = "bitbucket"
 	PRProviderGitHub    PRProvider = "github"
+	PRProviderGitea     PRProvider = "gitea"
+	ProviderGitea                  = PRProviderGitea
 	PRProviderUnknown   PRProvider = "unknown"
 
 	defaultPRRemoteName   = "origin"
@@ -71,10 +73,12 @@ type PRPreviewData struct {
 	Checks      []PRPreviewCheck  `json:"checks"`
 }
 
-// PushBranchOptions configures safety rules for PushBranch.
+// PushBranchOptions configures safety rules and optional scoped HTTPS auth for PushBranch.
 type PushBranchOptions struct {
-	Mode         string
-	TargetBranch string
+	Mode           string
+	TargetBranch   string
+	ScopedToken    string
+	ScopedUsername string
 }
 
 // RemoteMergeStatus describes whether a pushed commit has been merged remotely.
@@ -232,6 +236,12 @@ func BuildCreatePRURL(remote PRRemoteInfo, source, target, title, description st
 				escapeSlashSegments(target, url.PathEscape), escapeSlashSegments(source, url.PathEscape),
 				url.QueryEscape(title), url.QueryEscape(desc))
 		}
+	case PRProviderGitea:
+		if remote.Project != "" && remote.Repo != "" {
+			return fmt.Sprintf("%s://%s/%s/%s/compare/%s...%s",
+				scheme, remote.Host, url.PathEscape(remote.Project), url.PathEscape(remote.Repo),
+				escapeSlashSegments(target, url.PathEscape), escapeSlashSegments(source, url.PathEscape))
+		}
 	}
 	return ""
 }
@@ -297,14 +307,27 @@ func PushBranch(ctx context.Context, repo gitcmd.Repo, remoteName, source string
 	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
 	defer cancel()
 	refspec := "refs/heads/" + source + ":refs/heads/" + source
-	if _, err := gitcmd.CommandOutput(opCtx, gitOperatorRemoteCommand(repo, opCtx, "push", "-u", remote, refspec)); err != nil {
-		return "", gitcmd.OpError{Operation: "failed to push branch to remote", Cause: err}
+	cmd, cleanup, err := buildGitRemoteCommand(repo, opCtx, gitRemoteAuth{
+		token:    opts.ScopedToken,
+		username: opts.ScopedUsername,
+	}, "push", "-u", remote, refspec)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	if _, err := gitcmd.CommandOutput(opCtx, cmd); err != nil {
+		return "", gitcmd.OpError{Operation: "failed to push branch to remote", Cause: scrubSecretError(err, opts.ScopedToken)}
 	}
 	return headSHA, nil
 }
 
 // FetchOrigin updates remote-tracking refs from the configured remote.
 func FetchOrigin(ctx context.Context, repo gitcmd.Repo, remoteName string) error {
+	return FetchOriginWithOptions(ctx, repo, remoteName, FetchOriginOptions{})
+}
+
+// FetchOriginWithOptions updates remote-tracking refs using optional scoped HTTPS authentication.
+func FetchOriginWithOptions(ctx context.Context, repo gitcmd.Repo, remoteName string, opts FetchOriginOptions) error {
 	remote, err := validateRemoteName(remoteName)
 	if err != nil {
 		return err
@@ -315,8 +338,16 @@ func FetchOrigin(ctx context.Context, repo gitcmd.Repo, remoteName string) error
 	}
 	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
 	defer cancel()
-	if _, err := gitcmd.CommandOutput(opCtx, gitOperatorRemoteCommand(repo, opCtx, "fetch", "--prune", remote)); err != nil {
-		return gitcmd.OpError{Operation: "failed to fetch remote refs", Cause: err}
+	cmd, cleanup, err := buildGitRemoteCommand(repo, opCtx, gitRemoteAuth{
+		token:    opts.ScopedToken,
+		username: opts.ScopedUsername,
+	}, "fetch", "--prune", remote)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if _, err := gitcmd.CommandOutput(opCtx, cmd); err != nil {
+		return gitcmd.OpError{Operation: "failed to fetch remote refs", Cause: scrubSecretError(err, opts.ScopedToken)}
 	}
 	return nil
 }
