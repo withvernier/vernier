@@ -17,3 +17,22 @@ func TestPRBranchesFollowActiveCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestPRServiceConnectNilReceiverDoesNotPanic(t *testing.T) {
+	var s *PRService
+
+	if client, _, err := s.Connect(t.Context(), "", ""); err == nil || client != nil {
+		t.Fatalf("Connect(nil, empty) = (%v, %v), want nil client and error", client, err)
+	}
+
+	client, remote, err := s.ConnectWithToken(t.Context(), "https://github.com/acme/repo.git", "github", "scoped-test-token")
+	if err != nil {
+		t.Fatalf("ConnectWithToken(nil, explicit remote) unexpected error: %v", err)
+	}
+	if client == nil {
+		t.Fatal("ConnectWithToken(nil, explicit remote) returned nil client")
+	}
+	if remote.Host != "github.com" {
+		t.Fatalf("remote.Host = %q, want github.com", remote.Host)
+	}
+}
