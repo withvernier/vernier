@@ -23,12 +23,21 @@ func (c *Engine) LoadScheduleSnapshot(ctx context.Context) (schedule.Snapshot, e
 	for k, r := range c.app.Repos {
 		repos[k] = schedule.Repo{Path: r.Path, Branch: r.Branch}
 	}
+	if activeRepo, ok := c.app.ActiveRepo(); ok && activeRepo.Key != "" {
+		repos[activeRepo.Key] = schedule.Repo{Path: activeRepo.Path, Branch: activeRepo.Branch}
+	}
 	snap, err := schedule.DecodeSnapshot(rawState, repos)
 	if err != nil {
 		return schedule.Snapshot{}, err
 	}
 	if activeBranch := c.app.ActiveBranch(); activeBranch != "" {
 		snap.ActiveBranch = activeBranch
+		if c.app.Project != "" {
+			if repo, ok := snap.Repos[c.app.Project]; ok {
+				repo.Branch = activeBranch
+				snap.Repos[c.app.Project] = repo
+			}
+		}
 	}
 	c.applyTaskPriorities(&snap)
 	snap.LoadRepoDerivedPaths(ctx)
@@ -96,7 +105,7 @@ func (e recoveryEligibility) Check(prev dbgen.CoordinatorDispatch) (schedule.Par
 	if part.Plan != prev.PlanVersion || (prev.Repo != "" && part.Repo != prev.Repo) {
 		return schedule.Part{}, "dispatch_outdated"
 	}
-	if HasOccupiedScopeConflict(e.occupied, part.Repo, part.Paths, e.snap.DerivedByRepo[part.Repo]...) {
+	if HasOccupiedScopeConflict(e.occupied, part.Repo, part.Paths, e.snap.DerivedPathsFor(part.Repo, part.Branch)...) {
 		return schedule.Part{}, "active_path_conflict"
 	}
 	return part, ""

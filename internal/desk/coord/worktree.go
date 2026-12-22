@@ -98,7 +98,7 @@ func (w Worktrees) GitOutput(ctx context.Context, dir string, args ...string) (s
 }
 
 func ResolveDispatchBaseRef(d coordinator.Dispatch, fallbackBranch string) string {
-	for _, ref := range []string{d.StackBaseBranch, d.StackBaseSHA, d.BaseRef, fallbackBranch} {
+	for _, ref := range []string{d.StackBaseSHA, d.StackBaseBranch, d.BaseRef, fallbackBranch} {
 		if trimmed := strings.TrimSpace(ref); trimmed != "" {
 			return trimmed
 		}

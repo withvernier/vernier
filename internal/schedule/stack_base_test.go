@@ -3,6 +3,8 @@ package schedule
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -191,5 +193,174 @@ func TestOfflineStackBaseAndPendingBlockerFallback(t *testing.T) {
 	// Offline when R2 overlaps but stackBase points to R1 -> git_unverified.
 	if r := idx.BlockerWithStackBase(t.Context(), snap, task, task.Parts[2], sb, nil); r == nil || r.Code != "git_unverified" {
 		t.Fatalf("expected git_unverified for uncovered offline sibling, got %+v", r)
+	}
+}
+
+func TestStackBaseRejectsDivergenceConflictWithTarget(t *testing.T) {
+	repo := initTestRepo(t)
+	commitTestFile(t, repo, "shared.txt", "base\n")
+	baseHead := gitRun(t, repo, "rev-parse", "main")
+
+	gitRun(t, repo, "checkout", "-b", "feat/r1", baseHead)
+	shaR1 := commitTestFile(t, repo, "shared.txt", "from r1\n")
+
+	gitRun(t, repo, "checkout", "main")
+	commitTestFile(t, repo, "shared.txt", "from main\n")
+
+	task := Task{
+		ID: "t-conflict", Number: 50, Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"shared.txt"}, Commits: map[string]string{"repo": shaR1}, Due: []string{"repo"}},
+			{Key: "R2", State: "missing", Paths: []string{"other.txt"}},
+			{Key: "R3", State: "missing", Paths: []string{"shared.txt"}, Depends: []string{"R1"}},
+		},
+		History: []Review{
+			{ID: 1, Key: "R1", Commits: map[string]string{"repo": shaR1}, Checkout: &Checkout{Branch: "feat/r1", Base: baseHead}},
+		},
+	}
+	snap := Snapshot{Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{task}}
+
+	// Unrelated R2 must NOT stack on conflicting R1 via selectLowerOrderCandidate.
+	if sb2 := StackBaseForPart(t.Context(), snap, task, task.Parts[1]); sb2 != nil {
+		t.Fatalf("expected nil stack base for unrelated R2 when R1 conflicts with main, got %+v", sb2)
+	}
+	// Dependent/overlapping R3 must NOT select conflicting R1 and must be blocked before dispatch.
+	if sb3 := StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb3 != nil {
+		t.Fatalf("expected nil stack base for dependent R3 when R1 conflicts with main, got %+v", sb3)
+	}
+	adm, err := Assess(t.Context(), snap, "", Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 1 || adm.Eligible[0].Part != "R2" || adm.Eligible[0].StackBase != nil {
+		t.Fatalf("expected only R2 eligible with nil StackBase, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+	if len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R3" || adm.Waiting[0].Reasons[0].Code != "pending_result" {
+		t.Fatalf("expected R3 blocked before dispatch with pending_result, got waiting=%+v", adm.Waiting)
+	}
+	// Even with an explicit stale StackBase pointing to conflicting R1, BlockerWithStackBase must reject it.
+	idx := NewPendingIndex([]Task{task})
+	if reason := idx.BlockerWithStackBase(t.Context(), snap, task, task.Parts[2], &StackBase{Part: "R1", SHA: shaR1}, nil); reason == nil || reason.Code != "pending_result" {
+		t.Fatalf("expected pending_result when stackBase conflicts with main, got %+v", reason)
+	}
+}
+
+func TestStackBasePrefersImmutableSHAWhenBranchMoved(t *testing.T) {
+	repo := initTestRepo(t)
+	mainHead := gitRun(t, repo, "rev-parse", "main")
+
+	gitRun(t, repo, "checkout", "-b", "feat/r1", mainHead)
+	shaR1 := commitTestFile(t, repo, "docs/a.md", "accepted\n")
+	// Move branch feat/r1 ahead to an unaccepted commit.
+	commitTestFile(t, repo, "docs/extra.md", "unaccepted\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := Task{
+		ID: "t-moved", Number: 51, Repo: "repo", Branch: "main", Verdict: "approve",
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"docs/"}, Commits: map[string]string{"repo": shaR1}, Due: []string{"repo"}},
+			{Key: "R2", State: "missing", Paths: []string{"docs/"}, Depends: []string{"R1"}},
+		},
+		History: []Review{
+			{ID: 1, Key: "R1", Commits: map[string]string{"repo": shaR1}, Checkout: &Checkout{Branch: "feat/r1", Base: mainHead}},
+		},
+	}
+	snap := Snapshot{Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{task}}
+
+	sb := StackBaseForPart(t.Context(), snap, task, task.Parts[1])
+	if sb == nil || sb.SHA != shaR1 {
+		t.Fatalf("expected stack base SHA %s, got %+v", shaR1, sb)
+	}
+	if sb.Branch != "" || strings.Contains(sb.Command, "feat/r1") || !strings.Contains(sb.Command, shaR1) {
+		t.Fatalf("expected moved branch to be ignored in favor of immutable SHA: %+v", sb)
+	}
+}
+
+func TestPendingCrossTaskCoverageCheckoutOrderAndEmptyDiff(t *testing.T) {
+	repo := initTestRepo(t)
+	mainHead := gitRun(t, repo, "rev-parse", "main")
+
+	gitRun(t, repo, "checkout", "-b", "feat/cross", mainHead)
+	shaCross := commitTestFile(t, repo, "pkg/shared.go", "package pkg\n")
+	gitRun(t, repo, "checkout", "-b", "feat/t2-r1", shaCross)
+	shaT2R1 := commitTestFile(t, repo, "pkg/t2.go", "package pkg\n")
+
+	gitRun(t, repo, "checkout", "-b", "feat/empty", mainHead)
+	gitRun(t, repo, "commit", "--allow-empty", "-m", "empty accepted")
+	shaEmpty := gitRun(t, repo, "rev-parse", "HEAD")
+	gitRun(t, repo, "checkout", "main")
+
+	t1 := Task{
+		ID: "t1", Number: 60, Repo: "repo", Branch: "main", Verdict: "approve",
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"pkg/shared.go"}, Commits: map[string]string{"repo": shaCross}, Due: []string{"repo"}},
+		},
+		History: []Review{
+			// DESC order: newest review first.
+			{ID: 30, Key: "R1", Commits: map[string]string{"repo": shaCross}, Checkout: &Checkout{Branch: "feat/newest", Base: mainHead}},
+			{ID: 20, Key: "R1", Commits: map[string]string{"repo": shaCross}, Checkout: &Checkout{Branch: "feat/req20", Base: mainHead}},
+			{ID: 10, Key: "R1", Commits: map[string]string{"repo": shaCross}, Checkout: &Checkout{Branch: "feat/oldest", Base: mainHead}},
+		},
+	}
+	// Request match takes priority over DESC order; without Request, highest r.ID wins.
+	if br, _ := PartReviewCheckout(t1, PartSpec{Key: "R1", Request: 20}, shaCross); br != "feat/req20" {
+		t.Fatalf("PartReviewCheckout by Request = %q, want feat/req20", br)
+	}
+	if br, _ := PartReviewCheckout(t1, PartSpec{Key: "R1"}, shaCross); br != "feat/newest" {
+		t.Fatalf("PartReviewCheckout by max ID = %q, want feat/newest", br)
+	}
+
+	t2 := Task{
+		ID: "t2", Number: 61, Repo: "repo", Branch: "main", Verdict: "approve",
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"pkg/t2.go"}, Commits: map[string]string{"repo": shaT2R1}, Due: []string{"repo"}},
+			{Key: "R2", State: "missing", Paths: []string{"pkg/shared.go"}},
+		},
+	}
+	snap := Snapshot{Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{t1, t2}}
+	idx := NewPendingIndex(snap.Tasks)
+	// Cross-task accepted t1:R1 (shaCross) is covered by stackBase shaT2R1 -> no blocker.
+	if reason := idx.BlockerWithStackBase(t.Context(), snap, t2, t2.Parts[1], &StackBase{Part: "R1", SHA: shaT2R1}, nil); reason != nil {
+		t.Fatalf("expected cross-task accepted commit covered by stackBase to unblock, got %+v", reason)
+	}
+
+	// Empty commit diff must fail-closed to declared paths.
+	tEmpty := Task{
+		ID: "t3", Number: 62, Repo: "repo", Branch: "main", Verdict: "approve",
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"pkg/only.go"}, Commits: map[string]string{"repo": shaEmpty}, Due: []string{"repo"}},
+		},
+		History: []Review{
+			{ID: 1, Key: "R1", Commits: map[string]string{"repo": shaEmpty}, Checkout: &Checkout{Branch: "feat/empty", Base: mainHead}},
+		},
+	}
+	idxEmpty := NewPendingIndex([]Task{tEmpty})
+	if reason := idxEmpty.Blocker(t.Context(), snap, Task{Number: 63, Repo: "repo", Branch: "main"}, PartSpec{Key: "R1", Paths: []string{"pkg/only.go"}}, nil); reason == nil || reason.Code != "pending_result" {
+		t.Fatalf("expected empty diff to fail-closed to declared paths, got %+v", reason)
+	}
+}
+
+func TestDerivedPathsRespectActiveBranchAndTaskBranch(t *testing.T) {
+	repo := initTestRepo(t)
+	commitTestFile(t, repo, derivedPolicyPath, "derived_paths:\n  - paths: [gen/main/]\n    regen: buf generate\n")
+	gitRun(t, repo, "checkout", "-b", "feat/v2")
+	commitTestFile(t, repo, derivedPolicyPath, "derived_paths:\n  - paths: [gen/v2/]\n    regen: buf generate\n")
+	gitRun(t, repo, "checkout", "main")
+
+	snap := Snapshot{
+		ActiveBranch: "feat/v2",
+		Repos:        map[string]Repo{"repo": {Path: repo, Branch: "main"}},
+		Tasks: []Task{
+			{ID: "t1", Number: 70, Repo: "repo", Branch: "feat/v2", State: "results_due", Verdict: "approve"},
+		},
+	}
+	snap.LoadRepoDerivedPaths(t.Context())
+
+	v2Paths := snap.DerivedPathsFor("repo", "feat/v2")
+	if !slices.Equal(v2Paths, []string{"gen/v2/"}) {
+		t.Fatalf("DerivedPathsFor(feat/v2) = %v, want [gen/v2/]", v2Paths)
+	}
+	if mainPaths := snap.DerivedPathsFor("repo", "main"); len(mainPaths) != 0 {
+		t.Fatalf("main policy must not leak when ActiveBranch=feat/v2, got %v", mainPaths)
 	}
 }

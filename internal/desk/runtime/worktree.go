@@ -33,7 +33,13 @@ func RunnerGitEnv() []string {
 	}
 }
 
-func CreateRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string) (wtPath, branch, baseSHA string, err error) {
+func CreateRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string, baseRef ...string) (wtPath, branch, baseSHA string, err error) {
+	resolvedBase := strings.TrimSpace(repo.Branch)
+	if len(baseRef) > 0 {
+		if trimmed := strings.TrimSpace(baseRef[0]); trimmed != "" {
+			resolvedBase = trimmed
+		}
+	}
 	slug := fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), preset, RunnerShortSuffix())
 	branch = "runner/" + slug
 	worktreesDir := filepath.Join(repo.Path, ".worktrees")
@@ -41,7 +47,7 @@ func CreateRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey
 		return "", "", "", fmt.Errorf("создание каталога .worktrees: %w", err)
 	}
 	wtPath = filepath.Join(worktreesDir, "runner-"+slug)
-	addCmd := exec.CommandContext(ctx, "git", "-C", repo.Path, "worktree", "add", "-b", branch, wtPath, repo.Branch)
+	addCmd := exec.CommandContext(ctx, "git", "-C", repo.Path, "worktree", "add", "-b", branch, wtPath, resolvedBase)
 	addCmd.Env = RunnerGitEnv()
 	if out, runErr := addCmd.CombinedOutput(); runErr != nil {
 		return "", "", "", deskkit.Problem(fmt.Sprintf("не удалось создать worktree для runner: %s", strings.TrimSpace(string(out))))
@@ -126,13 +132,18 @@ func cloneNodeModules(ctx context.Context, src, dst string) bool {
 }
 
 func CleanupRunnerWorktree(repoPath, wtPath, branch string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	CleanupRunnerWorktreeContext(context.Background(), repoPath, wtPath, branch)
+}
+
+// CleanupRunnerWorktreeContext removes a runner worktree and its branch using a detached timeout derived from ctx.
+func CleanupRunnerWorktreeContext(ctx context.Context, repoPath, wtPath, branch string) {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	env := RunnerGitEnv()
-	rmCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "remove", "--force", wtPath)
+	rmCmd := exec.CommandContext(cleanCtx, "git", "-C", repoPath, "worktree", "remove", "--force", wtPath)
 	rmCmd.Env = env
 	_ = rmCmd.Run()
-	brCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "branch", "-D", branch)
+	brCmd := exec.CommandContext(cleanCtx, "git", "-C", repoPath, "branch", "-D", branch)
 	brCmd.Env = env
 	_ = brCmd.Run()
 }

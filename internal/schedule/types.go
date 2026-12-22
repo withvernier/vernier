@@ -43,7 +43,8 @@ type Snapshot struct {
 	TaskPrefix      string              `json:"task_prefix,omitempty"`
 	Repos           map[string]Repo     `json:"repos,omitempty"`
 	Tasks           []Task              `json:"tasks"`
-	DerivedByRepo   map[string][]string `json:"-"`
+	DerivedByRepo   map[string][]string       `json:"-"`
+	derivedByBranch map[pendingTarget][]string
 	derivedProbeErr error
 }
 

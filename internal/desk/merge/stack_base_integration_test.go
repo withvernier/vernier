@@ -248,3 +248,113 @@ func TestStackBaseIntegrationDivergingNonOverlappingScopeAllowed(t *testing.T) {
 		t.Fatalf("EvaluateCandidate from A with non-overlapping scope failed: %v", err)
 	}
 }
+
+func TestStackBaseIntegrationDivergenceConflictBlockedBeforeDispatch(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	commitFile("docs/plan.md", "base\n")
+	baseHead := runGit("rev-parse", "main")
+
+	runGit("switch", "-c", "feat/vrn-1-r1", baseHead)
+	shaA := commitFile("docs/plan.md", "from r1\n")
+
+	runGit("switch", "main")
+	commitFile("docs/plan.md", "from main\n")
+
+	task := schedule.Task{
+		ID: "t1", Number: 1, Title: "P1 · conflict", Kind: "work", Repo: "repo", Branch: "main",
+		State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []schedule.PartSpec{
+			{Key: "R1", State: "accepted", Paths: []string{"docs/plan.md"}, Commits: map[string]string{"repo": shaA}, Due: []string{"repo"}},
+			{Key: "R2", State: "missing", Paths: []string{"docs/plan.md"}, Depends: []string{"R1"}},
+		},
+		History: []schedule.Review{
+			{ID: 1, Plan: 1, Key: "R1", Commits: map[string]string{"repo": shaA}, Checkout: &schedule.Checkout{Branch: "feat/vrn-1-r1", Base: baseHead}},
+		},
+	}
+	snap := stackBaseSnapshot(repo.Path, task)
+
+	if sb := schedule.StackBaseForPart(t.Context(), snap, task, task.Parts[1]); sb != nil {
+		t.Fatalf("expected nil stack base on DivergenceConflict with main, got %+v", sb)
+	}
+	adm, err := schedule.Assess(t.Context(), snap, "", schedule.Options{})
+	if err != nil {
+		t.Fatalf("Assess failed: %v", err)
+	}
+	if len(adm.Eligible) != 0 || len(adm.Waiting) != 1 || adm.Waiting[0].Part != "R2" {
+		t.Fatalf("expected R2 blocked before dispatch, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+}
+
+func TestStackBaseIntegrationDeltaStartAndSubmitAgainstStackedSiblings(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	mainHead := runGit("rev-parse", "main")
+
+	// M0 -> shaA (R1 accepted, changes pkg/a.go)
+	runGit("switch", "-c", "feat/r1", mainHead)
+	shaA := commitFile("pkg/a.go", "package pkg\nfunc A() {}\n")
+
+	// Scenario A: shaB (R2 accepted, stacked on shaA, broad scope pkg/, actually only changes pkg/b.go)
+	runGit("switch", "-c", "feat/r2", shaA)
+	shaB := commitFile("pkg/b.go", "package pkg\nfunc B() {}\n")
+
+	// R3 starts on shaA with scope pkg/a.go -> must NOT fail due to R1's pkg/a.go in M0..shaB.
+	runGit("switch", "-c", "feat/r3-start", shaA)
+	pendingStart := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaB, paths: []string{"pkg/"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "start", Task: "t1", Part: "R3", Branch: "feat/r3-start", SHA: shaA,
+	}, repo, []string{"pkg/a.go"}, pendingStart, false); err != nil {
+		t.Fatalf("Scenario A start R3 on shaA failed unexpectedly: %v", err)
+	}
+
+	// Control A: if R2 actually touched pkg/a.go on top of shaA, R3 start must fail.
+	runGit("switch", "-c", "feat/r2-touch-a", shaA)
+	shaBTouchA := commitFile("pkg/a.go", "package pkg\nfunc A() { _ = 1 }\n")
+	pendingTouchA := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaBTouchA, paths: []string{"pkg/"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "start", Task: "t1", Part: "R3", Branch: "feat/r3-start", SHA: shaA,
+	}, repo, []string{"pkg/a.go"}, pendingTouchA, false); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected overlap on pkg/a.go when R2 modified pkg/a.go, got: %v", err)
+	}
+
+	// Scenario B: parallel R3 stacked on shaA is in review (pkg/a.go); R2 (shaB, only pkg/b.go) submits.
+	runGit("switch", "-c", "feat/r3-review", shaA)
+	shaC := commitFile("pkg/a.go", "package pkg\nfunc A() { _ = 2 }\n")
+	runGit("switch", "main")
+
+	pendingSubmit := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/a.go"}},
+		{task: "t1", number: 1, part: "R3", state: "review", sha: shaC, paths: []string{"pkg/a.go"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R2", Branch: "feat/r2", SHA: shaB,
+	}, repo, []string{"pkg/b.go"}, pendingSubmit, true); err != nil {
+		t.Fatalf("Scenario B submit R2 against stacked review R3 failed unexpectedly: %v", err)
+	}
+
+	// Control B1: diverging R3 branched from main (not shaA) must still block R2 submit on pkg/a.go.
+	runGit("switch", "-c", "feat/r3-diverge", mainHead)
+	shaCDiverge := commitFile("pkg/a.go", "package pkg\nfunc A() { _ = 3 }\n")
+	runGit("switch", "main")
+	pendingDiverge := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/a.go"}},
+		{task: "t1", number: 1, part: "R3", state: "review", sha: shaCDiverge, paths: []string{"pkg/a.go"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R2", Branch: "feat/r2", SHA: shaB,
+	}, repo, []string{"pkg/b.go"}, pendingDiverge, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected diverging R3 to block R2 submit on pkg/a.go, got: %v", err)
+	}
+
+	// Control B2: if R2 stacked on shaA also modified pkg/a.go, submit must still be blocked by stacked R3.
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R2", Branch: "feat/r2-touch-a", SHA: shaBTouchA,
+	}, repo, []string{"pkg/b.go"}, pendingSubmit, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected R2 touching pkg/a.go to be blocked by review R3, got: %v", err)
+	}
+}
