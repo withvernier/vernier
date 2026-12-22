@@ -162,8 +162,93 @@ func HTTPMatch(pattern, url string) int {
 	return score
 }
 
+var goHTTPCallHints = [][]byte{
+	[]byte("Handle"),
+	[]byte("huma."),
+	[]byte(".Get("),
+	[]byte(".Post("),
+	[]byte(".Put("),
+	[]byte(".Delete("),
+	[]byte(".Patch("),
+	[]byte(".Head("),
+	[]byte(".Options("),
+}
+
+func hasGoHTTPCallHint(src []byte) bool {
+	for _, hint := range goHTTPCallHints {
+		if bytes.Contains(src, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func goChiMethod(name string) string {
+	switch name {
+	case "Get", "Post", "Put", "Delete", "Patch", "Head", "Options":
+		return strings.ToUpper(name)
+	default:
+		return ""
+	}
+}
+
+func goStringLiteral(n ast.Expr, consts map[string]string) (string, bool) {
+	switch v := n.(type) {
+	case *ast.BasicLit:
+		if v.Kind == token.STRING {
+			raw, err := strconv.Unquote(v.Value)
+			return raw, err == nil
+		}
+	case *ast.Ident:
+		raw, ok := consts[v.Name]
+		return raw, ok
+	case *ast.BinaryExpr:
+		if v.Op == token.ADD {
+			left, lok := goStringLiteral(v.X, consts)
+			right, rok := goStringLiteral(v.Y, consts)
+			if lok && rok {
+				return left + right, true
+			}
+		}
+	case *ast.ParenExpr:
+		return goStringLiteral(v.X, consts)
+	case *ast.SelectorExpr:
+		if pkg, ok := v.X.(*ast.Ident); ok && pkg.Name == "http" {
+			if name, ok := strings.CutPrefix(v.Sel.Name, "Method"); ok && HTTPMethod(strings.ToUpper(name)) {
+				return strings.ToUpper(name), true
+			}
+		}
+	}
+	return "", false
+}
+
+func collectGoStringConsts(root *ast.File) map[string]string {
+	consts := map[string]string{}
+	for _, decl := range root.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					break
+				}
+				if val, ok := goStringLiteral(vs.Values[i], consts); ok {
+					consts[name.Name] = val
+				}
+			}
+		}
+	}
+	return consts
+}
+
 func goHTTPCalls(file string, src []byte) ([]HTTPCall, bool, error) {
-	if !bytes.Contains(src, []byte("Handle")) && !bytes.Contains(src, []byte("huma.")) {
+	if !hasGoHTTPCallHint(src) {
 		return nil, false, nil
 	}
 	set := token.NewFileSet()
@@ -171,6 +256,7 @@ func goHTTPCalls(file string, src []byte) ([]HTTPCall, bool, error) {
 	if root == nil {
 		return nil, false, err
 	}
+	consts := collectGoStringConsts(root)
 	var calls []HTTPCall
 	symbol := func(n ast.Expr) string {
 		if _, ok := n.(*ast.FuncLit); ok {
@@ -179,11 +265,8 @@ func goHTTPCalls(file string, src []byte) ([]HTTPCall, bool, error) {
 		return string(src[set.Position(n.Pos()).Offset:set.Position(n.End()).Offset])
 	}
 	literal := func(n ast.Expr) string {
-		if v, ok := n.(*ast.BasicLit); ok && v.Kind == token.STRING {
-			raw, _ := strconv.Unquote(v.Value)
-			return raw
-		}
-		return ""
+		raw, _ := goStringLiteral(n, consts)
+		return raw
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -219,6 +302,13 @@ func goHTTPCalls(file string, src []byte) ([]HTTPCall, bool, error) {
 					}
 				}
 			}
+		case len(call.Args) == 2 && goChiMethod(fn.Sel.Name) != "":
+			p := literal(call.Args[0])
+			if !strings.HasPrefix(p, "/") {
+				return true
+			}
+			c.Method = goChiMethod(fn.Sel.Name)
+			c.Path = p
 		default:
 			return true
 		}

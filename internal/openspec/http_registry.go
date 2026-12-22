@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -121,7 +122,9 @@ func BuildHTTPRegistry(ctx context.Context, dir, snapshot string) (HTTPRegistry,
 			continue
 		}
 		if c.Path == "" || !langast.HTTPMethod(c.Method) {
-			reg.Dynamic = append(reg.Dynamic, c)
+			if !langast.HTTPTestFile(c.Source.File) && !isServiceWorkerAsset(c.Source.File) {
+				reg.Dynamic = append(reg.Dynamic, c)
+			}
 		} else if c.Server {
 			r := ensure(c.Method, c.Path)
 			r.Registrations = append(r.Registrations, c)
@@ -162,6 +165,10 @@ func BuildHTTPRegistry(ctx context.Context, dir, snapshot string) (HTTPRegistry,
 	return reg, nil
 }
 
+func isServiceWorkerAsset(file string) bool {
+	return path.Base(file) == "sw.js" || strings.HasPrefix(file, "web/public/")
+}
+
 func enrichHTTPSource(src *langast.HTTPSource, arch Architecture) {
 	for _, h := range ResolvePathHints(arch, []string{src.File}) {
 		src.Components = append(src.Components, h.Component)
@@ -192,6 +199,9 @@ func attachHTTPClients(reg *HTTPRegistry, calls []langast.HTTPCall) {
 			}
 		}
 		if match == nil {
+			if langast.HTTPTestFile(c.Source.File) {
+				continue
+			}
 			key := routeKey(c.Method, c.Path)
 			if unmatched[key] == nil {
 				unmatched[key] = newHTTPRoute(c.Method, c.Path)

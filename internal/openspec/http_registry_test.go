@@ -119,3 +119,41 @@ func TestHTTPRegistrySnapshotScaleAndHead(t *testing.T) {
 		t.Fatal(total, matched)
 	}
 }
+
+func TestHTTPRegistrySkipsSyntheticTestRoutesAndNoiseDynamicCalls(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFiles(t, dir, map[string]string{
+		"internal/desk/routes.go": `package desk
+func register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/items", handleItems)
+}
+`,
+		"web/test/remote-auth-capabilities.test.ts": `test("synthetic admin probe", async () => {
+	await deskFetch("/api/admin/action")
+	await deskFetch("/api/items")
+	await fetch(dynamicUrl)
+})
+`,
+		"web/public/sw.js": `self.addEventListener("fetch", (event) => {
+	event.respondWith(fetch(event.request))
+})
+`,
+	})
+	reg, err := BuildHTTPRegistry(t.Context(), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Dynamic) != 0 {
+		t.Fatalf("expected no dynamic calls from test files or sw.js, got %+v", reg.Dynamic)
+	}
+	if len(reg.Routes) != 1 {
+		t.Fatalf("expected only registered server route, got %+v", reg.Routes)
+	}
+	r := reg.Routes[0]
+	if r.Method != "GET" || r.Path != "/api/items" || r.Status == "client_only" {
+		t.Fatalf("unexpected route %+v", r)
+	}
+	if len(r.Tests) != 1 || r.Tests[0].File != "web/test/remote-auth-capabilities.test.ts" {
+		t.Fatalf("expected test call attached to real server route, got %+v", r.Tests)
+	}
+}
