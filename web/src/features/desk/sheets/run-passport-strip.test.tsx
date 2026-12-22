@@ -520,4 +520,60 @@ describe("Multi-part result coherence and part switcher (VRN-961)", () => {
       env.cleanup();
     }
   });
+
+  it("never falls back to another part's fact_sheet on explicit selection (VRN-969 Q3)", () => {
+    const entity = { ...makeResultEntity(), history: [], parts: [] };
+    const r1Sha = "a".repeat(40);
+    const r2Sha = "b".repeat(40);
+    const r1NoSheet = { id: 11, key: "R1", commits: { repo: r1Sha } };
+    const r1WithSheet = { ...r1NoSheet, fact_sheet: { summary: { unwired_exports: 1 } } };
+    const r2WithSheet = { id: 12, key: "R2", commits: { repo: r2Sha }, fact_sheet: { summary: { unwired_exports: 8 } } };
+
+    // Explicit R1 without fact_sheet must return null even when R2 has one.
+    expect(
+      extractEntityFactSheet(entity, {
+        requestId: 11, partKey: "R1", commitSha: r1Sha,
+        rawTask: { history: [r1NoSheet, r2WithSheet], parts: [] },
+      }),
+    ).toBeNull();
+
+    // Explicit R1 with its own fact_sheet returns R1's sheet (1, not R2's 8).
+    expect(
+      extractEntityFactSheet(entity, {
+        requestId: 11, partKey: "R1", commitSha: r1Sha,
+        rawTask: { history: [r1WithSheet, r2WithSheet], parts: [] },
+      })?.summary?.unwired_exports,
+    ).toBe(1);
+
+    // R1 missing in rawHistory but present in rawParts must match R1 in rawParts, not R2 in rawHistory.
+    expect(
+      extractEntityFactSheet(entity, {
+        requestId: 11, partKey: "R1", commitSha: r1Sha,
+        rawTask: {
+          history: [r1NoSheet, r2WithSheet],
+          parts: [{ key: "R1", request: 11, fact_sheet: { summary: { unwired_exports: 2 } } }],
+        },
+      })?.summary?.unwired_exports,
+    ).toBe(2);
+
+    // SHA collision with a different partKey must not leak R2's sheet to R1.
+    expect(
+      extractEntityFactSheet(entity, {
+        partKey: "R1", commitSha: r2Sha,
+        rawTask: { history: [r2WithSheet] },
+      }),
+    ).toBeNull();
+
+    // Without an explicit target, fallback still picks the latest non-plan sheet.
+    expect(
+      extractEntityFactSheet(entity, {
+        rawTask: {
+          history: [
+            { id: 13, key: "plan", fact_sheet: { summary: { unwired_exports: 99 } } },
+            r2WithSheet,
+          ],
+        },
+      })?.summary?.unwired_exports,
+    ).toBe(8);
+  });
 });
