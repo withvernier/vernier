@@ -1,11 +1,16 @@
 package coordination_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/desk/orchestration/coordination"
 )
@@ -296,5 +301,253 @@ func assertLocalFileContent(t *testing.T, dir, rel, want string) {
 	}
 	if string(data) != want {
 		t.Fatalf("%s content = %q, want %q", rel, string(data), want)
+	}
+}
+
+func TestRevertAutoMergeGitCleanupOnContextCancel(t *testing.T) {
+	t.Run("cancels_context_between_revert_no_commit_and_commit", func(t *testing.T) {
+		r, pre, merged, headBefore := newRangeRevertRepo(t)
+		r.write("keep.tmp", "keep-untracked")
+
+		tmp := t.TempDir()
+		marker := filepath.Join(tmp, "commit-reached")
+		stagedSnap := filepath.Join(tmp, "staged-status")
+		installGitShim(t, fmt.Sprintf(`
+if [ "$subcmd" = "commit" ]; then
+  "$REAL_GIT" -C %q status --porcelain --untracked-files=no > %q
+  : > %q
+  mv %q %q
+  exec sleep 30
+fi
+`, r.dir, stagedSnap, marker+".tmp", marker+".tmp", marker))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stopWatcher := cancelOnMarkerFile(t, marker, cancel)
+
+		_, err := coordination.RevertAutoMergeGit(ctx, r.repo(), headBefore, pre, merged)
+		stopWatcher()
+
+		if err == nil {
+			t.Fatal("expected error when context is canceled between revert --no-commit and commit")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled error, got: %v", err)
+		}
+		snapBytes, readErr := os.ReadFile(stagedSnap)
+		if readErr != nil {
+			t.Fatalf("read staged snapshot: %v", readErr)
+		}
+		snap := string(snapBytes)
+		if !strings.Contains(snap, "D  a") || !strings.Contains(snap, "D  b") {
+			t.Fatalf("expected staged deletions before cancel, got %q", snap)
+		}
+		assertCleanRepoAfterFailedRevert(t, r, headBefore, "keep.tmp", "keep-untracked")
+		assertLocalFileContent(t, r.dir, "a", "A")
+		assertLocalFileContent(t, r.dir, "b", "B")
+	})
+
+	t.Run("single_commit_revert_conflict_cleans_up_under_canceled_context", func(t *testing.T) {
+		r := newUndoTestRepo(t)
+		r.write("base", "base")
+		pre := r.commit("base")
+		r.write("a", "A")
+		merged := r.commit("A")
+		r.write("a", "C")
+		headBefore := r.commit("C")
+		r.write("keep.tmp", "keep-untracked")
+
+		marker := filepath.Join(t.TempDir(), "conflict-reached")
+		installGitShim(t, fmt.Sprintf(`
+if [ "$subcmd" = "revert" ]; then
+  is_abort=0
+  for arg in "$@"; do
+    if [ "$arg" = "--abort" ]; then
+      is_abort=1
+      break
+    fi
+  done
+  if [ "$is_abort" -eq 0 ]; then
+    set +e
+    "$REAL_GIT" "$@"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+      : > %q
+      mv %q %q
+      exec sleep 30
+    fi
+    exit 0
+  fi
+fi
+`, marker+".tmp", marker+".tmp", marker))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stopWatcher := cancelOnMarkerFile(t, marker, cancel)
+
+		_, err := coordination.RevertAutoMergeGit(ctx, r.repo(), headBefore, pre, merged)
+		stopWatcher()
+
+		if err == nil {
+			t.Fatal("expected error on conflicting single-commit revert")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled error, got: %v", err)
+		}
+		assertCleanRepoAfterFailedRevert(t, r, headBefore, "keep.tmp", "keep-untracked")
+		assertLocalFileContent(t, r.dir, "a", "C")
+	})
+}
+
+func TestRevertAutoMergeGitCleanupFallbacksAndErrors(t *testing.T) {
+	t.Run("resets_staged_changes_via_reset_merge_when_revert_head_missing", func(t *testing.T) {
+		r, pre, merged, headBefore := newRangeRevertRepo(t)
+		r.write("keep.tmp", "keep-untracked")
+
+		installGitShim(t, fmt.Sprintf(`
+if [ "$subcmd" = "commit" ]; then
+  rm -f %q %q %q
+  echo "simulated commit failure without REVERT_HEAD" >&2
+  exit 1
+fi
+`, filepath.Join(r.dir, ".git", "REVERT_HEAD"), filepath.Join(r.dir, ".git", "MERGE_MSG"), filepath.Join(r.dir, ".git", "AUTO_MERGE")))
+
+		if _, err := coordination.RevertAutoMergeGit(t.Context(), r.repo(), headBefore, pre, merged); err == nil {
+			t.Fatal("expected error on simulated commit failure")
+		}
+		assertCleanRepoAfterFailedRevert(t, r, headBefore, "keep.tmp", "keep-untracked")
+		assertLocalFileContent(t, r.dir, "a", "A")
+		assertLocalFileContent(t, r.dir, "b", "B")
+	})
+
+	t.Run("reports_cleanup_error_when_revert_abort_fails", func(t *testing.T) {
+		r, pre, merged, headBefore := newRangeRevertRepo(t)
+
+		installGitShim(t, `
+if [ "$subcmd" = "commit" ]; then
+  echo "simulated commit failure" >&2
+  exit 1
+fi
+if [ "$subcmd" = "revert" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--abort" ]; then
+      echo "simulated abort failure" >&2
+      exit 1
+    fi
+  done
+fi
+`)
+
+		_, err := coordination.RevertAutoMergeGit(t.Context(), r.repo(), headBefore, pre, merged)
+		if err == nil {
+			t.Fatal("expected error when commit and revert --abort both fail")
+		}
+		if !strings.Contains(err.Error(), "ручное восстановление") {
+			t.Fatalf("expected manual recovery notice in error, got: %v", err)
+		}
+		if !strings.Contains(err.Error(), "simulated abort failure") {
+			t.Fatalf("expected abort failure details in error, got: %v", err)
+		}
+		if head := r.git("rev-parse", "HEAD"); head != headBefore {
+			t.Fatalf("HEAD changed to %q, want %q", head, headBefore)
+		}
+	})
+}
+
+func newRangeRevertRepo(t *testing.T) (r *undoTestRepo, pre, merged, headBefore string) {
+	t.Helper()
+	r = newUndoTestRepo(t)
+	r.write("base", "base")
+	pre = r.commit("base")
+	r.write("a", "A")
+	r.commit("A")
+	r.write("b", "B")
+	merged = r.commit("B")
+	r.write("c", "C")
+	headBefore = r.commit("C")
+	return r, pre, merged, headBefore
+}
+
+func installGitShim(t *testing.T, hook string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("look up git: %v", err)
+	}
+	shimDir := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+REAL_GIT=%q
+subcmd=""
+next_is_optval=0
+for arg in "$@"; do
+  if [ "$next_is_optval" -eq 1 ]; then
+    next_is_optval=0
+    continue
+  fi
+  case "$arg" in
+    -C|-c) next_is_optval=1 ;;
+    -*) ;;
+    *) subcmd="$arg"; break ;;
+  esac
+done
+%s
+exec "$REAL_GIT" "$@"
+`, realGit, hook)
+	shimPath := filepath.Join(shimDir, "git")
+	if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func cancelOnMarkerFile(t *testing.T, marker string, cancel context.CancelFunc) func() {
+	t.Helper()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
+}
+
+func assertCleanRepoAfterFailedRevert(t *testing.T, r *undoTestRepo, wantHead, untrackedRel, untrackedWant string) {
+	t.Helper()
+	if head := r.git("rev-parse", "HEAD"); head != wantHead {
+		t.Fatalf("HEAD changed to %q, want %q", head, wantHead)
+	}
+	if status := r.git("status", "--porcelain", "--untracked-files=no"); status != "" {
+		t.Fatalf("expected clean tracked status after failed revert, got %q", status)
+	}
+	if staged := r.git("diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("expected empty index after failed revert, got %q", staged)
+	}
+	if fullStatus := r.git("status", "--porcelain"); fullStatus != "?? "+untrackedRel {
+		t.Fatalf("status --porcelain = %q, want %q", fullStatus, "?? "+untrackedRel)
+	}
+	assertLocalFileContent(t, r.dir, untrackedRel, untrackedWant)
+	active, err := r.repo().CheckoutTarget(t.Context())
+	if err != nil {
+		t.Fatalf("CheckoutTarget after failed revert failed: %v", err)
+	}
+	if !active {
+		t.Fatal("expected CheckoutTarget to report active target branch")
 	}
 }

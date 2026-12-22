@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -228,16 +231,27 @@ func sanitizeRevertGitIdentity(raw string) string {
 	return strings.TrimSpace(clean)
 }
 
+type revertGitRunner func(context.Context, ...string) ([]byte, error)
+
+const revertCleanupTimeout = 5 * time.Second
+
 func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, preMergeSHA, mergedSHA string) (string, error) {
 	checkout, err := repo.CheckoutTarget(ctx)
 	if err != nil {
 		return "", err
 	}
 	gitEnv := revertGitAuthorEnv(ctx)
-	runGit := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo.Path}, args...)...)
+	runGitCtx := func(cmdCtx context.Context, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(cmdCtx, "git", append([]string{"-C", repo.Path}, args...)...)
 		cmd.Env = gitEnv
-		return cmd.CombinedOutput()
+		out, runErr := cmd.CombinedOutput()
+		if runErr != nil && cmdCtx.Err() != nil && !errors.Is(runErr, cmdCtx.Err()) {
+			return out, fmt.Errorf("%w: %w", cmdCtx.Err(), runErr)
+		}
+		return out, runErr
+	}
+	runGit := func(args ...string) ([]byte, error) {
+		return runGitCtx(ctx, args...)
 	}
 	if checkout {
 		if err := checkUntrackedRevertCollisions(runGit, head, preMergeSHA, mergedSHA); err != nil {
@@ -260,7 +274,7 @@ func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, pre
 	if out, err := runGit("merge-base", "--is-ancestor", mergedSHA, head); err != nil {
 		return "", fmt.Errorf("откат отменён: %s не является предком текущей вершины %s (%s)", shortSHA(mergedSHA), shortSHA(head), strings.TrimSpace(string(out)))
 	}
-	if err := revertAutoMergeRange(runGit, preMergeSHA, mergedSHA); err != nil {
+	if err := revertAutoMergeRange(ctx, runGitCtx, preMergeSHA, mergedSHA); err != nil {
 		return "", err
 	}
 	revertSHA, err := repo.Head(ctx, repo.Branch)
@@ -333,7 +347,8 @@ func collectRevertAffectedPaths(
 	return out, nil
 }
 
-func revertAutoMergeRange(runGit func(...string) ([]byte, error), preMergeSHA, mergedSHA string) error {
+func revertAutoMergeRange(ctx context.Context, runGitCtx revertGitRunner, preMergeSHA, mergedSHA string) error {
+	runGit := func(args ...string) ([]byte, error) { return runGitCtx(ctx, args...) }
 	if out, err := runGit("merge-base", "--is-ancestor", preMergeSHA, mergedSHA); err != nil {
 		return fmt.Errorf("откат отменён: %s не является предком %s (%s)", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
 	}
@@ -353,7 +368,7 @@ func revertAutoMergeRange(runGit func(...string) ([]byte, error), preMergeSHA, m
 		"-c", "user.email=vrn-desk@local",
 	}
 	if len(commits) == 1 {
-		return revertSingleCommit(runGit, baseArgs, preMergeSHA, mergedSHA)
+		return revertSingleCommit(ctx, runGitCtx, baseArgs, preMergeSHA, mergedSHA)
 	}
 	mergesOut, err := runGit("rev-list", "--merges", preMergeSHA+".."+mergedSHA)
 	if err != nil {
@@ -364,18 +379,19 @@ func revertAutoMergeRange(runGit func(...string) ([]byte, error), preMergeSHA, m
 	}
 	rangeSpec := preMergeSHA + ".." + mergedSHA
 	if out, err := runGit(append(slices.Clone(baseArgs), "revert", "--no-commit", rangeSpec)...); err != nil {
-		_, _ = runGit("revert", "--abort")
-		return fmt.Errorf("git revert диапазона %s..%s не выполнен: %s", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
+		cleanupErr := cleanupFailedRevert(ctx, runGitCtx)
+		return formatRevertFailure(fmt.Sprintf("git revert диапазона %s..%s не выполнен", shortSHA(preMergeSHA), shortSHA(mergedSHA)), out, err, cleanupErr)
 	}
 	msg := fmt.Sprintf("Revert auto-merge %s..%s", shortSHA(preMergeSHA), shortSHA(mergedSHA))
 	if out, err := runGit(append(slices.Clone(baseArgs), "commit", "--no-edit", "-m", msg)...); err != nil {
-		_, _ = runGit("revert", "--abort")
-		return fmt.Errorf("не удалось зафиксировать откат %s..%s: %s", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
+		cleanupErr := cleanupFailedRevert(ctx, runGitCtx)
+		return formatRevertFailure(fmt.Sprintf("не удалось зафиксировать откат %s..%s", shortSHA(preMergeSHA), shortSHA(mergedSHA)), out, err, cleanupErr)
 	}
 	return nil
 }
 
-func revertSingleCommit(runGit func(...string) ([]byte, error), baseArgs []string, preMergeSHA, mergedSHA string) error {
+func revertSingleCommit(ctx context.Context, runGitCtx revertGitRunner, baseArgs []string, preMergeSHA, mergedSHA string) error {
+	runGit := func(args ...string) ([]byte, error) { return runGitCtx(ctx, args...) }
 	pOut, err := runGit("rev-list", "--parents", "-n", "1", mergedSHA)
 	if err != nil {
 		return errors.New("не удалось прочитать родителей коммита для revert")
@@ -389,10 +405,75 @@ func revertSingleCommit(runGit func(...string) ([]byte, error), baseArgs []strin
 		args = append(args, "-m", "1")
 	}
 	if out, err := runGit(append(args, mergedSHA)...); err != nil {
-		_, _ = runGit("revert", "--abort")
-		return fmt.Errorf("git revert не выполнен: %s", strings.TrimSpace(string(out)))
+		cleanupErr := cleanupFailedRevert(ctx, runGitCtx)
+		return formatRevertFailure("git revert не выполнен", out, err, cleanupErr)
 	}
 	return nil
+}
+
+// cleanupFailedRevert aborts an in-progress revert under a bounded context detached from caller cancellation.
+func cleanupFailedRevert(ctx context.Context, runGitCtx revertGitRunner) error {
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertCleanupTimeout)
+	defer cancel()
+	safeGit := func(args ...string) ([]byte, error) {
+		return runGitCtx(abortCtx, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...)
+	}
+	abortOut, abortErr := safeGit("revert", "--abort")
+	gitDirOut, gitDirErr := safeGit("rev-parse", "--absolute-git-dir")
+	gitDir := strings.TrimSpace(string(gitDirOut))
+	if abortErr != nil && (gitDirErr != nil || hasPendingRevertState(gitDir)) {
+		return formatRevertFailure("не удалось очистить незавершённый git revert, требуется ручное восстановление", abortOut, abortErr, nil)
+	}
+	statusOut, statusErr := safeGit("status", "--porcelain=v1", "--untracked-files=no")
+	if statusErr != nil {
+		return formatRevertFailure("не удалось проверить состояние Git после отката, требуется ручное восстановление", statusOut, statusErr, nil)
+	}
+	if strings.TrimSpace(string(statusOut)) != "" {
+		if resetOut, resetErr := safeGit("reset", "--merge", "HEAD"); resetErr != nil {
+			resetFail := formatRevertFailure("не удалось сбросить индекс после отката (reset --merge), требуется ручное восстановление", resetOut, resetErr, nil)
+			if abortErr != nil {
+				return fmt.Errorf("%w; abort: %w", resetFail, abortErr)
+			}
+			return resetFail
+		}
+		verifyOut, verifyErr := safeGit("status", "--porcelain=v1", "--untracked-files=no")
+		if verifyErr != nil {
+			return formatRevertFailure("не удалось повторно проверить состояние Git после очистки, требуется ручное восстановление", verifyOut, verifyErr, nil)
+		}
+		if strings.TrimSpace(string(verifyOut)) != "" {
+			return fmt.Errorf("после очистки отката в Git остались незафиксированные изменения, требуется ручное восстановление: %s", strings.TrimSpace(string(verifyOut)))
+		}
+	}
+	if gitDirErr != nil || hasPendingRevertState(gitDir) {
+		return errors.New("после очистки отката остались служебные файлы revert, требуется ручное восстановление")
+	}
+	return nil
+}
+
+func hasPendingRevertState(gitDir string) bool {
+	if gitDir == "" {
+		return true
+	}
+	for _, name := range []string{"REVERT_HEAD", "sequencer", "index.lock"} {
+		if _, err := os.Lstat(filepath.Join(gitDir, name)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatRevertFailure(prefix string, out []byte, err, cleanupErr error) error {
+	detail := strings.TrimSpace(string(out))
+	var baseErr error
+	if detail != "" {
+		baseErr = fmt.Errorf("%s: %s (%w)", prefix, detail, err)
+	} else {
+		baseErr = fmt.Errorf("%s: %w", prefix, err)
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("%w; %w", baseErr, cleanupErr)
+	}
+	return baseErr
 }
 
 func parsePorcelainUntracked(raw []byte) []string {
