@@ -304,9 +304,6 @@ func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, o
 	}
 }
 
-// Keep cursor.go helper referenced while PendingClosed is updated atomically with Pending.
-var _ = markPendingClosedTasks
-
 func hydrateClosedTrackedTasks(ctx context.Context, c *deskclient.Client, s *deskclient.State, scope string) []string {
 	pos := readPositionSnapshot(scope)
 	present := make(map[string]bool, len(s.Data.Tasks))

@@ -43,16 +43,6 @@ func readPositionSnapshot(scope string) Position {
 	return p
 }
 
-func markPendingClosedTasks(scope string, keys []string) {
-	if len(keys) == 0 {
-		return
-	}
-	_ = UpdatePosition(scope, func(p *Position) (bool, error) {
-		p.PendingClosed = keys
-		return true, nil
-	})
-}
-
 func (p Position) latestRevision() int64 {
 	rev := max(p.Acked.Rev, p.Pending.Rev)
 	if p.Page != nil {
