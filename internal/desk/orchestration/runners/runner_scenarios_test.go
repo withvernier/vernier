@@ -57,7 +57,7 @@ func TestRunnerPresetHeadlessArgs(t *testing.T) {
 		{
 			preset:   "codex",
 			wantBin:  "/usr/local/bin/codex",
-			wantArgs: []string{"exec", "--full-auto", "--", prompt},
+			wantArgs: []string{"--sandbox", "workspace-write", "exec", "--", prompt},
 		},
 		{
 			preset:   "claude",

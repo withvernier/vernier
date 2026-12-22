@@ -197,7 +197,7 @@ func TestChiefCompactionAndResumeArgs(t *testing.T) {
 	if !slices.Contains(claudeArgs, "--resume") || !slices.Contains(claudeArgs, "sess-2") {
 		t.Fatalf("claude resume args missing --resume: %v", claudeArgs)
 	}
-	if len(codexArgs) < 2 || codexArgs[0] != "exec" || codexArgs[1] != "resume" || !slices.Contains(codexArgs, "thr-3") {
+	if !slices.Equal(codexArgs, []string{"--sandbox", "workspace-write", "exec", "resume", "--json", "thr-3", "-"}) {
 		t.Fatalf("codex resume args missing exec resume: %v", codexArgs)
 	}
 	ephClaude := PrepareChiefProfile(presets["claude"], true)
