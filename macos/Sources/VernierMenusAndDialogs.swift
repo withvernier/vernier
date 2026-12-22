@@ -431,7 +431,7 @@ extension VernierAppDelegate {
         self.recentReposMenu = recentSub
         rebuildRecentReposMenu(locale: locale)
         fileMenu.addItem(recentItem)
-        let connectItem = fileMenu.addCommand(t("menu.file.connectServer"), symbol: "network", action: #selector(menuConnectToServer), key: "K")
+        let connectItem = fileMenu.addCommand(t("menu.file.connectServer"), symbol: "network", action: #selector(menuConnectToServer), key: "k")
         connectItem.keyEquivalentModifierMask = [.command, .shift]
         connectItem.target = self
         let remoteItem = NSMenuItem(title: t("menu.file.remoteServers"), action: nil, keyEquivalent: "")

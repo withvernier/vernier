@@ -33,9 +33,7 @@ extension VernierAppDelegate {
         menu.addItem(makeActionMenuItem(t("status.action.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
 
         menu.addItem(.separator())
-        if !isRemoteActive {
-            menu.addItem(makeActionMenuItem(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
-        }
+        menu.addItem(makeActionMenuItem(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
         menu.addItem(makeActionMenuItem(t("menu.file.newWindow"), symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n"))
         menu.addItem(makeActionMenuItem(t("menu.file.connectServer"), symbol: "network", action: #selector(menuConnectToServer), key: "k", mods: [.command, .shift]))
         if !isRemoteActive {
@@ -54,7 +52,7 @@ extension VernierAppDelegate {
     @objc func menuOpenRemoteProfile(_ sender: NSMenuItem) {
         guard let rawID = sender.representedObject as? String,
               let id = UUID(uuidString: rawID),
-              let profile = VernierSettingsStore.shared.remoteProfile(id: id) else {
+              let profile = windowRegistry.settings.remoteProfile(id: id) else {
             return
         }
         _ = windowRegistry.openOrFocusRemote(profile: profile, projectID: profile.lastProjectID, closeDemoIfPresent: true)
@@ -66,8 +64,19 @@ extension VernierAppDelegate {
               let id = UUID(uuidString: rawID) else {
             return
         }
-        VernierSettingsStore.shared.removeRemoteProfile(id: id)
-        try? VernierKeychain.shared.deleteToken(for: id)
+        removeRemoteProfile(id: id)
+    }
+
+    func removeRemoteProfile(id: UUID, secretStore: VernierSecretStore = VernierKeychain.shared) {
+        windowRegistry.closeRemoteWindows(forProfileID: id)
+        windowRegistry.settings.removeRemoteProfile(id: id)
+        do {
+            try secretStore.deleteToken(for: id)
+        } catch {
+            VernierLog.app.error(
+                "Failed to delete remote token from Keychain: \(error.localizedDescription, privacy: .public)"
+            )
+        }
         rebuildRemoteServersMenu()
         rebuildStatusBarMenu()
     }
@@ -83,7 +92,7 @@ extension VernierAppDelegate {
         guard let menu = remoteServersMenu else { return }
         menu.removeAllItems()
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
-        let profiles = VernierSettingsStore.shared.remoteServerProfiles
+        let profiles = windowRegistry.settings.remoteServerProfiles
 
         if profiles.isEmpty {
             let empty = NSMenuItem(title: t("menu.file.noRemoteServers"), action: nil, keyEquivalent: "")
@@ -233,14 +242,35 @@ extension VernierAppDelegate {
                 allowInsecureHTTP: allowHTTP,
                 lastProjectID: projectID
             )
-            VernierSettingsStore.shared.upsertRemoteProfile(profile)
             let rawToken = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if authMode == .bearerToken, !rawToken.isEmpty {
-                try? VernierKeychain.shared.saveToken(rawToken, for: profile.id)
+                do {
+                    try VernierKeychain.shared.saveToken(rawToken, for: profile.id)
+                } catch {
+                    VernierLog.app.error(
+                        "Failed to save remote token to Keychain: \(error.localizedDescription, privacy: .public)"
+                    )
+                    self.presentKeychainSaveFailureAlert(profile: profile, error: error, over: hostWindow)
+                    return
+                }
             }
+            self.windowRegistry.settings.upsertRemoteProfile(profile)
             self.rebuildRemoteServersMenu()
             _ = self.windowRegistry.openOrFocusRemote(profile: profile, projectID: projectID, closeDemoIfPresent: true)
         }
+    }
+
+    private func presentKeychainSaveFailureAlert(
+        profile: RemoteServerProfile,
+        error: Error,
+        over hostWindow: NSWindow?
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Failed to Save Access Token"
+        alert.informativeText = "Could not save the access token for \(profile.hostDisplay) in macOS Keychain: \(error.localizedDescription)"
+        alert.addButton(withTitle: VernierL10n.t("common.ok"))
+        presentAlert(alert, over: hostWindow)
     }
 
     private func makeRemoteDialogCaption(_ key: String) -> NSTextField {

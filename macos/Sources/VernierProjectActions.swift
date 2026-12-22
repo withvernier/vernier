@@ -45,7 +45,7 @@ extension VernierAppDelegate: NSMenuItemValidation {
             return projectWindow.isDeskReadyForNativeCommands
         case #selector(copyTaskLink):
             return projectWindow?.canAcceptDeskAutomation == true && projectWindow?.automationOrigin != nil
-        case #selector(menuRebuildAndRelaunch), #selector(menuInstallCLI), #selector(menuChooseRepository):
+        case #selector(menuRebuildAndRelaunch), #selector(menuInstallCLI):
             return activeController?.isRemote != true
         case #selector(menuRestartServer):
             return activeController != nil && activeController?.isRemote != true

@@ -23,6 +23,7 @@ final class VernierSettingsStore: @unchecked Sendable {
     }
 
     let defaults: UserDefaults
+    private let profileLock = NSLock()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -89,57 +90,81 @@ final class VernierSettingsStore: @unchecked Sendable {
             return try? JSONDecoder().decode([DeskTarget].self, from: data)
         }
         set {
-            if let newValue, let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: Key.openTargets)
-            } else {
+            guard let newValue else {
                 defaults.removeObject(forKey: Key.openTargets)
+                return
             }
+            do {
+                let data = try JSONEncoder().encode(newValue)
+                defaults.set(data, forKey: Key.openTargets)
+            } catch {
+                VernierLog.app.error("Failed to encode openTargets: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func loadRemoteServerProfilesLocked() -> [RemoteServerProfile] {
+        if let data = defaults.data(forKey: Key.remoteServerProfiles),
+           let decoded = try? JSONDecoder().decode([RemoteServerProfile].self, from: data) {
+            return decoded
+        }
+        if !defaults.bool(forKey: Key.migratedLegacyExternalURL),
+           let rawURL = savedExternalURLRaw?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawURL.isEmpty,
+           let url = DeskProcessHelpers.validatedHTTPURL(rawURL) {
+            let migrated = [RemoteServerProfile.migratedFromLegacyExternalURL(url)]
+            saveRemoteServerProfilesLocked(migrated)
+            return migrated
+        }
+        return []
+    }
+
+    private func saveRemoteServerProfilesLocked(_ profiles: [RemoteServerProfile]) {
+        defaults.set(true, forKey: Key.migratedLegacyExternalURL)
+        do {
+            let encoded = try JSONEncoder().encode(profiles)
+            defaults.set(encoded, forKey: Key.remoteServerProfiles)
+        } catch {
+            VernierLog.app.error("Failed to encode remoteServerProfiles: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     var remoteServerProfiles: [RemoteServerProfile] {
         get {
-            if let data = defaults.data(forKey: Key.remoteServerProfiles),
-               let decoded = try? JSONDecoder().decode([RemoteServerProfile].self, from: data) {
-                return decoded
-            }
-            if !defaults.bool(forKey: Key.migratedLegacyExternalURL),
-               let rawURL = savedExternalURLRaw?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawURL.isEmpty,
-               let url = DeskProcessHelpers.validatedHTTPURL(rawURL) {
-                let migrated = [RemoteServerProfile.migratedFromLegacyExternalURL(url)]
-                defaults.set(true, forKey: Key.migratedLegacyExternalURL)
-                if let encoded = try? JSONEncoder().encode(migrated) {
-                    defaults.set(encoded, forKey: Key.remoteServerProfiles)
-                }
-                return migrated
-            }
-            return []
+            profileLock.lock()
+            defer { profileLock.unlock() }
+            return loadRemoteServerProfilesLocked()
         }
         set {
-            defaults.set(true, forKey: Key.migratedLegacyExternalURL)
-            if let encoded = try? JSONEncoder().encode(newValue) {
-                defaults.set(encoded, forKey: Key.remoteServerProfiles)
-            }
+            profileLock.lock()
+            defer { profileLock.unlock() }
+            saveRemoteServerProfilesLocked(newValue)
         }
     }
 
     func remoteProfile(id: UUID) -> RemoteServerProfile? {
-        remoteServerProfiles.first { $0.id == id }
+        profileLock.lock()
+        defer { profileLock.unlock() }
+        return loadRemoteServerProfilesLocked().first { $0.id == id }
     }
 
     func upsertRemoteProfile(_ profile: RemoteServerProfile) {
-        var list = remoteServerProfiles
+        profileLock.lock()
+        defer { profileLock.unlock() }
+        var list = loadRemoteServerProfilesLocked()
         if let index = list.firstIndex(where: { $0.id == profile.id }) {
             list[index] = profile
         } else {
             list.append(profile)
         }
-        remoteServerProfiles = list
+        saveRemoteServerProfilesLocked(list)
     }
 
     func removeRemoteProfile(id: UUID) {
-        remoteServerProfiles = remoteServerProfiles.filter { $0.id != id }
+        profileLock.lock()
+        defer { profileLock.unlock() }
+        let filtered = loadRemoteServerProfilesLocked().filter { $0.id != id }
+        saveRemoteServerProfilesLocked(filtered)
     }
 
     var notificationsEnabled: Bool {

@@ -17,7 +17,7 @@ struct RemoteSessionCookie: Equatable, Sendable {
 enum RemoteAuthCallbackResult: Equatable, Sendable {
     case sessionCookie(name: String, value: String)
     case bearerToken(String)
-    case authorizationCode(code: String, state: String?)
+    case authorizationCode(code: String, state: String?, provider: String)
     case completed
     case failed(String)
 }
@@ -185,7 +185,10 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
         return parts.url
     }
 
-    nonisolated static func parseCallbackURL(_ url: URL) -> RemoteAuthCallbackResult {
+    nonisolated static func parseCallbackURL(
+        _ url: URL,
+        provider: String = defaultOAuthProvider
+    ) -> RemoteAuthCallbackResult {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.scheme?.lowercased() == callbackScheme,
               parts.host?.lowercased() == "auth-callback" else {
@@ -209,7 +212,10 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
             return .bearerToken(token)
         }
         if let code = params["code"], !code.isEmpty {
-            return .authorizationCode(code: code, state: params["state"])
+            let resolvedProvider = sanitizeProviderID(params["provider"])
+                ?? sanitizeProviderID(provider)
+                ?? defaultOAuthProvider
+            return .authorizationCode(code: code, state: params["state"], provider: resolvedProvider)
         }
         return .completed
     }
@@ -360,7 +366,7 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
             return .failure(error)
         }
 
-        let parsed = Self.parseCallbackURL(callbackURL)
+        let parsed = Self.parseCallbackURL(callbackURL, provider: selected.id)
         switch parsed {
         case .failed(let detail):
             return .failure(VernierRemoteAuthError.serverError(detail))
@@ -379,6 +385,11 @@ final class VernierRemoteAuthCoordinator: NSObject, ASWebAuthenticationPresentat
         case .authorizationCode, .completed:
             return .success(parsed)
         }
+    }
+
+    func cancelActiveSession() {
+        activeSession?.cancel()
+        activeSession = nil
     }
 
     private func startSession(url: URL) async throws -> URL {

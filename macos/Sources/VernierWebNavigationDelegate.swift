@@ -115,7 +115,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate, WK
     ) {
         let (disposition, credential) = VernierTLSValidator.handleAuthChallenge(
             challenge,
-            profile: remoteProfile,
+            profile: isRemote ? remoteProfile : nil,
             secretStore: secretStore
         )
         completionHandler(disposition, credential)

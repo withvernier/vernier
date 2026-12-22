@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 import WebKit
 
@@ -62,6 +61,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     var automationTasks: [UUID: Task<Void, Never>] = [:]
     var bootTask: Task<Void, Never>?
     var bootGeneration: UInt64 = 0
+    var activeSSOAuthCoordinator: VernierRemoteAuthCoordinator?
     private var onActivate: ((VernierProjectWindowController) -> Void)?
     private var onClose: ((VernierProjectWindowController) -> Void)?
     var didClose = false
@@ -170,14 +170,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
 
     // Deterministic per-repository data store keeps cookies and storage isolated across localhost ports.
     static func isolatedDataStore(forKey key: String) -> WKWebsiteDataStore {
-        let seed = "vernier-window:\(key)"
-        var bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
-        bytes[6] = (bytes[6] & 0x0f) | 0x50
-        bytes[8] = (bytes[8] & 0x3f) | 0x80
-        let uuid = UUID(uuid: (
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-        ))
+        let uuid = RemoteServerProfile.deterministicUUID(seed: "vernier-window:\(key)")
         if #available(macOS 14.0, *) {
             return WKWebsiteDataStore(forIdentifier: uuid)
         }
@@ -386,7 +379,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
 
     func sendNativeCommand(_ cmd: String) {
         focusWindow()
-        guard activeDeskURL != nil, let encoded = appDelegate?.encodeJSJSON(cmd) else { return }
+        guard isDeskReadyForNativeCommands, let encoded = appDelegate?.encodeJSJSON(cmd) else { return }
         webView.evaluateJavaScript("window.__vernierNativeCommand && window.__vernierNativeCommand(\(encoded))")
     }
 
@@ -424,6 +417,8 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         automationTasks.removeAll()
         bootTask?.cancel()
         bootTask = nil
+        activeSSOAuthCoordinator?.cancelActiveSession()
+        activeSSOAuthCoordinator = nil
         return deskManager?.detachOwnedProcessForShutdown()
     }
 
