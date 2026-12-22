@@ -431,6 +431,16 @@ extension VernierAppDelegate {
         self.recentReposMenu = recentSub
         rebuildRecentReposMenu(locale: locale)
         fileMenu.addItem(recentItem)
+        let connectItem = fileMenu.addCommand(t("menu.file.connectServer"), symbol: "network", action: #selector(menuConnectToServer), key: "K")
+        connectItem.keyEquivalentModifierMask = [.command, .shift]
+        connectItem.target = self
+        let remoteItem = NSMenuItem(title: t("menu.file.remoteServers"), action: nil, keyEquivalent: "")
+        let remoteSub = NSMenu(title: t("menu.file.remoteServers"))
+        remoteItem.image = makeMenuSymbol("server.rack")
+        remoteItem.submenu = remoteSub
+        self.remoteServersMenu = remoteSub
+        rebuildRemoteServersMenu(locale: locale)
+        fileMenu.addItem(remoteItem)
         fileMenu.addCommand(t("menu.file.openDemo"), symbol: "play.rectangle", action: #selector(menuOpenDemoMode))
         addMeetingCommands(to: fileMenu, locale: locale)
         fileMenu.addItem(.separator())

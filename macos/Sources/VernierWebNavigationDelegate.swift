@@ -2,6 +2,39 @@ import AppKit
 import Foundation
 import WebKit
 
+enum VernierNavigationPolicy {
+    static func isAllowedMainFramePath(_ rawPath: String, isRemote: Bool) -> Bool {
+        if rawPath.contains("\\") || rawPath.contains("\u{0}") {
+            return false
+        }
+        if rawPath.isEmpty || rawPath == "/" || rawPath == "/index.html" {
+            return true
+        }
+        let segments = rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") || segments.contains(".") {
+            return false
+        }
+        if rawPath.hasPrefix("/p/") {
+            var rest = rawPath.dropFirst(3)
+            if rest.hasSuffix("/") { rest = rest.dropLast() }
+            if rest.isEmpty { return false }
+            if isRemote {
+                return !rest.split(separator: "/", omittingEmptySubsequences: false).contains(where: \.isEmpty)
+            }
+            return !rest.contains("/")
+        }
+        if isRemote {
+            if rawPath == "/login" || rawPath.hasPrefix("/login/") {
+                return true
+            }
+            if rawPath == "/auth" || rawPath.hasPrefix("/auth/") {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 enum VernierDownloadPolicy {
     static let defaultFilename = "vernier-backup.vrnbak"
 
@@ -66,13 +99,20 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate, WK
     // MARK: - WKNavigationDelegate & WKUIDelegate
 
     private func isAllowedDeskMainFramePath(_ rawPath: String) -> Bool {
-        if rawPath.isEmpty || rawPath == "/" || rawPath == "/index.html" {
-            return true
-        }
-        guard rawPath.hasPrefix("/p/") else { return false }
-        var rest = rawPath.dropFirst(3)
-        if rest.hasSuffix("/") { rest = rest.dropLast() }
-        return !rest.isEmpty && !rest.contains("/") && rest != "." && rest != ".."
+        VernierNavigationPolicy.isAllowedMainFramePath(rawPath, isRemote: isRemote)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let (disposition, credential) = VernierTLSValidator.handleAuthChallenge(
+            challenge,
+            profile: remoteProfile,
+            secretStore: secretStore
+        )
+        completionHandler(disposition, credential)
     }
 
     func webView(
@@ -89,7 +129,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate, WK
             let trusted = isTrustedMainFrameOrigin(navigationAction.sourceFrame)
             if VernierDownloadPolicy.shouldAllowDownload(
                 scheme: scheme,
-                isActiveDeskOrigin: isActiveDeskOrigin(url),
+                isActiveDeskOrigin: isTrustedDeskOrigin(url),
                 isTrustedSource: trusted
             ) {
                 decisionHandler(.download)
@@ -103,7 +143,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate, WK
             decisionHandler(.allow)
             return
         }
-        if isActiveDeskOrigin(url) {
+        if isTrustedDeskOrigin(url) {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             if !isMainFrame || isAllowedDeskMainFramePath(url.path) {
                 decisionHandler(.allow)

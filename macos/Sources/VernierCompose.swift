@@ -116,7 +116,7 @@ extension VernierProjectWindowController {
                 arguments = ["command": "search"]
             }
         case .compose(let draft):
-            guard projectDirectory != nil else { return false }
+            guard canAcceptDeskAutomation else { return false }
             if draft.files.isEmpty && draft.title.isEmpty && draft.body.isEmpty {
                 script = Self.commandScript
                 arguments = ["command": "new-task"]
@@ -144,9 +144,15 @@ extension VernierProjectWindowController {
     }
 
     var automationOrigin: String? {
-        guard isDeskReadyForNativeCommands, !isExternal, let url = webView.url,
-              DeskProcessManager.isLoopbackHost(url.host),
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        guard isDeskReadyForNativeCommands, let url = webView.url else { return nil }
+        if isRemote {
+            guard let profile = remoteProfile, profile.isTrustedForAutomation, profile.isTrustedOrigin(url) else {
+                return nil
+            }
+        } else {
+            guard DeskProcessManager.isLoopbackHost(url.host) else { return nil }
+        }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         parts.path = ""
         parts.query = nil
         parts.fragment = nil

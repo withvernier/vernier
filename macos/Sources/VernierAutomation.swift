@@ -62,7 +62,7 @@ extension VernierAppDelegate {
 
     @objc func copyTaskLink() {
         guard let controller = windowRegistry.projectForMenu(keyWindow: NSApp.keyWindow),
-              controller.projectDirectory != nil, let origin = controller.automationOrigin else {
+              controller.canAcceptDeskAutomation, let origin = controller.automationOrigin else {
             NSSound.beep()
             return
         }
@@ -143,7 +143,7 @@ extension VernierAppDelegate {
     }
 
     static func widgetSnapshot(_ controller: VernierProjectWindowController?) -> [String: Any] {
-        guard let controller, controller.projectDirectory != nil else {
+        guard let controller, controller.canAcceptDeskAutomation else {
             return ["active": 0, "pending": 0, "project": "", "task": 0]
         }
         let items = controller.menuPendingItems + controller.menuActiveRunItems

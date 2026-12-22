@@ -41,7 +41,7 @@ struct LiveAgentTarget {
 }
 
 extension VernierAppDelegate {
-    func liveAgentMenu(_ run: MenuQueueItem, project: NotificationWindow, locale: String?) -> NSMenu {
+    func liveAgentMenu(_ run: MenuQueueItem, project: NotificationWindow, locale: String?, isRemote: Bool = false) -> NSMenu {
         let labels = LiveAgentLabels.localized(locale)
         let menu = NSMenu()
         func add(_ title: String, _ symbol: String, _ command: String) {
@@ -53,7 +53,7 @@ extension VernierAppDelegate {
         if LiveAgentCommand.isTask(run.code) {
             add(labels.changes, "plusminus", "live:changes:\(run.code)")
         }
-        if let id = LiveAgentCommand.workspaceID(run) {
+        if !isRemote, let id = LiveAgentCommand.workspaceID(run) {
             menu.addItem(.separator())
             add(labels.editor, "chevron.left.forwardslash.chevron.right", "live:editor:\(id)")
             add("Terminal", "terminal", "live:terminal:\(id)")

@@ -116,8 +116,12 @@ final class VernierAgentPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
             NotificationWindow.baseName(displayName: $0.displayName, menuProjectName: $0.menuProjectName)
         }
         let duplicates = NotificationWindow.duplicateDisplayNames(in: names)
-        let titles = zip(projects, names).map { controller, name in
-            duplicates.contains(name) ? "\(name) (:\(controller.port))" : name
+        let titles = zip(projects, names).map { controller, name -> String in
+            guard duplicates.contains(name) else { return name }
+            if controller.isRemote, let host = controller.remoteProfile?.hostDisplay {
+                return "\(name) · \(host)"
+            }
+            return "\(name) (:\(controller.port))"
         }
         if keys != projectKeys || picker.itemTitles != titles {
             picker.removeAllItems()

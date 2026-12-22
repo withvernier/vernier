@@ -77,8 +77,12 @@ final class VernierSpotlightBridge: SpotlightSource {
     }
 
     var target: VernierProjectWindowController? {
-        guard let controller, registry.controller(forWindow: controller.window) === controller,
-              !controller.isExternal else { return nil }
+        guard let controller, registry.controller(forWindow: controller.window) === controller else {
+            return nil
+        }
+        if controller.isRemote && controller.remoteProfile?.isTrustedForAutomation != true {
+            return nil
+        }
         return controller
     }
 

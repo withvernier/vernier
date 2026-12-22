@@ -98,15 +98,17 @@ private func testParallelNonBlockingProcessShutdown() async throws {
     p1.executableURL = URL(fileURLWithPath: "/bin/sleep")
     p1.arguments = ["30"]
     try p1.run()
-    first.deskManager.childProcess = p1
-    first.deskManager.ownsServer = true
+    let firstDesk = try XCTUnwrap(first.deskManager)
+    firstDesk.childProcess = p1
+    firstDesk.ownsServer = true
 
     let p2 = Process()
     p2.executableURL = URL(fileURLWithPath: "/bin/sh")
     p2.arguments = ["-c", "trap '' TERM; sleep 30"]
     try p2.run()
-    second.deskManager.childProcess = p2
-    second.deskManager.ownsServer = true
+    let secondDesk = try XCTUnwrap(second.deskManager)
+    secondDesk.childProcess = p2
+    secondDesk.ownsServer = true
 
     let start = ContinuousClock.now
     let task = registry.stopAllForTermination(graceSeconds: 0.25)

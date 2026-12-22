@@ -37,9 +37,12 @@ private final class WeakProjectScriptHandler: NSObject, WKScriptMessageHandler {
 final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     let registryKey: String
     let repoPath: String
+    let target: DeskTarget
+    var remoteProfile: RemoteServerProfile?
+    let secretStore: VernierSecretStore
     let displayName: String
     let notificationWindow: NotificationWindow
-    let deskManager: DeskProcessManager
+    let deskManager: DeskProcessManager?
     let window: NSWindow
     let webView: WKWebView
 
@@ -57,18 +60,24 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     var dockBadgeCount = 0
 
     var automationTasks: [UUID: Task<Void, Never>] = [:]
-    private var bootTask: Task<Void, Never>?
-    private var bootGeneration: UInt64 = 0
+    var bootTask: Task<Void, Never>?
+    var bootGeneration: UInt64 = 0
     private var onActivate: ((VernierProjectWindowController) -> Void)?
     private var onClose: ((VernierProjectWindowController) -> Void)?
-    private var didClose = false
+    var didClose = false
     private var unifiedToolbar: NSToolbar?
     private var isFullScreenTransitioningOrActive = false
 
-    var port: Int { deskManager.port }
-    var isDemo: Bool { registryKey == ProjectWindowRegistry.demoKey }
-    var isExternal: Bool { deskManager.serverMode == .external }
-    var isLocalRepo: Bool { !repoPath.isEmpty && !isExternal }
+    var port: Int {
+        deskManager?.port ?? remoteProfile.map { DeskProcessManager.effectivePort(for: $0.baseURL) } ?? 0
+    }
+    var isDemo: Bool { target.isDemo }
+    var isRemote: Bool { target.isRemote }
+    var isExternal: Bool { isRemote || deskManager?.serverMode == .external }
+    var isLocalRepo: Bool { target.isLocal && !repoPath.isEmpty && !isExternal }
+    var hasRunningManagedDesk: Bool { deskManager?.isOwningChild == true }
+    var isTrustedRemoteAutomation: Bool { isRemote && remoteProfile?.isTrustedForAutomation == true }
+    var canAcceptDeskAutomation: Bool { projectDirectory != nil || isTrustedRemoteAutomation }
     var isFullScreenEffective: Bool {
         isFullScreenTransitioningOrActive || window.styleMask.contains(.fullScreen)
     }
@@ -76,27 +85,52 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     var canReceiveNotifications: Bool { isDeskReadyForNativeCommands }
 
     var isDeskReadyForNativeCommands: Bool {
-        activeDeskURL != nil && !isShowingBootScreen && webView.url.map(isActiveDeskOrigin) == true
+        activeDeskURL != nil && !isShowingBootScreen && webView.url.map(isTrustedDeskOrigin) == true
     }
+
+    func isCurrentBootGeneration(_ gen: UInt64) -> Bool { bootGeneration == gen }
+    func clearBootTask() { bootTask = nil }
 
     init(
         registryKey: String,
         repoPath: String,
-        deskManager: DeskProcessManager,
+        target: DeskTarget? = nil,
+        remoteProfile: RemoteServerProfile? = nil,
+        deskManager: DeskProcessManager?,
+        secretStore: VernierSecretStore = VernierKeychain.shared,
         cascadeIndex: Int = 0,
         appDelegate: VernierAppDelegate? = nil,
         onActivate: ((VernierProjectWindowController) -> Void)? = nil,
         onClose: ((VernierProjectWindowController) -> Void)? = nil
     ) {
+        let resolvedTarget: DeskTarget
+        if let target {
+            resolvedTarget = target
+        } else if let remoteProfile {
+            resolvedTarget = .remoteProject(profileID: remoteProfile.id, projectID: remoteProfile.lastProjectID)
+        } else if registryKey == ProjectWindowRegistry.demoKey {
+            resolvedTarget = .demo
+        } else {
+            resolvedTarget = .localProject(canonicalPath: repoPath)
+        }
+
         self.registryKey = registryKey
         self.repoPath = repoPath
+        self.target = resolvedTarget
+        self.remoteProfile = remoteProfile
+        self.secretStore = secretStore
         self.deskManager = deskManager
         self.appDelegate = appDelegate
         self.onActivate = onActivate
         self.onClose = onClose
         self.notificationWindow = .project(registryKey)
 
-        let label = Self.makeDisplayName(repoPath: repoPath, deskManager: deskManager)
+        let label = Self.makeDisplayName(
+            repoPath: repoPath,
+            target: resolvedTarget,
+            remoteProfile: remoteProfile,
+            deskManager: deskManager
+        )
         self.displayName = label
         self.menuProjectName = label
 
@@ -108,7 +142,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         self.window = win
         self.unifiedToolbar = win.toolbar
 
-        let config = Self.makeWebViewConfiguration(forKey: registryKey)
+        let config = Self.makeWebViewConfiguration(for: resolvedTarget, registryKey: registryKey)
         let wv = WKWebView(frame: win.contentView?.bounds ?? win.frame, configuration: config)
         self.webView = wv
 
@@ -150,9 +184,31 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         return .nonPersistent()
     }
 
-    private static func makeDisplayName(repoPath: String, deskManager: DeskProcessManager) -> String {
-        if deskManager.serverMode == .external {
-            return deskManager.externalURL.host ?? "Vernier"
+    // Remote windows share one WKWebsiteDataStore per server profile UUID; local windows stay per-repo isolated.
+    static func websiteDataStore(for target: DeskTarget, registryKey: String) -> WKWebsiteDataStore {
+        if case .remoteProject(let profileID, _) = target {
+            if #available(macOS 14.0, *) {
+                return WKWebsiteDataStore(forIdentifier: profileID)
+            }
+            return .nonPersistent()
+        }
+        return isolatedDataStore(forKey: registryKey)
+    }
+
+    private static func makeDisplayName(
+        repoPath: String,
+        target: DeskTarget,
+        remoteProfile: RemoteServerProfile?,
+        deskManager: DeskProcessManager?
+    ) -> String {
+        if case .remoteProject(_, let projectID) = target {
+            if let projectID, !projectID.isEmpty {
+                return projectID
+            }
+            return remoteProfile?.displayName ?? "Vernier"
+        }
+        if deskManager?.serverMode == .external {
+            return deskManager?.externalURL.host ?? "Vernier"
         }
         if !repoPath.isEmpty {
             let name = URL(fileURLWithPath: repoPath).lastPathComponent
@@ -165,9 +221,9 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         LegacyDataMigrator.sha256HexPrefix(key, byteCount: 4)
     }
 
-    private static func makeWebViewConfiguration(forKey key: String) -> WKWebViewConfiguration {
+    private static func makeWebViewConfiguration(for target: DeskTarget, registryKey: String) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = isolatedDataStore(forKey: key)
+        config.websiteDataStore = websiteDataStore(for: target, registryKey: registryKey)
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         installBootstrapUserScripts(on: config.userContentController, locale: VernierL10n.currentLocale())
         return config
@@ -363,124 +419,12 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         )
     }
 
-    // MARK: - Embedded Desk Lifecycle
-
-    private func setupDeskLifecycleHandlers() {
-        deskManager.lifecycleState.onChildCrashed = { [weak self] status, attempt, maxAttempts, delay in
-            guard let self, self.appDelegate?.isRebuilding != true else { return }
-            self.activeDeskURL = nil
-            self.menuActiveRunItems = []
-            self.statusReportedActiveRunsCount = nil
-            self.appDelegate?.rebuildStatusBarMenu()
-            let delaySeconds = max(1, Int(delay.rounded()))
-            self.renderBootScreen(
-                title: VernierL10n.t("boot.crash.restartingTitle"),
-                subtitle: VernierL10n.t(
-                    "boot.crash.restartingSubtitle",
-                    args: ["status": "\(status)", "attempt": "\(attempt)", "max": "\(maxAttempts)", "seconds": "\(delaySeconds)"]
-                ),
-                errorLogs: nil
-            )
-        }
-        deskManager.lifecycleState.onAutoRestartTriggered = { [weak self] in
-            guard let self, self.appDelegate?.isRebuilding != true else { return }
-            self.bootDesk(forceRestart: false, preserveCrashCounter: true)
-        }
-        deskManager.lifecycleState.onAutoRestartExhausted = { [weak self] status, logs in
-            guard let self, self.appDelegate?.isRebuilding != true else { return }
-            self.activeDeskURL = nil
-            self.menuActiveRunItems = []
-            self.statusReportedActiveRunsCount = nil
-            self.appDelegate?.rebuildStatusBarMenu()
-            self.renderBootScreen(
-                title: VernierL10n.t("boot.crash.exhaustedTitle", args: ["status": "\(status)"]),
-                subtitle: VernierL10n.t("boot.crash.exhaustedSubtitle"),
-                errorLogs: logs
-            )
-        }
-    }
-
-    func bootDesk(forceRestart: Bool, preserveCrashCounter: Bool = false) {
-        bootTask?.cancel()
-        bootGeneration &+= 1
-        let gen = bootGeneration
-        if !preserveCrashCounter {
-            deskManager.resetCrashBackoff()
-        }
-
-        let modeText: String
-        if deskManager.serverMode == .external {
-            modeText = VernierL10n.t("boot.connectingExternal", args: ["url": deskManager.externalURL.absoluteString])
-        } else if !repoPath.isEmpty {
-            modeText = VernierL10n.t("boot.startingProject", args: ["name": localizedDisplayName()])
-        } else {
-            modeText = VernierL10n.t("boot.connectingLocal")
-        }
-        activeDeskURL = nil
-        menuActiveRunItems = []
-        statusReportedActiveRunsCount = nil
-        renderBootScreen(
-            title: modeText,
-            subtitle: VernierL10n.t("boot.checkingServer"),
-            errorLogs: nil
-        )
-
-        bootTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let result = await self.deskManager.ensureServerReady(forceRestart: forceRestart)
-            guard !Task.isCancelled, self.bootGeneration == gen else { return }
-            self.bootTask = nil
-            switch result {
-            case .attached(let url), .started(let url):
-                self.activeDeskURL = url
-                self.isShowingBootScreen = false
-                self.appDelegate?.rebuildRecentReposMenu()
-                self.appDelegate?.rebuildStatusBarMenu()
-                var req = URLRequest(url: url)
-                req.cachePolicy = .reloadIgnoringLocalCacheData
-                self.webView.load(req)
-            case .cancelled:
-                return
-            case .failed(let title, let detail, let logs):
-                self.activeDeskURL = nil
-                self.renderBootScreen(title: title, subtitle: detail, errorLogs: logs)
-            }
-        }
-    }
-
-    func handleSystemDidWake() async {
-        guard appDelegate?.isRebuilding != true, !didClose else { return }
-        let targetURL = deskManager.currentBaseURL
-        if await DeskProcessManager.probeDesk(baseURL: targetURL) {
-            if activeDeskURL == nil || isShowingBootScreen {
-                activeDeskURL = targetURL
-                isShowingBootScreen = false
-                appDelegate?.rebuildRecentReposMenu()
-                appDelegate?.rebuildStatusBarMenu()
-                var req = URLRequest(url: targetURL)
-                req.cachePolicy = .reloadIgnoringLocalCacheData
-                webView.load(req)
-            } else {
-                do {
-                    _ = try await webView.evaluateJavaScript(
-                        "window.dispatchEvent(new Event('online')); window.dispatchEvent(new CustomEvent('vernier:wake'));"
-                    )
-                } catch {
-                    VernierLog.window.error("Wake JS dispatch failed: \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            return
-        }
-        VernierLog.window.notice("Wake check: vrn-desk unavailable on \(targetURL.absoluteString, privacy: .private), restarting")
-        bootDesk(forceRestart: false)
-    }
-
     func detachDeskForShutdown() -> OwnedDeskShutdownHandle? {
         for task in automationTasks.values { task.cancel() }
         automationTasks.removeAll()
         bootTask?.cancel()
         bootTask = nil
-        return deskManager.detachOwnedProcessForShutdown()
+        return deskManager?.detachOwnedProcessForShutdown()
     }
 
     func stopDesk() {

@@ -21,7 +21,12 @@ struct MenuQueueItem {
 @main
 @MainActor
 final class VernierAppDelegate: NSObject, NSApplicationDelegate {
-    let windowRegistry = ProjectWindowRegistry.shared
+    let windowRegistry: ProjectWindowRegistry
+
+    init(windowRegistry: ProjectWindowRegistry? = nil) {
+        self.windowRegistry = windowRegistry ?? .shared
+        super.init()
+    }
     lazy var spotlight = VernierSpotlight()
     var meetingRecorder: VernierMeetingRecorder?
     let globalShortcut = VernierGlobalShortcut()
@@ -31,6 +36,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     var isRebuilding = false
     var statusItem: NSStatusItem?
     var recentReposMenu: NSMenu?
+    var remoteServersMenu: NSMenu?
     var launchAtLoginMenuItem: NSMenuItem?
     var isStatusMenuOpen = false
     var hasDeferredStatusMenuRebuild = false
@@ -394,7 +400,7 @@ extension VernierAppDelegate {
         if let meetingRecorder { return meetingRecorder }
         let recorder = VernierMeetingRecorder()
         recorder.signalDestination = { [weak self] in
-            guard let project = self?.activeController, project.isLocalRepo, !project.isDemo else { return nil }
+            guard let project = self?.activeController, project.canAcceptDeskAutomation, !project.isDemo else { return nil }
             return { [weak project] file, id in await project?.ingestMeetingTranscript(file, id: id) == true }
         }
         meetingRecorder = recorder
@@ -404,7 +410,7 @@ extension VernierAppDelegate {
 
 extension VernierProjectWindowController {
     func ingestMeetingTranscript(_ file: URL, id: String) async -> Bool {
-        guard isLocalRepo, let origin = automationOrigin else { return false }
+        guard canAcceptDeskAutomation, let origin = automationOrigin else { return false }
         let markdown: String
         do {
             markdown = try String(contentsOf: file, encoding: .utf8)
