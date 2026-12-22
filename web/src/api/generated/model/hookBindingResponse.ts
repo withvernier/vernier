@@ -5,14 +5,14 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { HookBindingItem } from './hookBindingItem.ts';
-import type { HookPolicyLease } from './hookPolicyLease.ts';
+import type { PolicyLease } from './policyLease.ts';
 
 export interface HookBindingResponse {
   binding?: HookBindingItem;
   /** @nullable */
   bindings: HookBindingItem[] | null;
   lease_key_id?: string;
-  policy_lease?: HookPolicyLease;
+  policy_lease?: PolicyLease;
   policy_lease_sig?: string;
   project: string;
   repo_root?: string;

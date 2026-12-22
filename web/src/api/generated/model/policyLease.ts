@@ -5,12 +5,13 @@
  * OpenAPI spec version: 1.0.0
  */
 
-export interface HookPolicyLease {
+export interface PolicyLease {
   /** @nullable */
   allowed_paths: string[] | null;
   expires_at: number;
   issued_at: number;
   part_key: string;
+  phase: string;
   plan_version: number;
   rev: number;
   run_id: number;

@@ -5045,7 +5045,7 @@
             "type": "string"
           },
           "policy_lease": {
-            "$ref": "#/components/schemas/HookPolicyLease"
+            "$ref": "#/components/schemas/PolicyLease"
           },
           "policy_lease_sig": {
             "type": "string"
@@ -5065,61 +5065,6 @@
           "rev",
           "project",
           "bindings"
-        ],
-        "type": "object"
-      },
-      "HookPolicyLease": {
-        "additionalProperties": false,
-        "properties": {
-          "allowed_paths": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "expires_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "issued_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "part_key": {
-            "type": "string"
-          },
-          "plan_version": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "rev": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "run_id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "taint_blocked": {
-            "type": "boolean"
-          },
-          "task_key": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "run_id",
-          "task_key",
-          "part_key",
-          "plan_version",
-          "allowed_paths",
-          "rev",
-          "taint_blocked",
-          "issued_at",
-          "expires_at"
         ],
         "type": "object"
       },
@@ -7597,6 +7542,65 @@
           "part",
           "path",
           "message"
+        ],
+        "type": "object"
+      },
+      "PolicyLease": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issued_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "part_key": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "plan_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rev": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "taint_blocked": {
+            "type": "boolean"
+          },
+          "task_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "task_key",
+          "part_key",
+          "plan_version",
+          "phase",
+          "allowed_paths",
+          "rev",
+          "taint_blocked",
+          "issued_at",
+          "expires_at"
         ],
         "type": "object"
       },
