@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/mergediag"
 	"vernier/internal/eval"
@@ -58,22 +56,34 @@ type cachedIntegrationProof struct {
 	until time.Time
 }
 
+type proofFlight struct {
+	done              chan struct{}
+	cancel            context.CancelFunc
+	proof             gitcheck.IntegrationProof
+	err               error
+	cancelableWaiters int
+	pinned            bool
+}
+
 // Keep recent verified evaluations (bounded, keyed strictly by repo+tree+suite)
-// and deduplicate concurrent identical evaluations via singleflight.
+// and deduplicate concurrent identical evaluations with ref-counted cancellation.
 var integrationProofCache struct {
 	mu      sync.Mutex
 	entries map[integrationProofKey]cachedIntegrationProof
-	flight  singleflight.Group
+	flights map[string]*proofFlight
 }
 
-func lookupIntegrationProof(key integrationProofKey) (gitcheck.IntegrationProof, bool) {
-	now := time.Now()
-	integrationProofCache.mu.Lock()
-	defer integrationProofCache.mu.Unlock()
+func lookupIntegrationProofLocked(key integrationProofKey, now time.Time) (gitcheck.IntegrationProof, bool) {
 	if entry, ok := integrationProofCache.entries[key]; ok && now.Before(entry.until) {
 		return entry.proof, true
 	}
 	return gitcheck.IntegrationProof{}, false
+}
+
+func lookupIntegrationProof(key integrationProofKey) (gitcheck.IntegrationProof, bool) {
+	integrationProofCache.mu.Lock()
+	defer integrationProofCache.mu.Unlock()
+	return lookupIntegrationProofLocked(key, time.Now())
 }
 
 func storeIntegrationProof(key integrationProofKey, proof gitcheck.IntegrationProof) {
@@ -151,28 +161,86 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 		if cached, ok := lookupIntegrationProof(key); ok {
 			return cached, nil
 		}
+		if ctx.Err() != nil {
+			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
+		}
 		flightKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", repo.Key, repo.Path, repo.Branch, tree, s.ID+"@"+policyBlob)
-		resCh := integrationProofCache.flight.DoChan(flightKey, func() (any, error) {
-			if cached, ok := lookupIntegrationProof(key); ok {
-				return cached, nil
-			}
-			baseCtx := context.WithoutCancel(ctx)
-			if cancelable {
-				baseCtx = ctx
-			}
-			evalCtx, cancel := context.WithTimeout(baseCtx, s.Deadline())
-			defer cancel()
-			return s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, key)
-		})
+		flight, cached, hit := s.acquireProofFlight(ctx, flightKey, key, repo, commit, tree, policyCommit, cancelable)
+		if hit {
+			return cached, nil
+		}
 		select {
 		case <-ctx.Done():
-			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
-		case res := <-resCh:
-			if res.Err != nil {
-				return empty, res.Err
+			if cancelable {
+				releaseCancelableFlight(flightKey, flight)
 			}
-			return res.Val.(gitcheck.IntegrationProof), nil
+			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
+		case <-flight.done:
+			if flight.err != nil {
+				return empty, flight.err
+			}
+			return flight.proof, nil
 		}
+	}
+}
+
+func (s Suite) acquireProofFlight(
+	ctx context.Context,
+	flightKey string,
+	key integrationProofKey,
+	repo gitcheck.Repository,
+	commit, tree, policyCommit string,
+	cancelable bool,
+) (*proofFlight, gitcheck.IntegrationProof, bool) {
+	integrationProofCache.mu.Lock()
+	defer integrationProofCache.mu.Unlock()
+	if cached, ok := lookupIntegrationProofLocked(key, time.Now()); ok {
+		return nil, cached, true
+	}
+	flight := integrationProofCache.flights[flightKey]
+	if flight == nil {
+		if integrationProofCache.flights == nil {
+			integrationProofCache.flights = make(map[string]*proofFlight)
+		}
+		evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.Deadline())
+		flight = &proofFlight{
+			done:   make(chan struct{}),
+			cancel: cancel,
+		}
+		integrationProofCache.flights[flightKey] = flight
+		go func() {
+			defer cancel()
+			proof, evalErr := s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, key)
+			integrationProofCache.mu.Lock()
+			flight.proof = proof
+			flight.err = evalErr
+			if integrationProofCache.flights[flightKey] == flight {
+				delete(integrationProofCache.flights, flightKey)
+			}
+			close(flight.done)
+			integrationProofCache.mu.Unlock()
+		}()
+	}
+	if cancelable {
+		flight.cancelableWaiters++
+	} else {
+		flight.pinned = true
+	}
+	return flight, gitcheck.IntegrationProof{}, false
+}
+
+func releaseCancelableFlight(flightKey string, flight *proofFlight) {
+	integrationProofCache.mu.Lock()
+	if flight.cancelableWaiters > 0 {
+		flight.cancelableWaiters--
+	}
+	shouldCancel := !flight.pinned && flight.cancelableWaiters == 0
+	if shouldCancel && integrationProofCache.flights[flightKey] == flight {
+		delete(integrationProofCache.flights, flightKey)
+	}
+	integrationProofCache.mu.Unlock()
+	if shouldCancel {
+		flight.cancel()
 	}
 }
 
