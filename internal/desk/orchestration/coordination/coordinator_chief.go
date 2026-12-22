@@ -27,9 +27,10 @@ type ChiefEngine struct {
 	turnMu       sync.Mutex
 	executor     coordinator.ChiefExecutor
 	coalescer    *coordinator.EventCoalescer
-	stream       *coord.ChiefTurnStreamHub
-	lastIntakeID int64
-	started      bool
+	stream                    *coord.ChiefTurnStreamHub
+	lastIntakeID              int64
+	synthesizedAboveWatermark map[int64]struct{}
+	started                   bool
 	stopped      bool
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
@@ -477,4 +478,77 @@ func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.coalescer
+}
+
+const intakeInFlightScanLimit int32 = 1000
+
+var publicInFlightIntakeStatuses = [...]string{
+	coordinator.IntakeStatusQueued,
+	coordinator.IntakeStatusMapping,
+	coordinator.IntakeStatusReducing,
+}
+
+// ComputeSafeIntakeWatermark advances the intake watermark without skipping any in-flight
+// or unsynthesized public intake job at or above minPendingID (> 0).
+func ComputeSafeIntakeWatermark(
+	sinceID int64, includedIDs []int64, synthesizedAbove map[int64]struct{}, minPendingID int64,
+) (int64, map[int64]struct{}) {
+	merged := make(map[int64]struct{}, len(synthesizedAbove)+len(includedIDs))
+	for id := range synthesizedAbove {
+		if id > sinceID {
+			merged[id] = struct{}{}
+		}
+	}
+	for _, id := range includedIDs {
+		if id > sinceID {
+			merged[id] = struct{}{}
+		}
+	}
+	newWatermark := sinceID
+	for id := range merged {
+		if (minPendingID <= 0 || id < minPendingID) && id > newWatermark {
+			newWatermark = id
+		}
+	}
+	remaining := make(map[int64]struct{})
+	for id := range merged {
+		if id > newWatermark {
+			remaining[id] = struct{}{}
+		}
+	}
+	return newWatermark, remaining
+}
+
+func (e *ChiefEngine) loadIntakeWatermarkState(ctx context.Context) (int64, map[int64]struct{}) {
+	e.mu.RLock()
+	sinceID := e.lastIntakeID
+	above := make(map[int64]struct{}, len(e.synthesizedAboveWatermark))
+	for id := range e.synthesizedAboveWatermark {
+		above[id] = struct{}{}
+	}
+	e.mu.RUnlock()
+	if persisted := e.app.IntakeEngine().lastSynthesizedIntakeID(ctx); persisted > sinceID {
+		sinceID = persisted
+		for id := range above {
+			if id <= sinceID {
+				delete(above, id)
+			}
+		}
+	}
+	return sinceID, above
+}
+
+func (e *ChiefEngine) storeIntakeWatermarkState(watermark int64, remaining map[int64]struct{}) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if watermark > e.lastIntakeID {
+		e.lastIntakeID = watermark
+	}
+	pruned := make(map[int64]struct{}, len(remaining))
+	for id := range remaining {
+		if id > e.lastIntakeID {
+			pruned[id] = struct{}{}
+		}
+	}
+	e.synthesizedAboveWatermark = pruned
 }
