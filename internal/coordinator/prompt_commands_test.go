@@ -1,0 +1,185 @@
+package coordinator
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type resolveTestCmdCase struct {
+	name      string
+	files     []string
+	paths     []string
+	goPkgs    []string
+	explicit  string
+	wantCmd   string
+	forbidSub string
+}
+
+func seedPromptRepoFiles(t *testing.T, dir string, files []string) {
+	t.Helper()
+	for _, rel := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func runResolveTestCmdCases(t *testing.T, cases []resolveTestCmdCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			seedPromptRepoFiles(t, dir, tc.files)
+
+			in := PromptInput{
+				TaskKey:      "VRN-977",
+				PartKey:      "R1",
+				BaseRef:      "main",
+				WorktreePath: dir,
+				AllowedPaths: tc.paths,
+				GoPackages:   tc.goPkgs,
+				TestCmd:      tc.explicit,
+			}
+			got := resolveProjectTestCmd(in)
+			if got != tc.wantCmd {
+				t.Fatalf("resolveProjectTestCmd = %q, want %q", got, tc.wantCmd)
+			}
+			if tc.forbidSub != "" && strings.Contains(got, tc.forbidSub) {
+				t.Fatalf("resolveProjectTestCmd = %q must not contain %q", got, tc.forbidSub)
+			}
+
+			prompt, err := BuildDispatchPrompt(in)
+			if err != nil {
+				t.Fatalf("BuildDispatchPrompt: %v", err)
+			}
+			if !strings.Contains(prompt, tc.wantCmd) {
+				t.Fatalf("dispatch prompt missing %q:\n%s", tc.wantCmd, prompt)
+			}
+			if tc.forbidSub != "" && strings.Contains(prompt, tc.forbidSub) {
+				t.Fatalf("dispatch prompt must not contain %q:\n%s", tc.forbidSub, prompt)
+			}
+		})
+	}
+}
+
+func TestResolveProjectTestCmdMixedRepoClosestManifest(t *testing.T) {
+	t.Parallel()
+	mixedFiles := []string{
+		"go.mod",
+		"internal/a.go",
+		"web/bun.lock",
+		"web/package.json",
+		"web/src/a.tsx",
+		"web/src/b.tsx",
+	}
+
+	runResolveTestCmdCases(t, []resolveTestCmdCase{
+		{
+			name:      "mixed repo web only selects bun in web subdir without go test",
+			files:     mixedFiles,
+			paths:     []string{"web/src/a.tsx"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "mixed repo multiple web files deduplicated",
+			files:     mixedFiles,
+			paths:     []string{"web/src/a.tsx", "web/src/b.tsx", "web/package.json"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "mixed repo web directory path",
+			files:     mixedFiles,
+			paths:     []string{"web/"},
+			wantCmd:   "cd web && bun test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "mixed repo go only selects go test for package",
+			files:     mixedFiles,
+			paths:     []string{"internal/a.go"},
+			wantCmd:   "go test -race ./internal",
+			forbidSub: "bun test",
+		},
+		{
+			name:    "mixed repo go and web combines deterministically",
+			files:   mixedFiles,
+			paths:   []string{"internal/a.go", "web/src/a.tsx"},
+			wantCmd: "go test -race ./internal && (cd web && bun test)",
+		},
+		{
+			name:    "mixed repo reverse path order yields same deterministic command",
+			files:   mixedFiles,
+			paths:   []string{"web/src/a.tsx", "internal/a.go"},
+			goPkgs:  []string{"./internal"},
+			wantCmd: "go test -race ./internal && (cd web && bun test)",
+		},
+		{
+			name:      "explicit TestCmd always wins in mixed repo",
+			files:     mixedFiles,
+			paths:     []string{"internal/a.go", "web/src/a.tsx"},
+			goPkgs:    []string{"./internal"},
+			explicit:  "make check-all",
+			wantCmd:   "make check-all",
+			forbidSub: "go test",
+		},
+	})
+}
+
+func TestResolveProjectTestCmdSubmodulesAndFallbacks(t *testing.T) {
+	t.Parallel()
+	runResolveTestCmdCases(t, []resolveTestCmdCase{
+		{
+			name:      "root bun repo runs bun test without cd",
+			files:     []string{"bun.lock", "package.json", "src/a.tsx"},
+			paths:     []string{"src/a.tsx"},
+			wantCmd:   "bun test",
+			forbidSub: "cd ",
+		},
+		{
+			name:      "nested package manifest inside web wins over parent bun.lock",
+			files:     []string{"go.mod", "web/bun.lock", "web/packages/ui/package.json", "web/packages/ui/src/btn.tsx"},
+			paths:     []string{"web/packages/ui/src/btn.tsx"},
+			wantCmd:   "cd web/packages/ui && npm test",
+			forbidSub: "go test",
+		},
+		{
+			name:      "two non-root submodules use subshells in deterministic order",
+			files:     []string{"web/bun.lock", "web/src/a.tsx", "api/Cargo.toml", "api/src/lib.rs"},
+			paths:     []string{"web/src/a.tsx", "api/src/lib.rs"},
+			wantCmd:   "(cd api && cargo test) && (cd web && bun test)",
+			forbidSub: "go test -race",
+		},
+		{
+			name:    "nested go module rebases packages cleanly",
+			files:   []string{"go.mod", "internal/a.go", "tools/go.mod", "tools/cmd/b.go"},
+			paths:   []string{"internal/a.go", "tools/cmd/b.go"},
+			goPkgs:  []string{"./internal", "./tools/cmd"},
+			wantCmd: "go test -race ./internal && (cd tools && go test -race ./cmd)",
+		},
+		{
+			name:      "readme only repo without markers does not fall back to go test",
+			files:     []string{"README.md"},
+			paths:     []string{"README.md"},
+			wantCmd:   neutralTestCmdFallback,
+			forbidSub: "go test",
+		},
+	})
+}
+
+func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testing.T) {
+	t.Parallel()
+	got := formatLocalVerifyChainCmd("cd web && bun test", "main")
+	want := "(cd web && bun test) && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree"
+	if got != want {
+		t.Fatalf("formatLocalVerifyChainCmd = %q, want %q", got, want)
+	}
+}

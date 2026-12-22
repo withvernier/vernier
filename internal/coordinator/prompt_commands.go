@@ -23,7 +23,20 @@ func testCmdStyleHint(testCmd string) string {
 	return "quiet project tests"
 }
 
-var repoTestMarkers = []struct{ file, cmd string }{
+type repoTestMarker struct {
+	file string
+	cmd  string
+}
+
+type matchedTestModule struct {
+	dir    string
+	marker repoTestMarker
+	paths  []string
+}
+
+const neutralTestCmdFallback = "git diff --check"
+
+var repoTestMarkers = []repoTestMarker{
 	{"go.mod", ""}, {"gradlew", "./gradlew test"}, {"build.gradle", "gradle test"},
 	{"build.gradle.kts", "gradle test"}, {"pom.xml", "mvn test"}, {"Package.swift", "swift test"},
 	{"Cargo.toml", "cargo test"}, {"pyproject.toml", "pytest"}, {"pytest.ini", "pytest"},
@@ -35,28 +48,239 @@ func resolveProjectTestCmd(in PromptInput) string {
 		return explicit
 	}
 	goCmd := func() string { return "go test -race " + strings.Join(resolveGoTestTargets(in.GoPackages, in.AllowedPaths), " ") }
-	if wt := strings.TrimSpace(in.WorktreePath); wt != "" {
+	wt := strings.TrimSpace(in.WorktreePath)
+	hasWorktreeDir := false
+	if wt != "" {
 		if info, err := os.Stat(wt); err == nil && info.IsDir() {
-			for _, m := range repoTestMarkers {
-				if _, err := os.Stat(filepath.Join(wt, m.file)); err == nil {
-					if m.cmd == "" {
-						return goCmd()
-					}
-					return m.cmd
-				}
+			hasWorktreeDir = true
+			if cmd := resolveWorktreeTestCmd(wt, in.AllowedPaths, in.GoPackages); cmd != "" {
+				return cmd
 			}
 		}
 	}
 	if len(in.GoPackages) > 0 {
 		return goCmd()
 	}
-	if cmd := detectTestCmdFromPaths(in.AllowedPaths); cmd != "" {
+	if cmd, ok := detectTestCmdFromPaths(in.AllowedPaths, goCmd); ok {
 		return cmd
+	}
+	if hasWorktreeDir || len(in.AllowedPaths) > 0 {
+		return neutralTestCmdFallback
 	}
 	return goCmd()
 }
 
-func detectTestCmdFromPaths(paths []string) string {
+func resolveWorktreeTestCmd(wt string, allowedPaths, goPackages []string) string {
+	if len(allowedPaths) > 0 {
+		modules := make(map[string]*matchedTestModule)
+		for _, raw := range allowedPaths {
+			modDir, rel, marker, ok := findClosestManifest(wt, raw)
+			if !ok {
+				continue
+			}
+			mod := modules[modDir]
+			if mod == nil {
+				mod = &matchedTestModule{dir: modDir, marker: marker}
+				modules[modDir] = mod
+			}
+			mod.paths = append(mod.paths, rel)
+		}
+		if len(modules) > 0 {
+			return formatModuleTestCommands(modules, goPackages)
+		}
+	}
+	if marker, ok := detectMarkerInDir(wt, "."); ok {
+		if marker.cmd == "" {
+			return "go test -race " + strings.Join(resolveGoTestTargets(goPackages, allowedPaths), " ")
+		}
+		return marker.cmd
+	}
+	return ""
+}
+
+func findClosestManifest(wt, rawPath string) (string, string, repoTestMarker, bool) {
+	rel, isDirHint, ok := cleanWorktreeRelPath(rawPath)
+	if !ok {
+		return "", "", repoTestMarker{}, false
+	}
+	startDir := rel
+	if !isDirHint && rel != "." {
+		if info, err := os.Stat(filepath.Join(wt, filepath.FromSlash(rel))); err != nil || !info.IsDir() {
+			startDir = path.Dir(rel)
+		}
+	}
+	for dir := startDir; ; {
+		if marker, found := detectMarkerInDir(wt, dir); found {
+			return dir, rel, marker, true
+		}
+		if dir == "." || dir == "/" || dir == "" {
+			return "", "", repoTestMarker{}, false
+		}
+		next := path.Dir(dir)
+		if next == dir {
+			return "", "", repoTestMarker{}, false
+		}
+		dir = next
+	}
+}
+
+func detectMarkerInDir(wt, dir string) (repoTestMarker, bool) {
+	base := wt
+	if dir != "." && dir != "" {
+		base = filepath.Join(wt, filepath.FromSlash(dir))
+	}
+	for _, m := range repoTestMarkers {
+		if info, err := os.Stat(filepath.Join(base, m.file)); err == nil && !info.IsDir() {
+			return m, true
+		}
+	}
+	return repoTestMarker{}, false
+}
+
+func cleanWorktreeRelPath(raw string) (string, bool, bool) {
+	trimmed := strings.ReplaceAll(sanitizeInline(raw), "\\", "/")
+	if trimmed == "" {
+		return "", false, false
+	}
+	isDirHint := strings.HasSuffix(trimmed, "/")
+	clean := path.Clean(trimmed)
+	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", false, false
+	}
+	return clean, isDirHint, true
+}
+
+func formatModuleTestCommands(modules map[string]*matchedTestModule, goPackages []string) string {
+	dirs := make([]string, 0, len(modules))
+	for dir := range modules {
+		dirs = append(dirs, dir)
+	}
+	slices.SortFunc(dirs, func(a, b string) int {
+		if a == "." && b != "." {
+			return -1
+		}
+		if b == "." && a != "." {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+
+	multi := len(dirs) > 1
+	seen := make(map[string]struct{}, len(dirs))
+	cmds := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		mod := modules[dir]
+		baseCmd := mod.marker.cmd
+		if baseCmd == "" {
+			modGoPkgs := filterGoPackagesForModule(goPackages, dir, dirs)
+			modPaths := rebasePathsForModule(mod.paths, dir)
+			baseCmd = "go test -race " + strings.Join(resolveGoTestTargets(modGoPkgs, modPaths), " ")
+		}
+		cmd := baseCmd
+		if dir != "." {
+			cmd = formatSubdirTestCmd(dir, baseCmd, multi)
+		}
+		if _, dup := seen[cmd]; dup {
+			continue
+		}
+		seen[cmd] = struct{}{}
+		cmds = append(cmds, cmd)
+	}
+	return strings.Join(cmds, " && ")
+}
+
+func filterGoPackagesForModule(goPackages []string, modDir string, allDirs []string) []string {
+	if len(goPackages) == 0 {
+		return nil
+	}
+	var out []string
+	for _, raw := range goPackages {
+		pkg := sanitizeInline(raw)
+		if pkg == "" {
+			continue
+		}
+		rel := strings.TrimPrefix(pkg, "./")
+		if modDir == "." {
+			if isUnderDeeperSubdir(rel, ".", allDirs) {
+				continue
+			}
+			out = append(out, pkg)
+			continue
+		}
+		if isUnderDeeperSubdir(rel, modDir, allDirs) {
+			continue
+		}
+		if rel == modDir {
+			out = append(out, ".")
+		} else if strings.HasPrefix(rel, modDir+"/") {
+			out = append(out, "./"+strings.TrimPrefix(rel, modDir+"/"))
+		}
+	}
+	return out
+}
+
+func isUnderDeeperSubdir(rel, modDir string, dirs []string) bool {
+	for _, d := range dirs {
+		if d == "." || d == modDir {
+			continue
+		}
+		if modDir != "." && !strings.HasPrefix(d, modDir+"/") {
+			continue
+		}
+		if rel == d || strings.HasPrefix(rel, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func rebasePathsForModule(paths []string, modDir string) []string {
+	if modDir == "." {
+		return paths
+	}
+	prefix := modDir + "/"
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.HasPrefix(p, prefix) {
+			out = append(out, strings.TrimPrefix(p, prefix))
+		} else if p != modDir {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func formatSubdirTestCmd(dir, baseCmd string, subshell bool) string {
+	cdTarget := dir
+	if !isSimpleShellToken(dir) {
+		cdTarget = shellSingleQuote(dir)
+	}
+	cmd := "cd " + cdTarget + " && " + baseCmd
+	if subshell {
+		return "(" + cmd + ")"
+	}
+	return cmd
+}
+
+func isSimpleShellToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '.', '_', '/', '-', '+', '@':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func detectTestCmdFromPaths(paths []string, goCmd func() string) (string, bool) {
 	order := []struct {
 		cmd     string
 		matches func(string) bool
@@ -76,11 +300,14 @@ func detectTestCmdFromPaths(paths []string) string {
 	for _, rule := range order {
 		for _, raw := range paths {
 			if rule.matches(strings.ToLower(sanitizeInline(raw))) {
-				return rule.cmd
+				if rule.cmd == "" {
+					return goCmd(), true
+				}
+				return rule.cmd, true
 			}
 		}
 	}
-	return ""
+	return "", false
 }
 
 func resolveGoTestTargets(explicit, allowedPaths []string) []string {
@@ -116,7 +343,11 @@ func resolveGoTestTargets(explicit, allowedPaths []string) []string {
 }
 
 func formatLocalVerifyChainCmd(testCmd, baseRef string) string {
-	return testCmd + " && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base " + resolvePromptBaseRef(baseRef) + " && vrn agent test-guard -worktree"
+	chained := testCmd
+	if strings.HasPrefix(chained, "cd ") {
+		chained = "(" + chained + ")"
+	}
+	return chained + " && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base " + resolvePromptBaseRef(baseRef) + " && vrn agent test-guard -worktree"
 }
 
 func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string, testCmd string) string {

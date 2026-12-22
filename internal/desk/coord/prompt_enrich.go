@@ -38,9 +38,27 @@ func BuildEnrichedPromptInput(
 		AllowedPaths:        d.Paths,
 		FileBudgets:         CollectPromptFileBudgets(wtPath, d.Paths),
 		Components:          CollectPromptComponentBoundaries(wtPath, d.Paths),
-		GoPackages:          CollectPromptGoPackages(wtPath, d.Paths),
+		GoPackages:          filterPromptGoPackages(CollectPromptGoPackages(wtPath, d.Paths)),
 		RequiredChecks:      partCtx.RequiredChecks,
 	}
+}
+
+func filterPromptGoPackages(pkgs []string) []string {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		trimmed := strings.TrimSpace(pkg)
+		if trimmed == "" || trimmed == "./..." || trimmed == "..." {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func loadPromptPartContext(
