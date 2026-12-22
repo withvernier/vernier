@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
+import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { GlobalSettingsDialog } from "@/features/coordinator/global-settings-dialog";
+import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import { useT } from "@/lib/i18n";
 import { DeskNavContext } from "@/lib/nav-graph";
 import { AppDeskView, AppWorkspaceHeader } from "./app/app-workspace";
@@ -39,8 +40,15 @@ export {
   type LiveConnectionIndicatorState,
 };
 
+const LazyGlobalSettingsDialog = React.lazy(() =>
+  import("@/features/coordinator/global-settings-dialog").then((m) => ({
+    default: m.GlobalSettingsDialog,
+  })),
+);
+
 export function App() {
   const t = useT();
+  const settingsOpen = useCoordinatorUIStore((s) => s.settingsOpen);
   const workspace = useAppWorkspace();
   useWorkspaceEffects(workspace);
   const controls = useWorkspaceControls(workspace);
@@ -87,13 +95,17 @@ export function App() {
           createTask={desk.createTask}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-        <GlobalSettingsDialog
-          isLive={workspace.dataMode === "live" && desk.liveReady}
-          onOpenTask={(code) => {
-            workspace.closeOverlay();
-            navigation.openPrimaryEntity(code);
-          }}
-        />
+        {settingsOpen && (
+          <React.Suspense fallback={null}>
+            <LazyGlobalSettingsDialog
+              isLive={workspace.dataMode === "live" && desk.liveReady}
+              onOpenTask={(code) => {
+                workspace.closeOverlay();
+                navigation.openPrimaryEntity(code);
+              }}
+            />
+          </React.Suspense>
+        )}
       </div>
     </DeskNavContext.Provider>
   );

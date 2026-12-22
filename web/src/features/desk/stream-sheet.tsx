@@ -12,7 +12,6 @@ import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import type { DecisionLevel } from "@/lib/color-coding";
 import type { StreamEntity } from "@/lib/stream-items";
-import { BatchMergeDialog } from "./batch-merge-dialog";
 import {
   countStreamBatchActions,
   StreamBatchApproveBar,
@@ -32,6 +31,26 @@ import {
 import { StreamSectionsBody } from "./stream-sheet-sections";
 
 export type { StreamOriginFilter, StreamScope };
+
+type BunImportMeta = ImportMeta & {
+  require?: (specifier: string) => Record<string, unknown>;
+};
+
+const bunRequire =
+  typeof window === "undefined"
+    ? (import.meta as BunImportMeta).require
+    : undefined;
+const isBunSsr = typeof bunRequire === "function";
+
+const LazyBatchMergeDialog = (
+  typeof bunRequire === "function"
+    ? bunRequire("./batch-merge-dialog").BatchMergeDialog
+    : React.lazy(() =>
+        import("./batch-merge-dialog").then((m) => ({
+          default: m.BatchMergeDialog,
+        })),
+      )
+) as typeof import("./batch-merge-dialog").BatchMergeDialog;
 
 export interface DeskStreamRuntime {
   targetBranch?: string;
@@ -229,14 +248,18 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
         onRefresh={props.onRefresh}
         submitDecisionsBatch={props.submitDecisionsBatch}
       />
-      <BatchMergeDialog
-        open={mergeDialogOpen}
-        onOpenChange={setMergeDialogOpen}
-        batch={batchState.compatibleMergeBatch}
-        rev={batchState.rev}
-        onRefresh={props.onRefresh}
-        submitMergeBatch={props.submitMergeBatch}
-      />
+      {(mergeDialogOpen || isBunSsr) && (
+        <React.Suspense fallback={null}>
+          <LazyBatchMergeDialog
+            open={mergeDialogOpen}
+            onOpenChange={setMergeDialogOpen}
+            batch={batchState.compatibleMergeBatch}
+            rev={batchState.rev}
+            onRefresh={props.onRefresh}
+            submitMergeBatch={props.submitMergeBatch}
+          />
+        </React.Suspense>
+      )}
       <StreamQuickLookModal
         entity={quickLookEntity}
         onClose={closeQuickLook}
