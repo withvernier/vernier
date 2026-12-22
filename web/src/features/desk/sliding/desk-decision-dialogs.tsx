@@ -1,10 +1,20 @@
-import * as React from "react";
-import { canApprove, decisionKey } from "@/features/task-timeline/decision";
-import { isProposal } from "@/features/task-timeline/timeline";
 import { AlertTriangle, Check, Lightbulb } from "lucide-react";
+import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/input";
+import {
+  approvalTargetsKey,
+  canApprove,
+  decisionKey,
+} from "@/features/task-timeline/decision";
+import { isProposal } from "@/features/task-timeline/timeline";
 import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -17,7 +27,10 @@ import type { SlidingDeskState } from "./use-sliding-desk";
 
 type DecisionDialogProps = { props: SlidingDeskProps; state: SlidingDeskState };
 
-export function getReturnDialogCopy(entity: StreamEntity | undefined, remarksCount: number) {
+export function getReturnDialogCopy(
+  entity: StreamEntity | undefined,
+  remarksCount: number,
+) {
   const code = entity?.code ?? "";
   if (entity && isProposal(entity)) {
     return {
@@ -43,8 +56,15 @@ export function getReturnDialogCopy(entity: StreamEntity | undefined, remarksCou
 
 function DeskReturnDialog({ props, state }: DecisionDialogProps) {
   const tr = useT();
-  const { returnTargetCode, setReturnTargetCode, returnReason, setReturnReason,
-    returnEntity, returnRemarks, handleReturnSubmit } = state;
+  const {
+    returnTargetCode,
+    setReturnTargetCode,
+    returnReason,
+    setReturnReason,
+    returnEntity,
+    returnRemarks,
+    handleReturnSubmit,
+  } = state;
   const copy = getReturnDialogCopy(returnEntity, returnRemarks.length);
   const requiresReason = Boolean(returnEntity?.liveRef?.critical);
   return (
@@ -70,7 +90,9 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
                   <Lightbulb className="mt-0.5 size-3 shrink-0 text-info-fg" />
                   <span>
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      {rm.source === "code" ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}` : `«${rm.anchor.slice(0, 32)}…»`}
+                      {rm.source === "code"
+                        ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}`
+                        : `«${rm.anchor.slice(0, 32)}…»`}
                     </span>{" "}
                     — {rm.note}
                   </span>
@@ -87,10 +109,21 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
             placeholder={copy.placeholder}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setReturnTargetCode(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setReturnTargetCode(null)}
+            >
               {tr("common.cancel")}
             </Button>
-            <Button variant="primary" size="sm" type="submit" disabled={props.isMutating || (requiresReason && !returnReason.trim())}>
+            <Button
+              variant="primary"
+              size="sm"
+              type="submit"
+              disabled={
+                props.isMutating || (requiresReason && !returnReason.trim())
+              }
+            >
               {copy.submitLabel}
             </Button>
           </div>
@@ -107,15 +140,28 @@ export function resolveDeskApprovalTarget(
   const confirmed = confirmation?.entity;
   if (!confirmed) return undefined;
   const current = entities.find((entity) => entity.code === confirmed.code);
-  return current && decisionKey(current) === decisionKey(confirmed) && canApprove(current) ? current : undefined;
+  if (!current || !canApprove(current)) return undefined;
+  if (decisionKey(current) !== decisionKey(confirmed)) return undefined;
+  const confirmedTargets = resolveEntityMergeTargets(confirmed);
+  const currentTargets = resolveEntityMergeTargets(current);
+  if (
+    approvalTargetsKey(currentTargets) !== approvalTargetsKey(confirmedTargets)
+  ) {
+    return undefined;
+  }
+  return current;
 }
 
 function DeskApproveDialog({ props, state }: DecisionDialogProps) {
   const tr = useT();
   const { isMutating, onDecide } = props;
-  const { approveConfirmTarget, setApproveConfirmTarget, isCleanupWorktree } = state;
+  const { approveConfirmTarget, setApproveConfirmTarget, isCleanupWorktree } =
+    state;
   const confirmBtnRef = React.useRef<HTMLButtonElement>(null);
-  const target = resolveDeskApprovalTarget(props.entities, approveConfirmTarget);
+  const target = resolveDeskApprovalTarget(
+    props.entities,
+    approveConfirmTarget,
+  );
   const targetMerging = Boolean(target && isEntityMergeInFlight(target, props));
   const canConfirm = Boolean(target && !isMutating && !targetMerging);
   return (
@@ -133,8 +179,10 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               code: approveConfirmTarget?.entity.code ?? "",
             })}
           </DialogTitle>
-          <DialogDescription>
-            {target ? tr("sheet.confirmApproveDesc") : tr("sheet.confirmApproveChanged")}
+          <DialogDescription data-approve-changed={target ? undefined : "true"}>
+            {target
+              ? tr("sheet.confirmApproveDesc")
+              : tr("sheet.confirmApproveChanged")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 px-5 pb-5">
@@ -161,19 +209,33 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               size="sm"
               disabled={!canConfirm}
               onClick={() => {
-                if (!target || targetMerging) return;
-                setApproveConfirmTarget(null);
-                const targets = resolveEntityMergeTargets(target);
-                if (targets.length > 0) {
-                  onDecide(
-                    targets,
-                    "approved",
-                    undefined,
-                    target.kind === "merge"
-                      ? { cleanupWorktree: isCleanupWorktree(target.code) }
-                      : undefined,
-                  );
+                const freshTarget = resolveDeskApprovalTarget(
+                  props.entities,
+                  approveConfirmTarget,
+                );
+                if (!freshTarget || isEntityMergeInFlight(freshTarget, props)) {
+                  return;
                 }
+                const confirmedTargets = approveConfirmTarget
+                  ? resolveEntityMergeTargets(approveConfirmTarget.entity)
+                  : [];
+                const targets = resolveEntityMergeTargets(freshTarget);
+                if (
+                  targets.length === 0 ||
+                  approvalTargetsKey(targets) !==
+                    approvalTargetsKey(confirmedTargets)
+                ) {
+                  return;
+                }
+                setApproveConfirmTarget(null);
+                onDecide(
+                  targets,
+                  "approved",
+                  undefined,
+                  freshTarget.kind === "merge"
+                    ? { cleanupWorktree: isCleanupWorktree(freshTarget.code) }
+                    : undefined,
+                );
               }}
             >
               <Check className="size-3.5" />
@@ -190,7 +252,14 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
 
 function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
   const tr = useT();
-  const { closeTargetCode, setCloseTargetCode, closeReason, setCloseReason, closeEntity, handleCloseSubmit } = state;
+  const {
+    closeTargetCode,
+    setCloseTargetCode,
+    closeReason,
+    setCloseReason,
+    closeEntity,
+    handleCloseSubmit,
+  } = state;
   return (
     <Dialog
       open={Boolean(closeTargetCode)}
@@ -203,9 +272,7 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
           <DialogTitle>
             {tr("sheet.closeTaskTitle", { code: closeEntity?.code ?? "" })}
           </DialogTitle>
-          <DialogDescription>
-            {tr("sheet.closeTaskDesc")}
-          </DialogDescription>
+          <DialogDescription>{tr("sheet.closeTaskDesc")}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleCloseSubmit} className="space-y-4 px-5 pb-5">
           <Textarea
@@ -215,10 +282,19 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
             placeholder={tr("sheet.closeTaskPlaceholder")}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setCloseTargetCode(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setCloseTargetCode(null)}
+            >
               {tr("common.cancel")}
             </Button>
-            <Button variant="destructive" size="sm" type="submit" disabled={props.isMutating}>
+            <Button
+              variant="destructive"
+              size="sm"
+              type="submit"
+              disabled={props.isMutating}
+            >
               {tr("sheet.closeTaskSubmit")}
             </Button>
           </div>
