@@ -1,5 +1,28 @@
 import { t } from "@/lib/i18n";
+import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { taskKeyRegex } from "./task-prefix";
+
+export interface KnowledgeMaintenanceLetterSource {
+  sender?: string | null;
+  senderKind?: DeskThreadLetter["senderKind"] | "system" | (string & {}) | null;
+  channelLabel?: string | null;
+  provenance?: {
+    channel?: string | null;
+    sender_kind?: string | null;
+    ingress_principal_id?: string | null;
+  } | null;
+}
+
+export interface KnowledgeMaintenanceTaskOptions {
+  channelLabel?: string | null;
+  senderKind?: string | null;
+  sender?: string | null;
+  letters?: readonly KnowledgeMaintenanceLetterSource[];
+  title?: string | null;
+}
+
+const KNOWLEDGE_MAINTENANCE_SENDER = "system:knowledge";
+const SYSTEM_SOURCE_TOKEN = "system";
 
 export function dedupeUnblocks(
   entries: string[],
@@ -124,6 +147,99 @@ export function inferSystemArea(
   return undefined;
 }
 
-export function isKnowledgeMaintenanceTitle(title: string): boolean {
-  return /обновить знания проекта/i.test(title);
+function normalizeToken(value?: string | null): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+function isKnowledgeMaintenanceSender(sender?: string | null): boolean {
+  return normalizeToken(sender) === KNOWLEDGE_MAINTENANCE_SENDER;
+}
+
+function isExplicitSystemSource(
+  channel?: string | null,
+  senderKind?: string | null,
+): boolean {
+  return (
+    normalizeToken(channel) === SYSTEM_SOURCE_TOKEN &&
+    normalizeToken(senderKind) === SYSTEM_SOURCE_TOKEN
+  );
+}
+
+function letterHasChannel(
+  letter: KnowledgeMaintenanceLetterSource,
+  expected: string,
+): boolean {
+  return (
+    normalizeToken(letter.channelLabel) === expected ||
+    normalizeToken(letter.provenance?.channel) === expected
+  );
+}
+
+function letterHasSenderKind(
+  letter: KnowledgeMaintenanceLetterSource,
+  expected: string,
+): boolean {
+  return (
+    normalizeToken(letter.senderKind) === expected ||
+    normalizeToken(letter.provenance?.sender_kind) === expected
+  );
+}
+
+function isKnowledgeMaintenanceLetter(
+  letter: KnowledgeMaintenanceLetterSource,
+): boolean {
+  if (
+    isKnowledgeMaintenanceSender(letter.sender) ||
+    isKnowledgeMaintenanceSender(letter.provenance?.ingress_principal_id)
+  ) {
+    return true;
+  }
+  return (
+    letterHasChannel(letter, SYSTEM_SOURCE_TOKEN) &&
+    letterHasSenderKind(letter, SYSTEM_SOURCE_TOKEN)
+  );
+}
+
+function hasSystemAgentSource(opts: KnowledgeMaintenanceTaskOptions): boolean {
+  if (
+    normalizeToken(opts.channelLabel) === SYSTEM_SOURCE_TOKEN &&
+    normalizeToken(opts.senderKind) === "agent"
+  ) {
+    return true;
+  }
+  return Boolean(
+    opts.letters?.some(
+      (letter) =>
+        letterHasChannel(letter, SYSTEM_SOURCE_TOKEN) &&
+        letterHasSenderKind(letter, "agent") &&
+        !letterHasSenderKind(letter, "human"),
+    ),
+  );
+}
+
+function hasCanonicalKnowledgeRefreshTitle(title?: string | null): boolean {
+  const normalized = (title ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.startsWith("обновить знания проекта") ||
+    normalized.startsWith("update project knowledge")
+  );
+}
+
+export function isKnowledgeMaintenanceTask(
+  opts: KnowledgeMaintenanceTaskOptions,
+): boolean {
+  if (
+    isKnowledgeMaintenanceSender(opts.sender) ||
+    isExplicitSystemSource(opts.channelLabel, opts.senderKind)
+  ) {
+    return true;
+  }
+  if (opts.letters?.some(isKnowledgeMaintenanceLetter)) {
+    return true;
+  }
+  return (
+    hasSystemAgentSource(opts) &&
+    hasCanonicalKnowledgeRefreshTitle(opts.title)
+  );
 }

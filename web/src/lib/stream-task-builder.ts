@@ -9,7 +9,7 @@ import {
   dedupeUnblocks,
   humanStateLabel,
   inferSystemArea,
-  isKnowledgeMaintenanceTitle,
+  isKnowledgeMaintenanceTask,
 } from "./stream-entity-labels";
 import type { StreamEntity } from "./stream-items";
 import { formatTaskKey } from "./task-prefix";
@@ -409,9 +409,13 @@ export function buildTaskEntity(
         allPaths,
         task.openspecChange ?? matchedReview?.openspec?.change,
       ),
-    isKnowledgeMaintenance: isKnowledgeMaintenanceTitle(
-      primaryInbox?.title || task.title,
-    ),
+    isKnowledgeMaintenance: isKnowledgeMaintenanceTask({
+      channelLabel: entityChannelLabel,
+      senderKind: entitySenderKind,
+      sender: primaryInbox?.author ?? letters[0]?.sender,
+      letters,
+      title: primaryInbox?.title || task.title,
+    }),
     authorityTag: primaryInbox?.authorityTag,
     discrepancy: liveDiscrepancy,
     typedEvidenceCards: primaryInbox?.typedEvidenceCards,

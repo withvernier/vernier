@@ -6,7 +6,7 @@ import type {
 import {
   dedupeUnblocks,
   inferSystemArea,
-  isKnowledgeMaintenanceTitle,
+  isKnowledgeMaintenanceTask,
 } from "./stream-entity-labels";
 import type { StreamEntity } from "./stream-items";
 import { buildTaskEntity } from "./stream-task-builder";
@@ -43,7 +43,13 @@ function buildInboxEntity(
     systemArea:
       item.systemArea ??
       inferSystemArea(item.paths, item.liveRef?.openspec?.change),
-    isKnowledgeMaintenance: isKnowledgeMaintenanceTitle(item.title),
+    isKnowledgeMaintenance: isKnowledgeMaintenanceTask({
+      channelLabel: item.channelLabel,
+      senderKind: item.senderKind,
+      sender: item.author,
+      letters: item.threadLetters,
+      title: item.title,
+    }),
     authorityTag: item.authorityTag,
     discrepancy: item.discrepancy,
     typedEvidenceCards: item.typedEvidenceCards,
