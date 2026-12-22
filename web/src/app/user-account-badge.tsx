@@ -1,6 +1,7 @@
-import { LogOut, User } from "lucide-react";
+import { LogOut, Mail, User } from "lucide-react";
 import { logoutSession } from "@/api/desk/auth-session";
 import {
+  formatAuthProviderName,
   setCurrentUserSnapshot,
   useCurrentUserSnapshot,
   useServerCapabilitiesSnapshot,
@@ -13,6 +14,73 @@ export interface UserAccountBadgeProps {
   user?: CurrentUser | null;
   isRemote?: boolean;
   onLogout?: () => Promise<void> | void;
+}
+
+export function UserAccountBadgeMenuBody({
+  user,
+  onLogout,
+}: {
+  user: CurrentUser;
+  onLogout: () => void;
+}) {
+  const displayName = user.display_name || user.login || user.actor_id;
+  const email = user.email?.trim() || user.git_email?.trim() || "";
+  const providerLabel = user.provider ? formatAuthProviderName(user.provider) : "";
+
+  return (
+    <>
+      <div className="space-y-1 px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-[12px] font-semibold text-foreground">
+            {displayName}
+          </span>
+          {user.role && (
+            <Badge
+              variant="outline"
+              mono
+              data-user-role={user.role}
+              className="h-4 px-1.5 py-0 text-[9.5px]"
+            >
+              {user.role}
+            </Badge>
+          )}
+        </div>
+        {(user.login || providerLabel) && (
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <User className="size-3 shrink-0" />
+            {user.login && (
+              <span data-user-login="true" className="truncate">
+                @{user.login}
+              </span>
+            )}
+            {providerLabel && (
+              <Badge
+                variant="neutral"
+                data-user-provider={user.provider}
+                className="ml-auto h-4 px-1.5 py-0 text-[9.5px]"
+              >
+                {providerLabel}
+              </Badge>
+            )}
+          </div>
+        )}
+        {email && (
+          <div
+            data-user-email="true"
+            className="flex items-center gap-1.5 text-[11px] text-muted-foreground truncate"
+          >
+            <Mail className="size-3 shrink-0" />
+            <span className="truncate">{email}</span>
+          </div>
+        )}
+      </div>
+      <MenuSeparator />
+      <MenuItem data-user-logout="true" onClick={onLogout}>
+        <LogOut />
+        <span>Выйти</span>
+      </MenuItem>
+    </>
+  );
 }
 
 function userInitials(user: CurrentUser): string {
@@ -65,35 +133,11 @@ export function UserAccountBadge({
           </button>
         }
       />
-      <MenuContent align="end" className="min-w-[210px]">
-        <div className="space-y-1 px-2.5 py-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[12px] font-semibold text-foreground">
-              {displayName}
-            </span>
-            {user.role && (
-              <Badge variant="outline" mono className="h-4 px-1.5 py-0 text-[9.5px]">
-                {user.role}
-              </Badge>
-            )}
-          </div>
-          {(user.login || user.email) && (
-            <div className="flex items-center gap-1 text-[11px] text-muted-foreground truncate">
-              <User className="size-3 shrink-0" />
-              <span className="truncate">
-                {user.login ? `@${user.login}` : user.email}
-              </span>
-            </div>
-          )}
-        </div>
-        <MenuSeparator />
-        <MenuItem
-          data-user-logout="true"
-          onClick={() => void handleLogout()}
-        >
-          <LogOut />
-          <span>Выйти</span>
-        </MenuItem>
+      <MenuContent align="end" className="min-w-[220px]">
+        <UserAccountBadgeMenuBody
+          user={user}
+          onLogout={() => void handleLogout()}
+        />
       </MenuContent>
     </Menu>
   );
