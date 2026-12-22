@@ -103,6 +103,9 @@ func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...st
 	if b.profile == "" {
 		if len(dirs) == 1 {
 			if ctx.Err() == nil {
+				if noSharedNodeModulesSymlink() {
+					return plan.prepareIsolatedWebModules(ctx, b, dirs[0])
+				}
 				b.clean = linkSharedWebNodeModules(plan.main, plan.repo, dirs[0])
 			}
 			return b, nil
@@ -262,4 +265,40 @@ func linkSharedWebNodeModules(mainRoot, repoRoot, worktreeDir string) func() {
 			_ = os.Remove(dstNodeModules)
 		}
 	})
+}
+
+// prepareIsolatedWebModules avoids creating a shared mutable symlink to web/node_modules
+// in remote/multi-user mode by copying into the slot when web/node_modules exists.
+func (plan bootstrapPlan) prepareIsolatedWebModules(ctx context.Context, b bootstrap, worktreeDir string) (bootstrap, error) {
+	dstWebDir := filepath.Join(worktreeDir, "web")
+	webInfo, err := os.Lstat(dstWebDir)
+	if err != nil || !webInfo.IsDir() || webInfo.Mode()&os.ModeSymlink != 0 {
+		return b, nil
+	}
+	if _, err := os.Lstat(filepath.Join(dstWebDir, "node_modules")); !errors.Is(err, os.ErrNotExist) {
+		return b, nil
+	}
+	srcWebDir := ""
+	for _, candidateRoot := range []string{plan.main, plan.repo} {
+		if candidateRoot == "" {
+			continue
+		}
+		candidate := filepath.Join(candidateRoot, "web", "node_modules")
+		if info, statErr := os.Lstat(candidate); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			srcWebDir = filepath.Join(candidateRoot, "web")
+			break
+		}
+	}
+	if srcWebDir == "" {
+		return b, nil
+	}
+	root, err := copyDependencies(ctx, srcWebDir, dstWebDir)
+	if err != nil {
+		return bootstrap{}, fmt.Errorf("eval: isolated web node_modules copy: %w", err)
+	}
+	b.clean = sync.OnceFunc(func() {
+		_ = root.RemoveAll("node_modules")
+		_ = root.Close()
+	})
+	return b, nil
 }

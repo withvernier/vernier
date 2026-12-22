@@ -2,6 +2,7 @@ package gitcheck
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"vernier/internal/gitcheck/worktree"
@@ -18,6 +19,17 @@ type WorktreePruneError = worktree.WorktreePruneError
 
 // WorktreePruneResult summarizes safe worktree pruning results.
 type WorktreePruneResult = worktree.WorktreePruneResult
+
+// StaleWorktreeGCOptions configures server-side GC of stale ephemeral worktrees and branches.
+type StaleWorktreeGCOptions = worktree.StaleWorktreeGCOptions
+
+// StaleWorktreeGCReport summarizes the result of PruneStaleWorktrees.
+type StaleWorktreeGCReport = worktree.StaleWorktreeGCReport
+
+// PruneStaleWorktrees garbage-collects stale coord-*/runner-* worktrees and optional merged ephemeral branches.
+func PruneStaleWorktrees(ctx context.Context, repoRoot string, opts StaleWorktreeGCOptions) (StaleWorktreeGCReport, error) {
+	return worktree.PruneStaleWorktrees(ctx, repoRoot, opts)
+}
 
 // WorktreeHead resolves only a branch registered to this repository at the supplied root.
 func (r Repository) WorktreeHead(ctx context.Context, root, branch string) (string, error) {
@@ -42,4 +54,12 @@ func (r Repository) ClassifyStaleWorktrees(ctx context.Context, staleAfter time.
 // PruneSafeWorktrees removes linked worktrees classified as SafeToPrune.
 func (r Repository) PruneSafeWorktrees(ctx context.Context, staleAfter time.Duration, protected ...map[string]bool) (WorktreePruneResult, error) {
 	return worktree.PruneSafeWorktrees(ctx, r.cmd(), staleAfter, protected...)
+}
+
+// PruneStaleWorktrees garbage-collects stale ephemeral worktrees and optional merged branches for this repository.
+func (r Repository) PruneStaleWorktrees(ctx context.Context, opts StaleWorktreeGCOptions) (StaleWorktreeGCReport, error) {
+	if strings.TrimSpace(opts.TargetBranch) == "" {
+		opts.TargetBranch = r.Branch
+	}
+	return worktree.PruneStaleWorktrees(ctx, r.Path, opts)
 }

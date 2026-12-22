@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,14 +82,49 @@ func lookupCP() string {
 	return "/bin/cp"
 }
 
-// ProvisionWorktreeNodeModules clones (CoW when supported) or symlinks node_modules into a worktree.
-func ProvisionWorktreeNodeModules(ctx context.Context, repoPath, wtPath string) {
-	for _, relParent := range []string{"", "web"} {
-		provisionNodeModulesDir(ctx, repoPath, wtPath, relParent)
+// NodeModulesProvisionOptions controls how node_modules is provisioned into a runner worktree.
+type NodeModulesProvisionOptions struct {
+	// NoSharedNodeModulesSymlink prevents falling back to a shared mutable symlink
+	// when copy-on-write cloning fails (such as on Linux ext4 in multi-user remote mode).
+	NoSharedNodeModulesSymlink bool
+	// CopyFallback performs an isolated copy when CoW cloning is unavailable and symlinking is disabled.
+	// When false, provisioning skips the symlink fallback with a warning.
+	CopyFallback bool
+}
+
+// DefaultNodeModulesProvisionOptions resolves provisioning policy from environment variables.
+// Remote mode (VRN_MODE=remote) disables shared mutable node_modules symlinks by default.
+func DefaultNodeModulesProvisionOptions() NodeModulesProvisionOptions {
+	noSymlink := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_MODE")), "remote") ||
+		envTruthy("VRN_NO_SHARED_NODE_MODULES_SYMLINK")
+	return NodeModulesProvisionOptions{
+		NoSharedNodeModulesSymlink: noSymlink,
+		CopyFallback:               envTruthy("VRN_WORKTREE_COPY_NODE_MODULES"),
 	}
 }
 
-func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent string) {
+func envTruthy(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// ProvisionWorktreeNodeModules clones (CoW when supported) or provisions node_modules into a worktree.
+func ProvisionWorktreeNodeModules(ctx context.Context, repoPath, wtPath string) {
+	ProvisionWorktreeNodeModulesWithOptions(ctx, repoPath, wtPath, DefaultNodeModulesProvisionOptions())
+}
+
+// ProvisionWorktreeNodeModulesWithOptions provisions node_modules using explicit isolation options.
+func ProvisionWorktreeNodeModulesWithOptions(ctx context.Context, repoPath, wtPath string, opts NodeModulesProvisionOptions) {
+	for _, relParent := range []string{"", "web"} {
+		provisionNodeModulesDir(ctx, repoPath, wtPath, relParent, opts)
+	}
+}
+
+func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent string, opts NodeModulesProvisionOptions) {
 	srcParent := repoPath
 	wtParent := wtPath
 	if relParent != "" {
@@ -109,6 +145,16 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 	if cloneNodeModules(ctx, src, dst) {
 		return
 	}
+	if opts.NoSharedNodeModulesSymlink {
+		if opts.CopyFallback {
+			if !copyNodeModulesIsolated(ctx, src, dst) {
+				log.Printf("worktree: isolated node_modules copy failed for %s; skipping shared symlink fallback", dst)
+			}
+			return
+		}
+		log.Printf("worktree: CoW clone unavailable for %s; skipping shared mutable node_modules symlink fallback", dst)
+		return
+	}
 	_ = os.Symlink(src, dst)
 }
 
@@ -125,6 +171,20 @@ func cloneNodeModules(ctx context.Context, src, dst string) bool {
 	cloneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if exec.CommandContext(cloneCtx, lookupCP(), args...).Run() == nil {
+		return true
+	}
+	_ = os.RemoveAll(dst)
+	return false
+}
+
+func copyNodeModulesIsolated(ctx context.Context, src, dst string) bool {
+	args := []string{"-RP", src, dst}
+	if runtime.GOOS == "linux" {
+		args = []string{"-a", src, dst}
+	}
+	copyCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if exec.CommandContext(copyCtx, lookupCP(), args...).Run() == nil {
 		return true
 	}
 	_ = os.RemoveAll(dst)

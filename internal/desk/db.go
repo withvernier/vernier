@@ -84,45 +84,67 @@ func (a *App) SetNotifier(n Notifier) {
 	a.notifier = n
 }
 
+// Options configures optional database and container runtime overrides when opening Desk.
+type Options struct {
+	DatabaseURL   string
+	DBMaxConns    int
+	ContainerMode bool
+}
+
 func Open(ctx context.Context, root, path, branch string) (*App, error) {
-	return open(ctx, root, path, branch, false)
+	return open(ctx, root, path, branch, false, Options{})
+}
+
+// OpenWithOptions starts a Desk workspace with explicit database or runtime options.
+func OpenWithOptions(ctx context.Context, root, path, branch string, opts Options) (*App, error) {
+	return open(ctx, root, path, branch, false, opts)
 }
 
 // OpenProject starts a separate workspace without sample tasks or repositories.
 func OpenProject(ctx context.Context, root, path, branch string) (*App, error) {
+	return OpenProjectWithOptions(ctx, root, path, branch, Options{})
+}
+
+// OpenProjectWithOptions starts a separate project workspace with explicit database or runtime options.
+func OpenProjectWithOptions(ctx context.Context, root, path, branch string, opts Options) (*App, error) {
 	if path == "" {
 		return nil, errors.New("для проекта нужен -repo")
 	}
-	return open(ctx, root, path, branch, true)
+	return open(ctx, root, path, branch, true, opts)
 }
 
-func open(ctx context.Context, root, path, branch string, project bool) (*App, error) {
+func open(ctx context.Context, root, path, branch string, project bool, opts Options) (*App, error) {
 	startTime := time.Now()
-	root, err := prepareDataRoot(root)
+	databaseURL := pgops.ResolveDatabaseURL(opts.DatabaseURL)
+	externalDB := databaseURL != ""
+	containerMode := opts.ContainerMode || runtimeconfig.IsContainerMode()
+	root, err := prepareDataRootWithMode(root, containerMode)
 	if err != nil {
 		return nil, err
 	}
 	a := &App{authRoot: root, repos: map[string]gitcheck.Repository{}}
 	credentials(a)
-	a.lock, err = os.OpenFile(filepath.Join(root, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
 	success := false
 	defer func() {
 		if !success {
 			a.Close()
 		}
 	}()
-	if syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return nil, errors.New("этот каталог уже используется Vernier")
-	}
-	a.pg, err = pgops.ResolveServer(ctx, root, project)
-	if err != nil {
-		return nil, err
-	}
-	if a.pg.Source != "path" {
-		log.Printf("PostgreSQL runtime: %s (%s)", a.pg.Source, a.pg.BinDir)
+	if !externalDB {
+		a.lock, err = os.OpenFile(filepath.Join(root, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return nil, errors.New("этот каталог уже используется Vernier")
+		}
+		a.pg, err = pgops.ResolveServer(ctx, root, project)
+		if err != nil {
+			return nil, err
+		}
+		if a.pg.Source != "path" {
+			log.Printf("PostgreSQL runtime: %s (%s)", a.pg.Source, a.pg.BinDir)
+		}
 	}
 	if err = initIntegrations(a, ctx, root, path, branch, project); err != nil {
 		return nil, err
@@ -135,11 +157,13 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 		log.Printf("Desk: ожидание миграции по умолчанию: %v", err)
 	}
 	cleanOrphanedWorktreeLocks(a, startTime)
-	if err = a.pg.Start(pgops.WriteFileDurable, pgops.LogNonFatalErr); err != nil {
-		return nil, err
+	if !externalDB {
+		if err = a.pg.StartContext(ctx, pgops.WriteFileDurable, pgops.LogNonFatalErr); err != nil {
+			return nil, err
+		}
+		a.started = true
 	}
-	a.started = true
-	if err = connectAndInitializeDB(a, ctx, root, project); err != nil {
+	if err = connectAndInitializeDBWithOptions(a, ctx, root, project, databaseURL, opts.DBMaxConns); err != nil {
 		return nil, err
 	}
 	if err = a.mergeService().ReconcileMerges(ctx); err != nil {
@@ -154,7 +178,10 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if a.embedder != nil {
 		a.search().StartWarmup()
 	}
-	a.backupSched = pgops.StartBackupScheduler(root, settings.Backup)
+	if !externalDB {
+		//nolint:contextcheck // Background backup scheduler lifecycle is owned by App.Close, not the open context.
+		a.backupSched = pgops.StartBackupScheduler(root, settings.Backup)
+	}
 	success = true
 	return a, nil
 }
@@ -175,6 +202,10 @@ func cleanOrphanedWorktreeLocks(a *App, startedBefore time.Time) {
 }
 
 func prepareDataRoot(root string) (string, error) {
+	return prepareDataRootWithMode(root, runtimeconfig.IsContainerMode())
+}
+
+func prepareDataRootWithMode(root string, containerMode bool) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
@@ -182,11 +213,24 @@ func prepareDataRoot(root string) (string, error) {
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
+	if strings.ContainsAny(root, "\n\r'\\") {
+		return "", errors.New("для данных нужен отдельный приватный каталог с правами 0700")
+	}
+	if containerMode {
+		stat, err := os.Stat(root)
+		if err != nil {
+			return "", err
+		}
+		if !stat.IsDir() || stat.Mode().Perm()&0007 != 0 {
+			return "", errors.New("для данных в контейнерном режиме нужен каталог без прав доступа для всех (0700 или 0770/2770)")
+		}
+		return root, nil
+	}
 	stat, err := os.Lstat(root)
 	if err != nil {
 		return "", err
 	}
-	if !stat.IsDir() || stat.Mode().Perm()&0077 != 0 || strings.ContainsAny(root, "\n\r'\\") {
+	if !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
 		return "", errors.New("для данных нужен отдельный приватный каталог с правами 0700")
 	}
 	return root, nil
@@ -241,9 +285,6 @@ const (
 	defaultDBStatementTimeoutMS = 6000
 	minDBStatementTimeoutMS     = 1000
 	maxDBStatementTimeoutMS     = 1<<31 - 1
-	defaultDBMaxConns           = 5
-	minDBMaxConns               = 1
-	maxDBMaxConns               = 64
 )
 
 func resolveDBStatementTimeoutMS() int {
@@ -259,33 +300,42 @@ func resolveDBStatementTimeoutMS() int {
 }
 
 func resolveDBMaxConns() int32 {
-	raw := strings.TrimSpace(os.Getenv("VRN_DB_MAX_CONNS"))
-	if raw == "" {
-		return defaultDBMaxConns
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minDBMaxConns || v > maxDBMaxConns {
-		return defaultDBMaxConns
-	}
-	return int32(v)
+	return pgops.ResolveDBMaxConns(0, false)
 }
 
 func connectAndInitializeDB(a *App, ctx context.Context, root string, project bool) error {
-	cfg, err := pgxpool.ParseConfig(pgops.LocalDSN)
-	if err != nil {
-		return err
-	}
-	cfg.ConnConfig.Host = root
-	cfg.ConnConfig.Fallbacks = nil
-	cfg.ConnConfig.RuntimeParams = map[string]string{
-		"search_path":       "ctx_next,pg_catalog",
-		"statement_timeout": strconv.Itoa(resolveDBStatementTimeoutMS()),
-		"jit":               "off",
-	}
-	cfg.MaxConns = resolveDBMaxConns()
-	a.db, err = pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return err
+	return connectAndInitializeDBWithOptions(a, ctx, root, project, "", 0)
+}
+
+func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string, project bool, databaseURL string, maxConns int) error {
+	externalDB := strings.TrimSpace(databaseURL) != ""
+	var err error
+	if externalDB {
+		a.db, _, err = pgops.ConnectExternalPool(ctx, pgops.ExternalDBOptions{
+			DatabaseURL:        databaseURL,
+			MaxConns:           maxConns,
+			StatementTimeoutMS: resolveDBStatementTimeoutMS(),
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		cfg, err := pgxpool.ParseConfig(pgops.LocalDSN)
+		if err != nil {
+			return err
+		}
+		cfg.ConnConfig.Host = root
+		cfg.ConnConfig.Fallbacks = nil
+		cfg.ConnConfig.RuntimeParams = map[string]string{
+			"search_path":       "ctx_next,pg_catalog",
+			"statement_timeout": strconv.Itoa(resolveDBStatementTimeoutMS()),
+			"jit":               "off",
+		}
+		cfg.MaxConns = pgops.ResolveDBMaxConns(maxConns, false)
+		a.db, err = pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			return err
+		}
 	}
 	exists, err := dbgen.New(a.db).OpsHasDeskMetaTable(ctx)
 	if err != nil {
@@ -299,7 +349,7 @@ func connectAndInitializeDB(a *App, ctx context.Context, root string, project bo
 			return err
 		}
 	}
-	if err = migrationsFor(a).migrateOnOpen(ctx, root, exists); err != nil {
+	if err = ensureSchema(a, ctx, root, exists, externalDB); err != nil {
 		return err
 	}
 	if project {
@@ -309,6 +359,25 @@ func connectAndInitializeDB(a *App, ctx context.Context, root string, project bo
 		return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return a.transactions().Seed(ctx, tx) })
 	}
 	return nil
+}
+
+func ensureSchema(a *App, ctx context.Context, root string, exists, externalDB bool) error {
+	m := migrationsFor(a)
+	if !externalDB {
+		return m.migrateOnOpen(ctx, root, exists)
+	}
+	if !exists {
+		return m.applyStartupMigrations(ctx)
+	}
+	pending, err := m.migrationsPending(ctx)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		m.ensureTrgm(ctx, newMigrationSession())
+		return nil
+	}
+	return m.applyStartupMigrations(ctx)
 }
 func checkVersion(a *App, ctx context.Context, tx pgx.Tx) error {
 	q := dbgen.New(tx)

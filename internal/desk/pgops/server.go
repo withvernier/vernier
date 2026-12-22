@@ -52,7 +52,11 @@ func initArgs(data string) []string {
 }
 
 func (s Server) control(name string, args ...string) error {
-	ctx, stop := context.WithTimeout(context.Background(), 45*time.Second)
+	return s.controlContext(context.Background(), name, args...)
+}
+
+func (s Server) controlContext(parent context.Context, name string, args ...string) error {
+	ctx, stop := context.WithTimeout(parent, 45*time.Second)
 	defer stop()
 	cmd := exec.CommandContext(ctx, filepath.Join(s.BinDir, name), args...)
 	cmd.Env = ToolEnv(s.BinDir)
@@ -70,10 +74,15 @@ func (s Server) Stop() error {
 
 // Start initializes or reopens the cluster while preserving Desk's durable writes.
 func (s Server) Start(writeDurable func(string, []byte, os.FileMode) error, logNonFatal func(string, error, ...error)) error {
+	return s.StartContext(context.Background(), writeDurable, logNonFatal)
+}
+
+// StartContext initializes or reopens the cluster using the caller's context for pg_ctl/initdb cancellation.
+func (s Server) StartContext(ctx context.Context, writeDurable func(string, []byte, os.FileMode) error, logNonFatal func(string, error, ...error)) error {
 	root := s.Root
 	data := filepath.Join(root, "postgres")
 	if _, err := os.Stat(filepath.Join(data, "PG_VERSION")); errors.Is(err, os.ErrNotExist) {
-		if err = s.control("initdb", initArgs(data)...); err != nil {
+		if err = s.controlContext(ctx, "initdb", initArgs(data)...); err != nil {
 			return err
 		}
 		confPath := filepath.Join(data, "postgresql.conf")
@@ -95,12 +104,12 @@ func (s Server) Start(writeDurable func(string, []byte, os.FileMode) error, logN
 	if err := SyncRuntimeConf(filepath.Join(data, "postgresql.conf"), root, runtime.GOOS, writeDurable); err != nil {
 		return err
 	}
-	pgRunning := s.control("pg_ctl", "-D", data, "status") == nil && isSocketReachable(root, logNonFatal)
+	pgRunning := s.controlContext(ctx, "pg_ctl", "-D", data, "status") == nil && isSocketReachable(root, logNonFatal)
 	if !pgRunning {
 		if _, err := cleanupStalePostgresLocks(data, root); err != nil {
 			log.Printf("crash recovery: stale postgres lock cleanup warning: %v", err)
 		}
-		if err := s.control("pg_ctl", "-D", data, "-l", filepath.Join(root, "postgres.log"), "-w", "start"); err != nil {
+		if err := s.controlContext(ctx, "pg_ctl", "-D", data, "-l", filepath.Join(root, "postgres.log"), "-w", "start"); err != nil {
 			return err
 		}
 	}
