@@ -31,11 +31,19 @@ export interface StreamGroups {
   restArchive: StreamEntity[];
 }
 
+const activeCollisionsMapCache = new WeakMap<
+  StreamCollision[],
+  Map<string, StreamCollision[]>
+>();
+
 export function buildActiveCollisionsMap(
   entities: StreamEntity[],
 ): Map<string, StreamCollision[]> {
-  const map = new Map<string, StreamCollision[]>();
   const all = detectStreamCollisions(entities);
+  const cached = activeCollisionsMapCache.get(all);
+  if (cached) return cached;
+
+  const map = new Map<string, StreamCollision[]>();
   for (const c of all) {
     if (c.kind === "planned_overlap") continue;
     const listA = map.get(c.aCode) ?? [];
@@ -45,6 +53,7 @@ export function buildActiveCollisionsMap(
     listB.push(c);
     map.set(c.bCode, listB);
   }
+  activeCollisionsMapCache.set(all, map);
   return map;
 }
 

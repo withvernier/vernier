@@ -5,10 +5,11 @@ import { computeEntityBlastRadius, entityPriorityScore, isOpenEntity } from "./p
 import type { CausalWaveEdge, CausalWaveLayout, CausalWaveNode } from "./types";
 
 function collectCausalWaveEdges(
+  entities: StreamEntity[],
   open: StreamEntity[],
   byCode: Map<string, StreamEntity>,
 ): CausalWaveEdge[] {
-  const collisions = detectStreamCollisions(open);
+  const collisions = detectStreamCollisions(entities);
   const edges: CausalWaveEdge[] = [];
   const edgeKeys = new Set<string>();
 
@@ -64,7 +65,7 @@ export function buildCausalWavesGraph(
 ): CausalWaveLayout {
   const open = entities.filter(isOpenEntity);
   const byCode = new Map(open.map((e) => [e.code, e]));
-  const edges = collectCausalWaveEdges(open, byCode);
+  const edges = collectCausalWaveEdges(entities, open, byCode);
 
   const primary = edges.filter((e) => e.kind !== "planned_overlap");
   const outMap = new Map<string, number>();

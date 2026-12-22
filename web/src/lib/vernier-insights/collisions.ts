@@ -2,22 +2,64 @@ import type { StreamEntity } from "@/lib/stream-items";
 import { collectEntityPaths, isOpenEntity, pathsOverlap } from "./paths";
 import type { EntityGate, PreFlightBlocker, StreamCollision } from "./types";
 
+interface OpenEntitySnapshot {
+  code: string;
+  isOobMail: boolean;
+  hasOob: boolean;
+  requireExactFile: boolean;
+  isLive: boolean;
+  fromSimplePaths: boolean;
+  rawPaths: string[];
+  normPaths: string[];
+}
+
+interface CollisionCacheEntry {
+  openSnapshots: OpenEntitySnapshot[];
+  result: StreamCollision[];
+}
+
+const RECENT_SNAPSHOT_LIMIT = 4;
 const collisionsCache = new WeakMap<StreamEntity[], StreamCollision[]>();
+const recentSnapshots: CollisionCacheEntry[] = [];
+
+function normalizePath(p: string): string {
+  return p.replace(/^\.\//, "").trim();
+}
 
 function isOobMailEntity(e: StreamEntity): boolean {
   return Boolean(e.oobCommit) && (e.code.startsWith("MAIL-") || !e.taskItem);
 }
 
+function isLiveEntity(e: StreamEntity): boolean {
+  return (
+    e.runs.length > 0 ||
+    Boolean(e.liveRef?.merge) ||
+    (e.isPending && (e.level === "L4" || Boolean(e.part)))
+  );
+}
+
+function hasPartsOrOobFiles(e: StreamEntity): boolean {
+  return e.parts.length > 0 || (e.oobCommit?.files?.length ?? 0) > 0;
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function exactFileOverlap(p1: string, p2: string): string | null {
-  const a = p1.replace(/^\.\//, "").trim();
-  const b = p2.replace(/^\.\//, "").trim();
+  const a = normalizePath(p1);
+  const b = normalizePath(p2);
   if (!a || !b || a.endsWith("/") || b.endsWith("/")) return null;
   return a === b ? a : null;
 }
 
 function collectSharedPaths(
-  paList: string[],
-  pbList: string[],
+  paList: readonly string[],
+  pbList: readonly string[],
   requireExactFile: boolean,
 ): string[] {
   const shared = new Set<string>();
@@ -34,49 +76,247 @@ function collectSharedPaths(
   return [...shared];
 }
 
-export function detectStreamCollisions(entities: StreamEntity[]): StreamCollision[] {
-  const cached = collisionsCache.get(entities);
-  if (cached) return cached;
+function collectSimplePaths(inputPaths: readonly string[]): {
+  rawPaths: string[];
+  fromSimplePaths: boolean;
+} {
+  if (inputPaths.length === 0) {
+    return { rawPaths: [], fromSimplePaths: true };
+  }
+  if (inputPaths.length === 1) {
+    const p = inputPaths[0];
+    if (normalizePath(p)) {
+      return { rawPaths: [p], fromSimplePaths: true };
+    }
+    return { rawPaths: [], fromSimplePaths: false };
+  }
+  const set = new Set<string>();
+  for (const p of inputPaths) {
+    if (normalizePath(p)) set.add(p);
+  }
+  const rawPaths = [...set];
+  return { rawPaths, fromSimplePaths: rawPaths.length === inputPaths.length };
+}
 
-  const open = entities.filter(isOpenEntity);
+function buildEntitySnapshot(
+  entity: StreamEntity,
+  precollectedRaw?: string[],
+  fromSimplePaths = false,
+): OpenEntitySnapshot {
+  let rawPaths: string[];
+  let simple = fromSimplePaths;
+  if (precollectedRaw !== undefined) {
+    rawPaths = precollectedRaw;
+  } else if (hasPartsOrOobFiles(entity)) {
+    rawPaths = collectEntityPaths(entity);
+    simple = false;
+  } else {
+    const collected = collectSimplePaths(entity.paths);
+    rawPaths = collected.rawPaths;
+    simple = collected.fromSimplePaths;
+  }
+
+  const normPaths: string[] = [];
+  for (const p of rawPaths) {
+    const norm = normalizePath(p);
+    if (norm) normPaths.push(norm);
+  }
+
+  const hasOob = Boolean(entity.oobCommit);
+  const isMailCode = entity.code.startsWith("MAIL-");
+  return {
+    code: entity.code,
+    isOobMail: hasOob && (isMailCode || !entity.taskItem),
+    hasOob,
+    requireExactFile: hasOob || isMailCode,
+    isLive: isLiveEntity(entity),
+    fromSimplePaths: simple,
+    rawPaths,
+    normPaths,
+  };
+}
+
+function scalarFieldsMatch(
+  openEntities: readonly StreamEntity[],
+  snapshots: readonly OpenEntitySnapshot[],
+): boolean {
+  if (openEntities.length !== snapshots.length) return false;
+  for (let i = 0; i < openEntities.length; i++) {
+    const entity = openEntities[i];
+    const snap = snapshots[i];
+    if (
+      entity.code !== snap.code ||
+      Boolean(entity.oobCommit) !== snap.hasOob ||
+      isOobMailEntity(entity) !== snap.isOobMail ||
+      isLiveEntity(entity) !== snap.isLive
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchOrRebuildSnapshots(
+  openEntities: readonly StreamEntity[],
+  cached: CollisionCacheEntry,
+): OpenEntitySnapshot[] | null {
+  const prev = cached.openSnapshots;
+  for (let i = 0; i < openEntities.length; i++) {
+    const entity = openEntities[i];
+    const snap = prev[i];
+    if (!hasPartsOrOobFiles(entity)) {
+      const inputPaths = entity.paths;
+      if (snap.fromSimplePaths && stringArraysEqual(inputPaths, snap.rawPaths)) {
+        continue;
+      }
+      const collected = collectSimplePaths(inputPaths);
+      if (stringArraysEqual(collected.rawPaths, snap.rawPaths)) {
+        continue;
+      }
+      const rebuilt = prev.slice(0, i);
+      rebuilt.push(
+        buildEntitySnapshot(entity, collected.rawPaths, collected.fromSimplePaths),
+      );
+      for (let j = i + 1; j < openEntities.length; j++) {
+        rebuilt.push(buildEntitySnapshot(openEntities[j]));
+      }
+      return rebuilt;
+    }
+
+    const rawPaths = collectEntityPaths(entity);
+    if (stringArraysEqual(rawPaths, snap.rawPaths)) {
+      continue;
+    }
+    const rebuilt = prev.slice(0, i);
+    rebuilt.push(buildEntitySnapshot(entity, rawPaths, false));
+    for (let j = i + 1; j < openEntities.length; j++) {
+      rebuilt.push(buildEntitySnapshot(openEntities[j]));
+    }
+    return rebuilt;
+  }
+  return null;
+}
+
+function addCandidatePair(
+  pairs: Map<number, Set<number>>,
+  lo: number,
+  hi: number,
+): void {
+  let set = pairs.get(lo);
+  if (!set) {
+    set = new Set<number>();
+    pairs.set(lo, set);
+  }
+  set.add(hi);
+}
+
+function pushUniqueIndex(
+  buckets: Map<string, number[]>,
+  key: string,
+  idx: number,
+): void {
+  const bucket = buckets.get(key);
+  if (!bucket) {
+    buckets.set(key, [idx]);
+  } else if (bucket[bucket.length - 1] !== idx) {
+    bucket.push(idx);
+  }
+}
+
+function indexSnapshotPaths(snapshots: readonly OpenEntitySnapshot[]): {
+  byExactPath: Map<string, number[]>;
+  byDirPrefix: Map<string, number[]>;
+} {
+  const byExactPath = new Map<string, number[]>();
+  const byDirPrefix = new Map<string, number[]>();
+
+  for (let idx = 0; idx < snapshots.length; idx++) {
+    for (const norm of snapshots[idx].normPaths) {
+      pushUniqueIndex(byExactPath, norm, idx);
+      if (norm.endsWith("/")) {
+        pushUniqueIndex(byDirPrefix, norm, idx);
+      }
+    }
+  }
+  return { byExactPath, byDirPrefix };
+}
+
+function addDirPrefixPairsForPath(
+  idx: number,
+  norm: string,
+  byDirPrefix: Map<string, number[]>,
+  pairs: Map<number, Set<number>>,
+): void {
+  let slash = norm.indexOf("/");
+  while (slash !== -1 && slash < norm.length - 1) {
+    const owners = byDirPrefix.get(norm.slice(0, slash + 1));
+    if (owners) {
+      for (const ownerIdx of owners) {
+        if (ownerIdx === idx) continue;
+        if (ownerIdx < idx) addCandidatePair(pairs, ownerIdx, idx);
+        else addCandidatePair(pairs, idx, ownerIdx);
+      }
+    }
+    slash = norm.indexOf("/", slash + 1);
+  }
+}
+
+function findCandidatePairs(
+  snapshots: readonly OpenEntitySnapshot[],
+): Map<number, Set<number>> {
+  const { byExactPath, byDirPrefix } = indexSnapshotPaths(snapshots);
+  const pairs = new Map<number, Set<number>>();
+
+  for (const bucket of byExactPath.values()) {
+    if (bucket.length < 2) continue;
+    for (let a = 0; a < bucket.length; a++) {
+      for (let b = a + 1; b < bucket.length; b++) {
+        addCandidatePair(pairs, bucket[a], bucket[b]);
+      }
+    }
+  }
+
+  if (byDirPrefix.size > 0) {
+    for (let idx = 0; idx < snapshots.length; idx++) {
+      for (const norm of snapshots[idx].normPaths) {
+        addDirPrefixPairsForPath(idx, norm, byDirPrefix, pairs);
+      }
+    }
+  }
+
+  return pairs;
+}
+
+function computeCollisionsFromSnapshots(
+  snapshots: readonly OpenEntitySnapshot[],
+): StreamCollision[] {
+  const candidatePairs = findCandidatePairs(snapshots);
+  if (candidatePairs.size === 0) return [];
+
   const collisions: StreamCollision[] = [];
   const seen = new Set<string>();
+  const loIndices = [...candidatePairs.keys()].sort((a, b) => a - b);
 
-  for (let i = 0; i < open.length; i++) {
-    const a = open[i];
-    const paList = collectEntityPaths(a);
-    if (paList.length === 0) continue;
+  for (const lo of loIndices) {
+    const a = snapshots[lo];
+    const hiIndices = [...(candidatePairs.get(lo) ?? [])].sort((x, y) => x - y);
+    for (const hi of hiIndices) {
+      const b = snapshots[hi];
+      if (a.isOobMail && b.isOobMail) continue;
 
-    for (let j = i + 1; j < open.length; j++) {
-      const b = open[j];
-      const pbList = collectEntityPaths(b);
-      if (pbList.length === 0) continue;
+      const hasOob = a.hasOob || b.hasOob;
+      const isOobPair = a.isOobMail || b.isOobMail;
+      const requireExactFile = a.requireExactFile || b.requireExactFile;
 
-      const aOobMail = isOobMailEntity(a);
-      const bOobMail = isOobMailEntity(b);
-      if (aOobMail && bOobMail) continue;
-
-      const hasOob = Boolean(a.oobCommit || b.oobCommit);
-      const isOobPair = aOobMail || bOobMail;
-      const requireExactFile =
-        hasOob || a.code.startsWith("MAIL-") || b.code.startsWith("MAIL-");
-
-      const shared = collectSharedPaths(paList, pbList, requireExactFile);
+      const shared = collectSharedPaths(a.rawPaths, b.rawPaths, requireExactFile);
       if (shared.length === 0) continue;
 
-      const key = [a.code, b.code].sort().join("::");
+      const key =
+        a.code <= b.code ? `${a.code}::${b.code}` : `${b.code}::${a.code}`;
       if (seen.has(key)) continue;
       seen.add(key);
 
-      const isLive =
-        a.runs.length > 0 ||
-        b.runs.length > 0 ||
-        Boolean(a.liveRef?.merge || b.liveRef?.merge) ||
-        (a.isPending && a.level === "L4") ||
-        (b.isPending && b.level === "L4") ||
-        (a.isPending && Boolean(a.part)) ||
-        (b.isPending && Boolean(b.part));
-
+      const isLive = a.isLive || b.isLive;
       const kind: StreamCollision["kind"] = isOobPair
         ? "oob_overlap"
         : isLive
@@ -96,9 +336,51 @@ export function detectStreamCollisions(entities: StreamEntity[]): StreamCollisio
   }
 
   const rank = { active_run: 0, oob_overlap: 1, planned_overlap: 2 } as const;
-  const result = collisions.sort(
-    (x, y) => rank[x.kind] - rank[y.kind] || y.sharedPaths.length - x.sharedPaths.length,
+  return collisions.sort(
+    (x, y) =>
+      rank[x.kind] - rank[y.kind] || y.sharedPaths.length - x.sharedPaths.length,
   );
+}
+
+function promoteRecentSnapshot(index: number): void {
+  if (index <= 0) return;
+  const [entry] = recentSnapshots.splice(index, 1);
+  recentSnapshots.unshift(entry);
+}
+
+function recordRecentSnapshot(entry: CollisionCacheEntry): void {
+  recentSnapshots.unshift(entry);
+  if (recentSnapshots.length > RECENT_SNAPSHOT_LIMIT) {
+    recentSnapshots.length = RECENT_SNAPSHOT_LIMIT;
+  }
+}
+
+export function detectStreamCollisions(entities: StreamEntity[]): StreamCollision[] {
+  const cached = collisionsCache.get(entities);
+  if (cached) return cached;
+
+  const openEntities = entities.filter(isOpenEntity);
+  let openSnapshots: OpenEntitySnapshot[] | null = null;
+
+  for (let idx = 0; idx < recentSnapshots.length; idx++) {
+    const candidate = recentSnapshots[idx];
+    if (!scalarFieldsMatch(openEntities, candidate.openSnapshots)) continue;
+    const rebuilt = matchOrRebuildSnapshots(openEntities, candidate);
+    if (rebuilt === null) {
+      promoteRecentSnapshot(idx);
+      collisionsCache.set(entities, candidate.result);
+      return candidate.result;
+    }
+    openSnapshots = rebuilt;
+    break;
+  }
+
+  if (openSnapshots === null) {
+    openSnapshots = openEntities.map((e) => buildEntitySnapshot(e));
+  }
+
+  const result = computeCollisionsFromSnapshots(openSnapshots);
+  recordRecentSnapshot({ openSnapshots, result });
   collisionsCache.set(entities, result);
   return result;
 }
