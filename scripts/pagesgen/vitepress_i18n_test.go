@@ -132,8 +132,9 @@ func TestGenerateVitePressMultilingualLocalesFromRepo(t *testing.T) {
 		"guide/macos-app.md":        "docs/en/guide/macos-app.md",
 		"guide/sliding-desk.md":     "docs/en/guide/sliding-desk.md",
 		"guide/coordinator.md":      "docs/en/guide/coordinator.md",
-		"guide/external-signals.md": "docs/en/guide/external-signals.md",
-		"concepts/overview.md":      "docs/en/concepts/overview.md",
+		"guide/external-signals.md":  "docs/en/guide/external-signals.md",
+		"guide/remote-deployment.md": "docs/en/guide/remote-deployment.md",
+		"concepts/overview.md":       "docs/en/concepts/overview.md",
 	}
 	for rel, wantSrc := range enFiles {
 		raw, err := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(rel)))
@@ -153,6 +154,7 @@ func TestGenerateVitePressMultilingualLocalesFromRepo(t *testing.T) {
 		"ru/guide/sliding-desk.md",
 		"ru/guide/coordinator.md",
 		"ru/guide/external-signals.md",
+		"ru/guide/remote-deployment.md",
 		"ru/guide/cli.md",
 		"ru/guide/downloads.md",
 		"ru/concepts/overview.md",
@@ -180,8 +182,8 @@ func TestGenerateVitePressMultilingualLocalesFromRepo(t *testing.T) {
 	if err := json.Unmarshal(sbRaw, &sb); err != nil {
 		t.Fatalf("unmarshal sidebar: %v", err)
 	}
-	if len(sb.Guide) != 7 || len(sb.RuGuide) != 7 {
-		t.Errorf("expected 7 EN and 7 RU guide sidebar items, got en=%d ru=%d", len(sb.Guide), len(sb.RuGuide))
+	if len(sb.Guide) != 8 || len(sb.RuGuide) != 8 {
+		t.Errorf("expected 8 EN and 8 RU guide sidebar items, got en=%d ru=%d", len(sb.Guide), len(sb.RuGuide))
 	}
 	if len(sb.Concepts) != 5 || len(sb.RuConcepts) != 5 {
 		t.Errorf("expected 5 EN and 5 RU concept sidebar items, got en=%d ru=%d", len(sb.Concepts), len(sb.RuConcepts))

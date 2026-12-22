@@ -50,6 +50,14 @@ func guidePageSpecs() []devPageSpec {
 			FallbackTitle: "Внешние сигналы, карантин и утверждения",
 			Description:   "Приём писем коллег и чужого ИИ в карантин, действия Проверить / В план / Оспорить и маркер расхождения ≠.",
 		},
+		{
+			SrcRel:        "docs/remote-deployment.md",
+			OutRel:        "guide/remote-deployment.md",
+			SidebarText:   "Удалённый сервер (Remote Mode)",
+			Link:          "/guide/remote-deployment",
+			FallbackTitle: "Деплой headless-сервера Vernier (Remote Mode)",
+			Description:   "Запуск vrn-desk в серверном режиме с внешним PostgreSQL 17, Caddy TLS, OAuth2/OIDC (GitHub/GitLab/Gitea) и тонкими клиентами (ADR-0050..0053).",
+		},
 	}
 }
 

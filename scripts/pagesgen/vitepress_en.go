@@ -56,6 +56,14 @@ func enGuidePageSpecs() []devPageSpec {
 			FallbackTitle: "External Signals, Quarantine, and Claims",
 			Description:   "Ingesting .eml, Jira, and MCP notes into quarantine under 2D IFC and Graph Firewall, triaging quotes, and tracking divergence markers.",
 		},
+		{
+			SrcRel:        "docs/en/guide/remote-deployment.md",
+			OutRel:        "guide/remote-deployment.md",
+			SidebarText:   "Remote Server Deployment",
+			Link:          "/guide/remote-deployment",
+			FallbackTitle: "Deploying Headless Vernier Server (Remote Mode)",
+			Description:   "Deploying vrn-desk in remote mode with external PostgreSQL 17, Caddy TLS, Git OAuth2/OIDC, RBAC, and thin clients (ADR-0050..0053).",
+		},
 	}
 }
 
