@@ -70,7 +70,13 @@ VALUES (
 
 -- name: PlanInsertReviewRequest :one
 INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
-VALUES ($1, $2, 'local', 'local', $3)
+VALUES (
+    $1,
+    $2,
+    COALESCE(NULLIF(sqlc.arg(reviewer)::text, ''), 'local'),
+    COALESCE(NULLIF(sqlc.arg(requested_by)::text, ''), 'local'),
+    $3
+)
 RETURNING id;
 
 -- name: PlanInsertDeskSpec :exec

@@ -88,6 +88,8 @@ func (w Work) applyReturnMerge(c Command, out *Result) (string, error) {
 		Part:        &part,
 		ArtifactRef: artifactRef,
 		Commits:     commits,
+		Reviewer:    defaultReviewAssignee(),
+		RequestedBy: currentActorID(w.Context),
 	})
 	if err != nil {
 		return "", err

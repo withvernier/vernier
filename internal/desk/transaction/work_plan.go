@@ -313,6 +313,8 @@ func (w Work) savePlanSubmission(c Command, task string, rev int, ref string, bl
 		TaskID:      task,
 		PlanRev:     int32(rev),
 		ArtifactRef: ref,
+		Reviewer:    defaultReviewAssignee(),
+		RequestedBy: currentActorID(w.Context),
 	})
 	if err == nil {
 		err = q.WorkInsertSubmission(w.Context, dbgen.WorkInsertSubmissionParams{

@@ -122,15 +122,27 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 	}
 	a.StopBranch(input.Source)
 	resp := MergeResponse{Merged: true, Verified: verified, Mode: mode, MergedSHA: mergedSHA}
+	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") == "1" {
+		if repo, ok := a.Repos[firstNonEmptyTrimmed(input.Repo, a.Project)]; ok {
+			remote := configuredIntegrationRemote()
+			if pushErr := runBestEffortRemoteGit(ctx, repo.Path, "push", "--", remote, input.Target); pushErr != nil {
+				log.Printf("git push %s %s после слияния не выполнен: %v", remote, input.Target, pushErr)
+				resp.CleanupWarning = fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, input.Target, pushErr)
+			}
+		}
+	}
 	if input.CleanupWorktree {
 		if repo, ok := a.Repos[a.Project]; ok {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cleanCancel()
 			if unlock, lockErr := LockRepoMerge(cleanCtx, repo.Path); lockErr == nil {
-				resp.CleanedWorktree, resp.CleanedBranch, resp.CleanupWarning = a.CleanupMergedWorktree(cleanCtx, repo.Path, input.Source, input.Target, pins.ForSource(input.Source, input.SHA, input.SyncHead))
+				var cleanWarn string
+				resp.CleanedWorktree, resp.CleanedBranch, cleanWarn = a.CleanupMergedWorktree(cleanCtx, repo.Path, input.Source, input.Target, pins.ForSource(input.Source, input.SHA, input.SyncHead))
+				resp.CleanupWarning = strings.Trim(strings.Join([]string{resp.CleanupWarning, cleanWarn}, "; "), "; ")
 				unlock()
 			} else {
-				resp.CleanupWarning = "Не удалось получить блокировку репозитория для очистки worktree: " + lockErr.Error()
+				warn := "Не удалось получить блокировку репозитория для очистки worktree: " + lockErr.Error()
+				resp.CleanupWarning = strings.Trim(strings.Join([]string{resp.CleanupWarning, warn}, "; "), "; ")
 			}
 		}
 	}

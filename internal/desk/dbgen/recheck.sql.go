@@ -91,17 +91,23 @@ func (q *Queries) RecheckGetInputCheckView(ctx context.Context, id int64) (Reche
 
 const recheckInsertInputCheckOutcome = `-- name: RecheckInsertInputCheckOutcome :exec
 INSERT INTO input_check_outcome (check_id, actor_id, passed, evidence_ref)
-VALUES ($1, 'local', $2, $3)
+VALUES ($1, COALESCE(NULLIF($4::text, ''), 'local'), $2, $3)
 `
 
 type RecheckInsertInputCheckOutcomeParams struct {
 	CheckID     int64  `json:"check_id"`
 	Passed      bool   `json:"passed"`
 	EvidenceRef string `json:"evidence_ref"`
+	ActorID     string `json:"actor_id"`
 }
 
 func (q *Queries) RecheckInsertInputCheckOutcome(ctx context.Context, arg RecheckInsertInputCheckOutcomeParams) error {
-	_, err := q.db.Exec(ctx, recheckInsertInputCheckOutcome, arg.CheckID, arg.Passed, arg.EvidenceRef)
+	_, err := q.db.Exec(ctx, recheckInsertInputCheckOutcome,
+		arg.CheckID,
+		arg.Passed,
+		arg.EvidenceRef,
+		arg.ActorID,
+	)
 	return err
 }
 

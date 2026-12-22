@@ -167,7 +167,11 @@ func (w Work) handoffOffer(c Command, out *Result) (string, error) {
 	}
 	plan := int(run.PlanRev)
 	curHolder, root, branch, base, repo, ownerID, reviewer := run.Holder, run.Root, run.Branch, run.BaseSha, run.Repo, run.OwnerID, run.Reviewer
-	if ownerID != "local" || reviewer != "local" {
+	allowed, err := w.hasTaskAuthority(ownerID, reviewer)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
 		return "", problem("Нет полномочий на передачу запуска в этой задаче")
 	}
 	if repo == "" || w.Services.Project != repo {
@@ -391,7 +395,11 @@ func (w Work) handoffAccept(c Command, out *Result) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if run.OwnerID != "local" || run.Reviewer != "local" {
+	allowed, err := w.hasTaskAuthority(run.OwnerID, run.Reviewer)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
 		return "", problem("Нет полномочий на передачу запуска в этой задаче")
 	}
 	if run.Holder != fromHolder {

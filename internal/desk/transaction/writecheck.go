@@ -179,7 +179,57 @@ func validateRemoteRunRef(runID int64, ref string) error {
 	return nil
 }
 
-func resolveServerRefCommit(ctx context.Context, repoPath, ref string) (string, error) {
+func configuredGitRemote(ctx context.Context, repoPath string) string {
+	if strings.TrimSpace(repoPath) == "" {
+		return ""
+	}
+	remote := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE"))
+	if remote == "" {
+		remote = "origin"
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "git",
+		"-C", repoPath,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"config", "--get", "remote."+remote+".url",
+	)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"LC_ALL=C",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) == "" {
+		return ""
+	}
+	return remote
+}
+
+func fetchServerRefFromRemote(ctx context.Context, repoPath, refspec string) error {
+	if strings.TrimSpace(refspec) == "" {
+		return errors.New("не задан refspec для git fetch")
+	}
+	remote := configuredGitRemote(ctx, repoPath)
+	if remote == "" {
+		return errors.New("удалённый репозиторий не настроен")
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(fetchCtx, "git",
+		"-C", repoPath,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"fetch", "--no-tags", "--", remote, refspec,
+	)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return cmd.Run()
+}
+
+func revParseServerRefCommit(ctx context.Context, repoPath, ref string) (string, error) {
 	if strings.TrimSpace(repoPath) == "" || strings.TrimSpace(ref) == "" {
 		return "", errors.New("не задан репозиторий или ссылка Git")
 	}
@@ -213,12 +263,79 @@ func resolveServerRefCommit(ctx context.Context, repoPath, ref string) (string, 
 	return sha, nil
 }
 
+func resolveServerRefCommit(ctx context.Context, repoPath, ref string) (string, error) {
+	sha, err := revParseServerRefCommit(ctx, repoPath, ref)
+	if err == nil {
+		return sha, nil
+	}
+	ref = strings.TrimSpace(ref)
+	if ref != "" && fetchServerRefFromRemote(ctx, repoPath, "+"+ref+":"+ref) == nil {
+		if fetched, retryErr := revParseServerRefCommit(ctx, repoPath, ref); retryErr == nil {
+			return fetched, nil
+		}
+	}
+	return "", err
+}
+
+func ffRemoteBranchIfClean(ctx context.Context, repoPath, branch string) {
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	headCmd := exec.CommandContext(runCtx, "git", "-C", repoPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "--short", "HEAD")
+	headCmd.Env = env
+	if out, err := headCmd.Output(); err != nil || strings.TrimSpace(string(out)) != branch {
+		return
+	}
+	statusCmd := exec.CommandContext(runCtx, "git", "-C", repoPath, "-c", "core.hooksPath=/dev/null", "status", "--porcelain")
+	statusCmd.Env = env
+	if out, err := statusCmd.Output(); err != nil || strings.TrimSpace(string(out)) != "" {
+		return
+	}
+	mergeCmd := exec.CommandContext(runCtx, "git", "-C", repoPath, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"merge", "--ff-only", "--no-edit", "--no-stat", "FETCH_HEAD")
+	mergeCmd.Env = env
+	_ = mergeCmd.Run()
+}
+
+func fetchRemoteStartCommit(ctx context.Context, r gitcheck.Repository, c Command) {
+	if remoteRef := commandRemoteRef(c); remoteRef != "" {
+		if fetchServerRefFromRemote(ctx, r.Path, "+"+remoteRef+":"+remoteRef) == nil && r.CheckCommit(ctx, c.SHA) == nil {
+			return
+		}
+	}
+	if branch := strings.TrimSpace(r.Branch); branch != "" {
+		if fetchServerRefFromRemote(ctx, r.Path, "refs/heads/"+branch+":refs/heads/"+branch) == nil && r.CheckCommit(ctx, c.SHA) == nil {
+			return
+		}
+		if fetchServerRefFromRemote(ctx, r.Path, branch) == nil {
+			ffRemoteBranchIfClean(ctx, r.Path, branch)
+			if r.CheckCommit(ctx, c.SHA) == nil {
+				return
+			}
+		}
+	}
+	for _, refspec := range []string{strings.TrimSpace(c.Branch), c.SHA} {
+		if refspec == "" || refspec == strings.TrimSpace(r.Branch) {
+			continue
+		}
+		if refspec == c.SHA && !GitSHAPattern.MatchString(c.SHA) {
+			continue
+		}
+		if fetchServerRefFromRemote(ctx, r.Path, refspec) == nil && r.CheckCommit(ctx, c.SHA) == nil {
+			return
+		}
+	}
+}
+
 func verifyRemoteStartCommit(ctx context.Context, r gitcheck.Repository, c Command) (string, error) {
 	if strings.TrimSpace(c.Root) == "" || strings.TrimSpace(c.Branch) == "" || strings.TrimSpace(c.Branch) == r.Branch {
 		return "", errors.New("нужна рабочая ветка и каталог запуска")
 	}
 	if err := r.CheckCommit(ctx, c.SHA); err != nil {
-		return "", err
+		fetchRemoteStartCommit(ctx, r, c)
+		if retryErr := r.CheckCommit(ctx, c.SHA); retryErr != nil {
+			return "", retryErr
+		}
 	}
 	return c.SHA, nil
 }
@@ -230,6 +347,11 @@ func verifyRemoteRunSubmitCommit(ctx context.Context, r gitcheck.Repository, b r
 	refSHA, err := resolveServerRefCommit(ctx, r.Path, remoteRef)
 	if err != nil {
 		return "", problem(part + ": " + err.Error() + ". Выполните git push в " + remoteRef + ".")
+	}
+	if refSHA != sha && fetchServerRefFromRemote(ctx, r.Path, "+"+remoteRef+":"+remoteRef) == nil {
+		if refreshed, retryErr := revParseServerRefCommit(ctx, r.Path, remoteRef); retryErr == nil {
+			refSHA = refreshed
+		}
 	}
 	if refSHA != sha {
 		return "", problem(part + ": SHA в " + remoteRef + " не совпадает с переданным -sha.")
@@ -258,6 +380,23 @@ func remoteCandidateStillCurrent(ctx context.Context, r gitcheck.Repository, d g
 	return r.CheckCommit(ctx, sha) == nil
 }
 
+func isRemoteBranchTipMismatchErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, stale) || strings.Contains(err.Error(), "вершины веток изменились")
+}
+
+func remoteCandidateInput(ctx context.Context, c Command, r gitcheck.Repository, submitting bool) merge.Candidate {
+	cand := candidateFromCommand(c)
+	if !submitting {
+		if targetHead, err := r.Head(ctx, r.Branch); err == nil && targetHead == c.SHA {
+			cand.Branch = r.Branch
+		}
+	}
+	return cand
+}
+
 func preflightCandidateForCommand(
 	ctx context.Context,
 	q *dbgen.Queries,
@@ -267,8 +406,16 @@ func preflightCandidateForCommand(
 	submitting, isRemote bool,
 	remoteRef string,
 ) (gitcheck.Divergence, string, error) {
-	d, digest, err := preflightCandidate(ctx, q, c, r, scope, submitting)
-	if isRemote && errors.Is(err, stale) && remoteCandidateStillCurrent(ctx, r, d, c.SHA, remoteRef) {
+	if !isRemote {
+		return preflightCandidate(ctx, q, c, r, scope, submitting)
+	}
+	parts, err := merge.LoadPendingParts(ctx, q, r, reviewpolicy.JSONPathsToStrings)
+	if err != nil {
+		return gitcheck.Divergence{}, "", err
+	}
+	digest := merge.PendingPartsDigest(parts)
+	d, err := merge.EvaluateCandidate(ctx, remoteCandidateInput(ctx, c, r, submitting), r, scope, parts, submitting)
+	if isRemoteBranchTipMismatchErr(err) && remoteCandidateStillCurrent(ctx, r, d, c.SHA, remoteRef) {
 		return d, digest, nil
 	}
 	return d, digest, err
@@ -293,8 +440,8 @@ func checkCandidateForCommand(w Work, c Command, r gitcheck.Repository, scope []
 			return nil
 		}
 	}
-	d, err := merge.EvaluateCandidate(w.Context, candidateFromCommand(c), r, scope, parts, submitting)
-	if errors.Is(err, stale) && remoteCandidateStillCurrent(w.Context, r, d, c.SHA, remoteRef) {
+	d, err := merge.EvaluateCandidate(w.Context, remoteCandidateInput(w.Context, c, r, submitting), r, scope, parts, submitting)
+	if isRemoteBranchTipMismatchErr(err) && remoteCandidateStillCurrent(w.Context, r, d, c.SHA, remoteRef) {
 		return nil
 	}
 	return err

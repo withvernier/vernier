@@ -84,6 +84,7 @@ func (w Work) create(title, parent, proposal, repo string, group bool) (string, 
 		ParentID:   parent,
 		Kind:       kind,
 		Title:      title,
+		OwnerID:    currentActorID(w.Context),
 		ProposalID: proposal,
 	})
 	if err != nil {
@@ -182,6 +183,8 @@ func (w Work) presentResult(c Command) (int64, error) {
 		Part:        &part,
 		ArtifactRef: ref,
 		Commits:     commitsJSON,
+		Reviewer:    defaultReviewAssignee(),
+		RequestedBy: currentActorID(w.Context),
 	})
 	if e == nil {
 		e = q.WorkInsertSubmission(w.Context, dbgen.WorkInsertSubmissionParams{
@@ -210,6 +213,7 @@ func (w Work) decide(id int64, verdict, comment string) error {
 		RequestID: id,
 		Verdict:   verdict,
 		Reason:    &comment,
+		ActorID:   currentActorID(w.Context),
 	})
 }
 

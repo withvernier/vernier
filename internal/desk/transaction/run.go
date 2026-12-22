@@ -215,7 +215,11 @@ func (w Work) CheckStartAdmission(c Command, cand dbgen.RunGetStartCandidateRow)
 	if err != nil {
 		return nil, err
 	}
-	if cand.OwnerID != "local" || cand.Reviewer != "local" {
+	allowed, err := w.hasTaskAuthority(cand.OwnerID, cand.Reviewer)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, problem("Нет полномочий на запуск этой задачи")
 	}
 	if c.Plan > 0 && c.Plan != plan {

@@ -28,7 +28,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: CriticalInsertDecisionFromGate :one
 INSERT INTO critical_decision (letter_id, actor_id, verdict, reason)
-SELECT letter_id, 'local', sqlc.arg(verdict)::text, sqlc.arg(reason)::text
+SELECT letter_id, COALESCE(NULLIF(sqlc.arg(actor_id)::text, ''), 'local'), sqlc.arg(verdict)::text, sqlc.arg(reason)::text
 FROM critical_gate
 WHERE letter_id = sqlc.arg(letter_id)::bigint
   AND task_id = sqlc.arg(task_id)::uuid

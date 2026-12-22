@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -88,9 +90,43 @@ func (a *Service) watchedRepos(ctx context.Context, includeOpenTaskBranches bool
 	return out
 }
 
+func configuredIntegrationRemote() string {
+	if r := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE")); r != "" {
+		return r
+	}
+	return "origin"
+}
+
+func runBestEffortRemoteGit(ctx context.Context, repoPath string, args ...string) error {
+	if strings.TrimSpace(repoPath) == "" {
+		return nil
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "git", append([]string{"-C", repoPath, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // A working project observes its active branch, base branch, and any branch with open tasks.
 func (a *Service) ObserveGit(ctx context.Context) error {
-	for _, repo := range a.watchedRepos(ctx, true) {
+	repos := a.watchedRepos(ctx, true)
+	if os.Getenv("VRN_GIT_AUTO_FETCH") == "1" {
+		remote, seen := configuredIntegrationRemote(), make(map[string]bool, len(repos))
+		for _, repo := range repos {
+			if ctx.Err() != nil || repo.Path == "" || seen[repo.Path] {
+				continue
+			}
+			seen[repo.Path] = true
+			if err := runBestEffortRemoteGit(ctx, repo.Path, "fetch", "--prune", "--", remote); err != nil && ctx.Err() == nil {
+				log.Printf("Автообновление Git fetch --prune %s для %s пропущено: %v", remote, repo.Key, err)
+			}
+		}
+	}
+	for _, repo := range repos {
 		if err := a.observeGitRepo(ctx, repo); err != nil {
 			return err
 		}

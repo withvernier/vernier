@@ -73,18 +73,19 @@ func (q *Queries) CriticalGetRequestBaseline(ctx context.Context, arg CriticalGe
 
 const criticalInsertDecisionFromGate = `-- name: CriticalInsertDecisionFromGate :one
 INSERT INTO critical_decision (letter_id, actor_id, verdict, reason)
-SELECT letter_id, 'local', $1::text, $2::text
+SELECT letter_id, COALESCE(NULLIF($1::text, ''), 'local'), $2::text, $3::text
 FROM critical_gate
-WHERE letter_id = $3::bigint
-  AND task_id = $4::uuid
-  AND plan_rev = $5::int
-  AND part = $6::text
-  AND page_sha256 = $7::text
+WHERE letter_id = $4::bigint
+  AND task_id = $5::uuid
+  AND plan_rev = $6::int
+  AND part = $7::text
+  AND page_sha256 = $8::text
   AND status = 'pending'
 RETURNING letter_id
 `
 
 type CriticalInsertDecisionFromGateParams struct {
+	ActorID    string `json:"actor_id"`
 	Verdict    string `json:"verdict"`
 	Reason     string `json:"reason"`
 	LetterID   int64  `json:"letter_id"`
@@ -96,6 +97,7 @@ type CriticalInsertDecisionFromGateParams struct {
 
 func (q *Queries) CriticalInsertDecisionFromGate(ctx context.Context, arg CriticalInsertDecisionFromGateParams) (int64, error) {
 	row := q.db.QueryRow(ctx, criticalInsertDecisionFromGate,
+		arg.ActorID,
 		arg.Verdict,
 		arg.Reason,
 		arg.LetterID,
