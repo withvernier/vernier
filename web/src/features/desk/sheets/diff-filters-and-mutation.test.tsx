@@ -18,6 +18,7 @@ import {
   isSensitiveReviewPath,
 } from "./diff-filter-bar";
 import { orderDiffFiles } from "./diff-flow-order";
+import type { CommitFactSheet } from "./run-passport-strip";
 import {
   DIFF_MUTATION_LABELS,
   DiffMutationBanner,
@@ -220,15 +221,27 @@ describe("diff-filter-bar filtering logic and UI", () => {
     expect(htmlNoMutants).not.toContain('data-diff-filter="mutants"');
 
     const htmlWithMutants = renderToStaticMarkup(
-      <DiffFilterBar
-        activeFilter="mutants"
-        counts={{ all: 3, out_of_plan: 1, high_risk: 1, code_only: 2, mutants: 2 }}
-        onChangeFilter={() => {}}
-        locale="ru"
-      />,
+      <DiffFilterBar activeFilter="mutants" counts={{ all: 3, out_of_plan: 1, high_risk: 1, code_only: 2, mutants: 2 }} onChangeFilter={() => {}} locale="ru" />,
     );
     expect(htmlWithMutants).toContain('data-diff-filter="mutants"');
     expect(htmlWithMutants).toContain("Выжившие мутанты");
+  });
+
+  it("renders Fact Pill and hides unwired/unevaluated/claims chips when counts are 0, showing them when > 0", () => {
+    const cleanSheet: CommitFactSheet = { impact_eval: { changed_packages: ["internal/auth"], evaluated_packages: ["internal/auth"] } };
+    const cleanHtml = renderToStaticMarkup(<DiffFilterBar activeFilter="all" counts={{ all: 3, out_of_plan: 0, high_risk: 0, code_only: 3, mutants: 0, unwired: 0, unevaluated: 0, claims: 0 }} onChangeFilter={() => {}} factSheet={cleanSheet} locale="ru" />);
+    expect(cleanHtml).toContain('data-diff-fact-pill-tone="clean"');
+    for (const id of ["unwired", "unevaluated", "claims"]) expect(cleanHtml).not.toContain(`data-diff-filter="${id}"`);
+    const findingsSheet: CommitFactSheet = {
+      unwired_exports: [{ file: "gate/gate.go", symbol: "DeadExport" }],
+      impact_eval: { changed_packages: ["internal/auth", "gate"], evaluated_packages: ["internal/auth"], unevaluated_changed_packages: ["gate"] },
+      claims: [{ kind: "nonexistent_path_claim", claim: "internal/auth/policy.go", detail: "mismatch" }],
+    };
+    const findingsHtml = renderToStaticMarkup(<DiffFilterBar activeFilter="unwired" counts={{ all: 3, out_of_plan: 0, high_risk: 0, code_only: 3, mutants: 0, unwired: 1, unevaluated: 1, claims: 1 }} onChangeFilter={() => {}} factSheet={findingsSheet} locale="ru" />);
+    expect(findingsHtml).toContain('data-diff-fact-pill-tone="danger"');
+    for (const token of ['data-diff-filter="unwired"', "Не подключено", 'data-diff-filter="unevaluated"', "Без A0", 'data-diff-filter="claims"', "Расхождения"]) {
+      expect(findingsHtml).toContain(token);
+    }
   });
 });
 

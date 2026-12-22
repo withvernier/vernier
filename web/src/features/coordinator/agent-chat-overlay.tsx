@@ -3,18 +3,17 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
-import { Status } from "@/components/dice/status";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
-import { CopyChip } from "@/components/ui/copy-chip";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { type MessageKey, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { AgentChatHeaderMeta } from "./agent-chat-context-health";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
-import { ChatSessionsRail, formatSessionTurns } from "./agent-chat-sessions-rail";
+import { ChatSessionsRail } from "./agent-chat-sessions-rail";
 import {
   type ControlLevel, type CoordinatorAutonomyOverrideRequest,
   type CoordinatorAutonomyStatus, type CoordinatorAutonomyUpdateRequest,
@@ -46,9 +45,6 @@ const STARTER_KEYS: readonly MessageKey[] = [
   "coordinator.chatStarter1", "coordinator.chatStarter2",
   "coordinator.chatStarter3", "coordinator.chatStarter4",
 ];
-
-const fmtTok = (i: number, o: number) =>
-  `${i >= 1000 ? `${(i / 1000).toFixed(1)}k` : i}↑/${o >= 1000 ? `${(o / 1000).toFixed(1)}k` : o}↓`;
 
 export interface AgentChatOverlayViewProps {
   chiefStatus: CoordinatorChiefStatusResponse | null;
@@ -332,38 +328,21 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
-  const sess = ctl.viewedSession;
-  const maxTurns = p.chiefStatus?.settings?.max_turns_per_session ?? 0;
-  const turnsLabel = sess
-    ? maxTurns > 0
-      ? `${sess.turn_count}/${maxTurns}`
-      : formatSessionTurns(sess.turn_count)
-    : "";
-  const meta = sess
-    ? [
-        turnsLabel,
-        sess.tokens_in > 0 || sess.tokens_out > 0 ? fmtTok(sess.tokens_in, sess.tokens_out) : "",
-      ].filter(Boolean).join(" · ")
-    : "";
-  const stTxt = ctl.isViewingHistory ? tr("coordinator.chatStatusArchive", { id: p.selectedSessionId! })
-    : ctl.isRunning ? tr("coordinator.chatStatusThinking")
-    : sess?.status === "active" ? tr("coordinator.chiefSessionActive") : null;
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
       title={tr("nav.chatAgent")}
       meta={
-        <>
-          {stTxt && <Status variant={ctl.isRunning ? "info" : "neutral"} ping={ctl.isRunning}>{stTxt}</Status>}
-          {meta && <span className="sr-only sm:not-sr-only font-mono text-[11px] text-muted-foreground">{meta}</span>}
-          {sess?.cli_session_id && (
-            <CopyChip
-              className="hidden xl:inline-flex"
-              value={sess.cli_session_id}
-              display={`cli:${sess.cli_session_id.slice(0, 14)}`}
-            />
-          )}
-        </>
+        <AgentChatHeaderMeta
+          session={ctl.viewedSession}
+          settings={p.chiefStatus?.settings}
+          selectedSessionId={p.selectedSessionId}
+          isViewingHistory={ctl.isViewingHistory}
+          isRunning={ctl.isRunning}
+          enabled={p.enabled}
+          disabled={ctl.isBusy}
+          onResetSession={ctl.startNewSession}
+        />
       }
       actions={
         <>

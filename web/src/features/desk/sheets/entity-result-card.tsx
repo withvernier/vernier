@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientContext } from "@tanstack/react-query";
 import * as React from "react";
+import {
+  resolveReviewDetailId,
+  resolveTaskDetailId,
+  useReviewDetail,
+  useTaskDetail,
+} from "@/api/desk/detail";
 import { isDeskLiveMode } from "@/api/desk/sse";
 import { useGetGitDiff } from "@/api/generated/desk";
 import type { MockDiffFile } from "@/data/mock-desk-types";
@@ -26,6 +32,7 @@ import {
   partitionAndOrderLogArtifacts,
   type ReviewArtifact,
 } from "./review-artifacts-model";
+import { extractEntityFactSheet, RunPassportStrip } from "./run-passport-strip";
 
 export { formatHonestScopeCount, hasWorkResultContent, resolveLatestResultMeta };
 
@@ -200,6 +207,28 @@ function useWorkResultProofData(
   return { screenshots, checkData };
 }
 
+function useResultFactSheet(entity: StreamEntity, meta: LatestResultMeta, visible: boolean) {
+  const taskDetailId = visible ? resolveTaskDetailId(entity) : null;
+  const reviewDetailId = visible && !taskDetailId ? resolveReviewDetailId(entity) : null;
+  const live = visible && isDeskLiveMode();
+  const taskDetail = useTaskDetail(taskDetailId, { enabled: live && Boolean(taskDetailId) });
+  const reviewDetail = useReviewDetail(reviewDetailId, { enabled: live && Boolean(reviewDetailId) });
+  return React.useMemo(
+    () =>
+      extractEntityFactSheet(entity, {
+        rawTask: taskDetail.rawTask,
+        rawReview: reviewDetail.rawReview,
+        requestId: meta.latestReview?.id ?? meta.latestPart?.requestId,
+        partKey: meta.latestPart?.key,
+        commitSha: meta.commitSha,
+      }),
+    [
+      entity, taskDetail.rawTask, reviewDetail.rawReview,
+      meta.latestReview?.id, meta.latestPart?.requestId, meta.latestPart?.key, meta.commitSha,
+    ],
+  );
+}
+
 export function WorkResultSummaryCard({
   entity,
   activeCollisionsCount = 0,
@@ -230,6 +259,7 @@ export function WorkResultSummaryCard({
     [entity, visible],
   );
   const meta = React.useMemo(() => resolveLatestResultMeta(entity), [entity]);
+  const factSheet = useResultFactSheet(entity, meta, visible);
   const artifacts = useResultArtifacts(visible, reviewCtx.requestIds.join(","));
   const { screenshots, checkData } = useWorkResultProofData(
     entity,
@@ -268,6 +298,12 @@ export function WorkResultSummaryCard({
         activeCollisionsCount={activeCollisionsCount}
         onOpenDiffSheet={onOpenDiffSheet}
         onHoverLinkSheet={onHoverLinkSheet}
+      />
+
+      <RunPassportStrip
+        factSheet={factSheet}
+        testGuardPassed={meta.guardPassed}
+        checkOutcomes={meta.latestReview?.checkOutcomes}
       />
 
       <ResultChecksCard

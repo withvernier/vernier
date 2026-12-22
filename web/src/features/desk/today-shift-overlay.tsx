@@ -20,6 +20,7 @@ import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import type { RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { TodayShiftAgentHealth } from "./today-shift-agent-health";
 import { TodayShiftChart } from "./today-shift-chart";
 import { type FrictionTaskDraft, TodayShiftFriction } from "./today-shift-friction";
 
@@ -220,6 +221,7 @@ function TodayShiftBody(props: {
           <p className="mt-1 text-[12px] text-muted-foreground">{tr("today.shift.emptyDesc")}</p>
         </div>
       )}
+      <TodayShiftAgentHealth isLive={isLive} windowKey={windowKey} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
         <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
         <TodayShiftFriction

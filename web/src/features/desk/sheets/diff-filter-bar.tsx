@@ -1,4 +1,14 @@
-import { Bug, Code2, Filter, Layers, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  Bug,
+  CheckCircle2,
+  Code2,
+  FileWarning,
+  Filter,
+  Layers,
+  ShieldAlert,
+  Unplug,
+} from "lucide-react";
 import * as React from "react";
 import { cn } from "@/lib/cn";
 import { type Locale, useLocale } from "@/lib/i18n";
@@ -8,21 +18,45 @@ import {
   normalizeDiffPath,
   type OrderedDiffFile,
 } from "./diff-flow-order";
+import { type CommitFactSheet, summarizeFactSheet } from "./run-passport-strip";
 
 export type DiffQuickFilter =
   | "all"
   | "out_of_plan"
   | "high_risk"
   | "code_only"
-  | "mutants";
+  | "mutants"
+  | "unwired"
+  | "unevaluated"
+  | "claims";
 
 export interface DiffFilterContext {
   outOfPlanSet: ReadonlySet<string>;
   highRiskOutOfPlanSet: ReadonlySet<string>;
   mutantFileSet: ReadonlySet<string>;
+  unwiredFileSet?: ReadonlySet<string>;
+  unevaluatedFileSet?: ReadonlySet<string>;
+  claimFileSet?: ReadonlySet<string>;
+  claimMismatchCount?: number;
 }
 
-export type DiffFilterCounts = Record<DiffQuickFilter, number>;
+export interface DiffFilterCounts {
+  all: number;
+  out_of_plan: number;
+  high_risk: number;
+  code_only: number;
+  mutants: number;
+  unwired?: number;
+  unevaluated?: number;
+  claims?: number;
+}
+
+export interface DiffFactSheetFilterSets {
+  unwiredFileSet?: ReadonlySet<string>;
+  unevaluatedFileSet?: ReadonlySet<string>;
+  claimFileSet?: ReadonlySet<string>;
+  claimMismatchCount?: number;
+}
 
 export interface DiffFilterLabels {
   toolbarAriaLabel: string;
@@ -31,6 +65,13 @@ export interface DiffFilterLabels {
   highRisk: string;
   codeOnly: string;
   mutants: string;
+  unwired: string;
+  unevaluated: string;
+  claims: string;
+  factPillClean: string;
+  factPillBreaking: string;
+  factPillSideEffects: string;
+  factPillPartial: string;
   navShortcutHint: string;
   navShortcutTitle: string;
 }
@@ -38,91 +79,73 @@ export interface DiffFilterLabels {
 export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
   en: {
     toolbarAriaLabel: "Diff quick filters",
-    all: "All",
-    outOfPlan: "Out of plan",
-    highRisk: "High risk",
-    codeOnly: "Code only",
-    mutants: "Surviving mutants",
+    all: "All", outOfPlan: "Out of plan", highRisk: "High risk", codeOnly: "Code only", mutants: "Surviving mutants",
+    unwired: "Unwired", unevaluated: "No A0", claims: "Mismatches",
+    factPillClean: "Facts OK", factPillBreaking: "Breaking API", factPillSideEffects: "Side effects", factPillPartial: "Partial",
     navShortcutHint: "Alt+[ / ] files",
     navShortcutTitle: "Navigate visible files with Alt+[ (previous) and Alt+] (next)",
   },
   ru: {
     toolbarAriaLabel: "Быстрые фильтры диффа",
-    all: "Все",
-    outOfPlan: "Вне плана",
-    highRisk: "Высокий риск",
-    codeOnly: "Только код",
-    mutants: "Выжившие мутанты",
+    all: "Все", outOfPlan: "Вне плана", highRisk: "Высокий риск", codeOnly: "Только код", mutants: "Выжившие мутанты",
+    unwired: "Не подключено", unevaluated: "Без A0", claims: "Расхождения",
+    factPillClean: "Факты ок", factPillBreaking: "Ломающий API", factPillSideEffects: "Эффекты", factPillPartial: "Неполные",
     navShortcutHint: "Alt+[ / ] файлы",
     navShortcutTitle: "Навигация по видимым файлам: Alt+[ (предыдущий) и Alt+] (следующий)",
   },
   de: {
     toolbarAriaLabel: "Schnellfilter für Diff",
-    all: "Alle",
-    outOfPlan: "Außerhalb Plan",
-    highRisk: "Hohes Risiko",
-    codeOnly: "Nur Code",
-    mutants: "Überlebende Mutanten",
+    all: "Alle", outOfPlan: "Außerhalb Plan", highRisk: "Hohes Risiko", codeOnly: "Nur Code", mutants: "Überlebende Mutanten",
+    unwired: "Nicht verdrahtet", unevaluated: "Ohne A0", claims: "Abweichungen",
+    factPillClean: "Fakten ok", factPillBreaking: "Breaking API", factPillSideEffects: "Seiteneffekte", factPillPartial: "Teilweise",
     navShortcutHint: "Alt+[ / ] Dateien",
     navShortcutTitle: "Sichtbare Dateien mit Alt+[ (zurück) und Alt+] (weiter) wechseln",
   },
   es: {
     toolbarAriaLabel: "Filtros rápidos del diff",
-    all: "Todos",
-    outOfPlan: "Fuera de plan",
-    highRisk: "Alto riesgo",
-    codeOnly: "Solo código",
-    mutants: "Mutantes vivos",
+    all: "Todos", outOfPlan: "Fuera de plan", highRisk: "Alto riesgo", codeOnly: "Solo código", mutants: "Mutantes vivos",
+    unwired: "Sin conectar", unevaluated: "Sin A0", claims: "Discrepancias",
+    factPillClean: "Hechos ok", factPillBreaking: "API incompatible", factPillSideEffects: "Efectos", factPillPartial: "Parciales",
     navShortcutHint: "Alt+[ / ] archivos",
     navShortcutTitle: "Navegar archivos visibles con Alt+[ (anterior) y Alt+] (siguiente)",
   },
   fr: {
     toolbarAriaLabel: "Filtres rapides du diff",
-    all: "Tous",
-    outOfPlan: "Hors plan",
-    highRisk: "Haut risque",
-    codeOnly: "Code seul",
-    mutants: "Mutants survivants",
+    all: "Tous", outOfPlan: "Hors plan", highRisk: "Haut risque", codeOnly: "Code seul", mutants: "Mutants survivants",
+    unwired: "Non reliés", unevaluated: "Sans A0", claims: "Écarts",
+    factPillClean: "Faits ok", factPillBreaking: "Rupture API", factPillSideEffects: "Effets", factPillPartial: "Partiels",
     navShortcutHint: "Alt+[ / ] fichiers",
     navShortcutTitle: "Naviguer entre les fichiers visibles avec Alt+[ (précédent) et Alt+] (suivant)",
   },
   ja: {
     toolbarAriaLabel: "差分のクイックフィルター",
-    all: "すべて",
-    outOfPlan: "計画外",
-    highRisk: "高リスク",
-    codeOnly: "コードのみ",
-    mutants: "生存ミュータント",
+    all: "すべて", outOfPlan: "計画外", highRisk: "高リスク", codeOnly: "コードのみ", mutants: "生存ミュータント",
+    unwired: "未接続", unevaluated: "A0未検証", claims: "不一致",
+    factPillClean: "事実正常", factPillBreaking: "破壊的API", factPillSideEffects: "副作用", factPillPartial: "一部のみ",
     navShortcutHint: "Alt+[ / ] ファイル",
     navShortcutTitle: "Alt+[ (前) と Alt+] (次) で表示中のファイルを移動",
   },
   ko: {
     toolbarAriaLabel: "Diff 빠른 필터",
-    all: "전체",
-    outOfPlan: "계획 외",
-    highRisk: "고위험",
-    codeOnly: "코드만",
-    mutants: "생존 뮤턴트",
+    all: "전체", outOfPlan: "계획 외", highRisk: "고위험", codeOnly: "코드만", mutants: "생존 뮤턴트",
+    unwired: "미연결", unevaluated: "A0 미검증", claims: "불일치",
+    factPillClean: "팩트 정상", factPillBreaking: "호환성 깨짐 API", factPillSideEffects: "부수 효과", factPillPartial: "일부만",
     navShortcutHint: "Alt+[ / ] 파일",
     navShortcutTitle: "Alt+[ (이전) 및 Alt+] (다음) 키로 표시된 파일 이동",
   },
   "pt-BR": {
     toolbarAriaLabel: "Filtros rápidos do diff",
-    all: "Todos",
-    outOfPlan: "Fora do plano",
-    highRisk: "Alto risco",
-    codeOnly: "Somente código",
-    mutants: "Mutantes vivos",
+    all: "Todos", outOfPlan: "Fora do plano", highRisk: "Alto risco", codeOnly: "Somente código", mutants: "Mutantes vivos",
+    unwired: "Desconectados", unevaluated: "Sem A0", claims: "Divergências",
+    factPillClean: "Fatos ok", factPillBreaking: "API incompatível", factPillSideEffects: "Efeitos", factPillPartial: "Parciais",
     navShortcutHint: "Alt+[ / ] arquivos",
     navShortcutTitle: "Navegar pelos arquivos visíveis com Alt+[ (anterior) e Alt+] (próximo)",
   },
   "zh-CN": {
     toolbarAriaLabel: "差异快速筛选",
-    all: "全部",
-    outOfPlan: "计划外",
-    highRisk: "高风险",
-    codeOnly: "仅代码",
-    mutants: "存活变异体",
+    all: "全部", outOfPlan: "计划外", highRisk: "高风险", codeOnly: "仅代码", mutants: "存活变异体",
+    unwired: "未接入", unevaluated: "无 A0", claims: "声明不符",
+    factPillClean: "事实正常", factPillBreaking: "破坏性 API", factPillSideEffects: "副作用", factPillPartial: "部分",
     navShortcutHint: "Alt+[ / ] 文件",
     navShortcutTitle: "使用 Alt+[（上一个）和 Alt+]（下一个）切换可见文件",
   },
@@ -154,7 +177,16 @@ export function matchesDiffQuickFilter<T extends DiffFileLike>(
   if (filter === "code_only") {
     return item.layer !== "tests" && !item.isGenerated;
   }
-  return ctx.mutantFileSet.has(item.path);
+  if (filter === "mutants") return ctx.mutantFileSet.has(item.path);
+  if (filter === "unwired") return Boolean(ctx.unwiredFileSet?.has(item.path));
+  if (filter === "unevaluated") return Boolean(ctx.unevaluatedFileSet?.has(item.path));
+  if (filter === "claims") {
+    if (ctx.claimFileSet && ctx.claimFileSet.size > 0) {
+      return ctx.claimFileSet.has(item.path);
+    }
+    return (ctx.claimMismatchCount ?? 0) > 0;
+  }
+  return false;
 }
 
 export function filterOrderedDiffFiles<T extends DiffFileLike>(
@@ -174,21 +206,33 @@ export function computeDiffFilterCounts<T extends DiffFileLike>(
   let highRisk = 0;
   let codeOnly = 0;
   let mutants = 0;
+  let unwired = 0;
+  let unevaluated = 0;
+  let claimFiles = 0;
 
   for (const item of orderedFiles) {
     if (ctx.outOfPlanSet.has(item.path)) outOfPlan += 1;
     if (ctx.highRiskOutOfPlanSet.has(item.path) || isSensitiveReviewPath(item.path)) highRisk += 1;
     if (item.layer !== "tests" && !item.isGenerated) codeOnly += 1;
     if (ctx.mutantFileSet.has(item.path)) mutants += 1;
+    if (ctx.unwiredFileSet?.has(item.path)) unwired += 1;
+    if (ctx.unevaluatedFileSet?.has(item.path)) unevaluated += 1;
+    if (ctx.claimFileSet?.has(item.path)) claimFiles += 1;
   }
 
-  return {
+  const base: DiffFilterCounts = {
     all: orderedFiles.length,
     out_of_plan: outOfPlan,
     high_risk: highRisk,
     code_only: codeOnly,
     mutants,
   };
+  if (ctx.unwiredFileSet !== undefined) base.unwired = unwired;
+  if (ctx.unevaluatedFileSet !== undefined) base.unevaluated = unevaluated;
+  if (ctx.claimFileSet !== undefined || ctx.claimMismatchCount !== undefined) {
+    base.claims = claimFiles > 0 ? claimFiles : Math.max(0, ctx.claimMismatchCount ?? 0);
+  }
+  return base;
 }
 
 export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -218,18 +262,27 @@ export function useDiffSheetQuickFilter<T extends DiffFileLike>(
   mutantFileSet: ReadonlySet<string>,
   hideGenerated: boolean,
   defaultQuickFilter: DiffQuickFilter,
+  factSets?: DiffFactSheetFilterSets,
 ) {
   const [activeFilter, setActiveFilter] = React.useState<DiffQuickFilter>(defaultQuickFilter);
-  const filterContext = React.useMemo(
-    () => ({ outOfPlanSet, highRiskOutOfPlanSet: highRiskSet, mutantFileSet }),
-    [outOfPlanSet, highRiskSet, mutantFileSet],
+  const filterContext = React.useMemo<DiffFilterContext>(
+    () => ({
+      outOfPlanSet,
+      highRiskOutOfPlanSet: highRiskSet,
+      mutantFileSet,
+      unwiredFileSet: factSets?.unwiredFileSet,
+      unevaluatedFileSet: factSets?.unevaluatedFileSet,
+      claimFileSet: factSets?.claimFileSet,
+      claimMismatchCount: factSets?.claimMismatchCount,
+    }),
+    [outOfPlanSet, highRiskSet, mutantFileSet, factSets],
   );
   const filterCounts = React.useMemo(
     () => computeDiffFilterCounts(orderedFiles, filterContext),
     [orderedFiles, filterContext],
   );
   const effectiveFilter: DiffQuickFilter =
-    activeFilter !== "all" && filterCounts[activeFilter] === 0 ? "all" : activeFilter;
+    activeFilter !== "all" && (filterCounts[activeFilter] ?? 0) === 0 ? "all" : activeFilter;
   const filteredOrderedFiles = React.useMemo(
     () => filterOrderedDiffFiles(orderedFiles, effectiveFilter, filterContext),
     [orderedFiles, effectiveFilter, filterContext],
@@ -332,10 +385,76 @@ function getChipToneClasses(tone: FilterChipSpec["tone"], active: boolean, disab
   return "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] cursor-pointer";
 }
 
+function DiffFactPill({
+  factSheet,
+  labels,
+}: {
+  factSheet: CommitFactSheet;
+  labels: DiffFilterLabels;
+}) {
+  const digest = React.useMemo(() => summarizeFactSheet(factSheet), [factSheet]);
+  const hasA0 = digest.impactTotalCount > 0 || digest.unevaluatedCount > 0;
+  const segments: string[] = [];
+  if (hasA0) {
+    segments.push(`A0 ${digest.evaluatedCount}/${digest.impactTotalCount}`);
+  }
+  if (digest.unwiredTotal > 0) segments.push(`${labels.unwired}: ${digest.unwiredTotal}`);
+  if (digest.claimsCount > 0) segments.push(`${labels.claims}: ${digest.claimsCount}`);
+  if (digest.hasBreaking) segments.push(labels.factPillBreaking);
+  if (digest.sideEffectsCount > 0) {
+    segments.push(`${labels.factPillSideEffects}: ${digest.sideEffectsCount}`);
+  }
+  if (digest.incomplete) segments.push(labels.factPillPartial);
+  if (segments.length === 0) segments.push(labels.factPillClean);
+
+  const tone: "clean" | "warning" | "danger" =
+    digest.claimsCount > 0 || digest.hasBreaking
+      ? "danger"
+      : digest.hasAnyFinding
+        ? "warning"
+        : "clean";
+  const toneCls =
+    tone === "danger"
+      ? "border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]"
+      : tone === "warning"
+        ? "border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)]"
+        : "border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-fg)]";
+
+  const tooltip = [
+    digest.unevaluatedPackages.length > 0
+      ? `${labels.unevaluated}: ${digest.unevaluatedPackages.join(", ")}`
+      : "",
+    ...digest.claims.map((c) => [c.claim, c.detail].filter(Boolean).join(": ")),
+    digest.incompleteReason,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  return (
+    <span
+      data-diff-fact-pill="true"
+      data-diff-fact-pill-tone={tone}
+      title={tooltip || undefined}
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 font-mono text-[10.5px] font-medium tabular-nums select-none",
+        toneCls,
+      )}
+    >
+      {tone === "clean" ? (
+        <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+      ) : (
+        <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+      )}
+      <span>{segments.join(" · ")}</span>
+    </span>
+  );
+}
+
 export interface DiffFilterBarProps {
   activeFilter: DiffQuickFilter;
   counts: DiffFilterCounts;
   onChangeFilter: (filter: DiffQuickFilter) => void;
+  factSheet?: CommitFactSheet | null;
   locale?: Locale;
   className?: string;
 }
@@ -344,6 +463,7 @@ export function DiffFilterBar({
   activeFilter,
   counts,
   onChangeFilter,
+  factSheet,
   locale: localeProp,
   className,
 }: DiffFilterBarProps) {
@@ -353,44 +473,22 @@ export function DiffFilterBar({
   if (counts.all === 0) return null;
 
   const chips: FilterChipSpec[] = [
-    {
-      id: "all",
-      label: labels.all,
-      count: counts.all,
-      tone: "info",
-      icon: <Layers className="size-3 shrink-0" aria-hidden="true" />,
-    },
-    {
-      id: "out_of_plan",
-      label: labels.outOfPlan,
-      count: counts.out_of_plan,
-      tone: "warning",
-      icon: <Filter className="size-3 shrink-0" aria-hidden="true" />,
-    },
-    {
-      id: "high_risk",
-      label: labels.highRisk,
-      count: counts.high_risk,
-      tone: "danger",
-      icon: <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />,
-    },
-    {
-      id: "code_only",
-      label: labels.codeOnly,
-      count: counts.code_only,
-      tone: "info",
-      icon: <Code2 className="size-3 shrink-0" aria-hidden="true" />,
-    },
+    { id: "all", label: labels.all, count: counts.all, tone: "info", icon: <Layers className="size-3 shrink-0" aria-hidden="true" /> },
+    { id: "out_of_plan", label: labels.outOfPlan, count: counts.out_of_plan, tone: "warning", icon: <Filter className="size-3 shrink-0" aria-hidden="true" /> },
+    { id: "high_risk", label: labels.highRisk, count: counts.high_risk, tone: "danger", icon: <ShieldAlert className="size-3 shrink-0" aria-hidden="true" /> },
+    { id: "code_only", label: labels.codeOnly, count: counts.code_only, tone: "info", icon: <Code2 className="size-3 shrink-0" aria-hidden="true" /> },
   ];
-
   if (counts.mutants > 0) {
-    chips.push({
-      id: "mutants",
-      label: labels.mutants,
-      count: counts.mutants,
-      tone: "danger",
-      icon: <Bug className="size-3 shrink-0" aria-hidden="true" />,
-    });
+    chips.push({ id: "mutants", label: labels.mutants, count: counts.mutants, tone: "danger", icon: <Bug className="size-3 shrink-0" aria-hidden="true" /> });
+  }
+  if ((counts.unwired ?? 0) > 0) {
+    chips.push({ id: "unwired", label: labels.unwired, count: counts.unwired ?? 0, tone: "warning", icon: <Unplug className="size-3 shrink-0" aria-hidden="true" /> });
+  }
+  if ((counts.unevaluated ?? 0) > 0) {
+    chips.push({ id: "unevaluated", label: labels.unevaluated, count: counts.unevaluated ?? 0, tone: "warning", icon: <AlertTriangle className="size-3 shrink-0" aria-hidden="true" /> });
+  }
+  if ((counts.claims ?? 0) > 0) {
+    chips.push({ id: "claims", label: labels.claims, count: counts.claims ?? 0, tone: "danger", icon: <FileWarning className="size-3 shrink-0" aria-hidden="true" /> });
   }
 
   return (
@@ -405,6 +503,7 @@ export function DiffFilterBar({
       )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
+        {factSheet && <DiffFactPill factSheet={factSheet} labels={labels} />}
         {chips.map((chip) => {
           const isActive = activeFilter === chip.id;
           const isDisabled = chip.id !== "all" && chip.count === 0;

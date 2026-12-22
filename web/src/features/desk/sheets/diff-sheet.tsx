@@ -1,6 +1,12 @@
 import { ArrowDownAZ, FileCode2, Layers } from "lucide-react";
 import * as React from "react";
-import { useHydratedSheetEntity } from "@/api/desk/detail";
+import {
+  resolveReviewDetailId,
+  resolveTaskDetailId,
+  useHydratedSheetEntity,
+  useReviewDetail,
+  useTaskDetail,
+} from "@/api/desk/detail";
 import { Badge } from "@/components/ui/badge";
 import { CodeDiffAnnotationsProvider } from "@/components/ui/code-diff";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
@@ -43,6 +49,11 @@ import {
   type DiffMutationSummary,
   getMutationFileSet,
 } from "./diff-mutation-summary";
+import {
+  type CommitFactSheet,
+  extractEntityFactSheet,
+  extractFactSheetDiffSets,
+} from "./run-passport-strip";
 import { SheetActions } from "./sheet-actions";
 import { RiskEvidenceChip } from "./sheet-labels";
 
@@ -335,12 +346,13 @@ export function DiffSheetHeader({
 }
 
 function DiffSheetReviewBanners({
-  flow, plannedPaths, serverOutside, mutationSummary, quickFilter, activeFocus, onSelectFile, locale,
+  flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, activeFocus, onSelectFile, locale,
 }: {
   flow: ReturnType<typeof useDiffSheetFlowState>;
   plannedPaths: readonly string[];
   serverOutside: readonly string[] | undefined;
   mutationSummary: DiffMutationSummary | null;
+  factSheet: CommitFactSheet | null;
   quickFilter: ReturnType<typeof useDiffSheetQuickFilter<MockDiffFile>>;
   activeFocus?: DiffFocusTarget;
   onSelectFile: (filePath: string, lineNum?: number) => void;
@@ -369,6 +381,7 @@ function DiffSheetReviewBanners({
         activeFilter={quickFilter.effectiveFilter}
         counts={quickFilter.filterCounts}
         onChangeFilter={quickFilter.setActiveFilter}
+        factSheet={factSheet}
         locale={locale}
       />
       <DiffFlowOutline
@@ -398,6 +411,7 @@ export interface DiffSheetProps {
   defaultQuickFilter?: DiffQuickFilter;
   mutationOutput?: string | null;
   mutationSummary?: DiffMutationSummary | null;
+  factSheet?: CommitFactSheet | null;
   onAddCodeRemark: (
     filePath: string,
     lineKey: string,
@@ -412,11 +426,52 @@ export interface DiffSheetProps {
   onCloseSheet: () => void;
 }
 
+function useDiffSheetFactSheet(
+  rawEntity: StreamEntity,
+  entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
+  isLive: boolean,
+  diffPaths: readonly string[],
+  factSheetProp: CommitFactSheet | null | undefined,
+) {
+  const taskDetailId = resolveTaskDetailId(rawEntity);
+  const reviewDetailId = !taskDetailId ? resolveReviewDetailId(rawEntity) : null;
+  const taskDetail = useTaskDetail(taskDetailId, { enabled: isLive && Boolean(taskDetailId) });
+  const reviewDetail = useReviewDetail(reviewDetailId, { enabled: isLive && Boolean(reviewDetailId) });
+  const activeFactSheet = React.useMemo(
+    () =>
+      factSheetProp !== undefined
+        ? factSheetProp
+        : extractEntityFactSheet(entity, {
+            rawTask: taskDetail.rawTask,
+            rawReview: reviewDetail.rawReview,
+            requestId: activeTarget?.requestId,
+            partKey: activeTarget?.partKey,
+            commitSha: activeTarget?.head,
+          }),
+    [
+      factSheetProp, entity, taskDetail.rawTask, reviewDetail.rawReview,
+      activeTarget?.requestId, activeTarget?.partKey, activeTarget?.head,
+    ],
+  );
+  const factFilterSets = React.useMemo(() => {
+    if (!activeFactSheet) return undefined;
+    const sets = extractFactSheetDiffSets(activeFactSheet, diffPaths);
+    return {
+      unwiredFileSet: sets.unwiredFiles,
+      unevaluatedFileSet: sets.unevaluatedFiles,
+      claimFileSet: sets.claimFiles,
+      claimMismatchCount: sets.claimMismatchCount,
+    };
+  }, [activeFactSheet, diffPaths]);
+  return { activeFactSheet, factFilterSets };
+}
+
 export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   const {
     entity: rawEntity, docs, isLive, remarks, focusTarget, plannedPaths: plannedPathsProp,
     defaultOrderMode = "flow", defaultHideGenerated = false, defaultQuickFilter = "all",
-    mutationOutput, mutationSummary: mutationSummaryProp,
+    mutationOutput, mutationSummary: mutationSummaryProp, factSheet: factSheetProp,
     onAddCodeRemark, onDeleteRemark, onOpenC4Node, onFoldSheet, onCloseSheet,
   } = props;
   const [locale] = useLocale();
@@ -430,6 +485,9 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   } = useDiffSheetData(entity, nav.activeTarget, isLive, docs, plannedPathsProp);
   const flow = useDiffSheetFlowState(
     diffFiles, plannedPaths, serverOutside, defaultOrderMode, defaultHideGenerated,
+  );
+  const { activeFactSheet, factFilterSets } = useDiffSheetFactSheet(
+    rawEntity, entity, nav.activeTarget, isLive, flow.diffPaths, factSheetProp,
   );
   const mutationSummary = useDiffMutationSummary({
     entity,
@@ -450,7 +508,13 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
     [mutationSummary, mutationLabels],
   );
   const quickFilter = useDiffSheetQuickFilter(
-    flow.orderedFiles, flow.outOfPlanSet, flow.highRiskSet, mutantFileSet, flow.hideGenerated, defaultQuickFilter,
+    flow.orderedFiles,
+    flow.outOfPlanSet,
+    flow.highRiskSet,
+    mutantFileSet,
+    flow.hideGenerated,
+    defaultQuickFilter,
+    factFilterSets,
   );
   useDiffBracketFileNav({
     sheetRef, visiblePaths: quickFilter.visibleNavPaths,
@@ -485,6 +549,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
           plannedPaths={plannedPaths}
           serverOutside={serverOutside}
           mutationSummary={mutationSummary}
+          factSheet={activeFactSheet}
           quickFilter={quickFilter}
           activeFocus={nav.effectiveFocusTarget}
           onSelectFile={nav.handleSelectFile}
