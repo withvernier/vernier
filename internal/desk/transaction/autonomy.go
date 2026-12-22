@@ -139,7 +139,7 @@ func (w Work) checkSubmitEvaluatorGate(runID int64, sub dbgen.AutonomyGetSubmitC
 	}
 	q := dbgen.New(w.Tx)
 	rows, err := q.AutonomyListScenarioEvidence(w.Context, sub.ID)
-	if err != nil {
+	if err != nil || hasUnpassedRequiredEvidence(rows) {
 		return false, false
 	}
 	if len(rows) > 0 {
@@ -173,6 +173,12 @@ func (w Work) checkSubmitEvaluatorGate(runID int64, sub dbgen.AutonomyGetSubmitC
 		return true, true
 	}
 	return false, false
+}
+
+func hasUnpassedRequiredEvidence(rows []dbgen.AutonomyListScenarioEvidenceRow) bool {
+	return slices.ContainsFunc(rows, func(ev dbgen.AutonomyListScenarioEvidenceRow) bool {
+		return ev.Required && ev.Status != openspec.EvidencePassed
+	})
 }
 
 func (w Work) checkSubmitArchGates(runID int64, repoKey, sha string) (refOK, eroOK bool) {
