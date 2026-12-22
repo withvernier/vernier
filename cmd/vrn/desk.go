@@ -441,6 +441,7 @@ func probeDeskRevision(ctx context.Context, port int) (int64, int, error) {
 	if err != nil {
 		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
+	defer tr.CloseIdleConnections()
 	hc := &http.Client{Timeout: 3 * time.Second, Transport: tr}
 	dataDir := probeDataDirFromContext(ctx)
 
@@ -469,7 +470,7 @@ func runRemoteDeskStatus(env *ctxRunEnv) error {
 		})
 		return err
 	}
-	defer c.HTTP.CloseIdleConnections()
+	defer c.Close()
 	res, err := c.DoDesk(env.ctx, http.MethodGet, "/api/revision", nil, "")
 	if err != nil {
 		unwrapped := deskclient.UnwrapProjectIsolationError(err)

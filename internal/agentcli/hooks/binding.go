@@ -106,20 +106,18 @@ func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuer
 	if query.run == 0 && query.workDir != "" {
 		q.Set("worktree", query.workDir)
 	}
-	target := c.EffectiveBaseURL() + "/api/hook/binding"
+	path := "/api/hook/binding"
 	if encoded := q.Encode(); encoded != "" {
-		target += "?" + encoded
+		path += "?" + encoded
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	res, err := c.DoDesk(ctx, http.MethodGet, path, nil, "")
 	if err != nil {
-		return hookBindingResponseWire{}, err
-	}
-	c.ApplyHeaders(req)
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		return hookBindingResponseWire{}, err
+		return hookBindingResponseWire{}, deskclient.UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
+	if _, authErr := deskclient.InspectAuthStatus(res, http.MethodGet, "/api/hook/binding", c.IsRemote()); authErr != nil {
+		return hookBindingResponseWire{}, authErr
+	}
 	if res.StatusCode == http.StatusNotFound {
 		return hookBindingResponseWire{}, errHookBindingEndpointNotFound
 	}
@@ -180,7 +178,7 @@ func readHookStateWithTaint(ctx context.Context, c deskclient.Client) (deskclien
 }
 
 func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, error, error) {
-	remote := c.Remote || workflow.IsRemoteOrigin(c.EffectiveOrigin())
+	remote := c.IsRemote()
 	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
 	resp, err := readHookBinding(ctx, c, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {

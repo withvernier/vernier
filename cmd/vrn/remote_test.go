@@ -292,3 +292,80 @@ func TestLoginFallbackToCapabilitiesAndInteractiveStdin(t *testing.T) {
 		t.Fatalf("saved token = %q, want vrn_agt_stdin_tok", got)
 	}
 }
+
+func TestProfileFlagForwardingAndNonDestructiveActiveTarget(t *testing.T) {
+	cfgDir := filepath.Join(t.TempDir(), "cfg")
+	t.Setenv("VRN_CONFIG_DIR", cfgDir)
+	t.Setenv("VRN_SERVER_URL", "")
+	t.Setenv("VRN_PROJECT", "")
+	t.Setenv("VRN_TOKEN", "")
+	t.Setenv("VRN_CA_CERT", "")
+	t.Setenv("SSL_CERT_FILE", "")
+	t.Setenv("VRN_PROFILE", "")
+	t.Cleanup(deskclient.ClearActiveTarget)
+
+	srvAlpha, muA, seenA := startRemoteMockTLSServer(t, "vrn_agt_alpha", "proj-alpha")
+	srvBeta, muB, seenB := startRemoteMockTLSServer(t, "vrn_agt_beta", "proj-beta")
+	caAlpha := writeRemoteTestCA(t, srvAlpha)
+	caBeta := writeRemoteTestCA(t, srvBeta)
+
+	if err := deskclient.SaveHostToken(srvAlpha.URL, "vrn_agt_alpha", "alpha"); err != nil {
+		t.Fatalf("SaveHostToken alpha: %v", err)
+	}
+	if err := deskclient.SaveHostToken(srvBeta.URL, "vrn_agt_beta", "beta"); err != nil {
+		t.Fatalf("SaveHostToken beta: %v", err)
+	}
+	if err := deskclient.UpsertProfile("alpha", deskclient.ProfileConfig{
+		URL:     srvAlpha.URL,
+		Project: "proj-alpha",
+		CACert:  caAlpha,
+	}, true); err != nil {
+		t.Fatalf("UpsertProfile alpha: %v", err)
+	}
+	if err := deskclient.UpsertProfile("beta", deskclient.ProfileConfig{
+		URL:     srvBeta.URL,
+		Project: "proj-beta",
+		CACert:  caBeta,
+	}, false); err != nil {
+		t.Fatalf("UpsertProfile beta: %v", err)
+	}
+
+	// 1. Root `vrn --profile beta agent brief` forwards --remote-profile=beta instead of using default alpha.
+	var out, errOut bytes.Buffer
+	if err := runWithProgram(t.Context(), "vrn", []string{"--profile", "beta", "agent", "brief"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn --profile beta agent brief: %v (err=%s)", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"rev":88`) {
+		t.Fatalf("unexpected brief output: %s", out.String())
+	}
+
+	// 2. Direct `vrn-agent --profile beta brief` resolves beta profile and keeps ActiveTarget non-destructively.
+	out.Reset()
+	errOut.Reset()
+	if err := runWithProgram(t.Context(), "vrn-agent", []string{"--profile", "beta", "brief"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn-agent --profile beta brief: %v (err=%s)", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"rev":88`) {
+		t.Fatalf("unexpected vrn-agent brief output: %s", out.String())
+	}
+
+	// Repeated LocalWithActor calls still resolve beta without losing the active target.
+	c1 := deskclient.LocalWithActor(deskclient.DefaultPort, "agent")
+	defer c1.Close()
+	c2 := deskclient.LocalWithActor(deskclient.DefaultPort, "agent")
+	defer c2.Close()
+	wantBetaBase := srvBeta.URL + "/p/proj-beta"
+	if !c1.IsRemote() || c1.EffectiveBaseURL() != wantBetaBase || !c2.IsRemote() || c2.EffectiveBaseURL() != wantBetaBase {
+		t.Fatalf("repeated LocalWithActor lost profile target: c1=%q c2=%q want=%q", c1.EffectiveBaseURL(), c2.EffectiveBaseURL(), wantBetaBase)
+	}
+
+	muA.Lock()
+	alphaHits := len(*seenA)
+	muA.Unlock()
+	muB.Lock()
+	betaHits := len(*seenB)
+	muB.Unlock()
+	if alphaHits != 0 || betaHits < 2 {
+		t.Fatalf("expected all requests to hit beta (alpha=%d, beta=%d)", alphaHits, betaHits)
+	}
+}

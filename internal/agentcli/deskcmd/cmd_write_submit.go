@@ -39,7 +39,7 @@ func (c *StartCmd) Run(r *Context) error {
 	if err := validatePartNotCritical(t, c.Part); err != nil {
 		return err
 	}
-	work, err := workingBranchForOrigin(r.Ctx, r.Client.Origin, s, t)
+	work, err := workingBranchForClient(r.Ctx, r.Client, s, t)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func (c *StartCmd) Run(r *Context) error {
 		"sha":    work["head"],
 		"part":   c.Part,
 	}
-	if workflow.IsRemoteOrigin(r.Client.Origin) {
+	if r.Client.IsRemote() {
 		msg["source"] = "remote"
 	}
 	if holder != "" {
@@ -177,8 +177,19 @@ func remoteRunRef(runID int64) string {
 	return fmt.Sprintf("refs/vernier/runs/%d", runID)
 }
 
+func workingBranchForClient(ctx context.Context, c *deskclient.Client, s state, t task) (object, error) {
+	origin := ""
+	if c != nil {
+		origin = c.EffectiveOrigin()
+		if c.IsRemote() && !workflow.IsRemoteOrigin(origin) {
+			origin = "https://remote.vernier.invalid"
+		}
+	}
+	return workingBranchForOrigin(ctx, origin, s, t)
+}
+
 func (c *SubmitCmd) attachRemoteSubmitRef(r *Context, workRoot string, msg object) error {
-	if !workflow.IsRemoteOrigin(r.Client.Origin) || c.RunID <= 0 || c.SHA == "" {
+	if !r.Client.IsRemote() || c.RunID <= 0 || c.SHA == "" {
 		return nil
 	}
 	ref := remoteRunRef(c.RunID)
@@ -203,7 +214,7 @@ func pushRunRefToRemote(ctx context.Context, workRoot, sha, ref string) error {
 	cmd := exec.CommandContext(pushCtx, "git",
 		"-C", workRoot,
 		"-c", "core.hooksPath=/dev/null",
-		"push", remote, sha+":"+ref,
+		"push", remote, "+"+sha+":"+ref,
 	)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
@@ -251,7 +262,7 @@ func (c *SubmitCmd) attachRunContext(r *Context, s state, t task, msg object) (s
 	if c.RunID == 0 {
 		return "", nil
 	}
-	work, err := workingBranchForOrigin(r.Ctx, r.Client.Origin, s, t)
+	work, err := workingBranchForClient(r.Ctx, r.Client, s, t)
 	if err != nil {
 		return "", err
 	}
@@ -300,7 +311,7 @@ func (c *SubmitCmd) attachEvidence(r *Context, s state, t task, workRoot string,
 		msg["evidence"] = items
 		return nil
 	}
-	treeDir, err := resolveEvidenceTreeDir(s, t.Repo, workRoot, workflow.IsRemoteOrigin(r.Client.Origin))
+	treeDir, err := resolveEvidenceTreeDir(s, t.Repo, workRoot, r.Client.IsRemote())
 	if err != nil {
 		return err
 	}

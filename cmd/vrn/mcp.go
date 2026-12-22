@@ -13,15 +13,14 @@ func (c *MCPCmd) Run(env *ctxRunEnv) error {
 	if err != nil {
 		return err
 	}
-	if client.HTTP != nil {
-		defer client.HTTP.CloseIdleConnections()
-	}
-	if client.Stream != nil {
-		defer client.Stream.CloseIdleConnections()
+	defer client.Close()
+	httpClient := client.Stream
+	if httpClient == nil {
+		httpClient = client.HTTP
 	}
 	proxy := mcp.NewProxy(mcp.Config{
 		Endpoint:     client.EffectiveBaseURL() + "/mcp",
-		HTTPClient:   client.HTTP,
+		HTTPClient:   httpClient,
 		ApplyHeaders: client.ApplyHeaders,
 		UnwrapError:  deskclient.UnwrapProjectIsolationError,
 		ErrOut:       env.errOut,

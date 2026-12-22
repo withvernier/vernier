@@ -40,19 +40,16 @@ func (c Client) WaitRevisionEvent(ctx context.Context, lastRev int64) error {
 	c.ApplyHeaders(req)
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Last-Event-ID", strconv.FormatInt(lastRev, 10))
-	if c.Stream == nil {
-		_, sc, buildErr := BuildDeskHTTPClientsWithOptions(HTTPClientOptions{
-			Origin:            c.EffectiveOrigin(),
-			Remote:            c.Remote,
-			ExpectedProjectID: c.ProjectID,
-			CACertPath:        c.CACert,
-		})
+	sc := c.Stream
+	if sc == nil {
+		var buildErr error
+		sc, buildErr = c.buildEphemeralHTTPClient(0)
 		if buildErr != nil {
 			return buildErr
 		}
-		c.Stream = sc
+		defer sc.CloseIdleConnections()
 	}
-	res, err := c.Stream.Do(req)
+	res, err := sc.Do(req)
 	if err != nil {
 		return UnwrapProjectIsolationError(err)
 	}
@@ -155,13 +152,12 @@ func (w *RevisionWaiter) Next(ctx context.Context, c *Client) (State, error) {
 }
 
 func effectiveWatchReconnectMax(c *Client) time.Duration {
-	maxDelay := WatchReconnectMaxFunc()
-	if c != nil && c.Remote && WatchRemoteReconnectMaxFunc != nil && maxDelay == time.Second {
-		if rm := WatchRemoteReconnectMaxFunc(); rm > maxDelay {
+	if c != nil && c.IsRemote() && WatchRemoteReconnectMaxFunc != nil {
+		if rm := WatchRemoteReconnectMaxFunc(); rm > 0 {
 			return rm
 		}
 	}
-	return maxDelay
+	return WatchReconnectMaxFunc()
 }
 
 func (w *RevisionWaiter) changed(ctx context.Context, c *Client, refresh time.Time, recovering bool) (bool, error) {

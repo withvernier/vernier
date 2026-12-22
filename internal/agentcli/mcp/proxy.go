@@ -77,10 +77,11 @@ func (p *Proxy) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	if p.HTTPClient == nil {
 		p.HTTPClient = &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: 0,
 			Transport: &http.Transport{
-				Proxy:           http.ProxyFromEnvironment,
-				IdleConnTimeout: 45 * time.Second,
+				Proxy:                 http.ProxyFromEnvironment,
+				IdleConnTimeout:       45 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
 			},
 		}
 	}
@@ -187,10 +188,10 @@ func (p *Proxy) handleMessage(ctx context.Context, raw []byte, out io.Writer) er
 	if sid := strings.TrimSpace(res.Header.Get(headerSessionID)); sid != "" {
 		p.SessionID = sid
 	}
-	return p.writeHTTPResponse(res, reqID, hasID, out)
+	return p.writeHTTPResponse(ctx, res, reqID, hasID, out)
 }
 
-func (p *Proxy) writeHTTPResponse(res *http.Response, reqID json.RawMessage, hasID bool, out io.Writer) error {
+func (p *Proxy) writeHTTPResponse(ctx context.Context, res *http.Response, reqID json.RawMessage, hasID bool, out io.Writer) error {
 	switch res.StatusCode {
 	case http.StatusAccepted, http.StatusNoContent:
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
@@ -215,7 +216,7 @@ func (p *Proxy) writeHTTPResponse(res *http.Response, reqID json.RawMessage, has
 	media = strings.ToLower(strings.TrimSpace(media))
 
 	if res.StatusCode == http.StatusOK && media == "text/event-stream" {
-		return p.forwardSSEResponse(res.Body, out)
+		return p.forwardSSEResponse(ctx, res.Body, reqID, hasID, out)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
@@ -259,21 +260,57 @@ func (p *Proxy) writeHTTPResponse(res *http.Response, reqID json.RawMessage, has
 	return writeCompactJSONLine(out, trimmed)
 }
 
-func (p *Proxy) forwardSSEResponse(body io.Reader, out io.Writer) error {
+func (p *Proxy) forwardSSEResponse(ctx context.Context, body io.Reader, reqID json.RawMessage, hasID bool, out io.Writer) error {
+	responded := false
 	for ev, err := range sse.Read(body, nil) {
 		if err != nil {
 			p.logf("mcp: sse stream error: %v", err)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if hasID && !responded {
+				if p.UnwrapError != nil {
+					err = p.UnwrapError(err)
+				}
+				return writeJSONRPCError(out, reqID, -32603, fmt.Sprintf("MCP SSE stream interrupted: %v", err))
+			}
 			return nil
 		}
 		data := bytes.TrimSpace([]byte(ev.Data))
 		if len(data) == 0 || !json.Valid(data) {
 			continue
 		}
+		if hasID && isJSONRPCResponseForID(data, reqID) {
+			responded = true
+		}
 		if writeErr := writeCompactJSONLine(out, data); writeErr != nil {
 			return writeErr
 		}
 	}
 	return nil
+}
+
+func isJSONRPCResponseForID(raw []byte, reqID json.RawMessage) bool {
+	var env struct {
+		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(env.Result)) == 0 && len(bytes.TrimSpace(env.Error)) == 0 {
+		return false
+	}
+	return jsonRawEqual(env.ID, reqID)
+}
+
+func jsonRawEqual(a, b json.RawMessage) bool {
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, bytes.TrimSpace(a)) != nil || json.Compact(&cb, bytes.TrimSpace(b)) != nil {
+		return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
 func extractJSONRPCID(raw []byte) (json.RawMessage, bool) {

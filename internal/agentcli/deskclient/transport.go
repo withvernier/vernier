@@ -80,12 +80,18 @@ func LocalWithActor(port int, actor string) Client {
 		if c.Remote {
 			return c
 		}
+		if active.PortExplicit && (active.Port == 0 || active.Port == port) {
+			return c
+		}
 	} else if (port == DefaultPort || IsEnvVRNPort(port)) && !hasExplicitPortFlag(os.Args[1:]) {
 		c, err := ResolveClient(TargetOptions{Port: port, Actor: actor})
 		if err != nil {
 			return ErrorClient(err, actor)
 		}
 		if c.Remote {
+			return c
+		}
+		if active.PortExplicit && (active.Port == 0 || active.Port == port) {
 			return c
 		}
 	}
@@ -161,12 +167,9 @@ func (c Client) ApplyHeaders(req *http.Request) {
 	}
 }
 
-func (c *Client) RebindPort(port int) {
-	if c == nil || c.Remote || !ValidPort(port) {
-		return
-	}
-	origin := LocalBaseURL(port)
-	if c.Origin == origin && c.BaseURL == origin {
+// Close releases idle connections held by both HTTP and streaming transports.
+func (c *Client) Close() {
+	if c == nil {
 		return
 	}
 	if c.HTTP != nil {
@@ -175,6 +178,33 @@ func (c *Client) RebindPort(port int) {
 	if c.Stream != nil {
 		c.Stream.CloseIdleConnections()
 	}
+}
+
+func (c Client) buildEphemeralHTTPClient(timeout time.Duration) (*http.Client, error) {
+	tr, err := BuildHTTPTransport(c.CACert)
+	if err != nil {
+		return nil, err
+	}
+	tr.DisableKeepAlives = true
+	tr.ForceAttemptHTTP2 = false
+	origin := c.EffectiveOrigin()
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     newRepoGuardTransportWithOptions(origin, c.IsRemote(), c.ProjectID, tr),
+		CheckRedirect: noRedirect,
+	}, nil
+}
+
+func (c *Client) RebindPort(port int) {
+	if c == nil || c.IsRemote() || !ValidPort(port) {
+		return
+	}
+	origin := LocalBaseURL(port)
+	if c.Origin == origin && c.BaseURL == origin {
+		return
+	}
+	c.Close()
 	c.Origin = origin
 	c.BaseURL = origin
 	c.HTTP, c.Stream = BuildDeskHTTPClients(origin)
@@ -184,7 +214,7 @@ func (c *Client) RebindPort(port int) {
 }
 
 func (c *Client) TryReResolvePort() bool {
-	if c == nil || c.Remote || !c.AutoPort {
+	if c == nil || c.IsRemote() || !c.AutoPort {
 		return false
 	}
 	cwd, err := os.Getwd()
@@ -203,7 +233,7 @@ func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte
 	if c.ConfigErr != nil {
 		return nil, c.ConfigErr
 	}
-	if c.Remote {
+	if c.IsRemote() {
 		return c.doDeskRemote(ctx, method, rawPath, data, bearer)
 	}
 	res, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
@@ -229,34 +259,31 @@ func (c *Client) DoDeskOnce(ctx context.Context, method, rawPath string, data []
 	if c.ConfigErr != nil {
 		return nil, c.ConfigErr
 	}
-	if c.HTTP == nil {
-		hc, sc, err := BuildDeskHTTPClientsWithOptions(HTTPClientOptions{
-			Origin:            c.EffectiveOrigin(),
-			Remote:            c.Remote,
-			ExpectedProjectID: c.ProjectID,
-			CACertPath:        c.CACert,
-		})
+	hc := c.HTTP
+	if hc == nil {
+		timeout := 15 * time.Second
+		if c.IsRemote() {
+			timeout = 30 * time.Second
+		}
+		var err error
+		hc, err = c.buildEphemeralHTTPClient(timeout)
 		if err != nil {
 			return nil, err
 		}
-		c.HTTP = hc
-		if c.Stream == nil {
-			c.Stream = sc
-		}
 	}
-	return Do(ctx, c.EffectiveBaseURL(), c.HTTP, c.ApplyHeaders, method, rawPath, data, bearer)
+	return Do(ctx, c.EffectiveBaseURL(), hc, c.ApplyHeaders, method, rawPath, data, bearer)
 }
 
 func (c *Client) RequestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
-	return Request(c.DoDesk).requestForPart(ctx, method, path, data, result, part, c.Remote)
+	return Request(c.DoDesk).requestForPart(ctx, method, path, data, result, part, c.IsRemote())
 }
 
 func (c *Client) RequestSearch(ctx context.Context, payload []byte) (SearchResponse, error) {
-	return Request(c.DoDesk).RequestSearch(ctx, payload)
+	return Request(c.DoDesk).requestSearch(ctx, payload, c.IsRemote())
 }
 
 func (c *Client) RequestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
-	return Request(c.DoDesk).requestWithProblem(ctx, method, path, data, out, c.Remote)
+	return Request(c.DoDesk).requestWithProblem(ctx, method, path, data, out, c.IsRemote())
 }
 
 func (c *Client) Exchange(ctx context.Context, data []byte, result any) error {

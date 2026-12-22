@@ -1,10 +1,15 @@
 package deskclient_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"vernier/internal/agentcli/deskclient"
 )
@@ -23,7 +28,7 @@ func TestLocalWithActorSurfacesResolveClientConfigErrors(t *testing.T) {
 		defer restore()
 
 		c := deskclient.LocalWithActor(deskclient.DefaultPort, "operator")
-		defer c.HTTP.CloseIdleConnections()
+		defer c.Close()
 		if c.ConfigErr == nil {
 			t.Fatalf("expected ConfigErr for invalid --server, got client %+v", c)
 		}
@@ -45,7 +50,7 @@ func TestLocalWithActorSurfacesResolveClientConfigErrors(t *testing.T) {
 		defer restore()
 
 		c := deskclient.LocalWithActor(deskclient.DefaultPort, "agent")
-		defer c.HTTP.CloseIdleConnections()
+		defer c.Close()
 		if c.ConfigErr == nil {
 			t.Fatalf("expected ConfigErr for missing --ca-cert, got client %+v", c)
 		}
@@ -108,5 +113,127 @@ func TestVRNPortDoesNotOverrideRemoteURLOrProfile(t *testing.T) {
 	restore()
 	if c.Remote || c.EffectiveBaseURL() != "http://127.0.0.1:8795" {
 		t.Fatalf("explicit --port should force local loopback: remote=%v baseURL=%q", c.Remote, c.EffectiveBaseURL())
+	}
+}
+
+func TestClientIsRemoteCoversSSHTunnelsAndLoopback(t *testing.T) {
+	cases := []struct {
+		name string
+		c    deskclient.Client
+		want bool
+	}{
+		{name: "zero client", c: deskclient.Client{}, want: false},
+		{name: "local 127.0.0.1", c: deskclient.Client{Origin: "http://127.0.0.1:8791"}, want: false},
+		{name: "local localhost", c: deskclient.Client{Origin: "http://localhost:8791"}, want: false},
+		{name: "local ipv6 loopback", c: deskclient.Client{Origin: "http://[::1]:8791"}, want: false},
+		{name: "https localhost ssh tunnel", c: deskclient.Client{Origin: "https://localhost:8443", BaseURL: "https://localhost:8443/p/proj"}, want: true},
+		{name: "http loopback with Remote flag", c: deskclient.Client{Origin: "http://127.0.0.1:8443", BaseURL: "http://127.0.0.1:8443/p/proj", Remote: true}, want: true},
+		{name: "remote hostname", c: deskclient.Client{Origin: "https://desk.example.com"}, want: true},
+	}
+	for _, tc := range cases {
+		if got := tc.c.IsRemote(); got != tc.want {
+			t.Errorf("%s: IsRemote() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRequestSearchMapsUnauthorizedAndRemoteAuthForbidden(t *testing.T) {
+	mode := "401"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "401":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+		case "403_auth":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"invalid_token","detail":"expired token"}`))
+		case "403_access_denied":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"status":"access_denied"}`))
+		case "404_then_401":
+			if r.URL.Path == "/api/search" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := deskclient.NewRemoteClient(deskclient.RemoteConfig{ServerURL: srv.URL, Token: "tok", Actor: "agent"})
+	if err != nil {
+		t.Fatalf("NewRemoteClient: %v", err)
+	}
+	defer c.Close()
+
+	mode = "401"
+	if _, err := c.RequestSearch(t.Context(), []byte(`{"query":"q"}`)); !errors.Is(err, deskclient.ErrUnauthorized) {
+		t.Fatalf("401 RequestSearch err = %v, want ErrUnauthorized", err)
+	}
+
+	mode = "403_auth"
+	if _, err := c.RequestSearch(t.Context(), []byte(`{"query":"q"}`)); !errors.Is(err, deskclient.ErrUnauthorized) {
+		t.Fatalf("403 auth RequestSearch err = %v, want ErrUnauthorized", err)
+	}
+
+	mode = "403_access_denied"
+	resp, err := c.RequestSearch(t.Context(), []byte(`{"query":"q"}`))
+	if err != nil || resp.Status != "access_denied" {
+		t.Fatalf("403 access_denied got (%+v, %v), want status=access_denied nil err", resp, err)
+	}
+
+	mode = "404_then_401"
+	if _, err := c.RequestSearch(t.Context(), []byte(`{"query":"q"}`)); !errors.Is(err, deskclient.ErrUnauthorized) {
+		t.Fatalf("404->401 legacy find err = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestNilHTTPAndStreamClientsAreRaceFreeAndCloseIsSafe(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: update\ndata: {\"rev\":5}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`5`))
+	}))
+	t.Cleanup(srv.Close)
+
+	var nilClient *deskclient.Client
+	nilClient.Close()
+
+	c := &deskclient.Client{Origin: srv.URL, BaseURL: srv.URL, Remote: true}
+	defer c.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for range 6 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			res, err := c.DoDeskOnce(t.Context(), http.MethodGet, "/api/revision", nil, "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = res.Body.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if err := c.WaitRevisionEvent(ctx, 1); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent nil-transport call failed: %v", err)
 	}
 }

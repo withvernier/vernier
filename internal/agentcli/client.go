@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"sync"
 
 	"vernier/internal/agentcli/codecheck"
 	"vernier/internal/agentcli/contextpack"
@@ -18,44 +16,6 @@ import (
 	"vernier/internal/openspec"
 	"vernier/internal/security"
 )
-
-type pendingAgentTarget struct {
-	server         string
-	serverExplicit bool
-	project        string
-	token          string
-	caCert         string
-	portExplicit   bool
-}
-
-var (
-	pendingAgentTargetMu  sync.Mutex
-	pendingAgentTargetVal *pendingAgentTarget
-)
-
-func setPendingAgentTarget(t pendingAgentTarget) {
-	pendingAgentTargetMu.Lock()
-	cp := t
-	pendingAgentTargetVal = &cp
-	pendingAgentTargetMu.Unlock()
-}
-
-func clearPendingAgentTarget() {
-	pendingAgentTargetMu.Lock()
-	pendingAgentTargetVal = nil
-	pendingAgentTargetMu.Unlock()
-}
-
-func takePendingAgentTarget() (pendingAgentTarget, bool) {
-	pendingAgentTargetMu.Lock()
-	defer pendingAgentTargetMu.Unlock()
-	if pendingAgentTargetVal == nil {
-		return pendingAgentTarget{}, false
-	}
-	out := *pendingAgentTargetVal
-	pendingAgentTargetVal = nil
-	return out, true
-}
 
 type client struct {
 	origin    string
@@ -92,38 +52,7 @@ func local(port int) client {
 }
 
 func localWithActor(port int, actor string) client {
-	if pending, ok := takePendingAgentTarget(); ok {
-		opts := deskclient.TargetOptions{
-			Server:         pending.server,
-			ServerExplicit: pending.serverExplicit,
-			Project:        pending.project,
-			Token:          pending.token,
-			CACert:         pending.caCert,
-			Port:           port,
-			PortExplicit:   pending.portExplicit,
-			Actor:          actor,
-		}
-		dc, err := deskclient.ResolveClient(opts)
-		if err != nil {
-			return clientFromDesk(deskclient.ErrorClient(err, actor))
-		}
-		if dc.Remote {
-			return clientFromDesk(dc)
-		}
-		if pending.portExplicit {
-			return newLocalClient(port, actor, true)
-		}
-	} else if (port == deskclient.DefaultPort || deskclient.IsEnvVRNPort(port)) && !deskclient.HasExplicitPortFlag(os.Args[1:]) {
-		dc, err := deskclient.ResolveClient(deskclient.TargetOptions{Port: port, Actor: actor})
-		if err != nil {
-			return clientFromDesk(deskclient.ErrorClient(err, actor))
-		}
-		if dc.Remote {
-			return clientFromDesk(dc)
-		}
-	}
-	resolvedPort, pinned := lookupLivePortFn.ResolveLocalClientPort(port)
-	return newLocalClient(resolvedPort, actor, pinned)
+	return clientFromDesk(deskclient.LocalWithActor(port, actor))
 }
 
 func newLocalClient(resolvedPort int, actor string, pinned bool) client {

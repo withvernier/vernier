@@ -173,3 +173,84 @@ func TestProxyHandles204And401And403AndInvalidJSON(t *testing.T) {
 		t.Fatalf("line 3 = %s, want ping success", lines[3])
 	}
 }
+
+func TestProxySSEReadErrorBeforeResponseWritesJSONRPCError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(raw, &req)
+
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("ResponseWriter does not implement http.Hijacker")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("Hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+
+		writeChunk := func(s string) {
+			_, _ = fmt.Fprintf(rw, "%x\r\n%s\r\n", len(s), s)
+		}
+		_, _ = io.WriteString(rw, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+		switch req.Method {
+		case "drop_before_response":
+			writeChunk("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n")
+			_ = rw.Flush()
+			// Close without terminating chunked stream -> forces io.ErrUnexpectedEOF in sse.Read.
+		case "drop_after_response":
+			writeChunk(fmt.Sprintf("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"done\":true}}\n\n", req.ID))
+			_ = rw.Flush()
+		case "notify_drop":
+			_ = rw.Flush()
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":42,"method":"drop_before_response"}`,
+		`{"jsonrpc":"2.0","id":43,"method":"drop_after_response"}`,
+		`{"jsonrpc":"2.0","method":"notify_drop"}`,
+	}, "\n") + "\n"
+
+	var stdout, stderr bytes.Buffer
+	proxy := mcp.NewProxy(mcp.Config{
+		Endpoint:   srv.URL + "/mcp",
+		HTTPClient: srv.Client(),
+		ErrOut:     &stderr,
+	})
+	if err := proxy.Run(t.Context(), strings.NewReader(input), &stdout); err != nil {
+		t.Fatalf("proxy.Run: %v (stderr=%s)", err, stderr.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 stdout lines (progress notification, -32603 for id 42, response for id 43; no error for id 43 or notification), got %d:\n%s", len(lines), stdout.String())
+	}
+	if !strings.Contains(lines[0], `"notifications/progress"`) {
+		t.Fatalf("line 0 = %s, want progress notification", lines[0])
+	}
+	var errResp struct {
+		ID    json.RawMessage `json:"id"`
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &errResp); err != nil {
+		t.Fatalf("unmarshal line 1: %v (%s)", err, lines[1])
+	}
+	if string(errResp.ID) != "42" || errResp.Error == nil || errResp.Error.Code != -32603 {
+		t.Fatalf("line 1 = %s, want JSON-RPC -32603 error for id 42", lines[1])
+	}
+	if !strings.Contains(lines[2], `"id":43`) || !strings.Contains(lines[2], `"done":true`) {
+		t.Fatalf("line 2 = %s, want response for id 43", lines[2])
+	}
+}
