@@ -175,6 +175,17 @@ func TestCheckWritePaths(t *testing.T) {
 	if CheckWritePaths(root, []string{"csv"}, []string{"csv/"}) == nil {
 		t.Fatal("exact file grant permitted trailing-slash directory path")
 	}
+	// Leading "./" is normalized without resolving ".." or allowing ".git" / case mismatches.
+	if err := CheckWritePaths(root, scope, []string{"./a.txt", "././a.txt", "./csv/old", "./csv/", root + "/./a.txt"}); err != nil {
+		t.Fatalf("expected leading ./ paths allowed, got: %v", err)
+	}
+	for _, badDotSlash := range [][]string{
+		{"././"}, {"./../a.txt"}, {"./csv/../csv/new"}, {"./.git/config"}, {"./csv/.Git/config"}, {"./A.txt"},
+	} {
+		if err := CheckWritePaths(root, scope, badDotSlash); err == nil {
+			t.Errorf("accepted invalid leading ./ path %q", badDotSlash)
+		}
+	}
 }
 
 func TestCheckWritePathsRejectsHardLinksAndNestedRepositories(t *testing.T) {

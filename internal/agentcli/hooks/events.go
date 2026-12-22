@@ -67,14 +67,12 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	}
 
 	if hasCmd {
-		polDir := bound.Root
-		if polDir == "" {
-			polDir = workDir
-		}
+		polDir, boundRoot := resolveBoundShellDirs(workDir, bound.Root)
 		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{
 			Phase:        phase,
 			Command:      ev.Command,
 			WorkDir:      polDir,
+			BoundRoot:    boundRoot,
 			AllowedPaths: allowedPaths,
 		})
 		if !dec.Allowed {
@@ -91,7 +89,7 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	}
 
 	checkPaths := ev.FilePaths
-	if resolvedFromHint {
+	if resolvedFromHint || (workDir != "" && bound.Root != "" && filepath.Clean(workDir) != filepath.Clean(bound.Root)) {
 		checkPaths = workflow.PrepareCheckWritePathsForBoundRoot(workDir, bound.Root, ev.FilePaths)
 	}
 
@@ -136,6 +134,21 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		}, nil
 	}
 	return hook.LifecycleResult{Allowed: true}, nil
+}
+
+func resolveBoundShellDirs(workDir, boundRoot string) (string, string) {
+	cmdWorkDir := workDir
+	if cmdWorkDir == "" {
+		cmdWorkDir = boundRoot
+	}
+	if boundRoot == "" {
+		boundRoot = cmdWorkDir
+	}
+	if cmdWorkDir != "" && boundRoot != "" && cmdWorkDir != boundRoot {
+		cmdWorkDir = workflow.NormalizeHookHintPath(cmdWorkDir)
+		boundRoot = workflow.NormalizeHookHintPath(boundRoot)
+	}
+	return cmdWorkDir, boundRoot
 }
 
 func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport) error {
