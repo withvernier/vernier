@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +14,7 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/riskpath"
 )
 
 // StateDetailSource reads full single-record details for dedicated detail endpoints.
@@ -106,11 +107,22 @@ func (a API[Record]) registerDetailAPI(api huma.API) {
 	})
 }
 
+func (a API[Record]) riskPolicy() reviewpolicy.RiskPolicy {
+	if a.State.Source == nil {
+		return reviewpolicy.DefaultRiskPolicy()
+	}
+	return a.State.Source.RiskPolicy()
+}
+
+func (a API[Record]) effectiveTaskPrefix() string {
+	return a.riskPolicy().EffectiveTaskPrefix()
+}
+
 func (a API[Record]) readTaskDetail(ctx context.Context, rawID string) (TaskDetailResponse, error) {
 	if a.Detail == nil {
 		return TaskDetailResponse{}, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
 	}
-	taskID, taskNumber, ok := parseTaskDetailID(rawID)
+	taskID, taskNumber, ok := parseTaskDetailIDWithPrefix(rawID, a.effectiveTaskPrefix())
 	if !ok {
 		return TaskDetailResponse{}, huma.Error404NotFound("Задача не найдена")
 	}
@@ -125,7 +137,7 @@ func (a API[Record]) readTaskDetail(ctx context.Context, rawID string) (TaskDeta
 	if err != nil {
 		return TaskDetailResponse{}, deskkit.MapAPIError(err)
 	}
-	risks := reviewpolicy.ComputeSingleTaskRisksWithPolicy(taskRaw, a.State.Source.RiskPolicy())
+	risks := reviewpolicy.ComputeSingleTaskRisksWithPolicy(taskRaw, a.riskPolicy())
 	var taskRisk *reviewpolicy.RiskProfile
 	var idHolder struct {
 		ID string `json:"id"`
@@ -164,6 +176,10 @@ func (a API[Record]) enrichSingleTask(ctx context.Context, taskRaw json.RawMessa
 	}
 	meta := a.State.Source.Metadata(ctx)
 	raw, err = a.State.Enricher.AnnotateMergeWarnings(raw, meta.Repos)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = applyTaskPrefixToStateData(raw, a.effectiveTaskPrefix())
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +260,7 @@ func (a API[Record]) readReviewDetail(ctx context.Context, rawID string) (Review
 	}
 	taskKey := ""
 	if taskNum > 0 {
-		taskKey = fmt.Sprintf("VRN-%d", taskNum)
+		taskKey = riskpath.FormatTaskKey(a.effectiveTaskPrefix(), int64(taskNum))
 	}
 	var reviewRisk *reviewpolicy.RiskProfile
 	syntheticTask, marshalErr := json.Marshal(struct {
@@ -252,7 +268,7 @@ func (a API[Record]) readReviewDetail(ctx context.Context, rawID string) (Review
 		History []json.RawMessage `json:"history"`
 	}{ID: taskID, History: []json.RawMessage{reviewRaw}})
 	if marshalErr == nil {
-		risks := reviewpolicy.ComputeSingleTaskRisksWithPolicy(syntheticTask, a.State.Source.RiskPolicy())
+		risks := reviewpolicy.ComputeSingleTaskRisksWithPolicy(syntheticTask, a.riskPolicy())
 		if prof, exists := risks["review:"+strconv.FormatInt(reviewID, 10)]; exists {
 			copyProf := prof
 			reviewRisk = &copyProf
@@ -268,6 +284,10 @@ func (a API[Record]) readReviewDetail(ctx context.Context, rawID string) (Review
 }
 
 func parseTaskDetailID(raw string) (string, int32, bool) {
+	return parseTaskDetailIDWithPrefix(raw, riskpath.DefaultTaskPrefix)
+}
+
+func parseTaskDetailIDWithPrefix(raw, projectPrefix string) (string, int32, bool) {
 	ref := strings.TrimSpace(raw)
 	if ref == "" {
 		return "", 0, false
@@ -275,17 +295,20 @@ func parseTaskDetailID(raw string) (string, int32, bool) {
 	if deskkit.IsUUID(ref) {
 		return ref, 0, true
 	}
-	upper := strings.ToUpper(ref)
-	if numStr, ok := strings.CutPrefix(upper, "VRN-"); ok {
-		n, err := strconv.Atoi(numStr)
-		if err == nil && n > 0 {
+	prefix := riskpath.NormalizeTaskPrefix(projectPrefix)
+	if n, ok := riskpath.ParseTaskKey(prefix, ref); ok {
+		if n > 0 && n <= math.MaxInt32 {
 			return "", int32(n), true
 		}
 		return "", 0, false
 	}
-	n, err := strconv.Atoi(ref)
-	if err == nil && n > 0 {
-		return "", int32(n), true
+	if strings.ContainsRune(ref, '-') {
+		return "", 0, false
+	}
+	if ref[0] >= '1' && ref[0] <= '9' {
+		if n, err := strconv.ParseInt(ref, 10, 32); err == nil && n > 0 {
+			return "", int32(n), true
+		}
 	}
 	return "", 0, false
 }

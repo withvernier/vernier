@@ -16,6 +16,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/riskpath"
 	"vernier/internal/gitcheck"
 )
 
@@ -272,6 +273,10 @@ func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (Stat
 	}
 	policy := s.Source.RiskPolicy()
 	snapshot.TaskPrefix = policy.EffectiveTaskPrefix()
+	raw, err = applyTaskPrefixToStateData(raw, snapshot.TaskPrefix)
+	if err != nil {
+		return StateSnapshot{}, err
+	}
 	snapshot.Merges = s.Source.Integrations(ctx, raw)
 	snapshot.Unblocks = loaded.unblocks
 	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, policy)
@@ -369,4 +374,182 @@ func (s State) readAndFilterState(ctx context.Context, opts StateOptions, canSee
 		fromSummarySQL: fromSummarySQL,
 		unblocks:       ComputeUnblocks(raw),
 	}, nil
+}
+
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func applyTaskPrefixToStateData(raw json.RawMessage, prefix string) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	normPrefix := riskpath.NormalizeTaskPrefix(prefix)
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return raw, nil
+	}
+	rawTasks, ok := doc["tasks"]
+	if !ok || !hasNonNullJSON(rawTasks) {
+		return raw, nil
+	}
+	var tasks []map[string]json.RawMessage
+	if err := json.Unmarshal(rawTasks, &tasks); err != nil || len(tasks) == 0 {
+		return raw, nil
+	}
+	changed := false
+	for _, task := range tasks {
+		if rewriteTaskPrefixLinks(task, normPrefix) {
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	encodedTasks, err := json.Marshal(tasks)
+	if err != nil {
+		return nil, err
+	}
+	doc["tasks"] = encodedTasks
+	return json.Marshal(doc)
+}
+
+func rewriteTaskPrefixLinks(task map[string]json.RawMessage, prefix string) bool {
+	changed := false
+	if rewriteTaskKeyField(task, "superseded_by", "superseded_by_number", prefix) {
+		changed = true
+	}
+	if rawParts, ok := task["parts"]; ok && hasNonNullJSON(rawParts) {
+		if rewritten, partsChanged := rewritePartTaskLinks(rawParts, prefix); partsChanged {
+			task["parts"] = rewritten
+			changed = true
+		}
+	}
+	if rawChecks, ok := task["input_checks"]; ok && hasNonNullJSON(rawChecks) {
+		if rewritten, checksChanged := rewriteInputCheckArrayTaskLinks(rawChecks, prefix); checksChanged {
+			task["input_checks"] = rewritten
+			changed = true
+		}
+	}
+	return changed
+}
+
+func rewriteTaskKeyField(obj map[string]json.RawMessage, keyField, numField, prefix string) bool {
+	num := jsonInt64Field(obj, numField)
+	cur := jsonStringField(obj, keyField)
+	if num <= 0 && cur != "" {
+		if parsed, ok := riskpath.ParseTaskKey(riskpath.DefaultTaskPrefix, cur); ok {
+			num = parsed
+		}
+	}
+	if num <= 0 {
+		return false
+	}
+	want := riskpath.FormatTaskKey(prefix, num)
+	if cur == want {
+		return false
+	}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		return false
+	}
+	obj[keyField] = encoded
+	return true
+}
+
+func rewritePartTaskLinks(rawParts json.RawMessage, prefix string) (json.RawMessage, bool) {
+	var parts []map[string]json.RawMessage
+	if err := json.Unmarshal(rawParts, &parts); err != nil {
+		return rawParts, false
+	}
+	changed := false
+	for _, part := range parts {
+		if rawInputs, ok := part["inputs"]; ok && hasNonNullJSON(rawInputs) {
+			if rewritten, inputsChanged := rewriteInputArrayTaskLinks(rawInputs, prefix); inputsChanged {
+				part["inputs"] = rewritten
+				changed = true
+			}
+		}
+		if rawCheck, ok := part["input_check"]; ok && hasNonNullJSON(rawCheck) {
+			if rewritten, checkChanged := rewriteInputCheckObjectTaskLinks(rawCheck, prefix); checkChanged {
+				part["input_check"] = rewritten
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return rawParts, false
+	}
+	out, err := json.Marshal(parts)
+	if err != nil {
+		return rawParts, false
+	}
+	return out, true
+}
+
+func rewriteInputCheckArrayTaskLinks(rawChecks json.RawMessage, prefix string) (json.RawMessage, bool) {
+	var checks []map[string]json.RawMessage
+	if err := json.Unmarshal(rawChecks, &checks); err != nil {
+		return rawChecks, false
+	}
+	changed := false
+	for _, check := range checks {
+		if rawInputs, ok := check["inputs"]; ok && hasNonNullJSON(rawInputs) {
+			if rewritten, inputsChanged := rewriteInputArrayTaskLinks(rawInputs, prefix); inputsChanged {
+				check["inputs"] = rewritten
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return rawChecks, false
+	}
+	out, err := json.Marshal(checks)
+	if err != nil {
+		return rawChecks, false
+	}
+	return out, true
+}
+
+func rewriteInputCheckObjectTaskLinks(rawCheck json.RawMessage, prefix string) (json.RawMessage, bool) {
+	var check map[string]json.RawMessage
+	if err := json.Unmarshal(rawCheck, &check); err != nil {
+		return rawCheck, false
+	}
+	rawInputs, ok := check["inputs"]
+	if !ok || !hasNonNullJSON(rawInputs) {
+		return rawCheck, false
+	}
+	rewritten, inputsChanged := rewriteInputArrayTaskLinks(rawInputs, prefix)
+	if !inputsChanged {
+		return rawCheck, false
+	}
+	check["inputs"] = rewritten
+	out, err := json.Marshal(check)
+	if err != nil {
+		return rawCheck, false
+	}
+	return out, true
+}
+
+func rewriteInputArrayTaskLinks(rawInputs json.RawMessage, prefix string) (json.RawMessage, bool) {
+	var inputs []map[string]json.RawMessage
+	if err := json.Unmarshal(rawInputs, &inputs); err != nil {
+		return rawInputs, false
+	}
+	changed := false
+	for _, inp := range inputs {
+		if rewriteTaskKeyField(inp, "task", "task_number", prefix) {
+			changed = true
+		}
+	}
+	if !changed {
+		return rawInputs, false
+	}
+	out, err := json.Marshal(inputs)
+	if err != nil {
+		return rawInputs, false
+	}
+	return out, true
 }
