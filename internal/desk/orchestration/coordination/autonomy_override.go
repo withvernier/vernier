@@ -277,9 +277,12 @@ func checkUntrackedRevertCollisions(
 	runGit func(...string) ([]byte, error),
 	head, preMergeSHA, mergedSHA string,
 ) error {
-	statusOut, err := runGit("-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	statusOut, err := runGit(
+		"-c", "core.fsmonitor=false",
+		"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
+	)
 	if err != nil {
-		return fmt.Errorf("откат отменён: не удалось проверить untracked-файлы: %s", strings.TrimSpace(string(statusOut)))
+		return fmt.Errorf("откат отменён: не удалось проверить untracked/ignored-файлы: %s", strings.TrimSpace(string(statusOut)))
 	}
 	untracked := parsePorcelainUntracked(statusOut)
 	if len(untracked) == 0 {
@@ -292,7 +295,7 @@ func checkUntrackedRevertCollisions(
 	for _, uPath := range untracked {
 		for _, aPath := range affected {
 			if pathsConflictBySegment(uPath, aPath) {
-				return fmt.Errorf("откат отменён: локальный неотслеживаемый файл конфликтует с восстанавливаемым путём %q (локальный файл %q)", aPath, uPath)
+				return fmt.Errorf("откат отменён: локальный неотслеживаемый или игнорируемый файл конфликтует с восстанавливаемым путём %q (локальный файл %q)", aPath, uPath)
 			}
 		}
 	}
@@ -400,7 +403,7 @@ func parsePorcelainUntracked(raw []byte) []string {
 		if len(entry) < 4 {
 			continue
 		}
-		if strings.HasPrefix(entry, "?? ") {
+		if strings.HasPrefix(entry, "?? ") || strings.HasPrefix(entry, "!! ") {
 			if p := cleanGitRelPath(entry[3:]); p != "" {
 				untracked = append(untracked, p)
 			}
