@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+type repoWalkError struct {
+	path string
+	err  error
+}
+
 type repoTreeIndex struct {
 	files       map[string]struct{}
 	dirs        map[string]struct{}
@@ -16,6 +21,7 @@ type repoTreeIndex struct {
 	filesByBase map[string][]string
 	allFiles    []string
 	allDirs     []string
+	walkErrors  []repoWalkError
 }
 
 func scanRepoTree(repoDir string) *repoTreeIndex {
@@ -25,8 +31,22 @@ func scanRepoTree(repoDir string) *repoTreeIndex {
 		dirFiles:    make(map[string][]string),
 		filesByBase: make(map[string][]string),
 	}
-	_ = filepath.WalkDir(repoDir, func(full string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(repoDir, func(full string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if full != repoDir && shouldSkipPreflightDir(filepath.Base(full)) {
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			relPath := full
+			if rel, relErr := filepath.Rel(repoDir, full); relErr == nil && rel != "." && rel != "" {
+				relPath = filepath.ToSlash(rel)
+			}
+			idx.walkErrors = append(idx.walkErrors, repoWalkError{path: relPath, err: err})
+			if full == repoDir {
+				return err
+			}
 			return nil
 		}
 		if full == repoDir {
@@ -61,7 +81,27 @@ func scanRepoTree(repoDir string) *repoTreeIndex {
 		idx.filesByBase[base] = append(idx.filesByBase[base], slash)
 		return nil
 	})
+	if walkErr != nil && len(idx.walkErrors) == 0 {
+		idx.walkErrors = append(idx.walkErrors, repoWalkError{path: repoDir, err: walkErr})
+	}
 	return idx
+}
+
+func (idx *repoTreeIndex) walkWarnings() []PlanPreflightWarning {
+	if idx == nil || len(idx.walkErrors) == 0 {
+		return nil
+	}
+	first := idx.walkErrors[0]
+	msg := fmt.Sprintf("Предпроверка плана неполная: ошибка чтения каталога %s (%v)", first.path, first.err)
+	if len(idx.walkErrors) > 1 {
+		msg = fmt.Sprintf("Предпроверка плана неполная: ошибка чтения каталога %s (%v) и ещё %d ошибок обхода", first.path, first.err, len(idx.walkErrors)-1)
+	}
+	return []PlanPreflightWarning{{
+		Code:       PreflightIncompleteCode,
+		Path:       first.path,
+		Message:    msg,
+		Suggestion: "проверьте права доступа и целостность каталогов репозитория перед планированием",
+	}}
 }
 
 func shouldSkipPreflightDir(name string) bool {
