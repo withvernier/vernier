@@ -27,6 +27,27 @@ task_candidates AS (
   LEFT JOIN work_progress w ON w.task_id = t.id
   LEFT JOIN current_plan p ON p.task_id = t.id
 ),
+open_dep_numbers AS (
+  SELECT DISTINCT (regexp_match(
+    upper(btrim(dep.value)),
+    '^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]{0,17})(?::R[1-9][0-9]?)?$'
+  ))[1]::bigint AS number
+  FROM task_candidates tc
+  JOIN plan_part pp ON pp.task_id = tc.id AND pp.plan_rev = tc.plan_rev
+  JOIN submission plan_sub ON plan_sub.request_id = tc.request_id
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE
+      WHEN pp.part ~ '^R[1-9][0-9]*$'
+       AND jsonb_typeof(plan_sub.body::jsonb) = 'array'
+       AND jsonb_typeof((plan_sub.body::jsonb -> (substring(pp.part, 2)::int - 1)) -> 'Depends') = 'array'
+      THEN (plan_sub.body::jsonb -> (substring(pp.part, 2)::int - 1)) -> 'Depends'
+      ELSE '[]'::jsonb
+    END
+  ) AS dep(value)
+  WHERE NOT tc.is_closed
+    AND tc.request_id IS NOT NULL
+    AND upper(btrim(dep.value)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,17}(?::R[1-9][0-9]?)?$'
+),
 ranked_tasks AS (
   SELECT tc.*,
          CASE WHEN tc.is_closed
@@ -38,9 +59,12 @@ ranked_tasks AS (
 selected_tasks AS (
   SELECT id, title, kind, parent_id, number, repo, branch, updated_rev,
          state, closed_status, closed_reason, superseded_by_task, closed_at,
-         plan_rev, request_id, verdict
+         plan_rev, request_id, verdict, is_closed
   FROM ranked_tasks
-  WHERE NOT is_closed OR $1::integer < 0 OR closed_rank <= $1::integer
+  WHERE NOT is_closed
+     OR $1::integer < 0
+     OR closed_rank <= $1::integer
+     OR number::bigint IN (SELECT number FROM open_dep_numbers)
 )
 SELECT jsonb_build_object(
  'rev',(SELECT rev FROM desk_meta),
@@ -149,6 +173,18 @@ SELECT jsonb_build_object(
             'decision',dd.verdict,'reason',dd.reason,'when',dd.decided_at,
             'checkout',(select jsonb_build_object('branch',u.branch,'base',u.base_sha,'run',u.id,'holder',u.holder) from work_run u where u.request_id=r.id),
             'proof',(SELECT observed_head FROM git_proof WHERE request_id=r.id LIMIT 1))
+            || CASE WHEN NOT st.is_closed THEN coalesce((
+                 SELECT jsonb_build_object('openspec', jsonb_build_object(
+                   'change', coalesce(o.bundle ->> 'change', ''),
+                   'files', COALESCE((
+                     SELECT jsonb_agg(jsonb_build_object('path', coalesce(f ->> 'path', '')) ORDER BY ord)
+                     FROM jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(o.bundle -> 'files') = 'array' THEN o.bundle -> 'files' ELSE '[]'::jsonb END
+                     ) WITH ORDINALITY AS t(f, ord)
+                   ), '[]'::jsonb)
+                 ))
+                 FROM desk_openspec o WHERE o.request_id=r.id
+               ),'{}'::jsonb) ELSE '{}'::jsonb END
             || coalesce((select jsonb_build_object('evidence', jsonb_agg(jsonb_build_object(
                  'capability', e.capability,
                  'requirement', e.requirement,

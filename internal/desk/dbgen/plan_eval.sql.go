@@ -18,11 +18,13 @@ SELECT i.task_id::text AS task_id,
        (a.commits ->> i.repo)::text AS sha,
        COALESCE(b.paths, '[]'::jsonb) AS paths
 FROM item i
+JOIN task t ON t.id = i.task_id
 JOIN current_plan p USING (task_id)
 JOIN part_progress a USING (task_id, plan_rev)
 LEFT JOIN desk_scope b USING (task_id, plan_rev, part)
 WHERE i.repo = $1
   AND i.branch = $2
+  AND t.closed_status IS NULL
   AND a.target_branches ->> i.repo = $2
   AND p.verdict = 'approve'
   AND i.repo = ANY(a.repos_due)
