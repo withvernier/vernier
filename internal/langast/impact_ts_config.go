@@ -1,12 +1,13 @@
 package langast
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/fs"
 	"path"
 	"strings"
 
-	gotreesitter "github.com/odvcencio/gotreesitter"
+	"github.com/tailscale/hujson"
 )
 
 // TSResolver shares configuration and package discovery across one repository scan.
@@ -132,7 +133,6 @@ func (r *TSResolver) config(dir string) *tsConfig {
 	return cfg
 }
 
-// Parse JSONC as an object so quoted strings retain comment markers.
 func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 	if depth > 4 || !fs.ValidPath(name) {
 		return nil
@@ -141,35 +141,24 @@ func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 	if err != nil {
 		return nil
 	}
-	dir := path.Dir(name)
-	src := append(append([]byte("("), raw...), '\n', ')')
-	tree, grammar, err := parseTolerant(LangTS, src)
+	raw = bytes.TrimPrefix(raw, []byte("\uFEFF"))
+	standard, err := hujson.Standardize(raw)
 	if err != nil {
 		return nil
 	}
-	defer tree.Release()
-	var obj *gotreesitter.Node
-	eachChild(tree.RootNode(), func(stmt *gotreesitter.Node) {
-		if stmt.Type(grammar) == "expression_statement" && stmt.NamedChild(0) != nil {
-			eachChild(stmt.NamedChild(0), func(n *gotreesitter.Node) {
-				if n.Type(grammar) == "object" {
-					obj = n
-				}
-			})
-		}
-	})
-	if obj == nil {
+	var config *struct {
+		Extends         json.RawMessage `json:"extends"`
+		CompilerOptions json.RawMessage `json:"compilerOptions"`
+	}
+	if err := json.Unmarshal(standard, &config); err != nil || config == nil {
 		return nil
 	}
+	dir := path.Dir(name)
 	cfg := &tsConfig{dir: dir}
-	value := func(node *gotreesitter.Node, key string) string {
-		var v string
-		if n := tsObjectProperty(node, key, grammar, src); n != nil {
-			_ = json.Unmarshal([]byte(n.Text(src)), &v)
-		}
-		return v
-	}
-	if ext := value(obj, "extends"); strings.HasPrefix(ext, "./") || strings.HasPrefix(ext, "../") {
+	// Array extends leaves local options usable.
+	var ext string
+	_ = json.Unmarshal(config.Extends, &ext)
+	if strings.HasPrefix(ext, "./") || strings.HasPrefix(ext, "../") {
 		if !strings.HasSuffix(ext, ".json") {
 			ext += ".json"
 		}
@@ -177,12 +166,19 @@ func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 			*cfg = *parent
 		}
 	}
-	options := tsObjectProperty(obj, "compilerOptions", grammar, src)
-	if base := value(options, "baseUrl"); base != "" {
+	var options struct {
+		BaseURL json.RawMessage `json:"baseUrl"`
+		Paths   json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(config.CompilerOptions, &options); err != nil {
+		return cfg
+	}
+	var base string
+	if json.Unmarshal(options.BaseURL, &base) == nil && base != "" {
 		cfg.base = path.Join(dir, base)
 		cfg.dir = cfg.base
 	}
-	if tsObjectProperty(options, "paths", grammar, src) == nil {
+	if options.Paths == nil {
 		return cfg
 	}
 	cfg.paths = map[string][]string{}
@@ -190,31 +186,25 @@ func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 	if cfg.base != "" {
 		cfg.dir = cfg.base
 	}
-	eachChild(tsObjectProperty(options, "paths", grammar, src), func(pair *gotreesitter.Node) {
-		var name string
-		if json.Unmarshal([]byte(fieldText(pair, "key", grammar, src)), &name) != nil {
-			return
+	var paths map[string]json.RawMessage
+	if err := json.Unmarshal(options.Paths, &paths); err != nil {
+		return cfg
+	}
+	for pattern, rawTargets := range paths {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(rawTargets, &entries); err != nil {
+			continue
 		}
 		var targets []string
-		eachChild(pair.ChildByFieldName("value", grammar), func(value *gotreesitter.Node) {
+		for _, entry := range entries {
 			var target string
-			if json.Unmarshal([]byte(value.Text(src)), &target) == nil {
+			if json.Unmarshal(entry, &target) == nil {
 				targets = append(targets, target)
 			}
-		})
+		}
 		if len(targets) > 0 {
-			cfg.paths[name] = targets
+			cfg.paths[pattern] = targets
 		}
-	})
+	}
 	return cfg
-}
-
-func tsObjectProperty(node *gotreesitter.Node, name string, lang *gotreesitter.Language, src []byte) *gotreesitter.Node {
-	var found *gotreesitter.Node
-	eachChild(node, func(pair *gotreesitter.Node) {
-		if strings.Trim(fieldText(pair, "key", lang, src), `"'`) == name {
-			found = pair.ChildByFieldName("value", lang)
-		}
-	})
-	return found
 }

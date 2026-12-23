@@ -35,6 +35,16 @@ func (s httpSource) prop(n *ts.Node, key string) *ts.Node {
 	return tsObjectProperty(n, key, s.lang, s.src)
 }
 
+func tsObjectProperty(node *ts.Node, name string, lang *ts.Language, src []byte) *ts.Node {
+	var found *ts.Node
+	eachChild(node, func(pair *ts.Node) {
+		if strings.Trim(fieldText(pair, "key", lang, src), `"'`) == name {
+			found = pair.ChildByFieldName("value", lang)
+		}
+	})
+	return found
+}
+
 func (s httpSource) literal(n *ts.Node) string {
 	if n == nil || n.Type(s.lang) != "string" {
 		return ""
