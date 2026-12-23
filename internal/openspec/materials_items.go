@@ -95,7 +95,7 @@ func (l Library) selectComponents(selectedComps map[string]string, compMatch map
 		var rels []string
 		for _, r := range l.Architecture.Relations {
 			if r.From == c.ID || r.To == c.ID {
-				rels = append(rels, fmt.Sprintf("%s -> %s: %s", r.From, r.To, r.Label))
+				rels = append(rels, materialFormatRelation(r))
 				if len(rels) == 6 {
 					break
 				}
@@ -123,6 +123,26 @@ func (l Library) selectComponents(selectedComps map[string]string, compMatch map
 		})
 	}
 	return sortRanked(ranked)
+}
+
+func materialFormatRelation(r Relation) string {
+	via := strings.TrimSpace(r.Via)
+	if via != "" {
+		return fmt.Sprintf("%s -> %s [%s]: %s", r.From, r.To, via, r.Label)
+	}
+	return fmt.Sprintf("%s -> %s: %s", r.From, r.To, r.Label)
+}
+
+func materialMergeTestMetadata(dst *Material, src Material) {
+	if dst.Component == "" && src.Component != "" {
+		dst.Component = src.Component
+	}
+	if dst.Requirement == "" && src.Requirement != "" {
+		dst.Requirement = src.Requirement
+	}
+	if dst.Scenario == "" && src.Scenario != "" {
+		dst.Scenario = src.Scenario
+	}
 }
 
 func (l Library) selectSymbols(selectedComps map[string]string, compMatch map[string]compMatchInfo, paths []string, version string) []Material {
@@ -161,21 +181,32 @@ func (l Library) selectSymbols(selectedComps map[string]string, compMatch map[st
 			},
 		})
 	}
-	return sortRanked(ranked)
-}
-
-func (l Library) selectTests(selectedComps, selectedCaps map[string]string, reqCapSet map[string]bool, compMatch map[string]compMatchInfo, paths []string, version string) []Material {
-	ranked := l.selectTraceTests(selectedComps, paths, version)
-	ranked = append(ranked, l.selectSpecTests(selectedComps, selectedCaps, reqCapSet, compMatch, paths, version)...)
-
 	sorted := sortRanked(ranked)
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(sorted))
 	dedup := make([]Material, 0, len(sorted))
 	for _, item := range sorted {
 		if seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
+		dedup = append(dedup, item)
+	}
+	return dedup
+}
+
+func (l Library) selectTests(selectedComps, selectedCaps, directCaps map[string]string, reqCapSet map[string]bool, compMatch map[string]compMatchInfo, paths []string, version string) []Material {
+	ranked := l.selectTraceTests(selectedComps, paths, version)
+	ranked = append(ranked, l.selectSpecTests(selectedComps, selectedCaps, directCaps, reqCapSet, compMatch, paths, version)...)
+
+	sorted := sortRanked(ranked)
+	indexByID := make(map[string]int, len(sorted))
+	dedup := make([]Material, 0, len(sorted))
+	for _, item := range sorted {
+		if idx, exists := indexByID[item.ID]; exists {
+			materialMergeTestMetadata(&dedup[idx], item)
+			continue
+		}
+		indexByID[item.ID] = len(dedup)
 		dedup = append(dedup, item)
 	}
 	return dedup
@@ -225,7 +256,7 @@ func (l Library) selectTraceTests(selectedComps map[string]string, paths []strin
 	return ranked
 }
 
-func (l Library) selectSpecTests(selectedComps, selectedCaps map[string]string, reqCapSet map[string]bool, compMatch map[string]compMatchInfo, paths []string, version string) []rankedMaterial {
+func (l Library) selectSpecTests(selectedComps, selectedCaps, directCaps map[string]string, reqCapSet map[string]bool, compMatch map[string]compMatchInfo, paths []string, version string) []rankedMaterial {
 	ownedByUnmatched := func(file string) bool {
 		if len(compMatch) == 0 {
 			return false
@@ -250,11 +281,12 @@ func (l Library) selectSpecTests(selectedComps, selectedCaps map[string]string, 
 		if _, ok := selectedCaps[s.Name]; !ok {
 			continue
 		}
+		_, directSpec := directCaps[s.Name]
 		for _, req := range s.Requirements {
 			for _, sc := range req.Scenarios {
 				for _, ref := range sc.Tests {
 					file, _, _ := strings.Cut(ref, "#")
-					if ownedByUnmatched(file) {
+					if !directSpec && ownedByUnmatched(file) {
 						continue
 					}
 					_, inPaths := findOverlappingPath(paths, file)
