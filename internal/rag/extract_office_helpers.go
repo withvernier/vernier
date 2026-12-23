@@ -1,11 +1,270 @@
 package rag
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/xml"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/xuri/excelize/v2"
 )
+
+const (
+	xlsxReadSheetPath = "xl/worksheets/sheet1.xml"
+	xlsxNamespace     = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+)
+
+type xlsxSharedStrings struct {
+	XMLName xml.Name       `xml:"sst"`
+	XMLNS   string         `xml:"xmlns,attr,omitempty"`
+	Items   []xlsxRichText `xml:"si"`
+}
+
+type xlsxRichText struct {
+	Text *xlsxText `xml:"t"`
+	Runs []struct {
+		Text xlsxText `xml:"t"`
+	} `xml:"r"`
+}
+
+type xlsxText string
+
+// Keep each text run's escapes independent and handle UTF-16 surrogate pairs
+// before Excelize unescapes the concatenated runs.
+func (t xlsxText) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	value := string(t)
+	if strings.Contains(value, "_") {
+		var escaped strings.Builder
+		for _, r := range decodeOpenXMLEscapes(value) {
+			switch {
+			case r == '_', r < 0x20, r == 0xFFFE, r == 0xFFFF:
+				fmt.Fprintf(&escaped, "_x%04X_", r)
+			default:
+				escaped.WriteRune(r)
+			}
+		}
+		value = escaped.String()
+	}
+	return enc.EncodeElement(value, start)
+}
+
+func loadXLSXSharedStrings(book *excelize.File, entry *zip.File, maxBytes int64) (int, error) {
+	if entry == nil {
+		return 0, nil
+	}
+	const part = "sharedStrings.xml"
+	data, err := readBoundedZipEntry(entry, maxBytes, part)
+	if err != nil {
+		return 0, err
+	}
+	for _, err := range officeXML(data, part, "sst") {
+		if err != nil {
+			return 0, err
+		}
+	}
+	var table xlsxSharedStrings
+	if err := xml.Unmarshal(data, &table); err != nil {
+		return 0, &officeReadError{part, err}
+	}
+	table.XMLName.Space = ""
+	table.XMLNS = xlsxNamespace
+	normalized, err := xml.Marshal(table)
+	if err != nil {
+		return 0, &officeReadError{part, err}
+	}
+	book.Pkg.Store("xl/sharedStrings.xml", normalized)
+	return len(table.Items), nil
+}
+
+type xlsxRow struct {
+	XMLName xml.Name   `xml:"row"`
+	Cells   []xlsxCell `xml:"c"`
+}
+
+type xlsxCell struct {
+	Ref    string        `xml:"r,attr,omitempty"`
+	Type   string        `xml:"t,attr,omitempty"`
+	Value  string        `xml:"v,omitempty"`
+	Inline *xlsxRichText `xml:"is,omitempty"`
+}
+
+func readXLSXRows(book *excelize.File, data []byte, sharedStringCount int) ([][]string, error) {
+	normalized, widths, err := normalizeXLSXWorksheet(data, sharedStringCount)
+	if err != nil {
+		return nil, err
+	}
+	book.Pkg.Store(xlsxReadSheetPath, normalized)
+	rows, err := book.Rows("Sheet1")
+	if err != nil {
+		return nil, &officeReadError{"worksheet", err}
+	}
+	defer rows.Close()
+	var result [][]string
+	for i := 0; rows.Next(); i++ {
+		values, err := rows.Columns()
+		if err != nil {
+			return nil, &officeReadError{"worksheet", err}
+		}
+		// Excelize skips trailing blank cells. Keep the explicit width so
+		// the Markdown table retains those columns.
+		if len(values) > 0 && len(values) < widths[i] {
+			values = append(values, make([]string, widths[i]-len(values))...)
+		}
+		result = append(result, values)
+	}
+	if err := rows.Error(); err != nil {
+		return nil, &officeReadError{"worksheet", err}
+	}
+	return result, nil
+}
+
+func normalizeXLSXWorksheet(data []byte, sharedStringCount int) ([]byte, []int, error) {
+	if err := validateXLSXWorksheet(data); err != nil {
+		return nil, nil, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("<worksheet><sheetData>")
+	enc := xml.NewEncoder(&buf)
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var widths []int
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, &officeReadError{"worksheet", err}
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok || start.Name.Local != "row" {
+			continue
+		}
+		var row xlsxRow
+		if err := dec.DecodeElement(&row, &start); err != nil {
+			return nil, nil, &officeReadError{"worksheet", err}
+		}
+		width, err := row.normalize(len(widths)+1, sharedStringCount)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := enc.Encode(row); err != nil {
+			return nil, nil, &officeReadError{"worksheet", err}
+		}
+		widths = append(widths, width)
+	}
+	buf.WriteString("</sheetData></worksheet>")
+	return buf.Bytes(), widths, nil
+}
+
+// Excelize's row iterator ignores some malformed XML, so validate the whole
+// worksheet before extracting values.
+func validateXLSXWorksheet(data []byte) error {
+	var hasSheetData, hasRows, inRow, inCell bool
+	for tok, err := range officeXML(data, "worksheet", "worksheet") {
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "sheetData":
+				hasSheetData = true
+			case "row":
+				if inRow {
+					return fmt.Errorf("%w: nested worksheet rows", ErrInvalidOfficeArchive)
+				}
+				hasRows, inRow = true, true
+			case "c":
+				if !inRow || inCell {
+					return fmt.Errorf("%w: misplaced worksheet cell", ErrInvalidOfficeArchive)
+				}
+				inCell = true
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "row":
+				inRow = false
+			case "c":
+				inCell = false
+			}
+		}
+	}
+	if !hasSheetData && !hasRows {
+		return fmt.Errorf("%w: missing worksheet data", ErrInvalidOfficeArchive)
+	}
+	return nil
+}
+
+func (r *xlsxRow) normalize(row, sharedStringCount int) (int, error) {
+	width := 0
+	cells := make(map[int]xlsxCell, len(r.Cells))
+	for _, cell := range r.Cells {
+		col := width + 1
+		if cell.Ref != "" {
+			if strings.ContainsAny(cell.Ref, "$+") {
+				return 0, fmt.Errorf("%w: invalid worksheet cell reference in row %d", ErrInvalidOfficeArchive, row)
+			}
+			var err error
+			col, _, err = excelize.CellNameToCoordinates(cell.Ref)
+			if err != nil {
+				return 0, &officeReadError{fmt.Sprintf("worksheet cell reference in row %d", row), err}
+			}
+		}
+		var err error
+		cell.Ref, err = excelize.CoordinatesToCellName(col, row)
+		if err != nil {
+			return 0, &officeReadError{fmt.Sprintf("worksheet cell reference in row %d", row), err}
+		}
+		if err := cell.normalize(sharedStringCount); err != nil {
+			return 0, fmt.Errorf("worksheet row %d column %d: %w", row, col, err)
+		}
+		width = max(width, col)
+		cells[col] = cell
+	}
+	r.XMLName = xml.Name{}
+	r.Cells = r.Cells[:0]
+	for _, col := range slices.Sorted(maps.Keys(cells)) {
+		r.Cells = append(r.Cells, cells[col])
+	}
+	return width, nil
+}
+
+func (c *xlsxCell) normalize(sharedStringCount int) error {
+	switch c.Type {
+	case "s":
+		if c.Value == "" {
+			return nil
+		}
+		idx, err := strconv.Atoi(strings.TrimSpace(c.Value))
+		if err != nil {
+			return &officeReadError{"worksheet shared string index", err}
+		}
+		if idx < 0 || idx >= sharedStringCount {
+			return fmt.Errorf("%w: invalid shared string reference", ErrInvalidOfficeArchive)
+		}
+	case "b":
+		switch strings.TrimSpace(c.Value) {
+		case "true", "1":
+			c.Type, c.Value = "str", "TRUE"
+		case "false", "0":
+			c.Type, c.Value = "str", "FALSE"
+		default:
+			if c.Value != "" {
+				return fmt.Errorf("%w: invalid boolean", ErrInvalidOfficeArchive)
+			}
+		}
+	case "str":
+		value := xlsxText(c.Value)
+		c.Type, c.Value, c.Inline = "inlineStr", "", &xlsxRichText{Text: &value}
+	}
+	return nil
+}
 
 const maxDOCXGridColumns = 1024
 
