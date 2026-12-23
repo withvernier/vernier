@@ -1,5 +1,6 @@
 import type { StateSnapshot } from "@/api/generated/model";
 import type { DeskOobCommit, DeskSessionMode, RiskLevel } from "@/data/mock-desk-types";
+import { formatTaskKey } from "@/lib/task-prefix";
 import { mapRawOobCommit, resolveSessionMode } from "./snapshot-provenance";
 import { mapSnapshotThreads } from "./snapshot-threads";
 import { mapSnapshotWork } from "./snapshot-work";
@@ -51,7 +52,8 @@ function readSnapshot(snapshot: StateSnapshot) {
     resolveSessionMode([
       ...(t.runs ?? []),
       ...(topRunsByTaskKey.get(t.id) ?? []),
-      ...(topRunsByTaskKey.get(`VRN-${t.number}`) ?? []),
+      ...(topRunsByTaskKey.get(formatTaskKey(t.number, snapshot.task_prefix)) ??
+        topRunsByTaskKey.get(formatTaskKey(t.number)) ?? []),
     ]);
 
   const lettersByTaskId = new Map<string, RawLetter[]>();
@@ -61,8 +63,6 @@ function readSnapshot(snapshot: StateSnapshot) {
     arr.push(l);
     lettersByTaskId.set(l.task, arr);
   }
-
-
   return {
     tasks, letters, merges, risks, unblocksMap, taskById, rev,
     oobByLetterId, oobByTaskId, sessionModeForTask, lettersByTaskId,
@@ -73,6 +73,12 @@ export type { SnapshotContext };
 
 export function mapSnapshotToLiveItems(snapshot: StateSnapshot) {
   const snapshotContext = readSnapshot(snapshot);
-  const { items, reviews, tasks } = mapSnapshotWork(snapshotContext);
-  return { items: [...items, ...mapSnapshotThreads(snapshotContext)], reviews, tasks };
+  const { items, reviews, tasks } = mapSnapshotWork(snapshotContext, snapshot.task_prefix);
+  // The thread mapper emits default-prefix keys for task-backed threads.
+  const taskCodes = new Map(tasks.map((task) => [formatTaskKey(task.number), task.code]));
+  const threads = mapSnapshotThreads(snapshotContext).map((item) => {
+    const code = taskCodes.get(item.task);
+    return code && code !== item.task ? { ...item, task: code } : item;
+  });
+  return { items: [...items, ...threads], reviews, tasks };
 }
