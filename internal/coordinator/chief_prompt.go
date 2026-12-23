@@ -401,6 +401,10 @@ type chiefPromptTemplateData struct {
 
 // BuildChiefPromptForLocale builds the Chief Coordinator prompt with explicit operator locale guidance.
 func BuildChiefPromptForLocale(packetJSON []byte, ephemeralIntake bool, locale string) string {
+	return BuildChiefPromptWithRAG(packetJSON, ephemeralIntake, locale, nil)
+}
+
+func renderChiefPrompt(packetJSON []byte, ephemeralIntake bool, locale string) string {
 	tmplName := PromptTemplateChiefMain
 	instructions := mainCardInstructions
 	if ephemeralIntake {

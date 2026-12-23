@@ -66,6 +66,7 @@ type PromptInput struct {
 	TestCmd             string
 	RequiredChecks      []string
 	ExtraContext        string
+	RAGContext          []RAGContextSnippet
 	Locale              string
 }
 
@@ -203,7 +204,7 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 			rendered = renderEmbeddedOrUserPrompt(PromptTemplateDispatch, data)
 		}
 	}
-	return finalizePrompt(rendered, secretLiterals), nil
+	return finalizePromptWithRAG(rendered, in.RAGContext, secretLiterals), nil
 }
 
 // ResumePromptInput carries context needed to resume an interrupted or failed dispatch in its worktree.
@@ -341,7 +342,7 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 				rendered = renderEmbeddedOrUserPrompt(PromptTemplateResume, data)
 			}
 		}
-		return finalizePrompt(rendered, secretLiterals), nil
+		return finalizePromptWithRAG(rendered, in.RAGContext, secretLiterals), nil
 	}
 
 	fallbackIn := in.PromptInput
