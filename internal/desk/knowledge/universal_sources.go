@@ -403,11 +403,6 @@ func extractRAGSourceAndPath(uri, sourceKey string) (string, string) {
 	return src, rel
 }
 
-func extractRAGRelPath(uri, sourceKey string) string {
-	_, rel := extractRAGSourceAndPath(uri, sourceKey)
-	return rel
-}
-
 func extractMarkdownTitle(body, fallback string) string {
 	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "# "); ok && strings.TrimSpace(after) != "" {

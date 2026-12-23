@@ -415,7 +415,7 @@ func TestBM25PropertyNestedCodeFenceNeverInvertsSummary(t *testing.T) {
 				sb.WriteString(strings.Repeat(outerChar, innerLen) + "\n")
 			}
 			sb.WriteString("# " + fakeHeading + "\n")
-			sb.WriteString(fmt.Sprintf("%s_%d\n", insideToken, i))
+			fmt.Fprintf(&sb, "%s_%d\n", insideToken, i)
 		}
 		sb.WriteString(outerClose + "\n")
 		sb.WriteString(outsideToken + "\n")
