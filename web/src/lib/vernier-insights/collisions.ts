@@ -19,7 +19,10 @@ interface CollisionCacheEntry {
 }
 
 const RECENT_SNAPSHOT_LIMIT = 4;
+const COLLISION_PATH_SAMPLE_LIMIT = 4;
 const collisionsCache = new WeakMap<StreamEntity[], StreamCollision[]>();
+// Timeline blockers need the full overlap even when stream rows use a sample.
+const fullPathsByCollision = new WeakMap<StreamCollision, string[]>();
 const recentSnapshots: CollisionCacheEntry[] = [];
 
 function normalizePath(p: string): string {
@@ -325,13 +328,17 @@ function computeCollisionsFromSnapshots(
             ? "oob_overlap"
             : "planned_overlap";
 
-      collisions.push({
+      const collision: StreamCollision = {
         id: key,
         aCode: a.code,
         bCode: b.code,
-        sharedPaths: shared.slice(0, 4),
+        sharedPaths: shared.slice(0, COLLISION_PATH_SAMPLE_LIMIT),
         kind,
-      });
+      };
+      if (shared.length > COLLISION_PATH_SAMPLE_LIMIT) {
+        fullPathsByCollision.set(collision, shared);
+      }
+      collisions.push(collision);
     }
   }
 
@@ -359,7 +366,14 @@ export function detectStreamCollisions(entities: StreamEntity[]): StreamCollisio
   const cached = collisionsCache.get(entities);
   if (cached) return cached;
 
-  const openEntities = entities.filter(isOpenEntity);
+  const openEntities = entities.filter(
+    (entity) =>
+      isOpenEntity(entity) ||
+      (entity.state.trim().toLowerCase() === "evidence_complete" &&
+        !entity.supersededBy &&
+        entity.kind !== "group" &&
+        resolveEntityGate(entity) === "merge_airlock"),
+  );
   let openSnapshots: OpenEntitySnapshot[] | null = null;
 
   for (let idx = 0; idx < recentSnapshots.length; idx++) {
@@ -417,16 +431,19 @@ function isPendingPlanApprovalRequest(entity: StreamEntity): boolean {
 export function resolveEntityGate(entity: StreamEntity): EntityGate {
   if (
     entity.closedStatus ||
-    entity.state === "evidence_complete" ||
     entity.state === "done" ||
     entity.state === "approved"
   ) {
     return "closed";
   }
+  if (
+    entity.isPending &&
+    (entity.liveRef?.merge || entity.kind === "merge" || entity.level === "L4")
+  ) {
+    return "merge_airlock";
+  }
+  if (entity.state === "evidence_complete") return "closed";
   if (entity.isPending) {
-    if (entity.liveRef?.merge || entity.kind === "merge" || entity.level === "L4") {
-      return "merge_airlock";
-    }
     if (entity.code.startsWith("PROP-") || entity.origin !== "internal") {
       return "proposal";
     }
@@ -440,6 +457,18 @@ export function resolveEntityGate(entity: StreamEntity): EntityGate {
     return "part_review";
   }
   return "active_work";
+}
+
+function mergeBlockerReason(merge: NonNullable<StreamEntity["liveRef"]>["merge"]): string {
+  const target = merge?.target?.trim();
+  const destination = target ? ` в ${target}` : "";
+  if (merge?.mergeBlocked || merge?.canMerge === false) {
+    return `Слияние${destination} заблокировано`;
+  }
+  if (merge?.canMerge === true && target) {
+    return `Готово к слиянию${destination} — лучше влить сначала`;
+  }
+  return `Ожидает слияния${destination}`;
 }
 
 /**
@@ -472,10 +501,10 @@ export function computeEntityBlockers(
       peerCode: peer.code,
       peerTitle: peer.taskItem?.title || peer.title,
       peerGate,
-      sharedPaths: col.sharedPaths,
+      sharedPaths: fullPathsByCollision.get(col) ?? col.sharedPaths,
       reason:
         peerGate === "merge_airlock"
-          ? "Готово к слиянию в main — лучше влить сначала"
+          ? mergeBlockerReason(peer.liveRef?.merge)
           : peer.isPending
             ? "Ждёт решения по тем же файлам"
             : "Активный worktree агента правит те же пути",

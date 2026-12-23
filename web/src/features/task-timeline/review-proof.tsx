@@ -7,6 +7,7 @@ import {
   ArtifactLogItem,
   type ReviewArtifact,
 } from "@/features/desk/sheets/review-artifacts-panel";
+import { formatDurationHuman } from "@/features/desk/sheets/result-summary-format";
 import { cn } from "@/lib/cn";
 import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -139,12 +140,6 @@ export function matchingLogs(items: ReviewArtifact[], { requestId, partKey, tree
   );
 }
 
-function formatProofDuration(ms?: number | null): string {
-  if (!ms || ms <= 0) return "";
-  if (ms < 1000) return `${Math.round(ms)} мс`;
-  return `${(ms / 1000).toFixed(1)} с`;
-}
-
 function RunLogs({ requestId, partKey, tree }: LogContext) {
   const [locale] = useLocale();
   const tr = useT();
@@ -219,7 +214,7 @@ function OutcomeSummary({ outcomes, guardPassed }: Pick<ProofProps, "outcomes" |
         const manual = check.source === "pair_finish";
         const ok = check.passed === true && check.exit_code === 0;
         const sourceTag = manual ? "pair" : check.source === "evaluate" ? "evaluate" : check.source;
-        const dur = formatProofDuration(check.duration_ms);
+        const dur = formatDurationHuman(check.duration_ms, locale);
         return (
           <div key={check.check_key} className="flex items-center justify-between gap-2 px-2 py-2">
             <div className="flex min-w-0 items-center gap-2">
