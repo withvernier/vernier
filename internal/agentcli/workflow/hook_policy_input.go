@@ -125,23 +125,6 @@ func IsTargetMainBranch(branch string) bool {
 	return b == "main" || b == "master"
 }
 
-func ProtectedPrePushRemoteBranch(payload string) (string, bool) {
-	for line := range strings.SplitSeq(payload, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		remoteRef := strings.TrimSpace(fields[2])
-		if branch, ok := strings.CutPrefix(remoteRef, "refs/heads/"); ok && IsTargetMainBranch(branch) {
-			return branch, true
-		}
-		if IsTargetMainBranch(remoteRef) {
-			return remoteRef, true
-		}
-	}
-	return "", false
-}
-
 func IsReadOnlyToolName(toolName string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
 	case "read", "read_file", "view_file", "view_file_outline", "view_code_item",

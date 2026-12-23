@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
@@ -157,47 +156,7 @@ func NewSafeXMLDecoder(raw []byte) (*xml.Decoder, error) {
 // normalization so obfuscated prompt injections, invisible Unicode, and secrets are
 // caught both before and after unescaping/stripping.
 func SanitizeText(ctx context.Context, fieldPath, raw string, maxRunes int) (cleaned string, flags []string, blocked bool) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	flagSet := map[string]bool{}
-	highDetected := false
-
-	// Pass 1: audit raw ingress payload before any HTML/Unicode stripping.
-	if rep1, err := security.AuditText(ctx, fieldPath+":raw", raw); err == nil {
-		highDetected = collectAuditFlags(rep1, flagSet) || highDetected
-	} else {
-		flagSet["audit-error"] = true
-		highDetected = true
-	}
-
-	// Normalization: remove HTML comments/tags via HTML5 tokenizer, unescape entities, strip hidden Unicode, normalize whitespace.
-	s := stripSafeHTML(raw)
-	s = html.UnescapeString(s)
-	// Strip tags again in case entities decoded into tags (e.g. &lt;script&gt;).
-	s = stripSafeHTML(s)
-	s, removedUnicode := security.StripIngressUnicode(s)
-	if removedUnicode > 0 {
-		flagSet["unicode-stripped"] = true
-	}
-	s = strings.TrimSpace(multiSpaceRe.ReplaceAllString(s, " "))
-	if maxRunes > 0 {
-		s = ClampRunes(s, maxRunes)
-	}
-
-	// Pass 2: audit normalized text to catch injections revealed after unescaping or zero-width removal.
-	if rep2, err := security.AuditText(ctx, fieldPath+":normalized", s); err == nil {
-		highDetected = collectAuditFlags(rep2, flagSet) || highDetected
-	} else {
-		flagSet["audit-error"] = true
-		highDetected = true
-	}
-
-	flags = sortedKeys(flagSet)
-	if highDetected && hasBlockingRule(flagSet) {
-		return fmt.Sprintf("[REDACTED_BY_IFC_AUDIT: %s]", strings.Join(flags, ",")), flags, true
-	}
-	return s, flags, false
+	return sanitizeSourceText(ctx, fieldPath, raw, maxRunes, true)
 }
 
 func collectAuditFlags(rep security.AuditReport, dst map[string]bool) bool {
@@ -226,60 +185,7 @@ func hasBlockingRule(flagSet map[string]bool) bool {
 // SanitizePaper applies two-pass AuditText sanitization, abstract rune clamping (<= 1200),
 // and mandatory IFC labels (integrity=untrusted, confidentiality=public) to a Paper.
 func SanitizePaper(ctx context.Context, p Paper) Paper {
-	flagSet := map[string]bool{}
-	blockedAny := false
-	mergeFlags := func(flags []string, blk bool) {
-		for _, fl := range flags {
-			flagSet[fl] = true
-		}
-		if blk {
-			blockedAny = true
-		}
-	}
-
-	var fl []string
-	var blk bool
-	p.Title, fl, blk = SanitizeText(ctx, p.PaperID+"/title", p.Title, MaxTitleRunes)
-	mergeFlags(fl, blk)
-
-	p.Abstract, fl, blk = SanitizeText(ctx, p.PaperID+"/abstract", p.Abstract, MaxAbstractRunes)
-	mergeFlags(fl, blk)
-
-	p.Venue, fl, blk = SanitizeText(ctx, p.PaperID+"/venue", p.Venue, 200)
-	mergeFlags(fl, blk)
-
-	cleanAuthors := make([]string, 0, len(p.Authors))
-	for i, a := range p.Authors {
-		if i >= 25 {
-			break
-		}
-		ca, afl, ablk := SanitizeText(ctx, fmt.Sprintf("%s/author[%d]", p.PaperID, i), a, 120)
-		mergeFlags(afl, ablk)
-		if ca != "" {
-			cleanAuthors = append(cleanAuthors, ca)
-		}
-	}
-	p.Authors = cleanAuthors
-	p.DOI = NormalizeDOI(p.DOI)
-	p.URL = sanitizePaperURL(p.URL)
-	if p.Citations < 0 {
-		p.Citations = 0
-	}
-	if p.Year < 0 {
-		p.Year = 0
-	}
-
-	flags := sortedKeys(flagSet)
-	p.IFC = IFCLabels{
-		Integrity:       IFCIntegrityUntrusted,
-		Confidentiality: IFCConfidentialityPublic,
-		TrustLevel:      TrustLevelUntrustedExternal,
-		Tainted:         len(flags) > 0,
-		Sanitized:       true,
-		AuditBlocked:    blockedAny,
-		AuditFlags:      flags,
-	}
-	return p
+	return sanitizePaperWithOptions(ctx, p, true)
 }
 
 func sanitizePaperURL(raw string) string {

@@ -177,12 +177,13 @@ func SubcommandUsageError(subcmd, reason string) error {
 	}
 	suffix := "\n" + i18n.T(loc, "cli.usage.label") + ": " + syntax
 	if len(cleanReason)+len(suffix) > MaxUsageErrorBytes {
-		cleanReason = truncateUTF8Bytes(cleanReason, MaxUsageErrorBytes-len(suffix))
+		cleanReason = TruncateUsageUTF8Bytes(cleanReason, MaxUsageErrorBytes-len(suffix))
 	}
 	return errors.New(cleanReason + suffix)
 }
 
-func truncateUTF8Bytes(s string, maxBytes int) string {
+// TruncateUsageUTF8Bytes fits usage text to a byte budget by truncating at a rune boundary and appending dots.
+func TruncateUsageUTF8Bytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}

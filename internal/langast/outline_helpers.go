@@ -1,7 +1,6 @@
 package langast
 
 import (
-	"bytes"
 	"cmp"
 	"slices"
 	"strings"
@@ -89,14 +88,6 @@ func dedupeSortedStrings(in []string) []string {
 	cp := slices.Clone(in)
 	slices.Sort(cp)
 	return slices.Compact(cp)
-}
-
-func lineSnippet(src []byte, line int) string {
-	lines := bytes.Split(src, []byte{'\n'})
-	if line < 1 || line > len(lines) {
-		return ""
-	}
-	return compactOneLine(string(lines[line-1]), 140)
 }
 
 func sortedKeys[K ~string | ~int, V any](m map[K]V) []K {
