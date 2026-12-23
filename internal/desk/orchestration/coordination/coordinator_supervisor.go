@@ -21,6 +21,7 @@ import (
 	"vernier/internal/desk/locale"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 const (
@@ -205,6 +206,7 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 	if coordinator.IsPlanDispatch(d.PartKey) {
 		return s.launchPlanDispatch(ctx, launch)
 	}
+	d = launch.spec.dispatch
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
 	wtPath, branch, baseSHA, err := CoordinatorWorktrees().Create(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
 	if err != nil {
@@ -271,7 +273,11 @@ func (s *DeskCoordinatorSupervisor) ResumeDispatch(
 	if err != nil {
 		return err
 	}
+	d = launch.spec.dispatch
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
+	if d.StackBaseSHA != "" && !launch.repo.Contains(ctx, d.StackBaseSHA, headSHA) {
+		return errors.New("рабочее дерево не содержит принятую базу запуска")
+	}
 	sessionID := strings.TrimSpace(d.ProviderSessionID)
 	if launch.Isolated() {
 		// Containers have no persistent provider sessions. Resume from the worktree only.
@@ -311,6 +317,23 @@ func (s *DeskCoordinatorSupervisor) PrepareDispatchLaunch(ctx context.Context, d
 	repo, err := s.ResolveDispatchRepo(d.Repo)
 	if err != nil {
 		return zero, err
+	}
+	if d.StackBasePart != "" && d.StackBaseSHA != "" {
+		snap, loadErr := s.app.CoordinatorEngine().LoadScheduleSnapshot(ctx)
+		if loadErr != nil {
+			return zero, loadErr
+		}
+		task, part, ok := findRetryTaskPart(snap, dbgen.CoordinatorDispatch{TaskKey: d.TaskKey, PartKey: d.PartKey})
+		if !ok || task.Plan != d.PlanVersion || task.Repo != repo.Key {
+			return zero, deskkit.Stale
+		}
+		sb := schedule.StackBaseForPart(ctx, snap, task, part)
+		if sb == nil {
+			return zero, deskkit.Stale
+		}
+		if err = coord.CheckLaunchStack(ctx, repo, &d, sb); err != nil {
+			return zero, err
+		}
 	}
 	taskID, err := s.resolveDispatchTaskID(ctx, d)
 	if err != nil {

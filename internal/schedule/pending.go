@@ -288,7 +288,7 @@ func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p Part
 	var drifts []gitcheck.PathDrift
 	var err error
 	if stackBase != nil && stackBase.SHA != "" {
-		drifts, err = r.CheckPlanPathDriftWithCache(ctx, "", stackBase.SHA, p.Paths, driftCache)
+		drifts, err = checkStackPathDrift(ctx, r, stackBase, p.Paths, driftCache)
 		if err == nil {
 			targetHead = stackBase.SHA
 		}

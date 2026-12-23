@@ -7,10 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/gitcmd"
+	"vernier/internal/schedule"
 )
 
 // WorktreeRuntime provides the host runner's isolated Git environment, suffix generator and cleanup policy.
@@ -160,4 +163,63 @@ func (w Worktrees) ValidateResume(ctx context.Context, repo gitcheck.Repository,
 	}
 	gitStatus, _ = w.GitOutput(ctx, resolvedWT, "status", "--short")
 	return resolvedWT, headSHA, gitStatus, nil
+}
+
+// MaterializeStack joins the same ordered tips as the scheduler preview.
+// No target ref, index or existing worktree is changed. The primary parent's
+// timestamp fixes the join ID across scheduling, launch and native resume.
+func MaterializeStack(ctx context.Context, repo gitcheck.Repository, sb *schedule.StackBase) (string, error) {
+	if sb == nil || !isCommitSHA(sb.SHA) || !slices.IsSorted(sb.ExtraParents) {
+		return "", errors.New("неверная основа запуска")
+	}
+	if len(sb.ExtraParents) == 0 {
+		return sb.SHA, nil
+	}
+	plans := make([]gitcheck.Integration, 0, len(sb.ExtraParents))
+	args := []string{"commit-tree", "", "-p", sb.SHA}
+	for i, sha := range sb.ExtraParents {
+		if !isCommitSHA(sha) || sha == sb.SHA || i > 0 && sha == sb.ExtraParents[i-1] {
+			return "", errors.New("неверный дополнительный родитель")
+		}
+		plans = append(plans, gitcheck.Integration{SHA: sha, CanMerge: true})
+		args = append(args, "-p", sha)
+	}
+	batch := repo.CheckBatchCompatibility(ctx, sb.SHA, plans)
+	if len(batch.Compatible) != len(plans) || !isCommitSHA(batch.CombinedTreeOID) {
+		return "", errors.New("родители не образуют чистую общую базу")
+	}
+	args[1] = batch.CombinedTreeOID
+	git := gitcmd.Repo{Path: repo.Path}
+	stamp, err := git.Run(ctx, "show", "-s", "--format=%ct", sb.SHA, "--")
+	if err != nil {
+		return "", err
+	}
+	cmd := git.IsolatedCommand(ctx, append(args, "-m", "Vernier stack v1")...)
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		prefix := "GIT_" + role + "_"
+		cmd.Env = append(cmd.Env, prefix+"NAME=Vernier Stack", prefix+"EMAIL=stack@vernier.local", prefix+"DATE=@"+stamp+" +0000")
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("создание общей базы: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	sha := strings.TrimSpace(string(out))
+	if !isCommitSHA(sha) {
+		return "", errors.New("неверный SHA общей базы")
+	}
+	return sha, nil
+}
+
+// Manual retry may still supply a primary tip. Reconstruct the join from
+// the current approved plan, and reject a pinned join that no longer matches.
+func CheckLaunchStack(ctx context.Context, repo gitcheck.Repository, d *coordinator.Dispatch, sb *schedule.StackBase) error {
+	sha, err := MaterializeStack(ctx, repo, sb)
+	if err != nil {
+		return err
+	}
+	if d.StackBasePart != sb.Part || d.StackBaseSHA != sb.SHA && d.StackBaseSHA != sha {
+		return errors.New("изменился состав принятой базы запуска")
+	}
+	d.StackBaseSHA, d.BaseRef = sha, sha
+	return nil
 }

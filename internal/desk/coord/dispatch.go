@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
 )
 
@@ -108,7 +110,14 @@ func (c Dispatcher) SyncCompatible(
 				continue
 			}
 		}
-		row, err := q.CoordinatorUpsertPendingDispatch(ctx, c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev))
+		params := c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev)
+		if part.StackBase != nil && len(part.StackBase.ExtraParents) > 0 {
+			if err := pinPendingStack(ctx, sup, part, &params); err != nil {
+				c.reportErr("coordinator.prepare_stack", err)
+				continue
+			}
+		}
+		row, err := q.CoordinatorUpsertPendingDispatch(ctx, params)
 		if err != nil {
 			return changed, err
 		}
@@ -130,7 +139,7 @@ func (c Dispatcher) SyncCompatible(
 		}
 		upd, err := q.CoordinatorIncrementWaveUsed(ctx)
 		if err != nil {
-			c.finishPreLaunchFailure(ctx, q, sup, approved, profile, err.Error())
+			c.finishPreLaunchFailure(ctx, q, sup, approved, profile, err)
 			return changed, err
 		}
 		waveUsed = upd.WaveUsed
@@ -186,7 +195,7 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 		cancel()
 	}
 	if launchErr != nil {
-		c.finishPreLaunchFailure(ctx, q, sup, row, profile, launchErr.Error())
+		c.finishPreLaunchFailure(ctx, q, sup, row, profile, launchErr)
 		return false
 	}
 	return true
@@ -194,11 +203,12 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 
 func (c Dispatcher) finishPreLaunchFailure(
 	ctx context.Context, q *dbgen.Queries, sup Supervisor,
-	row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, errMsg string,
+	row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, cause error,
 ) {
+	errMsg := cause.Error()
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, err := q.CoordinatorFinishDispatch(finishCtx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
+	_, err := q.CoordinatorFinishDispatch(finishCtx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: preLaunchStatus(cause), ErrorMessage: errMsg})
 	c.reportErr(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), err)
 	c.recordPreLaunchFailure(finishCtx, q, sup, row, profile, errMsg)
 }
@@ -316,4 +326,34 @@ func UnsubmittedPartState(state string) bool {
 	default:
 		return false
 	}
+}
+
+// Pin the join before persisting a pending row, including manual approval
+// and crash recovery. A single SHA makes the whole parent set immutable.
+func pinPendingStack(ctx context.Context, sup Supervisor, p schedule.Part, params *dbgen.CoordinatorUpsertPendingDispatchParams) error {
+	resolver, ok := sup.(interface {
+		ResolveDispatchRepo(string) (gitcheck.Repository, error)
+	})
+	if !ok {
+		return errors.New("не удалось определить репозиторий общей базы")
+	}
+	repo, err := resolver.ResolveDispatchRepo(p.Repo)
+	if err != nil {
+		return err
+	}
+	sha, err := MaterializeStack(ctx, repo, p.StackBase)
+	if err != nil {
+		return err
+	}
+	params.BaseRef, params.StackBaseSha, params.StackBaseBranch = sha, sha, ""
+	return nil
+}
+
+// An exhausted host resource before launch is not a failed agent attempt.
+// The existing launch breaker still limits attempts on an unhealthy host.
+func preLaunchStatus(cause error) string {
+	if errors.Is(cause, syscall.ENOSPC) || strings.Contains(strings.ToLower(cause.Error()), "no space left on device") {
+		return coordinator.DispatchStopped
+	}
+	return coordinator.DispatchFailed
 }
