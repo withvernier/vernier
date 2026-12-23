@@ -192,6 +192,7 @@ var (
 		"POST /api/coordinator/dispatches/approve":      aclOperatorMaintainer,
 		"POST /api/coordinator/dispatches/skip":         aclOperatorMaintainer,
 		"GET /api/coordinator/dispatches/{id}/logs":     aclOperatorOnly,
+		"GET /api/coordinator/dispatches/{id}/live-diff": aclOperatorOnly,
 		"POST /api/coordinator/dispatches/{id}/resume":  aclOperatorMaintainer,
 		"POST /api/coordinator/dispatches/{id}/retry":   aclOperatorMaintainer,
 		"POST /api/coordinator/dispatches/{id}/stop":    aclOperatorMaintainer,

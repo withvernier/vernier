@@ -14,6 +14,7 @@ import {
   CONTROL_LEVELS, type CoordinatorAutonomyStatus, resolveEffectiveControlLevel,
 } from "./autonomy-api";
 import { CoordinatorLogViewer } from "./coordinator-log-viewer";
+import { LiveDiffButton, LiveDiffDrawer, type LiveDiffTarget } from "./live-diff-drawer";
 import {
   canResumeDispatch, type CoordinatorManualRun, type CoordinatorStatusResponse,
   type DetectedRunner, type Dispatch, formatIdleDuration, coordinatorState,
@@ -71,6 +72,7 @@ type DockState = ReturnType<typeof deriveDockState>;
 function DockDispatchActions(props: {
   dispatch: Dispatch; enabled: boolean; isBusy: boolean; elapsed: string; logsOpen: boolean;
   canResume: boolean; canRetry: boolean; canStop: boolean; onToggleLogs: () => void;
+  onOpenDiff: React.MouseEventHandler<HTMLButtonElement>;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onResumeDispatch?: (id: number, req?: ResumeRequest) => Promise<unknown> | void;
@@ -88,6 +90,9 @@ function DockDispatchActions(props: {
         <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-muted-foreground">
           <Clock className="size-2.5" />{elapsed}
         </span>
+      )}
+      {enabled && Boolean(dispatch.work_run_id && dispatch.branch) && (
+        <LiveDiffButton compact onClick={props.onOpenDiff} />
       )}
       <Button
         type="button" variant={logsOpen ? "secondary" : "ghost"} size="xs"
@@ -131,6 +136,7 @@ function DockDispatchActions(props: {
 function DockDispatchRow(props: {
   dispatch: Dispatch; enabled: boolean; busyAction: string | null; nowMs: number;
   logsOpen: boolean; initialLogs?: LogsResponse | null; onToggleLogs: () => void;
+  onOpenDiff: React.MouseEventHandler<HTMLButtonElement>;
   onOpenTask?: (taskCode: string) => void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
@@ -167,6 +173,7 @@ function DockDispatchRow(props: {
           dispatch={dispatch} enabled={enabled} isBusy={Boolean(busyAction)} elapsed={elapsed}
           logsOpen={logsOpen} canResume={canResumeDispatch(dispatch)} canRetry={statusMeta.canRetry}
           canStop={statusMeta.canStop} onToggleLogs={props.onToggleLogs}
+          onOpenDiff={props.onOpenDiff}
           onStopDispatch={props.onStopDispatch} onRetryDispatch={props.onRetryDispatch}
           onResumeDispatch={props.onResumeDispatch}
         />
@@ -456,6 +463,7 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
   const state = deriveDockState(props);
   const [expanded, setExpanded] = React.useState(Boolean(props.initialExpanded));
   const [logDispatchId, setLogDispatchId] = React.useState<number | null>(props.initialLogDispatchId ?? null);
+  const [diffTarget, setDiffTarget] = React.useState<LiveDiffTarget | null>(null);
   const listScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 22 });
   const nowMs = props.nowMs ?? Date.now();
 
@@ -480,6 +488,7 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
                 key={dispatch.id} dispatch={dispatch} enabled={props.enabled} busyAction={props.busyAction}
                 nowMs={nowMs} logsOpen={logDispatchId === dispatch.id} initialLogs={props.initialLogs}
                 onToggleLogs={() => setLogDispatchId((cur) => (cur === dispatch.id ? null : dispatch.id))}
+                onOpenDiff={() => setDiffTarget({ dispatchId: dispatch.id, label: `${dispatch.task_key} ${dispatch.part_key}`.trim() })}
                 onOpenTask={props.onOpenTask} onStopDispatch={props.onStopDispatch}
                 onRetryDispatch={props.onRetryDispatch} onResumeDispatch={props.onResumeDispatch}
               />
@@ -505,6 +514,7 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
           }
         }}
       />
+      <LiveDiffDrawer target={props.enabled ? diffTarget : null} onClose={() => setDiffTarget(null)} />
     </section>
   );
 }

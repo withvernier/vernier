@@ -1,7 +1,7 @@
 import { Check, ChevronDown, CodeXml, Copy, ExternalLink, RotateCw, Square } from "lucide-react";
 import * as React from "react";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
-import { postWorkspace } from "@/api/generated/desk";
+import { postWorkspace, useGetCoordinatorStatus } from "@/api/generated/desk";
 import type {
   WorkspaceAction,
   WorkspaceEditor,
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LiveDiffButton, LiveDiffDrawer, type LiveDiffTarget } from "@/features/coordinator/live-diff-drawer";
 import { useLocale } from "@/lib/i18n";
 import { readScopedStorageItem, writeScopedStorageItem } from "@/lib/scoped-storage";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -59,36 +60,46 @@ export function buildRemoteCheckoutCommand(branch: string): string {
 
 export function AgentWorkspace({ task }: { task: number }) {
   const [locale] = useLocale();
+  const [open, setOpen] = React.useState(false);
+  const [diffTarget, setDiffTarget] = React.useState<LiveDiffTarget | null>(null);
+  const trigger = React.useRef<HTMLButtonElement>(null);
   const t = workspaceLabels[locale];
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            title={t.title + " · " + t.open}
-            aria-label={t.open}
-            data-agent-workspace
-          >
-            <CodeXml className="size-4" />
-          </Button>
-        }
-      />
-      <PopoverContent
-        side="bottom"
-        align="end"
-        sideOffset={6}
-        className="w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl p-0 shadow-2xl"
-      >
-        <ScrollFade
-          fadeSize={18}
-          className="max-h-[min(75vh,var(--available-height))] overflow-y-auto overscroll-contain"
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={
+            <Button
+              ref={trigger}
+              variant="ghost"
+              size="icon-sm"
+              title={t.title + " · " + t.open}
+              aria-label={t.open}
+              data-agent-workspace
+            >
+              <CodeXml className="size-4" />
+            </Button>
+          }
+        />
+        <PopoverContent
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl p-0 shadow-2xl"
         >
-          <WorkspacePanel key={task} task={task} />
-        </ScrollFade>
-      </PopoverContent>
-    </Popover>
+          <ScrollFade
+            fadeSize={18}
+            className="max-h-[min(75vh,var(--available-height))] overflow-y-auto overscroll-contain"
+          >
+            <WorkspacePanel key={task} task={task} onOpenDiff={(target) => {
+              setOpen(false);
+              setDiffTarget(target);
+            }} />
+          </ScrollFade>
+        </PopoverContent>
+      </Popover>
+      <LiveDiffDrawer target={diffTarget} onClose={() => setDiffTarget(null)} finalFocus={trigger} />
+    </>
   );
 }
 
@@ -108,6 +119,7 @@ type WorkspaceViewProps = {
   error: string;
   opened?: WorkspaceOpened;
   localToolsEnabled?: boolean;
+  renderLiveDiff?: (row: WorkspaceRow) => React.ReactNode;
   perform: (action: Action) => Promise<void>;
   select: (id: string) => void;
 };
@@ -195,8 +207,20 @@ function useWorkspace(task: number): WorkspaceViewProps {
   };
 }
 
-export function WorkspacePanel({ task }: { task: number }) {
-  return <WorkspacePanelView {...useWorkspace(task)} />;
+export function WorkspacePanel({ task, onOpenDiff }: {
+  task: number;
+  onOpenDiff?: (target: LiveDiffTarget) => void;
+}) {
+  const workspace = useWorkspace(task);
+  const status = useGetCoordinatorStatus({
+    query: { enabled: !!onOpenDiff && !!workspace.data?.rows?.length, retry: false, staleTime: 10_000 },
+  });
+  return <WorkspacePanelView {...workspace} renderLiveDiff={(row) => {
+    if (!onOpenDiff || row.blocked || !row.head) return null;
+    const dispatch = status.data?.dispatches?.find((d) => d.work_run_id === row.run && d.branch === row.branch);
+    if (!dispatch) return null;
+    return <LiveDiffButton onClick={() => onOpenDiff({ dispatchId: dispatch.id, label: row.branch })} />;
+  }} />;
 }
 
 export function WorkspacePanelView({
@@ -207,6 +231,7 @@ export function WorkspacePanelView({
   error,
   opened,
   localToolsEnabled,
+  renderLiveDiff,
   perform,
   select,
 }: WorkspaceViewProps) {
@@ -242,6 +267,7 @@ export function WorkspacePanelView({
           select={select}
           configured={Boolean(data?.preview)}
           allowLocalTools={allowLocalTools}
+          liveDiff={renderLiveDiff?.(row)}
         />
       ))}
       {allowLocalTools && data?.configError && (
@@ -479,6 +505,7 @@ type WorktreeItemProps = {
   select: (id: string) => void;
   configured: boolean;
   allowLocalTools: boolean;
+  liveDiff?: React.ReactNode;
 };
 
 function WorktreeItem({
@@ -493,6 +520,7 @@ function WorktreeItem({
   select,
   configured,
   allowLocalTools,
+  liveDiff,
 }: WorktreeItemProps) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
@@ -509,6 +537,7 @@ function WorktreeItem({
         busy={busy}
         onCopyPath={() => void perform({ action: "mac", run: row.run, head: row.head, editor: "copy-path" })}
       />
+      {liveDiff}
       {!allowLocalTools ? (
         row.blocked || !row.head ? (
           <p className="text-warning-fg">{row.blocked ? t.blocked : t.missing}</p>
