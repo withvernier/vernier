@@ -223,61 +223,58 @@ func looksLikeErrorLine(stream StreamKind, trimmed string) bool {
 	return false
 }
 
-type codexJSONLParser struct{}
-
-func (codexJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
+func parseStructuredLine(stream StreamKind, line string) (map[string]any, ParsedEvent) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "{") {
-		return textLineParser{}.ParseLine(stream, line)
+		return nil, textLineParser{}.ParseLine(stream, line)
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
 		ev := textLineParser{}.ParseLine(stream, line)
 		ev.responseErr = errResponseMalformed
+		return nil, ev
+	}
+	return obj, ParsedEvent{
+		Timestamp: time.Now().UTC(),
+		Stream:    stream,
+		Kind:      EventProgress,
+		SessionID: extractSessionID(obj),
+		RawLine:   line,
+	}
+}
+
+type codexJSONLParser struct{}
+
+func (codexJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
+	obj, ev := parseStructuredLine(stream, line)
+	if obj == nil {
 		return ev
 	}
 	evType := strings.ToLower(stringField(obj, "type"))
 	if evType == "" {
 		return textLineParser{}.ParseLine(stream, line)
 	}
-	ev := ParsedEvent{
-		Timestamp: time.Now().UTC(),
-		Stream:    stream,
-		Kind:      EventProgress,
-		SessionID: extractSessionID(obj),
-		Model:     extractEventModel(obj),
-		RawLine:   line,
-	}
+	ev.Model = extractEventModel(obj)
 	switch evType {
 	case "thread.started", "turn.started":
 		ev.Summary = evType
-	case "turn.completed":
+	case "turn.completed", "thread.completed", "session.completed":
 		ev.Kind = EventResult
 		ev.Done = true
 		ev.Usage = extractTokenUsage(obj)
 		if ev.Usage != nil {
-			ev.Usage.MessageID = firstNonEmpty(stringField(obj, "turn_id"), stringField(obj, "id"))
-			ev.Usage.Cumulative = false
-			ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
-		}
-		ev.Summary = formatUsageSummary("turn.completed", ev.Usage)
-	case "thread.completed", "session.completed":
-		ev.Kind = EventResult
-		ev.Done = true
-		ev.Usage = extractTokenUsage(obj)
-		if ev.Usage != nil {
-			ev.Usage.Cumulative = true
+			ev.Usage.Cumulative = evType != "turn.completed"
+			if !ev.Usage.Cumulative {
+				ev.Usage.MessageID = firstNonEmpty(stringField(obj, "turn_id"), stringField(obj, "id"))
+			}
 			ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
 		}
 		ev.Summary = formatUsageSummary(evType, ev.Usage)
 	case "turn.failed", "error":
-		ev.Kind = EventError
-		ev.IsError = true
-		ev.Summary = truncateSummary(extractErrorMessage(obj, evType))
+		ev.setStructuredError(obj, evType)
 	case "item.started", "item.updated", "item.completed":
 		parseCodexItemEvent(&ev, evType, obj)
 	default:
-		ev.Kind = EventProgress
 		ev.Summary = truncateSummary(firstNonEmpty(stringField(obj, "message"), stringField(obj, "text"), evType))
 	}
 	return ev
@@ -321,35 +318,21 @@ func (p claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent
 }
 
 func (p claudeJSONLParser) ParseLineMulti(stream StreamKind, line string) []ParsedEvent {
-	trimmed := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmed, "{") {
-		return []ParsedEvent{textLineParser{}.ParseLine(stream, line)}
-	}
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
-		ev := textLineParser{}.ParseLine(stream, line)
-		ev.responseErr = errResponseMalformed
+	obj, ev := parseStructuredLine(stream, line)
+	if obj == nil {
 		return []ParsedEvent{ev}
 	}
 	evType := strings.ToLower(stringField(obj, "type"))
 	if evType == "" {
-		switch {
-		case mapField(obj, "step_update") != nil:
-			evType = "step_update"
-		case mapField(obj, "init") != nil:
-			evType = "init"
-		case mapField(obj, "result") != nil:
-			evType = "result"
-		default:
+		for _, candidate := range []string{"step_update", "init", "result"} {
+			if mapField(obj, candidate) != nil {
+				evType = candidate
+				break
+			}
+		}
+		if evType == "" {
 			return []ParsedEvent{textLineParser{}.ParseLine(stream, line)}
 		}
-	}
-	ev := ParsedEvent{
-		Timestamp: time.Now().UTC(),
-		Stream:    stream,
-		Kind:      EventProgress,
-		SessionID: extractSessionID(obj),
-		RawLine:   line,
 	}
 	switch evType {
 	case "system":
@@ -382,9 +365,7 @@ func (p claudeJSONLParser) ParseLineMulti(stream StreamKind, line string) []Pars
 			ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
 		}
 		if boolField(obj, "is_error") || strings.EqualFold(stringField(obj, "subtype"), "error") || boolField(resObj, "is_error") || strings.EqualFold(stringField(resObj, "status"), "error") {
-			ev.Kind = EventError
-			ev.IsError = true
-			ev.Summary = truncateSummary(extractErrorMessage(obj, "claude result error"))
+			ev.setStructuredError(obj, "claude result error")
 		} else {
 			ev.Kind = EventResult
 			text := firstNonEmpty(stringField(obj, "result"), stringField(resObj, "response"))
@@ -392,9 +373,7 @@ func (p claudeJSONLParser) ParseLineMulti(stream StreamKind, line string) []Pars
 			ev.Summary = truncateSummary(firstNonEmpty(text, formatUsageSummary("result", ev.Usage)))
 		}
 	case "error":
-		ev.Kind = EventError
-		ev.IsError = true
-		ev.Summary = truncateSummary(extractErrorMessage(obj, "claude error"))
+		ev.setStructuredError(obj, "claude error")
 	default:
 		ev.Summary = truncateSummary(firstNonEmpty(stringField(obj, "message"), evType))
 	}
@@ -402,54 +381,25 @@ func (p claudeJSONLParser) ParseLineMulti(stream StreamKind, line string) []Pars
 }
 
 func extractSessionID(obj map[string]any) string {
-	if obj == nil {
-		return ""
-	}
-	if id := firstNonEmpty(
-		stringField(obj, "conversation_id"),
-		stringField(obj, "conversationId"),
-		stringField(obj, "session_id"),
-		stringField(obj, "sessionId"),
-		stringField(obj, "thread_id"),
-		stringField(obj, "threadId"),
-	); id != "" {
-		return id
-	}
-	if step := mapField(obj, "step_update"); step != nil {
-		if id := firstNonEmpty(
-			stringField(step, "conversation_id"),
-			stringField(step, "conversationId"),
-			stringField(step, "session_id"),
-			stringField(step, "sessionId"),
-		); id != "" {
-			return id
+	keys := [...]string{"conversation_id", "conversationId", "session_id", "sessionId", "thread_id", "threadId"}
+	for _, source := range []struct {
+		parent string
+		keys   []string
+	}{
+		{"", keys[:]},
+		{"step_update", keys[:4]},
+		{"init", []string{"session_id", "sessionId", "conversation_id"}},
+		{"result", keys[:4]},
+		{"thread", []string{"thread_id", "id"}},
+	} {
+		fields := obj
+		if source.parent != "" {
+			fields = mapField(obj, source.parent)
 		}
-	}
-	if initObj := mapField(obj, "init"); initObj != nil {
-		if id := firstNonEmpty(
-			stringField(initObj, "session_id"),
-			stringField(initObj, "sessionId"),
-			stringField(initObj, "conversation_id"),
-		); id != "" {
-			return id
-		}
-	}
-	if resObj := mapField(obj, "result"); resObj != nil {
-		if id := firstNonEmpty(
-			stringField(resObj, "conversation_id"),
-			stringField(resObj, "conversationId"),
-			stringField(resObj, "session_id"),
-			stringField(resObj, "sessionId"),
-		); id != "" {
-			return id
-		}
-	}
-	if thread := mapField(obj, "thread"); thread != nil {
-		if id := firstNonEmpty(
-			stringField(thread, "thread_id"),
-			stringField(thread, "id"),
-		); id != "" {
-			return id
+		for _, key := range source.keys {
+			if id := stringField(fields, key); id != "" {
+				return id
+			}
 		}
 	}
 	return ""
@@ -463,6 +413,12 @@ func formatUsageSummary(prefix string, u *TokenUsage) string {
 		return fmt.Sprintf("%s (in=%d out=%d cost=$%.4f)", prefix, u.InputTokens, u.OutputTokens, u.CostUSD)
 	}
 	return fmt.Sprintf("%s (in=%d out=%d)", prefix, u.InputTokens, u.OutputTokens)
+}
+
+func (ev *ParsedEvent) setStructuredError(obj map[string]any, fallback string) {
+	ev.Kind = EventError
+	ev.IsError = true
+	ev.Summary = truncateSummary(extractErrorMessage(obj, fallback))
 }
 
 func extractErrorMessage(obj map[string]any, fallback string) string {

@@ -2,8 +2,6 @@ package hook
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -164,28 +162,7 @@ func NewTrajectoryTracker(stateFile string) *TrajectoryTracker {
 
 // DefaultTrajectoryStateFile returns the default out-of-worktree JSON path alongside coedit state.
 func DefaultTrajectoryStateFile(workRoot, sessionKey string) (string, error) {
-	baseDir := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
-	if baseDir != "" {
-		baseDir = filepath.Join(baseDir, "vrn-agent", "trajectory")
-	} else if envDir := strings.TrimSpace(os.Getenv("VRN_AGENT_STATE_DIR")); envDir != "" {
-		baseDir = filepath.Join(envDir, "trajectory")
-	} else {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("не удалось определить каталог состояния trajectory: %w", err)
-		}
-		baseDir = filepath.Join(home, ".local", "state", "vrn-agent", "trajectory")
-	}
-
-	canonRoot := canonicalWorkRoot(workRoot)
-	rootSum := sha256.Sum256([]byte(canonRoot))
-	projectHash := hex.EncodeToString(rootSum[:8])
-
-	sessionPart := sanitizeKey(sessionKey)
-	if sessionPart == "" {
-		sessionPart = "default"
-	}
-	return filepath.Join(baseDir, projectHash+"-"+sessionPart+".json"), nil
+	return defaultHookStateFile(workRoot, sessionKey, "trajectory", "trajectory")
 }
 
 func (t *TrajectoryTracker) withLockedState(write bool, fn func(*trajectorySnapshot)) {
@@ -498,14 +475,9 @@ func analyzeTrajectory(events []TrajectoryEvent, ledger SessionLedger) []Traject
 	last := events[len(events)-1]
 
 	if last.Kind == TrajectoryKindEdit && last.Target != "" && (last.Succeeded == nil || *last.Succeeded) {
-		count := 0
-		for i := len(events) - 1; i >= 0; i-- {
-			if events[i].Kind == TrajectoryKindEdit && events[i].Target == last.Target && (events[i].Succeeded == nil || *events[i].Succeeded) {
-				count++
-			} else {
-				break
-			}
-		}
+		count := countTrailingEvents(events, func(ev TrajectoryEvent) bool {
+			return ev.Kind == TrajectoryKindEdit && ev.Target == last.Target && (ev.Succeeded == nil || *ev.Succeeded)
+		})
 		if count >= editThrashingThreshold {
 			diags = append(diags, TrajectoryDiagnostic{
 				Code:   DiagnosticEditThrashing,
@@ -517,14 +489,9 @@ func analyzeTrajectory(events []TrajectoryEvent, ledger SessionLedger) []Traject
 	}
 
 	if last.Kind == TrajectoryKindDeny {
-		count := 0
-		for i := len(events) - 1; i >= 0; i-- {
-			if events[i].Kind == TrajectoryKindDeny {
-				count++
-			} else {
-				break
-			}
-		}
+		count := countTrailingEvents(events, func(ev TrajectoryEvent) bool {
+			return ev.Kind == TrajectoryKindDeny
+		})
 		if count >= deniedLoopThreshold {
 			diags = append(diags, TrajectoryDiagnostic{
 				Code:   DiagnosticDeniedLoop,
@@ -544,6 +511,15 @@ func analyzeTrajectory(events []TrajectoryEvent, ledger SessionLedger) []Traject
 		})
 	}
 	return diags
+}
+
+func countTrailingEvents(events []TrajectoryEvent, match func(TrajectoryEvent) bool) int {
+	for i := len(events) - 1; i >= 0; i-- {
+		if !match(events[i]) {
+			return len(events) - i - 1
+		}
+	}
+	return len(events)
 }
 
 func normalizeDenyCode(raw string) string {
