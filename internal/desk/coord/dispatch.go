@@ -93,7 +93,8 @@ func (c Dispatcher) SyncCompatible(
 		if blocked {
 			continue
 		}
-		if settings.Mode == coordinator.ModeArmed && runningCount < settings.MaxParallel && !waveBudgetExhausted(waveUsed, settings.WaveBudget) {
+		if !coordinator.IsPlanDispatch(part.Part) && settings.Mode == coordinator.ModeArmed &&
+			runningCount < settings.MaxParallel && !waveBudgetExhausted(waveUsed, settings.WaveBudget) {
 			settings.WaveUsed = waveUsed
 			resumed, newWave, resumeErr := c.Runtime.TryResume(ctx, q, part, settings, runnersCfg, lookPath, sup, rev, &runningCount)
 			if resumeErr != nil {

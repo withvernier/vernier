@@ -196,11 +196,14 @@ func (s *DeskCoordinatorSupervisor) recordLaunchBreakerFailure(err error) {
 	s.breaker.RecordFailure(err)
 }
 
-// StartDispatch prepares an isolated worktree and starts a supervised agent.
+// StartDispatch starts a supervised planning or implementation agent.
 func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d CoordinatorDispatch, profile coordinator.RunnerProfile) error {
 	launch, err := s.PrepareDispatchLaunch(ctx, d, profile)
 	if err != nil {
 		return err
+	}
+	if coordinator.IsPlanDispatch(d.PartKey) {
+		return s.launchPlanDispatch(ctx, launch)
 	}
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
 	wtPath, branch, baseSHA, err := CoordinatorWorktrees().Create(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
@@ -340,6 +343,9 @@ func (s *DeskCoordinatorSupervisor) RegisterAndLaunchDispatch(
 	buildPrompt func(workRunID int64, holder string) (string, error),
 ) error {
 	spec := launch.spec
+	if coordinator.IsPlanDispatch(spec.dispatch.PartKey) {
+		return errors.New("planning dispatches cannot register an implementation run")
+	}
 	cleanupWorktree := func() {
 		if !spec.resumed {
 			deskruntime.CleanupRunnerWorktree(spec.repoPath, spec.wtPath, spec.branch)
@@ -370,21 +376,7 @@ func (s *DeskCoordinatorSupervisor) RegisterAndLaunchDispatch(
 		rollback()
 		return err
 	}
-	logStream, logPath, err := s.logs.Open(spec.dispatch.ID)
-	if err != nil {
-		rollback()
-		return err
-	}
-	spec.logStream = logStream
-	ad, err := s.launchManagedDispatch(spec)
-	if err != nil {
-		logStream.Close()
-		rollback()
-		s.recordLaunchBreakerFailure(err)
-		return err
-	}
-	ad.resumeMeta = resumeMeta
-	if err := s.activateDispatch(ctx, launch.q, ad, logPath); err != nil {
+	if err := s.launchDispatchProcess(ctx, launch.q, spec, resumeMeta); err != nil {
 		rollback()
 		return err
 	}
@@ -523,7 +515,7 @@ func formatThrashingAbortMessage(dec coordinator.RotDecision) string {
 }
 
 func (s *DeskCoordinatorSupervisor) handleDispatchRotDecision(ad *ActiveDispatch, ledger *coordinator.RunLedgerAccumulator, dec coordinator.RotDecision) {
-	if s == nil || ad == nil {
+	if s == nil || ad == nil || coordinator.IsPlanDispatch(ad.partKey) {
 		return
 	}
 	ad.rotMu.Lock()

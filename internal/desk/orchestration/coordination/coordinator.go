@@ -359,18 +359,22 @@ func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (Coor
 	if err != nil {
 		return CoordinatorStatusResponse{}, err
 	}
-	keepKeys := make([]string, 0, len(report.Compatible))
-	for _, p := range report.Compatible {
+	taskByKey := make(map[string]schedule.Task, len(snap.Tasks))
+	for _, t := range snap.Tasks {
+		taskByKey[t.Key()] = t
+	}
+	compatible, err := collectDispatchCandidates(ctx, q, report.Compatible, snap.Tasks, taskByKey, c.app.Project)
+	if err != nil {
+		return CoordinatorStatusResponse{}, err
+	}
+	keepKeys := make([]string, 0, len(compatible))
+	for _, p := range compatible {
 		keepKeys = append(keepKeys, p.Task+":"+p.Part)
 	}
 	if err := q.CoordinatorDeleteStalePending(ctx, keepKeys); err != nil {
 		return CoordinatorStatusResponse{}, err
 	}
-	taskByKey := make(map[string]schedule.Task, len(snap.Tasks))
-	for _, t := range snap.Tasks {
-		taskByKey[t.Key()] = t
-	}
-	changed, err := c.Dispatcher().SyncCompatible(ctx, q, settings, report.Compatible, taskByKey, triggerKind, snap.Rev)
+	changed, err := c.Dispatcher().SyncCompatible(ctx, q, settings, compatible, taskByKey, triggerKind, snap.Rev)
 	if err != nil {
 		return CoordinatorStatusResponse{}, err
 	}
