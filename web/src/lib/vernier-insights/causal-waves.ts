@@ -1,21 +1,49 @@
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { StreamEntity } from "@/lib/stream-items";
+import { taskKeyRegex } from "@/lib/task-prefix";
 import { detectStreamCollisions } from "./collisions";
 import { computeEntityBlastRadius, entityPriorityScore, isOpenEntity } from "./paths";
 import type { CausalWaveEdge, CausalWaveLayout, CausalWaveNode } from "./types";
+
+function resolveCausalTargetCode(
+  rawTarget: string,
+  byCode: Map<string, StreamEntity>,
+  byCodeUpper: Map<string, string>,
+  taskPrefix?: string,
+): string | null {
+  const trimmed = rawTarget.trim();
+  if (!trimmed) return null;
+  if (byCode.has(trimmed)) return trimmed;
+  const directUpper = byCodeUpper.get(trimmed.toUpperCase());
+  if (directUpper) return directUpper;
+
+  if (taskPrefix?.trim()) {
+    const prefixed = trimmed.match(taskKeyRegex(taskPrefix))?.[0]?.toUpperCase();
+    if (prefixed) {
+      const hit = byCodeUpper.get(prefixed);
+      if (hit) return hit;
+    }
+  }
+
+  const extracted = trimmed.match(taskKeyRegex())?.[0]?.toUpperCase();
+  return extracted ? (byCodeUpper.get(extracted) ?? null) : null;
+}
 
 function collectCausalWaveEdges(
   entities: StreamEntity[],
   open: StreamEntity[],
   byCode: Map<string, StreamEntity>,
+  taskPrefix?: string,
 ): CausalWaveEdge[] {
   const collisions = detectStreamCollisions(entities);
   const edges: CausalWaveEdge[] = [];
   const edgeKeys = new Set<string>();
+  const byCodeUpper = new Map(open.map((e) => [e.code.toUpperCase(), e.code]));
 
   for (const e of open) {
-    for (const targetCode of e.unblocks) {
-      if (!byCode.has(targetCode) || targetCode === e.code) continue;
+    for (const rawTarget of e.unblocks) {
+      const targetCode = resolveCausalTargetCode(rawTarget, byCode, byCodeUpper, taskPrefix);
+      if (!targetCode || targetCode === e.code) continue;
       const key = `unb:${e.code}->${targetCode}`;
       if (edgeKeys.has(key)) continue;
       edgeKeys.add(key);
@@ -23,11 +51,14 @@ function collectCausalWaveEdges(
     }
     for (const part of e.parts) {
       for (const inp of part.inputs ?? []) {
-        if (!inp.task || !byCode.has(inp.task) || inp.task === e.code) continue;
-        const key = `unb:${inp.task}->${e.code}`;
+        const sourceCode = inp.task
+          ? resolveCausalTargetCode(inp.task, byCode, byCodeUpper, taskPrefix)
+          : null;
+        if (!sourceCode || sourceCode === e.code) continue;
+        const key = `unb:${sourceCode}->${e.code}`;
         if (edgeKeys.has(key)) continue;
         edgeKeys.add(key);
-        edges.push({ id: key, fromCode: inp.task, toCode: e.code, kind: "unblocks", label: `вход ${inp.part || ""}`.trim(), sharedPaths: [] });
+        edges.push({ id: key, fromCode: sourceCode, toCode: e.code, kind: "unblocks", label: `вход ${inp.part || ""}`.trim(), sharedPaths: [] });
       }
     }
   }
@@ -62,10 +93,11 @@ function collectCausalWaveEdges(
 export function buildCausalWavesGraph(
   entities: StreamEntity[],
   docs: KnowledgeDoc[],
+  taskPrefix?: string,
 ): CausalWaveLayout {
   const open = entities.filter(isOpenEntity);
   const byCode = new Map(open.map((e) => [e.code, e]));
-  const edges = collectCausalWaveEdges(entities, open, byCode);
+  const edges = collectCausalWaveEdges(entities, open, byCode, taskPrefix);
 
   const primary = edges.filter((e) => e.kind !== "planned_overlap");
   const outMap = new Map<string, number>();

@@ -385,6 +385,35 @@ export function detectStreamCollisions(entities: StreamEntity[]): StreamCollisio
   return result;
 }
 
+const PLAN_APPROVAL_STATES = new Set([
+  "plan_review",
+  "plan_pending",
+  "awaiting_plan",
+]);
+
+function hasExplicitPartReviewRequest(entity: StreamEntity): boolean {
+  return Boolean(
+    entity.liveRef?.partKey?.trim() ||
+      entity.inboxItem?.part?.trim() ||
+      entity.liveRef?.evidence?.length,
+  );
+}
+
+function isPendingPlanApprovalRequest(entity: StreamEntity): boolean {
+  const ref = entity.liveRef;
+  if (
+    hasExplicitPartReviewRequest(entity) ||
+    ref?.merge ||
+    ref?.critical ||
+    ref?.options?.length
+  ) {
+    return false;
+  }
+  const state = entity.state.trim().toLowerCase();
+  if (PLAN_APPROVAL_STATES.has(state)) return true;
+  return Boolean(entity.level === "L2" && ref?.requestId);
+}
+
 export function resolveEntityGate(entity: StreamEntity): EntityGate {
   if (
     entity.closedStatus ||
@@ -401,7 +430,10 @@ export function resolveEntityGate(entity: StreamEntity): EntityGate {
     if (entity.code.startsWith("PROP-") || entity.origin !== "internal") {
       return "proposal";
     }
-    if (entity.part || entity.reviewItem || entity.liveRef?.evidence?.length) {
+    if (isPendingPlanApprovalRequest(entity)) {
+      return "plan";
+    }
+    if (hasExplicitPartReviewRequest(entity) || entity.part || entity.reviewItem) {
       return "part_review";
     }
     if (entity.level === "L2") return "plan";

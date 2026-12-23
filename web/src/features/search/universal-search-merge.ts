@@ -59,16 +59,29 @@ export function stripLeadingSearchPrefix(raw: string): string {
   return raw;
 }
 
+function normalizeCodeCanonicalKey(rawPath: string): string {
+  return `code:${rawPath.trim().replace(/^code:/i, "").replace(/^\/+/, "")}`;
+}
+
 function normalizeDocCanonicalKey(rawCodeOrPath: string, kind: SearchItemKind): string {
   const clean = rawCodeOrPath.trim();
-  const adrMatch = clean.match(ADR_CODE_RE);
-  if (kind === "adr" || adrMatch) {
+  if (kind === "spec") {
+    const specMatch = clean.match(SPEC_PATH_RE);
+    const slug = specMatch
+      ? specMatch[1]
+      : clean.replace(/^spec:/i, "").replace(/^openspec\/specs\//i, "").replace(/\/spec\.md$/i, "");
+    return `spec:${slug.toLowerCase()}`;
+  }
+  if (kind === "adr") {
+    const adrMatch = clean.match(ADR_CODE_RE);
     return `adr:${(adrMatch ? adrMatch[1] : clean).toLowerCase()}`;
   }
   const specMatch = clean.match(SPEC_PATH_RE);
-  if (kind === "spec" || specMatch) {
-    const slug = specMatch ? specMatch[1] : clean.replace(/^spec:/i, "");
-    return `spec:${slug.toLowerCase()}`;
+  if (specMatch) {
+    return `spec:${specMatch[1].toLowerCase()}`;
+  }
+  if (/^adr-\d{4}$/i.test(clean)) {
+    return `adr:${clean.toLowerCase()}`;
   }
   return `doc:${clean.replace(/^\/+/, "").toLowerCase()}`;
 }
@@ -84,11 +97,15 @@ export function inferClientCategory(
   if (action.id.startsWith("doc-")) {
     const hintLower = (action.hint ?? "").toLowerCase();
     const labelLower = action.label.toLowerCase();
+    if (
+      SPEC_PATH_RE.test((action.path ?? "").trim()) ||
+      hintLower.includes("openspec") ||
+      labelLower.includes("openspec")
+    ) {
+      return { category: "docs", kind: "spec" };
+    }
     if (ADR_CODE_RE.test(action.label) || ADR_CODE_RE.test(action.code ?? "")) {
       return { category: "docs", kind: "adr" };
-    }
-    if (hintLower.includes("openspec") || labelLower.includes("openspec")) {
-      return { category: "docs", kind: "spec" };
     }
     if (hintLower === "c4") return { category: "docs", kind: "c4" };
     return { category: "docs", kind: "doc" };
@@ -100,6 +117,10 @@ export function canonicalKeyForClientAction(
   action: UniversalSearchActionInput,
   kind: SearchItemKind,
 ): string {
+  if (kind === "code") {
+    const rel = action.path || action.canonicalKey || action.code || action.id;
+    return normalizeCodeCanonicalKey(rel);
+  }
   if (action.canonicalKey) return action.canonicalKey.toLowerCase();
   if (kind === "task") {
     const code = action.code || action.id.replace(/^ent-/, "");
@@ -188,7 +209,7 @@ export function canonicalKeyForServerHit(
   }
   if (kind === "code") {
     const rel = hit.path || hit.target_id || hit.id.replace(/^code:/i, "");
-    return `code:${rel.trim().replace(/^\/+/, "").toLowerCase()}`;
+    return normalizeCodeCanonicalKey(rel);
   }
   if (kind === "adr" || kind === "spec" || kind === "doc") {
     return normalizeDocCanonicalKey(hit.code || hit.path || hit.target_id || hit.id, kind);
@@ -293,7 +314,7 @@ function localCodeItems(code: CodeSearch, query: string, verified?: readonly Uni
   const items = new Map<string, UniversalSearchItem>();
   for (const { path, group, detail } of code.suggestions) {
     if (verified && !verified.some(hit => hit.kind === "code" && !hit.private && hit.path === path)) continue;
-    const key = "code:" + path.toLowerCase();
+    const key = normalizeCodeCanonicalKey(path);
     if (items.has(key) || !path.toLowerCase().includes(query.toLowerCase())) continue;
     const action = codeAction(code, path);
     if (!action) continue;
@@ -359,11 +380,14 @@ function mergeServerEntry(
   srv: UniversalSearchItem,
 ): UniversalSearchItem {
   if (!existing) return srv;
+  const useSrvLine = existing.line === undefined && srv.line !== undefined;
   return {
     ...existing,
     snippet: srv.snippet || existing.snippet,
-    path: srv.path || existing.path,
-    line: srv.line ?? existing.line,
+    path: existing.path || srv.path,
+    line: useSrvLine ? srv.line : existing.line,
+    fileTarget: useSrvLine && srv.fileTarget ? srv.fileTarget : existing.fileTarget,
+    onSelect: useSrvLine && srv.fileTarget ? srv.onSelect : existing.onSelect,
     status: srv.status || existing.status,
     stale: existing.stale || srv.stale,
     isPrivate: existing.isPrivate || srv.isPrivate,

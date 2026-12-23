@@ -79,6 +79,13 @@ export function parseHashDeepLink(hash: string): HashDeepLinkTarget | null {
   return null;
 }
 
+function isTaskStreamEntity(entity: StreamEntity): boolean {
+  const upper = entity.code.toUpperCase();
+  if (upper.startsWith("MAIL-") || upper.startsWith("PROP-")) return false;
+  if (entity.taskItem || entity.liveRef?.taskId) return true;
+  return entity.kind === "work" || entity.kind === "group" || upper.startsWith("VRN-");
+}
+
 export function resolveHashDeepLinkEntity(
   target: HashDeepLinkTarget,
   entities: StreamEntity[],
@@ -86,10 +93,11 @@ export function resolveHashDeepLinkEntity(
   if (target.kind === "day" || target.kind === "chat" || target.kind === "coordinator") return null;
   if (target.kind === "task") {
     const upper = target.code.toUpperCase();
+    const taskEntities = entities.filter(isTaskStreamEntity);
     return (
-      entities.find(
-        (e) => e.code.toUpperCase() === upper || e.number === target.number,
-      ) ?? null
+      taskEntities.find((e) => e.code.toUpperCase() === upper) ??
+      taskEntities.find((e) => e.number === target.number) ??
+      null
     );
   }
   if (target.kind === "msg") {
@@ -203,7 +211,10 @@ export function parseInitialOverlayDeepLink(): DeskOverlayMode {
   if (target?.kind === "coordinator") {
     return { kind: "coordinator", tab: target.tab };
   }
-  if (target?.kind === "day" || target?.kind === "chat") {
+  if (target?.kind === "day") {
+    return { kind: "today" };
+  }
+  if (target?.kind === "chat") {
     return { kind: "chat" };
   }
   return null;

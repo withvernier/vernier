@@ -165,6 +165,16 @@ interface TaskTimelineProps {
 }
 
 function isPlanApprovalView(entity: StreamEntity, gate: EntityGate): boolean {
+  if (gate === "plan") return true;
+  const ref = entity.liveRef;
+  const hasExplicitPart = Boolean(
+    ref?.partKey?.trim() ||
+      entity.inboxItem?.part?.trim() ||
+      ref?.evidence?.length,
+  );
+  if (hasExplicitPart || ref?.merge || ref?.critical || ref?.options?.length) {
+    return false;
+  }
   const state = entity.state.trim().toLowerCase();
   if (
     state === "plan_review" ||
@@ -173,17 +183,7 @@ function isPlanApprovalView(entity: StreamEntity, gate: EntityGate): boolean {
   ) {
     return true;
   }
-  if (gate === "plan") return true;
-  const ref = entity.liveRef;
-  return Boolean(
-    entity.isPending &&
-      entity.level === "L2" &&
-      ref?.requestId &&
-      !ref.partKey &&
-      !ref.merge &&
-      !ref.critical &&
-      !ref.options?.length,
-  );
+  return Boolean(entity.isPending && entity.level === "L2" && ref?.requestId);
 }
 
 function useTaskTimelineView(
@@ -199,17 +199,17 @@ function useTaskTimelineView(
     () => parsePriorityPrefix(model.title),
     [model.title],
   );
-  const blockers = useMemo(
-    () =>
-      allEntities && (gate === "plan" || gate === "proposal")
-        ? computeEntityBlockers(entity, allEntities)
-        : [],
-    [entity, allEntities, gate],
-  );
-  const mergeProof = useMemo(() => currentProof(entity), [entity]);
   const isPlanReview = Boolean(
     active && !model.incoming && !merge && isPlanApprovalView(entity, gate),
   );
+  const blockers = useMemo(
+    () =>
+      allEntities && (gate === "plan" || gate === "proposal" || isPlanReview)
+        ? computeEntityBlockers(entity, allEntities)
+        : [],
+    [entity, allEntities, gate, isPlanReview],
+  );
+  const mergeProof = useMemo(() => currentProof(entity), [entity]);
   const renderedBody = useMemo(() => {
     if (!active || model.incoming || merge) return undefined;
     const body = resolveCurrentBody(entity);
