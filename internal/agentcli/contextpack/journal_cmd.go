@@ -117,7 +117,7 @@ func RunOperatorJournalExport(ctx context.Context, port int, args []string, out 
 	limit := f.Int("limit", 200, "")
 	format := f.String("format", "md", "")
 	outPath := f.String("out", "", "")
-	if err := f.Parse(deskclient.NormalizeLegacySubFlags(args)); err != nil || f.NArg() != 0 {
+	if err := f.Parse(args); err != nil || f.NArg() != 0 {
 		return errors.New("использование: vrn journal export [-date YYYY-MM-DD] [-from YYYY-MM-DD] [-to YYYY-MM-DD] [-kind KIND] [-pinned] [-q QUERY] [-limit N] [-format md|json] [-out PATH]")
 	}
 	fmtName := strings.ToLower(strings.TrimSpace(*format))
