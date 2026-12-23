@@ -69,9 +69,7 @@ function isRealCommitSha(value?: string | null): boolean {
 
 function isPlanBodyText(value?: string | null): boolean {
   const trimmed = (value ?? "").trim();
-  if (!trimmed) return false;
-  if (parsePlanRows(trimmed)) return true;
-  return trimmed.startsWith("[{") && trimmed.includes('"Paths"');
+  return Boolean(trimmed && parsePlanRows(trimmed));
 }
 
 export function formatHonestScopeCount(

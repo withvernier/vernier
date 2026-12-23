@@ -11,6 +11,7 @@ import { CopyChip } from "@/components/ui/copy-chip";
 import { cn } from "@/lib/cn";
 import { useDeskNav } from "@/lib/nav-graph";
 import type { ParsedPlanRow } from "@/lib/plan-rows";
+import { isTaskKey } from "@/lib/task-prefix";
 
 type PlanRowTextRenderer = (text: string) => React.ReactNode;
 
@@ -163,10 +164,13 @@ function PlanRowMetadata({
       ))}
 
       {row.Inputs?.map((inp, j) => {
-        const label = [inp.task, inp.part].filter(Boolean).join(" · ") || "—";
-        const isTaskRef = /^VRN-\d+$/i.test(inp.task);
+        const taskCode = (inp.task ?? "").trim();
+        const part = (inp.part ?? "").trim();
+        const label = [taskCode, part].filter(Boolean).join(" · ") || "—";
+        const isTaskRef = isTaskKey(taskCode);
 
         if (nav && isTaskRef) {
+          const normalizedTaskCode = taskCode.toUpperCase();
           return (
             <button
               key={`${inp.task}-${inp.part}-${j}`}
@@ -174,7 +178,7 @@ function PlanRowMetadata({
               data-slot="plan-row-input"
               onClick={(e) => {
                 e.stopPropagation();
-                nav.openTask(inp.task.toUpperCase());
+                nav.openTask(normalizedTaskCode);
               }}
               className="inline-flex max-w-full items-center gap-1 rounded-md border border-info-border bg-info-bg px-1.5 py-0.5 font-mono text-[11px] leading-4 text-info-fg [overflow-wrap:anywhere] transition-colors hover:brightness-95 dark:hover:brightness-110 cursor-pointer"
             >

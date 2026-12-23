@@ -45,7 +45,11 @@ export function PlanRowsView({
       <PlanRowItems
         rows={rows}
         renderText={(text) => (
-          <MarkdownProse content={text} className="text-[13px] leading-[1.6]" />
+          <MarkdownProse
+            content={text}
+            stripFrontmatter={false}
+            className="text-[13px] leading-[1.6]"
+          />
         )}
       />
     </div>

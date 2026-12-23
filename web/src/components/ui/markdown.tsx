@@ -40,7 +40,8 @@ const INLINE_REF_RE =
   /\b(VRN-\d+|ADR-\d{3,4})\b|(openspec\/specs\/[a-z0-9-]+(?:\/spec\.md)?)(?![a-z0-9/_-])/gi;
 const EXACT_ENTITY_CODE_RE =
   /^(?:VRN-\d+|ADR-\d{3,4}|openspec\/specs\/[a-z0-9-]+(?:\/spec\.md)?)$/i;
-const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n*/;
+const FRONTMATTER_RE =
+  /^---\r?\n[A-Za-z_][A-Za-z0-9_.-]*:[^\r\n]*\r?\n(?:(?:[A-Za-z_][A-Za-z0-9_.-]*:[^\r\n]*|[ \t][^\r\n]*|-[ \t][^\r\n]*|#[^\r\n]*)?\r?\n)*---(?:[ \t]*\r?\n+|[ \t]*$)/;
 const SKIP_LINKIFY_TAGS = new Set(["code", "pre", "a", "button"]);
 const HASH_TASK_RE = /^#?(VRN-\d+)$/i;
 const TRAILING_HASH_TASK_RE = /#(VRN-\d+)$/i;
@@ -346,7 +347,12 @@ function matchServerPlanBlock(
     const slice = cleaned.slice(start, end);
     if (!slice.trimStart().startsWith("```")) return null;
     for (const block of blocks) {
-      if (start >= block.start && start <= block.end && end <= block.end + 2) {
+      if (
+        start >= block.start &&
+        start <= block.end &&
+        end <= block.end + 2 &&
+        /^[ \t]*$/.test(cleaned.slice(block.start, start))
+      ) {
         return block;
       }
     }
@@ -430,7 +436,7 @@ function MarkdownPreBlock({
     return (
       <PlanDraftBlock
         parsed={matched.parsed}
-        rawCode={rawCode}
+        rawCode={matched.parsed.ok ? rawCode : matched.rawPayload}
         role={role}
         blockNumber={effectiveIndex + 1}
         totalServerBlocks={totalServerBlocks}
@@ -450,23 +456,27 @@ function MarkdownPreBlock({
   );
 }
 
+interface MarkdownProseProps {
+  content: string;
+  className?: string;
+  allowOneClickPlanDraft?: boolean;
+  serverBlockAlreadyExtracted?: boolean;
+  stripFrontmatter?: boolean;
+  filePreview?: FileMarkdownOptions;
+}
+
 export const MarkdownProse = React.memo(function MarkdownProse({
   content,
   className,
   allowOneClickPlanDraft = false,
   serverBlockAlreadyExtracted = false,
+  stripFrontmatter = true,
   filePreview,
-}: {
-  content: string;
-  className?: string;
-  allowOneClickPlanDraft?: boolean;
-  serverBlockAlreadyExtracted?: boolean;
-  filePreview?: FileMarkdownOptions;
-}) {
+}: MarkdownProseProps) {
   const nav = useDeskNav();
   const cleaned = React.useMemo(
-    () => content.replace(FRONTMATTER_RE, ""),
-    [content],
+    () => (stripFrontmatter ? content.replace(FRONTMATTER_RE, "") : content),
+    [content, stripFrontmatter],
   );
   const draftBlocks = React.useMemo(
     () => filePreview ? [] : extractProposalPlanDraft(cleaned).blocks,
