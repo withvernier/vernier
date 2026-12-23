@@ -4,16 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 const (
-	DefaultDeskPort    = 8791
+	DefaultDeskPort    = deskclient.DefaultPort
 	projectPortRelPath = ".vernier/port"
 	ShadowBeginMarker  = "# >>> vernier shadow >>>"
 	ShadowEndMarker    = "# <<< vernier shadow <<<"
@@ -195,121 +195,16 @@ func planOrWriteProjectPort(root string, port int, dryRun bool) (InitAction, err
 	return InitAction{Path: projectPortRelPath, Action: action}, nil
 }
 
-// ResolveProjectPort resolves the vrn-desk port using the priority:
-// 1. Explicit CLI flag (-port/--port when portFlagSet is true),
-// 2. VRN_PORT environment variable,
-// 3. .vernier/port walking up from repoDir to git root / filesystem root,
-// 4. Default port 8791.
+// ResolveProjectPort keeps the legacy integer API used by the agent parser.
+// Keep an unresolved port automatic so LocalWithActor can surface selector errors.
 func ResolveProjectPort(repoDir string, explicitPort int, portFlagSet bool) int {
-	if portFlagSet && isValidPort(explicitPort) {
-		return explicitPort
+	port := deskclient.PortLookup(nil).ResolveAutoClientPort(repoDir, explicitPort, portFlagSet)
+	if !deskclient.ValidPort(port) {
+		return DefaultDeskPort
 	}
-	if raw := strings.TrimSpace(os.Getenv("VRN_PORT")); raw != "" {
-		if p, ok := parseValidPort(raw); ok {
-			return p
-		}
-	}
-	if p, ok := resolveProjectPortFromDisk(repoDir); ok {
-		return p
-	}
-	return DefaultDeskPort
-}
-
-func resolveProjectPortFromDisk(startDir string) (int, bool) {
-	dir := strings.TrimSpace(startDir)
-	if dir == "" {
-		dir = "."
-	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return 0, false
-	}
-	cur := filepath.Clean(absDir)
-	for {
-		if p, ok := readProjectPortFile(filepath.Join(cur, ".vernier", "port")); ok {
-			return p, true
-		}
-		gitEntry := filepath.Join(cur, ".git")
-		if info, statErr := os.Stat(gitEntry); statErr == nil {
-			if info.IsDir() {
-				return 0, false
-			}
-			if mainRoot := resolveWorktreeMainRoot(cur); mainRoot != "" {
-				if p, ok := readProjectPortFile(filepath.Join(mainRoot, ".vernier", "port")); ok {
-					return p, true
-				}
-			}
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return 0, false
-		}
-		cur = parent
-	}
-}
-
-func resolveWorktreeMainRoot(worktreeDir string) string {
-	f, err := os.Open(filepath.Join(worktreeDir, ".git"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 4096))
-	if err != nil {
-		return ""
-	}
-	var gitDir string
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "gitdir:"); ok {
-			gitDir = strings.TrimSpace(rest)
-			break
-		}
-	}
-	if gitDir == "" {
-		return ""
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(worktreeDir, gitDir)
-	}
-	gitDir = filepath.Clean(gitDir)
-
-	commonDir := gitDir
-	if rawCommon, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		rel := strings.TrimSpace(string(rawCommon))
-		if rel != "" {
-			if filepath.IsAbs(rel) {
-				commonDir = filepath.Clean(rel)
-			} else {
-				commonDir = filepath.Clean(filepath.Join(gitDir, rel))
-			}
-		}
-	}
-	if filepath.Base(commonDir) == ".git" {
-		return filepath.Dir(commonDir)
-	}
-	return ""
-}
-
-func readProjectPortFile(path string) (int, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 64 {
-		return 0, false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	return parseValidPort(string(raw))
-}
-
-func parseValidPort(raw string) (int, bool) {
-	p, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || !isValidPort(p) {
-		return 0, false
-	}
-	return p, true
+	return port
 }
 
 func isValidPort(port int) bool {
-	return port >= 1 && port <= 65535
+	return deskclient.ValidPort(port)
 }

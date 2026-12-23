@@ -24,6 +24,7 @@ type TargetOptions struct {
 	Server         string
 	ServerExplicit bool
 	Project        string
+	Repo           string
 	Token          string
 	CACert         string
 	Profile        string
@@ -35,28 +36,25 @@ type TargetOptions struct {
 
 // TargetConfig is the resolved endpoint target (either remote HTTPS/HTTP or local loopback).
 type TargetConfig struct {
-	BaseURL     string
-	Origin      string
-	ProjectID   string
-	Token       string
-	CACert      string
-	ProfileName string
-	Port        int
-	PortPinned  bool
-	Remote      bool
+	BaseURL      string
+	Origin       string
+	ProjectID    string
+	RepoHash     string
+	RepoFullName string
+	Token        string
+	CACert       string
+	ProfileName  string
+	Port         int
+	PortPinned   bool
+	Remote       bool
 }
 
 // ActiveTarget stores process-scoped CLI overrides for operator/agent subcommands
 // invoked through legacy port-based entrypoints.
-type ActiveTarget struct {
-	Server         string
-	ServerExplicit bool
-	Project        string
-	Token          string
-	CACert         string
-	Profile        string
-	Port           int
-	PortExplicit   bool
+type ActiveTarget TargetOptions
+
+func (t ActiveTarget) options() TargetOptions {
+	return TargetOptions(t)
 }
 
 var (
@@ -69,6 +67,11 @@ func PushActiveTarget(t ActiveTarget) func() {
 	activeTargetMu.Lock()
 	prev := activeTarget
 	cp := t
+	// The legacy agent parser pushes its own flags after the root parser.
+	// It has no --repo field, so keep the enclosing selector.
+	if prev != nil && cp.Repo == "" && cp.Actor == "" {
+		cp.Repo = prev.Repo
+	}
 	activeTarget = &cp
 	activeTargetMu.Unlock()
 	return func() {
@@ -264,10 +267,18 @@ func LocalTargetConfig(port int, pinned bool, token, caCert, actor string) Targe
 		port = DefaultPort
 	}
 	baseURL := LocalBaseURL(port)
+	var bearer string
+	if actor == "operator" {
+		if dir, err := dataDirForPort(port); err == nil {
+			bearer = localBearerToken(token, baseURL, actor, dir)
+		}
+	} else {
+		bearer = ResolveBearerToken(token, baseURL, actor, false)
+	}
 	return TargetConfig{
 		BaseURL:    baseURL,
 		Origin:     baseURL,
-		Token:      ResolveBearerToken(token, baseURL, actor, false),
+		Token:      bearer,
 		CACert:     strings.TrimSpace(caCert),
 		Port:       port,
 		PortPinned: pinned,
@@ -279,7 +290,7 @@ func LocalTargetConfig(port int, pinned bool, token, caCert, actor string) Targe
 // 1. --server flag
 // 2. VRN_SERVER_URL env
 // 3. Profile in ~/.config/vernier/config.yaml (when --port is not explicitly forced)
-// 4. Local fallback (--port / VRN_PORT / .vernier/port / runtime/ports / 8791).
+// 4. Local --port / VRN_PORT, then live selectors or cwd, .vernier/port, 8791.
 func ResolveTarget(opts TargetOptions) (TargetConfig, error) {
 	if remoteCfg, ok, err := ResolveRemoteTarget(opts); err != nil || ok {
 		return remoteCfg, err
@@ -288,7 +299,7 @@ func ResolveTarget(opts TargetOptions) (TargetConfig, error) {
 	if actor == "" {
 		actor = "agent"
 	}
-	return resolveLocalTarget(opts, actor), nil
+	return resolveLocalTarget(opts, actor)
 }
 
 func selectRemoteSource(opts TargetOptions) (serverURL, profName, profProject, profCACert string, err error) {
@@ -336,41 +347,81 @@ func selectRemoteSource(opts TargetOptions) (serverURL, profName, profProject, p
 	return strings.TrimSpace(prof.URL), profileName, strings.TrimSpace(prof.Project), strings.TrimSpace(prof.CACert), nil
 }
 
-func resolveLocalTarget(opts TargetOptions, actor string) TargetConfig {
-	lookup := DefaultLookupPort
-	if lookup == nil {
-		lookup = LookupLiveRepoPort
+func (opts TargetOptions) selector() localSelector {
+	s := localSelector{
+		cwd:     strings.TrimSpace(opts.CWD),
+		project: strings.TrimSpace(opts.Project),
+		repo:    strings.TrimSpace(opts.Repo),
 	}
-	cwd := strings.TrimSpace(opts.CWD)
-	if cwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			cwd = wd
-		}
+	if s.cwd == "" {
+		s.cwd, _ = os.Getwd()
 	}
+	if s.project == "" {
+		s.project = strings.TrimSpace(os.Getenv("VRN_PROJECT"))
+	}
+	if s.repo == "" {
+		s.repo = strings.TrimSpace(os.Getenv("VRN_REPO"))
+	}
+	return s
+}
+
+func resolveLocalAddress(opts TargetOptions, lookup PortLookup) (RuntimePortRecord, bool, error) {
 	port := opts.Port
-	if !ValidPort(port) {
-		port = DefaultPort
+	if !opts.PortExplicit || !ValidPort(port) {
+		port, _ = parsePortString(os.Getenv("VRN_PORT"))
 	}
-	pinned := opts.PortExplicit || port != DefaultPort
-	if !pinned {
-		if envPort, ok := parsePortString(os.Getenv("VRN_PORT")); ok {
-			port = envPort
-			pinned = true
-		} else {
-			port = lookup.ResolveAutoClientPort(cwd, port, false)
+	if ValidPort(port) {
+		rec := RuntimePortRecord{Port: port}
+		if opts.Actor == "operator" {
+			var err error
+			rec.DataDir, err = dataDirForPort(port)
+			if err != nil {
+				return RuntimePortRecord{}, true, err
+			}
+		}
+		return rec, true, nil
+	}
+	s := opts.selector()
+	rec, err := s.live(lookup)
+	if err != nil || rec.Port != 0 {
+		return rec, false, err
+	}
+	if port, ok := readDotVernierPort(s.cwd); ok {
+		rec.Port = port
+	} else {
+		rec.Port = DefaultPort
+	}
+	return rec, false, nil
+}
+
+func dataDirForPort(port int) (string, error) {
+	var dir string
+	found := false
+	for _, rec := range LiveRuntimePorts() {
+		if rec.Port == port {
+			if found {
+				return "", fmt.Errorf("ambiguous Desk credentials for port %d", port)
+			}
+			dir, found = rec.DataDir, true
 		}
 	}
-	baseURL := LocalBaseURL(port)
-	token := ResolveBearerToken(opts.Token, baseURL, actor, false)
-	return TargetConfig{
-		BaseURL:    baseURL,
-		Origin:     baseURL,
-		Token:      token,
-		CACert:     strings.TrimSpace(opts.CACert),
-		Port:       port,
-		PortPinned: pinned,
-		Remote:     false,
+	return dir, nil
+}
+
+func resolveLocalTarget(opts TargetOptions, actor string) (TargetConfig, error) {
+	opts.Actor = actor
+	rec, pinned, err := resolveLocalAddress(opts, DefaultLookupPort)
+	if err != nil {
+		return TargetConfig{}, err
 	}
+	baseURL := LocalBaseURL(rec.Port)
+	return TargetConfig{
+		BaseURL: baseURL, Origin: baseURL,
+		ProjectID: rec.ProjectID, RepoHash: rec.RepoHash, RepoFullName: rec.RepoFullName,
+		Token:  localBearerToken(opts.Token, baseURL, actor, rec.DataDir),
+		CACert: strings.TrimSpace(opts.CACert),
+		Port:   rec.Port, PortPinned: pinned,
+	}, nil
 }
 
 // NewRemoteClient constructs a Client targeting a remote vrn-desk URL (with optional /p/<project>).
@@ -431,9 +482,5 @@ func ResolveClient(opts TargetOptions) (Client, error) {
 			Actor:     actor,
 		})
 	}
-	c := NewLocalClient(target.Port, actor, target.PortPinned)
-	if target.Token != "" {
-		c.Bearer = target.Token
-	}
-	return c, nil
+	return newLocalClient(target, actor, opts.selector(), opts.Token), nil
 }

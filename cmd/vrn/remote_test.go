@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"vernier/internal/agentcli/deskclient"
@@ -367,5 +370,115 @@ func TestProfileFlagForwardingAndNonDestructiveActiveTarget(t *testing.T) {
 	muB.Unlock()
 	if alphaHits != 0 || betaHits < 2 {
 		t.Fatalf("expected all requests to hit beta (alpha=%d, beta=%d)", alphaHits, betaHits)
+	}
+}
+
+func TestAgentBriefLiveProjectRouting(t *testing.T) {
+	t.Cleanup(deskclient.ClearActiveTarget)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("VRN_CONFIG_DIR", filepath.Join(home, "config"))
+	for _, key := range []string{"VRN_RUNTIME_PORTS_DIR", "VRN_SERVER_URL", "VRN_PROFILE", "VRN_PROJECT", "VRN_REPO", "VRN_PORT", "VRN_TOKEN", "VRN_CA_CERT"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(home, ".vernier", "runtime", "ports")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(rec deskclient.RuntimePortRecord) {
+		t.Helper()
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rec.RepoHash[:16]+".json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hitsA, hitsB atomic.Int32
+	start := func(project string, rev int, hits *atomic.Int32) deskclient.RuntimePortRecord {
+		t.Helper()
+		repo := t.TempDir()
+		if out, err := exec.Command("git", "-C", repo, "init", "--template=", "-b", "main").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+		root, ok := deskclient.CanonicalGitRepoRoot(repo)
+		if !ok {
+			t.Fatal("git root")
+		}
+		hash := deskclient.RepoRootHash(root)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			if r.Header.Get("X-VRN-Actor") != "agent" || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected actor or credential")
+			}
+			w.Header().Set(deskclient.HeaderRepoHash, hash)
+			w.Header().Set(deskclient.HeaderProjectID, project)
+			_, _ = fmt.Fprintf(w, `{"project":%q,"data":{"rev":%d,"tasks":[],"letters":[]},"merges":[],"repos":{}}`, project, rev)
+		}))
+		t.Cleanup(srv.Close)
+		rec := deskclient.RuntimePortRecord{Repo: root, RepoHash: hash, Port: srv.Listener.Addr().(*net.TCPAddr).Port, PID: os.Getpid(),
+			ProjectID: project, ProjectSlug: project, RepoFullName: "team/service"}
+		publish(rec)
+		return rec
+	}
+	a := start("alpha", 41, &hitsA)
+	b := start("beta", 42, &hitsB)
+	t.Chdir(b.Repo)
+	run := func(rev int, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runWithProgram(t.Context(), "vrn", args, strings.NewReader(""), &out, io.Discard); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !strings.Contains(out.String(), fmt.Sprintf(`"rev":%d`, rev)) {
+			t.Fatalf("%v: %s", args, out.String())
+		}
+	}
+	run(42, "agent", "brief")
+	if hitsA.Load() != 0 || hitsB.Load() != 1 {
+		t.Fatal("brief must go directly to the second Desk")
+	}
+	run(41, "--project", "alpha", "--repo", "team/service", "agent", "brief")
+	run(41, "agent", "--repo=team/service", "--project", "alpha", "brief")
+	run(41, "agent", "brief", "--repo", a.RepoHash)
+	run(41, "agent", "brief", "--compact", "--project", a.ProjectID)
+	if err := runWithProgram(t.Context(), "vrn", []string{"--repo", "team/service", "agent", "brief"}, nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous selector did not fail closed: %v", err)
+	}
+	if hitsA.Load() != 4 || hitsB.Load() != 1 {
+		t.Fatal("ambiguous lookup contacted a Desk")
+	}
+	// Move the registration while the first request is in flight. Forwarding
+	// any synthetic -port would disable the second lookup.
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := os.WriteFile(filepath.Join(dir, b.RepoHash[:16]+".json"), raw, 0600); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set(deskclient.HeaderRepoHash, a.RepoHash)
+	}))
+	defer stale.Close()
+	moved := b
+	moved.Port = stale.Listener.Addr().(*net.TCPAddr).Port
+	publish(moved)
+	run(42, "agent", "brief")
+	if hitsB.Load() != 2 {
+		t.Fatal("agent did not rebind to the new live port")
+	}
+	publish(moved)
+	var out bytes.Buffer
+	if err := runWithProgram(t.Context(), "vrn-agent", []string{"brief"}, nil, &out, io.Discard); err != nil ||
+		!strings.Contains(out.String(), `"rev":42`) || hitsB.Load() != 3 {
+		t.Fatalf("vrn-agent alias lost automatic routing: %v, %s", err, out.String())
+	}
+	if err := runWithProgram(t.Context(), "vrn", []string{"--port", fmt.Sprint(a.Port), "agent", "brief"}, nil, io.Discard, io.Discard); !errors.Is(err, deskclient.ErrProjectIsolationMismatch) {
+		t.Fatalf("explicit port must stay pinned: %v", err)
 	}
 }
