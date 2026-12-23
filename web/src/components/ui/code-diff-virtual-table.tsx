@@ -2,11 +2,15 @@ import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { cn } from "@/lib/cn";
 import type { DiffLine, DiffLineAnnotation } from "./code-diff";
-import type { SplitRow } from "./code-diff-helpers";
+import {
+  findSplitActiveRowIndex, findUnifiedActiveLineIndex, type DiffLineSide, type SplitRow,
+} from "./code-diff-helpers";
 import {
   buildVirtualDiffSlice, DIFF_ROW_ESTIMATE_PX, SplitDiffRowContent,
   UnifiedDiffRowContent, VirtualDiffSpacer, type DiffCommentHandlers,
 } from "./code-diff-rows";
+
+export type { DiffLineSide };
 
 export const DIFF_VIRTUAL_THRESHOLD = 120;
 const DIFF_VIRTUAL_OVERSCAN = 25;
@@ -46,16 +50,11 @@ export function findLineRowIndex(
   visibleLines: DiffLine[],
   splitRows: SplitRow[],
   lineNumber: number | null | undefined,
+  side: DiffLineSide = "new",
 ): number {
-  if (lineNumber == null || lineNumber <= 0) return -1;
-  if (mode === "unified") {
-    return visibleLines.findIndex(
-      (line) => line.type !== "hunk" && (line.newLine === lineNumber || line.oldLine === lineNumber),
-    );
-  }
-  return splitRows.findIndex(
-    (row) => row.kind === "pair" && (row.right?.line.newLine === lineNumber || row.left?.line.oldLine === lineNumber),
-  );
+  return mode === "unified"
+    ? findUnifiedActiveLineIndex(visibleLines, lineNumber, side)
+    : findSplitActiveRowIndex(splitRows, lineNumber, side);
 }
 
 export function DiffColumns({ mode, wrap }: { mode: "unified" | "split"; wrap: boolean }) {
@@ -144,6 +143,10 @@ export function VirtualizedDiffTable({
     [scrollContainerRef],
   );
 
+  const activeRowIndex = React.useMemo(
+    () => findLineRowIndex(activeMode, visibleLines, splitRows, activeLineNumber),
+    [activeMode, visibleLines, splitRows, activeLineNumber],
+  );
   const slice = buildVirtualDiffSlice(
     virtualizer.getVirtualItems(), totalRows, virtualizer.getTotalSize(),
     virtualizer.options.scrollMargin, getItemKey, initialTargetIndex,
@@ -174,13 +177,13 @@ export function VirtualizedDiffTable({
               <UnifiedDiffRowContent
                 filePath={filePath} line={visibleLines[item.index]} index={item.index}
                 codeCellWrap={codeCellWrap} handlers={handlers} activeLineNumber={activeLineNumber}
-                lineAnnotations={lineAnnotations}
+                isActiveRow={activeRowIndex === item.index} lineAnnotations={lineAnnotations}
               />
             ) : (
               <SplitDiffRowContent
                 filePath={filePath} row={splitRows[item.index]} rowIdx={item.index}
                 codeCellWrap={codeCellWrap} handlers={handlers} activeLineNumber={activeLineNumber}
-                lineAnnotations={lineAnnotations}
+                isActiveRow={activeRowIndex === item.index} lineAnnotations={lineAnnotations}
               />
             )}
           </tbody>

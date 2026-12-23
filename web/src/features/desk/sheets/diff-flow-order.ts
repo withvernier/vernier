@@ -1,4 +1,5 @@
 import type { Locale } from "@/lib/i18n/types";
+import { isGeneratedDiffPath } from "@/lib/vernier-insights/paths";
 
 export type DiffLayer = "contracts" | "domain" | "adapters" | "tests" | "other";
 export type DiffOrderMode = "flow" | "alpha";
@@ -43,8 +44,6 @@ const LAYER_RANK: Record<DiffLayer, number> = {
   other: 4,
 };
 
-const GENERATED_NOISE_RE =
-  /(\.sql\.go$|(^|\/)api\/generated\/|(^|\/)(bun\.lockb?|go\.sum|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.min\.[^/]+$)/i;
 const TEST_FILE_RE =
   /(_test\.(go|py|rs)$|(^|\/)test_[^/]+\.py$|\.(test|spec)\.[^/]+$|(^|\/)(tests|__tests__|e2e|web\/test|src\/test)\/)/i;
 const TEST_SUFFIX_CASE_RE = /(Tests?\.(java|kt)|Tests\.swift)$/;
@@ -65,8 +64,6 @@ const HIGH_RISK_WORD_RE = /(^|[/_.-])(auth|eval)([/_.-]|$)/i;
 
 export function normalizeDiffPath(raw: string): string {
   return raw
-    .trim()
-    .replace(/\\/g, "/")
     .replace(/^(\.\/)+/, "")
     .replace(/^\/+/, "");
 }
@@ -76,7 +73,7 @@ export function getDiffFilePath(file: DiffFileLike): string {
 }
 
 export function isGeneratedNoise(filePath: string): boolean {
-  return GENERATED_NOISE_RE.test(normalizeDiffPath(filePath));
+  return isGeneratedDiffPath(normalizeDiffPath(filePath));
 }
 
 export function isHighRiskPath(filePath: string): boolean {
@@ -100,7 +97,7 @@ export function classifyDiffLayer(filePath: string): DiffLayer {
   const path = normalizeDiffPath(filePath);
   if (TEST_FILE_RE.test(path) || TEST_SUFFIX_CASE_RE.test(path)) return "tests";
   if (CONTRACT_FILE_RE.test(path)) return "contracts";
-  if (GENERATED_NOISE_RE.test(path)) return "other";
+  if (isGeneratedDiffPath(path)) return "other";
   const domainIdx = lastMatchIndex(DOMAIN_FILE_RE, path);
   const adapterIdx = lastMatchIndex(ADAPTER_FILE_RE, path);
   if (domainIdx >= 0 || adapterIdx >= 0) {

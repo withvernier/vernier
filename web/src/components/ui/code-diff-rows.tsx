@@ -4,7 +4,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import type { DiffLine, DiffLineAnnotation, InlineComment } from "./code-diff";
-import { renderHighlightedCode, useHighlightLanguage, type SplitRow } from "./code-diff-helpers";
+import {
+  findSplitActiveRowIndex,
+  findUnifiedActiveLineIndex,
+  matchesSplitActiveRow,
+  matchesUnifiedActiveLine,
+  renderHighlightedCode,
+  useHighlightLanguage,
+  type DiffLineSide,
+  type SplitRow,
+} from "./code-diff-helpers";
 
 /** Isolated comment input so typing never re-renders the diff table. */
 function InlineCommentForm({
@@ -225,11 +234,13 @@ export interface UnifiedDiffRowContentProps {
   codeCellWrap: string;
   handlers: DiffCommentHandlers;
   activeLineNumber?: number | null;
+  activeLineSide?: DiffLineSide;
+  isActiveRow?: boolean;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function UnifiedDiffRowContent({
-  filePath, line, index, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
+  filePath, line, index, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", isActiveRow, lineAnnotations,
 }: UnifiedDiffRowContentProps) {
   useHighlightLanguage(filePath);
   const lineKey = `${filePath}:${index}`;
@@ -253,7 +264,7 @@ export function UnifiedDiffRowContent({
 
   const isAdd = line.type === "add";
   const isDel = line.type === "del";
-  const isActive = activeLineNumber != null && lineNum === activeLineNumber;
+  const isActive = isActiveRow ?? matchesUnifiedActiveLine(line, activeLineNumber, activeLineSide);
   const rowAnnotations = !isDel && line.newLine != null ? lineAnnotations?.get(line.newLine) : undefined;
   const hasAnnotations = Boolean(rowAnnotations && rowAnnotations.length > 0);
   const hasDangerAnnotation = rowAnnotations?.some((a) => a.tone === "danger") ?? false;
@@ -310,18 +321,21 @@ export function UnifiedDiffRowContent({
 }
 
 export function UnifiedDiffRows({
-  filePath, visibleLines, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
+  filePath, visibleLines, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", lineAnnotations,
 }: {
   filePath: string; visibleLines: DiffLine[]; codeCellWrap: string;
   handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  activeLineSide?: DiffLineSide;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }) {
+  const activeRowIndex = findUnifiedActiveLineIndex(visibleLines, activeLineNumber, activeLineSide);
   return (
     <>
       {visibleLines.map((line, i) => (
         <UnifiedDiffRowContent
           key={i} filePath={filePath} line={line} index={i} codeCellWrap={codeCellWrap}
-          handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
+          handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
+          isActiveRow={activeRowIndex === i} lineAnnotations={lineAnnotations}
         />
       ))}
     </>
@@ -331,6 +345,7 @@ export function UnifiedDiffRows({
 interface SplitDiffPairRowProps {
   filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
   handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  activeLineSide?: DiffLineSide; isActiveRow?: boolean;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
@@ -338,13 +353,23 @@ function collectSplitCommentKeys(
   filePath: string, left: SplitRow["left"], right: SplitRow["right"],
 ): { key: string; lineNumber: number }[] {
   const commentKeys: { key: string; lineNumber: number }[] = [];
-  if (left) commentKeys.push({ key: `${filePath}:${left.index}`, lineNumber: left.line.oldLine ?? left.index });
-  if (right && right.index !== left?.index) commentKeys.push({ key: `${filePath}:${right.index}`, lineNumber: right.line.newLine ?? right.index });
+  if (left) {
+    commentKeys.push({
+      key: `${filePath}:${left.index}`,
+      lineNumber: left.line.newLine ?? left.line.oldLine ?? left.index,
+    });
+  }
+  if (right && right.index !== left?.index) {
+    commentKeys.push({
+      key: `${filePath}:${right.index}`,
+      lineNumber: right.line.newLine ?? right.line.oldLine ?? right.index,
+    });
+  }
   return commentKeys;
 }
 
 function SplitDiffPairRow({
-  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", isActiveRow, lineAnnotations,
 }: SplitDiffPairRowProps) {
   useHighlightLanguage(filePath);
   const { left, right } = row;
@@ -354,10 +379,11 @@ function SplitDiffPairRow({
   const primaryEntry = right ?? left;
   const primaryLineKey = primaryEntry ? `${filePath}:${primaryEntry.index}` : `${filePath}:row-${rowIdx}`;
   const commentKeys = collectSplitCommentKeys(filePath, left, right);
-  const rowLineNum = right?.line.newLine ?? left?.line.oldLine;
-  const isActive =
-    activeLineNumber != null &&
-    (right?.line.newLine === activeLineNumber || left?.line.oldLine === activeLineNumber);
+  const rowLineNum =
+    activeLineSide === "old"
+      ? left?.line.oldLine ?? right?.line.newLine
+      : right?.line.newLine ?? left?.line.oldLine;
+  const isActive = isActiveRow ?? matchesSplitActiveRow(row, activeLineNumber, activeLineSide);
   const rightAnnotations = right?.line.newLine != null ? lineAnnotations?.get(right.line.newLine) : undefined;
   const hasAnnotations = Boolean(rightAnnotations && rightAnnotations.length > 0);
   const hasDangerAnnotation = rightAnnotations?.some((a) => a.tone === "danger") ?? false;
@@ -431,11 +457,12 @@ function SplitDiffPairRow({
 export interface SplitDiffRowContentProps {
   filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
   handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  activeLineSide?: DiffLineSide; isActiveRow?: boolean;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function SplitDiffRowContent({
-  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, activeLineSide, isActiveRow, lineAnnotations,
 }: SplitDiffRowContentProps) {
   if (row.kind === "hunk" && row.hunkLine) {
     return (
@@ -455,25 +482,29 @@ export function SplitDiffRowContent({
   return (
     <SplitDiffPairRow
       filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
-      handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
+      handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
+      isActiveRow={isActiveRow} lineAnnotations={lineAnnotations}
     />
   );
 }
 
 export function SplitDiffRows({
-  filePath, splitRows, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
+  filePath, splitRows, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", lineAnnotations,
 }: {
   filePath: string; splitRows: SplitRow[]; codeCellWrap: string;
   handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  activeLineSide?: DiffLineSide;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }) {
+  const activeRowIndex = findSplitActiveRowIndex(splitRows, activeLineNumber, activeLineSide);
   return (
     <>
       {splitRows.map((row, rowIdx) => (
         <SplitDiffRowContent
           key={row.kind === "hunk" ? `hunk-${row.hunkIdx ?? rowIdx}` : `pair-${rowIdx}`}
           filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
-          handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
+          handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
+          isActiveRow={activeRowIndex === rowIdx} lineAnnotations={lineAnnotations}
         />
       ))}
     </>
