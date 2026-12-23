@@ -157,6 +157,11 @@ extension VernierProjectWindowController {
             return
         }
 
+        if message.name == VernierFolderBridge.pickerMessageName {
+            folderBridge.userContentController(webView.configuration.userContentController, didReceive: message)
+            return
+        }
+
         handleDeskMessage(name: message.name, body: message.body)
     }
 
