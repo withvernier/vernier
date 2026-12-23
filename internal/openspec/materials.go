@@ -7,6 +7,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"go.abhg.dev/goldmark/frontmatter"
 )
 
 // Stage identifies which phase of a task needs catalog materials.
@@ -112,7 +119,7 @@ func (b *Bundle) Scope() BundleScope {
 		switch {
 		case f.Path == prefix+"proposal.md":
 			var p proposal
-			if _, err := front(f.Body, &p); err == nil {
+			if _, err := materialParseFrontmatter(f.Body, &p); err == nil {
 				for _, id := range p.ADRs {
 					if id = strings.TrimSpace(id); id != "" {
 						adrs[id] = true
@@ -159,7 +166,7 @@ func (b *Bundle) Library() (Library, error) {
 			}
 			hasManifest = true
 		case decisionPath.MatchString(f.Path):
-			if a, err := parseADR(f); err == nil {
+			if a, err := materialParseADR(f); err == nil {
 				l.ADRs = append(l.ADRs, DecisionDocument{ADR: a, Body: f.Body})
 			}
 		default:
@@ -288,4 +295,175 @@ func balanceAndLimit(primary, secondary []Material, limit int) ([]Material, int,
 	out = append(out, primary[:pCap]...)
 	out = append(out, secondary[:sCap]...)
 	return out, total, total - len(out)
+}
+
+type materialMarkdownAST struct {
+	root           ast.Node
+	src            []byte
+	yaml           string
+	hasFrontmatter bool
+}
+
+var (
+	materialYAMLFrontmatterFormat = frontmatter.Format{
+		Name:  "YAML",
+		Delim: '-',
+		Unmarshal: func(raw []byte, dst any) error {
+			*dst.(*string) = string(raw)
+			return nil
+		},
+	}
+	materialFrontmatterParser = goldmark.New(
+		goldmark.WithExtensions(
+			extension.Table,
+			&frontmatter.Extender{Formats: []frontmatter.Format{materialYAMLFrontmatterFormat}},
+		),
+	).Parser()
+	materialMarkdownParser = goldmark.New(
+		goldmark.WithExtensions(extension.Table),
+	).Parser()
+)
+
+func materialParseMarkdown(body string, allowLooseFrontmatter bool) materialMarkdownAST {
+	norm := strings.TrimPrefix(body, "\uFEFF")
+	norm = strings.TrimSuffix(strings.ReplaceAll(norm, "\r\n", "\n"), "\r")
+	candidate := norm
+	if allowLooseFrontmatter {
+		candidate = materialTrimLeadingBlankLines(norm)
+	}
+	if doc, ok := materialTryParseFrontmatter(candidate); ok {
+		return doc
+	}
+	if allowLooseFrontmatter {
+		if rewritten, ok := materialRewriteYAMLDocEnd(candidate); ok {
+			if doc, parsed := materialTryParseFrontmatter(rewritten); parsed {
+				return doc
+			}
+		}
+	}
+	src := []byte(norm)
+	return materialMarkdownAST{
+		root: materialMarkdownParser.Parse(text.NewReader(src)),
+		src:  src,
+	}
+}
+
+func materialTryParseFrontmatter(candidate string) (materialMarkdownAST, bool) {
+	const delim = "---"
+	if !strings.HasPrefix(candidate, delim+"\n") {
+		return materialMarkdownAST{}, false
+	}
+	ctx := parser.NewContext()
+	src := []byte(candidate)
+	root := materialFrontmatterParser.Parse(text.NewReader(src), parser.WithContext(ctx))
+	var rawYAML string
+	meta := frontmatter.Get(ctx)
+	if meta == nil || meta.Decode(&rawYAML) != nil {
+		return materialMarkdownAST{}, false
+	}
+	end := len(delim) + 1 + len(rawYAML)
+	if end > len(candidate) || (candidate[end:] != delim && !strings.HasPrefix(candidate[end:], delim+"\n")) {
+		return materialMarkdownAST{}, false
+	}
+	return materialMarkdownAST{
+		root:           root,
+		src:            src,
+		yaml:           rawYAML,
+		hasFrontmatter: true,
+	}, true
+}
+
+func materialTrimLeadingBlankLines(s string) string {
+	for {
+		idx := strings.IndexByte(s, '\n')
+		if idx < 0 {
+			if strings.TrimSpace(s) == "" {
+				return ""
+			}
+			return s
+		}
+		if strings.TrimSpace(s[:idx]) != "" {
+			return s
+		}
+		s = s[idx+1:]
+	}
+}
+
+func materialRewriteYAMLDocEnd(candidate string) (string, bool) {
+	if !strings.HasPrefix(candidate, "---\n") {
+		return "", false
+	}
+	pos := len("---\n")
+	for pos < len(candidate) {
+		rel := strings.IndexByte(candidate[pos:], '\n')
+		end := len(candidate)
+		if rel >= 0 {
+			end = pos + rel
+		}
+		if candidate[pos:end] == "..." {
+			return candidate[:pos] + "---" + candidate[end:], true
+		}
+		if rel < 0 {
+			break
+		}
+		pos = end + 1
+	}
+	return "", false
+}
+
+func materialHeadingLinesText(h *ast.Heading, src []byte) string {
+	var parts []string
+	for i := 0; i < h.Lines().Len(); i++ {
+		seg := h.Lines().At(i)
+		if s := strings.TrimSpace(string(seg.Value(src))); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func materialParseFrontmatter(body string, out any) (materialMarkdownAST, error) {
+	doc := materialParseMarkdown(body, false)
+	if !doc.hasFrontmatter {
+		return materialMarkdownAST{}, fmt.Errorf("нужны метаданные YAML и заголовок")
+	}
+	h, ok := doc.root.FirstChild().(*ast.Heading)
+	if !ok || h.Level != 1 || materialHeadingLinesText(h, doc.src) == "" {
+		return materialMarkdownAST{}, fmt.Errorf("нужны метаданные YAML и заголовок")
+	}
+	if err := decode(doc.yaml, out); err != nil {
+		return materialMarkdownAST{}, err
+	}
+	return doc, nil
+}
+
+func materialParseADRBody(id, body string) (ADR, error) {
+	var a ADR
+	doc, err := materialParseFrontmatter(body, &a)
+	if err != nil {
+		return a, err
+	}
+	h := doc.root.FirstChild().(*ast.Heading)
+	title, ok := strings.CutPrefix(materialHeadingLinesText(h, doc.src), id+": ")
+	title = strings.TrimSpace(title)
+	if !ok || title == "" || len(a.Affects) == 0 || len(a.Capabilities) == 0 || !isValidADRStatus(a.Status) {
+		return a, fmt.Errorf("проверьте номер, заголовок, статус и связи с C4 и OpenSpec")
+	}
+	a.ID = id
+	a.Title = title
+	return a, nil
+}
+
+func materialParseADR(f File) (ADR, error) {
+	var a ADR
+	m := decisionPath.FindStringSubmatch(f.Path)
+	if m == nil {
+		return a, fmt.Errorf("некорректное имя ADR %q", f.Path)
+	}
+	a, err := materialParseADRBody(m[1], f.Body)
+	if err != nil {
+		return ADR{}, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	a.Path = f.Path
+	return a, nil
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/yuin/goldmark/ast"
 )
 
 func (l Library) selectSpecs(selectedCaps, directCaps map[string]string, reqCapSet map[string]bool, compMatch map[string]compMatchInfo, version string) []Material {
@@ -29,6 +31,9 @@ func (l Library) selectSpecs(selectedCaps, directCaps map[string]string, reqCapS
 				break
 			}
 		}
+		if len(reqNames) == 0 && strings.TrimSpace(s.Body) != "" {
+			reqNames = materialExtractSpecRequirements(s.Body, 6)
+		}
 		ranked = append(ranked, rankedMaterial{
 			rank: rank,
 			item: Material{
@@ -49,11 +54,12 @@ func (l Library) selectSpecs(selectedCaps, directCaps map[string]string, reqCapS
 
 func (l Library) selectADRs(selectedADRs, directADRs map[string]string, reqADRSet map[string]bool, compMatch map[string]compMatchInfo, version string) []Material {
 	var ranked []rankedMaterial
-	for _, a := range l.ADRs {
-		reason, ok := selectedADRs[a.ID]
+	for _, raw := range l.ADRs {
+		reason, ok := selectedADRs[raw.ID]
 		if !ok {
 			continue
 		}
+		a := materialResolveADRDoc(raw)
 		affectsMatched := slices.ContainsFunc(a.Affects, func(id string) bool { _, ok := compMatch[id]; return ok })
 		rank := 3
 		switch {
@@ -320,4 +326,66 @@ func (l Library) selectSpecTests(selectedComps, selectedCaps, directCaps map[str
 		}
 	}
 	return ranked
+}
+
+func materialExtractSpecRequirements(body string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	doc := materialParseMarkdown(body, true)
+	var out []string
+	seen := make(map[string]bool)
+	inReqs := false
+	for node := doc.root.FirstChild(); node != nil; node = node.NextSibling() {
+		h, ok := node.(*ast.Heading)
+		if !ok {
+			continue
+		}
+		text := materialHeadingLinesText(h, doc.src)
+		switch h.Level {
+		case 1:
+			inReqs = false
+		case 2:
+			inReqs = text == "Requirements" || text == "ADDED Requirements" || text == "MODIFIED Requirements"
+		case 3:
+			if !inReqs {
+				continue
+			}
+			name, hasPrefix := strings.CutPrefix(text, "Requirement:")
+			name = strings.TrimSpace(name)
+			if !hasPrefix || name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+			if len(out) == limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func materialResolveADRDoc(a DecisionDocument) DecisionDocument {
+	if strings.TrimSpace(a.Body) == "" ||
+		(strings.TrimSpace(a.Title) != "" && strings.TrimSpace(a.Status) != "" && len(a.Capabilities) > 0 && len(a.Affects) > 0) {
+		return a
+	}
+	parsed, err := materialParseADRBody(a.ID, a.Body)
+	if err != nil {
+		return a
+	}
+	if strings.TrimSpace(a.Title) == "" {
+		a.Title = parsed.Title
+	}
+	if strings.TrimSpace(a.Status) == "" {
+		a.Status = parsed.Status
+	}
+	if len(a.Capabilities) == 0 {
+		a.Capabilities = parsed.Capabilities
+	}
+	if len(a.Affects) == 0 {
+		a.Affects = parsed.Affects
+	}
+	return a
 }
