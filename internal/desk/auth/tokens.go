@@ -230,29 +230,22 @@ func (s *IdentityStore) RevokeAPIToken(ctx context.Context, actorID string, toke
 	return nil
 }
 
+type resolvedSessionPAT struct {
+	Principal  deskkit.Principal
+	TokenID    int64
+	TokenRole  string
+	MemberRole string
+	ProjectIDs []string
+	Scopes     []string
+	ExpiresAt  *time.Time
+}
+
 // ResolveAPIToken validates a scoped DB token against hash, expiry, revocation,
 // project_ids, and scopes, touches last_used_at, and returns the resolved Principal.
 func (s *IdentityStore) ResolveAPIToken(ctx context.Context, rawToken, reqMethod, reqPath string) (deskkit.Principal, bool, error) {
-	if s == nil || s.db == nil {
-		return deskkit.Principal{}, false, nil
-	}
-	tok := strings.TrimSpace(rawToken)
-	if !IsScopedAPIToken(tok) {
-		return deskkit.Principal{}, false, nil
-	}
-	q := dbgen.New(s.db)
-	row, err := q.IdentityGetActiveAPITokenByHash(ctx, HashToken(tok))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return deskkit.Principal{}, false, nil
-	}
-	if err != nil {
+	row, q, ok, err := s.lookupActiveAPITokenRow(ctx, rawToken, reqMethod, reqPath)
+	if err != nil || !ok {
 		return deskkit.Principal{}, false, err
-	}
-	if !tokenMatchesProject(row.ProjectIds, s.currentProjectID()) {
-		return deskkit.Principal{}, false, nil
-	}
-	if !tokenMatchesScope(row.Scopes, reqMethod, reqPath) {
-		return deskkit.Principal{}, false, nil
 	}
 	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
 		log.Printf("auth: failed to touch api token: %v", err)
@@ -291,10 +284,87 @@ func (s *IdentityStore) ResolveAPIToken(ctx context.Context, rawToken, reqMethod
 	}
 }
 
+func (s *IdentityStore) resolvePATForSessionExchange(ctx context.Context, rawToken, reqMethod, reqPath string) (resolvedSessionPAT, bool, error) {
+	if !strings.HasPrefix(strings.TrimSpace(rawToken), TokenPrefixPAT) {
+		return resolvedSessionPAT{}, false, nil
+	}
+	row, q, ok, err := s.lookupActiveAPITokenRow(ctx, rawToken, reqMethod, reqPath)
+	if err != nil || !ok {
+		return resolvedSessionPAT{}, false, err
+	}
+	if row.Prefix != TokenPrefixPAT {
+		return resolvedSessionPAT{}, false, nil
+	}
+	effectiveRole, normTokRole, memberRole, err := s.resolveTokenRoleAndMemberRole(ctx, q, row.ActorID, row.Role)
+	if err != nil {
+		return resolvedSessionPAT{}, false, err
+	}
+	if normTokRole == "" {
+		return resolvedSessionPAT{}, false, nil
+	}
+	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
+		log.Printf("auth: failed to touch api token: %v", err)
+	}
+	return resolvedSessionPAT{
+		Principal: deskkit.Principal{
+			Role:        deskkit.RoleOperator,
+			ID:          "pat:" + row.ActorID,
+			ActorID:     row.ActorID,
+			DisplayName: row.ActorDisplayName,
+			AvatarURL:   row.ActorAvatarUrl,
+			GitName:     row.ActorGitName,
+			GitEmail:    row.ActorGitEmail,
+			ProjectRole: effectiveRole,
+		},
+		TokenID:    row.ID,
+		TokenRole:  normTokRole,
+		MemberRole: memberRole,
+		ProjectIDs: nonNilStrings(row.ProjectIds),
+		Scopes:     nonNilStrings(row.Scopes),
+		ExpiresAt:  row.ExpiresAt,
+	}, true, nil
+}
+
+func (s *IdentityStore) lookupActiveAPITokenRow(ctx context.Context, rawToken, reqMethod, reqPath string) (dbgen.IdentityGetActiveAPITokenByHashRow, *dbgen.Queries, bool, error) {
+	if s == nil || s.db == nil {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	tok := strings.TrimSpace(rawToken)
+	if !IsScopedAPIToken(tok) {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	q := dbgen.New(s.db)
+	row, err := q.IdentityGetActiveAPITokenByHash(ctx, HashToken(tok))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	if err != nil {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, err
+	}
+	if row.RevokedAt != nil {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	if row.ExpiresAt != nil && !row.ExpiresAt.After(s.currentTime()) {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	if !tokenMatchesProject(row.ProjectIds, s.currentProjectID()) {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	if !tokenMatchesScope(row.Scopes, reqMethod, reqPath) {
+		return dbgen.IdentityGetActiveAPITokenByHashRow{}, nil, false, nil
+	}
+	return row, q, true, nil
+}
+
 func (s *IdentityStore) resolveEffectiveTokenProjectRole(ctx context.Context, q *dbgen.Queries, actorID, tokenRole string) (string, error) {
-	normTok := normalizeProjectRole(tokenRole)
+	effectiveRole, _, _, err := s.resolveTokenRoleAndMemberRole(ctx, q, actorID, tokenRole)
+	return effectiveRole, err
+}
+
+func (s *IdentityStore) resolveTokenRoleAndMemberRole(ctx context.Context, q *dbgen.Queries, actorID, tokenRole string) (effectiveRole, normTok, memberRole string, err error) {
+	normTok = normalizeProjectRole(tokenRole)
 	if normTok == "" {
-		return deskkit.ProjectRoleViewer, nil
+		return deskkit.ProjectRoleViewer, "", deskkit.ProjectRoleViewer, nil
 	}
 	pm, err := q.IdentityGetProjectMemberRole(ctx, dbgen.IdentityGetProjectMemberRoleParams{
 		ProjectID: s.currentProjectID(),
@@ -302,21 +372,21 @@ func (s *IdentityStore) resolveEffectiveTokenProjectRole(ctx context.Context, q 
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if strings.TrimSpace(actorID) != "local" {
-			return deskkit.ProjectRoleViewer, nil
+			return deskkit.ProjectRoleViewer, normTok, deskkit.ProjectRoleViewer, nil
 		}
-		return normTok, nil
+		return normTok, normTok, normTok, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	memberRole := normalizeProjectRole(pm.Role)
+	memberRole = normalizeProjectRole(pm.Role)
 	if memberRole == "" {
-		return deskkit.ProjectRoleViewer, nil
+		memberRole = deskkit.ProjectRoleViewer
 	}
 	if projectRoleRank(memberRole) < projectRoleRank(normTok) {
-		return memberRole, nil
+		return memberRole, normTok, memberRole, nil
 	}
-	return normTok, nil
+	return normTok, normTok, memberRole, nil
 }
 
 func callerCanMintTokenRole(p deskkit.Principal, prefix, role string) bool {
