@@ -26,6 +26,7 @@ type ChiefStreamEvent struct {
 	ProfileID    string `json:"profile_id,omitempty"`
 	Kind         string `json:"kind,omitempty"` // thinking, tool_start, tool_end, progress, cards_generating
 	ToolName     string `json:"tool_name,omitempty"`
+	ToolUseID    string `json:"tool_use_id,omitempty"`
 	Summary      string `json:"summary,omitempty"`
 	Delta        string `json:"delta,omitempty"`
 	IsError      bool   `json:"is_error,omitempty"`
@@ -39,21 +40,22 @@ type ChiefStreamEvent struct {
 }
 
 type chiefTurnStreamRecord struct {
-	turnID          int64
-	sessionID       int64
-	profileID       string
-	active          bool
-	cancel          context.CancelFunc
-	finishedAt      time.Time
-	seq             int64
-	replay          []ChiefStreamEvent
-	replayBytes     int
-	extractor       *coordinator.ChiefSummaryStreamExtractor
-	sawPartialDelta bool
-	usageAcc        *coordinator.UsageAccumulator
-	lastUsageIn     int64
-	lastUsageOut    int64
-	lastUsageModel  string
+	turnID            int64
+	sessionID         int64
+	profileID         string
+	active            bool
+	cancel            context.CancelFunc
+	finishedAt        time.Time
+	seq               int64
+	replay            []ChiefStreamEvent
+	replayBytes       int
+	extractor         *coordinator.ChiefSummaryStreamExtractor
+	sawPartialDelta   bool
+	usageAcc          *coordinator.UsageAccumulator
+	lastUsageIn       int64
+	lastUsageOut      int64
+	lastUsageModel    string
+	toolNamesByCallID map[string]string
 }
 
 type chiefTurnSubscriber struct {
@@ -179,27 +181,45 @@ func (h *ChiefTurnStreamHub) observeEventKindLocked(rec *chiefTurnStreamRecord, 
 			Delta:   ev.Delta,
 		})
 	case coordinator.EventToolStart:
+		toolName, toolUseID := extractToolCallMeta(ev)
+		if toolUseID != "" && toolName != "" {
+			if rec.toolNamesByCallID == nil {
+				rec.toolNamesByCallID = make(map[string]string)
+			}
+			rec.toolNamesByCallID[toolUseID] = toolName
+		}
 		h.emitLocked(rec, ChiefStreamEvent{
-			Type:     "step",
-			Kind:     "tool_start",
-			ToolName: ev.ToolName,
-			Summary:  ev.Summary,
+			Type:      "step",
+			Kind:      "tool_start",
+			ToolName:  toolName,
+			ToolUseID: toolUseID,
+			Summary:   ev.Summary,
 		})
 	case coordinator.EventToolEnd:
+		toolName, toolUseID := extractToolCallMeta(ev)
+		if toolUseID != "" {
+			if toolName == "" {
+				toolName = rec.toolNamesByCallID[toolUseID]
+			}
+			delete(rec.toolNamesByCallID, toolUseID)
+		}
 		h.emitLocked(rec, ChiefStreamEvent{
-			Type:     "step",
-			Kind:     "tool_end",
-			ToolName: ev.ToolName,
-			Summary:  ev.Summary,
-			IsError:  ev.IsError,
+			Type:      "step",
+			Kind:      "tool_end",
+			ToolName:  toolName,
+			ToolUseID: toolUseID,
+			Summary:   ev.Summary,
+			IsError:   ev.IsError,
 		})
 	case coordinator.EventProgress:
 		if !isLowSignalProgress(ev.Summary) {
+			toolName, toolUseID := extractToolCallMeta(ev)
 			h.emitLocked(rec, ChiefStreamEvent{
-				Type:     "step",
-				Kind:     "progress",
-				ToolName: ev.ToolName,
-				Summary:  strings.TrimSpace(ev.Summary),
+				Type:      "step",
+				Kind:      "progress",
+				ToolName:  toolName,
+				ToolUseID: toolUseID,
+				Summary:   strings.TrimSpace(ev.Summary),
 			})
 		}
 	case coordinator.EventError:
@@ -265,6 +285,7 @@ func (h *ChiefTurnStreamHub) FinishTurn(turnID int64, status, turnSummary, errMs
 	}
 	rec.active = false
 	rec.cancel = nil
+	rec.toolNamesByCallID = nil
 	rec.finishedAt = h.Now()
 	if h.activeTurn == turnID {
 		h.activeTurn = 0
@@ -374,22 +395,69 @@ func (h *ChiefTurnStreamHub) emitLocked(rec *chiefTurnStreamRecord, ev ChiefStre
 	}
 }
 
+func extractToolCallMeta(ev coordinator.ParsedEvent) (toolName, toolUseID string) {
+	toolName = strings.TrimSpace(ev.ToolName)
+	if ev.Tool != nil {
+		toolUseID = strings.TrimSpace(ev.Tool.CallID)
+		if toolName == "" {
+			toolName = strings.TrimSpace(ev.Tool.ToolName)
+		}
+	}
+	return toolName, toolUseID
+}
+
 func appendReplayEvent(rec *chiefTurnStreamRecord, ev ChiefStreamEvent) {
+	if ev.Type == "text_delta" {
+		appendReplayTextDelta(rec, ev)
+		trimReplayBuffer(rec)
+		return
+	}
 	n := len(rec.replay)
 	if n > 0 && canCoalesceReplay(rec.replay[n-1], ev) {
 		last := &rec.replay[n-1]
+		oldBytes := estimateChiefStreamEventBytes(*last)
 		last.Delta += ev.Delta
 		if ev.Type == "step" && ev.Kind == "thinking" {
 			last.Summary = truncateChiefStreamText(last.Delta, 500)
 		}
 		last.Seq = ev.Seq
 		last.Timestamp = ev.Timestamp
-		rec.replayBytes += len(ev.Delta)
+		rec.replayBytes += estimateChiefStreamEventBytes(*last) - oldBytes
 	} else {
 		rec.replay = append(rec.replay, ev)
 		rec.replayBytes += estimateChiefStreamEventBytes(ev)
 	}
 	trimReplayBuffer(rec)
+}
+
+func appendReplayTextDelta(rec *chiefTurnStreamRecord, ev ChiefStreamEvent) {
+	prevIdx := -1
+	for i := len(rec.replay) - 1; i >= 0; i-- {
+		if rec.replay[i].Type == "text_delta" {
+			prevIdx = i
+			break
+		}
+	}
+	if prevIdx < 0 {
+		rec.replay = append(rec.replay, ev)
+		rec.replayBytes += estimateChiefStreamEventBytes(ev)
+		return
+	}
+	if prevIdx == len(rec.replay)-1 {
+		last := &rec.replay[prevIdx]
+		oldBytes := estimateChiefStreamEventBytes(*last)
+		last.Delta += ev.Delta
+		last.Seq = ev.Seq
+		last.Timestamp = ev.Timestamp
+		rec.replayBytes += estimateChiefStreamEventBytes(*last) - oldBytes
+		return
+	}
+	prev := rec.replay[prevIdx]
+	rec.replayBytes -= estimateChiefStreamEventBytes(prev)
+	rec.replay = append(rec.replay[:prevIdx], rec.replay[prevIdx+1:]...)
+	ev.Delta = prev.Delta + ev.Delta
+	rec.replay = append(rec.replay, ev)
+	rec.replayBytes += estimateChiefStreamEventBytes(ev)
 }
 
 func canCoalesceReplay(prev, next ChiefStreamEvent) bool {
@@ -401,10 +469,7 @@ func canCoalesceReplay(prev, next ChiefStreamEvent) bool {
 
 func trimReplayBuffer(rec *chiefTurnStreamRecord) {
 	for len(rec.replay) > 1 && (len(rec.replay) > chiefStreamMaxReplayEvents || rec.replayBytes > chiefStreamMaxReplayBytes) {
-		evictIdx := 0
-		if len(rec.replay) > 2 && rec.replay[0].Type == "turn_start" {
-			evictIdx = 1
-		}
+		evictIdx := findReplayEvictIndex(rec.replay, rec.replayBytes > chiefStreamMaxReplayBytes)
 		rec.replayBytes -= estimateChiefStreamEventBytes(rec.replay[evictIdx])
 		rec.replay = append(rec.replay[:evictIdx], rec.replay[evictIdx+1:]...)
 	}
@@ -413,10 +478,20 @@ func trimReplayBuffer(rec *chiefTurnStreamRecord) {
 	}
 }
 
+func findReplayEvictIndex(replay []ChiefStreamEvent, overBytes bool) int {
+	if len(replay) <= 2 || replay[0].Type != "turn_start" {
+		return 0
+	}
+	if !overBytes && replay[1].Type == "text_delta" && len(replay) > 3 {
+		return 2
+	}
+	return 1
+}
+
 func estimateChiefStreamEventBytes(ev ChiefStreamEvent) int {
 	return 96 + len(ev.Type) + len(ev.ProfileID) + len(ev.Kind) + len(ev.ToolName) +
-		len(ev.Summary) + len(ev.Delta) + len(ev.Model) + len(ev.Status) +
-		len(ev.TurnSummary) + len(ev.ErrorMessage) + len(ev.Timestamp)
+		len(ev.ToolUseID) + len(ev.Summary) + len(ev.Delta) + len(ev.Model) +
+		len(ev.Status) + len(ev.TurnSummary) + len(ev.ErrorMessage) + len(ev.Timestamp)
 }
 
 func truncateChiefStreamText(s string, maxRunes int) string {
