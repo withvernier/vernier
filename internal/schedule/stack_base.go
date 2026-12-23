@@ -18,6 +18,7 @@ type stackCandidate struct {
 }
 
 type taskStackState struct {
+	probes     *stackProbes
 	repo       gitcheck.Repository
 	targetHead string
 	siblings   []stackCandidate
@@ -39,7 +40,7 @@ func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *Stac
 	return stackBaseForPartWithState(ctx, s, t, p, st)
 }
 
-func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache TargetHeadCache, acceptedByTarget map[pendingTarget]map[string]bool) *taskStackState {
+func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache TargetHeadCache, group *pendingGroup) *taskStackState {
 	if t.Repo == "" {
 		return nil
 	}
@@ -53,19 +54,12 @@ func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache Targ
 	if len(siblings) == 0 {
 		return nil
 	}
-	key := pendingTarget{t.Repo, t.Branch}
-	var acceptedMap map[string]bool
-	if acceptedByTarget != nil {
-		acceptedMap = acceptedByTarget[key]
+	if group == nil {
+		group = &pendingGroup{accepted: buildAcceptedCommitMap(s, t)}
 	}
-	if acceptedMap == nil {
-		acceptedMap = buildAcceptedCommitMap(s, t)
-		if acceptedByTarget != nil {
-			acceptedByTarget[key] = acceptedMap
-		}
-	}
-	verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, acceptedMap, siblings)
+	group.verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, siblings)
 	return &taskStackState{
+		probes:     group.probes,
 		repo:       r,
 		targetHead: targetHead,
 		siblings:   siblings,
@@ -205,7 +199,7 @@ func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, ta
 	return siblings
 }
 
-func verifyStackCandidatesWithHead(ctx context.Context, r gitcheck.Repository, branch, targetHead string, accepted map[string]bool, siblings []stackCandidate) {
+func (g *pendingGroup) verifyStackCandidatesWithHead(ctx context.Context, r gitcheck.Repository, branch, targetHead string, siblings []stackCandidate) {
 	if targetHead == "" && branch != "" {
 		if h, err := r.Head(ctx, branch); err == nil {
 			targetHead = h
@@ -214,9 +208,9 @@ func verifyStackCandidatesWithHead(ctx context.Context, r gitcheck.Repository, b
 	for i := range siblings {
 		sha := siblings[i].sha
 		if targetHead != "" {
-			siblings[i].verified = r.VerifyAcceptedLineage(ctx, targetHead, sha, accepted) == nil
+			siblings[i].verified = g.verifyLineage(ctx, r, targetHead, sha)
 		} else if branch == "" {
-			siblings[i].verified = accepted[sha] && r.CheckCommit(ctx, sha) == nil
+			siblings[i].verified = g.accepted[sha] && r.CheckCommit(ctx, sha) == nil
 		}
 	}
 }
@@ -424,7 +418,7 @@ func partDependsOnTransitive(t Task, p PartSpec, otherKey string) bool {
 
 type stackBaseChecker struct {
 	repo       gitcheck.Repository
-	accepted   map[string]bool
+	group      *pendingGroup
 	stackBase  *StackBase
 	parents    []string
 	checked    bool
@@ -459,11 +453,11 @@ func (c *stackBaseChecker) covers(ctx context.Context, sha string) bool {
 
 func (c *stackBaseChecker) verifyBase(ctx context.Context) bool {
 	for _, sha := range c.parents {
-		if c.repo.VerifyAcceptedLineage(ctx, c.targetHead, sha, c.accepted) != nil {
+		if !c.group.verifyLineage(ctx, c.repo, c.targetHead, sha) {
 			return false
 		}
 	}
-	return len(c.stackBase.ExtraParents) == 0 || diamondStackClean(ctx, c.repo, c.targetHead, c.stackBase)
+	return len(c.stackBase.ExtraParents) == 0 || c.group.probes.diamondStackClean(ctx, c.repo, c.targetHead, c.stackBase)
 }
 
 func checkSameTaskAcceptedPending(

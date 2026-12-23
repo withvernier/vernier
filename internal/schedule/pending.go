@@ -34,6 +34,7 @@ type pendingTarget struct{ repo, branch string }
 type PendingIndex map[pendingTarget]*pendingGroup
 
 type pendingGroup struct {
+	probes    *stackProbes
 	results   []pendingResult
 	accepted  map[string]bool
 	diffCache map[diffCacheKey]diffCacheEntry
@@ -188,7 +189,7 @@ func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t 
 	}
 	sbCheck := stackBaseChecker{
 		repo:      gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch},
-		accepted:  g.accepted,
+		group:     g,
 		stackBase: stackBase,
 	}
 	for _, res := range g.results {
@@ -272,10 +273,10 @@ func ResolveTargetHead(ctx context.Context, s Snapshot, t Task, cache TargetHead
 
 // CheckPartPathDrift verifies that declared part paths have not drifted (deleted/renamed) on base HEAD.
 func CheckPartPathDrift(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, headCache TargetHeadCache) *Reason {
-	return checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, nil)
+	return checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, nil, nil)
 }
 
-func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, headCache TargetHeadCache, driftCache *gitcheck.PlanDriftCache) *Reason {
+func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, headCache TargetHeadCache, driftCache *gitcheck.PlanDriftCache, group *pendingGroup) *Reason {
 	if t.Repo == "" || len(p.Paths) == 0 {
 		return nil
 	}
@@ -288,7 +289,11 @@ func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p Part
 	var drifts []gitcheck.PathDrift
 	var err error
 	if stackBase != nil && stackBase.SHA != "" {
-		drifts, err = checkStackPathDrift(ctx, r, stackBase, p.Paths, driftCache)
+		var probes *stackProbes
+		if group != nil {
+			probes = group.probes
+		}
+		drifts, err = probes.checkStackPathDrift(ctx, r, stackBase, p.Paths, driftCache)
 		if err == nil {
 			targetHead = stackBase.SHA
 		}

@@ -28,7 +28,7 @@ func buildDiamondStackBase(ctx context.Context, st *taskStackState, t Task, p Pa
 	}
 	// Match the order used by CheckBatchCompatibility.
 	slices.Sort(sb.ExtraParents)
-	if !diamondStackClean(ctx, st.repo, st.targetHead, sb) {
+	if !st.probes.diamondStackClean(ctx, st.repo, st.targetHead, sb) {
 		return nil
 	}
 	slug := strings.ToLower(t.Key() + "-" + p.Key)
@@ -69,54 +69,31 @@ func requiredStackTips(ctx context.Context, st *taskStackState, required []stack
 	return tips
 }
 
-func diamondStackClean(ctx context.Context, repo gitcheck.Repository, targetHead string, sb *StackBase) bool {
-	return withDiamondStack(ctx, repo, sb, func(ctx context.Context, preview gitcheck.Repository, head string) error {
-		d := preview.CheckDivergence(ctx, targetHead, head, head)
-		if d.Status != gitcheck.DivergenceSynced && d.Status != gitcheck.DivergenceNonFastForward {
-			return errors.New("combined stack base does not merge cleanly with the target")
-		}
-		return nil
-	}) == nil
-}
-
-func checkStackPathDrift(ctx context.Context, repo gitcheck.Repository, sb *StackBase, paths []string, cache *gitcheck.PlanDriftCache) ([]gitcheck.PathDrift, error) {
-	if len(sb.ExtraParents) == 0 {
-		return repo.CheckPlanPathDriftWithCache(ctx, "", sb.SHA, paths, cache)
-	}
-	var drifts []gitcheck.PathDrift
-	err := withDiamondStack(ctx, repo, sb, func(ctx context.Context, preview gitcheck.Repository, head string) error {
-		var err error
-		drifts, err = preview.CheckPlanPathDrift(ctx, "", head, paths)
-		return err
-	})
-	return drifts, err
-}
-
-// withDiamondStack previews the merge in a disposable object store backed by
-// the source repository. Schedule probes leave source refs and objects alone.
-func withDiamondStack(ctx context.Context, repo gitcheck.Repository, sb *StackBase, check func(context.Context, gitcheck.Repository, string) error) error {
-	ctx, cancel := context.WithTimeout(ctx, gitcmd.DefaultTimeout)
-	defer cancel()
+func newStackPreview(ctx context.Context, repo gitcheck.Repository, sb *StackBase) (_ *stackPreview, err error) {
 	source := gitcmd.Repo{Path: repo.Path}
 	objects, err := source.Run(ctx, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil || !filepath.IsAbs(objects) || strings.ContainsAny(objects, "\r\n") {
-		return errors.New("could not locate the source Git object store")
+		return nil, errors.New("could not locate the source Git object store")
 	}
 	format, err := source.Run(ctx, "rev-parse", "--show-object-format")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "vrn-stack-preview-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dir)
+		}
+	}()
 	scratch := gitcmd.Repo{Path: dir}
 	if _, err := scratch.Run(ctx, "init", "--bare", "--template=", "--object-format="+format); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(objects+"\n"), 0600); err != nil {
-		return err
+		return nil, err
 	}
 	preview := gitcheck.Repository{Key: repo.Key, Path: dir, Branch: repo.Branch}
 	plans := make([]gitcheck.Integration, 0, len(sb.ExtraParents))
@@ -125,7 +102,7 @@ func withDiamondStack(ctx context.Context, repo gitcheck.Repository, sb *StackBa
 	}
 	batch := preview.CheckBatchCompatibility(ctx, sb.SHA, plans)
 	if len(batch.Compatible) != len(plans) {
-		return errors.New("could not merge all additional stack parents")
+		return nil, errors.New("could not merge all additional stack parents")
 	}
-	return check(ctx, preview, batch.CombinedCommit)
+	return &stackPreview{repo: preview, head: batch.CombinedCommit}, nil
 }

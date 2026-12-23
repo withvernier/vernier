@@ -50,10 +50,10 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
-	pending := NewPendingIndex(tasks)
+	pending := newAssessmentIndex(tasks)
+	defer pending.closeStackProbes()
 	headCache := TargetHeadCache{}
 	driftCache := gitcheck.NewPlanDriftCache()
-	acceptedByTarget := map[pendingTarget]map[string]bool{}
 	byKey := make(map[string]Task, len(tasks))
 	for _, t := range tasks {
 		byKey[t.Key()] = t
@@ -89,7 +89,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 		})
 		bundle := ApprovedOpenSpec(t)
 		specState := buildOpenSpecTaskState(probeCtx, s, t, bundle, headCache)
-		stackState := buildTaskStackState(probeCtx, s, t, headCache, acceptedByTarget)
+		stackState := buildTaskStackState(probeCtx, s, t, headCache, pending[pendingTarget{t.Repo, t.Branch}])
 		taskKey := t.Key()
 		for _, p := range parts {
 			if _, running := activeByTaskPart[[2]string{taskKey, p.Key}]; running || !p.Unfinished() {
@@ -282,7 +282,7 @@ func evaluatePartReasons(
 		}
 	}
 
-	if driftReason := checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, driftCache); driftReason != nil {
+	if driftReason := checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, driftCache, pending[pendingTarget{t.Repo, t.Branch}]); driftReason != nil {
 		reasons = append(reasons, *driftReason)
 	}
 
