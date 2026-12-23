@@ -25,9 +25,15 @@ func materialL0Ref(m openspec.Material) string {
 	return m.ID
 }
 
-func materialL0RawBytes(m openspec.Material) int {
+func materialL0RawBytes(m openspec.Material, meta deskMaterialMeta) int {
+	if meta.hasBody {
+		return meta.bodyBytes
+	}
 	if n := len(strings.TrimSpace(m.Body)); n > 0 {
 		return n
+	}
+	if m.Kind == "source" {
+		return 0
 	}
 	if n := len(strings.TrimSpace(m.Content)); n > 0 {
 		return n
@@ -35,26 +41,27 @@ func materialL0RawBytes(m openspec.Material) int {
 	return len(strings.TrimSpace(m.Title))
 }
 
-func formatMaterialItems(tiered []openspec.Material, extraByKey map[string]object, tier string, usedBytes int) ([]object, int) {
+func formatMaterialItems(tiered []openspec.Material, metaByKey map[string]deskMaterialMeta, tier string, usedBytes int) ([]object, int) {
 	if tier == openspec.TierL0 {
-		return buildL0MaterialItems(tiered, extraByKey)
+		return buildL0MaterialItems(tiered, metaByKey)
 	}
 	items := make([]object, 0, len(tiered))
 	for _, m := range tiered {
 		row := MaterialObject(m)
-		if extra := extraByKey[m.Kind+":"+m.ID]; extra != nil {
-			maps.Copy(row, extra)
+		if meta, ok := metaByKey[materialMetaKey(m)]; ok && meta.extra != nil {
+			maps.Copy(row, meta.extra)
 		}
 		items = append(items, row)
 	}
 	return items, usedBytes
 }
 
-func buildL0MaterialItems(tiered []openspec.Material, extraByKey map[string]object) ([]object, int) {
+func buildL0MaterialItems(tiered []openspec.Material, metaByKey map[string]deskMaterialMeta) ([]object, int) {
 	items := make([]object, 0, len(tiered))
 	usedBytes := 0
 	for _, m := range tiered {
-		rawBytes := materialL0RawBytes(m)
+		meta := metaByKey[materialMetaKey(m)]
+		rawBytes := materialL0RawBytes(m, meta)
 		title := excerpt(m.Title, 120)
 		row := object{
 			"kind":       m.Kind,
@@ -72,11 +79,11 @@ func buildL0MaterialItems(tiered []openspec.Material, extraByKey map[string]obje
 		if m.Freshness != "" {
 			row["freshness"] = m.Freshness
 		}
-		if extra := extraByKey[m.Kind+":"+m.ID]; extra != nil {
-			if partVal, ok := extra["part"]; ok {
+		if meta.extra != nil {
+			if partVal, ok := meta.extra["part"]; ok {
 				row["part"] = partVal
 			}
-			if avail, ok := extra["available"]; ok {
+			if avail, ok := meta.extra["available"]; ok {
 				row["available"] = avail
 			}
 		}

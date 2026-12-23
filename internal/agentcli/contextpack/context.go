@@ -30,8 +30,8 @@ type ContextOptions struct {
 }
 
 func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, opts ContextOptions) (deskclient.Object, error) {
-	key := opts.Task
-	if key != "" && !strings.HasPrefix(key, "VRN-") {
+	key := strings.TrimSpace(opts.Task)
+	if key != "" && !deskclient.TaskKey.MatchString(key) {
 		return nil, errors.New(deskclient.UsageText)
 	}
 	tierRaw := opts.Tier
@@ -160,8 +160,8 @@ func applyContextPacket(step object, scope string, opts ContextOptions, rev int6
 	if packet.PromptCache != nil {
 		step["prompt_cache"] = packet.PromptCache
 	}
-	if materials != nil {
-		if ch, ok := materials["chronicle_l0"]; ok && ch != nil {
+	if includedMaterials, ok := asObject(step["materials"]); ok {
+		if ch, ok := includedMaterials["chronicle_l0"]; ok && ch != nil {
 			step["chronicle_l0"] = ch
 		}
 	}
@@ -232,6 +232,9 @@ func ContextTask(c deskclient.Client, ctx context.Context, s state, key string) 
 	choices := []object{}
 	var matches []task
 	for _, t := range s.Data.Tasks {
+		if strings.TrimSpace(t.TaskPrefix) == "" && strings.TrimSpace(s.TaskPrefix) != "" {
+			t.TaskPrefix = s.TaskPrefix
+		}
 		if !inProject(t) || t.State == "evidence_complete" {
 			continue
 		}
