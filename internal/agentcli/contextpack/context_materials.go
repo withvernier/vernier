@@ -408,6 +408,12 @@ func ContextMaterialsWithOptions(c deskclient.Client, ctx context.Context, s sta
 		usedBytes = attachUsageSpecsForTier(out, lib, sel.Components, libVersion, tier, budget, usedBytes)
 		out["used_bytes"] = usedBytes
 	}
+	items, usedBytes, addedInvariants := attachDomainInvariants(out, items, paths, tier, budget, usedBytes)
+	if addedInvariants > 0 {
+		total += addedInvariants
+		out["total"] = total
+		out["omitted"] = max(0, total-len(items))
+	}
 	if libVersion != "" {
 		out["source"] = libVersion
 	} else {
