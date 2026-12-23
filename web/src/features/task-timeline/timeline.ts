@@ -14,21 +14,51 @@ export function needsQuarantine(entity: StreamEntity) {
   return Boolean(entity.quarantined || (entity.isPending && entity.origin !== "internal"));
 }
 
+const INDENTED_CODE_FENCE_RE = /^(?: {4,}| *\t)/;
+
+function trimEdgeBlankLines(raw: string): string {
+  const stripped = raw
+    .replace(/^(?:[ \t]*\r?\n)+/, "")
+    .replace(/(?:\r?\n[ \t]*)+$/, "");
+  return /^[ \t]*$/.test(stripped) ? "" : stripped;
+}
+
+function normalizeIndentedErrorFence(
+  body: string,
+  start: number,
+  end: number,
+  rawPayload: string,
+): string {
+  const slice = body.slice(start, end);
+  if (!INDENTED_CODE_FENCE_RE.test(slice)) return body;
+  const separator = rawPayload === "" || rawPayload.endsWith("\n") ? "" : "\n";
+  return `${body.slice(0, start)}\`\`\`vrn-plan\n${rawPayload}${separator}\`\`\`${body.slice(end)}`;
+}
+
 // Exact mirror of Go's `extractProposalPlanDraft`: accepts both array and `{ rows / Rows }`
 // envelope from the first top-level ```vrn-plan block. Keeps original text on error so
 // MarkdownProse renders the error banner together with the raw JSON source.
 export function splitProposal(body: string) {
   const extracted = extractProposalPlanDraft(body);
   if (!extracted.found || !extracted.serverBlock || !extracted.rows) {
+    const text =
+      extracted.found && extracted.serverBlock
+        ? normalizeIndentedErrorFence(
+            body,
+            extracted.serverBlock.start,
+            extracted.serverBlock.end,
+            extracted.serverBlock.rawPayload,
+          )
+        : body;
     return {
-      text: body,
+      text,
       rows: null,
       error: extracted.error,
       totalServerBlocks: extracted.blocks.length,
     };
   }
   const { start, end } = extracted.serverBlock;
-  const text = (body.slice(0, start) + body.slice(end)).trim();
+  const text = trimEdgeBlankLines(body.slice(0, start) + body.slice(end));
   return {
     text,
     rows: extracted.rows,
