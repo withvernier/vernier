@@ -212,6 +212,63 @@ export interface SplitRow {
   right?: { line: DiffLine; index: number };
 }
 
+export type DiffLineSide = "new" | "old";
+
+export function matchesUnifiedActiveLine(
+  line: DiffLine,
+  lineNumber: number | null | undefined,
+  side: DiffLineSide = "new",
+): boolean {
+  if (lineNumber == null || lineNumber <= 0 || line.type === "hunk") return false;
+  if (side === "old") return line.oldLine === lineNumber;
+  return line.newLine != null
+    ? line.newLine === lineNumber
+    : line.type === "del" && line.oldLine === lineNumber;
+}
+
+export function matchesSplitActiveRow(
+  row: SplitRow,
+  lineNumber: number | null | undefined,
+  side: DiffLineSide = "new",
+): boolean {
+  if (lineNumber == null || lineNumber <= 0 || row.kind !== "pair") return false;
+  if (side === "old") return row.left?.line.oldLine === lineNumber;
+  return (
+    row.right?.line.newLine === lineNumber ||
+    (row.right == null && row.left?.line.type === "del" && row.left.line.oldLine === lineNumber)
+  );
+}
+
+export function findUnifiedActiveLineIndex(
+  visibleLines: readonly DiffLine[],
+  lineNumber: number | null | undefined,
+  side: DiffLineSide = "new",
+): number {
+  if (lineNumber == null || lineNumber <= 0) return -1;
+  if (side === "old") {
+    return visibleLines.findIndex((line) => line.type !== "hunk" && line.oldLine === lineNumber);
+  }
+  const newIdx = visibleLines.findIndex((line) => line.type !== "hunk" && line.newLine === lineNumber);
+  if (newIdx >= 0) return newIdx;
+  return visibleLines.findIndex((line) => line.type === "del" && line.oldLine === lineNumber);
+}
+
+export function findSplitActiveRowIndex(
+  splitRows: readonly SplitRow[],
+  lineNumber: number | null | undefined,
+  side: DiffLineSide = "new",
+): number {
+  if (lineNumber == null || lineNumber <= 0) return -1;
+  if (side === "old") {
+    return splitRows.findIndex((row) => row.kind === "pair" && row.left?.line.oldLine === lineNumber);
+  }
+  const newIdx = splitRows.findIndex((row) => row.kind === "pair" && row.right?.line.newLine === lineNumber);
+  if (newIdx >= 0) return newIdx;
+  return splitRows.findIndex(
+    (row) => row.kind === "pair" && row.left?.line.type === "del" && row.left.line.oldLine === lineNumber,
+  );
+}
+
 export function buildSplitRows(lines: DiffLine[]): SplitRow[] {
   const rows: SplitRow[] = [];
   let i = 0;
@@ -275,6 +332,24 @@ function pluralLinesRu(n: number): string {
   return "строк";
 }
 
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+function splitUnicodeUnits(text: string): string[] {
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
+  }
+  return Array.from(text);
+}
+
+function truncateUnicodeLabel(text: string, maxUnits: number): string {
+  const units = splitUnicodeUnits(text);
+  if (units.length <= maxUnits) return text;
+  return `${units.slice(0, maxUnits - 1).join("")}…`;
+}
+
 function parseHunkHeader(header: string): { symbol: string; startLine: string | null } {
   const m = header.match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@\s*(.*)$/);
   if (!m) {
@@ -293,8 +368,8 @@ function parseHunkHeader(header: string): { symbol: string; startLine: string | 
     )
     .replace(/[({:=].*$/, "")
     .trim();
-  if (!cleaned || cleaned.length < 2) return { symbol: `L${startLine}`, startLine: null };
-  const symbol = cleaned.length > 26 ? `${cleaned.slice(0, 25)}…` : cleaned;
+  if (!cleaned || splitUnicodeUnits(cleaned).length < 2) return { symbol: `L${startLine}`, startLine: null };
+  const symbol = truncateUnicodeLabel(cleaned, 26);
   return { symbol, startLine };
 }
 

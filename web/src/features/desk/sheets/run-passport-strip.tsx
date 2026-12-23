@@ -374,6 +374,40 @@ function fileMatchesPackage(normalizedFilePath: string, rawPkg: string): boolean
   return fileDir(normalizedFilePath) === cleanPkg || normalizedFilePath === cleanPkg;
 }
 
+const PATH_TOKEN_CHAR_RE = /[\p{L}\p{N}_\-/\\]/u;
+
+function isPathBoundaryBefore(text: string, start: number): boolean {
+  if (start === 0) return true;
+  const prev = text[start - 1];
+  if (prev === "/" && start >= 2 && text[start - 2] === ".") {
+    return start === 2 || (!PATH_TOKEN_CHAR_RE.test(text[start - 3]) && text[start - 3] !== ".");
+  }
+  return prev !== "." && !PATH_TOKEN_CHAR_RE.test(prev);
+}
+
+function isPathBoundaryAfter(text: string, end: number): boolean {
+  if (end >= text.length) return true;
+  const next = text[end];
+  if (next === ".") {
+    return end + 1 >= text.length || (!PATH_TOKEN_CHAR_RE.test(text[end + 1]) && text[end + 1] !== ".");
+  }
+  return !PATH_TOKEN_CHAR_RE.test(next);
+}
+
+function textMentionsPath(haystack: string, path: string): boolean {
+  if (!haystack || !path) return false;
+  let from = 0;
+  while (from <= haystack.length - path.length) {
+    const idx = haystack.indexOf(path, from);
+    if (idx < 0) return false;
+    if (isPathBoundaryBefore(haystack, idx) && isPathBoundaryAfter(haystack, idx + path.length)) {
+      return true;
+    }
+    from = idx + 1;
+  }
+  return false;
+}
+
 function collectClaimFiles(
   sheet: CommitFactSheet,
   digest: FactSheetDigest,
@@ -387,7 +421,7 @@ function collectClaimFiles(
     if (explicit && diffSet.has(explicit)) out.add(explicit);
     const haystack = `${claim.claim ?? ""} ${claim.detail ?? ""}`;
     for (const p of diffPaths) {
-      if (haystack.includes(p)) out.add(p);
+      if (textMentionsPath(haystack, p)) out.add(p);
     }
     if (claim.kind === "api_unchanged_contradicted") {
       for (const ch of sheet.surface?.changes ?? []) {

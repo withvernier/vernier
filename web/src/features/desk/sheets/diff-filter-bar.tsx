@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { type Locale, useLocale } from "@/lib/i18n";
 import {
   type DiffFileLike,
+  isGeneratedNoise,
   isHighRiskPath,
   normalizeDiffPath,
   type OrderedDiffFile,
@@ -164,6 +165,10 @@ export function isSensitiveReviewPath(filePath: string): boolean {
   return isHighRiskPath(normalized) || SENSITIVE_FILTER_PATH_RE.test(normalized);
 }
 
+function isGeneratedOrderedFile<T extends DiffFileLike>(item: OrderedDiffFile<T>): boolean {
+  return item.isGenerated || isGeneratedNoise(item.path);
+}
+
 export function matchesDiffQuickFilter<T extends DiffFileLike>(
   item: OrderedDiffFile<T>,
   filter: DiffQuickFilter,
@@ -175,7 +180,7 @@ export function matchesDiffQuickFilter<T extends DiffFileLike>(
     return ctx.highRiskOutOfPlanSet.has(item.path) || isSensitiveReviewPath(item.path);
   }
   if (filter === "code_only") {
-    return item.layer !== "tests" && !item.isGenerated;
+    return item.layer !== "tests" && !isGeneratedOrderedFile(item);
   }
   if (filter === "mutants") return ctx.mutantFileSet.has(item.path);
   if (filter === "unwired") return Boolean(ctx.unwiredFileSet?.has(item.path));
@@ -213,7 +218,7 @@ export function computeDiffFilterCounts<T extends DiffFileLike>(
   for (const item of orderedFiles) {
     if (ctx.outOfPlanSet.has(item.path)) outOfPlan += 1;
     if (ctx.highRiskOutOfPlanSet.has(item.path) || isSensitiveReviewPath(item.path)) highRisk += 1;
-    if (item.layer !== "tests" && !item.isGenerated) codeOnly += 1;
+    if (item.layer !== "tests" && !isGeneratedOrderedFile(item)) codeOnly += 1;
     if (ctx.mutantFileSet.has(item.path)) mutants += 1;
     if (ctx.unwiredFileSet?.has(item.path)) unwired += 1;
     if (ctx.unevaluatedFileSet?.has(item.path)) unevaluated += 1;
@@ -290,7 +295,7 @@ export function useDiffSheetQuickFilter<T extends DiffFileLike>(
   const visibleNavPaths = React.useMemo(
     () =>
       (hideGenerated && effectiveFilter !== "code_only"
-        ? filteredOrderedFiles.filter((item) => !item.isGenerated)
+        ? filteredOrderedFiles.filter((item) => !isGeneratedOrderedFile(item))
         : filteredOrderedFiles
       ).map((item) => item.path),
     [filteredOrderedFiles, hideGenerated, effectiveFilter],

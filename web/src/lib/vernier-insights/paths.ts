@@ -3,7 +3,13 @@ import type { C4Node, KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types"
 import type { StreamEntity } from "@/lib/stream-items";
 import type { AnnotatedDiffFile, EntityBlastRadius } from "./types";
 
-const GENERATED_RE = /(dbgen\/|\/generated\/|openapi\.json$|package-lock\.json$|bun\.lock$|internal\/desk\/ui\/)/i;
+const GENERATED_RE =
+  /(\.sql\.go$|(^|\/)(dbgen|generated|internal\/desk\/ui)\/|(^|\/)(openapi\.json|bun\.lockb?|go\.sum|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.min\.[^/]+$)/i;
+
+export function isGeneratedDiffPath(filePath: string): boolean {
+  const clean = filePath.replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+  return GENERATED_RE.test(clean);
+}
 const CRITICAL_RE = /(security|hook|sql\/|migrations|writecheck|taint|principal|eval|merge|architecture\.yaml)/i;
 const TEST_RE = /(_test\.go$|\.test\.tsx?$|\.spec\.tsx?$|^e2e\/)/i;
 const ACCEPTED_PART_STATES = new Set([
@@ -170,7 +176,7 @@ export function classifyAndSortDiffFiles(
 
   const annotated: AnnotatedDiffFile[] = files.map((file) => {
     const isOutsidePlan = outsideSet.has(file.filePath);
-    const isGenerated = GENERATED_RE.test(file.filePath);
+    const isGenerated = isGeneratedDiffPath(file.filePath);
     const isTest = TEST_RE.test(file.filePath);
     const isCritical = CRITICAL_RE.test(file.filePath);
     const c4Node = matchC4ForPath(file.filePath, c4Nodes);
