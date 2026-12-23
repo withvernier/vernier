@@ -1,6 +1,6 @@
 import type { DeskCheckOutcome } from "@/api/desk/types";
 import type { summarizeProof } from "@/features/task-timeline/review-proof";
-import { plural, type useT } from "@/lib/i18n";
+import { getLocale, INTL_LOCALE_BY_CODE, type Locale, plural, type useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
 import type { StreamEntity } from "@/lib/stream-items";
 import { stripMarkdownInline } from "@/lib/strip-markdown";
@@ -42,10 +42,28 @@ export interface UnifiedCheckSummaryData {
   hasExplicitFailure: boolean;
 }
 
-export function formatDurationHuman(ms?: number | null): string {
-  if (!ms || ms <= 0) return "";
-  if (ms < 1000) return `${Math.round(ms)} мс`;
-  return `${(ms / 1000).toFixed(1)} с`;
+const durationUnitFormatters = new Map<string, Intl.NumberFormat>();
+
+function getDurationUnitFormatter(locale: Locale, unit: "millisecond" | "second"): Intl.NumberFormat {
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? "en";
+  const key = `${intlTag}:${unit}`;
+  let formatter = durationUnitFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(intlTag, {
+      style: "unit",
+      unit,
+      unitDisplay: "short",
+      ...(unit === "second" ? { minimumFractionDigits: 1, maximumFractionDigits: 1 } : { maximumFractionDigits: 0 }),
+    });
+    durationUnitFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+export function formatDurationHuman(ms?: number | null, locale: Locale = getLocale()): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 1000) return getDurationUnitFormatter(locale, "millisecond").format(Math.round(ms));
+  return getDurationUnitFormatter(locale, "second").format(ms / 1000);
 }
 
 export function splitFilePath(filePath: string): { name: string; dir: string } {

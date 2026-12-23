@@ -29,7 +29,7 @@ import type {
   RunnersResponse,
   Waiting,
 } from "@/api/generated/model";
-import { t } from "@/lib/i18n";
+import { getLocale, INTL_LOCALE_BY_CODE, type Locale, t } from "@/lib/i18n";
 import type { CoordinatorOpenTab } from "./coordinator-events";
 import type { CoordinatorSettingsSection, CoordinatorWorkspaceTab } from "./ui-store";
 
@@ -357,20 +357,56 @@ export function resolveDefaultProfileId(
   return runners[0]?.id ?? "codex";
 }
 
+const idleHourFormatters = new Map<string, Intl.NumberFormat>();
+const HOUR_UNIT_DISPLAY_BY_LOCALE: Partial<Record<Locale, "narrow" | "short">> = {
+  en: "narrow",
+};
+const IDLE_DURATION_OVERRIDES: Partial<Record<Locale, (diffSec: number) => string>> = {
+  ru: (diffSec) => {
+    if (diffSec < 60) return `${diffSec}с`;
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `${mins}м`;
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return remMins > 0 ? `${hours}ч ${remMins}м` : `${hours}ч`;
+  },
+};
+
+function formatIdleHours(hours: number, locale: Locale): string {
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? "en";
+  const unitDisplay = HOUR_UNIT_DISPLAY_BY_LOCALE[locale] ?? "short";
+  const key = `${intlTag}:${unitDisplay}`;
+  let formatter = idleHourFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(intlTag, {
+      style: "unit",
+      unit: "hour",
+      unitDisplay,
+    });
+    idleHourFormatters.set(key, formatter);
+  }
+  return formatter.format(hours);
+}
+
 export function formatIdleDuration(
   isoTimestamp?: string | null,
   nowMs = Date.now(),
+  locale: Locale = getLocale(),
 ): string {
   if (!isoTimestamp) return "";
   const parsed = Date.parse(isoTimestamp);
   if (!Number.isFinite(parsed)) return "";
   const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-  if (diffSec < 60) return `${diffSec}с`;
+  const override = IDLE_DURATION_OVERRIDES[locale];
+  if (override) return override(diffSec);
+  if (diffSec < 60) return t("today.shift.durationS", { seconds: diffSec }, locale);
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}м`;
+  if (mins < 60) return t("today.shift.durationM", { minutes: mins }, locale);
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours}ч ${remMins}м` : `${hours}ч`;
+  return remMins > 0
+    ? t("today.shift.durationHm", { hours, minutes: remMins }, locale)
+    : formatIdleHours(hours, locale);
 }
 
 export type LogLineTone = "error" | "warn" | "info" | "muted" | "default";

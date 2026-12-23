@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { t, useLocale, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   CONTROL_LEVELS, type CoordinatorAutonomyStatus, resolveEffectiveControlLevel,
@@ -137,8 +137,9 @@ function DockDispatchRow(props: {
   onResumeDispatch?: (id: number, req?: ResumeRequest) => Promise<unknown> | void;
 }) {
   const { dispatch, enabled, busyAction, nowMs, logsOpen, initialLogs, onOpenTask } = props;
+  const [locale] = useLocale();
   const statusMeta = getDispatchStatusMeta(dispatch.status);
-  const elapsed = formatIdleDuration(dispatch.started_at || dispatch.created_at, nowMs);
+  const elapsed = formatIdleDuration(dispatch.started_at || dispatch.created_at, nowMs, locale);
   return (
     <div data-dock-dispatch-row={dispatch.id} className="min-w-0">
       <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3 py-2 text-[11.5px]">
@@ -191,7 +192,8 @@ function DockDispatchRow(props: {
 function DockManualRunRow({
   run, nowMs, onOpenTask,
 }: { run: CoordinatorManualRun; nowMs: number; onOpenTask?: (taskCode: string) => void }) {
-  const elapsed = formatIdleDuration(run.started_at, nowMs);
+  const [locale] = useLocale();
+  const elapsed = formatIdleDuration(run.started_at, nowMs, locale);
   return (
     <div data-dock-manual-run={run.run_id} className="flex flex-nowrap items-center justify-between gap-2.5 px-3 py-2 text-[11.5px]">
       <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
