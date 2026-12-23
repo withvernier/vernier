@@ -456,6 +456,25 @@ function MarkdownPreBlock({
   );
 }
 
+const INDENTED_PLAN_FENCE_RE = /^(?: {4,}| *\t)/;
+
+function normalizeIndentedPlanBlocks(
+  raw: string,
+  blocks: ProposalPlanBlockMatch[],
+): { text: string; blocks: ProposalPlanBlockMatch[] } {
+  let out = "", cursor = 0, changed = false;
+  for (const b of blocks) {
+    if (!INDENTED_PLAN_FENCE_RE.test(raw.slice(b.start, b.end))) continue;
+    const sep = b.rawPayload === "" || b.rawPayload.endsWith("\n") ? "" : "\n";
+    out += `${raw.slice(cursor, b.start)}\`\`\`vrn-plan\n${b.rawPayload}${sep}\`\`\``;
+    cursor = b.end;
+    changed = true;
+  }
+  if (!changed) return { text: raw, blocks };
+  const text = out + raw.slice(cursor);
+  return { text, blocks: extractProposalPlanDraft(text).blocks };
+}
+
 interface MarkdownProseProps {
   content: string;
   className?: string;
@@ -474,14 +493,12 @@ export const MarkdownProse = React.memo(function MarkdownProse({
   filePreview,
 }: MarkdownProseProps) {
   const nav = useDeskNav();
-  const cleaned = React.useMemo(
-    () => (stripFrontmatter ? content.replace(FRONTMATTER_RE, "") : content),
-    [content, stripFrontmatter],
-  );
-  const draftBlocks = React.useMemo(
-    () => filePreview ? [] : extractProposalPlanDraft(cleaned).blocks,
-    [cleaned, filePreview],
-  );
+  const { text: cleaned, blocks: draftBlocks } = React.useMemo(() => {
+    const base = stripFrontmatter ? content.replace(FRONTMATTER_RE, "") : content;
+    return filePreview
+      ? { text: base, blocks: [] as ProposalPlanBlockMatch[] }
+      : normalizeIndentedPlanBlocks(base, extractProposalPlanDraft(base).blocks);
+  }, [content, stripFrontmatter, filePreview]);
 
   return (
     <div

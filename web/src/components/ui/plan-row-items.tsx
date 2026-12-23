@@ -62,7 +62,15 @@ function PlanRow({
     row.required_checks && row.required_checks.length > 0,
   );
   const hasMetadata = hasPaths || hasDepends || hasInputs || hasChecks;
-  const hasSource = typeof row.Source === "number" && row.Source !== 0;
+  const sourceValue =
+    typeof row.Source === "number"
+      ? row.Source !== 0
+        ? String(row.Source)
+        : ""
+      : typeof row.Source === "string"
+        ? row.Source.trim()
+        : "";
+  const hasSource = sourceValue !== "" && sourceValue !== "0";
 
   return (
     <div
@@ -116,10 +124,10 @@ function PlanRow({
                 variant="outline"
                 mono
                 data-slot="plan-row-source"
-                title={`Источник #${row.Source}`}
+                title={`Источник #${sourceValue}`}
                 className="px-1.5 py-0 text-[10.5px]"
               >
-                Источник #{row.Source}
+                Источник #{sourceValue}
               </Badge>
             )}
           </div>
