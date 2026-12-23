@@ -174,7 +174,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 			}
 			dec := ledger.EvaluateRot(s.rotConfigForProfile(profileID, model))
 			ad.observeEpisodeRot(dec)
-			if dec.Level == coordinator.RotLevelCompact || dec.Level == coordinator.RotLevelAbort {
+			if !ev.Done && (dec.Level == coordinator.RotLevelCompact || dec.Level == coordinator.RotLevelAbort) {
 				s.handleDispatchRotDecision(ad, ledger, dec)
 			}
 		}
