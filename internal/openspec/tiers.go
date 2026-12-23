@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark/ast"
 )
 
 const (
@@ -85,52 +87,33 @@ func ParseTier(raw string) (string, error) {
 // L1 (overview with title, L0, and section headings, <=1600 runes) from Markdown text.
 func ExtractDeterministicTiers(title, body string) (abstractL0, overviewL1 string) {
 	cleanTitle := strings.TrimSpace(title)
-	lines := stripFrontmatterLines(strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n"))
-	mask := newMarkdownBlockMask(strings.Join(lines, "\n"))
-	headingByLine := make(map[int]string, len(mask.Headings))
-	for _, h := range mask.Headings {
-		headingByLine[h.Line] = h.Text
-	}
+	doc := materialParseMarkdown(body, true)
 
 	var firstPara strings.Builder
 	var headings []string
 	paraDone := false
-	for i, raw := range lines {
-		if i < len(mask.CodeLines) && mask.CodeLines[i] {
-			continue
-		}
-		if h, isHeading := headingByLine[i]; isHeading {
+	for node := doc.root.FirstChild(); node != nil; node = node.NextSibling() {
+		switch n := node.(type) {
+		case *ast.Heading:
 			if firstPara.Len() > 0 {
 				paraDone = true
 			}
+			h := tierInlineText(n, doc.src)
 			if h != "" && !strings.EqualFold(h, cleanTitle) && len(headings) < maxOverviewHeadings {
 				headings = append(headings, h)
 			}
-			continue
-		}
-		line := strings.TrimSpace(raw)
-		if line == "" {
+		case *ast.Paragraph, *ast.List:
+			if paraDone {
+				continue
+			}
+			tierExtractProse(n, doc.src, &firstPara, 0)
 			if firstPara.Len() > 0 {
 				paraDone = true
 			}
-			continue
-		}
-		if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "|") {
-			continue
-		}
-		if paraDone {
-			continue
-		}
-		clean := tierStripListMarker(line)
-		if clean == "" {
-			continue
-		}
-		if firstPara.Len() > 0 {
-			firstPara.WriteByte(' ')
-		}
-		firstPara.WriteString(clean)
-		if utf8.RuneCountInString(firstPara.String()) >= 220 {
-			paraDone = true
+		default:
+			if firstPara.Len() > 0 {
+				paraDone = true
+			}
 		}
 	}
 
@@ -165,18 +148,53 @@ func ExtractDeterministicTiers(title, body string) (abstractL0, overviewL1 strin
 	return abstractL0, overviewL1
 }
 
-func tierStripListMarker(line string) string {
-	s := strings.TrimSpace(line)
-	for {
-		if s == "-" || s == "*" {
-			return ""
-		}
-		if len(s) >= 2 && (s[0] == '-' || s[0] == '*') && (s[1] == ' ' || s[1] == '\t') {
-			s = strings.TrimSpace(s[2:])
-			continue
-		}
-		return s
+func tierExtractProse(node ast.Node, src []byte, out *strings.Builder, depth int) {
+	if depth > 16 || utf8.RuneCountInString(out.String()) >= 220 {
+		return
 	}
+	switch n := node.(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+		clean := tierInlineText(n, src)
+		if clean == "" {
+			return
+		}
+		if out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(clean)
+	case *ast.List:
+		for item := n.FirstChild(); item != nil && utf8.RuneCountInString(out.String()) < 220; item = item.NextSibling() {
+			for child := item.FirstChild(); child != nil && utf8.RuneCountInString(out.String()) < 220; child = child.NextSibling() {
+				tierExtractProse(child, src, out, depth+1)
+			}
+		}
+	}
+}
+
+func tierInlineText(node ast.Node, src []byte) string {
+	var b strings.Builder
+	_ = ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch v := n.(type) {
+		case *ast.Text:
+			b.Write(v.Segment.Value(src))
+			if v.SoftLineBreak() || v.HardLineBreak() {
+				b.WriteByte(' ')
+			}
+		case *ast.String:
+			b.Write(v.Value)
+		case *ast.AutoLink:
+			b.Write(v.Label(src))
+			return ast.WalkSkipChildren, nil
+		case *ast.RawHTML:
+			b.WriteByte(' ')
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 func tierPreserveIndentedBody(s string) string {
@@ -192,23 +210,6 @@ func tierPreserveIndentedBody(s string) string {
 		s = s[idx+1:]
 	}
 	return s
-}
-
-func stripFrontmatterLines(lines []string) []string {
-	start := 0
-	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
-		start++
-	}
-	if start >= len(lines) || strings.TrimSpace(lines[start]) != "---" {
-		return lines
-	}
-	for i := start + 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "---" || trimmed == "..." {
-			return lines[i+1:]
-		}
-	}
-	return lines
 }
 
 // ClassifyFreshness classifies a timestamp relative to now:
