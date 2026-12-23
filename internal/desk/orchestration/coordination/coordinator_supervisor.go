@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -188,6 +189,13 @@ func (s *DeskCoordinatorSupervisor) withDB(fn func(context.Context, *dbgen.Queri
 	fn(dbCtx, dbgen.New(s.app.DB))
 }
 
+func (s *DeskCoordinatorSupervisor) recordLaunchBreakerFailure(err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	s.breaker.RecordFailure(err)
+}
+
 // StartDispatch prepares an isolated worktree and starts a supervised agent.
 func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d CoordinatorDispatch, profile coordinator.RunnerProfile) error {
 	launch, err := s.PrepareDispatchLaunch(ctx, d, profile)
@@ -197,13 +205,17 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
 	wtPath, branch, baseSHA, err := CoordinatorWorktrees().Create(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
 	if err != nil {
-		s.breaker.RecordFailure(err)
+		// Worktree Git diagnostics can lose the context error. Filesystem errors retain their cause.
+		var pathErr *os.PathError
+		if ctx.Err() == nil || errors.As(err, &pathErr) {
+			s.recordLaunchBreakerFailure(err)
+		}
 		return err
 	}
 	if expectedSHA := strings.TrimSpace(d.StackBaseSHA); expectedSHA != "" && baseSHA != expectedSHA {
 		deskruntime.CleanupRunnerWorktreeContext(ctx, launch.repo.Path, wtPath, branch)
 		err = fmt.Errorf("фактическая база worktree (%.7s) не совпадает с подтверждённой принятой основой (%.7s)", baseSHA, expectedSHA)
-		s.breaker.RecordFailure(err)
+		s.recordLaunchBreakerFailure(err)
 		return err
 	}
 	if deskruntime.PathsTouchWebUI(d.Paths) {
@@ -311,7 +323,7 @@ func (s *DeskCoordinatorSupervisor) PrepareDispatchLaunch(ctx context.Context, d
 	}
 	binPath, err := s.resolveBinary(binary)
 	if err != nil {
-		s.breaker.RecordFailure(err)
+		s.recordLaunchBreakerFailure(err)
 		return zero, err
 	}
 	return preparedDispatchLaunch{
@@ -343,7 +355,7 @@ func (s *DeskCoordinatorSupervisor) RegisterAndLaunchDispatch(
 	if err != nil {
 		cleanupWorktree()
 		if !errors.Is(err, deskkit.Stale) && !coord.IsStartWorkRunPathConflict(err) {
-			s.breaker.RecordFailure(err)
+			s.recordLaunchBreakerFailure(err)
 		}
 		return err
 	}
@@ -368,7 +380,7 @@ func (s *DeskCoordinatorSupervisor) RegisterAndLaunchDispatch(
 	if err != nil {
 		logStream.Close()
 		rollback()
-		s.breaker.RecordFailure(err)
+		s.recordLaunchBreakerFailure(err)
 		return err
 	}
 	ad.resumeMeta = resumeMeta
