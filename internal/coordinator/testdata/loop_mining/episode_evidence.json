@@ -1,0 +1,38 @@
+[
+  {
+    "schema_version": 1,
+    "coverage": "partial_no_reads",
+    "total_steps": 300,
+    "test_runs": 99,
+    "test_runs_passed": 45,
+    "test_runs_failed": 54,
+    "edits_after_last_test": 90,
+    "phases": [{"phase":"edit","start_step":1,"end_step":299,"tool_calls":299}],
+    "read_files": ["/anon/private-source.go"],
+    "blind_edit_files": ["/anon/private-blind.go"],
+    "abandoned_edits": [{"kind":"deleted_new","path":"/anon/private-abandoned.go","write_ops":5}],
+    "turning_points": [
+      {"id":"private-id-1","step":5,"kind":"hook_deny","code":"path_outside_scope","repeat":3,"summary":"private-summary","paths":["/anon/private-source.go"]},
+      {"id":"private-id-2","step":6,"kind":"test_fail","failure":{"failure_kind":"assertion","failed_tests":["TestPrivateCase"],"packages":["private-package"],"error_anchor":"private-output-episode"}}
+    ],
+    "test_arcs": [{"fail_tp":"private-id-2","pass_tp":"private-id-missing","status":"resolved","pivot_kind":"focus_shift","failure":{"failure_kind":"assertion"},"attempts":54}]
+  },
+  {
+    "schema_version": 1,
+    "coverage": "full",
+    "truncated": true,
+    "turning_points": [
+      {"id":"private-id-3","step":5,"kind":"hook_deny","code":"path_outside_scope","repeat":2},
+      {"id":"private-id-4","step":6,"kind":"test_fail","failure":{"failure_kind":"assertion"}}
+    ],
+    "test_arcs": [{"fail_tp":"private-id-missing","status":"resolved","pivot_kind":"focus_shift","failure":{"failure_kind":"assertion"},"attempts":10}]
+  },
+  {
+    "schema_version": 1,
+    "coverage": "partial_no_reads",
+    "total_steps": 9000,
+    "test_runs_failed": 8000,
+    "phases": [{"phase":"verify","start_step":1,"end_step":9000,"tool_calls":9000}],
+    "abandoned_edits": [{"kind":"deleted_new","path":"private-abandoned","write_ops":500}]
+  }
+]

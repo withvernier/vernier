@@ -1,0 +1,27 @@
+{"type":"item.completed","item":{"id":"r1","type":"mcp_tool_call","name":"read_file","arguments":{"path":"/anon/codex-private.go"}}}
+{"type":"item.completed","item":{"id":"r2","type":"mcp_tool_call","name":"read_file","arguments":{"path":"/anon/codex-private.go"}}}
+{"type":"item.completed","item":{"id":"w1","type":"file_change","changes":[{"path":"/anon/codex-private.go"}]}}
+{"type":"item.started","item":{"id":"t1","type":"command_execution","command":"go test ./codex-private"}}
+{"type":"item.completed","item":{"id":"t1","type":"command_execution","command":"go test ./codex-private","exit_code":1,"aggregated_output":"--- FAIL: TestPrivateCase (0.01s)\nprivate-output-codex"}}
+{"type":"item.completed","item":{"id":"t1","type":"command_execution","exit_code":1}}
+{"type":"item.completed","item":{"id":"w2","type":"file_change","changes":[{"path":"/anon/codex-private.go"}]}}
+{"type":"item.completed","item":{"id":"t2","type":"command_execution","command":"go test ./codex-private","exit_code":1,"aggregated_output":"--- FAIL: TestPrivateCase (0.01s)"}}
+{"type":"item.completed","item":{"id":"d1","type":"tool_call","name":"write","status":"failed","error":"path_outside_scope: /anon/codex-private.go"}}
+
+{"type":"assistant","message":{"content":[{"type":"text","text":"private-prompt-claude"},{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/anon/claude-private.go"}},{"type":"tool_use","id":"r2","name":"Read","input":{"file_path":"/anon/claude-private.go"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r2","content":"private-output-claude"},{"type":"tool_result","tool_use_id":"r1","content":"private-output-claude"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"Edit","input":{"file_path":"/anon/claude-private.go"}},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./claude-private"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"--- FAIL: TestPrivateCase (0.01s)\nprivate-output-claude"}]},{"type":"tool_result","tool_use_id":"w1","content":"private-output-claude"}]}}
+
+{"agent":"unrelated-agent-label","step_update":{"step_type":"tool","step_index":1,"tool_name":"write_to_file","status":"DONE","tool_info":{"parameters":{"TargetFile":"/anon/agy-private.go"}}}}
+{"agent":"unrelated-agent-label","type":"step_update","step_type":"tool","step_index":2,"tool_name":"run_command","status":"ACTIVE","tool_info":{"parameters":{"CommandLine":"go test ./agy-private"}}}
+{"agent":"unrelated-agent-label","step_update":{"step_type":"tool","step_index":2,"tool_name":"run_command","status":"FAILED","tool_info":{"exit_code":1,"output":"--- FAIL: TestPrivateCase (0.01s)\nprivate-output-agy"}}}
+{"step_update":
+
+[out] {"sessionUpdate":"tool_call","toolCallId":"w1","kind":"edit","status":"completed","locations":[{"path":"/anon/acp-private.go"}]}
+[out] {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"private-session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"execute","status":"in_progress","rawInput":{"command":"go test ./acp-private"}}}}
+[out] {"sessionId":"private-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":{"exitCode":1},"content":[{"type":"content","content":{"type":"text","text":"--- FAIL: TestPrivateCase (0.01s)\nprivate-output-acp"}}]}}
+[err] [acp:gatekeeper] decision=reject_once reason=path_outside_scope tool=edit call=d1 paths=/anon/acp-private.go cmd="private-command-acp"
+[out] {"sessionUpdate":"tool_call_update","toolCallId":"d1","status":"rejected"}
+[err] private-output-dispatch
+[coordinator] log file size limit reached; further output truncated
