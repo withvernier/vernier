@@ -165,6 +165,21 @@ test("retains task routing, discussion ordering and the addressed draft", () => 
   expect(draft).toContain("Черновик\nответа");
 });
 
+const branchlessTask = {
+  id: "t-1",
+  number: 1,
+  title: "Задача без ветки",
+  kind: "work",
+  state: "open",
+};
+const workSnapshot = {
+  project: "app",
+  repos: {},
+  scope: "project",
+  unblocks: {},
+  merges: [],
+};
+
 test("renders honest empty, error, filtered, and quiet-day stream states with real targetBranch", () => {
   const baseProps = {
     sheets: [{ id: "stream:root", kind: "stream" as const }],
@@ -274,25 +289,38 @@ test("renders honest empty, error, filtered, and quiet-day stream states with re
   expect(diffDesc.summary).not.toContain("main");
 
   const mapped = mapSnapshotToLiveItems({
-    project: "app",
-    repos: {},
-    scope: "project",
-    unblocks: {},
+    ...workSnapshot,
+    data: { rev: 10, tasks: [branchlessTask] },
+  });
+  expect(mapped.tasks[0]?.branch).toBe("");
+  expect(mapped.reviews).toEqual([]);
+});
+
+test("keeps the review branch empty when history has no checkout branch", () => {
+  const mapped = mapSnapshotToLiveItems({
+    ...workSnapshot,
     data: {
-      rev: 10,
+      rev: 11,
       tasks: [
         {
-          id: "t-1",
-          number: 1,
-          title: "Задача без ветки",
-          kind: "work",
-          state: "open",
+          ...branchlessTask,
+          history: [
+            {
+              id: 2,
+              plan: 1,
+              key: "R1",
+              body: "Review evidence",
+              ref: "a".repeat(40),
+              at: time,
+              decision: "approve",
+              reason: "",
+            },
+          ],
         },
       ],
     },
-    merges: [],
   });
-  expect(mapped.tasks[0]?.branch).toBe("");
+  expect(mapped.reviews.map((review) => review.requestId)).toEqual([2]);
   expect(mapped.reviews[0]?.branch).toBe("");
 });
 
