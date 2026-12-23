@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/ops"
 	"vernier/internal/hook"
 )
 
@@ -128,6 +131,68 @@ func resolveHookWorkDir(dirFlag, evWorkDir string) string {
 	return workDir
 }
 
+func needsHookResolution(c deskclient.Client, workDir string) bool {
+	if workDir == "" || c.ConfigErr != nil || c.IsRemote() || deskclient.HasExplicitPortFlag(os.Args[1:]) {
+		return false
+	}
+	if port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("VRN_PORT"))); err == nil && deskclient.ValidPort(port) {
+		return false
+	}
+	cwd, err := os.Getwd()
+	if err == nil && cwd == workDir {
+		return false
+	}
+	if c.AutoPort {
+		return true
+	}
+	// The root CLI can pass a non-default .vernier/port to LocalWithActor,
+	// which otherwise looks exactly like an explicitly pinned port.
+	if c.BaseURL == "" || c.ProjectID != "" {
+		return false
+	}
+	port := ops.ResolveProjectPort(cwd, deskclient.DefaultPort, false)
+	return port != deskclient.DefaultPort && c.EffectiveOrigin() == deskclient.LocalBaseURL(port)
+}
+
+// The standard local transport derives its expected hash from os.Getwd().
+// Keep the same isolation check scoped to the event, without changing process cwd.
+type hookRepoTransport struct {
+	*http.Transport
+	expectedHash string
+}
+
+func (tr hookRepoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := tr.Transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	hash := strings.TrimSpace(res.Header.Get(deskclient.HeaderRepoHash))
+	if hash != "" && !strings.EqualFold(hash, tr.expectedHash) {
+		_ = res.Body.Close()
+		return nil, fmt.Errorf("%w: %s serves a different repository than the hook working directory", deskclient.ErrProjectIsolationMismatch, req.URL.Host)
+	}
+	return res, nil
+}
+
+func resolveHookClient(workDir, actor string) (deskclient.Client, error) {
+	c, err := deskclient.ResolveClient(deskclient.TargetOptions{CWD: workDir, Actor: actor})
+	if err != nil || c.IsRemote() {
+		return c, err
+	}
+	// Client retries resolve against the process cwd. Do not let a failed
+	// event request fall back to another workspace's Desk.
+	c.AutoPort = false
+	if root, ok := deskclient.CanonicalGitRepoRoot(workDir); ok {
+		tr, err := deskclient.BuildHTTPTransport(c.CACert)
+		if err != nil {
+			c.Close()
+			return deskclient.Client{}, err
+		}
+		c.HTTP.Transport = hookRepoTransport{tr, deskclient.RepoRootHash(root)}
+	}
+	return c, nil
+}
+
 func initHookTrackers(harness hook.Harness, workDir, sessionKey, coeditState, trajectoryState string) (*hook.CoEditTracker, *hook.TrajectoryTracker) {
 	stateFile := coeditState
 	if stateFile == "" && workDir != "" {
@@ -193,6 +258,13 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 
 	workDir := resolveHookWorkDir(opts.dir, ev.WorkDir)
 	ev.WorkDir = workDir
+	if needsHookResolution(c, workDir) {
+		c, err = resolveHookClient(workDir, c.Actor)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+	}
 
 	explicitBinding := opts.task != "" || opts.run > 0 || opts.part != ""
 	var initialBinding *RunBinding

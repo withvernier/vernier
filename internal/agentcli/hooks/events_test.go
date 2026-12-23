@@ -1,13 +1,16 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"vernier/internal/agentcli/deskclient"
@@ -17,6 +20,7 @@ import (
 
 type subdirPreToolMock struct {
 	mu           sync.Mutex
+	repoHash     string
 	allowedPaths []string
 	lastPaths    []string
 }
@@ -26,6 +30,9 @@ func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
+		if state.repoHash != "" {
+			w.Header().Set(deskclient.HeaderRepoHash, state.repoHash)
+		}
 		switch r.URL.Path {
 		case "/api/hook/binding":
 			item := map[string]any{
@@ -62,6 +69,127 @@ func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func hookDeskPort(t *testing.T, srv *httptest.Server) int {
+	t.Helper()
+	port, err := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func TestHookCmdRoutesBindingAndWriteByEventWorkDir(t *testing.T) {
+	workspace, _ := initHookGitWorktree(t)
+	repo, _ := initHookGitWorktree(t)
+	t.Chdir(workspace)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	for _, key := range []string{"VRN_PORT", "VRN_SERVER_URL", "VRN_PROJECT", "VRN_REPO", "VRN_PROFILE"} {
+		t.Setenv(key, "")
+	}
+	ports := filepath.Join(t.TempDir(), "ports")
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", ports)
+	if err := os.Mkdir(ports, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var workspaceRequests atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workspaceRequests.Add(1)
+		http.Error(w, "wrong desk", http.StatusForbidden)
+	}))
+	defer other.Close()
+	cwdPort := hookDeskPort(t, other)
+	if err := os.Mkdir(filepath.Join(workspace, ".vernier"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".vernier", "port"), []byte(strconv.Itoa(cwdPort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := &subdirPreToolMock{repoHash: deskclient.RepoRootHash(repo), allowedPaths: []string{"app.go"}}
+	target := newSubdirPreToolServer(t, repo, state)
+	rec := deskclient.RuntimePortRecord{
+		Repo: repo, RepoHash: state.repoHash, Port: hookDeskPort(t, target), PID: os.Getpid(),
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ports, rec.RepoHash[:16]+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		port     int
+		dir      string
+		mismatch bool
+	}{
+		{"auto", deskclient.DefaultPort, "", false},
+		{"preselected cwd port", cwdPort, "", false},
+		{"dir overrides event", deskclient.DefaultPort, repo, false},
+		{"wrong repository", deskclient.DefaultPort, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspaceRequests.Store(0)
+			state.mu.Lock()
+			state.lastPaths = nil
+			state.repoHash = rec.RepoHash
+			if tc.mismatch {
+				state.repoHash = deskclient.RepoRootHash(workspace)
+			}
+			state.mu.Unlock()
+			c := deskclient.Local(tc.port)
+			defer c.Close()
+			if c.Origin != other.URL {
+				t.Fatalf("initial desk = %s, want %s", c.Origin, other.URL)
+			}
+			args := []string{"-harness", "agy", "-event", "pre_tool", "-task", "VRN-55"}
+			eventDir := repo
+			if tc.dir != "" {
+				args = append(args, "-dir", tc.dir)
+				eventDir = workspace
+			}
+			input := `{"cwd":` + strconv.Quote(eventDir) + `,"toolName":"edit_file","toolInput":{"Path":"app.go"}}`
+			var out bytes.Buffer
+			if err := Cmd(t.Context(), c, args, strings.NewReader(input), &out); err != nil {
+				t.Fatal(err)
+			}
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			if n := workspaceRequests.Load(); n != 0 {
+				t.Fatalf("sent %d requests to the workspace Desk", n)
+			}
+			if tc.mismatch {
+				if len(state.lastPaths) != 0 || !strings.Contains(out.String(), `"decision":"deny"`) || !strings.Contains(out.String(), deskclient.ErrProjectIsolationMismatch.Error()) {
+					t.Fatalf("wrong hash: paths=%v, result=%s", state.lastPaths, out.String())
+				}
+			} else if len(state.lastPaths) != 1 || !strings.Contains(out.String(), `"decision":"allow"`) {
+				t.Fatalf("target paths=%v, result=%s", state.lastPaths, out.String())
+			}
+		})
+	}
+}
+
+func TestHookKeepsRemoteAndPinnedTargets(t *testing.T) {
+	t.Chdir(t.TempDir())
+	eventDir := t.TempDir()
+	t.Setenv("VRN_PORT", "")
+	origin := deskclient.LocalBaseURL(18998)
+	c := deskclient.Client{Origin: origin, BaseURL: origin}
+	if needsHookResolution(c, eventDir) {
+		t.Fatal("explicit client was treated as automatic")
+	}
+	c.AutoPort = true
+	c.Remote = true
+	if needsHookResolution(c, eventDir) {
+		t.Fatal("remote client on a loopback tunnel was treated as local")
+	}
+	c.Remote = false
+	t.Setenv("VRN_PORT", "18998")
+	if needsHookResolution(c, eventDir) {
+		t.Fatal("VRN_PORT must take priority over the event directory")
+	}
 }
 
 func TestPreToolCheckSubdirWorkDirPreservesCwdForShellAndWriteTools(t *testing.T) {
