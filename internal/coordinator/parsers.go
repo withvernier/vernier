@@ -65,6 +65,8 @@ type ToolEvent struct {
 	Denied        bool               `json:"denied,omitempty"`
 	DenyCode      string             `json:"deny_code,omitempty"`
 	FailureDigest *TestFailureDigest `json:"failure_digest,omitempty"`
+	Failure       *ToolFailure       `json:"failure,omitempty"`
+	Loop          *ToolLoop          `json:"loop,omitempty"`
 }
 
 // ParsedEvent is a normalized event extracted from a single stdout/stderr line.

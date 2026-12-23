@@ -1,0 +1,37 @@
+{"case":"test-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"execute","title":"Run tests","rawInput":{"command":"go test ./pkg"}},"event":"tool_start"}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"execute","title":"Run tests","rawInput":{"command":"go test ./pkg"}}}
+{"case":"test-loop","permission":{"toolCallId":"t1","kind":"execute","rawInput":{"command":"go test ./pkg"}},"option":"allow","event":"progress"}
+{"case":"test-loop","permission":{"toolCallId":"t1","kind":"execute","status":"in_progress","rawInput":{"command":"go test ./pkg"}},"option":"allow"}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"in_progress","rawInput":{"cwd":"pkg"}},"event":"progress"}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":{"exitCode":1},"content":[{"type":"content","content":{"type":"text","text":"--- FAIL: TestPrompt (0.01s)\nFAIL"}}]},"event":"tool_end","command":"go test ./pkg","failure":"TestPrompt","exit":1}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":{"exitCode":1,"stderr":"--- FAIL: TestPrompt (0.01s)"}}}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"execute","rawInput":{"command":"go test ./pkg"}}}
+{"case":"test-loop","permission":{"toolCallId":"t2","kind":"execute","rawInput":{"command":"go test ./pkg","cwd":"./pkg"}},"option":"allow","event":"progress"}
+{"case":"test-loop","update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"failed","rawOutput":{"exit_code":1,"stderr":"--- FAIL: TestPrompt (0.02s)"}},"event":"tool_end","command":"go test ./pkg","failure":"TestPrompt","exit":1,"pattern":"test_flake_loop","remediation":"diagnose_test_failure"}
+{"case":"progress","permission":{"toolCallId":"t1","kind":"execute","rawInput":{"command":"go test ./pkg"}},"option":"allow","event":"progress"}
+{"case":"progress","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":{"output":"--- FAIL: TestPrompt"}},"event":"tool_end","failure":"TestPrompt"}
+{"case":"progress","update":{"sessionUpdate":"tool_call","toolCallId":"e1","kind":"edit","locations":[{"path":"pkg/task.go"}]},"event":"tool_start","path":"pkg/task.go"}
+{"case":"progress","permission":{"toolCallId":"e1","kind":"edit","rawInput":{"path":"pkg/task.go"}},"option":"allow","event":"progress"}
+{"case":"progress","update":{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"},"event":"tool_end","path":"pkg/task.go"}
+{"case":"progress","permission":{"toolCallId":"t2","kind":"execute","rawInput":{"command":"go test ./pkg"}},"option":"allow","event":"progress"}
+{"case":"progress","update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed","rawOutput":{"exitCode":0}},"event":"tool_end","command":"go test ./pkg","exit":0}
+{"case":"progress","permission":{"toolCallId":"t3","kind":"execute","rawInput":{"command":"go test ./pkg"}},"option":"allow","event":"progress"}
+{"case":"progress","update":{"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"failed","title":"--- FAIL: TestPrompt","rawOutput":{"exitCode":1},"content":[{"type":"terminal","terminalId":"terminal-1"}]},"event":"tool_end","command":"go test ./pkg","exit":1}
+{"case":"progress","update":{"sessionUpdate":"tool_call","toolCallId":"t4","kind":"execute","rawInput":{"command":"go test ./pkg"}},"event":"tool_start"}
+{"case":"progress","update":{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"failed","rawOutput":{"output":"--- FAIL: TestPrompt"}},"event":"tool_end","failure":"TestPrompt"}
+{"case":"scope","permission":{"toolCallId":"w1","kind":"write","rawInput":{"path":"outside.go"}},"option":"reject","event":"tool_end","denial":"path_outside_scope"}
+{"case":"scope","permission":{"toolCallId":"w1","kind":"write","rawInput":{"path":"outside.go"}},"option":"reject"}
+{"case":"scope","update":{"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"rejected"}}
+{"case":"scope","permission":{"toolCallId":"w2","kind":"write","rawInput":{"path":"outside.go"}},"option":"reject","event":"tool_end","denial":"path_outside_scope","pattern":"scope_bounce","remediation":"stay_in_scope"}
+{"case":"scope","update":{"sessionUpdate":"tool_call_update","toolCallId":"w2","status":"failed"}}
+{"case":"read-loop","update":{"sessionUpdate":"tool_call","toolCallId":"r1","kind":"read","status":"completed","locations":[{"path":"a.go","line":2}]},"event":"tool_end"}
+{"case":"read-loop","update":{"sessionUpdate":"tool_call","toolCallId":"r2","kind":"read","status":"completed","locations":[{"path":"b.go","line":4}]},"event":"tool_end"}
+{"case":"read-loop","update":{"sessionUpdate":"tool_call","toolCallId":"r3","kind":"read","status":"completed","locations":[{"path":"a.go","line":2}]},"event":"tool_end"}
+{"case":"read-loop","update":{"sessionUpdate":"tool_call","toolCallId":"r4","kind":"read","status":"completed","locations":[{"path":"b.go","line":4}]},"event":"tool_end","pattern":"read_loop","remediation":"change_read_strategy"}
+{"case":"environment","update":{"sessionUpdate":"tool_call","toolCallId":"c1","status":"failed","kind":"execute","rawInput":{"command":"go version"},"rawOutput":{"error":{"code":"command_not_found"}}},"event":"tool_end"}
+{"case":"environment","update":{"sessionUpdate":"tool_call","toolCallId":"c2","status":"failed","kind":"execute","rawInput":{"command":"go version"},"rawOutput":{"error":{"code":"command_not_found"}}},"event":"tool_end","pattern":"env_blocked_loop","remediation":"repair_environment"}
+{"case":"edit-breaks-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t1","status":"failed","kind":"execute","rawInput":{"command":"go test ./pkg"},"rawOutput":{"stderr":"--- FAIL: TestPrompt"}},"event":"tool_end","failure":"TestPrompt"}
+{"case":"edit-breaks-loop","update":{"sessionUpdate":"tool_call","toolCallId":"e1","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"pkg/task.go","oldText":"old","newText":"new"}]},"event":"tool_start","path":"pkg/task.go"}
+{"case":"edit-breaks-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t2","status":"failed","kind":"execute","rawInput":{"command":"go test ./pkg"},"rawOutput":{"stderr":"--- FAIL: TestPrompt"}},"event":"tool_end","failure":"TestPrompt"}
+{"case":"edit-breaks-loop","update":{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"},"event":"tool_end","path":"pkg/task.go"}
+{"case":"edit-breaks-loop","update":{"sessionUpdate":"tool_call","toolCallId":"t3","status":"failed","kind":"execute","rawInput":{"command":"go test ./pkg"},"rawOutput":{"stderr":"--- FAIL: TestPrompt"}},"event":"tool_end","failure":"TestPrompt","pattern":"test_flake_loop","remediation":"diagnose_test_failure"}

@@ -48,15 +48,9 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 		pgid = resolved
 	}
 
+	evidence := newACPCallEvidence(opts)
 	policy := acp.DefaultGatekeeperPolicy(opts.WorkDir, opts.AllowedPaths...)
-	policy.OnDecision = func(entry acp.AuditEntry) {
-		if opts.OnRawLine != nil {
-			opts.OnRawLine(StreamStderr, formatACPGatekeeperDecision(entry))
-		}
-		if opts.OnEvent != nil {
-			opts.OnEvent(gatekeeperDecisionEvent(entry))
-		}
-	}
+	policy.OnDecision = evidence.onDecision
 	gk := acp.NewGatekeeper(policy)
 	runCtx, cancel := context.WithCancel(parentCtx)
 	mp := &ManagedProcess{
@@ -64,8 +58,8 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 		startedAt: time.Now().UTC(), grace: grace, acpGatekeeper: gk, done: make(chan struct{}),
 	}
 	mp.acpClient = acp.NewClient(
-		stdoutPipe, stdinPipe, acp.WithGatekeeper(gk),
-		acp.WithOnUpdate(func(upd acp.SessionUpdate) { handleACPUpdate(upd, opts.OnRawLine, opts.OnEvent) }),
+		stdoutPipe, stdinPipe, acp.WithOnPermission(evidence.permissionHandler(gk)),
+		acp.WithOnUpdate(evidence.onUpdate),
 		acp.WithOnReadError(func(readErr error) {
 			if readErr != nil && opts.OnRawLine != nil && !mp.isACPClosing() {
 				opts.OnRawLine(StreamStderr, "[acp:transport] "+readErr.Error())
@@ -321,33 +315,34 @@ func resolveACPExit(protoErr, waitErr error) (error, int) {
 	return waitErr, exitCode
 }
 
-func handleACPUpdate(upd acp.SessionUpdate, onRawLine func(StreamKind, string), onEvent func(ParsedEvent)) {
+func (e *acpCallEvidence) onUpdate(upd acp.SessionUpdate) {
 	rawLine := string(bytes.TrimSpace(upd.Update))
 	if rawLine == "" {
 		if encoded, err := json.Marshal(upd); err == nil {
 			rawLine = string(encoded)
 		}
 	}
-	if onRawLine != nil && rawLine != "" {
-		onRawLine(StreamStdout, rawLine)
-	}
-	if onEvent == nil {
-		return
+	if e.onRawLine != nil && rawLine != "" {
+		e.onRawLine(StreamStdout, rawLine)
 	}
 	ev := ParsedEvent{
 		Timestamp: time.Now().UTC(), Stream: StreamStdout, Kind: EventProgress,
 		SessionID: strings.TrimSpace(upd.SessionID), RawLine: rawLine,
 	}
-	detail, err := upd.DecodeDetail()
-	if err != nil {
+	// ACP message updates carry one content block. Tool updates carry a list
+	// of content, diff, and terminal blocks in the same field.
+	var detail struct {
+		acp.SessionUpdateDetail
+		Content json.RawMessage `json:"content"`
+	}
+	if len(upd.Update) != 0 && json.Unmarshal(upd.Update, &detail) != nil {
 		ev.Summary = truncateSummary(rawLine)
-		onEvent(ev)
+		e.emit(ev)
 		return
 	}
-	text := ""
-	if detail.Content != nil {
-		text = detail.Content.Text
-	}
+	var content acp.ContentBlock
+	_ = json.Unmarshal(detail.Content, &content)
+	text := content.Text
 	switch strings.ToLower(strings.TrimSpace(detail.SessionUpdate)) {
 	case "agent_message_chunk":
 		ev.Kind, ev.Delta, ev.Summary = EventDelta, text, truncateSummary(strings.TrimSpace(text))
@@ -355,24 +350,14 @@ func handleACPUpdate(upd acp.SessionUpdate, onRawLine func(StreamKind, string), 
 		ev.Kind, ev.Delta, ev.Summary = EventText, text, truncateSummary(strings.TrimSpace(text))
 	case "agent_thought_chunk", "agent_thought":
 		ev.Kind, ev.Delta, ev.Summary = EventThinking, text, truncateSummary(strings.TrimSpace(text))
-	case "tool_call":
-		ev.Kind, ev.ToolName = EventToolStart, firstNonEmpty(detail.Kind, detail.Title, "tool")
-		ev.Tool = buildACPToolEvent(detail, "")
-		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, detail.Kind, detail.ToolCallID, "tool_call"))
-	case "tool_call_update":
-		ev.ToolName = firstNonEmpty(detail.Kind, detail.Title, "tool")
-		status := strings.ToLower(strings.TrimSpace(detail.Status))
-		if slices.Contains([]string{"completed", "done", "success"}, status) {
-			ev.Kind = EventToolEnd
-		} else if slices.Contains([]string{"failed", "error", "cancelled", "rejected"}, status) {
-			ev.Kind, ev.IsError = EventToolEnd, true
+	case "tool_call", "tool_call_update":
+		if !e.observeUpdate(&ev, detail.SessionUpdateDetail, upd.Update) {
+			return
 		}
-		ev.Tool = buildACPToolEvent(detail, status)
-		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, status, detail.Kind, detail.ToolCallID, "tool_call_update"))
 	default:
 		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, detail.Status, detail.SessionUpdate, "session_update"))
 	}
-	onEvent(ev)
+	e.emit(ev)
 }
 
 func gatekeeperDecisionEvent(entry acp.AuditEntry) ParsedEvent {
@@ -387,7 +372,7 @@ func gatekeeperDecisionEvent(entry acp.AuditEntry) ParsedEvent {
 		kind = EventToolEnd
 		denyCode = entry.Reason
 	}
-	return ParsedEvent{
+	ev := ParsedEvent{
 		Timestamp: ts,
 		Stream:    StreamStderr,
 		Kind:      kind,
@@ -396,8 +381,8 @@ func gatekeeperDecisionEvent(entry acp.AuditEntry) ParsedEvent {
 		Summary:   formatACPGatekeeperDecision(entry),
 		IsError:   !entry.Allowed,
 		Tool: &ToolEvent{
-			CallID:   entry.ToolCallID,
-			Action:   normalizeToolAction(entry.ToolKind),
+			CallID:   strings.TrimSpace(entry.ToolCallID),
+			Action:   acpToolAction(entry.ToolKind),
 			ToolName: toolName,
 			Paths:    slices.Clone(entry.Paths),
 			Command:  entry.Command,
@@ -405,11 +390,15 @@ func gatekeeperDecisionEvent(entry acp.AuditEntry) ParsedEvent {
 			DenyCode: denyCode,
 		},
 	}
+	if entry.LoopDetected {
+		ev.Tool.Loop = &ToolLoop{Detected: true, Reason: firstNonEmpty(string(entry.LoopPattern), loopDetectedCode)}
+	}
+	return ev
 }
 
 func buildACPToolEvent(detail acp.SessionUpdateDetail, status string) *ToolEvent {
 	toolName := firstNonEmpty(detail.Kind, detail.Title, "tool")
-	action := normalizeToolAction(firstNonEmpty(detail.Kind, detail.Title))
+	action := acpToolAction(firstNonEmpty(detail.Kind, detail.Title))
 	te := &ToolEvent{
 		CallID:   detail.ToolCallID,
 		Action:   action,
@@ -422,6 +411,17 @@ func buildACPToolEvent(detail acp.SessionUpdateDetail, status string) *ToolEvent
 		te.DenyCode = "rejected"
 	}
 	return te
+}
+
+func acpToolAction(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "run":
+		return "exec"
+	case "remove", "rename":
+		return "write"
+	default:
+		return normalizeToolAction(kind)
+	}
 }
 
 func formatACPGatekeeperDecision(entry acp.AuditEntry) string {
@@ -437,6 +437,9 @@ func formatACPGatekeeperDecision(entry acp.AuditEntry) string {
 	}
 	if entry.LoopDetected {
 		parts = append(parts, "loop=true")
+	}
+	if entry.LoopPattern != "" {
+		parts = append(parts, "loop_pattern="+string(entry.LoopPattern), "remediation_code="+string(entry.RemediationCode))
 	}
 	return strings.Join(parts, " ")
 }
