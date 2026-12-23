@@ -118,6 +118,12 @@ var (
 		"POST /api/agent/research/search": aclOperatorAgent,
 		"GET /api/agent/research/paper/":  {prefix: true, roles: aclOperatorAgent.roles},
 
+		// Managed RAG ingest routes.
+		"POST /api/rag/ingest/docs":            aclOperatorAdmin,
+		"POST /api/rag/ingest/docs/{key}/sync": aclOperatorAdmin,
+		"POST /api/rag/ingest/packages":        aclOperatorAdmin,
+		"POST /api/rag/ingest/folder":          aclOperatorAdmin,
+
 		// Pull request preview, publish, sync, and remote API.
 		"GET /api/pr/preview":                 aclOperatorMaintainer,
 		"POST /api/pr/publish":                aclOperatorMaintainer,

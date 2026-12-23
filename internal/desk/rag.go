@@ -33,6 +33,18 @@ func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
 		mux.HandleFunc("POST /api/rag/reindex", wrap((*knowledge.RAGHandler).Reindex))
 		mux.HandleFunc("GET /api/rag/search", wrap((*knowledge.RAGHandler).Search))
 		mux.HandleFunc("GET /api/rag/read", wrap((*knowledge.RAGHandler).Read))
+		ingest := func(fn func(*knowledge.RAGIngestHandler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+			return wrap(func(handler *knowledge.RAGHandler, w http.ResponseWriter, r *http.Request) {
+				h := &knowledge.RAGIngestHandler{
+					RAGHandler: handler, DataDir: a.authRoot, ActiveRepo: branchesFor(a).ActiveRepo,
+				}
+				fn(h, w, r)
+			})
+		}
+		mux.HandleFunc("POST /api/rag/ingest/docs", ingest((*knowledge.RAGIngestHandler).IngestDocs))
+		mux.HandleFunc("POST /api/rag/ingest/docs/{key}/sync", ingest((*knowledge.RAGIngestHandler).SyncDocs))
+		mux.HandleFunc("POST /api/rag/ingest/packages", ingest((*knowledge.RAGIngestHandler).IngestPackages))
+		mux.HandleFunc("POST /api/rag/ingest/folder", ingest((*knowledge.RAGIngestHandler).IngestFolder))
 	})
 	reg.MustRegisterMux("research", func(mux *http.ServeMux, a *App) {
 		handler := search.Research{ResearchService: researchService(a)}.Handler()
