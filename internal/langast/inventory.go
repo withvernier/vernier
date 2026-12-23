@@ -1,6 +1,7 @@
 package langast
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path"
@@ -154,7 +155,8 @@ func indexRepoFile(full, rel string, entry fs.DirEntry) (parsedRepoFile, string)
 		return parsedRepoFile{}, "parse_error"
 	}
 	file := parsedRepoFile{rel: rel, src: src, outline: outline, idents: make(map[string]struct{})}
-	for _, tok := range scanIdentifiers(outline.Language, src, "") {
+	tokens, _ := scanIdentifiersCached(outline.Language, src)
+	for _, tok := range tokens {
 		file.idents[tok.name] = struct{}{}
 	}
 	return file, ""
@@ -193,16 +195,22 @@ func HasGeneratedHeader(src []byte) bool {
 }
 
 func hasGeneratedHeader(src []byte) bool {
-	header := string(src[:min(len(src), 2048)])
-	for line := range strings.SplitSeq(header, "\n") {
-		line = strings.ToLower(strings.TrimSpace(line))
-		if !strings.HasPrefix(line, "//") && !strings.HasPrefix(line, "/*") && !strings.HasPrefix(line, "*") && !strings.HasPrefix(line, "#") {
-			continue
+	src = bytes.TrimPrefix(src, []byte("\uFEFF"))
+	for {
+		src = bytes.TrimLeft(src, " \t\r\n\f\v")
+		var comment []byte
+		switch {
+		case bytes.HasPrefix(src, []byte("//")), bytes.HasPrefix(src, []byte("#")):
+			comment, src, _ = bytes.Cut(src, []byte("\n"))
+		case bytes.HasPrefix(src, []byte("/*")):
+			comment, src, _ = bytes.Cut(src[2:], []byte("*/"))
+		default:
+			return false
 		}
-		if strings.Contains(line, "@generated") || strings.Contains(line, "do not edit") &&
-			strings.Contains(line, "generated") {
+		text := strings.ToLower(string(comment))
+		if strings.Contains(text, "@generated") ||
+			strings.Contains(text, "do not edit") && strings.Contains(text, "generated") {
 			return true
 		}
 	}
-	return false
 }
