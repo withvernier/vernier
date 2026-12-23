@@ -10,6 +10,7 @@ import {
   MessageSquare,
   ShieldAlert,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -101,6 +102,37 @@ export function C4NodeIntro({ c4 }: { c4: C4Node }) {
   );
 }
 
+function C4IssueRow({ kind, rowId, onClick, children, locator }: {
+  kind: "conflict" | "missing";
+  rowId: string;
+  onClick: () => void;
+  children: ReactNode;
+  locator?: string | null;
+}) {
+  const conflict = kind === "conflict";
+  const tone = conflict ? "text-danger-fg" : "text-warning-fg";
+  const hoverTone = conflict ? "hover:bg-danger-bg/20" : "hover:bg-warning-bg/20";
+  return (
+    <button
+      type="button"
+      data-c4-conflict-row={conflict ? rowId : undefined}
+      data-c4-missing-row={conflict ? undefined : rowId}
+      onClick={onClick}
+      className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors ${hoverTone} cursor-pointer`}
+    >
+      <div className="min-w-0">
+        <div className={`font-mono text-[11px] font-semibold ${tone}`}>{children}</div>
+        {locator && (
+          <div className="font-mono text-[10.5px] text-muted-foreground truncate">
+            {locator}
+          </div>
+        )}
+      </div>
+      <ArrowUpRight className={`size-3.5 shrink-0 ${tone}`} />
+    </button>
+  );
+}
+
 export function C4ConflictsSection({
   conflicts,
   onOpenNode,
@@ -124,25 +156,15 @@ export function C4ConflictsSection({
       }
     >
       {conflicts.map((c, idx) => (
-        <button
+        <C4IssueRow
           key={`${c.node.id}-${idx}`}
-          type="button"
-          data-c4-conflict-row={c.node.id}
+          kind="conflict"
+          rowId={c.node.id}
           onClick={() => onOpenNode(c.node)}
-          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors hover:bg-danger-bg/20 cursor-pointer"
+          locator={c.locator}
         >
-          <div className="min-w-0">
-            <div className="font-mono text-[11px] font-semibold text-danger-fg">
-              {c.node.badge} · {c.label}
-            </div>
-            {c.locator && (
-              <div className="font-mono text-[10.5px] text-muted-foreground truncate">
-                {c.locator}
-              </div>
-            )}
-          </div>
-          <ArrowUpRight className="size-3.5 shrink-0 text-danger-fg" />
-        </button>
+          {c.node.badge} · {c.label}
+        </C4IssueRow>
       ))}
     </DisclosureSection>
   );
@@ -166,22 +188,45 @@ export function C4MissingContractsSection({
       title={t("c4.missingContractsTitle", { count: missingContracts.length })}
     >
       {missingContracts.map((m, idx) => (
-        <button
+        <C4IssueRow
           key={`${m.node.id}-${m.direction}-${idx}`}
-          type="button"
-          data-c4-missing-row={`${m.node.id}-${m.direction}`}
+          kind="missing"
+          rowId={`${m.node.id}-${m.direction}`}
           onClick={() => onOpenNode(m.node)}
-          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors hover:bg-warning-bg/20 cursor-pointer"
         >
-          <div className="min-w-0">
-            <div className="font-mono text-[11px] font-semibold text-warning-fg">
-              {m.direction === "in" ? `← ${m.node.badge}` : `${m.node.badge} →`} · {m.label}
-            </div>
-          </div>
-          <ArrowUpRight className="size-3.5 shrink-0 text-warning-fg" />
-        </button>
+          {m.direction === "in" ? `← ${m.node.badge}` : `${m.node.badge} →`} · {m.label}
+        </C4IssueRow>
       ))}
     </DisclosureSection>
+  );
+}
+
+function C4GovernanceRow({ node, kind, onOpenNode }: {
+  node: GraphNode;
+  kind: "spec" | "adr";
+  onOpenNode: (node: GraphNode) => void;
+}) {
+  const Icon = kind === "spec" ? Layers : BookOpen;
+  const badgeTone = kind === "spec" ? "font-medium text-l2-fg" : "font-semibold text-foreground";
+  return (
+    <button
+      type="button"
+      data-flow-link={node.sheetId}
+      data-c4-governance-row={node.id}
+      onClick={() => onOpenNode(node)}
+      className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <Icon className="size-3.5 shrink-0 text-l2-fg" />
+        <span className={`shrink-0 font-mono text-[11.5px] ${badgeTone}`}>{node.badge}</span>
+        {node.title && node.title !== node.badge && (
+          <span className="truncate text-[12px] text-muted-foreground group-hover:text-foreground-secondary transition-colors">
+            {node.title}
+          </span>
+        )}
+      </span>
+      <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
+    </button>
   );
 }
 
@@ -204,51 +249,11 @@ export function C4GovernanceSection({
       title={t("c4.governanceTitle")}
       count={specs.length + adrs.length}
     >
-      {specs.map((s) => (
-        <button
-          key={s.node.id}
-          type="button"
-          data-flow-link={s.node.sheetId}
-          data-c4-governance-row={s.node.id}
-          onClick={() => onOpenNode(s.node)}
-          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Layers className="size-3.5 shrink-0 text-l2-fg" />
-            <span className="shrink-0 font-mono text-[11.5px] font-medium text-l2-fg">
-              {s.node.badge}
-            </span>
-            {s.node.title && s.node.title !== s.node.badge && (
-              <span className="truncate text-[12px] text-muted-foreground group-hover:text-foreground-secondary transition-colors">
-                {s.node.title}
-              </span>
-            )}
-          </span>
-          <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
-        </button>
+      {specs.map(({ node }) => (
+        <C4GovernanceRow key={node.id} node={node} kind="spec" onOpenNode={onOpenNode} />
       ))}
-      {adrs.map((a) => (
-        <button
-          key={a.node.id}
-          type="button"
-          data-flow-link={a.node.sheetId}
-          data-c4-governance-row={a.node.id}
-          onClick={() => onOpenNode(a.node)}
-          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <BookOpen className="size-3.5 shrink-0 text-l2-fg" />
-            <span className="shrink-0 font-mono text-[11.5px] font-semibold text-foreground">
-              {a.node.badge}
-            </span>
-            {a.node.title && a.node.title !== a.node.badge && (
-              <span className="truncate text-[12px] text-muted-foreground group-hover:text-foreground-secondary transition-colors">
-                {a.node.title}
-              </span>
-            )}
-          </span>
-          <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
-        </button>
+      {adrs.map(({ node }) => (
+        <C4GovernanceRow key={node.id} node={node} kind="adr" onOpenNode={onOpenNode} />
       ))}
     </DisclosureSection>
   );

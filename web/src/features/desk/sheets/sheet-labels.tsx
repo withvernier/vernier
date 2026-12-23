@@ -1,6 +1,6 @@
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { getLocale, type Locale, t as tr, useT } from "@/lib/i18n";
+import { getLocale, type Locale, type MessageKey, t as tr, useT } from "@/lib/i18n";
 import { type StreamEntity } from "@/lib/stream-items";
 
 export interface EntityResultRisk {
@@ -15,44 +15,46 @@ export interface EntityResultRisk {
   matchedRules?: string[];
 }
 
-export function runnerStatusMeta(status?: string | null): {
-  label: string;
-  pillClass: string;
-  dotClass: string;
-} {
-  const s = (status || "").trim().toLowerCase();
-  switch (s) {
-    case "running":
-      return {
-        label: tr("sheet.runnerRunning"),
-        pillClass: "border-warning-border/80 bg-warning-bg/65 text-warning-fg",
-        dotClass: "bg-warning-fg animate-pulse",
-      };
-    case "exited":
-      return {
-        label: tr("sheet.runnerExited"),
-        pillClass: "border-success-border/75 bg-success-bg/60 text-success-fg",
-        dotClass: "bg-success-fg",
-      };
-    case "stopped":
-      return {
-        label: tr("sheet.runnerStopped"),
-        pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
-        dotClass: "bg-muted-foreground",
-      };
-    case "failed":
-      return {
-        label: tr("sheet.runnerFailed"),
-        pillClass: "border-danger-border/80 bg-danger-bg/70 text-danger-fg",
-        dotClass: "bg-danger-fg",
-      };
-    default:
-      return {
-        label: status || tr("common.unknown"),
-        pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
-        dotClass: "bg-muted-foreground",
-      };
-  }
+const STATUS_TONES = {
+  warning: {
+    pillClass: "border-warning-border/80 bg-warning-bg/65 text-warning-fg",
+    dotClass: "bg-warning-fg",
+  },
+  success: {
+    pillClass: "border-success-border/75 bg-success-bg/60 text-success-fg",
+    dotClass: "bg-success-fg",
+  },
+  neutral: {
+    pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
+    dotClass: "bg-muted-foreground",
+  },
+  danger: {
+    pillClass: "border-danger-border/80 bg-danger-bg/70 text-danger-fg",
+    dotClass: "bg-danger-fg",
+  },
+};
+
+type StatusTone = keyof typeof STATUS_TONES;
+
+const RUNNER_STATUSES = new Map<string, { label: MessageKey; tone: StatusTone }>([
+  ["running", { label: "sheet.runnerRunning", tone: "warning" }],
+  ["exited", { label: "sheet.runnerExited", tone: "success" }],
+  ["stopped", { label: "sheet.runnerStopped", tone: "neutral" }],
+  ["failed", { label: "sheet.runnerFailed", tone: "danger" }],
+]);
+
+function normalizeStatus(status?: string | null) {
+  return (status || "").trim().toLowerCase();
+}
+
+export function runnerStatusMeta(status?: string | null) {
+  const meta = RUNNER_STATUSES.get(normalizeStatus(status));
+  const { pillClass, dotClass } = STATUS_TONES[meta?.tone ?? "neutral"];
+  return {
+    label: meta ? tr(meta.label) : status || tr("common.unknown"),
+    pillClass,
+    dotClass: meta?.tone === "warning" ? `${dotClass} animate-pulse` : dotClass,
+  };
 }
 
 export function PolicyProfileBadge({
@@ -164,7 +166,7 @@ const resubmitLabels: Record<Locale, string> = {
 };
 
 export function humanPartStateLabel(state?: string | null): string {
-  const s = (state || "").trim().toLowerCase();
+  const s = normalizeStatus(state);
   if (!s) return tr("sheet.partWaiting");
   switch (s) {
     case "accepted":
@@ -203,7 +205,7 @@ export function humanPartStateLabel(state?: string | null): string {
 }
 
 export function humanDecisionLabel(decision?: string | null): string {
-  const d = (decision || "").trim().toLowerCase();
+  const d = normalizeStatus(decision);
   if (!d) return tr("sheet.decisionWaiting");
   if (d === "approve" || d === "approved") return tr("sheet.decisionApproved");
   if (d === "return" || d === "returned") return tr("sheet.decisionReturned");
@@ -344,38 +346,19 @@ export function humanDocStatusMeta(status?: string | null): {
   };
 }
 
-export function claimStateMeta(state?: string | null): {
-  label: string;
-  pillClass: string;
-  rank: number;
-} {
-  const s = (state || "").trim().toLowerCase();
-  if (s === "contradicted") {
-    return {
-      label: tr("sheet.claimContradicted"),
-      pillClass: "border-danger-border/80 bg-danger-bg/70 text-danger-fg",
-      rank: 0,
-    };
-  }
-  if (s === "stale_input" || s === "stale") {
-    return {
-      label: tr("sheet.claimStale"),
-      pillClass: "border-warning-border/80 bg-warning-bg/65 text-warning-fg",
-      rank: 1,
-    };
-  }
-  if (s === "verified") {
-    return {
-      label: tr("sheet.claimVerified"),
-      pillClass: "border-success-border/75 bg-success-bg/60 text-success-fg",
-      rank: 3,
-    };
-  }
-  return {
-    label: tr("sheet.claimUnverified"),
-    pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
-    rank: 2,
-  };
+const UNVERIFIED_CLAIM = { label: "sheet.claimUnverified", tone: "neutral", rank: 2 } as const;
+
+const CLAIM_STATES = new Map<string, { label: MessageKey; tone: StatusTone; rank: number }>([
+  ["contradicted", { label: "sheet.claimContradicted", tone: "danger", rank: 0 }],
+  ["stale", { label: "sheet.claimStale", tone: "warning", rank: 1 }],
+  ["verified", { label: "sheet.claimVerified", tone: "success", rank: 3 }],
+]);
+
+export function claimStateMeta(state?: string | null) {
+  const normalized = normalizeStatus(state);
+  const { label, tone, rank } =
+    CLAIM_STATES.get(normalized === "stale_input" ? "stale" : normalized) ?? UNVERIFIED_CLAIM;
+  return { label: tr(label), pillClass: STATUS_TONES[tone].pillClass, rank };
 }
 
 export function RiskEvidenceChip({ entity }: { entity: StreamEntity }) {
