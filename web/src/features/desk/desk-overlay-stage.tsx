@@ -5,6 +5,7 @@ import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-d
 import { ExposeOverlay } from "@/features/desk/expose-overlay";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
+import type { TodayShiftOverlayProps } from "@/features/desk/today-shift-overlay";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
@@ -173,6 +174,7 @@ export interface DeskOverlayStageProps {
   onSwitchToThreads: () => void;
   onRefresh: () => void;
   onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
+  retrospectiveTask?: TodayShiftOverlayProps["retrospectiveTask"];
   chiefChatDraft?: string;
   onChiefChatDraftChange?: (next: string) => void;
 }
@@ -225,6 +227,7 @@ function renderOverlayContent(
           entities={entities}
           realityGraph={realityGraph}
           onCreateFrictionTask={onCreateFrictionTask}
+          retrospectiveTask={props.retrospectiveTask}
         />
       </React.Suspense>
     );

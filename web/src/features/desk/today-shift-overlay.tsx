@@ -1,7 +1,9 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { useGetActivityTimeline } from "@/api/generated/desk";
+import type { RetrospectiveTaskMutation } from "@/api/desk/use-desk-mutations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
@@ -23,6 +25,12 @@ import { ScrollFade } from "@/lib/use-scroll-fade";
 import { TodayShiftAgentHealth } from "./today-shift-agent-health";
 import { TodayShiftChart } from "./today-shift-chart";
 import { type FrictionTaskDraft, TodayShiftFriction } from "./today-shift-friction";
+import {
+  retrospectiveEvidenceId,
+  retrospectiveJournalQueryKey,
+  TodayShiftRetrospective,
+  TodayShiftRetrospectiveEvidence,
+} from "./today-shift-retrospective";
 
 export interface TodayShiftOverlayProps {
   isLive: boolean;
@@ -31,6 +39,7 @@ export interface TodayShiftOverlayProps {
   entities?: readonly StreamEntity[];
   realityGraph?: RealityGraph;
   onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
+  retrospectiveTask?: RetrospectiveTaskMutation;
 }
 
 const DEMO_ANCHOR_TS = 1_745_000_000;
@@ -245,7 +254,10 @@ export function TodayShiftOverlay({
   entities,
   realityGraph,
   onCreateFrictionTask,
+  retrospectiveTask,
 }: TodayShiftOverlayProps) {
+  const queryClient = useQueryClient();
+  const evidenceId = retrospectiveEvidenceId();
   const tr = useT();
   const [windowKey, setWindowKey] = React.useState<ActivityWindowKey>("12h");
   const [preset, setPreset] = React.useState<ActivityRangePreset>("12h");
@@ -316,7 +328,10 @@ export function TodayShiftOverlay({
             : null}
         hint={tr("today.shift.hint")}
         actions={isLive ? (
-          <Button variant="ghost" size="xs" onClick={() => void query.refetch()} disabled={query.isFetching}>
+          <Button variant="ghost" size="xs" onClick={() => {
+            void query.refetch();
+            void queryClient.invalidateQueries({ queryKey: retrospectiveJournalQueryKey() });
+          }} disabled={query.isFetching}>
             <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
             {tr("today.shift.refresh")}
           </Button>
@@ -325,6 +340,7 @@ export function TodayShiftOverlay({
       />
 
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
+        {evidenceId && <TodayShiftRetrospectiveEvidence id={evidenceId} isLive={isLive} />}
         <TodayShiftBody
           isLive={isLive}
           windowKey={windowKey}
@@ -340,6 +356,7 @@ export function TodayShiftOverlay({
           realityGraph={realityGraph}
           onCreateFrictionTask={handleCreateFrictionTask}
         />
+        <TodayShiftRetrospective isLive={isLive} taskMutation={retrospectiveTask} />
       </ScrollFade>
     </motion.div>
   );
