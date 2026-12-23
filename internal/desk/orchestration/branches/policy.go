@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
@@ -46,19 +47,6 @@ func storeActivePolicyCache(key activePolicyCacheKey, entry activePolicyCacheEnt
 	activePolicyCache.mu.Unlock()
 }
 
-func isHexSHA40(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range s {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 func resolveBranchHeadSHA(ctx context.Context, repo gitcheck.Repository) string {
 	branch := strings.TrimPrefix(strings.TrimSpace(repo.Branch), "refs/heads/")
 	repoPath := strings.TrimSpace(repo.Path)
@@ -69,7 +57,7 @@ func resolveBranchHeadSHA(ctx context.Context, repo gitcheck.Repository) string 
 	if filepath.IsLocal(rel) {
 		if raw, err := os.ReadFile(filepath.Join(repoPath, ".git", rel)); err == nil {
 			sha := strings.TrimSpace(string(raw))
-			if isHexSHA40(sha) {
+			if deskkit.IsCommitSHA(sha) {
 				return sha
 			}
 		}
