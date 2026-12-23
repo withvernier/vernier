@@ -136,7 +136,7 @@ func subcommandUsageErrorLocalized(loc i18n.Locale, subcmd, reason string) error
 	}
 	suffix := "\n" + i18n.T(loc, "cli.usage.label") + ": " + syntax
 	if len(cleanReason)+len(suffix) > maxUsageErrorBytes {
-		cleanReason = truncateUsageUTF8Bytes(cleanReason, maxUsageErrorBytes-len(suffix))
+		cleanReason = deskclient.TruncateUsageUTF8Bytes(cleanReason, maxUsageErrorBytes-len(suffix))
 	}
 	return errors.New(cleanReason + suffix)
 }
@@ -166,30 +166,9 @@ func relocalizeUsageErrorLabel(err error, loc i18n.Locale) error {
 	reason := msg[:idx]
 	suffix := "\n" + locLabel + ": " + msg[idx+len(oldPrefix):]
 	if len(reason)+len(suffix) > maxUsageErrorBytes {
-		reason = truncateUsageUTF8Bytes(reason, maxUsageErrorBytes-len(suffix))
+		reason = deskclient.TruncateUsageUTF8Bytes(reason, maxUsageErrorBytes-len(suffix))
 	}
 	return errors.New(reason + suffix)
-}
-
-func truncateUsageUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes <= 3 {
-		return strings.Repeat(".", max(maxBytes, 0))
-	}
-	limit := maxBytes - 3
-	cut := 0
-	for i := range s {
-		if i > limit {
-			break
-		}
-		cut = i
-	}
-	if cut == 0 {
-		return "..."
-	}
-	return strings.TrimRight(s[:cut], " ") + "..."
 }
 
 var publicAgentCommands = []string{

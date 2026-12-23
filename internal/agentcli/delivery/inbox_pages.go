@@ -163,10 +163,6 @@ func materializePendingEvents(scope string, rev int64, items []Notice, failed []
 	return events, current.Cursor, err
 }
 
-func SummarizeInboxWithLog(scope string, rev int64, items []Notice, out object) (object, bool, error) {
-	return summarizeInboxWithLog(scope, rev, items, out, nil)
-}
-
 func summarizeInboxWithLog(scope string, rev int64, items []Notice, out object, failed []string) (object, bool, error) {
 	out["kind"] = "inbox_summary"
 	events, cursor, err := materializePendingEvents(scope, rev, items, failed)
