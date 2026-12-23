@@ -1,6 +1,7 @@
 import * as React from "react";
 import { t } from "@/lib/i18n";
 import { scopedStorageKey } from "@/lib/scoped-storage";
+import { buildDeskUrl, readAuthErrorDetail } from "./http-helpers";
 
 export const AUTH_REQUIRED_EVENT = "vernier:auth-required";
 const SESSION_TOKEN_BASE_KEY = "vernier.auth.session_token";
@@ -77,12 +78,7 @@ export function resolveDeskUrl(path: string, baseUrlOverride?: string): string {
     baseUrlOverride !== undefined
       ? normalizeBaseUrl(baseUrlOverride)
       : getDeskBaseUrl();
-  if (!base) return path;
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  if (normalizedPath === base || normalizedPath.startsWith(`${base}/`)) {
-    return normalizedPath;
-  }
-  return `${base}${normalizedPath}`;
+  return buildDeskUrl(path, { base });
 }
 
 export function isApiDeskPath(url: string): boolean {
@@ -209,6 +205,16 @@ export function buildAuthHeaders(tokenOverride?: string): Headers {
   return headers;
 }
 
+function fetchAuthResponse(
+  url: string,
+  method: "GET" | "POST",
+  headers: Headers,
+  cache?: RequestCache,
+): Promise<Response> {
+  // Session endpoints handle status and token state directly.
+  return fetch(url, { method, credentials: "same-origin", headers, cache });
+}
+
 export async function probeAuthSession(
   opts: { force?: boolean; baseURL?: string } = {},
 ): Promise<AuthProbeResult> {
@@ -223,20 +229,9 @@ export async function probeAuthSession(
     try {
       const headers = buildAuthHeaders();
       const url = resolveDeskUrl("/api/auth/me", opts.baseURL);
-      const res = await fetch(url, {
-        method: "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers,
-      });
+      const res = await fetchAuthResponse(url, "GET", headers, "no-store");
       if (res.status === 401) {
-        let detail: string | undefined;
-        try {
-          const payload = (await res.json()) as { detail?: string; error?: string };
-          detail = payload.detail || payload.error;
-        } catch {
-          // Ignore non-JSON body.
-        }
+        const detail = await readAuthErrorDetail(res, "probe");
         notifyAuthRequired({ status: 401, url, detail });
         lastProbeResult = "unauthorized";
         return "unauthorized";
@@ -265,22 +260,6 @@ export type TokenSessionExchangeResult =
   | { ok: true; mode: "cookie" | "bearer" }
   | { ok: false; status: number; detail: string };
 
-async function readAuthErrorDetail(res: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await res.json()) as {
-      detail?: string;
-      error?: string;
-      title?: string;
-    };
-    const msg = payload.detail || payload.error || payload.title;
-    if (msg && msg.trim()) return msg.trim();
-  } catch {
-    const text = await res.text().catch(() => "");
-    if (text.trim()) return text.trim();
-  }
-  return fallback;
-}
-
 export async function exchangeTokenForSession(
   rawToken: string,
   baseURL?: string,
@@ -293,12 +272,7 @@ export async function exchangeTokenForSession(
 
   try {
     const sessionUrl = resolveDeskUrl("/api/auth/session", baseURL);
-    const res = await fetch(sessionUrl, {
-      method: "POST",
-      credentials: "same-origin",
-      cache: "no-store",
-      headers,
-    });
+    const res = await fetchAuthResponse(sessionUrl, "POST", headers, "no-store");
 
     if (res.ok) {
       setSessionAuthToken(null);
@@ -308,28 +282,19 @@ export async function exchangeTokenForSession(
 
     if (res.status === 404 || res.status === 405) {
       const meUrl = resolveDeskUrl("/api/auth/me", baseURL);
-      const meRes = await fetch(meUrl, {
-        method: "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers,
-      });
+      const meRes = await fetchAuthResponse(meUrl, "GET", headers, "no-store");
       if (meRes.ok || meRes.status === 404) {
         setSessionAuthToken(token);
         clearAuthRequired();
         return { ok: true, mode: "bearer" };
       }
-      const detail = await readAuthErrorDetail(
-        meRes,
-        t("auth.errorTokenRejected"),
-      );
+      const fallback = t("auth.errorTokenRejected");
+      const detail = (await readAuthErrorDetail(meRes, "exchange")) ?? fallback;
       return { ok: false, status: meRes.status, detail };
     }
 
-    const detail = await readAuthErrorDetail(
-      res,
-      t("auth.errorTokenLoginFailed"),
-    );
+    const fallback = t("auth.errorTokenLoginFailed");
+    const detail = (await readAuthErrorDetail(res, "exchange")) ?? fallback;
     return { ok: false, status: res.status, detail };
   } catch {
     return {
@@ -344,11 +309,7 @@ export async function logoutSession(baseURL?: string): Promise<void> {
   const headers = buildAuthHeaders();
   setSessionAuthToken(null);
   try {
-    await fetch(resolveDeskUrl("/api/auth/logout", baseURL), {
-      method: "POST",
-      credentials: "same-origin",
-      headers,
-    });
+    await fetchAuthResponse(resolveDeskUrl("/api/auth/logout", baseURL), "POST", headers);
   } catch {
     // Ignore network or 404 failures on logout.
   }

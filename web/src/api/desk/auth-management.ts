@@ -1,6 +1,6 @@
-import { DeskApiError, deskFetch } from "@/api/mutator";
 import { t } from "@/lib/i18n";
 import { getDeskBaseUrl } from "./auth-session";
+import { deskFetch, getDeskApiError } from "./http-helpers";
 
 export type CreateTokenRoleOption = "operator" | "member" | "agent";
 export type GitSecretProvider = "github" | "gitlab" | "gitea";
@@ -154,20 +154,21 @@ export function formatAuthManagementError(
   scope: AuthManagementScope,
   fallback: string,
 ): string {
-  if (err instanceof DeskApiError) {
-    const rawDetail = (err.detail || err.message || "").trim();
+  const apiError = getDeskApiError(err);
+  if (apiError) {
+    const rawDetail = (apiError.detail || apiError.message || "").trim();
     const isGeneric =
       !rawDetail ||
       /^HTTP \d+$/.test(rawDetail) ||
       /^(Unauthorized|Forbidden|Service Unavailable)$/i.test(rawDetail);
 
-    if (err.status === 401) {
+    if (apiError.status === 401) {
       return isGeneric ? t("auth.errorSessionExpired") : rawDetail;
     }
-    if (err.status === 403) {
+    if (apiError.status === 403) {
       return isGeneric ? t("auth.errorForbidden") : rawDetail;
     }
-    if (err.status === 503) {
+    if (apiError.status === 503) {
       if (scope === "git-secrets") {
         if (/VRN_MASTER_KEY|master/i.test(rawDetail)) return rawDetail;
         const base = t("auth.errorMasterKeyMissing");
@@ -200,10 +201,7 @@ function normalizeToken(raw: Partial<ApiTokenSummary>): ApiTokenSummary | null {
 export async function listApiTokens(): Promise<ApiTokenSummary[]> {
   const data = await deskFetch<ApiTokenListResponse | Partial<ApiTokenSummary>[] | undefined>(
     "/api/auth/tokens",
-    {
-      method: "GET",
-      credentials: "same-origin",
-    },
+    { method: "GET" },
   );
   const rawList = Array.isArray(data) ? data : (data?.tokens ?? []);
   return rawList
@@ -227,8 +225,7 @@ export async function createApiToken(
 
   const data = await deskFetch<CreatedApiTokenPayload | undefined>("/api/auth/tokens", {
     method: "POST",
-    credentials: "same-origin",
-    body: JSON.stringify(payload),
+    json: payload,
   });
   const token = (data?.token ?? "").trim();
   const record = normalizeToken(data?.record ?? {}) ?? {
@@ -247,7 +244,6 @@ export async function createApiToken(
 export async function revokeApiToken(id: number): Promise<void> {
   await deskFetch<void>(`/api/auth/tokens/${encodeURIComponent(String(id))}`, {
     method: "DELETE",
-    credentials: "same-origin",
   });
 }
 
@@ -270,10 +266,7 @@ function normalizeGitSecret(raw: Partial<GitSecretSummary>): GitSecretSummary | 
 export async function listGitSecrets(): Promise<GitSecretSummary[]> {
   const data = await deskFetch<GitSecretListResponse | Partial<GitSecretSummary>[] | undefined>(
     "/api/auth/git-secrets",
-    {
-      method: "GET",
-      credentials: "same-origin",
-    },
+    { method: "GET" },
   );
   const rawList = Array.isArray(data) ? data : (data?.secrets ?? data?.items ?? []);
   return rawList
@@ -286,13 +279,12 @@ export async function saveGitSecret(
 ): Promise<GitSecretSummary | null> {
   const data = await deskFetch<SaveGitSecretResponse | undefined>("/api/auth/git-secrets", {
     method: "PUT",
-    credentials: "same-origin",
-    body: JSON.stringify({
+    json: {
       provider: params.provider,
       host: params.host.trim(),
       scope_kind: params.scope_kind?.trim() || "pr_publish",
       token: params.token.trim(),
-    }),
+    },
   });
   if (!data) return null;
   return normalizeGitSecret(data.secret ?? data);
@@ -303,14 +295,13 @@ export async function deleteGitSecret(target: {
   host: string;
   scope_kind: string;
 }): Promise<void> {
-  const query = new URLSearchParams({
-    provider: target.provider,
-    host: target.host,
-    scope_kind: target.scope_kind || "pr_publish",
-  });
-  await deskFetch<void>(`/api/auth/git-secrets?${query.toString()}`, {
+  await deskFetch<void>("/api/auth/git-secrets", {
     method: "DELETE",
-    credentials: "same-origin",
+    query: {
+      provider: target.provider,
+      host: target.host,
+      scope_kind: target.scope_kind || "pr_publish",
+    },
   });
 }
 
@@ -342,10 +333,7 @@ function normalizeMember(raw: RawMemberRecord): ProjectMemberSummary | null {
 export async function listProjectMembers(): Promise<ProjectMemberSummary[]> {
   const data = await deskFetch<ProjectMemberListResponse | RawMemberRecord[] | undefined>(
     "/api/auth/members",
-    {
-      method: "GET",
-      credentials: "same-origin",
-    },
+    { method: "GET" },
   );
   const rawList = Array.isArray(data) ? data : (data?.members ?? []);
   return rawList
@@ -359,17 +347,15 @@ export async function upsertProjectMember(
 ): Promise<void> {
   await deskFetch<void>("/api/auth/members", {
     method: "POST",
-    credentials: "same-origin",
-    body: JSON.stringify({
+    json: {
       actor_id: actorId.trim(),
       role,
-    }),
+    },
   });
 }
 
 export async function deleteProjectMember(actorId: string): Promise<void> {
   await deskFetch<void>(`/api/auth/members/${encodeURIComponent(actorId.trim())}`, {
     method: "DELETE",
-    credentials: "same-origin",
   });
 }

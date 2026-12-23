@@ -1,4 +1,4 @@
-import { deskFetchResponse } from "@/api/mutator";
+import { buildDeskUrl, deskFetchResponse, errorWithFallback } from "./http-helpers";
 
 export interface BackupManifestDTO {
   version: number;
@@ -63,11 +63,6 @@ export function parseBackupFilename(contentDisposition: string | null): string {
   return candidate ? sanitizeFilename(candidate) : DEFAULT_BACKUP_FILENAME;
 }
 
-function normalizeBackupError(err: unknown, fallback: string): Error {
-  if (err instanceof Error && err.message.trim()) return err;
-  return new Error(fallback);
-}
-
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -87,7 +82,6 @@ export async function exportBackupArchive(
   try {
     const res = await deskFetchResponse("/api/backup/export", {
       method: "GET",
-      credentials: "same-origin",
     });
     const blob = await res.blob();
     const filename = parseBackupFilename(res.headers.get("Content-Disposition"));
@@ -95,7 +89,23 @@ export async function exportBackupArchive(
     triggerBlobDownload(blob, filename);
     return { filename, sha256 };
   } catch (err) {
-    throw normalizeBackupError(err, fallbackError);
+    throw errorWithFallback(err, fallbackError);
+  }
+}
+
+async function postBackupArchive<T>(
+  url: string,
+  formData: FormData,
+  fallbackError: string,
+): Promise<T> {
+  try {
+    const res = await deskFetchResponse(url, {
+      method: "POST",
+      body: formData,
+    });
+    return (await res.json()) as T;
+  } catch (err) {
+    throw errorWithFallback(err, fallbackError);
   }
 }
 
@@ -105,16 +115,7 @@ export async function verifyBackupArchive(
 ): Promise<BackupVerifyResponse> {
   const formData = new FormData();
   formData.set("file", file);
-  try {
-    const res = await deskFetchResponse("/api/backup/verify", {
-      method: "POST",
-      credentials: "same-origin",
-      body: formData,
-    });
-    return (await res.json()) as BackupVerifyResponse;
-  } catch (err) {
-    throw normalizeBackupError(err, fallbackError);
-  }
+  return postBackupArchive("/api/backup/verify", formData, fallbackError);
 }
 
 export function formatBackupSize(bytes: number): string {
@@ -147,17 +148,8 @@ export async function restoreBackupArchive(
   if (allowMismatch) {
     formData.set("allow_project_mismatch", "true");
   }
-  const url = allowMismatch
-    ? "/api/backup/restore?allow_project_mismatch=true"
-    : "/api/backup/restore";
-  try {
-    const res = await deskFetchResponse(url, {
-      method: "POST",
-      credentials: "same-origin",
-      body: formData,
-    });
-    return (await res.json()) as BackupRestoreResponse;
-  } catch (err) {
-    throw normalizeBackupError(err, fallbackError);
-  }
+  const url = buildDeskUrl("/api/backup/restore", {
+    query: { allow_project_mismatch: allowMismatch || undefined },
+  });
+  return postBackupArchive(url, formData, fallbackError);
 }

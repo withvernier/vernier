@@ -1,4 +1,4 @@
-import { DeskApiError, deskFetch } from "@/api/mutator";
+import { deskFetch, getDeskApiError } from "./http-helpers";
 
 export type RAGAuthority = 1 | 2 | 3 | 4;
 export type RAGTrust = "trusted" | "untrusted";
@@ -112,7 +112,7 @@ export async function getRAGSources(): Promise<{
       runtime: data?.runtime,
     };
   } catch (err) {
-    if (err instanceof DeskApiError && err.status === 404) {
+    if (getDeskApiError(err)?.status === 404) {
       return {
         available: false,
         sources: [],
@@ -129,7 +129,7 @@ export async function postRAGModelPull(
 ): Promise<RAGPullModelResponse> {
   return deskFetch<RAGPullModelResponse>("/api/rag/models/pull", {
     method: "POST",
-    body: JSON.stringify({ role }),
+    json: { role },
   });
 }
 
@@ -146,7 +146,7 @@ export async function postRAGSource(
   };
   const data = await deskFetch<{ source: RAGSource }>("/api/rag/sources", {
     method: "POST",
-    body: JSON.stringify(body),
+    json: body,
   });
   return data.source;
 }
@@ -164,7 +164,7 @@ export async function postRAGReindex(
 ): Promise<RAGReindexResponse> {
   return deskFetch<RAGReindexResponse>("/api/rag/reindex", {
     method: "POST",
-    body: JSON.stringify(sourceKey ? { source_key: sourceKey } : {}),
+    json: sourceKey ? { source_key: sourceKey } : {},
   });
 }
 
@@ -174,13 +174,14 @@ export async function getRAGSearch(params: {
   authority?: RAGAuthority;
   limit?: number;
 }): Promise<RAGSearchResponse> {
-  const qs = new URLSearchParams({
-    q: params.q.trim(),
-    limit: String(params.limit ?? 8),
+  const data = await deskFetch<RAGSearchResponse>("/api/rag/search", {
+    query: {
+      q: params.q.trim(),
+      limit: params.limit ?? 8,
+      source: params.source?.trim() || undefined,
+      authority: params.authority || undefined,
+    },
   });
-  if (params.source?.trim()) qs.set("source", params.source.trim());
-  if (params.authority) qs.set("authority", String(params.authority));
-  const data = await deskFetch<RAGSearchResponse>(`/api/rag/search?${qs.toString()}`);
   return {
     mode: data?.mode === "hybrid" ? "hybrid" : "lexical_only",
     hits: Array.isArray(data?.hits) ? data.hits : [],
@@ -191,7 +192,7 @@ export async function getRAGRead(
   uri: string,
   maxBytes = 12000,
 ): Promise<RAGReadResponse> {
-  return deskFetch<RAGReadResponse>(
-    `/api/rag/read?${new URLSearchParams({ uri, max_bytes: String(maxBytes) })}`,
-  );
+  return deskFetch<RAGReadResponse>("/api/rag/read", {
+    query: { uri, max_bytes: maxBytes },
+  });
 }
