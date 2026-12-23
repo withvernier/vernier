@@ -69,6 +69,10 @@ func (e Journal) List(ctx context.Context, f JournalListFilter) (CoordinatorJour
 	if err != nil {
 		return CoordinatorJournalListResponse{}, err
 	}
+	if strings.TrimSpace(f.Query) == JournalRetrospectiveQuery {
+		f.Kind, f.EntryDate, f.DateFrom, f.DateTo = kind, dateExact, dateFrom, dateTo
+		return e.listRetrospectiveCandidates(ctx, f, time.Now().UTC())
+	}
 	if strings.TrimSpace(f.Task) != "" || len(f.Paths) > 0 || kind == JournalKindChronicleNote {
 		return e.listChronicleAsJournalResponse(ctx, f)
 	}
@@ -414,18 +418,9 @@ func (e Journal) CreateChronicleNote(ctx context.Context, req ChronicleWriteRequ
 	if err != nil {
 		return ChronicleEntryView{}, err
 	}
-	clean, err := SanitizeChronicleInput(ctx, req)
+	clean, err := e.prepareChronicleNote(ctx, req)
 	if err != nil {
 		return ChronicleEntryView{}, err
-	}
-	refs := mergeJournalRefs(clean.Refs, coordinator.ExtractVerifiableRefs([]string{clean.Title, clean.BodyMarkdown}))
-	if clean.TaskKey != "" {
-		refs = mergeJournalRefs(refs, []string{clean.TaskKey})
-	}
-	for _, ref := range refs {
-		if err := e.verifyJournalRef(ctx, ref); err != nil {
-			return ChronicleEntryView{}, deskkit.Problem(fmt.Sprintf("Неподтверждённая ссылка %q в chronicle_note: %v", ref, err))
-		}
 	}
 	if clean.SourceInputsDigest == "" && len(clean.Paths) > 0 && strings.TrimSpace(e.WorkDir) != "" {
 		clean.SourceInputsDigest = ComputeChronicleSourceInputsDigest(e.WorkDir, clean.Paths)
@@ -438,7 +433,7 @@ func (e Journal) CreateChronicleNote(ctx context.Context, req ChronicleWriteRequ
 	if err != nil {
 		return ChronicleEntryView{}, err
 	}
-	refsRaw, err := json.Marshal(refs)
+	refsRaw, err := json.Marshal(clean.Refs)
 	if err != nil {
 		return ChronicleEntryView{}, err
 	}
@@ -465,6 +460,23 @@ func (e Journal) CreateChronicleNote(ctx context.Context, req ChronicleWriteRequ
 		e.Events.PublishEvent(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: inserted.ID, Private: false})
 	}
 	return mapChronicleInsertRow(ctx, inserted, e.WorkDir), nil
+}
+
+func (e Journal) prepareChronicleNote(ctx context.Context, req ChronicleWriteRequest) (ChronicleEntryInput, error) {
+	clean, err := SanitizeChronicleInput(ctx, req)
+	if err != nil {
+		return ChronicleEntryInput{}, err
+	}
+	clean.Refs = mergeJournalRefs(clean.Refs, coordinator.ExtractVerifiableRefs([]string{clean.Title, clean.BodyMarkdown}))
+	if clean.TaskKey != "" {
+		clean.Refs = mergeJournalRefs(clean.Refs, []string{clean.TaskKey})
+	}
+	for _, ref := range clean.Refs {
+		if err := e.verifyJournalRef(ctx, ref); err != nil {
+			return ChronicleEntryInput{}, deskkit.Problem(fmt.Sprintf("Неподтверждённая ссылка %q в chronicle_note: %v", ref, err))
+		}
+	}
+	return clean, nil
 }
 
 func mapChronicleInsertRow(ctx context.Context, r dbgen.CoordinatorJournalInsertChronicleRow, workDir string) ChronicleEntryView {
