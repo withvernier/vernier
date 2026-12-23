@@ -50,21 +50,25 @@ type PermissionDecision struct {
 	Kind, OptionID, Reason, ToolKind string
 	Command, LoopReason              string
 	Paths                            []string
+	LoopPattern                      LoopPattern
+	RemediationCode                  LoopRemediationCode
 }
 
 // AuditEntry records a single permission evaluation for audit and diagnostics.
 type AuditEntry struct {
-	Timestamp    time.Time `json:"timestamp"`
-	SessionID    string    `json:"sessionId,omitempty"`
-	ToolCallID   string    `json:"toolCallId,omitempty"`
-	ToolKind     string    `json:"toolKind"`
-	Title        string    `json:"title,omitempty"`
-	Paths        []string  `json:"paths,omitempty"`
-	Command      string    `json:"command,omitempty"`
-	Allowed      bool      `json:"allowed"`
-	Decision     string    `json:"decision"`
-	Reason       string    `json:"reason"`
-	LoopDetected bool      `json:"loopDetected,omitempty"`
+	Timestamp       time.Time           `json:"timestamp"`
+	SessionID       string              `json:"sessionId,omitempty"`
+	ToolCallID      string              `json:"toolCallId,omitempty"`
+	ToolKind        string              `json:"toolKind"`
+	Title           string              `json:"title,omitempty"`
+	Paths           []string            `json:"paths,omitempty"`
+	Command         string              `json:"command,omitempty"`
+	Allowed         bool                `json:"allowed"`
+	Decision        string              `json:"decision"`
+	Reason          string              `json:"reason"`
+	LoopDetected    bool                `json:"loopDetected,omitempty"`
+	LoopPattern     LoopPattern         `json:"loopPattern,omitempty"`
+	RemediationCode LoopRemediationCode `json:"remediationCode,omitempty"`
 }
 
 // LoopCall represents a normalized tool invocation stored in LoopDetector.
@@ -75,6 +79,8 @@ type LoopStatus struct {
 	LoopDetected      bool
 	Count             int
 	Signature, Reason string
+	Pattern           LoopPattern
+	RemediationCode   LoopRemediationCode
 }
 
 // LoopDetector tracks a thread-safe sliding window of recent tool calls.
@@ -82,6 +88,7 @@ type LoopDetector struct {
 	mu                            sync.Mutex
 	maxIdenticalCalls, windowSize int
 	window                        []LoopCall
+	patternWindow                 []loopObservation
 }
 
 // NewLoopDetector constructs a LoopDetector with positive defaults.
@@ -95,21 +102,36 @@ func NewLoopDetector(maxIdenticalCalls, windowSize int) *LoopDetector {
 	return &LoopDetector{maxIdenticalCalls: maxIdenticalCalls, windowSize: windowSize}
 }
 
-// Record appends a normalized call to the sliding window and checks loop conditions.
+// Record checks a tool call against the recent window. Replay can use
+// "test_failed:<diagnostic>" and "env_blocked:<diagnostic>" for classified failures.
 func (d *LoopDetector) Record(toolKind, target, outcome string) LoopStatus {
+	class := loopToolClass(toolKind)
+	return d.record(toolKind, target, outcome, newLoopObservation(class, target, target, outcome, false))
+}
+
+func (d *LoopDetector) record(toolKind, target, outcome string, observation loopObservation) LoopStatus {
 	entry := LoopCall{
 		ToolKind: strings.ToLower(strings.TrimSpace(toolKind)),
 		Target:   normalizeSpaces(target),
 		Outcome:  strings.ToLower(strings.TrimSpace(outcome)),
 	}
-	sig := entry.ToolKind + ":" + entry.Target
-
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.window = append(d.window, entry)
 	if len(d.window) > d.windowSize {
 		d.window = d.window[len(d.window)-d.windowSize:]
 	}
+	pattern := d.recordPatternLocked(observation)
+	legacy := d.identicalCallStatus(entry)
+	if pattern.LoopDetected && !legacy.LoopDetected {
+		return pattern
+	}
+	legacy.Pattern, legacy.RemediationCode = pattern.Pattern, pattern.RemediationCode
+	return legacy
+}
+
+func (d *LoopDetector) identicalCallStatus(entry LoopCall) LoopStatus {
+	sig := entry.ToolKind + ":" + entry.Target
 	consec := 0
 	for i := len(d.window) - 1; i >= 0 && d.window[i].ToolKind == entry.ToolKind && d.window[i].Target == entry.Target; i-- {
 		consec++
@@ -132,7 +154,11 @@ func (d *LoopDetector) Record(toolKind, target, outcome string) LoopStatus {
 }
 
 // Reset clears the recorded call window.
-func (d *LoopDetector) Reset() { d.mu.Lock(); d.window = nil; d.mu.Unlock() }
+func (d *LoopDetector) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.window, d.patternWindow = nil, nil
+}
 
 // Gatekeeper enforces write-time path scope, shell write blocking, and loop detection.
 type Gatekeeper struct {
@@ -213,8 +239,13 @@ func (g *Gatekeeper) EvaluatePermission(req PermissionRequest) PermissionDecisio
 	if !dec.Allowed {
 		outcome = "rejected:" + dec.Reason
 	}
-	if st := g.loop.Record(class, loopTarget, outcome); st.LoopDetected {
-		dec.Allowed, dec.Kind, dec.Reason, dec.LoopDetected, dec.LoopReason = false, PermissionKindRejectOnce, ReasonLoopDetected, true, st.Reason
+	observation := g.permissionObservation(req.ToolCall, class, toolKind, dec, outcome)
+	if st := g.loop.record(class, loopTarget, outcome, observation); st.LoopDetected {
+		dec.Allowed, dec.Kind, dec.LoopDetected, dec.LoopReason = false, PermissionKindRejectOnce, true, st.Reason
+		dec.LoopPattern, dec.RemediationCode = st.Pattern, st.RemediationCode
+		if dec.Reason != ReasonPathOutsideScope {
+			dec.Reason = ReasonLoopDetected
+		}
 	}
 	return g.finalizeDecision(req, dec)
 }
@@ -230,6 +261,7 @@ func (g *Gatekeeper) finalizeDecision(req PermissionRequest, dec PermissionDecis
 		Timestamp: time.Now().UTC(), SessionID: req.SessionID, ToolKind: dec.ToolKind,
 		Paths: slices.Clone(dec.Paths), Command: dec.Command, Allowed: dec.Allowed,
 		Decision: dec.Kind, Reason: dec.Reason, LoopDetected: dec.LoopDetected,
+		LoopPattern: dec.LoopPattern, RemediationCode: dec.RemediationCode,
 	}
 	if req.ToolCall != nil {
 		entry.ToolCallID, entry.Title = req.ToolCall.ToolCallID, req.ToolCall.Title
