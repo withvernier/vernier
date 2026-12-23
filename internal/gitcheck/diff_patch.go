@@ -180,8 +180,6 @@ func patchFileFromGit(file *gitdiff.File) PatchFile {
 	}
 	status := "modified"
 	switch {
-	case file.IsBinary:
-		status = "binary"
 	case file.IsNew:
 		status = "added"
 	case file.IsDelete:
