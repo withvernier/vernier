@@ -106,7 +106,6 @@ export function useLetterDetail(
         enabled,
         retry: false,
         staleTime: 10_000,
-        placeholderData: keepPreviousData,
       },
     },
     contextClient ?? INERT_DETAIL_QUERY_CLIENT,
@@ -177,6 +176,45 @@ export function resolveLetterDetailId(entity: StreamEntity): number | null {
     : null;
 }
 
+function readRiskTier(
+  tier: string | undefined,
+): StreamEntity["risk"] | undefined {
+  return tier === "low" || tier === "medium" || tier === "high"
+    ? tier
+    : undefined;
+}
+
+function mergeTaskPaths(entity: StreamEntity, parts: StreamEntity["parts"]) {
+  if (parts === entity.parts) return entity.paths;
+  const previousPartPaths = new Set(entity.parts.flatMap((part) => part.paths));
+  return Array.from(
+    new Set([
+      ...entity.paths.filter((path) => !previousPartPaths.has(path)),
+      ...(entity.oobCommit?.files ?? []),
+      ...parts.flatMap((part) => part.paths),
+    ]),
+  );
+}
+
+function mergeTaskReviewItem(
+  existing: StreamEntity["reviewItem"],
+  history: RawReview[] | null,
+  risk: StreamEntity["risk"] | undefined,
+  parts: StreamEntity["parts"] | undefined,
+): StreamEntity["reviewItem"] {
+  if (!existing) return undefined;
+  const review = history?.find((entry) => entry.id === existing.requestId);
+  return {
+    ...existing,
+    body: review?.body || review?.spec || existing.body,
+    openspec: review?.openspec ?? existing.openspec,
+    evidence: review?.evidence ?? existing.evidence,
+    risk: risk ?? existing.risk,
+    resultRisk: mapResultRisk(review?.result_risk) ?? existing.resultRisk,
+    paths: parts?.flatMap((part) => part.paths) ?? existing.paths,
+  };
+}
+
 export function mergeTaskDetailIntoEntity(
   entity: StreamEntity,
   detail: TaskDetailResponse | undefined,
@@ -201,9 +239,7 @@ export function mergeTaskDetailIntoEntity(
   const specReview = sortedHistory?.find((h) => h.openspec?.files?.length);
   const openspecChange =
     specReview?.openspec?.change ?? entity.openspecChange ?? null;
-  const openspecFiles = specReview?.openspec?.files?.length
-    ? specReview.openspec.files
-    : entity.openspecFiles;
+  const openspecFiles = specReview?.openspec?.files ?? entity.openspecFiles;
   const parts = Array.isArray(rawTask.parts)
     ? mapTaskParts(rawTask.parts)
     : entity.parts;
@@ -211,6 +247,11 @@ export function mergeTaskDetailIntoEntity(
   const inputChecks = Array.isArray(rawTask.input_checks)
     ? rawTask.input_checks
     : entity.inputChecks;
+  const taskRisk =
+    readRiskTier(detail.risk?.tier) ??
+    readRiskTier(detail.risks?.[`task:${rawTask.id}`]?.tier) ??
+    readRiskTier(detail.risks?.[rawTask.id]?.tier);
+  const latestResultRisk = history.find((entry) => entry.resultRisk)?.resultRisk;
 
   const activeRequestId = entity.liveRef?.requestId;
   const activeReview =
@@ -232,25 +273,18 @@ export function mergeTaskDetailIntoEntity(
       }
     : undefined;
 
-  const matchedReviewEntry =
-    entity.reviewItem?.requestId && sortedHistory
-      ? sortedHistory.find((h) => h.id === entity.reviewItem?.requestId)
-      : undefined;
-  const reviewItem = entity.reviewItem
-    ? {
-        ...entity.reviewItem,
-        body:
-          matchedReviewEntry?.body ||
-          matchedReviewEntry?.spec ||
-          entity.reviewItem.body,
-        openspec: matchedReviewEntry?.openspec ?? entity.reviewItem.openspec,
-        evidence: matchedReviewEntry?.evidence ?? entity.reviewItem.evidence,
-      }
-    : undefined;
+  const reviewItem = mergeTaskReviewItem(
+    entity.reviewItem,
+    sortedHistory,
+    taskRisk,
+    parts === entity.parts ? undefined : parts,
+  );
 
   const taskItem = entity.taskItem
     ? {
         ...entity.taskItem,
+        risk: taskRisk ?? entity.taskItem.risk,
+        resultRisk: latestResultRisk ?? entity.taskItem.resultRisk,
         parts,
         runs,
         inputChecks,
@@ -263,14 +297,22 @@ export function mergeTaskDetailIntoEntity(
     : undefined;
 
   const markdownBody =
-    activeReview?.body ||
-    activeReview?.spec ||
-    entity.markdownBody ||
-    parts[0]?.body ||
-    "";
+    liveRef?.markdownBody ||
+    (entity.inboxItem && entity.markdownBody) ||
+    (parts !== entity.parts && parts[0]?.body) ||
+    entity.markdownBody;
 
   return {
     ...entity,
+    risk:
+      entity.kind === "merge" || entity.liveRef?.critical
+        ? entity.risk
+        : (taskRisk ?? entity.risk),
+    resultRisk:
+      mapResultRisk(activeReview?.result_risk) ??
+      latestResultRisk ??
+      entity.resultRisk,
+    paths: mergeTaskPaths(entity, parts),
     parts,
     runs,
     inputChecks,
@@ -292,19 +334,25 @@ export function mergeReviewDetailIntoEntity(
   if (!detail || !isRecord(detail.review)) return entity;
   const rawReview = detail.review as unknown as RawReview;
   const mappedEntry = mapTaskHistoryEntry(rawReview);
-  const existingIdx = entity.history.findIndex((h) => h.id === mappedEntry.id);
-  const history =
-    existingIdx >= 0
-      ? entity.history.map((h, i) =>
-          i === existingIdx ? { ...h, ...mappedEntry } : h,
-        )
-      : [mappedEntry, ...entity.history];
+  const existing = entity.history.find((entry) => entry.id === mappedEntry.id);
+  // The standalone response omits the part data used to derive these checks.
+  const entry = {
+    ...mappedEntry,
+    guardPassed: existing?.guardPassed,
+    checkOutcomes: existing?.checkOutcomes,
+  };
+  const history = [
+    ...entity.history.filter((item) => item.id !== entry.id),
+    entry,
+  ].sort((a, b) => b.id - a.id);
 
   const openspecChange =
     rawReview.openspec?.change ?? entity.openspecChange ?? null;
-  const openspecFiles = rawReview.openspec?.files?.length
-    ? rawReview.openspec.files
-    : entity.openspecFiles;
+  const openspecFiles =
+    rawReview.openspec?.files ??
+    (openspecChange === (entity.openspecChange ?? null)
+      ? entity.openspecFiles
+      : []);
   const markdownBody = rawReview.body || rawReview.spec || entity.markdownBody;
   const resultRisk = mapResultRisk(rawReview.result_risk) ?? entity.resultRisk;
 
@@ -350,7 +398,9 @@ export function mergeLetterDetailIntoEntity(
 ): StreamEntity {
   if (!detail || !isRecord(detail.letter)) return entity;
   const rawLetter = detail.letter as unknown as RawLetter;
-  if (typeof rawLetter.id !== "number" || rawLetter.id <= 0) return entity;
+  if (!Number.isSafeInteger(rawLetter.id) || rawLetter.id <= 0) return entity;
+  const targetId = resolveLetterDetailId(entity);
+  if (targetId !== null && targetId !== rawLetter.id) return entity;
 
   const existingIdx = entity.letters.findIndex((l) => l.id === rawLetter.id);
   const letterOob =
