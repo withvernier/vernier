@@ -12,6 +12,7 @@ import {
   type CoordinatorAutonomyStatus,
   type CoordinatorAutonomyUpdateRequest,
   normalizeAutonomyMode,
+  parseLimitInt,
   resolveEffectiveAutonomyAxes,
   resolveEffectiveControlLevel,
 } from "./autonomy-api";
@@ -33,14 +34,6 @@ export interface AutonomyParamsValidation {
   auditSamplePct: number | null;
   mergeVetoSeconds: number | null;
   errors: { auditSamplePct?: string; mergeVetoSeconds?: string };
-}
-
-function parseLimitInt(raw: string | number): number | null {
-  if (typeof raw === "number") return Number.isInteger(raw) ? raw : null;
-  const s = raw.trim();
-  if (!/^-?\d+$/.test(s)) return null;
-  const n = Number.parseInt(s, 10);
-  return Number.isSafeInteger(n) ? n : null;
 }
 
 export function validateAutonomyDraft(
