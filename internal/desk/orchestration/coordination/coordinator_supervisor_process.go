@@ -160,7 +160,7 @@ func (s *DeskCoordinatorSupervisor) startDispatchProcess(ad *ActiveDispatch, spe
 		allowedPaths = slices.Clone(d.Paths)
 	}
 	proc, err := coordinator.StartProcess(context.Background(), coordinator.StartProcessOptions{
-		Isolation: spec.isolation, Binary: spec.binPath, Profile: spec.profile, WorkDir: spec.wtPath, Prompt: spec.prompt,
+		Isolation: spec.isolation, Binary: spec.binPath, Profile: spec.profile, WorkDir: spec.processDir(), Prompt: spec.prompt,
 		ResumeSessionID: initialSessionID, AllowedPaths: allowedPaths, ExtraEnv: extraEnv, StopGrace: s.stopGrace,
 		OnRawLine: func(stream coordinator.StreamKind, line string) {
 			spec.logStream.Append(stream, line)
@@ -227,7 +227,9 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		delete(s.active, ad.id)
 	}
 	s.mu.Unlock()
-	s.app.StopRunnerWorkRunBestEffort(ad.taskID, ad.workRunID, ad.holder)
+	if ad.workRunID > 0 {
+		s.app.StopRunnerWorkRunBestEffort(ad.taskID, ad.workRunID, ad.holder)
+	}
 
 	wasStopped := ad.stopRequested.Load()
 	maxTimedOut := ad.maxTimedOut.Load()
@@ -242,7 +244,7 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		if status == coordinator.DispatchCompleted {
 			status, errMsg = s.verifyExitZeroOutcome(ad)
 		}
-		CoordinatorWorktrees().CleanupFastFailure(res, status, maxTimedOut, ad.resumed, s.fastFailCleanupWindow(), ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
+		s.cleanupDispatchFastFailure(ad, res, status, maxTimedOut)
 		s.withDB(func(ctx context.Context, q *dbgen.Queries) {
 			_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 				ID: ad.id, Status: status, ExitCode: &exitCode32, ErrorMessage: errMsg,
@@ -501,6 +503,9 @@ func (s *DeskCoordinatorSupervisor) recordDispatchSessionID(dispatchID int64, se
 func (s *DeskCoordinatorSupervisor) verifyExitZeroOutcome(ad *ActiveDispatch) (string, string) {
 	if s == nil || s.app == nil || s.app.DB == nil || ad == nil || ad.taskID == "" || ad.partKey == "" {
 		return coordinator.DispatchCompleted, ""
+	}
+	if coordinator.IsPlanDispatch(ad.partKey) {
+		return s.verifyPlanOutcome(ad.taskID)
 	}
 	var partState string
 	var stateErr error
