@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -8,6 +9,12 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/frontmatter"
 )
 
 const (
@@ -81,12 +88,10 @@ func ChunkFiles(files map[string]string, scope, version string) []DocChunk {
 	var out []DocChunk
 	for _, p := range keys {
 		cleanPath := strings.TrimPrefix(p, "/")
-		body := strings.TrimPrefix(files[p], "\ufeff")
 		chunks := ChunkDocument(Document{
 			Path:    cleanPath,
 			URI:     prefix + cleanPath,
-			Title:   extractDocumentTitle(cleanPath, body),
-			Body:    body,
+			Body:    files[p],
 			Version: version,
 		})
 		out = append(out, chunks...)
@@ -96,7 +101,7 @@ func ChunkFiles(files map[string]string, scope, version string) []DocChunk {
 
 // ChunkDocument splits a Markdown/YAML document by headings (##, ###, ####) and paragraph bounds.
 func ChunkDocument(doc Document) []DocChunk {
-	body := strings.TrimPrefix(doc.Body, "\ufeff")
+	body := normalizeText(doc.Body)
 	if strings.TrimSpace(body) == "" || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
 		return nil
 	}
@@ -104,9 +109,10 @@ func ChunkDocument(doc Document) []DocChunk {
 	if cleanPath == "" {
 		return nil
 	}
+	headings := scanHeadings(body)
 	title := strings.TrimSpace(strings.TrimPrefix(doc.Title, "\ufeff"))
 	if title == "" {
-		title = extractDocumentTitle(cleanPath, body)
+		title = firstMarkdownTitle(body, cleanPath, headings)
 	}
 	uri := strings.TrimSpace(doc.URI)
 	if uri == "" {
@@ -114,7 +120,7 @@ func ChunkDocument(doc Document) []DocChunk {
 	}
 	tier := ClassifyDocTier(cleanPath)
 
-	sections := splitMarkdownSections(body, title)
+	sections := splitMarkdownSections(body, title, headings)
 	if len(sections) == 0 {
 		return nil
 	}
@@ -156,63 +162,85 @@ type markdownSection struct {
 	body        string
 }
 
-func splitMarkdownSections(body, fallbackTitle string) []markdownSection {
-	normalized := strings.ReplaceAll(strings.TrimPrefix(body, "\ufeff"), "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-
-	var (
-		sections      []markdownSection
-		stack         [4]string
-		fence         byte
-		fenceLen      int
-		inHTMLComment bool
-		curHeading    = fallbackTitle
-		curLeaf       = fallbackTitle
-		buf           strings.Builder
-	)
-	flush := func() {
-		text := strings.TrimSpace(buf.String())
-		if text != "" {
-			sections = append(sections, markdownSection{
-				heading:     curHeading,
-				leafHeading: curLeaf,
-				body:        text,
-			})
+func splitMarkdownSections(body, fallbackTitle string, headings []headingHit) []markdownSection {
+	var sections []markdownSection
+	start := 0
+	heading, leaf := fallbackTitle, fallbackTitle
+	flush := func(end int) {
+		if content := strings.TrimSpace(body[start:end]); content != "" {
+			sections = append(sections, markdownSection{heading: heading, leafHeading: leaf, body: content})
 		}
-		buf.Reset()
 	}
-
-	for _, line := range lines {
-		switch {
-		case fence != 0:
-			if isFenceClose(line, fence, fenceLen) {
-				fence, fenceLen = 0, 0
-			}
-		case inHTMLComment:
-			inHTMLComment = updateHTMLCommentState(line, true)
-		default:
-			if ch, n, ok := parseFenceOpen(line); ok {
-				fence, fenceLen = ch, n
-			} else {
-				if level, text, ok := parseHeading(line); ok {
-					if level >= 2 {
-						flush()
-					}
-					stack[level-1] = text
-					for i := level; i < len(stack); i++ {
-						stack[i] = ""
-					}
-					curHeading = joinHeadingBreadcrumb(stack[:], fallbackTitle)
-					curLeaf = text
-				}
-				inHTMLComment = updateHTMLCommentState(line, false)
-			}
+	for _, hit := range headings {
+		if hit.level > 4 {
+			continue
 		}
-		buf.WriteString(line)
-		buf.WriteByte('\n')
+		if hit.level >= 2 {
+			flush(hit.offset)
+			start = hit.offset
+		}
+		heading, leaf = hit.sectionPath, hit.heading
 	}
-	flush()
+	flush(len(body))
 	return sections
+}
+
+func init() {
+	headingASTParser.AddOptions(parser.WithBlockParsers(util.Prioritized(
+		closedFrontmatterParser{BlockParser: &frontmatter.Parser{}}, 0,
+	)))
+}
+
+type closedFrontmatterParser struct{ parser.BlockParser }
+
+func (p closedFrontmatterParser) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, _ := r.Position()
+	if line != 0 || parent.Kind() != ast.KindDocument || !hasClosedFrontmatter(r.Source()) {
+		return nil, parser.NoChildren
+	}
+	return p.BlockParser.Open(parent, r, pc)
+}
+
+// Require a closing delimiter so a leading thematic break cannot consume the document.
+func hasClosedFrontmatter(src []byte) bool {
+	opening, rest, ok := bytes.Cut(src, []byte("\n"))
+	if !ok || len(opening) < 3 || (opening[0] != '-' && opening[0] != '+') ||
+		len(bytes.Trim(opening, string(opening[0]))) != 0 {
+		return false
+	}
+	for line := range bytes.Lines(rest) {
+		if bytes.Equal(bytes.TrimSuffix(line, []byte("\n")), opening) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstMarkdownTitle(body, fallback string, headings []headingHit) string {
+	for _, hit := range headings {
+		if hit.level == 1 {
+			return hit.heading
+		}
+	}
+	return markdownFrontmatterTitle(body, fallback)
+}
+
+func markdownFrontmatterTitle(body, fallback string) string {
+	src := []byte(body)
+	if !hasClosedFrontmatter(src) {
+		return fallback
+	}
+	pc := parser.NewContext()
+	headingASTParser.Parse(text.NewReader(src), parser.WithContext(pc))
+	var metadata struct {
+		Title string `yaml:"title" toml:"title"`
+	}
+	if fm := frontmatter.Get(pc); fm != nil && fm.Decode(&metadata) == nil {
+		if title := strings.TrimSpace(metadata.Title); title != "" {
+			return title
+		}
+	}
+	return fallback
 }
 
 func leadingIndent(line string) int {
@@ -262,77 +290,6 @@ func isFenceClose(line string, ch byte, minLen int) bool {
 		n++
 	}
 	return n >= minLen && n == len(t)
-}
-
-func updateHTMLCommentState(line string, inComment bool) bool {
-	if !inComment && leadingIndent(line) >= 4 {
-		return false
-	}
-	for i := 0; i < len(line); {
-		if inComment {
-			end := strings.Index(line[i:], "-->")
-			if end < 0 {
-				return true
-			}
-			inComment = false
-			i += end + 3
-			continue
-		}
-		if line[i] == '`' {
-			ticks := 0
-			for i+ticks < len(line) && line[i+ticks] == '`' {
-				ticks++
-			}
-			if closeIdx := strings.Index(line[i+ticks:], strings.Repeat("`", ticks)); closeIdx >= 0 {
-				i += ticks + closeIdx + ticks
-			} else {
-				i += ticks
-			}
-			continue
-		}
-		if strings.HasPrefix(line[i:], "<!--") {
-			if end := strings.Index(line[i+2:], "-->"); end >= 0 {
-				i += 2 + end + 3
-				continue
-			}
-			return true
-		}
-		i++
-	}
-	return inComment
-}
-
-func parseHeading(line string) (int, string, bool) {
-	if leadingIndent(line) >= 4 {
-		return 0, "", false
-	}
-	trimmed := strings.TrimSpace(line)
-	level := 0
-	for level < len(trimmed) && trimmed[level] == '#' {
-		level++
-	}
-	if level < 1 || level > 4 || level >= len(trimmed) || (trimmed[level] != ' ' && trimmed[level] != '\t') {
-		return 0, "", false
-	}
-	text := strings.TrimSpace(trimmed[level+1:])
-	text = strings.TrimSpace(strings.TrimRight(text, "# \t"))
-	if text == "" {
-		return 0, "", false
-	}
-	return level, text, true
-}
-
-func joinHeadingBreadcrumb(stack []string, fallback string) string {
-	var parts []string
-	for _, s := range stack {
-		if s != "" {
-			parts = append(parts, s)
-		}
-	}
-	if len(parts) == 0 {
-		return fallback
-	}
-	return strings.Join(parts, " > ")
 }
 
 func splitOversizedText(text string, limit int) []string {

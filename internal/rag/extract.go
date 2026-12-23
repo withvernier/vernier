@@ -206,6 +206,23 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 		return nil, err
 	}
 	rawText, err := conv.ConvertPDF(ctx, tmpPath)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, ErrPDFConverterUnavailable) {
+		maxBytes := DefaultPDFMaxOutputBytes
+		switch c := conv.(type) {
+		case *PDFToTextConverter:
+			maxBytes = c.MaxOutputBytes
+		case *PDFConverterChain:
+			maxBytes = c.MaxOutputBytes
+		}
+		text, fallbackErr := readPDFText(ctx, data, maxBytes)
+		if fallbackErr != nil {
+			return nil, errors.Join(err, fallbackErr)
+		}
+		rawText, err = text, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -222,14 +239,12 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 func extractMarkdown(stem, raw string) *ExtractedDoc {
 	md := normalizeText(raw)
 	sections, toc := BuildSectionsAndTOC(md)
-	title := stem
 	for _, entry := range toc {
 		if entry.Level == 1 && entry.Heading != "" {
-			title = entry.Heading
-			break
+			return &ExtractedDoc{Title: entry.Heading, Markdown: md, Sections: sections, TOC: toc}
 		}
 	}
-	return &ExtractedDoc{Title: title, Markdown: md, Sections: sections, TOC: toc}
+	return &ExtractedDoc{Title: markdownFrontmatterTitle(md, stem), Markdown: md, Sections: sections, TOC: toc}
 }
 
 var reTopYAMLKey = regexp.MustCompile(`^([\p{L}\p{M}\p{N}_.-]+):(?:\s|$)`)
