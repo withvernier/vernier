@@ -1,4 +1,8 @@
 import { getLocale, type Locale, type PluralForms, plural } from "@/lib/i18n";
+import {
+  isolateMarkdownReferences,
+  stripLeadingYamlFrontmatter,
+} from "@/lib/strip-markdown";
 
 export interface LetterDiscrepancy {
   summary: string;
@@ -108,14 +112,19 @@ export function buildThreadTree(
   return rows;
 }
 
+function normalizeSenderName(value: string): string {
+  return value.trim().normalize("NFC");
+}
+
 export function threadParticipants(letters: DeskThreadLetter[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const l of letters) {
     if (l.private) continue;
     const name = l.sender?.trim() || "Vernier";
-    if (!seen.has(name)) {
-      seen.add(name);
+    const key = name.normalize("NFC");
+    if (!seen.has(key)) {
+      seen.add(key);
       out.push(name);
     }
   }
@@ -134,14 +143,12 @@ export function registerCurrentActorSenderResolver(
 }
 
 function isSelfSender(sender: string, currentSender?: string | null): boolean {
-  const normalized = sender.trim();
+  const normalized = normalizeSenderName(sender);
   if (!normalized) return false;
   if (normalized === "Вы" || normalized === "You") return true;
-  const resolved = (
-    currentSender ??
-    currentActorSenderResolver?.() ??
-    ""
-  ).trim();
+  const resolved = normalizeSenderName(
+    currentSender ?? currentActorSenderResolver?.() ?? "",
+  );
   return Boolean(resolved) && normalized === resolved;
 }
 
@@ -207,7 +214,10 @@ function isWellFormedUnicode(value: string): boolean {
 }
 
 export function avatarInitial(sender: string): string {
-  const clean = sender.replace(/^Агент\s*·\s*/i, "").trim();
+  const clean = sender
+    .trim()
+    .replace(/^Агент\s*·\s*/i, "")
+    .trim();
   const initial = firstGrapheme(clean);
   if (!initial || !isWellFormedUnicode(initial)) {
     return "C";
@@ -216,6 +226,8 @@ export function avatarInitial(sender: string): string {
 }
 
 const MARKDOWN_INLINE_ESCAPE_RE = /[\\`*_~[\]()<>!|&]/g;
+const QUOTE_OPENING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const QUOTE_CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 function escapeMarkdownInline(text: string): string {
   return text
@@ -223,31 +235,44 @@ function escapeMarkdownInline(text: string): string {
     .replace(MARKDOWN_INLINE_ESCAPE_RE, "\\$&");
 }
 
-function expandLeadingTabs(line: string): string {
+function expandStructuralLeadingTab(line: string): string {
   let col = 0;
   let i = 0;
   let prefix = "";
-  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+  let expanded = false;
+  while (i < line.length && col < 4 && (line[i] === " " || line[i] === "\t")) {
     if (line[i] === "\t") {
       const spaces = 4 - (col % 4);
       prefix += " ".repeat(spaces);
       col += spaces;
+      expanded = true;
     } else {
       prefix += " ";
       col += 1;
     }
     i += 1;
   }
-  return i === 0 ? line : prefix + line.slice(i);
+  return expanded ? prefix + line.slice(i) : line;
+}
+
+function matchQuoteOpeningFence(
+  line: string,
+): { char: "`" | "~"; len: number } | null {
+  const match = QUOTE_OPENING_FENCE_RE.exec(line);
+  if (!match) return null;
+  const char = match[1][0] as "`" | "~";
+  if (char === "`" && (match[2] ?? "").includes("`")) return null;
+  return { char, len: match[1].length };
 }
 
 export function formatQuoteMarkdown(sender: string, body: string): string {
   const author = escapeMarkdownInline(sender.trim() || "Участник");
-  const rawLines = body.replace(/\r\n?/g, "\n").split("\n");
+  const cleanedBody = isolateMarkdownReferences(
+    stripLeadingYamlFrontmatter(body.replace(/\r\n?/g, "\n")),
+  );
+  const rawLines = cleanedBody.split("\n");
   const firstNonBlank = rawLines.findIndex((line) => line.trim().length > 0);
-  if (firstNonBlank === -1) {
-    return `> **${author}:**\n\n`;
-  }
+  if (firstNonBlank === -1) return `> **${author}:**\n\n`;
   let lastNonBlank = rawLines.length - 1;
   while (
     lastNonBlank > firstNonBlank &&
@@ -255,12 +280,31 @@ export function formatQuoteMarkdown(sender: string, body: string): string {
   ) {
     lastNonBlank -= 1;
   }
+  let fence: { char: "`" | "~"; len: number } | null = null;
   const lines = rawLines
     .slice(firstNonBlank, lastNonBlank + 1)
     .slice(0, 6)
-    .map((line) =>
-      line.trim().length > 0 ? `> ${expandLeadingTabs(line)}` : ">",
-    )
+    .map((line) => {
+      if (fence !== null) {
+        const closeMatch = QUOTE_CLOSING_FENCE_RE.exec(line);
+        if (
+          closeMatch &&
+          closeMatch[1][0] === fence.char &&
+          closeMatch[1].length >= fence.len
+        ) {
+          fence = null;
+        }
+        return line.length > 0 ? `> ${line}` : ">";
+      }
+      const opened = matchQuoteOpeningFence(line);
+      if (opened) {
+        fence = opened;
+        return `> ${line}`;
+      }
+      if (line.trim().length > 0)
+        return `> ${expandStructuralLeadingTab(line)}`;
+      return line.length > 4 ? `> ${expandStructuralLeadingTab(line)}` : ">";
+    })
     .join("\n");
   return `> **${author}:**\n>\n${lines}\n\n`;
 }
@@ -356,20 +400,23 @@ export function isSystemThreadMessage(
     return false;
   }
 
-  if (sender === "система") {
-    return true;
+  const isExternalChannel =
+    channelLabel.startsWith("external_") ||
+    channelLabel.startsWith("внешний") ||
+    (Boolean(provChannel) && provChannel !== "local");
+
+  if (isExternalChannel) {
+    return false;
   }
 
   if (senderKind || provSenderKind) {
-    return false;
+    return (
+      sender === "система" && matchSystemCloseNoticeBody(letter.body).matched
+    );
   }
 
-  if (
-    channelLabel.startsWith("external_") ||
-    channelLabel.startsWith("внешний") ||
-    (provChannel && provChannel !== "local")
-  ) {
-    return false;
+  if (sender === "система") {
+    return true;
   }
 
   return matchSystemCloseNoticeBody(letter.body).matched;
