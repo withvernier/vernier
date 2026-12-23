@@ -183,7 +183,7 @@ func (a *Metrics) appendDayReviewPriorities(ctx context.Context, priorities []da
 }
 
 func (a *Metrics) appendDayQuestionPriorities(ctx context.Context, priorities []dayPriorityItem) ([]dayPriorityItem, error) {
-	excludePrivate := !deskkit.PrincipalFromContext(ctx).IsOperator()
+	excludePrivate := !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
 	rows, err := dbgen.New(a.DB).DayListQuestionPriorities(ctx, excludePrivate)
 	if err != nil {
 		return nil, err
@@ -263,7 +263,7 @@ func (a *Metrics) dayMerges(ctx context.Context) (dayMergesSummary, error) {
 
 func (a *Metrics) dayZones(ctx context.Context) (dayZoneCounts, error) {
 	q := dbgen.New(a.DB)
-	isOperator := deskkit.PrincipalFromContext(ctx).IsOperator()
+	canSeePrivate := deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
 	zc, err := q.DayGetZoneCounts(ctx)
 	if err != nil {
 		return dayZoneCounts{}, err
@@ -273,7 +273,7 @@ func (a *Metrics) dayZones(ctx context.Context) (dayZoneCounts, error) {
 		Private:   int(zc.Private),
 		Derived:   int(zc.Derived),
 	}
-	if !isOperator {
+	if !canSeePrivate {
 		zones.Private = 0
 		total, err := q.DayCountVisibleBlobs(ctx)
 		if err != nil {
