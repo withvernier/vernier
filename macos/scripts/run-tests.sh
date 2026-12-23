@@ -103,6 +103,15 @@ swiftc \
 
 "$NOTIFICATIONS_BIN"
 
+FOLDER_BRIDGE_BIN="$TMP_DIR/folder-bridge-tests"
+swiftc \
+  -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" -framework JavaScriptCore \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
+  "$MACOS_DIR/Tests/FolderBridgeTests.swift" -o "$FOLDER_BRIDGE_BIN"
+"$FOLDER_BRIDGE_BIN"
+
 RUNTIME_BIN="$TMP_DIR/runtime-lifecycle-tests"
 swiftc \
   -parse-as-library \
