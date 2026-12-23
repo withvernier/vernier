@@ -3,6 +3,7 @@ package gitcheck
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -116,7 +117,8 @@ func parseUnifiedDiff(raw string, maxTotalBytes, maxFileBytes int) ([]PatchFile,
 		if isBuiltBundlePath(pf.Path) && limit > defaultMaxBuiltFileBytes {
 			limit = defaultMaxBuiltFileBytes
 		}
-		if pf.Binary {
+		modeChanged := hasModeChange(file)
+		if pf.Binary && !modeChanged {
 			files = append(files, pf)
 			continue
 		}
@@ -143,13 +145,25 @@ func parseUnifiedDiff(raw string, maxTotalBytes, maxFileBytes int) ([]PatchFile,
 			totalBytes += need
 			return true
 		}
-		for _, frag := range file.TextFragments {
-			if !appendLine(frag.Header()) {
-				break
+		if modeChanged {
+			if appendLine(fmt.Sprintf("old mode %o", file.OldMode)) {
+				appendLine(fmt.Sprintf("new mode %o", file.NewMode))
 			}
-			for _, line := range frag.Lines {
-				if !appendLine(formatDiffLine(line)) {
+		}
+		if !pf.Binary {
+			for _, frag := range file.TextFragments {
+				if !appendLine(frag.Header()) {
 					break
+				}
+				for _, line := range frag.Lines {
+					if !appendLine(formatDiffLine(line)) {
+						break
+					}
+					if line.NoEOL() {
+						if !appendLine(`\ No newline at end of file`) {
+							break
+						}
+					}
 				}
 			}
 		}
@@ -187,6 +201,10 @@ func patchFileFromGit(file *gitdiff.File) PatchFile {
 		Deletions: deletions,
 		Binary:    file.IsBinary,
 	}
+}
+
+func hasModeChange(file *gitdiff.File) bool {
+	return !file.IsNew && !file.IsDelete && file.OldMode != 0 && file.NewMode != 0 && file.OldMode != file.NewMode
 }
 
 func formatDiffLine(line gitdiff.Line) string {
