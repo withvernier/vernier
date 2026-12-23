@@ -46,6 +46,10 @@ func TestEmbeddedPromptTemplatesValid(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Chief Coordinator (Per-Turn CLI Resume, read-only, X-VRN-Actor: agent).",
+		"For `plan_proposal`, inspect callers with `vrn agent code refs` and `vrn agent code impact` before proposing symbol removal.",
+		"Include affected callers in the plan's path scope and specify how they will be updated.",
+		"Give each part fast, targeted `-check` scenarios tied to its criterion.",
+		"Check active plans on the same branch and use distinct scenarios to avoid `shared_check_scenario`.",
 		"optional <=600 char note",
 		"CoordinatorTurnPacket:\n```json\n{\"batch\":\"b1\"}\n```",
 	} {
@@ -273,5 +277,35 @@ func TestPromptTemplateRejectsInvalidNames(t *testing.T) {
 		if _, err := RenderPromptTemplate(name, nil); err == nil {
 			t.Errorf("RenderPromptTemplate(%q) unexpectedly succeeded", name)
 		}
+	}
+}
+
+func TestWorkerPromptTemplatesIncludeFrictionRules(t *testing.T) {
+	isolateUserPromptsHome(t)
+	for _, tc := range []struct {
+		name string
+		data any
+	}{
+		{PromptTemplateDispatch, dispatchPromptTemplateData{}},
+		{PromptTemplateResume, resumePromptTemplateData{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := RenderPromptTemplate(tc.name, tc.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"Never run `git rebase main` with an active run.",
+				"`vrn agent stop` → `git reset --hard main` → `vrn agent start` and use the new run ID.",
+				"Refresh REV immediately before `vrn agent submit`, after any friction report",
+				"Do not issue identical commands back to back.",
+				"Run a heavy suite once via `vrn agent evaluate -ref HEAD`. Skip it in local verification",
+				"Keep existing test names for `test-guard`.",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing workflow rule %q", want)
+				}
+			}
+		})
 	}
 }

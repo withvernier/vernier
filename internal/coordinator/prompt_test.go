@@ -77,7 +77,8 @@ func TestBuildDispatchPromptIncludesTaskMetadataAndCommands(t *testing.T) {
 		`vrn agent evaluate -ref HEAD -scenario 'Watchdog marks stalled' -cmd 'go test -race ./internal/coordinator ./internal/desk'`,
 		`vrn agent evaluate -ref HEAD -scenario 'Claude hook supported' -cmd 'go test -race ./internal/coordinator ./internal/desk'`,
 		`jq -sc '[.[].scenario_evidence]'`,
-		`vrn agent submit VRN-347 -rev 1420 -part R1 -run 368 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
+		`NEXT=$(vrn agent next VRN-347) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
+			`printf '%s' "$EV" | vrn agent submit VRN-347 -rev "$REV" -part R1 -run 368 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
 		"Do not read SKILL.md or references/*",
 		"no -v on pass",
 	} {
@@ -85,7 +86,7 @@ func TestBuildDispatchPromptIncludesTaskMetadataAndCommands(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, forbidden := range []string{"go test -race -v", "<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
+	for _, forbidden := range []string{"go test -race -v", "<PKG>", "<REQUIRED_CHECK>", "<REV>", "-rev 1420"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Fatalf("prompt must not contain %q:\n%s", forbidden, prompt)
 		}
@@ -106,13 +107,14 @@ func TestBuildDispatchPromptWithoutRunIDOrPaths(t *testing.T) {
 		"vrn agent check-write VRN-396 -part R1 -path <PATH1> -path <PATH2>",
 		"go test -race ./... && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
 		`EV=$(vrn agent evaluate -ref HEAD -scenario 'VRN-396 R1 verification' -cmd 'go test -race ./...' | jq -c '[.scenario_evidence]')`,
-		`vrn agent submit VRN-396 -rev <REV> -part R1 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
+		`NEXT=$(vrn agent next VRN-396) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
+			`printf '%s' "$EV" | vrn agent submit VRN-396 -rev "$REV" -part R1 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>"} {
+	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Fatalf("prompt must not contain %q:\n%s", forbidden, prompt)
 		}
@@ -178,6 +180,8 @@ func TestBuildDispatchPromptRejectsMissingKeys(t *testing.T) {
 
 func TestBuildResumePromptWithAndWithoutProviderSession(t *testing.T) {
 	t.Parallel()
+	const wantSubmit = `NEXT=$(vrn agent next VRN-375) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
+		`printf '%s' "$EV" | vrn agent submit VRN-375 -rev "$REV" -part R1 -run 405 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`
 	opSecret := "op-resume-secret-token-77777"
 	base := PromptInput{
 		TaskKey:        "VRN-375",
@@ -223,14 +227,14 @@ func TestBuildResumePromptWithAndWithoutProviderSession(t *testing.T) {
 		"vrn agent check-write VRN-375 -run 405 -part R1 -path internal/coordinator/runner.go",
 		"go test -race ./internal/coordinator && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
 		`EV=$(vrn agent evaluate -ref HEAD -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
-		`vrn agent submit VRN-375 -rev 991 -part R1 -run 405 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
+		wantSubmit,
 		"Do not re-read SKILL.md or references/*",
 	} {
 		if !strings.Contains(nativePrompt, want) {
 			t.Fatalf("native resume prompt missing %q:\n%s", want, nativePrompt)
 		}
 	}
-	for _, forbidden := range []string{opSecret, "<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
+	for _, forbidden := range []string{opSecret, "<PKG>", "<REQUIRED_CHECK>", "<REV>", "-rev 991"} {
 		if strings.Contains(nativePrompt, forbidden) {
 			t.Fatalf("native resume prompt must not contain %q:\n%s", forbidden, nativePrompt)
 		}
@@ -258,14 +262,14 @@ func TestBuildResumePromptWithAndWithoutProviderSession(t *testing.T) {
 		"vrn agent context VRN-375 --part R1 --tier l0",
 		"vrn agent check-write VRN-375 -run 405 -part R1 -path internal/coordinator/runner.go",
 		`EV=$(vrn agent evaluate -ref HEAD -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
-		`vrn agent submit VRN-375 -rev 991 -part R1 -run 405 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
+		wantSubmit,
 		"Do not read SKILL.md or references/*",
 	} {
 		if !strings.Contains(fallbackPrompt, want) {
 			t.Fatalf("fallback resume prompt missing %q:\n%s", want, fallbackPrompt)
 		}
 	}
-	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
+	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>", "<REV>", "-rev 991"} {
 		if strings.Contains(fallbackPrompt, forbidden) {
 			t.Fatalf("fallback resume prompt must not contain %q:\n%s", forbidden, fallbackPrompt)
 		}

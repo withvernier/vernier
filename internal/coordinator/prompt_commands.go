@@ -521,15 +521,16 @@ func formatBatchCheckWriteCmd(taskKey, partKey string, runID int64, allowedPaths
 	return b.String()
 }
 
-func formatSubmitWithEvidenceCmd(taskKey, partKey string, runID, deskRev int64) string {
-	revArg := "<REV>"
-	if deskRev > 0 {
-		revArg = fmt.Sprintf("%d", deskRev)
-	}
+func formatSubmitWithEvidenceCmd(taskKey, partKey string, runID, _ int64) string {
+	runArg := ""
 	if runID > 0 {
-		return fmt.Sprintf(`printf '%%s' "$EV" | vrn agent submit %s -rev %s -part %s -run %d -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`, taskKey, revArg, partKey, runID)
+		runArg = fmt.Sprintf(" -run %d", runID)
 	}
-	return fmt.Sprintf(`printf '%%s' "$EV" | vrn agent submit %s -rev %s -part %s -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`, taskKey, revArg, partKey)
+	refreshRev := fmt.Sprintf(`NEXT=$(vrn agent next %s) && `+
+		`REV=$(printf '%%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)')`, taskKey)
+	submit := fmt.Sprintf(`printf '%%s' "$EV" | vrn agent submit %s -rev "$REV" -part %s%s `+
+		`-sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`, taskKey, partKey, runArg)
+	return refreshRev + " && " + submit
 }
 
 func shellSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
