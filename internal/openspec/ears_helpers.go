@@ -39,13 +39,6 @@ func (b *lineBlock) reset() {
 	b.lines = nil
 }
 
-func (b *lineBlock) firstLine() int {
-	if len(b.lines) == 0 {
-		return 0
-	}
-	return b.lines[0].lineNo
-}
-
 func (b *lineBlock) joined() string {
 	if len(b.lines) == 0 {
 		return ""
@@ -253,12 +246,13 @@ func isRequirementSkipWord(lw string) bool {
 func leadingIndent(raw string) int {
 	n := 0
 	for _, r := range raw {
-		if r == ' ' {
+		switch r {
+		case ' ':
 			n++
-		} else if r == '\t' {
+		case '\t':
 			n += 4
-		} else {
-			break
+		default:
+			return n
 		}
 	}
 	return n
