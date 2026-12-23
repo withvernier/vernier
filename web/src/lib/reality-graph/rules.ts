@@ -244,7 +244,8 @@ function normalizeAdrToken(raw: string): string | null {
   return /^ADR-\d{3,4}$/.test(token) ? token : null;
 }
 
-export function extractProposalADRs(body: string): string[] {
+export function extractProposalADRs(body: string | null | undefined): string[] {
+  if (typeof body !== "string" || body.length === 0) return [];
   const fm = body.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fm) return [];
   const lines = fm[1].split(/\r?\n/);
@@ -255,10 +256,10 @@ export function extractProposalADRs(body: string): string[] {
   };
 
   for (let i = 0; i < lines.length; i += 1) {
-    const header = lines[i].match(/^([ \t]*)adrs\s*:(.*)$/);
+    const header = lines[i].match(/^(?:adrs|"adrs"|'adrs')[ \t]*:(.*)$/);
     if (!header) continue;
-    const baseIndent = header[1].length;
-    const rest = header[2].replace(/#.*$/, "").trim();
+    const baseIndent = 0;
+    const rest = header[1].replace(/#.*$/, "").trim();
 
     if (rest.startsWith("[")) {
       let flow = rest;
@@ -340,7 +341,12 @@ export function isStorageOrSqlC4(
   ) {
     return true;
   }
-  if (label && /\b(sql|postgres|postgresql|unix-сокет)\b/i.test(label)) {
+  if (
+    label &&
+    /(?<![\p{L}\p{N}_])(?:sql|postgres|postgresql|unix-сокет)(?![\p{L}\p{N}_])/iu.test(
+      label,
+    )
+  ) {
     return true;
   }
   return false;
