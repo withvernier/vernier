@@ -74,14 +74,47 @@ func SplitFlagName(s string) (name string, hasEq bool) {
 	return s, false
 }
 
+func isLegacySubBoolFlag(name string) bool {
+	switch name {
+	case "h", "help", "pinned", "json", "pretty", "quiet", "verbose", "dry-run", "all", "strict", "no-push":
+		return true
+	default:
+		return false
+	}
+}
+
 func NormalizeLegacySubFlags(args []string) []string {
 	out := make([]string, 0, len(args))
+	afterTerminator := false
+	skipNext := false
 	for _, a := range args {
-		if strings.HasPrefix(a, "--") && len(a) > 2 {
-			out = append(out, a[1:])
-		} else {
+		if afterTerminator {
 			out = append(out, a)
+			continue
 		}
+		if skipNext {
+			out = append(out, a)
+			skipNext = false
+			continue
+		}
+		if a == "--" {
+			afterTerminator = true
+			out = append(out, a)
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			norm := a
+			if strings.HasPrefix(a, "--") && len(a) > 2 {
+				norm = a[1:]
+			}
+			out = append(out, norm)
+			name, hasEq := SplitFlagName(strings.TrimLeft(norm, "-"))
+			if !hasEq && !isLegacySubBoolFlag(name) {
+				skipNext = true
+			}
+			continue
+		}
+		out = append(out, a)
 	}
 	return out
 }
