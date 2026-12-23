@@ -1,8 +1,14 @@
-import type { Checklist, ClaimView, ReflexionEdge, ReflexionReport } from "@/api/generated/model";
+import type {
+  Checklist,
+  ClaimView,
+  ReflexionEdge,
+  ReflexionReport,
+} from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
 import { type StreamEntity } from "@/lib/stream-items";
 
-export type C4ContractStatus = "verified" | "runtime" | "missing" | "divergence" | "declared";
+export type C4ContractStatus =
+  "verified" | "runtime" | "missing" | "divergence" | "declared";
 
 export type ExtendedReflexionEdge = ReflexionEdge & {
   signals?: string[] | null;
@@ -25,6 +31,14 @@ export type NodeKind =
 
 export type ContextLayer = "boundary" | "intent" | "work" | "proof" | "signal";
 
+export const ALL_CONTEXT_LAYERS: readonly ContextLayer[] = [
+  "boundary",
+  "intent",
+  "work",
+  "proof",
+  "signal",
+] as const;
+
 export type EpistemicTier = "conflict" | "verified" | "declared" | "inferred";
 
 export type GraphLens = "work" | "architecture";
@@ -45,7 +59,6 @@ export type EdgeKind =
   | "has_diff"
   | "touches_component"
   | "tests_component"
-
   | "modifies_capability"
   | "verifies_scenario"
   | "references_adr"
@@ -188,7 +201,6 @@ export interface ForwardHorizonResult {
   coveredLayers: ContextLayer[];
   missingLayers: ContextLayer[];
 }
-
 
 export interface LayoutNode {
   node: GraphNode;

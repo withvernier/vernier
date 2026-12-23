@@ -2,16 +2,16 @@ import type { ClaimView } from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
 import { t } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
-import { stripMarkdownInline } from "@/lib/strip-markdown";
 import {
   entityStateMeta,
   parsePriorityPrefix,
   type StreamEntity,
 } from "@/lib/stream-items";
+import { stripMarkdownInline } from "@/lib/strip-markdown";
 import { isTaskKey, taskKeyRegex } from "@/lib/task-prefix";
-import { type GraphNode, type SheetTarget } from "./types";
-import { isEntityArchived, isStaleClaimState } from "./rules";
 import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
+import { isEntityArchived, isStaleClaimState } from "./rules";
+import { type GraphNode, type SheetTarget } from "./types";
 
 interface ResolvedClaimTargets {
   taskCodes: string[];
@@ -68,28 +68,35 @@ function resolveClaimSheetTarget(
   targets: ResolvedClaimTargets,
   nodesById: Map<string, GraphNode>,
 ): { sheetId: string; sheetTarget?: SheetTarget } {
-  if (targets.taskCodes[0]) {
-    const code = targets.taskCodes[0];
-    return { sheetId: `entity:${code}`, sheetTarget: { kind: "entity", code } };
+  const taskCode = targets.taskCodes.find((code) =>
+    nodesById.has(`task:${code}`),
+  );
+  if (taskCode) {
+    return {
+      sheetId: `entity:${taskCode}`,
+      sheetTarget: { kind: "entity", code: taskCode },
+    };
   }
-  if (targets.c4Ids[0]) {
-    const nodeId = targets.c4Ids[0];
-    return { sheetId: `c4:${nodeId}`, sheetTarget: { kind: "c4", nodeId } };
+  const c4Id = targets.c4Ids.find((nodeId) => nodesById.has(`c4:${nodeId}`));
+  if (c4Id) {
+    return { sheetId: `c4:${c4Id}`, sheetTarget: { kind: "c4", nodeId: c4Id } };
   }
-  if (targets.adrCodes[0]) {
-    const adrCode = targets.adrCodes[0];
+  const adrCode = targets.adrCodes.find((code) => nodesById.has(`adr:${code}`));
+  if (adrCode) {
     const adrNode = nodesById.get(`adr:${adrCode}`);
     return {
       sheetId: adrNode?.sheetId ?? `doc:${adrCode.toLowerCase()}`,
       sheetTarget: adrNode?.sheetTarget ?? { kind: "doc", docQuery: adrCode },
     };
   }
-  if (targets.capSlugs[0]) {
-    const slug = targets.capSlugs[0];
-    const specNode = nodesById.get(`spec:${slug}`);
+  const capSlug = targets.capSlugs.find((slug) =>
+    nodesById.has(`spec:${slug}`),
+  );
+  if (capSlug) {
+    const specNode = nodesById.get(`spec:${capSlug}`);
     return {
-      sheetId: specNode?.sheetId ?? `doc:${slug}`,
-      sheetTarget: specNode?.sheetTarget ?? { kind: "doc", docQuery: slug },
+      sheetId: specNode?.sheetId ?? `doc:${capSlug}`,
+      sheetTarget: specNode?.sheetTarget ?? { kind: "doc", docQuery: capSlug },
     };
   }
   return { sheetId: `claim:${claimId}` };
@@ -172,6 +179,20 @@ function registerEntityTaskNode(
   });
 }
 
+function pluralRuWord(
+  count: number,
+  one: string,
+  few: string,
+  many: string,
+): string {
+  const mod100 = Math.abs(count) % 100;
+  if (mod100 >= 11 && mod100 <= 14) return many;
+  const mod10 = mod100 % 10;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 function registerEntityDiffNode(
   ent: StreamEntity,
   code: string,
@@ -179,10 +200,19 @@ function registerEntityDiffNode(
   addNode: GraphWriter["addNode"],
 ): void {
   const hasDirScope = ent.paths.some((p) => p.trim().endsWith("/"));
-  const scopeSubtitle =
+  const branch = ent.branch?.trim();
+  const countLabel =
     ent.paths.length > 0
-      ? `${ent.paths.length} ${hasDirScope ? "путей" : "файлов"} · ${ent.branch || "main"}`
-      : ent.branch || "main";
+      ? `${ent.paths.length} ${
+          hasDirScope
+            ? pluralRuWord(ent.paths.length, "путь", "пути", "путей")
+            : pluralRuWord(ent.paths.length, "файл", "файла", "файлов")
+        }`
+      : "";
+  const scopeSubtitle =
+    countLabel && branch
+      ? `${countLabel} · ${branch}`
+      : countLabel || branch || "";
   addNode({
     id: `diff:${code}`,
     kind: "diff",

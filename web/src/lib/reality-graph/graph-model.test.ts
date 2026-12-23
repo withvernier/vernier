@@ -108,7 +108,7 @@ test("preserves ordered architecture edges and the ego scene on fixed data", () 
     .update(JSON.stringify({ architectureEdges, scene, fallback }))
     .digest("hex");
   expect(signature).toBe(
-    "68d6e45f334f9216d9cde84e5423fc8892525e02d002b0b6af979ab7d1250371",
+    "c4ca594bcbd9f7b84ca8775029f21fb8e80c8d4067df1758d6dce740156b7d8f",
   );
 });
 
