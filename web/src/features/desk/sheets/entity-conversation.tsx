@@ -19,7 +19,7 @@ import { hasTimeline, originalLetter } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
-import { dedupeUnblocks } from "@/lib/stream-entities";
+import { dedupeUnblocks, parseUnblockEntry } from "@/lib/stream-entities";
 import { entityStateMeta } from "@/lib/stream-items";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
@@ -517,9 +517,7 @@ function ConversationUnblocks({
         <Sparkles className="size-3" /> {t("sheet.unblocksLabel")}
       </span>
       {unblocks.map((u) => {
-        const match = u.match(/\b(VRN-\d+)\b(?:\s*[·—:]\s*(.+))?/i);
-        const code = match?.[1]?.toUpperCase();
-        const title = match?.[2]?.trim();
+        const { code, title } = parseUnblockEntry(u);
         return (
           <button
             key={u}
