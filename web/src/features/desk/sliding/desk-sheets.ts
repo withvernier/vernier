@@ -1,5 +1,6 @@
 import {
   deskFileLabel,
+  isIndexedKnowledgeDocPath,
   normalizeKnowledgeDocQuery,
   type DeskFileTarget,
 } from "@/lib/nav-graph";
@@ -22,18 +23,46 @@ export type DeskSheet = (
   fromSheetId?: string;
 };
 
+function findExactSpecByPath(docs: KnowledgeDoc[], q: string): KnowledgeDoc | undefined {
+  const specPathMatch = q.match(/^openspec\/specs\/([^/]+)(?:\/spec\.md)?$/);
+  if (!specPathMatch) return undefined;
+  const slug = specPathMatch[1];
+  const specDir = `openspec/specs/${slug}`;
+  const specFile = `${specDir}/spec.md`;
+  return docs.find(
+    (d) =>
+      d.category === "spec" &&
+      (d.code.toLowerCase() === specFile ||
+        d.code.toLowerCase() === specDir ||
+        d.code.toLowerCase() === slug ||
+        d.filePath?.toLowerCase() === specFile),
+  );
+}
+
 export function findKnowledgeDoc(docs: KnowledgeDoc[], query: string): KnowledgeDoc | undefined {
   if (docs.length === 0) return undefined;
-  const q = normalizeKnowledgeDocQuery(query).toLowerCase();
+  const normalized = normalizeKnowledgeDocQuery(query);
+  const q = normalized.toLowerCase();
   if (!q) return undefined;
-  const exact = docs.find(
+
+  const exactByKey = docs.find(
     (d) =>
       d.code.toLowerCase() === q ||
       d.id.toLowerCase() === q ||
-      d.title.toLowerCase() === q ||
       (d.filePath ? d.filePath.toLowerCase() === q : false),
   );
-  if (exact) return exact;
+  if (exactByKey) return exactByKey;
+
+  if (isIndexedKnowledgeDocPath(normalized)) {
+    if (q === "openspec/architecture.yaml") {
+      return docs.find((d) => d.category === "c4");
+    }
+    return findExactSpecByPath(docs, q);
+  }
+
+  const exactByTitle = docs.find((d) => d.title.toLowerCase() === q);
+  if (exactByTitle) return exactByTitle;
+
   const sub = docs.find(
     (d) =>
       d.code.toLowerCase().includes(q) ||
@@ -42,19 +71,10 @@ export function findKnowledgeDoc(docs: KnowledgeDoc[], query: string): Knowledge
       (d.filePath ? d.filePath.toLowerCase().includes(q) : false),
   );
   if (sub) return sub;
-  if (
-    q === "openspec/architecture.yaml" ||
-    (!q.includes("/") && (q.includes("c4") || q.includes("container") || q.includes("architecture")))
-  ) {
+
+  if (!q.includes("/") && (q.includes("c4") || q.includes("container") || q.includes("architecture"))) {
     const c4 = docs.find((d) => d.category === "c4");
     if (c4) return c4;
-  }
-  const slug = q.replace(/^openspec\/specs\//, "").replace(/\/spec\.md$/, "");
-  if (slug && slug !== q) {
-    const bySlug = docs.find(
-      (d) => d.code.toLowerCase().includes(slug) || d.title.toLowerCase().includes(slug),
-    );
-    if (bySlug) return bySlug;
   }
   return undefined;
 }
