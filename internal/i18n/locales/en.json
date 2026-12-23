@@ -16,7 +16,7 @@
   "cli.help.desk": "Usage:\n  vrn desk start [vrn-desk flags]\n  vrn desk stop [--port N]\n  vrn desk restart [vrn-desk flags]\n  vrn desk status\n\nManage the local vrn-desk server.\n\nSubcommands:\n  start (serve)  Start local vrn-desk on the selected port (--port / VRN_PORT)\n  stop           Stop the running vrn-desk on the selected port\n  restart        Restart vrn-desk (supports --ui-dir and all vrn-desk flags) and wait for readiness\n  status         Check vrn-desk availability and current revision (/api/revision)",
   "cli.help.doctor": "Usage:\n  vrn doctor [--brownfield]\n\nChecks environment health, agy/codex hooks, vrn.rules, OpenSpec, and local vrn-desk.\n\nFlags:\n  --brownfield  Check brownfield readiness of an existing repository",
   "cli.help.i18n": "Usage:\n  vrn i18n [--json]\n\nShows active CLI locale, environment locale resolution (VRN_LANG/LC_ALL/LC_MESSAGES/LANG), supported locales, and catalog key count.\n\nFlags:\n  --json    Print output in JSON format",
-  "cli.help.init": "Usage:\n  vrn init [--dry-run] [--force]\n\nInitializes OpenSpec (openspec/) and agy/codex lifecycle hooks in the current Git repository.\n\nFlags:\n  --dry-run    Show planned changes without writing files\n  --force      Overwrite existing template files",
+  "cli.help.init": "Usage:\n  vrn init [--dry-run]\n\nInitializes OpenSpec (openspec/) and agy/codex lifecycle hooks in the current Git repository.\n\nFlags:\n  --dry-run    Show planned changes without writing files",
   "cli.help.worktree": "Usage:\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\nAudit and safely prune inactive Git worktrees.\n\nSubcommands:\n  audit     List all worktrees and stale working trees without removing them\n  prune     Remove safe stale worktrees (supports --dry-run)",
   "cli.i18n.catalog_keys": "Catalog keys: {count}",
   "cli.i18n.current_locale": "Active locale: {locale}",
@@ -34,7 +34,7 @@
   "desk.notify.plan": "{task} · A2 New plan",
   "desk.notify.proposal": "Vernier · A2 New proposal",
   "desk.notify.submit": "{task} · A2 Result",
-  "desk.notify.submit_part": "{task} · L2 Result {part}",
+  "desk.notify.submit_part": "{task} · A2 Result {part}",
   "desk.status.merge_required": "Branch update required before merging into {branch}.",
   "desk.status.ready": "Vernier Desk is ready."
 }
