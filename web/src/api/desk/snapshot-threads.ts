@@ -56,6 +56,29 @@ export function mapSnapshotThreads(context: SnapshotContext): DeskInboxItem[] {
   return items;
 }
 
+function buildThreadLiveRef(
+  latest: RawLetter,
+  qLetter: RawLetter | undefined,
+  critLetter: RawLetter | undefined,
+  task: ReturnType<SnapshotContext["taskById"]["get"]>,
+  unblocksMap: SnapshotContext["unblocksMap"],
+): DeskInboxItem["liveRef"] {
+  const targetLetter = qLetter ?? critLetter ?? latest;
+  return {
+    taskId: targetLetter.task?.trim() || undefined,
+    letterId: targetLetter.id,
+    options: qLetter?.options ?? undefined,
+    optionImpacts:
+      (qLetter &&
+        (unblocksMap[`msg-${qLetter.id}`]?.by_option ??
+          unblocksMap[`letter:${qLetter.id}`]?.by_option)) ||
+      (task ? unblocksMap[task.id]?.by_option : undefined),
+    answer: qLetter?.answer,
+    critical: critLetter?.critical ?? null,
+    markdownBody: latest.body || latest.title,
+  };
+}
+
 function mapThreadItem(
   threadKey: string,
   group: RawLetter[],
@@ -160,19 +183,7 @@ function mapThreadItem(
         state: pending ? "current" : "done",
       },
     ],
-    liveRef: {
-      taskId: task?.id ?? latest.task ?? undefined,
-      letterId: (qLetter ?? critLetter ?? latest).id,
-      options: qLetter?.options ?? undefined,
-      optionImpacts:
-        (qLetter &&
-          (unblocksMap[`msg-${qLetter.id}`]?.by_option ??
-            unblocksMap[`letter:${qLetter.id}`]?.by_option)) ||
-        (task ? unblocksMap[task.id]?.by_option : undefined),
-      answer: qLetter?.answer,
-      critical: critLetter?.critical ?? null,
-      markdownBody: latest.body || latest.title,
-    },
+    liveRef: buildThreadLiveRef(latest, qLetter, critLetter, task, unblocksMap),
   };
 }
 
