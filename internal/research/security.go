@@ -34,12 +34,10 @@ var (
 		"api.openalex.org": true,
 	}
 
-	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
-	htmlTagRe     = regexp.MustCompile(`<[^>]+>`)
-	multiSpaceRe  = regexp.MustCompile(`\s+`)
-	unsafeXMLRe   = regexp.MustCompile(`(?i)<!\s*(?:doctype|entity|element|attlist)\b`)
-	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
-	benchPrefix   = netip.MustParsePrefix("198.18.0.0/15")
+	multiSpaceRe = regexp.MustCompile(`\s+`)
+	unsafeXMLRe  = regexp.MustCompile(`(?i)<!\s*(?:doctype|entity|element|attlist)\b`)
+	cgnatPrefix  = netip.MustParsePrefix("100.64.0.0/10")
+	benchPrefix  = netip.MustParsePrefix("198.18.0.0/15")
 )
 
 // ValidateTargetURL enforces the strict academic host allowlist and HTTPS-only policy.
@@ -173,13 +171,11 @@ func SanitizeText(ctx context.Context, fieldPath, raw string, maxRunes int) (cle
 		highDetected = true
 	}
 
-	// Normalization: remove HTML comments/tags, unescape entities, strip hidden Unicode, normalize whitespace.
-	s := htmlCommentRe.ReplaceAllString(raw, " ")
-	s = htmlTagRe.ReplaceAllString(s, " ")
+	// Normalization: remove HTML comments/tags via HTML5 tokenizer, unescape entities, strip hidden Unicode, normalize whitespace.
+	s := stripSafeHTML(raw)
 	s = html.UnescapeString(s)
 	// Strip tags again in case entities decoded into tags (e.g. &lt;script&gt;).
-	s = htmlCommentRe.ReplaceAllString(s, " ")
-	s = htmlTagRe.ReplaceAllString(s, " ")
+	s = stripSafeHTML(s)
 	s, removedUnicode := security.StripIngressUnicode(s)
 	if removedUnicode > 0 {
 		flagSet["unicode-stripped"] = true

@@ -1,6 +1,7 @@
 package research
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	xhtml "golang.org/x/net/html"
+
 	"vernier/internal/security"
 )
 
@@ -25,11 +28,10 @@ var (
 
 	errUpstreamNotFound = errors.New("upstream 404")
 
-	arxivNewIDRe  = regexp.MustCompile(`^\d{4}\.\d{4,5}(?:v\d+)?$`)
-	arxivOldIDRe  = regexp.MustCompile(`^[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?$`)
-	openAlexIDRe  = regexp.MustCompile(`^[Ww]\d{3,}$`)
-	doiRe         = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
-	safeHTMLTagRe = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:_-]*\s*/?>|<[A-Za-z][A-Za-z0-9:_-]*(?:\s+[A-Za-z_:][A-Za-z0-9:._-]*)*\s+[A-Za-z_:][A-Za-z0-9:._-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + "`" + `]+)(?:\s+[A-Za-z_:][A-Za-z0-9:._-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + "`" + `]+))?)*\s*/?>`)
+	arxivNewIDRe = regexp.MustCompile(`^\d{4}\.\d{4,5}(?:v\d+)?$`)
+	arxivOldIDRe = regexp.MustCompile(`^[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?$`)
+	openAlexIDRe = regexp.MustCompile(`^[Ww]\d{3,}$`)
+	doiRe        = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
 )
 
 // Config configures the SSRF-hardened scientific research HTTP client.
@@ -497,8 +499,30 @@ func sanitizeSourceText(ctx context.Context, fieldPath, raw string, maxRunes int
 }
 
 func stripSafeHTML(s string) string {
-	s = htmlCommentRe.ReplaceAllString(s, " ")
-	return safeHTMLTagRe.ReplaceAllString(s, " ")
+	if !strings.ContainsAny(s, "<>") {
+		return s
+	}
+	z := xhtml.NewTokenizer(strings.NewReader(s))
+	var b strings.Builder
+	b.Grow(len(s))
+	for {
+		switch tt := z.Next(); tt {
+		case xhtml.ErrorToken:
+			return b.String()
+		case xhtml.TextToken:
+			b.Write(z.Raw())
+		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
+			raw := bytes.Clone(z.Raw())
+			tok := z.Token()
+			if len(tok.Attr) > 0 && !bytes.Contains(raw, []byte{'='}) {
+				b.Write(raw)
+			} else {
+				b.WriteByte(' ')
+			}
+		case xhtml.EndTagToken, xhtml.CommentToken, xhtml.DoctypeToken:
+			b.WriteByte(' ')
+		}
+	}
 }
 
 func auditTextInto(ctx context.Context, path, text string, flagSet map[string]bool) bool {
