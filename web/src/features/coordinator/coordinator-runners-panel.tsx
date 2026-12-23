@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { parseLimitInt } from "./autonomy-api";
 import {
   getHookStatusMeta, type CoordinatorStatusResponse, type DetectedRunner,
   type DryRunResult, type ModeRequest, type RunnerProfile, type RunnersConfig,
@@ -22,14 +23,6 @@ export const WAVE_LIMITS_BOUNDS = {
 export interface WaveLimitsValidation {
   valid: boolean; maxParallel: number | null; waveBudget: number | null;
   errors: { maxParallel?: string; waveBudget?: string };
-}
-
-function parseLimitInt(raw: string | number): number | null {
-  if (typeof raw === "number") return Number.isInteger(raw) ? raw : null;
-  const t = raw.trim();
-  if (!/^-?\d+$/.test(t)) return null;
-  const n = Number.parseInt(t, 10);
-  return Number.isSafeInteger(n) ? n : null;
 }
 
 export function validateLimitsDraft(maxParallelRaw: string | number, waveBudgetRaw: string | number): WaveLimitsValidation {

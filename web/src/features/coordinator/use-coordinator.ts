@@ -22,6 +22,7 @@ import {
   createSharedSSEFanout,
   type DeskEventSourceLike,
 } from "@/api/desk/sse";
+import { parseLimitInt } from "./autonomy-api";
 import {
   normalizeDispatches,
   normalizeRunners,
@@ -66,14 +67,6 @@ export interface CoordinatorLimitsValidation {
     maxParallel?: string;
     waveBudget?: string;
   };
-}
-
-function parseLimitInt(raw: string | number): number | null {
-  if (typeof raw === "number") return Number.isInteger(raw) ? raw : null;
-  const trimmed = raw.trim();
-  if (!/^-?\d+$/.test(trimmed)) return null;
-  const parsed = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
 export function validateCoordinatorLimits(

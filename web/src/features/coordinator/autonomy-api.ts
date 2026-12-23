@@ -46,6 +46,14 @@ import type { CoordinatorActionCardView, DiceStatusVariant } from "./types";
 export type ControlLevel = "a0" | "a1" | "a2" | "a3" | "a4";
 export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
 
+export function parseLimitInt(raw: string | number): number | null {
+  if (typeof raw === "number") return Number.isInteger(raw) ? raw : null;
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a3", "a4"];
 
 export type {
@@ -353,12 +361,24 @@ export async function overrideCoordinatorAutonomy(
   return postCoordinatorAutonomyOverride(req);
 }
 
-function invalidateAutonomyRelatedQueries(queryClient: QueryClient | null) {
-  if (!queryClient) return;
+function invalidateAutonomyRelatedQueries(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: getGetCoordinatorAutonomyQueryKey() });
   void queryClient.invalidateQueries({ queryKey: getGetCoordinatorCardsQueryKey() });
   void queryClient.invalidateQueries({ queryKey: getGetCoordinatorChiefStatusQueryKey() });
   void queryClient.invalidateQueries({ queryKey: getGetCoordinatorStatusQueryKey() });
+}
+
+function autonomyUpdateSuccessMessage(req: CoordinatorAutonomyUpdateRequest): string | undefined {
+  if (
+    req.auto_stage || req.max_auto_risk || req.merge_target_mode ||
+    req.hedwig_policy || req.lease_until || req.clear_lease
+  ) {
+    return getAutonomyAxesCopy().updatedToast;
+  }
+  if (req.control_level) {
+    const level = normalizeControlLevel(req.control_level);
+    return t("coordinator.controlLevelUpdated", { level: CONTROL_LEVELS[level].code });
+  }
 }
 
 function useAutonomyMutations(
@@ -367,35 +387,26 @@ function useAutonomyMutations(
   refreshAutonomy: () => Promise<CoordinatorAutonomyStatus | null>,
   setBusyAction: (v: string | null) => void,
 ) {
-  const updateAutonomy = React.useCallback(
-    async (req: CoordinatorAutonomyUpdateRequest) => {
+  const runMutation = React.useCallback(
+    async <T>(action: {
+      busyKey: string;
+      mutate: () => Promise<T>;
+      syncAutonomy: (result: T) => void | Promise<unknown>;
+      successMessage: () => string | undefined;
+      errorMessage: () => string;
+    }): Promise<T | null> => {
       if (!enabled) return null;
-      setBusyAction("autonomy");
+      setBusyAction(action.busyKey);
       try {
-        const next = await updateCoordinatorAutonomy(req);
-        queryClient.setQueryData(getGetCoordinatorAutonomyQueryKey(), next);
+        const result = await action.mutate();
+        const refresh = action.syncAutonomy(result);
+        if (refresh) await refresh;
         invalidateAutonomyRelatedQueries(queryClient);
-        const hasAxesUpdate = Boolean(
-          req.auto_stage ||
-            req.max_auto_risk ||
-            req.merge_target_mode ||
-            req.hedwig_policy ||
-            req.lease_until ||
-            req.clear_lease,
-        );
-        if (hasAxesUpdate) {
-          toast.success(getAutonomyAxesCopy().updatedToast);
-        } else if (req.control_level) {
-          const level = normalizeControlLevel(req.control_level);
-          toast.success(
-            t("coordinator.controlLevelUpdated", {
-              level: CONTROL_LEVELS[level].code,
-            }),
-          );
-        }
-        return next;
+        const message = action.successMessage();
+        if (message !== undefined) toast.success(message);
+        return result;
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("coordinator.autonomyUpdateError"));
+        toast.error(err instanceof Error ? err.message : action.errorMessage());
         return null;
       } finally {
         setBusyAction(null);
@@ -404,34 +415,40 @@ function useAutonomyMutations(
     [enabled, queryClient, setBusyAction],
   );
 
+  const updateAutonomy = React.useCallback(
+    (req: CoordinatorAutonomyUpdateRequest) =>
+      runMutation({
+        busyKey: "autonomy",
+        mutate: () => updateCoordinatorAutonomy(req),
+        syncAutonomy: (next) => {
+          queryClient.setQueryData(getGetCoordinatorAutonomyQueryKey(), next);
+        },
+        successMessage: () => autonomyUpdateSuccessMessage(req),
+        errorMessage: () => t("coordinator.autonomyUpdateError"),
+      }),
+    [queryClient, runMutation],
+  );
+
   const setControlLevel = React.useCallback(
     (level: ControlLevel) => updateAutonomy({ control_level: level }),
     [updateAutonomy],
   );
 
   const runEntryAction = React.useCallback(
-    async (
+    (
       busyKey: string,
       fn: () => Promise<AutonomyAuditEntry>,
       okMsg: string,
       errMsg: string,
-    ) => {
-      if (!enabled) return null;
-      setBusyAction(busyKey);
-      try {
-        const entry = await fn();
-        await refreshAutonomy();
-        invalidateAutonomyRelatedQueries(queryClient);
-        toast.success(okMsg);
-        return entry;
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : errMsg);
-        return null;
-      } finally {
-        setBusyAction(null);
-      }
-    },
-    [enabled, queryClient, refreshAutonomy, setBusyAction],
+    ) =>
+      runMutation({
+        busyKey,
+        mutate: fn,
+        syncAutonomy: refreshAutonomy,
+        successMessage: () => okMsg,
+        errorMessage: () => errMsg,
+      }),
+    [refreshAutonomy, runMutation],
   );
 
   const vetoMerge = React.useCallback(
