@@ -82,6 +82,7 @@ func (a *Services) RegisterCoordinatorAPI(api huma.API, _ string) {
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
 	registerCoordinatorStatusRoutes(api, coord, errs)
 	registerCoordinatorDispatchRoutes(api, coord, errs)
+	registerCoordinatorLiveDiff(api, coord)
 	registerCoordinatorRunnerRoutes(api, coord, errs)
 	a.registerCoordinatorChiefAPI(api, coord, errs)
 	a.registerCoordinatorAutonomyAPI(api, errs)
