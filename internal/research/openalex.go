@@ -119,7 +119,7 @@ func mapOpenAlexWork(ctx context.Context, w openAlexWork) (Paper, bool) {
 		URL:       paperURL,
 		Abstract:  abstract,
 	}
-	return SanitizePaper(ctx, paper), true
+	return sanitizePaperWithOptions(ctx, paper, true), true
 }
 
 func extractOpenAlexID(raw string) string {
@@ -131,13 +131,16 @@ func extractOpenAlexID(raw string) string {
 		"https://openalex.org/",
 		"http://openalex.org/",
 		"https://api.openalex.org/works/",
+		"http://api.openalex.org/works/",
 		"openalex:",
-		"OPENALEX:",
 	} {
-		if strings.HasPrefix(s, prefix) {
-			s = strings.TrimPrefix(s, prefix)
+		if rest, ok := trimPrefixFold(s, prefix); ok {
+			s = rest
 			break
 		}
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
 	}
 	return strings.Trim(strings.TrimSpace(s), "/")
 }

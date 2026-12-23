@@ -94,7 +94,7 @@ func (c *Client) fetchArxivFeed(ctx context.Context, endpoint string) ([]Paper, 
 
 func mapArxivEntry(ctx context.Context, e arxivEntry) (Paper, bool) {
 	rawID := extractArxivID(e.ID)
-	if rawID == "" {
+	if !isValidArxivID(rawID) {
 		return Paper{}, false
 	}
 	authors := make([]string, 0, len(e.Authors))
@@ -126,7 +126,7 @@ func mapArxivEntry(ctx context.Context, e arxivEntry) (Paper, bool) {
 		URL:      paperURL,
 		Abstract: e.Summary,
 	}
-	return SanitizePaper(ctx, paper), true
+	return sanitizePaperWithOptions(ctx, paper, false), true
 }
 
 func extractArxivID(raw string) string {
@@ -140,18 +140,16 @@ func extractArxivID(raw string) string {
 		"https://export.arxiv.org/abs/",
 		"http://export.arxiv.org/abs/",
 		"arxiv:",
-		"arXiv:",
 	} {
-		if strings.HasPrefix(s, prefix) {
-			s = strings.TrimPrefix(s, prefix)
+		if rest, ok := trimPrefixFold(s, prefix); ok {
+			s = rest
 			break
 		}
 	}
-	s = strings.TrimSpace(strings.Trim(s, "/"))
 	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
 		s = s[:idx]
 	}
-	return s
+	return strings.Trim(strings.TrimSpace(s), "/")
 }
 
 func parsePublishedYear(published string) int {
