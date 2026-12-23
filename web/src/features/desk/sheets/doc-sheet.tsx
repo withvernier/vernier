@@ -1,10 +1,16 @@
 import * as React from "react";
 import { BookOpen, X } from "lucide-react";
+import { toString as markdownText } from "mdast-util-to-string";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { EXIT, visit } from "unist-util-visit";
 import { getRAGRead, type RAGReadResponse } from "@/api/desk/rag";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { MarkdownProse, stripYamlFrontmatter } from "@/components/ui/markdown";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { InteractiveC4Map } from "@/features/desk/c4-node-sheet";
@@ -317,6 +323,46 @@ function ragURIFromQuery(query?: string): string | undefined {
   }
 }
 
+const ragMarkdownParser = unified().use(remarkParse).use(remarkGfm);
+
+function cleanRAGTitle(title: string): string {
+  return title.replaceAll("`", "").trim();
+}
+
+function ragMarkdownBody(doc: RAGReadResponse): string | undefined {
+  // The index can wrap these formats in generated headings and fences.
+  if (!doc.content || /\.(?:json|ya?ml|txt)$/i.test(doc.uri)) return;
+
+  const source = stripYamlFrontmatter(doc.content);
+  const tree = ragMarkdownParser.parse(source);
+  let isMarkdown = /\.(?:mdx?|markdown)$/i.test(doc.uri);
+  if (!isMarkdown) {
+    visit(tree, (node) => {
+      const offset = node.position?.start.offset;
+      if (node.type === "heading" || (node.type === "code" && offset !== undefined &&
+        (source.startsWith("```", offset) || source.startsWith("~~~", offset)))) {
+        isMarkdown = true;
+        return EXIT;
+      }
+    });
+  }
+  if (!isMarkdown) return;
+
+  const heading = tree.children.find((node) => node.type === "heading" && node.depth === 1);
+  const start = heading?.position?.start.offset;
+  const end = heading?.position?.end.offset;
+  const title = cleanRAGTitle(doc.title);
+  if (heading?.type === "heading" && start !== undefined && end !== undefined && title) {
+    const rawTitleStart = heading.children[0]?.position?.start.offset;
+    const rawTitleEnd = heading.children.at(-1)?.position?.end.offset;
+    const rawTitle = source.slice(rawTitleStart ?? start, rawTitleEnd ?? end);
+    if (cleanRAGTitle(markdownText(heading)) === title || cleanRAGTitle(rawTitle) === title) {
+      return source.slice(0, start) + source.slice(end);
+    }
+  }
+  return source;
+}
+
 function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
   Pick<DocSheetProps, "isLive" | "onFoldSheet" | "onCloseSheet"> & { uri: string }) {
   const t = useT();
@@ -334,6 +380,7 @@ function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
   }, [uri, isLive, attempt]);
 
   const authority = doc && (RAG_AUTHORITY_META[doc.authority] ?? RAG_AUTHORITY_META[4]);
+  const markdown = React.useMemo(() => doc ? ragMarkdownBody(doc) : undefined, [doc]);
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-5">
@@ -355,15 +402,17 @@ function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
           </div>
         ) : doc ? (
           <article className="mx-auto max-w-[760px] space-y-3">
-            <h2 className="break-words text-[20px] font-semibold">{doc.title || uri}</h2>
+            <h2 className="break-words text-[20px] font-semibold">{cleanRAGTitle(doc.title) || uri}</h2>
             <div className="flex flex-wrap gap-1.5">
               {authority && <Badge variant={authority.variant}>{authority.label}</Badge>}
               <Badge variant={doc.trust === "trusted" ? "success" : "warning"}>{doc.trust}</Badge>
               {doc.tainted && <Badge variant="warning">tainted</Badge>}
             </div>
-            <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed [overflow-wrap:anywhere]">
-              {doc.content || t("rag.emptyContent")}
-            </div>
+            {markdown?.trim() ? <MarkdownProse content={markdown} stripFrontmatter={false} /> : (
+              <div className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+                {(markdown === undefined && doc.content) || t("rag.emptyContent")}
+              </div>
+            )}
           </article>
         ) : <EmptyState role="status">{t("common.loading")}</EmptyState>}
       </div>
