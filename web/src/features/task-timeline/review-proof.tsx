@@ -71,16 +71,28 @@ function verdict(row: Row, expectedSha?: string): Row["status"] | "uncertain" | 
   return "uncertain";
 }
 
+function normalizeScenarioKey(value?: string | null): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
 export function summarizeProof({ evidence, expectedSha, guardPassed, outcomes, requiredChecks = [] }: ProofProps) {
-  const missing = [...new Set(requiredChecks)].filter(
-    (name) => !evidence.some((row) => row.scenario === name),
+  const evidenceKeys = new Set(
+    evidence.map((row) => normalizeScenarioKey(row.scenario)).filter(Boolean),
   );
+  const requiredKeys = new Set<string>();
+  const missing: string[] = [];
+  for (const name of requiredChecks) {
+    const key = normalizeScenarioKey(name);
+    if (!key || requiredKeys.has(key)) continue;
+    requiredKeys.add(key);
+    if (!evidenceKeys.has(key)) missing.push(name);
+  }
   const all: Row[] = [...evidence, ...missing.map((scenario) => ({ scenario, status: "missing" as const }))];
   const trees = new Set(all.map((row) => row.tree_sha).filter(Boolean));
   const rows = all.map((row) => ({
     row,
     state: trees.size > 1 && row.status === "passed" ? "stale" as const : verdict(row, expectedSha),
-    required: row.required || requiredChecks.includes(row.scenario),
+    required: Boolean(row.required) || requiredKeys.has(normalizeScenarioKey(row.scenario)),
   }));
   const passed = rows.filter(({ state }) => state === "passed").length;
   const [tree] = trees;

@@ -66,12 +66,41 @@ function ResultSummarySubtitle({
   );
 }
 
+function BlockedPathPills({
+  paths,
+  dataAttr,
+}: {
+  paths: string[];
+  dataAttr: "dirty" | "conflict";
+}) {
+  if (paths.length === 0) return null;
+  const attr =
+    dataAttr === "conflict"
+      ? { "data-conflict-paths": paths.length }
+      : { "data-dirty-paths": paths.length };
+  return (
+    <div {...attr} className="flex flex-wrap gap-1 pl-5">
+      {paths.map((path) => (
+        <span
+          key={path}
+          title={path}
+          className="inline-flex h-5 max-w-full items-center truncate rounded-md border border-danger-border/50 bg-surface px-1.5 font-mono text-[10.5px] text-foreground-secondary"
+        >
+          {path}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function MergeBlockedNotice({
   reason,
   dirtyPaths,
+  conflictPaths,
 }: {
   reason: string;
   dirtyPaths: string[];
+  conflictPaths: string[];
 }) {
   return (
     <div
@@ -82,22 +111,8 @@ function MergeBlockedNotice({
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
         <span>{reason}</span>
       </div>
-      {dirtyPaths.length > 0 && (
-        <div
-          data-dirty-paths={dirtyPaths.length}
-          className="flex flex-wrap gap-1 pl-5"
-        >
-          {dirtyPaths.map((path) => (
-            <span
-              key={path}
-              title={path}
-              className="inline-flex h-5 max-w-full items-center truncate rounded-md border border-danger-border/50 bg-surface px-1.5 font-mono text-[10.5px] text-foreground-secondary"
-            >
-              {path}
-            </span>
-          ))}
-        </div>
-      )}
+      <BlockedPathPills paths={conflictPaths} dataAttr="conflict" />
+      <BlockedPathPills paths={dirtyPaths} dataAttr="dirty" />
     </div>
   );
 }
@@ -199,6 +214,39 @@ function ResultOverviewDiffButton({
   );
 }
 
+function resolveMergeOverviewState(
+  merge: NonNullable<StreamEntity["liveRef"]>["merge"],
+  activeCollisionsCount: number,
+  tr: ReturnType<typeof useT>,
+) {
+  const blockedReason = merge?.mergeBlocked?.trim() || "";
+  const conflictPaths = (merge?.conflicts ?? []).filter((p): p is string =>
+    Boolean(p?.trim()),
+  );
+  const dirtyPaths = (merge?.dirtyPaths ?? []).filter((p): p is string =>
+    Boolean(p?.trim()),
+  );
+  const mergeBlocked = Boolean(
+    blockedReason || merge?.canMerge === false || merge?.conflicts?.length,
+  );
+  const mergeMetaSegment =
+    merge && !mergeBlocked
+      ? activeCollisionsCount === 0
+        ? tr("sheet.resultMergeCompactLine", {
+            mode: formatMergeModeLabel(merge.mergeMode),
+            target: merge.target || "main",
+          })
+        : `${formatMergeModeLabel(merge.mergeMode)} -> ${merge.target || "main"}`
+      : null;
+  return {
+    blockedReason,
+    conflictPaths,
+    dirtyPaths,
+    mergeBlocked,
+    mergeMetaSegment,
+  };
+}
+
 export function ResultOverviewCard({
   entity,
   meta,
@@ -230,19 +278,13 @@ export function ResultOverviewCard({
     return null;
   }
 
-  const mergeBlocked = Boolean(merge?.mergeBlocked || merge?.canMerge === false);
-  const dirtyPaths = (merge?.dirtyPaths ?? []).filter((p): p is string =>
-    Boolean(p?.trim()),
-  );
-  const mergeMetaSegment =
-    merge && !mergeBlocked
-      ? activeCollisionsCount === 0
-        ? tr("sheet.resultMergeCompactLine", {
-            mode: formatMergeModeLabel(merge.mergeMode),
-            target: merge.target || "main",
-          })
-        : `${formatMergeModeLabel(merge.mergeMode)} -> ${merge.target || "main"}`
-      : null;
+  const {
+    blockedReason,
+    conflictPaths,
+    dirtyPaths,
+    mergeBlocked,
+    mergeMetaSegment,
+  } = resolveMergeOverviewState(merge, activeCollisionsCount, tr);
 
   return (
     <DisclosureSection
@@ -305,8 +347,9 @@ export function ResultOverviewCard({
 
         {merge && mergeBlocked && (
           <MergeBlockedNotice
-            reason={merge.mergeBlocked || tr("stream.statusMergeBlocked")}
+            reason={blockedReason || tr("stream.statusMergeBlocked")}
             dirtyPaths={dirtyPaths}
+            conflictPaths={conflictPaths}
           />
         )}
       </div>
