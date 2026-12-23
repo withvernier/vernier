@@ -19,20 +19,51 @@ func lineDiff(name, before, after string) (udiff.UnifiedDiff, error) {
 	return udiff.ToUnifiedDiff("a/"+name, "b/"+name, before, udiff.Lines(before, after), udiff.DefaultContextLines)
 }
 
+type diffBundleEntry struct {
+	body   string
+	digest string
+	slim   bool
+}
+
+func diffCollectBundleEntries(b Bundle) map[string]diffBundleEntry {
+	entries := make(map[string]diffBundleEntry, len(b.Files))
+	for _, f := range b.Files {
+		if f.Body != "" {
+			entries[f.Path] = diffBundleEntry{body: f.Body, digest: sha256Hex(f.Body)}
+			continue
+		}
+		if digest := strings.ToLower(b.FileBodySHA256(f.Path)); digest != "" {
+			entries[f.Path] = diffBundleEntry{digest: digest, slim: true}
+			continue
+		}
+		entries[f.Path] = diffBundleEntry{digest: sha256Hex("")}
+	}
+	return entries
+}
+
+func diffSlimPatchNote(kind, beforeDigest, afterDigest string) string {
+	switch kind {
+	case "added":
+		return fmt.Sprintf("файл добавлен (сокращённый снимок без текста; sha256 %s; сравнение строк недоступно)", afterDigest)
+	case "deleted":
+		return fmt.Sprintf("файл удалён (сокращённый снимок без текста; sha256 %s; сравнение строк недоступно)", beforeDigest)
+	default:
+		return fmt.Sprintf("содержимое изменилось (сокращённый снимок без текста; sha256 %s -> %s; сравнение строк недоступно)", beforeDigest, afterDigest)
+	}
+}
+
 // CompareBundles only uses the files frozen in the two plans.
 func CompareBundles(previous, current Bundle) ([]DocumentDiff, error) {
-	old := make(map[string]string)
-	next := make(map[string]string)
-	var paths []string
-	for _, f := range previous.Files {
-		old[f.Path] = f.Body
-		paths = append(paths, f.Path)
+	old := diffCollectBundleEntries(previous)
+	next := diffCollectBundleEntries(current)
+	paths := make([]string, 0, len(old)+len(next))
+	for p := range old {
+		paths = append(paths, p)
 	}
-	for _, f := range current.Files {
-		if _, ok := old[f.Path]; !ok {
-			paths = append(paths, f.Path)
+	for p := range next {
+		if _, ok := old[p]; !ok {
+			paths = append(paths, p)
 		}
-		next[f.Path] = f.Body
 	}
 	slices.Sort(paths)
 	changes := make([]DocumentDiff, 0)
@@ -45,10 +76,20 @@ func CompareBundles(previous, current Bundle) ([]DocumentDiff, error) {
 			kind = "added"
 		case !now:
 			kind = "deleted"
-		case before == after:
+		case !before.slim && !after.slim && before.body == after.body:
+			continue
+		case (before.slim || after.slim) && before.digest == after.digest:
 			continue
 		}
-		diff, err := lineDiff(p, before, after)
+		if (was && before.slim) || (now && after.slim) {
+			changes = append(changes, DocumentDiff{
+				Path:   p,
+				Status: kind,
+				Patch:  diffSlimPatchNote(kind, before.digest, after.digest),
+			})
+			continue
+		}
+		diff, err := lineDiff(p, before.body, after.body)
 		if err != nil {
 			return nil, err
 		}
@@ -58,6 +99,9 @@ func CompareBundles(previous, current Bundle) ([]DocumentDiff, error) {
 }
 
 func diffSummary(filePath, before, after string) []string {
+	if before == after {
+		return nil
+	}
 	before = strings.ReplaceAll(before, "\r\n", "\n")
 	after = strings.ReplaceAll(after, "\r\n", "\n")
 	diff, err := lineDiff(filePath, before, after)

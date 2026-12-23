@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // KnowledgeGaps compares an accepted bundle with documents from one target commit.
@@ -157,37 +158,56 @@ func adrMatchesGap(adr ADR, caps, components []string) bool {
 // Preserve normative text and examples. Test references are added during promotion.
 func requirementBlocks(body string) map[string]string {
 	blocks := map[string]string{}
-	var lines []string
+	lines := splitLines(body)
+	if len(lines) == 0 {
+		return blocks
+	}
+	codeLines := scanCodeBlockLinesAST(strings.Join(lines, "\n"))
+	var scanner markdownBlockScanner
+	var reqLines []string
 	var key string
-	var fence fenceTracker
 	finish := func() {
 		if key != "" {
-			blocks[key] = strings.Join(lines, "\n")
+			blocks[key] = strings.Join(reqLines, "\n")
 		}
 		key = ""
-		lines = nil
+		reqLines = nil
 	}
-	for _, line := range splitLines(body) {
-		s := strings.TrimSpace(line)
-		if !fence.step(s) {
-			switch {
-			case strings.HasPrefix(s, "## "):
-				finish()
+	for i, line := range lines {
+		inCode := scanner.step(line) || (i < len(codeLines) && codeLines[i])
+		if !inCode {
+			s := strings.TrimSpace(line)
+			if s == "" || strings.HasPrefix(s, "- Test:") {
 				continue
-			case strings.HasPrefix(s, "### Requirement:"):
-				finish()
-				key = strings.TrimSpace(strings.TrimPrefix(s, "### Requirement:"))
-				continue
-			case s == "", strings.HasPrefix(s, "- Test: "):
-				continue
+			}
+			if leadingIndentColumns(strings.TrimSuffix(line, "\r")) <= 3 {
+				if nextKey, stop := refreshRequirementHeadingBoundary(s); stop {
+					finish()
+					key = nextKey
+					continue
+				}
 			}
 		}
 		if key != "" {
-			lines = append(lines, strings.TrimRight(line, " \t"))
+			reqLines = append(reqLines, strings.TrimRight(line, " \t"))
 		}
 	}
 	finish()
 	return blocks
+}
+
+func refreshRequirementHeadingBoundary(trimmed string) (string, bool) {
+	switch {
+	case strings.HasPrefix(trimmed, "# "), strings.HasPrefix(trimmed, "## "):
+		return "", true
+	case strings.HasPrefix(trimmed, "### Requirement:"):
+		name, _ := parseRequirementHeading(trimmed)
+		return name, true
+	case strings.HasPrefix(trimmed, "### "):
+		return "", true
+	default:
+		return "", false
+	}
 }
 
 // Only flag known process claims, never whole files or historical comparisons.
@@ -202,10 +222,171 @@ func GuideWarnings(files map[string]string, changes []string) []string {
 		if rule.requires != "" && !slices.Contains(changes, rule.requires) {
 			continue
 		}
-		text := strings.ToLower(files[rule.file])
-		if i := strings.Index(text, rule.claim); i >= 0 {
-			warnings = append(warnings, fmt.Sprintf("Проверить описание в %s, строка %d: «%s»", rule.file, 1+strings.Count(text[:i], "\n"), rule.claim))
+		if line, ok := refreshFindActiveClaimLine(files[rule.file], rule.claim); ok {
+			warnings = append(warnings, fmt.Sprintf("Проверить описание в %s, строка %d: «%s»", rule.file, line, rule.claim))
 		}
 	}
 	return warnings
+}
+
+var (
+	refreshHistoricalWordPrefixes = []string{
+		"раньше", "ранее", "прежде", "изначально", "считалось",
+		"историч", "архивн", "устарел", "устаревш",
+		"previously", "formerly", "historically", "historical", "deprecated", "archived", "legacy",
+	}
+	refreshHistoricalPhrases = []string{
+		"в прошлом", "до этого", "в ранней версии", "в старой версии",
+		"в прошлой версии", "в прежней версии", "used to", "in the past",
+	}
+)
+
+func refreshFindActiveClaimLine(body, claim string) (int, bool) {
+	if body == "" || claim == "" {
+		return 0, false
+	}
+	text := strings.ToLower(body)
+	offset := 0
+	for offset < len(text) {
+		rel := strings.Index(text[offset:], claim)
+		if rel < 0 {
+			return 0, false
+		}
+		pos := offset + rel
+		if !refreshIsHistoricalMention(text, pos, len(claim)) {
+			return 1 + strings.Count(text[:pos], "\n"), true
+		}
+		offset = pos + len(claim)
+	}
+	return 0, false
+}
+
+func refreshIsHistoricalMention(text string, pos, claimLen int) bool {
+	if refreshInsideHTMLComment(text, pos) {
+		return true
+	}
+	lineStart := strings.LastIndexByte(text[:pos], '\n') + 1
+	lineEnd := len(text)
+	if nl := strings.IndexByte(text[pos+claimLen:], '\n'); nl >= 0 {
+		lineEnd = pos + claimLen + nl
+	}
+	rawPrefix := text[lineStart:pos]
+	if refreshInsideStrikethrough(rawPrefix) {
+		return true
+	}
+	prefix := refreshSentenceLead(refreshStripHTMLWithBlockBreaks(rawPrefix))
+	if refreshHasHistoricalMarker(prefix) {
+		return true
+	}
+	suffix := refreshSentenceTail(refreshStripHTMLWithBlockBreaks(text[pos+claimLen : lineEnd]))
+	return refreshHasHistoricalMarker(suffix)
+}
+
+func refreshInsideHTMLComment(text string, pos int) bool {
+	openIdx := strings.LastIndex(text[:pos], "<!--")
+	return openIdx >= 0 && !strings.Contains(text[openIdx+4:pos], "-->")
+}
+
+func refreshInsideStrikethrough(rawPrefix string) bool {
+	for _, tag := range []struct{ open, close string }{{"<del", "</del>"}, {"<s>", "</s>"}, {"<s ", "</s>"}} {
+		openIdx := strings.LastIndex(rawPrefix, tag.open)
+		if openIdx >= 0 && strings.LastIndex(rawPrefix, tag.close) < openIdx {
+			return true
+		}
+	}
+	return false
+}
+
+func refreshStripHTMLWithBlockBreaks(s string) string {
+	if !strings.ContainsRune(s, '<') {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		end := strings.IndexByte(s[i:], '>')
+		if end < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		tag := s[i+1 : i+end]
+		if refreshIsBlockHTMLTag(tag) {
+			out.WriteByte('\n')
+		} else {
+			out.WriteByte(' ')
+		}
+		i += end + 1
+	}
+	return out.String()
+}
+
+func refreshIsBlockHTMLTag(tag string) bool {
+	name := strings.TrimLeft(strings.TrimSpace(tag), "/")
+	if idx := strings.IndexAny(name, " \t\r\n/"); idx >= 0 {
+		name = name[:idx]
+	}
+	switch name {
+	case "p", "div", "li", "td", "th", "tr", "br", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6":
+		return true
+	default:
+		return false
+	}
+}
+
+func refreshSentenceLead(s string) string {
+	if idx := strings.LastIndexByte(s, '\n'); idx >= 0 {
+		s = s[idx+1:]
+	}
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case '.', '!', '?', ';':
+			if i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t' {
+				return s[i+1:]
+			}
+		}
+	}
+	return s
+}
+
+func refreshSentenceTail(s string) string {
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		s = s[:idx]
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '.', '!', '?', ';':
+			if i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t' {
+				return s[:i]
+			}
+		}
+	}
+	return s
+}
+
+func refreshHasHistoricalMarker(clause string) bool {
+	words := strings.FieldsFunc(clause, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		for _, pref := range refreshHistoricalWordPrefixes {
+			if strings.HasPrefix(w, pref) {
+				return true
+			}
+		}
+	}
+	joined := " " + strings.Join(words, " ") + " "
+	for _, phrase := range refreshHistoricalPhrases {
+		if strings.Contains(joined, " "+phrase+" ") {
+			return true
+		}
+	}
+	return false
 }

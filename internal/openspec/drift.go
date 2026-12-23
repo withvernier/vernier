@@ -76,6 +76,13 @@ func isNonContractFile(name, change string) bool {
 	return strings.Count(rest, "/") == 1
 }
 
+type driftMarkdownHeader struct {
+	path   string
+	digest string
+	start  int
+	bodyAt int
+}
+
 // ParseBundleMarkdown reconstructs a Bundle from the combined text produced by Bundle.Markdown.
 func ParseBundleMarkdown(text string) (Bundle, error) {
 	first, rest, ok := strings.Cut(text, "\n")
@@ -83,35 +90,31 @@ func ParseBundleMarkdown(text string) (Bundle, error) {
 	if !ok || !hasPrefix || !slug.MatchString(change) || change == "archive" {
 		return Bundle{}, fmt.Errorf("некорректный заголовок снимка OpenSpec")
 	}
-	type header struct {
-		path   string
-		digest string
-		start  int
-		bodyAt int
+	headers := driftScanBundleHeaders(rest)
+	if len(headers) == 0 {
+		return Bundle{}, fmt.Errorf("в снимке OpenSpec нет файлов")
 	}
-	var headers []header
+	files := make([]File, 0, len(headers))
+	for idx := 0; idx < len(headers); {
+		body, nextIdx, err := driftMatchFileBody(rest, headers, idx)
+		if err != nil {
+			return Bundle{}, err
+		}
+		files = append(files, File{Path: headers[idx].path, Body: body})
+		idx = nextIdx
+	}
+	return Bundle{Change: change, Files: files}, nil
+}
+
+func driftScanBundleHeaders(rest string) []driftMarkdownHeader {
+	var headers []driftMarkdownHeader
 	pos := 0
 	for pos < len(rest) {
 		if strings.HasPrefix(rest[pos:], "\n## ") {
-			lineEnd := strings.IndexByte(rest[pos+1:], '\n')
-			if lineEnd > 0 {
-				pathLine := rest[pos+1 : pos+1+lineEnd]
-				nextPos := pos + 1 + lineEnd + 1
-				shaEnd := strings.IndexByte(rest[nextPos:], '\n')
-				if shaEnd > 0 {
-					shaLine := rest[nextPos : nextPos+shaEnd]
-					afterSHA := nextPos + shaEnd + 1
-					if m := shaHeader.FindStringSubmatch(shaLine); m != nil && strings.HasPrefix(rest[afterSHA:], "\n") {
-						headers = append(headers, header{
-							path:   strings.TrimPrefix(pathLine, "## "),
-							digest: m[1],
-							start:  pos,
-							bodyAt: afterSHA + 1,
-						})
-						pos = afterSHA + 1
-						continue
-					}
-				}
+			if h, nextPos, ok := driftParseHeaderAt(rest, pos); ok {
+				headers = append(headers, h)
+				pos = nextPos
+				continue
 			}
 		}
 		nl := strings.IndexByte(rest[pos:], '\n')
@@ -120,25 +123,61 @@ func ParseBundleMarkdown(text string) (Bundle, error) {
 		}
 		pos += nl + 1
 	}
-	if len(headers) == 0 {
-		return Bundle{}, fmt.Errorf("в снимке OpenSpec нет файлов")
+	return headers
+}
+
+func driftParseHeaderAt(rest string, pos int) (driftMarkdownHeader, int, bool) {
+	lineEnd := strings.IndexByte(rest[pos+1:], '\n')
+	if lineEnd <= 0 {
+		return driftMarkdownHeader{}, 0, false
 	}
-	files := make([]File, 0, len(headers))
-	for i, h := range headers {
+	pathLine := rest[pos+1 : pos+1+lineEnd]
+	nextPos := pos + 1 + lineEnd + 1
+	shaEnd := strings.IndexByte(rest[nextPos:], '\n')
+	if shaEnd <= 0 {
+		return driftMarkdownHeader{}, 0, false
+	}
+	shaLine := rest[nextPos : nextPos+shaEnd]
+	afterSHA := nextPos + shaEnd + 1
+	m := shaHeader.FindStringSubmatch(shaLine)
+	if m == nil || !strings.HasPrefix(rest[afterSHA:], "\n") {
+		return driftMarkdownHeader{}, 0, false
+	}
+	return driftMarkdownHeader{
+		path:   strings.TrimPrefix(pathLine, "## "),
+		digest: m[1],
+		start:  pos,
+		bodyAt: afterSHA + 1,
+	}, afterSHA, true
+}
+
+func driftMatchFileBody(rest string, headers []driftMarkdownHeader, idx int) (string, int, error) {
+	h := headers[idx]
+	hasher := sha256.New()
+	cursor := h.bodyAt
+	validBoundary := false
+	for j := idx + 1; j <= len(headers); j++ {
 		end := len(rest)
-		if i+1 < len(headers) {
-			end = headers[i+1].start
+		if j < len(headers) {
+			end = headers[j].start
 		}
 		if end <= h.bodyAt || rest[end-1] != '\n' {
-			return Bundle{}, fmt.Errorf("некорректный блок файла %q в снимке OpenSpec", h.path)
+			continue
 		}
-		body := rest[h.bodyAt : end-1]
-		if sha256Hex(body) != h.digest {
-			return Bundle{}, fmt.Errorf("контрольная сумма файла %q не совпадает", h.path)
+		validBoundary = true
+		bodyEnd := end - 1
+		if bodyEnd > cursor {
+			_, _ = hasher.Write([]byte(rest[cursor:bodyEnd]))
+			cursor = bodyEnd
 		}
-		files = append(files, File{Path: h.path, Body: body})
+		if fmt.Sprintf("%x", hasher.Sum(nil)) == h.digest {
+			return rest[h.bodyAt:bodyEnd], j, nil
+		}
 	}
-	return Bundle{Change: change, Files: files}, nil
+	if !validBoundary {
+		return "", 0, fmt.Errorf("некорректный блок файла %q в снимке OpenSpec", h.path)
+	}
+	return "", 0, fmt.Errorf("контрольная сумма файла %q не совпадает", h.path)
 }
 
 // MapParts maps file-level C4 drift onto task parts using each part's approved write paths.
@@ -354,14 +393,7 @@ func trackHeadings(lines []string, isMarkdown bool) []string {
 }
 
 func isIndentedMarkdownLine(line string) bool {
-	if strings.HasPrefix(line, "\t") {
-		return true
-	}
-	spaces := 0
-	for spaces < len(line) && line[spaces] == ' ' {
-		spaces++
-	}
-	return spaces >= 4
+	return leadingIndentColumns(line) >= 4
 }
 
 func truncateRunes(s string, limit int) string {
