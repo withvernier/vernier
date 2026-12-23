@@ -2,6 +2,7 @@ import type { DeskCheckOutcome } from "@/api/desk/types";
 import {
   formatArtifactCaption,
   isA4DiagnosticArtifact,
+  isArtifactStale,
   type ReviewArtifact,
 } from "./review-artifacts-model";
 
@@ -63,7 +64,7 @@ export function filterCheckLogsForScope(
       : 0;
 
   return logs.filter((artifact) => {
-    if (!treeShaMatches(artifact.tree_sha, scope.expectedTreeSha)) {
+    if (isArtifactStale(artifact, scope.expectedTreeSha)) {
       return false;
     }
     const normLogPart = normalizeCheckKey(artifact.part_key);
@@ -260,6 +261,15 @@ export function matchArtifactForCheck(
   return undefined;
 }
 
+function compareLogAttemptDesc(a: ReviewArtifact, b: ReviewArtifact): number {
+  const ta = Date.parse(a.created_at);
+  const tb = Date.parse(b.created_at);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+    return tb - ta;
+  }
+  return b.id - a.id;
+}
+
 export function matchFailedLogForCheck(
   scenario: string,
   failedCheckLogs: readonly ReviewArtifact[],
@@ -273,8 +283,133 @@ export function matchFailedLogForCheck(
       extractArtifactCheckLabel(a) === normScenario ||
       normalizeCheckKey(a.caption) === normScenario,
   );
-  if (exactMatches.length !== 1) return undefined;
-  const matched = exactMatches[0];
+  if (exactMatches.length === 0) return undefined;
+  const [matched] = [...exactMatches].sort(compareLogAttemptDesc);
   usedIds.add(matched.id);
   return matched;
+}
+
+export function deduplicateFailedCheckLogs(
+  logs: readonly ReviewArtifact[],
+): ReviewArtifact[] {
+  const sorted = [...logs].sort(compareLogAttemptDesc);
+  const seenLabels = new Set<string>();
+  const result: ReviewArtifact[] = [];
+  for (const item of sorted) {
+    const label = extractArtifactCheckLabel(item);
+    if (label) {
+      if (seenLabels.has(label)) continue;
+      seenLabels.add(label);
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+export function isFailedCheckOutcome(outcome?: DeskCheckOutcome): boolean {
+  if (!outcome) return false;
+  return outcome.passed !== true || outcome.exit_code !== 0;
+}
+
+export function isPassLogArtifact(artifact: ReviewArtifact): boolean {
+  return formatArtifactCaption(artifact.caption).verdict === "pass";
+}
+
+export function resolveCheckRowOutcome(
+  scenario: string,
+  effectiveOutcomes: readonly DeskCheckOutcome[],
+  totalProofRows: number,
+  outcomeIndex: ReadonlyMap<string, DeskCheckOutcome>,
+  matchedOutcomes: Set<DeskCheckOutcome>,
+): DeskCheckOutcome | undefined {
+  const normScenario = normalizeCheckKey(scenario);
+  let outcome = matchOutcomeForCheck(
+    scenario,
+    effectiveOutcomes,
+    totalProofRows,
+    outcomeIndex,
+  );
+  const failedForScenario = effectiveOutcomes.find(
+    (o) =>
+      normalizeCheckKey(o.check_key) === normScenario &&
+      isFailedCheckOutcome(o),
+  );
+  if (failedForScenario && !isFailedCheckOutcome(outcome)) {
+    outcome = failedForScenario;
+  }
+  if (outcome) {
+    matchedOutcomes.add(outcome);
+    for (const o of effectiveOutcomes) {
+      if (normalizeCheckKey(o.check_key) === normScenario) {
+        matchedOutcomes.add(o);
+      }
+    }
+  }
+  return outcome;
+}
+
+export function resolveCheckRowArtifactAndState({
+  scenario,
+  baseState,
+  outcome,
+  totalProofRows,
+  scenarioCandidateLogs,
+  scenarioLogIndex,
+  neutralCandidateLogs,
+  neutralLogIndex,
+  rawFailedCheckLogs,
+  usedIds,
+}: {
+  scenario: string;
+  baseState: string;
+  outcome?: DeskCheckOutcome;
+  totalProofRows: number;
+  scenarioCandidateLogs: readonly ReviewArtifact[];
+  scenarioLogIndex: ScenarioLogIndex;
+  neutralCandidateLogs: readonly ReviewArtifact[];
+  neutralLogIndex: ScenarioLogIndex;
+  rawFailedCheckLogs: readonly ReviewArtifact[];
+  usedIds: Set<number>;
+}): { state: string; artifact?: ReviewArtifact } {
+  let effectiveState = isFailedCheckOutcome(outcome)
+    ? baseState === "dirty"
+      ? "dirty"
+      : "failed"
+    : baseState;
+
+  if (effectiveState === "passed") {
+    return {
+      state: effectiveState,
+      artifact: matchArtifactForCheck(
+        scenario,
+        scenarioCandidateLogs,
+        usedIds,
+        totalProofRows,
+        scenarioLogIndex,
+      ),
+    };
+  }
+
+  const matchedFail = matchFailedLogForCheck(
+    scenario,
+    rawFailedCheckLogs,
+    usedIds,
+  );
+  if (matchedFail) {
+    if (effectiveState !== "dirty") {
+      effectiveState = "failed";
+    }
+    return { state: effectiveState, artifact: matchedFail };
+  }
+
+  return {
+    state: effectiveState,
+    artifact: matchArtifactForCheck(
+      scenario,
+      neutralCandidateLogs,
+      usedIds,
+      totalProofRows,
+      neutralLogIndex,
+    ),
+  };
 }
