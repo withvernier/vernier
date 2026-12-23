@@ -191,6 +191,25 @@ export function mapTaskParts(rawParts?: RawTask["parts"]): DeskTaskItem["parts"]
   }));
 }
 
+function compareLetterChronology(
+  aCreatedAt: string | undefined,
+  aId: number,
+  bCreatedAt: string | undefined,
+  bId: number,
+): number {
+  const aMs = aCreatedAt ? Date.parse(aCreatedAt) : Number.NaN;
+  const bMs = bCreatedAt ? Date.parse(bCreatedAt) : Number.NaN;
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (aValid && bValid && aMs !== bMs) {
+    return aMs - bMs;
+  }
+  if (aValid !== bValid) {
+    return aValid ? -1 : 1;
+  }
+  return aId - bId;
+}
+
 function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
   const { lettersByTaskId, oobByTaskId, oobByLetterId, sessionModeForTask, risks, unblocksMap } = context;
   const sortedHistory = [...(t.history ?? [])].sort((a, b) => b.id - a.id);
@@ -202,7 +221,7 @@ function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
     rawTaskLetters.map((l) => oobByLetterId.get(l.id)).find(Boolean);
   const taskSessionMode = sessionModeForTask(t);
   const taskLetters = [...rawTaskLetters]
-    .sort((a, b) => a.id - b.id)
+    .sort((a, b) => compareLetterChronology(a.created_at, a.id, b.created_at, b.id))
     .map<DeskThreadLetter>((l) => {
       const prov = projectLetterProvenance(l, oobByLetterId.get(l.id));
       return {
