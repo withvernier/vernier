@@ -170,6 +170,7 @@ func TestMergeDiagRapidNoANSIInDiagnostic(t *testing.T) {
 		diag := suite.Diagnose("abcdef1", "1234567", report, nil, nil)
 		if diag == nil {
 			rt.Fatal("expected non-nil Diagnostic")
+			return
 		}
 		assertCleanDiagnosticLine(rt, "diag.FirstFailure", diag.FirstFailure, maxFirstFailureRunes)
 		assertCleanDiagnosticLine(rt, "diag.Format", diag.Format(), 0)
