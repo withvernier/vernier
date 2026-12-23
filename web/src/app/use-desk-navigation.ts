@@ -23,6 +23,13 @@ import {
   resolveHashDeepLinkEntity,
 } from "./deep-links";
 import {
+  buildPersistedTrailSheets,
+  computeClosedSheetState,
+  computeOpenedStreamState,
+  inferTrailRootKey,
+  withStreamPosition,
+} from "./desk-trail-helpers";
+import {
   filterValidTrailSheets,
   savePersistedTrails,
   sheetTrailRootKey,
@@ -118,9 +125,9 @@ export function computePrimaryEntitySwitch(params: {
 } {
   const { code, currentSheets, currentRoot, focusedId, trails, entities, currentRev, nowMs } = params;
   const entityId = `entity:${code}`;
-  const hasStream = currentSheets.some((s) => s.kind === "stream");
+  const outgoing = buildPersistedTrailSheets(currentSheets);
+  const { hasStream, trailSheets: outgoingTrail } = outgoing;
   const streamSheet: DeskSheet = { id: "stream:root", kind: "stream" };
-  const outgoingTrail = currentSheets.filter((s) => s.kind !== "stream");
   const nextTrails: Record<string, SavedTrail> = { ...trails };
 
   if (currentRoot && outgoingTrail.length > 0) {
@@ -130,7 +137,7 @@ export function computePrimaryEntitySwitch(params: {
         ? focusedId
         : outgoingTrail[0].id;
     nextTrails[currentRoot] = {
-      sheets: outgoingTrail,
+      sheets: outgoing.persistedSheets,
       focusedId: outFocus,
       updatedAt: nowMs,
       lastSeenRev: currentRev,
@@ -141,22 +148,23 @@ export function computePrimaryEntitySwitch(params: {
   const savedTarget = nextTrails[code];
   const validSaved = savedTarget ? filterValidTrailSheets(savedTarget.sheets, entities) : [];
   const targetEntitySheet: DeskSheet = { id: entityId, kind: "entity", code };
+  const includeStream = savedTarget?.hasStream !== undefined ? savedTarget.hasStream : hasStream;
+  const maxNonStreamSheets = includeStream ? 5 : 6;
   const targetTrail: DeskSheet[] =
     validSaved.length > 0
       ? validSaved.some((s) => s.id === entityId)
-        ? validSaved
-        : [targetEntitySheet, ...validSaved].slice(0, 5)
+        ? validSaved.slice(0, maxNonStreamSheets)
+        : [targetEntitySheet, ...validSaved].slice(0, maxNonStreamSheets)
       : [targetEntitySheet];
 
-  const includeStream = savedTarget?.hasStream !== undefined ? savedTarget.hasStream : hasStream;
-  const nextSheets = includeStream ? [streamSheet, ...targetTrail] : targetTrail;
+  const nextSheets = withStreamPosition(code, targetTrail, savedTarget, streamSheet, includeStream);
   const targetFocus =
     savedTarget?.focusedId && nextSheets.some((s) => s.id === savedTarget.focusedId)
       ? savedTarget.focusedId
       : entityId;
 
   nextTrails[code] = {
-    sheets: targetTrail,
+    sheets: buildPersistedTrailSheets(nextSheets).persistedSheets,
     focusedId: targetFocus,
     updatedAt: nowMs,
     lastSeenRev: currentRev,
@@ -259,8 +267,8 @@ function useSheetStackActions(params: {
       sheetsRef.current = res.sheets;
       setSheets(res.sheets);
     }
-    if (!res.existing && !activeTrailRootRef.current && res.sheets.length > 0) {
-      const inferredRoot = sheetTrailRootKey(res.sheets[0]);
+    if (!activeTrailRootRef.current && res.sheets.length > 0) {
+      const inferredRoot = inferTrailRootKey(res.sheets);
       if (inferredRoot) {
         activeTrailRootRef.current = inferredRoot;
         setActiveTrailRoot(inferredRoot);
@@ -297,15 +305,12 @@ function useSheetStackActions(params: {
   }, [insertSheetAfter]);
 
   const closeSheet = React.useCallback((sheetId: string) => {
-    const prev = sheetsRef.current;
-    if (prev.length <= 1) return;
-    const idx = prev.findIndex((s) => s.id === sheetId);
-    const next = prev.filter((s) => s.id !== sheetId);
-    const fallback = next[Math.max(0, idx - 1)] ?? next[0];
-    sheetsRef.current = next;
-    if (fallback) focusedSheetIdRef.current = fallback.id;
-    setSheets(next);
-    if (fallback) focusAndUnfold(fallback.id);
+    const res = computeClosedSheetState(sheetsRef.current, focusedSheetIdRef.current, sheetId);
+    if (!res) return;
+    sheetsRef.current = res.sheets;
+    if (res.focusChanged) focusedSheetIdRef.current = res.nextFocusedId;
+    setSheets(res.sheets);
+    if (res.focusChanged) focusAndUnfold(res.nextFocusedId);
   }, [focusAndUnfold, sheetsRef, focusedSheetIdRef, setSheets]);
 
   const focusSheetSilent = React.useCallback((sheetId: string) => {
@@ -321,12 +326,10 @@ function useSheetStackActions(params: {
     if (!keep) return;
     sheetsRef.current = [keep];
     setSheets([keep]);
-    if (keep.kind === "c4" || keep.kind === "doc") {
-      const nextRoot = sheetTrailRootKey(keep);
-      if (nextRoot) {
-        activeTrailRootRef.current = nextRoot;
-        setActiveTrailRoot(nextRoot);
-      }
+    const nextRoot = sheetTrailRootKey(keep);
+    if (nextRoot) {
+      activeTrailRootRef.current = nextRoot;
+      setActiveTrailRoot(nextRoot);
     }
   }, [evictedMidSheetsRef, setEvictedMidSheets, sheetsRef, focusedSheetIdRef, setSheets, activeTrailRootRef, setActiveTrailRoot]);
 
@@ -460,14 +463,17 @@ export function useDeskNavigation(options: DeskTrailOptions) {
     setKitOpen(false);
     persistOverlaySpace(null);
     const id = "stream:root";
-    const prev = sheetsRef.current;
-    if (!prev.some((s) => s.id === id)) {
-      const next: DeskSheet[] = [{ id, kind: "stream" }, ...prev.slice(0, 5)];
-      sheetsRef.current = next;
-      setSheets(next);
+    const res = computeOpenedStreamState(sheetsRef.current, evictedMidSheetsRef.current);
+    if (res.changedEvicted) {
+      evictedMidSheetsRef.current = res.evicted;
+      setEvictedMidSheets(res.evicted);
+    }
+    if (res.changedSheets) {
+      sheetsRef.current = res.sheets;
+      setSheets(res.sheets);
     }
     focusAndUnfold(id);
-  }, [focusAndUnfold, setKitOpen, persistOverlaySpace, sheetsRef, setSheets]);
+  }, [focusAndUnfold, setKitOpen, persistOverlaySpace, sheetsRef, setSheets, evictedMidSheetsRef, setEvictedMidSheets]);
 
   const openPrimaryEntity = React.useCallback((code: string) => {
     setKitOpen(false);
@@ -475,14 +481,17 @@ export function useDeskNavigation(options: DeskTrailOptions) {
     const entityId = `entity:${code}`;
     const currentSheets = sheetsRef.current;
     const currentRoot = activeTrailRootRef.current;
-    const hasStream = currentSheets.some((s) => s.kind === "stream");
     const streamSheet: DeskSheet = { id: "stream:root", kind: "stream" };
 
     if (currentRoot === code) {
       if (!currentSheets.some((s) => s.id === entityId)) {
-        const withoutStream = currentSheets.filter((s) => s.kind !== "stream");
         const entitySheet: DeskSheet = { id: entityId, kind: "entity", code };
-        const next = hasStream ? [streamSheet, entitySheet, ...withoutStream].slice(0, 6) : [entitySheet, ...withoutStream].slice(0, 6);
+        const streamIdx = currentSheets.findIndex((s) => s.kind === "stream");
+        const withoutStream = currentSheets.filter((s) => s.kind !== "stream");
+        const next =
+          streamIdx === 0
+            ? [streamSheet, entitySheet, ...withoutStream].slice(0, 6)
+            : [entitySheet, ...currentSheets].slice(0, 6);
         sheetsRef.current = next;
         setSheets(next);
       }

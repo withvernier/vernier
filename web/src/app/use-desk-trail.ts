@@ -4,18 +4,16 @@ import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import type { StreamEntity } from "@/lib/stream-items";
+import { serializeSheetToOpenParam } from "./deep-links";
 import {
-  isCoordinatorOpenParam,
-  parseDeepLinkOpenParam,
-  parseHashDeepLink,
-  resolveHashDeepLinkEntity,
-  serializeSheetToOpenParam,
-} from "./deep-links";
+  computePersistedTrailUpdate,
+  resolveFallbackSheets,
+  resolveInitialDeepLink,
+} from "./desk-trail-helpers";
 import {
-  filterValidTrailSheets,
   hasTrailUpdates,
   isNonTaskTrailRoot,
-  isValidTrailRoot,
+  loadPersistedTrails,
   loadWorkspaceRecovery,
   normalizeProjectKey,
   overlayToPersistedSpace,
@@ -24,11 +22,12 @@ import {
   sanitizeCoordinatorTab,
   sanitizeStreamFilters,
   savePersistedTrails,
-  sheetTrailRootKey,
   type PersistedSpace,
   type PersistedStreamFilters,
   type SavedTrail,
 } from "./trail-storage";
+
+export { resolveFallbackSheets, resolveInitialDeepLink } from "./desk-trail-helpers";
 
 export interface DeskTrailOptions {
   dataMode: DataMode;
@@ -46,177 +45,11 @@ export interface DeskTrailOptions {
   onRestoreChiefChatDraft?: (draft: string) => void;
 }
 
-interface InitialDeepLinkResult {
-  handledSheets?: { root: string | null; sheets: DeskSheet[]; focusedId: string };
-  overlayOverride?: DeskOverlayMode;
-  suppressSavedSpace?: boolean;
-  markApplied: boolean;
-}
-
-function withStreamFlag(
-  root: string,
-  validTrail: DeskSheet[],
-  saved: SavedTrail | undefined,
-  streamSheet: DeskSheet,
-): DeskSheet[] {
-  const includeStream =
-    saved?.hasStream !== undefined ? saved.hasStream : !isNonTaskTrailRoot(root);
-  return includeStream ? [streamSheet, ...validTrail] : validTrail;
-}
-
-function resolveEntityHashTrail(
-  resolvedCode: string,
-  streamSheet: DeskSheet,
-  trailsByRoot: Record<string, SavedTrail>,
-  entities: StreamEntity[],
-): { sheets: DeskSheet[]; focusedId: string } {
-  const entityId = `entity:${resolvedCode}`;
-  const savedTarget = trailsByRoot[resolvedCode];
-  const validSaved = savedTarget ? filterValidTrailSheets(savedTarget.sheets, entities) : [];
-  const entitySheet: DeskSheet = { id: entityId, kind: "entity", code: resolvedCode };
-  const targetTrail = validSaved.some((s) => s.id === entityId)
-    ? validSaved
-    : [entitySheet, ...validSaved].slice(0, 5);
-  return {
-    sheets: withStreamFlag(resolvedCode, targetTrail, savedTarget, streamSheet),
-    focusedId: entityId,
-  };
-}
-
-export function resolveInitialDeepLink(
-  docs: KnowledgeDoc[],
-  entities: StreamEntity[],
-  activeTrailRoot: string | null,
-  trailsByRoot: Record<string, SavedTrail>,
-  streamSheet: DeskSheet,
-): InitialDeepLinkResult {
-  const deepSheet = parseDeepLinkOpenParam(docs);
-  if (deepSheet) {
-    const deepRootKey = sheetTrailRootKey(deepSheet);
-    const curSaved = activeTrailRoot ? trailsByRoot[activeTrailRoot] : undefined;
-    const validCur = curSaved ? filterValidTrailSheets(curSaved.sheets, entities) : [];
-    const matchesSavedFocus = Boolean(curSaved && curSaved.focusedId === deepSheet.id);
-
-    if (activeTrailRoot && isValidTrailRoot(activeTrailRoot, entities) && validCur.some((s) => s.id === deepSheet.id)) {
-      return {
-        handledSheets: {
-          root: activeTrailRoot,
-          sheets: withStreamFlag(activeTrailRoot, validCur, curSaved, streamSheet),
-          focusedId: deepSheet.id,
-        },
-        suppressSavedSpace: !matchesSavedFocus,
-        markApplied: true,
-      };
-    }
-
-    const savedForDeep = deepRootKey ? trailsByRoot[deepRootKey] : undefined;
-    const validDeepSaved = savedForDeep ? filterValidTrailSheets(savedForDeep.sheets, entities) : [];
-    const initialSheets = validDeepSaved.some((s) => s.id === deepSheet.id)
-      ? withStreamFlag(deepRootKey ?? "", validDeepSaved, savedForDeep, streamSheet)
-      : [deepSheet];
-    return {
-      handledSheets: { root: deepRootKey, sheets: initialSheets, focusedId: deepSheet.id },
-      suppressSavedSpace: !matchesSavedFocus,
-      markApplied: true,
-    };
-  }
-
-  if (isCoordinatorOpenParam()) {
-    return { overlayOverride: { kind: "coordinator" }, suppressSavedSpace: true, markApplied: true };
-  }
-
-  const hashTarget = typeof window !== "undefined" ? parseHashDeepLink(window.location.hash) : null;
-  if (!hashTarget) return { markApplied: entities.length > 0 };
-  if (hashTarget.kind === "day") {
-    return { overlayOverride: { kind: "today" }, suppressSavedSpace: true, markApplied: true };
-  }
-  if (hashTarget.kind === "chat") {
-    return { overlayOverride: { kind: "chat" }, suppressSavedSpace: true, markApplied: true };
-  }
-  if (hashTarget.kind === "coordinator") {
-    return {
-      overlayOverride: { kind: "coordinator", tab: hashTarget.tab },
-      suppressSavedSpace: true,
-      markApplied: true,
-    };
-  }
-
-  const matched = resolveHashDeepLinkEntity(hashTarget, entities);
-  const resolvedCode = matched?.code ?? (hashTarget.kind === "task" ? hashTarget.code : null);
-  if (resolvedCode) {
-    const next = resolveEntityHashTrail(resolvedCode, streamSheet, trailsByRoot, entities);
-    return {
-      handledSheets: { root: resolvedCode, sheets: next.sheets, focusedId: next.focusedId },
-      suppressSavedSpace: true,
-      markApplied: true,
-    };
-  }
-  return { markApplied: entities.length > 0 };
-}
-
-function sameSheetList(a: DeskSheet[], b: DeskSheet[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every(
-    (s, idx) =>
-      s.id === b[idx].id &&
-      s.kind === b[idx].kind &&
-      s.fromSheetId === b[idx].fromSheetId,
-  );
-}
-
-export function resolveFallbackSheets(
-  prev: DeskSheet[],
-  entities: StreamEntity[],
-  activeTrailRoot: string | null,
-  trailsByRoot: Record<string, SavedTrail>,
-  streamSheet: DeskSheet,
-): { sheets: DeskSheet[]; nextRoot?: string; nextFocusedId?: string } {
-  if (prev.length > 0) {
-    const valid = prev.filter((s) =>
-      s.kind === "entity" || s.kind === "diff" || s.kind === "spec"
-        ? entities.some((e) => e.code === s.code)
-        : true,
-    );
-    const droppedSome = valid.length < prev.length;
-    const onlyStreamLeft = valid.length === 1 && valid[0].kind === "stream";
-    if (valid.length > 0 && !(droppedSome && onlyStreamLeft)) {
-      return { sheets: droppedSome ? valid : prev };
-    }
-  }
-
-  if (activeTrailRoot && isValidTrailRoot(activeTrailRoot, entities)) {
-    const saved = trailsByRoot[activeTrailRoot];
-    const validTrail = saved ? filterValidTrailSheets(saved.sheets, entities) : [];
-    if (validTrail.length > 0) {
-      const restored = withStreamFlag(activeTrailRoot, validTrail, saved, streamSheet);
-      const nextFocusedId =
-        saved?.focusedId && restored.some((s) => s.id === saved.focusedId)
-          ? saved.focusedId
-          : validTrail[0].id;
-      return { sheets: sameSheetList(prev, restored) ? prev : restored, nextFocusedId };
-    }
-  }
-
-  if (entities.length === 0) return { sheets: prev };
-
-  const firstPending = entities.find((e) => e.isPending);
-  const firstOpen = entities.find(
-    (e) => !e.closedStatus && e.kind !== "group" && e.state !== "evidence_complete" && e.state !== "done",
-  );
-  const first = firstPending ?? firstOpen ?? entities[0];
-  const savedForFirst = trailsByRoot[first.code];
-  const validFirstTrail = savedForFirst ? filterValidTrailSheets(savedForFirst.sheets, entities) : [];
-  const initialTrail: DeskSheet[] =
-    validFirstTrail.length > 0 ? validFirstTrail : [{ id: `entity:${first.code}`, kind: "entity", code: first.code }];
-  const seeded = withStreamFlag(first.code, initialTrail, savedForFirst, streamSheet);
-  const nextFocusedId =
-    savedForFirst?.focusedId && seeded.some((s) => s.id === savedForFirst.focusedId)
-      ? savedForFirst.focusedId
-      : initialTrail[0].id;
-  return { sheets: sameSheetList(prev, seeded) ? prev : seeded, nextRoot: first.code, nextFocusedId };
-}
-
-function useWorkspaceRecoveryControls(options: DeskTrailOptions, normalizedProjectKey: string) {
+function useWorkspaceRecoveryControls(
+  options: DeskTrailOptions,
+  normalizedProjectKey: string,
+  spaceRestoredScopeRef: React.MutableRefObject<string>,
+) {
   const {
     dataMode, liveReady, activeOverlay, streamFilters, chiefChatDraft,
     onRestoreStreamFilters, onRestoreChiefChatDraft,
@@ -289,12 +122,15 @@ function useWorkspaceRecoveryControls(options: DeskTrailOptions, normalizedProje
   }, [dataMode, normalizedProjectKey]);
 
   const ready = dataMode !== "live" || liveReady;
+  const scopeKey = `${dataMode}:${normalizedProjectKey}`;
   const streamFiltersRef = React.useRef(streamFilters);
   streamFiltersRef.current = streamFilters;
   const filtersSig = streamFilters ? JSON.stringify(sanitizeStreamFilters(streamFilters)) : null;
   React.useEffect(() => {
-    if (ready && activeOverlay !== undefined) persistOverlaySpace(activeOverlay);
-  }, [activeOverlay, ready, persistOverlaySpace]);
+    if (ready && activeOverlay !== undefined && spaceRestoredScopeRef.current === scopeKey) {
+      persistOverlaySpace(activeOverlay);
+    }
+  }, [activeOverlay, ready, persistOverlaySpace, scopeKey, spaceRestoredScopeRef]);
   React.useEffect(() => {
     if (ready && filtersSig && streamFiltersRef.current) {
       persistStreamFilters(streamFiltersRef.current);
@@ -336,7 +172,6 @@ function useTrailHydrationEffect(params: {
 
   React.useEffect(() => {
     if (dataMode === "live" && !liveReady) return;
-    if (entities.length === 0 && docs.length === 0) return;
     const streamSheet: DeskSheet = { id: "stream:root", kind: "stream" };
     const scopeKey = `${dataMode}:${normalizedProjectKey}`;
     let suppressSavedSpace = false;
@@ -402,65 +237,58 @@ function useTrailPersistenceEffects(params: {
   dataMode: DataMode;
   normalizedProjectKey: string;
   liveReady: boolean;
+  isScopeSwitching: boolean;
   activeTrailRoot: string | null;
   sheets: DeskSheet[];
   focusedSheetId: string;
   deskRevRef: React.MutableRefObject<number>;
   deepLinkAppliedRef: React.MutableRefObject<boolean>;
+  trailsByRootRef: React.MutableRefObject<Record<string, SavedTrail>>;
   setTrailsByRoot: React.Dispatch<React.SetStateAction<Record<string, SavedTrail>>>;
   setFocusedSheetId: React.Dispatch<React.SetStateAction<string>>;
 }) {
   const {
-    dataMode, normalizedProjectKey, liveReady, activeTrailRoot, sheets, focusedSheetId,
-    deskRevRef, deepLinkAppliedRef, setTrailsByRoot, setFocusedSheetId,
+    dataMode, normalizedProjectKey, liveReady, isScopeSwitching, activeTrailRoot, sheets,
+    focusedSheetId, deskRevRef, deepLinkAppliedRef, trailsByRootRef, setTrailsByRoot,
+    setFocusedSheetId,
   } = params;
 
   React.useEffect(() => {
-    if (dataMode === "live" && !liveReady) return;
+    if (isScopeSwitching || (dataMode === "live" && !liveReady)) return;
     if (!activeTrailRoot || sheets.length === 0) return;
-    const hasStream = sheets.some((s) => s.kind === "stream");
-    const trailSheets = sheets.filter((s) => s.kind !== "stream");
-
-    setTrailsByRoot((prev) => {
-      if (trailSheets.length === 0) {
-        if (!(activeTrailRoot in prev)) return prev;
-        const next = { ...prev };
-        delete next[activeTrailRoot];
-        savePersistedTrails(dataMode, { activeRoot: activeTrailRoot, trails: next }, undefined, normalizedProjectKey);
-        return next;
-      }
-
-      const streamFocused = focusedSheetId === "stream:root" && hasStream;
-      const nextFocused =
-        streamFocused || (focusedSheetId && trailSheets.some((s) => s.id === focusedSheetId))
-          ? focusedSheetId
-          : trailSheets[0].id;
-      const cur = prev[activeTrailRoot];
-      const currentRev = deskRevRef.current;
-      const sameOrder =
-        cur &&
-        cur.focusedId === nextFocused &&
-        (cur.hasStream ?? !isNonTaskTrailRoot(activeTrailRoot)) === hasStream &&
-        cur.sheets.length === trailSheets.length &&
-        cur.sheets.every((s, idx) => s.id === trailSheets[idx].id);
-      if (sameOrder && !(cur && cur.lastSeenRev === 0 && currentRev > 0)) return prev;
-      const next = {
-        ...prev,
-        [activeTrailRoot]: {
-          sheets: trailSheets,
-          focusedId: nextFocused,
-          updatedAt: Date.now(),
-          lastSeenRev: currentRev > 0 ? currentRev : cur?.lastSeenRev ?? 0,
-          hasStream,
-        },
-      };
-      savePersistedTrails(dataMode, { activeRoot: activeTrailRoot, trails: next }, undefined, normalizedProjectKey);
-      return next;
+    const persistedActiveRoot = loadPersistedTrails(
+      dataMode,
+      undefined,
+      normalizedProjectKey,
+    ).activeRoot;
+    const update = computePersistedTrailUpdate({
+      prev: trailsByRootRef.current,
+      persistedActiveRoot,
+      activeTrailRoot,
+      sheets,
+      focusedSheetId,
+      currentRev: deskRevRef.current,
     });
-  }, [activeTrailRoot, sheets, focusedSheetId, dataMode, normalizedProjectKey, liveReady, deskRevRef, setTrailsByRoot]);
+    if (!update.shouldSave) return;
+    savePersistedTrails(
+      dataMode,
+      { activeRoot: activeTrailRoot, trails: update.nextTrails },
+      undefined,
+      normalizedProjectKey,
+    );
+    if (update.trailsChanged) {
+      trailsByRootRef.current = update.nextTrails;
+      setTrailsByRoot(update.nextTrails);
+    }
+  }, [
+    activeTrailRoot, sheets, focusedSheetId, dataMode, normalizedProjectKey, liveReady,
+    isScopeSwitching, deskRevRef, trailsByRootRef, setTrailsByRoot,
+  ]);
 
   React.useEffect(() => {
-    if (typeof window === "undefined" || (dataMode === "live" && !liveReady)) return;
+    if (isScopeSwitching || typeof window === "undefined" || (dataMode === "live" && !liveReady)) {
+      return;
+    }
     if (!deepLinkAppliedRef.current || sheets.length === 0 || !focusedSheetId) return;
     const focused = sheets.find((s) => s.id === focusedSheetId);
     const nextOpen = focused ? serializeSheetToOpenParam(focused) : null;
@@ -469,7 +297,7 @@ function useTrailPersistenceEffects(params: {
     if (nextOpen) url.searchParams.set("open", nextOpen);
     else url.searchParams.delete("open");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [sheets, focusedSheetId, dataMode, liveReady, deepLinkAppliedRef]);
+  }, [sheets, focusedSheetId, dataMode, liveReady, isScopeSwitching, deepLinkAppliedRef]);
 
   React.useEffect(() => {
     if (sheets.length > 0 && !sheets.some((s) => s.id === focusedSheetId)) {
@@ -481,7 +309,8 @@ function useTrailPersistenceEffects(params: {
 export function useDeskTrail(options: DeskTrailOptions) {
   const { dataMode, projectKey, entities, docs, liveReady, rev, setActiveOverlay, setKitOpen } = options;
   const normalizedProjectKey = normalizeProjectKey(projectKey);
-  const recovery = useWorkspaceRecoveryControls(options, normalizedProjectKey);
+  const spaceRestoredScopeRef = React.useRef<string>("");
+  const recovery = useWorkspaceRecoveryControls(options, normalizedProjectKey, spaceRestoredScopeRef);
 
   const [trailsByRoot, setTrailsByRoot] = React.useState<Record<string, SavedTrail>>(() => recovery.initial.trails);
   const trailsByRootRef = React.useRef<Record<string, SavedTrail>>(trailsByRoot);
@@ -496,7 +325,6 @@ export function useDeskTrail(options: DeskTrailOptions) {
   const evictedMidSheetsRef = React.useRef<DeskSheet[]>(evictedMidSheets);
   evictedMidSheetsRef.current = evictedMidSheets;
   const deepLinkAppliedRef = React.useRef(false);
-  const spaceRestoredScopeRef = React.useRef<string>("");
   const [focusedSheetId, setFocusedSheetId] = React.useState<string>("");
   const [focusSeq, setFocusSeq] = React.useState(0);
   const focusedSheetIdRef = React.useRef<string>("");
@@ -510,9 +338,10 @@ export function useDeskTrail(options: DeskTrailOptions) {
   const deskRevRef = React.useRef<number>(rev);
   deskRevRef.current = rev;
 
-  const prevScopeRef = React.useRef<string>(`${dataMode}:${normalizedProjectKey}`);
+  const scopeKey = `${dataMode}:${normalizedProjectKey}`;
+  const prevScopeRef = React.useRef<string>(scopeKey);
+  const isScopeSwitching = prevScopeRef.current !== scopeKey;
   React.useEffect(() => {
-    const scopeKey = `${dataMode}:${normalizedProjectKey}`;
     if (prevScopeRef.current === scopeKey) return;
     prevScopeRef.current = scopeKey;
     const loaded = recovery.reloadRecoveryFields(scopeKey, dataMode, normalizedProjectKey);
@@ -520,14 +349,13 @@ export function useDeskTrail(options: DeskTrailOptions) {
     activeTrailRootRef.current = loaded.activeRoot;
     sheetsRef.current = [];
     evictedMidSheetsRef.current = [];
-    deepLinkAppliedRef.current = false;
     spaceRestoredScopeRef.current = "";
     setTrailsByRoot(loaded.trails);
     setActiveTrailRoot(loaded.activeRoot);
     setEvictedMidSheets([]);
     setSheets([]);
     setActiveOverlay(persistedSpaceToOverlay(loaded.activeSpace));
-  }, [dataMode, normalizedProjectKey, recovery.reloadRecoveryFields, setActiveOverlay]);
+  }, [scopeKey, dataMode, normalizedProjectKey, recovery.reloadRecoveryFields, setActiveOverlay]);
 
   useTrailHydrationEffect({
     dataMode, normalizedProjectKey, entities, docs, liveReady, activeTrailRootRef, trailsByRootRef,
@@ -536,14 +364,16 @@ export function useDeskTrail(options: DeskTrailOptions) {
   });
 
   useTrailPersistenceEffects({
-    dataMode, normalizedProjectKey, liveReady, activeTrailRoot, sheets, focusedSheetId,
-    deskRevRef, deepLinkAppliedRef, setTrailsByRoot, setFocusedSheetId,
+    dataMode, normalizedProjectKey, liveReady, isScopeSwitching, activeTrailRoot, sheets,
+    focusedSheetId, deskRevRef, deepLinkAppliedRef, trailsByRootRef, setTrailsByRoot,
+    setFocusedSheetId,
   });
 
   const savedTrailCounts = React.useMemo(() => {
     const out: Record<string, number> = {};
     for (const [code, trail] of Object.entries(trailsByRoot)) {
-      if (trail.sheets.length > 0) out[code] = trail.sheets.length;
+      const count = trail.sheets.filter((s) => s.kind !== "stream").length;
+      if (count > 0) out[code] = count;
     }
     return out;
   }, [trailsByRoot]);
@@ -559,6 +389,7 @@ export function useDeskTrail(options: DeskTrailOptions) {
       const cur = prev[activeTrailRoot];
       if (!cur || cur.lastSeenRev >= rev) return prev;
       const next = { ...prev, [activeTrailRoot]: { ...cur, updatedAt: Date.now(), lastSeenRev: rev } };
+      trailsByRootRef.current = next;
       savePersistedTrails(dataMode, { activeRoot: activeTrailRoot, trails: next }, undefined, normalizedProjectKey);
       return next;
     });

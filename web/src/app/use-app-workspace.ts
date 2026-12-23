@@ -93,6 +93,43 @@ function useOverlayState(
   };
 }
 
+export function buildDeskNavigationOptions(params: {
+  dataMode: DataMode;
+  project: ProjectItem;
+  desk: Pick<
+    ReturnType<typeof useDeskData>,
+    "projectId" | "projectName" | "knowledgeDocs" | "liveReady" | "rev"
+  >;
+  entities: StreamEntity[];
+  activeOverlay: DeskOverlayMode;
+  setKitOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setActiveOverlay: React.Dispatch<React.SetStateAction<DeskOverlayMode>>;
+}) {
+  const {
+    dataMode,
+    project,
+    desk,
+    entities,
+    activeOverlay,
+    setKitOpen,
+    setActiveOverlay,
+  } = params;
+  return {
+    dataMode,
+    projectKey:
+      dataMode === "live"
+        ? desk.projectId || desk.projectName || undefined
+        : project.id,
+    entities,
+    docs: desk.knowledgeDocs,
+    liveReady: desk.liveReady,
+    rev: desk.rev,
+    activeOverlay,
+    setKitOpen,
+    setActiveOverlay,
+  };
+}
+
 export function useAppWorkspace() {
   const [dataMode, setDataMode] = React.useState<DataMode>(initialDataMode);
   const theme = useThemePreference();
@@ -151,15 +188,17 @@ export function useAppWorkspace() {
     [entities],
   );
 
-  const navigation = useDeskNavigation({
-    dataMode,
-    entities,
-    docs: desk.knowledgeDocs,
-    liveReady: desk.liveReady,
-    rev: desk.rev,
-    setKitOpen,
-    setActiveOverlay,
-  });
+  const navigation = useDeskNavigation(
+    buildDeskNavigationOptions({
+      dataMode,
+      project,
+      desk,
+      entities,
+      activeOverlay,
+      setKitOpen,
+      setActiveOverlay,
+    }),
+  );
 
   return {
     dataMode,
