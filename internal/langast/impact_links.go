@@ -40,6 +40,9 @@ func sortImpactEvidence(items []ImpactEvidence) []ImpactEvidence {
 func namesInFile(f parsedRepoFile, exportedOnly bool) map[string]bool {
 	names := make(map[string]bool)
 	for _, sym := range f.outline.Symbols {
+		if sym.Kind == "method" {
+			continue
+		}
 		if !exportedOnly || sym.Exported {
 			names[sym.Name] = true
 		}

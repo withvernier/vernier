@@ -151,8 +151,18 @@ func addGoImportLinks(f parsedRepoFile, parsed *ast.File, providers map[string][
 			if imp.Name != nil {
 				alias = imp.Name.Name
 			}
-			aliases[alias] = append(aliases[alias], binding{provider, spec, namesInFile(provider, true)})
+			if alias == "_" || alias == "." {
+				continue
+			}
+			names := namesInFile(provider, true)
+			if len(names) == 0 {
+				continue
+			}
+			aliases[alias] = append(aliases[alias], binding{provider, spec, names})
 		}
+	}
+	if len(aliases) == 0 {
+		return
 	}
 	ast.Inspect(parsed, func(n ast.Node) bool {
 		if selector, ok := n.(*ast.SelectorExpr); ok {

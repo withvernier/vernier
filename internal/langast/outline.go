@@ -202,7 +202,7 @@ func outlineGoFile(filePath string, src []byte, out *FileOutline) error {
 			}
 			sLine, eLine, recv := fset.Position(d.Pos()).Line, fset.Position(d.End()).Line, goReceiverTypeName(d.Recv)
 			sym := SymbolOutline{Name: d.Name.Name, Qualified: qualifyPrefix(recv, d.Name.Name), Kind: "func", Exported: ast.IsExported(d.Name.Name), Signature: extractHeaderSignature(src, sLine), StartLine: sLine, EndLine: eLine}
-			if recv != "" {
+			if d.Recv != nil && len(d.Recv.List) > 0 {
 				sym.Kind = "method"
 				methods = append(methods, sym)
 			} else {
@@ -211,7 +211,7 @@ func outlineGoFile(filePath string, src []byte, out *FileOutline) error {
 		}
 	}
 	for _, m := range methods {
-		if recv, _, _ := strings.Cut(m.Qualified, "."); recv != "" {
+		if recv, _, ok := strings.Cut(m.Qualified, "."); ok && recv != "" {
 			if idx, ok := typeIdx[recv]; ok {
 				out.Symbols[idx].Children = append(out.Symbols[idx].Children, m)
 				continue

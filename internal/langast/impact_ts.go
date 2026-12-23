@@ -1,6 +1,7 @@
 package langast
 
 import (
+	"maps"
 	"os"
 	"strings"
 
@@ -14,6 +15,11 @@ type tsLink struct {
 
 type tsExportImpact struct {
 	module, name, origin string
+}
+
+type tsModuleExports struct {
+	local    map[string]bool
+	explicit map[string]bool
 }
 
 func isImpactTS(lang Language) bool {
@@ -32,16 +38,16 @@ func resolveTSLinks(root string, files []parsedRepoFile, targets map[string]bool
 	}
 	resolver := NewTSResolver(os.DirFS(root))
 	reverse := make(map[string][]tsLink)
-	exports := make(map[string]map[string]bool)
+	exports := make(map[string]tsModuleExports)
 	var queue []tsExportImpact
 	for _, f := range files {
 		if !isImpactTS(f.outline.Language) {
 			continue
 		}
-		edges, names := tsModuleLinks(f, resolver)
-		exports[f.rel] = names
+		edges, modExports := tsModuleLinks(f, resolver)
+		exports[f.rel] = modExports
 		if targets[f.rel] {
-			for name := range names {
+			for name := range modExports.explicit {
 				queue = append(queue, tsExportImpact{f.rel, name, f.rel})
 			}
 		}
@@ -62,7 +68,7 @@ func hasTSTarget(modules map[string]parsedRepoFile, targets map[string]bool) boo
 	return false
 }
 
-func propagateTSReexports(queue []tsExportImpact, reverse map[string][]tsLink, exports map[string]map[string]bool, targets map[string]bool, links impactLinks) {
+func propagateTSReexports(queue []tsExportImpact, reverse map[string][]tsLink, exports map[string]tsModuleExports, targets map[string]bool, links impactLinks) {
 	seen := make(map[tsExportImpact]bool)
 	for i := 0; i < len(queue); i++ {
 		current := queue[i]
@@ -71,19 +77,17 @@ func propagateTSReexports(queue []tsExportImpact, reverse map[string][]tsLink, e
 		}
 		seen[current] = true
 		for _, edge := range reverse[current.module] {
-			if edge.name != current.name && (edge.name != "*" || current.name == "default") {
+			if !tsEdgeMatches(edge, current.name) {
 				continue
 			}
 			kind := "ts_import_binding"
 			if edge.exported != "" {
 				kind = "ts_reexport"
-				name := edge.exported
-				if name == "*" {
-					name = current.name
+				name, blocked := resolveTSReexport(edge, current.name, exports[edge.file])
+				if blocked {
+					continue
 				}
-				if !exports[edge.file][name] {
-					queue = append(queue, tsExportImpact{edge.file, name, current.origin})
-				}
+				queue = append(queue, tsExportImpact{edge.file, name, current.origin})
 			}
 			if targets[edge.file] {
 				continue
@@ -95,11 +99,26 @@ func propagateTSReexports(queue []tsExportImpact, reverse map[string][]tsLink, e
 	}
 }
 
-func tsModuleLinks(f parsedRepoFile, resolver *TSResolver) ([]tsLink, map[string]bool) {
-	names := namesInFile(f, true)
+func tsEdgeMatches(edge tsLink, name string) bool {
+	if edge.name == name {
+		return true
+	}
+	return edge.name == "*" && (edge.exported != "*" || name != "default")
+}
+
+func resolveTSReexport(edge tsLink, currentName string, mod tsModuleExports) (string, bool) {
+	if edge.exported == "*" {
+		return currentName, mod.local[currentName] || mod.explicit[currentName]
+	}
+	return edge.exported, mod.local[edge.exported]
+}
+
+func tsModuleLinks(f parsedRepoFile, resolver *TSResolver) ([]tsLink, tsModuleExports) {
+	local := namesInFile(f, true)
+	mod := tsModuleExports{local: local, explicit: maps.Clone(local)}
 	tree, lang, err := parseTolerant(f.outline.Language, f.src)
 	if err != nil {
-		return nil, names
+		return nil, mod
 	}
 	defer tree.Release()
 	var out []tsLink
@@ -109,27 +128,42 @@ func tsModuleLinks(f parsedRepoFile, resolver *TSResolver) ([]tsLink, map[string
 			return
 		}
 		spec := strings.Trim(fieldText(node, "source", lang, f.src), `"'`)
-		if kind == "export_statement" && spec == "" {
-			for i := range node.ChildCount() {
-				if node.Child(i).Type(lang) == "default" {
-					names["default"] = true
-				}
-			}
-			for _, local := range appendTSBindings(nil, node, lang, f.src, tsLink{}) {
-				if local.exported != "" {
-					names[local.exported] = true
-				}
-			}
+		provider := ""
+		if spec != "" {
+			provider = resolver.Resolve(f.rel, spec).File
 		}
-		provider := resolver.Resolve(f.rel, spec).File
+		edge := tsLink{file: f.rel, provider: provider, specifier: spec}
+		bindings := appendTSBindings(nil, node, lang, f.src, edge)
+		if kind == "export_statement" {
+			recordTSExportNames(node, lang, spec, bindings, mod)
+		}
 		if provider == "" {
 			return
 		}
-		edge := tsLink{file: f.rel, provider: provider, specifier: spec}
 		out = append(out, edge)
-		out = appendTSBindings(out, node, lang, f.src, edge)
+		out = append(out, bindings...)
 	})
-	return out, names
+	return out, mod
+}
+
+func recordTSExportNames(node *gotreesitter.Node, lang *gotreesitter.Language, spec string, bindings []tsLink, mod tsModuleExports) {
+	if spec == "" {
+		for i := range node.ChildCount() {
+			if node.Child(i).Type(lang) == "default" {
+				mod.local["default"] = true
+				mod.explicit["default"] = true
+			}
+		}
+	}
+	for _, b := range bindings {
+		if b.exported == "" || b.exported == "*" {
+			continue
+		}
+		mod.explicit[b.exported] = true
+		if spec == "" {
+			mod.local[b.exported] = true
+		}
+	}
 }
 
 func appendTSBindings(out []tsLink, node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, edge tsLink) []tsLink {
@@ -140,6 +174,13 @@ func appendTSBindings(out []tsLink, node *gotreesitter.Node, lang *gotreesitter.
 			if node.Type(lang) == "export_statement" {
 				edge.name, edge.exported = "*", "*"
 				out = append(out, edge)
+			}
+		case "namespace_export":
+			if node.Type(lang) == "export_statement" {
+				if alias := firstChildTextByTypes(child, lang, src, "identifier", "string"); alias != "" {
+					edge.name, edge.exported = "*", strings.Trim(alias, `"'`)
+					out = append(out, edge)
+				}
 			}
 		case "import_clause", "named_imports", "export_clause":
 			out = appendTSBindings(out, child, lang, src, edge)
