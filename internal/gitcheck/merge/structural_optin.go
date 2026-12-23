@@ -1,12 +1,16 @@
 package merge
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 const (
@@ -290,9 +294,31 @@ func (r Engine) tryStructuralResolveTree(
 		return "", structuralResolveOutcome{}
 	}
 
+	var (
+		stagesLoaded bool
+		stagesOK     bool
+		stagesByPath map[string]mergeTreeConflictStages
+	)
+	loadStages := func() (map[string]mergeTreeConflictStages, bool) {
+		if !stagesLoaded {
+			stagesByPath, stagesOK = r.readMergeTreeConflictStages(ctx, targetSHA, sourceSHA, conflictTreeOID, conflictPaths)
+			stagesLoaded = true
+		}
+		return stagesByPath, stagesOK
+	}
+
+	inputs := make([]mergeTreeConflictStages, len(conflictPaths))
+	for i, relPath := range conflictPaths {
+		stages, resolvable, infraErr := r.resolveConflictBlobInputs(ctx, baseSHA, targetSHA, sourceSHA, relPath, loadStages)
+		if !resolvable {
+			return "", structuralResolveOutcome{infraErr: infraErr}
+		}
+		inputs[i] = stages
+	}
+
 	resolved := make([]resolvedTreeBlob, 0, len(conflictPaths))
-	for _, relPath := range conflictPaths {
-		item, resolvedOK, infraErr := r.resolveOneConflictBlob(ctx, baseSHA, targetSHA, sourceSHA, relPath, resolver)
+	for i, relPath := range conflictPaths {
+		item, resolvedOK, infraErr := r.resolveOneConflictBlob(ctx, relPath, inputs[i], resolver)
 		if !resolvedOK {
 			return "", structuralResolveOutcome{infraErr: infraErr}
 		}
@@ -305,37 +331,199 @@ func (r Engine) tryStructuralResolveTree(
 	return treeOID, structuralResolveOutcome{resolved: true}
 }
 
-func (r Engine) resolveOneConflictBlob(
+type mergeTreeStageBlob struct {
+	mode string
+	oid  string
+}
+
+type mergeTreeConflictStages struct {
+	base   mergeTreeStageBlob
+	ours   mergeTreeStageBlob
+	theirs mergeTreeStageBlob
+	has1   bool
+	has2   bool
+	has3   bool
+}
+
+func (s mergeTreeConflictStages) isThreeWayRegularBlob() bool {
+	return s.has1 && s.has2 && s.has3 &&
+		isRegularBlobMode(s.base.mode) &&
+		isRegularBlobMode(s.ours.mode) &&
+		isRegularBlobMode(s.theirs.mode) &&
+		s.ours.mode == s.theirs.mode
+}
+
+func isRegularBlobMode(mode string) bool {
+	return mode == "100644" || mode == "100755"
+}
+
+// resolveConflictBlobInputs resolves the 3-way base/ours/theirs blob entries for relPath.
+// When relPath is missing from any commit tree (such as after a rename), it falls back to
+// git merge-tree conflict stages and refuses to synthesize an empty base if stage 1 is absent.
+func (r Engine) resolveConflictBlobInputs(
 	ctx context.Context,
 	baseSHA, targetSHA, sourceSHA, relPath string,
-	resolver StructuralResolver,
-) (resolvedTreeBlob, bool, bool) {
+	loadStages func() (map[string]mergeTreeConflictStages, bool),
+) (mergeTreeConflictStages, bool, bool) {
 	oursMode, oursOID, oursFound, oursOK := r.readTreeBlobEntry(ctx, targetSHA, relPath)
 	theirsMode, theirsOID, theirsFound, theirsOK := r.readTreeBlobEntry(ctx, sourceSHA, relPath)
 	if !oursOK || !theirsOK {
-		return resolvedTreeBlob{}, false, true
+		return mergeTreeConflictStages{}, false, true
 	}
-	if !oursFound || !theirsFound || oursMode != theirsMode {
-		return resolvedTreeBlob{}, false, false
+	if oursFound && theirsFound && oursMode != theirsMode {
+		return mergeTreeConflictStages{}, false, false
 	}
-	_, baseOID, baseFound, baseOK := r.readTreeBlobEntry(ctx, baseSHA, relPath)
+	baseMode, baseOID, baseFound, baseOK := r.readTreeBlobEntry(ctx, baseSHA, relPath)
 	if !baseOK {
-		return resolvedTreeBlob{}, false, true
+		return mergeTreeConflictStages{}, false, true
+	}
+	if oursFound && theirsFound && baseFound {
+		return mergeTreeConflictStages{
+			base:   mergeTreeStageBlob{mode: baseMode, oid: baseOID},
+			ours:   mergeTreeStageBlob{mode: oursMode, oid: oursOID},
+			theirs: mergeTreeStageBlob{mode: theirsMode, oid: theirsOID},
+			has1:   true,
+			has2:   true,
+			has3:   true,
+		}, true, false
 	}
 
-	var baseBytes []byte
-	if baseFound {
-		var err error
-		baseBytes, err = r.Raw(ctx, "cat-file", "blob", baseOID)
-		if err != nil {
-			return resolvedTreeBlob{}, false, true
+	stagesByPath, ok := loadStages()
+	if !ok {
+		return mergeTreeConflictStages{}, false, true
+	}
+	stageEntry, ok := stagesByPath[relPath]
+	if !ok {
+		return mergeTreeConflictStages{}, false, true
+	}
+	if !stageEntry.isThreeWayRegularBlob() {
+		return mergeTreeConflictStages{}, false, false
+	}
+	return stageEntry, true, false
+}
+
+func (r Engine) readMergeTreeConflictStages(
+	ctx context.Context,
+	targetSHA, sourceSHA, expectedTreeOID string,
+	conflictPaths []string,
+) (map[string]mergeTreeConflictStages, bool) {
+	args, err := r.isolatedMergeConfigArgs(ctx)
+	if err != nil {
+		return nil, false
+	}
+	args = append(args, "merge-tree", "--write-tree", "--no-messages", "-z", targetSHA, sourceSHA)
+
+	cmd := r.Command(ctx, args...)
+	cmd.Env = append(cmd.Env,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ALLOW_PROTOCOL=",
+	)
+	out, err := gitcmd.CommandOutput(ctx, cmd)
+	if err == nil {
+		return nil, false
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return nil, false
+	}
+	return parseMergeTreeConflictStages(out, expectedTreeOID, conflictPaths)
+}
+
+func parseMergeTreeConflictStages(
+	out []byte,
+	expectedTreeOID string,
+	conflictPaths []string,
+) (map[string]mergeTreeConflictStages, bool) {
+	parts := bytes.Split(out, []byte{0})
+	if len(parts) == 0 || string(parts[0]) != expectedTreeOID {
+		return nil, false
+	}
+	stagesByPath := make(map[string]mergeTreeConflictStages, len(conflictPaths))
+	for _, raw := range parts[1:] {
+		if len(raw) == 0 {
+			continue
+		}
+		path, stage, blob, ok := parseMergeTreeStageEntry(string(raw))
+		if !ok {
+			return nil, false
+		}
+		entry := stagesByPath[path]
+		if !assignMergeTreeStage(&entry, stage, blob) {
+			return nil, false
+		}
+		stagesByPath[path] = entry
+	}
+	if len(stagesByPath) != len(conflictPaths) {
+		return nil, false
+	}
+	for _, relPath := range conflictPaths {
+		if _, ok := stagesByPath[relPath]; !ok {
+			return nil, false
 		}
 	}
-	oursBytes, err := r.Raw(ctx, "cat-file", "blob", oursOID)
+	return stagesByPath, true
+}
+
+func parseMergeTreeStageEntry(raw string) (path, stage string, blob mergeTreeStageBlob, ok bool) {
+	meta, path, splitOK := strings.Cut(raw, "\t")
+	if !splitOK || path == "" {
+		return "", "", mergeTreeStageBlob{}, false
+	}
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return "", "", mergeTreeStageBlob{}, false
+	}
+	mode, oid, stage := fields[0], fields[1], fields[2]
+	if !gitcmd.SHAPattern.MatchString(oid) {
+		return "", "", mergeTreeStageBlob{}, false
+	}
+	return path, stage, mergeTreeStageBlob{mode: mode, oid: oid}, true
+}
+
+func assignMergeTreeStage(entry *mergeTreeConflictStages, stage string, blob mergeTreeStageBlob) bool {
+	switch stage {
+	case "1":
+		if entry.has1 {
+			return false
+		}
+		entry.base = blob
+		entry.has1 = true
+		return true
+	case "2":
+		if entry.has2 {
+			return false
+		}
+		entry.ours = blob
+		entry.has2 = true
+		return true
+	case "3":
+		if entry.has3 {
+			return false
+		}
+		entry.theirs = blob
+		entry.has3 = true
+		return true
+	default:
+		return false
+	}
+}
+
+func (r Engine) resolveOneConflictBlob(
+	ctx context.Context,
+	relPath string,
+	stages mergeTreeConflictStages,
+	resolver StructuralResolver,
+) (resolvedTreeBlob, bool, bool) {
+	baseBytes, err := r.Raw(ctx, "cat-file", "blob", stages.base.oid)
 	if err != nil {
 		return resolvedTreeBlob{}, false, true
 	}
-	theirsBytes, err := r.Raw(ctx, "cat-file", "blob", theirsOID)
+	oursBytes, err := r.Raw(ctx, "cat-file", "blob", stages.ours.oid)
+	if err != nil {
+		return resolvedTreeBlob{}, false, true
+	}
+	theirsBytes, err := r.Raw(ctx, "cat-file", "blob", stages.theirs.oid)
 	if err != nil {
 		return resolvedTreeBlob{}, false, true
 	}
@@ -350,7 +538,7 @@ func (r Engine) resolveOneConflictBlob(
 	if !validateStructuralOutput(res.Content, baseBytes, oursBytes, theirsBytes) {
 		return resolvedTreeBlob{}, false, true
 	}
-	return resolvedTreeBlob{path: relPath, mode: oursMode, content: res.Content}, true, false
+	return resolvedTreeBlob{path: relPath, mode: stages.ours.mode, content: res.Content}, true, false
 }
 
 func isStructuralInfraFallback(reason string) bool {
