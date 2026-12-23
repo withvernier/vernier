@@ -14,6 +14,7 @@ let kProjectWindowScriptHandlers: [String] = [
     "vernierInstallCLI",
     "vernierSetLocale",
     "vernierLocale",
+    VernierFolderBridge.pickerMessageName,
 ] + NotificationWindow.handlers
 
 @MainActor
@@ -44,6 +45,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     let deskManager: DeskProcessManager?
     let window: NSWindow
     let webView: WKWebView
+    private(set) lazy var folderBridge = VernierFolderBridge(controller: self)
 
     weak var appDelegate: VernierAppDelegate?
 
@@ -143,7 +145,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         self.unifiedToolbar = win.toolbar
 
         let config = Self.makeWebViewConfiguration(for: resolvedTarget, registryKey: registryKey)
-        let wv = WKWebView(frame: win.contentView?.bounds ?? win.frame, configuration: config)
+        let wv = VernierFolderWebView(frame: win.contentView?.bounds ?? win.frame, configuration: config)
         self.webView = wv
 
         super.init()
@@ -152,6 +154,8 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         for name in kProjectWindowScriptHandlers {
             config.userContentController.add(proxy, name: name)
         }
+        wv.folderBridge = folderBridge
+        wv.registerForDraggedTypes(wv.registeredDraggedTypes + [.fileURL])
         wv.autoresizingMask = [.width, .height]
         wv.navigationDelegate = self
         wv.uiDelegate = self
