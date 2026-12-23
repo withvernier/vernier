@@ -123,7 +123,7 @@ func (r Repository) PendingOutside(ctx context.Context, result, target, base str
 
 // VerifyAcceptedLineage verifies that commitSHA shares history with targetSHA,
 // merges cleanly against targetSHA without divergence conflicts, and that every
-// commit in targetSHA..commitSHA is marked accepted.
+// commit in targetSHA..commitSHA is accepted or an exact join of accepted tips.
 func (r Repository) VerifyAcceptedLineage(ctx context.Context, targetSHA, commitSHA string, accepted map[string]bool) error {
 	if !shaPattern.MatchString(targetSHA) || !shaPattern.MatchString(commitSHA) {
 		return errors.New("не удалось подтвердить SHA для проверки истории принятой базы")
@@ -154,7 +154,7 @@ func (r Repository) VerifyAcceptedLineage(ctx context.Context, targetSHA, commit
 		if !shaPattern.MatchString(id) {
 			return errors.New("не удалось проверить SHA коммита в истории кандидата базы")
 		}
-		if !accepted[id] {
+		if !accepted[id] && !r.merge().VerifiedStack(ctx, id, targetSHA, accepted) {
 			return fmt.Errorf("нет приёмки коммита %.7s в истории кандидата базы", id)
 		}
 	}

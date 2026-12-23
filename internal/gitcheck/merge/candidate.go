@@ -26,7 +26,7 @@ func (r Engine) CheckCandidate(ctx context.Context, branch, tip string, accepted
 		if !gitcmd.SHAPattern.MatchString(id) {
 			return d, errors.New("не удалось проверить SHA")
 		}
-		if accepted[id] || submitting && id == tip {
+		if accepted[id] || submitting && id == tip || r.VerifiedStack(ctx, id, d.TargetSHA, accepted) {
 			continue
 		}
 		if submitting {
