@@ -1,8 +1,10 @@
 package langast
 
 import (
+	"bytes"
 	"fmt"
-	"go/scanner"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"path"
 	"path/filepath"
@@ -72,8 +74,12 @@ type RefsReport struct {
 	Files       []string    `json:"files"`
 }
 type identToken struct {
-	name      string
-	line, col int
+	name, receiver string
+	line, col      int
+	selector       bool // The preceding identifier is the left side of this selector.
+	declaration    bool // The parser identified this as a declaration name.
+	claimed        bool // Paired with an outline entry in this query.
+	imported       bool
 }
 
 // BuildRepoMap walks source files under root (optionally scoped to opts.Dir), outlines symbols,
@@ -135,46 +141,77 @@ func FindRefs(root, symbol, subDir string, limit int) (RefsReport, error) {
 	if err != nil {
 		return RefsReport{}, err
 	}
-	bare, normTarget := bareSymbolName(target), strings.ReplaceAll(target, "::", ".")
+	normTarget := strings.ReplaceAll(target, "::", ".")
+	parts := strings.Split(normTarget, ".")
+	bare, qualifier := parts[len(parts)-1], parts[:len(parts)-1]
 	report := RefsReport{Coverage: coverage, Symbol: target, Definitions: []SymbolRef{}, References: []SymbolRef{}, Files: []string{}}
 	found := false
-	fileSet := make(map[string]struct{})
 	for _, f := range files {
-		defLines := findOutlineDefLines(f.outline.Symbols, f.src, normTarget, bare)
-		for _, line := range sortedKeys(defLines) {
-			report.Total++
-			report.Definitions = append(report.Definitions, SymbolRef{Path: f.rel, Language: f.outline.Language, Line: line, Column: 1, Kind: "definition", Snippet: lineSnippet(f.src, line)})
-			found = found || !f.outline.parseIncomplete
-			fileSet[f.rel] = struct{}{}
-		}
-		if _, ok := f.idents[bare]; !ok {
+		// Pair all declarations of the same name in source order before filtering
+		// by owner. Multiple classes can declare a method on the same line.
+		defs := declarationsNamed(f.outline.Symbols, bare)
+		if _, ok := f.idents[bare]; !ok && len(defs) == 0 {
 			continue
 		}
-		for _, tok := range scanIdentifiers(f.outline.Language, f.src, bare) {
-			if defLines[tok.line] {
+		tokens, _ := scanIdentifiersCached(f.outline.Language, f.src)
+		lines := bytes.Split(f.src, []byte{'\n'})
+		ref := func(tok identToken, kind string) SymbolRef {
+			return SymbolRef{Path: f.rel, Language: f.outline.Language, Line: tok.line, Column: tok.col,
+				Kind: kind, Snippet: referenceSnippet(lines, tok)}
+		}
+		before := report.Total
+		firstDef := len(report.Definitions)
+		for _, def := range defs {
+			tok := declarationToken(tokens, def, f.outline.Language)
+			if len(qualifier) != 0 && def.Qualified != normTarget {
 				continue
 			}
-			snip, kind := lineSnippet(f.src, tok.line), "reference"
-			if isImportLine(f.outline.Language, snip) {
-				kind = "import"
+			report.Definitions = append(report.Definitions, ref(tok, "definition"))
+			report.Total++
+		}
+		// Go groups methods under their types, which may reorder declarations.
+		slices.SortFunc(report.Definitions[firstDef:], func(a, b SymbolRef) int {
+			if a.Line != b.Line {
+				return a.Line - b.Line
 			}
-			if target != bare && kind != "import" && !strings.Contains(snip, target) && !strings.Contains(snip, normTarget) && !strings.Contains(snip, "."+bare) && !strings.Contains(snip, "::"+bare) {
+			return a.Column - b.Column
+		})
+		for i, tok := range tokens {
+			if tok.name != bare || tok.claimed || tok.declaration || !matchesReceiver(tokens, i, qualifier) {
 				continue
 			}
 			report.Total++
-			found = found || !f.outline.parseIncomplete
-			fileSet[f.rel] = struct{}{}
 			if len(report.References) >= limit {
 				report.Truncated = true
 				continue
 			}
-			report.References = append(report.References, SymbolRef{Path: f.rel, Language: f.outline.Language, Line: tok.line, Column: tok.col, Kind: kind, Snippet: snip})
+			kind := "reference"
+			if tok.imported {
+				kind = "import"
+			}
+			report.References = append(report.References, ref(tok, kind))
+		}
+		if report.Total > before {
+			found = found || !f.outline.parseIncomplete
+			report.Files = append(report.Files, f.rel)
 		}
 	}
-	report.Files = sortedKeys(fileSet)
 	report.Coverage.classify(found)
 	report.Coverage.OutputTruncated = report.Truncated
 	return report, nil
+}
+
+// Keep the occurrence visible even when the start of the line is a long comment.
+func referenceSnippet(lines [][]byte, tok identToken) string {
+	if tok.line < 1 || tok.line > len(lines) {
+		return ""
+	}
+	line := lines[tok.line-1]
+	const width = 140
+	if start := tok.col - 1; start+len(tok.name) > width-3 && start < len(line) {
+		line = line[max(0, start-width/3):]
+	}
+	return strings.ToValidUTF8(compactOneLine(string(line), width), "")
 }
 
 func computeCentrality(files []parsedRepoFile) map[string]int {
@@ -224,13 +261,16 @@ func renderBudgetedRepoMap(entries []FileMapEntry, budget int) ([]FileMapEntry, 
 		if len(e.Annotations) > 0 {
 			annTag = " " + strings.Join(e.Annotations, " ")
 		}
-		fmt.Fprintf(&item, "%s (%s%s, refs=%d)%s\n", e.Path, e.Language, compTag, e.Centrality, annTag)
+		if b.Len() > 0 {
+			item.WriteByte('\n')
+		}
+		fmt.Fprintf(&item, "%s (%s%s, refs=%d)%s", e.Path, e.Language, compTag, e.Centrality, annTag)
 		limit := min(8, len(e.Symbols))
 		for _, s := range e.Symbols[:limit] {
-			fmt.Fprintf(&item, "  %s\n", s)
+			fmt.Fprintf(&item, "\n  %s", s)
 		}
 		if len(e.Symbols) > limit {
-			fmt.Fprintf(&item, "  ... +%d symbols\n", len(e.Symbols)-limit)
+			fmt.Fprintf(&item, "\n  ... +%d symbols", len(e.Symbols)-limit)
 		}
 		block := item.String()
 		if b.Len()+len(block) > budget {
@@ -249,7 +289,7 @@ func renderBudgetedRepoMap(entries []FileMapEntry, budget int) ([]FileMapEntry, 
 	for k := range byComp {
 		slices.Sort(byComp[k])
 	}
-	return included, byComp, strings.TrimRight(b.String(), "\n"), truncated
+	return included, byComp, b.String(), truncated
 }
 
 func compactFileSymbols(syms []SymbolOutline) []string {
@@ -281,21 +321,22 @@ func exportedOrTopSymbols(syms []SymbolOutline) []string {
 	return dedupeSortedStrings(out)
 }
 
-func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
-	all, ok := scanIdentifiersCached(lang, src)
-	if !ok {
-		return nil
+func matchesReceiver(tokens []identToken, i int, qualifier []string) bool {
+	if len(qualifier) == 0 {
+		return true
 	}
-	if filter == "" {
-		return all
+	if receiver := tokens[i].receiver; receiver != "" {
+		return len(qualifier) == 1 && receiver == qualifier[0]
 	}
-	var out []identToken
-	for _, tok := range all {
-		if tok.name == filter {
-			out = append(out, tok)
+	// Follow only adjacent selector operands. Avoid storing every prefix of
+	// a long chain in the identifier cache.
+	for j := len(qualifier) - 1; j >= 0; j-- {
+		if i == 0 || !tokens[i].selector || tokens[i-1].name != qualifier[j] {
+			return false
 		}
+		i--
 	}
-	return out
+	return !tokens[i].selector
 }
 
 func scanIdentifiersCached(lang Language, src []byte) ([]identToken, bool) {
@@ -319,20 +360,7 @@ func scanIdentifiersCached(lang Language, src []byte) ([]identToken, bool) {
 
 func scanAllIdentifiers(lang Language, src []byte) ([]identToken, bool) {
 	if lang == LangGo {
-		fset := token.NewFileSet()
-		var sc scanner.Scanner
-		sc.Init(fset.AddFile("", fset.Base(), len(src)), src, nil, 0)
-		var out []identToken
-		for {
-			pos, tok, lit := sc.Scan()
-			if tok == token.EOF {
-				return out, true
-			}
-			if tok == token.IDENT {
-				p := fset.Position(pos)
-				out = append(out, identToken{name: lit, line: p.Line, col: p.Column})
-			}
-		}
+		return scanGoIdentifiers(src)
 	}
 	tree, grammar, err := parseTolerant(lang, src)
 	if err != nil {
@@ -341,33 +369,106 @@ func scanAllIdentifiers(lang Language, src []byte) ([]identToken, bool) {
 	defer tree.Release()
 
 	var out []identToken
-	var walk func(*gotreesitter.Node)
-	walk = func(n *gotreesitter.Node) {
-		if n == nil {
-			return
+	var lastEnd uint32
+	var walk func(*gotreesitter.Node, bool)
+	walk = func(n *gotreesitter.Node, imported bool) {
+		kind := n.Type(grammar)
+		switch kind {
+		case "import_statement", "import_from_statement", "import_declaration", "import_header", "use_declaration":
+			imported = true
 		}
 		if n.NamedChildCount() == 0 {
-			if identNodeTypes[n.Type(grammar)] {
-				if txt := strings.TrimSpace(n.Text(src)); txt != "" {
-					pt := n.StartPoint()
-					out = append(out, identToken{name: txt, line: int(pt.Row) + 1, col: int(pt.Column) + 1})
-				}
+			if !identNodeTypes[kind] || n.StartByte() == n.EndByte() {
+				return
 			}
+			pt := n.StartPoint()
+			tok := identToken{name: n.Text(src), line: int(pt.Row) + 1, col: int(pt.Column) + 1, imported: imported}
+			tok.declaration = isDeclarationName(n, grammar)
+			tok.selector = len(out) > 0 && lastEnd <= n.StartByte() && isSelectorGap(src[lastEnd:n.StartByte()])
+			out = append(out, tok)
+			lastEnd = n.EndByte()
 			return
 		}
-		eachChild(n, walk)
+		eachChild(n, func(ch *gotreesitter.Node) { walk(ch, imported) })
 	}
-	walk(tree.RootNode())
+	walk(tree.RootNode(), false)
+	return out, true
+}
+
+func isDeclarationName(n *gotreesitter.Node, grammar *gotreesitter.Language) bool {
+	parent := n.Parent()
+	if parent == nil {
+		return false
+	}
+	kind := parent.Type(grammar)
+	if !strings.HasSuffix(kind, "_declaration") && !strings.HasSuffix(kind, "_definition") &&
+		!strings.HasSuffix(kind, "_item") && kind != "variable_declarator" {
+		return false
+	}
+	return parent.ChildByFieldName("name", grammar) == n
+}
+
+func isSelectorGap(gap []byte) bool {
+	separator := false
+	for gap = bytes.TrimSpace(gap); len(gap) > 0; gap = bytes.TrimSpace(gap) {
+		switch {
+		case bytes.HasPrefix(gap, []byte("/*")):
+			_, gap, _ = bytes.Cut(gap[2:], []byte("*/"))
+		case bytes.HasPrefix(gap, []byte("//")):
+			_, gap, _ = bytes.Cut(gap, []byte("\n"))
+		case !separator && bytes.HasPrefix(gap, []byte(".")):
+			separator, gap = true, gap[1:]
+		case !separator && (bytes.HasPrefix(gap, []byte("::")) || bytes.HasPrefix(gap, []byte("?."))):
+			separator, gap = true, gap[2:]
+		default:
+			return false
+		}
+	}
+	return separator
+}
+
+func scanGoIdentifiers(src []byte) ([]identToken, bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "", src, 0)
+	if err != nil {
+		return nil, false
+	}
+	var out []identToken
+	ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
+		id, ok := node.(*ast.Ident)
+		if !ok || id.Name == "." {
+			return true
+		}
+		pos := fset.PositionFor(id.Pos(), false)
+		tok := identToken{name: id.Name, line: pos.Line, col: pos.Column}
+		switch parent := stack[len(stack)-1].(type) {
+		case *ast.FuncDecl:
+			tok.declaration = id == parent.Name
+			tok.receiver = goReceiverTypeName(parent.Recv)
+		case *ast.TypeSpec:
+			tok.declaration = id == parent.Name
+		case *ast.ImportSpec:
+			tok.imported = true
+		case *ast.SelectorExpr:
+			if id == parent.Sel {
+				tok.receiver = goReceiverBinding(parent.X, file.Scope)
+				switch base := ast.Unparen(parent.X).(type) {
+				case *ast.Ident:
+					tok.selector = base.Obj == nil || tok.receiver != ""
+				case *ast.SelectorExpr:
+					tok.selector = true
+				}
+			}
+		}
+		out = append(out, tok)
+		return true
+	})
 	return out, true
 }
 
 func bareSymbolName(sym string) string {
 	s := strings.ReplaceAll(sym, "::", ".")
 	return s[strings.LastIndexByte(s, '.')+1:]
-}
-func isImportLine(lang Language, snippet string) bool {
-	tr := strings.TrimSpace(snippet)
-	return (lang == LangRust && strings.HasPrefix(tr, "use ")) || strings.HasPrefix(tr, "import ") || strings.HasPrefix(tr, "import(") || (lang == LangPython && strings.HasPrefix(tr, "from "))
 }
 func meaningfulStem(rel string) string {
 	if stem := strings.TrimSuffix(path.Base(rel), path.Ext(rel)); len(stem) >= 3 && stem != "index" && stem != "main" {
@@ -376,26 +477,54 @@ func meaningfulStem(rel string) string {
 	return ""
 }
 
-func findOutlineDefLines(syms []SymbolOutline, src []byte, normTarget, bare string) map[int]bool {
-	lines := make(map[int]bool)
+func declarationsNamed(syms []SymbolOutline, bare string) []SymbolOutline {
+	var defs []SymbolOutline
 	var walk func([]SymbolOutline)
 	walk = func(list []SymbolOutline) {
 		for _, s := range list {
-			if s.Qualified == normTarget || (normTarget == bare && s.Name == bare) {
-				defLine := s.StartLine
-				if len(s.Annotations) > 0 && len(src) > 0 {
-					for ln := s.StartLine; ln <= min(s.EndLine, s.StartLine+len(s.Annotations)+4); ln++ {
-						if strings.Contains(lineSnippet(src, ln), s.Name) {
-							defLine = ln
-							break
-						}
-					}
-				}
-				lines[defLine] = true
+			if s.Name == bare {
+				defs = append(defs, s)
 			}
 			walk(s.Children)
 		}
 	}
 	walk(syms)
+	return defs
+}
+
+// Impact only needs to know which files declare the target.
+func findOutlineDefLines(syms []SymbolOutline, _ []byte, normTarget, bare string) map[int]bool {
+	lines := make(map[int]bool)
+	for _, def := range declarationsNamed(syms, bare) {
+		if normTarget == bare || def.Qualified == normTarget {
+			lines[def.StartLine] = true
+		}
+	}
 	return lines
+}
+
+func declarationToken(tokens []identToken, def SymbolOutline, lang Language) identToken {
+	start, _ := slices.BinarySearchFunc(tokens, def.StartLine, func(tok identToken, line int) int {
+		return tok.line - line
+	})
+	first := -1
+	for i := start; i < len(tokens) && tokens[i].line <= def.EndLine; i++ {
+		tok := tokens[i]
+		if tok.name != def.Name || tok.claimed {
+			continue
+		}
+		if tok.declaration && (lang != LangGo || qualifyPrefix(tok.receiver, tok.name) == def.Qualified) {
+			tokens[i].claimed = true
+			return tok
+		}
+		if first < 0 && !tok.declaration {
+			first = i
+		}
+	}
+	// Some grammars omit a name field. Use the first matching identifier in the outline range.
+	if first >= 0 {
+		tokens[first].claimed = true
+		return tokens[first]
+	}
+	return identToken{name: def.Name, line: def.StartLine, col: 1}
 }
