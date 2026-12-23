@@ -56,7 +56,7 @@ func TestStackBaseLinearStackAndTransitiveDeps(t *testing.T) {
 
 	// R3 requires {R1, R2}; R2 is itself in required so it must be preferred over R4 (not in required).
 	sb3 := StackBaseForPart(t.Context(), snap, task, task.Parts[2])
-	if sb3 == nil || sb3.Part != "R2" || sb3.SHA != shaB {
+	if sb3 == nil || sb3.Part != "R2" || sb3.SHA != shaB || len(sb3.ExtraParents) != 0 {
 		t.Fatalf("R3 stack base = %+v, want R2 (%s)", sb3, shaB)
 	}
 
@@ -103,8 +103,157 @@ func TestStackBaseCommonDescendantOverDivergingSiblings(t *testing.T) {
 	}
 
 	sb := StackBaseForPart(t.Context(), snap, task, task.Parts[2])
-	if sb == nil || sb.Part != "R4" || sb.SHA != shaM {
+	if sb == nil || sb.Part != "R4" || sb.SHA != shaM || len(sb.ExtraParents) != 0 {
 		t.Fatalf("expected common descendant R4 (%s), got %+v", shaM, sb)
+	}
+}
+
+func TestDiamondStackBaseMakesChildEligible(t *testing.T) {
+	repo := initTestRepo(t)
+	mainHead := gitRun(t, repo, "rev-parse", "main")
+	gitRun(t, repo, "checkout", "-b", "feat/r1", mainHead)
+	sha1 := commitTestFile(t, repo, "r1.txt", "from r1\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r2", mainHead)
+	sha2 := commitTestFile(t, repo, "r2.txt", "from r2\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := diamondTestTask(sha1, sha2)
+	task.History = []Review{
+		{ID: 1, Key: "R1", Commits: map[string]string{"repo": sha1}, Checkout: &Checkout{Branch: "feat/r1", Base: mainHead}},
+		{ID: 2, Key: "R2", Commits: map[string]string{"repo": sha2}, Checkout: &Checkout{Branch: "feat/r2", Base: mainHead}},
+	}
+	snap := Snapshot{Tasks: []Task{task}, Repos: map[string]Repo{"repo": {Path: repo}}}
+	objects := gitRun(t, repo, "count-objects")
+	refs := gitRun(t, repo, "show-ref")
+	assessment, err := Assess(t.Context(), snap, "", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(assessment.Eligible) != 1 || assessment.Eligible[0].Part != "R3" || len(assessment.Waiting) != 0 {
+		t.Fatalf("want only R3 eligible, got %+v", assessment)
+	}
+	sb := assessment.Eligible[0].StackBase
+	if sb == nil || sb.Part != "R2" || sb.SHA != sha2 || !slices.Equal(sb.ExtraParents, []string{sha1}) {
+		t.Fatalf("stack base = %+v, want R2 with extra parent %s", sb, sha1)
+	}
+	if !strings.Contains(sb.Command, sha2+" && ") || !strings.HasSuffix(sb.Command, "merge --no-ff --no-edit "+sha1) {
+		t.Fatalf("expected worktree command to use both immutable parent SHAs, got %q", sb.Command)
+	}
+	if gitRun(t, repo, "count-objects") != objects || gitRun(t, repo, "show-ref") != refs ||
+		gitRun(t, repo, "branch", "--show-current") != "main" || gitRun(t, repo, "status", "--porcelain") != "" {
+		t.Fatal("assessment changed the source repository")
+	}
+
+	gitRun(t, repo, "merge", "--ff-only", sha1)
+	sb = StackBaseForPart(t.Context(), snap, task, task.Parts[2])
+	if sb == nil || sb.SHA != sha2 || len(sb.ExtraParents) != 0 {
+		t.Fatalf("stack base after merging R1 = %+v, want only R2", sb)
+	}
+}
+
+func TestDiamondStackBaseBlocksConflictingParents(t *testing.T) {
+	repo := initTestRepo(t)
+	base := commitTestFile(t, repo, "shared.txt", "base\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r1", base)
+	sha1 := commitTestFile(t, repo, "shared.txt", "from r1\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r2", base)
+	sha2 := commitTestFile(t, repo, "shared.txt", "from r2\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := diamondTestTask(sha1, sha2)
+	part := task.Parts[2]
+	snap := Snapshot{Tasks: []Task{task}, Repos: map[string]Repo{"repo": {Path: repo}}}
+	if sb := StackBaseForPart(t.Context(), snap, task, part); sb != nil {
+		t.Fatalf("expected no stack base for conflicting parents, got %+v", sb)
+	}
+	idx := NewPendingIndex(snap.Tasks)
+	if reason := idx.BlockerWithStackBase(t.Context(), snap, task, part, &StackBase{SHA: sha2, ExtraParents: []string{sha1}}, nil); reason == nil || reason.Code != "pending_result" {
+		t.Fatalf("expected pending_result for a supplied conflicting base, got %+v", reason)
+	}
+}
+
+func TestDiamondStackBaseKeepsOnlyIndependentTips(t *testing.T) {
+	repo := initTestRepo(t)
+	gitRun(t, repo, "checkout", "-b", "feat/r1", "main")
+	sha1 := commitTestFile(t, repo, "r1.txt", "from r1\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r2", sha1)
+	sha2 := commitTestFile(t, repo, "r2.txt", "from r2\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r3", "main")
+	sha3 := commitTestFile(t, repo, "r3.txt", "from r3\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r4", "main")
+	sha4 := commitTestFile(t, repo, "r4.txt", "from r4\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := diamondTestTask(sha1, sha2)
+	part := PartSpec{Key: "R5", State: "missing", Depends: []string{"R2", "R3", "R4"}}
+	task.Parts[1].Depends = []string{"R1"}
+	task.Parts = append(task.Parts[:2],
+		PartSpec{Key: "R3", State: "accepted", Commits: map[string]string{"repo": sha3}, Due: []string{"repo"}},
+		PartSpec{Key: "R4", State: "accepted", Commits: map[string]string{"repo": sha4}, Due: []string{"repo"}},
+		part,
+	)
+	snap := Snapshot{Tasks: []Task{task}, Repos: map[string]Repo{"repo": {Path: repo}}}
+	sb := StackBaseForPart(t.Context(), snap, task, part)
+	want := []string{sha2, sha3}
+	slices.Sort(want)
+	if sb == nil || sb.SHA != sha4 || !slices.Equal(sb.ExtraParents, want) {
+		t.Fatalf("stack base = %+v, want R4 with extra parents %v", sb, want)
+	}
+	if reason := NewPendingIndex(snap.Tasks).BlockerWithStackBase(t.Context(), snap, task, part, sb, nil); reason != nil {
+		t.Fatalf("expected all required results, including transitive R1, to be covered, got %+v", reason)
+	}
+}
+
+func TestDiamondStackBaseRequiresEveryParentToBeAccepted(t *testing.T) {
+	repo := initTestRepo(t)
+	gitRun(t, repo, "checkout", "-b", "feat/r1", "main")
+	sha1 := commitTestFile(t, repo, "r1.txt", "from r1\n")
+	gitRun(t, repo, "checkout", "-b", "feat/r2", "main")
+	sha2 := commitTestFile(t, repo, "r2.txt", "from r2\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := diamondTestTask(sha1, sha2)
+	other := diamondTestTask(sha1, sha2)
+	other.Number++
+	other.Parts = other.Parts[:1]
+	other.Parts[0].State = "review"
+	snap := Snapshot{Tasks: []Task{task, other}, Repos: map[string]Repo{"repo": {Path: repo}}}
+	if sb := StackBaseForPart(t.Context(), snap, task, task.Parts[2]); sb != nil {
+		t.Fatalf("expected no stack base while an extra parent is in review, got %+v", sb)
+	}
+}
+
+func TestDiamondStackBasePathDriftUsesCombinedTree(t *testing.T) {
+	repo := initTestRepo(t)
+	gitRun(t, repo, "checkout", "-b", "feat/r1", "main")
+	gitRun(t, repo, "rm", "old.go")
+	gitRun(t, repo, "commit", "-m", "remove old file")
+	sha1 := gitRun(t, repo, "rev-parse", "HEAD")
+	gitRun(t, repo, "checkout", "-b", "feat/r2", "main")
+	sha2 := commitTestFile(t, repo, "r2.txt", "from r2\n")
+	gitRun(t, repo, "checkout", "main")
+
+	task := diamondTestTask(sha1, sha2)
+	task.Parts[2].Paths = []string{"old.go"}
+	part := task.Parts[2]
+	snap := Snapshot{Tasks: []Task{task}, Repos: map[string]Repo{"repo": {Path: repo}}}
+	sb := StackBaseForPart(t.Context(), snap, task, part)
+	if sb == nil || sb.SHA != sha2 || !slices.Equal(sb.ExtraParents, []string{sha1}) {
+		t.Fatalf("expected diamond stack base before path drift check, got %+v", sb)
+	}
+	if reason := CheckPartPathDrift(t.Context(), snap, task, part, sb, nil); reason == nil || reason.Code != "plan_path_drift" || !slices.Equal(reason.Paths, part.Paths) {
+		t.Fatalf("expected plan path drift on old.go, got %+v", reason)
+	}
+}
+
+func diamondTestTask(sha1, sha2 string) Task {
+	return Task{
+		Number: 80, Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []PartSpec{
+			{Key: "R1", State: "accepted", Commits: map[string]string{"repo": sha1}, Due: []string{"repo"}},
+			{Key: "R2", State: "accepted", Commits: map[string]string{"repo": sha2}, Due: []string{"repo"}},
+			{Key: "R3", State: "missing", Depends: []string{"R1", "R2"}},
+		},
 	}
 }
 

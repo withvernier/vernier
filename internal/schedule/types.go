@@ -274,13 +274,15 @@ type Reason struct {
 	Holder    string               `json:"holder,omitempty"`
 }
 
-// StackBase instructs a worker to branch from an accepted, unmerged sibling part.
+// StackBase instructs a worker to branch from an accepted, unmerged sibling part
+// and merge any additional accepted sibling tips in the listed order.
 type StackBase struct {
-	Part    string `json:"part"`
-	Branch  string `json:"branch,omitempty"`
-	SHA     string `json:"sha"`
-	Command string `json:"command,omitempty"`
-	Hint    string `json:"hint,omitempty"`
+	Part         string   `json:"part"`
+	Branch       string   `json:"branch,omitempty"`
+	SHA          string   `json:"sha"`
+	ExtraParents []string `json:"extra_parents,omitempty"`
+	Command      string   `json:"command,omitempty"`
+	Hint         string   `json:"hint,omitempty"`
 }
 
 // UnblockHint provides a structured next action to unblock a waiting part.

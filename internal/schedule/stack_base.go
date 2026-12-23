@@ -19,14 +19,15 @@ type stackCandidate struct {
 
 type taskStackState struct {
 	repo       gitcheck.Repository
+	targetHead string
 	siblings   []stackCandidate
 	effPaths   map[string][]string
 	branchHead map[string]string
 	contains   map[[2]string]bool
 }
 
-// StackBaseForPart returns the accepted, unmerged sibling part of the same task
-// that part p should stack its worktree on, or nil if p should branch from target.
+// StackBaseForPart returns the accepted, unmerged sibling tips to use as p's
+// worktree base, or nil when no stack base is available.
 func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *StackBase {
 	if t.Repo == "" {
 		return nil
@@ -66,6 +67,7 @@ func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache Targ
 	verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, acceptedMap, siblings)
 	return &taskStackState{
 		repo:       r,
+		targetHead: targetHead,
 		siblings:   siblings,
 		effPaths:   map[string][]string{},
 		branchHead: map[string]string{},
@@ -95,9 +97,9 @@ func stackBaseForPartWithState(ctx context.Context, s Snapshot, t Task, p PartSp
 	requiredSet, requiredList := collectRequiredStackSiblingsCached(ctx, st, s, t, p, siblings)
 	best := selectBestStackCandidate(ctx, st, p, siblings, requiredSet, requiredList)
 	if best == nil {
-		return nil
+		return buildDiamondStackBase(ctx, st, t, p, requiredList)
 	}
-	return buildStackBaseOnlineCached(ctx, st, t, p, best.part)
+	return buildStackBaseOnlineCached(ctx, st, t, p, best.part, true)
 }
 
 func offlineStackBaseForPart(t Task, p PartSpec) *StackBase {
@@ -288,23 +290,27 @@ func selectLowerOrderCandidate(p PartSpec, siblings []stackCandidate) *stackCand
 
 func candidateCoversAll(ctx context.Context, st *taskStackState, candSHA string, required []stackCandidate) bool {
 	for _, req := range required {
-		if candSHA == req.sha {
-			continue
-		}
-		key := [2]string{req.sha, candSHA}
-		ok, cached := st.contains[key]
-		if !cached {
-			ok = st.repo.Contains(ctx, req.sha, candSHA)
-			st.contains[key] = ok
-		}
-		if !ok {
+		if !st.containsCommit(ctx, req.sha, candSHA) {
 			return false
 		}
 	}
 	return true
 }
 
-func buildStackBaseOnlineCached(ctx context.Context, st *taskStackState, t Task, p, bestPart PartSpec) *StackBase {
+func (st *taskStackState) containsCommit(ctx context.Context, ancestor, tip string) bool {
+	if ancestor == tip {
+		return true
+	}
+	key := [2]string{ancestor, tip}
+	ok, cached := st.contains[key]
+	if !cached {
+		ok = st.repo.Contains(ctx, ancestor, tip)
+		st.contains[key] = ok
+	}
+	return ok
+}
+
+func buildStackBaseOnlineCached(ctx context.Context, st *taskStackState, t Task, p, bestPart PartSpec, useBranchRef bool) *StackBase {
 	sha := bestPart.Commits[t.Repo]
 	branch, _ := PartReviewCheckout(t, bestPart, sha)
 	verifiedBranch := ""
@@ -321,7 +327,7 @@ func buildStackBaseOnlineCached(ctx context.Context, st *taskStackState, t Task,
 			verifiedBranch = branch
 		}
 	}
-	return formatStackBase(t, p, bestPart.Key, sha, verifiedBranch, verifiedBranch != "")
+	return formatStackBase(t, p, bestPart.Key, sha, verifiedBranch, useBranchRef)
 }
 
 func buildStackBase(t Task, p, bestPart PartSpec) *StackBase {
@@ -420,6 +426,7 @@ type stackBaseChecker struct {
 	repo       gitcheck.Repository
 	accepted   map[string]bool
 	stackBase  *StackBase
+	parents    []string
 	checked    bool
 	targetHead string
 	lineageOK  bool
@@ -434,14 +441,29 @@ func (c *stackBaseChecker) covers(ctx context.Context, sha string) bool {
 		head, err := c.repo.Head(ctx, c.repo.Branch)
 		if err == nil && head != "" {
 			c.targetHead = head
-			c.lineageOK = c.repo.VerifyAcceptedLineage(ctx, head, c.stackBase.SHA, c.accepted) == nil
+			c.parents = slices.Concat([]string{c.stackBase.SHA}, c.stackBase.ExtraParents)
+			c.lineageOK = c.verifyBase(ctx)
 		}
 	}
 	if !c.lineageOK {
 		return false
 	}
-	outside, err := c.repo.PendingOutside(ctx, sha, c.targetHead, c.stackBase.SHA)
-	return err == nil && !outside
+	for _, parent := range c.parents {
+		outside, err := c.repo.PendingOutside(ctx, sha, c.targetHead, parent)
+		if err == nil && !outside {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *stackBaseChecker) verifyBase(ctx context.Context) bool {
+	for _, sha := range c.parents {
+		if c.repo.VerifyAcceptedLineage(ctx, c.targetHead, sha, c.accepted) != nil {
+			return false
+		}
+	}
+	return len(c.stackBase.ExtraParents) == 0 || diamondStackClean(ctx, c.repo, c.targetHead, c.stackBase)
 }
 
 func checkSameTaskAcceptedPending(
