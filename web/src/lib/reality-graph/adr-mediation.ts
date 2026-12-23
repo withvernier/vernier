@@ -1,8 +1,13 @@
 import type { Checklist } from "@/api/generated/model";
-import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
 import { extractEntityLinks, normalizeSpecSlug } from "@/lib/nav-graph";
 import type { StreamEntity } from "@/lib/stream-items";
-import { extractProposalADRs } from "./rules";
+import {
+  componentTestPath,
+  indexComponentTestTraces,
+  type ComponentTestTraces,
+} from "./component-test-edges";
+import { extractProposalADRs, matchPathToC4Component } from "./rules";
 import type {
   AdrMediationFinding,
   AdrMediationSummary,
@@ -21,6 +26,8 @@ export interface AdrMediationTracker {
   index: AdrMediationIndex;
   nodesById: ReadonlyMap<string, GraphNode>;
   linkedAdrsByCode: Map<string, Set<string>>;
+  linkedC4ByCode: Map<string, Set<string>>;
+  unloadedProposalCodes: Set<string>;
   c4LinksTotal: number;
   c4LinksMediated: number;
   findings: AdrMediationFinding[];
@@ -91,6 +98,8 @@ export function createAdrMediationTracker(
     },
     nodesById,
     linkedAdrsByCode: new Map(),
+    linkedC4ByCode: new Map(),
+    unloadedProposalCodes: new Set(),
     c4LinksTotal: 0,
     c4LinksMediated: 0,
     findings: [],
@@ -124,15 +133,78 @@ export function recordEntityLinkedAdr(
 
 const ADR_PATH_RE = /(?:^|\/)docs\/adr\/(ADR-\d{3,4})(?=$|[^0-9])/i;
 
-function extractAdrFromPath(rawPath: string): string | null {
+export function extractAdrFromPath(rawPath: string): string | null {
   const match = rawPath.trim().replace(/\\/g, "/").match(ADR_PATH_RE);
   return match ? match[1].toUpperCase() : null;
+}
+
+export function collectEntityAdrPaths(
+  ent: StreamEntity,
+): Array<{ adrCode: string; path: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ adrCode: string; path: string }> = [];
+  const entityPaths = [
+    ...(ent.paths ?? []),
+    ...ent.parts.flatMap((p) => p.paths ?? []),
+    ...(ent.oobCommit?.files ?? []),
+    ...ent.openspecFiles.map((f) => f.path),
+  ];
+  for (const rawPath of entityPaths) {
+    if (typeof rawPath !== "string") continue;
+    const adrCode = extractAdrFromPath(rawPath);
+    if (!adrCode || seen.has(adrCode)) continue;
+    seen.add(adrCode);
+    out.push({ adrCode, path: rawPath });
+  }
+  return out;
+}
+
+export function hasUnloadedProposal(
+  tracker: AdrMediationTracker,
+  entityCode: string,
+): boolean {
+  return tracker.unloadedProposalCodes.has(entityCode.toUpperCase());
+}
+
+function indexEntityC4Links(
+  tracker: AdrMediationTracker,
+  ent: StreamEntity,
+  code: string,
+  c4Nodes: C4Node[],
+  testTraces: ComponentTestTraces,
+): void {
+  const addC4 = (compId: string) => {
+    const c4Id = `c4:${compId}`;
+    if (tracker.nodesById.has(c4Id)) {
+      addMapSet(tracker.linkedC4ByCode, code, c4Id);
+    }
+  };
+  const allPaths = [
+    ...(ent.paths ?? []),
+    ...ent.parts.flatMap((p) => p.paths ?? []),
+    ...(ent.oobCommit?.files ?? []),
+  ];
+  for (const rawPath of allPaths) {
+    if (typeof rawPath !== "string") continue;
+    const testComps = testTraces.get(componentTestPath(rawPath));
+    if (testComps) {
+      for (const compId of testComps) addC4(compId);
+      continue;
+    }
+    const matched = matchPathToC4Component(rawPath, c4Nodes);
+    if (matched) addC4(matched.id);
+  }
+  for (const rawCompId of ent.oobCommit?.affectedC4 ?? []) {
+    const compId = rawCompId.trim();
+    if (compId) addC4(compId);
+  }
 }
 
 export function indexEntityLinkedAdrs(
   tracker: AdrMediationTracker,
   entities: StreamEntity[],
   checklists: Record<string, Checklist>,
+  c4Nodes: C4Node[] = [],
 ): void {
   for (const cl of Object.values(checklists)) {
     const code = cl.task?.toUpperCase();
@@ -141,10 +213,15 @@ export function indexEntityLinkedAdrs(
       recordEntityLinkedAdr(tracker, code, `adr:${adr.toUpperCase()}`);
     }
   }
+  const testTraces = indexComponentTestTraces(c4Nodes);
   for (const ent of entities) {
     const code = ent.code.toUpperCase();
     for (const f of ent.openspecFiles) {
-      if (!f.path.endsWith("proposal.md")) continue;
+      if (!f.path?.endsWith("proposal.md")) continue;
+      if (typeof f.body !== "string") {
+        tracker.unloadedProposalCodes.add(code);
+        continue;
+      }
       for (const adrCode of extractProposalADRs(f.body)) {
         recordEntityLinkedAdr(tracker, code, `adr:${adrCode}`);
       }
@@ -158,14 +235,11 @@ export function indexEntityLinkedAdrs(
         recordEntityLinkedAdr(tracker, code, `adr:${ev.targetId.toUpperCase()}`);
       }
     }
-    const entityPaths = [
-      ...(ent.paths ?? []),
-      ...ent.parts.flatMap((p) => p.paths ?? []),
-      ...(ent.oobCommit?.files ?? []),
-    ];
-    for (const rawPath of entityPaths) {
-      const adrCode = extractAdrFromPath(rawPath);
-      if (adrCode) recordEntityLinkedAdr(tracker, code, `adr:${adrCode}`);
+    for (const { adrCode } of collectEntityAdrPaths(ent)) {
+      recordEntityLinkedAdr(tracker, code, `adr:${adrCode}`);
+    }
+    if (c4Nodes.length > 0) {
+      indexEntityC4Links(tracker, ent, code, c4Nodes, testTraces);
     }
   }
 }
@@ -185,16 +259,19 @@ export function findMediatingAdrsForEntitySpec(
 ): string[] {
   const specAdrs = tracker.index.specGovernedByAdrs.get(specId);
   if (!specAdrs || specAdrs.size === 0) return [];
-  const linked = tracker.linkedAdrsByCode.get(entityCode.toUpperCase());
+  const upperCode = entityCode.toUpperCase();
+  const linked = tracker.linkedAdrsByCode.get(upperCode);
   const direct: string[] = [];
   if (linked) {
     for (const adrId of linked) {
       if (specAdrs.has(adrId)) direct.push(adrId);
     }
   }
-  if (direct.length > 0 || !c4Ids) return direct;
+  if (direct.length > 0) return direct;
+  const effectiveC4Ids = c4Ids ?? tracker.linkedC4ByCode.get(upperCode);
+  if (!effectiveC4Ids) return direct;
   const viaC4: string[] = [];
-  for (const c4Id of c4Ids) {
+  for (const c4Id of effectiveC4Ids) {
     const c4Adrs = tracker.index.c4GovernedByAdrs.get(c4Id);
     if (!c4Adrs) continue;
     for (const adrId of specAdrs) {

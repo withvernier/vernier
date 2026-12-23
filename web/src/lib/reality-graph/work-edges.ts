@@ -81,6 +81,7 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
       taskId,
       planId,
       code,
+      edgeIntegrity,
       touchedC4Ids,
       inputs,
     ))
