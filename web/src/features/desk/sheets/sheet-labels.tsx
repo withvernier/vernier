@@ -1,6 +1,6 @@
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { t as tr, useT } from "@/lib/i18n";
+import { getLocale, type Locale, t as tr, useT } from "@/lib/i18n";
 import { type StreamEntity } from "@/lib/stream-items";
 
 export interface EntityResultRisk {
@@ -151,6 +151,18 @@ export type ExtendedStreamEntity = StreamEntity & {
   resultRisk?: EntityResultRisk | null;
 };
 
+const resubmitLabels: Record<Locale, string> = {
+  en: "resubmission required",
+  ru: "требуется повторная сдача",
+  "zh-CN": "需要重新提交",
+  ja: "再提出が必要",
+  de: "Erneute Einreichung erforderlich",
+  es: "se requiere volver a enviar",
+  fr: "nouvelle soumission requise",
+  ko: "재제출 필요",
+  "pt-BR": "reenvio necessário",
+};
+
 export function humanPartStateLabel(state?: string | null): string {
   const s = (state || "").trim().toLowerCase();
   if (!s) return tr("sheet.partWaiting");
@@ -183,6 +195,8 @@ export function humanPartStateLabel(state?: string | null): string {
     case "returned":
     case "changes_requested":
       return tr("sheet.partReturned");
+    case "resubmit":
+      return resubmitLabels[getLocale()];
     default:
       return tr("sheet.partWaiting");
   }
