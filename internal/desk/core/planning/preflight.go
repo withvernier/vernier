@@ -2,9 +2,11 @@ package planning
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/openspec"
@@ -121,6 +123,9 @@ func IsInformationalWarning(code string) bool {
 	case SharedCheckScenarioCode,
 		SharedDirectoryReservationCode,
 		SpecQualityGapCode,
+		IntentDriftCompanionPathCode,
+		IntentDriftCheckGapCode,
+		IntentDriftRiskCode,
 		openspec.OversizedPlanPartCode,
 		openspec.MixedPartConcernsCode:
 		return true
@@ -137,4 +142,129 @@ func CountBlockingWarnings(warnings []openspec.PlanPreflightWarning) int {
 		}
 	}
 	return n
+}
+
+func partNumber(part string) int {
+	if len(part) >= 2 && (part[0] == 'R' || part[0] == 'r') {
+		if n, err := strconv.Atoi(part[1:]); err == nil {
+			return n
+		}
+	}
+	return 1 << 30
+}
+
+func extractCoveredCouplingByPart(warnings []openspec.PlanPreflightWarning) map[string][]string {
+	out := make(map[string][]string)
+	for _, w := range warnings {
+		if w.Code != "missing_coupled_paths" || len(w.Candidates) == 0 {
+			continue
+		}
+		part := strings.TrimSpace(w.Part)
+		for _, raw := range w.Candidates {
+			if norm := normalizeIntentPath(raw); norm != "" {
+				out[part] = append(out[part], norm)
+			}
+		}
+	}
+	for part := range out {
+		slices.Sort(out[part])
+		out[part] = slices.Compact(out[part])
+	}
+	return out
+}
+
+func normalizeIntentPaths(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if norm := normalizeIntentPath(item); norm != "" {
+			out = append(out, norm)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func normalizeIntentPath(raw string) string {
+	norm := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if norm == "" {
+		return ""
+	}
+	isDir := strings.HasSuffix(norm, "/")
+	clean := strings.TrimPrefix(path.Clean(strings.TrimSuffix(norm, "/")), "./")
+	if clean == "" || clean == "." || clean == "/" || clean == ".." || strings.HasPrefix(clean, "../") {
+		return ""
+	}
+	if isDir {
+		return clean + "/"
+	}
+	return clean
+}
+
+func normalizeIntentStrings(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func pathCoveredByScope(scope []string, target string) bool {
+	target = normalizeIntentPath(target)
+	if target == "" {
+		return false
+	}
+	targetLower := strings.ToLower(strings.TrimSuffix(target, "/"))
+	targetIsDir := strings.HasSuffix(target, "/")
+	for _, entry := range scope {
+		entryLower := strings.ToLower(strings.TrimSuffix(entry, "/"))
+		entryIsDir := strings.HasSuffix(entry, "/")
+		if entryLower == targetLower ||
+			(entryIsDir && strings.HasPrefix(targetLower, entryLower+"/")) ||
+			(targetIsDir && strings.HasPrefix(entryLower, targetLower+"/")) {
+			return true
+		}
+		if strings.ContainsAny(entry, "*?[") {
+			if ok, err := path.Match(entryLower, targetLower); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkCoveredByRequired(candidate string, required []string) bool {
+	cand := strings.ToLower(strings.TrimSpace(candidate))
+	if cand == "" || len(required) == 0 {
+		return false
+	}
+	candDir, candBase := "", ""
+	if strings.Contains(cand, "/") {
+		trimmed := strings.TrimSuffix(cand, "/")
+		candDir, candBase = path.Dir(trimmed), path.Base(trimmed)
+	}
+	for _, raw := range required {
+		req := strings.ToLower(strings.TrimSpace(raw))
+		if req == "" {
+			continue
+		}
+		if req == cand || strings.Contains(req, cand) ||
+			(candDir != "" && candDir != "." && strings.Contains(req, candDir)) ||
+			(candBase != "" && strings.Contains(req, candBase)) {
+			return true
+		}
+		if candDir == "" && containsToken(req, cand) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsToken(text, token string) bool {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+	})
+	return slices.Contains(fields, token)
 }

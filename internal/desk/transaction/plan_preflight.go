@@ -36,7 +36,12 @@ func (w Work) evaluatePlanPreflightForTask(repoKey, branch, taskID string, rows 
 	}
 	policy := reviewpolicy.LoadRepoPolicyForBranch(repo.Path, branch)
 	existing := w.loadActiveBranchCheckScenarios(repoKey, branch, taskID)
-	return runDeskPlanPreflightWithChecks(w.Context, repo.Path, policy, branch, taskID, rows, existing)
+	warnings, err := runDeskPlanPreflightCore(w.Context, repo.Path, policy, branch, taskID, rows, existing)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, w.evaluateIntentDriftWarnings(repoKey, taskID, rows, warnings)...)
+	return finalizeDeskPlanPreflight(policy, warnings)
 }
 
 func (w Work) evaluateProposalPreflight(c Command) ([]openspec.PlanPreflightWarning, error) {
@@ -54,10 +59,14 @@ func (w Work) evaluateProposalPreflight(c Command) ([]openspec.PlanPreflightWarn
 }
 
 func RunDeskPlanPreflight(ctx context.Context, repoPath string, policy reviewpolicy.RiskPolicy, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
-	return runDeskPlanPreflightWithChecks(ctx, repoPath, policy, "", "", rows, nil)
+	warnings, err := runDeskPlanPreflightCore(ctx, repoPath, policy, "", "", rows, nil)
+	if err != nil {
+		return nil, err
+	}
+	return finalizeDeskPlanPreflight(policy, warnings)
 }
 
-func runDeskPlanPreflightWithChecks(
+func runDeskPlanPreflightCore(
 	ctx context.Context,
 	repoPath string,
 	policy reviewpolicy.RiskPolicy,
@@ -93,6 +102,10 @@ func runDeskPlanPreflightWithChecks(
 		}
 	}
 	warnings = append(warnings, planning.SharedCheckWarnings(branch, excludeTaskID, rows, existing)...)
+	return warnings, nil
+}
+
+func finalizeDeskPlanPreflight(policy reviewpolicy.RiskPolicy, warnings []openspec.PlanPreflightWarning) ([]openspec.PlanPreflightWarning, error) {
 	if policy.EffectivePlanPreflight() == reviewpolicy.PlanPreflightModeBlock {
 		var blockers []openspec.PlanPreflightWarning
 		for _, warning := range warnings {
