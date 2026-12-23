@@ -306,3 +306,81 @@ func isXMLSpace(b byte) bool {
 func isJUnitTagDelim(b byte) bool {
 	return isXMLSpace(b) || b == '>' || b == '/'
 }
+
+func looksLikeJUnitXML(output string) bool {
+	return hasJUnitXMLProlog([]byte(output))
+}
+
+func hasJUnitXMLProlog(raw []byte) bool {
+	s := raw
+	for {
+		s = bytes.TrimLeft(s, " \t\r\n")
+		switch {
+		case bytes.HasPrefix(s, []byte("<!--")):
+			end := bytes.Index(s[4:], []byte("-->"))
+			if end < 0 {
+				return false
+			}
+			s = s[4+end+3:]
+		case bytes.HasPrefix(s, []byte("<?")):
+			end := bytes.Index(s[2:], []byte("?>"))
+			if end < 0 {
+				return false
+			}
+			s = s[2+end+2:]
+		default:
+			return hasJUnitRootStart(s)
+		}
+	}
+}
+
+func hasJUnitRootStart(s []byte) bool {
+	if !bytes.HasPrefix(s, []byte("<testsuite")) {
+		return false
+	}
+	rest := s[len("<testsuite"):]
+	if len(rest) > 0 && rest[0] == 's' {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	switch rest[0] {
+	case ' ', '\t', '\r', '\n', '>', '/':
+		return true
+	default:
+		return false
+	}
+}
+
+// parseJUnitFacts derives evaluator counts from a validated JUnit report.
+func parseJUnitFacts(raw []byte) (TestRunFacts, bool) {
+	report, skipped, ok := ingestJUnitReport(raw, "")
+	if !ok {
+		return TestRunFacts{TestsSkipped: skipped}, false
+	}
+	totals := report.suite.Totals
+	return TestRunFacts{
+		TestsRun:        totals.Tests - totals.Skipped,
+		TestsPassed:     totals.Passed,
+		TestsFailed:     totals.Failed + totals.Error,
+		TestsSkipped:    totals.Skipped,
+		RunnerCompleted: true,
+	}, true
+}
+
+func validateJUnitFacts(facts TestRunFacts, parsed bool) string {
+	if !parsed || !facts.RunnerCompleted {
+		return "eval: JUnit XML отчёт оборван или некорректен (runner_completed=false)"
+	}
+	if facts.TestsRun <= 0 {
+		if facts.TestsSkipped > 0 {
+			return "eval: JUnit отчёт завершился с кодом 0, но все тесты были пропущены (0 выполненных)"
+		}
+		return "eval: JUnit отчёт завершился с кодом 0, но не содержит выполненных тестов (0 тестов)"
+	}
+	if facts.TestsFailed > 0 {
+		return "eval: JUnit отчёт содержит проваленные тесты при коде возврата 0"
+	}
+	return ""
+}
