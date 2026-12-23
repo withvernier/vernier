@@ -214,31 +214,41 @@ func (uq *OperatorSearch) appendUniversalLettersAndSources(snap universalStateSn
 
 func (uq *OperatorSearch) AddRAG(rows []dbgen.RagSearchLexicalRow) {
 	for _, r := range rows {
-		rel := extractRAGRelPath(r.Uri, r.SourceKey)
+		sourceKey, rel := extractRAGSourceAndPath(r.Uri, r.SourceKey)
 		if rel == "" || IsUniversalNoisePath(rel) {
 			continue
 		}
 		ext := normalizeExternalScore(r.LexScore, false)
-		if IsUniversalRepoDoc(rel) {
-			uq.addRepoDocCandidate(rel, r.Content, r.Content, ext)
+		if IsUniversalCodePath(rel) {
+			base, title := path.Base(rel), strings.TrimSpace(r.Title)
+			if title == "" {
+				title = base
+			}
+			uq.addHit(UniversalSearchHit{
+				Kind: "code", ID: "code:" + rel, Code: base, Title: title,
+				Path: rel, Status: "active", TargetKind: "code", TargetID: rel,
+			}, r.Content, universalHitOpts{extScore: ext, isTestCode: isUniversalTestPath(rel), forceBodySnippet: true})
 			continue
 		}
-		base, title := path.Base(rel), strings.TrimSpace(r.Title)
-		if title == "" {
-			title = base
-		}
-		uq.addHit(UniversalSearchHit{
-			Kind: "code", ID: "code:" + rel, Code: base, Title: title,
-			Path: rel, Status: "active", TargetKind: "code", TargetID: rel,
-		}, r.Content, universalHitOpts{extScore: ext, isTestCode: isUniversalTestPath(rel), forceBodySnippet: true})
+		uq.addRAGDocCandidate(sourceKey, rel, r.Title, r.Content, ext)
 	}
 }
 
 func buildUniversalCachedDoc(relPath, body string) universalCachedDoc {
+	return buildUniversalDoc(relPath, body, true)
+}
+
+func buildUniversalDoc(relPath, body string, defaultADRAccepted bool) universalCachedDoc {
 	kind, code, title, status, stale, activeChange := "doc", strings.TrimSuffix(path.Base(relPath), path.Ext(relPath)), extractMarkdownTitle(body, relPath), "active", false, false
 	if m := universalADRPathRe.FindStringSubmatch(relPath); m != nil {
 		kind, code, title = "adr", m[1], extractMarkdownTitle(body, m[1])
-		status, stale = extractADRFrontmatterStatus(body)
+		if parsedStatus, parsedStale, ok := parseADRFrontmatterStatus(body); ok {
+			status, stale = parsedStatus, parsedStale
+		} else if defaultADRAccepted {
+			status, stale = "accepted", false
+		} else {
+			status, stale = "", false
+		}
 	} else if m := universalSpecPathRe.FindStringSubmatch(relPath); m != nil {
 		kind, code, title = "spec", m[1], extractMarkdownTitle(body, m[1])
 	} else if strings.HasPrefix(relPath, "openspec/changes/archive/") {
@@ -261,6 +271,24 @@ func buildUniversalCachedDoc(relPath, body string) universalCachedDoc {
 	}
 }
 
+func (uq *OperatorSearch) addRAGDocCandidate(sourceKey, relPath, title, body string, extScore float64) {
+	doc := buildUniversalDoc(relPath, body, false)
+	if trimmed := strings.TrimSpace(title); trimmed != "" && (doc.hit.Title == relPath || doc.hit.Title == doc.hit.Code) {
+		doc.hit.Title = trimmed
+	}
+	if doc.hit.Kind == "doc" && sourceKey != "" {
+		ragURI := "rag://" + sourceKey + "/" + relPath
+		doc.hit.ID = "doc:" + ragURI
+		doc.hit.TargetID = ragURI
+	}
+	uq.addHit(doc.hit, body, universalHitOpts{
+		preferredSnippet: body,
+		bodyLower:        doc.bodyLower,
+		extScore:         extScore,
+		activeChange:     doc.activeChange,
+	})
+}
+
 func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet string, extScore float64) {
 	doc := buildUniversalCachedDoc(relPath, body)
 	uq.addHit(doc.hit, body, universalHitOpts{
@@ -271,35 +299,75 @@ func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet st
 	})
 }
 
-func extractADRFrontmatterStatus(body string) (string, bool) {
-	norm, rawStatus := strings.ReplaceAll(body, "\r\n", "\n"), ""
-	if after, ok := strings.CutPrefix(norm, "---\n"); ok {
-		if head, _, end := strings.Cut(after, "\n---\n"); end {
-			for line := range strings.SplitSeq(head, "\n") {
-				if k, v, found := strings.Cut(line, ":"); found && strings.EqualFold(strings.TrimSpace(k), "status") {
-					rawStatus = strings.Trim(strings.TrimSpace(v), `"'`)
-					break
-				}
-			}
+func extractFrontmatterYAML(body string) (string, bool) {
+	norm := strings.ReplaceAll(body, "\r\n", "\n")
+	first, rest, ok := strings.Cut(norm, "\n")
+	if !ok || strings.TrimSpace(first) != "---" {
+		return "", false
+	}
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed == "---" || trimmed == "..." {
+			return strings.Join(lines[:i], "\n"), true
 		}
 	}
+	return "", false
+}
+
+func parseADRFrontmatterStatus(body string) (string, bool, bool) {
+	head, ok := extractFrontmatterYAML(body)
+	if !ok {
+		return "", false, false
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(head), &doc); err != nil {
+		return "", false, false
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return "", false, false
+	}
+	rawStatus := ""
+	mapping := doc.Content[0].Content
+	for i := 0; i+1 < len(mapping); i += 2 {
+		k, v := mapping[i], mapping[i+1]
+		if k.Kind == yaml.AliasNode && k.Alias != nil {
+			k = k.Alias
+		}
+		if k.Kind != yaml.ScalarNode || !strings.EqualFold(strings.TrimSpace(k.Value), "status") {
+			continue
+		}
+		if v.Kind == yaml.AliasNode && v.Alias != nil {
+			v = v.Alias
+		}
+		if v.Kind == yaml.ScalarNode && v.Tag != "!!null" {
+			rawStatus = strings.TrimSpace(v.Value)
+		}
+		break
+	}
 	if rawStatus == "" {
-		return "accepted", false
+		return "", false, false
 	}
 	switch openspec.ClassifyADRStatus(rawStatus) {
 	case openspec.ADRStatusAccepted:
-		return "accepted", false
+		return "accepted", false, true
 	case openspec.ADRStatusProposed:
-		return "proposed", false
+		return "proposed", false, true
 	}
 	low := strings.ToLower(rawStatus)
 	if strings.Contains(low, "deprecat") || strings.Contains(low, "устаре") {
-		return "deprecated", true
+		return "deprecated", true, true
 	}
 	if strings.Contains(low, "reject") || strings.Contains(low, "отклон") {
-		return "rejected", true
+		return "rejected", true, true
 	}
-	return "superseded", true
+	return "superseded", true, true
+}
+
+func extractADRFrontmatterStatus(body string) (string, bool) {
+	if status, stale, ok := parseADRFrontmatterStatus(body); ok {
+		return status, stale
+	}
+	return "accepted", false
 }
 
 func IsUniversalRepoDoc(name string) bool {
@@ -317,15 +385,26 @@ func isClosedTaskState(closedStatus, state string) bool {
 	return strings.TrimSpace(closedStatus) != "" || strings.Contains(" closed completed cancelled superseded evidence_complete ", " "+strings.ToLower(strings.TrimSpace(state))+" ")
 }
 
-func extractRAGRelPath(uri, sourceKey string) string {
+func extractRAGSourceAndPath(uri, sourceKey string) (string, string) {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(uri), "rag://")
 	if !ok {
-		return ""
+		return "", ""
 	}
-	if rel, matched := strings.CutPrefix(rest, sourceKey+"/"); sourceKey != "" && matched {
-		return rel
+	sourceKey = strings.TrimSpace(sourceKey)
+	if sourceKey != "" {
+		if rel, matched := strings.CutPrefix(rest, sourceKey+"/"); matched {
+			return sourceKey, rel
+		}
 	}
-	_, rel, _ := strings.Cut(rest, "/")
+	src, rel, ok := strings.Cut(rest, "/")
+	if !ok || src == "" {
+		return "", ""
+	}
+	return src, rel
+}
+
+func extractRAGRelPath(uri, sourceKey string) string {
+	_, rel := extractRAGSourceAndPath(uri, sourceKey)
 	return rel
 }
 
