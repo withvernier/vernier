@@ -3,7 +3,9 @@ import type {
   DeskOobOverlap,
   DeskSessionMode,
   MockInboxItem,
+  RiskLevel,
 } from "@/data/mock-desk-types";
+import { RISK_COLOR } from "@/lib/color-coding";
 import { formatShortDate, getLocale, INTL_LOCALE_BY_CODE, t } from "@/lib/i18n";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import type {
@@ -360,14 +362,10 @@ export function mapResultRisk(
           .filter(Boolean)
           .join(" ") || undefined
       : undefined);
-  const label =
-    raw.label?.trim() ||
-    (tier
-      ? tier === "high"
-        ? "Высокий риск"
-        : tier === "medium"
-          ? "Средний риск"
-          : "Низкий риск"
+  const labelTier = tier?.toLowerCase();
+  const label = raw.label?.trim() ||
+    (labelTier && Object.hasOwn(RISK_COLOR, labelTier)
+      ? RISK_COLOR[labelTier as RiskLevel].label
       : undefined);
 
   if (

@@ -305,8 +305,14 @@ function refreshTrackedQuery(
 export function invalidateDeskState(client: QueryClient, minRev?: number): Promise<void> {
   const targetRev = normalizeMinRev(minRev);
   const dayKey = getGetDaySummaryQueryKey();
+  const stateKey = getGetStateQueryKey();
   const pending: Promise<void>[] = [];
 
+  for (const query of client.getQueryCache().findAll({ queryKey: stateKey })) {
+    // The base state uses its shared refresh below. Variants have their own revisions.
+    if (query.queryKey.length === stateKey.length) continue;
+    pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
+  }
   for (const query of client.getQueryCache().findAll({ queryKey: dayKey })) {
     pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
   }
