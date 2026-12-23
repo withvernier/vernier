@@ -1,73 +1,68 @@
 import { type Locale, useLocale } from "@/lib/i18n";
 
-interface QueueLabels {
-  title: string;
-  recheck: string;
-  review: string;
-  waiting: string;
-  added: string;
-  removed: string;
-  updated: string;
-  order: string;
-  checkout: string;
-  check: string;
+function queueLabels(
+  [title, recheck, review, waiting]: [title: string, recheck: string, review: string, waiting: string],
+  [added, removed, updated]: [added: string, removed: string, updated: string],
+  [order, checkout, check]: [order: string, checkout: string, check: string],
+) {
+  return { title, recheck, review, waiting, added, removed, updated, order, checkout, check };
 }
 
-const labels: Record<Locale, QueueLabels> = {
-  ru: {
-    title: "Очередь изменилась", recheck: "Перед слиянием Desk проверит новый состав целиком.",
-    review: "Принять новый состав", waiting: "Ждут завершения задачи",
-    added: "Добавлены", removed: "Выбыли", updated: "Обновлены",
-    order: "Изменился порядок веток", checkout: "Изменился режим обновления рабочей копии", check: "Изменился статус предварительной проверки",
-  },
-  en: {
-    title: "Queue changed", recheck: "Desk will check the entire new batch before merging.",
-    review: "Accept new batch", waiting: "Waiting for task completion",
-    added: "Added", removed: "Removed", updated: "Updated",
-    order: "Branch order changed", checkout: "Checkout mode changed", check: "Preflight status changed",
-  },
-  "zh-CN": {
-    title: "队列已更改", recheck: "合并前，Desk 将检查整个新批次。",
-    review: "接受新批次", waiting: "等待任务完成",
-    added: "已添加", removed: "已移除", updated: "已更新",
-    order: "分支顺序已更改", checkout: "检出模式已更改", check: "预检状态已更改",
-  },
-  ja: {
-    title: "キューが変更されました", recheck: "マージ前に Desk が新しい組み合わせ全体を検証します。",
-    review: "新しい構成を承認", waiting: "タスクの完了待ち",
-    added: "追加", removed: "削除", updated: "更新",
-    order: "ブランチの順序が変わりました", checkout: "チェックアウト方式が変わりました", check: "事前確認の状態が変わりました",
-  },
-  de: {
-    title: "Warteschlange geändert", recheck: "Desk prüft vor dem Merge die gesamte neue Gruppe.",
-    review: "Neue Gruppe übernehmen", waiting: "Warten auf Aufgabenabschluss",
-    added: "Hinzugefügt", removed: "Entfernt", updated: "Aktualisiert",
-    order: "Branch-Reihenfolge geändert", checkout: "Checkout-Modus geändert", check: "Status der Vorprüfung geändert",
-  },
-  es: {
-    title: "La cola cambió", recheck: "Desk comprobará todo el nuevo lote antes de fusionarlo.",
-    review: "Aceptar el nuevo lote", waiting: "Esperan a que se complete la tarea",
-    added: "Añadidas", removed: "Eliminadas", updated: "Actualizadas",
-    order: "Cambió el orden de las ramas", checkout: "Cambió el modo de checkout", check: "Cambió el estado de la comprobación previa",
-  },
-  fr: {
-    title: "File modifiée", recheck: "Desk vérifiera tout le nouveau lot avant la fusion.",
-    review: "Accepter le nouveau lot", waiting: "En attente de la fin de la tâche",
-    added: "Ajoutées", removed: "Retirées", updated: "Actualisées",
-    order: "Ordre des branches modifié", checkout: "Mode de récupération modifié", check: "État de la vérification préalable modifié",
-  },
-  ko: {
-    title: "대기열 변경됨", recheck: "병합 전 Desk에서 새 묶음 전체를 검사합니다.",
-    review: "새 구성 수락", waiting: "작업 완료 대기 중",
-    added: "추가됨", removed: "제거됨", updated: "업데이트됨",
-    order: "브랜치 순서 변경됨", checkout: "체크아웃 방식 변경됨", check: "사전 검사 상태 변경됨",
-  },
-  "pt-BR": {
-    title: "Fila alterada", recheck: "O Desk verificará todo o novo lote antes da mesclagem.",
-    review: "Aceitar novo lote", waiting: "Aguardando conclusão da tarefa",
-    added: "Adicionadas", removed: "Removidas", updated: "Atualizadas",
-    order: "Ordem das branches alterada", checkout: "Modo de checkout alterado", check: "Status da verificação prévia alterado",
-  },
+const labels: Record<Locale, ReturnType<typeof queueLabels>> = {
+  ru: queueLabels(
+    ["Очередь изменилась", "Перед слиянием Desk проверит новый состав целиком.",
+      "Принять новый состав", "Ждут завершения задачи"],
+    ["Добавлены", "Выбыли", "Обновлены"],
+    ["Изменился порядок веток", "Изменился режим обновления рабочей копии", "Изменился статус предварительной проверки"],
+  ),
+  en: queueLabels(
+    ["Queue changed", "Desk will check the entire new batch before merging.",
+      "Accept new batch", "Waiting for task completion"],
+    ["Added", "Removed", "Updated"],
+    ["Branch order changed", "Checkout mode changed", "Preflight status changed"],
+  ),
+  "zh-CN": queueLabels(
+    ["队列已更改", "合并前，Desk 将检查整个新批次。",
+      "接受新批次", "等待任务完成"],
+    ["已添加", "已移除", "已更新"],
+    ["分支顺序已更改", "检出模式已更改", "预检状态已更改"],
+  ),
+  ja: queueLabels(
+    ["キューが変更されました", "マージ前に Desk が新しい組み合わせ全体を検証します。",
+      "新しい構成を承認", "タスクの完了待ち"],
+    ["追加", "削除", "更新"],
+    ["ブランチの順序が変わりました", "チェックアウト方式が変わりました", "事前確認の状態が変わりました"],
+  ),
+  de: queueLabels(
+    ["Warteschlange geändert", "Desk prüft vor dem Merge die gesamte neue Gruppe.",
+      "Neue Gruppe übernehmen", "Warten auf Aufgabenabschluss"],
+    ["Hinzugefügt", "Entfernt", "Aktualisiert"],
+    ["Branch-Reihenfolge geändert", "Checkout-Modus geändert", "Status der Vorprüfung geändert"],
+  ),
+  es: queueLabels(
+    ["La cola cambió", "Desk comprobará todo el nuevo lote antes de fusionarlo.",
+      "Aceptar el nuevo lote", "Esperan a que se complete la tarea"],
+    ["Añadidas", "Eliminadas", "Actualizadas"],
+    ["Cambió el orden de las ramas", "Cambió el modo de checkout", "Cambió el estado de la comprobación previa"],
+  ),
+  fr: queueLabels(
+    ["File modifiée", "Desk vérifiera tout le nouveau lot avant la fusion.",
+      "Accepter le nouveau lot", "En attente de la fin de la tâche"],
+    ["Ajoutées", "Retirées", "Actualisées"],
+    ["Ordre des branches modifié", "Mode de récupération modifié", "État de la vérification préalable modifié"],
+  ),
+  ko: queueLabels(
+    ["대기열 변경됨", "병합 전 Desk에서 새 묶음 전체를 검사합니다.",
+      "새 구성 수락", "작업 완료 대기 중"],
+    ["추가됨", "제거됨", "업데이트됨"],
+    ["브랜치 순서 변경됨", "체크아웃 방식 변경됨", "사전 검사 상태 변경됨"],
+  ),
+  "pt-BR": queueLabels(
+    ["Fila alterada", "O Desk verificará todo o novo lote antes da mesclagem.",
+      "Aceitar novo lote", "Aguardando conclusão da tarefa"],
+    ["Adicionadas", "Removidas", "Atualizadas"],
+    ["Ordem das branches alterada", "Modo de checkout alterado", "Status da verificação prévia alterado"],
+  ),
 };
 
 export function useQueueLabels() {

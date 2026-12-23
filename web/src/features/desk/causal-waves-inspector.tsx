@@ -11,21 +11,26 @@ import { cn } from "@/lib/cn";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 
 interface EdgeListProps {
+  direction: "outgoing" | "incoming";
   edges: CausalWaveEdge[];
   nodeMap: Map<string, CausalWaveNode>;
   onSelect: (code: string) => void;
 }
 
-function CausalOutgoingSection({ edges, nodeMap, onSelect }: EdgeListProps) {
+function CausalEdgeSection({ direction, edges, nodeMap, onSelect }: EdgeListProps) {
   if (edges.length === 0) return null;
+  const outgoing = direction === "outgoing";
+  const Arrow = outgoing ? ArrowRight : ArrowLeft;
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-        <ArrowRight className="size-3" /> Кого держит ({edges.length})
+        <Arrow className="size-3" />
+        {outgoing ? " Кого держит (" : " От чего зависит ("}{edges.length})
       </div>
       {edges.map((ed) => {
-        const target = nodeMap.get(ed.toCode)?.entity;
+        const target = nodeMap.get(outgoing ? ed.toCode : ed.fromCode)?.entity;
         if (!target) return null;
+        const collision = ed.kind === "active_collision";
         return (
           <button
             key={ed.id}
@@ -33,62 +38,25 @@ function CausalOutgoingSection({ edges, nodeMap, onSelect }: EdgeListProps) {
             onClick={() => onSelect(target.code)}
             className={cn(
               "w-full space-y-1 rounded-xl border bg-surface p-2.5 text-left transition-colors cursor-pointer",
-              ed.kind === "active_collision"
+              collision
                 ? "border-danger-border/70 hover:border-danger-fg/60"
                 : "border-border-subtle hover:border-border-strong",
             )}
           >
             <div className="flex items-center justify-between text-[11.5px]">
               <span className="font-mono font-semibold text-foreground">{target.code}</span>
-              <span className={ed.kind === "active_collision" ? "font-mono text-[10px] text-danger-fg" : "font-mono text-[10px] text-l2-fg"}>
-                {ed.kind === "active_collision" ? "≠ общие файлы" : "→ зависимость"}
-              </span>
+              {outgoing ? (
+                <span className={`font-mono text-[10px] ${collision ? "text-danger-fg" : "text-l2-fg"}`}>
+                  {collision ? "≠ общие файлы" : "→ зависимость"}
+                </span>
+              ) : (
+                <span className="text-[10px] text-muted-foreground">
+                  {humanStateLabel(target.state)}
+                </span>
+              )}
             </div>
             <div className="line-clamp-1 text-[11.5px] text-foreground-secondary">
               {parsePriorityPrefix(target.taskItem?.title || target.title).cleanTitle}
-            </div>
-            {ed.sharedPaths.length > 0 && (
-              <div className="break-all font-mono text-[10px] text-muted-foreground/80">
-                {ed.sharedPaths.join(", ")}
-              </div>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function CausalIncomingSection({ edges, nodeMap, onSelect }: EdgeListProps) {
-  if (edges.length === 0) return null;
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-        <ArrowLeft className="size-3" /> От чего зависит ({edges.length})
-      </div>
-      {edges.map((ed) => {
-        const src = nodeMap.get(ed.fromCode)?.entity;
-        if (!src) return null;
-        return (
-          <button
-            key={ed.id}
-            type="button"
-            onClick={() => onSelect(src.code)}
-            className={cn(
-              "w-full space-y-1 rounded-xl border bg-surface p-2.5 text-left transition-colors cursor-pointer",
-              ed.kind === "active_collision"
-                ? "border-danger-border/70 hover:border-danger-fg/60"
-                : "border-border-subtle hover:border-border-strong",
-            )}
-          >
-            <div className="flex items-center justify-between text-[11.5px]">
-              <span className="font-mono font-semibold text-foreground">{src.code}</span>
-              <span className="text-[10px] text-muted-foreground">
-                {humanStateLabel(src.state)}
-              </span>
-            </div>
-            <div className="line-clamp-1 text-[11.5px] text-foreground-secondary">
-              {parsePriorityPrefix(src.taskItem?.title || src.title).cleanTitle}
             </div>
             {ed.sharedPaths.length > 0 && (
               <div className="break-all font-mono text-[10px] text-muted-foreground/80">
@@ -240,8 +208,18 @@ export function CausalWavesInspector({
             )}
           </div>
 
-          <CausalOutgoingSection edges={selectedBreakdown.outgoing} nodeMap={nodeMap} onSelect={onSelect} />
-          <CausalIncomingSection edges={selectedBreakdown.incoming} nodeMap={nodeMap} onSelect={onSelect} />
+          <CausalEdgeSection
+            direction="outgoing"
+            edges={selectedBreakdown.outgoing}
+            nodeMap={nodeMap}
+            onSelect={onSelect}
+          />
+          <CausalEdgeSection
+            direction="incoming"
+            edges={selectedBreakdown.incoming}
+            nodeMap={nodeMap}
+            onSelect={onSelect}
+          />
           <CausalPlannedDetails
             planned={selectedBreakdown.planned}
             selectedCode={activeSelected.code}
