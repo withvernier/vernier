@@ -219,12 +219,9 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 
 	if stderrText != "" {
 		_, _ = io.WriteString(outBuf, stderrText)
-		if strings.Contains(stderrText, "panic: test timed out") {
-			state.sawTimeout = true
-		}
 		state.observePanicOutput(stderrText)
 		if looksLikeBuildError(stderrText) {
-			state.sawBuildFail = true
+			state.sawBuildErrorText = true
 		}
 	}
 
@@ -233,9 +230,11 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 		output = runErr.Error()
 	}
 
+	runTimedOut := timedOut || (state.sawTimeout && exitCode != 0 && !state.targetPassed)
+	buildFailed := state.sawBuildFail || (state.sawBuildErrorText && exitCode != 0 && !state.targetRan)
 	outcome := classifyGoTestOutcome(
-		timedOut || state.sawTimeout,
-		state.sawBuildFail,
+		runTimedOut,
+		buildFailed,
 		state.sawPanic,
 		state.targetRan,
 		state.targetPassed,
@@ -261,16 +260,17 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 }
 
 type goTestParseState struct {
-	sawBuildFail  bool
-	sawTimeout    bool
-	sawPanic      bool
-	panicLine     bool
-	failureLine   bool
-	targetRan     bool
-	targetPassed  bool
-	targetFailed  bool
-	targetSkipped bool
-	subtests      map[string]string
+	sawBuildFail      bool
+	sawBuildErrorText bool
+	sawTimeout        bool
+	sawPanic          bool
+	panicLine         bool
+	failureLine       bool
+	targetRan         bool
+	targetPassed      bool
+	targetFailed      bool
+	targetSkipped     bool
+	subtests          map[string]string
 }
 
 func (s *goTestParseState) consumeLine(line []byte, targetTest string, outBuf io.Writer) {
@@ -279,23 +279,20 @@ func (s *goTestParseState) consumeLine(line []byte, targetTest string, outBuf io
 		_, _ = outBuf.Write(line)
 		_, _ = outBuf.Write([]byte("\n"))
 		if looksLikeBuildError(string(line)) {
-			s.sawBuildFail = true
+			s.sawBuildErrorText = true
 		}
 		return
 	}
 
 	if ev.Output != "" {
 		_, _ = io.WriteString(outBuf, ev.Output)
-		if strings.Contains(ev.Output, "panic: test timed out") {
-			s.sawTimeout = true
-		}
 		s.observePanicOutput(ev.Output)
 		if ev.Test == "" && looksLikeBuildError(ev.Output) {
-			s.sawBuildFail = true
+			s.sawBuildErrorText = true
 		}
 	}
 
-	if ev.Action == "build-fail" || ev.Action == "build-output" || ev.FailedBuild != "" {
+	if ev.Action == "build-fail" || ev.FailedBuild != "" {
 		s.sawBuildFail = true
 	}
 
@@ -363,7 +360,9 @@ func (s *goTestParseState) observePanicOutput(text string) {
 		switch {
 		case strings.HasPrefix(line, "--- FAIL: "):
 			s.failureLine = true
-		case strings.HasPrefix(line, "panic: ") && !strings.HasPrefix(line, "panic: test timed out"):
+		case strings.HasPrefix(line, "panic: test timed out"):
+			s.sawTimeout = true
+		case strings.HasPrefix(line, "panic: "):
 			s.panicLine = true
 			if s.failureLine || strings.HasSuffix(line, "[recovered, repanicked]") {
 				s.sawPanic = true

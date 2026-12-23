@@ -206,11 +206,49 @@ func (p *junitRegressionParser) consumeEnd() bool {
 }
 
 func looksLikeJUnitXML(output string) bool {
-	trimmed := strings.TrimSpace(output)
-	if strings.HasPrefix(trimmed, "<testsuites") || strings.HasPrefix(trimmed, "<testsuite") {
+	return hasJUnitXMLProlog([]byte(output))
+}
+
+func hasJUnitXMLProlog(raw []byte) bool {
+	s := raw
+	for {
+		s = bytes.TrimLeft(s, " \t\r\n")
+		switch {
+		case bytes.HasPrefix(s, []byte("<!--")):
+			end := bytes.Index(s[4:], []byte("-->"))
+			if end < 0 {
+				return false
+			}
+			s = s[4+end+3:]
+		case bytes.HasPrefix(s, []byte("<?")):
+			end := bytes.Index(s[2:], []byte("?>"))
+			if end < 0 {
+				return false
+			}
+			s = s[2+end+2:]
+		default:
+			return hasJUnitRootStart(s)
+		}
+	}
+}
+
+func hasJUnitRootStart(s []byte) bool {
+	if !bytes.HasPrefix(s, []byte("<testsuite")) {
+		return false
+	}
+	rest := s[len("<testsuite"):]
+	if len(rest) > 0 && rest[0] == 's' {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
 		return true
 	}
-	return strings.HasPrefix(trimmed, "<?xml") && strings.Contains(trimmed, "<testsuite")
+	switch rest[0] {
+	case ' ', '\t', '\r', '\n', '>', '/':
+		return true
+	default:
+		return false
+	}
 }
 
 // parseJUnitFacts parses a JUnit XML report into TestRunFacts, rejecting truncated or malformed XML.
@@ -366,18 +404,12 @@ func consumeJUnitStatusChild(dec *xml.Decoder, child xml.StartElement, status, k
 	return dec.Skip() == nil
 }
 
-func extractJUnitStatusKind(attrs []xml.Attr) (string, bool) {
-	kind := ""
-	for _, a := range attrs {
-		if a.Name.Local != "type" {
-			continue
-		}
-		if kind != "" {
-			return "", false
-		}
-		kind = a.Value
+func extractJUnitStatusKind(raw []xml.Attr) (string, bool) {
+	attrs, ok := parseXMLAttrs(raw)
+	if !ok {
+		return "", false
 	}
-	return kind, true
+	return attrs["type"], true
 }
 
 func classifyJUnitCase(status, kind string, exit int, hasAssertion bool) RegressionRunResult {
