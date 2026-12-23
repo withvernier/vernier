@@ -9,12 +9,56 @@ import {
 } from "@/lib/thread-tree";
 import { type Review, splitProposal } from "./timeline";
 
-/** Shorten long raw hex digests (e.g. evidence_sha256=64-hex) so prose cards never break mid-hash. */
+const LONG_HASH_RE =
+  /\b(evidence_sha256|sha256)=([0-9a-f]{12})[0-9a-f]{20,}\b/gi;
+const FENCE_OPEN_RE = /^[ \t]*(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
+const BACKTICK_CLOSE_RE = /^[ \t]*(`{3,})[ \t]*$/;
+const TILDE_CLOSE_RE = /^[ \t]*(~{3,})[ \t]*$/;
+
+/** Shorten long raw hex digests (e.g. evidence_sha256=64-hex) in prose outside fenced code blocks. */
 export function formatReadableProse(raw: string): string {
-  return raw.replace(
-    /\b(evidence_sha256|sha256)=([0-9a-f]{12})[0-9a-f]{20,}\b/gi,
-    (_m, key: string, head: string) => `\`${key}=${head}…\``,
-  );
+  if (!raw.includes("=")) return raw;
+  let fence: { char: "`" | "~"; len: number } | null = null;
+  const out: string[] = [];
+  let pos = 0;
+
+  while (pos <= raw.length) {
+    const nl = raw.indexOf("\n", pos);
+    const hasNl = nl !== -1;
+    const lineEnd = hasNl ? nl + 1 : raw.length;
+    const rawLine = raw.slice(pos, lineEnd);
+    const stripped = rawLine.replace(/\r?\n$/, "");
+
+    if (fence) {
+      out.push(rawLine);
+      const closeMatch =
+        fence.char === "`"
+          ? BACKTICK_CLOSE_RE.exec(stripped)
+          : TILDE_CLOSE_RE.exec(stripped);
+      if (closeMatch && closeMatch[1].length >= fence.len) {
+        fence = null;
+      }
+    } else {
+      const openMatch = FENCE_OPEN_RE.exec(stripped);
+      if (openMatch) {
+        const marker = openMatch[1] ?? openMatch[3];
+        fence = { char: openMatch[1] ? "`" : "~", len: marker.length };
+        out.push(rawLine);
+      } else {
+        out.push(
+          rawLine.replace(
+            LONG_HASH_RE,
+            (_m, key: string, head: string) => `\`${key}=${head}…\``,
+          ),
+        );
+      }
+    }
+
+    if (!hasNl) break;
+    pos = lineEnd;
+  }
+
+  return out.join("");
 }
 
 function normalizeProseForCompare(raw: string): string {
