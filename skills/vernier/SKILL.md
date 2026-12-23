@@ -62,3 +62,5 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 | `references/git-and-worktrees.md` | Worktrees, `vrn pair`, `wave`, `vrn init --git-hooks`, `make dogfood`, `check-write`, `merge-sync`, `schedule.compatible`, `handoff`/`consult` |
 | `references/inbox-and-watch.md` | `inbox`/`ack`/`watch`/`wait`, OOB Git Watcher (`Git · main`, `/api/oob/`), `context --since` |
 | `references/coordinator-chief.md` | Chief (`ADR-0021`, `ADR-0029`), `control_level` (`A0..A4`), Intake Spoke, Coalescer, Action Cards (`gate_decision`), MWIS |
+
+Check callers before renames. Evaluate HEAD once per check. Refresh REV right before submit.
