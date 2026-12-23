@@ -21,6 +21,7 @@ export interface DiffLine {
   oldLine?: number;
   newLine?: number;
   text: string;
+  noNewline?: boolean;
 }
 
 export type DiffLineAnnotationTone = "danger" | "warning" | "info";
@@ -79,6 +80,29 @@ export interface InlineComment {
 
 const CURTAIN_PREVIEW_LINES = 48;
 
+function isLineHiddenByCurtain(
+  lines: readonly DiffLine[],
+  activeLineNumber: number | null | undefined,
+): boolean {
+  if (
+    activeLineNumber == null ||
+    activeLineNumber <= 0 ||
+    lines.length <= CURTAIN_PREVIEW_LINES
+  ) {
+    return false;
+  }
+  const byNew = lines.findIndex(
+    (line) => line.type !== "hunk" && line.newLine === activeLineNumber,
+  );
+  const idx =
+    byNew >= 0
+      ? byNew
+      : lines.findIndex(
+          (line) => line.type !== "hunk" && line.oldLine === activeLineNumber,
+        );
+  return idx >= CURTAIN_PREVIEW_LINES;
+}
+
 interface DiffJumpParams {
   cardRef: React.RefObject<HTMLDivElement | null>;
   scrollToIndexRef: React.MutableRefObject<((index: number, align?: "start" | "center") => void) | null>;
@@ -134,7 +158,7 @@ function useCodeDiffNavigation({
 
   React.useEffect(() => {
     if (collapsed || activeLineNumber == null || activeLineNumber <= 0) return;
-    if (showCurtain) { onExpandCurtain(); return; }
+    if (showCurtain && targetLineRowIdx < 0) { onExpandCurtain(); return; }
     if (shouldVirtualize && targetLineRowIdx >= 0 && scrollToIndexRef.current) {
       scrollToIndexRef.current(targetLineRowIdx, "center");
       return;
@@ -203,6 +227,49 @@ function useResolvedLineAnnotations(
   );
 }
 
+function useCodeDiffCurtain({
+  filePath,
+  lines,
+  isGenerated,
+  additions,
+  deletions,
+  collapsed,
+  activeLineNumber,
+}: {
+  filePath: string;
+  lines: DiffLine[];
+  isGenerated: boolean;
+  additions: number;
+  deletions: number;
+  collapsed: boolean;
+  activeLineNumber?: number | null;
+}) {
+  const shouldCurtainByDefault =
+    (isGenerated || (additions === 0 && deletions > 120) || (deletions === 0 && additions > 300)) &&
+    lines.length > 60;
+  const activeLineHiddenByCurtain = React.useMemo(
+    () => isLineHiddenByCurtain(lines, activeLineNumber),
+    [lines, activeLineNumber],
+  );
+  const [curtainExpanded, setCurtainExpanded] = React.useState<boolean>(
+    () => !shouldCurtainByDefault || activeLineHiddenByCurtain,
+  );
+
+  React.useEffect(() => setCurtainExpanded(!shouldCurtainByDefault), [filePath, shouldCurtainByDefault]);
+  React.useEffect(() => {
+    if (activeLineHiddenByCurtain) setCurtainExpanded(true);
+  }, [activeLineHiddenByCurtain]);
+
+  const expandCurtain = React.useCallback(() => setCurtainExpanded(true), []);
+  const showCurtain =
+    !collapsed &&
+    shouldCurtainByDefault &&
+    !curtainExpanded &&
+    !activeLineHiddenByCurtain &&
+    lines.length > CURTAIN_PREVIEW_LINES;
+  return { showCurtain, expandCurtain };
+}
+
 export const CodeDiffCard = React.memo(function CodeDiffCard({
   filePath, additions, deletions, lines, isGenerated = false, badge, preview,
   mode = "unified", wrap = true, viewed = false, onToggleViewed,
@@ -222,11 +289,6 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   const [localWrap, setLocalWrap] = React.useState<boolean>(wrap);
   const [draftLineKey, setDraftLineKey] = React.useState<string | null>(null);
 
-  const shouldCurtainByDefault =
-    (isGenerated || (additions === 0 && deletions > 120) || (deletions === 0 && additions > 300)) && lines.length > 60;
-  const [curtainExpanded, setCurtainExpanded] = React.useState<boolean>(!shouldCurtainByDefault);
-
-  React.useEffect(() => setCurtainExpanded(!shouldCurtainByDefault), [filePath, shouldCurtainByDefault]);
   React.useEffect(() => setLocalMode(mode), [mode]);
   React.useEffect(() => setLocalWrap(wrap), [wrap]);
 
@@ -234,9 +296,9 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   const activeWrap = onWrapChange ? wrap : localWrap;
   const collapsed = controlledCollapsed ?? localCollapsed;
   const toggleCollapse = onToggleCollapsed ?? (() => setLocalCollapsed((v) => !v));
-  const expandCurtain = React.useCallback(() => setCurtainExpanded(true), []);
-
-  const showCurtain = !collapsed && shouldCurtainByDefault && !curtainExpanded && lines.length > CURTAIN_PREVIEW_LINES;
+  const { showCurtain, expandCurtain } = useCodeDiffCurtain({
+    filePath, lines, isGenerated, additions, deletions, collapsed, activeLineNumber,
+  });
   const visibleLines = React.useMemo(
     () => (collapsed ? [] : showCurtain ? lines.slice(0, CURTAIN_PREVIEW_LINES) : lines),
     [collapsed, showCurtain, lines],

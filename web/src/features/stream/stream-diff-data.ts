@@ -50,10 +50,96 @@ export function humanDiffFileTag(tag?: string): string {
   return tag || "изменён";
 }
 
+const OPENSPEC_PREVIEW_LIMIT = 140;
+const referenceOpenSpecFiles = new WeakSet<MockDiffFile>();
+
+function pluralLinesRu(n: number): string {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  if (abs >= 11 && abs <= 14) return "строк";
+  if (last === 1) return "строка";
+  if (last >= 2 && last <= 4) return "строки";
+  return "строк";
+}
+
+function splitOpenSpecLines(body: string): string[] {
+  if (body.length === 0) return [];
+  const normalized = body.replace(/\r\n/g, "\n");
+  const withoutTrailingLf = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  return withoutTrailingLf.split("\n");
+}
+
+function binaryDiffLabel(status?: string, patch?: string): string {
+  const s = (status || "").trim().toLowerCase();
+  if (s === "added" || s === "a" || s === "new") return "@@ Бинарный файл (добавлен) @@";
+  if (s === "deleted" || s === "d" || s === "removed") return "@@ Бинарный файл (удалён) @@";
+  if (s === "renamed" || s === "r") return "@@ Бинарный файл (переименован) @@";
+  if (s === "modified" || s === "m") return "@@ Бинарный файл (изменён) @@";
+  if (patch) {
+    if (/^new file mode /m.test(patch) || /^Binary files \/dev\/null and /m.test(patch)) {
+      return "@@ Бинарный файл (добавлен) @@";
+    }
+    if (/^deleted file mode /m.test(patch) || /^Binary files .+ and \/dev\/null differ/m.test(patch)) {
+      return "@@ Бинарный файл (удалён) @@";
+    }
+  }
+  return "@@ Бинарный файл @@";
+}
+
+interface PatchHeaderMetadata {
+  oldMode?: string;
+  newMode?: string;
+  renameFrom?: string;
+  renameTo?: string;
+  copyFrom?: string;
+  copyTo?: string;
+}
+
+function collectHeaderMetadataLine(meta: PatchHeaderMetadata, rawLine: string): void {
+  const line = rawLine.replace(/\r$/, "");
+  if (line.startsWith("old mode ")) {
+    meta.oldMode = line.slice("old mode ".length).trim();
+  } else if (line.startsWith("new mode ")) {
+    meta.newMode = line.slice("new mode ".length).trim();
+  } else if (line.startsWith("rename from ")) {
+    meta.renameFrom = line.slice("rename from ".length);
+  } else if (line.startsWith("rename to ")) {
+    meta.renameTo = line.slice("rename to ".length);
+  } else if (line.startsWith("copy from ")) {
+    meta.copyFrom = line.slice("copy from ".length);
+  } else if (line.startsWith("copy to ")) {
+    meta.copyTo = line.slice("copy to ".length);
+  }
+}
+
+function buildHeaderMetadataLines(meta: PatchHeaderMetadata): DiffLine[] {
+  const out: DiffLine[] = [];
+  if (meta.renameFrom !== undefined && meta.renameTo !== undefined) {
+    out.push({ type: "hunk", text: `@@ переименование ${meta.renameFrom} → ${meta.renameTo} @@` });
+  } else if (meta.renameFrom !== undefined) {
+    out.push({ type: "hunk", text: `@@ rename from ${meta.renameFrom} @@` });
+  } else if (meta.renameTo !== undefined) {
+    out.push({ type: "hunk", text: `@@ rename to ${meta.renameTo} @@` });
+  }
+  if (meta.copyFrom !== undefined && meta.copyTo !== undefined) {
+    out.push({ type: "hunk", text: `@@ копирование ${meta.copyFrom} → ${meta.copyTo} @@` });
+  }
+  if (meta.oldMode && meta.newMode) {
+    out.push({ type: "hunk", text: `@@ режим ${meta.oldMode} → ${meta.newMode} @@` });
+  } else if (meta.oldMode) {
+    out.push({ type: "hunk", text: `@@ old mode ${meta.oldMode} @@` });
+  } else if (meta.newMode) {
+    out.push({ type: "hunk", text: `@@ new mode ${meta.newMode} @@` });
+  }
+  return out;
+}
+
 export function parsePatchToLines(
   patchText: string,
 ): { lines: DiffLine[]; additions: number; deletions: number } {
   const lines: DiffLine[] = [];
+  const meta: PatchHeaderMetadata = {};
+  let seenHunk = false;
   let oldLine = 1;
   let newLine = 1;
   let additions = 0;
@@ -62,13 +148,27 @@ export function parsePatchToLines(
   for (const line of patchText.split("\n")) {
     const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunkMatch) {
+      if (!seenHunk) {
+        lines.push(...buildHeaderMetadataLines(meta));
+        seenHunk = true;
+      }
       oldLine = Number(hunkMatch[1]);
       newLine = Number(hunkMatch[2]);
       lines.push({ type: "hunk", text: line });
       continue;
     }
-    // Each patch covers one file. After the first hunk header, +++ and --- are content.
-    if (lines.length === 0) continue;
+    // Each patch covers one file. Before the first hunk, preserve substantive metadata only.
+    if (!seenHunk) {
+      collectHeaderMetadataLine(meta, line);
+      continue;
+    }
+    if (line.startsWith("\\")) {
+      const prev = lines[lines.length - 1];
+      if (prev && prev.type !== "hunk") {
+        prev.noNewline = true;
+      }
+      continue;
+    }
     if (line.startsWith("+")) {
       additions++;
       lines.push({ type: "add", newLine: newLine++, text: line.slice(1) });
@@ -83,6 +183,10 @@ export function parsePatchToLines(
         text: line.slice(1),
       });
     }
+  }
+
+  if (!seenHunk) {
+    lines.push(...buildHeaderMetadataLines(meta));
   }
 
   return { lines, additions, deletions };
@@ -108,14 +212,15 @@ export function buildRawDiffFiles({
 }): MockDiffFile[] {
   const out: MockDiffFile[] = [];
   const seenPaths = new Set<string>();
+  const hasGitDiffResponse = Array.isArray(gitDiff?.files);
 
   if (gitDiff?.files?.length) {
     for (const f of gitDiff.files) {
       seenPaths.add(f.path);
       const parsed = parsePatchToLines(f.patch ?? "");
       const lines: DiffLine[] = [...parsed.lines];
-      if (f.binary && lines.length === 0) {
-        lines.push({ type: "hunk", text: "@@ Бинарный файл (изменён) @@" });
+      if (f.binary) {
+        lines.push({ type: "hunk", text: binaryDiffLabel(f.status, f.patch) });
       } else if (f.truncated) {
         lines.push({
           type: "hunk",
@@ -151,27 +256,43 @@ export function buildRawDiffFiles({
     }
   }
 
-  if (out.length === 0 && openspecFiles.length > 0) {
+  if (!hasGitDiffResponse && out.length === 0 && openspecFiles.length > 0) {
     for (const f of openspecFiles) {
-      const rawLines = f.body.split("\n").slice(0, 140);
-      out.push({
+      const allLines = splitOpenSpecLines(f.body);
+      const totalLines = allLines.length;
+      const previewLines = allLines.slice(0, OPENSPEC_PREVIEW_LIMIT);
+      const hiddenLines = totalLines - previewLines.length;
+      const headerText =
+        totalLines > 0
+          ? `@@ -0,0 +1,${totalLines} @@ OpenSpec`
+          : "@@ -0,0 +0,0 @@ OpenSpec";
+      const lines: DiffLine[] = [
+        { type: "hunk", text: headerText },
+        ...previewLines.map((text, idx) => ({
+          type: "add" as const,
+          newLine: idx + 1,
+          text,
+        })),
+      ];
+      if (hiddenLines > 0) {
+        lines.push({
+          type: "hunk",
+          text: `@@ … скрыто ещё ${hiddenLines} ${pluralLinesRu(hiddenLines)} из ${totalLines} (полный текст во вкладке OpenSpec) @@`,
+        });
+      }
+      const refFile: MockDiffFile = {
         filePath: f.path,
-        additions: rawLines.length,
+        additions: totalLines,
         deletions: 0,
         tag: "OpenSpec",
-        lines: [
-          { type: "hunk", text: `@@ -0,0 +1,${rawLines.length} @@ OpenSpec` },
-          ...rawLines.map((text, idx) => ({
-            type: "add" as const,
-            newLine: idx + 1,
-            text,
-          })),
-        ],
-      });
+        lines,
+      };
+      referenceOpenSpecFiles.add(refFile);
+      out.push(refFile);
     }
   }
 
-  if (!isLive && out.length === 0 && demoDiffFixtures) {
+  if (!isLive && !hasGitDiffResponse && out.length === 0 && demoDiffFixtures) {
     return demoDiffFixtures.diffsByCode[entityCode] ?? demoDiffFixtures.diffs;
   }
 
@@ -196,9 +317,10 @@ export function computeEffectivePlanCheck({
   const allowed = (activePartPaths?.length ? activePartPaths : entityPaths)
     .map((p) => normalizeDiffPath(p))
     .filter(Boolean);
-  if (allowed.length === 0 || rawDiffFiles.length === 0) return null;
+  const commitFiles = rawDiffFiles.filter((f) => !referenceOpenSpecFiles.has(f));
+  if (allowed.length === 0 || commitFiles.length === 0) return null;
   const outside: string[] = [];
-  for (const f of rawDiffFiles) {
+  for (const f of commitFiles) {
     const ok = allowed.some((rule) => matchesPlannedPath(f.filePath, rule));
     if (!ok) outside.push(f.filePath);
   }
@@ -206,7 +328,7 @@ export function computeEffectivePlanCheck({
     base: activeTarget?.base ?? "",
     pinned: 0,
     sha: activeTarget?.head ?? "",
-    changed: rawDiffFiles.length,
+    changed: commitFiles.length,
     outside,
     mismatches: [],
     directories: allowed,
