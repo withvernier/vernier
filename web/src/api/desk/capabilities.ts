@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { DeskApiError, deskFetch } from "@/api/mutator";
+import { getCapabilities } from "@/api/generated/desk";
+import type { CapabilitiesResponse } from "@/api/generated/model/capabilitiesResponse";
 import { setRemoteServerMode } from "./auth-session";
+import { deskFetch, getDeskApiError } from "./http-helpers";
 
 export interface AuthProviderInfo {
   id: string;
@@ -103,7 +105,7 @@ function normalizeAuthProvider(raw: RawAuthProviderInput): AuthProviderInfo | nu
 }
 
 export function normalizeCapabilities(
-  raw: RawServerCapabilities | null | undefined,
+  raw: RawServerCapabilities | CapabilitiesResponse | null | undefined,
 ): ServerCapabilities {
   if (!raw || typeof raw !== "object") return LOCAL_DEFAULT_CAPABILITIES;
   const mode = raw.mode === "remote" ? "remote" : "local";
@@ -235,15 +237,13 @@ export function resolveCurrentActorSender(fallback = "Вы"): string {
 
 export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
   try {
-    const raw = await deskFetch<RawServerCapabilities>("/api/capabilities", {
-      method: "GET",
-      credentials: "same-origin",
-    });
+    const raw = await getCapabilities({ credentials: "same-origin" });
     const normalized = normalizeCapabilities(raw);
     setServerCapabilitiesSnapshot(normalized);
     return normalized;
   } catch (err) {
-    if (err instanceof DeskApiError && err.status === 401) {
+    const status = getDeskApiError(err)?.status;
+    if (status === 401) {
       const remoteUnauth = normalizeCapabilities({
         mode: "remote",
         local_workspace_tools: false,
@@ -256,7 +256,7 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
       setServerCapabilitiesSnapshot(remoteUnauth);
       return remoteUnauth;
     }
-    if (err instanceof DeskApiError && err.status === 404) {
+    if (status === 404) {
       setServerCapabilitiesSnapshot(LOCAL_DEFAULT_CAPABILITIES);
       return LOCAL_DEFAULT_CAPABILITIES;
     }
@@ -268,16 +268,11 @@ export async function fetchCurrentUser(): Promise<CurrentUser | null> {
   try {
     const raw = await deskFetch<Partial<CurrentUser>>("/api/auth/me", {
       method: "GET",
-      credentials: "same-origin",
     });
     const user = normalizeCurrentUser(raw);
     setCurrentUserSnapshot(user);
     return user;
-  } catch (err) {
-    if (err instanceof DeskApiError && err.status === 401) {
-      setCurrentUserSnapshot(null);
-      return null;
-    }
+  } catch {
     setCurrentUserSnapshot(null);
     return null;
   }
