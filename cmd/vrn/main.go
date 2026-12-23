@@ -41,7 +41,8 @@ type ctxRunEnv struct {
 type CLI struct {
 	Port        int         `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
 	Server      string      `name:"server" env:"VRN_SERVER_URL" help:"URL удалённого сервера vrn-desk (например https://desk.example.com)."`
-	Project     string      `name:"project" env:"VRN_PROJECT" help:"Идентификатор или slug проекта на удалённом сервере (/p/<project>)."`
+	Project     string      `name:"project" env:"VRN_PROJECT" help:"Local project ID, name or slug, or remote project (/p/<project>)."`
+	Repo        string      `name:"repo" env:"VRN_REPO" help:"Select a live local Desk by full repository name, path or repo hash."`
 	Token       string      `name:"token" env:"VRN_TOKEN" help:"Bearer-токен аутентификации (перекрывает credentials.json)."`
 	CACert      string      `name:"ca-cert" env:"VRN_CA_CERT" help:"Путь к PEM-файлу дополнительного корневого CA-сертификата."`
 	Profile     string      `name:"profile" env:"VRN_PROFILE" help:"Имя профиля из ~/.config/vernier/config.yaml."`
@@ -229,12 +230,60 @@ func (c *AgentCmd) Run(env *ctxRunEnv) error {
 	}
 	if len(c.Args) > 0 && !isTopLevelHelpArg(c.Args) {
 		forwarded = appendForwardedRemoteFlags(forwarded, env, c.Args)
-		if !env.target.Remote && !hasPortFlag(c.Args) && !hasNamedFlag(c.Args, "server") {
+		if env.portExplicit && !env.serverExplicit && !hasPortFlag(c.Args) && !hasNamedFlag(c.Args, "server") {
 			forwarded = append(forwarded, "-port", fmt.Sprintf("%d", env.port))
 		}
 	}
-	forwarded = append(forwarded, c.Args...)
-	return agentcli.RunAgent(env.ctx, "vrn", forwarded, env.in, env.out)
+	return runAgent(env.ctx, "vrn", forwarded, c.Args, env.in, env.out)
+}
+
+// The inner agent parser already accepts --project before a command. Extract
+// --repo there without consuming command-specific options such as merge-checks
+// list --repo or inbox --project. Brief also accepts both selectors after it.
+func runAgent(ctx context.Context, prog string, prefix, args []string, in io.Reader, out io.Writer) error {
+	brief := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			prefix = append(prefix, args[i:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			if arg != "brief" || brief {
+				prefix = append(prefix, args[i:]...)
+				break
+			}
+			brief = true
+			prefix = append(prefix, arg)
+			continue
+		}
+		key, value, inline := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if key == "repo" || key == "project" {
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
+				return fmt.Errorf("--%s requires a selector", key)
+			}
+			if key == "repo" {
+				_ = deskclient.PushActiveTarget(deskclient.ActiveTarget{Repo: value})
+			} else {
+				prefix = append(prefix, "--remote-project="+value)
+			}
+			continue
+		}
+		prefix = append(prefix, arg)
+		switch key {
+		case "pretty", "help", "ready", "schedule", "full", "compact":
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			i++
+			prefix = append(prefix, args[i])
+		}
+	}
+	return agentcli.RunAgent(ctx, prog, prefix, in, out)
 }
 
 func isTopLevelHelpArg(args []string) bool {
@@ -264,7 +313,10 @@ func hasLangFlag(args []string) bool {
 
 func runWithProgram(ctx context.Context, prog string, args []string, in io.Reader, out, errOut io.Writer) error {
 	if filepath.Base(prog) == "vrn-agent" {
-		return agentcli.RunAgent(ctx, prog, args, in, out)
+		// Like the standalone agent parser, leave its selected profile active
+		// for subsequent client construction in the same process.
+		_ = deskclient.PushActiveTarget(deskclient.ActiveTarget{Actor: "agent"})
+		return runAgent(ctx, prog, nil, args, in, out)
 	}
 	if len(args) == 0 {
 		args = []string{"--help"}
@@ -319,38 +371,39 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if cli.Port < 1 || cli.Port > 65535 {
 		return errors.New(i18n.T(loc, "cli.error.invalid_port"))
 	}
+	if hasKongFlagExplicit(kctx, "repo") && strings.TrimSpace(cli.Repo) == "" {
+		return errors.New("--repo requires a selector")
+	}
+	if hasKongFlagExplicit(kctx, "project") && strings.TrimSpace(cli.Project) == "" {
+		return errors.New("--project requires a selector")
+	}
 	portExplicit := hasExplicitPortFlag(args) && hasKongFlagExplicit(kctx, "port")
 	serverExplicit := hasNamedFlag(args, "server") && hasKongFlagExplicit(kctx, "server")
+	opts := deskclient.TargetOptions{
+		Server: cli.Server, ServerExplicit: serverExplicit,
+		Project: cli.Project, Repo: cli.Repo, Token: cli.Token,
+		CACert: cli.CACert, Profile: cli.Profile,
+		Port: cli.Port, PortExplicit: portExplicit,
+		Actor: "agent",
+	}
+	// Agent flags and hook work directories are only known inside their
+	// handlers. Do not select a local operator credential on their behalf.
 	resolvedPort := cli.Port
-
-	target, isRemote, err := deskclient.ResolveRemoteTarget(deskclient.TargetOptions{
-		Server:         cli.Server,
-		ServerExplicit: serverExplicit,
-		Project:        cli.Project,
-		Token:          cli.Token,
-		CACert:         cli.CACert,
-		Profile:        cli.Profile,
-		Port:           cli.Port,
-		PortExplicit:   portExplicit,
-		Actor:          "operator",
-	})
-	if err != nil {
-		return err
+	var target deskclient.TargetConfig
+	if name := kctx.Selected().Name; name != "agent" && name != "hook" {
+		target, err = deskclient.ResolveTarget(opts)
+		if err != nil {
+			return err
+		}
+		if !target.Remote {
+			resolvedPort = target.Port
+		}
 	}
-	if !isRemote {
-		resolvedPort = agentcli.ResolveProjectPort(".", cli.Port, portExplicit)
-		target = deskclient.LocalTargetConfig(resolvedPort, portExplicit, cli.Token, cli.CACert, "operator")
-	}
-	restoreTarget := deskclient.PushActiveTarget(deskclient.ActiveTarget{
-		Server:         cli.Server,
-		ServerExplicit: serverExplicit,
-		Project:        cli.Project,
-		Token:          cli.Token,
-		CACert:         cli.CACert,
-		Profile:        cli.Profile,
-		PortExplicit:   portExplicit,
-	})
+	restoreTarget := deskclient.PushActiveTarget(deskclient.ActiveTarget(opts))
 	defer restoreTarget()
+	if !serverExplicit {
+		cli.Server = ""
+	}
 
 	return kctx.Run(&ctxRunEnv{
 		ctx:            ctx,
@@ -410,6 +463,15 @@ func normalizeTopFlags(args []string) []string {
 	copy(out, args)
 	for i := 0; i < len(out); i++ {
 		arg := out[i]
+		if arg == "-repo" || arg == "--repo" {
+			out[i] = "--repo"
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-repo=") {
+			out[i] = "-" + arg
+			continue
+		}
 		if canon, hasEq, ok := isRootValueFlag(arg); ok {
 			out[i] = canon
 			if !hasEq {

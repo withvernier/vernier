@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,7 +29,28 @@ const (
 // a different git repository than the caller's current working directory.
 var ErrProjectIsolationMismatch = errors.New("ошибка изоляции проектов")
 
-type RuntimePortRecord = projectid.PortRecord
+// RuntimePortRecord is the local discovery wire format. Older publishers only
+// populate the path, hash, port and PID.
+type RuntimePortRecord struct {
+	Repo         string        `json:"repo"`
+	RepoHash     string        `json:"repo_hash"`
+	Port         int           `json:"port"`
+	PID          int           `json:"pid"`
+	ProjectID    string        `json:"project_id,omitempty"`
+	ProjectName  string        `json:"project_name,omitempty"`
+	ProjectSlug  string        `json:"project_slug,omitempty"`
+	RepoFullName string        `json:"repo_full_name,omitempty"`
+	RepoName     string        `json:"repo_name,omitempty"`
+	DataDir      string        `json:"data_dir,omitempty"`
+	Repos        []RuntimeRepo `json:"repos,omitempty"`
+}
+
+type RuntimeRepo struct {
+	Repo         string `json:"repo"`
+	RepoHash     string `json:"repo_hash"`
+	RepoFullName string `json:"repo_full_name"`
+	RepoName     string `json:"repo_name"`
+}
 
 // CanonicalGitRepoRoot resolves the canonical main git repository root for dir
 // (handling symlinks, subdirectories, and linked worktrees via git-common-dir).
@@ -46,90 +68,207 @@ func RepoRootHash(canonicalRoot string) string {
 	return projectid.Hash(canonicalRoot)
 }
 
-// LookupLiveRepoPort looks up the active vrn-desk port for the git repository
-// containing cwd from ~/.vernier/runtime/ports/<sha16>.json, verifying repo hash
-// match and PID liveness.
-func LookupLiveRepoPort(cwd string) (int, bool) {
-	return lookupLiveRepoPortInDir(projectid.PortsDir(), cwd)
-}
-
 const DefaultPort = 8791
 
 // PortLookup resolves a live Desk for a working directory.
 type PortLookup func(string) (int, bool)
 
-func lookupLiveRepoPortInDir(dir, cwd string) (int, bool) {
-	if strings.TrimSpace(dir) == "" {
+// LiveRuntimePorts returns only private, correctly keyed records owned by live processes.
+func LiveRuntimePorts() []RuntimePortRecord {
+	dir := projectid.PortsDir()
+	if !privateDir(dir) {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var records []RuntimePortRecord
+	for _, entry := range entries {
+		name := entry.Name()
+		if len(name) != 16+len(".json") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		var rec RuntimePortRecord
+		if json.Unmarshal(readPrivateFile(filepath.Join(dir, name)), &rec) != nil ||
+			!ValidPort(rec.Port) || !filepath.IsAbs(rec.Repo) || !isPIDAlive(rec.PID) {
+			continue
+		}
+		hash := RepoRootHash(projectid.CleanPath(rec.Repo))
+		if !strings.EqualFold(hash, rec.RepoHash) || hash[:16]+".json" != name {
+			continue
+		}
+		rec.RepoHash = hash
+		records = append(records, rec)
+	}
+	return records
+}
+
+// LookupLiveRepoPort performs an exact checkout lookup, including linked worktrees.
+func LookupLiveRepoPort(cwd string) (int, bool) {
+	records := LiveRuntimePorts()
+	if len(records) == 0 {
 		return 0, false
 	}
-	commonRoot, ok := CanonicalGitRepoRoot(cwd)
+	root, ok := CanonicalGitRepoRoot(cwd)
 	if !ok {
 		return 0, false
 	}
-	expectedHash := RepoRootHash(commonRoot)
-	if len(expectedHash) < 16 {
-		return 0, false
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, expectedHash[:16]+".json"))
-	if err != nil {
-		return 0, false
-	}
-	var rec RuntimePortRecord
-	if json.Unmarshal(raw, &rec) != nil {
-		return 0, false
-	}
-	if rec.Port < 1 || rec.Port > 65535 {
-		return 0, false
-	}
-	if !strings.EqualFold(strings.TrimSpace(rec.RepoHash), expectedHash) {
-		return 0, false
-	}
-	if !isPIDAlive(rec.PID) {
-		return 0, false
-	}
-	return rec.Port, true
+	rec, err := localSelector{}.choose(matchingHash(records, RepoRootHash(root)))
+	return rec.Port, err == nil && rec.Port != 0
 }
 
-// ResolveAutoClientPort resolves the target Desk port using the strict priority:
-// 1. Explicit -port/--port flag
-// 2. VRN_PORT environment variable
-// 3. .vernier/port walking up to git root (and main repo root for worktrees)
-// 4. Live ~/.vernier/runtime/ports/<sha16>.json (PID verified alive)
-// 5. Fallback 8791.
-func (lookupLivePortFn PortLookup) ResolveAutoClientPort(cwd string, explicitPort int, portExplicit bool) int {
-	if portExplicit && ValidPort(explicitPort) {
-		return explicitPort
+// repoFullName reads only the local origin setting. Never expose the authority,
+// userinfo, query or fragment as part of a selector or diagnostic.
+func repoFullName(root string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "config", "--local", "--no-includes", "--get", "remote.origin.url")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	raw, err := cmd.Output()
+	fallback := filepath.Base(root)
+	if err != nil {
+		return fallback
 	}
-	if envPort, ok := parsePortString(os.Getenv("VRN_PORT")); ok {
-		return envPort
+	origin := strings.TrimSpace(string(raw))
+	var path string
+	if strings.Contains(origin, "://") {
+		if u, err := url.Parse(origin); err == nil && u.Hostname() != "" {
+			path = u.Path
+		}
+	} else if host, rest, ok := strings.Cut(origin, ":"); ok && !strings.Contains(host, "/") {
+		path, _, _ = strings.Cut(rest, "?")
+		path, _, _ = strings.Cut(path, "#")
 	}
-	if dotPort, ok := readDotVernierPort(cwd); ok {
-		return dotPort
+	path = strings.TrimSuffix(strings.TrimPrefix(strings.Trim(path, "/"), "scm/"), ".git")
+	if path == "" || strings.ContainsAny(path, "@:") {
+		return fallback
 	}
-	if livePort, ok := lookupLivePortFn(cwd); ok {
-		return livePort
-	}
-	if ValidPort(explicitPort) {
-		return explicitPort
-	}
-	return DefaultPort
+	return path
 }
 
-func (lookupLivePortFn PortLookup) ResolveLocalClientPort(port int) (int, bool) {
-	if port != DefaultPort {
-		return port, true
+type localSelector struct {
+	cwd, project, repo string
+}
+
+func (s localSelector) match(records []RuntimePortRecord) (RuntimePortRecord, error) {
+	explicit := s.project != "" || s.repo != ""
+	var full, name string
+	if !explicit && len(records) > 0 {
+		root, ok := CanonicalGitRepoRoot(s.cwd)
+		if !ok {
+			return RuntimePortRecord{}, nil
+		}
+		// A checkout may be the primary repository of one Desk and a
+		// secondary repository of another. Collect both before deciding.
+		if exact := matchingHash(records, RepoRootHash(root)); len(exact) > 0 {
+			return s.choose(exact)
+		}
+		full = repoFullName(root)
+		name = filepath.Base(full)
 	}
-	if hasExplicitPortFlag(os.Args[1:]) {
-		return port, true
+	best := 0
+	var matches []RuntimePortRecord
+	for _, rec := range records {
+		if s.project != "" && s.project != rec.ProjectID && s.project != rec.ProjectSlug && s.project != rec.ProjectName {
+			continue
+		}
+		rank := func(repo RuntimeRepo) int {
+			short := repo.RepoName
+			if short == "" && repo.RepoFullName != "" {
+				short = filepath.Base(repo.RepoFullName)
+			}
+			if explicit {
+				if s.repo == "" || s.repo == repo.RepoHash || s.repo == repo.Repo ||
+					s.repo == repo.RepoFullName || s.repo == short {
+					return 1
+				}
+				return 0
+			}
+			switch {
+			case repo.RepoFullName == full:
+				return 2
+			case short == name:
+				return 1
+			}
+			return 0
+		}
+		score := rank(RuntimeRepo{rec.Repo, rec.RepoHash, rec.RepoFullName, rec.RepoName})
+		for _, repo := range rec.Repos {
+			score = max(score, rank(repo))
+		}
+		if score > best {
+			matches = nil
+			best = score
+		}
+		if score > 0 && score == best {
+			matches = append(matches, rec)
+		}
 	}
-	if envPort, ok := parsePortString(os.Getenv("VRN_PORT")); ok {
-		return envPort, true
+	return s.choose(matches)
+}
+
+func matchingHash(records []RuntimePortRecord, hash string) []RuntimePortRecord {
+	var matches []RuntimePortRecord
+	for _, rec := range records {
+		if rec.RepoHash == hash {
+			matches = append(matches, rec)
+			continue
+		}
+		for _, repo := range rec.Repos {
+			if repo.RepoHash == hash {
+				matches = append(matches, rec)
+				break
+			}
+		}
 	}
-	cwd, err := os.Getwd()
+	return matches
+}
+
+func (s localSelector) choose(matches []RuntimePortRecord) (RuntimePortRecord, error) {
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		var msg strings.Builder
+		msg.WriteString("ambiguous Desk target, specify --project, --repo or --port")
+		for _, rec := range matches {
+			fmt.Fprintf(&msg, "\nproject_name=%q project_slug=%q repo_full_name=%q repo=%q port=%d",
+				rec.ProjectName, rec.ProjectSlug, rec.RepoFullName, rec.Repo, rec.Port)
+		}
+		return RuntimePortRecord{}, errors.New(msg.String())
+	}
+	if s.project != "" || s.repo != "" {
+		return RuntimePortRecord{}, fmt.Errorf("no live Desk matches --project=%q --repo=%q", s.project, s.repo)
+	}
+	return RuntimePortRecord{}, nil
+}
+
+func (s localSelector) live(lookup PortLookup) (RuntimePortRecord, error) {
+	rec, err := s.match(LiveRuntimePorts())
+	if err == nil && rec.Port == 0 && lookup != nil {
+		if port, ok := lookup(s.cwd); ok && ValidPort(port) {
+			rec.Port = port
+		}
+	}
+	return rec, err
+}
+
+// ResolveAutoClientPort is the integer-only compatibility API. Callers that
+// need selector diagnostics use ResolveTarget.
+func (lookup PortLookup) ResolveAutoClientPort(cwd string, explicitPort int, portExplicit bool) int {
+	opts := TargetOptions{CWD: cwd, Port: explicitPort, PortExplicit: portExplicit}
+	rec, _, err := resolveLocalAddress(opts, lookup)
 	if err != nil {
-		return port, false
+		return 0
 	}
-	return lookupLivePortFn.ResolveAutoClientPort(cwd, port, false), false
+	return rec.Port
+}
+
+func (lookup PortLookup) ResolveLocalClientPort(port int) (int, bool) {
+	opts := TargetOptions{Port: port, PortExplicit: port != DefaultPort || hasExplicitPortFlag(os.Args[1:])}
+	rec, pinned, _ := resolveLocalAddress(opts, lookup)
+	return rec.Port, pinned
 }
 
 func IsConnectionRefused(err error) bool {
@@ -142,18 +281,24 @@ func IsConnectionRefused(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
 }
 
-func (lookupLivePortFn PortLookup) ReResolveLiveClientPort(cwd, currentOrigin string) (int, bool) {
-	currentPort := originPort(currentOrigin)
-	if livePort, ok := lookupLivePortFn(cwd); ok && ValidPort(livePort) {
-		if livePort != currentPort {
-			return livePort, true
-		}
-		return 0, false
+func (lookup PortLookup) ReResolveLiveClientPort(cwd, currentOrigin string) (int, bool) {
+	s := TargetOptions{CWD: cwd}.selector()
+	rec, ok := s.replacement(lookup, currentOrigin, false)
+	return rec.Port, ok
+}
+
+func (s localSelector) replacement(lookup PortLookup, origin string, liveOnly bool) (RuntimePortRecord, bool) {
+	rec, err := s.live(lookup)
+	if err != nil {
+		return RuntimePortRecord{}, false
 	}
-	if dotPort, ok := readDotVernierPort(cwd); ok && ValidPort(dotPort) && dotPort != currentPort {
-		return dotPort, true
+	if rec.Port == 0 && !liveOnly {
+		rec.Port, _ = readDotVernierPort(s.cwd)
 	}
-	return 0, false
+	if !ValidPort(rec.Port) || rec.Port == originPort(origin) {
+		return RuntimePortRecord{}, false
+	}
+	return rec, true
 }
 
 func originPort(origin string) int {
@@ -240,6 +385,9 @@ func readDotVernierPort(cwd string) (int, bool) {
 }
 
 func parsePortFile(path string) (int, bool) {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return 0, false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, false
@@ -280,6 +428,9 @@ type repoGuardTransport struct {
 	origin            string
 	remote            bool
 	expectedProjectID string
+	expectedHash      string
+	selector          localSelector
+	explicitToken     string
 	base              http.RoundTripper
 
 	once      sync.Once
@@ -308,16 +459,9 @@ func (t *repoGuardTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	if t.remote {
-		expected := strings.TrimSpace(t.expectedProjectID)
-		if expected == "" {
-			return res, nil
-		}
+	if expected := t.expectedProjectID; expected != "" {
 		serverProjectID := strings.TrimSpace(res.Header.Get(HeaderProjectID))
-		if serverProjectID == "" {
-			return res, nil
-		}
-		if !strings.EqualFold(expected, serverProjectID) {
+		if serverProjectID != "" && !strings.EqualFold(expected, serverProjectID) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 			_ = res.Body.Close()
 			return nil, fmt.Errorf(
@@ -325,6 +469,8 @@ func (t *repoGuardTransport) RoundTrip(req *http.Request) (*http.Response, error
 				ErrProjectIsolationMismatch, expected, t.origin, serverProjectID,
 			)
 		}
+	}
+	if t.remote {
 		return res, nil
 	}
 	serverHash := strings.TrimSpace(res.Header.Get(HeaderRepoHash))
@@ -347,10 +493,13 @@ func (t *repoGuardTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (t *repoGuardTransport) resolveLocalHash() (string, bool) {
+	if t.expectedHash != "" {
+		return t.expectedHash, true
+	}
 	t.once.Do(func() {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return
+		cwd := t.selector.cwd
+		if cwd == "" {
+			cwd, _ = os.Getwd()
 		}
 		root, ok := CanonicalGitRepoRoot(cwd)
 		if !ok {

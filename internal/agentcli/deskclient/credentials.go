@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -306,6 +308,18 @@ func LookupHostToken(rawURL string) string {
 // ResolveBearerToken resolves the bearer token using the strict priority:
 // explicit flag -> VRN_TOKEN -> credentials.json (by host) -> local operator.token (local operator only).
 func ResolveBearerToken(explicitToken, rawURL, actor string, remote bool) string {
+	return resolveBearerToken(explicitToken, rawURL, actor, remote, OperatorBearerTokenLoader)
+}
+
+// A resolved target must never trigger a second lookup by cwd. That could
+// supply another project's token for an explicitly selected port.
+func localBearerToken(explicitToken, rawURL, actor, dataDir string) string {
+	return resolveBearerToken(explicitToken, rawURL, actor, false, func() string {
+		return operatorTokenForDir(dataDir)
+	})
+}
+
+func resolveBearerToken(explicitToken, rawURL, actor string, remote bool, loadOperator func() string) string {
 	if tok := strings.TrimSpace(explicitToken); tok != "" {
 		return tok
 	}
@@ -317,10 +331,135 @@ func ResolveBearerToken(explicitToken, rawURL, actor string, remote bool) string
 			return tok
 		}
 	}
-	if !remote && actor == "operator" && OperatorBearerTokenLoader != nil {
-		return strings.TrimSpace(OperatorBearerTokenLoader())
+	if remote || actor != "operator" {
+		return ""
+	}
+	if tok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); len(tok) >= 16 {
+		return tok
+	}
+	if loadOperator != nil {
+		return strings.TrimSpace(loadOperator())
 	}
 	return ""
+}
+
+// LocalOperatorToken supports callers without a Client. A project record with
+// a missing or invalid token must never borrow another project's credentials.
+func LocalOperatorToken() string {
+	if tok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); len(tok) >= 16 {
+		return tok
+	}
+	active, _ := currentActiveTarget()
+	active.Actor = "operator"
+	rec, _, err := resolveLocalAddress(active.options(), nil)
+	if err != nil {
+		return ""
+	}
+	return operatorTokenForDir(rec.DataDir)
+}
+
+func operatorTokenForDir(dataDir string) string {
+	if dataDir != "" {
+		return projectOperatorToken(dataDir)
+	}
+	if dir := strings.TrimSpace(os.Getenv("VRN_DATA_DIR")); dir != "" {
+		return operatorTokenFile(dir)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, name := range []string{".vernier", ".vernier-demo"} {
+			if tok := operatorTokenFile(filepath.Join(home, name)); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
+func projectOperatorToken(dir string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) || filepath.Clean(dir) != dir {
+		return ""
+	}
+	base := filepath.Join(home, ".vernier")
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || !filepath.IsLocal(rel) || !privateDir(dir) {
+		return ""
+	}
+	for cur := dir; cur != filepath.Clean(home); cur = filepath.Dir(cur) {
+		if info, err := os.Lstat(cur); err != nil || !info.IsDir() || !owned(info) || info.Mode().Perm()&0022 != 0 {
+			return ""
+		}
+	}
+	return operatorTokenFile(dir)
+}
+
+func operatorTokenFile(dir string) string {
+	// Legacy VRN_DATA_DIR may be readable by others. Only the owner may
+	// write the directory, and the token file itself must still be private.
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || !owned(info) || info.Mode().Perm()&0022 != 0 {
+		return ""
+	}
+	tok := strings.TrimSpace(string(readPrivateFile(filepath.Join(dir, "operator.token"))))
+	if len(tok) < 32 || strings.ContainsAny(tok, "\r\n") {
+		return ""
+	}
+	return tok
+}
+
+func owned(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Geteuid() && (info.IsDir() || stat.Nlink == 1)
+}
+
+// Runtime addresses and project credentials must be private and outside any
+// checkout. Walk real ancestors too, including linked worktree .git files.
+func privateDir(dir string) bool {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || !owned(info) || info.Mode().Perm() != 0700 {
+		return false
+	}
+	cur, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if filepath.Dir(cur) == cur {
+			return true
+		}
+		cur = filepath.Dir(cur)
+	}
+}
+
+func readPrivateFile(path string) []byte {
+	const limit = 64 << 10
+	valid := func(info os.FileInfo) bool {
+		return info.Mode().IsRegular() && info.Mode().Perm() == 0600 && owned(info) && info.Size() <= limit
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !valid(before) {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(info, before) || !valid(info) {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(raw) > limit {
+		return nil
+	}
+	return raw
 }
 
 func writePrivateConfigFile(path string, data []byte) error {

@@ -42,9 +42,8 @@ func RunOperatorPair(ctx context.Context, port int, args []string, out io.Writer
 	}
 	sub := args[0]
 	rest := args[1:]
-	tok := LoadOperatorBearerToken()
 	c := deskclient.LocalWithActor(port, "operator")
-	defer c.HTTP.CloseIdleConnections()
+	defer c.Close()
 
 	var (
 		res object
@@ -52,11 +51,11 @@ func RunOperatorPair(ctx context.Context, port int, args []string, out io.Writer
 	)
 	switch sub {
 	case "start":
-		res, err = pairStartCmd(c, ctx, tok, rest)
+		res, err = pairStartCmd(c, ctx, "", rest)
 	case "finish":
-		res, err = PairFinishCmd(c, ctx, tok, rest)
+		res, err = PairFinishCmd(c, ctx, "", rest)
 	case "abort":
-		res, err = pairAbortCmd(c, ctx, tok, rest)
+		res, err = pairAbortCmd(c, ctx, "", rest)
 	default:
 		return fmt.Errorf("неизвестная подкоманда vrn pair %q (доступны: start, finish, abort)", sub)
 	}
@@ -64,27 +63,7 @@ func RunOperatorPair(ctx context.Context, port int, args []string, out io.Writer
 }
 
 func LoadOperatorBearerToken() string {
-	if envTok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); len(envTok) >= 16 {
-		return envTok
-	}
-	candidates := []string{}
-	if dir := strings.TrimSpace(os.Getenv("VRN_DATA_DIR")); dir != "" {
-		candidates = append(candidates, filepath.Join(dir, "operator.token"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".vernier", "operator.token"),
-			filepath.Join(home, ".vernier-demo", "operator.token"),
-		)
-	}
-	for _, path := range candidates {
-		if raw, err := os.ReadFile(path); err == nil {
-			if tok := strings.TrimSpace(string(raw)); len(tok) >= 32 {
-				return tok
-			}
-		}
-	}
-	return ""
+	return deskclient.LocalOperatorToken()
 }
 
 func doJSONRequest(c deskclient.Client, ctx context.Context, method, path, bearer string, payload any) (object, error) {

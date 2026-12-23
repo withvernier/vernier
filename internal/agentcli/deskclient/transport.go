@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,65 +62,60 @@ func Local(port int) Client {
 }
 
 func LocalWithActor(port int, actor string) Client {
-	if active, ok := currentActiveTarget(); ok {
-		opts := TargetOptions{
-			Server:         active.Server,
-			ServerExplicit: active.ServerExplicit,
-			Project:        active.Project,
-			Token:          active.Token,
-			CACert:         active.CACert,
-			Profile:        active.Profile,
-			Port:           port,
-			PortExplicit:   active.PortExplicit,
-			Actor:          actor,
-		}
-		c, err := ResolveClient(opts)
-		if err != nil {
-			return ErrorClient(err, actor)
-		}
-		if c.Remote {
-			return c
-		}
-		if active.PortExplicit && (active.Port == 0 || active.Port == port) {
-			return c
-		}
-	} else if (port == DefaultPort || IsEnvVRNPort(port)) && !hasExplicitPortFlag(os.Args[1:]) {
-		c, err := ResolveClient(TargetOptions{Port: port, Actor: actor})
-		if err != nil {
-			return ErrorClient(err, actor)
-		}
-		if c.Remote {
-			return c
-		}
-		if active.PortExplicit && (active.Port == 0 || active.Port == port) {
-			return c
-		}
+	active, ok := currentActiveTarget()
+	// The legacy agent parser may leave its last explicit target installed.
+	// A call for a different port belongs to a different invocation.
+	if active.PortExplicit && active.Port != 0 && active.Port != port {
+		active, ok = ActiveTarget{}, false
 	}
-	lookup := DefaultLookupPort
-	if lookup == nil {
-		lookup = LookupLiveRepoPort
+	opts := active.options()
+	opts.Port, opts.Actor = port, actor
+	if !ok {
+		// The standalone vrn-agent has no outer CLI to scope an automatic port.
+		standalone := filepath.Base(os.Args[0]) == "vrn-agent"
+		opts.PortExplicit = hasExplicitPortFlag(os.Args[1:]) || (!standalone && port != DefaultPort && !IsEnvVRNPort(port))
 	}
-	resolvedPort, pinned := lookup.ResolveLocalClientPort(port)
-	return NewLocalClient(resolvedPort, actor, pinned)
+	// A non-default port may already have been discovered by the legacy
+	// agent parser. Only a flag or VRN_PORT should pin that address.
+	c, err := ResolveClient(opts)
+	if err != nil {
+		return ErrorClient(err, actor)
+	}
+	return c
 }
 
 func NewLocalClient(resolvedPort int, actor string, pinned bool) Client {
-	bearer := ""
-	if actor == "operator" && OperatorBearerTokenLoader != nil {
-		bearer = OperatorBearerTokenLoader()
+	active, ok := currentActiveTarget()
+	opts := active.options()
+	opts.Actor, opts.Port, opts.PortExplicit = actor, resolvedPort, pinned || !ok
+	target, err := resolveLocalTarget(opts, actor)
+	if err != nil {
+		return ErrorClient(err, actor)
 	}
-	origin := LocalBaseURL(resolvedPort)
-	httpClient, streamClient := BuildDeskHTTPClients(origin)
-	return Client{
-		Origin:     origin,
-		BaseURL:    origin,
-		Actor:      actor,
-		Bearer:     bearer,
-		Remote:     false,
-		AutoPort:   !pinned,
-		HTTP:       httpClient,
-		Stream:     streamClient,
+	target.PortPinned = pinned
+	return newLocalClient(target, actor, opts.selector(), opts.Token)
+}
+
+func newLocalClient(target TargetConfig, actor string, selector localSelector, token string) Client {
+	c := Client{
+		Origin: target.Origin, BaseURL: target.BaseURL, ProjectID: target.ProjectID,
+		Actor: actor, Bearer: target.Token, AutoPort: !target.PortPinned,
 		LookupPort: DefaultLookupPort,
+	}
+	c.setLocalTransports(selector, target.RepoHash, token)
+	return c
+}
+
+// Keep the selected checkout on both guards. Legacy agent wrappers copy the
+// HTTP clients across calls, even when reconstructing Client by value.
+func (c *Client) setLocalTransports(selector localSelector, hash, token string) {
+	c.HTTP, c.Stream = BuildDeskHTTPClients(c.Origin)
+	for _, hc := range []*http.Client{c.HTTP, c.Stream} {
+		guard := hc.Transport.(*repoGuardTransport)
+		guard.selector = selector
+		guard.expectedHash = hash
+		guard.expectedProjectID = c.ProjectID
+		guard.explicitToken = token
 	}
 }
 
@@ -197,36 +193,71 @@ func (c Client) buildEphemeralHTTPClient(timeout time.Duration) (*http.Client, e
 }
 
 func (c *Client) RebindPort(port int) {
-	if c == nil || c.IsRemote() || !ValidPort(port) {
+	c.rebind(RuntimePortRecord{Port: port})
+}
+
+func (c *Client) rebind(rec RuntimePortRecord) {
+	port := rec.Port
+	if c == nil || c.IsRemote() || !ValidPort(port) || c.Origin == LocalBaseURL(port) {
 		return
 	}
-	origin := LocalBaseURL(port)
-	if c.Origin == origin && c.BaseURL == origin {
-		return
+	var hash, token string
+	s := TargetOptions{}.selector()
+	if c.HTTP != nil {
+		if guard, ok := c.HTTP.Transport.(*repoGuardTransport); ok {
+			s, hash, token = guard.selector, guard.expectedHash, guard.explicitToken
+		}
+	}
+	if rec.RepoHash != "" {
+		hash = rec.RepoHash
+	}
+	if c.ProjectID == "" {
+		c.ProjectID = rec.ProjectID
+	}
+	if c.Actor == "operator" && rec.RepoHash == "" {
+		var err error
+		rec.DataDir, err = dataDirForPort(port)
+		if err != nil {
+			c.ConfigErr = err
+			return
+		}
 	}
 	c.Close()
-	c.Origin = origin
-	c.BaseURL = origin
-	c.HTTP, c.Stream = BuildDeskHTTPClients(origin)
+	c.Origin = LocalBaseURL(port)
+	c.BaseURL = c.Origin
+	c.Bearer = localBearerToken(token, c.Origin, c.Actor, rec.DataDir)
+	c.setLocalTransports(s, hash, token)
 	if c.OnRebind != nil {
 		c.OnRebind(c.Origin, c.HTTP, c.Stream)
 	}
 }
 
 func (c *Client) TryReResolvePort() bool {
+	return c.tryReResolvePort(false)
+}
+
+func (c *Client) tryReResolvePort(liveOnly bool) bool {
 	if c == nil || c.IsRemote() || !c.AutoPort {
 		return false
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = ""
+	s := TargetOptions{}.selector()
+	var expectedHash string
+	if c.HTTP != nil {
+		if guard, ok := c.HTTP.Transport.(*repoGuardTransport); ok && guard.selector.cwd != "" {
+			s = guard.selector
+			if guard.expectedHash != "" {
+				expectedHash = guard.expectedHash
+				s.repo = guard.expectedHash
+			}
+		}
 	}
-	nextPort, ok := c.lookupFn().ReResolveLiveClientPort(cwd, c.Origin)
-	if !ok {
+	rec, ok := s.replacement(c.lookupFn(), c.Origin, liveOnly)
+	if !ok || (expectedHash != "" && rec.RepoHash != expectedHash) ||
+		(c.ProjectID != "" && rec.ProjectID != "" && c.ProjectID != rec.ProjectID) {
 		return false
 	}
-	c.RebindPort(nextPort)
-	return true
+	c.rebind(rec)
+	return c.ConfigErr == nil
 }
 
 func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
@@ -237,10 +268,13 @@ func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte
 		return c.doDeskRemote(ctx, method, rawPath, data, bearer)
 	}
 	res, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
-	if err == nil || !c.AutoPort || !IsConnectionRefused(err) {
+	if !c.AutoPort || err == nil {
 		return res, err
 	}
 	for _, backoff := range PortRetryBackoffsFunc() {
+		if !IsConnectionRefused(err) {
+			break
+		}
 		if !c.TryReResolvePort() {
 			if sleepErr := SleepWithContext(ctx, backoff); sleepErr != nil {
 				return nil, sleepErr
@@ -248,11 +282,11 @@ func (c *Client) DoDesk(ctx context.Context, method, rawPath string, data []byte
 			c.TryReResolvePort()
 		}
 		res, err = c.DoDeskOnce(ctx, method, rawPath, data, bearer)
-		if err == nil || !IsConnectionRefused(err) {
-			return res, err
-		}
 	}
-	return nil, err
+	if errors.Is(err, ErrProjectIsolationMismatch) && c.tryReResolvePort(true) {
+		return c.DoDeskOnce(ctx, method, rawPath, data, bearer)
+	}
+	return res, err
 }
 
 func (c *Client) DoDeskOnce(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
