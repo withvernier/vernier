@@ -2,8 +2,10 @@ package onboarding
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,6 +86,207 @@ func TestOnboardingFailuresRemainTyped(t *testing.T) {
 	service.Tasks = &memoryTasks{err: unavailable}
 	if _, err := service.PrepareProject(t.Context(), OnboardingPrepareProjectRequest{}); !errors.Is(err, unavailable) {
 		t.Fatalf("lost task failure: %v", err)
+	}
+}
+
+func onboardingGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newOnboardingGitService(t *testing.T) *Service {
+	t.Helper()
+	home, repo := t.TempDir(), t.TempDir()
+	onboardingGit(t, repo, "init", "-q", "--template=")
+	return &Service{
+		RepoPath: repo,
+		Probes: Probes{
+			HomeDir:  func() (string, error) { return home, nil },
+			LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		},
+	}
+}
+
+func writeOnboardingFixture(t *testing.T, repo, rel, content string) {
+	t.Helper()
+	if err := atomicWriteOnboardingFile(filepath.Join(repo, rel), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnboardingRepoStatusShadowMode(t *testing.T) {
+	service := newOnboardingGitService(t)
+	writeOnboardingFixture(t, service.RepoPath, "openspec/config.yaml", onboardingDefaultOpenSpecConfig)
+	for _, tc := range []struct {
+		name, exclude string
+		shadow        bool
+	}{
+		{"unmanaged rules", "openspec/\ndocs/adr/\n", false},
+		{"incomplete", onboardingShadowBegin + "\nopenspec/\n", false},
+		{"reversed", onboardingShadowEnd + "\n" + onboardingShadowBegin, false},
+		{"comment", "# example " + onboardingShadowBegin + "\n" + onboardingShadowEnd, false},
+		{"managed", "*.bak\r\n# >>> vernier shadow >>>\r\nopenspec/\r\n# <<< vernier shadow <<<", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeOnboardingFixture(t, service.RepoPath, ".git/info/exclude", tc.exclude)
+			st, err := service.Status(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := st.Repo
+			if !repo.IsGitRepo || !repo.RepoInitialized || repo.ShadowMode != tc.shadow || repo.ShadowKnowledgeReady {
+				t.Fatalf("unexpected repository status: %+v", repo)
+			}
+			if repo.NeedsOnboarding != tc.shadow || (repo.RecommendedMode == ModeLocalOnly) != tc.shadow {
+				t.Fatalf("unexpected onboarding recommendation: %+v", repo)
+			}
+		})
+	}
+}
+
+func TestOnboardingShadowUsesGitCommonDir(t *testing.T) {
+	service := newOnboardingGitService(t)
+	common := filepath.Join(t.TempDir(), "git-data")
+	onboardingGit(t, service.RepoPath, "init", "-q", "--template=", "--separate-git-dir="+common)
+	path := filepath.Join(common, "info", "exclude")
+	if _, err := planOrMergeShadowExcludeFile(path, false); err != nil {
+		t.Fatal(err)
+	}
+	st, err := service.Status(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Repo.ShadowMode || st.Repo.ShadowKnowledgeReady {
+		t.Fatalf("expected the managed block in the external Git directory: %+v", st.Repo)
+	}
+}
+
+func writeShadowKnowledge(t *testing.T, repo string) {
+	t.Helper()
+	for path, content := range map[string]string{
+		".git/info/exclude": onboardingShadowBegin + "\nopenspec/\ndocs/adr/\n" + onboardingShadowEnd + "\n",
+		"go.mod":            "module example.org/app\n",
+		"core/core.go":      "package core\nfunc Ready() bool { return true }\n",
+		"core/core_test.go": "package core\nimport \"testing\"\nfunc TestReady(t *testing.T) { if !Ready() { t.Fatal(\"not ready\") } }\n",
+		"api/api.go":        "package api\n",
+		"openspec/architecture.yaml": `system: {id: app, name: App}
+people: [{id: user, name: User}]
+external: [{id: db, name: Database}]
+containers: [{id: server, name: Server}]
+components:
+  - {id: core, name: Core, container: server, code: [core], capabilities: [health]}
+  - {id: api, name: API, container: server, code: [api], capabilities: [health]}
+relations:
+  - {from: user, to: server, label: Checks health}
+traces:
+  - {component: core, file: core/core.go, symbol: Ready, test: core/core_test.go#TestReady}
+`,
+		"docs/adr/ADR-0001-health.md": `---
+status: accepted
+affects_c4: [core, api]
+capabilities: [health]
+---
+# ADR-0001: Report service health
+`,
+		"openspec/specs/health/spec.md": `## Requirements
+### Requirement: Readiness
+The service SHALL report its readiness.
+#### Scenario: Healthy service
+- **WHEN** a caller checks health
+- **THEN** the service reports ready
+` + "- Test: `core/core_test.go#TestReady`\n",
+	} {
+		writeOnboardingFixture(t, repo, path, content)
+	}
+}
+
+func TestOnboardingShadowKnowledgeReadyWithoutCommit(t *testing.T) {
+	service := newOnboardingGitService(t)
+	tasks := &memoryTasks{}
+	service.Tasks = tasks
+	repo := service.RepoPath
+	writeShadowKnowledge(t, repo)
+	before := onboardingGit(t, repo, "status", "--porcelain", "--untracked-files=all")
+	if strings.Contains(before, "openspec/") || strings.Contains(before, "docs/adr/") {
+		t.Fatalf("expected locally excluded knowledge files, got %s", before)
+	}
+	st, err := service.Status(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Ready || !st.NeedsOnboarding || st.Repo.NeedsOnboarding || !st.Repo.ShadowKnowledgeReady {
+		t.Fatalf("local knowledge should be ready before skill setup: repo=%+v skills=%s", st.Repo, st.Skills.Status)
+	}
+	setup, err := service.SetupSkills(t.Context(), OnboardingSetupSkillsRequest{SeedRunners: new(bool)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = setup.Status
+	if !st.Ready || st.NeedsOnboarding || st.Repo.NeedsOnboarding || !st.Repo.ShadowKnowledgeReady {
+		t.Fatalf("valid local knowledge should be ready: repo=%+v skills=%s", st.Repo, st.Skills.Status)
+	}
+	raw, err := json.Marshal(st.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["shadow_mode"]) != "true" || string(fields["shadow_knowledge_ready"]) != "true" {
+		t.Fatalf("missing shadow readiness in JSON: %s", raw)
+	}
+	if st.PrepareTask.Exists || tasks.created != 0 {
+		t.Fatalf("unexpected preparation task: %+v", st.PrepareTask)
+	}
+	if after := onboardingGit(t, repo, "status", "--porcelain", "--untracked-files=all"); after != before {
+		t.Fatalf("status changed the working tree from %q to %q", before, after)
+	}
+	if commits := onboardingGit(t, repo, "rev-list", "--all", "--count"); commits != "0" {
+		t.Fatalf("unexpected commit count %s", commits)
+	}
+
+	// A README still counts as a file in the ADR directory, but carries no decision.
+	adr := filepath.Join(repo, "docs/adr/ADR-0001-health.md")
+	if err := os.Rename(adr, filepath.Join(repo, "docs/adr/README.md")); err != nil {
+		t.Fatal(err)
+	}
+	st, err = service.Status(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Ready || !st.NeedsOnboarding || st.Repo.ShadowKnowledgeReady || !st.Repo.NeedsOnboarding {
+		t.Fatalf("removing the only decision should invalidate readiness: %+v", st.Repo)
+	}
+}
+
+func TestOnboardingShadowRejectsInvalidKnowledge(t *testing.T) {
+	for _, tc := range []struct{ name, path, content string }{
+		{"invalid C4", "openspec/architecture.yaml", "components: []\n"},
+		{"missing requirements", "openspec/specs/health/spec.md", "# Health\n"},
+		{"invalid ADR", "docs/adr/ADR-0001-health.md", "# Missing metadata\n"},
+		{"incomplete change", "openspec/changes/health-check/proposal.md", "# Draft\n"},
+		{"undeclared dependency", "api/api.go", "package api\nimport \"example.org/app/core\"\nvar Ready = core.Ready\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newOnboardingGitService(t)
+			writeShadowKnowledge(t, service.RepoPath)
+			writeOnboardingFixture(t, service.RepoPath, tc.path, tc.content)
+			st, err := service.Status(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !st.Repo.ShadowMode || st.Repo.ShadowKnowledgeReady || !st.Repo.NeedsOnboarding || st.Ready {
+				t.Fatalf("expected incomplete shadow knowledge: %+v", st.Repo)
+			}
+		})
 	}
 }
 
