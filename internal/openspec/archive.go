@@ -301,20 +301,13 @@ func moveChangeToArchive(root *os.Root, sourceRel, destRel string) error {
 }
 
 func countArchiveTasks(body string) (done, pending int) {
-	var fence string
-	for line := range strings.SplitSeq(body, "\n") {
-		line = strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
-				fence = ""
-			}
+	norm := strings.TrimSuffix(strings.ReplaceAll(body, "\r\n", "\n"), "\r")
+	codeLines := scanCodeBlockLinesAST(norm)
+	for i, line := range strings.Split(norm, "\n") {
+		if i < len(codeLines) && codeLines[i] {
 			continue
 		}
-		if strings.HasPrefix(line, "~~~") || strings.HasPrefix(line, "```") {
-			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
-			continue
-		}
-		match := archiveTaskCheckbox.FindStringSubmatch(line)
+		match := archiveTaskCheckbox.FindStringSubmatch(strings.TrimSpace(line))
 		if match == nil {
 			continue
 		}

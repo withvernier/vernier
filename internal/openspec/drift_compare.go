@@ -47,8 +47,31 @@ func (b Bundle) CompareWorktree(dir string) (Drift, error) {
 	return buildDriftReport(b.Change, diffs), nil
 }
 
-func collectPinnedContractFiles(b Bundle) (map[string]string, []string) {
-	pinned := make(map[string]string, len(b.Files))
+type driftPinnedFile struct {
+	body   string
+	digest string
+	slim   bool
+}
+
+func driftPinnedEntry(b *Bundle, f File) driftPinnedFile {
+	if f.Body != "" {
+		return driftPinnedFile{body: f.Body, digest: sha256Hex(f.Body)}
+	}
+	if digest := strings.ToLower(b.FileBodySHA256(f.Path)); digest != "" {
+		return driftPinnedFile{digest: digest, slim: true}
+	}
+	return driftPinnedFile{digest: sha256Hex("")}
+}
+
+func driftPinnedMatches(want driftPinnedFile, actual string) bool {
+	if want.slim {
+		return strings.EqualFold(sha256Hex(actual), want.digest)
+	}
+	return actual == want.body
+}
+
+func collectPinnedContractFiles(b Bundle) (map[string]driftPinnedFile, []string) {
+	pinned := make(map[string]driftPinnedFile, len(b.Files))
 	var pinnedPaths []string
 	for _, f := range b.Files {
 		if isNonContractFile(f.Path, b.Change) {
@@ -57,17 +80,17 @@ func collectPinnedContractFiles(b Bundle) (map[string]string, []string) {
 		if _, dup := pinned[f.Path]; dup {
 			continue
 		}
-		pinned[f.Path] = f.Body
+		pinned[f.Path] = driftPinnedEntry(&b, f)
 		pinnedPaths = append(pinnedPaths, f.Path)
 	}
 	slices.Sort(pinnedPaths)
 	return pinned, pinnedPaths
 }
 
-func loadDriftArchitectures(root *os.Root, pinned map[string]string) driftArchContext {
+func loadDriftArchitectures(root *os.Root, pinned map[string]driftPinnedFile) driftArchContext {
 	var ctx driftArchContext
-	if raw, ok := pinned[manifest]; ok {
-		if decode(raw, &ctx.pinned) == nil {
+	if entry, ok := pinned[manifest]; ok && !entry.slim {
+		if decode(entry.body, &ctx.pinned) == nil {
 			ctx.hasPinned = true
 		}
 	}
@@ -79,7 +102,7 @@ func loadDriftArchitectures(root *os.Root, pinned map[string]string) driftArchCo
 	return ctx
 }
 
-func comparePinnedFiles(root *os.Root, change string, pinned map[string]string, pinnedPaths []string, archCtx driftArchContext) []FileDrift {
+func comparePinnedFiles(root *os.Root, change string, pinned map[string]driftPinnedFile, pinnedPaths []string, archCtx driftArchContext) []FileDrift {
 	var diffs []FileDrift
 	for _, name := range pinnedPaths {
 		want := pinned[name]
@@ -89,37 +112,46 @@ func comparePinnedFiles(root *os.Root, change string, pinned map[string]string, 
 			fd := FileDrift{
 				Path:         name,
 				Kind:         "missing",
-				BeforeSHA256: sha256Hex(want),
-				Changes:      missingSummary(name, want),
+				BeforeSHA256: want.digest,
+				Changes:      missingSummary(name, want.body),
 			}
-			enrichImpact(&fd, change, want, "", archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
+			enrichImpact(&fd, change, want.body, "", archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
 			diffs = append(diffs, fd)
 		case err != nil:
 			fd := FileDrift{
 				Path:         name,
 				Kind:         "modified",
-				BeforeSHA256: sha256Hex(want),
+				BeforeSHA256: want.digest,
 				Changes:      []string{"файл недоступен или не является обычным файлом: " + err.Error()},
 			}
-			enrichImpact(&fd, change, want, "", archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
+			enrichImpact(&fd, change, want.body, "", archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
 			diffs = append(diffs, fd)
-		case string(raw) != want:
+		default:
 			got := string(raw)
+			if driftPinnedMatches(want, got) {
+				continue
+			}
+			var changes []string
+			if want.slim {
+				changes = []string{"содержимое изменилось (сокращённый снимок без текста; сравнение строк недоступно)"}
+			} else {
+				changes = diffSummary(name, want.body, got)
+			}
 			fd := FileDrift{
 				Path:         name,
 				Kind:         "modified",
-				BeforeSHA256: sha256Hex(want),
+				BeforeSHA256: want.digest,
 				AfterSHA256:  sha256Hex(got),
-				Changes:      diffSummary(name, want, got),
+				Changes:      changes,
 			}
-			enrichImpact(&fd, change, want, got, archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
+			enrichImpact(&fd, change, want.body, got, archCtx.pinned, archCtx.hasPinned, archCtx.current, archCtx.hasCurrent)
 			diffs = append(diffs, fd)
 		}
 	}
 	return diffs
 }
 
-func scanAddedSpecFiles(root *os.Root, change string, pinned map[string]string, archCtx driftArchContext) ([]FileDrift, error) {
+func scanAddedSpecFiles(root *os.Root, change string, pinned map[string]driftPinnedFile, archCtx driftArchContext) ([]FileDrift, error) {
 	specsRoot := "openspec/changes/" + change + "/specs"
 	info, err := sourceInfo(root, specsRoot)
 	if err != nil || !info.IsDir() {
