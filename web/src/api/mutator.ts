@@ -1,3 +1,4 @@
+import { withDeskRecovery } from "./desk/network";
 import {
   clearAuthRequired,
   getSessionAuthToken,
@@ -112,10 +113,11 @@ async function parseErrorResponse(response: Response): Promise<{
   return { title, detail, message };
 }
 
-export async function deskFetchResponse(
+async function requestDesk<T>(
   url: string,
-  options?: DeskRequestInit,
-): Promise<Response> {
+  options: DeskRequestInit | undefined,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
   const { baseURL, ...fetchOptions } = options ?? {};
   const resolvedUrl = resolveDeskUrl(url, baseURL);
   const headers = new Headers(fetchOptions.headers);
@@ -128,24 +130,32 @@ export async function deskFetchResponse(
     headers.set("Content-Type", "application/json");
   }
 
-  let response = await fetch(resolvedUrl, {
-    ...fetchOptions,
-    headers,
-  });
+  const method = (fetchOptions.method ?? "GET").toUpperCase();
+  const safeRead = (method === "GET" || method === "HEAD") &&
+    fetchOptions.body == null && isApiDeskPath(resolvedUrl);
+  const canRetryRead = () => safeRead && resolveDeskUrl(url, baseURL) === resolvedUrl &&
+    token === getSessionAuthToken();
+  const init = { ...fetchOptions, headers };
+  let refreshed = false;
+  return withDeskRecovery(async () => {
+    let response = await fetch(resolvedUrl, init);
+    if (
+      response.status === 403 &&
+      !refreshed &&
+      !isRemoteServerMode() &&
+      isApiDeskPath(resolvedUrl) &&
+      canReplayBody(fetchOptions.body)
+    ) {
+      refreshed = true;
+      await refreshOperatorSessionOnce(baseURL);
+      response = await fetch(resolvedUrl, init);
+    }
+    await validateDeskResponse(response, resolvedUrl);
+    return read(response);
+  }, canRetryRead, fetchOptions.signal);
+}
 
-  if (
-    response.status === 403 &&
-    !isRemoteServerMode() &&
-    isApiDeskPath(resolvedUrl) &&
-    canReplayBody(fetchOptions.body)
-  ) {
-    await refreshOperatorSessionOnce(baseURL);
-    response = await fetch(resolvedUrl, {
-      ...fetchOptions,
-      headers,
-    });
-  }
-
+async function validateDeskResponse(response: Response, resolvedUrl: string): Promise<void> {
   recordUIVersion(response.headers.get("X-VRN-UI-Version"));
 
   if (response.status === 401) {
@@ -166,32 +176,34 @@ export async function deskFetchResponse(
   if (isAuthRequired() && isApiDeskPath(resolvedUrl)) {
     clearAuthRequired();
   }
-
-  return response;
 }
 
-export async function deskFetchText(
+export function deskFetchResponse(
+  url: string,
+  options?: DeskRequestInit,
+): Promise<Response> {
+  return requestDesk(url, options, async (response) => response);
+}
+
+export function deskFetchText(
   url: string,
   options?: DeskRequestInit,
 ): Promise<{ text: string; contentType: string }> {
-  const response = await deskFetchResponse(url, options);
-  const text = await response.text();
-  return { text, contentType: response.headers.get("content-type") ?? "" };
+  return requestDesk(url, options, async (response) => ({
+    text: await response.text(),
+    contentType: response.headers.get("content-type") ?? "",
+  }));
 }
 
-export async function deskFetch<T>(
+export function deskFetch<T>(
   url: string,
   options?: DeskRequestInit,
 ): Promise<T> {
-  const response = await deskFetchResponse(url, options);
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  const text = await response.text();
-  if (!text) return undefined as T;
-  return JSON.parse(text) as T;
+  return requestDesk(url, options, async (response) => {
+    if (response.status === 204) return undefined as T;
+    const text = await response.text();
+    return text ? JSON.parse(text) as T : undefined as T;
+  });
 }
 
 export default deskFetch;

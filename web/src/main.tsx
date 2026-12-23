@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { App } from "@/app";
+import { retryDeskQuery } from "@/api/desk/network";
 import { startBootSplashTelemetry } from "@/app/boot-splash";
 import { ensureLocaleLoaded, getLocale } from "@/lib/i18n";
 import { TRANSITION } from "@/lib/motion";
@@ -18,6 +19,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 15_000,
+      retry: retryDeskQuery,
       refetchOnWindowFocus: false,
     },
   },

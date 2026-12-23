@@ -10,6 +10,7 @@ import {
 } from "@/api/generated/desk";
 import type { StateSnapshot, DaySummaryResponse } from "@/api/generated/model";
 import { DeskApiError } from "@/api/mutator";
+import { DeskConnectionError } from "./desk/network";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { resolveDefaultRepo } from "./desk/commands";
 import { buildInitialDemoItems } from "./desk/demo";
@@ -147,7 +148,7 @@ function applyDefaultBranchToMappedLive(
 const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409]);
 
 export function shouldRetryDeskQuery(failureCount: number, error: unknown): boolean {
-  if (failureCount >= 2) return false;
+  if (failureCount >= 2 || error instanceof DeskConnectionError) return false;
   if (error instanceof DeskApiError && NON_RETRYABLE_STATUSES.has(error.status)) {
     return false;
   }
