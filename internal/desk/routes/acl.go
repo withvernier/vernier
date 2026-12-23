@@ -10,6 +10,10 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
+func init() {
+	defaultACLRuleMap["POST /api/plan-draft/parse"] = aclOperatorAgent
+}
+
 func compileACLRule(rule RouteACLRule) (compiledACLRule, error) {
 	if !isValidACLMethod(rule.Method) {
 		return compiledACLRule{}, fmt.Errorf("invalid ACL HTTP method %q", rule.Method)

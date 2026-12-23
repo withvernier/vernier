@@ -109,6 +109,7 @@ type checkOutcomeOutput struct {
 
 func registerWorkAPI(a *App, api huma.API) {
 	registerWorkReadAPI(a, api)
+	registerPlanDraftAPI(a, api)
 	registerWorkMutationAPI(a, api)
 	registerBatchWorkAPI(a, api)
 	a.mergeService().EnsureMergePrewarmListener()
@@ -443,4 +444,93 @@ func checkPreparedCommit(a *App, ctx context.Context, in *planCheckInput) (gitch
 		return empty, problem("Проверьте полные SHA базы и коммита, их доступность и порядок в истории Git.")
 	}
 	return report, nil
+}
+
+// PlanDraftProvenanceInput carries optional letter provenance metadata used to
+// evaluate whether a parsed vrn-plan draft comes from a trusted source.
+type PlanDraftProvenanceInput struct {
+	Channel         string `json:"channel,omitempty" required:"false"`
+	SenderKind      string `json:"sender_kind,omitempty" required:"false"`
+	Integrity       string `json:"integrity,omitempty" required:"false"`
+	Confidentiality string `json:"confidentiality,omitempty" required:"false"`
+}
+
+// PlanDraftParseRequest is the JSON request payload for POST /api/plan-draft/parse.
+type PlanDraftParseRequest struct {
+	Body       string                    `json:"body"`
+	Imported   bool                      `json:"imported,omitempty" required:"false"`
+	Private    bool                      `json:"private,omitempty" required:"false"`
+	Provenance *PlanDraftProvenanceInput `json:"provenance,omitempty" required:"false"`
+}
+
+// PlanDraftParseResponse reports the authoritative parse result of a vrn-plan
+// fence and whether its provenance is trusted for automatic plan draft intake.
+type PlanDraftParseResponse struct {
+	Found             bool                   `json:"found"`
+	Valid             bool                   `json:"valid"`
+	Error             string                 `json:"error,omitempty"`
+	Rows              []transaction.Criteria `json:"rows,omitempty"`
+	TrustedProvenance bool                   `json:"trusted_provenance"`
+}
+
+type planDraftParseInput struct {
+	Body PlanDraftParseRequest
+}
+
+type planDraftParseOutput struct {
+	Body PlanDraftParseResponse
+}
+
+func registerPlanDraftAPI(_ *App, api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID:  "parse-plan-draft",
+		Method:       http.MethodPost,
+		Path:         "/api/plan-draft/parse",
+		Tags:         []string{"Work"},
+		Summary:      "Parse a top-level vrn-plan draft block and evaluate provenance trust",
+		MaxBodyBytes: maxAPIBodyBytes,
+		Errors: []int{
+			http.StatusBadRequest,
+			http.StatusForbidden,
+			http.StatusUnprocessableEntity,
+			http.StatusInternalServerError,
+		},
+	}, func(_ context.Context, in *planDraftParseInput) (*planDraftParseOutput, error) {
+		return &planDraftParseOutput{Body: parsePlanDraft(in.Body)}, nil
+	})
+}
+
+func parsePlanDraft(req PlanDraftParseRequest) PlanDraftParseResponse {
+	var prov *transaction.LetterDraftProvenance
+	if req.Provenance != nil {
+		prov = &transaction.LetterDraftProvenance{
+			Channel:         req.Provenance.Channel,
+			SenderKind:      req.Provenance.SenderKind,
+			Integrity:       req.Provenance.Integrity,
+			Confidentiality: req.Provenance.Confidentiality,
+		}
+	}
+	trusted := transaction.IsTrustedPlanDraftProvenance(req.Imported, req.Private, prov)
+	rows, found, err := transaction.ExtractProposalPlanDraft(req.Body)
+	if !found {
+		return PlanDraftParseResponse{
+			Found:             false,
+			Valid:             false,
+			TrustedProvenance: trusted,
+		}
+	}
+	if err != nil {
+		return PlanDraftParseResponse{
+			Found:             true,
+			Valid:             false,
+			Error:             err.Error(),
+			TrustedProvenance: trusted,
+		}
+	}
+	return PlanDraftParseResponse{
+		Found:             true,
+		Valid:             true,
+		Rows:              rows,
+		TrustedProvenance: trusted,
+	}
 }
