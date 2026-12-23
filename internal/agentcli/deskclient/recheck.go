@@ -54,7 +54,7 @@ func (c Client) FormatInputVersion(in InputVersion) Object {
 		row["title"] = in.Title
 	}
 	if in.Task != "" {
-		row["task_url"] = c.Origin + "/#" + in.Task
+		row["task_url"] = c.EffectiveBaseURL() + "/#" + in.Task
 	}
 	if in.RequestID > 0 {
 		row["request_id"] = in.RequestID
