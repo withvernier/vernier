@@ -144,6 +144,8 @@ import type {
   PairStartResponse,
   PlanCheck,
   PlanDiffResponse,
+  PlanDraftParseRequest,
+  PlanDraftParseResponse,
   PrPreviewResponse,
   PrPublishRequest,
   PrPublishResponse,
@@ -7077,6 +7079,78 @@ export function useGetPlanDiff<TData = Awaited<ReturnType<typeof getPlanDiff>>, 
 
 
 
+
+export const getParsePlanDraftUrl = () => {
+
+
+
+
+  return `/api/plan-draft/parse`
+}
+
+/**
+ * @summary Parse a top-level vrn-plan draft block and evaluate provenance trust
+ */
+export const parsePlanDraft = async (planDraftParseRequest: PlanDraftParseRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PlanDraftParseResponse> => {
+
+  return deskFetch<PlanDraftParseResponse>(getParsePlanDraftUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(planDraftParseRequest)
+  }
+);}
+
+
+
+
+
+export const getParsePlanDraftMutationKey = () => ['parsePlanDraft'] as const;
+
+export const getParsePlanDraftMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof parsePlanDraft>>, TError,ParsePlanDraftMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof parsePlanDraft>>, TError,ParsePlanDraftMutationVariables, TContext> => {
+
+const mutationKey = getParsePlanDraftMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof parsePlanDraft>>, ParsePlanDraftMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  parsePlanDraft(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ParsePlanDraftMutationResult = NonNullable<Awaited<ReturnType<typeof parsePlanDraft>>>
+    export type ParsePlanDraftMutationBody = PlanDraftParseRequest
+    export type ParsePlanDraftMutationError = ErrorModel
+    export type ParsePlanDraftMutationVariables = {data: PlanDraftParseRequest}
+
+    /** @summary Parse a top-level vrn-plan draft block and evaluate provenance trust */
+export const useParsePlanDraft = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof parsePlanDraft>>, TError,ParsePlanDraftMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof parsePlanDraft>>,
+        TError,
+        ParsePlanDraftMutationVariables,
+        TContext
+      > => {
+      return useMutation(getParsePlanDraftMutationOptions(options), queryClient);
+    }
 
 export const getGetPrPreviewUrl = (params?: GetPrPreviewParams,) => {
   const normalizedParams = new URLSearchParams();

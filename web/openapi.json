@@ -7476,6 +7476,77 @@
         ],
         "type": "object"
       },
+      "PlanDraftParseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "imported": {
+            "type": "boolean"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/PlanDraftProvenanceInput"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "PlanDraftParseResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/Criteria"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trusted_provenance": {
+            "type": "boolean"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "found",
+          "valid",
+          "trusted_provenance"
+        ],
+        "type": "object"
+      },
+      "PlanDraftProvenanceInput": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "confidentiality": {
+            "type": "string"
+          },
+          "integrity": {
+            "type": "string"
+          },
+          "sender_kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PlanMismatch": {
         "additionalProperties": false,
         "properties": {
@@ -17799,6 +17870,77 @@
           }
         },
         "summary": "Compare consecutive OpenSpec plan revisions"
+      }
+    },
+    "/api/plan-draft/parse": {
+      "post": {
+        "operationId": "parse-plan-draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanDraftParseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDraftParseResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Parse a top-level vrn-plan draft block and evaluate provenance trust",
+        "tags": [
+          "Work"
+        ]
       }
     },
     "/api/pr/preview": {
