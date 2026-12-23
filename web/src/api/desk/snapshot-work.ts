@@ -1,6 +1,7 @@
 import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { summarizePlanOrText } from "@/lib/plan-rows";
+import { formatTaskKey } from "@/lib/task-prefix";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { formatShortTime, mapResultRisk, projectLetterProvenance, shortCommitRef } from "./snapshot-provenance";
 import type { SnapshotContext } from "./snapshot";
@@ -8,20 +9,8 @@ import type { DeskDiffComment, DeskInboxItem, DeskReviewItem, DeskTaskItem, RawD
 
 type SnapshotMerge = SnapshotContext["merges"][number];
 type RawHistoryEntry = NonNullable<RawTask["history"]>[number];
-
-function resolveWorkBranch(
-  branch?: string | null,
-  runs?: RawTask["runs"],
-  merges?: SnapshotMerge[],
-): string {
-  const direct = branch?.trim();
-  if (direct) return direct;
-  const runBase = runs?.find((r) => r.base?.trim())?.base?.trim();
-  if (runBase) return runBase;
-  const mergeTarget = merges?.find((m) => m.target?.trim())?.target?.trim();
-  if (mergeTarget) return mergeTarget;
-  return "";
-}
+type SnapshotTask = RawTask & { plan?: number | null };
+type WorkTaskIdentity = { code: string; branch: string };
 
 const GENERIC_LOCAL_ACTORS = new Set(["local", "operator", "developer"]);
 
@@ -52,25 +41,34 @@ export function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[
 }
 
 export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "repo" | "parts">) {
-  const commitEntries = Object.entries(h.commits ?? {}).filter(
-    ([, sha]) => typeof sha === "string" && sha.trim().length >= 7,
-  );
-  const commitRepo = commitEntries[0]?.[0] ?? task?.repo ?? undefined;
-  const commitSha =
-    commitEntries[0]?.[1]?.trim() ??
-    (typeof h.proof === "string" && /^[0-9a-f]{7,40}$/i.test(h.proof.trim())
-      ? h.proof.trim()
-      : undefined);
-  const baseSha = h.checkout?.base?.trim() || undefined;
   // Part outcomes only contain the latest attempt per check. Never transfer an
   // outcome to a different request for the same part or even the same commit.
   const part = task?.parts?.find((p) => p.key === h.key);
   const guard = part?.test_guard;
+  const guardSha = guard?.request === h.id ? guard.code_sha : undefined;
+  const runChecks = h.checkout?.run
+    ? part?.check_outcomes?.filter((check) => check.run === h.checkout?.run)
+    : undefined;
+  const commitEntries = Object.entries(h.commits ?? {})
+    .map(([repo, sha]) => [repo, typeof sha === "string" ? sha.trim() : ""] as const)
+    .filter(([, sha]) => sha.length >= 7)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const commit =
+    commitEntries.find(([repo]) => repo === task?.repo) ??
+    commitEntries.find(([, sha]) => sha === guardSha) ??
+    commitEntries.find(([, sha]) => runChecks?.some((check) => check.code_sha === sha)) ??
+    commitEntries[0];
+  const commitSha =
+    commit?.[1] ??
+    (typeof h.proof === "string" && /^[0-9a-f]{7,40}$/i.test(h.proof.trim())
+      ? h.proof.trim()
+      : undefined);
+  const baseSha = h.checkout?.base?.trim() || undefined;
   const guardPassed = commitSha && guard?.request === h.id && guard.code_sha === commitSha
     ? guard.passed : undefined;
-  const checkOutcomes = commitSha && h.checkout?.run
-    ? part?.check_outcomes
-        ?.filter((check) => check.run === h.checkout?.run && check.code_sha === commitSha)
+  const checkOutcomes = commitSha
+    ? runChecks
+        ?.filter((check) => check.code_sha === commitSha)
         .map(({ source, check_key, passed, exit_code, duration_ms }) =>
           ({ source, check_key, passed, exit_code, duration_ms }))
     : undefined;
@@ -82,7 +80,7 @@ export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "re
     rawAt: h.at,
     reason: h.reason,
     ref: shortCommitRef(h.ref),
-    repo: commitRepo,
+    repo: commit?.[0] ?? task?.repo,
     baseSha,
     commitSha,
     hasProof: Boolean(h.proof),
@@ -98,77 +96,55 @@ export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "re
 
 function mapMergeInboxItem(
   m: SnapshotMerge,
-  rawTaskByCode: Map<string, RawTask>,
+  rawTaskByCode: Map<string, { task: RawTask; code: string }>,
 ): DeskInboxItem {
-  const taskLabel = m.tasks?.[0] ?? "MERGE";
-  const canMerge = Boolean(m.canMerge);
-  const matchedTask = rawTaskByCode.get(taskLabel);
-  const commitSet = new Set<string>([
-    ...(m.commits ?? []),
-    ...(m.sha ? [m.sha] : []),
-  ]);
-  const taskParts = matchedTask?.parts ?? [];
-  const matchedPart =
-    [...taskParts]
-      .reverse()
-      .find((p) => {
-        const repoSha = m.repo ? p.commits?.[m.repo] : undefined;
-        const anySha = Object.values(p.commits ?? {}).find((sha) => commitSet.has(sha));
-        return Boolean(
-          p.request &&
-            p.request > 0 &&
-            ((repoSha && commitSet.has(repoSha)) || anySha),
-        );
-      }) ??
-    [...taskParts]
-      .reverse()
-      .find((p) => p.state === "accepted" && Boolean(p.request && p.request > 0)) ??
-    [...taskParts].reverse().find((p) => Boolean(p.request && p.request > 0));
-  const fallbackHistoryRequestId = matchedTask?.history
-    ? [...matchedTask.history]
-        .sort((a, b) => b.id - a.id)
-        .find((h) => h.decision === "approve" && Boolean(h.key))?.id
-    : undefined;
-  const mergeRequestId = matchedPart?.request ?? fallbackHistoryRequestId;
-  const matchedPaths = matchedPart?.paths?.length
-    ? matchedPart.paths
-    : taskParts.flatMap((p) => p.paths ?? []);
+  const integrationKey = [m.repo, m.source ?? "", m.target, m.sha]
+    .map((value) => encodeURIComponent(value))
+    .join(":");
+  const taskLabel = m.tasks?.[0]?.trim();
+  const matchedTask = taskLabel ? rawTaskByCode.get(taskLabel) : undefined;
+  const commitSet = new Set([m.sha, ...(m.commits ?? [])]);
+  const matchedPart = [...(matchedTask?.task.parts ?? [])].reverse().find((p) => {
+    const repoSha = m.repo && p.commits?.[m.repo];
+    return Boolean(p.request && p.request > 0 && repoSha && commitSet.has(repoSha));
+  });
+  const blockedReason = m.mergeBlocked?.trim() || (!m.canMerge ? "Ожидает синхронизации ветки" : undefined);
 
   return {
-    id: `live-merge-${m.sha}`,
-    task: taskLabel,
+    id: `live-merge-${integrationKey}`,
+    task: matchedTask?.code ?? (taskLabel || `MERGE-${integrationKey}`),
     part: matchedPart?.key,
     title: `Слияние ${m.source || m.sha.slice(0, 7)} → ${m.target}`,
     kind: "merge",
     level: "L4",
     risk: m.conflicts?.length ? "high" : "low",
-    riskReason: m.mergeBlocked || (canMerge ? "Все проверки пройдены, готово к слиянию A4" : "Ожидает синхронизации ветки"),
+    riskReason: blockedReason ?? "Все проверки пройдены, готово к слиянию A4",
     branch: m.source || m.target,
     commitSha: m.sha.slice(0, 7),
     unread: true,
     status: "pending",
     author: `Git · ${m.target}`,
-    time: "готово",
+    time: blockedReason ? "ожидает" : "готово",
     summary: `Коммитов: ${m.commits?.length ?? 1} · Задачи: ${(m.tasks ?? []).join(", ") || "—"}`,
     body: [
-      m.mergeBlocked
-        ? `Блокировка слияния: ${m.mergeBlocked}`
+      blockedReason
+        ? `Блокировка слияния: ${blockedReason}`
         : `Ветка готова к слиянию в **${m.target}** (режим: \`${m.mergeMode || "fast_forward"}\`).`,
     ],
     messages: [],
     unblocks: [],
-    paths: matchedPaths,
+    paths: matchedPart?.paths ?? [],
     timeline: [
       { label: "Приёмка части A2", time: "готово", state: "done" },
       { label: "Слияние A4", time: "сейчас", state: "current" },
     ],
     liveRef: {
-      taskId: matchedTask?.id,
-      requestId: mergeRequestId,
+      taskId: matchedTask?.task.id,
+      requestId: matchedPart?.request ?? undefined,
       partKey: matchedPart?.key,
       merge: m,
-      markdownBody: m.mergeBlocked
-        ? `**Блокировка слияния:** ${m.mergeBlocked}`
+      markdownBody: blockedReason
+        ? `**Блокировка слияния:** ${blockedReason}`
         : `Готово к слиянию **${m.commits?.length ?? 1}** коммит(ов) в ветку \`${m.target}\` (режим \`${m.mergeMode || "fast_forward"}\`).`,
     },
   };
@@ -210,14 +186,29 @@ function compareLetterChronology(
   return aId - bId;
 }
 
-function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
+function latestActivityAt(timestamps: (string | null | undefined)[]): string | undefined {
+  let latest: string | undefined;
+  let latestMs = -Infinity;
+  for (const timestamp of timestamps) {
+    if (!timestamp) continue;
+    const ms = Date.parse(timestamp);
+    if (ms > latestMs) {
+      latest = timestamp;
+      latestMs = ms;
+    }
+  }
+  return latest;
+}
+
+function mapTask(t: RawTask, { code, branch }: WorkTaskIdentity, context: SnapshotContext): DeskTaskItem {
   const { lettersByTaskId, oobByTaskId, oobByLetterId, sessionModeForTask, risks, unblocksMap } = context;
   const sortedHistory = [...(t.history ?? [])].sort((a, b) => b.id - a.id);
   const specReview = sortedHistory.find((h) => h.openspec?.files?.length);
   const rawTaskLetters = lettersByTaskId.get(t.id) ?? [];
   const taskOob =
     oobByTaskId.get(t.id) ??
-    oobByTaskId.get(`VRN-${t.number}`) ??
+    oobByTaskId.get(code) ??
+    oobByTaskId.get(formatTaskKey(t.number)) ??
     rawTaskLetters.map((l) => oobByLetterId.get(l.id)).find(Boolean);
   const taskSessionMode = sessionModeForTask(t);
   const taskLetters = [...rawTaskLetters]
@@ -261,28 +252,24 @@ function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
       ...letterUnblocks,
     ]),
   );
-  const activityCandidates = [
-    t.closed_at ?? "",
-    ...sortedHistory.map((h) => h.at ?? ""),
-    ...taskLetters.map((l) => l.createdAt ?? ""),
-  ].filter(Boolean);
-  const lastActivityAt =
-    activityCandidates.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))[0] || undefined;
-
   return {
     id: t.id,
-    code: `VRN-${t.number}`,
+    code,
     number: t.number,
     title: t.title,
     kind: t.kind,
     parent: t.parent ?? null,
     supersededBy: t.superseded_by ?? null,
-    lastActivityAt,
+    lastActivityAt: latestActivityAt([
+      t.closed_at,
+      ...sortedHistory.map((h) => h.at),
+      ...taskLetters.map((l) => l.createdAt),
+    ]),
     state: t.state || (t.kind === "group" ? "group" : "open"),
     closedStatus: t.closed_status,
     closedReason: t.closed_reason,
     verdict: t.verdict,
-    branch: resolveWorkBranch(t.branch, t.runs, context.merges),
+    branch,
     risk: rawRisk?.tier ?? "low",
     resultRisk: latestTaskResultRisk,
     oobCommit: taskOob,
@@ -300,8 +287,9 @@ function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
 }
 
 function appendTaskReviews(
-  task: RawTask,
-  { risks, unblocksMap, rev, sessionModeForTask, merges }: SnapshotContext,
+  task: SnapshotTask,
+  { code: taskCode, branch }: WorkTaskIdentity,
+  { risks, unblocksMap, rev, sessionModeForTask }: SnapshotContext,
   items: DeskInboxItem[],
   reviews: DeskReviewItem[],
 ) {
@@ -318,18 +306,19 @@ function appendTaskReviews(
       ),
     ]),
   );
-  const activeRequestIds = new Set<number>();
-  if (task.request) activeRequestIds.add(task.request);
-  for (const p of task.parts ?? []) {
-    if (p.request) activeRequestIds.add(p.request);
-  }
+  const pendingParts = new Map(
+    (task.parts ?? []).filter((p) => p.state === "review").map((p) => [p.key, p.request]),
+  );
 
   for (const r of history) {
-    const isPending = !isTaskDone && !r.decision && activeRequestIds.has(r.id);
     const isPlan = !r.key;
+    const activeRequestId = r.key ? pendingParts.get(r.key) : task.request;
+    const isPending = !isTaskDone && !r.decision && activeRequestId === r.id &&
+      (task.plan == null || r.plan === task.plan);
     // Per ADR-0002: both CP1 (plan) and CP2 (part review) are L2; L3 is reserved for critical_gate
     const level: DecisionLevel = "L2";
-    const code = `VRN-${task.number}${r.key ? ` · ${r.key}` : ""}`;
+    const code = r.key ? `${taskCode} · ${r.key}` : taskCode;
+    const reviewBranch = r.checkout?.branch?.trim() || branch;
     const resultRisk = mapResultRisk(r.result_risk);
     const reviewRisk: RiskLevel =
       riskObj?.tier ??
@@ -345,9 +334,7 @@ function appendTaskReviews(
       taskId: task.id,
       requestId: r.id,
       title: task.title,
-      branch:
-        r.checkout?.branch?.trim() ||
-        resolveWorkBranch(task.branch, task.runs, merges),
+      branch: reviewBranch,
       sha: shortCommitRef(r.ref),
       rev,
       level,
@@ -364,7 +351,7 @@ function appendTaskReviews(
     if (isPending) {
       items.push({
         id: `live-req-${r.id}`,
-        task: `VRN-${task.number}`,
+        task: taskCode,
         part: r.key ?? undefined,
         title: task.title,
         kind: "review",
@@ -378,7 +365,7 @@ function appendTaskReviews(
         resultRisk,
         sessionMode: sessionModeForTask(task),
         supersededBy: task.superseded_by ?? null,
-        branch: r.checkout?.branch || task.branch,
+        branch: reviewBranch,
         commitSha: shortCommitRef(r.ref),
         unread: true,
         status: "pending",
@@ -390,7 +377,7 @@ function appendTaskReviews(
         unblocks,
         paths: taskPaths.slice(0, 8),
         timeline: [
-          { label: "Задача", time: `VRN-${task.number}`, state: "done" },
+          { label: "Задача", time: taskCode, state: "done" },
           { label: isPlan ? "План A2" : "Приёмка части A2", time: formatShortTime(r.at), state: "current" },
           { label: "Слияние A4", time: "далее", state: "next" },
         ],
@@ -407,24 +394,39 @@ function appendTaskReviews(
   }
 }
 
-export function mapSnapshotWork(context: SnapshotContext) {
-  const { tasks, merges, rev, risks } = context;
+export function mapSnapshotWork(context: SnapshotContext, taskPrefix?: string) {
+  const { tasks, merges } = context;
   const items: DeskInboxItem[] = [];
   const reviews: DeskReviewItem[] = [];
 
   const sortedTasks = [...tasks].sort((a, b) => b.number - a.number);
-  const mappedTasks = sortedTasks.map((task) => mapTask(task, context));
-
-  // 1. L4 Merge integrations ready from snapshot.merges
-  const rawTaskByCode = new Map(tasks.map((t) => [`VRN-${t.number}`, t]));
+  const rawTaskByCode = new Map<string, { task: RawTask; code: string }>();
+  const mergeTargetByTaskCode = new Map<string, string>();
+  for (const task of sortedTasks) {
+    const code = formatTaskKey(task.number, taskPrefix);
+    const entry = { task, code };
+    rawTaskByCode.set(code, entry);
+    rawTaskByCode.set(formatTaskKey(task.number), entry);
+  }
   for (const m of merges) {
     items.push(mapMergeInboxItem(m, rawTaskByCode));
+    const target = m.target?.trim();
+    if (!target) continue;
+    for (const label of m.tasks ?? []) {
+      const code = rawTaskByCode.get(label.trim())?.code;
+      if (code && !mergeTargetByTaskCode.has(code)) mergeTargetByTaskCode.set(code, target);
+    }
   }
 
-  // 2. Pending & recent task reviews (CP1 plan & CP2 part review — both L2 per ADR-0002)
-  for (const task of sortedTasks) {
-    if (!task.closed_status) appendTaskReviews(task, context, items, reviews);
-  }
+  const mappedTasks = sortedTasks.map((task) => {
+    const code = formatTaskKey(task.number, taskPrefix);
+    const branch = task.branch?.trim() ||
+      task.runs?.find((run) => run.branch?.trim())?.branch.trim() ||
+      mergeTargetByTaskCode.get(code) || "";
+    const identity = { code, branch };
+    if (!task.closed_status) appendTaskReviews(task, identity, context, items, reviews);
+    return mapTask(task, identity, context);
+  });
 
   // Sort reviews: pending first, then newest requestId
   reviews.sort((a, b) => {
@@ -433,25 +435,5 @@ export function mapSnapshotWork(context: SnapshotContext) {
     if (ap !== bp) return ap - bp;
     return (b.requestId ?? 0) - (a.requestId ?? 0);
   });
-  // Ensure reviews always has at least one entry from active tasks if live history empty
-  if (reviews.length === 0 && tasks.length > 0) {
-    const t = tasks.find((x) => !x.closed_status) ?? tasks[0];
-    reviews.push({
-      id: `task-rev-${t.id}`,
-      code: `VRN-${t.number}`,
-      taskId: t.id,
-      title: t.title,
-      branch: resolveWorkBranch(t.branch, t.runs, merges),
-      rev,
-      level: "L2",
-      risk: risks[`task:${t.id}`]?.tier ?? risks[t.id]?.tier ?? "low",
-      state: t.state,
-      paths: (t.parts ?? []).flatMap((p) => p.paths ?? []),
-      body: `Текущее состояние: ${t.state}`,
-      evidence: [],
-      isLive: true,
-    });
-  }
-
   return { items, reviews, tasks: mappedTasks };
 }
