@@ -25,7 +25,8 @@ const MARKDOWN_DOC_EXT_RE = /\.md$/i;
 const ANY_FILE_EXT_RE = /\.[a-z0-9]+$/i;
 const KNOWN_ROOT_REPO_FILES_RE = /^(?:gnu)?makefile$/i;
 const YAML_MAPPING_KEY_RE =
-  /^(?:[A-Za-z_][A-Za-z0-9_.-]*|"[A-Za-z_][A-Za-z0-9_.-]*"|'[A-Za-z_][A-Za-z0-9_.-]*'):(?:[ \t]+.*|[ \t]*)$/;
+  /^(?:[\p{L}_][\p{L}\p{M}\p{N}_.-]*|"(?:[^"\\]|\\.)+"|'(?:[^']|'')+'):(?:[ \t]+(.*)|[ \t]*)$/u;
+const YAML_EMPTY_VALUE_RE = /^[ \t]*(?:#.*)?$/;
 const INDENTED_PLAN_FENCE_RE = /^(?: {4,}| *\t)/;
 
 function caseInsensitiveLiteral(text: string): string {
@@ -36,14 +37,18 @@ function caseInsensitiveLiteral(text: string): string {
   }).join("");
 }
 
+const WORD_CHAR_CLASS = "[\\p{L}\\p{M}\\p{N}_]";
+const WORD_START = `(?<!${WORD_CHAR_CLASS})`;
+const WORD_END = `(?!${WORD_CHAR_CLASS})`;
+
 const INLINE_ENTITY_RE = new RegExp(
   [
-    "\\b[Aa][Dd][Rr]-\\d{3,4}\\b",
-    `\\b${caseInsensitiveLiteral(DEFAULT_TASK_PREFIX)}-[1-9][0-9]*\\b`,
-    "\\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\\b",
-    "\\b[Oo][Pp][Ee][Nn][Ss][Pp][Ee][Cc]\\/[Ss][Pp][Ee][Cc][Ss]\\/[A-Za-z0-9-]+(?:\\/[Ss][Pp][Ee][Cc]\\.[Mm][Dd])?(?![A-Za-z0-9/_-]|\\.[A-Za-z0-9_-])",
+    `${WORD_START}[Aa][Dd][Rr]-\\d{3,4}${WORD_END}`,
+    `${WORD_START}${caseInsensitiveLiteral(DEFAULT_TASK_PREFIX)}-[1-9][0-9]*${WORD_END}`,
+    `${WORD_START}[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*${WORD_END}`,
+    `${WORD_START}[Oo][Pp][Ee][Nn][Ss][Pp][Ee][Cc]\\/[Ss][Pp][Ee][Cc][Ss]\\/[A-Za-z0-9-]+(?:\\/[Ss][Pp][Ee][Cc]\\.[Mm][Dd])?(?![\\p{L}\\p{M}\\p{N}/_-]|\\.[\\p{L}\\p{M}\\p{N}_-])`,
   ].join("|"),
-  "g",
+  "gu",
 );
 
 export type MarkdownLinkTarget =
@@ -299,11 +304,12 @@ export function handleMarkdownLinkClick(
 }
 
 export function stripYamlFrontmatter(content: string): string {
-  const openMatch = /^---[ \t]*\r?\n/.exec(content);
+  const openMatch = /^\uFEFF?---[ \t]*\r?\n/.exec(content);
   if (!openMatch) return content;
 
   let cursor = openMatch[0].length;
   let hasMappingKey = false;
+  let blockValueState: "none" | "empty-key" | "zero-indent-seq" = "none";
 
   while (cursor < content.length) {
     const nlIndex = content.indexOf("\n", cursor);
@@ -332,13 +338,26 @@ export function stripYamlFrontmatter(content: string): string {
       continue;
     }
 
-    if (YAML_MAPPING_KEY_RE.test(line)) {
+    const keyMatch = YAML_MAPPING_KEY_RE.exec(line);
+    if (keyMatch) {
       hasMappingKey = true;
+      blockValueState = YAML_EMPTY_VALUE_RE.test(keyMatch[1] ?? "")
+        ? "empty-key"
+        : "none";
       cursor = nextCursor;
       continue;
     }
 
-    if (hasMappingKey && (/^[ \t]+\S/.test(line) || /^-[ \t]+/.test(line))) {
+    if (hasMappingKey && /^[ \t]+\S/.test(line)) {
+      if (blockValueState === "empty-key") {
+        blockValueState = "none";
+      }
+      cursor = nextCursor;
+      continue;
+    }
+
+    if (blockValueState !== "none" && /^-[ \t]+/.test(line)) {
+      blockValueState = "zero-indent-seq";
       cursor = nextCursor;
       continue;
     }

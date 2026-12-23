@@ -375,6 +375,20 @@ const SKIP_LINKIFY_TYPES = new Set<unknown>([
   "pre",
   "a",
   "button",
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
   MarkdownLink,
   MarkdownAnchor,
   MarkdownCode,
@@ -420,10 +434,11 @@ function linkifyNode(
     if (SKIP_LINKIFY_TYPES.has(node.type)) {
       return node;
     }
-    if (node.props.children !== undefined) {
-      return React.cloneElement(node, {
-        children: linkifyNode(node.props.children, nav, `${keyPrefix}-el`),
-      });
+    if (node.props.children != null) {
+      const nextChildren = linkifyNode(node.props.children, nav, `${keyPrefix}-el`);
+      if (nextChildren !== node.props.children) {
+        return React.cloneElement(node, { children: nextChildren });
+      }
     }
   }
 
@@ -493,7 +508,13 @@ export const MarkdownProse = React.memo(function MarkdownProse({
           remarkPlugins={[remarkGfm]}
           components={{
             a: MarkdownAnchor,
-            img: filePreview ? ({ alt }) => <span>{alt}</span> : undefined,
+            ...(filePreview
+              ? {
+                  img: ({ alt }: React.ImgHTMLAttributes<HTMLImageElement>) => (
+                    <span>{alt}</span>
+                  ),
+                }
+              : {}),
             p: ({ children }) => <p>{linkifyNode(children, nav, "p")}</p>,
             li: ({ id, className: liClassName, children }) => (
               <li id={id} className={liClassName}>
