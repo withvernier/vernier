@@ -167,7 +167,11 @@ func (b *Bundle) Library() (Library, error) {
 				capName := path.Dir(rest)
 				if rest == capName+"/spec.md" && slug.MatchString(capName) {
 					if reqs, err := requirements(f, true, nil); err == nil {
-						l.Specs = append(l.Specs, SpecDocument{Spec: Spec{Name: capName, Path: f.Path, Requirements: reqs}, Body: f.Body})
+						l.Specs = append(l.Specs, SpecDocument{
+							Spec:       Spec{Name: capName, Path: f.Path, Requirements: reqs},
+							Body:       f.Body,
+							Invariants: ParseSpecInvariants(capName, f.Body),
+						})
 					}
 				}
 			}

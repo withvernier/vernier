@@ -3,6 +3,7 @@ package openspec
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -83,6 +84,31 @@ func (l Library) matchComponentsForPath(p string) map[string]compMatchInfo {
 				},
 				contained: contained,
 				specLen:   specLen,
+			})
+		}
+	}
+	for _, tr := range l.Architecture.Traces {
+		if !l.hasComponent(tr.Component) {
+			continue
+		}
+		testFile, _, _ := strings.Cut(strings.TrimSpace(tr.Test), "#")
+		for _, rawCand := range []string{tr.File, testFile} {
+			cleanCand := cleanRelPath(rawCand)
+			if cleanCand == "" || cleanCand != cleanP {
+				continue
+			}
+			if len(cleanCand) > maxContainedLen {
+				maxContainedLen = len(cleanCand)
+			}
+			candidates = append(candidates, pathCompCandidate{
+				compID: tr.Component,
+				info: compMatchInfo{
+					partPath: p,
+					codePath: cleanCand,
+					exact:    true,
+				},
+				contained: true,
+				specLen:   len(cleanCand),
 			})
 		}
 	}
@@ -242,7 +268,7 @@ func (l Library) SelectMaterials(q MaterialQuery) MaterialSelection {
 		sel.Items, sel.Total, sel.Omitted = balanceAndLimit(comps, symbols, q.Limit)
 
 	case StageReview:
-		tests := l.selectTests(scope.comps, scope.caps, qc.reqCapSet, qc.compMatch, qc.paths, qc.version)
+		tests := l.selectTests(scope.comps, scope.caps, qc.directCaps, qc.reqCapSet, qc.compMatch, qc.paths, qc.version)
 		sel.Total = len(tests)
 		if q.Limit > 0 && len(tests) > q.Limit {
 			sel.Omitted = len(tests) - q.Limit
@@ -260,10 +286,12 @@ func (l Library) SelectMaterials(q MaterialQuery) MaterialSelection {
 
 func applySelectionTiering(sel *MaterialSelection, q MaterialQuery) {
 	if q.Tier == "" && q.BudgetBytes <= 0 && !q.UShaped {
-		if len(q.UpdatedAt) > 0 {
+		if q.UpdatedAt != nil {
 			for i := range sel.Items {
 				if ts, ok := lookupMaterialTime(sel.Items[i], q.UpdatedAt); ok {
 					sel.Items[i].Freshness = ClassifyFreshness(ts, q.Now)
+				} else if sel.Items[i].Path != "" || sel.Items[i].Kind == "component" {
+					sel.Items[i].Freshness = ClassifyFreshness(time.Time{}, q.Now)
 				}
 			}
 		}
@@ -271,7 +299,7 @@ func applySelectionTiering(sel *MaterialSelection, q MaterialQuery) {
 	}
 	tier := NormalizeTier(q.Tier)
 	budget := q.BudgetBytes
-	if budget == 0 && q.Tier != "" {
+	if budget == 0 && (strings.TrimSpace(q.Tier) != "" || q.UShaped) {
 		budget = DefaultMaterialBudgetBytes
 	}
 	sel.Tier = tier
@@ -332,6 +360,21 @@ func (l Library) selectScopeByMatchedPaths(scope selectionScope, qc materialQuer
 	}
 	for adrID, p := range qc.directADRs {
 		scope.adrs[adrID] = fmt.Sprintf("путь части %s указывает на %s", p, adrID)
+	}
+	for _, c := range l.Architecture.Components {
+		for _, capName := range c.Capabilities {
+			if p, ok := qc.directCaps[capName]; ok {
+				scope.addComp(c.ID, fmt.Sprintf("компонент C4 реализует спецификацию %s (путь части %s)", capName, p))
+				break
+			}
+		}
+	}
+	for adrID, p := range qc.directADRs {
+		if a, ok := qc.adrByID[adrID]; ok {
+			for _, compID := range a.Affects {
+				scope.addComp(compID, fmt.Sprintf("компонент C4 указан в %s (путь части %s)", adrID, p))
+			}
+		}
 	}
 	if !qc.strictPaths {
 		for _, capName := range qc.reqCaps {

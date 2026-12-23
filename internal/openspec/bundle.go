@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 	"gopkg.in/yaml.v3"
 )
 
@@ -123,8 +126,6 @@ const manifest = "openspec/architecture.yaml"
 var slug = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 var decisionPath = regexp.MustCompile(`^docs/adr/(ADR-[0-9]{4})-[a-z0-9]+(-[a-z0-9]+)*\.md$`)
 var ticket = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
-var adrBacktickRef = regexp.MustCompile("`([^`\n]+)`")
-var adrMarkdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
 var adrRepoPrefixes = []string{"cmd/", "internal/", "web/", "docs/", "openspec/"}
 
 func decode(text string, out any) error {
@@ -209,27 +210,13 @@ func ValidateADRReferences(root *os.Root, f File) ([]ADRReferenceWarning, error)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", f.Path, err)
 	}
-	var warnings []ADRReferenceWarning
-	seen := map[string]bool{}
-	fence := ""
-	for line := range strings.SplitSeq(body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			fence = trimmed[:3]
-			continue
-		}
-		lineWarnings, err := checkADRBacktickPaths(root, a, line, seen)
-		if err != nil {
-			return nil, err
-		}
-		warnings = append(warnings, lineWarnings...)
-		if err := checkADRRelativeLinks(root, f.Path, adrBacktickRef.ReplaceAllString(line, "")); err != nil {
+	mask := newMarkdownBlockMask(body)
+	warnings, err := bundleCheckADRCodeSpans(root, a, mask.CodeSpans)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range bundleExtractADRLinkTargets(body) {
+		if err := bundleCheckADRRelativeLink(root, f.Path, target); err != nil {
 			return nil, err
 		}
 	}
@@ -262,10 +249,14 @@ func ValidateAcceptedADRPaths(dir string, adrs []ADR) ([]ADRReferenceWarning, er
 	return warnings, nil
 }
 
-func checkADRBacktickPaths(root *os.Root, a ADR, line string, seen map[string]bool) ([]ADRReferenceWarning, error) {
+func bundleCheckADRCodeSpans(root *os.Root, a ADR, spans []markdownCodeSpanAST) ([]ADRReferenceWarning, error) {
 	var warnings []ADRReferenceWarning
-	for _, m := range adrBacktickRef.FindAllStringSubmatch(line, -1) {
-		raw := strings.TrimSpace(m[1])
+	seen := map[string]bool{}
+	for _, sp := range spans {
+		if strings.ContainsRune(sp.Text, '\n') {
+			continue
+		}
+		raw := strings.TrimSpace(sp.Text)
 		if !hasADRRepoPrefix(raw) || isADRPathPattern(raw) {
 			continue
 		}
@@ -274,43 +265,58 @@ func checkADRBacktickPaths(root *os.Root, a ADR, line string, seen map[string]bo
 		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
 			return nil, fmt.Errorf("%s: некорректный путь в accepted ADR: %s", a.Path, raw)
 		}
-		if _, err := sourceInfo(root, clean); err != nil {
-			if !seen[raw] {
-				seen[raw] = true
-				warnings = append(warnings, ADRReferenceWarning{
-					Code:    "adr.missing-path",
-					ADR:     a.ID,
-					File:    a.Path,
-					Path:    raw,
-					Message: fmt.Sprintf("%s: отсутствующий путь в accepted ADR: %s", a.Path, raw),
-				})
-			}
+		if _, err := sourceInfo(root, clean); err != nil && !seen[raw] {
+			seen[raw] = true
+			warnings = append(warnings, ADRReferenceWarning{
+				Code:    "adr.missing-path",
+				ADR:     a.ID,
+				File:    a.Path,
+				Path:    raw,
+				Message: fmt.Sprintf("%s: отсутствующий путь в accepted ADR: %s", a.Path, raw),
+			})
 		}
 	}
 	return warnings, nil
 }
 
-func checkADRRelativeLinks(root *os.Root, adrPath, line string) error {
-	for _, m := range adrMarkdownLink.FindAllStringSubmatch(line, -1) {
-		target := strings.TrimSpace(m[1])
-		if target == "" || strings.HasPrefix(target, "#") || strings.Contains(target, "://") || strings.HasPrefix(strings.ToLower(target), "mailto:") {
-			continue
+func bundleExtractADRLinkTargets(body string) []string {
+	norm := strings.TrimSuffix(strings.ReplaceAll(body, "\r\n", "\n"), "\r")
+	doc := markdownASTParser.Parse(text.NewReader([]byte(norm)))
+	var targets []string
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
 		}
-		linkPath, _, _ := strings.Cut(target, "#")
-		linkPath, _, _ = strings.Cut(linkPath, "?")
-		if !strings.HasSuffix(strings.ToLower(linkPath), ".md") {
-			continue
+		if link, ok := n.(*ast.Link); ok {
+			targets = append(targets, string(link.Destination))
 		}
-		if strings.HasPrefix(linkPath, "/") {
-			return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
-		}
-		resolved := path.Clean(path.Join(path.Dir(adrPath), linkPath))
-		if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") {
-			return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
-		}
-		if _, err := sourceInfo(root, resolved); err != nil {
-			return fmt.Errorf("%s: мёртвая ссылка в accepted ADR: %s", adrPath, target)
-		}
+		return ast.WalkContinue, nil
+	})
+	return targets
+}
+
+func bundleCheckADRRelativeLink(root *os.Root, adrPath, rawTarget string) error {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" || strings.HasPrefix(target, "#") || strings.Contains(target, "://") || strings.HasPrefix(strings.ToLower(target), "mailto:") {
+		return nil
+	}
+	linkPath, _, _ := strings.Cut(target, "#")
+	linkPath, _, _ = strings.Cut(linkPath, "?")
+	if unescaped, err := url.PathUnescape(linkPath); err == nil {
+		linkPath = unescaped
+	}
+	if !strings.HasSuffix(strings.ToLower(linkPath), ".md") {
+		return nil
+	}
+	if strings.HasPrefix(linkPath, "/") {
+		return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
+	}
+	resolved := path.Clean(path.Join(path.Dir(adrPath), linkPath))
+	if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") {
+		return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
+	}
+	if _, err := sourceInfo(root, resolved); err != nil {
+		return fmt.Errorf("%s: мёртвая ссылка в accepted ADR: %s", adrPath, target)
 	}
 	return nil
 }

@@ -86,30 +86,29 @@ func ParseTier(raw string) (string, error) {
 func ExtractDeterministicTiers(title, body string) (abstractL0, overviewL1 string) {
 	cleanTitle := strings.TrimSpace(title)
 	lines := stripFrontmatterLines(strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n"))
+	mask := newMarkdownBlockMask(strings.Join(lines, "\n"))
+	headingByLine := make(map[int]string, len(mask.Headings))
+	for _, h := range mask.Headings {
+		headingByLine[h.Line] = h.Text
+	}
 
 	var firstPara strings.Builder
 	var headings []string
-	inCode := false
 	paraDone := false
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			inCode = !inCode
+	for i, raw := range lines {
+		if i < len(mask.CodeLines) && mask.CodeLines[i] {
 			continue
 		}
-		if inCode {
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
+		if h, isHeading := headingByLine[i]; isHeading {
 			if firstPara.Len() > 0 {
 				paraDone = true
 			}
-			h := strings.TrimSpace(strings.TrimLeft(line, "#"))
 			if h != "" && !strings.EqualFold(h, cleanTitle) && len(headings) < maxOverviewHeadings {
 				headings = append(headings, h)
 			}
 			continue
 		}
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			if firstPara.Len() > 0 {
 				paraDone = true
@@ -122,7 +121,7 @@ func ExtractDeterministicTiers(title, body string) (abstractL0, overviewL1 strin
 		if paraDone {
 			continue
 		}
-		clean := strings.TrimSpace(strings.TrimLeft(line, "-* "))
+		clean := tierStripListMarker(line)
 		if clean == "" {
 			continue
 		}
@@ -164,6 +163,35 @@ func ExtractDeterministicTiers(title, body string) (abstractL0, overviewL1 strin
 	}
 	overviewL1 = truncateTierRunes(strings.TrimSpace(l1.String()), maxOverviewL1Runes)
 	return abstractL0, overviewL1
+}
+
+func tierStripListMarker(line string) string {
+	s := strings.TrimSpace(line)
+	for {
+		if s == "-" || s == "*" {
+			return ""
+		}
+		if len(s) >= 2 && (s[0] == '-' || s[0] == '*') && (s[1] == ' ' || s[1] == '\t') {
+			s = strings.TrimSpace(s[2:])
+			continue
+		}
+		return s
+	}
+}
+
+func tierPreserveIndentedBody(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	s = strings.TrimRight(s, " \t\r\n")
+	for {
+		idx := strings.IndexByte(s, '\n')
+		if idx < 0 || strings.TrimSpace(s[:idx]) != "" {
+			break
+		}
+		s = s[idx+1:]
+	}
+	return s
 }
 
 func stripFrontmatterLines(lines []string) []string {
@@ -211,7 +239,7 @@ func SelectTieredBody(
 ) TieredBodyResult {
 	req := NormalizeTier(requestedTier)
 	l0, l1 := ExtractDeterministicTiers(title, bodyText)
-	l2 := strings.TrimSpace(bodyText)
+	l2 := tierPreserveIndentedBody(bodyText)
 	if l2 == "" {
 		l2 = l0
 	}
@@ -389,7 +417,7 @@ func ApplyMaterialTiers(items []Material, opts MaterialTierOptions) ([]Material,
 	}
 	reqTier := NormalizeTier(opts.Tier)
 	maxBytes := opts.BudgetBytes
-	if maxBytes == 0 && strings.TrimSpace(opts.Tier) != "" {
+	if maxBytes == 0 && (strings.TrimSpace(opts.Tier) != "" || opts.UShaped) {
 		maxBytes = DefaultMaterialBudgetBytes
 	}
 	now := opts.Now
@@ -400,8 +428,12 @@ func ApplyMaterialTiers(items []Material, opts MaterialTierOptions) ([]Material,
 	out := make([]Material, 0, len(items))
 	used := 0
 	for _, m := range items {
-		if ts, ok := lookupMaterialTime(m, opts.UpdatedAt); ok {
-			m.Freshness = ClassifyFreshness(ts, now)
+		if opts.UpdatedAt != nil {
+			if ts, ok := lookupMaterialTime(m, opts.UpdatedAt); ok {
+				m.Freshness = ClassifyFreshness(ts, now)
+			} else if m.Path != "" || m.Kind == "component" {
+				m.Freshness = ClassifyFreshness(time.Time{}, now)
+			}
 		}
 		bodyText := m.Body
 		if strings.TrimSpace(bodyText) == "" {
@@ -418,9 +450,7 @@ func ApplyMaterialTiers(items []Material, opts MaterialTierOptions) ([]Material,
 		m.Tier = res.Tier
 		m.Content = res.Body
 		m.Truncated = res.Truncated
-		if maxBytes > 0 {
-			used += len(res.Body)
-		}
+		used += len(res.Body)
 		out = append(out, m)
 	}
 
