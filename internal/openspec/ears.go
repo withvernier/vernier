@@ -5,7 +5,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // EARSSeverity classifies an EARS verifiability finding.
@@ -56,8 +55,11 @@ type vagueRule struct {
 }
 
 var (
-	inlineCodeSpanRe     = regexp.MustCompile("`[^`]*`")
-	measurableRe         = regexp.MustCompile(`(?i)(\b\d+([.,]\d+)?\s*(%|ms|мс|s|с|sec|сек|min|мин|h|ч|kb|кб|kib|киб|mb|мб|mib|миб|gb|гб|rps|qps|ops|req|bytes?|байт|строк|мс\b)|[<>]=?\s*\d+)`)
+	patternUnwantedRe    = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}_-])(shall\s+not|must\s+not|if|если)([^\p{L}\p{N}_-]|$)`)
+	patternStateDrivenRe = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}_-])(while|пока)([^\p{L}\p{N}_-]|$)`)
+	patternOptionalRe    = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}_-])(where|где)([^\p{L}\p{N}_-]|$)`)
+	patternEventDrivenRe = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}_-])(when|когда|при)([^\p{L}\p{N}_-]|$)`)
+	measurableRe         = regexp.MustCompile(`(?i)((^|[^\p{L}\p{N}_])\d+([.,]\d+)?\s*(%|ms|milliseconds?|мс|миллисекунд\p{L}*|s|sec|secs|seconds?|с|сек|секунд\p{L}*|min|mins|minutes?|мин|минут\p{L}*|h|hr|hrs|hours?|ч|час(?:а|ов)?|bytes?|байт(?:а|ов)?|kb|кб|kib|киб|mb|мб|mib|миб|gb|гб|gib|гиб|tb|тб|rps|qps|ops(?:/s)?|req/(?:s|sec|min)|строк(?:а|и)?)(?:[^\p{L}\p{N}_]|$)|[<>]=?\s*\d+([.,]\d+)?(?:[^\p{L}\p{N}_]|$))`)
 	weakModalRe          = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(может быть|возможно|might|could|maybe|perhaps)([^\p{L}\p{N}]|$)`)
 	placeholderClauseSet = map[string]bool{
 		"tbd": true, "todo": true, "fixme": true, "n/a": true,
@@ -106,20 +108,27 @@ var (
 
 // ClassifyEARSPattern identifies the EARS template pattern of a normative requirement statement.
 func ClassifyEARSPattern(text string) EARSPattern {
-	upper := strings.ToUpper(text)
+	cleaned := stripInlineCode(text)
 	switch {
-	case strings.Contains(upper, "SHALL NOT") || strings.Contains(upper, "MUST NOT") ||
-		strings.Contains(upper, "IF ") || strings.Contains(upper, "ЕСЛИ "):
+	case patternUnwantedRe.MatchString(cleaned):
 		return EARSPatternUnwanted
-	case strings.Contains(upper, "WHILE ") || strings.Contains(upper, "ПОКА "):
+	case patternStateDrivenRe.MatchString(cleaned):
 		return EARSPatternStateDriven
-	case strings.Contains(upper, "WHERE ") || strings.Contains(upper, "ГДЕ "):
+	case patternOptionalRe.MatchString(cleaned):
 		return EARSPatternOptional
-	case strings.Contains(upper, "WHEN ") || strings.Contains(upper, "КОГДА ") || strings.Contains(upper, "ПРИ "):
+	case patternEventDrivenRe.MatchString(cleaned):
 		return EARSPatternEventDriven
 	default:
 		return EARSPatternUbiquitous
 	}
+}
+
+type scenarioClause struct {
+	kind     string
+	scenName string
+	startNo  int
+	indent   int
+	block    lineBlock
 }
 
 // LintFileEARS checks requirement and scenario formulations in one OpenSpec markdown file
@@ -131,8 +140,10 @@ func LintFileEARS(f File) EARSReport {
 		reqName    string
 		reqLine    int
 		reqLines   []string
+		reqPara    lineBlock
 		scenName   string
-		fence      string
+		clause     *scenarioClause
+		fence      fenceTracker
 		inScenario bool
 	)
 
@@ -146,7 +157,25 @@ func LintFileEARS(f File) EARSReport {
 		}
 	}
 
+	flushClause := func() {
+		if clause == nil {
+			return
+		}
+		lintScenarioClause(f.Path, reqName, *clause, addIssue)
+		clause = nil
+	}
+
+	flushReqPara := func() {
+		if reqPara.empty() {
+			return
+		}
+		lintVagueBlock(f.Path, reqName, "", reqPara, addIssue)
+		reqPara.reset()
+	}
+
 	flushReq := func() {
+		flushClause()
+		flushReqPara()
 		if reqName == "" {
 			return
 		}
@@ -174,14 +203,12 @@ func LintFileEARS(f File) EARSReport {
 	for idx, raw := range lines {
 		lineNo := idx + 1
 		s := strings.TrimSpace(raw)
-		if fence != "" {
-			if strings.HasPrefix(s, fence) {
-				fence = ""
+		wasInFence := fence.inFence
+		if fence.step(s) {
+			if !wasInFence {
+				flushClause()
+				flushReqPara()
 			}
-			continue
-		}
-		if strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
-			fence = s[:3]
 			continue
 		}
 		switch {
@@ -197,99 +224,132 @@ func LintFileEARS(f File) EARSReport {
 				reqLine = lineNo
 			}
 		case strings.HasPrefix(s, "#### Scenario:"):
+			flushClause()
+			flushReqPara()
 			if reqName != "" {
 				inScenario = true
 				scenName = strings.TrimSpace(strings.TrimPrefix(s, "#### Scenario:"))
 			}
 		case inScenario && reqName != "":
-			lintScenarioLine(f.Path, lineNo, reqName, scenName, s, addIssue)
-		case reqName != "" && s != "":
-			reqLines = append(reqLines, s)
-			lintVagueLine(f.Path, lineNo, reqName, "", s, addIssue)
+			clause = stepScenarioClause(clause, scenName, lineNo, raw, s, flushClause)
+		case reqName != "":
+			if s == "" || strings.HasPrefix(s, "#") {
+				flushReqPara()
+			} else {
+				reqLines = append(reqLines, s)
+				reqPara.add(lineNo, s)
+			}
 		}
 	}
 	flushReq()
 	return report
 }
 
-func lintScenarioLine(file string, lineNo int, reqName, scenName, line string, add func(EARSIssue)) {
-	var clauseKind, body string
-	switch {
-	case strings.HasPrefix(line, "- **WHEN**"):
-		clauseKind = "WHEN"
-		body = strings.TrimSpace(strings.TrimPrefix(line, "- **WHEN**"))
-	case strings.HasPrefix(line, "- **THEN**"):
-		clauseKind = "THEN"
-		body = strings.TrimSpace(strings.TrimPrefix(line, "- **THEN**"))
-	default:
-		return
+func stepScenarioClause(cur *scenarioClause, scenName string, lineNo int, raw, trimmed string, flush func()) *scenarioClause {
+	if strings.HasPrefix(trimmed, "- **WHEN**") {
+		flush()
+		c := &scenarioClause{kind: "WHEN", scenName: scenName, startNo: lineNo, indent: leadingIndent(raw)}
+		if body := strings.TrimSpace(strings.TrimPrefix(trimmed, "- **WHEN**")); body != "" {
+			c.block.add(lineNo, body)
+		}
+		return c
 	}
-	words := meaningfulWords(stripInlineCode(body))
-	if len(words) == 0 || (len(words) == 1 && placeholderClauseSet[strings.ToLower(words[0])]) {
+	if strings.HasPrefix(trimmed, "- **THEN**") {
+		flush()
+		c := &scenarioClause{kind: "THEN", scenName: scenName, startNo: lineNo, indent: leadingIndent(raw)}
+		if body := strings.TrimSpace(strings.TrimPrefix(trimmed, "- **THEN**")); body != "" {
+			c.block.add(lineNo, body)
+		}
+		return c
+	}
+	if cur == nil {
+		return nil
+	}
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") ||
+		strings.HasPrefix(trimmed, "- Test:") || strings.HasPrefix(trimmed, "- Verification:") {
+		flush()
+		return nil
+	}
+	if isBulletLine(trimmed) && leadingIndent(raw) <= cur.indent {
+		flush()
+		return nil
+	}
+	cur.block.add(lineNo, trimmed)
+	return cur
+}
+
+func lintScenarioClause(file, reqName string, c scenarioClause, add func(EARSIssue)) {
+	body := c.block.joined()
+	cleaned := stripInlineCode(body)
+	normalized := strings.Trim(strings.ToLower(strings.TrimSpace(cleaned)), ".,;:!?")
+	words := meaningfulWords(cleaned)
+	if len(words) == 0 || placeholderClauseSet[normalized] ||
+		(len(words) == 1 && placeholderClauseSet[strings.ToLower(words[0])]) {
 		add(EARSIssue{
 			File:        file,
-			Line:        lineNo,
+			Line:        c.startNo,
 			Requirement: reqName,
-			Scenario:    scenName,
+			Scenario:    c.scenName,
 			RuleID:      "spec.ears-empty-clause",
 			Severity:    EARSSeverityError,
-			Term:        clauseKind,
-			Message:     fmt.Sprintf("пустая или заглушечная клауза %s в сценарии %q", clauseKind, scenName),
-			Suggestion:  fmt.Sprintf("Заполните клаузу %s конкретным проверяемым действием или наблюдаемым результатом.", clauseKind),
+			Term:        c.kind,
+			Message:     fmt.Sprintf("пустая или заглушечная клауза %s в сценарии %q", c.kind, c.scenName),
+			Suggestion:  fmt.Sprintf("Заполните клаузу %s конкретным проверяемым действием или наблюдаемым результатом.", c.kind),
 		})
 		return
 	}
 	if len(words) == 1 && minimalClauseSet[strings.ToLower(words[0])] {
 		add(EARSIssue{
 			File:        file,
-			Line:        lineNo,
+			Line:        c.startNo,
 			Requirement: reqName,
-			Scenario:    scenName,
+			Scenario:    c.scenName,
 			RuleID:      "spec.ears-minimal-clause",
 			Severity:    EARSSeverityWarning,
 			Term:        words[0],
-			Message:     fmt.Sprintf("слишком общая однословная клауза %s (%q) в сценарии %q", clauseKind, words[0], scenName),
-			Suggestion:  fmt.Sprintf("Уточните клаузу %s конкретным проверяемым действием или наблюдаемым результатом.", clauseKind),
+			Message:     fmt.Sprintf("слишком общая однословная клауза %s (%q) в сценарии %q", c.kind, words[0], c.scenName),
+			Suggestion:  fmt.Sprintf("Уточните клаузу %s конкретным проверяемым действием или наблюдаемым результатом.", c.kind),
 		})
 	}
-	lintVagueLine(file, lineNo, reqName, scenName, body, add)
-	if clauseKind == "THEN" {
-		cleaned := stripInlineCode(body)
-		if m := weakModalRe.FindStringSubmatch(cleaned); len(m) >= 3 {
+	lintVagueBlock(file, reqName, c.scenName, c.block, add)
+	if c.kind == "THEN" {
+		if idx := weakModalRe.FindStringSubmatchIndex(cleaned); len(idx) >= 6 {
+			term := strings.TrimSpace(cleaned[idx[4]:idx[5]])
 			add(EARSIssue{
 				File:        file,
-				Line:        lineNo,
+				Line:        c.block.lineAtOffset(idx[4]),
 				Requirement: reqName,
-				Scenario:    scenName,
+				Scenario:    c.scenName,
 				RuleID:      "spec.ears-weak-modal",
 				Severity:    EARSSeverityWarning,
-				Term:        m[2],
-				Message:     fmt.Sprintf("неопределённая модальность %q в THEN сценария %q", m[2], scenName),
+				Term:        term,
+				Message:     fmt.Sprintf("неопределённая модальность %q в THEN сценария %q", term, c.scenName),
 				Suggestion:  "Формулируйте ожидаемый результат THEN детерминированно, без предположений.",
 			})
 		}
 	}
 }
 
-func lintVagueLine(file string, lineNo int, reqName, scenName, text string, add func(EARSIssue)) {
+func lintVagueBlock(file, reqName, scenName string, block lineBlock, add func(EARSIssue)) {
+	text := block.joined()
 	cleaned := stripInlineCode(text)
-	hasMetric := measurableRe.MatchString(cleaned)
+	hasMetric := measurableRe.MatchString(unwrapInlineCode(text))
 	for _, rule := range vagueRules {
 		if rule.allowMetric && hasMetric {
 			continue
 		}
-		m := rule.pattern.FindStringSubmatch(cleaned)
-		if len(m) < 3 {
+		idx := rule.pattern.FindStringSubmatchIndex(cleaned)
+		if len(idx) < 6 {
 			continue
 		}
-		term := strings.TrimSpace(m[2])
+		term := strings.TrimSpace(cleaned[idx[4]:idx[5]])
 		loc := fmt.Sprintf("требовании %q", reqName)
 		if scenName != "" {
 			loc = fmt.Sprintf("сценарии %q требования %q", scenName, reqName)
 		}
 		add(EARSIssue{
 			File:        file,
-			Line:        lineNo,
+			Line:        block.lineAtOffset(idx[4]),
 			Requirement: reqName,
 			Scenario:    scenName,
 			RuleID:      "spec.ears-vague-term",
@@ -309,10 +369,11 @@ func checkRequirementBody(file string, lineNo int, reqName, body string) (EARSIs
 	concrete := 0
 	for _, w := range words {
 		lw := strings.ToLower(w)
-		switch lw {
-		case "shall", "must", "not":
+		if isRequirementSkipWord(lw) {
 			continue
-		case "the", "system", "система", "сервис", "клиент", "должен", "должна", "должно", "должны", "работать", "work", "works":
+		}
+		switch lw {
+		case "system", "система", "сервис", "клиент", "должен", "должна", "должно", "должны", "работать", "work", "works":
 			nonModal++
 			continue
 		default:
@@ -320,7 +381,7 @@ func checkRequirementBody(file string, lineNo int, reqName, body string) (EARSIs
 			concrete++
 		}
 	}
-	if nonModal < 2 {
+	if nonModal < 2 || !hasPredicateAfterLastModal(body) {
 		return EARSIssue{
 			File:        file,
 			Line:        lineNo,
@@ -343,41 +404,6 @@ func checkRequirementBody(file string, lineNo int, reqName, body string) (EARSIs
 		}, true
 	}
 	return EARSIssue{}, false
-}
-
-func stripInlineCode(s string) string {
-	return inlineCodeSpanRe.ReplaceAllString(s, " ")
-}
-
-func meaningfulWords(s string) []string {
-	var out []string
-	var cur []rune
-	flush := func() {
-		if len(cur) >= 2 {
-			out = append(out, string(cur))
-		}
-		cur = cur[:0]
-	}
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
-			cur = append(cur, r)
-		} else {
-			flush()
-		}
-	}
-	flush()
-	return out
-}
-
-func countNormativeModals(body string) int {
-	n := 0
-	for _, word := range strings.Fields(stripInlineCode(body)) {
-		trimmed := strings.Trim(word, ".,;:!?()[]\"'")
-		if trimmed == "SHALL" || trimmed == "MUST" {
-			n++
-		}
-	}
-	return n
 }
 
 // LintCatalogEARS runs the EARS verifiability linter across all baseline specs and active change specs in dir.
