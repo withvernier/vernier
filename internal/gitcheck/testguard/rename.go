@@ -43,8 +43,11 @@ func normalizeTestLangFamily(kind testLang) testLang {
 	}
 }
 
-func isCleanTestRename(beforeFn, afterFn testFuncSummary) bool {
+func isCleanTestRename(lang testLang, beforeFn, afterFn testFuncSummary) bool {
 	if beforeFn.bodyHash == "" || afterFn.bodyHash == "" {
+		return false
+	}
+	if lang == langGo && isExecutableGoTest(beforeFn) && !isExecutableGoTest(afterFn) {
 		return false
 	}
 	return beforeFn.bodyHash == afterFn.bodyHash &&
@@ -56,7 +59,7 @@ func isCleanCrossPackageGoMove(beforeRef, afterRef fileTestRef) bool {
 	if beforeRef.lang != langGo || afterRef.lang != langGo {
 		return false
 	}
-	if !isGoTestName(beforeRef.fn.name) || beforeRef.fn.name != afterRef.fn.name {
+	if !isExecutableGoTest(beforeRef.fn) || !isExecutableGoTest(afterRef.fn) || beforeRef.fn.name != afterRef.fn.name {
 		return false
 	}
 	if path.Dir(filepath.ToSlash(beforeRef.file)) == path.Dir(filepath.ToSlash(afterRef.file)) {
@@ -111,6 +114,9 @@ func compareSameNameTests(f analyzedTestFile, beforeMatched, afterMatched map[fi
 		if !existed {
 			continue
 		}
+		if f.lang == langGo && isExecutableGoTest(beforeFn) && !isExecutableGoTest(afterFn) {
+			continue
+		}
 		key := fileFuncKey{file: f.path, name: name}
 		beforeMatched[key] = true
 		afterMatched[key] = true
@@ -146,7 +152,7 @@ func matchSameFileRenames(f analyzedTestFile, beforeMatched, afterMatched map[fi
 			if afterMatched[aKey] {
 				continue
 			}
-			if isCleanTestRename(d.fn, a.fn) {
+			if isCleanTestRename(d.lang, d.fn, a.fn) {
 				beforeMatched[dKey] = true
 				afterMatched[aKey] = true
 				break
@@ -191,10 +197,10 @@ func matchCrossFileRenames(files []analyzedTestFile, beforeMatched, afterMatched
 	// Prefer exact function-name + bodyHash matches across files first (e.g. git mv),
 	// then body-only renames, then clean cross-package Go moves with package/symbol renames.
 	matchPass(func(d, a fileTestRef) bool {
-		return sameTestLangFamily(d.lang, a.lang) && d.fn.name == a.fn.name && isCleanTestRename(d.fn, a.fn)
+		return sameTestLangFamily(d.lang, a.lang) && d.fn.name == a.fn.name && isCleanTestRename(d.lang, d.fn, a.fn)
 	})
 	matchPass(func(d, a fileTestRef) bool {
-		return sameTestLangFamily(d.lang, a.lang) && isCleanTestRename(d.fn, a.fn)
+		return sameTestLangFamily(d.lang, a.lang) && isCleanTestRename(d.lang, d.fn, a.fn)
 	})
 	matchPass(isCleanCrossPackageGoMove)
 }
@@ -209,7 +215,7 @@ func collectUnmatchedFindings(files []analyzedTestFile, beforeMatched, afterMatc
 			if beforeMatched[fileFuncKey{file: f.path, name: name}] {
 				continue
 			}
-			if f.lang == langGo && !isGoTestName(name) && beforeFn.assertions == 0 && len(beforeFn.skipLines) == 0 {
+			if f.lang == langGo && !isExecutableGoTest(beforeFn) && beforeFn.assertions == 0 && len(beforeFn.skipLines) == 0 {
 				continue
 			}
 			findings = append(findings, TestWeakeningFinding{
@@ -228,7 +234,7 @@ func collectUnmatchedFindings(files []analyzedTestFile, beforeMatched, afterMatc
 			}
 			if len(afterFn.skipLines) > 0 {
 				findings = append(findings, buildSkipFinding(f.path, f.lang, name, nil, afterFn.skipLines))
-			} else if afterFn.assertions == 0 && (f.lang != langGo || isGoTestName(name)) {
+			} else if afterFn.assertions == 0 && (f.lang != langGo || isExecutableGoTest(afterFn)) {
 				findings = append(findings, TestWeakeningFinding{
 					Kind:        AssertionsReduced,
 					File:        f.path,
