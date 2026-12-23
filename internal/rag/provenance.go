@@ -21,12 +21,53 @@ const (
 // ErrProvenanceDenied is returned when no-write-up blocks writing unendorsed external data.
 var ErrProvenanceDenied = errors.New("запись отклонена политикой provenance (no-write-up): источник untrusted_external требует явного подтверждения Endorsed")
 
-// Provenance carries origin and endorsement metadata checked prior to persisting notes or knowledge.
+// Confidentiality classifies which subjects may read a record.
+type Confidentiality string
+
+const (
+	ConfidentialityPublic  Confidentiality = "public"
+	ConfidentialityPrivate Confidentiality = "private"
+)
+
+// ReadClearance grants access to the two IFC axes independently.
+// The zero value allows public records with trusted or endorsed integrity.
+type ReadClearance struct {
+	AllowPrivate   bool
+	AllowUntrusted bool
+}
+
+// Provenance carries integrity, confidentiality, origin, and delivery metadata.
+// TrustLevel and Endorsed represent the integrity axis.
 type Provenance struct {
-	Source     string     `json:"source,omitempty"`
-	TrustLevel TrustLevel `json:"trust_level"`
-	Endorsed   bool       `json:"endorsed"`
-	EndorsedBy string     `json:"endorsed_by,omitempty"`
+	Source          string          `json:"source,omitempty"`
+	TrustLevel      TrustLevel      `json:"trust_level"`
+	Endorsed        bool            `json:"endorsed"`
+	EndorsedBy      string          `json:"endorsed_by,omitempty"`
+	Confidentiality Confidentiality `json:"confidentiality,omitempty"`
+	Origin          Origin          `json:"origin,omitempty"`
+	DeliveredBy     string          `json:"delivered_by,omitempty"`
+}
+
+// CanRead requires an explicit label on each axis. A legacy record can still
+// pass CheckWriteProvenance and needs a confidentiality label for ranked reads.
+func (p Provenance) CanRead(clearance ReadClearance) bool {
+	switch p.Confidentiality {
+	case ConfidentialityPublic:
+	case ConfidentialityPrivate:
+		if !clearance.AllowPrivate {
+			return false
+		}
+	default:
+		return false
+	}
+	switch p.TrustLevel {
+	case TrustTrustedLocal, TrustEndorsed:
+		return true
+	case TrustUntrustedExternal:
+		return p.Endorsed || clearance.AllowUntrusted
+	default:
+		return false
+	}
 }
 
 // ParseTrustLevel validates and normalizes a string representation of TrustLevel.
