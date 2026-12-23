@@ -259,20 +259,22 @@ func hasPortFlag(args []string) bool {
 }
 
 func hasLangFlag(args []string) bool {
-	for _, a := range args {
-		if a == "-lang" || a == "--lang" || strings.HasPrefix(a, "-lang=") || strings.HasPrefix(a, "--lang=") {
-			return true
-		}
-	}
-	return false
+	return agentcli.HasLeadingLangFlag(args)
 }
 
 func runWithProgram(ctx context.Context, prog string, args []string, in io.Reader, out, errOut io.Writer) error {
 	if filepath.Base(prog) == "vrn-agent" {
 		return agentcli.RunAgent(ctx, prog, args, in, out)
 	}
-	explicitLang := agentcli.ExtractLangFlag(args)
+	if len(args) == 0 {
+		args = []string{"--help"}
+	}
+	norm := normalizeTopFlags(args)
+	explicitLang := extractRootLangFlag(norm)
 	loc := agentcli.ResolveCLILocale(explicitLang)
+	if cmd, rest, leadingMeta := splitRootCommandAndArgs(norm); !leadingMeta && cmd == "i18n" && agentcli.WantsHelp(rest) {
+		return printOperatorHelpLocalized(out, loc, cmd)
+	}
 	var cli CLI
 	exited := false
 	exitCode := 0
@@ -282,6 +284,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		kong.Description(i18n.T(loc, "cli.root.description")),
 		kong.Writers(out, errOut),
 		kong.WithHyphenPrefixedParameters(true),
+		kong.Help(localizedRootKongHelp(loc)),
 		kong.ConfigureHelp(kong.HelpOptions{
 			Compact:             true,
 			NoExpandSubcommands: true,
@@ -294,10 +297,6 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if err != nil {
 		return err
 	}
-	if len(args) == 0 {
-		args = []string{"--help"}
-	}
-	norm := normalizeTopFlags(args)
 	kctx, err := parser.Parse(norm)
 	if exited {
 		if exitCode == 0 {
@@ -313,12 +312,15 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		}
 		return err
 	}
+	langExplicit := explicitLang != "" || hasKongFlagExplicit(kctx, "lang")
+	if hasKongFlagExplicit(kctx, "lang") {
+		loc = agentcli.ResolveCLILocale(cli.Lang)
+	}
 	if cli.Port < 1 || cli.Port > 65535 {
 		return errors.New(i18n.T(loc, "cli.error.invalid_port"))
 	}
 	portExplicit := hasExplicitPortFlag(args) && hasKongFlagExplicit(kctx, "port")
 	serverExplicit := hasNamedFlag(args, "server") && hasKongFlagExplicit(kctx, "server")
-	langExplicit := explicitLang != "" || hasKongFlagExplicit(kctx, "lang")
 	resolvedPort := cli.Port
 
 	target, isRemote, err := deskclient.ResolveRemoteTarget(deskclient.TargetOptions{
@@ -422,8 +424,8 @@ func normalizeTopFlags(args []string) []string {
 		if !strings.HasPrefix(arg, "-") {
 			// Subcommand reached; normalize single-dash flags for structured subcommands
 			// while leaving passthrough subcommand arguments untouched.
-			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" || arg == "i18n" || arg == "login" || arg == "logout" || arg == "mcp" {
-				normalizeStructuredSubcommandFlags(out[i+1:], arg)
+			if valueFlags, boolFlags, ok := structuredSubcommandFlagSpecs(arg); ok {
+				normalizeStructuredSubcommandFlags(out[i+1:], valueFlags, boolFlags)
 			}
 			break
 		}
@@ -431,27 +433,7 @@ func normalizeTopFlags(args []string) []string {
 	return out
 }
 
-func normalizeStructuredSubcommandFlags(args []string, subcmd string) {
-	valueFlags := map[string]bool{
-		"port": true, "lang": true, "server": true, "project": true, "token": true, "ca-cert": true, "profile": true,
-	}
-	boolFlags := map[string]bool{}
-	switch subcmd {
-	case "setup":
-		boolFlags = map[string]bool{"dry-run": true, "force": true, "install-bin": true, "diff": true}
-	case "close":
-		valueFlags["status"], valueFlags["by"], valueFlags["reason"] = true, true, true
-	case "status", "version", "i18n", "login", "logout":
-		boolFlags = map[string]bool{"json": true}
-	case "open":
-		boolFlags = map[string]bool{"print": true}
-	case "demo":
-		boolFlags = map[string]bool{"open": true, "reset": true}
-		valueFlags["data"], valueFlags["pg-mode"], valueFlags["ui-dir"] = true, true, true
-	case "mcp":
-	default:
-		return
-	}
+func normalizeStructuredSubcommandFlags(args []string, valueFlags, boolFlags map[string]bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
