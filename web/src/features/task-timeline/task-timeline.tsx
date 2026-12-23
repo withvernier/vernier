@@ -29,11 +29,80 @@ import {
 } from "./task-timeline-prose";
 import { currentProof } from "./review-proof";
 import { buildTimeline, proposalPlanApproval, splitProposal } from "./timeline";
-import { useT } from "@/lib/i18n";
+import { type Locale, useLocale, useT } from "@/lib/i18n";
 import {
   hasWorkResultContent,
   resolveLatestResultMeta,
 } from "@/features/desk/sheets/entity-result-card";
+
+const PLAN_LABELS = {
+  en: {
+    parts: "Plan parts", original: "Plan from letter",
+    review: "Requires separate approval", auto: "Server accepts and approves",
+    onAccept: "Server approves on acceptance", accept: "Server accepts",
+    noAuto: "no automatic approval", block: (total) => `block 1 of ${total}`,
+    returned: (id) => `After return · #${id}`,
+  },
+  ru: {
+    parts: "Части плана", original: "План из письма",
+    review: "На отдельное утверждение", auto: "Примет и утвердит сервер",
+    onAccept: "Утвердится сервером при принятии", accept: "Примет сервер",
+    noAuto: "без автоутверждения", block: (total) => `блок 1 из ${total}`,
+    returned: (id) => `После возврата · №${id}`,
+  },
+  "zh-CN": {
+    parts: "计划分项", original: "来信中的计划",
+    review: "需单独审批", auto: "服务器接收并批准",
+    onAccept: "接收时由服务器批准", accept: "由服务器接收",
+    noAuto: "不自动批准", block: (total) => `第 1 块，共 ${total} 块`,
+    returned: (id) => `退回后 · #${id}`,
+  },
+  ja: {
+    parts: "計画の項目", original: "メッセージ内の計画",
+    review: "個別の承認が必要", auto: "サーバーが受理して承認",
+    onAccept: "受理時にサーバーが承認", accept: "サーバーが受理",
+    noAuto: "自動承認なし", block: (total) => `全 ${total} ブロック中 1 件目`,
+    returned: (id) => `差し戻し後 · #${id}`,
+  },
+  de: {
+    parts: "Planteile", original: "Plan aus der Nachricht",
+    review: "Separate Genehmigung erforderlich", auto: "Server nimmt an und genehmigt",
+    onAccept: "Server genehmigt bei Annahme", accept: "Server nimmt an",
+    noAuto: "ohne automatische Genehmigung", block: (total) => `Block 1 von ${total}`,
+    returned: (id) => `Nach Rückgabe · Nr. ${id}`,
+  },
+  es: {
+    parts: "Partes del plan", original: "Plan del mensaje",
+    review: "Requiere aprobación por separado", auto: "El servidor acepta y aprueba",
+    onAccept: "El servidor aprueba al aceptar", accept: "El servidor acepta",
+    noAuto: "sin aprobación automática", block: (total) => `bloque 1 de ${total}`,
+    returned: (id) => `Tras la devolución · n.º ${id}`,
+  },
+  fr: {
+    parts: "Parties du plan", original: "Plan du message",
+    review: "Approbation séparée requise", auto: "Le serveur accepte et approuve",
+    onAccept: "Le serveur approuve à l’acceptation", accept: "Le serveur accepte",
+    noAuto: "sans approbation automatique", block: (total) => `bloc 1 sur ${total}`,
+    returned: (id) => `Après le retour · nº ${id}`,
+  },
+  ko: {
+    parts: "계획 항목", original: "메시지의 계획",
+    review: "별도 승인 필요", auto: "서버가 접수 및 승인",
+    onAccept: "접수 시 서버가 승인", accept: "서버가 접수",
+    noAuto: "자동 승인 없음", block: (total) => `${total}개 중 첫 번째 블록`,
+    returned: (id) => `반려 후 · #${id}`,
+  },
+  "pt-BR": {
+    parts: "Partes do plano", original: "Plano da mensagem",
+    review: "Requer aprovação separada", auto: "O servidor aceita e aprova",
+    onAccept: "O servidor aprova ao aceitar", accept: "O servidor aceita",
+    noAuto: "sem aprovação automática", block: (total) => `bloco 1 de ${total}`,
+    returned: (id) => `Após a devolução · nº ${id}`,
+  },
+} satisfies Record<Locale, {
+  parts: string; original: string; review: string; auto: string; onAccept: string;
+  accept: string; noAuto: string; block: (total: number) => string; returned: (id: number) => string;
+}>;
 
 interface ProposalBodyProps {
   body: string;
@@ -48,6 +117,8 @@ export function ProposalBody({
   allowOneClickPlanDraft = false,
   approvalReason,
 }: ProposalBodyProps) {
+  const [locale] = useLocale();
+  const labels = PLAN_LABELS[locale];
   const { text, rows, totalServerBlocks } = useMemo(
     () => splitProposal(body),
     [body],
@@ -59,19 +130,17 @@ export function ProposalBody({
     approvalReason === "quarantined" ||
     approvalReason === "untrusted_provenance" ||
     approvalReason === "approve_plan_disabled";
-  const firstBlock =
-    totalServerBlocks > 1 ? ` · блок 1 из ${totalServerBlocks}` : "";
+  const block = totalServerBlocks > 1 ? labels.block(totalServerBlocks) : "";
+  const blockTitle = block.charAt(0).toLocaleUpperCase(locale) + block.slice(1);
   let planBadge: string | undefined;
   if (approvalReason === "plan_review") {
-    planBadge = `На отдельное утверждение${firstBlock}`;
+    planBadge = block ? `${labels.review} · ${block}` : labels.review;
   } else if (willAutoApprove) {
-    planBadge = firstBlock
-      ? `Примет и утвердит сервер${firstBlock}`
-      : "Утвердится сервером при принятии";
-  } else if (firstBlock) {
+    planBadge = block ? `${labels.auto} · ${block}` : labels.onAccept;
+  } else if (block) {
     planBadge = blockedContext
-      ? `Блок 1 из ${totalServerBlocks} · без автоутверждения`
-      : `Примет сервер${firstBlock}`;
+      ? `${blockTitle} · ${labels.noAuto}`
+      : `${labels.accept} · ${block}`;
   }
 
   const formattedText = useMemo(
@@ -93,15 +162,12 @@ export function ProposalBody({
         (original ? (
           <details>
             <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-              План из письма
+              {labels.original}
             </summary>
             <PlanRowsView
               rows={rows}
-              badge={
-                totalServerBlocks > 1
-                  ? `Блок 1 из ${totalServerBlocks}`
-                  : undefined
-              }
+              title={labels.parts}
+              badge={blockTitle || undefined}
               badgeVariant="outline"
               className="mt-2"
             />
@@ -109,6 +175,7 @@ export function ProposalBody({
         ) : (
           <PlanRowsView
             rows={rows}
+            title={labels.parts}
             badge={planBadge}
             badgeVariant={willAutoApprove ? "success" : "info"}
           />
@@ -125,6 +192,7 @@ function resolveCurrentBody(entity: StreamEntity): string | undefined {
 }
 
 function CurrentContent({ entity }: { entity: StreamEntity }) {
+  const [locale] = useLocale();
   const ref = entity.liveRef;
   const proof = currentProof(entity);
   const body = resolveCurrentBody(entity);
@@ -134,7 +202,7 @@ function CurrentContent({ entity }: { entity: StreamEntity }) {
   return (
     <>
       {plan ? (
-        <PlanRowsView rows={plan} />
+        <PlanRowsView rows={plan} title={PLAN_LABELS[locale].parts} />
       ) : (
         body && <ProposalBody body={body} />
       )}
@@ -214,7 +282,7 @@ function useTaskTimelineView(
     if (!active || model.incoming || merge) return undefined;
     const body = resolveCurrentBody(entity);
     if (!body || parsePlanRows(body)) return undefined;
-    return splitProposal(body).text.trim() || body;
+    return splitProposal(body).text;
   }, [active, model.incoming, merge, entity]);
   const showPlanParts = useMemo(() => {
     if (!isPlanReview || entity.parts.length === 0) {
@@ -255,11 +323,12 @@ function TaskTimelineReturnedBanner({
 }: {
   returned: TaskTimelineViewModel["model"]["returned"];
 }) {
-  if (!returned?.reason && !returned?.diffComments?.length) return null;
+  const [locale] = useLocale();
+  if (!returned || (!returned.reason && !returned.diffComments?.length)) return null;
   return (
     <div className="space-y-1 rounded-xl border border-warning-border bg-warning-bg/30 p-3 text-[13px]">
       <p className="font-medium text-warning-fg">
-        После возврата · №{returned!.id}
+        {PLAN_LABELS[locale].returned(returned.id)}
       </p>
       {returned?.reason && (
         <MarkdownProse content={formatReadableProse(returned.reason)} />
