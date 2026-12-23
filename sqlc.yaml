@@ -16,6 +16,7 @@ sql:
       - "internal/desk/sql/queries/gitwatch.sql"
       - "internal/desk/sql/queries/handoff.sql"
       - "internal/desk/sql/queries/identity.sql"
+      - "internal/desk/sql/queries/imported_episodes.sql"
       - "internal/desk/sql/queries/mail_ingest.sql"
       - "internal/desk/sql/queries/mail_work.sql"
       - "internal/desk/sql/queries/meta.sql"

@@ -26,7 +26,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE id = $1;
+WHERE id = $1 AND kind <> 'external_episode';
 
 -- name: CoordinatorJournalList :many
 SELECT id,
@@ -34,7 +34,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
+WHERE kind <> 'external_episode' AND (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
 	AND (NOT sqlc.arg(pinned_only)::boolean OR pinned = true)
 	AND (sqlc.arg(entry_date_filter)::text = '' OR entry_date = NULLIF(sqlc.arg(entry_date_filter)::text, '')::date)
 	AND (sqlc.arg(date_from)::text = '' OR entry_date >= NULLIF(sqlc.arg(date_from)::text, '')::date)
@@ -53,7 +53,7 @@ LIMIT sqlc.arg(row_limit)::integer;
 -- name: CoordinatorJournalCount :one
 SELECT count(*)::bigint
 FROM coordinator_journal
-WHERE (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
+WHERE kind <> 'external_episode' AND (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
 	AND (NOT sqlc.arg(pinned_only)::boolean OR pinned = true)
 	AND (sqlc.arg(entry_date_filter)::text = '' OR entry_date = NULLIF(sqlc.arg(entry_date_filter)::text, '')::date)
 	AND (sqlc.arg(date_from)::text = '' OR entry_date >= NULLIF(sqlc.arg(date_from)::text, '')::date)
@@ -71,7 +71,7 @@ WHERE (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
 UPDATE coordinator_journal
 SET pinned = $2,
 	updated_at = now()
-WHERE id = $1
+WHERE id = $1 AND kind <> 'external_episode'
 RETURNING id,
 	to_char(entry_date, 'YYYY-MM-DD')::text AS entry_date,
 	kind, title, body_markdown, facts_json, refs_json,
@@ -83,7 +83,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE pinned = true AND confidentiality = 'public'
+WHERE pinned = true AND confidentiality = 'public' AND kind <> 'external_episode'
 ORDER BY entry_date DESC, created_at DESC, id DESC
 LIMIT $1;
 
@@ -93,7 +93,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE confidentiality = 'public'
+WHERE confidentiality = 'public' AND kind <> 'external_episode'
 	AND (author_role <> 'worker' OR pinned = true)
 ORDER BY entry_date DESC, created_at DESC, id DESC
 LIMIT $1;
@@ -105,7 +105,7 @@ SELECT id,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
 WHERE entry_date = sqlc.arg(entry_date)::text::date
-	AND confidentiality = 'public'
+	AND confidentiality = 'public' AND kind <> 'external_episode'
 ORDER BY created_at ASC, id ASC;
 
 -- name: CoordinatorJournalFactsMerges :many
@@ -252,7 +252,7 @@ SELECT id,
 	commit_sha, source_inputs_digest, blob_sha256, epistemic_class,
 	pinned, created_at
 FROM coordinator_journal
-WHERE id = $1
+WHERE id = $1 AND kind <> 'external_episode'
 	AND confidentiality = 'public';
 
 -- name: CoordinatorJournalGetWorkRunTaint :one
