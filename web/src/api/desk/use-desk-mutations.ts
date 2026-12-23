@@ -140,13 +140,14 @@ export function resolveReplyTaskId(
   return fallbackTaskId?.trim() ?? "";
 }
 
-function useThreadReplies({ liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
-  const sendReply = React.useCallback(async (item: DeskInboxItem, text: string, targetLetterId?: number) => {
-    if (!liveReady) {
+function useThreadReplies({ mode, liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
+  const sendReply = React.useCallback(async (item: DeskInboxItem, text: string, targetLetterId?: number): Promise<boolean> => {
+    if (mode === "demo") {
       setDemoItems((prev) => appendDemoThreadReply(prev, (x) => x.id === item.id, item.title, text, targetLetterId));
       toast.success(`Ответ добавлен в тред ${item.task}`);
-      return;
+      return true;
     }
+    if (!liveReady) return false;
     try {
       const replyToId = targetLetterId ?? item.liveRef?.letterId ?? 0;
       const res = await postActionMutation.mutateAsync({
@@ -162,18 +163,21 @@ function useThreadReplies({ liveReady, rev, snapshot, postActionMutation, invali
       });
       invalidateState(responseRev(res));
       toast.success(`Ответ сохранён в треде ${item.task}`);
+      return true;
     } catch (err) {
       reportActionError(err, invalidateAll, "Тред обновился на сервере",
         "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ в тред");
+      return false;
     }
-  }, [liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+  }, [mode, liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
 
-  const sendTaskReply = React.useCallback(async (task: DeskTaskItem, text: string, targetLetterId?: number) => {
-    if (!liveReady) {
+  const sendTaskReply = React.useCallback(async (task: DeskTaskItem, text: string, targetLetterId?: number): Promise<boolean> => {
+    if (mode === "demo") {
       setDemoItems((prev) => appendDemoThreadReply(prev, (x) => x.task === task.code, task.title, text, targetLetterId));
       toast.success(`Ответ добавлен в задачу ${task.code}`);
-      return;
+      return true;
     }
+    if (!liveReady) return false;
     try {
       const replyToId = targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0;
       const res = await postActionMutation.mutateAsync({
@@ -189,11 +193,13 @@ function useThreadReplies({ liveReady, rev, snapshot, postActionMutation, invali
       });
       invalidateState(responseRev(res));
       toast.success(`Ответ сохранён в задаче ${task.code}`);
+      return true;
     } catch (err) {
       reportActionError(err, invalidateAll, "Задача обновилась на сервере",
         "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ");
+      return false;
     }
-  }, [liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+  }, [mode, liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
   return { sendReply, sendTaskReply };
 }
 

@@ -18,10 +18,14 @@ import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import {
+  getLocale,
   getLocaleMetadata,
+  plural,
   type Locale,
   type MessageKey,
+  type PluralForms,
   SUPPORTED_LOCALES,
+  t as translate,
   useLocale,
   useT,
 } from "@/lib/i18n";
@@ -52,6 +56,40 @@ export function getNextSupportedLocale(current: Locale): Locale {
   const idx = SUPPORTED_LOCALES.findIndex((item) => item.code === current);
   const nextIdx = idx >= 0 ? (idx + 1) % SUPPORTED_LOCALES.length : 0;
   return SUPPORTED_LOCALES[nextIdx].code;
+}
+
+const ACTIVE_AGENT_RUNS_PLURAL_FORMS: Partial<Record<Locale, PluralForms>> = {
+  en: {
+    one: "{count} active agent run",
+    other: "{count} active agent runs",
+  },
+  de: {
+    one: "{count} aktiver Agentenlauf",
+    other: "{count} aktive Agentenläufe",
+  },
+  es: {
+    one: "{count} ejecución activa de agente",
+    other: "{count} ejecuciones activas de agentes",
+  },
+  fr: {
+    one: "{count} exécution d'agent active",
+    other: "{count} exécutions d'agents actives",
+  },
+  "pt-BR": {
+    one: "{count} execução ativa de agente",
+    other: "{count} execuções ativas de agentes",
+  },
+};
+
+export function formatActiveAgentRunsTooltip(
+  count: number,
+  locale: Locale = getLocale(),
+): string {
+  const forms = ACTIVE_AGENT_RUNS_PLURAL_FORMS[locale];
+  if (forms) {
+    return plural(count, forms, locale);
+  }
+  return translate("nav.chatActiveRunsTooltip", { count }, locale);
 }
 
 function DeskCommandsOverflowMenu({
@@ -187,9 +225,10 @@ function ChatOverlayButton({
   onClick: () => void;
 }) {
   const t = useT();
+  const [locale] = useLocale();
   const tooltipText =
     activeRunsCount > 0
-      ? `${t("nav.chatAgentTooltip")} · ${t("nav.chatActiveRunsTooltip", { count: activeRunsCount })}`
+      ? `${t("nav.chatAgentTooltip")} · ${formatActiveAgentRunsTooltip(activeRunsCount, locale)}`
       : t("nav.chatAgentTooltip");
   const liveVariant = hasError
     ? "danger"

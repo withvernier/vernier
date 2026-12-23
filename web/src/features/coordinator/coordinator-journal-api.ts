@@ -102,16 +102,45 @@ export function filterJournalEntries(
   });
 }
 
+function parseTimestampMs(raw?: string | null): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function resolveJournalEntryDayKey(entry: CoordinatorJournalEntry): string {
+  const explicit = entry.entry_date?.trim();
+  if (explicit) return explicit;
+  const parsedMs = parseTimestampMs(entry.created_at);
+  if (parsedMs !== null) {
+    return new Date(parsedMs).toISOString().slice(0, 10);
+  }
+  const rawPrefix = entry.created_at?.trim().slice(0, 10);
+  return rawPrefix || "";
+}
+
 export function groupJournalEntriesByDate(entries: CoordinatorJournalEntry[]): JournalDayGroup[] {
   const sorted = [...entries].sort((a, b) => {
-    const dateCmp = (b.entry_date || "").localeCompare(a.entry_date || "");
-    if (dateCmp !== 0) return dateCmp;
-    const createdCmp = (b.created_at || "").localeCompare(a.created_at || "");
-    return createdCmp !== 0 ? createdCmp : b.id - a.id;
+    const dayA = resolveJournalEntryDayKey(a);
+    const dayB = resolveJournalEntryDayKey(b);
+    if (dayA !== dayB) {
+      return dayB > dayA ? 1 : -1;
+    }
+    const aMs = parseTimestampMs(a.created_at);
+    const bMs = parseTimestampMs(b.created_at);
+    if (aMs !== null && bMs !== null) {
+      if (bMs !== aMs) return bMs - aMs;
+    } else if (aMs !== null || bMs !== null) {
+      return bMs !== null ? 1 : -1;
+    } else {
+      const createdCmp = (b.created_at || "").localeCompare(a.created_at || "");
+      if (createdCmp !== 0) return createdCmp;
+    }
+    return b.id - a.id;
   });
   const map = new Map<string, CoordinatorJournalEntry[]>();
   for (const entry of sorted) {
-    const day = (entry.entry_date || entry.created_at?.slice(0, 10) || "Без даты").trim();
+    const day = resolveJournalEntryDayKey(entry) || "Без даты";
     const bucket = map.get(day);
     if (bucket) bucket.push(entry);
     else map.set(day, [entry]);

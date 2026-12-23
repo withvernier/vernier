@@ -5,7 +5,7 @@ import { useGetOptimizationMetrics } from "@/api/generated/desk";
 import type { OptimizationMetricsResponse, RunnerEconomicsRow } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import type { ActivityWindowKey } from "@/lib/activity-timeline";
-import { useT } from "@/lib/i18n";
+import { getLocale, INTL_LOCALE_BY_CODE, type Locale, useLocale, useT } from "@/lib/i18n";
 
 const INERT_OPT_QUERY_CLIENT = new QueryClient({
   defaultOptions: {
@@ -140,10 +140,26 @@ export function aggregateAgentHealth(
   };
 }
 
-function formatUsdCost(value: number): string {
+const usdCurrencyFormatters = new Map<string, Intl.NumberFormat>();
+
+function getUsdCurrencyFormatter(locale: Locale): Intl.NumberFormat {
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? "en";
+  let formatter = usdCurrencyFormatters.get(intlTag);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(intlTag, {
+      style: "currency",
+      currency: "USD",
+    });
+    usdCurrencyFormatters.set(intlTag, formatter);
+  }
+  return formatter;
+}
+
+export function formatUsdCost(value: number, locale: Locale = getLocale()): string {
   if (!Number.isFinite(value) || value <= 0) return "-";
-  if (value < 0.01) return `<$0.01`;
-  return `$${value.toFixed(2)}`;
+  const formatter = getUsdCurrencyFormatter(locale);
+  if (value < 0.01) return `<${formatter.format(0.01)}`;
+  return formatter.format(value);
 }
 
 function CoverageBadge({
@@ -235,6 +251,7 @@ function AggregateSignalPills({ summary }: { summary: AgentHealthAggregate }) {
 
 function ProfileHealthRow({ row }: { row: RunnerEconomicsRow }) {
   const tr = useT();
+  const [locale] = useLocale();
   const total = row.dispatches_total || row.runs || 0;
   const covPct = Math.max(0, Math.min(100, Math.round(row.telemetry_coverage_pct || 0)));
   const contextRot = (row.rot_aborts || 0) + (row.auto_compactions || 0);
@@ -264,7 +281,7 @@ function ProfileHealthRow({ row }: { row: RunnerEconomicsRow }) {
         {row.telemetry_runs}/{total} · {covPct}%
       </td>
       <td className="py-2 px-2 text-right font-mono text-[11.5px] tabular-nums text-muted-foreground whitespace-nowrap">
-        {formatUsdCost(row.cost_per_completed_usd)}
+        {formatUsdCost(row.cost_per_completed_usd, locale)}
       </td>
       <td className="py-2 pl-3">
         {hasRowAnomaly ? (
