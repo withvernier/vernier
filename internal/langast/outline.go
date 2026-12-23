@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
@@ -142,21 +143,6 @@ func parseTolerant(lang Language, src []byte) (*gotreesitter.Tree, *gotreesitter
 	return tree, grammar, nil
 }
 
-func eachChild(n *gotreesitter.Node, fn func(*gotreesitter.Node)) {
-	if n == nil {
-		return
-	}
-	for i := range n.NamedChildCount() {
-		if ch := n.NamedChild(i); ch != nil {
-			fn(ch)
-		}
-	}
-}
-
-func newNodeSym(n *gotreesitter.Node, src []byte, name, qual, kind string, exported bool, anns []string) SymbolOutline {
-	return SymbolOutline{Name: name, Qualified: qual, Kind: kind, Exported: exported, Signature: compactNodeHeader(n, src), Annotations: anns, StartLine: int(n.StartPoint().Row) + 1, EndLine: int(n.EndPoint().Row) + 1}
-}
-
 func outlineGoFile(filePath string, src []byte, out *FileOutline) error {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filePath, src, parser.SkipObjectResolution)
@@ -167,8 +153,8 @@ func outlineGoFile(filePath string, src []byte, out *FileOutline) error {
 		out.Package = f.Name.Name
 	}
 	for _, imp := range f.Imports {
-		if imp != nil && imp.Path != nil {
-			out.Imports = append(out.Imports, strings.Trim(imp.Path.Value, `"`))
+		if path, err := strconv.Unquote(imp.Path.Value); err == nil {
+			out.Imports = append(out.Imports, path)
 		}
 	}
 	out.Imports = dedupeSortedStrings(out.Imports)
@@ -194,14 +180,25 @@ func outlineGoFile(filePath string, src []byte, out *FileOutline) error {
 					kind = "interface"
 				}
 				typeIdx[ts.Name.Name] = len(out.Symbols)
-				out.Symbols = append(out.Symbols, SymbolOutline{Name: ts.Name.Name, Qualified: ts.Name.Name, Kind: kind, Exported: ast.IsExported(ts.Name.Name), Signature: fmt.Sprintf("type %s %s", ts.Name.Name, kind), StartLine: fset.Position(ts.Pos()).Line, EndLine: fset.Position(ts.End()).Line})
+				out.Symbols = append(out.Symbols, SymbolOutline{
+					Name: ts.Name.Name, Qualified: ts.Name.Name, Kind: kind, Exported: ast.IsExported(ts.Name.Name),
+					Signature: fmt.Sprintf("type %s %s", ts.Name.Name, kind),
+					StartLine: fset.PositionFor(ts.Pos(), false).Line, EndLine: fset.PositionFor(ts.End(), false).Line,
+				})
 			}
 		case *ast.FuncDecl:
 			if d.Name == nil {
 				continue
 			}
-			sLine, eLine, recv := fset.Position(d.Pos()).Line, fset.Position(d.End()).Line, goReceiverTypeName(d.Recv)
-			sym := SymbolOutline{Name: d.Name.Name, Qualified: qualifyPrefix(recv, d.Name.Name), Kind: "func", Exported: ast.IsExported(d.Name.Name), Signature: extractHeaderSignature(src, sLine), StartLine: sLine, EndLine: eLine}
+			// Source navigation uses physical positions even after a //line directive.
+			start := fset.PositionFor(d.Pos(), false)
+			headerEnd := fset.PositionFor(d.Type.End(), false).Offset
+			recv := goReceiverTypeName(d.Recv)
+			sym := SymbolOutline{
+				Name: d.Name.Name, Qualified: qualifyPrefix(recv, d.Name.Name), Kind: "func", Exported: ast.IsExported(d.Name.Name),
+				Signature: compactOneLine(string(src[start.Offset:headerEnd]), 120),
+				StartLine: start.Line, EndLine: fset.PositionFor(d.End(), false).Line,
+			}
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				sym.Kind = "method"
 				methods = append(methods, sym)
@@ -291,21 +288,20 @@ func extractJavaModifiers(node *gotreesitter.Node, lang *gotreesitter.Language, 
 }
 
 func outlineTSRoot(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte, out *FileOutline) {
+	exports := tsLocalExports(root, lang, src)
 	eachChild(root, func(ch *gotreesitter.Node) {
 		switch ch.Type(lang) {
 		case "import_statement":
 			if s := strings.Trim(fieldText(ch, "source", lang, src), `"'`); s != "" {
 				out.Imports = append(out.Imports, s)
 			}
-		case "export_statement":
-			collectTSDecl(ch, lang, src, true, &out.Symbols)
 		default:
-			collectTSDecl(ch, lang, src, false, &out.Symbols)
+			collectTSDecl(ch, lang, src, false, exports, &out.Symbols)
 		}
 	})
 }
 
-func collectTSDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, exported bool, out *[]SymbolOutline) {
+func collectTSDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, exported bool, exports map[string]bool, out *[]SymbolOutline) {
 	if node == nil {
 		return
 	}
@@ -317,7 +313,7 @@ func collectTSDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []b
 				return
 			}
 			before := len(*out)
-			collectTSDecl(ch, lang, src, true, out)
+			collectTSDecl(ch, lang, src, true, exports, out)
 			if len(anns) > 0 && len(*out) > before {
 				(*out)[before].Annotations = append(slices.Clone(anns), (*out)[before].Annotations...)
 			}
@@ -326,7 +322,11 @@ func collectTSDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []b
 	}
 	if kind, ok := tsDeclKinds[t]; ok {
 		if name := fieldText(node, "name", lang, src); name != "" {
-			*out = append(*out, newNodeSym(node, src, name, name, kind, exported, nil))
+			sym := newNodeSym(node, src, name, name, kind, exported || exports[name], nil)
+			if kind == "func" {
+				sym.Signature = tsFunctionHeader(node, node, lang, src, "")
+			}
+			*out = append(*out, sym)
 		}
 		return
 	}
@@ -336,32 +336,22 @@ func collectTSDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		if name == "" {
 			return
 		}
-		sym := newNodeSym(node, src, name, name, "class", exported, collectTSDecorators(node, lang, src))
+		sym := newNodeSym(node, src, name, name, "class", exported || exports[name], collectTSDecorators(node, lang, src))
 		eachChild(node.ChildByFieldName("body", lang), func(m *gotreesitter.Node) {
-			if m.Type(lang) == "method_definition" {
-				if mName := fieldText(m, "name", lang, src); mName != "" {
-					sym.Children = append(sym.Children, newNodeSym(m, src, mName, name+"."+mName, "method", exported, collectTSDecorators(m, lang, src)))
-				}
+			if m.Type(lang) != "method_definition" {
+				return
+			}
+			if mName := fieldText(m, "name", lang, src); mName != "" {
+				access := firstChildTextByTypes(m, lang, src, "accessibility_modifier")
+				visible := sym.Exported && !strings.HasPrefix(mName, "#") && access != "private"
+				method := newNodeSym(m, src, mName, name+"."+mName, "method", visible, collectTSDecorators(m, lang, src))
+				method.Signature = tsFunctionHeader(m, m, lang, src, "")
+				sym.Children = append(sym.Children, method)
 			}
 		})
 		*out = append(*out, sym)
 	case "lexical_declaration", "variable_declaration":
-		eachChild(node, func(vd *gotreesitter.Node) {
-			if vd.Type(lang) != "variable_declarator" {
-				return
-			}
-			name := fieldText(vd, "name", lang, src)
-			if name == "" || strings.HasPrefix(name, "{") || strings.HasPrefix(name, "[") {
-				return
-			}
-			kind := "const"
-			if val := vd.ChildByFieldName("value", lang); val != nil {
-				if vt := val.Type(lang); vt == "arrow_function" || vt == "function_expression" || vt == "function" {
-					kind = "func"
-				}
-			}
-			*out = append(*out, newNodeSym(node, src, name, name, kind, exported, nil))
-		})
+		collectTSVariables(node, lang, src, exported, exports, out)
 	}
 }
 
@@ -486,92 +476,4 @@ func outlineRustRoot(root *gotreesitter.Node, lang *gotreesitter.Language, src [
 			}
 		}
 	})
-}
-
-func collectNestedFuncs(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix, funcType string, nameTypes []string, out *[]SymbolOutline) {
-	eachChild(node, func(ch *gotreesitter.Node) {
-		if ch.Type(lang) == funcType {
-			if name := cmp.Or(fieldText(ch, "name", lang, src), firstChildTextByTypes(ch, lang, src, nameTypes...)); name != "" {
-				hdr := compactNodeHeader(ch, src)
-				*out = append(*out, newNodeSym(ch, src, name, qualifyPrefix(prefix, name), "method", !strings.HasPrefix(name, "_") && !strings.Contains(hdr, "private "), nil))
-			}
-			return
-		}
-		collectNestedFuncs(ch, lang, src, prefix, funcType, nameTypes, out)
-	})
-}
-
-func compactNodeHeader(node *gotreesitter.Node, src []byte) string {
-	text := node.Text(src)
-	if bIdx := strings.IndexByte(text, '{'); bIdx >= 0 {
-		text = text[:bIdx]
-	} else if nl := strings.IndexByte(text, '\n'); nl >= 0 {
-		text = text[:nl]
-	}
-	var kept []string
-	for _, ln := range strings.Split(text, "\n") {
-		if tr := strings.TrimSpace(ln); tr != "" && !strings.HasPrefix(tr, "@") && !strings.HasPrefix(tr, "#[") {
-			kept = append(kept, tr)
-		}
-	}
-	return compactOneLine(strings.Join(kept, " "), 120)
-}
-
-func extractHeaderSignature(src []byte, startLine int) string {
-	lines := bytes.Split(src, []byte{'\n'})
-	if startLine < 1 || startLine > len(lines) {
-		return ""
-	}
-	ln, _, _ := strings.Cut(string(lines[startLine-1]), "{")
-	return compactOneLine(ln, 120)
-}
-
-func compactOneLine(s string, maxLen int) string {
-	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-	if maxLen > 3 && len(s) > maxLen {
-		return s[:maxLen-3] + "..."
-	}
-	return s
-}
-
-func collectDistinctAnnotations(syms []SymbolOutline) []string {
-	var out []string
-	var walk func([]SymbolOutline)
-	walk = func(list []SymbolOutline) {
-		for _, s := range list {
-			for _, a := range s.Annotations {
-				short, _, _ := strings.Cut(a, "(")
-				out = append(out, short)
-			}
-			walk(s.Children)
-		}
-	}
-	walk(syms)
-	return dedupeSortedStrings(out)
-}
-
-func dedupeSortedStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	cp := slices.Clone(in)
-	slices.Sort(cp)
-	return slices.Compact(cp)
-}
-
-func lineSnippet(src []byte, line int) string {
-	lines := bytes.Split(src, []byte{'\n'})
-	if line < 1 || line > len(lines) {
-		return ""
-	}
-	return compactOneLine(string(lines[line-1]), 140)
-}
-
-func sortedKeys[K ~string | ~int, V any](m map[K]V) []K {
-	out := make([]K, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
 }

@@ -84,21 +84,18 @@ func goReceiverTypeName(recv *ast.FieldList) string {
 	if recv == nil || len(recv.List) == 0 {
 		return ""
 	}
-	expr := recv.List[0].Type
+	expr := ast.Unparen(recv.List[0].Type)
 	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
+		expr = ast.Unparen(star.X)
 	}
 	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
 	case *ast.IndexExpr:
-		if id, ok := t.X.(*ast.Ident); ok {
-			return id.Name
-		}
+		expr = t.X
 	case *ast.IndexListExpr:
-		if id, ok := t.X.(*ast.Ident); ok {
-			return id.Name
-		}
+		expr = t.X
+	}
+	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		return id.Name
 	}
 	return ""
 }
@@ -187,15 +184,91 @@ func collectTSSymbols(node *gotreesitter.Node, lang *gotreesitter.Language, src 
 		return
 	case "variable_declarator":
 		if prefix == "" {
-			name := fieldText(node, "name", lang, src)
-			if name != "" && !strings.HasPrefix(name, "{") && !strings.HasPrefix(name, "[") {
-				recordSymbol(out, "", name)
-			}
+			eachTSBinding(node.ChildByFieldName("name", lang), lang, func(id *gotreesitter.Node) {
+				recordSymbol(out, "", id.Text(src))
+			})
 		}
 		return
 	}
 	for i := 0; i < node.NamedChildCount(); i++ {
 		collectTSSymbols(node.NamedChild(i), lang, src, prefix, out)
+	}
+}
+
+// eachTSBinding visits local names in a binding pattern, excluding property keys,
+// type annotations and default value expressions.
+func eachTSBinding(pattern *gotreesitter.Node, lang *gotreesitter.Language, visit func(*gotreesitter.Node)) {
+	if pattern == nil {
+		return
+	}
+	switch pattern.Type(lang) {
+	case "identifier", "shorthand_property_identifier_pattern":
+		visit(pattern)
+	case "object_pattern", "array_pattern", "rest_pattern", "formal_parameters":
+		eachChild(pattern, func(child *gotreesitter.Node) {
+			eachTSBinding(child, lang, visit)
+		})
+	case "pair_pattern":
+		eachTSBinding(pattern.ChildByFieldName("value", lang), lang, visit)
+	case "assignment_pattern", "object_assignment_pattern":
+		eachTSBinding(pattern.ChildByFieldName("left", lang), lang, visit)
+	case "required_parameter", "optional_parameter":
+		eachTSBinding(pattern.ChildByFieldName("pattern", lang), lang, visit)
+	}
+}
+
+// tsFunctionValue returns the function assigned to a declarator, including
+// parenthesized expressions. The function node determines the header boundary.
+func tsFunctionValue(decl *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	value := decl.ChildByFieldName("value", lang)
+	for value != nil && value.Type(lang) == "parenthesized_expression" {
+		var inner *gotreesitter.Node
+		for i := range value.NamedChildCount() {
+			if child := value.NamedChild(i); child != nil && child.Type(lang) != "comment" {
+				inner = child
+				break
+			}
+		}
+		value = inner
+	}
+	if value != nil {
+		switch value.Type(lang) {
+		case "arrow_function", "function_expression", "function", "generator_function":
+			return value
+		}
+	}
+	return nil
+}
+
+// Visit bindings that can shadow a global test function. Scan declarations
+// before calls in the same scope so a hoisted function is seen in either order.
+func eachTSLocalFunction(node *gotreesitter.Node, lang *gotreesitter.Language, visit func(*gotreesitter.Node)) {
+	switch node.Type(lang) {
+	case "program", "statement_block":
+		eachChild(node, func(decl *gotreesitter.Node) {
+			if decl.Type(lang) == "export_statement" {
+				decl = decl.ChildByFieldName("declaration", lang)
+				if decl == nil {
+					return
+				}
+			}
+			switch decl.Type(lang) {
+			case "function_declaration", "generator_function_declaration":
+				eachTSBinding(decl.ChildByFieldName("name", lang), lang, visit)
+			case "lexical_declaration", "variable_declaration":
+				eachChild(decl, func(v *gotreesitter.Node) {
+					if tsFunctionValue(v, lang) != nil {
+						eachTSBinding(v.ChildByFieldName("name", lang), lang, visit)
+					}
+				})
+			}
+		})
+	case "function_declaration", "generator_function_declaration", "function_expression", "generator_function", "arrow_function", "method_definition":
+		eachTSBinding(node.ChildByFieldName("parameters", lang), lang, visit)
+		eachTSBinding(node.ChildByFieldName("parameter", lang), lang, visit)
+		if node.Type(lang) == "function_expression" || node.Type(lang) == "generator_function" {
+			eachTSBinding(node.ChildByFieldName("name", lang), lang, visit)
+		}
 	}
 }
 
