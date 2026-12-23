@@ -10,6 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	mdast "github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
 	"vernier/internal/langast"
 )
 
@@ -420,12 +423,48 @@ func isGoTestNameToken(tok string) bool {
 	return false
 }
 
-func isInvariantBoundaryHeading(line string) bool {
-	return strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "### ")
+type specMarkdownSource struct {
+	bytes  []byte
+	starts []int
+}
+
+func parseSpecMarkdown(body string) (mdast.Node, specMarkdownSource) {
+	norm := strings.TrimSuffix(strings.ReplaceAll(body, "\r\n", "\n"), "\r")
+	src := specMarkdownSource{bytes: []byte(norm), starts: []int{0}}
+	for i := 0; i < len(norm); i++ {
+		if norm[i] == '\n' {
+			src.starts = append(src.starts, i+1)
+		}
+	}
+	return markdownASTParser.Parse(text.NewReader(src.bytes)), src
+}
+
+func (s specMarkdownSource) heading(node *mdast.Heading) markdownHeadingAST {
+	return buildHeadingAST(s.bytes, s.starts, node)
+}
+
+func (s specMarkdownSource) line(seg text.Segment) indexedLine {
+	return indexedLine{
+		lineNo: lineIndexAtOffset(s.starts, seg.Start) + 1,
+		text:   strings.TrimSpace(string(seg.Value(s.bytes))),
+	}
+}
+
+// Only the opening paragraph of a direct list item can declare a directive.
+// Goldmark represents tight-list paragraphs as TextBlock nodes.
+func listItemParagraph(item mdast.Node) mdast.Node {
+	n := item.FirstChild()
+	switch n.(type) {
+	case *mdast.Paragraph, *mdast.TextBlock:
+		if n.Lines().Len() > 0 {
+			return n
+		}
+	}
+	return nil
 }
 
 func cutInvariantDirective(line, key string) (string, bool) {
-	for _, prefix := range []string{"- " + key + ":", "- **" + key + "**:", "- **" + key + ":**"} {
+	for _, prefix := range []string{key + ":", "**" + key + "**:", "**" + key + ":**"} {
 		if rest, ok := strings.CutPrefix(line, prefix); ok {
 			return strings.TrimSpace(rest), true
 		}
@@ -433,6 +472,7 @@ func cutInvariantDirective(line, key string) (string, bool) {
 	return "", false
 }
 
+// fenceTracker is used by the standalone EARS linter and drift helpers.
 type fenceTracker struct {
 	inFence  bool
 	fenceCh  byte
