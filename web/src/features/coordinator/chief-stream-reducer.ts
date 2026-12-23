@@ -1,20 +1,11 @@
 export const CHIEF_STREAM_EVENT_TYPES = [
-  "connected",
-  "turn_start",
-  "step",
-  "text_delta",
-  "usage",
-  "turn_end",
+  "connected", "turn_start", "step", "text_delta", "usage", "turn_end",
 ] as const;
 
 export type ChiefStreamEventType = (typeof CHIEF_STREAM_EVENT_TYPES)[number];
 
 export type ChiefStreamStepKind =
-  | "thinking"
-  | "tool_start"
-  | "tool_end"
-  | "progress"
-  | "cards_generating";
+  | "thinking" | "tool_start" | "tool_end" | "progress" | "cards_generating";
 
 export interface ChiefStreamEvent {
   type: ChiefStreamEventType;
@@ -24,6 +15,9 @@ export interface ChiefStreamEvent {
   profile_id?: string;
   kind?: ChiefStreamStepKind;
   tool_name?: string;
+  tool_use_id?: string;
+  call_id?: string;
+  id?: string;
   summary?: string;
   delta?: string;
   is_error?: boolean;
@@ -37,17 +31,13 @@ export interface ChiefStreamEvent {
 }
 
 export type ChiefLivePhase =
-  | "thinking"
-  | "tools"
-  | "streaming"
-  | "cards_generating"
-  | "cancelling"
-  | "done";
+  | "thinking" | "tools" | "streaming" | "cards_generating" | "cancelling" | "done";
 
 export interface ChiefLiveStep {
   id: string;
   kind: "thinking" | "tool" | "progress" | "cards_generating";
   status: "running" | "done" | "error";
+  callId?: string;
   toolName?: string;
   summary: string;
   rawText?: string;
@@ -87,11 +77,7 @@ export interface ChiefStreamReducerState {
 
 const VALID_EVENT_TYPES = new Set<string>(CHIEF_STREAM_EVENT_TYPES);
 const VALID_STEP_KINDS = new Set<string>([
-  "thinking",
-  "tool_start",
-  "tool_end",
-  "progress",
-  "cards_generating",
+  "thinking", "tool_start", "tool_end", "progress", "cards_generating",
 ]);
 
 function parseTsOrNow(iso: string | undefined, fallbackMs: number): number {
@@ -100,21 +86,77 @@ function parseTsOrNow(iso: string | undefined, fallbackMs: number): number {
   return Number.isFinite(parsed) ? parsed : fallbackMs;
 }
 
-function normalizeFinishedStatus(
-  raw?: string,
-): "completed" | "failed" | "cancelled" {
+function normalizeFinishedStatus(raw?: string): "completed" | "failed" | "cancelled" {
   const value = (raw || "").trim().toLowerCase();
   if (value === "cancelled" || value === "canceled") return "cancelled";
-  if (value === "failed" || value === "timed_out" || value === "error") {
-    return "failed";
-  }
+  if (value === "failed" || value === "timed_out" || value === "error") return "failed";
   return "completed";
 }
 
-function closeRunningThinkingSteps(
-  steps: ChiefLiveStep[],
-  endedAt?: string,
-): ChiefLiveStep[] {
+function mergeReplayedDelta(existing: string, delta: string, isReplaying: boolean): string {
+  if (!isReplaying || !existing || !delta) return `${existing}${delta}`;
+  if (delta.startsWith(existing)) return delta;
+  const maxOverlap = Math.min(existing.length, delta.length);
+  for (
+    let idx = existing.indexOf(delta[0], existing.length - maxOverlap);
+    idx !== -1;
+    idx = existing.indexOf(delta[0], idx + 1)
+  ) {
+    if (delta.startsWith(existing.slice(idx))) {
+      return `${existing}${delta.slice(existing.length - idx)}`;
+    }
+  }
+  return `${existing}${delta}`;
+}
+
+function deriveActivePhase(
+  steps: ReadonlyArray<ChiefLiveStep>,
+  streamedText: string,
+): Exclude<ChiefLivePhase, "cancelling" | "done"> {
+  if (steps.some((s) => s.kind === "cards_generating" && s.status === "running")) {
+    return "cards_generating";
+  }
+  if (steps.some((s) => s.kind === "tool" && s.status === "running")) return "tools";
+  return streamedText.length > 0 ? "streaming" : "thinking";
+}
+
+function resolveLivePhase(
+  phase: ChiefLivePhase,
+  steps: ReadonlyArray<ChiefLiveStep>,
+  streamedText: string,
+): ChiefLivePhase {
+  return phase === "cancelling" ? "cancelling" : deriveActivePhase(steps, streamedText);
+}
+
+function resolveToolCallId(ev: ChiefStreamEvent): string {
+  for (const raw of [ev.tool_use_id, ev.call_id, ev.id]) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+function findMatchingRunningToolIndex(
+  steps: ReadonlyArray<ChiefLiveStep>,
+  callId: string,
+  toolName: string,
+): number {
+  let matchIdx = -1;
+  for (let i = 0; i < steps.length; i += 1) {
+    const item = steps[i];
+    if (item.kind !== "tool" || item.status !== "running") continue;
+    if (callId) {
+      if (item.callId === callId) return i;
+      continue;
+    }
+    if (toolName && item.toolName !== toolName) continue;
+    if (matchIdx >= 0) return -1;
+    matchIdx = i;
+  }
+  return matchIdx;
+}
+
+function closeRunningThinkingSteps(steps: ChiefLiveStep[], endedAt?: string): ChiefLiveStep[] {
   let changed = false;
   const next = steps.map((step) => {
     if (step.kind === "thinking" && step.status === "running") {
@@ -126,11 +168,7 @@ function closeRunningThinkingSteps(
   return changed ? next : steps;
 }
 
-function createTurnRecord(
-  turnId: number,
-  ev: ChiefStreamEvent,
-  nowMs: number,
-): ChiefLiveTurnState {
+function createTurnRecord(turnId: number, ev: ChiefStreamEvent, nowMs: number): ChiefLiveTurnState {
   return {
     turnId,
     sessionId: ev.session_id,
@@ -160,10 +198,7 @@ function reduceThinkingStep(
   if (last && last.kind === "thinking" && last.status === "running") {
     let nextRaw = last.rawText ?? last.summary;
     if (delta) {
-      nextRaw =
-        isReplaying && nextRaw && delta.startsWith(nextRaw)
-          ? delta
-          : `${nextRaw}${delta}`;
+      nextRaw = mergeReplayedDelta(nextRaw, delta, isReplaying);
     } else if (incomingSummary) {
       nextRaw = incomingSummary;
     }
@@ -186,34 +221,16 @@ function reduceThinkingStep(
     });
   }
 
-  const nextPhase: ChiefLivePhase =
-    turn.phase === "cancelling" || turn.phase === "cards_generating"
-      ? turn.phase
-      : turn.streamedText
-        ? "streaming"
-        : "thinking";
-  return { ...turn, steps, phase: nextPhase };
+  return { ...turn, steps, phase: resolveLivePhase(turn.phase, steps, turn.streamedText) };
 }
 
-function reduceToolEndStep(
-  turn: ChiefLiveTurnState,
-  ev: ChiefStreamEvent,
-  seq: number,
-): ChiefLiveTurnState {
+function reduceToolEndStep(turn: ChiefLiveTurnState, ev: ChiefStreamEvent, seq: number): ChiefLiveTurnState {
   const steps = [...turn.steps];
+  const callId = resolveToolCallId(ev);
   const toolName = (ev.tool_name ?? "").trim();
   const summary = (ev.summary ?? "").trim();
   const nextStatus: "done" | "error" = ev.is_error ? "error" : "done";
-
-  let matchIdx = -1;
-  for (let i = steps.length - 1; i >= 0; i -= 1) {
-    const item = steps[i];
-    if (item.kind !== "tool" || item.status !== "running") continue;
-    if (!toolName || item.toolName === toolName) {
-      matchIdx = i;
-      break;
-    }
-  }
+  const matchIdx = findMatchingRunningToolIndex(steps, callId, toolName);
 
   if (matchIdx >= 0) {
     const prev = steps[matchIdx];
@@ -228,6 +245,7 @@ function reduceToolEndStep(
       id: `tool-${seq || steps.length + 1}`,
       kind: "tool",
       status: nextStatus,
+      ...(callId ? { callId } : {}),
       toolName: toolName || undefined,
       summary: summary || toolName,
       startedAt: ev.ts,
@@ -236,16 +254,7 @@ function reduceToolEndStep(
     });
   }
 
-  const hasRunningTool = steps.some(
-    (item) => item.kind === "tool" && item.status === "running",
-  );
-  const nextPhase =
-    turn.phase === "tools" && !hasRunningTool
-      ? turn.streamedText
-        ? "streaming"
-        : "thinking"
-      : turn.phase;
-  return { ...turn, steps, phase: nextPhase };
+  return { ...turn, steps, phase: resolveLivePhase(turn.phase, steps, turn.streamedText) };
 }
 
 function reduceStepEvent(
@@ -258,21 +267,22 @@ function reduceStepEvent(
   if (ev.kind === "tool_end") return reduceToolEndStep(turn, ev, seq);
   if (ev.kind === "tool_start") {
     const closed = closeRunningThinkingSteps(turn.steps, ev.ts);
+    const callId = resolveToolCallId(ev);
     const toolName = (ev.tool_name ?? "").trim();
-    const nextStep: ChiefLiveStep = {
-      id: `tool-${seq || closed.length + 1}`,
-      kind: "tool",
-      status: "running",
-      toolName: toolName || undefined,
-      summary: (ev.summary ?? "").trim() || toolName,
-      startedAt: ev.ts,
-      seq,
-    };
-    return {
-      ...turn,
-      steps: [...closed, nextStep],
-      phase: turn.phase === "cancelling" ? "cancelling" : "tools",
-    };
+    const nextSteps: ChiefLiveStep[] = [
+      ...closed,
+      {
+        id: `tool-${seq || closed.length + 1}`,
+        kind: "tool",
+        status: "running",
+        ...(callId ? { callId } : {}),
+        toolName: toolName || undefined,
+        summary: (ev.summary ?? "").trim() || toolName,
+        startedAt: ev.ts,
+        seq,
+      },
+    ];
+    return { ...turn, steps: nextSteps, phase: resolveLivePhase(turn.phase, nextSteps, turn.streamedText) };
   }
   if (ev.kind === "cards_generating") {
     const steps = [...closeRunningThinkingSteps(turn.steps, ev.ts)];
@@ -295,11 +305,7 @@ function reduceStepEvent(
         seq,
       });
     }
-    return {
-      ...turn,
-      steps,
-      phase: turn.phase === "cancelling" ? "cancelling" : "cards_generating",
-    };
+    return { ...turn, steps, phase: resolveLivePhase(turn.phase, steps, turn.streamedText) };
   }
   if (ev.kind === "progress") {
     const summary = (ev.summary ?? "").trim();
@@ -348,6 +354,9 @@ export function parseChiefStreamEvent(
         : (fallbackType ?? "").trim();
     if (!VALID_EVENT_TYPES.has(rawType)) return null;
     const rawKind = typeof p.kind === "string" ? p.kind.trim() : "";
+    const toolUseId = typeof p.tool_use_id === "string" ? p.tool_use_id.trim() : "";
+    const callId = typeof p.call_id === "string" ? p.call_id.trim() : "";
+    const eventId = typeof p.id === "string" ? p.id.trim() : "";
     return {
       type: rawType as ChiefStreamEventType,
       seq: typeof p.seq === "number" ? p.seq : undefined,
@@ -356,6 +365,9 @@ export function parseChiefStreamEvent(
       profile_id: typeof p.profile_id === "string" ? p.profile_id : undefined,
       kind: VALID_STEP_KINDS.has(rawKind) ? (rawKind as ChiefStreamStepKind) : undefined,
       tool_name: typeof p.tool_name === "string" ? p.tool_name : undefined,
+      ...(toolUseId ? { tool_use_id: toolUseId } : {}),
+      ...(callId ? { call_id: callId } : {}),
+      ...(eventId ? { id: eventId } : {}),
       summary: typeof p.summary === "string" ? p.summary : undefined,
       delta: typeof p.delta === "string" ? p.delta : undefined,
       is_error: typeof p.is_error === "boolean" ? p.is_error : undefined,
@@ -373,13 +385,7 @@ export function parseChiefStreamEvent(
 }
 
 export function createInitialChiefStreamState(): ChiefStreamReducerState {
-  return {
-    connected: false,
-    activeTurnId: null,
-    replayingTurnId: null,
-    turns: {},
-    lastSeqByTurn: {},
-  };
+  return { connected: false, activeTurnId: null, replayingTurnId: null, turns: {}, lastSeqByTurn: {} };
 }
 
 export function reduceChiefStreamState(
@@ -388,32 +394,34 @@ export function reduceChiefStreamState(
   nowMs = Date.now(),
 ): ChiefStreamReducerState {
   if (ev.type === "connected") {
-    const serverTurnId =
-      typeof ev.turn_id === "number" && ev.turn_id > 0 ? ev.turn_id : null;
+    const serverTurnId = typeof ev.turn_id === "number" && ev.turn_id > 0 ? ev.turn_id : null;
+    const liveTurnId = serverTurnId !== null && state.turns[serverTurnId]?.phase === "done" ? null : serverTurnId;
     return {
       ...state,
       connected: true,
-      activeTurnId: serverTurnId ?? state.activeTurnId,
-      replayingTurnId:
-        serverTurnId !== null && Boolean(state.turns[serverTurnId])
-          ? serverTurnId
-          : null,
+      activeTurnId: liveTurnId,
+      replayingTurnId: liveTurnId !== null && Boolean(state.turns[liveTurnId]) ? liveTurnId : null,
     };
   }
 
-  const turnId =
-    typeof ev.turn_id === "number" && ev.turn_id > 0
-      ? ev.turn_id
-      : (state.activeTurnId ?? 0);
+  const turnId = typeof ev.turn_id === "number" && ev.turn_id > 0 ? ev.turn_id : (state.activeTurnId ?? 0);
   if (turnId <= 0) return state;
 
   const seq = typeof ev.seq === "number" && ev.seq > 0 ? ev.seq : 0;
-  if (seq > 0 && seq <= (state.lastSeqByTurn[turnId] ?? 0)) return state;
+  const prevSeq = state.lastSeqByTurn[turnId] ?? 0;
+  const isReplaying = state.replayingTurnId === turnId;
+  if (seq > 0 && seq <= prevSeq) {
+    return seq === prevSeq && isReplaying ? { ...state, replayingTurnId: null } : state;
+  }
+
+  const prevTurn = state.turns[turnId];
+  if (prevTurn?.phase === "done" && ev.type !== "turn_end" && ev.type !== "usage") {
+    return isReplaying ? { ...state, replayingTurnId: null } : state;
+  }
 
   const nextLastSeqByTurn =
     seq > 0 ? { ...state.lastSeqByTurn, [turnId]: seq } : state.lastSeqByTurn;
-  const isReplaying = state.replayingTurnId === turnId;
-  const existing = state.turns[turnId] ?? createTurnRecord(turnId, ev, nowMs);
+  const existing = prevTurn ?? createTurnRecord(turnId, ev, nowMs);
   let nextTurn: ChiefLiveTurnState = {
     ...existing,
     sessionId: ev.session_id || existing.sessionId,
@@ -430,15 +438,13 @@ export function reduceChiefStreamState(
     if (nextTurn.phase !== "done") nextActiveTurnId = turnId;
   } else if (ev.type === "text_delta" && ev.delta) {
     const closed = closeRunningThinkingSteps(nextTurn.steps, ev.ts);
-    const streamedText =
-      isReplaying && nextTurn.streamedText && ev.delta.startsWith(nextTurn.streamedText)
-        ? ev.delta
-        : `${nextTurn.streamedText}${ev.delta}`;
-    const phase: ChiefLivePhase =
-      nextTurn.phase === "cancelling" || nextTurn.phase === "cards_generating"
-        ? nextTurn.phase
-        : "streaming";
-    nextTurn = { ...nextTurn, steps: closed, streamedText, phase };
+    const streamedText = mergeReplayedDelta(nextTurn.streamedText, ev.delta, isReplaying);
+    nextTurn = {
+      ...nextTurn,
+      steps: closed,
+      streamedText,
+      phase: resolveLivePhase(nextTurn.phase, closed, streamedText),
+    };
     nextActiveTurnId = turnId;
   } else if (ev.type === "usage") {
     nextTurn = {
@@ -497,21 +503,7 @@ export function clearTurnCancelling(
   const existing = state.turns[targetId];
   if (!existing || existing.phase !== "cancelling") return state;
 
-  let restoredPhase: ChiefLivePhase = "thinking";
-  if (
-    existing.steps.some(
-      (s) => s.kind === "cards_generating" && s.status === "running",
-    )
-  ) {
-    restoredPhase = "cards_generating";
-  } else if (
-    existing.steps.some((s) => s.kind === "tool" && s.status === "running")
-  ) {
-    restoredPhase = "tools";
-  } else if (existing.streamedText.length > 0) {
-    restoredPhase = "streaming";
-  }
-
+  const restoredPhase = deriveActivePhase(existing.steps, existing.streamedText);
   return {
     ...state,
     turns: { ...state.turns, [targetId]: { ...existing, phase: restoredPhase } },
@@ -525,6 +517,7 @@ export function reconcileSettledTurns(
   let changed = false;
   let nextTurns = state.turns;
   let nextActiveId = state.activeTurnId;
+  let nextReplayingId = state.replayingTurnId;
 
   for (const item of settledTurns) {
     if (!item || item.id <= 0 || item.status === "running") continue;
@@ -543,9 +536,15 @@ export function reconcileSettledTurns(
       ),
     };
     if (nextActiveId === item.id) nextActiveId = null;
+    if (nextReplayingId === item.id) nextReplayingId = null;
   }
 
   return changed
-    ? { ...state, turns: nextTurns, activeTurnId: nextActiveId }
+    ? {
+        ...state,
+        turns: nextTurns,
+        activeTurnId: nextActiveId,
+        replayingTurnId: nextReplayingId,
+      }
     : state;
 }
