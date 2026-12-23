@@ -1,9 +1,14 @@
 import type { Nodes, Root, Table } from "mdast";
+import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { SKIP, visit } from "unist-util-visit";
 
-const markdownParser = unified().use(remarkParse).use(remarkGfm);
+const markdownParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkFrontmatter, ["yaml"]);
 const YAML_MAPPING_KEY_RE =
   /^(?:[\p{L}_][\p{L}\p{N}_.-]*|"(?:[^"\\]|\\.)+"|'(?:[^']|'')+'):(?:[ \t]*(.*))$/u;
 
@@ -141,42 +146,12 @@ function quoteFootnoteScopePrefix(
   return prefix;
 }
 
-function walkMdast(
-  node: Nodes,
-  visit: (current: Nodes) => boolean | undefined,
-): void {
-  if (visit(node) === false) return;
-  if ("children" in node && Array.isArray(node.children)) {
-    for (const child of node.children as Nodes[]) walkMdast(child, visit);
-  }
-}
-
-/** Strips a leading YAML frontmatter block (with optional UTF-8 BOM) when present. */
-export function stripLeadingYamlFrontmatter(content: string): string {
-  const source = content.startsWith("\uFEFF") ? content.slice(1) : content;
-  const openMatch = /^---[ \t]*\n/.exec(source);
-  if (!openMatch) return content;
-
-  let cursor = openMatch[0].length;
+function hasValidYamlFrontmatterBody(rawYaml: string): boolean {
   let hasMappingKey = false;
   let expectingBlockValue = false;
-  while (cursor < source.length) {
-    const nlIndex = source.indexOf("\n", cursor);
-    const line = source.slice(cursor, nlIndex === -1 ? source.length : nlIndex);
-    const nextCursor = nlIndex === -1 ? source.length : nlIndex + 1;
-
-    if (/^---[ \t]*$/.test(line)) {
-      if (!hasMappingKey) return content;
-      let restStart = nextCursor;
-      while (restStart < source.length && source[restStart] === "\n") {
-        restStart += 1;
-      }
-      return source.slice(restStart);
-    }
-    if (/^[ \t]*$/.test(line) || /^[ \t]*#/.test(line)) {
-      cursor = nextCursor;
-      continue;
-    }
+  for (const rawLine of rawYaml.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (/^[ \t]*$/.test(line) || /^[ \t]*#/.test(line)) continue;
     const keyMatch = YAML_MAPPING_KEY_RE.exec(line);
     if (keyMatch) {
       const valuePart = (keyMatch[1] ?? "").trim();
@@ -186,19 +161,43 @@ export function stripLeadingYamlFrontmatter(content: string): string {
         valuePart.startsWith("#") ||
         valuePart === "|" ||
         valuePart === ">";
-      cursor = nextCursor;
       continue;
     }
     if (
       hasMappingKey &&
       (/^[ \t]+\S/.test(line) || (expectingBlockValue && /^-[ \t]+/.test(line)))
     ) {
-      cursor = nextCursor;
       continue;
     }
+    return false;
+  }
+  return hasMappingKey;
+}
+
+/** Strips a leading YAML frontmatter block (with optional UTF-8 BOM) via remark-frontmatter AST. */
+export function stripLeadingYamlFrontmatter(content: string): string {
+  const source = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  if (!/^---[ \t]*\r?\n/.test(source)) return content;
+
+  const tree = markdownParser.parse(source) as Root;
+  const first = tree.children[0];
+  if (
+    !first ||
+    first.type !== "yaml" ||
+    typeof first.position?.end?.offset !== "number"
+  ) {
     return content;
   }
-  return content;
+  if (!hasValidYamlFrontmatterBody(first.value)) return content;
+
+  let restStart = first.position.end.offset;
+  while (
+    restStart < source.length &&
+    (source[restStart] === "\r" || source[restStart] === "\n")
+  ) {
+    restStart += 1;
+  }
+  return source.slice(restStart);
 }
 
 /**
@@ -211,13 +210,13 @@ export function isolateMarkdownReferences(body: string): string {
   const footnoteIds = new Set<string>();
   let hasReferenceSyntax = false;
 
-  walkMdast(tree, (node) => {
+  visit(tree, (node) => {
     if (node.type === "definition") {
       hasReferenceSyntax = true;
       if (!defs.has(node.identifier)) {
         defs.set(node.identifier, { url: node.url, title: node.title ?? null });
       }
-      return false;
+      return SKIP;
     }
     if (node.type === "linkReference" || node.type === "imageReference") {
       hasReferenceSyntax = true;
@@ -236,13 +235,13 @@ export function isolateMarkdownReferences(body: string): string {
     footnoteIds.size > 0 ? quoteFootnoteScopePrefix(body, footnoteIds) : "";
   const edits: Array<{ start: number; end: number; text: string }> = [];
 
-  walkMdast(tree, (node) => {
+  visit(tree, (node) => {
     const start = node.position?.start?.offset;
     const end = node.position?.end?.offset;
     if (typeof start !== "number" || typeof end !== "number") return undefined;
     if (node.type === "definition") {
       edits.push({ start, end, text: "" });
-      return false;
+      return SKIP;
     }
     if (node.type === "linkReference" || node.type === "imageReference") {
       const def = defs.get(node.identifier);
@@ -258,7 +257,7 @@ export function isolateMarkdownReferences(body: string): string {
       }
     } else if (node.type === "footnoteReference") {
       edits.push({ start, end, text: `[^${fnPrefix}${node.identifier}]` });
-      return false;
+      return SKIP;
     } else if (node.type === "footnoteDefinition") {
       const closeBracket = body.indexOf("]:", start);
       if (closeBracket !== -1 && closeBracket < end) {
