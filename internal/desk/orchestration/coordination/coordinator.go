@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -296,26 +295,7 @@ func shouldCoordinatorReact(kind string) bool {
 }
 
 func (c *Engine) runEventLoop(ctx context.Context, evCh <-chan StreamEvent) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-evCh:
-			if !ok {
-				return
-			}
-			if !shouldCoordinatorReact(ev.Kind) {
-				continue
-			}
-			latest := drainReactEvents(evCh, ev)
-			rCtx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
-			_, err := c.Refresh(rCtx, latest.Kind, latest.Rev)
-			cancel()
-			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("coordinator refresh error (%s rev=%d): %v", latest.Kind, latest.Rev, err)
-			}
-		}
-	}
+	runFleetRefreshLoop(ctx, evCh, c.Refresh)
 }
 
 func drainReactEvents(evCh <-chan StreamEvent, initial StreamEvent) StreamEvent {
@@ -346,6 +326,12 @@ func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (Coor
 	if c.app.DB == nil {
 		return CoordinatorStatusResponse{}, errors.New("база данных не инициализирована")
 	}
+	if triggerKind == fleetReconcileTrigger {
+		ok, err := canReconcileFleet(ctx, dbgen.New(c.app.DB))
+		if err != nil || !ok {
+			return CoordinatorStatusResponse{}, err
+		}
+	}
 	snap, report, err := c.BuildScheduleSnapshot(ctx)
 	if err != nil {
 		return CoordinatorStatusResponse{}, err
@@ -364,6 +350,10 @@ func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (Coor
 		taskByKey[t.Key()] = t
 	}
 	compatible, err := collectDispatchCandidates(ctx, q, report.Compatible, snap.Tasks, taskByKey, c.app.Project)
+	if err != nil {
+		return CoordinatorStatusResponse{}, err
+	}
+	compatible, err = withoutReservedDispatches(ctx, q, snap, compatible)
 	if err != nil {
 		return CoordinatorStatusResponse{}, err
 	}
