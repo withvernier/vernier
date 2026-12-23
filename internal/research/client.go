@@ -463,9 +463,6 @@ func sanitizePaperWithOptions(ctx context.Context, p Paper, unescapeHTML bool) P
 }
 
 func sanitizeSourceText(ctx context.Context, fieldPath, raw string, maxRunes int, unescapeHTML bool) (cleaned string, flags []string, blocked bool) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	flagSet := map[string]bool{}
 	highDetected := auditTextInto(ctx, fieldPath+":raw", raw, flagSet)
 
