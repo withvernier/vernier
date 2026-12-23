@@ -302,3 +302,38 @@ func TestRunLedgerCompactJSONBriefBoundsAndConcurrency(t *testing.T) {
 		t.Fatalf("concurrent ledger mismatch: %+v", got)
 	}
 }
+
+func TestRunLedgerIgnoresCumulativeAndTerminalResultUsageForContextPressure(t *testing.T) {
+	t.Parallel()
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{
+		Parser:              ParserCodexJSONL,
+		ContextWindowTokens: 200_000,
+		ExistsFn:            func(string) bool { return false },
+	})
+	// Codex turn.completed reports cumulative input tokens across all tool calls in the turn.
+	p := NewLineParser(ParserCodexJSONL)
+	ev := p.ParseLine(StreamStdout, `{"type":"turn.completed","usage":{"input_tokens":5032119,"cached_input_tokens":4941338,"output_tokens":10919}}`)
+	acc.Observe(ev)
+
+	if snap := acc.Snapshot(); snap.Rot.StepInputTokens != 0 || snap.Rot.Level != RotLevelNone {
+		t.Fatalf("terminal turn.completed usage must not set StepInputTokens or trigger rot: %+v", snap.Rot)
+	}
+
+	// Cumulative session summaries must also be ignored even when stepInputTokens is still zero.
+	acc.Observe(ParsedEvent{
+		Kind:  EventProgress,
+		Usage: &TokenUsage{InputTokens: 900_000, CachedTokens: 800_000, Cumulative: true},
+	})
+	if snap := acc.Snapshot(); snap.Rot.StepInputTokens != 0 || snap.Rot.Level != RotLevelNone {
+		t.Fatalf("cumulative usage must not set StepInputTokens or trigger rot: %+v", snap.Rot)
+	}
+
+	// Per-step non-cumulative usage still triggers context_pressure thresholds normally.
+	acc.Observe(ParsedEvent{
+		Kind:  EventProgress,
+		Usage: &TokenUsage{MessageID: "msg-1", InputTokens: 170_000, Cumulative: false},
+	})
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != RotCodeContextPressure {
+		t.Fatalf("per-step usage at 85%% must trigger compact context_pressure, got %+v", dec)
+	}
+}
