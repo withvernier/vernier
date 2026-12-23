@@ -1,11 +1,11 @@
 import { normalizeSpecSlug } from "@/lib/nav-graph";
 import { type StreamEntity } from "@/lib/stream-items";
-import { type RealityGraph } from "./types";
-import { matchPathToC4Component } from "./rules";
 import {
   componentTestPath,
   indexComponentTestTraces,
 } from "./component-test-edges";
+import { matchPathToC4Component } from "./rules";
+import { type RealityGraph } from "./types";
 
 export interface AffectedC4Item {
   id: string;
@@ -98,13 +98,19 @@ function collectDirectContext(
       }
     }
   }
+  return directAdrCodes;
+}
+
+function collectOpenspecFileSpecs(
+  entity: StreamEntity,
+  addSpec: AffectedContext["addSpec"],
+): void {
   for (const f of entity.openspecFiles) {
     const capMatch = f.path.match(
       /openspec\/(?:specs|changes\/[^/]+\/specs)\/([a-z0-9-]+)\/spec\.md$/i,
     );
     if (capMatch) addSpec(capMatch[1].toLowerCase());
   }
-  return directAdrCodes;
 }
 
 function matchAffectedPaths(
@@ -245,6 +251,7 @@ export function extractAffectedPlanContext(
     directAdrCodes = collectDirectContext(entity, graph, context);
     matchAffectedPaths(entity, graph, addC4);
   }
+  collectOpenspecFileSpecs(entity, addSpec);
   // 3. Explicit OOB commit impact lists (if present)
   if (entity.oobCommit) {
     for (const compId of entity.oobCommit.affectedC4 ?? []) addC4(compId);

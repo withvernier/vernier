@@ -1,11 +1,11 @@
+import { isStaleClaimState } from "./rules";
+import { buildStratifiedEdges } from "./stratified-edges";
 import type {
   GraphLayoutScene,
   GraphNode,
-  RealityGraph,
   LayoutNode,
+  RealityGraph,
 } from "./types";
-import { isStaleClaimState } from "./rules";
-import { buildStratifiedEdges } from "./stratified-edges";
 
 type GraphColumn = { label: string; items: GraphNode[] };
 
@@ -57,10 +57,6 @@ function selectColumns(
   const activeOrOpenTasks = allTasks.filter(
     (n) => !n.isArchived || projectedOpenSet.has(n.id),
   );
-  const archivedTaskCount = Math.max(
-    0,
-    allTasks.length - activeOrOpenTasks.length,
-  );
   const taskCol = activeOrOpenTasks
     .sort((a, b) => {
       const p = comparePriority(a, b);
@@ -75,6 +71,10 @@ function selectColumns(
       return a.id.localeCompare(b.id);
     })
     .slice(0, 8);
+  const visibleTaskIds = new Set(taskCol.map((n) => n.id));
+  const archivedTaskCount = allTasks.filter(
+    (n) => n.isArchived && !visibleTaskIds.has(n.id),
+  ).length;
 
   const evidenceConflictRank = (n: GraphNode): number => {
     if (n.kind === "claim") {
@@ -111,7 +111,10 @@ function selectColumns(
   const c4Cap = Math.max(36, allNodes.length);
   const rawCols = [
     { label: "OpenSpec", items: pickArchitecture("openspec", 10) },
-    { label: "ADR", items: pickArchitecture("adr", Math.max(32, allNodes.length)) },
+    {
+      label: "ADR",
+      items: pickArchitecture("adr", Math.max(32, allNodes.length)),
+    },
     { label: "C4 Компоненты", items: pickArchitecture("c4_component", c4Cap) },
     { label: "Активные задачи", items: taskCol },
     { label: "Дифф и ≠", items: evidenceCol },
@@ -231,7 +234,10 @@ function computeColumnGeometry(
     (m, c, idx) => Math.max(m, Math.ceil(c.items.length / subColCounts[idx])),
     1,
   );
-  const dynamicH = Math.max(H, 130 + Math.max(0, maxRowsInCol - 1) * STRATIFIED_ROW_STEP);
+  const dynamicH = Math.max(
+    H,
+    130 + Math.max(0, maxRowsInCol - 1) * STRATIFIED_ROW_STEP,
+  );
 
   const padX = colCount === 2 && subColCounts.some((sc) => sc > 1) ? 260 : 128;
   const colStep = colCount > 1 ? (W - padX * 2) / (colCount - 1) : 0;
@@ -249,7 +255,11 @@ function placeNodes(
   width: number | undefined,
   H: number,
 ) {
-  const { W, dynamicH, colXs, subColCounts } = computeColumnGeometry(rawCols, width, H);
+  const { W, dynamicH, colXs, subColCounts } = computeColumnGeometry(
+    rawCols,
+    width,
+    H,
+  );
 
   const visibleIdSet = new Set<string>(
     rawCols.flatMap((c) => c.items.map((n) => n.id)),
@@ -309,7 +319,8 @@ function placeNodes(
     items.forEach((n, idx) => {
       const subIdx = Math.floor(idx / rowsPerSub);
       const rowIdx = idx % rowsPerSub;
-      const y = rowsPerSub === 1 ? dynamicH / 2 : Math.round(padTop + rowIdx * step);
+      const y =
+        rowsPerSub === 1 ? dynamicH / 2 : Math.round(padTop + rowIdx * step);
       layoutNodes.push({
         node: n,
         x: Math.round(subStart + subIdx * SUBCOL_OFFSET_X * 2),

@@ -119,6 +119,38 @@ export const KNOWN_EXTENSIONLESS_FILES = new Set([
   "brewfile",
 ]);
 
+export const KNOWN_DOTFILES = new Set([
+  ".gitignore",
+  ".gitattributes",
+  ".gitmodules",
+  ".editorconfig",
+  ".env",
+  ".dockerignore",
+  ".npmrc",
+  ".nvmrc",
+  ".yarnrc",
+  ".pnpmrc",
+  ".node-version",
+  ".python-version",
+  ".tool-versions",
+  ".eslintrc",
+  ".eslintignore",
+  ".prettierrc",
+  ".prettierignore",
+  ".babelrc",
+  ".browserslistrc",
+  ".stylelintrc",
+  ".commitlintrc",
+  ".lintstagedrc",
+  ".swcrc",
+  ".mailmap",
+  ".htaccess",
+  ".clang-format",
+  ".clang-tidy",
+  ".flake8",
+  ".coveragerc",
+]);
+
 export function normalizeCollisionPath(rawPath: string): string | null {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
@@ -138,10 +170,25 @@ export function normalizeCollisionPath(rawPath: string): string | null {
   const base = norm.slice(norm.lastIndexOf("/") + 1);
   if (!base || base === "." || base === "..") return null;
   const hasFileExt = /^[^/]+\.[a-z0-9]{1,12}$/i.test(base);
-  if (!hasFileExt && !KNOWN_EXTENSIONLESS_FILES.has(base.toLowerCase())) {
+  const lowerBase = base.toLowerCase();
+  if (
+    !hasFileExt &&
+    !KNOWN_EXTENSIONLESS_FILES.has(lowerBase) &&
+    !KNOWN_DOTFILES.has(lowerBase)
+  ) {
     return null;
   }
   return norm;
+}
+
+export function normalizeReportedOverlapPath(rawPath: string): string | null {
+  const normalized = normalizeCollisionPath(rawPath);
+  if (normalized) return normalized;
+  const trimmed = rawPath
+    .trim()
+    .replace(/^\.?\//, "")
+    .replace(/\/+/g, "/");
+  return trimmed || null;
 }
 
 export function isStaleClaimState(status?: string): boolean {
@@ -255,11 +302,21 @@ export function extractProposalADRs(body: string | null | undefined): string[] {
     if (code) found.add(code);
   };
 
+  let rootIndent = Number.POSITIVE_INFINITY;
+  for (const line of lines) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    const indent = line.match(/^[ \t]*/)?.[0].length ?? 0;
+    if (indent < rootIndent) rootIndent = indent;
+  }
+  if (!Number.isFinite(rootIndent)) return [];
+
   for (let i = 0; i < lines.length; i += 1) {
-    const header = lines[i].match(/^(?:adrs|"adrs"|'adrs')[ \t]*:(.*)$/);
-    if (!header) continue;
-    const baseIndent = 0;
-    const rest = header[1].replace(/#.*$/, "").trim();
+    const header = lines[i].match(
+      /^([ \t]*)(?:adrs|"adrs"|'adrs')[ \t]*:(.*)$/,
+    );
+    if (!header || header[1].length !== rootIndent) continue;
+    const baseIndent = header[1].length;
+    const rest = header[2].replace(/#.*$/, "").trim();
 
     if (rest.startsWith("[")) {
       let flow = rest;
@@ -357,19 +414,27 @@ export function detectC4RuntimeLanguage(
 ): "ts" | "go" | "other" {
   if (!node) return "other";
   const paths = (node.codePaths ?? []).map((p) => p.trim().toLowerCase());
-  const corpus = [...paths, (node.tech ?? "").toLowerCase()].join(" ");
+  const tech = (node.tech ?? "").toLowerCase();
+  const explicitTs =
+    paths.some((p) => /\.(?:[cm]?[tj]sx?)$/.test(p)) ||
+    /\b(react|typescript|browser|vite|orval)\b/.test(tech);
+  const explicitGo = paths.some((p) => /\.go$/.test(p)) || /\bgo\b/.test(tech);
+  if (explicitTs && !explicitGo) return "ts";
+  if (explicitGo && !explicitTs) return "go";
+  if (explicitTs && explicitGo) return "other";
+
+  const corpus = [...paths, tech].join(" ");
   const hasTs =
-    paths.some((p) => p.startsWith("web/") || /\.(?:tsx?|jsx?)$/.test(p)) ||
-    /\b(web\/|react|typescript|browser|vite|orval)\b/.test(corpus) ||
+    paths.some((p) => p.startsWith("web/")) ||
+    /\bweb\//.test(corpus) ||
     (node.container ?? "").toLowerCase() === "mailbox";
-  const hasGo =
-    paths.some(
-      (p) =>
-        (p.startsWith("internal/") ||
-          p.startsWith("cmd/") ||
-          p.startsWith("pkg/")) &&
-        !/\.sql$/.test(p),
-    ) || /\bgo\b/.test(corpus);
+  const hasGo = paths.some(
+    (p) =>
+      (p.startsWith("internal/") ||
+        p.startsWith("cmd/") ||
+        p.startsWith("pkg/")) &&
+      !/\.sql$/.test(p),
+  );
   if (hasTs && !hasGo) return "ts";
   if (hasGo && !hasTs) return "go";
   return "other";
@@ -461,6 +526,7 @@ export function sheetToGraphNodeId(
   }
   if (sheet.kind === "doc") {
     const q = sheet.docQuery.trim();
+    if (!q) return null;
     const lower = q.toLowerCase();
     // Do NOT arbitrarily anchor the full C4 Architecture Map doc onto a single C4 component
     if (
@@ -481,19 +547,21 @@ export function sheetToGraphNodeId(
     if (graph.nodesById.has(`spec:${slug}`)) {
       return `spec:${slug}`;
     }
+    let exactIdMatch: string | null = null;
+    let substringMatch: string | null = null;
     for (const node of graph.nodesById.values()) {
-      if (node.kind === "adr" || node.kind === "openspec") {
-        const doc = node.meta?.doc;
-        if (
-          doc &&
-          (doc.code.toLowerCase() === lower ||
-            doc.id.toLowerCase() === lower ||
-            doc.code.toLowerCase().includes(lower))
-        ) {
-          return node.id;
-        }
+      if (node.kind !== "adr" && node.kind !== "openspec") continue;
+      const doc = node.meta?.doc;
+      if (!doc) continue;
+      const docCode = doc.code.toLowerCase();
+      if (docCode === lower) return node.id;
+      if (!exactIdMatch && doc.id.toLowerCase() === lower) {
+        exactIdMatch = node.id;
+      } else if (!substringMatch && docCode.includes(lower)) {
+        substringMatch = node.id;
       }
     }
+    return exactIdMatch ?? substringMatch;
   }
   return null;
 }

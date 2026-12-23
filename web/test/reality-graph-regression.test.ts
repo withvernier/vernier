@@ -258,7 +258,7 @@ test("keeps graph topology and both selectors stable at fixed time", () => {
   ]);
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-  ).toBe("c4344cfdf517218d5bf7060356aa885a11088007de75bc6de1da67abc745f0e9");
+  ).toBe("c5feaeb2eb12fd543b4dd1a477180948f848814390e61ce15471e021e0e9d39f");
 });
 
 test("extractProposalADRs parses YAML block lists, flow lists, and scalar values", () => {

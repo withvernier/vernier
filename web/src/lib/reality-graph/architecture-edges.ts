@@ -1,21 +1,26 @@
 import { extractEntityLinks, normalizeSpecSlug } from "@/lib/nav-graph";
 import {
+  type AdrMediationTracker,
   findMediatingAdrsForEntitySpec,
+  getSpecGoverningAdrs,
   hasMediatingAdrForC4Spec,
   makeUnmediatedWorkSpecEdge,
   recordMediationFinding,
-  type AdrMediationTracker,
 } from "./adr-mediation";
+import type { GraphNodeIndex } from "./graph-nodes";
+import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
+import {
+  classifyUnobservedC4Relation,
+  extractReflexionSignals,
+  isEntityArchived,
+} from "./rules";
 import {
   type C4ContractStatus,
+  type EpistemicTier,
   type ExtendedReflexionEdge,
   type ExtendedReflexionReport,
-  type EpistemicTier,
   type GraphEdge,
 } from "./types";
-import { extractReflexionSignals, classifyUnobservedC4Relation } from "./rules";
-import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
-import type { GraphNodeIndex } from "./graph-nodes";
 
 type ArchitectureEdgeInputs = Pick<
   GraphBuildInputs,
@@ -306,6 +311,11 @@ function addChecklistRelations({
     const taskId = `task:${code}`;
     const planId = nodesById.has(`plan:${code}`) ? `plan:${code}` : taskId;
     if (!nodesById.has(planId)) continue;
+    const taskNode = nodesById.get(taskId);
+    const entity = taskNode?.meta?.entity;
+    const isHistorical = entity
+      ? !entity.oobCommit && isEntityArchived(entity)
+      : Boolean(taskNode?.isArchived);
     for (const adr of cl.adrs ?? []) {
       addEdge({
         from: planId,
@@ -330,6 +340,29 @@ function addChecklistRelations({
       if (!nodesById.has(specId)) continue;
       const mediating = findMediatingAdrsForEntitySpec(mediation, code, specId);
       if (mediating.length > 0) continue;
+      if (isHistorical) {
+        const governing = getSpecGoverningAdrs(mediation, specId);
+        if (governing.length > 0) {
+          for (const adrId of governing) {
+            addEdge({
+              from: planId,
+              to: adrId,
+              kind: "references_adr",
+              forwardLabel: "связано с ADR через спеку",
+              reverseLabel: "историческая задача по спеке",
+              tier: "inferred",
+              weight: 0.42,
+              provenance: {
+                source: "proposal_frontmatter",
+                locator: `openspec/changes/${slug}`,
+              },
+              integrity: "trusted",
+              confidentiality: "public",
+            });
+          }
+          continue;
+        }
+      }
       recordMediationFinding(mediation, {
         from: planId,
         to: specId,

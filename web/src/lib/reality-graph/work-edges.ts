@@ -1,15 +1,15 @@
 import { taskKeyRegex } from "@/lib/task-prefix";
 import type { AdrMediationTracker } from "./adr-mediation";
-import { type EpistemicTier } from "./types";
-import { matchPathToC4Component } from "./rules";
-import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
-import type { GraphNodeIndex } from "./graph-nodes";
 import {
+  type ComponentTestTraces,
   componentTestEdges,
   componentTestPath,
   indexComponentTestTraces,
-  type ComponentTestTraces,
 } from "./component-test-edges";
+import type { GraphNodeIndex } from "./graph-nodes";
+import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
+import { matchPathToC4Component } from "./rules";
+import { type EpistemicTier } from "./types";
 import {
   evidenceCardEdges,
   mentionEdges,
@@ -261,6 +261,75 @@ function* dependencyEdges(
   }
 }
 
+function collectProvenDiffComponentIds(
+  ent: Entity,
+  c4Nodes: GraphNodeIndex["c4Nodes"],
+  testTraces: ComponentTestTraces,
+): Set<string> {
+  const provenCompIds = new Set<string>();
+  const addProvenPaths = (paths: readonly string[]) => {
+    for (const [compId] of componentPathShares(
+      [...paths],
+      c4Nodes,
+      testTraces,
+    )) {
+      provenCompIds.add(compId);
+    }
+  };
+
+  if (ent.oobCommit?.commitSha && ent.oobCommit.files?.length) {
+    addProvenPaths(ent.oobCommit.files);
+  }
+
+  const proofEntries = ent.history.filter((h) => h.hasProof);
+  if (proofEntries.length === 0) {
+    return provenCompIds;
+  }
+
+  const provenPartKeys = new Set(
+    proofEntries
+      .map((h) => h.key?.trim())
+      .filter((key): key is string => Boolean(key)),
+  );
+  let scopedPathsFound = false;
+
+  if (provenPartKeys.size > 0) {
+    const matchedPartPaths = ent.parts
+      .filter((p) => provenPartKeys.has(p.key.trim()))
+      .flatMap((p) => p.paths ?? []);
+    if (matchedPartPaths.length > 0) {
+      addProvenPaths(matchedPartPaths);
+      scopedPathsFound = true;
+    }
+  }
+
+  const reviewItem = ent.reviewItem;
+  if (reviewItem && reviewItem.paths.length > 0) {
+    const matchingHistory =
+      reviewItem.requestId != null
+        ? ent.history.find((h) => h.id === reviewItem.requestId)
+        : undefined;
+    const reviewHasProof = matchingHistory
+      ? Boolean(matchingHistory.hasProof)
+      : true;
+    if (reviewHasProof) {
+      addProvenPaths(reviewItem.paths);
+      scopedPathsFound = true;
+    }
+  }
+
+  // Only fall back to task-level paths when no scoped part/review proof exists and the task has <= 1 part.
+  if (!scopedPathsFound && ent.parts.length <= 1) {
+    const fallbackPaths =
+      ent.parts.length === 1 && (ent.parts[0].paths?.length ?? 0) > 0
+        ? ent.parts[0].paths
+        : ent.paths;
+    addProvenPaths(fallbackPaths);
+  }
+
+  return provenCompIds;
+}
+
 function* componentEdges(
   ent: Entity,
   taskId: string,
@@ -280,6 +349,10 @@ function* componentEdges(
     ent.oobCommit?.files && ent.oobCommit.files.length > 0
       ? Array.from(new Set([...basePaths, ...ent.oobCommit.files]))
       : basePaths;
+  const hasDiffNode = nodesById.has(diffId);
+  const provenDiffCompIds = hasDiffNode
+    ? collectProvenDiffComponentIds(ent, c4Nodes, testTraces)
+    : null;
   for (const [compId, pathShare] of componentPathShares(
     taskPaths,
     c4Nodes,
@@ -298,16 +371,17 @@ function* componentEdges(
       integrity: edgeIntegrity,
       confidentiality: "public",
     };
-    if (nodesById.has(diffId)) {
+    if (hasDiffNode) {
+      const isProven = Boolean(provenDiffCompIds?.has(compId));
       yield {
         from: diffId,
         to: c4Id,
         kind: "touches_component",
         forwardLabel: "меняет компонент",
         reverseLabel: "меняется в диффе",
-        tier: "verified",
+        tier: isProven ? "verified" : "declared",
         weight: pathShare,
-        provenance: { source: "git_proof" },
+        provenance: { source: isProven ? "git_proof" : "postgres_state" },
         integrity: "trusted",
         confidentiality: "public",
       };

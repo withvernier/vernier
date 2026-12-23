@@ -5,6 +5,7 @@ import {
   isEntityArchived,
   isOobSignalResolved,
   normalizeCollisionPath,
+  normalizeReportedOverlapPath,
 } from "./rules";
 
 type CollisionInputs = Pick<GraphBuildInputs, "entities"> &
@@ -229,8 +230,8 @@ function mergeReportedOverlaps(
         overlappingFilesByPair.set(pairKey, list);
       }
       for (const rawP of overlap.overlappingPaths ?? []) {
-        const trimmed = rawP.trim().replace(/^\.?\//, "");
-        if (trimmed) list.push(trimmed);
+        const normalized = normalizeReportedOverlapPath(rawP);
+        if (normalized) list.push(normalized);
       }
       oobOverlapPairs.add(pairKey);
     }
