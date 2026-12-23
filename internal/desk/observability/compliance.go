@@ -108,13 +108,30 @@ func ComputeComplianceMetrics(
 }
 
 func countRepeatedStartParts(runs []ComplianceRunFact, since time.Time) int64 {
+	earliestStartByRunID := make(map[int64]time.Time)
+	for _, r := range runs {
+		if r.RunID <= 0 || r.StartedAt.IsZero() {
+			continue
+		}
+		ts := r.StartedAt.UTC()
+		if prev, ok := earliestStartByRunID[r.RunID]; !ok || ts.Before(prev) {
+			earliestStartByRunID[r.RunID] = ts
+		}
+	}
+
 	type partStarts struct {
 		runIDs    map[int64]struct{}
 		anonymous int
 	}
 	byPart := make(map[compliancePartKey]*partStarts)
 	for _, r := range runs {
-		if !r.StartedAt.IsZero() && !withinStatsWindow(r.StartedAt, since) {
+		startedAt := r.StartedAt
+		if r.RunID > 0 {
+			if knownStart, ok := earliestStartByRunID[r.RunID]; ok {
+				startedAt = knownStart
+			}
+		}
+		if !startedAt.IsZero() && !withinStatsWindow(startedAt, since) {
 			continue
 		}
 		pk, ok := normalizeCompliancePartKey(r.TaskKey, r.PartKey)
@@ -155,11 +172,11 @@ func countReturnFrictionCoverage(
 		if cat == "none" {
 			continue
 		}
-		if f.RunID > 0 {
-			byRunID[f.RunID] = true
-		}
 		if !f.CreatedAt.IsZero() && !withinStatsWindow(f.CreatedAt, since) {
 			continue
+		}
+		if f.RunID > 0 {
+			byRunID[f.RunID] = true
 		}
 		taskKey := normalizeComplianceTaskKey(f.TaskKey)
 		partKey := normalizeCompliancePartName(f.PartKey)
