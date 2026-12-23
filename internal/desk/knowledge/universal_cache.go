@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/rag"
 )
 
@@ -88,8 +89,13 @@ type universalDBEntry struct {
 	hasZones bool
 }
 
+type universalDBSlot struct {
+	entry universalDBEntry
+	valid bool
+}
+
 // universalCache stores parsed repository documents, C4 components, tracked code
-// paths, and DB snapshots keyed by immutable Git SHA and Desk DB revision.
+// paths, and DB snapshots keyed by immutable Git SHA, Desk DB revision, and private visibility.
 type universalCache struct {
 	docsMu    sync.RWMutex
 	docsEntry *universalDocsEntry
@@ -102,8 +108,7 @@ type universalCache struct {
 	codeGroup singleflight.Group
 
 	dbMu    sync.RWMutex
-	dbEntry universalDBEntry
-	hasDB   bool
+	dbSlots [2]universalDBSlot // 0 = shared (no private), 1 = private (admin/maintainer)
 	dbGroup singleflight.Group
 }
 
@@ -219,13 +224,25 @@ func (c *universalCache) getCodeFiles(ctx context.Context, key universalCodeKey,
 	}
 }
 
+func dbVisibilitySlot(canSeePrivate bool) int {
+	if canSeePrivate {
+		return 1
+	}
+	return 0
+}
+
 func (c *universalCache) getDBSnapshot(ctx context.Context, rev int64, load func(context.Context) (universalDBEntry, error)) (universalDBEntry, error) {
+	return c.getDBSnapshotForVisibility(ctx, rev, deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(), load)
+}
+
+func (c *universalCache) getDBSnapshotForVisibility(ctx context.Context, rev int64, canSeePrivate bool, load func(context.Context) (universalDBEntry, error)) (universalDBEntry, error) {
 	if rev <= 0 {
 		return load(ctx)
 	}
+	slot := dbVisibilitySlot(canSeePrivate)
 	c.dbMu.RLock()
-	if c.hasDB && c.dbEntry.rev == rev {
-		entry := c.dbEntry
+	if c.dbSlots[slot].valid && c.dbSlots[slot].entry.rev == rev {
+		entry := c.dbSlots[slot].entry
 		c.dbMu.RUnlock()
 		return entry, nil
 	}
@@ -234,10 +251,14 @@ func (c *universalCache) getDBSnapshot(ctx context.Context, rev int64, load func
 	if err := ctx.Err(); err != nil {
 		return universalDBEntry{}, err
 	}
-	ch := c.dbGroup.DoChan(strconv.FormatInt(rev, 10), func() (any, error) {
+	sfKey := strconv.FormatInt(rev, 10) + ":shared"
+	if canSeePrivate {
+		sfKey = strconv.FormatInt(rev, 10) + ":private"
+	}
+	ch := c.dbGroup.DoChan(sfKey, func() (any, error) {
 		c.dbMu.RLock()
-		if c.hasDB && c.dbEntry.rev == rev {
-			entry := c.dbEntry
+		if c.dbSlots[slot].valid && c.dbSlots[slot].entry.rev == rev {
+			entry := c.dbSlots[slot].entry
 			c.dbMu.RUnlock()
 			return entry, nil
 		}
@@ -249,8 +270,7 @@ func (c *universalCache) getDBSnapshot(ctx context.Context, rev int64, load func
 		}
 		entry.rev = rev
 		c.dbMu.Lock()
-		c.dbEntry = entry
-		c.hasDB = true
+		c.dbSlots[slot] = universalDBSlot{entry: entry, valid: true}
 		c.dbMu.Unlock()
 		return entry, nil
 	})

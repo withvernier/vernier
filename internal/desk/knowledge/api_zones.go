@@ -128,13 +128,15 @@ func RegisterZonesAPI(api huma.API, zones func() *Zones, checkTaint func(context
 	}, func(ctx context.Context, in *contextZoneUpsertInput) (*contextZoneUpsertOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
 		zone := strings.ToLower(strings.TrimSpace(in.Body.Zone))
-		if !p.IsOperator() {
+		if !p.CanReviewOrMerge() {
 			if zone == ZoneConfirmed {
 				return nil, huma.Error403Forbidden("Подтверждение записей в зоне confirmed доступно только разработчику.")
 			}
 			if zone == ZonePrivate {
-				return nil, huma.Error403Forbidden("Запись в приватную зону контекста запрещена для агента.")
+				return nil, huma.Error403Forbidden("Запись в приватную зону контекста запрещена.")
 			}
+		}
+		if !p.IsOperator() {
 			if err := checkTaint(ctx, "zones"); err != nil {
 				return nil, deskkit.MapAPIError(err)
 			}
@@ -158,11 +160,11 @@ func RegisterZonesAPI(api huma.API, zones func() *Zones, checkTaint func(context
 		},
 	}, func(ctx context.Context, in *contextZonesListInput) (*contextZonesListOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		agent := !p.IsOperator()
-		if agent && strings.EqualFold(strings.TrimSpace(in.Zone), ZonePrivate) {
-			return nil, huma.Error403Forbidden("Доступ к приватной зоне контекста запрещён для агента.")
+		excludePrivate := !p.CanReviewOrMerge()
+		if excludePrivate && strings.EqualFold(strings.TrimSpace(in.Zone), ZonePrivate) {
+			return nil, huma.Error403Forbidden("Доступ к приватной зоне контекста запрещён.")
 		}
-		resp, err := zones().ListContextZones(ctx, in.Zone, agent)
+		resp, err := zones().ListContextZones(ctx, in.Zone, excludePrivate)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}

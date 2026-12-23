@@ -232,7 +232,7 @@ func (a *Zones) PutBlobForPrincipal(ctx context.Context, req BlobCreateRequest, 
 			return BlobCreateResponse{}, err
 		}
 		storedMedia, storedSize = meta.MediaType, meta.SizeBytes
-		if !p.IsOperator() {
+		if !p.CanReviewOrMerge() {
 			if readable, rErr := a.blobReadableByAgent(ctx, digest); rErr != nil || !readable {
 				// Do not leak existence of private/unlinked blobs via deduplication oracle.
 				deduplicated, storedMedia, storedSize = false, mediaType, int64(len(raw))
@@ -249,8 +249,8 @@ func (a *Zones) GetBlobForPrincipal(ctx context.Context, shaHex string, p deskki
 	if !validBlobSHA256.MatchString(digest) {
 		return BlobGetResponse{}, http.StatusBadRequest, deskkit.Problem("Некорректный SHA-256")
 	}
-	if !p.IsOperator() {
-		if !p.IsAgent() {
+	if !p.CanReviewOrMerge() {
+		if !p.IsAgent() && !p.IsOperator() {
 			return BlobGetResponse{}, http.StatusForbidden, errors.New("доступ к объекту blob запрещён")
 		}
 		readable, err := a.blobReadableByAgent(ctx, digest)
@@ -258,7 +258,7 @@ func (a *Zones) GetBlobForPrincipal(ctx context.Context, shaHex string, p deskki
 			return BlobGetResponse{}, http.StatusInternalServerError, err
 		}
 		if !readable {
-			return BlobGetResponse{}, http.StatusForbidden, errors.New("доступ к приватному или непривязанному объекту blob запрещён для агента")
+			return BlobGetResponse{}, http.StatusForbidden, errors.New("доступ к приватному или непривязанному объекту blob запрещён")
 		}
 	}
 	blob, err := a.Queries.ZoneGetBlob(ctx, digest)
@@ -286,6 +286,9 @@ func (a *Zones) UpsertContextZoneForPrincipal(ctx context.Context, req ContextZo
 	if !isValidContextZone(zone) {
 		return ContextZoneRecord{}, deskkit.Problem("Укажите допустимую зону: confirmed, private или derived")
 	}
+	if zone == ZonePrivate && !p.CanReviewOrMerge() {
+		return ContextZoneRecord{}, deskkit.Forbidden("Запись в приватную зону контекста запрещена")
+	}
 	entityType := strings.TrimSpace(req.EntityType)
 	entityKey := strings.TrimSpace(req.EntityKey)
 	if entityType == "" || entityKey == "" {
@@ -305,7 +308,7 @@ func (a *Zones) UpsertContextZoneForPrincipal(ctx context.Context, req ContextZo
 		if !validBlobSHA256.MatchString(blobSHA) {
 			return ContextZoneRecord{}, deskkit.Problem("Некорректный blob_sha256")
 		}
-		if !p.IsOperator() {
+		if !p.CanReviewOrMerge() {
 			// Enforce ACL and reject linking private, untrusted, or unlinked blobs with a uniform error
 			// so POST /api/zones cannot act as an existence oracle or blob-read bypass.
 			const uniformDenied = "Указанный blob_sha256 недоступен для привязки агентом"
@@ -322,7 +325,7 @@ func (a *Zones) UpsertContextZoneForPrincipal(ctx context.Context, req ContextZo
 			return ContextZoneRecord{}, err
 		}
 		if !exists {
-			if !p.IsOperator() {
+			if !p.CanReviewOrMerge() {
 				return ContextZoneRecord{}, deskkit.Forbidden("Указанный blob_sha256 недоступен для привязки агентом")
 			}
 			return ContextZoneRecord{}, deskkit.Problem("Указанный blob_sha256 не найден в desk_blobs")
