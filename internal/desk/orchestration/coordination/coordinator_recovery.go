@@ -124,7 +124,11 @@ func (c *Engine) BuildScheduleSnapshot(ctx context.Context) (schedule.Snapshot, 
 	if err != nil {
 		return schedule.Snapshot{}, schedule.Report{}, err
 	}
-	report := schedule.Build(ctx, snap, "", schedule.Options{})
+	excluded, err := scheduleExclusions(ctx, dbgen.New(c.app.DB), snap, c.ExecutionConfig().EffectivePartRetryCap())
+	if err != nil {
+		return snap, schedule.Report{}, err
+	}
+	report := schedule.BuildWithExcluded(ctx, snap, "", schedule.Options{}, excluded)
 	if report.Failure != nil {
 		return snap, report, report.Failure
 	}
