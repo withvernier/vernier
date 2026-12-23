@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrUngroundedCitation indicates a scientific citation is not backed by cached research metadata.
 var ErrUngroundedCitation = errors.New("citation grounding gate: ungrounded scientific citation")
 
-var citationRefRe = regexp.MustCompile(`(?i)\b(?:paper(?:_id)?\s*[:=]\s*(?:(?:arxiv|openalex|doi):)?[A-Za-z0-9./_-]+|arxiv\s*:\s*(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)|openalex\s*:\s*W\d{3,}|doi\s*:\s*10\.\d{4,9}/[^\s,;)\]"'<>]+)`)
+var (
+	citationPrefixRe = regexp.MustCompile(`(?i)(?:paper(?:_id)?[\t \p{Zs}]*[:=]|(?:arxiv|openalex|doi)[\t \p{Zs}]*:)`)
+	nestedSchemeRe   = regexp.MustCompile(`(?i)^(?:arxiv|openalex|doi)[\t \p{Zs}]*:`)
+)
 
 // CitationRef represents one normalized scientific citation extracted from text.
 type CitationRef struct {
@@ -26,58 +31,216 @@ func ExtractCitations(texts ...string) []CitationRef {
 	seen := map[string]bool{}
 	var refs []CitationRef
 	for _, text := range texts {
-		for _, match := range citationRefRe.FindAllString(text, -1) {
-			ref, ok := parseCitationMatch(match)
-			if !ok {
-				continue
-			}
-			key := strings.ToLower(ref.CanonicalID)
-			if ref.DOI != "" {
-				key = "doi:" + strings.ToLower(ref.DOI)
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			refs = append(refs, ref)
-		}
+		refs = extractCitationsFromText(text, seen, refs)
 	}
 	return refs
 }
 
-func parseCitationMatch(raw string) (CitationRef, bool) {
-	cleaned := strings.TrimSpace(strings.TrimRight(raw, ".,;:)"))
-	if cleaned == "" {
-		return CitationRef{}, false
-	}
-	candidate := cleaned
-	lower := strings.ToLower(candidate)
-	switch {
-	case strings.HasPrefix(lower, "paper_id"):
-		if idx := strings.IndexAny(candidate, ":="); idx >= 0 {
-			candidate = strings.TrimSpace(candidate[idx+1:])
+func extractCitationsFromText(text string, seen map[string]bool, refs []CitationRef) []CitationRef {
+	for pos := 0; pos < len(text); {
+		loc := citationPrefixRe.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
 		}
-	case strings.HasPrefix(lower, "paper"):
-		if idx := strings.IndexAny(candidate, ":="); idx >= 0 {
-			candidate = strings.TrimSpace(candidate[idx+1:])
+		matchStart := pos + loc[0]
+		prefixEnd := pos + loc[1]
+		if !hasLeadingCitationBoundary(text, matchStart) {
+			pos = prefixEnd
+			continue
+		}
+		ref, end, ok := parseCitationAt(text, matchStart, prefixEnd)
+		if !ok {
+			pos = prefixEnd
+			continue
+		}
+		key := citationDedupKey(ref)
+		if !seen[key] {
+			seen[key] = true
+			refs = append(refs, ref)
+		}
+		pos = end
+	}
+	return refs
+}
+
+func parseCitationAt(text string, matchStart, prefixEnd int) (CitationRef, int, bool) {
+	prefix := strings.ToLower(strings.TrimSpace(text[matchStart:prefixEnd]))
+	scheme := prefixScheme(prefix)
+	bodyStart := skipHorizontalSpaces(text, prefixEnd)
+	if bodyStart >= len(text) {
+		return CitationRef{}, prefixEnd, false
+	}
+
+	if scheme == "" {
+		if loc := nestedSchemeRe.FindStringIndex(text[bodyStart:]); loc != nil {
+			nested := strings.ToLower(text[bodyStart : bodyStart+loc[1]])
+			scheme = prefixScheme(nested)
+			bodyStart = skipHorizontalSpaces(text, bodyStart+loc[1])
+			if bodyStart >= len(text) {
+				return CitationRef{}, prefixEnd, false
+			}
 		}
 	}
-	// Strip spaces right after colon (e.g. "arxiv: 2401.12345").
-	if idx := strings.IndexByte(candidate, ':'); idx > 0 {
-		candidate = strings.TrimSpace(candidate[:idx]) + ":" + strings.TrimSpace(candidate[idx+1:])
+
+	tokenEnd := scanCitationTokenEnd(text, bodyStart)
+	tokenEnd = trimTrailingCitationMarkup(text, matchStart, bodyStart, tokenEnd)
+	if tokenEnd <= bodyStart {
+		return CitationRef{}, prefixEnd, false
 	}
+
+	token := text[bodyStart:tokenEnd]
+	candidate := token
+	if scheme != "" {
+		candidate = scheme + ":" + token
+	}
+
 	canonical, _, upstream, err := NormalizePaperID(candidate)
 	if err != nil {
-		return CitationRef{Raw: cleaned, CanonicalID: strings.ToLower(candidate)}, true
+		return CitationRef{}, prefixEnd, false
 	}
 	ref := CitationRef{
-		Raw:         cleaned,
+		Raw:         strings.TrimSpace(text[matchStart:tokenEnd]),
 		CanonicalID: canonical,
 	}
 	if strings.HasPrefix(canonical, "doi:") {
 		ref.DOI = upstream
 	}
-	return ref, true
+	return ref, tokenEnd, true
+}
+
+func citationDedupKey(ref CitationRef) string {
+	if ref.DOI != "" {
+		return "doi:" + strings.ToLower(ref.DOI)
+	}
+	return strings.ToLower(ref.CanonicalID)
+}
+
+func hasLeadingCitationBoundary(text string, start int) bool {
+	if start <= 0 {
+		return true
+	}
+	i := start
+	for i > 0 {
+		prev, size := utf8.DecodeLastRuneInString(text[:i])
+		if prev == '_' {
+			i -= size
+			continue
+		}
+		return !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+	}
+	return true
+}
+
+func prefixScheme(lowerPrefix string) string {
+	switch {
+	case strings.HasPrefix(lowerPrefix, "arxiv"):
+		return "arxiv"
+	case strings.HasPrefix(lowerPrefix, "openalex"):
+		return "openalex"
+	case strings.HasPrefix(lowerPrefix, "doi"):
+		return "doi"
+	default:
+		return ""
+	}
+}
+
+func skipHorizontalSpaces(text string, start int) int {
+	i := start
+	for i < len(text) {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if !isHorizontalSpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
+func isHorizontalSpace(r rune) bool {
+	return r == ' ' || r == '\t' || unicode.Is(unicode.Zs, r)
+}
+
+func scanCitationTokenEnd(text string, start int) int {
+	parenDepth := 0
+	i := start
+	for i < len(text) {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '(' {
+			parenDepth++
+			i += size
+			continue
+		}
+		if r == ')' {
+			if parenDepth == 0 {
+				break
+			}
+			parenDepth--
+			i += size
+			continue
+		}
+		if isCitationStopRune(r) {
+			break
+		}
+		i += size
+	}
+	return i
+}
+
+func trimTrailingCitationMarkup(text string, matchStart, bodyStart, end int) int {
+	leadingUnderscores := countTrailingRunes(text[:matchStart], '_')
+	trimmedUnderscores := 0
+	for end > bodyStart {
+		r, size := utf8.DecodeLastRuneInString(text[:end])
+		if isTrailingCitationPunct(r) {
+			end -= size
+			continue
+		}
+		if r == '_' && trimmedUnderscores < leadingUnderscores {
+			end -= size
+			trimmedUnderscores++
+			continue
+		}
+		break
+	}
+	return end
+}
+
+func countTrailingRunes(s string, target rune) int {
+	count := 0
+	for len(s) > 0 {
+		r, size := utf8.DecodeLastRuneInString(s)
+		if r != target {
+			break
+		}
+		count++
+		s = s[:len(s)-size]
+	}
+	return count
+}
+
+func isTrailingCitationPunct(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '*', '~':
+		return true
+	default:
+		return false
+	}
+}
+
+func isCitationStopRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case ',', ';', '"', '\'', '`', '<', '>', '[', ']', '{', '}',
+		'\u200b', '\u200c', '\u200d', '\ufeff',
+		'\u2014', '\u2026', '\u3001', '\u3002', '\uff0c', '\uff1a', '\uff1b':
+		return true
+	}
+	return unicode.Is(unicode.Pi, r) ||
+		unicode.Is(unicode.Pf, r) ||
+		unicode.Is(unicode.Ps, r) ||
+		unicode.Is(unicode.Pe, r)
 }
 
 // CheckCitations enforces the Citation Grounding Gate: every scientific citation found
