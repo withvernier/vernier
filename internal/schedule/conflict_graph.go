@@ -83,6 +83,27 @@ func nonDerivedPreparedOverlappingPaths(a, b gitcheck.PreparedScope, derived pre
 	return slices.Compact(out)
 }
 
+func nonDerivedPreparedOverlappingPathsPair(a, b gitcheck.PreparedScope, derivedA, derivedB preparedDerived) []string {
+	if len(derivedA.rules) == 0 || len(derivedB.rules) == 0 {
+		return gitcheck.OverlappingPreparedPaths(a, b)
+	}
+	details := gitcheck.OverlapPreparedDetails(a, b)
+	if len(details) == 0 {
+		return nil
+	}
+	var out []string
+	for _, overlap := range details {
+		if derivedA.matches(overlap.Path) &&
+			derivedB.matches(overlap.Path) &&
+			literalScopeContains(overlap.Left, overlap.Path) &&
+			literalScopeContains(overlap.Right, overlap.Path) {
+			continue
+		}
+		out = append(out, overlap.Path)
+	}
+	return slices.Compact(out)
+}
+
 func hasNonDerivedPreparedOverlap(a, b gitcheck.PreparedScope, derived preparedDerived) bool {
 	details := gitcheck.OverlapPreparedDetails(a, b)
 	if len(details) == 0 {
@@ -102,10 +123,30 @@ func hasNonDerivedPreparedOverlap(a, b gitcheck.PreparedScope, derived preparedD
 	return false
 }
 
+func hasNonDerivedPreparedOverlapPair(a, b gitcheck.PreparedScope, derivedA, derivedB preparedDerived) bool {
+	details := gitcheck.OverlapPreparedDetails(a, b)
+	if len(details) == 0 {
+		return false
+	}
+	if len(derivedA.rules) == 0 || len(derivedB.rules) == 0 {
+		return true
+	}
+	for _, overlap := range details {
+		if derivedA.matches(overlap.Path) &&
+			derivedB.matches(overlap.Path) &&
+			literalScopeContains(overlap.Left, overlap.Path) &&
+			literalScopeContains(overlap.Right, overlap.Path) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 type conflictGraphState struct {
 	adj     [][]int
 	scopes  []gitcheck.PreparedScope
-	derived map[string]preparedDerived
+	derived map[pendingTarget]preparedDerived
 }
 
 // BuildConflictGraph connects candidate parts that share overlapping declared paths in the same repo.
@@ -118,6 +159,70 @@ func buildConflictGraph(ready []Part, derived func(string) []string) [][]int {
 }
 
 func buildConflictGraphState(ready []Part, derived func(string) []string) conflictGraphState {
+	return buildConflictGraphForBranches(ready, func(repo, _ string) []string {
+		return derived(repo)
+	})
+}
+
+func hasBranchPairConflict(
+	scopeA, scopeB gitcheck.PreparedScope,
+	branchA, branchB string,
+	groupDerived map[string]preparedDerived,
+) bool {
+	ba := strings.TrimSpace(branchA)
+	bb := strings.TrimSpace(branchB)
+	if ba == bb {
+		return hasNonDerivedPreparedOverlap(scopeA, scopeB, groupDerived[ba])
+	}
+	return hasNonDerivedPreparedOverlapPair(scopeA, scopeB, groupDerived[ba], groupDerived[bb])
+}
+
+func prepareRepoGroupDerived(
+	repo string,
+	ready []Part,
+	group []int,
+	derived func(repo, branch string) []string,
+	derivedByTarget *map[pendingTarget]preparedDerived,
+) (map[string]preparedDerived, bool) {
+	var groupDerived map[string]preparedDerived
+	hasGroupDerived := false
+	var seenBranch map[string]struct{}
+	firstBranch := ""
+	hasFirstBranch := false
+	for _, idx := range group {
+		branch := strings.TrimSpace(ready[idx].Branch)
+		if !hasFirstBranch {
+			firstBranch = branch
+			hasFirstBranch = true
+		} else if branch == firstBranch {
+			continue
+		} else {
+			if seenBranch == nil {
+				seenBranch = map[string]struct{}{firstBranch: {}}
+			}
+			if _, ok := seenBranch[branch]; ok {
+				continue
+			}
+			seenBranch[branch] = struct{}{}
+		}
+		rules := prepareDerived(derived(repo, branch))
+		if len(rules.rules) == 0 {
+			continue
+		}
+		hasGroupDerived = true
+		if groupDerived == nil {
+			groupDerived = make(map[string]preparedDerived)
+		}
+		groupDerived[branch] = rules
+		if *derivedByTarget == nil {
+			*derivedByTarget = make(map[pendingTarget]preparedDerived)
+		}
+		(*derivedByTarget)[pendingTarget{repo: repo, branch: branch}] = rules
+	}
+	return groupDerived, hasGroupDerived
+}
+
+func buildConflictGraphForBranches(ready []Part, derived func(repo, branch string) []string) conflictGraphState {
 	n := len(ready)
 	adj := make([][]int, n)
 	if n < 2 {
@@ -138,7 +243,7 @@ func buildConflictGraphState(ready []Part, derived func(string) []string) confli
 	}
 
 	var scopes []gitcheck.PreparedScope
-	var derivedByRepo map[string]preparedDerived
+	var derivedByTarget map[pendingTarget]preparedDerived
 	for _, repo := range repoOrder {
 		group := byRepo[repo]
 		if len(group) < 2 {
@@ -147,16 +252,10 @@ func buildConflictGraphState(ready []Part, derived func(string) []string) confli
 		if scopes == nil {
 			scopes = make([]gitcheck.PreparedScope, n)
 		}
-		derivedRules := prepareDerived(derived(repo))
-		if len(derivedRules.rules) > 0 {
-			if derivedByRepo == nil {
-				derivedByRepo = make(map[string]preparedDerived)
-			}
-			derivedByRepo[repo] = derivedRules
-		}
-		addRepoConflictEdges(adj, scopes, ready, group, derivedRules)
+		groupDerived, hasGroupDerived := prepareRepoGroupDerived(repo, ready, group, derived, &derivedByTarget)
+		addRepoConflictEdges(adj, scopes, ready, group, groupDerived, hasGroupDerived)
 	}
-	return conflictGraphState{adj: adj, scopes: scopes, derived: derivedByRepo}
+	return conflictGraphState{adj: adj, scopes: scopes, derived: derivedByTarget}
 }
 
 func addRepoConflictEdges(
@@ -164,7 +263,8 @@ func addRepoConflictEdges(
 	scopes []gitcheck.PreparedScope,
 	ready []Part,
 	group []int,
-	derivedRules preparedDerived,
+	groupDerived map[string]preparedDerived,
+	hasDerived bool,
 ) {
 	totalPaths := 0
 	hasAnyDir := false
@@ -212,7 +312,6 @@ func addRepoConflictEdges(
 
 	seenStamp := make([]int, len(group))
 	stamp := 0
-	hasDerived := len(derivedRules.rules) > 0
 
 	addEdge := func(a, b int) {
 		if a == b || seenStamp[b] == stamp {
@@ -220,7 +319,7 @@ func addRepoConflictEdges(
 		}
 		seenStamp[b] = stamp
 		ga, gb := group[a], group[b]
-		if hasDerived && !hasNonDerivedPreparedOverlap(scopes[ga], scopes[gb], derivedRules) {
+		if hasDerived && !hasBranchPairConflict(scopes[ga], scopes[gb], ready[ga].Branch, ready[gb].Branch, groupDerived) {
 			return
 		}
 		adj[ga] = append(adj[ga], gb)
@@ -279,14 +378,22 @@ func (g conflictGraphState) candidateConflicts(i int, ready []Part, selected []b
 	if p.Repo == "" || len(p.Paths) == 0 || len(g.adj[i]) == 0 {
 		return nil
 	}
-	derived := g.derived[p.Repo]
+	targetI := pendingTarget{repo: p.Repo, branch: strings.TrimSpace(p.Branch)}
+	derivedI := g.derived[targetI]
 	var reasons []Reason
 	for _, j := range g.adj[i] {
 		if !selected[j] {
 			continue
 		}
 		sel := ready[j]
-		if overlap := nonDerivedPreparedOverlappingPaths(g.scopes[i], g.scopes[j], derived); len(overlap) > 0 {
+		targetJ := pendingTarget{repo: sel.Repo, branch: strings.TrimSpace(sel.Branch)}
+		var overlap []string
+		if targetI == targetJ {
+			overlap = nonDerivedPreparedOverlappingPaths(g.scopes[i], g.scopes[j], derivedI)
+		} else {
+			overlap = nonDerivedPreparedOverlappingPathsPair(g.scopes[i], g.scopes[j], derivedI, g.derived[targetJ])
+		}
+		if len(overlap) > 0 {
 			reasons = append(reasons, Reason{
 				Code:    "path_conflict",
 				Message: fmt.Sprintf("общий путь %s с предложенной частью %s %s (ещё не запущена)", strings.Join(overlap, ", "), sel.Task, sel.Part),

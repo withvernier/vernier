@@ -154,7 +154,9 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 		weights[i] = TierWeight(p.PriorityTier()) + 20*demand[key] + finalBonus
 	}
 
-	graph := buildConflictGraphState(ready, func(repo string) []string { return s.derivedPaths(repo, derived) })
+	graph := buildConflictGraphForBranches(ready, func(repo, branch string) []string {
+		return s.derivedPathsForBranch(repo, branch, derived)
+	})
 	selected := SolveMWIS(weights, graph.adj)
 
 	chosen := make([]Part, 0, len(ready))

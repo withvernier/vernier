@@ -391,12 +391,36 @@ func buildStructuredUnblock(s Snapshot, t Task, p PartSpec, primary Reason, text
 		}
 		return &UnblockHint{Action: "narrow_scope", Target: target, Command: cmd, Hint: text}
 	case "critical_l3":
-		cmd, target := "", t.Key()+":"+p.Key
-		if primary.Letter > 0 {
-			target = fmt.Sprintf("msg-%d", primary.Letter)
-			cmd = fmt.Sprintf("vrn agent wait -letter %d -timeout 2m", primary.Letter)
+		switch criticalUnblockStep(primary) {
+		case "request_critical":
+			return &UnblockHint{
+				Action:  "request_critical",
+				Target:  t.Key() + ":" + p.Key,
+				Command: criticalRequestCommand(s, t, p),
+				Hint:    text,
+			}
+		case "check_authority":
+			return &UnblockHint{
+				Action:  "check_authority",
+				Target:  t.Key() + ":" + p.Key,
+				Command: "vrn agent show " + t.Key(),
+				Hint:    text,
+			}
+		case "inspect":
+			return &UnblockHint{
+				Action:  "inspect",
+				Target:  t.Key() + ":" + p.Key,
+				Command: "vrn agent show " + t.Key(),
+				Hint:    text,
+			}
+		default:
+			cmd, target := "", t.Key()+":"+p.Key
+			if primary.Letter > 0 {
+				target = fmt.Sprintf("msg-%d", primary.Letter)
+				cmd = fmt.Sprintf("vrn agent wait -letter %d -timeout 2m", primary.Letter)
+			}
+			return &UnblockHint{Action: "wait_review", Target: target, Command: cmd, Hint: text}
 		}
-		return &UnblockHint{Action: "wait_review", Target: target, Command: cmd, Hint: text}
 	default:
 		if stackBase != nil && primary.Code == "dependency" {
 			return &UnblockHint{Action: "stack_on_branch", Target: stackBase.Part, Command: stackBase.Command, Hint: stackBase.Hint}
@@ -418,10 +442,19 @@ func BuildUnblockHint(s Snapshot, t Task, p PartSpec, reasons []Reason, byKey ma
 		case "dependency":
 			h = fmt.Sprintf("сначала примите зависимость %s (статус: %s)", strings.Join(r.Depends, ", "), r.Status)
 		case "critical_l3":
-			if r.Letter > 0 {
-				h = fmt.Sprintf("дождитесь решения L3: vrn agent wait -letter %d -timeout 2m", r.Letter)
-			} else {
-				h = "дождитесь решения L3 по критическому изменению"
+			switch criticalUnblockStep(r) {
+			case "request_critical":
+				h = fmt.Sprintf("отправьте новый запрос L3 по критическому изменению: %s", criticalRequestCommand(s, t, p))
+			case "check_authority":
+				h = fmt.Sprintf("проверьте полномочия решения L3: vrn agent show %s", t.Key())
+			case "inspect":
+				h = fmt.Sprintf("проверьте состояние решения L3: vrn agent show %s", t.Key())
+			default:
+				if r.Letter > 0 {
+					h = fmt.Sprintf("дождитесь решения L3: vrn agent wait -letter %d -timeout 2m", r.Letter)
+				} else {
+					h = "дождитесь решения L3 по критическому изменению"
+				}
 			}
 		case "holder_busy":
 			if r.Owner != nil {
@@ -435,6 +468,27 @@ func BuildUnblockHint(s Snapshot, t Task, p PartSpec, reasons []Reason, byKey ma
 		}
 	}
 	return strings.Join(hints, "; ")
+}
+
+func criticalUnblockStep(r Reason) string {
+	switch r.Next {
+	case "request_critical", "check_authority", "inspect", "wait_critical":
+		return r.Next
+	}
+	switch r.Status {
+	case "returned", "renew":
+		return "request_critical"
+	case "unauthorized":
+		return "check_authority"
+	case "pending", "":
+		return "wait_critical"
+	default:
+		return "inspect"
+	}
+}
+
+func criticalRequestCommand(s Snapshot, t Task, p PartSpec) string {
+	return fmt.Sprintf("vrn agent critical %s -rev %d -part %s -change ... -body ...", t.Key(), s.Rev, p.Key)
 }
 
 func pathOverlapUnblockHint(s Snapshot, t Task, p PartSpec, r Reason, byKey map[string]Task) string {

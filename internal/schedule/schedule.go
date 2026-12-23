@@ -265,7 +265,7 @@ func evaluatePartReasons(
 	}
 
 	derived := s.derivedPathsForBranch(t.Repo, t.Branch, opts.DerivedPaths)
-	reasons = append(reasons, activePathConflicts(t, p, active, derived)...)
+	reasons = append(reasons, activePathConflicts(s, t, p, active, byKey, derived, opts.DerivedPaths)...)
 	if busy := requestedHolderReason(holderRuns, requestedHolder); busy != nil {
 		reasons = append(reasons, *busy)
 	}
@@ -283,16 +283,24 @@ func evaluatePartReasons(
 	return reasons
 }
 
-func activePathConflicts(t Task, p PartSpec, active []Active, derived []string) []Reason {
+func activePathConflicts(s Snapshot, t Task, p PartSpec, active []Active, byKey map[string]Task, derived, fallback []string) []Reason {
 	if t.Repo == "" || len(p.Paths) == 0 {
 		return nil
 	}
+	taskBranch := strings.TrimSpace(t.Branch)
 	var reasons []Reason
 	for _, act := range active {
 		if act.Repo != t.Repo || len(act.Paths) == 0 {
 			continue
 		}
-		if overlap := NonDerivedOverlappingPaths(p.Paths, act.Paths, derived); len(overlap) > 0 {
+		var overlap []string
+		if actTask, ok := byKey[act.Task]; ok && strings.TrimSpace(actTask.Branch) != taskBranch {
+			actDerived := s.derivedPathsForBranch(act.Repo, actTask.Branch, fallback)
+			overlap = nonDerivedOverlappingPathsPair(p.Paths, act.Paths, derived, actDerived)
+		} else {
+			overlap = NonDerivedOverlappingPaths(p.Paths, act.Paths, derived)
+		}
+		if len(overlap) > 0 {
 			reasons = append(reasons, Reason{
 				Code:    "path_conflict",
 				Message: fmt.Sprintf("путь %s занят активным запуском %s %s (владелец: %s)", strings.Join(overlap, ", "), act.Task, act.Part, act.Holder),
