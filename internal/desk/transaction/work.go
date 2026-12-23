@@ -339,7 +339,80 @@ func formatDiffCommentsSummary(comments []DiffCommentInput) string {
 	return strings.Join(lines, "\n")
 }
 
-var planDraftFence = regexp.MustCompile("(?m)^[ \\t]*```vrn-plan[ \\t]*\\r?\\n([\\s\\S]*?)^[ \\t]*```[ \\t]*\\r?$")
+func parseFenceOpen(line string) (byte, int, string, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, "", false
+	}
+	ch := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	info := trimmed[n:]
+	if ch == '`' && strings.ContainsRune(info, '`') {
+		return 0, 0, "", false
+	}
+	return ch, n, info, true
+}
+
+func isFenceClose(line string, fenceChar byte, minLen int, exactLen bool) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	n := 0
+	for n < len(trimmed) && trimmed[n] == fenceChar {
+		n++
+	}
+	if exactLen {
+		if n != minLen {
+			return false
+		}
+	} else if n < minLen {
+		return false
+	}
+	return strings.Trim(trimmed[n:], " \t") == ""
+}
+
+// findProposalPlanDraftPayload returns the raw payload of the first top-level
+// ```vrn-plan fence, skipping examples nested inside outer fenced code blocks.
+func findProposalPlanDraftPayload(body string) (string, bool) {
+	var outerChar byte
+	var outerLen int
+	inPlan := false
+	var payloadLines []string
+
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if inPlan {
+			if isFenceClose(line, '`', 3, true) {
+				return strings.Join(payloadLines, "\n"), true
+			}
+			payloadLines = append(payloadLines, rawLine)
+			continue
+		}
+		if outerLen > 0 {
+			if isFenceClose(line, outerChar, outerLen, false) {
+				outerChar = 0
+				outerLen = 0
+			}
+			continue
+		}
+		ch, n, info, ok := parseFenceOpen(line)
+		if !ok {
+			continue
+		}
+		if ch == '`' && n == 3 && strings.TrimRight(info, " \t") == "vrn-plan" {
+			inPlan = true
+			payloadLines = payloadLines[:0]
+			continue
+		}
+		outerChar = ch
+		outerLen = n
+	}
+	return "", false
+}
 
 func formatProposalPlanDraft(rows []Criteria) (string, error) {
 	if len(rows) < 1 || len(rows) > 24 {
@@ -364,7 +437,7 @@ func AppendProposalPlanDraft(body string, rows []Criteria) (string, error) {
 	if len(rows) == 0 {
 		return body, nil
 	}
-	if planDraftFence.MatchString(body) {
+	if _, found := findProposalPlanDraftPayload(body); found {
 		return "", problem("Текст письма уже содержит блок vrn-plan")
 	}
 	block, err := formatProposalPlanDraft(rows)
@@ -379,11 +452,11 @@ func AppendProposalPlanDraft(body string, rows []Criteria) (string, error) {
 }
 
 func ExtractProposalPlanDraft(body string) ([]Criteria, bool, error) {
-	m := planDraftFence.FindStringSubmatch(body)
-	if len(m) < 2 {
+	rawPayload, found := findProposalPlanDraftPayload(body)
+	if !found {
 		return nil, false, nil
 	}
-	payload := strings.TrimSpace(m[1])
+	payload := strings.TrimSpace(rawPayload)
 	if payload == "" {
 		return nil, true, problem("Блок vrn-plan пуст")
 	}
