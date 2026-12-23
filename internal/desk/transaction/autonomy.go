@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -195,10 +196,19 @@ func (w Work) checkSubmitArchGates(runID int64, repoKey, sha string) (refOK, ero
 	if err != nil || policy.Invalid {
 		return false, false
 	}
-	eroRep, eroErr := openspec.CheckErosionFS(treeFS, budget)
-	eroOK = eroErr == nil && eroRep.OK
+	ignore, ignoreErr := repo.Documents(w.Context, sha, func(path string) bool {
+		return path == openspec.CtxIgnoreFile
+	}, openspec.CtxIgnoreFile)
+	if ignoreErr == nil {
+		erosionFS := treeFS
+		if contents, ok := ignore[openspec.CtxIgnoreFile]; ok {
+			erosionFS = submitErosionFS{FS: treeFS, ctxIgnore: contents}
+		}
+		eroRep, eroErr := openspec.CheckErosionFS(erosionFS, budget)
+		eroOK = eroErr == nil && eroRep.OK
+	}
 	var arch openspec.Architecture
-	files, dErr := repo.Documents(w.Context, sha, openspec.IsDocument, "openspec/architecture.yaml")
+	files, dErr := repo.Documents(w.Context, sha, openspec.IsDocument, "openspec/architecture.yaml", "openspec/specs")
 	if dErr != nil {
 		return false, eroOK
 	}
@@ -221,6 +231,20 @@ func (w Work) checkSubmitArchGates(runID int64, repoKey, sha string) (refOK, ero
 	}
 	return refOK, eroOK
 }
+
+// submitErosionFS supplies the committed contents for the source snapshot's .ctxignore entry.
+type submitErosionFS struct {
+	fs.FS
+	ctxIgnore string
+}
+
+func (f submitErosionFS) ReadFile(name string) ([]byte, error) {
+	if name == openspec.CtxIgnoreFile {
+		return []byte(f.ctxIgnore), nil
+	}
+	return fs.ReadFile(f.FS, name)
+}
+
 func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord.AutonomySettings, bool, bool) {
 	s, err := q.AutonomyGetSettings(ctx)
 	if err != nil {
