@@ -69,15 +69,18 @@ func (c Dispatcher) SyncCompatible(
 		return false, nil
 	}
 	runnersCfg, lookPath, sup := c.Runners, c.lookPathFn(), c.Supervisor
+	project := c.projectKey()
+	changed, err := supersedeStalePlanDispatches(ctx, q, sup, compatible, project)
+	if err != nil {
+		return changed, err
+	}
 
 	profileID, profile, hasProfile := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
 	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
 	if err != nil {
-		return false, err
+		return changed, err
 	}
 	waveUsed := settings.WaveUsed
-	changed := false
-	project := c.projectKey()
 	for _, part := range compatible {
 		if ctx.Err() != nil {
 			break
