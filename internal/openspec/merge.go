@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -36,23 +35,15 @@ type reqBlock struct {
 }
 
 type parsedBaselineSpec struct {
-	heading    string
-	preamble   string
-	reqs       []reqBlock
-	byKey      map[string]reqBlock
-	duplicates []string
+	heading       string
+	preamble      string
+	reqIntro      string
+	trailing      string
+	reqs          []reqBlock
+	byKey         map[string]reqBlock
+	duplicates    []string
+	unclosedFence bool
 }
-
-type fenceTracker struct {
-	inFence  bool
-	fenceCh  byte
-	fenceLen int
-}
-
-var (
-	reDeltaHeading = regexp.MustCompile(`^##\s+(ADDED|MODIFIED|REMOVED)\s+Requirements\s*$`)
-	reReqHeading   = regexp.MustCompile(`^###\s+Requirement:\s+(.+?)\s*$`)
-)
 
 // ValidateSpecMarkdown проверяет OpenSpec Markdown с помощью локального валидатора
 // requirements (baseline при isDelta=false, delta при isDelta=true).
@@ -145,6 +136,9 @@ func MergeBaselineSpec3Way(base, ours, theirs, capName string) (MergeSpecResult,
 	theirsDoc := parseBaselineSpecDoc(theirs)
 
 	var conflicts []string
+	if baseDoc.unclosedFence || oursDoc.unclosedFence || theirsDoc.unclosedFence {
+		conflicts = append(conflicts, "unclosed code fence")
+	}
 	conflicts = appendDuplicateConflicts(conflicts, baseDoc.duplicates, oursDoc.duplicates, theirsDoc.duplicates)
 	mergedHeading, ok := mergeThreeWayText(baseDoc.heading, oursDoc.heading, theirsDoc.heading)
 	if !ok {
@@ -159,6 +153,16 @@ func MergeBaselineSpec3Way(base, ours, theirs, capName string) (MergeSpecResult,
 		conflicts = append(conflicts, "preamble")
 	}
 
+	mergedReqIntro, ok := mergeThreeWayText(baseDoc.reqIntro, oursDoc.reqIntro, theirsDoc.reqIntro)
+	if !ok {
+		conflicts = append(conflicts, "requirements intro")
+	}
+
+	mergedTrailing, ok := mergeThreeWayText(baseDoc.trailing, oursDoc.trailing, theirsDoc.trailing)
+	if !ok {
+		conflicts = append(conflicts, "trailing sections")
+	}
+
 	mergedReqs, addedOurs, addedTheirs, reqConflicts := mergeRequirementBlocks(baseDoc, oursDoc, theirsDoc)
 	conflicts = append(conflicts, reqConflicts...)
 	if len(conflicts) > 0 {
@@ -170,13 +174,26 @@ func MergeBaselineSpec3Way(base, ours, theirs, capName string) (MergeSpecResult,
 		}, nil
 	}
 
-	merged := renderBaselineSpec(mergedHeading, mergedPreamble, mergedReqs)
+	merged := renderBaselineSpec(mergedHeading, mergedPreamble, mergedReqIntro, mergedReqs, mergedTrailing)
 	specPath := "openspec/specs/" + capName + "/spec.md"
 	if issues := ValidateSpecMarkdown(specPath, merged, false); len(issues) > 0 {
 		return MergeSpecResult{
 			Merged:          merged,
 			Clean:           false,
 			Conflicts:       []string{"openspec validation: " + issues[0].Message},
+			AddedFromOurs:   addedOurs,
+			AddedFromTheirs: addedTheirs,
+		}, nil
+	}
+	if _, invIssues := ValidateInvariants(map[string]string{capName: merged}); len(invIssues) > 0 {
+		invConflicts := make([]string, 0, len(invIssues))
+		for _, issue := range invIssues {
+			invConflicts = append(invConflicts, "invariant validation: "+issue.Code+": "+issue.Message)
+		}
+		return MergeSpecResult{
+			Merged:          merged,
+			Clean:           false,
+			Conflicts:       invConflicts,
 			AddedFromOurs:   addedOurs,
 			AddedFromTheirs: addedTheirs,
 		}, nil
@@ -295,7 +312,7 @@ func mergeOursRequirement(oReq reqBlock, baseDoc, theirsDoc parsedBaselineSpec) 
 	return nil, false, oReq.Title
 }
 
-func renderBaselineSpec(heading, preamble string, reqs []reqBlock) string {
+func renderBaselineSpec(heading, preamble, reqIntro string, reqs []reqBlock, trailing string) string {
 	var out strings.Builder
 	out.WriteString(strings.TrimSpace(heading))
 	if preamble != "" {
@@ -303,33 +320,131 @@ func renderBaselineSpec(heading, preamble string, reqs []reqBlock) string {
 		out.WriteString(preamble)
 	}
 	out.WriteString("\n\n## Requirements\n")
+	if reqIntro != "" {
+		out.WriteString("\n")
+		out.WriteString(reqIntro)
+		out.WriteString("\n")
+	}
 	for _, r := range reqs {
 		out.WriteString("\n")
 		out.WriteString(strings.TrimSpace(r.Body))
 		out.WriteString("\n")
 	}
+	if trailing != "" {
+		out.WriteString("\n")
+		out.WriteString(trailing)
+		out.WriteString("\n")
+	}
 	return out.String()
 }
 
+type baselineSpecParser struct {
+	heading          string
+	hasHeading       bool
+	preambleLines    []string
+	reqIntroLines    []string
+	trailingLines    []string
+	reqs             []reqBlock
+	duplicates       []string
+	blocks           markdownBlockScanner
+	seenRequirements bool
+	inRequirements   bool
+	inReqIntro       bool
+	curName          string
+	curLines         []string
+}
+
 func parseBaselineSpecDoc(content string) parsedBaselineSpec {
-	var heading string
-	hasHeading := false
-	var preambleLines []string
-	var reqs []reqBlock
-	var duplicates []string
-	if strings.TrimSpace(content) != "" {
-		applySpecSections(&heading, &hasHeading, &preambleLines, &reqs, &duplicates, content, true)
+	if strings.TrimSpace(content) == "" {
+		return parsedBaselineSpec{byKey: map[string]reqBlock{}}
 	}
-	byKey := make(map[string]reqBlock, len(reqs))
-	for _, r := range reqs {
+	var p baselineSpecParser
+	for rawLine := range strings.SplitSeq(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		p.parseLine(rawLine)
+	}
+	p.flushReq()
+	return p.result()
+}
+
+func (p *baselineSpecParser) flushReq() {
+	if p.curName == "" {
+		return
+	}
+	appendReqBlock(&p.reqs, &p.duplicates, p.curName, strings.TrimSpace(strings.Join(p.curLines, "\n")))
+	p.curName = ""
+	p.curLines = nil
+}
+
+func (p *baselineSpecParser) appendBodyLine(rawLine string) {
+	switch {
+	case p.curName != "":
+		p.curLines = append(p.curLines, rawLine)
+	case p.inReqIntro:
+		p.reqIntroLines = append(p.reqIntroLines, rawLine)
+	case p.seenRequirements:
+		p.trailingLines = append(p.trailingLines, rawLine)
+	default:
+		p.preambleLines = append(p.preambleLines, rawLine)
+	}
+}
+
+func (p *baselineSpecParser) parseLine(rawLine string) {
+	if p.blocks.step(rawLine) {
+		p.appendBodyLine(rawLine)
+		return
+	}
+	trimmed := strings.TrimSpace(rawLine)
+	if trimmed == "" || leadingIndentColumns(rawLine) > 3 {
+		p.appendBodyLine(rawLine)
+		return
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "# ") && !strings.HasPrefix(trimmed, "## "):
+		p.flushReq()
+		p.inRequirements = false
+		p.inReqIntro = false
+		if !p.hasHeading {
+			p.heading = trimmed
+			p.hasHeading = true
+		} else {
+			p.appendBodyLine(rawLine)
+		}
+	case trimmed == "## Requirements":
+		p.flushReq()
+		p.seenRequirements = true
+		p.inRequirements = true
+		p.inReqIntro = true
+	case strings.HasPrefix(trimmed, "## "):
+		p.flushReq()
+		p.inRequirements = false
+		p.inReqIntro = false
+		p.appendBodyLine(rawLine)
+	default:
+		if name, ok := parseRequirementHeading(trimmed); ok && name != "" && p.inRequirements {
+			p.flushReq()
+			p.inReqIntro = false
+			p.curName = name
+			p.curLines = []string{trimmed}
+			return
+		}
+		p.appendBodyLine(rawLine)
+	}
+}
+
+func (p *baselineSpecParser) result() parsedBaselineSpec {
+	byKey := make(map[string]reqBlock, len(p.reqs))
+	for _, r := range p.reqs {
 		byKey[r.Key] = r
 	}
 	return parsedBaselineSpec{
-		heading:    strings.TrimSpace(heading),
-		preamble:   normalizeSpecBlock(strings.Join(preambleLines, "\n")),
-		reqs:       reqs,
-		byKey:      byKey,
-		duplicates: duplicates,
+		heading:       strings.TrimSpace(p.heading),
+		preamble:      normalizeSpecBlock(strings.Join(p.preambleLines, "\n")),
+		reqIntro:      normalizeSpecBlock(strings.Join(p.reqIntroLines, "\n")),
+		trailing:      normalizeSpecBlock(strings.Join(p.trailingLines, "\n")),
+		reqs:          p.reqs,
+		byKey:         byKey,
+		duplicates:    p.duplicates,
+		unclosedFence: p.blocks.inFence,
 	}
 }
 
@@ -348,172 +463,15 @@ func appendDuplicateConflicts(conflicts []string, lists ...[]string) []string {
 	return conflicts
 }
 
-func applySpecSections(heading *string, hasHeading *bool, preamble *[]string, reqs *[]reqBlock, duplicates *[]string, content string, capturePreamble bool) {
-	if strings.TrimSpace(content) == "" {
-		return
-	}
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-
-	mode := "ADD"
-	var fence fenceTracker
-	inPreamble := false
-	var curName string
-	var curLines []string
-
-	flushReq := func() {
-		if curName == "" {
-			return
-		}
-		upsertReqBlock(reqs, duplicates, mode, curName, strings.TrimSpace(strings.Join(curLines, "\n")))
-		curName = ""
-		curLines = nil
-	}
-	appendBodyLine := func(rawLine string) {
-		if curName != "" {
-			curLines = append(curLines, rawLine)
-		} else if inPreamble && preamble != nil {
-			*preamble = append(*preamble, rawLine)
-		}
-	}
-
-	for _, rawLine := range lines {
-		trimmed := strings.TrimSpace(rawLine)
-		if fence.step(trimmed) {
-			appendBodyLine(rawLine)
-			continue
-		}
-		switch {
-		case strings.HasPrefix(trimmed, "# ") && !strings.HasPrefix(trimmed, "## "):
-			flushReq()
-			mode = "ADD"
-			if hasHeading != nil && !*hasHeading && heading != nil {
-				*heading = trimmed
-				*hasHeading = true
-				inPreamble = capturePreamble
-			} else {
-				inPreamble = false
-			}
-		case reDeltaHeading.MatchString(trimmed):
-			flushReq()
-			inPreamble = false
-			mode = deltaHeadingMode(trimmed)
-		case strings.EqualFold(trimmed, "## Requirements"):
-			flushReq()
-			inPreamble = false
-			mode = "ADD"
-		case strings.HasPrefix(trimmed, "## "):
-			flushReq()
-			mode = "ADD"
-			inPreamble = capturePreamble
-			if inPreamble && preamble != nil {
-				*preamble = append(*preamble, rawLine)
-			}
-		case reReqHeading.MatchString(trimmed):
-			flushReq()
-			inPreamble = false
-			m := reReqHeading.FindStringSubmatch(trimmed)
-			curName = strings.TrimSpace(m[1])
-			curLines = []string{trimmed}
-		default:
-			appendBodyLine(rawLine)
-		}
-	}
-	flushReq()
-}
-
-func deltaHeadingMode(trimmed string) string {
-	m := reDeltaHeading.FindStringSubmatch(trimmed)
-	if len(m) != 2 {
-		return "ADD"
-	}
-	switch m[1] {
-	case "MODIFIED":
-		return "MODIFY"
-	case "REMOVED":
-		return "REMOVE"
-	default:
-		return "ADD"
-	}
-}
-
-func upsertReqBlock(reqs *[]reqBlock, duplicates *[]string, mode, title, body string) {
+func appendReqBlock(reqs *[]reqBlock, duplicates *[]string, title, body string) {
 	key := normalizeReqKey(title)
-	idx := -1
-	for i, r := range *reqs {
+	for _, r := range *reqs {
 		if r.Key == key {
-			idx = i
-			break
-		}
-	}
-	if mode == "REMOVE" {
-		if idx >= 0 {
-			*reqs = append((*reqs)[:idx], (*reqs)[idx+1:]...)
-		}
-		return
-	}
-	block := reqBlock{Key: key, Title: title, Body: body}
-	if idx >= 0 {
-		if mode == "ADD" {
 			if duplicates != nil {
 				*duplicates = append(*duplicates, title)
 			}
 			return
 		}
-		(*reqs)[idx] = block
-		return
 	}
-	*reqs = append(*reqs, block)
-}
-
-func (f *fenceTracker) step(trimmed string) bool {
-	if f.inFence {
-		if isFenceClose(trimmed, f.fenceCh, f.fenceLen) {
-			f.inFence = false
-			f.fenceCh = 0
-			f.fenceLen = 0
-		}
-		return true
-	}
-	if ch, n, ok := parseFenceOpen(trimmed); ok {
-		f.inFence = true
-		f.fenceCh = ch
-		f.fenceLen = n
-		return true
-	}
-	return false
-}
-
-func parseFenceOpen(trimmed string) (byte, int, bool) {
-	if len(trimmed) < 3 {
-		return 0, 0, false
-	}
-	ch := trimmed[0]
-	if ch != '`' && ch != '~' {
-		return 0, 0, false
-	}
-	n := 0
-	for n < len(trimmed) && trimmed[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return 0, 0, false
-	}
-	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
-		return 0, 0, false
-	}
-	return ch, n, true
-}
-
-func isFenceClose(trimmed string, openCh byte, openLen int) bool {
-	if len(trimmed) < openLen || trimmed[0] != openCh {
-		return false
-	}
-	n := 0
-	for n < len(trimmed) && trimmed[n] == openCh {
-		n++
-	}
-	if n < openLen {
-		return false
-	}
-	return strings.TrimSpace(trimmed[n:]) == ""
+	*reqs = append(*reqs, reqBlock{Key: key, Title: title, Body: body})
 }
