@@ -148,6 +148,8 @@ func TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths(t *testing.T)
 		}
 	}
 
+	const ctxIgnore = "internal/generated/\n"
+	write(".ctxignore", ctxIgnore)
 	write("go.mod", "module example.com/tree\n\ngo 1.26\n")
 	write("internal/a/a.go", "package a\n")
 	write("internal/a/a_test.go", "package a\n")
@@ -168,6 +170,7 @@ func TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths(t *testing.T)
 	sha := runGit("rev-parse", "HEAD")
 
 	// Dirty working tree MUST NOT leak into SourceTreeFS(ctx, sha).
+	write(".ctxignore", "internal/dirty/\n")
 	write("internal/a/a.go", "package a\n// dirty working tree\n")
 	write("internal/dirty/dirty.go", "package dirty\n")
 
@@ -180,6 +183,10 @@ func TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths(t *testing.T)
 		t.Fatalf("SourceTreeFS failed: %v", err)
 	}
 
+	gotCtxIgnore, err := fs.ReadFile(treeFS, ".ctxignore")
+	if err != nil || string(gotCtxIgnore) != ctxIgnore {
+		t.Fatalf(".ctxignore = %q, err=%v; want %q", string(gotCtxIgnore), err, ctxIgnore)
+	}
 	gotGo, err := fs.ReadFile(treeFS, "internal/a/a.go")
 	if err != nil || string(gotGo) != "package a\n" {
 		t.Fatalf("internal/a/a.go = %q, err=%v; want committed snapshot", string(gotGo), err)

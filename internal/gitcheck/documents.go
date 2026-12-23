@@ -83,8 +83,9 @@ func (r Repository) DocumentsWithLimit(ctx context.Context, sha string, maxFiles
 }
 
 // SourceTreeFS returns an in-memory fs.FS snapshot of production source files
-// (.go, .ts, .tsx, go.mod, tsconfig*.json) and tracked non-excluded asset paths
-// at commit sha, excluding node_modules, vendor, dist, and internal/desk/ui.
+// (.go, .ts, .tsx, go.mod, tsconfig*.json), the root .ctxignore, and tracked
+// non-excluded asset paths at commit sha, excluding node_modules, vendor, dist,
+// and internal/desk/ui.
 func (r Repository) SourceTreeFS(ctx context.Context, sha string) (fs.FS, error) {
 	invalid := errors.New("не удалось прочитать дерево исходников Git")
 	if !shaPattern.MatchString(sha) {
@@ -178,7 +179,7 @@ func isExcludedSourceTreePath(p string) bool {
 }
 
 func needsSourceTreeBody(p string) bool {
-	return langast.IsBuildMarker(p) || langast.IsSourcePath(p)
+	return p == ".ctxignore" || langast.IsBuildMarker(p) || langast.IsSourcePath(p)
 }
 
 // FileCommitInfo describes the most recent commit that modified a tracked file.
