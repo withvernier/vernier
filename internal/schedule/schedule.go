@@ -13,12 +13,7 @@ import (
 
 // Build combines one Desk snapshot with read-only Git checks and MWIS selection.
 func Build(ctx context.Context, s Snapshot, requestedHolder string, opts Options) Report {
-	report, byKey := assess(ctx, s, requestedHolder, opts)
-	if report.Failure != nil {
-		return report
-	}
-	selectParts(s, &report, byKey, opts.DerivedPaths)
-	return report
+	return BuildWithExcluded(ctx, s, requestedHolder, opts, nil)
 }
 
 // Admission is the result of mandatory checks before selecting a concurrent batch.
@@ -30,7 +25,7 @@ type Admission struct {
 
 // Assess returns candidates that passed mandatory checks, regardless of MWIS priority.
 func Assess(ctx context.Context, s Snapshot, requestedHolder string, opts Options) (Admission, error) {
-	report, _ := assess(ctx, s, requestedHolder, opts)
+	report, _ := assess(ctx, s, requestedHolder, opts, nil)
 	admission := Admission{Eligible: report.Compatible, Waiting: report.Waiting, Active: report.Active}
 	if report.Failure != nil {
 		return admission, report.Failure
@@ -38,7 +33,7 @@ func Assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 	return admission, nil
 }
 
-func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Options) (Report, map[string]Task) {
+func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Options, excluded map[string]string) (Report, map[string]Task) {
 	requestedHolder = strings.TrimSpace(requestedHolder)
 	tasks := make([]Task, len(s.Tasks))
 	copy(tasks, s.Tasks)
@@ -95,12 +90,13 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 		bundle := ApprovedOpenSpec(t)
 		specState := buildOpenSpecTaskState(probeCtx, s, t, bundle, headCache)
 		stackState := buildTaskStackState(probeCtx, s, t, headCache, acceptedByTarget)
-
+		taskKey := t.Key()
 		for _, p := range parts {
-			if !p.Unfinished() {
+			if _, running := activeByTaskPart[[2]string{taskKey, p.Key}]; running || !p.Unfinished() {
 				continue
 			}
-			if _, running := activeByTaskPart[[2]string{t.Key(), p.Key}]; running {
+			if code, blocked := excluded[taskKey+":"+p.Key]; blocked {
+				report.Waiting = append(report.Waiting, excludedWaiting(t, p, taskKey, code))
 				continue
 			}
 			stackBase := stackBaseForPartWithState(probeCtx, s, t, p, stackState)
@@ -118,7 +114,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 					}
 				}
 				report.Waiting = append(report.Waiting, Waiting{
-					Task:        t.Key(),
+					Task:        taskKey,
 					Title:       t.Title,
 					Part:        p.Key,
 					Plan:        t.Plan,
@@ -136,7 +132,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 				continue
 			}
 			report.Compatible = append(report.Compatible, Part{
-				Task:      t.Key(),
+				Task:      taskKey,
 				Title:     t.Title,
 				Priority:  t.Priority,
 				Part:      p.Key,
