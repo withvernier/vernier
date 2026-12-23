@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import {
@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { RAGAddSourceForm } from "@/features/desk/knowledge-unified-dropzone";
+import { RAG_AUTHORITY_META, RAGSearchHitCard, formatRAGScore } from "@/features/desk/rag-search-hit-card";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -66,15 +67,7 @@ export interface KnowledgeRAGSectionProps {
   onOpenDoc?: (uri: string) => void;
 }
 
-export const RAG_AUTHORITY_META: Record<
-  RAGAuthority,
-  { label: string; option: string; variant: "info" | "default" | "neutral" | "outline" }
-> = {
-  1: { get label() { return t("rag.auth1Label"); }, get option() { return t("rag.auth1Option"); }, variant: "info" },
-  2: { get label() { return t("rag.auth2Label"); }, get option() { return t("rag.auth2Option"); }, variant: "default" },
-  3: { get label() { return t("rag.auth3Label"); }, get option() { return t("rag.auth3Option"); }, variant: "neutral" },
-  4: { get label() { return t("rag.auth4Label"); }, get option() { return t("rag.auth4Option"); }, variant: "outline" },
-};
+export { RAG_AUTHORITY_META, formatRAGScore };
 
 const selectCls =
   "h-8 rounded-lg border border-border bg-surface px-2.5 text-[12px] text-foreground outline-none focus:border-border-strong";
@@ -111,11 +104,6 @@ export function describeRAGRuntime(embedder?: RAGEmbedderStatus, runtime?: RAGRu
     idleLabel,
     canPullEmbed: Boolean(runtime?.llama_binary_found && !runtime.embed_model.installed),
   };
-}
-
-export function formatRAGScore(score: number): string {
-  if (!Number.isFinite(score)) return "0.00";
-  return score >= 0.01 || score === 0 ? score.toFixed(2) : score.toFixed(3);
 }
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -223,59 +211,6 @@ function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelet
         <span>{t("rag.vectorsShort", { count: source.embedded_count })}</span>
       </div>
       {expanded && onOpenDoc && <RAGSourceDocuments sourceKey={source.source_key} onOpenDoc={onOpenDoc} />}
-    </div>
-  );
-}
-
-function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onToggleRead }: {
-  hit: RAGSearchHit; copiedUri: string | null; preview: RAGReadResponse | null;
-  loadingUri: string | null; onCopyUri: (u: string) => void; onToggleRead: (u: string) => void;
-}) {
-  const auth = RAG_AUTHORITY_META[hit.authority] ?? RAG_AUTHORITY_META[4];
-  const isExpanded = preview?.uri === hit.uri;
-  const isLoading = loadingUri === hit.uri;
-  const isCopied = copiedUri === hit.uri;
-  return (
-    <div data-rag-hit={hit.uri} className="space-y-1.5 rounded-xl border border-border bg-surface p-3 coss-panel">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium leading-snug text-foreground">{hit.title}</div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground">
-            {hit.section_path}
-          </div>
-        </div>
-        <div className="flex flex-wrap justify-end items-center gap-1">
-          <Badge variant="neutral" data-knowledge-source={hit.source_key}>{hit.source_key}</Badge>
-          <Badge variant={hit.trust === "trusted" ? "success" : "warning"} data-rag-trust={hit.trust}>{hit.trust}</Badge>
-          <Badge variant={auth.variant}>{auth.label}</Badge>
-          <Badge variant="outline" mono>{formatRAGScore(hit.score)}</Badge>
-        </div>
-      </div>
-      {hit.snippet && <p className="line-clamp-3 text-[12px] leading-relaxed text-muted-foreground">{hit.snippet}</p>}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground/80">{hit.uri}</span>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="xs" data-rag-copy-uri={hit.uri} onClick={() => onCopyUri(hit.uri)}>
-            {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
-            {isCopied ? t("common.copied") : t("rag.copyUri")}
-          </Button>
-          <Button variant="outline" size="xs" data-rag-read-uri={hit.uri} disabled={isLoading} onClick={() => onToggleRead(hit.uri)}>
-            <FileText className="size-3" />
-            {isLoading ? t("rag.loadingShort") : isExpanded ? t("common.hide") : t("rag.sectionBtn")}
-          </Button>
-        </div>
-      </div>
-      {isExpanded && (
-        <div data-rag-preview={hit.uri} className="mt-2 space-y-1.5 rounded-lg border border-border-subtle bg-surface-subtle/50 p-3">
-          <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
-            <span>sha:{preview.content_sha256.slice(0, 12)}</span>
-            {preview.tainted && <Badge variant="warning">tainted</Badge>}
-          </div>
-          <ScrollFade fadeSize={16} className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary [overflow-wrap:anywhere]">
-            {preview.content || t("rag.emptyContent")}
-          </ScrollFade>
-        </div>
-      )}
     </div>
   );
 }
@@ -445,7 +380,7 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
   return { query, setQuery, sourceFilter, setSourceFilter, searching, result, preview, loadingUri, copiedUri, runSearch, copyUri, toggleRead };
 }
 
-function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: ReturnType<typeof useRAGSearchState> }) {
+function RAGSearchSection({ sources, search, onOpenDoc }: { sources: RAGSource[]; search: ReturnType<typeof useRAGSearchState>; onOpenDoc?: (uri: string) => void }) {
   return (
     <section className="space-y-2.5 border-t border-border-subtle pt-3">
       <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">{t("rag.searchHeading")}</div>
@@ -462,13 +397,13 @@ function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: R
         )}
         <Button variant="primary" size="xs" type="submit" disabled={search.searching || !search.query.trim()}>{t("common.find")}</Button>
       </form>
-      {search.result && <RAGSearchResults result={search.result} search={search} />}
+      {search.result && <RAGSearchResults result={search.result} search={search} onOpenDoc={onOpenDoc} />}
     </section>
   );
 }
 
-function RAGSearchResults({ result, search }: {
-  result: RAGSearchResponse; search: ReturnType<typeof useRAGSearchState>;
+function RAGSearchResults({ result, search, onOpenDoc }: {
+  result: RAGSearchResponse; search: ReturnType<typeof useRAGSearchState>; onOpenDoc?: (uri: string) => void;
 }) {
   return (
     <div className="space-y-2">
@@ -483,15 +418,16 @@ function RAGSearchResults({ result, search }: {
           key={hit.uri} hit={hit} copiedUri={search.copiedUri} preview={search.preview}
           loadingUri={search.loadingUri} onCopyUri={(uri) => void search.copyUri(uri)}
           onToggleRead={(uri) => void search.toggleRead(uri)}
+          onOpenDoc={onOpenDoc}
         />
       ))}
     </div>
   );
 }
 
-export function KnowledgeRAGSearchResults({ result }: { result: RAGSearchResponse }) {
+export function KnowledgeRAGSearchResults({ result, onOpenDoc }: { result: RAGSearchResponse; onOpenDoc?: (uri: string) => void }) {
   const search = useRAGSearchState();
-  return <RAGSearchResults result={result} search={search} />;
+  return <RAGSearchResults result={result} search={search} onOpenDoc={onOpenDoc} />;
 }
 
 export function KnowledgeRAGSection({
@@ -591,7 +527,7 @@ export function KnowledgeRAGSection({
                 </div>
               )}
             </section>
-            {showSearch && <RAGSearchSection sources={src.sources} search={search} />}
+            {showSearch && <RAGSearchSection sources={src.sources} search={search} onOpenDoc={onOpenDoc} />}
           </>
         )}
       </ScrollFade>
