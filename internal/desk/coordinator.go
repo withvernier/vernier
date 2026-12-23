@@ -18,6 +18,12 @@ func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption)
 	return coordination.NewDeskCoordinatorSupervisor(app.coordination(), opts...)
 }
 
+// StartCoordinator starts the engine once, including its project retrospective
+// refresh. App.Close cancels and joins its background workers before closing the database.
+func (a *App) StartCoordinator() {
+	a.coordination().CoordinatorEngine().Start()
+}
+
 type CoordinatorSupervisorOption = coordination.CoordinatorSupervisorOption
 type DeskCoordinatorSupervisor = coordination.DeskCoordinatorSupervisor
 

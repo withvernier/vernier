@@ -366,6 +366,10 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
+	return serveOnListener(ctx, opts, resolved, l)
+}
+
+func serveOnListener(ctx context.Context, opts serveOptions, resolved resolvedServeConfig, l net.Listener) error {
 	defer l.Close()
 	expectedHost := resolved.ExpectedHost
 	if expectedHost == "" {
@@ -377,7 +381,10 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 		ContainerMode: resolved.ContainerMode,
 		RemoteMode:    resolved.ServerConfig.IsRemote(),
 	}
-	var app *desk.App
+	var (
+		app *desk.App
+		err error
+	)
 	switch {
 	case opts.Project:
 		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
@@ -452,6 +459,7 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 		}()
 		defer func() { stop(); <-done }()
 	}
+	app.StartCoordinator()
 	srv := newDeskHTTPServer(expectedHost, resolved, app) //nolint:contextcheck // App.Handler does not take context; internal prewarm listener binds to App's lifecycle context.
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
