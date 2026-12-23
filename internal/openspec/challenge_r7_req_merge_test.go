@@ -479,9 +479,10 @@ func drawRapidMergeFixture(rt *rapid.T) rapidMergeFixture {
 	}
 
 	oursIntro, theirsIntro, expectedIntro := "", "", ""
-	if introEdit == 1 {
+	switch introEdit {
+	case 1:
 		oursIntro, expectedIntro = "Only deterministic CSV records are accepted.", "Only deterministic CSV records are accepted."
-	} else if introEdit == 2 {
+	case 2:
 		theirsIntro, expectedIntro = "Only deterministic JSON records are accepted.", "Only deterministic JSON records are accepted."
 	}
 

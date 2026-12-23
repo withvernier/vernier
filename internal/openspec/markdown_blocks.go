@@ -221,18 +221,19 @@ func (s *markdownBlockScanner) step(rawLine string) bool {
 			return true
 		}
 	}
-	s.inParagraph = !(indent <= 3 && isATXHeading(trimmed))
+	s.inParagraph = indent > 3 || !isATXHeading(trimmed)
 	return false
 }
 
 func leadingIndentColumns(line string) int {
 	cols := 0
 	for i := 0; i < len(line); i++ {
-		if line[i] == ' ' {
+		switch line[i] {
+		case ' ':
 			cols++
-		} else if line[i] == '\t' {
+		case '\t':
 			cols += 4 - (cols % 4)
-		} else {
+		default:
 			return cols
 		}
 	}
