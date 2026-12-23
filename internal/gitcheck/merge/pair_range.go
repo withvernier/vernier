@@ -39,11 +39,26 @@ func (r Engine) checkIncomingCommits(
 	if err != nil {
 		return err
 	}
+	var accepted map[string]bool
 	for _, id := range commits {
 		if reason := blocked[id]; reason != "" {
 			return errors.New(reason)
 		}
 		if pending[id] == nil && !scoped[id] {
+			if accepted == nil {
+				accepted = make(map[string]bool, len(pending))
+				for sha, c := range pending {
+					accepted[sha] = c != nil && blocked[sha] == ""
+				}
+				for sha, reason := range blocked {
+					if reason != "" {
+						accepted[sha] = false
+					}
+				}
+			}
+			if head, err := r.Head(ctx, r.Branch); err == nil && r.VerifiedStack(ctx, id, head, accepted) {
+				continue
+			}
 			return errors.New("В ветке есть коммит без подтверждённой приёмки " + shortSHA(id) + ".")
 		}
 	}
