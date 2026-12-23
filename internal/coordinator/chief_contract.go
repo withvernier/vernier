@@ -69,6 +69,7 @@ func chiefCardInstructions(ephemeral bool) string {
 		b.WriteString(`{"task_key":"VRN-N","proposed_action":{"action":"plan","task_key":"VRN-N","rows":[{"Text":"Verifiable outcome","Paths":["path/to/file"]}]}}. `)
 		b.WriteString(`Give each row nonempty Text and repo-relative Paths. Verify paths against the repository. End directory scopes with a slash (path/to/dir/), otherwise they match only an exact file. Include Depends only for actual dependencies, e.g. "Depends":["R1"] when a later row requires the first.`)
 		b.WriteString(` Plan granularity: do not pack large or cross-layer changes into a single monolithic R1; keep each part <= 8 production files within a single layer and risk tier, splitting larger work into R1..Rk (parallel with disjoint Paths or sequential via "Depends":["R1"]), and separate security/SQL, structural refactoring, and i18n/docs into distinct parts.`)
+		b.WriteString(` Clarify Gate & Verification: before proposing or approving a plan, ensure each nontrivial part defines a verifiable acceptance criterion, a control case (what must not break), and Out-of-Scope boundaries; if underspecified, clarify first via ask (1-3 concrete questions) instead of guessing silently. Before locking -path, verify real consumers via code impact/refs, and in -check prefer end-to-end verification of the real module chain over isolated mocks.`)
 	}
 	if cardKindAllowed(CardKindHarnessImprovement, ephemeral) {
 		fields := slices.Sorted(maps.Keys(card.Then.Properties["proposed_action"].Properties))

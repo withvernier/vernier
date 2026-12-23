@@ -3,6 +3,7 @@ package coordinator
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestResolveChiefLocaleFromEnv(t *testing.T) {
@@ -120,5 +121,60 @@ func TestBuildChiefPromptIncludesPlanGranularityRule(t *testing.T) {
 	intakePrompt := BuildChiefPromptForLocale([]byte(`{"instruction":"triage"}`), true, "en")
 	if strings.Contains(intakePrompt, "monolithic R1") {
 		t.Fatalf("ephemeral intake prompt must not include main-mode plan granularity instructions:\n%s", intakePrompt)
+	}
+}
+
+func TestBuildChiefPromptIncludesClarifyGateAndVerificationRule(t *testing.T) {
+	t.Parallel()
+
+	wantTokens := []string{
+		"Clarify Gate & Verification:",
+		"verifiable acceptance criterion",
+		"control case (what must not break)",
+		"Out-of-Scope",
+		"via ask (1-3 concrete questions)",
+		"code impact/refs",
+		"end-to-end verification of the real module chain over isolated mocks",
+	}
+
+	localeCases := []struct {
+		locale       string
+		wantGuidance string
+	}{
+		{locale: "en", wantGuidance: "Reply in English by default"},
+		{locale: "ru_RU.UTF-8", wantGuidance: "Preferred operator locale is Russian (ru)"},
+	}
+
+	maxPacket := []byte(`{"instruction":"` + strings.Repeat("a", MaxChiefTurnPacketBytes-32) + `"}`)
+	if len(maxPacket) > MaxChiefTurnPacketBytes {
+		t.Fatalf("test fixture packet %d exceeds %d", len(maxPacket), MaxChiefTurnPacketBytes)
+	}
+
+	for _, tc := range localeCases {
+		prompt := BuildChiefPromptForLocale([]byte(`{"instruction":"plan task"}`), false, tc.locale)
+		if !utf8.ValidString(prompt) {
+			t.Fatalf("main prompt (locale=%q) is not valid UTF-8", tc.locale)
+		}
+		if len(prompt) > 8*1024 {
+			t.Fatalf("main prompt static overhead (locale=%q) = %d bytes, want <= 8192", tc.locale, len(prompt))
+		}
+		if !strings.Contains(prompt, tc.wantGuidance) {
+			t.Fatalf("main prompt (locale=%q) missing locale guidance %q", tc.locale, tc.wantGuidance)
+		}
+		for _, want := range wantTokens {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("main prompt (locale=%q) missing clarify gate clause %q:\n%s", tc.locale, want, prompt)
+			}
+		}
+
+		fullPrompt := BuildChiefPromptForLocale(maxPacket, false, tc.locale)
+		if len(fullPrompt) > MaxDispatchPromptBytes {
+			t.Fatalf("full main prompt with max packet (locale=%q) = %d bytes, exceeds %d", tc.locale, len(fullPrompt), MaxDispatchPromptBytes)
+		}
+
+		intakePrompt := BuildChiefPromptForLocale([]byte(`{"instruction":"triage"}`), true, tc.locale)
+		if strings.Contains(intakePrompt, "Clarify Gate & Verification:") {
+			t.Fatalf("ephemeral intake prompt (locale=%q) must not include main-mode clarify gate instructions:\n%s", tc.locale, intakePrompt)
+		}
 	}
 }
