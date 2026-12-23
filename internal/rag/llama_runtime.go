@@ -26,11 +26,15 @@ const (
 	LlamaRoleEmbed, LlamaRoleRerank                                          = "embed", "rerank"
 	DefaultLlamaStartupTimeout, DefaultLlamaIdleTTL, DefaultLlamaStopTimeout = 30 * time.Second, 5 * time.Minute, 5 * time.Second
 	DefaultLlamaGPULayers                                                    = 99
+	DefaultLlamaCtxSize                                                      = 8192
+	DefaultLlamaBatchSize                                                    = 4096
+	DefaultLlamaUBatchSize                                                   = 4096
 )
 
 var (
 	ErrLlamaBinaryNotFound, ErrLlamaModelNotFound, ErrLlamaRuntimeClosed = errors.New("rag: llama-server binary not found"), errors.New("rag: gguf model file not found"), errors.New("rag: llama runtime is closed")
 	ErrLlamaDownloadBlocked, ErrLlamaChecksumMismatch                    = errors.New("rag: model download blocked by security policy"), errors.New("rag: downloaded model sha256 mismatch")
+	ErrLlamaStartup                                                      = errors.New("rag: llama-server startup failed")
 	downloadCGNATPrefix                                                  = netip.MustParsePrefix("100.64.0.0/10")
 	llamaDefaultCatalog                                                  = []LlamaModelSpec{
 		{Role: LlamaRoleEmbed, ID: "qwen3-embedding-0.6b", FileName: "qwen3-embedding-0.6b-q8_0.gguf", DownloadURL: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf", SizeMB: 640},
@@ -70,7 +74,9 @@ func DefaultLlamaIdleTTLFromEnv() time.Duration {
 type (
 	LlamaServerConfig struct {
 		Role, BinaryPath, BinarySource, ModelsDir, ModelPath, ModelID string
-		GPULayers, BatchSize, MaxCandidates                           int
+		GPULayers, MaxCandidates                                      int
+		BatchSize                                                     int // Overrides both the server batch size and the embedding HTTP batch size.
+		CtxSize, UBatchSize                                           int
 		StartupTimeout, IdleTTL, StopTimeout, RequestTimeout          time.Duration
 		DisableAuthorityBoost, StrictErrors                           bool
 		OnStatus                                                      RerankStatusFunc
@@ -182,7 +188,7 @@ func (p *LlamaServerProcess) acquire(ctx context.Context) (string, func(), error
 	proc, err := p.launchAndWait(ctx)
 	if err != nil {
 		p.setLastError(err)
-		return "", nil, err
+		return "", nil, fmt.Errorf("%w: %w", ErrLlamaStartup, err)
 	}
 	p.mu.Lock()
 	if p.closed {
@@ -235,9 +241,17 @@ func (p *LlamaServerProcess) launchAndWait(ctx context.Context) (*runningLlamaPr
 	if p.cfg.GPULayers < 0 {
 		gpu = 0
 	}
-	args := []string{"--model", model, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--embeddings", "--pooling", "mean", "--n-gpu-layers", strconv.Itoa(gpu)}
+	args := []string{
+		"--model", model, "--host", "127.0.0.1", "--port", strconv.Itoa(port),
+		"--n-gpu-layers", strconv.Itoa(gpu),
+		"--ctx-size", strconv.Itoa(cmp.Or(max(p.cfg.CtxSize, 0), DefaultLlamaCtxSize)),
+		"--batch-size", strconv.Itoa(cmp.Or(max(p.cfg.BatchSize, 0), DefaultLlamaBatchSize)),
+		"--ubatch-size", strconv.Itoa(cmp.Or(max(p.cfg.UBatchSize, 0), DefaultLlamaUBatchSize)),
+	}
 	if p.cfg.Role == LlamaRoleRerank {
-		args = []string{"--model", model, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--reranking", "--n-gpu-layers", strconv.Itoa(gpu)}
+		args = append(args, "--reranking")
+	} else {
+		args = append(args, "--embeddings", "--pooling", "mean")
 	}
 	cmd, stderr := exec.Command(bin, append(args, p.cfg.ExtraArgs...)...), &boundedBuffer{limit: 8 * 1024}
 	cmd.SysProcAttr, cmd.Stdout, cmd.Stderr = &syscall.SysProcAttr{Setpgid: true}, io.Discard, stderr
