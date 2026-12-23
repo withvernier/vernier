@@ -1,7 +1,7 @@
 import * as React from "react";
 import { t } from "@/lib/i18n";
 import { scopedStorageKey } from "@/lib/scoped-storage";
-import { buildDeskUrl, readAuthErrorDetail } from "./http-helpers";
+import { buildDeskUrl, readAuthErrorDetail } from "./url-helpers";
 
 export const AUTH_REQUIRED_EVENT = "vernier:auth-required";
 const SESSION_TOKEN_BASE_KEY = "vernier.auth.session_token";
