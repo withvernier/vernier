@@ -111,15 +111,22 @@ func appendRelationGaps(approved, live Architecture, components, changes []strin
 			continue
 		}
 		if !hasLiveRelation(live.Relations, r) {
-			changes = appendUnique(changes, "Проверить связь C4 "+r.From+" -> "+r.To+" в "+manifest)
+			link := r.From + " -> " + r.To
+			if via := strings.TrimSpace(r.Via); via != "" {
+				link += " (" + via + ")"
+			}
+			changes = appendUnique(changes, "Проверить связь C4 "+link+" в "+manifest)
 		}
 	}
 	return changes
 }
 
 func hasLiveRelation(relations []Relation, target Relation) bool {
+	wantVia := strings.TrimSpace(target.Via)
 	return slices.ContainsFunc(relations, func(other Relation) bool {
-		return target.From == other.From && target.To == other.To
+		return target.From == other.From &&
+			target.To == other.To &&
+			wantVia == strings.TrimSpace(other.Via)
 	})
 }
 
@@ -151,7 +158,8 @@ func adrMatchesGap(adr ADR, caps, components []string) bool {
 func requirementBlocks(body string) map[string]string {
 	blocks := map[string]string{}
 	var lines []string
-	var key, fence string
+	var key string
+	var fence fenceTracker
 	finish := func() {
 		if key != "" {
 			blocks[key] = strings.Join(lines, "\n")
@@ -161,14 +169,8 @@ func requirementBlocks(body string) map[string]string {
 	}
 	for _, line := range splitLines(body) {
 		s := strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(s, fence) {
-				fence = ""
-			}
-		} else {
+		if !fence.step(s) {
 			switch {
-			case strings.HasPrefix(s, "~~~"), strings.HasPrefix(s, "```"):
-				fence = s[:3]
 			case strings.HasPrefix(s, "## "):
 				finish()
 				continue

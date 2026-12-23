@@ -298,10 +298,17 @@ func addedSummary(filePath, got string) []string {
 
 func markdownHeadings(text string) []string {
 	var headings []string
+	var fence fenceTracker
 	norm := strings.ReplaceAll(text, "\r\n", "\n")
 	for line := range strings.SplitSeq(norm, "\n") {
+		if isIndentedMarkdownLine(line) {
+			continue
+		}
 		s := strings.TrimSpace(line)
-		if strings.HasPrefix(s, "### Requirement:") || strings.HasPrefix(s, "#### Scenario:") || strings.HasPrefix(s, "# ") {
+		if fence.step(s) {
+			continue
+		}
+		if strings.HasPrefix(s, "### Requirement:") || strings.HasPrefix(s, "### Invariant:") || strings.HasPrefix(s, "#### Scenario:") || strings.HasPrefix(s, "# ") {
 			headings = appendUnique(headings, s)
 		}
 	}
@@ -322,16 +329,39 @@ func trackHeadings(lines []string, isMarkdown bool) []string {
 	if !isMarkdown {
 		return out
 	}
+	var fence fenceTracker
 	cur := ""
 	for i, line := range lines {
+		if isIndentedMarkdownLine(line) {
+			out[i] = cur
+			continue
+		}
 		s := strings.TrimSpace(line)
+		if fence.step(s) {
+			out[i] = cur
+			continue
+		}
 		switch {
-		case strings.HasPrefix(s, "### Requirement:"), strings.HasPrefix(s, "#### Scenario:"), strings.HasPrefix(s, "## "):
+		case strings.HasPrefix(s, "# "),
+			strings.HasPrefix(s, "## "),
+			strings.HasPrefix(s, "### "),
+			strings.HasPrefix(s, "#### Scenario:"):
 			cur = s
 		}
 		out[i] = cur
 	}
 	return out
+}
+
+func isIndentedMarkdownLine(line string) bool {
+	if strings.HasPrefix(line, "\t") {
+		return true
+	}
+	spaces := 0
+	for spaces < len(line) && line[spaces] == ' ' {
+		spaces++
+	}
+	return spaces >= 4
 }
 
 func truncateRunes(s string, limit int) string {

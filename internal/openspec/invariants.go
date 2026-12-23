@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -21,38 +20,7 @@ const (
 	InvariantIssueVerificationMissingSymbol = "invariant_verification_missing_symbol"
 )
 
-var (
-	invariantHeadingRe      = regexp.MustCompile(`^###\s+Invariant:\s+(INV-\d{3,})\s+(.+)$`)
-	verificationMarkdownRef = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
-
-	verificationRepoPrefixes = []string{
-		"internal/", "cmd/", "web/", "macos/", "scripts/",
-		"docs/", "openspec/", "pkg/", "api/", "test/", "tests/",
-		".vernier/", ".github/",
-	}
-	verificationRepoRoots = map[string]bool{
-		"internal": true, "cmd": true, "web": true, "macos": true, "scripts": true,
-		"docs": true, "openspec": true, "pkg": true, "api": true, "test": true, "tests": true,
-		".vernier": true, ".github": true,
-	}
-	verificationFileExts = map[string]bool{
-		".go": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true,
-		".mjs": true, ".cjs": true, ".swift": true, ".sh": true, ".bash": true,
-		".zsh": true, ".sql": true, ".yaml": true, ".yml": true, ".json": true,
-		".md": true, ".toml": true, ".py": true, ".rs": true, ".java": true,
-		".kt": true, ".c": true, ".h": true, ".cpp": true, ".css": true,
-		".html": true, ".xml": true, ".proto": true, ".graphql": true, ".txt": true,
-	}
-	verificationAbsPrefixes = []string{
-		"/etc/", "/tmp/", "/var/", "/usr/", "/Users/", "/home/", "/root/", "/opt/",
-	}
-	verificationSkipArgFlags = map[string]bool{
-		"-run": true, "--run": true, "-skip": true, "--skip": true,
-		"-bench": true, "--bench": true, "-fuzz": true, "--fuzz": true,
-		"-tags": true, "--tags": true, "-timeout": true, "-count": true,
-		"-parallel": true, "-cpu": true,
-	}
-)
+var invariantHeadingRe = regexp.MustCompile(`^###\s+Invariant:\s+(INV-\d{3,})\s+(.+)$`)
 
 // SpecInvariant describes a declarative invariant (INV-NNN) extracted from an OpenSpec markdown file.
 type SpecInvariant struct {
@@ -75,6 +43,11 @@ type InvariantValidationIssue struct {
 	Message string `json:"message"`
 }
 
+type verificationTarget struct {
+	Path   string
+	Symbol string
+}
+
 // ParseSpecInvariants parses declarative "### Invariant: INV-NNN <title>" blocks from one OpenSpec document.
 // Documents without invariant headings return nil.
 func ParseSpecInvariants(specName, markdown string) []SpecInvariant {
@@ -86,18 +59,11 @@ func ParseSpecInvariants(specName, markdown string) []SpecInvariant {
 
 	var out []SpecInvariant
 	active := -1
-	fence := ""
+	var fence fenceTracker
 	for idx, raw := range lines {
 		lineNo := idx + 1
 		s := strings.TrimSpace(raw)
-		if fence != "" {
-			if strings.HasPrefix(s, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
-			fence = s[:3]
+		if fence.step(s) {
 			continue
 		}
 		if m := invariantHeadingRe.FindStringSubmatch(s); m != nil {
@@ -204,11 +170,6 @@ func ValidateInvariants(specs map[string]string) ([]SpecInvariant, []InvariantVa
 	return all, issues
 }
 
-type verificationTarget struct {
-	Path   string
-	Symbol string
-}
-
 // ExtractVerificationPaths extracts explicit repository-relative file or directory paths
 // referenced in an invariant's verification text while ignoring CLI flags, test names,
 // URLs, and bare ./... package wildcards.
@@ -227,66 +188,6 @@ func ExtractVerificationPaths(verification string) []string {
 		paths = append(paths, t.Path)
 	}
 	return paths
-}
-
-func extractVerificationTargets(verification string, allowWholeRef bool) []verificationTarget {
-	if strings.TrimSpace(verification) == "" {
-		return nil
-	}
-	if allowWholeRef {
-		if target, ok := parseWholeTestRefTarget(verification); ok {
-			return []verificationTarget{target}
-		}
-	}
-	expanded := verificationMarkdownRef.ReplaceAllString(verification, " $1 ")
-	tokens := strings.FieldsFunc(expanded, func(r rune) bool {
-		return unicode.IsSpace(r) || r == ',' || r == ';'
-	})
-
-	var targets []verificationTarget
-	seen := make(map[verificationTarget]bool)
-	skipNext := false
-	for _, raw := range tokens {
-		tok := trimVerificationToken(raw)
-		if tok == "" {
-			continue
-		}
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if verificationSkipArgFlags[strings.ToLower(tok)] {
-			skipNext = true
-			continue
-		}
-		candidate, ok := normalizeVerificationTarget(tok)
-		if !ok || seen[candidate] {
-			continue
-		}
-		seen[candidate] = true
-		targets = append(targets, candidate)
-	}
-	return targets
-}
-
-func parseWholeTestRefTarget(raw string) (verificationTarget, bool) {
-	s := normalizeInvariantTestRef(raw)
-	if strings.Count(s, "#") != 1 || strings.Contains(s, "`") {
-		return verificationTarget{}, false
-	}
-	before, after, _ := strings.Cut(s, "#")
-	if strings.ContainsAny(before, " \t\n\r,;") {
-		return verificationTarget{}, false
-	}
-	sym := strings.TrimSpace(after)
-	if sym == "" {
-		return verificationTarget{}, false
-	}
-	p, ok := normalizeVerificationPath(trimVerificationToken(before), true)
-	if !ok || strings.EqualFold(path.Ext(p), ".go") {
-		return verificationTarget{}, false
-	}
-	return verificationTarget{Path: p, Symbol: sym}, true
 }
 
 // ValidateInvariantsInFS parses and validates all declarative invariants across specs,
@@ -377,200 +278,4 @@ func missingSymbolIssue(inv SpecInvariant, cleanPath, symbol string) InvariantVa
 		Code:    InvariantIssueVerificationMissingSymbol,
 		Message: fmt.Sprintf("инвариант %s (%q) ссылается на отсутствующий символ #%s в файле %q", inv.ID, inv.Title, symbol, cleanPath),
 	}
-}
-
-func hasVerificationSymbol(relPath, content, symbol string) bool {
-	if strings.EqualFold(path.Ext(relPath), ".go") {
-		pat := regexp.MustCompile(`(?m)^\s*func\s+(?:\([^)]*\)\s+)?` + regexp.QuoteMeta(symbol) + `(?:\[[^\]]*\])?\s*\(`)
-		return pat.MatchString(content)
-	}
-	return strings.Contains(content, symbol)
-}
-
-func isUnsafeInvariantPath(rawPath string) bool {
-	if rawPath == "" || strings.HasPrefix(rawPath, "/") {
-		return true
-	}
-	for _, seg := range strings.Split(rawPath, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func trimVerificationToken(tok string) string {
-	for {
-		prev := tok
-		tok = strings.Trim(tok, "`\"'()[]<>")
-		if tok != ".." && !strings.HasSuffix(tok, "...") {
-			tok = strings.TrimRight(tok, ".:!?")
-		} else {
-			tok = strings.TrimRight(tok, ":!?")
-		}
-		if tok == prev {
-			return tok
-		}
-	}
-}
-
-func normalizeVerificationTarget(tok string) (verificationTarget, bool) {
-	if tok == "" || strings.HasPrefix(tok, "-") || isVerificationURL(tok) {
-		return verificationTarget{}, false
-	}
-	pathPart, sym, _ := strings.Cut(tok, "#")
-	sym = strings.TrimSpace(sym)
-	normPath, ok := normalizeVerificationPath(pathPart, sym != "")
-	if !ok {
-		return verificationTarget{}, false
-	}
-	return verificationTarget{Path: normPath, Symbol: sym}, true
-}
-
-func normalizeVerificationPath(tok string, hasSymbol bool) (string, bool) {
-	if tok == "" || strings.HasPrefix(tok, "-") || isVerificationURL(tok) {
-		return "", false
-	}
-	tok, ok := stripLineColSuffix(tok)
-	if !ok || tok == "" || tok == "." || tok == "./" || tok == "./..." || tok == "..." {
-		return "", false
-	}
-	isGoPkg := false
-	if strings.HasSuffix(tok, "/...") {
-		tok = strings.TrimSuffix(tok, "/...")
-		isGoPkg = true
-		if tok == "" || tok == "." {
-			return "", false
-		}
-	}
-	if strings.ContainsAny(tok, "*?{}[]<>|\"'$=\\") || strings.Contains(tok, "...") {
-		return "", false
-	}
-	if hasParentTraversal(tok) {
-		return tok, true
-	}
-	if strings.HasPrefix(tok, "/") {
-		if hasVerificationFileExt(tok) || hasVerificationAbsPrefix(tok) {
-			return tok, true
-		}
-		return "", false
-	}
-	hadDotSlash := false
-	for strings.HasPrefix(tok, "./") {
-		tok = strings.TrimPrefix(tok, "./")
-		hadDotSlash = true
-	}
-	tok = strings.TrimSuffix(tok, "/")
-	if tok == "" || tok == "." {
-		return "", false
-	}
-	if isGoPkg && hadDotSlash {
-		return tok, true
-	}
-	if !hadDotSlash && !hasVerificationRepoPrefix(tok) && isGoTestNameToken(tok) {
-		return "", false
-	}
-	if hasVerificationRepoPrefix(tok) || ((hadDotSlash || isGoPkg) && verificationRepoRoots[tok]) {
-		return tok, true
-	}
-	if (strings.Contains(tok, "/") || hadDotSlash || hasSymbol) && hasVerificationFileExt(tok) {
-		return tok, true
-	}
-	return "", false
-}
-
-func isVerificationURL(tok string) bool {
-	lower := strings.ToLower(tok)
-	return strings.Contains(tok, "://") ||
-		strings.HasPrefix(lower, "http:") ||
-		strings.HasPrefix(lower, "https:") ||
-		strings.HasPrefix(lower, "mailto:") ||
-		strings.HasPrefix(lower, "file:")
-}
-
-func stripLineColSuffix(tok string) (string, bool) {
-	idx := strings.IndexByte(tok, ':')
-	if idx < 0 {
-		return tok, true
-	}
-	suffix := tok[idx+1:]
-	if suffix == "" {
-		return tok[:idx], true
-	}
-	parts := strings.Split(suffix, ":")
-	if len(parts) > 2 {
-		return "", false
-	}
-	for _, p := range parts {
-		if p == "" || !isAllDigits(p) {
-			return "", false
-		}
-	}
-	return tok[:idx], true
-}
-
-func isAllDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return s != ""
-}
-
-func hasParentTraversal(tok string) bool {
-	for _, seg := range strings.Split(tok, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func hasVerificationRepoPrefix(tok string) bool {
-	for _, prefix := range verificationRepoPrefixes {
-		if strings.HasPrefix(tok, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasVerificationAbsPrefix(tok string) bool {
-	for _, prefix := range verificationAbsPrefixes {
-		if strings.HasPrefix(tok, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasVerificationFileExt(tok string) bool {
-	ext := strings.ToLower(path.Ext(tok))
-	return verificationFileExts[ext]
-}
-
-func isGoTestNameToken(tok string) bool {
-	for _, prefix := range []string{"Test", "Fuzz", "Benchmark", "Example"} {
-		if rest, ok := strings.CutPrefix(tok, prefix); ok && rest != "" {
-			r := rune(rest[0])
-			if r >= 'A' && r <= 'Z' {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isInvariantBoundaryHeading(line string) bool {
-	return strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "### ")
-}
-
-func cutInvariantDirective(line, key string) (string, bool) {
-	for _, prefix := range []string{"- " + key + ":", "- **" + key + "**:", "- **" + key + ":**"} {
-		if rest, ok := strings.CutPrefix(line, prefix); ok {
-			return strings.TrimSpace(rest), true
-		}
-	}
-	return "", false
 }
