@@ -8,8 +8,9 @@ import {
 } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import { resolveCurrentActorSender, useCurrentUserSnapshot } from "@/api/desk/capabilities";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { useLocale, useT, type Locale } from "@/lib/i18n";
 import {
   avatarInitial,
   avatarToneClass,
@@ -77,29 +78,18 @@ function useThreadStreamModel({
   composerRef,
 }: ThreadStreamProps) {
   const [flatOrder, setFlatOrder] = React.useState(false);
-  const [collapsed, setCollapsed] = React.useState<Set<number>>(
-    () => new Set(),
-  );
-  const [expandedObsolete, setExpandedObsolete] = React.useState<Set<number>>(
-    () => new Set(),
-  );
+  const [collapsed, setCollapsed] = React.useState<Set<number>>(() => new Set());
+  const [expandedObsolete, setExpandedObsolete] = React.useState<Set<number>>(() => new Set());
   const msgRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
 
   const sourceLetter = React.useMemo(
-    () =>
-      timelineLetterId
-        ? letters.find((l) => l.id === timelineLetterId)
-        : undefined,
+    () => (timelineLetterId ? letters.find((l) => l.id === timelineLetterId) : undefined),
     [letters, timelineLetterId],
   );
   const discussionLetters = React.useMemo(
-    () =>
-      timelineLetterId
-        ? letters.filter((l) => l.id !== timelineLetterId)
-        : letters,
+    () => (timelineLetterId ? letters.filter((l) => l.id !== timelineLetterId) : letters),
     [letters, timelineLetterId],
   );
-
   const rows = React.useMemo(
     () => buildThreadTree(discussionLetters, flatOrder, collapsed),
     [discussionLetters, flatOrder, collapsed],
@@ -109,9 +99,15 @@ function useThreadStreamModel({
     [discussionLetters],
   );
 
+  const currentUser = useCurrentUserSnapshot();
+  const currentActorSender = React.useMemo(
+    () => (currentUser ? resolveCurrentActorSender() : resolveCurrentActorSender()),
+    [currentUser],
+  );
   const activeTarget =
-    discussionLetters.find((l) => l.id === replyTargetId) ??
-    defaultReplyTarget(letters);
+    replyTargetId !== null
+      ? discussionLetters.find((l) => l.id === replyTargetId)
+      : defaultReplyTarget(letters, currentActorSender);
 
   const toggleFold = (id: number) => {
     setCollapsed((prev) => {
@@ -178,13 +174,14 @@ function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
     flatOrder,
     setFlatOrder,
   } = model;
+  const [locale] = useLocale();
   const t = useT();
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           <MessagesSquare className="size-3.5" />
-          {pluralMessages(discussionLetters.length)}
+          {pluralMessages(discussionLetters.length, locale)}
         </span>
         <ThreadAvatarStack senders={participants} />
         {discussionLetters.length >= 2 && (
@@ -324,6 +321,49 @@ export function ThreadStream(props: ThreadStreamProps) {
   );
 }
 
+export type ReplySendResult = void | boolean | Promise<boolean | void>;
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/** Dispatches a reply and clears the draft only after confirmed success (`true`), keeping newer edits. */
+export function submitReplyDraft(params: {
+  draft: string;
+  targetLetterId?: number;
+  isBusy?: boolean;
+  hasMissingTarget?: boolean;
+  onSendReply: (text: string, targetLetterId?: number) => ReplySendResult;
+  onDraftChange: (updater: string | ((prev: string) => string)) => void;
+  onPendingChange?: (pending: boolean) => void;
+}): boolean | Promise<boolean> {
+  const { draft, targetLetterId, isBusy, hasMissingTarget, onSendReply, onDraftChange, onPendingChange } = params;
+  const trimmed = draft.trim();
+  if (!trimmed || isBusy || hasMissingTarget) return false;
+  const clearIfUnchanged = () => onDraftChange((prev) => (prev === draft ? "" : prev));
+  try {
+    const outcome = onSendReply(trimmed, targetLetterId);
+    if (isPromiseLike<boolean | void>(outcome)) {
+      onPendingChange?.(true);
+      return Promise.resolve(outcome)
+        .then((ok) => (ok === true ? (clearIfUnchanged(), true) : false))
+        .catch(() => false)
+        .finally(() => onPendingChange?.(false));
+    }
+    if (outcome === true) {
+      clearIfUnchanged();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 type StickyReplyComposerProps = {
   taskCode: string;
   topicTitle: string;
@@ -332,44 +372,61 @@ type StickyReplyComposerProps = {
   onSelectReplyTarget: (id: number | null) => void;
   draft: string;
   onDraftChange: (updater: string | ((prev: string) => string)) => void;
-  onSendReply: (text: string, targetLetterId?: number) => void;
+  onSendReply: (text: string, targetLetterId?: number) => ReplySendResult;
   isMutating?: boolean;
   composerRef?: React.RefObject<HTMLTextAreaElement | null>;
   topSlot?: React.ReactNode;
   onClose?: () => void;
 };
 
+const MISSING_REPLY_TARGET_LABEL: Partial<Record<Locale, (id: number) => string>> = {
+  ru: (id) => `Письмо #${id} не найдено в этом обсуждении`,
+  en: (id) => `Message #${id} is no longer in this thread`,
+};
+
 function ReplyRecipient({
   activeTarget,
   topicTitle,
   replyTargetId,
+  isMissingTarget,
   onSelectReplyTarget,
   onClose,
-}: Pick<
-  StickyReplyComposerProps,
-  "topicTitle" | "replyTargetId" | "onSelectReplyTarget" | "onClose"
-> & { activeTarget?: DeskThreadLetter }) {
+}: Pick<StickyReplyComposerProps, "topicTitle" | "replyTargetId" | "onSelectReplyTarget" | "onClose"> & {
+  activeTarget?: DeskThreadLetter;
+  isMissingTarget: boolean;
+}) {
+  const [locale] = useLocale();
   const t = useT();
+  const missingTargetLabel =
+    replyTargetId !== null
+      ? (MISSING_REPLY_TARGET_LABEL[locale] ?? MISSING_REPLY_TARGET_LABEL.en!)(replyTargetId)
+      : "";
+  const senderLabel = activeTarget?.sender || "Vernier";
   return (
     <div className="flex items-center justify-between gap-2 text-[12px]">
-      <div className="flex items-center gap-2 min-w-0">
-        <span
-          className={cn(
-            "inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border text-[9.5px] font-semibold",
-            avatarToneClass(activeTarget?.sender || "Vernier"),
-          )}
-        >
-          {avatarInitial(activeTarget?.sender || "Vernier")}
-        </span>
-        <span className="font-medium text-foreground shrink-0">
-          {activeTarget?.sender || "Vernier"}
-        </span>
-        <span className="truncate text-muted-foreground">
-          {replyTargetId !== null && activeTarget
-            ? t("thread.replyToNum", { id: activeTarget.id })
-            : topicTitle}
-        </span>
-      </div>
+      {isMissingTarget ? (
+        <div data-missing-reply-target={String(replyTargetId)} className="flex items-center gap-2 min-w-0 text-warning-fg">
+          <span className="inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border border-warning-border bg-warning-bg text-[9.5px] font-semibold">
+            !
+          </span>
+          <span className="truncate font-medium">{missingTargetLabel}</span>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={cn(
+              "inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border text-[9.5px] font-semibold",
+              avatarToneClass(senderLabel),
+            )}
+          >
+            {avatarInitial(senderLabel)}
+          </span>
+          <span className="font-medium text-foreground shrink-0">{senderLabel}</span>
+          <span className="truncate text-muted-foreground">
+            {replyTargetId !== null && activeTarget ? t("thread.replyToNum", { id: activeTarget.id }) : topicTitle}
+          </span>
+        </div>
+      )}
 
       <div className="flex items-center gap-1 shrink-0">
         {replyTargetId !== null && (
@@ -405,19 +462,14 @@ function ReplyEditor({
   onClose,
   taskCode,
   isMutating,
+  submitDisabled,
   onSubmit,
-}: Pick<
-  StickyReplyComposerProps,
-  | "composerRef"
-  | "draft"
-  | "onDraftChange"
-  | "onClose"
-  | "taskCode"
-  | "isMutating"
-> & {
+}: Pick<StickyReplyComposerProps, "composerRef" | "draft" | "onDraftChange" | "onClose" | "taskCode" | "isMutating"> & {
+  submitDisabled?: boolean;
   onSubmit: (event: React.FormEvent) => void;
 }) {
   const t = useT();
+  const isDisabled = Boolean(isMutating || submitDisabled || !draft.trim());
   return (
     <div className="flex items-end gap-2 rounded-xl border border-border bg-surface-subtle/50 px-3 py-1.5 focus-within:border-border-strong focus-within:bg-surface transition-colors">
       <textarea
@@ -426,7 +478,7 @@ function ReplyEditor({
         value={draft}
         onChange={(e) => onDraftChange(e.target.value)}
         onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.trim()) {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isDisabled) {
             e.preventDefault();
             onSubmit(e);
           } else if (e.key === "Escape" && onClose) {
@@ -439,7 +491,7 @@ function ReplyEditor({
       />
       <button
         type="submit"
-        disabled={isMutating || !draft.trim()}
+        disabled={isDisabled}
         title={t("thread.sendShortcut")}
         aria-label={t("thread.sendAria")}
         className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-foreground/24 bg-surface-subtle text-foreground transition-all hover:border-foreground/38 hover:bg-surface-hover disabled:opacity-35 cursor-pointer disabled:cursor-default"
@@ -450,10 +502,7 @@ function ReplyEditor({
   );
 }
 
-/**
- * Bottom-docked persistent reply composer (always visible without scrolling past 22 messages).
- * Matches the original vrn-desk ergonomic footer with Cal.com / coss ui tactile polish.
- */
+/** Bottom-docked persistent reply composer. */
 export function StickyReplyComposer({
   taskCode,
   topicTitle,
@@ -469,29 +518,50 @@ export function StickyReplyComposer({
   onClose,
 }: StickyReplyComposerProps) {
   const t = useT();
-  const activeTarget =
-    letters.find((l) => l.id === replyTargetId) ?? defaultReplyTarget(letters);
+  const currentUser = useCurrentUserSnapshot();
+  const currentActorSender = React.useMemo(
+    () => (currentUser ? resolveCurrentActorSender() : resolveCurrentActorSender()),
+    [currentUser],
+  );
+  const [isSending, setIsSending] = React.useState(false);
+  const sendingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const matchedTarget = replyTargetId !== null ? letters.find((l) => l.id === replyTargetId) : undefined;
+  const isMissingTarget = replyTargetId !== null && !matchedTarget;
+  const activeTarget = replyTargetId !== null ? matchedTarget : defaultReplyTarget(letters, currentActorSender);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.trim() || isMutating) return;
-    onSendReply(draft.trim(), activeTarget?.id);
-    onDraftChange("");
+    void submitReplyDraft({
+      draft,
+      targetLetterId: activeTarget?.id,
+      isBusy: Boolean(isMutating || sendingRef.current),
+      hasMissingTarget: isMissingTarget,
+      onSendReply,
+      onDraftChange,
+      onPendingChange: (pending) => {
+        sendingRef.current = pending;
+        if (mountedRef.current) setIsSending(pending);
+      },
+    });
   };
 
   return (
     <div className="shrink-0 border-t border-border-subtle bg-surface/95 backdrop-blur-md">
-      {topSlot && (
-        <div className="border-b border-border-subtle px-5 py-2">{topSlot}</div>
-      )}
-      <form
-        onSubmit={handleSubmit}
-        className="mx-auto max-w-[740px] px-5 py-2.5 space-y-1.5"
-      >
+      {topSlot && <div className="border-b border-border-subtle px-5 py-2">{topSlot}</div>}
+      <form onSubmit={handleSubmit} className="mx-auto max-w-[740px] px-5 py-2.5 space-y-1.5">
         <ReplyRecipient
           activeTarget={activeTarget}
           topicTitle={topicTitle}
           replyTargetId={replyTargetId}
+          isMissingTarget={isMissingTarget}
           onSelectReplyTarget={onSelectReplyTarget}
           onClose={onClose}
         />
@@ -501,7 +571,8 @@ export function StickyReplyComposer({
           onDraftChange={onDraftChange}
           onClose={onClose}
           taskCode={taskCode}
-          isMutating={isMutating}
+          isMutating={Boolean(isMutating || isSending)}
+          submitDisabled={isMissingTarget}
           onSubmit={handleSubmit}
         />
         {/* Privacy & shortcut hint */}

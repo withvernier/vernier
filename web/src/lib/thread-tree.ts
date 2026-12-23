@@ -1,3 +1,5 @@
+import { getLocale, plural, type Locale, type PluralForms } from "@/lib/i18n";
+
 export interface LetterDiscrepancy {
   summary: string;
   codeRef?: string;
@@ -120,11 +122,36 @@ export function threadParticipants(letters: DeskThreadLetter[]): string[] {
   return out;
 }
 
+type CurrentActorSenderResolver = () => string | null | undefined;
+
+let currentActorSenderResolver: CurrentActorSenderResolver | null = null;
+
+/** Registers a lookup for the active user's display name without introducing an API dependency. */
+export function registerCurrentActorSenderResolver(
+  resolver: CurrentActorSenderResolver | null,
+): void {
+  currentActorSenderResolver = resolver;
+}
+
+function isSelfSender(sender: string, currentSender?: string | null): boolean {
+  const normalized = sender.trim();
+  if (!normalized) return false;
+  if (normalized === "Вы" || normalized === "You") return true;
+  const resolved = (
+    currentSender ??
+    currentActorSenderResolver?.() ??
+    ""
+  ).trim();
+  return Boolean(resolved) && normalized === resolved;
+}
+
 export function defaultReplyTarget(
   letters: DeskThreadLetter[],
+  currentSender?: string | null,
 ): DeskThreadLetter | undefined {
   return (
-    [...letters].reverse().find((l) => l.sender !== "Вы") ?? letters.at(-1)
+    [...letters].reverse().find((l) => !isSelfSender(l.sender, currentSender)) ??
+    letters.at(-1)
   );
 }
 
@@ -147,31 +174,84 @@ export function avatarToneClass(sender: string): string {
   return AVATAR_TONES[hash % AVATAR_TONES.length];
 }
 
+function firstGrapheme(text: string): string {
+  if (!text) return "";
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    for (const part of segmenter.segment(text)) {
+      if (part.segment) return part.segment;
+    }
+  }
+  return Array.from(text)[0] ?? "";
+}
+
+function isWellFormedUnicode(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return false;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function avatarInitial(sender: string): string {
   const clean = sender.replace(/^Агент\s*·\s*/i, "").trim();
-  return (clean[0] || "C").toUpperCase();
+  const initial = firstGrapheme(clean);
+  if (!initial || !isWellFormedUnicode(initial)) {
+    return "C";
+  }
+  return initial.toUpperCase();
+}
+
+const MARKDOWN_INLINE_ESCAPE_RE = /[\\`*_~[\]()<>!|&]/g;
+
+function escapeMarkdownInline(text: string): string {
+  return text
+    .replace(/[\r\n]+/g, " ")
+    .replace(MARKDOWN_INLINE_ESCAPE_RE, "\\$&");
 }
 
 export function formatQuoteMarkdown(sender: string, body: string): string {
-  const author = sender.trim() || "Участник";
-  const lines = body
-    .replace(/\r\n/g, "\n")
-    .trim()
+  const author = escapeMarkdownInline(sender.trim() || "Участник");
+  const normalizedBody = body.replace(/\r\n/g, "\n").trim();
+  if (!normalizedBody) {
+    return `> **${author}:**\n\n`;
+  }
+  const lines = normalizedBody
     .split("\n")
     .slice(0, 6)
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");
-  return `> **${author}:**\n${lines}\n\n`;
+  return `> **${author}:**\n>\n${lines}\n\n`;
 }
 
-export function pluralMessages(n: number): string {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return `${n} сообщение`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return `${n} сообщения`;
-  }
-  return `${n} сообщений`;
+const MESSAGE_PLURAL_FORMS: Partial<Record<Locale, PluralForms>> = {
+  ru: {
+    one: "{count} сообщение",
+    few: "{count} сообщения",
+    many: "{count} сообщений",
+    other: "{count} сообщений",
+  },
+  en: {
+    one: "{count} message",
+    other: "{count} messages",
+  },
+};
+
+export function pluralMessages(n: number, locale?: Locale): string {
+  const resolved = locale ?? getLocale();
+  const forms = MESSAGE_PLURAL_FORMS[resolved] ?? MESSAGE_PLURAL_FORMS.en!;
+  const rulesLocale: Locale = MESSAGE_PLURAL_FORMS[resolved] ? resolved : "en";
+  return plural(n, forms, rulesLocale);
 }
 
 const LEGACY_SYSTEM_CLOSE_BODY_RE =
