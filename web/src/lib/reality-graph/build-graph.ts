@@ -1,21 +1,21 @@
 import {
-  type AdrMediationSummary,
-  type GraphNode,
-  type GraphEdge,
-  type RealityGraph,
-  type RealityGraphInputs,
-} from "./types";
-import { isBetterGraphEdge } from "./rules";
-import { registerGraphNodes } from "./graph-nodes";
-import {
   createAdrMediationTracker,
   finalizeAdrMediationSummary,
   indexEntityLinkedAdrs,
 } from "./adr-mediation";
 import { addArchitectureEdges } from "./architecture-edges";
-import { addWorkEdges } from "./work-edges";
-import { addCollisionEdges } from "./collision-edges";
 import { addClaimEdges } from "./claim-edges";
+import { addCollisionEdges } from "./collision-edges";
+import { registerGraphNodes } from "./graph-nodes";
+import { isBetterGraphEdge } from "./rules";
+import {
+  type AdrMediationSummary,
+  type GraphEdge,
+  type GraphNode,
+  type RealityGraph,
+  type RealityGraphInputs,
+} from "./types";
+import { addWorkEdges } from "./work-edges";
 
 function createEdgeAdder(
   nodesById: ReadonlyMap<string, GraphNode>,
@@ -30,7 +30,9 @@ function createEdgeAdder(
     if (!nodesById.has(edge.from) || !nodesById.has(edge.to)) return;
     const id = `${edge.from}--${edge.kind}-->${edge.to}`;
     const unorderedPair =
-      edge.from < edge.to ? `${edge.from}|${edge.to}` : `${edge.to}|${edge.from}`;
+      edge.from < edge.to
+        ? `${edge.from}|${edge.to}`
+        : `${edge.to}|${edge.from}`;
 
     // Suppress weak text mentions if a stronger structural edge already connects the pair
     const prevBest = pairBestEdge.get(unorderedPair);
@@ -88,14 +90,21 @@ function buildAdjacencyIndices(
   for (const edge of edgesById.values()) {
     adjByNodeId.get(edge.from)?.push(edge);
     adjByNodeId.get(edge.to)?.push(edge);
-    outDegreeByNodeId.set(edge.from, (outDegreeByNodeId.get(edge.from) ?? 0) + 1);
+    outDegreeByNodeId.set(
+      edge.from,
+      (outDegreeByNodeId.get(edge.from) ?? 0) + 1,
+    );
     const toNode = nodesById.get(edge.to);
     const fromNode = nodesById.get(edge.from);
-    if (toNode && !toNode.isArchived) {
-      activeDegreeByNodeId.set(edge.from, (activeDegreeByNodeId.get(edge.from) ?? 0) + 1);
-    }
-    if (fromNode && !fromNode.isArchived) {
-      activeDegreeByNodeId.set(edge.to, (activeDegreeByNodeId.get(edge.to) ?? 0) + 1);
+    if (fromNode && toNode && !fromNode.isArchived && !toNode.isArchived) {
+      activeDegreeByNodeId.set(
+        edge.from,
+        (activeDegreeByNodeId.get(edge.from) ?? 0) + 1,
+      );
+      activeDegreeByNodeId.set(
+        edge.to,
+        (activeDegreeByNodeId.get(edge.to) ?? 0) + 1,
+      );
     }
   }
   return { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId };
@@ -104,7 +113,13 @@ function buildAdjacencyIndices(
 export function buildRealityGraph(
   inputs: RealityGraphInputs,
 ): RealityGraph & { adrMediation: AdrMediationSummary } {
-  const { entities, docs, reflexion = null, checklists = {}, claims = [] } = inputs;
+  const {
+    entities,
+    docs,
+    reflexion = null,
+    checklists = {},
+    claims = [],
+  } = inputs;
   const nodesById = new Map<string, GraphNode>();
   const edgesById = new Map<string, GraphEdge>();
 
@@ -115,7 +130,13 @@ export function buildRealityGraph(
   };
   const addEdge = createEdgeAdder(nodesById, edgesById);
 
-  const index = registerGraphNodes({ entities, docs, claims, nodesById, addNode });
+  const index = registerGraphNodes({
+    entities,
+    docs,
+    claims,
+    nodesById,
+    addNode,
+  });
   const mediation = createAdrMediationTracker(docs, nodesById);
   indexEntityLinkedAdrs(mediation, entities, checklists, index.c4Nodes);
   addArchitectureEdges({
@@ -138,7 +159,13 @@ export function buildRealityGraph(
     entityByTaskUuid: index.entityByTaskUuid,
     mediation,
   });
-  addCollisionEdges({ entities, nodesById, addEdge, entityById: index.entityById, entityByTaskUuid: index.entityByTaskUuid });
+  addCollisionEdges({
+    entities,
+    nodesById,
+    addEdge,
+    entityById: index.entityById,
+    entityByTaskUuid: index.entityByTaskUuid,
+  });
   addClaimEdges({
     claims,
     nodesById,
@@ -148,7 +175,11 @@ export function buildRealityGraph(
     mediation,
   });
   const { c4Nodes } = index;
-  const adrMediation = finalizeAdrMediationSummary(mediation, nodesById, edgesById);
+  const adrMediation = finalizeAdrMediationSummary(
+    mediation,
+    nodesById,
+    edgesById,
+  );
   const { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId } =
     buildAdjacencyIndices(nodesById, edgesById);
 

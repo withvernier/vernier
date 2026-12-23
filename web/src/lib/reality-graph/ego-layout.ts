@@ -1,18 +1,19 @@
+import { selectForwardHorizon } from "./forward-horizon";
+import { findBestEdgeBetween, isBetterGraphEdge } from "./rules";
 import {
+  type GraphEdge,
+  type GraphLayoutScene,
   type GraphLens,
   type GraphNode,
-  type GraphEdge,
-  type RealityGraph,
-  type LayoutNode,
   type LayoutEdge,
-  type GraphLayoutScene,
+  type LayoutNode,
+  type RealityGraph,
 } from "./types";
-import { TIER_RANK, findBestEdgeBetween } from "./rules";
-import { selectForwardHorizon } from "./forward-horizon";
 
 type EgoColKey = "trail" | "focus" | "hop1" | "hop2";
 
 export const EGO_MIN_ROW_STEP = 76;
+export const EGO_MAX_NODES = 20;
 
 function distributeY(count: number, height: number): number[] {
   if (count <= 0) return [];
@@ -110,11 +111,7 @@ function findDirectStructuralEdge(
     ) {
       continue;
     }
-    if (
-      !best ||
-      TIER_RANK[e.tier] > TIER_RANK[best.tier] ||
-      (TIER_RANK[e.tier] === TIER_RANK[best.tier] && e.weight > best.weight)
-    ) {
+    if (!best || isBetterGraphEdge(e, best)) {
       best = e;
     }
   }
@@ -185,6 +182,92 @@ function placeEgoNodes(
     });
   });
   return layoutNodes;
+}
+
+function addTrailHop1CrossEdges(
+  graph: RealityGraph,
+  trailNodes: GraphNode[],
+  hop1Ids: ReadonlySet<string>,
+  pushLayoutEdge: (le: LayoutEdge) => void,
+): void {
+  for (const t of trailNodes) {
+    const bestByOther = new Map<string, GraphEdge>();
+    for (const e of graph.adjByNodeId.get(t.id) ?? []) {
+      if (e.kind === "mentions") continue;
+      const other = e.from === t.id ? e.to : e.from;
+      if (!hop1Ids.has(other)) continue;
+      const prev = bestByOther.get(other);
+      if (!prev || isBetterGraphEdge(e, prev)) {
+        bestByOther.set(other, e);
+      }
+    }
+    for (const [other, e] of bestByOther) {
+      const isFwd = e.from === t.id;
+      pushLayoutEdge({
+        id: `x:${t.id}->${other}`,
+        from: t.id,
+        to: other,
+        edge: e,
+        forwardLabel: isFwd ? e.forwardLabel : e.reverseLabel,
+        reverseLabel: isFwd ? e.reverseLabel : e.forwardLabel,
+        tier: e.tier,
+      });
+    }
+  }
+}
+
+function selectBoundedEgoNodes(
+  graph: RealityGraph,
+  focusNode: GraphNode,
+  openTrailNodeIds: string[],
+  horizonItems: HorizonItems,
+) {
+  const allTrailNodes: GraphNode[] = [];
+  for (const id of openTrailNodeIds) {
+    if (id === focusNode.id) continue;
+    const n = graph.nodesById.get(id);
+    if (n && !allTrailNodes.some((x) => x.id === n.id)) {
+      allTrailNodes.push(n);
+    }
+  }
+
+  const horizonItemsNoFocus = horizonItems.filter(
+    (item) => item.node.id !== focusNode.id,
+  );
+  const horizonIds = new Set(horizonItemsNoFocus.map((item) => item.node.id));
+  const nonHorizonTrailIds = allTrailNodes
+    .filter((n) => !horizonIds.has(n.id))
+    .map((n) => n.id);
+  const maxNonHorizonTrail = Math.max(
+    0,
+    EGO_MAX_NODES - 1 - horizonItemsNoFocus.length,
+  );
+  const keptNonHorizonIds = new Set(
+    maxNonHorizonTrail === 0
+      ? []
+      : nonHorizonTrailIds.slice(-maxNonHorizonTrail),
+  );
+  const trailNodes = allTrailNodes
+    .filter((n) => horizonIds.has(n.id) || keptNonHorizonIds.has(n.id))
+    .slice(-(EGO_MAX_NODES - 1));
+  const trailIdSet = new Set(trailNodes.map((n) => n.id));
+  const hop1Items = horizonItemsNoFocus
+    .filter((item) => !trailIdSet.has(item.node.id))
+    .slice(0, Math.max(0, EGO_MAX_NODES - 1 - trailNodes.length));
+
+  const usedIds = new Set<string>([
+    focusNode.id,
+    ...trailNodes.map((n) => n.id),
+    ...hop1Items.map((i) => i.node.id),
+  ]);
+  const maxHop2 = Math.max(0, Math.min(6, EGO_MAX_NODES - usedIds.size));
+  const hop2Candidates = collectHop2Candidates(
+    graph,
+    hop1Items,
+    usedIds,
+    maxHop2,
+  );
+  return { trailNodes, hop1Items, hop2Candidates, usedIds };
 }
 
 function buildEgoEdges(
@@ -286,25 +369,8 @@ function buildEgoEdges(
     });
   }
 
-  // Cross-edges between visible trail and hop1 if structurally connected
-  for (const t of trailNodes) {
-    for (const e of graph.adjByNodeId.get(t.id) ?? []) {
-      if (e.kind === "mentions") continue;
-      const other = e.from === t.id ? e.to : e.from;
-      if (hop1Ids.has(other)) {
-        const isFwd = e.from === t.id;
-        pushLayoutEdge({
-          id: `x:${t.id}->${other}`,
-          from: t.id,
-          to: other,
-          edge: e,
-          forwardLabel: isFwd ? e.forwardLabel : e.reverseLabel,
-          reverseLabel: isFwd ? e.reverseLabel : e.forwardLabel,
-          tier: e.tier,
-        });
-      }
-    }
-  }
+  // Cross-edges between visible trail and hop1 if structurally connected (strongest edge per pair)
+  addTrailHop1CrossEdges(graph, trailNodes, hop1Ids, pushLayoutEdge);
   return layoutEdges;
 }
 
@@ -351,36 +417,13 @@ export function selectEgoGraph(
   const trailIndexMap = new Map<string, number>();
   opts.openTrailNodeIds.forEach((id, idx) => trailIndexMap.set(id, idx + 1));
 
-  // Column 0: Trail nodes before/other than focus
-  const trailNodes: GraphNode[] = [];
-  for (const id of opts.openTrailNodeIds) {
-    if (id === focusNode.id) continue;
-    const n = graph.nodesById.get(id);
-    if (n && !trailNodes.some((x) => x.id === n.id)) {
-      trailNodes.push(n);
-    }
-  }
-
-  // Column 2: 1-hop (synced 1-to-1 with Связи!)
-  const hop1Items = horizon.items.filter(
-    (item) =>
-      item.node.id !== focusNode.id &&
-      !trailNodes.some((t) => t.id === item.node.id),
-  );
-
-  // Column 3: 2-hop background (up to cap so total nodes <= 20)
-  const usedIds = new Set<string>([
-    focusNode.id,
-    ...trailNodes.map((n) => n.id),
-    ...hop1Items.map((i) => i.node.id),
-  ]);
-  const maxHop2 = Math.max(0, Math.min(6, 20 - usedIds.size));
-  const hop2Candidates = collectHop2Candidates(
-    graph,
-    hop1Items,
-    usedIds,
-    maxHop2,
-  );
+  const { trailNodes, hop1Items, hop2Candidates, usedIds } =
+    selectBoundedEgoNodes(
+      graph,
+      focusNode,
+      opts.openTrailNodeIds,
+      horizon.items,
+    );
 
   const columns = buildEgoColumns(
     trailNodes.length,
@@ -389,20 +432,45 @@ export function selectEgoGraph(
     W,
   );
 
-  const maxColItems = Math.max(1, trailNodes.length, hop1Items.length, hop2Candidates.length);
-  const dynamicH = Math.max(H, 158 + Math.max(0, maxColItems - 1) * EGO_MIN_ROW_STEP);
+  const maxColItems = Math.max(
+    1,
+    trailNodes.length,
+    hop1Items.length,
+    hop2Candidates.length,
+  );
+  const dynamicH = Math.max(
+    H,
+    158 + Math.max(0, maxColItems - 1) * EGO_MIN_ROW_STEP,
+  );
   const { colDefs, xByKey } = columns;
   const layoutNodes = placeEgoNodes(
-    columns, dynamicH, focusNode, trailNodes, trailIndexMap, hop1Items, hop2Candidates,
+    columns,
+    dynamicH,
+    focusNode,
+    trailNodes,
+    trailIndexMap,
+    hop1Items,
+    hop2Candidates,
   );
-  const visibleTrailOrder = opts.openTrailNodeIds.filter((id) => usedIds.has(id));
+  const visibleTrailOrder = opts.openTrailNodeIds.filter((id) =>
+    usedIds.has(id),
+  );
   const layoutEdges = buildEgoEdges(
-    graph, focusNode, trailNodes, visibleTrailOrder, hop1Items, hop2Candidates,
+    graph,
+    focusNode,
+    trailNodes,
+    visibleTrailOrder,
+    hop1Items,
+    hop2Candidates,
   );
   return {
     width: W,
     height: dynamicH,
-    columns: colDefs.map((def) => ({ label: def.label, x: xByKey[def.key], count: def.count })),
+    columns: colDefs.map((def) => ({
+      label: def.label,
+      x: xByKey[def.key],
+      count: def.count,
+    })),
     nodes: layoutNodes,
     edges: layoutEdges,
     hiddenArchiveCount: horizon.archivedTasks.count,
