@@ -101,6 +101,7 @@ type DeskCoordinatorSupervisor struct {
 	active                               map[int64]*ActiveDispatch
 	logs                                 *coord.LogStore
 	telemetry                            *supervisorTelemetryRegistry
+	rag                                  *supervisorRAGState
 	breaker                              *coordinator.FailFastBreaker
 	pausedByBreaker                      atomic.Bool
 }
@@ -470,7 +471,7 @@ func (s *DeskCoordinatorSupervisor) BuildPrompt(
 	ctx context.Context, q *dbgen.Queries, d CoordinatorDispatch,
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
 ) (string, error) {
-	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
 	in.Locale = locale.FromContext(ctx)
 	return coordinator.BuildDispatchPromptWithRedactions(in, s.app.OperatorToken(), s.app.ConnectorToken())
 }
@@ -490,7 +491,7 @@ func (s *DeskCoordinatorSupervisor) BuildResumePrompt(
 	ctx context.Context, q *dbgen.Queries, d, prev CoordinatorDispatch,
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef, gitStatus, operatorNote string, hasProviderSession bool,
 ) (string, error) {
-	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
 	in.Locale = locale.FromContext(ctx)
 	return coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
 		PromptInput:          in,

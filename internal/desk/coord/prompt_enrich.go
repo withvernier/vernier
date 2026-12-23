@@ -12,6 +12,7 @@ import (
 func BuildEnrichedPromptInput(
 	ctx context.Context, rawState json.RawMessage, q *dbgen.Queries, d coordinator.Dispatch,
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
+	retrievers ...RAGRetriever,
 ) coordinator.PromptInput {
 	partCtx := loadPromptPartContext(ctx, rawState, q, taskID, d.PartKey)
 	var waveConventionBlock string
@@ -19,6 +20,11 @@ func BuildEnrichedPromptInput(
 		if cb, err := q.WorkRunGetConventionBlock(ctx, workRunID); err == nil {
 			waveConventionBlock = strings.TrimSpace(cb)
 		}
+	}
+	var ragContext []coordinator.RAGContextSnippet
+	if retriever := firstNonNilRAGRetriever(retrievers); retriever != nil {
+		ragQuery := BuildPromptRAGQuery(d.TaskTitle, partCtx.Criterion, d.Paths)
+		ragContext = CollectPromptRAGSnippets(ctx, retriever, ragQuery, DefaultPromptRAGMaxBytes)
 	}
 	return coordinator.PromptInput{
 		WaveConventionBlock: waveConventionBlock,
@@ -40,6 +46,7 @@ func BuildEnrichedPromptInput(
 		Components:          CollectPromptComponentBoundaries(wtPath, d.Paths),
 		GoPackages:          filterPromptGoPackages(CollectPromptGoPackages(wtPath, d.Paths)),
 		RequiredChecks:      partCtx.RequiredChecks,
+		RAGContext:          ragContext,
 	}
 }
 

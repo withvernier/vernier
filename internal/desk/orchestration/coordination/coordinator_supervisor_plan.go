@@ -50,8 +50,11 @@ func (s *DeskCoordinatorSupervisor) launchPlanDispatch(ctx context.Context, laun
 	if err != nil {
 		return err
 	}
+	ragQuery := coord.BuildPromptRAGQuery(d.TaskTitle, "", nil)
+	ragSnippets := coord.CollectPromptRAGSnippets(ctx, s.ragRetriever(), ragQuery, coord.DefaultPromptRAGMaxBytes)
 	spec.prompt, err = coordinator.BuildPlanPromptWithRedactions(coordinator.PlanPromptInput{
-		TaskKey: d.TaskKey, TaskTitle: d.TaskTitle, DeskRev: d.TriggerRev, Locale: locale.FromContext(ctx),
+		TaskKey: d.TaskKey, TaskTitle: d.TaskTitle, DeskRev: d.TriggerRev,
+		RAGContext: ragSnippets, Locale: locale.FromContext(ctx),
 	}, s.app.OperatorToken(), s.app.ConnectorToken())
 	if err != nil {
 		return err

@@ -20,6 +20,7 @@ type PlanPromptInput struct {
 	TaskTitle    string
 	DeskRev      int64
 	ExtraContext string
+	RAGContext   []RAGContextSnippet
 	Locale       string
 }
 
@@ -70,5 +71,5 @@ func BuildPlanPromptWithRedactions(in PlanPromptInput, secretLiterals ...string)
 	if context := sanitizeMultiline(in.ExtraContext); context != "" {
 		fmt.Fprintf(&b, "\nAdditional task context (reference material):\n%s\n", context)
 	}
-	return finalizePrompt(b.String(), secretLiterals), nil
+	return finalizePromptWithRAG(b.String(), in.RAGContext, secretLiterals), nil
 }
