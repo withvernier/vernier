@@ -15,10 +15,10 @@ import {
   type PRImportedComment,
   type PRPreviewResponse,
   type PRPreviewResult,
-  PRPublishPanel,
   type PRRemoteStatusResponse,
-} from "@/features/desk/sheets/pr-publish-panel";
+} from "@/features/desk/sheets/pr-publish-api";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   formatCheckoutSkipNotice,
@@ -26,6 +26,10 @@ import {
   type ProjectBranchSwitchResponse,
   switchProjectBranch,
 } from "./workspace-branch-actions";
+
+const LazyPRPublishPanel = React.lazy(() =>
+  import("@/features/desk/sheets/pr-publish-panel").then((m) => ({ default: m.PRPublishPanel })),
+);
 
 export interface BranchPRChipState {
   status: PRDeliveryStatus | null;
@@ -76,6 +80,7 @@ export function BranchPRDialogBody({
   onSwitchToBaseBranch,
   switchingToBaseBranch,
 }: BranchPRDialogBodyProps) {
+  const tr = useT();
   return (
     <ScrollFade
       fadeSize={20}
@@ -94,22 +99,24 @@ export function BranchPRDialogBody({
           A4-подтверждением.
         </p>
       </div>
-      <PRPublishPanel
-        mode="branch"
-        source={source}
-        target={target}
-        rev={rev}
-        hideHeader
-        defaultExpanded
-        initialPreview={initialPreview}
-        initialUnavailable={initialUnavailable}
-        initialRemoteStatus={initialRemoteStatus}
-        initialImportedComments={initialImportedComments}
-        initialSyncCheckedUnmerged={initialSyncCheckedUnmerged}
-        onPreviewChange={onPreviewChange}
-        onSwitchToBaseBranch={onSwitchToBaseBranch}
-        switchingToBaseBranch={switchingToBaseBranch}
-      />
+      <React.Suspense fallback={<p role="status" className="px-5 pb-5 text-xs text-muted-foreground">{tr("common.loading")}</p>}>
+        <LazyPRPublishPanel
+          mode="branch"
+          source={source}
+          target={target}
+          rev={rev}
+          hideHeader
+          defaultExpanded
+          initialPreview={initialPreview}
+          initialUnavailable={initialUnavailable}
+          initialRemoteStatus={initialRemoteStatus}
+          initialImportedComments={initialImportedComments}
+          initialSyncCheckedUnmerged={initialSyncCheckedUnmerged}
+          onPreviewChange={onPreviewChange}
+          onSwitchToBaseBranch={onSwitchToBaseBranch}
+          switchingToBaseBranch={switchingToBaseBranch}
+        />
+      </React.Suspense>
     </ScrollFade>
   );
 }

@@ -25,7 +25,13 @@ import {
   resolveExpectedTreeSha,
   type ReviewArtifact,
 } from "./review-artifacts-model";
-import { ArtifactLogItem, ReviewArtifactsPanel } from "./review-artifacts-panel";
+
+const LazyArtifactLogItem = React.lazy(() =>
+  import("./review-artifacts-panel").then((m) => ({ default: m.ArtifactLogItem })),
+);
+const LazyReviewArtifactsPanel = React.lazy(() =>
+  import("./review-artifacts-panel").then((m) => ({ default: m.ReviewArtifactsPanel })),
+);
 
 interface CheckSectionLabels {
   harnessTag: string;
@@ -425,6 +431,7 @@ function ResultChecksRows({
   expectedTreeShaByRequest?: Readonly<Record<number, string>>;
   expectedTreeShaByPart?: Readonly<Record<string, string>>;
 }) {
+  const tr = useT();
   const {
     unifiedRows,
     a4DiagnosticLogs,
@@ -455,28 +462,37 @@ function ResultChecksRows({
 
         {guardPassed !== null && <TestGuardCheckRow passed={guardPassed} />}
 
-        {extraLogs.map((logItem) => (
-          <ArtifactLogItem
-            key={logItem.id}
-            artifact={logItem}
-            expectedTreeSha={resolveExpectedTreeSha(
-              logItem,
-              expectedTreeSha,
-              expectedTreeShaByRequest,
-              expectedTreeShaByPart,
-            )}
-          />
-        ))}
+        <React.Suspense fallback={extraLogs.map((logItem) => (
+          <div key={logItem.id} data-artifact-card={logItem.id} className="px-3.5 py-2.5 text-[12.5px]">
+            <p>{formatArtifactCaption(logItem.caption).text || logItem.caption}</p>
+            <p role="status" className="text-muted-foreground">{tr("common.loading")}</p>
+          </div>
+        ))}>
+          {extraLogs.map((logItem) => (
+            <LazyArtifactLogItem
+              key={logItem.id}
+              artifact={logItem}
+              expectedTreeSha={resolveExpectedTreeSha(
+                logItem,
+                expectedTreeSha,
+                expectedTreeShaByRequest,
+                expectedTreeShaByPart,
+              )}
+            />
+          ))}
+        </React.Suspense>
       </div>
 
       {screenshots.length > 0 && (
         <div className="border-t border-border/50 p-3.5">
-          <ReviewArtifactsPanel
-            initialArtifacts={screenshots}
-            expectedTreeSha={expectedTreeSha}
-            expectedTreeShaByRequest={expectedTreeShaByRequest}
-            expectedTreeShaByPart={expectedTreeShaByPart}
-          />
+          <React.Suspense fallback={null}>
+            <LazyReviewArtifactsPanel
+              initialArtifacts={screenshots}
+              expectedTreeSha={expectedTreeSha}
+              expectedTreeShaByRequest={expectedTreeShaByRequest}
+              expectedTreeShaByPart={expectedTreeShaByPart}
+            />
+          </React.Suspense>
         </div>
       )}
     </>

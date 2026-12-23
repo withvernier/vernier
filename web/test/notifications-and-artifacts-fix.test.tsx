@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import {
   createMacosNotificationTracker,
   type MacosNotifyPayload,
@@ -157,7 +157,7 @@ describe("VRN-593: public gate codes A1-A4 in macOS and browser notifications", 
 });
 
 describe("VRN-593: multi-part expectedTreeShaByPart avoids false stale tree warnings", () => {
-  it("resolves expectedTreeShaByPart for R1 and R2 and avoids false stale badge when request_id is null or mismatched", () => {
+  it("resolves expectedTreeShaByPart for R1 and R2 and avoids false stale badge when request_id is null or mismatched", async () => {
     const evidenceFor = (sha: string) => [
       { scenario: "checks", required: true, status: "passed" as const, tree_sha: sha },
     ];
@@ -213,12 +213,14 @@ describe("VRN-593: multi-part expectedTreeShaByPart avoids false stale tree warn
       }),
     ];
 
-    const cleanHtml = renderToStaticMarkup(
+    const stream = await renderToReadableStream(
       React.createElement(EntityProvenanceFooter, {
         entity: multiPartEntity,
         initialArtifacts: validArtifacts,
       }),
     );
+    await stream.allReady;
+    const cleanHtml = await new Response(stream).text();
 
     expect(cleanHtml).not.toContain("дерево устарело");
     expect(cleanHtml).not.toContain("data-artifact-stale");

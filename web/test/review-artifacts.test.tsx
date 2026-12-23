@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import {
   EntityProvenanceFooter,
   resolveActiveReviewContext,
@@ -524,15 +524,17 @@ describe("ReviewArtifactsPanel graceful empty and 404 degradation", () => {
 });
 
 describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
-  it("resolves requestId and expectedTreeSha and mounts ReviewArtifactsPanel in L3 review cards", () => {
+  it("resolves requestId and expectedTreeSha and mounts ReviewArtifactsPanel in L3 review cards", async () => {
     const entity = makeReviewEntity();
     const ctx = resolveActiveReviewContext(entity);
     expect(ctx.requestId).toBe(842);
     expect(ctx.expectedTreeSha).toBe(TREE_CURRENT);
 
-    const html = renderToStaticMarkup(React.createElement(EntityProvenanceFooter, {
+    const stream = await renderToReadableStream(React.createElement(EntityProvenanceFooter, {
       entity, initialArtifacts: [makeArtifact({ id: 70, provenance: "harness_captured", tree_sha: TREE_CURRENT })],
     }));
+    await stream.allReady;
+    const html = await new Response(stream).text();
     expect(html).toContain('data-review-artifacts="842"');
     expect(html).toContain("Доказательства приёмки");
     expect(html).toContain("снято harness");
@@ -541,7 +543,7 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
     expect(renderToStaticMarkup(React.createElement(EntityProvenanceFooter, { entity: noReviewEntity }))).toBe("");
   });
 
-  it("resolves all final approved result requestIds for completed/archived multi-part tasks and deduplicates history", () => {
+  it("resolves all final approved result requestIds for completed/archived multi-part tasks and deduplicates history", async () => {
     const evidenceFor = (sha: string) => [
       { scenario: "check", required: true, status: "passed" as const, tree_sha: sha } as StreamEntity["history"][number]["evidence"] extends (infer E)[] | undefined ? E : never,
     ];
@@ -565,7 +567,7 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
     expect(contexts.requestIds).toEqual([902, 904]);
     expect(contexts.expectedTreeShaByRequest).toEqual({ 902: TREE_CURRENT, 904: TREE_PART_TWO });
 
-    const html = renderToStaticMarkup(React.createElement(EntityProvenanceFooter, {
+    const footer = React.createElement(EntityProvenanceFooter, {
       entity: archivedEntity,
       initialArtifacts: [
         makeArtifact({
@@ -577,8 +579,13 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
           caption: "evaluate PASS: bun test test/review-artifacts.test.tsx", content_url: "/api/review-artifacts/82/content",
         }),
       ],
-    }));
+    });
 
+    const stream = await renderToReadableStream(footer);
+    await stream.allReady;
+    await stream.cancel();
+    // Render in DOM order after the lazy boundary resolves.
+    const html = renderToStaticMarkup(footer);
     expect(html).toContain('data-review-artifacts="902,904"');
     expect(html.indexOf('data-review-artifacts="902,904"')).toBeLessThan(html.indexOf(">История<"));
     expect(html).not.toContain("data-artifact-stale");

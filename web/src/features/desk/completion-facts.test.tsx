@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import type { DeskScenarioEvidence, DeskTaskPart } from "@/api/desk/types";
 import {
   EntityProvenanceFooter,
@@ -20,6 +20,12 @@ const SHA_TARGET = "5ce15d790ea527b612d1c39ae1ee1bed58c46274";
 const SHA_PREV = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const SHA_SPEC = "9f8e7d6c5b4a392817263544536271809abcdef0";
 const SHA_HEAD = "1234567890abcdef1234567890abcdef12345678";
+
+async function renderWithArtifacts(element: React.ReactElement) {
+  const stream = await renderToReadableStream(element);
+  await stream.allReady;
+  return new Response(stream).text();
+}
 
 function makePart(overrides: Partial<DeskTaskPart> & { key: string }): DeskTaskPart {
   return {
@@ -77,7 +83,7 @@ describe("CompletionFacts SHA and normalization helpers", () => {
     expect(formatArtifactBytes(2 * 1024 * 1024)).toBe("2.0 МБ");
   });
 
-  it("normalizes snake_case Go payloads across all three independent facts", () => {
+  it("normalizes snake_case Go payloads across all three independent facts", async () => {
     const entity = makeEntity({
       code: "VRN-334",
       number: 334,
@@ -119,7 +125,7 @@ describe("CompletionFacts SHA and normalization helpers", () => {
     expect(ctx.expectedTreeShaByPart.R2).toBe(SHA_SPEC);
     expect(ctx.expectedTreeSha).toBeTruthy();
 
-    const html = renderToStaticMarkup(
+    const html = await renderWithArtifacts(
       React.createElement(EntityProvenanceFooter, {
         entity,
         initialArtifacts: [
@@ -251,7 +257,7 @@ describe("CompletionFacts rendering for healthy, lagging, and failed index state
     ).toBe("");
   });
 
-  it("renders all three green facts with separate verdict and hides reindex button when fresh", () => {
+  it("renders all three green facts with separate verdict and hides reindex button when fresh", async () => {
     const entity = makeEntity({
       code: "VRN-334",
       number: 334,
@@ -270,7 +276,7 @@ describe("CompletionFacts rendering for healthy, lagging, and failed index state
         },
       ],
     });
-    const html = renderToStaticMarkup(
+    const html = await renderWithArtifacts(
       React.createElement(EntityProvenanceFooter, {
         entity,
         initialArtifacts: [
@@ -463,7 +469,7 @@ describe("CompletionFacts unknown spec publication, unsubmitted work, and compac
       ],
     });
     const ctx = resolveTaskReviewContexts(entity);
-    const html = renderToStaticMarkup(
+    const html = await renderWithArtifacts(
       React.createElement(EntityProvenanceFooter, {
         entity,
         initialArtifacts: [
