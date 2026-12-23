@@ -34,6 +34,7 @@ type ChiefEngine struct {
 	stopped      bool
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
+	cardLocks    chiefCardLocks
 }
 
 func (e *ChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
@@ -93,6 +94,7 @@ func (a *Services) StopCoordinatorChief() {
 	eng.streamHub().CancelTurn(0)
 	eng.wg.Wait()
 	eng.coalescer.Stop()
+	eng.cardLocks.close()
 }
 
 func (e *ChiefEngine) ProjectKey() string {
@@ -153,7 +155,7 @@ func (e *ChiefEngine) Start() {
 				if ev.Kind == "" || ev.Kind == "connected" || ev.Kind == "coordinator_turn" || ev.Kind == "coordinator_card" || ev.Kind == "coordinator_log" {
 					continue
 				}
-				e.coalescer.Push(coordinator.CoalescerEvent{Kind: ev.Kind, Rev: ev.Rev, Task: ev.Task, Letter: ev.Letter, Request: ev.Request, Private: ev.Private})
+				e.pushChiefStreamEvent(ctx, q, ev)
 			}
 		}
 	}()
@@ -326,6 +328,11 @@ func (e *ChiefEngine) decideCard(ctx context.Context, cardID int64, req Coordina
 	if err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
+	unlock, err := e.lockChiefCard(ctx, cardID)
+	if err != nil {
+		return CoordinatorCardDecideResponse{}, err
+	}
+	defer unlock()
 	q := dbgen.New(e.app.DB)
 	card, err := q.CoordinatorCardGetByID(ctx, cardID)
 	if errors.Is(err, pgx.ErrNoRows) {

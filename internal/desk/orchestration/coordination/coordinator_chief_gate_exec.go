@@ -16,6 +16,13 @@ import (
 	"vernier/internal/desk/transaction"
 )
 
+const chiefGateTaskTaintNote = "Активен IFC taint или не удалось проверить его отсутствие"
+
+func chiefGateTaskTaintBlocks(ctx context.Context, q *dbgen.Queries, taskID string) bool {
+	tainted, err := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: 0})
+	return err != nil || tainted
+}
+
 func (e *ChiefEngine) maybeAutoExecuteGateDecisionCard(
 	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard,
 ) dbgen.CoordinatorActionCard {
@@ -111,12 +118,14 @@ func (e *ChiefEngine) autoExecuteGateA1Answer(
 	if len(paths) > 0 {
 		risk = reviewpolicy.AssessRiskWithPolicy(paths, 0, e.app.LoadActivePolicy()).Tier
 	}
-	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: qCtx.TaskID, RunID: 0})
+	if chiefGateTaskTaintBlocks(ctx, q, qCtx.TaskID) {
+		return e.leaveGateCardPending(ctx, q, card, chiefGateTaskTaintNote)
+	}
 	untrusted := qCtx.Imported || !strings.EqualFold(qCtx.Integrity, "trusted")
 	taskKey := fmt.Sprintf("VRN-%d", qCtx.TaskNumber)
 	in := AutonomyGateInput{
 		Stage: "A1", ItemKind: "ask", TaskID: qCtx.TaskID, TaskKey: taskKey, PlanVersion: int(qCtx.PlanRev),
-		LetterID: qCtx.LetterID, Risk: risk, Paths: paths, Tainted: tainted, SourceUntrusted: untrusted,
+		LetterID: qCtx.LetterID, Risk: risk, Paths: paths, SourceUntrusted: untrusted,
 		CoordinatorActor: true, Answer: ans, AnswerValid: &ansValid,
 	}
 	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, paths)
@@ -179,12 +188,14 @@ func (e *ChiefEngine) autoExecuteGateA2Plan(
 	allPaths := loadPlanRequestPathsFlat(ctx, q, p.RequestID)
 	risk := reviewpolicy.AssessRiskWithPolicy(allPaths, 0, e.app.LoadActivePolicy())
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(ctx, planCtx.TaskID)
-	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: planCtx.TaskID, RunID: 0})
+	if chiefGateTaskTaintBlocks(ctx, q, planCtx.TaskID) {
+		return e.leaveGateCardPending(ctx, q, card, chiefGateTaskTaintNote)
+	}
 	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
 	in := AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: planCtx.TaskID, TaskKey: taskKey,
 		PlanVersion: int(planCtx.PlanRev), RequestID: p.RequestID, Risk: risk.Tier, Paths: allPaths,
-		Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1, CoordinatorActor: true,
+		HasOpenA1: hasA1, HasOpenL1: hasA1, CoordinatorActor: true,
 	}
 	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, allPaths)
 	if !dec.Allowed {
@@ -274,13 +285,15 @@ func (e *ChiefEngine) autoExecuteGateA3Critical(
 	if len(paths) > 0 {
 		risk = reviewpolicy.AssessRiskWithPolicy(paths, 0, e.app.LoadActivePolicy()).Tier
 	}
-	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: detail.Task, RunID: 0})
+	if chiefGateTaskTaintBlocks(ctx, q, detail.Task) {
+		return e.leaveGateCardPending(ctx, q, card, chiefGateTaskTaintNote)
+	}
 	untrusted := detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
 	taskKey := FirstNonEmptyTrimmed(p.TaskKey, card.TaskKey)
 	in := AutonomyGateInput{
 		Stage: "A3", ItemKind: "critical", TaskID: detail.Task, TaskKey: taskKey, PartKey: detail.Critical.Part,
 		PlanVersion: detail.Critical.Plan, LetterID: p.LetterID, Risk: risk, Paths: paths,
-		Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
+		SourceUntrusted: untrusted, CoordinatorActor: true,
 	}
 	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, paths)
 	if !dec.Allowed {
