@@ -2,20 +2,39 @@ import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/ui/markdown-code-block";
+import {
+  classifyEntityRef,
+  extractReactNodeText,
+  findInlineEntityRefs,
+  handleMarkdownLinkClick,
+  matchServerPlanBlock,
+  normalizeIndentedPlanBlocks,
+  resolveMarkdownLink,
+  resolveRepositoryFileLink,
+  resolveTableCellStyle,
+  stripYamlFrontmatter,
+  type EntityRefDescriptor,
+  type MarkdownCodeNode,
+  type MarkdownLinkClickEvent,
+  type MarkdownLinkTarget,
+} from "@/components/ui/markdown-helpers";
 import { PlanDraftBlock, type PlanDraftBlockRole } from "@/components/ui/plan-draft-block";
 import { TaskFileLink } from "@/components/ui/task-file-link";
 import { cn } from "@/lib/cn";
-import {
-  isIndexedKnowledgeDocPath,
-  parseRepositoryFileTarget,
-  useDeskNav,
-  type DeskNavigator,
-} from "@/lib/nav-graph";
+import { useDeskNav, type DeskNavigator } from "@/lib/nav-graph";
 import {
   extractProposalPlanDraft,
   parseProposalPlanDraftPayload,
   type ProposalPlanBlockMatch,
 } from "@/lib/proposal-plan-draft";
+
+export {
+  handleMarkdownLinkClick,
+  resolveMarkdownLink,
+  stripYamlFrontmatter,
+  type MarkdownLinkClickEvent,
+  type MarkdownLinkTarget,
+};
 
 type BunImportMeta = ImportMeta & {
   require?: (specifier: string) => Record<string, unknown>;
@@ -36,129 +55,76 @@ const LazyMermaidBlock = (
       )
 ) as typeof import("@/components/ui/mermaid-block").MermaidBlock;
 
-const INLINE_REF_RE =
-  /\b(VRN-\d+|ADR-\d{3,4})\b|(openspec\/specs\/[a-z0-9-]+(?:\/spec\.md)?)(?![a-z0-9/_-])/gi;
-const EXACT_ENTITY_CODE_RE =
-  /^(?:VRN-\d+|ADR-\d{3,4}|openspec\/specs\/[a-z0-9-]+(?:\/spec\.md)?)$/i;
-const FRONTMATTER_RE =
-  /^---\r?\n[A-Za-z_][A-Za-z0-9_.-]*:[^\r\n]*\r?\n(?:(?:[A-Za-z_][A-Za-z0-9_.-]*:[^\r\n]*|[ \t][^\r\n]*|-[ \t][^\r\n]*|#[^\r\n]*)?\r?\n)*---(?:[ \t]*\r?\n+|[ \t]*$)/;
-const SKIP_LINKIFY_TAGS = new Set(["code", "pre", "a", "button"]);
-const HASH_TASK_RE = /^#?(VRN-\d+)$/i;
-const TRAILING_HASH_TASK_RE = /#(VRN-\d+)$/i;
-const EXTERNAL_HTTP_RE = /^https?:\/\//i;
-const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-const ADR_REF_RE = /\b(ADR-\d{3,4})\b/i;
-const OPENSPEC_HREF_RE = /(?:^|\/)(openspec\/specs\/[a-z0-9-]+)(?:\/spec\.md)?$/i;
-const MARKDOWN_DOC_EXT_RE = /\.md$/i;
-const ANY_FILE_EXT_RE = /\.[a-z0-9]+$/i;
-
-export type MarkdownLinkTarget =
-  | { kind: "file"; id: string }
-  | { kind: "task"; code: string }
-  | { kind: "doc"; docQuery: string }
-  | { kind: "external"; href: string }
-  | { kind: "blocked"; href: string };
-
-export interface MarkdownLinkClickEvent {
-  preventDefault: () => void;
-  stopPropagation: () => void;
+export interface MarkdownLinkProps {
+  href?: string;
+  children?: React.ReactNode;
+  id?: string;
+  className?: string;
+  "aria-describedby"?: string;
+  "aria-label"?: string;
+  "data-footnote-ref"?: string | boolean;
+  "data-footnote-backref"?: string | boolean;
 }
 
-export function resolveMarkdownLink(rawHref?: string): MarkdownLinkTarget {
-  const trimmed = (rawHref ?? "").trim();
-  if (!trimmed) {
-    return { kind: "blocked", href: "" };
-  }
-
-  const file = /^#vrn-file-([a-f0-9]{64})$/.exec(trimmed);
-  if (file) return { kind: "file", id: file[1] };
-
-  const taskMatch = HASH_TASK_RE.exec(trimmed) ?? TRAILING_HASH_TASK_RE.exec(trimmed);
-  if (taskMatch?.[1]) {
-    return { kind: "task", code: taskMatch[1].toUpperCase() };
-  }
-
-  if (EXTERNAL_HTTP_RE.test(trimmed)) {
-    return { kind: "external", href: trimmed };
-  }
-
-  if (URI_SCHEME_RE.test(trimmed) || trimmed.startsWith("//")) {
-    return { kind: "blocked", href: trimmed };
-  }
-
-  if (trimmed.startsWith("#")) {
-    const adrHash = /^#(ADR-\d{3,4})$/i.exec(trimmed);
-    if (adrHash?.[1]) {
-      return { kind: "doc", docQuery: adrHash[1].toUpperCase() };
-    }
-    return { kind: "blocked", href: trimmed };
-  }
-
-  const withoutFragment = trimmed.split(/[?#]/, 1)[0] ?? "";
-  const hasNonMdExt = ANY_FILE_EXT_RE.test(withoutFragment) && !MARKDOWN_DOC_EXT_RE.test(withoutFragment);
-
-  if (!hasNonMdExt) {
-    const adrMatch = ADR_REF_RE.exec(withoutFragment);
-    if (adrMatch?.[1]) {
-      return { kind: "doc", docQuery: adrMatch[1].toUpperCase() };
-    }
-
-    const specMatch = OPENSPEC_HREF_RE.exec(withoutFragment);
-    if (specMatch?.[1]) {
-      return { kind: "doc", docQuery: specMatch[1].toLowerCase() };
-    }
-
-    if (MARKDOWN_DOC_EXT_RE.test(withoutFragment)) {
-      const normalizedPath = withoutFragment.replace(/^(?:\.\.\/|\.\/|\/)+/, "");
-      if (normalizedPath) {
-        return { kind: "doc", docQuery: normalizedPath };
-      }
-    }
-  }
-
-  return { kind: "blocked", href: trimmed };
+interface FileMarkdownOptions {
+  link: React.ComponentType<MarkdownLinkProps>;
+  code: React.ComponentType<{ text: string; language?: string }>;
 }
 
-export function handleMarkdownLinkClick(
-  target: MarkdownLinkTarget,
-  e: MarkdownLinkClickEvent,
-  nav: DeskNavigator | null,
-): void {
-  if (target.kind === "external") {
-    e.stopPropagation();
-    return;
-  }
-  e.preventDefault();
-  e.stopPropagation();
-  if (target.kind === "task") {
-    nav?.openTask(target.code);
-  } else if (target.kind === "doc") {
-    nav?.openKnowledge({ docQuery: target.docQuery });
-  }
+interface MarkdownRenderState {
+  cleaned: string;
+  blocks: ProposalPlanBlockMatch[];
+  allowOneClickPlanDraft: boolean;
+  serverBlockAlreadyExtracted: boolean;
+  filePreview?: FileMarkdownOptions;
 }
+
+const InLinkContext = React.createContext(false);
+const InPreContext = React.createContext(false);
+const InBlockquoteContext = React.createContext(false);
+const MarkdownRenderContext = React.createContext<MarkdownRenderState>({
+  cleaned: "",
+  blocks: [],
+  allowOneClickPlanDraft: false,
+  serverBlockAlreadyExtracted: false,
+});
 
 export function MarkdownLink({
   href,
   children,
-}: {
-  href?: string;
-  children?: React.ReactNode;
-}) {
+  id,
+  className,
+  "aria-describedby": ariaDescribedBy,
+  "aria-label": ariaLabel,
+  "data-footnote-ref": dataFootnoteRef,
+  "data-footnote-backref": dataFootnoteBackref,
+}: MarkdownLinkProps) {
   const nav = useDeskNav();
   const target = resolveMarkdownLink(href);
-  if (target.kind === "file") return <TaskFileLink id={target.id}>{children}</TaskFileLink>;
-  // In card content, a repository path opens a sheet. The same renderer in
-  // public prose retains its existing document and external link behavior.
-  const source = nav?.openFile && (target.kind === "blocked" ||
-    (target.kind === "doc" && !ADR_REF_RE.test(target.docQuery) && !isIndexedKnowledgeDocPath(target.docQuery)))
-    ? parseRepositoryFileTarget(href ?? "") : undefined;
-  if (source && /[./]/.test(source.path)) {
-    return <button type="button" data-markdown-link-kind="repository-file"
-      className="inline text-l2-fg underline decoration-dotted underline-offset-2"
-      onClick={event => {
-        event.stopPropagation();
-        nav?.openFile?.(source);
-      }}>{children}</button>;
+
+  const wrappedChildren = (
+    <InLinkContext.Provider value={true}>{children}</InLinkContext.Provider>
+  );
+
+  if (target.kind === "file") {
+    return <TaskFileLink id={target.id}>{wrappedChildren}</TaskFileLink>;
+  }
+
+  const source = resolveRepositoryFileLink(href, target, Boolean(nav?.openFile));
+  if (source) {
+    return (
+      <button
+        type="button"
+        data-markdown-link-kind="repository-file"
+        className="inline text-l2-fg underline decoration-dotted underline-offset-2"
+        onClick={(event) => {
+          event.stopPropagation();
+          nav?.openFile?.(source);
+        }}
+      >
+        {wrappedChildren}
+      </button>
+    );
   }
 
   if (target.kind === "external") {
@@ -170,7 +136,25 @@ export function MarkdownLink({
         data-markdown-link-kind="external"
         onClick={(e) => handleMarkdownLinkClick(target, e, nav)}
       >
-        {children}
+        {wrappedChildren}
+      </a>
+    );
+  }
+
+  if (target.kind === "footnote") {
+    return (
+      <a
+        href={target.href}
+        id={id}
+        className={className}
+        aria-describedby={ariaDescribedBy}
+        aria-label={ariaLabel}
+        data-footnote-ref={dataFootnoteRef}
+        data-footnote-backref={dataFootnoteBackref}
+        data-markdown-link-kind="footnote"
+        onClick={(e) => handleMarkdownLinkClick(target, e, nav)}
+      >
+        {wrappedChildren}
       </a>
     );
   }
@@ -183,7 +167,7 @@ export function MarkdownLink({
         data-markdown-link-kind="task"
         onClick={(e) => handleMarkdownLinkClick(target, e, nav)}
       >
-        {children}
+        {wrappedChildren}
       </a>
     );
   }
@@ -196,7 +180,7 @@ export function MarkdownLink({
         data-markdown-link-kind="doc"
         onClick={(e) => handleMarkdownLinkClick(target, e, nav)}
       >
-        {children}
+        {wrappedChildren}
       </a>
     );
   }
@@ -208,48 +192,31 @@ export function MarkdownLink({
       title={target.href || undefined}
       onClick={(e) => handleMarkdownLinkClick(target, e, nav)}
     >
-      {children}
+      {wrappedChildren}
     </a>
   );
 }
 
 function renderEntityRefButton(
-  raw: string,
+  descriptor: EntityRefDescriptor,
   nav: DeskNavigator,
   key: string,
   variant: "inline" | "code" = "inline",
 ): React.ReactElement {
-  const isCtx = /^VRN-\d+$/i.test(raw);
-  const isAdr = /^ADR-\d{3,4}$/i.test(raw);
-  const isSpec = /^openspec\/specs\//i.test(raw);
-  const upper = raw.toUpperCase();
-  const specSlug = isSpec
-    ? raw.replace(/^openspec\/specs\//i, "").replace(/\/spec\.md$/i, "").toLowerCase()
-    : "";
-  const isDoc = isAdr || isSpec;
-
-  const flowLink = isCtx
-    ? `entity:${upper}`
-    : isAdr
-      ? `doc:${upper.toLowerCase()}`
-      : `doc:openspec/specs/${specSlug}`;
-
-  const displayLabel = isCtx || isAdr ? upper : raw;
+  const isDoc = descriptor.kind !== "task";
 
   return (
     <button
       key={key}
       type="button"
-      data-flow-link={flowLink}
+      data-flow-link={descriptor.flowLink}
       data-entity-ref-kind={variant}
       onClick={(e) => {
         e.stopPropagation();
-        if (isCtx) {
-          nav.openTask(upper);
-        } else if (isAdr) {
-          nav.openKnowledge({ docQuery: upper });
+        if (descriptor.kind === "task") {
+          nav.openTask(descriptor.target);
         } else {
-          nav.openKnowledge({ docQuery: `openspec/specs/${specSlug}` });
+          nav.openKnowledge({ docQuery: descriptor.target });
         }
       }}
       className={cn(
@@ -266,148 +233,93 @@ function renderEntityRefButton(
             : "text-foreground hover:bg-l1-bg/70 hover:text-l1-fg hover:decoration-solid",
       )}
     >
-      {displayLabel}
+      {descriptor.displayLabel}
     </button>
   );
 }
 
-function linkifyNode(
-  node: React.ReactNode,
-  nav: DeskNavigator | null,
-  keyPrefix = "",
-): React.ReactNode {
-  if (!nav || node == null || typeof node === "boolean") return node;
-
-  if (typeof node === "string") {
-    INLINE_REF_RE.lastIndex = 0;
-    if (!INLINE_REF_RE.test(node)) return node;
-    INLINE_REF_RE.lastIndex = 0;
-
-    const parts: React.ReactNode[] = [];
-    let last = 0;
-    let idx = 0;
-
-    for (const match of node.matchAll(INLINE_REF_RE)) {
-      const start = match.index ?? 0;
-      const raw = match[0];
-      if (start > last) {
-        parts.push(node.slice(last, start));
-      }
-
-      parts.push(renderEntityRefButton(raw, nav, `${keyPrefix}-ref-${idx++}`, "inline"));
-
-      last = start + raw.length;
-    }
-
-    if (last < node.length) {
-      parts.push(node.slice(last));
-    }
-    return parts;
-  }
-
-  if (Array.isArray(node)) {
-    return node.map((child, i) => linkifyNode(child, nav, `${keyPrefix}-${i}`));
-  }
-
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
-    if (
-      (typeof node.type === "string" && SKIP_LINKIFY_TAGS.has(node.type)) ||
-      node.type === MarkdownLink
-    ) {
-      return node;
-    }
-    if (node.props.children !== undefined) {
-      return React.cloneElement(node, {
-        children: linkifyNode(node.props.children, nav, `${keyPrefix}-el`),
-      });
-    }
-  }
-
-  return node;
+function MarkdownAnchor({
+  node: _node,
+  ...props
+}: MarkdownLinkProps & { node?: unknown }) {
+  const { filePreview } = React.useContext(MarkdownRenderContext);
+  const LinkComponent = filePreview?.link ?? MarkdownLink;
+  return (
+    <InLinkContext.Provider value={true}>
+      <LinkComponent {...props} />
+    </InLinkContext.Provider>
+  );
 }
 
-const InBlockquoteContext = React.createContext(false);
+function MarkdownCode({
+  node: _node,
+  className: codeClassName,
+  children,
+  ...rest
+}: React.HTMLAttributes<HTMLElement> & { node?: unknown }) {
+  const nav = useDeskNav();
+  const inLink = React.useContext(InLinkContext);
+  const inPre = React.useContext(InPreContext);
+  const rawText =
+    typeof children === "string"
+      ? children
+      : Array.isArray(children) &&
+          children.length === 1 &&
+          typeof children[0] === "string"
+        ? children[0]
+        : null;
 
-interface MarkdownCodeNode {
-  position?: {
-    start?: { offset?: number };
-    end?: { offset?: number };
-  };
-}
-
-function matchServerPlanBlock(
-  blocks: ProposalPlanBlockMatch[],
-  cleaned: string,
-  node: MarkdownCodeNode | undefined,
-  rawCode: string,
-): ProposalPlanBlockMatch | null {
-  const start = node?.position?.start?.offset;
-  const end = node?.position?.end?.offset;
-  if (typeof start === "number" && typeof end === "number") {
-    const slice = cleaned.slice(start, end);
-    if (!slice.trimStart().startsWith("```")) return null;
-    for (const block of blocks) {
-      if (
-        start >= block.start &&
-        start <= block.end &&
-        end <= block.end + 2 &&
-        /^[ \t]*$/.test(cleaned.slice(block.start, start))
-      ) {
-        return block;
-      }
+  if (nav && !inLink && !inPre && !codeClassName && rawText !== null && !rawText.includes("\n")) {
+    const descriptor = classifyEntityRef(rawText);
+    if (descriptor) {
+      return renderEntityRefButton(descriptor, nav, `code-${rawText}`, "code");
     }
-    return null;
   }
-  const normalized = rawCode.trim();
-  return blocks.find((b) => b.rawPayload.trim() === normalized) ?? null;
-}
 
-interface FileMarkdownOptions {
-  link: typeof MarkdownLink;
-  code: React.ComponentType<{ text: string; language?: string }>;
+  return (
+    <code className={codeClassName} {...rest}>
+      {children}
+    </code>
+  );
 }
 
 function MarkdownPreBlock({
   node,
   children,
-  cleaned,
-  blocks,
-  allowOneClickPlanDraft,
-  serverBlockAlreadyExtracted,
-  renderFileCode: RenderFileCode,
 }: {
   node?: MarkdownCodeNode;
   children?: React.ReactNode;
-  cleaned: string;
-  blocks: ProposalPlanBlockMatch[];
-  allowOneClickPlanDraft: boolean;
-  serverBlockAlreadyExtracted: boolean;
-  renderFileCode?: FileMarkdownOptions["code"];
 }) {
+  const {
+    cleaned,
+    blocks,
+    allowOneClickPlanDraft,
+    serverBlockAlreadyExtracted,
+    filePreview,
+  } = React.useContext(MarkdownRenderContext);
   const inBlockquote = React.useContext(InBlockquoteContext);
-  const child = React.Children.count(children) === 1
-    ? (React.Children.only(children) as React.ReactElement<{
-        className?: string;
-        children?: React.ReactNode;
-      }>)
-    : null;
+  const RenderFileCode = filePreview?.code;
+
+  const child =
+    React.Children.count(children) === 1
+      ? (React.Children.only(children) as React.ReactElement<{
+          className?: string;
+          children?: React.ReactNode;
+        }>)
+      : null;
   const langTokens = (child?.props?.className ?? "").split(/\s+/).filter(Boolean);
   const isExactVrnPlan = langTokens.includes("language-vrn-plan");
   const isMermaid = langTokens.includes("language-mermaid");
   const langToken = langTokens.find((t) => t.startsWith("language-"));
   const language = langToken ? langToken.slice("language-".length) : undefined;
-
-  const rawCode =
-    typeof child?.props?.children === "string"
-      ? child.props.children
-      : Array.isArray(child?.props?.children)
-        ? child.props.children.join("")
-        : "";
+  const rawCode = extractReactNodeText(child?.props?.children);
 
   if (RenderFileCode) {
-    return <MarkdownCodeBlock language={language} rawCode={rawCode}>
-      <RenderFileCode text={rawCode} language={language} />
-    </MarkdownCodeBlock>;
+    return (
+      <MarkdownCodeBlock language={language} rawCode={rawCode}>
+        <RenderFileCode text={rawCode} language={language} />
+      </MarkdownCodeBlock>
+    );
   }
 
   if (isMermaid) {
@@ -420,9 +332,11 @@ function MarkdownPreBlock({
 
   if (!isExactVrnPlan || inBlockquote) {
     return (
-      <MarkdownCodeBlock language={language} rawCode={rawCode}>
-        {children}
-      </MarkdownCodeBlock>
+      <InPreContext.Provider value={true}>
+        <MarkdownCodeBlock language={language} rawCode={rawCode}>
+          {children}
+        </MarkdownCodeBlock>
+      </InPreContext.Provider>
     );
   }
 
@@ -456,23 +370,64 @@ function MarkdownPreBlock({
   );
 }
 
-const INDENTED_PLAN_FENCE_RE = /^(?: {4,}| *\t)/;
+const SKIP_LINKIFY_TYPES = new Set<unknown>([
+  "code",
+  "pre",
+  "a",
+  "button",
+  MarkdownLink,
+  MarkdownAnchor,
+  MarkdownCode,
+  MarkdownPreBlock,
+]);
 
-function normalizeIndentedPlanBlocks(
-  raw: string,
-  blocks: ProposalPlanBlockMatch[],
-): { text: string; blocks: ProposalPlanBlockMatch[] } {
-  let out = "", cursor = 0, changed = false;
-  for (const b of blocks) {
-    if (!INDENTED_PLAN_FENCE_RE.test(raw.slice(b.start, b.end))) continue;
-    const sep = b.rawPayload === "" || b.rawPayload.endsWith("\n") ? "" : "\n";
-    out += `${raw.slice(cursor, b.start)}\`\`\`vrn-plan\n${b.rawPayload}${sep}\`\`\``;
-    cursor = b.end;
-    changed = true;
+function linkifyNode(
+  node: React.ReactNode,
+  nav: DeskNavigator | null,
+  keyPrefix = "",
+): React.ReactNode {
+  if (!nav || node == null || typeof node === "boolean") return node;
+
+  if (typeof node === "string") {
+    const matches = findInlineEntityRefs(node);
+    if (matches.length === 0) return node;
+
+    const parts: React.ReactNode[] = [];
+    let last = 0;
+
+    for (let idx = 0; idx < matches.length; idx += 1) {
+      const match = matches[idx];
+      if (match.start > last) {
+        parts.push(node.slice(last, match.start));
+      }
+      parts.push(
+        renderEntityRefButton(match.descriptor, nav, `${keyPrefix}-ref-${idx}`, "inline"),
+      );
+      last = match.end;
+    }
+
+    if (last < node.length) {
+      parts.push(node.slice(last));
+    }
+    return parts;
   }
-  if (!changed) return { text: raw, blocks };
-  const text = out + raw.slice(cursor);
-  return { text, blocks: extractProposalPlanDraft(text).blocks };
+
+  if (Array.isArray(node)) {
+    return node.map((child, i) => linkifyNode(child, nav, `${keyPrefix}-${i}`));
+  }
+
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    if (SKIP_LINKIFY_TYPES.has(node.type)) {
+      return node;
+    }
+    if (node.props.children !== undefined) {
+      return React.cloneElement(node, {
+        children: linkifyNode(node.props.children, nav, `${keyPrefix}-el`),
+      });
+    }
+  }
+
+  return node;
 }
 
 interface MarkdownProseProps {
@@ -494,11 +449,22 @@ export const MarkdownProse = React.memo(function MarkdownProse({
 }: MarkdownProseProps) {
   const nav = useDeskNav();
   const { text: cleaned, blocks: draftBlocks } = React.useMemo(() => {
-    const base = stripFrontmatter ? content.replace(FRONTMATTER_RE, "") : content;
+    const base = stripFrontmatter ? stripYamlFrontmatter(content) : content;
     return filePreview
       ? { text: base, blocks: [] as ProposalPlanBlockMatch[] }
       : normalizeIndentedPlanBlocks(base, extractProposalPlanDraft(base).blocks);
   }, [content, stripFrontmatter, filePreview]);
+
+  const renderState = React.useMemo<MarkdownRenderState>(
+    () => ({
+      cleaned,
+      blocks: draftBlocks,
+      allowOneClickPlanDraft,
+      serverBlockAlreadyExtracted,
+      filePreview,
+    }),
+    [cleaned, draftBlocks, allowOneClickPlanDraft, serverBlockAlreadyExtracted, filePreview],
+  );
 
   return (
     <div
@@ -522,73 +488,60 @@ export const MarkdownProse = React.memo(function MarkdownProse({
         className,
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: filePreview?.link ?? MarkdownLink,
-          img: filePreview ? ({ alt }) => <span>{alt}</span> : undefined,
-          p: ({ children }) => <p>{linkifyNode(children, nav, "p")}</p>,
-          li: ({ children }) => <li>{linkifyNode(children, nav, "li")}</li>,
-          td: ({ children }) => (
-            <td className="border-b border-border-subtle px-2.5 py-1.5 align-top">
-              {linkifyNode(children, nav, "td")}
-            </td>
-          ),
-          th: ({ children }) => (
-            <th className="border-b border-border bg-surface-subtle/50 px-2.5 py-1.5 text-left text-[12px] font-medium text-foreground">
-              {linkifyNode(children, nav, "th")}
-            </th>
-          ),
-          table: ({ children }) => (
-            <div className="w-full overflow-x-auto rounded-lg border border-border-subtle">
-              <table className="w-full border-collapse text-[12.5px]">{children}</table>
-            </div>
-          ),
-          blockquote: ({ children }) => (
-            <InBlockquoteContext.Provider value={true}>
-              <blockquote>{linkifyNode(children, nav, "bq")}</blockquote>
-            </InBlockquoteContext.Provider>
-          ),
-          pre: ({ node, children }) => (
-            <MarkdownPreBlock
-              node={node as MarkdownCodeNode | undefined}
-              cleaned={cleaned}
-              blocks={draftBlocks}
-              allowOneClickPlanDraft={allowOneClickPlanDraft}
-              serverBlockAlreadyExtracted={serverBlockAlreadyExtracted}
-              renderFileCode={filePreview?.code}
-            >
-              {children}
-            </MarkdownPreBlock>
-          ),
-          code: ({ className: codeClassName, children, ...rest }) => {
-            const rawText =
-              typeof children === "string"
-                ? children
-                : Array.isArray(children) &&
-                    children.length === 1 &&
-                    typeof children[0] === "string"
-                  ? children[0]
-                  : null;
-            if (
-              nav &&
-              !codeClassName &&
-              rawText !== null &&
-              !rawText.includes("\n") &&
-              EXACT_ENTITY_CODE_RE.test(rawText)
-            ) {
-              return renderEntityRefButton(rawText, nav, `code-${rawText}`, "code");
-            }
-            return (
-              <code className={codeClassName} {...rest}>
-                {children}
-              </code>
-            );
-          },
-        }}
-      >
-        {cleaned}
-      </ReactMarkdown>
+      <MarkdownRenderContext.Provider value={renderState}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            a: MarkdownAnchor,
+            img: filePreview ? ({ alt }) => <span>{alt}</span> : undefined,
+            p: ({ children }) => <p>{linkifyNode(children, nav, "p")}</p>,
+            li: ({ id, className: liClassName, children }) => (
+              <li id={id} className={liClassName}>
+                {linkifyNode(children, nav, "li")}
+              </li>
+            ),
+            td: ({ style, align, children }) => {
+              const cellStyle = resolveTableCellStyle(style, align);
+              return (
+                <td
+                  style={cellStyle}
+                  className="border-b border-border-subtle px-2.5 py-1.5 align-top"
+                >
+                  {linkifyNode(children, nav, "td")}
+                </td>
+              );
+            },
+            th: ({ style, align, children }) => {
+              const cellStyle = resolveTableCellStyle(style, align);
+              return (
+                <th
+                  style={cellStyle}
+                  className={cn(
+                    "border-b border-border bg-surface-subtle/50 px-2.5 py-1.5 text-[12px] font-medium text-foreground",
+                    !cellStyle?.textAlign && "text-left",
+                  )}
+                >
+                  {linkifyNode(children, nav, "th")}
+                </th>
+              );
+            },
+            table: ({ children }) => (
+              <div className="w-full overflow-x-auto rounded-lg border border-border-subtle">
+                <table className="w-full border-collapse text-[12.5px]">{children}</table>
+              </div>
+            ),
+            blockquote: ({ children }) => (
+              <InBlockquoteContext.Provider value={true}>
+                <blockquote>{linkifyNode(children, nav, "bq")}</blockquote>
+              </InBlockquoteContext.Provider>
+            ),
+            pre: MarkdownPreBlock,
+            code: MarkdownCode,
+          }}
+        >
+          {cleaned}
+        </ReactMarkdown>
+      </MarkdownRenderContext.Provider>
     </div>
   );
 });

@@ -17,7 +17,10 @@ const FILE_LANGUAGES: Record<string, string> = {
 };
 const FILE_LOCATIONS: Record<string, string> = { makefile: "makefile", gnumakefile: "makefile", "go.mod": "go" };
 const LANGUAGE_ALIASES: Record<string, string> = {
-  js: "javascript", ts: "typescript", py: "python", sh: "bash", html: "xml", md: "markdown", yml: "yaml",
+  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
+  ts: "typescript", tsx: "typescript", py: "python", sh: "bash", zsh: "bash",
+  rs: "rust", html: "xml", svg: "xml", md: "markdown", mdx: "markdown",
+  yml: "yaml", jsonc: "json", toml: "ini", patch: "diff",
 };
 const TOKEN_COLOR: Record<string, string> = {
   keyword: "text-l2-fg", built_in: "text-l2-fg",
