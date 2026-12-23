@@ -182,6 +182,33 @@ export function findFocusedDiffFile(
   );
 }
 
+interface ResolvedFocusLine {
+  filePath: string;
+  lineNum: number;
+  seq?: number;
+}
+
+const focusLineByCardRefs = new WeakMap<
+  React.MutableRefObject<Map<string, HTMLDivElement>>,
+  ResolvedFocusLine | null
+>();
+
+function resolveFocusLineTarget(
+  focusTarget: DiffFocusTarget | undefined,
+  diffFiles: readonly MockDiffFile[],
+): ResolvedFocusLine | null {
+  const targetPath = focusTarget?.filePath?.trim();
+  if (!targetPath || diffFiles.length === 0) return null;
+  if (typeof focusTarget?.lineNum !== "number" || focusTarget.lineNum <= 0) return null;
+  const match = findFocusedDiffFile(diffFiles, targetPath);
+  if (!match) return null;
+  return {
+    filePath: match.filePath,
+    lineNum: focusTarget.lineNum,
+    seq: focusTarget.seq,
+  };
+}
+
 export function useDiffFocusScroll(
   focusTarget: DiffFocusTarget | undefined,
   diffFiles: MockDiffFile[],
@@ -189,6 +216,7 @@ export function useDiffFocusScroll(
   setSubTab: (tab: DiffSubTab) => void,
   scrollToFile: (path: string) => void,
 ) {
+  focusLineByCardRefs.set(fileCardRefs, resolveFocusLineTarget(focusTarget, diffFiles));
   const lastScrolledFileSeqRef = React.useRef<number | undefined>(undefined);
   React.useEffect(() => {
     const targetPath = focusTarget?.filePath?.trim();
@@ -249,6 +277,7 @@ export interface StreamDiffFileListProps {
   isPlanDiffFetching: boolean;
   entityPaths: string[];
   activeTargetHead?: string;
+  focusTarget?: DiffFocusTarget;
   onToggleViewed: (path: string, meta?: { hasDraft?: boolean }) => void;
   onToggleCollapsed: (path: string) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
@@ -271,12 +300,20 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
     isPlanDiffFetching,
     entityPaths,
     activeTargetHead,
+    focusTarget,
     onToggleViewed,
     onToggleCollapsed,
     onAddCodeRemark,
     onDeleteRemark,
     onOpenC4Node,
   } = props;
+  const activeFocusLine =
+    focusTarget !== undefined
+      ? resolveFocusLineTarget(
+          focusTarget,
+          annotatedFiles.map((item) => item.file),
+        )
+      : (focusLineByCardRefs.get(fileCardRefs) ?? null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const bindScrollContainer = React.useCallback((inner: HTMLDivElement | null) => {
     scrollContainerRef.current = (inner?.parentElement as HTMLDivElement | null) ?? null;
@@ -309,36 +346,41 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
             Загрузка диффа из Git…
           </EmptyState>
         ) : annotatedFiles.length > 0 ? (
-          annotatedFiles.map((item) => (
-            <div
-              key={item.file.filePath}
-              ref={(el) => {
-                if (el) fileCardRefs.current.set(item.file.filePath, el);
-                else fileCardRefs.current.delete(item.file.filePath);
-              }}
-              className="scroll-mt-3"
-            >
-              <CodeDiffCard
-                filePath={item.file.filePath}
-                additions={item.file.additions}
-                deletions={item.file.deletions}
-                lines={item.file.lines}
-                isGenerated={item.isGenerated}
-                badge={<DiffFileCardBadge item={item} onOpenC4Node={onOpenC4Node} />}
-                mode={viewMode}
-                wrap={wrapLines}
-                viewed={viewedFiles.has(item.file.filePath)}
-                onToggleViewed={(meta) => onToggleViewed(item.file.filePath, meta)}
-                collapsed={collapsedFiles.has(item.file.filePath)}
-                onToggleCollapsed={() => onToggleCollapsed(item.file.filePath)}
-                comments={codeCommentsByFile[item.file.filePath] ?? []}
-                onAddComment={(lineKey, lineNum, text) =>
-                  onAddCodeRemark(item.file.filePath, lineKey, lineNum, text, activeTargetHead)
-                }
-                onDeleteComment={onDeleteRemark}
-              />
-            </div>
-          ))
+          annotatedFiles.map((item) => {
+            const isFocusedFile = activeFocusLine?.filePath === item.file.filePath;
+            return (
+              <div
+                key={item.file.filePath}
+                ref={(el) => {
+                  if (el) fileCardRefs.current.set(item.file.filePath, el);
+                  else fileCardRefs.current.delete(item.file.filePath);
+                }}
+                className="scroll-mt-3"
+              >
+                <CodeDiffCard
+                  filePath={item.file.filePath}
+                  additions={item.file.additions}
+                  deletions={item.file.deletions}
+                  lines={item.file.lines}
+                  isGenerated={item.isGenerated}
+                  badge={<DiffFileCardBadge item={item} onOpenC4Node={onOpenC4Node} />}
+                  mode={viewMode}
+                  wrap={wrapLines}
+                  viewed={viewedFiles.has(item.file.filePath)}
+                  onToggleViewed={(meta) => onToggleViewed(item.file.filePath, meta)}
+                  collapsed={collapsedFiles.has(item.file.filePath)}
+                  onToggleCollapsed={() => onToggleCollapsed(item.file.filePath)}
+                  comments={codeCommentsByFile[item.file.filePath] ?? []}
+                  activeLineNumber={isFocusedFile ? activeFocusLine.lineNum : undefined}
+                  focusLineSeq={isFocusedFile ? activeFocusLine.seq : undefined}
+                  onAddComment={(lineKey, lineNum, text) =>
+                    onAddCodeRemark(item.file.filePath, lineKey, lineNum, text, activeTargetHead)
+                  }
+                  onDeleteComment={onDeleteRemark}
+                />
+              </div>
+            );
+          })
         ) : (
           <EmptyState
             size="lg"

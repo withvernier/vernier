@@ -1,6 +1,6 @@
 import type { StateSnapshot } from "@/api/generated/model";
 import type { DeskDiffComment, RawDeskData } from "@/api/desk/types";
-import type { InlineComment } from "@/components/ui/code-diff";
+import type { DiffLine, InlineComment } from "@/components/ui/code-diff";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { t } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -49,6 +49,17 @@ export interface PendingPlanCheckParams {
 }
 
 const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const MIN_SHORT_SHA_LEN = 7;
+
+function commitShaMatches(a?: string, b?: string): boolean {
+  const left = a?.trim().toLowerCase() ?? "";
+  const right = b?.trim().toLowerCase() ?? "";
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (left.length < MIN_SHORT_SHA_LEN || right.length < MIN_SHORT_SHA_LEN) return false;
+  if (left.length === right.length) return false;
+  return left.length < right.length ? right.startsWith(left) : left.startsWith(right);
+}
 
 export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget[] {
   const targets: EntityDiffTarget[] = [];
@@ -166,19 +177,29 @@ export function matchFocusTarget(
     const byReq = targets.find((t) => t.requestId === focus.requestId);
     if (byReq) return byReq;
   }
+  const keyUpper = focus.partKey?.trim().toUpperCase();
   if (focus.commitSha) {
-    const needle = focus.commitSha.trim().toLowerCase();
-    const bySha = targets.find(
-      (t) => t.head.toLowerCase() === needle || t.head.toLowerCase().startsWith(needle),
-    );
-    if (bySha) return bySha;
+    const shaMatches = targets.filter((t) => commitShaMatches(t.head, focus.commitSha));
+    if (shaMatches.length > 0) {
+      if (keyUpper) {
+        const byShaAndPart = shaMatches.find(
+          (t) => t.partKey?.trim().toUpperCase() === keyUpper,
+        );
+        if (byShaAndPart) return byShaAndPart;
+      }
+      return shaMatches[0];
+    }
   }
-  if (focus.partKey) {
-    const keyUpper = focus.partKey.trim().toUpperCase();
-    const byPart = targets.find((t) => t.partKey?.toUpperCase() === keyUpper);
+  if (keyUpper) {
+    const byPart = targets.find((t) => t.partKey?.trim().toUpperCase() === keyUpper);
     if (byPart) return byPart;
   }
   return undefined;
+}
+
+function matchesDiffLineNumber(line: DiffLine, lineNumber: number): boolean {
+  if (line.type === "hunk") return false;
+  return line.newLine === lineNumber || line.oldLine === lineNumber;
 }
 
 function resolveCommentLineKey(
@@ -191,10 +212,24 @@ function resolveCommentLineKey(
   if (file) {
     if (lineKey && lineKey.startsWith(`${filePath}:`)) {
       const idx = Number(lineKey.slice(filePath.length + 1));
-      if (Number.isInteger(idx) && idx >= 0 && idx < file.lines.length) return lineKey;
+      if (
+        Number.isInteger(idx) &&
+        idx >= 0 &&
+        idx < file.lines.length &&
+        matchesDiffLineNumber(file.lines[idx], lineNumber)
+      ) {
+        return lineKey;
+      }
     }
-    const idx = file.lines.findIndex((l) => l.newLine === lineNumber || l.oldLine === lineNumber);
-    if (idx >= 0) return `${filePath}:${idx}`;
+    const byNew = file.lines.findIndex(
+      (l) => l.type !== "hunk" && l.newLine === lineNumber,
+    );
+    if (byNew >= 0) return `${filePath}:${byNew}`;
+    const byOld = file.lines.findIndex(
+      (l) => l.type !== "hunk" && l.oldLine === lineNumber,
+    );
+    if (byOld >= 0) return `${filePath}:${byOld}`;
+    return `n-${lineNumber}`;
   }
   return lineKey || `n-${lineNumber}`;
 }
@@ -207,11 +242,11 @@ export function buildDiffCommentsByFile(
 ): Record<string, InlineComment[]> {
   const map: Record<string, InlineComment[]> = {};
   const persisted: DeskDiffComment[] = [];
-  const activeHead = activeTarget?.head?.toLowerCase();
+  const activeHead = activeTarget?.head?.trim().toLowerCase();
   for (const h of entity.history) {
     if (!h.diffComments?.length) continue;
-    const matchReq = activeTarget?.requestId && h.id === activeTarget.requestId;
-    const matchSha = activeHead && h.commitSha?.toLowerCase().startsWith(activeHead.slice(0, 7));
+    const matchReq = activeTarget?.requestId !== undefined && h.id === activeTarget.requestId;
+    const matchSha = Boolean(activeHead && commitShaMatches(h.commitSha, activeHead));
     if (matchReq || matchSha || !activeTarget) persisted.push(...h.diffComments);
   }
   for (const dc of persisted) {
@@ -231,6 +266,8 @@ export function buildDiffCommentsByFile(
   }
   for (const r of remarks) {
     if (r.source !== "code" || !r.filePath) continue;
+    const remarkSha = r.commitSha?.trim();
+    if (remarkSha && activeHead && !commitShaMatches(remarkSha, activeHead)) continue;
     const list = map[r.filePath] ?? [];
     list.push({
       id: r.id,
