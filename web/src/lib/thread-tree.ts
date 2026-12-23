@@ -1,7 +1,12 @@
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { visit } from "unist-util-visit";
 import { getLocale, type Locale, type PluralForms, plural } from "@/lib/i18n";
 import {
   isolateMarkdownReferences,
   stripLeadingYamlFrontmatter,
+  stripMarkdownInline,
 } from "@/lib/strip-markdown";
 
 export interface LetterDiscrepancy {
@@ -226,8 +231,8 @@ export function avatarInitial(sender: string): string {
 }
 
 const MARKDOWN_INLINE_ESCAPE_RE = /[\\`*_~[\]()<>!|&]/g;
-const QUOTE_OPENING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const QUOTE_CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const QUOTE_LINE_LIMIT = 6;
+const quoteParser = unified().use(remarkParse).use(remarkGfm);
 
 function escapeMarkdownInline(text: string): string {
   return text
@@ -235,40 +240,32 @@ function escapeMarkdownInline(text: string): string {
     .replace(MARKDOWN_INLINE_ESCAPE_RE, "\\$&");
 }
 
-function expandStructuralLeadingTab(line: string): string {
-  let col = 0;
-  let i = 0;
-  let prefix = "";
-  let expanded = false;
-  while (i < line.length && col < 4 && (line[i] === " " || line[i] === "\t")) {
-    if (line[i] === "\t") {
-      const spaces = 4 - (col % 4);
-      prefix += " ".repeat(spaces);
-      col += spaces;
-      expanded = true;
-    } else {
-      prefix += " ";
-      col += 1;
-    }
-    i += 1;
-  }
-  return expanded ? prefix + line.slice(i) : line;
+/** Supplies normalized plain text for thread message previews. */
+export function threadMessagePreview(body: string): string {
+  return stripMarkdownInline(body);
 }
 
-function matchQuoteOpeningFence(
-  line: string,
-): { char: "`" | "~"; len: number } | null {
-  const match = QUOTE_OPENING_FENCE_RE.exec(line);
-  if (!match) return null;
-  const char = match[1][0] as "`" | "~";
-  if (char === "`" && (match[2] ?? "").includes("`")) return null;
-  return { char, len: match[1].length };
+function quoteCodeLines(source: string, from: number, to: number) {
+  const lines = new Map<number, "top-level-indented" | "code">();
+  visit(quoteParser.parse(source), "code", (node, _index, parent) => {
+    if (!node.position) return;
+    const { start, end } = node.position;
+    const first = Math.max(start.line - 1, from);
+    const last = Math.min(end.line - (end.column === 1 ? 2 : 1), to);
+    const kind =
+      parent?.type === "root" && /^[ \t]/.test(source.charAt(start.offset ?? 0))
+        ? "top-level-indented"
+        : "code";
+    for (let line = first; line <= last; line += 1) lines.set(line, kind);
+  });
+  return lines;
 }
 
 export function formatQuoteMarkdown(sender: string, body: string): string {
   const author = escapeMarkdownInline(sender.trim() || "Участник");
+  const source = body.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const cleanedBody = isolateMarkdownReferences(
-    stripLeadingYamlFrontmatter(body.replace(/\r\n?/g, "\n")),
+    stripLeadingYamlFrontmatter(source),
   );
   const rawLines = cleanedBody.split("\n");
   const firstNonBlank = rawLines.findIndex((line) => line.trim().length > 0);
@@ -280,30 +277,19 @@ export function formatQuoteMarkdown(sender: string, body: string): string {
   ) {
     lastNonBlank -= 1;
   }
-  let fence: { char: "`" | "~"; len: number } | null = null;
+  lastNonBlank = Math.min(lastNonBlank, firstNonBlank + QUOTE_LINE_LIMIT - 1);
+  const codeLines = quoteCodeLines(cleanedBody, firstNonBlank, lastNonBlank);
   const lines = rawLines
     .slice(firstNonBlank, lastNonBlank + 1)
-    .slice(0, 6)
-    .map((line) => {
-      if (fence !== null) {
-        const closeMatch = QUOTE_CLOSING_FENCE_RE.exec(line);
-        if (
-          closeMatch &&
-          closeMatch[1][0] === fence.char &&
-          closeMatch[1].length >= fence.len
-        ) {
-          fence = null;
-        }
-        return line.length > 0 ? `> ${line}` : ">";
+    .map((line, index) => {
+      const codeKind = codeLines.get(firstNonBlank + index);
+      if (!line || (!codeKind && !line.trim())) return ">";
+      if (codeKind === "top-level-indented") {
+        // Only the first four columns are structural. Later tabs are code data.
+        return `> ${line.replace(/^ {0,3}\t/, "    ")}`;
       }
-      const opened = matchQuoteOpeningFence(line);
-      if (opened) {
-        fence = opened;
-        return `> ${line}`;
-      }
-      if (line.trim().length > 0)
-        return `> ${expandStructuralLeadingTab(line)}`;
-      return line.length > 4 ? `> ${expandStructuralLeadingTab(line)}` : ">";
+      // A four-column quote prefix keeps the original tab stops in containers.
+      return line.includes("\t") ? `  > ${line}` : `> ${line}`;
     })
     .join("\n");
   return `> **${author}:**\n>\n${lines}\n\n`;
