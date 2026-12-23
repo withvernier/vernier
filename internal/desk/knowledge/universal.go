@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"vernier/internal/rag"
 )
 
 // UniversalSearchHit describes one deduplicated, authority-ranked hit across project sources.
@@ -62,7 +64,7 @@ type scoredUniversalHit struct {
 
 // NewOperatorSearch expects a validated, non-empty query.
 func NewOperatorSearch(raw string) *OperatorSearch {
-	lower := strings.ToLower(raw)
+	lower := rag.FoldCyrillicYo(strings.ToLower(raw))
 	return &OperatorSearch{raw: raw, lower: lower, tokens: tokenizeUniversalQuery(lower)}
 }
 
@@ -101,7 +103,7 @@ func (uq *OperatorSearch) addHit(hit UniversalSearchHit, body string, opts unive
 }
 
 func (uq *OperatorSearch) titleScore(title, code string) float64 {
-	tl, cl := strings.ToLower(strings.TrimSpace(title)), strings.ToLower(strings.TrimSpace(code))
+	tl, cl := rag.FoldCyrillicYo(strings.ToLower(strings.TrimSpace(title))), rag.FoldCyrillicYo(strings.ToLower(strings.TrimSpace(code)))
 	if tl == "" && cl == "" {
 		return 0
 	}
@@ -131,6 +133,7 @@ func (uq *OperatorSearch) bodyScore(body string) float64 {
 }
 
 func (uq *OperatorSearch) bodyScoreLower(bl string) float64 {
+	bl = rag.FoldCyrillicYo(bl)
 	if bl == "" {
 		return 0
 	}
@@ -153,6 +156,7 @@ func (uq *OperatorSearch) matchedTokens(text string) int {
 }
 
 func (uq *OperatorSearch) matchedTokensLower(low string) int {
+	low = rag.FoldCyrillicYo(low)
 	if len(uq.tokens) == 0 || low == "" {
 		return 0
 	}
@@ -170,7 +174,7 @@ func (uq *OperatorSearch) snippet(text string) string {
 	if clean == "" {
 		return ""
 	}
-	low := strings.ToLower(clean)
+	low := rag.FoldCyrillicYo(strings.ToLower(clean))
 	idx := strings.Index(low, uq.lower)
 	if idx < 0 {
 		for _, tok := range uq.tokens {
