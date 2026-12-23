@@ -1,5 +1,5 @@
 import type { StreamEntity } from "@/lib/stream-items";
-import { collectEntityPaths, isOpenEntity, pathsOverlap } from "./paths";
+import { collectEntityPaths, isOpenEntity, normalizePath, pathsOverlap } from "./paths";
 import type { EntityGate, PreFlightBlocker, StreamCollision } from "./types";
 
 interface OpenEntitySnapshot {
@@ -24,10 +24,6 @@ const collisionsCache = new WeakMap<StreamEntity[], StreamCollision[]>();
 // Timeline blockers need the full overlap even when stream rows use a sample.
 const fullPathsByCollision = new WeakMap<StreamCollision, string[]>();
 const recentSnapshots: CollisionCacheEntry[] = [];
-
-function normalizePath(p: string): string {
-  return p.replace(/^\.\//, "").trim();
-}
 
 function isOobMailEntity(e: StreamEntity): boolean {
   return Boolean(e.oobCommit) && (e.code.startsWith("MAIL-") || !e.taskItem);

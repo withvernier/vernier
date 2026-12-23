@@ -21,7 +21,7 @@ import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
 import { t, useT } from "@/lib/i18n";
-import type { StreamEntity } from "@/lib/stream-items";
+import { isPlanReviewEntity, type StreamEntity } from "@/lib/stream-items";
 import { AgentWorkspace } from "./agent-workspace";
 import { RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
@@ -32,28 +32,6 @@ function compactLevelLabel(level: string): string | undefined {
   if (level === "L3") return t("sheet.levelBadge.L3");
   if (level === "L4") return t("sheet.levelBadge.L4");
   return undefined;
-}
-
-function isPlanReviewEntity(entity: StreamEntity): boolean {
-  const state = entity.state.trim().toLowerCase();
-  if (
-    state === "plan_review" ||
-    state === "plan_pending" ||
-    state === "awaiting_plan"
-  ) {
-    return true;
-  }
-  if (
-    entity.isPending &&
-    entity.liveRef?.requestId &&
-    !entity.liveRef?.partKey &&
-    !entity.liveRef?.merge &&
-    !entity.liveRef?.critical &&
-    !entity.liveRef?.options?.length
-  ) {
-    return true;
-  }
-  return !entity.part && !entity.liveRef?.partKey;
 }
 
 export function resolvePendingLevelBadge(

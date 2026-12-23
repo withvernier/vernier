@@ -3,6 +3,8 @@ import type { C4Node, KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types"
 import type { StreamEntity } from "@/lib/stream-items";
 import type { AnnotatedDiffFile, EntityBlastRadius } from "./types";
 
+export { pluralRu } from "@/lib/i18n";
+
 const GENERATED_RE =
   /(\.sql\.go$|(^|\/)(dbgen|generated|internal\/desk\/ui)\/|(^|\/)(openapi\.json|bun\.lockb?|go\.sum|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.min\.[^/]+$)/i;
 
@@ -46,8 +48,9 @@ const PENDING_MERGE_STATES = new Set([
   "ready_to_merge",
 ]);
 
-function normalizePath(p: string): string {
-  return p.replace(/^\.\//, "").trim();
+export function normalizePath(path: string, mode?: "c4"): string {
+  if (mode === "c4") return path.trim().replace(/^\.?\//, "").replace(/\/+$/, "");
+  return path.replace(/^\.\//, "").trim();
 }
 
 export function isAcceptedPartState(state?: string | null): boolean {
@@ -79,8 +82,8 @@ export function extractC4Nodes(docs: KnowledgeDoc[]): C4Node[] {
 }
 
 export function pathsOverlap(p1: string, p2: string): boolean {
-  const a = p1.replace(/^\.\//, "").trim();
-  const b = p2.replace(/^\.\//, "").trim();
+  const a = normalizePath(p1);
+  const b = normalizePath(p2);
   if (!a || !b) return false;
   if (a === b) return true;
   if (a.endsWith("/") && b.startsWith(a)) return true;
@@ -229,13 +232,4 @@ export function entityPriorityScore(e: StreamEntity): number {
   if (e.oobCommit) s += 50;
   if (e.runs.length > 0) s += 20;
   return s;
-}
-
-export function pluralRu(n: number, one: string, few: string, many: string): string {
-  const abs = Math.abs(n) % 100;
-  const last = abs % 10;
-  if (abs >= 11 && abs <= 14) return `${n} ${many}`;
-  if (last === 1) return `${n} ${one}`;
-  if (last >= 2 && last <= 4) return `${n} ${few}`;
-  return `${n} ${many}`;
 }

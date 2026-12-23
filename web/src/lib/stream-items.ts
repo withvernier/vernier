@@ -88,6 +88,27 @@ export interface StreamEntity {
   hasDiff: boolean;
 }
 
+const PLAN_REVIEW_STATES = new Set(["plan_review", "plan_pending", "awaiting_plan"]);
+
+export function isPlanReviewEntity(
+  entity: StreamEntity,
+  context: "pending-decision" | "stream-row" = "pending-decision",
+): boolean {
+  if (PLAN_REVIEW_STATES.has(entity.state.trim().toLowerCase())) return true;
+  const ref = entity.liveRef;
+  if (
+    (context === "stream-row" || entity.isPending) &&
+    ref?.requestId &&
+    !ref.partKey &&
+    !ref.merge &&
+    !ref.critical &&
+    !ref.options?.length
+  ) {
+    return true;
+  }
+  return context === "pending-decision" && !entity.part && !ref?.partKey;
+}
+
 export function entityBucket(e: StreamEntity): 0 | 1 | 2 | 3 {
   if (e.closedStatus || e.state === "dismissed") return 3;
   if (e.kind === "group") return 1;
