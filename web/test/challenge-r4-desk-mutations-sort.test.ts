@@ -320,7 +320,7 @@ describe("R4 challenge · C11 reply target task compatibility in mixed threads",
       live.liveReviews,
     )[0];
     const inboxItem = entity.inboxItem!;
-    expect(inboxItem.liveRef?.taskId).toBe("ta");
+    expect(inboxItem.liveRef?.taskId).toBeUndefined();
     expect(inboxItem.liveRef?.letterId).toBe(2);
 
     // Explicit reply to unlinked child #2 must not forward root's taskId "ta".
