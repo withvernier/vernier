@@ -31,12 +31,41 @@ function pluralRu(n: number, one: string, few: string, many: string): string {
   return many;
 }
 
-function isObsoleteLetter(l: RawLetter): boolean {
-  return Boolean(l.obsolete) || (l.status || "").toLowerCase() === "obsolete";
+function isObsoleteStatus(status: string): boolean {
+  return status.trim().toLowerCase() === "obsolete";
+}
+
+function isObsoleteLetter(l: Pick<RawLetter, "obsolete" | "status">): boolean {
+  return Boolean(l.obsolete) || isObsoleteStatus(l.status || "");
 }
 
 function isDismissedLetter(l: RawLetter): boolean {
   return (l.status || "").trim().toLowerCase() === "dismissed";
+}
+
+function isActiveLetter(l: RawLetter): boolean {
+  return !isObsoleteLetter(l) && !isDismissedLetter(l);
+}
+
+function isUnansweredQuestion(l: RawLetter): boolean {
+  return Boolean(l.options?.length && !l.answer);
+}
+
+function isUndecidedChange(l: RawLetter): boolean {
+  return Boolean(l.critical && !l.critical.verdict);
+}
+
+function selectThreadAction(group: RawLetter[]) {
+  const active = [...group].reverse().filter(isActiveLetter);
+  // Both controls must refer to the same letter via liveRef.letterId.
+  const question = active.find(isUnansweredQuestion);
+  if (question) return { qLetter: question, critLetter: question.critical ? question : undefined };
+  const change = active.find(isUndecidedChange);
+  if (change) return { critLetter: change };
+
+  const answered = active.find((l) => Boolean(l.options?.length));
+  if (answered) return { qLetter: answered, critLetter: answered.critical ? answered : undefined };
+  return { critLetter: active.find((l) => Boolean(l.critical)) };
 }
 
 export function mapSnapshotThreads(context: SnapshotContext): DeskInboxItem[] {
@@ -100,12 +129,7 @@ function mapThreadItem(
     oobDiscrepancy,
   } = info;
 
-  const qLetter = [...group]
-    .reverse()
-    .find((l) => !isObsoleteLetter(l) && Boolean(l.options?.length));
-  const critLetter = [...group]
-    .reverse()
-    .find((l) => !isObsoleteLetter(l) && Boolean(l.critical));
+  const { qLetter, critLetter } = selectThreadAction(group);
 
   const kind: TriageKind = qLetter
     ? "question"
@@ -149,7 +173,7 @@ function mapThreadItem(
       aggregatedAuditFindings.length > 0 ? aggregatedAuditFindings : undefined,
     quarantined,
     supersededBy: task?.superseded_by ?? null,
-    obsolete: Boolean(latest.obsolete),
+    obsolete: isObsoleteLetter(latest),
     resultRisk: taskLatestResultRisk,
     discrepancy: oobDiscrepancy,
     oobCommit: threadOob,
@@ -223,12 +247,11 @@ const pendingLetterStatuses = new Set([
 ]);
 
 function isPendingLetter(l: RawLetter) {
-  if (isObsoleteLetter(l)) return false;
-  const st = (l.status || "").toLowerCase();
   return (
-    Boolean(l.options?.length && !l.answer) ||
-    Boolean(l.critical && !l.critical.verdict) ||
-    pendingLetterStatuses.has(st)
+    isActiveLetter(l) &&
+    (isUnansweredQuestion(l) ||
+      isUndecidedChange(l) ||
+      pendingLetterStatuses.has((l.status || "").trim().toLowerCase()))
   );
 }
 
@@ -330,6 +353,11 @@ export function mapThreadLetter(
   const quarantined = hasProvenance
     ? projected.quarantined || undefined
     : projected.quarantined || existing?.quarantined || undefined;
+  const status = rawLetter.status || existing?.status || "open";
+  // A cached flag derived from the old status must follow a status change.
+  const cachedObsolete = existing && !isObsoleteStatus(existing.status)
+    ? existing.obsolete
+    : undefined;
 
   return {
     ...(existing?.fluffNote !== undefined
@@ -352,16 +380,16 @@ export function mapThreadLetter(
     timeLabel: rawLetter.created_at
       ? formatShortTime(rawLetter.created_at)
       : (existing?.timeLabel ?? formatShortTime(undefined)),
-    status: rawLetter.status || existing?.status || "open",
+    status,
     private:
       rawLetter.private !== undefined
         ? Boolean(rawLetter.private)
         : existing?.private,
     imported,
-    obsolete:
-      rawLetter.obsolete !== undefined
-        ? Boolean(rawLetter.obsolete)
-        : Boolean(existing?.obsolete),
+    obsolete: isObsoleteLetter({
+      status,
+      obsolete: rawLetter.obsolete ?? cachedObsolete,
+    }),
     provenance,
     suggestedTaskId,
     auditFindings,
@@ -409,10 +437,12 @@ function describeThread(
 ) {
   const root = group[0];
   const latest = group[group.length - 1];
+  const linkedTask = (letter: RawLetter) =>
+    letter.task ? taskById.get(letter.task) : undefined;
   const task =
-    (latest.task && taskById.get(latest.task)) ||
-    (root.task && taskById.get(root.task)) ||
-    undefined;
+    linkedTask(latest) ??
+    linkedTask(root) ??
+    [...group].reverse().map(linkedTask).find(Boolean);
   const code = task ? `VRN-${task.number}` : `MAIL-${root.id}`;
 
   const pending = group.some(isPendingLetter);
