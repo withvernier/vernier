@@ -1,9 +1,14 @@
 package rag
 
 import (
-	"html"
+	"bytes"
+	"context"
+	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/dslipak/pdf"
+	"golang.org/x/net/html"
 )
 
 var (
@@ -250,10 +255,6 @@ type htmlBuilder struct {
 	headingLevel int
 }
 
-func (b *htmlBuilder) writeText(text string) {
-	b.writeRaw(html.UnescapeString(text))
-}
-
 func (b *htmlBuilder) writeRaw(text string) {
 	if b.inHeading {
 		b.heading.WriteString(text)
@@ -316,161 +317,37 @@ func (b *htmlBuilder) handleTag(name string, isEnd bool) {
 	}
 }
 
-type htmlTag struct {
-	name        string
-	isEnd       bool
-	selfClosing bool
-	end         int
-}
-
 func htmlToMarkdown(s string) string {
 	var b htmlBuilder
-	for i := 0; i < len(s); {
-		if s[i] != '<' {
-			next := strings.IndexByte(s[i:], '<')
-			if next < 0 {
-				b.writeText(s[i:])
-				break
+	tokenizer := html.NewTokenizer(strings.NewReader(s))
+	tokenizer.AllowCDATA(true)
+	dropText := false
+	for {
+		switch token := tokenizer.Next(); token {
+		case html.ErrorToken:
+			b.flushHeading()
+			return b.body.String()
+		case html.TextToken:
+			if !dropText {
+				if raw, ok := bytes.CutPrefix(tokenizer.Raw(), []byte("<![CDATA[")); ok {
+					b.writeRaw(string(bytes.TrimSuffix(raw, []byte("]]>"))))
+				} else {
+					b.writeRaw(string(tokenizer.Text()))
+				}
 			}
-			b.writeText(s[i : i+next])
-			i += next
-			continue
-		}
-		if end, cdata, ok := consumeHTMLSpecial(s, i); ok {
-			if cdata != "" {
-				b.writeRaw(cdata)
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
+			tag, _ := tokenizer.TagName()
+			name := string(tag)
+			if token == html.SelfClosingTagToken {
+				tokenizer.NextIsNotRawText()
 			}
-			i = end
-			continue
-		}
-		tag, ok := parseHTMLTagAt(s, i)
-		if !ok {
-			b.writeRaw("<")
-			i++
-			continue
-		}
-		i = tag.end
-		if isHTMLRawDropTag(tag.name) {
-			if !tag.isEnd && !tag.selfClosing {
-				i = skipHTMLRawText(s, i, tag.name)
+			if isHTMLRawDropTag(name) {
+				dropText = token == html.StartTagToken
+				continue
 			}
-			continue
-		}
-		b.handleTag(tag.name, tag.isEnd)
-	}
-	b.flushHeading()
-	return b.body.String()
-}
-
-func consumeHTMLSpecial(s string, i int) (int, string, bool) {
-	rest := s[i:]
-	if strings.HasPrefix(rest, "<!--") {
-		if off := strings.Index(rest[4:], "-->"); off >= 0 {
-			return i + 4 + off + 3, "", true
-		}
-		return len(s), "", true
-	}
-	if len(rest) >= 9 && strings.EqualFold(rest[:9], "<![CDATA[") {
-		if off := strings.Index(rest[9:], "]]>"); off >= 0 {
-			return i + 9 + off + 3, rest[9 : 9+off], true
-		}
-		return len(s), rest[9:], true
-	}
-	if len(rest) >= 3 && rest[1] == '!' && isASCIILetter(rest[2]) {
-		if end := findHTMLTagEnd(s, i+2); end >= 0 {
-			return end + 1, "", true
-		}
-		return 0, "", false
-	}
-	if len(rest) >= 2 && rest[1] == '?' {
-		if off := strings.Index(rest[2:], "?>"); off >= 0 {
-			return i + 2 + off + 2, "", true
-		}
-		if end := findHTMLTagEnd(s, i+2); end >= 0 {
-			return end + 1, "", true
+			b.handleTag(name, token == html.EndTagToken)
 		}
 	}
-	return 0, "", false
-}
-
-func parseHTMLTagAt(s string, i int) (htmlTag, bool) {
-	j := i + 1
-	if j >= len(s) {
-		return htmlTag{}, false
-	}
-	isEnd := false
-	if s[j] == '/' {
-		isEnd = true
-		j++
-	}
-	if j >= len(s) || !isASCIILetter(s[j]) {
-		return htmlTag{}, false
-	}
-	nameStart := j
-	for j < len(s) && isHTMLTagNameChar(s[j]) {
-		j++
-	}
-	if j >= len(s) || (!isASCIIHTMLSpace(s[j]) && s[j] != '>' && s[j] != '/') {
-		return htmlTag{}, false
-	}
-	closeIdx := findHTMLTagEnd(s, j)
-	if closeIdx < 0 {
-		return htmlTag{}, false
-	}
-	selfClosing := false
-	if !isEnd {
-		k := closeIdx - 1
-		for k >= j && isASCIIHTMLSpace(s[k]) {
-			k--
-		}
-		selfClosing = k >= j && s[k] == '/'
-	}
-	return htmlTag{
-		name:        strings.ToLower(s[nameStart:j]),
-		isEnd:       isEnd,
-		selfClosing: selfClosing,
-		end:         closeIdx + 1,
-	}, true
-}
-
-func findHTMLTagEnd(s string, from int) int {
-	var quote byte
-	for j := from; j < len(s); j++ {
-		ch := s[j]
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'':
-			quote = ch
-		case '>':
-			return j
-		}
-	}
-	return -1
-}
-
-func skipHTMLRawText(s string, from int, tagName string) int {
-	n := len(tagName)
-	for i := from; i < len(s); i++ {
-		if s[i] != '<' || i+2+n > len(s) || s[i+1] != '/' {
-			continue
-		}
-		if !strings.EqualFold(s[i+2:i+2+n], tagName) {
-			continue
-		}
-		j := i + 2 + n
-		for j < len(s) && isASCIIHTMLSpace(s[j]) {
-			j++
-		}
-		if j < len(s) && s[j] == '>' {
-			return j + 1
-		}
-	}
-	return len(s)
 }
 
 func htmlHeadingLevel(name string) int {
@@ -494,18 +371,73 @@ func isHTMLBlockTag(name string) bool {
 	}
 }
 
-func isASCIILetter(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isHTMLTagNameChar(b byte) bool {
-	return isASCIILetter(b) || (b >= '0' && b <= '9') || b == '-' || b == ':'
-}
-
-func isASCIIHTMLSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
-}
-
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// readPDFText keeps form feeds between pages, including pages without text.
+func readPDFText(ctx context.Context, data []byte, maxBytes int) (out string, err error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultPDFMaxOutputBytes
+	}
+	// The PDF reader can panic when resolving malformed objects.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			out, err = "", fmt.Errorf("rag: read PDF: %v", recovered)
+		}
+	}()
+	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "", fmt.Errorf("rag: read PDF: %w", err)
+	}
+	var text strings.Builder
+	for i, pages := 1, reader.NumPage(); i <= pages; i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		page := reader.Page(i)
+		if page.V.IsNull() {
+			return "", fmt.Errorf("rag: PDF page %d missing", i)
+		}
+		pageText, err := pdfPageText(page)
+		if err != nil {
+			return "", fmt.Errorf("rag: read PDF page %d: %w", i, err)
+		}
+		separatorBytes := 0
+		if i > 1 {
+			separatorBytes = 1
+		}
+		if len(pageText) > maxBytes-text.Len()-separatorBytes {
+			return "", ErrPDFOutputTooLarge
+		}
+		if i > 1 {
+			text.WriteByte('\f')
+		}
+		text.WriteString(pageText)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return text.String(), nil
+}
+
+func pdfPageText(page pdf.Page) (string, error) {
+	switch page.V.Key("Contents").Kind() {
+	case pdf.Null:
+		return "", nil
+	case pdf.Array:
+		// GetPlainText accepts a single stream. Content also reads stream arrays.
+		var text strings.Builder
+		var y float64
+		for i, glyph := range page.Content().Text {
+			if i > 0 && glyph.Y != y {
+				text.WriteByte('\n')
+			}
+			text.WriteString(glyph.S)
+			y = glyph.Y
+		}
+		return text.String(), nil
+	default:
+		return page.GetPlainText(nil)
+	}
 }
