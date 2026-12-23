@@ -22,15 +22,37 @@ func parseCommandPackagesWithMode(command, goModule string, skipGo bool) []strin
 	if err != nil {
 		return nil
 	}
-	var out []string
-	cwd := ""
+	type cwdFrame struct {
+		restore bool
+		cwd     string
+	}
+	var (
+		out   []string
+		stack []cwdFrame
+		cwd   string
+	)
 	syntax.Walk(file, func(n syntax.Node) bool {
+		if n == nil {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if top.restore {
+				cwd = top.cwd
+			}
+			return false
+		}
+		switch n.(type) {
+		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
+			stack = append(stack, cwdFrame{restore: true, cwd: cwd})
+			return true
+		}
 		call, ok := n.(*syntax.CallExpr)
 		if !ok || len(call.Args) == 0 {
+			stack = append(stack, cwdFrame{})
 			return true
 		}
 		words := stripCommandWrappers(extractShellWords(call.Args, command))
 		if len(words) == 0 {
+			stack = append(stack, cwdFrame{})
 			return true
 		}
 		if words[0] == "cd" && len(words) >= 2 {
@@ -38,7 +60,8 @@ func parseCommandPackagesWithMode(command, goModule string, skipGo bool) []strin
 			return false
 		}
 		out = append(out, extractTestCmdPackages(words, cwd, goModule, skipGo)...)
-		return false
+		stack = append(stack, cwdFrame{})
+		return true
 	})
 	return out
 }
