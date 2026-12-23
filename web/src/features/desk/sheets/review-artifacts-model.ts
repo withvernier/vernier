@@ -35,9 +35,19 @@ const EVALUATE_PREFIX_RE = /^\s*evaluate\s+(pass(?:ed)?|fail(?:ed)?)\s*[:-]\s*/i
 const A4_PASS_PREFIX_RE = /^\s*a4\s+(?:l4_check_)?pass(?:ed)?\s*[:-]\s*/i;
 const FAILURE_CAPTION_RE =
   /\b(?:l4_check_failed|check_failed|failed|error)\b|\bexit_code=[1-9]\d*\b/i;
+const ZERO_FAILURE_COUNT_RE =
+  /(?<![\w.])0\s+(?:fail(?:ed|ures?)?|errors?|fatals?|panics?)\b|\b(?:fail(?:ed|ures?)?|errors?)\s*[:=]\s*0\b(?![\w.])/gi;
 const A4_DIAGNOSTIC_RE = /^\s*A4\b|\bl4_check_failed\b/i;
 const A4_GROUP_KEY = "l4-merge-check";
 const A4_SCENARIO_RE = /\bscenario=([^\s]+)/i;
+
+function stripZeroFailureCounts(text: string): string {
+  return text.replace(ZERO_FAILURE_COUNT_RE, " ");
+}
+
+function normalizePositiveId(value?: number | null): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
 
 function isA4ArtifactSource(
   artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
@@ -140,7 +150,7 @@ export function formatArtifactCaption(caption: string): FormattedArtifactCaption
   if (a4PassMatch) {
     return { text: trimmed.slice(a4PassMatch[0].length).trim() || trimmed, verdict: "pass" };
   }
-  if (FAILURE_CAPTION_RE.test(trimmed)) {
+  if (FAILURE_CAPTION_RE.test(stripZeroFailureCounts(trimmed))) {
     return { text: trimmed, verdict: "fail" };
   }
   return { text: trimmed, verdict: "neutral" };
@@ -193,7 +203,8 @@ function evalScenarioKey(a: ReviewArtifact, isA4: boolean): string {
 }
 
 function evalGroupKey(a: ReviewArtifact): string | null {
-  const base = `${(a.task_key ?? "").trim().toLowerCase()}\0${(a.part_key ?? "").trim().toLowerCase()}`;
+  const reqId = normalizePositiveId(a.request_id);
+  const base = `${(a.task_key ?? "").trim().toLowerCase()}\0${(a.part_key ?? "").trim().toLowerCase()}\0${reqId}`;
   const tree = (a.tree_sha ?? "").trim().toLowerCase();
   const scope = tree || (a.run_id != null && a.run_id > 0 ? `run:${a.run_id}` : "");
   if (!scope) return null;
@@ -255,15 +266,29 @@ export function partitionAndOrderLogArtifacts(
   return { primary, superseded };
 }
 
+function isSameScreenshotScope(target: ReviewArtifact, candidate: ReviewArtifact): boolean {
+  const targetTask = (target.task_key ?? "").trim().toLowerCase();
+  const candidateTask = (candidate.task_key ?? "").trim().toLowerCase();
+  if (targetTask && candidateTask && targetTask !== candidateTask) return false;
+  const targetPart = (target.part_key ?? "").trim().toLowerCase();
+  const candidatePart = (candidate.part_key ?? "").trim().toLowerCase();
+  if (targetPart !== candidatePart) return false;
+  const targetReqId = normalizePositiveId(target.request_id);
+  const candidateReqId = normalizePositiveId(candidate.request_id);
+  if (targetReqId > 0 && candidateReqId > 0 && targetReqId !== candidateReqId) return false;
+  return true;
+}
+
 export function findBeforeAfterPair(
   target: ReviewArtifact, screenshots: readonly ReviewArtifact[],
 ): BeforeAfterPair | null {
   const groupKey = target.group_key.trim();
   if (!groupKey) return null;
-  let before: ReviewArtifact | undefined;
-  let after: ReviewArtifact | undefined;
+  let before: ReviewArtifact | undefined = target.variant === "before" ? target : undefined;
+  let after: ReviewArtifact | undefined = target.variant === "after" ? target : undefined;
   for (const item of screenshots) {
     if (item.kind !== "screenshot" || item.group_key.trim() !== groupKey) continue;
+    if (!isSameScreenshotScope(target, item)) continue;
     if (item.variant === "before" && !before) before = item;
     if (item.variant === "after" && !after) after = item;
   }
@@ -292,7 +317,7 @@ function matchAnsiEscapeEnd(raw: string, start: number): number {
     let i = start + 2;
     while (i < raw.length) {
       const code = raw.charCodeAt(i);
-      if ((code >= 0x30 && code <= 0x39) || code === 0x3b || code === 0x3f) i += 1;
+      if (code >= 0x30 && code <= 0x3f) i += 1;
       else break;
     }
     while (i < raw.length) {
@@ -348,7 +373,8 @@ export function normalizeTerminalLogLines(raw: string): string[] {
 }
 
 export function classifyLogLine(line: string): LogLineTone {
-  if (/(^|\s)(--- FAIL:|FAIL\b|FAILED\b|ERROR\b|FATAL\b|PANIC\b)/i.test(line)) return "error";
+  const effectiveLine = stripZeroFailureCounts(line);
+  if (/(^|\s)(--- FAIL:|FAIL\b|FAILED\b|ERROR\b|FATAL\b|PANIC\b)/i.test(effectiveLine)) return "error";
   if (/(^|\s)(--- PASS:|PASS\b|PASSED\b)|^ok\s+\S+/i.test(line)) return "pass";
   return "normal";
 }
@@ -399,24 +425,39 @@ export function createArtifactTextLoader(fetcher: (url: string) => Promise<strin
   };
 }
 
+function formatDistinctTrees(fullTrees: readonly string[]): string[] {
+  let prefixLen = 8;
+  const maxLen = Math.max(...fullTrees.map((tree) => tree.length));
+  while (prefixLen < maxLen) {
+    const prefixes = new Set(fullTrees.map((tree) => tree.slice(0, prefixLen)));
+    if (prefixes.size === fullTrees.length) break;
+    prefixLen += 1;
+  }
+  return fullTrees.map((tree) => tree.slice(0, prefixLen));
+}
+
 export function buildPanelSummary(
   artifacts: readonly ReviewArtifact[], expectedTreeSha?: string | null,
   expectedTreeShaByRequest?: Readonly<Record<number, string>>, expectedTreeShaByPart?: Readonly<Record<string, string>>,
 ): { headerMeta: string; staleCount: number } {
   let harnessCount = 0;
   let staleCount = 0;
-  const trees: string[] = [];
+  const fullTrees: string[] = [];
+  const seenTrees = new Set<string>();
   for (const a of artifacts) {
     if (a.provenance === "harness_captured") harnessCount += 1;
     if (isArtifactStale(a, resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart))) staleCount += 1;
-    const shortTree = a.tree_sha.trim().slice(0, 8);
-    if (shortTree && !trees.includes(shortTree)) trees.push(shortTree);
+    const fullTree = (a.tree_sha ?? "").trim().toLowerCase();
+    if (fullTree && !seenTrees.has(fullTree)) {
+      seenTrees.add(fullTree);
+      fullTrees.push(fullTree);
+    }
   }
   const agentCount = artifacts.length - harnessCount;
   const expectedShort = (expectedTreeSha ?? "").trim().slice(0, 8);
   const treePart = staleCount > 0 ? (expectedShort ? `tree:${expectedShort}` : "")
-    : trees.length === 1 || trees.length === 2 ? `tree:${trees.join(", ")}`
-      : trees.length > 2 ? `${trees.length} tree` : expectedShort ? `tree:${expectedShort}` : "";
+    : fullTrees.length === 1 || fullTrees.length === 2 ? `tree:${formatDistinctTrees(fullTrees).join(", ")}`
+      : fullTrees.length > 2 ? `${fullTrees.length} tree` : expectedShort ? `tree:${expectedShort}` : "";
   const headerMeta = [harnessCount > 0 ? t("sheet.artifactsHarnessCount", { count: harnessCount }) : "", agentCount > 0 ? t("sheet.artifactsAgentCount", { count: agentCount }) : "", treePart].filter(Boolean).join(" · ");
   return { headerMeta, staleCount };
 }
