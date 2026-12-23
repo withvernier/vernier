@@ -1,7 +1,7 @@
 ---
 status: proposed
 affects_c4: [desk, desk-orchestration, knowledge, rag, security, agent, ui-api, ui-desk, macos-shell]
-capabilities: [context-sources, desk-workbench, agent-inbox, work-review]
+capabilities: [context-sources, desk-workbench, agent-inbox, work-review, mail]
 ---
 
 # ADR-0057: Единая URI-схема Vernier v3 для адресации ресурсов
@@ -37,7 +37,7 @@ slug             = alnum , { alnum | "-" | "_" | "." | "~" } ;
 
 resource         = project-object | repo-object ;
 project-object   = "tasks/" , task | "requests/" , number | "runs/" , number
-                 | "waves/" , number
+                 | "waves/" , number | "letters/" , letter-id
                  | "signals/" , segment , [ "/revisions/" , number ]
                  | "results/" , segment , [ "/revisions/" , number ]
                  | "knowledge/sources/" , slug , "/" , path
@@ -47,6 +47,7 @@ repo-resource    = "files/" , path | "adr/" , adr
                  | "c4/" , slug | "specs/" , slug ;
 adr              = "ADR-" , 4 * digit ;
 task             = number | prefix , "-" , number ;
+letter-id        = number ;
 prefix           = upper , upper-alnum , { upper-alnum } ;
 number           = nonzero , { digit } ;
 path             = segment , { "/" , segment } ;
@@ -77,6 +78,7 @@ hexdig           = digit | "A" … "F" | "a" … "f" ;
 | Ветвь | Идентификация |
 | --- | --- |
 | `tasks`, `requests`, `runs`, `waves` | Числовой ID в проекте. |
+| `letters/<letter-id>` | Числовой ID письма Desk в выбранном проекте, включая письма в тредах задач по [ADR-0058](ADR-0058-task-attention-and-human-thread-wakeup.md). |
 | `signals/<id>[/revisions/<rev>]` | Непрозрачный ID сигнала и положительный номер редакции по ADR-0054. |
 | `results/<ref>[/revisions/<n>]` | Публичный `result_ref` и номер опубликованной редакции по ADR-0055. Поиск выполняется внутри аудитории подключения. |
 | `knowledge/sources/<source>/<path>` | Зарегистрированный источник в проекте и относительный путь. Canonical использует постоянный slug источника. |
@@ -85,6 +87,8 @@ hexdig           = digit | "A" … "F" | "a" … "f" ;
 | `repos/<repo>/adr/<adr>`, `c4/<slug>`, `specs/<slug>` | Типизированные ключи ADR, компонента C4 и capability OpenSpec в выбранном репозитории и коммите. Сопоставление выполняют соответствующие каталоги из этого коммита. |
 
 `knowledge` и `memory` всегда разрешаются внутри `ProjectID`, с ACL источника или банка, записи и её происхождения. Межпроектный поиск одноимённого источника, банка или документа запрещён. Ветка `results` применяется только к редакциям опубликованной проекции. Для обычной ссылки на сигнал или результат без `revisions` сервер возвращает текущую доступную редакцию по политике соответствующего сервиса.
+
+`vernier://self/this/-/letters/<id>` адресует одно письмо без выбора репозитория и без ID задачи в пути. Резолвер проверяет принадлежность письма к `ProjectID` и применяет политику чтения письма и его треда, включая RBAC и IFC, до выдачи тела или метаданных. Для скрытого письма действует нейтральный `resource_not_found`. Ветка доступна только во внутренней области. Ссылка не подтверждает доставку и не создаёт обязательство Task Attention.
 
 ### Authority и Instance Registry
 
@@ -128,7 +132,7 @@ ResourceRef {
   Scope: InstanceID(UUID) | PublicationChannelID(Opaque128)
   ProjectID: UUID?                 # обязателен для InstanceID
   RepositoryID: UUID?              # обязателен для Git-ресурсов
-  Kind: Task | Request | Run | Wave | Signal | PublishedResult |
+  Kind: Task | Request | Run | Wave | Letter | Signal | PublishedResult |
         KnowledgeDocument | MemoryEntry | File | ADR | C4Component | Spec
   ObjectID: Kind -> Number | SignalID | ResultRef |
                    (SourceID, Path) | (BankID, Key) |
@@ -139,6 +143,8 @@ ResourceRef {
 ```
 
 `Kind` определяет допустимый вариант `ObjectID` и `Revision`. Во внешнем представлении `PublicationChannelID` заменяет внутреннюю область, оба UUID проекта и репозитория отсутствуют. Сервер сопоставляет канал с проектом и аудиторией внутри проверки прав. Тождество объекта задают область, проект, репозиторий, вид и ID. Тождество конкретного содержимого дополнительно требует неизменяемой редакции. Указатели `Current` и `GitRef` описывают выбор, который сервер разрешает заново. `tier`, `view` и fragment хранятся как параметры представления рядом с `ResourceRef`.
+
+Для `ResourceKind.Letter` используются `ObjectID = Number`, `Revision = Current` и пустой `RepositoryID`. Canonical сохраняет `/-/letters/<letter-id>` под явными UUID экземпляра и проекта. В v3 у письма нет адресуемых редакций. `at` и `ref` дают `invalid_uri`, а закрепление возвращает `revision_unavailable`.
 
 Ключи query уникальны и пишутся буквально. `at` и `ref` взаимоисключающие и допустимы только для Git-ресурсов. `at` задаёт полный OID коммита в формате объектной базы репозитория, 40 или 64 hex; тип объекта и доступность проверяются сервером. `ref` принимает полный Git ref из разрешённой политики репозитория и проходит правила Git `check-ref-format`. Слеш между частями ref передаётся буквально. Отсутствие селектора означает текущий опубликованный tip настроенной целевой ветки репозитория, полученный в момент чтения. `tier` выбирает уровень представления l0/l1/l2 там, где он объявлен, `view` выбирает зарегистрированное представление вида. Неподдерживаемые параметры и значения дают `invalid_uri`. Fragment — якорь представления, например `#backoff`; клиент применяет его после получения ресурса и не посылает на сервер чтения.
 
@@ -219,6 +225,9 @@ vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/{result_ref}/revisions/{r
 | `DESK.EXAMPLE.ORG:443/teams/platform/payments/-/tasks/1079` | Алиас и namespace зарегистрированы для тех же UUID | Тот же Canonical, base path берётся из профиля. |
 | `self/this/-/files/docs/%d1%82.md?tier=l2#intro` | Привязка есть | `File(docs/т.md)`; Canonical заканчивается на `/files/docs/%D1%82.md`. |
 | `self/this/-/files/a.md` | Привязка есть, default не задан | `default_repository_required`. |
+| `self/this/-/letters/1262` | Привязка есть, письмо доступно, default не задан | `Letter(1262)` в выбранном проекте, Canonical заканчивается на `/-/letters/1262`. |
+| `self/this/-/letters/1262` | Письмо скрыто политикой чтения или принадлежит другому проекту | `resource_not_found`. |
+| `self/this/-/letters/01262`, `self/this/-/letters/1262/revisions/1`, `self/this/-/repos/api/letters/1262` | Любой | `invalid_uri`. |
 | `self/this/-/files/a.md?ref=refs/heads/main` | Привязка есть | `GitRef(refs/heads/main)`, селектор сохраняется в Canonical. |
 | `self/this/-/files/a.md?at=0123456789abcdef0123456789abcdef01234567` | Доступный проект C1, коммита в store ещё нет | Разбор проходит, чтение даёт `revision_unavailable`; после подтверждённого push читается тот же OID. |
 | `self/this/%2D/files/a.md`, `self/this/-/files/a%2Fb`, `self/this/-/files/a%252Fb` | Любой | `invalid_uri`. |
