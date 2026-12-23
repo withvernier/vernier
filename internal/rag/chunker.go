@@ -4,6 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 const (
@@ -76,48 +82,102 @@ func joinHeadingStack(stack []string) string {
 	return strings.Join(parts, " > ")
 }
 
+var (
+	attrATXHeadingLine = []byte("atx_heading_line")
+	headingASTParser   = func() parser.Parser {
+		p := goldmark.DefaultParser()
+		p.AddOptions(parser.WithBlockParsers(
+			util.Prioritized(trackedATXHeadingParser{BlockParser: parser.NewATXHeadingParser()}, 599),
+		))
+		return p
+	}()
+)
+
+type trackedATXHeadingParser struct {
+	parser.BlockParser
+}
+
+func (p trackedATXHeadingParser) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, _ := r.Position()
+	node, state := p.BlockParser.Open(parent, r, pc)
+	if node != nil {
+		node.SetAttribute(attrATXHeadingLine, line)
+	}
+	return node, state
+}
+
+func prepareMarkdownForAST(md string) ([]byte, []int) {
+	src := make([]byte, 0, len(md))
+	starts := make([]int, 1, strings.Count(md, "\n")+strings.Count(md, "\r")+1)
+	i := 0
+	if strings.HasPrefix(md, "\ufeff") {
+		i = len("\ufeff")
+	}
+	for i < len(md) {
+		b := md[i]
+		if b == '\r' || b == '\n' {
+			src = append(src, '\n')
+			if b == '\r' && i+1 < len(md) && md[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+			starts = append(starts, i)
+			continue
+		}
+		src = append(src, b)
+		i++
+	}
+	return src, starts
+}
+
+func extractHeadingText(src []byte, h *ast.Heading) string {
+	var parts []string
+	for i := 0; i < h.Lines().Len(); i++ {
+		seg := h.Lines().At(i)
+		if s := strings.TrimSpace(string(seg.Value(src))); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func scanHeadings(md string) []headingHit {
+	if md == "" {
+		return nil
+	}
+	src, lineStarts := prepareMarkdownForAST(md)
+	root := headingASTParser.Parse(text.NewReader(src))
+
 	var hits []headingHit
 	var stack [6]string
-	var fence byte
-	var fenceLen int
-	var inHTMLComment bool
-	for pos := 0; pos < len(md); {
-		nl := strings.IndexByte(md[pos:], '\n')
-		line, nextPos := md[pos:], len(md)
-		if nl >= 0 {
-			line, nextPos = md[pos:pos+nl], pos+nl+1
+	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || n == root {
+			return ast.WalkContinue, nil
 		}
-		switch {
-		case fence != 0:
-			if isFenceClose(line, fence, fenceLen) {
-				fence, fenceLen = 0, 0
-			}
-		case inHTMLComment:
-			inHTMLComment = updateHTMLCommentState(line, true)
-		default:
-			if ch, n, ok := parseFenceOpen(line); ok {
-				fence, fenceLen = ch, n
-			} else {
-				if level, h, ok := parseATXHeading(line); ok {
-					stack[level-1] = h
-					for k := level; k < 6; k++ {
-						stack[k] = ""
-					}
-					if h != "" {
-						hits = append(hits, headingHit{level, h, joinHeadingStack(stack[:level]), pos})
-					}
-				}
-				inHTMLComment = updateHTMLCommentState(line, false)
-			}
+		h, ok := n.(*ast.Heading)
+		if !ok || h.Level < 1 || h.Level > 6 {
+			return ast.WalkSkipChildren, nil
 		}
-		pos = nextPos
-	}
+		lineVal, isATX := h.Attribute(attrATXHeadingLine)
+		lineIdx, ok := lineVal.(int)
+		if !isATX || !ok || lineIdx < 0 || lineIdx >= len(lineStarts) {
+			return ast.WalkSkipChildren, nil
+		}
+		textVal := extractHeadingText(src, h)
+		stack[h.Level-1] = textVal
+		clear(stack[h.Level:])
+		if textVal != "" {
+			hits = append(hits, headingHit{h.Level, textVal, joinHeadingStack(stack[:h.Level]), lineStarts[lineIdx]})
+		}
+		return ast.WalkSkipChildren, nil
+	})
 	return hits
 }
 
-// BuildSectionsAndTOC parses ATX headings (H1..H6) outside fenced code blocks,
-// returning contiguous sections and a full hierarchical TOC with exact byte spans.
+// BuildSectionsAndTOC parses CommonMark ATX headings (H1..H6) via AST outside
+// code blocks and HTML comments, returning contiguous sections and a full
+// hierarchical TOC with exact byte spans.
 func BuildSectionsAndTOC(markdown string) ([]Section, []TOCEntry) {
 	if markdown == "" {
 		return nil, nil
