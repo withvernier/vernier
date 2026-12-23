@@ -214,6 +214,94 @@ func buildCodexResumeArgs(profile RunnerProfile, args []string, sessionID, promp
 	return slices.Insert(out, insertIdx, sessionID)
 }
 
+// InjectCodexWorktreeAddDir adds --add-dir <git-common-dir> for non-read-only Codex runs
+// in linked Git worktrees so workspace-write sandboxes can write index.lock and commits.
+func InjectCodexWorktreeAddDir(profile RunnerProfile, args []string, workDir string) []string {
+	if detectResumeProvider(profile) != "codex" || isCodexReadOnlySandbox(args) {
+		return args
+	}
+	commonDir := resolveLinkedWorktreeCommonGitDir(workDir)
+	if commonDir == "" {
+		return args
+	}
+	for i, raw := range args {
+		a := strings.TrimSpace(raw)
+		if (a == "--add-dir" && i+1 < len(args) && canonicalPath(args[i+1]) == commonDir) ||
+			(strings.HasPrefix(a, "--add-dir=") && canonicalPath(a[len("--add-dir="):]) == commonDir) {
+			return args
+		}
+	}
+	out := slices.Clone(args)
+	if idx := slices.Index(out, "exec"); idx >= 0 {
+		return slices.Insert(out, idx, "--add-dir", commonDir)
+	}
+	if n := len(out); n > 0 && out[n-1] == "-" {
+		return slices.Insert(out, n-1, "--add-dir", commonDir)
+	}
+	return append(out, "--add-dir", commonDir)
+}
+func isCodexReadOnlySandbox(args []string) bool {
+	strip := strings.NewReplacer(" ", "", "\t", "", "\"", "", "'", "")
+	for i, raw := range args {
+		a, val, ok := strings.Cut(strings.TrimSpace(raw), "=")
+		if !ok && i+1 < len(args) {
+			val, ok = args[i+1], true
+		}
+		if val = strings.TrimSpace(val); ok && (((a == "--sandbox" || a == "-s") && strings.EqualFold(val, "read-only")) ||
+			((a == "-c" || a == "--config") && strings.ToLower(strip.Replace(val)) == "sandbox_mode=read-only")) {
+			return true
+		}
+	}
+	return false
+}
+func resolveLinkedWorktreeCommonGitDir(workDir string) string {
+	absWork, err := filepath.Abs(strings.TrimSpace(workDir))
+	dotGit := filepath.Join(absWork, ".git")
+	info, statErr := os.Stat(dotGit)
+	raw, readErr := os.ReadFile(dotGit)
+	if strings.TrimSpace(workDir) == "" || err != nil || statErr != nil || info.IsDir() || readErr != nil {
+		return ""
+	}
+	gitDir := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if t := strings.TrimSpace(line); len(t) >= 7 && strings.EqualFold(t[:7], "gitdir:") {
+			gitDir = strings.TrimSpace(t[7:])
+			break
+		}
+	}
+	if gitDir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(absWork, gitDir)
+	}
+	gitDir, commonDir := filepath.Clean(gitDir), filepath.Clean(gitDir)
+	if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil && strings.TrimSpace(string(b)) != "" {
+		commonDir = filepath.Clean(filepath.Join(gitDir, strings.TrimSpace(string(b))))
+		if filepath.IsAbs(strings.TrimSpace(string(b))) {
+			commonDir = filepath.Clean(strings.TrimSpace(string(b)))
+		}
+	} else if filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+		commonDir = filepath.Dir(filepath.Dir(gitDir))
+	}
+	commonCanon := canonicalPath(commonDir)
+	if rel, err := filepath.Rel(canonicalPath(absWork), commonCanon); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return commonCanon
+}
+
+func canonicalPath(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if abs, err := filepath.Abs(clean); clean != "" && clean != "." && err == nil {
+		clean = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
 // StartProcessOptions configures launching a supervised CLI agent process group.
 type StartProcessOptions struct {
 	Isolation       *Isolation
@@ -292,6 +380,9 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 		args, stdinPrompt = BuildResumeCommandArgs(opts.Profile, opts.ResumeSessionID, opts.Prompt)
 	} else {
 		args, stdinPrompt = BuildCommandArgs(opts.Profile, opts.Prompt)
+	}
+	if opts.Isolation == nil {
+		args = InjectCodexWorktreeAddDir(opts.Profile, args, opts.WorkDir)
 	}
 	env := BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
 	var cleanup func()

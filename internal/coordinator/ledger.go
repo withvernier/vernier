@@ -189,8 +189,8 @@ func (a *RunLedgerAccumulator) Observe(ev ParsedEvent) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if ev.Usage != nil {
-		if stepIn := stepInputSize(*ev.Usage); stepIn > 0 && (!ev.Usage.Cumulative || a.stepInputTokens == 0) {
+	if ev.Usage != nil && !ev.Usage.Cumulative && !ev.Done && ev.Kind != EventResult {
+		if stepIn := stepInputSize(*ev.Usage); stepIn > 0 {
 			a.stepInputTokens, a.progressOnStep, a.madeProgressSinceUsage = stepIn, a.madeProgressSinceUsage, false
 		}
 	}
