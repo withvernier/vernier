@@ -3,7 +3,7 @@ import type { DeskInboxItem } from "@/api/use-desk-data";
 import { canApprove } from "@/features/task-timeline/decision";
 import { needsQuarantine } from "@/features/task-timeline/timeline";
 import { t } from "@/lib/i18n";
-import type { StreamEntity } from "@/lib/stream-items";
+import { isPlanReviewEntity, type StreamEntity } from "@/lib/stream-items";
 import type { SlidingDeskProps } from "./desk-props";
 import type { DeskPaneActionProps, DeskPaneProps } from "./pane-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
@@ -91,27 +91,6 @@ export const scrollToQuestionOptions = (el: HTMLElement | null) =>
 
 export const scrollToCriticalGate = (el: HTMLElement | null) =>
   scrollToSheetSlot(el, "critical-gate");
-
-const PLAN_REVIEW_STATES = new Set([
-  "plan_review",
-  "plan_pending",
-  "awaiting_plan",
-]);
-
-export function isPlanReviewEntity(entity: StreamEntity): boolean {
-  if (PLAN_REVIEW_STATES.has(entity.state.trim().toLowerCase())) return true;
-  const r = entity.liveRef;
-  if (
-    entity.isPending &&
-    r?.requestId &&
-    !r.partKey &&
-    !r.merge &&
-    !r.critical &&
-    !r.options?.length
-  )
-    return true;
-  return !entity.part && !r?.partKey;
-}
 
 export function isEntityMergeInFlight(
   entity: StreamEntity,

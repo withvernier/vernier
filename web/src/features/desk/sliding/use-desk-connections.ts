@@ -1,5 +1,5 @@
 import * as React from "react";
-import { t } from "@/lib/i18n";
+import { pluralRu, t } from "@/lib/i18n";
 import {
   defaultLensForNode,
   selectForwardHorizon,
@@ -21,15 +21,6 @@ import type { SlidingDeskProps } from "./desk-props";
 import type { DeskPointerState } from "./use-desk-pointer";
 import type { DeskThreadState } from "./use-desk-thread";
 
-function pluralRu(n: number, one: string, few: string, many: string): string {
-  const abs = Math.abs(n) % 100;
-  const mod10 = abs % 10;
-  if (abs >= 11 && abs <= 19) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
 export function describeDeskSheet(
   sheet: DeskSheet,
   entities: SlidingDeskProps["entities"],
@@ -45,7 +36,7 @@ export function describeDeskSheet(
         ? branch
           ? `Ветка ${branch} · пока пусто`
           : "Пока нет задач и предложений"
-        : `${entities.length} ${pluralRu(entities.length, "элемент", "элемента", "элементов")} · ${pending > 0 ? `ждут решения: ${pending}` : "очередь чиста"}`;
+        : `${pluralRu(entities.length, "элемент", "элемента", "элементов")} · ${pending > 0 ? `ждут решения: ${pending}` : "очередь чиста"}`;
     return {
       kindLabel: "Поток",
       title: "Задачи и треды проекта",
@@ -67,10 +58,10 @@ export function describeDeskSheet(
     const lettersCount = ent?.letters.length ?? 0;
     const summary =
       sheet.kind === "diff"
-        ? `${diffCount} ${pluralRu(diffCount, "файл", "файла", "файлов")} · ${diffBranch}`
+        ? `${pluralRu(diffCount, "файл", "файла", "файлов")} · ${diffBranch}`
         : sheet.kind === "spec"
-          ? `${partsCount} ${pluralRu(partsCount, "критерий", "критерия", "критериев")} · ${ent?.openspecChange || "OpenSpec"}`
-          : `${lettersCount} ${pluralRu(lettersCount, "сообщение", "сообщения", "сообщений")} · ${ent ? entityStateMeta(ent).label : ""}`;
+          ? `${pluralRu(partsCount, "критерий", "критерия", "критериев")} · ${ent?.openspecChange || "OpenSpec"}`
+          : `${pluralRu(lettersCount, "сообщение", "сообщения", "сообщений")} · ${ent ? entityStateMeta(ent).label : ""}`;
     const dotClass =
       sheet.kind === "diff"
         ? "bg-l1-bar"
@@ -114,7 +105,7 @@ export function describeDeskSheet(
   return {
     kindLabel: "Знания",
     title: "Каталог OpenSpec, ADR и C4",
-    summary: `${docs.length} ${pluralRu(docs.length, "документ", "документа", "документов")} · поиск и зоны контекста`,
+    summary: `${pluralRu(docs.length, "документ", "документа", "документов")} · поиск и зоны контекста`,
     dotClass: "bg-l1-bar",
   };
 }

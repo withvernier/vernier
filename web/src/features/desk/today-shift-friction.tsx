@@ -13,6 +13,7 @@ import {
 import { getLocale, type Locale, useLocale } from "@/lib/i18n";
 import { extractAffectedPlanContext, type RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
+import { normalizePath } from "@/lib/vernier-insights/paths";
 import {
   FRICTION_COPY,
   type FrictionCopy,
@@ -63,19 +64,15 @@ function isRealityGraph(source?: ShiftFrictionC4Source): source is RealityGraph 
   return Boolean(source && !Array.isArray(source) && "nodesById" in source && "c4Nodes" in source);
 }
 
-function normalizePath(raw: string): string {
-  return raw.trim().replace(/^\.?\//, "").replace(/\/+$/, "");
-}
-
 function matchPathsToC4(paths: readonly string[], c4Nodes: readonly C4Node[]): FrictionC4Ref | null {
   let bestNode: C4Node | null = null;
   let bestLen = -1;
   for (const rawPath of paths) {
-    const norm = normalizePath(rawPath);
+    const norm = normalizePath(rawPath, "c4");
     if (!norm) continue;
     for (const node of c4Nodes) {
       for (const cp of node.codePaths ?? []) {
-        const normCp = normalizePath(cp);
+        const normCp = normalizePath(cp, "c4");
         if (!normCp) continue;
         const matches = norm === normCp || norm.startsWith(`${normCp}/`) || normCp.startsWith(`${norm}/`);
         if (matches && normCp.length > bestLen) {

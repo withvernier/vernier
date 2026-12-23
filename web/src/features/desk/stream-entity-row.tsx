@@ -15,6 +15,7 @@ import { t, useT } from "@/lib/i18n";
 import {
   computeEntityProgress,
   entityStateMeta,
+  isPlanReviewEntity,
   parsePriorityPrefix,
   type StreamEntity,
 } from "@/lib/stream-items";
@@ -43,8 +44,6 @@ const STATE_DOT = {
   neutral: "bg-muted-foreground/60",
 } as const;
 
-const PLAN_STATES = new Set(["plan_review", "plan_pending", "awaiting_plan"]);
-
 function formatCollisionPathSample(raw?: string): string | undefined {
   if (!raw) return undefined;
   const isDir = raw.endsWith("/");
@@ -52,14 +51,6 @@ function formatCollisionPathSample(raw?: string): string | undefined {
   const last = segs[segs.length - 1] ?? raw;
   if (!isDir && last.includes(".")) return last;
   return segs.length >= 2 ? segs.slice(-2).join("/") : last;
-}
-
-function isPlanReviewEntity(item: StreamEntity): boolean {
-  if (PLAN_STATES.has(item.state.trim().toLowerCase())) return true;
-  const r = item.liveRef;
-  return Boolean(
-    r?.requestId && !r.partKey && !r.merge && !r.critical && !r.options?.length,
-  );
 }
 
 function resolveRowStatusText(
@@ -74,7 +65,7 @@ function resolveRowStatusText(
       return isBlockedMerge ? t("stream.statusMergeBlocked") : t("stream.statusMerge");
     if (item.level === "L3") return t("stream.statusCritical");
     if (item.level === "L1") return t("stream.statusAnswer");
-    if (isPlanReviewEntity(item)) return t("stream.statusPlan");
+    if (isPlanReviewEntity(item, "stream-row")) return t("stream.statusPlan");
     const part = item.liveRef?.partKey?.trim() || item.part?.trim();
     return part && part.toLowerCase() !== "plan"
       ? t("stream.statusReviewPart", { part })
