@@ -12,8 +12,9 @@ import (
 	"math"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/xuri/excelize/v2"
 )
 
 const (
@@ -135,15 +136,14 @@ func extractXLSX(stem string, data []byte, maxEntryBytes int64) (*ExtractedDoc, 
 	if err != nil {
 		return nil, err
 	}
-	var sharedStrings []string
-	if ssFile, ok := entries["xl/sharedStrings.xml"]; ok {
-		ssBytes, err := readBoundedZipEntry(ssFile, maxEntryBytes, "sharedStrings.xml")
-		if err != nil {
-			return nil, err
-		}
-		if sharedStrings, err = parseSharedStrings(ssBytes); err != nil {
-			return nil, err
-		}
+	book := excelize.NewFile(excelize.Options{RawCellValue: true})
+	defer book.Close()
+	// Use a single worksheet slot for the validated parts. Excelize otherwise
+	// opens unrelated ZIP entries and requires metadata that some exports omit.
+	book.Sheet.Delete(xlsxReadSheetPath)
+	sharedStringCount, err := loadXLSXSharedStrings(book, entries["xl/sharedStrings.xml"], maxEntryBytes)
+	if err != nil {
+		return nil, err
 	}
 	sheets, err := resolveXLSXSheets(entries, maxEntryBytes)
 	if err != nil {
@@ -170,7 +170,7 @@ func extractXLSX(stem string, data []byte, maxEntryBytes int64) (*ExtractedDoc, 
 			}
 			continue
 		}
-		rows, err := parseWorksheetRows(sheetBytes, sharedStrings)
+		rows, err := readXLSXRows(book, sheetBytes, sharedStringCount)
 		if err != nil {
 			return nil, fmt.Errorf("sheet %d: %w", i+1, err)
 		}
@@ -270,233 +270,6 @@ func parseWorkbookSheets(data []byte, rels map[string]string) ([]xlsxSheetRef, e
 		return nil, fmt.Errorf("%w: no sheets in workbook.xml", ErrInvalidOfficeArchive)
 	}
 	return sheets, nil
-}
-
-func parseSharedStrings(data []byte) ([]string, error) {
-	var out []string
-	var inSI, inT bool
-	var rPhDepth int
-	var cur, tBuf strings.Builder
-	for tok, err := range officeXML(data, "sharedStrings.xml", "sst") {
-		if err != nil {
-			return nil, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "si":
-				inSI, rPhDepth = true, 0
-				cur.Reset()
-			case "rPh":
-				if inSI {
-					rPhDepth++
-				}
-			case "t":
-				if inSI && rPhDepth == 0 {
-					inT = true
-					tBuf.Reset()
-				}
-			}
-		case xml.CharData:
-			if inSI && inT {
-				tBuf.Write(t)
-			}
-		case xml.EndElement:
-			switch t.Name.Local {
-			case "t":
-				if inT {
-					cur.WriteString(decodeOpenXMLEscapes(tBuf.String()))
-					inT = false
-				}
-			case "rPh":
-				if rPhDepth > 0 {
-					rPhDepth--
-				}
-			case "si":
-				out, inSI, rPhDepth = append(out, cur.String()), false, 0
-			}
-		}
-	}
-	return out, nil
-}
-
-type worksheetParser struct {
-	sharedStrings               []string
-	rows                        [][]string
-	curRow                      []string
-	hasSheetData, inRow, inCell bool
-	inVal, inInlineT            bool
-	cellType                    string
-	cellCol, rPhDepth           int
-	valBuf, tBuf                strings.Builder
-}
-
-func parseWorksheetRows(data []byte, sharedStrings []string) ([][]string, error) {
-	p := worksheetParser{sharedStrings: sharedStrings}
-	for tok, err := range officeXML(data, "worksheet", "worksheet") {
-		if err != nil {
-			return nil, err
-		}
-		if err := p.step(tok); err != nil {
-			return nil, err
-		}
-	}
-	if !p.hasSheetData && len(p.rows) == 0 {
-		return nil, fmt.Errorf("%w: missing worksheet data", ErrInvalidOfficeArchive)
-	}
-	return p.rows, nil
-}
-
-func (p *worksheetParser) step(tok xml.Token) error {
-	switch t := tok.(type) {
-	case xml.StartElement:
-		return p.handleStart(t)
-	case xml.CharData:
-		if p.inVal {
-			p.valBuf.Write(t)
-		} else if p.inInlineT {
-			p.tBuf.Write(t)
-		}
-	case xml.EndElement:
-		return p.handleEnd(t.Name.Local)
-	}
-	return nil
-}
-
-func (p *worksheetParser) handleStart(t xml.StartElement) error {
-	switch t.Name.Local {
-	case "sheetData":
-		p.hasSheetData = true
-	case "row":
-		if p.inRow {
-			return fmt.Errorf("%w: nested worksheet rows", ErrInvalidOfficeArchive)
-		}
-		p.inRow, p.curRow = true, nil
-	case "c":
-		return p.startCell(t.Attr)
-	case "v":
-		p.inVal = p.inCell
-	case "rPh":
-		if p.inCell && p.cellType == "inlineStr" {
-			p.rPhDepth++
-		}
-	case "t":
-		if p.inCell && p.cellType == "inlineStr" && p.rPhDepth == 0 {
-			p.inInlineT = true
-			p.tBuf.Reset()
-		}
-	}
-	return nil
-}
-
-func (p *worksheetParser) startCell(attrs []xml.Attr) error {
-	if !p.inRow || p.inCell {
-		return fmt.Errorf("%w: misplaced worksheet cell", ErrInvalidOfficeArchive)
-	}
-	p.inCell, p.cellType, p.rPhDepth = true, xmlAttr(attrs, "t"), 0
-	p.cellCol = parseCellColIndex(xmlAttr(attrs, "r"), len(p.curRow))
-	if p.cellCol < 0 || p.cellCol >= maxSheetColumns {
-		return fmt.Errorf("%w: invalid worksheet cell reference in row %d", ErrInvalidOfficeArchive, len(p.rows)+1)
-	}
-	p.valBuf.Reset()
-	p.tBuf.Reset()
-	return nil
-}
-
-func (p *worksheetParser) handleEnd(local string) error {
-	switch local {
-	case "v":
-		p.inVal = false
-	case "t":
-		if p.inInlineT {
-			p.valBuf.WriteString(decodeOpenXMLEscapes(p.tBuf.String()))
-			p.inInlineT = false
-		}
-	case "rPh":
-		if p.rPhDepth > 0 {
-			p.rPhDepth--
-		}
-	case "c":
-		return p.finishCell()
-	case "row":
-		if p.inRow {
-			p.rows, p.inRow = append(p.rows, p.curRow), false
-		}
-	}
-	return nil
-}
-
-func (p *worksheetParser) finishCell() error {
-	if !p.inCell {
-		return nil
-	}
-	for len(p.curRow) <= p.cellCol {
-		p.curRow = append(p.curRow, "")
-	}
-	value, err := decodeCellValue(p.cellType, p.valBuf.String(), p.sharedStrings)
-	if err != nil {
-		return fmt.Errorf("worksheet row %d column %d: %w", len(p.rows)+1, p.cellCol+1, err)
-	}
-	p.curRow[p.cellCol], p.inCell, p.rPhDepth = value, false, 0
-	return nil
-}
-
-func decodeCellValue(cellType, raw string, sharedStrings []string) (string, error) {
-	// A styled blank cell may carry a type but no cached value.
-	if raw == "" {
-		return "", nil
-	}
-	switch cellType {
-	case "s":
-		idx, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil {
-			return "", &officeReadError{"worksheet shared string index", err}
-		}
-		if idx < 0 || idx >= len(sharedStrings) {
-			return "", fmt.Errorf("%w: invalid shared string reference", ErrInvalidOfficeArchive)
-		}
-		return sharedStrings[idx], nil
-	case "b":
-		switch strings.TrimSpace(raw) {
-		case "true", "1":
-			return "TRUE", nil
-		case "false", "0":
-			return "FALSE", nil
-		default:
-			return "", fmt.Errorf("%w: invalid boolean", ErrInvalidOfficeArchive)
-		}
-	case "str":
-		return decodeOpenXMLEscapes(raw), nil
-	}
-	return raw, nil
-}
-
-const maxSheetColumns = 16384 // XLSX column XFD.
-
-func parseCellColIndex(ref string, fallback int) int {
-	if ref == "" {
-		return fallback
-	}
-	col := 0
-	for i := 0; i < len(ref); i++ {
-		ch := ref[i]
-		switch {
-		case 'A' <= ch && ch <= 'Z':
-			col = col*26 + int(ch-'A'+1)
-		case 'a' <= ch && ch <= 'z':
-			col = col*26 + int(ch-'a'+1)
-		default:
-			row, err := strconv.ParseUint(ref[i:], 10, 32)
-			if err != nil || row == 0 || row > 1048576 {
-				return -1
-			}
-			return col - 1
-		}
-		if col > maxSheetColumns {
-			return -1
-		}
-	}
-	return -1
 }
 
 func trimEmptyRows(rows [][]string) [][]string {
