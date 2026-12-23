@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -96,6 +97,15 @@ func resolveAllowedRAGRoot(cleanRoot string, policy RAGPathPolicy) (string, bool
 }
 
 func (a *RAGHandler) ListSources(w http.ResponseWriter, r *http.Request) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Invalid query string.")
+		return
+	}
+	if params.Has("documents_for") {
+		a.listSourceDocuments(w, r, params)
+		return
+	}
 	rows, err := dbgen.New(a.Service.db).RagListSources(r.Context())
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
