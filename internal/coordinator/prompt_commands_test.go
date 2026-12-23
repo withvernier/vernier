@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -440,5 +441,63 @@ func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testi
 	want := "(cd web && bun test) && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree"
 	if got != want {
 		t.Fatalf("formatLocalVerifyChainCmd = %q, want %q", got, want)
+	}
+}
+
+func TestPromptSubmitCommandFetchesLiveRevision(t *testing.T) {
+	const stubs = `EV='[{"scenario":"check"}]'
+vrn() {
+  case "$1 $2 $3" in
+    'agent next APP-101')
+      printf '%s' "$PROMPT_TEST_NEXT"
+      return "${PROMPT_TEST_NEXT_EXIT:-0}"
+      ;;
+    'agent submit APP-101')
+      printf '%s\n' "$*"
+      cat
+      ;;
+    *) return 1 ;;
+  esac
+}
+jq() {
+  [ "$*" = '-er .rev | select(type == "number" and . > 0)' ] || return 1
+  case "$(cat)" in
+    '{"rev":42}') printf '%s' '42' ;;
+    *) return 1 ;;
+  esac
+}
+git() { printf '%s' 'head-sha'; }
+`
+	for _, tc := range []struct {
+		name    string
+		next    string
+		exit    string
+		runID   int64
+		wantRun string
+		wantErr bool
+	}{
+		{name: "active run", next: `{"rev":42}`, runID: 123, wantRun: " -run 123"},
+		{name: "no run", next: `{"rev":42}`},
+		{name: "missing revision", next: `{}`, wantErr: true},
+		{name: "invalid revision", next: `{"rev":0}`, wantErr: true},
+		{name: "failed lookup", next: `{"rev":42}`, exit: "1", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := formatSubmitWithEvidenceCmd("APP-101", "R1", tc.runID, 2)
+			command = strings.ReplaceAll(command, "<SUMMARY>", "'verified changes'")
+			cmd := exec.Command("sh", "-c", stubs+command)
+			cmd.Env = append(os.Environ(), "PROMPT_TEST_NEXT="+tc.next, "PROMPT_TEST_NEXT_EXIT="+tc.exit)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil || strings.Contains(string(out), "agent submit") {
+					t.Fatalf("expected the revision lookup to stop submission, got %q with %v", out, err)
+				}
+				return
+			}
+			want := "agent submit APP-101 -rev 42 -part R1" + tc.wantRun + " -sha head-sha -evidence - -body verified changes\n" + `[{"scenario":"check"}]`
+			if err != nil || string(out) != want {
+				t.Fatalf("submit command output = %q with %v, want %q", out, err, want)
+			}
+		})
 	}
 }

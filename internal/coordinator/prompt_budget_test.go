@@ -97,7 +97,8 @@ func TestBuildDispatchPromptDiffCommentsBudgetAndDeduplication(t *testing.T) {
 				"Workflow commands:",
 				"vrn agent check-write APP-101 -run 123 -part R1 -path src/demo.go",
 				"vrn agent evaluate -ref HEAD",
-				"vrn agent submit APP-101 -rev 2 -part R1 -run 123",
+				`NEXT=$(vrn agent next APP-101) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)')`,
+				`vrn agent submit APP-101 -rev "$REV" -part R1 -run 123`,
 			} {
 				if !strings.Contains(prompt, mandatory) {
 					t.Fatalf("n=%d summary=%v: prompt missing mandatory fragment %q", n, withSummary, mandatory)
@@ -217,7 +218,8 @@ func TestBuildResumePromptPreservesOperatorNoteInBothModes(t *testing.T) {
 				for _, want := range []string{
 					"Operator instruction:\nOPERATOR_MARKER",
 					"vrn agent check-write APP-101 -run 123 -part R1 -path src/demo.go",
-					"vrn agent submit APP-101 -rev 2 -part R1 -run 123",
+					`NEXT=$(vrn agent next APP-101) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)')`,
+					`vrn agent submit APP-101 -rev "$REV" -part R1 -run 123`,
 				} {
 					if !strings.Contains(prompt, want) {
 						t.Fatalf("session=%v err=%d: missing %q", hasSession, errSize, want)
@@ -269,7 +271,8 @@ func TestBuildResumePromptCombinedDiffCommentsAndOperatorNoteBudget(t *testing.T
 			"OPERATOR_MARKER: сначала поправь тест",
 			"more diff comments",
 			"vrn agent check-write APP-103 -run 321 -part R1 -path src/demo.go",
-			"vrn agent submit APP-103 -rev 7 -part R1 -run 321",
+			`NEXT=$(vrn agent next APP-103) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)')`,
+			`vrn agent submit APP-103 -rev "$REV" -part R1 -run 321`,
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("session=%v: missing %q", hasSession, want)
