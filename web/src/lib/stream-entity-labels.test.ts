@@ -4,8 +4,11 @@ import { partitionAndSortStreamEntities } from "@/features/desk/stream-sheet-fil
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { buildStreamEntities } from "./stream-entities";
 import {
+  dedupeUnblocks,
+  inferSystemArea,
   isKnowledgeMaintenanceTask,
   type KnowledgeMaintenanceLetterSource,
+  parseUnblockEntry,
 } from "./stream-entity-labels";
 import { buildTaskEntity } from "./stream-task-builder";
 
@@ -287,5 +290,63 @@ describe("stream entity builders and stream-sheet partitioning", () => {
     const groups = partitionAndSortStreamEntities(entities, entities, false);
     expect(groups.inWork.map((e) => e.code)).toEqual(["VRN-201"]);
     expect(groups.maintenance.map((e) => e.code)).toEqual(["VRN-202"]);
+  });
+
+  it("does not synthesize system/agent provenance by mixing channel and senderKind from separate letters", () => {
+    const entity = buildTaskEntity(
+      makeTask({
+        code: "VRN-205",
+        number: 205,
+        title: "Update project knowledge after merge",
+        letters: [
+          makeLetter({
+            id: 1,
+            channelLabel: "system",
+            senderKind: "human",
+            createdAt: "2026-12-22T10:00:01Z",
+          }),
+          makeLetter({
+            id: 2,
+            channelLabel: "desk",
+            senderKind: "agent",
+            createdAt: "2026-12-22T10:00:02Z",
+          }),
+        ],
+      }),
+      [],
+    );
+
+    expect(entity.isKnowledgeMaintenance).toBe(false);
+    expect(entity.channelLabel).toBe("desk");
+    expect(entity.senderKind).toBe("agent");
+  });
+});
+
+describe("inferSystemArea and unblock entry parsing", () => {
+  it("matches internal only on path segment boundaries and preserves ui-kit classification", () => {
+    expect(inferSystemArea(["web/src/components/noninternal/Button.tsx"])).toBe(
+      "ui-kit",
+    );
+    expect(inferSystemArea(["web/src/components/other/Button.tsx"])).toBe(
+      "ui-kit",
+    );
+    expect(inferSystemArea(["internal/core/handler.go"])).toBe("core");
+    expect(inferSystemArea(["cmd/internal/core/handler.go"])).toBe("core");
+  });
+
+  it("extracts leading custom-prefix keys in parseUnblockEntry and dedupeUnblocks", () => {
+    expect(parseUnblockEntry("A2-42 · Search")).toEqual({
+      code: "A2-42",
+      title: "Search",
+      raw: "A2-42 · Search",
+    });
+    expect(parseUnblockEntry("A2-42 · Port VRN-16", "VRN")).toEqual({
+      code: "A2-42",
+      title: "Port VRN-16",
+      raw: "A2-42 · Port VRN-16",
+    });
+    expect(
+      dedupeUnblocks(["A2-42", "A2-42 · Port VRN-16", "VRN-16"], "VRN"),
+    ).toEqual(["A2-42 · Port VRN-16", "VRN-16"]);
   });
 });

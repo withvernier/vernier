@@ -4,6 +4,7 @@ import type {
   DeskTaskItem,
 } from "@/api/use-desk-data";
 import type { DecisionLevel } from "@/lib/color-coding";
+import { getLocale, type Locale, t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 import {
   dedupeUnblocks,
@@ -13,6 +14,51 @@ import {
 } from "./stream-entity-labels";
 import type { StreamEntity } from "./stream-items";
 import { formatTaskKey } from "./task-prefix";
+
+interface TaskBuilderMessages {
+  taskCreated: string;
+  inputChanged: (part: string) => string;
+  threadMessages: (count: number) => string;
+  stateReason: (state: string) => string;
+}
+
+const DEFAULT_TASK_BUILDER_MESSAGES: TaskBuilderMessages = {
+  taskCreated: "Task created",
+  inputChanged: (part) => `Input ${part} updated — re-verification required`,
+  threadMessages: (count) =>
+    count === 1 ? "Thread of 1 message" : `Thread of ${count} messages`,
+  stateReason: (state) => `State: ${state}`,
+};
+
+const TASK_BUILDER_MESSAGES: Partial<Record<Locale, TaskBuilderMessages>> = {
+  en: DEFAULT_TASK_BUILDER_MESSAGES,
+  ru: {
+    taskCreated: "Задача создана",
+    inputChanged: (part) =>
+      `Обновился вход ${part} — требуется повторная сверка`,
+    threadMessages: (count) => `Тред из ${count} сообщ.`,
+    stateReason: (state) => `Состояние: ${state}`,
+  },
+};
+
+function getTaskBuilderMessages(): TaskBuilderMessages {
+  return TASK_BUILDER_MESSAGES[getLocale()] ?? DEFAULT_TASK_BUILDER_MESSAGES;
+}
+
+const GIT_COMMIT_SHA_RE = /^[0-9a-f]{6,40}$/i;
+
+function asCommitSha(value?: string | null): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  return GIT_COMMIT_SHA_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function resolveHistoryCommitSha(
+  entry?: DeskTaskItem["history"][number],
+): string | undefined {
+  if (!entry) return undefined;
+  return asCommitSha(entry.commitSha) ?? asCommitSha(entry.ref);
+}
 
 function compareLetterChronology(
   aCreatedAt: string | undefined,
@@ -95,16 +141,19 @@ function resolveTaskProvenance(
           : letters.some((l) => l.quarantined)
             ? "external_human"
             : "internal"));
-  const entityChannelLabel =
-    externalInbox?.channelLabel ??
-    primaryInbox?.channelLabel ??
-    matchedInbox.find((i) => i.channelLabel)?.channelLabel ??
-    letters.find((l) => l.channelLabel)?.channelLabel;
-  const entitySenderKind =
-    externalInbox?.senderKind ??
-    primaryInbox?.senderKind ??
-    matchedInbox.find((i) => i.senderKind)?.senderKind ??
-    letters[letters.length - 1]?.senderKind;
+  const provenanceSource:
+    | { channelLabel?: string; senderKind?: string }
+    | undefined =
+    (externalInbox && (externalInbox.channelLabel || externalInbox.senderKind)
+      ? externalInbox
+      : undefined) ??
+    (primaryInbox && (primaryInbox.channelLabel || primaryInbox.senderKind)
+      ? primaryInbox
+      : undefined) ??
+    matchedInbox.find((i) => i.channelLabel || i.senderKind) ??
+    [...letters].reverse().find((l) => l.channelLabel || l.senderKind);
+  const entityChannelLabel = provenanceSource?.channelLabel;
+  const entitySenderKind = provenanceSource?.senderKind;
   const entitySuggestedTaskId =
     externalInbox?.suggestedTaskId ??
     primaryInbox?.suggestedTaskId ??
@@ -155,12 +204,13 @@ function resolveTaskContent(
     primaryInbox?.level ??
     (task.state === "needs_plan" ? "L1" : task.parts.length > 0 ? "L2" : "L1");
 
+  const messages = getTaskBuilderMessages();
   const latestLetter = letters[letters.length - 1];
   const summary =
     primaryInbox?.summary ||
     latestLetter?.body.replace(/\s+/g, " ").trim().slice(0, 180) ||
     task.parts[0]?.text ||
-    (task.kind === "group" ? "Группа задач проекта" : "");
+    (task.kind === "group" ? t("footer.taskGroup") : "");
 
   const allPaths = Array.from(
     new Set([
@@ -193,10 +243,10 @@ function resolveTaskContent(
     matchedInbox.find((i) => i.discrepancy)?.discrepancy ??
     (failedInputCheck
       ? {
-          summary: `Обновился вход ${failedInputCheck.part} — требуется повторная сверка`,
+          summary: messages.inputChanged(failedInputCheck.part),
           targetKind: "spec",
           targetId: task.code,
-          targetLabel: "Открыть план →",
+          targetLabel: `${t("common.open")} ${t("nav.plan").toLowerCase()} →`,
         }
       : undefined);
   return {
@@ -246,6 +296,7 @@ function buildTaskDetails(
   | "timeline"
   | "markdownBody"
 > {
+  const messages = getTaskBuilderMessages();
   return {
     time:
       primaryInbox?.time ||
@@ -255,7 +306,10 @@ function buildTaskDetails(
     author: primaryInbox?.author || latestLetter?.sender || "Vernier",
     summary,
     branch: primaryInbox?.branch || task.branch || "main",
-    sha: primaryInbox?.commitSha || matchedReview?.sha || task.history[0]?.ref,
+    sha:
+      primaryInbox?.commitSha ||
+      matchedReview?.sha ||
+      resolveHistoryCommitSha(task.history[0]),
     part: primaryInbox?.part || task.parts[0]?.key,
     parentTaskId: task.parent,
     supersededBy: task.supersededBy ?? primaryInbox?.supersededBy ?? null,
@@ -275,12 +329,15 @@ function buildTaskDetails(
     letters,
     timeline: primaryInbox?.timeline ?? [
       {
-        label: task.kind === "group" ? "Группа" : "Задача создана",
+        label: task.kind === "group" ? t("state.group") : messages.taskCreated,
         time: latestLetter?.timeLabel || "",
         state: "done",
       },
       {
-        label: humanStateLabel(task.closedStatus || task.state, "В работе"),
+        label: humanStateLabel(
+          task.closedStatus || task.state,
+          t("state.inProgress"),
+        ),
         time: task.history[0]?.at || "",
         state:
           task.state === "evidence_complete" ||
@@ -298,16 +355,28 @@ function buildTaskDetails(
   };
 }
 
-function isMergePlanBatchEligible(
-  m: NonNullable<NonNullable<DeskInboxItem["liveRef"]>["merge"]>,
-): boolean {
+type MergeIntegration = NonNullable<
+  NonNullable<DeskInboxItem["liveRef"]>["merge"]
+>;
+
+function isMergePlanBatchEligible(m: MergeIntegration): boolean {
   return (
     m.canMerge !== false &&
     m.batchCompatible !== false &&
     !m.mergeBlocked?.trim() &&
+    !m.batchReason?.trim() &&
     !m.conflicts?.length &&
     !m.warnings?.length &&
     !m.batchConflicts?.length
+  );
+}
+
+function mergePlanHasDryRunSignal(m: MergeIntegration): boolean {
+  return (
+    m.batchCompatible === true ||
+    m.batchCompatible === false ||
+    Boolean(m.batchReason?.trim()) ||
+    Boolean(m.batchConflicts?.length)
   );
 }
 
@@ -323,7 +392,6 @@ function collectPendingMergeItems(
     return undefined;
   }
   const primary = primaryInbox.liveRef.merge;
-  if (!isMergePlanBatchEligible(primary)) return undefined;
   const repo = primary.repo?.trim() ?? "";
   const target = primary.target?.trim() ?? "";
   const targetHead = primary.targetHead?.trim() ?? "";
@@ -333,16 +401,12 @@ function collectPendingMergeItems(
     return undefined;
   }
   const updateCheckout = Boolean(primary.updateCheckout);
-  const compatible: DeskInboxItem[] = [primaryInbox];
-  const seenSources = new Set<string>([primarySource]);
+  const sameGroupItems: DeskInboxItem[] = [primaryInbox];
   for (const item of matchedInbox) {
     if (item === primaryInbox) continue;
     if (item.status !== "pending" || item.kind !== "merge") continue;
     const m = item.liveRef?.merge;
-    if (!m || !isMergePlanBatchEligible(m)) continue;
-    const source = m.source?.trim() ?? "";
-    const sha = m.sha?.trim() ?? "";
-    if (!source || !sha || seenSources.has(source)) continue;
+    if (!m) continue;
     if (
       (m.repo?.trim() ?? "") !== repo ||
       (m.target?.trim() ?? "") !== target ||
@@ -351,6 +415,27 @@ function collectPendingMergeItems(
     ) {
       continue;
     }
+    sameGroupItems.push(item);
+  }
+  const dryRunVerified = sameGroupItems.some((item) =>
+    mergePlanHasDryRunSignal(item.liveRef!.merge!),
+  );
+  if (
+    !isMergePlanBatchEligible(primary) ||
+    (dryRunVerified && primary.batchCompatible !== true)
+  ) {
+    return undefined;
+  }
+  const compatible: DeskInboxItem[] = [primaryInbox];
+  const seenSources = new Set<string>([primarySource]);
+  for (const item of sameGroupItems) {
+    if (item === primaryInbox) continue;
+    const m = item.liveRef!.merge!;
+    if (!isMergePlanBatchEligible(m)) continue;
+    if (dryRunVerified && m.batchCompatible !== true) continue;
+    const source = m.source?.trim() ?? "";
+    const sha = m.sha?.trim() ?? "";
+    if (!source || !sha || seenSources.has(source)) continue;
     seenSources.add(source);
     compatible.push(item);
   }
@@ -393,6 +478,7 @@ export function buildTaskEntity(
     letters,
     entityOobCommit,
   );
+  const messages = getTaskBuilderMessages();
   const { isPending, level, allPaths, hasDiff, liveDiscrepancy } = content;
   return {
     id: taskCode,
@@ -414,8 +500,8 @@ export function buildTaskEntity(
     riskReason:
       primaryInbox?.riskReason ||
       (letters.length > 0
-        ? `Тред из ${letters.length} сообщ.`
-        : `Состояние: ${task.state}`),
+        ? messages.threadMessages(letters.length)
+        : messages.stateReason(humanStateLabel(task.state))),
     origin: entityOrigin,
     channelLabel: entityChannelLabel,
     senderKind: entitySenderKind,

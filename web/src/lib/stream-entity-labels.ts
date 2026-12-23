@@ -24,16 +24,49 @@ export interface KnowledgeMaintenanceTaskOptions {
 const KNOWLEDGE_MAINTENANCE_SENDER = "system:knowledge";
 const SYSTEM_SOURCE_TOKEN = "system";
 
+export interface ParsedUnblockEntry {
+  code?: string;
+  title?: string;
+  raw: string;
+}
+
+const LEADING_UNBLOCK_KEY_RE =
+  /^([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?:\s*[·—:–]\s*(.+)|\s+-\s+(.+))?$/i;
+
+export function parseUnblockEntry(
+  raw: string,
+  taskPrefix?: string,
+): ParsedUnblockEntry {
+  const trimmed = raw.trim();
+  if (!trimmed) return { raw: trimmed };
+  const leading = trimmed.match(LEADING_UNBLOCK_KEY_RE);
+  if (leading?.[1]) {
+    const title = (leading[2] ?? leading[3])?.trim() || undefined;
+    return {
+      code: leading[1].toUpperCase(),
+      title,
+      raw: trimmed,
+    };
+  }
+  const inline = trimmed.match(taskKeyRegex(taskPrefix));
+  if (inline?.[0]) {
+    return {
+      code: inline[0].toUpperCase(),
+      raw: trimmed,
+    };
+  }
+  return { raw: trimmed };
+}
+
 export function dedupeUnblocks(
   entries: string[],
   taskPrefix?: string,
 ): string[] {
-  const pattern = taskKeyRegex(taskPrefix);
   const byKey = new Map<string, string>();
   for (const raw of entries) {
     const entry = raw.trim();
     if (!entry) continue;
-    const key = entry.match(pattern)?.[0]?.toUpperCase() ?? entry;
+    const key = parseUnblockEntry(entry, taskPrefix).code ?? entry;
     const prev = byKey.get(key);
     if (!prev || entry.length > prev.length) {
       byKey.set(key, entry);
@@ -129,11 +162,13 @@ export function inferSystemArea(
     const clean = change.replace(/^openspec\/changes\//, "").split("/")[0];
     if (clean) return clean;
   }
-  for (const p of paths) {
-    const m = p.match(/(?:internal|openspec\/specs)\/([^/]+)/);
+  for (const rawPath of paths) {
+    const p = rawPath.replaceAll("\\", "/");
+    const m = p.match(/(?:^|\/)(?:internal|openspec\/specs)\/([^/]+)/);
     if (m?.[1]) return m[1];
     if (p.startsWith("web/src/features/coordinator/")) return "ui-hq";
-    if (p.startsWith("web/src/api/") || p.startsWith("web/src/data/")) return "ui-api";
+    if (p.startsWith("web/src/api/") || p.startsWith("web/src/data/"))
+      return "ui-api";
     if (
       p.startsWith("web/src/components/") ||
       p.startsWith("web/src/styles/") ||
@@ -239,7 +274,6 @@ export function isKnowledgeMaintenanceTask(
     return true;
   }
   return (
-    hasSystemAgentSource(opts) &&
-    hasCanonicalKnowledgeRefreshTitle(opts.title)
+    hasSystemAgentSource(opts) && hasCanonicalKnowledgeRefreshTitle(opts.title)
   );
 }

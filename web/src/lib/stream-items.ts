@@ -108,31 +108,78 @@ export function parsePriorityPrefix(title: string): {
   };
 }
 
+const COMPLETED_CLOSED_STATUSES = new Set(["done", "completed", "merged"]);
+
+function isBlockedMergeEntity(e: StreamEntity): boolean {
+  const merge = e.liveRef?.merge;
+  if (!merge) return false;
+  return (
+    merge.canMerge === false ||
+    Boolean(merge.mergeBlocked?.trim()) ||
+    Boolean(merge.conflicts?.length)
+  );
+}
+
+function isExcludedClosedChild(e: StreamEntity): boolean {
+  const closed = (e.closedStatus ?? "").trim().toLowerCase();
+  return closed.length > 0 && !COMPLETED_CLOSED_STATUSES.has(closed);
+}
+
+function isCompletedGroupChild(e: StreamEntity): boolean {
+  const closed = (e.closedStatus ?? "").trim().toLowerCase();
+  if (COMPLETED_CLOSED_STATUSES.has(closed)) return true;
+  const state = e.state.trim().toLowerCase();
+  return (
+    state === "evidence_complete" ||
+    state === "done" ||
+    state === "completed" ||
+    state === "merged"
+  );
+}
+
 export function entityStateMeta(e: StreamEntity): {
   label: string;
   variant: "success" | "warning" | "danger" | "info" | "neutral";
 } {
   if (e.closedStatus) {
     return {
-      label: e.closedStatus === "superseded" ? t("state.superseded") : t("state.closed"),
+      label:
+        e.closedStatus === "superseded"
+          ? t("state.superseded")
+          : t("state.closed"),
       variant: "neutral",
     };
   }
-  if (e.kind === "group") return { label: t("state.group"), variant: "neutral" };
+  if (e.kind === "group")
+    return { label: t("state.group"), variant: "neutral" };
   if (e.isPending) {
-    if (e.level === "L4") return { label: t("state.toMerge"), variant: "success" };
-    if (e.level === "L3") return { label: t("state.criticalL3"), variant: "danger" };
-    if (e.level === "L1") return { label: t("state.awaitingAnswer"), variant: "info" };
+    if (e.level === "L4") {
+      return isBlockedMergeEntity(e)
+        ? { label: t("timeline.stepMergeBlocked"), variant: "danger" }
+        : { label: t("state.toMerge"), variant: "success" };
+    }
+    if (e.level === "L3")
+      return { label: t("state.criticalL3"), variant: "danger" };
+    if (e.level === "L1")
+      return { label: t("state.awaitingAnswer"), variant: "info" };
     return { label: t("state.waitingDecision"), variant: "warning" };
+  }
+  if (e.kind === "merge" && isBlockedMergeEntity(e)) {
+    return { label: t("timeline.stepMergeBlocked"), variant: "danger" };
   }
   if (e.state === "evidence_complete" || e.state === "done") {
     return { label: t("state.done"), variant: "success" };
   }
   if (e.state === "needs_plan")
     return { label: t("state.needsPlan"), variant: "warning" };
-  if (e.state.includes("review")) return { label: t("state.inReview"), variant: "info" };
-  if (e.state === "dismissed") return { label: t("state.dismissed"), variant: "neutral" };
-  return { label: humanStateLabel(e.state, t("state.inProgress")), variant: "info" };
+  if (e.state.includes("review"))
+    return { label: t("state.inReview"), variant: "info" };
+  if (e.state === "dismissed")
+    return { label: t("state.dismissed"), variant: "neutral" };
+  return {
+    label: humanStateLabel(e.state, t("state.inProgress")),
+    variant: "info",
+  };
 }
 
 export function computeEntityProgress(
@@ -141,12 +188,11 @@ export function computeEntityProgress(
 ): { done: number; total: number; percent: number } | null {
   if (entity.kind === "group" && entity.taskItem) {
     const kids = all.filter(
-      (e) => e.parentTaskId === entity.taskItem!.id && !e.closedStatus,
+      (e) =>
+        e.parentTaskId === entity.taskItem!.id && !isExcludedClosedChild(e),
     );
     if (kids.length === 0) return null;
-    const done = kids.filter(
-      (k) => k.state === "evidence_complete" || k.state === "done",
-    ).length;
+    const done = kids.filter(isCompletedGroupChild).length;
     return {
       done,
       total: kids.length,
@@ -171,7 +217,12 @@ export function computeEntityProgress(
 
 function deepDataEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+  if (
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    a === null ||
+    b === null
+  ) {
     return false;
   }
   if (Array.isArray(a)) {
@@ -183,7 +234,9 @@ function deepDataEqual(a: unknown, b: unknown): boolean {
   }
   if (Array.isArray(b)) return false;
   if (a instanceof Date || b instanceof Date) {
-    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+    return (
+      a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+    );
   }
   const objA = a as Record<string, unknown>;
   const objB = b as Record<string, unknown>;
