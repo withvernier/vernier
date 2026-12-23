@@ -351,7 +351,7 @@ function KnowledgeSearchResults({ query, isLive, catalog }: {
         {Boolean(ragResult?.hits.length) && ragResult && (
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-muted-foreground">RAG</h3>
-            <KnowledgeRAGSearchResults key={query} result={ragResult} />
+            <KnowledgeRAGSearchResults key={query} result={ragResult} onOpenDoc={catalog.onOpenDoc} />
           </section>
         )}
         {loading && <p role="status" className="text-xs text-muted-foreground">{tr("common.loading")}</p>}
