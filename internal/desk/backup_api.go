@@ -38,8 +38,12 @@ type backupRestoreResponse struct {
 	Verified         bool                 `json:"verified"`
 	SchemaVersion    int                  `json:"schema_version"`
 	Manifest         pgops.BackupManifest `json:"manifest"`
-	SafetyBackupPath string               `json:"safety_backup_path"`
+	SafetyBackupPath string               `json:"safety_backup_path,omitempty"`
 	Project          string               `json:"project"`
+}
+
+func isRemoteBackupMode(a *App) bool {
+	return a != nil && credentials(a).IsRemote()
 }
 
 func registerBackupMux(mux *http.ServeMux, a *App) {
@@ -109,9 +113,11 @@ func handleBackupExport(a *App, w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	archivePath := filepath.Join(tmpDir, "export"+pgops.BackupArchiveExt)
-	res, err := pgops.CreateRunningBackupArchive(r.Context(), a.authRoot, pgDumpBin, pgops.BackupCreateOptions{
-		ArchiveFile: archivePath,
-	})
+	exportOpts := pgops.BackupCreateOptions{ArchiveFile: archivePath}
+	if isRemoteBackupMode(a) {
+		exportOpts.DSN = pgops.LocalDSN
+	}
+	res, err := pgops.CreateRunningBackupArchive(r.Context(), a.authRoot, pgDumpBin, exportOpts)
 	if err != nil {
 		writeBackupAPIError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -173,6 +179,9 @@ func handleBackupVerify(a *App, w http.ResponseWriter, r *http.Request) {
 	}
 	currentProject := currentBackupProject(r.Context(), a)
 	projectMatches := manifest.Project == "" || currentProject == "" || manifest.Project == currentProject
+	if isRemoteBackupMode(a) {
+		manifest.SanitizedDSN = ""
+	}
 
 	deskkit.WriteJSON(w, http.StatusOK, backupVerifyResponse{
 		Valid:            true,
@@ -242,6 +251,10 @@ func handleBackupRestore(a *App, w http.ResponseWriter, r *http.Request) {
 	restoredProject := strings.TrimSpace(restoreRes.Manifest.Project)
 	if restoredProject == "" {
 		restoredProject = currentBackupProject(r.Context(), a)
+	}
+	if isRemoteBackupMode(a) {
+		restoreRes.Manifest.SanitizedDSN = ""
+		safetyPath = ""
 	}
 
 	deskkit.WriteJSON(w, http.StatusOK, backupRestoreResponse{

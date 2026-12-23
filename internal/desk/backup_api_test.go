@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/auth"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/pgops"
 )
 
@@ -373,5 +376,192 @@ func TestBackupAPIRestoreProjectMismatchPolicy(t *testing.T) {
 	}
 	if _, err := BackupVerify(t.Context(), rr.SafetyBackupPath); err != nil {
 		t.Fatalf("safety backup verification failed: %v", err)
+	}
+}
+
+func repackArchiveWithDump(t *testing.T, baseManifest pgops.BackupManifest, dumpSQL []byte) []byte {
+	t.Helper()
+	sum := sha256.Sum256(dumpSQL)
+	baseManifest.SHA256 = hex.EncodeToString(sum[:])
+	baseManifest.SizeBytes = int64(len(dumpSQL))
+	manifestRaw, err := json.MarshalIndent(baseManifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestRaw = append(manifestRaw, '\n')
+
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	now := time.Now().UTC()
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{name: BackupManifestFile, data: manifestRaw},
+		{name: baseManifest.DumpFile, data: dumpSQL},
+	} {
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     entry.name,
+			Mode:     0600,
+			Size:     int64(len(entry.data)),
+			ModTime:  now,
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func setupRemoteBackupTest(t *testing.T) (*App, string, http.Handler, string, string) {
+	t.Helper()
+	dir, repo := newTempDeskDir(t, "ctx-bkrem-"), initTestGitRepo(t)
+	app := identityProject(t, dir, repo)
+	t.Cleanup(app.Close)
+
+	const remoteHost = "desk.example.com"
+	const remoteOrigin = "https://" + remoteHost
+	ConfigureServer(app, ServerConfig{
+		Mode:         ModeRemote,
+		PublicOrigin: remoteOrigin,
+	})
+	handler := app.Handler(remoteHost)
+	store := credentials(app).IdentityStore()
+	if store == nil {
+		t.Fatal("expected non-nil IdentityStore")
+	}
+	adminActor, _, role, err := store.UpsertActorFromGitIdentity(t.Context(), auth.GitUserProfile{
+		Provider: "github", Host: "github.com", ExternalSubjectID: "bkrem-admin",
+		Login: "bkremadmin", DisplayName: "Remote Admin", Email: "bkrem@example.org", EmailVerified: true,
+	}, deskkit.ProjectRoleViewer)
+	if err != nil || role != deskkit.ProjectRoleAdmin {
+		t.Fatalf("admin setup = (%q, %v)", role, err)
+	}
+	adminPAT, err := store.CreateAPIToken(t.Context(), auth.CreateAPITokenInput{
+		ActorID: adminActor.ID, Prefix: auth.TokenPrefixPAT, Role: deskkit.ProjectRoleAdmin, Label: "bkrem-admin-pat",
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	return app, dir, handler, remoteHost, adminPAT.Token
+}
+
+func uploadRemoteBackup(t *testing.T, handler http.Handler, remoteHost, token, path string, archiveBytes []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	req, ct := buildMultipartBackupRequest(t, path, archiveBytes, nil)
+	req.URL.Scheme = "https"
+	req.URL.Host = remoteHost
+	req.Host = remoteHost
+	req.Header.Set("Origin", "https://"+remoteHost)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", ct)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func stripRestrictDirectives(dump []byte) []byte {
+	var kept []string
+	for _, line := range strings.Split(string(dump), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, `\restrict `) || strings.HasPrefix(trimmed, `\unrestrict `) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return []byte(strings.Join(kept, "\n"))
+}
+
+func TestBackupAPIRemoteRejectsUnsafeMetaCommandsAndHidesServerPaths(t *testing.T) {
+	_, dir, handler, remoteHost, token := setupRemoteBackupTest(t)
+	remoteOrigin := "https://" + remoteHost
+
+	// 1. Export in remote mode omits host filesystem path from manifest.json.
+	expReq := httptest.NewRequest(http.MethodGet, remoteOrigin+"/api/backup/export", nil)
+	expReq.Host = remoteHost
+	expReq.Header.Set("Authorization", "Bearer "+token)
+	expRec := httptest.NewRecorder()
+	handler.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("remote GET /api/backup/export = %d: %s", expRec.Code, expRec.Body.String())
+	}
+	exportedBytes := expRec.Body.Bytes()
+	exportPath := filepath.Join(t.TempDir(), "remote-export.vrnbak")
+	if err := os.WriteFile(exportPath, exportedBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	baseManifest, baseDump, err := pgops.ExtractVerifiedArchiveDump(t.Context(), exportPath)
+	if err != nil {
+		t.Fatalf("ExtractVerifiedArchiveDump: %v", err)
+	}
+	if strings.Contains(baseManifest.SanitizedDSN, dir) {
+		t.Fatalf("remote exported manifest leaked server path %q in %q", dir, baseManifest.SanitizedDSN)
+	}
+
+	// 2. Verify and Restore in remote mode hide sanitized_dsn and safety_backup_path.
+	vRec := uploadRemoteBackup(t, handler, remoteHost, token, "/api/backup/verify", exportedBytes)
+	if vRec.Code != http.StatusOK {
+		t.Fatalf("remote verify valid archive = %d: %s", vRec.Code, vRec.Body.String())
+	}
+	var vr backupVerifyResponse
+	if err := json.Unmarshal(vRec.Body.Bytes(), &vr); err != nil {
+		t.Fatal(err)
+	}
+	if !vr.Valid || vr.Manifest.SanitizedDSN != "" || strings.Contains(vRec.Body.String(), dir) {
+		t.Fatalf("remote verify leaked internal paths: %s", vRec.Body.String())
+	}
+
+	rRec := uploadRemoteBackup(t, handler, remoteHost, token, "/api/backup/restore", exportedBytes)
+	if rRec.Code != http.StatusOK {
+		t.Fatalf("remote restore valid archive = %d: %s", rRec.Code, rRec.Body.String())
+	}
+	var rr backupRestoreResponse
+	if err := json.Unmarshal(rRec.Body.Bytes(), &rr); err != nil {
+		t.Fatal(err)
+	}
+	if !rr.Restored || rr.SafetyBackupPath != "" || rr.Manifest.SanitizedDSN != "" ||
+		strings.Contains(rRec.Body.String(), dir) || strings.Contains(rRec.Body.String(), "safety_backup_path") {
+		t.Fatalf("remote restore leaked internal paths: %s", rRec.Body.String())
+	}
+
+	// 3. Unsafe psql meta-commands in valid-SHA archives are rejected on verify and restore.
+	strippedDump := stripRestrictDirectives(baseDump)
+	marker := filepath.Join(t.TempDir(), "rce-marker.txt")
+	unsafeCases := []struct {
+		name string
+		head string
+	}{
+		{name: "unrestricted_bang", head: fmt.Sprintf("-- x\n\\! touch '%s'\n", marker)},
+		{name: "client_restrict_bang", head: fmt.Sprintf("\\restrict k1\n\\! touch '%s'\n", marker)},
+		{name: "copy_meta_program", head: fmt.Sprintf("\\copy ctx_next.task FROM PROGRAM 'touch %s'\n", marker)},
+		{name: "unmanaged_unrestrict", head: "\\unrestrict k1\n"},
+	}
+	for _, tc := range unsafeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := append([]byte(tc.head), strippedDump...)
+			if tc.name == "client_restrict_bang" {
+				payload = append(payload, []byte("\n\\unrestrict k1\n")...)
+			}
+			badArchive := repackArchiveWithDump(t, baseManifest, payload)
+			if res := uploadRemoteBackup(t, handler, remoteHost, token, "/api/backup/verify", badArchive); res.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("verify %s = %d, want 422 body=%s", tc.name, res.Code, res.Body.String())
+			}
+			if res := uploadRemoteBackup(t, handler, remoteHost, token, "/api/backup/restore", badArchive); res.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("restore %s = %d, want 422 body=%s", tc.name, res.Code, res.Body.String())
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Fatalf("RCE marker %s was created for case %s", marker, tc.name)
+			}
+		})
 	}
 }
