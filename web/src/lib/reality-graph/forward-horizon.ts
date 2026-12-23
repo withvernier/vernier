@@ -167,7 +167,7 @@ function pickHorizonItems(
   missingLayers: ContextLayer[],
   cap: number,
 ): HorizonItem[] {
-  // Global conflict cap (<= 3) holds across every selection pass; per-kind quota relaxes only for non-conflicts in Pass 4.
+  // Global conflict cap (<= 3) and active-work per-kind quota (<= 3 per NodeKind, ADR-0015) hold across all passes; Pass 4 relaxes per-kind only for non-work.
   const selected: HorizonItem[] = [];
   const selectedIds = new Set<string>();
   const kindCounts = new Map<NodeKind, number>();
@@ -179,7 +179,12 @@ function pickHorizonItems(
       return false;
     }
     const kc = kindCounts.get(item.node.kind) ?? 0;
-    if (!ignoreKindQuota && kc >= MAX_HORIZON_PER_KIND) return false;
+    if (
+      (!ignoreKindQuota || item.group === "work") &&
+      kc >= MAX_HORIZON_PER_KIND
+    ) {
+      return false;
+    }
     selected.push(item);
     selectedIds.add(item.node.id);
     kindCounts.set(item.node.kind, kc + 1);
@@ -219,10 +224,11 @@ function pickHorizonItems(
     tryPick(item);
   }
 
-  // Pass 4: Fill remaining slots with non-conflict overflow (e.g. >3 ADRs or C4 nodes) while preserving the conflict cap
+  // Pass 4: Fill remaining slots with non-work, non-conflict overflow (e.g. >3 ADRs or C4 nodes)
   if (selected.length < cap) {
     for (const item of primaryPool) {
       if (selected.length >= cap) break;
+      if (item.group === "work") continue;
       tryPick(item, true);
     }
   }
