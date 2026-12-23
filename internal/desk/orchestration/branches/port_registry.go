@@ -2,13 +2,17 @@ package branches
 
 import (
 	"encoding/json"
+	"flag"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
@@ -17,6 +21,9 @@ import (
 
 // HeaderRepoHash carries the SHA-256 hash of the Desk server's canonical git repository root.
 const HeaderRepoHash = projectid.HeaderRepoHash
+
+// HeaderRepoFullName identifies the primary repository independent of its checkout.
+const HeaderRepoFullName = projectid.HeaderRepoFullName
 
 // HeaderProjectID carries the logical project identifier (UUID or slug) served by Desk.
 const HeaderProjectID = "X-VRN-Project-ID"
@@ -97,8 +104,7 @@ func (a *Service) RegisterRuntimePortInDir(dir string, port int) func() {
 	var published string
 	rec := RuntimePortRecord{Port: port, PID: os.Getpid()}
 	if repoPath := a.ProjectRepoPath(); repoPath != "" && strings.TrimSpace(dir) != "" {
-		rec.Repo = CanonicalRepoRoot(repoPath)
-		rec.RepoHash = RepoRootHash(rec.Repo)
+		a.describeProject(&rec, repoPath)
 		if len(rec.RepoHash) >= 16 {
 			filePath := filepath.Join(dir, rec.RepoHash[:16]+".json")
 			if err := WriteRuntimePortRecord(dir, filePath, rec); err != nil {
@@ -122,21 +128,94 @@ func (a *Service) RegisterRuntimePortInDir(dir string, port int) func() {
 	})
 }
 
+func (a *Service) describeProject(rec *RuntimePortRecord, repoPath string) {
+	primary := projectid.IdentifyRepo(repoPath)
+	rec.Repo, rec.RepoHash = primary.Repo, primary.RepoHash
+	rec.RepoFullName, rec.RepoName, rec.RepoHost = primary.RepoFullName, primary.RepoName, primary.RepoHost
+	rec.Repos = []projectid.RepoRecord{primary}
+	seen := map[string]bool{primary.Repo: true}
+	for _, key := range slices.Sorted(maps.Keys(a.Repos)) {
+		if key == a.Project {
+			continue
+		}
+		repo := projectid.IdentifyRepo(a.Repos[key].Path)
+		if repo.Repo != "" && !seen[repo.Repo] {
+			rec.Repos = append(rec.Repos, repo)
+			seen[repo.Repo] = true
+		}
+	}
+
+	rec.ProjectID = a.logicalProjectID()
+	rec.ProjectName = filepath.Base(primary.Repo)
+	host := "127.0.0.1:" + strconv.Itoa(rec.Port)
+	for _, entry := range project.Directory(rec.ProjectID, host, &primary.Repo) {
+		if entry.ID == rec.ProjectID {
+			rec.ProjectName = entry.Name
+			break
+		}
+	}
+	rec.DataDir = a.runtimeDataDir()
+	rec.ProjectSlug = projectSlug(rec.DataDir, rec.ProjectName)
+	if rec.ProjectSlug == "" {
+		// A valid display name can consist entirely of punctuation or symbols.
+		rec.ProjectSlug = rec.ProjectID
+	}
+}
+
+func (a *Service) runtimeDataDir() string {
+	// vrn-desk passes its parsed -data value to OpenProject, including when
+	// PostgreSQL is external. Embedded local Desk uses the root as its socket dir.
+	if data := flag.Lookup("data"); data != nil {
+		return projectid.CleanPath(data.Value.String())
+	}
+	if a.DB != nil {
+		socket := a.DB.Config().ConnConfig.Host
+		if filepath.IsAbs(socket) {
+			if _, err := os.Stat(filepath.Join(socket, "desk.lock")); err == nil {
+				return projectid.CleanPath(socket)
+			}
+		}
+	}
+	if dir := projectid.CleanPath(os.Getenv("VRN_DATA_DIR")); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".vernier")
+}
+
+func projectSlug(dataDir, name string) string {
+	// Keep the selector for existing per-project directories, including legacy
+	// macOS names. The display name and repository identity are never truncated.
+	parent := filepath.Dir(dataDir)
+	if filepath.Base(filepath.Dir(parent)) == ".vernier" {
+		switch filepath.Base(parent) {
+		case "projects", "repos", "r":
+			return filepath.Base(dataDir)
+		}
+	}
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.'
+	})
+	return strings.Join(words, "-")
+}
+
 func (a *Service) WithProjectIdentityHeader(next http.Handler) http.Handler {
 	if a == nil {
 		return next
 	}
-	repoPath := a.ProjectRepoPath()
-	hash := ""
-	if repoPath != "" {
-		hash = RepoRootHash(CanonicalRepoRoot(repoPath))
-	}
-	if hash == "" && a.Identity == nil && strings.TrimSpace(a.Project) == "" {
+	repo := projectid.IdentifyRepo(a.ProjectRepoPath())
+	if repo.RepoHash == "" && a.Identity == nil && strings.TrimSpace(a.Project) == "" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hash != "" {
-			w.Header().Set(HeaderRepoHash, hash)
+		if repo.RepoHash != "" {
+			w.Header().Set(HeaderRepoHash, repo.RepoHash)
+		}
+		if repo.RepoFullName != "" {
+			w.Header().Set(HeaderRepoFullName, repo.RepoFullName)
 		}
 		if projectID := a.logicalProjectID(); projectID != "" {
 			w.Header().Set(HeaderProjectID, projectID)
