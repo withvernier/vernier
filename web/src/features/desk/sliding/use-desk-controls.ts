@@ -276,10 +276,29 @@ export function useDeskControls(options: DeskControlOptions) {
     setCloseTargetCode(null);
   };
 
-  const handleSendReplyFor = (entity: StreamEntity, text: string, targetId?: number) => {
-    if (entity.inboxItem) onReplyInbox(entity.inboxItem, text, targetId);
-    else if (entity.taskItem) onReplyTask(entity.taskItem, text, targetId);
-    setComposerSheetId(null);
+  const handleSendReplyFor = (
+    entity: StreamEntity,
+    text: string,
+    targetId?: number,
+  ): boolean | Promise<boolean> => {
+    let outcome: unknown = false;
+    try {
+      if (entity.inboxItem) outcome = onReplyInbox(entity.inboxItem, text, targetId);
+      else if (entity.taskItem) outcome = onReplyTask(entity.taskItem, text, targetId);
+    } catch {
+      return false;
+    }
+    if (
+      (typeof outcome === "object" || typeof outcome === "function") &&
+      outcome !== null &&
+      typeof (outcome as { then?: unknown }).then === "function"
+    ) {
+      return Promise.resolve(outcome as PromiseLike<unknown>).then(
+        (ok) => (ok === true ? (setComposerSheetId(null), true) : false),
+        () => false,
+      );
+    }
+    return outcome === true ? (setComposerSheetId(null), true) : false;
   };
 
   return {

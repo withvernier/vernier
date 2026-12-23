@@ -1,6 +1,7 @@
 import { decisionKey } from "@/features/task-timeline/decision";
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { resolveCurrentActorSender, useCurrentUserSnapshot } from "@/api/desk/capabilities";
 import type { DiffFocusTarget, UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { loadReplyDrafts, saveReplyDrafts } from "@/lib/ergonomics";
 import { type StreamEntity } from "@/lib/stream-items";
@@ -223,6 +224,7 @@ function useScopedReplyTargets(projectKey: string) {
 function collectArrivedBodies(
   entities: StreamEntity[],
   prevMap: Map<string, Set<number>>,
+  currentActorSender?: string,
 ): Map<string, Set<string>> {
   const arrived = new Map<string, Set<string>>();
   for (const entity of entities) {
@@ -231,7 +233,14 @@ function collectArrivedBodies(
     for (const letter of entity.letters) {
       nextIds.add(letter.id);
       const body = letter.body.trim();
-      if (!prevIds || prevIds.has(letter.id) || !body) continue;
+      if (
+        !prevIds ||
+        prevIds.has(letter.id) ||
+        !body ||
+        !isOwnArrivedLetter(letter, currentActorSender)
+      ) {
+        continue;
+      }
       let set = arrived.get(entity.code);
       if (!set) {
         set = new Set();
@@ -244,25 +253,45 @@ function collectArrivedBodies(
   return arrived;
 }
 
+function isOwnArrivedLetter(
+  letter: StreamEntity["letters"][number],
+  currentActorSender?: string,
+): boolean {
+  if (letter.imported) return false;
+  if (letter.senderKind && letter.senderKind !== "human") return false;
+  const sender = (letter.sender ?? "").trim();
+  if (!sender) return false;
+  if (sender === "Вы" || sender === "You") return true;
+  const actor = (currentActorSender ?? "").trim();
+  return Boolean(actor) && sender === actor;
+}
+
 function useReconcileSentReplyDrafts(
   entities: StreamEntity[],
   projectKey: string,
   replyDrafts: Record<string, string>,
   setReplyDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>,
   clearReplyTargetsFor: (codes: string[]) => void,
+  currentActorSender?: string,
 ) {
   const draftsRef = React.useRef(replyDrafts);
   draftsRef.current = replyDrafts;
+  const currentActorSenderRef = React.useRef(currentActorSender);
+  currentActorSenderRef.current = currentActorSender;
   const prevLetterIdsRef = React.useRef<Map<string, Set<number>>>(new Map());
   const prevProjectKeyRef = React.useRef(projectKey);
 
-  // Clear a saved draft only after a genuinely new letter with the same text arrives.
+  // Clear a saved draft only after a genuinely new own letter with the same text arrives.
   React.useEffect(() => {
     if (prevProjectKeyRef.current !== projectKey) {
       prevProjectKeyRef.current = projectKey;
       prevLetterIdsRef.current.clear();
     }
-    const arrivedByCode = collectArrivedBodies(entities, prevLetterIdsRef.current);
+    const arrivedByCode = collectArrivedBodies(
+      entities,
+      prevLetterIdsRef.current,
+      currentActorSenderRef.current,
+    );
     if (arrivedByCode.size === 0) return;
 
     const matchedCodes = [...arrivedByCode.entries()]
@@ -295,6 +324,8 @@ export function useDeskDrafts({
   projectKey, entities,
 }: Pick<SlidingDeskProps, "projectKey" | "entities">) {
   const queryClient = useQueryClient();
+  const currentUser = useCurrentUserSnapshot();
+  const currentActorSender = currentUser ? resolveCurrentActorSender() : resolveCurrentActorSender();
   const { clearReplyTargetsFor, ...scopedTargets } = useScopedReplyTargets(projectKey);
   const [remarksSheetId, setRemarksSheetId] = React.useState<string | null>(null);
   const [approveConfirmTarget, setApproveConfirmTarget] = React.useState<{
@@ -304,7 +335,14 @@ export function useDeskDrafts({
   const [replyDrafts, setReplyDrafts] = React.useState<Record<string, string>>(() =>
     loadReplyDrafts(`desk-${projectKey}`),
   );
-  useReconcileSentReplyDrafts(entities, projectKey, replyDrafts, setReplyDrafts, clearReplyTargetsFor);
+  useReconcileSentReplyDrafts(
+    entities,
+    projectKey,
+    replyDrafts,
+    setReplyDrafts,
+    clearReplyTargetsFor,
+    currentActorSender,
+  );
   const [storedRemarks, setStoredRemarks] = React.useState<StoredRemarksMap>(() =>
     loadStoredRemarks(projectKey),
   );
