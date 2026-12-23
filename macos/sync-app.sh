@@ -98,6 +98,65 @@ check_prepared() {
   fi
 }
 
+build_swift_shell() (
+  local cache_dir="$MACOS_DIR/build" swift_sources swift_version sdk_path sdk_build processor bundle_id cache_key
+  local xcode_version=""
+  local archive="$cache_dir/sync-swift.tar" snapshot="$BUILD_DIR/swift-cache.tar" archive_tmp
+  local sources=() artifacts=(MacOS/Vernier)
+  swift_sources="$(list_swift_sources "$MACOS_DIR/Sources")"
+  if [[ -z "$swift_sources" ]]; then
+    echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
+    return 1
+  fi
+  while IFS= read -r src; do
+    sources+=("$src")
+  done <<< "$swift_sources"
+
+  swift_version="$(swiftc --version 2>&1)"
+  sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+  sdk_build="$(xcrun --sdk macosx --show-sdk-build-version)"
+  processor="$(xcrun --find appintentsmetadataprocessor 2>/dev/null || true)"
+  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$CONTENTS/Info.plist")"
+  if [[ -n "$processor" ]]; then
+    xcode_version="$(xcodebuild -version)"
+    artifacts+=(Resources/Metadata.appintents)
+  fi
+  cache_key="$(
+    {
+      printf '%s\n' "$SWIFT_TARGET" "$swift_version" "$sdk_path" "$sdk_build" "$processor" "$xcode_version" "$bundle_id" \
+        "${SDKROOT:-}" "${TOOLCHAINS:-}" "${DEVELOPER_DIR:-}" "${SWIFT_EXEC:-}"
+      shasum -a 256 "$SELF_SCRIPT" "$MACOS_DIR/scripts/extract-app-intents.sh" "${sources[@]}"
+    } | shasum -a 256 | awk '{print $1}'
+  )"
+
+  # Take a snapshot so the key and artifacts come from the same atomic publication.
+  if [[ -f "$archive" ]] && cp "$archive" "$snapshot" &&
+     [[ "$(tar -xOf "$snapshot" swift.sha256)" == "$cache_key" ]] &&
+     tar -xf "$snapshot" -C "$CONTENTS" "${artifacts[@]}" &&
+     [[ -x "$MACOS_BIN" && ( -z "$processor" || -s "$RESOURCES/Metadata.appintents/extract.actionsdata" ) ]]; then
+    echo "Swift shell and Shortcuts metadata inputs unchanged (skipping compilation)"
+    return 0
+  fi
+  rm -rf "$MACOS_BIN" "$RESOURCES/Metadata.appintents"
+
+  echo "Compiling the Swift shell and Shortcuts metadata..."
+  swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
+    -framework AppKit -framework WebKit -framework UserNotifications -framework Security -framework AuthenticationServices \
+    "${sources[@]}" -o "$MACOS_BIN"
+  bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${sources[@]}"
+
+  if ! archive_tmp="$(mkdir -p "$cache_dir" && mktemp "$cache_dir/.sync-swift.XXXXXXXX")"; then
+    echo "Warning: could not initialize the Swift build cache." >&2
+    return 0
+  fi
+  trap 'rm -f "$archive_tmp"' EXIT
+  printf '%s\n' "$cache_key" > "$BUILD_DIR/swift.sha256"
+  if ! tar -cf "$archive_tmp" -C "$BUILD_DIR" swift.sha256 -C "$CONTENTS" "${artifacts[@]}" ||
+     ! mv -f "$archive_tmp" "$archive"; then
+    echo "Warning: could not publish the Swift build cache." >&2
+  fi
+)
+
 apply_swap() {
   stop_bundle_processes "$APP_DST" "$WAIT_PID" "$WAIT_DESK_PID"
   # Both bundles are on the same volume. A failed exchange leaves the target untouched.
@@ -151,7 +210,7 @@ if [[ -d "$APP_DST/Contents/Resources/Metadata.appintents" ]] &&
   exit 1
 fi
 if [[ "$SKIP_BUILD" != "1" ]]; then
-  (cd "$ROOT_DIR" && make web-build build)
+  (cd "$ROOT_DIR" && make build)
 fi
 
 BUILD_DIR="$(mktemp -d "$PARENT/.vernier-sync.XXXXXXXX")"
@@ -179,19 +238,7 @@ if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
   cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/"
 fi
 
-echo "Compiling the Swift shell and Shortcuts metadata..."
-SWIFT_SOURCES=()
-while IFS= read -r src; do
-  [[ -n "$src" ]] && SWIFT_SOURCES+=("$src")
-done < <(list_swift_sources "$MACOS_DIR/Sources")
-if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
-  echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
-  exit 1
-fi
-swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
-  -framework AppKit -framework WebKit -framework UserNotifications -framework Security -framework AuthenticationServices \
-  "${SWIFT_SOURCES[@]}" -o "$MACOS_BIN"
-bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${SWIFT_SOURCES[@]}"
+build_swift_shell
 
 for binary in vrn-desk vrn vrn-agent; do
   rm -f "$HELPERS/$binary"

@@ -3,6 +3,9 @@ BUN ?= bun
 SQLC_VERSION ?= v1.29.0
 SQLC_FORCE ?= 0
 SQLC_STAMP := .vrn/sqlc.sha256
+WEB_STAMP := .vrn/web-build.sha256
+WEB_DIST := internal/desk/ui/dist
+WEB_INSTALL = ($(BUN) install --frozen-lockfile --backend=hardlink || $(BUN) install --frozen-lockfile)
 LINT_BASE ?= main
 VERSION ?= $(shell v="$$(git describe --tags --dirty 2>/dev/null || true)"; if printf '%s\n' "$$v" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$$'; then printf '%s' "$$v"; else sha="$$(git describe --always --dirty --exclude '*' 2>/dev/null || true)"; if [ -n "$$sha" ]; then printf '0.0.0-dev.%s' "$$sha"; else printf '0.0.0-dev'; fi; fi)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -20,9 +23,9 @@ include mk/test.mk
 
 build: web-build
 	mkdir -p bin
-	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/vrn ./cmd/vrn
-	$(GO) build -trimpath -o bin/vrn-agent ./cmd/vrn-agent
-	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/vrn-desk ./cmd/vrn-desk
+	$(GO) build -trimpath -o bin/ \
+		-ldflags="./cmd/vrn=$(LDFLAGS)" -ldflags="./cmd/vrn-desk=$(LDFLAGS)" \
+		./cmd/vrn ./cmd/vrn-agent ./cmd/vrn-desk
 
 dogfood: build
 	./bin/vrn setup --install-bin
@@ -65,10 +68,39 @@ generate-api:
 
 # A branch switch can leave node_modules/.bin present with an older dependency set.
 web-deps:
-	cd web && ($(BUN) install --frozen-lockfile --backend=hardlink || $(BUN) install --frozen-lockfile)
+	cd web && $(WEB_INSTALL)
 
-web-build: web-deps
-	cd web && $(BUN) run build
+# Serialize Vite's writes to the shared output directory across make invocations.
+web-build: SHELL := /bin/bash
+web-build:
+	@set -euo pipefail; \
+	mkdir -p .vrn; \
+	exec 9>>.vrn/web-build.lock; \
+	python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; \
+	hash=(shasum -a 256); \
+	if command -v sha256sum >/dev/null 2>&1; then hash=(sha256sum); fi; \
+	tree_hash() { \
+		local dir="$$1"; shift; \
+		(cd "$$dir" && find -L . "$$@" -type f -print0 | \
+			xargs -0 "$${hash[@]}" | LC_ALL=C sort | "$${hash[@]}" | awk '{print $$1}'); \
+	}; \
+	bun_version="$$( $(BUN) --version )"; \
+	node_version="$$(node --version 2>/dev/null || true)"; \
+	inputs="$$(tree_hash web \( -name node_modules -o -path ./dist \) -prune -o)"; \
+	input_hash="$$(printf '%s\n' "$$inputs" "$$bun_version" "$$node_version" "$${NODE_ENV:-}" | "$${hash[@]}" | awk '{print $$1}')"; \
+	if [[ -f "$(WEB_STAMP)" && -s "$(WEB_DIST)/index.html" && -s "$(WEB_DIST)/app.js" && \
+		-x web/node_modules/.bin/vite && -x web/node_modules/.bin/tsc ]]; then \
+		output_hash="$$(tree_hash "$(WEB_DIST)")"; \
+		if [[ "$$(cat "$(WEB_STAMP)")" == "$$input_hash $$output_hash" ]]; then \
+			echo "web-build: inputs and outputs unchanged (skipping)"; \
+			exit 0; \
+		fi; \
+	fi; \
+	rm -f "$(WEB_STAMP)"; \
+	(cd web && $(WEB_INSTALL) && $(BUN) run build); \
+	[[ -s "$(WEB_DIST)/index.html" && -s "$(WEB_DIST)/app.js" ]]; \
+	output_hash="$$(tree_hash "$(WEB_DIST)")"; \
+	printf '%s %s\n' "$$input_hash" "$$output_hash" > "$(WEB_STAMP)"
 
 macos-app: build
 	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
