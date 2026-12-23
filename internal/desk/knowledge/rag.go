@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"strconv"
 	"sync"
 
@@ -31,15 +34,17 @@ type RAGService struct {
 }
 
 type RAGReindexResponse struct {
-	IndexedDocs       int    `json:"indexed_docs"`
-	IndexedChunks     int    `json:"indexed_chunks"`
-	EmbeddedChunks    int    `json:"embedded_chunks"`
-	SkippedUnchanged  int    `json:"skipped_unchanged"`
-	SkippedTooLarge   int    `json:"skipped_too_large"`
-	SkippedExcluded   int    `json:"skipped_excluded"`
-	SkippedExtractor  int    `json:"skipped_extractor"`
-	SkippedPDFTimeout int    `json:"skipped_pdf_timeout"`
-	Mode              string `json:"mode"`
+	IndexedDocs        int    `json:"indexed_docs"`
+	IndexedChunks      int    `json:"indexed_chunks"`
+	EmbeddedChunks     int    `json:"embedded_chunks"`
+	EmbeddingError     string `json:"embedding_error,omitempty"`
+	SkippedEmbedChunks int    `json:"skipped_embed_chunks,omitempty"`
+	SkippedUnchanged   int    `json:"skipped_unchanged"`
+	SkippedTooLarge    int    `json:"skipped_too_large"`
+	SkippedExcluded    int    `json:"skipped_excluded"`
+	SkippedExtractor   int    `json:"skipped_extractor"`
+	SkippedPDFTimeout  int    `json:"skipped_pdf_timeout"`
+	Mode               string `json:"mode"`
 }
 
 // SetRAGEmbedder overrides the RAG dense embedder for this App instance.
@@ -87,7 +92,7 @@ func (st *RAGService) ReindexSource(ctx context.Context, src dbgen.RagListSource
 	if err := q.RagDeleteStaleDocuments(ctx, dbgen.RagDeleteStaleDocumentsParams{SourceKey: src.SourceKey, KeepRelPaths: keepPaths}); err != nil {
 		return err
 	}
-	if err := backfillRAGSourceEmbeddings(ctx, q, src.SourceKey, emb, embedAvail, stats); err != nil {
+	if err := backfillRAGSourceEmbeddings(ctx, st.db, src.SourceKey, emb, embedAvail, stats); err != nil {
 		return err
 	}
 	return q.RagTouchSourceIndexedAt(ctx, src.SourceKey)
@@ -155,37 +160,132 @@ func (st *RAGService) indexSingleRAGFile(ctx context.Context, src dbgen.RagListS
 	return nil
 }
 
-func backfillRAGSourceEmbeddings(ctx context.Context, q *dbgen.Queries, sourceKey string, emb rag.Embedder, embedAvail *bool, stats *RAGReindexResponse) error {
+const (
+	ragBackfillRowLimit   = 16
+	ragBackfillRetryRunes = 1200
+)
+
+type ragBackfillChunk struct {
+	ID        int64
+	EmbedText string
+}
+
+func listRAGBackfillChunks(ctx context.Context, db dbgen.DBTX, sourceKey, model string, afterID *int64) ([]ragBackfillChunk, error) {
+	// Page by ID so a skipped row stays pending without blocking later batches.
+	rows, err := db.Query(ctx, `
+		SELECT c.id, c.embed_text
+		FROM rag_chunks c
+		WHERE ($1::text = '' OR c.source_key = $1::text)
+		  AND (c.embedding IS NULL OR ($2::text <> '' AND c.embedding_model <> $2::text))
+		  AND ($3::bigint IS NULL OR c.id > $3::bigint)
+		ORDER BY c.id ASC
+		LIMIT $4::integer`, sourceKey, model, afterID, int32(ragBackfillRowLimit))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ragBackfillChunk, error) {
+		var chunk ragBackfillChunk
+		err := row.Scan(&chunk.ID, &chunk.EmbedText)
+		return chunk, err
+	})
+}
+
+func backfillRAGSourceEmbeddings(ctx context.Context, db dbgen.DBTX, sourceKey string, emb rag.Embedder, embedAvail *bool, stats *RAGReindexResponse) error {
 	if !*embedAvail || emb == nil {
 		return nil
 	}
+	q := dbgen.New(db)
 	model := emb.Model()
+	skipped := make(map[int64]struct{})
+	defer func() { stats.SkippedEmbedChunks += len(skipped) }()
+	var afterID *int64
 	for {
-		rows, err := q.RagListUnembeddedChunks(ctx, dbgen.RagListUnembeddedChunksParams{SourceKey: sourceKey, TargetModel: model, RowLimit: 64})
+		rows, err := listRAGBackfillChunks(ctx, db, sourceKey, model, afterID)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
+		afterID = &rows[len(rows)-1].ID
 		texts := make([]string, len(rows))
 		for i, row := range rows {
 			texts[i] = row.EmbedText
 		}
-		vecs, embErr := emb.Embed(ctx, texts)
-		if embErr != nil || len(vecs) != len(rows) {
-			*embedAvail = false
-			return nil
+		vecs, batchErr := embedRAGBackfillTexts(ctx, emb, texts)
+		if batchErr != nil {
+			stats.EmbeddingError = batchErr.Error()
+			slog.Warn("RAG embedding batch failed", "source_key", sourceKey, "model", model, "chunks", len(rows), "error", batchErr)
+			if ragBackfillShouldStop(ctx, emb, batchErr) {
+				*embedAvail = false
+				return nil
+			}
 		}
 		for i, row := range rows {
-			if len(vecs[i]) == 0 {
-				continue
+			var vec []float32
+			if batchErr == nil {
+				vec = vecs[i]
+			} else {
+				var chunkErr error
+				var stop bool
+				vec, chunkErr, stop = retryRAGBackfillChunk(ctx, emb, row.EmbedText)
+				if chunkErr != nil {
+					stats.EmbeddingError = chunkErr.Error()
+					slog.Warn("RAG chunk embedding failed", "source_key", sourceKey, "model", model, "chunk_id", row.ID, "error", chunkErr)
+					if stop {
+						*embedAvail = false
+						return nil
+					}
+					skipped[row.ID] = struct{}{}
+					continue
+				}
 			}
 			if err := q.RagUpdateChunkEmbedding(ctx, dbgen.RagUpdateChunkEmbeddingParams{
-				ID: row.ID, Embedding: rag.EncodeVector(vecs[i]), EmbeddingDim: int32(len(vecs[i])), EmbeddingModel: model,
+				ID: row.ID, Embedding: rag.EncodeVector(vec), EmbeddingDim: int32(len(vec)), EmbeddingModel: model,
 			}); err != nil {
 				return err
 			}
 			stats.EmbeddedChunks++
 		}
 	}
+}
+
+func embedRAGBackfillTexts(ctx context.Context, emb rag.Embedder, texts []string) ([][]float32, error) {
+	vecs, err := emb.Embed(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) != len(texts) {
+		return nil, fmt.Errorf("%w: got %d, want %d", rag.ErrEmbeddingCountMismatch, len(vecs), len(texts))
+	}
+	for i, vec := range vecs {
+		if len(vec) == 0 {
+			return nil, fmt.Errorf("rag: empty embedding at index %d", i)
+		}
+	}
+	return vecs, nil
+}
+
+func retryRAGBackfillChunk(ctx context.Context, emb rag.Embedder, chunk string) ([]float32, error, bool) {
+	vecs, err := embedRAGBackfillTexts(ctx, emb, []string{chunk})
+	if err == nil {
+		return vecs[0], nil, false
+	}
+	if ragBackfillShouldStop(ctx, emb, err) {
+		return nil, err, true
+	}
+	runes := []rune(chunk)
+	if len(runes) <= ragBackfillRetryRunes {
+		return nil, err, false
+	}
+	vecs, err = embedRAGBackfillTexts(ctx, emb, []string{string(runes[:ragBackfillRetryRunes])})
+	if err != nil {
+		return nil, err, ragBackfillShouldStop(ctx, emb, err)
+	}
+	return vecs[0], nil, false
+}
+
+func ragBackfillShouldStop(ctx context.Context, emb rag.Embedder, err error) bool {
+	var netErr *net.OpError
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, rag.ErrLlamaStartup) ||
+		(errors.As(err, &netErr) && netErr.Op == "dial") || !emb.Available(ctx)
 }
 
 func (st *RAGService) SearchDense(ctx context.Context, query, sourceKey string, authority, candLimit int, metaByChunk map[string]RAGChunkMeta) (string, []rag.SearchHit) {

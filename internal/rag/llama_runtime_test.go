@@ -276,7 +276,9 @@ func TestLlamaManagedEmbedderLazyReuseIdleUnloadAndRestart(t *testing.T) {
 		t.Fatalf("expected warm process reuse (pid %d), got pid %d", st1.PID, st2.PID)
 	}
 	lines := readHelperLogLines(t, logPath)
-	if len(lines) != 1 || !strings.Contains(lines[0], "--embeddings") || !strings.Contains(lines[0], "--pooling mean") || !strings.Contains(lines[0], "--host 127.0.0.1") || !strings.Contains(lines[0], "--n-gpu-layers 99") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "--embeddings --pooling mean") ||
+		!strings.Contains(lines[0], "--host 127.0.0.1") || !strings.Contains(lines[0], "--n-gpu-layers 99") ||
+		!strings.Contains(lines[0], "--ctx-size 8192 --batch-size 4096 --ubatch-size 4096") {
 		t.Fatalf("unexpected spawn log: %v", lines)
 	}
 
@@ -320,6 +322,10 @@ func TestLlamaManagedRerankerLazyStartAndClose(t *testing.T) {
 		IdleTTL:               5 * time.Second,
 		DisableAuthorityBoost: true,
 		StrictErrors:          true,
+		CtxSize:               4096,
+		BatchSize:             2048,
+		UBatchSize:            1024,
+		ExtraArgs:             []string{"--ctx-size", "8192", "--batch-size", "4096", "--ubatch-size", "2048"},
 		Env:                   []string{"GO_WANT_LLAMA_HELPER=1", "LLAMA_HELPER_LOG=" + logPath},
 	})
 	defer rr.Close()
@@ -341,8 +347,8 @@ func TestLlamaManagedRerankerLazyStartAndClose(t *testing.T) {
 		t.Fatalf("expected running reranker process, got %+v", rr.Status())
 	}
 	lines := readHelperLogLines(t, logPath)
-	if len(lines) != 1 || !strings.Contains(lines[0], "--reranking") {
-		t.Fatalf("expected --reranking arg, got %v", lines)
+	if len(lines) != 1 || !strings.HasSuffix(lines[0], "--ctx-size 4096 --batch-size 2048 --ubatch-size 1024 --reranking --ctx-size 8192 --batch-size 4096 --ubatch-size 2048") {
+		t.Fatalf("expected reranking context and batch arguments followed by overrides, got %v", lines)
 	}
 	if err := rr.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
@@ -366,7 +372,7 @@ func TestLlamaRuntimeCrashAndTimeoutDegradeCleanly(t *testing.T) {
 		Env:            []string{"GO_WANT_LLAMA_HELPER=1", "LLAMA_HELPER_MODE=crash"},
 	})
 	defer crashEmb.Close()
-	if _, err := crashEmb.Embed(context.Background(), []string{"x"}); err == nil || !strings.Contains(err.Error(), "bad gguf") {
+	if _, err := crashEmb.Embed(context.Background(), []string{"x"}); !errors.Is(err, ErrLlamaStartup) || !strings.Contains(err.Error(), "bad gguf") {
 		t.Fatalf("expected startup crash error with stderr detail, got %v", err)
 	}
 	if st := crashEmb.Status(); st.Running || st.LastError == "" {
