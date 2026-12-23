@@ -89,3 +89,38 @@ var passthroughCommandHelp = map[string]string{
   -impact R1         Часть, затронутая обновлением плана
   -replace           Заменить существующий план новой редакцией`,
 }
+
+var passthroughCommandHelpEN = map[string]string{
+	"proposal": `Usage:
+  vrn agent proposal -rev N -title TEXT -body TEXT [-row TEXT [-path PATH ...] [-check SCENARIO ...] ...]
+
+Creates a new proposal. When -row/-path/-check are provided, appends a vrn-plan draft block to the body for separate approval.
+
+Flags:
+  -rev N             Current snapshot revision from brief (required)
+  -title TEXT        Proposal title (required)
+  -body TEXT         Proposal body text or "-" to read from stdin (required)
+  -row TEXT          Description of a proposed plan part (repeatable)
+  -path PATH         Allowed relative write path for the current part (repeatable, after -row)
+  -check SCENARIO    Required verification scenario for the current part (repeatable, after -row)`,
+
+	"plan": `Usage:
+  vrn agent plan VRN-N -rev N -row TEXT [flags]
+
+Proposes or replaces a task plan (A2).
+
+Flags:
+  -rev N             Current snapshot revision from brief/show (required)
+  -row TEXT          Plan part description (repeatable for R1, R2, ...)
+  -path PATH         Allowed write path for the current part (repeatable;
+                     broad directories ending with "/" return warnings)
+  -source ID         Source letter identifier (defaults to the task source)
+  -depends REF       Part dependency (for example R1 or VRN-M:R1)
+  -input VRN-M:R1    Input artifact from another task part
+  -check SCENARIO    Verification scenario for the part
+  -change SLUG       OpenSpec change name (openspec/changes/<SLUG>)
+  -draft DIR         External OpenSpec draft directory outside the working tree
+  -spec FILE.md      Path to a specification file
+  -impact R1         Part affected by the plan update
+  -replace           Replace the existing plan with a new revision`,
+}

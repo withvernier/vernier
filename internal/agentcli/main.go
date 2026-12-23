@@ -61,7 +61,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
-	loc := ResolveCLILocale(ExtractLangFlag(args))
+	loc := ResolveCLILocale(ExtractLeadingLangFlag(args))
 	if cmd, rest, pretty := splitCommandFlagsAndArgs(args); cmd != "" {
 		if operatorOnlyCommands[cmd] {
 			return errors.New(i18n.T(loc, "cli.error.operator_only", "cmd", cmd))
@@ -110,13 +110,16 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if err != nil {
 		if cmd := firstCommandToken(args); cmd != "" {
 			if _, ok := deskclient.SubcommandUsage[cmd]; ok {
-				return deskclient.SubcommandUsageError(cmd, err.Error())
+				return subcommandUsageErrorLocalized(loc, cmd, err.Error())
 			}
 			if suggestion := SuggestCommand(cmd, publicAgentCommands); suggestion != "" {
 				return fmt.Errorf("%w; %s", err, i18n.T(loc, "cli.error.did_you_mean", "suggestion", suggestion))
 			}
 		}
 		return err
+	}
+	if isKongFlagExplicit(kctx, "lang") {
+		loc = ResolveCLILocale(cli.Lang)
 	}
 	if cli.Port < 1 || cli.Port > 65535 {
 		return errors.New(usage)
@@ -132,5 +135,5 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		pretty: cli.Pretty,
 		client: c,
 	}
-	return kctx.Run(rc, rc.deskCtx())
+	return relocalizeUsageErrorLabel(kctx.Run(rc, rc.deskCtx()), loc)
 }

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/alecthomas/kong"
 
 	"vernier/internal/agentcli"
 	"vernier/internal/i18n"
@@ -36,6 +39,148 @@ func printOperatorHelpLocalized(out io.Writer, loc i18n.Locale, cmd string) erro
 	}
 	_, err := fmt.Fprintln(out, i18n.T(loc, key))
 	return err
+}
+
+func localizedRootKongHelp(loc i18n.Locale) kong.HelpPrinter {
+	return func(options kong.HelpOptions, ctx *kong.Context) error {
+		var buf bytes.Buffer
+		origOut := ctx.Stdout
+		ctx.Stdout = &buf
+		err := kong.DefaultHelpPrinter(options, ctx)
+		ctx.Stdout = origOut
+		if err != nil {
+			return err
+		}
+		text := buf.String()
+		if label := i18n.T(loc, "cli.usage.label"); label != "" && label != "Usage" && strings.HasPrefix(text, "Usage:") {
+			text = label + ":" + strings.TrimPrefix(text, "Usage:")
+		}
+		_, err = io.WriteString(origOut, text)
+		return err
+	}
+}
+
+func splitRootCommandAndArgs(args []string) (cmd string, rest []string, leadingMeta bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return "", nil, leadingMeta
+		}
+		if arg == "-h" || arg == "--help" || arg == "-V" || arg == "-version" || arg == "--version" {
+			leadingMeta = true
+			continue
+		}
+		if _, hasEq, ok := isRootValueFlag(arg); ok {
+			if !hasEq {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg, args[i+1:], leadingMeta
+	}
+	return "", nil, leadingMeta
+}
+
+func structuredSubcommandFlagSpecs(subcmd string) (valueFlags, boolFlags map[string]bool, ok bool) {
+	valueFlags = map[string]bool{
+		"port": true, "lang": true, "server": true, "project": true, "token": true, "ca-cert": true, "profile": true,
+	}
+	boolFlags = map[string]bool{}
+	switch subcmd {
+	case "setup":
+		boolFlags = map[string]bool{"dry-run": true, "force": true, "install-bin": true, "diff": true}
+	case "close":
+		valueFlags["status"], valueFlags["by"], valueFlags["reason"] = true, true, true
+	case "status", "version", "i18n", "login", "logout":
+		boolFlags = map[string]bool{"json": true}
+	case "open":
+		boolFlags = map[string]bool{"print": true}
+	case "demo":
+		boolFlags = map[string]bool{"open": true, "reset": true}
+		valueFlags["data"], valueFlags["pg-mode"], valueFlags["ui-dir"] = true, true, true
+	case "mcp", "completion":
+	default:
+		return nil, nil, false
+	}
+	return valueFlags, boolFlags, true
+}
+
+func extractRootLangFlag(args []string) string {
+	lang := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return lang
+		}
+		if val, consumed, matched := parseLangFlagToken(args, i); matched {
+			lang = val
+			i += consumed
+			continue
+		}
+		if _, hasEq, ok := isRootValueFlag(arg); ok {
+			if !hasEq {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		valueFlags, _, isStructured := structuredSubcommandFlagSpecs(arg)
+		if !isStructured {
+			return lang
+		}
+		if subLang, found := extractStructuredSubcommandLang(args[i+1:], valueFlags); found {
+			return subLang
+		}
+		return lang
+	}
+	return lang
+}
+
+func extractStructuredSubcommandLang(args []string, valueFlags map[string]bool) (string, bool) {
+	lang := ""
+	found := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return lang, found
+		}
+		if val, consumed, matched := parseLangFlagToken(args, i); matched {
+			lang, found = val, true
+			i += consumed
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		name, _, hasEq := strings.Cut(trimmed, "=")
+		if valueFlags[name] && !hasEq {
+			i++
+		}
+	}
+	return lang, found
+}
+
+func parseLangFlagToken(args []string, idx int) (val string, consumed int, matched bool) {
+	arg := args[idx]
+	if arg == "-lang" || arg == "--lang" {
+		if idx+1 < len(args) {
+			return args[idx+1], 1, true
+		}
+		return "", 0, true
+	}
+	if v, ok := strings.CutPrefix(arg, "-lang="); ok {
+		return v, 0, true
+	}
+	if v, ok := strings.CutPrefix(arg, "--lang="); ok {
+		return v, 0, true
+	}
+	return "", 0, false
 }
 
 type CompletionCmd struct {

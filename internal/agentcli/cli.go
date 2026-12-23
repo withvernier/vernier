@@ -190,6 +190,56 @@ func NormalizeLegacyFlags(args []string) []string {
 	return normalizeLegacyFlags(args)
 }
 
+// ExtractLeadingLangFlag scans leading CLI flags before the first command token or "--"
+// and returns the explicit -lang / --lang value, skipping values of all global value flags.
+func ExtractLeadingLangFlag(args []string) string {
+	lang, _ := scanLeadingLangFlag(args)
+	return lang
+}
+
+// HasLeadingLangFlag reports whether args explicitly sets -lang / --lang before the first command token or "--".
+func HasLeadingLangFlag(args []string) bool {
+	_, found := scanLeadingLangFlag(args)
+	return found
+}
+
+func scanLeadingLangFlag(args []string) (value string, found bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return value, found
+		}
+		if arg == "-lang" || arg == "--lang" {
+			found = true
+			if i+1 < len(args) {
+				value = args[i+1]
+				i++
+			} else {
+				value = ""
+			}
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "-lang="); ok {
+			value, found = val, true
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "--lang="); ok {
+			value, found = val, true
+			continue
+		}
+		if takesNext, matched := matchGlobalValueFlag(arg); matched {
+			if takesNext {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return value, found
+		}
+	}
+	return value, found
+}
+
 var legacyBoolFlags = map[string]bool{
 	"abort":            true,
 	"accept":           true,
@@ -208,6 +258,8 @@ var legacyBoolFlags = map[string]bool{
 	"include-baseline": true,
 	"local-only":       true,
 	"materials":        true,
+	"mutate":           true,
+	"no-push":          true,
 	"offer":            true,
 	"offline":          true,
 	"pass":             true,
