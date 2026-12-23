@@ -36,10 +36,11 @@ type reqBlock struct {
 }
 
 type parsedBaselineSpec struct {
-	heading  string
-	preamble string
-	reqs     []reqBlock
-	byKey    map[string]reqBlock
+	heading    string
+	preamble   string
+	reqs       []reqBlock
+	byKey      map[string]reqBlock
+	duplicates []string
 }
 
 type fenceTracker struct {
@@ -107,7 +108,7 @@ func isSafeCapabilityName(capName string) bool {
 }
 
 func normalizeReqKey(name string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(name)), " "))
+	return strings.TrimSpace(name)
 }
 
 func normalizeSpecBlock(s string) string {
@@ -144,6 +145,7 @@ func MergeBaselineSpec3Way(base, ours, theirs, capName string) (MergeSpecResult,
 	theirsDoc := parseBaselineSpecDoc(theirs)
 
 	var conflicts []string
+	conflicts = appendDuplicateConflicts(conflicts, baseDoc.duplicates, oursDoc.duplicates, theirsDoc.duplicates)
 	mergedHeading, ok := mergeThreeWayText(baseDoc.heading, oursDoc.heading, theirsDoc.heading)
 	if !ok {
 		conflicts = append(conflicts, "heading")
@@ -314,22 +316,39 @@ func parseBaselineSpecDoc(content string) parsedBaselineSpec {
 	hasHeading := false
 	var preambleLines []string
 	var reqs []reqBlock
+	var duplicates []string
 	if strings.TrimSpace(content) != "" {
-		applySpecSections(&heading, &hasHeading, &preambleLines, &reqs, content, true)
+		applySpecSections(&heading, &hasHeading, &preambleLines, &reqs, &duplicates, content, true)
 	}
 	byKey := make(map[string]reqBlock, len(reqs))
 	for _, r := range reqs {
 		byKey[r.Key] = r
 	}
 	return parsedBaselineSpec{
-		heading:  strings.TrimSpace(heading),
-		preamble: normalizeSpecBlock(strings.Join(preambleLines, "\n")),
-		reqs:     reqs,
-		byKey:    byKey,
+		heading:    strings.TrimSpace(heading),
+		preamble:   normalizeSpecBlock(strings.Join(preambleLines, "\n")),
+		reqs:       reqs,
+		byKey:      byKey,
+		duplicates: duplicates,
 	}
 }
 
-func applySpecSections(heading *string, hasHeading *bool, preamble *[]string, reqs *[]reqBlock, content string, capturePreamble bool) {
+func appendDuplicateConflicts(conflicts []string, lists ...[]string) []string {
+	seen := make(map[string]bool)
+	for _, list := range lists {
+		for _, title := range list {
+			key := normalizeReqKey(title)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			conflicts = append(conflicts, "duplicate requirement: "+title)
+		}
+	}
+	return conflicts
+}
+
+func applySpecSections(heading *string, hasHeading *bool, preamble *[]string, reqs *[]reqBlock, duplicates *[]string, content string, capturePreamble bool) {
 	if strings.TrimSpace(content) == "" {
 		return
 	}
@@ -345,7 +364,7 @@ func applySpecSections(heading *string, hasHeading *bool, preamble *[]string, re
 		if curName == "" {
 			return
 		}
-		upsertReqBlock(reqs, mode, curName, strings.TrimSpace(strings.Join(curLines, "\n")))
+		upsertReqBlock(reqs, duplicates, mode, curName, strings.TrimSpace(strings.Join(curLines, "\n")))
 		curName = ""
 		curLines = nil
 	}
@@ -417,7 +436,7 @@ func deltaHeadingMode(trimmed string) string {
 	}
 }
 
-func upsertReqBlock(reqs *[]reqBlock, mode, title, body string) {
+func upsertReqBlock(reqs *[]reqBlock, duplicates *[]string, mode, title, body string) {
 	key := normalizeReqKey(title)
 	idx := -1
 	for i, r := range *reqs {
@@ -434,6 +453,12 @@ func upsertReqBlock(reqs *[]reqBlock, mode, title, body string) {
 	}
 	block := reqBlock{Key: key, Title: title, Body: body}
 	if idx >= 0 {
+		if mode == "ADD" {
+			if duplicates != nil {
+				*duplicates = append(*duplicates, title)
+			}
+			return
+		}
 		(*reqs)[idx] = block
 		return
 	}

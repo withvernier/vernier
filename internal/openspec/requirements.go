@@ -26,7 +26,7 @@ type reqParser struct {
 	normative bool
 	when      bool
 	then      bool
-	fence     string
+	fence     fenceTracker
 	seen      map[string]bool
 }
 
@@ -43,7 +43,7 @@ func requirements(f File, delta bool, root *os.Root) ([]Requirement, error) {
 			return nil, err
 		}
 	}
-	if p.fence != "" || len(p.out) == 0 {
+	if p.fence.inFence || len(p.out) == 0 {
 		return nil, p.fail("нет требований или не закрыт блок кода")
 	}
 	if err := p.finish(); err != nil {
@@ -71,7 +71,7 @@ func (p *reqParser) finish() error {
 
 func (p *reqParser) parseLine(line string) error {
 	s := strings.TrimSpace(line)
-	if p.handleFence(s) {
+	if p.fence.step(s) {
 		return nil
 	}
 	switch {
@@ -87,20 +87,6 @@ func (p *reqParser) parseLine(line string) error {
 		p.handleRequirementLine(s)
 	}
 	return nil
-}
-
-func (p *reqParser) handleFence(s string) bool {
-	if p.fence != "" {
-		if strings.HasPrefix(s, p.fence) {
-			p.fence = ""
-		}
-		return true
-	}
-	if strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
-		p.fence = s[:3]
-		return true
-	}
-	return false
 }
 
 func (p *reqParser) handleSectionHeading(s string) error {
