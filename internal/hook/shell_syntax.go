@@ -10,9 +10,24 @@ import (
 type shConv struct {
 	src        string
 	procWrites []Redirection
+	scope      *shellScopeBuilder
+}
+
+func (p *shConv) recordScope() {
+	if p.scope != nil {
+		p.scope.record()
+	}
 }
 
 func (p *shConv) stmts(list []*syntax.Stmt, depth int) ([]ShellCommand, error) {
+	if p.scope != nil {
+		p.scope.enter()
+		defer p.scope.exit()
+	}
+	return p.stmtsInSameScope(list, depth)
+}
+
+func (p *shConv) stmtsInSameScope(list []*syntax.Stmt, depth int) ([]ShellCommand, error) {
 	if depth > maxShellDepth {
 		return nil, depthErr()
 	}
@@ -137,15 +152,29 @@ func (p *shConv) call(call *syntax.CallExpr, redirs []*syntax.Redirect, depth in
 		Redirections: nilRedirs(rd),
 		HasSubshell:  len(subs) > 0,
 	}
+	p.recordScope()
 	return append(subs, cmd), nil
 }
 
 func (p *shConv) binary(bin *syntax.BinaryCmd, redirs []*syntax.Redirect, depth int) ([]ShellCommand, error) {
+	isPipe := p.scope != nil && (bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll)
+	if isPipe {
+		p.scope.enter()
+	}
 	left, err := p.stmt(bin.X, depth)
+	if isPipe {
+		p.scope.exit()
+	}
 	if err != nil {
 		return nil, err
 	}
+	if isPipe {
+		p.scope.enter()
+	}
 	right, err := p.stmt(bin.Y, depth)
+	if isPipe {
+		p.scope.exit()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +185,22 @@ func (p *shConv) nested(list []*syntax.Stmt, redirs []*syntax.Redirect, depth in
 	if depth+1 > maxShellDepth {
 		return nil, depthErr()
 	}
-	inner, err := p.stmts(list, depth+1)
+	if subshell && p.scope != nil {
+		p.scope.enter()
+		inner, err := p.stmtsInSameScope(list, depth+1)
+		p.scope.exit()
+		if err != nil {
+			return nil, err
+		}
+		if len(inner) == 0 {
+			return nil, fmt.Errorf("empty subshell")
+		}
+		for i := range inner {
+			inner[i].HasSubshell = true
+		}
+		return p.attachSubshellRedirs(inner, redirs, depth)
+	}
+	inner, err := p.stmtsInSameScope(list, depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +213,41 @@ func (p *shConv) nested(list []*syntax.Stmt, redirs []*syntax.Redirect, depth in
 		}
 	}
 	return p.attach(inner, redirs, depth)
+}
+
+func (p *shConv) attachSubshellRedirs(inner []ShellCommand, redirs []*syntax.Redirect, depth int) ([]ShellCommand, error) {
+	extra, subs, err := p.redirects(redirs, depth)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.procWrites) > 0 {
+		extra = append(extra, p.procWrites...)
+		p.procWrites = nil
+	}
+	if len(subs) > 0 {
+		p.scope.swapTail(len(inner), len(subs))
+		inner[len(inner)-1].HasSubshell = true
+	}
+	out := append(subs, inner...)
+	if hasWriteRedirection(extra) {
+		p.recordScope()
+		out = append(out, ShellCommand{Redirections: nilRedirs(extra)})
+		return out, nil
+	}
+	if len(extra) > 0 {
+		last := &out[len(out)-1]
+		last.Redirections = append(last.Redirections, extra...)
+	}
+	return out, nil
+}
+
+func hasWriteRedirection(redirs []Redirection) bool {
+	for _, r := range redirs {
+		if r.Writes {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *shConv) timeClause(clause *syntax.TimeClause, redirs []*syntax.Redirect, depth int) ([]ShellCommand, error) {
@@ -186,6 +265,7 @@ func (p *shConv) timeClause(clause *syntax.TimeClause, redirs []*syntax.Redirect
 	}
 	if len(inner) == 0 {
 		inner = []ShellCommand{{Args: prefix}}
+		p.recordScope()
 	} else {
 		inner[0].Args = append(prefix, inner[0].Args...)
 	}
@@ -195,11 +275,11 @@ func (p *shConv) timeClause(clause *syntax.TimeClause, redirs []*syntax.Redirect
 func (p *shConv) ifClause(clause *syntax.IfClause, redirs []*syntax.Redirect, depth int) ([]ShellCommand, error) {
 	var out []ShellCommand
 	for cur := clause; cur != nil; cur = cur.Else {
-		cond, err := p.stmts(cur.Cond, depth)
+		cond, err := p.stmtsInSameScope(cur.Cond, depth)
 		if err != nil {
 			return nil, err
 		}
-		body, err := p.stmts(cur.Then, depth)
+		body, err := p.stmtsInSameScope(cur.Then, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -210,11 +290,11 @@ func (p *shConv) ifClause(clause *syntax.IfClause, redirs []*syntax.Redirect, de
 }
 
 func (p *shConv) whileClause(clause *syntax.WhileClause, redirs []*syntax.Redirect, depth int) ([]ShellCommand, error) {
-	cond, err := p.stmts(clause.Cond, depth)
+	cond, err := p.stmtsInSameScope(clause.Cond, depth)
 	if err != nil {
 		return nil, err
 	}
-	body, err := p.stmts(clause.Do, depth)
+	body, err := p.stmtsInSameScope(clause.Do, depth)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +325,7 @@ func (p *shConv) forClause(clause *syntax.ForClause, redirs []*syntax.Redirect, 
 			subs = append(subs, nested...)
 		}
 	}
-	body, err := p.stmts(clause.Do, depth)
+	body, err := p.stmtsInSameScope(clause.Do, depth)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +353,7 @@ func (p *shConv) caseClause(clause *syntax.CaseClause, redirs []*syntax.Redirect
 			}
 			out = append(out, nested...)
 		}
-		body, err := p.stmts(item.Stmts, depth)
+		body, err := p.stmtsInSameScope(item.Stmts, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -300,6 +380,7 @@ func (p *shConv) decl(clause *syntax.DeclClause, redirs []*syntax.Redirect, dept
 		}
 	}
 	cmd := ShellCommand{Args: args, HasSubshell: len(subs) > 0}
+	p.recordScope()
 	return p.attach(append(subs, cmd), redirs, depth)
 }
 
@@ -321,6 +402,7 @@ func (p *shConv) testClause(clause *syntax.TestClause, redirs []*syntax.Redirect
 	}
 	args = append(args, "]]")
 	cmd := ShellCommand{Args: args, HasSubshell: len(subs) > 0}
+	p.recordScope()
 	return p.attach(append(subs, cmd), redirs, depth)
 }
 
@@ -346,6 +428,7 @@ func (p *shConv) arithmCmd(cmd *syntax.ArithmCmd, redirs []*syntax.Redirect, dep
 	}
 	text := p.slice(cmd)
 	shell := ShellCommand{Args: []string{text}, HasSubshell: len(subs) > 0}
+	p.recordScope()
 	return p.attach(append(subs, shell), redirs, depth)
 }
 
@@ -363,6 +446,7 @@ func (p *shConv) letClause(clause *syntax.LetClause, redirs []*syntax.Redirect, 
 		}
 	}
 	cmd := ShellCommand{Args: args, HasSubshell: len(subs) > 0}
+	p.recordScope()
 	return p.attach(append(subs, cmd), redirs, depth)
 }
 
@@ -380,6 +464,7 @@ func (p *shConv) attach(cmds []ShellCommand, redirs []*syntax.Redirect, depth in
 			return nil, nil
 		}
 		cmds = []ShellCommand{{Redirections: nilRedirs(extra), HasSubshell: len(subs) > 0}}
+		p.recordScope()
 		return append(subs, cmds...), nil
 	}
 	if len(extra) > 0 {
@@ -388,6 +473,9 @@ func (p *shConv) attach(cmds []ShellCommand, redirs []*syntax.Redirect, depth in
 	}
 	if len(subs) > 0 {
 		cmds[len(cmds)-1].HasSubshell = true
+		if p.scope != nil {
+			p.scope.swapTail(len(cmds), len(subs))
+		}
 	}
 	return append(subs, cmds...), nil
 }
