@@ -1,6 +1,7 @@
 package langast
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/fs"
 	"path"
@@ -14,7 +15,7 @@ type tsPackage struct {
 	dir                                                                   string
 	Name                                                                  string
 	Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]string
-	Imports                                                               map[string]any
+	Imports                                                               map[string]json.RawMessage
 	Exports                                                               json.RawMessage
 	Workspaces                                                            json.RawMessage
 }
@@ -112,7 +113,8 @@ func (r *TSResolver) resolvePackage(dir, spec string) TSResolution {
 		dir = path.Dir(dir)
 	}
 	if strings.HasPrefix(spec, "#") {
-		return r.packageTarget(owner, owner.Imports, spec, false)
+		pattern, star := tsPattern(owner.Imports, spec)
+		return r.packageTarget(owner, owner.Imports[pattern], star, false)
 	}
 	name, sub, _ := strings.Cut(spec, "/")
 	if strings.HasPrefix(name, "@") {
@@ -140,40 +142,61 @@ func (r *TSResolver) resolvePackage(dir, spec string) TSResolution {
 		}
 		return r.resolvePath(path.Join(pkg.dir, sub))
 	}
-	var target any
-	if json.Unmarshal(pkg.Exports, &target) != nil {
-		return TSResolution{}
-	}
 	key := "."
 	if sub != "" {
 		key = "./" + sub
 	}
-	return r.packageTarget(pkg, target, key, true)
+	target, star := tsExportTarget(pkg.Exports, key)
+	return r.packageTarget(pkg, target, star, true)
 }
 
-func (r *TSResolver) packageTarget(pkg *tsPackage, target any, key string, export bool) TSResolution {
-	star := ""
-	if rules, ok := target.(map[string]any); ok {
-		pattern, match := tsPattern(rules, key)
-		if pattern != "" {
-			target, star = rules[pattern], match
-		} else if key != "." {
-			return TSResolution{}
-		}
-	} else if key != "." {
-		return TSResolution{}
-	}
-	if conditions, ok := target.(map[string]any); ok {
-		var exists bool
-		if target, exists = conditions["import"]; !exists {
-			target = conditions["default"]
+func tsExportTarget(target json.RawMessage, key string) (json.RawMessage, string) {
+	var rules map[string]json.RawMessage
+	if json.Unmarshal(target, &rules) == nil {
+		if pattern, star := tsPattern(rules, key); pattern != "" {
+			return rules[pattern], star
 		}
 	}
-	raw, ok := target.(string)
-	if !ok || !strings.HasPrefix(raw, "./") {
+	if key == "." {
+		return target, ""
+	}
+	return nil, ""
+}
+
+func tsImportCondition(target json.RawMessage) json.RawMessage {
+	target = bytes.TrimSpace(target)
+	if len(target) == 0 || target[0] != '{' {
+		return target
+	}
+	// Condition priority follows the order of the JSON properties.
+	dec := json.NewDecoder(bytes.NewReader(target))
+	if _, err := dec.Token(); err != nil {
+		return nil
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil
+		}
+		if key == "import" || key == "default" {
+			if match := tsImportCondition(value); match != nil {
+				return match
+			}
+		}
+	}
+	return nil
+}
+
+func (r *TSResolver) packageTarget(pkg *tsPackage, target json.RawMessage, star string, export bool) TSResolution {
+	var raw string
+	if json.Unmarshal(tsImportCondition(target), &raw) != nil || !strings.HasPrefix(raw, "./") {
 		return TSResolution{}
 	}
-	rel := strings.Replace(strings.TrimPrefix(raw, "./"), "*", star, 1)
+	rel := strings.ReplaceAll(strings.TrimPrefix(raw, "./"), "*", star)
 	if !fs.ValidPath(rel) || strings.Contains(rel, "*") {
 		return TSResolution{}
 	}

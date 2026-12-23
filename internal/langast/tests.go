@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
@@ -32,7 +33,7 @@ func HasTest(filePath string, src []byte, testName string) (bool, error) {
 	tests := make(map[string]struct{})
 	switch lang {
 	case LangTS, LangTSX, LangJS, LangJSX:
-		collectTSTests(tree.RootNode(), grammar, src, tests)
+		collectTSTests(tree.RootNode(), grammar, src, tsTestScope{}, tests)
 	case LangJava:
 		collectJavaTests(tree.RootNode(), grammar, src, "", false, tests)
 	case LangKotlin:
@@ -68,8 +69,22 @@ func isGoTestSignature(file *ast.File, fn *ast.FuncDecl) bool {
 	if !ok || unicode.IsLower(first) || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results.NumFields() != 0 || fn.Type.Params.NumFields() != 1 {
 		return false
 	}
-	ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
+	ptr, ok := ast.Unparen(fn.Type.Params.List[0].Type).(*ast.StarExpr)
 	if !ok {
+		return false
+	}
+	var qualifier string
+	switch typ := ast.Unparen(ptr.X).(type) {
+	case *ast.Ident:
+		if typ.Name == "T" {
+			qualifier = "."
+		}
+	case *ast.SelectorExpr:
+		if id, ok := typ.X.(*ast.Ident); ok && typ.Sel.Name == "T" {
+			qualifier = id.Name
+		}
+	}
+	if qualifier == "" || qualifier == "_" {
 		return false
 	}
 	for _, imp := range file.Imports {
@@ -81,77 +96,155 @@ func isGoTestSignature(file *ast.File, fn *ast.FuncDecl) bool {
 		if imp.Name != nil {
 			alias = imp.Name.Name
 		}
-		if alias == "." {
-			id, ok := ptr.X.(*ast.Ident)
-			return ok && id.Name == "T"
-		}
-		if sel, ok := ptr.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "T" {
-			id, ok := sel.X.(*ast.Ident)
-			return ok && alias != "_" && id.Name == alias
+		if alias == qualifier {
+			return true
 		}
 	}
 	return false
 }
 
-func collectTSTests(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, out map[string]struct{}) {
-	if node == nil {
-		return
-	}
+type tsTestScope struct {
+	localTest, localIt bool
+}
+
+func collectTSTests(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, scope tsTestScope, out map[string]struct{}) {
+	eachTSLocalFunction(node, lang, func(id *gotreesitter.Node) {
+		switch id.Text(src) {
+		case "test":
+			scope.localTest = true
+		case "it":
+			scope.localIt = true
+		}
+	})
 	if node.Type(lang) == "call_expression" {
-		fnNode := node.ChildByFieldName("function", lang)
-		argsNode := node.ChildByFieldName("arguments", lang)
-		if fnNode != nil && argsNode != nil && isActiveTSTestCallee(strings.TrimSpace(fnNode.Text(src))) {
-			if argsNode.NamedChildCount() >= 2 {
-				if title, ok := unquoteJSString(argsNode.NamedChild(0), lang, src); ok && title != "" {
-					out[title] = struct{}{}
-				}
+		fn := node.ChildByFieldName("function", lang)
+		switch scope.callee(fn, lang, src) {
+		case "describe.skip", "xdescribe", "suite.skip", "test.describe.skip", "test.skip", "it.skip", "xtest", "xit",
+			"describe.concurrent.skip", "describe.skip.concurrent", "test.concurrent.skip", "it.concurrent.skip":
+			return
+		case "test", "it", "test.only", "it.only", "test.concurrent", "it.concurrent",
+			"test.concurrent.only", "it.concurrent.only", "test.only.concurrent", "it.only.concurrent":
+			args := node.ChildByFieldName("arguments", lang)
+			if title, ok := tsTestTitle(args, lang, src); ok && title != "" {
+				out[title] = struct{}{}
 			}
 		}
 	}
-	for i := 0; i < node.NamedChildCount(); i++ {
-		collectTSTests(node.NamedChild(i), lang, src, out)
-	}
+	eachChild(node, func(ch *gotreesitter.Node) {
+		collectTSTests(ch, lang, src, scope, out)
+	})
 }
 
-func isActiveTSTestCallee(callee string) bool {
-	switch callee {
-	case "test", "it", "test.only", "it.only":
-		return true
-	default:
-		return false
+// Match the identifier and up to two modifiers, ignoring whitespace and comments.
+func (scope tsTestScope) callee(fn *gotreesitter.Node, lang *gotreesitter.Language, src []byte) string {
+	suffix := ""
+	for i := 0; i <= 2 && fn != nil; i++ {
+		switch fn.Type(lang) {
+		case "identifier":
+			name := fn.Text(src)
+			if name == "test" && scope.localTest || name == "it" && scope.localIt {
+				return ""
+			}
+			return name + suffix
+		case "member_expression":
+			suffix = "." + fieldText(fn, "property", lang, src) + suffix
+			fn = fn.ChildByFieldName("object", lang)
+		default:
+			return ""
+		}
 	}
+	return ""
+}
+
+func tsTestTitle(args *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (string, bool) {
+	var first *gotreesitter.Node
+	for i := 0; args != nil && i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Type(lang) == "comment" {
+			continue
+		}
+		if first != nil {
+			return unquoteJSString(first, lang, src)
+		}
+		first = arg
+	}
+	return "", false
 }
 
 func unquoteJSString(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (string, bool) {
-	if node == nil {
+	switch node.Type(lang) {
+	case "template_string":
+		if firstChildTextByTypes(node, lang, src, "template_substitution") != "" {
+			return "", false
+		}
+	case "string":
+	default:
 		return "", false
 	}
-	switch node.Type(lang) {
-	case "string", "template_string":
-		raw := strings.TrimSpace(node.Text(src))
-		if len(raw) < 2 {
-			return "", false
-		}
-		q := raw[0]
-		if raw[len(raw)-1] != q {
-			return "", false
-		}
-		if q == '"' {
-			if u, err := strconv.Unquote(raw); err == nil {
-				return u, true
-			}
-		}
-		if q == '\'' || q == '`' {
-			if q == '`' && strings.Contains(raw, "${") {
-				return "", false
-			}
-			inner := raw[1 : len(raw)-1]
-			inner = strings.ReplaceAll(inner, `\'`, `'`)
-			inner = strings.ReplaceAll(inner, `\\`, `\`)
-			return inner, true
-		}
+	raw := node.Text(src)
+	if len(raw) < 2 || raw[0] != raw[len(raw)-1] {
+		return "", false
 	}
-	return "", false
+	inner := raw[1 : len(raw)-1]
+	var decoded strings.Builder
+	for {
+		i := strings.IndexByte(inner, '\\')
+		if i < 0 {
+			decoded.WriteString(inner)
+			return decoded.String(), true
+		}
+		decoded.WriteString(inner[:i])
+		inner = inner[i:]
+		if len(inner) == 1 {
+			return "", false
+		}
+		if inner[1] == '\n' || inner[1] == '\r' {
+			inner = strings.TrimPrefix(inner[1:], "\r")
+			inner = strings.TrimPrefix(inner, "\n")
+			continue
+		}
+		r, tail, ok := jsEscapedRune(inner)
+		if !ok {
+			return "", false
+		}
+		decoded.WriteRune(r)
+		inner = tail
+	}
+}
+
+// JS permits both fixed-width UTF-16 escapes (including surrogate pairs)
+// and braced Unicode code points in all three string delimiters.
+func jsEscapedRune(escape string) (rune, string, bool) {
+	s := escape[1:]
+	switch s[0] {
+	case 'u':
+		if strings.HasPrefix(s, "u{") {
+			digits, tail, closed := strings.Cut(s[2:], "}")
+			n, err := strconv.ParseUint(digits, 16, 32)
+			return rune(n), tail, closed && err == nil && utf8.ValidRune(rune(n))
+		}
+		if len(s) < 5 {
+			return 0, "", false
+		}
+		n, err := strconv.ParseUint(s[1:5], 16, 16)
+		if err != nil || !utf16.IsSurrogate(rune(n)) {
+			return rune(n), s[5:], err == nil
+		}
+		if len(s) < 11 || !strings.HasPrefix(s[5:], "\\u") {
+			return 0, "", false
+		}
+		low, err := strconv.ParseUint(s[7:11], 16, 16)
+		r := utf16.DecodeRune(rune(n), rune(low))
+		return r, s[11:], err == nil && r != utf8.RuneError
+	case '0':
+		return 0, s[1:], true
+	case 'x', 'b', 'f', 'n', 'r', 't', 'v':
+		r, _, tail, err := strconv.UnquoteChar(escape, 0)
+		return r, tail, err == nil
+	default:
+		r, size := utf8.DecodeRuneInString(s)
+		return r, s[size:], true
+	}
 }
 
 func collectJavaTests(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, disabled bool, out map[string]struct{}) {
