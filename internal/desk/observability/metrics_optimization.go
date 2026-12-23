@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -279,8 +280,19 @@ func (a *Metrics) Optimization(ctx context.Context, windowRaw string) (Optimizat
 
 func TruncateField(s string, maxLen int) string {
 	trimmed := strings.TrimSpace(s)
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(trimmed) <= maxLen {
 		return trimmed
 	}
-	return trimmed[:maxLen]
+	n := 0
+	for n < len(trimmed) {
+		_, size := utf8.DecodeRuneInString(trimmed[n:])
+		if n+size > maxLen {
+			break
+		}
+		n += size
+	}
+	return trimmed[:n]
 }

@@ -55,7 +55,7 @@ func filterScopedHarnessEvents(rows []metricsdb.HarnessEvent, req FrictionReport
 			}
 			continue
 		}
-		if req.ProjectKey != "" && ev.ProjectKey == req.ProjectKey && ev.OccurredAt.After(now.Add(-time.Hour)) {
+		if req.ProjectKey != "" && ev.ProjectKey == req.ProjectKey && ev.OccurredAt.After(now.Add(-time.Hour)) && !ev.OccurredAt.After(now) {
 			out = append(out, ev)
 		}
 	}
@@ -184,7 +184,7 @@ func isHarnessErrorEvent(ev metricsdb.HarnessEvent) bool {
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	code := strings.ToLower(strings.TrimSpace(ev.Code))
 	switch kind {
-	case "hook_block", "hook_deny", "cli_error", "cli_retry", "eval_fail", "write_check_denied", "scope_block", "path_conflict", "env_error", "tool_error":
+	case "hook_block", "hook_deny", "cli_error", "cli_retry", "cmd_error", "eval_fail", "write_check_denied", "scope_block", "path_conflict", "env_error", "tool_error":
 		return true
 	}
 	return strings.Contains(code, "error") || strings.Contains(code, "denied") || strings.Contains(code, "block") || strings.Contains(code, "fail")
