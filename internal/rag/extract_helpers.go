@@ -443,9 +443,10 @@ func findHTMLTagEnd(s string, from int) int {
 			}
 			continue
 		}
-		if ch == '"' || ch == '\'' {
+		switch ch {
+		case '"', '\'':
 			quote = ch
-		} else if ch == '>' {
+		case '>':
 			return j
 		}
 	}
