@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/yuin/goldmark/ast"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 	InvariantIssueVerificationMissingSymbol = "invariant_verification_missing_symbol"
 )
 
-var invariantHeadingRe = regexp.MustCompile(`^###\s+Invariant:\s+(INV-\d{3,})\s+(.+)$`)
+var invariantHeadingRe = regexp.MustCompile(`^Invariant:\s+(INV-\d{3,})\s+(.+)$`)
 
 // SpecInvariant describes a declarative invariant (INV-NNN) extracted from an OpenSpec markdown file.
 type SpecInvariant struct {
@@ -51,42 +53,32 @@ type verificationTarget struct {
 // ParseSpecInvariants parses declarative "### Invariant: INV-NNN <title>" blocks from one OpenSpec document.
 // Documents without invariant headings return nil.
 func ParseSpecInvariants(specName, markdown string) []SpecInvariant {
-	if strings.TrimSpace(markdown) == "" {
-		return nil
-	}
-	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-
+	doc, src := parseSpecMarkdown(markdown)
 	var out []SpecInvariant
-	active := -1
-	var fence fenceTracker
-	for idx, raw := range lines {
-		lineNo := idx + 1
-		s := strings.TrimSpace(raw)
-		if fence.step(s) {
-			continue
-		}
-		if m := invariantHeadingRe.FindStringSubmatch(s); m != nil {
-			title := strings.TrimSpace(m[2])
-			if title != "" {
-				out = append(out, SpecInvariant{
-					ID:    m[1],
-					Title: title,
-					Spec:  specName,
-					Line:  lineNo,
-				})
-				active = len(out) - 1
+	var active *SpecInvariant
+	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
+		switch n := node.(type) {
+		case *ast.Heading:
+			if n.Level <= 3 {
+				active = nil
+			}
+			if n.Level != 3 {
 				continue
 			}
+			heading := src.heading(n)
+			if m := invariantHeadingRe.FindStringSubmatch(heading.Text); m != nil {
+				out = append(out, SpecInvariant{ID: m[1], Title: m[2], Spec: specName, Line: heading.Line + 1})
+				active = &out[len(out)-1]
+			}
+		case *ast.List:
+			if active != nil && n.Marker == '-' {
+				for item := n.FirstChild(); item != nil; item = item.NextSibling() {
+					if p := listItemParagraph(item); p != nil {
+						parseInvariantDirectiveLine(active, src.line(p.Lines().At(0)).text)
+					}
+				}
+			}
 		}
-		if isInvariantBoundaryHeading(s) {
-			active = -1
-			continue
-		}
-		if active < 0 {
-			continue
-		}
-		parseInvariantDirectiveLine(&out[active], s)
 	}
 	return out
 }

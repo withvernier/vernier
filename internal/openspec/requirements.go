@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/yuin/goldmark/ast"
 )
 
 type Requirement struct {
@@ -16,21 +18,20 @@ type Scenario struct {
 }
 
 type reqParser struct {
-	path         string
-	delta        bool
-	root         *os.Root
-	out          []Requirement
-	req          *Requirement
-	scenario     *Scenario
-	section      bool
-	normative    bool
-	when         bool
-	then         bool
-	lineNo       int
-	reqParagraph []string
-	emptyClause  *EARSIssue
-	blocks       markdownBlockScanner
-	seen         map[string]bool
+	path      string
+	delta     bool
+	root      *os.Root
+	out       []Requirement
+	req       *Requirement
+	scenario  *Scenario
+	section   bool
+	normative bool
+	when      bool
+	then      bool
+	reqLine   int
+	reqBody   []string
+	earsIssue *EARSIssue
+	seen      map[string]bool
 }
 
 // The Next profile checks test references in the baseline. A draft can precede its tests.
@@ -41,23 +42,20 @@ func requirements(f File, delta bool, root *os.Root) ([]Requirement, error) {
 		root:  root,
 		seen:  map[string]bool{},
 	}
-	for line := range strings.SplitSeq(f.Body, "\n") {
-		p.lineNo++
-		if err := p.parseLine(line); err != nil {
+	doc, src := parseSpecMarkdown(f.Body)
+	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
+		if err := p.parseBlock(node, src); err != nil {
 			return nil, err
 		}
 	}
-	if p.blocks.inFence || len(p.out) == 0 {
+	if len(p.out) == 0 {
 		return nil, p.fail("нет требований или не закрыт блок кода")
 	}
 	if err := p.finish(); err != nil {
 		return nil, err
 	}
-	if err := checkRequirementsEARS(f); err != nil {
-		return nil, err
-	}
-	if p.emptyClause != nil {
-		issue := *p.emptyClause
+	if p.earsIssue != nil {
+		issue := *p.earsIssue
 		baseErr := fmt.Errorf("%s:%d: EARS [%s]: %s", f.Path, issue.Line, issue.RuleID, issue.Message)
 		return nil, WrapRemediation(baseErr, RemediationForEARS(issue))
 	}
@@ -76,44 +74,54 @@ func (p *reqParser) finishScenario() error {
 }
 
 func (p *reqParser) finish() error {
-	p.flushParagraph()
-	if p.req != nil && (!p.normative || len(p.req.Scenarios) == 0) {
+	if p.req == nil {
+		return nil
+	}
+	if !p.normative || len(p.req.Scenarios) == 0 {
 		return p.fail("%s: нужны SHALL или MUST и сценарий", p.req.Name)
+	}
+	if issue, ok := checkRequirementBody(p.path, p.reqLine, p.req.Name, strings.Join(p.reqBody, " ")); ok {
+		p.recordEARSIssue(issue)
 	}
 	return p.finishScenario()
 }
 
-func (p *reqParser) parseLine(line string) error {
-	if p.blocks.step(line) {
-		p.flushParagraph()
-		return nil
-	}
-	s := strings.TrimSpace(line)
-	if s == "" {
-		p.flushParagraph()
-		return nil
-	}
-	if leadingIndentColumns(strings.TrimSuffix(line, "\r")) <= 3 {
-		switch {
-		case strings.HasPrefix(s, "# ") && !strings.HasPrefix(s, "## "):
-			return p.handleTopHeading()
-		case strings.HasPrefix(s, "## "):
-			return p.handleSectionHeading(s)
-		case strings.HasPrefix(s, "### Requirement:"):
-			return p.handleRequirementHeading(s)
-		case strings.HasPrefix(s, "### "):
-			return p.handleOtherH3()
-		case strings.HasPrefix(s, "#### Scenario:"):
-			return p.handleScenarioHeading(s)
-		case strings.HasPrefix(s, "#### "):
-			return p.handleOtherH4()
+func (p *reqParser) parseBlock(node ast.Node, src specMarkdownSource) error {
+	switch n := node.(type) {
+	case *ast.Heading:
+		return p.handleHeading(src.heading(n))
+	case *ast.FencedCodeBlock:
+		if _, closed := n.Attribute(attrFenceClose); !closed {
+			return p.fail("нет требований или не закрыт блок кода")
+		}
+	case *ast.Paragraph:
+		if p.req != nil && p.scenario == nil {
+			p.handleRequirementParagraph(n, src)
+		}
+	case *ast.List:
+		if p.req != nil {
+			return p.handleList(n, src)
 		}
 	}
-	switch {
-	case p.scenario != nil:
-		return p.handleScenarioLine(s)
-	case p.req != nil:
-		p.handleRequirementLine(s)
+	return nil
+}
+
+func (p *reqParser) handleHeading(heading markdownHeadingAST) error {
+	switch heading.Level {
+	case 1:
+		return p.handleTopHeading()
+	case 2:
+		return p.handleSectionHeading(heading.Text)
+	case 3:
+		if name, ok := parseRequirementHeading("### " + heading.Text); ok {
+			return p.handleRequirementHeading(name, heading.Line+1)
+		}
+		return p.handleOtherH3()
+	case 4:
+		if name, ok := strings.CutPrefix(heading.Text, "Scenario:"); ok {
+			return p.handleScenarioHeading(strings.TrimSpace(name))
+		}
+		return p.handleOtherH4()
 	}
 	return nil
 }
@@ -134,7 +142,7 @@ func (p *reqParser) handleSectionHeading(s string) error {
 	p.req, p.scenario = nil, nil
 	p.section = isSupportedRequirementsSection(s, p.delta)
 	if !p.section && strings.HasSuffix(s, " Requirements") {
-		return p.fail("неподдерживаемая секция %s", s)
+		return p.fail("неподдерживаемая секция ## %s", s)
 	}
 	return nil
 }
@@ -148,7 +156,6 @@ func (p *reqParser) handleOtherH3() error {
 }
 
 func (p *reqParser) handleOtherH4() error {
-	p.flushParagraph()
 	if err := p.finishScenario(); err != nil {
 		return err
 	}
@@ -158,16 +165,15 @@ func (p *reqParser) handleOtherH4() error {
 
 func isSupportedRequirementsSection(heading string, delta bool) bool {
 	if !delta {
-		return heading == "## Requirements"
+		return heading == "Requirements"
 	}
-	return heading == "## ADDED Requirements" || heading == "## MODIFIED Requirements"
+	return heading == "ADDED Requirements" || heading == "MODIFIED Requirements"
 }
 
-func (p *reqParser) handleRequirementHeading(s string) error {
+func (p *reqParser) handleRequirementHeading(name string, lineNo int) error {
 	if err := p.finish(); err != nil {
 		return err
 	}
-	name, _ := parseRequirementHeading(s)
 	if !p.section || name == "" || p.seen[name] {
 		return p.fail("секция или имя требования %q", name)
 	}
@@ -176,17 +182,15 @@ func (p *reqParser) handleRequirementHeading(s string) error {
 	p.req = &p.out[len(p.out)-1]
 	p.scenario = nil
 	p.normative = false
+	p.reqLine = lineNo
+	p.reqBody = nil
 	return nil
 }
 
-func (p *reqParser) handleScenarioHeading(s string) error {
-	p.flushParagraph()
-	if p.scenario != nil {
-		if err := p.finishScenario(); err != nil {
-			return err
-		}
+func (p *reqParser) handleScenarioHeading(name string) error {
+	if err := p.finishScenario(); err != nil {
+		return err
 	}
-	name := strings.TrimSpace(strings.TrimPrefix(s, "#### Scenario:"))
 	if p.req == nil || name == "" {
 		return p.fail("сценарий без требования или имени")
 	}
@@ -201,20 +205,34 @@ func (p *reqParser) handleScenarioHeading(s string) error {
 	return nil
 }
 
-func (p *reqParser) handleScenarioLine(s string) error {
-	if body, ok := cutClauseLine(s, "- **WHEN**"); ok {
+func (p *reqParser) handleList(list *ast.List, src specMarkdownSource) error {
+	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
+		paragraph := listItemParagraph(item)
+		if paragraph == nil {
+			continue
+		}
+		if p.scenario == nil {
+			p.handleRequirementParagraph(paragraph, src)
+		} else if list.Marker == '-' {
+			if err := p.handleScenarioItem(paragraph, src); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (p *reqParser) handleScenarioItem(node ast.Node, src specMarkdownSource) error {
+	lines := node.Lines()
+	line := src.line(lines.At(0))
+	if body, ok := cutClauseLine(line.text, "**WHEN**"); ok {
 		p.when = true
-		if body == "" {
-			p.recordEmptyClause("WHEN")
-		}
+		p.lintClause("WHEN", line.lineNo, body, node, src)
+	} else if body, ok := cutClauseLine(line.text, "**THEN**"); ok {
+		p.then = p.then || p.when
+		p.lintClause("THEN", line.lineNo, body, node, src)
 	}
-	if body, ok := cutClauseLine(s, "- **THEN**"); ok && p.when {
-		p.then = true
-		if body == "" {
-			p.recordEmptyClause("THEN")
-		}
-	}
-	if rest, ok := strings.CutPrefix(s, "- Test:"); ok {
+	if rest, ok := strings.CutPrefix(line.text, "Test:"); ok {
 		ref := strings.TrimSpace(strings.Trim(strings.TrimSpace(rest), "`"))
 		if ref == "" {
 			return p.fail("%s: пустая ссылка на тест", p.scenario.Name)
@@ -243,36 +261,36 @@ func cutClauseLine(s, marker string) (string, bool) {
 	return strings.TrimSpace(s[len(marker):]), true
 }
 
-func (p *reqParser) recordEmptyClause(kind string) {
-	if p.emptyClause != nil || p.req == nil || p.scenario == nil {
-		return
+func (p *reqParser) lintClause(kind string, lineNo int, body string, node ast.Node, src specMarkdownSource) {
+	clause := scenarioClause{kind: kind, scenName: p.scenario.Name, startNo: lineNo}
+	if body != "" {
+		clause.block.add(lineNo, body)
 	}
-	p.emptyClause = &EARSIssue{
-		File:        p.path,
-		Line:        p.lineNo,
-		Requirement: p.req.Name,
-		Scenario:    p.scenario.Name,
-		RuleID:      "spec.ears-empty-clause",
-		Severity:    EARSSeverityError,
-		Term:        kind,
-		Message:     fmt.Sprintf("пустая или заглушечная клауза %s в сценарии %q", kind, p.scenario.Name),
-		Suggestion:  fmt.Sprintf("Заполните клаузу %s конкретным проверяемым действием или наблюдаемым результатом.", kind),
+	lines := node.Lines()
+	for i := 1; i < lines.Len(); i++ {
+		line := src.line(lines.At(i))
+		clause.block.add(line.lineNo, line.text)
+	}
+	lintScenarioClause(p.path, p.req.Name, clause, p.recordEARSIssue)
+}
+
+func (p *reqParser) recordEARSIssue(issue EARSIssue) {
+	if p.earsIssue == nil && issue.Severity == EARSSeverityError {
+		p.earsIssue = &issue
 	}
 }
 
-func (p *reqParser) handleRequirementLine(s string) {
-	p.reqParagraph = append(p.reqParagraph, s)
-}
-
-func (p *reqParser) flushParagraph() {
-	if len(p.reqParagraph) == 0 {
-		return
+func (p *reqParser) handleRequirementParagraph(node ast.Node, src specMarkdownSource) {
+	var block lineBlock
+	lines := node.Lines()
+	for i := 0; i < lines.Len(); i++ {
+		line := src.line(lines.At(i))
+		block.add(line.lineNo, line.text)
 	}
-	text := strings.Join(p.reqParagraph, " ")
-	p.reqParagraph = nil
-	if p.req != nil && hasNormativeModal(text) {
-		p.normative = true
-	}
+	body := block.joined()
+	p.normative = p.normative || hasNormativeModal(body)
+	p.reqBody = append(p.reqBody, body)
+	lintVagueBlock(p.path, p.req.Name, "", block, p.recordEARSIssue)
 }
 
 func hasNormativeModal(text string) bool {
@@ -283,17 +301,6 @@ func hasNormativeModal(text string) bool {
 		}
 	}
 	return false
-}
-
-func checkRequirementsEARS(f File) error {
-	ears := LintFileEARS(f)
-	for _, issue := range ears.Issues {
-		if issue.Severity == EARSSeverityError {
-			baseErr := fmt.Errorf("%s:%d: EARS [%s]: %s", f.Path, issue.Line, issue.RuleID, issue.Message)
-			return WrapRemediation(baseErr, RemediationForEARS(issue))
-		}
-	}
-	return nil
 }
 
 // ValidateBundleTests checks any declared "- Test:" references in change delta specs against dir.
