@@ -28,7 +28,7 @@ func NewTSResolver(fsys fs.FS) *TSResolver {
 }
 
 func (r *TSResolver) resolvePath(candidate string) TSResolution {
-	if candidate == "." || !fs.ValidPath(candidate) {
+	if !fs.ValidPath(candidate) {
 		return TSResolution{}
 	}
 	for _, name := range tsImportFiles(candidate) {
@@ -90,6 +90,9 @@ func tsPattern[V any](rules map[string]V, spec string) (best, star string) {
 }
 
 func tsImportFiles(candidate string) []string {
+	if candidate == "." {
+		return []string{"index.ts", "index.tsx", "index.js", "index.jsx", "index.mts", "index.cts", "index.mjs", "index.cjs"}
+	}
 	ext := path.Ext(candidate)
 	base := strings.TrimSuffix(candidate, ext)
 	files := []string{candidate}
@@ -102,7 +105,9 @@ func tsImportFiles(candidate string) []string {
 		return append(files, base+".mts")
 	case ".cjs":
 		return append(files, base+".cts")
-	case "":
+	case ".ts", ".tsx", ".mts", ".cts":
+		return files
+	default:
 		for _, suffix := range []string{".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx", ".mts", ".cts", ".mjs", ".cjs", "/index.mts", "/index.cts", "/index.mjs", "/index.cjs"} {
 			files = append(files, candidate+suffix)
 		}
@@ -137,7 +142,7 @@ func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 		return nil
 	}
 	dir := path.Dir(name)
-	src := append(append([]byte("("), raw...), ')')
+	src := append(append([]byte("("), raw...), '\n', ')')
 	tree, grammar, err := parseTolerant(LangTS, src)
 	if err != nil {
 		return nil
@@ -175,6 +180,7 @@ func (r *TSResolver) loadConfig(name string, depth int) *tsConfig {
 	options := tsObjectProperty(obj, "compilerOptions", grammar, src)
 	if base := value(options, "baseUrl"); base != "" {
 		cfg.base = path.Join(dir, base)
+		cfg.dir = cfg.base
 	}
 	if tsObjectProperty(options, "paths", grammar, src) == nil {
 		return cfg

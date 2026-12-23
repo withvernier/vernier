@@ -9,8 +9,8 @@ import (
 func goReceiverBinding(expr ast.Expr, scope *ast.Scope) string {
 	switch x := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		if x.Obj == nil {
-			return ""
+		if x.Obj == nil || x.Obj.Kind == ast.Typ {
+			return goPackageType(x, scope)
 		}
 		switch decl := x.Obj.Decl.(type) {
 		case *ast.Field:
@@ -32,14 +32,11 @@ func goReceiverBinding(expr ast.Expr, scope *ast.Scope) string {
 					}
 				}
 			}
-		case *ast.TypeSpec:
-			return goPackageType(x, scope)
 		}
 	case *ast.StarExpr:
-		if ident, ok := ast.Unparen(x.X).(*ast.Ident); ok && ident.Obj != nil && ident.Obj.Kind == ast.Typ {
-			return goPackageType(ident, scope)
-		}
 		return goReceiverBinding(x.X, scope)
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		return goPackageType(x, scope)
 	default:
 		return goReceiverLiteral(x, scope)
 	}
@@ -63,17 +60,36 @@ func goReceiverLiteral(expr ast.Expr, scope *ast.Scope) string {
 }
 
 func goPackageType(expr ast.Expr, scope *ast.Scope) string {
-	switch x := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		if x.Obj == nil || x.Obj.Kind == ast.Typ && scope.Lookup(x.Name) == x.Obj {
-			return x.Name
+	var aliases map[*ast.Object]bool
+	for {
+		switch x := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			if x.Obj == nil {
+				return x.Name
+			}
+			if x.Obj.Kind != ast.Typ || aliases[x.Obj] {
+				return ""
+			}
+			decl, ok := x.Obj.Decl.(*ast.TypeSpec)
+			if !ok || !decl.Assign.IsValid() {
+				if scope.Lookup(x.Name) == x.Obj {
+					return x.Name
+				}
+				return ""
+			}
+			if aliases == nil {
+				aliases = make(map[*ast.Object]bool)
+			}
+			aliases[x.Obj] = true
+			expr = decl.Type
+		case *ast.StarExpr:
+			expr = x.X
+		case *ast.IndexExpr:
+			expr = x.X
+		case *ast.IndexListExpr:
+			expr = x.X
+		default:
+			return ""
 		}
-	case *ast.StarExpr:
-		return goPackageType(x.X, scope)
-	case *ast.IndexExpr:
-		return goPackageType(x.X, scope)
-	case *ast.IndexListExpr:
-		return goPackageType(x.X, scope)
 	}
-	return ""
 }
