@@ -188,6 +188,7 @@ relations:
   - {from: agent, to: security, label: "Проверяет секреты и файлы, использует общие ограничения времени запуска"}
   - {from: agent, to: eval, label: Запускает изолированный read-only прогон проверок по tree_sha}
   - {from: agent, to: gitcheck, label: "Читает tree_sha, диффы, worktree и запускает AST test-guard"}
+  - {from: agent, to: coordinator, via: import, label: "Uses the shared EpisodeTrace projection for local harness imports"}
   - {from: gitcheck, to: spec-catalog, label: Учитывает ограничения и пути OpenSpec при планировании}
   - {from: eval, to: repository, label: Создаёт временный detached worktree по tree_sha без записи}
   - {from: desk, to: security, label: "Проверяет секреты, вложения и настройки владельца установки"}
