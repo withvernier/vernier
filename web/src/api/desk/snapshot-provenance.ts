@@ -38,7 +38,9 @@ export function formatShortTime(iso?: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime()))
     return iso.slice(11, 16) || t("snapshot.timeLive");
-  const diffMin = Math.floor((Date.now() - d.getTime()) / 60_000);
+  const diffMs = Date.now() - d.getTime();
+  if (diffMs < 0) return formatShortDate(d);
+  const diffMin = Math.floor(diffMs / 60_000);
   if (diffMin < 1) return t("snapshot.timeNow");
   if (diffMin < 60) return formatDuration(diffMin, "minute");
   if (diffMin < 1440) return formatDuration(Math.floor(diffMin / 60), "hour");
