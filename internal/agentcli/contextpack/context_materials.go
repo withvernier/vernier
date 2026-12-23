@@ -409,6 +409,7 @@ func ContextMaterialsWithOptions(c deskclient.Client, ctx context.Context, s sta
 		out["used_bytes"] = usedBytes
 	}
 	items, usedBytes, addedInvariants := attachDomainInvariants(out, items, paths, tier, budget, usedBytes)
+	out["used_bytes"] = usedBytes
 	if addedInvariants > 0 {
 		total += addedInvariants
 		out["total"] = total
