@@ -82,7 +82,8 @@ func RegisterAPI(api huma.API, service *Service) {
 		OperationID: "post-onboarding-prepare-project",
 		Method:      http.MethodPost,
 		Path:        "/api/onboarding/prepare-project",
-		Summary:     "Idempotently create a 3-part first-run repository analysis task (C4, ADRs, OpenSpec) (operator-only)",
+		Summary:     "Verify local shadow files or create the tracked C4, ADR and OpenSpec task (operator-only)",
+		Description: "Shadow repositories return shadow_pending with a local checklist or done after validation. Neither creates a task or requires a Git commit or merge. Tracked repositories reuse the first preparation task.",
 	}, service.PrepareProject)
 
 	registerOnboardingPost(api, huma.Operation{
