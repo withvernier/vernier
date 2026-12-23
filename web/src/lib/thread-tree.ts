@@ -1,4 +1,4 @@
-import { getLocale, plural, type Locale, type PluralForms } from "@/lib/i18n";
+import { getLocale, type Locale, type PluralForms, plural } from "@/lib/i18n";
 
 export interface LetterDiscrepancy {
   summary: string;
@@ -150,8 +150,9 @@ export function defaultReplyTarget(
   currentSender?: string | null,
 ): DeskThreadLetter | undefined {
   return (
-    [...letters].reverse().find((l) => !isSelfSender(l.sender, currentSender)) ??
-    letters.at(-1)
+    [...letters]
+      .reverse()
+      .find((l) => !isSelfSender(l.sender, currentSender)) ?? letters.at(-1)
   );
 }
 
@@ -177,7 +178,9 @@ export function avatarToneClass(sender: string): string {
 function firstGrapheme(text: string): string {
   if (!text) return "";
   if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const segmenter = new Intl.Segmenter(undefined, {
+      granularity: "grapheme",
+    });
     for (const part of segmenter.segment(text)) {
       if (part.segment) return part.segment;
     }
@@ -220,16 +223,44 @@ function escapeMarkdownInline(text: string): string {
     .replace(MARKDOWN_INLINE_ESCAPE_RE, "\\$&");
 }
 
+function expandLeadingTabs(line: string): string {
+  let col = 0;
+  let i = 0;
+  let prefix = "";
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+    if (line[i] === "\t") {
+      const spaces = 4 - (col % 4);
+      prefix += " ".repeat(spaces);
+      col += spaces;
+    } else {
+      prefix += " ";
+      col += 1;
+    }
+    i += 1;
+  }
+  return i === 0 ? line : prefix + line.slice(i);
+}
+
 export function formatQuoteMarkdown(sender: string, body: string): string {
   const author = escapeMarkdownInline(sender.trim() || "Участник");
-  const normalizedBody = body.replace(/\r\n/g, "\n").trim();
-  if (!normalizedBody) {
+  const rawLines = body.replace(/\r\n?/g, "\n").split("\n");
+  const firstNonBlank = rawLines.findIndex((line) => line.trim().length > 0);
+  if (firstNonBlank === -1) {
     return `> **${author}:**\n\n`;
   }
-  const lines = normalizedBody
-    .split("\n")
+  let lastNonBlank = rawLines.length - 1;
+  while (
+    lastNonBlank > firstNonBlank &&
+    rawLines[lastNonBlank].trim().length === 0
+  ) {
+    lastNonBlank -= 1;
+  }
+  const lines = rawLines
+    .slice(firstNonBlank, lastNonBlank + 1)
     .slice(0, 6)
-    .map((line) => (line ? `> ${line}` : ">"))
+    .map((line) =>
+      line.trim().length > 0 ? `> ${expandLeadingTabs(line)}` : ">",
+    )
     .join("\n");
   return `> **${author}:**\n>\n${lines}\n\n`;
 }
