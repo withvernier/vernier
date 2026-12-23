@@ -137,7 +137,7 @@ func TestParseUnifiedDiffRenamedBinaryAndDeleted(t *testing.T) {
 	}
 
 	bin := files[1]
-	if bin.Path != "assets/logo.png" || !bin.Binary || bin.Status != "binary" || bin.Patch != "" {
+	if bin.Path != "assets/logo.png" || !bin.Binary || bin.Status != "added" || bin.Patch != "" {
 		t.Fatalf("unexpected binary file: %+v", bin)
 	}
 

@@ -247,3 +247,82 @@ func TestDiffPatchRealGitTrailingNewlineAndModeDirection(t *testing.T) {
 		t.Fatalf("unexpected real git mode-del patch: %q", modeDel.Patch)
 	}
 }
+
+func TestParseUnifiedDiffBinaryOperationStatus(t *testing.T) {
+	binAdd := strings.Join([]string{
+		"diff --git a/after/data.bin b/after/data.bin",
+		"new file mode 100644",
+		"index 0000000..d33e394",
+		"Binary files /dev/null and b/after/data.bin differ",
+		"",
+	}, "\n")
+
+	binDel := strings.Join([]string{
+		"diff --git a/after/data.bin b/after/data.bin",
+		"deleted file mode 100644",
+		"index d33e394..0000000",
+		"Binary files a/after/data.bin and /dev/null differ",
+		"",
+	}, "\n")
+
+	binMod := strings.Join([]string{
+		"diff --git a/after/data.bin b/after/data.bin",
+		"index d33e394..a1b2c3d 100644",
+		"Binary files a/after/data.bin and b/after/data.bin differ",
+		"",
+	}, "\n")
+
+	binRen := strings.Join([]string{
+		"diff --git a/before/data.bin b/after/data.bin",
+		"similarity index 50%",
+		"rename from before/data.bin",
+		"rename to after/data.bin",
+		"index d33e394..a1b2c3d 100644",
+		"Binary files a/before/data.bin and b/after/data.bin differ",
+		"",
+	}, "\n")
+
+	cases := []struct {
+		name       string
+		raw        string
+		wantStatus string
+	}{
+		{name: "added", raw: binAdd, wantStatus: "added"},
+		{name: "deleted", raw: binDel, wantStatus: "deleted"},
+		{name: "modified", raw: binMod, wantStatus: "modified"},
+		{name: "renamed", raw: binRen, wantStatus: "renamed"},
+	}
+
+	serialized := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		files, trunc, err := parseUnifiedDiff(tc.raw, defaultMaxDiffTotalBytes, defaultMaxDiffFileBytes)
+		if err != nil || trunc || len(files) != 1 {
+			t.Fatalf("parse %s: files=%+v trunc=%v err=%v", tc.name, files, trunc, err)
+		}
+		got := files[0]
+		if got.Path != "after/data.bin" {
+			t.Fatalf("%s path mismatch: got %q", tc.name, got.Path)
+		}
+		if !got.Binary {
+			t.Fatalf("%s expected Binary=true, got %+v", tc.name, got)
+		}
+		if got.Status != tc.wantStatus {
+			t.Fatalf("%s status mismatch: got %q, want %q", tc.name, got.Status, tc.wantStatus)
+		}
+		if got.Patch != "" || got.Additions != 0 || got.Deletions != 0 {
+			t.Fatalf("%s unexpected patch/counts: %+v", tc.name, got)
+		}
+		b, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serialized[tc.name] = string(b)
+	}
+
+	if serialized["added"] == serialized["deleted"] {
+		t.Fatalf("bin-add and bin-del serialized identically: %s", serialized["added"])
+	}
+	if serialized["added"] == serialized["modified"] || serialized["deleted"] == serialized["modified"] {
+		t.Fatalf("bin-mod collided with add/del: add=%s del=%s mod=%s", serialized["added"], serialized["deleted"], serialized["modified"])
+	}
+}
