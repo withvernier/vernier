@@ -1,28 +1,60 @@
 import type { DeskCheckOutcome } from "@/api/desk/types";
 import type { summarizeProof } from "@/features/task-timeline/review-proof";
-import { getLocale, INTL_LOCALE_BY_CODE, type Locale, plural, type useT } from "@/lib/i18n";
-import { parsePlanRows } from "@/lib/plan-rows";
 import type { StreamEntity } from "@/lib/stream-items";
 import { stripMarkdownInline } from "@/lib/strip-markdown";
 import { resolveTaskReviewContexts } from "./entity-provenance-footer";
 import {
   buildOutcomeIndex,
   buildScenarioLogIndex,
+  deduplicateFailedCheckLogs,
+  extractArtifactCheckLabel,
   filterCheckLogsForScope,
+  isFailedCheckLog,
+  isFailedCheckOutcome,
+  isPassLogArtifact,
   matchArtifactForCheck,
   matchFailedLogForCheck,
   matchOutcomeForCheck,
+  normalizeCheckKey,
   partitionCheckLogs,
+  resolveCheckRowArtifactAndState,
+  resolveCheckRowOutcome,
 } from "./result-check-matching";
+import {
+  formatChecksBadgeLabel,
+  formatDurationHuman,
+  formatHonestScopeCount,
+  formatMergeModeLabel,
+  isBlockingState,
+  isLiveRefForActivePair,
+  isPartSubmitted,
+  isPlanBodyText,
+  isRealCommitSha,
+  normPartKey,
+  type ResultPart,
+  resolveActiveResultPair,
+  resolveBranchForPair,
+  resolveCommitShaForPair,
+  resolveResultCheckCounts,
+  resolveResultStatusFlags,
+  splitFilePath,
+} from "./result-summary-format";
 import type { ReviewArtifact } from "./review-artifacts-model";
 
-export { matchArtifactForCheck, matchOutcomeForCheck };
-
-const GIT_COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+export {
+  formatChecksBadgeLabel,
+  formatDurationHuman,
+  formatHonestScopeCount,
+  formatMergeModeLabel,
+  matchArtifactForCheck,
+  matchOutcomeForCheck,
+  splitFilePath,
+};
 
 export interface UnifiedCheckItem {
   scenario: string;
   state: string;
+  required?: boolean;
   commitSha?: string;
   treeSha?: string;
   outcome?: DeskCheckOutcome;
@@ -40,86 +72,6 @@ export interface UnifiedCheckSummaryData {
   failedChecksCount: number;
   totalChecks: number;
   hasExplicitFailure: boolean;
-}
-
-const durationUnitFormatters = new Map<string, Intl.NumberFormat>();
-
-function getDurationUnitFormatter(locale: Locale, unit: "millisecond" | "second"): Intl.NumberFormat {
-  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? "en";
-  const key = `${intlTag}:${unit}`;
-  let formatter = durationUnitFormatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(intlTag, {
-      style: "unit",
-      unit,
-      unitDisplay: "short",
-      ...(unit === "second" ? { minimumFractionDigits: 1, maximumFractionDigits: 1 } : { maximumFractionDigits: 0 }),
-    });
-    durationUnitFormatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-export function formatDurationHuman(ms?: number | null, locale: Locale = getLocale()): string {
-  if (!ms || !Number.isFinite(ms) || ms <= 0) return "";
-  if (ms < 1000) return getDurationUnitFormatter(locale, "millisecond").format(Math.round(ms));
-  return getDurationUnitFormatter(locale, "second").format(ms / 1000);
-}
-
-export function splitFilePath(filePath: string): { name: string; dir: string } {
-  const clean = filePath.replace(/^\.?\//, "");
-  const idx = clean.lastIndexOf("/");
-  if (idx < 0) return { name: clean, dir: "" };
-  return { name: clean.slice(idx + 1), dir: clean.slice(0, idx) };
-}
-
-export function formatMergeModeLabel(mode?: string | null): string {
-  const m = (mode || "fast_forward").trim().toLowerCase();
-  if (m === "fast_forward" || m === "ff") return "fast-forward";
-  if (m === "three_way" || m === "3way" || m === "merge") return "3-way";
-  return m.replace(/_/g, "-");
-}
-
-function isRealCommitSha(value?: string | null): boolean {
-  const trimmed = (value ?? "").trim();
-  return Boolean(trimmed && GIT_COMMIT_SHA_RE.test(trimmed));
-}
-
-function isPlanBodyText(value?: string | null): boolean {
-  const trimmed = (value ?? "").trim();
-  return Boolean(trimmed && parsePlanRows(trimmed));
-}
-
-export function formatHonestScopeCount(
-  realDiffFilesCount: number,
-  rawPaths: readonly string[],
-  tr: ReturnType<typeof useT>,
-): string | null {
-  if (realDiffFilesCount > 0) {
-    return plural(realDiffFilesCount, {
-      one: tr("sheet.filesCountOne"),
-      few: tr("sheet.filesCountFew"),
-      many: tr("sheet.filesCountMany"),
-      other: tr("sheet.filesCountMany"),
-    });
-  }
-  const cleaned = rawPaths.map((p) => p.trim()).filter(Boolean);
-  if (cleaned.length === 0) return null;
-  const dirCount = cleaned.filter((p) => p.endsWith("/")).length;
-  if (dirCount === cleaned.length) {
-    return plural(cleaned.length, {
-      one: tr("sheet.dirsCountOne"),
-      few: tr("sheet.dirsCountFew"),
-      many: tr("sheet.dirsCountMany"),
-      other: tr("sheet.dirsCountMany"),
-    });
-  }
-  return plural(cleaned.length, {
-    one: tr("sheet.planPathsCountOne"),
-    few: tr("sheet.planPathsCountFew"),
-    many: tr("sheet.planPathsCountMany"),
-    other: tr("sheet.planPathsCountMany"),
-  });
 }
 
 export function hasWorkResultContent(entity: StreamEntity): boolean {
@@ -161,202 +113,6 @@ export function hasWorkResultContent(entity: StreamEntity): boolean {
   );
 }
 
-type ResultPart = StreamEntity["parts"][number];
-type ResultHistoryEntry = StreamEntity["history"][number];
-
-function normPartKey(value?: string | null): string {
-  return (value ?? "").trim().toLowerCase();
-}
-
-function findReviewForPart(
-  part: ResultPart | undefined,
-  resultHistory: readonly ResultHistoryEntry[],
-): ResultHistoryEntry | undefined {
-  if (!part) return undefined;
-  if (typeof part.requestId === "number" && part.requestId > 0) {
-    const byReq = resultHistory.find((h) => h.id === part.requestId);
-    if (byReq) return byReq;
-  }
-  const partNorm = normPartKey(part.key);
-  if (!partNorm) return undefined;
-  return resultHistory.find((h) => normPartKey(h.key) === partNorm);
-}
-
-function findPartForReview(
-  review: ResultHistoryEntry | undefined,
-  resultParts: readonly ResultPart[],
-): ResultPart | undefined {
-  if (!review) return undefined;
-  const byReq = resultParts.find(
-    (p) => typeof p.requestId === "number" && p.requestId === review.id,
-  );
-  if (byReq) return byReq;
-  const reviewNorm = normPartKey(review.key);
-  if (!reviewNorm) return undefined;
-  return resultParts.find((p) => normPartKey(p.key) === reviewNorm);
-}
-
-function isPartSubmitted(
-  part: ResultPart,
-  resultHistory: readonly ResultHistoryEntry[],
-): boolean {
-  if (Boolean(part.body?.trim() && !isPlanBodyText(part.body))) return true;
-  if (typeof part.requestId === "number" && part.requestId > 0) return true;
-  return Boolean(findReviewForPart(part, resultHistory));
-}
-
-function resolveActiveResultPair(
-  entity: StreamEntity,
-  resultParts: readonly ResultPart[],
-  resultHistory: readonly ResultHistoryEntry[],
-  selectedPartKey?: string,
-): { activePart: ResultPart | undefined; activeReview: ResultHistoryEntry | undefined } {
-  const selectedNorm = normPartKey(selectedPartKey);
-  if (selectedNorm) {
-    const selectedPart = resultParts.find((p) => normPartKey(p.key) === selectedNorm);
-    if (selectedPart) {
-      return {
-        activePart: selectedPart,
-        activeReview: findReviewForPart(selectedPart, resultHistory),
-      };
-    }
-    const selectedReview = resultHistory.find((h) => normPartKey(h.key) === selectedNorm);
-    if (selectedReview) {
-      return { activePart: undefined, activeReview: selectedReview };
-    }
-  }
-
-  const livePartNorm = normPartKey(entity.liveRef?.partKey);
-  if (livePartNorm && livePartNorm !== "plan") {
-    const livePart = resultParts.find((p) => normPartKey(p.key) === livePartNorm);
-    const liveReview =
-      (typeof entity.liveRef?.requestId === "number" && entity.liveRef.requestId > 0
-        ? resultHistory.find((h) => h.id === entity.liveRef?.requestId)
-        : undefined) ??
-      findReviewForPart(livePart, resultHistory) ??
-      resultHistory.find((h) => normPartKey(h.key) === livePartNorm);
-    if (livePart || liveReview) {
-      return { activePart: livePart, activeReview: liveReview };
-    }
-  }
-
-  const latestReview = resultHistory[0];
-  if (latestReview) {
-    return {
-      activePart: findPartForReview(latestReview, resultParts),
-      activeReview: latestReview,
-    };
-  }
-
-  const fallbackPart =
-    [...resultParts]
-      .reverse()
-      .find((p) => Boolean(p.body?.trim() && !isPlanBodyText(p.body))) ??
-    resultParts[0];
-  return { activePart: fallbackPart, activeReview: undefined };
-}
-
-function resolveResultCheckCounts(
-  entity: StreamEntity,
-  activeReview: ResultHistoryEntry | undefined,
-): { checksPassed: number; checksTotal: number } {
-  const reviewItemMatches =
-    Boolean(entity.reviewItem?.evidence?.length) &&
-    (!activeReview ||
-      !entity.reviewItem?.requestId ||
-      entity.reviewItem.requestId === activeReview.id);
-  const liveRefMatches =
-    Boolean(entity.liveRef?.evidence?.length) &&
-    (!activeReview ||
-      !entity.liveRef?.requestId ||
-      entity.liveRef.requestId === activeReview.id);
-  const evidenceItems = activeReview?.evidence?.length
-    ? activeReview.evidence
-    : reviewItemMatches
-      ? entity.reviewItem!.evidence
-      : liveRefMatches
-        ? entity.liveRef!.evidence!
-        : [];
-  const checkOutcomes = activeReview?.checkOutcomes ?? [];
-
-  if (checkOutcomes.length > 0) {
-    return {
-      checksTotal: checkOutcomes.length,
-      checksPassed: checkOutcomes.filter((c) => c.passed).length,
-    };
-  }
-  if (evidenceItems.length > 0) {
-    return {
-      checksTotal: evidenceItems.length,
-      checksPassed: evidenceItems.filter((e) => e.status === "passed").length,
-    };
-  }
-  return { checksPassed: 0, checksTotal: 0 };
-}
-
-function resolveResultStatusFlags(
-  entity: StreamEntity,
-  latestReview: ResultHistoryEntry | undefined,
-) {
-  const isMergeDue = Boolean(
-    entity.liveRef?.merge && entity.isPending && !entity.closedStatus,
-  );
-  const isInReview =
-    !isMergeDue &&
-    entity.isPending &&
-    !entity.closedStatus &&
-    (entity.state === "result_review" ||
-      entity.state === "review" ||
-      entity.state === "review_pending" ||
-      Boolean(entity.liveRef?.partKey));
-  const decision =
-    latestReview?.decision ||
-    (entity.state === "evidence_complete" ||
-    entity.state === "done" ||
-    entity.state === "merged"
-      ? "approved"
-      : "");
-  const isAccepted =
-    !isInReview &&
-    (decision === "approve" ||
-      decision === "approved" ||
-      entity.state === "evidence_complete" ||
-      entity.state === "done" ||
-      entity.state === "merged");
-  return { decision, isMergeDue, isInReview, isAccepted };
-}
-
-function resolveCommitShaForPair(
-  entity: StreamEntity,
-  activePart: ResultPart | undefined,
-  activeReview: ResultHistoryEntry | undefined,
-  resultHistory: readonly ResultHistoryEntry[],
-): string {
-  if (isRealCommitSha(activeReview?.commitSha)) {
-    return activeReview!.commitSha!.trim();
-  }
-  const activeNorm = normPartKey(activePart?.key);
-  const belongsToOtherPart = (sha?: string | null) => {
-    const norm = (sha ?? "").trim().toLowerCase();
-    if (!norm || !activeNorm) return false;
-    return resultHistory.some(
-      (h) =>
-        normPartKey(h.key) !== activeNorm &&
-        (h.commitSha ?? "").trim().toLowerCase() === norm,
-    );
-  };
-  if (
-    isRealCommitSha(entity.liveRef?.merge?.sha) &&
-    !belongsToOtherPart(entity.liveRef?.merge?.sha)
-  ) {
-    return entity.liveRef!.merge!.sha!.trim();
-  }
-  if (isRealCommitSha(entity.sha) && !belongsToOtherPart(entity.sha)) {
-    return entity.sha!.trim();
-  }
-  return "";
-}
-
 export function resolveLatestResultMeta(
   entity: StreamEntity,
   selectedPartKey?: string,
@@ -372,22 +128,26 @@ export function resolveLatestResultMeta(
   );
   const { activePart: latestPart, activeReview: latestReview } =
     resolveActiveResultPair(entity, resultParts, resultHistory, selectedPartKey);
+  const liveRefMatchesActive = isLiveRefForActivePair(
+    entity,
+    latestPart,
+    latestReview,
+    resultHistory,
+  );
 
   const commitSha = resolveCommitShaForPair(
     entity,
     latestPart,
     latestReview,
     resultHistory,
+    liveRefMatchesActive,
   );
-  const activePartRun = latestPart
-    ? entity.runs.find((r) => normPartKey(r.part) === normPartKey(latestPart.key))
-    : undefined;
-  const branch =
-    activePartRun?.branch ||
-    entity.liveRef?.merge?.source ||
-    entity.runs[0]?.branch ||
-    entity.branch ||
-    "";
+  const branch = resolveBranchForPair(
+    entity,
+    latestPart,
+    latestReview,
+    liveRefMatchesActive,
+  );
 
   const reviewItemMatchesActive =
     Boolean(entity.reviewItem?.body?.trim()) &&
@@ -405,7 +165,9 @@ export function resolveLatestResultMeta(
 
   const { checksPassed, checksTotal } = resolveResultCheckCounts(
     entity,
+    latestPart,
     latestReview,
+    liveRefMatchesActive,
   );
   const guardPassed =
     latestPart?.testGuardPassed ??
@@ -418,7 +180,7 @@ export function resolveLatestResultMeta(
           : null
       : null);
   const { decision, isMergeDue, isInReview, isAccepted } =
-    resolveResultStatusFlags(entity, latestReview);
+    resolveResultStatusFlags(entity, latestReview, liveRefMatchesActive);
 
   const rawPaths = latestPart?.paths?.length
     ? latestPart.paths
@@ -447,6 +209,141 @@ export function resolveLatestResultMeta(
 }
 
 export type LatestResultMeta = ReturnType<typeof resolveLatestResultMeta>;
+
+function appendUnmatchedFailedOutcomes({
+  unifiedRows,
+  effectiveOutcomes,
+  matchedOutcomes,
+  rawFailedCheckLogs,
+  commitSha,
+  expectedTreeSha,
+  usedIds,
+}: {
+  unifiedRows: UnifiedCheckItem[];
+  effectiveOutcomes: readonly DeskCheckOutcome[];
+  matchedOutcomes: ReadonlySet<DeskCheckOutcome>;
+  rawFailedCheckLogs: readonly ReviewArtifact[];
+  commitSha: string;
+  expectedTreeSha?: string;
+  usedIds: Set<number>;
+}) {
+  const seenSyntheticKeys = new Set<string>();
+  for (const outcome of effectiveOutcomes) {
+    if (matchedOutcomes.has(outcome) || !isFailedCheckOutcome(outcome)) {
+      continue;
+    }
+    const scenario =
+      outcome.check_key?.trim() || outcome.source?.trim() || "check";
+    const normKey = normalizeCheckKey(scenario);
+    if (normKey && seenSyntheticKeys.has(normKey)) continue;
+    if (normKey) seenSyntheticKeys.add(normKey);
+    unifiedRows.push({
+      scenario,
+      state: "failed",
+      required: true,
+      commitSha,
+      treeSha: expectedTreeSha,
+      outcome,
+      artifact: matchFailedLogForCheck(scenario, rawFailedCheckLogs, usedIds),
+    });
+  }
+}
+
+function buildUnifiedRowsFromProof({
+  summarized,
+  effectiveOutcomes,
+  scenarioCandidateLogs,
+  rawFailedCheckLogs,
+  commitSha,
+  expectedTreeSha,
+  usedIds,
+}: {
+  summarized: ReturnType<typeof summarizeProof>;
+  effectiveOutcomes: readonly DeskCheckOutcome[];
+  scenarioCandidateLogs: readonly ReviewArtifact[];
+  rawFailedCheckLogs: readonly ReviewArtifact[];
+  commitSha: string;
+  expectedTreeSha?: string;
+  usedIds: Set<number>;
+}): UnifiedCheckItem[] {
+  const outcomeIndex = buildOutcomeIndex(effectiveOutcomes);
+  const scenarioLogIndex = buildScenarioLogIndex(scenarioCandidateLogs);
+  const neutralCandidateLogs = scenarioCandidateLogs.filter(
+    (item) => !isPassLogArtifact(item),
+  );
+  const neutralLogIndex = buildScenarioLogIndex(neutralCandidateLogs);
+  const matchedOutcomes = new Set<DeskCheckOutcome>();
+
+  const unifiedRows: UnifiedCheckItem[] = summarized.rows.map(
+    ({ row, state, required }) => {
+      const outcome = resolveCheckRowOutcome(
+        row.scenario,
+        effectiveOutcomes,
+        summarized.rows.length,
+        outcomeIndex,
+        matchedOutcomes,
+      );
+      const resolved = resolveCheckRowArtifactAndState({
+        scenario: row.scenario,
+        baseState: state,
+        outcome,
+        totalProofRows: summarized.rows.length,
+        scenarioCandidateLogs,
+        scenarioLogIndex,
+        neutralCandidateLogs,
+        neutralLogIndex,
+        rawFailedCheckLogs,
+        usedIds,
+      });
+      return {
+        scenario: row.scenario,
+        state: resolved.state,
+        required,
+        commitSha: row.sha || commitSha,
+        treeSha: row.tree_sha || expectedTreeSha,
+        outcome,
+        artifact: resolved.artifact,
+      };
+    },
+  );
+
+  appendUnmatchedFailedOutcomes({
+    unifiedRows,
+    effectiveOutcomes,
+    matchedOutcomes,
+    rawFailedCheckLogs,
+    commitSha,
+    expectedTreeSha,
+    usedIds,
+  });
+
+  return unifiedRows;
+}
+
+function applyFailClosedIncompleteState(
+  unifiedRows: UnifiedCheckItem[],
+  complete: boolean,
+  guardPassed: boolean | null,
+) {
+  const hasOptionalSkippedOnly =
+    unifiedRows.some((r) => r.state === "skipped" && r.required === false) &&
+    unifiedRows.every(
+      (r) =>
+        r.state === "passed" ||
+        (r.state === "skipped" && r.required === false),
+    );
+  if (
+    !complete &&
+    unifiedRows.length > 0 &&
+    unifiedRows.every((r) => r.state === "passed") &&
+    !hasOptionalSkippedOnly &&
+    guardPassed !== false
+  ) {
+    for (const row of unifiedRows) {
+      row.state = "uncertain";
+    }
+  }
+}
 
 export function buildUnifiedCheckSummary({
   summarized,
@@ -478,54 +375,52 @@ export function buildUnifiedCheckSummary({
     failedCheckLogs: rawFailedCheckLogs,
     scenarioCandidateLogs,
   } = partitionCheckLogs(scopedLogs);
-  const outcomeIndex = buildOutcomeIndex(effectiveOutcomes);
-  const scenarioLogIndex = buildScenarioLogIndex(scenarioCandidateLogs);
   const usedIds = new Set<number>();
-  const unifiedRows: UnifiedCheckItem[] = summarized.rows.map(
-    ({ row, state }) => ({
-      scenario: row.scenario,
-      state,
-      commitSha: row.sha || commitSha,
-      treeSha: row.tree_sha || expectedTreeSha,
-      outcome: matchOutcomeForCheck(
-        row.scenario,
-        effectiveOutcomes,
-        summarized.rows.length,
-        outcomeIndex,
-      ),
-      artifact:
-        matchArtifactForCheck(
-          row.scenario,
-          scenarioCandidateLogs,
-          usedIds,
-          summarized.rows.length,
-          scenarioLogIndex,
-        ) ??
-        (state !== "passed"
-          ? matchFailedLogForCheck(row.scenario, rawFailedCheckLogs, usedIds)
-          : undefined),
+  const unifiedRows = buildUnifiedRowsFromProof({
+    summarized,
+    effectiveOutcomes,
+    scenarioCandidateLogs,
+    rawFailedCheckLogs,
+    commitSha,
+    expectedTreeSha,
+    usedIds,
+  });
+  applyFailClosedIncompleteState(unifiedRows, summarized.complete, guardPassed);
+
+  const representedFailedScenarios = new Set(
+    unifiedRows
+      .filter((r) => r.state === "failed" || r.state === "dirty")
+      .map((r) => normalizeCheckKey(r.scenario))
+      .filter(Boolean),
+  );
+  const failedCheckLogs = deduplicateFailedCheckLogs(
+    rawFailedCheckLogs.filter((item) => {
+      if (usedIds.has(item.id)) return false;
+      const label = extractArtifactCheckLabel(item);
+      return !(label && representedFailedScenarios.has(label));
     }),
   );
-  const failedCheckLogs = rawFailedCheckLogs.filter(
-    (item) => !usedIds.has(item.id),
-  );
-  const extraLogs: ReviewArtifact[] = [];
-  for (const item of classified) {
-    if (
-      item.kind === "a4_diagnostic" ||
-      item.kind === "check_failure" ||
-      usedIds.has(item.artifact.id)
-    ) {
-      continue;
-    }
-    extraLogs.push(item.artifact);
-  }
+  const extraLogs = classified
+    .filter(
+      (item) =>
+        item.kind !== "a4_diagnostic" &&
+        item.kind !== "check_failure" &&
+        !usedIds.has(item.artifact.id) &&
+        !(
+          item.kind === "scenario" &&
+          isPassLogArtifact(item.artifact) &&
+          representedFailedScenarios.has(item.label)
+        ),
+    )
+    .map((item) => item.artifact);
 
   const hasGuardRow = guardPassed !== null;
   const hasA4Failure = a4DiagnosticLogs.length > 0;
-  const passedChecks = summarized.passed + (guardPassed === true ? 1 : 0);
-  const failedScenarioChecks = unifiedRows.filter(
-    (r) => r.state !== "passed",
+  const passedChecks =
+    unifiedRows.filter((r) => r.state === "passed").length +
+    (guardPassed === true ? 1 : 0);
+  const failedScenarioChecks = unifiedRows.filter((r) =>
+    isBlockingState(r.state, r.required !== false),
   ).length;
   const failedGuardChecks = guardPassed === false ? 1 : 0;
   const unmatchedFailedLogsCount = failedCheckLogs.length;
@@ -543,7 +438,13 @@ export function buildUnifiedCheckSummary({
     hasA4Failure ||
     unmatchedFailedLogsCount > 0 ||
     failedGuardChecks > 0 ||
-    unifiedRows.some((r) => r.state === "failed" || r.state === "dirty");
+    unifiedRows.some(
+      (r) =>
+        r.state === "failed" ||
+        r.state === "dirty" ||
+        isFailedCheckOutcome(r.outcome) ||
+        Boolean(r.artifact && isFailedCheckLog(r.artifact)),
+    );
 
   return {
     unifiedRows,
@@ -557,31 +458,4 @@ export function buildUnifiedCheckSummary({
     totalChecks,
     hasExplicitFailure,
   };
-}
-
-export function formatChecksBadgeLabel(
-  passedChecks: number,
-  failedChecksCount: number,
-  totalChecks: number,
-  tr: ReturnType<typeof useT>,
-): string {
-  if (failedChecksCount > 0) {
-    return [
-      passedChecks > 0
-        ? tr("sheet.resultChecksPassedOnly", { passed: passedChecks })
-        : "",
-      plural(failedChecksCount, {
-        one: tr("sheet.resultChecksErrorsOne"),
-        few: tr("sheet.resultChecksErrorsFew"),
-        many: tr("sheet.resultChecksErrorsMany"),
-        other: tr("sheet.resultChecksErrorsMany"),
-      }),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-  }
-  return tr("sheet.resultChecksPassedRatio", {
-    passed: passedChecks,
-    total: totalChecks,
-  });
 }
