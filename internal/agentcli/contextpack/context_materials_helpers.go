@@ -35,11 +35,17 @@ func contextSourceHints(c deskclient.Client, s state, t task, parts []part) []de
 			Pinned:  true,
 		}
 		available := false
+		bodyBytes := 0
+		hasBody := false
 		for _, src := range s.Data.Sources {
 			if src.ID != p.Source {
 				continue
 			}
 			available = true
+			if trimmedBody := strings.TrimSpace(src.Body); trimmedBody != "" {
+				bodyBytes = len(trimmedBody)
+				hasBody = true
+			}
 			if strings.TrimSpace(src.Title) != "" {
 				mat.Title = excerpt(src.Title, 140)
 			}
@@ -56,8 +62,10 @@ func contextSourceHints(c deskclient.Client, s state, t task, parts []part) []de
 			break
 		}
 		out = append(out, deskMaterialHint{
-			material: mat,
-			extra:    object{"part": p.Key, "available": available},
+			material:  mat,
+			extra:     object{"part": p.Key, "available": available},
+			bodyBytes: bodyBytes,
+			hasBody:   hasBody,
 		})
 	}
 	return out
@@ -257,16 +265,24 @@ func currentPlanBundle(t task) *openspec.Bundle {
 	return nil
 }
 
-func mergeContextMaterials(deskHints []deskMaterialHint, catMats []openspec.Material) ([]openspec.Material, map[string]object) {
+func materialMetaKey(m openspec.Material) string {
+	return m.Kind + ":" + m.ID + ":" + m.Reason
+}
+
+func mergeContextMaterials(deskHints []deskMaterialHint, catMats []openspec.Material) ([]openspec.Material, map[string]deskMaterialMeta) {
 	selected := make([]openspec.Material, 0, ContextMaterialsLimit)
-	extraByKey := make(map[string]object, len(deskHints))
+	metaByKey := make(map[string]deskMaterialMeta, len(deskHints))
 	deskTake := min(len(deskHints), ContextMaterialsLimit)
 	if len(catMats) > 0 {
 		deskTake = min(len(deskHints), max(2, ContextMaterialsLimit-len(catMats)))
 	}
 	for _, h := range deskHints[:deskTake] {
 		selected = append(selected, h.material)
-		extraByKey[h.material.Kind+":"+h.material.ID] = h.extra
+		metaByKey[materialMetaKey(h.material)] = deskMaterialMeta{
+			extra:     h.extra,
+			bodyBytes: h.bodyBytes,
+			hasBody:   h.hasBody,
+		}
 	}
 	for _, m := range catMats {
 		if len(selected) >= ContextMaterialsLimit {
@@ -274,5 +290,5 @@ func mergeContextMaterials(deskHints []deskMaterialHint, catMats []openspec.Mate
 		}
 		selected = append(selected, m)
 	}
-	return selected, extraByKey
+	return selected, metaByKey
 }

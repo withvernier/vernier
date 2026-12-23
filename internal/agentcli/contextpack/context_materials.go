@@ -21,8 +21,16 @@ type MaterialsOptions struct {
 }
 
 type deskMaterialHint struct {
-	material openspec.Material
-	extra    object
+	material  openspec.Material
+	extra     object
+	bodyBytes int
+	hasBody   bool
+}
+
+type deskMaterialMeta struct {
+	extra     object
+	bodyBytes int
+	hasBody   bool
 }
 
 func ShortRef(s string) string {
@@ -179,11 +187,40 @@ func attachUsageSpecs(out object, lib *openspec.Library, components []string, ve
 			row["dependency_version"] = s.DepVersion
 		}
 		rem, gBytes, body := max(0, budget-usedBytes), 0, strings.TrimSpace(s.Body)
+		if tier == openspec.TierL2 {
+			if body != "" {
+				res := openspec.SelectTieredBody(s.Title, body, openspec.TierL2, rem, budget, len(rows), false)
+				if !res.OK {
+					continue
+				}
+				row["components"], row["reason"], row["source"], row["version"] = s.Components, s.Reason, s.Source, s.Version
+				row["tier"], row["body"] = res.Tier, res.Body
+				if res.Truncated {
+					row["truncated"] = true
+				}
+				usedBytes += len(res.Body)
+				rows = append(rows, row)
+				continue
+			}
+			l0Bytes := len(s.Title) + len(s.Summary)
+			if budget > 0 && l0Bytes > rem {
+				continue
+			}
+			row["tier"] = openspec.TierL0
+			usedBytes += l0Bytes
+			rows = append(rows, row)
+			continue
+		}
 		for _, g := range s.Guidelines {
 			gBytes += len(g)
 		}
-		useL2 := body != "" && (tier == openspec.TierL2 || (tier == openspec.TierAuto && len(s.Guidelines) == 0 && (budget <= 0 || len(body) <= rem)))
-		useL1 := !useL2 && (tier == openspec.TierL1 || (tier == openspec.TierAuto && len(s.Guidelines) > 0 && (budget <= 0 || gBytes <= rem)))
+		ex := ""
+		if body != "" {
+			ex = excerpt(body, 400)
+		}
+		useL2 := body != "" && tier == openspec.TierAuto && len(s.Guidelines) == 0 && (budget <= 0 || len(body) <= rem)
+		useL1 := !useL2 && ((tier == openspec.TierL1 && (len(s.Guidelines) > 0 && (budget <= 0 || gBytes <= rem) || len(s.Guidelines) == 0 && ex != "" && (budget <= 0 || len(ex) <= rem))) ||
+			(tier == openspec.TierAuto && len(s.Guidelines) > 0 && (budget <= 0 || gBytes <= rem)))
 		if useL2 || useL1 {
 			row["components"], row["reason"], row["source"], row["version"] = s.Components, s.Reason, s.Source, s.Version
 		}
@@ -194,8 +231,7 @@ func attachUsageSpecs(out object, lib *openspec.Library, components []string, ve
 		case useL1 && len(s.Guidelines) > 0:
 			row["tier"], row["guidelines"] = openspec.TierL1, s.Guidelines
 			usedBytes += gBytes
-		case useL1 && body != "":
-			ex := excerpt(body, 400)
+		case useL1 && ex != "":
 			row["tier"], row["body"] = openspec.TierL1, ex
 			usedBytes += len(ex)
 		default:
@@ -204,7 +240,9 @@ func attachUsageSpecs(out object, lib *openspec.Library, components []string, ve
 		}
 		rows = append(rows, row)
 	}
-	out["usage_specs"] = rows
+	if len(rows) > 0 {
+		out["usage_specs"] = rows
+	}
 	return usedBytes
 }
 
