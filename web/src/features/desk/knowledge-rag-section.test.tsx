@@ -24,6 +24,8 @@ import {
   type RAGSource,
 } from "@/features/desk/knowledge-rag-section";
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
+import { DocSheet } from "@/features/desk/sheets/doc-sheet";
+import { findKnowledgeDoc } from "@/features/desk/sliding/desk-sheets";
 import { t } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 
@@ -490,14 +492,26 @@ describe("Knowledge Navigator integration", () => {
     const container = window.document.querySelector("#root")!;
     const root = createRoot(container);
     const client = new QueryClient();
+    const path = "docs/Delivery #1.md";
+    const uri = `rag://kafka-contract/${path}`;
+    const docs = [{ id: "c4", category: "c4" as const, title: "Delivery map", code: "rag", status: "", updated: "", summary: "",
+      c4Nodes: [{ id: "backoff", label: "Backoff worker", tech: "Go", layer: "core" as const }] }];
+    let docQuery = "";
     const calls = mockFetch(({ url }) => {
+      if (url.startsWith("/api/rag/sources?documents_for=kafka-contract")) {
+        const offset = Number(new URLSearchParams(url.split("?")[1]).get("offset"));
+        const document = offset ? { uri, title: "Delivery policy", rel_path: path }
+          : { uri: "rag://kafka-contract/docs/intro.md", title: "Intro", rel_path: "docs/intro.md" };
+        return jsonResponse({ source_key: "kafka-contract", documents: [document], limit: 1, total: 2, offset });
+      }
+      if (url.startsWith("/api/rag/read?")) return jsonResponse({ ...SAMPLE_READ, uri, title: "Delivery policy" });
       if (url === "/api/zones") {
         return jsonResponse({ records: [{ id: 1, title: "Backoff draft", zone: "derived", body: "Notes" }] });
       }
       if (url.startsWith("/api/rag/search?")) {
         return jsonResponse({ mode: "hybrid", hits: [{ ...SAMPLE_HIT, trust: "untrusted" }] });
       }
-      return jsonResponse({ sources: [] });
+      return jsonResponse({ sources: SAMPLE_SOURCES.slice(0, 1) });
     });
     const inputValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
     const type = (input: HTMLInputElement, value: string) => {
@@ -513,16 +527,11 @@ describe("Knowledge Navigator integration", () => {
         root.render(
           <QueryClientProvider client={client}>
             <KnowledgeNavigatorSheet isLive initialMode="zones" specs={[]} openDocIds={[]}
-              onOpenDoc={() => {}} onCloseSheet={() => {}}
-              docs={[{
-                id: "c4", category: "c4", title: "Delivery map", code: "delivery", status: "", updated: "", summary: "",
-                c4Nodes: [{ id: "backoff", label: "Backoff worker", tech: "Go", layer: "core" }],
-              }]}
+              onOpenDoc={(query) => { docQuery = query; }} onCloseSheet={() => {}} docs={docs}
             />
           </QueryClientProvider>,
         );
       });
-
       const header = container.querySelector("header")!;
       await React.act(async () => { header.dispatchEvent(drag("dragenter")); });
       expect(container.querySelector("[data-knowledge-drop-highlight]")).not.toBeNull();
@@ -531,7 +540,6 @@ describe("Knowledge Navigator integration", () => {
       expect(calls.find(({ url }) => url === "/api/rag/ingest/folder")?.body).toBe(
         JSON.stringify({ files: [{ path: "notes.md", content_base64: btoa("# Notes") }] }),
       );
-
       await React.act(async () => type(container.querySelector("input")!, "backoff"));
       for (let attempt = 0; attempt < 30 && !container.querySelector("[data-rag-hit]"); attempt += 1) {
         await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
@@ -545,9 +553,18 @@ describe("Knowledge Navigator integration", () => {
       expect(results.querySelector('[data-knowledge-trust="untrusted"]')).not.toBeNull();
       expect(results.querySelector('[data-rag-trust="untrusted"]')).not.toBeNull();
       expect(calls.some(({ url }) => url.startsWith("/api/rag/search?q=backoff"))).toBe(true);
-
       await React.act(async () => { container.querySelector<HTMLButtonElement>("[data-knowledge-index-toggle]")!.click(); });
       expect(container.querySelector("[data-knowledge-search-results]")).toBeNull();
+      const disclosure = container.querySelector<HTMLButtonElement>("[data-rag-source] [aria-expanded]")!;
+      expect(calls.some(({ url }) => url.includes("documents_for="))).toBe(false);
+      await React.act(async () => disclosure.click());
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+      await React.act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${t("onboarding.nextStep")}"]`)!.click());
+      expect(calls.some(({ url }) => url === "/api/rag/sources?documents_for=kafka-contract&offset=1")).toBe(true);
+      await React.act(async () => container.querySelector<HTMLButtonElement>("[data-rag-source] li button")!.click());
+      expect(findKnowledgeDoc(docs, docQuery)).toBeUndefined();
+      await React.act(async () => disclosure.click());
+      expect(container.querySelector("[data-rag-source] li button")).toBeNull();
       const form = container.querySelector<HTMLFormElement>("[data-knowledge-docs-form]")!;
       expect(container.querySelectorAll("[data-knowledge-catalog-search]")).toHaveLength(1);
       expect(container.querySelector(`input[aria-label="${t("rag.searchHeading")}"]`)).toBeNull();
@@ -570,6 +587,9 @@ describe("Knowledge Navigator integration", () => {
           ["/api/rag/ingest/folder", { root_path: "openspec/specs/" }],
           ["/api/rag/ingest/packages", {}],
         ]);
+      await React.act(async () => root.render(<DocSheet doc={undefined} missingDocQuery={docQuery} isLive onCloseSheet={() => {}} />));
+      expect(calls.some(({ url }) => new URL(url, "http://desk.test").searchParams.get("uri") === uri)).toBe(true);
+      expect(container.textContent).toContain("Max 3 attempts with jitter.");
     } finally {
       await React.act(async () => root.unmount());
       client.clear();
