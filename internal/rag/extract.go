@@ -213,7 +213,7 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 	sb.WriteString("# " + stem + "\n")
 	for i, page := range strings.Split(normalizeText(rawText), "\f") {
 		if trimmed := strings.TrimSpace(page); trimmed != "" {
-			sb.WriteString(fmt.Sprintf("\n## Page %d\n\n%s\n", i+1, trimmed))
+			fmt.Fprintf(&sb, "\n## Page %d\n\n%s\n", i+1, trimmed)
 		}
 	}
 	return finalizeDoc(stem, sb.String()), nil
