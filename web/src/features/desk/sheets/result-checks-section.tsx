@@ -11,7 +11,7 @@ import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { proofLabels } from "@/features/task-timeline/review-proof-labels";
 import { cn } from "@/lib/cn";
-import { plural, useLocale, useT } from "@/lib/i18n";
+import { type Locale, plural, useLocale, useT } from "@/lib/i18n";
 import {
   formatChecksBadgeLabel,
   formatDurationHuman,
@@ -30,6 +30,7 @@ import { ArtifactLogItem, ReviewArtifactsPanel } from "./review-artifacts-panel"
 function resolveCheckRowMeta(
   outcome?: DeskCheckOutcome,
   artifact?: ReviewArtifact,
+  locale?: Locale,
 ) {
   const sourceTag =
     artifact?.provenance === "harness_captured"
@@ -39,14 +40,14 @@ function resolveCheckRowMeta(
         : outcome?.source === "pair_finish"
           ? "pair"
           : undefined;
-  const durationText = formatDurationHuman(outcome?.duration_ms);
+  const durationText = formatDurationHuman(outcome?.duration_ms, locale);
   const exitText =
     outcome && outcome.source !== "pair_finish"
       ? `exit ${outcome.exit_code}`
       : undefined;
   const sizeText =
     artifact && artifact.size_bytes > 0
-      ? formatArtifactBytes(artifact.size_bytes)
+      ? formatArtifactBytes(artifact.size_bytes, locale)
       : undefined;
   return { sourceTag, durationText, exitText, sizeText };
 }
@@ -66,6 +67,7 @@ export function UnifiedCheckRow({
   outcome?: DeskCheckOutcome;
   artifact?: ReviewArtifact;
 }) {
+  const [locale] = useLocale();
   const [open, setOpen] = React.useState(false);
   const ok = state === "passed";
   const danger = state === "failed" || state === "dirty";
@@ -73,6 +75,7 @@ export function UnifiedCheckRow({
   const { sourceTag, durationText, exitText, sizeText } = resolveCheckRowMeta(
     outcome,
     artifact,
+    locale,
   );
 
   return (
@@ -187,10 +190,11 @@ export function TestGuardCheckRow({ passed }: { passed: boolean }) {
 }
 
 function DiagnosticArtifactRow({ artifact }: { artifact: ReviewArtifact }) {
+  const [locale] = useLocale();
   const [open, setOpen] = React.useState(false);
   const info = formatA4DiagnosticCaption(artifact.caption, artifact.tree_sha);
   const sizeText =
-    artifact.size_bytes > 0 ? formatArtifactBytes(artifact.size_bytes) : undefined;
+    artifact.size_bytes > 0 ? formatArtifactBytes(artifact.size_bytes, locale) : undefined;
   return (
     <div data-diagnostic-log-row={artifact.id} data-proof-state="failed">
       <button
@@ -313,6 +317,7 @@ export function A4MergeCheckRow({ logs }: { logs: readonly ReviewArtifact[] }) {
 }
 
 export function FailedCheckLogRow({ artifact }: { artifact: ReviewArtifact }) {
+  const [locale] = useLocale();
   const tr = useT();
   const [open, setOpen] = React.useState(false);
   const label =
@@ -321,7 +326,7 @@ export function FailedCheckLogRow({ artifact }: { artifact: ReviewArtifact }) {
     artifact.provenance === "harness_captured" ? "Харнес" : undefined;
   const sizeText =
     artifact.size_bytes > 0
-      ? formatArtifactBytes(artifact.size_bytes)
+      ? formatArtifactBytes(artifact.size_bytes, locale)
       : undefined;
 
   return (
@@ -466,6 +471,7 @@ export function ResultChecksCard({
   expectedTreeShaByRequest?: Readonly<Record<number, string>>;
   expectedTreeShaByPart?: Readonly<Record<string, string>>;
 }) {
+  const [locale] = useLocale();
   const tr = useT();
   const { unifiedRows, passedChecks, failedChecksCount, totalChecks } = checkData;
 
@@ -478,7 +484,7 @@ export function ResultChecksCard({
     tr,
   );
   const firstDuration = unifiedRows
-    .map((r) => formatDurationHuman(r.outcome?.duration_ms))
+    .map((r) => formatDurationHuman(r.outcome?.duration_ms, locale))
     .find(Boolean);
 
   return (

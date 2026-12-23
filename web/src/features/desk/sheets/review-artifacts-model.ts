@@ -8,7 +8,7 @@ import {
   type ReviewArtifactVariant,
 } from "@/api/desk/review-artifacts";
 import { DeskApiError } from "@/api/mutator";
-import { t } from "@/lib/i18n";
+import { getLocale, INTL_LOCALE_BY_CODE, type Locale, t } from "@/lib/i18n";
 
 export type {
   ReviewArtifact,
@@ -84,11 +84,48 @@ export function isSafeArtifactUrl(url: string): boolean {
   return trimmed.startsWith("/api/review-artifacts/") && !trimmed.includes("..") && !trimmed.includes("\\");
 }
 
-export function formatArtifactBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 Б";
-  if (bytes < 1024) return `${Math.round(bytes)} Б`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+const byteUnitFormatters = new Map<string, Intl.NumberFormat>();
+const BYTE_FORMAT_OVERRIDES: Partial<Record<Locale, (bytes: number) => string>> = {
+  ru: (bytes) => {
+    if (!Number.isFinite(bytes) || bytes < 0) return "0 Б";
+    if (bytes < 1024) return `${Math.round(bytes)} Б`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  },
+};
+
+function formatByteUnit(
+  value: number,
+  unit: "byte" | "kilobyte" | "megabyte",
+  locale: Locale,
+): string {
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? "en";
+  const key = `${intlTag}:${unit}`;
+  let formatter = byteUnitFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(intlTag, {
+      style: "unit",
+      unit,
+      unitDisplay: "short",
+      ...(unit === "byte"
+        ? { maximumFractionDigits: 0 }
+        : { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+    });
+    byteUnitFormatters.set(key, formatter);
+  }
+  return formatter.format(value);
+}
+
+export function formatArtifactBytes(
+  bytes: number,
+  locale: Locale = getLocale(),
+): string {
+  const override = BYTE_FORMAT_OVERRIDES[locale];
+  if (override) return override(bytes);
+  if (!Number.isFinite(bytes) || bytes < 0) return formatByteUnit(0, "byte", locale);
+  if (bytes < 1024) return formatByteUnit(Math.round(bytes), "byte", locale);
+  if (bytes < 1024 * 1024) return formatByteUnit(bytes / 1024, "kilobyte", locale);
+  return formatByteUnit(bytes / (1024 * 1024), "megabyte", locale);
 }
 
 export function formatArtifactCaption(caption: string): FormattedArtifactCaption {
