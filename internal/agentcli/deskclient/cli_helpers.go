@@ -215,40 +215,57 @@ func ResolveCLILocale(explicit string) i18n.Locale {
 	return i18n.LocaleRU
 }
 
+func isGlobalValueFlagWithoutEq(arg string) bool {
+	switch arg {
+	case "-port", "--port",
+		"-server", "--server",
+		"-project", "--project",
+		"-remote-project", "--remote-project",
+		"-token", "--token",
+		"-ca-cert", "--ca-cert",
+		"-profile", "--profile",
+		"-remote-profile", "--remote-profile":
+		return true
+	default:
+		return false
+	}
+}
+
 // ExtractLangFlag scans leading CLI flags (before the first command token or "--")
-// and returns the value of -lang / --lang if present.
+// and returns the last explicit -lang / --lang value, skipping values of global value flags.
 func ExtractLangFlag(args []string) string {
+	lang := ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			return ""
+			return lang
 		}
 		if arg == "-lang" || arg == "--lang" {
 			if i+1 < len(args) {
-				return args[i+1]
+				lang = args[i+1]
+				i++
+			} else {
+				lang = ""
 			}
-			return ""
+			continue
 		}
 		if val, ok := strings.CutPrefix(arg, "-lang="); ok {
-			return val
+			lang = val
+			continue
 		}
 		if val, ok := strings.CutPrefix(arg, "--lang="); ok {
-			return val
+			lang = val
+			continue
 		}
-		if arg == "-port" || arg == "--port" ||
-			arg == "-server" || arg == "--server" ||
-			arg == "-project" || arg == "--project" ||
-			arg == "-token" || arg == "--token" ||
-			arg == "-ca-cert" || arg == "--ca-cert" ||
-			arg == "-profile" || arg == "--profile" {
+		if isGlobalValueFlagWithoutEq(arg) {
 			i++
 			continue
 		}
 		if !strings.HasPrefix(arg, "-") {
-			return ""
+			return lang
 		}
 	}
-	return ""
+	return lang
 }
 
 // LocalizeUsageHeader replaces the default Russian "Использование:" header in help text
