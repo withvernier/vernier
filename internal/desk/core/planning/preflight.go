@@ -13,6 +13,7 @@ import (
 const (
 	SharedCheckScenarioCode        = "shared_check_scenario"
 	SharedDirectoryReservationCode = "shared_directory_reservation"
+	SpecQualityGapCode             = "spec_quality_gap"
 )
 
 type CheckEntry struct {
@@ -105,12 +106,21 @@ func FormatBlockError(warnings []openspec.PlanPreflightWarning) string {
 	return b.String()
 }
 
+// AdvisoryWarnings collects non-blocking planning preflight diagnostics:
+// branch-level check-scenario collisions and spec-quality gaps for high-risk
+// or large plan parts.
+func AdvisoryWarnings(branch, excludeTaskID string, rows []action.Criteria, existing []CheckEntry) []openspec.PlanPreflightWarning {
+	warnings := SharedCheckWarnings(branch, excludeTaskID, rows, existing)
+	return append(warnings, SpecQualityPreflightWarnings(rows)...)
+}
+
 // IsInformationalWarning reports whether a preflight warning code is advisory
 // and should not block plan submission or A1/A2 autonomy gates.
 func IsInformationalWarning(code string) bool {
 	switch code {
 	case SharedCheckScenarioCode,
 		SharedDirectoryReservationCode,
+		SpecQualityGapCode,
 		openspec.OversizedPlanPartCode,
 		openspec.MixedPartConcernsCode:
 		return true
