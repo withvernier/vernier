@@ -11,6 +11,7 @@ import { humanPartStateLabel } from "@/features/desk/sheets/sheet-labels";
 import { cn } from "@/lib/cn";
 import { plural, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { parseTimelineMarkdown, walkTimelineMarkdown } from "./timeline";
 
 const MAX_INLINE_PART_PATHS = 3;
 const PART_TEXT_CLAMP_THRESHOLD = 140;
@@ -25,7 +26,7 @@ export function stripPartKeyPrefix(key: string, text: string): string {
   const trimmedText = text.trim();
   if (!trimmedKey || !trimmedText) return text;
   const prefixRe = new RegExp(
-    `^${escapeRegExp(trimmedKey)}\\s*[:·\\-–—]\\s*`,
+    `^${escapeRegExp(trimmedKey)}\\s*(?:[:·]|[-–—](?!\\s*[A-Z]+\\d+\\b))\\s*`,
     "i",
   );
   const cleaned = trimmedText.replace(prefixRe, "").trim();
@@ -34,20 +35,25 @@ export function stripPartKeyPrefix(key: string, text: string): string {
 
 function renderInlineCodeText(text: string): ReactNode {
   if (!text.includes("`")) return text;
-  const segments = text.split(/(`[^`]+`)/g);
-  return segments.map((seg, idx) => {
-    if (seg.length >= 2 && seg.startsWith("`") && seg.endsWith("`")) {
-      return (
-        <code
-          key={`${idx}-${seg}`}
-          className="rounded border border-border-subtle bg-surface-subtle/90 px-1 py-0 font-mono text-[11px] text-foreground"
-        >
-          {seg.slice(1, -1)}
-        </code>
-      );
-    }
-    return seg;
+  const segments: ReactNode[] = [];
+  let consumed = 0;
+  walkTimelineMarkdown(parseTimelineMarkdown(text), (node) => {
+    if (node.type !== "inlineCode") return;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) return;
+    segments.push(
+      text.slice(consumed, start),
+      <code
+        key={start}
+        className="rounded border border-border-subtle bg-surface-subtle/90 px-1 py-0 font-mono text-[11px] text-foreground"
+      >
+        {node.value}
+      </code>,
+    );
+    consumed = end;
   });
+  return segments.length ? [...segments, text.slice(consumed)] : text;
 }
 
 function capitalizeFirst(value: string): string {

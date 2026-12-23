@@ -1,3 +1,7 @@
+import type { Nodes } from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import {
   evaluateTakePlanDraftContext,
   extractProposalPlanDraft,
@@ -7,6 +11,22 @@ import { t } from "@/lib/i18n";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 
 export type Review = StreamEntity["history"][number];
+
+const markdownParser = unified().use(remarkParse).use(remarkGfm);
+
+export function parseTimelineMarkdown(body: string) {
+  return markdownParser.parse(body);
+}
+
+export function walkTimelineMarkdown(
+  node: Nodes,
+  visit: (node: Nodes) => boolean | void,
+): void {
+  if (visit(node) === false) return;
+  if ("children" in node) {
+    for (const child of node.children) walkTimelineMarkdown(child, visit);
+  }
+}
 
 export function needsQuarantine(entity: StreamEntity) {
   // MAIL- also identifies ordinary proposals from internal agents.
@@ -164,8 +184,18 @@ export function hasTimeline(entity: StreamEntity) {
 
 export function originalLetter(entity: StreamEntity) {
   if (!hasTimeline(entity)) return;
-  return entity.letters.find(l => !l.parent && !l.private && !l.obsolete &&
-    (l.status === "accepted" || isProposal(entity)));
+  const incoming = isProposal(entity);
+  const activeId = incoming ? entity.liveRef?.letterId : undefined;
+  let original: StreamEntity["letters"][number] | undefined;
+  for (const letter of entity.letters) {
+    if (letter.parent || letter.private || letter.obsolete) continue;
+    if (letter.id === activeId) return letter;
+    if (letter.status !== "accepted" && !(incoming && letter.status === "pending")) continue;
+    if (!original || letter.id < original.id) {
+      original = letter;
+    }
+  }
+  return original;
 }
 
 export function buildTimeline(entity: StreamEntity) {

@@ -1,96 +1,111 @@
 import { ChevronDown } from "lucide-react";
+import type { Nodes } from "mdast";
 import { useMemo, useState } from "react";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { cn } from "@/lib/cn";
+import { type Locale, useLocale } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import {
   isSystemThreadMessage,
   matchSystemCloseNoticeBody,
 } from "@/lib/thread-tree";
-import { type Review, splitProposal } from "./timeline";
+import {
+  parseTimelineMarkdown,
+  type Review,
+  splitProposal,
+  walkTimelineMarkdown,
+} from "./timeline";
 
 const LONG_HASH_RE =
-  /\b(evidence_sha256|sha256)=([0-9a-f]{12})[0-9a-f]{20,}\b/gi;
-const FENCE_OPEN_RE = /^[ \t]*(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
-const BACKTICK_CLOSE_RE = /^[ \t]*(`{3,})[ \t]*$/;
-const TILDE_CLOSE_RE = /^[ \t]*(~{3,})[ \t]*$/;
+  /(?<![\p{L}\p{M}\p{N}_/?&#=%\\`])(evidence_sha256|sha256)=([0-9a-f]{12})[0-9a-f]{20,}\b/giu;
 
-/** Shorten long raw hex digests (e.g. evidence_sha256=64-hex) in prose outside fenced code blocks. */
+/** Shorten checksums in prose while keeping links and literal code intact. */
 export function formatReadableProse(raw: string): string {
-  if (!raw.includes("=")) return raw;
-  let fence: { char: "`" | "~"; len: number } | null = null;
-  const out: string[] = [];
-  let pos = 0;
-
-  while (pos <= raw.length) {
-    const nl = raw.indexOf("\n", pos);
-    const hasNl = nl !== -1;
-    const lineEnd = hasNl ? nl + 1 : raw.length;
-    const rawLine = raw.slice(pos, lineEnd);
-    const stripped = rawLine.replace(/\r?\n$/, "");
-
-    if (fence) {
-      out.push(rawLine);
-      const closeMatch =
-        fence.char === "`"
-          ? BACKTICK_CLOSE_RE.exec(stripped)
-          : TILDE_CLOSE_RE.exec(stripped);
-      if (closeMatch && closeMatch[1].length >= fence.len) {
-        fence = null;
-      }
-    } else {
-      const openMatch = FENCE_OPEN_RE.exec(stripped);
-      if (openMatch) {
-        const marker = openMatch[1] ?? openMatch[3];
-        fence = { char: openMatch[1] ? "`" : "~", len: marker.length };
-        out.push(rawLine);
-      } else {
-        out.push(
-          rawLine.replace(
-            LONG_HASH_RE,
-            (_m, key: string, head: string) => `\`${key}=${head}…\``,
-          ),
-        );
-      }
+  if (raw.search(LONG_HASH_RE) === -1) return raw;
+  let consumed = 0;
+  const output: string[] = [];
+  walkTimelineMarkdown(parseTimelineMarkdown(raw), (node) => {
+    if (node.type === "link" || node.type === "linkReference") return false;
+    if (node.type !== "text" || !node.position) return;
+    const { start, end } = node.position;
+    if (start.offset === undefined || end.offset === undefined) return;
+    const text = raw.slice(start.offset, end.offset);
+    const shortened = text.replace(
+      LONG_HASH_RE,
+      (_match, key: string, head: string) => `\`${key}=${head}…\``,
+    );
+    if (text !== shortened) {
+      output.push(raw.slice(consumed, start.offset), shortened);
+      consumed = end.offset;
     }
+  });
+  return output.length ? output.join("") + raw.slice(consumed) : raw;
+}
 
-    if (!hasNl) break;
-    pos = lineEnd;
+function comparisonText(node: Nodes, source: string): string {
+  switch (node.type) {
+    case "text":
+      return node.value.replace(/\s+/g, " ");
+    case "break":
+      return " ";
+    case "inlineCode":
+      return "`" + JSON.stringify(node.value) + "`";
+    case "code":
+      return "```" + JSON.stringify([node.lang, node.meta, node.value]) + "```";
+    case "root":
+    case "blockquote":
+    case "list":
+    case "listItem":
+    case "table":
+    case "tableRow":
+      return node.children.map((child) => comparisonText(child, source)).join("\n");
+    case "paragraph":
+    case "heading":
+    case "emphasis":
+    case "strong":
+    case "tableCell":
+      return node.children.map((child) => comparisonText(child, source)).join("");
+    default:
+      return source.slice(node.position?.start.offset, node.position?.end.offset);
   }
-
-  return out.join("");
 }
 
-function normalizeProseForCompare(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/[`*_~>#[\]()]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-/** True when a summary/preview text is already contained in or opens the full rendered body. */
+/** True when the complete summary is already present in the rendered body. */
 export function isTextRedundantWithBody(
   summary: string | undefined,
   body: string | undefined,
 ): boolean {
-  const normSummary = normalizeProseForCompare(summary ?? "")
-    .replace(/(?:\.{3}|…)+$/, "")
-    .trim();
-  const normBody = normalizeProseForCompare(body ?? "");
-  if (!normSummary || !normBody) return false;
-  if (normBody.includes(normSummary)) return true;
-  if (
-    normSummary.length >= 40 &&
-    normBody.startsWith(normSummary.slice(0, 40))
-  ) {
+  if (!summary?.trim() || !body?.trim()) return false;
+  if (summary === body) return true;
+  const comparable = (raw: string) => {
+    const source = raw.replace(/\r\n/g, "\n");
+    return comparisonText(parseTimelineMarkdown(source), source).trim();
+  };
+  const fullSummary = comparable(summary);
+  if (!fullSummary) return false;
+  const bodyText = comparable(body);
+  const preview = fullSummary.replace(/(?:\.{3}|…)+$/, "").trimEnd();
+  if (preview && preview !== fullSummary && bodyText.startsWith(preview) &&
+      hasRightBoundary(bodyText, preview.length)) {
     return true;
   }
-  return normSummary.length >= 16 && normBody.startsWith(normSummary);
+  for (
+    let start = bodyText.indexOf(fullSummary);
+    start !== -1;
+    start = bodyText.indexOf(fullSummary, start + 1)
+  ) {
+    const end = start + fullSummary.length;
+    const leftBoundary = start === 0 || /[\s([{“‘"]/.test(bodyText[start - 1]);
+    if (leftBoundary && hasRightBoundary(bodyText, end)) return true;
+  }
+  return false;
 }
 
-/** True when closedReason already appears verbatim inside a system letter of the thread. */
+function hasRightBoundary(text: string, end: number): boolean {
+  return /^(?:$|[\s)\]},!?;:”’"]|\.(?:$|\s))/.test(text.slice(end, end + 2));
+}
+
+/** True when a system letter already displays the same complete reason. */
 export function isClosedReasonInLetters(
   closedReason: string | null | undefined,
   letters: StreamEntity["letters"],
@@ -101,12 +116,10 @@ export function isClosedReasonInLetters(
   return letters.some((letter) => {
     if (!isSystemThreadMessage(letter)) return false;
     const closeNotice = matchSystemCloseNoticeBody(letter.body);
-    if (closeNotice.matched) {
-      return Boolean(
-        closeNotice.reason && closeNotice.reason.includes(normalizedReason),
-      );
-    }
-    return letter.body.replace(/\r\n/g, "\n").includes(normalizedReason);
+    const letterReason = closeNotice.matched
+      ? closeNotice.reason
+      : letter.body.replace(/\r\n/g, "\n").trim();
+    return letterReason === normalizedReason;
   });
 }
 
@@ -166,30 +179,24 @@ function resolveTaskDescription({
   | "cleanTitle"
 >): string {
   if (incoming) return "";
-  let candidate = "";
-  if (sourceBody) {
-    const prose = splitProposal(sourceBody).text.trim();
-    if (prose) candidate = prose;
-  }
-  if (!candidate) {
-    const proposalDoc = entity.openspecFiles.find((f) =>
-      f.path.endsWith("proposal.md"),
+  let candidate = sourceBody ? splitProposal(sourceBody).text : "";
+  if (!candidate.trim()) {
+    const proposalDoc = entity.openspecFiles.find(
+      (file) => file.path.split("/").at(-1) === "proposal.md" && file.body?.trim(),
     );
-    if (proposalDoc?.body?.trim()) {
-      candidate = proposalDoc.body.trim();
-    }
+    candidate = proposalDoc?.body ?? "";
   }
-  if (!candidate) {
+  if (!candidate.trim()) {
     const sum = entity.summary?.trim() ?? "";
     if (
       sum &&
       sum.toLowerCase() !== cleanTitle.toLowerCase() &&
       sum.toLowerCase() !== (entity.parts[0]?.text ?? "").trim().toLowerCase()
     ) {
-      candidate = sum;
+      candidate = entity.summary ?? "";
     }
   }
-  if (!candidate) return "";
+  if (!candidate.trim()) return "";
   if (renderedBody && isTextRedundantWithBody(candidate, renderedBody)) {
     return "";
   }
@@ -198,6 +205,18 @@ function resolveTaskDescription({
   }
   return candidate;
 }
+
+const DESCRIPTION_TOGGLE_LABELS = {
+  en: { show: "Show full description", hide: "Collapse description" },
+  ru: { show: "Показать полностью", hide: "Свернуть описание" },
+  "zh-CN": { show: "显示完整描述", hide: "收起描述" },
+  ja: { show: "説明をすべて表示", hide: "説明を折りたたむ" },
+  de: { show: "Vollständige Beschreibung anzeigen", hide: "Beschreibung einklappen" },
+  es: { show: "Mostrar descripción completa", hide: "Contraer descripción" },
+  fr: { show: "Afficher la description complète", hide: "Réduire la description" },
+  ko: { show: "전체 설명 보기", hide: "설명 접기" },
+  "pt-BR": { show: "Mostrar descrição completa", hide: "Recolher descrição" },
+} satisfies Record<Locale, { show: string; hide: string }>;
 
 export function TaskDescriptionBlock({
   entity,
@@ -209,6 +228,8 @@ export function TaskDescriptionBlock({
   compactClamp = false,
   heading,
 }: TaskDescriptionBlockProps) {
+  const [locale] = useLocale();
+  const labels = DESCRIPTION_TOGGLE_LABELS[locale];
   const [descExpanded, setDescExpanded] = useState(false);
 
   const taskDescription = useMemo(
@@ -281,7 +302,7 @@ export function TaskDescriptionBlock({
             onClick={() => setDescExpanded((v) => !v)}
             className="inline-flex items-center gap-1 rounded-md py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
-            {descExpanded ? "Свернуть описание" : "Показать полностью"}
+            {descExpanded ? labels.hide : labels.show}
             <ChevronDown
               className={cn(
                 "size-3 transition-transform duration-150",
