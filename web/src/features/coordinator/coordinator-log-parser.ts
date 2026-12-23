@@ -70,20 +70,26 @@ function firstNumField(obj: Record<string, unknown> | null, keys: readonly strin
   return null;
 }
 
-function truncateUnicode(val: string, maxGraphemes: number): string {
+function truncateUnicode(
+  val: string,
+  maxGraphemes: number,
+  ellipsis = "…",
+): string {
   if (val.length <= maxGraphemes) return val;
   if (GRAPHEME_SEGMENTER) {
     let count = 0;
     for (const seg of GRAPHEME_SEGMENTER.segment(val)) {
       if (count === maxGraphemes) {
-        return `${val.slice(0, seg.index)}…`;
+        return `${val.slice(0, seg.index)}${ellipsis}`;
       }
       count += 1;
     }
     return val;
   }
   const chars = Array.from(val);
-  return chars.length > maxGraphemes ? `${chars.slice(0, maxGraphemes).join("")}…` : val;
+  return chars.length > maxGraphemes
+    ? `${chars.slice(0, maxGraphemes).join("")}${ellipsis}`
+    : val;
 }
 
 function extractErrorText(obj: Record<string, unknown> | null): string {
@@ -531,7 +537,7 @@ export function parseStreamJsonLogEntry(line: string): ReadableStreamLogEntry | 
       strField(obj, "subtype"),
       strField(obj, "model"),
       strField(initObj, "model"),
-      strField(initObj, "conversation_id").slice(0, 12),
+      truncateUnicode(strField(initObj, "conversation_id"), 12, ""),
     ].filter(Boolean).join(" · ");
     return { isStreamJson: true, provider: isAgyInit ? "agy" : "claude", badge: "Старт", summary: detail || rawType, tone: "muted" };
   }
