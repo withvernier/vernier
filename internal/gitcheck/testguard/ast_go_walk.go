@@ -79,25 +79,43 @@ func (insp *funcBodyInspector) walk(node ast.Node) {
 		insp.walkRange(n)
 		return
 	case *ast.CallExpr:
-		insp.inspectCall(n)
-		if fl := unwrapFuncLit(n.Fun); fl != nil {
-			insp.walkFuncLit(fl)
-		} else {
-			insp.walk(n.Fun)
-		}
-		testingCB := insp.isTestingCallbackCall(n)
-		for _, arg := range n.Args {
-			if fl := unwrapFuncLit(arg); fl != nil {
-				if testingCB {
-					insp.walkFuncLit(fl)
-				}
-				continue
-			}
-			insp.walk(arg)
-		}
+		insp.walkCall(n)
 		return
 	}
 	insp.walkChildren(node)
+}
+
+func (insp *funcBodyInspector) walkCall(n *ast.CallExpr) {
+	insp.inspectCall(n)
+	if fl := unwrapFuncLit(n.Fun); fl != nil {
+		insp.walkFuncLit(fl)
+	} else if fl, ok := insp.rapidMakeCheckDirectCall(n); ok {
+		insp.walkRapidFuncLit(fl)
+	} else {
+		insp.walk(n.Fun)
+	}
+	if fl, ok := insp.rapidCheckCallback(n); ok {
+		insp.walk(n.Args[0])
+		insp.walkRapidFuncLit(fl)
+		return
+	}
+	testingCB := insp.isTestingCallbackCall(n)
+	testingRun := insp.isTestingRunCall(n)
+	for _, arg := range n.Args {
+		if fl := unwrapFuncLit(arg); fl != nil {
+			if testingCB {
+				insp.walkFuncLit(fl)
+			}
+			continue
+		}
+		if testingRun {
+			if fl := insp.unwrapRapidMakeCheck(arg); fl != nil {
+				insp.walkRapidFuncLit(fl)
+				continue
+			}
+		}
+		insp.walk(arg)
+	}
 }
 
 func (insp *funcBodyInspector) walkFuncLit(fl *ast.FuncLit) {
@@ -105,6 +123,25 @@ func (insp *funcBodyInspector) walkFuncLit(fl *ast.FuncLit) {
 	insp.stack.bindParams(fl.Type.Params, insp.ti)
 	insp.walk(fl.Body)
 	insp.stack.pop()
+}
+
+func (insp *funcBodyInspector) walkRapidFuncLit(fl *ast.FuncLit) {
+	insp.stack.push()
+	insp.bindRapidParams(fl.Type.Params)
+	insp.walk(fl.Body)
+	insp.stack.pop()
+}
+
+func (insp *funcBodyInspector) bindRapidParams(params *ast.FieldList) {
+	if params == nil {
+		return
+	}
+	for _, field := range params.List {
+		isT := insp.ti.isTestingParam(field.Type) || insp.isRapidTType(field.Type)
+		for _, ident := range field.Names {
+			insp.stack.set(ident.Name, isT)
+		}
+	}
 }
 
 func (insp *funcBodyInspector) walkIf(n *ast.IfStmt) {
@@ -184,15 +221,94 @@ func (insp *funcBodyInspector) isTestingCallbackCall(n *ast.CallExpr) bool {
 	return sel.Sel.Name == "Run" || sel.Sel.Name == "Cleanup"
 }
 
-func unwrapFuncLit(expr ast.Expr) *ast.FuncLit {
+func (insp *funcBodyInspector) isTestingRunCall(n *ast.CallExpr) bool {
+	sel, ok := n.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Run" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && insp.stack.isTestingVar(id.Name)
+}
+
+func (insp *funcBodyInspector) isTestingIdent(expr ast.Expr) bool {
+	id, ok := unwrapParen(expr).(*ast.Ident)
+	return ok && insp.stack.isTestingVar(id.Name)
+}
+
+func (insp *funcBodyInspector) isRapidSelector(expr ast.Expr, method string) bool {
+	sel, ok := unwrapParen(expr).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != method {
+		return false
+	}
+	id, ok := unwrapParen(sel.X).(*ast.Ident)
+	return ok && id.Name == "rapid" && !insp.stack.isDeclared("rapid")
+}
+
+func (insp *funcBodyInspector) isRapidTType(expr ast.Expr) bool {
+	star, ok := unwrapParen(expr).(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	return insp.isRapidSelector(star.X, "T")
+}
+
+func (insp *funcBodyInspector) isRapidCallbackLit(fl *ast.FuncLit) bool {
+	if fl == nil || fl.Type == nil || fl.Type.Params == nil || len(fl.Type.Params.List) != 1 {
+		return false
+	}
+	if fl.Type.Results != nil && len(fl.Type.Results.List) > 0 {
+		return false
+	}
+	field := fl.Type.Params.List[0]
+	if len(field.Names) > 1 {
+		return false
+	}
+	return insp.isRapidTType(field.Type)
+}
+
+func (insp *funcBodyInspector) rapidCheckCallback(n *ast.CallExpr) (*ast.FuncLit, bool) {
+	if len(n.Args) != 2 || !insp.isRapidSelector(n.Fun, "Check") || !insp.isTestingIdent(n.Args[0]) {
+		return nil, false
+	}
+	fl := unwrapFuncLit(n.Args[1])
+	if !insp.isRapidCallbackLit(fl) {
+		return nil, false
+	}
+	return fl, true
+}
+
+func (insp *funcBodyInspector) unwrapRapidMakeCheck(expr ast.Expr) *ast.FuncLit {
+	call, ok := unwrapParen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || !insp.isRapidSelector(call.Fun, "MakeCheck") {
+		return nil
+	}
+	fl := unwrapFuncLit(call.Args[0])
+	if !insp.isRapidCallbackLit(fl) {
+		return nil
+	}
+	return fl
+}
+
+func (insp *funcBodyInspector) rapidMakeCheckDirectCall(n *ast.CallExpr) (*ast.FuncLit, bool) {
+	if len(n.Args) != 1 || !insp.isTestingIdent(n.Args[0]) {
+		return nil, false
+	}
+	fl := insp.unwrapRapidMakeCheck(n.Fun)
+	return fl, fl != nil
+}
+
+func unwrapParen(expr ast.Expr) ast.Expr {
 	for {
 		p, ok := expr.(*ast.ParenExpr)
 		if !ok {
-			break
+			return expr
 		}
 		expr = p.X
 	}
-	fl, _ := expr.(*ast.FuncLit)
+}
+
+func unwrapFuncLit(expr ast.Expr) *ast.FuncLit {
+	fl, _ := unwrapParen(expr).(*ast.FuncLit)
 	return fl
 }
 
