@@ -321,6 +321,12 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     openKnowledgeSheet,
     openStreamSheet,
   } = navigation;
+  const { currentUser, capabilities, authRequired } = workspace;
+  const canCreateRetrospectiveTask = !authRequired && (
+    currentUser?.authenticated
+      ? ["admin", "maintainer", "member", "operator"].includes(currentUser.role ?? "")
+      : !capabilities.auth_required
+  );
   const handleCreateFrictionTask = React.useCallback(
     (draft: FrictionTaskDraft) => {
       closeOverlay();
@@ -363,6 +369,7 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       }}
       onRefresh={desk.refresh}
       onCreateFrictionTask={handleCreateFrictionTask}
+      retrospectiveTask={canCreateRetrospectiveTask ? desk.retrospectiveTask : undefined}
       chiefChatDraft={navigation.persistedChiefChatDraft}
       onChiefChatDraftChange={navigation.persistChiefChatDraft}
     />

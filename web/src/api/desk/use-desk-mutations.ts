@@ -1,15 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { toast } from "sonner";
-import { postGitMerge, postGitMergeBatch, usePostAction } from "@/api/generated/desk";
+import { getCommandStatus, postGitMerge, postGitMergeBatch, usePostAction } from "@/api/generated/desk";
 import type {
+  ActionResult,
   Command,
   DiffCommentInput,
   MergeBatchRequest,
   MergeRequest,
   StateSnapshot,
 } from "@/api/generated/model";
-import { resolveCurrentActorSender } from "./capabilities";
+import { getCurrentUserSnapshot, resolveCurrentActorSender } from "./capabilities";
 import { isConflictError, makeCommand, resolveMergeTaskKeys } from "./commands";
 import {
   clearMergeErrorsForCodes,
@@ -19,6 +20,7 @@ import {
   type RunDecideItemsDeps,
 } from "./decide-runner";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
+import { getDeskApiError } from "./http-helpers";
 import { invalidateDeskState } from "./sse";
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import type { DataMode, DeskInboxItem, DeskTaskItem, RawDeskData } from "./types";
@@ -248,6 +250,90 @@ function useTaskLifecycle({
   return { createTask, closeTask };
 }
 
+type FollowUpStatus = "pending" | "created" | "retry" | "forbidden";
+
+interface FollowUpAttempt {
+  status: FollowUpStatus;
+  taskId?: string;
+  command?: Command;
+}
+
+async function sendFollowUpCommand(
+  attempt: FollowUpAttempt,
+  command: Command,
+  send: (data: Command) => Promise<ActionResult>,
+): Promise<ActionResult> {
+  // Desk matches the entire request on replay, including the original revision.
+  const data = (attempt.command ??= command);
+  const hasReceipt = (result?: Partial<ActionResult> | null) =>
+    data.Action === "create" ? Boolean(result?.task?.trim()) : Boolean(result?.letter);
+
+  try {
+    const result = await send(data);
+    if (!hasReceipt(result)) throw new Error("Missing Desk command result");
+    attempt.command = undefined;
+    return result;
+  } catch (error) {
+    const status = getDeskApiError(error)?.status;
+    if (status === 401 || status === 403 || !data.command_id) throw error;
+    const receipt = await getCommandStatus(data.command_id).catch(() => undefined);
+    const result = receipt?.result as ActionResult | undefined;
+    if (receipt?.status === "succeeded" && result && hasReceipt(result)) {
+      attempt.command = undefined;
+      return result;
+    }
+    // Only a confirmed failure can start over at a refreshed revision.
+    if (receipt?.status === "failed") attempt.command = undefined;
+    throw error;
+  }
+}
+
+function useRetrospectiveTask({ mode, liveReady, rev, defaultRepo, invalidateAll, postActionMutation }: ActionContext) {
+  const attempts = React.useRef(new Map<string, FollowUpAttempt>());
+  const [, refreshStatuses] = React.useReducer((version: number) => version + 1, 0);
+  const actor = getCurrentUserSnapshot()?.actor_id ?? "developer";
+  const getKey = (journalUrl: string) => JSON.stringify([actor, journalUrl]);
+
+  return {
+    status: (journalUrl: string) => attempts.current.get(getKey(journalUrl))?.status,
+    create: async (journalUrl: string, title: string, body: string) => {
+      if (mode !== "live" || !liveReady) return;
+      const key = getKey(journalUrl);
+      const attempt = attempts.current.get(key) ?? { status: "retry" };
+      if (attempt.status === "pending" || attempt.status === "created") return;
+      attempt.status = "pending";
+      attempts.current.set(key, attempt);
+      refreshStatuses();
+
+      let minRev: number | undefined;
+      try {
+        await submitTaskDraft({
+          files: [], taskId: attempt.taskId,
+          onCreated: (taskId) => { attempt.taskId = taskId; },
+        }, title, body, defaultRepo, rev, async (command) => {
+          const result = await sendFollowUpCommand(
+            attempt,
+            { ...command, Rev: Math.max(rev, command.Rev) },
+            (data) => postActionMutation.mutateAsync({ data }),
+          );
+          minRev = responseRev(result) ?? minRev;
+          return result;
+        });
+        attempt.status = "created";
+      } catch (error) {
+        const status = getDeskApiError(error)?.status;
+        attempt.status = status === 401 || status === 403 ? "forbidden" : "retry";
+        minRev = undefined;
+      } finally {
+        refreshStatuses();
+        void invalidateAll(minRev);
+      }
+    },
+  };
+}
+
+export type RetrospectiveTaskMutation = ReturnType<typeof useRetrospectiveTask>;
+
 function useBulkCloseTasks({ liveReady, rev, postActionMutation, invalidateAll, setDemoItems }: ActionContext) {
   return React.useCallback(async (taskRefs: string[], reason: string) => {
     if (!liveReady) {
@@ -416,6 +502,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const answerQuestion = useQuestionAnswer(context);
   const { sendReply, sendTaskReply } = useThreadReplies(context);
   const { createTask, closeTask } = useTaskLifecycle(context);
+  const retrospectiveTask = useRetrospectiveTask(context);
   const decideCritical = React.useCallback(
     (item: DeskInboxItem, verdict: "approve" | "return", reason?: string) => {
       if (options.mode === "live" && (!liveReady || !item.liveRef?.critical || !item.liveRef.letterId)) {
@@ -440,6 +527,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
     sendReply,
     sendTaskReply,
     createTask,
+    retrospectiveTask,
     closeTask,
     bulkCloseTasks,
     createNote,
