@@ -224,6 +224,43 @@ function collectExpectedTreeShaByPart(
   return byPart;
 }
 
+function isPlanContextId(
+  id: number,
+  entity: StreamEntity,
+  historyById: ReadonlyMap<number, Review>,
+  liveId?: number,
+  livePartKey?: string | null,
+  reviewItemId?: number,
+  reviewItemPartKey?: string | null,
+): boolean {
+  const entry = historyById.get(id);
+  if (entry) return !isResultHistoryEntry(entry);
+
+  if (id === liveId) {
+    if (isPlanKey(livePartKey)) return true;
+    if (normalizePartKey(livePartKey)) return false;
+  }
+  if (id === reviewItemId) {
+    if (isPlanKey(reviewItemPartKey)) return true;
+    if (normalizePartKey(reviewItemPartKey)) return false;
+  }
+
+  const matchingParts = entity.parts.filter((p) => positiveId(p.requestId) === id);
+  if (matchingParts.length > 0) {
+    return matchingParts.every((p) => isPlanKey(p.key));
+  }
+
+  if (isPlanKey(entity.part)) return true;
+  if ((entity.state ?? "").trim().toLowerCase() === "plan_review") return true;
+  if (
+    id === reviewItemId &&
+    (entity.reviewItem?.state ?? "").trim().toLowerCase() === "plan_review"
+  ) {
+    return true;
+  }
+  return entity.parts.length > 0 && entity.parts.every((p) => isPlanKey(p.key));
+}
+
 export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewContexts {
   const historyById = new Map<number, Review>();
   const expectedTreeShaByRequest: Record<number, string> = {};
@@ -234,26 +271,40 @@ export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewConte
     const sha = extractExpectedTreeSha(h.evidence);
     if (sha) expectedTreeShaByRequest[id] = sha;
   }
+  const reviewExtra = entity.reviewItem as { part?: string; partKey?: string } | undefined;
+  const reviewItemPartKey = reviewExtra?.part ?? reviewExtra?.partKey;
   const reviewItemId = positiveId(entity.reviewItem?.requestId);
   const reviewItemSha = extractExpectedTreeSha(entity.reviewItem?.evidence);
-  if (reviewItemId && reviewItemSha) expectedTreeShaByRequest[reviewItemId] = reviewItemSha;
+
+  const liveExtra = entity.liveRef as { part?: string; partKey?: string } | undefined;
+  const livePartKey = liveExtra?.partKey ?? liveExtra?.part;
   const liveId = positiveId(entity.liveRef?.requestId);
   const liveSha = extractExpectedTreeSha(entity.liveRef?.evidence);
-  if (liveId && liveSha) expectedTreeShaByRequest[liveId] = liveSha;
+
+  const isPlanOnlyRequest = (id: number): boolean =>
+    isPlanContextId(id, entity, historyById, liveId, livePartKey, reviewItemId, reviewItemPartKey);
+
+  const liveIsPlan = liveId ? isPlanOnlyRequest(liveId) : isPlanKey(livePartKey);
+  const reviewItemIsPlan = reviewItemId
+    ? isPlanOnlyRequest(reviewItemId)
+    : isPlanKey(reviewItemPartKey);
+
+  if (reviewItemId && reviewItemSha && !reviewItemIsPlan) {
+    expectedTreeShaByRequest[reviewItemId] = reviewItemSha;
+  }
+  if (liveId && liveSha && !liveIsPlan) {
+    expectedTreeShaByRequest[liveId] = liveSha;
+  }
   const expectedTreeShaByPart = collectExpectedTreeShaByPart(
     entity,
     historyById,
     expectedTreeShaByRequest,
-    reviewItemId,
-    reviewItemSha,
-    liveId,
-    liveSha,
+    reviewItemIsPlan ? undefined : reviewItemId,
+    reviewItemIsPlan ? undefined : reviewItemSha,
+    liveIsPlan ? undefined : liveId,
+    liveIsPlan ? undefined : liveSha,
   );
 
-  const isPlanOnlyRequest = (id: number): boolean => {
-    const entry = historyById.get(id);
-    return Boolean(entry && !isResultHistoryEntry(entry));
-  };
   const requestIds: number[] = [];
   const seen = new Set<number>();
   const addId = (raw?: number | null) => {
@@ -276,7 +327,9 @@ export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewConte
 
   const primaryId = requestIds[0];
   const expectedTreeSha =
-    liveSha ?? (primaryId ? expectedTreeShaByRequest[primaryId] : undefined) ?? reviewItemSha;
+    (!liveIsPlan ? liveSha : undefined) ??
+    (primaryId ? expectedTreeShaByRequest[primaryId] : undefined) ??
+    (!reviewItemIsPlan ? reviewItemSha : undefined);
   return { requestIds, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart };
 }
 

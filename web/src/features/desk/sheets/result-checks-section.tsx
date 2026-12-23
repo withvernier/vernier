@@ -11,7 +11,7 @@ import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { proofLabels } from "@/features/task-timeline/review-proof-labels";
 import { cn } from "@/lib/cn";
-import { type Locale, plural, useLocale, useT } from "@/lib/i18n";
+import { getLocale, type Locale, plural, useLocale, useT } from "@/lib/i18n";
 import {
   formatChecksBadgeLabel,
   formatDurationHuman,
@@ -27,14 +27,40 @@ import {
 } from "./review-artifacts-model";
 import { ArtifactLogItem, ReviewArtifactsPanel } from "./review-artifacts-panel";
 
+interface CheckSectionLabels {
+  harnessTag: string;
+  guardZeroFindings: string;
+  guardFindingsDetected: string;
+}
+
+const DEFAULT_CHECK_LABELS: CheckSectionLabels = {
+  harnessTag: "Harness",
+  guardZeroFindings: "0 findings",
+  guardFindingsDetected: "findings detected",
+};
+
+const CHECK_LABELS_BY_LOCALE: Partial<Record<Locale, CheckSectionLabels>> = {
+  en: DEFAULT_CHECK_LABELS,
+  ru: {
+    harnessTag: "Харнес",
+    guardZeroFindings: "0 замечаний",
+    guardFindingsDetected: "обнаружены замечания",
+  },
+};
+
+function resolveCheckLabels(locale: Locale = getLocale()): CheckSectionLabels {
+  return CHECK_LABELS_BY_LOCALE[locale] ?? DEFAULT_CHECK_LABELS;
+}
+
 function resolveCheckRowMeta(
   outcome?: DeskCheckOutcome,
   artifact?: ReviewArtifact,
   locale?: Locale,
 ) {
+  const labels = resolveCheckLabels(locale);
   const sourceTag =
     artifact?.provenance === "harness_captured"
-      ? "Харнес"
+      ? labels.harnessTag
       : outcome?.source === "evaluate"
         ? "evaluate"
         : outcome?.source === "pair_finish"
@@ -156,6 +182,7 @@ export function UnifiedCheckRow({
 export function TestGuardCheckRow({ passed }: { passed: boolean }) {
   const [locale] = useLocale();
   const labels = proofLabels[locale];
+  const checkLabels = resolveCheckLabels(locale);
   return (
     <div
       data-unified-check-row="test-guard"
@@ -172,7 +199,9 @@ export function TestGuardCheckRow({ passed }: { passed: boolean }) {
           test-guard
         </span>
         <span className="truncate text-xs text-muted-foreground">
-          {passed ? "0 замечаний" : "обнаружены замечания"}
+          {passed
+            ? checkLabels.guardZeroFindings
+            : checkLabels.guardFindingsDetected}
         </span>
       </div>
       <span
@@ -323,7 +352,9 @@ export function FailedCheckLogRow({ artifact }: { artifact: ReviewArtifact }) {
   const label =
     formatArtifactCaption(artifact.caption).text || artifact.caption;
   const sourceTag =
-    artifact.provenance === "harness_captured" ? "Харнес" : undefined;
+    artifact.provenance === "harness_captured"
+      ? resolveCheckLabels(locale).harnessTag
+      : undefined;
   const sizeText =
     artifact.size_bytes > 0
       ? formatArtifactBytes(artifact.size_bytes, locale)
@@ -473,9 +504,11 @@ export function ResultChecksCard({
 }) {
   const [locale] = useLocale();
   const tr = useT();
-  const { unifiedRows, passedChecks, failedChecksCount, totalChecks } = checkData;
+  const { unifiedRows, passedChecks, failedChecksCount, totalChecks, extraLogs } = checkData;
 
-  if (totalChecks === 0 && screenshots.length === 0) return null;
+  if (totalChecks === 0 && extraLogs.length === 0 && screenshots.length === 0) {
+    return null;
+  }
 
   const checksBadgeLabel = formatChecksBadgeLabel(
     passedChecks,
