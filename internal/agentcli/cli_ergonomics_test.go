@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/deskcmd"
 	"vernier/internal/gitcheck"
 )
 
@@ -145,6 +147,32 @@ func TestAgentPrettyJSONAndEnvPort(t *testing.T) {
 	}
 	if !strings.Contains(auditOut.String(), "\n  \"") {
 		t.Fatalf("expected indented JSON from audit with -pretty, got:\n%s", auditOut.String())
+	}
+}
+
+func TestDoctorReportsFinalDeskAfterPortChange(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", filepath.Join(t.TempDir(), "ports"))
+	t.Setenv("VRN_PORT", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(deskclient.HeaderProjectID, "after-rebind")
+		w.Header().Set("X-VRN-Repo-Full-Name", "team/services/orders")
+		_, _ = w.Write([]byte(`{"data":{"rev":23}}`))
+	}))
+	defer srv.Close()
+	port := testServerPort(t, srv)
+	c := deskclient.NewLocalClient(deadLocalPort(t), "agent", false)
+	defer c.Close()
+	c.LookupPort = func(string) (int, bool) { return port, true }
+	report, err := deskcmd.DoctorCmd(t.Context(), c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk := report["checks"].(deskclient.Object)["desk"].(deskclient.Object)
+	if desk["ok"] != true || desk["url"] != srv.URL || desk["project"] != "after-rebind" ||
+		desk["repo_full_name"] != "team/services/orders" || desk["rev"] != int64(23) {
+		t.Fatalf("doctor lost Desk identity after a port change: %+v", desk)
 	}
 }
 

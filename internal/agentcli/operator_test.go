@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/deskcmd"
 )
 
 func testServerPort(t *testing.T, srv *httptest.Server) int {
@@ -28,6 +30,148 @@ func testServerPort(t *testing.T, srv *httptest.Server) int {
 		t.Fatalf("parse server port: %v", err)
 	}
 	return p
+}
+
+type agentDoctorDesk struct {
+	OK           bool
+	URL          string
+	Project      string
+	RepoFullName string `json:"repo_full_name"`
+	Rev          int64
+	Error        string
+	ErrorCode    string `json:"error_code"`
+	Instances    []struct {
+		URL          string
+		Port         int
+		ProjectID    string `json:"project_id"`
+		ProjectSlug  string `json:"project_slug"`
+		RepoFullName string `json:"repo_full_name"`
+	}
+}
+
+func runAgentDoctorDesk(t *testing.T, port int) agentDoctorDesk {
+	t.Helper()
+	defer deskclient.PushActiveTarget(deskclient.ActiveTarget{})()
+	var out bytes.Buffer
+	if err := RunAgent(t.Context(), "vrn", []string{"agent", "--port", strconv.Itoa(port), "doctor"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Checks struct{ Desk agentDoctorDesk }
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "private-data-dir") {
+		t.Fatal("doctor exposed a private registry field")
+	}
+	return report.Checks.Desk
+}
+
+func TestAgentDoctorDeskIdentityAndIsolation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VRN_PORT", "8791")
+	t.Setenv("VRN_SERVER_URL", "")
+	t.Setenv("VRN_PROFILE", "")
+	t.Chdir(initIsolationGitRepo(t))
+	root, ok := CanonicalGitRepoRoot(".")
+	if !ok {
+		t.Fatal("expected git repository")
+	}
+	ports := filepath.Join(t.TempDir(), "ports")
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", ports)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/state" || r.URL.Query().Get("mode") != "summary" {
+			t.Errorf("unexpected doctor request %s %s", r.Method, r.URL)
+		}
+		w.Header().Set(deskclient.HeaderRepoHash, RepoRootHash(root))
+		w.Header().Set("X-VRN-Repo-Full-Name", "org/nested/repo")
+		_, _ = w.Write([]byte(`{"project":"demo","data":{"rev":12}}`))
+	}))
+	defer srv.Close()
+	port := testServerPort(t, srv)
+	got := runAgentDoctorDesk(t, port)
+	if !got.OK || got.Project != "demo" || got.URL != srv.URL || got.RepoFullName != "org/nested/repo" || got.Rev != 12 || got.Instances == nil {
+		t.Fatalf("healthy desk = %+v", got)
+	}
+	if err := os.Mkdir(ports, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(ports, RepoRootHash(root)[:16]+".json")
+	record, err := json.Marshal(map[string]any{
+		"project_id": "id-1", "project_name": "demo", "project_slug": "demo-slug",
+		"repo": root, "repo_hash": RepoRootHash(root), "repo_full_name": "org/nested/repo",
+		"port": port, "pid": os.Getpid(), "data_dir": "private-data-dir",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(initIsolationGitRepo(t))
+	got = runAgentDoctorDesk(t, port)
+	if got.OK || got.URL != srv.URL || got.ErrorCode != "project_isolation_mismatch" || !strings.Contains(got.Error, ErrProjectIsolationMismatch.Error()) {
+		t.Fatalf("wrong desk = %+v", got)
+	}
+	if len(got.Instances) != 1 || got.Project != "demo" || got.RepoFullName != "org/nested/repo" {
+		t.Fatalf("missing registry diagnostics on mismatch: %+v", got)
+	}
+	item := got.Instances[0]
+	if item.URL != srv.URL || item.Port != port || item.ProjectID != "id-1" || item.ProjectSlug != "demo-slug" || item.RepoFullName != got.RepoFullName {
+		t.Fatalf("instance = %+v", item)
+	}
+	if raw, err := os.ReadFile(file); err != nil || !bytes.Equal(raw, record) {
+		t.Fatalf("doctor changed the registry: %v", err)
+	}
+	srv.Close()
+	got = runAgentDoctorDesk(t, port)
+	if got.OK || got.ErrorCode != "" || !strings.Contains(got.Error, "connection refused") || got.URL != srv.URL || len(got.Instances) != 1 {
+		t.Fatalf("unreachable desk = %+v", got)
+	}
+}
+
+func TestDiscoverDeskInstancesFiltersUnsafeAndDeadRecords(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ports")
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", dir)
+	repo := t.TempDir()
+	writeTestRuntimePortFile(t, dir, repo, 8820, os.Getpid())
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestRuntimePortFile(t, dir, t.TempDir(), 8821, dead.Process.Pid)
+	writeTestRuntimePortFile(t, dir, t.TempDir(), 65536, os.Getpid())
+	unsafe := t.TempDir()
+	writeTestRuntimePortFile(t, dir, unsafe, 8822, os.Getpid())
+	if err := os.Chmod(filepath.Join(dir, RepoRootHash(unsafe)[:16]+".json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkRepo, outside := t.TempDir(), t.TempDir()
+	writeTestRuntimePortFile(t, outside, linkRepo, 8823, os.Getpid())
+	name := RepoRootHash(linkRepo)[:16] + ".json"
+	if err := os.Symlink(filepath.Join(outside, name), filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	if got := deskcmd.DiscoverDeskInstances(t.Context()); len(got) != 1 || got[0].Port != 8820 || got[0].RepoFullName != filepath.Base(repo) {
+		t.Fatalf("unexpected live targets: %+v", got)
+	}
+	writeTestRuntimePortFile(t, dir, t.TempDir(), 8819, os.Getpid())
+	if got := deskcmd.DiscoverDeskInstances(t.Context()); len(got) != 2 || got[0].Port != 8819 || got[1].Port != 8820 {
+		t.Fatalf("expected both live targets in port order: %+v", got)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := deskcmd.DiscoverDeskInstances(t.Context()); len(got) != 0 {
+		t.Fatalf("accepted non-private registry: %+v", got)
+	}
+	inRepo := filepath.Join(initIsolationGitRepo(t), "ports")
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", inRepo)
+	writeTestRuntimePortFile(t, inRepo, repo, 8820, os.Getpid())
+	if got := deskcmd.DiscoverDeskInstances(t.Context()); len(got) != 0 {
+		t.Fatalf("accepted registry inside git: %+v", got)
+	}
 }
 
 func TestRunOperatorCloseSingleAndBatch(t *testing.T) {
