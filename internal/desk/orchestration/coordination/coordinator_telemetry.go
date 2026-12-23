@@ -28,6 +28,7 @@ type dispatchTelemetry struct {
 	acc             *coordinator.UsageAccumulator
 	episode         *coordinator.EpisodeRecorder
 	finalEpisode    *coordinator.EpisodeTrace
+	retrospective   dispatchEpisodeRetrospective
 	mu              sync.Mutex
 	priorSnapshots  []coordinator.RunLedgerSnapshot
 	autoCompactions atomic.Int32
@@ -229,7 +230,7 @@ func (s *DeskCoordinatorSupervisor) FinalizeDispatchTelemetry(ad *ActiveDispatch
 	mergedLedger := mergeRunLedgerSnapshots(dt.snapshotPriorLedgers(), curLedger)
 	autoCompactions := int(dt.autoCompactions.Load())
 	rotAborted := dt.rotAborted.Load()
-	ledgerJSON := marshalRunLedgerJSON(mergedLedger, autoCompactions, rotAborted)
+	ledgerJSON := ad.withEpisodeRetrospective(marshalRunLedgerJSON(mergedLedger, autoCompactions, rotAborted))
 	telStatus := classifyDispatchTelemetryStatus(snap, status, ad.stopRequested.Load())
 
 	ctx, cancel := context.WithTimeout(context.Background(), coordDBOpTimeout)
