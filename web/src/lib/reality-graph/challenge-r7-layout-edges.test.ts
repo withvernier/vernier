@@ -353,22 +353,22 @@ describe("RealityGraph layout, edges, and horizon regression invariants", () => 
       parts: [part("R1", [], { testGuardPassed: false })],
       unblocks: ["VRN-2", "VRN-3", "VRN-4", "VRN-5"],
     });
-    const peers = [2, 3, 4, 5].map((n) => task(n));
+    const entities = [root, ...[2, 3, 4, 5].map((n) => task(n))];
     const claims = [1, 2, 3, 4].map((n) => claim(`C${n}`, "contradicted"));
-
-    const g1 = buildRealityGraph({
-      entities: [root, ...peers],
-      docs: [],
-      claims,
-    });
-    const h1 = horizon(g1, { cap: 7 });
-    expect(
-      h1.items.filter((i) => i.tier === "conflict").length,
-    ).toBeLessThanOrEqual(3);
-
+    for (const n of [4, 2]) {
+      const sub = claims.slice(0, n);
+      const g = buildRealityGraph({ entities, docs: [], claims: sub });
+      const { items } = horizon(g, { cap: 7 });
+      expect(items.filter((i) => i.tier === "conflict")).toHaveLength(3);
+      expect(items.filter((i) => i.node.kind === "task")).toHaveLength(3);
+    }
     const g2 = buildRealityGraph({ entities: [root], docs: [], claims });
-    const h2 = horizon(g2, { cap: 7 });
-    expect(h2.items.filter((i) => i.tier === "conflict")).toHaveLength(3);
+    const h2 = horizon(g2, { cap: 7 }).items;
+    expect(h2.filter((i) => i.tier === "conflict")).toHaveLength(3);
+    const adrs = [1, 2, 3, 4].map((n) => adrDoc(`ADR-000${n}`, ["a"]));
+    const docs = [c4Doc([c4("a")]), ...adrs];
+    const g3 = buildRealityGraph({ entities: [], docs });
+    expect(horizon(g3, { anchorNodeId: "c4:a" }).items).toHaveLength(4);
   });
 
   it("keeps ADR-mediated specifications reachable when task title mentions the ADR", () => {
@@ -510,25 +510,23 @@ describe("RealityGraph deterministic randomized property tests", () => {
           : [],
         unblocks,
       });
-      const claims = Array.from({ length: Math.floor(rand() * 10) }, (_, i) => {
-        const st =
-          rand() < 0.75
-            ? "contradicted"
-            : rand() < 0.5
-              ? "stale_conflict"
-              : "verified";
-        return claim(`CL-${i}`, st);
-      });
+      const st = ["contradicted", "stale_conflict", "verified"] as const;
+      const claims = Array.from({ length: Math.floor(rand() * 10) }, (_, i) =>
+        claim(`CL-${i}`, st[rand() < 0.75 ? 0 : rand() < 0.5 ? 1 : 2]),
+      );
       const peers = unblocks.map((_, i) => task(i + 2));
       const g = buildRealityGraph({ entities: [root, ...peers], docs, claims });
       const cap = 1 + Math.floor(rand() * 10);
-      const h = horizon(g, {
-        lens: rand() < 0.5 ? "work" : "architecture",
-        cap,
-      });
-      expect(h.items.length).toBeLessThanOrEqual(cap);
-      const conflicts = h.items.filter((i) => i.tier === "conflict").length;
-      expect(conflicts).toBeLessThanOrEqual(Math.min(3, cap));
+      const lens = rand() < 0.5 ? "work" : "architecture";
+      const { items } = horizon(g, { lens, cap });
+      const lim = Math.min(3, cap);
+      expect(items.length).toBeLessThanOrEqual(cap);
+      const conflicts = items.filter((i) => i.tier === "conflict");
+      expect(conflicts.length).toBeLessThanOrEqual(lim);
+      for (const k of ["task", "claim", "signal"]) {
+        const n = items.filter((i) => i.group === "work" && i.node.kind === k);
+        expect(n.length).toBeLessThanOrEqual(lim);
+      }
     }
   });
 
