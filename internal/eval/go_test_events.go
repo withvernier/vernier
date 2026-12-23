@@ -28,17 +28,10 @@ func goTestCommand(command string) (string, *goTestEvents) {
 		if !ok || len(call.Args) < 2 {
 			return true
 		}
-		args := call.Args
 		word := func(w *syntax.Word) string {
 			return strings.Trim(command[w.Pos().Offset():w.End().Offset()], "\"'")
 		}
-		switch word(args[0]) {
-		case "env", "command", "exec":
-			args = args[1:]
-			for len(args) > 0 && (strings.Contains(word(args[0]), "=") || strings.HasPrefix(word(args[0]), "-")) {
-				args = args[1:]
-			}
-		}
+		args := unwrapShellExecArgs(call.Args, word)
 		if len(args) < 2 || (word(args[0]) != "go" && !strings.HasSuffix(word(args[0]), "/go")) {
 			return true
 		}
@@ -71,6 +64,102 @@ func goTestCommand(command string) (string, *goTestEvents) {
 }
 
 const goTestBoundary = "== vernier go test =="
+
+func unwrapShellExecArgs(args []*syntax.Word, word func(*syntax.Word) string) []*syntax.Word {
+	for len(args) > 0 {
+		switch word(args[0]) {
+		case "env":
+			args = skipEnvArgs(args[1:], word)
+		case "exec":
+			args = skipExecArgs(args[1:], word)
+		case "command":
+			args = skipCommandArgs(args[1:], word)
+		default:
+			return args
+		}
+	}
+	return args
+}
+
+func skipEnvArgs(args []*syntax.Word, word func(*syntax.Word) string) []*syntax.Word {
+	endOpts := false
+	for len(args) > 0 {
+		tok := word(args[0])
+		if !endOpts && tok == "--" {
+			endOpts = true
+			args = args[1:]
+			continue
+		}
+		if !endOpts && strings.HasPrefix(tok, "-") {
+			args = args[1:]
+			if envOptTakesArg(tok) && len(args) > 0 {
+				args = args[1:]
+			}
+			continue
+		}
+		if strings.Contains(tok, "=") {
+			args = args[1:]
+			continue
+		}
+		break
+	}
+	return args
+}
+
+func envOptTakesArg(flag string) bool {
+	if strings.HasPrefix(flag, "--") {
+		switch flag {
+		case "--unset", "--chdir", "--split-string", "--argv0":
+			return true
+		default:
+			return false
+		}
+	}
+	if len(flag) <= 1 {
+		return false
+	}
+	for i := 1; i < len(flag); i++ {
+		switch flag[i] {
+		case 'u', 'C', 'S', 'P', 'a':
+			return i == len(flag)-1
+		}
+	}
+	return false
+}
+
+func skipExecArgs(args []*syntax.Word, word func(*syntax.Word) string) []*syntax.Word {
+	for len(args) > 0 {
+		tok := word(args[0])
+		if tok == "--" {
+			return args[1:]
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		args = args[1:]
+		if tok == "-a" && len(args) > 0 {
+			args = args[1:]
+		}
+	}
+	return args
+}
+
+func skipCommandArgs(args []*syntax.Word, word func(*syntax.Word) string) []*syntax.Word {
+	for len(args) > 0 {
+		tok := word(args[0])
+		if tok == "--" {
+			return args[1:]
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		if strings.ContainsAny(tok[1:], "vV") {
+			return nil
+		}
+		args = args[1:]
+	}
+	return args
+}
 
 // TestRunFacts records test execution counters and runner completion state for facts_v1.
 type TestRunFacts struct {
@@ -148,6 +237,7 @@ type goTestEvents struct {
 	curCompleted    bool
 	truncated       bool
 	sawAnyEvent     bool
+	failedPkg       bool
 	passed, skipped bool
 }
 
@@ -238,14 +328,14 @@ func validateGoTestEvents(events *goTestEvents) string {
 	if events.remaining != 1 {
 		return "eval: не каждый вызов go test подтвердил выполнение тестов. Передайте независимые проверки отдельными командами."
 	}
+	if facts.TestsFailed > 0 || events.failedPkg {
+		return "eval: go test завершился с кодом 0, но зафиксированы проваленные тесты или пакеты"
+	}
 	if facts.TestsRun == 0 || !events.passed {
 		if facts.TestsSkipped > 0 || events.skipped {
 			return "eval: go test завершился с кодом 0, но все тесты были пропущены (0 пройденных)"
 		}
 		return "eval: go test завершился с кодом 0, но не выполнил ни одного теста (0 тестов)"
-	}
-	if facts.TestsFailed > 0 {
-		return "eval: go test завершился с кодом 0, но зафиксированы проваленные тесты"
 	}
 	return ""
 }
@@ -256,7 +346,15 @@ func (s *goTestEvents) observe(line []byte) {
 		return
 	}
 	var ev goTestEvent
-	if json.Unmarshal(line, &ev) != nil || ev.Package == "" {
+	if json.Unmarshal(line, &ev) != nil {
+		return
+	}
+	if ev.Action == "build-fail" {
+		s.sawAnyEvent = true
+		s.failedPkg = true
+		return
+	}
+	if ev.Package == "" {
 		return
 	}
 	s.sawAnyEvent = true
@@ -308,6 +406,7 @@ func (s *goTestEvents) observePackageEvent(ev goTestEvent) {
 	case "pass":
 		s.finishPackage(ev.Package, true)
 	case "fail":
+		s.failedPkg = true
 		s.finishPackage(ev.Package, false)
 	case "skip":
 		s.finishPackage(ev.Package, false)
