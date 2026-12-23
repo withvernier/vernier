@@ -394,7 +394,12 @@ func (s *Snapshot) LoadRepoDerivedPaths(ctx context.Context) {
 			break
 		}
 		taskBranch := strings.TrimSpace(t.Branch)
-		if t.Repo == "" || taskBranch == "" || t.Verdict != "approve" || t.State != "results_due" {
+		if t.Repo == "" || taskBranch == "" {
+			continue
+		}
+		eligible := t.Verdict == "approve" && t.State == "results_due"
+		activeRun := len(t.Runs) > 0 && t.Kind != "group" && t.State != "evidence_complete"
+		if !eligible && !activeRun {
 			continue
 		}
 		if activeBranch != "" && taskBranch != activeBranch {
@@ -410,15 +415,17 @@ func (s Snapshot) DerivedPathsFor(repo, branch string) []string {
 	return s.derivedPathsForBranch(repo, branch, nil)
 }
 
-func (s Snapshot) derivedPaths(repo string, fallback []string) []string {
-	return s.derivedPathsForBranch(repo, s.ActiveBranch, fallback)
-}
-
 func (s Snapshot) derivedPathsForBranch(repo, branch string, fallback []string) []string {
 	if s.DerivedByRepo == nil && s.derivedByBranch == nil {
 		return fallback
 	}
 	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		branch = strings.TrimSpace(s.ActiveBranch)
+	}
+	if branch == "" {
+		branch = strings.TrimSpace(s.Repos[repo].Branch)
+	}
 	if branch != "" && s.derivedByBranch != nil {
 		if paths, ok := s.derivedByBranch[pendingTarget{repo: repo, branch: branch}]; ok {
 			return paths
@@ -426,6 +433,11 @@ func (s Snapshot) derivedPathsForBranch(repo, branch string, fallback []string) 
 	}
 	if active := strings.TrimSpace(s.ActiveBranch); active != "" && branch != "" && branch != active {
 		return nil
+	}
+	if s.derivedByBranch != nil {
+		if repoBranch := strings.TrimSpace(s.Repos[repo].Branch); repoBranch != "" && branch != "" && branch != repoBranch {
+			return nil
+		}
 	}
 	if s.DerivedByRepo != nil {
 		return s.DerivedByRepo[repo]

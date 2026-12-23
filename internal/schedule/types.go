@@ -319,15 +319,15 @@ type Options struct {
 }
 
 func normalizeDerivedEntry(raw string) string {
-	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
-	if s == "" {
+	s := strings.ReplaceAll(raw, "\\", "/")
+	if strings.TrimSpace(s) == "" {
 		return ""
 	}
 	isDir := strings.HasSuffix(s, "/")
 	s = strings.TrimPrefix(s, "./")
 	s = strings.TrimPrefix(s, "/")
 	s = strings.TrimSuffix(s, "/")
-	if s == "" || s == "." {
+	if strings.TrimSpace(s) == "" || s == "." {
 		return ""
 	}
 	if isDir {
@@ -369,6 +369,23 @@ func NonDerivedOverlappingPaths(a, b, derived []string) []string {
 	var out []string
 	for _, overlap := range gitcheck.OverlapDetails(a, b) {
 		if isDerivedPath(overlap.Path, derived) &&
+			literalScopeContains(overlap.Left, overlap.Path) &&
+			literalScopeContains(overlap.Right, overlap.Path) {
+			continue
+		}
+		out = append(out, overlap.Path)
+	}
+	return slices.Compact(out)
+}
+
+func nonDerivedOverlappingPathsPair(a, b, derivedA, derivedB []string) []string {
+	if len(derivedA) == 0 || len(derivedB) == 0 {
+		return gitcheck.OverlappingPaths(a, b)
+	}
+	var out []string
+	for _, overlap := range gitcheck.OverlapDetails(a, b) {
+		if isDerivedPath(overlap.Path, derivedA) &&
+			isDerivedPath(overlap.Path, derivedB) &&
 			literalScopeContains(overlap.Left, overlap.Path) &&
 			literalScopeContains(overlap.Right, overlap.Path) {
 			continue
