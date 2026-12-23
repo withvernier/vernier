@@ -26,11 +26,11 @@ func buildInformativeChunkSnippet(chunk rag.DocChunk, query string) string {
 	terms := snippetQueryTerms(query)
 	bestIdx, bestScore := -1, 0
 	for i, ln := range lines {
-		hits := countSnippetMatches(ln.text, terms)
-		if hits == 0 {
+		exact, prefix := countSnippetMatchBreakdown(ln.text, terms)
+		if exact == 0 && prefix == 0 {
 			continue
 		}
-		score := hits * 10
+		score := exact*20 + prefix*10
 		if ln.substantive {
 			score += 5
 			if utf8.RuneCountInString(ln.text) >= 35 {
@@ -64,7 +64,13 @@ func buildInformativeChunkSnippet(chunk rag.DocChunk, query string) string {
 			snippet = prependSnippetContext(head, " — ", snippet)
 		}
 	}
-	return truncateSnippetRunes(strings.Join(strings.Fields(snippet), " "), maxChunkSnippetRunes)
+	return windowSnippetAroundMatch(strings.Join(strings.Fields(snippet), " "), terms, maxChunkSnippetRunes)
+}
+
+func isSnippetATXHeading(line string) bool {
+	trimmed := strings.TrimLeft(line, "#")
+	hashes := len(line) - len(trimmed)
+	return hashes >= 1 && hashes <= 6 && (trimmed == "" || strings.HasPrefix(trimmed, " ") || strings.HasPrefix(trimmed, "\t"))
 }
 
 func parseSnippetLines(body string) []snippetLine {
@@ -84,7 +90,7 @@ func parseSnippetLines(body string) []snippetLine {
 		if s == "" || s == "---" || s == "***" || s == "===" || strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
 			continue
 		}
-		heading := strings.HasPrefix(s, "#") && strings.Contains(s, " ")
+		heading := isSnippetATXHeading(s)
 		lower := strings.ToLower(s)
 		testBullet := strings.HasPrefix(lower, "- test:") || strings.HasPrefix(lower, "* test:") ||
 			strings.HasPrefix(lower, "test:") || strings.HasPrefix(lower, "- **test**:") || strings.HasPrefix(lower, "- **test:**")
@@ -108,6 +114,9 @@ func assembleSnippetWindow(lines []snippetLine, anchor int) string {
 	snippet := strings.Join(strings.Fields(line.text), " ")
 	if line.testBullet {
 		for i := anchor - 1; i >= max(0, anchor-2); i-- {
+			if lines[i].heading {
+				break
+			}
 			if lines[i].substantive {
 				snippet = prependSnippetContext(lines[i].text, " ", snippet)
 			}
@@ -123,6 +132,9 @@ func assembleSnippetWindow(lines []snippetLine, anchor int) string {
 	total := utf8.RuneCountInString(snippet)
 	parts := []string{snippet}
 	for i := anchor + 1; i < len(lines) && total < maxChunkSnippetRunes-40; i++ {
+		if lines[i].heading {
+			break
+		}
 		if !lines[i].substantive {
 			continue
 		}
@@ -165,32 +177,134 @@ func snippetQueryTerms(s string) []string {
 }
 
 func countSnippetMatches(line string, terms []string) int {
+	exact, prefix := countSnippetMatchBreakdown(line, terms)
+	return exact + prefix
+}
+
+func countSnippetMatchBreakdown(line string, terms []string) (exact, prefix int) {
 	if len(terms) == 0 {
-		return 0
+		return 0, 0
 	}
 	tokens := snippetQueryTerms(line)
-	hits := 0
 	for _, q := range terms {
+		if slices.Contains(tokens, q) {
+			exact++
+			continue
+		}
 		qr := []rune(q)
+		if len(qr) < 4 {
+			continue
+		}
 		for _, tok := range tokens {
-			if tok == q {
-				hits++
-				break
-			}
 			tr := []rune(tok)
-			if len(qr) >= 4 && len(tr) >= 4 && string(qr[:4]) == string(tr[:4]) {
-				hits++
+			if len(tr) >= 4 && slices.Equal(qr[:4], tr[:4]) {
+				prefix++
 				break
 			}
 		}
 	}
-	return hits
+	return exact, prefix
+}
+
+func findSnippetMatchSpan(runes []rune, terms []string) (start, end int, found bool) {
+	if len(terms) == 0 || len(runes) == 0 {
+		return 0, 0, false
+	}
+	prefixStart, prefixEnd, hasPrefix := 0, 0, false
+	var buf []rune
+	tokStart := -1
+	checkToken := func(tokEnd int) (exactHit bool) {
+		if len(buf) == 0 {
+			return false
+		}
+		tok := string(buf)
+		for _, q := range terms {
+			if tok == q {
+				return true
+			}
+			if !hasPrefix && len(buf) >= 4 {
+				qr := []rune(q)
+				if len(qr) >= 4 && slices.Equal(buf[:4], qr[:4]) {
+					prefixStart, prefixEnd, hasPrefix = tokStart, tokEnd, true
+				}
+			}
+		}
+		return false
+	}
+	for i, r := range runes {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if tokStart < 0 {
+				tokStart = i
+			}
+			lr := unicode.ToLower(r)
+			if lr == 'ё' {
+				lr = 'е'
+			}
+			buf = append(buf, lr)
+			continue
+		}
+		if checkToken(i) {
+			return tokStart, i, true
+		}
+		buf = buf[:0]
+		tokStart = -1
+	}
+	if checkToken(len(runes)) {
+		return tokStart, len(runes), true
+	}
+	return prefixStart, prefixEnd, hasPrefix
+}
+
+func windowSnippetAroundMatch(s string, terms []string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return string(runes[:1])
+	}
+	matchStart, matchEnd, found := findSnippetMatchSpan(runes, terms)
+	if !found || matchEnd <= maxRunes-1 {
+		return truncateSnippetRunes(s, maxRunes)
+	}
+	const contextBefore = 60
+	start := max(0, matchStart-contextBefore)
+	if start == 0 {
+		return string(runes[:maxRunes-1]) + "…"
+	}
+	if len(runes)-start <= maxRunes-1 {
+		start = min(matchStart, max(1, len(runes)-(maxRunes-1)))
+		if len(runes)-start <= maxRunes-1 {
+			return "…" + string(runes[start:])
+		}
+	}
+	if maxRunes <= 2 {
+		return "…" + string(runes[matchStart:min(len(runes), matchStart+maxRunes-1)])
+	}
+	end := min(len(runes), start+maxRunes-2)
+	if matchEnd > end && matchStart > start {
+		start = min(matchStart, max(1, matchEnd-(maxRunes-2)))
+		end = min(len(runes), start+maxRunes-2)
+	}
+	if end >= len(runes) {
+		return "…" + string(runes[start:])
+	}
+	return "…" + string(runes[start:end]) + "…"
 }
 
 func truncateSnippetRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) <= maxRunes {
 		return s
+	}
+	if maxRunes == 1 {
+		return string(r[:1])
 	}
 	return string(r[:maxRunes-1]) + "…"
 }

@@ -67,8 +67,9 @@ func finalizeUniversalHits(ctx context.Context, cands []universalCandidate, toke
 }
 
 func mergeUniversalCandidate(a, b universalCandidate, tokens []string, now time.Time) universalCandidate {
+	sa, sb := scoreUniversalCandidate(&a, tokens, now), scoreUniversalCandidate(&b, tokens, now)
 	win, lose := a, b
-	if scoreUniversalCandidate(&b, tokens, now) > scoreUniversalCandidate(&a, tokens, now) {
+	if sb > sa || (sb == sa && b.hit.Line > 0 && a.hit.Line == 0) {
 		win, lose = b, a
 	}
 	win.exactCode = win.exactCode || lose.exactCode
@@ -83,21 +84,26 @@ func mergeUniversalCandidate(a, b universalCandidate, tokens []string, now time.
 		if lose.hit.Status != "" {
 			win.hit.Status = lose.hit.Status
 		}
+	} else if win.hit.Status == "" && lose.hit.Status != "" {
+		win.hit.Status = lose.hit.Status
+	}
+	if lose.hit.Title != "" && (win.hit.Title == "" || win.hit.Title == win.hit.Code || win.hit.Title == win.hit.Path) &&
+		lose.hit.Title != lose.hit.Code && lose.hit.Title != lose.hit.Path {
+		win.hit.Title = lose.hit.Title
 	}
 	if win.hit.Snippet == "" || (!win.hasBodySnippet && lose.hasBodySnippet && lose.hit.Snippet != "") {
-		win.hit.Snippet, win.hasBodySnippet = lose.hit.Snippet, true
-	}
-	if win.hit.Line == 0 && lose.hit.Line > 0 {
+		win.hit.Snippet = lose.hit.Snippet
+		win.hit.Line = lose.hit.Line
+		win.hasBodySnippet = lose.hasBodySnippet
+	} else if win.hit.Line == 0 && lose.hit.Line > 0 && win.hit.Snippet == lose.hit.Snippet {
 		win.hit.Line = lose.hit.Line
 	}
 	return win
 }
 
 func scoreUniversalCandidate(c *universalCandidate, tokens []string, now time.Time) float64 {
-	base := min(c.bodyScore, 15.0)
-	if c.titleScore > 0 {
-		base = c.titleScore + base*0.3
-	}
+	body := min(c.bodyScore, 15.0)
+	base := max(c.titleScore, body) + 0.3*min(c.titleScore, body)
 	coverageMult := 1.0
 	if c.exactCode || (len(tokens) > 1 && c.tokensMatched >= len(tokens)) {
 		coverageMult = 1.25
@@ -126,13 +132,16 @@ func universalAuthorityMultiplier(c *universalCandidate, now time.Time) float64 
 	case "spec":
 		return 1.35
 	case "adr":
-		if c.hit.Status == "accepted" {
+		switch c.hit.Status {
+		case "accepted":
 			return 1.35
-		}
-		if c.hit.Status == "proposed" {
+		case "proposed":
 			return 1.20
+		case "":
+			return 1.00
+		default:
+			return 0.35
 		}
-		return 0.35
 	case "c4":
 		return 1.20
 	case "task":
