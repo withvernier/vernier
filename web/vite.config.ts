@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { WarningHandlerWithDefault } from "rollup";
 import { defineConfig, type ProxyOptions } from "vite";
 
 function readDevOperatorToken(): string {
@@ -76,11 +77,23 @@ export function resolveManualChunk(id: string): string | undefined {
   if (BASE_UI_PACKAGES.has(pkg)) return "vendor-base-ui";
   if (MOTION_PACKAGES.has(pkg)) return "vendor-motion";
   if (pkg === "lucide-react") return "vendor-icons";
+  if (pkg === "zod") return "vendor-zod";
+  if (pkg === "tailwind-merge") return "vendor-tailwind-merge";
+  // Keep the grammars behind the existing per-language dynamic imports.
+  if (pkg === "lowlight" || (pkg === "highlight.js" && parts[2] !== "languages")) {
+    return "vendor-highlight";
+  }
   if (MARKDOWN_EXACT_PACKAGES.has(pkg) || MARKDOWN_PREFIXES.some((prefix) => pkg.startsWith(prefix))) {
     return "vendor-markdown";
   }
   return undefined;
 }
+
+export const onBuildWarning: WarningHandlerWithDefault = (warning, warn) => {
+  const moduleId = (warning.id ?? warning.loc?.file ?? "").replace(/\\/g, "/");
+  if (warning.code === "INVALID_ANNOTATION" && /(?:^|\/)node_modules\/zod\//.test(moduleId)) return;
+  warn(warning);
+};
 
 export function createDeskProxy(
   rawPort: string | undefined,
@@ -124,7 +137,10 @@ export default defineConfig(({ command }) => ({
     outDir: path.resolve(__dirname, "../internal/desk/ui/dist"),
     emptyOutDir: true,
     assetsDir: "assets",
+    // Mermaid core, the Cynefin diagram, and the ELK layout exceed Vite's 500 kB
+    // threshold. The diagram renderer loads them on demand, so keep the size warning enabled.
     rollupOptions: {
+      onwarn: onBuildWarning,
       output: {
         entryFileNames: "app.js",
         chunkFileNames: "assets/[name]-[hash].js",

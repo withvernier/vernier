@@ -8,7 +8,11 @@ import { buildTimeline, reviewLabel, type Review } from "@/features/task-timelin
 import { cn } from "@/lib/cn";
 import { plural, t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
-import { ReviewArtifactsPanel, type ReviewArtifact } from "./review-artifacts-panel";
+import type { ReviewArtifact } from "./review-artifacts-model";
+
+const LazyReviewArtifactsPanel = React.lazy(() =>
+  import("./review-artifacts-panel").then((m) => ({ default: m.ReviewArtifactsPanel })),
+);
 
 function pluralSteps(n: number): string {
   return plural(n, {
@@ -417,11 +421,13 @@ function ProvenanceReviewItem({
               />
             )}
             {detailsOpen && review.id > 0 && !shownTopLevel && (
-              <ReviewArtifactsPanel
-                requestId={review.id}
-                expectedTreeSha={reviewTreeSha}
-                className="mt-2"
-              />
+              <React.Suspense fallback={null}>
+                <LazyReviewArtifactsPanel
+                  requestId={review.id}
+                  expectedTreeSha={reviewTreeSha}
+                  className="mt-2"
+                />
+              </React.Suspense>
             )}
           </div>
         </details>
@@ -488,23 +494,24 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
     [hasSource, reviews, planVersions, tr],
   );
 
-  const reviewPanelProps = {
-    requestId: reviewCtx.requestIds[0],
-    requestIds: reviewCtx.requestIds,
-    expectedTreeSha: reviewCtx.expectedTreeSha,
-    expectedTreeShaByRequest: reviewCtx.expectedTreeShaByRequest,
-    expectedTreeShaByPart: reviewCtx.expectedTreeShaByPart,
-    initialArtifacts,
-  };
+  const reviewPanel = hasReviewRequests ? (
+    <React.Suspense fallback={null}>
+      <LazyReviewArtifactsPanel
+        requestId={reviewCtx.requestIds[0]}
+        requestIds={reviewCtx.requestIds}
+        expectedTreeSha={reviewCtx.expectedTreeSha}
+        expectedTreeShaByRequest={reviewCtx.expectedTreeShaByRequest}
+        expectedTreeShaByPart={reviewCtx.expectedTreeShaByPart}
+        initialArtifacts={initialArtifacts}
+      />
+    </React.Suspense>
+  ) : null;
 
-  if (pastStepCount === 0 && !hasReviewRequests) return null;
-  if (pastStepCount === 0 && hasReviewRequests) {
-    return <ReviewArtifactsPanel {...reviewPanelProps} />;
-  }
+  if (pastStepCount === 0) return reviewPanel;
 
   return (
     <section data-entity-provenance={entity.code} className="space-y-3">
-      {hasReviewRequests && <ReviewArtifactsPanel {...reviewPanelProps} />}
+      {reviewPanel}
       <DisclosureSection
         variant="hairline"
         open={open}

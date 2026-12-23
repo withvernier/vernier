@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { TaskPathLink } from "./task-file-link";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -22,9 +22,12 @@ import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
 import { t, useT } from "@/lib/i18n";
 import { isPlanReviewEntity, type StreamEntity } from "@/lib/stream-items";
-import { AgentWorkspace } from "./agent-workspace";
 import { RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
+
+const LazyAgentWorkspace = lazy(() =>
+  import("./agent-workspace").then((m) => ({ default: m.AgentWorkspace })),
+);
 
 function compactLevelLabel(level: string): string | undefined {
   if (level === "L1") return t("sheet.levelBadge.L1");
@@ -314,7 +317,9 @@ export function EntitySheetHeader({
           (entity.kind === "work" ||
             entity.kind === "review" ||
             entity.kind === "merge") && (
-            <AgentWorkspace key={entity.number} task={entity.number} />
+            <Suspense fallback={null}>
+              <LazyAgentWorkspace key={entity.number} task={entity.number} />
+            </Suspense>
           )}
 
         <EntityPropertiesPopover

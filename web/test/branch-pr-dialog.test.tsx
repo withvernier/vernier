@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import {
   BranchPRDialogBody,
   BranchPRMenuAction,
@@ -23,6 +23,12 @@ import {
 import { overrideGlobals } from "./with-window";
 
 const originalFetch = globalThis.fetch;
+
+async function renderDialogBody(element: React.ReactElement) {
+  const stream = await renderToReadableStream(element);
+  await stream.allReady;
+  return new Response(stream).text();
+}
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -261,11 +267,12 @@ describe("BranchPRControl visibility and top-bar chip", () => {
         ctrlRef.current?.setOpen(true);
         root?.render(<Harness active={false} rev={2} activeBranch="feat/checkout-flow" showDialogBody={true} />);
       });
+      await React.act(async () => { await import("@/features/desk/sheets/pr-publish-panel"); });
       expect(previewCalls).toHaveLength(1);
       expect(globalPreviewFetchUrls).toHaveLength(0);
-      expect(String((env.container as unknown as { textContent: string }).textContent)).toContain(
-        "PR: feat/checkout-flow -> dev",
-      );
+      const text = env.container.textContent;
+      expect(text).toContain("PR: feat/checkout-flow -> dev");
+      expect(text).toContain("Add catalog API");
 
       await React.act(async () => {
         ctrlRef.current?.setOpen(false);
@@ -388,7 +395,7 @@ describe("BranchPRDialogBody multi-task preview, publish, sync, and switch-back"
       },
     ];
 
-    const html = renderToStaticMarkup(
+    const html = await renderDialogBody(
       <BranchPRDialogBody
         source="feat/checkout-flow"
         target="dev"
@@ -407,7 +414,7 @@ describe("BranchPRDialogBody multi-task preview, publish, sync, and switch-back"
     );
 
     expect(html).toContain('data-branch-pr-dialog-title="true"');
-    expect(html).toContain("PR: feat/checkout-flow -&gt; dev");
+    expect(html.replaceAll("<!-- -->", "")).toContain("PR: feat/checkout-flow -&gt; dev");
     expect(html).toContain('data-pr-mode="branch"');
     expect(html).toContain('data-pr-tasks="true"');
     expect(html).toContain('data-pr-task-key="VRN-101"');
@@ -489,7 +496,7 @@ describe("BranchPRDialogBody multi-task preview, publish, sync, and switch-back"
       },
     });
 
-    const squashOfferHtml = renderToStaticMarkup(
+    const squashOfferHtml = await renderDialogBody(
       <BranchPRDialogBody
         source="feat/checkout-flow"
         target="dev"
@@ -557,7 +564,7 @@ describe("BranchPRDialogBody multi-task preview, publish, sync, and switch-back"
     });
     expect(merged?.delivery?.status).toBe("merged");
 
-    const mergedDialogHtml = renderToStaticMarkup(
+    const mergedDialogHtml = await renderDialogBody(
       <BranchPRDialogBody
         source="feat/checkout-flow"
         target="dev"

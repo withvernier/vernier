@@ -16,7 +16,7 @@ import type { DeskPaneProps } from "@/features/desk/sliding/pane-props";
 import type { SlidingDeskState } from "@/features/desk/sliding/use-sliding-desk";
 import { buildRealityGraph } from "@/lib/reality-graph";
 import { reuseUnchangedEntities, type StreamEntity } from "@/lib/stream-items";
-import { resolveManualChunk } from "../vite.config";
+import { onBuildWarning, resolveManualChunk } from "../vite.config";
 
 const SHARED_DOCS: SlidingDeskProps["docs"] = [];
 
@@ -427,6 +427,11 @@ describe("vite manualChunks vendor and locale routing", () => {
     expect(resolveManualChunk("/repo/web/node_modules/unist-util-visit/index.js")).toBe("vendor-markdown");
     expect(resolveManualChunk("/repo/web/node_modules/vfile/index.js")).toBe("vendor-markdown");
     expect(resolveManualChunk("/repo/web/node_modules/lucide-react/dist/esm/icons/x.js")).toBe("vendor-icons");
+    expect(resolveManualChunk("/repo/web/node_modules/zod/v4/core/util.js")).toBe("vendor-zod");
+    expect(resolveManualChunk("/repo/web/node_modules/tailwind-merge/dist/bundle-mjs.mjs")).toBe("vendor-tailwind-merge");
+    expect(resolveManualChunk("/repo/web/node_modules/lowlight/lib/index.js")).toBe("vendor-highlight");
+    expect(resolveManualChunk("/repo/web/node_modules/highlight.js/lib/core.js")).toBe("vendor-highlight");
+    expect(resolveManualChunk("/repo/web/node_modules/highlight.js/lib/languages/go.js")).toBeUndefined();
     // Dynamic locale JSONs must stay unmapped so Rollup emits one lazy chunk per non-English locale.
     expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/en.json")).toBeUndefined();
     expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/ru.json")).toBeUndefined();
@@ -434,4 +439,18 @@ describe("vite manualChunks vendor and locale routing", () => {
     expect(resolveManualChunk("/repo/web/src/app.tsx")).toBeUndefined();
     expect(resolveManualChunk("/repo/web/src/features/desk/stream-sheet.tsx")).toBeUndefined();
   });
+});
+
+it("filters only invalid Zod annotations from the build warnings", () => {
+  const zodId = "/repo/web/node_modules/zod/v4/core/util.js";
+  const warnings = [
+    { code: "INVALID_ANNOTATION", id: zodId, message: "Invalid annotation in Zod" },
+    { code: "INVALID_ANNOTATION", loc: { file: "node_modules\\zod\\v4\\core\\regexes.js", line: 74, column: 0 }, message: "Invalid annotation in Zod" },
+    { code: "INVALID_ANNOTATION", id: "/repo/web/node_modules/not-zod/index.js", message: "Invalid annotation elsewhere" },
+    { code: "CIRCULAR_DEPENDENCY", id: zodId, message: "Circular dependency in Zod" },
+    { code: "INVALID_ANNOTATION", message: "Invalid annotation without a source" },
+  ];
+  const forwarded: unknown[] = [];
+  for (const warning of warnings) onBuildWarning(warning, (log) => forwarded.push(log));
+  expect(forwarded).toEqual(warnings.slice(2));
 });

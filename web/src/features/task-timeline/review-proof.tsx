@@ -1,17 +1,18 @@
 import { CheckCircle2, ChevronRight, CircleAlert, ShieldCheck, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { DeskCheckOutcome, DeskScenarioEvidence } from "@/api/desk/types";
 import { getReviewArtifacts } from "@/api/desk/review-artifacts";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
-import {
-  ArtifactLogItem,
-  type ReviewArtifact,
-} from "@/features/desk/sheets/review-artifacts-panel";
+import type { ReviewArtifact } from "@/features/desk/sheets/review-artifacts-model";
 import { formatDurationHuman } from "@/features/desk/sheets/result-summary-format";
 import { cn } from "@/lib/cn";
 import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { proofLabels } from "./review-proof-labels";
+
+const LazyArtifactLogItem = lazy(() =>
+  import("@/features/desk/sheets/review-artifacts-panel").then((m) => ({ default: m.ArtifactLogItem })),
+);
 
 type Row = Pick<DeskScenarioEvidence, "scenario" | "status"> & Partial<DeskScenarioEvidence>;
 export interface ProofProps {
@@ -179,7 +180,11 @@ function RunLogs({ requestId, partKey, tree }: LogContext) {
           <div role="status" className="mt-1.5 px-2 text-muted-foreground">
             {!items ? tr("sheet.artifactsLoadingOutput") : items === "error" ? tr("sheet.artifactsLoadError")
               : !items.length ? proofLabels[locale].noLogs
-              : items.map((item) => <ArtifactLogItem key={item.id} artifact={item} expectedTreeSha={tree} />)}
+              : (
+                <Suspense fallback={tr("sheet.artifactsLoadingOutput")}>
+                  {items.map((item) => <LazyArtifactLogItem key={item.id} artifact={item} expectedTreeSha={tree} />)}
+                </Suspense>
+              )}
           </div>
         )}
       </SmoothCollapse>
