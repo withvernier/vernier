@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { Status } from "@/components/dice/status";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
@@ -27,7 +28,7 @@ import { cn } from "@/lib/cn";
 import { formatDateTime, t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
-export type KnowledgeTab = "catalog" | "zones";
+export type KnowledgeTab = "catalog" | "zones" | "rag";
 export type ZoneKind = "private" | "confirmed" | "derived";
 
 export const ZONE_ORDER: readonly ZoneKind[] = ["private", "confirmed", "derived"];
@@ -55,16 +56,19 @@ export const ZONE_META: Record<
 
 const CAT_META = {
   spec: {
+    source: "OpenSpec",
     get label() { return t("knowledge.catSpec"); },
     icon: FileCode2,
     pill: "border-l1-border bg-l1-bg text-l1-fg",
   },
   adr: {
+    source: "ADR",
     get label() { return t("knowledge.catAdr"); },
     icon: BookOpen,
     pill: "border-l2-border bg-l2-bg text-l2-fg",
   },
   c4: {
+    source: "C4",
     get label() { return t("knowledge.catC4"); },
     icon: Network,
     pill: "border-l4-border bg-l4-bg text-l4-fg",
@@ -79,6 +83,8 @@ export interface ZoneRecordItem {
   updated_at?: string;
   blob_sha256?: string;
   metadata?: unknown;
+  entity_key?: string;
+  entity_type?: string;
 }
 
 function zoneDisplayLabel(zone: string): string {
@@ -108,15 +114,53 @@ function extractZoneSource(metadata: unknown): string | null {
   return null;
 }
 
+function KnowledgeSourceBadges({ source, trusted }: { source: string; trusted: boolean }) {
+  const trust = trusted ? "trusted" : "untrusted";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge variant="neutral" data-knowledge-source={source}>{source}</Badge>
+      <Badge variant={trusted ? "success" : "warning"} data-knowledge-trust={trust}>{trust}</Badge>
+    </span>
+  );
+}
+
+export function matchesKnowledgeText(query: string, ...values: (string | undefined | null)[]) {
+  const text = values.filter(Boolean).join(" ").toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
+export function filterKnowledgeDocuments(docs: KnowledgeDoc[], query: string) {
+  return docs.filter((doc) => matchesKnowledgeText(
+    query, doc.code, doc.title, doc.summary, doc.filePath, CAT_META[doc.category].source,
+    ...(doc.capabilities ?? []), ...(doc.affectsC4 ?? []),
+    ...(doc.sections ?? []).flatMap(({ heading, body }) => [heading, body]),
+    ...(doc.requirements ?? []).flatMap(({ id, title, scenarios }) => [id, title, ...scenarios]),
+    ...(doc.c4Nodes ?? []).flatMap((node) => [node.id, node.label, node.tech, node.container, node.layer,
+      ...(node.capabilities ?? []), ...(node.codePaths ?? []),
+      ...(node.traces ?? []).flatMap(({ file, symbol, test }) => [file, symbol, test]),
+    ]),
+    ...(doc.relations ?? []).flatMap(({ from, to, label }) => [from, to, label]),
+  ));
+}
+
+export function filterKnowledgeZones(records: ZoneRecordItem[], query: string) {
+  return records.filter((rec) => matchesKnowledgeText(
+    query, rec.title, rec.body, rec.entity_key, rec.entity_type, rec.zone,
+    rec.zone ? zoneDisplayLabel(rec.zone) : undefined, extractZoneSource(rec.metadata),
+  ));
+}
+
 function KnowledgeCatalogCard({
   doc,
   cat,
   isOpen,
   onOpenDoc,
+  showSource,
 }: {
   doc: KnowledgeDoc;
   cat: "spec" | "adr" | "c4";
   isOpen: boolean;
+  showSource: boolean;
   onOpenDoc: (docQuery: string) => void;
 }) {
   const displayCode =
@@ -150,6 +194,7 @@ function KnowledgeCatalogCard({
       <div className="text-[13px] font-semibold leading-snug text-foreground">
         {cardTitle}
       </div>
+      {showSource && <KnowledgeSourceBadges source={CAT_META[cat].source} trusted />}
       {doc.summary && (
         <p className="text-[12px] leading-snug text-muted-foreground line-clamp-2">
           {doc.summary}
@@ -159,13 +204,15 @@ function KnowledgeCatalogCard({
   );
 }
 
-function KnowledgeCatalogSearchBar({
+export function KnowledgeCatalogSearchBar({
   filter,
   isOverlay,
   searchInputRef,
   onFilterChange,
+  placeholder,
 }: {
   filter: string;
+  placeholder?: string;
   isOverlay: boolean;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onFilterChange: (next: string) => void;
@@ -189,8 +236,9 @@ function KnowledgeCatalogSearchBar({
           ref={searchInputRef}
           data-knowledge-catalog-search="true"
           value={filter}
-          onChange={(e) => onFilterChange(e.target.value)}
-          placeholder={tr("knowledge.filterCatalogPlaceholder")}
+          onInput={(e) => onFilterChange(e.currentTarget.value)}
+          placeholder={placeholder ?? tr("knowledge.filterCatalogPlaceholder")}
+          aria-label={placeholder ?? tr("knowledge.filterCatalogPlaceholder")}
           className={cn(
             isOverlay
               ? "h-9 rounded-lg border-border bg-surface pl-9 pr-9 text-[13px] shadow-xs"
@@ -219,117 +267,108 @@ function KnowledgeCatalogSearchBar({
   );
 }
 
-export function KnowledgeCatalogTab({
-  filteredDocs,
-  invariants = [],
-  openDocIds,
-  filter,
-  isOverlay,
-  searchInputRef,
-  onFilterChange,
-  onOpenDoc,
-  onOpenFile,
-  onCloseOverlay,
-}: {
+interface CatalogResultsProps {
   filteredDocs: KnowledgeDoc[];
   invariants?: readonly CatalogInvariantItem[];
   openDocIds: string[];
-  filter: string;
   isOverlay: boolean;
-  searchInputRef?: React.RefObject<HTMLInputElement | null>;
-  onFilterChange: (next: string) => void;
   onOpenDoc: (docQuery: string) => void;
   onOpenFile?: (filePath: string) => void;
   onCloseOverlay?: () => void;
+}
+
+export function KnowledgeCatalogResults({
+  filteredDocs, invariants = [], openDocIds, isOverlay, onOpenDoc, onOpenFile, onCloseOverlay, showSource = false,
+}: CatalogResultsProps & { showSource?: boolean }) {
+  return (
+    <>
+      {(["spec", "adr", "c4"] as const).map((cat) => {
+        const items = filteredDocs.filter((d) => d.category === cat);
+        if (items.length === 0) return null;
+        const meta = CAT_META[cat];
+        const Icon = meta.icon;
+        return (
+          <section key={cat} className="space-y-2">
+            <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <Icon className="size-3" />
+                {meta.label}
+              </span>
+              <span className="font-mono">{items.length}</span>
+            </div>
+
+            <div
+              className={cn(
+                isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
+              )}
+            >
+              {items.map((doc) => (
+                <KnowledgeCatalogCard
+                  key={doc.id}
+                  doc={doc}
+                  cat={cat}
+                  isOpen={openDocIds.some((id) =>
+                    id.toLowerCase().includes(doc.code.toLowerCase()),
+                  )}
+                  showSource={showSource}
+                  onOpenDoc={onOpenDoc}
+                />
+              ))}
+            </div>
+          </section>
+        );
+      })}
+      {showSource && invariants.length > 0 && <KnowledgeSourceBadges source="OpenSpec" trusted />}
+      <KnowledgeInvariantsSection
+        invariants={invariants}
+        isOverlay={isOverlay}
+        onOpenDoc={onOpenDoc}
+        onOpenFile={onOpenFile}
+        onCloseOverlay={onCloseOverlay}
+      />
+    </>
+  );
+}
+
+export function KnowledgeCatalogTab({
+  filter, searchInputRef, onFilterChange, showSearch = true, ...results
+}: CatalogResultsProps & {
+  filter: string;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  onFilterChange: (next: string) => void;
+  showSearch?: boolean;
 }) {
   const tr = useT();
-  const trimmedFilter = filter.trim();
-  const hasAnyMatches = filteredDocs.length > 0 || invariants.length > 0;
+  const { isOverlay, filteredDocs, invariants } = results;
+  const hasAnyMatches = filteredDocs.length > 0 || Boolean(invariants?.length);
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <KnowledgeCatalogSearchBar
-        filter={filter}
-        isOverlay={isOverlay}
-        searchInputRef={searchInputRef}
-        onFilterChange={onFilterChange}
-      />
-
-      <ScrollFade
-        fadeSize={24}
-        className={cn(
-          "min-h-0 flex-1 overflow-y-auto no-scrollbar space-y-5",
-          isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
-        )}
-      >
-        {trimmedFilter.length > 0 && !hasAnyMatches ? (
+      {showSearch && <KnowledgeCatalogSearchBar
+        filter={filter} isOverlay={isOverlay} searchInputRef={searchInputRef} onFilterChange={onFilterChange}
+      />}
+      <ScrollFade fadeSize={24} className={cn(
+        "min-h-0 flex-1 overflow-y-auto no-scrollbar space-y-5",
+        isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
+      )}>
+        {filter.trim() && !hasAnyMatches ? (
           <EmptyState
             data-knowledge-catalog-empty="true"
             icon={<Search className="size-5 opacity-60" />}
             title={tr("stream.noMatches")}
-            description={trimmedFilter}
+            description={filter.trim()}
             action={
-              <Button
-                variant="outline"
-                size="xs"
-                data-knowledge-catalog-reset="true"
-                onClick={() => onFilterChange("")}
-              >
+              <Button variant="outline" size="xs" data-knowledge-catalog-reset="true" onClick={() => onFilterChange("")}>
                 {tr("common.reset")}
               </Button>
             }
           />
-        ) : (
-          <>
-            {(["spec", "adr", "c4"] as const).map((cat) => {
-              const items = filteredDocs.filter((d) => d.category === cat);
-              if (items.length === 0) return null;
-              const meta = CAT_META[cat];
-              const Icon = meta.icon;
-              return (
-                <section key={cat} className="space-y-2">
-                  <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Icon className="size-3" />
-                      {meta.label}
-                    </span>
-                    <span className="font-mono">{items.length}</span>
-                  </div>
-
-                  <div
-                    className={cn(
-                      isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
-                    )}
-                  >
-                    {items.map((doc) => (
-                      <KnowledgeCatalogCard
-                        key={doc.id}
-                        doc={doc}
-                        cat={cat}
-                        isOpen={openDocIds.some((id) =>
-                          id.toLowerCase().includes(doc.code.toLowerCase()),
-                        )}
-                        onOpenDoc={onOpenDoc}
-                      />
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-            <KnowledgeInvariantsSection
-              invariants={invariants}
-              isOverlay={isOverlay}
-              onOpenDoc={onOpenDoc}
-              onOpenFile={onOpenFile}
-              onCloseOverlay={onCloseOverlay}
-            />
-          </>
-        )}
+        ) : <KnowledgeCatalogResults {...results} />}
       </ScrollFade>
     </div>
   );
 }
 
-function KnowledgeZoneRecordCard({ rec }: { rec: ZoneRecordItem }) {
+export function KnowledgeZoneRecordCard({ rec, showSource = false }: { rec: ZoneRecordItem; showSource?: boolean }) {
   const source = extractZoneSource(rec.metadata);
   const updatedLabel = formatZoneTimestamp(rec.updated_at);
   const blobSha = shortCommitSha(rec.blob_sha256);
@@ -340,7 +379,9 @@ function KnowledgeZoneRecordCard({ rec }: { rec: ZoneRecordItem }) {
     <div className="rounded-xl border border-border bg-surface p-3.5 coss-panel space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[13px] font-medium text-foreground">{rec.title}</span>
-        <Status variant={meta?.variant ?? "neutral"}>{zoneDisplayLabel(zoneKey)}</Status>
+        {showSource ? (
+          <KnowledgeSourceBadges source={zoneDisplayLabel(zoneKey)} trusted={zoneKey === "confirmed"} />
+        ) : <Status variant={meta?.variant ?? "neutral"}>{zoneDisplayLabel(zoneKey)}</Status>}
       </div>
       <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
         {rec.body}

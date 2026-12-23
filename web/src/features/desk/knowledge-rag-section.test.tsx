@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as React from "react";
+import { JSDOM } from "jsdom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -22,6 +24,8 @@ import {
   type RAGSource,
 } from "@/features/desk/knowledge-rag-section";
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
+import { t } from "@/lib/i18n";
+import { overrideGlobals } from "../../../test/with-window";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 const ORIGINAL_CLIPBOARD = globalThis.navigator?.clipboard;
@@ -240,6 +244,8 @@ describe("KnowledgeRAGSection rendering", () => {
     expect(html).toContain(`data-rag-hit="${SAMPLE_HIT.uri}"`);
     expect(html).toContain("Retry Policy");
     expect(html).toContain("Delivery &gt; Backoff");
+    expect(html).toContain('data-knowledge-source="kafka-contract"');
+    expect(html).toContain('data-rag-trust="trusted"');
     expect(html).toContain(formatRAGScore(0.91));
     expect(html).toContain("Transient errors use bounded exponential backoff before DLQ.");
     expect(html).toContain("Копировать URI");
@@ -274,6 +280,8 @@ describe("KnowledgeRAGSection rendering", () => {
         }),
       ),
     );
+    expect(sheetHtml.match(/role="tab"/g)).toHaveLength(3);
+    expect(sheetHtml.match(/<input/g)).toHaveLength(1);
     expect(sheetHtml).toContain('data-rag-section="true"');
     expect(sheetHtml).toContain("База знаний / RAG");
     expect(sheetHtml).toContain("RAG");
@@ -468,5 +476,105 @@ describe("KnowledgeRAGSection API contract", () => {
     });
     expect(await copyRAGUri(SAMPLE_HIT.uri)).toBe(true);
     expect(copied).toBe(SAMPLE_HIT.uri);
+  });
+});
+
+describe("Knowledge Navigator integration", () => {
+  it("searches all sources and ingests from the sheet header and source controls", async () => {
+    const { window } = new JSDOM("<!doctype html><div id='root'></div>");
+    const restore = overrideGlobals({
+      window, document: window.document, HTMLElement: window.HTMLElement,
+      Element: window.Element, Node: window.Node, getComputedStyle: window.getComputedStyle,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const container = window.document.querySelector("#root")!;
+    const root = createRoot(container);
+    const client = new QueryClient();
+    const calls = mockFetch(({ url }) => {
+      if (url === "/api/zones") {
+        return jsonResponse({ records: [{ id: 1, title: "Backoff draft", zone: "derived", body: "Notes" }] });
+      }
+      if (url.startsWith("/api/rag/search?")) {
+        return jsonResponse({ mode: "hybrid", hits: [{ ...SAMPLE_HIT, trust: "untrusted" }] });
+      }
+      return jsonResponse({ sources: [] });
+    });
+    const inputValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    const type = (input: HTMLInputElement, value: string) => {
+      inputValue?.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    const transfer = { types: ["Files"], files: [new File(["# Notes"], "notes.md")] };
+    const drag = (name: string) => Object.assign(new window.Event(name, { bubbles: true, cancelable: true }), {
+      dataTransfer: transfer,
+    });
+    try {
+      await React.act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <KnowledgeNavigatorSheet isLive initialMode="zones" specs={[]} openDocIds={[]}
+              onOpenDoc={() => {}} onCloseSheet={() => {}}
+              docs={[{
+                id: "c4", category: "c4", title: "Delivery map", code: "delivery", status: "", updated: "", summary: "",
+                c4Nodes: [{ id: "backoff", label: "Backoff worker", tech: "Go", layer: "core" }],
+              }]}
+            />
+          </QueryClientProvider>,
+        );
+      });
+
+      const header = container.querySelector("header")!;
+      await React.act(async () => { header.dispatchEvent(drag("dragenter")); });
+      expect(container.querySelector("[data-knowledge-drop-highlight]")).not.toBeNull();
+      await React.act(async () => { header.dispatchEvent(drag("drop")); });
+      expect(container.querySelector("[data-knowledge-drop-highlight]")).toBeNull();
+      expect(calls.find(({ url }) => url === "/api/rag/ingest/folder")?.body).toBe(
+        JSON.stringify({ files: [{ path: "notes.md", content_base64: btoa("# Notes") }] }),
+      );
+
+      await React.act(async () => type(container.querySelector("input")!, "backoff"));
+      for (let attempt = 0; attempt < 30 && !container.querySelector("[data-rag-hit]"); attempt += 1) {
+        await React.act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+      }
+      const results = container.querySelector("[data-knowledge-search-results]")!;
+      expect(results.textContent).toContain("Delivery map");
+      expect(results.textContent).toContain("Backoff draft");
+      expect(results.textContent).toContain("Retry Policy");
+      expect(results.querySelector('[data-knowledge-source="C4"]')).not.toBeNull();
+      expect(results.querySelector('[data-knowledge-trust="trusted"]')).not.toBeNull();
+      expect(results.querySelector('[data-knowledge-trust="untrusted"]')).not.toBeNull();
+      expect(results.querySelector('[data-rag-trust="untrusted"]')).not.toBeNull();
+      expect(calls.some(({ url }) => url.startsWith("/api/rag/search?q=backoff"))).toBe(true);
+
+      await React.act(async () => { container.querySelector<HTMLButtonElement>("[data-knowledge-index-toggle]")!.click(); });
+      expect(container.querySelector("[data-knowledge-search-results]")).toBeNull();
+      const form = container.querySelector<HTMLFormElement>("[data-knowledge-docs-form]")!;
+      expect(container.querySelectorAll("[data-knowledge-catalog-search]")).toHaveLength(1);
+      expect(container.querySelector(`input[aria-label="${t("rag.searchHeading")}"]`)).toBeNull();
+      await React.act(async () => type(form.querySelector("input")!, "https://docs.example.com/guide"));
+      await React.act(async () => { form.requestSubmit(); });
+      await React.act(async () => { form.querySelector<HTMLButtonElement>("button[type=button]")!.click(); });
+      for (const label of ["analytics/", "docs/", "openspec/specs/"]) {
+        const button = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === label)!;
+        await React.act(async () => { button.click(); });
+      }
+      const packages = Array.from(container.querySelectorAll("button")).find((item) => item.querySelector(".lucide-package"))!;
+      await React.act(async () => { packages.click(); });
+
+      expect(calls.filter(({ method }) => method === "POST").slice(1).map(({ url, body }) => [url, JSON.parse(body!)]))
+        .toEqual([
+          ["/api/rag/ingest/docs", { url: "https://docs.example.com/guide", trust: "untrusted" }],
+          ["/api/rag/sync/docs", {}],
+          ["/api/rag/ingest/folder", { root_path: "analytics/" }],
+          ["/api/rag/ingest/folder", { root_path: "docs/" }],
+          ["/api/rag/ingest/folder", { root_path: "openspec/specs/" }],
+          ["/api/rag/ingest/packages", {}],
+        ]);
+    } finally {
+      await React.act(async () => root.unmount());
+      client.clear();
+      restore();
+      window.close();
+    }
   });
 });
