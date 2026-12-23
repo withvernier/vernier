@@ -7,7 +7,7 @@
 - **Всегда** вызывай `vrn agent start` **до** коммитов и `cherry-pick` (иначе `start` отклонит непринятые коммиты).
 - При новом prerequisite в `main` **не** делай сырой `git rebase main` под активным запуском (`submit` проверяет `CheckDiff(run.BaseSha, HEAD)`): `stop` -> `git reset --hard main` -> `start` -> перенос коммита/stash.
 - `git status --short` чист; `git diff --name-only <base>..HEAD` внутри `-path`.
-- Стражи одной цепочкой (при правках `docs/adr/` или `openspec/` добавь `vrn agent spec validate` для `adr_mediation` и пустых `warnings`):
+- Chain the guards. For `docs/adr/` or `openspec/` edits, add `vrn agent spec validate`; check `adr_mediation` and empty `warnings`.
 
 ```sh
 vrn agent test-guard -worktree \
@@ -15,11 +15,11 @@ vrn agent test-guard -worktree \
   && vrn agent arch check -erosion -base <base>
 ```
 
-Если `main` ушёл вперёд, передавай `-base <base> -head HEAD` в `test-guard`.
+If `main` advanced, use `test-guard -base <base> -head HEAD`. The guard counts assertions by test name. Keep the original assertions under that name when splitting tests.
 
 ## 2. Изолированный `evaluate`
 
-Запускай на `HEAD` с **точным** сценарием из `show VRN-N` (`required_checks`); для diff-scoped мутационного гейта (`ADR-0036`, fail-closed) добавь `-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]`:
+Run heavy checks only through `evaluate -ref HEAD`, once per required scenario after committing. Use the exact `required_checks` scenario from `show VRN-N`. For diff-scoped mutation (`ADR-0036`, fail-closed), add `-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]`.
 
 ```sh
 vrn agent evaluate -ref HEAD \
@@ -31,15 +31,16 @@ vrn agent evaluate -ref HEAD \
 
 ## 3. Сборка `-evidence` и `submit`
 
-Точные флаги `submit`: `-rev`, `-part`, `-run`, `-sha`, `-holder`, `-body`, `-evidence -` (НЕ `-proof` и НЕ `-summary`). Не используй `echo "$EV"` в `zsh` -- собирай JSON через `python3`/`jq` и передавай через `printf '%s'` (нельзя совмещать `-body -` и `-evidence -`):
+Collect `scenario_evidence` from each report. Pipe the array with `printf '%s'` (`echo` in `zsh` can alter JSON). Pass the summary via `-body` because `-evidence -` uses stdin. Fetch the fresh Desk `REV` immediately before submit.
 
 ```sh
-EV_JSON=$(python3 -c 'import json,sys; print(json.dumps([json.load(open(p))["scenario_evidence"] for p in sys.argv[1:]], ensure_ascii=False))' /tmp/ev1.json /tmp/ev2.json)
+EV_JSON=$(jq -sc 'map(.scenario_evidence)' /tmp/ev1.json)
 SHA=$(git rev-parse HEAD)
-printf '%s' "$EV_JSON" | vrn agent submit VRN-N \
+REV=$(vrn agent show VRN-N | jq -er '.rev') &&
+  printf '%s' "$EV_JSON" | vrn agent submit VRN-N \
   -rev "$REV" -part R1 -run "$RUN" -sha "$SHA" -holder "$HOLDER" \
-  -evidence - -body "Краткая сводка изменений и проверок"
-rm -f /tmp/ev1.json /tmp/ev2.json
+  -evidence - -body "Summary of changes and checks"
+rm -f /tmp/ev1.json
 ```
 
-При `409` (`снимок устарел`) перечитай `rev` (`show VRN-N`) и повтори `submit` один раз.
+On stale revision (`409`), refresh `REV` and retry once if the run and scope still match.
