@@ -86,6 +86,10 @@ type OnboardingRepoStatus struct {
 	RecommendedMode    string   `json:"recommended_mode"`
 	NeedsOnboarding    bool     `json:"needs_onboarding"`
 	Dismissed          bool     `json:"dismissed"`
+
+	// A local scaffold can be initialized before its knowledge passes validation.
+	ShadowMode           bool `json:"shadow_mode"`
+	ShadowKnowledgeReady bool `json:"shadow_knowledge_ready"`
 }
 
 // OnboardingPrepareTaskStatus reports whether the first-run project preparation task exists.

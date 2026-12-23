@@ -54,6 +54,11 @@ func (a *Service) Status(ctx context.Context) (OnboardingStatusResponse, error) 
 
 	cliStatus := inspectOnboardingCLI(lookFn)
 	repoStatus := a.inspectOnboardingRepo(ctx, homeDir)
+	if repoStatus.IsGitRepo && hasOnboardingShadowBlock(ctx, repoStatus.RepoPath) {
+		repoStatus.ShadowMode = true
+		repoStatus.RecommendedMode = ModeLocalOnly
+		repoStatus.ShadowKnowledgeReady = shadowKnowledgeReady(ctx, repoStatus.RepoPath)
+	}
 	runnersStatus := a.inspectOnboardingRunners(ctx, homeDir, repoStatus.RepoPath, lookFn, probeFn)
 
 	detectedTools := map[string]bool{}
@@ -76,11 +81,10 @@ func (a *Service) Status(ctx context.Context) (OnboardingStatusResponse, error) 
 		controlLevel = a.ControlLevel(ctx)
 	}
 
-	needsOnboarding := (!repoStatus.IsDemo && !repoStatus.Dismissed && !repoStatus.RepoInitialized) ||
-		(!repoStatus.Dismissed && !skillsStatus.SkillsInstalled)
-	repoStatus.NeedsOnboarding = !repoStatus.IsDemo && !repoStatus.Dismissed && !repoStatus.RepoInitialized
-	ready := (repoStatus.IsDemo || repoStatus.RepoInitialized || repoStatus.Dismissed) &&
-		skillsStatus.SkillsInstalled && !skillsStatus.SkillsDrifted
+	repoReady := repoStatus.RepoInitialized && (!repoStatus.ShadowMode || repoStatus.ShadowKnowledgeReady)
+	repoStatus.NeedsOnboarding = !repoStatus.IsDemo && !repoStatus.Dismissed && !repoReady
+	needsOnboarding := repoStatus.NeedsOnboarding || (!repoStatus.Dismissed && !skillsStatus.SkillsInstalled)
+	ready := !repoStatus.NeedsOnboarding && skillsStatus.SkillsInstalled && !skillsStatus.SkillsDrifted
 
 	return OnboardingStatusResponse{
 		Ready:           ready,
