@@ -5,7 +5,9 @@ package mergediag
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,24 +25,49 @@ const (
 
 	maxDirtyFilesInSummary = 20
 	maxFirstFailureRunes   = 240
+	commandMismatchPrefix  = "несовпадение команды:"
+)
+
+var (
+	ansiEscapeRe           = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	compilerLocationLineRe = regexp.MustCompile(`^[^\s:]+\.[A-Za-z][A-Za-z0-9_]*:[0-9]+:[0-9]+: \S`)
+	highSignalMarkers      = []string{
+		"--- fail:",
+		"fail:",
+		"panic:",
+		"fatal:",
+		"error:",
+		"trailing whitespace",
+		"leftover conflict marker",
+		"assertion failed",
+		"cannot find",
+		"undefined:",
+		"syntax error",
+	}
 )
 
 // Diagnostic describes a failed merge check. Output is reserved for the
 // artifact log and is excluded from JSON.
 type Diagnostic struct {
-	Code         string   `json:"code"`
-	Scenario     string   `json:"scenario,omitempty"`
-	Command      string   `json:"command,omitempty"`
-	Index        int      `json:"index,omitempty"`
-	Total        int      `json:"total,omitempty"`
-	ExitCode     int      `json:"exit_code,omitempty"`
-	TreeSHA      string   `json:"tree_sha,omitempty"`
-	CommitSHA    string   `json:"commit_sha,omitempty"`
-	FirstFailure string   `json:"first_failure,omitempty"`
-	DirtyFiles   []string `json:"dirty_files,omitempty"`
-	Output       string   `json:"-"`
-	ArtifactID   int64    `json:"artifact_id,omitempty"`
-	ArtifactURL  string   `json:"artifact_url,omitempty"`
+	Code                string   `json:"code"`
+	Scenario            string   `json:"scenario,omitempty"`
+	Command             string   `json:"command,omitempty"`
+	ActualCommand       string   `json:"actual_command,omitempty"`
+	Index               int      `json:"index,omitempty"`
+	Total               int      `json:"total,omitempty"`
+	ExitCode            int      `json:"exit_code,omitempty"`
+	TreeSHA             string   `json:"tree_sha,omitempty"`
+	CommitSHA           string   `json:"commit_sha,omitempty"`
+	FirstFailure        string   `json:"first_failure,omitempty"`
+	DirtyFiles          []string `json:"dirty_files,omitempty"`
+	DirtyFilesTruncated int      `json:"dirty_files_truncated,omitempty"`
+	Output              string   `json:"-"`
+	ArtifactID          int64    `json:"artifact_id,omitempty"`
+	ArtifactURL         string   `json:"artifact_url,omitempty"`
+}
+
+func (d Diagnostic) isCommandMismatch() bool {
+	return d.ActualCommand != "" || strings.HasPrefix(d.FirstFailure, commandMismatchPrefix)
 }
 
 // Suite holds the expected commands and their optional display names.
@@ -103,12 +130,20 @@ func (s Suite) Diagnose(commit, tree string, report eval.Report, evalErr, ctxErr
 		d.Scenario = s.dirtyScenarioLabel()
 		d.DirtyFiles = normalizeDirtyFiles(report.DirtyFiles)
 		d.Output = combinedEvalOutput(report.Checks)
-		d.FirstFailure = FirstFailureLine(d.Output)
+		d.FirstFailure = FirstFailureLine(rawCombinedEvalOutput(report.Checks))
 	default:
 		for i, check := range report.Checks {
 			if check.ExitCode < 0 {
 				d.Code = Interrupted
-			} else if check.Command != s.Commands[i] || !check.Passed {
+			} else if check.Command != s.Commands[i] {
+				d.Code = CheckFailed
+				d.Scenario, d.Command = s.scenarioAt(i), s.Commands[i]
+				d.ActualCommand = check.Command
+				d.Index, d.Total = i+1, len(s.Commands)
+				d.FirstFailure = formatCommandMismatch(s.Commands[i], check.Command)
+				d.Output = formatCommandMismatchOutput(s.Commands[i], check.Command, check.ExitCode)
+				return d
+			} else if !check.Passed {
 				d.Code = CheckFailed
 				d.ExitCode = check.ExitCode
 			} else {
@@ -162,10 +197,17 @@ func (d Diagnostic) Format() string {
 		if d.Index > 0 && d.Total > 0 {
 			prefix = fmt.Sprintf("Проверка %d из %d («%s»)", d.Index, d.Total, scenario)
 		}
-		msg = fmt.Sprintf(
-			"%s не прошла (код %d) [%s: scenario=%s, exit_code=%d, tree_sha=%s]. Ветка не изменена. Исправьте причину и повторите слияние.",
-			prefix, d.ExitCode, CheckFailed, scenario, d.ExitCode, d.TreeSHA,
-		)
+		if d.isCommandMismatch() {
+			msg = fmt.Sprintf(
+				"%s не согласована: выполнена команда «%s» вместо «%s» [%s: scenario=%s, tree_sha=%s]. Ветка не изменена. Повторите проверку с ожидаемой командой.",
+				prefix, d.ActualCommand, cmp.Or(d.Command, scenario), CheckFailed, scenario, d.TreeSHA,
+			)
+		} else {
+			msg = fmt.Sprintf(
+				"%s не прошла (код %d) [%s: scenario=%s, exit_code=%d, tree_sha=%s]. Ветка не изменена. Исправьте причину и повторите слияние.",
+				prefix, d.ExitCode, CheckFailed, scenario, d.ExitCode, d.TreeSHA,
+			)
+		}
 	case Interrupted:
 		if d.Index > 0 && d.Total > 0 {
 			msg = fmt.Sprintf(
@@ -184,7 +226,11 @@ func (d Diagnostic) Format() string {
 		msg = fmt.Sprintf("Не удалось проверить итоговое дерево [%s: tree_sha=%s]. Повторите слияние.", EvalFailed, d.TreeSHA)
 	}
 	if d.FirstFailure != "" && d.Code != MissingCmd {
-		msg += fmt.Sprintf(" Причина: %s.", strings.TrimRight(d.FirstFailure, "."))
+		if strings.HasSuffix(d.FirstFailure, "...") {
+			msg += fmt.Sprintf(" Причина: %s", d.FirstFailure)
+		} else {
+			msg += fmt.Sprintf(" Причина: %s.", strings.TrimRight(d.FirstFailure, "."))
+		}
 	}
 	if d.ArtifactID > 0 {
 		url := d.ArtifactURL
@@ -198,66 +244,131 @@ func (d Diagnostic) Format() string {
 
 // FirstFailureLine selects a concise failure reason from command output.
 func FirstFailureLine(output string) string {
-	var firstMeaningful, firstAny string
+	var firstCompilerDiag, firstSummaryFail, firstMeaningful string
 	for raw := range strings.SplitSeq(output, "\n") {
-		line := SingleLine(raw, maxFirstFailureRunes)
-		if line == "" {
+		line := normalizeSingleLine(raw)
+		if line == "" || isIgnorableOutputLine(line) {
 			continue
 		}
-		if firstAny == "" {
-			firstAny = line
+		if matchRuneIdx, ok := findHighSignalMarker(line); ok {
+			return truncateAroundMatch(line, matchRuneIdx, maxFirstFailureRunes)
 		}
-		if isIgnorableOutputLine(line) {
-			continue
+		if firstCompilerDiag == "" && compilerLocationLineRe.MatchString(line) {
+			firstCompilerDiag = line
 		}
-		if isHighSignalFailureLine(line) {
-			return line
+		if firstSummaryFail == "" && isSummaryFailLine(line) {
+			firstSummaryFail = line
 		}
 		if firstMeaningful == "" {
 			firstMeaningful = line
 		}
 	}
-	if firstMeaningful != "" {
-		return firstMeaningful
+	if firstCompilerDiag != "" {
+		return truncateRunes(firstCompilerDiag, maxFirstFailureRunes)
 	}
-	return firstAny
+	if firstSummaryFail != "" {
+		return truncateRunes(firstSummaryFail, maxFirstFailureRunes)
+	}
+	if firstMeaningful != "" {
+		return truncateRunes(firstMeaningful, maxFirstFailureRunes)
+	}
+	return ""
 }
 
 func isIgnorableOutputLine(line string) bool {
 	return strings.HasPrefix(line, "=== RUN ") ||
 		strings.HasPrefix(line, "=== PAUSE ") ||
 		strings.HasPrefix(line, "=== CONT ") ||
+		strings.HasPrefix(line, "=== NAME ") ||
 		strings.HasPrefix(line, "--- PASS:") ||
+		strings.HasPrefix(line, "--- SKIP:") ||
 		line == "PASS" ||
+		line == "SKIP" ||
 		strings.HasPrefix(line, "ok ") ||
 		strings.HasPrefix(line, "? ")
 }
 
-func isHighSignalFailureLine(line string) bool {
-	lower := strings.ToLower(line)
-	for _, marker := range []string{
-		"--- fail:",
-		"fail:",
-		"panic:",
-		"fatal:",
-		"error:",
-		"trailing whitespace",
-		"leftover conflict marker",
-		"assertion failed",
-		"cannot find",
-		"undefined:",
-		"syntax error",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "FAIL\t")
+func isSummaryFailLine(line string) bool {
+	return line == "FAIL" || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "FAIL\t")
 }
 
-// SingleLine removes control characters and bounds the result in runes.
-func SingleLine(raw string, maxRunes int) string {
-	cleaned := strings.Map(func(r rune) rune {
+func findHighSignalMarker(line string) (int, bool) {
+	lower := strings.ToLower(line)
+	for _, marker := range highSignalMarkers {
+		offset := 0
+		for offset < len(lower) {
+			rel := strings.Index(lower[offset:], marker)
+			if rel < 0 {
+				break
+			}
+			idx := offset + rel
+			offset = idx + len(marker)
+			if isNegatedMarkerMatch(lower, idx, marker) {
+				continue
+			}
+			return utf8.RuneCountInString(lower[:idx]), true
+		}
+	}
+	return -1, false
+}
+
+func isNegatedMarkerMatch(lower string, idx int, marker string) bool {
+	switch marker {
+	case "error:", "fail:", "fatal:", "panic:":
+	default:
+		return false
+	}
+	if hasNegationPrefix(lower[:idx]) {
+		return true
+	}
+	return hasAbsenceSuffix(lower[idx+len(marker):])
+}
+
+func hasNegationPrefix(before string) bool {
+	trimmed := strings.TrimRightFunc(before, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '-'
+	})
+	if trimmed == "" {
+		return false
+	}
+	lastWord := trimmed
+	if i := strings.LastIndexFunc(trimmed, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	}); i >= 0 {
+		lastWord = trimmed[i+1:]
+	}
+	switch lastWord {
+	case "no", "not", "without", "non", "zero", "0":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasAbsenceSuffix(after string) bool {
+	val := strings.TrimSpace(after)
+	if i := strings.IndexAny(val, ",;)]}"); i >= 0 {
+		val = strings.TrimSpace(val[:i])
+	}
+	val = strings.TrimRight(val, ".")
+	switch val {
+	case "none", "nil", "<nil>", "null", "0", "ok", "pass", "passed", "false", "no", "n/a", "na":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
+
+func cleanControlRunes(raw string) string {
+	cleaned := stripANSI(strings.ToValidUTF8(raw, ""))
+	return strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\r' || r == '\n' {
 			return ' '
 		}
@@ -265,8 +376,18 @@ func SingleLine(raw string, maxRunes int) string {
 			return -1
 		}
 		return r
-	}, strings.ToValidUTF8(raw, ""))
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	}, cleaned)
+}
+
+func normalizeSingleLine(raw string) string {
+	return strings.Join(strings.Fields(cleanControlRunes(raw)), " ")
+}
+
+func singleLinePreserveSpaces(raw string, maxRunes int) string {
+	return truncateRunes(strings.TrimSpace(cleanControlRunes(raw)), maxRunes)
+}
+
+func truncateRunes(cleaned string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(cleaned) <= maxRunes {
 		return cleaned
 	}
@@ -275,6 +396,39 @@ func SingleLine(raw string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return string(runes[:maxRunes-3]) + "..."
+}
+
+func truncateAroundMatch(line string, matchRuneIdx, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(line) <= maxRunes {
+		return line
+	}
+	runes := []rune(line)
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	if matchRuneIdx < 0 || matchRuneIdx+40 <= maxRunes-3 {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	if matchRuneIdx >= len(runes) {
+		matchRuneIdx = len(runes) - 1
+	}
+	if len(runes)-matchRuneIdx <= maxRunes-3 {
+		return "..." + string(runes[len(runes)-(maxRunes-3):])
+	}
+	if maxRunes <= 6 {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	start := max(matchRuneIdx-20, 0)
+	end := start + (maxRunes - 6)
+	if end >= len(runes) {
+		return "..." + string(runes[len(runes)-(maxRunes-3):])
+	}
+	return "..." + string(runes[start:end]) + "..."
+}
+
+// SingleLine removes ANSI codes and control characters and bounds the result in runes.
+func SingleLine(raw string, maxRunes int) string {
+	return truncateRunes(normalizeSingleLine(raw), maxRunes)
 }
 
 func normalizeDirtyFiles(files []string) []string {
@@ -293,11 +447,36 @@ func formatDirtyFilesSummary(files []string) string {
 	if len(files) == 0 {
 		return "<unknown>"
 	}
-	if len(files) <= maxDirtyFilesInSummary {
-		return strings.Join(files, ", ")
+	limit := min(len(files), maxDirtyFilesInSummary)
+	formatted := make([]string, limit)
+	for i := range limit {
+		f := files[i]
+		if dirtyFileNeedsJSON(f) {
+			formatted[i] = strconv.Quote(f)
+		} else {
+			formatted[i] = f
+		}
 	}
-	head := strings.Join(files[:maxDirtyFilesInSummary], ", ")
+	head := strings.Join(formatted, ", ")
+	if len(files) <= maxDirtyFilesInSummary {
+		return head
+	}
 	return fmt.Sprintf("%s (+%d)", head, len(files)-maxDirtyFilesInSummary)
+}
+
+func formatCommandMismatch(expected, actual string) string {
+	return singleLinePreserveSpaces(
+		fmt.Sprintf("%s ожидалась %q, фактически выполнена %q", commandMismatchPrefix, expected, actual),
+		maxFirstFailureRunes,
+	)
+}
+
+func formatCommandMismatchOutput(expected, actual string, actualExitCode int) string {
+	return fmt.Sprintf("command mismatch:\nexpected_command: %s\nactual_command: %s\nactual_exit_code: %d\n",
+		singleLinePreserveSpaces(expected, 500),
+		singleLinePreserveSpaces(actual, 500),
+		actualExitCode,
+	)
 }
 
 func combinedEvalOutput(checks []eval.CheckResult) string {
@@ -314,6 +493,18 @@ func combinedEvalOutput(checks []eval.CheckResult) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func rawCombinedEvalOutput(checks []eval.CheckResult) string {
+	var parts []string
+	for _, c := range checks {
+		out := strings.TrimSpace(c.Output)
+		if out == "" {
+			continue
+		}
+		parts = append(parts, out)
+	}
+	return strings.Join(parts, "\n")
 }
 
 func isMutationGateFailure(m *eval.MutationSummary) bool {
