@@ -46,17 +46,21 @@ func NewCoEditTracker(stateFile string) *CoEditTracker {
 
 // DefaultCoEditStateFile returns the default out-of-worktree JSON path for co-edit state.
 func DefaultCoEditStateFile(workRoot, sessionKey string) (string, error) {
+	return defaultHookStateFile(workRoot, sessionKey, "co-edit", "coedit")
+}
+
+func defaultHookStateFile(workRoot, sessionKey, stateName, subdir string) (string, error) {
 	baseDir := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
 	if baseDir != "" {
-		baseDir = filepath.Join(baseDir, "vrn-agent", "coedit")
+		baseDir = filepath.Join(baseDir, "vrn-agent", subdir)
 	} else if envDir := strings.TrimSpace(os.Getenv("VRN_AGENT_STATE_DIR")); envDir != "" {
-		baseDir = filepath.Join(envDir, "coedit")
+		baseDir = filepath.Join(envDir, subdir)
 	} else {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("не удалось определить каталог состояния co-edit: %w", err)
+			return "", fmt.Errorf("не удалось определить каталог состояния %s: %w", stateName, err)
 		}
-		baseDir = filepath.Join(home, ".local", "state", "vrn-agent", "coedit")
+		baseDir = filepath.Join(home, ".local", "state", "vrn-agent", subdir)
 	}
 
 	canonRoot := canonicalWorkRoot(workRoot)
@@ -78,28 +82,7 @@ func (t *CoEditTracker) RecordWrites(workRoot string, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	root, err := validateWorkRoot(workRoot)
-	if err != nil {
-		return err
-	}
-	return t.withLock(true, func(snap *coEditSnapshot) (bool, error) {
-		if snap.Files == nil {
-			snap.Files = make(map[string]TrackedFile)
-		}
-		changed := pruneRemovedWorktrees(root, snap)
-		for _, raw := range paths {
-			rel, abs, err := resolveSafeWorkPath(root, raw)
-			if err != nil {
-				return false, err
-			}
-			updated, err := updateTrackedFile(snap, rel, abs, true)
-			if err != nil {
-				return false, err
-			}
-			changed = changed || updated
-		}
-		return changed, nil
-	})
+	return t.refreshPaths(workRoot, paths, true)
 }
 
 // AcknowledgeReads refreshes SHA-256 fingerprints only for already-tracked files
@@ -108,21 +91,31 @@ func (t *CoEditTracker) AcknowledgeReads(workRoot string, paths []string) error 
 	if t == nil || strings.TrimSpace(t.StateFile) == "" || len(paths) == 0 {
 		return nil
 	}
+	return t.refreshPaths(workRoot, paths, false)
+}
+
+func (t *CoEditTracker) refreshPaths(workRoot string, paths []string, recordWrites bool) error {
 	root, err := validateWorkRoot(workRoot)
 	if err != nil {
 		return err
 	}
-	return t.withLock(false, func(snap *coEditSnapshot) (bool, error) {
-		if len(snap.Files) == 0 {
+	return t.withLock(recordWrites, func(snap *coEditSnapshot) (bool, error) {
+		if !recordWrites && len(snap.Files) == 0 {
 			return false, nil
+		}
+		if snap.Files == nil {
+			snap.Files = make(map[string]TrackedFile)
 		}
 		changed := pruneRemovedWorktrees(root, snap)
 		for _, raw := range paths {
 			rel, abs, err := resolveSafeWorkPath(root, raw)
 			if err != nil {
+				if recordWrites {
+					return false, err
+				}
 				continue
 			}
-			if _, tracked := snap.Files[rel]; !tracked {
+			if _, tracked := snap.Files[rel]; !recordWrites && !tracked {
 				continue
 			}
 			updated, err := updateTrackedFile(snap, rel, abs, true)
