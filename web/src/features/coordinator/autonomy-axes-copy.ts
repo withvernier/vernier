@@ -74,50 +74,40 @@ export const MAX_AUTO_RISK_DOT_CLASS: Record<MaxAutoRisk, string> = {
   all: "bg-l3-bar",
 };
 
+function normalizeEnum<T extends string>(
+  raw: string | null | undefined,
+  values: readonly T[],
+): T | null {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return values.find((value) => value === normalized) ?? null;
+}
+
+function enumRank<T extends string>(value: T, order: readonly T[]): number {
+  return Math.max(0, order.indexOf(value));
+}
+
 export function normalizeAutoStage(raw?: string | null): AutoStage | null {
-  const val = (raw ?? "").trim().toLowerCase();
-  if (val === "manual" || val === "triage" || val === "review" || val === "merge") {
-    return val;
-  }
-  return null;
+  return normalizeEnum(raw, AUTO_STAGE_ORDER);
 }
 
 export function normalizeMaxAutoRisk(raw?: string | null): MaxAutoRisk | null {
-  const val = (raw ?? "").trim().toLowerCase();
-  if (val === "low" || val === "standard" || val === "elevated" || val === "all") {
-    return val;
-  }
-  return null;
+  return normalizeEnum(raw, MAX_AUTO_RISK_ORDER);
 }
 
 export function normalizeMergeTargetMode(raw?: string | null): MergeTargetMode | null {
-  const val = (raw ?? "").trim().toLowerCase();
-  if (val === "main" || val === "shift_branch") {
-    return val;
-  }
-  return null;
+  return normalizeEnum(raw, MERGE_TARGET_ORDER);
 }
 
 export function normalizeHedwigPolicy(raw?: string | null): HedwigPolicy | null {
-  const val = (raw ?? "").trim().toLowerCase();
-  if (val === "off" || val === "warn" || val === "pause") {
-    return val;
-  }
-  return null;
+  return normalizeEnum(raw, HEDWIG_POLICY_ORDER);
 }
 
 export function autoStageRank(stage: AutoStage): number {
-  if (stage === "triage") return 1;
-  if (stage === "review") return 2;
-  if (stage === "merge") return 3;
-  return 0;
+  return enumRank(stage, AUTO_STAGE_ORDER);
 }
 
 export function maxAutoRiskRank(risk: MaxAutoRisk): number {
-  if (risk === "standard") return 1;
-  if (risk === "elevated") return 2;
-  if (risk === "all") return 3;
-  return 0;
+  return enumRank(risk, MAX_AUTO_RISK_ORDER);
 }
 
 /**
@@ -241,322 +231,315 @@ export interface AutonomyAxesCopy {
   minUnit: string;
 }
 
+type LabeledText = readonly [label: string, text: string];
+
+type LocaleCopyRows = Pick<
+  AutonomyAxesCopy,
+  "title" | "advancedLabel" | "defaultBadge" | "customAxesLabel" | "updatedToast"
+> & {
+  presets: readonly [label: string, entries: Record<AutonomyPresetId, LabeledText>];
+  stages: readonly [label: string, entries: Record<AutoStage, LabeledText>];
+  risks: readonly [label: string, entries: Record<MaxAutoRisk, LabeledText>];
+  mergeTarget: readonly [label: string, shiftBranch: string];
+  lease: readonly [label: string, off: string, twoHours: string, eightHours: string];
+  guard: readonly [label: string, off: string, warn: string, pause: string];
+  timeUnits: readonly [hour: string, minute: string];
+};
+
+function expandLabels<K extends string, T>(
+  rows: Record<K, LabeledText>,
+  toEntry: (label: string, text: string) => T,
+): Record<K, T> {
+  const entries = Object.entries<LabeledText>(rows);
+  return Object.fromEntries(
+    entries.map(([key, [label, text]]) => [key, toEntry(label, text)]),
+  ) as Record<K, T>;
+}
+
+function defineCopy(rows: LocaleCopyRows): AutonomyAxesCopy {
+  const [presetsLabel, presets] = rows.presets;
+  const [stageAxisLabel, stages] = rows.stages;
+  const [riskAxisLabel, risks] = rows.risks;
+  const [mergeTargetLabel, shiftBranch] = rows.mergeTarget;
+  const [leaseLabel, noLeaseLimit, twoHours, eightHours] = rows.lease;
+  const [guardLabel, off, warn, pause] = rows.guard;
+  const [hourUnit, minUnit] = rows.timeUnits;
+  return {
+    title: rows.title,
+    presetsLabel,
+    presets: expandLabels(presets, (label, summary) => ({ label, summary })),
+    stageAxisLabel,
+    stages: expandLabels(stages, (label, desc) => ({ label, desc })),
+    riskAxisLabel,
+    risks: expandLabels(risks, (label, desc) => ({ label, desc })),
+    mergeTargetLabel,
+    mergeTargets: { main: "main", shift_branch: shiftBranch },
+    leaseLabel,
+    leaseOptions: { off: noLeaseLimit, "2h": twoHours, "8h": eightHours },
+    guardLabel,
+    guardOptions: { off, warn, pause },
+    advancedLabel: rows.advancedLabel,
+    defaultBadge: rows.defaultBadge,
+    customAxesLabel: rows.customAxesLabel,
+    updatedToast: rows.updatedToast,
+    hourUnit,
+    minUnit,
+  };
+}
+
 const COPY_BY_LOCALE: Record<Locale, AutonomyAxesCopy> = {
-  ru: {
+  ru: defineCopy({
     title: "Автономность",
-    presetsLabel: "Пресеты",
-    presets: {
-      manual: { label: "Ручной", summary: "Только проверки A0; все решения за оператором" },
-      at_desk: { label: "За столом", summary: "Триаж и ревью (стандарт); слияние вручную" },
-      night_shift: { label: "Ночная смена", summary: "Мерж (стандарт) в ветку смены на 8ч" },
-    },
-    stageAxisLabel: "Этап",
-    stages: {
-      manual: { label: "Ручной", desc: "Только машинные проверки A0" },
-      triage: { label: "Триаж", desc: "Уточнения и локальные предложения" },
-      review: { label: "Ревью", desc: "Триаж, планы и приёмка зелёных результатов" },
-      merge: { label: "Мерж", desc: "Ревью и автослияние с окном вето и Undo" },
-    },
-    riskAxisLabel: "Потолок риска",
-    risks: {
-      low: { label: "Низкий", desc: "Только низкий риск вне защищённого контура" },
-      standard: { label: "Стандарт", desc: "Низкий и средний риск (<= 350 LOC)" },
-      elevated: { label: "Повышенный", desc: "Включая крупные диффы и инженерный риск" },
-      all: { label: "Все", desc: "Любой класс риска, включая периметр и A3" },
-    },
-    mergeTargetLabel: "Куда сливать",
-    mergeTargets: { main: "main", shift_branch: "Ветка смены" },
-    leaseLabel: "Аренда",
-    leaseOptions: { off: "Бессрочно", "2h": "2ч", "8h": "8ч" },
-    guardLabel: "Защита надёжности агентов",
-    guardOptions: { off: "Выкл", warn: "Предупреждать", pause: "Пауза" },
+    presets: ["Пресеты", {
+      manual: ["Ручной", "Только проверки A0; все решения за оператором"],
+      at_desk: ["За столом", "Триаж и ревью (стандарт); слияние вручную"],
+      night_shift: ["Ночная смена", "Мерж (стандарт) в ветку смены на 8ч"],
+    }],
+    stages: ["Этап", {
+      manual: ["Ручной", "Только машинные проверки A0"],
+      triage: ["Триаж", "Уточнения и локальные предложения"],
+      review: ["Ревью", "Триаж, планы и приёмка зелёных результатов"],
+      merge: ["Мерж", "Ревью и автослияние с окном вето и Undo"],
+    }],
+    risks: ["Потолок риска", {
+      low: ["Низкий", "Только низкий риск вне защищённого контура"],
+      standard: ["Стандарт", "Низкий и средний риск (<= 350 LOC)"],
+      elevated: ["Повышенный", "Включая крупные диффы и инженерный риск"],
+      all: ["Все", "Любой класс риска, включая периметр и A3"],
+    }],
+    mergeTarget: ["Куда сливать", "Ветка смены"],
+    lease: ["Аренда", "Бессрочно", "2ч", "8ч"],
+    guard: ["Защита надёжности агентов", "Выкл", "Предупреждать", "Пауза"],
     advancedLabel: "Аудит и окно вето",
     defaultBadge: "Рекомендуемый",
     customAxesLabel: "Настроить оси",
     updatedToast: "Параметры автономности обновлены",
-    hourUnit: "ч",
-    minUnit: "м",
-  },
-  en: {
+    timeUnits: ["ч", "м"],
+  }),
+  en: defineCopy({
     title: "Autonomy",
-    presetsLabel: "Presets",
-    presets: {
-      manual: { label: "Manual", summary: "A0 checks only; operator handles every decision" },
-      at_desk: { label: "At desk", summary: "Triage & review (standard); manual Git merge" },
-      night_shift: { label: "Night shift", summary: "Merge (standard) to shift branch for 8h" },
-    },
-    stageAxisLabel: "Stage",
-    stages: {
-      manual: { label: "Manual", desc: "A0 machine checks only" },
-      triage: { label: "Triage", desc: "Clarifications and safe local proposals" },
-      review: { label: "Review", desc: "Triage, plans, and green result approvals" },
-      merge: { label: "Merge", desc: "Review plus auto-merge with veto and Undo" },
-    },
-    riskAxisLabel: "Risk ceiling",
-    risks: {
-      low: { label: "Low", desc: "Low risk outside protected perimeter" },
-      standard: { label: "Standard", desc: "Low and medium risk (<= 350 LOC)" },
-      elevated: { label: "Elevated", desc: "Includes large diffs and higher engineering risk" },
-      all: { label: "All", desc: "Any risk tier, including perimeter and A3" },
-    },
-    mergeTargetLabel: "Merge target",
-    mergeTargets: { main: "main", shift_branch: "Shift branch" },
-    leaseLabel: "Lease",
-    leaseOptions: { off: "No limit", "2h": "2h", "8h": "8h" },
-    guardLabel: "Agent reliability guard",
-    guardOptions: { off: "Off", warn: "Warn", pause: "Pause" },
+    presets: ["Presets", {
+      manual: ["Manual", "A0 checks only; operator handles every decision"],
+      at_desk: ["At desk", "Triage & review (standard); manual Git merge"],
+      night_shift: ["Night shift", "Merge (standard) to shift branch for 8h"],
+    }],
+    stages: ["Stage", {
+      manual: ["Manual", "A0 machine checks only"],
+      triage: ["Triage", "Clarifications and safe local proposals"],
+      review: ["Review", "Triage, plans, and green result approvals"],
+      merge: ["Merge", "Review plus auto-merge with veto and Undo"],
+    }],
+    risks: ["Risk ceiling", {
+      low: ["Low", "Low risk outside protected perimeter"],
+      standard: ["Standard", "Low and medium risk (<= 350 LOC)"],
+      elevated: ["Elevated", "Includes large diffs and higher engineering risk"],
+      all: ["All", "Any risk tier, including perimeter and A3"],
+    }],
+    mergeTarget: ["Merge target", "Shift branch"],
+    lease: ["Lease", "No limit", "2h", "8h"],
+    guard: ["Agent reliability guard", "Off", "Warn", "Pause"],
     advancedLabel: "Audit & veto window",
     defaultBadge: "Default",
     customAxesLabel: "Configure axes",
     updatedToast: "Autonomy settings updated",
-    hourUnit: "h",
-    minUnit: "m",
-  },
-  "zh-CN": {
+    timeUnits: ["h", "m"],
+  }),
+  "zh-CN": defineCopy({
     title: "自治控制",
-    presetsLabel: "预设",
-    presets: {
-      manual: { label: "手动", summary: "仅执行 A0 检查；所有决策由操作员确认" },
-      at_desk: { label: "值守", summary: "分诊与审查（标准）；手动合并 Git" },
-      night_shift: { label: "夜班", summary: "8 小时内自动合并（标准）到班次分支" },
-    },
-    stageAxisLabel: "阶段",
-    stages: {
-      manual: { label: "手动", desc: "仅 A0 机器检查" },
-      triage: { label: "分诊", desc: "澄清问答与本地安全提案" },
-      review: { label: "审查", desc: "分诊、计划和绿色结果验收" },
-      merge: { label: "合并", desc: "审查并自动合并（带否决窗口与撤销）" },
-    },
-    riskAxisLabel: "风险上限",
-    risks: {
-      low: { label: "低", desc: "仅受保护边界外的低风险变更" },
-      standard: { label: "标准", desc: "低至中风险（<= 350 行）" },
-      elevated: { label: "较高", desc: "包含大差异与较高工程风险" },
-      all: { label: "全部", desc: "所有风险等级，含保护边界与 A3" },
-    },
-    mergeTargetLabel: "合并目标",
-    mergeTargets: { main: "main", shift_branch: "班次分支" },
-    leaseLabel: "租期",
-    leaseOptions: { off: "无限制", "2h": "2小时", "8h": "8小时" },
-    guardLabel: "代理可靠性保护",
-    guardOptions: { off: "关闭", warn: "警告", pause: "暂停" },
+    presets: ["预设", {
+      manual: ["手动", "仅执行 A0 检查；所有决策由操作员确认"],
+      at_desk: ["值守", "分诊与审查（标准）；手动合并 Git"],
+      night_shift: ["夜班", "8 小时内自动合并（标准）到班次分支"],
+    }],
+    stages: ["阶段", {
+      manual: ["手动", "仅 A0 机器检查"],
+      triage: ["分诊", "澄清问答与本地安全提案"],
+      review: ["审查", "分诊、计划和绿色结果验收"],
+      merge: ["合并", "审查并自动合并（带否决窗口与撤销）"],
+    }],
+    risks: ["风险上限", {
+      low: ["低", "仅受保护边界外的低风险变更"],
+      standard: ["标准", "低至中风险（<= 350 行）"],
+      elevated: ["较高", "包含大差异与较高工程风险"],
+      all: ["全部", "所有风险等级，含保护边界与 A3"],
+    }],
+    mergeTarget: ["合并目标", "班次分支"],
+    lease: ["租期", "无限制", "2小时", "8小时"],
+    guard: ["代理可靠性保护", "关闭", "警告", "暂停"],
     advancedLabel: "抽检与否决窗口",
     defaultBadge: "默认",
     customAxesLabel: "自定义轴",
     updatedToast: "自治设置已更新",
-    hourUnit: "时",
-    minUnit: "分",
-  },
-  ja: {
+    timeUnits: ["时", "分"],
+  }),
+  ja: defineCopy({
     title: "自律設定",
-    presetsLabel: "プリセット",
-    presets: {
-      manual: { label: "手動", summary: "A0 チェックのみ。全判断をオペレーターが実行" },
-      at_desk: { label: "デスク作業", summary: "トリアージとレビュー（標準）。マージは手動" },
-      night_shift: { label: "夜勤シフト", summary: "8時間シフトブランチへ自動マージ（標準）" },
-    },
-    stageAxisLabel: "ステージ",
-    stages: {
-      manual: { label: "手動", desc: "A0 自動チェックのみ" },
-      triage: { label: "トリアージ", desc: "確認応答と安全な提案の受理" },
-      review: { label: "レビュー", desc: "計画とグリーン結果の承認" },
-      merge: { label: "マージ", desc: "拒否ウィンドウと Undo 付きの自動マージ" },
-    },
-    riskAxisLabel: "リスク上限",
-    risks: {
-      low: { label: "低", desc: "保護境界外の低リスクのみ" },
-      standard: { label: "標準", desc: "低〜中リスク（350行以下）" },
-      elevated: { label: "高", desc: "大きな差分と高リスク変更を含む" },
-      all: { label: "すべて", desc: "保護境界と A3 を含む全リスク" },
-    },
-    mergeTargetLabel: "マージ先",
-    mergeTargets: { main: "main", shift_branch: "シフトブランチ" },
-    leaseLabel: "リース",
-    leaseOptions: { off: "無期限", "2h": "2時間", "8h": "8時間" },
-    guardLabel: "エージェント信頼性ガード",
-    guardOptions: { off: "オフ", warn: "警告", pause: "一時停止" },
+    presets: ["プリセット", {
+      manual: ["手動", "A0 チェックのみ。全判断をオペレーターが実行"],
+      at_desk: ["デスク作業", "トリアージとレビュー（標準）。マージは手動"],
+      night_shift: ["夜勤シフト", "8時間シフトブランチへ自動マージ（標準）"],
+    }],
+    stages: ["ステージ", {
+      manual: ["手動", "A0 自動チェックのみ"],
+      triage: ["トリアージ", "確認応答と安全な提案の受理"],
+      review: ["レビュー", "計画とグリーン結果の承認"],
+      merge: ["マージ", "拒否ウィンドウと Undo 付きの自動マージ"],
+    }],
+    risks: ["リスク上限", {
+      low: ["低", "保護境界外の低リスクのみ"],
+      standard: ["標準", "低〜中リスク（350行以下）"],
+      elevated: ["高", "大きな差分と高リスク変更を含む"],
+      all: ["すべて", "保護境界と A3 を含む全リスク"],
+    }],
+    mergeTarget: ["マージ先", "シフトブランチ"],
+    lease: ["リース", "無期限", "2時間", "8時間"],
+    guard: ["エージェント信頼性ガード", "オフ", "警告", "一時停止"],
     advancedLabel: "監査と拒否ウィンドウ",
     defaultBadge: "推奨",
     customAxesLabel: "軸を設定",
     updatedToast: "自律設定を更新しました",
-    hourUnit: "時間",
-    minUnit: "分",
-  },
-  de: {
+    timeUnits: ["時間", "分"],
+  }),
+  de: defineCopy({
     title: "Autonomie",
-    presetsLabel: "Voreinstellungen",
-    presets: {
-      manual: { label: "Manuell", summary: "Nur A0-Prüfungen; alle Entscheidungen manuell" },
-      at_desk: { label: "Am Platz", summary: "Triage & Review (Standard); Merge manuell" },
-      night_shift: { label: "Nachtschicht", summary: "Merge (Standard) in Schicht-Branch für 8h" },
-    },
-    stageAxisLabel: "Stufe",
-    stages: {
-      manual: { label: "Manuell", desc: "Nur A0-Maschinenprüfungen" },
-      triage: { label: "Triage", desc: "Rückfragen und lokale Vorschläge" },
-      review: { label: "Review", desc: "Triage, Pläne und grüne Freigaben" },
-      merge: { label: "Merge", desc: "Review plus Auto-Merge mit Veto und Undo" },
-    },
-    riskAxisLabel: "Risikogrenze",
-    risks: {
-      low: { label: "Niedrig", desc: "Nur niedriges Risiko außerhalb des Perimeters" },
-      standard: { label: "Standard", desc: "Niedriges und mittleres Risiko (<= 350 LOC)" },
-      elevated: { label: "Erhöht", desc: "Einschließlich großer Diffs" },
-      all: { label: "Alle", desc: "Alle Risikoklassen inkl. Perimeter und A3" },
-    },
-    mergeTargetLabel: "Merge-Ziel",
-    mergeTargets: { main: "main", shift_branch: "Schicht-Branch" },
-    leaseLabel: "Laufzeit",
-    leaseOptions: { off: "Unbegrenzt", "2h": "2h", "8h": "8h" },
-    guardLabel: "Agenten-Zuverlässigkeitsschutz",
-    guardOptions: { off: "Aus", warn: "Warnen", pause: "Pause" },
+    presets: ["Voreinstellungen", {
+      manual: ["Manuell", "Nur A0-Prüfungen; alle Entscheidungen manuell"],
+      at_desk: ["Am Platz", "Triage & Review (Standard); Merge manuell"],
+      night_shift: ["Nachtschicht", "Merge (Standard) in Schicht-Branch für 8h"],
+    }],
+    stages: ["Stufe", {
+      manual: ["Manuell", "Nur A0-Maschinenprüfungen"],
+      triage: ["Triage", "Rückfragen und lokale Vorschläge"],
+      review: ["Review", "Triage, Pläne und grüne Freigaben"],
+      merge: ["Merge", "Review plus Auto-Merge mit Veto und Undo"],
+    }],
+    risks: ["Risikogrenze", {
+      low: ["Niedrig", "Nur niedriges Risiko außerhalb des Perimeters"],
+      standard: ["Standard", "Niedriges und mittleres Risiko (<= 350 LOC)"],
+      elevated: ["Erhöht", "Einschließlich großer Diffs"],
+      all: ["Alle", "Alle Risikoklassen inkl. Perimeter und A3"],
+    }],
+    mergeTarget: ["Merge-Ziel", "Schicht-Branch"],
+    lease: ["Laufzeit", "Unbegrenzt", "2h", "8h"],
+    guard: ["Agenten-Zuverlässigkeitsschutz", "Aus", "Warnen", "Pause"],
     advancedLabel: "Audit & Veto-Fenster",
     defaultBadge: "Standard",
     customAxesLabel: "Achsen anpassen",
     updatedToast: "Autonomie-Einstellungen aktualisiert",
-    hourUnit: "h",
-    minUnit: "m",
-  },
-  es: {
+    timeUnits: ["h", "m"],
+  }),
+  es: defineCopy({
     title: "Autonomía",
-    presetsLabel: "Perfiles",
-    presets: {
-      manual: { label: "Manual", summary: "Solo controles A0; tú decides cada paso" },
-      at_desk: { label: "En mesa", summary: "Triaje y revisión (estándar); fusión manual" },
-      night_shift: { label: "Turno nocturno", summary: "Fusión (estándar) a rama de turno por 8h" },
-    },
-    stageAxisLabel: "Etapa",
-    stages: {
-      manual: { label: "Manual", desc: "Solo verificaciones A0" },
-      triage: { label: "Triaje", desc: "Aclaraciones y propuestas locales" },
-      review: { label: "Revisión", desc: "Triaje, planes y resultados en verde" },
-      merge: { label: "Fusión", desc: "Revisión y autofusión con veto y Undo" },
-    },
-    riskAxisLabel: "Techo de riesgo",
-    risks: {
-      low: { label: "Bajo", desc: "Solo riesgo bajo fuera del perímetro" },
-      standard: { label: "Estándar", desc: "Riesgo bajo y medio (<= 350 LOC)" },
-      elevated: { label: "Elevado", desc: "Incluye diffs grandes y mayor riesgo" },
-      all: { label: "Todos", desc: "Cualquier riesgo, incluido perímetro y A3" },
-    },
-    mergeTargetLabel: "Destino de fusión",
-    mergeTargets: { main: "main", shift_branch: "Rama de turno" },
-    leaseLabel: "Vigencia",
-    leaseOptions: { off: "Sin límite", "2h": "2h", "8h": "8h" },
-    guardLabel: "Protección de fiabilidad de agentes",
-    guardOptions: { off: "Desact.", warn: "Avisar", pause: "Pausar" },
+    presets: ["Perfiles", {
+      manual: ["Manual", "Solo controles A0; tú decides cada paso"],
+      at_desk: ["En mesa", "Triaje y revisión (estándar); fusión manual"],
+      night_shift: ["Turno nocturno", "Fusión (estándar) a rama de turno por 8h"],
+    }],
+    stages: ["Etapa", {
+      manual: ["Manual", "Solo verificaciones A0"],
+      triage: ["Triaje", "Aclaraciones y propuestas locales"],
+      review: ["Revisión", "Triaje, planes y resultados en verde"],
+      merge: ["Fusión", "Revisión y autofusión con veto y Undo"],
+    }],
+    risks: ["Techo de riesgo", {
+      low: ["Bajo", "Solo riesgo bajo fuera del perímetro"],
+      standard: ["Estándar", "Riesgo bajo y medio (<= 350 LOC)"],
+      elevated: ["Elevado", "Incluye diffs grandes y mayor riesgo"],
+      all: ["Todos", "Cualquier riesgo, incluido perímetro y A3"],
+    }],
+    mergeTarget: ["Destino de fusión", "Rama de turno"],
+    lease: ["Vigencia", "Sin límite", "2h", "8h"],
+    guard: ["Protección de fiabilidad de agentes", "Desact.", "Avisar", "Pausar"],
     advancedLabel: "Auditoría y ventana de veto",
     defaultBadge: "Predeterminado",
     customAxesLabel: "Configurar ejes",
     updatedToast: "Configuración de autonomía actualizada",
-    hourUnit: "h",
-    minUnit: "m",
-  },
-  fr: {
+    timeUnits: ["h", "m"],
+  }),
+  fr: defineCopy({
     title: "Autonomie",
-    presetsLabel: "Préréglages",
-    presets: {
-      manual: { label: "Manuel", summary: "Contrôles A0 seuls ; décisions manuelles" },
-      at_desk: { label: "Au poste", summary: "Tri et revue (standard) ; fusion manuelle" },
-      night_shift: { label: "Équipe de nuit", summary: "Fusion (standard) vers branche de quart 8h" },
-    },
-    stageAxisLabel: "Étape",
-    stages: {
-      manual: { label: "Manuel", desc: "Contrôles machine A0 uniquement" },
-      triage: { label: "Tri", desc: "Clarifications et propositions locales" },
-      review: { label: "Revue", desc: "Tri, plans et validations vertes" },
-      merge: { label: "Fusion", desc: "Revue et fusion auto avec veto et Undo" },
-    },
-    riskAxisLabel: "Plafond de risque",
-    risks: {
-      low: { label: "Faible", desc: "Risque faible hors périmètre protégé" },
-      standard: { label: "Standard", desc: "Risque faible et moyen (<= 350 LOC)" },
-      elevated: { label: "Élevé", desc: "Inclut les diffs importants" },
-      all: { label: "Tous", desc: "Tous niveaux, périmètre et A3 inclus" },
-    },
-    mergeTargetLabel: "Cible de fusion",
-    mergeTargets: { main: "main", shift_branch: "Branche de quart" },
-    leaseLabel: "Durée",
-    leaseOptions: { off: "Illimité", "2h": "2h", "8h": "8h" },
-    guardLabel: "Garde de fiabilité des agents",
-    guardOptions: { off: "Off", warn: "Alerter", pause: "Pause" },
+    presets: ["Préréglages", {
+      manual: ["Manuel", "Contrôles A0 seuls ; décisions manuelles"],
+      at_desk: ["Au poste", "Tri et revue (standard) ; fusion manuelle"],
+      night_shift: ["Équipe de nuit", "Fusion (standard) vers branche de quart 8h"],
+    }],
+    stages: ["Étape", {
+      manual: ["Manuel", "Contrôles machine A0 uniquement"],
+      triage: ["Tri", "Clarifications et propositions locales"],
+      review: ["Revue", "Tri, plans et validations vertes"],
+      merge: ["Fusion", "Revue et fusion auto avec veto et Undo"],
+    }],
+    risks: ["Plafond de risque", {
+      low: ["Faible", "Risque faible hors périmètre protégé"],
+      standard: ["Standard", "Risque faible et moyen (<= 350 LOC)"],
+      elevated: ["Élevé", "Inclut les diffs importants"],
+      all: ["Tous", "Tous niveaux, périmètre et A3 inclus"],
+    }],
+    mergeTarget: ["Cible de fusion", "Branche de quart"],
+    lease: ["Durée", "Illimité", "2h", "8h"],
+    guard: ["Garde de fiabilité des agents", "Off", "Alerter", "Pause"],
     advancedLabel: "Audit et fenêtre de veto",
     defaultBadge: "Par défaut",
     customAxesLabel: "Configurer les axes",
     updatedToast: "Autonomie mise à jour",
-    hourUnit: "h",
-    minUnit: "m",
-  },
-  ko: {
+    timeUnits: ["h", "m"],
+  }),
+  ko: defineCopy({
     title: "자율 제어",
-    presetsLabel: "프리셋",
-    presets: {
-      manual: { label: "수동", summary: "A0 검사만 실행, 모든 결정은 직접 확인" },
-      at_desk: { label: "데스크", summary: "분류·리뷰(표준), 병합은 수동" },
-      night_shift: { label: "야간 근무", summary: "8시간 교대 브랜치로 자동 병합(표준)" },
-    },
-    stageAxisLabel: "단계",
-    stages: {
-      manual: { label: "수동", desc: "A0 자동 검사만" },
-      triage: { label: "분류", desc: "질문 응답 및 로컬 제안" },
-      review: { label: "리뷰", desc: "분류, 계획 및 그린 결과 승인" },
-      merge: { label: "병합", desc: "거부 창 및 Undo 포함 자동 병합" },
-    },
-    riskAxisLabel: "위험 상한",
-    risks: {
-      low: { label: "낮음", desc: "보호 경계 외부의 낮은 위험만" },
-      standard: { label: "표준", desc: "낮음~보통 위험 (<= 350 LOC)" },
-      elevated: { label: "높음", desc: "대규모 변경 및 높은 공학 위험 포함" },
-      all: { label: "전체", desc: "보호 경계 및 A3 포함 모든 위험" },
-    },
-    mergeTargetLabel: "병합 대상",
-    mergeTargets: { main: "main", shift_branch: "교대 브랜치" },
-    leaseLabel: "임대 기간",
-    leaseOptions: { off: "무제한", "2h": "2시간", "8h": "8시간" },
-    guardLabel: "에이전트 신뢰성 가드",
-    guardOptions: { off: "끔", warn: "경고", pause: "일시정지" },
+    presets: ["프리셋", {
+      manual: ["수동", "A0 검사만 실행, 모든 결정은 직접 확인"],
+      at_desk: ["데스크", "분류·리뷰(표준), 병합은 수동"],
+      night_shift: ["야간 근무", "8시간 교대 브랜치로 자동 병합(표준)"],
+    }],
+    stages: ["단계", {
+      manual: ["수동", "A0 자동 검사만"],
+      triage: ["분류", "질문 응답 및 로컬 제안"],
+      review: ["리뷰", "분류, 계획 및 그린 결과 승인"],
+      merge: ["병합", "거부 창 및 Undo 포함 자동 병합"],
+    }],
+    risks: ["위험 상한", {
+      low: ["낮음", "보호 경계 외부의 낮은 위험만"],
+      standard: ["표준", "낮음~보통 위험 (<= 350 LOC)"],
+      elevated: ["높음", "대규모 변경 및 높은 공학 위험 포함"],
+      all: ["전체", "보호 경계 및 A3 포함 모든 위험"],
+    }],
+    mergeTarget: ["병합 대상", "교대 브랜치"],
+    lease: ["임대 기간", "무제한", "2시간", "8시간"],
+    guard: ["에이전트 신뢰성 가드", "끔", "경고", "일시정지"],
     advancedLabel: "감사 및 거부 창",
     defaultBadge: "기본",
     customAxesLabel: "축 직접 설정",
     updatedToast: "자율 설정이 업데이트되었습니다",
-    hourUnit: "시간",
-    minUnit: "분",
-  },
-  "pt-BR": {
+    timeUnits: ["시간", "분"],
+  }),
+  "pt-BR": defineCopy({
     title: "Autonomia",
-    presetsLabel: "Predefinições",
-    presets: {
-      manual: { label: "Manual", summary: "Apenas verificações A0; você decide tudo" },
-      at_desk: { label: "Na mesa", summary: "Triagem e revisão (padrão); merge manual" },
-      night_shift: { label: "Turno noturno", summary: "Merge (padrão) na branch de turno por 8h" },
-    },
-    stageAxisLabel: "Etapa",
-    stages: {
-      manual: { label: "Manual", desc: "Somente checagens automáticas A0" },
-      triage: { label: "Triagem", desc: "Esclarecimentos e propostas locais" },
-      review: { label: "Revisão", desc: "Triagem, planos e resultados verdes" },
-      merge: { label: "Merge", desc: "Revisão e auto-merge com veto e Undo" },
-    },
-    riskAxisLabel: "Teto de risco",
-    risks: {
-      low: { label: "Baixo", desc: "Apenas risco baixo fora do perímetro" },
-      standard: { label: "Padrão", desc: "Risco baixo e médio (<= 350 LOC)" },
-      elevated: { label: "Elevado", desc: "Inclui diffs grandes e risco elevado" },
-      all: { label: "Todos", desc: "Qualquer risco, incluindo perímetro e A3" },
-    },
-    mergeTargetLabel: "Destino do merge",
-    mergeTargets: { main: "main", shift_branch: "Branch de turno" },
-    leaseLabel: "Prazo",
-    leaseOptions: { off: "Sem limite", "2h": "2h", "8h": "8h" },
-    guardLabel: "Proteção de confiabilidade dos agentes",
-    guardOptions: { off: "Desl.", warn: "Avisar", pause: "Pausar" },
+    presets: ["Predefinições", {
+      manual: ["Manual", "Apenas verificações A0; você decide tudo"],
+      at_desk: ["Na mesa", "Triagem e revisão (padrão); merge manual"],
+      night_shift: ["Turno noturno", "Merge (padrão) na branch de turno por 8h"],
+    }],
+    stages: ["Etapa", {
+      manual: ["Manual", "Somente checagens automáticas A0"],
+      triage: ["Triagem", "Esclarecimentos e propostas locais"],
+      review: ["Revisão", "Triagem, planos e resultados verdes"],
+      merge: ["Merge", "Revisão e auto-merge com veto e Undo"],
+    }],
+    risks: ["Teto de risco", {
+      low: ["Baixo", "Apenas risco baixo fora do perímetro"],
+      standard: ["Padrão", "Risco baixo e médio (<= 350 LOC)"],
+      elevated: ["Elevado", "Inclui diffs grandes e risco elevado"],
+      all: ["Todos", "Qualquer risco, incluindo perímetro e A3"],
+    }],
+    mergeTarget: ["Destino do merge", "Branch de turno"],
+    lease: ["Prazo", "Sem limite", "2h", "8h"],
+    guard: ["Proteção de confiabilidade dos agentes", "Desl.", "Avisar", "Pausar"],
     advancedLabel: "Auditoria e janela de veto",
     defaultBadge: "Padrão",
     customAxesLabel: "Configurar eixos",
     updatedToast: "Configurações de autonomia atualizadas",
-    hourUnit: "h",
-    minUnit: "m",
-  },
+    timeUnits: ["h", "m"],
+  }),
 };
 
 export function getAutonomyAxesCopy(locale: Locale = getLocale()): AutonomyAxesCopy {
