@@ -182,6 +182,7 @@ func parseClaudeUserEvents(base ParsedEvent, obj map[string]any, state *claudePa
 			te.FailureDigest = ExtractTestFailureDigest(rawText, nil)
 		}
 		ev.Tool = te
+		ev.classifyToolFailure(rawText, bm)
 		ev.Summary = truncateSummary(firstNonEmpty(contentText, "tool_result"))
 		out = append(out, ev)
 	}

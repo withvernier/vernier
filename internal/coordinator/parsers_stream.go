@@ -133,6 +133,8 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 		}
 	}
 	ev.ToolName, ev.Tool = toolName, te
+	result := mapField(toolInfo, "result")
+	ev.classifyToolFailure(firstNonEmptyRaw(rawOutput, rawStringField(result, "output")), su, toolInfo, result)
 	ev.Summary = truncateSummary(strings.TrimSpace("tool: " + firstNonEmpty(toolName, stateStr, "tool")))
 }
 
@@ -177,30 +179,23 @@ func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[strin
 	switch evType {
 	case "item.completed":
 		ev.Kind = EventToolEnd
-		rawOut := firstNonEmptyRaw(rawStringField(item, "aggregated_output"), rawStringField(item, "error"))
 		if code, ok := intField(item, "exit_code"); ok {
 			c := int(code)
 			te.ExitCode = &c
-			if code != 0 {
-				ev.IsError = true
-				ev.Summary = truncateSummary(fmt.Sprintf("%s failed (exit=%d)", detail, code))
-				if denied, denyCode := detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error"))); denied {
-					te.Denied = true
-					te.DenyCode = denyCode
-				} else if IsTestCommand(te.Command) {
-					te.FailureDigest = ExtractTestFailureDigest(rawOut, te.ExitCode)
-				}
-				return
-			}
 		}
-		if strings.EqualFold(stringField(item, "status"), "failed") {
-			ev.IsError = true
-			if denied, denyCode := detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error"))); denied {
-				te.Denied = true
-				te.DenyCode = denyCode
-			} else if IsTestCommand(te.Command) {
+		nonZero := te.ExitCode != nil && *te.ExitCode != 0
+		ev.IsError = nonZero || strings.EqualFold(stringField(item, "status"), "failed")
+		if ev.IsError {
+			rawOut := firstNonEmptyRaw(rawStringField(item, "aggregated_output"), rawStringField(item, "error"))
+			te.Denied, te.DenyCode = detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error")))
+			if !te.Denied && IsTestCommand(te.Command) {
 				te.FailureDigest = ExtractTestFailureDigest(rawOut, te.ExitCode)
 			}
+			ev.classifyToolFailure(rawOut, item)
+		}
+		if nonZero {
+			ev.Summary = truncateSummary(fmt.Sprintf("%s failed (exit=%d)", detail, *te.ExitCode))
+			return
 		}
 	case "item.updated":
 		ev.Kind = EventProgress
@@ -313,7 +308,7 @@ func extractToolResultText(bm map[string]any) string {
 var explicitDenyRuleCodes = []string{
 	"write_scope_denied", "phase_read_only", "protected_contract_path", "harness_perimeter_denied",
 	"secret_read_denied", "secret_content_denied", "chief_read_only", "dynamic_command",
-	"invalid_command", "path_outside_scope", "shell_write_blocked", "loop_detected", "unknown_tool_blocked",
+	"invalid_command", "path_outside_scope", "shell_write_blocked", loopDetectedCode, "unknown_tool_blocked",
 }
 
 func detectToolDeny(isError bool, text string) (bool, string) {
