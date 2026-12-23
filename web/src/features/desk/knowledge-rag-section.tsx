@@ -28,7 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
-import { SmoothCollapse } from "@/components/ui/smooth-collapse";
+import { RAGAddSourceForm } from "@/features/desk/knowledge-unified-dropzone";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -58,6 +58,9 @@ export interface KnowledgeRAGSectionProps {
   initialState?: KnowledgeRAGInitialState;
   canManage?: boolean;
   isRemote?: boolean;
+  showSearch?: boolean;
+  sourceRevision?: number;
+  ingest?: React.ReactNode;
 }
 
 export const RAG_AUTHORITY_META: Record<
@@ -132,55 +135,6 @@ export async function copyRAGUri(uri: string): Promise<boolean> {
   }
 }
 
-function RAGAddSourceForm({ open, submitting, onSubmit, onCancel }: {
-  open: boolean; submitting: boolean;
-  onSubmit: (payload: RAGCreateSourcePayload) => Promise<boolean>; onCancel: () => void;
-}) {
-  const [sourceKey, setSourceKey] = React.useState("");
-  const [title, setTitle] = React.useState("");
-  const [rootPath, setRootPath] = React.useState("");
-  const [authority, setAuthority] = React.useState<RAGAuthority>(2);
-  const [trust, setTrust] = React.useState<RAGTrust>("trusted");
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sourceKey.trim() || !title.trim() || !rootPath.trim()) return;
-    if (await onSubmit({ source_key: sourceKey, title, root_path: rootPath, authority, trust })) {
-      setSourceKey("");
-      setTitle("");
-      setRootPath("");
-      setAuthority(2);
-      setTrust("trusted");
-    }
-  };
-
-  return (
-    <SmoothCollapse open={open}>
-      <form onSubmit={handleSubmit} data-rag-add-form="true" className="space-y-2.5 rounded-xl border border-border bg-surface-subtle/50 p-3">
-        <div className="text-[11.5px] font-semibold text-foreground">{t("rag.addSourceHeading")}</div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Input value={sourceKey} onChange={(e) => setSourceKey(e.target.value)} placeholder={t("rag.sourceKeyPlaceholder")} aria-label={t("rag.sourceKeyAria")} className="h-8 font-mono text-[12px]" required />
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("rag.sourceTitlePlaceholder")} aria-label={t("rag.sourceTitlePlaceholder")} className="h-8 text-[12px]" required />
-        </div>
-        <Input value={rootPath} onChange={(e) => setRootPath(e.target.value)} placeholder={t("rag.rootPathPlaceholder")} aria-label={t("rag.rootPathAria")} className="h-8 font-mono text-[12px]" required />
-        <div className="flex flex-wrap items-center gap-2">
-          <select aria-label={t("rag.authorityAria")} value={authority} onChange={(e) => setAuthority(Number(e.target.value) as RAGAuthority)} className={selectCls}>
-            {([1, 2, 3, 4] as const).map((lvl) => <option key={lvl} value={lvl}>{RAG_AUTHORITY_META[lvl].option}</option>)}
-          </select>
-          <select aria-label={t("rag.trustAria")} value={trust} onChange={(e) => setTrust(e.target.value as RAGTrust)} className={selectCls}>
-            <option value="trusted">trusted</option>
-            <option value="untrusted">untrusted</option>
-          </select>
-          <div className="ml-auto flex items-center gap-1.5">
-            <Button variant="ghost" size="xs" onClick={onCancel} disabled={submitting}>{t("common.cancel")}</Button>
-            <Button variant="primary" size="xs" type="submit" disabled={submitting || !sourceKey.trim() || !title.trim() || !rootPath.trim()}>{t("rag.connectBtn")}</Button>
-          </div>
-        </div>
-      </form>
-    </SmoothCollapse>
-  );
-}
-
 function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelete }: {
   source: RAGSource; busyKey: string | null; canManage: boolean; isRemote: boolean; onReindex: (k: string) => void; onDelete: (k: string) => void;
 }) {
@@ -234,10 +188,12 @@ function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onTo
         <div className="min-w-0">
           <div className="text-[13px] font-medium leading-snug text-foreground">{hit.title}</div>
           <div className="truncate font-mono text-[11px] text-muted-foreground">
-            {hit.source_key}{hit.section_path ? ` · ${hit.section_path}` : ""}
+            {hit.section_path}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap justify-end items-center gap-1">
+          <Badge variant="neutral" data-knowledge-source={hit.source_key}>{hit.source_key}</Badge>
+          <Badge variant={hit.trust === "trusted" ? "success" : "warning"} data-rag-trust={hit.trust}>{hit.trust}</Badge>
           <Badge variant={auth.variant}>{auth.label}</Badge>
           <Badge variant="outline" mono>{formatRAGScore(hit.score)}</Badge>
         </div>
@@ -294,7 +250,7 @@ function RAGRuntimeBar({ embedder, runtime, pulling, canManage, onPullModel }: {
   );
 }
 
-function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialState) {
+function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialState, sourceRevision?: number) {
   const [available, setAvailable] = React.useState(initialState?.available ?? true);
   const [loading, setLoading] = React.useState(!initialState && isLive);
   const [sources, setSources] = React.useState<RAGSource[]>(initialState?.sources ?? []);
@@ -305,24 +261,27 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
   const [submitting, setSubmitting] = React.useState(false);
   const [pulling, setPulling] = React.useState(false);
 
+  const reloadId = React.useRef(0);
   const reload = React.useCallback(async () => {
+    const requestId = ++reloadId.current;
     setLoading(true);
     try {
       const res = await fetchRAGSources();
+      if (requestId !== reloadId.current) return;
       setAvailable(res.available);
       setSources(res.sources);
       setEmbedder(res.embedder);
       setRuntime(res.runtime);
     } catch (err) {
-      toast.error(t("rag.loadError"), { description: errMsg(err) });
+      if (requestId === reloadId.current) toast.error(t("rag.loadError"), { description: errMsg(err) });
     } finally {
-      setLoading(false);
+      if (requestId === reloadId.current) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
     if (isLive && !initialState) void reload();
-  }, [isLive, initialState, reload]);
+  }, [isLive, initialState, reload, sourceRevision]);
 
   const addSource = async (payload: RAGCreateSourcePayload): Promise<boolean> => {
     setSubmitting(true);
@@ -450,26 +409,36 @@ function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: R
         )}
         <Button variant="primary" size="xs" type="submit" disabled={search.searching || !search.query.trim()}>{t("common.find")}</Button>
       </form>
-      {search.result && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{t("rag.foundCount", { count: search.result.hits.length })}</span>
-            <span className="font-mono">{search.result.mode === "hybrid" ? t("knowledge.searchModeHybrid") : t("rag.lexicalOnly")}</span>
-          </div>
-          {search.result.hits.length === 0 ? (
-            <EmptyState size="sm">{t("rag.noSearchHits")}</EmptyState>
-          ) : (
-            search.result.hits.map((hit) => (
-              <RAGSearchHitCard
-                key={hit.uri} hit={hit} copiedUri={search.copiedUri} preview={search.preview}
-                loadingUri={search.loadingUri} onCopyUri={(u) => void search.copyUri(u)} onToggleRead={(u) => void search.toggleRead(u)}
-              />
-            ))
-          )}
-        </div>
-      )}
+      {search.result && <RAGSearchResults result={search.result} search={search} />}
     </section>
   );
+}
+
+function RAGSearchResults({ result, search }: {
+  result: RAGSearchResponse; search: ReturnType<typeof useRAGSearchState>;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <span>{t("rag.foundCount", { count: result.hits.length })}</span>
+        <span className="font-mono">{result.mode === "hybrid" ? t("knowledge.searchModeHybrid") : t("rag.lexicalOnly")}</span>
+      </div>
+      {result.hits.length === 0 ? (
+        <EmptyState size="sm">{t("rag.noSearchHits")}</EmptyState>
+      ) : result.hits.map((hit) => (
+        <RAGSearchHitCard
+          key={hit.uri} hit={hit} copiedUri={search.copiedUri} preview={search.preview}
+          loadingUri={search.loadingUri} onCopyUri={(uri) => void search.copyUri(uri)}
+          onToggleRead={(uri) => void search.toggleRead(uri)}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function KnowledgeRAGSearchResults({ result }: { result: RAGSearchResponse }) {
+  const search = useRAGSearchState();
+  return <RAGSearchResults result={result} search={search} />;
 }
 
 export function KnowledgeRAGSection({
@@ -478,13 +447,16 @@ export function KnowledgeRAGSection({
   initialState,
   canManage,
   isRemote,
+  showSearch = true,
+  sourceRevision,
+  ingest,
 }: KnowledgeRAGSectionProps) {
   const tr = useT();
   const capabilities = useServerCapabilitiesSnapshot();
   const effectiveCanManage =
     canManage ?? (capabilities.can_admin && capabilities.can_manage_rag);
   const effectiveIsRemote = isRemote ?? capabilities.mode === "remote";
-  const src = useRAGSourcesState(isLive, initialState);
+  const src = useRAGSourcesState(isLive, initialState, sourceRevision);
   const search = useRAGSearchState(initialState);
   const pill = describeEmbedderStatus(src.embedder, src.runtime);
 
@@ -538,6 +510,7 @@ export function KnowledgeRAGSection({
             {effectiveCanManage && (
               <RAGAddSourceForm open={src.addFormOpen} submitting={src.submitting} onSubmit={src.addSource} onCancel={() => src.setAddFormOpen(false)} />
             )}
+            {effectiveCanManage && ingest}
             <section className="space-y-2">
               <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <span>{tr("rag.sourcesHeading")}</span>
@@ -563,7 +536,7 @@ export function KnowledgeRAGSection({
                 </div>
               )}
             </section>
-            <RAGSearchSection sources={src.sources} search={search} />
+            {showSearch && <RAGSearchSection sources={src.sources} search={search} />}
           </>
         )}
       </ScrollFade>

@@ -70,6 +70,44 @@ export interface RAGReindexResponse {
   mode: string;
 }
 
+type RAGIngestSourceOptions = Partial<Omit<RAGCreateSourcePayload, "root_path">>;
+
+export interface RAGIngestDocsPayload extends RAGIngestSourceOptions {
+  url: string;
+  max_pages?: number;
+}
+
+export interface RAGSyncDocsPayload {
+  source_key?: string;
+}
+
+export interface RAGIngestPackagesPayload extends RAGIngestSourceOptions {
+  root_path?: string;
+}
+
+export interface RAGFolderFile {
+  path: string;
+  content_base64: string;
+}
+
+export interface RAGFolderPath {
+  root_path: string;
+  files?: never;
+}
+
+export interface RAGFolderUpload {
+  files: RAGFolderFile[];
+  root_path?: never;
+}
+
+export type RAGIngestFolderPayload = RAGIngestSourceOptions &
+  (RAGFolderPath | RAGFolderUpload);
+
+export interface RAGIngestResponse extends Partial<RAGReindexResponse> {
+  source?: RAGSource;
+  sources?: RAGSource[];
+}
+
 export interface RAGSearchHit {
   uri: string;
   source_key: string;
@@ -165,6 +203,42 @@ export async function postRAGReindex(
   return deskFetch<RAGReindexResponse>("/api/rag/reindex", {
     method: "POST",
     json: sourceKey ? { source_key: sourceKey } : {},
+  });
+}
+
+export function postRAGIngestDocs(
+  payload: RAGIngestDocsPayload,
+): Promise<RAGIngestResponse> {
+  return deskFetch<RAGIngestResponse>("/api/rag/ingest/docs", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export function postRAGSyncDocs(
+  payload: RAGSyncDocsPayload = {},
+): Promise<RAGIngestResponse> {
+  return deskFetch<RAGIngestResponse>("/api/rag/sync/docs", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export function postRAGIngestPackages(
+  payload: RAGIngestPackagesPayload = {},
+): Promise<RAGIngestResponse> {
+  return deskFetch<RAGIngestResponse>("/api/rag/ingest/packages", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export function postRAGIngestFolder(
+  payload: RAGIngestFolderPayload,
+): Promise<RAGIngestResponse> {
+  return deskFetch<RAGIngestResponse>("/api/rag/ingest/folder", {
+    method: "POST",
+    json: payload,
   });
 }
 
