@@ -99,6 +99,8 @@ func TestBuildDispatchPromptDiffCommentsBudgetAndDeduplication(t *testing.T) {
 				"vrn agent evaluate -ref HEAD",
 				`NEXT=$(vrn agent next APP-101) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)')`,
 				`vrn agent submit APP-101 -rev "$REV" -part R1 -run 123`,
+				"Before working with third-party libraries or specifications, check the local knowledge base with `vrn agent rag search` and `vrn agent rag read`.",
+				"Before reading large code files in full, use `vrn agent code outline`, `vrn agent code refs`, and `vrn agent code impact` for AST navigation.",
 			} {
 				if !strings.Contains(prompt, mandatory) {
 					t.Fatalf("n=%d summary=%v: prompt missing mandatory fragment %q", n, withSummary, mandatory)

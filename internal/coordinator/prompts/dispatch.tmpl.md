@@ -10,6 +10,8 @@ Workflow commands:
    {{.SubmitCmd}}
 {{.FrictionSection}}
 Safety & efficiency rules:
+- Before working with third-party libraries or specifications, check the local knowledge base with `vrn agent rag search` and `vrn agent rag read`.
+- Before reading large code files in full, use `vrn agent code outline`, `vrn agent code refs`, and `vrn agent code impact` for AST navigation.
 - Work only inside the assigned worktree and allowed paths.
 - Never run `git rebase main` with an active run. To update the base, preserve your work, then use `vrn agent stop` → `git reset --hard main` → `vrn agent start` and use the new run ID.
 - Do not issue identical commands back to back. Inspect the result before retrying to avoid false auto-compaction.
