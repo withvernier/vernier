@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 
@@ -16,6 +18,12 @@ import (
 const (
 	DefaultChronicleL0MaxItems = 3
 	DefaultChronicleL0MaxBytes = 1024
+	// Budget the serialized index at one token per UTF-8 byte, an upper
+	// bound for byte-based tokenizers even on Unicode and escaped JSON.
+	DefaultChronicleL0MaxTokens = 768
+
+	chronicleJournalPath        = "/api/agent/coordinator/journal"
+	chronicleRetrospectiveQuery = "retrospective:candidates"
 
 	chronicleFreshnessFresh           = "fresh"
 	chronicleFreshnessIndirectlyStale = "indirectly_stale"
@@ -30,6 +38,7 @@ type ChronicleL0Input struct {
 	Part           string   `json:"part,omitempty"`
 	Title          string   `json:"title"`
 	Paths          []string `json:"paths,omitempty"`
+	Component      string   `json:"component,omitempty"`
 	Freshness      string   `json:"freshness"`
 	EpistemicClass string   `json:"epistemic_class"`
 	Bytes          int      `json:"bytes"`
@@ -43,14 +52,15 @@ type ChronicleL0Entry struct {
 	Part           string   `json:"part,omitempty"`
 	Title          string   `json:"title"`
 	Paths          []string `json:"paths,omitempty"`
+	Component      string   `json:"component,omitempty"`
 	Freshness      string   `json:"freshness"`
 	EpistemicClass string   `json:"epistemic_class"`
 	Bytes          int      `json:"bytes"`
-	TokensEst      int      `json:"tokens_est"`
+	TokensEst      int      `json:"tokens_est"` // Estimated cost of reading the full journal body.
 	ReadCmd        string   `json:"read_cmd"`
 }
 
-// BuildChronicleL0Index selects at most maxItems non-expired entries within a strict maxBytes JSON cap.
+// BuildChronicleL0Index selects non-expired entries within the item, JSON byte and token caps.
 func BuildChronicleL0Index(entries []ChronicleL0Input, maxItems, maxBytes int) []ChronicleL0Entry {
 	if maxItems <= 0 {
 		maxItems = DefaultChronicleL0MaxItems
@@ -89,7 +99,12 @@ func BuildChronicleL0Index(entries []ChronicleL0Input, maxItems, maxBytes int) [
 			out = append(out, shrunk)
 			continue
 		}
-		minimal := buildCompactChronicleEntry(in, 24, 0)
+		minPaths := 0
+		if in.Component != "" {
+			// Retrospective pointers need an intact matching path and C4 owner.
+			minPaths = 1
+		}
+		minimal := buildCompactChronicleEntry(in, 24, minPaths)
 		if fitsChronicleCap(out, minimal, maxBytes) {
 			out = append(out, minimal)
 		}
@@ -116,7 +131,7 @@ func buildCompactChronicleEntry(in ChronicleL0Input, maxTitleRunes, maxPaths int
 		}
 	}
 	bodyBytes := max(in.Bytes, 0)
-	tokensEst := max(1, (bodyBytes+3)/4)
+	tokensEst := max(1, estimateTokens(bodyBytes))
 	epistemic := strings.TrimSpace(in.EpistemicClass)
 	if epistemic == "" {
 		epistemic = "agent_hypothesis"
@@ -127,6 +142,7 @@ func buildCompactChronicleEntry(in ChronicleL0Input, maxTitleRunes, maxPaths int
 		Part:           strings.TrimSpace(in.Part),
 		Title:          title,
 		Paths:          paths,
+		Component:      in.Component,
 		Freshness:      normalizeChronicleFreshness(in.Freshness),
 		EpistemicClass: epistemic,
 		Bytes:          bodyBytes,
@@ -140,7 +156,7 @@ func fitsChronicleCap(existing []ChronicleL0Entry, next ChronicleL0Entry, maxByt
 	copy(trial, existing)
 	trial[len(existing)] = next
 	raw, err := json.Marshal(trial)
-	return err == nil && len(raw) <= maxBytes
+	return err == nil && len(raw) <= min(maxBytes, DefaultChronicleL0MaxTokens)
 }
 
 func normalizeChronicleFreshness(raw string) string {
@@ -198,39 +214,75 @@ type chronicleJournalAPIResponse struct {
 }
 
 func fetchChronicleL0ForContext(ctx context.Context, c deskclient.Client, taskKey string, paths []string) []ChronicleL0Entry {
-	q := url.Values{}
-	q.Set("kind", "chronicle_note")
-	if tk := strings.TrimSpace(taskKey); tk != "" {
-		q.Set("task", tk)
+	q := url.Values{"kind": {"chronicle_note"}, "limit": {"10"}}
+	taskQuery := maps.Clone(q)
+	if taskKey = strings.TrimSpace(taskKey); taskKey != "" {
+		taskQuery.Set("task", taskKey)
 	}
-	if len(paths) > 0 {
-		cleanPaths := make([]string, 0, min(len(paths), 8))
-		for _, p := range paths {
-			if s := strings.TrimSpace(p); s != "" && len(cleanPaths) < 8 {
-				cleanPaths = append(cleanPaths, s)
+	taskPaths := make([]string, 0, min(len(paths), 8))
+	for _, p := range paths {
+		if s := strings.TrimSpace(p); s != "" && len(taskPaths) < 8 {
+			taskPaths = append(taskPaths, s)
+		}
+	}
+	if len(taskPaths) > 0 {
+		taskQuery.Set("paths", strings.Join(taskPaths, ","))
+	}
+	inputs := make(map[int64]ChronicleL0Input)
+	for _, e := range listChronicleJournal(ctx, c, taskQuery) {
+		inputs[e.ID] = chronicleAPIEntryToL0Input(e, taskKey)
+	}
+
+	focus := chronicleRetrospectiveFocus(paths)
+	if len(focus) > 0 {
+		q.Set("paths", strings.Join(focus, ","))
+		q.Set("q", chronicleRetrospectiveQuery)
+		for _, e := range listChronicleJournal(ctx, c, q) {
+			in := chronicleAPIEntryToL0Input(e, "")
+			freshness, _ := e.FactsJSON["freshness"].(string)
+			component, _ := e.FactsJSON["component"].(string)
+			in.Component = strings.TrimSpace(component)
+			in.Paths = matchingChroniclePaths(in.Paths, focus)
+			if strings.EqualFold(strings.TrimSpace(freshness), chronicleFreshnessFresh) && in.Component != "" && len(in.Paths) > 0 {
+				inputs[e.ID] = in
 			}
 		}
-		if len(cleanPaths) > 0 {
-			q.Set("paths", strings.Join(cleanPaths, ","))
-		}
 	}
-	q.Set("limit", "10")
+	return BuildChronicleL0Index(slices.Collect(maps.Values(inputs)), DefaultChronicleL0MaxItems, DefaultChronicleL0MaxBytes)
+}
 
+func listChronicleJournal(ctx context.Context, c deskclient.Client, q url.Values) []chronicleJournalAPIEntry {
 	var resp chronicleJournalAPIResponse
-	if err := c.Request(ctx, http.MethodGet, "/api/agent/coordinator/journal?"+q.Encode(), nil, &resp); err != nil {
+	if err := c.Request(ctx, http.MethodGet, chronicleJournalPath+"?"+q.Encode(), nil, &resp); err != nil {
 		return nil
 	}
-	if len(resp.Entries) == 0 {
-		return nil
-	}
-	inputs := make([]ChronicleL0Input, 0, len(resp.Entries))
-	for _, e := range resp.Entries {
-		if e.ID <= 0 || (e.Kind != "" && e.Kind != "chronicle_note") {
+	return slices.DeleteFunc(resp.Entries, func(e chronicleJournalAPIEntry) bool {
+		return e.ID <= 0 || (e.Kind != "" && e.Kind != "chronicle_note")
+	})
+}
+
+func chronicleRetrospectiveFocus(paths []string) []string {
+	var focus []string
+	for _, p := range paths {
+		p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+		// A comma cannot be represented as part of a path in the list filter.
+		if strings.Contains(p, ",") || strings.Contains("/"+p+"/", "/../") {
 			continue
 		}
-		inputs = append(inputs, chronicleAPIEntryToL0Input(e, taskKey))
+		if clean := path.Clean(p); clean != "." && !path.IsAbs(clean) {
+			focus = append(focus, clean)
+		}
 	}
-	return BuildChronicleL0Index(inputs, DefaultChronicleL0MaxItems, DefaultChronicleL0MaxBytes)
+	slices.Sort(focus)
+	return slices.Compact(focus)
+}
+
+func matchingChroniclePaths(entryPaths, focus []string) []string {
+	return slices.DeleteFunc(entryPaths, func(p string) bool {
+		return !slices.ContainsFunc(focus, func(f string) bool {
+			return p == f || strings.HasPrefix(p, f+"/") || strings.HasPrefix(f, p+"/")
+		})
+	})
 }
 
 func chronicleAPIEntryToL0Input(e chronicleJournalAPIEntry, fallbackTask string) ChronicleL0Input {
