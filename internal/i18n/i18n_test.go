@@ -250,7 +250,7 @@ func TestTFormattingAndFallback(t *testing.T) {
 
 	// Map[string]string and map[string]any formatting.
 	gotMap := T(LocaleJA, "desk.notify.submit_part", map[string]string{"task": "VRN-557", "part": "R1"})
-	if gotMap != "VRN-557 · L2 結果 R1" {
+	if gotMap != "VRN-557 · A2 結果 R1" {
 		t.Fatalf("JA submit_part = %q", gotMap)
 	}
 	gotSubmitA2 := T(LocaleEN, "desk.notify.submit", map[string]string{"task": "VRN-562"})
@@ -268,7 +268,7 @@ func TestTFormattingAndFallback(t *testing.T) {
 
 	// Non-recursive placeholder replacement: value containing another placeholder is untouched.
 	gotNoRecurse := T(LocaleEN, "desk.notify.submit_part", "task", "{part}", "part", "R1")
-	if gotNoRecurse != "{part} · L2 Result R1" {
+	if gotNoRecurse != "{part} · A2 Result R1" {
 		t.Fatalf("single-pass replacement failed: got %q", gotNoRecurse)
 	}
 
@@ -284,5 +284,28 @@ func TestTFormattingAndFallback(t *testing.T) {
 	}
 	if _, ok := Lookup(LocaleFR, "nonexistent.key.xyz"); ok {
 		t.Fatal("Lookup for missing key must return false")
+	}
+}
+
+func TestInitHelpFlagsAndSubmitPartLevel(t *testing.T) {
+	initHelpLocales := []Locale{LocaleEN, LocaleRU, LocaleJA, LocaleDE, LocaleES}
+	for _, loc := range initHelpLocales {
+		help := T(loc, "cli.help.init")
+		if strings.Contains(help, "--force") {
+			t.Errorf("%s cli.help.init must not mention unsupported --force flag: %q", loc, help)
+		}
+		if !strings.Contains(help, "--dry-run") {
+			t.Errorf("%s cli.help.init must mention --dry-run flag: %q", loc, help)
+		}
+	}
+
+	for _, loc := range SupportedLocales() {
+		got := T(loc, "desk.notify.submit_part", "task", "VRN-7", "part", "R1")
+		if !strings.Contains(got, "A2") {
+			t.Errorf("%s desk.notify.submit_part must use A2 level, got %q", loc, got)
+		}
+		if strings.Contains(got, "L2") {
+			t.Errorf("%s desk.notify.submit_part must not use legacy L2 level, got %q", loc, got)
+		}
 	}
 }
