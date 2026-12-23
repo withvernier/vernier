@@ -252,6 +252,12 @@ func (c *Engine) launchAutoResume(
 	if !ok || (requestedProfile != "" && resolvedID != requestedProfile) {
 		return false, settings.WaveUsed, nil
 	}
+	if checker, ok := sup.(autoResumeBaseChecker); ok {
+		eligible, err := checker.checkAutoResumeBase(ctx, q, prev, part)
+		if err != nil || !eligible {
+			return false, settings.WaveUsed, err
+		}
+	}
 	created, claimed, err := c.ClaimAndInsertAutoResume(ctx, prev, resolvedID, rev)
 	if err != nil || !claimed {
 		return false, settings.WaveUsed, err
