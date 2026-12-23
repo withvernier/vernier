@@ -154,6 +154,27 @@ func TestCheckPlanPathDriftAndCommitChangedPaths(t *testing.T) {
 		t.Fatalf("unexpected drifts in fallback mode:\ngot:  %+v\nwant: %+v", fallbackDrifts, want)
 	}
 
+	// 2b. Prewarmed PlanDriftCache produces identical drifts across split scopes and large batches of new paths.
+	cache := NewPlanDriftCache()
+	manyNew := make([]string, 0, 180)
+	for i := range 180 {
+		manyNew = append(manyNew, fmt.Sprintf("planned/file_%03d.go", i))
+	}
+	if err := cache.Prewarm(ctx, r, head, [][]string{scope[:3], scope[3:], manyNew}); err != nil {
+		t.Fatalf("PlanDriftCache.Prewarm: %v", err)
+	}
+	cachedDrifts, err := r.CheckPlanPathDriftWithCache(ctx, "", head, scope, cache)
+	if err != nil {
+		t.Fatalf("CheckPlanPathDriftWithCache(scope): %v", err)
+	}
+	if !slices.Equal(cachedDrifts, want) {
+		t.Fatalf("unexpected drifts with PlanDriftCache:\ngot:  %+v\nwant: %+v", cachedDrifts, want)
+	}
+	cachedNew, err := r.CheckPlanPathDriftWithCache(ctx, "", head, manyNew, cache)
+	if err != nil || len(cachedNew) != 0 {
+		t.Fatalf("expected no drifts for 180 new planned paths, got %+v err=%v", cachedNew, err)
+	}
+
 	// 3. No drift when base == head or scope only has existing/new paths.
 	clean, err := r.CheckPlanPathDrift(ctx, head, head, scope)
 	if err != nil || len(clean) != 0 {

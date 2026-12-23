@@ -272,6 +272,10 @@ func ResolveTargetHead(ctx context.Context, s Snapshot, t Task, cache TargetHead
 
 // CheckPartPathDrift verifies that declared part paths have not drifted (deleted/renamed) on base HEAD.
 func CheckPartPathDrift(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, headCache TargetHeadCache) *Reason {
+	return checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, nil)
+}
+
+func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p PartSpec, stackBase *StackBase, headCache TargetHeadCache, driftCache *gitcheck.PlanDriftCache) *Reason {
 	if t.Repo == "" || len(p.Paths) == 0 {
 		return nil
 	}
@@ -281,16 +285,21 @@ func CheckPartPathDrift(ctx context.Context, s Snapshot, t Task, p PartSpec, sta
 	}
 	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
 	targetHead := ""
-	if stackBase != nil && stackBase.SHA != "" && r.CheckCommit(ctx, stackBase.SHA) == nil {
-		targetHead = stackBase.SHA
+	var drifts []gitcheck.PathDrift
+	var err error
+	if stackBase != nil && stackBase.SHA != "" {
+		drifts, err = r.CheckPlanPathDriftWithCache(ctx, "", stackBase.SHA, p.Paths, driftCache)
+		if err == nil {
+			targetHead = stackBase.SHA
+		}
 	}
 	if targetHead == "" {
 		targetHead = ResolveTargetHead(ctx, s, t, headCache)
+		if targetHead == "" {
+			return nil
+		}
+		drifts, err = r.CheckPlanPathDriftWithCache(ctx, "", targetHead, p.Paths, driftCache)
 	}
-	if targetHead == "" {
-		return nil
-	}
-	drifts, err := r.CheckPlanPathDrift(ctx, "", targetHead, p.Paths)
 	if err != nil || len(drifts) == 0 {
 		return nil
 	}

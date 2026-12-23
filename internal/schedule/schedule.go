@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vernier/internal/gitcheck"
 )
 
 // Build combines one Desk snapshot with read-only Git checks and MWIS selection.
@@ -50,11 +52,13 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
 	pending := NewPendingIndex(tasks)
 	headCache := TargetHeadCache{}
+	driftCache := gitcheck.NewPlanDriftCache()
+	acceptedByTarget := map[pendingTarget]map[string]bool{}
 	byKey := make(map[string]Task, len(tasks))
 	for _, t := range tasks {
 		byKey[t.Key()] = t
@@ -75,6 +79,10 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 	if err := probeCtx.Err(); err != nil {
 		return interruptedReport(report, tasks, activeByTaskPart, err), byKey
 	}
+	prewarmPlanDriftCache(probeCtx, s, tasks, activeByTaskPart, headCache, driftCache)
+	if err := probeCtx.Err(); err != nil {
+		return interruptedReport(report, tasks, activeByTaskPart, err), byKey
+	}
 	for _, t := range tasks {
 		if t.Kind == "group" || t.State != "results_due" || t.Verdict != "approve" {
 			continue
@@ -86,6 +94,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 		})
 		bundle := ApprovedOpenSpec(t)
 		specState := buildOpenSpecTaskState(probeCtx, s, t, bundle, headCache)
+		stackState := buildTaskStackState(probeCtx, s, t, headCache, acceptedByTarget)
 
 		for _, p := range parts {
 			if !p.Unfinished() {
@@ -94,8 +103,8 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 			if _, running := activeByTaskPart[[2]string{t.Key(), p.Key}]; running {
 				continue
 			}
-			stackBase := StackBaseForPart(probeCtx, s, t, p)
-			reasons := evaluatePartReasons(probeCtx, s, t, p, specState, byKey, report.Active, holderRuns, requestedHolder, pending, stackBase, headCache, opts)
+			stackBase := stackBaseForPartWithState(probeCtx, s, t, p, stackState)
+			reasons := evaluatePartReasons(probeCtx, s, t, p, specState, byKey, report.Active, holderRuns, requestedHolder, pending, stackBase, headCache, driftCache, opts)
 			if err := probeCtx.Err(); err != nil {
 				return interruptedReport(report, tasks, activeByTaskPart, err), byKey
 			}
@@ -226,6 +235,7 @@ func evaluatePartReasons(
 	pending PendingIndex,
 	stackBase *StackBase,
 	headCache TargetHeadCache,
+	driftCache *gitcheck.PlanDriftCache,
 	opts Options,
 ) []Reason {
 	var reasons []Reason
@@ -276,11 +286,60 @@ func evaluatePartReasons(
 		}
 	}
 
-	if driftReason := CheckPartPathDrift(ctx, s, t, p, stackBase, headCache); driftReason != nil {
+	if driftReason := checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, driftCache); driftReason != nil {
 		reasons = append(reasons, *driftReason)
 	}
 
 	return reasons
+}
+
+func prewarmPlanDriftCache(
+	ctx context.Context,
+	s Snapshot,
+	tasks []Task,
+	activeByTaskPart map[[2]string]Active,
+	headCache TargetHeadCache,
+	driftCache *gitcheck.PlanDriftCache,
+) {
+	type batchKey struct {
+		repoKey string
+		branch  string
+		head    string
+	}
+	scopesByHead := map[batchKey][][]string{}
+	order := []batchKey{}
+	for _, t := range tasks {
+		if t.Kind == "group" || t.State != "results_due" || t.Verdict != "approve" || t.Repo == "" {
+			continue
+		}
+		if s.Repos[t.Repo].Path == "" {
+			continue
+		}
+		head := ResolveTargetHead(ctx, s, t, headCache)
+		if head == "" {
+			continue
+		}
+		key := batchKey{repoKey: t.Repo, branch: t.Branch, head: head}
+		for _, p := range t.Parts {
+			if !p.Unfinished() || len(p.Paths) == 0 {
+				continue
+			}
+			if _, running := activeByTaskPart[[2]string{t.Key(), p.Key}]; running {
+				continue
+			}
+			if _, seen := scopesByHead[key]; !seen {
+				order = append(order, key)
+			}
+			scopesByHead[key] = append(scopesByHead[key], p.Paths)
+		}
+	}
+	for _, key := range order {
+		if ctx.Err() != nil {
+			return
+		}
+		r := gitcheck.Repository{Key: key.repoKey, Path: s.Repos[key.repoKey].Path, Branch: key.branch}
+		_ = driftCache.Prewarm(ctx, r, key.head, scopesByHead[key])
+	}
 }
 
 func activePathConflicts(s Snapshot, t Task, p PartSpec, active []Active, byKey map[string]Task, derived, fallback []string) []Reason {

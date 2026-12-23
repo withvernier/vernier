@@ -187,6 +187,12 @@ func parseNulPathList(raw []byte) ([]string, error) {
 // between baseSHA and targetHead. When baseSHA is empty, it falls back to inspecting
 // targetHead and its Git history so newly planned files are not falsely flagged.
 func (r Repository) CheckPlanPathDrift(ctx context.Context, baseSHA, targetHead string, scope []string) ([]PathDrift, error) {
+	return r.CheckPlanPathDriftWithCache(ctx, baseSHA, targetHead, scope, nil)
+}
+
+// CheckPlanPathDriftWithCache behaves like CheckPlanPathDrift while reusing
+// cached tree listings and Git history probes across parts in the same pass.
+func (r Repository) CheckPlanPathDriftWithCache(ctx context.Context, baseSHA, targetHead string, scope []string, cache *PlanDriftCache) ([]PathDrift, error) {
 	if len(scope) == 0 {
 		return nil, nil
 	}
@@ -200,11 +206,18 @@ func (r Repository) CheckPlanPathDrift(ctx context.Context, baseSHA, targetHead 
 		if err != nil {
 			return nil, err
 		}
-	} else if err := r.CheckCommit(ctx, head); err != nil {
-		return nil, err
+	} else if cache == nil {
+		if err := r.CheckCommit(ctx, head); err != nil {
+			return nil, err
+		}
 	}
 	base := strings.TrimSpace(baseSHA)
 	if base != "" {
+		if cache != nil {
+			if err := r.CheckCommit(ctx, head); err != nil {
+				return nil, err
+			}
+		}
 		if err := r.CheckCommit(ctx, base); err != nil {
 			return nil, err
 		}
@@ -217,7 +230,7 @@ func (r Repository) CheckPlanPathDrift(ctx context.Context, baseSHA, targetHead 
 		}
 		return r.matchScopePathDrifts(ctx, head, normalized, records)
 	}
-	return r.checkPlanPathDriftFallback(ctx, head, normalized)
+	return r.checkPlanPathDriftFallback(ctx, head, normalized, cache)
 }
 
 func (r Repository) diffDeletedRenamed(ctx context.Context, base, head string) ([]drRecord, error) {
@@ -340,26 +353,76 @@ func (r Repository) treeHasPath(ctx context.Context, commit, entry string) (bool
 	return len(out) > 0, nil
 }
 
-func (r Repository) checkPlanPathDriftFallback(ctx context.Context, head string, scope []string) ([]PathDrift, error) {
-	var drifts []PathDrift
-	drCache := map[string][]drRecord{}
+func (r Repository) checkPlanPathDriftFallback(ctx context.Context, head string, scope []string, cache *PlanDriftCache) ([]PathDrift, error) {
+	if cache != nil {
+		return r.checkPlanPathDriftFallbackCached(ctx, head, scope, cache)
+	}
+	var missing []string
 	for _, entry := range scope {
 		exists, err := r.treeHasPath(ctx, head, entry)
 		if err != nil {
 			return nil, err
 		}
-		if exists {
-			continue
+		if !exists {
+			missing = append(missing, entry)
 		}
-		lastCommit, err := r.git(ctx, "--literal-pathspecs", "log", "-n", "1", "--format=%H", head, "--", entry)
-		if err != nil {
-			return nil, errors.New("не удалось проверить историю пути в Git")
-		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	lastCommits := make(map[string]string, len(missing))
+	if err := batchProbeLastCommits(ctx, r, head, missing, lastCommits); err != nil {
+		return nil, err
+	}
+	var drifts []PathDrift
+	drCache := map[string][]drRecord{}
+	for _, entry := range missing {
+		lastCommit := lastCommits[entry]
 		if lastCommit == "" {
-			// Path never existed in Git history: planned new file/directory.
 			continue
 		}
 		drift, ok, err := r.resolveFallbackDrift(ctx, head, lastCommit, entry, drCache)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			drifts = append(drifts, drift)
+		}
+	}
+	sortPathDrifts(drifts)
+	return drifts, nil
+}
+
+func (r Repository) checkPlanPathDriftFallbackCached(ctx context.Context, head string, scope []string, cache *PlanDriftCache) ([]PathDrift, error) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	st := cache.headState(r.Path, head)
+	if err := ensureVerifiedAndTree(ctx, r, head, st); err != nil {
+		return nil, err
+	}
+	var missing, uncached []string
+	for _, entry := range scope {
+		if st.hasPath(entry) {
+			continue
+		}
+		missing = append(missing, entry)
+		if _, ok := st.lastCommit[entry]; !ok {
+			uncached = append(uncached, entry)
+		}
+	}
+	if len(uncached) > 0 {
+		if err := batchProbeLastCommits(ctx, r, head, uncached, st.lastCommit); err != nil {
+			return nil, err
+		}
+	}
+	var drifts []PathDrift
+	for _, entry := range missing {
+		lastCommit := st.lastCommit[entry]
+		if lastCommit == "" {
+			continue
+		}
+		drift, ok, err := r.resolveFallbackDrift(ctx, head, lastCommit, entry, st.drRecords)
 		if err != nil {
 			return nil, err
 		}

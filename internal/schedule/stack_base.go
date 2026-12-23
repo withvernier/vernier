@@ -17,30 +17,87 @@ type stackCandidate struct {
 	verified bool
 }
 
+type taskStackState struct {
+	repo       gitcheck.Repository
+	siblings   []stackCandidate
+	effPaths   map[string][]string
+	branchHead map[string]string
+	contains   map[[2]string]bool
+}
+
 // StackBaseForPart returns the accepted, unmerged sibling part of the same task
 // that part p should stack its worktree on, or nil if p should branch from target.
 func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *StackBase {
 	if t.Repo == "" {
 		return nil
 	}
-	repoPath := s.Repos[t.Repo].Path
-	if repoPath == "" {
+	if s.Repos[t.Repo].Path == "" {
 		return offlineStackBaseForPart(t, p)
 	}
+	st := buildTaskStackState(ctx, s, t, nil, nil)
+	return stackBaseForPartWithState(ctx, s, t, p, st)
+}
+
+func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache TargetHeadCache, acceptedByTarget map[pendingTarget]map[string]bool) *taskStackState {
+	if t.Repo == "" {
+		return nil
+	}
+	repoPath := s.Repos[t.Repo].Path
+	if repoPath == "" {
+		return nil
+	}
 	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
-	siblings := collectUnmergedAcceptedSiblings(ctx, r, t, p)
+	targetHead := ResolveTargetHead(ctx, s, t, headCache)
+	siblings := collectUnmergedAcceptedParts(ctx, r, targetHead, t)
 	if len(siblings) == 0 {
 		return nil
 	}
-	acceptedMap := buildAcceptedCommitMap(s, t)
-	verifyStackCandidates(ctx, r, t.Branch, acceptedMap, siblings)
+	key := pendingTarget{t.Repo, t.Branch}
+	var acceptedMap map[string]bool
+	if acceptedByTarget != nil {
+		acceptedMap = acceptedByTarget[key]
+	}
+	if acceptedMap == nil {
+		acceptedMap = buildAcceptedCommitMap(s, t)
+		if acceptedByTarget != nil {
+			acceptedByTarget[key] = acceptedMap
+		}
+	}
+	verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, acceptedMap, siblings)
+	return &taskStackState{
+		repo:       r,
+		siblings:   siblings,
+		effPaths:   map[string][]string{},
+		branchHead: map[string]string{},
+		contains:   map[[2]string]bool{},
+	}
+}
 
-	requiredSet, requiredList := collectRequiredStackSiblings(ctx, r, s, t, p, siblings)
-	best := selectBestStackCandidate(ctx, r, p, siblings, requiredSet, requiredList)
+func stackBaseForPartWithState(ctx context.Context, s Snapshot, t Task, p PartSpec, st *taskStackState) *StackBase {
+	if t.Repo == "" {
+		return nil
+	}
+	if s.Repos[t.Repo].Path == "" {
+		return offlineStackBaseForPart(t, p)
+	}
+	if st == nil || len(st.siblings) == 0 {
+		return nil
+	}
+	siblings := make([]stackCandidate, 0, len(st.siblings))
+	for _, cand := range st.siblings {
+		if cand.part.Key != p.Key {
+			siblings = append(siblings, cand)
+		}
+	}
+	if len(siblings) == 0 {
+		return nil
+	}
+	requiredSet, requiredList := collectRequiredStackSiblingsCached(ctx, st, s, t, p, siblings)
+	best := selectBestStackCandidate(ctx, st, p, siblings, requiredSet, requiredList)
 	if best == nil {
 		return nil
 	}
-	return buildStackBaseOnline(ctx, r, t, p, best.part)
+	return buildStackBaseOnlineCached(ctx, st, t, p, best.part)
 }
 
 func offlineStackBaseForPart(t Task, p PartSpec) *StackBase {
@@ -119,18 +176,22 @@ func buildAcceptedCommitMap(s Snapshot, t Task) map[string]bool {
 	return accepted
 }
 
-func collectUnmergedAcceptedSiblings(ctx context.Context, r gitcheck.Repository, t Task, p PartSpec) []stackCandidate {
+func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, targetHead string, t Task) []stackCandidate {
 	var siblings []stackCandidate
 	for i := range t.Parts {
 		other := t.Parts[i]
-		if other.Key == p.Key || other.State != "accepted" {
+		if other.State != "accepted" {
 			continue
 		}
 		sha := other.Commits[t.Repo]
 		if sha == "" || !slices.Contains(other.Due, t.Repo) {
 			continue
 		}
-		if _, err := r.Verify(ctx, sha); err == nil {
+		if targetHead != "" {
+			if r.Contains(ctx, sha, targetHead) {
+				continue
+			}
+		} else if _, err := r.Verify(ctx, sha); err == nil {
 			continue
 		}
 		siblings = append(siblings, stackCandidate{
@@ -142,10 +203,11 @@ func collectUnmergedAcceptedSiblings(ctx context.Context, r gitcheck.Repository,
 	return siblings
 }
 
-func verifyStackCandidates(ctx context.Context, r gitcheck.Repository, branch string, accepted map[string]bool, siblings []stackCandidate) {
-	targetHead, err := r.Head(ctx, branch)
-	if err != nil {
-		targetHead = ""
+func verifyStackCandidatesWithHead(ctx context.Context, r gitcheck.Repository, branch, targetHead string, accepted map[string]bool, siblings []stackCandidate) {
+	if targetHead == "" && branch != "" {
+		if h, err := r.Head(ctx, branch); err == nil {
+			targetHead = h
+		}
 	}
 	for i := range siblings {
 		sha := siblings[i].sha
@@ -157,7 +219,7 @@ func verifyStackCandidates(ctx context.Context, r gitcheck.Repository, branch st
 	}
 }
 
-func collectRequiredStackSiblings(ctx context.Context, r gitcheck.Repository, s Snapshot, t Task, p PartSpec, siblings []stackCandidate) (map[string]bool, []stackCandidate) {
+func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState, s Snapshot, t Task, p PartSpec, siblings []stackCandidate) (map[string]bool, []stackCandidate) {
 	deps := transitiveSameTaskDeps(t, p)
 	derived := s.derivedPathsForBranch(t.Repo, t.Branch, nil)
 	requiredSet := make(map[string]bool, len(siblings))
@@ -165,7 +227,11 @@ func collectRequiredStackSiblings(ctx context.Context, r gitcheck.Repository, s 
 	for _, cand := range siblings {
 		needed := deps[strings.ToUpper(cand.part.Key)]
 		if !needed && len(p.Paths) > 0 {
-			effPaths := effectiveSiblingPaths(ctx, r, t, cand.part, cand.sha)
+			effPaths, ok := st.effPaths[cand.sha]
+			if !ok {
+				effPaths = effectiveSiblingPaths(ctx, st.repo, t, cand.part, cand.sha)
+				st.effPaths[cand.sha] = effPaths
+			}
 			needed = len(NonDerivedOverlappingPaths(p.Paths, effPaths, derived)) > 0
 		}
 		if needed {
@@ -185,7 +251,7 @@ func effectiveSiblingPaths(ctx context.Context, r gitcheck.Repository, t Task, o
 	return paths
 }
 
-func selectBestStackCandidate(ctx context.Context, r gitcheck.Repository, p PartSpec, siblings []stackCandidate, requiredSet map[string]bool, requiredList []stackCandidate) *stackCandidate {
+func selectBestStackCandidate(ctx context.Context, st *taskStackState, p PartSpec, siblings []stackCandidate, requiredSet map[string]bool, requiredList []stackCandidate) *stackCandidate {
 	if len(requiredList) == 0 {
 		return selectLowerOrderCandidate(p, siblings)
 	}
@@ -193,7 +259,7 @@ func selectBestStackCandidate(ctx context.Context, r gitcheck.Repository, p Part
 	bestInRequired := false
 	for i := range siblings {
 		cand := &siblings[i]
-		if !cand.verified || !candidateCoversAll(ctx, r, cand.sha, requiredList) {
+		if !cand.verified || !candidateCoversAll(ctx, st, cand.sha, requiredList) {
 			continue
 		}
 		inReq := requiredSet[cand.part.Key]
@@ -220,21 +286,38 @@ func selectLowerOrderCandidate(p PartSpec, siblings []stackCandidate) *stackCand
 	return best
 }
 
-func candidateCoversAll(ctx context.Context, r gitcheck.Repository, candSHA string, required []stackCandidate) bool {
+func candidateCoversAll(ctx context.Context, st *taskStackState, candSHA string, required []stackCandidate) bool {
 	for _, req := range required {
-		if candSHA != req.sha && !r.Contains(ctx, req.sha, candSHA) {
+		if candSHA == req.sha {
+			continue
+		}
+		key := [2]string{req.sha, candSHA}
+		ok, cached := st.contains[key]
+		if !cached {
+			ok = st.repo.Contains(ctx, req.sha, candSHA)
+			st.contains[key] = ok
+		}
+		if !ok {
 			return false
 		}
 	}
 	return true
 }
 
-func buildStackBaseOnline(ctx context.Context, r gitcheck.Repository, t Task, p, bestPart PartSpec) *StackBase {
+func buildStackBaseOnlineCached(ctx context.Context, st *taskStackState, t Task, p, bestPart PartSpec) *StackBase {
 	sha := bestPart.Commits[t.Repo]
 	branch, _ := PartReviewCheckout(t, bestPart, sha)
 	verifiedBranch := ""
 	if branch != "" {
-		if head, err := r.Head(ctx, branch); err == nil && head == sha {
+		head, ok := st.branchHead[branch]
+		if !ok {
+			h, err := st.repo.Head(ctx, branch)
+			if err == nil {
+				head = h
+			}
+			st.branchHead[branch] = head
+		}
+		if head == sha {
 			verifiedBranch = branch
 		}
 	}
