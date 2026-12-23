@@ -282,11 +282,13 @@ func enrichImpact(fd *FileDrift, change, before, after string, pinnedArch Archit
 func mapADRImpact(fd *FileDrift, before, after string, archs []Architecture) {
 	var compIDs []string
 	var caps []string
+	match := decisionPath.FindStringSubmatch(fd.Path)
+	if match == nil {
+		fd.AllParts = true
+		return
+	}
 	for _, body := range []string{before, after} {
-		if strings.TrimSpace(body) == "" {
-			continue
-		}
-		if adr, err := parseADR(File{Path: fd.Path, Body: body}); err == nil {
+		if adr, ok := driftADRMetadata(match[1], body); ok {
 			compIDs = appendUnique(compIDs, adr.Affects...)
 			caps = appendUnique(caps, adr.Capabilities...)
 		}
@@ -321,6 +323,23 @@ func mapADRImpact(fd *FileDrift, before, after string, archs []Architecture) {
 	slices.Sort(fd.Capabilities)
 	slices.Sort(fd.Components)
 	slices.Sort(fd.CodePaths)
+}
+
+func driftADRMetadata(id, body string) (ADR, bool) {
+	doc := parseContractMarkdown(body)
+	var adr ADR
+	if doc.frontmatter == "" || len(doc.headings) == 0 {
+		return adr, false
+	}
+	h := doc.headings[0]
+	title, hasID := strings.CutPrefix(h.Text, id+": ")
+	if !h.firstBlock || h.Level != 1 || !hasID || title == "" {
+		return adr, false
+	}
+	if err := decode(doc.yaml, &adr); err != nil {
+		return adr, false
+	}
+	return adr, isValidADRStatus(adr.Status) && len(adr.Affects) > 0 && len(adr.Capabilities) > 0
 }
 
 func mapArchitectureImpact(fd *FileDrift, pinned Architecture, hasPinned bool, current Architecture, hasCurrent bool) {
