@@ -275,102 +275,170 @@ func parseWorkbookSheets(data []byte, rels map[string]string) ([]xlsxSheetRef, e
 func parseSharedStrings(data []byte) ([]string, error) {
 	var out []string
 	var inSI, inT bool
-	var cur strings.Builder
+	var rPhDepth int
+	var cur, tBuf strings.Builder
 	for tok, err := range officeXML(data, "sharedStrings.xml", "sst") {
 		if err != nil {
 			return nil, err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "si" {
-				inSI = true
+			switch t.Name.Local {
+			case "si":
+				inSI, rPhDepth = true, 0
 				cur.Reset()
-			} else if t.Name.Local == "t" && inSI {
-				inT = true
+			case "rPh":
+				if inSI {
+					rPhDepth++
+				}
+			case "t":
+				if inSI && rPhDepth == 0 {
+					inT = true
+					tBuf.Reset()
+				}
 			}
 		case xml.CharData:
 			if inSI && inT {
-				cur.Write(t)
+				tBuf.Write(t)
 			}
 		case xml.EndElement:
-			if t.Name.Local == "t" {
-				inT = false
-			} else if t.Name.Local == "si" {
-				out, inSI = append(out, cur.String()), false
+			switch t.Name.Local {
+			case "t":
+				if inT {
+					cur.WriteString(decodeOpenXMLEscapes(tBuf.String()))
+					inT = false
+				}
+			case "rPh":
+				if rPhDepth > 0 {
+					rPhDepth--
+				}
+			case "si":
+				out, inSI, rPhDepth = append(out, cur.String()), false, 0
 			}
 		}
 	}
 	return out, nil
 }
 
+type worksheetParser struct {
+	sharedStrings               []string
+	rows                        [][]string
+	curRow                      []string
+	hasSheetData, inRow, inCell bool
+	inVal, inInlineT            bool
+	cellType                    string
+	cellCol, rPhDepth           int
+	valBuf, tBuf                strings.Builder
+}
+
 func parseWorksheetRows(data []byte, sharedStrings []string) ([][]string, error) {
-	var rows [][]string
-	var curRow []string
-	var hasSheetData, inRow, inCell, inVal, inInlineT bool
-	var cellType string
-	var cellCol int
-	var valBuf strings.Builder
+	p := worksheetParser{sharedStrings: sharedStrings}
 	for tok, err := range officeXML(data, "worksheet", "worksheet") {
 		if err != nil {
 			return nil, err
 		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "sheetData":
-				hasSheetData = true
-			case "row":
-				if inRow {
-					return nil, fmt.Errorf("%w: nested worksheet rows", ErrInvalidOfficeArchive)
-				}
-				inRow, curRow = true, nil
-			case "c":
-				if !inRow || inCell {
-					return nil, fmt.Errorf("%w: misplaced worksheet cell", ErrInvalidOfficeArchive)
-				}
-				inCell, cellType = true, xmlAttr(t.Attr, "t")
-				cellCol = parseCellColIndex(xmlAttr(t.Attr, "r"), len(curRow))
-				if cellCol < 0 || cellCol >= maxSheetColumns {
-					return nil, fmt.Errorf("%w: invalid worksheet cell reference in row %d", ErrInvalidOfficeArchive, len(rows)+1)
-				}
-				valBuf.Reset()
-			case "v":
-				inVal = inCell
-			case "t":
-				inInlineT = inCell && cellType == "inlineStr"
-			}
-		case xml.CharData:
-			if inVal || inInlineT {
-				valBuf.Write(t)
-			}
-		case xml.EndElement:
-			switch t.Name.Local {
-			case "v":
-				inVal = false
-			case "t":
-				inInlineT = false
-			case "c":
-				if inCell {
-					for len(curRow) <= cellCol {
-						curRow = append(curRow, "")
-					}
-					value, err := decodeCellValue(cellType, valBuf.String(), sharedStrings)
-					if err != nil {
-						return nil, fmt.Errorf("worksheet row %d column %d: %w", len(rows)+1, cellCol+1, err)
-					}
-					curRow[cellCol], inCell = value, false
-				}
-			case "row":
-				if inRow {
-					rows, inRow = append(rows, curRow), false
-				}
-			}
+		if err := p.step(tok); err != nil {
+			return nil, err
 		}
 	}
-	if !hasSheetData && len(rows) == 0 {
+	if !p.hasSheetData && len(p.rows) == 0 {
 		return nil, fmt.Errorf("%w: missing worksheet data", ErrInvalidOfficeArchive)
 	}
-	return rows, nil
+	return p.rows, nil
+}
+
+func (p *worksheetParser) step(tok xml.Token) error {
+	switch t := tok.(type) {
+	case xml.StartElement:
+		return p.handleStart(t)
+	case xml.CharData:
+		if p.inVal {
+			p.valBuf.Write(t)
+		} else if p.inInlineT {
+			p.tBuf.Write(t)
+		}
+	case xml.EndElement:
+		return p.handleEnd(t.Name.Local)
+	}
+	return nil
+}
+
+func (p *worksheetParser) handleStart(t xml.StartElement) error {
+	switch t.Name.Local {
+	case "sheetData":
+		p.hasSheetData = true
+	case "row":
+		if p.inRow {
+			return fmt.Errorf("%w: nested worksheet rows", ErrInvalidOfficeArchive)
+		}
+		p.inRow, p.curRow = true, nil
+	case "c":
+		return p.startCell(t.Attr)
+	case "v":
+		p.inVal = p.inCell
+	case "rPh":
+		if p.inCell && p.cellType == "inlineStr" {
+			p.rPhDepth++
+		}
+	case "t":
+		if p.inCell && p.cellType == "inlineStr" && p.rPhDepth == 0 {
+			p.inInlineT = true
+			p.tBuf.Reset()
+		}
+	}
+	return nil
+}
+
+func (p *worksheetParser) startCell(attrs []xml.Attr) error {
+	if !p.inRow || p.inCell {
+		return fmt.Errorf("%w: misplaced worksheet cell", ErrInvalidOfficeArchive)
+	}
+	p.inCell, p.cellType, p.rPhDepth = true, xmlAttr(attrs, "t"), 0
+	p.cellCol = parseCellColIndex(xmlAttr(attrs, "r"), len(p.curRow))
+	if p.cellCol < 0 || p.cellCol >= maxSheetColumns {
+		return fmt.Errorf("%w: invalid worksheet cell reference in row %d", ErrInvalidOfficeArchive, len(p.rows)+1)
+	}
+	p.valBuf.Reset()
+	p.tBuf.Reset()
+	return nil
+}
+
+func (p *worksheetParser) handleEnd(local string) error {
+	switch local {
+	case "v":
+		p.inVal = false
+	case "t":
+		if p.inInlineT {
+			p.valBuf.WriteString(decodeOpenXMLEscapes(p.tBuf.String()))
+			p.inInlineT = false
+		}
+	case "rPh":
+		if p.rPhDepth > 0 {
+			p.rPhDepth--
+		}
+	case "c":
+		return p.finishCell()
+	case "row":
+		if p.inRow {
+			p.rows, p.inRow = append(p.rows, p.curRow), false
+		}
+	}
+	return nil
+}
+
+func (p *worksheetParser) finishCell() error {
+	if !p.inCell {
+		return nil
+	}
+	for len(p.curRow) <= p.cellCol {
+		p.curRow = append(p.curRow, "")
+	}
+	value, err := decodeCellValue(p.cellType, p.valBuf.String(), p.sharedStrings)
+	if err != nil {
+		return fmt.Errorf("worksheet row %d column %d: %w", len(p.rows)+1, p.cellCol+1, err)
+	}
+	p.curRow[p.cellCol], p.inCell, p.rPhDepth = value, false, 0
+	return nil
 }
 
 func decodeCellValue(cellType, raw string, sharedStrings []string) (string, error) {
@@ -397,6 +465,8 @@ func decodeCellValue(cellType, raw string, sharedStrings []string) (string, erro
 		default:
 			return "", fmt.Errorf("%w: invalid boolean", ErrInvalidOfficeArchive)
 		}
+	case "str":
+		return decodeOpenXMLEscapes(raw), nil
 	}
 	return raw, nil
 }
@@ -463,129 +533,4 @@ func extractDOCX(stem string, data []byte, maxEntryBytes int64) (*ExtractedDoc, 
 		md = "# " + stem + "\n\n" + md
 	}
 	return extractMarkdown(stem, md), nil
-}
-
-type docxParser struct {
-	sb, paraBuf            strings.Builder
-	tableRows              [][]string
-	curRow, cellParas      []string
-	paraStyle              string
-	inTable, inCell        bool
-	inPara, inText, isList bool
-}
-
-func parseDOCXDocument(data []byte) (string, error) {
-	var p docxParser
-	for tok, err := range officeXML(data, "document.xml", "document") {
-		if err != nil {
-			return "", err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			p.handleStart(t)
-		case xml.CharData:
-			if p.inPara && p.inText {
-				p.paraBuf.Write(t)
-			}
-		case xml.EndElement:
-			p.handleEnd(t.Name.Local)
-		}
-	}
-	return strings.TrimSpace(p.sb.String()) + "\n", nil
-}
-
-func (p *docxParser) handleStart(t xml.StartElement) {
-	switch t.Name.Local {
-	case "tbl":
-		p.inTable, p.tableRows = true, nil
-	case "tr":
-		p.curRow = nil
-	case "tc":
-		p.inCell, p.cellParas = p.inTable, nil
-	case "p":
-		p.inPara, p.paraStyle, p.isList = true, "", false
-		p.paraBuf.Reset()
-	case "pStyle":
-		if p.inPara {
-			p.paraStyle = xmlAttr(t.Attr, "val")
-		}
-	case "numPr":
-		p.isList = p.inPara
-	case "t":
-		p.inText = p.inPara
-	case "tab":
-		if p.inPara {
-			p.paraBuf.WriteByte(' ')
-		}
-	case "br":
-		if p.inPara {
-			p.paraBuf.WriteByte('\n')
-		}
-	}
-}
-
-func (p *docxParser) handleEnd(local string) {
-	switch local {
-	case "t":
-		p.inText = false
-	case "p":
-		if p.inPara {
-			p.flushParagraph()
-			p.inPara = false
-		}
-	case "tc":
-		if p.inCell {
-			p.curRow, p.inCell = append(p.curRow, strings.Join(p.cellParas, " ")), false
-		}
-	case "tr":
-		if p.inTable && len(p.curRow) > 0 {
-			p.tableRows = append(p.tableRows, p.curRow)
-		}
-	case "tbl":
-		if p.inTable {
-			if rows := trimEmptyRows(p.tableRows); len(rows) > 0 {
-				writeMarkdownTable(&p.sb, rows)
-				p.sb.WriteByte('\n')
-			}
-			p.inTable = false
-		}
-	}
-}
-
-func (p *docxParser) flushParagraph() {
-	text := strings.TrimSpace(p.paraBuf.String())
-	p.paraBuf.Reset()
-	if text == "" {
-		return
-	}
-	if p.inCell {
-		p.cellParas = append(p.cellParas, text)
-		return
-	}
-	if level := docxHeadingLevel(p.paraStyle); level > 0 {
-		p.sb.WriteString(strings.Repeat("#", level) + " " + text + "\n\n")
-	} else if p.isList {
-		p.sb.WriteString("- " + text + "\n")
-	} else {
-		p.sb.WriteString(text + "\n\n")
-	}
-}
-
-func docxHeadingLevel(style string) int {
-	switch strings.ToLower(strings.TrimSpace(style)) {
-	case "title", "heading1", "heading 1", "1":
-		return 1
-	case "subtitle", "heading2", "heading 2", "2":
-		return 2
-	case "heading3", "heading 3", "3":
-		return 3
-	case "heading4", "heading 4", "4":
-		return 4
-	case "heading5", "heading 5", "5":
-		return 5
-	case "heading6", "heading 6", "6":
-		return 6
-	default:
-		return 0
-	}
 }
