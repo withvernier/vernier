@@ -81,11 +81,12 @@ func ChunkFiles(files map[string]string, scope, version string) []DocChunk {
 	var out []DocChunk
 	for _, p := range keys {
 		cleanPath := strings.TrimPrefix(p, "/")
+		body := strings.TrimPrefix(files[p], "\ufeff")
 		chunks := ChunkDocument(Document{
 			Path:    cleanPath,
 			URI:     prefix + cleanPath,
-			Title:   extractDocumentTitle(cleanPath, files[p]),
-			Body:    files[p],
+			Title:   extractDocumentTitle(cleanPath, body),
+			Body:    body,
 			Version: version,
 		})
 		out = append(out, chunks...)
@@ -95,16 +96,17 @@ func ChunkFiles(files map[string]string, scope, version string) []DocChunk {
 
 // ChunkDocument splits a Markdown/YAML document by headings (##, ###, ####) and paragraph bounds.
 func ChunkDocument(doc Document) []DocChunk {
-	if strings.TrimSpace(doc.Body) == "" || !utf8.ValidString(doc.Body) || strings.IndexByte(doc.Body, 0) >= 0 {
+	body := strings.TrimPrefix(doc.Body, "\ufeff")
+	if strings.TrimSpace(body) == "" || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
 		return nil
 	}
 	cleanPath := strings.TrimPrefix(strings.TrimSpace(doc.Path), "/")
 	if cleanPath == "" {
 		return nil
 	}
-	title := strings.TrimSpace(doc.Title)
+	title := strings.TrimSpace(strings.TrimPrefix(doc.Title, "\ufeff"))
 	if title == "" {
-		title = extractDocumentTitle(cleanPath, doc.Body)
+		title = extractDocumentTitle(cleanPath, body)
 	}
 	uri := strings.TrimSpace(doc.URI)
 	if uri == "" {
@@ -112,7 +114,7 @@ func ChunkDocument(doc Document) []DocChunk {
 	}
 	tier := ClassifyDocTier(cleanPath)
 
-	sections := splitMarkdownSections(doc.Body, title)
+	sections := splitMarkdownSections(body, title)
 	if len(sections) == 0 {
 		return nil
 	}
@@ -155,17 +157,18 @@ type markdownSection struct {
 }
 
 func splitMarkdownSections(body, fallbackTitle string) []markdownSection {
-	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	normalized := strings.ReplaceAll(strings.TrimPrefix(body, "\ufeff"), "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
 	var (
-		sections    []markdownSection
-		stack       [4]string
-		inFence     bool
-		fenceMarker string
-		curHeading  = fallbackTitle
-		curLeaf     = fallbackTitle
-		buf         strings.Builder
+		sections      []markdownSection
+		stack         [4]string
+		fence         byte
+		fenceLen      int
+		inHTMLComment bool
+		curHeading    = fallbackTitle
+		curLeaf       = fallbackTitle
+		buf           strings.Builder
 	)
 	flush := func() {
 		text := strings.TrimSpace(buf.String())
@@ -180,30 +183,29 @@ func splitMarkdownSections(body, fallbackTitle string) []markdownSection {
 	}
 
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if marker, ok := fenceDelimiter(trimmed); ok {
-			if !inFence {
-				inFence = true
-				fenceMarker = marker
-			} else if strings.HasPrefix(trimmed, fenceMarker) {
-				inFence = false
-				fenceMarker = ""
+		switch {
+		case fence != 0:
+			if isFenceClose(line, fence, fenceLen) {
+				fence, fenceLen = 0, 0
 			}
-			buf.WriteString(line)
-			buf.WriteByte('\n')
-			continue
-		}
-		if !inFence {
-			if level, text, ok := parseHeading(trimmed); ok {
-				if level >= 2 {
-					flush()
+		case inHTMLComment:
+			inHTMLComment = updateHTMLCommentState(line, true)
+		default:
+			if ch, n, ok := parseFenceOpen(line); ok {
+				fence, fenceLen = ch, n
+			} else {
+				if level, text, ok := parseHeading(line); ok {
+					if level >= 2 {
+						flush()
+					}
+					stack[level-1] = text
+					for i := level; i < len(stack); i++ {
+						stack[i] = ""
+					}
+					curHeading = joinHeadingBreadcrumb(stack[:], fallbackTitle)
+					curLeaf = text
 				}
-				stack[level-1] = text
-				for i := level; i < len(stack); i++ {
-					stack[i] = ""
-				}
-				curHeading = joinHeadingBreadcrumb(stack[:], fallbackTitle)
-				curLeaf = text
+				inHTMLComment = updateHTMLCommentState(line, false)
 			}
 		}
 		buf.WriteString(line)
@@ -213,26 +215,107 @@ func splitMarkdownSections(body, fallbackTitle string) []markdownSection {
 	return sections
 }
 
-func fenceDelimiter(trimmed string) (string, bool) {
-	if strings.HasPrefix(trimmed, "```") {
-		return "```", true
+func leadingIndent(line string) int {
+	cols := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			cols++
+		case '\t':
+			cols += 4 - (cols % 4)
+		default:
+			return cols
+		}
 	}
-	if strings.HasPrefix(trimmed, "~~~") {
-		return "~~~", true
-	}
-	return "", false
+	return cols
 }
 
-func parseHeading(trimmed string) (int, string, bool) {
+func parseFenceOpen(line string) (byte, int, bool) {
+	if leadingIndent(line) >= 4 {
+		return 0, 0, false
+	}
+	t := strings.TrimSpace(line)
+	if len(t) < 3 || (t[0] != '`' && t[0] != '~') {
+		return 0, 0, false
+	}
+	ch := t[0]
+	n := 0
+	for n < len(t) && t[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.IndexByte(t[n:], '`') >= 0 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isFenceClose(line string, ch byte, minLen int) bool {
+	if ch == 0 || leadingIndent(line) >= 4 {
+		return false
+	}
+	t := strings.TrimSpace(line)
+	n := 0
+	for n < len(t) && t[n] == ch {
+		n++
+	}
+	return n >= minLen && n == len(t)
+}
+
+func updateHTMLCommentState(line string, inComment bool) bool {
+	if !inComment && leadingIndent(line) >= 4 {
+		return false
+	}
+	for i := 0; i < len(line); {
+		if inComment {
+			end := strings.Index(line[i:], "-->")
+			if end < 0 {
+				return true
+			}
+			inComment = false
+			i += end + 3
+			continue
+		}
+		if line[i] == '`' {
+			ticks := 0
+			for i+ticks < len(line) && line[i+ticks] == '`' {
+				ticks++
+			}
+			if closeIdx := strings.Index(line[i+ticks:], strings.Repeat("`", ticks)); closeIdx >= 0 {
+				i += ticks + closeIdx + ticks
+			} else {
+				i += ticks
+			}
+			continue
+		}
+		if strings.HasPrefix(line[i:], "<!--") {
+			if end := strings.Index(line[i+2:], "-->"); end >= 0 {
+				i += 2 + end + 3
+				continue
+			}
+			return true
+		}
+		i++
+	}
+	return inComment
+}
+
+func parseHeading(line string) (int, string, bool) {
+	if leadingIndent(line) >= 4 {
+		return 0, "", false
+	}
+	trimmed := strings.TrimSpace(line)
 	level := 0
 	for level < len(trimmed) && trimmed[level] == '#' {
 		level++
 	}
-	if level < 1 || level > 4 || level >= len(trimmed) || trimmed[level] != ' ' {
+	if level < 1 || level > 4 || level >= len(trimmed) || (trimmed[level] != ' ' && trimmed[level] != '\t') {
 		return 0, "", false
 	}
 	text := strings.TrimSpace(trimmed[level+1:])
-	text = strings.TrimRight(text, "# ")
+	text = strings.TrimSpace(strings.TrimRight(text, "# \t"))
 	if text == "" {
 		return 0, "", false
 	}

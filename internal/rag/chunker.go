@@ -48,46 +48,67 @@ type headingHit struct {
 }
 
 func parseATXHeading(line string) (int, string, bool) {
+	if leadingIndent(line) >= 4 {
+		return 0, "", false
+	}
 	t := strings.TrimSpace(line)
 	level := 0
 	for level < len(t) && t[level] == '#' {
 		level++
 	}
-	if level == 0 || level > 6 || level >= len(t) || (t[level] != ' ' && t[level] != '\t') {
+	if level == 0 || level > 6 {
+		return 0, "", false
+	}
+	if level < len(t) && t[level] != ' ' && t[level] != '\t' {
 		return 0, "", false
 	}
 	h := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(t[level:]), "# "))
-	return level, h, h != ""
+	return level, h, true
+}
+
+func joinHeadingStack(stack []string) string {
+	var parts []string
+	for _, s := range stack {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " > ")
 }
 
 func scanHeadings(md string) []headingHit {
 	var hits []headingHit
 	var stack [6]string
 	var fence byte
+	var fenceLen int
+	var inHTMLComment bool
 	for pos := 0; pos < len(md); {
 		nl := strings.IndexByte(md[pos:], '\n')
 		line, nextPos := md[pos:], len(md)
 		if nl >= 0 {
 			line, nextPos = md[pos:pos+nl], pos+nl+1
 		}
-		t := strings.TrimSpace(line)
-		if fence == 0 && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
-			fence = t[0]
-		} else if fence != 0 && strings.HasPrefix(t, strings.Repeat(string(fence), 3)) {
-			fence = 0
-		} else if fence == 0 {
-			if level, h, ok := parseATXHeading(line); ok {
-				stack[level-1] = h
-				for k := level; k < 6; k++ {
-					stack[k] = ""
-				}
-				var parts []string
-				for k := 0; k < level; k++ {
-					if stack[k] != "" {
-						parts = append(parts, stack[k])
+		switch {
+		case fence != 0:
+			if isFenceClose(line, fence, fenceLen) {
+				fence, fenceLen = 0, 0
+			}
+		case inHTMLComment:
+			inHTMLComment = updateHTMLCommentState(line, true)
+		default:
+			if ch, n, ok := parseFenceOpen(line); ok {
+				fence, fenceLen = ch, n
+			} else {
+				if level, h, ok := parseATXHeading(line); ok {
+					stack[level-1] = h
+					for k := level; k < 6; k++ {
+						stack[k] = ""
+					}
+					if h != "" {
+						hits = append(hits, headingHit{level, h, joinHeadingStack(stack[:level]), pos})
 					}
 				}
-				hits = append(hits, headingHit{level, h, strings.Join(parts, " > "), pos})
+				inHTMLComment = updateHTMLCommentState(line, false)
 			}
 		}
 		pos = nextPos
@@ -307,6 +328,8 @@ func parseContentBlocks(content string) []contentBlock {
 	lines := strings.Split(content, "\n")
 	var blocks []contentBlock
 	var para []string
+	var fence byte
+	var fenceLen int
 	flushPara := func() {
 		if text := strings.TrimSpace(strings.Join(para, "\n")); text != "" {
 			blocks = append(blocks, contentBlock{text: text})
@@ -314,10 +337,24 @@ func parseContentBlocks(content string) []contentBlock {
 		para = nil
 	}
 	for i := 0; i < len(lines); {
-		if i+1 < len(lines) && isTableRow(lines[i]) && !isTableSep(lines[i]) && isTableSep(lines[i+1]) {
+		if fence != 0 {
+			para = append(para, lines[i])
+			if isFenceClose(lines[i], fence, fenceLen) {
+				fence, fenceLen = 0, 0
+			}
+			i++
+			continue
+		}
+		if ch, n, ok := parseFenceOpen(lines[i]); ok {
+			fence, fenceLen = ch, n
+			para = append(para, lines[i])
+			i++
+			continue
+		}
+		if i+1 < len(lines) && isTableHeaderAndSep(lines[i], lines[i+1]) {
 			flushPara()
 			blk := contentBlock{isTable: true, header: lines[i], sep: lines[i+1]}
-			for i += 2; i < len(lines) && isTableRow(lines[i]); i++ {
+			for i += 2; i < len(lines) && isTableDataRow(lines[i]); i++ {
 				blk.rows = append(blk.rows, lines[i])
 			}
 			blocks = append(blocks, blk)
@@ -334,18 +371,73 @@ func parseContentBlocks(content string) []contentBlock {
 	return blocks
 }
 
+func splitTableCells(line string) []string {
+	t := strings.TrimSpace(line)
+	t = strings.TrimPrefix(t, "|")
+	if strings.HasSuffix(t, "|") && !strings.HasSuffix(t, `\|`) {
+		t = strings.TrimSuffix(t, "|")
+	}
+	var cells []string
+	start := 0
+	for i := 0; i < len(t); i++ {
+		if t[i] == '\\' && i+1 < len(t) {
+			i++
+			continue
+		}
+		if t[i] == '|' {
+			cells = append(cells, t[start:i])
+			start = i + 1
+		}
+	}
+	cells = append(cells, t[start:])
+	return cells
+}
+
+func isTableHeaderAndSep(header, sep string) bool {
+	if leadingIndent(header) >= 4 || leadingIndent(sep) >= 4 {
+		return false
+	}
+	if !isTableRow(header) || isTableSep(header) || !isTableSep(sep) {
+		return false
+	}
+	return len(splitTableCells(header)) == len(splitTableCells(sep))
+}
+
+func isTableDataRow(line string) bool {
+	if leadingIndent(line) >= 4 {
+		return false
+	}
+	if _, _, ok := parseFenceOpen(line); ok {
+		return false
+	}
+	if _, _, ok := parseATXHeading(line); ok {
+		return false
+	}
+	return isTableRow(line)
+}
+
 func isTableRow(line string) bool {
 	t := strings.TrimSpace(line)
-	return strings.HasPrefix(t, "|") && strings.Count(t, "|") >= 2
+	if t == "" || !strings.Contains(t, "|") {
+		return false
+	}
+	return strings.Trim(t, "| \t") != "" || strings.Count(t, "|") >= 2
 }
 
 func isTableSep(line string) bool {
 	t := strings.TrimSpace(line)
-	if !strings.HasPrefix(t, "|") || !strings.Contains(t, "-") {
+	if !strings.Contains(t, "|") || !strings.Contains(t, "-") {
 		return false
 	}
-	for _, r := range t {
-		if r != '|' && r != '-' && r != ':' && r != ' ' && r != '\t' {
+	cells := splitTableCells(t)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, raw := range cells {
+		cell := strings.TrimSpace(raw)
+		cell = strings.TrimPrefix(cell, ":")
+		cell = strings.TrimSuffix(cell, ":")
+		if cell == "" || strings.Trim(cell, "-") != "" {
 			return false
 		}
 	}
