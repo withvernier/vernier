@@ -8,6 +8,13 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/frontmatter"
 )
 
 // FileDrift describes one contract file whose worktree state differs from the frozen snapshot.
@@ -107,6 +114,8 @@ func ParseBundleMarkdown(text string) (Bundle, error) {
 }
 
 func driftScanBundleHeaders(rest string) []driftMarkdownHeader {
+	// Bundle.Markdown frames opaque file bytes. A file's Markdown blocks can
+	// extend past its body, so candidate boundaries are verified by checksum.
 	var headers []driftMarkdownHeader
 	pos := 0
 	for pos < len(rest) {
@@ -337,18 +346,12 @@ func addedSummary(filePath, got string) []string {
 
 func markdownHeadings(text string) []string {
 	var headings []string
-	var fence fenceTracker
-	norm := strings.ReplaceAll(text, "\r\n", "\n")
-	for line := range strings.SplitSeq(norm, "\n") {
-		if isIndentedMarkdownLine(line) {
-			continue
-		}
-		s := strings.TrimSpace(line)
-		if fence.step(s) {
-			continue
-		}
-		if strings.HasPrefix(s, "### Requirement:") || strings.HasPrefix(s, "### Invariant:") || strings.HasPrefix(s, "#### Scenario:") || strings.HasPrefix(s, "# ") {
-			headings = appendUnique(headings, s)
+	for _, h := range parseContractMarkdown(text).headings {
+		switch {
+		case h.Level == 1 && h.Text != "",
+			h.Level == 3 && (strings.HasPrefix(h.Text, "Requirement:") || strings.HasPrefix(h.Text, "Invariant:")),
+			h.Level == 4 && strings.HasPrefix(h.Text, "Scenario:"):
+			headings = appendUnique(headings, h.label())
 		}
 	}
 	return headings
@@ -368,32 +371,106 @@ func trackHeadings(lines []string, isMarkdown bool) []string {
 	if !isMarkdown {
 		return out
 	}
-	var fence fenceTracker
-	cur := ""
-	for i, line := range lines {
-		if isIndentedMarkdownLine(line) {
-			out[i] = cur
+	start, label := 0, ""
+	for _, h := range parseContractMarkdown(strings.Join(lines, "\n")).headings {
+		if h.Text == "" || (h.Level > 3 && !(h.Level == 4 && strings.HasPrefix(h.Text, "Scenario:"))) {
 			continue
 		}
-		s := strings.TrimSpace(line)
-		if fence.step(s) {
-			out[i] = cur
-			continue
+		for i := start; i < h.Line; i++ {
+			out[i] = label
 		}
-		switch {
-		case strings.HasPrefix(s, "# "),
-			strings.HasPrefix(s, "## "),
-			strings.HasPrefix(s, "### "),
-			strings.HasPrefix(s, "#### Scenario:"):
-			cur = s
-		}
-		out[i] = cur
+		start, label = h.Line, h.label()
+	}
+	for i := start; i < len(out); i++ {
+		out[i] = label
 	}
 	return out
 }
 
-func isIndentedMarkdownLine(line string) bool {
-	return leadingIndentColumns(line) >= 4
+type contractHeading struct {
+	markdownHeadingAST
+	end        int
+	firstBlock bool
+}
+
+func (h contractHeading) label() string {
+	return strings.Repeat("#", h.Level) + " " + h.Text
+}
+
+type contractMarkdown struct {
+	lines         []string
+	headings      []contractHeading
+	frontmatter   string
+	yaml          string
+	unclosedFence bool
+}
+
+func (doc contractMarkdown) bodyLine() int {
+	if doc.frontmatter == "" {
+		return 0
+	}
+	return strings.Count(doc.frontmatter, "\n") + 1
+}
+
+var contractFrontmatterParser = goldmark.New(
+	goldmark.WithParserOptions(parser.WithBlockParsers(
+		util.Prioritized(trackedBlockParser{BlockParser: parser.NewATXHeadingParser(), openAttr: attrHeadingLine}, 599),
+		util.Prioritized(trackedBlockParser{BlockParser: parser.NewFencedCodeBlockParser(), openAttr: attrFenceOpen, closeAttr: attrFenceClose}, 699),
+	)),
+	goldmark.WithExtensions(&frontmatter.Extender{Formats: []frontmatter.Format{{
+		Name:  "YAML",
+		Delim: '-',
+		Unmarshal: func(raw []byte, dst any) error {
+			*dst.(*string) = string(raw)
+			return nil
+		},
+	}}}),
+).Parser()
+
+func parseContractMarkdown(body string) contractMarkdown {
+	body = strings.TrimSuffix(strings.ReplaceAll(body, "\r\n", "\n"), "\r")
+	res := contractMarkdown{lines: strings.Split(body, "\n")}
+	starts := make([]int, len(res.lines))
+	for i := 1; i < len(starts); i++ {
+		starts[i] = starts[i-1] + len(res.lines[i-1]) + 1
+	}
+	src := []byte(body)
+	root := res.parseAST(body, src)
+	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
+		switch n := node.(type) {
+		case *ast.Heading:
+			h := buildHeadingAST(src, starts, n)
+			end := h.Line + 1
+			if _, atx := n.Attribute(attrHeadingLine); !atx && n.Lines().Len() > 0 {
+				// For Setext headings Lines contains the title but omits the underline.
+				end = lineIndexAtOffset(starts, n.Lines().At(n.Lines().Len()-1).Start) + 2
+			}
+			res.headings = append(res.headings, contractHeading{h, end, node == root.FirstChild()})
+		case *ast.FencedCodeBlock:
+			_, closed := n.Attribute(attrFenceClose)
+			res.unclosedFence = res.unclosedFence || !closed
+		}
+	}
+	return res
+}
+
+func (doc *contractMarkdown) parseAST(body string, src []byte) ast.Node {
+	const delimiter = "---"
+	if strings.HasPrefix(body, delimiter+"\n") {
+		ctx := parser.NewContext()
+		root := contractFrontmatterParser.Parse(text.NewReader(src), parser.WithContext(ctx))
+		var raw string
+		if meta := frontmatter.Get(ctx); meta != nil && meta.Decode(&raw) == nil {
+			end := len(delimiter) + 1 + len(raw)
+			// Goldmark also returns metadata at EOF for an unclosed block.
+			if end <= len(body) && (body[end:] == delimiter || strings.HasPrefix(body[end:], delimiter+"\n")) {
+				doc.frontmatter = body[:end+len(delimiter)]
+				doc.yaml = raw
+				return root
+			}
+		}
+	}
+	return markdownASTParser.Parse(text.NewReader(src))
 }
 
 func truncateRunes(s string, limit int) string {
