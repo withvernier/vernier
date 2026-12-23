@@ -8,7 +8,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -149,11 +150,11 @@ func Extract(ctx context.Context, relPath string, data []byte, opts ExtractOptio
 	case ".md":
 		return extractMarkdown(stem, string(data)), nil
 	case ".yaml", ".yml":
-		return extractLineHeadings(stem, string(data), matchTopYAMLKey), nil
+		return extractYAML(stem, string(data)), nil
 	case ".json":
 		return extractJSON(stem, data), nil
 	case ".sql":
-		return extractLineHeadings(stem, string(data), matchSQLHeading), nil
+		return extractSQL(stem, string(data)), nil
 	case ".puml":
 		return extractPlantUML(stem, string(data)), nil
 	case ".xsd", ".xml":
@@ -210,11 +211,9 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 	}
 	var sb strings.Builder
 	sb.WriteString("# " + stem + "\n")
-	pageNum := 0
-	for _, page := range strings.Split(normalizeText(rawText), "\f") {
+	for i, page := range strings.Split(normalizeText(rawText), "\f") {
 		if trimmed := strings.TrimSpace(page); trimmed != "" {
-			pageNum++
-			sb.WriteString(fmt.Sprintf("\n## Page %d\n\n%s\n", pageNum, trimmed))
+			sb.WriteString(fmt.Sprintf("\n## Page %d\n\n%s\n", i+1, trimmed))
 		}
 	}
 	return finalizeDoc(stem, sb.String()), nil
@@ -233,44 +232,150 @@ func extractMarkdown(stem, raw string) *ExtractedDoc {
 	return &ExtractedDoc{Title: title, Markdown: md, Sections: sections, TOC: toc}
 }
 
-var (
-	reTopYAMLKey  = regexp.MustCompile(`^([A-Za-z0-9_.-]+):(?:\s|$)`)
-	reSQLHeading  = regexp.MustCompile(`(?i)^(?:--\s*name:\s*(\S+)|create\s+(?:or\s+replace\s+)?(?:table|view|index|function|type|trigger)\s+(?:if\s+not\s+exists\s+)?([^\s(]+))`)
-	reHTMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
-	reHTMLDrop    = regexp.MustCompile(`(?is)<(script|style|noscript)[^>]*>.*?</(script|style|noscript)>`)
-	reHTMLHeading = regexp.MustCompile(`(?is)<h([1-6])[^>]*>(.*?)</h[1-6]>`)
-	reHTMLBlock   = regexp.MustCompile(`(?i)</?(?:p|div|section|article|br|tr|li|ul|ol|header|footer|main)[^>]*>`)
-	reHTMLTag     = regexp.MustCompile(`(?s)<[^>]+>`)
-	reMultiBlank  = regexp.MustCompile(`\n{3,}`)
-)
+var reTopYAMLKey = regexp.MustCompile(`^([\p{L}\p{M}\p{N}_.-]+):(?:\s|$)`)
 
-func matchTopYAMLKey(line string) string {
-	if m := reTopYAMLKey.FindStringSubmatch(line); len(m) == 2 {
-		return m[1]
-	}
-	return ""
+func extractYAML(stem, raw string) *ExtractedDoc {
+	text := normalizeText(raw)
+	lines := strings.Split(text, "\n")
+	return buildFencedSectionsDoc(stem, "yaml", lines, yamlTopKeyHeadings(text, lines))
 }
 
-func matchSQLHeading(line string) string {
-	if m := reSQLHeading.FindStringSubmatch(strings.TrimSpace(line)); len(m) == 3 {
-		if m[1] != "" {
-			return m[1]
+func yamlTopKeyHeadings(text string, lines []string) map[int]string {
+	headings := make(map[int]string)
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return headings
 		}
-		return m[2]
+		if err != nil {
+			return yamlLineFallbackHeadings(lines)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			continue
+		}
+		mapping := doc.Content[0]
+		for i := 0; i+1 < len(mapping.Content); i += 2 {
+			keyNode := mapping.Content[i]
+			lineIdx := keyNode.Line - 1
+			if keyNode.Kind != yaml.ScalarNode || lineIdx < 0 || lineIdx >= len(lines) {
+				continue
+			}
+			if _, exists := headings[lineIdx]; exists {
+				continue
+			}
+			if h := collapseSpaces(keyNode.Value); h != "" {
+				headings[lineIdx] = h
+			}
+		}
 	}
-	return ""
 }
 
-func extractLineHeadings(stem, raw string, headingFn func(string) string) *ExtractedDoc {
+func yamlLineFallbackHeadings(lines []string) map[int]string {
+	headings := make(map[int]string)
+	for i, line := range lines {
+		if m := reTopYAMLKey.FindStringSubmatch(line); len(m) == 2 {
+			headings[i] = m[1]
+		}
+	}
+	return headings
+}
+
+func buildFencedSectionsDoc(stem, lang string, lines []string, headings map[int]string) *ExtractedDoc {
 	var sb strings.Builder
-	sb.WriteString("# " + stem + "\n\n")
-	for _, line := range strings.Split(normalizeText(raw), "\n") {
-		if h := headingFn(line); h != "" {
-			sb.WriteString("\n## " + h + "\n\n")
-		}
-		sb.WriteString(line + "\n")
+	sb.WriteString("# " + stem + "\n")
+	var buf []string
+	flush := func() {
+		writeFencedLines(&sb, lang, buf)
+		buf = buf[:0]
 	}
+	for i, line := range lines {
+		if h := headings[i]; h != "" {
+			flush()
+			sb.WriteString("\n## " + h + "\n")
+		}
+		buf = append(buf, line)
+	}
+	flush()
 	return finalizeDoc(stem, sb.String())
+}
+
+func writeFencedLines(sb *strings.Builder, lang string, lines []string) {
+	lines = trimBlankEdges(lines)
+	if len(lines) == 0 {
+		return
+	}
+	fence := initialFenceChar(lines)
+	start := 0
+	for i, line := range lines {
+		if lineFenceChar(line) == fence {
+			writeSingleFence(sb, fence, lang, lines[start:i])
+			fence = flipFenceChar(fence)
+			start = i
+		}
+	}
+	writeSingleFence(sb, fence, lang, lines[start:])
+}
+
+func writeSingleFence(sb *strings.Builder, fence byte, lang string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	marker := strings.Repeat(string(fence), 3)
+	sb.WriteString("\n" + marker + lang + "\n" + strings.Join(lines, "\n") + "\n" + marker + "\n")
+}
+
+func initialFenceChar(lines []string) byte {
+	var first byte
+	hasTick, hasTilde := false, false
+	for _, line := range lines {
+		c := lineFenceChar(line)
+		if c == 0 {
+			continue
+		}
+		if first == 0 {
+			first = c
+		}
+		hasTick = hasTick || c == '`'
+		hasTilde = hasTilde || c == '~'
+	}
+	if !hasTick {
+		return '`'
+	}
+	if !hasTilde {
+		return '~'
+	}
+	return flipFenceChar(first)
+}
+
+func lineFenceChar(line string) byte {
+	t := strings.TrimSpace(line)
+	if strings.HasPrefix(t, "```") {
+		return '`'
+	}
+	if strings.HasPrefix(t, "~~~") {
+		return '~'
+	}
+	return 0
+}
+
+func flipFenceChar(c byte) byte {
+	if c == '`' {
+		return '~'
+	}
+	return '`'
+}
+
+func trimBlankEdges(lines []string) []string {
+	start, end := 0, len(lines)
+	for start < end && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	return lines[start:end]
 }
 
 func extractJSON(stem string, data []byte) *ExtractedDoc {
@@ -303,13 +408,17 @@ func extractJSONTopKeys(data []byte) []string {
 		return nil
 	}
 	var keys []string
+	seen := make(map[string]struct{})
 	for dec.More() {
 		kTok, err := dec.Token()
 		if err != nil {
 			break
 		}
 		if key, ok := kTok.(string); ok {
-			keys = append(keys, key)
+			if _, dup := seen[key]; !dup {
+				seen[key] = struct{}{}
+				keys = append(keys, key)
+			}
 		}
 		var skip json.RawMessage
 		if dec.Decode(&skip) != nil {
@@ -415,30 +524,6 @@ func extractCSV(stem, raw string) *ExtractedDoc {
 	sb.WriteString("# " + stem + "\n\n")
 	writeMarkdownTable(&sb, rows)
 	return finalizeDoc(stem, sb.String())
-}
-
-func extractHTML(stem, raw string) *ExtractedDoc {
-	s := reHTMLDrop.ReplaceAllString(reHTMLComment.ReplaceAllString(normalizeText(raw), ""), "")
-	s = reHTMLHeading.ReplaceAllStringFunc(s, func(match string) string {
-		sub := reHTMLHeading.FindStringSubmatch(match)
-		if len(sub) != 3 {
-			return match
-		}
-		if inner := strings.TrimSpace(html.UnescapeString(reHTMLTag.ReplaceAllString(sub[2], ""))); inner != "" {
-			return "\n\n" + strings.Repeat("#", int(sub[1][0]-'0')) + " " + inner + "\n\n"
-		}
-		return "\n"
-	})
-	s = html.UnescapeString(reHTMLTag.ReplaceAllString(reHTMLBlock.ReplaceAllString(s, "\n"), " "))
-	lines := strings.Split(s, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
-	}
-	md := strings.TrimSpace(reMultiBlank.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
-	if !strings.HasPrefix(md, "#") {
-		md = "# " + stem + "\n\n" + md
-	}
-	return extractMarkdown(stem, md)
 }
 
 func finalizeDoc(title, markdown string) *ExtractedDoc {
