@@ -3,8 +3,10 @@ package coord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
@@ -77,6 +79,9 @@ func (c Dispatcher) SyncCompatible(
 	changed := false
 	project := c.projectKey()
 	for _, part := range compatible {
+		if ctx.Err() != nil {
+			break
+		}
 		partRepo := strings.TrimSpace(part.Repo)
 		if partRepo == "" || (project != "" && partRepo != project) {
 			continue
@@ -110,6 +115,9 @@ func (c Dispatcher) SyncCompatible(
 		if runningCount >= settings.MaxParallel || waveBudgetExhausted(waveUsed, settings.WaveBudget) {
 			continue
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		approved, err := q.CoordinatorApproveDispatch(ctx, dbgen.CoordinatorApproveDispatchParams{
 			ID: row.ID, ProfileID: profileID, Holder: Holder(profileID, part.Task, part.Part),
 		})
@@ -118,6 +126,7 @@ func (c Dispatcher) SyncCompatible(
 		}
 		upd, err := q.CoordinatorIncrementWaveUsed(ctx)
 		if err != nil {
+			c.finishPreLaunchFailure(ctx, q, sup, approved, profile, err.Error())
 			return changed, err
 		}
 		waveUsed = upd.WaveUsed
@@ -161,24 +170,33 @@ func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Pa
 }
 
 func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, sup Supervisor, row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, hasProfile bool) bool {
-	var errMsg string
+	var launchErr error
 	switch {
 	case sup == nil:
-		errMsg = "супервизор координатора не подключён"
+		launchErr = errors.New("супервизор координатора не подключён")
 	case !hasProfile:
-		errMsg = "не найден доступный профиль CLI-агента"
+		launchErr = errors.New("не найден доступный профиль CLI-агента")
 	default:
-		if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.reportErr), profile); err != nil {
-			errMsg = err.Error()
-		}
+		launchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		launchErr = sup.StartDispatch(launchCtx, MapDispatchRow(row, c.reportErr), profile)
+		cancel()
 	}
-	if errMsg != "" {
-		_, finishErr := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
-		c.reportErr(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), finishErr)
-		c.recordPreLaunchFailure(ctx, q, sup, row, profile, errMsg)
+	if launchErr != nil {
+		c.finishPreLaunchFailure(ctx, q, sup, row, profile, launchErr.Error())
 		return false
 	}
 	return true
+}
+
+func (c Dispatcher) finishPreLaunchFailure(
+	ctx context.Context, q *dbgen.Queries, sup Supervisor,
+	row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, errMsg string,
+) {
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := q.CoordinatorFinishDispatch(finishCtx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
+	c.reportErr(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), err)
+	c.recordPreLaunchFailure(finishCtx, q, sup, row, profile, errMsg)
 }
 
 func (c Dispatcher) recordPreLaunchFailure(
