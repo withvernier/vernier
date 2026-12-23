@@ -16,7 +16,7 @@
   "cli.help.desk": "用法:\n  vrn desk start [vrn-desk flags]\n  vrn desk stop [--port N]\n  vrn desk restart [vrn-desk flags]\n  vrn desk status\n\n管理本地 vrn-desk 服务器。\n\n子命令:\n  start (serve)  在指定端口启动本地 vrn-desk（--port / VRN_PORT）\n  stop           停止指定端口上的 vrn-desk\n  restart        重启 vrn-desk（支持 --ui-dir 及所有 vrn-desk 参数）并等待就绪\n  status         检查 vrn-desk 可用性与当前修订号（/api/revision）",
   "cli.help.doctor": "用法:\n  vrn doctor [--brownfield]\n\n检查环境状态、agy/codex 钩子、vrn.rules、OpenSpec 与本地 vrn-desk。\n\n选项:\n  --brownfield  检查现有仓库的存量迁移就绪度",
   "cli.help.i18n": "用法:\n  vrn i18n [--json]\n\n显示当前 CLI 语言环境、环境变量解析结果（VRN_LANG/LC_ALL/LC_MESSAGES/LANG）、支持的语言及词条数量。\n\n选项:\n  --json    以 JSON 格式输出结果",
-  "cli.help.init": "用法:\n  vrn init [--dry-run] [--force]\n\n在当前 Git 仓库中初始化 OpenSpec（openspec/）与 agy/codex 生命周期钩子。\n\n选项:\n  --dry-run    仅显示变更计划而不写入文件\n  --force      覆盖现有模板文件",
+  "cli.help.init": "用法:\n  vrn init [--dry-run]\n\n在当前 Git 仓库中初始化 OpenSpec（openspec/）与 agy/codex 生命周期钩子。\n\n选项:\n  --dry-run    仅显示变更计划而不写入文件",
   "cli.help.worktree": "用法:\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\n审计并安全清理闲置的 Git worktree。\n\n子命令:\n  audit     列出所有 worktree 及过期工作树而不删除\n  prune     安全删除过期 worktree（支持 --dry-run）",
   "cli.i18n.catalog_keys": "词条总数: {count}",
   "cli.i18n.current_locale": "当前语言环境: {locale}",

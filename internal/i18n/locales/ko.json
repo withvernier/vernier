@@ -16,7 +16,7 @@
   "cli.help.desk": "사용법:\n  vrn desk start [vrn-desk flags]\n  vrn desk stop [--port N]\n  vrn desk restart [vrn-desk flags]\n  vrn desk status\n\n로컬 vrn-desk 서버를 관리합니다.\n\n하위 명령:\n  start (serve)  지정 포트에서 로컬 vrn-desk 시작 (--port / VRN_PORT)\n  stop           지정 포트에서 실행 중인 vrn-desk 중지\n  restart        vrn-desk 재시작 (--ui-dir 및 모든 플래그 지원) 후 준비 대기\n  status         vrn-desk 상태 및 현재 리비전 (/api/revision) 확인",
   "cli.help.doctor": "사용법:\n  vrn doctor [--brownfield]\n\n환경 상태, agy/codex 훅, vrn.rules, OpenSpec 및 로컬 vrn-desk를 점검합니다.\n\n플래그:\n  --brownfield  기존 저장소의 브라운필드 준비 상태 점검",
   "cli.help.i18n": "사용법:\n  vrn i18n [--json]\n\n활성 CLI 로캘, 환경 변수 해석 결과(VRN_LANG/LC_ALL/LC_MESSAGES/LANG), 지원 로캘 및 카탈로그 키 수를 표시합니다.\n\n플래그:\n  --json    JSON 형식으로 출력",
-  "cli.help.init": "사용법:\n  vrn init [--dry-run] [--force]\n\n현재 Git 저장소에 OpenSpec(openspec/) 및 agy/codex 수명 주기 훅을 초기화합니다.\n\n플래그:\n  --dry-run    파일을 쓰지 않고 변경 계획만 표시\n  --force      기존 템플릿 파일 덮어쓰기",
+  "cli.help.init": "사용법:\n  vrn init [--dry-run]\n\n현재 Git 저장소에 OpenSpec(openspec/) 및 agy/codex 수명 주기 훅을 초기화합니다.\n\n플래그:\n  --dry-run    파일을 쓰지 않고 변경 계획만 표시",
   "cli.help.worktree": "사용법:\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\n비활성 Git worktree를 감사하고 안전하게 정리합니다.\n\n하위 명령:\n  audit     삭제 없이 모든 worktree와 오래된 작업 트리 목록 표시\n  prune     안전한 오래된 worktree 삭제 (--dry-run 지원)",
   "cli.i18n.catalog_keys": "카탈로그 키 수: {count}",
   "cli.i18n.current_locale": "활성 로캘: {locale}",
