@@ -22,27 +22,16 @@ type Suite struct {
 	SkippedByPaths      []string
 }
 
-func validSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range s {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
+func validSHA(raw string) bool { return deskkit.IsCommitSHA(raw) }
 
 func resolveDiffCommand(targetHead string, isBatch bool) (string, error) {
 	if isBatch {
-		if !validSHA(targetHead) {
+		if !deskkit.IsCommitSHA(targetHead) {
 			return "", deskkit.Problem("Некорректный SHA целевой ветки для пакетной проверки.")
 		}
 		return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --", nil
 	}
-	if validSHA(targetHead) {
+	if deskkit.IsCommitSHA(targetHead) {
 		return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --", nil
 	}
 	return "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check HEAD^1 HEAD --", nil
@@ -54,9 +43,9 @@ func resolvePlanDiffEndpoints(ctx context.Context, repo gitcheck.Repository, p g
 		tip = strings.TrimSpace(p.SHA)
 	}
 	base = strings.TrimSpace(p.TargetHead)
-	if strings.TrimSpace(repo.Path) != "" && validSHA(base) && validSHA(tip) {
+	if strings.TrimSpace(repo.Path) != "" && deskkit.IsCommitSHA(base) && deskkit.IsCommitSHA(tip) {
 		if mbRaw, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", base, tip); err == nil {
-			if mb := strings.TrimSpace(mbRaw); validSHA(mb) {
+			if mb := strings.TrimSpace(mbRaw); deskkit.IsCommitSHA(mb) {
 				base = mb
 			}
 		}

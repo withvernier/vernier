@@ -429,32 +429,25 @@ func (r Engine) CheckIntegrationWithTransform(
 	if err != nil {
 		return zero, err
 	}
-	if transform != nil {
-		nextTree, err := transform(ctx, p.TargetHead, p.SHA, tree)
-		if err != nil {
-			return zero, err
-		}
-		nextTree = strings.TrimSpace(nextTree)
-		if nextTree != tree {
-			if err := r.VerifyTreeOID(ctx, nextTree); err != nil {
-				return zero, err
-			}
-			tree = nextTree
-		}
+	return r.checkIntegrationTree(ctx, p, tree, checks, transform, run)
+}
+
+func (r Engine) checkIntegrationTree(
+	ctx context.Context,
+	p Integration,
+	tree, checks string,
+	transform TreeTransform,
+	run IntegrationCheck,
+) (VerifiedIntegration, error) {
+	createCommit := func(tree string) (string, error) {
+		return r.createMergeCommit(ctx, tree, p)
 	}
-	commit, err := r.createMergeCommit(ctx, tree, p)
+	commit, tree, err := r.checkMergeTree(
+		ctx, p.TargetHead, p.SHA, tree, "", checks,
+		transform, createCommit, run, "нет подтверждения обязательных проверок итогового дерева",
+	)
 	if err != nil {
-		return zero, err
-	}
-	proof, err := run(ctx, commit)
-	if err != nil {
-		return zero, err
-	}
-	if err = ctx.Err(); err != nil {
-		return zero, err
-	}
-	if !proof.Passed || proof.Tree != tree || proof.Checks != checks {
-		return zero, errors.New("нет подтверждения обязательных проверок итогового дерева")
+		return VerifiedIntegration{}, err
 	}
 	return VerifiedIntegration{
 		repo:       r,

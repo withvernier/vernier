@@ -106,41 +106,25 @@ func (r Engine) CheckBatchIntegrationWithOptions(
 			updateCheckout = true
 		}
 	}
-	commit := compat.CombinedCommit
-	tree := compat.CombinedTreeOID
-	if opts.Transform != nil {
-		nextTree, err := opts.Transform(ctx, targetHead, commit, tree)
+	createCommit := func(tree string) (string, error) {
+		lastPlan := compat.Compatible[len(compat.Compatible)-1]
+		commit, err := r.createBatchTempCommit(ctx, tree, lastParent1, lastParent2, batchMergeMessage(lastPlan, r.Branch))
 		if err != nil {
-			return zero, compat, err
+			return "", err
 		}
-		nextTree = strings.TrimSpace(nextTree)
-		if nextTree != tree {
-			if err := r.VerifyTreeOID(ctx, nextTree); err != nil {
-				return zero, compat, err
-			}
-			lastPlan := compat.Compatible[len(compat.Compatible)-1]
-			newCommit, err := r.createBatchTempCommit(ctx, nextTree, lastParent1, lastParent2, batchMergeMessage(lastPlan, r.Branch))
-			if err != nil {
-				return zero, compat, err
-			}
-			tree = nextTree
-			commit = newCommit
-			compat.CombinedTreeOID = tree
-			compat.CombinedCommit = commit
-			if len(compat.AppliedCommits) > 0 {
-				compat.AppliedCommits[len(compat.AppliedCommits)-1] = commit
-			}
+		compat.CombinedTreeOID = tree
+		compat.CombinedCommit = commit
+		if len(compat.AppliedCommits) > 0 {
+			compat.AppliedCommits[len(compat.AppliedCommits)-1] = commit
 		}
+		return commit, nil
 	}
-	proof, err := run(ctx, commit)
+	commit, tree, err := r.checkMergeTree(
+		ctx, targetHead, compat.CombinedCommit, compat.CombinedTreeOID, compat.CombinedCommit, checks,
+		opts.Transform, createCommit, run, "нет подтверждения обязательных проверок пакетного дерева",
+	)
 	if err != nil {
 		return zero, compat, err
-	}
-	if err = ctx.Err(); err != nil {
-		return zero, compat, err
-	}
-	if !proof.Passed || proof.Tree != tree || proof.Checks != checks {
-		return zero, compat, errors.New("нет подтверждения обязательных проверок пакетного дерева")
 	}
 	return VerifiedBatchIntegration{
 		repo:           r,
@@ -152,6 +136,49 @@ func (r Engine) CheckBatchIntegrationWithOptions(
 		appliedCommits: slices.Clone(compat.AppliedCommits),
 		updateCheckout: updateCheckout,
 	}, compat, nil
+}
+
+// checkMergeTree reuses an existing commit only when the tree stays unchanged.
+func (r Engine) checkMergeTree(
+	ctx context.Context,
+	targetHead, sourceSHA, tree, commit, checks string,
+	transform TreeTransform,
+	createCommit func(tree string) (string, error),
+	run IntegrationCheck,
+	missingProofMessage string,
+) (string, string, error) {
+	if transform != nil {
+		nextTree, err := transform(ctx, targetHead, sourceSHA, tree)
+		if err != nil {
+			return "", "", err
+		}
+		nextTree = strings.TrimSpace(nextTree)
+		if nextTree != tree {
+			if err := r.VerifyTreeOID(ctx, nextTree); err != nil {
+				return "", "", err
+			}
+			tree = nextTree
+			commit = ""
+		}
+	}
+	if commit == "" {
+		var err error
+		commit, err = createCommit(tree)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	proof, err := run(ctx, commit)
+	if err != nil {
+		return "", "", err
+	}
+	if err = ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if !proof.Passed || proof.Tree != tree || proof.Checks != checks {
+		return "", "", errors.New(missingProofMessage)
+	}
+	return commit, tree, nil
 }
 
 func (r Engine) resolveBatchCompatibilityForApply(
@@ -292,41 +319,7 @@ func (r Engine) CheckFastForwardWithTransform(
 	if err != nil {
 		return zero, err
 	}
-	nextTree, err := transform(ctx, p.TargetHead, p.SHA, tree)
-	if err != nil {
-		return zero, err
-	}
-	nextTree = strings.TrimSpace(nextTree)
-	if nextTree != tree {
-		if err := r.VerifyTreeOID(ctx, nextTree); err != nil {
-			return zero, err
-		}
-		tree = nextTree
-	}
-	commit, err := r.createMergeCommit(ctx, tree, p)
-	if err != nil {
-		return zero, err
-	}
-	proof, err := run(ctx, commit)
-	if err != nil {
-		return zero, err
-	}
-	if err = ctx.Err(); err != nil {
-		return zero, err
-	}
-	if !proof.Passed || proof.Tree != tree || proof.Checks != checks {
-		return zero, errors.New("нет подтверждения обязательных проверок итогового дерева")
-	}
-	return VerifiedIntegration{
-		repo:       r,
-		source:     p.Source,
-		targetHead: p.TargetHead,
-		sha:        p.SHA,
-		checkout:   p.UpdateCheckout,
-		commit:     commit,
-		tree:       tree,
-		checks:     checks,
-	}, nil
+	return r.checkIntegrationTree(ctx, p, tree, checks, transform, run)
 }
 
 // Plans returns a copy of the verified plans bound to this batch token.

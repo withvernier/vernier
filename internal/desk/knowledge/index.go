@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
@@ -51,27 +52,14 @@ func indexDocuments(ctx context.Context, repo gitcheck.Repository, sha, partial 
 		issues = append(issues, SearchIssue{
 			Code: "local_index_skipped_docs",
 			Message: fmt.Sprintf("%s %d %s (не-UTF-8 или превышен лимит размера).",
-				pluralRu(skipped, "Пропущен", "Пропущено", "Пропущено"),
+				deskkit.PluralRu(skipped, "Пропущен", "Пропущено", "Пропущено"),
 				skipped,
-				pluralRu(skipped, "локальный документ", "локальных документа", "локальных документов")),
+				deskkit.PluralRu(skipped, "локальный документ", "локальных документа", "локальных документов")),
 		})
 	}
 	return files, issues, nil
 }
 
 func pluralRu(n int, one, few, many string) string {
-	if n < 0 {
-		n = -n
-	}
-	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
-		return many
-	}
-	switch n % 10 {
-	case 1:
-		return one
-	case 2, 3, 4:
-		return few
-	default:
-		return many
-	}
+	return deskkit.PluralRu(n, one, few, many)
 }
