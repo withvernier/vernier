@@ -21,7 +21,7 @@ import {
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
 import { invalidateDeskState } from "./sse";
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
-import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
+import type { DataMode, DeskInboxItem, DeskTaskItem, RawDeskData } from "./types";
 
 export { resolveMergeTaskKeys } from "./commands";
 export {
@@ -123,7 +123,24 @@ function useQuestionAnswer({ liveReady, rev, postActionMutation, invalidateAll, 
   }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
 }
 
-function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
+export function resolveReplyTaskId(
+  snapshot: StateSnapshot | undefined,
+  replyToId: number,
+  fallbackTaskId?: string,
+): string {
+  if (replyToId > 0) {
+    const raw = (snapshot?.data ?? {}) as RawDeskData;
+    const letters = Array.isArray(raw.letters) ? raw.letters : [];
+    const targetLetter = letters.find((letter) => letter.id === replyToId);
+    if (targetLetter) {
+      return targetLetter.task?.trim() ?? "";
+    }
+    return "";
+  }
+  return fallbackTaskId?.trim() ?? "";
+}
+
+function useThreadReplies({ liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
   const sendReply = React.useCallback(async (item: DeskInboxItem, text: string, targetLetterId?: number) => {
     if (!liveReady) {
       setDemoItems((prev) => appendDemoThreadReply(prev, (x) => x.id === item.id, item.title, text, targetLetterId));
@@ -131,10 +148,16 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       return;
     }
     try {
+      const replyToId = targetLetterId ?? item.liveRef?.letterId ?? 0;
       const res = await postActionMutation.mutateAsync({
         data: makeCommand({
-          Action: "receive", ID: targetLetterId ?? item.liveRef?.letterId ?? 0,
-          Task: item.liveRef?.taskId ?? "", Title: item.title.slice(0, 155), Body: text, Sender: resolveCurrentActorSender(), Rev: rev,
+          Action: "receive",
+          ID: replyToId,
+          Task: resolveReplyTaskId(snapshot, replyToId, item.liveRef?.taskId),
+          Title: item.title.slice(0, 155),
+          Body: text,
+          Sender: resolveCurrentActorSender(),
+          Rev: rev,
         }),
       });
       invalidateState(responseRev(res));
@@ -143,7 +166,7 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       reportActionError(err, invalidateAll, "Тред обновился на сервере",
         "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ в тред");
     }
-  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+  }, [liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
 
   const sendTaskReply = React.useCallback(async (task: DeskTaskItem, text: string, targetLetterId?: number) => {
     if (!liveReady) {
@@ -152,10 +175,16 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       return;
     }
     try {
+      const replyToId = targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0;
       const res = await postActionMutation.mutateAsync({
         data: makeCommand({
-          Action: "receive", ID: targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0,
-          Task: task.id, Title: task.title.slice(0, 155), Body: text, Sender: resolveCurrentActorSender(), Rev: rev,
+          Action: "receive",
+          ID: replyToId,
+          Task: resolveReplyTaskId(snapshot, replyToId, task.id),
+          Title: task.title.slice(0, 155),
+          Body: text,
+          Sender: resolveCurrentActorSender(),
+          Rev: rev,
         }),
       });
       invalidateState(responseRev(res));
@@ -164,7 +193,7 @@ function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, i
       reportActionError(err, invalidateAll, "Задача обновилась на сервере",
         "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ");
     }
-  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+  }, [liveReady, rev, snapshot, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
   return { sendReply, sendTaskReply };
 }
 

@@ -1,5 +1,39 @@
 import type { DeskInboxItem } from "./types";
 
+function nextDemoThreadLetterId(
+  items: DeskInboxItem[],
+  targetLetterId?: number,
+): number {
+  let maxId = 0;
+  if (
+    typeof targetLetterId === "number" &&
+    Number.isFinite(targetLetterId) &&
+    targetLetterId > maxId
+  ) {
+    maxId = Math.floor(targetLetterId);
+  }
+  for (const item of items) {
+    const refLetterId = item.liveRef?.letterId;
+    if (
+      typeof refLetterId === "number" &&
+      Number.isFinite(refLetterId) &&
+      refLetterId > maxId
+    ) {
+      maxId = Math.floor(refLetterId);
+    }
+    for (const letter of item.threadLetters ?? []) {
+      if (
+        typeof letter.id === "number" &&
+        Number.isFinite(letter.id) &&
+        letter.id > maxId
+      ) {
+        maxId = Math.floor(letter.id);
+      }
+    }
+  }
+  return maxId + 1;
+}
+
 export function appendDemoThreadReply(
   items: DeskInboxItem[],
   matches: (item: DeskInboxItem) => boolean,
@@ -7,7 +41,7 @@ export function appendDemoThreadReply(
   text: string,
   targetLetterId?: number,
 ): DeskInboxItem[] {
-  const nextId = Date.now() % 100_000;
+  let nextId = nextDemoThreadLetterId(items, targetLetterId);
   return items.map((x) =>
     matches(x)
       ? {
@@ -15,7 +49,7 @@ export function appendDemoThreadReply(
           threadLetters: [
             ...(x.threadLetters ?? []),
             {
-              id: nextId,
+              id: nextId++,
               parent:
                 targetLetterId ??
                 x.threadLetters?.[x.threadLetters.length - 1]?.id ??

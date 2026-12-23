@@ -14,6 +14,25 @@ import {
 import type { StreamEntity } from "./stream-items";
 import { formatTaskKey } from "./task-prefix";
 
+function compareLetterChronology(
+  aCreatedAt: string | undefined,
+  aId: number,
+  bCreatedAt: string | undefined,
+  bId: number,
+): number {
+  const aMs = aCreatedAt ? Date.parse(aCreatedAt) : Number.NaN;
+  const bMs = bCreatedAt ? Date.parse(bCreatedAt) : Number.NaN;
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (aValid && bValid && aMs !== bMs) {
+    return aMs - bMs;
+  }
+  if (aValid !== bValid) {
+    return aValid ? -1 : 1;
+  }
+  return aId - bId;
+}
+
 function mergeTaskLetters(task: DeskTaskItem, matchedInbox: DeskInboxItem[]) {
   const letterMap = new Map<number, DeskThreadLetter>();
   for (const l of task.letters) letterMap.set(l.id, l);
@@ -37,7 +56,9 @@ function mergeTaskLetters(task: DeskTaskItem, matchedInbox: DeskInboxItem[]) {
       }
     }
   }
-  return Array.from(letterMap.values()).sort((a, b) => a.id - b.id);
+  return Array.from(letterMap.values()).sort((a, b) =>
+    compareLetterChronology(a.createdAt, a.id, b.createdAt, b.id),
+  );
 }
 
 function resolveTaskProvenance(
