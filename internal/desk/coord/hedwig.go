@@ -1,14 +1,44 @@
 package coord
 
 import (
+	"cmp"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/riskpath"
 )
+
+// RankHedwigProfiles orders eligible profile IDs for a workload. Profiles
+// with supported first-pass yield come first, ordered by yield. Ties and
+// profiles without support retain the caller's default order. This is profile
+// advice for a dispatch that has already satisfied the live policy.
+func RankHedwigProfiles(workload ReliabilityWorkload, cohorts []ReliabilityCohort, defaults []string) []string {
+	workload = workload.normalized()
+	scores := make(map[string]float64)
+	for _, c := range cohorts {
+		if c.RunnerProfile != "" && c.Workload == workload && c.FirstPassYield.RecentEquivalent >= HedwigMinRecentDecidedParts {
+			scores[c.RunnerProfile] = c.FirstPassYield.Value
+		}
+	}
+	ranked := slices.Clone(defaults)
+	slices.SortStableFunc(ranked, func(a, b string) int {
+		aScore, aSupported := scores[a]
+		bScore, bSupported := scores[b]
+		switch {
+		case aSupported && !bSupported:
+			return -1
+		case bSupported && !aSupported:
+			return 1
+		default:
+			return cmp.Compare(bScore, aScore)
+		}
+	})
+	return ranked
+}
 
 const (
 	HedwigDirectionPromote = "promote"
