@@ -190,7 +190,7 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 	case !hasProfile:
 		launchErr = errors.New("не найден доступный профиль CLI-агента")
 	default:
-		launchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		launchCtx, cancel := newDispatchLaunchContext(ctx)
 		launchErr = sup.StartDispatch(launchCtx, MapDispatchRow(row, c.reportErr), profile)
 		cancel()
 	}
@@ -199,6 +199,10 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 		return false
 	}
 	return true
+}
+
+func newDispatchLaunchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 }
 
 func (c Dispatcher) finishPreLaunchFailure(

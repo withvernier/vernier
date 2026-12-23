@@ -94,24 +94,15 @@ func (c Dispatcher) ResumeViaSupervisor(
 	ctx context.Context, q *dbgen.Queries, sup Supervisor,
 	row, prev dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, operatorNote string,
 ) bool {
-	var errMsg string
-	switch {
-	case sup == nil:
-		errMsg = "супервизор координатора не подключён"
-	default:
-		if resumer, ok := sup.(coordinatorResumeSupervisor); ok {
-			if err := resumer.ResumeDispatch(ctx, MapDispatchRow(row, c.reportErr), MapDispatchRow(prev, c.reportErr), profile, operatorNote); err != nil {
-				errMsg = err.Error()
-			}
-		} else if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.reportErr), profile); err != nil {
-			errMsg = err.Error()
-		}
+	resumer, ok := sup.(coordinatorResumeSupervisor)
+	if !ok {
+		return c.StartViaSupervisor(ctx, q, sup, row, profile, true)
 	}
-	if errMsg != "" {
-		_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
-			ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg,
-		})
-		c.recordPreLaunchFailure(ctx, q, sup, row, profile, errMsg)
+	launchCtx, cancel := newDispatchLaunchContext(ctx)
+	err := resumer.ResumeDispatch(launchCtx, MapDispatchRow(row, c.reportErr), MapDispatchRow(prev, c.reportErr), profile, operatorNote)
+	cancel()
+	if err != nil {
+		c.finishPreLaunchFailure(ctx, q, sup, row, profile, err)
 		return false
 	}
 	return true
