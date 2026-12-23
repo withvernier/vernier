@@ -1,11 +1,14 @@
 import * as React from "react";
 import { BookOpen, X } from "lucide-react";
+import { getRAGRead, type RAGReadResponse } from "@/api/desk/rag";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { InteractiveC4Map } from "@/features/desk/c4-node-sheet";
+import { RAG_AUTHORITY_META } from "@/features/desk/knowledge-rag-section";
 import type {
   EdgeKind,
   GraphNode,
@@ -14,7 +17,9 @@ import type {
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { normalizeSpecSlug, useDeskNav } from "@/lib/nav-graph";
+import { useT } from "@/lib/i18n";
 import { humanDocStatusMeta } from "./sheet-labels";
+import { SheetActions } from "./sheet-actions";
 import { useIndexedDoc } from "./use-indexed-doc";
 import {
   DocDriftForm,
@@ -300,7 +305,81 @@ export function useDocDrift(onReportDrift: DocSheetProps["onReportDrift"]) {
   };
 }
 
-export const DocSheet = React.memo(function DocSheet({
+function ragURIFromQuery(query?: string): string | undefined {
+  const normalized = query?.trim();
+  if (normalized?.startsWith("rag://")) return normalized;
+  if (!normalized || !/^\/(?:%[\da-f]{2})+$/i.test(normalized)) return;
+  try {
+    const uri = decodeURIComponent(normalized.slice(1));
+    return uri.startsWith("rag://") ? uri : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
+  Pick<DocSheetProps, "isLive" | "onFoldSheet" | "onCloseSheet"> & { uri: string }) {
+  const t = useT();
+  const [doc, setDoc] = React.useState<RAGReadResponse | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  React.useEffect(() => {
+    if (!isLive) return;
+    const request = new AbortController();
+    void getRAGRead(uri, 256 * 1024, request.signal).then(
+      (data) => { if (!request.signal.aborted) setDoc(data); },
+      (err: unknown) => { if (!request.signal.aborted) setError(err instanceof Error ? err.message : String(err)); },
+    );
+    return () => request.abort();
+  }, [uri, isLive, attempt]);
+
+  const authority = doc && (RAG_AUTHORITY_META[doc.authority] ?? RAG_AUTHORITY_META[4]);
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <BookOpen className="size-3.5 shrink-0 text-l2-fg" />
+          <Badge variant="outline" mono title={uri} className="min-w-0 overflow-hidden">
+            <span className="truncate">{uri}</span>
+          </Badge>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <SheetActions onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet} stopClosePropagation t={t} />
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        {!isLive ? <EmptyState>{t("rag.offlineNotice")}</EmptyState> : error !== null ? (
+          <div role="alert" className="space-y-2">
+            <EmptyState title={t("rag.readError")} description={error} />
+            <Button size="sm" variant="outline" onClick={() => { setError(null); retry(); }}>{t("common.retry")}</Button>
+          </div>
+        ) : doc ? (
+          <article className="mx-auto max-w-[760px] space-y-3">
+            <h2 className="break-words text-[20px] font-semibold">{doc.title || uri}</h2>
+            <div className="flex flex-wrap gap-1.5">
+              {authority && <Badge variant={authority.variant}>{authority.label}</Badge>}
+              <Badge variant={doc.trust === "trusted" ? "success" : "warning"}>{doc.trust}</Badge>
+              {doc.tainted && <Badge variant="warning">tainted</Badge>}
+            </div>
+            <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+              {doc.content || t("rag.emptyContent")}
+            </div>
+          </article>
+        ) : <EmptyState role="status">{t("common.loading")}</EmptyState>}
+      </div>
+    </div>
+  );
+}
+
+export const DocSheet = React.memo(function DocSheet(props: DocSheetProps) {
+  const uri = ragURIFromQuery(props.missingDocQuery);
+  if (uri) {
+    return <RAGDocSheet key={uri} uri={uri} isLive={props.isLive} onFoldSheet={props.onFoldSheet} onCloseSheet={props.onCloseSheet} />;
+  }
+  return <CatalogDocSheet {...props} />;
+});
+
+function CatalogDocSheet({
   doc,
   missingDocQuery,
   isLive,
@@ -415,4 +494,4 @@ export const DocSheet = React.memo(function DocSheet({
       </div>
     </div>
   );
-});
+}

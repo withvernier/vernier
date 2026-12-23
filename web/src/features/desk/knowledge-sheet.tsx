@@ -27,6 +27,7 @@ import { cn } from "@/lib/cn";
 import { type Locale, t, useLocale, useT } from "@/lib/i18n";
 import { normalizeShortcutKey } from "@/lib/keyboard";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { findKnowledgeDoc } from "@/features/desk/sliding/desk-sheets";
 import {
   filterKnowledgeDocuments,
   filterKnowledgeZones,
@@ -41,6 +42,14 @@ import {
 } from "@/features/desk/knowledge-sheet-sections";
 
 export type KnowledgeSheetTab = KnowledgeTab;
+
+function ragDocQuery(uri: string, docs: KnowledgeDoc[]): string {
+  if (uri === uri.toLowerCase() && !findKnowledgeDoc(docs, uri)) return uri;
+  // Escape every byte to avoid fuzzy catalog matches and case-insensitive sheet IDs.
+  // The leading slash keeps the query out of the catalog's keyword lookup.
+  const bytes = new TextEncoder().encode(uri);
+  return `/${Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("")}`;
+}
 
 function normalizePrimaryTab(mode?: KnowledgeSheetTab | "search"): KnowledgeTab {
   return mode && mode !== "search" ? mode : "catalog";
@@ -435,6 +444,7 @@ export function KnowledgeNavigatorSheet({
             )}
             {tab === "rag" && (
               <KnowledgeRAGSection isLive={isLive} isOverlay={isOverlay} showSearch={false}
+                onOpenDoc={(uri) => onOpenDoc(ragDocQuery(uri, docs))}
                 sourceRevision={sourceRevision} ingest={<KnowledgeIngestControls ingest={ingest} localTools={localTools} />} />
             )}
           </>

@@ -53,6 +53,26 @@ export interface RAGSourcesResponse {
   runtime?: RAGRuntimeStatus;
 }
 
+export interface RAGSourceDocument {
+  uri: string;
+  rel_path: string;
+  title: string;
+  chunk_count: number;
+  embedded_count: number;
+  byte_size: number;
+  indexed_at: string;
+  trust: RAGTrust;
+  authority: RAGAuthority;
+}
+
+export interface RAGSourceDocumentsResponse {
+  source_key: string;
+  documents: RAGSourceDocument[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface RAGCreateSourcePayload {
   source_key: string;
   title: string;
@@ -171,6 +191,17 @@ export async function postRAGModelPull(
   });
 }
 
+export function getRAGSourceDocuments(
+  sourceKey: string,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<RAGSourceDocumentsResponse> {
+  return deskFetch<RAGSourceDocumentsResponse>("/api/rag/sources", {
+    query: { documents_for: sourceKey, offset },
+    signal,
+  });
+}
+
 export async function postRAGSource(
   payload: RAGCreateSourcePayload,
 ): Promise<RAGSource> {
@@ -265,8 +296,10 @@ export async function getRAGSearch(params: {
 export async function getRAGRead(
   uri: string,
   maxBytes = 12000,
+  signal?: AbortSignal,
 ): Promise<RAGReadResponse> {
   return deskFetch<RAGReadResponse>("/api/rag/read", {
     query: { uri, max_bytes: maxBytes },
+    signal,
   });
 }

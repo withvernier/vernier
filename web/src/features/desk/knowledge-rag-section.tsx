@@ -1,11 +1,12 @@
 import * as React from "react";
-import { Check, Copy, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import {
   deleteRAGSourceByKey,
   getRAGRead,
   getRAGSearch,
+  getRAGSourceDocuments,
   getRAGSources,
   postRAGModelPull,
   postRAGReindex,
@@ -21,6 +22,7 @@ import {
   type RAGSearchHit,
   type RAGSearchResponse,
   type RAGSource,
+  type RAGSourceDocumentsResponse,
   type RAGSourcesResponse,
   type RAGTrust,
 } from "@/api/desk/rag";
@@ -61,6 +63,7 @@ export interface KnowledgeRAGSectionProps {
   showSearch?: boolean;
   sourceRevision?: number;
   ingest?: React.ReactNode;
+  onOpenDoc?: (uri: string) => void;
 }
 
 export const RAG_AUTHORITY_META: Record<
@@ -135,9 +138,56 @@ export async function copyRAGUri(uri: string): Promise<boolean> {
   }
 }
 
-function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelete }: {
+function RAGSourceDocuments({ sourceKey, onOpenDoc }: { sourceKey: string; onOpenDoc: (uri: string) => void }) {
+  const [offset, setOffset] = React.useState(0);
+  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  const [page, setPage] = React.useState<RAGSourceDocumentsResponse | null>(null);
+  const [error, setError] = React.useState(false);
+  React.useEffect(() => {
+    const request = new AbortController();
+    void getRAGSourceDocuments(sourceKey, offset, request.signal).then(
+      (data) => { if (!request.signal.aborted) setPage(data); },
+      () => { if (!request.signal.aborted) setError(true); },
+    );
+    return () => request.abort();
+  }, [sourceKey, offset, attempt]);
+
+  if (error) return (
+    <div role="alert" className="text-[12px] text-warning-fg">
+      {t("rag.loadError")} <Button size="xs" variant="outline" onClick={() => { setError(false); retry(); }}>{t("common.retry")}</Button>
+    </div>
+  );
+  if (!page) return <EmptyState role="status" size="sm">{t("common.loading")}</EmptyState>;
+  const goTo = (next: number) => { setPage(null); setOffset(next); };
+  return (
+    <div className="space-y-1 border-t border-border-subtle pt-1.5">
+      {page.documents.length === 0 ? <EmptyState size="sm">{t("rag.docsShort", { count: 0 })}</EmptyState> : (
+        <ul>{page.documents.map((doc) => (
+          <li key={doc.uri}>
+            <Button variant="ghost" onClick={() => onOpenDoc(doc.uri)} className="h-auto w-full justify-start gap-2 whitespace-normal px-1.5 py-1 text-left">
+              <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 break-all text-[12px]">
+                {doc.title || doc.rel_path}
+                {doc.title && doc.title !== doc.rel_path && <span className="block font-mono text-[11px] text-muted-foreground">{doc.rel_path}</span>}
+              </span>
+            </Button>
+          </li>
+        ))}</ul>
+      )}
+      {(page.offset > 0 || page.total > page.limit) && <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <Button size="icon-sm" variant="ghost" aria-label={t("common.back")} disabled={page.offset === 0} onClick={() => goTo(Math.max(0, page.offset - page.limit))}><ArrowLeft /></Button>
+        <span>{page.documents.length ? `${page.offset + 1}–${page.offset + page.documents.length} / ` : ""}{page.total}</span>
+        <Button size="icon-sm" variant="ghost" aria-label={t("onboarding.nextStep")} disabled={page.offset + page.limit >= page.total} onClick={() => goTo(page.offset + page.limit)}><ArrowRight /></Button>
+      </div>}
+    </div>
+  );
+}
+
+function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelete, onOpenDoc }: {
   source: RAGSource; busyKey: string | null; canManage: boolean; isRemote: boolean; onReindex: (k: string) => void; onDelete: (k: string) => void;
+  onOpenDoc?: (uri: string) => void;
 }) {
+  const [expanded, setExpanded] = React.useState(false);
   const auth = RAG_AUTHORITY_META[source.authority] ?? RAG_AUTHORITY_META[4];
   const isBusy = busyKey === source.source_key || busyKey === "__all__";
   return (
@@ -166,10 +216,13 @@ function RAGSourceRow({ source, busyKey, canManage, isRemote, onReindex, onDelet
         )}
       </div>
       <div className="flex flex-wrap items-center gap-x-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-        <span>{t("rag.docsShort", { count: source.doc_count })}</span>
+        {onOpenDoc ? <Button variant="ghost" size="xs" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          <ChevronDown className={cn("size-3", expanded && "rotate-180")} />{t("rag.docsShort", { count: source.doc_count })}
+        </Button> : <span>{t("rag.docsShort", { count: source.doc_count })}</span>}
         <span>{t("rag.chunksShort", { count: source.chunk_count })}</span>
         <span>{t("rag.vectorsShort", { count: source.embedded_count })}</span>
       </div>
+      {expanded && onOpenDoc && <RAGSourceDocuments sourceKey={source.source_key} onOpenDoc={onOpenDoc} />}
     </div>
   );
 }
@@ -450,6 +503,7 @@ export function KnowledgeRAGSection({
   showSearch = true,
   sourceRevision,
   ingest,
+  onOpenDoc,
 }: KnowledgeRAGSectionProps) {
   const tr = useT();
   const capabilities = useServerCapabilitiesSnapshot();
@@ -529,6 +583,7 @@ export function KnowledgeRAGSection({
                       busyKey={src.busyKey}
                       canManage={effectiveCanManage}
                       isRemote={effectiveIsRemote}
+                      onOpenDoc={onOpenDoc}
                       onReindex={(k) => void src.reindex(k)}
                       onDelete={(k) => void src.removeSource(k)}
                     />
