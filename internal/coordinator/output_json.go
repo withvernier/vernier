@@ -23,23 +23,58 @@ func outputText(raw string) string {
 	return text
 }
 
-// Chief accepts surrounding prose. The named block wins over a generic JSON
-// block regardless of order. Intake has its own stricter framing rules.
+// Chief accepts surrounding prose. Only a complete fence line is structural:
+// inline examples and backticks in a JSON string are part of the content.
+// Slice the original text so case folding cannot change byte offsets.
 func chiefPayload(text, tag string) (string, bool) {
-	lower := strings.ToLower(text)
-	for _, name := range []string{tag, "json"} {
-		marker := "```" + name
-		start := strings.Index(lower, marker)
-		if start < 0 {
+	var named, generic string
+	var names, fallbacks int
+	for rest := text; rest != ""; {
+		line, tail, _ := strings.Cut(rest, "\n")
+		rest = tail
+		width, info := chiefFence(line)
+		if width < 3 || strings.Contains(info, "`") {
 			continue
 		}
-		if _, rest, ok := strings.Cut(text[start+len(marker):], "\n"); ok {
-			if body, _, closed := strings.Cut(rest, "```"); closed {
-				return strings.TrimSpace(body), true
+		body, after, closed := chiefFenceBody(rest, width)
+		rest = after
+		switch {
+		case strings.EqualFold(info, tag):
+			if !closed || names > 0 {
+				return "", false
+			}
+			named, names = body, 1
+		case strings.EqualFold(info, "json"):
+			fallbacks++
+			if closed {
+				generic = body
 			}
 		}
 	}
+	if names == 1 {
+		return named, true
+	}
+	if fallbacks > 0 {
+		return generic, fallbacks == 1 && generic != ""
+	}
 	return text, strings.HasPrefix(text, "{") && strings.HasSuffix(text, "}")
+}
+
+func chiefFence(line string) (int, string) {
+	line = strings.TrimSpace(line)
+	info := strings.TrimLeft(line, "`")
+	return len(line) - len(info), strings.TrimSpace(info)
+}
+
+func chiefFenceBody(text string, width int) (body, after string, closed bool) {
+	for rest := text; rest != ""; {
+		line, tail, _ := strings.Cut(rest, "\n")
+		if n, info := chiefFence(line); n >= width && info == "" {
+			return strings.TrimSpace(text[:len(text)-len(rest)]), tail, true
+		}
+		rest = tail
+	}
+	return "", "", false
 }
 
 var errTrailingOutput = errors.New("trailing data")

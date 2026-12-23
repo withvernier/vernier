@@ -63,3 +63,52 @@ func TestOutputKeepsLargeIDsDuringRationaleNormalization(t *testing.T) {
 		t.Fatalf("actions = %+v, %v", out, err)
 	}
 }
+
+func TestOutputChiefFenceLines(t *testing.T) {
+	const payload = `{"turn_summary":"готово","action_cards":[]}`
+	const block = "```vrn-actions\n" + payload + "\n```"
+	for name, raw := range map[string]string{
+		"inline example": "Разбор ```vrn-actions перед ответом\nЛишний текст\n" + block,
+		"case and CRLF":  "İтог\r\n  ```VRN-ACTIONS  \r\n" + payload + "\r\n  ```\r\nГотово",
+		"exact language": "```vrn-actions-extra\n{}\n```\n" + block,
+		"fenced example": "````markdown\n```vrn-actions\n{}\n```\n````\n" + block,
+		"long fence":     "````vrn-actions\n" + payload + "\n````",
+		"prefer named":   "```json\n{}\n```\n" + block + "\n```json\n{}\n```",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := ParseChiefTurnOutput(raw)
+			if err != nil || out.TurnSummary != "готово" {
+				t.Fatalf("output=%+v err=%v", out, err)
+			}
+		})
+	}
+	for name, raw := range map[string]string{
+		"duplicate":          block + "\n" + block,
+		"duplicate fallback": strings.ReplaceAll(block+"\n"+block, "vrn-actions", "json"),
+		"no fallback after incomplete named block": "```json\n" + payload + "\n```\n```vrn-actions\n" + payload,
+		"other fence is not a close":               "```vrn-actions\n" + payload + "\n```go\nexample\n```",
+		"second object":                            "```vrn-actions\n" + payload + "\n{}\n```",
+		"comment":                                  "```vrn-actions\n" + payload + "\nлишний текст\n```",
+		"inline close":                             "```vrn-actions\n" + payload + "```",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseChiefTurnOutput(raw); err == nil {
+				t.Fatal("accepted ambiguous or malformed output")
+			}
+		})
+	}
+}
+
+func TestOutputChiefPreservesMarkdownInsideJSON(t *testing.T) {
+	const summary = "Пояснение ```vrn-actions и ```json, а также ```."
+	payload, err := json.Marshal(map[string]any{"turn_summary": summary, "action_cards": []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{string(payload), "```vrn-actions\n" + string(payload) + "\n```"} {
+		out, err := ParseChiefTurnOutput(raw)
+		if err != nil || out.TurnSummary != summary {
+			t.Fatalf("output=%+v err=%v", out, err)
+		}
+	}
+}
