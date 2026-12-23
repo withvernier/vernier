@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/onboarding"
 	"vernier/internal/gitcheck"
 )
@@ -399,13 +400,24 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 	}
 }
 
+func prepareOnboardingProject(t *testing.T, h http.Handler, app *App) onboarding.OnboardingPrepareProjectResponse {
+	t.Helper()
+	rec := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/prepare-project", `{}`, "operator")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prepare-project HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var got onboarding.OnboardingPrepareProjectResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 
-	home := t.TempDir()
-	t.Setenv("HOME", home)
 	repo := initOnboardingTestGitRepo(t)
 	root := newTempDeskDir(t, "vrn-onboard-")
 	app, err := OpenProject(t.Context(), root, repo, "main")
@@ -414,6 +426,9 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	}
 	defer app.Close()
 
+	// Let the PostgreSQL fixture build its test binary with the normal Go caches.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	rt := &app.onboardingProbes
 	rt.HomeDir = func() (string, error) { return home, nil }
 	rt.LookPath = func(name string) (string, error) {
@@ -426,14 +441,7 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	h := app.Handler(testHost)
 
 	// 1. First prepare-project creates a structured 3-part task.
-	rec1 := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/prepare-project", `{}`, "operator")
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("first prepare-project HTTP %d: %s", rec1.Code, rec1.Body.String())
-	}
-	var p1 onboarding.OnboardingPrepareProjectResponse
-	if err := json.Unmarshal(rec1.Body.Bytes(), &p1); err != nil {
-		t.Fatalf("decode p1: %v", err)
-	}
+	p1 := prepareOnboardingProject(t, h, app)
 	if !p1.Created || p1.TaskID == "" || !strings.HasPrefix(p1.TaskKey, "VRN-") || p1.Status != "open" || len(p1.Parts) != 3 {
 		t.Fatalf("unexpected first prepare-project response: %+v", p1)
 	}
@@ -442,16 +450,20 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	}
 
 	// 2. Second prepare-project is strictly idempotent (no duplicate created).
-	rec2 := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/prepare-project", `{}`, "operator")
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("second prepare-project HTTP %d: %s", rec2.Code, rec2.Body.String())
-	}
-	var p2 onboarding.OnboardingPrepareProjectResponse
-	if err := json.Unmarshal(rec2.Body.Bytes(), &p2); err != nil {
-		t.Fatalf("decode p2: %v", err)
-	}
+	p2 := prepareOnboardingProject(t, h, app)
 	if p2.Created || p2.TaskID != p1.TaskID || p2.TaskKey != p1.TaskKey {
 		t.Fatalf("expected idempotent return of %s, got %+v", p1.TaskKey, p2)
+	}
+	if len(p2.Parts) != 3 || p2.Status != p1.Status {
+		t.Fatalf("tracked preparation changed on retry: %+v", p2)
+	}
+	for i, path := range []string{"openspec/architecture.yaml", "docs/adr/", "openspec/specs/"} {
+		if !slices.Equal(p1.Parts[i].Paths, []string{path}) || !slices.Equal(p1.Parts[i].Paths, p2.Parts[i].Paths) {
+			t.Fatalf("expected tracked scope %s on both calls, got %+v and %+v", path, p1.Parts[i], p2.Parts[i])
+		}
+	}
+	if gs := onboardingGitStatusShort(t, repo); gs != "" {
+		t.Fatalf("tracked preparation dirtied the repository: %s", gs)
 	}
 
 	// 3. Dismiss onboarding for this repo and verify persisted state flips needs_onboarding.
@@ -466,6 +478,110 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	if !disResp.OK || !disResp.Dismissed || !disResp.Status.Repo.Dismissed || disResp.Status.NeedsOnboarding {
 		t.Fatalf("expected dismissed=true and needs_onboarding=false, got %+v", disResp)
 	}
+
+	// Ignore rules alone do not opt the project into shadow preparation.
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	if err := os.WriteFile(exclude, []byte("openspec/\ndocs/adr/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := prepareOnboardingProject(t, h, app); got.Created || got.TaskID != p1.TaskID {
+		t.Fatalf("unmarked exclusions changed the tracked task: %+v", got)
+	}
+
+	// Switching to local_only must bypass even a pre-existing tracked task.
+	init := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/init-repo", `{"mode":"local_only"}`, "operator")
+	if init.Code != http.StatusOK {
+		t.Fatalf("init-repo HTTP %d: %s", init.Code, init.Body.String())
+	}
+	for range 2 {
+		local := prepareOnboardingProject(t, h, app)
+		if local.Created || local.TaskID != "" || local.TaskKey != "" || local.State.PrepareTask.Exists ||
+			local.Status != "shadow_pending" || len(local.Parts) == 0 {
+			t.Fatalf("expected a local checklist independent of %s, got %+v", p1.TaskKey, local)
+		}
+		if gs := onboardingGitStatusShort(t, repo); gs != "" {
+			t.Fatalf("local preparation dirtied the repository: %s", gs)
+		}
+	}
+}
+
+func TestOnboardingPrepareProjectShadow(t *testing.T) {
+	repo := initOnboardingTestGitRepo(t)
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("core/run.go", "package core\nfunc Run() {}\n")
+	write("cli/start.go", "package cli\nimport \"example.com/onboarding/core\"\nfunc Start() { core.Run() }\n")
+	write("cli/start_test.go", "package cli\nimport \"testing\"\nfunc TestStart(t *testing.T) { Start() }\n")
+	desktest.RunGit(t, repo, "add", "cli", "core")
+	desktest.RunGit(t, repo, "commit", "-m", "Add CLI calling core")
+	head := desktest.RunGit(t, repo, "rev-parse", "HEAD")
+
+	// No task store is needed for local verification.
+	app, h := newTestOnboardingApp(t, repo, t.TempDir(), nil)
+	prepare := func(want string, keys ...string) {
+		t.Helper()
+		got := prepareOnboardingProject(t, h, app)
+		if got.Status != want || got.Created || got.TaskID != "" || got.TaskKey != "" || got.State.PrepareTask.Exists {
+			t.Fatalf("expected %s without a Git task, got %+v", want, got)
+		}
+		if len(got.Parts) != len(keys) {
+			t.Fatalf("unexpected shadow checklist for %s: %+v", want, got.Parts)
+		}
+		for i, part := range got.Parts {
+			if part.Key != keys[i] || len(part.Paths) != 0 || part.Text == "" {
+				t.Fatalf("expected a local check without Git paths, got %+v", part)
+			}
+		}
+		if gs := onboardingGitStatusShort(t, repo); gs != "" {
+			t.Fatalf("shadow files leaked into git status: %s", gs)
+		}
+		if refs := desktest.RunGit(t, repo, "rev-parse", "HEAD", "main"); refs != head+"\n"+head {
+			t.Fatalf("shadow preparation moved HEAD or main: %s", refs)
+		}
+	}
+	write(".git/info/exclude", "# >>> vernier shadow >>>\nopenspec/\n# <<< vernier shadow <<<\n")
+	prepare("shadow_pending", "exclude")
+	prepare("shadow_pending", "exclude")
+	write(".git/info/exclude", "# >>> vernier shadow >>>\nopenspec/\ndocs/adr/\n# <<< vernier shadow <<<\n")
+	prepare("shadow_pending", "spec", "adr", "architecture")
+	prepare("shadow_pending", "spec", "adr", "architecture")
+	const arch = `system: {id: demo, name: Demo}
+people: [{id: user, name: User}]
+external: [{id: host, name: Host}]
+containers: [{id: app, name: App}]
+components:
+  - {id: cli, name: CLI, container: app, code: [cli], capabilities: [start]}
+  - {id: core, name: Core, container: app, code: [core], capabilities: [start]}
+traces:
+  - {component: cli, file: cli/start.go, symbol: Start, test: cli/start_test.go#TestStart}
+relations:
+  - {from: user, to: app, label: Starts}
+`
+	const spec = "## Requirements\n### Requirement: Start\nThe CLI SHALL start the core.\n" +
+		"#### Scenario: Launch\n- **WHEN** invoked\n- **THEN** the core starts\n- Test: `cli/start_test.go#TestStart`\n"
+	write("openspec/specs/start/spec.md", spec)
+	write("docs/adr/ADR-0001-start.md", "---\nstatus: accepted\naffects_c4: [cli, core]\ncapabilities: [start]\n---\n# ADR-0001: Start\n")
+	const valid = arch + "  - {from: cli, to: core, label: Calls}\n"
+	write("openspec/architecture.yaml", valid)
+	prepare("done")
+	prepare("done")
+	write("openspec/architecture.yaml", arch) // The CLI imports core without a declared relation.
+	prepare("shadow_pending", "architecture")
+	write("openspec/architecture.yaml", valid)
+	write("openspec/specs/start/spec.md", spec+"\n### Invariant: INV-001 Missing verification\n")
+	prepare("shadow_pending", "spec")
+	write("openspec/specs/start/spec.md", spec)
+	prepare("done")
+	write("docs/adr/ADR-0001-start.md", "invalid ADR")
+	prepare("shadow_pending", "spec", "adr", "architecture")
 }
 
 func TestOnboardingValidationMapsToBadRequest(t *testing.T) {
