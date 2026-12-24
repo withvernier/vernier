@@ -3,6 +3,7 @@ import {
   createSharedSSEFanout,
   type DeskEventSourceLike,
 } from "@/api/desk/sse";
+import { createSSECoalescer, SSE_DEBOUNCE_MS, waitForSSERefreshes } from "./sse-coalesce";
 import { coordinatorUIStore } from "./ui-store";
 
 const CHIEF_SSE_KINDS = new Set([
@@ -18,6 +19,8 @@ export interface ChiefSSEEvent {
   task?: string;
   request?: number;
 }
+
+type ChiefSSEListener = (ev: ChiefSSEEvent) => unknown;
 
 export function parseChiefSSEPayload(rawData: unknown): ChiefSSEEvent | null {
   if (typeof rawData !== "string" || !rawData.trim()) return null;
@@ -43,26 +46,25 @@ export function parseChiefSSEPayload(rawData: unknown): ChiefSSEEvent | null {
 
 export function attachChiefCoordinatorSSE(
   source: DeskEventSourceLike,
-  onEvent: (ev: ChiefSSEEvent) => void,
-  debounceMs = 150,
+  onEvent: ChiefSSEListener,
+  debounceMs = SSE_DEBOUNCE_MS,
   onReconnect?: () => void,
 ): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   let hasOpened = false;
   let needsResync = false;
   const pendingByKind = new Map<ChiefSSEEvent["kind"], ChiefSSEEvent>();
 
-  const flush = () => {
-    timer = null;
-    if (closed || pendingByKind.size === 0) return;
+  const coalescer = createSSECoalescer(() => {
     const batch = Array.from(pendingByKind.values());
     pendingByKind.clear();
+    const results: unknown[] = [];
     for (const ev of batch) {
       if (closed) break;
-      onEvent(ev);
+      results.push(onEvent(ev));
     }
-  };
+    return waitForSSERefreshes(results);
+  }, debounceMs);
 
   const triggerReconnect = () => {
     if (closed) return;
@@ -88,9 +90,7 @@ export function attachChiefCoordinatorSSE(
     const parsed = parseChiefSSEPayload(rawData);
     if (!parsed) return;
     pendingByKind.set(parsed.kind, parsed);
-    if (timer !== null) clearTimeout(timer);
-    if (debounceMs <= 0) flush();
-    else timer = setTimeout(flush, debounceMs);
+    coalescer.schedule();
   };
 
   source.onopen = () => {
@@ -111,10 +111,7 @@ export function attachChiefCoordinatorSSE(
 
   return () => {
     closed = true;
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    coalescer.dispose();
     pendingByKind.clear();
     source.removeEventListener("update", handleMessage);
     source.removeEventListener("coordinator_turn", handleMessage);
@@ -149,7 +146,7 @@ export function subscribeChiefUnread(listener: () => void): () => void {
 
 const reconnectListeners = new Map<() => void, number>();
 
-const subscribeChiefEventFanout = createSharedSSEFanout<(ev: ChiefSSEEvent) => void>(
+const subscribeChiefEventFanout = createSharedSSEFanout<ChiefSSEListener>(
   (forEachListener) =>
     attachChiefCoordinatorSSE(
       acquireSharedDeskEventSource(),
@@ -157,9 +154,11 @@ const subscribeChiefEventFanout = createSharedSSEFanout<(ev: ChiefSSEEvent) => v
         if (ev.kind === "coordinator_card" || ev.kind === "coordinator_turn") {
           incrementChiefUnread(1);
         }
-        forEachListener((fn) => fn(ev));
+        const results: unknown[] = [];
+        forEachListener((fn) => results.push(fn(ev)));
+        return waitForSSERefreshes(results);
       },
-      150,
+      SSE_DEBOUNCE_MS,
       () => {
         for (const fn of Array.from(reconnectListeners.keys())) {
           if (reconnectListeners.has(fn)) fn();
@@ -169,7 +168,7 @@ const subscribeChiefEventFanout = createSharedSSEFanout<(ev: ChiefSSEEvent) => v
 );
 
 export function subscribeSharedChiefSSE(
-  onEvent: (ev: ChiefSSEEvent) => void,
+  onEvent: ChiefSSEListener,
   onReconnect?: () => void,
 ): () => void {
   if (onReconnect) {

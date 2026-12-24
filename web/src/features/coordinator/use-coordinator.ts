@@ -23,6 +23,7 @@ import {
   type DeskEventSourceLike,
 } from "@/api/desk/sse";
 import { parseLimitInt } from "./autonomy-api";
+import { createSSECoalescer, SSE_DEBOUNCE_MS, waitForSSERefreshes } from "./sse-coalesce";
 import {
   normalizeDispatches,
   normalizeRunners,
@@ -40,7 +41,7 @@ export interface CoordinatorLogStreamEvent {
 }
 
 type CoordinatorLogListener = (event: CoordinatorLogStreamEvent) => void;
-type CoordinatorRefreshListener = () => void;
+type CoordinatorRefreshListener = () => unknown;
 
 const COORDINATOR_INVALIDATION_KINDS = new Set([
   "coordinator",
@@ -153,20 +154,12 @@ export function parseCoordinatorLogSSEPayload(
 export function attachCoordinatorSSE(
   source: DeskEventSourceLike,
   callbacks: {
-    onStatusInvalidate: () => void;
+    onStatusInvalidate: CoordinatorRefreshListener;
     onLogChunk: (ev: CoordinatorLogStreamEvent) => void;
   },
-  debounceMs = 180,
+  debounceMs = SSE_DEBOUNCE_MS,
 ): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const scheduleInvalidate = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      callbacks.onStatusInvalidate();
-    }, debounceMs);
-  };
+  const coalescer = createSSECoalescer(callbacks.onStatusInvalidate, Math.max(1, debounceMs));
 
   const handleUpdate = (ev: Event) => {
     const rawData = (ev as MessageEvent).data;
@@ -180,7 +173,7 @@ export function attachCoordinatorSSE(
         return;
       }
       if (COORDINATOR_INVALIDATION_KINDS.has(kind)) {
-        scheduleInvalidate();
+        coalescer.schedule();
       }
     } catch {
       // Ignore malformed SSE payloads
@@ -197,10 +190,7 @@ export function attachCoordinatorSSE(
   source.onmessage = handleUpdate;
 
   return () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    coalescer.dispose();
     source.removeEventListener("update", handleUpdate);
     source.removeEventListener("coordinator_log", handleNamedLog);
     source.onmessage = null;
@@ -209,14 +199,24 @@ export function attachCoordinatorSSE(
 }
 
 type CoordinatorSSESubscriber = {
-  onRefresh: CoordinatorRefreshListener;
+  queryClient?: QueryClient;
+  onRefresh?: CoordinatorRefreshListener;
   onLog?: CoordinatorLogListener;
 };
 
 const subscribeCoordinatorFanout = createSharedSSEFanout<CoordinatorSSESubscriber>(
   (forEachListener) =>
     attachCoordinatorSSE(acquireSharedDeskEventSource(), {
-      onStatusInvalidate: () => forEachListener((sub) => sub.onRefresh()),
+      onStatusInvalidate: () => {
+        const clients = new Set<QueryClient>();
+        const results: unknown[] = [];
+        forEachListener((sub) => {
+          if (sub.queryClient) clients.add(sub.queryClient);
+          if (sub.onRefresh) results.push(sub.onRefresh());
+        });
+        for (const client of clients) results.push(invalidateCoordinatorQueries(client));
+        return waitForSSERefreshes(results);
+      },
       onLogChunk: (ev) => forEachListener((sub) => sub.onLog?.(ev)),
     }),
 );
@@ -277,8 +277,10 @@ export async function approveDispatchesByProfile(
 }
 
 function invalidateCoordinatorQueries(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: getGetCoordinatorStatusQueryKey() });
-  void queryClient.invalidateQueries({ queryKey: getGetCoordinatorRunnersQueryKey() });
+  return Promise.allSettled([
+    queryClient.invalidateQueries({ queryKey: getGetCoordinatorStatusQueryKey() }),
+    queryClient.invalidateQueries({ queryKey: getGetCoordinatorRunnersQueryKey() }),
+  ]);
 }
 
 type ActionRunner = <T>(
@@ -467,9 +469,7 @@ export function useCoordinator(
 
   React.useEffect(() => {
     if (!enabled) return;
-    return subscribeSharedCoordinatorSSE(() => {
-      invalidateCoordinatorQueries(queryClient);
-    });
+    return subscribeCoordinatorFanout({ queryClient });
   }, [enabled, queryClient]);
 
   const status = enabled ? statusQuery.data ?? null : null;
