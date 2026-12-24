@@ -12,155 +12,257 @@ WITH legacy_sync AS (
           AND l.body LIKE '%vrn-agent merge-sync --continue%'))
     AND NOT EXISTS (SELECT FROM message peer JOIN letter pl ON pl.id=peer.id
                     WHERE peer.thread_key=m.thread_key AND pl.private)
+),
+selected_tasks AS (
+  SELECT t.id,t.title,t.kind,t.parent_id,i.number,i.repo,i.branch,i.updated_rev,
+         COALESCE(t.closed_status, w.state) AS state,
+         t.closed_status,t.closed_reason,t.superseded_by_task,t.closed_at,
+         p.plan_rev,p.request_id,p.verdict
+  FROM task t JOIN item i ON i.task_id=t.id
+  LEFT JOIN work_progress w ON w.task_id=t.id
+  LEFT JOIN current_plan p ON p.task_id=t.id
+),
+-- Keep the legacy text comparison for superseded IDs, once per referenced target.
+superseded_numbers AS MATERIALIZED (
+  SELECT (SELECT si.number FROM item si WHERE si.task_id::text = t.superseded_by_task) AS superseded_by_number,
+         t.superseded_by_task
+  FROM (SELECT DISTINCT superseded_by_task FROM selected_tasks WHERE superseded_by_task IS NOT NULL) t
+),
+active_runs AS (
+  SELECT u.* FROM work_run u JOIN selected_tasks st ON st.id=u.task_id
+  WHERE u.ended_at IS NULL
+),
+run_test_guards AS (
+  SELECT DISTINCT ON (tg.run_id) tg.run_id, jsonb_build_object(
+    'passed',tg.passed,'code_sha',tg.code_sha,'findings_digest',tg.findings_digest,
+    'findings',tg.findings,'waived_by_letter',tg.waived_by_letter,'observed_at',tg.observed_at) AS outcome
+  FROM test_guard_outcome tg JOIN active_runs u ON u.id=tg.run_id
+  ORDER BY tg.run_id,tg.id DESC
+),
+run_checks AS (
+  SELECT o.run_id, jsonb_agg(jsonb_build_object(
+    'id',o.id,'check_key',o.check_key,'source',o.source,'code_sha',o.code_sha,
+    'passed',o.passed,'exit_code',o.exit_code,'duration_ms',o.duration_ms,
+    'evidence_ref',o.evidence_ref,'output_excerpt',o.output_excerpt,'observed_at',o.observed_at)
+    ORDER BY o.check_key) AS outcomes
+  FROM (
+    SELECT DISTINCT ON (o.run_id,o.check_key) o.*
+    FROM run_check_outcome o JOIN active_runs u ON u.id=o.run_id
+    ORDER BY o.run_id,o.check_key,o.id DESC
+  ) o
+  GROUP BY o.run_id
+),
+task_runs AS (
+  SELECT u.task_id, jsonb_agg(jsonb_build_object(
+    'id',u.id,'part',u.part,'plan',u.plan_rev,'root',u.root,'branch',u.branch,'base',u.base_sha,'holder',u.holder,
+    'session_mode',u.session_mode,'wave_id',u.wave_id,'parent_run_id',u.parent_run_id,
+    'tainted',u.tainted,'taint_source',u.taint_source,'tainted_at',u.tainted_at,
+    'taint_endorsed_at',u.taint_endorsed_at,'taint_endorsed_by',u.taint_endorsed_by,
+    'test_guard',tg.outcome,'check_outcomes',ck.outcomes) ORDER BY u.id) AS runs
+  FROM active_runs u
+  LEFT JOIN run_test_guards tg ON tg.run_id=u.id
+  LEFT JOIN run_checks ck ON ck.run_id=u.id
+  GROUP BY u.task_id
+),
+task_handoffs AS (
+  SELECT h.task_id, jsonb_agg(jsonb_build_object(
+    'id',h.id,'run',h.run_id,'part',h.part,'plan',h.plan_rev,'from',h.from_holder,'to',h.to_holder,
+    'status',h.status,'summary',h.summary,'created_at',h.created_at) ORDER BY h.id) AS handoffs
+  FROM run_handoff h JOIN work_run u ON u.id=h.run_id
+  JOIN selected_tasks st ON st.id=h.task_id
+  WHERE h.status='pending' AND u.ended_at IS NULL
+  GROUP BY h.task_id
+),
+selected_requests AS (
+  SELECT r.* FROM review_request r JOIN selected_tasks st ON st.id=r.task_id
+),
+request_files AS (
+  SELECT f.request_id, jsonb_agg(jsonb_build_object('name',f.name,'digest',f.digest) ORDER BY f.name) AS files
+  FROM desk_pdf f JOIN selected_requests r ON r.id=f.request_id
+  GROUP BY f.request_id
+),
+request_comments AS (
+  SELECT dc.request_id, jsonb_agg(jsonb_build_object(
+    'id',dc.id,'file_path',dc.file_path,'line_number',dc.line_number,
+    'line_key',dc.line_key,'commit_sha',dc.commit_sha,'body',dc.body,
+    'author',dc.author,'actor_id',dca.id,
+    'actor_name',COALESCE(NULLIF(dca.display_name,''),dc.author),
+    'created_at',dc.created_at) ORDER BY dc.id) AS comments
+  FROM review_diff_comment dc JOIN selected_requests r ON r.id=dc.request_id
+  LEFT JOIN actor dca ON dca.id=dc.author
+  GROUP BY dc.request_id
+),
+request_evidence AS (
+  SELECT e.request_id, jsonb_agg(jsonb_build_object(
+    'capability',e.capability,'requirement',e.requirement,'scenario',e.scenario,
+    'required',e.required,'requirement_version',e.requirement_version,'c4_test',e.c4_test,
+    'test',e.executed_test,'status',e.status,'sha',e.code_sha,'tree_sha',e.tree_sha,
+    'report',e.run_report
+    ) ORDER BY e.position,e.id) AS evidence
+  FROM review_scenario_evidence e JOIN selected_requests r ON r.id=e.request_id
+  GROUP BY e.request_id
+),
+selected_plan_inputs AS (
+  SELECT pi.* FROM plan_input pi JOIN selected_tasks st ON (st.id,st.plan_rev)=(pi.task_id,pi.plan_rev)
+),
+selected_input_versions AS (
+  SELECT v.*
+  FROM (SELECT DISTINCT input_task_id,input_part FROM selected_plan_inputs) src
+  -- Apply the input key inside the view before resolving its accepted version.
+  CROSS JOIN LATERAL (
+    SELECT aiv.* FROM accepted_input_version aiv
+    WHERE aiv.task_id=src.input_task_id AND aiv.part=src.input_part
+    OFFSET 0
+  ) v
+),
+part_inputs AS (
+  SELECT pi.task_id,pi.plan_rev,pi.part, jsonb_agg(jsonb_build_object(
+    'task_id',pi.input_task_id,'task','VRN-'||ii.number,'task_number',ii.number,'title',it.title,'part',pi.input_part,
+    'request_id',aiv.request_id,'version',aiv.version,'criterion_rev',aiv.criterion_rev,'artifact_ref',aiv.artifact_ref)
+    ORDER BY pi.input_task_id,pi.input_part) AS inputs
+  FROM selected_plan_inputs pi
+  JOIN task it ON it.id=pi.input_task_id JOIN item ii ON ii.task_id=pi.input_task_id
+  LEFT JOIN selected_input_versions aiv ON aiv.task_id=pi.input_task_id AND aiv.part=pi.input_part
+  GROUP BY pi.task_id,pi.plan_rev,pi.part
+),
+input_checks AS (
+  SELECT ic.task_id,ic.plan_rev,ic.part,ic.id,ic.is_latest, jsonb_build_object(
+    'id',ic.id,'plan',ic.plan_rev,'part',ic.part,'digest',ic.input_set_digest,
+    'status',ic.status,'is_latest',ic.is_latest,'opened_at',ic.opened_at,
+    'passed',ic.passed,'evidence',ic.evidence_ref,'actor',ic.actor_id,
+    'observed_at',ic.observed_at,'inputs',ic.inputs) AS input_check
+  FROM selected_tasks st
+  -- Keep the view's dependency checks bounded to the selected task.
+  CROSS JOIN LATERAL (
+    SELECT ic.* FROM input_check_view ic WHERE ic.task_id=st.id OFFSET 0
+  ) ic
+),
+task_input_checks AS (
+  SELECT task_id, jsonb_agg(input_check ORDER BY id DESC) AS input_checks
+  FROM input_checks
+  GROUP BY task_id
+),
+latest_input_checks AS (
+  SELECT DISTINCT ON (task_id,plan_rev,part) task_id,plan_rev,part,input_check
+  FROM input_checks
+  WHERE is_latest
+  ORDER BY task_id,plan_rev,part,id DESC
+),
+part_test_guards AS (
+  SELECT DISTINCT ON (tg.task_id,tg.plan_rev,tg.part) tg.task_id,tg.plan_rev,tg.part, jsonb_build_object(
+    'id',tg.id,'run',tg.run_id,'request',tg.request_id,
+    'passed',tg.passed,'code_sha',tg.code_sha,'findings_digest',tg.findings_digest,
+    'findings',tg.findings,'waived_by_letter',tg.waived_by_letter,'evidence',tg.evidence_ref,
+    'observed_at',tg.observed_at) AS outcome
+  FROM test_guard_outcome tg JOIN selected_tasks st ON (st.id,st.plan_rev)=(tg.task_id,tg.plan_rev)
+  ORDER BY tg.task_id,tg.plan_rev,tg.part,tg.id DESC
+),
+part_checks AS (
+  SELECT o.task_id,o.plan_rev,o.part, jsonb_agg(jsonb_build_object(
+    'id',o.id,'run',o.run_id,'check_key',o.check_key,'source',o.source,'code_sha',o.code_sha,
+    'passed',o.passed,'exit_code',o.exit_code,'duration_ms',o.duration_ms,
+    'evidence_ref',o.evidence_ref,'output_excerpt',o.output_excerpt,'observed_at',o.observed_at)
+    ORDER BY o.check_key) AS outcomes
+  FROM (
+    SELECT DISTINCT ON (o.task_id,o.plan_rev,o.part,o.check_key) o.*
+    FROM run_check_outcome o JOIN selected_tasks st ON (st.id,st.plan_rev)=(o.task_id,o.plan_rev)
+    ORDER BY o.task_id,o.plan_rev,o.part,o.check_key,o.id DESC
+  ) o
+  GROUP BY o.task_id,o.plan_rev,o.part
+),
+task_parts AS (
+  SELECT pc.task_id, jsonb_agg(jsonb_build_object(
+    'key',pc.part,'text',c.meaning,'source',c.source_version_id,
+    'paths',scope.paths,'previousPaths',prior_scope.paths,
+    'depends',(plan_sub.body::jsonb -> (substring(pc.part,2)::int-1)) -> 'Depends',
+    'required_checks',CASE WHEN cardinality(pp.required_checks) > 0 THEN to_jsonb(pp.required_checks) END,
+    'version',c.revision,'previous',pr.meaning,'previousSource',pr.source_version_id,
+    'critical',case when g.letter_id is not null and a.state <> 'accepted' and st.verdict='approve'
+        then jsonb_build_object('letter',g.letter_id,'status',g.status) end,
+    'state',a.state,'request',a.request_id,'body',sub.body,'commits',a.commits,
+    'reason',d.reason,'due',a.repos_due,'checks_due',CASE WHEN cardinality(a.checks_due) > 0 THEN to_jsonb(a.checks_due) END,
+    'diff_comments',dc.comments,'inputs',pi.inputs,'input_check',ic.input_check,
+    'test_guard',tg.outcome,'check_outcomes',ck.outcomes)
+    || CASE WHEN prg.request_id IS NOT NULL THEN jsonb_build_object('pair_range', jsonb_build_object(
+         'base_sha',prg.base_sha,'tip_sha',prg.tip_sha,'tree_sha',prg.tree_sha,'commits',prg.commits))
+       ELSE '{}'::jsonb END
+    || CASE WHEN fs.request_id IS NOT NULL THEN jsonb_build_object('fact_sheet',fs.sheet) ELSE '{}'::jsonb END
+    ORDER BY substring(pc.part,2)::int) AS parts
+  FROM part_criterion pc JOIN criterion c USING(task_id,code,revision)
+  JOIN plan_part pp ON (pp.task_id,pp.plan_rev,pp.part)=(pc.task_id,pc.plan_rev,pc.part)
+  JOIN selected_tasks st ON (pc.task_id,pc.plan_rev)=(st.id,st.plan_rev)
+  LEFT JOIN submission plan_sub ON plan_sub.request_id=st.request_id
+  LEFT JOIN desk_scope scope ON (scope.task_id,scope.plan_rev,scope.part)=(pc.task_id,pc.plan_rev,pc.part)
+  LEFT JOIN desk_scope prior_scope ON (prior_scope.task_id,prior_scope.plan_rev,prior_scope.part)=(pc.task_id,pc.plan_rev-1,pc.part)
+  LEFT JOIN part_criterion prior ON prior.task_id=pc.task_id AND prior.plan_rev=pc.plan_rev-1
+        AND prior.part=pc.part AND prior.code=pc.code
+  LEFT JOIN criterion pr ON pr.task_id=prior.task_id AND pr.code=prior.code AND pr.revision=prior.revision
+  LEFT JOIN part_progress a ON a.task_id=pc.task_id AND a.part=pc.part
+  LEFT JOIN critical_gate g ON g.task_id=pc.task_id AND g.part=pc.part
+  LEFT JOIN submission sub ON sub.request_id=a.request_id
+  LEFT JOIN decision d ON d.request_id=a.request_id
+  LEFT JOIN request_comments dc ON dc.request_id=a.request_id
+  LEFT JOIN part_inputs pi ON (pi.task_id,pi.plan_rev,pi.part)=(pc.task_id,pc.plan_rev,pc.part)
+  LEFT JOIN latest_input_checks ic ON (ic.task_id,ic.plan_rev,ic.part)=(pc.task_id,pc.plan_rev,pc.part)
+  LEFT JOIN part_test_guards tg ON (tg.task_id,tg.plan_rev,tg.part)=(pc.task_id,pc.plan_rev,pc.part)
+  LEFT JOIN part_checks ck ON (ck.task_id,ck.plan_rev,ck.part)=(pc.task_id,pc.plan_rev,pc.part)
+  LEFT JOIN pair_result_range prg ON prg.request_id=a.request_id
+  LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id=a.request_id
+  GROUP BY pc.task_id
+),
+task_history AS (
+  SELECT r.task_id, jsonb_agg(jsonb_build_object(
+    'id',r.id,'plan',r.plan_rev,'key',r.part,
+    'spec',spec.body,
+    'files',f.files,
+    'publication',CASE WHEN j.request_id IS NOT NULL THEN jsonb_build_object(
+      'issue',j.issue,'body',j.body,'server',j.server,'status',j.status,'comment',j.comment_id) END,
+    'result_risk',risk.profile,'ref',r.artifact_ref,'body',s.body,'commits',r.commits,'at',r.requested_at,
+    'decision',dd.verdict,'reason',dd.reason,'when',dd.decided_at,
+    'actor_id',dd.actor_id,'actor_name',COALESCE(NULLIF(da.display_name,''),dd.actor_id),
+    'checkout',CASE WHEN u.id IS NOT NULL THEN jsonb_build_object(
+      'branch',u.branch,'base',u.base_sha,'run',u.id,'holder',u.holder) END,
+    'proof',(SELECT observed_head FROM git_proof WHERE request_id=r.id LIMIT 1))
+    || CASE WHEN o.request_id IS NOT NULL THEN jsonb_build_object('openspec',o.bundle) ELSE '{}'::jsonb END
+    || CASE WHEN ev.request_id IS NOT NULL THEN jsonb_build_object('evidence',ev.evidence) ELSE '{}'::jsonb END
+    || CASE WHEN dc.request_id IS NOT NULL THEN jsonb_build_object('diff_comments',dc.comments) ELSE '{}'::jsonb END
+    || CASE WHEN prg.request_id IS NOT NULL THEN jsonb_build_object('pair_range', jsonb_build_object(
+         'base_sha',prg.base_sha,'tip_sha',prg.tip_sha,'tree_sha',prg.tree_sha,'commits',prg.commits))
+       ELSE '{}'::jsonb END
+    || CASE WHEN fs.request_id IS NOT NULL THEN jsonb_build_object('fact_sheet',fs.sheet) ELSE '{}'::jsonb END
+    ORDER BY r.id DESC) AS history
+  FROM selected_requests r
+  LEFT JOIN decision dd ON r.id=dd.request_id
+  LEFT JOIN actor da ON da.id=dd.actor_id
+  LEFT JOIN submission s ON s.request_id=r.id
+  LEFT JOIN request_files f ON f.request_id=r.id
+  LEFT JOIN jira_comment j ON j.request_id=r.id
+  LEFT JOIN desk_result_risk risk ON risk.request_id=r.id
+  LEFT JOIN work_run u ON u.request_id=r.id
+  LEFT JOIN desk_spec spec ON spec.request_id=r.id
+  LEFT JOIN desk_openspec o ON o.request_id=r.id
+  LEFT JOIN request_evidence ev ON ev.request_id=r.id
+  LEFT JOIN request_comments dc ON dc.request_id=r.id
+  LEFT JOIN pair_result_range prg ON prg.request_id=r.id
+  LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id=r.id
+  GROUP BY r.task_id
 )
 SELECT jsonb_build_object(
  'rev',(SELECT rev FROM desk_meta),
  'tasks',COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.number) FROM (
-   SELECT t.id,t.title,t.kind,t.parent_id AS parent,i.number,i.repo,i.branch,i.updated_rev,
-          (SELECT jsonb_agg(jsonb_build_object('id',u.id,'part',u.part,'plan',u.plan_rev,'root',u.root,'branch',u.branch,'base',u.base_sha,'holder',u.holder,
-            'session_mode',u.session_mode,'wave_id',u.wave_id,'parent_run_id',u.parent_run_id,
-            'tainted',u.tainted,'taint_source',u.taint_source,'tainted_at',u.tainted_at,'taint_endorsed_at',u.taint_endorsed_at,'taint_endorsed_by',u.taint_endorsed_by,
-            'test_guard',(SELECT jsonb_build_object(
-              'passed',tg.passed,'code_sha',tg.code_sha,'findings_digest',tg.findings_digest,
-              'findings',tg.findings,'waived_by_letter',tg.waived_by_letter,'observed_at',tg.observed_at)
-              FROM test_guard_outcome tg WHERE tg.run_id=u.id ORDER BY tg.id DESC LIMIT 1),
-               'check_outcomes',(SELECT jsonb_agg(jsonb_build_object(
-                     'id',o.id,'check_key',o.check_key,'source',o.source,'code_sha',o.code_sha,
-                     'passed',o.passed,'exit_code',o.exit_code,'duration_ms',o.duration_ms,
-                     'evidence_ref',o.evidence_ref,'output_excerpt',o.output_excerpt,'observed_at',o.observed_at)
-                   ORDER BY o.check_key)
-                 FROM (SELECT DISTINCT ON (check_key) * FROM run_check_outcome
-                       WHERE run_id=u.id ORDER BY check_key, id DESC) o)) ORDER BY u.id)
-            FROM work_run u WHERE u.task_id=t.id AND u.ended_at IS NULL) AS runs,
-          (SELECT jsonb_agg(jsonb_build_object('id',h.id,'run',h.run_id,'part',h.part,'plan',h.plan_rev,'from',h.from_holder,'to',h.to_holder,'status',h.status,'summary',h.summary,'created_at',h.created_at) ORDER BY h.id)
-            FROM run_handoff h JOIN work_run u ON u.id=h.run_id WHERE h.task_id=t.id AND h.status='pending' AND u.ended_at IS NULL) AS handoffs,
-          COALESCE(t.closed_status, w.state) AS state,
-          t.closed_status,
-          t.closed_reason,
-          COALESCE((SELECT 'VRN-'||si.number FROM item si WHERE si.task_id::text = t.superseded_by_task), t.superseded_by_task) AS superseded_by,
-          (SELECT si.number FROM item si WHERE si.task_id::text = t.superseded_by_task) AS superseded_by_number,
-          t.closed_at,
-          p.plan_rev AS plan,p.request_id AS request,p.verdict,
-          (SELECT jsonb_agg(jsonb_build_object('key',pc.part,'text',c.meaning,'source',c.source_version_id,
-               'paths',scope.paths,'previousPaths',prior_scope.paths,
-               'depends',(plan_sub.body::jsonb -> (substring(pc.part,2)::int-1)) -> 'Depends',
-               'required_checks',CASE WHEN cardinality(pp.required_checks) > 0 THEN to_jsonb(pp.required_checks) END,
-               'version',c.revision,'previous',pr.meaning,'previousSource',pr.source_version_id,
-               'critical',case when g.letter_id is not null and a.state <> 'accepted' and p.verdict='approve'
-                   then jsonb_build_object('letter',g.letter_id,'status',g.status) end,
-               'state',a.state,'request',a.request_id,'body',sub.body,'commits',a.commits,
-               'reason',d.reason,'due',a.repos_due,'checks_due',CASE WHEN cardinality(a.checks_due) > 0 THEN to_jsonb(a.checks_due) END,
-               'diff_comments',(SELECT jsonb_agg(jsonb_build_object(
-                     'id',dc.id,'file_path',dc.file_path,'line_number',dc.line_number,
-                     'line_key',dc.line_key,'commit_sha',dc.commit_sha,'body',dc.body,
-                     'author',dc.author,'actor_id',dca.id,
-                     'actor_name',COALESCE(NULLIF(dca.display_name,''),dc.author),
-                     'created_at',dc.created_at) ORDER BY dc.id)
-                 FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id=dc.author WHERE dc.request_id=a.request_id),
-               'inputs',(SELECT jsonb_agg(jsonb_build_object(
-                     'task_id',pi.input_task_id,'task','VRN-'||ii.number,'task_number',ii.number,'title',it.title,'part',pi.input_part,
-                     'request_id',aiv.request_id,'version',aiv.version,'criterion_rev',aiv.criterion_rev,'artifact_ref',aiv.artifact_ref)
-                   ORDER BY pi.input_task_id,pi.input_part)
-                 FROM plan_input pi JOIN task it ON it.id=pi.input_task_id JOIN item ii ON ii.task_id=pi.input_task_id
-                 LEFT JOIN accepted_input_version aiv ON aiv.task_id=pi.input_task_id AND aiv.part=pi.input_part
-                 WHERE pi.task_id=pc.task_id AND pi.plan_rev=pc.plan_rev AND pi.part=pc.part),
-               'input_check',(SELECT jsonb_build_object(
-                     'id',ic.id,'plan',ic.plan_rev,'part',ic.part,'digest',ic.input_set_digest,
-                     'status',ic.status,'is_latest',ic.is_latest,'opened_at',ic.opened_at,
-                     'passed',ic.passed,'evidence',ic.evidence_ref,'actor',ic.actor_id,
-                     'observed_at',ic.observed_at,'inputs',ic.inputs)
-                 FROM input_check_view ic
-                 WHERE ic.task_id=pc.task_id AND ic.plan_rev=pc.plan_rev AND ic.part=pc.part AND ic.is_latest
-                 ORDER BY ic.id DESC LIMIT 1),
-               'test_guard',(SELECT jsonb_build_object(
-                     'id',tg.id,'run',tg.run_id,'request',tg.request_id,
-                     'passed',tg.passed,'code_sha',tg.code_sha,
-                     'findings_digest',tg.findings_digest,'findings',tg.findings,
-                     'waived_by_letter',tg.waived_by_letter,'evidence',tg.evidence_ref,
-                     'observed_at',tg.observed_at)
-                 FROM test_guard_outcome tg
-                 WHERE tg.task_id=pc.task_id AND tg.plan_rev=pc.plan_rev AND tg.part=pc.part
-                 ORDER BY tg.id DESC LIMIT 1),
-               'check_outcomes',(SELECT jsonb_agg(jsonb_build_object(
-                     'id',o.id,'run',o.run_id,'check_key',o.check_key,'source',o.source,'code_sha',o.code_sha,
-                     'passed',o.passed,'exit_code',o.exit_code,'duration_ms',o.duration_ms,
-                     'evidence_ref',o.evidence_ref,'output_excerpt',o.output_excerpt,'observed_at',o.observed_at)
-                   ORDER BY o.check_key)
-                 FROM (SELECT DISTINCT ON (check_key) * FROM run_check_outcome
-                       WHERE task_id=pc.task_id AND plan_rev=pc.plan_rev AND part=pc.part
-                       ORDER BY check_key, id DESC) o))
-                 || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
-                      'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
-                    from pair_result_range prg where prg.request_id=a.request_id), '{}'::jsonb)
-                 || coalesce((select jsonb_build_object('fact_sheet', fs.sheet) from desk_commit_fact_sheet fs where fs.request_id=a.request_id), '{}'::jsonb)
-                 ORDER BY substring(pc.part,2)::int)
-           FROM part_criterion pc JOIN criterion c USING(task_id,code,revision)
-           JOIN plan_part pp ON (pp.task_id,pp.plan_rev,pp.part)=(pc.task_id,pc.plan_rev,pc.part)
-           LEFT JOIN submission plan_sub ON plan_sub.request_id=p.request_id
-           LEFT JOIN desk_scope scope ON (scope.task_id,scope.plan_rev,scope.part)=(pc.task_id,pc.plan_rev,pc.part)
-           LEFT JOIN desk_scope prior_scope ON (prior_scope.task_id,prior_scope.plan_rev,prior_scope.part)=(pc.task_id,pc.plan_rev-1,pc.part)
-           LEFT JOIN part_criterion prior ON prior.task_id=pc.task_id AND prior.plan_rev=pc.plan_rev-1
-                 AND prior.part=pc.part AND prior.code=pc.code
-           LEFT JOIN criterion pr ON pr.task_id=prior.task_id AND pr.code=prior.code AND pr.revision=prior.revision
-           LEFT JOIN part_progress a ON a.task_id=pc.task_id AND a.part=pc.part
-           LEFT JOIN critical_gate g ON g.task_id=pc.task_id AND g.part=pc.part
-           LEFT JOIN submission sub ON sub.request_id=a.request_id
-           LEFT JOIN decision d ON d.request_id=a.request_id
-           WHERE pc.task_id=t.id AND pc.plan_rev=p.plan_rev) AS parts,
-          (SELECT jsonb_agg(jsonb_build_object(
-                'id',ic.id,'plan',ic.plan_rev,'part',ic.part,'digest',ic.input_set_digest,
-                'status',ic.status,'is_latest',ic.is_latest,'opened_at',ic.opened_at,
-                'passed',ic.passed,'evidence',ic.evidence_ref,'actor',ic.actor_id,
-                'observed_at',ic.observed_at,'inputs',ic.inputs) ORDER BY ic.id DESC)
-            FROM input_check_view ic WHERE ic.task_id=t.id) AS input_checks,
-          (SELECT jsonb_agg(jsonb_build_object('id',r.id,'plan',r.plan_rev,'key',r.part,
-            'spec',(select body from desk_spec where request_id=r.id),
-            'files',(select jsonb_agg(jsonb_build_object('name',name,'digest',digest) order by name) from desk_pdf where request_id=r.id),
-            'publication',(select jsonb_build_object('issue',j.issue,'body',j.body,'server',j.server,'status',j.status,'comment',j.comment_id) from jira_comment j where j.request_id=r.id),
-            'result_risk',(select profile from desk_result_risk where request_id=r.id),
-            'ref',r.artifact_ref,'body',s.body,'commits',r.commits,'at',r.requested_at,
-            'decision',dd.verdict,'reason',dd.reason,'when',dd.decided_at,
-            'actor_id',dd.actor_id,'actor_name',COALESCE(NULLIF(da.display_name,''),dd.actor_id),
-            'checkout',(select jsonb_build_object('branch',u.branch,'base',u.base_sha,'run',u.id,'holder',u.holder) from work_run u where u.request_id=r.id),
-            'proof',(SELECT observed_head FROM git_proof WHERE request_id=r.id LIMIT 1))
-            || coalesce((select jsonb_build_object('openspec',bundle) from desk_openspec where request_id=r.id),'{}'::jsonb)
-            || coalesce((select jsonb_build_object('evidence', jsonb_agg(jsonb_build_object(
-                 'capability', e.capability,
-                 'requirement', e.requirement,
-                 'scenario', e.scenario,
-                 'required', e.required,
-                 'requirement_version', e.requirement_version,
-                 'c4_test', e.c4_test,
-                 'test', e.executed_test,
-                 'status', e.status,
-                 'sha', e.code_sha,
-                 'tree_sha', e.tree_sha,
-                 'report', e.run_report
-               ) ORDER BY e.position, e.id))
-               from review_scenario_evidence e where e.request_id=r.id having count(*) > 0),'{}'::jsonb)
-            || coalesce((select jsonb_build_object('diff_comments', jsonb_agg(jsonb_build_object(
-                 'id', dc.id,
-                 'file_path', dc.file_path,
-                 'line_number', dc.line_number,
-                 'line_key', dc.line_key,
-                 'commit_sha', dc.commit_sha,
-                 'body', dc.body,
-                 'author', dc.author,
-                 'actor_id', dca.id,
-                 'actor_name', COALESCE(NULLIF(dca.display_name,''),dc.author),
-                 'created_at', dc.created_at
-               ) ORDER BY dc.id))
-               from review_diff_comment dc left join actor dca on dca.id=dc.author where dc.request_id=r.id having count(*) > 0),'{}'::jsonb)
-            || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
-                 'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
-               from pair_result_range prg where prg.request_id=r.id),'{}'::jsonb)
-            || coalesce((select jsonb_build_object('fact_sheet', fs.sheet) from desk_commit_fact_sheet fs where fs.request_id=r.id),'{}'::jsonb)
-            ORDER BY r.id DESC)
-           FROM review_request r LEFT JOIN decision dd ON r.id=dd.request_id
-           LEFT JOIN actor da ON da.id=dd.actor_id
-           LEFT JOIN submission s ON s.request_id=r.id WHERE r.task_id=t.id) AS history
-   FROM task t JOIN item i ON i.task_id=t.id
-   LEFT JOIN work_progress w ON w.task_id=t.id LEFT JOIN current_plan p ON p.task_id=t.id
+   SELECT st.id,st.title,st.kind,st.parent_id AS parent,st.number,st.repo,st.branch,st.updated_rev,
+          r.runs,h.handoffs,st.state,st.closed_status,st.closed_reason,
+          COALESCE('VRN-'||sn.superseded_by_number, st.superseded_by_task) AS superseded_by,
+          sn.superseded_by_number,st.closed_at,
+          st.plan_rev AS plan,st.request_id AS request,st.verdict,
+          p.parts,ic.input_checks,rh.history
+   FROM selected_tasks st
+   LEFT JOIN superseded_numbers sn ON sn.superseded_by_task=st.superseded_by_task
+   LEFT JOIN task_runs r ON r.task_id=st.id
+   LEFT JOIN task_handoffs h ON h.task_id=st.id
+   LEFT JOIN task_parts p ON p.task_id=st.id
+   LEFT JOIN task_input_checks ic ON ic.task_id=st.id
+   LEFT JOIN task_history rh ON rh.task_id=st.id
  ) x),'[]'::jsonb),
  'letters',COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id DESC) FROM (
    SELECT l.*,m.account='maildir' AS imported,mt.task_id AS task,coalesce(ls.canonical,m.thread_key) AS thread,m.external_id AS external,r.parent_id AS parent,
