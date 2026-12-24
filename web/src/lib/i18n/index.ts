@@ -296,8 +296,7 @@ function syncDocumentLang(locale: Locale): void {
 
 syncDocumentLang(currentLocale);
 
-// Coordinator prompts consume the Desk request locale when the project has no
-// communication language override. Keep the header current for every request.
+// Read the current UI locale for each Desk API request so locale changes take effect immediately.
 export function withCoordinatorRequestLocale(
   fetchRequest: typeof fetch,
   baseUrl: string,
@@ -312,7 +311,7 @@ export function withCoordinatorRequestLocale(
       } catch {
         return fetchRequest(input, init);
       }
-      if (/^(?:\/p\/[^/]+)?\/api\/coordinator\//.test(pathname)) {
+      if (/^(?:\/p\/[^/]+)?\/api\//.test(pathname)) {
         headers.set("Accept-Language", currentLocale);
         return fetchRequest(input, { ...init, headers });
       }
