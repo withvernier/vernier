@@ -52,6 +52,7 @@ var (
 		// Core mailbox state, events, actions, and command status.
 		"GET /api/revision":         aclOperatorAgent,
 		"GET /api/state":            aclOperatorAgent,
+		"GET /api/actionability":    aclOperatorAgent,
 		"GET /api/day":              aclOperatorAgent,
 		"GET /api/events":           aclOperatorAgent,
 		"POST /api/action":          aclOperatorAgentWrite,
