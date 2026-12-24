@@ -39,7 +39,7 @@ func SignalSourceURI(key knowledge.SignalV1ItemKey) string {
 }
 
 // Publish binds an approved, server-projected result to the observation used
-// by its reviewed task. Scope and publication input are resolved by the server.
+// by its task. Scope and publication input are resolved by the server.
 // The decision supplies the acceptance origin; the signal is only a dependency.
 func (p *SignalPipeline) Publish(ctx context.Context, key knowledge.SignalV1ItemKey, revision, channel string,
 	requestID int64, input integrations.PublishedResultInput) (integrations.PublishedResult, error) {
@@ -53,9 +53,11 @@ func (p *SignalPipeline) Publish(ctx context.Context, key knowledge.SignalV1Item
 			SELECT o.origin, r.task_id::text FROM decision d
 			JOIN decision_origin o USING (request_id)
 			JOIN review_request r ON r.id = d.request_id
-			WHERE d.request_id = $1 AND d.verdict = 'approve'`, requestID).
+			JOIN submission s ON s.request_id = r.id
+			WHERE d.request_id = $1 AND d.verdict = 'approve'
+			  AND r.part IS NOT NULL AND s.body ~ '[^[:space:]]'`, requestID).
 			Scan(&input.AcceptanceOrigin, &taskID); err != nil {
-			return fmt.Errorf("resolve approved decision origin: %w", err)
+			return fmt.Errorf("resolve approved part result: %w", err)
 		}
 		input.Acceptance = integrations.AcceptanceAccepted
 		var err error

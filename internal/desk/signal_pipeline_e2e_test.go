@@ -32,6 +32,7 @@ func TestSignalPipelineE2E(t *testing.T) {
 	f.assertOutbox(t, "first", "pending", 0, false)
 	f.process(t, 1)
 
+	beforePublication := f.changes(t, "")
 	taskID, initial := f.publishFirst(t)
 	snapshot := f.changes(t, "")
 	assertSignalChange(t, snapshot, integrations.ChangeOpUpsert, 1, integrations.AcceptanceAccepted)
@@ -53,6 +54,13 @@ func TestSignalPipelineE2E(t *testing.T) {
 	f.deliver(t, knowledge.SignalV1Observe, "second", "first", knowledge.SignalV1Duplicate)
 	f.assertBasis(t, "first", "stale_input", 3)
 	f.assertOutbox(t, "second", "pending", 0, false)
+	got, err := f.publications.GetResult(t.Context(), f.policy, integrations.PublishedResultQuery{ExternalKey: initial.ExternalKey}, f.now)
+	if err != nil || !got.Available || got.Result == nil || got.Result.Revision != 1 ||
+		got.Result.Acceptance != integrations.AcceptanceNeedsRecheck {
+		t.Fatalf("replacement before propagation: %+v, %v", got, err)
+	}
+	assertSignalChange(t, f.changes(t, ""), integrations.ChangeOpUpsert, 1, integrations.AcceptanceNeedsRecheck)
+	assertSignalChange(t, f.changes(t, beforePublication.NextCursor), integrations.ChangeOpUpsert, 1, integrations.AcceptanceNeedsRecheck)
 	f.assertRecall(t, 1)
 	f.restart(t)
 
@@ -89,6 +97,10 @@ func TestSignalPipelineE2E(t *testing.T) {
 	f.assertRecall(t, 1)
 	f.deliver(t, knowledge.SignalV1Withdraw, "tombstone", "second", knowledge.SignalV1WithdrawalRecorded)
 	f.deliver(t, knowledge.SignalV1Withdraw, "tombstone", "second", knowledge.SignalV1Duplicate)
+	f.assertOutbox(t, "tombstone", "pending", 0, false)
+	f.assertUnavailable(t, initial.ResultRef)
+	assertSignalChange(t, f.changes(t, ""), "", 0, "")
+	assertSignalChange(t, f.changes(t, beforePublication.NextCursor), "", 0, "")
 	f.restart(t)
 	f.process(t, 1)
 	f.process(t, 0)
@@ -99,6 +111,20 @@ func TestSignalPipelineE2E(t *testing.T) {
 	assertSignalChange(t, withdrawal, integrations.ChangeOpWithdraw, 3, "")
 	assertSignalChange(t, f.changes(t, withdrawal.NextCursor), "", 0, "")
 	f.assertHistory(t, taskID, initial)
+}
+
+func TestSignalPipelineWithdrawalWithPendingReplacement(t *testing.T) {
+	requireDeskPostgres(t)
+	_, pool := createSharedTestDB(t, testPGTemplateProj)
+	f := newSignalPipelineFixture(t, pool)
+	f.deliver(t, knowledge.SignalV1Observe, "first", "", knowledge.SignalV1Accepted)
+	_, initial := f.publishFirst(t)
+	f.deliver(t, knowledge.SignalV1Observe, "second", "first", knowledge.SignalV1Accepted)
+	f.deliver(t, knowledge.SignalV1Withdraw, "tombstone", "second", knowledge.SignalV1WithdrawalRecorded)
+	f.assertOutbox(t, "second", "pending", 0, false)
+	f.assertOutbox(t, "tombstone", "pending", 0, false)
+	f.assertUnavailable(t, initial.ResultRef)
+	assertSignalChange(t, f.changes(t, ""), "", 0, "")
 }
 
 type signalPipelineFixture struct {
@@ -193,10 +219,10 @@ func (f *signalPipelineFixture) publishFirst(t *testing.T) (string, integrations
 	desktest.MustExec(t, ctx, f.db, "INSERT INTO plan_part (task_id, plan_rev, part) VALUES ($1, 1, 'R1')", taskID)
 	desktest.MustExec(t, ctx, f.db, "INSERT INTO criterion (task_id, code, revision, meaning) VALUES ($1, 'C1', 1, 'Check')", taskID)
 	desktest.MustExec(t, ctx, f.db, "INSERT INTO part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1, 1, 'R1', 'C1', 1)", taskID)
-	var requestID int64
+	var planRequest int64
 	if err := f.db.QueryRow(ctx, `
 		INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
-		VALUES ($1, 1, 'reviewer', 'author', 'original-plan') RETURNING id`, taskID).Scan(&requestID); err != nil {
+		VALUES ($1, 1, 'reviewer', 'author', 'original-plan') RETURNING id`, taskID).Scan(&planRequest); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,19 +241,45 @@ func (f *signalPipelineFixture) publishFirst(t *testing.T) (string, integrations
 			{Ref: "private-tracker", Kind: "signal", Tier: integrations.TrustTierT5, Private: true},
 		},
 	}
-	if _, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, requestID, input); err == nil {
+	approve := func(requestID int64) {
+		t.Helper()
+		desktest.MustExec(t, ctx, f.db, "INSERT INTO decision (request_id, actor_id, verdict) VALUES ($1, 'reviewer', 'approve')", requestID)
+		if err := f.signals.RecordDecisionOrigin(ctx, requestID, rag.OriginHumanDirect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desktest.MustExec(t, ctx, f.db, "INSERT INTO submission (request_id, body) VALUES ($1, 'Launch plan')", planRequest)
+	approve(planRequest)
+	if _, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, planRequest, input); err == nil {
+		t.Fatal("published using an approved plan")
+	}
+	submit := func(body string) int64 {
+		t.Helper()
+		var requestID int64
+		if err := f.db.QueryRow(ctx, `
+			INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref)
+			VALUES ($1, 1, 'R1', 'reviewer', 'author', 'launch-result') RETURNING id`, taskID).Scan(&requestID); err != nil {
+			t.Fatal(err)
+		}
+		desktest.MustExec(t, ctx, f.db, "INSERT INTO submission (request_id, body) VALUES ($1, $2)", requestID, body)
+		return requestID
+	}
+	blankRequest := submit(" \n\t")
+	approve(blankRequest)
+	if _, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, blankRequest, input); err == nil {
+		t.Fatal("published using an empty approved result")
+	}
+	resultRequest := submit(input.Summary)
+	if _, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, resultRequest, input); err == nil {
 		t.Fatal("published before approval")
 	}
-	desktest.MustExec(t, ctx, f.db, "INSERT INTO decision (request_id, actor_id, verdict) VALUES ($1, 'reviewer', 'approve')", requestID)
-	if err := f.signals.RecordDecisionOrigin(ctx, requestID, rag.OriginHumanDirect); err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, requestID, input)
+	approve(resultRequest)
+	result, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, resultRequest, input)
 	if err != nil || result.AcceptanceOrigin != integrations.AcceptanceOriginHumanDirect ||
 		len(result.Basis) != 1 || result.Basis[0].Ref != "checks" {
 		t.Fatalf("confirmed projection: %+v, %v", result, err)
 	}
-	if retry, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, requestID, input); err != nil || !reflect.DeepEqual(retry, result) {
+	if retry, err := f.pipeline.Publish(ctx, f.key, "first", f.channel, resultRequest, input); err != nil || !reflect.DeepEqual(retry, result) {
 		t.Fatalf("publish retry: %+v, %v", retry, err)
 	}
 	f.assertBasis(t, "first", "active", 3)
@@ -366,16 +418,25 @@ func assertSignalChange(t *testing.T, page integrations.ChangeFeedPage, op integ
 	}
 }
 
-func (f *signalPipelineFixture) assertHistory(t *testing.T, taskID string, initial integrations.PublishedResult) {
+func (f *signalPipelineFixture) assertUnavailable(t *testing.T, resultRef string) {
 	t.Helper()
-	got, err := f.publications.GetResult(t.Context(), f.policy, integrations.PublishedResultQuery{ResultRef: initial.ResultRef}, f.now)
+	got, err := f.publications.GetResult(t.Context(), f.policy, integrations.PublishedResultQuery{ResultRef: resultRef}, f.now)
 	if err != nil || got != integrations.NeutralUnavailableResultResponse() {
 		t.Fatalf("withdrawn result is available: %+v, %v", got, err)
 	}
+	got, err = f.publications.GetChannelResult(t.Context(), f.policy, f.channel, resultRef, 1, f.now)
+	if err != nil || got != integrations.NeutralUnavailableResultResponse() {
+		t.Fatalf("withdrawn historical resource is available: %+v, %v", got, err)
+	}
+}
+
+func (f *signalPipelineFixture) assertHistory(t *testing.T, taskID string, initial integrations.PublishedResult) {
+	t.Helper()
+	f.assertUnavailable(t, initial.ResultRef)
 	var plan, summaryStatus string
 	var events, invalidations, results int
 	var tombstone integrations.PublishedResult
-	err = f.db.QueryRow(t.Context(), `
+	err := f.db.QueryRow(t.Context(), `
 		SELECT (SELECT body_ref FROM plan WHERE task_id = $1 AND rev = 1),
 		       (SELECT status FROM shared_context_entry WHERE project_id = $2 AND source_uri = 'urn:summary:launch' AND source_revision = 'first'),
 		       (SELECT count(*) FROM signal_propagation_outbox WHERE project_id = $2),
