@@ -40,6 +40,9 @@ func synchronousIntakeJobBudget(timeout time.Duration) time.Duration {
 type coordinationActions struct{ app *App }
 
 func (c coordinationActions) Change(ctx context.Context, cmd Command) (transaction.Result, error) {
+	if cmd.Action == "receive" {
+		ctx = transaction.WithDelegatedTaskMessage(ctx)
+	}
 	return c.app.change(ctx, cmd)
 }
 
