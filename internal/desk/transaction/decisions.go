@@ -36,19 +36,42 @@ type DecideBatchResponse struct {
 	Tasks    []string `json:"tasks"`
 }
 
-// decideWithOrigin records the decision after the calling path locks its task.
+// The single-review path has already validated its revision, including the
+// compatibility rule for revisions changed by unrelated tasks.
 func (w Work) decideWithOrigin(requestID int64, verdict, reason string) error {
-	if err := w.decide(requestID, verdict, reason); err != nil {
+	var isPlan bool
+	if err := w.Tx.QueryRow(w.Context, "SELECT part IS NULL FROM review_request WHERE id = $1", requestID).Scan(&isPlan); err != nil {
 		return err
 	}
-	actor := currentActorID(w.Context)
-	if actor == AutonomyActorSystem {
-		// The A2 autopilot trigger records the origin for this actor.
-		return nil
+	kind := ActionResultReview
+	if isPlan {
+		kind = ActionPlanReview
+	}
+	rev, err := dbgen.New(w.Tx).GetDeskRev(w.Context)
+	if err != nil {
+		return err
+	}
+	bound, err := AuthorizeAndLockAction(w.Context, w.Tx, ActionRequest{
+		Kind: kind, Rev: rev, RequestID: requestID, Verdict: verdict,
+	}, w.actionPrincipal())
+	if err != nil {
+		return decisionActionError(err)
+	}
+	return w.recordReviewDecision(bound, reason)
+}
+
+func (w Work) recordReviewDecision(bound ExecutionContext, reason string) error {
+	if bound.Verdict == "return" && strings.TrimSpace(reason) == "" {
+		return problem("Укажите, что доработать")
+	}
+	if err := dbgen.New(w.Tx).WorkInsertDecision(w.Context, dbgen.WorkInsertDecisionParams{
+		RequestID: bound.RequestID, Verdict: bound.Verdict, Reason: &reason, ActorID: bound.ActorID,
+	}); err != nil {
+		return err
 	}
 	_, err := w.Tx.Exec(w.Context,
 		"INSERT INTO decision_origin (request_id, origin) VALUES ($1, $2)",
-		requestID, decisionOrigin(w.Context, actor),
+		bound.RequestID, bound.DecisionOrigin,
 	)
 	return err
 }
@@ -106,13 +129,18 @@ func (w Work) decideParts(c Command) ([]string, error) {
 		ids = append(ids, d.ID)
 		cleaned = append(cleaned, PartDecision{
 			ID:           d.ID,
+			Task:         c.Task,
 			Verdict:      d.Verdict,
 			Reason:       reason,
 			DiffComments: diffComments,
 		})
 	}
 
-	// Each inbox row has a unique ID, so repeated IDs also fail the count check.
+	bindings, err := w.authorizeResultDecisions(c.Rev, cleaned)
+	if err != nil {
+		return nil, err
+	}
+	// Preserve the separate publication restriction and reject duplicate IDs.
 	eligible, err := w.countEligibleOpenParts(c.Task, ids)
 	if err != nil {
 		return nil, err
@@ -121,8 +149,8 @@ func (w Work) decideParts(c Command) ([]string, error) {
 		return nil, stale
 	}
 	var approved []int64
-	for _, d := range cleaned {
-		if err := w.decideWithOrigin(d.ID, d.Verdict, d.Reason); err != nil {
+	for i, d := range cleaned {
+		if err := w.recordReviewDecision(bindings[i], d.Reason); err != nil {
 			return nil, err
 		}
 		if err := w.saveDiffComments(d.ID, d.DiffComments, c.Sender); err != nil {
@@ -136,6 +164,21 @@ func (w Work) decideParts(c Command) ([]string, error) {
 		return nil, err
 	}
 	return []string{c.Task}, nil
+}
+
+func (w Work) authorizeResultDecisions(rev int64, decisions []PartDecision) ([]ExecutionContext, error) {
+	principal := w.actionPrincipal()
+	bindings := make([]ExecutionContext, 0, len(decisions))
+	for _, d := range decisions {
+		bound, err := AuthorizeAndLockAction(w.Context, w.Tx, ActionRequest{
+			Kind: ActionResultReview, Rev: rev, RequestID: d.ID, TaskID: d.Task, Verdict: d.Verdict,
+		}, principal)
+		if err != nil {
+			return nil, decisionActionError(err)
+		}
+		bindings = append(bindings, bound)
+	}
+	return bindings, nil
 }
 
 // decideBatch atomically applies decisions across multiple tasks inside one locked transaction.
@@ -161,8 +204,8 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 	}
 	risks := reviewpolicy.ComputeRisksWithPolicy(raw, w.Services.LoadActivePolicy())
 
-	byTask := make(map[string][]int64)
-	for _, d := range cleaned {
+	byTask := make(map[string]struct{})
+	for i, d := range cleaned {
 		target, err := batch.Target(d)
 		if err != nil {
 			return nil, err
@@ -180,31 +223,22 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 		if err := validateBatchItemRisk(target.Repo, d.ID, risks); err != nil {
 			return nil, err
 		}
-		byTask[target.TaskID] = append(byTask[target.TaskID], d.ID)
+		byTask[target.TaskID] = struct{}{}
+		cleaned[i].Task = target.TaskID
 	}
 
+	bindings, err := w.authorizeResultDecisions(c.Rev, cleaned)
+	if err != nil {
+		return nil, err
+	}
 	taskIDs := make([]string, 0, len(byTask))
 	for taskID := range byTask {
 		taskIDs = append(taskIDs, taskID)
 	}
 	slices.Sort(taskIDs)
-	for _, taskID := range taskIDs {
-		reqIDs := byTask[taskID]
-		eligible, err := q.DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
-			TaskID:     taskID,
-			RequestIds: reqIDs,
-			ActorID:    currentActorID(w.Context),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if eligible != int64(len(reqIDs)) {
-			return nil, stale
-		}
-	}
 
 	var approved []int64
-	for _, d := range cleaned {
+	for i, d := range cleaned {
 		reason := d.Reason
 		var diffComments []DiffCommentInput
 		if d.Verdict == "return" && len(d.DiffComments) > 0 {
@@ -221,7 +255,7 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 				reason = formatDiffCommentsSummary(diffComments)
 			}
 		}
-		if err := w.decideWithOrigin(d.ID, d.Verdict, reason); err != nil {
+		if err := w.recordReviewDecision(bindings[i], reason); err != nil {
 			return nil, err
 		}
 		if err := w.saveDiffComments(d.ID, diffComments, c.Sender); err != nil {

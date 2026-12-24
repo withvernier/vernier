@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
@@ -20,23 +22,10 @@ import (
 
 const chiefGateTaskTaintNote = "Активен IFC taint или не удалось проверить его отсутствие"
 
-var errChiefGateTaskClosed = errors.New("Задача закрыта")
-
-func checkChiefGateTaskOpen(ctx context.Context, q *dbgen.Queries, taskID string) error {
-	task, err := q.WorkGetTaskForCloseByID(ctx, taskID)
-	if err != nil {
-		return err
-	}
-	if task.ClosedStatus != "" {
-		return errChiefGateTaskClosed
-	}
-	return nil
-}
-
 func (e *ChiefEngine) blockGateCard(
 	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, err error, note string,
 ) dbgen.CoordinatorActionCard {
-	if errors.Is(err, errChiefGateTaskClosed) {
+	if errors.Is(err, transaction.ErrTaskClosed) {
 		if updated, expireErr := q.CoordinatorCardMarkExpired(ctx, card.ID); expireErr == nil {
 			return updated
 		}
@@ -70,11 +59,11 @@ func (e *ChiefEngine) maybeAutoExecuteGateDecisionCard(
 	case coordinator.GateActionAcceptProp:
 		return e.autoExecuteGateA1Proposal(ctx, q, cfg, card, p)
 	case coordinator.GateActionApprovePlan:
-		return e.autoExecuteGateA2Plan(ctx, q, cfg, card, p)
+		return e.autoExecuteGateReview(ctx, q, card, p, transaction.ActionPlanReview)
 	case coordinator.GateActionApproveSubmit:
-		return e.autoExecuteGateA2Submit(ctx, q, cfg, card, p)
+		return e.autoExecuteGateReview(ctx, q, card, p, transaction.ActionResultReview)
 	case coordinator.GateActionApproveCritical:
-		return e.autoExecuteGateA3Critical(ctx, q, cfg, card, p)
+		return e.autoExecuteGateReview(ctx, q, card, p, transaction.ActionCriticalReview)
 	case coordinator.GateActionMergeResult:
 		return e.autoExecuteGateA4Merge(ctx, q, cfg, card, p)
 	default:
@@ -204,163 +193,270 @@ func (e *ChiefEngine) autoExecuteGateA1Proposal(
 	return updated
 }
 
-func (e *ChiefEngine) autoExecuteGateA2Plan(
-	ctx context.Context, q *dbgen.Queries, cfg AutonomySettings,
-	card dbgen.CoordinatorActionCard, p coordinator.GateDecisionPayload,
+func (e *ChiefEngine) autoExecuteGateReview(
+	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard,
+	p coordinator.GateDecisionPayload, kind transaction.ActionKind,
 ) dbgen.CoordinatorActionCard {
-	planCtx, err := q.AutonomyGetPlanContext(ctx, p.RequestID)
-	if err != nil {
-		return e.leaveGateCardPending(ctx, q, card, "Запрос утверждения плана не найден")
-	}
-	if err := checkChiefGateTaskOpen(ctx, q, planCtx.TaskID); err != nil {
-		return e.blockGateCard(ctx, q, card, err, "Не удалось проверить статус задачи: ")
-	}
-	allPaths := loadPlanRequestPathsFlat(ctx, q, p.RequestID)
-	risk := reviewpolicy.AssessRiskWithPolicy(allPaths, 0, e.app.LoadActivePolicy())
-	hasA1, _ := q.AutonomyHasOpenA1Blocker(ctx, planCtx.TaskID)
-	if chiefGateTaskTaintBlocks(ctx, q, planCtx.TaskID) {
-		return e.leaveGateCardPending(ctx, q, card, chiefGateTaskTaintNote)
-	}
-	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
-	in := AutonomyGateInput{
-		Stage: "A2", ItemKind: "plan", TaskID: planCtx.TaskID, TaskKey: taskKey,
-		PlanVersion: int(planCtx.PlanRev), RequestID: p.RequestID, Risk: risk.Tier, Paths: allPaths,
-		HasOpenA1: hasA1, HasOpenL1: hasA1, CoordinatorActor: true,
-	}
-	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, allPaths)
-	if !dec.Allowed {
-		action := "escalated"
-		if dec.AuditSampled {
-			action = "audit_sample"
+	var updated dbgen.CoordinatorActionCard
+	var cfg AutonomySettings
+	var evidence chiefReviewEvidence
+	var bound transaction.ExecutionContext
+	var event StreamEvent
+	var audit dbgen.AutonomyInsertAuditLogParams
+	var auditID int64
+	err := pgx.BeginTxFunc(ctx, e.app.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		qTx := dbgen.New(tx)
+		req, err := chiefReviewRequest(ctx, qTx, p, kind)
+		if err != nil {
+			return err
 		}
-		e.recordChiefGateAudit(ctx, q, card.ID, planCtx.TaskID, taskKey, "", int(planCtx.PlanRev), p.RequestID, "A2", action, "", "", planCtx.Branch, cfg.AutonomyMode, risk.Tier, dec, nil)
-		return e.leaveGateCardPending(ctx, q, card, dec.Reason)
-	}
-	if err := e.approveRequestAsCoordinator(ctx, p.RequestID, dec.Reason); err != nil {
-		return e.blockGateCard(ctx, q, card, err, "Не удалось утвердить план A2: ")
-	}
-	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
-	e.recordChiefGateAudit(ctx, q, card.ID, planCtx.TaskID, taskKey, "", int(planCtx.PlanRev), p.RequestID, "A2", "auto_accept", "", "", planCtx.Branch, cfg.AutonomyMode, risk.Tier, dec, nil)
-	return updated
-}
+		principal := transaction.ActionPrincipal{
+			Principal: deskkit.Principal{Role: deskkit.RoleAgent, ActorID: AutonomyActorCoordinator},
+			ProjectID: e.ProjectKey(),
+		}
+		project, err := qTx.GetProjectIdentity(ctx, e.app.Project)
+		if err == nil {
+			principal.ProjectID = project.ProjectID
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		principal.AuthorizeDelegation = func(ctx context.Context, tx pgx.Tx, locked transaction.ActionRequest) (bool, error) {
+			// Keep delegation settings stable until the bound verdict is committed.
+			var id int
+			if err := tx.QueryRow(ctx, "SELECT id FROM coordinator_settings WHERE id = 1 FOR SHARE").Scan(&id); err != nil {
+				return false, err
+			}
+			q := dbgen.New(tx)
+			live, enabled, ok := transaction.LoadAutonomySettingsWithChief(ctx, q)
+			if !ok || !enabled {
+				return false, transaction.ErrActionForbidden
+			}
+			current, err := e.chiefReviewInput(ctx, tx, locked)
+			if err != nil {
+				return false, err
+			}
+			if kind == transaction.ActionCriticalReview {
+				current.input.TaskKey = FirstNonEmptyTrimmed(p.TaskKey, card.TaskKey)
+			}
+			current.input.CoordinatorActor = true
+			dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, live, current.input, current.input.Paths)
+			cfg, evidence = live, current
+			audit = chiefReviewAudit(card, locked, current, cfg, dec)
+			return dec.Allowed, nil
+		}
+		bound, err = transaction.AuthorizeAndLockAction(ctx, tx, req, principal)
+		if err != nil {
+			return err
+		}
 
-func (e *ChiefEngine) autoExecuteGateA2Submit(
-	ctx context.Context, q *dbgen.Queries, cfg AutonomySettings,
-	card dbgen.CoordinatorActionCard, p coordinator.GateDecisionPayload,
-) dbgen.CoordinatorActionCard {
-	sub, err := q.AutonomyGetSubmitContext(ctx, p.RequestID)
-	if err != nil {
-		return e.leaveGateCardPending(ctx, q, card, "Запрос приёмки результата не найден")
-	}
-	if err := checkChiefGateTaskOpen(ctx, q, sub.TaskID); err != nil {
-		return e.blockGateCard(ctx, q, card, err, "Не удалось проверить статус задачи: ")
-	}
-	in, sha, err := e.buildSubmitInputInTx(ctx, sub)
-	if err != nil {
-		return e.leaveGateCardPending(ctx, q, card, "Не удалось проверить A0/A2 гейты: "+err.Error())
-	}
-	in.CoordinatorActor = true
-	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, in.Paths)
-	if !dec.Allowed {
-		action := "escalated"
-		if dec.AuditSampled {
-			action = "audit_sample"
+		reason := audit.Reason
+		if kind == transaction.ActionCriticalReview {
+			reason = FirstNonEmptyTrimmed(p.Reason, reason)
 		}
-		e.recordChiefGateAudit(ctx, q, card.ID, sub.TaskID, in.TaskKey, sub.Part, int(sub.PlanRev), sub.ID, "A2", action, sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec, nil)
-		return e.leaveGateCardPending(ctx, q, card, dec.Reason)
+		event, err = e.recordChiefReview(ctx, tx, bound, reason)
+		if err != nil {
+			return err
+		}
+		updated, err = qTx.CoordinatorCardMarkAutoExecuted(ctx, dbgen.CoordinatorCardMarkAutoExecutedParams{
+			ID: card.ID, DecidedBy: bound.ActorID, DecisionNote: audit.Reason,
+		})
+		if err != nil {
+			return err
+		}
+		audit.ActorID = bound.ActorID
+		row, err := qTx.AutonomyInsertAuditLog(ctx, audit)
+		auditID = row.ID
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, transaction.ErrActionForbidden) && audit.Action != "" {
+			if row, logErr := q.AutonomyInsertAuditLog(ctx, audit); logErr == nil {
+				e.app.AutonomyEngine().publishEvent(ctx, q, audit.TaskID, row.ID)
+			}
+			return e.leaveGateCardPending(ctx, q, card, audit.Reason)
+		}
+		return e.blockGateCard(ctx, q, card, err, "Не удалось автоматически утвердить: ")
 	}
-	if err := e.approveRequestAsCoordinator(ctx, sub.ID, dec.Reason); err != nil {
-		return e.blockGateCard(ctx, q, card, err, "Не удалось принять результат A2: ")
-	}
-	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
-	e.recordChiefGateAudit(ctx, q, card.ID, sub.TaskID, in.TaskKey, sub.Part, int(sub.PlanRev), sub.ID, "A2", "auto_accept", sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec, nil)
+
+	e.app.PublishEvent(event)
+	e.app.AutonomyEngine().publishEvent(ctx, q, bound.TaskID, auditID)
 	stage, _, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
-	if axesOK && stage == coord.AutoStageMerge && sub.Repo != "" && sha != "" {
+	if kind == transaction.ActionResultReview && axesOK && stage == coord.AutoStageMerge && evidence.repo != "" && evidence.sha != "" {
 		e.app.AutonomyEngine().SchedulePostCommitA4(transaction.AutoCandidate{
-			TaskID: sub.TaskID, TaskKey: in.TaskKey, PartKey: sub.Part, PlanVersion: int(sub.PlanRev),
-			RequestID: sub.ID, CardID: card.ID, CommitSHA: sha, ActorID: AutonomyActorCoordinator, GateInput: in, Settings: cfg,
+			TaskID: bound.TaskID, TaskKey: evidence.input.TaskKey, PartKey: bound.Part, PlanVersion: int(bound.Plan),
+			RequestID: bound.RequestID, CardID: card.ID, CommitSHA: evidence.sha, ActorID: bound.ActorID, GateInput: evidence.input, Settings: cfg,
 		})
 	}
 	return updated
 }
 
-func (e *ChiefEngine) autoExecuteGateA3Critical(
-	ctx context.Context, q *dbgen.Queries, cfg AutonomySettings,
-	card dbgen.CoordinatorActionCard, p coordinator.GateDecisionPayload,
-) dbgen.CoordinatorActionCard {
-	detailRow, err := q.MailGetLetterDetailJSON(ctx, p.LetterID)
+type chiefCriticalDetail struct {
+	Task     string `json:"task"`
+	Private  bool   `json:"private"`
+	Imported bool   `json:"imported"`
+	Obsolete bool   `json:"obsolete"`
+	Critical *struct {
+		Part       string `json:"part"`
+		Plan       int32  `json:"plan"`
+		Allowed    bool   `json:"allowed"`
+		Verdict    string `json:"verdict"`
+		PageSHA256 string `json:"page_sha256"`
+	} `json:"critical"`
+	Provenance *struct {
+		Integrity string `json:"integrity"`
+	} `json:"provenance"`
+}
+
+func loadChiefCriticalDetail(ctx context.Context, q *dbgen.Queries, id int64) (chiefCriticalDetail, error) {
+	var detail chiefCriticalDetail
+	row, err := q.MailGetLetterDetailJSON(ctx, id)
 	if err != nil {
-		return e.leaveGateCardPending(ctx, q, card, "Критическое изменение A3 не найдено")
+		return detail, err
 	}
-	var detail struct {
-		ID       int64  `json:"id"`
-		Task     string `json:"task"`
-		Private  bool   `json:"private"`
-		Imported bool   `json:"imported"`
-		Obsolete bool   `json:"obsolete"`
-		Critical *struct {
-			Part       string `json:"part"`
-			Plan       int    `json:"plan"`
-			Allowed    bool   `json:"allowed"`
-			Verdict    string `json:"verdict"`
-			PageSHA256 string `json:"page_sha256"`
-		} `json:"critical"`
-		Provenance *struct {
-			Integrity string `json:"integrity"`
-		} `json:"provenance"`
+	err = json.Unmarshal(row.Letter, &detail)
+	return detail, err
+}
+
+func chiefReviewRequest(
+	ctx context.Context, q *dbgen.Queries, p coordinator.GateDecisionPayload, kind transaction.ActionKind,
+) (transaction.ActionRequest, error) {
+	rev, err := q.GetDeskRev(ctx)
+	req := transaction.ActionRequest{Kind: kind, Rev: rev, RequestID: p.RequestID, Verdict: "approve"}
+	if err != nil || kind != transaction.ActionCriticalReview {
+		return req, err
 	}
-	if err := json.Unmarshal(detailRow.Letter, &detail); err != nil || detail.Private || detail.Critical == nil {
-		return e.leaveGateCardPending(ctx, q, card, "Критическое изменение A3 недоступно или уже обработано")
+	detail, err := loadChiefCriticalDetail(ctx, q, p.LetterID)
+	if err != nil {
+		return req, err
 	}
-	if err := checkChiefGateTaskOpen(ctx, q, detail.Task); err != nil {
-		return e.blockGateCard(ctx, q, card, err, "Не удалось проверить статус задачи: ")
+	if detail.Private || detail.Critical == nil {
+		return req, transaction.ErrActionForbidden
 	}
-	if detail.Obsolete || !detail.Critical.Allowed || detail.Critical.Verdict != "" {
-		return e.leaveGateCardPending(ctx, q, card, "Критическое изменение A3 недоступно или уже обработано")
-	}
-	paths := loadTaskPlanPathsFlat(ctx, q, detail.Task)
-	risk := reviewpolicy.RiskHigh
-	if len(paths) > 0 {
-		risk = reviewpolicy.AssessRiskWithPolicy(paths, 0, e.app.LoadActivePolicy()).Tier
-	}
-	if chiefGateTaskTaintBlocks(ctx, q, detail.Task) {
-		return e.leaveGateCardPending(ctx, q, card, chiefGateTaskTaintNote)
-	}
-	untrusted := detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
-	taskKey := FirstNonEmptyTrimmed(p.TaskKey, card.TaskKey)
-	in := AutonomyGateInput{
-		Stage: "A3", ItemKind: "critical", TaskID: detail.Task, TaskKey: taskKey, PartKey: detail.Critical.Part,
-		PlanVersion: detail.Critical.Plan, LetterID: p.LetterID, Risk: risk, Paths: paths,
-		SourceUntrusted: untrusted, CoordinatorActor: true,
-	}
-	dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, paths)
-	if !dec.Allowed {
-		action := "escalated"
-		if dec.AuditSampled {
-			action = "audit_sample"
+	req.RequestID, req.TaskID = p.LetterID, detail.Task
+	req.Part, req.Plan, req.PageSHA256 = detail.Critical.Part, detail.Critical.Plan, detail.Critical.PageSHA256
+	return req, nil
+}
+
+type chiefReviewEvidence struct {
+	input             AutonomyGateInput
+	sha, repo, branch string
+}
+
+func (e *ChiefEngine) chiefReviewInput(
+	ctx context.Context, tx pgx.Tx, req transaction.ActionRequest,
+) (chiefReviewEvidence, error) {
+	q := dbgen.New(tx)
+	if req.Kind == transaction.ActionResultReview {
+		sub, err := q.AutonomyGetSubmitContext(ctx, req.RequestID)
+		if err != nil {
+			return chiefReviewEvidence{}, err
 		}
-		e.recordChiefGateAudit(ctx, q, card.ID, detail.Task, taskKey, detail.Critical.Part, detail.Critical.Plan, 0, "A3", action, "", "", "", cfg.AutonomyMode, risk, dec, nil)
-		return e.leaveGateCardPending(ctx, q, card, dec.Reason)
+		in, sha := e.buildSubmitInput(ctx, tx, sub)
+		return chiefReviewEvidence{input: in, sha: sha, repo: sub.Repo, branch: sub.Branch}, nil
 	}
-	body := FirstNonEmptyTrimmed(p.Reason, dec.Reason)
-	principal := deskkit.PrincipalFromContext(ctx)
-	principal.ActorID = AutonomyActorCoordinator
-	autoCtx := deskkit.WithPrincipal(ctx, principal)
-	// decide_critical rechecks the task under the close lock and writes the origin in its transaction.
-	if _, err := e.applyDeskCmd(autoCtx, q, Command{
-		Action: "decide_critical", Task: detail.Task, Part: detail.Critical.Part, Plan: detail.Critical.Plan,
-		ID: p.LetterID, Verdict: "approve", ConfirmL3: true, PageSHA256: detail.Critical.PageSHA256,
-		Body: body, Sender: AutonomyActorCoordinator,
-	}); err != nil {
-		// A concurrent close can also invalidate the command revision.
-		if statusErr := checkChiefGateTaskOpen(ctx, q, detail.Task); errors.Is(statusErr, errChiefGateTaskClosed) {
-			err = statusErr
+	if chiefGateTaskTaintBlocks(ctx, q, req.TaskID) {
+		return chiefReviewEvidence{}, errors.New(chiefGateTaskTaintNote)
+	}
+	in := AutonomyGateInput{TaskID: req.TaskID, PartKey: req.Part, PlanVersion: int(req.Plan)}
+	if req.Kind == transaction.ActionPlanReview {
+		plan, err := q.AutonomyGetPlanContext(ctx, req.RequestID)
+		if err != nil {
+			return chiefReviewEvidence{}, err
 		}
-		return e.blockGateCard(ctx, q, card, err, "Не удалось утвердить критическое изменение A3: ")
+		raw, err := q.AutonomyListPlanPathsByRequest(ctx, req.RequestID)
+		if err != nil {
+			return chiefReviewEvidence{}, err
+		}
+		hasA1, err := q.AutonomyHasOpenA1Blocker(ctx, req.TaskID)
+		if err != nil {
+			return chiefReviewEvidence{}, err
+		}
+		in.Stage, in.ItemKind, in.RequestID = "A2", "plan", req.RequestID
+		in.TaskKey = fmt.Sprintf("VRN-%d", plan.Number)
+		in.Paths = flattenChiefPlanPaths(raw)
+		in.Risk = reviewpolicy.AssessRiskWithPolicy(in.Paths, 0, e.app.LoadActivePolicy()).Tier
+		in.HasOpenA1, in.HasOpenL1 = hasA1, hasA1
+		return chiefReviewEvidence{input: in, branch: plan.Branch}, nil
 	}
-	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
-	e.recordChiefGateAudit(ctx, q, card.ID, detail.Task, taskKey, detail.Critical.Part, detail.Critical.Plan, 0, "A3", "auto_accept", "", "", "", cfg.AutonomyMode, risk, dec, nil)
-	return updated
+
+	detail, err := loadChiefCriticalDetail(ctx, q, req.RequestID)
+	if err != nil {
+		return chiefReviewEvidence{}, err
+	}
+	if detail.Private || detail.Obsolete || detail.Critical == nil || !detail.Critical.Allowed || detail.Critical.Verdict != "" {
+		return chiefReviewEvidence{}, transaction.ErrActionStale
+	}
+	raw, err := q.AutonomyListTaskPlanPaths(ctx, req.TaskID)
+	if err != nil {
+		return chiefReviewEvidence{}, err
+	}
+	in.Stage, in.ItemKind, in.LetterID = "A3", "critical", req.RequestID
+	in.Paths, in.Risk = flattenChiefPlanPaths(raw), reviewpolicy.RiskHigh
+	if len(in.Paths) > 0 {
+		in.Risk = reviewpolicy.AssessRiskWithPolicy(in.Paths, 0, e.app.LoadActivePolicy()).Tier
+	}
+	in.SourceUntrusted = detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
+	return chiefReviewEvidence{input: in}, nil
+}
+
+func chiefReviewAudit(
+	card dbgen.CoordinatorActionCard, req transaction.ActionRequest, evidence chiefReviewEvidence,
+	cfg AutonomySettings, dec AutonomyDecision,
+) dbgen.AutonomyInsertAuditLogParams {
+	action := "escalated"
+	if dec.Allowed {
+		action = "auto_accept"
+	} else if dec.AuditSampled {
+		action = "audit_sample"
+	}
+	snap, _ := json.Marshal(dec.GateSnapshot)
+	in := evidence.input
+	return dbgen.AutonomyInsertAuditLogParams{
+		TaskID: req.TaskID, TaskKey: FirstNonEmptyTrimmed(in.TaskKey, card.TaskKey), PartKey: req.Part,
+		PlanVersion: req.Plan, RequestID: in.RequestID, Stage: in.Stage, Action: action,
+		ActorID: AutonomyActorCoordinator, AutonomyMode: cfg.AutonomyMode, RiskTier: string(in.Risk),
+		AuditSampled: dec.AuditSampled, CommitSha: evidence.sha, TargetBranch: evidence.branch, Status: "recorded",
+		Reason: dec.Reason, GateSnapshot: snap, CardID: card.ID,
+	}
+}
+
+func (e *ChiefEngine) recordChiefReview(
+	ctx context.Context, tx pgx.Tx, bound transaction.ExecutionContext, reason string,
+) (StreamEvent, error) {
+	q := dbgen.New(tx)
+	event := StreamEvent{Kind: "approve", Task: bound.TaskID, Request: bound.RequestID}
+	if bound.Kind == transaction.ActionCriticalReview {
+		letterID, err := q.CriticalInsertDecisionFromGate(ctx, dbgen.CriticalInsertDecisionFromGateParams{
+			ActorID: bound.ActorID, Verdict: bound.Verdict, Reason: reason, LetterID: bound.RequestID,
+			TaskID: bound.TaskID, PlanRev: bound.Plan, Part: bound.Part, PageSha256: bound.PageSHA256,
+		})
+		if err != nil {
+			return event, err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO critical_decision_origin (letter_id, origin) VALUES ($1, $2)", letterID, bound.DecisionOrigin); err != nil {
+			return event, err
+		}
+		event.Kind, event.Letter, event.Request = "decision", letterID, 0
+	} else {
+		if err := q.AutonomyInsertDecision(ctx, dbgen.AutonomyInsertDecisionParams{
+			RequestID: bound.RequestID, ActorID: bound.ActorID, Verdict: bound.Verdict, Reason: &reason,
+		}); err != nil {
+			return event, err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO decision_origin (request_id, origin) VALUES ($1, $2)", bound.RequestID, bound.DecisionOrigin); err != nil {
+			return event, err
+		}
+		if err := e.app.NewWork(ctx, tx).AfterApprove(bound.RequestID); err != nil {
+			return event, err
+		}
+	}
+	rev, err := q.BumpDeskRev(ctx)
+	if err != nil {
+		return event, err
+	}
+	event.Rev = rev
+	_, err = q.BumpItemRev(ctx, dbgen.BumpItemRevParams{TaskID: bound.TaskID, GlobalRev: rev})
+	return event, err
 }
 
 func (e *ChiefEngine) autoExecuteGateA4Merge(
@@ -421,66 +517,24 @@ func (e *Autonomy) scheduleQueuedA4Execution(entry AutonomyAuditEntry) {
 	})
 }
 
-func (e *ChiefEngine) approveRequestAsCoordinator(ctx context.Context, reqID int64, reason string) error {
-	tx, err := e.app.DB.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	qTx := dbgen.New(tx)
-	req, err := qTx.AutonomyGetPlanContext(ctx, reqID)
-	if err != nil {
-		return err
-	}
-	// Match Desk's item-before-task lock order so closing and approving serialize.
-	if _, err := qTx.LockItemRevForUpdate(ctx, req.TaskID); err != nil {
-		return err
-	}
-	task, err := qTx.WorkLockTaskForCloseByID(ctx, req.TaskID)
-	if err != nil {
-		return err
-	}
-	if task.ClosedStatus != "" {
-		return errChiefGateTaskClosed
-	}
-	if err := qTx.AutonomyInsertDecision(ctx, dbgen.AutonomyInsertDecisionParams{
-		RequestID: reqID, ActorID: AutonomyActorCoordinator, Verdict: "approve", Reason: &reason,
-	}); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "INSERT INTO decision_origin (request_id, origin) VALUES ($1, 'delegated_auto')", reqID); err != nil {
-		return err
-	}
-	w := e.app.NewWork(ctx, tx)
-	if err := w.AfterApprove(reqID); err != nil {
-		return err
-	}
-	rev, err := qTx.BumpDeskRev(ctx)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	e.app.PublishEvent(StreamEvent{Rev: rev, Kind: "approve", Request: reqID})
-	return nil
-}
-
 func (e *ChiefEngine) buildSubmitInputInTx(ctx context.Context, sub dbgen.AutonomyGetSubmitContextRow) (AutonomyGateInput, string, error) {
 	tx, err := e.app.DB.Begin(ctx)
 	if err != nil {
 		return AutonomyGateInput{}, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	in, sha := e.buildSubmitInput(ctx, tx, sub)
+	return in, sha, nil
+}
+
+func (e *ChiefEngine) buildSubmitInput(ctx context.Context, tx pgx.Tx, sub dbgen.AutonomyGetSubmitContextRow) (AutonomyGateInput, string) {
 	var runID int64
 	if sub.ID > 0 {
-		if row, rErr := dbgen.New(tx).AutonomyGetRunByRequest(ctx, sub.ID); rErr == nil {
+		if row, err := dbgen.New(tx).AutonomyGetRunByRequest(ctx, sub.ID); err == nil {
 			runID = row.ID
 		}
 	}
-	w := e.app.NewWork(ctx, tx)
-	in, sha := w.BuildSubmitAutonomyInput(sub.TaskID, Command{Run: runID}, sub)
-	return in, sha, nil
+	return e.app.NewWork(ctx, tx).BuildSubmitAutonomyInput(sub.TaskID, Command{Run: runID}, sub)
 }
 
 func loadTaskPlanPathsFlat(ctx context.Context, q *dbgen.Queries, taskID string) []string {
@@ -488,18 +542,10 @@ func loadTaskPlanPathsFlat(ctx context.Context, q *dbgen.Queries, taskID string)
 	if err != nil {
 		return nil
 	}
-	var all []string
-	for _, raw := range rows {
-		all = append(all, reviewpolicy.JSONPathsToStrings(raw)...)
-	}
-	return riskpath.Normalize(all)
+	return flattenChiefPlanPaths(rows)
 }
 
-func loadPlanRequestPathsFlat(ctx context.Context, q *dbgen.Queries, reqID int64) []string {
-	rows, err := q.AutonomyListPlanPathsByRequest(ctx, reqID)
-	if err != nil {
-		return nil
-	}
+func flattenChiefPlanPaths(rows []any) []string {
 	var all []string
 	for _, raw := range rows {
 		all = append(all, reviewpolicy.JSONPathsToStrings(raw)...)
