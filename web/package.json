@@ -23,7 +23,7 @@
     "graphology": "^0.26.0",
     "highlight.js": "11.11.1",
     "lowlight": "3.3.0",
-    "lucide-react": "^0.577.0",
+    "lucide-react": "^1.94.0",
     "mdast-util-to-string": "^4.0.0",
     "mermaid": "^12.4.1",
     "motion": "^15.0.2",
