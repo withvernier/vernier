@@ -158,5 +158,6 @@ type OptimizationMetricsResponse struct {
 	SkillVersions        []SkillVersionRow     `json:"skill_versions"`
 	ReturnCodes          ReturnCodeBreakdown   `json:"return_codes"`
 	StageLatencies       StageLatencyBreakdown `json:"stage_latencies"`
+	WaveEconomics        *WaveEconomicsReport  `json:"wave_economics,omitempty"`
 	TokenWasteBreakdown  *TokenWasteBreakdown  `json:"token_waste_breakdown,omitempty"`
 }
