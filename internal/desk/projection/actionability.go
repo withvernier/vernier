@@ -62,6 +62,7 @@ const (
 	ActionRework         ActionabilityAction = "rework"
 	ActionRenewCritical  ActionabilityAction = "renew_critical"
 	ActionMerge          ActionabilityAction = "merge"
+	ActionAnswerQuestion ActionabilityAction = "answer_question"
 )
 
 // Actionability describes the next step from the viewer's perspective.
@@ -137,6 +138,8 @@ type TaskActionabilityFacts struct {
 	Planner             ActionabilityOwner
 	PlanReviewer        ActionabilityOwner
 	PlanDecisionOrigin  string
+	OpenQuestion        bool               // Unanswered question on the current plan revision.
+	QuestionOwner       ActionabilityOwner // Operator/reviewer expected to answer an open question.
 	Parts               []PartActionabilityFacts
 	MergeVerified       bool
 	DeploymentConfirmed bool
@@ -258,11 +261,11 @@ func ComputeTaskActionability(facts TaskActionabilityFacts, viewer string) TaskA
 
 	switch facts.State {
 	case "needs_plan":
-		task.Actionability = actionabilityStep(viewer, PhasePlan, facts.Planner, ActionPlan, "plan_due", "")
+		task.Actionability = applyOpenQuestionStep(facts, viewer, actionabilityStep(viewer, PhasePlan, facts.Planner, ActionPlan, "plan_due", ""))
 	case "plan_return":
-		task.Actionability = actionabilityStep(viewer, PhaseRework, facts.Planner, ActionPlan, "plan_returned", facts.PlanDecisionOrigin)
+		task.Actionability = applyOpenQuestionStep(facts, viewer, actionabilityStep(viewer, PhaseRework, facts.Planner, ActionPlan, "plan_returned", facts.PlanDecisionOrigin))
 	case "plan_review":
-		task.Actionability = actionabilityStep(viewer, PhaseReview, facts.PlanReviewer, ActionReviewPlan, "plan_review_due", "")
+		task.Actionability = applyOpenQuestionStep(facts, viewer, actionabilityStep(viewer, PhaseReview, facts.PlanReviewer, ActionReviewPlan, "plan_review_due", ""))
 	case "results_due", "checks_due", "merge_due", "evidence_complete":
 		foldPartActionability(&task, facts, viewer)
 	default:
@@ -277,9 +280,9 @@ func foldPartActionability(task *TaskActionability, facts TaskActionabilityFacts
 		case "evidence_complete":
 			task.Actionability = actionabilityStep(viewer, PhaseDone, ActionabilityOwner{Kind: OwnerNone}, "", "evidence_complete", "")
 		case "checks_due":
-			task.Actionability = actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerSystem}, "", "checks_due", "")
+			task.Actionability = applyOpenQuestionStep(facts, viewer, actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerSystem}, "", "checks_due", ""))
 		default:
-			task.Actionability = actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerNone}, "", "part_facts_missing", "")
+			task.Actionability = applyOpenQuestionStep(facts, viewer, actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerNone}, "", "part_facts_missing", ""))
 		}
 		return
 	}
@@ -302,14 +305,59 @@ func foldPartActionability(task *TaskActionability, facts TaskActionabilityFacts
 		}
 		return cmp.Compare(a.Part, b.Part)
 	})
+	var partActions []ActionabilityAction
+	for _, part := range parts {
+		partActions = append(partActions, part.AvailableActions...)
+	}
+	if facts.OpenQuestion && facts.State != "evidence_complete" {
+		qStep := openQuestionStep(facts, viewer)
+		if preferQuestionStep(qStep, parts[0].Actionability) {
+			task.PrimaryPart = ""
+			task.Actionability = qStep
+			task.SecondaryParts = parts
+			task.AvailableActions = append(slices.Clone(qStep.AvailableActions), partActions...)
+			return
+		}
+		partActions = append(partActions, qStep.AvailableActions...)
+	}
 	task.PrimaryPart = parts[0].Part
 	task.Actionability = parts[0].Actionability
 	task.SecondaryParts = parts[1:]
 	// Each part contributes its own actions, even when the keys repeat.
-	task.AvailableActions = nil
-	for _, part := range parts {
-		task.AvailableActions = append(task.AvailableActions, part.AvailableActions...)
+	task.AvailableActions = partActions
+}
+
+func openQuestionStep(facts TaskActionabilityFacts, viewer string) Actionability {
+	owner := facts.QuestionOwner
+	if owner.Kind == "" || owner.Kind == OwnerNone {
+		owner = facts.PlanReviewer
 	}
+	if owner.Kind == "" || owner.Kind == OwnerNone {
+		owner = facts.Planner
+	}
+	return actionabilityStep(viewer, PhaseReview, owner, ActionAnswerQuestion, "question_due", "")
+}
+
+func preferQuestionStep(qStep, current Actionability) bool {
+	if qGroup, curGroup := groupPriority(qStep.Group), groupPriority(current.Group); qGroup != curGroup {
+		return qGroup > curGroup
+	}
+	return stepPriority(qStep) > stepPriority(current)
+}
+
+func applyOpenQuestionStep(facts TaskActionabilityFacts, viewer string, step Actionability) Actionability {
+	if !facts.OpenQuestion || facts.State == "evidence_complete" {
+		return step
+	}
+	qStep := openQuestionStep(facts, viewer)
+	if preferQuestionStep(qStep, step) {
+		qStep.AvailableActions = append(slices.Clone(qStep.AvailableActions), step.AvailableActions...)
+		return qStep
+	}
+	if len(qStep.AvailableActions) > 0 {
+		step.AvailableActions = append(slices.Clone(step.AvailableActions), qStep.AvailableActions...)
+	}
+	return step
 }
 
 func groupPriority(group ActionabilityGroup) int {

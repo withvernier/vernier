@@ -253,6 +253,83 @@ func TestTaskActionabilityCounts(t *testing.T) {
 	}
 }
 
+func TestTaskActionabilityOpenQuestion(t *testing.T) {
+	human := ActionabilityOwner{Kind: OwnerHuman, ID: "operator"}
+	agent := ActionabilityOwner{Kind: OwnerAgent, ID: "worker"}
+
+	// Active run held by agent + open question for operator.
+	activeRunFacts := TaskActionabilityFacts{
+		TaskID: "task-q1", State: "results_due", Planner: human, PlanReviewer: human,
+		OpenQuestion: true, QuestionOwner: human,
+		Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", ActiveRun: true, Executor: agent}},
+	}
+	got := ComputeTaskActionability(activeRunFacts, human.ID)
+	assertActionability(t, got.Actionability, Actionability{
+		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
+		AvailableActions: []ActionabilityAction{ActionAnswerQuestion}, Reason: "question_due",
+	})
+	if got.PrimaryPart != "" || len(got.SecondaryParts) != 1 || got.SecondaryParts[0].Part != "R1" {
+		t.Fatalf("expected task-level question with R1 in secondary parts: %+v", got)
+	}
+	if w := ComputeTaskActionability(activeRunFacts, agent.ID); w.PrimaryPart != "R1" || w.Group != GroupMine || w.PrimaryAction != ActionSubmit || w.Reason != "active_run" {
+		t.Fatalf("active run holder should keep active_run as primary: %+v", w)
+	}
+	if o := ComputeTaskActionability(activeRunFacts, "outsider"); o.PrimaryPart != "" || o.Group != GroupOther || o.Phase != PhaseReview || o.PrimaryAction != "" || o.Reason != "question_due" {
+		t.Fatalf("outsider should see question_due as group=other: %+v", o)
+	}
+
+	// Ready part owned by operator + open question: question_due precedes part_ready.
+	readyFacts := TaskActionabilityFacts{
+		TaskID: "task-q2", State: "results_due", Planner: human, PlanReviewer: human,
+		OpenQuestion: true,
+		Parts:        []PartActionabilityFacts{{Part: "R1", State: "missing", Executor: human}},
+	}
+	got = ComputeTaskActionability(readyFacts, human.ID)
+	assertActionability(t, got.Actionability, Actionability{
+		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
+		AvailableActions: []ActionabilityAction{ActionAnswerQuestion, ActionStart}, Reason: "question_due",
+	})
+	if got.PrimaryPart != "" || len(got.SecondaryParts) != 1 || got.SecondaryParts[0].Reason != "part_ready" {
+		t.Fatalf("expected question_due ahead of part_ready: %+v", got)
+	}
+
+	// Existing review in same group stays primary while keeping answer_question available.
+	reviewFacts := TaskActionabilityFacts{
+		TaskID: "task-q3", State: "results_due", Planner: human, PlanReviewer: human,
+		OpenQuestion: true, QuestionOwner: human,
+		Parts: []PartActionabilityFacts{{Part: "R1", State: "review", Reviewer: human}},
+	}
+	got = ComputeTaskActionability(reviewFacts, human.ID)
+	assertActionability(t, got.Actionability, Actionability{
+		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionReviewResult,
+		AvailableActions: []ActionabilityAction{ActionReviewResult, ActionReturn, ActionAnswerQuestion}, Reason: "result_review_due",
+	})
+
+	// Unplanned task with open question prioritizes question_due over plan_due.
+	planFacts := TaskActionabilityFacts{
+		TaskID: "task-q4", State: "needs_plan", Planner: human, OpenQuestion: true,
+	}
+	got = ComputeTaskActionability(planFacts, human.ID)
+	assertActionability(t, got.Actionability, Actionability{
+		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
+		AvailableActions: []ActionabilityAction{ActionAnswerQuestion, ActionPlan}, Reason: "question_due",
+	})
+
+	// Completed or closed tasks are not reopened by an open question.
+	doneFacts := TaskActionabilityFacts{
+		TaskID: "task-q5", State: "evidence_complete", Planner: human, OpenQuestion: true,
+		Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted"}},
+	}
+	if d := ComputeTaskActionability(doneFacts, human.ID); d.Phase != PhaseDone || d.Group != GroupPast || d.Reason != "evidence_complete" {
+		t.Fatalf("completed task must stay done: %+v", d)
+	}
+	doneFacts.Lifecycle = LifecycleCancelled
+	doneFacts.State = "results_due"
+	if c := ComputeTaskActionability(doneFacts, human.ID); c.Phase != PhaseDone || c.Group != GroupPast || c.Reason != "cancelled" {
+		t.Fatalf("closed task must stay cancelled: %+v", c)
+	}
+}
+
 func assertActionability(t *testing.T, got, want Actionability) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
