@@ -1,0 +1,372 @@
+[
+  {
+    "name": "prefixed task", "stage": "parse",
+    "input": "vernier://self/this/-/tasks/VRN-1079",
+    "parsed": {"authority": {"kind": "self"}, "kind": "task", "object_id": {"number": 1079}, "project": "this", "task_prefix": "VRN"},
+    "display": "vernier://self/this/-/tasks/VRN-1079",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN"},
+    "ref": {"kind": "task", "object_id": {"number": 1079}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222"},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/tasks/1079",
+    "pin_code": "revision_unavailable"
+  },
+  {
+    "name": "DNS authority case and default port", "stage": "parse",
+    "input": "VERNIER://DESK.EXAMPLE.ORG:443/teams/platform/payments/-/tasks/1079",
+    "parsed": {"authority": {"kind": "dns", "value": "desk.example.org"}, "kind": "task", "object_id": {"number": 1079}, "project": "teams/platform/payments"},
+    "display": "vernier://desk.example.org/teams/platform/payments/-/tasks/1079",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN", "authority_alias": "desk.example.org", "project_alias": "teams/platform/payments"},
+    "ref": {"kind": "task", "object_id": {"number": 1079}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222"},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/tasks/1079",
+    "pin_code": "revision_unavailable"
+  },
+  {
+    "name": "letter without default repository", "stage": "parse",
+    "input": "vernier://self/this/-/letters/1262",
+    "parsed": {"authority": {"kind": "self"}, "kind": "letter", "object_id": {"number": 1262}, "project": "this"},
+    "display": "vernier://self/this/-/letters/1262",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222"},
+    "ref": {"kind": "letter", "object_id": {"number": 1262}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222"},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/letters/1262",
+    "pin_code": "revision_unavailable"
+  },
+  {
+    "name": "request", "stage": "parse",
+    "input": "vernier://self/-/requests/1",
+    "parsed": {"authority": {"kind": "self"}, "kind": "request", "object_id": {"number": 1}},
+    "display": "vernier://self/-/requests/1"
+  },
+  {
+    "name": "run", "stage": "parse",
+    "input": "vernier://self/-/runs/1",
+    "parsed": {"authority": {"kind": "self"}, "kind": "run", "object_id": {"number": 1}},
+    "display": "vernier://self/-/runs/1"
+  },
+  {
+    "name": "wave", "stage": "parse",
+    "input": "vernier://self/-/waves/1",
+    "parsed": {"authority": {"kind": "self"}, "kind": "wave", "object_id": {"number": 1}},
+    "display": "vernier://self/-/waves/1"
+  },
+  {
+    "name": "UTF-8 file and presentation", "stage": "parse",
+    "input": "vernier://self/this/-/files/docs/%d1%82.md?view=preview&tier=l2#intro",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["docs", "т.md"]}, "project": "this", "tier": "l2", "view": "preview", "fragment": "intro"},
+    "display": "vernier://self/this/-/files/docs/%D1%82.md?tier=l2&view=preview#intro",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN"},
+    "ref": {"kind": "file", "object_id": {"path": ["docs", "т.md"]}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "repository_id": "33333333-3333-4333-8333-333333333333"},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/repos/33333333-3333-4333-8333-333333333333/files/docs/%D1%82.md",
+    "pin_code": "revision_unavailable"
+  },
+  {
+    "name": "full Git ref and line range", "stage": "parse",
+    "input": "vernier://self/this/-/files/a.md?ref=refs/heads/main#L1-L5",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["a.md"]}, "project": "this", "revision": {"kind": "git_ref", "value": "refs/heads/main"}, "fragment": "L1-L5"},
+    "display": "vernier://self/this/-/files/a.md?ref=refs/heads/main#L1-L5",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN"},
+    "ref": {"kind": "file", "object_id": {"path": ["a.md"]}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "repository_id": "33333333-3333-4333-8333-333333333333", "revision": {"kind": "git_ref", "value": "refs/heads/main"}},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/repos/33333333-3333-4333-8333-333333333333/files/a.md?ref=refs/heads/main",
+    "pin_code": "revision_unavailable"
+  },
+  {
+    "name": "immutable Git commit", "stage": "parse",
+    "input": "vernier://self/this/-/files/a.md?at=0123456789ABCDEF0123456789ABCDEF01234567",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["a.md"]}, "project": "this", "revision": {"kind": "git_commit", "value": "0123456789abcdef0123456789abcdef01234567"}},
+    "display": "vernier://self/this/-/files/a.md?at=0123456789abcdef0123456789abcdef01234567",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN", "commit_available": true},
+    "ref": {"kind": "file", "object_id": {"path": ["a.md"]}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "repository_id": "33333333-3333-4333-8333-333333333333", "revision": {"kind": "git_commit", "value": "0123456789abcdef0123456789abcdef01234567"}},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/repos/33333333-3333-4333-8333-333333333333/files/a.md?at=0123456789abcdef0123456789abcdef01234567",
+    "pinned": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/repos/33333333-3333-4333-8333-333333333333/files/a.md?at=0123456789abcdef0123456789abcdef01234567"
+  },
+  {
+    "name": "64-digit OID", "stage": "parse",
+    "input": "vernier://self/-/files/a.md?at=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["a.md"]}, "revision": {"kind": "git_commit", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    "display": "vernier://self/-/files/a.md?at=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "name": "delimiters decoded as path data", "stage": "parse",
+    "input": "vernier://self/-/files/a%3fb%23c%2bd%26e%3df",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["a?b#c+d&e=f"]}},
+    "display": "vernier://self/-/files/a%3Fb%23c%2Bd%26e%3Df"
+  },
+  {
+    "name": "canonical UUID case", "stage": "parse",
+    "input": "vernier://S-ABCDEFAB-1111-4111-8111-111111111111/id/ABCDEFAB-2222-4222-8222-222222222222/-/repos/ABCDEFAB-3333-4333-8333-333333333333/adr/ADR-0057",
+    "parsed": {"authority": {"kind": "instance", "value": "abcdefab-1111-4111-8111-111111111111"}, "kind": "adr", "object_id": {"key": "ADR-0057"}, "project": "id/abcdefab-2222-4222-8222-222222222222", "repository": "abcdefab-3333-4333-8333-333333333333"},
+    "display": "vernier://s-abcdefab-1111-4111-8111-111111111111/id/abcdefab-2222-4222-8222-222222222222/-/repos/abcdefab-3333-4333-8333-333333333333/adr/ADR-0057"
+  },
+  {
+    "name": "DNS port and A-label", "stage": "parse",
+    "input": "vernier://xn--e1afmkfd.example:8443/-/c4/security",
+    "parsed": {"authority": {"kind": "dns", "value": "xn--e1afmkfd.example", "port": 8443}, "kind": "c4_component", "object_id": {"key": "security"}},
+    "display": "vernier://xn--e1afmkfd.example:8443/-/c4/security"
+  },
+  {
+    "name": "full authority matching", "stage": "parse",
+    "input": "vernier://s-desk.example.org/-/specs/context-sources",
+    "parsed": {"authority": {"kind": "dns", "value": "s-desk.example.org"}, "kind": "spec", "object_id": {"key": "context-sources"}},
+    "display": "vernier://s-desk.example.org/-/specs/context-sources"
+  },
+  {
+    "name": "local checkout aliases", "stage": "parse",
+    "input": "vernier://local/team/payments~work/-/repos/api~work/files/-/a.md",
+    "parsed": {"authority": {"kind": "local"}, "kind": "file", "object_id": {"path": ["-", "a.md"]}, "project": "team/payments~work", "repository": "api~work"},
+    "display": "vernier://local/team/payments~work/-/repos/api~work/files/-/a.md"
+  },
+  {
+    "name": "source section anchor", "stage": "parse",
+    "input": "vernier://self/-/knowledge/sources/handbook/team/retries.md#s-backoff",
+    "parsed": {"authority": {"kind": "self"}, "kind": "knowledge_document", "object_id": {"key": "handbook", "path": ["team", "retries.md"]}, "fragment": "s-backoff"},
+    "display": "vernier://self/-/knowledge/sources/handbook/team/retries.md#s-backoff"
+  },
+  {
+    "name": "chunk anchor", "stage": "parse",
+    "input": "vernier://self/-/memory/notes/decision/01#chunk=5",
+    "parsed": {"authority": {"kind": "self"}, "kind": "memory_entry", "object_id": {"key": "notes", "path": ["decision", "01"]}, "fragment": "chunk=5"},
+    "display": "vernier://self/-/memory/notes/decision/01#chunk=5"
+  },
+  {
+    "name": "symbol anchor", "stage": "parse",
+    "input": "vernier://self/-/files/lib.go#sym=Type%2emethod",
+    "parsed": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["lib.go"]}, "fragment": "sym=Type.method"},
+    "display": "vernier://self/-/files/lib.go#sym=Type.method"
+  },
+  {
+    "name": "immutable signal", "stage": "parse",
+    "input": "vernier://self/this/-/signals/Signal-7/revisions/2",
+    "parsed": {"authority": {"kind": "self"}, "kind": "signal", "object_id": {"key": "Signal-7"}, "project": "this", "revision": {"kind": "signal_revision", "number": 2}},
+    "display": "vernier://self/this/-/signals/Signal-7/revisions/2",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN"},
+    "ref": {"kind": "signal", "object_id": {"key": "Signal-7"}, "instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "revision": {"kind": "signal_revision", "number": 2}},
+    "canonical": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/signals/Signal-7/revisions/2",
+    "pinned": "vernier://s-11111111-1111-4111-8111-111111111111/id/22222222-2222-4222-8222-222222222222/-/signals/Signal-7/revisions/2"
+  },
+  {
+    "name": "pinned channel result", "stage": "parse",
+    "input": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/revisions/3",
+    "parsed": {"authority": {"kind": "channel", "value": "726bd2aa5ae7017bd0ad69d09e783167"}, "kind": "published_result", "object_id": {"key": "QA-17"}, "revision": {"kind": "result_revision", "number": 3}},
+    "display": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/revisions/3",
+    "ref": {"kind": "published_result", "object_id": {"key": "QA-17"}, "channel_id": "726bd2aa5ae7017bd0ad69d09e783167", "revision": {"kind": "result_revision", "number": 3}},
+    "canonical": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/revisions/3",
+    "pinned": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/revisions/3"
+  },
+  {
+    "name": "current internal result", "stage": "parse",
+    "input": "vernier://self/-/results/QA-17",
+    "parsed": {"authority": {"kind": "self"}, "kind": "published_result", "object_id": {"key": "QA-17"}},
+    "display": "vernier://self/-/results/QA-17"
+  },
+  {"name": "resource marker required", "stage": "parse", "input": "vernier://self/this/files/a", "code": "invalid_uri"},
+  {"name": "encoded marker", "stage": "parse", "input": "vernier://self/this/%2D/files/a", "code": "invalid_uri"},
+  {"name": "empty segment", "stage": "parse", "input": "vernier://self/-/files//b", "code": "invalid_uri"},
+  {"name": "trailing slash", "stage": "parse", "input": "vernier://self/-/files/a/", "code": "invalid_uri"},
+  {"name": "dot path segment", "stage": "parse", "input": "vernier://self/-/files/./a", "code": "invalid_uri"},
+  {"name": "dot-dot path segment", "stage": "parse", "input": "vernier://self/-/files/../a", "code": "invalid_uri"},
+  {"name": "escaped dot-dot path segment", "stage": "parse", "input": "vernier://self/-/files/%2e%2E/a", "code": "invalid_uri"},
+  {"name": "raw backslash", "stage": "parse", "input": "vernier://self/-/files/a\\b", "code": "invalid_uri"},
+  {"name": "encoded backslash", "stage": "parse", "input": "vernier://self/-/files/a%5cb", "code": "invalid_uri"},
+  {"name": "encoded slash", "stage": "parse", "input": "vernier://self/-/files/a%2Fb", "code": "invalid_uri"},
+  {"name": "double-encoded slash", "stage": "parse", "input": "vernier://self/-/files/a%252Fb", "code": "invalid_uri"},
+  {"name": "encoded hyphen", "stage": "parse", "input": "vernier://self/-/files/a%2db", "code": "invalid_uri"},
+  {"name": "encoded colon in path", "stage": "parse", "input": "vernier://self/-/files/a%3Ab", "code": "invalid_uri"},
+  {"name": "encoded NUL", "stage": "parse", "input": "vernier://self/-/files/%00", "code": "invalid_uri"},
+  {"name": "encoded newline", "stage": "parse", "input": "vernier://self/-/files/%0A", "code": "invalid_uri"},
+  {"name": "encoded C1 control", "stage": "parse", "input": "vernier://self/-/files/%C2%85", "code": "invalid_uri"},
+  {"name": "non-ASCII wire", "stage": "parse", "input": "vernier://self/-/files/т.md", "code": "invalid_uri"},
+  {"name": "raw space", "stage": "parse", "input": "vernier://self/-/files/a b", "code": "invalid_uri"},
+  {"name": "invalid UTF-8", "stage": "parse", "input": "vernier://self/-/files/%FF", "code": "invalid_uri"},
+  {"name": "overlong UTF-8", "stage": "parse", "input": "vernier://self/-/files/%C0%AF", "code": "invalid_uri"},
+  {"name": "UTF-8 surrogate", "stage": "parse", "input": "vernier://self/-/files/%ED%A0%80", "code": "invalid_uri"},
+  {"name": "bad percent triplet", "stage": "parse", "input": "vernier://self/-/files/%y0", "code": "invalid_uri"},
+  {"name": "partial percent triplet", "stage": "parse", "input": "vernier://self/-/files/%2", "code": "invalid_uri"},
+  {"name": "raw reserved path byte", "stage": "parse", "input": "vernier://self/-/files/a+b", "code": "invalid_uri"},
+  {"name": "escaped structural keyword", "stage": "parse", "input": "vernier://self/-/%66iles/a", "code": "invalid_uri"},
+  {"name": "escaped reserved project selector", "stage": "parse", "input": "vernier://self/%74his/-/files/a", "code": "invalid_uri"},
+  {"name": "userinfo", "stage": "parse", "input": "vernier://user@desk.example.org/-/tasks/1", "code": "invalid_uri"},
+  {"name": "escaped DNS label", "stage": "parse", "input": "vernier://d%65sk.example.org/-/tasks/1", "code": "invalid_uri"},
+  {"name": "IPv4 literal", "stage": "parse", "input": "vernier://127.0.0.1/-/tasks/1", "code": "invalid_uri"},
+  {"name": "hexadecimal IPv4 literal", "stage": "parse", "input": "vernier://0x7f.0x0.0x0.0x1/-/tasks/1", "code": "invalid_uri"},
+  {"name": "IPv6 literal", "stage": "parse", "input": "vernier://[::1]/-/tasks/1", "code": "invalid_uri"},
+  {"name": "localhost", "stage": "parse", "input": "vernier://localhost/-/tasks/1", "code": "invalid_uri"},
+  {"name": "numeric DNS final label", "stage": "parse", "input": "vernier://a.123/-/tasks/1", "code": "invalid_uri"},
+  {"name": "trailing DNS dot", "stage": "parse", "input": "vernier://desk.example.org./-/tasks/1", "code": "invalid_uri"},
+  {"name": "empty DNS port", "stage": "parse", "input": "vernier://desk.example.org:/-/tasks/1", "code": "invalid_uri"},
+  {"name": "zero DNS port", "stage": "parse", "input": "vernier://desk.example.org:0/-/tasks/1", "code": "invalid_uri"},
+  {"name": "DNS port with leading zero", "stage": "parse", "input": "vernier://desk.example.org:0443/-/tasks/1", "code": "invalid_uri"},
+  {"name": "out-of-range port", "stage": "parse", "input": "vernier://desk.example.org:65536/-/tasks/1", "code": "invalid_uri"},
+  {"name": "port on special authority", "stage": "parse", "input": "vernier://self:443/-/tasks/1", "code": "invalid_uri"},
+  {"name": "null UUID authority", "stage": "parse", "input": "vernier://s-00000000-0000-0000-0000-000000000000/-/tasks/1", "code": "invalid_uri"},
+  {"name": "empty project UUID", "stage": "parse", "input": "vernier://self/id//-/tasks/1", "code": "invalid_uri"},
+  {"name": "reserved this namespace", "stage": "parse", "input": "vernier://self/this/team/-/tasks/1", "code": "invalid_uri"},
+  {"name": "reserved id namespace", "stage": "parse", "input": "vernier://self/id/team/project/-/tasks/1", "code": "invalid_uri"},
+  {"name": "nonlocal clone suffix", "stage": "parse", "input": "vernier://self/team/project~work/-/tasks/1", "code": "invalid_uri"},
+  {"name": "uppercase slug", "stage": "parse", "input": "vernier://self/Team/project/-/tasks/1", "code": "invalid_uri"},
+  {"name": "project in publication channel", "stage": "parse", "input": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/this/-/results/test", "code": "invalid_uri"},
+  {"name": "letter in publication channel", "stage": "parse", "input": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/letters/1", "code": "invalid_uri"},
+  {"name": "zero letter ID", "stage": "parse", "input": "vernier://self/-/letters/0", "code": "invalid_uri"},
+  {"name": "leading zero letter ID", "stage": "parse", "input": "vernier://self/-/letters/01262", "code": "invalid_uri"},
+  {"name": "letter revision", "stage": "parse", "input": "vernier://self/-/letters/1262/revisions/1", "code": "invalid_uri"},
+  {"name": "letter scoped to repo", "stage": "parse", "input": "vernier://self/-/repos/api/letters/1262", "code": "invalid_uri"},
+  {"name": "letter Git selector", "stage": "parse", "input": "vernier://self/-/letters/1262?ref=refs/heads/main", "code": "invalid_uri"},
+  {"name": "reserved task prefix", "stage": "parse", "input": "vernier://self/-/tasks/MAIL-1079", "code": "invalid_uri"},
+  {"name": "task prefix too short", "stage": "parse", "input": "vernier://self/-/tasks/V-1079", "code": "invalid_uri"},
+  {"name": "task prefix lowercase", "stage": "parse", "input": "vernier://self/-/tasks/vrn-1079", "code": "invalid_uri"},
+  {"name": "incorrect ADR key", "stage": "parse", "input": "vernier://self/-/adr/ADR-57", "code": "invalid_uri"},
+  {"name": "revision keyword must be literal", "stage": "parse", "input": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/%72evisions/3", "code": "invalid_uri"},
+  {"name": "revision unsafe integer", "stage": "parse", "input": "vernier://c-726bd2aa5ae7017bd0ad69d09e783167/-/results/QA-17/revisions/9007199254740992", "code": "invalid_uri"},
+  {"name": "abbreviated commit OID", "stage": "parse", "input": "vernier://self/-/files/a?at=012345", "code": "invalid_uri"},
+  {"name": "mutually exclusive revision selectors", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/main&at=0123456789abcdef0123456789abcdef01234567", "code": "invalid_uri"},
+  {"name": "duplicate tier", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/main&tier=l0&tier=l2", "code": "invalid_uri"},
+  {"name": "duplicate ref", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/main&ref=refs/heads/main", "code": "invalid_uri"},
+  {"name": "encoded query key", "stage": "parse", "input": "vernier://self/-/files/a?%61t=0123456789abcdef0123456789abcdef01234567", "code": "invalid_uri"},
+  {"name": "unknown query key", "stage": "parse", "input": "vernier://self/-/files/a?path=b", "code": "invalid_uri"},
+  {"name": "unknown tier", "stage": "parse", "input": "vernier://self/-/files/a?tier=l3", "code": "invalid_uri"},
+  {"name": "empty query", "stage": "parse", "input": "vernier://self/-/files/a?", "code": "invalid_uri"},
+  {"name": "trailing query separator", "stage": "parse", "input": "vernier://self/-/files/a?tier=l0&", "code": "invalid_uri"},
+  {"name": "ambiguous ref abbreviation", "stage": "parse", "input": "vernier://self/-/files/a?ref=main", "code": "invalid_uri"},
+  {"name": "encoded ref slash", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs%2Fheads/main", "code": "invalid_uri"},
+  {"name": "ref dot lock component", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/test.lock/main", "code": "invalid_uri"},
+  {"name": "ref with consecutive dots", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/a..b", "code": "invalid_uri"},
+  {"name": "ref with reflog syntax", "stage": "parse", "input": "vernier://self/-/files/a?ref=refs/heads/a%40%7Bb", "code": "invalid_uri"},
+  {"name": "empty fragment", "stage": "parse", "input": "vernier://self/-/files/a#", "code": "invalid_uri"},
+  {"name": "duplicate fragment delimiter", "stage": "parse", "input": "vernier://self/-/files/a#intro#other", "code": "invalid_uri"},
+  {"name": "backwards line range", "stage": "parse", "input": "vernier://self/-/files/a#L3-L1", "code": "invalid_uri"},
+  {"name": "zero line anchor", "stage": "parse", "input": "vernier://self/-/files/a#L0", "code": "invalid_uri"},
+  {"name": "empty section anchor", "stage": "parse", "input": "vernier://self/-/files/a#s-", "code": "invalid_uri"},
+  {"name": "empty chunk anchor", "stage": "parse", "input": "vernier://self/-/files/a#chunk=", "code": "invalid_uri"},
+  {"name": "empty symbol anchor", "stage": "parse", "input": "vernier://self/-/files/a#sym=", "code": "invalid_uri"},
+  {
+    "name": "show", "stage": "action",
+    "input": "vernier://show",
+    "action": {"kind": "show"}
+  },
+  {
+    "name": "search with project", "stage": "action",
+    "input": "VERNIER://Search?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "action": {"kind": "search", "project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  },
+  {
+    "name": "new draft", "stage": "action",
+    "input": "vernier://new?title=C%2B%2B&body=a%0Ab",
+    "action": {"kind": "new", "title": "C++", "body": "a\nb"}
+  },
+  {
+    "name": "open decodes one wrapper", "stage": "action",
+    "input": "vernier://open?uri=vernier%3A%2F%2Fself%2F-%2Ffiles%2Fdocs%2F%25d1%2582.md%3Fview%3Dpreview%23intro",
+    "action": {"kind": "open", "target": {"authority": {"kind": "self"}, "kind": "file", "object_id": {"path": ["docs", "т.md"]}, "view": "preview", "fragment": "intro"}}
+  },
+  {
+    "name": "OAuth authorization code", "stage": "action",
+    "input": "vernier://auth-callback?code=example-code&state=example-state",
+    "action": {"kind": "auth-callback", "code": "example-code", "state": "example-state"}
+  },
+  {
+    "name": "OAuth enumerated error", "stage": "action",
+    "input": "vernier://auth-callback?error=access_denied&state=example-state",
+    "action": {"kind": "auth-callback", "error": "access_denied", "state": "example-state"}
+  },
+  {"name": "explicit slash on action", "stage": "action", "input": "vernier://show/", "code": "invalid_uri"},
+  {"name": "action with resource marker", "stage": "action", "input": "vernier://show/-/tasks/1", "code": "invalid_uri"},
+  {"name": "action query whitelist", "stage": "action", "input": "vernier://search?q=test", "code": "invalid_uri"},
+  {"name": "action with userinfo", "stage": "action", "input": "vernier://user@show", "code": "invalid_uri"},
+  {"name": "action with encoded authority", "stage": "action", "input": "vernier://%73how", "code": "invalid_uri"},
+  {"name": "project key shape", "stage": "action", "input": "vernier://show?project=repo", "code": "invalid_uri"},
+  {"name": "open nested action", "stage": "action", "input": "vernier://open?uri=vernier%3A%2F%2Fshow", "code": "invalid_uri"},
+  {"name": "open nested legacy alias", "stage": "action", "input": "vernier://open?uri=rag%3A%2F%2Fdocs%2Fa", "code": "invalid_uri"},
+  {"name": "open duplicate target", "stage": "action", "input": "vernier://open?uri=vernier%3A%2F%2Fself%2F-%2Ffiles%2Fdocs%2F%25d1%2582.md%3Fview%3Dpreview%23intro&uri=vernier%3A%2F%2Fself%2F-%2Ffiles%2Fdocs%2F%25d1%2582.md%3Fview%3Dpreview%23intro", "code": "invalid_uri"},
+  {"name": "open nested invalid resource", "stage": "action", "input": "vernier://open?uri=vernier%3A%2F%2Fself%2F-%2Ffiles%2Fa%252Fb", "code": "invalid_uri"},
+  {"name": "OAuth callback fragment", "stage": "action", "input": "vernier://auth-callback?code=c&state=s#frag", "code": "invalid_uri"},
+  {"name": "OAuth duplicate state", "stage": "action", "input": "vernier://auth-callback?code=c&state=s&state=t", "code": "invalid_uri"},
+  {"name": "OAuth code and error", "stage": "action", "input": "vernier://auth-callback?code=c&error=access_denied&state=s", "code": "invalid_uri"},
+  {"name": "OAuth unlisted error", "stage": "action", "input": "vernier://auth-callback?error=raw_detail&state=s", "code": "invalid_uri"},
+  {"name": "OAuth missing state", "stage": "action", "input": "vernier://auth-callback?code=c", "code": "invalid_uri"},
+  {"name": "OAuth old bearer field", "stage": "action", "input": "vernier://auth-callback?session_token=example&cookie_name=example&state=s", "code": "invalid_uri"},
+  {"name": "OAuth error description", "stage": "action", "input": "vernier://auth-callback?error=access_denied&error_description=detail&state=s", "code": "invalid_uri"},
+  {
+    "name": "Viking Git path", "stage": "legacy",
+    "input": "viking://resources/git/local-123/docs/a.md",
+    "alias": {"kind": "viking_resources", "scope": "git", "repo_key": "local-123", "object_id": {"path": ["docs", "a.md"]}}
+  },
+  {
+    "name": "Viking local path", "stage": "legacy",
+    "input": "viking://resources/local/docs/a.md",
+    "alias": {"kind": "viking_resources", "scope": "local", "object_id": {"path": ["docs", "a.md"]}}
+  },
+  {
+    "name": "Vernier resource scope", "stage": "legacy",
+    "input": "vernier://resources/git/local-123/docs/",
+    "alias": {"kind": "vernier_resources", "scope": "git", "repo_key": "local-123", "scope_only": true, "object_id": {"path": ["docs"]}}
+  },
+  {
+    "name": "Vernier repo scope", "stage": "legacy",
+    "input": "vernier://resources/git/local-123/",
+    "alias": {"kind": "vernier_resources", "scope": "git", "repo_key": "local-123", "scope_only": true}
+  },
+  {
+    "name": "RAG document anchor", "stage": "legacy",
+    "input": "rag://handbook/docs/a.md#backoff",
+    "alias": {"kind": "rag", "object_id": {"key": "handbook", "path": ["docs", "a.md"]}, "fragment": "backoff"}
+  },
+  {
+    "name": "RAG literal dash in path", "stage": "legacy",
+    "input": "rag://handbook/docs/-/a.md",
+    "alias": {"kind": "rag", "object_id": {"key": "handbook", "path": ["docs", "-", "a.md"]}}
+  },
+  {
+    "name": "widget task", "stage": "legacy",
+    "input": "vernier://task/1079?project=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "alias": {"kind": "task", "project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "object_id": {"number": 1079}}
+  },
+  {
+    "name": "short result", "stage": "legacy",
+    "input": "vernier://results/QA-17/revisions/3",
+    "alias": {"kind": "result", "object_id": {"key": "QA-17"}, "revision": {"kind": "result_revision", "number": 3}}
+  },
+  {"name": "remote OpenViking authority", "stage": "legacy", "input": "viking://desk.example.org/resources/local/a", "code": "invalid_uri"},
+  {"name": "unknown resource scope", "stage": "legacy", "input": "viking://resources/remote/a", "code": "invalid_uri"},
+  {"name": "legacy path dot escape", "stage": "legacy", "input": "viking://resources/local/%2Ehidden", "code": "invalid_uri"},
+  {"name": "legacy path double escape", "stage": "legacy", "input": "viking://resources/local/%252e%252e/a", "code": "invalid_uri"},
+  {"name": "damaged v3 cannot fall back", "stage": "legacy", "input": "vernier://results/-/revisions/3", "code": "invalid_uri"},
+  {"name": "escaped marker cannot fall back", "stage": "legacy", "input": "vernier://results/%2D/revisions/3", "code": "invalid_uri"},
+  {"name": "RAG authority userinfo", "stage": "legacy", "input": "rag://user@docs/a", "code": "invalid_uri"},
+  {"name": "short result query", "stage": "legacy", "input": "vernier://results/QA-17?project=a", "code": "invalid_uri"},
+  {"name": "short result extra path", "stage": "legacy", "input": "vernier://results/QA-17/foo/3", "code": "invalid_uri"},
+  {"name": "widget project missing value", "stage": "legacy", "input": "vernier://task/1079?project=", "code": "invalid_uri"},
+  {"name": "widget task with prefix", "stage": "legacy", "input": "vernier://task/VRN-1079", "code": "invalid_uri"},
+  {
+    "name": "self requires context", "stage": "resolve",
+    "input": "vernier://self/this/-/tasks/1079",
+    "context": {},
+    "code": "context_required"
+  },
+  {
+    "name": "unknown DNS instance", "stage": "resolve",
+    "input": "vernier://unregistered.example.org/team/project/-/tasks/1",
+    "context": {},
+    "code": "instance_unknown"
+  },
+  {
+    "name": "ambiguous local project", "stage": "resolve",
+    "input": "vernier://local/team/payments/-/repos/api/files/a.md",
+    "context": {"project_alias": "team/payments", "ambiguous": true},
+    "code": "ambiguous_reference"
+  },
+  {
+    "name": "missing default repository", "stage": "resolve",
+    "input": "vernier://self/this/-/files/a.md",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222"},
+    "code": "default_repository_required"
+  },
+  {
+    "name": "hidden letter", "stage": "read",
+    "input": "vernier://self/this/-/letters/1262",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN", "resource_visible": false},
+    "code": "resource_not_found"
+  },
+  {
+    "name": "C1 commit not yet available", "stage": "read",
+    "input": "vernier://self/this/-/files/a.md?at=0123456789abcdef0123456789abcdef01234567",
+    "context": {"instance_id": "11111111-1111-4111-8111-111111111111", "project_id": "22222222-2222-4222-8222-222222222222", "default_repository_id": "33333333-3333-4333-8333-333333333333", "task_prefix": "VRN", "commit_available": false},
+    "code": "revision_unavailable"
+  }
+]

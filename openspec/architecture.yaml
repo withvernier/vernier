@@ -99,7 +99,7 @@ components:
   - id: security
     name: Проверка секретов, файлов и доверенных локальных настроек
     container: cli
-    code: [internal/security, internal/runtimeconfig]
+    code: [internal/security, internal/runtimeconfig, internal/vernieruri]
     capabilities: [worktree-git, context-sources]
   - id: gitcheck
     name: Проверки Git и локальное слияние
