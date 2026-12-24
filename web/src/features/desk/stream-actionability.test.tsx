@@ -8,7 +8,9 @@ import type { DeskTaskItem } from "@/api/use-desk-data";
 import { getLocale, setLocale } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { overrideGlobals } from "../../../test/with-window";
+import { useDeskControls } from "./sliding/use-desk-controls";
 import { StreamSheet, type StreamSheetProps } from "./stream-sheet";
+import { useStreamActionability } from "./use-stream-actionability";
 
 const projectUrl = "http://localhost/p/example/";
 const actionabilityPath = "/p/example/api/actionability";
@@ -381,4 +383,118 @@ test("falls back to local grouping in demo mode without requesting /api/actionab
       expect(sectionText(container, "Recently completed")).toContain("VRN-403");
     },
   );
+});
+
+test("separates interactive Desk decisions from execution steps (start/plan/rework/submit/renew_critical)", async () => {
+  const entities = [
+    makeEntity({ code: "VRN-501", number: 501, isPending: true, state: "results_due" }),
+    makeEntity({ code: "VRN-502", number: 502, isPending: true, state: "needs_plan" }),
+    makeEntity({ code: "VRN-503", number: 503, isPending: false, state: "results_due" }),
+    makeEntity({ code: "VRN-504", number: 504, isPending: false, state: "results_due" }),
+    makeEntity({ code: "VRN-505", number: 505, isPending: false, state: "results_due" }),
+    makeEntity({ code: "VRN-506", number: 506, isPending: false, state: "needs_plan" }),
+    makeEntity({ code: "VRN-507", number: 507, isPending: false, state: "plan_review" }),
+    makeEntity({ code: "VRN-508", number: 508, isPending: false, state: "merge_due" }),
+  ];
+
+  const page: ActionabilityPage = {
+    rev: 50,
+    counts: { mine: 8, other: 0, past: 0, total: 8 },
+    items: [
+      makeProjectedTask({ task_id: "task-501", code: "VRN-501", group: "mine", phase: "ready", primary_action: "start", available_actions: ["start"] }),
+      makeProjectedTask({ task_id: "task-502", code: "VRN-502", group: "mine", phase: "plan", primary_action: "plan", available_actions: ["plan"] }),
+      makeProjectedTask({ task_id: "task-503", code: "VRN-503", group: "mine", phase: "rework", primary_action: "rework", available_actions: ["rework"] }),
+      makeProjectedTask({ task_id: "task-504", code: "VRN-504", group: "mine", phase: "running", primary_action: "submit", available_actions: ["submit"] }),
+      makeProjectedTask({ task_id: "task-505", code: "VRN-505", group: "mine", phase: "blocked", primary_action: "renew_critical", available_actions: ["renew_critical"] }),
+      makeProjectedTask({ task_id: "task-506", code: "VRN-506", group: "mine", phase: "review", primary_action: "answer_question", available_actions: ["answer_question", "plan"] }),
+      makeProjectedTask({ task_id: "task-507", code: "VRN-507", group: "mine", phase: "review", primary_action: "review_plan", available_actions: ["review_plan", "return"] }),
+      makeProjectedTask({ task_id: "task-508", code: "VRN-508", group: "mine", phase: "ready", primary_action: "start", available_actions: ["start", "merge"] }),
+    ],
+  };
+
+  await withStream(
+    { isLive: true, entities, onActionabilityRequest: () => page },
+    async ({ container }) => {
+      await waitFor(() => sectionText(container, "Waiting for decision").includes("VRN-506"));
+      const waiting = sectionText(container, "Waiting for decision");
+      const inWork = sectionText(container, "In progress");
+
+      for (const code of ["VRN-501", "VRN-502", "VRN-503", "VRN-504", "VRN-505"]) {
+        expect(waiting).not.toContain(code);
+        expect(inWork).toContain(code);
+      }
+      for (const code of ["VRN-506", "VRN-507", "VRN-508"]) {
+        expect(waiting).toContain(code);
+        expect(inWork).not.toContain(code);
+      }
+    },
+  );
+});
+
+test("synchronizes streamStats in useDeskControls with useStreamActionability", async () => {
+  const entities = [
+    makeEntity({ code: "VRN-601", number: 601, isPending: false, state: "needs_plan" }),
+    makeEntity({ code: "VRN-602", number: 602, isPending: true, state: "results_due" }),
+    makeEntity({ code: "VRN-603", number: 603, isPending: true, state: "review" }),
+  ];
+  const page: ActionabilityPage = {
+    rev: 60,
+    counts: { mine: 2, other: 0, past: 1, total: 3 },
+    items: [
+      makeProjectedTask({ task_id: "task-601", code: "VRN-601", group: "mine", phase: "review", primary_action: "answer_question", available_actions: ["answer_question"] }),
+      makeProjectedTask({ task_id: "task-602", code: "VRN-602", group: "mine", phase: "ready", primary_action: "start", available_actions: ["start"] }),
+      makeProjectedTask({ task_id: "task-603", code: "VRN-603", group: "past", lifecycle: "cancelled", phase: "done" }),
+    ],
+  };
+
+  const dom = new JSDOM('<div id="root"></div>', { url: projectUrl });
+  const restore = overrideGlobals({
+    window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node,
+    Event: dom.window.Event, IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: async (input: string) => {
+      const url = new URL(input, projectUrl);
+      return url.pathname === actionabilityPath ? Response.json(page) : new Response(null, { status: 404 });
+    },
+  });
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const client = new QueryClient();
+
+  function FooterStatsHarness() {
+    const actionability = useStreamActionability({ isLive: true });
+    const controls = useDeskControls({
+      entities, actionabilityByKey: actionability.byKey,
+      sheets: [{ id: "stream:root", kind: "stream" }], overlayMode: null,
+      onFocusSheet: noop, onExposeChange: noop, onOpenEntitySheet: noop,
+      onStackDiffSheet: noop, onStackSpecSheet: noop, onCloseSheet: noop,
+      onDecide: noop, onReplyInbox: noop, onReplyTask: noop, onCloseTask: noop,
+      onBulkCloseTasks: noop, setComposerSheetId: noop, remarksByCode: {},
+      setRemarksByCode: noop, returnTargetCode: null, setReturnTargetCode: noop,
+      returnReason: "", setReturnReason: noop, closeTargetCode: null,
+      setCloseTargetCode: noop, closeReason: "", setCloseReason: noop,
+      setDiffFocusByCode: noop, unfoldSheet: noop,
+      focusedSheet: { id: "stream:root", kind: "stream" }, focusedEntity: undefined,
+      openComposerFor: noop, requestApprove: noop,
+    });
+    return <div data-stats="true">{JSON.stringify(controls.streamStats)}</div>;
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <FooterStatsHarness />
+        </QueryClientProvider>,
+      );
+    });
+    const expected = JSON.stringify({ waiting: 1, external: 0, active: 1, archived: 1 });
+    await waitFor(() => container.querySelector('[data-stats="true"]')?.textContent === expected);
+    expect(container.querySelector('[data-stats="true"]')?.textContent).toBe(expected);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    restore();
+    dom.window.close();
+  }
 });

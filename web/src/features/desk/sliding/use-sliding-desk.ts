@@ -1,3 +1,4 @@
+import { useStreamActionability } from "../use-stream-actionability";
 import type { SlidingDeskProps } from "./desk-props";
 import { useDeskDrafts } from "./use-desk-drafts";
 import { useDeskPointer } from "./use-desk-pointer";
@@ -81,8 +82,11 @@ function useDeskContent(
     queryClient: deskDrafts.queryClient,
   });
 
+  const streamActionability = useStreamActionability({ isLive: props.isLive });
+
   const deskControls = useDeskControls({
     entities: props.entities,
+    actionabilityByKey: streamActionability.byKey,
     sheets: props.sheets,
     overlayMode: props.overlayMode ?? null,
     onFocusSheet: props.onFocusSheet,

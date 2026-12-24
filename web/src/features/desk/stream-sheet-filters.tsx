@@ -1,5 +1,8 @@
 import * as React from "react";
-import type { ActionabilityGroup } from "@/api/desk/actionability";
+import type {
+  ActionabilityGroup,
+  TaskActionability,
+} from "@/api/desk/actionability";
 import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
@@ -85,13 +88,62 @@ function classifyDemoFallbackGroup(
   return "other";
 }
 
+const EXECUTION_STEP_ACTIONS = new Set([
+  "start",
+  "plan",
+  "rework",
+  "submit",
+  "renew_critical",
+]);
+
+const INTERACTIVE_DESK_ACTIONS = new Set([
+  "review_plan",
+  "review_result",
+  "review_critical",
+  "merge",
+  "answer_question",
+]);
+
+function extractActionKind(
+  action: TaskActionability["primary_action"],
+): string {
+  if (!action) return "";
+  return (typeof action === "string" ? action : action.kind).trim().toLowerCase();
+}
+
+function isExecutionOnlyActionability(projected: TaskActionability): boolean {
+  const primary = extractActionKind(projected.primary_action);
+  const availableKinds = (projected.available_actions ?? [])
+    .map(extractActionKind)
+    .filter(Boolean);
+  if (availableKinds.some((kind) => INTERACTIVE_DESK_ACTIONS.has(kind))) {
+    return false;
+  }
+  if (primary) {
+    return EXECUTION_STEP_ACTIONS.has(primary);
+  }
+  return (
+    availableKinds.length > 0 &&
+    availableKinds.every((kind) => EXECUTION_STEP_ACTIONS.has(kind))
+  );
+}
+
+function resolveProjectedStreamGroup(
+  projected: TaskActionability,
+): ActionabilityGroup {
+  if (projected.group === "mine" && isExecutionOnlyActionability(projected)) {
+    return "other";
+  }
+  return projected.group;
+}
+
 function resolveStreamEntityGroup(
   e: StreamEntity,
   allEntities: StreamEntity[],
   actionabilityByKey?: ActionabilityByKey,
 ): ActionabilityGroup {
   const projected = lookupEntityActionability(e, actionabilityByKey);
-  if (projected) return projected.group;
+  if (projected) return resolveProjectedStreamGroup(projected);
   return classifyDemoFallbackGroup(e, allEntities);
 }
 
@@ -174,7 +226,7 @@ export function partitionAndSortStreamEntities(
     const isExternal = e.origin === "external_human" || e.origin === "external_ai";
     const projected = lookupEntityActionability(e, actionabilityByKey);
     const group = projected
-      ? projected.group
+      ? resolveProjectedStreamGroup(projected)
       : classifyDemoFallbackGroup(e, allEntities);
 
     if (isExternal && !projected && !isLocallyClosedOrDone(e)) {
