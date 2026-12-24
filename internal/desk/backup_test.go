@@ -345,3 +345,88 @@ func TestRestoreRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBackupRestoreAnalyzePopulatesStats(t *testing.T) {
+	requireDeskPostgres(t)
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	dataDir, err := os.MkdirTemp("/tmp", "ctx-bk-an-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(t.Context(), dataDir, "", "main")
+	if err != nil {
+		t.Fatalf("Open local PG17 failed: %v", err)
+	}
+	t.Cleanup(app.Close)
+
+	var maxLocks string
+	if err := app.db.QueryRow(t.Context(), "SHOW max_locks_per_transaction").Scan(&maxLocks); err != nil {
+		t.Fatalf("SHOW max_locks_per_transaction failed: %v", err)
+	}
+	if maxLocks != "256" {
+		t.Fatalf("expected max_locks_per_transaction=256, got %q", maxLocks)
+	}
+
+	if _, err := app.db.Exec(t.Context(), `insert into task(id,kind,title,owner_id) values(gen_random_uuid(),'work','Analyze seed','local')`); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := BackupCreate(t.Context(), BackupCreateOptions{
+		DataDir: dataDir,
+		OutDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("BackupCreate failed: %v", err)
+	}
+
+	// Reset table analyze timestamps and verify dry-run does not execute ANALYZE.
+	if _, err := app.db.Exec(t.Context(), "SELECT pg_stat_reset()"); err != nil {
+		t.Fatalf("pg_stat_reset failed: %v", err)
+	}
+	if _, err := BackupRestore(t.Context(), BackupRestoreOptions{
+		BackupDir: backup.Dir,
+		DataDir:   dataDir,
+		DryRun:    true,
+	}); err != nil {
+		t.Fatalf("BackupRestore dry-run failed: %v", err)
+	}
+	if _, err := app.db.Exec(t.Context(), "SELECT pg_stat_clear_snapshot()"); err != nil {
+		t.Fatalf("pg_stat_clear_snapshot failed: %v", err)
+	}
+	var dryAnalyzed int
+	if err := app.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'ctx_next' AND last_analyze IS NOT NULL").Scan(&dryAnalyzed); err != nil {
+		t.Fatalf("check dry-run analyze stats failed: %v", err)
+	}
+	if dryAnalyzed != 0 {
+		t.Fatalf("expected dry-run not to run ANALYZE, got %d analyzed tables", dryAnalyzed)
+	}
+
+	// Real restore must automatically run ANALYZE and populate pg_stats for ctx_next.
+	if _, err := BackupRestore(t.Context(), BackupRestoreOptions{
+		BackupDir: backup.Dir,
+		DataDir:   dataDir,
+		DryRun:    false,
+	}); err != nil {
+		t.Fatalf("BackupRestore real failed: %v", err)
+	}
+	var statsCount int
+	if err := app.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stats WHERE schemaname = 'ctx_next' AND tablename = 'task'").Scan(&statsCount); err != nil {
+		t.Fatalf("query pg_stats failed: %v", err)
+	}
+	if statsCount == 0 {
+		t.Fatal("expected pg_stats for ctx_next.task to be populated after restore ANALYZE")
+	}
+	if _, err := app.db.Exec(t.Context(), "SELECT pg_stat_clear_snapshot()"); err != nil {
+		t.Fatalf("pg_stat_clear_snapshot failed: %v", err)
+	}
+	var analyzedTables int
+	if err := app.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'ctx_next' AND last_analyze IS NOT NULL").Scan(&analyzedTables); err != nil {
+		t.Fatalf("query pg_stat_user_tables failed: %v", err)
+	}
+	if analyzedTables == 0 {
+		t.Fatal("expected last_analyze to be populated in pg_stat_user_tables for ctx_next after restore")
+	}
+}

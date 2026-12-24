@@ -123,7 +123,7 @@ func InitExtraConf(root, goos string) string {
 		walSync = "wal_sync_method = 'fsync_writethrough'\n"
 	}
 	return fmt.Sprintf(
-		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = 14\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
+		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = 14\nmax_locks_per_transaction = 256\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
 		strings.ReplaceAll(root, "'", "''"), localPGPort, walSync,
 	)
 }
@@ -155,6 +155,7 @@ func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []by
 		}
 	}
 	upsert("unix_socket_directories", fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''")))
+	upsert("max_locks_per_transaction", "max_locks_per_transaction = 256")
 	upsert("fsync", "fsync = on")
 	upsert("full_page_writes", "full_page_writes = on")
 	if goos == "darwin" {

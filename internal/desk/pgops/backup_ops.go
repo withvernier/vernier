@@ -340,6 +340,17 @@ func RestoreRunningBackup(ctx context.Context, absRoot, pgData, pgBin, sourcePat
 	); err != nil {
 		return BackupRestoreResult{}, err
 	}
+	if _, err := runPGTool(ctx, psqlBin, "psql", nil,
+		"-h", absRoot,
+		"-p", localPGPort,
+		"-U", localPGUser,
+		"-d", localPGDB,
+		"-X",
+		"-v", "ON_ERROR_STOP=1",
+		"-c", "ANALYZE;",
+	); err != nil {
+		return BackupRestoreResult{}, fmt.Errorf("ANALYZE после восстановления: %w", err)
+	}
 
 	conn, err := ConnectLocal(ctx, absRoot)
 	if err != nil {
