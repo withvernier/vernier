@@ -28,6 +28,8 @@ type MCP[SearchResult any] struct {
 	Search    func(context.Context, string) SearchResult
 	// ExternalStore serves audience-scoped published results for external consumers.
 	ExternalStore MCPExternalReader
+	// OutboundActions enables approved publication through a trusted host adapter.
+	OutboundActions *MCPOutboundActions
 	// Propose queues an untrusted letter and returns its stored title.
 	// A nil callback indicates unavailable storage.
 	Propose func(context.Context, string, string, []security.AuditFinding) (id int64, title string, err error)
@@ -214,6 +216,7 @@ func (a MCP[SearchResult]) newMCPServer() *mcp.Server {
 		Annotations: proposeOnly,
 	}, a.mcpProposeNote)
 
+	a.OutboundActions.register(srv)
 	return srv
 }
 
