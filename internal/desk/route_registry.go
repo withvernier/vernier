@@ -35,6 +35,14 @@ func newDeskRouteRegistry() *RouteRegistry {
 	if err := routes.RegisterDefaultACL(reg); err != nil {
 		panic(fmt.Sprintf("desk route registry: %v", err))
 	}
+	if _, matched := reg.Authorize(RoleOperator, http.MethodPost, "/api/rag/sync/docs"); !matched {
+		reg.MustRegisterACL(RouteACLRule{
+			Method:       http.MethodPost,
+			Path:         "/api/rag/sync/docs",
+			AllowedRoles: []PrincipalRole{RoleOperator},
+			MinAccess:    routes.AccessAdmin,
+		})
+	}
 	reg.MustRegisterMux("http-registry", func(mux *http.ServeMux, a *App) {
 		mux.HandleFunc("GET "+httpRegistryPath, func(w http.ResponseWriter, r *http.Request) { handleHTTPRegistry(a, w, r) })
 	})
@@ -54,7 +62,8 @@ func handleHTTPRegistry(a *App, w http.ResponseWriter, r *http.Request) {
 const longRunningWriteTimeout = 6 * time.Minute
 
 func isLongRunningWriteRoute(method, path string) bool {
-	return routes.IsLongRunningWriteRoute(method, path)
+	return routes.IsLongRunningWriteRoute(method, path) ||
+		(method == http.MethodPost && routes.StripProjectAPIPrefix(path) == "/api/rag/sync/docs")
 }
 
 func operationResponseTimeout(a *App, path string) time.Duration {
@@ -68,7 +77,7 @@ func operationResponseTimeout(a *App, path string) time.Duration {
 		return synchronousIntakeJobBudget(a.coordination().CoordinatorEngine().ExecutionConfig().IntakeExecutionTimeout()) + 15*time.Second
 	case "/api/git/merge", "/api/git/merge-batch":
 		return mergeResponseTimeout(a)
-	case "/api/rag/reindex":
+	case "/api/rag/reindex", "/api/rag/sync/docs":
 		return 10 * time.Minute
 	default:
 		if routes.IsCoordinatorRunnerDryRunRoute(normalized) {
