@@ -24,46 +24,41 @@ const operatorStatusSnapshot = `{
 
 func TestOperatorStatusActionability(t *testing.T) {
 	t.Run("groups and pagination", func(t *testing.T) {
-		baseURL, got := runStatusActionabilityTest(t, false, "-1", func(w http.ResponseWriter, r *http.Request) {
+		baseURL, got := runStatusActionabilityTest(t, false, "1", operatorStatusSnapshot, func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
-			if q.Get("include_closed") != "true" || q.Get("limit") != "100" {
-				t.Errorf("unexpected actionability query: %s", r.URL.RawQuery)
-			}
 			items := []object{}
-			switch q.Get("offset") {
-			case "0":
-				items = append(items,
-					object{"task_id": "past-id", "group": "past", "phase": "done"},
-					object{"task_id": "wait-id", "group": "other", "phase": "running"},
-				)
-				for i := 0; i < 98; i++ {
-					items = append(items, object{"task_id": fmt.Sprintf("past-%d", i), "group": "past", "phase": "done"})
+			switch {
+			case q.Get("group") == "past" && q.Get("limit") == "1":
+				items = append(items, object{"task_id": "past-id", "group": "past", "phase": "done"})
+			case q.Get("include_closed") == "false" && q.Get("limit") == "100" && q.Get("offset") == "0":
+				items = append(items, object{"task_id": "wait-id", "group": "other", "phase": "running"})
+				for i := 0; i < 99; i++ {
+					items = append(items, object{"task_id": fmt.Sprintf("other-%d", i), "group": "other", "phase": "running"})
 				}
-			case "100":
+			case q.Get("include_closed") == "false" && q.Get("limit") == "100" && q.Get("offset") == "100":
 				items = append(items, object{"task_id": "review-id", "group": "mine", "phase": "review", "primary_part": "R2"})
 			default:
-				t.Errorf("unexpected page offset: %q", q.Get("offset"))
+				t.Errorf("unexpected actionability query: %s", r.URL.RawQuery)
 				http.NotFound(w, r)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(object{
-				"items": items, "counts": object{"mine": 1, "other": 1, "past": 99}, "rev": 42,
+				"items": items, "counts": object{"mine": 1, "other": 100, "past": 1}, "rev": 42,
 			})
 		})
 		if !strings.HasPrefix(got, fmt.Sprintf("Vernier  %s/#inbox  (rev 42)\nПроект:      demo\n", baseURL)) {
 			t.Fatalf("unexpected status header:\n%s", got)
 		}
-		want := fmt.Sprintf(
-			"Ваше решение: 1\n  - DEMO-7 R2 [review] Review me  %[1]s/#task-7\n"+
-				"Без вашего участия: 1\n  - DEMO-8 [running] In progress  %[1]s/#task-8\n"+
-				"История: 99\n  - DEMO-9 [done] Retired  %[1]s/#task-9\n", baseURL)
-		if !strings.Contains(got, want) || strings.Contains(got, "Задачи:") {
+		want := fmt.Sprintf("Ваше решение: 1\n  - DEMO-7 R2 [review] Review me  %[1]s/#task-7\n"+
+			"Без вашего участия: 100\n  - DEMO-8 [running] In progress  %[1]s/#task-8\n", baseURL)
+		wantHistory := fmt.Sprintf("  - other-98 [running]\nИстория: 1\n  - DEMO-9 [done] Retired  %s/#task-9\n", baseURL)
+		if !strings.Contains(got, want) || !strings.HasSuffix(got, wantHistory) || strings.Contains(got, "Задачи:") {
 			t.Fatalf("unexpected grouped status:\n%s", got)
 		}
 	})
 
 	t.Run("empty projection", func(t *testing.T) {
-		_, got := runStatusActionabilityTest(t, false, "0", func(w http.ResponseWriter, _ *http.Request) {
+		_, got := runStatusActionabilityTest(t, false, "0", operatorStatusSnapshot, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"items":[],"counts":{"mine":0,"other":0,"past":0},"rev":41}`)
 		})
 		if !strings.HasSuffix(got, "Ваше решение: 0\nБез вашего участия: 0\nИстория: 0\n") {
@@ -86,9 +81,16 @@ func TestOperatorStatusActionability(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"items":[{"task_id":"wait-id","group":"other","phase":"running"}],"counts":{"mine":1,"other":1,"past":0},"rev":42}`)
 		}},
+		{"revision changes before history", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("group") == "past" {
+				_, _ = io.WriteString(w, `{"items":[{"task_id":"past-id","group":"past","phase":"done"}],"counts":{"mine":0,"other":0,"past":1},"rev":42}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"items":[],"counts":{"mine":0,"other":0,"past":1},"rev":41}`)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, got := runStatusActionabilityTest(t, false, "0", tc.handler)
+			_, got := runStatusActionabilityTest(t, false, "0", operatorStatusSnapshot, tc.handler)
 			if !strings.Contains(got, "Задачи:      2\n  - DEMO-7 [results_due] Review me") ||
 				strings.Contains(got, "Ваше решение:") {
 				t.Fatalf("unexpected snapshot fallback:\n%s", got)
@@ -97,7 +99,7 @@ func TestOperatorStatusActionability(t *testing.T) {
 	}
 
 	t.Run("JSON snapshot", func(t *testing.T) {
-		_, got := runStatusActionabilityTest(t, true, "0", func(w http.ResponseWriter, r *http.Request) {
+		_, got := runStatusActionabilityTest(t, true, "0", operatorStatusSnapshot, func(w http.ResponseWriter, r *http.Request) {
 			t.Error("--json requested the actionability endpoint")
 			http.NotFound(w, r)
 		})
@@ -117,7 +119,49 @@ func TestOperatorStatusActionability(t *testing.T) {
 	})
 }
 
-func runStatusActionabilityTest(t *testing.T, asJSON bool, closedLimit string, actionability http.HandlerFunc) (string, string) {
+func TestOperatorStatusHistoryCap(t *testing.T) {
+	const total = 1001
+	var tasks []object
+	items := make([]object, 0, 5)
+	for i := total; i > total-5; i-- {
+		id := fmt.Sprintf("past-%d", i)
+		tasks = append(tasks, object{"id": id, "number": i, "title": fmt.Sprintf("Retired %d", i), "state": "cancelled"})
+		items = append(items, object{"task_id": id, "group": "past", "phase": "done"})
+	}
+	snapshot, err := json.Marshal(object{
+		"project": "demo", "task_prefix": "DEMO", "data": object{"rev": 42, "tasks": tasks},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL, got := runStatusActionabilityTest(t, false, "5", string(snapshot), func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var page []object
+		switch {
+		case q.Get("group") == "past" && q.Get("limit") == "5" && q.Get("offset") == "":
+			page = items
+		case q.Get("group") == "" && q.Get("include_closed") == "false" && q.Get("offset") == "0":
+			page = []object{}
+		default:
+			t.Errorf("unexpected actionability query: %s", r.URL.RawQuery)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(object{
+			"items": page, "counts": object{"mine": 0, "other": 0, "past": total}, "rev": 42,
+		})
+	})
+	var want strings.Builder
+	fmt.Fprintf(&want, "Ваше решение: 0\nБез вашего участия: 0\nИстория: %d\n", total)
+	for i := total; i > total-5; i-- {
+		fmt.Fprintf(&want, "  - DEMO-%d [done] Retired %d  %s/#task-%d\n", i, i, baseURL, i)
+	}
+	if !strings.HasSuffix(got, want.String()) {
+		t.Fatalf("unexpected history preview:\n%s", got)
+	}
+}
+
+func runStatusActionabilityTest(t *testing.T, asJSON bool, closedLimit, snapshot string, actionability http.HandlerFunc) (string, string) {
 	t.Helper()
 	t.Setenv("VRN_CONFIG_DIR", t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +178,7 @@ func runStatusActionabilityTest(t *testing.T, asJSON bool, closedLimit string, a
 			if q.Get("mode") != "summary" || q.Get("closed_limit") != closedLimit || q.Get("include_sources") != "false" {
 				t.Errorf("unexpected state query: %s", r.URL.RawQuery)
 			}
-			_, _ = io.WriteString(w, operatorStatusSnapshot)
+			_, _ = io.WriteString(w, snapshot)
 		default:
 			t.Errorf("unexpected status path: %s", r.URL.Path)
 			http.NotFound(w, r)
