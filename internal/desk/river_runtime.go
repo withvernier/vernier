@@ -3,6 +3,7 @@ package desk
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,13 +13,17 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-// Each live Desk owns one coalescing dispatcher wake channel. Its background
-// worker registers it on startup and removes it before releasing the DB.
-var signalRiverWakes sync.Map // *App -> chan struct{}
+// Each Desk registers its runtime state before bootstrap and removes it on exit.
+var signalRiverWakes sync.Map // *App -> *riverRuntimeState
+
+type riverRuntimeState struct {
+	wake   chan struct{}
+	active atomic.Bool
+}
 
 func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) {
-	wake := make(chan struct{}, 1)
-	if _, running := signalRiverWakes.LoadOrStore(a, wake); running {
+	state := &riverRuntimeState{wake: make(chan struct{}, 1)}
+	if _, running := signalRiverWakes.LoadOrStore(a, state); running {
 		return
 	}
 	defer signalRiverWakes.Delete(a)
@@ -34,6 +39,7 @@ func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) 
 		pgops.LogNonFatalErr("river.start", err, context.Canceled)
 		return
 	}
+	state.active.Store(true)
 	// River stops fetching when Desk cancels ctx. Stop joins its workers while
 	// SoftStopTimeout gives in-flight jobs time to finish on the live pool.
 	defer func() {
@@ -43,7 +49,7 @@ func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case <-state.wake:
 			err := enqueueSignalDispatch(ctx, a, runtime)
 			pgops.LogNonFatalErr("river.signal_dispatch", err, context.Canceled)
 		}
@@ -56,7 +62,7 @@ func (a *App) riverConfig(engine *coordination.Engine) river.Config {
 	river.AddWorker(workers, &signalRiverDispatcher{db: a.db})
 	river.AddWorker(workers, coordination.NewAttentionRiverWorker(engine))
 
-	return river.Config{
+	config := river.Config{
 		Workers: workers,
 		Queues: map[string]river.QueueConfig{
 			signalRiverQueueName:             {MaxWorkers: 4},
@@ -68,12 +74,22 @@ func (a *App) riverConfig(engine *coordination.Engine) river.Config {
 		},
 		SoftStopTimeout: 10 * time.Second,
 	}
+	if a.project != "" {
+		config.PeriodicJobs = append(config.PeriodicJobs, engine.RegisterAttentionReconciler(workers))
+	}
+	return config
+}
+
+// AttentionRiverActive reports whether River has started on this Desk.
+func (a *App) AttentionRiverActive() bool {
+	state, ok := signalRiverWakes.Load(a)
+	return ok && state.(*riverRuntimeState).active.Load()
 }
 
 func (a *App) wakeSignalRiver() {
-	if wake, running := signalRiverWakes.Load(a); running {
+	if state, running := signalRiverWakes.Load(a); running {
 		select {
-		case wake.(chan struct{}) <- struct{}{}:
+		case state.(*riverRuntimeState).wake <- struct{}{}:
 		default: // A dispatch wake is already pending.
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
@@ -15,8 +17,9 @@ import (
 )
 
 const (
-	attentionPollInterval = 250 * time.Millisecond
-	attentionLeaseSeconds = 30
+	attentionPollInterval  = 250 * time.Millisecond
+	attentionRiverInterval = time.Second
+	attentionLeaseSeconds  = 30
 )
 
 // ready groups are recalculated from commit-visible rows. A gap of at least two
@@ -96,16 +99,47 @@ type attentionClaim struct {
 	ids    []int64
 }
 
+type attentionReconcileArgs struct{}
+
+func (attentionReconcileArgs) Kind() string { return "task_attention_reconcile" }
+
+type attentionReconcileWorker struct {
+	river.WorkerDefaults[attentionReconcileArgs]
+	engine *Engine
+}
+
+func (w *attentionReconcileWorker) Work(ctx context.Context, _ *river.Job[attentionReconcileArgs]) error {
+	return w.engine.ReconcileOnce(ctx)
+}
+
+// RegisterAttentionReconciler registers the worker and returns its schedule.
+// Each pass picks up durable obligations from before startup and new commits.
+func (c *Engine) RegisterAttentionReconciler(workers *river.Workers) *river.PeriodicJob {
+	river.AddWorker(workers, &attentionReconcileWorker{engine: c})
+	return river.NewPeriodicJob(river.PeriodicInterval(attentionRiverInterval), func() (river.JobArgs, *river.InsertOpts) {
+		return attentionReconcileArgs{}, &river.InsertOpts{
+			Queue:       AttentionRiverQueue,
+			MaxAttempts: 1, // The next pass retries any outstanding work.
+			UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+				rivertype.JobStateRetryable, rivertype.JobStateScheduled,
+			}},
+		}
+	}, &river.PeriodicJobOpts{RunOnStart: true})
+}
+
 func (c *Engine) runAttentionReconciler(ctx context.Context) {
 	if c.app.DB == nil || c.app.Project == "" {
 		return
 	}
+	host, _ := c.app.RuntimeHost.(interface{ AttentionRiverActive() bool })
 	ticker := time.NewTicker(attentionPollInterval)
 	defer ticker.Stop()
-	// The initial pass and the timer use the durable queue independently of
-	// the schedule digest, Chief availability and delivery of SSE events.
 	for ctx.Err() == nil {
-		pgops.LogNonFatalErr("attention.reconcile", c.reconcileAttention(ctx), context.Canceled)
+		if host != nil && host.AttentionRiverActive() {
+			return
+		}
+		pgops.LogNonFatalErr("attention.reconcile", c.ReconcileOnce(ctx), context.Canceled)
 		select {
 		case <-ctx.Done():
 			return
@@ -114,7 +148,8 @@ func (c *Engine) runAttentionReconciler(ctx context.Context) {
 	}
 }
 
-func (c *Engine) reconcileAttention(ctx context.Context) error {
+// ReconcileOnce claims and routes a bounded batch of due attention obligations.
+func (c *Engine) ReconcileOnce(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
 	defer cancel()
 	project, err := dbgen.New(c.app.DB).GetProjectIdentity(ctx, c.app.Project)
