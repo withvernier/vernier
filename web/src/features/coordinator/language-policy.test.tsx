@@ -32,14 +32,18 @@ describe("Coordinator language policy", () => {
       await postCoordinatorChiefWake({ instruction: "Resuma a fila" }, { baseURL: "https://desk.example/p/demo" });
       await postCoordinatorChiefWake({ instruction: "Résume la file" }, { headers: { "Accept-Language": "fr" } });
       await deskFetch("/api/state");
+      await deskFetch("/api/state", { baseURL: "https://desk.example/p/demo" });
       await fetch("/api/coordinator/unrelated");
+      await deskFetch("/api-status");
 
       expect(calls).toEqual([
         { url: "/api/coordinator/chief/wake", language: "en" },
         { url: "https://desk.example/p/demo/api/coordinator/chief/wake", language: "pt-BR" },
         { url: "/api/coordinator/chief/wake", language: "fr" },
-        { url: "/api/state", language: null },
+        { url: "/api/state", language: "pt-BR" },
+        { url: "https://desk.example/p/demo/api/state", language: "pt-BR" },
         { url: "/api/coordinator/unrelated", language: null },
+        { url: "/api-status", language: null },
       ]);
     } finally {
       restore();
