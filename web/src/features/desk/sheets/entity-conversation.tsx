@@ -21,6 +21,7 @@ import { useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
 import { dedupeUnblocks, parseUnblockEntry } from "@/lib/stream-entities";
 import { entityStateMeta } from "@/lib/stream-items";
+import { TaskAttentionBadge } from "./task-attention-badge";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
 type ConversationProps = Pick<
@@ -488,19 +489,28 @@ export function ConversationThread({
   if (entity.kind === "group" || entity.letters.length === 0) {
     return null;
   }
+  const attentionTaskId =
+    entity.taskItem?.id || entity.liveRef?.taskId || entity.code;
+  const isWorkThread =
+    entity.origin === "internal" && (entity.taskItem?.kind ?? "work") === "work";
   return (
-    <ThreadStream
-      timelineLetterId={resolveTimelineLetterId(entity)}
-      taskCode={entity.code}
-      letters={entity.letters}
-      replyTargetId={replyTargetId}
-      onSelectReplyTarget={onSelectReplyTarget}
-      onQuoteLetter={(quote, id) => onQuoteToReply(quote, id)}
-      onOpenDiscrepancy={onOpenDiscrepancy}
-      onVerifyMessage={onVerifyQuote ? handleVerifyMessage : undefined}
-      onUseMessageInPlan={onUseInPlan ? handleUseMessageInPlan : undefined}
-      onDisputeMessage={onDisputeQuote ? handleDisputeMessage : undefined}
-    />
+    <>
+      {isWorkThread && attentionTaskId && (
+        <TaskAttentionBadge key={attentionTaskId} taskId={attentionTaskId} />
+      )}
+      <ThreadStream
+        timelineLetterId={resolveTimelineLetterId(entity)}
+        taskCode={entity.code}
+        letters={entity.letters}
+        replyTargetId={replyTargetId}
+        onSelectReplyTarget={onSelectReplyTarget}
+        onQuoteLetter={(quote, id) => onQuoteToReply(quote, id)}
+        onOpenDiscrepancy={onOpenDiscrepancy}
+        onVerifyMessage={onVerifyQuote ? handleVerifyMessage : undefined}
+        onUseMessageInPlan={onUseInPlan ? handleUseMessageInPlan : undefined}
+        onDisputeMessage={onDisputeQuote ? handleDisputeMessage : undefined}
+      />
+    </>
   );
 }
 

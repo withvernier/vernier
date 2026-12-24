@@ -310,6 +310,32 @@ type SecurityAuditLog struct {
 	DetailJson json.RawMessage `json:"detail_json"`
 }
 
+type TaskAttention struct {
+	ID                  int64      `json:"id"`
+	ProjectID           string     `json:"project_id"`
+	TaskID              string     `json:"task_id"`
+	SourceLetterID      int64      `json:"source_letter_id"`
+	SourceActorID       string     `json:"source_actor_id"`
+	SourceAuthorship    string     `json:"source_authorship"`
+	SourceRole          string     `json:"source_role"`
+	SourceCredentialRef *string    `json:"source_credential_ref"`
+	PlanRev             *int32     `json:"plan_rev"`
+	PartKey             *string    `json:"part_key"`
+	CriterionRev        *int32     `json:"criterion_rev"`
+	Status              string     `json:"status"`
+	AvailableAt         time.Time  `json:"available_at"`
+	AttemptCount        int32      `json:"attempt_count"`
+	ClaimToken          *string    `json:"claim_token"`
+	ClaimUntil          *time.Time `json:"claim_until"`
+	AssignedRunID       *int64     `json:"assigned_run_id"`
+	ChiefTurnID         *int64     `json:"chief_turn_id"`
+	ActionCardID        *int64     `json:"action_card_id"`
+	OutcomeKind         *string    `json:"outcome_kind"`
+	OutcomeRef          *string    `json:"outcome_ref"`
+	CreatedAt           time.Time  `json:"created_at"`
+	CompletedAt         *time.Time `json:"completed_at"`
+}
+
 type UserSession struct {
 	TokenHash  string     `json:"token_hash"`
 	ActorID    string     `json:"actor_id"`

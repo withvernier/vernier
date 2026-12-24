@@ -36,6 +36,7 @@ type ProvenanceInput struct {
 	OriginalSHA256      string
 	AuditFindings       []security.AuditFinding
 	SuggestedTaskID     string
+	authorship          string
 }
 
 func (w Work) insertMessageProvenance(letterID int64, prov ProvenanceInput) error {
@@ -84,7 +85,7 @@ func (w Work) insertMessageProvenance(letterID int64, prov ProvenanceInput) erro
 		v := prov.SuggestedTaskID
 		suggestedArg = &v
 	}
-	return dbgen.New(w.Tx).SubmitInsertMessageProvenance(w.Context, dbgen.SubmitInsertMessageProvenanceParams{
+	return dbgen.New(w.Tx).InsertAttributedMessageProvenance(w.Context, dbgen.InsertAttributedMessageProvenanceParams{
 		MessageID:           letterID,
 		Channel:             channel,
 		SenderKind:          senderKind,
@@ -94,7 +95,8 @@ func (w Work) insertMessageProvenance(letterID int64, prov ProvenanceInput) erro
 		Confidentiality:     confidentiality,
 		SanitizedBlobSha256: blobArg,
 		OriginalSha256:      origArg,
-		Column10:            json.RawMessage(findingsJSON),
+		AuditFindings:       json.RawMessage(findingsJSON),
+		Authorship:          provenanceAuthorship(prov),
 		SuggestedTaskID:     suggestedArg,
 	})
 }
@@ -176,6 +178,7 @@ func (w Work) ReceiveID(c Command, account, external string) (string, int64, err
 		prov.AuthorPrincipalID = ""
 		prov.Integrity = "trusted"
 	}
+	prov.authorship = w.receiveAuthorship(c, account)
 	task, id, _, err := w.ReceiveWithProvenance(c, account, external, prov, false)
 	return task, id, err
 }
@@ -193,6 +196,7 @@ func (w Work) ReceiveWithProvenance(c Command, account, external string, prov Pr
 	if c.Sender == "" {
 		c.Sender = "Вы"
 	}
+	explicitThread := c.Task != "" || c.ID != 0
 	untrusted := prov.Integrity != "trusted"
 	if prov.Confidentiality == "private" {
 		c.Private = true
@@ -289,7 +293,7 @@ func (w Work) ReceiveWithProvenance(c Command, account, external string, prov Pr
 			PlanRequestID: planReqID,
 		})
 	}
-	return c.Task, id, c.Private, err
+	return c.Task, id, c.Private, w.finishTaskMessage(c, id, prov, explicitThread, err)
 }
 
 func (w Work) resolveLetterReply(c *Command, prov *ProvenanceInput) (string, bool, error) {

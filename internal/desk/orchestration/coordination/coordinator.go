@@ -167,9 +167,13 @@ func (c *Engine) Start() {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
 	// Register workers before Stop can observe a started engine and wait.
-	c.wg.Add(2)
+	c.wg.Add(3)
 	c.mu.Unlock()
 
+	go func() {
+		defer c.wg.Done()
+		c.runAttentionReconciler(ctx)
+	}()
 	c.LoadConfigsFromDisk()
 	c.EnsureDefaultSupervisor()
 	c.reconcileOrphanedDispatches(ctx)
