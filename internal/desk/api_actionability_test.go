@@ -3,6 +3,7 @@ package desk
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -19,7 +20,9 @@ const actionabilityTestOrigin = "https://actionability.example.test"
 
 func TestActionabilityHTTP(t *testing.T) {
 	requireDeskPostgres(t)
-	app := openSharedProjectApp(t, newTempDeskDir(t, "actionability-http-"), initTestGitRepo(t), "main")
+	repoPath := initTestGitRepo(t)
+	desktest.WriteAndCommit(t, repoPath, ".vernier/policy.yaml", "version: 1\nproject:\n  task_prefix: app\n", "Configure task prefix")
+	app := openSharedProjectApp(t, newTempDeskDir(t, "actionability-http-"), repoPath, "main")
 	var version int
 	if err := app.db.QueryRow(t.Context(), "SELECT current_setting('server_version_num')::integer").Scan(&version); err != nil || version/10000 != 17 {
 		t.Fatalf("PostgreSQL version = %d, error = %v, want PG17", version, err)
@@ -27,6 +30,7 @@ func TestActionabilityHTTP(t *testing.T) {
 	ConfigureServer(app, ServerConfig{Mode: ModeRemote, PublicOrigin: actionabilityTestOrigin})
 	f := actionabilityHTTPFixture{app: app, handler: app.Handler("actionability.example.test"), project: projectIDForIdentity(app)}
 	f.operator = f.mint(t, "local", auth.TokenPrefixPAT, deskkit.ProjectRoleAdmin, f.project)
+	t.Run("task identity in history", f.testTaskIdentity)
 	t.Run("pagination and exact counts", f.testPagination)
 	t.Run("route access and authenticated viewer", f.testAccess)
 	t.Run("revision and projection share a snapshot", f.testSnapshot)
@@ -37,6 +41,57 @@ type actionabilityHTTPFixture struct {
 	handler  http.Handler
 	project  string
 	operator string
+}
+
+func (f actionabilityHTTPFixture) testTaskIdentity(t *testing.T) {
+	type identity struct {
+		TaskID string `json:"task_id"`
+		Number int32  `json:"number"`
+		Code   string `json:"code"`
+		Title  string `json:"title"`
+	}
+	want := make(map[string]identity)
+	for _, tc := range []struct{ repo, prefix, title string }{
+		{f.app.project, "APP", "Cancelled project task"},
+		{"unregistered", "VRN", "Cancelled task from another repository"},
+		{"", "APP", "Cancelled task from before repository assignment"},
+	} {
+		task := identity{Title: tc.title}
+		err := f.app.db.QueryRow(t.Context(), `
+			WITH inserted AS (
+			    INSERT INTO task (id, kind, title, owner_id, closed_status)
+			    VALUES (gen_random_uuid(), 'work', $2, 'local', 'cancelled') RETURNING id
+			)
+			INSERT INTO item (task_id, repo)
+			SELECT id, $1 FROM inserted RETURNING task_id::text, number
+		`, tc.repo, tc.title).Scan(&task.TaskID, &task.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.Code = fmt.Sprintf("%s-%d", tc.prefix, task.Number)
+		want[task.TaskID] = task
+	}
+	rec := f.request(t.Context(), "/api/actionability?group=past", f.operator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Items []identity `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range response.Items {
+		if task, ok := want[got.TaskID]; ok {
+			if got != task {
+				t.Errorf("history task = %+v, want %+v", got, task)
+			}
+			delete(want, got.TaskID)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("tasks missing from history: %+v", want)
+	}
 }
 
 func (f actionabilityHTTPFixture) testPagination(t *testing.T) {

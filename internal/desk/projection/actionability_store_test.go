@@ -14,6 +14,7 @@ func TestTaskActionabilityStore(t *testing.T) {
 	var suite desktest.Suite
 	t.Cleanup(suite.Close)
 	for name, test := range map[string]func(actionabilityFixture){
+		"task identity":    testActionabilityTaskIdentity,
 		"pagination":       testActionabilityPagination,
 		"current plan":     testActionabilityCurrentPlan,
 		"dependencies":     testActionabilityDependencies,
@@ -29,6 +30,30 @@ func TestTaskActionabilityStore(t *testing.T) {
 			}
 			test(f)
 		})
+	}
+}
+
+func testActionabilityTaskIdentity(f actionabilityFixture) {
+	id := f.task("local")
+	var number int32
+	f.queryRow("SELECT number FROM item WHERE task_id = $1", id).Scan(&number)
+	opts := ActionabilityListOptions{Viewer: "local"}
+	task := f.assertStep(opts, id, "", GroupMine, ActionPlan, "plan_due", "")
+	if task.Number != number || task.Code != fmt.Sprintf("VRN-%d", number) || task.Title != "Actionability task" {
+		f.t.Fatalf("task identity = (%d, %q, %q), want (%d, VRN-%d, Actionability task)", task.Number, task.Code, task.Title, number, number)
+	}
+
+	f.exec("UPDATE task SET closed_status = 'cancelled' WHERE id = $1", id)
+	opts.Group = GroupPast
+	opts.TaskPrefixForRepo = func(repo string) string {
+		if repo != "actionability-store" {
+			f.t.Fatalf("prefix requested for repo %q, want actionability-store", repo)
+		}
+		return "app"
+	}
+	task = f.assertStep(opts, id, "", GroupPast, "", "cancelled", "")
+	if task.Number != number || task.Code != fmt.Sprintf("APP-%d", number) || task.Title != "Actionability task" {
+		f.t.Fatalf("history task identity = (%d, %q, %q), want (%d, APP-%d, Actionability task)", task.Number, task.Code, task.Title, number, number)
 	}
 }
 
