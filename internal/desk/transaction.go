@@ -167,7 +167,7 @@ func (m mailAdapter) ReadTaskDetail(ctx context.Context, taskID string, taskNumb
 	if err != nil {
 		return 0, nil, err
 	}
-	return row.Rev, row.Task, nil
+	return row.Rev, m.addIntentDriftAdvisories(ctx, row.Task), nil
 }
 
 func (m mailAdapter) ReadLetterDetail(ctx context.Context, letterID int64) (int64, json.RawMessage, error) {
