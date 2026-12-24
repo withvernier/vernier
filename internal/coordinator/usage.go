@@ -113,7 +113,7 @@ func (a *UsageAccumulator) CommitSegment() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	seg := a.segmentSnapshotLocked()
+	seg := a.pricedSegmentSnapshotLocked()
 	a.prior.InputTokens += seg.InputTokens
 	a.prior.OutputTokens += seg.OutputTokens
 	a.prior.CachedTokens += seg.CachedTokens
@@ -122,7 +122,7 @@ func (a *UsageAccumulator) CommitSegment() {
 	if seg.StepInputTokens > 0 {
 		a.prior.StepInputTokens = seg.StepInputTokens
 	}
-	a.prior.CostUSD = roundUsageUSD(a.prior.CostUSD + seg.CostUSD)
+	a.prior.CostUSD += seg.CostUSD
 	a.prior.EventsCount += seg.EventsCount
 	a.prior.AuthoritativeResult = a.prior.AuthoritativeResult || seg.AuthoritativeResult
 	if a.model != "" {
@@ -144,7 +144,7 @@ func (a *UsageAccumulator) Snapshot() UsageSnapshot {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	seg := a.segmentSnapshotLocked()
+	seg := a.pricedSegmentSnapshotLocked()
 	stepIn := seg.StepInputTokens
 	if stepIn == 0 {
 		stepIn = a.prior.StepInputTokens
@@ -185,6 +185,14 @@ func (a *UsageAccumulator) HasUsage() bool {
 	return s.InputTokens > 0 || s.OutputTokens > 0 || s.CachedTokens > 0 || s.CacheCreationTokens > 0 || s.ThinkingTokens > 0 || s.CostUSD > 0
 }
 
+func (a *UsageAccumulator) pricedSegmentSnapshotLocked() UsageSnapshot {
+	snap := a.segmentSnapshotLocked()
+	if snap.CostUSD <= 0 {
+		snap.CostUSD = EstimateUsageCostUSD(snap.Model, snap)
+	}
+	return snap
+}
+
 func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 	var stepIn, stepOut, stepCached, stepCacheCreate, stepThinking int64
 	var stepCost float64
@@ -213,7 +221,7 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 			CacheCreationTokens: stepCacheCreate,
 			ThinkingTokens:      stepThinking,
 			StepInputTokens:     a.lastStepInputTokens,
-			CostUSD:             roundUsageUSD(stepCost),
+			CostUSD:             stepCost,
 			Model:               a.model,
 			EventsCount:         a.eventsCount,
 		}
@@ -254,7 +262,7 @@ func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
 		CacheCreationTokens: resCacheCreate,
 		ThinkingTokens:      resThinking,
 		StepInputTokens:     lastStep,
-		CostUSD:             roundUsageUSD(resCost),
+		CostUSD:             resCost,
 		Model:               a.model,
 		EventsCount:         a.eventsCount,
 		AuthoritativeResult: true,

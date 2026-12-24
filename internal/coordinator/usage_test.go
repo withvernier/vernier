@@ -180,3 +180,33 @@ func TestUsageAccumulatorAgyCacheReadThinkingAndStepInputTokens(t *testing.T) {
 		t.Fatalf("claude StepInputTokens = %d, want 16000", cs.StepInputTokens)
 	}
 }
+
+func TestUsageAccumulatorEstimatedCostAndProviderOverride(t *testing.T) {
+	t.Parallel()
+	acc := NewUsageAccumulator(ParserCodexJSONL)
+	p := NewLineParser(ParserCodexJSONL)
+	acc.Observe(p.ParseLine(StreamStdout, `{"type":"thread.started","model":"gpt-5.3-codex"}`))
+	acc.Observe(p.ParseLine(StreamStdout, `{"type":"turn.completed","turn_id":"turn-1","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":200000}}`))
+	if got := acc.Snapshot(); got.CostUSD != 3.92 {
+		t.Fatalf("estimated snapshot = %+v, want cost 3.92", got)
+	}
+	acc.Add(TokenUsage{Cumulative: true, CostUSD: 1.23})
+	if got := acc.Snapshot(); got.CostUSD != 1.23 || got.InputTokens != 1_000_000 {
+		t.Fatalf("provider snapshot = %+v, want cost 1.23 and existing tokens", got)
+	}
+	acc.CommitSegment()
+	acc.Add(TokenUsage{Model: "gemini-2.5-pro", InputTokens: 1_000_000})
+	if got := acc.Snapshot(); got.CostUSD != 2.48 {
+		t.Fatalf("mixed segment snapshot = %+v, want cost 2.48", got)
+	}
+}
+
+func TestUsageAccumulatorEstimateUsesCumulativeTokens(t *testing.T) {
+	t.Parallel()
+	acc := NewUsageAccumulator(ParserCodexJSONL)
+	acc.Add(TokenUsage{Model: "gpt-5", InputTokens: 10_000, OutputTokens: 10_000})
+	acc.Add(TokenUsage{Cumulative: true, InputTokens: 5_000, OutputTokens: 3_000})
+	if got := acc.Snapshot(); got.CostUSD != 0.03625 || got.InputTokens != 5_000 || !got.AuthoritativeResult {
+		t.Fatalf("cumulative snapshot = %+v, want cost 0.03625 and 5000 input tokens", got)
+	}
+}

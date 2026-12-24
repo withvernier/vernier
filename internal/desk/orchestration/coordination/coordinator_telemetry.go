@@ -26,6 +26,7 @@ type dispatchTelemetry struct {
 	skillSHA        string
 	startedAt       time.Time
 	acc             *coordinator.UsageAccumulator
+	flush           dispatchTelemetryFlush
 	episode         *coordinator.EpisodeRecorder
 	finalEpisode    *coordinator.EpisodeTrace
 	retrospective   dispatchEpisodeRetrospective
@@ -84,21 +85,10 @@ func (s *DeskCoordinatorSupervisor) attachDispatchTelemetry(d CoordinatorDispatc
 		worktreePath: strings.TrimSpace(d.WorktreePath),
 		skillSHA:     CurrentSkillSHA(),
 		startedAt:    time.Now().UTC(),
-		acc:          coordinator.NewUsageAccumulator(profile.Parser),
+		acc:          newDispatchUsageAccumulator(profile, firstNonEmptyString(d.ProfileID, profile.Binary)),
 		episode:      newDispatchEpisodeRecorder(profile, d.WorktreePath),
 	}
 	reg.entries[d.ID] = dt
-	return dt
-}
-
-func (r *supervisorTelemetryRegistry) pop(dispatchID int64) *dispatchTelemetry {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	dt := r.entries[dispatchID]
-	delete(r.entries, dispatchID)
 	return dt
 }
 
@@ -164,7 +154,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 ) {
 	if ad != nil {
 		if ad.telemetry != nil {
-			ad.telemetry.acc.Observe(ev)
+			s.observeDispatchUsage(ad, ev)
 			ad.observeEpisodeEvent(ev)
 		}
 		if ledger := ad.currentLedger(); ledger != nil {
@@ -242,7 +232,7 @@ func (s *DeskCoordinatorSupervisor) FinalizeDispatchTelemetry(ad *ActiveDispatch
 			SkillSha: skillSHA,
 		})
 	}
-	_, _ = mq.MetricsInsertRunTelemetry(ctx, metricsdb.MetricsInsertRunTelemetryParams{
+	s.writeFinalDispatchUsage(ctx, metricsdb.MetricsInsertRunTelemetryParams{
 		RunID:               max(ad.workRunID, 0),
 		TaskID:              taskRef,
 		Part:                strings.TrimSpace(ad.partKey),
@@ -357,7 +347,7 @@ func (s *DeskCoordinatorSupervisor) RecordOrphanInterrupted(ctx context.Context,
 		durMS = max(time.Since(*d.StartedAt).Milliseconds(), 0)
 	}
 	profileID := strings.TrimSpace(d.ProfileID)
-	_, _ = metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(dbCtx, metricsdb.MetricsInsertRunTelemetryParams{
+	s.writeInterruptedDispatchUsage(dbCtx, metricsdb.MetricsInsertRunTelemetryParams{
 		RunID:           max(d.WorkRunID, 0),
 		TaskID:          firstNonEmptyString(d.TaskKey, d.TaskID),
 		Part:            strings.TrimSpace(d.PartKey),
@@ -422,7 +412,7 @@ func boundedTelemetryContext(ctx context.Context) (context.Context, context.Canc
 }
 
 func classifyDispatchTelemetryStatus(snap coordinator.UsageSnapshot, status string, wasStopped bool) string {
-	hasUsage := snap.InputTokens > 0 || snap.OutputTokens > 0 || snap.CachedTokens > 0 || snap.ThinkingTokens > 0 || snap.CostUSD > 0
+	hasUsage := snap.InputTokens > 0 || snap.OutputTokens > 0 || snap.CachedTokens > 0 || snap.CacheCreationTokens > 0 || snap.ThinkingTokens > 0 || snap.CostUSD > 0
 	if wasStopped || status == coordinator.DispatchStopped {
 		if hasUsage {
 			return "partial"
