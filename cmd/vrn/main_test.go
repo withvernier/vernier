@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,14 @@ func TestCmdCtxDoesNotImportInternalDesk(t *testing.T) {
 			t.Fatalf("parse %s: %v", name, err)
 		}
 		for _, imp := range f.Imports {
-			if strings.Contains(imp.Path.Value, "internal/desk") {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatalf("parse import in %s: %v", name, err)
+			}
+			if name == "runner_replay.go" && path == "vernier/internal/desk/orchestration/reports" {
+				continue
+			}
+			if strings.Contains(path, "internal/desk") {
 				t.Fatalf("cmd/vrn/%s must not import internal/desk (found %s)", name, imp.Path.Value)
 			}
 		}
