@@ -3,7 +3,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { RAGReadResponse, RAGSearchHit, RAGSearchResponse } from "@/api/desk/rag";
 import { KnowledgeRAGSearchResults } from "@/features/desk/knowledge-rag-section";
 import { RAGSearchHitCard } from "@/features/desk/rag-search-hit-card";
-import { setLocale } from "@/lib/i18n";
+import { getLocale, setLocale, type Locale } from "@/lib/i18n";
+
+function withLocale(locale: Locale, run: () => void): void {
+  const previousLocale = getLocale();
+  const options = { persist: false, notifyBridge: false };
+  try {
+    setLocale(locale, options);
+    run();
+  } finally {
+    setLocale(previousLocale, options);
+  }
+}
 
 const sampleHit: RAGSearchHit = {
   uri: "rag://pkg-vernier/huma.md",
@@ -29,21 +40,22 @@ const samplePreview: RAGReadResponse = {
 
 describe("RAGSearchHitCard and KnowledgeRAGSearchResults", () => {
   test("renders open button and clickable title when onOpenDoc is provided", () => {
-    setLocale("ru");
-    const html = renderToStaticMarkup(
-      <RAGSearchHitCard
-        hit={sampleHit}
-        copiedUri={null}
-        preview={null}
-        loadingUri={null}
-        onCopyUri={() => {}}
-        onToggleRead={() => {}}
-        onOpenDoc={() => {}}
-      />,
-    );
-    expect(html).toContain('data-rag-open-uri="rag://pkg-vernier/huma.md"');
-    expect(html).toContain('data-rag-open-title="rag://pkg-vernier/huma.md"');
-    expect(html).toContain("Открыть");
+    withLocale("ru", () => {
+      const html = renderToStaticMarkup(
+        <RAGSearchHitCard
+          hit={sampleHit}
+          copiedUri={null}
+          preview={null}
+          loadingUri={null}
+          onCopyUri={() => {}}
+          onToggleRead={() => {}}
+          onOpenDoc={() => {}}
+        />,
+      );
+      expect(html).toContain('data-rag-open-uri="rag://pkg-vernier/huma.md"');
+      expect(html).toContain('data-rag-open-title="rag://pkg-vernier/huma.md"');
+      expect(html).toContain("Открыть");
+    });
   });
 
   test("omits open controls when onOpenDoc is not provided", () => {
@@ -81,17 +93,18 @@ describe("RAGSearchHitCard and KnowledgeRAGSearchResults", () => {
   });
 
   test("wires onOpenDoc through KnowledgeRAGSearchResults", () => {
-    setLocale("en");
-    const opened: string[] = [];
-    const result: RAGSearchResponse = {
-      mode: "hybrid",
-      hits: [sampleHit],
-    };
-    const html = renderToStaticMarkup(
-      <KnowledgeRAGSearchResults result={result} onOpenDoc={(uri) => opened.push(uri)} />,
-    );
-    expect(html).toContain('data-rag-open-uri="rag://pkg-vernier/huma.md"');
-    expect(html).toContain("Open");
-    expect(opened).toEqual([]);
+    withLocale("en", () => {
+      const opened: string[] = [];
+      const result: RAGSearchResponse = {
+        mode: "hybrid",
+        hits: [sampleHit],
+      };
+      const html = renderToStaticMarkup(
+        <KnowledgeRAGSearchResults result={result} onOpenDoc={(uri) => opened.push(uri)} />,
+      );
+      expect(html).toContain('data-rag-open-uri="rag://pkg-vernier/huma.md"');
+      expect(html).toContain("Open");
+      expect(opened).toEqual([]);
+    });
   });
 });
