@@ -27,7 +27,8 @@ func nextWithOptions(c deskclient.Client, ctx context.Context, s state, t task, 
 			return nil, err
 		}
 	}
-	out, err := ProjectNextCtx(c, ctx, s, t, checkout)
+	proj, _ := readTaskActionability(ctx, &c, t)
+	out, err := projectNextWithActionability(c, ctx, s, t, checkout, proj)
 	if err != nil || !compact {
 		return out, err
 	}
@@ -39,6 +40,10 @@ func ProjectNext(c deskclient.Client, s state, t task, checkout object) (object,
 }
 
 func ProjectNextCtx(c deskclient.Client, ctx context.Context, s state, t task, checkout object) (object, error) {
+	return projectNextWithActionability(c, ctx, s, t, checkout, nil)
+}
+
+func projectNextWithActionability(c deskclient.Client, ctx context.Context, s state, t task, checkout object, proj *nextActionabilityProjection) (object, error) {
 	levels := participation{}
 	out := Describe(c, t, levels, s.Project)
 	out["project"], out["rev"] = s.Project, s.Data.Rev
@@ -72,6 +77,14 @@ func ProjectNextCtx(c deskclient.Client, ctx context.Context, s state, t task, c
 	questions := openQuestions(c, s.Data.Letters, t.ID, false, levels)
 	if len(questions) > 0 {
 		out["questions"] = questions
+	}
+	if proj != nil {
+		out["rev"] = proj.rev
+		out["actionability"] = proj.step
+		if err := applyNextActionability(ctx, c.Origin, s, t, checkout, len(questions) > 0, proj.step, out); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	switch {
 	case t.Kind == "group":
