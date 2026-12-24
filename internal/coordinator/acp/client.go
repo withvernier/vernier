@@ -138,7 +138,7 @@ func Spawn(ctx context.Context, spawnCfg SpawnConfig, opts ...ClientOption) (*Cl
 		onReadError:  cfg.onReadError,
 	}
 	c.transport = newTransport(proc.stdout, proc.stdin, c.buildTransportConfig(cfg.maxFrameBytes, proc.stop))
-	proc.startAwait(ctx, c.transport.readDone)
+	proc.startAwait(ctx, c.Done())
 	return c, nil
 }
 
@@ -255,7 +255,7 @@ func (c *Client) Close() error {
 
 // Done returns a channel closed when the underlying transport reader terminates.
 func (c *Client) Done() <-chan struct{} {
-	return c.transport.readDone
+	return c.transport.stream.readDone
 }
 
 // PID returns the spawned subprocess PID, or 0 for stream-only clients.
@@ -304,9 +304,9 @@ func (c *Client) handleRequest(ctx context.Context, method string, params json.R
 	if method != MethodSessionRequestPermission {
 		return nil, &RPCError{Code: ErrCodeMethodNotFound, Message: "unsupported method: " + method}
 	}
-	var req PermissionRequest
-	if err := json.Unmarshal(params, &req); err != nil {
-		return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid permission request: " + err.Error()}
+	var req *PermissionRequest
+	if err := json.Unmarshal(params, &req); err != nil || req == nil {
+		return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "permission request params must be an object"}
 	}
 
 	c.cbMu.RLock()
@@ -320,7 +320,7 @@ func (c *Client) handleRequest(ctx context.Context, method string, params json.R
 		}
 	}
 
-	resp, err := fn(ctx, req)
+	resp, err := fn(ctx, *req)
 	if err != nil {
 		return nil, &RPCError{
 			Code:    ErrCodePermissionDenied,

@@ -36,6 +36,7 @@ require (
 	github.com/riverqueue/river/rivertype v0.51.3
 	github.com/rs/zerolog v1.35.1
 	github.com/sony/gobreaker/v2 v2.4.0
+	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/tmaxmax/go-sse v0.12.0
 	github.com/ulikunitz/xz v0.5.18
 	github.com/yuin/goldmark v1.8.8
