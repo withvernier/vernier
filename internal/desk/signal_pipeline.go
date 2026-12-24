@@ -19,7 +19,8 @@ const signalPublicationKind = "published_result_revision"
 
 // SignalPipeline connects the Signal v1 ledger, local shared context, and MCP
 // publication history. Ingress through SignalV1Store (including its HTTP
-// handler) enqueues propagation in the ledger's transaction.
+// handler) enqueues propagation in the ledger's transaction. The River
+// dispatcher and worker own background outbox processing.
 type SignalPipeline struct {
 	db     *pgxpool.Pool
 	memory *knowledge.LocalPG17Provider
@@ -131,14 +132,14 @@ func publishSignalResult(ctx context.Context, tx pgx.Tx, key knowledge.SignalV1I
 }
 
 type signalPropagation struct {
-	id, number         int64
+	id                 int64
 	key                knowledge.SignalV1ItemKey
 	revision, replaces string
 	op                 knowledge.SignalV1Op
 	recordedAt         time.Time
 }
 
-const signalPropagationColumns = `o.id, o.revision_num, o.project_id, o.connection_id, o.external_object_id, o.revision,
+const signalPropagationColumns = `o.id, o.project_id, o.connection_id, o.external_object_id, o.revision,
 	COALESCE(r.replaces, ''), o.event_kind, r.recorded_at`
 
 const signalPropagationFrom = `FROM signal_propagation_outbox o
@@ -153,41 +154,9 @@ const signalPropagationReady = `NOT EXISTS (
 )`
 
 func (e *signalPropagation) scan(row pgx.Row, extra ...any) error {
-	fields := []any{&e.id, &e.number, &e.key.Project, &e.key.Connection, &e.key.Item, &e.revision,
+	fields := []any{&e.id, &e.key.Project, &e.key.Connection, &e.key.Item, &e.revision,
 		&e.replaces, &e.op, &e.recordedAt}
 	return row.Scan(append(fields, extra...)...)
-}
-
-// ProcessPending attempts up to limit queued events. A failed event stays
-// pending and blocks later events for its item. Other items can still advance.
-func (p *SignalPipeline) ProcessPending(ctx context.Context, limit int) (int, error) {
-	var after int64
-	var processed int
-	var failures error
-	for range limit {
-		event, err := p.nextSignalPropagation(ctx, after)
-		if errors.Is(err, pgx.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return processed, errors.Join(failures, err)
-		}
-		after = event.number
-		changed, err := p.processSignalPropagation(ctx, event)
-		failures = errors.Join(failures, err)
-		if changed {
-			processed++
-		}
-	}
-	return processed, failures
-}
-
-func (p *SignalPipeline) nextSignalPropagation(ctx context.Context, after int64) (signalPropagation, error) {
-	var e signalPropagation
-	err := e.scan(p.db.QueryRow(ctx, `SELECT `+signalPropagationColumns+` `+signalPropagationFrom+`
-		WHERE o.status = 'pending' AND o.revision_num > $1 AND `+signalPropagationReady+`
-		ORDER BY o.revision_num LIMIT 1`, after))
-	return e, err
 }
 
 func (p *SignalPipeline) processSignalPropagation(ctx context.Context, event signalPropagation) (bool, error) {
