@@ -174,10 +174,21 @@ func TestExtractPromptPartContextAndBuildDispatchPrompt(t *testing.T) {
 		"Allowed outgoing: coordinator -> executor",
 		"go test -race ./internal/coordinator ./internal/desk",
 		"vrn agent evaluate -ref HEAD -scenario 'BuildDispatchPrompt содержит реальный критерий и без плейсхолдеров'",
-		"vrn agent submit VRN-404 -rev 2739 -part R2 -run 466",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+
+	const wantSubmit = `NEXT=$(vrn agent next VRN-404) && ` +
+		`REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
+		`printf '%s' "$EV" | vrn agent submit VRN-404 -rev "$REV" -part R2 -run 466 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`
+	if !slices.Contains(strings.Split(prompt, "\n"), "   "+wantSubmit) {
+		t.Fatalf("prompt missing fresh-revision submit command %q:\n%s", wantSubmit, prompt)
+	}
+	for _, staleRevArg := range []string{`-rev 2739`, `-rev "2739"`, `-rev '2739'`} {
+		if strings.Contains(prompt, staleRevArg) {
+			t.Fatalf("prompt uses the context revision as a command argument %q:\n%s", staleRevArg, prompt)
 		}
 	}
 }
