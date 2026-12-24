@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
+import { VernierURIBadge } from "@/components/ui/vernier-uri-badge";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
 import {
@@ -23,6 +24,7 @@ import {
 } from "@/features/desk/knowledge-invariants-section";
 import { KnowledgeRAGSearchResults, KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
 import { KnowledgeDropHighlight, KnowledgeIngestControls, useKnowledgeIngest } from "@/features/desk/knowledge-unified-dropzone";
+import { ragResourceFromUri } from "@/features/desk/rag-search-hit-card";
 import { cn } from "@/lib/cn";
 import { type Locale, t, useLocale, useT } from "@/lib/i18n";
 import { normalizeShortcutKey } from "@/lib/keyboard";
@@ -309,8 +311,9 @@ export interface KnowledgeNavigatorSheetProps {
   layout?: "sheet" | "overlay";
 }
 
-function KnowledgeSearchResults({ query, isLive, catalog }: {
+function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
   query: string; isLive: boolean; catalog: React.ComponentProps<typeof KnowledgeCatalogResults>;
+  onOpenRAGDoc: (uri: string) => void;
 }) {
   const tr = useT();
   const labels = useKnowledgeLabels();
@@ -351,7 +354,7 @@ function KnowledgeSearchResults({ query, isLive, catalog }: {
         {Boolean(ragResult?.hits.length) && ragResult && (
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-muted-foreground">RAG</h3>
-            <KnowledgeRAGSearchResults key={query} result={ragResult} onOpenDoc={catalog.onOpenDoc} />
+            <KnowledgeRAGSearchResults key={query} result={ragResult} onOpenDoc={onOpenRAGDoc} />
           </section>
         )}
         {loading && <p role="status" className="text-xs text-muted-foreground">{tr("common.loading")}</p>}
@@ -387,6 +390,8 @@ export function KnowledgeNavigatorSheet({
   }, [queryClient]);
   const ingest = useKnowledgeIngest(isLive && canManage, localTools, onImported);
   const activeQuery = filter.trim();
+  const resource = ragResourceFromUri(activeQuery);
+  const onOpenRAGDoc = (uri: string) => onOpenDoc(ragDocQuery(uri, docs));
   const isOverlay = layout === "overlay";
 
   React.useEffect(() => {
@@ -431,8 +436,12 @@ export function KnowledgeNavigatorSheet({
       <div id={`${tabsId}-panel`} className="flex min-h-0 flex-1 flex-col overflow-hidden"
         role={activeQuery ? undefined : "tabpanel"} aria-labelledby={activeQuery ? undefined : `${tabsId}-${tab}`}
         data-knowledge-index-panel={!activeQuery && tab === "rag" ? "true" : undefined}>
-        {activeQuery ? (
-          <KnowledgeSearchResults query={activeQuery} isLive={isLive} catalog={catalog} />
+        {resource ? (
+          <div className={isOverlay ? "px-1 py-1" : "px-4 py-3"}>
+            <VernierURIBadge resource={resource} />
+          </div>
+        ) : activeQuery ? (
+          <KnowledgeSearchResults query={activeQuery} isLive={isLive} catalog={catalog} onOpenRAGDoc={onOpenRAGDoc} />
         ) : (
           <>
             {tab === "catalog" && <KnowledgeCatalogTab {...catalog} filter="" onFilterChange={setFilter} showSearch={false} />}
@@ -444,7 +453,7 @@ export function KnowledgeNavigatorSheet({
             )}
             {tab === "rag" && (
               <KnowledgeRAGSection isLive={isLive} isOverlay={isOverlay} showSearch={false}
-                onOpenDoc={(uri) => onOpenDoc(ragDocQuery(uri, docs))}
+                onOpenDoc={onOpenRAGDoc}
                 sourceRevision={sourceRevision} ingest={<KnowledgeIngestControls ingest={ingest} localTools={localTools} />} />
             )}
           </>
