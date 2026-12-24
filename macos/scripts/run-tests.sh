@@ -163,3 +163,11 @@ swiftc \
   "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/RemoteModeTests.swift" -o "$REMOTE_BIN"
 "$REMOTE_BIN"
+
+URI_BIN="$TMP_DIR/vernier-uri-tests"
+swiftc \
+  -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  "$MACOS_DIR/Tests/TestSupport.swift" "$MACOS_DIR/Tests/VernierURITests.swift" -o "$URI_BIN"
+"$URI_BIN" "$ROOT_DIR/internal/vernieruri/testdata/vectors.json"
