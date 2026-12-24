@@ -47,20 +47,23 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 3. With `-check`, pass `.scenario_evidence` array from `evaluate -ref HEAD` (`outcome_recorded: true`).
 4. For A2/A3 or >150 LOC, follow `recipes/adversarial-self-review.md`; for UI/docs, `references/ui-and-docs-verification.md`.
 
+- Before using third-party libraries/specs, check local RAG via `vrn agent rag search`/`vrn agent rag read`.
+- Before reading large code files, use `vrn agent code outline`, `refs`, and `impact`.
+
 ## References
 
 | File | Purpose |
 |---|---|
-| `recipes/discovery.md` | Code audit, local findings, selective publication |
-| `recipes/plan-l2.md` | A2 plan Scope & Ready, Preflight (520/600/120, ADR mediation), `-check`, `-replace`/`-impact` |
+| `recipes/discovery.md` Local audit
+| `recipes/plan-l2.md` Plan gates, `-check`, `-replace`, `-impact`
 | `recipes/evaluate-and-submit.md` | `test-guard`, `arch check`, `spec validate`, `evaluate -ref HEAD [-mutate]`, `submit -evidence -` |
 | `recipes/error-recovery.md` | `409`, `tree_sha`, `allowed_paths`, `dirty_after_eval`, `ErrTaintBlocked`, `checks_due`, `mergeBlocked` |
 | `recipes/adversarial-self-review.md` | 3-lens diff audit before `submit` (`ADR-0025`) |
 | `references/openspec-and-adr.md` | `spec`, `adr`, `adr_mediation`, `arch`, `code`, `doctor -garden`, `spec archive`, `-change`/`-draft`, erosion, DB |
 | `references/verification-and-security.md` | `evaluate`, `.scenario_evidence`, `outcome_recorded`, `test-guard`, `audit`, `A0-A4`, `A0-as-Oracle`, `remediation`, `X-VRN-Actor`, zones, taint |
-| `references/ui-and-docs-verification.md` | Headless Chrome UI/docs verification, preview proxy, capture matrix |
+| `references/ui-and-docs-verification.md` UI/docs checks
 | `references/git-and-worktrees.md` | Worktrees, `vrn pair`, `wave`, `vrn init --git-hooks`, `make dogfood`, `check-write`, `merge-sync`, `schedule.compatible`, `handoff`/`consult` |
 | `references/inbox-and-watch.md` | `inbox`/`ack`/`watch`/`wait`, OOB Git Watcher (`Git · main`, `/api/oob/`), `context --since` |
-| `references/coordinator-chief.md` | Chief (`ADR-0021`, `ADR-0029`), `control_level` (`A0..A4`), Intake Spoke, Coalescer, Action Cards (`gate_decision`), MWIS |
+| `references/coordinator-chief.md` Chief workflow, `ADR-0021`, `ADR-0029`, `control_level`, `A0..A4`, `gate_decision`
 
 Check callers before renames. Evaluate HEAD once per check. Refresh REV right before submit.
