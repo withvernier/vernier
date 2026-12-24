@@ -287,9 +287,16 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	deskSQL, err := checkDeskInlineSQLGit(context.Background(), opts.Dir, opts.BaseRef)
+	if err != nil {
+		return nil, err
+	}
 	out := FormatReflexionOutput(catalog.Architecture, report, opts.Strict, opts.Full || opts.Verbose)
 	if !ratchet.OK {
 		out["adr_mediation_ratchet"] = ratchet
+	}
+	if !deskSQL.OK {
+		out["desk_inline_sql"] = deskSQL
 	}
 	if !opts.ReportOnly && !report.OK {
 		return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
@@ -300,6 +307,13 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 			out["remediation"] = ratchet.Remediation
 		}
 		return out, fmt.Errorf("нарушение ADR-медиации (brownfield ratchet): новые C4-компоненты без активного ADR: %s", strings.Join(ratchet.NewUnmediatedComponents, ", "))
+	}
+	if opts.Strict && !opts.ReportOnly && !deskSQL.OK {
+		out["ok"] = false
+		if out["remediation"] == nil && deskSQL.Remediation != nil {
+			out["remediation"] = deskSQL.Remediation
+		}
+		return out, formatDeskInlineSQLError(deskSQL)
 	}
 	return out, nil
 }
