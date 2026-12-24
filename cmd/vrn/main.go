@@ -140,7 +140,7 @@ func (c *StatusCmd) Run(env *ctxRunEnv) error {
 }
 
 type OpenCmd struct {
-	Section string `arg:"" optional:"" default:"inbox" help:"Раздел или сущность Почты: inbox, tasks, proposals, knowledge, threads, mail, day, activity, VRN-N, review-N, msg-N."`
+	Section string `arg:"" optional:"" default:"inbox" help:"Раздел или сущность Почты (inbox, tasks, proposals, knowledge, threads, mail, day, activity, VRN-N, review-N, msg-N) либо URI ресурса Vernier."`
 	Print   bool   `name:"print" help:"Только вывести URL без запуска браузера."`
 }
 
@@ -389,6 +389,9 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		CACert: cli.CACert, Profile: cli.Profile,
 		Port: cli.Port, PortExplicit: portExplicit,
 		Actor: "agent",
+	}
+	if kctx.Selected().Name == "open" && isOpenURI(cli.Open.Section) {
+		return cli.Open.runURI(ctx, opts, out)
 	}
 	// Agent flags and hook work directories are only known inside their
 	// handlers. Do not select a local operator credential on their behalf.
