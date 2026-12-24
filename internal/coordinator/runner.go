@@ -334,6 +334,7 @@ type RunResult struct {
 // ManagedProcess supervises a child CLI agent running in its own process group.
 type ManagedProcess struct {
 	cleanupContainer func()
+	cleanupEnv       func()
 	cmd              *exec.Cmd
 	cancel           context.CancelFunc
 	pid              int
@@ -384,23 +385,20 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 	if opts.Isolation == nil {
 		args = InjectCodexWorktreeAddDir(opts.Profile, args, opts.WorkDir)
 	}
-	env := BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
-	var cleanup func()
-	if opts.Isolation != nil {
-		if !filepath.IsAbs(opts.Binary) || filepath.Base(opts.Binary) != "docker" {
-			return nil, errors.New("isolation: Docker CLI required")
-		}
-		var err error
-		args, cleanup, err = isolatedCommand(opts, args)
-		if err != nil {
-			return nil, err
-		}
-		env = dockerClientEnv()
+	prep, err := prepareProcessEnv(opts, args)
+	if err != nil {
+		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			runCleanup(prep.cleanupEnv)
+		}
+	}()
 	procCtx, cancel := context.WithCancel(parentCtx)
-	cmd := exec.CommandContext(procCtx, binary, args...)
+	cmd := exec.CommandContext(procCtx, binary, prep.args...)
 	cmd.Dir = opts.WorkDir
-	cmd.Env = env
+	cmd.Env = prep.env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdinPrompt != "" {
 		cmd.Stdin = strings.NewReader(stdinPrompt)
@@ -437,7 +435,8 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 	}
 
 	mp := &ManagedProcess{
-		cleanupContainer: cleanup,
+		cleanupContainer: prep.cleanupContainer,
+		cleanupEnv:       prep.cleanupEnv,
 		cmd:              cmd,
 		cancel:           cancel,
 		pid:              pid,
@@ -446,6 +445,7 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 		grace:            grace,
 		done:             make(chan struct{}),
 	}
+	started = true
 
 	parser := NewLineParser(opts.Profile.Parser)
 	var readWG sync.WaitGroup
@@ -474,6 +474,7 @@ func (p *ManagedProcess) await(readWG *sync.WaitGroup) {
 	if waitErr != nil && p.cleanupContainer != nil {
 		p.cleanupContainer()
 	}
+	runCleanup(p.cleanupEnv)
 	endedAt := time.Now().UTC()
 	p.cancel()
 

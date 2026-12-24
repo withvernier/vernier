@@ -102,3 +102,65 @@ func TestSyncPostgresSocketDirAtomicRename(t *testing.T) {
 		}
 	}
 }
+
+func TestInitExtraConfAndSyncRuntimeConfMaxLocks(t *testing.T) {
+	const wantLine = "max_locks_per_transaction = 256"
+	for _, goos := range []string{"linux", "darwin"} {
+		extra := pgops.InitExtraConf("/tmp/vrn-data", goos)
+		if !strings.Contains(extra, wantLine+"\n") {
+			t.Fatalf("InitExtraConf(%q) missing %q:\n%s", goos, wantLine, extra)
+		}
+	}
+
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "postgresql.conf")
+
+	// Appends max_locks_per_transaction when absent.
+	if err := os.WriteFile(conf, []byte("listen_addresses = ''\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPostgresSocketDir(conf, "/tmp/vrn-data"); err != nil {
+		t.Fatalf("SyncRuntimeConf append failed: %v", err)
+	}
+	got, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), wantLine) {
+		t.Fatalf("expected %q to be appended, got:\n%s", wantLine, got)
+	}
+
+	// Updates stale max_locks_per_transaction value.
+	stale := "listen_addresses = ''\nunix_socket_directories = '/tmp/vrn-data'\nmax_locks_per_transaction = 64\nfsync = on\nfull_page_writes = on\n"
+	if err := os.WriteFile(conf, []byte(stale), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPostgresSocketDir(conf, "/tmp/vrn-data"); err != nil {
+		t.Fatalf("SyncRuntimeConf update failed: %v", err)
+	}
+	got, err = os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), wantLine) || strings.Contains(string(got), "max_locks_per_transaction = 64") {
+		t.Fatalf("expected stale max_locks_per_transaction to be updated, got:\n%s", got)
+	}
+
+	// Idempotent no-op when already aligned.
+	beforeInfo, err := os.Stat(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPostgresSocketDir(conf, "/tmp/vrn-data"); err != nil {
+		t.Fatalf("SyncRuntimeConf idempotent call failed: %v", err)
+	}
+	afterInfo, err := os.Stat(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeStat, ok1 := beforeInfo.Sys().(*syscall.Stat_t)
+	afterStat, ok2 := afterInfo.Sys().(*syscall.Stat_t)
+	if ok1 && ok2 && beforeStat.Ino != afterStat.Ino {
+		t.Fatalf("expected idempotent SyncRuntimeConf not to rewrite file (ino %d -> %d)", beforeStat.Ino, afterStat.Ino)
+	}
+}

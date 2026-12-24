@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -34,12 +33,13 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 		grace = DefaultStopGrace
 	}
 
-	binary, args, env, cleanup, err := prepareACPCommand(opts)
+	binary, prep, err := prepareACPCommand(opts)
 	if err != nil {
 		return nil, err
 	}
-	cmd, stdinPipe, stdoutPipe, stderrPipe, err := spawnACPSubprocess(binary, args, opts.WorkDir, env)
+	cmd, stdinPipe, stdoutPipe, stderrPipe, err := spawnACPSubprocess(binary, prep.args, opts.WorkDir, prep.env)
 	if err != nil {
+		runCleanup(prep.cleanupEnv)
 		return nil, err
 	}
 
@@ -54,7 +54,8 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 	gk := acp.NewGatekeeper(policy)
 	runCtx, cancel := context.WithCancel(parentCtx)
 	mp := &ManagedProcess{
-		cleanupContainer: cleanup, cmd: cmd, cancel: cancel, pid: pid, pgid: pgid,
+		cleanupContainer: prep.cleanupContainer, cleanupEnv: prep.cleanupEnv,
+		cmd: cmd, cancel: cancel, pid: pid, pgid: pgid,
 		startedAt: time.Now().UTC(), grace: grace, acpGatekeeper: gk, done: make(chan struct{}),
 	}
 	mp.acpClient = acp.NewClient(
@@ -85,25 +86,16 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 	return mp, nil
 }
 
-func prepareACPCommand(opts StartProcessOptions) (string, []string, []string, func(), error) {
+func prepareACPCommand(opts StartProcessOptions) (string, preparedProcessEnv, error) {
 	binary := firstNonEmpty(opts.Binary, opts.Profile.Binary)
 	if binary == "" {
-		return "", nil, nil, nil, errors.New("runner binary is required")
+		return "", preparedProcessEnv{}, errors.New("runner binary is required")
 	}
-	args := slices.Clone(opts.Profile.Args)
-	env := BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
-	var cleanup func()
-	if opts.Isolation != nil {
-		if !filepath.IsAbs(opts.Binary) || filepath.Base(opts.Binary) != "docker" {
-			return "", nil, nil, nil, errors.New("isolation: Docker CLI required")
-		}
-		var err error
-		if args, cleanup, err = isolatedCommand(opts, args); err != nil {
-			return "", nil, nil, nil, err
-		}
-		env = dockerClientEnv()
+	prep, err := prepareProcessEnv(opts, slices.Clone(opts.Profile.Args))
+	if err != nil {
+		return "", preparedProcessEnv{}, err
 	}
-	return binary, args, env, cleanup, nil
+	return binary, prep, nil
 }
 
 func spawnACPSubprocess(binary string, args []string, workDir string, env []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
@@ -219,6 +211,7 @@ func (p *ManagedProcess) finishACPProcess(
 	if (waitErr != nil || protoErr != nil) && p.cleanupContainer != nil {
 		p.cleanupContainer()
 	}
+	runCleanup(p.cleanupEnv)
 	endedAt := time.Now().UTC()
 	p.cancel()
 
