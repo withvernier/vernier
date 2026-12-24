@@ -162,6 +162,7 @@ type waveGate struct {
 	Actionable time.Time `json:"actionable"`
 	Resolved   time.Time `json:"resolved"`
 	Superseded time.Time `json:"superseded"`
+	ClosedAt   time.Time `json:"closed_at"`
 }
 
 type waveFacts struct {
@@ -282,17 +283,7 @@ func (a *waveAccumulator) addGates(gates []waveGate) {
 	human := make(map[waveGateKey]bool)
 	for _, gate := range gates {
 		if gate.requiresHuman() && gate.Kind == "A2" {
-			end := a.window.end
-			for _, boundary := range []time.Time{gate.Resolved, gate.Superseded} {
-				if !boundary.IsZero() && boundary.Before(end) {
-					end = boundary
-				}
-			}
-			start := gate.Opened
-			if gate.Actionable.After(start) {
-				start = gate.Actionable
-			}
-			a.addWait("decision_gate", waveInterval{start, end})
+			a.addWait("decision_gate", gate.decisionGateWait(a.window.end))
 		}
 		if gate.Opened.Before(a.window.start) || gate.Opened.After(a.window.end) {
 			continue
@@ -539,8 +530,10 @@ WITH downstream_runs AS (
 	            ELSE 'unresolved' END AS outcome,
 	       CASE WHEN k.kind = 'A2' THEN r.requested_at ELSE a.created_at END AS opened,
 	       a.created_at AS actionable,
-	       CASE WHEN k.kind = 'A2' THEN d.decided_at END AS resolved, next.requested_at AS superseded
+	       CASE WHEN k.kind = 'A2' THEN d.decided_at END AS resolved, next.requested_at AS superseded,
+	       t.closed_at
 	FROM scopes s JOIN review_request r ON r.id = s.request_id AND r.requested_at <= $2
+	JOIN task t ON t.id = r.task_id
 	CROSS JOIN (VALUES ('A2'), ('A4')) AS k(kind)
 	LEFT JOIN decision d ON d.request_id = r.id AND d.decided_at <= $2
 	LEFT JOIN LATERAL (
