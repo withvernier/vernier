@@ -104,6 +104,7 @@ type DeskCoordinatorSupervisor struct {
 	rag                                  *supervisorRAGState
 	breaker                              *coordinator.FailFastBreaker
 	pausedByBreaker                      atomic.Bool
+	operatorLocale                       atomic.Pointer[string]
 }
 
 type runnerWorktreeRuntime struct{}
@@ -205,7 +206,7 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 		return err
 	}
 	if coordinator.IsPlanDispatch(d.PartKey) {
-		return s.launchPlanDispatch(ctx, launch)
+		return s.launchPlanDispatch(s.withOperatorLocale(ctx), launch)
 	}
 	d = launch.spec.dispatch
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
@@ -472,7 +473,7 @@ func (s *DeskCoordinatorSupervisor) BuildPrompt(
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
-	in.Locale = locale.FromContext(ctx)
+	in.Locale = locale.FromContext(s.withOperatorLocale(ctx))
 	in.WaveConventionBlock = s.workerPinnedBrief(ctx, in.WaveConventionBlock)
 	return coordinator.BuildDispatchPromptWithRedactions(in, s.app.OperatorToken(), s.app.ConnectorToken())
 }
@@ -493,7 +494,7 @@ func (s *DeskCoordinatorSupervisor) BuildResumePrompt(
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef, gitStatus, operatorNote string, hasProviderSession bool,
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
-	in.Locale = locale.FromContext(ctx)
+	in.Locale = locale.FromContext(s.withOperatorLocale(ctx))
 	in.WaveConventionBlock = s.workerPinnedBrief(ctx, in.WaveConventionBlock)
 	secrets := []string{s.app.OperatorToken(), s.app.ConnectorToken()}
 	prompt, err := coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
