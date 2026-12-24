@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/projection"
 )
 
 type DaySummaryResponse = daySummaryResponse
@@ -165,22 +169,73 @@ func (a *Metrics) appendDayCriticalPriorities(ctx context.Context, priorities []
 }
 
 func (a *Metrics) appendDayReviewPriorities(ctx context.Context, priorities []dayPriorityItem) ([]dayPriorityItem, error) {
-	rows, err := dbgen.New(a.DB).DayListReviewPriorities(ctx)
+	err := pgx.BeginTxFunc(ctx, a.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		priorities, err = appendProjectedDayReviews(ctx, tx, priorities)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		priorities = append(priorities, dayPriorityItem{
-			Level: "A2",
-			Kind:  r.Kind,
-			Task:  fmt.Sprintf("VRN-%d", r.Number),
-			Part:  r.Part,
-			Title: r.Title,
-			URL:   fmt.Sprintf("#review-%d", r.ID),
-		})
-	}
 	return priorities, nil
 }
+
+func appendProjectedDayReviews(ctx context.Context, tx pgx.Tx, priorities []dayPriorityItem) ([]dayPriorityItem, error) {
+	// This is a project-wide queue. Read all active tasks and include each
+	// review step, even when a different part is the task's primary step.
+	page, err := projection.LoadTaskActionability(ctx, tx, projection.ActionabilityListOptions{Limit: math.MaxInt})
+	if err != nil {
+		return nil, err
+	}
+	var taskIDs, parts []string
+	addReview := func(taskID, part string, action projection.ActionabilityAction) {
+		if action == projection.ActionReviewPlan || action == projection.ActionReviewResult {
+			taskIDs = append(taskIDs, taskID)
+			parts = append(parts, part)
+		}
+	}
+	for _, task := range page.Tasks {
+		addReview(task.TaskID, task.PrimaryPart, task.PrimaryAction)
+		for _, part := range task.SecondaryParts {
+			addReview(task.TaskID, part.Part, part.PrimaryAction)
+		}
+	}
+	if len(taskIDs) == 0 {
+		return priorities, nil
+	}
+
+	rows, err := tx.Query(ctx, dayReviewPriorityDetails, taskIDs, parts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var number int
+		item := dayPriorityItem{Level: "A2", Kind: "plan"}
+		if err := rows.Scan(&id, &number, &item.Part, &item.Title); err != nil {
+			return nil, err
+		}
+		if item.Part != "" {
+			item.Kind = "result"
+		}
+		item.Task = fmt.Sprintf("VRN-%d", number)
+		item.URL = fmt.Sprintf("#review-%d", id)
+		priorities = append(priorities, item)
+	}
+	return priorities, rows.Err()
+}
+
+// Fetch display details for steps selected by the projection, in request order.
+const dayReviewPriorityDetails = `
+SELECT CASE WHEN selected.part = '' THEN plan.request_id ELSE part.request_id END AS request_id,
+       i.number, selected.part, t.title
+FROM unnest($1::text[], $2::text[]) AS selected(task_id, part)
+JOIN item i ON i.task_id = selected.task_id::uuid
+JOIN task t ON t.id = i.task_id
+JOIN current_plan plan ON plan.task_id = i.task_id
+LEFT JOIN current_part part ON part.task_id = plan.task_id AND part.plan_rev = plan.plan_rev AND part.part = selected.part
+ORDER BY request_id`
 
 func (a *Metrics) appendDayQuestionPriorities(ctx context.Context, priorities []dayPriorityItem) ([]dayPriorityItem, error) {
 	excludePrivate := !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
