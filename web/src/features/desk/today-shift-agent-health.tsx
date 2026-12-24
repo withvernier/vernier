@@ -6,6 +6,7 @@ import type { OptimizationMetricsResponse, RunnerEconomicsRow } from "@/api/gene
 import { Badge } from "@/components/ui/badge";
 import type { ActivityWindowKey } from "@/lib/activity-timeline";
 import { getLocale, INTL_LOCALE_BY_CODE, type Locale, useLocale, useT } from "@/lib/i18n";
+import { TodayShiftExternalEpisodes } from "./today-shift-external-episodes";
 
 const INERT_OPT_QUERY_CLIENT = new QueryClient({
   defaultOptions: {
@@ -31,7 +32,7 @@ export interface AgentHealthAggregate {
 export type AgentHealthMetricsInput = Pick<
   OptimizationMetricsResponse,
   "telemetry_coverage" | "telemetry_coverage_pct" | "runner_economics"
->;
+> & Partial<Pick<OptimizationMetricsResponse, "friction_summary">>;
 
 export function buildDemoAgentHealthMetrics(): AgentHealthMetricsInput {
   return {
@@ -357,8 +358,7 @@ export function TodayShiftAgentHealth({
     [resolvedMetrics],
   );
 
-  if (isLive && !summary) return null;
-  if (!summary) return null;
+  if (!resolvedMetrics || !summary) return null;
 
   return (
     <section
@@ -413,6 +413,7 @@ export function TodayShiftAgentHealth({
           </div>
         </div>
       )}
+      <TodayShiftExternalEpisodes rows={resolvedMetrics.friction_summary?.external_by_source} />
     </section>
   );
 }

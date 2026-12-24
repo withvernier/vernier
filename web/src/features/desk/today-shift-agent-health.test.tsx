@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { JSDOM } from "jsdom";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { getGetOptimizationMetricsQueryKey } from "@/api/generated/desk";
-import type { RunnerEconomicsRow } from "@/api/generated/model";
+import type { ExternalFrictionRow, RunnerEconomicsRow } from "@/api/generated/model";
+import type { ActivityWindowKey } from "@/lib/activity-timeline";
 import { getLocale, setLocale } from "@/lib/i18n";
+import { overrideGlobals } from "../../../test/with-window";
 import {
   type AgentHealthMetricsInput,
   aggregateAgentHealth,
@@ -47,6 +52,17 @@ function makeRunnerRow(overrides: Partial<RunnerEconomicsRow> = {}): RunnerEcono
     cost_per_completed_usd: 0.2,
     avg_duration_ms: 85000,
     ...overrides,
+  };
+}
+
+function frictionSummary(
+  externalBySource: ExternalFrictionRow[] | null,
+): NonNullable<AgentHealthMetricsInput["friction_summary"]> {
+  return {
+    context_bytes_total: 0,
+    total_events: 0,
+    first_error_events: 0,
+    external_by_source: externalBySource,
   };
 }
 
@@ -125,16 +141,20 @@ describe("TodayShiftAgentHealth (ADR-0048 agent-first observability)", () => {
 
   it("renders calm empty state when no runner dispatches occurred", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const metrics: AgentHealthMetricsInput = {
-      telemetry_coverage: "no_runs",
-      telemetry_coverage_pct: 0,
-      runner_economics: [],
-    };
-    const html = renderToStaticMarkup(
-      <TodayShiftAgentHealth isLive windowKey="1h" metrics={metrics} />,
-    );
-    expect(html).toContain('data-agent-health-coverage="no_runs"');
-    expect(html).toContain('data-agent-health-empty="true"');
+    for (const externalBySource of [[], null]) {
+      const metrics: AgentHealthMetricsInput = {
+        telemetry_coverage: "no_runs",
+        telemetry_coverage_pct: 0,
+        runner_economics: [],
+        friction_summary: frictionSummary(externalBySource),
+      };
+      const html = renderToStaticMarkup(
+        <TodayShiftAgentHealth isLive windowKey="1h" metrics={metrics} />,
+      );
+      expect(html).toContain('data-agent-health-coverage="no_runs"');
+      expect(html).toContain('data-agent-health-empty="true"');
+      expect(html).not.toContain("data-agent-health-external");
+    }
   });
 
   it("reads /api/metrics/optimization from QueryClient cache in live mode and excludes human surveillance telemetry", () => {
@@ -146,6 +166,7 @@ describe("TodayShiftAgentHealth (ADR-0048 agent-first observability)", () => {
       telemetry_coverage: "partial",
       telemetry_coverage_pct: 75,
       runner_economics: [makeRunnerRow({ runner_profile: "agy", blind_edits: 1 })],
+      friction_summary: { context_bytes_total: 0, total_events: 0, first_error_events: 0 },
     });
 
     const liveHtml = renderToStaticMarkup(
@@ -155,17 +176,128 @@ describe("TodayShiftAgentHealth (ADR-0048 agent-first observability)", () => {
     );
     expect(liveHtml).toContain('data-agent-health-profile="agy"');
     expect(liveHtml).toContain('data-agent-health-blind-edits="1"');
+    expect(liveHtml).not.toContain("data-agent-health-external");
 
+    qc.setQueryData(getGetOptimizationMetricsQueryKey({ window: "12h" }), {
+      friction_summary: frictionSummary([
+        { source: "agy", episodes: 3, test_failures: 1, explicit_reverts: 0 },
+      ]),
+    });
     const overlayHtml = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
         <TodayShiftOverlay isLive={false} onClose={() => {}} onOpenEntity={() => {}} />
       </QueryClientProvider>,
     );
     expect(overlayHtml).toContain('data-today-agent-health="true"');
+    expect(overlayHtml).toContain('data-agent-health-dispatches="3"');
+    expect(overlayHtml).not.toContain("data-agent-health-external");
     expect(overlayHtml.toLowerCase()).not.toContain("rubber_stamp");
     expect(overlayHtml.toLowerCase()).not.toContain("median_review_sec");
     expect(overlayHtml.toLowerCase()).not.toContain("cooldown_recommended");
     expect(overlayHtml.toLowerCase()).not.toContain("fatigue");
     qc.clear();
+  });
+
+  it("shows imported episodes and observed friction for the selected window alongside native health", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const mixed: AgentHealthMetricsInput = {
+      telemetry_coverage: "partial",
+      telemetry_coverage_pct: 75,
+      runner_economics: [makeRunnerRow({ telemetry_runs: 3, telemetry_coverage_pct: 75 })],
+      friction_summary: frictionSummary([
+        { source: "codex", episodes: 8, test_failures: 4, explicit_reverts: 2 },
+        { source: "agy", episodes: 5, test_failures: 0, explicit_reverts: 1 },
+      ]),
+    };
+    const externalOnly: AgentHealthMetricsInput = {
+      telemetry_coverage: "no_runs",
+      telemetry_coverage_pct: 0,
+      runner_economics: null,
+      friction_summary: frictionSummary([
+        { source: "codex", episodes: 3, test_failures: 1, explicit_reverts: 0 },
+      ]),
+    };
+    const fixtures = new Map([
+      ["12h", mixed],
+      ["1h", externalOnly],
+    ]);
+    const requests: string[] = [];
+
+    const qc = new QueryClient();
+    const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "http://localhost" });
+    const restore = overrideGlobals({
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+      fetch: async (url: string) => {
+        requests.push(url);
+        const window = new URL(url, "http://localhost").searchParams.get("window");
+        return Response.json(fixtures.get(window ?? "") ?? null);
+      },
+    });
+    const container = dom.window.document.getElementById("root")!;
+    const root = createRoot(container);
+
+    async function renderWindow(windowKey: ActivityWindowKey) {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <TodayShiftAgentHealth isLive windowKey={windowKey} />
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        const query = qc.getQueryCache().find({
+          queryKey: getGetOptimizationMetricsQueryKey({ window: windowKey }),
+        });
+        await query?.promise;
+        // React Query schedules observer notifications after the request settles.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+
+    function sourceCounts(source: string) {
+      const row = container.querySelector(`[data-external-episode-source="${source}"]`);
+      if (!row) return [];
+      return Array.from(
+        row.querySelectorAll("th, td:first-of-type, [data-slot='badge']"),
+        (value) => value.textContent,
+      );
+    }
+
+    try {
+      await renderWindow("12h");
+      expect(container.innerHTML).toContain('data-agent-health-coverage="partial"');
+      expect(container.textContent).toContain("Telemetry: 75%");
+      expect(container.innerHTML).toContain('data-agent-health-dispatches="4"');
+      expect(container.innerHTML).toContain('data-agent-health-telemetry="3/4"');
+      expect(container.innerHTML).toContain('data-agent-health-clean="true"');
+      expect(container.querySelector("[data-agent-health-external] h4")?.textContent).toBe(
+        "External signals",
+      );
+      expect(sourceCounts("codex")).toEqual([
+        "Codex", "8", "Test failures · 4", "Explicit reverts · 2",
+      ]);
+      expect(sourceCounts("agy")).toEqual([
+        "Antigravity", "5", "Test failures · 0", "Explicit reverts · 1",
+      ]);
+
+      await renderWindow("1h");
+      expect(container.innerHTML).toContain('data-agent-health-coverage="no_runs"');
+      expect(container.innerHTML).toContain('data-agent-health-empty="true"');
+      expect(container.innerHTML).not.toContain("data-agent-health-dispatches");
+      expect(container.innerHTML).not.toContain("data-agent-health-profile");
+      expect(sourceCounts("codex")).toEqual(["Codex", "3", "Test failures · 1", "Explicit reverts · 0"]);
+      expect(sourceCounts("agy")).toEqual([]);
+      expect(requests).toEqual([
+        "/api/metrics/optimization?window=12h",
+        "/api/metrics/optimization?window=1h",
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      qc.clear();
+      restore();
+      dom.window.close();
+    }
   });
 });
