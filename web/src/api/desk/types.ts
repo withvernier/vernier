@@ -1,10 +1,63 @@
 import type { PlanPreflightWarning } from "@/api/generated/model";
-import type { Checklist, ClaimView, Integration, ReflexionReport } from "@/api/generated/model";
+import type { Checklist, ClaimView, Integration, OptimizationMetricsResponse, ReflexionReport } from "@/api/generated/model";
 import type { DeskOobCommit, DeskSessionMode, MockInboxItem, RiskLevel } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 
 export type DataMode = "live" | "demo";
+
+export interface DeskOptimizationMetricsResponse extends OptimizationMetricsResponse {
+  wave_economics?: WaveEconomicsReport | null;
+}
+
+interface WaveEconomicsMetrics {
+  agent_compute_time: number;
+  active_wall_time: number;
+  accepted_agent_time: number;
+  useful_parallelism_gain: number | null;
+  rework_time: number;
+  waste_ratio: number | null;
+  pending_agent_time: number;
+  unknown_outcome_agent_time: number;
+  verification_time: {
+    recorded_seconds: number | null;
+    elapsed_seconds: number | null;
+    passed: number;
+    failed: number;
+  };
+  pipeline_waiting_time: {
+    union_seconds: number | null;
+    by_reason: Readonly<Record<string, number>>;
+  };
+  human_touchpoints: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  autonomy_leverage: readonly {
+    gate_kind: string;
+    risk_class: string;
+    policy: string;
+    automated: number;
+    eligible_resolved: number;
+    mandatory_human: number;
+    unresolved: number;
+    unknown_eligibility: number;
+    share: number | null;
+  }[];
+  coverage: {
+    state: string;
+    attempts: number;
+    attempts_with_runner_bounds: number;
+    attempts_without_wave: number;
+    attempts_with_outcome: number;
+    checks_without_artifact: number;
+    checks_without_bounds: number;
+    gates_without_policy: number;
+    source_gaps: readonly string[];
+  };
+}
+
+export interface WaveEconomicsReport extends WaveEconomicsMetrics {
+  cutoff: string;
+  by_wave?: readonly (WaveEconomicsMetrics & { project: string; wave_id: string })[];
+}
 
 export interface DeskScenarioEvidence {
   report?: string;

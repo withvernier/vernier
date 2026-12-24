@@ -2,7 +2,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
-import { useGetActivityTimeline } from "@/api/generated/desk";
+import {
+  getGetOptimizationMetricsQueryKey,
+  useGetActivityTimeline,
+  useGetOptimizationMetrics,
+} from "@/api/generated/desk";
+import type { DeskOptimizationMetricsResponse } from "@/api/desk/types";
 import type { RetrospectiveTaskMutation } from "@/api/desk/use-desk-mutations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +36,7 @@ import {
   TodayShiftRetrospective,
   TodayShiftRetrospectiveEvidence,
 } from "./today-shift-retrospective";
+import { TodayShiftWaveEconomics } from "./today-shift-wave-economics";
 
 export interface TodayShiftOverlayProps {
   isLive: boolean;
@@ -196,6 +202,17 @@ function TodayShiftBody(props: {
     preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
   } = props;
   const tr = useT();
+  const { data: waveEconomics } = useGetOptimizationMetrics(
+    { window: windowKey },
+    {
+      query: {
+        enabled: isLive && normalizedData !== null,
+        retry: false,
+        staleTime: 15_000,
+        select: (data: DeskOptimizationMetricsResponse) => data?.wave_economics,
+      },
+    },
+  );
   const isEmptyShift =
     isLive && normalizedData !== null && normalizedData.runs.length === 0 && normalizedData.commits.length === 0;
 
@@ -231,6 +248,7 @@ function TodayShiftBody(props: {
         </div>
       )}
       <TodayShiftAgentHealth isLive={isLive} windowKey={windowKey} />
+      {isLive && <TodayShiftWaveEconomics report={waveEconomics} />}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
         <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
         <TodayShiftFriction
@@ -330,6 +348,7 @@ export function TodayShiftOverlay({
         actions={isLive ? (
           <Button variant="ghost" size="xs" onClick={() => {
             void query.refetch();
+            void queryClient.invalidateQueries({ queryKey: getGetOptimizationMetricsQueryKey({ window: windowKey }) });
             void queryClient.invalidateQueries({ queryKey: retrospectiveJournalQueryKey() });
           }} disabled={query.isFetching}>
             <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
