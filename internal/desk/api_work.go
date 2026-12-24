@@ -168,6 +168,9 @@ func registerWorkReadAPI(a *App, api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}, func(ctx context.Context, in *knowledgeDocInput) (*knowledgeDocOutput, error) {
+		if isVernierV3URI(in.Path) || isVernierV3URI(in.URI) {
+			ctx = knowledge.WithVernierURIContext(ctx, a.vernierURIContext())
+		}
 		resp, err := a.search().ReadKnowledgeDoc(ctx, in.Path, in.URI)
 		if err != nil {
 			return nil, mapAPIError(err)
