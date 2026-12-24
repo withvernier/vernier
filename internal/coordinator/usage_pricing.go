@@ -13,6 +13,13 @@ type usagePrice struct {
 }
 
 var usagePrices = map[string]usagePrice{
+	"gpt-6.3-astra":                      {8, 0.40, 40},
+	"gpt-6.3":                            {8, 0.40, 40}, // Telemetry alias for Astra.
+	"gpt-6.2-astra":                      {8, 0.40, 40},
+	"gpt-6.2-sol":                        {2, 0.10, 10},
+	"gpt-6.2":                            {2, 0.10, 10}, // Telemetry alias for Sol.
+	"gpt-6.1-terra":                      {1, 0.05, 5},
+	"gpt-6-luna":                         {0.10, 0.01, 0.50},
 	"gpt-5.6-sol":                        {5, 0.5, 30},
 	"gpt-5.6-terra":                      {2, 0.20, 12},
 	"gpt-5.6-luna":                       {0.20, 0.02, 1.20},
@@ -93,18 +100,39 @@ var usagePrices = map[string]usagePrice{
 // Providers append dated snapshots and release channel suffixes to model IDs.
 var usageModelSuffix = regexp.MustCompile(`(?:-(?:latest|preview|exp)(?:-[0-9]{2}-[0-9]{2})?|-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3})$`)
 
+// Price unlisted GPT-6 minor revisions using the published rate for their family.
+var usageGPT6Family = regexp.MustCompile(`^gpt-6\.[0-9]+-(sol|terra|luna)$`)
+
+var usageGPT6FamilyModel = map[string]string{
+	"sol":   "gpt-6.2-sol",
+	"terra": "gpt-6.1-terra",
+	"luna":  "gpt-6-luna",
+}
+
+func lookupUsagePrice(model string) (usagePrice, bool) {
+	if price, ok := usagePrices[model]; ok {
+		return price, true
+	}
+	model = usageModelSuffix.ReplaceAllString(model, "")
+	if price, ok := usagePrices[model]; ok {
+		return price, true
+	}
+	if family := usageGPT6Family.FindStringSubmatch(model); family != nil {
+		price, ok := usagePrices[usageGPT6FamilyModel[family[1]]]
+		return price, ok
+	}
+	return usagePrice{}, false
+}
+
 // EstimateUsageCostUSD estimates the base text-token cost of an aggregate
-// snapshot. Unknown models return zero. Request-specific tiers and fees
-// cannot be determined from run totals.
+// snapshot. Models without a matching rate return zero. Request-specific tiers
+// and fees cannot be determined from run totals.
 func EstimateUsageCostUSD(model string, snap UsageSnapshot) float64 {
 	model = strings.ToLower(strings.TrimSpace(model))
 	model = strings.TrimPrefix(model, "models/")
-	price, ok := usagePrices[model]
+	price, ok := lookupUsagePrice(model)
 	if !ok {
-		price, ok = usagePrices[usageModelSuffix.ReplaceAllString(model, "")]
-		if !ok {
-			return 0
-		}
+		return 0
 	}
 	input := max(snap.InputTokens, 0)
 	cached := max(snap.CachedTokens, 0)
