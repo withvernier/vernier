@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { useLocale, useT } from "@/lib/i18n";
 import { formatTaskKey } from "@/lib/task-prefix";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActionabilityCard } from "./actionability-card";
 import {
   type ActionabilityGroup,
@@ -78,9 +78,20 @@ const COPY = {
   },
 };
 
+type ActionHandler = (command: BoundActionabilityCommand, signal: AbortSignal) => void | Promise<void>;
+
+export type WorkbenchActionPanel = (props: {
+  command: BoundActionabilityCommand;
+  projection: TaskActionability;
+  disabled: boolean;
+  execute: (handler: ActionHandler) => Promise<void>;
+  close: () => void;
+}) => ReactNode;
+
 type ActionabilityWorkbenchProps = {
   snapshot?: ActionabilitySnapshot;
-  onAction?: (command: BoundActionabilityCommand) => void | Promise<void>;
+  onAction?: ActionHandler;
+  renderActionPanel?: WorkbenchActionPanel;
 };
 
 function toQueueTask(
@@ -142,6 +153,7 @@ function useActionabilityPage(
 ) {
   const client = useQueryClient();
   const [eventRev, setEventRev] = useState(0);
+  const latestEventRev = useRef(0);
   const prefix = useMemo(() => ["actionability", scope], [scope]);
   const queryKey = [...prefix, group, offset];
   const options = { group, offset, limit: PAGE_SIZE };
@@ -164,7 +176,10 @@ function useActionabilityPage(
   useEffect(
     () =>
       subscribeActionabilityUpdates((rev) => {
-        if (rev !== undefined) setEventRev((current) => Math.max(current, rev));
+        if (rev !== undefined) {
+          latestEventRev.current = Math.max(latestEventRev.current, rev);
+          setEventRev(latestEventRev.current);
+        }
         void client.invalidateQueries({ queryKey: prefix });
       }),
     [client, prefix],
@@ -177,12 +192,11 @@ function useActionabilityPage(
     }
   }, [client, prefix, minRev, pageRev]);
 
-  return { page, options, queryKey, minRev, refresh };
+  return { page, options, queryKey, minRev, latestEventRev, refresh };
 }
 
 function useBoundAction(
   feed: ReturnType<typeof useActionabilityPage>,
-  onAction: ActionabilityWorkbenchProps["onAction"],
 ) {
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
@@ -190,7 +204,7 @@ function useBoundAction(
   const [issue, setIssue] = useState<"stale" | "actionError" | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  async function execute(command: BoundActionabilityCommand) {
+  async function execute(command: BoundActionabilityCommand, onAction?: ActionHandler) {
     if (
       !onAction ||
       active.current ||
@@ -207,6 +221,11 @@ function useBoundAction(
       const current = await fetchActionability(feed.options, controller.signal);
       if (controller.signal.aborted) return;
       const cached = client.getQueryData<ActionabilityPage>(feed.queryKey);
+      if (current.rev < feed.latestEventRev.current) {
+        setIssue("stale");
+        await feed.refresh();
+        return;
+      }
       if (
         (cached && cached.rev > current.rev) ||
         !matchesActionabilityCommand(current, command)
@@ -217,7 +236,7 @@ function useBoundAction(
         );
         return;
       }
-      await onAction(command);
+      await onAction(command, controller.signal);
       if (!controller.signal.aborted) await feed.refresh();
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -238,6 +257,7 @@ function useBoundAction(
 function ScopedActionabilityWorkbench({
   snapshot,
   onAction,
+  renderActionPanel,
   scope,
 }: ActionabilityWorkbenchProps & { scope: string }) {
   const [locale] = useLocale();
@@ -254,7 +274,7 @@ function ScopedActionabilityWorkbench({
     normalizeMinRev((snapshot?.data as RawDeskData | undefined)?.rev),
   );
   const { page } = feed;
-  const action = useBoundAction(feed, onAction);
+  const action = useBoundAction(feed);
   const local = useMemo(
     () => (snapshot ? adaptActionabilitySnapshot(snapshot) : []),
     [snapshot],
@@ -265,15 +285,13 @@ function ScopedActionabilityWorkbench({
       : undefined;
   const counts = page.data?.counts ?? fallback?.counts;
   const liveItems = page.isPlaceholderData ? undefined : page.data?.items;
-  const tasks =
-    useMemo(() => {
-      const byId = new Map(local.map((task) => [task.id, task]));
-      return liveItems?.map((item) =>
-        toQueueTask(item, byId.get(item.task_id), snapshot?.task_prefix),
-      );
-    }, [liveItems, local, snapshot?.task_prefix]) ??
-    fallback?.items ??
-    [];
+  const liveTasks = useMemo(() => {
+    const byId = new Map(local.map((task) => [task.id, task]));
+    return liveItems?.map((item) =>
+      toQueueTask(item, byId.get(item.task_id), snapshot?.task_prefix),
+    );
+  }, [liveItems, local, snapshot?.task_prefix]);
+  const tasks = liveTasks ?? fallback?.items ?? [];
   const selected = tasks.find(({ id }) => id === selectedId) ?? tasks[0];
   const projection = liveItems?.find(({ task_id }) => task_id === selected?.id);
   const command =
@@ -336,9 +354,12 @@ function ScopedActionabilityWorkbench({
         )}
       </div>
       <WorkbenchDetail
+        key={showSignals ? "signals" : JSON.stringify(command)}
         selected={page.isError ? undefined : selected}
         projection={projection}
-        command={onAction ? command : null}
+        command={onAction || renderActionPanel ? command : null}
+        onAction={onAction}
+        renderActionPanel={renderActionPanel}
         pending={page.isPending}
         disabled={
           action.busy ||
@@ -394,6 +415,8 @@ function WorkbenchDetail({
   selected,
   projection,
   command,
+  onAction,
+  renderActionPanel,
   pending,
   disabled,
   showSignals,
@@ -404,6 +427,8 @@ function WorkbenchDetail({
   selected?: ActionabilityTask;
   projection?: TaskActionability;
   command: BoundActionabilityCommand | null;
+  onAction?: ActionHandler;
+  renderActionPanel?: WorkbenchActionPanel;
   pending: boolean;
   disabled: boolean;
   showSignals: boolean;
@@ -412,6 +437,14 @@ function WorkbenchDetail({
   copy: WorkbenchCopy;
 }) {
   const t = useT();
+  const [actionOpen, setActionOpen] = useState(false);
+  const panel = command && projection && renderActionPanel?.({
+    command,
+    projection,
+    disabled,
+    execute: (handler) => action.execute(command, handler),
+    close: () => setActionOpen(false),
+  });
   return (
     <div className="min-w-0 space-y-3">
       <Button
@@ -435,12 +468,12 @@ function WorkbenchDetail({
           task={selected}
           liveProjection={projection}
           primaryAction={
-            command
+            command && (panel || onAction) && !actionOpen
               ? {
                   label: actionLabel(command, copy),
                   part: command.part,
                   disabled,
-                  onClick: () => void action.execute(command),
+                  onClick: () => panel ? setActionOpen(true) : void action.execute(command, onAction),
                 }
               : undefined
           }
@@ -450,6 +483,7 @@ function WorkbenchDetail({
           <p className="text-sm text-muted-foreground">{copy.select}</p>
         )
       )}
+      {!showSignals && actionOpen && panel}
     </div>
   );
 }
