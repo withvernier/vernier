@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. Из 60 записей 51 имеет статус `accepted`, ADR-0054–ADR-0060 имеют статус `proposed`, а 2 записи имеют статус `superseded`. Связи с предыдущими решениями указаны в самих ADR. Статус `proposed` сохраняется до решения владельца, в том числе после приёмки реализации задачи.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. Из 60 записей 55 имеют статус `accepted`, ADR-0058–ADR-0060 имеют статус `proposed`, а 2 записи имеют статус `superseded`. Связи с предыдущими решениями указаны в самих ADR. Статус `proposed` сохраняется до решения владельца, в том числе после приёмки реализации задачи.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -57,10 +57,10 @@
 | [ADR-0051](ADR-0051-external-postgresql-and-headless-server-deployment.md) | `accepted` | Внешний PostgreSQL 17 (`DATABASE_URL` с TLS), 12-factor конфиг, `TrustedProxies`/HTTPS, `VRN_TMPDIR` для eval-слотов, GC worktree/веток и эволюция Топология A (v1) -> Топология C1 + PG `LISTEN/NOTIFY` (v2) (обновляет ADR-0019, ADR-0023, ADR-0026) |
 | [ADR-0052](ADR-0052-git-account-identity-binding-and-scoped-prpublish.md) | `accepted` | Привязка Git-аккаунтов (GitHub/GitLab/Gitea OAuth2/OIDC с минимальными скоупами), разделение AuthN vs repo-scoped `prpublish`, AEAD, `GIT_ASKPASS`, per-user `user.name`/`user.email` и сохранение ADR-0048 (уточняет ADR-0047) |
 | [ADR-0053](ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md) | `accepted` | Тонкие клиенты (Web UI + PWA, macOS `Vernier.app` Dual-Mode с `DeskTarget`/Keychain/`ASWebAuthenticationSession`/mTLS), удалённый CLI `--server`/`vrn login`/`vrn mcp` stdio proxy, push-on-submit `refs/vernier/runs/<id>` и signed Policy Lease (обновляет ADR-0020 и ADR-0042/INV-005) |
-| [ADR-0054](ADR-0054-external-signals-shared-context-and-pluggable-memory.md) | `proposed` | Приём `Signal v1`, ранжирование знаний по происхождению и инвалидация общей памяти при изменении источника |
-| [ADR-0055](ADR-0055-bidirectional-mcp-published-results-and-bound-actions.md) | `proposed` | Внешнее чтение `Published Result` и исходящие MCP-действия с подтверждением конкретной публикации |
-| [ADR-0056](ADR-0056-agent-wave-time-economics-and-throughput.md) | `proposed` | Пропускная способность волн по событиям выполнения, ожидания, переделки и доставки |
-| [ADR-0057](ADR-0057-canonical-vernier-uri-and-resource-addressing.md) | `proposed` | Каноническая адресация ресурсов `vernier://` v3, разрешение ссылок и проверка доступа |
+| [ADR-0054](ADR-0054-external-signals-shared-context-and-pluggable-memory.md) | `accepted` | Приём `Signal v1`, ранжирование знаний по происхождению и инвалидация общей памяти при изменении источника |
+| [ADR-0055](ADR-0055-bidirectional-mcp-published-results-and-bound-actions.md) | `accepted` | Внешнее чтение `Published Result` и исходящие MCP-действия с подтверждением конкретной публикации |
+| [ADR-0056](ADR-0056-agent-wave-time-economics-and-throughput.md) | `accepted` | Пропускная способность волн по событиям выполнения, ожидания, переделки и доставки |
+| [ADR-0057](ADR-0057-canonical-vernier-uri-and-resource-addressing.md) | `accepted` | Каноническая адресация ресурсов `vernier://` v3, разрешение ссылок и проверка доступа |
 | [ADR-0058](ADR-0058-task-attention-and-human-thread-wakeup.md) | `proposed` | Транзакционная постановка, адресная доставка и восстановление обработки прямых сообщений человека в тредах задач |
 | [ADR-0059](ADR-0059-library-adoption-and-complexity-reduction.md) | `proposed` | Поэтапная замена инфраструктуры RAG, OAuth2/OIDC, очередей PG17, ACP и Web UI библиотеками с проверкой совместимости и отката |
 | [ADR-0060](ADR-0060-unified-task-actionability-and-next-step-projection.md) | `proposed` | Единая серверная проекция следующего шага для Desk, CLI и MCP и повторная проверка полномочий при записи |
