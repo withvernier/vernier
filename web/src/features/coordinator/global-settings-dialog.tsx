@@ -1,8 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { Clock, Settings } from "lucide-react";
+import { getDeskBaseUrl } from "@/api/desk/auth-session";
+import { loadRepositoryFile } from "@/api/desk/repository-file";
+import { DeskApiError } from "@/api/mutator";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { getLocale, t, useT } from "@/lib/i18n";
+import { getLocale, type Locale, normalizeLocale, t, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   type CoordinatorAutonomyUpdateRequest,
@@ -19,7 +23,9 @@ import { AutonomyAdvancedParamsDisclosure } from "./autonomy-dial-card";
 import {
   type ChatSettingsDrawerProps,
   type ChatSettingsSection,
+  type CoordinatorLanguagePolicy,
   SettingsJournalSection,
+  SettingsLanguagesSection,
   SettingsModeBlock,
   SettingsRunnersSection,
 } from "./chat-settings-drawer";
@@ -32,6 +38,38 @@ import { useCoordinatorUIStore } from "./ui-store";
 import { useChiefCoordinator } from "./use-chief-coordinator";
 import { useCoordinator } from "./use-coordinator";
 
+const LANGUAGE_POLICY_PATH = ".vernier/policy.yaml";
+
+function parsePolicyLocale(raw: unknown): Locale | null {
+  if (raw == null || raw === "") return null;
+  if (typeof raw !== "string") throw new Error("Invalid policy language");
+  const tag = raw.trim().toLowerCase().split(/[.@]/, 1)[0].replaceAll("_", "-");
+  if (!raw.trim()) return null;
+  if (!/^(?:en|ru|zh|ja|jp|de|es|fr|ko|pt)(?:-[a-z0-9]{2,8})*$/.test(tag)) {
+    throw new Error("Unsupported policy language");
+  }
+  const primary = tag.split("-", 1)[0];
+  return normalizeLocale(primary === "jp" ? "ja" : primary);
+}
+
+export async function loadCoordinatorLanguagePolicy(signal?: AbortSignal): Promise<CoordinatorLanguagePolicy> {
+  let file: Awaited<ReturnType<typeof loadRepositoryFile>>;
+  try {
+    file = await loadRepositoryFile({ kind: "repository", path: LANGUAGE_POLICY_PATH }, signal);
+  } catch (error) {
+    if (error instanceof DeskApiError && error.status === 404) {
+      return { document_language: null, communication_language: null };
+    }
+    throw error;
+  }
+  const { parse } = await import("yaml");
+  const config = parse(file.text) as { languages?: { document?: unknown; communication?: unknown } } | null;
+  return {
+    document_language: parsePolicyLocale(config?.languages?.document),
+    communication_language: parsePolicyLocale(config?.languages?.communication),
+  };
+}
+
 function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
   useT();
   const {
@@ -43,6 +81,12 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
     onUpdateAutonomy,
     onSetMode,
   } = props;
+  const languagePolicy = useQuery({
+    queryKey: ["coordinator-language-policy", getDeskBaseUrl()],
+    queryFn: ({ signal }) => loadCoordinatorLanguagePolicy(signal),
+    enabled,
+    retry: false,
+  });
   const locale = getLocale();
   const copy = getAutonomyAxesCopy(locale);
   const axes = enabled
@@ -70,6 +114,12 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
       <div className="px-1.5 py-0.5">
         <SettingsModeBlock {...props} />
       </div>
+
+      <SettingsLanguagesSection
+        policy={enabled ? languagePolicy.data : undefined}
+        loading={languagePolicy.isLoading}
+        unavailable={enabled && languagePolicy.isError}
+      />
 
       {onSetMode && (
         <div className="px-5 py-4">

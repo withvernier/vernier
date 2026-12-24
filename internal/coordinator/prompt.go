@@ -45,6 +45,10 @@ type ComponentBoundary struct {
 
 // PromptInput carries structured task metadata used to build a safe dispatch prompt.
 type PromptInput struct {
+	DocumentLanguage      string
+	CommunicationLanguage string
+	LanguageEnforcement   string
+
 	WaveConventionBlock string
 	TaskKey             string
 	TaskTitle           string
@@ -79,9 +83,9 @@ func buildWorkerLanguageRule(locale string) string {
 	}
 	if loc, ok := matchChiefLocale(normalizeChiefLocaleTag(effective)); ok {
 		lang := chiefLanguageDisplayName(loc)
-		return fmt.Sprintf("- Language policy: Preferred operator locale is %s (%s). Write all human-readable prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) strictly in %s unless the operator writes in another language; keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n", lang, loc, lang)
+		return fmt.Sprintf("- Language policy: Preferred operator locale is %s (%s). As a fallback, write operator-facing prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) strictly in %s unless the operator writes in another language. Keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n", lang, loc, lang)
 	}
-	return "- Language policy: Write all human-readable prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) in the operator's selected language (VRN_LANG or task/conversation language); keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n"
+	return "- Language policy: As a fallback, write operator-facing prose in the operator's selected language (VRN_LANG or task/conversation language). Keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n"
 }
 
 type intakeMapTemplateData struct {
@@ -191,7 +195,7 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 		EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
 		SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
 		FrictionSection:     renderPromptSection(func(b *strings.Builder) { writePromptFrictionSection(b, taskKey) }),
-		LanguageRule:        strings.TrimSuffix(buildWorkerLanguageRule(in.Locale), "\n"),
+		LanguageRule:        strings.TrimSuffix(workerLanguageGuidance(in.Locale, in.DocumentLanguage, in.CommunicationLanguage, in.LanguageEnforcement), "\n"),
 		SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
 		TestOutputRule:      testOutputRule,
 		ExtraContext:        truncateRunes(sanitizeMultiline(in.ExtraContext), maxExtraContextRunes),
@@ -331,7 +335,7 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			LocalVerifyChainCmd: formatLocalVerifyChainCmd(testCmd, baseRef),
 			EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
 			SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
-			LanguageRule:        strings.TrimSuffix(buildWorkerLanguageRule(in.Locale), "\n"),
+			LanguageRule:        strings.TrimSuffix(workerLanguageGuidance(in.Locale, in.DocumentLanguage, in.CommunicationLanguage, in.LanguageEnforcement), "\n"),
 			SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
 		}
 		rendered := renderEmbeddedOrUserPrompt(PromptTemplateResume, data)

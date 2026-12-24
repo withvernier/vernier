@@ -53,6 +53,7 @@ type PolicyRule struct {
 // RiskPolicy holds the Effective risk classification and pair escalation policy.
 type RiskPolicy struct {
 	Project                ProjectConfig
+	Languages              LanguagesConfig
 	Erosion                openspec.ErosionPolicy
 	Profile, PlanPreflight string
 	Thresholds             PolicyThresholds
@@ -65,6 +66,7 @@ type RiskPolicy struct {
 
 type rawPolicyFile struct {
 	Project       ProjectConfig           `yaml:"project"`
+	Languages     LanguagesConfig         `yaml:"languages"`
 	Erosion       openspec.ErosionPolicy  `yaml:"erosion"`
 	Worktree      eval.WorktreePolicy     `yaml:"worktree"`
 	Version       int                     `yaml:"version"`
@@ -97,6 +99,7 @@ type rawPolicyRuleConfig struct {
 func DefaultRiskPolicy() RiskPolicy {
 	return RiskPolicy{
 		Project:    DefaultProjectConfig(),
+		Languages:  DefaultLanguagesConfig(),
 		Profile:    DefaultPolicyProfile,
 		Thresholds: StandardPolicyThresholds(),
 		Rules:      builtInFloorRules(),
@@ -151,6 +154,7 @@ func FailClosedPolicy(err error) RiskPolicy {
 	}
 	return RiskPolicy{
 		Project:    DefaultProjectConfig(),
+		Languages:  DefaultLanguagesConfig(),
 		Profile:    FailClosedPolicyProfile,
 		Thresholds: StrictPolicyThresholds(),
 		Rules:      builtInFloorRules(),
@@ -383,6 +387,10 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 	if err != nil {
 		return RiskPolicy{}, err
 	}
+	languages, err := ParseLanguagesConfig(cfg.Languages)
+	if err != nil {
+		return RiskPolicy{}, err
+	}
 	if _, _, err := cfg.Erosion.Resolve(); err != nil {
 		return RiskPolicy{}, err
 	}
@@ -404,6 +412,7 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 	}
 	return RiskPolicy{
 		Project:          projectCfg,
+		Languages:        languages,
 		Profile:          profileName,
 		Erosion:          cfg.Erosion,
 		PlanPreflight:    planPreflight,

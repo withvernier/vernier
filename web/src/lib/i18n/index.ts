@@ -296,6 +296,36 @@ function syncDocumentLang(locale: Locale): void {
 
 syncDocumentLang(currentLocale);
 
+// Coordinator prompts consume the Desk request locale when the project has no
+// communication language override. Keep the header current for every request.
+export function withCoordinatorRequestLocale(
+  fetchRequest: typeof fetch,
+  baseUrl: string,
+): typeof fetch {
+  const localizedFetch: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : undefined;
+    const headers = new Headers(init?.headers ?? request?.headers);
+    if (headers.get("X-VRN-Desk") === "1" && !headers.has("Accept-Language")) {
+      let pathname: string;
+      try {
+        pathname = new URL(request?.url ?? String(input), baseUrl).pathname;
+      } catch {
+        return fetchRequest(input, init);
+      }
+      if (/^(?:\/p\/[^/]+)?\/api\/coordinator\//.test(pathname)) {
+        headers.set("Accept-Language", currentLocale);
+        return fetchRequest(input, { ...init, headers });
+      }
+    }
+    return fetchRequest(input, init);
+  };
+  return localizedFetch;
+}
+
+if (typeof window !== "undefined" && typeof window.fetch === "function") {
+  window.fetch = withCoordinatorRequestLocale(window.fetch.bind(window), window.location.href);
+}
+
 export function getLocale(): Locale {
   return currentLocale;
 }

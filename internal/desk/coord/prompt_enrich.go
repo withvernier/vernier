@@ -3,7 +3,11 @@ package coord
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"os"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
@@ -15,6 +19,7 @@ func BuildEnrichedPromptInput(
 	retrievers ...RAGRetriever,
 ) coordinator.PromptInput {
 	partCtx := loadPromptPartContext(ctx, rawState, q, taskID, d.PartKey)
+	languages := loadPromptLanguages(wtPath)
 	var waveConventionBlock string
 	if workRunID > 0 && q != nil {
 		if cb, err := q.WorkRunGetConventionBlock(ctx, workRunID); err == nil {
@@ -27,6 +32,10 @@ func BuildEnrichedPromptInput(
 		ragContext = CollectPromptRAGSnippets(ctx, retriever, ragQuery, DefaultPromptRAGMaxBytes)
 	}
 	return coordinator.PromptInput{
+		DocumentLanguage:      languages.Document,
+		CommunicationLanguage: languages.Communication,
+		LanguageEnforcement:   strings.ToLower(strings.TrimSpace(languages.Enforce)),
+
 		WaveConventionBlock: waveConventionBlock,
 		TaskKey:             d.TaskKey,
 		TaskTitle:           d.TaskTitle,
@@ -48,6 +57,42 @@ func BuildEnrichedPromptInput(
 		RequiredChecks:      partCtx.RequiredChecks,
 		RAGContext:          ragContext,
 	}
+}
+
+type promptLanguages struct {
+	Document      string `yaml:"document"`
+	Communication string `yaml:"communication"`
+	Enforce       string `yaml:"enforce"`
+}
+
+func loadPromptLanguages(wtPath string) promptLanguages {
+	root, err := os.OpenRoot(wtPath)
+	if err != nil {
+		return promptLanguages{}
+	}
+	defer root.Close()
+	const path = ".vernier/policy.yaml"
+	const maxBytes = 1 << 20
+	info, err := root.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return promptLanguages{}
+	}
+	f, err := root.Open(path)
+	if err != nil {
+		return promptLanguages{}
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || len(raw) > maxBytes {
+		return promptLanguages{}
+	}
+	var policy struct {
+		Languages promptLanguages `yaml:"languages"`
+	}
+	if err := yaml.Unmarshal(raw, &policy); err != nil {
+		return promptLanguages{}
+	}
+	return policy.Languages
 }
 
 func filterPromptGoPackages(pkgs []string) []string {

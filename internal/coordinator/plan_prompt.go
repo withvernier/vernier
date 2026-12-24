@@ -16,12 +16,37 @@ func IsPlanDispatch(partKey string) bool {
 
 // PlanPromptInput carries task metadata for a read-only planning dispatch.
 type PlanPromptInput struct {
+	DocumentLanguage      string
+	CommunicationLanguage string
+	LanguageEnforcement   string
+
 	TaskKey      string
 	TaskTitle    string
 	DeskRev      int64
 	ExtraContext string
 	RAGContext   []RAGContextSnippet
 	Locale       string
+}
+
+const taskLanguageSource = "- For settings missing from this prompt, consult the `languages` object from `vrn agent context`. " +
+	"`document_language` governs project documentation, including ADRs and OpenSpec. " +
+	"`communication_language` governs operator-facing prose, including task titles, plan rows, questions, progress updates, and submit reports. " +
+	"Configured languages take precedence over locale fallback. Follow repository conventions for documentation when its language is unset. " +
+	"With `enforce: warn`, check the applicable language and report any mismatch. With `enforce: block`, fix mismatches before proceeding.\n"
+
+func workerLanguageGuidance(locale, documentLanguage, communicationLanguage, enforcement string) string {
+	guidance := FormatDualLanguageDirective(documentLanguage, communicationLanguage)
+	if guidance != "" {
+		guidance += "\n"
+	}
+	if _, configured := matchChiefLocale(normalizeChiefLocaleTag(communicationLanguage)); !configured {
+		guidance += buildWorkerLanguageRule(locale)
+	}
+	switch enforcement {
+	case "warn", "block", "off":
+		guidance += fmt.Sprintf("- Repository language enforcement is set to `%s`.\n", enforcement)
+	}
+	return guidance + taskLanguageSource
 }
 
 // A task key comes from a project prefix and a positive int64 task number.
@@ -59,7 +84,7 @@ func BuildPlanPromptWithRedactions(in PlanPromptInput, secretLiterals ...string)
 		"repeating the row and its flags for each part. If the requirements are ambiguous, send a focused question via "+
 		"`vrn agent ask %[1]s -rev <REV> -title '<title>' -body '<question>' -option '<option A>' -option '<option B>'` instead. "+
 		"Keep the repository read-only after sending the plan or question.\n\n", taskKey)
-	b.WriteString(buildWorkerLanguageRule(in.Locale))
+	b.WriteString(workerLanguageGuidance(in.Locale, in.DocumentLanguage, in.CommunicationLanguage, in.LanguageEnforcement))
 	b.WriteString(workerSubscriptionRule)
 
 	if title := sanitizeInline(in.TaskTitle); title != "" {

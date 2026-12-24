@@ -25,6 +25,14 @@ type ContextPacket struct {
 	Git         object                 `json:"git,omitempty"`
 	Materials   object                 `json:"materials,omitempty"`
 	PromptCache *PromptPrefixCacheMeta `json:"prompt_cache,omitempty"`
+	Languages   *ContextLanguages      `json:"languages,omitempty"`
+}
+
+// ContextLanguages carries repository settings. Missing locales use the prompt's defaults.
+type ContextLanguages struct {
+	DocumentLanguage      string `json:"document_language,omitempty"`
+	CommunicationLanguage string `json:"communication_language,omitempty"`
+	Enforce               string `json:"enforce"`
 }
 
 func excerpt(text string, n int) string { return deskclient.Excerpt(text, n) }

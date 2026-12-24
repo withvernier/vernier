@@ -5,13 +5,17 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"vernier/internal/agentcli/contextdelta"
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/workflow"
+	"vernier/internal/i18n"
 	"vernier/internal/openspec"
 )
 
@@ -136,7 +140,7 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 		materials["chronicle_l0"] = chronicleL0
 	}
 	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
-	applyContextPacket(step, scope, opts, s.Data.Rev, compactL0, work, letters, git, snap, materials)
+	applyContextPacket(step, scope, opts, s.Data.Rev, compactL0, work, letters, git, snap, materials, contextLanguages(s, t, git, workflow.IsRemoteOrigin(c.Origin)))
 
 	if opts.Search != "" {
 		step["search"] = contextSearchResult(c, ctx, opts.Search)
@@ -144,13 +148,66 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 	return step, nil
 }
 
-func applyContextPacket(step object, scope string, opts ContextOptions, rev int64, compactL0 bool, work object, letters []object, git object, snap FileSnapshot, materials object) {
+func contextLanguages(s state, t task, git object, remote bool) *ContextLanguages {
+	repoPath, _ := resolveContextRepoRoot(s, t, git)
+	if remote {
+		checkout, _ := asObject(git["checkout"])
+		repoPath, _ = checkout["root"].(string)
+	} else if repoPath == "" && t.Repo == "" {
+		repoPath = strings.TrimSpace(s.Repos[s.Project].Path)
+	}
+	if repoPath == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(repoPath)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	const path = ".vernier/policy.yaml"
+	const maxBytes = 1 << 20
+	info, err := root.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil
+	}
+	f, err := root.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || len(raw) > maxBytes {
+		return nil
+	}
+	var policy struct {
+		Languages struct {
+			Document      string `yaml:"document"`
+			Communication string `yaml:"communication"`
+			Enforce       string `yaml:"enforce"`
+		} `yaml:"languages"`
+	}
+	if err := yaml.Unmarshal(raw, &policy); err != nil {
+		return nil
+	}
+	doc, _ := i18n.MatchLocale(policy.Languages.Document)
+	comm, _ := i18n.MatchLocale(policy.Languages.Communication)
+	enforce := strings.ToLower(strings.TrimSpace(policy.Languages.Enforce))
+	if enforce != "warn" && enforce != "block" {
+		enforce = "off"
+	}
+	return &ContextLanguages{DocumentLanguage: doc, CommunicationLanguage: comm, Enforce: enforce}
+}
+
+func applyContextPacket(step object, scope string, opts ContextOptions, rev int64, compactL0 bool, work object, letters []object, git object, snap FileSnapshot, materials object, languages ...*ContextLanguages) {
 	OrderContextMaterials(materials)
 	packet := ContextPacket{
 		Work:      work,
 		Letters:   letters,
 		Git:       git,
 		Materials: materials,
+	}
+	if len(languages) > 0 {
+		packet.Languages = languages[0]
 	}
 	packet.PromptCache = ComputePromptPrefixMeta(packet)
 	ContextChanges(step, scope, opts.Since, rev, packet.Work, packet.Letters, packet.Git, snap, packet.Materials)
@@ -159,6 +216,9 @@ func applyContextPacket(step object, scope string, opts ContextOptions, rev int6
 	}
 	if packet.PromptCache != nil {
 		step["prompt_cache"] = packet.PromptCache
+	}
+	if packet.Languages != nil {
+		step["languages"] = packet.Languages
 	}
 	if includedMaterials, ok := asObject(step["materials"]); ok {
 		if ch, ok := includedMaterials["chronicle_l0"]; ok && ch != nil {

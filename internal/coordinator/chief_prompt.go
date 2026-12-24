@@ -474,6 +474,18 @@ type chiefPromptTemplateData struct {
 	PacketJSON          string
 }
 
+func chiefPromptLanguageGuidance(locale string) string {
+	guidance := BuildChiefLanguageGuidance(locale)
+	if directive := FormatDualLanguageDirective("", locale); directive != "" {
+		guidance += "\nUse this communication_language fallback when the operator has not explicitly switched languages:\n" + directive
+	}
+	return guidance + "\nBefore composing a response, check the project working directory's `.vernier/policy.yaml` for `languages`. " +
+		"`languages.document` sets document_language for project documentation, including ADRs and OpenSpec. " +
+		"`languages.communication` sets communication_language for replies, all human-readable card and journal fields, and any proposed task titles or plan rows. " +
+		"Configured values take precedence over locale fallback for their respective prose. When document_language is unset, follow existing repository documentation conventions. " +
+		"With `languages.enforce: warn`, check the applicable language and report any mismatch. With `block`, fix mismatches before responding."
+}
+
 // BuildChiefPromptForLocale builds the Chief Coordinator prompt with explicit operator locale guidance.
 func BuildChiefPromptForLocale(packetJSON []byte, ephemeralIntake bool, locale string) string {
 	return BuildChiefPromptWithRAG(packetJSON, ephemeralIntake, locale, nil)
@@ -488,7 +500,7 @@ func renderChiefPrompt(packetJSON []byte, ephemeralIntake bool, locale string) s
 	}
 	instructions += "\nUse intent_drift_advisories as historical evidence for the matching plan request or linked Intake brief. Existing delegation and approval rules apply."
 	return renderEmbeddedOrUserPrompt(tmplName, chiefPromptTemplateData{
-		LanguageGuidance:    BuildChiefLanguageGuidance(locale),
+		LanguageGuidance:    chiefPromptLanguageGuidance(locale),
 		CardInstructions:    instructions,
 		MaxJournalNoteRunes: MaxChiefJournalNoteRunes,
 		PacketJSON:          string(packetJSON),
