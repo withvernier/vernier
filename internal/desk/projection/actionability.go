@@ -221,7 +221,8 @@ func actionabilityStep(viewer string, phase ActionabilityPhase, owner Actionabil
 }
 
 // ComputeTaskActionability folds current plan parts into one primary step.
-// Group wins first (mine > other > past). Equal groups follow R1..Rk order.
+// Group wins first (mine > other > past). Within a group, actionable steps
+// precede waiting steps. Ties follow R1..Rk order.
 func ComputeTaskActionability(facts TaskActionabilityFacts, viewer string) TaskActionability {
 	task := TaskActionability{
 		TaskID:    facts.TaskID,
@@ -286,8 +287,10 @@ func foldPartActionability(task *TaskActionability, facts TaskActionabilityFacts
 		return cmp.Compare(a.Part, b.Part)
 	})
 	primary := 0
-	for i, part := range parts {
-		if groupPriority(part.Group) > groupPriority(parts[primary].Group) {
+	for i := 1; i < len(parts); i++ {
+		part, current := parts[i], parts[primary]
+		groupOrder := cmp.Compare(groupPriority(part.Group), groupPriority(current.Group))
+		if groupOrder > 0 || (groupOrder == 0 && part.PrimaryAction != "" && current.PrimaryAction == "") {
 			primary = i
 		}
 	}
