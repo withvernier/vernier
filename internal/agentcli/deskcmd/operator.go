@@ -79,6 +79,21 @@ func RunOperatorHook(ctx context.Context, port int, args []string, in io.Reader,
 func RunOperatorStatus(ctx context.Context, port int, asJSON bool, out io.Writer) error {
 	c := deskclient.LocalWithActor(port, "operator")
 	defer c.HTTP.CloseIdleConnections()
+	if !asJSON {
+		if actionability, ok := readStatusActionability(ctx, &c); ok {
+			closedLimit := 0
+			if len(actionability.groups["past"]) > 0 {
+				closedLimit = -1
+			}
+			s, err := c.FetchStateSummary(ctx, closedLimit, false)
+			if err != nil {
+				return err
+			}
+			writeStatusHeader(out, c.EffectiveBaseURL(), s.Project, actionability.rev)
+			writeStatusActionability(out, c, s.Data.Tasks, actionability.groups)
+			return nil
+		}
+	}
 	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return err
@@ -88,15 +103,101 @@ func RunOperatorStatus(ctx context.Context, port int, asJSON bool, out io.Writer
 		return json.NewEncoder(out).Encode(res)
 	}
 	baseURL := c.EffectiveBaseURL()
-	fmt.Fprintf(out, "Vernier  %s/#inbox  (rev %v)\n", baseURL, res["rev"])
-	if proj, _ := res["project"].(string); proj != "" {
-		fmt.Fprintf(out, "Проект:      %s\n", proj)
-	}
+	writeStatusHeader(out, baseURL, s.Project, s.Data.Rev)
 	writeStatusTasks(out, baseURL, res)
 	writeStatusSchedule(out, res)
 	writeStatusDecisions(out, res)
 	writeStatusMerges(out, res)
 	return nil
+}
+
+func writeStatusHeader(out io.Writer, baseURL, project string, rev int64) {
+	fmt.Fprintf(out, "Vernier  %s/#inbox  (rev %d)\n", baseURL, rev)
+	if project != "" {
+		fmt.Fprintf(out, "Проект:      %s\n", project)
+	}
+}
+
+type statusActionabilityItem struct {
+	TaskID      string `json:"task_id"`
+	Group       string `json:"group"`
+	Phase       string `json:"phase"`
+	PrimaryPart string `json:"primary_part"`
+}
+
+type statusActionability struct {
+	rev    int64
+	groups map[string][]statusActionabilityItem
+}
+
+func readStatusActionability(ctx context.Context, c *deskclient.Client) (statusActionability, bool) {
+	const pageSize = 100
+	status := statusActionability{groups: make(map[string][]statusActionabilityItem)}
+	for offset := 0; ; {
+		var page struct {
+			Items  []statusActionabilityItem       `json:"items"`
+			Counts struct{ Mine, Other, Past int } `json:"counts"`
+			Rev    int64                           `json:"rev"`
+		}
+		path := fmt.Sprintf("/api/actionability?include_closed=true&limit=%d&offset=%d", pageSize, offset)
+		if err := c.RequestWithProblem(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return statusActionability{}, false
+		}
+		// Avoid combining pages from different Desk snapshots.
+		if page.Items == nil || page.Rev < 1 || (offset > 0 && page.Rev != status.rev) {
+			return statusActionability{}, false
+		}
+		status.rev = page.Rev
+		for _, item := range page.Items {
+			switch item.Group {
+			case "mine", "other", "past":
+				status.groups[item.Group] = append(status.groups[item.Group], item)
+			default:
+				return statusActionability{}, false
+			}
+		}
+		offset += len(page.Items)
+		total := page.Counts.Mine + page.Counts.Other + page.Counts.Past
+		if offset >= total {
+			return status, true
+		}
+		if len(page.Items) == 0 {
+			return statusActionability{}, false
+		}
+	}
+}
+
+func writeStatusActionability(out io.Writer, c deskclient.Client, tasks []task, groups map[string][]statusActionabilityItem) {
+	byID := make(map[string]task, len(tasks))
+	for _, t := range tasks {
+		byID[t.ID] = t
+	}
+	for _, group := range []struct{ key, title string }{
+		{"mine", "Ваше решение"},
+		{"other", "Без вашего участия"},
+		{"past", "История"},
+	} {
+		items := groups[group.key]
+		fmt.Fprintf(out, "%s: %d\n", group.title, len(items))
+		for _, item := range items {
+			t := byID[item.TaskID]
+			ref := item.TaskID
+			if t.Number > 0 {
+				ref = t.Key()
+			}
+			if item.PrimaryPart != "" {
+				ref += " " + item.PrimaryPart
+			}
+			line := fmt.Sprintf("  - %s [%s]", ref, item.Phase)
+			if t.Title != "" {
+				line += " " + t.Title
+			}
+			if t.Number > 0 {
+				line += "  " + c.Link("task", t.Number)
+			}
+			fmt.Fprintln(out, line)
+		}
+	}
 }
 
 func writeStatusTasks(out io.Writer, baseURL string, res object) {
