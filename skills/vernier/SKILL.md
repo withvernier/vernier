@@ -28,6 +28,12 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 4. **Start & scope**: `start VRN-N -rev N -part R1` in worktree before commit; one batch `check-write` for all `-path` (`PreToolUse` enforces `allowed_paths`). Base refresh: `stop` -> `git reset --hard main` -> `start` (never raw `git rebase main` mid-run).
 5. **Verify & submit**: quiet tests (verbose on fail), `test-guard -worktree && arch check -reflexion -strict && arch check -erosion -base <base>`, `evaluate -ref HEAD [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] -scenario ... -cmd ...` (`outcome_recorded: true`). One commit -> `submit VRN-N -rev N -part R1 -run ID -sha SHA -body TEXT -evidence -` (no `-proof`/`-summary`; no `-evidence` -> `checks_due`). After `-change` merge: `merge -> promote -> vrn agent spec archive <slug>`. Follow `remediation.next_cmd`; on drift use `handoff`.
 
+## Documentation and communication languages
+
+Read the `languages` object from `vrn agent context` or the `languages` section of the project’s `.vernier/policy.yaml`. Use `document_language` (`languages.document`) for prose in project documentation, including ADRs, OpenSpec, and other docs. Use `communication_language` (`languages.communication`) for replies, task titles, plan rows, questions, progress updates, Chief responses, and submit reports. Follow repository documentation conventions when the documentation language is unset. When the communication language is unset, follow the operator locale guidance in the prompt. Keep code identifiers, paths, CLI flags, JSON keys, and enum values unchanged.
+
+For `enforce: warn`, check new prose against the applicable language and report any mismatch in the communication language. For `enforce: block`, correct mismatches before sending or submitting. With `enforce: off`, follow the language guidance without a separate check.
+
 ## Blocker Cascade
 
 - **Spec/test conflict (`ADR-0033`, A0-as-Oracle)**: never alter tests or bypass A0 for a green run; call `vrn agent ask -reason spec_test_conflict` (plus `friction -category spec_test_conflict` if systemic) and stop.
