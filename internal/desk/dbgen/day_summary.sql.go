@@ -178,7 +178,9 @@ SELECT g.letter_id, COALESCE(i.number, 0)::integer AS number, g.part, cr.change_
 FROM critical_gate g
 JOIN critical_request cr ON cr.letter_id = g.letter_id
 JOIN item i ON i.task_id = g.task_id
+JOIN task t ON t.id = g.task_id
 WHERE g.status = 'pending'
+  AND t.closed_status IS NULL
 ORDER BY g.letter_id ASC
 `
 
@@ -284,7 +286,9 @@ FROM question q
 JOIN letter l ON l.id = q.letter_id
 JOIN message_task mt ON mt.message_id = q.letter_id
 JOIN item i ON i.task_id = mt.task_id
+JOIN task t ON t.id = mt.task_id
 WHERE q.answer IS NULL
+  AND t.closed_status IS NULL
   AND (NOT $1::boolean OR NOT l.private)
 ORDER BY q.letter_id ASC
 `
@@ -365,6 +369,7 @@ SELECT r.id,
 FROM inbox r
 JOIN item i ON i.task_id = r.task_id
 JOIN task t ON t.id = r.task_id
+WHERE t.closed_status IS NULL
 ORDER BY r.id ASC
 `
 

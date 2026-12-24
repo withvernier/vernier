@@ -240,6 +240,9 @@ func (w Work) CheckStartAdmission(c Command, cand dbgen.RunGetStartCandidateRow)
 }
 
 func (w Work) startRun(c Command) (int64, error) {
+	if err := ensureTaskOpenForWork(w.Context, w.Tx, c.Task); err != nil {
+		return 0, err
+	}
 	if err := w.CheckCritical(c.Task, c.Part); err != nil {
 		return 0, err
 	}

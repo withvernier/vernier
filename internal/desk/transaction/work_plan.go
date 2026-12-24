@@ -28,6 +28,9 @@ func (w Work) plan(c Command) (int64, error) {
 }
 
 func (w Work) planWithWarnings(c Command) (int64, []openspec.PlanPreflightWarning, error) {
+	if err := ensureTaskOpenForWork(w.Context, w.Tx, c.Task); err != nil {
+		return 0, nil, err
+	}
 	task, rows := c.Task, c.Rows
 	q := dbgen.New(w.Tx)
 	pending, err := q.PlanHasPendingReview(w.Context, task)

@@ -320,6 +320,7 @@ JOIN item i ON i.task_id = p.task_id
 JOIN current_part a ON a.task_id = p.task_id AND a.plan_rev = p.plan_rev
 LEFT JOIN desk_scope b ON (b.task_id, b.plan_rev, b.part) = (p.task_id, p.plan_rev, a.part)
 WHERE p.task_id = $1::uuid
+  AND t.closed_status IS NULL
   AND p.verdict = 'approve'
   AND a.part = $2::text
   AND a.state IN ('missing', 'stale', 'resubmit', 'returned')
