@@ -221,6 +221,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
       <div ref={streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
         <StreamSectionsBody
           isQuietDay={filters.isQuietDay}
+          isLive={isLive}
           loadError={loadError}
           targetBranch={targetBranch}
           totalEntities={entities.length}
