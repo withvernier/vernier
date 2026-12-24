@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -50,7 +51,7 @@ func RegisterAuthMux(mux *http.ServeMux, creds *Credentials) {
 	mux.HandleFunc("GET /api/auth/me", creds.HandleAuthMe)
 	mux.HandleFunc("GET /api/auth/login/{provider}", creds.HandleOAuthLogin)
 	mux.HandleFunc("GET /api/auth/callback/{provider}", creds.HandleOAuthCallback)
-	mux.HandleFunc("POST /api/auth/session", creds.HandleAuthSession)
+	mux.HandleFunc("POST /api/auth/session", creds.handleSessionExchange)
 	mux.HandleFunc("POST /api/auth/logout", creds.HandleAuthLogout)
 	mux.HandleFunc("GET /api/auth/tokens", creds.HandleListTokens)
 	mux.HandleFunc("POST /api/auth/tokens", creds.HandleCreateToken)
@@ -136,14 +137,28 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Провайдер аутентификации недоступен.")
 		return
 	}
-	rawRedirect := strings.TrimSpace(r.URL.Query().Get("redirect"))
-	if rawRedirect == "" {
-		rawRedirect = strings.TrimSpace(r.URL.Query().Get("return_to"))
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректные параметры OAuth.")
+		return
+	}
+	rawRedirect := q.Get("redirect")
+	if strings.TrimSpace(rawRedirect) == "" {
+		rawRedirect = q.Get("return_to")
 	}
 	redirectTarget, err := ValidateOAuthRedirectTarget(rawRedirect)
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Недопустимый параметр redirect.")
 		return
+	}
+	cfg := a.ServerConfig()
+	if redirectTarget == NativeAuthCallbackURL {
+		native, ok := parseNativeOAuthRequest(q, nativeOAuthProfile(r, cfg))
+		if !ok || rawRedirect != NativeAuthCallbackURL || len(q["redirect"])+len(q["return_to"]) != 1 {
+			deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректные параметры нативного входа OAuth.")
+			return
+		}
+		redirectTarget = native.sealTarget()
 	}
 
 	state := randomURLSafeToken(32)
@@ -162,7 +177,6 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := a.ServerConfig()
 	http.SetCookie(w, &http.Cookie{
 		Name:     OAuthStateCookieName,
 		Value:    sealed,
@@ -175,7 +189,7 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 	authURL, _, scopes := providerEndpoints(provider)
 	redirectURI := oauthCallbackURL(r, cfg, provider.Name)
-	q := url.Values{
+	q = url.Values{
 		"client_id":             {provider.ClientID},
 		"redirect_uri":          {redirectURI},
 		"response_type":         {"code"},
@@ -188,15 +202,16 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL+"?"+q.Encode(), http.StatusFound)
 }
 
-// HandleOAuthCallback validates state and PKCE, exchanges the code, upserts actor and
-// actor_git_identity by immutable subject ID, issues vrn_user_session, and redirects.
+// HandleOAuthCallback verifies the provider login and redirects the browser.
+// Native clients receive a code to exchange for a session.
 func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	providerName := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
 	cfg := a.ServerConfig()
 	clearOAuthStateCookie(w, r, cfg)
 
-	if strings.TrimSpace(r.URL.Query().Get("error")) != "" {
-		deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Провайдер отклонил аутентификацию.")
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["state"]) != 1 || len(q["code"]) > 1 || len(q["error"]) > 1 || (q.Has("error") && q.Has("code")) {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректные параметры OAuth.")
 		return
 	}
 	oauthCfg := a.EffectiveOAuthConfig()
@@ -205,25 +220,37 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Провайдер аутентификации недоступен.")
 		return
 	}
-	store := a.IdentityStore()
-	if store == nil {
-		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище пользователей недоступно.")
-		return
-	}
-
 	cookie, err := r.Cookie(OAuthStateCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Отсутствует состояние OAuth.")
 		return
 	}
 	st, err := openOAuthState(a.SessionSecret(), cookie.Value)
-	if err != nil || st.Provider != provider.Name || !constantTimeEqual(st.State, strings.TrimSpace(r.URL.Query().Get("state"))) {
+	if err != nil || st.Provider != provider.Name || !constantTimeEqual(st.State, q.Get("state")) {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный или истёкший параметр state.")
 		return
 	}
-	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	native, isNative := openNativeOAuthTarget(st.Redirect)
+	if st.Redirect == NativeAuthCallbackURL || (isNative && native.profile != nativeOAuthProfile(r, cfg)) {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректное состояние нативного входа OAuth.")
+		return
+	}
+	if q.Get("error") != "" {
+		if isNative {
+			redirectNativeOAuth(w, native.state, "error", "access_denied")
+		} else {
+			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Провайдер отклонил аутентификацию.")
+		}
+		return
+	}
+	code := strings.TrimSpace(q.Get("code"))
 	if code == "" {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Отсутствует код авторизации.")
+		return
+	}
+	store := a.IdentityStore()
+	if store == nil {
+		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище пользователей недоступно.")
 		return
 	}
 
@@ -244,31 +271,90 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		return
 	}
-	sessionTTL := a.EffectiveSessionTTL()
-	rawSession, _, err := store.CreateSession(r.Context(), actor.ID, r.UserAgent(), sessionTTL)
-	if err != nil {
-		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+	subject := oauthSessionSubject{actorID: actor.ID, provider: profile.Provider, host: profile.Host, role: role}
+	if isNative {
+		code := nativeOAuthCodes.issue(a, nativeOAuthGrant{
+			request:   native,
+			store:     store,
+			projectID: store.currentProjectID(),
+			subject:   subject,
+		}, time.Now())
+		if code == "" {
+			redirectNativeOAuth(w, native.state, "error", "temporarily_unavailable")
+		} else {
+			redirectNativeOAuth(w, native.state, "code", code)
+		}
 		return
 	}
-	store.logAuditBestEffort(r.Context(), actor.ID, "login", "user_session", actor.ID, "ok", map[string]any{
-		"provider": profile.Provider,
-		"host":     profile.Host,
-		"role":     role,
-	})
-	SetUserSessionCookie(w, r, cfg, rawSession, sessionTTL)
-
-	target := st.Redirect
-	if target == "" {
-		target = "/"
-	}
-	if target == NativeAuthCallbackURL {
-		params := url.Values{
-			"session_token": {rawSession},
-			"cookie_name":   {UserSessionCookieName},
+	if a.setOAuthSession(w, r, cfg, store, subject) {
+		target := st.Redirect
+		if target == "" {
+			target = "/"
 		}
-		target = NativeAuthCallbackURL + "?" + params.Encode()
+		http.Redirect(w, r, target, http.StatusFound)
 	}
-	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func redirectNativeOAuth(w http.ResponseWriter, state, key, value string) {
+	params := url.Values{"state": {state}, key: {value}}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Location", NativeAuthCallbackURL+"?"+params.Encode())
+	w.WriteHeader(http.StatusFound)
+}
+
+// handleSessionExchange shares the existing session route and its origin checks.
+// Native clients send a form body, while PAT exchange uses Bearer or JSON.
+func (a *Credentials) handleSessionExchange(w http.ResponseWriter, r *http.Request) {
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if contentType != nativeOAuthFormType || r.Header.Get("Authorization") != "" {
+		a.HandleAuthSession(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	cfg := a.ServerConfig()
+	profile := nativeOAuthProfile(r, cfg)
+	if profile == "" || r.URL.RawQuery != "" {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос обмена кода OAuth.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil || len(r.PostForm["code"]) != 1 {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос обмена кода OAuth.")
+		return
+	}
+	grant, ok := nativeOAuthCodes.take(a, r.PostForm.Get("code"), time.Now())
+	store := a.IdentityStore()
+	if !ok || !grant.matches(r.PostForm, profile, store) {
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Недействительный или истёкший код OAuth.")
+		return
+	}
+	if a.setOAuthSession(w, r, cfg, store, grant.subject) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type oauthSessionSubject struct {
+	actorID  string
+	provider string
+	host     string
+	role     string
+}
+
+func (a *Credentials) setOAuthSession(w http.ResponseWriter, r *http.Request, cfg ServerConfig, store *IdentityStore, subject oauthSessionSubject) bool {
+	ttl := a.EffectiveSessionTTL()
+	rawSession, _, err := store.CreateSession(r.Context(), subject.actorID, r.UserAgent(), ttl)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		return false
+	}
+	store.logAuditBestEffort(r.Context(), subject.actorID, "login", "user_session", subject.actorID, "ok", map[string]any{
+		"provider": subject.provider,
+		"host":     subject.host,
+		"role":     subject.role,
+	})
+	SetUserSessionCookie(w, r, cfg, rawSession, ttl)
+	return true
 }
 
 // HandleAuthLogout revokes the DB user_session cookie, clears it, and logs the event.
