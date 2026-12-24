@@ -363,6 +363,7 @@ func (a *App) Handler(host string) http.Handler {
 	reg := newDeskRouteRegistry()
 	reg.MustRegisterAPI("actionability", registerActionabilityAPI)
 	reg.MustRegisterMux("signals", registerSignalsMux)
+	reg.MustRegisterMux("shared-context", registerSharedContextMux)
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
 	r.Use(func(next http.Handler) http.Handler { return serverPolicyContextMiddleware(a, next) })
