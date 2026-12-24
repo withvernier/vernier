@@ -21,6 +21,7 @@ import {
 } from "./decide-runner";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
 import { getDeskApiError } from "./http-helpers";
+import { mapSnapshotToLiveItems } from "./snapshot";
 import { invalidateDeskState } from "./sse";
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import type { DataMode, DeskInboxItem, DeskTaskItem, RawDeskData } from "./types";
@@ -421,6 +422,31 @@ function useBackgroundMergeTracker() {
   return { mergingTaskKeys, isTaskMerging, runPerTaskMerge };
 }
 
+const TERMINAL_TASK_STATES = new Set([
+  "evidence_complete", "done", "completed", "merged", "closed", "cancelled", "superseded",
+]);
+
+function useMergeErrors(snapshot: StateSnapshot | undefined) {
+  const [mergeErrorsByCode, setMergeErrorsByCode] = React.useState<Record<string, string>>({});
+
+  React.useEffect(() => {
+    const codes = Object.keys(mergeErrorsByCode);
+    if (!snapshot || codes.length === 0) return;
+
+    // A background failure can arrive after the refresh that removed its merge item.
+    const { items, tasks } = mapSnapshotToLiveItems(snapshot);
+    const pendingMergeCodes = new Set(
+      items.filter((item) => item.status === "pending" && item.liveRef?.merge).map((item) => item.task),
+    );
+    for (const task of tasks) {
+      if (task.closedStatus || TERMINAL_TASK_STATES.has(task.state)) pendingMergeCodes.delete(task.code);
+    }
+    clearMergeErrorsForCodes(setMergeErrorsByCode, codes.filter((code) => !pendingMergeCodes.has(code)));
+  }, [snapshot, mergeErrorsByCode]);
+
+  return { mergeErrorsByCode, setMergeErrorsByCode };
+}
+
 export function useDeskMutations(options: DeskMutationOptions) {
   const { mode, liveReady, rev, snapshot, defaultRepo, invalidateAll, setDemoItems } = options;
   const queryClient = useQueryClient();
@@ -432,12 +458,12 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const deciding = React.useRef(false);
   const [isDeciding, setIsDeciding] = React.useState(false);
   const postActionMutation = usePostAction();
-  const [mergeErrorsByCode, setMergeErrorsByCode] = React.useState<Record<string, string>>({});
+  const { mergeErrorsByCode, setMergeErrorsByCode } = useMergeErrors(snapshot);
   const { mergingTaskKeys, isTaskMerging, runPerTaskMerge } = useBackgroundMergeTracker();
 
   const clearMergeError = React.useCallback((code: string) => {
     clearMergeErrorsForCodes(setMergeErrorsByCode, [code]);
-  }, []);
+  }, [setMergeErrorsByCode]);
 
   const decideItems = React.useCallback(
     async (
@@ -495,7 +521,10 @@ export function useDeskMutations(options: DeskMutationOptions) {
         setIsDeciding(false);
       }
     },
-    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, runPerTaskMerge, invalidateAll, invalidateState, setDemoItems],
+    [
+      mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, runPerTaskMerge,
+      invalidateAll, invalidateState, setDemoItems, setMergeErrorsByCode,
+    ],
   );
 
   const context = { ...options, invalidateState, postActionMutation };

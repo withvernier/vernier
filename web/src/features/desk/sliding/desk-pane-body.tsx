@@ -305,6 +305,12 @@ const TaskEntityPane = React.memo(function TaskEntityPane(input: PaneEntityProps
   latestRef.current = input;
   const { stableNav, callbacks } = useTaskEntityHandlers(pane.sheet.id, sheetEntity.code, latestRef);
   const { onRetryMerge, onDismissMergeError, ...coreHandlers } = callbacks;
+  const mergeItem = sheetEntity.inboxItem;
+  const hasActiveMerge =
+    !sheetEntity.closedStatus &&
+    mergeItem?.kind === "merge" &&
+    mergeItem.status === "pending" &&
+    Boolean(mergeItem.liveRef?.merge);
 
   return (
     <EntitySheet
@@ -321,9 +327,9 @@ const TaskEntityPane = React.memo(function TaskEntityPane(input: PaneEntityProps
       nav={stableNav}
       canClose={props.sheets.length > 1}
       cleanupWorktree={state.isCleanupWorktree(sheetEntity.code)}
-      mergeError={props.mergeErrorsByCode?.[sheetEntity.code]}
+      mergeError={hasActiveMerge ? props.mergeErrorsByCode?.[sheetEntity.code] : undefined}
       {...coreHandlers}
-      onRetryMerge={sheetEntity.inboxItem ? onRetryMerge : undefined}
+      onRetryMerge={hasActiveMerge ? onRetryMerge : undefined}
       onDismissMergeError={props.onClearMergeError ? onDismissMergeError : undefined}
     />
   );
