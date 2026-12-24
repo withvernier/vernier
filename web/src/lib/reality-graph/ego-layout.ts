@@ -1,4 +1,6 @@
+import { compact, takeRight, uniqBy } from "es-toolkit";
 import { selectForwardHorizon } from "./forward-horizon";
+import { graphRowY } from "./graph-engine";
 import { findBestEdgeBetween, isBetterGraphEdge } from "./rules";
 import {
   type GraphEdge,
@@ -14,16 +16,6 @@ type EgoColKey = "trail" | "focus" | "hop1" | "hop2";
 
 export const EGO_MIN_ROW_STEP = 76;
 export const EGO_MAX_NODES = 20;
-
-function distributeY(count: number, height: number): number[] {
-  if (count <= 0) return [];
-  if (count === 1) return [height / 2];
-  const padTop = 94;
-  const padBottom = 64;
-  const span = Math.max(120, height - padTop - padBottom);
-  const step = span / (count - 1);
-  return Array.from({ length: count }, (_, i) => Math.round(padTop + i * step));
-}
 
 function buildEgoColumns(
   trailCount: number,
@@ -131,57 +123,60 @@ function placeEgoNodes(
   hop1Items: HorizonItems,
   hop2Candidates: Hop2Candidates,
 ): LayoutNode[] {
-  const layoutNodes: LayoutNode[] = [];
+  const positionColumn = (key: EgoColKey, nodes: GraphNode[]): LayoutNode[] =>
+    nodes.map((node, index) => ({
+      node,
+      x: xByKey[key],
+      y: graphRowY(
+        index,
+        nodes.length,
+        height,
+        94,
+        Math.max(120, height - 158),
+      ),
+      column: colIdxByKey[key],
+      trailNumber: trailIndexMap.get(node.id),
+      ...(key === "focus" && { isFocused: true }),
+      zone: key,
+    }));
 
-  const trailYs = distributeY(trailNodes.length, height);
-  trailNodes.forEach((n, i) => {
-    layoutNodes.push({
-      node: n,
-      x: xByKey.trail,
-      y: trailYs[i],
-      column: colIdxByKey.trail,
-      trailNumber: trailIndexMap.get(n.id),
-      zone: "trail",
-    });
+  const hop1 = positionColumn(
+    "hop1",
+    hop1Items.map((item) => item.node),
+  );
+  hop1.forEach((node, index) => {
+    const { viaLabel, relationLabel } = hop1Items[index];
+    node.relationHint = viaLabel
+      ? `${relationLabel} · ${viaLabel}`
+      : relationLabel;
   });
 
-  layoutNodes.push({
-    node: focusNode,
-    x: xByKey.focus,
-    y: height / 2,
-    column: colIdxByKey.focus,
-    trailNumber: trailIndexMap.get(focusNode.id),
-    isFocused: true,
-    zone: "focus",
-  });
+  return [
+    ...positionColumn("trail", trailNodes),
+    ...positionColumn("focus", [focusNode]),
+    ...hop1,
+    ...positionColumn(
+      "hop2",
+      hop2Candidates.map(({ node }) => node),
+    ),
+  ];
+}
 
-  const hop1Ys = distributeY(hop1Items.length, height);
-  hop1Items.forEach((item, i) => {
-    layoutNodes.push({
-      node: item.node,
-      x: xByKey.hop1,
-      y: hop1Ys[i],
-      column: colIdxByKey.hop1,
-      trailNumber: trailIndexMap.get(item.node.id),
-      zone: "hop1",
-      relationHint: item.viaLabel
-        ? `${item.relationLabel} · ${item.viaLabel}`
-        : item.relationLabel,
-    });
-  });
-
-  const hop2Ys = distributeY(hop2Candidates.length, height);
-  hop2Candidates.forEach((c, i) => {
-    layoutNodes.push({
-      node: c.node,
-      x: xByKey.hop2,
-      y: hop2Ys[i],
-      column: colIdxByKey.hop2,
-      trailNumber: trailIndexMap.get(c.node.id),
-      zone: "hop2",
-    });
-  });
-  return layoutNodes;
+function orientEgoEdge(
+  id: string,
+  from: string,
+  to: string,
+  edge: GraphEdge,
+): LayoutEdge {
+  return {
+    id,
+    from,
+    to,
+    edge,
+    forwardLabel: edge.from === from ? edge.forwardLabel : edge.reverseLabel,
+    reverseLabel: edge.from === from ? edge.reverseLabel : edge.forwardLabel,
+    tier: edge.tier,
+  };
 }
 
 function addTrailHop1CrossEdges(
@@ -201,17 +196,8 @@ function addTrailHop1CrossEdges(
         bestByOther.set(other, e);
       }
     }
-    for (const [other, e] of bestByOther) {
-      const isFwd = e.from === t.id;
-      pushLayoutEdge({
-        id: `x:${t.id}->${other}`,
-        from: t.id,
-        to: other,
-        edge: e,
-        forwardLabel: isFwd ? e.forwardLabel : e.reverseLabel,
-        reverseLabel: isFwd ? e.reverseLabel : e.forwardLabel,
-        tier: e.tier,
-      });
+    for (const [other, edge] of bestByOther) {
+      pushLayoutEdge(orientEgoEdge(`x:${t.id}->${other}`, t.id, other, edge));
     }
   }
 }
@@ -222,14 +208,14 @@ function selectBoundedEgoNodes(
   openTrailNodeIds: string[],
   horizonItems: HorizonItems,
 ) {
-  const allTrailNodes: GraphNode[] = [];
-  for (const id of openTrailNodeIds) {
-    if (id === focusNode.id) continue;
-    const n = graph.nodesById.get(id);
-    if (n && !allTrailNodes.some((x) => x.id === n.id)) {
-      allTrailNodes.push(n);
-    }
-  }
+  const allTrailNodes = uniqBy(
+    compact(
+      openTrailNodeIds
+        .filter((id) => id !== focusNode.id)
+        .map((id) => graph.nodesById.get(id)),
+    ),
+    (node) => node.id,
+  );
 
   const horizonItemsNoFocus = horizonItems.filter(
     (item) => item.node.id !== focusNode.id,
@@ -243,13 +229,14 @@ function selectBoundedEgoNodes(
     EGO_MAX_NODES - 1 - horizonItemsNoFocus.length,
   );
   const keptNonHorizonIds = new Set(
-    maxNonHorizonTrail === 0
-      ? []
-      : nonHorizonTrailIds.slice(-maxNonHorizonTrail),
+    takeRight(nonHorizonTrailIds, maxNonHorizonTrail),
   );
-  const trailNodes = allTrailNodes
-    .filter((n) => horizonIds.has(n.id) || keptNonHorizonIds.has(n.id))
-    .slice(-(EGO_MAX_NODES - 1));
+  const trailNodes = takeRight(
+    allTrailNodes.filter(
+      (n) => horizonIds.has(n.id) || keptNonHorizonIds.has(n.id),
+    ),
+    EGO_MAX_NODES - 1,
+  );
   const trailIdSet = new Set(trailNodes.map((n) => n.id));
   const hop1Items = horizonItemsNoFocus
     .filter((item) => !trailIdSet.has(item.node.id))
@@ -293,25 +280,20 @@ function buildEgoEdges(
   for (let i = 0; i < visibleTrailOrder.length - 1; i++) {
     const a = visibleTrailOrder[i];
     const b = visibleTrailOrder[i + 1];
-    const realEdge = findBestEdgeBetween(graph, a, b);
-    pushLayoutEdge({
-      id: `spine:${a}->${b}`,
-      from: a,
-      to: b,
-      edge: realEdge,
-      forwardLabel: realEdge
-        ? realEdge.from === a
-          ? realEdge.forwardLabel
-          : realEdge.reverseLabel
-        : "открыт далее на столе",
-      reverseLabel: realEdge
-        ? realEdge.from === a
-          ? realEdge.reverseLabel
-          : realEdge.forwardLabel
-        : "предыдущий лист",
-      tier: realEdge?.tier ?? "declared",
-      isSpine: true,
-    });
+    const edge = findBestEdgeBetween(graph, a, b);
+    const id = `spine:${a}->${b}`;
+    const spine = edge
+      ? orientEgoEdge(id, a, b, edge)
+      : {
+          id,
+          from: a,
+          to: b,
+          edge,
+          forwardLabel: "открыт далее на столе",
+          reverseLabel: "предыдущий лист",
+          tier: "declared" as const,
+        };
+    pushLayoutEdge({ ...spine, isSpine: true });
   }
 
   // Focus -> 1-hop edges
@@ -342,31 +324,16 @@ function buildEgoEdges(
     }
     const best = findDirectStructuralEdge(graph, focusNode.id, t.id);
     if (best) {
-      const isFwd = best.from === focusNode.id;
-      pushLayoutEdge({
-        id: `ft:${focusNode.id}->${t.id}`,
-        from: focusNode.id,
-        to: t.id,
-        edge: best,
-        forwardLabel: isFwd ? best.forwardLabel : best.reverseLabel,
-        reverseLabel: isFwd ? best.reverseLabel : best.forwardLabel,
-        tier: best.tier,
-      });
+      const id = `ft:${focusNode.id}->${t.id}`;
+      pushLayoutEdge(orientEgoEdge(id, focusNode.id, t.id, best));
     }
   }
 
   // 1-hop -> 2-hop edges
-  for (const c of hop2Candidates) {
-    const isFwd = c.edge.from === c.parentId;
-    pushLayoutEdge({
-      id: `h2:${c.parentId}->${c.node.id}`,
-      from: c.parentId,
-      to: c.node.id,
-      edge: c.edge,
-      forwardLabel: isFwd ? c.edge.forwardLabel : c.edge.reverseLabel,
-      reverseLabel: isFwd ? c.edge.reverseLabel : c.edge.forwardLabel,
-      tier: c.edge.tier,
-    });
+  for (const { node, parentId, edge } of hop2Candidates) {
+    pushLayoutEdge(
+      orientEgoEdge(`h2:${parentId}->${node.id}`, parentId, node.id, edge),
+    );
   }
 
   // Cross-edges between visible trail and hop1 if structurally connected (strongest edge per pair)
