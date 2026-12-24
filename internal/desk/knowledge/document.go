@@ -10,6 +10,7 @@ import (
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
+	"vernier/internal/vernieruri"
 )
 
 const maxKnowledgeDocPathBytes = 1024
@@ -52,13 +53,18 @@ type KnowledgeDocResponse struct {
 
 // ReadDocument only returns committed bytes for a validated path in repo.
 func ReadDocument(ctx context.Context, repo gitcheck.Repository, rawPath, rawURI string, checkNoSecrets SecretCheck) (KnowledgeDocResponse, error) {
-	relPath, err := resolveKnowledgeDocRequestPath(rawPath, rawURI, repo.Key)
+	request, err := resolveKnowledgeDocRequest(ctx, rawPath, rawURI, repo.Key)
 	if err != nil {
 		return KnowledgeDocResponse{}, err
 	}
-	sha, err := repo.Head(ctx, repo.Branch)
+	relPath := request.path
+	resolvedURI := request.canonical != ""
+	sha, err := knowledgeDocumentCommit(ctx, repo, request.revision)
 	if err != nil {
-		return KnowledgeDocResponse{}, deskkit.ServiceUnavailable("Целевая ветка Git недоступна.", err)
+		return KnowledgeDocResponse{}, err
+	}
+	if request.canonical == "" {
+		request.canonical = knowledgeDocCanonicalURI(repo.Key, relPath)
 	}
 	files, err := repo.DocumentsWithLimit(ctx, sha, 1, MaxLocalSearchDocBytes, func(name string) bool {
 		return name == relPath && IsLocalSearchDocument(name)
@@ -68,12 +74,18 @@ func ReadDocument(ctx context.Context, repo gitcheck.Repository, rawPath, rawURI
 	}
 	body, ok := files[relPath]
 	if !ok {
+		if resolvedURI {
+			return KnowledgeDocResponse{}, knowledgeURIError(vernieruri.ResourceNotFound)
+		}
 		return KnowledgeDocResponse{}, deskkit.NotFound("Документ не найден в целевой ветке Git.")
 	}
 	if len(body) > MaxLocalSearchDocBytes || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
 		return KnowledgeDocResponse{}, deskkit.UnprocessableEntity("Документ содержит некорректный UTF-8, NUL-байты или превышает допустимый размер.")
 	}
 	if checkNoSecrets == nil || checkNoSecrets(ctx, body) != nil {
+		if resolvedURI {
+			return KnowledgeDocResponse{}, knowledgeURIError(vernieruri.ResourceNotFound)
+		}
 		return KnowledgeDocResponse{}, deskkit.UnprocessableEntity("Документ скрыт политикой безопасности: обнаружены возможные секреты или проверка недоступна.")
 	}
 
@@ -87,7 +99,7 @@ func ReadDocument(ctx context.Context, repo gitcheck.Repository, rawPath, rawURI
 	category, kind := classifyKnowledgeDoc(relPath)
 	return KnowledgeDocResponse{
 		Path:       relPath,
-		URI:        knowledgeDocCanonicalURI(repo.Key, relPath),
+		URI:        request.canonical,
 		Title:      extractKnowledgeDocTitle(relPath, body),
 		Body:       body,
 		SHA:        sha,
@@ -108,80 +120,121 @@ func hasControlByte(s string) bool {
 	return false
 }
 
-func resolveKnowledgeDocRequestPath(rawPath, rawURI, repoKey string) (string, error) {
-	if hasControlByte(rawPath) || hasControlByte(rawURI) {
-		return "", deskkit.BadRequest("Некорректный путь документа: обнаружены управляющие символы.")
-	}
-	p := strings.Trim(rawPath, " ")
-	u := strings.Trim(rawURI, " ")
-	if p == "" && u == "" {
-		return "", deskkit.BadRequest("Укажите параметр path или uri.")
-	}
-	var normP, normU string
-	var err error
-	if p != "" {
-		normP, err = normalizeKnowledgeDocPath(p, repoKey)
-		if err != nil {
-			return "", err
-		}
-	}
-	if u != "" {
-		normU, err = normalizeKnowledgeDocPath(u, repoKey)
-		if err != nil {
-			return "", err
-		}
-	}
-	if normP != "" && normU != "" && normP != normU {
-		return "", deskkit.BadRequest("Параметры path и uri указывают на разные документы.")
-	}
-	if normP != "" {
-		return normP, nil
-	}
-	return normU, nil
+type knowledgeDocRequest struct {
+	path, canonical string
+	revision        vernieruri.Revision
 }
 
-func normalizeKnowledgeDocPath(raw, repoKey string) (string, error) {
-	if raw == "" || len(raw) > maxKnowledgeDocPathBytes || hasControlByte(raw) || !utf8.ValidString(raw) {
-		return "", deskkit.BadRequest("Некорректный путь документа.")
-	}
-	if strings.ContainsAny(raw, "\\?#") {
-		return "", deskkit.BadRequest("Некорректный путь документа.")
-	}
+func resolveKnowledgeDocRequestPath(rawPath, rawURI, repoKey string) (string, error) {
+	doc, err := resolveKnowledgeDocRequest(context.Background(), rawPath, rawURI, repoKey)
+	return doc.path, err
+}
 
-	rel := raw
-	if strings.Contains(raw, "://") {
-		if rag.ValidateResourceURI(raw, "") != nil {
-			return "", deskkit.BadRequest("Некорректный vernier:// URI документа.")
+func resolveKnowledgeDocRequest(ctx context.Context, rawPath, rawURI, repoKey string) (knowledgeDocRequest, error) {
+	var doc knowledgeDocRequest
+	for _, raw := range []string{rawPath, rawURI} {
+		if strings.Trim(raw, " ") == "" {
+			continue
 		}
-		resPath, _ := stripKnowledgeResourcePrefix(raw)
-		switch {
-		case strings.HasPrefix(resPath, "git/"):
-			rest := strings.TrimPrefix(resPath, "git/")
-			uriRepoKey, docRel, ok := strings.Cut(rest, "/")
-			if !ok || uriRepoKey == "" || docRel == "" {
-				return "", deskkit.BadRequest("Некорректный vernier:// URI репозитория.")
-			}
-			if repoKey == "" || uriRepoKey != repoKey {
-				return "", deskkit.Forbidden("Доступ к документам другого репозитория запрещён.")
-			}
-			rel = docRel
-		case strings.HasPrefix(resPath, "local/"):
-			rel = strings.TrimPrefix(resPath, "local/")
-			if rel == "" {
-				return "", deskkit.BadRequest("Некорректный локальный vernier:// URI.")
-			}
-		default:
-			return "", deskkit.Forbidden("Доступ к указанному пространству URI запрещён.")
+		candidate, err := resolveKnowledgeDocInput(ctx, raw, repoKey)
+		if err != nil {
+			return knowledgeDocRequest{}, err
 		}
-	} else if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "~") || strings.Contains(raw, ":") {
-		return "", deskkit.BadRequest("Допускаются только относительные пути внутри разрешённых корней документации.")
+		if doc.path != "" && (doc.path != candidate.path ||
+			(doc.canonical != "" && candidate.canonical != "" && doc.revision != candidate.revision)) {
+			return knowledgeDocRequest{}, deskkit.BadRequest("Параметры path и uri указывают на разные документы.")
+		}
+		if doc.path == "" || candidate.canonical != "" {
+			doc = candidate
+		}
 	}
+	if doc.path == "" {
+		return doc, deskkit.BadRequest("Укажите параметр path или uri.")
+	}
+	return doc, nil
+}
 
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+func resolveKnowledgeDocInput(ctx context.Context, raw, repoKey string) (knowledgeDocRequest, error) {
+	scope, bound := vernierURIContext(ctx)
+	trimmed := strings.Trim(raw, " ")
+	if isVernierV3Input(trimmed) {
+		resolved, err := ResolveVernierURI(raw, scope)
+		if err != nil {
+			return knowledgeDocRequest{}, knowledgeURIError(err)
+		}
+		return boundKnowledgeDoc(scope, resolved)
+	}
+	if !strings.Contains(trimmed, "://") {
+		if strings.ContainsAny(trimmed, "?#") {
+			return knowledgeDocRequest{}, knowledgeURIError(vernieruri.InvalidURI)
+		}
+		rel, err := validateKnowledgeDocPath(trimmed)
+		return knowledgeDocRequest{path: rel}, err
+	}
+	legacy, err := parseLegacyKnowledgeDoc(trimmed)
+	if err != nil {
+		return knowledgeDocRequest{}, err
+	}
+	if bound {
+		resolved, err := scope.resolveLegacy(legacy)
+		if err != nil {
+			return knowledgeDocRequest{}, knowledgeURIError(err)
+		}
+		return boundKnowledgeDoc(scope, resolved)
+	}
+	if legacy.Scope == "git" && (repoKey == "" || legacy.RepoKey != repoKey) {
+		return knowledgeDocRequest{}, deskkit.Forbidden("Доступ к документам другого репозитория запрещён.")
+	}
+	rel, err := validateKnowledgeDocPath(strings.Join(legacy.ObjectID.Path, "/"))
+	return knowledgeDocRequest{path: rel}, err
+}
+
+func boundKnowledgeDoc(scope VernierURIContext, resolved ResolvedVernierURI) (knowledgeDocRequest, error) {
+	if resolved.Ref.Kind != vernieruri.File {
+		return knowledgeDocRequest{}, knowledgeURIError(vernieruri.ResourceNotFound)
+	}
+	if scope.SelectedProjectID == "" || scope.SelectedRepositoryID == "" {
+		return knowledgeDocRequest{}, knowledgeURIError(vernieruri.ContextRequired)
+	}
+	if !strings.EqualFold(resolved.Ref.ProjectID, scope.SelectedProjectID) ||
+		!strings.EqualFold(resolved.Ref.RepositoryID, scope.SelectedRepositoryID) {
+		return knowledgeDocRequest{}, knowledgeURIError(vernieruri.ResourceNotFound)
+	}
+	if resolved.Tier != "" {
+		return knowledgeDocRequest{}, knowledgeURIError(vernieruri.InvalidURI)
+	}
+	rel, err := validateKnowledgeDocPath(strings.Join(resolved.Ref.ObjectID.Path, "/"))
+	return knowledgeDocRequest{path: rel, canonical: resolved.Canonical, revision: resolved.Ref.Revision}, err
+}
+
+func knowledgeDocumentCommit(ctx context.Context, repo gitcheck.Repository, rev vernieruri.Revision) (string, error) {
+	if rev.Kind == vernieruri.GitCommit {
+		if _, err := repo.Verify(ctx, rev.Value); err != nil {
+			return "", knowledgeURIError(vernieruri.RevisionUnavailable)
+		}
+		return rev.Value, nil
+	}
+	if rev.Kind == vernieruri.GitRef && rev.Value != "refs/heads/"+repo.Branch {
+		return "", knowledgeURIError(vernieruri.RevisionUnavailable)
+	}
+	sha, err := repo.Head(ctx, repo.Branch)
+	if err != nil {
+		if rev.Kind == vernieruri.GitRef {
+			return "", knowledgeURIError(vernieruri.RevisionUnavailable)
+		}
+		return "", deskkit.ServiceUnavailable("Целевая ветка Git недоступна.", err)
+	}
+	return sha, nil
+}
+
+func validateKnowledgeDocPath(rel string) (string, error) {
+	if rel == "" || len(rel) > maxKnowledgeDocPathBytes || hasControlByte(rel) || !utf8.ValidString(rel) ||
+		strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "~") || strings.HasSuffix(rel, "/") ||
+		strings.ContainsAny(rel, "\\:") {
 		return "", deskkit.BadRequest("Некорректный относительный путь документа.")
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+		if seg == "" || strings.HasPrefix(seg, ".") {
 			return "", deskkit.BadRequest("Недопустимый сегмент пути документа.")
 		}
 	}
@@ -240,13 +293,6 @@ func extractKnowledgeDocTitle(rel, body string) string {
 		}
 	}
 	return rel
-}
-
-func stripKnowledgeResourcePrefix(raw string) (string, bool) {
-	if rest, ok := strings.CutPrefix(raw, "vernier://resources/"); ok {
-		return rest, true
-	}
-	return strings.CutPrefix(raw, "viking://resources/")
 }
 
 func knowledgeDocCanonicalURI(repoKey, rel string) string {

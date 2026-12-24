@@ -24,6 +24,7 @@ import (
 	"vernier/internal/rag"
 	"vernier/internal/runtimeconfig"
 	"vernier/internal/security"
+	"vernier/internal/vernieruri"
 )
 
 const ragReindexWriteTimeout = 10 * time.Minute
@@ -287,25 +288,27 @@ func (a *RAGHandler) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *RAGHandler) Read(w http.ResponseWriter, r *http.Request) {
-	rawURI, section := strings.TrimSpace(r.URL.Query().Get("uri")), strings.TrimSpace(r.URL.Query().Get("section"))
+	rawURI, section := r.URL.Query().Get("uri"), strings.TrimSpace(r.URL.Query().Get("section"))
 	maxBytes, mErr := parseRangeInt(r.URL.Query().Get("max_bytes"), 1, 256<<10, 12000)
-	if rawURI == "" || mErr != nil {
+	if strings.TrimSpace(rawURI) == "" || mErr != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Проверьте параметры uri и max_bytes.")
 		return
 	}
-	wantTOC := r.URL.Query().Get("toc") == "1" || strings.EqualFold(r.URL.Query().Get("toc"), "true")
-	q := dbgen.New(a.Service.db)
-	doc, err := q.RagGetDocumentByURI(r.Context(), rawURI)
-	var fragment string
-	if errors.Is(err, pgx.ErrNoRows) {
-		if base, frag, ok := strings.Cut(rawURI, "#"); ok && base != "" {
-			doc, err = q.RagGetDocumentByURI(r.Context(), base)
-			fragment = frag
-		}
+	address, err := resolveRAGDocumentAddress(r.Context(), rawURI)
+	if err != nil {
+		problem := knowledgeURIError(err)
+		deskkit.WriteSecurityError(w, r, problem.HTTPStatus(), problem.Error())
+		return
 	}
+	wantTOC := r.URL.Query().Get("toc") == "1" || strings.EqualFold(r.URL.Query().Get("toc"), "true")
+	doc, fragment, err := readRAGDocument(r.Context(), dbgen.New(a.Service.db), address)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Документ RAG не найден.")
+			detail := "Документ RAG не найден."
+			if !address.legacy {
+				detail = vernieruri.ResourceNotFound.Error()
+			}
+			deskkit.WriteSecurityError(w, r, http.StatusNotFound, detail)
 		} else {
 			deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		}
@@ -329,11 +332,38 @@ func (a *RAGHandler) Read(w http.ResponseWriter, r *http.Request) {
 	}
 	redTitle, _, _ := security.Redact(r.Context(), doc.Title)
 	redContent, _, _ := security.Redact(r.Context(), content)
+	if address.canonical == "" {
+		address.canonical = doc.Uri
+	}
 	deskkit.WriteJSON(w, http.StatusOK, map[string]any{
-		"uri": doc.Uri, "title": redTitle, "content_sha256": doc.ContentSha256,
+		"uri": address.canonical, "title": redTitle, "content_sha256": doc.ContentSha256,
 		"authority": int(doc.Authority), "trust": doc.Trust, "tainted": doc.Tainted,
 		"toc": DecodeJSONSlice[rag.TOCEntry](doc.TocJson), "content": redContent,
 	})
+}
+
+func readRAGDocument(ctx context.Context, q *dbgen.Queries, address ragDocumentAddress) (dbgen.RagGetDocumentByURIRow, string, error) {
+	read := func(path string) (dbgen.RagGetDocumentByURIRow, error) {
+		doc, err := q.RagGetDocumentByURI(ctx, "rag://"+address.sourceKey+"/"+path)
+		if err == nil && (doc.SourceKey != address.sourceKey || doc.RelPath != path) {
+			return dbgen.RagGetDocumentByURIRow{}, pgx.ErrNoRows
+		}
+		return doc, err
+	}
+	doc, err := read(address.path)
+	if !address.legacy {
+		return doc, address.fragment, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return doc, "", err
+	}
+	if base, _, hasFragment := strings.Cut(address.path, "#"); hasFragment {
+		doc, err = read(base)
+	}
+	if address.decodedPath != "" && errors.Is(err, pgx.ErrNoRows) {
+		doc, err = read(address.decodedPath)
+	}
+	return doc, address.fragment, err
 }
 
 func ragSourceToMap(row dbgen.RagListSourcesRow) map[string]any {
