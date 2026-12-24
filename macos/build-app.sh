@@ -92,8 +92,11 @@ if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
   echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
   exit 1
 fi
+SWIFT_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 swiftc \
   -O \
+  -whole-module-optimization \
+  -num-threads "$SWIFT_JOBS" \
   -D VERNIER_EXTENSIONS \
   -parse-as-library \
   -target "$SWIFT_TARGET" \

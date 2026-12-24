@@ -139,8 +139,11 @@ build_swift_shell() (
   fi
   rm -rf "$MACOS_BIN" "$RESOURCES/Metadata.appintents"
 
+  local swift_jobs
+  swift_jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
   echo "Compiling the Swift shell and Shortcuts metadata..."
-  swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
+  swiftc -O -whole-module-optimization -num-threads "$swift_jobs" \
+    -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
     -framework AppKit -framework WebKit -framework UserNotifications -framework Security -framework AuthenticationServices \
     "${sources[@]}" -o "$MACOS_BIN"
   bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${sources[@]}"
