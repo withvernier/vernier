@@ -4,9 +4,12 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { ExternalFrictionRow } from './externalFrictionRow.ts';
 
 export interface FrictionSummary {
   context_bytes_total: number;
+  /** @nullable */
+  external_by_source?: ExternalFrictionRow[] | null;
   first_error_events: number;
   total_events: number;
 }

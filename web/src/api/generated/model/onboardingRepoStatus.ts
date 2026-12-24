@@ -22,4 +22,6 @@ export interface OnboardingRepoStatus {
   repo_initialized: boolean;
   repo_name: string;
   repo_path?: string;
+  shadow_knowledge_ready: boolean;
+  shadow_mode: boolean;
 }

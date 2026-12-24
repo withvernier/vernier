@@ -132,6 +132,8 @@ function makeBareStatus(
       recommended_mode: "local_only",
       needs_onboarding: true,
       dismissed: false,
+      shadow_mode: false,
+      shadow_knowledge_ready: false,
     },
     prepare_task: {
       exists: false,

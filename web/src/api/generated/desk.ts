@@ -175,6 +175,8 @@ import type {
   TelemetryCreateRequest,
   TelemetryListResponse,
   TelemetryRecord,
+  TraceImportRequest,
+  TraceImportResult,
   UniversalSearchRequest,
   UniversalSearchResponse,
   WavePlanRequest,
@@ -6336,7 +6338,8 @@ export const getPostOnboardingPrepareProjectUrl = () => {
 }
 
 /**
- * @summary Idempotently create a 3-part first-run repository analysis task (C4, ADRs, OpenSpec) (operator-only)
+ * Shadow repositories return shadow_pending with a local checklist or done after validation. Neither creates a task or requires a Git commit or merge. Tracked repositories reuse the first preparation task.
+ * @summary Verify local shadow files or create the tracked C4, ADR and OpenSpec task (operator-only)
  */
 export const postOnboardingPrepareProject = async (onboardingPrepareProjectRequest: OnboardingPrepareProjectRequest, options?: Parameters<typeof deskFetch>[1]): Promise<OnboardingPrepareProjectResponse> => {
 
@@ -6387,7 +6390,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostOnboardingPrepareProjectMutationError = ErrorModel
     export type PostOnboardingPrepareProjectMutationVariables = {data: OnboardingPrepareProjectRequest}
 
-    /** @summary Idempotently create a 3-part first-run repository analysis task (C4, ADRs, OpenSpec) (operator-only) */
+    /**
+ * Shadow repositories return shadow_pending with a local checklist or done after validation. Neither creates a task or requires a Git commit or merge. Tracked repositories reuse the first preparation task.
+ * @summary Verify local shadow files or create the tracked C4, ADR and OpenSpec task (operator-only)
+ */
 export const usePostOnboardingPrepareProject = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingPrepareProject>>, TError,PostOnboardingPrepareProjectMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient): UseMutationResult<
@@ -9106,6 +9112,78 @@ export const usePostTelemetryEvent = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getPostTelemetryEventMutationOptions(options), queryClient);
+    }
+
+export const getImportTraceUrl = () => {
+
+
+
+
+  return `/api/trace/import`
+}
+
+/**
+ * @summary Import canonical external episode traces into the selected local project
+ */
+export const importTrace = async (traceImportRequest: TraceImportRequest, options?: Parameters<typeof deskFetch>[1]): Promise<TraceImportResult> => {
+
+  return deskFetch<TraceImportResult>(getImportTraceUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(traceImportRequest)
+  }
+);}
+
+
+
+
+
+export const getImportTraceMutationKey = () => ['importTrace'] as const;
+
+export const getImportTraceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importTrace>>, TError,ImportTraceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof importTrace>>, TError,ImportTraceMutationVariables, TContext> => {
+
+const mutationKey = getImportTraceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof importTrace>>, ImportTraceMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  importTrace(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ImportTraceMutationResult = NonNullable<Awaited<ReturnType<typeof importTrace>>>
+    export type ImportTraceMutationBody = TraceImportRequest
+    export type ImportTraceMutationError = ErrorModel
+    export type ImportTraceMutationVariables = {data: TraceImportRequest}
+
+    /** @summary Import canonical external episode traces into the selected local project */
+export const useImportTrace = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importTrace>>, TError,ImportTraceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof importTrace>>,
+        TError,
+        ImportTraceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getImportTraceMutationOptions(options), queryClient);
     }
 
 export const getPostWavePlanUrl = () => {
