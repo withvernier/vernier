@@ -32,7 +32,7 @@ func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
 		mux.HandleFunc("DELETE /api/rag/sources/{key}", wrap((*knowledge.RAGHandler).DeleteSource))
 		mux.HandleFunc("POST /api/rag/reindex", wrap((*knowledge.RAGHandler).Reindex))
 		mux.HandleFunc("GET /api/rag/search", wrap((*knowledge.RAGHandler).Search))
-		mux.HandleFunc("GET /api/rag/read", wrap((*knowledge.RAGHandler).Read))
+		mux.HandleFunc("GET /api/rag/read", wrap(a.readRAGDocument))
 		ingest := func(fn func(*knowledge.RAGIngestHandler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 			return wrap(func(handler *knowledge.RAGHandler, w http.ResponseWriter, r *http.Request) {
 				h := &knowledge.RAGIngestHandler{
@@ -71,6 +71,20 @@ func (a *App) SetRAGReranker(r rag.Reranker) { a.retrieval.RAG(a.db).SetRAGReran
 
 func ragHandler(a *App) *knowledge.RAGHandler {
 	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db)}
+}
+
+func (a *App) readRAGDocument(handler *knowledge.RAGHandler, w http.ResponseWriter, r *http.Request) {
+	scope := a.vernierURIContext()
+	if scope.SelectedProjectID != "" && isVernierV3URI(r.URL.Query().Get("uri")) {
+		sources, err := a.vernierURISources(r.Context())
+		if err != nil {
+			writeSecurityError(w, r, http.StatusInternalServerError, "Не удалось прочитать источники RAG.")
+			return
+		}
+		scope.Projects[0].Sources = sources
+		r = r.WithContext(knowledge.WithVernierURIContext(r.Context(), scope))
+	}
+	handler.Read(w, r)
 }
 
 func handleRAGPullModel(a *App) http.HandlerFunc {
