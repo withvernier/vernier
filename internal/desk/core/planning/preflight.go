@@ -122,6 +122,7 @@ func IsInformationalWarning(code string) bool {
 	switch code {
 	case SharedCheckScenarioCode,
 		SharedDirectoryReservationCode,
+		DuplicateMigrationVersionCode,
 		SpecQualityGapCode,
 		IntentDriftCompanionPathCode,
 		IntentDriftCheckGapCode,
