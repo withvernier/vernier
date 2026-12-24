@@ -53,6 +53,17 @@ function formatCollisionPathSample(raw?: string): string | undefined {
   return segs.length >= 2 ? segs.slice(-2).join("/") : last;
 }
 
+function hasQuestionDecision(item: StreamEntity): boolean {
+  return (
+    item.kind === "question" ||
+    item.inboxItem?.kind === "question" ||
+    Boolean(item.liveRef?.options?.length) ||
+    item.letters.some(
+      (l) => !l.obsolete && Boolean(l.options?.length) && !l.answer,
+    )
+  );
+}
+
 function resolveRowStatusText(
   item: StreamEntity,
   variant: StreamRowVariant,
@@ -64,12 +75,13 @@ function resolveRowStatusText(
     if (item.level === "L4")
       return isBlockedMerge ? t("stream.statusMergeBlocked") : t("stream.statusMerge");
     if (item.level === "L3") return t("stream.statusCritical");
-    if (item.level === "L1") return t("stream.statusAnswer");
+    if (hasQuestionDecision(item)) return t("stream.statusAnswer");
     if (isPlanReviewEntity(item, "stream-row")) return t("stream.statusPlan");
     const part = item.liveRef?.partKey?.trim() || item.part?.trim();
-    return part && part.toLowerCase() !== "plan"
-      ? t("stream.statusReviewPart", { part })
-      : t("stream.statusPlan");
+    if (part && part.toLowerCase() !== "plan") {
+      return t("stream.statusReviewPart", { part });
+    }
+    return item.level === "L1" ? null : t("stream.statusPlan");
   }
   if (variant === "external") {
     if (item.channelLabel) return item.channelLabel;

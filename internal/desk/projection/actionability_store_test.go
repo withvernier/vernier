@@ -21,6 +21,7 @@ func TestTaskActionabilityStore(t *testing.T) {
 		"review before start": testActionabilityReviewBeforeStart,
 		"dependencies":        testActionabilityDependencies,
 		"proof and checks":    testActionabilityProof,
+		"open questions":      testActionabilityQuestions,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, db := suite.Database(t, desktest.Project)
@@ -305,6 +306,58 @@ func testActionabilityProof(f actionabilityFixture) {
 	}
 }
 
+func testActionabilityQuestions(f actionabilityFixture) {
+	f.exec("INSERT INTO actor (id, kind) VALUES ('reviewer', 'human'), ('worker', 'agent')")
+	f.exec("INSERT INTO project_member (project_id, actor_id, role) VALUES ('actionability-store', 'reviewer', 'maintainer')")
+	local := ActionabilityListOptions{Viewer: "local"}
+	reviewer := ActionabilityListOptions{Viewer: "reviewer"}
+	worker := ActionabilityListOptions{Viewer: "worker"}
+
+	// Unplanned task (plan_rev=0) with open question.
+	task := f.task("local")
+	f.question(task, 0, "q-plan0")
+	entry := f.assertStep(local, task, "", GroupMine, ActionAnswerQuestion, "question_due", "")
+	if entry.Phase != PhaseReview || !slices.Equal(entry.AvailableActions, []ActionabilityAction{ActionAnswerQuestion, ActionPlan}) {
+		f.t.Fatalf("unplanned question step = %+v", entry)
+	}
+	f.assertStep(reviewer, task, "", GroupMine, ActionAnswerQuestion, "question_due", "")
+	f.assertStep(ActionabilityListOptions{Viewer: "outsider"}, task, "", GroupOther, "", "question_due", "")
+
+	// Approving plan v1 makes plan_rev=0 question obsolete; active run on R1 is group=other for local.
+	plan := f.plan(task, 1, "local", "{}", nil, `[{}]`, "R1")
+	f.decide(plan, "local", "approve", "human_direct")
+	f.run(task, 1, "R1", "worker")
+	f.assertStep(local, task, "R1", GroupOther, "", "active_run", "")
+	assertActionabilityCounts(f.t, f.load(local).Counts, ActionabilityCounts{Other: 1})
+
+	// Open question on current plan_rev=1 promotes task to mine for operator/reviewer while worker keeps active_run.
+	q1 := f.question(task, 1, "q-plan1")
+	entry = f.assertStep(local, task, "", GroupMine, ActionAnswerQuestion, "question_due", "")
+	if entry.Phase != PhaseReview || len(entry.SecondaryParts) != 1 || entry.SecondaryParts[0].Part != "R1" {
+		f.t.Fatalf("active run with open question = %+v", entry)
+	}
+	assertActionabilityCounts(f.t, f.load(local).Counts, ActionabilityCounts{Mine: 1})
+	f.assertStep(reviewer, task, "", GroupMine, ActionAnswerQuestion, "question_due", "")
+	f.assertStep(worker, task, "R1", GroupMine, ActionSubmit, "active_run", "")
+
+	// Answering the question returns the task to active_run (group=other for local).
+	f.exec("UPDATE question SET answer = 'Yes', answered_at = clock_timestamp() WHERE letter_id = $1", q1)
+	f.assertStep(local, task, "R1", GroupOther, "", "active_run", "")
+	assertActionabilityCounts(f.t, f.load(local).Counts, ActionabilityCounts{Other: 1})
+
+	// Plan v2 with ready part: open question on plan_rev=2 beats part_ready; plan v3 makes it obsolete.
+	plan = f.plan(task, 2, "local", "{}", nil, `[{}]`, "R1")
+	f.decide(plan, "local", "approve", "human_direct")
+	f.question(task, 2, "q-plan2")
+	entry = f.assertStep(local, task, "", GroupMine, ActionAnswerQuestion, "question_due", "")
+	if !slices.Equal(entry.AvailableActions, []ActionabilityAction{ActionAnswerQuestion, ActionStart}) {
+		f.t.Fatalf("question over part_ready actions = %+v", entry.AvailableActions)
+	}
+	plan = f.plan(task, 3, "local", "{}", nil, `[{}]`, "R1")
+	f.decide(plan, "local", "approve", "human_direct")
+	f.assertStep(local, task, "R1", GroupMine, ActionStart, "part_ready", "")
+}
+
 type actionabilityFixture struct {
 	t  *testing.T
 	db *pgxpool.Pool
@@ -438,5 +491,18 @@ func (f actionabilityFixture) critical(task string, rev int, part string) int64 
 		INSERT INTO critical_request (letter_id, task_id, plan_rev, part, baseline, change_text, page_sha256)
 		VALUES ($1, $2, $3, $4, 'baseline', 'change', $5)
 	`, letter, task, rev, part, strings.Repeat("a", 64))
+	return letter
+}
+
+func (f actionabilityFixture) question(task string, rev int, external string) int64 {
+	f.t.Helper()
+	var letter int64
+	f.queryRow(`
+		INSERT INTO message (account, thread_key, external_id) VALUES ('local', 'question', $1)
+		RETURNING id
+	`, external).Scan(&letter)
+	f.exec("INSERT INTO letter (id, sender, title, body, private) VALUES ($1, 'worker', 'Question', 'Clarify?', false)", letter)
+	f.exec("INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)", letter, task)
+	f.exec("INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, $2, ARRAY['Yes', 'No'])", letter, rev)
 	return letter
 }

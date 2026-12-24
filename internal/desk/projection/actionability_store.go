@@ -2,10 +2,12 @@ package projection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/riskpath"
 )
 
@@ -51,11 +53,19 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	if err != nil {
 		return TaskActionabilityPage{}, fmt.Errorf("query task actionability: %w", err)
 	}
-	defer rows.Close()
-
-	tasks, err := projectActionabilityRows(rows, opts)
+	factsList, err := collectActionabilityFacts(rows, opts)
+	rows.Close()
 	if err != nil {
 		return TaskActionabilityPage{}, err
+	}
+	openQuestions, err := loadOpenQuestionTasks(ctx, db, factsList)
+	if err != nil {
+		return TaskActionabilityPage{}, err
+	}
+	tasks := make([]TaskActionability, 0, len(factsList))
+	for i := range factsList {
+		factsList[i].OpenQuestion = openQuestions[factsList[i].TaskID]
+		tasks = append(tasks, ComputeTaskActionability(factsList[i], opts.Viewer))
 	}
 	page := TaskActionabilityPage{
 		Tasks:  make([]TaskActionability, 0, min(opts.Limit, len(tasks))),
@@ -80,14 +90,14 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	return page, nil
 }
 
-func projectActionabilityRows(rows pgx.Rows, opts ActionabilityListOptions) ([]TaskActionability, error) {
-	var tasks []TaskActionability
+func collectActionabilityFacts(rows pgx.Rows, opts ActionabilityListOptions) ([]TaskActionabilityFacts, error) {
+	var list []TaskActionabilityFacts
 	var facts TaskActionabilityFacts
 	prefixes := make(map[string]string)
 	allPartsMerged := true
 	appendTask := func() {
 		facts.MergeVerified = facts.MergeVerified && allPartsMerged
-		tasks = append(tasks, ComputeTaskActionability(facts, opts.Viewer))
+		list = append(list, facts)
 	}
 	for rows.Next() {
 		task, part, repo, err := scanActionabilityRow(rows, opts.Viewer)
@@ -119,7 +129,51 @@ func projectActionabilityRows(rows pgx.Rows, opts ActionabilityListOptions) ([]T
 	if facts.TaskID != "" {
 		appendTask()
 	}
-	return tasks, nil
+	return list, nil
+}
+
+func loadOpenQuestionTasks(ctx context.Context, db ActionabilityQuerier, factsList []TaskActionabilityFacts) (map[string]bool, error) {
+	if len(factsList) == 0 {
+		return nil, nil
+	}
+	dbtx, ok := db.(dbgen.DBTX)
+	if !ok {
+		return nil, nil
+	}
+	numbers := make(map[int32]bool, len(factsList))
+	for _, f := range factsList {
+		if f.Lifecycle == "" || f.Lifecycle == LifecycleOpen {
+			numbers[f.Number] = true
+		}
+	}
+	if len(numbers) == 0 {
+		return nil, nil
+	}
+	q := dbgen.New(dbtx)
+	openRows, err := q.DayListQuestionPriorities(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("list open question priorities: %w", err)
+	}
+	if len(openRows) == 0 {
+		return nil, nil
+	}
+	openTasks := make(map[string]bool)
+	for _, row := range openRows {
+		if !numbers[row.Number] {
+			continue
+		}
+		qCtx, err := q.AutonomyGetQuestionContext(ctx, row.LetterID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load question context %d: %w", row.LetterID, err)
+		}
+		if qCtx.Answer == "" && qCtx.PlanRev == qCtx.CurrentPlanRev {
+			openTasks[qCtx.TaskID] = true
+		}
+	}
+	return openTasks, nil
 }
 
 func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, PartActionabilityFacts, string, error) {
@@ -141,6 +195,7 @@ func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, 
 
 	task.Planner = resolveActionabilityOwner(ownerID, ownerKind, OwnerHuman)
 	task.PlanReviewer = resolveActionabilityReviewer(planReviewerID, planReviewerKind, viewer, sharedReviewer)
+	task.QuestionOwner = resolveActionabilityQuestionOwner(task.PlanReviewer, ownerID, ownerKind, viewer, sharedReviewer)
 	part.Executor = task.Planner
 	if part.ActiveRun {
 		part.Executor = resolveActionabilityOwner(holderID, holderKind, OwnerAgent)
@@ -159,6 +214,19 @@ func resolveActionabilityReviewer(id, kind, viewer string, sharedReviewer bool) 
 		return ActionabilityOwner{Kind: OwnerHuman}
 	}
 	return resolveActionabilityOwner(id, kind, OwnerHuman)
+}
+
+func resolveActionabilityQuestionOwner(planReviewer ActionabilityOwner, ownerID, ownerKind, viewer string, sharedReviewer bool) ActionabilityOwner {
+	if planReviewer.Kind != "" && planReviewer.Kind != OwnerNone {
+		return planReviewer
+	}
+	if ownerID != "" && ownerKind != "agent" && ownerKind != "connector" && ownerKind != "disabled" {
+		return resolveActionabilityReviewer(ownerID, ownerKind, viewer, sharedReviewer)
+	}
+	if sharedReviewer {
+		return ActionabilityOwner{Kind: OwnerHuman, ID: viewer}
+	}
+	return ActionabilityOwner{Kind: OwnerHuman}
 }
 
 func resolveActionabilityOwner(id, kind string, fallback ActionabilityOwnerKind) ActionabilityOwner {

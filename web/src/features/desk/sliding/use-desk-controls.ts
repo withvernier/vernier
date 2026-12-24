@@ -6,6 +6,7 @@ import { isProposal } from "@/features/task-timeline/timeline";
 import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 import type { StreamEntity } from "@/lib/stream-items";
 import { partitionAndSortStreamEntities } from "../stream-sheet-filters";
+import type { ActionabilityByKey } from "../use-stream-actionability";
 import type { SlidingDeskProps } from "./desk-props";
 import { canUseStandardDecisionFooter } from "./desk-task-footer";
 import type { DeskDraftsState } from "./use-desk-drafts";
@@ -106,7 +107,9 @@ type DeskControlOptions = Pick<
 > & Pick<DeskPointerState, "unfoldSheet"> & Pick<
   DeskThreadState,
      | "focusedSheet" | "focusedEntity" | "openComposerFor" | "requestApprove"
->;
+> & {
+  actionabilityByKey?: ActionabilityByKey;
+};
 
 type DeskShortcutOptions = Pick<
   DeskControlOptions,
@@ -203,7 +206,7 @@ export function useDeskKeyboardShortcuts({
 
 export function useDeskControls(options: DeskControlOptions) {
   const {
-    entities, overlayMode, onDecide, onReplyInbox, onReplyTask, onCloseTask, onBulkCloseTasks,
+    entities, actionabilityByKey, overlayMode, onDecide, onReplyInbox, onReplyTask, onCloseTask, onBulkCloseTasks,
     setComposerSheetId, remarksByCode, setRemarksByCode, returnTargetCode, setReturnTargetCode,
     returnReason, setReturnReason, closeTargetCode, setCloseTargetCode, closeReason, setCloseReason,
   } = options;
@@ -221,14 +224,19 @@ export function useDeskControls(options: DeskControlOptions) {
   );
 
   const streamStats = React.useMemo(() => {
-    const groups = partitionAndSortStreamEntities(entities, entities, true);
+    const groups = partitionAndSortStreamEntities(
+      entities,
+      entities,
+      true,
+      actionabilityByKey,
+    );
     return {
       waiting: groups.waiting.length,
       external: groups.external.length,
       active: groups.inWork.length + groups.maintenance.length,
       archived: groups.restArchive.length,
     };
-  }, [entities]);
+  }, [entities, actionabilityByKey]);
 
   const returningRef = React.useRef(false);
   const handleReturnSubmit = async (e: React.FormEvent) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { t } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import {
   StreamEntityRow,
@@ -217,5 +218,98 @@ describe("VRN-585: StreamEntityRow active agent work indicators", () => {
     expect(archiveHtml).not.toContain("animate-ping");
     expect(archiveHtml).not.toContain("data-live-worker-bar");
     expect(archiveHtml).not.toContain('data-live-worker="true"');
+  });
+});
+
+describe("VRN-1175: StreamEntityRow waiting question badge", () => {
+  it("omits false Answer badge for L1 waiting task without an open question", () => {
+    const noQuestion = makeEntity({
+      level: "L1",
+      kind: "work",
+      state: "needs_plan",
+      isPending: false,
+    });
+
+    const html = renderRow(noQuestion, "waiting");
+    expect(html).not.toContain(t("stream.statusAnswer"));
+    expect(html).not.toContain(t("stream.statusPlan"));
+  });
+
+  it("omits Answer badge when question letters are already answered or obsolete", () => {
+    const resolvedQuestions = makeEntity({
+      level: "L1",
+      kind: "work",
+      state: "in_progress",
+      isPending: false,
+      letters: [
+        {
+          id: 1,
+          parent: null,
+          sender: "Агент",
+          title: "Уточнение",
+          body: "Какой вариант выбрать?",
+          createdAt: "2026-12-25T00:00:00Z",
+          timeLabel: "1м",
+          status: "answered",
+          options: ["A", "B"],
+          answer: "A",
+        },
+        {
+          id: 2,
+          parent: null,
+          sender: "Агент",
+          title: "Старый вопрос",
+          body: "Устаревший",
+          createdAt: "2026-12-25T00:01:00Z",
+          timeLabel: "1м",
+          status: "open",
+          obsolete: true,
+          options: ["C", "D"],
+        },
+      ],
+    });
+
+    const html = renderRow(resolvedQuestions, "waiting");
+    expect(html).not.toContain(t("stream.statusAnswer"));
+  });
+
+  it("renders Answer badge when waiting task has an open question", () => {
+    const questionKind = makeEntity({
+      level: "L1",
+      kind: "question",
+      isPending: true,
+    });
+    expect(renderRow(questionKind, "waiting")).toContain(t("stream.statusAnswer"));
+
+    const liveOptions = makeEntity({
+      level: "L2",
+      kind: "review",
+      isPending: true,
+      liveRef: { options: ["Да", "Нет"] },
+    });
+    expect(renderRow(liveOptions, "waiting")).toContain(t("stream.statusAnswer"));
+
+    const openLetterQuestion = makeEntity({
+      level: "L2",
+      kind: "work",
+      isPending: false,
+      letters: [
+        {
+          id: 3,
+          parent: null,
+          sender: "Агент",
+          title: "Уточнение",
+          body: "Нужен ответ",
+          createdAt: "2026-12-25T00:02:00Z",
+          timeLabel: "1м",
+          status: "open",
+          options: ["Да", "Нет"],
+          answer: null,
+        },
+      ],
+    });
+    expect(renderRow(openLetterQuestion, "waiting")).toContain(
+      t("stream.statusAnswer"),
+    );
   });
 });
