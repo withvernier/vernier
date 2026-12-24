@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	stdhtml "html"
-	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -241,8 +240,8 @@ func isSQLIdentStop(b byte) bool {
 	return b == ' ' || b == '\t' || b == '(' || b == ';' || b == ',' || b == '.'
 }
 
-func extractHTML(stem, raw string) (*ExtractedDoc, error) {
-	doc, err := parseRAGHTML(normalizeText(raw))
+func extractHTML(stem string, data []byte) (*ExtractedDoc, error) {
+	doc, err := parseRAGHTML(data)
 	if err != nil {
 		return nil, err
 	}
@@ -343,11 +342,12 @@ func resolveHTMLURLs(node *html.Node, baseURL *url.URL) {
 }
 
 // Preserve the local extractor's handling of self-closing raw-text tags and
-// literal CDATA. x/net/html decodes character references in CDATA text tokens.
-func parseRAGHTML(raw string) (*html.Node, error) {
-	if strings.Contains(raw, "/>") || strings.Contains(raw, "<![CDATA[") {
-		var fixed strings.Builder
-		tokens := html.NewTokenizer(strings.NewReader(raw))
+// literal CDATA. x/net/html normalizes newlines and decodes character references.
+func parseRAGHTML(data []byte) (*html.Node, error) {
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	if bytes.Contains(data, []byte("/>")) || bytes.Contains(data, []byte("<![CDATA[")) {
+		var fixed bytes.Buffer
+		tokens := html.NewTokenizer(bytes.NewReader(data))
 		tokens.AllowCDATA(true)
 		for {
 			token := tokens.Next()
@@ -357,9 +357,6 @@ func parseRAGHTML(raw string) (*html.Node, error) {
 			}
 			fixed.Write(chunk)
 			if token == html.ErrorToken {
-				if err := tokens.Err(); err != io.EOF {
-					return nil, err
-				}
 				break
 			}
 			if token == html.SelfClosingTagToken {
@@ -371,9 +368,9 @@ func parseRAGHTML(raw string) (*html.Node, error) {
 				}
 			}
 		}
-		raw = fixed.String()
+		data = fixed.Bytes()
 	}
-	return html.Parse(strings.NewReader(raw))
+	return html.Parse(bytes.NewReader(data))
 }
 
 func collapseSpaces(s string) string {
