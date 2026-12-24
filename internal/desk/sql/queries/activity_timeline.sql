@@ -78,11 +78,20 @@ LIMIT 50;
 
 -- name: ActivityListPendingReviews :many
 SELECT r.id,
-       COALESCE(i.number, 0)::integer AS task_number,
+       COALESCE(item.number, 0)::integer AS task_number,
        COALESCE(r.part, '')::text AS part,
        rr.requested_at
 FROM inbox r
 JOIN review_request rr ON rr.id = r.id
-JOIN item i ON i.task_id = r.task_id
+JOIN item ON item.task_id = r.task_id
+JOIN task i ON i.id = r.task_id
+WHERE i.closed_status IS NULL
 ORDER BY rr.requested_at DESC, r.id DESC
 LIMIT 50;
+
+-- name: ActivityCountPendingReviews :one
+SELECT count(*)
+FROM inbox r
+JOIN item ON item.task_id = r.task_id
+JOIN task i ON i.id = r.task_id
+WHERE i.closed_status IS NULL;

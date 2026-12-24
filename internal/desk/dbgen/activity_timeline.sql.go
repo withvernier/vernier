@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+const activityCountPendingReviews = `-- name: ActivityCountPendingReviews :one
+SELECT count(*)
+FROM inbox r
+JOIN item ON item.task_id = r.task_id
+JOIN task i ON i.id = r.task_id
+WHERE i.closed_status IS NULL
+`
+
+func (q *Queries) ActivityCountPendingReviews(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, activityCountPendingReviews)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const activityListDispatches = `-- name: ActivityListDispatches :many
 SELECT d.id,
        d.task_key,
@@ -135,12 +150,14 @@ func (q *Queries) ActivityListFailedDispatches(ctx context.Context, arg Activity
 
 const activityListPendingReviews = `-- name: ActivityListPendingReviews :many
 SELECT r.id,
-       COALESCE(i.number, 0)::integer AS task_number,
+       COALESCE(item.number, 0)::integer AS task_number,
        COALESCE(r.part, '')::text AS part,
        rr.requested_at
 FROM inbox r
 JOIN review_request rr ON rr.id = r.id
-JOIN item i ON i.task_id = r.task_id
+JOIN item ON item.task_id = r.task_id
+JOIN task i ON i.id = r.task_id
+WHERE i.closed_status IS NULL
 ORDER BY rr.requested_at DESC, r.id DESC
 LIMIT 50
 `

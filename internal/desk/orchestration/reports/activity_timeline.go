@@ -492,8 +492,12 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 	if err != nil {
 		return friction, err
 	}
+	pendingCount, err := q.ActivityCountPendingReviews(ctx)
+	if err != nil {
+		return friction, err
+	}
+	friction.PendingReviews = int(pendingCount)
 	for _, p := range pending {
-		friction.PendingReviews++
 		friction.Items = append(friction.Items, ActivityFrictionItem{
 			Kind:    "pending_review",
 			Task:    FormatActivityTaskKey(taskPrefix, p.TaskNumber),
