@@ -3,8 +3,10 @@ import type { RAGAuthority, RAGReadResponse, RAGSearchHit } from "@/api/desk/rag
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
+import { VernierURIBadge } from "@/components/ui/vernier-uri-badge";
 import { t } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { parseVernierUri, type ResourceRef, VernierUriError } from "@/lib/vernier-uri";
 
 export const RAG_AUTHORITY_META: Record<
   RAGAuthority,
@@ -29,6 +31,20 @@ function isMarkdownRAGPreview(uri: string, content: string): boolean {
   return /^#{1,6}\s|^```/m.test(content);
 }
 
+export function ragResourceFromUri(uri: string): ResourceRef | undefined {
+  if (!/^vernier:\/\//i.test(uri)) return undefined;
+
+  try {
+    const { authority, kind, object_id, project } = parseVernierUri(uri);
+    if (kind === "knowledge_document" && authority.kind === "instance" && project?.startsWith("id/")) {
+      return { kind, object_id, instance_id: authority.value, project_id: project.slice(3) };
+    }
+  } catch (error) {
+    if (!(error instanceof VernierUriError)) throw error;
+  }
+  return undefined;
+}
+
 export interface RAGSearchHitCardProps {
   hit: RAGSearchHit;
   copiedUri: string | null;
@@ -49,6 +65,9 @@ export function RAGSearchHitCard({
   onOpenDoc,
 }: RAGSearchHitCardProps) {
   const auth = RAG_AUTHORITY_META[hit.authority] ?? RAG_AUTHORITY_META[4];
+  const resource = ragResourceFromUri(hit.uri);
+  // The Desk document sheet takes legacy RAG queries. The badge opens v3 resources.
+  const openLegacyDoc = resource ? undefined : onOpenDoc;
   const isExpanded = preview?.uri === hit.uri;
   const isLoading = loadingUri === hit.uri;
   const isCopied = copiedUri === hit.uri;
@@ -59,11 +78,11 @@ export function RAGSearchHitCard({
     <div data-rag-hit={hit.uri} className="space-y-1.5 rounded-xl border border-border bg-surface p-3 coss-panel">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          {onOpenDoc ? (
+          {openLegacyDoc ? (
             <button
               type="button"
               data-rag-open-title={hit.uri}
-              onClick={() => onOpenDoc(hit.uri)}
+              onClick={() => openLegacyDoc(hit.uri)}
               className="block max-w-full cursor-pointer text-left text-[13px] font-medium leading-snug text-foreground hover:underline"
             >
               {hit.title}
@@ -84,18 +103,24 @@ export function RAGSearchHitCard({
       </div>
       {hit.snippet && <p className="line-clamp-3 text-[12px] leading-relaxed text-muted-foreground">{hit.snippet}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground/80">{hit.uri}</span>
+        {resource ? (
+          <VernierURIBadge resource={resource} />
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground/80">{hit.uri}</span>
+        )}
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="xs" data-rag-copy-uri={hit.uri} onClick={() => onCopyUri(hit.uri)}>
-            {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
-            {isCopied ? t("common.copied") : t("rag.copyUri")}
-          </Button>
+          {!resource && (
+            <Button variant="ghost" size="xs" data-rag-copy-uri={hit.uri} onClick={() => onCopyUri(hit.uri)}>
+              {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
+              {isCopied ? t("common.copied") : t("rag.copyUri")}
+            </Button>
+          )}
           <Button variant="outline" size="xs" data-rag-read-uri={hit.uri} disabled={isLoading} onClick={() => onToggleRead(hit.uri)}>
             <FileText className="size-3" />
             {isLoading ? t("rag.loadingShort") : isExpanded ? t("common.hide") : t("rag.sectionBtn")}
           </Button>
-          {onOpenDoc && (
-            <Button variant="outline" size="xs" data-rag-open-uri={hit.uri} onClick={() => onOpenDoc(hit.uri)}>
+          {openLegacyDoc && (
+            <Button variant="outline" size="xs" data-rag-open-uri={hit.uri} onClick={() => openLegacyDoc(hit.uri)}>
               <BookOpen className="size-3" />
               {t("common.open")}
             </Button>
