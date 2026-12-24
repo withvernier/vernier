@@ -23,13 +23,16 @@ import (
 	"sync"
 	"time"
 
+	"codeberg.org/readeck/go-readability/v2"
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 	"golang.org/x/net/idna"
 )
 
 const (
-	ingestPageBytes  = 2 << 20
-	ingestTotalBytes = 32 << 20
+	ingestPageBytes   = 2 << 20
+	ingestTotalBytes  = 32 << 20
+	webExtractVersion = 1
 )
 
 // WebIngestOptions specifies the destination and crawl limits. Zero limits use
@@ -47,15 +50,16 @@ type WebManifest struct {
 }
 
 type WebPage struct {
-	File         string   `json:"file"`
-	Title        string   `json:"title"`
-	SourceURL    string   `json:"source_url"`
-	FetchedAt    string   `json:"fetched_at"`
-	ETag         string   `json:"etag,omitempty"`
-	LastModified string   `json:"last_modified,omitempty"`
-	SHA256       string   `json:"sha256"`
-	MarkdownHash string   `json:"markdown_sha256"`
-	Links        []string `json:"links,omitempty"`
+	File              string   `json:"file"`
+	Title             string   `json:"title"`
+	SourceURL         string   `json:"source_url"`
+	FetchedAt         string   `json:"fetched_at"`
+	ETag              string   `json:"etag,omitempty"`
+	LastModified      string   `json:"last_modified,omitempty"`
+	SHA256            string   `json:"sha256"`
+	MarkdownHash      string   `json:"markdown_sha256"`
+	Links             []string `json:"links,omitempty"`
+	ExtractionVersion int      `json:"extraction_version,omitempty"`
 }
 
 var webIngestLocks [32]sync.Mutex
@@ -261,7 +265,7 @@ func (c *webCrawl) collect(ctx context.Context, u *url.URL) (bool, error) {
 	key := u.String()
 	old := c.manifest.Pages[key]
 	name := ingestHash([]byte(key)) + ".md"
-	if old.File != name {
+	if old.File != name || old.ExtractionVersion != webExtractVersion {
 		old = WebPage{}
 	} else if data, err := os.ReadFile(filepath.Join(c.dir, name)); err != nil || ingestHash(data) != old.MarkdownHash {
 		old = WebPage{}
@@ -280,6 +284,7 @@ func (c *webCrawl) collect(ctx context.Context, u *url.URL) (bool, error) {
 				return false, errors.New("rag: empty web document")
 			}
 			page.File, page.SHA256, page.Title, page.Links = name, digest, title, links
+			page.ExtractionVersion = webExtractVersion
 			page.SourceURL = resp.Request.URL.String()
 			page.FetchedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			doc := []byte(ingestMarkdown(body, "source_url", resp.Request.URL.String(), "title", title, "fetched_at", page.FetchedAt))
@@ -438,129 +443,87 @@ func ingestHTML(data []byte, fallback string, base *url.URL, inScope func(*url.U
 	if err != nil {
 		return fallback, "", nil
 	}
-	title, heading := "", ""
-	var body strings.Builder
-	var links []string
-	seen := make(map[string]bool)
-	var visit func(*html.Node)
-	visit = func(n *html.Node) {
-		if n.Type == html.TextNode {
-			body.WriteString(ingestHTMLSpace.ReplaceAllString(ingestHTMLEscape.Replace(n.Data), " "))
-			return
-		}
-		switch n.Data {
-		case "title":
-			title = collapseSpaces(ingestNodeText(n))
-			return
-		case "pre":
-			code := ingestNodeText(n)
-			longest := 2
-			for _, run := range ingestBackticks.FindAllString(code, -1) {
-				longest = max(longest, len(run))
+	links := ingestHTMLLinks(root, base, inScope, maxLinks)
+	pruneIngestHTML(root)
+	title := ingestHTMLTitle(root)
+	// Short reference pages may fail the article heuristic but still contain
+	// useful headings, links, code, or tables.
+	if readability.CheckDocument(root) {
+		article, err := readability.FromDocument(root, base)
+		if err == nil && article.Node != nil {
+			if md, err := renderRAGHTML(webHTMLConverter, article.Node, base); err == nil && md != "" {
+				return cmp.Or(title, article.Title(), fallback), md, links
 			}
-			fence := strings.Repeat("`", longest+1)
-			fmt.Fprintf(&body, "\n\n%s\n%s\n%s\n\n", fence, strings.Trim(code, "\n"), fence)
-			return
-		case "table":
-			ingestTable(&body, n)
-			return
-		}
-		if level := htmlHeadingLevel(n.Data); level > 0 {
-			text := collapseSpaces(ingestNodeText(n))
-			if level == 1 && heading == "" {
-				heading = text
-			}
-			fmt.Fprintf(&body, "\n\n%s %s\n\n", strings.Repeat("#", level), ingestHTMLEscape.Replace(text))
-			return
-		}
-		block := isHTMLBlockTag(n.Data)
-		if block {
-			body.WriteString("\n\n")
-		}
-		if n.Data == "li" {
-			body.WriteString("- ")
-		}
-		for child := n.FirstChild; child != nil; child = child.NextSibling {
-			visit(child)
-		}
-		if block {
-			body.WriteString("\n\n")
 		}
 	}
-	// Collect links before rendering so links in headings and tables are included.
+	md, err := renderRAGHTML(webHTMLConverter, root, base)
+	if err != nil {
+		return cmp.Or(title, fallback), "", links
+	}
+	return cmp.Or(title, fallback), md, links
+}
+
+func ingestHTMLLinks(root *html.Node, base *url.URL, inScope func(*url.URL) bool, maxLinks int) []string {
+	if base == nil || inScope == nil || maxLinks <= 0 {
+		return nil
+	}
+	var links []string
+	seen := make(map[string]bool)
 	for n := range root.Descendants() {
-		if base == nil || len(links) >= maxLinks {
-			break
-		}
-		if n.DataAtom.String() != "a" {
+		if n.DataAtom != atom.A {
 			continue
 		}
 		for _, attr := range n.Attr {
-			if attr.Key == "href" {
-				if u := ingestURL(base, attr.Val); inScope(u) && !seen[u.String()] {
-					seen[u.String()] = true
-					links = append(links, u.String())
+			if attr.Key != "href" {
+				continue
+			}
+			if u := ingestURL(base, attr.Val); u != nil && inScope(u) && !seen[u.String()] {
+				seen[u.String()] = true
+				links = append(links, u.String())
+				if len(links) == maxLinks {
+					return links
 				}
 			}
+			break
 		}
 	}
-	pruneIngestHTML(root)
-	visit(root)
-	return cmp.Or(title, heading, fallback), strings.TrimSpace(body.String()), links
+	return links
 }
 
-var (
-	ingestHTMLSpace  = regexp.MustCompile(`[\t\r\n\f ]+`)
-	ingestHTMLEscape = strings.NewReplacer("<", "&lt;", ">", "&gt;")
-	ingestBackticks  = regexp.MustCompile("`+")
-)
+func ingestHTMLTitle(root *html.Node) string {
+	var heading string
+	for n := range root.Descendants() {
+		if n.DataAtom != atom.Title && (n.DataAtom != atom.H1 || heading != "") {
+			continue
+		}
+		var text strings.Builder
+		for child := range n.Descendants() {
+			if child.Type == html.TextNode {
+				text.WriteString(child.Data)
+			}
+		}
+		title := collapseSpaces(text.String())
+		if n.DataAtom == atom.Title && title != "" {
+			return title
+		}
+		if n.DataAtom == atom.H1 {
+			heading = title
+		}
+	}
+	return heading
+}
 
 func pruneIngestHTML(n *html.Node) {
 	for child := n.FirstChild; child != nil; {
 		next := child.NextSibling
-		switch child.DataAtom.String() {
-		case "nav", "header", "footer", "aside", "script", "style", "noscript", "template":
+		switch child.DataAtom {
+		case atom.Nav, atom.Header, atom.Footer, atom.Aside, atom.Script, atom.Style, atom.Noscript, atom.Template:
 			n.RemoveChild(child)
 		default:
 			pruneIngestHTML(child)
 		}
 		child = next
 	}
-}
-
-func ingestNodeText(n *html.Node) string {
-	var out strings.Builder
-	for node := range n.Descendants() {
-		if node.Type == html.TextNode {
-			out.WriteString(node.Data)
-		}
-	}
-	return out.String()
-}
-
-func ingestTable(out *strings.Builder, table *html.Node) {
-	out.WriteString("\n\n")
-	first := true
-	for tr := range table.Descendants() {
-		if tr.DataAtom.String() != "tr" {
-			continue
-		}
-		var row []string
-		for cell := tr.FirstChild; cell != nil; cell = cell.NextSibling {
-			if tag := cell.DataAtom.String(); tag == "td" || tag == "th" {
-				row = append(row, sanitizeTableCell(ingestHTMLEscape.Replace(collapseSpaces(ingestNodeText(cell)))))
-			}
-		}
-		if len(row) == 0 {
-			continue
-		}
-		out.WriteString("| " + strings.Join(row, " | ") + " |\n")
-		if first {
-			out.WriteString("|" + strings.Repeat(" --- |", len(row)) + "\n")
-			first = false
-		}
-	}
-	out.WriteByte('\n')
 }
 
 func ingestLimit(value, fallback, ceiling int) int {
