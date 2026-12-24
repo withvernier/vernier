@@ -5,7 +5,7 @@ import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { getLocaleMetadata, type Locale, useLocale, useT } from "@/lib/i18n";
 import type {
   ControlLevel, CoordinatorAutonomyStatus, CoordinatorAutonomyUpdateRequest,
 } from "./autonomy-api";
@@ -47,6 +47,57 @@ export interface ChatSettingsDrawerProps {
   onResumeDispatch?: (id: number, req?: ResumeRequest) => Promise<unknown> | void;
   onOpenTask?: (taskCode: string) => void;
   onClose: () => void;
+}
+
+export interface CoordinatorLanguagePolicy {
+  document_language: Locale | null;
+  communication_language: Locale | null;
+}
+
+const LANGUAGE_LABELS: Record<Locale, [communication: string, document: string, repositoryDefault: string]> = {
+  en: ["Communication language", "Documentation language", "Repository convention"],
+  ru: ["Язык ответов", "Язык документации", "По правилам репозитория"],
+  "zh-CN": ["沟通语言", "文档语言", "遵循仓库惯例"],
+  ja: ["コミュニケーション言語", "ドキュメントの言語", "リポジトリの規約に従う"],
+  de: ["Kommunikationssprache", "Dokumentationssprache", "Konvention des Repositorys"],
+  es: ["Idioma de comunicación", "Idioma de la documentación", "Convención del repositorio"],
+  fr: ["Langue de communication", "Langue de la documentation", "Convention du dépôt"],
+  ko: ["소통 언어", "문서 언어", "저장소 규칙 따름"],
+  "pt-BR": ["Idioma de comunicação", "Idioma da documentação", "Convenção do repositório"],
+};
+
+export function SettingsLanguagesSection({
+  policy,
+  loading = false,
+  unavailable = false,
+}: {
+  policy?: CoordinatorLanguagePolicy;
+  loading?: boolean;
+  unavailable?: boolean;
+}) {
+  const [locale] = useLocale();
+  const tr = useT();
+  const [communicationLabel, documentLabel, repositoryDefault] = LANGUAGE_LABELS[locale];
+  const communication = policy?.communication_language;
+  const document = policy?.document_language;
+  const pendingValue = loading ? tr("common.loading") : unavailable ? tr("common.unknown") : null;
+
+  return (
+    <dl className="space-y-2 px-5 py-3 text-[11.5px]" data-coordinator-language-policy="true">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <dt>{communicationLabel} <span className="text-muted-foreground">({communication ? ".vernier/policy.yaml" : "UI"})</span></dt>
+        <dd className="font-medium" data-language="communication">
+          {pendingValue ?? getLocaleMetadata(communication ?? locale).nativeName}
+        </dd>
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <dt>{documentLabel} <span className="text-muted-foreground">(.vernier/policy.yaml)</span></dt>
+        <dd className="font-medium" data-language="document">
+          {pendingValue ?? (document ? getLocaleMetadata(document).nativeName : repositoryDefault)}
+        </dd>
+      </div>
+    </dl>
+  );
 }
 
 export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
