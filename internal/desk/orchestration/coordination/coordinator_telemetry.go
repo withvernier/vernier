@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,8 +25,10 @@ type dispatchTelemetry struct {
 	skillSHA        string
 	startedAt       time.Time
 	acc             *coordinator.UsageAccumulator
+	turns           *coordinator.ObservedTurnCounter
 	flush           dispatchTelemetryFlush
 	episode         *coordinator.EpisodeRecorder
+	episodeOnce     sync.Once
 	finalEpisode    *coordinator.EpisodeTrace
 	retrospective   dispatchEpisodeRetrospective
 	mu              sync.Mutex
@@ -86,6 +87,7 @@ func (s *DeskCoordinatorSupervisor) attachDispatchTelemetry(d CoordinatorDispatc
 		skillSHA:     CurrentSkillSHA(),
 		startedAt:    time.Now().UTC(),
 		acc:          newDispatchUsageAccumulator(profile, firstNonEmptyString(d.ProfileID, profile.Binary)),
+		turns:        coordinator.NewObservedTurnCounter(profile),
 		episode:      newDispatchEpisodeRecorder(profile, d.WorktreePath),
 	}
 	reg.entries[d.ID] = dt
@@ -155,6 +157,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 	if ad != nil {
 		if ad.telemetry != nil {
 			s.observeDispatchUsage(ad, ev)
+			ad.telemetry.turns.Observe(ev)
 			ad.observeEpisodeEvent(ev)
 		}
 		if ledger := ad.currentLedger(); ledger != nil {
@@ -190,8 +193,11 @@ func (s *DeskCoordinatorSupervisor) recordDispatchSkillSHA(ctx context.Context, 
 }
 
 func (s *DeskCoordinatorSupervisor) FinalizeDispatchTelemetry(ad *ActiveDispatch, res coordinator.RunResult, status, errMsg string) {
-	if ad != nil {
-		ad.finalizeEpisodeBestEffort(context.Background())
+	if ad != nil && ad.telemetry != nil {
+		// A retry may run after the worktree has been removed.
+		ad.telemetry.episodeOnce.Do(func() {
+			ad.finalizeEpisodeBestEffort(context.Background())
+		})
 	}
 	if s == nil || s.app == nil || s.app.DB == nil || ad == nil {
 		return
@@ -220,7 +226,7 @@ func (s *DeskCoordinatorSupervisor) FinalizeDispatchTelemetry(ad *ActiveDispatch
 	mergedLedger := mergeRunLedgerSnapshots(dt.snapshotPriorLedgers(), curLedger)
 	autoCompactions := int(dt.autoCompactions.Load())
 	rotAborted := dt.rotAborted.Load()
-	ledgerJSON := ad.withEpisodeRetrospective(marshalRunLedgerJSON(mergedLedger, autoCompactions, rotAborted))
+	ledgerJSON := ad.marshalWorkerRunLedgerJSON(mergedLedger, autoCompactions, rotAborted, dt.turns.Snapshot())
 	telStatus := classifyDispatchTelemetryStatus(snap, status, ad.stopRequested.Load())
 
 	ctx, cancel := context.WithTimeout(context.Background(), coordDBOpTimeout)
@@ -426,109 +432,6 @@ func classifyDispatchTelemetryStatus(snap coordinator.UsageSnapshot, status stri
 		return "complete"
 	}
 	return "partial"
-}
-
-func mergeRunLedgerSnapshots(priors []coordinator.RunLedgerSnapshot, cur coordinator.RunLedgerSnapshot) coordinator.RunLedgerSnapshot {
-	if len(priors) == 0 {
-		return cur
-	}
-	all := make([]coordinator.RunLedgerSnapshot, 0, len(priors)+1)
-	all = append(all, priors...)
-	if cur.SchemaVersion > 0 || cur.ToolCallsTotal > 0 || cur.Coverage != "" {
-		all = append(all, cur)
-	}
-	if len(all) == 0 {
-		return cur
-	}
-	out := coordinator.RunLedgerSnapshot{
-		SchemaVersion: coordinator.RunLedgerSchemaVersion,
-		Coverage:      coordinator.LedgerCoverageNone,
-	}
-	var blindSum int
-	hasBlind := false
-	reasons := make(map[string]int)
-	sev := map[string]int{coordinator.RotLevelNone: 0, coordinator.RotLevelWarn: 1, coordinator.RotLevelCompact: 2, coordinator.RotLevelAbort: 3}
-	for _, s := range all {
-		if s.Coverage == coordinator.LedgerCoverageFull || (out.Coverage == coordinator.LedgerCoverageNone && s.Coverage != "") {
-			out.Coverage = s.Coverage
-		}
-		out.ToolCallsTotal += s.ToolCallsTotal
-		out.ToolErrorsTotal += s.ToolErrorsTotal
-		out.FilesRead = max(out.FilesRead, s.FilesRead)
-		out.FilesWritten = max(out.FilesWritten, s.FilesWritten)
-		out.WriteOps += s.WriteOps
-		if s.BlindEdits != nil {
-			hasBlind = true
-			blindSum += *s.BlindEdits
-		}
-		out.DeniedActions += s.DeniedActions
-		for k, v := range s.DenyReasons {
-			reasons[k] += v
-		}
-		out.TestRuns += s.TestRuns
-		out.TestRunsPassed += s.TestRunsPassed
-		out.TestRunsFailed += s.TestRunsFailed
-		out.EditFailLoops += s.EditFailLoops
-		out.EditsAfterLastTest = s.EditsAfterLastTest
-		out.MaxSameFileEdits = max(out.MaxSameFileEdits, s.MaxSameFileEdits)
-		if sev[s.Rot.Level] >= sev[out.Rot.Level] && s.Rot.Level != "" {
-			out.Rot = s.Rot
-		}
-		if s.Rot.IdenticalLoops > out.Rot.IdenticalLoops {
-			out.Rot.IdenticalLoops = s.Rot.IdenticalLoops
-		}
-		if s.Rot.StepInputTokens > out.Rot.StepInputTokens {
-			out.Rot.StepInputTokens = s.Rot.StepInputTokens
-		}
-		if s.Rot.ContextWindowPct > out.Rot.ContextWindowPct {
-			out.Rot.ContextWindowPct = s.Rot.ContextWindowPct
-		}
-	}
-	if hasBlind {
-		out.BlindEdits = &blindSum
-	}
-	if len(reasons) > 0 {
-		out.DenyReasons = maps.Clone(reasons)
-	}
-	return out
-}
-
-func marshalRunLedgerJSON(snap coordinator.RunLedgerSnapshot, autoCompactions int, rotAborted bool) json.RawMessage {
-	if snap.SchemaVersion == 0 && snap.Coverage == "" && snap.ToolCallsTotal == 0 && autoCompactions == 0 && !rotAborted && snap.Rot.Level == "" {
-		return json.RawMessage(`{}`)
-	}
-	raw, err := snap.MarshalCompactJSON()
-	if err != nil || len(raw) == 0 {
-		return json.RawMessage(`{}`)
-	}
-	if autoCompactions <= 0 && !rotAborted {
-		return json.RawMessage(raw)
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return json.RawMessage(raw)
-	}
-	if autoCompactions > 0 {
-		obj["auto_compactions"] = autoCompactions
-	}
-	if rotAborted {
-		obj["rot_aborted"] = true
-		obj["rot_aborts"] = 1
-	}
-	enriched, err := json.Marshal(obj)
-	if err != nil {
-		return json.RawMessage(raw)
-	}
-	if len(enriched) > coordinator.MaxRunLedgerBytes {
-		delete(obj, "deny_reasons")
-		if rotObj, ok := obj["rot"].(map[string]any); ok {
-			delete(rotObj, "advice")
-		}
-		if trimmed, tErr := json.Marshal(obj); tErr == nil && len(trimmed) <= coordinator.MaxRunLedgerBytes {
-			return json.RawMessage(trimmed)
-		}
-	}
-	return json.RawMessage(enriched)
 }
 
 func classifyDispatchFailureCode(errMsg string, exitCode int) string {
