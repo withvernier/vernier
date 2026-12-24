@@ -7,6 +7,7 @@ import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { SignalsSection } from "./signals-section";
 import type { StreamRowVariant } from "./stream-entity-row";
 import type { StreamGroups } from "./stream-sheet-filters";
 
@@ -302,6 +303,53 @@ function StreamSimpleSection({
   );
 }
 
+function StreamExternalSection({
+  isLive,
+  items,
+  scrollRef,
+  renderRow,
+}: {
+  isLive: boolean;
+  items: StreamEntity[];
+  scrollRef?: React.RefObject<HTMLElement | null>;
+  renderRow: RenderStreamRow;
+}) {
+  const t = useT();
+  const label = t("stream.sectionExternal");
+  if (!isLive) {
+    return (
+      <StreamSimpleSection
+        label={label}
+        items={items}
+        variant="external"
+        scrollRef={scrollRef}
+        renderRow={renderRow}
+        sectionClass="overflow-hidden rounded-2xl border border-border/85 bg-surface shadow-[0_1px_3px_oklch(0_0_0/4%)]"
+        headerClass="flex items-center justify-between border-b border-border-subtle/80 bg-surface-subtle/45 px-3.5 py-2"
+        titleClass="text-[11px] font-semibold tracking-tight text-muted-foreground"
+        countClass="font-mono text-[10.5px] text-muted-foreground/80"
+        dividerClass="border-border-subtle/75"
+      />
+    );
+  }
+  return (
+    <DisclosureSection title={label} defaultOpen={false} unmountOnCollapse>
+      {items.length > 0 && (
+        <StreamSectionRows
+          items={items}
+          variant="external"
+          dividerClass="border-border-subtle/75"
+          scrollRef={scrollRef}
+          renderRow={renderRow}
+        />
+      )}
+      <div className="px-3.5 py-3 [&>section>h2]:sr-only">
+        <SignalsSection />
+      </div>
+    </DisclosureSection>
+  );
+}
+
 function StreamArchiveSection({
   restArchive,
   isArchiveExpanded,
@@ -344,6 +392,7 @@ function StreamArchiveSection({
 
 export interface StreamSectionsBodyProps {
   isQuietDay: boolean;
+  isLive?: boolean;
   loadError?: boolean;
   targetBranch?: string;
   totalEntities: number;
@@ -367,6 +416,7 @@ export interface StreamSectionsBodyProps {
 
 export function StreamSectionsBody({
   isQuietDay,
+  isLive = false,
   loadError = false,
   targetBranch,
   totalEntities,
@@ -409,17 +459,11 @@ export function StreamSectionsBody({
         renderRow={renderRow}
         onOpenEntity={onOpenEntity}
       />
-      <StreamSimpleSection
-        label={t("stream.sectionExternal")}
+      <StreamExternalSection
+        isLive={isLive}
         items={groups.external}
-        variant="external"
         scrollRef={scrollRef}
         renderRow={renderRow}
-        sectionClass="overflow-hidden rounded-2xl border border-border/85 bg-surface shadow-[0_1px_3px_oklch(0_0_0/4%)]"
-        headerClass="flex items-center justify-between border-b border-border-subtle/80 bg-surface-subtle/45 px-3.5 py-2"
-        titleClass="text-[11px] font-semibold tracking-tight text-muted-foreground"
-        countClass="font-mono text-[10.5px] text-muted-foreground/80"
-        dividerClass="border-border-subtle/75"
       />
       <StreamInWorkSection
         items={groups.inWork}
