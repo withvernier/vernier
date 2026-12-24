@@ -288,7 +288,20 @@ export interface RawPart {
   diff_comments?: RawDiffComment[] | null;
 }
 
+export interface RawIntentDriftAdvisory {
+  code: string;
+  task_id: string;
+  part: string;
+  plan_rev: number;
+  score: number;
+  affected_tasks: number;
+  sample_tasks: number;
+  message: string;
+  suggestion?: string;
+}
+
 export interface RawTask {
+  intent_drift_advisories?: RawIntentDriftAdvisory[] | null;
   merge_check_warnings?: PlanPreflightWarning[];
   id: string;
   number: number;
@@ -301,6 +314,7 @@ export interface RawTask {
   closed_status?: string | null;
   closed_reason?: string | null;
   verdict?: string | null;
+  plan?: number | null;
   request?: number | null;
   branch?: string;
   repo?: string;

@@ -1,6 +1,7 @@
 import {
   AlertTriangle, OctagonX, PlayCircle, RefreshCw, RotateCcw,
 } from "lucide-react";
+import { useMemo } from "react";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import {
   type ModeRequest, normalizeCoordinatorMode, normalizeDispatches, normalizeRunners,
   normalizeWaiting, type ResumeRequest, type RunnersConfig,
 } from "./types";
+import { useWaveIntentAdvisories, WaveIntentAdvisories } from "./wave-intent-advisories";
 
 export type ChatSettingsSection = "settings" | "runners" | "journal";
 const SWITCHABLE_MODES: readonly CoordinatorMode[] = ["paused", "suggest", "armed"];
@@ -146,8 +148,13 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
     onChangeChiefProfile, onChangeIntakeProfile, onDryRun,
     onRefreshPlan, onOpenTask,
   } = props;
-  const grouped = groupDispatches(normalizeDispatches(status));
-  const waiting = normalizeWaiting(status);
+  const pending = useMemo(() => groupDispatches(normalizeDispatches(status)).pending, [status]);
+  const waiting = useMemo(() => normalizeWaiting(status).slice(0, 5), [status]);
+  const intentDrift = useWaveIntentAdvisories(pending, waiting, enabled);
+
+  async function refreshPlan() {
+    if (await onRefreshPlan?.() !== null) intentDrift.refresh();
+  }
 
   return (
     <div data-chat-settings-panel="runners" className="divide-y divide-border-subtle">
@@ -155,30 +162,38 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11.5px] font-semibold text-foreground">{tr("coordinator.chatSettingsWavePreviewTitle")}</span>
           {onRefreshPlan && (
-            <Button type="button" variant="outline" size="xs" disabled={!enabled || Boolean(busyAction)} onClick={() => void onRefreshPlan()} className="h-6 px-2 text-[10.5px]">
+            <Button type="button" variant="outline" size="xs" disabled={!enabled || Boolean(busyAction)} onClick={() => void refreshPlan()} className="h-6 px-2 text-[10.5px]">
               <RefreshCw className={cn("size-3", busyAction === "refresh" && "animate-spin")} />
               <span>{tr("coordinator.dockRefreshWave")}</span>
             </Button>
           )}
         </div>
-        {grouped.pending.length === 0 && waiting.length === 0 ? (
+        {pending.length === 0 && waiting.length === 0 ? (
           <p className="text-[11.5px] text-muted-foreground">{tr("coordinator.chatSettingsWavePreviewEmpty")}</p>
         ) : (
           <div className="space-y-1.5 text-[11px]">
-            {grouped.pending.map((d) => (
-              <div key={d.id} className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-2.5 py-1">
-                <button type="button" onClick={() => onOpenTask?.(d.task_key)} className="truncate font-mono text-[11px] font-medium text-foreground hover:underline cursor-pointer">
-                  {d.task_key} {d.part_key}
-                </button>
-                <Badge variant="info" mono className="h-4 px-1.5 py-0 text-[10px]">{d.profile_id || defaultProfile || "auto"}</Badge>
+            {pending.map((d) => (
+              <div key={d.id} className="space-y-0.5 rounded-lg border border-border-subtle px-2.5 py-1">
+                <div className="flex items-center justify-between gap-2">
+                  <button type="button" onClick={() => onOpenTask?.(d.task_key)} className="truncate font-mono text-[11px] font-medium text-foreground hover:underline cursor-pointer">
+                    {d.task_key} {d.part_key}
+                  </button>
+                  <Badge variant="info" mono className="h-4 px-1.5 py-0 text-[10px]">{d.profile_id || defaultProfile || "auto"}</Badge>
+                </div>
+                <WaveIntentAdvisories advisories={intentDrift.forPart({
+                  taskKey: d.task_key, taskId: d.task_id, part: d.part_key, plan: d.plan_version,
+                })} />
               </div>
             ))}
-            {waiting.slice(0, 5).map((w) => (
-              <div key={`${w.task}:${w.part}`} className="flex items-center justify-between gap-2 text-muted-foreground">
-                <button type="button" onClick={() => onOpenTask?.(w.task)} className="font-mono text-[10.5px] hover:text-foreground hover:underline cursor-pointer">
-                  {w.task} {w.part}
-                </button>
-                <span className="truncate text-[10.5px]">{w.reasons?.[0]?.message || w.reasons?.[0]?.code || ""}</span>
+            {waiting.map((w) => (
+              <div key={`${w.task}:${w.part}`} className="space-y-0.5 text-muted-foreground">
+                <div className="flex items-center justify-between gap-2">
+                  <button type="button" onClick={() => onOpenTask?.(w.task)} className="font-mono text-[10.5px] hover:text-foreground hover:underline cursor-pointer">
+                    {w.task} {w.part}
+                  </button>
+                  <span className="truncate text-[10.5px]">{w.reasons?.[0]?.message || w.reasons?.[0]?.code || ""}</span>
+                </div>
+                <WaveIntentAdvisories advisories={intentDrift.forPart({ taskKey: w.task, part: w.part, plan: w.plan })} />
               </div>
             ))}
           </div>
