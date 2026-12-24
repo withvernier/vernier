@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vernier/internal/desk/dbgen"
 )
 
 var (
@@ -32,14 +35,11 @@ func (s *MCPExternalStore) EnsureChannel(ctx context.Context, scope PublishedRes
 	if strings.TrimSpace(scope.ProjectID) == "" || strings.TrimSpace(scope.AudienceID) == "" {
 		return "", errors.New("publication channel: project_id and audience_id are required")
 	}
-	var id string
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO mcp_publication_channel (project_id, audience_id, connection_id)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (project_id, audience_id, connection_id)
-		DO UPDATE SET connection_id = EXCLUDED.connection_id
-		RETURNING id
-	`, scope.ProjectID, scope.AudienceID, scope.ConnectionID).Scan(&id)
+	id, err := dbgen.New(s.pool).EnsureMCPPublicationChannel(ctx, dbgen.EnsureMCPPublicationChannelParams{
+		ProjectID:    scope.ProjectID,
+		AudienceID:   scope.AudienceID,
+		ConnectionID: scope.ConnectionID,
+	})
 	if err != nil {
 		return "", fmt.Errorf("ensure publication channel: %w", err)
 	}
@@ -54,9 +54,8 @@ func (s *MCPExternalStore) Publish(ctx context.Context, channelID string, input 
 		return PublishedResult{}, err
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var project, audience string
-		err := tx.QueryRow(ctx, `SELECT project_id, audience_id FROM mcp_publication_channel WHERE id = $1`,
-			channelID).Scan(&project, &audience)
+		q := dbgen.New(tx)
+		scope, err := q.GetMCPPublicationChannelScope(ctx, channelID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPublicationChannelNotFound
 		}
@@ -65,13 +64,13 @@ func (s *MCPExternalStore) Publish(ctx context.Context, channelID string, input 
 		}
 		// Feeds can span connections. Serialize writers within the audience so
 		// a higher sequence cannot become visible ahead of a lower one.
-		if _, err := tx.Exec(ctx, `
-			SELECT pg_advisory_xact_lock(hashtextextended(
-				jsonb_build_array('vernier.mcp.publication', $1::text, $2::text)::text, 0))
-		`, project, audience); err != nil {
+		if err := q.LockMCPPublicationAudience(ctx, dbgen.LockMCPPublicationAudienceParams{
+			ProjectID:  scope.ProjectID,
+			AudienceID: scope.AudienceID,
+		}); err != nil {
 			return err
 		}
-		return appendPublishedRevision(ctx, tx, project, audience, channelID, result)
+		return appendPublishedRevision(ctx, tx, scope.ProjectID, scope.AudienceID, channelID, result)
 	})
 	if err != nil {
 		return PublishedResult{}, fmt.Errorf("publish result: %w", err)
@@ -80,53 +79,39 @@ func (s *MCPExternalStore) Publish(ctx context.Context, channelID string, input 
 }
 
 func appendPublishedRevision(ctx context.Context, tx pgx.Tx, project, audience, channelID string, result PublishedResult) error {
-	var owner string
-	var latest int64
-	err := tx.QueryRow(ctx, `
-		SELECT r.channel_id, r.revision
-		FROM mcp_publication_channel c
-		JOIN published_result_revision r ON r.channel_id = c.id
-		WHERE c.project_id = $1 AND c.audience_id = $2 AND r.result_ref = $3
-		ORDER BY r.revision DESC
-		LIMIT 1
-	`, project, audience, result.ResultRef).Scan(&owner, &latest)
+	q := dbgen.New(tx)
+	latest, err := q.GetLatestMCPPublishedRevision(ctx, dbgen.GetLatestMCPPublishedRevisionParams{
+		ProjectID:  project,
+		AudienceID: audience,
+		ResultRef:  result.ResultRef,
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if owner != "" && owner != channelID {
+	if latest.ChannelID != "" && latest.ChannelID != channelID {
 		return ErrPublishedRevisionConflict
 	}
-	if result.Revision <= latest {
-		var identical bool
-		err := tx.QueryRow(ctx, `
-			SELECT projection = $4::jsonb FROM published_result_revision
-			WHERE channel_id = $1 AND result_ref = $2 AND revision = $3
-		`, channelID, result.ResultRef, result.Revision, result).Scan(&identical)
+	projection, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	if result.Revision <= latest.Revision {
+		identical, err := q.IsMCPPublishedProjectionIdentical(ctx, dbgen.IsMCPPublishedProjectionIdenticalParams{
+			Projection: projection,
+			ChannelID:  channelID,
+			ResultRef:  result.ResultRef,
+			Revision:   result.Revision,
+		})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !identical) {
 			return ErrPublishedRevisionConflict
 		}
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO published_result_revision (channel_id, projection) VALUES ($1, $2)`,
-		channelID, result)
-	return err
+	return q.InsertMCPPublishedResultRevision(ctx, dbgen.InsertMCPPublishedResultRevisionParams{
+		ChannelID:  channelID,
+		Projection: projection,
+	})
 }
-
-// Signal ingress closes basis links atomically with the ledger update. A
-// withdrawal at the head also hides older anchors while River is still
-// propagating intervening replacements.
-const publicationBasisState = `
-	CROSS JOIN LATERAL (
-		SELECT max(b.stale_at) FILTER (WHERE b.status = 'stale_input') AS stale_at,
-		       COALESCE(bool_or(head.op = 'withdraw'), false) AS withdrawn
-		FROM signal_basis_link b
-		JOIN external_signal_revision head
-		  ON (head.project_id, head.connection_id, head.item) = (b.project_id, b.connection_id, b.item)
-		 AND head.valid_to IS NULL
-		WHERE b.project_id = $1 AND b.dependent_kind = 'published_result_revision'
-		  AND b.dependent_id = %s.sequence::text
-	) %s
-`
 
 // GetResult resolves a current result by reference or connection-scoped external key.
 func (s *MCPExternalStore) GetResult(ctx context.Context, policy ExternalConsumerPolicy, query PublishedResultQuery, now time.Time) (ResultLookupResponse, error) {
@@ -151,44 +136,33 @@ func (s *MCPExternalStore) getResult(ctx context.Context, policy ExternalConsume
 	if query.ResultRef == "" && query.ExternalKey == "" {
 		return NeutralUnavailableResultResponse(), nil
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT c.connection_id, selected.projection,
-		       CASE WHEN selected.sequence = latest.sequence THEN basis.stale_at END
-		FROM mcp_publication_channel c
-		JOIN published_result_revision latest ON latest.channel_id = c.id
-		JOIN published_result_revision selected ON selected.channel_id = c.id
-			AND selected.result_ref = latest.result_ref
-			AND selected.revision = COALESCE(NULLIF($7::bigint, 0), latest.revision)
-	`+fmt.Sprintf(publicationBasisState, "latest", "basis")+fmt.Sprintf(publicationBasisState, "selected", "selected_basis")+`
-		WHERE c.project_id = $1 AND c.audience_id = $2
-			AND (($3 = '' AND $5 = '') OR c.connection_id = $3)
-			AND ($4 = '' OR latest.result_ref = $4)
-			AND ($5 = '' OR latest.external_key = $5)
-			AND ($6 = '' OR c.id = $6)
-			AND NOT latest.withdrawn AND NOT basis.withdrawn AND NOT selected_basis.withdrawn
-			AND (NOT $8::boolean OR latest.acceptance_origin = 'human_direct')
-			AND NOT EXISTS (
-				SELECT 1 FROM published_result_revision newer
-				WHERE newer.channel_id = latest.channel_id AND newer.result_ref = latest.result_ref
-					AND newer.revision > latest.revision
-			)
-		LIMIT 2
-	`, policy.ProjectID, policy.AudienceID, policy.ConnectionID, query.ResultRef, query.ExternalKey,
-		channelID, revision, policy.RequireHumanAcceptance)
-	if err != nil {
-		return NeutralUnavailableResultResponse(), fmt.Errorf("read published result: %w", err)
-	}
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PublishedResultRecord, error) {
-		record := PublishedResultRecord{Scope: PublishedResultScope{ProjectID: policy.ProjectID, AudienceID: policy.AudienceID}}
-		var staleAt *time.Time
-		err := row.Scan(&record.Scope.ConnectionID, &record.Result, &staleAt)
-		if staleAt != nil {
-			record.Result = record.Result.ApplyStaleInput(*staleAt)
-		}
-		return record, err
+	rows, err := dbgen.New(s.pool).GetMCPPublishedResults(ctx, dbgen.GetMCPPublishedResultsParams{
+		Revision:               revision,
+		ProjectID:              policy.ProjectID,
+		AudienceID:             policy.AudienceID,
+		ConnectionID:           policy.ConnectionID,
+		ExternalKey:            query.ExternalKey,
+		ResultRef:              query.ResultRef,
+		ChannelID:              channelID,
+		RequireHumanAcceptance: policy.RequireHumanAcceptance,
 	})
 	if err != nil {
 		return NeutralUnavailableResultResponse(), fmt.Errorf("read published result: %w", err)
+	}
+	records := make([]PublishedResultRecord, 0, len(rows))
+	for _, row := range rows {
+		record := PublishedResultRecord{Scope: PublishedResultScope{
+			ProjectID:    policy.ProjectID,
+			AudienceID:   policy.AudienceID,
+			ConnectionID: row.ConnectionID,
+		}}
+		if err := json.Unmarshal(row.Projection, &record.Result); err != nil {
+			return NeutralUnavailableResultResponse(), fmt.Errorf("read published result: %w", err)
+		}
+		if row.StaleAt != nil {
+			record.Result = record.Result.ApplyStaleInput(*row.StaleAt)
+		}
+		records = append(records, record)
 	}
 	// A connection can reuse an external key. Ambiguous active matches require a reference.
 	if len(records) != 1 {
@@ -229,12 +203,12 @@ func (s *MCPExternalStore) ListChanges(ctx context.Context, policy ExternalConsu
 	// Continuations retain their starting watermark even as new revisions commit.
 	head := current.Seq
 	if current.SnapshotAfter == "" {
-		err := s.pool.QueryRow(ctx, `
-			SELECT COALESCE(max(r.sequence), 0)
-			FROM mcp_publication_channel c
-			JOIN published_result_revision r ON r.channel_id = c.id
-			WHERE c.project_id = $1 AND c.audience_id = $2 AND ($3 = '' OR c.connection_id = $3)
-		`, policy.ProjectID, policy.AudienceID, policy.ConnectionID).Scan(&head)
+		var err error
+		head, err = dbgen.New(s.pool).GetMCPChangesHeadSequence(ctx, dbgen.GetMCPChangesHeadSequenceParams{
+			ProjectID:    policy.ProjectID,
+			AudienceID:   policy.AudienceID,
+			ConnectionID: policy.ConnectionID,
+		})
 		if err != nil {
 			return ChangeFeedPage{}, fmt.Errorf("read change feed watermark: %w", err)
 		}
@@ -251,63 +225,52 @@ func (s *MCPExternalStore) ListChanges(ctx context.Context, policy ExternalConsu
 }
 
 func (s *MCPExternalStore) readChangesPage(ctx context.Context, policy ExternalConsumerPolicy, snapshot bool, current changeFeedCursor, head int64, limit int, now time.Time) (ChangeFeedPage, changeFeedCursor, error) {
-	const fromChannel = `
-		FROM mcp_publication_channel c
-		JOIN published_result_revision r ON r.channel_id = c.id
-	`
-	const inScope = `
-		WHERE c.project_id = $1 AND c.audience_id = $2 AND ($3 = '' OR c.connection_id = $3)
-			AND r.sequence <= $4
-	`
-	basisState := fmt.Sprintf(publicationBasisState, "r", "basis")
-	query := `
-		SELECT r.sequence, r.withdrawn, r.projection, basis.stale_at
-	` + fromChannel + basisState + inScope + `
-			AND r.sequence > $5 AND (NOT $6::boolean OR r.acceptance_origin = 'human_direct')
-			AND NOT basis.withdrawn
-		ORDER BY r.sequence
-		LIMIT $7
-	`
+	q := dbgen.New(s.pool)
 	mode := "delta"
-	var after any = current.Seq
+	var events []changeFeedEvent
 	if snapshot {
-		mode, after = "snapshot", current.SnapshotAfter
-		query = `
-			SELECT r.sequence, r.withdrawn, r.projection, basis.stale_at
-			FROM (
-				SELECT DISTINCT ON (r.result_ref COLLATE "C")
-					r.result_ref, r.sequence, r.withdrawn, r.acceptance_origin, r.projection
-		` + fromChannel + inScope + `
-					AND r.result_ref COLLATE "C" > $5
-				ORDER BY r.result_ref COLLATE "C", r.sequence DESC
-			) r
-		` + basisState + `
-			WHERE NOT r.withdrawn AND NOT basis.withdrawn
-				AND (NOT $6::boolean OR r.acceptance_origin = 'human_direct')
-			ORDER BY r.result_ref COLLATE "C"
-			LIMIT $7
-		`
-	}
-	rows, err := s.pool.Query(ctx, query, policy.ProjectID, policy.AudienceID, policy.ConnectionID,
-		head, after, policy.RequireHumanAcceptance, limit+1)
-	if err != nil {
-		return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
-	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (changeFeedEvent, error) {
-		var ev changeFeedEvent
-		var withdrawn bool
-		var staleAt *time.Time
-		err := row.Scan(&ev.seq, &withdrawn, &ev.result, &staleAt)
-		ev.op = ChangeOpUpsert
-		if withdrawn {
-			ev.op = ChangeOpWithdraw
-		} else if staleAt != nil {
-			ev.result = ev.result.ApplyStaleInput(*staleAt)
+		mode = "snapshot"
+		rows, err := q.ListMCPChangesSnapshot(ctx, dbgen.ListMCPChangesSnapshotParams{
+			ProjectID:              policy.ProjectID,
+			AudienceID:             policy.AudienceID,
+			ConnectionID:           policy.ConnectionID,
+			HeadSequence:           head,
+			AfterResultRef:         current.SnapshotAfter,
+			RequireHumanAcceptance: policy.RequireHumanAcceptance,
+			PageLimit:              int32(limit + 1),
+		})
+		if err != nil {
+			return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
 		}
-		return ev, err
-	})
-	if err != nil {
-		return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
+		events = make([]changeFeedEvent, 0, len(rows))
+		for _, row := range rows {
+			ev, err := decodeChangeFeedEvent(row.Sequence, row.Withdrawn, row.Projection, row.StaleAt)
+			if err != nil {
+				return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
+			}
+			events = append(events, ev)
+		}
+	} else {
+		rows, err := q.ListMCPChangesDelta(ctx, dbgen.ListMCPChangesDeltaParams{
+			ProjectID:              policy.ProjectID,
+			AudienceID:             policy.AudienceID,
+			ConnectionID:           policy.ConnectionID,
+			HeadSequence:           head,
+			AfterSequence:          current.Seq,
+			RequireHumanAcceptance: policy.RequireHumanAcceptance,
+			PageLimit:              int32(limit + 1),
+		})
+		if err != nil {
+			return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
+		}
+		events = make([]changeFeedEvent, 0, len(rows))
+		for _, row := range rows {
+			ev, err := decodeChangeFeedEvent(row.Sequence, row.Withdrawn, row.Projection, row.StaleAt)
+			if err != nil {
+				return ChangeFeedPage{}, changeFeedCursor{}, fmt.Errorf("read change feed: %w", err)
+			}
+			events = append(events, ev)
+		}
 	}
 	next := changeFeedCursor{Seq: head}
 	hasMore := len(events) > limit
@@ -329,22 +292,38 @@ func (s *MCPExternalStore) readChangesPage(ctx context.Context, policy ExternalC
 	return ChangeFeedPage{Mode: mode, Entries: entries, HasMore: hasMore}, next, nil
 }
 
+func decodeChangeFeedEvent(seq int64, withdrawn bool, projection json.RawMessage, staleAt *time.Time) (changeFeedEvent, error) {
+	ev := changeFeedEvent{seq: seq, op: ChangeOpUpsert}
+	if err := json.Unmarshal(projection, &ev.result); err != nil {
+		return changeFeedEvent{}, err
+	}
+	if withdrawn {
+		ev.op = ChangeOpWithdraw
+	} else if staleAt != nil {
+		ev.result = ev.result.ApplyStaleInput(*staleAt)
+	}
+	return ev, nil
+}
+
 func (s *MCPExternalStore) readConsumerCursor(ctx context.Context, consumerID, rawToken, fingerprint string) (changeFeedCursor, string, error) {
 	token, err := uuid.Parse(rawToken)
 	if err != nil {
 		return changeFeedCursor{}, "invalid_cursor", nil
 	}
-	var cursor changeFeedCursor
-	err = s.pool.QueryRow(ctx, `
-		SELECT permission_fingerprint, sequence, snapshot_after
-		FROM mcp_consumer_cursor
-		WHERE token = $1 AND consumer_id = $2 AND expires_at > now()
-	`, token.String(), consumerID).Scan(&cursor.PermHash, &cursor.Seq, &cursor.SnapshotAfter)
+	row, err := dbgen.New(s.pool).GetMCPConsumerCursor(ctx, dbgen.GetMCPConsumerCursorParams{
+		Token:      token.String(),
+		ConsumerID: consumerID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return changeFeedCursor{}, "cursor_expired", nil
 	}
 	if err != nil {
 		return changeFeedCursor{}, "", fmt.Errorf("read consumer cursor: %w", err)
+	}
+	cursor := changeFeedCursor{
+		PermHash:      row.PermissionFingerprint,
+		Seq:           row.Sequence,
+		SnapshotAfter: row.SnapshotAfter,
 	}
 	if cursor.PermHash != fingerprint {
 		return changeFeedCursor{}, "permissions_changed", nil
@@ -353,19 +332,16 @@ func (s *MCPExternalStore) readConsumerCursor(ctx context.Context, consumerID, r
 }
 
 func (s *MCPExternalStore) writeConsumerCursor(ctx context.Context, consumerID, fingerprint string, next changeFeedCursor) (string, error) {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM mcp_consumer_cursor WHERE consumer_id = $1 AND expires_at <= now()`, consumerID); err != nil {
+	q := dbgen.New(s.pool)
+	if err := q.DeleteExpiredMCPConsumerCursors(ctx, consumerID); err != nil {
 		return "", fmt.Errorf("prune expired consumer cursors: %w", err)
 	}
-	var token string
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO mcp_consumer_cursor (consumer_id, permission_fingerprint, sequence, snapshot_after, expires_at)
-		VALUES ($1, $2, $3, $4, now() + interval '7 days')
-		ON CONFLICT (consumer_id, permission_fingerprint, sequence, snapshot_after) DO UPDATE
-		SET expires_at = EXCLUDED.expires_at,
-			token = CASE WHEN mcp_consumer_cursor.expires_at > now()
-				THEN mcp_consumer_cursor.token ELSE EXCLUDED.token END
-		RETURNING token::text
-	`, consumerID, fingerprint, next.Seq, next.SnapshotAfter).Scan(&token)
+	token, err := q.UpsertMCPConsumerCursor(ctx, dbgen.UpsertMCPConsumerCursorParams{
+		ConsumerID:            consumerID,
+		PermissionFingerprint: fingerprint,
+		Sequence:              next.Seq,
+		SnapshotAfter:         next.SnapshotAfter,
+	})
 	if err != nil {
 		return "", fmt.Errorf("write consumer cursor: %w", err)
 	}

@@ -2,6 +2,7 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -103,12 +104,12 @@ func (a *App) serveMCPConsumer(w http.ResponseWriter, r *http.Request, next http
 		return
 	}
 	ctx := r.Context()
-	var matches bool
-	err := a.db.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT FROM mcp_publication_channel
-			WHERE id = $1 AND project_id = $2 AND audience_id = $3 AND connection_id = $4
-		)`, binding.ChannelID, policy.ProjectID, policy.AudienceID, policy.ConnectionID).Scan(&matches)
+	matches, err := dbgen.New(a.db).HasMCPPublicationChannel(ctx, dbgen.HasMCPPublicationChannelParams{
+		ID:           binding.ChannelID,
+		ProjectID:    policy.ProjectID,
+		AudienceID:   policy.AudienceID,
+		ConnectionID: policy.ConnectionID,
+	})
 	if err != nil || !matches {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
@@ -180,16 +181,17 @@ func (a *App) mcpPublicationRevision(ctx context.Context, policy integrations.Ex
 		return 0, err
 	}
 	defer conn.Close(ctx)
-	var result integrations.PublishedResult
-	err = conn.QueryRow(ctx, `
-		SELECT r.projection
-		FROM published_result_revision r JOIN mcp_publication_channel c ON c.id = r.channel_id
-		WHERE c.project_id = $1 AND c.audience_id = $2 AND r.result_ref = $3
-		  AND ($4 = '' OR c.connection_id = $4)
-		ORDER BY r.revision DESC
-		LIMIT 1
-	`, policy.ProjectID, policy.AudienceID, strings.TrimSpace(ref), policy.ConnectionID).Scan(&result)
+	projection, err := dbgen.New(conn).GetLatestMCPPublicationProjection(ctx, dbgen.GetLatestMCPPublicationProjectionParams{
+		ProjectID:    policy.ProjectID,
+		AudienceID:   policy.AudienceID,
+		ResultRef:    strings.TrimSpace(ref),
+		ConnectionID: policy.ConnectionID,
+	})
 	if err != nil {
+		return 0, err
+	}
+	var result integrations.PublishedResult
+	if err := json.Unmarshal(projection, &result); err != nil {
 		return 0, err
 	}
 	if !policy.PermitsResult(result) {
