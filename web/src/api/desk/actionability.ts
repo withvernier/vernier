@@ -25,7 +25,9 @@ const actionSchema = z.union([key, descriptorSchema]);
 const stepSchema = z.looseObject({
   group: groupSchema,
   phase: key,
-  owner: z.looseObject({ kind: key, id: key.nullish() }).nullish(),
+  owner: z
+    .looseObject({ kind: key, id: key.or(z.literal("")).nullish() })
+    .nullish(),
   primary_action: z.union([z.literal(""), actionSchema]).nullish(),
   available_actions: z.array(actionSchema).nullish(),
   reason: z.union([key, z.looseObject({ code: key })]),
@@ -54,7 +56,14 @@ const taskSchema = stepSchema.extend({
 
 const pageSchema = z.object({
   items: z.array(taskSchema),
-  counts: z.object({ mine: count, other: count, past: count, total: count }),
+  counts: z
+    .object({ mine: count, other: count, past: count, total: count.optional() })
+    .transform(({ mine, other, past, total }) => ({
+      mine,
+      other,
+      past,
+      total: total ?? (mine + other + past),
+    })),
   rev: count,
 });
 
