@@ -1,0 +1,331 @@
+package projection
+
+import (
+	"cmp"
+	"slices"
+)
+
+type ActionabilityLifecycle string
+
+const (
+	LifecycleOpen       ActionabilityLifecycle = "open"
+	LifecycleCancelled  ActionabilityLifecycle = "cancelled"
+	LifecycleSuperseded ActionabilityLifecycle = "superseded"
+)
+
+type ActionabilityPhase string
+
+const (
+	PhasePlan    ActionabilityPhase = "plan"
+	PhaseReview  ActionabilityPhase = "review"
+	PhaseRunning ActionabilityPhase = "running"
+	PhaseRework  ActionabilityPhase = "rework"
+	PhaseReady   ActionabilityPhase = "ready"
+	PhaseMerge   ActionabilityPhase = "merge"
+	PhaseBlocked ActionabilityPhase = "blocked"
+	PhaseDone    ActionabilityPhase = "done"
+)
+
+type ActionabilityGroup string
+
+const (
+	GroupMine  ActionabilityGroup = "mine"
+	GroupOther ActionabilityGroup = "other"
+	GroupPast  ActionabilityGroup = "past"
+)
+
+type ActionabilityOwnerKind string
+
+const (
+	OwnerHuman      ActionabilityOwnerKind = "human"
+	OwnerAgent      ActionabilityOwnerKind = "agent"
+	OwnerSystem     ActionabilityOwnerKind = "system"
+	OwnerDependency ActionabilityOwnerKind = "dependency"
+	OwnerNone       ActionabilityOwnerKind = "none"
+)
+
+type ActionabilityOwner struct {
+	Kind ActionabilityOwnerKind `json:"kind"`
+	ID   string                 `json:"id,omitempty"`
+}
+
+type ActionabilityAction string
+
+const (
+	ActionPlan           ActionabilityAction = "plan"
+	ActionReviewPlan     ActionabilityAction = "review_plan"
+	ActionReviewResult   ActionabilityAction = "review_result"
+	ActionReviewCritical ActionabilityAction = "review_critical"
+	ActionReturn         ActionabilityAction = "return"
+	ActionStart          ActionabilityAction = "start"
+	ActionSubmit         ActionabilityAction = "submit"
+	ActionRework         ActionabilityAction = "rework"
+	ActionRenewCritical  ActionabilityAction = "renew_critical"
+	ActionMerge          ActionabilityAction = "merge"
+)
+
+// Actionability describes the next step from the viewer's perspective.
+// PrimaryAction describes the next step for Owner. AvailableActions is the
+// viewer's set of actions at that step, after resolving ownership upstream.
+type Actionability struct {
+	Phase            ActionabilityPhase    `json:"phase"`
+	Group            ActionabilityGroup    `json:"group"`
+	Owner            ActionabilityOwner    `json:"owner"`
+	PrimaryAction    ActionabilityAction   `json:"primary_action,omitempty"`
+	AvailableActions []ActionabilityAction `json:"available_actions,omitempty"`
+	Reason           string                `json:"reason"`
+	DecisionOrigin   string                `json:"decision_origin,omitempty"`
+}
+
+// ActionabilityCompletion keeps acceptance, Git proof, and release evidence independent.
+type ActionabilityCompletion struct {
+	Accepted            bool `json:"accepted"`
+	MergeVerified       bool `json:"merge_verified"`
+	DeploymentConfirmed bool `json:"deployment_confirmed"`
+}
+
+type PartActionability struct {
+	Part string `json:"part"`
+	Actionability
+	Completion ActionabilityCompletion `json:"completion"`
+}
+
+type TaskActionability struct {
+	TaskID      string                 `json:"task_id"`
+	Lifecycle   ActionabilityLifecycle `json:"lifecycle"`
+	PrimaryPart string                 `json:"primary_part,omitempty"`
+	Actionability
+	SecondaryParts []PartActionability     `json:"secondary_parts,omitempty"`
+	Completion     ActionabilityCompletion `json:"completion"`
+}
+
+// PartActionabilityFacts describes the current part_progress row and its
+// matching inbox, critical gate and active run. Review owners must be resolved
+// for the viewer by the caller when an assignment is shared (such as "*").
+type PartActionabilityFacts struct {
+	Part                   string
+	State                  string             // part_progress.state
+	Executor               ActionabilityOwner // Active run holder, or assigned executor before start.
+	Reviewer               ActionabilityOwner
+	CriticalReviewer       ActionabilityOwner
+	MergeOwner             ActionabilityOwner
+	ActiveRun              bool
+	DependencyBlocked      bool
+	CriticalStatus         string // critical_gate.status
+	ChecksDue              bool
+	MergeDue               bool   // This part has outstanding repository proofs.
+	MergeReady             bool   // Whole-task work_progress permits merge.
+	MergeVerified          bool   // Observed Git proof, when applicable.
+	DeploymentConfirmed    bool   // Independent release evidence, when available.
+	DecisionOrigin         string // Origin of the current result decision.
+	CriticalDecisionOrigin string // Origin of the current critical decision.
+}
+
+// TaskActionabilityFacts describes an item and the current work_progress row.
+// Supply only parts and owners from the current plan. An empty lifecycle is
+// the open state used by existing rows with no closed_status.
+type TaskActionabilityFacts struct {
+	TaskID              string
+	Lifecycle           ActionabilityLifecycle
+	State               string // work_progress.state
+	Planner             ActionabilityOwner
+	PlanReviewer        ActionabilityOwner
+	PlanDecisionOrigin  string
+	Parts               []PartActionabilityFacts
+	MergeVerified       bool
+	DeploymentConfirmed bool
+}
+
+// ComputePartActionability projects a part without reading or mutating state.
+func ComputePartActionability(facts PartActionabilityFacts, viewer string) PartActionability {
+	return PartActionability{
+		Part:          facts.Part,
+		Actionability: computePartStep(facts, viewer),
+		Completion: ActionabilityCompletion{
+			Accepted:            facts.State == "accepted",
+			MergeVerified:       facts.MergeVerified,
+			DeploymentConfirmed: facts.DeploymentConfirmed,
+		},
+	}
+}
+
+func computePartStep(facts PartActionabilityFacts, viewer string) Actionability {
+	none := ActionabilityOwner{Kind: OwnerNone}
+	system := ActionabilityOwner{Kind: OwnerSystem}
+	switch facts.State {
+	case "accepted":
+		switch {
+		case facts.ChecksDue:
+			return actionabilityStep(viewer, PhaseBlocked, system, "", "checks_due", facts.DecisionOrigin)
+		case facts.MergeDue && facts.MergeReady:
+			return actionabilityStep(viewer, PhaseMerge, facts.MergeOwner, ActionMerge, "merge_due", facts.DecisionOrigin)
+		case facts.MergeDue:
+			return actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerDependency}, "", "task_not_ready_to_merge", facts.DecisionOrigin)
+		default:
+			return actionabilityStep(viewer, PhaseDone, none, "", "evidence_complete", facts.DecisionOrigin)
+		}
+	case "missing", "returned", "stale", "resubmit", "review":
+	default:
+		return actionabilityStep(viewer, PhaseBlocked, none, "", "unknown_part_state", "")
+	}
+
+	switch facts.CriticalStatus {
+	case "", "approved":
+	case "pending":
+		return actionabilityStep(viewer, PhaseReview, facts.CriticalReviewer, ActionReviewCritical, "critical_review_due", "")
+	case "returned":
+		return actionabilityStep(viewer, PhaseRework, facts.Executor, ActionRenewCritical, "critical_returned", facts.CriticalDecisionOrigin)
+	case "renew":
+		return actionabilityStep(viewer, PhaseBlocked, facts.Executor, ActionRenewCritical, "critical_renewal_due", "")
+	default:
+		return actionabilityStep(viewer, PhaseBlocked, none, "", "critical_unavailable", "")
+	}
+	if facts.State == "review" {
+		return actionabilityStep(viewer, PhaseReview, facts.Reviewer, ActionReviewResult, "result_review_due", "")
+	}
+	if facts.DependencyBlocked {
+		return actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerDependency}, "", "dependency_due", "")
+	}
+	origin := facts.CriticalDecisionOrigin
+	if facts.State == "returned" {
+		origin = facts.DecisionOrigin
+	}
+	if facts.ActiveRun {
+		return actionabilityStep(viewer, PhaseRunning, facts.Executor, ActionSubmit, "active_run", origin)
+	}
+	if facts.State != "missing" {
+		return actionabilityStep(viewer, PhaseRework, facts.Executor, ActionRework, "part_rework_due", origin)
+	}
+	return actionabilityStep(viewer, PhaseReady, facts.Executor, ActionStart, "part_ready", origin)
+}
+
+func actionabilityStep(viewer string, phase ActionabilityPhase, owner ActionabilityOwner, action ActionabilityAction, reason, origin string) Actionability {
+	if owner.Kind == "" {
+		owner = ActionabilityOwner{Kind: OwnerNone}
+	}
+	step := Actionability{
+		Phase: phase, Group: GroupOther, Owner: owner, PrimaryAction: action,
+		Reason: reason, DecisionOrigin: origin,
+	}
+	if phase == PhaseDone {
+		step.Group = GroupPast
+	} else if action != "" && viewer != "" && owner.ID == viewer && (owner.Kind == OwnerHuman || owner.Kind == OwnerAgent) {
+		step.Group = GroupMine
+		step.AvailableActions = []ActionabilityAction{action}
+		switch action {
+		case ActionReviewPlan, ActionReviewResult, ActionReviewCritical:
+			step.AvailableActions = append(step.AvailableActions, ActionReturn)
+		}
+	}
+	return step
+}
+
+// ComputeTaskActionability folds current plan parts into one primary step.
+// Group wins first (mine > other > past). Equal groups follow R1..Rk order.
+func ComputeTaskActionability(facts TaskActionabilityFacts, viewer string) TaskActionability {
+	task := TaskActionability{
+		TaskID:    facts.TaskID,
+		Lifecycle: facts.Lifecycle,
+		Completion: ActionabilityCompletion{
+			MergeVerified:       facts.MergeVerified,
+			DeploymentConfirmed: facts.DeploymentConfirmed,
+		},
+	}
+	if task.Lifecycle == "" {
+		task.Lifecycle = LifecycleOpen
+	}
+	switch facts.State {
+	case "checks_due", "merge_due", "evidence_complete":
+		task.Completion.Accepted = true
+	}
+	none := ActionabilityOwner{Kind: OwnerNone}
+	switch task.Lifecycle {
+	case LifecycleCancelled, LifecycleSuperseded:
+		task.Actionability = actionabilityStep(viewer, PhaseDone, none, "", string(task.Lifecycle), "")
+		return task
+	}
+
+	switch facts.State {
+	case "needs_plan":
+		task.Actionability = actionabilityStep(viewer, PhasePlan, facts.Planner, ActionPlan, "plan_due", "")
+	case "plan_return":
+		task.Actionability = actionabilityStep(viewer, PhaseRework, facts.Planner, ActionPlan, "plan_returned", facts.PlanDecisionOrigin)
+	case "plan_review":
+		task.Actionability = actionabilityStep(viewer, PhaseReview, facts.PlanReviewer, ActionReviewPlan, "plan_review_due", "")
+	case "results_due", "checks_due", "merge_due", "evidence_complete":
+		foldPartActionability(&task, facts, viewer)
+	default:
+		task.Actionability = actionabilityStep(viewer, PhaseBlocked, none, "", "unknown_task_state", "")
+	}
+	return task
+}
+
+func foldPartActionability(task *TaskActionability, facts TaskActionabilityFacts, viewer string) {
+	if len(facts.Parts) == 0 {
+		switch facts.State {
+		case "evidence_complete":
+			task.Actionability = actionabilityStep(viewer, PhaseDone, ActionabilityOwner{Kind: OwnerNone}, "", "evidence_complete", "")
+		case "checks_due":
+			task.Actionability = actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerSystem}, "", "checks_due", "")
+		default:
+			task.Actionability = actionabilityStep(viewer, PhaseBlocked, ActionabilityOwner{Kind: OwnerNone}, "", "part_facts_missing", "")
+		}
+		return
+	}
+
+	parts := make([]PartActionability, 0, len(facts.Parts))
+	for _, part := range facts.Parts {
+		part.MergeReady = facts.State == "merge_due"
+		parts = append(parts, ComputePartActionability(part, viewer))
+	}
+	// Keys are canonical R followed by a positive decimal index.
+	slices.SortFunc(parts, func(a, b PartActionability) int {
+		if len(a.Part) != len(b.Part) {
+			return cmp.Compare(len(a.Part), len(b.Part))
+		}
+		return cmp.Compare(a.Part, b.Part)
+	})
+	primary := 0
+	for i, part := range parts {
+		if groupPriority(part.Group) > groupPriority(parts[primary].Group) {
+			primary = i
+		}
+	}
+	task.PrimaryPart = parts[primary].Part
+	task.Actionability = parts[primary].Actionability
+	task.SecondaryParts = slices.Delete(parts, primary, primary+1)
+}
+
+func groupPriority(group ActionabilityGroup) int {
+	switch group {
+	case GroupMine:
+		return 2
+	case GroupOther:
+		return 1
+	default:
+		return 0
+	}
+}
+
+type ActionabilityCounts struct {
+	Mine  int `json:"mine"`
+	Other int `json:"other"`
+	Past  int `json:"past"`
+}
+
+// SummarizeActionabilityCounts counts each projected task once by its folded
+// group. Pass the entire matching result set before paginating it.
+func SummarizeActionabilityCounts(tasks []TaskActionability) ActionabilityCounts {
+	var counts ActionabilityCounts
+	for _, task := range tasks {
+		switch task.Group {
+		case GroupMine:
+			counts.Mine++
+		case GroupOther:
+			counts.Other++
+		case GroupPast:
+			counts.Past++
+		}
+	}
+	return counts
+}
