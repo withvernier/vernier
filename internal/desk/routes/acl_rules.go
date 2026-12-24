@@ -68,6 +68,10 @@ var (
 		"GET /api/signals":                aclOperatorOnly,
 		"GET /api/signals/{id}/revisions": aclOperatorOnly,
 
+		// Operator-curated shared context.
+		"GET /api/shared-context/brief": aclOperatorOnly,
+		"PUT /api/shared-context/brief": aclOperatorMaintainer,
+
 		"GET /api/tasks/{id}/attention": aclOperatorAgent,
 
 		// Git inspection, plan checks, hook checks, and merge endpoints.
