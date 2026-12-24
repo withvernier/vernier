@@ -268,7 +268,7 @@ func applyReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched g
 	if matched.MergeMode == gitcheck.MergeModeThreeWay {
 		return repo.ApplyVerified(ctx, matched, suite.ID, prep.verified)
 	}
-	if _, err := suite.FastForwardProof(ctx, repo, matched, prep.ffProof); err != nil {
+	if err := checkFastForwardMergeMigrations(ctx, repo, matched, suite, prep.ffProof); err != nil {
 		return err
 	}
 	return repo.Integrate(ctx, matched)
@@ -329,7 +329,7 @@ func (a *Service) prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Rep
 		if err != nil {
 			return empty, false, err
 		}
-		v, err := repo.CheckIntegrationWithTransform(ctx, p, suite.ID, transform, suite.Run(repo))
+		v, err := repo.CheckIntegrationWithTransform(ctx, p, suite.ID, transform, withMergeMigrationGuard(repo, suite.Run(repo)))
 		if err != nil {
 			return empty, false, mergeProblem(err)
 		}
@@ -361,7 +361,7 @@ func (a *Service) prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Rep
 	if err != nil {
 		return empty, false, err
 	}
-	v, err := repo.CheckFastForwardWithTransform(ctx, p, suite.ID, transform, suite.Run(repo))
+	v, err := repo.CheckFastForwardWithTransform(ctx, p, suite.ID, transform, withMergeMigrationGuard(repo, suite.Run(repo)))
 	if err != nil {
 		return empty, false, mergeProblem(err)
 	}
@@ -390,7 +390,7 @@ func (a *Service) prepareDerivedConflictMerge(ctx context.Context, repo gitcheck
 	if err != nil {
 		return empty, problem(err.Error())
 	}
-	proof, err := suite.Run(repo)(ctx, commitSHA)
+	proof, err := withMergeMigrationGuard(repo, suite.Run(repo))(ctx, commitSHA)
 	if err != nil {
 		return empty, mergeProblem(err)
 	}
