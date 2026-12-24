@@ -318,7 +318,6 @@ export function KnowledgeCatalogResults({
           </section>
         );
       })}
-      {showSource && invariants.length > 0 && <KnowledgeSourceBadges source="OpenSpec" trusted />}
       <KnowledgeInvariantsSection
         invariants={invariants}
         isOverlay={isOverlay}

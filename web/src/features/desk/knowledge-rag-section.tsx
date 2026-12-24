@@ -380,7 +380,9 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
   return { query, setQuery, sourceFilter, setSourceFilter, searching, result, preview, loadingUri, copiedUri, runSearch, copyUri, toggleRead };
 }
 
-function RAGSearchSection({ sources, search, onOpenDoc }: { sources: RAGSource[]; search: ReturnType<typeof useRAGSearchState>; onOpenDoc?: (uri: string) => void }) {
+function RAGSearchSection({ sources, search, isOverlay = false, onOpenDoc }: {
+  sources: RAGSource[]; search: ReturnType<typeof useRAGSearchState>; isOverlay?: boolean; onOpenDoc?: (uri: string) => void;
+}) {
   return (
     <section className="space-y-2.5 border-t border-border-subtle pt-3">
       <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">{t("rag.searchHeading")}</div>
@@ -397,13 +399,13 @@ function RAGSearchSection({ sources, search, onOpenDoc }: { sources: RAGSource[]
         )}
         <Button variant="primary" size="xs" type="submit" disabled={search.searching || !search.query.trim()}>{t("common.find")}</Button>
       </form>
-      {search.result && <RAGSearchResults result={search.result} search={search} onOpenDoc={onOpenDoc} />}
+      {search.result && <RAGSearchResults result={search.result} search={search} isOverlay={isOverlay} onOpenDoc={onOpenDoc} />}
     </section>
   );
 }
 
-function RAGSearchResults({ result, search, onOpenDoc }: {
-  result: RAGSearchResponse; search: ReturnType<typeof useRAGSearchState>; onOpenDoc?: (uri: string) => void;
+function RAGSearchResults({ result, search, isOverlay = false, onOpenDoc }: {
+  result: RAGSearchResponse; search: ReturnType<typeof useRAGSearchState>; isOverlay?: boolean; onOpenDoc?: (uri: string) => void;
 }) {
   return (
     <div className="space-y-2">
@@ -413,21 +415,33 @@ function RAGSearchResults({ result, search, onOpenDoc }: {
       </div>
       {result.hits.length === 0 ? (
         <EmptyState size="sm">{t("rag.noSearchHits")}</EmptyState>
-      ) : result.hits.map((hit) => (
-        <RAGSearchHitCard
-          key={hit.uri} hit={hit} copiedUri={search.copiedUri} preview={search.preview}
-          loadingUri={search.loadingUri} onCopyUri={(uri) => void search.copyUri(uri)}
-          onToggleRead={(uri) => void search.toggleRead(uri)}
-          onOpenDoc={onOpenDoc}
-        />
-      ))}
+      ) : (
+        <div className={cn(isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5")}>
+          {result.hits.map((hit) => (
+            <RAGSearchHitCard
+              key={hit.uri} hit={hit} copiedUri={search.copiedUri} preview={search.preview}
+              loadingUri={search.loadingUri} onCopyUri={(uri) => void search.copyUri(uri)}
+              onToggleRead={(uri) => void search.toggleRead(uri)}
+              onOpenDoc={onOpenDoc}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-export function KnowledgeRAGSearchResults({ result, onOpenDoc }: { result: RAGSearchResponse; onOpenDoc?: (uri: string) => void }) {
+export function KnowledgeRAGSearchResults({
+  result,
+  isOverlay = false,
+  onOpenDoc,
+}: {
+  result: RAGSearchResponse;
+  isOverlay?: boolean;
+  onOpenDoc?: (uri: string) => void;
+}) {
   const search = useRAGSearchState();
-  return <RAGSearchResults result={result} search={search} onOpenDoc={onOpenDoc} />;
+  return <RAGSearchResults result={result} search={search} isOverlay={isOverlay} onOpenDoc={onOpenDoc} />;
 }
 
 export function KnowledgeRAGSection({
@@ -527,7 +541,7 @@ export function KnowledgeRAGSection({
                 </div>
               )}
             </section>
-            {showSearch && <RAGSearchSection sources={src.sources} search={search} onOpenDoc={onOpenDoc} />}
+            {showSearch && <RAGSearchSection sources={src.sources} search={search} isOverlay={isOverlay} onOpenDoc={onOpenDoc} />}
           </>
         )}
       </ScrollFade>
