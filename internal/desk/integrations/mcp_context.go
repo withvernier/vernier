@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"vernier/internal/desk/projection"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
 	"vernier/internal/security"
@@ -26,6 +27,8 @@ type MCPTaskSummary struct {
 	Title  string `json:"title"`
 	Kind   string `json:"kind"`
 	State  string `json:"state"`
+
+	actionability *projection.TaskActionability
 }
 
 type MCPSpecSummary struct {
@@ -42,13 +45,14 @@ type mcpArchSummary struct {
 }
 
 type mcpGetContextPackOutput struct {
-	Branch       string           `json:"branch"`
-	SHA          string           `json:"sha"`
-	Architecture *mcpArchSummary  `json:"architecture,omitempty"`
-	Specs        []MCPSpecSummary `json:"specs"`
-	ADRs         []openspec.ADR   `json:"adrs"`
-	Tasks        []MCPTaskSummary `json:"tasks"`
-	CatalogNote  string           `json:"catalog_note,omitempty"`
+	Branch        string                         `json:"branch"`
+	SHA           string                         `json:"sha"`
+	Architecture  *mcpArchSummary                `json:"architecture,omitempty"`
+	Specs         []MCPSpecSummary               `json:"specs"`
+	ADRs          []openspec.ADR                 `json:"adrs"`
+	Tasks         []MCPTaskSummary               `json:"tasks"`
+	Actionability []projection.TaskActionability `json:"actionability"`
+	CatalogNote   string                         `json:"catalog_note,omitempty"`
 }
 
 type mcpSearchContextInput struct {
@@ -83,17 +87,28 @@ func (a MCP[SearchResult]) mcpGetContextPack(ctx context.Context, _ *mcp.CallToo
 	}
 
 	tasksOut := []MCPTaskSummary{}
-	if query == "" || taskFilter != "" {
-		tasksOut, _ = a.ListTasks(ctx, taskFilter)
+	if a.ListTasks != nil && (query == "" || taskFilter != "") {
+		tasks, err := a.ListTasks(ctx, taskFilter)
+		if err != nil {
+			return mcpToolErrorResult("Не удалось прочитать задачи Desk", "storage_error"), mcpGetContextPackOutput{}, nil
+		}
+		tasksOut = append(tasksOut, tasks...)
+	}
+	actionability := []projection.TaskActionability{}
+	for _, task := range tasksOut {
+		if task.actionability != nil {
+			actionability = append(actionability, *task.actionability)
+		}
 	}
 
 	pack := mcpGetContextPackOutput{
-		Branch:       branch,
-		SHA:          sha,
-		Architecture: archOut,
-		Specs:        specsOut,
-		ADRs:         adrsOut,
-		Tasks:        tasksOut,
+		Branch:        branch,
+		SHA:           sha,
+		Architecture:  archOut,
+		Specs:         specsOut,
+		ADRs:          adrsOut,
+		Tasks:         tasksOut,
+		Actionability: actionability,
 	}
 	if libErr != nil {
 		pack.CatalogNote = libErr.Error()
