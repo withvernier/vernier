@@ -8,6 +8,7 @@ package dbgen
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 const frictionGetReportByID = `-- name: FrictionGetReportByID :one
@@ -136,6 +137,60 @@ func (q *Queries) FrictionInsertReport(ctx context.Context, arg FrictionInsertRe
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const frictionListExternalBySource = `-- name: FrictionListExternalBySource :many
+SELECT COALESCE(import_source, '') AS source,
+	count(*) AS episodes,
+	COALESCE(sum((import_trace->>'test_runs_failed')::bigint), 0)::bigint AS test_failures,
+	COALESCE(sum((import_trace->>'total_steps')::bigint - (import_trace->>'test_runs')::bigint), 0)::bigint AS explicit_reverts
+FROM coordinator_journal
+WHERE kind = 'external_episode'
+	AND import_project_id = $1::uuid
+	AND import_observed_at >= $2::timestamptz
+	AND import_observed_at <= $3::timestamptz
+GROUP BY import_source
+ORDER BY import_source
+`
+
+type FrictionListExternalBySourceParams struct {
+	ProjectID string    `json:"project_id"`
+	Since     time.Time `json:"since"`
+	Until     time.Time `json:"until"`
+}
+
+type FrictionListExternalBySourceRow struct {
+	Source          string `json:"source"`
+	Episodes        int64  `json:"episodes"`
+	TestFailures    int64  `json:"test_failures"`
+	ExplicitReverts int64  `json:"explicit_reverts"`
+}
+
+// The imported projection counts completed tests and successful explicit reverts
+// in total_steps. The counters cover observations beyond the retained turning points.
+func (q *Queries) FrictionListExternalBySource(ctx context.Context, arg FrictionListExternalBySourceParams) ([]FrictionListExternalBySourceRow, error) {
+	rows, err := q.db.Query(ctx, frictionListExternalBySource, arg.ProjectID, arg.Since, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FrictionListExternalBySourceRow{}
+	for rows.Next() {
+		var i FrictionListExternalBySourceRow
+		if err := rows.Scan(
+			&i.Source,
+			&i.Episodes,
+			&i.TestFailures,
+			&i.ExplicitReverts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const frictionListOpenForPacket = `-- name: FrictionListOpenForPacket :many
