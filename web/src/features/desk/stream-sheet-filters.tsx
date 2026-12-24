@@ -1,4 +1,5 @@
 import * as React from "react";
+import type { ActionabilityGroup } from "@/api/desk/actionability";
 import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
@@ -7,6 +8,10 @@ import {
   type StreamCollision,
 } from "@/lib/vernier-insights";
 import { StreamHeaderBar, StreamSearchBar } from "./stream-header-bar";
+import {
+  type ActionabilityByKey,
+  lookupEntityActionability,
+} from "./use-stream-actionability";
 
 export type StreamScope = "active" | "pending" | "all";
 export type StreamOriginFilter = "all" | "internal" | "external";
@@ -57,9 +62,44 @@ export function buildActiveCollisionsMap(
   return map;
 }
 
+function isLocallyClosedOrDone(e: StreamEntity): boolean {
+  return (
+    Boolean(e.closedStatus) ||
+    e.state === "evidence_complete" ||
+    e.state === "done" ||
+    e.state === "approved" ||
+    e.state === "dismissed"
+  );
+}
+
+function classifyDemoFallbackGroup(
+  e: StreamEntity,
+  allEntities: StreamEntity[],
+): ActionabilityGroup {
+  if (e.isPending) return "mine";
+  if (isLocallyClosedOrDone(e)) return "past";
+  if (e.kind === "group") {
+    const prog = computeEntityProgress(e, allEntities);
+    if (prog && prog.total > 0 && prog.done >= prog.total) return "past";
+  }
+  return "other";
+}
+
+function resolveStreamEntityGroup(
+  e: StreamEntity,
+  allEntities: StreamEntity[],
+  actionabilityByKey?: ActionabilityByKey,
+): ActionabilityGroup {
+  const projected = lookupEntityActionability(e, actionabilityByKey);
+  if (projected) return projected.group;
+  return classifyDemoFallbackGroup(e, allEntities);
+}
+
 function filterStreamEntities(
   entities: StreamEntity[],
   opts: {
+    allEntities: StreamEntity[];
+    actionabilityByKey?: ActionabilityByKey;
     pendingOnly: boolean;
     originFilter: StreamOriginFilter;
     discrepancyOnly: boolean;
@@ -70,7 +110,13 @@ function filterStreamEntities(
 ): StreamEntity[] {
   const q = opts.query.trim().toLowerCase();
   return entities.filter((e) => {
-    if (opts.pendingOnly && !e.isPending) return false;
+    if (
+      opts.pendingOnly &&
+      resolveStreamEntityGroup(e, opts.allEntities, opts.actionabilityByKey) !==
+        "mine"
+    ) {
+      return false;
+    }
     if (opts.originFilter === "internal" && e.origin !== "internal") return false;
     if (opts.originFilter === "external" && e.origin === "internal") return false;
     if (opts.discrepancyOnly && !e.discrepancy) return false;
@@ -116,6 +162,7 @@ export function partitionAndSortStreamEntities(
   filtered: StreamEntity[],
   allEntities: StreamEntity[],
   showWarmTail: boolean,
+  actionabilityByKey?: ActionabilityByKey,
 ): StreamGroups {
   const waiting: StreamEntity[] = [];
   const external: StreamEntity[] = [];
@@ -125,33 +172,26 @@ export function partitionAndSortStreamEntities(
 
   for (const e of filtered) {
     const isExternal = e.origin === "external_human" || e.origin === "external_ai";
-    const isClosedOrDone =
-      Boolean(e.closedStatus) ||
-      e.state === "evidence_complete" ||
-      e.state === "done" ||
-      e.state === "approved" ||
-      e.state === "dismissed";
+    const projected = lookupEntityActionability(e, actionabilityByKey);
+    const group = projected
+      ? projected.group
+      : classifyDemoFallbackGroup(e, allEntities);
 
-    if (isExternal && !isClosedOrDone) {
+    if (isExternal && !projected && !isLocallyClosedOrDone(e)) {
       external.push(e);
       continue;
     }
-    if (e.isPending) {
+    if (group === "mine") {
       waiting.push(e);
       continue;
     }
-    if (isClosedOrDone) {
+    if (group === "past") {
       arch.push(e);
       continue;
     }
-    if (e.kind === "group") {
-      const prog = computeEntityProgress(e, allEntities);
-      if (prog && prog.total > 0 && prog.done >= prog.total) {
-        arch.push(e);
-        continue;
-      }
-    }
-    if (e.isKnowledgeMaintenance) {
+    if (isExternal) {
+      external.push(e);
+    } else if (e.isKnowledgeMaintenance) {
       maintenance.push(e);
     } else {
       inWork.push(e);
@@ -187,7 +227,11 @@ export function partitionAndSortStreamEntities(
   maintenance.sort((x, y) => y.number - x.number);
   arch.sort(compareArchiveRecency);
 
-  const completedTasks = arch.filter(isRecentCompletedTask);
+  const completedTasks = arch.filter((e) => {
+    const projected = lookupEntityActionability(e, actionabilityByKey);
+    if (projected && projected.lifecycle !== "open") return false;
+    return isRecentCompletedTask(e);
+  });
   const useWarmTail = showWarmTail && completedTasks.length > 0;
   const recentTail = useWarmTail ? completedTasks.slice(0, RECENT_TAIL_SIZE) : [];
   const recentSet = new Set(recentTail);
@@ -262,6 +306,7 @@ export function useStreamQuickLook(
 
 export interface StreamSheetFilterParams {
   entities: StreamEntity[];
+  actionabilityByKey?: ActionabilityByKey;
   scope: StreamScope;
   query: string;
   levels: DecisionLevel[];
@@ -273,8 +318,19 @@ export interface StreamSheetFilterParams {
   onRisksChange: (next: RiskLevel[]) => void;
 }
 
+function countStreamGroups(groups: StreamGroups): number {
+  return (
+    groups.waiting.length +
+    groups.external.length +
+    groups.inWork.length +
+    groups.maintenance.length +
+    groups.recentTail.length +
+    groups.restArchive.length
+  );
+}
+
 export function useStreamSheetFilters(params: StreamSheetFilterParams) {
-  const { entities, scope, query, levels, risks, loadError = false } = params;
+  const { entities, actionabilityByKey, scope, query, levels, risks, loadError = false } = params;
   const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [archiveLimit, setArchiveLimit] = React.useState(ARCHIVE_PAGE_SIZE);
   const [originFilter, setOriginFilter] = React.useState<StreamOriginFilter>("all");
@@ -282,46 +338,31 @@ export function useStreamSheetFilters(params: StreamSheetFilterParams) {
   const [filterOpen, setFilterOpen] = React.useState(false);
 
   const internalPendingTotal = React.useMemo(
-    () => entities.filter((e) => e.isPending && e.origin === "internal").length,
-    [entities],
+    () =>
+      entities.filter(
+        (e) =>
+          e.origin === "internal" &&
+          resolveStreamEntityGroup(e, entities, actionabilityByKey) === "mine",
+      ).length,
+    [entities, actionabilityByKey],
   );
-  const activeCollisionsByCode = React.useMemo(
-    () => buildActiveCollisionsMap(entities),
-    [entities],
-  );
+  const activeCollisionsByCode = React.useMemo(() => buildActiveCollisionsMap(entities), [entities]);
 
   const hasSearch = query.trim().length > 0;
   const pendingOnly = scope === "pending";
   const activeFilterCount =
-    (originFilter !== "all" ? 1 : 0) +
-    levels.length +
-    risks.length +
-    (discrepancyOnly ? 1 : 0);
+    (originFilter !== "all" ? 1 : 0) + levels.length + risks.length + (discrepancyOnly ? 1 : 0);
   const hasActiveFilters = pendingOnly || activeFilterCount > 0;
 
   const groups = React.useMemo(() => {
     const filtered = filterStreamEntities(entities, {
-      pendingOnly,
-      originFilter,
-      discrepancyOnly,
-      levels,
-      risks,
-      query,
+      allEntities: entities, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query,
     });
-    return partitionAndSortStreamEntities(filtered, entities, !hasSearch && !hasActiveFilters);
-  }, [entities, pendingOnly, originFilter, discrepancyOnly, levels, risks, query, hasSearch, hasActiveFilters]);
+    return partitionAndSortStreamEntities(filtered, entities, !hasSearch && !hasActiveFilters, actionabilityByKey);
+  }, [entities, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query, hasSearch, hasActiveFilters]);
 
-  const totalMatched =
-    groups.waiting.length +
-    groups.external.length +
-    groups.inWork.length +
-    groups.maintenance.length +
-    groups.recentTail.length +
-    groups.restArchive.length;
-
-  React.useEffect(() => {
-    setArchiveLimit(ARCHIVE_PAGE_SIZE);
-  }, [query, levels, risks, scope, originFilter, discrepancyOnly]);
+  const totalMatched = countStreamGroups(groups);
+  React.useEffect(() => { setArchiveLimit(ARCHIVE_PAGE_SIZE); }, [query, levels, risks, scope, originFilter, discrepancyOnly]);
 
   const resetAllFilters = () => {
     setOriginFilter("all");
@@ -332,49 +373,21 @@ export function useStreamSheetFilters(params: StreamSheetFilterParams) {
   };
 
   return {
-    archiveLimit,
-    originFilter,
-    setOriginFilter,
-    discrepancyOnly,
-    setDiscrepancyOnly,
-    filterOpen,
-    setFilterOpen,
-    internalPendingTotal,
-    activeCollisionsByCode,
-    hasSearch,
-    pendingOnly,
-    activeFilterCount,
-    hasActiveFilters,
-    groups,
-    totalMatched,
+    archiveLimit, originFilter, setOriginFilter, discrepancyOnly, setDiscrepancyOnly, filterOpen, setFilterOpen,
+    internalPendingTotal, activeCollisionsByCode, hasSearch, pendingOnly, activeFilterCount, hasActiveFilters,
+    groups, totalMatched,
     isArchiveExpanded: archiveOpen || hasSearch || scope === "all",
     visibleArchive: groups.restArchive.slice(0, archiveLimit),
     isQuietDay:
-      !loadError &&
-      entities.length > 0 &&
-      !hasSearch &&
-      !hasActiveFilters &&
-      groups.waiting.length === 0 &&
-      groups.external.length === 0 &&
-      groups.inWork.length === 0,
+      !loadError && entities.length > 0 && !hasSearch && !hasActiveFilters &&
+      groups.waiting.length === 0 && groups.external.length === 0 && groups.inWork.length === 0,
     toggleLevel: (lvl: DecisionLevel) =>
-      params.onLevelsChange(
-        levels.includes(lvl) ? levels.filter((x) => x !== lvl) : [...levels, lvl],
-      ),
+      params.onLevelsChange(levels.includes(lvl) ? levels.filter((x) => x !== lvl) : [...levels, lvl]),
     toggleRisk: (rk: RiskLevel) =>
-      params.onRisksChange(
-        risks.includes(rk) ? risks.filter((x) => x !== rk) : [...risks, rk],
-      ),
+      params.onRisksChange(risks.includes(rk) ? risks.filter((x) => x !== rk) : [...risks, rk]),
     resetAllFilters,
-    resetFiltersAndQuery: () => {
-      params.onQueryChange("");
-      resetAllFilters();
-      params.onScopeChange("active");
-    },
-    toggleArchive: () => {
-      if (scope === "all") params.onScopeChange("active");
-      setArchiveOpen((v) => !v);
-    },
+    resetFiltersAndQuery: () => { params.onQueryChange(""); resetAllFilters(); params.onScopeChange("active"); },
+    toggleArchive: () => { if (scope === "all") params.onScopeChange("active"); setArchiveOpen((v) => !v); },
     loadMoreArchive: () => setArchiveLimit((n) => n + ARCHIVE_PAGE_SIZE),
   };
 }

@@ -67,7 +67,7 @@ const pageSchema = z.object({
   rev: count,
 });
 
-type Group = z.infer<typeof groupSchema>;
+export type ActionabilityGroup = z.infer<typeof groupSchema>;
 export type ActionabilityCommand = z.infer<typeof actionSchema>;
 export type TaskActionability = z.infer<typeof taskSchema>;
 export type ActionabilityPage = z.infer<typeof pageSchema>;
@@ -130,7 +130,8 @@ export function matchesActionabilityCommand(
 }
 
 export interface ActionabilityQuery {
-  group?: Group;
+  group?: ActionabilityGroup;
+  include_closed?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -139,11 +140,11 @@ export async function fetchActionability(
   query: ActionabilityQuery = {},
   signal?: AbortSignal,
 ): Promise<ActionabilityPage> {
-  const { group, limit, offset } = query;
+  const { group, include_closed, limit, offset } = query;
   const response = await deskFetch<unknown>(ACTIONABILITY_PATH, {
     method: "GET",
     cache: "no-store",
-    query: { group, limit, offset },
+    query: { group, include_closed, limit, offset },
     signal,
   });
   return pageSchema.parse(response);
@@ -152,18 +153,6 @@ export async function fetchActionability(
 export function isActionabilityUnavailable(error: unknown): boolean {
   const status = getDeskApiError(error)?.status;
   return status === 404 || status === 405 || status === 501;
-}
-
-export function paginateActionabilitySnapshot<T extends { group: Group }>(
-  tasks: readonly T[],
-  { group, limit = 50, offset = 0 }: ActionabilityQuery,
-) {
-  const counts = { mine: 0, other: 0, past: 0, total: tasks.length };
-  for (const task of tasks) counts[task.group]++;
-  const visible = tasks.filter((task) =>
-    group ? task.group === group : task.group !== "past",
-  );
-  return { counts, items: visible.slice(offset, offset + (limit || 50)) };
 }
 
 export function subscribeActionabilityUpdates(
