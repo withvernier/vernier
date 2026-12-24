@@ -81,16 +81,12 @@ func RunOperatorStatus(ctx context.Context, port int, asJSON bool, out io.Writer
 	defer c.HTTP.CloseIdleConnections()
 	if !asJSON {
 		if actionability, ok := readStatusActionability(ctx, &c); ok {
-			closedLimit := 0
-			if len(actionability.groups["past"]) > 0 {
-				closedLimit = -1
-			}
-			s, err := c.FetchStateSummary(ctx, closedLimit, false)
+			s, err := c.FetchStateSummary(ctx, len(actionability.groups["past"]), false)
 			if err != nil {
 				return err
 			}
 			writeStatusHeader(out, c.EffectiveBaseURL(), s.Project, actionability.rev)
-			writeStatusActionability(out, c, s.Data.Tasks, actionability.groups)
+			writeStatusActionability(out, c, s.Data.Tasks, actionability)
 			return nil
 		}
 	}
@@ -126,48 +122,72 @@ type statusActionabilityItem struct {
 }
 
 type statusActionability struct {
-	rev    int64
-	groups map[string][]statusActionabilityItem
+	rev       int64
+	pastCount int
+	groups    map[string][]statusActionabilityItem
+}
+
+type statusActionabilityPage struct {
+	Items  []statusActionabilityItem       `json:"items"`
+	Counts struct{ Mine, Other, Past int } `json:"counts"`
+	Rev    int64                           `json:"rev"`
+}
+
+func readStatusActionabilityPage(ctx context.Context, c *deskclient.Client, path string, rev int64) (statusActionabilityPage, bool) {
+	var page statusActionabilityPage
+	if err := c.RequestWithProblem(ctx, http.MethodGet, path, nil, &page); err != nil {
+		return page, false
+	}
+	// Avoid combining pages from different Desk snapshots.
+	return page, page.Items != nil && page.Rev > 0 && (rev == 0 || page.Rev == rev)
 }
 
 func readStatusActionability(ctx context.Context, c *deskclient.Client) (statusActionability, bool) {
 	const pageSize = 100
+	const historyLimit = 5
 	status := statusActionability{groups: make(map[string][]statusActionabilityItem)}
 	for offset := 0; ; {
-		var page struct {
-			Items  []statusActionabilityItem       `json:"items"`
-			Counts struct{ Mine, Other, Past int } `json:"counts"`
-			Rev    int64                           `json:"rev"`
-		}
-		path := fmt.Sprintf("/api/actionability?include_closed=true&limit=%d&offset=%d", pageSize, offset)
-		if err := c.RequestWithProblem(ctx, http.MethodGet, path, nil, &page); err != nil {
-			return statusActionability{}, false
-		}
-		// Avoid combining pages from different Desk snapshots.
-		if page.Items == nil || page.Rev < 1 || (offset > 0 && page.Rev != status.rev) {
+		path := fmt.Sprintf("/api/actionability?include_closed=false&limit=%d&offset=%d", pageSize, offset)
+		page, ok := readStatusActionabilityPage(ctx, c, path, status.rev)
+		if !ok {
 			return statusActionability{}, false
 		}
 		status.rev = page.Rev
+		status.pastCount = page.Counts.Past
 		for _, item := range page.Items {
 			switch item.Group {
-			case "mine", "other", "past":
+			case "mine", "other":
 				status.groups[item.Group] = append(status.groups[item.Group], item)
 			default:
 				return statusActionability{}, false
 			}
 		}
 		offset += len(page.Items)
-		total := page.Counts.Mine + page.Counts.Other + page.Counts.Past
-		if offset >= total {
-			return status, true
+		if offset >= page.Counts.Mine+page.Counts.Other {
+			break
 		}
 		if len(page.Items) == 0 {
 			return statusActionability{}, false
 		}
 	}
+	if limit := min(historyLimit, status.pastCount); limit > 0 {
+		// Desk returns each group in descending update order.
+		path := fmt.Sprintf("/api/actionability?group=past&limit=%d", limit)
+		page, ok := readStatusActionabilityPage(ctx, c, path, status.rev)
+		if !ok || len(page.Items) != limit {
+			return statusActionability{}, false
+		}
+		for _, item := range page.Items {
+			if item.Group != "past" {
+				return statusActionability{}, false
+			}
+		}
+		status.groups["past"] = page.Items
+	}
+	return status, true
 }
 
-func writeStatusActionability(out io.Writer, c deskclient.Client, tasks []task, groups map[string][]statusActionabilityItem) {
+func writeStatusActionability(out io.Writer, c deskclient.Client, tasks []task, status statusActionability) {
 	byID := make(map[string]task, len(tasks))
 	for _, t := range tasks {
 		byID[t.ID] = t
@@ -177,8 +197,12 @@ func writeStatusActionability(out io.Writer, c deskclient.Client, tasks []task, 
 		{"other", "Без вашего участия"},
 		{"past", "История"},
 	} {
-		items := groups[group.key]
-		fmt.Fprintf(out, "%s: %d\n", group.title, len(items))
+		items := status.groups[group.key]
+		count := len(items)
+		if group.key == "past" {
+			count = status.pastCount
+		}
+		fmt.Fprintf(out, "%s: %d\n", group.title, count)
 		for _, item := range items {
 			t := byID[item.TaskID]
 			ref := item.TaskID
