@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/rag"
 )
@@ -21,6 +23,84 @@ func TestLocalPG17SharedContext(t *testing.T) {
 	t.Run("brief CAS and audit history", func(t *testing.T) { testPGPinnedBriefCAS(t, p, db) })
 	t.Run("source invalidation cascade", func(t *testing.T) { testPGSharedContextCascade(t, p, db) })
 	t.Run("retain races with invalidation", func(t *testing.T) { testPGSharedContextInvalidationRace(t, p) })
+}
+
+func TestSharedContextSignalRecallBeforePropagation(t *testing.T) {
+	var suite desktest.Suite
+	t.Cleanup(suite.Close)
+	_, db := suite.Database(t, desktest.Project)
+	p, store := NewLocalPG17Provider(db), NewSignalV1Store(db)
+	_, key, first := testSignalV1StoreBinding(t, store, "signal-recall", "tracker/primary")
+	operator, agent := pgSharedContextPrincipals(t)
+	deliver := func(signal SignalV1, status SignalV1Status) SharedContextRecord {
+		t.Helper()
+		receipt, err := store.Receive(t.Context(), key.Project, key.Connection, DeliveredByBoundConnection, signalV1TestBody(t, signal))
+		if err != nil || receipt.Status != status {
+			t.Fatalf("deliver %q: receipt %+v, error %v", signal.Revision, receipt, err)
+		}
+		stored, err := store.Revision(t.Context(), key, signal.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := pgSharedRecord(key.Project, "signal")
+		record.Anchor = SharedContextAnchor{
+			SourceURI: "urn:vernier:signal-v1:" + key.Project + "/" + url.PathEscape(key.Connection) + "/" + url.PathEscape(key.Item),
+			Revision:  signal.Revision, ContentSHA256: stored.ContentSHA256,
+		}
+		record.Provenance.TrustLevel = rag.TrustUntrustedExternal
+		return record
+	}
+
+	local := pgSharedRecord(key.Project, "local")
+	retainPGEntry(t, p, agent, local, SharedContextEpisode)
+
+	original := deliver(first, SignalV1Accepted)
+	retainPGEntry(t, p, operator, original, SharedContextUntrustedObservation)
+	endorsed := original
+	endorsed.Provenance.TrustLevel = rag.TrustEndorsed
+	retainPGBrief(t, p, operator, endorsed, 1)
+
+	summary := pgSharedRecord(key.Project, "summary")
+	summary.Provenance = original.Provenance
+	summary.DerivedFrom = []SharedContextInput{pgSharedInput(original)}
+	retainPGEntry(t, p, operator, summary, SharedContextUntrustedObservation)
+
+	query := SharedContextQuery{ProjectID: key.Project, Scope: SharedContextGlobal}
+	result := recallPGShared(t, p, agent, query)
+	if len(result.PinnedBriefs) != 1 || result.PinnedBriefs[0].Anchor != endorsed.Anchor {
+		t.Fatalf("brief recall before replacement: %+v", result)
+	}
+	query.Limit, query.IncludeUntrustedObservations = 3, true
+	result = recallPGShared(t, p, agent, query)
+	if len(result.UntrustedObservations) != 2 || result.UntrustedObservations[0].Anchor != summary.Anchor ||
+		result.UntrustedObservations[1].Anchor != original.Anchor || len(result.Entries) != 1 {
+		t.Fatalf("recall before replacement: %+v", result)
+	}
+
+	replacement := first
+	replacement.Revision, replacement.Replaces = "updated", first.Revision
+	current := deliver(replacement, SignalV1Accepted)
+	retainPGEntry(t, p, operator, current, SharedContextUntrustedObservation)
+	query.Limit = 2
+	result = recallPGShared(t, p, agent, query)
+	if len(result.PinnedBriefs) != 0 || len(result.UntrustedObservations) != 1 || result.UntrustedObservations[0].Anchor != current.Anchor ||
+		len(result.Entries) != 1 || result.Entries[0].Anchor != local.Anchor {
+		t.Fatalf("recall after replacement: %+v", result)
+	}
+
+	withdrawal := SignalV1{Schema: SignalV1Schema, Op: SignalV1Withdraw, Item: key.Item, Revision: "withdrawn", Replaces: replacement.Revision}
+	deliver(withdrawal, SignalV1WithdrawalRecorded)
+	result = recallPGShared(t, p, agent, query)
+	if len(result.UntrustedObservations) != 0 || len(result.Entries) != 1 || result.Entries[0].Anchor != local.Anchor {
+		t.Fatalf("recall after withdrawal: %+v", result)
+	}
+	var pending int
+	err := db.QueryRow(t.Context(), `
+		SELECT count(*) FROM signal_propagation_outbox WHERE project_id = $1 AND status = 'pending'
+	`, key.Project).Scan(&pending)
+	if err != nil || pending != 3 {
+		t.Fatalf("expected all three deliveries to be pending propagation, got %d: %v", pending, err)
+	}
 }
 
 func testPGSharedContextRecall(t *testing.T, p *LocalPG17Provider) {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,7 +70,13 @@ func recallPinnedBriefs(ctx context.Context, tx pgx.Tx, q SharedContextQuery) ([
 	if err != nil {
 		return nil, err
 	}
-	return scanPinnedBriefs(ctx, q, rows)
+	briefs, err := scanPinnedBriefs(ctx, q, rows)
+	if err != nil {
+		return nil, err
+	}
+	return omitClosedSignalSources(ctx, tx, q.ProjectID, briefs, func(b PinnedBrief) SharedContextRecord {
+		return b.SharedContextRecord
+	})
 }
 
 // RecallPinnedBriefSnapshot reads the current global and role slices for prompt
@@ -134,6 +142,13 @@ func recallSharedEntries(ctx context.Context, tx pgx.Tx, q SharedContextQuery, r
 		if err != nil {
 			return err
 		}
+		lastPage := len(page) < pageSize
+		page, err = omitClosedSignalSources(ctx, tx, q.ProjectID, page, func(e SharedContextEntry) SharedContextRecord {
+			return e.SharedContextRecord
+		})
+		if err != nil {
+			return err
+		}
 		for _, entry := range page {
 			if !q.CanReadEntry(ctx, entry) {
 				continue
@@ -145,7 +160,7 @@ func recallSharedEntries(ctx context.Context, tx pgx.Tx, q SharedContextQuery, r
 			}
 			remaining--
 		}
-		if len(page) < pageSize {
+		if lastPage {
 			break
 		}
 		after = cursor
@@ -187,6 +202,82 @@ func readSharedEntryPage(ctx context.Context, tx pgx.Tx, q SharedContextQuery, s
 		page = append(page, entry)
 	}
 	return page, &cursor, rows.Err()
+}
+
+type sharedSignalReference struct {
+	ResultIndex int    `json:"result_index"`
+	Connection  string `json:"connection_id"`
+	Item        string `json:"item"`
+	Revision    string `json:"revision"`
+}
+
+func omitClosedSignalSources[T any](ctx context.Context, tx pgx.Tx, project string, records []T, recordOf func(T) SharedContextRecord) ([]T, error) {
+	// Match the canonical SignalSourceURI. Decode its path segments in Go so
+	// the ledger lookup can use the complete revision key.
+	prefix := "urn:vernier:signal-v1:" + url.PathEscape(project) + "/"
+	var refs []sharedSignalReference
+	for i, value := range records {
+		record := recordOf(value)
+		refs = appendSharedSignalReference(refs, i, prefix, record.Anchor)
+		for _, input := range record.DerivedFrom {
+			refs = appendSharedSignalReference(refs, i, prefix, input.SharedContextAnchor)
+		}
+	}
+	if len(refs) == 0 {
+		return records, nil
+	}
+
+	// The ledger closes revisions at delivery time. The shared context rows
+	// and their provenance can still look active until River propagates it.
+	var closed []int
+	err := tx.QueryRow(ctx, `
+		SELECT ARRAY(
+			SELECT DISTINCT r.result_index
+			FROM jsonb_to_recordset($2::jsonb) AS r(result_index int, connection_id text, item text, revision text)
+			JOIN external_signal_revision s
+			  ON (s.project_id, s.connection_id, s.item, s.revision) = ($1, r.connection_id, r.item, r.revision)
+			WHERE s.superseded_at IS NOT NULL OR s.invalidated_at IS NOT NULL
+		)`, project, refs).Scan(&closed)
+	if err != nil {
+		return nil, err
+	}
+	if len(closed) == 0 {
+		return records, nil
+	}
+	hidden := make([]bool, len(records))
+	for _, i := range closed {
+		hidden[i] = true
+	}
+	visible := records[:0]
+	for i, record := range records {
+		if !hidden[i] {
+			visible = append(visible, record)
+		}
+	}
+	return visible, nil
+}
+
+func appendSharedSignalReference(refs []sharedSignalReference, index int, prefix string, anchor SharedContextAnchor) []sharedSignalReference {
+	path, ok := strings.CutPrefix(anchor.SourceURI, prefix)
+	if !ok {
+		return refs
+	}
+	connectionPath, itemPath, ok := strings.Cut(path, "/")
+	if !ok {
+		return refs
+	}
+	connection, connectionOK := decodeSharedSignalSegment(connectionPath)
+	item, itemOK := decodeSharedSignalSegment(itemPath)
+	if !connectionOK || !itemOK {
+		return refs
+	}
+	return append(refs, sharedSignalReference{ResultIndex: index, Connection: connection, Item: item, Revision: anchor.Revision})
+}
+
+func decodeSharedSignalSegment(path string) (string, bool) {
+	value, err := url.PathUnescape(path)
+	return value, err == nil && value != "" && utf8.ValidString(value) &&
+		!strings.ContainsRune(value, 0) && url.PathEscape(value) == path
 }
 
 func sharedContextScan(r *SharedContextRecord) []any {
