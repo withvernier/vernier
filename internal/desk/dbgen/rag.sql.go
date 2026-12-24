@@ -12,8 +12,7 @@ import (
 )
 
 const ragDeleteChunksByDoc = `-- name: RagDeleteChunksByDoc :exec
-DELETE FROM rag_chunks
-WHERE doc_id = $1
+DELETE FROM rag_chunks WHERE doc_id = $1
 `
 
 func (q *Queries) RagDeleteChunksByDoc(ctx context.Context, docID int64) error {
@@ -22,8 +21,7 @@ func (q *Queries) RagDeleteChunksByDoc(ctx context.Context, docID int64) error {
 }
 
 const ragDeleteSource = `-- name: RagDeleteSource :execrows
-DELETE FROM rag_sources
-WHERE source_key = $1
+DELETE FROM rag_sources WHERE source_key = $1
 `
 
 func (q *Queries) RagDeleteSource(ctx context.Context, sourceKey string) (int64, error) {
@@ -51,18 +49,8 @@ func (q *Queries) RagDeleteStaleDocuments(ctx context.Context, arg RagDeleteStal
 }
 
 const ragGetDocumentByURI = `-- name: RagGetDocumentByURI :one
-SELECT d.id,
-       d.source_key,
-       d.rel_path,
-       d.uri,
-       d.title,
-       d.content_sha256,
-       d.size_bytes,
-       d.toc_json,
-       d.raw_markdown,
-       d.tainted,
-       s.authority,
-       s.trust
+SELECT d.id, d.source_key, d.rel_path, d.uri, d.title, d.content_sha256, d.size_bytes,
+       d.toc_json, d.raw_markdown, d.tainted, s.authority, s.trust
 FROM rag_documents d
 JOIN rag_sources s ON s.source_key = d.source_key
 WHERE d.uri = $1
@@ -104,30 +92,18 @@ func (q *Queries) RagGetDocumentByURI(ctx context.Context, uri string) (RagGetDo
 }
 
 const ragGetSource = `-- name: RagGetSource :one
-SELECT s.source_key,
-       s.title,
-       s.root_path,
-       s.authority,
-       s.trust,
-       s.include_globs,
-       s.last_indexed_at,
+SELECT s.source_key, s.title, s.root_path, s.authority, s.trust, s.include_globs, s.last_indexed_at,
        COALESCE(d.doc_count, 0)::bigint AS doc_count,
        COALESCE(c.chunk_count, 0)::bigint AS chunk_count,
        COALESCE(c.embedded_count, 0)::bigint AS embedded_count
 FROM rag_sources s
 LEFT JOIN (
     SELECT rd.source_key, count(*)::bigint AS doc_count
-    FROM rag_documents rd
-    WHERE rd.source_key = $1
-    GROUP BY rd.source_key
+    FROM rag_documents rd WHERE rd.source_key = $1 GROUP BY rd.source_key
 ) d ON d.source_key = s.source_key
 LEFT JOIN (
-    SELECT rc.source_key,
-           count(*)::bigint AS chunk_count,
-           count(rc.embedding)::bigint AS embedded_count
-    FROM rag_chunks rc
-    WHERE rc.source_key = $1
-    GROUP BY rc.source_key
+    SELECT rc.source_key, count(*)::bigint AS chunk_count, count(rc.embedding)::bigint AS embedded_count
+    FROM rag_chunks rc WHERE rc.source_key = $1 GROUP BY rc.source_key
 ) c ON c.source_key = s.source_key
 WHERE s.source_key = $1
 `
@@ -168,15 +144,9 @@ INSERT INTO rag_chunks (
     doc_id, source_key, chunk_idx, section_path, content, embed_text,
     embedding, embedding_dim, embedding_model
 ) VALUES (
-    $1::bigint,
-    $2::text,
-    $3::integer,
-    $4::text,
-    $5::text,
-    $6::text,
-    $7::bytea,
-    $8::integer,
-    $9::text
+    $1::bigint, $2::text, $3::integer,
+    $4::text, $5::text, $6::text,
+    $7::bytea, $8::integer, $9::text
 )
 RETURNING id
 `
@@ -211,8 +181,7 @@ func (q *Queries) RagInsertChunk(ctx context.Context, arg RagInsertChunkParams) 
 }
 
 const ragListDocsBySource = `-- name: RagListDocsBySource :many
-SELECT id, rel_path, uri, content_sha256
-FROM rag_documents
+SELECT id, rel_path, uri, content_sha256 FROM rag_documents
 WHERE source_key = $1
 ORDER BY rel_path ASC
 `
@@ -250,16 +219,8 @@ func (q *Queries) RagListDocsBySource(ctx context.Context, sourceKey string) ([]
 }
 
 const ragListEmbeddedChunks = `-- name: RagListEmbeddedChunks :many
-SELECT c.id,
-       c.source_key,
-       c.section_path,
-       c.content,
-       c.embedding,
-       d.uri,
-       d.title,
-       d.content_sha256,
-       s.authority,
-       s.trust
+SELECT c.id, c.source_key, c.section_path, c.content, c.embedding,
+       d.uri, d.title, d.content_sha256, s.authority, s.trust
 FROM rag_chunks c
 JOIN rag_documents d ON d.id = c.doc_id
 JOIN rag_sources s ON s.source_key = c.source_key
@@ -312,30 +273,104 @@ func (q *Queries) RagListEmbeddedChunks(ctx context.Context, embeddingModel stri
 	return items, nil
 }
 
+const ragListSourceDocuments = `-- name: RagListSourceDocuments :many
+WITH matching AS (
+    SELECT id, rel_path, uri, title, size_bytes, updated_at
+    FROM rag_documents
+    WHERE source_key = $1::text
+      AND ($2::text = '' OR strpos(lower(rel_path), lower($2::text)) > 0
+           OR strpos(lower(title), lower($2::text)) > 0)
+), page AS (
+    SELECT id, rel_path, uri, title, size_bytes, updated_at FROM matching
+    ORDER BY rel_path LIMIT $4::bigint OFFSET $3::bigint
+)
+SELECT s.source_key, s.trust, s.authority, totals.total,
+       COALESCE(p.uri, '') AS uri, COALESCE(p.rel_path, '') AS rel_path, COALESCE(p.title, '') AS title,
+       COALESCE(p.size_bytes, 0)::bigint AS byte_size, p.updated_at AS indexed_at,
+       chunks.total AS chunk_count, chunks.embedded AS embedded_count
+FROM rag_sources s
+CROSS JOIN (SELECT count(*) AS total FROM matching) totals
+LEFT JOIN page p ON true
+CROSS JOIN LATERAL (
+    SELECT count(*) AS total, count(embedding) AS embedded FROM rag_chunks WHERE doc_id = p.id
+) chunks
+WHERE s.source_key = $1::text
+ORDER BY p.rel_path
+`
+
+type RagListSourceDocumentsParams struct {
+	SourceKey  string `json:"source_key"`
+	Filter     string `json:"filter"`
+	PageOffset int64  `json:"page_offset"`
+	PageLimit  int64  `json:"page_limit"`
+}
+
+type RagListSourceDocumentsRow struct {
+	SourceKey     string     `json:"source_key"`
+	Trust         string     `json:"trust"`
+	Authority     int16      `json:"authority"`
+	Total         int64      `json:"total"`
+	Uri           string     `json:"uri"`
+	RelPath       string     `json:"rel_path"`
+	Title         string     `json:"title"`
+	ByteSize      int64      `json:"byte_size"`
+	IndexedAt     *time.Time `json:"indexed_at"`
+	ChunkCount    int64      `json:"chunk_count"`
+	EmbeddedCount int64      `json:"embedded_count"`
+}
+
+// Keep the source and filtered total even when the requested page is empty.
+func (q *Queries) RagListSourceDocuments(ctx context.Context, arg RagListSourceDocumentsParams) ([]RagListSourceDocumentsRow, error) {
+	rows, err := q.db.Query(ctx, ragListSourceDocuments,
+		arg.SourceKey,
+		arg.Filter,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RagListSourceDocumentsRow{}
+	for rows.Next() {
+		var i RagListSourceDocumentsRow
+		if err := rows.Scan(
+			&i.SourceKey,
+			&i.Trust,
+			&i.Authority,
+			&i.Total,
+			&i.Uri,
+			&i.RelPath,
+			&i.Title,
+			&i.ByteSize,
+			&i.IndexedAt,
+			&i.ChunkCount,
+			&i.EmbeddedCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ragListSources = `-- name: RagListSources :many
 
-SELECT s.source_key,
-       s.title,
-       s.root_path,
-       s.authority,
-       s.trust,
-       s.include_globs,
-       s.last_indexed_at,
+SELECT s.source_key, s.title, s.root_path, s.authority, s.trust, s.include_globs, s.last_indexed_at,
        COALESCE(d.doc_count, 0)::bigint AS doc_count,
        COALESCE(c.chunk_count, 0)::bigint AS chunk_count,
        COALESCE(c.embedded_count, 0)::bigint AS embedded_count
 FROM rag_sources s
 LEFT JOIN (
     SELECT source_key, count(*)::bigint AS doc_count
-    FROM rag_documents
-    GROUP BY source_key
+    FROM rag_documents GROUP BY source_key
 ) d ON d.source_key = s.source_key
 LEFT JOIN (
-    SELECT source_key,
-           count(*)::bigint AS chunk_count,
-           count(embedding)::bigint AS embedded_count
-    FROM rag_chunks
-    GROUP BY source_key
+    SELECT source_key, count(*)::bigint AS chunk_count, count(embedding)::bigint AS embedded_count
+    FROM rag_chunks GROUP BY source_key
 ) c ON c.source_key = s.source_key
 ORDER BY s.authority ASC, s.source_key ASC
 `
@@ -386,32 +421,35 @@ func (q *Queries) RagListSources(ctx context.Context) ([]RagListSourcesRow, erro
 }
 
 const ragListUnembeddedChunks = `-- name: RagListUnembeddedChunks :many
-SELECT c.id, c.doc_id, c.source_key, c.embed_text
+SELECT c.id, c.embed_text
 FROM rag_chunks c
 WHERE ($1::text = '' OR c.source_key = $1::text)
-  AND (
-      c.embedding IS NULL
-      OR ($2::text <> '' AND c.embedding_model <> $2::text)
-  )
+  AND (c.embedding IS NULL
+       OR ($2::text <> '' AND c.embedding_model <> $2::text))
+  AND ($3::bigint IS NULL OR c.id > $3::bigint)
 ORDER BY c.id ASC
-LIMIT $3::integer
+LIMIT $4::integer
 `
 
 type RagListUnembeddedChunksParams struct {
 	SourceKey   string `json:"source_key"`
 	TargetModel string `json:"target_model"`
+	AfterID     *int64 `json:"after_id"`
 	RowLimit    int32  `json:"row_limit"`
 }
 
 type RagListUnembeddedChunksRow struct {
 	ID        int64  `json:"id"`
-	DocID     int64  `json:"doc_id"`
-	SourceKey string `json:"source_key"`
 	EmbedText string `json:"embed_text"`
 }
 
 func (q *Queries) RagListUnembeddedChunks(ctx context.Context, arg RagListUnembeddedChunksParams) ([]RagListUnembeddedChunksRow, error) {
-	rows, err := q.db.Query(ctx, ragListUnembeddedChunks, arg.SourceKey, arg.TargetModel, arg.RowLimit)
+	rows, err := q.db.Query(ctx, ragListUnembeddedChunks,
+		arg.SourceKey,
+		arg.TargetModel,
+		arg.AfterID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -419,12 +457,7 @@ func (q *Queries) RagListUnembeddedChunks(ctx context.Context, arg RagListUnembe
 	items := []RagListUnembeddedChunksRow{}
 	for rows.Next() {
 		var i RagListUnembeddedChunksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DocID,
-			&i.SourceKey,
-			&i.EmbedText,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.EmbedText); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -441,32 +474,20 @@ WITH q AS (
            plainto_tsquery('simple', $4::text) AS q_simple,
            $4::text AS raw_q
 )
-SELECT c.id,
-       c.source_key,
-       c.section_path,
-       c.content,
-       d.uri,
-       d.title,
-       d.content_sha256,
-       s.authority,
-       s.trust,
+SELECT c.id, c.source_key, c.section_path, c.content,
+       d.uri, d.title, d.content_sha256, s.authority, s.trust,
        (
            ts_rank_cd(c.tsv, q.q_ru) +
            ts_rank_cd(c.tsv, q.q_simple) +
            CASE WHEN ctx_next.similarity(c.content, q.raw_q) > 0.08
-                THEN ctx_next.similarity(c.content, q.raw_q)
-                ELSE 0 END
+                THEN ctx_next.similarity(c.content, q.raw_q) ELSE 0 END
        )::double precision AS lex_score
 FROM rag_chunks c
 JOIN rag_documents d ON d.id = c.doc_id
 JOIN rag_sources s ON s.source_key = c.source_key, q
 WHERE ($1::text = '' OR c.source_key = $1::text)
   AND ($2::smallint = 0 OR s.authority = $2::smallint)
-  AND (
-      c.tsv @@ q.q_ru
-      OR c.tsv @@ q.q_simple
-      OR ctx_next.similarity(c.content, q.raw_q) > 0.08
-  )
+  AND (c.tsv @@ q.q_ru OR c.tsv @@ q.q_simple OR ctx_next.similarity(c.content, q.raw_q) > 0.08)
 ORDER BY lex_score DESC, s.authority ASC, c.id ASC
 LIMIT $3::integer
 `
@@ -529,8 +550,7 @@ func (q *Queries) RagSearchLexical(ctx context.Context, arg RagSearchLexicalPara
 
 const ragTouchSourceIndexedAt = `-- name: RagTouchSourceIndexedAt :exec
 UPDATE rag_sources
-SET last_indexed_at = now(),
-    updated_at = now()
+SET last_indexed_at = now(), updated_at = now()
 WHERE source_key = $1
 `
 
@@ -541,8 +561,7 @@ func (q *Queries) RagTouchSourceIndexedAt(ctx context.Context, sourceKey string)
 
 const ragUpdateChunkEmbedding = `-- name: RagUpdateChunkEmbedding :exec
 UPDATE rag_chunks
-SET embedding = $1::bytea,
-    embedding_dim = $2::integer,
+SET embedding = $1::bytea, embedding_dim = $2::integer,
     embedding_model = $3::text
 WHERE id = $4::bigint
 `
@@ -569,26 +588,15 @@ INSERT INTO rag_documents (
     source_key, rel_path, uri, title, content_sha256,
     size_bytes, toc_json, raw_markdown, tainted, updated_at
 ) VALUES (
-    $1::text,
-    $2::text,
-    $3::text,
-    $4::text,
-    $5::text,
-    $6::bigint,
-    $7::jsonb,
-    $8::text,
-    $9::boolean,
-    now()
+    $1::text, $2::text, $3::text, $4::text,
+    $5::text, $6::bigint, $7::jsonb,
+    $8::text, $9::boolean, now()
 )
 ON CONFLICT (source_key, rel_path) DO UPDATE SET
-    uri = EXCLUDED.uri,
-    title = EXCLUDED.title,
-    content_sha256 = EXCLUDED.content_sha256,
-    size_bytes = EXCLUDED.size_bytes,
-    toc_json = EXCLUDED.toc_json,
-    raw_markdown = EXCLUDED.raw_markdown,
-    tainted = EXCLUDED.tainted,
-    updated_at = now()
+    uri = EXCLUDED.uri, title = EXCLUDED.title,
+    content_sha256 = EXCLUDED.content_sha256, size_bytes = EXCLUDED.size_bytes,
+    toc_json = EXCLUDED.toc_json, raw_markdown = EXCLUDED.raw_markdown,
+    tainted = EXCLUDED.tainted, updated_at = now()
 RETURNING id
 `
 
@@ -622,24 +630,15 @@ func (q *Queries) RagUpsertDocument(ctx context.Context, arg RagUpsertDocumentPa
 }
 
 const ragUpsertSource = `-- name: RagUpsertSource :one
-INSERT INTO rag_sources (
-    source_key, title, root_path, authority, trust, include_globs, updated_at
-) VALUES (
-    $1::text,
-    $2::text,
-    $3::text,
-    $4::smallint,
-    $5::text,
-    $6::jsonb,
-    now()
+INSERT INTO rag_sources (source_key, title, root_path, authority, trust, include_globs, updated_at)
+VALUES (
+    $1::text, $2::text, $3::text,
+    $4::smallint, $5::text, $6::jsonb, now()
 )
 ON CONFLICT (source_key) DO UPDATE SET
-    title = EXCLUDED.title,
-    root_path = EXCLUDED.root_path,
-    authority = EXCLUDED.authority,
-    trust = EXCLUDED.trust,
-    include_globs = EXCLUDED.include_globs,
-    updated_at = now()
+    title = EXCLUDED.title, root_path = EXCLUDED.root_path,
+    authority = EXCLUDED.authority, trust = EXCLUDED.trust,
+    include_globs = EXCLUDED.include_globs, updated_at = now()
 RETURNING source_key, title, root_path, authority, trust, include_globs, last_indexed_at
 `
 

@@ -165,30 +165,7 @@ const (
 	ragBackfillRetryRunes = 1200
 )
 
-type ragBackfillChunk struct {
-	ID        int64
-	EmbedText string
-}
-
-func listRAGBackfillChunks(ctx context.Context, db dbgen.DBTX, sourceKey, model string, afterID *int64) ([]ragBackfillChunk, error) {
-	// Page by ID so a skipped row stays pending without blocking later batches.
-	rows, err := db.Query(ctx, `
-		SELECT c.id, c.embed_text
-		FROM rag_chunks c
-		WHERE ($1::text = '' OR c.source_key = $1::text)
-		  AND (c.embedding IS NULL OR ($2::text <> '' AND c.embedding_model <> $2::text))
-		  AND ($3::bigint IS NULL OR c.id > $3::bigint)
-		ORDER BY c.id ASC
-		LIMIT $4::integer`, sourceKey, model, afterID, int32(ragBackfillRowLimit))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ragBackfillChunk, error) {
-		var chunk ragBackfillChunk
-		err := row.Scan(&chunk.ID, &chunk.EmbedText)
-		return chunk, err
-	})
-}
+type ragBackfillChunk = dbgen.RagListUnembeddedChunksRow
 
 func backfillRAGSourceEmbeddings(ctx context.Context, db dbgen.DBTX, sourceKey string, emb rag.Embedder, embedAvail *bool, stats *RAGReindexResponse) error {
 	if !*embedAvail || emb == nil {
@@ -200,7 +177,10 @@ func backfillRAGSourceEmbeddings(ctx context.Context, db dbgen.DBTX, sourceKey s
 	defer func() { stats.SkippedEmbedChunks += len(skipped) }()
 	var afterID *int64
 	for {
-		rows, err := listRAGBackfillChunks(ctx, db, sourceKey, model, afterID)
+		// Page by ID so a skipped row stays pending without blocking later batches.
+		rows, err := q.RagListUnembeddedChunks(ctx, dbgen.RagListUnembeddedChunksParams{
+			SourceKey: sourceKey, TargetModel: model, AfterID: afterID, RowLimit: ragBackfillRowLimit,
+		})
 		if err != nil || len(rows) == 0 {
 			return err
 		}
