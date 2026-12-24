@@ -196,13 +196,14 @@ LEFT JOIN review_request plan_request ON plan_request.id = plan.request_id
 LEFT JOIN inbox plan_inbox ON plan_inbox.id = plan.request_id
 LEFT JOIN decision_origin plan_origin ON plan_origin.request_id = plan.request_id
 LEFT JOIN submission plan_body ON plan_body.request_id = plan.request_id
-LEFT JOIN part_progress p ON p.task_id = i.task_id AND p.plan_rev = plan.plan_rev
+LEFT JOIN part_progress p ON (p.task_id, p.plan_rev) = (plan.task_id, plan.plan_rev)
+    AND plan.verdict = 'approve'
 LEFT JOIN inbox result_inbox ON result_inbox.id = p.request_id AND result_inbox.plan_rev = p.plan_rev
 LEFT JOIN decision_origin result_origin ON result_origin.request_id = p.request_id
 LEFT JOIN critical_gate gate ON gate.task_id = p.task_id AND gate.part = p.part
 LEFT JOIN critical_decision_origin critical_origin ON critical_origin.letter_id = gate.letter_id
     AND gate.plan_rev = p.plan_rev
-LEFT JOIN work_run run ON run.task_id = p.task_id AND run.plan_rev = p.plan_rev AND run.part = p.part
+LEFT JOIN work_run run ON (run.task_id, run.plan_rev, run.part) = (p.task_id, p.plan_rev, p.part)
     AND run.ended_at IS NULL AND run.parent_run_id IS NULL
 LEFT JOIN actor owner ON owner.id = t.owner_id
 LEFT JOIN actor plan_actor ON plan_actor.id = COALESCE(plan_inbox.reviewer, plan_request.reviewer)
