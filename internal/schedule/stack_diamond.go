@@ -17,9 +17,27 @@ func buildDiamondStackBase(ctx context.Context, st *taskStackState, t Task, p Pa
 	if len(required) < 2 || st.targetHead == "" {
 		return nil
 	}
-	tips := requiredStackTips(ctx, st, required)
+	deps := transitiveSameTaskDeps(t, p)
+	var parents []stackCandidate
+	for _, cand := range required {
+		if deps[strings.ToUpper(cand.part.Key)] {
+			parents = append(parents, cand)
+		}
+	}
+	if len(parents) < 2 {
+		return nil
+	}
+	tips := requiredStackTips(ctx, st, parents)
 	if len(tips) < 2 {
 		return nil
+	}
+	// An overlapping sibling is covered only if it is already in a parent's history.
+	for _, cand := range required {
+		if !slices.ContainsFunc(tips, func(tip stackCandidate) bool {
+			return st.containsCommit(ctx, cand.sha, tip.sha)
+		}) {
+			return nil
+		}
 	}
 	primary := tips[0]
 	sb := buildStackBaseOnlineCached(ctx, st, t, p, primary.part, false)
