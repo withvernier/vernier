@@ -1,6 +1,7 @@
 package transaction
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -96,50 +97,82 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 	if out == nil || out.Letter <= 0 || w.Services == nil {
 		return
 	}
-	q := dbgen.New(w.Tx)
-	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
-	stage, maxRisk, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
-	if !ok || !axesOK || chiefEnabled ||
-		coord.AutoStageRank(stage) < coord.AutoStageRank(coord.AutoStageReview) ||
-		coord.AutoRiskRank(maxRisk) < coord.AutoRiskRank(coord.AutoRiskAll) {
-		return
-	}
 	detail, valid := w.loadPendingCriticalDetail(out.Letter)
 	if !valid {
 		return
 	}
-	var allPaths []string
-	if rows, err := q.AutonomyListTaskPlanPaths(w.Context, taskID); err == nil {
-		for _, raw := range rows {
-			allPaths = append(allPaths, reviewpolicy.JSONPathsToStrings(raw)...)
+	q := dbgen.New(w.Tx)
+	rev, err := q.GetDeskRev(w.Context)
+	if err != nil {
+		return
+	}
+	var decision coord.AutonomyDecision
+	var mode string
+	var risk reviewpolicy.RiskTier
+	evaluated := false
+	principal := w.actionPrincipal()
+	principal.Principal = deskkit.Principal{Role: deskkit.RoleAgent, ActorID: AutonomyActorSystem}
+	principal.AuthorizeDelegation = func(ctx context.Context, tx pgx.Tx, req ActionRequest) (bool, error) {
+		var id int
+		if err := tx.QueryRow(ctx, "SELECT id FROM coordinator_settings WHERE id = 1 FOR SHARE").Scan(&id); err != nil {
+			return false, err
 		}
+		cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(ctx, dbgen.New(tx))
+		stage, maxRisk, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
+		if !ok || !axesOK || chiefEnabled ||
+			coord.AutoStageRank(stage) < coord.AutoStageRank(coord.AutoStageReview) ||
+			coord.AutoRiskRank(maxRisk) < coord.AutoRiskRank(coord.AutoRiskAll) {
+			return false, nil
+		}
+		mode = cfg.AutonomyMode
+		decision, risk, err = (Work{ctx, tx, w.Services}).evaluateCriticalAutopilot(req, c.Run, cfg, detail)
+		evaluated = err == nil
+		return decision.Allowed, err
+	}
+	req := ActionRequest{
+		Kind: ActionCriticalReview, Rev: rev, RequestID: out.Letter, TaskID: taskID,
+		Plan: int32(detail.Critical.Plan), Part: detail.Critical.Part, Verdict: "approve",
+		PageSHA256: detail.Critical.PageSHA256,
+	}
+	// A failed automatic answer leaves the request pending. Roll back both
+	// writes to a savepoint before committing the request.
+	err = pgx.BeginFunc(w.Context, w.Tx, func(tx pgx.Tx) error {
+		bound, err := AuthorizeAndLockAction(w.Context, tx, req, principal)
+		if err != nil {
+			return err
+		}
+		return (Work{w.Context, tx, w.Services}).recordCriticalDecision(bound, decision.Reason)
+	})
+	if evaluated && (err == nil || (!decision.Allowed && errors.Is(err, ErrActionForbidden))) {
+		RecordAutonomyDecisionLog(w.Context, q, taskID, "", req.Part, int(req.Plan), 0, "A3", "", "", "", mode, risk, decision)
+	}
+}
+
+func (w Work) evaluateCriticalAutopilot(req ActionRequest, runID int64, cfg coord.AutonomySettings, detail criticalLetterDetail) (coord.AutonomyDecision, reviewpolicy.RiskTier, error) {
+	q := dbgen.New(w.Tx)
+	var allPaths []string
+	rows, err := q.AutonomyListTaskPlanPaths(w.Context, req.TaskID)
+	if err != nil {
+		return coord.AutonomyDecision{}, "", err
+	}
+	for _, raw := range rows {
+		allPaths = append(allPaths, reviewpolicy.JSONPathsToStrings(raw)...)
 	}
 	risk := reviewpolicy.RiskHigh
 	if len(allPaths) > 0 {
 		risk = reviewpolicy.AssessRiskWithPolicy(allPaths, 0, w.Services.LoadActivePolicy()).Tier
 	}
-	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
+	tainted, err := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: req.TaskID, RunID: runID})
+	if err != nil {
+		return coord.AutonomyDecision{}, "", err
+	}
 	untrusted := detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
 	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, coord.AutonomyGateInput{
-		Stage: "A3", ItemKind: "critical", TaskID: taskID, PartKey: detail.Critical.Part,
-		PlanVersion: detail.Critical.Plan, LetterID: out.Letter, Risk: risk, Paths: allPaths,
+		Stage: "A3", ItemKind: "critical", TaskID: req.TaskID, PartKey: req.Part,
+		PlanVersion: int(req.Plan), LetterID: req.RequestID, Risk: risk, Paths: allPaths,
 		Tainted: tainted, SourceUntrusted: untrusted,
 	}, allPaths)
-	if dec.Allowed {
-		// A failed automatic answer leaves the request pending. Roll back both
-		// writes to a savepoint before committing the request.
-		err := pgx.BeginFunc(w.Context, w.Tx, func(tx pgx.Tx) error {
-			auto := Work{w.Context, tx, w.Services}
-			return auto.insertCriticalDecision(Command{
-				ID: out.Letter, Task: taskID, Plan: detail.Critical.Plan, Part: detail.Critical.Part,
-				Verdict: "approve", Body: dec.Reason, PageSHA256: detail.Critical.PageSHA256,
-			}, AutonomyActorSystem)
-		})
-		if err != nil {
-			return
-		}
-	}
-	RecordAutonomyDecisionLog(w.Context, q, taskID, "", detail.Critical.Part, detail.Critical.Plan, 0, "A3", "", "", "", cfg.AutonomyMode, risk, dec)
+	return dec, risk, nil
 }
 
 func (w Work) decideCritical(c Command) (string, error) {
@@ -157,13 +190,10 @@ func (w Work) decideCritical(c Command) (string, error) {
 			return "", problem("Укажите, что доработать")
 		}
 	}
-	if err := w.ensureCriticalTaskOpen(c.ID); err != nil {
-		return "", err
-	}
 	if shortAnswer {
 		detail, ok := w.loadPendingCriticalDetail(c.ID)
 		if !ok {
-			return "", pgx.ErrNoRows
+			return "", w.criticalDecisionError(c.ID, ErrActionStale)
 		}
 		c.Task, c.Part, c.Plan, c.PageSHA256 = detail.Task, detail.Critical.Part, detail.Critical.Plan, detail.Critical.PageSHA256
 		c.Verdict = "approve"
@@ -171,7 +201,56 @@ func (w Work) decideCritical(c Command) (string, error) {
 			c.Body = strings.TrimSpace(c.Reason)
 		}
 	}
-	return c.Task, w.insertCriticalDecision(c, currentActorID(w.Context))
+	principal := w.actionPrincipal()
+	// The Chief gate still owns its existing A3 authorization until its
+	// execution path supplies a transactional delegation check.
+	if principal.ActorID == AutonomyActorCoordinator {
+		if err := w.ensureCriticalTaskOpen(c.ID); err != nil {
+			return "", err
+		}
+		return c.Task, w.insertCriticalDecision(c, principal.ActorID)
+	}
+	if int(int32(c.Plan)) != c.Plan {
+		return "", ErrActionStale
+	}
+	bound, err := AuthorizeAndLockAction(w.Context, w.Tx, ActionRequest{
+		Kind: ActionCriticalReview, Rev: c.Rev, RequestID: c.ID, TaskID: c.Task,
+		Plan: int32(c.Plan), Part: c.Part, Verdict: c.Verdict, PageSHA256: c.PageSHA256,
+	}, principal)
+	if err != nil {
+		return "", w.criticalDecisionError(c.ID, err)
+	}
+	return bound.TaskID, w.recordCriticalDecision(bound, c.Body)
+}
+
+func (w Work) criticalDecisionError(id int64, err error) error {
+	if errors.Is(err, ErrActionStale) {
+		// A scope mismatch can fail before the gate locks the task. Preserve
+		// the command's closed-task response even in that case.
+		var status string
+		if w.Tx.QueryRow(w.Context, `
+			SELECT COALESCE(t.closed_status, '') FROM critical_request c
+			JOIN task t ON t.id = c.task_id WHERE c.letter_id = $1
+		`, id).Scan(&status) == nil && status != "" {
+			return deskkit.BadRequest("Задача закрыта ("+status+")", ErrTaskClosed)
+		}
+	}
+	return decisionActionError(err)
+}
+
+func (w Work) recordCriticalDecision(bound ExecutionContext, reason string) error {
+	letterID, err := dbgen.New(w.Tx).CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
+		ActorID: bound.ActorID, Verdict: bound.Verdict, Reason: reason, LetterID: bound.RequestID,
+		TaskID: bound.TaskID, PlanRev: bound.Plan, Part: bound.Part, PageSha256: bound.PageSHA256,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = w.Tx.Exec(w.Context,
+		"INSERT INTO critical_decision_origin (letter_id, origin) VALUES ($1, $2)",
+		letterID, bound.DecisionOrigin,
+	)
+	return err
 }
 
 // Recheck on submit even for runs opened before the change was raised.

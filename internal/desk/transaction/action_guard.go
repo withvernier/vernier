@@ -48,12 +48,42 @@ type ActionPrincipal struct {
 	deskkit.Principal
 	ProjectID           string
 	AuthorizeDelegation func(context.Context, pgx.Tx, ActionRequest) (bool, error)
+	projectRepo         string
 }
 
 type ExecutionContext struct {
 	ActionRequest
 	ActorID        string
 	DecisionOrigin string
+}
+
+func (w Work) actionPrincipal() ActionPrincipal {
+	p := deskkit.PrincipalFromContext(w.Context)
+	// Internal callers of Work without a request identity use Desk's local
+	// operator. HTTP and MCP supply their authenticated principal.
+	if p == (deskkit.Principal{Role: deskkit.RoleUnknown, ID: "unknown"}) {
+		p.Role = deskkit.RoleOperator
+	}
+	principal := ActionPrincipal{Principal: p}
+	if w.Services != nil {
+		principal.ProjectID = w.Services.Project
+	}
+	// Authenticated user sessions and PATs are scoped by the persistent
+	// project ID. Internal callers may still use the legacy repository key.
+	if p.ID == "user:"+p.ActorID || p.ID == "pat:"+p.ActorID || p.ActorID == "" {
+		principal.projectRepo = principal.ProjectID
+	}
+	if principal.ProjectID == "" {
+		principal.ProjectID = "default"
+	}
+	return principal
+}
+
+func decisionActionError(err error) error {
+	if errors.Is(err, ErrTaskClosed) {
+		return deskkit.BadRequest(err.Error(), err)
+	}
+	return err
 }
 
 // AuthorizeAndLockAction checks the current action under its write locks.
@@ -91,12 +121,20 @@ func AuthorizeAndLockAction(ctx context.Context, tx pgx.Tx, req ActionRequest, p
 		return ExecutionContext{}, actionLookupError(err)
 	}
 	if task.ClosedStatus != "" {
-		return ExecutionContext{}, ErrTaskClosed
+		return ExecutionContext{}, deskkit.Conflict("Задача закрыта ("+task.ClosedStatus+")", ErrTaskClosed)
 	}
 	if binding.Rev != rev || task.Kind != "work" {
 		return ExecutionContext{}, ErrActionStale
 	}
 
+	if principal.projectRepo != "" && (actor != "local" || req.Kind == ActionCriticalReview) {
+		project, err := q.GetProjectIdentity(ctx, principal.projectRepo)
+		if err == nil {
+			principal.ProjectID = project.ProjectID
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return ExecutionContext{}, err
+		}
+	}
 	origin := authorshipHumanDirect
 	if delegated {
 		origin = authorshipDelegatedAuto
