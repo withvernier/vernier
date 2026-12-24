@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { JSDOM } from "jsdom";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   CodeDiffAnnotationsProvider,
@@ -8,6 +9,48 @@ import {
   type DiffLineAnnotation,
 } from "./code-diff";
 import { buildSplitRows } from "./code-diff-helpers";
+
+describe("git-diff-view adapter", () => {
+  for (const mode of ["unified", "split"] as const) {
+    it(`renders ${mode} text hunks with their original line numbers and escapes code`, () => {
+      const source = '<img src=x onerror="alert(1)">';
+      const lines: DiffLine[] = [
+        { type: "hunk", text: "@@ -4,2 +7,2 @@ first" },
+        { type: "del", oldLine: 4, text: source },
+        { type: "add", newLine: 7, text: "replacement" },
+        { type: "ctx", oldLine: 5, newLine: 8, text: " context" },
+        { type: "hunk", text: "@@ -30 +33,0 @@ deleted" },
+        { type: "del", oldLine: 30, text: "deleted at EOF", noNewline: true },
+      ];
+      const html = renderToStaticMarkup(
+        <CodeDiffCard filePath="demo.txt" additions={1} deletions={2} lines={lines} mode={mode} wrap={false} />,
+      );
+      const doc = JSDOM.fragment(html);
+      const view = doc.querySelector('[data-component="git-diff-view"]');
+      expect(view?.querySelector(`.${mode}-diff-view-normal`)).toBeTruthy();
+      const old = mode === "unified" ? "[data-line-old-num]" : 'table[data-mode="old"] [data-line-num]';
+      const next = mode === "unified" ? "[data-line-new-num]" : 'table[data-mode="new"] [data-line-num]';
+      expect(Array.from(view?.querySelectorAll(old) ?? [], (cell) => cell.textContent)).toEqual(["4", "5", "30"]);
+      expect(Array.from(view?.querySelectorAll(next) ?? [], (cell) => cell.textContent)).toEqual(["7", "8"]);
+      expect(view?.textContent).toContain(source);
+      expect(view?.textContent).toContain("deleted at EOF");
+      expect(view?.querySelector("img")).toBeNull();
+      expect(doc.querySelectorAll('[data-slot="code-diff-hunk-ribbon"] button')).toHaveLength(2);
+    });
+  }
+
+  it("preserves empty diffs and file metadata without sending them to the patch parser", () => {
+    for (const label of ["", "@@ rename from old.txt @@", "@@ Бинарный файл @@"]) {
+      const lines: DiffLine[] = label ? [{ type: "hunk", text: label }] : [];
+      const html = renderToStaticMarkup(
+        <CodeDiffCard filePath="demo.txt" additions={0} deletions={0} lines={lines} />,
+      );
+      expect(html).toContain(`data-diff-total-rows="${lines.length}"`);
+      expect(html).not.toContain('data-component="git-diff-view"');
+      if (label) expect(html).toContain(label);
+    }
+  });
+});
 
 it("pairs split changes in order within each change block", () => {
   const lines: DiffLine[] = [
@@ -71,8 +114,11 @@ describe("diff comment controls", () => {
       const html = renderToStaticMarkup(
         <CodeDiffCard
           filePath="demo.ts"
-          lines={[{ type: "ctx", text: "const value = 1;", oldLine: 1, newLine: 1 }]}
-          additions={0}
+          lines={[
+            { type: "hunk", text: "@@ -0,0 +1 @@" },
+            { type: "add", text: "const value = 1;", newLine: 1 },
+          ]}
+          additions={1}
           deletions={0}
           mode={mode}
           onAddComment={() => {}}
