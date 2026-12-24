@@ -27,13 +27,30 @@ func registerSignalsMux(mux *http.ServeMux, a *App) {
 	if a.db != nil {
 		store = knowledge.NewSignalV1Store(a.db)
 	}
-	mux.Handle("POST "+signalsPath, knowledge.NewSignalV1Handler(store, func(ctx context.Context, _ string) (knowledge.SignalV1Scope, bool) {
+	ingress := knowledge.NewSignalV1Handler(store, func(ctx context.Context, _ string) (knowledge.SignalV1Scope, bool) {
 		p := principalFromContext(ctx)
 		connection, ok := strings.CutPrefix(p.ID, signalConnectionPrincipal)
 		return knowledge.SignalV1Scope{ProjectID: projectIDForIdentity(a), ConnectionID: connection}, p.IsConnector() && ok
-	}))
+	})
+	mux.HandleFunc("POST "+signalsPath, func(w http.ResponseWriter, r *http.Request) {
+		ingress.ServeHTTP(signalDispatchResponse{ResponseWriter: w, wake: a.wakeSignalRiver}, r)
+	})
 	mux.HandleFunc("GET "+signalsPath, a.readSignals)
 	mux.HandleFunc("GET "+signalRevisionsPath, a.readSignals)
+}
+
+type signalDispatchResponse struct {
+	http.ResponseWriter
+	wake func()
+}
+
+func (w signalDispatchResponse) WriteHeader(status int) {
+	w.ResponseWriter.WriteHeader(status)
+	if status == http.StatusOK {
+		// The receipt follows the commit of both the revision and its outbox
+		// row. River's periodic sweep also recovers rows after a missed wake.
+		w.wake()
+	}
 }
 
 // Signal delivery accepts connector tokens minted with exactly one project_id
