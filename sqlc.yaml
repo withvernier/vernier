@@ -158,7 +158,9 @@ sql:
               import: "encoding/json"
               type: "RawMessage"
   - engine: "postgresql"
-    queries: "internal/desk/sql/queries/optimization_metrics.sql"
+    queries:
+      - "internal/desk/sql/queries/optimization_metrics.sql"
+      - "internal/desk/sql/queries/runner_history.sql"
     schema:
       - "internal/desk/sql/schema/schema.sql"
       - "internal/desk/sql/schema/tables.sql"
