@@ -75,18 +75,7 @@ func (e *ChiefEngine) executeMainTurn(
 	}
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	if execErr != nil || cancelled {
-		st, errMsg := coordinator.TurnStatusFailed, ""
-		if execErr != nil {
-			errMsg = execErr.Error()
-		}
-		if cancelled {
-			st = coordinator.TurnStatusCancelled
-			if strings.TrimSpace(errMsg) == "" {
-				errMsg = context.Canceled.Error()
-			}
-		} else if execRes.TimedOut {
-			st = coordinator.TurnStatusTimedOut
-		}
+		st, errMsg := chiefTurnFailureStatusAndMessage(execErr, cancelled, execRes.TimedOut)
 		e.recordChiefTurnTelemetry(ctx, "chief", profileID, st, execRes, execErr, time.Since(turnStartedAt))
 		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
 	}
@@ -429,25 +418,6 @@ func (e *ChiefEngine) resolveChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRo
 	return "claude", coordinator.BuiltinPresets()["claude"]
 }
 
-func ExtractListenPort(src any) string {
-	if src == nil {
-		return ""
-	}
-	if lp, ok := src.(interface{ ListenPort() string }); ok {
-		if p := strings.TrimSpace(lp.ListenPort()); p != "" {
-			return p
-		}
-	}
-	return ""
-}
-
-func (e *ChiefEngine) ChiefListenPort() string {
-	if e == nil || e.app == nil {
-		return ""
-	}
-	return ExtractListenPort(e.app)
-}
-
 func (e *ChiefEngine) ProjectWorkDir() string {
 	if e.app == nil {
 		return ""
@@ -540,14 +510,7 @@ func (e *ChiefEngine) maybeCompactChiefSessionAfterTurn(
 	if !ok {
 		return sess
 	}
-	note := parsed.TurnSummary
-	if r := strings.TrimSpace(reason); r != "" {
-		if strings.TrimSpace(note) != "" {
-			note += " (" + r + ")"
-		} else {
-			note = r
-		}
-	}
+	note := formatChiefCompactionNote(parsed.TurnSummary, reason)
 	summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, note)
 	compacted, cErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
 		ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
