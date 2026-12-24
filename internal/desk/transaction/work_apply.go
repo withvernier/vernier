@@ -48,8 +48,8 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 		return task, err
 	case "decide_critical":
 		return w.decideCritical(c)
-	case "ask":
-		return w.ask(c, out)
+	case "ask", "plan", "submit":
+		return w.applyCommunication(c, out)
 	case "answer":
 		return w.answer(c)
 	case "take", "link", "dismiss":
@@ -73,18 +73,6 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 		return w.handoffAccept(c, out)
 	case "handoff_decline", "handoff_cancel":
 		return w.handoffCloseOffer(c, out)
-	case "plan":
-		task, err := w.applyPlan(c, out)
-		if err == nil {
-			w.maybeAutoAcceptPlan(task, c, out)
-		}
-		return task, err
-	case "submit":
-		task, err := w.applySubmit(c, out)
-		if err == nil {
-			w.maybeAutoAcceptSubmit(task, c, out)
-		}
-		return task, err
 	case "decide":
 		tasks, err := w.decideParts(c)
 		if changedTasks != nil {
@@ -113,4 +101,31 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 		return "", err
 	}
 	return "", problem("Неизвестная команда")
+}
+
+func (w Work) applyCommunication(c Command, out *Result) (string, error) {
+	warnings, err := w.checkCommunicationLanguage(c)
+	if err != nil {
+		return c.Task, err
+	}
+	var task string
+	switch c.Action {
+	case "ask":
+		task, err = w.ask(c, out)
+	case "plan":
+		task, err = w.applyPlan(c, out)
+		if err == nil {
+			w.maybeAutoAcceptPlan(task, c, out)
+		}
+	case "submit":
+		task, err = w.applySubmit(c, out)
+		if err == nil {
+			w.maybeAutoAcceptSubmit(task, c, out)
+		}
+	}
+	if err == nil && len(warnings) > 0 {
+		// Добавляем языковые предупреждения после проверки условий автоодобрения.
+		out.Warnings = append(out.Warnings, warnings...)
+	}
+	return task, err
 }
