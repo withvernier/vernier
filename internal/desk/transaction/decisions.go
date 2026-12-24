@@ -96,11 +96,7 @@ func (w Work) decideParts(c Command) ([]string, error) {
 	}
 
 	// Each inbox row has a unique ID, so repeated IDs also fail the count check.
-	eligible, err := dbgen.New(w.Tx).DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
-		TaskID:     c.Task,
-		RequestIds: ids,
-		ActorID:    currentActorID(w.Context),
-	})
+	eligible, err := w.countEligibleOpenParts(c.Task, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +134,7 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 	for _, d := range cleaned {
 		reqIDs = append(reqIDs, d.ID)
 	}
-	raw, err := q.DecisionsGetBatchSnapshot(w.Context, reqIDs)
+	raw, err := w.openBatchSnapshot(reqIDs)
 	if err != nil {
 		return nil, err
 	}

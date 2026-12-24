@@ -32,7 +32,7 @@ func (w Work) applyPlan(c Command, out *Result) (string, error) {
 }
 
 func (w Work) applySubmit(c Command, out *Result) (string, error) {
-	if err := w.CheckRunTaint(c.Run, c.Task, security.ActionSubmit); err != nil {
+	if err := w.checkSubmitWork(c); err != nil {
 		return c.Task, err
 	}
 	if err := w.checkRun(c); err != nil {
@@ -69,7 +69,7 @@ func (w Work) applyVerdict(c Command, out *Result) (string, error) {
 			return "", err
 		}
 	}
-	if err := w.decide(c.ID, c.Action, body); err != nil {
+	if err := w.decideOpenWork(task, c.ID, c.Action, body); err != nil {
 		return "", err
 	}
 	if len(diffComments) > 0 {
