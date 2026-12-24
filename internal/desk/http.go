@@ -361,6 +361,7 @@ func (a *App) publishChangeResult(ctx context.Context, c Command, result *transa
 func (a *App) Handler(host string) http.Handler {
 	credentials(a)
 	reg := newDeskRouteRegistry()
+	reg.MustRegisterAPI("actionability", registerActionabilityAPI)
 	reg.MustRegisterMux("signals", registerSignalsMux)
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
