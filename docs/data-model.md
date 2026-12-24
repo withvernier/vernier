@@ -4,7 +4,9 @@
 
 ## Что хранит локальная БД Vernier (PostgreSQL 17 + Goose)
 
-Локальный сервер `vrn-desk` работает поверх единой схемы `ctx_next` в PostgreSQL 17. Схема собирается и управляется **41 версионированной миграцией `goose/v3`** (`internal/desk/sql/migrations/000_create_schema.sql` .. `015_rebrand_vrn_task_keys.sql` + `internal/desk/sql/migrations/extra/016_item_task_rev.sql` .. `040_wave_convention_block.sql`, включая ключевые миграции `v0.6.1`: `034_control_level_and_a_gates.sql`, `035_input_verification.sql`, `036_part_revisions.sql`, `037_control_level_a3.sql`, `038_pair_result_range.sql`, `039_friction_spec_test_conflict.sql` и `040_wave_convention_block.sql`; мигратор и управление PG17 находятся в [`internal/desk/pgops/`](../internal/desk/pgops/) и [`internal/desk/migrations.go`](../internal/desk/migrations.go), журнал — в `ctx_next.goose_db_version`):
+Локальный сервер `vrn-desk` работает поверх единой схемы `ctx_next` в PostgreSQL 17. В [каталоге миграций](../internal/desk/sql/migrations/) 47 нумерованных SQL-файлов до `046`. Миграция `048` из VRN-1105 R1 увеличивает их число до 48.
+
+Файлы `000`–`015` относятся к загрузке схемы и базовым обновлениям. Три базовые миграции `goose/v3` регистрируются в `ctx_next.goose_db_version`. Дополнительные миграции из `extra/` применяются по числовым префиксам файлов и регистрируются в `ctx_next.desk_extra_migrations`. Код мигратора находится в [`internal/desk/migrations.go`](../internal/desk/migrations.go) и [`internal/desk/pgops/`](../internal/desk/pgops/).
 
 1. **Миграция `000` — Ядро и таблицы Sliding Desk:** [базовая модель (`internal/desk/sql/schema/schema.sql`)](../internal/desk/sql/schema/schema.sql) (16 неизменяемых таблиц и 8 вычисляемых представлений) + [таблицы Desk (`internal/desk/sql/schema/tables.sql`)](../internal/desk/sql/schema/tables.sql): `desk_meta` (`schema_version`, монотонная ревизия `rev`), `item` (номер `VRN-101+`), `letter`, `note`, `submission`.
 2. **Миграция #2 — Расширения рабочего процесса, идемпотентность, зоны и телеметрия:** `reply`, [расширения (`internal/desk/sql/schema/extensions.sql`)](../internal/desk/sql/schema/extensions.sql) (`question`, `question_impact`, `jira_comment`, `desk_spec`, `desk_openspec`, `desk_pdf`, `work_run`, `run_handoff`, `critical_request`, `critical_decision`, `letter_criterion`, `knowledge_reviewed`, `plan_input`, `input_check`, `input_check_outcome`, `review_scenario_evidence`, `test_guard_outcome`, `run_check_outcome` и 5 представлений: `critical_history`, `critical_gate`, `desk_scope`, `accepted_input_version`, `input_check_view`), а также операционные таблицы и колонки:
@@ -26,6 +28,11 @@
    - **`039_friction_spec_test_conflict.sql`** — расширяет `CHECK`-ограничение **`agent_friction_report.category`** blameless-категорией **`spec_test_conflict`** ([ADR-0033](adr/ADR-0033-a0-oracle-and-escape-hatch.md), `A0-as-Oracle` Escape Hatch) с проверкой достоверности по журналу `harness_event`.
    - **`040_wave_convention_block.sql`** — добавляет в **`work_run`** колонку **`convention_block text NOT NULL DEFAULT ''`** ([ADR-0035](adr/ADR-0035-wave-conventions-and-dag-scheduling.md), [ADR-0039](adr/ADR-0039-cache-aware-context-prefix.md)) для фиксации неизменяемого `Shared Convention Block` и единого `stable_prefix_sha` параллельной волны.
    - **Связь с 16 инвариантами `INV-001..INV-016` ([ADR-0044](adr/ADR-0044-openspec-invariants-and-holdout-checks.md)):** сами инварианты хранятся как файловый SSOT в `openspec/specs/*/spec.md`, валидируются `Bundle.Validate` (`internal/openspec/invariants.go`), а результаты замороженных `holdout`/`canary`-проверок и защиты `ProtectedPaths` фиксируются через `run_check_outcome`, `review_artifacts` и `harness_merge_log`.
+5. **Дополнительные миграции `041`–`046`.**
+   - `041` расширяет настройки автономии координатора, `042` дополняет телеметрию запусков и вводит `desk_commit_fact_sheet`.
+   - `043` расширяет `coordinator_journal` для хроники и итоговых интервью, `044` добавляет многопользовательские учётные записи, Git-идентичность, сессии и аудит безопасности.
+   - `045` уточняет идентификацию ретроспективных записей в `coordinator_journal`, `046` добавляет поддержку импортированных эпизодов.
+6. **Миграция `048_desk_meta_pk_and_dispatch_integrity.sql` из VRN-1105 R1.** Проверяет наличие ровно одной строки в `desk_meta` и закрепляет первичный ключ `id` со значением `1`. В `coordinator_dispatch` очищает существующие ссылки запуска на самого себя и запрещает их через `CHECK (resumed_by_dispatch_id <> id)`. Индекс `message_task(task_id, message_id)` поддерживает поиск сообщений по задаче.
 
 ```mermaid
 erDiagram
@@ -99,7 +106,7 @@ erDiagram
 
 ## Базовая модель ядра (PostgreSQL 17)
 
-Ниже разобрано ядро из 16 неизменяемых таблиц и 8 представлений SQL в [`internal/desk/sql/schema/schema.sql`](../internal/desk/sql/schema/schema.sql), поверх которого надстроены 41 миграция `goose/v3` (`000`..`040`), `RealityGraph` и проверки `v0.6.1`.
+Ниже разобрано ядро из 16 неизменяемых таблиц и 8 представлений SQL в [`internal/desk/sql/schema/schema.sql`](../internal/desk/sql/schema/schema.sql), поверх которого надстроены миграции, `RealityGraph` и проверки `v0.6.1`.
 
 ## Что определяет состояние задачи
 
@@ -401,7 +408,7 @@ flowchart TD
 go test -count=1 ./internal/desk/transaction/...
 ```
 
-[Схема](../internal/desk/sql/schema/schema.sql) содержит 16 базовых таблиц и 8 представлений, дополняемых [таблицами Desk](../internal/desk/sql/schema/tables.sql), [расширениями](../internal/desk/sql/schema/extensions.sql) и 41 миграцией `internal/desk/sql/migrations/` (`000`..`015` + `extra/016`..`040`).
+[Схема](../internal/desk/sql/schema/schema.sql) содержит 16 базовых таблиц и 8 представлений. Модель дополняют [таблицы Desk](../internal/desk/sql/schema/tables.sql), [расширения](../internal/desk/sql/schema/extensions.sql) и [миграции](../internal/desk/sql/migrations/).
 
 ### Что нельзя заключить из прогона
 

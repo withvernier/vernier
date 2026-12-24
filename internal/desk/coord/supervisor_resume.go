@@ -76,10 +76,23 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	if err != nil {
 		return coordinator.Dispatch{}, deskkit.Problem(fmt.Sprintf("Не удалось поставить продолжение в очередь: %v", err))
 	}
+	if err := validateResumeDispatchPair(created, prev); err != nil {
+		c.finishPreLaunchFailure(ctx, q, sup, created, profile, err)
+		return coordinator.Dispatch{}, err
+	}
 	if prev.InterruptedByRestart {
-		_, _ = crash.CrashClaimDispatchResume(ctx, crashdb.CrashClaimDispatchResumeParams{
+		_, err := crash.CrashClaimDispatchResume(ctx, crashdb.CrashClaimDispatchResumeParams{
 			ID: prev.ID, ResumedByDispatchID: &created.ID,
 		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = deskkit.Conflict(fmt.Sprintf("Запуск %d уже продолжен", prev.ID), err)
+			} else {
+				err = fmt.Errorf("не удалось связать продолжение %d с запуском %d: %w", created.ID, prev.ID, err)
+			}
+			c.finishPreLaunchFailure(ctx, q, sup, created, profile, err)
+			return coordinator.Dispatch{}, err
+		}
 	}
 	c.ResumeViaSupervisor(ctx, q, sup, created, prev, profile, req.Prompt)
 	if refreshed, getErr := q.CoordinatorGetDispatchByID(ctx, created.ID); getErr == nil {
@@ -94,6 +107,10 @@ func (c Dispatcher) ResumeViaSupervisor(
 	ctx context.Context, q *dbgen.Queries, sup Supervisor,
 	row, prev dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, operatorNote string,
 ) bool {
+	if err := validateResumeDispatchPair(row, prev); err != nil {
+		c.finishPreLaunchFailure(ctx, q, sup, row, profile, err)
+		return false
+	}
 	resumer, ok := sup.(coordinatorResumeSupervisor)
 	if !ok {
 		return c.StartViaSupervisor(ctx, q, sup, row, profile, true)
@@ -106,4 +123,12 @@ func (c Dispatcher) ResumeViaSupervisor(
 		return false
 	}
 	return true
+}
+
+func validateResumeDispatchPair(row, prev dbgen.CoordinatorDispatch) error {
+	if row.TaskKey != prev.TaskKey || row.PartKey != prev.PartKey {
+		return fmt.Errorf("задача или часть продолжения %d (%s/%s) не совпадает с запуском %d (%s/%s)",
+			row.ID, row.TaskKey, row.PartKey, prev.ID, prev.TaskKey, prev.PartKey)
+	}
+	return nil
 }
