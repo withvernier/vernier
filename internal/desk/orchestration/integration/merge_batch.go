@@ -388,7 +388,7 @@ func (a *Service) applyPreparedBatchMerge(
 		return nil, "", err
 	}
 
-	if err := repo.ApplyVerifiedBatch(applyCtx, prep.verified, prep.Suite.ID); err != nil {
+	if err := applyBatchWithMigrationGuard(applyCtx, repo, prep.verified, prep.Suite.ID); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(applyCtx.Err(), context.DeadlineExceeded) {
 			return nil, "", problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
 		}
