@@ -138,6 +138,26 @@ type signalPropagation struct {
 	recordedAt         time.Time
 }
 
+const signalPropagationColumns = `o.id, o.revision_num, o.project_id, o.connection_id, o.external_object_id, o.revision,
+	COALESCE(r.replaces, ''), o.event_kind, r.recorded_at`
+
+const signalPropagationFrom = `FROM signal_propagation_outbox o
+	JOIN external_signal_revision r ON (r.project_id, r.connection_id, r.item, r.revision)
+	    = (o.project_id, o.connection_id, o.external_object_id, o.revision)`
+
+const signalPropagationReady = `NOT EXISTS (
+	SELECT FROM signal_propagation_outbox prior
+	WHERE (prior.project_id, prior.connection_id, prior.external_object_id)
+	    = (o.project_id, o.connection_id, o.external_object_id)
+	  AND prior.status = 'pending' AND prior.revision_num < o.revision_num
+)`
+
+func (e *signalPropagation) scan(row pgx.Row, extra ...any) error {
+	fields := []any{&e.id, &e.number, &e.key.Project, &e.key.Connection, &e.key.Item, &e.revision,
+		&e.replaces, &e.op, &e.recordedAt}
+	return row.Scan(append(fields, extra...)...)
+}
+
 // ProcessPending attempts up to limit queued events. A failed event stays
 // pending and blocks later events for its item. Other items can still advance.
 func (p *SignalPipeline) ProcessPending(ctx context.Context, limit int) (int, error) {
@@ -153,13 +173,8 @@ func (p *SignalPipeline) ProcessPending(ctx context.Context, limit int) (int, er
 			return processed, errors.Join(failures, err)
 		}
 		after = event.number
-		changed, err := p.propagateSignal(ctx, event)
-		if err != nil {
-			_, recordErr := p.db.Exec(ctx, `
-				UPDATE signal_propagation_outbox SET attempts = attempts + 1, last_error = $2
-				WHERE id = $1 AND status = 'pending'`, event.id, err.Error())
-			failures = errors.Join(failures, fmt.Errorf("propagate signal event %d: %w", event.id, err), recordErr)
-		}
+		changed, err := p.processSignalPropagation(ctx, event)
+		failures = errors.Join(failures, err)
 		if changed {
 			processed++
 		}
@@ -169,22 +184,21 @@ func (p *SignalPipeline) ProcessPending(ctx context.Context, limit int) (int, er
 
 func (p *SignalPipeline) nextSignalPropagation(ctx context.Context, after int64) (signalPropagation, error) {
 	var e signalPropagation
-	err := p.db.QueryRow(ctx, `
-		SELECT o.id, o.revision_num, o.project_id, o.connection_id, o.external_object_id, o.revision,
-		       COALESCE(r.replaces, ''), o.event_kind, r.recorded_at
-		FROM signal_propagation_outbox o
-		JOIN external_signal_revision r ON (r.project_id, r.connection_id, r.item, r.revision)
-		    = (o.project_id, o.connection_id, o.external_object_id, o.revision)
-		WHERE o.status = 'pending' AND o.revision_num > $1 AND NOT EXISTS (
-			SELECT FROM signal_propagation_outbox prior
-			WHERE (prior.project_id, prior.connection_id, prior.external_object_id)
-			    = (o.project_id, o.connection_id, o.external_object_id)
-			  AND prior.status = 'pending' AND prior.revision_num < o.revision_num
-		)
-		ORDER BY o.revision_num LIMIT 1`, after).
-		Scan(&e.id, &e.number, &e.key.Project, &e.key.Connection, &e.key.Item, &e.revision,
-			&e.replaces, &e.op, &e.recordedAt)
+	err := e.scan(p.db.QueryRow(ctx, `SELECT `+signalPropagationColumns+` `+signalPropagationFrom+`
+		WHERE o.status = 'pending' AND o.revision_num > $1 AND `+signalPropagationReady+`
+		ORDER BY o.revision_num LIMIT 1`, after))
 	return e, err
+}
+
+func (p *SignalPipeline) processSignalPropagation(ctx context.Context, event signalPropagation) (bool, error) {
+	changed, err := p.propagateSignal(ctx, event)
+	if err == nil {
+		return changed, nil
+	}
+	_, recordErr := p.db.Exec(ctx, `
+		UPDATE signal_propagation_outbox SET attempts = attempts + 1, last_error = $2
+		WHERE id = $1 AND status = 'pending'`, event.id, err.Error())
+	return false, errors.Join(fmt.Errorf("propagate signal event %d: %w", event.id, err), recordErr)
 }
 
 func (p *SignalPipeline) propagateSignal(ctx context.Context, event signalPropagation) (bool, error) {
