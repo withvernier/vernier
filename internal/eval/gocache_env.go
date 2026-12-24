@@ -3,14 +3,20 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-const hostGoEnvTimeout = 5 * time.Second
+const (
+	hostGoEnvTimeout   = 5 * time.Second
+	evalGoTmpDirPrefix = "vrn-eval-gotmp-"
+)
 
 var (
 	hostGoCacheOnce   sync.Once
@@ -24,6 +30,46 @@ var (
 // of cold-recompiling.
 func ensureEvalGoCacheEnv(env []string) []string {
 	return ensureEvalGoFlagsTrimpath(ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv))
+}
+
+// prepareEvalCommandEnv builds a sanitized evaluation environment with shared
+// host GOCACHE/GOMODCACHE, -trimpath in GOFLAGS, and an isolated per-run
+// GOTMPDIR outside the worktree. Callers must defer the returned cleanup func
+// so GOTMPDIR is removed on normal completion, cancellation, or timeout.
+func prepareEvalCommandEnv(base []string) ([]string, func(), error) {
+	goTmpDir, cleanup, err := createEvalGoTmpDir()
+	if err != nil {
+		return nil, func() {}, err
+	}
+	env := setEnvEntry(cleanCommandEnv(base), "GOTMPDIR", goTmpDir)
+	return env, cleanup, nil
+}
+
+func createEvalGoTmpDir() (string, func(), error) {
+	root := evalTempRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", func() {}, fmt.Errorf("eval: prepare GOTMPDIR root: %w", err)
+	}
+	dir, err := os.MkdirTemp(root, evalGoTmpDirPrefix+"*")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("eval: create GOTMPDIR: %w", err)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil {
+		dir = resolved
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func setEnvEntry(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+value)
 }
 
 func ensureEvalGoFlagsTrimpath(env []string) []string {

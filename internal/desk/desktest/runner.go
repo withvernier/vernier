@@ -100,16 +100,31 @@ func (s *Suite) Close() {
 	}
 }
 
+func ownerTempBase() (string, error) {
+	base := strings.TrimSpace(os.Getenv("GOTMPDIR"))
+	if base == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	return base, nil
+}
+
 // Only an isolated 'go test ./internal/desk/<leaf>' needs a local owner.
 // Do not use a partial copy of the schema to bootstrap an independent package.
 func standalone(ctx context.Context) (*Cluster, error) {
-	dir, err := os.MkdirTemp("", "vrn-owner-")
+	tmpBase, err := ownerTempBase()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(tmpBase, "vrn-owner-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	binary := filepath.Join(dir, "desk.test")
-	build := exec.CommandContext(ctx, "go", "test", "-c", "-o", binary, "vernier/internal/desk")
+	build := exec.CommandContext(ctx, "go", "test", "-trimpath", "-c", "-o", binary, "vernier/internal/desk")
 	if out, err := build.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("build test PG owner: %w: %s", err, out)
 	}

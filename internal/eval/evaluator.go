@@ -193,7 +193,11 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	defer boot.clean()
 	checks := make([]CheckResult, 0, len(commands))
 	allChecksPassed := true
-	cmdEnv := cleanCommandEnv(os.Environ())
+	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnv(os.Environ())
+	if err != nil {
+		return Report{}, err
+	}
+	defer cleanupGoTmpDir()
 
 	for _, cmdStr := range commands {
 		res := runSingleCommand(evalCtx, slot.Dir, cmdEnv, cmdStr)

@@ -1,7 +1,10 @@
 package eval
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -159,4 +162,61 @@ func TestEnsureEvalGoFlagsTrimpath(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEnsureEvalGoCommandEnvCreatesAndCleansGoTmpDir(t *testing.T) {
+	tmp := t.TempDir()
+	resolvedTmp, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VRN_TMPDIR", "")
+	t.Setenv("TMPDIR", tmp)
+
+	env, cleanup, err := prepareEvalCommandEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_DIR=/tmp/repo/.git",
+		"GOTMPDIR=/inherited/gotmp",
+	})
+	if err != nil {
+		t.Fatalf("prepareEvalCommandEnv failed: %v", err)
+	}
+	goTmpCount := 0
+	var goTmpDir string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_DIR=") {
+			t.Fatalf("GIT_DIR leaked into prepared env: %v", env)
+		}
+		if val, ok := strings.CutPrefix(entry, "GOTMPDIR="); ok {
+			goTmpCount++
+			goTmpDir = val
+		}
+	}
+	if goTmpCount != 1 || goTmpDir == "" || goTmpDir == "/inherited/gotmp" {
+		t.Fatalf("expected single dedicated GOTMPDIR, count=%d val=%q", goTmpCount, goTmpDir)
+	}
+	if !strings.HasPrefix(goTmpDir, resolvedTmp+string(filepath.Separator)) {
+		t.Fatalf("GOTMPDIR %q not under temp root %q", goTmpDir, resolvedTmp)
+	}
+	if _, gfVal, gfFound := lastEnvEntry(env, "GOFLAGS"); !gfFound || !hasTrimpathFlag(gfVal) {
+		t.Fatalf("expected GOFLAGS with -trimpath, got %v", env)
+	}
+	if _, gcVal, gcFound := lastEnvEntry(env, "GOCACHE"); !gcFound || gcVal == "" {
+		t.Fatalf("expected non-empty GOCACHE, got %v", env)
+	}
+	if _, gmVal, gmFound := lastEnvEntry(env, "GOMODCACHE"); !gmFound || gmVal == "" {
+		t.Fatalf("expected non-empty GOMODCACHE, got %v", env)
+	}
+
+	ownerDir := filepath.Join(goTmpDir, "vrn-owner-12345")
+	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownerDir, "desk.test"), []byte("bin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if _, err := os.Stat(goTmpDir); !os.IsNotExist(err) {
+		t.Fatalf("expected GOTMPDIR %q to be removed on cleanup, stat err=%v", goTmpDir, err)
+	}
 }
