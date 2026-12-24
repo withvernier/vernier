@@ -3,9 +3,12 @@ package coordination
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen/metricsdb"
@@ -118,7 +121,7 @@ func (s *DeskCoordinatorSupervisor) persistDispatchUsage(ad *ActiveDispatch, sna
 	dt := ad.telemetry
 	ctx, cancel := boundedTelemetryContext(nil)
 	defer cancel()
-	_, err := s.upsertDispatchUsage(ctx, metricsdb.MetricsInsertRunTelemetryParams{
+	_, err := metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, metricsdb.MetricsInsertRunTelemetryParams{
 		RunID:               max(ad.workRunID, 0),
 		TaskID:              firstNonEmptyString(ad.taskKey, ad.taskID),
 		Part:                strings.TrimSpace(ad.partKey),
@@ -137,62 +140,46 @@ func (s *DeskCoordinatorSupervisor) persistDispatchUsage(ad *ActiveDispatch, sna
 		ActorKind:           "worker",
 		TelemetryStatus:     "partial",
 		Ledger:              json.RawMessage(`{}`),
+		ReplaceCheckpoint:   true,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // The checkpoint has already closed.
+	}
 	return err
 }
 
 func (s *DeskCoordinatorSupervisor) writeFinalDispatchUsage(ctx context.Context, row metricsdb.MetricsInsertRunTelemetryParams) {
 	if row.DispatchID > 0 && (row.TelemetryStatus == "partial" || row.TelemetryStatus == "complete") {
-		written, err := s.upsertDispatchUsage(ctx, row)
-		if written || err != nil {
-			return
-		}
+		_ = pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
+			mq := metricsdb.New(tx)
+			// A provider bill may be lower than the streamed estimate.
+			row.ReplaceCheckpoint = true
+			_, err := mq.MetricsInsertRunTelemetry(ctx, row)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			row.ReplaceCheckpoint = false
+			_, err = mq.MetricsInsertRunTelemetry(ctx, row)
+			return err
+		})
+		return
 	}
 	_, _ = metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, row)
 }
 
 func (s *DeskCoordinatorSupervisor) writeInterruptedDispatchUsage(ctx context.Context, row metricsdb.MetricsInsertRunTelemetryParams) {
-	tag, err := s.app.DB.Exec(ctx, `
-		UPDATE run_telemetry
-		SET status = $2, duration_ms = GREATEST(duration_ms, $3),
-			run_id = COALESCE(NULLIF($4, 0), run_id)
-		WHERE dispatch_id = $1 AND status IN ('running', 'stopped') AND telemetry_status = 'partial'
-	`, row.DispatchID, row.Status, row.DurationMs, row.RunID)
-	if err == nil && tag.RowsAffected() == 0 {
-		_, _ = metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, row)
-	}
-}
-
-// A live snapshot can be corrected by a cumulative result or a provider bill.
-// Only replace usage in an open checkpoint. The regular metrics upsert retains
-// the high-water marks of older rows during recovery and repeat finalization.
-func (s *DeskCoordinatorSupervisor) upsertDispatchUsage(ctx context.Context, row metricsdb.MetricsInsertRunTelemetryParams) (bool, error) {
-	tag, err := s.app.DB.Exec(ctx, `
-		INSERT INTO run_telemetry (
-			run_id, task_id, part, model, tokens_in, tokens_out, cached_tokens,
-			cache_creation_tokens, thinking_tokens, duration_ms, cost_usd, dispatch_id,
-			runner_profile, skill_sha, status, actor_kind, telemetry_status, ledger
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-		ON CONFLICT (dispatch_id) WHERE dispatch_id > 0 DO UPDATE SET
-			run_id = COALESCE(NULLIF(EXCLUDED.run_id, 0), run_telemetry.run_id),
-			task_id = COALESCE(NULLIF(EXCLUDED.task_id, ''), run_telemetry.task_id),
-			part = COALESCE(NULLIF(EXCLUDED.part, ''), run_telemetry.part),
-			model = COALESCE(NULLIF(EXCLUDED.model, ''), run_telemetry.model),
-			tokens_in = EXCLUDED.tokens_in,
-			tokens_out = EXCLUDED.tokens_out,
-			cached_tokens = EXCLUDED.cached_tokens,
-			cache_creation_tokens = EXCLUDED.cache_creation_tokens,
-			thinking_tokens = EXCLUDED.thinking_tokens,
-			duration_ms = GREATEST(run_telemetry.duration_ms, EXCLUDED.duration_ms),
-			cost_usd = EXCLUDED.cost_usd,
-			runner_profile = COALESCE(NULLIF(EXCLUDED.runner_profile, ''), run_telemetry.runner_profile),
-			skill_sha = COALESCE(NULLIF(EXCLUDED.skill_sha, ''), run_telemetry.skill_sha),
-			status = EXCLUDED.status,
-			telemetry_status = EXCLUDED.telemetry_status,
-			ledger = CASE WHEN EXCLUDED.ledger <> '{}'::jsonb THEN EXCLUDED.ledger ELSE run_telemetry.ledger END
-		WHERE run_telemetry.status = 'running' AND run_telemetry.telemetry_status = 'partial'
-	`, row.RunID, row.TaskID, row.Part, row.Model, row.TokensIn, row.TokensOut, row.CachedTokens,
-		row.CacheCreationTokens, row.ThinkingTokens, row.DurationMs, row.CostUsd, row.DispatchID,
-		row.RunnerProfile, row.SkillSha, row.Status, row.ActorKind, row.TelemetryStatus, row.Ledger)
-	return tag.RowsAffected() > 0, err
+	_ = pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
+		mq := metricsdb.New(tx)
+		updated, err := mq.MetricsMarkTelemetryInterrupted(ctx, metricsdb.MetricsMarkTelemetryInterruptedParams{
+			DispatchID: row.DispatchID,
+			Status:     row.Status,
+			DurationMs: row.DurationMs,
+			RunID:      row.RunID,
+		})
+		if err != nil || updated > 0 {
+			return err
+		}
+		_, err = mq.MetricsInsertRunTelemetry(ctx, row)
+		return err
+	})
 }
