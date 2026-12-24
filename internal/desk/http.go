@@ -361,6 +361,7 @@ func (a *App) publishChangeResult(ctx context.Context, c Command, result *transa
 func (a *App) Handler(host string) http.Handler {
 	credentials(a)
 	reg := newDeskRouteRegistry()
+	reg.MustRegisterMux("signals", registerSignalsMux)
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
 	r.Use(func(next http.Handler) http.Handler { return serverPolicyContextMiddleware(a, next) })
@@ -450,7 +451,7 @@ func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handl
 		MCPAllowedOrigins:     cfg.MCPAllowedOrigins,
 		AuthProviders:         creds.OAuthProviderNames(),
 	}
-	return routes.SecurityMiddleware(routes.SecurityOptions{
+	return signalRevisionACLPath(routes.SecurityMiddleware(routes.SecurityOptions{
 		Host:           host,
 		Mode:           string(cfg.NormalizedMode()),
 		PublicOrigin:   cfg.PublicOrigin,
@@ -458,6 +459,9 @@ func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handl
 		ServerPolicy:   policy,
 		UIVersion:      uiVersion,
 		ResolvePrincipal: func(r *http.Request, h string) deskkit.Principal {
+			if p, ok := resolveSignalPrincipal(a, r); ok {
+				return p
+			}
 			return deskkit.Principal(a.ResolvePrincipal(r, h))
 		},
 		AllowMCP:           true,
@@ -478,7 +482,7 @@ func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handl
 			return reg.CanAccessPrincipal(p, method, path, cfg.IsRemote())
 		},
 		CheckFilesACL: true,
-	})
+	}))
 }
 
 func writeSecurityError(w http.ResponseWriter, r *http.Request, status int, detail string) {
