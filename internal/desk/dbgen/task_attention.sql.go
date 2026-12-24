@@ -11,6 +11,146 @@ import (
 	"time"
 )
 
+const checkAttentionRetryRun = `-- name: CheckAttentionRetryRun :one
+SELECT r.id
+FROM work_run r
+JOIN task t ON t.id = r.task_id
+JOIN current_plan p ON (p.task_id, p.plan_rev) = (r.task_id, r.plan_rev)
+JOIN current_part cp ON (cp.task_id, cp.plan_rev, cp.part) = (r.task_id, r.plan_rev, r.part)
+WHERE r.id = $1
+  AND (r.task_id, r.plan_rev, r.part) = ($2, $3, $4)
+  AND r.ended_at IS NOT NULL
+  AND r.outcome = 'stopped'
+  AND NOT r.tainted
+  AND r.parent_run_id IS NULL
+  AND r.session_mode IN ('standard', 'wave_worker')
+  AND t.closed_status IS NULL
+  AND p.verdict = 'approve'
+  AND cp.state IN ('missing', 'stale', 'resubmit', 'returned')
+  AND NOT EXISTS (
+      SELECT FROM work_run newer
+      WHERE newer.task_id = r.task_id AND newer.part = r.part
+        AND newer.parent_run_id IS NULL
+        AND (newer.id > r.id OR newer.ended_at IS NULL)
+  )
+FOR SHARE OF r
+`
+
+type CheckAttentionRetryRunParams struct {
+	ID       int64  `json:"id"`
+	TaskID   string `json:"task_id"`
+	TaskID_2 string `json:"task_id_2"`
+	TaskID_3 string `json:"task_id_3"`
+}
+
+func (q *Queries) CheckAttentionRetryRun(ctx context.Context, arg CheckAttentionRetryRunParams) (int64, error) {
+	row := q.db.QueryRow(ctx, checkAttentionRetryRun,
+		arg.ID,
+		arg.TaskID,
+		arg.TaskID_2,
+		arg.TaskID_3,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const claimReadyAttentionGroup = `-- name: ClaimReadyAttentionGroup :many
+WITH pending AS (
+    SELECT ta.id, ta.task_id, ta.created_at,
+        min(ta.created_at) OVER w AS first_at,
+        lag(ta.created_at) OVER w AS prev_at
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status = 'pending' AND ta.available_at <= statement_timestamp()
+    WINDOW w AS (PARTITION BY ta.task_id ORDER BY ta.created_at, ta.id)
+), windows AS (
+    SELECT id, task_id, created_at, first_at, prev_at, min(created_at) FILTER (WHERE created_at >= prev_at + interval '2 seconds')
+        OVER (PARTITION BY task_id) AS next_window_at
+    FROM pending
+), groups AS (
+    SELECT task_id, array_agg(id ORDER BY created_at, id) AS ids,
+        least(max(created_at) + interval '2 seconds', min(first_at) + interval '10 seconds') AS due_at
+    FROM windows
+    WHERE created_at < first_at + interval '10 seconds'
+      AND (next_window_at IS NULL OR created_at < next_window_at)
+    GROUP BY task_id
+    UNION ALL
+    SELECT ta.task_id, ARRAY[ta.id], ta.available_at
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status = 'deferred'
+    UNION ALL
+    SELECT ta.task_id, array_agg(ta.id ORDER BY ta.created_at, ta.id), max(ta.claim_until)
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status IN ('claimed', 'routing')
+    GROUP BY ta.task_id, ta.claim_token
+), ready AS (
+    SELECT g.task_id, g.ids, g.due_at
+    FROM groups g
+    WHERE g.due_at <= statement_timestamp()
+      AND NOT EXISTS (
+          SELECT FROM task_attention a
+          WHERE a.project_id = $1
+            AND a.task_id = g.task_id
+            AND a.status IN ('claimed', 'routing')
+            AND a.claim_until > statement_timestamp()
+      )
+), chosen AS (
+    SELECT ids FROM ready ORDER BY due_at, ids[1] LIMIT 1
+), locked AS (
+    SELECT a.id
+    FROM task_attention a JOIN chosen c ON a.id = ANY(c.ids)
+    FOR UPDATE OF a SKIP LOCKED
+), lease AS (
+    SELECT gen_random_uuid() AS token, clock_timestamp() + make_interval(secs => $3::integer) AS deadline
+)
+UPDATE task_attention a
+SET status = 'claimed',
+    claim_token = lease.token,
+    claim_until = lease.deadline,
+    attempt_count = a.attempt_count + 1
+FROM chosen, lease
+WHERE a.id = ANY(chosen.ids)
+  AND cardinality(chosen.ids) = (SELECT count(*) FROM locked)
+RETURNING a.id, a.claim_token::text AS claim_token
+`
+
+type ClaimReadyAttentionGroupParams struct {
+	ProjectID    string  `json:"project_id"`
+	TaskID       *string `json:"task_id"`
+	LeaseSeconds int32   `json:"lease_seconds"`
+}
+
+type ClaimReadyAttentionGroupRow struct {
+	ID         int64  `json:"id"`
+	ClaimToken string `json:"claim_token"`
+}
+
+func (q *Queries) ClaimReadyAttentionGroup(ctx context.Context, arg ClaimReadyAttentionGroupParams) ([]ClaimReadyAttentionGroupRow, error) {
+	rows, err := q.db.Query(ctx, claimReadyAttentionGroup, arg.ProjectID, arg.TaskID, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimReadyAttentionGroupRow{}
+	for rows.Next() {
+		var i ClaimReadyAttentionGroupRow
+		if err := rows.Scan(&i.ID, &i.ClaimToken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimTaskAttention = `-- name: ClaimTaskAttention :one
 WITH candidate AS (
     SELECT id FROM task_attention
@@ -64,6 +204,65 @@ func (q *Queries) ClaimTaskAttention(ctx context.Context, arg ClaimTaskAttention
 		&i.CompletedAt,
 	)
 	return i, err
+}
+
+const consumeAttentionRetryGrant = `-- name: ConsumeAttentionRetryGrant :one
+WITH instant AS (SELECT clock_timestamp() AS ts)
+UPDATE attention_retry_grant g
+SET status = 'consumed',
+    consumed_at = instant.ts
+FROM instant
+WHERE g.id = $1
+  AND (g.project_id, g.task_id, g.part_key, g.plan_rev, g.task_rev, g.original_run_id) = ($2, $3, $4, $5, $6, $7)
+  AND g.status = 'granted'
+  AND g.next_retry_at <= instant.ts
+  AND instant.ts < g.expires_at
+RETURNING g.id
+`
+
+type ConsumeAttentionRetryGrantParams struct {
+	ID          int64  `json:"id"`
+	ProjectID   string `json:"project_id"`
+	ProjectID_2 string `json:"project_id_2"`
+	ProjectID_3 string `json:"project_id_3"`
+	ProjectID_4 string `json:"project_id_4"`
+	ProjectID_5 string `json:"project_id_5"`
+	ProjectID_6 string `json:"project_id_6"`
+}
+
+func (q *Queries) ConsumeAttentionRetryGrant(ctx context.Context, arg ConsumeAttentionRetryGrantParams) (int64, error) {
+	row := q.db.QueryRow(ctx, consumeAttentionRetryGrant,
+		arg.ID,
+		arg.ProjectID,
+		arg.ProjectID_2,
+		arg.ProjectID_3,
+		arg.ProjectID_4,
+		arg.ProjectID_5,
+		arg.ProjectID_6,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const deferTaskAttentionDelivery = `-- name: DeferTaskAttentionDelivery :exec
+UPDATE task_attention
+SET status = 'deferred',
+    outcome_kind = $1,
+    available_at = statement_timestamp() + $2::bigint * interval '1 second',
+    assigned_run_id = NULL
+WHERE id = $3
+`
+
+type DeferTaskAttentionDeliveryParams struct {
+	OutcomeKind  *string `json:"outcome_kind"`
+	DelaySeconds int64   `json:"delay_seconds"`
+	ID           int64   `json:"id"`
+}
+
+func (q *Queries) DeferTaskAttentionDelivery(ctx context.Context, arg DeferTaskAttentionDeliveryParams) error {
+	_, err := q.db.Exec(ctx, deferTaskAttentionDelivery, arg.OutcomeKind, arg.DelaySeconds, arg.ID)
+	return err
 }
 
 const enqueueTaskAttention = `-- name: EnqueueTaskAttention :one
@@ -137,6 +336,82 @@ func (q *Queries) EnqueueTaskAttention(ctx context.Context, arg EnqueueTaskAtten
 	return i, err
 }
 
+const findAttentionWorkers = `-- name: FindAttentionWorkers :many
+SELECT r.id
+FROM work_run r
+JOIN task t ON t.id = r.task_id
+JOIN current_plan p ON p.task_id = r.task_id AND p.plan_rev = r.plan_rev
+JOIN current_part cp ON (cp.task_id, cp.plan_rev, cp.part) = (r.task_id, r.plan_rev, r.part)
+WHERE r.task_id = $1
+  AND t.closed_status IS NULL
+  AND p.verdict = 'approve'
+  AND cp.state IN ('missing', 'stale', 'resubmit', 'returned')
+  AND r.ended_at IS NULL
+  AND btrim(r.holder) <> ''
+  AND NOT r.tainted
+  AND r.session_mode IN ('standard', 'wave_worker')
+  AND NOT EXISTS (
+      SELECT FROM task_attention a
+      WHERE a.project_id = $2
+        AND a.id = ANY($3::bigint[])
+        AND ((a.plan_rev IS NOT NULL AND a.plan_rev <> r.plan_rev)
+             OR (a.part_key IS NOT NULL AND a.part_key <> r.part))
+  )
+ORDER BY r.id
+LIMIT 2
+FOR SHARE OF r
+`
+
+type FindAttentionWorkersParams struct {
+	TaskID    string  `json:"task_id"`
+	ProjectID string  `json:"project_id"`
+	Ids       []int64 `json:"ids"`
+}
+
+func (q *Queries) FindAttentionWorkers(ctx context.Context, arg FindAttentionWorkersParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, findAttentionWorkers, arg.TaskID, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAttentionRetryDeadline = `-- name: GetAttentionRetryDeadline :one
+SELECT (clock_timestamp() + interval '30 minutes')::timestamptz AS deadline
+`
+
+func (q *Queries) GetAttentionRetryDeadline(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getAttentionRetryDeadline)
+	var deadline time.Time
+	err := row.Scan(&deadline)
+	return deadline, err
+}
+
+const getAttentionRetryGrantByCard = `-- name: GetAttentionRetryGrantByCard :one
+SELECT id
+FROM attention_retry_grant
+WHERE action_card_id = $1
+`
+
+func (q *Queries) GetAttentionRetryGrantByCard(ctx context.Context, actionCardID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, getAttentionRetryGrantByCard, actionCardID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getMessageAuthorship = `-- name: GetMessageAuthorship :one
 SELECT authorship FROM message_provenance WHERE message_id = $1
 `
@@ -146,6 +421,62 @@ func (q *Queries) GetMessageAuthorship(ctx context.Context, messageID int64) (st
 	var authorship string
 	err := row.Scan(&authorship)
 	return authorship, err
+}
+
+const getTaskAttentionWaitInfo = `-- name: GetTaskAttentionWaitInfo :one
+SELECT task_id,
+       extract(epoch FROM (greatest(available_at, claim_until) - statement_timestamp()))::float8 AS wait_seconds
+FROM task_attention
+WHERE project_id = $1 AND id = $2
+  AND status IN ('pending', 'deferred', 'claimed', 'routing')
+`
+
+type GetTaskAttentionWaitInfoParams struct {
+	ProjectID string `json:"project_id"`
+	ID        int64  `json:"id"`
+}
+
+type GetTaskAttentionWaitInfoRow struct {
+	TaskID      string  `json:"task_id"`
+	WaitSeconds float64 `json:"wait_seconds"`
+}
+
+func (q *Queries) GetTaskAttentionWaitInfo(ctx context.Context, arg GetTaskAttentionWaitInfoParams) (GetTaskAttentionWaitInfoRow, error) {
+	row := q.db.QueryRow(ctx, getTaskAttentionWaitInfo, arg.ProjectID, arg.ID)
+	var i GetTaskAttentionWaitInfoRow
+	err := row.Scan(&i.TaskID, &i.WaitSeconds)
+	return i, err
+}
+
+const insertAttentionServiceTurn = `-- name: InsertAttentionServiceTurn :one
+WITH session AS (
+    INSERT INTO coordinator_session (project_key, profile_id, status)
+    VALUES ($1, 'task_attention', 'closed')
+    RETURNING id
+)
+INSERT INTO coordinator_turn (session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, status, ended_at)
+SELECT id, $2, '["task_attention"]', $3, $4, 'cancelled', clock_timestamp()
+FROM session
+RETURNING id
+`
+
+type InsertAttentionServiceTurnParams struct {
+	ProjectKey     string `json:"project_key"`
+	TriggerBatchID string `json:"trigger_batch_id"`
+	TriggerRev     int64  `json:"trigger_rev"`
+	InputDigest    string `json:"input_digest"`
+}
+
+func (q *Queries) InsertAttentionServiceTurn(ctx context.Context, arg InsertAttentionServiceTurnParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertAttentionServiceTurn,
+		arg.ProjectKey,
+		arg.TriggerBatchID,
+		arg.TriggerRev,
+		arg.InputDigest,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertAttributedMessageProvenance = `-- name: InsertAttributedMessageProvenance :exec
@@ -193,6 +524,239 @@ func (q *Queries) InsertAttributedMessageProvenance(ctx context.Context, arg Ins
 		arg.Authorship,
 	)
 	return err
+}
+
+const issueAttentionRetryGrant = `-- name: IssueAttentionRetryGrant :one
+WITH grant_row AS (
+    INSERT INTO attention_retry_grant (
+        attention_id, project_id, task_id, part_key, plan_rev, task_rev,
+        original_run_id, action_card_id, attempt_no, max_attempts, next_retry_at,
+        expires_at, granted_by_actor, reason
+    )
+    SELECT $1,
+           $2,
+           $3,
+           $4,
+           $5,
+           $6,
+           $7,
+           c.id,
+           $8::integer + 1,
+           $9,
+           statement_timestamp(),
+           c.expires_at,
+           $10::text,
+           $11
+    FROM coordinator_action_card c
+    WHERE c.id = $12
+      AND c.expires_at > statement_timestamp()
+      AND btrim($10::text) <> ''
+    ON CONFLICT DO NOTHING
+    RETURNING id
+)
+UPDATE task_attention a
+SET status = 'completed',
+    outcome_kind = 'retry_grant',
+    completed_at = clock_timestamp()
+FROM grant_row
+WHERE a.id = $1
+RETURNING grant_row.id
+`
+
+type IssueAttentionRetryGrantParams struct {
+	AttentionID    int64  `json:"attention_id"`
+	ProjectID      string `json:"project_id"`
+	TaskID         string `json:"task_id"`
+	PartKey        string `json:"part_key"`
+	PlanRev        int32  `json:"plan_rev"`
+	TaskRev        int64  `json:"task_rev"`
+	OriginalRunID  int64  `json:"original_run_id"`
+	Attempt        int32  `json:"attempt"`
+	MaxAttempts    int32  `json:"max_attempts"`
+	GrantedByActor string `json:"granted_by_actor"`
+	Reason         string `json:"reason"`
+	ActionCardID   int64  `json:"action_card_id"`
+}
+
+func (q *Queries) IssueAttentionRetryGrant(ctx context.Context, arg IssueAttentionRetryGrantParams) (int64, error) {
+	row := q.db.QueryRow(ctx, issueAttentionRetryGrant,
+		arg.AttentionID,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.PartKey,
+		arg.PlanRev,
+		arg.TaskRev,
+		arg.OriginalRunID,
+		arg.Attempt,
+		arg.MaxAttempts,
+		arg.GrantedByActor,
+		arg.Reason,
+		arg.ActionCardID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const listAttentionEscalationLetters = `-- name: ListAttentionEscalationLetters :many
+SELECT a.source_letter_id
+FROM task_attention a
+JOIN letter l ON l.id = a.source_letter_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.project_id = $1
+  AND a.id = ANY($2::bigint[])
+  AND NOT l.private AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
+ORDER BY a.created_at, a.id
+FOR SHARE OF l, mp
+`
+
+type ListAttentionEscalationLettersParams struct {
+	ProjectID string  `json:"project_id"`
+	Ids       []int64 `json:"ids"`
+}
+
+func (q *Queries) ListAttentionEscalationLetters(ctx context.Context, arg ListAttentionEscalationLettersParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listAttentionEscalationLetters, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var source_letter_id int64
+		if err := rows.Scan(&source_letter_id); err != nil {
+			return nil, err
+		}
+		items = append(items, source_letter_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAttentionSources = `-- name: ListAttentionSources :many
+SELECT a.source_letter_id,
+       (CASE WHEN $1::boolean THEN left(l.title, 4096) ELSE '' END)::text AS title,
+       (CASE WHEN $1::boolean THEN left(l.body, 4096) ELSE '' END)::text AS body,
+       ($1::boolean AND (length(l.title) > 4096 OR length(l.body) > 4096))::boolean AS truncated
+FROM task_attention a
+JOIN letter l ON l.id = a.source_letter_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.project_id = $2
+  AND a.task_id = $3
+  AND a.id = ANY($4::bigint[])
+  AND a.source_credential_ref IS NULL
+  AND (
+      (a.source_actor_id = 'local' AND a.source_role = 'admin' AND mp.author_principal_id = 'operator:session')
+      OR EXISTS (
+          SELECT FROM project_member pm JOIN actor ac ON ac.id = pm.actor_id
+          WHERE pm.project_id = a.project_id::text AND pm.actor_id = a.source_actor_id
+            AND pm.role IN ('admin', 'maintainer', 'member')
+            AND ac.kind = 'human' AND ac.disabled_at IS NULL
+          FOR SHARE OF pm, ac
+      )
+  )
+  AND NOT l.private AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
+ORDER BY a.id
+FOR SHARE OF l, mp
+`
+
+type ListAttentionSourcesParams struct {
+	IncludeText bool    `json:"include_text"`
+	ProjectID   string  `json:"project_id"`
+	TaskID      string  `json:"task_id"`
+	Ids         []int64 `json:"ids"`
+}
+
+type ListAttentionSourcesRow struct {
+	SourceLetterID int64  `json:"source_letter_id"`
+	Title          string `json:"title"`
+	Body           string `json:"body"`
+	Truncated      bool   `json:"truncated"`
+}
+
+func (q *Queries) ListAttentionSources(ctx context.Context, arg ListAttentionSourcesParams) ([]ListAttentionSourcesRow, error) {
+	rows, err := q.db.Query(ctx, listAttentionSources,
+		arg.IncludeText,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.Ids,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttentionSourcesRow{}
+	for rows.Next() {
+		var i ListAttentionSourcesRow
+		if err := rows.Scan(
+			&i.SourceLetterID,
+			&i.Title,
+			&i.Body,
+			&i.Truncated,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublicTaskAttention = `-- name: ListPublicTaskAttention :many
+SELECT a.id, a.source_letter_id, a.status, a.created_at, a.completed_at
+FROM task_attention a
+JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
+JOIN letter l ON l.id = mt.message_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.project_id = $1 AND a.task_id = $2
+  AND NOT l.private AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
+ORDER BY a.created_at, a.id
+`
+
+type ListPublicTaskAttentionParams struct {
+	ProjectID string `json:"project_id"`
+	TaskID    string `json:"task_id"`
+}
+
+type ListPublicTaskAttentionRow struct {
+	ID             int64      `json:"id"`
+	SourceLetterID int64      `json:"source_letter_id"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	CompletedAt    *time.Time `json:"completed_at"`
+}
+
+func (q *Queries) ListPublicTaskAttention(ctx context.Context, arg ListPublicTaskAttentionParams) ([]ListPublicTaskAttentionRow, error) {
+	rows, err := q.db.Query(ctx, listPublicTaskAttention, arg.ProjectID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPublicTaskAttentionRow{}
+	for rows.Next() {
+		var i ListPublicTaskAttentionRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceLetterID,
+			&i.Status,
+			&i.CreatedAt,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTaskAttention = `-- name: ListTaskAttention :many
@@ -250,6 +814,226 @@ func (q *Queries) ListTaskAttention(ctx context.Context, arg ListTaskAttentionPa
 	return items, nil
 }
 
+const lockAttentionEscalationCard = `-- name: LockAttentionEscalationCard :one
+SELECT proposed_action,
+       status,
+       decided_by,
+       COALESCE(expires_at > clock_timestamp(), false)::boolean AS card_live
+FROM coordinator_action_card
+WHERE id = $1 AND kind = $2 AND confidentiality = 'private'
+FOR UPDATE
+`
+
+type LockAttentionEscalationCardParams struct {
+	ID   int64  `json:"id"`
+	Kind string `json:"kind"`
+}
+
+type LockAttentionEscalationCardRow struct {
+	ProposedAction json.RawMessage `json:"proposed_action"`
+	Status         string          `json:"status"`
+	DecidedBy      string          `json:"decided_by"`
+	CardLive       bool            `json:"card_live"`
+}
+
+func (q *Queries) LockAttentionEscalationCard(ctx context.Context, arg LockAttentionEscalationCardParams) (LockAttentionEscalationCardRow, error) {
+	row := q.db.QueryRow(ctx, lockAttentionEscalationCard, arg.ID, arg.Kind)
+	var i LockAttentionEscalationCardRow
+	err := row.Scan(
+		&i.ProposedAction,
+		&i.Status,
+		&i.DecidedBy,
+		&i.CardLive,
+	)
+	return i, err
+}
+
+const lockAttentionForDeliveryFailure = `-- name: LockAttentionForDeliveryFailure :one
+SELECT r.plan_rev, r.part
+FROM task_attention a
+JOIN work_run r ON (r.id, r.task_id) = (a.assigned_run_id, a.task_id)
+WHERE a.project_id = $1
+  AND a.task_id = $2
+  AND a.id = $3
+  AND a.status = 'waiting_worker'
+  AND a.assigned_run_id = $4
+  AND a.attempt_count = $5
+  AND a.attempt_count > 0
+  AND ($6::text <> 'worker_stopped' OR r.ended_at IS NOT NULL)
+FOR UPDATE OF a FOR SHARE OF r
+`
+
+type LockAttentionForDeliveryFailureParams struct {
+	ProjectID     string `json:"project_id"`
+	TaskID        string `json:"task_id"`
+	ID            int64  `json:"id"`
+	AssignedRunID *int64 `json:"assigned_run_id"`
+	AttemptCount  int32  `json:"attempt_count"`
+	Reason        string `json:"reason"`
+}
+
+type LockAttentionForDeliveryFailureRow struct {
+	PlanRev int32  `json:"plan_rev"`
+	Part    string `json:"part"`
+}
+
+func (q *Queries) LockAttentionForDeliveryFailure(ctx context.Context, arg LockAttentionForDeliveryFailureParams) (LockAttentionForDeliveryFailureRow, error) {
+	row := q.db.QueryRow(ctx, lockAttentionForDeliveryFailure,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.ID,
+		arg.AssignedRunID,
+		arg.AttemptCount,
+		arg.Reason,
+	)
+	var i LockAttentionForDeliveryFailureRow
+	err := row.Scan(&i.PlanRev, &i.Part)
+	return i, err
+}
+
+const lockAttentionForRetryResolve = `-- name: LockAttentionForRetryResolve :one
+SELECT a.status, a.action_card_id, r.id AS run_id, a.attempt_count, r.plan_rev, r.part
+FROM task_attention a
+JOIN work_run r ON (r.id, r.task_id) = (a.assigned_run_id, a.task_id)
+WHERE a.project_id = $1 AND a.task_id = $2 AND a.id = $3
+  AND a.outcome_kind IN ('retry_approval', 'retry_grant')
+FOR UPDATE OF a
+`
+
+type LockAttentionForRetryResolveParams struct {
+	ProjectID string `json:"project_id"`
+	TaskID    string `json:"task_id"`
+	ID        int64  `json:"id"`
+}
+
+type LockAttentionForRetryResolveRow struct {
+	Status       string `json:"status"`
+	ActionCardID *int64 `json:"action_card_id"`
+	RunID        int64  `json:"run_id"`
+	AttemptCount int32  `json:"attempt_count"`
+	PlanRev      int32  `json:"plan_rev"`
+	Part         string `json:"part"`
+}
+
+func (q *Queries) LockAttentionForRetryResolve(ctx context.Context, arg LockAttentionForRetryResolveParams) (LockAttentionForRetryResolveRow, error) {
+	row := q.db.QueryRow(ctx, lockAttentionForRetryResolve, arg.ProjectID, arg.TaskID, arg.ID)
+	var i LockAttentionForRetryResolveRow
+	err := row.Scan(
+		&i.Status,
+		&i.ActionCardID,
+		&i.RunID,
+		&i.AttemptCount,
+		&i.PlanRev,
+		&i.Part,
+	)
+	return i, err
+}
+
+const lockAttentionRetryTask = `-- name: LockAttentionRetryTask :one
+SELECT i.number, i.task_rev
+FROM item i
+JOIN task t ON t.id = i.task_id
+WHERE t.id = $1
+FOR NO KEY UPDATE OF t, i
+`
+
+type LockAttentionRetryTaskRow struct {
+	Number  *int32 `json:"number"`
+	TaskRev int64  `json:"task_rev"`
+}
+
+func (q *Queries) LockAttentionRetryTask(ctx context.Context, id string) (LockAttentionRetryTaskRow, error) {
+	row := q.db.QueryRow(ctx, lockAttentionRetryTask, id)
+	var i LockAttentionRetryTaskRow
+	err := row.Scan(&i.Number, &i.TaskRev)
+	return i, err
+}
+
+const lockAttentionTaskNoKeyUpdateSkipLocked = `-- name: LockAttentionTaskNoKeyUpdateSkipLocked :one
+SELECT i.number, i.task_rev
+FROM item i
+JOIN task t ON t.id = i.task_id
+WHERE t.id = $1
+FOR NO KEY UPDATE OF t, i SKIP LOCKED
+`
+
+type LockAttentionTaskNoKeyUpdateSkipLockedRow struct {
+	Number  *int32 `json:"number"`
+	TaskRev int64  `json:"task_rev"`
+}
+
+func (q *Queries) LockAttentionTaskNoKeyUpdateSkipLocked(ctx context.Context, id string) (LockAttentionTaskNoKeyUpdateSkipLockedRow, error) {
+	row := q.db.QueryRow(ctx, lockAttentionTaskNoKeyUpdateSkipLocked, id)
+	var i LockAttentionTaskNoKeyUpdateSkipLockedRow
+	err := row.Scan(&i.Number, &i.TaskRev)
+	return i, err
+}
+
+const lockReadyAttentionTask = `-- name: LockReadyAttentionTask :one
+WITH pending AS (
+    SELECT ta.id, ta.task_id, ta.created_at,
+        min(ta.created_at) OVER w AS first_at,
+        lag(ta.created_at) OVER w AS prev_at
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status = 'pending' AND ta.available_at <= statement_timestamp()
+    WINDOW w AS (PARTITION BY ta.task_id ORDER BY ta.created_at, ta.id)
+), windows AS (
+    SELECT id, task_id, created_at, first_at, prev_at, min(created_at) FILTER (WHERE created_at >= prev_at + interval '2 seconds')
+        OVER (PARTITION BY task_id) AS next_window_at
+    FROM pending
+), groups AS (
+    SELECT task_id, array_agg(id ORDER BY created_at, id) AS ids,
+        least(max(created_at) + interval '2 seconds', min(first_at) + interval '10 seconds') AS due_at
+    FROM windows
+    WHERE created_at < first_at + interval '10 seconds'
+      AND (next_window_at IS NULL OR created_at < next_window_at)
+    GROUP BY task_id
+    UNION ALL
+    SELECT ta.task_id, ARRAY[ta.id], ta.available_at
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status = 'deferred'
+    UNION ALL
+    SELECT ta.task_id, array_agg(ta.id ORDER BY ta.created_at, ta.id), max(ta.claim_until)
+    FROM task_attention ta
+    WHERE ta.project_id = $1
+      AND ($2::uuid IS NULL OR ta.task_id = $2::uuid)
+      AND ta.status IN ('claimed', 'routing')
+    GROUP BY ta.task_id, ta.claim_token
+), ready AS (
+    SELECT g.task_id, g.ids, g.due_at
+    FROM groups g
+    WHERE g.due_at <= statement_timestamp()
+      AND NOT EXISTS (
+          SELECT FROM task_attention a
+          WHERE a.project_id = $1
+            AND a.task_id = g.task_id
+            AND a.status IN ('claimed', 'routing')
+            AND a.claim_until > statement_timestamp()
+      )
+)
+SELECT t.id
+FROM ready r JOIN task t ON t.id = r.task_id
+ORDER BY r.due_at, r.ids[1]
+LIMIT 1
+FOR NO KEY UPDATE OF t SKIP LOCKED
+`
+
+type LockReadyAttentionTaskParams struct {
+	ProjectID string  `json:"project_id"`
+	TaskID    *string `json:"task_id"`
+}
+
+func (q *Queries) LockReadyAttentionTask(ctx context.Context, arg LockReadyAttentionTaskParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockReadyAttentionTask, arg.ProjectID, arg.TaskID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const releaseExpiredTaskAttentionClaims = `-- name: ReleaseExpiredTaskAttentionClaims :execrows
 WITH expired AS (
     SELECT id FROM task_attention
@@ -269,6 +1053,35 @@ func (q *Queries) ReleaseExpiredTaskAttentionClaims(ctx context.Context, project
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTaskAttentionOutcomeCard = `-- name: SetTaskAttentionOutcomeCard :exec
+UPDATE task_attention
+SET status = $1::text,
+    outcome_kind = $2,
+    outcome_ref = $3,
+    action_card_id = $4,
+    completed_at = CASE WHEN $1::text = 'escalated' THEN clock_timestamp() END
+WHERE id = $5
+`
+
+type SetTaskAttentionOutcomeCardParams struct {
+	Status       string  `json:"status"`
+	OutcomeKind  *string `json:"outcome_kind"`
+	OutcomeRef   *string `json:"outcome_ref"`
+	ActionCardID *int64  `json:"action_card_id"`
+	ID           int64   `json:"id"`
+}
+
+func (q *Queries) SetTaskAttentionOutcomeCard(ctx context.Context, arg SetTaskAttentionOutcomeCardParams) error {
+	_, err := q.db.Exec(ctx, setTaskAttentionOutcomeCard,
+		arg.Status,
+		arg.OutcomeKind,
+		arg.OutcomeRef,
+		arg.ActionCardID,
+		arg.ID,
+	)
+	return err
 }
 
 const updateTaskAttentionStatus = `-- name: UpdateTaskAttentionStatus :one
