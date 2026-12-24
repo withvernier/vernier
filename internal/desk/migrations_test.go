@@ -445,12 +445,12 @@ func TestMigrationsItemTaskRevUpgradeOnV4DB(t *testing.T) {
 
 func TestMigrationsCoordinatorChiefUpgradeOnV4DB(t *testing.T) {
 	ctx := t.Context()
-	pool, _ := initTempPGPool(t, "ctx-mig-chief-")
-	app := &App{db: pool}
-	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
-		t.Fatalf("initial migrate: %v", err)
+	app := migrateHistoricalDesk(t, 18)
+	pool := app.db
+	if versions := appliedGooseVersions(t, ctx, app); !slices.Equal(versions, []int64{1, 2, 3, 4}) {
+		t.Fatalf("initial Goose versions = %v, want [1 2 3 4]", versions)
 	}
-	mustExec(t, ctx, pool, "DROP TABLE ctx_next.coordinator_journal, ctx_next.coordinator_intake_job, ctx_next.coordinator_action_card, ctx_next.coordinator_turn, ctx_next.coordinator_session; ALTER TABLE ctx_next.coordinator_settings DROP COLUMN chief_enabled, DROP COLUMN chief_profile, DROP COLUMN intake_profile, DROP COLUMN coalesce_window_ms, DROP COLUMN max_turns_per_session, DROP COLUMN intervention_budget_pct;")
+	assertRowInt(t, ctx, pool, "SELECT (to_regclass('ctx_next.coordinator_session') IS NULL)::int", 1)
 	if _, trace, err := migrationsFor(app).migrateWithTrace(ctx); err != nil || !slices.Contains(trace, "019_coordinator_chief_and_intake.sql") {
 		t.Fatalf("upgrade migrate 019 err=%v trace=%v", err, trace)
 	}
@@ -488,7 +488,8 @@ func TestMigrationsCoordinatorChiefUpgradeOnV4DB(t *testing.T) {
 	if err != nil || job.Integrity != "untrusted" || job.Confidentiality != "private" {
 		t.Fatalf("CoordinatorIntakeInsertJob got (%+v, %v), want integrity=untrusted confidentiality=private", job, err)
 	}
-	mustExec(t, ctx, pool, "DROP TABLE ctx_next.autonomy_audit_log; ALTER TABLE ctx_next.coordinator_dispatch DROP COLUMN resumed_by_dispatch_id; ALTER TABLE ctx_next.coordinator_settings DROP COLUMN autonomy_mode, DROP COLUMN audit_sample_pct, DROP COLUMN merge_veto_seconds, DROP COLUMN last_synthesized_intake_id, DROP CONSTRAINT coordinator_settings_wave_budget_check, ADD CONSTRAINT coordinator_settings_wave_budget_check CHECK (wave_budget >= 1 AND wave_budget <= 100);")
+	app = migrateHistoricalDesk(t, 23)
+	pool = app.db
 	_, traceUp, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil || !slices.Contains(traceUp, "024_crash_only_durability.sql") || !slices.Contains(traceUp, "026_unlimited_wave_budget.sql") || !slices.Contains(traceUp, "027_autonomy_dial.sql") {
 		t.Fatalf("upgrade migrate 024/026/027 err=%v trace=%v", err, traceUp)
