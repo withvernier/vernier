@@ -53,8 +53,8 @@ SELECT p.request_id, i.repo, (p.commits ->> i.repo)::text AS sha
 FROM part_progress p
 JOIN item i USING (task_id)
 JOIN work_progress w USING (task_id)
-WHERE p.task_id = $1
-  AND w.state = 'merge_due'
+JOIN task t ON t.id = p.task_id AND t.closed_status IS NULL
+WHERE p.task_id = $1 AND w.state = 'merge_due'
   AND cardinality(p.repos_due) > 0;
 
 -- name: WorkInsertGitProof :exec
