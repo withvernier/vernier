@@ -85,6 +85,7 @@ var (
 		"GET /api/metrics/optimization":          aclOperatorAgent,
 		"GET /api/metrics/otel":                  aclOperatorAgent,
 		"GET /api/reports/activity-timeline":     aclOperatorAgent,
+		"POST /api/trace/import":                 aclOperatorOnly,
 		"POST /api/agent/friction":               aclOperatorAgentWrite,
 		"GET /api/agent/friction":                aclOperatorAgent,
 		"POST /api/review-artifacts":             aclOperatorAgentWrite,

@@ -14,7 +14,7 @@ import (
 const coordinatorJournalCount = `-- name: CoordinatorJournalCount :one
 SELECT count(*)::bigint
 FROM coordinator_journal
-WHERE ($1::text = '' OR kind = $1::text)
+WHERE kind <> 'external_episode' AND ($1::text = '' OR kind = $1::text)
 	AND (NOT $2::boolean OR pinned = true)
 	AND ($3::text = '' OR entry_date = NULLIF($3::text, '')::date)
 	AND ($4::text = '' OR entry_date >= NULLIF($4::text, '')::date)
@@ -361,7 +361,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE id = $1
+WHERE id = $1 AND kind <> 'external_episode'
 `
 
 type CoordinatorJournalGetByIDRow struct {
@@ -407,7 +407,7 @@ SELECT id,
 	commit_sha, source_inputs_digest, blob_sha256, epistemic_class,
 	pinned, created_at
 FROM coordinator_journal
-WHERE id = $1
+WHERE id = $1 AND kind <> 'external_episode'
 	AND confidentiality = 'public'
 `
 
@@ -777,7 +777,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE ($1::text = '' OR kind = $1::text)
+WHERE kind <> 'external_episode' AND ($1::text = '' OR kind = $1::text)
 	AND (NOT $2::boolean OR pinned = true)
 	AND ($3::text = '' OR entry_date = NULLIF($3::text, '')::date)
 	AND ($4::text = '' OR entry_date >= NULLIF($4::text, '')::date)
@@ -869,7 +869,7 @@ SELECT id,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
 WHERE entry_date = $1::text::date
-	AND confidentiality = 'public'
+	AND confidentiality = 'public' AND kind <> 'external_episode'
 ORDER BY created_at ASC, id ASC
 `
 
@@ -1034,7 +1034,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE pinned = true AND confidentiality = 'public'
+WHERE pinned = true AND confidentiality = 'public' AND kind <> 'external_episode'
 ORDER BY entry_date DESC, created_at DESC, id DESC
 LIMIT $1
 `
@@ -1095,7 +1095,7 @@ SELECT id,
 	kind, title, body_markdown, facts_json, refs_json,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
-WHERE confidentiality = 'public'
+WHERE confidentiality = 'public' AND kind <> 'external_episode'
 	AND (author_role <> 'worker' OR pinned = true)
 ORDER BY entry_date DESC, created_at DESC, id DESC
 LIMIT $1
@@ -1155,7 +1155,7 @@ const coordinatorJournalSetPinned = `-- name: CoordinatorJournalSetPinned :one
 UPDATE coordinator_journal
 SET pinned = $2,
 	updated_at = now()
-WHERE id = $1
+WHERE id = $1 AND kind <> 'external_episode'
 RETURNING id,
 	to_char(entry_date, 'YYYY-MM-DD')::text AS entry_date,
 	kind, title, body_markdown, facts_json, refs_json,

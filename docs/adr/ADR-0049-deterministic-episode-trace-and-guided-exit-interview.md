@@ -1,7 +1,7 @@
 ---
 status: accepted
 affects_c4: [coordinator, gitcheck, coord, desk-orchestration, agent]
-capabilities: [coordinator-waves, work-review, context-sources, agent-inbox]
+capabilities: [coordinator-waves, work-review, context-sources, agent-inbox, desk-workbench]
 ---
 
 # ADR-0049: Детерминированный `EpisodeTrace`, процессный `Grounding` и `Guided Exit Interview` поверх `coordinator_journal`
@@ -58,6 +58,16 @@ capabilities: [coordinator-waves, work-review, context-sources, agent-inbox]
 - **Фаза 2 (за feature-флагом с A/B):** расширение `coordinator_journal`, условный `Guided Exit Interview` и L0-индекс в `dynamic_tail` команды `vrn agent context`.
 
 Критерии оценки Фазы 2 на `N >= 40` частей на ветку: рост FPY `>= +5 pp`, снижение повторных `EditFailLoops >= 25%`, рост `CostPerCompletedUSD <= +5%`, падение `CacheHitRatioPct <= 2 pp`, pull-rate `journal show >= 10%`, доля `stale/contradicted <= 20%`. При провале порогов авто-инжект L0 отключается, оставляя режим «только по клику оператора».
+
+### 5. Local import of external harness observations
+
+An explicit local operator import may produce the same compact `EpisodeTrace` from fixture-backed tool events. The CLI uses the shared `internal/coordinator` projection. Deterministic reconstruction preserves what the source recorded. Desk assigns `untrusted` external provenance even when the trace has the same schema as a native `observed_fact`. Coverage is conservative. Blind edits, abandoned edits and final-diff facts need evidence that a local transcript alone cannot supply. Revert and test outcomes require corresponding recorded tool evidence. The import creates no `ClosingNote`.
+
+The operator command verifies the local Desk binding before discovery. Each adapter proves membership in the canonical Git repository with bounded source metadata before reading session payloads. Linked worktrees qualify through their shared Git common directory. The projection discards transcript content, credentials, PII and raw paths before encoding and preserves the 8 KiB limit. Desk independently verifies the selected repository and validates the projection before it writes.
+
+PostgreSQL 17 stores a distinct external-episode kind in `coordinator_journal` with project scope, source, observed time and a project- and source-scoped deduplication key. That kind is excluded from general journal reads, pinning, grounding and prompt context. Today Shift and the existing optimization metrics expose per-source episode and observed friction counts for the selected project and time window. Imported evidence is excluded from native runner totals, A0, Hedwig, friction corroboration and human scoring under [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md).
+
+The operator contract, supported layouts and verification scenarios are defined in the [OpenSpec change](../../openspec/changes/import-local-agent-traces/proposal.md).
 
 ## Рассмотренные альтернативы
 
