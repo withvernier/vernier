@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -54,6 +55,7 @@ func BuildChiefIntakeTurnPacket(in ChiefPacketInput, items []ChiefIntakeBrief) (
 		includedIDs = slices.Clone(validJobIDs[:included])
 		cursorJobID = includedIDs[included-1]
 	}
+	raw = appendChiefIntentDrift(&pkt, raw, in.MaxBytes, in.IntentDrift, includedIDs)
 	return ChiefIntakeTurnPacket{
 		Packet:               pkt,
 		Raw:                  raw,
@@ -68,10 +70,6 @@ func BuildChiefIntakeTurnPacket(in ChiefPacketInput, items []ChiefIntakeBrief) (
 // Main-session packets omit IntakeBriefs so the persistent Chief session remains untainted;
 // EphemeralIntake packets include only validated public IntakeBriefs (never private or raw bodies).
 func BuildChiefTurnPacket(in ChiefPacketInput) (CoordinatorTurnPacket, []byte, error) {
-	limit := in.MaxBytes
-	if limit <= 0 || limit > MaxChiefTurnPacketBytes {
-		limit = MaxChiefTurnPacketBytes
-	}
 	var briefs []IntakeBrief
 	var pendingDecs []ChiefPendingDecision
 	handoff := strings.TrimSpace(in.SessionHandoff)
@@ -89,11 +87,88 @@ func BuildChiefTurnPacket(in ChiefPacketInput) (CoordinatorTurnPacket, []byte, e
 		Schedule:       ChiefScheduleProjection{Compatible: nonNilSlice(slices.Clone(in.Schedule.Compatible)), Waiting: nonNilSlice(slices.Clone(in.Schedule.Waiting)), Active: nonNilSlice(slices.Clone(in.Schedule.Active))},
 		SessionHandoff: truncateUTF8Bytes(handoff, MaxChiefCompactionBytes), Instruction: truncateUTF8Bytes(strings.TrimSpace(in.Instruction), MaxChiefOperatorInstructionBytes), Ephemeral: in.EphemeralIntake,
 	}
-	raw, err := marshalBoundedTurnPacket(&pkt, limit)
+	raw, err := marshalBoundedTurnPacket(&pkt, chiefPacketLimit(in.MaxBytes))
 	if err != nil {
 		return CoordinatorTurnPacket{}, nil, err
 	}
+	if !in.EphemeralIntake {
+		raw = appendChiefIntentDrift(&pkt, raw, in.MaxBytes, in.IntentDrift, nil)
+	}
 	return pkt, raw, nil
+}
+
+func chiefPacketLimit(limit int) int {
+	if limit <= 0 || limit > MaxChiefTurnPacketBytes {
+		return MaxChiefTurnPacketBytes
+	}
+	return limit
+}
+
+const (
+	maxChiefIntentDriftBytes = 2048
+	chiefIntentCompanionPath = "intent_drift_companion_path"
+	chiefIntentCheckGap      = "intent_drift_check_gap"
+	chiefIntentRisk          = "intent_drift_risk"
+)
+
+var chiefIntentEvidenceToken = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./@+-]*$`)
+
+// Use only the space remaining after normal packet filtering and trimming.
+func appendChiefIntentDrift(pkt *CoordinatorTurnPacket, raw []byte, maxBytes int, items []ChiefIntentDriftAdvisory, jobIDs []int64) []byte {
+	limit := min(chiefPacketLimit(maxBytes), len(raw)+maxChiefIntentDriftBytes)
+	for _, a := range items {
+		if len(a.Part) > 16 || !chiefIntentEvidenceToken.MatchString(a.Part) || a.PlanVersion <= 0 || !chiefIntentDriftMatches(pkt, a, jobIDs) {
+			continue
+		}
+		switch a.Code {
+		case chiefIntentCompanionPath, chiefIntentCheckGap, chiefIntentRisk:
+		default:
+			continue
+		}
+		a.Path = chiefIntentToken(a.Path)
+		a.Components = chiefIntentTokens(a.Components)
+		a.Candidates = chiefIntentTokens(a.Candidates)
+		a.Factors = chiefIntentTokens(a.Factors)
+		pkt.IntentDrift = append(pkt.IntentDrift, a)
+		next, err := json.Marshal(pkt)
+		if err != nil || len(next) > limit {
+			pkt.IntentDrift = pkt.IntentDrift[:len(pkt.IntentDrift)-1]
+			continue
+		}
+		raw = next
+	}
+	return raw
+}
+
+func chiefIntentDriftMatches(pkt *CoordinatorTurnPacket, a ChiefIntentDriftAdvisory, jobIDs []int64) bool {
+	if len(a.TaskKey) > 48 || !chiefIntentEvidenceToken.MatchString(a.TaskKey) {
+		return false
+	}
+	if pkt.Ephemeral {
+		i := slices.Index(jobIDs, a.IntakeJobID)
+		return a.RequestID == 0 && a.IntakeJobID > 0 && i >= 0 &&
+			strings.EqualFold(strings.TrimSpace(pkt.IntakeBriefs[i].SuggestedTaskKey), a.TaskKey)
+	}
+	return a.IntakeJobID == 0 && a.RequestID > 0 && slices.ContainsFunc(pkt.PendingDecisions, func(d ChiefPendingDecision) bool {
+		return d.Gate == "A2" && d.Kind == "plan" && d.RequestID == a.RequestID && d.TaskKey == a.TaskKey && d.Integrity == "trusted"
+	})
+}
+
+func chiefIntentToken(s string) string {
+	if len(s) <= 160 && chiefIntentEvidenceToken.MatchString(s) && !slices.Contains(strings.Split(s, "/"), "..") {
+		return s
+	}
+	return ""
+}
+
+func chiefIntentTokens(items []string) []string {
+	var out []string
+	for _, item := range items[:min(len(items), 6)] {
+		if s := chiefIntentToken(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func sanitizePacketBatch(b CoalescedBatch) CoalescedBatch {
@@ -411,6 +486,7 @@ func renderChiefPrompt(packetJSON []byte, ephemeralIntake bool, locale string) s
 		tmplName = PromptTemplateChiefIntake
 		instructions = intakeCardInstructions
 	}
+	instructions += "\nUse intent_drift_advisories as historical evidence for the matching plan request or linked Intake brief. Existing delegation and approval rules apply."
 	return renderEmbeddedOrUserPrompt(tmplName, chiefPromptTemplateData{
 		LanguageGuidance:    BuildChiefLanguageGuidance(locale),
 		CardInstructions:    instructions,
