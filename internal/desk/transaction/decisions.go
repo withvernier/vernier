@@ -36,6 +36,23 @@ type DecideBatchResponse struct {
 	Tasks    []string `json:"tasks"`
 }
 
+// decideWithOrigin records the decision after the calling path locks its task.
+func (w Work) decideWithOrigin(requestID int64, verdict, reason string) error {
+	if err := w.decide(requestID, verdict, reason); err != nil {
+		return err
+	}
+	actor := currentActorID(w.Context)
+	if actor == AutonomyActorSystem {
+		// The A2 autopilot trigger records the origin for this actor.
+		return nil
+	}
+	_, err := w.Tx.Exec(w.Context,
+		"INSERT INTO decision_origin (request_id, origin) VALUES ($1, $2)",
+		requestID, decisionOrigin(w.Context, actor),
+	)
+	return err
+}
+
 func (w Work) decideParts(c Command) ([]string, error) {
 	if c.Task == "" {
 		return w.decideBatch(c)
@@ -105,7 +122,7 @@ func (w Work) decideParts(c Command) ([]string, error) {
 	}
 	var approved []int64
 	for _, d := range cleaned {
-		if err := w.decide(d.ID, d.Verdict, d.Reason); err != nil {
+		if err := w.decideWithOrigin(d.ID, d.Verdict, d.Reason); err != nil {
 			return nil, err
 		}
 		if err := w.saveDiffComments(d.ID, d.DiffComments, c.Sender); err != nil {
@@ -204,7 +221,7 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 				reason = formatDiffCommentsSummary(diffComments)
 			}
 		}
-		if err := w.decide(d.ID, d.Verdict, reason); err != nil {
+		if err := w.decideWithOrigin(d.ID, d.Verdict, reason); err != nil {
 			return nil, err
 		}
 		if err := w.saveDiffComments(d.ID, diffComments, c.Sender); err != nil {

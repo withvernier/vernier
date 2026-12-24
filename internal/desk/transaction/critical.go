@@ -25,6 +25,9 @@ func (w Work) requestCritical(c Command, out *Result) (string, error) {
 		len([]rune(change)) > 4000 || len([]rune(c.Body)) > 4000 {
 		return "", problem("Укажите часть, изменение и последствия до 4000 символов каждое")
 	}
+	if err := ensureTaskOpenForWork(w.Context, w.Tx, c.Task); err != nil {
+		return "", err
+	}
 	q := dbgen.New(w.Tx)
 	base, err := q.CriticalGetRequestBaseline(w.Context, dbgen.CriticalGetRequestBaselineParams{
 		TaskID:  c.Task,
@@ -122,55 +125,53 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 		PlanVersion: detail.Critical.Plan, LetterID: out.Letter, Risk: risk, Paths: allPaths,
 		Tainted: tainted, SourceUntrusted: untrusted,
 	}, allPaths)
-	RecordAutonomyDecisionLog(w.Context, q, taskID, "", detail.Critical.Part, detail.Critical.Plan, 0, "A3", "", "", "", cfg.AutonomyMode, risk, dec)
-	if !dec.Allowed {
-		return
+	if dec.Allowed {
+		// A failed automatic answer leaves the request pending. Roll back both
+		// writes to a savepoint before committing the request.
+		err := pgx.BeginFunc(w.Context, w.Tx, func(tx pgx.Tx) error {
+			auto := Work{w.Context, tx, w.Services}
+			return auto.insertCriticalDecision(Command{
+				ID: out.Letter, Task: taskID, Plan: detail.Critical.Plan, Part: detail.Critical.Part,
+				Verdict: "approve", Body: dec.Reason, PageSHA256: detail.Critical.PageSHA256,
+			}, AutonomyActorSystem)
+		})
+		if err != nil {
+			return
+		}
 	}
-	_, _ = q.CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
-		ActorID:    AutonomyActorSystem,
-		Verdict:    "approve",
-		Reason:     dec.Reason,
-		LetterID:   out.Letter,
-		TaskID:     taskID,
-		PlanRev:    int32(detail.Critical.Plan),
-		Part:       detail.Critical.Part,
-		PageSha256: detail.Critical.PageSHA256,
-	})
+	RecordAutonomyDecisionLog(w.Context, q, taskID, "", detail.Critical.Part, detail.Critical.Plan, 0, "A3", "", "", "", cfg.AutonomyMode, risk, dec)
 }
 
 func (w Work) decideCritical(c Command) (string, error) {
-	if c.ID > 0 && c.Answer == "approve" && c.Task == "" && c.Part == "" && c.Plan == 0 &&
-		c.Verdict == "" && !c.ConfirmL3 && c.PageSHA256 == "" && !c.Publish && len(c.Decisions) == 0 {
+	shortAnswer := c.ID > 0 && c.Answer == "approve" && c.Task == "" && c.Part == "" && c.Plan == 0 &&
+		c.Verdict == "" && !c.ConfirmL3 && c.PageSHA256 == "" && !c.Publish && len(c.Decisions) == 0
+	if !shortAnswer {
+		if c.Task == "" || c.Part == "" || c.Plan <= 0 || c.ID <= 0 ||
+			(c.Verdict != "approve" && c.Verdict != "return") || c.Publish || len(c.Decisions) > 0 {
+			return "", problem("Выберите решение для одной части")
+		}
+		if !c.ConfirmL3 {
+			return "", MissingConfirmation
+		}
+		if c.Verdict == "return" && c.Body == "" {
+			return "", problem("Укажите, что доработать")
+		}
+	}
+	if err := w.ensureCriticalTaskOpen(c.ID); err != nil {
+		return "", err
+	}
+	if shortAnswer {
 		detail, ok := w.loadPendingCriticalDetail(c.ID)
 		if !ok {
 			return "", pgx.ErrNoRows
 		}
 		c.Task, c.Part, c.Plan, c.PageSHA256 = detail.Task, detail.Critical.Part, detail.Critical.Plan, detail.Critical.PageSHA256
-		c.Verdict, c.ConfirmL3 = "approve", true
+		c.Verdict = "approve"
 		if c.Body == "" {
 			c.Body = strings.TrimSpace(c.Reason)
 		}
 	}
-	if c.Task == "" || c.Part == "" || c.Plan <= 0 || c.ID <= 0 || (c.Verdict != "approve" && c.Verdict != "return") || c.Publish || len(c.Decisions) > 0 {
-		return "", problem("Выберите решение для одной части")
-	}
-	if !c.ConfirmL3 {
-		return "", MissingConfirmation
-	}
-	if c.Verdict == "return" && c.Body == "" {
-		return "", problem("Укажите, что доработать")
-	}
-	_, err := dbgen.New(w.Tx).CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
-		ActorID:    currentActorID(w.Context),
-		Verdict:    c.Verdict,
-		Reason:     c.Body,
-		LetterID:   c.ID,
-		TaskID:     c.Task,
-		PlanRev:    int32(c.Plan),
-		Part:       c.Part,
-		PageSha256: c.PageSHA256,
-	})
-	return c.Task, err
+	return c.Task, w.insertCriticalDecision(c, currentActorID(w.Context))
 }
 
 // Recheck on submit even for runs opened before the change was raised.
