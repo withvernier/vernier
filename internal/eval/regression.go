@@ -165,7 +165,11 @@ func EvaluateRegression(ctx context.Context, req RegressionRequest) (RegressionR
 		return RegressionReport{}, err
 	}
 	defer boot.clean()
-	cmdEnv := cleanCommandEnv(os.Environ())
+	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnv(os.Environ())
+	if err != nil {
+		return RegressionReport{}, err
+	}
+	defer cleanupGoTmpDir()
 
 	headRun, err := run(evalCtx, ctx, headWT, cmdEnv, goPkg, testName, runPattern)
 	if err != nil {
