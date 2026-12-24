@@ -83,12 +83,17 @@ func (p *slotPool) Acquire(ctx context.Context, repoRoot, commitSHA, treeSHA str
 		p.releaseSlotLock(slotDir, lockFile)
 		return nil, err
 	}
-	return &acquiredSlot{
+	slot := &acquiredSlot{
 		Dir:       slotDir,
 		pool:      p,
 		lockFile:  lockFile,
 		commitSHA: commitSHA,
-	}, nil
+	}
+	if err := prepareSlotNodeModules(ctx, filepath.Dir(commonGitDir), repoRoot, slotDir); err != nil {
+		slot.Release(true)
+		return nil, err
+	}
+	return slot, nil
 }
 
 func (s *acquiredSlot) Release(dirtyAfterEval bool) {
