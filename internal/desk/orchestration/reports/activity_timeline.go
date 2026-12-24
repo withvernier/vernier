@@ -540,31 +540,28 @@ func collectActivityPendingReviews(ctx context.Context, tx pgx.Tx, taskPrefix st
 	}
 
 	// Resolve the display fields for the exact task and part pairs selected above.
-	rows, err := tx.Query(ctx, `
-		SELECT i.number, step.part, request.requested_at
-		FROM unnest($1::text[], $2::text[]) AS step(task_id, part)
-		JOIN item i ON i.task_id = step.task_id::uuid
-		JOIN current_plan plan ON plan.task_id = i.task_id
-		LEFT JOIN current_part part ON part.task_id = i.task_id AND part.plan_rev = plan.plan_rev AND part.part = step.part
-		JOIN review_request request ON request.id = CASE WHEN step.part = '' THEN plan.request_id ELSE part.request_id END
-		ORDER BY request.requested_at DESC, request.id DESC
-	`, taskIDs, parts)
+	rows, err := dbgen.New(tx).ListActivityPendingReviewDetails(ctx, dbgen.ListActivityPendingReviewDetailsParams{
+		TaskIds: taskIDs,
+		Parts:   parts,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query activity review metadata: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ActivityFrictionItem, error) {
+	items := make([]ActivityFrictionItem, 0, len(rows))
+	for _, r := range rows {
 		var number int32
-		var part string
-		var requestedAt time.Time
-		err := row.Scan(&number, &part, &requestedAt)
-		return ActivityFrictionItem{
+		if r.Number != nil {
+			number = *r.Number
+		}
+		items = append(items, ActivityFrictionItem{
 			Kind:    "pending_review",
 			Task:    FormatActivityTaskKey(taskPrefix, number),
-			Part:    part,
+			Part:    r.Part,
 			Summary: "pending_review",
-			TS:      requestedAt.Unix(),
-		}, err
-	})
+			TS:      r.RequestedAt.Unix(),
+		})
+	}
+	return items, nil
 }
 
 // FormatActivityTaskKey formats a positive task number using the normalized project prefix.

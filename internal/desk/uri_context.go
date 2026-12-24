@@ -4,8 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
 )
 
@@ -42,12 +41,13 @@ func (a *App) vernierURIContext() knowledge.VernierURIContext {
 func (a *App) vernierURISources(ctx context.Context) ([]knowledge.VernierURISource, error) {
 	// The App database is the active project's RAG store. Resolution only
 	// needs the registered source keys.
-	rows, err := a.db.Query(ctx, `SELECT source_key FROM rag_sources`)
+	keys, err := dbgen.New(a.db).ListRagSourceKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (knowledge.VernierURISource, error) {
-		key, err := pgx.RowTo[string](row)
-		return knowledge.VernierURISource{Slug: strings.ToLower(key), StorageKey: key}, err
-	})
+	sources := make([]knowledge.VernierURISource, 0, len(keys))
+	for _, key := range keys {
+		sources = append(sources, knowledge.VernierURISource{Slug: strings.ToLower(key), StorageKey: key})
+	}
+	return sources, nil
 }
