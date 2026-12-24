@@ -82,6 +82,42 @@ it("pairs split changes in order within each change block", () => {
   ]);
 });
 
+describe("diff active line", () => {
+  for (const virtual of [false, true]) {
+    const lines: DiffLine[] = [
+      { type: "hunk", text: "@@ -9 +8 @@" },
+      { type: "del", oldLine: 9, text: "removed text" },
+      { type: "add", newLine: 8, text: "replacement text" },
+    ];
+    if (virtual) {
+      for (let i = 0; i < DIFF_VIRTUAL_THRESHOLD; i++) {
+        lines.push({ type: "ctx", oldLine: i + 11, newLine: i + 10, text: "context" });
+      }
+    }
+
+    for (const mode of ["unified", "split"] as const) {
+      it(`highlights the row for a paired deletion in ${mode} mode (virtual=${virtual})`, () => {
+        const html = renderToStaticMarkup(
+          <CodeDiffCard
+            filePath="demo.txt"
+            lines={lines}
+            additions={1}
+            deletions={1}
+            mode={mode}
+            activeLineNumber={9}
+          />,
+        );
+        const doc = JSDOM.fragment(html);
+        expect(doc.querySelector(`[data-diff-virtualized="${virtual}"]`)).toBeTruthy();
+        const activeRows = doc.querySelectorAll('tr[data-active-line="true"]');
+        expect(activeRows).toHaveLength(1);
+        expect(activeRows[0].textContent).toContain("removed text");
+        expect(activeRows[0].getAttribute("data-line-num")).toBe(mode === "split" ? "8" : "9");
+      });
+    }
+  }
+});
+
 describe("diff column layout", () => {
   for (const virtual of [false, true]) {
     const lines = [

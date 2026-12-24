@@ -8,8 +8,6 @@ import type { DiffLine, DiffLineAnnotation, InlineComment } from "./code-diff";
 import {
   findSplitActiveRowIndex,
   findUnifiedActiveLineIndex,
-  matchesSplitActiveRow,
-  matchesUnifiedActiveLine,
   renderHighlightedCode,
   useHighlightLanguage,
   type DiffLineSide,
@@ -231,13 +229,12 @@ export interface UnifiedDiffRowContentProps {
   codeCellWrap: string;
   handlers: DiffCommentHandlers;
   activeLineNumber?: number | null;
-  activeLineSide?: DiffLineSide;
-  isActiveRow?: boolean;
+  isActiveRow: boolean;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function UnifiedDiffRowContent({
-  filePath, line, index, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", isActiveRow, lineAnnotations,
+  filePath, line, index, codeCellWrap, handlers, isActiveRow: isActive, lineAnnotations,
 }: UnifiedDiffRowContentProps) {
   useHighlightLanguage(filePath);
   const lineKey = `${filePath}:${index}`;
@@ -261,7 +258,6 @@ export function UnifiedDiffRowContent({
 
   const isAdd = line.type === "add";
   const isDel = line.type === "del";
-  const isActive = isActiveRow ?? matchesUnifiedActiveLine(line, activeLineNumber, activeLineSide);
   const rowAnnotations = !isDel && line.newLine != null ? lineAnnotations?.get(line.newLine) : undefined;
   const hasAnnotations = Boolean(rowAnnotations && rowAnnotations.length > 0);
   const hasDangerAnnotation = rowAnnotations?.some((a) => a.tone === "danger") ?? false;
@@ -331,18 +327,17 @@ export function UnifiedDiffRows({
       {visibleLines.map((line, i) => (
         <UnifiedDiffRowContent
           key={i} filePath={filePath} line={line} index={i} codeCellWrap={codeCellWrap}
-          handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
-          isActiveRow={activeRowIndex === i} lineAnnotations={lineAnnotations}
+          handlers={handlers} isActiveRow={activeRowIndex === i} lineAnnotations={lineAnnotations}
         />
       ))}
     </>
   );
 }
 
-interface SplitDiffPairRowProps {
+export interface SplitDiffRowContentProps {
   filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
   handlers: DiffCommentHandlers; activeLineNumber?: number | null;
-  activeLineSide?: DiffLineSide; isActiveRow?: boolean;
+  activeLineSide?: DiffLineSide; isActiveRow: boolean;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
@@ -356,8 +351,8 @@ function collectSplitCommentKeys(
 }
 
 function SplitDiffPairRow({
-  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, activeLineSide = "new", isActiveRow, lineAnnotations,
-}: SplitDiffPairRowProps) {
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineSide = "new", isActiveRow: isActive, lineAnnotations,
+}: SplitDiffRowContentProps) {
   useHighlightLanguage(filePath);
   const { left, right } = row;
   const isLeftDel = left?.line.type === "del";
@@ -370,7 +365,6 @@ function SplitDiffPairRow({
     activeLineSide === "old"
       ? left?.line.oldLine ?? right?.line.newLine
       : right?.line.newLine ?? left?.line.oldLine;
-  const isActive = isActiveRow ?? matchesSplitActiveRow(row, activeLineNumber, activeLineSide);
   const rightAnnotations = right?.line.newLine != null ? lineAnnotations?.get(right.line.newLine) : undefined;
   const hasAnnotations = Boolean(rightAnnotations && rightAnnotations.length > 0);
   const hasDangerAnnotation = rightAnnotations?.some((a) => a.tone === "danger") ?? false;
@@ -441,16 +435,8 @@ function SplitDiffPairRow({
   );
 }
 
-export interface SplitDiffRowContentProps {
-  filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
-  handlers: DiffCommentHandlers; activeLineNumber?: number | null;
-  activeLineSide?: DiffLineSide; isActiveRow?: boolean;
-  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
-}
-
-export function SplitDiffRowContent({
-  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, activeLineSide, isActiveRow, lineAnnotations,
-}: SplitDiffRowContentProps) {
+export function SplitDiffRowContent(props: SplitDiffRowContentProps) {
+  const { row, rowIdx } = props;
   if (row.kind === "hunk" && row.hunkLine) {
     return (
       <tr
@@ -466,13 +452,7 @@ export function SplitDiffRowContent({
     );
   }
 
-  return (
-    <SplitDiffPairRow
-      filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
-      handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
-      isActiveRow={isActiveRow} lineAnnotations={lineAnnotations}
-    />
-  );
+  return <SplitDiffPairRow {...props} />;
 }
 
 export function SplitDiffRows({
@@ -490,7 +470,7 @@ export function SplitDiffRows({
         <SplitDiffRowContent
           key={row.kind === "hunk" ? `hunk-${row.hunkIdx ?? rowIdx}` : `pair-${rowIdx}`}
           filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
-          handlers={handlers} activeLineNumber={activeLineNumber} activeLineSide={activeLineSide}
+          handlers={handlers} activeLineSide={activeLineSide}
           isActiveRow={activeRowIndex === rowIdx} lineAnnotations={lineAnnotations}
         />
       ))}

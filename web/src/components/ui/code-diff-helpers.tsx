@@ -218,31 +218,6 @@ export interface SplitRow {
 
 export type DiffLineSide = "new" | "old";
 
-export function matchesUnifiedActiveLine(
-  line: DiffLine,
-  lineNumber: number | null | undefined,
-  side: DiffLineSide = "new",
-): boolean {
-  if (lineNumber == null || lineNumber <= 0 || line.type === "hunk") return false;
-  if (side === "old") return line.oldLine === lineNumber;
-  return line.newLine != null
-    ? line.newLine === lineNumber
-    : line.type === "del" && line.oldLine === lineNumber;
-}
-
-export function matchesSplitActiveRow(
-  row: SplitRow,
-  lineNumber: number | null | undefined,
-  side: DiffLineSide = "new",
-): boolean {
-  if (lineNumber == null || lineNumber <= 0 || row.kind !== "pair") return false;
-  if (side === "old") return row.left?.line.oldLine === lineNumber;
-  return (
-    row.right?.line.newLine === lineNumber ||
-    (row.right == null && row.left?.line.type === "del" && row.left.line.oldLine === lineNumber)
-  );
-}
-
 export function findUnifiedActiveLineIndex(
   visibleLines: readonly DiffLine[],
   lineNumber: number | null | undefined,
