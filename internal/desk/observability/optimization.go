@@ -74,6 +74,9 @@ func (reports Reports) Optimization(ctx context.Context, windowLabel string, sin
 	if resp.WaveEconomics, err = loadWaveEconomics(ctx, reports.db, since, now); err != nil {
 		return OptimizationMetricsResponse{}, err
 	}
+	if resp.Attention, err = loadAttentionMetrics(ctx, reports.db, since, now); err != nil {
+		return OptimizationMetricsResponse{}, err
+	}
 	return resp, nil
 }
 

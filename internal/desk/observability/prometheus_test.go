@@ -95,3 +95,92 @@ func TestPrometheusLabelsAndUnavailableNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestPrometheusAttentionExpositionAndAllowlist(t *testing.T) {
+	snapshot := PrometheusSnapshot{
+		Attention: PrometheusAttentionSnapshot{
+			QueueDepth: []PrometheusAttentionQueueRow{
+				{Project: "Proj-A", Wave: "wave-1", Policy: "a2_review_standard_chief_on", Status: "PENDING", Depth: 2},
+				{Project: "proj-a", Wave: "wave-1", Policy: "a2_review_standard_chief_on", Status: "pending", Depth: 1},
+				{Project: "proj-a", Wave: "", Policy: "", Status: "unexpected", Depth: 4},
+			},
+			RoutingLatency: []PrometheusAttentionLatencyRow{
+				{Project: "proj-a", Wave: "wave-1", Policy: "a2_review_standard_chief_on", AvgMS: 1500, P50MS: 1000, P95MS: 2500},
+			},
+			Reclaims: []PrometheusAttentionReclaimRow{
+				{Project: "proj-a", Wave: "wave-1", Policy: "a2_review_standard_chief_on", Reclaims: 5},
+			},
+			Outcomes: []PrometheusAttentionOutcomeRow{
+				{Project: "proj-a", Wave: "wave-1", Policy: "a2_review_standard_chief_on", Status: "COMPLETED", OutcomeKind: "answered", Total: 3},
+				{Project: "proj-a", Wave: "wave-1", Policy: "a2_review_standard_chief_on", Status: "unknown", OutcomeKind: "", Total: 1},
+			},
+		},
+	}
+	text := string(snapshot.Render())
+	expected := []string{
+		`vernier_attention_queue_depth{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",status="pending"} 3`,
+		`vernier_attention_queue_depth{project="proj-a",wave="none",policy="default",status="other"} 4`,
+		`vernier_attention_routing_latency_seconds{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",stat="avg"} 1.500000`,
+		`vernier_attention_routing_latency_seconds{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",stat="p50"} 1.000000`,
+		`vernier_attention_routing_latency_seconds{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",stat="p95"} 2.500000`,
+		`vernier_attention_reclaims_total{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on"} 5`,
+		`vernier_attention_outcomes_total{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",status="completed",outcome_kind="answered"} 3`,
+		`vernier_attention_outcomes_total{project="proj-a",wave="wave-1",policy="a2_review_standard_chief_on",status="other",outcome_kind="unspecified"} 1`,
+	}
+	for _, line := range expected {
+		if strings.Count(text, line+"\n") != 1 {
+			t.Errorf("expected exactly one %q in\n%s", line, text)
+		}
+	}
+
+	// Verify strict label allowlist drops human/private labels on every vernier_attention_* family.
+	forbiddenLabels := []string{"operator_id", "source_actor_id", "presence", "inbox_activity", "human_response_ms", "task_id"}
+	attentionFamilies := []string{
+		"vernier_attention_queue_depth",
+		"vernier_attention_routing_latency_seconds",
+		"vernier_attention_reclaims_total",
+		"vernier_attention_outcomes_total",
+	}
+	for _, family := range attentionFamilies {
+		allowed := prometheusAllowedLabels[family]
+		if len(allowed) == 0 {
+			t.Fatalf("missing allowlist for %s", family)
+		}
+		var buf bytes.Buffer
+		labels := []promLabel{{key: "project", val: "proj-a"}}
+		for _, bad := range forbiddenLabels {
+			if allowed[bad] {
+				t.Errorf("allowlist for %s must not permit %q", family, bad)
+			}
+			labels = append(labels, promLabel{key: bad, val: "secret-val"})
+		}
+		writePromFamily(&buf, family, "gauge", "help", []promSample{{labels: labels, val: "1"}})
+		if strings.Contains(buf.String(), "secret-val") {
+			t.Errorf("%s leaked disallowed label: %s", family, buf.String())
+		}
+	}
+
+	// Verify cardinality overflow folds into "other".
+	var overflow PrometheusSnapshot
+	for i := 1; i <= 19; i++ {
+		p := fmt.Sprintf("proj_%02d", i)
+		overflow.Attention.QueueDepth = append(overflow.Attention.QueueDepth, PrometheusAttentionQueueRow{
+			Project: p, Wave: "w1", Policy: "p1", Status: "pending", Depth: 2,
+		})
+		overflow.Attention.Reclaims = append(overflow.Attention.Reclaims, PrometheusAttentionReclaimRow{
+			Project: p, Wave: "w1", Policy: "p1", Reclaims: 3,
+		})
+	}
+	ovText := string(overflow.Render())
+	for _, line := range []string{
+		`vernier_attention_queue_depth{project="other",wave="w1",policy="p1",status="pending"} 6`,
+		`vernier_attention_reclaims_total{project="other",wave="w1",policy="p1"} 9`,
+	} {
+		if strings.Count(ovText, line+"\n") != 1 {
+			t.Errorf("missing folded attention overflow %q in\n%s", line, ovText)
+		}
+	}
+	if strings.Contains(ovText, "proj_17") || !strings.Contains(ovText, "proj_16") {
+		t.Fatal("incorrect attention project cardinality boundary")
+	}
+}
