@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	importEpisodeMigration = "045_imported_episodes.sql"
+	importEpisodeMigration = "046_imported_episodes.sql"
 	testCanonicalTrace     = `{"schema_version":1,"coverage":"none","total_steps":0,"test_runs":0,"test_runs_passed":0,"test_runs_failed":0,"edits_after_last_test":0}`
 )
 
