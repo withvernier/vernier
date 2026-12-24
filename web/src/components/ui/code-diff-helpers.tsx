@@ -1,4 +1,5 @@
 import * as React from "react";
+import { zip } from "es-toolkit";
 import type { RootContent } from "hast";
 import type { LanguageFn } from "highlight.js";
 import { createLowlight } from "lowlight";
@@ -294,25 +295,21 @@ export function buildSplitRows(lines: DiffLine[]): SplitRow[] {
       continue;
     }
 
-    const dels: { line: DiffLine; index: number }[] = [];
-    const adds: { line: DiffLine; index: number }[] = [];
+    const deletions: NonNullable<SplitRow["left"]>[] = [];
+    const additions: NonNullable<SplitRow["right"]>[] = [];
 
+    // A deletion after an addition starts a new change block.
     while (i < lines.length && lines[i].type === "del") {
-      dels.push({ line: lines[i], index: i });
+      deletions.push({ line: lines[i], index: i });
       i += 1;
     }
     while (i < lines.length && lines[i].type === "add") {
-      adds.push({ line: lines[i], index: i });
+      additions.push({ line: lines[i], index: i });
       i += 1;
     }
 
-    const count = Math.max(dels.length, adds.length);
-    for (let k = 0; k < count; k++) {
-      rows.push({
-        kind: "pair",
-        left: dels[k],
-        right: adds[k],
-      });
+    for (const [left, right] of zip(deletions, additions)) {
+      rows.push({ kind: "pair", left, right });
     }
   }
 

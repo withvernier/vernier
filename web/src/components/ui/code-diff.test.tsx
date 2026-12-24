@@ -4,8 +4,40 @@ import {
   CodeDiffAnnotationsProvider,
   CodeDiffCard,
   DIFF_VIRTUAL_THRESHOLD,
+  type DiffLine,
   type DiffLineAnnotation,
 } from "./code-diff";
+import { buildSplitRows } from "./code-diff-helpers";
+
+it("pairs split changes in order within each change block", () => {
+  const lines: DiffLine[] = [
+    { type: "hunk", text: "@@ -1,4 +1,3 @@" },
+    { type: "del", text: "first deletion" },
+    { type: "del", text: "second deletion" },
+    { type: "add", text: "replacement" },
+    { type: "del", text: "next change block" },
+    { type: "ctx", text: "context" },
+    { type: "add", text: "before next hunk" },
+    { type: "hunk", text: "@@ -8 +7,2 @@" },
+    { type: "del", text: "old content" },
+    { type: "add", text: "new content" },
+    { type: "add", text: "extra content" },
+  ];
+
+  expect(buildSplitRows(lines).map((row) =>
+    row.kind === "hunk" ? row.hunkIdx : [row.left?.index, row.right?.index],
+  )).toEqual([
+    0,
+    [1, 3],
+    [2, undefined],
+    [4, undefined],
+    [5, 5],
+    [undefined, 6],
+    7,
+    [8, 9],
+    [undefined, 10],
+  ]);
+});
 
 describe("diff column layout", () => {
   for (const virtual of [false, true]) {

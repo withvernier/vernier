@@ -1,4 +1,5 @@
 import * as React from "react";
+import { clamp, compact, uniqBy } from "es-toolkit";
 import { Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,11 +79,7 @@ function DiffCommentThreads({
   colSpan: number;
   handlers: DiffCommentHandlers;
 }) {
-  const matchedComments: InlineComment[] = [];
-  for (const entry of lineKeys) {
-    const list = handlers.commentsByLine.get(entry.key);
-    if (list) matchedComments.push(...list);
-  }
+  const matchedComments = lineKeys.flatMap(({ key }) => handlers.commentsByLine.get(key) ?? []);
   const draftingEntry = lineKeys.find((entry) => handlers.draftLineKey === entry.key);
 
   return (
@@ -352,20 +349,10 @@ interface SplitDiffPairRowProps {
 function collectSplitCommentKeys(
   filePath: string, left: SplitRow["left"], right: SplitRow["right"],
 ): { key: string; lineNumber: number }[] {
-  const commentKeys: { key: string; lineNumber: number }[] = [];
-  if (left) {
-    commentKeys.push({
-      key: `${filePath}:${left.index}`,
-      lineNumber: left.line.newLine ?? left.line.oldLine ?? left.index,
-    });
-  }
-  if (right && right.index !== left?.index) {
-    commentKeys.push({
-      key: `${filePath}:${right.index}`,
-      lineNumber: right.line.newLine ?? right.line.oldLine ?? right.index,
-    });
-  }
-  return commentKeys;
+  return uniqBy(compact([left, right]), ({ index }) => index).map(({ line, index }) => ({
+    key: `${filePath}:${index}`,
+    lineNumber: line.newLine ?? line.oldLine ?? index,
+  }));
 }
 
 function SplitDiffPairRow({
@@ -537,7 +524,7 @@ export function buildVirtualDiffSlice(
   }
   const startIdx =
     initialTargetIndex > 0
-      ? Math.max(0, Math.min(Math.max(0, totalRows - DIFF_SSR_WINDOW_SIZE), initialTargetIndex - 10))
+      ? clamp(initialTargetIndex - 10, 0, Math.max(0, totalRows - DIFF_SSR_WINDOW_SIZE))
       : 0;
   const endIdx = Math.min(totalRows, startIdx + DIFF_SSR_WINDOW_SIZE);
   const items = Array.from({ length: endIdx - startIdx }, (_, offset) => {
