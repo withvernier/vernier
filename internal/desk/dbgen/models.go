@@ -115,6 +115,8 @@ type AutonomyAuditLog struct {
 	OverriddenAt           *time.Time      `json:"overridden_at"`
 	OverrideReason         string          `json:"override_reason"`
 	OverrideActor          string          `json:"override_actor"`
+	ClaimToken             *string         `json:"claim_token"`
+	ClaimUntil             *time.Time      `json:"claim_until"`
 }
 
 type Claim struct {
@@ -222,6 +224,8 @@ type CoordinatorIntakeJob struct {
 	ValidationError  string          `json:"validation_error"`
 	CreatedAt        time.Time       `json:"created_at"`
 	CompletedAt      *time.Time      `json:"completed_at"`
+	ClaimToken       *string         `json:"claim_token"`
+	ClaimUntil       *time.Time      `json:"claim_until"`
 }
 
 type CoordinatorSession struct {

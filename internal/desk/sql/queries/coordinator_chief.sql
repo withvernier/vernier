@@ -256,6 +256,8 @@ SET status = 'completed',
 	chunk_count = $2,
 	intake_brief = $3,
 	validation_error = '',
+	claim_token = NULL,
+	claim_until = NULL,
 	completed_at = now()
 WHERE id = $1
 RETURNING *;
@@ -264,6 +266,8 @@ RETURNING *;
 UPDATE coordinator_intake_job
 SET status = $2,
 	validation_error = $3,
+	claim_token = NULL,
+	claim_until = NULL,
 	completed_at = now()
 WHERE id = $1
 RETURNING *;
@@ -308,7 +312,9 @@ RETURNING *;
 UPDATE coordinator_intake_job
 SET status = 'queued',
 	chunk_count = 0,
-	validation_error = ''
+	validation_error = '',
+	claim_token = NULL,
+	claim_until = NULL
 WHERE status IN ('mapping', 'reducing')
 RETURNING *;
 
@@ -318,6 +324,117 @@ FROM coordinator_intake_job
 WHERE status = 'queued'
 ORDER BY id ASC
 LIMIT $1;
+
+-- name: CoordinatorIntakeClaimJob :one
+WITH candidate AS (
+	SELECT id
+	FROM coordinator_intake_job
+	WHERE id = sqlc.arg(id)::bigint
+		AND (sqlc.arg(input_digest)::text = '' OR input_digest = sqlc.arg(input_digest)::text)
+		AND status IN ('queued', 'mapping', 'reducing')
+		AND (claim_token IS NULL OR claim_until <= clock_timestamp())
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE coordinator_intake_job AS j
+SET status = 'queued',
+	chunk_count = CASE WHEN j.status = 'queued' THEN j.chunk_count ELSE 0 END,
+	validation_error = '',
+	claim_token = gen_random_uuid(),
+	claim_until = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::integer)
+FROM candidate
+WHERE j.id = candidate.id
+	AND sqlc.arg(lease_seconds)::integer > 0
+RETURNING j.*;
+
+-- name: CoordinatorIntakeRenewClaim :one
+UPDATE coordinator_intake_job
+SET claim_until = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::integer)
+WHERE id = sqlc.arg(id)::bigint
+	AND status IN ('queued', 'mapping', 'reducing')
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+	AND sqlc.arg(lease_seconds)::integer > 0
+RETURNING *;
+
+-- name: CoordinatorIntakeUpdateProgressClaimed :one
+UPDATE coordinator_intake_job
+SET status = sqlc.arg(status)::text,
+	chunk_count = sqlc.arg(chunk_count)::integer
+WHERE id = sqlc.arg(id)::bigint
+	AND status IN ('queued', 'mapping', 'reducing')
+	AND sqlc.arg(status)::text IN ('mapping', 'reducing')
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING *;
+
+-- name: CoordinatorIntakeCompleteJobClaimed :one
+UPDATE coordinator_intake_job
+SET status = 'completed',
+	chunk_count = sqlc.arg(chunk_count)::integer,
+	intake_brief = sqlc.arg(intake_brief)::jsonb,
+	validation_error = '',
+	claim_token = NULL,
+	claim_until = NULL,
+	completed_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status IN ('queued', 'mapping', 'reducing')
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING *;
+
+-- name: CoordinatorIntakeFailJobClaimed :one
+UPDATE coordinator_intake_job
+SET status = sqlc.arg(status)::text,
+	validation_error = sqlc.arg(validation_error)::text,
+	claim_token = NULL,
+	claim_until = NULL,
+	completed_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status IN ('queued', 'mapping', 'reducing')
+	AND sqlc.arg(status)::text IN ('failed', 'failed_validation')
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING *;
+
+-- name: CoordinatorIntakeReleaseClaim :one
+UPDATE coordinator_intake_job
+SET status = 'queued',
+	chunk_count = 0,
+	claim_token = NULL,
+	claim_until = NULL
+WHERE id = sqlc.arg(id)::bigint
+	AND status IN ('queued', 'mapping', 'reducing')
+	AND claim_token = sqlc.arg(claim_token)::uuid
+RETURNING *;
+
+-- name: CoordinatorIntakeReleaseExpiredClaims :many
+WITH expired AS (
+	SELECT id
+	FROM coordinator_intake_job
+	WHERE status IN ('queued', 'mapping', 'reducing')
+		AND claim_token IS NOT NULL
+		AND claim_until <= clock_timestamp()
+	ORDER BY claim_until ASC, id ASC
+	LIMIT sqlc.arg(row_limit)::integer
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE coordinator_intake_job AS j
+SET status = 'queued',
+	chunk_count = 0,
+	validation_error = '',
+	claim_token = NULL,
+	claim_until = NULL
+FROM expired
+WHERE j.id = expired.id
+RETURNING j.*;
+
+-- name: CoordinatorIntakeListReconcilableJobs :many
+SELECT *
+FROM coordinator_intake_job
+WHERE status IN ('queued', 'mapping', 'reducing')
+	AND (claim_token IS NULL OR claim_until <= clock_timestamp())
+ORDER BY id ASC
+LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: CoordinatorChiefListIntentDriftScope :many
 -- Use the latest presented revision and, for A2, its exact pending request.
