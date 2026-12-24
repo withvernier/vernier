@@ -52,11 +52,7 @@ SET status = $1::text,
 	proposed_action = CASE WHEN $4::boolean THEN $5::jsonb ELSE proposed_action END,
 	updated_at = now()
 WHERE id = $6::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 type CoordinatorCardDecideParams struct {
@@ -120,11 +116,7 @@ func (q *Queries) CoordinatorCardExpireStale(ctx context.Context) error {
 }
 
 const coordinatorCardGetByID = `-- name: CoordinatorCardGetByID :one
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 FROM coordinator_action_card
 WHERE id = $1
 `
@@ -160,11 +152,7 @@ func (q *Queries) CoordinatorCardGetByID(ctx context.Context, id int64) (Coordin
 }
 
 const coordinatorCardGetPendingByDedupeKey = `-- name: CoordinatorCardGetPendingByDedupeKey :one
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 FROM coordinator_action_card
 WHERE dedupe_key = $1 AND status = 'pending'
 `
@@ -210,11 +198,7 @@ VALUES (
 	$6, $7, $8, $9,
 	$10, $11, $12, $13, $14, $15
 )
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 type CoordinatorCardInsertParams struct {
@@ -282,11 +266,7 @@ func (q *Queries) CoordinatorCardInsert(ctx context.Context, arg CoordinatorCard
 }
 
 const coordinatorCardList = `-- name: CoordinatorCardList :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 FROM coordinator_action_card
 WHERE ($1::text = '' OR status = $1::text)
 	AND ($2::text = '' OR kind = $2::text)
@@ -354,11 +334,7 @@ func (q *Queries) CoordinatorCardList(ctx context.Context, arg CoordinatorCardLi
 }
 
 const coordinatorCardListByTurnIDs = `-- name: CoordinatorCardListByTurnIDs :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 FROM coordinator_action_card
 WHERE turn_id = ANY($1::bigint[])
 ORDER BY turn_id ASC, priority ASC, id ASC
@@ -408,11 +384,7 @@ func (q *Queries) CoordinatorCardListByTurnIDs(ctx context.Context, turnIds []in
 }
 
 const coordinatorCardListPendingPublic = `-- name: CoordinatorCardListPendingPublic :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 FROM coordinator_action_card
 WHERE status = 'pending' AND confidentiality = 'public'
 ORDER BY priority ASC, id DESC
@@ -470,11 +442,7 @@ SET status = 'auto_executed',
 	decision_note = $2::text,
 	updated_at = now()
 WHERE id = $3::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 type CoordinatorCardMarkAutoExecutedParams struct {
@@ -518,11 +486,7 @@ UPDATE coordinator_action_card
 SET status = 'expired',
 	updated_at = now()
 WHERE id = $1 AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 func (q *Queries) CoordinatorCardMarkExpired(ctx context.Context, id int64) (CoordinatorActionCard, error) {
@@ -563,11 +527,7 @@ SET status = 'overridden',
 	decision_note = $2::text,
 	updated_at = now()
 WHERE id = $3::bigint AND status = 'auto_executed'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 type CoordinatorCardMarkOverriddenParams struct {
@@ -611,11 +571,7 @@ UPDATE coordinator_action_card
 SET decision_note = $1::text,
 	updated_at = now()
 WHERE id = $2::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality, dedupe_key, state_digest, task_key, part_key, title, summary, rationale, proposed_action, foil, status, decided_by, decided_at, decision_note, expires_at, created_at, updated_at
 `
 
 type CoordinatorCardSetDecisionNoteParams struct {
@@ -671,9 +627,7 @@ SET status = 'cancelled',
 	error_message = $1,
 	ended_at = now()
 WHERE status = 'running'
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 `
 
 func (q *Queries) CoordinatorChiefCancelOrphanedTurns(ctx context.Context, errorMessage string) ([]CoordinatorTurn, error) {
@@ -717,9 +671,7 @@ SET status = $2,
 	compaction_summary = CASE WHEN $3::text <> '' THEN $3::text ELSE compaction_summary END,
 	updated_at = now()
 WHERE id = $1
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+RETURNING id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 `
 
 type CoordinatorChiefCloseSessionParams struct {
@@ -753,9 +705,7 @@ INSERT INTO coordinator_session (
 	project_key, profile_id, cli_session_id, compaction_summary
 )
 VALUES ($1, $2, $3, $4)
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+RETURNING id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 `
 
 type CoordinatorChiefCreateSessionParams struct {
@@ -798,9 +748,7 @@ SET status = $2,
 	error_message = $5,
 	ended_at = now()
 WHERE id = $1
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 `
 
 type CoordinatorChiefFinishTurnParams struct {
@@ -840,9 +788,7 @@ func (q *Queries) CoordinatorChiefFinishTurn(ctx context.Context, arg Coordinato
 }
 
 const coordinatorChiefGetActiveSession = `-- name: CoordinatorChiefGetActiveSession :one
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 FROM coordinator_session
 WHERE project_key = $1 AND status = 'active'
 `
@@ -883,9 +829,7 @@ func (q *Queries) CoordinatorChiefGetLatestCompactionSummary(ctx context.Context
 }
 
 const coordinatorChiefGetLatestCompletedTurn = `-- name: CoordinatorChiefGetLatestCompletedTurn :one
-SELECT t.id, t.session_id, t.trigger_batch_id, t.trigger_kinds, t.trigger_rev,
-	t.input_digest, t.packet_bytes, t.status, t.turn_summary,
-	t.raw_output_blob_sha256, t.error_message, t.started_at, t.ended_at, t.operator_instruction
+SELECT t.id, t.session_id, t.trigger_batch_id, t.trigger_kinds, t.trigger_rev, t.input_digest, t.packet_bytes, t.status, t.turn_summary, t.raw_output_blob_sha256, t.error_message, t.started_at, t.ended_at, t.operator_instruction
 FROM coordinator_turn t
 JOIN coordinator_session s ON s.id = t.session_id
 WHERE s.project_key = $1 AND t.status = 'completed'
@@ -916,9 +860,7 @@ func (q *Queries) CoordinatorChiefGetLatestCompletedTurn(ctx context.Context, pr
 }
 
 const coordinatorChiefGetSessionByID = `-- name: CoordinatorChiefGetSessionByID :one
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 FROM coordinator_session
 WHERE id = $1
 `
@@ -978,9 +920,7 @@ func (q *Queries) CoordinatorChiefGetSettings(ctx context.Context) (CoordinatorC
 }
 
 const coordinatorChiefGetTurnByID = `-- name: CoordinatorChiefGetTurnByID :one
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 FROM coordinator_turn
 WHERE id = $1
 `
@@ -1012,9 +952,7 @@ INSERT INTO coordinator_turn (
 	session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, operator_instruction
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 `
 
 type CoordinatorChiefInsertTurnParams struct {
@@ -1057,10 +995,91 @@ func (q *Queries) CoordinatorChiefInsertTurn(ctx context.Context, arg Coordinato
 	return i, err
 }
 
+const coordinatorChiefIsIntentDriftScopeCurrent = `-- name: CoordinatorChiefIsIntentDriftScopeCurrent :one
+SELECT EXISTS (
+    SELECT FROM current_plan p JOIN task t ON t.id = p.task_id
+    WHERE p.task_id = $1::text::uuid
+      AND p.plan_rev = $2 AND t.closed_status IS NULL
+      AND ($3::bigint = 0 OR (p.request_id = $3 AND p.verdict IS NULL))
+)
+`
+
+type CoordinatorChiefIsIntentDriftScopeCurrentParams struct {
+	TaskID    string `json:"task_id"`
+	PlanRev   int32  `json:"plan_rev"`
+	RequestID int64  `json:"request_id"`
+}
+
+func (q *Queries) CoordinatorChiefIsIntentDriftScopeCurrent(ctx context.Context, arg CoordinatorChiefIsIntentDriftScopeCurrentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, coordinatorChiefIsIntentDriftScopeCurrent, arg.TaskID, arg.PlanRev, arg.RequestID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const coordinatorChiefListIntentDriftScope = `-- name: CoordinatorChiefListIntentDriftScope :many
+SELECT i.task_id::text AS task_id, i.repo, p.plan_rev, pp.part,
+       (CASE WHEN ds.paths IS NULL THEN '[]'::jsonb
+             WHEN octet_length(ds.paths::text) <= 8192 THEN ds.paths END)::jsonb AS paths,
+       (CASE WHEN octet_length(pp.required_checks::text) <= 8192
+             THEN pp.required_checks END)::text[] AS required_checks
+FROM item i
+JOIN task t ON t.id = i.task_id
+JOIN current_plan p ON p.task_id = i.task_id
+JOIN plan_part pp ON (pp.task_id, pp.plan_rev) = (p.task_id, p.plan_rev)
+LEFT JOIN desk_scope ds ON (ds.task_id, ds.plan_rev, ds.part) = (pp.task_id, pp.plan_rev, pp.part)
+  AND pp.target_branches ? i.repo
+WHERE i.number = $1::bigint AND i.repo <> '' AND t.kind = 'work' AND t.closed_status IS NULL
+  AND ($2::bigint = 0 OR (p.request_id = $2 AND p.verdict IS NULL))
+ORDER BY length(pp.part), pp.part
+LIMIT $3::integer
+`
+
+type CoordinatorChiefListIntentDriftScopeParams struct {
+	TaskNumber int64 `json:"task_number"`
+	RequestID  int64 `json:"request_id"`
+	RowLimit   int32 `json:"row_limit"`
+}
+
+type CoordinatorChiefListIntentDriftScopeRow struct {
+	TaskID         string          `json:"task_id"`
+	Repo           string          `json:"repo"`
+	PlanRev        int32           `json:"plan_rev"`
+	Part           string          `json:"part"`
+	Paths          json.RawMessage `json:"paths"`
+	RequiredChecks []string        `json:"required_checks"`
+}
+
+// Use the latest presented revision and, for A2, its exact pending request.
+func (q *Queries) CoordinatorChiefListIntentDriftScope(ctx context.Context, arg CoordinatorChiefListIntentDriftScopeParams) ([]CoordinatorChiefListIntentDriftScopeRow, error) {
+	rows, err := q.db.Query(ctx, coordinatorChiefListIntentDriftScope, arg.TaskNumber, arg.RequestID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CoordinatorChiefListIntentDriftScopeRow{}
+	for rows.Next() {
+		var i CoordinatorChiefListIntentDriftScopeRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.Repo,
+			&i.PlanRev,
+			&i.Part,
+			&i.Paths,
+			&i.RequiredChecks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const coordinatorChiefListSessions = `-- name: CoordinatorChiefListSessions :many
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 FROM coordinator_session
 WHERE project_key = $1
 ORDER BY id DESC
@@ -1106,9 +1125,7 @@ func (q *Queries) CoordinatorChiefListSessions(ctx context.Context, arg Coordina
 }
 
 const coordinatorChiefListTurnsBySession = `-- name: CoordinatorChiefListTurnsBySession :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 FROM coordinator_turn
 WHERE session_id = $1
 ORDER BY id DESC
@@ -1156,9 +1173,7 @@ func (q *Queries) CoordinatorChiefListTurnsBySession(ctx context.Context, arg Co
 }
 
 const coordinatorChiefListTurnsBySessionAfter = `-- name: CoordinatorChiefListTurnsBySessionAfter :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 FROM coordinator_turn
 WHERE session_id = $1
 	AND id > $2
@@ -1208,9 +1223,7 @@ func (q *Queries) CoordinatorChiefListTurnsBySessionAfter(ctx context.Context, a
 }
 
 const coordinatorChiefListTurnsBySessionBefore = `-- name: CoordinatorChiefListTurnsBySessionBefore :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, status, turn_summary, raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
 FROM coordinator_turn
 WHERE session_id = $1
 	AND id < $2
@@ -1268,9 +1281,7 @@ SET cli_session_id = CASE WHEN $1::text <> '' THEN $1::text ELSE cli_session_id 
 	last_turn_at = now(),
 	updated_at = now()
 WHERE id = $4::bigint AND status = 'active'
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+RETURNING id, project_key, profile_id, cli_session_id, status, turn_count, tokens_in, tokens_out, compaction_summary, last_turn_at, created_at, updated_at
 `
 
 type CoordinatorChiefRecordSessionTurnParams struct {
@@ -1430,9 +1441,7 @@ SET status = 'completed',
 	validation_error = '',
 	completed_at = now()
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 `
 
 type CoordinatorIntakeCompleteJobParams struct {
@@ -1468,9 +1477,7 @@ SET status = $2,
 	validation_error = $3,
 	completed_at = now()
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 `
 
 type CoordinatorIntakeFailJobParams struct {
@@ -1501,9 +1508,7 @@ func (q *Queries) CoordinatorIntakeFailJob(ctx context.Context, arg CoordinatorI
 }
 
 const coordinatorIntakeGetJobByID = `-- name: CoordinatorIntakeGetJobByID :one
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 FROM coordinator_intake_job
 WHERE id = $1
 `
@@ -1534,9 +1539,7 @@ INSERT INTO coordinator_intake_job (
 	source_kind, source_ref, source_blob_sha256, input_digest, confidentiality
 )
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 `
 
 type CoordinatorIntakeInsertJobParams struct {
@@ -1575,9 +1578,7 @@ func (q *Queries) CoordinatorIntakeInsertJob(ctx context.Context, arg Coordinato
 }
 
 const coordinatorIntakeListJobs = `-- name: CoordinatorIntakeListJobs :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 FROM coordinator_intake_job
 WHERE ($1::text = '' OR status = $1::text)
 	AND ($2::boolean OR confidentiality = 'public')
@@ -1626,9 +1627,7 @@ func (q *Queries) CoordinatorIntakeListJobs(ctx context.Context, arg Coordinator
 }
 
 const coordinatorIntakeListPublicCompletedSince = `-- name: CoordinatorIntakeListPublicCompletedSince :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 FROM coordinator_intake_job
 WHERE status = 'completed'
 	AND confidentiality = 'public'
@@ -1677,9 +1676,7 @@ func (q *Queries) CoordinatorIntakeListPublicCompletedSince(ctx context.Context,
 }
 
 const coordinatorIntakeListQueuedJobs = `-- name: CoordinatorIntakeListQueuedJobs :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 FROM coordinator_intake_job
 WHERE status = 'queued'
 ORDER BY id ASC
@@ -1726,9 +1723,7 @@ SET status = 'queued',
 	chunk_count = 0,
 	validation_error = ''
 WHERE status IN ('mapping', 'reducing')
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 `
 
 func (q *Queries) CoordinatorIntakeRequeueOrphanedJobs(ctx context.Context) ([]CoordinatorIntakeJob, error) {
@@ -1770,9 +1765,7 @@ UPDATE coordinator_intake_job
 SET status = $2,
 	chunk_count = $3
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest, integrity, confidentiality, chunk_count, status, intake_brief, validation_error, created_at, completed_at
 `
 
 type CoordinatorIntakeUpdateProgressParams struct {

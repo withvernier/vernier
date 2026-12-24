@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/riskpath"
 	"vernier/internal/desk/transaction"
@@ -73,7 +74,8 @@ func (e *ChiefEngine) chiefIntentDrift(ctx context.Context, targets []chiefInten
 }
 
 func (e *ChiefEngine) evaluateChiefIntentDrift(ctx context.Context, target chiefIntentDriftTarget) []coordinator.ChiefIntentDriftAdvisory {
-	scope, ok := e.loadChiefIntentDriftScope(ctx, target)
+	q := dbgen.New(e.app.DB)
+	scope, ok := loadChiefIntentDriftScope(ctx, q, target)
 	if !ok {
 		return nil
 	}
@@ -89,13 +91,13 @@ func (e *ChiefEngine) evaluateChiefIntentDrift(ctx context.Context, target chief
 		ProjectKey: e.ProjectKey(), RepoKey: scope.repo, RepoPath: repo.Path, TaskPrefix: prefix,
 		ExcludeTaskID: scope.taskID, Rows: scope.rows,
 	})
-	if len(eval.Advisories) == 0 || !e.chiefIntentScopeCurrent(ctx, scope, target.requestID) {
+	if len(eval.Advisories) == 0 || !chiefIntentScopeCurrent(ctx, q, scope, target.requestID) {
 		return nil
 	}
 	var out []coordinator.ChiefIntentDriftAdvisory
 	for _, a := range eval.Advisories {
 		out = append(out, coordinator.ChiefIntentDriftAdvisory{
-			TaskKey: target.taskKey, PlanVersion: scope.planRev, RequestID: target.requestID, IntakeJobID: target.intakeID,
+			TaskKey: target.taskKey, PlanVersion: int(scope.planRev), RequestID: target.requestID, IntakeJobID: target.intakeID,
 			Code: a.Code, Part: a.Part, Path: a.Path, Components: a.Components, Candidates: a.Candidates, Factors: a.Factors,
 			Score: a.Score, SampleTasks: a.SampleTasks, AffectedTasks: a.AffectedTasks, TotalSamples: a.TotalSamples,
 			RevisionTasks: a.RevisionTasks, ResultReworkTasks: a.ResultReworkTasks, EvalFailureTasks: a.EvalFailureTasks,
@@ -105,66 +107,39 @@ func (e *ChiefEngine) evaluateChiefIntentDrift(ctx context.Context, target chief
 	return out
 }
 
-func (e *ChiefEngine) chiefIntentScopeCurrent(ctx context.Context, scope chiefIntentDriftScope, requestID int64) bool {
+func chiefIntentScopeCurrent(ctx context.Context, q *dbgen.Queries, scope chiefIntentDriftScope, requestID int64) bool {
 	// The history read can overlap a decision, replanning, or task closure.
-	const query = `
-SELECT EXISTS (
-    SELECT FROM current_plan p JOIN task t ON t.id = p.task_id
-    WHERE p.task_id = $1::text::uuid AND p.plan_rev = $2 AND t.closed_status IS NULL
-      AND ($3::bigint = 0 OR (p.request_id = $3 AND p.verdict IS NULL))
-)`
-	var current bool
-	err := e.app.DB.QueryRow(ctx, query, scope.taskID, scope.planRev, requestID).Scan(&current)
+	current, err := q.CoordinatorChiefIsIntentDriftScopeCurrent(ctx, dbgen.CoordinatorChiefIsIntentDriftScopeCurrentParams{
+		TaskID: scope.taskID, PlanRev: scope.planRev, RequestID: requestID,
+	})
 	return err == nil && current
 }
 
 type chiefIntentDriftScope struct {
 	taskID, repo string
-	planRev      int
+	planRev      int32
 	rows         []Criteria
 }
 
-// Use the latest presented revision. For A2, that revision must still have
-// the exact pending request. Only persisted paths and required checks leave SQL.
-const chiefIntentDriftScopeSQL = `
-SELECT i.task_id::text, i.repo, p.plan_rev, pp.part,
-       CASE WHEN ds.paths IS NULL THEN '[]'::jsonb
-            WHEN octet_length(ds.paths::text) <= 8192 THEN ds.paths END,
-       CASE WHEN octet_length(pp.required_checks::text) <= 8192 THEN pp.required_checks END
-FROM item i
-JOIN task t ON t.id = i.task_id
-JOIN current_plan p ON p.task_id = i.task_id
-JOIN plan_part pp ON (pp.task_id, pp.plan_rev) = (p.task_id, p.plan_rev)
-LEFT JOIN desk_scope ds ON (ds.task_id, ds.plan_rev, ds.part) = (pp.task_id, pp.plan_rev, pp.part)
-  AND pp.target_branches ? i.repo
-WHERE i.number = $1 AND i.repo <> '' AND t.kind = 'work' AND t.closed_status IS NULL
-  AND ($2::bigint = 0 OR (p.request_id = $2 AND p.verdict IS NULL))
-ORDER BY length(pp.part), pp.part
-LIMIT $3`
-
-func (e *ChiefEngine) loadChiefIntentDriftScope(ctx context.Context, target chiefIntentDriftTarget) (chiefIntentDriftScope, bool) {
-	rows, err := e.app.DB.Query(ctx, chiefIntentDriftScopeSQL, target.taskNumber, target.requestID, maxChiefIntentPlanParts+1)
-	if err != nil {
+func loadChiefIntentDriftScope(ctx context.Context, q *dbgen.Queries, target chiefIntentDriftTarget) (chiefIntentDriftScope, bool) {
+	rows, err := q.CoordinatorChiefListIntentDriftScope(ctx, dbgen.CoordinatorChiefListIntentDriftScopeParams{
+		TaskNumber: target.taskNumber, RequestID: target.requestID, RowLimit: maxChiefIntentPlanParts + 1,
+	})
+	if err != nil || len(rows) == 0 || len(rows) > maxChiefIntentPlanParts {
 		return chiefIntentDriftScope{}, false
 	}
-	defer rows.Close()
-	var scope chiefIntentDriftScope
+	scope := chiefIntentDriftScope{taskID: rows[0].TaskID, repo: rows[0].Repo, planRev: rows[0].PlanRev}
 	hasPaths := false
-	for rows.Next() {
-		var part string
-		var pathsJSON []byte
-		var c Criteria
-		if err := rows.Scan(&scope.taskID, &scope.repo, &scope.planRev, &part, &pathsJSON, &c.RequiredChecks); err != nil {
+	for i, row := range rows {
+		if row.Part != "R"+strconv.Itoa(i+1) {
 			return chiefIntentDriftScope{}, false
 		}
-		if len(scope.rows) == maxChiefIntentPlanParts || part != "R"+strconv.Itoa(len(scope.rows)+1) {
-			return chiefIntentDriftScope{}, false
-		}
-		if c.RequiredChecks == nil || json.Unmarshal(pathsJSON, &c.Paths) != nil {
+		c := Criteria{RequiredChecks: row.RequiredChecks}
+		if c.RequiredChecks == nil || json.Unmarshal(row.Paths, &c.Paths) != nil {
 			return chiefIntentDriftScope{}, false
 		}
 		hasPaths = hasPaths || len(c.Paths) > 0
 		scope.rows = append(scope.rows, c)
 	}
-	return scope, rows.Err() == nil && hasPaths
+	return scope, hasPaths
 }
