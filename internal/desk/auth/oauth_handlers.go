@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	"vernier/internal/desk/deskkit"
 )
 
@@ -161,11 +164,18 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		redirectTarget = native.sealTarget()
 	}
 
+	ctx := oauthCfg.providerContext(r.Context(), provider)
+	flow, _, err := providerOAuthConfig(ctx, provider, oauthCallbackURL(r, cfg, provider.Name))
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось получить параметры аутентификации у провайдера.")
+		return
+	}
 	state := randomURLSafeToken(32)
 	nonce := randomURLSafeToken(32)
-	codeVerifier := randomURLSafeToken(32)
+	codeVerifier := oauth2.GenerateVerifier()
 	sealed, err := sealOAuthState(a.SessionSecret(), oauthStatePayload{
 		Provider:     provider.Name,
+		Issuer:       provider.BaseURL,
 		State:        state,
 		Nonce:        nonce,
 		CodeVerifier: codeVerifier,
@@ -187,19 +197,7 @@ func (a *Credentials) HandleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int(oauthStateCookieTTL.Seconds()),
 	})
 
-	authURL, _, scopes := providerEndpoints(provider)
-	redirectURI := oauthCallbackURL(r, cfg, provider.Name)
-	q = url.Values{
-		"client_id":             {provider.ClientID},
-		"redirect_uri":          {redirectURI},
-		"response_type":         {"code"},
-		"scope":                 {strings.Join(scopes, " ")},
-		"state":                 {state},
-		"nonce":                 {nonce},
-		"code_challenge":        {ComputePKCEChallenge(codeVerifier)},
-		"code_challenge_method": {"S256"},
-	}
-	http.Redirect(w, r, authURL+"?"+q.Encode(), http.StatusFound)
+	http.Redirect(w, r, flow.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(codeVerifier)), http.StatusFound)
 }
 
 // HandleOAuthCallback verifies the provider login and redirects the browser.
@@ -226,7 +224,7 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	st, err := openOAuthState(a.SessionSecret(), cookie.Value)
-	if err != nil || st.Provider != provider.Name || !constantTimeEqual(st.State, q.Get("state")) {
+	if err != nil || st.Provider != provider.Name || (st.Issuer != "" && st.Issuer != provider.BaseURL) || !constantTimeEqual(st.State, q.Get("state")) {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный или истёкший параметр state.")
 		return
 	}
@@ -254,15 +252,32 @@ func (a *Credentials) HandleOAuthCallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	redirectURI := oauthCallbackURL(r, cfg, provider.Name)
-	accessToken, err := oauthCfg.exchangeOAuthCode(r.Context(), provider, code, st.CodeVerifier, redirectURI)
+	ctx := oauthCfg.providerContext(r.Context(), provider)
+	flow, oidcProvider, err := providerOAuthConfig(ctx, provider, oauthCallbackURL(r, cfg, provider.Name))
 	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось получить параметры аутентификации у провайдера.")
+		return
+	}
+	token, err := flow.Exchange(ctx, code, oauth2.VerifierOption(st.CodeVerifier))
+	if err != nil || strings.TrimSpace(token.AccessToken) == "" {
 		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось обменять код авторизации у провайдера.")
 		return
 	}
-	profile, err := oauthCfg.fetchGitUserProfile(r.Context(), provider, accessToken)
+	var verifiedSubject string
+	if oidcProvider != nil {
+		verifiedSubject, err = verifyGitLabIDToken(ctx, oidcProvider, flow.ClientID, token, st.Nonce)
+		if err != nil {
+			deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Не удалось подтвердить токен идентификации провайдера.")
+			return
+		}
+	}
+	profile, err := oauthCfg.fetchGitUserProfile(r.Context(), provider, strings.TrimSpace(token.AccessToken))
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, "Не удалось получить профиль пользователя у провайдера.")
+		return
+	}
+	if verifiedSubject != "" && verifiedSubject != profile.ExternalSubjectID {
+		deskkit.WriteSecurityError(w, r, http.StatusUnauthorized, "Профиль пользователя не соответствует токену идентификации провайдера.")
 		return
 	}
 
