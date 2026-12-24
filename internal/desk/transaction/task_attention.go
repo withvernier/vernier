@@ -29,6 +29,9 @@ type taskMessageOrigin struct {
 // establish thread write access and interactive intent before setting this context.
 // credentialRef is an opaque server-side reference, never a credential value.
 func WithInteractiveTaskMessage(ctx context.Context, projectID, credentialRef string) context.Context {
+	if origin, _ := ctx.Value(taskMessageOriginKey{}).(taskMessageOrigin); origin.delegated {
+		return ctx
+	}
 	return context.WithValue(ctx, taskMessageOriginKey{}, taskMessageOrigin{
 		projectID: projectID, credentialRef: credentialRef,
 	})
@@ -57,7 +60,7 @@ func (w Work) receiveAuthorship(c Command, account string) string {
 		return authorshipAgent
 	case p.IsConnector():
 		return authorshipExternal
-	case p.IsOperator() && origin.delegated:
+	case c.Action == "receive" && origin.delegated:
 		return authorshipDelegatedAuto
 	case account == "local" && c.Action == "receive" && c.Run == 0 &&
 		p.IsOperator() && p.ID != "" && attentionSourceRole(p) != "" && origin.projectID != "":
@@ -91,7 +94,7 @@ func attentionSourceRole(p deskkit.Principal) string {
 			return p.ProjectRole
 		}
 	case "":
-		if p.ActorID == "" {
+		if p.ID == "operator:session" && p.ActorID == "" {
 			return deskkit.ProjectRoleAdmin
 		}
 	}

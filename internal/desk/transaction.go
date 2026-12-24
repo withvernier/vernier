@@ -91,7 +91,14 @@ func (m mailAdapter) Revision(ctx context.Context) (int64, error) {
 
 func (m mailAdapter) Execute(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
 	return commands.ExecuteIdempotent(ctx, commandsFor(m.app), actor, "action", id, payload, func() (transaction.Result, bool, error) {
-		res, err := m.app.change(ctx, body)
+		// /api/action is authorized before Execute. Receive always uses the local account here.
+		p := deskkit.PrincipalFromContext(ctx)
+		writeCtx := ctx
+		if body.Action == "receive" && body.Run == 0 && p.IsOperator() &&
+			(p.ID == "operator:session" || (p.ActorID != "" && p.ID == "user:"+p.ActorID)) {
+			writeCtx = transaction.WithInteractiveTaskMessage(ctx, m.app.identity.ProjectID, "")
+		}
+		res, err := m.app.change(writeCtx, body)
 		return res, false, err
 	})
 }
