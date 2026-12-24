@@ -10,6 +10,7 @@ import (
 
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 func (w Work) resolveTaskForClose(ref string, forUpdate bool) (id string, number int, kind, state, closedStatus string, err error) {
@@ -68,10 +69,40 @@ func (w Work) resolveTaskForClose(ref string, forUpdate bool) (id string, number
 	return row.ID, n, row.Kind, row.WorkState, row.ClosedStatus, nil
 }
 
+func (w Work) checkSupersedeCycle(taskID, targetID string) error {
+	if targetID == taskID {
+		return problem("Задача не может быть дубликатом самой себя")
+	}
+	visited := map[string]struct{}{taskID: {}}
+	for deskkit.IsUUID(targetID) {
+		targetID = strings.ToLower(targetID)
+		if _, seen := visited[targetID]; seen {
+			return problem("Замена задачи создаёт цикл")
+		}
+		visited[targetID] = struct{}{}
+		// Only stored task IDs are edges. Empty and legacy external references end the walk.
+		err := w.QueryRow(w.Context, `SELECT COALESCE(superseded_by_task, '') FROM task WHERE id = $1::uuid`, targetID).Scan(&targetID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w Work) closeTask(c Command, out *Result) (string, error) {
 	taskRef := strings.TrimSpace(c.Task)
 	if taskRef == "" {
 		return "", problem("Укажите задачу")
+	}
+	supersededByRef := strings.TrimSpace(c.SupersededBy)
+	if supersededByRef != "" {
+		// Serialize replacement checks and writes through commit, before locking the source row.
+		if _, err := w.Exec(w.Context, `SELECT pg_advisory_xact_lock(hashtext(current_schema()), hashtext('vernier.task.superseded_by'))`); err != nil {
+			return "", err
+		}
 	}
 	taskID, _, kind, workState, closedStatus, err := w.resolveTaskForClose(taskRef, true)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -97,7 +128,6 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	if activeRuns > 0 {
 		return "", problem("Нельзя закрыть задачу с активным запуском. Сначала остановите запуск.")
 	}
-	supersededByRef := strings.TrimSpace(c.SupersededBy)
 	status := strings.ToLower(strings.TrimSpace(c.Status))
 	if status == "" {
 		if supersededByRef != "" {
@@ -118,8 +148,8 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 		if lookupErr != nil {
 			return "", lookupErr
 		}
-		if targetID == taskID {
-			return "", problem("Задача не может быть дубликатом самой себя")
+		if err := w.checkSupersedeCycle(taskID, targetID); err != nil {
+			return "", err
 		}
 		supersededByID = targetID
 		supersededByKey = fmt.Sprintf("VRN-%d", targetNum)
