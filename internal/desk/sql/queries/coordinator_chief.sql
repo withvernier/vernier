@@ -18,16 +18,12 @@ RETURNING id, chief_enabled, chief_profile, intake_profile,
 	coalesce_window_ms, max_turns_per_session, intervention_budget_pct, updated_at;
 
 -- name: CoordinatorChiefGetActiveSession :one
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT *
 FROM coordinator_session
 WHERE project_key = $1 AND status = 'active';
 
 -- name: CoordinatorChiefGetSessionByID :one
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT *
 FROM coordinator_session
 WHERE id = $1;
 
@@ -36,9 +32,7 @@ INSERT INTO coordinator_session (
 	project_key, profile_id, cli_session_id, compaction_summary
 )
 VALUES ($1, $2, $3, $4)
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorChiefRecordSessionTurn :one
 UPDATE coordinator_session
@@ -49,9 +43,7 @@ SET cli_session_id = CASE WHEN sqlc.arg(cli_session_id)::text <> '' THEN sqlc.ar
 	last_turn_at = now(),
 	updated_at = now()
 WHERE id = sqlc.arg(id)::bigint AND status = 'active'
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorChiefCloseSession :one
 UPDATE coordinator_session
@@ -59,14 +51,10 @@ SET status = $2,
 	compaction_summary = CASE WHEN sqlc.arg(compaction_summary)::text <> '' THEN sqlc.arg(compaction_summary)::text ELSE compaction_summary END,
 	updated_at = now()
 WHERE id = $1
-RETURNING id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorChiefListSessions :many
-SELECT id, project_key, profile_id, cli_session_id, status,
-	turn_count, tokens_in, tokens_out, compaction_summary,
-	last_turn_at, created_at, updated_at
+SELECT *
 FROM coordinator_session
 WHERE project_key = $1
 ORDER BY id DESC
@@ -84,9 +72,7 @@ INSERT INTO coordinator_turn (
 	session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, packet_bytes, operator_instruction
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction;
+RETURNING *;
 
 -- name: CoordinatorChiefFinishTurn :one
 UPDATE coordinator_turn
@@ -96,21 +82,15 @@ SET status = $2,
 	error_message = $5,
 	ended_at = now()
 WHERE id = $1
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction;
+RETURNING *;
 
 -- name: CoordinatorChiefGetTurnByID :one
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT *
 FROM coordinator_turn
 WHERE id = $1;
 
 -- name: CoordinatorChiefGetLatestCompletedTurn :one
-SELECT t.id, t.session_id, t.trigger_batch_id, t.trigger_kinds, t.trigger_rev,
-	t.input_digest, t.packet_bytes, t.status, t.turn_summary,
-	t.raw_output_blob_sha256, t.error_message, t.started_at, t.ended_at, t.operator_instruction
+SELECT t.*
 FROM coordinator_turn t
 JOIN coordinator_session s ON s.id = t.session_id
 WHERE s.project_key = $1 AND t.status = 'completed'
@@ -118,18 +98,14 @@ ORDER BY t.id DESC
 LIMIT 1;
 
 -- name: CoordinatorChiefListTurnsBySession :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT *
 FROM coordinator_turn
 WHERE session_id = $1
 ORDER BY id DESC
 LIMIT $2;
 
 -- name: CoordinatorChiefListTurnsBySessionBefore :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT *
 FROM coordinator_turn
 WHERE session_id = $1
 	AND id < $2
@@ -137,9 +113,7 @@ ORDER BY id DESC
 LIMIT $3;
 
 -- name: CoordinatorChiefListTurnsBySessionAfter :many
-SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+SELECT *
 FROM coordinator_turn
 WHERE session_id = $1
 	AND id > $2
@@ -163,36 +137,20 @@ VALUES (
 	$6, $7, $8, $9,
 	$10, $11, $12, $13, $14, $15
 )
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardGetByID :one
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT *
 FROM coordinator_action_card
 WHERE id = $1;
 
 -- name: CoordinatorCardGetPendingByDedupeKey :one
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT *
 FROM coordinator_action_card
 WHERE dedupe_key = $1 AND status = 'pending';
 
 -- name: CoordinatorCardList :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT *
 FROM coordinator_action_card
 WHERE (sqlc.arg(status_filter)::text = '' OR status = sqlc.arg(status_filter)::text)
 	AND (sqlc.arg(kind_filter)::text = '' OR kind = sqlc.arg(kind_filter)::text)
@@ -202,21 +160,13 @@ ORDER BY priority ASC, id DESC
 LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: CoordinatorCardListByTurnIDs :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT *
 FROM coordinator_action_card
 WHERE turn_id = ANY(sqlc.arg(turn_ids)::bigint[])
 ORDER BY turn_id ASC, priority ASC, id ASC;
 
 -- name: CoordinatorCardListPendingPublic :many
-SELECT id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at
+SELECT *
 FROM coordinator_action_card
 WHERE status = 'pending' AND confidentiality = 'public'
 ORDER BY priority ASC, id DESC
@@ -231,22 +181,14 @@ SET status = sqlc.arg(decision_status)::text,
 	proposed_action = CASE WHEN sqlc.arg(has_override_action)::boolean THEN sqlc.arg(override_action)::jsonb ELSE proposed_action END,
 	updated_at = now()
 WHERE id = sqlc.arg(id)::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardMarkExpired :one
 UPDATE coordinator_action_card
 SET status = 'expired',
 	updated_at = now()
 WHERE id = $1 AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardMarkAutoExecuted :one
 UPDATE coordinator_action_card
@@ -256,22 +198,14 @@ SET status = 'auto_executed',
 	decision_note = sqlc.arg(decision_note)::text,
 	updated_at = now()
 WHERE id = sqlc.arg(id)::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardSetDecisionNote :one
 UPDATE coordinator_action_card
 SET decision_note = sqlc.arg(decision_note)::text,
 	updated_at = now()
 WHERE id = sqlc.arg(id)::bigint AND status = 'pending'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardMarkOverridden :one
 UPDATE coordinator_action_card
@@ -281,11 +215,7 @@ SET status = 'overridden',
 	decision_note = sqlc.arg(decision_note)::text,
 	updated_at = now()
 WHERE id = sqlc.arg(id)::bigint AND status = 'auto_executed'
-RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
-	dedupe_key, state_digest, task_key, part_key,
-	title, summary, rationale, proposed_action, foil,
-	status, decided_by, decided_at, decision_note, expires_at,
-	created_at, updated_at;
+RETURNING *;
 
 -- name: CoordinatorCardExpireStale :exec
 UPDATE coordinator_action_card
@@ -306,14 +236,10 @@ INSERT INTO coordinator_intake_job (
 	source_kind, source_ref, source_blob_sha256, input_digest, confidentiality
 )
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at;
+RETURNING *;
 
 -- name: CoordinatorIntakeGetJobByID :one
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT *
 FROM coordinator_intake_job
 WHERE id = $1;
 
@@ -322,9 +248,7 @@ UPDATE coordinator_intake_job
 SET status = $2,
 	chunk_count = $3
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at;
+RETURNING *;
 
 -- name: CoordinatorIntakeCompleteJob :one
 UPDATE coordinator_intake_job
@@ -334,9 +258,7 @@ SET status = 'completed',
 	validation_error = '',
 	completed_at = now()
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at;
+RETURNING *;
 
 -- name: CoordinatorIntakeFailJob :one
 UPDATE coordinator_intake_job
@@ -344,14 +266,10 @@ SET status = $2,
 	validation_error = $3,
 	completed_at = now()
 WHERE id = $1
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at;
+RETURNING *;
 
 -- name: CoordinatorIntakeListJobs :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT *
 FROM coordinator_intake_job
 WHERE (sqlc.arg(status_filter)::text = '' OR status = sqlc.arg(status_filter)::text)
 	AND (sqlc.arg(include_private)::boolean OR confidentiality = 'public')
@@ -359,9 +277,7 @@ ORDER BY id DESC
 LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: CoordinatorIntakeListPublicCompletedSince :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT *
 FROM coordinator_intake_job
 WHERE status = 'completed'
 	AND confidentiality = 'public'
@@ -386,9 +302,7 @@ SET status = 'cancelled',
 	error_message = $1,
 	ended_at = now()
 WHERE status = 'running'
-RETURNING id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
-	input_digest, packet_bytes, status, turn_summary,
-	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction;
+RETURNING *;
 
 -- name: CoordinatorIntakeRequeueOrphanedJobs :many
 UPDATE coordinator_intake_job
@@ -396,15 +310,37 @@ SET status = 'queued',
 	chunk_count = 0,
 	validation_error = ''
 WHERE status IN ('mapping', 'reducing')
-RETURNING id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at;
+RETURNING *;
 
 -- name: CoordinatorIntakeListQueuedJobs :many
-SELECT id, source_kind, source_ref, source_blob_sha256, input_digest,
-	integrity, confidentiality, chunk_count, status,
-	intake_brief, validation_error, created_at, completed_at
+SELECT *
 FROM coordinator_intake_job
 WHERE status = 'queued'
 ORDER BY id ASC
 LIMIT $1;
+
+-- name: CoordinatorChiefListIntentDriftScope :many
+-- Use the latest presented revision and, for A2, its exact pending request.
+SELECT i.task_id::text AS task_id, i.repo, p.plan_rev, pp.part,
+       (CASE WHEN ds.paths IS NULL THEN '[]'::jsonb
+             WHEN octet_length(ds.paths::text) <= 8192 THEN ds.paths END)::jsonb AS paths,
+       (CASE WHEN octet_length(pp.required_checks::text) <= 8192
+             THEN pp.required_checks END)::text[] AS required_checks
+FROM item i
+JOIN task t ON t.id = i.task_id
+JOIN current_plan p ON p.task_id = i.task_id
+JOIN plan_part pp ON (pp.task_id, pp.plan_rev) = (p.task_id, p.plan_rev)
+LEFT JOIN desk_scope ds ON (ds.task_id, ds.plan_rev, ds.part) = (pp.task_id, pp.plan_rev, pp.part)
+  AND pp.target_branches ? i.repo
+WHERE i.number = sqlc.arg(task_number)::bigint AND i.repo <> '' AND t.kind = 'work' AND t.closed_status IS NULL
+  AND (sqlc.arg(request_id)::bigint = 0 OR (p.request_id = sqlc.arg(request_id) AND p.verdict IS NULL))
+ORDER BY length(pp.part), pp.part
+LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: CoordinatorChiefIsIntentDriftScopeCurrent :one
+SELECT EXISTS (
+    SELECT FROM current_plan p JOIN task t ON t.id = p.task_id
+    WHERE p.task_id = sqlc.arg(task_id)::text::uuid
+      AND p.plan_rev = sqlc.arg(plan_rev) AND t.closed_status IS NULL
+      AND (sqlc.arg(request_id)::bigint = 0 OR (p.request_id = sqlc.arg(request_id) AND p.verdict IS NULL))
+);
