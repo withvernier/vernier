@@ -74,7 +74,8 @@ func TestExtractReadabilityShortReference(t *testing.T) {
 		t.Errorf("unexpected reference Markdown %q", md)
 	}
 
-	doc, err := Extract(t.Context(), "reference.htm", data, ExtractOptions{})
+	localData := "\ufeff" + strings.ReplaceAll(string(data), "\n", "\r\n")
+	doc, err := Extract(t.Context(), "reference.htm", []byte(localData), ExtractOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
