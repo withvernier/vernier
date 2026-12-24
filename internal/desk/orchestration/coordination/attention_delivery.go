@@ -66,13 +66,15 @@ func (c *Engine) commitAttentionRoute(ctx context.Context, projectID string, cla
 	var event StreamEvent
 	err := pgx.BeginFunc(ctx, c.app.DB, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		var number, taskRev int64
-		err := tx.QueryRow(ctx, `
-SELECT i.number, i.task_rev FROM item i JOIN task t ON t.id = i.task_id
-WHERE t.id = $1 FOR NO KEY UPDATE OF t, i SKIP LOCKED`, claim.taskID).Scan(&number, &taskRev)
+		taskRow, err := q.LockAttentionTaskNoKeyUpdateSkipLocked(ctx, claim.taskID)
 		if err != nil {
 			return err
 		}
+		var number int64
+		if taskRow.Number != nil {
+			number = int64(*taskRow.Number)
+		}
+		taskRev := taskRow.TaskRev
 		taskKey := riskpath.FormatTaskKey(effectiveTaskPrefix(c.app), number)
 
 		// Even a preparation pass is fenced by the current lease. Roll it
@@ -136,62 +138,33 @@ var errAttentionNeedsChief = errors.New("prepare Task Attention discussion for C
 func loadAttentionSources(ctx context.Context, tx pgx.Tx, projectID string, claim attentionClaim, includeText bool) ([]attentionSource, error) {
 	// A nonempty credential reference cannot be revalidated by this route.
 	// The session-based ingress records a nil reference.
-	rows, err := tx.Query(ctx, `
-SELECT a.source_letter_id,
-	CASE WHEN $4 THEN left(l.title, 4096) ELSE '' END,
-	CASE WHEN $4 THEN left(l.body, 4096) ELSE '' END,
-	$4 AND (length(l.title) > 4096 OR length(l.body) > 4096)
-FROM task_attention a
-JOIN letter l ON l.id = a.source_letter_id
-JOIN message_provenance mp ON mp.message_id = l.id
-WHERE a.project_id = $1 AND a.task_id = $2 AND a.id = ANY($3)
-	AND a.source_credential_ref IS NULL
-	AND (
-		(a.source_actor_id = 'local' AND a.source_role = 'admin' AND mp.author_principal_id = 'operator:session')
-		OR EXISTS (
-			SELECT FROM project_member pm JOIN actor ac ON ac.id = pm.actor_id
-			WHERE pm.project_id = a.project_id::text AND pm.actor_id = a.source_actor_id
-				AND pm.role IN ('admin', 'maintainer', 'member')
-				AND ac.kind = 'human' AND ac.disabled_at IS NULL
-			FOR SHARE OF pm, ac
-		)
-	)
-	AND `+attentionPublicSource+`
-ORDER BY a.id FOR SHARE OF l, mp`, projectID, claim.taskID, claim.ids, includeText)
+	rows, err := dbgen.New(tx).ListAttentionSources(ctx, dbgen.ListAttentionSourcesParams{
+		IncludeText: includeText,
+		ProjectID:   projectID,
+		TaskID:      claim.taskID,
+		Ids:         claim.ids,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (attentionSource, error) {
-		var source attentionSource
-		var id int64
-		err := row.Scan(&id, &source.Title, &source.Body, &source.Truncated)
-		source.URI = attentionLetterURI(id)
-		return source, err
-	})
+	sources := make([]attentionSource, len(rows))
+	for i, row := range rows {
+		sources[i] = attentionSource{
+			URI:       attentionLetterURI(row.SourceLetterID),
+			Title:     row.Title,
+			Body:      row.Body,
+			Truncated: row.Truncated,
+		}
+	}
+	return sources, nil
 }
 
 func findAttentionWorker(ctx context.Context, tx pgx.Tx, projectID string, claim attentionClaim) (int64, error) {
-	rows, err := tx.Query(ctx, `
-SELECT r.id
-FROM work_run r
-JOIN task t ON t.id = r.task_id
-JOIN current_plan p ON p.task_id = r.task_id AND p.plan_rev = r.plan_rev
-JOIN current_part cp ON (cp.task_id, cp.plan_rev, cp.part) = (r.task_id, r.plan_rev, r.part)
-WHERE r.task_id = $2 AND t.closed_status IS NULL AND p.verdict = 'approve'
-	AND cp.state IN ('missing', 'stale', 'resubmit', 'returned')
-	AND r.ended_at IS NULL AND btrim(r.holder) <> '' AND NOT r.tainted
-	AND r.session_mode IN ('standard', 'wave_worker')
-	AND NOT EXISTS (
-		SELECT FROM task_attention a
-		WHERE a.project_id = $1 AND a.id = ANY($3)
-			AND ((a.plan_rev IS NOT NULL AND a.plan_rev <> r.plan_rev)
-				OR (a.part_key IS NOT NULL AND a.part_key <> r.part))
-	)
-ORDER BY r.id LIMIT 2 FOR SHARE OF r`, projectID, claim.taskID, claim.ids)
-	if err != nil {
-		return 0, err
-	}
-	runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	runs, err := dbgen.New(tx).FindAttentionWorkers(ctx, dbgen.FindAttentionWorkersParams{
+		TaskID:    claim.taskID,
+		ProjectID: projectID,
+		Ids:       claim.ids,
+	})
 	if err != nil || len(runs) != 1 {
 		return 0, err
 	}
