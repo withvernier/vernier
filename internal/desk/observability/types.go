@@ -72,11 +72,20 @@ type FrictionRow struct {
 	TotalBytes       int64  `json:"total_bytes"`
 }
 
-// FrictionSummary holds window-wide friction and context volume totals.
+// FrictionSummary holds native friction and context totals and optional external aggregates.
 type FrictionSummary struct {
-	TotalEvents       int64 `json:"total_events"`
-	FirstErrorEvents  int64 `json:"first_error_events"`
-	ContextBytesTotal int64 `json:"context_bytes_total"`
+	TotalEvents       int64                 `json:"total_events"`
+	FirstErrorEvents  int64                 `json:"first_error_events"`
+	ContextBytesTotal int64                 `json:"context_bytes_total"`
+	ExternalBySource  []ExternalFrictionRow `json:"external_by_source,omitempty"`
+}
+
+// ExternalFrictionRow counts untrusted observations from one imported harness.
+type ExternalFrictionRow struct {
+	Source          string `json:"source"`
+	Episodes        int64  `json:"episodes"`
+	TestFailures    int64  `json:"test_failures"`
+	ExplicitReverts int64  `json:"explicit_reverts"`
 }
 
 // PathContentionRow identifies a frequently contended file path across dispatches.

@@ -275,7 +275,15 @@ func (a *Metrics) Optimization(ctx context.Context, windowRaw string) (Optimizat
 		return OptimizationMetricsResponse{}, err
 	}
 	a.Flush(ctx)
-	return a.Reports.Optimization(ctx, windowLabel, since, now, a.SkillSHA())
+	resp, err := a.Reports.Optimization(ctx, windowLabel, since, now, a.SkillSHA())
+	if err != nil {
+		return OptimizationMetricsResponse{}, err
+	}
+	resp.FrictionSummary.ExternalBySource, err = a.loadExternalFriction(ctx, since, now)
+	if err != nil {
+		return OptimizationMetricsResponse{}, err
+	}
+	return resp, nil
 }
 
 func TruncateField(s string, maxLen int) string {
