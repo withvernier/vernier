@@ -15,6 +15,7 @@ import (
 // Reports reads Desk and telemetry data through the same database handle.
 // Its zero value returns empty reports for a Desk without a database.
 type Reports struct {
+	db        dbgen.DBTX
 	q         *dbgen.Queries
 	mq        *metricsdb.Queries
 	readState func(context.Context) (json.RawMessage, error)
@@ -23,7 +24,7 @@ type Reports struct {
 
 // NewReports binds the generated queries to Desk's authoritative state reader.
 func NewReports(db dbgen.DBTX, readState func(context.Context) (json.RawMessage, error), codes L4Codes) Reports {
-	return Reports{q: dbgen.New(db), mq: metricsdb.New(db), readState: readState, codes: codes}
+	return Reports{db: db, q: dbgen.New(db), mq: metricsdb.New(db), readState: readState, codes: codes}
 }
 
 // Optimization joins the profile, skill and lifecycle reports for the requested window.
@@ -65,6 +66,9 @@ func (reports Reports) Optimization(ctx context.Context, windowLabel string, sin
 		return OptimizationMetricsResponse{}, err
 	}
 	if resp.ReturnCodes, resp.StageLatencies, err = reports.Lifecycle(ctx, since); err != nil {
+		return OptimizationMetricsResponse{}, err
+	}
+	if resp.TokenWasteBreakdown, err = loadTokenWasteBreakdown(ctx, reports.db, since, now); err != nil {
 		return OptimizationMetricsResponse{}, err
 	}
 	return resp, nil
