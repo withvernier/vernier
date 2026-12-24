@@ -112,6 +112,22 @@ func appendPublishedRevision(ctx context.Context, tx pgx.Tx, project, audience, 
 	return err
 }
 
+// Signal ingress closes basis links atomically with the ledger update. A
+// withdrawal at the head also hides older anchors while River is still
+// propagating intervening replacements.
+const publicationBasisState = `
+	CROSS JOIN LATERAL (
+		SELECT max(b.stale_at) FILTER (WHERE b.status = 'stale_input') AS stale_at,
+		       COALESCE(bool_or(head.op = 'withdraw'), false) AS withdrawn
+		FROM signal_basis_link b
+		JOIN external_signal_revision head
+		  ON (head.project_id, head.connection_id, head.item) = (b.project_id, b.connection_id, b.item)
+		 AND head.valid_to IS NULL
+		WHERE b.project_id = $1 AND b.dependent_kind = 'published_result_revision'
+		  AND b.dependent_id = %s.sequence::text
+	) %s
+`
+
 // GetResult resolves a current result by reference or connection-scoped external key.
 func (s *MCPExternalStore) GetResult(ctx context.Context, policy ExternalConsumerPolicy, query PublishedResultQuery, now time.Time) (ResultLookupResponse, error) {
 	return s.getResult(ctx, policy, query, "", 0, now)
@@ -136,18 +152,20 @@ func (s *MCPExternalStore) getResult(ctx context.Context, policy ExternalConsume
 		return NeutralUnavailableResultResponse(), nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.connection_id, selected.projection
+		SELECT c.connection_id, selected.projection,
+		       CASE WHEN selected.sequence = latest.sequence THEN basis.stale_at END
 		FROM mcp_publication_channel c
 		JOIN published_result_revision latest ON latest.channel_id = c.id
 		JOIN published_result_revision selected ON selected.channel_id = c.id
 			AND selected.result_ref = latest.result_ref
 			AND selected.revision = COALESCE(NULLIF($7::bigint, 0), latest.revision)
+	`+fmt.Sprintf(publicationBasisState, "latest", "basis")+fmt.Sprintf(publicationBasisState, "selected", "selected_basis")+`
 		WHERE c.project_id = $1 AND c.audience_id = $2
 			AND (($3 = '' AND $5 = '') OR c.connection_id = $3)
 			AND ($4 = '' OR latest.result_ref = $4)
 			AND ($5 = '' OR latest.external_key = $5)
 			AND ($6 = '' OR c.id = $6)
-			AND NOT latest.withdrawn
+			AND NOT latest.withdrawn AND NOT basis.withdrawn AND NOT selected_basis.withdrawn
 			AND (NOT $8::boolean OR latest.acceptance_origin = 'human_direct')
 			AND NOT EXISTS (
 				SELECT 1 FROM published_result_revision newer
@@ -162,7 +180,11 @@ func (s *MCPExternalStore) getResult(ctx context.Context, policy ExternalConsume
 	}
 	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PublishedResultRecord, error) {
 		record := PublishedResultRecord{Scope: PublishedResultScope{ProjectID: policy.ProjectID, AudienceID: policy.AudienceID}}
-		err := row.Scan(&record.Scope.ConnectionID, &record.Result)
+		var staleAt *time.Time
+		err := row.Scan(&record.Scope.ConnectionID, &record.Result, &staleAt)
+		if staleAt != nil {
+			record.Result = record.Result.ApplyStaleInput(*staleAt)
+		}
 		return record, err
 	})
 	if err != nil {
@@ -229,16 +251,20 @@ func (s *MCPExternalStore) ListChanges(ctx context.Context, policy ExternalConsu
 }
 
 func (s *MCPExternalStore) readChangesPage(ctx context.Context, policy ExternalConsumerPolicy, snapshot bool, current changeFeedCursor, head int64, limit int, now time.Time) (ChangeFeedPage, changeFeedCursor, error) {
-	const fromScope = `
+	const fromChannel = `
 		FROM mcp_publication_channel c
 		JOIN published_result_revision r ON r.channel_id = c.id
+	`
+	const inScope = `
 		WHERE c.project_id = $1 AND c.audience_id = $2 AND ($3 = '' OR c.connection_id = $3)
 			AND r.sequence <= $4
 	`
+	basisState := fmt.Sprintf(publicationBasisState, "r", "basis")
 	query := `
-		SELECT r.sequence, r.withdrawn, r.projection
-	` + fromScope + `
+		SELECT r.sequence, r.withdrawn, r.projection, basis.stale_at
+	` + fromChannel + basisState + inScope + `
 			AND r.sequence > $5 AND (NOT $6::boolean OR r.acceptance_origin = 'human_direct')
+			AND NOT basis.withdrawn
 		ORDER BY r.sequence
 		LIMIT $7
 	`
@@ -247,16 +273,18 @@ func (s *MCPExternalStore) readChangesPage(ctx context.Context, policy ExternalC
 	if snapshot {
 		mode, after = "snapshot", current.SnapshotAfter
 		query = `
-			SELECT sequence, withdrawn, projection
+			SELECT r.sequence, r.withdrawn, r.projection, basis.stale_at
 			FROM (
 				SELECT DISTINCT ON (r.result_ref COLLATE "C")
 					r.result_ref, r.sequence, r.withdrawn, r.acceptance_origin, r.projection
-		` + fromScope + `
+		` + fromChannel + inScope + `
 					AND r.result_ref COLLATE "C" > $5
 				ORDER BY r.result_ref COLLATE "C", r.sequence DESC
-			) latest
-			WHERE NOT withdrawn AND (NOT $6::boolean OR acceptance_origin = 'human_direct')
-			ORDER BY result_ref COLLATE "C"
+			) r
+		` + basisState + `
+			WHERE NOT r.withdrawn AND NOT basis.withdrawn
+				AND (NOT $6::boolean OR r.acceptance_origin = 'human_direct')
+			ORDER BY r.result_ref COLLATE "C"
 			LIMIT $7
 		`
 	}
@@ -268,10 +296,13 @@ func (s *MCPExternalStore) readChangesPage(ctx context.Context, policy ExternalC
 	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (changeFeedEvent, error) {
 		var ev changeFeedEvent
 		var withdrawn bool
-		err := row.Scan(&ev.seq, &withdrawn, &ev.result)
+		var staleAt *time.Time
+		err := row.Scan(&ev.seq, &withdrawn, &ev.result, &staleAt)
 		ev.op = ChangeOpUpsert
 		if withdrawn {
 			ev.op = ChangeOpWithdraw
+		} else if staleAt != nil {
+			ev.result = ev.result.ApplyStaleInput(*staleAt)
 		}
 		return ev, err
 	})

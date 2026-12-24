@@ -30,6 +30,7 @@ import (
 )
 
 const (
+	pillarsOperator  = "release-operator"
 	pillarsWorker    = "release-worker"
 	pillarsResultRef = "release-verification"
 )
@@ -50,7 +51,7 @@ type fivePillarsFixture struct {
 // signal propagation, audience-scoped publication, and worker cost reporting.
 func TestE2EFivePillars(t *testing.T) {
 	f := newFivePillarsFixture(t)
-	task, review := f.checkActionability(t)
+	task := f.checkActionability(t)
 
 	f.app.StartCoordinator()
 	waitRiverRuntimeSchema(t, f.app.db)
@@ -59,7 +60,7 @@ func TestE2EFivePillars(t *testing.T) {
 	f.signal.assertRecall(t, 1)
 	f.checkPinnedBrief(t)
 
-	cursor := f.checkPublication(t, task, review)
+	cursor := f.checkPublication(t, task, f.approveLaunchResult(t, task))
 	f.deliverSignal(t, knowledge.SignalV1Observe, "v2", "v1", knowledge.SignalV1Accepted)
 	f.signal.assertRecall(t, 0)
 	cursor = f.checkChanges(t, cursor, 2, integrations.ChangeOpUpsert, integrations.AcceptanceNeedsRecheck)
@@ -108,7 +109,12 @@ func newFivePillarsFixture(t *testing.T) *fivePillarsFixture {
 		ConsumerKind: integrations.ConsumerKindService, RequireHumanAcceptance: true,
 	}
 
-	desktest.MustExec(t, ctx, app.db, "INSERT INTO actor (id, kind, display_name) VALUES ($1, 'agent', 'Release Worker')", pillarsWorker)
+	desktest.MustExec(t, ctx, app.db, `
+		INSERT INTO actor (id, kind, display_name)
+		VALUES ($1, 'human', 'Release Operator'), ($2, 'agent', 'Release Worker')
+	`, pillarsOperator, pillarsWorker)
+	desktest.MustExec(t, ctx, app.db, "INSERT INTO project_member (project_id, actor_id, role) VALUES ($1, $2, 'admin')",
+		scope.ProjectID, pillarsOperator)
 	identity := credentials(app).IdentityStore()
 	mint := func(actor, prefix, role string, scopes ...string) string {
 		t.Helper()
@@ -122,7 +128,7 @@ func newFivePillarsFixture(t *testing.T) *fivePillarsFixture {
 	}
 	f := &fivePillarsFixture{
 		app: app, signal: signal, consumer: auth.RandomHexToken(32),
-		operator:  mint("local", auth.TokenPrefixPAT, deskkit.ProjectRoleAdmin, "read", "write"),
+		operator:  mint(pillarsOperator, auth.TokenPrefixPAT, deskkit.ProjectRoleAdmin, "read", "write"),
 		agent:     mint(pillarsWorker, auth.TokenPrefixAgent, "", "read", "mcp:read"),
 		connector: mint("local", auth.TokenPrefixConnector, "", signalConnectionScope+scope.ConnectionID),
 	}
@@ -145,7 +151,7 @@ func (f *fivePillarsFixture) action(t *testing.T, command Command) transaction.R
 	return result
 }
 
-func (f *fivePillarsFixture) checkActionability(t *testing.T) (string, int64) {
+func (f *fivePillarsFixture) checkActionability(t *testing.T) string {
 	t.Helper()
 	task := f.action(t, Command{Action: "create", Repo: f.app.project, Title: "Verify launch"}).Task
 	other := (actionabilityHTTPFixture{app: f.app}).addTask(t, f.app.project, pillarsWorker)
@@ -199,7 +205,31 @@ func (f *fivePillarsFixture) checkActionability(t *testing.T) (string, int64) {
 		len(step.SecondaryParts) != 1 || step.SecondaryParts[0].Part != "R2" || step.SecondaryParts[0].Reason != "dependency_due" {
 		t.Fatalf("multipart actionability: %+v", step)
 	}
-	return task, plan.Request
+	return task
+}
+
+func (f *fivePillarsFixture) approveLaunchResult(t *testing.T, task string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	sha, err := f.app.repos[f.app.project].Head(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review int64
+	if err := f.app.db.QueryRow(ctx, `
+		WITH review AS (
+			INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits)
+			SELECT task_id, plan_rev, 'R1', $4, $4, 'launch-result', jsonb_build_object($2::text, $3::text)
+			FROM approved_plan WHERE task_id = $1
+			RETURNING id
+		)
+		INSERT INTO submission (request_id, body)
+		SELECT id, 'Launch checks completed.' FROM review RETURNING request_id
+	`, task, f.app.project, sha, pillarsOperator).Scan(&review); err != nil {
+		t.Fatal(err)
+	}
+	f.action(t, Command{Action: "approve", ID: review})
+	return review
 }
 
 func (f *fivePillarsFixture) deliverSignal(t *testing.T, op knowledge.SignalV1Op, revision, replaces string, want knowledge.SignalV1Status) {
