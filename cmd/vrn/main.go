@@ -369,6 +369,9 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if hasKongFlagExplicit(kctx, "lang") {
 		loc = agentcli.ResolveCLILocale(cli.Lang)
 	}
+	if kctx.Selected().Name == "metrics" && isRunnerReplay(cli.Metrics.Args) {
+		return cli.Metrics.Run(&ctxRunEnv{out: out})
+	}
 	if cli.Port < 1 || cli.Port > 65535 {
 		return errors.New(i18n.T(loc, "cli.error.invalid_port"))
 	}

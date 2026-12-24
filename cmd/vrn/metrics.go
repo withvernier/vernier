@@ -110,9 +110,13 @@ type cliCyclePhase struct {
 }
 
 func runMetricsCommandEnv(env *ctxRunEnv, args []string) error {
+	if isRunnerReplay(args) {
+		return runRunnerReplay(env.out, args[1:])
+	}
 	if agentcli.WantsHelp(args) {
 		_, err := fmt.Fprintln(env.out, `Использование:
   vrn metrics [-window 7d] [-export json|jsonl|prometheus] [-out PATH]
+  vrn metrics replay BUNDLE.json
 
 Показывает метрики оптимизации харнеса и встроенного скилла (skill_sha):
   - First-Pass Yield (%), декомпозицию cycle time (queue/agent/eval/human)
