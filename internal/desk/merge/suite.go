@@ -20,6 +20,7 @@ type Suite struct {
 	ID                  string
 	Commands, Scenarios []string
 	SkippedByPaths      []string
+	migrations          *migrationConfig
 }
 
 func validSHA(raw string) bool { return deskkit.IsCommitSHA(raw) }
@@ -106,6 +107,7 @@ func buildSuiteID(
 	plans []gitcheck.Integration,
 	isBatch bool,
 	timeout mergepolicy.Seconds,
+	migrationBlob string,
 ) string {
 	var items []any
 	if isBatch {
@@ -127,6 +129,9 @@ func buildSuiteID(
 	policy, _ := json.Marshal(items)
 	if timeout != 0 {
 		policy = fmt.Appendf(policy, "/timeout=%d", timeout)
+	}
+	if migrationBlob != "" {
+		policy = fmt.Appendf(policy, "/migration-dirs=%s", migrationBlob)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(policy))
 }
@@ -264,10 +269,14 @@ func BuildIntegrationSuite[P any, R any](
 		commands = append(commands, approved[name].Command)
 		scenarios = append(scenarios, name)
 	}
+	migrations, err := readMigrationConfig(ctx, repo, targetHead)
+	if err != nil {
+		return Suite{}, err
+	}
 	id := buildSuiteID(
 		approved, candidates, resolved.names, resolved.skippedByPaths,
 		commands, shas, verified, resolved.changedPaths, resolved.changedKnown,
-		resolved.hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout,
+		resolved.hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout, migrations.blob,
 	)
 	return Suite{
 		Timeout:        settings.ChecksTimeout.Duration(),
@@ -275,6 +284,7 @@ func BuildIntegrationSuite[P any, R any](
 		Commands:       commands,
 		Scenarios:      scenarios,
 		SkippedByPaths: resolved.skippedByPaths,
+		migrations:     &migrations,
 	}, nil
 }
 

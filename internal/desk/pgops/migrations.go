@@ -47,40 +47,53 @@ func DiscoverExtraMigrations(fsys fs.FS, dir string) ([]ExtraMigration, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read extra migrations dir %q: %w", dir, err)
 	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	discovered, err := discoverExtraMigrationNames(dir, names)
+	if err != nil {
+		return nil, err
+	}
+	for i := range discovered {
+		item := &discovered[i]
+		raw, err := fs.ReadFile(fsys, path.Join(dir, item.name))
+		if err != nil {
+			return nil, fmt.Errorf("read extra migration %s: %w", item.name, err)
+		}
+		item.sql = string(raw)
+	}
+	sort.Slice(discovered, func(i, j int) bool {
+		return discovered[i].Version < discovered[j].Version
+	})
+	return discovered, nil
+}
+
+// CheckExtraMigrationVersions checks the names of non-directory entries in one directory.
+func CheckExtraMigrationVersions(dir string, names []string) error {
+	_, err := discoverExtraMigrationNames(dir, names)
+	return err
+}
+
+func discoverExtraMigrationNames(dir string, names []string) ([]ExtraMigration, error) {
 	seenVersions := make(map[int64]string)
 	var discovered []ExtraMigration
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
+	for _, name := range names {
 		if !strings.HasSuffix(name, ".sql") || strings.HasPrefix(name, "probe_") {
 			continue
 		}
 		version, err := parseExtraMigrationVersion(name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("in %q: %w", dir, err)
 		}
 		if prev, exists := seenVersions[version]; exists {
-			return nil, fmt.Errorf("duplicate extra migration version %d (%s and %s)", version, prev, name)
+			return nil, fmt.Errorf("duplicate extra migration version %d (%q and %q)", version, path.Join(dir, prev), path.Join(dir, name))
 		}
 		seenVersions[version] = name
-		raw, err := fs.ReadFile(fsys, path.Join(dir, name))
-		if err != nil {
-			return nil, fmt.Errorf("read extra migration %s: %w", name, err)
-		}
-		discovered = append(discovered, ExtraMigration{
-			Version: version,
-			name:    name,
-			sql:     string(raw),
-		})
+		discovered = append(discovered, ExtraMigration{Version: version, name: name})
 	}
-	sort.Slice(discovered, func(i, j int) bool {
-		if discovered[i].Version != discovered[j].Version {
-			return discovered[i].Version < discovered[j].Version
-		}
-		return discovered[i].name < discovered[j].name
-	})
 	return discovered, nil
 }
 
