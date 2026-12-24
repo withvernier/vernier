@@ -61,6 +61,8 @@ var (
 		"POST /api/decisions/batch": aclOperatorMaintainer,
 		"POST /api/ingest":          aclOperatorConn,
 
+		"GET /api/tasks/{id}/attention": aclOperatorAgent,
+
 		// Git inspection, plan checks, hook checks, and merge endpoints.
 		"GET /api/git/diff": aclOperatorAgent,
 		"GET /api/git/file": aclOperatorOnly,

@@ -80,6 +80,7 @@ func (a *Services) RegisterCoordinatorAPI(api huma.API, _ string) {
 	coord.Start()
 
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
+	a.registerAttentionAPI(api)
 	registerCoordinatorStatusRoutes(api, coord, errs)
 	registerCoordinatorDispatchRoutes(api, coord, errs)
 	registerCoordinatorLiveDiff(api, coord)
