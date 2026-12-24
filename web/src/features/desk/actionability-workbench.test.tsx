@@ -173,6 +173,40 @@ it("uses the Desk client, forwards page parameters and cancellation, and validat
   expect(invalid).toBeInstanceOf(Error);
 });
 
+it("derives the total from an actionability server page with group counts", async () => {
+  const body = `{
+    "items": [{
+      "task_id": "f70e951f-2c39-4c54-8813-5fc0fbcacad7",
+      "lifecycle": "cancelled",
+      "phase": "done",
+      "group": "past",
+      "owner": { "kind": "none" },
+      "reason": "cancelled",
+      "completion": {
+        "accepted": false,
+        "merge_verified": false,
+        "deployment_confirmed": false
+      }
+    }],
+    "counts": { "mine": 51, "other": 1, "past": 50 },
+    "rev": 14
+  }`;
+  respond = () =>
+    new Response(body, { headers: { "Content-Type": "application/json" } });
+
+  const result = await fetchActionability({ group: "past", limit: 1 });
+  expect(result.items).toHaveLength(1);
+  expect(result.counts).toEqual({ mine: 51, other: 1, past: 50, total: 102 });
+});
+
+it("accepts an empty actionability owner ID", async () => {
+  const owner = { kind: "system", id: "" };
+  respond = () => page([{ ...other, owner }]);
+
+  const result = await fetchActionability({ group: "other" });
+  expect(result.items[0]?.owner).toEqual(owner);
+});
+
 it("uses exact group totals and opens one selected card with the server explanation and action binding", async () => {
   respond = () =>
     page([
