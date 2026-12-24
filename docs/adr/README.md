@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 53 решения: 51 в статусе `accepted`, 2 в статусе `superseded` (`ADR-0029`, заменён на `ADR-0046`; `ADR-0043`, заменён на `ADR-0048`), 0 в статусе `proposed` (ADR-0007, ADR-0008, ADR-0009, ADR-0010, ADR-0012, ADR-0013, ADR-0017, ADR-0019, ADR-0020, ADR-0021, ADR-0022, ADR-0023, ADR-0024, ADR-0026, ADR-0042 и ADR-0047 дополнены и уточнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031, ADR-0032, ADR-0033, ADR-0034, ADR-0035, ADR-0036, ADR-0037, ADR-0038, ADR-0039, ADR-0040, ADR-0041, ADR-0042, ADR-0043, ADR-0044, ADR-0045, ADR-0046, ADR-0047, ADR-0048, ADR-0049, ADR-0050, ADR-0051, ADR-0052 и ADR-0053). Приёмка реализации задачи сама по себе не меняет статус ADR.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. Из 59 записей 51 имеет статус `accepted`, 6 — `proposed` и 2 — `superseded`. Связи с предыдущими решениями указаны в самих ADR. Приёмка реализации задачи сама по себе не меняет статус ADR.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -57,6 +57,12 @@
 | [ADR-0051](ADR-0051-external-postgresql-and-headless-server-deployment.md) | `accepted` | Внешний PostgreSQL 17 (`DATABASE_URL` с TLS), 12-factor конфиг, `TrustedProxies`/HTTPS, `VRN_TMPDIR` для eval-слотов, GC worktree/веток и эволюция Топология A (v1) -> Топология C1 + PG `LISTEN/NOTIFY` (v2) (обновляет ADR-0019, ADR-0023, ADR-0026) |
 | [ADR-0052](ADR-0052-git-account-identity-binding-and-scoped-prpublish.md) | `accepted` | Привязка Git-аккаунтов (GitHub/GitLab/Gitea OAuth2/OIDC с минимальными скоупами), разделение AuthN vs repo-scoped `prpublish`, AEAD, `GIT_ASKPASS`, per-user `user.name`/`user.email` и сохранение ADR-0048 (уточняет ADR-0047) |
 | [ADR-0053](ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md) | `accepted` | Тонкие клиенты (Web UI + PWA, macOS `Vernier.app` Dual-Mode с `DeskTarget`/Keychain/`ASWebAuthenticationSession`/mTLS), удалённый CLI `--server`/`vrn login`/`vrn mcp` stdio proxy, push-on-submit `refs/vernier/runs/<id>` и signed Policy Lease (обновляет ADR-0020 и ADR-0042/INV-005) |
+| [ADR-0054](ADR-0054-external-signals-shared-context-and-pluggable-memory.md) | `proposed` | Приём внешних сигналов, происхождение знаний и подключаемая память |
+| [ADR-0055](ADR-0055-bidirectional-mcp-published-results-and-bound-actions.md) | `proposed` | Публикация результатов и подтверждение исходящих действий через MCP |
+| [ADR-0056](ADR-0056-agent-wave-time-economics-and-throughput.md) | `proposed` | Измерение пропускной способности и времени исполнения агентных волн |
+| [ADR-0057](ADR-0057-canonical-vernier-uri-and-resource-addressing.md) | `proposed` | Каноническая URI-схема для ресурсов Vernier |
+| [ADR-0058](ADR-0058-task-attention-and-human-thread-wakeup.md) | `proposed` | Долговечные обязательства обработки сообщений человека в тредах задач |
+| [ADR-0059](ADR-0059-library-adoption-and-complexity-reduction.md) | `proposed` | Поэтапная замена самописной инфраструктуры RAG, OAuth2/OIDC, очередей PG17, ACP и Web UI библиотеками |
 
 ## Когда создавать запись
 
