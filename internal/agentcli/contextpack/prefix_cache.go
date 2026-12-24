@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -27,7 +29,14 @@ type PromptPrefixCacheMeta struct {
 	SectionOrder      []string `json:"section_order,omitempty"`
 }
 
-type canonicalPrefixRecord struct {
+// StablePrefixSnapshot contains the ordered records used to compute StablePrefixSHA.
+type StablePrefixSnapshot struct {
+	SectionOrder []string           `json:"section_order"`
+	Records      []StablePrefixItem `json:"records"`
+}
+
+// StablePrefixItem is a canonical record from the stable part of a context packet.
+type StablePrefixItem struct {
 	Section string              `json:"section"`
 	Kind    string              `json:"kind"`
 	ID      string              `json:"id,omitempty"`
@@ -114,7 +123,43 @@ func OrderContextMaterials(materials object) {
 // ComputePromptPrefixMeta computes the canonical SHA-256 of the stable prefix only,
 // ignoring volatile metadata (rev, timestamps, freshness) and the dynamic tail.
 func ComputePromptPrefixMeta(packet ContextPacket) *PromptPrefixCacheMeta {
-	var stableRecords []canonicalPrefixRecord
+	snapshot, dynamicCount, dynamicBytes := collectPromptPrefix(packet)
+	stableBytes := 0
+	for _, rec := range snapshot.Records {
+		stableBytes += jsonByteLen(rec)
+	}
+	var ratio float64
+	if total := stableBytes + dynamicBytes; total > 0 {
+		ratio = float64(stableBytes) / float64(total)
+	}
+	return &PromptPrefixCacheMeta{
+		StablePrefixSHA:   snapshot.SHA(),
+		StableItemsCount:  len(snapshot.Records),
+		DynamicItemsCount: dynamicCount,
+		StableBytes:       stableBytes,
+		DynamicBytes:      dynamicBytes,
+		StablePrefixRatio: ratio,
+		SectionOrder:      snapshot.SectionOrder,
+	}
+}
+
+// CaptureStablePrefix captures the canonical records of a context packet for comparison.
+func CaptureStablePrefix(packet ContextPacket) StablePrefixSnapshot {
+	snapshot, _, _ := collectPromptPrefix(packet)
+	return snapshot
+}
+
+// SHA computes the same stable prefix digest as ComputePromptPrefixMeta.
+func (s StablePrefixSnapshot) SHA() string {
+	if len(s.Records) == 0 {
+		s.Records = nil
+	}
+	sum := sha256.Sum256([]byte(canonicalJSON(s)))
+	return hex.EncodeToString(sum[:])
+}
+
+func collectPromptPrefix(packet ContextPacket) (StablePrefixSnapshot, int, int) {
+	var stableRecords []StablePrefixItem
 	var dynamicCount, dynamicBytes int
 	addDyn := func(v any) {
 		dynamicCount++
@@ -153,36 +198,173 @@ func ComputePromptPrefixMeta(packet ContextPacket) *PromptPrefixCacheMeta {
 		addDyn(packet.Git)
 	}
 	slices.SortFunc(stableRecords, comparePrefixRecords)
-	stableBytes := 0
-	for _, rec := range stableRecords {
-		stableBytes += jsonByteLen(rec)
-	}
-	sectionOrder := CanonicalSectionOrder()
-	payload, _ := json.Marshal(struct {
-		Order   []string                `json:"section_order"`
-		Records []canonicalPrefixRecord `json:"records"`
-	}{Order: sectionOrder, Records: stableRecords})
-	sum := sha256.Sum256(payload)
-	var ratio float64
-	if total := stableBytes + dynamicBytes; total > 0 {
-		ratio = float64(stableBytes) / float64(total)
-	}
-	return &PromptPrefixCacheMeta{
-		StablePrefixSHA:   hex.EncodeToString(sum[:]),
-		StableItemsCount:  len(stableRecords),
-		DynamicItemsCount: dynamicCount,
-		StableBytes:       stableBytes,
-		DynamicBytes:      dynamicBytes,
-		StablePrefixRatio: ratio,
-		SectionOrder:      sectionOrder,
-	}
+	return StablePrefixSnapshot{SectionOrder: CanonicalSectionOrder(), Records: stableRecords}, dynamicCount, dynamicBytes
 }
 
-func extractWorkPrefixAndDynamic(work object) ([]canonicalPrefixRecord, int, int) {
+// PrefixInvalidation identifies a cache reset or a violation in a stable prefix.
+type PrefixInvalidation struct {
+	Reason  string `json:"reason"`
+	Section string `json:"section,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Part    string `json:"part,omitempty"`
+	Marker  string `json:"marker,omitempty"`
+}
+
+var prefixDynamicMarkers = []struct {
+	kind    string
+	pattern *regexp.Regexp
+}{
+	{"timestamp", regexp.MustCompile(`\b[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9]|:60)?(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?\b`)},
+	{"revision", regexp.MustCompile(`(?i)\b(?:git:[0-9a-f]{7,64}|(?:(?:desk|run|random|current|git)[ _-])?rev(?:ision)?["'\x60]?` +
+		`\s*(?:[:=#]\s*|\s+)["'\x60]?(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9_-]*[0-9][a-z0-9_-]*|[0-9a-f]{7,64}))\b`)},
+}
+
+// ValidateStablePrefix checks the declared section order and rendered stable text
+// of an L0 prefix or Shared Convention Block. Pass only the stable text.
+func ValidateStablePrefix(sectionOrder []string, text string) *PrefixInvalidation {
+	if !slices.Equal(sectionOrder, CanonicalSectionOrder()) {
+		return prefixOrderChange(CanonicalSectionOrder(), sectionOrder)
+	}
+	for _, marker := range prefixDynamicMarkers {
+		if marker.pattern.MatchString(text) {
+			return &PrefixInvalidation{Reason: "dynamic_token_leak", Marker: marker.kind}
+		}
+	}
+	return nil
+}
+
+// CompareStablePrefixes attributes a changed SHA to section order, a changed
+// dynamic marker, or the first changed section or item in canonical order.
+func CompareStablePrefixes(before, after StablePrefixSnapshot) *PrefixInvalidation {
+	if before.SHA() == after.SHA() {
+		return nil
+	}
+	if !slices.Equal(before.SectionOrder, after.SectionOrder) {
+		return prefixOrderChange(before.SectionOrder, after.SectionOrder)
+	}
+	for _, snapshot := range []StablePrefixSnapshot{after, before} {
+		lastRank := -1
+		for _, item := range snapshot.Records {
+			rank, known := sectionRankMap[item.Section]
+			if !known || item.Section == "dynamic_tail" || rank < lastRank {
+				return &PrefixInvalidation{Reason: "reordered_sections", Section: item.Section}
+			}
+			lastRank = rank
+		}
+	}
+	oldLeaks, newLeaks := stablePrefixLeaks(before.Records), stablePrefixLeaks(after.Records)
+	if leak := newPrefixLeak(oldLeaks, newLeaks); leak != nil {
+		return leak
+	}
+	if leak := newPrefixLeak(newLeaks, oldLeaks); leak != nil {
+		return leak
+	}
+	return changedPrefixContent(before.Records, after.Records)
+}
+
+func prefixOrderChange(before, after []string) *PrefixInvalidation {
+	i := 0
+	for i < min(len(before), len(after)) && before[i] == after[i] {
+		i++
+	}
+	section := ""
+	if i < len(after) {
+		section = after[i]
+	} else if i < len(before) {
+		section = before[i]
+	}
+	return &PrefixInvalidation{Reason: "reordered_sections", Section: section}
+}
+
+type stablePrefixLeak struct {
+	detail PrefixInvalidation
+	token  string
+}
+
+func stablePrefixLeaks(items []StablePrefixItem) []stablePrefixLeak {
+	var leaks []stablePrefixLeak
+	for _, item := range items {
+		fields := []string{item.Kind, item.ID, item.Path, item.Title, item.Digest, item.Version, item.Part, item.Content, item.Summary}
+		for _, key := range slices.Sorted(maps.Keys(item.Attrs)) {
+			fields = append(fields, item.Attrs[key])
+		}
+		for _, key := range slices.Sorted(maps.Keys(item.Lists)) {
+			fields = append(fields, item.Lists[key]...)
+		}
+		for _, field := range fields {
+			for _, marker := range prefixDynamicMarkers {
+				for _, token := range marker.pattern.FindAllString(field, -1) {
+					detail := *prefixItemChange("dynamic_token_leak", item)
+					detail.Marker = marker.kind
+					leaks = append(leaks, stablePrefixLeak{detail: detail, token: token})
+				}
+			}
+		}
+	}
+	return leaks
+}
+
+func newPrefixLeak(before, after []stablePrefixLeak) *PrefixInvalidation {
+	counts := make(map[stablePrefixLeak]int, len(before))
+	for _, leak := range before {
+		counts[leak]++
+	}
+	for _, leak := range after {
+		if counts[leak] == 0 {
+			return &leak.detail
+		}
+		counts[leak]--
+	}
+	return nil
+}
+
+func changedPrefixContent(before, after []StablePrefixItem) *PrefixInvalidation {
+	for _, section := range CanonicalSectionOrder() {
+		i, j := 0, 0
+		for i < len(before) && before[i].Section == section {
+			i++
+		}
+		for j < len(after) && after[j].Section == section {
+			j++
+		}
+		if (i == 0) != (j == 0) {
+			return &PrefixInvalidation{Reason: "changed_section", Section: section}
+		}
+		if change := changedPrefixItem(before[:i], after[:j]); change != nil {
+			return change
+		}
+		before, after = before[i:], after[j:]
+	}
+	return nil
+}
+
+func changedPrefixItem(before, after []StablePrefixItem) *PrefixInvalidation {
+	for len(before) > 0 && len(after) > 0 && canonicalJSON(before[0]) == canonicalJSON(after[0]) {
+		before, after = before[1:], after[1:]
+	}
+	for len(before) > 0 && len(after) > 0 && canonicalJSON(before[len(before)-1]) == canonicalJSON(after[len(after)-1]) {
+		before, after = before[:len(before)-1], after[:len(after)-1]
+	}
+	if len(after) > 0 {
+		return prefixItemChange("changed_item", after[0])
+	}
+	if len(before) > 0 {
+		return prefixItemChange("changed_item", before[0])
+	}
+	return nil
+}
+
+func prefixItemChange(reason string, item StablePrefixItem) *PrefixInvalidation {
+	return &PrefixInvalidation{Reason: reason, Section: item.Section, Kind: item.Kind, ID: item.ID, Path: item.Path, Part: item.Part}
+}
+
+func extractWorkPrefixAndDynamic(work object) ([]StablePrefixItem, int, int) {
 	if len(work) == 0 {
 		return nil, 0, 0
 	}
-	var stable []canonicalPrefixRecord
+	var stable []StablePrefixItem
 	var dynCount, dynBytes int
 	addDyn := func(v any) {
 		dynCount++
@@ -196,7 +378,7 @@ func extractWorkPrefixAndDynamic(work object) ([]canonicalPrefixRecord, int, int
 		id, title := cmp.Or(stringField(pin, "id"), stringField(pin, "source")), normalizeText(stringField(pin, "title"))
 		rev, digest := stableVersion(stringField(pin, "revision")), cmp.Or(stringField(pin, "digest"), stringField(pin, "sha256"))
 		if id != "" || title != "" || rev != "" || digest != "" {
-			stable = append(stable, canonicalPrefixRecord{Section: "specs", Kind: "source", ID: id, Part: stringField(pin, "part"), Title: title, Version: rev, Digest: digest})
+			stable = append(stable, StablePrefixItem{Section: "specs", Kind: "source", ID: id, Part: stringField(pin, "part"), Title: title, Version: rev, Digest: digest})
 		}
 	}
 	topDiffComments := extractObjects(work["diff_comments"])
@@ -206,7 +388,7 @@ func extractWorkPrefixAndDynamic(work object) ([]canonicalPrefixRecord, int, int
 	for _, p := range extractObjects(work["parts"]) {
 		key, criterion, lists := stringField(p, "key"), normalizeText(stringField(p, "criterion")), extractStableLists(p, "paths", "required_checks")
 		if key != "" || criterion != "" || len(lists) > 0 {
-			stable = append(stable, canonicalPrefixRecord{Section: "task_state", Kind: "task_part", ID: key, Version: stringField(p, "version"), Content: criterion, Lists: lists})
+			stable = append(stable, StablePrefixItem{Section: "task_state", Kind: "task_part", ID: key, Version: stringField(p, "version"), Content: criterion, Lists: lists})
 		}
 		if len(topDiffComments) == 0 {
 			for _, dc := range extractObjects(p["diff_comments"]) {
@@ -225,9 +407,9 @@ func extractWorkPrefixAndDynamic(work object) ([]canonicalPrefixRecord, int, int
 	return stable, dynCount, dynBytes
 }
 
-func canonicalMaterialRecord(item object) canonicalPrefixRecord {
+func canonicalMaterialRecord(item object) StablePrefixItem {
 	section, _, _ := ClassifyMaterialSection(item)
-	return canonicalPrefixRecord{
+	return StablePrefixItem{
 		Section: section,
 		Kind:    normalizedKind(item),
 		ID:      stringField(item, "id"),
@@ -243,19 +425,19 @@ func canonicalMaterialRecord(item object) canonicalPrefixRecord {
 	}
 }
 
-func canonicalPlanRecords(plan object) []canonicalPrefixRecord {
+func canonicalPlanRecords(plan object) []StablePrefixItem {
 	if snapshot := extractObjects(plan["snapshot"]); len(snapshot) > 0 {
-		out := make([]canonicalPrefixRecord, 0, len(snapshot))
+		out := make([]StablePrefixItem, 0, len(snapshot))
 		for _, doc := range snapshot {
 			p, d := itemPath(doc), cmp.Or(stringField(doc, "sha256"), stringField(doc, "digest"))
 			if p != "" || d != "" {
-				out = append(out, canonicalPrefixRecord{Section: sectionForSnapshotPath(p), Kind: "plan_snapshot", Path: p, Digest: d})
+				out = append(out, StablePrefixItem{Section: sectionForSnapshotPath(p), Kind: "plan_snapshot", Path: p, Digest: d})
 			}
 		}
 		return out
 	}
 	if change, summary := stringField(plan, "change"), normalizeText(stringField(plan, "summary")); change != "" || summary != "" {
-		return []canonicalPrefixRecord{{Section: "task_state", Kind: "plan", ID: change, Summary: summary}}
+		return []StablePrefixItem{{Section: "task_state", Kind: "plan", ID: change, Summary: summary}}
 	}
 	return nil
 }
@@ -296,7 +478,7 @@ func compareObjectsByKeys(a, b object, keys ...string) int {
 	return cmp.Compare(canonicalJSON(a), canonicalJSON(b))
 }
 
-func comparePrefixRecords(a, b canonicalPrefixRecord) int {
+func comparePrefixRecords(a, b StablePrefixItem) int {
 	return cmp.Or(
 		cmp.Compare(sectionRankMap[a.Section], sectionRankMap[b.Section]),
 		cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Path, b.Path),

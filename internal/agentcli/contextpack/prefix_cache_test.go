@@ -361,3 +361,138 @@ func TestContextPacketPromptCacheOmitEmptyAndRunTaskContextIntegration(t *testin
 		t.Fatalf("expected more dynamic items on turn 2: turn1=%+v turn2=%+v", meta1, meta2)
 	}
 }
+
+func TestPrefixCacheValidateStablePrefix(t *testing.T) {
+	tests := []struct {
+		name, body, marker string
+	}{
+		{"RFC3339", "Generated at 2026-12-24T11:23:45Z", "timestamp"},
+		{"RFC3339 fractional offset", "Generated at 2026-12-24T11:23:45.123+03:00", "timestamp"},
+		{"ISO local time", "Generated at 2026-12-24 11:23:45", "timestamp"},
+		{"ISO basic timezone", "Generated at 2026-12-24T11:23:45+0300", "timestamp"},
+		{"desk revision", "- Desk Rev: 10003", "revision"},
+		{"serialized revision", `{"rev":10003}`, "revision"},
+		{"random revision", "revision=29e68a90-c405-4943-92a1-64175aa233e9", "revision"},
+		{"git revision", "Turn head git:fedcba9", "revision"},
+		{"stable L0", "ADR-0039 · VRN-1061 · plan v1.2.3 · accepted 2026-12-24 · sha256:fedcba9", ""},
+		{"stable convention block", "## Wave Shared Convention Block\n- Task: VRN-1061\n- Workers: 2", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ValidateStablePrefix(CanonicalSectionOrder(), tt.body)
+			if tt.marker == "" {
+				if got != nil {
+					t.Fatalf("unexpected violation: %+v", got)
+				}
+				return
+			}
+			want := PrefixInvalidation{Reason: "dynamic_token_leak", Marker: tt.marker}
+			if got == nil || *got != want {
+				t.Fatalf("violation = %+v, want %+v", got, want)
+			}
+		})
+	}
+	for _, order := range [][]string{
+		{"adrs", "architecture", "specs", "code_outline", "task_state", "dynamic_tail"},
+		{"architecture", "adrs", "specs", "code_outline", "task_state"},
+		{"architecture", "adrs", "specs", "code_outline", "task_state", "dynamic_tail", "dynamic_tail"},
+		nil,
+	} {
+		if got := ValidateStablePrefix(order, "stable text"); got == nil || got.Reason != "reordered_sections" {
+			t.Errorf("section order %v: got %+v, want reordered_sections", order, got)
+		}
+	}
+}
+
+func TestPrefixCacheCompareStablePrefixes(t *testing.T) {
+	packet := func(items ...object) ContextPacket {
+		return ContextPacket{Materials: object{"items": items}}
+	}
+	adr := object{"kind": "adr", "id": "ADR-0001", "path": "docs/adr/ADR-0001.md", "body": "Original decision"}
+	spec := object{"kind": "spec", "id": "context-pack", "title": "Scope"}
+	architecture := object{"kind": "component", "id": "agent"}
+	base := CaptureStablePrefix(packet(adr, spec))
+	reordered := CaptureStablePrefix(packet(adr, spec))
+	reordered.SectionOrder[0], reordered.SectionOrder[1] = reordered.SectionOrder[1], reordered.SectionOrder[0]
+	reorderedRecords := CaptureStablePrefix(packet(adr, spec))
+	slices.Reverse(reorderedRecords.Records)
+	inserted := CaptureStablePrefix(packet(object{"kind": "adr", "id": "ADR-0000"}, adr, spec))
+
+	tests := []struct {
+		name  string
+		after StablePrefixSnapshot
+		want  PrefixInvalidation
+	}{
+		{"section added", CaptureStablePrefix(packet(architecture, adr, spec)), PrefixInvalidation{Reason: "changed_section", Section: "architecture"}},
+		{"section removed", CaptureStablePrefix(packet(adr)), PrefixInvalidation{Reason: "changed_section", Section: "specs"}},
+		{"metadata reordered", reordered, PrefixInvalidation{Reason: "reordered_sections", Section: "adrs"}},
+		{"records reordered", reorderedRecords, PrefixInvalidation{Reason: "reordered_sections", Section: "adrs"}},
+		{
+			"item edited",
+			CaptureStablePrefix(packet(object{"kind": "adr", "id": "ADR-0001", "path": "docs/adr/ADR-0001.md", "body": "New decision"}, spec)),
+			PrefixInvalidation{Reason: "changed_item", Section: "adrs", Kind: "adr", ID: "ADR-0001", Path: "docs/adr/ADR-0001.md"},
+		},
+		{
+			"item inserted before existing record",
+			inserted,
+			PrefixInvalidation{Reason: "changed_item", Section: "adrs", Kind: "adr", ID: "ADR-0000"},
+		},
+		{
+			"leaked timestamp in stable list",
+			CaptureStablePrefix(packet(adr, object{"kind": "spec", "id": "context-pack", "requirements": []string{"Generated 2026-12-24T11:23:45Z"}})),
+			PrefixInvalidation{Reason: "dynamic_token_leak", Section: "specs", Kind: "spec", ID: "context-pack", Marker: "timestamp"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if base.SHA() == tt.after.SHA() {
+				t.Fatal("expected a changed StablePrefixSHA")
+			}
+			if got := CompareStablePrefixes(base, tt.after); got == nil || *got != tt.want {
+				t.Fatalf("comparison = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+	if got := CompareStablePrefixes(inserted, base); got == nil || got.Reason != "changed_item" || got.ID != "ADR-0000" {
+		t.Fatalf("item removal = %+v, want changed_item for ADR-0000", got)
+	}
+}
+
+func TestPrefixCacheSnapshotDynamicChanges(t *testing.T) {
+	packet := func(rev, content string) ContextPacket {
+		return ContextPacket{
+			Materials: object{"items": []object{
+				{"kind": "spec", "id": "prefix", "body": content, "version": "git:" + rev, "updated_at": "2026-12-24T11:23:45Z"},
+				{"kind": "comment", "body": "rev=" + rev},
+			}},
+			Work: object{"rev": rev},
+			Git:  object{"head": rev},
+		}
+	}
+	const clean = "Keep the prefix stable."
+	first, second := packet("1234567", clean), packet("7654321", clean)
+	before, after := CaptureStablePrefix(first), CaptureStablePrefix(second)
+	if before.SHA() != ComputePromptPrefixMeta(first).StablePrefixSHA || before.SHA() != after.SHA() {
+		t.Fatal("snapshot SHA must match metadata and ignore dynamic-only changes")
+	}
+	if got := CompareStablePrefixes(before, after); got != nil {
+		t.Fatalf("dynamic-only changes produced a reset: %+v", got)
+	}
+	const emptySHA = "92f9e1ba0b0979b5e653010faee797d8f7341ae8f1e54e7b2f6ce95c08467f4a"
+	if got := CaptureStablePrefix(ContextPacket{}).SHA(); got != emptySHA {
+		t.Fatalf("empty snapshot SHA = %s, want %s", got, emptySHA)
+	}
+
+	leak := CaptureStablePrefix(packet("1234567", "Desk revision: 10003. "+clean))
+	changedLeak := CaptureStablePrefix(packet("7654321", "Desk revision: 10004. "+clean))
+	changedText := CaptureStablePrefix(packet("7654321", "Desk revision: 10003. Revised wording."))
+	for _, pair := range [][2]StablePrefixSnapshot{{before, leak}, {leak, changedLeak}, {leak, before}} {
+		got := CompareStablePrefixes(pair[0], pair[1])
+		if got == nil || got.Reason != "dynamic_token_leak" || got.Marker != "revision" || got.ID != "prefix" {
+			t.Errorf("revision change = %+v, want dynamic_token_leak in prefix", got)
+		}
+	}
+	if got := CompareStablePrefixes(leak, changedText); got == nil || got.Reason != "changed_item" {
+		t.Fatalf("content edit with the same revision marker = %+v, want changed_item", got)
+	}
+}
