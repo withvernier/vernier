@@ -45,10 +45,11 @@ const (
 )
 
 type integrationProofKey struct {
-	policyBlob string
-	repo       gitcheck.Repository
-	tree       string
-	checks     string
+	policyBlob    string
+	migrationBlob string
+	repo          gitcheck.Repository
+	tree          string
+	checks        string
 }
 
 type cachedIntegrationProof struct {
@@ -145,6 +146,9 @@ func resolvePolicyBlob(ctx context.Context, repo gitcheck.Repository, policyComm
 func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.IntegrationCheck {
 	return func(ctx context.Context, commit string) (gitcheck.IntegrationProof, error) {
 		var empty gitcheck.IntegrationProof
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
 		tree, err := repo.CommitTreeSHA(ctx, commit)
 		if err != nil {
 			return empty, err
@@ -157,15 +161,26 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 		if err != nil {
 			return empty, err
 		}
-		key := integrationProofKey{policyBlob: policyBlob, repo: repo, tree: tree, checks: s.ID}
+		migrations := s.migrations
+		if migrations == nil {
+			config, err := readMigrationConfig(ctx, repo, policyCommit)
+			if err != nil {
+				return empty, err
+			}
+			migrations = &config
+		}
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
+		key := integrationProofKey{policyBlob: policyBlob, migrationBlob: migrations.blob, repo: repo, tree: tree, checks: s.ID}
 		if cached, ok := lookupIntegrationProof(key); ok {
 			return cached, nil
 		}
-		if ctx.Err() != nil {
-			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
-		}
 		flightKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", repo.Key, repo.Path, repo.Branch, tree, s.ID+"@"+policyBlob)
-		flight, cached, hit := s.acquireProofFlight(ctx, flightKey, key, repo, commit, tree, policyCommit, cancelable)
+		if migrations.blob != "" {
+			flightKey += "\x00" + migrations.blob
+		}
+		flight, cached, hit := s.acquireProofFlight(ctx, flightKey, key, repo, commit, tree, policyCommit, *migrations, cancelable)
 		if hit {
 			return cached, nil
 		}
@@ -176,6 +191,9 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 			}
 			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
 		case <-flight.done:
+			if err := ctx.Err(); err != nil {
+				return empty, err
+			}
 			if flight.err != nil {
 				return empty, flight.err
 			}
@@ -190,6 +208,7 @@ func (s Suite) acquireProofFlight(
 	key integrationProofKey,
 	repo gitcheck.Repository,
 	commit, tree, policyCommit string,
+	migrations migrationConfig,
 	cancelable bool,
 ) (*proofFlight, gitcheck.IntegrationProof, bool) {
 	integrationProofCache.mu.Lock()
@@ -210,7 +229,7 @@ func (s Suite) acquireProofFlight(
 		integrationProofCache.flights[flightKey] = flight
 		go func() {
 			defer cancel()
-			proof, evalErr := s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, key)
+			proof, evalErr := s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, migrations, key)
 			integrationProofCache.mu.Lock()
 			flight.proof = proof
 			flight.err = evalErr
@@ -244,8 +263,11 @@ func releaseCancelableFlight(flightKey string, flight *proofFlight) {
 	}
 }
 
-func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, key integrationProofKey) (gitcheck.IntegrationProof, error) {
+func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, migrations migrationConfig, key integrationProofKey) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
+	if err := migrations.checkVersions(ctx, repo, tree); err != nil {
+		return empty, err
+	}
 	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.Commands, Timeout: s.Deadline()})
 	suite := mergediag.Suite{Commands: s.Commands, Scenarios: s.Scenarios}
 	if diag := suite.Diagnose(commit, tree, report, err, ctx.Err()); diag != nil {
@@ -271,6 +293,9 @@ func (s Suite) FastForwardProofCancelable(ctx context.Context, repo gitcheck.Rep
 }
 
 func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, proof gitcheck.IntegrationProof, cancelable bool) (gitcheck.IntegrationProof, error) {
+	if err := ctx.Err(); err != nil {
+		return gitcheck.IntegrationProof{}, err
+	}
 	tip := strings.TrimSpace(p.SyncHead)
 	if tip == "" {
 		tip = strings.TrimSpace(p.SHA)
@@ -278,6 +303,21 @@ func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 	tree, err := repo.CommitTreeSHA(ctx, tip)
 	if err != nil || tree == "" {
 		return gitcheck.IntegrationProof{}, deskkit.Problem("Не удалось определить tree_sha итогового коммита.")
+	}
+	unbound := s.migrations == nil
+	if unbound {
+		target := p.TargetHead
+		if target == "" {
+			target, err = repo.Head(ctx, repo.Branch)
+			if err != nil {
+				return gitcheck.IntegrationProof{}, err
+			}
+		}
+		config, err := readMigrationConfig(ctx, repo, target)
+		if err != nil {
+			return gitcheck.IntegrationProof{}, err
+		}
+		s.migrations = &config
 	}
 	if !s.Confirms(proof, tree) {
 		proof, err = s.runMode(repo, cancelable)(ctx, tip)
@@ -287,6 +327,14 @@ func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 		if !s.Confirms(proof, tree) {
 			return gitcheck.IntegrationProof{}, deskkit.Problem("Нет подтверждения обязательных проверок итогового дерева.")
 		}
+	} else if unbound {
+		// Hand-built suites do not bind migration configuration into their ID.
+		if err := s.migrations.checkVersions(ctx, repo, tree); err != nil {
+			return gitcheck.IntegrationProof{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return gitcheck.IntegrationProof{}, err
 	}
 	return proof, nil
 }
