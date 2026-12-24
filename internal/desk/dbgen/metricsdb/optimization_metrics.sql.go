@@ -16,19 +16,15 @@ WITH durations AS (
 	SELECT EXTRACT(EPOCH FROM (ended_at - started_at)) * 1000.0 AS dur_ms
 	FROM coordinator_dispatch
 	WHERE created_at >= $1::timestamptz
-		AND started_at IS NOT NULL
-		AND ended_at IS NOT NULL
+		AND started_at IS NOT NULL AND ended_at IS NOT NULL
 		AND ended_at >= started_at
 	UNION ALL
 	SELECT EXTRACT(EPOCH FROM (wr.ended_at - wr.started_at)) * 1000.0 AS dur_ms
 	FROM work_run wr
 	WHERE wr.started_at >= $1::timestamptz
-		AND wr.ended_at IS NOT NULL
-		AND wr.ended_at >= wr.started_at
+		AND wr.ended_at IS NOT NULL AND wr.ended_at >= wr.started_at
 		AND NOT EXISTS (
-			SELECT 1
-			FROM coordinator_dispatch cd
-			WHERE cd.work_run_id = wr.id
+			SELECT 1 FROM coordinator_dispatch cd WHERE cd.work_run_id = wr.id
 		)
 )
 SELECT
@@ -95,8 +91,7 @@ SELECT
 	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.decided_at - r.requested_at)) * 1000.0)), 0)::bigint AS p95_ms
 FROM review_request r
 JOIN decision d ON d.request_id = r.id
-WHERE r.part IS NOT NULL
-	AND d.decided_at >= $1::timestamptz
+WHERE r.part IS NOT NULL AND d.decided_at >= $1::timestamptz
 	AND d.decided_at >= r.requested_at
 `
 
@@ -127,8 +122,7 @@ SELECT
 	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (started_at - created_at)) * 1000.0)), 0)::bigint AS p95_ms
 FROM coordinator_dispatch
 WHERE created_at >= $1::timestamptz
-	AND started_at IS NOT NULL
-	AND started_at >= created_at
+	AND started_at IS NOT NULL AND started_at >= created_at
 `
 
 type MetricsCycleTimeQueueWindowRow struct {
@@ -244,11 +238,7 @@ func (q *Queries) MetricsDispatchesByProfileWindow(ctx context.Context, since ti
 const metricsFirstPassYieldWindow = `-- name: MetricsFirstPassYieldWindow :one
 WITH part_first AS (
 	SELECT
-		r.task_id,
-		r.plan_rev,
-		r.part,
-		d.verdict,
-		d.decided_at,
+		r.task_id, r.plan_rev, r.part, d.verdict, d.decided_at,
 		ROW_NUMBER() OVER (PARTITION BY r.task_id, r.plan_rev, r.part ORDER BY r.id ASC) AS rn
 	FROM review_request r
 	JOIN decision d ON d.request_id = r.id
@@ -259,8 +249,7 @@ SELECT
 	COALESCE(SUM(CASE WHEN verdict = 'approve' THEN 1 ELSE 0 END), 0)::bigint AS first_pass_approved,
 	COALESCE(SUM(CASE WHEN verdict = 'return' THEN 1 ELSE 0 END), 0)::bigint AS returned_first_pass
 FROM part_first
-WHERE rn = 1
-	AND decided_at >= $1::timestamptz
+WHERE rn = 1 AND decided_at >= $1::timestamptz
 `
 
 type MetricsFirstPassYieldWindowRow struct {
@@ -303,13 +292,9 @@ INSERT INTO harness_event (
 	occurred_at, project_key, task_key, part_key, run_id, dispatch_id,
 	runner_profile, skill_sha, kind, code, target, duration_ms, bytes,
 	is_first_error, meta
-)
-VALUES (
-	$1, $2, $3, $4, $5, $6,
-	$7, $8, $9, $10, $11, $12, $13,
-	$14, $15::jsonb
-)
-RETURNING id, occurred_at
+) VALUES (
+	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb
+) RETURNING id, occurred_at
 `
 
 type MetricsInsertHarnessEventParams struct {
@@ -364,11 +349,8 @@ INSERT INTO run_telemetry (
 	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
 	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status,
 	actor_kind, thinking_tokens, telemetry_status, ledger
-)
-VALUES (
-	$1, $2, $3, $4,
-	$5, $6, $7, $8,
-	$9, $10, $11, $12, $13, $14,
+) VALUES (
+	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
 	COALESCE(NULLIF(btrim($15::text), ''), 'worker'),
 	GREATEST($16::bigint, 0),
 	COALESCE(NULLIF(btrim($17::text), ''), 'unknown'),
@@ -379,23 +361,24 @@ ON CONFLICT (dispatch_id) WHERE dispatch_id > 0 DO UPDATE SET
 	task_id = CASE WHEN EXCLUDED.task_id <> '' THEN EXCLUDED.task_id ELSE run_telemetry.task_id END,
 	part = CASE WHEN EXCLUDED.part <> '' THEN EXCLUDED.part ELSE run_telemetry.part END,
 	model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_telemetry.model END,
-	tokens_in = GREATEST(run_telemetry.tokens_in, EXCLUDED.tokens_in),
-	tokens_out = GREATEST(run_telemetry.tokens_out, EXCLUDED.tokens_out),
-	cached_tokens = GREATEST(run_telemetry.cached_tokens, EXCLUDED.cached_tokens),
-	cache_creation_tokens = GREATEST(run_telemetry.cache_creation_tokens, EXCLUDED.cache_creation_tokens),
-	thinking_tokens = GREATEST(run_telemetry.thinking_tokens, EXCLUDED.thinking_tokens),
+	tokens_in = GREATEST(CASE WHEN NOT $19::boolean THEN run_telemetry.tokens_in END, EXCLUDED.tokens_in),
+	tokens_out = GREATEST(CASE WHEN NOT $19 THEN run_telemetry.tokens_out END, EXCLUDED.tokens_out),
+	cached_tokens = GREATEST(CASE WHEN NOT $19 THEN run_telemetry.cached_tokens END, EXCLUDED.cached_tokens),
+	cache_creation_tokens = GREATEST(CASE WHEN NOT $19 THEN run_telemetry.cache_creation_tokens END, EXCLUDED.cache_creation_tokens),
+	thinking_tokens = GREATEST(CASE WHEN NOT $19 THEN run_telemetry.thinking_tokens END, EXCLUDED.thinking_tokens),
 	duration_ms = GREATEST(run_telemetry.duration_ms, EXCLUDED.duration_ms),
-	cost_usd = GREATEST(run_telemetry.cost_usd, EXCLUDED.cost_usd),
+	cost_usd = GREATEST(CASE WHEN NOT $19 THEN run_telemetry.cost_usd END, EXCLUDED.cost_usd),
 	runner_profile = CASE WHEN EXCLUDED.runner_profile <> '' THEN EXCLUDED.runner_profile ELSE run_telemetry.runner_profile END,
 	skill_sha = CASE WHEN EXCLUDED.skill_sha <> '' THEN EXCLUDED.skill_sha ELSE run_telemetry.skill_sha END,
-	status = CASE WHEN EXCLUDED.status <> '' THEN EXCLUDED.status ELSE run_telemetry.status END,
-	actor_kind = CASE WHEN EXCLUDED.actor_kind <> '' THEN EXCLUDED.actor_kind ELSE run_telemetry.actor_kind END,
+	status = CASE WHEN $19 OR EXCLUDED.status <> '' THEN EXCLUDED.status ELSE run_telemetry.status END,
+	actor_kind = CASE WHEN $19 THEN run_telemetry.actor_kind ELSE EXCLUDED.actor_kind END,
 	telemetry_status = CASE
 		WHEN run_telemetry.telemetry_status IN ('complete', 'partial') AND EXCLUDED.telemetry_status IN ('interrupted', 'pre_launch_failed', 'unknown') THEN run_telemetry.telemetry_status
 		WHEN EXCLUDED.telemetry_status <> 'unknown' THEN EXCLUDED.telemetry_status
 		ELSE run_telemetry.telemetry_status
 	END,
 	ledger = CASE WHEN EXCLUDED.ledger <> '{}'::jsonb THEN EXCLUDED.ledger ELSE run_telemetry.ledger END
+WHERE NOT $19 OR (run_telemetry.status = 'running' AND run_telemetry.telemetry_status = 'partial')
 RETURNING id, created_at
 `
 
@@ -418,6 +401,7 @@ type MetricsInsertRunTelemetryParams struct {
 	ThinkingTokens      int64           `json:"thinking_tokens"`
 	TelemetryStatus     string          `json:"telemetry_status"`
 	Ledger              json.RawMessage `json:"ledger"`
+	ReplaceCheckpoint   bool            `json:"replace_checkpoint"`
 }
 
 type MetricsInsertRunTelemetryRow struct {
@@ -445,6 +429,7 @@ func (q *Queries) MetricsInsertRunTelemetry(ctx context.Context, arg MetricsInse
 		arg.ThinkingTokens,
 		arg.TelemetryStatus,
 		arg.Ledger,
+		arg.ReplaceCheckpoint,
 	)
 	var i MetricsInsertRunTelemetryRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -454,12 +439,10 @@ func (q *Queries) MetricsInsertRunTelemetry(ctx context.Context, arg MetricsInse
 const metricsListHarnessEventsWindow = `-- name: MetricsListHarnessEventsWindow :many
 SELECT
 	id, occurred_at, project_key, task_key, part_key, run_id, dispatch_id,
-	runner_profile, skill_sha, kind, code, target, duration_ms, bytes,
-	is_first_error, meta
+	runner_profile, skill_sha, kind, code, target, duration_ms, bytes, is_first_error, meta
 FROM harness_event
 WHERE occurred_at >= $1::timestamptz
-ORDER BY occurred_at ASC, id ASC
-LIMIT $2::integer
+ORDER BY occurred_at ASC, id ASC LIMIT $2::integer
 `
 
 type MetricsListHarnessEventsWindowParams struct {
@@ -506,15 +489,12 @@ func (q *Queries) MetricsListHarnessEventsWindow(ctx context.Context, arg Metric
 
 const metricsListRunTelemetryWindow = `-- name: MetricsListRunTelemetryWindow :many
 SELECT
-	id, run_id, task_id, part, model,
-	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
-	thinking_tokens, duration_ms, cost_usd, dispatch_id,
-	runner_profile, skill_sha, status,
+	id, run_id, task_id, part, model, tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
+	thinking_tokens, duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status,
 	actor_kind, telemetry_status, ledger, created_at
 FROM run_telemetry
 WHERE created_at >= $1::timestamptz
-ORDER BY created_at ASC, id ASC
-LIMIT $2::integer
+ORDER BY created_at ASC, id ASC LIMIT $2::integer
 `
 
 type MetricsListRunTelemetryWindowParams struct {
@@ -586,10 +566,35 @@ func (q *Queries) MetricsListRunTelemetryWindow(ctx context.Context, arg Metrics
 	return items, nil
 }
 
+const metricsMarkTelemetryInterrupted = `-- name: MetricsMarkTelemetryInterrupted :execrows
+UPDATE run_telemetry
+SET status = $1, duration_ms = GREATEST(duration_ms, $2),
+	run_id = COALESCE(NULLIF($3::bigint, 0), run_id)
+WHERE dispatch_id = $4 AND status IN ('running', 'stopped') AND telemetry_status = 'partial'
+`
+
+type MetricsMarkTelemetryInterruptedParams struct {
+	Status     string `json:"status"`
+	DurationMs int64  `json:"duration_ms"`
+	RunID      int64  `json:"run_id"`
+	DispatchID int64  `json:"dispatch_id"`
+}
+
+func (q *Queries) MetricsMarkTelemetryInterrupted(ctx context.Context, arg MetricsMarkTelemetryInterruptedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, metricsMarkTelemetryInterrupted,
+		arg.Status,
+		arg.DurationMs,
+		arg.RunID,
+		arg.DispatchID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const metricsPromDispatchesActive = `-- name: MetricsPromDispatchesActive :many
-SELECT
-	status,
-	COUNT(*)::bigint AS active
+SELECT status, COUNT(*)::bigint AS active
 FROM coordinator_dispatch
 WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
 GROUP BY status
@@ -749,8 +754,7 @@ func (q *Queries) MetricsPromTokensTotal(ctx context.Context) ([]MetricsPromToke
 const metricsSetDispatchSkillSHA = `-- name: MetricsSetDispatchSkillSHA :exec
 
 UPDATE coordinator_dispatch
-SET skill_sha = $2,
-	updated_at = now()
+SET skill_sha = $2, updated_at = now()
 WHERE id = $1 AND btrim($2) <> ''
 `
 
@@ -1006,9 +1010,7 @@ func (q *Queries) MetricsTelemetryByProfileWindow(ctx context.Context, since tim
 
 const metricsTopFrictionWindow = `-- name: MetricsTopFrictionWindow :many
 SELECT
-	kind,
-	code,
-	target,
+	kind, code, target,
 	COUNT(*)::bigint AS events,
 	COALESCE(SUM(CASE WHEN is_first_error THEN 1 ELSE 0 END), 0)::bigint AS first_error_events,
 	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms,
@@ -1016,8 +1018,7 @@ SELECT
 FROM harness_event
 WHERE occurred_at >= $1::timestamptz
 GROUP BY kind, code, target
-ORDER BY events DESC, first_error_events DESC, kind ASC, code ASC, target ASC
-LIMIT 5
+ORDER BY events DESC, first_error_events DESC, kind ASC, code ASC, target ASC LIMIT 5
 `
 
 type MetricsTopFrictionWindowRow struct {
@@ -1066,11 +1067,9 @@ SELECT
 	COALESCE(SUM(CASE WHEN d.status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed_dispatches
 FROM coordinator_dispatch d
 CROSS JOIN LATERAL jsonb_array_elements_text(d.paths) AS p(path)
-WHERE d.created_at >= $1::timestamptz
-	AND btrim(p.path) <> ''
+WHERE d.created_at >= $1::timestamptz AND btrim(p.path) <> ''
 GROUP BY p.path
-ORDER BY dispatches DESC, tasks DESC, p.path ASC
-LIMIT 5
+ORDER BY dispatches DESC, tasks DESC, p.path ASC LIMIT 5
 `
 
 type MetricsTopPathContentionWindowRow struct {
