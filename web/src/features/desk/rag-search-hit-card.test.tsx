@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { RAGReadResponse, RAGSearchHit, RAGSearchResponse } from "@/api/desk/rag";
 import { KnowledgeRAGSearchResults } from "@/features/desk/knowledge-rag-section";
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
-import { RAGSearchHitCard } from "@/features/desk/rag-search-hit-card";
+import { cleanRAGSnippet, RAGSearchHitCard } from "@/features/desk/rag-search-hit-card";
 import { getLocale, setLocale, type Locale } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 
@@ -64,8 +64,13 @@ describe("RAGSearchHitCard and KnowledgeRAGSearchResults", () => {
       expect(html).toContain('data-rag-open-uri="rag://pkg-vernier/huma.md"');
       expect(html).toContain('data-rag-open-title="rag://pkg-vernier/huma.md"');
       expect(html).toContain('data-rag-copy-uri="rag://pkg-vernier/huma.md"');
+      expect(html).toContain('data-knowledge-source="pkg-vernier"');
+      expect(html).toContain('data-rag-trust="untrusted"');
       expect(html).not.toContain('data-slot="vernier-uri-badge"');
-      expect(html).toContain("Открыть");
+      expect(html).toContain("pkg-vernier · Why Huma? &gt; Compatibility");
+      expect(html).toContain("font-semibold");
+      expect(html).toContain("line-clamp-2");
+      expect(html).toContain("Открыть рядом");
     });
   });
 
@@ -182,6 +187,107 @@ describe("RAGSearchHitCard and KnowledgeRAGSearchResults", () => {
     } finally {
       await act(async () => root.unmount());
       client.clear();
+      restoreGlobals();
+      window.close();
+    }
+  });
+
+  test("strips HTML and Markdown from the 2-line snippet", () => {
+    const raw =
+      '<!-- note --><div class="callout">## Intro\n\nUse <strong>**Huma**</strong> with [Go](https://go.dev) and `huma.NewRouter`.</div>';
+    expect(cleanRAGSnippet(raw)).toBe("Intro Use Huma with Go and huma.NewRouter.");
+
+    const html = renderToStaticMarkup(
+      <RAGSearchHitCard
+        hit={{ ...sampleHit, snippet: raw }}
+        copiedUri={null}
+        preview={null}
+        loadingUri={null}
+        onCopyUri={() => {}}
+        onToggleRead={() => {}}
+        onOpenDoc={() => {}}
+      />,
+    );
+    expect(html).toContain("line-clamp-2");
+    expect(html).toContain("Intro Use Huma with Go and huma.NewRouter.");
+    expect(html).not.toContain("callout");
+    expect(html).not.toContain("**Huma**");
+
+    const emptySnippetHtml = renderToStaticMarkup(
+      <RAGSearchHitCard
+        hit={{ ...sampleHit, snippet: "<!-- only comment --><br/>" }}
+        copiedUri={null}
+        preview={null}
+        loadingUri={null}
+        onCopyUri={() => {}}
+        onToggleRead={() => {}}
+      />,
+    );
+    expect(emptySnippetHtml).not.toContain("line-clamp-2");
+  });
+
+  test("renders eyebrow with source_key fallback when section_path is empty", () => {
+    const html = renderToStaticMarkup(
+      <RAGSearchHitCard
+        hit={{ ...sampleHit, section_path: "   " }}
+        copiedUri={null}
+        preview={null}
+        loadingUri={null}
+        onCopyUri={() => {}}
+        onToggleRead={() => {}}
+      />,
+    );
+    expect(html).toContain(">pkg-vernier<");
+    expect(html).not.toContain("pkg-vernier ·");
+  });
+
+  test("opens document when clicking the card body without triggering secondary actions", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost" });
+    const { window } = dom;
+    const opened: string[] = [];
+    const copied: string[] = [];
+    const toggled: string[] = [];
+    const restoreGlobals = overrideGlobals({
+      window,
+      document: window.document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      getComputedStyle: window.getComputedStyle,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const container = window.document.querySelector("#root")!;
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <RAGSearchHitCard
+            hit={sampleHit}
+            copiedUri={null}
+            preview={null}
+            loadingUri={null}
+            onCopyUri={(uri) => copied.push(uri)}
+            onToggleRead={(uri) => toggled.push(uri)}
+            onOpenDoc={(uri) => opened.push(uri)}
+          />,
+        ),
+      );
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>("[data-rag-open-uri]")!.click();
+      });
+      expect(opened).toEqual([sampleHit.uri]);
+      expect(copied).toEqual([]);
+      expect(toggled).toEqual([]);
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>("[data-rag-copy-uri]")!.click();
+        container.querySelector<HTMLButtonElement>("[data-rag-read-uri]")!.click();
+      });
+      expect(opened).toEqual([sampleHit.uri]);
+      expect(copied).toEqual([sampleHit.uri]);
+      expect(toggled).toEqual([sampleHit.uri]);
+    } finally {
+      await act(async () => root.unmount());
       restoreGlobals();
       window.close();
     }
