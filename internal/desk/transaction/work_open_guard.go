@@ -37,7 +37,17 @@ func (w Work) decideOpenWork(taskID string, requestID int64, verdict, comment st
 	if err := ensureTaskOpenForWork(w.Context, w.Tx, taskID); err != nil {
 		return err
 	}
-	return w.decide(requestID, verdict, comment)
+	return w.decideWithOrigin(requestID, verdict, comment)
+}
+
+func (w Work) ensureCriticalTaskOpen(letterID int64) error {
+	var taskID string
+	if err := w.Tx.QueryRow(w.Context,
+		"SELECT task_id::text FROM critical_request WHERE letter_id = $1", letterID,
+	).Scan(&taskID); err != nil {
+		return err
+	}
+	return ensureTaskOpenForWork(w.Context, w.Tx, taskID)
 }
 
 func (w Work) countEligibleOpenParts(taskID string, requestIDs []int64) (int64, error) {
