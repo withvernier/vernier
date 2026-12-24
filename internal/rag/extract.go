@@ -162,7 +162,7 @@ func Extract(ctx context.Context, relPath string, data []byte, opts ExtractOptio
 	case ".csv":
 		return extractCSV(stem, string(data)), nil
 	case ".html", ".htm":
-		return extractHTML(stem, string(data)), nil
+		return extractHTML(stem, string(data))
 	case ".txt":
 		return finalizeDoc(stem, "# "+stem+"\n\n"+normalizeText(string(data))), nil
 	case ".xlsx":

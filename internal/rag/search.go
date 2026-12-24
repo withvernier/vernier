@@ -3,7 +3,6 @@ package rag
 import (
 	"context"
 	"sort"
-	"sync"
 )
 
 const (
@@ -108,90 +107,12 @@ type SearchHit struct {
 	VectorRank   int     `json:"vector_rank,omitempty"`
 }
 
-// MemoryVectorIndex is a thread-safe brute-force cosine index over normalized float32 vectors.
-type MemoryVectorIndex struct {
-	mu      sync.RWMutex
-	records map[string]VectorRecord
-}
+// MemoryVectorIndex is the in-memory HNSW vector index used by dense search.
+type MemoryVectorIndex = HNSWVectorIndex
 
 // NewMemoryVectorIndex constructs an empty MemoryVectorIndex.
 func NewMemoryVectorIndex() *MemoryVectorIndex {
-	return &MemoryVectorIndex{
-		records: make(map[string]VectorRecord),
-	}
-}
-
-// Upsert inserts or replaces vector records, storing L2-normalized vector copies.
-func (idx *MemoryVectorIndex) Upsert(records ...VectorRecord) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	for _, rec := range records {
-		if rec.ChunkID == "" || len(rec.Vector) == 0 {
-			continue
-		}
-		vecCopy := make([]float32, len(rec.Vector))
-		copy(vecCopy, rec.Vector)
-		Normalize(vecCopy)
-		rec.Vector = vecCopy
-		idx.records[rec.ChunkID] = rec
-	}
-}
-
-// DeleteByDoc removes all chunks belonging to docURI.
-func (idx *MemoryVectorIndex) DeleteByDoc(docURI string) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	for id, rec := range idx.records {
-		if rec.DocURI == docURI {
-			delete(idx.records, id)
-		}
-	}
-}
-
-// Len returns the number of indexed vector records.
-func (idx *MemoryVectorIndex) Len() int {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-	return len(idx.records)
-}
-
-// Search scores all matching records by cosine similarity and returns the topK hits.
-func (idx *MemoryVectorIndex) Search(queryVec []float32, filter SearchFilter, topK int) []SearchHit {
-	if len(queryVec) == 0 || topK <= 0 {
-		return nil
-	}
-	q := make([]float32, len(queryVec))
-	copy(q, queryVec)
-	Normalize(q)
-
-	idx.mu.RLock()
-	hits := make([]SearchHit, 0, len(idx.records))
-	for _, rec := range idx.records {
-		if len(rec.Vector) != len(q) || !filter.matches(rec.SourceKey, rec.Authority) {
-			continue
-		}
-		sim := float64(DotProduct(q, rec.Vector))
-		hits = append(hits, SearchHit{
-			ChunkID:     rec.ChunkID,
-			DocURI:      rec.DocURI,
-			SourceKey:   rec.SourceKey,
-			Authority:   rec.Authority,
-			SectionPath: rec.SectionPath,
-			Content:     rec.Content,
-			Score:       sim,
-			VectorScore: sim,
-		})
-	}
-	idx.mu.RUnlock()
-
-	sortHitsDeterministic(hits)
-	if len(hits) > topK {
-		hits = hits[:topK]
-	}
-	for i := range hits {
-		hits[i].VectorRank = i + 1
-	}
-	return hits
+	return NewHNSWVectorIndex()
 }
 
 // RRFOptions configures Reciprocal Rank Fusion.

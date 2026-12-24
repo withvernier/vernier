@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	stdhtml "html"
+	"io"
+	"net/url"
 	"regexp"
 	"strings"
 
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
 	"github.com/dslipak/pdf"
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
-var (
-	reSQLNameAnnotation = regexp.MustCompile(`(?i)^--\s*name:\s*(\S+)`)
-	reMultiBlank        = regexp.MustCompile(`\n{3,}`)
-)
+var reSQLNameAnnotation = regexp.MustCompile(`(?i)^--\s*name:\s*(\S+)`)
+var reTableDelimiter = regexp.MustCompile(`(?m)^\|(?:[-:]+\|)+$`)
 
 func extractSQL(stem, raw string) *ExtractedDoc {
 	lines := strings.Split(normalizeText(raw), "\n")
@@ -235,140 +241,139 @@ func isSQLIdentStop(b byte) bool {
 	return b == ' ' || b == '\t' || b == '(' || b == ';' || b == ',' || b == '.'
 }
 
-func extractHTML(stem, raw string) *ExtractedDoc {
-	s := htmlToMarkdown(normalizeText(raw))
-	lines := strings.Split(s, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
+func extractHTML(stem, raw string) (*ExtractedDoc, error) {
+	doc, err := parseRAGHTML(normalizeText(raw))
+	if err != nil {
+		return nil, err
 	}
-	md := strings.TrimSpace(reMultiBlank.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+	md, err := renderRAGHTML(localHTMLConverter, doc, nil)
+	if err != nil {
+		return nil, err
+	}
 	if !strings.HasPrefix(md, "#") {
 		md = "# " + stem + "\n\n" + md
 	}
-	return extractMarkdown(stem, md)
+	return extractMarkdown(stem, md), nil
 }
 
-type htmlBuilder struct {
-	body         strings.Builder
-	heading      strings.Builder
-	inHeading    bool
-	headingLevel int
-}
+var (
+	localHTMLConverter = newRAGHTMLConverter(false)
+	webHTMLConverter   = newRAGHTMLConverter(true)
+)
 
-func (b *htmlBuilder) writeRaw(text string) {
-	if b.inHeading {
-		b.heading.WriteString(text)
+func newRAGHTMLConverter(web bool) *converter.Converter {
+	plugins := []converter.Plugin{
+		base.NewBasePlugin(),
+		commonmark.NewCommonmarkPlugin(commonmark.WithLinkEmptyHrefBehavior(commonmark.LinkBehaviorSkip)),
+	}
+	if web {
+		plugins = append(plugins, table.NewTablePlugin(table.WithCellPaddingBehavior(table.CellPaddingBehaviorMinimal)))
+	}
+	cv := converter.NewConverter(converter.WithPlugins(plugins...))
+	cv.Register.TagType("template", converter.TagTypeRemove, converter.PriorityEarly)
+	// Keep words contiguous when an HTML tag emphasizes part of a word.
+	for _, tag := range []string{"b", "strong", "em", "i"} {
+		cv.Register.RendererFor(tag, converter.TagTypeInline, base.RenderAsPlaintextWrapper, converter.PriorityEarly)
+	}
+	if web {
+		cv.Register.PostRenderer(spaceTableDelimiters, converter.PriorityStandard+30)
 	} else {
-		b.body.WriteString(text)
-	}
-}
-
-func (b *htmlBuilder) writeBreak() {
-	if b.inHeading {
-		b.heading.WriteByte(' ')
-	} else {
-		b.body.WriteByte('\n')
-	}
-}
-
-func (b *htmlBuilder) writeCellSep() {
-	if b.inHeading {
-		b.heading.WriteByte(' ')
-		return
-	}
-	cur := b.body.String()
-	if len(cur) == 0 {
-		return
-	}
-	if last := cur[len(cur)-1]; last != ' ' && last != '\n' && last != '\t' {
-		b.body.WriteByte(' ')
-	}
-}
-
-func (b *htmlBuilder) flushHeading() {
-	if !b.inHeading {
-		return
-	}
-	if inner := collapseSpaces(b.heading.String()); inner != "" {
-		b.body.WriteString("\n\n" + strings.Repeat("#", b.headingLevel) + " " + inner + "\n\n")
-	} else {
-		b.body.WriteByte('\n')
-	}
-	b.heading.Reset()
-	b.inHeading = false
-	b.headingLevel = 0
-}
-
-func (b *htmlBuilder) handleTag(name string, isEnd bool) {
-	if lvl := htmlHeadingLevel(name); lvl > 0 {
-		b.flushHeading()
-		if !isEnd {
-			b.inHeading = true
-			b.headingLevel = lvl
+		// Local extraction exposes decoded text, including literal angle brackets.
+		cv.Register.TextTransformer(func(_ converter.Context, text string) string {
+			return strings.ReplaceAll(text, "&", "&amp;")
+		}, converter.PriorityEarly)
+		cv.Register.TextTransformer(func(_ converter.Context, text string) string {
+			return stdhtml.UnescapeString(text)
+		}, converter.PriorityLate)
+		// Local extraction has historically retained table cells as searchable text.
+		for _, tag := range []string{"th", "td"} {
+			cv.Register.RendererFor(tag, converter.TagTypeInline, renderLocalHTMLCell, converter.PriorityEarly)
 		}
-		return
+		cv.Register.TagType("tr", converter.TagTypeBlock, converter.PriorityEarly)
 	}
-	if isHTMLBlockTag(name) {
-		b.writeBreak()
-		return
+	return cv
+}
+
+func spaceTableDelimiters(_ converter.Context, md []byte) []byte {
+	// This runs before the CommonMark plugin expands fenced code line breaks.
+	return reTableDelimiter.ReplaceAllFunc(md, func(line []byte) []byte {
+		cells := bytes.Trim(line, "|")
+		return []byte("| " + strings.ReplaceAll(string(cells), "|", " | ") + " |")
+	})
+}
+
+func renderLocalHTMLCell(ctx converter.Context, w converter.Writer, node *html.Node) converter.RenderStatus {
+	if node.PrevSibling != nil {
+		w.WriteByte(' ')
 	}
-	if isEnd && (name == "td" || name == "th") {
-		b.writeCellSep()
+	ctx.RenderChildNodes(ctx, w, node)
+	return converter.RenderSuccess
+}
+
+func renderRAGHTML(cv *converter.Converter, node *html.Node, baseURL *url.URL) (string, error) {
+	for n := range node.Descendants() {
+		if n.DataAtom == atom.A || n.DataAtom == atom.Img {
+			resolveHTMLURLs(n, baseURL)
+		}
+	}
+	md, err := cv.ConvertNode(node)
+	if err != nil {
+		return "", fmt.Errorf("rag: convert HTML to Markdown: %w", err)
+	}
+	return strings.TrimSpace(string(md)), nil
+}
+
+func resolveHTMLURLs(node *html.Node, baseURL *url.URL) {
+	for i := range node.Attr {
+		attr := &node.Attr[i]
+		if attr.Key != "href" && attr.Key != "src" {
+			continue
+		}
+		raw := strings.TrimSpace(attr.Val)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "" && u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "mailto" {
+			attr.Val = ""
+		} else if baseURL != nil {
+			attr.Val = baseURL.ResolveReference(u).String()
+		}
 	}
 }
 
-func htmlToMarkdown(s string) string {
-	var b htmlBuilder
-	tokenizer := html.NewTokenizer(strings.NewReader(s))
-	tokenizer.AllowCDATA(true)
-	dropText := false
-	for {
-		switch token := tokenizer.Next(); token {
-		case html.ErrorToken:
-			b.flushHeading()
-			return b.body.String()
-		case html.TextToken:
-			if !dropText {
-				if raw, ok := bytes.CutPrefix(tokenizer.Raw(), []byte("<![CDATA[")); ok {
-					b.writeRaw(string(bytes.TrimSuffix(raw, []byte("]]>"))))
-				} else {
-					b.writeRaw(string(tokenizer.Text()))
+// Preserve the local extractor's handling of self-closing raw-text tags and
+// literal CDATA. x/net/html decodes character references in CDATA text tokens.
+func parseRAGHTML(raw string) (*html.Node, error) {
+	if strings.Contains(raw, "/>") || strings.Contains(raw, "<![CDATA[") {
+		var fixed strings.Builder
+		tokens := html.NewTokenizer(strings.NewReader(raw))
+		tokens.AllowCDATA(true)
+		for {
+			token := tokens.Next()
+			chunk := tokens.Raw()
+			if token == html.TextToken && bytes.HasPrefix(chunk, []byte("<![CDATA[")) {
+				chunk = bytes.ReplaceAll(chunk, []byte("&"), []byte("&amp;"))
+			}
+			fixed.Write(chunk)
+			if token == html.ErrorToken {
+				if err := tokens.Err(); err != io.EOF {
+					return nil, err
+				}
+				break
+			}
+			if token == html.SelfClosingTagToken {
+				name, _ := tokens.TagName()
+				switch tag := string(name); tag {
+				case "script", "style", "noscript":
+					tokens.NextIsNotRawText()
+					fixed.WriteString("</" + tag + ">")
 				}
 			}
-		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
-			tag, _ := tokenizer.TagName()
-			name := string(tag)
-			if token == html.SelfClosingTagToken {
-				tokenizer.NextIsNotRawText()
-			}
-			if isHTMLRawDropTag(name) {
-				dropText = token == html.StartTagToken
-				continue
-			}
-			b.handleTag(name, token == html.EndTagToken)
 		}
+		raw = fixed.String()
 	}
-}
-
-func htmlHeadingLevel(name string) int {
-	if len(name) == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6' {
-		return int(name[1] - '0')
-	}
-	return 0
-}
-
-func isHTMLRawDropTag(name string) bool {
-	return name == "script" || name == "style" || name == "noscript"
-}
-
-func isHTMLBlockTag(name string) bool {
-	switch name {
-	case "p", "div", "section", "article", "br", "hr", "tr", "li", "ul", "ol",
-		"header", "footer", "main", "nav", "aside", "blockquote", "pre", "table", "dt", "dd":
-		return true
-	default:
-		return false
-	}
+	return html.Parse(strings.NewReader(raw))
 }
 
 func collapseSpaces(s string) string {
