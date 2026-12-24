@@ -12,7 +12,6 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/pgops"
-	"vernier/internal/desk/riskpath"
 )
 
 const (
@@ -132,7 +131,7 @@ func (c *Engine) reconcileAttention(ctx context.Context) error {
 		}
 		// If routing fails, its transaction rolls back and the group becomes
 		// eligible again when the lease expires. Other tasks can still progress.
-		err = c.escalateAttention(ctx, project.ProjectID, claim)
+		err = c.routeAttention(ctx, project.ProjectID, claim)
 		pgops.LogNonFatalErr("attention.route", err, pgx.ErrNoRows, context.Canceled)
 	}
 	return nil
@@ -170,41 +169,6 @@ func (c *Engine) claimAttention(ctx context.Context, projectID string) (claim at
 const attentionPublicSource = `
 	NOT l.private AND mp.confidentiality = 'public'
 	AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'`
-
-func (c *Engine) escalateAttention(ctx context.Context, projectID string, claim attentionClaim) error {
-	prefix := effectiveTaskPrefix(c.app)
-	var card dbgen.CoordinatorActionCard
-	var rev int64
-	err := pgx.BeginFunc(ctx, c.app.DB, func(tx pgx.Tx) error {
-		var number int64
-		var taskRev int64
-		// The fallback is decided from the current task snapshot. Hold it
-		// stable through the effect without running a model or changing it.
-		err := tx.QueryRow(ctx, `
-SELECT i.number, i.task_rev FROM item i JOIN task t ON t.id = i.task_id
-WHERE t.id = $1 FOR NO KEY UPDATE OF t, i SKIP LOCKED`, claim.taskID).Scan(&number, &taskRev)
-		if err != nil {
-			return err
-		}
-		if err := advanceAttentionClaim(ctx, tx, projectID, claim, "claimed", "routing", nil); err != nil {
-			return err
-		}
-		q := dbgen.New(tx)
-		rev, err = q.GetDeskRev(ctx)
-		if err != nil {
-			return err
-		}
-		card, err = createAttentionEscalation(ctx, tx, c.app.Project, projectID, claim, riskpath.FormatTaskKey(prefix, number), taskRev, rev)
-		if err != nil {
-			return err
-		}
-		return advanceAttentionClaim(ctx, tx, projectID, claim, "routing", "escalated", &card.ID)
-	})
-	if err == nil {
-		c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID, Private: true})
-	}
-	return err
-}
 
 func advanceAttentionClaim(ctx context.Context, tx pgx.Tx, projectID string, claim attentionClaim, from, to string, cardID *int64) error {
 	q := dbgen.New(tx)
@@ -252,20 +216,9 @@ ORDER BY a.created_at, a.id FOR SHARE OF l, mp`, projectID, claim.ids)
 		return dbgen.CoordinatorActionCard{}, err
 	}
 
-	// Coordinator cards require a turn. A closed service session and a
-	// cancelled turn keep this fallback out of Chief resume and quiet guard.
 	effectKey := fmt.Sprintf("task_attention:%s:%d", projectID, minAttentionID(claim.ids))
 	digest := fmt.Sprintf("%s:%d", effectKey, taskRev)
-	var turnID int64
-	err = tx.QueryRow(ctx, `
-WITH session AS (
-	INSERT INTO coordinator_session (project_key, profile_id, status)
-	VALUES ($1, 'task_attention', 'closed')
-	RETURNING id
-)
-INSERT INTO coordinator_turn (session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, status, ended_at)
-SELECT id, $2, '["task_attention"]', $3, $4, 'cancelled', clock_timestamp() FROM session
-RETURNING id`, projectKey, effectKey, rev, digest).Scan(&turnID)
+	turnID, err := insertAttentionServiceTurn(ctx, tx, projectKey, effectKey, digest, rev)
 	if err != nil {
 		return dbgen.CoordinatorActionCard{}, err
 	}
@@ -277,6 +230,22 @@ RETURNING id`, projectKey, effectKey, rev, digest).Scan(&turnID)
 		Summary:   "Automatic thread routing is unavailable. Review the thread and decide how to respond or follow up.",
 		Rationale: rationale, ProposedAction: json.RawMessage("{}"),
 	})
+}
+
+// Coordinator cards require a turn. A closed service session and a
+// cancelled turn keep this fallback out of Chief resume and quiet guard.
+func insertAttentionServiceTurn(ctx context.Context, tx pgx.Tx, projectKey, effectKey, digest string, rev int64) (int64, error) {
+	var turnID int64
+	err := tx.QueryRow(ctx, `
+WITH session AS (
+	INSERT INTO coordinator_session (project_key, profile_id, status)
+	VALUES ($1, 'task_attention', 'closed')
+	RETURNING id
+)
+INSERT INTO coordinator_turn (session_id, trigger_batch_id, trigger_kinds, trigger_rev, input_digest, status, ended_at)
+SELECT id, $2, '["task_attention"]', $3, $4, 'cancelled', clock_timestamp() FROM session
+RETURNING id`, projectKey, effectKey, rev, digest).Scan(&turnID)
+	return turnID, err
 }
 
 func minAttentionID(ids []int64) int64 {
