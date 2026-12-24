@@ -3,6 +3,7 @@ package reports
 import (
 	"context"
 	"fmt"
+	"math"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -10,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/projection"
 	"vernier/internal/desk/riskpath"
 )
 
@@ -285,18 +288,19 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 		return resp, nil
 	}
 
-	q := dbgen.New(db)
-	runs, stoppedRuns, err := collectActivityRuns(ctx, q, from, to, taskPrefix)
+	// Review steps and their display metadata must come from the same snapshot.
+	err = pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		runs, stoppedRuns, err := collectActivityRuns(ctx, dbgen.New(tx), from, to, taskPrefix)
+		if err != nil {
+			return err
+		}
+		resp.Runs = runs
+		resp.Friction, err = collectActivityFriction(ctx, tx, from, to, stoppedRuns, taskPrefix)
+		return err
+	})
 	if err != nil {
 		return ActivityTimelineResponse{}, err
 	}
-	resp.Runs = runs
-
-	friction, err := collectActivityFriction(ctx, q, from, to, stoppedRuns, taskPrefix)
-	if err != nil {
-		return ActivityTimelineResponse{}, err
-	}
-	resp.Friction = friction
 	return resp, nil
 }
 
@@ -405,7 +409,8 @@ func collectActivityRuns(ctx context.Context, q *dbgen.Queries, from, to time.Ti
 	return runs, stoppedRuns, nil
 }
 
-func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to time.Time, stoppedRuns []stoppedRunRecord, taskPrefix string) (ActivityTimelineFriction, error) {
+func collectActivityFriction(ctx context.Context, tx pgx.Tx, from, to time.Time, stoppedRuns []stoppedRunRecord, taskPrefix string) (ActivityTimelineFriction, error) {
+	q := dbgen.New(tx)
 	friction := ActivityTimelineFriction{Items: []ActivityFrictionItem{}}
 
 	returns, err := q.ActivityListReturnedDecisions(ctx, dbgen.ActivityListReturnedDecisionsParams{
@@ -488,24 +493,12 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 		})
 	}
 
-	pending, err := q.ActivityListPendingReviews(ctx)
+	pending, err := collectActivityPendingReviews(ctx, tx, taskPrefix)
 	if err != nil {
 		return friction, err
 	}
-	pendingCount, err := q.ActivityCountPendingReviews(ctx)
-	if err != nil {
-		return friction, err
-	}
-	friction.PendingReviews = int(pendingCount)
-	for _, p := range pending {
-		friction.Items = append(friction.Items, ActivityFrictionItem{
-			Kind:    "pending_review",
-			Task:    FormatActivityTaskKey(taskPrefix, p.TaskNumber),
-			Part:    p.Part,
-			Summary: "pending_review",
-			TS:      p.RequestedAt.Unix(),
-		})
-	}
+	friction.PendingReviews = len(pending)
+	friction.Items = append(friction.Items, pending...)
 
 	friction.TotalEvents = friction.Returns + friction.FailedRuns + friction.TestGuardFails + friction.Waivers + friction.PendingReviews
 	slices.SortFunc(friction.Items, func(a, b ActivityFrictionItem) int {
@@ -521,6 +514,57 @@ func collectActivityFriction(ctx context.Context, q *dbgen.Queries, from, to tim
 		friction.Items = friction.Items[:maxFrictionItems]
 	}
 	return friction, nil
+}
+
+func collectActivityPendingReviews(ctx context.Context, tx pgx.Tx, taskPrefix string) ([]ActivityFrictionItem, error) {
+	// Count review steps across the full active projection before capping the timeline.
+	page, err := projection.LoadTaskActionability(ctx, tx, projection.ActionabilityListOptions{Limit: math.MaxInt})
+	if err != nil {
+		return nil, err
+	}
+	var taskIDs, parts []string
+	addReview := func(taskID, part string, action projection.ActionabilityAction) {
+		if action == projection.ActionReviewPlan || action == projection.ActionReviewResult {
+			taskIDs = append(taskIDs, taskID)
+			parts = append(parts, part)
+		}
+	}
+	for _, task := range page.Tasks {
+		addReview(task.TaskID, task.PrimaryPart, task.PrimaryAction)
+		for _, part := range task.SecondaryParts {
+			addReview(task.TaskID, part.Part, part.PrimaryAction)
+		}
+	}
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+
+	// Resolve the display fields for the exact task and part pairs selected above.
+	rows, err := tx.Query(ctx, `
+		SELECT i.number, step.part, request.requested_at
+		FROM unnest($1::text[], $2::text[]) AS step(task_id, part)
+		JOIN item i ON i.task_id = step.task_id::uuid
+		JOIN current_plan plan ON plan.task_id = i.task_id
+		LEFT JOIN current_part part ON part.task_id = i.task_id AND part.plan_rev = plan.plan_rev AND part.part = step.part
+		JOIN review_request request ON request.id = CASE WHEN step.part = '' THEN plan.request_id ELSE part.request_id END
+		ORDER BY request.requested_at DESC, request.id DESC
+	`, taskIDs, parts)
+	if err != nil {
+		return nil, fmt.Errorf("query activity review metadata: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ActivityFrictionItem, error) {
+		var number int32
+		var part string
+		var requestedAt time.Time
+		err := row.Scan(&number, &part, &requestedAt)
+		return ActivityFrictionItem{
+			Kind:    "pending_review",
+			Task:    FormatActivityTaskKey(taskPrefix, number),
+			Part:    part,
+			Summary: "pending_review",
+			TS:      requestedAt.Unix(),
+		}, err
+	})
 }
 
 // FormatActivityTaskKey formats a positive task number using the normalized project prefix.
