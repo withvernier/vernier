@@ -26,6 +26,8 @@ type MCP[SearchResult any] struct {
 	Repo      deskkit.RepoProvider[gitcheck.Repository]
 	ListTasks func(context.Context, string) ([]MCPTaskSummary, error)
 	Search    func(context.Context, string) SearchResult
+	// ExternalStore serves audience-scoped published results for external consumers.
+	ExternalStore MCPExternalReader
 	// Propose queues an untrusted letter and returns its stored title.
 	// A nil callback indicates unavailable storage.
 	Propose func(context.Context, string, string, []security.AuditFinding) (id int64, title string, err error)
@@ -217,7 +219,11 @@ func (a MCP[SearchResult]) newMCPServer() *mcp.Server {
 
 func (a MCP[SearchResult]) Handler() http.Handler {
 	srv := a.newMCPServer()
-	sdkHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+	external := newMCPExternalServer(a.ExternalStore)
+	sdkHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		if isMCPExternalConsumer(r.Context()) {
+			return external
+		}
 		return srv
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
@@ -236,6 +242,9 @@ func (a MCP[SearchResult]) Handler() http.Handler {
 			return
 		case http.MethodPost:
 			req := normalizeMCPPostRequest(r)
+			if isMCPExternalConsumer(req.Context()) && !authorizeMCPExternalPost(w, req) {
+				return
+			}
 			sdkHandler.ServeHTTP(w, req)
 			return
 		default:
