@@ -117,6 +117,7 @@ type CLI struct {
 	Doctor      DoctorCmd      `cmd:"" help:"Read-only диагностика окружения и vrn-desk."`
 	Worktree    WorktreeCmd    `cmd:"" help:"Read-only аудит Git worktree (без очистки)."`
 	Spec        SpecCmd        `cmd:"" help:"Работа со спецификациями OpenSpec и локальная навигация vernier:// (поддерживается псевдоним viking://)."`
+	URI         deskcmd.URICmd `cmd:"" name:"uri" help:"Разобрать, собрать, проверить или нормализовать URI ресурса Vernier."`
 	ADR         ADRCmd         `cmd:"" name:"adr" help:"Работа с архитектурными решениями ADR."`
 	Arch        ArchCmd        `cmd:"" help:"Трассировка и проверка архитектуры."`
 	Code        CodeCmd        `cmd:"" help:"Полиглотный AST-анализ кодовой базы (map, outline, refs, http, impact)."`
