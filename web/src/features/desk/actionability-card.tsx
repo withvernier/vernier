@@ -1,3 +1,4 @@
+import type { TaskActionability } from "@/api/desk/actionability";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/i18n";
 import { useId } from "react";
@@ -13,6 +14,31 @@ const COPY = {
     noExplanation: "The server did not provide an explanation.",
     human: "Direct human participation",
     delegated: "Delegated automation",
+    accepted: "Accepted",
+    merged: "Merge verified",
+    deployed: "Deployment confirmed",
+    yes: "Yes",
+    no: "No",
+    waiting: "Waiting for the next step",
+    reasons: {
+      plan_due: "A plan is needed.",
+      plan_returned: "The plan was returned for changes.",
+      plan_review_due: "The plan is awaiting review.",
+      result_review_due: "The result is awaiting review.",
+      critical_review_due: "A critical decision is awaiting review.",
+      critical_returned: "The critical request was returned.",
+      critical_renewal_due: "The critical request needs renewal.",
+      checks_due: "Required checks are pending.",
+      merge_due: "The work is ready to merge.",
+      task_not_ready_to_merge: "The merge is blocked by remaining work.",
+      dependency_due: "A dependency is pending.",
+      active_run: "The run is active.",
+      part_ready: "The part is ready to start.",
+      part_rework_due: "The part needs rework.",
+      evidence_complete: "The required evidence is complete.",
+      cancelled: "The task was cancelled.",
+      superseded: "The task was superseded.",
+    },
   },
   ru: {
     details: "Подробности",
@@ -20,6 +46,31 @@ const COPY = {
     noExplanation: "Сервер не предоставил объяснение.",
     human: "Прямое участие человека",
     delegated: "Делегированная автоматизация",
+    accepted: "Принято",
+    merged: "Слияние подтверждено",
+    deployed: "Развёртывание подтверждено",
+    yes: "Да",
+    no: "Нет",
+    waiting: "Ожидается следующий шаг",
+    reasons: {
+      plan_due: "Нужно подготовить план.",
+      plan_returned: "План возвращён на доработку.",
+      plan_review_due: "План ожидает ревью.",
+      result_review_due: "Результат ожидает ревью.",
+      critical_review_due: "Критическое решение ожидает ревью.",
+      critical_returned: "Критический запрос возвращён.",
+      critical_renewal_due: "Критический запрос нужно обновить.",
+      checks_due: "Ожидаются обязательные проверки.",
+      merge_due: "Работа готова к слиянию.",
+      task_not_ready_to_merge: "Для слияния нужно завершить оставшуюся работу.",
+      dependency_due: "Ожидается выполнение зависимости.",
+      active_run: "Запуск активен.",
+      part_ready: "Можно начать работу над частью.",
+      part_rework_due: "Часть нужно доработать.",
+      evidence_complete: "Нужные доказательства собраны.",
+      cancelled: "Задача отменена.",
+      superseded: "Задача замещена.",
+    },
   },
 };
 
@@ -87,41 +138,115 @@ function ActionabilityDetails({
   );
 }
 
+function formatReason(reason: TaskActionability["reason"], copy: CardCopy) {
+  const code = typeof reason === "string" ? reason : reason.code;
+  return Object.hasOwn(copy.reasons, code)
+    ? copy.reasons[code as keyof CardCopy["reasons"]]
+    : copy.waiting;
+}
+
+function ActionabilityFacts({
+  step,
+  copy,
+}: {
+  step: Pick<
+    TaskActionability,
+    "completion" | "decision_origin" | "owner" | "reason"
+  >;
+  copy: CardCopy;
+}) {
+  const { completion, decision_origin, owner, reason } = step;
+  return (
+    <div className="space-y-1">
+      <p>
+        {formatReason(reason, copy)} {owner?.id && <span>· {owner.id}</span>}
+      </p>
+      {decision_origin && (
+        <p>
+          {decision_origin === "human_direct" ? copy.human : copy.delegated}
+        </p>
+      )}
+      {completion && (
+        <dl className="flex flex-wrap gap-x-4">
+          {(
+            [
+              [copy.accepted, completion.accepted],
+              [copy.merged, completion.merge_verified],
+              [copy.deployed, completion.deployment_confirmed],
+            ] as const
+          ).map(([label, confirmed]) => (
+            <div key={label}>
+              <dt className="font-medium">{label}</dt>
+              <dd>{confirmed ? copy.yes : copy.no}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
 function ActionabilityInspector({
   projection,
+  liveProjection,
   copy,
 }: {
   projection: ActionabilityTask["projection"];
+  liveProjection?: TaskActionability;
   copy: CardCopy;
 }) {
+  const diagnostic = liveProjection ?? projection;
   return (
     <details className={disclosureClass}>
       <summary className={summaryClass}>{copy.inspector}</summary>
       <p className="mt-2 whitespace-pre-wrap wrap-anywhere">
-        {projection?.explanation?.trim()
-          ? projection.explanation
-          : copy.noExplanation}
+        {diagnostic?.explanation?.trim() ||
+          (liveProjection
+            ? formatReason(liveProjection.reason, copy)
+            : copy.noExplanation)}
       </p>
-      {projection && (
+      {diagnostic && (
         <pre className="mt-2 max-h-60 overflow-auto rounded-lg bg-surface-subtle p-2 text-foreground-secondary">
-          <code>{JSON.stringify(projection, null, 2)}</code>
+          <code>{JSON.stringify(diagnostic, null, 2)}</code>
         </pre>
       )}
     </details>
   );
 }
 
+type CardAction = {
+  label: string;
+  part?: string;
+  disabled?: boolean;
+  onClick: () => void;
+};
+
 export function ActionabilityCard({
   task,
   onAction,
+  liveProjection,
+  primaryAction,
 }: {
   task: ActionabilityTask;
-  onAction: OnActionabilityAction;
+  onAction?: OnActionabilityAction;
+  liveProjection?: TaskActionability;
+  primaryAction?: CardAction;
 }) {
   const headingId = useId();
   const [locale] = useLocale();
-  const copy = locale === "ru" ? COPY.ru : COPY.en;
-  const action = task.primaryAction;
+  const copy = COPY[locale as keyof typeof COPY] ?? COPY.en;
+  const legacyAction = task.primaryAction;
+  const action =
+    primaryAction ??
+    (legacyAction && onAction
+      ? {
+          label: legacyAction.label,
+          part: legacyAction.part_key ?? undefined,
+          disabled: false,
+          onClick: () => onAction(task.id, legacyAction),
+        }
+      : null);
+  const part = action?.part ?? liveProjection?.primary_part;
 
   return (
     <article
@@ -132,7 +257,12 @@ export function ActionabilityCard({
         <div className="min-w-0">
           <div className="font-mono text-xs text-muted-foreground">
             {task.code}
-            {action?.part_key && ` · ${action.part_key}`}
+            {part && (
+              <>
+                {task.code && " · "}
+                {part}
+              </>
+            )}
           </div>
           <h3
             id={headingId}
@@ -146,14 +276,38 @@ export function ActionabilityCard({
             variant="primary"
             size="sm"
             className="h-auto min-h-8 max-w-full py-1 whitespace-normal wrap-anywhere"
-            onClick={() => onAction(task.id, action)}
+            disabled={action.disabled}
+            onClick={action.onClick}
           >
             {action.label}
           </Button>
         )}
       </header>
-      <ActionabilityDetails task={task} copy={copy} />
-      <ActionabilityInspector projection={task.projection} copy={copy} />
+      {liveProjection ? (
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <ActionabilityFacts step={liveProjection} copy={copy} />
+          {!!liveProjection.secondary_parts?.length && (
+            <details className={disclosureClass}>
+              <summary className={summaryClass}>{copy.details}</summary>
+              <ul className="mt-2 space-y-2">
+                {liveProjection.secondary_parts.map((step) => (
+                  <li key={step.part}>
+                    <span className="font-mono font-medium">{step.part}</span>
+                    <ActionabilityFacts step={step} copy={copy} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      ) : (
+        <ActionabilityDetails task={task} copy={copy} />
+      )}
+      <ActionabilityInspector
+        projection={task.projection}
+        liveProjection={liveProjection}
+        copy={copy}
+      />
     </article>
   );
 }
