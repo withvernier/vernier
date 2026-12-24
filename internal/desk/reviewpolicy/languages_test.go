@@ -18,6 +18,7 @@ func TestParsePolicyLanguages(t *testing.T) {
 		{"empty section", "languages: {}\n", LanguagesConfig{Enforce: "off"}},
 		{"document only", "languages:\n  document: de-DE\n", LanguagesConfig{Document: "de", Enforce: "off"}},
 		{"communication only", "languages:\n  communication: fr-CA\n  enforce: off\n", LanguagesConfig{Communication: "fr", Enforce: "off"}},
+		{"Russian blocking policy", "languages:\n  document: ru\n  communication: ru\n  enforce: block\n", LanguagesConfig{Document: "ru", Communication: "ru", Enforce: "block"}},
 		{"independent locales", "languages:\n  document: zh_Hans\n  communication: pt_BR.UTF-8\n  enforce: block\n", LanguagesConfig{Document: "zh-CN", Communication: "pt-BR", Enforce: "block"}},
 		{"warn", "languages:\n  enforce: ' WARN '\n", LanguagesConfig{Enforce: "warn"}},
 	} {
@@ -75,5 +76,37 @@ func TestLoadRepoPolicyLanguages(t *testing.T) {
 	}
 	if got := LoadRepoPolicy(repo); !got.Invalid || !strings.Contains(got.ParseError, "field enforcement") {
 		t.Errorf("invalid language configuration was not reported, got invalid = %v, error = %q", got.Invalid, got.ParseError)
+	}
+}
+
+func TestCheckTextLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale, prose, wantError string
+	}{
+		{"Russian prose", " ru_RU.UTF-8 ", "Проверки прошли.", ""},
+		{"English prose", "ru", "All tests passed.", "expected prose in Russian (ru)"},
+		{"mixed scripts", "ru", "Проверки прошли. See the report.", ""},
+		{"Japanese alias", "JP", "テストが完了しました。", ""},
+		{"Han is shared", "ja", "動作確認済", ""},
+		{"Latin is shared", "fr", "Ready for review.", ""},
+		{"different script", "zh_Hans", "테스트가 통과했습니다.", "expected prose in Simplified Chinese (zh-CN)"},
+		{"locale disabled", "  ", "All tests passed.", ""},
+		{"unsupported locale", "it-IT", "Tutti i test sono passati.", `unsupported expected language "it-IT"`},
+		{"short text", "ru", "No", ""},
+		{"technical content", "ru", "`git status` VRN-1158 --force https://example.test/english\n\n```sh\nrun tests\n```", ""},
+		{"linked prose", "ru", "[Tests passed](https://example.test/результаты)", "expected prose in Russian (ru)"},
+		{"expected script only in code", "ru", "`Успех`\n\n```text\nПроверки прошли.\n```\n\nReady for review.", "expected prose in Russian (ru)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := CheckTextLanguage(tc.prose, tc.locale)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("CheckTextLanguage() error = %v, want nil", err)
+				}
+			} else if err == nil || err.Error() != tc.wantError {
+				t.Fatalf("CheckTextLanguage() error = %v, want %q", err, tc.wantError)
+			}
+		})
 	}
 }

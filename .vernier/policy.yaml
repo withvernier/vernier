@@ -2,6 +2,11 @@ version: 1
 profile: standard
 plan_preflight: warn
 
+languages:
+  document: ru
+  communication: ru
+  enforce: block
+
 erosion:
   max_file_lines: 600
   max_func_lines: 120

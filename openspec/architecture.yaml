@@ -223,6 +223,7 @@ relations:
   - {from: desk, to: eval, label: Проверяет итоговое дерево перед трёхсторонним слиянием}
   - {from: desk, to: coordinator, label: "Проверяет профили раннеров в onboarding/status.go и пути workspace/workspace.go"}
   - {from: coordinator, to: executor, label: "Запускает процессы Chief Coordinator и CLI-воркеров в изолированных process groups"}
+  - {from: coordinator, to: desk-transaction, via: import, label: Проверяет язык текста по общим правилам Desk}
   - {from: desk, to: gitcheck, label: Проверяет изменения и запрашивает слияние по решению разработчика}
   - {from: gitcheck, to: repository, label: Сверяет Git и выполняет локальный fast-forward}
   - {from: desk, to: maildir, label: Импортирует письма при включённом наблюдении}
