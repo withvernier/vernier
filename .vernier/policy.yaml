@@ -33,6 +33,14 @@ plan_coupling:
       - "internal/desk/dbgen/"
     reason: "Миграции в sql/migrations/extra/ подхватываются автоматически мигратором и sqlc; обычно нужны только тесты и регенерация dbgen/"
 
+  - name: sql-queries
+    when:
+      - "internal/desk/sql/queries/*.sql"
+    suggest:
+      - "sqlc.yaml"
+      - "internal/desk/dbgen/"
+    reason: "Добавление или изменение SQL в internal/desk/** ведётся через internal/desk/sql/queries/*.sql, sqlc.yaml и регенерацию internal/desk/dbgen/ (make sqlc) с последовательной передачей владения"
+
   - name: agentcli-commands
     when:
       - "internal/agentcli/*_cmd.go"
