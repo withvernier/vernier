@@ -2,6 +2,7 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/integrations"
 	"vernier/internal/desk/knowledge"
 )
@@ -48,34 +50,29 @@ func (p *SignalPipeline) Publish(ctx context.Context, key knowledge.SignalV1Item
 		if err := lockSignalConnection(ctx, tx, key); err != nil {
 			return err
 		}
-		var taskID string
-		if err := tx.QueryRow(ctx, `
-			SELECT o.origin, r.task_id::text FROM decision d
-			JOIN decision_origin o USING (request_id)
-			JOIN review_request r ON r.id = d.request_id
-			JOIN submission s ON s.request_id = r.id
-			WHERE d.request_id = $1 AND d.verdict = 'approve'
-			  AND r.part IS NOT NULL AND s.body ~ '[^[:space:]]'`, requestID).
-			Scan(&input.AcceptanceOrigin, &taskID); err != nil {
+		q := dbgen.New(tx)
+		approved, err := q.GetApprovedSignalDecision(ctx, requestID)
+		if err != nil {
 			return fmt.Errorf("resolve approved part result: %w", err)
 		}
+		input.AcceptanceOrigin = integrations.AcceptanceOrigin(approved.Origin)
 		input.Acceptance = integrations.AcceptanceAccepted
-		var err error
 		result, err = integrations.ProjectPublishedResult(input)
 		if err != nil {
 			return err
 		}
-		var audience string
-		if err := tx.QueryRow(ctx, `
-			SELECT audience_id FROM mcp_publication_channel
-			WHERE id = $1 AND project_id = $2 AND connection_id IN ('', $3)`,
-			channel, key.Project, key.Connection).Scan(&audience); err != nil {
+		audience, err := q.GetSignalPublicationChannelAudience(ctx, dbgen.GetSignalPublicationChannelAudienceParams{
+			ID:           channel,
+			ProjectID:    key.Project,
+			ConnectionID: key.Connection,
+		})
+		if err != nil {
 			return fmt.Errorf("resolve signal publication channel: %w", err)
 		}
 		if err := lockSignalAudience(ctx, tx, key.Project, audience); err != nil {
 			return err
 		}
-		return publishSignalResult(ctx, tx, key, revision, channel, audience, taskID, result)
+		return publishSignalResult(ctx, tx, key, revision, channel, audience, approved.TaskID, result)
 	})
 	if err != nil {
 		return integrations.PublishedResult{}, fmt.Errorf("publish signal result: %w", err)
@@ -85,26 +82,34 @@ func (p *SignalPipeline) Publish(ctx context.Context, key knowledge.SignalV1Item
 
 func publishSignalResult(ctx context.Context, tx pgx.Tx, key knowledge.SignalV1ItemKey, revision,
 	channel, audience, taskID string, result integrations.PublishedResult) error {
-	var taskBasisStatus string
-	if err := tx.QueryRow(ctx, `
-		SELECT status FROM signal_basis_link
-		WHERE (project_id, connection_id, item, revision) = ($1, $2, $3, $4)
-		  AND dependent_kind = 'task' AND dependent_id = $5`,
-		key.Project, key.Connection, key.Item, revision, taskID).Scan(&taskBasisStatus); err != nil {
+	q := dbgen.New(tx)
+	taskBasisStatus, err := q.GetTaskSignalBasisStatus(ctx, dbgen.GetTaskSignalBasisStatusParams{
+		ProjectID:   key.Project,
+		ProjectID_2: key.Connection,
+		ProjectID_3: key.Item,
+		ProjectID_4: revision,
+		DependentID: taskID,
+	})
+	if err != nil {
 		return fmt.Errorf("resolve reviewed task's signal basis link: %w", err)
 	}
 
-	var identical bool
-	err := tx.QueryRow(ctx, `
-		SELECT r.channel_id = $5 AND r.projection = $6::jsonb AND EXISTS (
-			SELECT FROM signal_basis_link b
-			WHERE (b.project_id, b.connection_id, b.item, b.revision, b.dependent_kind, b.dependent_id)
-			    = ($1, $7, $8, $9, $10, r.sequence::text)
-		)
-		FROM published_result_revision r JOIN mcp_publication_channel c ON c.id = r.channel_id
-		WHERE c.project_id = $1 AND c.audience_id = $2 AND r.result_ref = $3 AND r.revision = $4`,
-		key.Project, audience, result.ResultRef, result.Revision, channel, result,
-		key.Connection, key.Item, revision, signalPublicationKind).Scan(&identical)
+	projectionJSON, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	identical, err := q.IsSignalPublicationIdentical(ctx, dbgen.IsSignalPublicationIdenticalParams{
+		ChannelID:      channel,
+		Projection:     projectionJSON,
+		ProjectID:      key.Project,
+		ConnectionID:   key.Connection,
+		Item:           key.Item,
+		SignalRevision: revision,
+		DependentKind:  signalPublicationKind,
+		AudienceID:     audience,
+		ResultRef:      result.ResultRef,
+		ResultRevision: result.Revision,
+	})
 	switch {
 	case err == nil && identical:
 		return nil
@@ -118,13 +123,14 @@ func publishSignalResult(ctx context.Context, tx pgx.Tx, key knowledge.SignalV1I
 		return errors.New("reviewed task requires an active signal basis link")
 	}
 
-	var conflict bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT FROM published_result_revision r JOIN mcp_publication_channel c ON c.id = r.channel_id
-			WHERE c.project_id = $1 AND c.audience_id = $2 AND r.result_ref = $3
-			  AND (r.channel_id <> $4 OR r.revision >= $5)
-		)`, key.Project, audience, result.ResultRef, channel, result.Revision).Scan(&conflict); err != nil {
+	conflict, err := q.HasSignalPublicationConflict(ctx, dbgen.HasSignalPublicationConflictParams{
+		ProjectID:  key.Project,
+		AudienceID: audience,
+		ResultRef:  result.ResultRef,
+		ChannelID:  channel,
+		Revision:   result.Revision,
+	})
+	if err != nil {
 		return err
 	}
 	if conflict {
@@ -166,9 +172,10 @@ func (p *SignalPipeline) processSignalPropagation(ctx context.Context, event sig
 	if err == nil {
 		return changed, nil
 	}
-	_, recordErr := p.db.Exec(ctx, `
-		UPDATE signal_propagation_outbox SET attempts = attempts + 1, last_error = $2
-		WHERE id = $1 AND status = 'pending'`, event.id, err.Error())
+	recordErr := dbgen.New(p.db).RecordSignalPropagationError(ctx, dbgen.RecordSignalPropagationErrorParams{
+		LastError: err.Error(),
+		ID:        event.id,
+	})
 	return false, errors.Join(fmt.Errorf("propagate signal event %d: %w", event.id, err), recordErr)
 }
 
@@ -187,9 +194,9 @@ func (p *SignalPipeline) propagateSignal(ctx context.Context, event signalPropag
 
 	var changed bool
 	err := pgx.BeginTxFunc(ctx, p.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, "SELECT status FROM signal_propagation_outbox WHERE id = $1 FOR UPDATE",
-			event.id).Scan(&status); err != nil || status == "processed" {
+		q := dbgen.New(tx)
+		status, err := q.LockSignalPropagationOutbox(ctx, event.id)
+		if err != nil || status == "processed" {
 			return err
 		}
 		if event.replaces != "" {
@@ -197,9 +204,7 @@ func (p *SignalPipeline) propagateSignal(ctx context.Context, event signalPropag
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `
-			UPDATE signal_propagation_outbox SET status = 'processed', attempts = attempts + 1,
-			       last_error = NULL, processed_at = clock_timestamp() WHERE id = $1`, event.id)
+		err = q.MarkSignalPropagationProcessed(ctx, event.id)
 		changed = err == nil
 		return err
 	})
@@ -221,22 +226,28 @@ func propagateSignalPublications(ctx context.Context, tx pgx.Tx, event signalPro
 	if err := lockSignalConnection(ctx, tx, key); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT r.sequence, r.channel_id, c.audience_id, r.projection
-		FROM signal_basis_link b
-		JOIN published_result_revision r ON r.sequence =
-		    CASE WHEN b.dependent_kind = $5 THEN b.dependent_id::bigint END
-		JOIN mcp_publication_channel c ON c.id = r.channel_id AND c.project_id = b.project_id
-		WHERE (b.project_id, b.connection_id, b.item, b.revision) = ($1, $2, $3, $4)
-		  AND b.dependent_kind = $5 AND b.status = 'stale_input'
-		ORDER BY c.audience_id COLLATE "C", r.sequence`,
-		key.Project, key.Connection, key.Item, event.replaces, signalPublicationKind)
+	rows, err := dbgen.New(tx).ListStaleSignalPublications(ctx, dbgen.ListStaleSignalPublicationsParams{
+		DependentKind: signalPublicationKind,
+		ProjectID:     key.Project,
+		ConnectionID:  key.Connection,
+		Item:          key.Item,
+		Revision:      event.replaces,
+	})
 	if err != nil {
 		return err
 	}
-	linked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[signalPublication])
-	if err != nil {
-		return err
+	linked := make([]signalPublication, 0, len(rows))
+	for _, row := range rows {
+		var result integrations.PublishedResult
+		if err := json.Unmarshal(row.Projection, &result); err != nil {
+			return err
+		}
+		linked = append(linked, signalPublication{
+			Sequence: row.Sequence,
+			Channel:  row.ChannelID,
+			Audience: row.AudienceID,
+			Result:   result,
+		})
 	}
 	var lockedAudience string
 	for _, publication := range linked {
@@ -254,11 +265,11 @@ func propagateSignalPublications(ctx context.Context, tx pgx.Tx, event signalPro
 }
 
 func (publication signalPublication) propagate(ctx context.Context, tx pgx.Tx, event signalPropagation) error {
-	var latest int64
-	if err := tx.QueryRow(ctx, `
-		SELECT sequence FROM published_result_revision
-		WHERE channel_id = $1 AND result_ref = $2 ORDER BY revision DESC LIMIT 1`,
-		publication.Channel, publication.Result.ResultRef).Scan(&latest); err != nil {
+	latest, err := dbgen.New(tx).GetLatestPublishedResultSequence(ctx, dbgen.GetLatestPublishedResultSequenceParams{
+		ChannelID: publication.Channel,
+		ResultRef: publication.Result.ResultRef,
+	})
+	if err != nil {
 		return err
 	}
 	if latest != publication.Sequence || publication.Result.Acceptance == integrations.AcceptanceWithdrawn {
@@ -277,17 +288,19 @@ func (publication signalPublication) propagate(ctx context.Context, tx pgx.Tx, e
 }
 
 func lockSignalConnection(ctx context.Context, tx pgx.Tx, key knowledge.SignalV1ItemKey) error {
-	var id string
-	return tx.QueryRow(ctx, `SELECT connection_id FROM external_connection
-		WHERE project_id = $1 AND connection_id = $2 FOR UPDATE`, key.Project, key.Connection).Scan(&id)
+	_, err := dbgen.New(tx).LockSignalConnectionID(ctx, dbgen.LockSignalConnectionIDParams{
+		ProjectID:    key.Project,
+		ConnectionID: key.Connection,
+	})
+	return err
 }
 
 func lockSignalAudience(ctx context.Context, tx pgx.Tx, project, audience string) error {
 	// Match MCPExternalStore's writer lock so cursors see committed revisions in order.
-	_, err := tx.Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtextextended(
-			jsonb_build_array('vernier.mcp.publication', $1::text, $2::text)::text, 0))`, project, audience)
-	return err
+	return dbgen.New(tx).LockMCPPublicationAudience(ctx, dbgen.LockMCPPublicationAudienceParams{
+		ProjectID:  project,
+		AudienceID: audience,
+	})
 }
 
 func appendSignalPublication(ctx context.Context, tx pgx.Tx, key knowledge.SignalV1ItemKey,
@@ -296,14 +309,15 @@ func appendSignalPublication(ctx context.Context, tx pgx.Tx, key knowledge.Signa
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO signal_basis_link (project_id, connection_id, item, revision, dependent_kind, dependent_id, status, stale_at)
-		SELECT project_id, connection_id, item, revision, $5, $6,
-		       CASE WHEN valid_to IS NULL THEN 'active' ELSE 'stale_input' END, valid_to
-		FROM external_signal_revision
-		WHERE (project_id, connection_id, item, revision) = ($1, $2, $3, $4) AND op = 'observe'`,
-		key.Project, key.Connection, key.Item, revision, signalPublicationKind, strconv.FormatInt(sequence, 10))
-	if err == nil && tag.RowsAffected() != 1 {
+	rowsAffected, err := dbgen.New(tx).InsertSignalBasisLinkFromObserved(ctx, dbgen.InsertSignalBasisLinkFromObservedParams{
+		DependentKind: signalPublicationKind,
+		DependentID:   strconv.FormatInt(sequence, 10),
+		ProjectID:     key.Project,
+		ConnectionID:  key.Connection,
+		Item:          key.Item,
+		Revision:      revision,
+	})
+	if err == nil && rowsAffected != 1 {
 		return errors.New("missing signal observation for publication")
 	}
 	return err
@@ -312,8 +326,12 @@ func appendSignalPublication(ctx context.Context, tx pgx.Tx, key knowledge.Signa
 func insertSignalPublication(ctx context.Context, tx pgx.Tx, channel string, result integrations.PublishedResult) (int64, error) {
 	// The store's projected row, basis link, and outbox checkpoint must share a
 	// transaction. Consumers read these rows through MCPExternalStore.
-	var sequence int64
-	err := tx.QueryRow(ctx, `INSERT INTO published_result_revision (channel_id, projection)
-		VALUES ($1, $2) RETURNING sequence`, channel, result).Scan(&sequence)
-	return sequence, err
+	projectionJSON, err := json.Marshal(result)
+	if err != nil {
+		return 0, err
+	}
+	return dbgen.New(tx).InsertPublishedResultRevisionReturningSeq(ctx, dbgen.InsertPublishedResultRevisionReturningSeqParams{
+		ChannelID:  channel,
+		Projection: projectionJSON,
+	})
 }
