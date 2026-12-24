@@ -2,6 +2,7 @@ package projection
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,11 +15,12 @@ func TestTaskActionabilityStore(t *testing.T) {
 	var suite desktest.Suite
 	t.Cleanup(suite.Close)
 	for name, test := range map[string]func(actionabilityFixture){
-		"task identity":    testActionabilityTaskIdentity,
-		"pagination":       testActionabilityPagination,
-		"current plan":     testActionabilityCurrentPlan,
-		"dependencies":     testActionabilityDependencies,
-		"proof and checks": testActionabilityProof,
+		"task identity":       testActionabilityTaskIdentity,
+		"pagination":          testActionabilityPagination,
+		"current plan":        testActionabilityCurrentPlan,
+		"review before start": testActionabilityReviewBeforeStart,
+		"dependencies":        testActionabilityDependencies,
+		"proof and checks":    testActionabilityProof,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, db := suite.Database(t, desktest.Project)
@@ -29,6 +31,51 @@ func TestTaskActionabilityStore(t *testing.T) {
 				t.Fatalf("server version %d, want PostgreSQL 17", version)
 			}
 			test(f)
+		})
+	}
+}
+
+func testActionabilityReviewBeforeStart(f actionabilityFixture) {
+	f.exec("INSERT INTO actor (id, kind) VALUES ('worker', 'agent')")
+	task := f.task("local")
+	plan := f.plan(task, 1, "local", "{}", nil, `[{},{},{}]`, "R1", "R2", "R3")
+	f.decide(plan, "local", "approve", "human_direct")
+	f.result(task, 1, "R3", "local", "{}")
+	f.result(task, 1, "R2", "local", "{}")
+
+	review := []ActionabilityAction{ActionReviewResult, ActionReturn}
+	for _, tt := range []struct {
+		name, viewer string
+		group        ActionabilityGroup
+		primary      ActionabilityAction
+		available    []ActionabilityAction
+	}{
+		{"local", "local", GroupMine, ActionReviewResult, []ActionabilityAction{ActionReviewResult, ActionReturn, ActionReviewResult, ActionReturn, ActionStart}},
+		{"anonymous", "", GroupOther, "", nil},
+	} {
+		f.t.Run(tt.name, func(t *testing.T) {
+			f := actionabilityFixture{t: t, db: f.db}
+			step := f.assertStep(ActionabilityListOptions{Viewer: tt.viewer}, task, "R2", tt.group, tt.primary, "result_review_due", "")
+			if step.Phase != PhaseReview || step.Owner != (ActionabilityOwner{Kind: OwnerHuman, ID: "local"}) ||
+				!slices.Equal(step.AvailableActions, tt.available) {
+				t.Fatalf("unexpected task review projection: %+v", step)
+			}
+			parts := step.SecondaryParts
+			if len(parts) != 2 || parts[0].Part != "R3" || parts[0].Phase != PhaseReview ||
+				parts[1].Part != "R1" || parts[1].Phase != PhaseReady {
+				t.Fatalf("unexpected secondary parts: %+v", parts)
+			}
+			if tt.viewer == "local" {
+				if !slices.Equal(parts[0].AvailableActions, review) || !slices.Equal(parts[1].AvailableActions, []ActionabilityAction{ActionStart}) {
+					t.Fatalf("unexpected part actions: %+v", parts)
+				}
+			} else {
+				for _, part := range parts {
+					if part.Group != GroupOther || part.PrimaryAction != "" || len(part.AvailableActions) != 0 {
+						t.Fatalf("unexpected anonymous part projection: %+v", part)
+					}
+				}
+			}
 		})
 	}
 }
@@ -148,7 +195,7 @@ func testActionabilityCurrentPlan(f actionabilityFixture) {
 	plan := f.plan(task, 1, "*", "{}", nil, `[{"Depends":[]},{"Depends":["R1"]}]`, "R1", "R2")
 	reviewer := ActionabilityListOptions{Viewer: "reviewer"}
 	f.assertStep(reviewer, task, "", GroupMine, ActionReviewPlan, "plan_review_due", "")
-	f.assertStep(ActionabilityListOptions{Viewer: "outsider"}, task, "", GroupOther, ActionReviewPlan, "plan_review_due", "")
+	f.assertStep(ActionabilityListOptions{Viewer: "outsider"}, task, "", GroupOther, "", "plan_review_due", "")
 	f.decide(plan, "reviewer", "return", "human_direct")
 	local := ActionabilityListOptions{Viewer: "local"}
 	f.assertStep(local, task, "", GroupMine, ActionPlan, "plan_returned", "human_direct")
@@ -160,8 +207,8 @@ func testActionabilityCurrentPlan(f actionabilityFixture) {
 	worker := ActionabilityListOptions{Viewer: "worker"}
 	entry := f.assertStep(worker, task, "R1", GroupMine, ActionSubmit, "active_run", "")
 	if entry.Owner.Kind != OwnerAgent || len(entry.SecondaryParts) != 2 ||
-		entry.SecondaryParts[0].Part != "R2" || entry.SecondaryParts[0].Reason != "dependency_due" ||
-		entry.SecondaryParts[1].Part != "R3" || entry.SecondaryParts[1].Group != GroupMine {
+		entry.SecondaryParts[0].Part != "R3" || entry.SecondaryParts[0].Group != GroupMine ||
+		entry.SecondaryParts[1].Part != "R2" || entry.SecondaryParts[1].Reason != "dependency_due" {
 		f.t.Fatalf("folded task = %+v", entry)
 	}
 	assertActionabilityCounts(f.t, f.load(worker).Counts, ActionabilityCounts{Mine: 1})
@@ -176,7 +223,7 @@ func testActionabilityCurrentPlan(f actionabilityFixture) {
 	f.assertStep(reviewer, task, "R3", GroupMine, ActionReviewResult, "result_review_due", "")
 	f.decide(result, "reviewer", "return", "delegated_auto")
 	entry = f.assertStep(worker, task, "R1", GroupMine, ActionRenewCritical, "critical_returned", "human_via_assistant")
-	if got := entry.SecondaryParts[1].DecisionOrigin; got != "delegated_auto" {
+	if got := entry.SecondaryParts[0].DecisionOrigin; got != "delegated_auto" {
 		f.t.Fatalf("returned result origin = %q", got)
 	}
 

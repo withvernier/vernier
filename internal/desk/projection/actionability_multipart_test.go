@@ -34,7 +34,7 @@ func TestTaskActionabilityMultipart(t *testing.T) {
 	f.run(task, 1, "R2", "worker")
 
 	wantOwner := ActionabilityOwner{Kind: OwnerAgent, ID: "worker"}
-	step = f.assertStep(operator, task, "R2", GroupOther, ActionSubmit, "active_run", "")
+	step = f.assertStep(operator, task, "R2", GroupOther, "", "active_run", "")
 	if step.Phase != PhaseRunning || step.Owner != wantOwner || len(step.AvailableActions) != 0 {
 		t.Fatalf("operator view of R2 = %+v", step)
 	}

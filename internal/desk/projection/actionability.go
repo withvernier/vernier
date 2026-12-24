@@ -65,8 +65,8 @@ const (
 )
 
 // Actionability describes the next step from the viewer's perspective.
-// PrimaryAction describes the next step for Owner. AvailableActions is the
-// viewer's set of actions at that step, after resolving ownership upstream.
+// PrimaryAction is the recommended action available to the viewer.
+// AvailableActions lists actions at the step or across a task's current parts.
 type Actionability struct {
 	Phase            ActionabilityPhase    `json:"phase"`
 	Group            ActionabilityGroup    `json:"group"`
@@ -210,13 +210,14 @@ func actionabilityStep(viewer string, phase ActionabilityPhase, owner Actionabil
 		owner = ActionabilityOwner{Kind: OwnerNone}
 	}
 	step := Actionability{
-		Phase: phase, Group: GroupOther, Owner: owner, PrimaryAction: action,
+		Phase: phase, Group: GroupOther, Owner: owner,
 		Reason: reason, DecisionOrigin: origin,
 	}
 	if phase == PhaseDone {
 		step.Group = GroupPast
 	} else if action != "" && viewer != "" && owner.ID == viewer && (owner.Kind == OwnerHuman || owner.Kind == OwnerAgent) {
 		step.Group = GroupMine
+		step.PrimaryAction = action
 		step.AvailableActions = []ActionabilityAction{action}
 		switch action {
 		case ActionReviewPlan, ActionReviewResult, ActionReviewCritical:
@@ -227,8 +228,8 @@ func actionabilityStep(viewer string, phase ActionabilityPhase, owner Actionabil
 }
 
 // ComputeTaskActionability folds current plan parts into one primary step.
-// Group wins first (mine > other > past). Within a group, actionable steps
-// precede waiting steps. Ties follow R1..Rk order.
+// Group wins first (mine > other > past). Within a group, reviews precede
+// other transitions, which precede waiting steps. Ties follow R1..Rk order.
 func ComputeTaskActionability(facts TaskActionabilityFacts, viewer string) TaskActionability {
 	task := TaskActionability{
 		TaskID:    facts.TaskID,
@@ -288,24 +289,27 @@ func foldPartActionability(task *TaskActionability, facts TaskActionabilityFacts
 		part.MergeReady = facts.State == "merge_due"
 		parts = append(parts, ComputePartActionability(part, viewer))
 	}
-	// Keys are canonical R followed by a positive decimal index.
 	slices.SortFunc(parts, func(a, b PartActionability) int {
+		if order := cmp.Compare(groupPriority(b.Group), groupPriority(a.Group)); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(stepPriority(b.Actionability), stepPriority(a.Actionability)); order != 0 {
+			return order
+		}
+		// Keys are canonical R followed by a positive decimal index.
 		if len(a.Part) != len(b.Part) {
 			return cmp.Compare(len(a.Part), len(b.Part))
 		}
 		return cmp.Compare(a.Part, b.Part)
 	})
-	primary := 0
-	for i := 1; i < len(parts); i++ {
-		part, current := parts[i], parts[primary]
-		groupOrder := cmp.Compare(groupPriority(part.Group), groupPriority(current.Group))
-		if groupOrder > 0 || (groupOrder == 0 && part.PrimaryAction != "" && current.PrimaryAction == "") {
-			primary = i
-		}
+	task.PrimaryPart = parts[0].Part
+	task.Actionability = parts[0].Actionability
+	task.SecondaryParts = parts[1:]
+	// Each part contributes its own actions, even when the keys repeat.
+	task.AvailableActions = nil
+	for _, part := range parts {
+		task.AvailableActions = append(task.AvailableActions, part.AvailableActions...)
 	}
-	task.PrimaryPart = parts[primary].Part
-	task.Actionability = parts[primary].Actionability
-	task.SecondaryParts = slices.Delete(parts, primary, primary+1)
 }
 
 func groupPriority(group ActionabilityGroup) int {
@@ -317,6 +321,21 @@ func groupPriority(group ActionabilityGroup) int {
 	default:
 		return 0
 	}
+}
+
+func stepPriority(step Actionability) int {
+	switch step.Phase {
+	case PhaseReview:
+		return 2
+	case PhaseDone:
+		return 0
+	case PhaseBlocked:
+		// A viewer who can renew a critical decision still has a transition.
+		if step.Group != GroupMine {
+			return 0
+		}
+	}
+	return 1
 }
 
 type ActionabilityCounts struct {
