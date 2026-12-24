@@ -18,23 +18,12 @@ import (
 	"vernier/internal/security"
 )
 
-// The imported projection counts completed tests and successful explicit reverts
-// in total_steps. The counters cover observations beyond the retained turning points.
-const externalFrictionBySource = `
-SELECT import_source, count(*) AS episodes,
-       coalesce(sum((import_trace->>'test_runs_failed')::bigint), 0) AS test_failures,
-       coalesce(sum((import_trace->>'total_steps')::bigint - (import_trace->>'test_runs')::bigint), 0) AS explicit_reverts
-FROM coordinator_journal
-WHERE kind = 'external_episode' AND import_project_id = $1::uuid
-  AND import_observed_at >= $2 AND import_observed_at <= $3
-GROUP BY import_source
-ORDER BY import_source`
-
 func (a *Metrics) loadExternalFriction(ctx context.Context, since, until time.Time) ([]ExternalFrictionRow, error) {
 	if a.DB == nil || a.Project == "" {
 		return nil, nil
 	}
-	project, err := dbgen.New(a.DB).GetProjectIdentity(ctx, a.Project)
+	q := dbgen.New(a.DB)
+	project, err := q.GetProjectIdentity(ctx, a.Project)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		// Desk can serve demo metrics without a project binding table.
@@ -43,15 +32,24 @@ func (a *Metrics) loadExternalFriction(ctx context.Context, since, until time.Ti
 		}
 		return nil, err
 	}
-	rows, err := a.DB.Query(ctx, externalFrictionBySource, project.ProjectID, since, until)
+	rows, err := q.FrictionListExternalBySource(ctx, dbgen.FrictionListExternalBySourceParams{
+		ProjectID: project.ProjectID,
+		Since:     since,
+		Until:     until,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalFrictionRow, error) {
-		var source ExternalFrictionRow
-		err := row.Scan(&source.Source, &source.Episodes, &source.TestFailures, &source.ExplicitReverts)
-		return source, err
-	})
+	sources := make([]ExternalFrictionRow, 0, len(rows))
+	for _, row := range rows {
+		sources = append(sources, ExternalFrictionRow{
+			Source:          row.Source,
+			Episodes:        row.Episodes,
+			TestFailures:    row.TestFailures,
+			ExplicitReverts: row.ExplicitReverts,
+		})
+	}
+	return sources, nil
 }
 
 const (

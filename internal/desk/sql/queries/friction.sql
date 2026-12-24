@@ -73,3 +73,18 @@ SET status = 'resolved',
 	resolved_card_id = sqlc.arg(resolved_card_id),
 	updated_at = now()
 WHERE id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: FrictionListExternalBySource :many
+-- The imported projection counts completed tests and successful explicit reverts
+-- in total_steps. The counters cover observations beyond the retained turning points.
+SELECT COALESCE(import_source, '') AS source,
+	count(*) AS episodes,
+	COALESCE(sum((import_trace->>'test_runs_failed')::bigint), 0)::bigint AS test_failures,
+	COALESCE(sum((import_trace->>'total_steps')::bigint - (import_trace->>'test_runs')::bigint), 0)::bigint AS explicit_reverts
+FROM coordinator_journal
+WHERE kind = 'external_episode'
+	AND import_project_id = sqlc.arg(project_id)::uuid
+	AND import_observed_at >= sqlc.arg(since)::timestamptz
+	AND import_observed_at <= sqlc.arg(until)::timestamptz
+GROUP BY import_source
+ORDER BY import_source;
