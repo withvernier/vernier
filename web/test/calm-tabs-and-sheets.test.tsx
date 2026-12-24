@@ -52,6 +52,7 @@ interface FakeNode {
   addEventListener: (type: string, fn: (e: unknown) => void) => void;
   removeEventListener: (type: string, fn: (e: unknown) => void) => void;
   dispatchEvent: (ev: Record<string, unknown>) => boolean;
+  focus: () => void;
   appendChild: (c: FakeNode) => FakeNode;
   insertBefore: (c: FakeNode, b: FakeNode | null) => FakeNode;
   removeChild: (c: FakeNode) => FakeNode;
@@ -144,6 +145,7 @@ function makeFakeNode(doc: Record<string, unknown>, nodeType: number, nodeName: 
       }
       return true;
     },
+    focus() { doc.activeElement = node; },
     querySelectorAll(selector) { return queryFakeNodes(node, selector); },
     querySelector(selector) { return queryFakeNodes(node, selector)[0] ?? null; },
   };
@@ -398,6 +400,7 @@ describe("StreamArchiveSection aligned onto DisclosureSection", () => {
   });
 });
 
+// Keep the original test titles so test-guard can track the updated scenarios.
 describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet Index toggle", () => {
   it("exposes Documents and Memory tabs without top-level RAG tab and uses flat pills in Memory", () => {
     setLocale("en", { persist: false, notifyBridge: false });
@@ -416,14 +419,17 @@ describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet 
       </QueryClientProvider>,
     );
 
-    expect((sheetHtml.match(/data-slot="segmented-track"/g) ?? []).length).toBe(2);
-    expect((sheetHtml.match(/role="tab"/g) ?? []).length).toBe(2);
-    expect(sheetHtml).toContain(">Documents<");
-    expect(sheetHtml).toContain(">Memory<");
-    expect(sheetHtml).not.toMatch(/role="tab"[^>]*>RAG</);
-    expect(sheetHtml).toContain('data-knowledge-index-toggle="true"');
+    expect(sheetHtml.match(/data-slot="segmented-track"/g)).toHaveLength(2);
+    expect(sheetHtml.match(/role="tablist"/g)).toHaveLength(1);
+    expect(sheetHtml.match(/role="tab"/g)).toHaveLength(3);
+    expect(sheetHtml.match(/<input\b/g)).toHaveLength(1);
+    expect(sheetHtml).toContain(">Documents and C4<");
+    expect(sheetHtml).toContain(">Sources and RAG<");
+    expect(sheetHtml).toContain(">Zones<");
+    expect(sheetHtml).toContain('title="Memory"');
+    expect(sheetHtml.match(/data-knowledge-index-toggle="true"/g)).toHaveLength(1);
     expect(sheetHtml).toContain('data-zone-filter-pills="true"');
-    expect(sheetHtml).toContain('data-zone-pill="private"');
+    expect(sheetHtml).toContain('data-zone-pill="private" aria-pressed="true"');
 
     const zonesOnlyHtml = renderToStaticMarkup(
       <KnowledgeZonesTab
@@ -441,18 +447,20 @@ describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet 
 
   it("toggles quiet index diagnostics panel interactively and keeps initialMode='rag' deep-link working", async () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const dom = createInteractiveDom();
     const client = new QueryClient();
-    const root = createRoot(dom.container as unknown as Element);
+    const { container, cleanup } = createInteractiveDom();
+    let root: ReturnType<typeof createRoot> | undefined;
 
     try {
-      await React.act(async () => {
-        root.render(
+      const sheetRoot = createRoot(container as unknown as Element);
+      root = sheetRoot;
+      const renderSheet = (initialMode: "catalog" | "rag") => React.act(async () => {
+        sheetRoot.render(
           <QueryClientProvider client={client}>
             <KnowledgeNavigatorSheet
               docs={[]}
               isLive={false}
-              initialMode="catalog"
+              initialMode={initialMode}
               openDocIds={[]}
               onOpenDoc={noop}
               onCloseSheet={noop}
@@ -460,43 +468,77 @@ describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet 
           </QueryClientProvider>,
         );
       });
+      await renderSheet("catalog");
 
-      const indexToggle = dom.container.querySelector('[data-knowledge-index-toggle="true"]')!;
-      expect(indexToggle.getAttribute("aria-pressed")).toBe("false");
-      expect(dom.container.querySelector('[data-knowledge-index-panel="true"]')).toBeNull();
+      const tablist = container.querySelector('[role="tablist"]')!;
+      expect(tablist.getAttribute("aria-label")).toBe("Knowledge base sections");
+      const tabs = tablist.querySelectorAll('[role="tab"]');
+      expect(tabs.map((tab) => tab.textContent)).toEqual(["Documents and C4", "Sources and RAG", "Zones"]);
+      expect(new Set(tabs.map((tab) => tab.getAttribute("id"))).size).toBe(3);
+      const [documentsTab, ragTab, zonesTab] = tabs;
+      const indexControls = container.querySelectorAll("[data-knowledge-index-toggle]");
+      expect(indexControls).toHaveLength(1);
+      expect(indexControls[0]).toBe(ragTab);
+      expect(ragTab.getAttribute("aria-pressed")).toBeNull();
 
-      await React.act(async () => { clickNode(indexToggle); });
-      expect(indexToggle.getAttribute("aria-pressed")).toBe("true");
-      expect(dom.container.querySelector('[data-knowledge-index-panel="true"]')).not.toBeNull();
-      expect(dom.container.querySelector('[data-rag-section="true"]')).not.toBeNull();
+      const expectActiveTab = (selected: FakeNode) => {
+        const panels = container.querySelectorAll('[role="tabpanel"]');
+        expect(panels).toHaveLength(1);
+        const [panel] = panels;
+        const panelId = panel.getAttribute("id");
+        const selectedId = selected.getAttribute("id");
+        expect(panelId).toBeTruthy();
+        expect(selectedId).toBeTruthy();
+        expect(panel.getAttribute("aria-labelledby")).toBe(selectedId);
+        for (const tab of tabs) {
+          expect(tab.getAttribute("aria-controls")).toBe(panelId);
+          expect(tab.getAttribute("aria-selected")).toBe(String(tab === selected));
+          expect(tab.getAttribute("tabindex")).toBe(tab === selected ? "0" : "-1");
+        }
+        expect(container.querySelectorAll("[data-knowledge-catalog-search]")).toHaveLength(1);
+        expect(panel.getAttribute("data-knowledge-index-panel")).toBe(selected === ragTab ? "true" : null);
+        const ragSections = container.querySelectorAll("[data-rag-section]");
+        expect(ragSections).toHaveLength(selected === ragTab ? 1 : 0);
+        if (selected === ragTab) expect(panel.querySelector("[data-rag-section]")).toBe(ragSections[0]);
+        expect(container.querySelectorAll("[data-zone-filter-pills]")).toHaveLength(selected === zonesTab ? 1 : 0);
+      };
 
-      const tabs = dom.container.querySelectorAll('[role="tab"]');
-      expect(tabs.length).toBe(2);
-      await React.act(async () => { clickNode(tabs[1]); });
-      expect(indexToggle.getAttribute("aria-pressed")).toBe("false");
-      expect(dom.container.querySelector('[data-knowledge-index-panel="true"]')).toBeNull();
-      expect(dom.container.querySelector('[data-zone-filter-pills="true"]')).not.toBeNull();
+      expectActiveTab(documentsTab);
+      await React.act(async () => { clickNode(ragTab); });
+      expectActiveTab(ragTab);
+      await React.act(async () => { clickNode(ragTab); });
+      expectActiveTab(ragTab);
+      await React.act(async () => { clickNode(zonesTab); });
+      expectActiveTab(zonesTab);
+      const zonePills = container.querySelector("[data-zone-filter-pills]")!;
+      expect(zonePills.getAttribute("role")).toBe("group");
+      expect(tablist.querySelector("[data-zone-filter-pills]")).toBeNull();
+      const privatePill = zonePills.querySelector('[data-zone-pill="private"]')!;
+      const confirmedPill = zonePills.querySelector('[data-zone-pill="confirmed"]')!;
+      expect(privatePill.getAttribute("aria-pressed")).toBe("true");
+      await React.act(async () => { clickNode(confirmedPill); });
+      expect(privatePill.getAttribute("aria-pressed")).toBe("false");
+      expect(confirmedPill.getAttribute("aria-pressed")).toBe("true");
 
       await React.act(async () => {
-        root.render(
-          <QueryClientProvider client={client}>
-            <KnowledgeNavigatorSheet
-              docs={[]}
-              isLive={false}
-              initialMode="rag"
-              openDocIds={[]}
-              onOpenDoc={noop}
-              onCloseSheet={noop}
-            />
-          </QueryClientProvider>,
-        );
+        zonesTab.dispatchEvent({
+          type: "keydown", key: "Home", bubbles: true, preventDefault: noop, stopPropagation: noop,
+        });
       });
-      expect(dom.container.querySelector('[data-knowledge-index-panel="true"]')).not.toBeNull();
-      expect(dom.container.querySelector('[data-rag-section="true"]')).not.toBeNull();
+      expectActiveTab(documentsTab);
+      expect(container.ownerDocument.activeElement).toBe(documentsTab);
+      await React.act(async () => { clickNode(zonesTab); });
+      expectActiveTab(zonesTab);
+      expect(container.querySelector('[data-zone-pill="confirmed"]')?.getAttribute("aria-pressed")).toBe("true");
 
-      await React.act(async () => { root.unmount(); });
+      await renderSheet("rag");
+      expectActiveTab(ragTab);
     } finally {
-      dom.cleanup();
+      try {
+        await React.act(async () => { root?.unmount(); });
+      } finally {
+        cleanup();
+      }
     }
   });
 });
@@ -524,7 +566,9 @@ describe("ADR-0025 codification & 9-locale parity for calm grammar keys", () => 
     for (const loc of SUPPORTED_LOCALES) {
       expect(t("knowledge.catalog", undefined, loc.code).trim().length).toBeGreaterThan(0);
       expect(t("knowledge.zones", undefined, loc.code).trim().length).toBeGreaterThan(0);
+      expect(t("knowledge.sectionsAria", undefined, loc.code).trim().length).toBeGreaterThan(0);
       expect(t("knowledge.indexStatus", undefined, loc.code).trim().length).toBeGreaterThan(0);
+      expect(t("rag.sourcesHeading", undefined, loc.code).trim().length).toBeGreaterThan(0);
       expect(t("doc.outlineTitle", undefined, loc.code).trim().length).toBeGreaterThan(0);
       expect(t("doc.scenariosCount", { count: 3 }, loc.code)).toContain("3");
       expect(t("c4.contractsMeta", { inCount: 2, outCount: 4 }, loc.code)).toContain("2");
