@@ -18,10 +18,17 @@ func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption)
 	return coordination.NewDeskCoordinatorSupervisor(app.coordination(), opts...)
 }
 
-// StartCoordinator starts the engine once, including its project retrospective
-// refresh. App.Close cancels and joins its background workers before closing the database.
+// StartCoordinator starts the engine and the Desk River workers.
+// App.Close joins the workers before closing the database.
 func (a *App) StartCoordinator() {
-	a.coordination().CoordinatorEngine().Start()
+	services := a.coordination()
+	engine := services.CoordinatorEngine()
+	engine.Start()
+	if a.db != nil && a.warmupCtx != nil {
+		services.RunBackground(func(ctx context.Context) {
+			a.runRiverRuntime(ctx, engine)
+		})
+	}
 }
 
 type CoordinatorSupervisorOption = coordination.CoordinatorSupervisorOption
