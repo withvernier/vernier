@@ -28,6 +28,8 @@ const HeaderRepoFullName = projectid.HeaderRepoFullName
 // HeaderProjectID carries the logical project identifier (UUID or slug) served by Desk.
 const HeaderProjectID = "X-VRN-Project-ID"
 
+const externalConsumerRole deskkit.PrincipalRole = "external_consumer"
+
 const DefaultListenPort = "8791"
 
 // RuntimePortRecord is the JSON payload published under ~/.vernier/runtime/ports/<sha16>.json.
@@ -202,15 +204,18 @@ func projectSlug(dataDir, name string) string {
 	return strings.Join(words, "-")
 }
 
+// WithProjectIdentityHeader publishes Desk identity headers. The middleware
+// uses the verified principal in the request context to identify external consumers.
 func (a *Service) WithProjectIdentityHeader(next http.Handler) http.Handler {
-	if a == nil {
-		return next
-	}
 	repo := projectid.IdentifyRepo(a.ProjectRepoPath())
-	if repo.RepoHash == "" && a.Identity == nil && strings.TrimSpace(a.Project) == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deskkit.PrincipalFromContext(r.Context()).Role == externalConsumerRole {
+			filtered := &externalConsumerResponse{ResponseWriter: w}
+			filtered.stripProjectIdentity()
+			defer filtered.stripProjectIdentity()
+			next.ServeHTTP(filtered, r)
+			return
+		}
 		if repo.RepoHash != "" {
 			w.Header().Set(HeaderRepoHash, repo.RepoHash)
 		}
@@ -222,6 +227,43 @@ func (a *Service) WithProjectIdentityHeader(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// externalConsumerResponse filters headers again at each point that can commit them.
+type externalConsumerResponse struct {
+	http.ResponseWriter
+}
+
+func (w *externalConsumerResponse) stripProjectIdentity() {
+	header := w.Header()
+	for name := range header {
+		if strings.EqualFold(name, HeaderRepoFullName) || strings.EqualFold(name, HeaderProjectID) || strings.EqualFold(name, HeaderRepoHash) {
+			delete(header, name)
+		}
+	}
+}
+
+func (w *externalConsumerResponse) WriteHeader(status int) {
+	w.stripProjectIdentity()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *externalConsumerResponse) Write(body []byte) (int, error) {
+	w.stripProjectIdentity()
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *externalConsumerResponse) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *externalConsumerResponse) FlushError() error {
+	w.stripProjectIdentity()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *externalConsumerResponse) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (a *Service) logicalProjectID() string {
