@@ -23,6 +23,7 @@ var (
 	aclOperatorAgent      = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent}}
 	aclOperatorAgentWrite = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent}, minAccess: AccessMember}
 	aclOperatorConn       = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleConnector}, minAccess: AccessMaintainer}
+	aclConnectorOnly      = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleConnector}}
 	aclAllRoles           = aclRuleSpec{roles: []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector}}
 	defaultACLRuleMap     = map[string]aclRuleSpec{
 		// Server mode, thin-client capability discovery, and OAuth2/OIDC auth endpoints.
@@ -60,6 +61,11 @@ var (
 		"GET /api/reviews/{id}":     aclOperatorAgent,
 		"POST /api/decisions/batch": aclOperatorMaintainer,
 		"POST /api/ingest":          aclOperatorConn,
+
+		// External signal delivery and operator revision history.
+		"POST /api/signals":               aclConnectorOnly,
+		"GET /api/signals":                aclOperatorOnly,
+		"GET /api/signals/{id}/revisions": aclOperatorOnly,
 
 		"GET /api/tasks/{id}/attention": aclOperatorAgent,
 
