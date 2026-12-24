@@ -29,6 +29,7 @@ import {
   useStreamSheetFilters,
 } from "./stream-sheet-filters";
 import { StreamSectionsBody } from "./stream-sheet-sections";
+import { useStreamActionability } from "./use-stream-actionability";
 
 export type { StreamOriginFilter, StreamScope };
 
@@ -148,11 +149,7 @@ function resolveStreamBatchSlots({
   };
 }
 
-/**
- * Reality-grounded StreamSheet with waiting queue, external signals,
- * active agent work, warm recent tail, and collapsed archive.
- */
-export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetProps) {
+function useStreamSheetModel(props: StreamSheetProps) {
   const { entities, sheets, focusedSheetId, isLive = false, overlayOpen = false } = props;
   const runtime = React.useContext(DeskStreamRuntimeContext);
   const targetBranch = props.targetBranch ?? runtime.targetBranch;
@@ -163,10 +160,12 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   const streamListRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 32 }, streamScrollElRef);
   usePreserveSheetScroll("stream:root", streamScrollElRef);
   const batchState = useStreamBatchState(isLive, entities, props.snapshotOverride);
+  const actionability = useStreamActionability({ isLive });
   const { hoveredCodeRef, quickLookEntity, closeQuickLook } = useStreamQuickLook(entities, overlayOpen, props.onOpenEntity);
   const deferredQuery = React.useDeferredValue(props.query);
   const filters = useStreamSheetFilters({
     entities,
+    actionabilityByKey: actionability.byKey,
     scope: props.scope,
     query: deferredQuery,
     levels: props.levels,
@@ -177,8 +176,34 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
     onLevelsChange: props.onLevelsChange,
     onRisksChange: props.onRisksChange,
   });
+  const handleRefresh = React.useMemo(() => {
+    if (!props.onRefresh) return undefined;
+    const onRefresh = props.onRefresh;
+    return () => {
+      onRefresh();
+      if (isLive) void actionability.refetch();
+    };
+  }, [props.onRefresh, isLive, actionability.refetch]);
   const focusedSheet = sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1];
-  const batchSlots = resolveStreamBatchSlots({ batchState, hasWaiting: filters.groups.waiting.length > 0, onOpenMergeDialog: handleOpenMergeDialog });
+  const batchSlots = resolveStreamBatchSlots({
+    batchState,
+    hasWaiting: filters.groups.waiting.length > 0,
+    onOpenMergeDialog: handleOpenMergeDialog,
+  });
+  return {
+    isLive, targetBranch, loadError, mergeDialogOpen, setMergeDialogOpen,
+    streamScrollElRef, streamListRef, batchState, hoveredCodeRef, quickLookEntity,
+    closeQuickLook, deferredQuery, filters, handleRefresh, focusedSheet, batchSlots,
+  };
+}
+
+/**
+ * Reality-grounded StreamSheet with waiting queue, external signals,
+ * active agent work, warm recent tail, and collapsed archive.
+ */
+export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetProps) {
+  const { entities, sheets } = props;
+  const m = useStreamSheetModel(props);
 
   const renderRow = (item: StreamEntity, variant: StreamRowVariant) => (
     <StreamEntityRow
@@ -187,14 +212,14 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
       variant={variant}
       entities={entities}
       sheets={sheets}
-      focusedSheet={focusedSheet}
+      focusedSheet={m.focusedSheet}
       activeTrailRoot={props.activeTrailRoot}
       savedTrailCounts={props.savedTrailCounts}
       remarkCounts={props.remarkCounts}
-      activeCollisionsByCode={filters.activeCollisionsByCode}
-      batchState={batchState}
-      query={deferredQuery}
-      hoveredCodeRef={hoveredCodeRef}
+      activeCollisionsByCode={m.filters.activeCollisionsByCode}
+      batchState={m.batchState}
+      query={m.deferredQuery}
+      hoveredCodeRef={m.hoveredCodeRef}
       onOpenEntity={props.onOpenEntity}
       onStackEntity={props.onStackEntity}
       onHoverSheetId={props.onHoverSheetId}
@@ -204,7 +229,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <StreamSheetFilterBars
-        filters={filters}
+        filters={m.filters}
         query={props.query}
         levels={props.levels}
         risks={props.risks}
@@ -218,52 +243,52 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
         onCloseSheet={props.onCloseSheet}
       />
 
-      <div ref={streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
+      <div ref={m.streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
         <StreamSectionsBody
-          isQuietDay={filters.isQuietDay}
-          isLive={isLive}
-          loadError={loadError}
-          targetBranch={targetBranch}
+          isQuietDay={m.filters.isQuietDay}
+          isLive={m.isLive}
+          loadError={m.loadError}
+          targetBranch={m.targetBranch}
           totalEntities={entities.length}
-          waitingHeaderAction={batchSlots.waitingHeaderAction}
-          waitingSubbarControls={batchSlots.waitingSubbarControls}
-          batchControls={batchSlots.fallbackBatchControls}
-          groups={filters.groups}
-          isArchiveExpanded={filters.isArchiveExpanded}
-          totalMatched={filters.totalMatched}
-          pendingOnly={filters.pendingOnly}
-          hasSearch={filters.hasSearch}
-          hasActiveFilters={filters.hasActiveFilters}
-          activeFilterCount={filters.activeFilterCount}
-          scrollRef={streamScrollElRef}
+          waitingHeaderAction={m.batchSlots.waitingHeaderAction}
+          waitingSubbarControls={m.batchSlots.waitingSubbarControls}
+          batchControls={m.batchSlots.fallbackBatchControls}
+          groups={m.filters.groups}
+          isArchiveExpanded={m.filters.isArchiveExpanded}
+          totalMatched={m.filters.totalMatched}
+          pendingOnly={m.filters.pendingOnly}
+          hasSearch={m.filters.hasSearch}
+          hasActiveFilters={m.filters.hasActiveFilters}
+          activeFilterCount={m.filters.activeFilterCount}
+          scrollRef={m.streamScrollElRef}
           renderRow={renderRow}
           onOpenEntity={props.onOpenEntity}
-          onToggleArchive={filters.toggleArchive}
-          onResetFiltersAndQuery={filters.resetFiltersAndQuery}
-          onRefresh={props.onRefresh}
+          onToggleArchive={m.filters.toggleArchive}
+          onResetFiltersAndQuery={m.filters.resetFiltersAndQuery}
+          onRefresh={m.handleRefresh}
         />
       </div>
 
       <StreamBatchApproveBar
-        batchState={batchState}
-        onRefresh={props.onRefresh}
+        batchState={m.batchState}
+        onRefresh={m.handleRefresh}
         submitDecisionsBatch={props.submitDecisionsBatch}
       />
-      {(mergeDialogOpen || isBunSsr) && (
+      {(m.mergeDialogOpen || isBunSsr) && (
         <React.Suspense fallback={null}>
           <LazyBatchMergeDialog
-            open={mergeDialogOpen}
-            onOpenChange={setMergeDialogOpen}
-            batch={batchState.compatibleMergeBatch}
-            rev={batchState.rev}
-            onRefresh={props.onRefresh}
+            open={m.mergeDialogOpen}
+            onOpenChange={m.setMergeDialogOpen}
+            batch={m.batchState.compatibleMergeBatch}
+            rev={m.batchState.rev}
+            onRefresh={m.handleRefresh}
             submitMergeBatch={props.submitMergeBatch}
           />
         </React.Suspense>
       )}
       <StreamQuickLookModal
-        entity={quickLookEntity}
-        onClose={closeQuickLook}
+        entity={m.quickLookEntity}
+        onClose={m.closeQuickLook}
         onOpenEntity={props.onOpenEntity}
         onStackEntity={props.onStackEntity}
       />

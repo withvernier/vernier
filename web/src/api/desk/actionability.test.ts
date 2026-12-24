@@ -65,3 +65,20 @@ it("accepts an empty actionability owner ID", async () => {
   const result = await fetchActionability();
   expect(result.items[0]?.owner).toEqual(owner);
 });
+
+it("forwards include_closed query parameter to /api/actionability", async () => {
+  const urls: string[] = [];
+  const page = { items: [task], counts, rev: 15 };
+  globalThis.fetch = (async (input) => {
+    urls.push(String(input));
+    return Response.json(page);
+  }) as typeof fetch;
+
+  await fetchActionability({ include_closed: true, limit: 200 });
+  await fetchActionability({ include_closed: false, limit: 50, offset: 50 });
+
+  expect(urls).toEqual([
+    "/api/actionability?include_closed=true&limit=200",
+    "/api/actionability?include_closed=false&limit=50&offset=50",
+  ]);
+});
