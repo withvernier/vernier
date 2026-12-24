@@ -1,15 +1,7 @@
 import * as React from "react";
 import { cn } from "@/lib/cn";
 import { CodeDiffHeader } from "./code-diff-header";
-import {
-  buildSplitRows, CodeDiffCurtain, CodeDiffHunkRibbon, extractHunks, type SplitRow,
-} from "./code-diff-helpers";
-import {
-  SplitDiffRows, UnifiedDiffRows, type DiffCommentHandlers,
-} from "./code-diff-rows";
-import {
-  DIFF_VIRTUAL_THRESHOLD, DiffColumns, findLineRowIndex, VirtualizedDiffTable,
-} from "./code-diff-virtual-table";
+import { CodeDiffViewAdapter } from "./code-diff-view-adapter";
 import { QuickLookDialog, useQuickLookTrigger } from "./file-preview";
 import { useClipboard } from "./use-clipboard";
 
@@ -101,73 +93,6 @@ function isLineHiddenByCurtain(
           (line) => line.type !== "hunk" && line.oldLine === activeLineNumber,
         );
   return idx >= CURTAIN_PREVIEW_LINES;
-}
-
-interface DiffJumpParams {
-  cardRef: React.RefObject<HTMLDivElement | null>;
-  scrollToIndexRef: React.MutableRefObject<((index: number, align?: "start" | "center") => void) | null>;
-  activeMode: "unified" | "split";
-  collapsed: boolean;
-  showCurtain: boolean;
-  shouldVirtualize: boolean;
-  splitRows: SplitRow[];
-  activeLineNumber?: number | null;
-  focusLineSeq?: number;
-  targetLineRowIdx: number;
-  onExpandCurtain: () => void;
-}
-
-function useCodeDiffNavigation({
-  cardRef, scrollToIndexRef, activeMode, collapsed, showCurtain, shouldVirtualize,
-  splitRows, activeLineNumber, focusLineSeq, targetLineRowIdx, onExpandCurtain,
-}: DiffJumpParams) {
-  const pendingHunkRef = React.useRef<number | null>(null);
-
-  const scrollToHunkNow = React.useCallback(
-    (lineIndex: number) => {
-      if (shouldVirtualize && scrollToIndexRef.current) {
-        const idx =
-          activeMode === "unified"
-            ? lineIndex
-            : splitRows.findIndex((row) => row.kind === "hunk" && row.hunkIdx === lineIndex);
-        if (idx >= 0) scrollToIndexRef.current(idx, "start");
-        return;
-      }
-      window.requestAnimationFrame(() => {
-        const row = cardRef.current?.querySelector<HTMLElement>(`tr[data-hunk-idx="${lineIndex}"]`);
-        row?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    },
-    [activeMode, cardRef, scrollToIndexRef, shouldVirtualize, splitRows],
-  );
-
-  const jumpToHunk = React.useCallback(
-    (lineIndex: number) => {
-      if (showCurtain) { pendingHunkRef.current = lineIndex; onExpandCurtain(); return; }
-      scrollToHunkNow(lineIndex);
-    },
-    [onExpandCurtain, showCurtain, scrollToHunkNow],
-  );
-
-  React.useEffect(() => {
-    if (pendingHunkRef.current === null || showCurtain) return;
-    const lineIndex = pendingHunkRef.current;
-    pendingHunkRef.current = null;
-    scrollToHunkNow(lineIndex);
-  }, [showCurtain, scrollToHunkNow]);
-
-  React.useEffect(() => {
-    if (collapsed || activeLineNumber == null || activeLineNumber <= 0) return;
-    if (showCurtain && targetLineRowIdx < 0) { onExpandCurtain(); return; }
-    if (shouldVirtualize && targetLineRowIdx >= 0 && scrollToIndexRef.current) {
-      scrollToIndexRef.current(targetLineRowIdx, "center");
-      return;
-    }
-    const row = cardRef.current?.querySelector<HTMLElement>(`tr[data-line-num="${activeLineNumber}"]`);
-    row?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [activeLineNumber, focusLineSeq, cardRef, collapsed, onExpandCurtain, scrollToIndexRef, showCurtain, shouldVirtualize, targetLineRowIdx]);
-
-  return jumpToHunk;
 }
 
 export interface CodeDiffCardProps {
@@ -280,9 +205,6 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   const resolvedLineAnnotations = useResolvedLineAnnotations(filePath, lineAnnotations);
   const [looking, setLooking] = React.useState(false);
   const { onKeyDown, ...hover } = useQuickLookTrigger(() => setLooking(true));
-  const cardRef = React.useRef<HTMLDivElement | null>(null);
-  const curtainSentinelRef = React.useRef<HTMLDivElement | null>(null);
-  const scrollToIndexRef = React.useRef<((index: number, align?: "start" | "center") => void) | null>(null);
   const { copied, onCopy } = useCopyPath(filePath);
   const [localCollapsed, setLocalCollapsed] = React.useState(false);
   const [localMode, setLocalMode] = React.useState<"unified" | "split">(mode);
@@ -299,26 +221,6 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   const { showCurtain, expandCurtain } = useCodeDiffCurtain({
     filePath, lines, isGenerated, additions, deletions, collapsed, activeLineNumber,
   });
-  const visibleLines = React.useMemo(
-    () => (collapsed ? [] : showCurtain ? lines.slice(0, CURTAIN_PREVIEW_LINES) : lines),
-    [collapsed, showCurtain, lines],
-  );
-  const hiddenLineCount = showCurtain ? Math.max(0, lines.length - visibleLines.length) : 0;
-  const hunks = React.useMemo(() => extractHunks(lines), [lines]);
-  const splitRows = React.useMemo(
-    () => (!collapsed && activeMode === "split" ? buildSplitRows(visibleLines) : []),
-    [collapsed, activeMode, visibleLines],
-  );
-  const totalRows = activeMode === "unified" ? visibleLines.length : splitRows.length;
-  const shouldVirtualize = totalRows > DIFF_VIRTUAL_THRESHOLD;
-  const targetLineRowIdx = React.useMemo(
-    () => findLineRowIndex(activeMode, visibleLines, splitRows, activeLineNumber),
-    [activeMode, visibleLines, splitRows, activeLineNumber],
-  );
-  const jumpToHunk = useCodeDiffNavigation({
-    cardRef, scrollToIndexRef, activeMode, collapsed, showCurtain, shouldVirtualize,
-    splitRows, activeLineNumber, focusLineSeq, targetLineRowIdx, onExpandCurtain: expandCurtain,
-  });
   const submitComment = React.useCallback(
     (lineKey: string, lineNumber: number, text: string) => {
       if (!text || !onAddComment) return;
@@ -328,14 +230,13 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
     [onAddComment],
   );
   const commentsByLine = React.useMemo(() => groupCommentsByLine(comments), [comments]);
-  const codeCellWrap = activeWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre";
-  const commentHandlers: DiffCommentHandlers = {
+  const commentHandlers = {
     commentsByLine, draftLineKey, onToggleDraftLine: setDraftLineKey,
     onSubmitComment: submitComment, onDeleteComment, canAddComment: Boolean(onAddComment),
   };
 
   return (
-    <div ref={cardRef} {...(preview ? {} : hover)} data-slot="code-diff-card" data-viewed={viewed ? "true" : undefined} className={cn("rounded-xl border bg-surface coss-panel transition-[border-color,opacity] duration-150", viewed ? "border-border-subtle opacity-80 hover:opacity-100" : "border-border")}>
+    <div {...(preview ? {} : hover)} data-slot="code-diff-card" data-viewed={viewed ? "true" : undefined} className={cn("rounded-xl border bg-surface coss-panel transition-[border-color,opacity] duration-150", viewed ? "border-border-subtle opacity-80 hover:opacity-100" : "border-border")}>
       {looking && <QuickLookDialog title={filePath} onClose={() => setLooking(false)}>
         <CodeDiffCard preview filePath={filePath} additions={additions} deletions={deletions}
           lines={lines} mode={activeMode} wrap={activeWrap} showControls maxHeightClassName="max-h-[65dvh]"
@@ -350,34 +251,16 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
         onToggleMode={(e) => { e.stopPropagation(); const next = activeMode === "unified" ? "split" : "unified"; if (onModeChange) onModeChange(next); else setLocalMode(next); }}
         onToggleWrap={(e) => { e.stopPropagation(); const next = !activeWrap; if (onWrapChange) onWrapChange(next); else setLocalWrap(next); }}
       />
-      {!collapsed && hunks.length >= 2 && <CodeDiffHunkRibbon hunks={hunks} onJumpToHunk={jumpToHunk} />}
       {!collapsed && (
-        <div className="relative w-full overflow-hidden rounded-b-xl">
-          {shouldVirtualize ? (
-            <VirtualizedDiffTable
-              filePath={filePath} activeMode={activeMode} activeWrap={activeWrap}
-              codeCellWrap={codeCellWrap} visibleLines={visibleLines} splitRows={splitRows}
-              handlers={commentHandlers} commentsCount={comments.length}
-              activeLineNumber={activeLineNumber} initialTargetIndex={targetLineRowIdx}
-              scrollContainerRef={scrollContainerRef} maxHeightClassName={maxHeightClassName}
-              scrollToIndexRef={scrollToIndexRef} lineAnnotations={resolvedLineAnnotations}
-            />
-          ) : (
-            <div data-diff-virtualized="false" data-diff-total-rows={totalRows} className="w-full overflow-x-auto font-mono text-[12px] leading-[1.65]">
-              <table className={cn("w-full border-collapse", activeWrap && "table-fixed")}>
-                <DiffColumns mode={activeMode} wrap={activeWrap} />
-                <tbody>
-                  {activeMode === "unified" ? (
-                    <UnifiedDiffRows filePath={filePath} visibleLines={visibleLines} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} lineAnnotations={resolvedLineAnnotations} />
-                  ) : (
-                    <SplitDiffRows filePath={filePath} splitRows={splitRows} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} lineAnnotations={resolvedLineAnnotations} />
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <CodeDiffCurtain showCurtain={showCurtain} hiddenLineCount={hiddenLineCount} onExpandCurtain={expandCurtain} sentinelRef={curtainSentinelRef} />
-        </div>
+        <CodeDiffViewAdapter
+          filePath={filePath} lines={lines} mode={activeMode} wrap={activeWrap}
+          handlers={commentHandlers} commentsCount={comments.length}
+          activeLineNumber={activeLineNumber} focusLineSeq={focusLineSeq}
+          lineAnnotations={resolvedLineAnnotations}
+          scrollContainerRef={scrollContainerRef} maxHeightClassName={maxHeightClassName}
+          previewLines={showCurtain ? CURTAIN_PREVIEW_LINES : undefined}
+          onExpandCurtain={expandCurtain}
+        />
       )}
     </div>
   );
