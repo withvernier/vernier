@@ -15,7 +15,7 @@ import (
 
 var publicRootCommands = []string{
 	"login", "logout", "setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
-	"worktree", "pair", "close", "journal", "metrics", "rag",
+	"worktree", "pair", "close", "journal", "metrics", "rag", "trace",
 	"mcp", "version", "completion", "i18n", "agent",
 }
 
@@ -98,6 +98,8 @@ func structuredSubcommandFlagSpecs(subcmd string) (valueFlags, boolFlags map[str
 		boolFlags = map[string]bool{"json": true}
 	case "open":
 		boolFlags = map[string]bool{"print": true}
+	case "trace":
+		valueFlags["source"] = true
 	case "demo":
 		boolFlags = map[string]bool{"open": true, "reset": true}
 		valueFlags["data"], valueFlags["pg-mode"], valueFlags["ui-dir"] = true, true, true
@@ -217,7 +219,7 @@ _vrn_completions() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local root_cmds="login logout setup init doctor status open desk demo backup worktree pair close journal metrics rag mcp version completion i18n agent"
+  local root_cmds="login logout setup init doctor status open desk demo backup worktree pair close journal metrics rag trace mcp version completion i18n agent"
   local agent_cmds="brief show next thread review search proposal discover progress ask critical plan start stop submit metrics inbox watch ack doctor worktree spec adr arch code context check check-write test-guard evaluate artifact discovery audit consult handoff wait wave journal rag research friction merge-checks merge-sync intake fleet"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
@@ -258,6 +260,17 @@ _vrn_completions() {
     rag)
       COMPREPLY=( $(compgen -W "mount unmount reindex status model" -- "$cur") )
       ;;
+    trace)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "import" -- "$cur") )
+      elif [[ ${COMP_WORDS[2]} == import ]]; then
+        if [[ $prev == --source ]]; then
+          COMPREPLY=( $(compgen -W "codex agy claude cursor opencode auto" -- "$cur") )
+        else
+          COMPREPLY=( $(compgen -W "--source --help" -- "$cur") )
+        fi
+      fi
+      ;;
     completion)
       COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
       ;;
@@ -290,6 +303,7 @@ _vrn() {
     'journal:Экспорт Дневника Координатора в Markdown/JSON'
     'metrics:Метрики оптимизации харнеса и скилла (skill_sha), FPY и OTel'
     'rag:Управление локальной базой знаний RAG'
+    'trace:Import scrubbed local agent traces'
     'mcp:Локальный stdio-прокси MCP'
     'version:Показать версию и метаданные сборки'
     'completion:Сгенерировать автодополнение для bash, zsh или fish'
@@ -342,6 +356,17 @@ _vrn() {
     rag)
       compadd -- mount unmount reindex status model
       ;;
+    trace)
+      if (( CURRENT == 3 )); then
+        compadd -- import
+      elif [[ $words[3] == import ]]; then
+        if [[ $words[CURRENT-1] == --source ]]; then
+          compadd -- codex agy claude cursor opencode auto
+        else
+          compadd -- --source --help
+        fi
+      fi
+      ;;
     completion)
       compadd -- bash zsh fish
       ;;
@@ -371,6 +396,7 @@ complete -c vrn -n '__fish_use_subcommand' -a 'close' -d 'Закрыть зад�
 complete -c vrn -n '__fish_use_subcommand' -a 'journal' -d 'Экспорт Дневника Координатора'
 complete -c vrn -n '__fish_use_subcommand' -a 'metrics' -d 'Метрики оптимизации, FPY и OTel'
 complete -c vrn -n '__fish_use_subcommand' -a 'rag' -d 'Управление базой знаний RAG'
+complete -c vrn -n '__fish_use_subcommand' -a 'trace' -d 'Import scrubbed local agent traces'
 complete -c vrn -n '__fish_use_subcommand' -a 'mcp' -d 'Локальный stdio-прокси MCP'
 complete -c vrn -n '__fish_use_subcommand' -a 'version' -d 'Показать версию сборки'
 complete -c vrn -n '__fish_use_subcommand' -a 'completion' -d 'Сгенерировать автодополнение оболочки'
@@ -383,6 +409,8 @@ complete -c vrn -n '__fish_seen_subcommand_from worktree' -a 'audit prune'
 complete -c vrn -n '__fish_seen_subcommand_from pair' -a 'start finish abort'
 complete -c vrn -n '__fish_seen_subcommand_from journal' -a 'export'
 complete -c vrn -n '__fish_seen_subcommand_from rag' -a 'mount unmount reindex status model'
+complete -c vrn -n '__fish_seen_subcommand_from trace; and not __fish_seen_subcommand_from import' -a 'import'
+complete -c vrn -n '__fish_seen_subcommand_from trace; and __fish_seen_subcommand_from import' -l source -x -a 'codex agy claude cursor opencode auto'
 complete -c vrn -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 complete -c vrn -n '__fish_seen_subcommand_from agent' -a 'brief show next thread review search proposal discover progress ask critical plan start stop submit metrics inbox watch ack doctor worktree spec adr arch code context check check-write test-guard evaluate artifact discovery audit consult handoff wait wave journal rag research friction merge-checks merge-sync intake fleet'
 `

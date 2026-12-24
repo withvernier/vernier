@@ -66,6 +66,7 @@ type CLI struct {
 	Journal  JournalCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Экспорт Дневника Координатора в Markdown/JSON (export)."`
 	Metrics  MetricsCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Метрики оптимизации харнеса и скилла (skill_sha), FPY и экспорт OTel GenAI JSONL."`
 	RAG      RAGCmd      `cmd:"" name:"rag" passthrough:"" group:"Операторские команды:" help:"Управление локальной базой знаний RAG (mount, unmount, reindex, status)."`
+	Trace    TraceCmd    `cmd:"" group:"Операторские команды:" help:"Import scrubbed local agent traces."`
 
 	// Diagnostics and shell helpers.
 	MCP        MCPCmd        `cmd:"" name:"mcp" group:"Диагностика и оболочка:" help:"Локальный stdio-прокси MCP (JSON-RPC 2.0 -> POST <BaseURL>/mcp)."`
