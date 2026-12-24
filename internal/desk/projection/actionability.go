@@ -92,6 +92,9 @@ type PartActionability struct {
 
 type TaskActionability struct {
 	TaskID      string                 `json:"task_id"`
+	Number      int32                  `json:"number,omitempty"`
+	Code        string                 `json:"code,omitempty"`
+	Title       string                 `json:"title,omitempty"`
 	Lifecycle   ActionabilityLifecycle `json:"lifecycle"`
 	PrimaryPart string                 `json:"primary_part,omitempty"`
 	Actionability
@@ -126,6 +129,9 @@ type PartActionabilityFacts struct {
 // the open state used by existing rows with no closed_status.
 type TaskActionabilityFacts struct {
 	TaskID              string
+	Number              int32
+	Code                string
+	Title               string
 	Lifecycle           ActionabilityLifecycle
 	State               string // work_progress.state
 	Planner             ActionabilityOwner
@@ -226,6 +232,9 @@ func actionabilityStep(viewer string, phase ActionabilityPhase, owner Actionabil
 func ComputeTaskActionability(facts TaskActionabilityFacts, viewer string) TaskActionability {
 	task := TaskActionability{
 		TaskID:    facts.TaskID,
+		Number:    facts.Number,
+		Code:      facts.Code,
+		Title:     facts.Title,
 		Lifecycle: facts.Lifecycle,
 		Completion: ActionabilityCompletion{
 			MergeVerified:       facts.MergeVerified,

@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/projection"
+	"vernier/internal/desk/reviewpolicy"
 )
 
 type actionabilityInput struct {
@@ -55,6 +56,7 @@ func registerActionabilityAPI(api huma.API, a *App) {
 
 func (a *App) readActionability(ctx context.Context, opts projection.ActionabilityListOptions) (actionabilityResponse, error) {
 	var result actionabilityResponse
+	opts.TaskPrefixForRepo = a.actionabilityTaskPrefix
 	// The revision read and loader must share the same MVCC snapshot.
 	err := pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -74,6 +76,17 @@ func (a *App) readActionability(ctx context.Context, opts projection.Actionabili
 		return nil
 	})
 	return result, err
+}
+
+func (a *App) actionabilityTaskPrefix(repoKey string) string {
+	if repoKey == "" {
+		repoKey = a.project
+	}
+	repo, ok := a.repos[repoKey]
+	if !ok || repo.Path == "" {
+		return ""
+	}
+	return reviewpolicy.LoadRepoPolicyForBranch(repo.Path, repo.Branch).EffectiveTaskPrefix()
 }
 
 func actionabilityViewer(ctx context.Context, q *dbgen.Queries) (string, error) {

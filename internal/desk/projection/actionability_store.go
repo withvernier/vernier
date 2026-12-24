@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/riskpath"
 )
 
 // ActionabilityListOptions scopes the totals by repository and the page by group.
@@ -17,6 +19,8 @@ type ActionabilityListOptions struct {
 	IncludeClosed bool
 	Offset        int
 	Limit         int // Zero uses a page size of 50.
+	// TaskPrefixForRepo resolves a stored repository key. Nil or an empty result uses the default prefix.
+	TaskPrefixForRepo func(repo string) string
 }
 
 type TaskActionabilityPage struct {
@@ -49,7 +53,7 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	}
 	defer rows.Close()
 
-	tasks, err := projectActionabilityRows(rows, opts.Viewer)
+	tasks, err := projectActionabilityRows(rows, opts)
 	if err != nil {
 		return TaskActionabilityPage{}, err
 	}
@@ -76,16 +80,17 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	return page, nil
 }
 
-func projectActionabilityRows(rows pgx.Rows, viewer string) ([]TaskActionability, error) {
+func projectActionabilityRows(rows pgx.Rows, opts ActionabilityListOptions) ([]TaskActionability, error) {
 	var tasks []TaskActionability
 	var facts TaskActionabilityFacts
+	prefixes := make(map[string]string)
 	allPartsMerged := true
 	appendTask := func() {
 		facts.MergeVerified = facts.MergeVerified && allPartsMerged
-		tasks = append(tasks, ComputeTaskActionability(facts, viewer))
+		tasks = append(tasks, ComputeTaskActionability(facts, opts.Viewer))
 	}
 	for rows.Next() {
-		task, part, err := scanActionabilityRow(rows, viewer)
+		task, part, repo, err := scanActionabilityRow(rows, opts.Viewer)
 		if err != nil {
 			return nil, fmt.Errorf("scan task actionability: %w", err)
 		}
@@ -93,6 +98,12 @@ func projectActionabilityRows(rows pgx.Rows, viewer string) ([]TaskActionability
 			if facts.TaskID != "" {
 				appendTask()
 			}
+			prefix, cached := prefixes[repo]
+			if !cached && opts.TaskPrefixForRepo != nil {
+				prefix = opts.TaskPrefixForRepo(repo)
+				prefixes[repo] = prefix
+			}
+			task.Code = riskpath.FormatTaskKey(prefix, int64(task.Number))
 			facts = task
 			allPartsMerged = true
 		}
@@ -111,20 +122,21 @@ func projectActionabilityRows(rows pgx.Rows, viewer string) ([]TaskActionability
 	return tasks, nil
 }
 
-func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, PartActionabilityFacts, error) {
+func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, PartActionabilityFacts, string, error) {
 	var task TaskActionabilityFacts
 	var part PartActionabilityFacts
+	var repo string
 	var ownerID, ownerKind, planReviewerID, planReviewerKind, reviewerID, reviewerKind, holderID, holderKind string
 	var sharedReviewer bool
 	err := row.Scan(
-		&task.TaskID, &task.Lifecycle, &task.State, &ownerID, &ownerKind,
+		&task.TaskID, &task.Number, &task.Title, &repo, &task.Lifecycle, &task.State, &ownerID, &ownerKind,
 		&planReviewerID, &planReviewerKind, &task.PlanDecisionOrigin, &sharedReviewer,
 		&part.Part, &part.State, &reviewerID, &reviewerKind, &holderID, &holderKind, &part.ActiveRun,
 		&part.DependencyBlocked, &part.CriticalStatus, &part.ChecksDue, &part.MergeDue, &part.MergeVerified,
 		&part.DecisionOrigin, &part.CriticalDecisionOrigin,
 	)
 	if err != nil {
-		return task, part, err
+		return task, part, repo, err
 	}
 
 	task.Planner = resolveActionabilityOwner(ownerID, ownerKind, OwnerHuman)
@@ -136,7 +148,7 @@ func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, 
 	part.Reviewer = resolveActionabilityReviewer(reviewerID, reviewerKind, viewer, sharedReviewer)
 	part.CriticalReviewer = task.PlanReviewer
 	part.MergeOwner = task.Planner
-	return task, part, nil
+	return task, part, repo, nil
 }
 
 func resolveActionabilityReviewer(id, kind, viewer string, sharedReviewer bool) ActionabilityOwner {
@@ -173,7 +185,7 @@ WITH viewer AS (
           AND a.kind = 'human' AND a.disabled_at IS NULL
     ) AS shared_reviewer
 )
-SELECT t.id::text, COALESCE(t.closed_status, ''), w.state,
+SELECT t.id::text, i.number, t.title, i.repo, COALESCE(t.closed_status, ''), w.state,
        t.owner_id, COALESCE(CASE WHEN owner.disabled_at IS NOT NULL THEN 'disabled' ELSE owner.kind END, ''),
        COALESCE(plan_inbox.reviewer, plan_request.reviewer, ''),
        COALESCE(CASE WHEN plan_actor.disabled_at IS NOT NULL THEN 'disabled' ELSE plan_actor.kind END, ''),
