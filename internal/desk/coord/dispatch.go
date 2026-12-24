@@ -77,11 +77,14 @@ func (c Dispatcher) SyncCompatible(
 		return changed, err
 	}
 
-	profileID, profile, hasProfile := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
+	defaultID, defaultProfile, hasDefault := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
 	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
 	if err != nil {
 		return changed, err
 	}
+	recommendations := c.dispatchRecommendations(ctx, project, defaultID)
+	useRecommendation := settings.Mode == coordinator.ModeSuggest || (settings.Mode == coordinator.ModeArmed &&
+		strings.TrimSpace(settings.DefaultProfile) == "" && strings.TrimSpace(runnersCfg.DefaultProfile) == "")
 	waveUsed := settings.WaveUsed
 	for _, part := range compatible {
 		if ctx.Err() != nil {
@@ -108,6 +111,13 @@ func (c Dispatcher) SyncCompatible(
 			if resumed {
 				waveUsed, changed = newWave, true
 				continue
+			}
+		}
+		profileID, profile, hasProfile := defaultID, defaultProfile, hasDefault
+		if useRecommendation && !coordinator.IsPlanDispatch(part.Part) && len(recommendations) > 0 {
+			workload := ClassifyReliabilityWorkload(part.Paths, part.Title, nil)
+			if rec, ok := recommendations[dispatchReliabilityWorkload(workload)]; ok {
+				profileID, profile, hasProfile = rec.id, rec.profile, true
 			}
 		}
 		params := c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev)

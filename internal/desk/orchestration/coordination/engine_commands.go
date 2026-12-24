@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +18,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/observability"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
 )
@@ -54,6 +56,15 @@ func (r engineDispatchRuntime) ProjectKey() string {
 		return ""
 	}
 	return strings.TrimSpace(r.engine.app.Project)
+}
+
+func (engineDispatchRuntime) CurrentSkillSHA() string {
+	return CurrentSkillSHA()
+}
+
+func (r engineDispatchRuntime) LoadRunnerHistory(ctx context.Context, project string, since, asOf time.Time, limit int) ([]coord.ReliabilityObservation, error) {
+	reports := observability.NewReports(r.engine.app.DB, nil, observability.L4Codes{})
+	return reports.RunnerHistory(ctx, project, since, asOf, limit)
 }
 
 func (c *Engine) UpdateMode(ctx context.Context, req CoordinatorModeRequest) (CoordinatorStatusResponse, error) {
