@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,6 +17,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/rag"
 	"vernier/internal/security"
@@ -26,6 +28,7 @@ const (
 	maxSupervisorRAGLimit     = 32
 	maxRAGFallbackTerms       = 3
 	minRAGFallbackTermRunes   = 4
+	workerPinnedBriefTimeout  = 800 * time.Millisecond
 )
 
 type supervisorRAGState struct {
@@ -109,6 +112,24 @@ func (s *DeskCoordinatorSupervisor) ragRetriever() coord.RAGRetriever {
 		st.adapter = NewRAGServiceAdapter(s.app.DB, svc)
 	}
 	return st.adapter
+}
+
+func (s *DeskCoordinatorSupervisor) workerPinnedBrief(ctx context.Context, wave string) string {
+	query := knowledge.SharedContextQuery{ProjectID: s.app.Project, Scope: knowledge.SharedContextWorker}
+	// The consumer is the dispatched worker, even when an operator starts or resumes it.
+	worker := deskkit.WithPrincipal(ctx, deskkit.Principal{Role: deskkit.RoleAgent})
+	var briefs []knowledge.PinnedBrief
+	if s.app.DB != nil && query.Validate(worker) == nil {
+		readCtx, cancel := context.WithTimeout(worker, workerPinnedBriefTimeout)
+		defer cancel()
+		// A failed read leaves the wave conventions available for this launch.
+		briefs, _ = knowledge.NewLocalPG17Provider(s.app.DB).RecallPinnedBriefSnapshot(readCtx, query)
+	}
+	brief, err := BuildCoordinatorPinnedBrief(worker, query, briefs, wave)
+	if err != nil {
+		return wave
+	}
+	return brief.Text
 }
 
 type countingRAGRetriever struct {

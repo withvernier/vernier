@@ -473,6 +473,7 @@ func (s *DeskCoordinatorSupervisor) BuildPrompt(
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
 	in.Locale = locale.FromContext(ctx)
+	in.WaveConventionBlock = s.workerPinnedBrief(ctx, in.WaveConventionBlock)
 	return coordinator.BuildDispatchPromptWithRedactions(in, s.app.OperatorToken(), s.app.ConnectorToken())
 }
 
@@ -493,7 +494,9 @@ func (s *DeskCoordinatorSupervisor) BuildResumePrompt(
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef, s.ragRetriever())
 	in.Locale = locale.FromContext(ctx)
-	return coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
+	in.WaveConventionBlock = s.workerPinnedBrief(ctx, in.WaveConventionBlock)
+	secrets := []string{s.app.OperatorToken(), s.app.ConnectorToken()}
+	prompt, err := coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
 		PromptInput:          in,
 		HasProviderSession:   hasProviderSession,
 		PreviousStatus:       prev.Status,
@@ -501,7 +504,11 @@ func (s *DeskCoordinatorSupervisor) BuildResumePrompt(
 		InterruptedByRestart: prev.InterruptedByRestart,
 		GitStatusSummary:     gitStatus,
 		OperatorNote:         operatorNote,
-	}, s.app.OperatorToken(), s.app.ConnectorToken())
+	}, secrets...)
+	if err == nil && hasProviderSession {
+		prompt = prependNativeResumeBrief(in.WaveConventionBlock, prompt, secrets)
+	}
+	return prompt, err
 }
 func (s *DeskCoordinatorSupervisor) Port() string { return s.port }
 func (launch *preparedDispatchLaunch) SetWorktree(path, branch, sha string, resumed bool) {
