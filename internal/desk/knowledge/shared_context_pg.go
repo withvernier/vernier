@@ -61,26 +61,67 @@ func (p *LocalPG17Provider) Recall(ctx context.Context, q SharedContextQuery) (S
 }
 
 func recallPinnedBriefs(ctx context.Context, tx pgx.Tx, q SharedContextQuery) ([]PinnedBrief, error) {
-	rows, err := tx.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, revision, body
+	rows, err := tx.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, revision, body, superseded_at, invalidated_at
 		FROM shared_context_brief`+sharedContextRecallFilter+`
 		AND provenance->>'trust_level' IN ('trusted_local', 'endorsed')
 		ORDER BY (scope <> 'global'), scope`, q.ProjectID, q.Scope, deskkit.PrincipalFromContext(ctx).CanReviewOrMerge())
 	if err != nil {
 		return nil, err
 	}
+	return scanPinnedBriefs(ctx, q, rows)
+}
+
+// RecallPinnedBriefSnapshot reads the current global and role slices for prompt
+// assembly. A stale head contributes its status and revision, with an empty body.
+func (p *LocalPG17Provider) RecallPinnedBriefSnapshot(ctx context.Context, q SharedContextQuery) ([]PinnedBrief, error) {
+	if err := q.Validate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := p.db.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, revision,
+		CASE WHEN status = 'active' THEN body ELSE '' END, superseded_at, invalidated_at
+		FROM (SELECT 'global'::text UNION SELECT $2::text) AS scopes(role)
+		CROSS JOIN LATERAL (
+			SELECT * FROM shared_context_brief
+			WHERE project_id = $1 AND scope = scopes.role
+			ORDER BY revision DESC LIMIT 1
+		) head
+		WHERE valid_from <= statement_timestamp() AND valid_to IS NULL
+		  AND superseded_at IS NULL AND (status = 'stale_input' OR (status = 'active' AND invalidated_at IS NULL))
+		  AND (provenance->>'confidentiality' = 'public'
+		       OR ($3 AND provenance->>'confidentiality' = 'private'))
+		ORDER BY (scope <> 'global'), scope`, q.ProjectID, q.Scope, deskkit.PrincipalFromContext(ctx).CanReviewOrMerge())
+	if err != nil {
+		return nil, fmt.Errorf("recall pinned brief snapshot: %w", err)
+	}
+	return scanPinnedBriefs(ctx, q, rows)
+}
+
+func scanPinnedBriefs(ctx context.Context, q SharedContextQuery, rows pgx.Rows) ([]PinnedBrief, error) {
 	defer rows.Close()
 
 	var briefs []PinnedBrief
 	for rows.Next() {
 		var brief PinnedBrief
-		if err := rows.Scan(append(sharedContextScan(&brief.SharedContextRecord), &brief.Revision, &brief.Body)...); err != nil {
+		if err := rows.Scan(append(sharedContextScan(&brief.SharedContextRecord),
+			&brief.Revision, &brief.Body, &brief.SupersededAt, &brief.InvalidatedAt)...); err != nil {
 			return nil, err
 		}
-		if q.CanReadBrief(ctx, brief) {
+		if q.CanReadPinnedBriefSnapshot(ctx, brief) {
 			briefs = append(briefs, brief)
 		}
 	}
 	return briefs, rows.Err()
+}
+
+// CanReadPinnedBriefSnapshot applies the brief's visibility rules to a stale
+// marker as well as an active body. A stale brief's body must never be rendered.
+func (q SharedContextQuery) CanReadPinnedBriefSnapshot(ctx context.Context, brief PinnedBrief) bool {
+	if brief.Status == SharedContextStaleInput {
+		brief.Status = SharedContextActive
+		brief.ValidTo = nil
+		brief.InvalidatedAt = nil
+	}
+	return q.CanReadBrief(ctx, brief)
 }
 
 func recallSharedEntries(ctx context.Context, tx pgx.Tx, q SharedContextQuery, result *SharedContextRecall) error {

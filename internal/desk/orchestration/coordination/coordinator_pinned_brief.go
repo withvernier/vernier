@@ -4,8 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/knowledge"
 )
 
@@ -27,8 +31,7 @@ type CoordinatorPinnedBrief struct {
 // BuildCoordinatorPinnedBrief assembles the global and requested role slices,
 // followed by the canonical WaveConventions text supplied by the coordinator.
 // The query and context must describe the recipient. The caller supplies brief
-// revisions from a server-resolved snapshot, including stale revisions for
-// which a marker is needed. Active-only Recall omits those revisions.
+// revisions from a server-resolved snapshot, including stale head revisions.
 func BuildCoordinatorPinnedBrief(
 	ctx context.Context,
 	query knowledge.SharedContextQuery,
@@ -42,7 +45,8 @@ func BuildCoordinatorPinnedBrief(
 	var global, scoped *knowledge.PinnedBrief
 	for i := range briefs {
 		brief := &briefs[i]
-		if brief.Revision < 1 || !canReadPinnedBriefSlice(ctx, query, *brief) {
+		if brief.Revision < 1 || !query.CanReadPinnedBriefSnapshot(ctx, *brief) ||
+			(brief.Status == knowledge.SharedContextActive && strings.TrimSpace(brief.Body) == "") {
 			continue
 		}
 		if brief.Scope == knowledge.SharedContextGlobal {
@@ -96,19 +100,6 @@ func BuildCoordinatorPinnedBrief(
 	return result, nil
 }
 
-func canReadPinnedBriefSlice(ctx context.Context, query knowledge.SharedContextQuery, brief knowledge.PinnedBrief) bool {
-	if brief.Status == knowledge.SharedContextStaleInput {
-		// Check whether the recipient may see the marker using the same scope
-		// and provenance rules as an active slice. Never render its stale body.
-		brief.Status = knowledge.SharedContextActive
-		brief.ValidTo = nil
-		brief.InvalidatedAt = nil
-	} else if strings.TrimSpace(brief.Body) == "" {
-		return false
-	}
-	return query.CanReadBrief(ctx, brief)
-}
-
 func latestPinnedBriefSlice(current, candidate *knowledge.PinnedBrief) *knowledge.PinnedBrief {
 	if current == nil || candidate.Revision > current.Revision {
 		return candidate
@@ -125,4 +116,40 @@ func normalizePinnedBriefText(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	return strings.Trim(text, "\n")
+}
+
+var promptEnvAssignment = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*=`)
+
+// Native resume has no WaveConventionBlock template slot. Apply prompt
+// redactions to its prefix before joining it to the rendered resume body.
+func prependNativeResumeBrief(brief, prompt string, secrets []string) string {
+	if brief == "" {
+		return prompt
+	}
+	brief = strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, brief)
+	for _, secret := range secrets {
+		if secret = strings.TrimSpace(secret); len(secret) >= 6 {
+			brief = strings.ReplaceAll(brief, secret, "[REDACTED]")
+		}
+	}
+	lines := strings.Split(brief, "\n")
+	for i, line := range lines {
+		for _, loc := range promptEnvAssignment.FindAllStringIndex(line, -1) {
+			if coordinator.IsForbiddenAgentEnvKey(line[loc[0] : loc[1]-1]) {
+				lines[i] = line[:loc[1]] + "[REDACTED]"
+				break
+			}
+		}
+	}
+	prefix := strings.TrimSpace(strings.Join(lines, "\n")) + "\n\n"
+	limit := min(len(prompt), coordinator.MaxDispatchPromptBytes-len(prefix))
+	for limit < len(prompt) && !utf8.RuneStart(prompt[limit]) {
+		limit--
+	}
+	return prefix + prompt[:limit]
 }
