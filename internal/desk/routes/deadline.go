@@ -48,7 +48,8 @@ func IsLongRunningWriteRoute(method, path string) bool {
 		"/api/coordinator/intake/enqueue",
 		"/api/git/merge",
 		"/api/git/merge-batch",
-		"/api/rag/reindex":
+		"/api/rag/reindex",
+		"/api/rag/sync/docs":
 		return true
 	default:
 		return isCoordinatorCardDecideRoute(normalized) || IsCoordinatorRunnerDryRunRoute(normalized)

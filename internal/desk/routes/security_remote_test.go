@@ -167,9 +167,12 @@ func TestLongRunningWriteRoutesIncludeRAGReindexAndDryRun(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/rag/reindex", true},
 		{http.MethodPost, "/p/demo/api/rag/reindex", true},
+		{http.MethodPost, "/api/rag/sync/docs", true},
+		{http.MethodPost, "/p/demo/api/rag/sync/docs", true},
 		{http.MethodPost, "/api/coordinator/runners/codex/dry-run", true},
 		{http.MethodPost, "/p/demo/api/coordinator/runners/codex/dry-run", true},
 		{http.MethodGet, "/api/rag/reindex", false},
+		{http.MethodGet, "/api/rag/sync/docs", false},
 		{http.MethodPost, "/api/coordinator/runners//dry-run", false},
 	} {
 		if got := IsLongRunningWriteRoute(tc.method, tc.path); got != tc.want {
@@ -195,6 +198,7 @@ func TestRemoteRBACRouteMatrixAndCapabilities(t *testing.T) {
 		{http.MethodPut, "/api/coordinator/runners", true, false, false, false},
 		{http.MethodPost, "/api/runners/launch", true, false, false, false},
 		{http.MethodPost, "/api/rag/sources", true, false, false, false},
+		{http.MethodPost, "/api/rag/sync/docs", true, false, false, false},
 		{http.MethodPut, "/api/coordinator/autonomy", true, false, false, false},
 		// Maintainer+ review/merge/PR routes
 		{http.MethodPost, "/api/git/merge", true, true, false, false},
@@ -306,5 +310,65 @@ func TestRemoteUnauth401LogoutSessionAndOAuthCallback(t *testing.T) {
 		"Sec-Fetch-Site":   "cross-site",
 	}); r.Code != http.StatusForbidden {
 		t.Fatalf("oauth callback with untrusted host = %d, want 403", r.Code)
+	}
+}
+
+func TestSecurityMiddlewareRAGSyncDocsRBAC(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	resolve := func(r *http.Request, _ string) deskkit.Principal {
+		switch r.Header.Get("Authorization") {
+		case "Bearer admin-tok":
+			return deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:admin", ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}
+		case "Bearer maint-tok":
+			return deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:maint", ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}
+		case "Bearer member-tok":
+			return deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:member", ActorID: "usr:mem", ProjectRole: deskkit.ProjectRoleMember}
+		case "Bearer viewer-tok":
+			return deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:viewer", ActorID: "usr:view", ProjectRole: deskkit.ProjectRoleViewer}
+		case "Bearer ag-tok":
+			return deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}
+		case "Bearer cn-tok":
+			return deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}
+		default:
+			return deskkit.Principal{Role: deskkit.RoleUnknown, ID: "unknown"}
+		}
+	}
+	mw := SecurityMiddleware(SecurityOptions{
+		Host:             "desk.example.com",
+		Mode:             "remote",
+		PublicOrigin:     "https://desk.example.com",
+		TrustedProxies:   trusted,
+		ResolvePrincipal: resolve,
+		CanAccess: func(p deskkit.Principal, method, path string) bool {
+			return DefaultACLRegistry().CanAccessPrincipal(p, method, path, true)
+		},
+	})
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	cases := []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{name: "admin", token: "Bearer admin-tok", want: http.StatusOK},
+		{name: "maintainer", token: "Bearer maint-tok", want: http.StatusForbidden},
+		{name: "member", token: "Bearer member-tok", want: http.StatusForbidden},
+		{name: "viewer", token: "Bearer viewer-tok", want: http.StatusForbidden},
+		{name: "agent", token: "Bearer ag-tok", want: http.StatusForbidden},
+		{name: "connector", token: "Bearer cn-tok", want: http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		rec := invokeRemoteHandler(h, http.MethodPost, "/api/rag/sync/docs", "10.0.0.2:9000", map[string]string{
+			"X-Forwarded-Host":  "desk.example.com",
+			"X-Forwarded-Proto": "https",
+			"Origin":            "https://desk.example.com",
+			"Authorization":     tc.token,
+		})
+		if rec.Code != tc.want {
+			t.Errorf("POST /api/rag/sync/docs role=%s: got %d, want %d", tc.name, rec.Code, tc.want)
+		}
 	}
 }
