@@ -27,7 +27,8 @@ func (e *ChiefEngine) executeMainTurn(
 	journalCtx := e.loadJournalContextForPacket(ctx, q)
 	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
 		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: journalCtx, Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
-		Safety: snap.Safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
+		IntentDrift: e.chiefPlanIntentDrift(ctx, snap.PendingDecisions),
+		Safety:      snap.Safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
 	})
 	if err != nil {
 		return sess, dbgen.CoordinatorTurn{}, nil, 0, nil, err
@@ -146,7 +147,8 @@ func (e *ChiefEngine) retryAfterResumeFailure(
 	}
 	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
 		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
-		Safety: snap.Safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
+		IntentDrift: e.chiefPlanIntentDrift(ctx, snap.PendingDecisions),
+		Safety:      snap.Safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
 	})
 	pgops.LogNonFatalErr("chief.retry_build_packet", pktErr)
 	turn, insErr := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
@@ -195,6 +197,7 @@ func (e *ChiefEngine) runEphemeralIntakeTurn(
 	}
 	pktRes, err := coordinator.BuildChiefIntakeTurnPacket(coordinator.ChiefPacketInput{
 		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, Safety: snap.Safety, EphemeralIntake: true,
+		IntentDrift: e.chiefIntakeIntentDrift(ctx, items),
 	}, items)
 	if err != nil || pktRes.IncludedIntakeCount == 0 {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false

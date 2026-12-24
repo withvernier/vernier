@@ -90,21 +90,46 @@ type ChiefSafetyState struct {
 	MaxParallel     int      `json:"max_parallel"`
 }
 
+// ChiefIntentDriftAdvisory contains only structured historical evidence for a
+// pending plan request or a public intake job linked to a current plan.
+type ChiefIntentDriftAdvisory struct {
+	TaskKey           string   `json:"task_key"`
+	PlanVersion       int      `json:"plan_version"`
+	RequestID         int64    `json:"request_id,omitempty"`
+	IntakeJobID       int64    `json:"intake_job_id,omitempty"`
+	Code              string   `json:"code"`
+	Part              string   `json:"part"`
+	Path              string   `json:"path,omitempty"`
+	Components        []string `json:"components,omitempty"`
+	Candidates        []string `json:"candidates,omitempty"`
+	Factors           []string `json:"factors,omitempty"`
+	Score             int      `json:"score"`
+	SampleTasks       int      `json:"sample_tasks"`
+	AffectedTasks     int      `json:"affected_tasks"`
+	TotalSamples      int      `json:"total_samples"`
+	RevisionTasks     int      `json:"revision_tasks,omitempty"`
+	ResultReworkTasks int      `json:"result_rework_tasks,omitempty"`
+	EvalFailureTasks  int      `json:"eval_failure_tasks,omitempty"`
+	EvalFailureTotal  int      `json:"eval_failure_total,omitempty"`
+	FrictionTasks     int      `json:"friction_tasks,omitempty"`
+}
+
 // CoordinatorTurnPacket is the bounded (<= 16 KiB) ephemeral context sent to Chief Coordinator.
 // Raw untrusted bodies and private records are structurally excluded.
 type CoordinatorTurnPacket struct {
-	Batch            CoalescedBatch          `json:"batch"`
-	Schedule         ChiefScheduleProjection `json:"schedule"`
-	OpenCards        []ChiefOpenCard         `json:"open_cards"`
-	PendingDecisions []ChiefPendingDecision  `json:"pending_decisions,omitempty"`
-	IntakeBriefs     []IntakeBrief           `json:"intake_briefs,omitempty"`
-	Journal          []ChiefJournalContext   `json:"journal,omitempty"`
-	Friction         []ChiefFrictionGroup    `json:"friction,omitempty"`
-	Safety           ChiefSafetyState        `json:"safety"`
-	SessionHandoff   string                  `json:"session_handoff,omitempty"`
-	Instruction      string                  `json:"instruction,omitempty"`
-	Ephemeral        bool                    `json:"ephemeral,omitempty"`
-	Trimmed          bool                    `json:"trimmed,omitempty"`
+	Batch            CoalescedBatch             `json:"batch"`
+	Schedule         ChiefScheduleProjection    `json:"schedule"`
+	OpenCards        []ChiefOpenCard            `json:"open_cards"`
+	PendingDecisions []ChiefPendingDecision     `json:"pending_decisions,omitempty"`
+	IntakeBriefs     []IntakeBrief              `json:"intake_briefs,omitempty"`
+	Journal          []ChiefJournalContext      `json:"journal,omitempty"`
+	Friction         []ChiefFrictionGroup       `json:"friction,omitempty"`
+	IntentDrift      []ChiefIntentDriftAdvisory `json:"intent_drift_advisories,omitempty"`
+	Safety           ChiefSafetyState           `json:"safety"`
+	SessionHandoff   string                     `json:"session_handoff,omitempty"`
+	Instruction      string                     `json:"instruction,omitempty"`
+	Ephemeral        bool                       `json:"ephemeral,omitempty"`
+	Trimmed          bool                       `json:"trimmed,omitempty"`
 }
 type ChiefPacketInput struct {
 	Batch                       CoalescedBatch
@@ -114,6 +139,7 @@ type ChiefPacketInput struct {
 	IntakeBriefs                []IntakeBrief
 	Journal                     []ChiefJournalContext
 	Friction                    []ChiefFrictionGroup
+	IntentDrift                 []ChiefIntentDriftAdvisory
 	Safety                      ChiefSafetyState
 	SessionHandoff, Instruction string
 	EphemeralIntake             bool
