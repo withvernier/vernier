@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"vernier/internal/runtimeconfig"
 )
 
@@ -206,8 +208,7 @@ func isAllowlistedIssuer(target *url.URL, allowlist []string) bool {
 
 // ComputePKCEChallenge returns the RFC 7636 S256 code_challenge for verifier.
 func ComputePKCEChallenge(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+	return oauth2.S256ChallengeFromVerifier(verifier)
 }
 
 func randomURLSafeToken(numBytes int) string {
@@ -238,6 +239,7 @@ func ValidateOAuthRedirectTarget(raw string) (string, error) {
 
 type oauthStatePayload struct {
 	Provider     string `json:"p"`
+	Issuer       string `json:"i,omitempty"`
 	State        string `json:"s"`
 	Nonce        string `json:"n"`
 	CodeVerifier string `json:"v"`
