@@ -1,12 +1,14 @@
 import type { C4Node } from "@/data/mock-desk-types";
-import type {
-  GraphEdge,
-  GraphNode,
-  NodeKind,
-  RealityGraph,
-} from "./types";
+import {
+  createQueryGraph,
+  indexGraphEdges,
+  type ReachDirection,
+  traceReachability,
+  traceRoute,
+} from "./graph-engine";
+import type { GraphEdge, GraphNode, NodeKind, RealityGraph } from "./types";
 
-export type ReachDirection = "upstream" | "downstream" | "both";
+export type { ReachDirection } from "./graph-engine";
 export type KindLensPresetId = "all" | "architecture" | "delivery";
 
 export const ALL_NODE_KINDS: readonly NodeKind[] = [
@@ -20,11 +22,12 @@ export const ALL_NODE_KINDS: readonly NodeKind[] = [
   "claim",
 ];
 
-export const KIND_LENS_PRESETS: Record<KindLensPresetId, readonly NodeKind[]> = {
-  all: ALL_NODE_KINDS,
-  architecture: ["c4_component", "adr", "openspec"],
-  delivery: ["task", "plan", "diff", "openspec", "signal", "claim"],
-};
+export const KIND_LENS_PRESETS: Record<KindLensPresetId, readonly NodeKind[]> =
+  {
+    all: ALL_NODE_KINDS,
+    architecture: ["c4_component", "adr", "openspec"],
+    delivery: ["task", "plan", "diff", "openspec", "signal", "claim"],
+  };
 
 export interface ReachabilityResult {
   rootId: string;
@@ -54,81 +57,6 @@ export interface KindLensResult {
   graph: RealityGraph;
 }
 
-interface IndexedNeighbor {
-  nextId: string;
-  edgeIndex: number;
-  edgeId: string;
-}
-
-interface IndexedGraphAdj {
-  outgoing: Map<string, IndexedNeighbor[]>;
-  incoming: Map<string, IndexedNeighbor[]>;
-}
-
-function indexGraphAdjacency(graph: RealityGraph): IndexedGraphAdj {
-  const outgoing = new Map<string, IndexedNeighbor[]>();
-  const incoming = new Map<string, IndexedNeighbor[]>();
-  let idx = 0;
-  for (const edge of graph.edgesById.values()) {
-    const edgeIndex = idx++;
-    if (!graph.nodesById.has(edge.from) || !graph.nodesById.has(edge.to)) {
-      continue;
-    }
-    let outList = outgoing.get(edge.from);
-    if (!outList) {
-      outList = [];
-      outgoing.set(edge.from, outList);
-    }
-    outList.push({ nextId: edge.to, edgeIndex, edgeId: edge.id });
-
-    let inList = incoming.get(edge.to);
-    if (!inList) {
-      inList = [];
-      incoming.set(edge.to, inList);
-    }
-    inList.push({ nextId: edge.from, edgeIndex, edgeId: edge.id });
-  }
-  return { outgoing, incoming };
-}
-
-function bfsTraverse(
-  rootId: string,
-  maxDepth: number,
-  neighborsOf: (nodeId: string) => IndexedNeighbor[],
-): {
-  nodeIds: Set<string>;
-  distances: Map<string, number>;
-  edgeIndices: Set<number>;
-  edgeIds: Set<string>;
-} {
-  const distances = new Map<string, number>([[rootId, 0]]);
-  const nodeIds = new Set<string>([rootId]);
-  const edgeIndices = new Set<number>();
-  const edgeIds = new Set<string>();
-  const queue: string[] = [rootId];
-  let head = 0;
-
-  while (head < queue.length) {
-    const current = queue[head++];
-    const depth = distances.get(current) ?? 0;
-    if (depth >= maxDepth) continue;
-
-    for (const step of neighborsOf(current)) {
-      const prevDist = distances.get(step.nextId);
-      if (prevDist === undefined) {
-        distances.set(step.nextId, depth + 1);
-        nodeIds.add(step.nextId);
-        queue.push(step.nextId);
-      }
-      if (prevDist === undefined || prevDist <= maxDepth) {
-        edgeIndices.add(step.edgeIndex);
-        edgeIds.add(step.edgeId);
-      }
-    }
-  }
-  return { nodeIds, distances, edgeIndices, edgeIds };
-}
-
 export function computeReachability(
   graph: RealityGraph,
   rootId: string,
@@ -136,106 +64,27 @@ export function computeReachability(
   maxDepth = 6,
 ): ReachabilityResult {
   const safeMaxDepth = Math.max(0, Math.floor(maxDepth));
-  if (!graph.nodesById.has(rootId)) {
-    return {
-      rootId,
-      direction,
-      nodeIds: new Set<string>(),
-      distances: new Map<string, number>(),
-      edgeIndices: new Set<number>(),
-      edgeIds: new Set<string>(),
-      upstreamCount: 0,
-      downstreamCount: 0,
-    };
-  }
-
-  const { outgoing, incoming } = indexGraphAdjacency(graph);
-  const upstream = bfsTraverse(rootId, safeMaxDepth, (id) => incoming.get(id) ?? []);
-  const downstream = bfsTraverse(rootId, safeMaxDepth, (id) => outgoing.get(id) ?? []);
-  const upstreamCount = Math.max(0, upstream.distances.size - 1);
-  const downstreamCount = Math.max(0, downstream.distances.size - 1);
-
-  if (direction === "upstream") {
-    return {
-      rootId,
-      direction,
-      ...upstream,
-      upstreamCount,
-      downstreamCount,
-    };
-  }
-  if (direction === "downstream") {
-    return {
-      rootId,
-      direction,
-      ...downstream,
-      upstreamCount,
-      downstreamCount,
-    };
-  }
-
-  const both = bfsTraverse(rootId, safeMaxDepth, (id) => [
-    ...(outgoing.get(id) ?? []),
-    ...(incoming.get(id) ?? []),
-  ]);
+  const indexed = createQueryGraph(graph);
+  const upstream = traceReachability(indexed, rootId, "upstream", safeMaxDepth);
+  const downstream = traceReachability(
+    indexed,
+    rootId,
+    "downstream",
+    safeMaxDepth,
+  );
+  const reach =
+    direction === "upstream"
+      ? upstream
+      : direction === "downstream"
+        ? downstream
+        : traceReachability(indexed, rootId, "both", safeMaxDepth);
   return {
     rootId,
     direction,
-    ...both,
-    upstreamCount,
-    downstreamCount,
+    ...reach,
+    upstreamCount: Math.max(0, upstream.distances.size - 1),
+    downstreamCount: Math.max(0, downstream.distances.size - 1),
   };
-}
-
-function bfsShortestPath(
-  sourceId: string,
-  targetId: string,
-  maxDepth: number,
-  neighborsOf: (nodeId: string) => IndexedNeighbor[],
-): { nodePath: string[]; edgeIndices: number[]; edgeIds: string[] } | null {
-  const depthById = new Map<string, number>([[sourceId, 0]]);
-  const parentById = new Map<
-    string,
-    { prevId: string; edgeIndex: number; edgeId: string }
-  >();
-  const queue: string[] = [sourceId];
-  let head = 0;
-
-  while (head < queue.length) {
-    const current = queue[head++];
-    const depth = depthById.get(current) ?? 0;
-    if (depth >= maxDepth) continue;
-
-    for (const step of neighborsOf(current)) {
-      if (depthById.has(step.nextId)) continue;
-      depthById.set(step.nextId, depth + 1);
-      parentById.set(step.nextId, {
-        prevId: current,
-        edgeIndex: step.edgeIndex,
-        edgeId: step.edgeId,
-      });
-      if (step.nextId === targetId) {
-        const nodePath: string[] = [targetId];
-        const edgeIndices: number[] = [];
-        const edgeIds: string[] = [];
-        let cursor = targetId;
-        while (cursor !== sourceId) {
-          const link = parentById.get(cursor);
-          if (!link) break;
-          edgeIndices.push(link.edgeIndex);
-          edgeIds.push(link.edgeId);
-          nodePath.push(link.prevId);
-          cursor = link.prevId;
-        }
-        nodePath.reverse();
-        edgeIndices.reverse();
-        edgeIds.reverse();
-        return { nodePath, edgeIndices, edgeIds };
-      }
-      queue.push(step.nextId);
-    }
-  }
-  return null;
 }
 
 export function findShortestRoute(
@@ -244,61 +93,38 @@ export function findShortestRoute(
   targetId: string,
   maxDepth = 12,
 ): RouteProbeResult {
-  const safeMaxDepth = Math.max(0, Math.floor(maxDepth));
-  if (!graph.nodesById.has(sourceId) || !graph.nodesById.has(targetId)) {
-    return {
-      found: false,
-      directed: false,
-      nodePath: [],
-      edgeIndices: [],
-      edgeIds: [],
-      hops: 0,
-    };
-  }
-  if (sourceId === targetId) {
-    return {
-      found: true,
-      directed: true,
-      nodePath: [sourceId],
-      edgeIndices: [],
-      edgeIds: [],
-      hops: 0,
-    };
-  }
+  if (graph.nodesById.has(sourceId) && graph.nodesById.has(targetId)) {
+    if (sourceId === targetId) {
+      return {
+        found: true,
+        directed: true,
+        nodePath: [sourceId],
+        edgeIndices: [],
+        edgeIds: [],
+        hops: 0,
+      };
+    }
 
-  const { outgoing, incoming } = indexGraphAdjacency(graph);
-  const directedHit = bfsShortestPath(
-    sourceId,
-    targetId,
-    safeMaxDepth,
-    (id) => outgoing.get(id) ?? [],
-  );
-  if (directedHit) {
-    return {
-      found: true,
-      directed: true,
-      nodePath: directedHit.nodePath,
-      edgeIndices: directedHit.edgeIndices,
-      edgeIds: directedHit.edgeIds,
-      hops: directedHit.nodePath.length - 1,
-    };
+    const safeMaxDepth = Math.max(0, Math.floor(maxDepth));
+    const indexed = createQueryGraph(graph);
+    for (const direction of ["downstream", "both"] as const) {
+      const route = traceRoute(
+        indexed,
+        sourceId,
+        targetId,
+        direction,
+        safeMaxDepth,
+      );
+      if (route) {
+        return {
+          found: true,
+          directed: direction === "downstream",
+          ...route,
+          hops: route.nodePath.length - 1,
+        };
+      }
+    }
   }
-
-  const undirectedHit = bfsShortestPath(sourceId, targetId, safeMaxDepth, (id) => [
-    ...(outgoing.get(id) ?? []),
-    ...(incoming.get(id) ?? []),
-  ]);
-  if (undirectedHit) {
-    return {
-      found: true,
-      directed: false,
-      nodePath: undirectedHit.nodePath,
-      edgeIndices: undirectedHit.edgeIndices,
-      edgeIds: undirectedHit.edgeIds,
-      hops: undirectedHit.nodePath.length - 1,
-    };
-  }
-
   return {
     found: false,
     directed: false,
@@ -325,9 +151,6 @@ export function filterByKindLens(
   }
 
   const edgesById = new Map<string, GraphEdge>();
-  const adjByNodeId = new Map<string, GraphEdge[]>();
-  const outDegreeByNodeId = new Map<string, number>();
-  const activeDegreeByNodeId = new Map<string, number>();
   const edges: GraphEdge[] = [];
   const edgeIndices = new Set<number>();
 
@@ -338,22 +161,6 @@ export function filterByKindLens(
     edgesById.set(edge.id, edge);
     edges.push(edge);
     edgeIndices.add(edgeIndex);
-
-    const fromAdj = adjByNodeId.get(edge.from) ?? [];
-    fromAdj.push(edge);
-    adjByNodeId.set(edge.from, fromAdj);
-
-    const toAdj = adjByNodeId.get(edge.to) ?? [];
-    toAdj.push(edge);
-    adjByNodeId.set(edge.to, toAdj);
-
-    outDegreeByNodeId.set(edge.from, (outDegreeByNodeId.get(edge.from) ?? 0) + 1);
-    const fromNode = nodesById.get(edge.from);
-    const toNode = nodesById.get(edge.to);
-    if (fromNode && toNode && !fromNode.isArchived && !toNode.isArchived) {
-      activeDegreeByNodeId.set(edge.from, (activeDegreeByNodeId.get(edge.from) ?? 0) + 1);
-      activeDegreeByNodeId.set(edge.to, (activeDegreeByNodeId.get(edge.to) ?? 0) + 1);
-    }
   }
 
   const c4Nodes = allowedKinds.has("c4_component") ? graph.c4Nodes : [];
@@ -365,9 +172,7 @@ export function filterByKindLens(
     graph: {
       nodesById,
       edgesById,
-      adjByNodeId,
-      outDegreeByNodeId,
-      activeDegreeByNodeId,
+      ...indexGraphEdges(nodesById, edges),
       c4Nodes,
       adrMediation: graph.adrMediation,
     },
@@ -381,9 +186,6 @@ export function buildC4RelationGraph(
 ): RealityGraph {
   const nodesById = new Map<string, GraphNode>();
   const edgesById = new Map<string, GraphEdge>();
-  const adjByNodeId = new Map<string, GraphEdge[]>();
-  const outDegreeByNodeId = new Map<string, number>();
-  const activeDegreeByNodeId = new Map<string, number>();
 
   for (const c4 of c4Nodes) {
     const id = `c4:${c4.id}`;
@@ -403,7 +205,12 @@ export function buildC4RelationGraph(
     });
   }
 
-  const pushEdge = (from: string, to: string, label: string, kind: "c4_depends_on" | "c4_divergence") => {
+  const pushEdge = (
+    from: string,
+    to: string,
+    label: string,
+    kind: "c4_depends_on" | "c4_divergence",
+  ) => {
     if (!nodesById.has(from) || !nodesById.has(to)) return;
     const id = `${from}--${kind}-->${to}`;
     if (edgesById.has(id)) return;
@@ -416,20 +223,14 @@ export function buildC4RelationGraph(
       reverseLabel: label,
       tier: kind === "c4_divergence" ? "conflict" : "declared",
       weight: 1,
-      provenance: { source: kind === "c4_divergence" ? "reflexion_ast" : "architecture.yaml" },
+      provenance: {
+        source:
+          kind === "c4_divergence" ? "reflexion_ast" : "architecture.yaml",
+      },
       integrity: "trusted",
       confidentiality: "public",
     };
     edgesById.set(id, edge);
-    const fromAdj = adjByNodeId.get(from) ?? [];
-    fromAdj.push(edge);
-    adjByNodeId.set(from, fromAdj);
-    const toAdj = adjByNodeId.get(to) ?? [];
-    toAdj.push(edge);
-    adjByNodeId.set(to, toAdj);
-    outDegreeByNodeId.set(from, (outDegreeByNodeId.get(from) ?? 0) + 1);
-    activeDegreeByNodeId.set(from, (activeDegreeByNodeId.get(from) ?? 0) + 1);
-    activeDegreeByNodeId.set(to, (activeDegreeByNodeId.get(to) ?? 0) + 1);
   };
 
   for (const rel of relations) {
@@ -446,9 +247,7 @@ export function buildC4RelationGraph(
   return {
     nodesById,
     edgesById,
-    adjByNodeId,
-    outDegreeByNodeId,
-    activeDegreeByNodeId,
+    ...indexGraphEdges(nodesById, edgesById.values()),
     c4Nodes,
   };
 }
@@ -464,7 +263,10 @@ export function buildRouteStepBadges(
   if (routeActive && routeResult?.found) {
     const path = routeResult.nodePath;
     path.forEach((id, idx) =>
-      map.set(norm(id), idx === 0 ? "A" : idx === path.length - 1 ? "B" : `${idx}`),
+      map.set(
+        norm(id),
+        idx === 0 ? "A" : idx === path.length - 1 ? "B" : `${idx}`,
+      ),
     );
   } else if (routeActive && sourceId) {
     map.set(norm(sourceId), "A");
@@ -478,12 +280,17 @@ export function collectRouteEdgeMatches(
   stripC4Prefix = false,
 ): Set<string> {
   const matched = new Set<string>();
-  const ids = stripC4Prefix ? nodePath.map((id) => id.replace(/^c4:/, "")) : nodePath;
+  const ids = stripC4Prefix
+    ? nodePath.map((id) => id.replace(/^c4:/, ""))
+    : nodePath;
   for (let i = 0; i < ids.length - 1; i++) {
     const a = ids[i];
     const b = ids[i + 1];
     for (const edge of edges) {
-      if ((edge.from === a && edge.to === b) || (edge.from === b && edge.to === a)) {
+      if (
+        (edge.from === a && edge.to === b) ||
+        (edge.from === b && edge.to === a)
+      ) {
         matched.add(edge.id);
       }
     }

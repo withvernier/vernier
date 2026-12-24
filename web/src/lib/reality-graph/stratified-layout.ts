@@ -1,3 +1,4 @@
+import { graphRowY, orderGraphColumns } from "./graph-engine";
 import { isStaleClaimState } from "./rules";
 import { buildStratifiedEdges } from "./stratified-edges";
 import type {
@@ -123,96 +124,6 @@ function selectColumns(
   return { rawCols, archivedTaskCount };
 }
 
-function orderColumns(
-  graph: RealityGraph,
-  rawCols: GraphColumn[],
-  visibleIdSet: Set<string>,
-  projectVisibleId: (id: string) => string | null,
-  dynamicH: number,
-) {
-  // 2-pass barycentric Y ordering (L -> R, then R -> L) with deterministic tie-breaking
-  const yById = new Map<string, number>();
-  const colIndexById = new Map<string, number>();
-  const padTop = 78;
-  const padBottom = 52;
-  const span = Math.max(100, dynamicH - padTop - padBottom);
-
-  const assignColumnYs = (items: GraphNode[], colIdx: number) => {
-    const step = items.length > 1 ? span / (items.length - 1) : 0;
-    items.forEach((n, i) => {
-      const y =
-        items.length === 1 ? dynamicH / 2 : Math.round(padTop + i * step);
-      yById.set(n.id, y);
-      colIndexById.set(n.id, colIdx);
-    });
-  };
-
-  const colItems: GraphNode[][] = rawCols.map((c) => [...c.items]);
-  colItems.forEach((items, colIdx) => assignColumnYs(items, colIdx));
-
-  const computeBarycenter = (
-    nodeId: string,
-    neighborColFilter: (colIdx: number) => boolean,
-  ): number => {
-    const ys: number[] = [];
-    const checkNode = (nid: string) => {
-      for (const e of graph.adjByNodeId.get(nid) ?? []) {
-        if (e.kind === "mentions") continue;
-        const rawOther = e.from === nid ? e.to : e.from;
-        const other = projectVisibleId(rawOther);
-        if (!other || other === nodeId) continue;
-        const otherCol = colIndexById.get(other);
-        if (otherCol === undefined || !neighborColFilter(otherCol)) continue;
-        const oy = yById.get(other);
-        if (oy !== undefined) ys.push(oy);
-      }
-    };
-    checkNode(nodeId);
-    if (nodeId.startsWith("task:")) {
-      const code = nodeId.slice(5);
-      if (!visibleIdSet.has(`plan:${code}`)) checkNode(`plan:${code}`);
-      if (!visibleIdSet.has(`diff:${code}`)) checkNode(`diff:${code}`);
-    }
-    return ys.length > 0
-      ? ys.reduce((s, v) => s + v, 0) / ys.length
-      : (yById.get(nodeId) ?? dynamicH / 2);
-  };
-
-  const placeColumn = (
-    colIdx: number,
-    neighborColFilter: (col: number) => boolean,
-  ) => {
-    const items = colItems[colIdx];
-    if (items.length <= 1) return;
-    const baryById = new Map<string, number>();
-    const prevOrder = new Map<string, number>();
-    items.forEach((n, idx) => {
-      baryById.set(n.id, computeBarycenter(n.id, neighborColFilter));
-      prevOrder.set(n.id, idx);
-    });
-    items.sort((a, b) => {
-      const ba = baryById.get(a.id) ?? dynamicH / 2;
-      const bb = baryById.get(b.id) ?? dynamicH / 2;
-      if (Math.abs(ba - bb) > 0.001) return ba - bb;
-      const orderDiff = (prevOrder.get(a.id) ?? 0) - (prevOrder.get(b.id) ?? 0);
-      if (orderDiff !== 0) return orderDiff;
-      return a.id.localeCompare(b.id);
-    });
-    assignColumnYs(items, colIdx);
-  };
-
-  // Pass 1: L -> R
-  for (let colIdx = 1; colIdx < colItems.length; colIdx++) {
-    placeColumn(colIdx, (c) => c < colIdx);
-  }
-  // Pass 2: R -> L (aligns Column 0 C4 and intermediate nodes with right-hand neighbors)
-  for (let colIdx = colItems.length - 2; colIdx >= 0; colIdx--) {
-    placeColumn(colIdx, (c) => c > colIdx);
-  }
-
-  return { colItems, colIndexById, yById };
-}
-
 const MAX_ROWS_PER_SUBCOL = 12;
 const SUBCOL_OFFSET_X = 102;
 export const STRATIFIED_ROW_STEP = 76;
@@ -261,9 +172,11 @@ function placeNodes(
     H,
   );
 
-  const visibleIdSet = new Set<string>(
-    rawCols.flatMap((c) => c.items.map((n) => n.id)),
-  );
+  const colIndexById = new Map<string, number>();
+  rawCols.forEach((col, index) => {
+    for (const node of col.items) colIndexById.set(node.id, index);
+  });
+  const visibleIdSet = new Set(colIndexById.keys());
 
   // Map hidden child artifact nodes (plan:<KEY>, diff:<KEY>) onto their visible parent task:<KEY>
   // so task <-> ADR / OpenSpec / C4 links never vanish when plan/diff isn't in its own column!
@@ -286,51 +199,28 @@ function placeNodes(
     }
   });
 
-  const { colItems, colIndexById, yById } = orderColumns(
+  const colItems = orderGraphColumns(
+    rawCols.map((col) => col.items),
+    colIndexById,
     graph,
-    rawCols,
-    visibleIdSet,
     projectVisibleId,
     dynamicH,
   );
-  const padTop = 78;
-  const padBottom = 52;
-  const span = Math.max(100, dynamicH - padTop - padBottom);
-  const layoutNodes: LayoutNode[] = [];
-  colItems.forEach((items, colIdx) => {
-    const sc = subColCounts[colIdx];
-    if (sc === 1) {
-      items.forEach((n) => {
-        layoutNodes.push({
-          node: n,
-          x: colXs[colIdx],
-          y: yById.get(n.id) ?? dynamicH / 2,
-          column: colIdx,
-          trailNumber: projectedTrailIndexMap.get(n.id),
-          isFocused: n.id === projectedAnchorId,
-          zone: "layer",
-        });
-      });
-      return;
-    }
-    const rowsPerSub = Math.ceil(items.length / sc);
-    const step = rowsPerSub > 1 ? span / (rowsPerSub - 1) : 0;
-    const subStart = colXs[colIdx] - ((sc - 1) * SUBCOL_OFFSET_X * 2) / 2;
-    items.forEach((n, idx) => {
-      const subIdx = Math.floor(idx / rowsPerSub);
-      const rowIdx = idx % rowsPerSub;
-      const y =
-        rowsPerSub === 1 ? dynamicH / 2 : Math.round(padTop + rowIdx * step);
-      layoutNodes.push({
-        node: n,
-        x: Math.round(subStart + subIdx * SUBCOL_OFFSET_X * 2),
-        y,
-        column: colIdx,
-        trailNumber: projectedTrailIndexMap.get(n.id),
-        isFocused: n.id === projectedAnchorId,
-        zone: "layer",
-      });
-    });
+  const span = Math.max(100, dynamicH - 130);
+  const layoutNodes: LayoutNode[] = colItems.flatMap((items, colIdx) => {
+    const subCols = subColCounts[colIdx];
+    const rows = Math.ceil(items.length / subCols);
+    const startX = colXs[colIdx] - (subCols - 1) * SUBCOL_OFFSET_X;
+
+    return items.map((node, index) => ({
+      node,
+      x: Math.round(startX + Math.floor(index / rows) * SUBCOL_OFFSET_X * 2),
+      y: graphRowY(index % rows, rows, dynamicH, 78, span),
+      column: colIdx,
+      trailNumber: projectedTrailIndexMap.get(node.id),
+      isFocused: node.id === projectedAnchorId,
+      zone: "layer",
+    }));
   });
   return {
     W,
