@@ -188,16 +188,16 @@ func appendProjectedDayReviews(ctx context.Context, tx pgx.Tx, priorities []dayP
 		return nil, err
 	}
 	var taskIDs, parts []string
-	addReview := func(taskID, part string, action projection.ActionabilityAction) {
-		if action == projection.ActionReviewPlan || action == projection.ActionReviewResult {
+	addReview := func(taskID, part string, step projection.Actionability) {
+		if step.Phase == projection.PhaseReview && (step.Reason == "plan_review_due" || step.Reason == "result_review_due") {
 			taskIDs = append(taskIDs, taskID)
 			parts = append(parts, part)
 		}
 	}
 	for _, task := range page.Tasks {
-		addReview(task.TaskID, task.PrimaryPart, task.PrimaryAction)
+		addReview(task.TaskID, task.PrimaryPart, task.Actionability)
 		for _, part := range task.SecondaryParts {
-			addReview(task.TaskID, part.Part, part.PrimaryAction)
+			addReview(task.TaskID, part.Part, part.Actionability)
 		}
 	}
 	if len(taskIDs) == 0 {

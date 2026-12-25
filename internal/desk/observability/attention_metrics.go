@@ -118,51 +118,6 @@ type PrometheusAttentionSnapshot struct {
 	Outcomes       []PrometheusAttentionOutcomeRow
 }
 
-// attentionMetricsSQL selects strictly machine-side Task Attention state and artifact
-// timestamps. Human identifiers and decision timings are excluded at collection time.
-const attentionMetricsSQL = `
-SELECT
-	COALESCE(NULLIF(dp.repo, ''), NULLIF(i.repo, ''), a.project_id::text) AS project,
-	COALESCE(awr.wave_id::text, lwr.wave_id::text, '') AS wave_id,
-	COALESCE(
-		cs.control_level || '_' || cs.auto_stage || '_' || cs.max_auto_risk ||
-			CASE WHEN cs.chief_enabled THEN '_chief_on' ELSE '_chief_off' END,
-		'default'
-	) AS policy,
-	a.status,
-	a.attempt_count,
-	a.claim_until,
-	a.created_at,
-	COALESCE(ac.created_at, ct.ended_at, a.completed_at) AS routed_at,
-	a.completed_at,
-	COALESCE(a.outcome_kind, '') AS outcome_kind
-FROM task_attention a
-LEFT JOIN desk_project dp ON dp.project_id = a.project_id
-LEFT JOIN item i ON i.task_id = a.task_id
-LEFT JOIN work_run awr ON awr.id = a.assigned_run_id
-LEFT JOIN LATERAL (
-	SELECT wr.wave_id
-	FROM work_run wr
-	WHERE wr.task_id = a.task_id
-	  AND wr.wave_id IS NOT NULL
-	  AND wr.started_at <= $2::timestamptz
-	  AND (a.part_key IS NULL OR wr.part = a.part_key)
-	ORDER BY wr.started_at DESC, wr.id DESC
-	LIMIT 1
-) lwr ON awr.wave_id IS NULL
-LEFT JOIN coordinator_settings cs ON cs.id = 1
-LEFT JOIN coordinator_action_card ac ON ac.id = a.action_card_id
-LEFT JOIN coordinator_turn ct ON ct.id = a.chief_turn_id
-WHERE a.created_at <= $2::timestamptz
-  AND (
-      $1::timestamptz IS NULL
-      OR a.completed_at IS NULL
-      OR a.created_at >= $1::timestamptz
-      OR a.completed_at >= $1::timestamptz
-      OR COALESCE(ac.created_at, ct.ended_at, a.completed_at) >= $1::timestamptz
-  )
-ORDER BY a.id`
-
 type attentionRow struct {
 	project      string
 	waveID       string
@@ -294,32 +249,42 @@ func queryAttentionRows(ctx context.Context, db dbgen.DBTX, since *time.Time, un
 	if db == nil {
 		return nil, nil
 	}
-	hasDeskProject, err := dbgen.New(db).OpsHasDeskProjectTable(ctx)
+	q := dbgen.New(db)
+	hasDeskProject, err := q.OpsHasDeskProjectTable(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("check desk_project relation: %w", err)
 	}
 	if !hasDeskProject {
 		return nil, nil
 	}
-	rows, err := db.Query(ctx, attentionMetricsSQL, since, until)
+	rows, err := q.ListAttentionMetrics(ctx, dbgen.ListAttentionMetricsParams{
+		Since: since,
+		Until: until,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query task attention metrics: %w", err)
 	}
-	defer rows.Close()
-	var out []attentionRow
-	for rows.Next() {
-		var r attentionRow
-		if err := rows.Scan(
-			&r.project, &r.waveID, &r.policy, &r.status,
-			&r.attemptCount, &r.claimUntil, &r.createdAt,
-			&r.routedAt, &r.completedAt, &r.outcomeKind,
-		); err != nil {
-			return nil, fmt.Errorf("scan task attention metrics: %w", err)
+	out := make([]attentionRow, 0, len(rows))
+	for _, r := range rows {
+		routedAt := r.ActionCardCreatedAt
+		if routedAt == nil {
+			routedAt = r.ChiefTurnEndedAt
 		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read task attention metrics: %w", err)
+		if routedAt == nil {
+			routedAt = r.CompletedAt
+		}
+		out = append(out, attentionRow{
+			project:      r.Project,
+			waveID:       r.WaveID,
+			policy:       r.Policy,
+			status:       r.Status,
+			attemptCount: r.AttemptCount,
+			claimUntil:   r.ClaimUntil,
+			createdAt:    r.CreatedAt,
+			routedAt:     routedAt,
+			completedAt:  r.CompletedAt,
+			outcomeKind:  r.OutcomeKind,
+		})
 	}
 	return out, nil
 }
