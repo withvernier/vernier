@@ -112,6 +112,7 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 		{http.MethodPost, "/api/rag/sources"},
 		{http.MethodDelete, "/api/rag/sources/docs"},
 		{http.MethodPost, "/api/rag/reindex"},
+		{http.MethodPost, "/api/rag/sync/docs"},
 		{http.MethodGet, "/api/rag/search"},
 		{http.MethodGet, "/api/rag/read"},
 		{http.MethodPost, "/api/agent/research/search"},

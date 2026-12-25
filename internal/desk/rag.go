@@ -43,6 +43,7 @@ func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
 		}
 		mux.HandleFunc("POST /api/rag/ingest/docs", ingest((*knowledge.RAGIngestHandler).IngestDocs))
 		mux.HandleFunc("POST /api/rag/ingest/docs/{key}/sync", ingest((*knowledge.RAGIngestHandler).SyncDocs))
+		mux.HandleFunc("POST /api/rag/sync/docs", ingest((*knowledge.RAGIngestHandler).SyncDocsBatch))
 		mux.HandleFunc("POST /api/rag/ingest/packages", ingest((*knowledge.RAGIngestHandler).IngestPackages))
 		mux.HandleFunc("POST /api/rag/ingest/folder", ingest((*knowledge.RAGIngestHandler).IngestFolder))
 	})
