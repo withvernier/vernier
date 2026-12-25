@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -80,7 +81,7 @@ func readOpenCodeTraceSessions(ctx context.Context, scope traceImportScope, quer
 			episode, payloadErr = readOpenCodeTraceParts(query, session)
 			return payloadErr
 		})
-		if payloadErr == traceImportSQLiteSnapshot || payloadErr == traceImportSQLiteUnsupported {
+		if errors.Is(payloadErr, traceImportSQLiteSnapshot) || errors.Is(payloadErr, traceImportSQLiteUnsupported) {
 			return traceJSONLBatch{}, payloadErr
 		}
 		if payloadErr != nil {

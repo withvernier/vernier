@@ -88,7 +88,7 @@ func (n *ChiefJournalNote) UnmarshalJSON(data []byte) error {
 		Pinned       bool     `json:"pinned"`
 	}
 	if err := decodeOutputJSON(trimmed, &raw, false); err != nil {
-		if err == errTrailingOutput {
+		if errors.Is(err, errTrailingOutput) {
 			return errors.New("trailing data in journal_note")
 		}
 		return err
@@ -364,7 +364,7 @@ func ParseJournalDigestOutput(raw string) (ChiefDigestOutput, error) {
 	}
 	var out ChiefDigestOutput
 	if err := decodeOutputJSON([]byte(payload), &out, false); err != nil {
-		if err == errTrailingOutput {
+		if errors.Is(err, errTrailingOutput) {
 			return ChiefDigestOutput{}, errors.New("некорректный JSON vrn-journal: лишние данные")
 		}
 		return ChiefDigestOutput{}, fmt.Errorf("некорректный JSON vrn-journal: %w", err)

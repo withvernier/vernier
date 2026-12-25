@@ -132,7 +132,7 @@ func readClaudeTraceDirectory(root *os.Root, name string, remaining *int) ([]os.
 	}
 	defer dir.Close()
 	entries, err := dir.ReadDir(*remaining + 1)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, traceImportSourceUnavailable
 	}
 	if len(entries) > *remaining {
@@ -232,7 +232,7 @@ func verifyClaudeTraceEnvelope(ctx context.Context, scope traceImportScope, owne
 		return traceImportOwnershipOversized
 	}
 	err := scope.readPayload(ctx, []string{cwd}, func() error { return nil })
-	if err == traceImportRepositoryMismatch && len(owners) != 0 {
+	if errors.Is(err, traceImportRepositoryMismatch) && len(owners) != 0 {
 		return traceImportOwnershipConflict
 	}
 	if err != nil {

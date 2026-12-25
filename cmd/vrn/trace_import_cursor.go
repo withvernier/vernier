@@ -372,7 +372,7 @@ func projectCursorTraceSessions(ctx context.Context, scope traceImportScope, que
 			episode, payloadErr = readCursorTraceTools(query, id, session.createdAt)
 			return payloadErr
 		})
-		if payloadErr == traceImportSQLiteSnapshot || payloadErr == traceImportSQLiteUnsupported {
+		if errors.Is(payloadErr, traceImportSQLiteSnapshot) || errors.Is(payloadErr, traceImportSQLiteUnsupported) {
 			return traceJSONLBatch{}, payloadErr
 		}
 		if payloadErr != nil {

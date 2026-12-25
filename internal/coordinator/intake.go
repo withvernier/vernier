@@ -289,8 +289,11 @@ func (e ZeroToolCLIExecutor) Execute(ctx context.Context, profile RunnerProfile,
 	if toolUsed != "" {
 		return "", &IntakeValidationError{Reason: fmt.Sprintf("запрещён вызов инструмента %q в Контуре 1 (0 тулов)", toolUsed)}
 	}
-	if res.Err != nil || res.ExitCode != 0 {
-		return "", fmt.Errorf("intake process failed (exit=%d): %v", res.ExitCode, res.Err)
+	if res.Err != nil {
+		return "", fmt.Errorf("intake process failed (exit=%d): %w", res.ExitCode, res.Err)
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("intake process failed (exit=%d)", res.ExitCode)
 	}
 	return response.result()
 }
@@ -578,7 +581,7 @@ func decodeStrictIntake(raw string, dst any, schemaName string) error {
 	}
 	if err := decodeOutputJSON([]byte(trimmed), dst, false); err != nil {
 		reason := err.Error()
-		if err == errTrailingOutput {
+		if errors.Is(err, errTrailingOutput) {
 			reason = "лишние данные после JSON"
 		}
 		return &IntakeValidationError{Reason: "нарушение JSON Schema " + schemaName + ": " + reason}
