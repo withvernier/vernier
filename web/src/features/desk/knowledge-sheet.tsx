@@ -312,7 +312,7 @@ export interface KnowledgeNavigatorSheetProps {
 }
 
 function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
-  query: string; isLive: boolean; catalog: React.ComponentProps<typeof KnowledgeCatalogResults>;
+  query: string; isLive: boolean; catalog: Omit<React.ComponentProps<typeof KnowledgeCatalogResults>, "invariants">;
   onOpenRAGDoc: (uri: string) => void;
 }) {
   const tr = useT();
@@ -330,7 +330,7 @@ function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
     retry: false,
   });
   const zoneMatches = filterKnowledgeZones(zones.data?.records ?? [], query);
-  const docsMatch = catalog.filteredDocs.length > 0 || Boolean(catalog.invariants?.length);
+  const docsMatch = catalog.filteredDocs.length > 0;
   const ragReady = debounced === query;
   const ragResult = ragReady ? rag.data : undefined;
   const loading = isLive && (zones.isPending || !ragReady || rag.isPending);
@@ -347,14 +347,27 @@ function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
         {docsMatch && <KnowledgeCatalogResults {...catalog} showSource />}
         {zoneMatches.length > 0 && (
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">{labels.zones}</h3>
-            {zoneMatches.map((rec) => <KnowledgeZoneRecordCard key={rec.id} rec={rec} showSource />)}
+            <h3 className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>{labels.zones}</span>
+              <span className="font-mono">{zoneMatches.length}</span>
+            </h3>
+            <div className={cn(catalog.isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5")}>
+              {zoneMatches.map((rec) => <KnowledgeZoneRecordCard key={rec.id} rec={rec} showSource />)}
+            </div>
           </section>
         )}
         {Boolean(ragResult?.hits.length) && ragResult && (
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">RAG</h3>
-            <KnowledgeRAGSearchResults key={query} result={ragResult} onOpenDoc={onOpenRAGDoc} />
+            <h3 className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>RAG</span>
+              <span className="font-mono">{ragResult.hits.length}</span>
+            </h3>
+            <KnowledgeRAGSearchResults
+              key={query}
+              result={ragResult}
+              isOverlay={catalog.isOverlay}
+              onOpenDoc={onOpenRAGDoc}
+            />
           </section>
         )}
         {loading && <p role="status" className="text-xs text-muted-foreground">{tr("common.loading")}</p>}
@@ -412,13 +425,14 @@ export function KnowledgeNavigatorSheet({
     [docs, activeQuery],
   );
   const invariants = React.useMemo(
-    () => collectCatalogInvariants(resolvedSpecs, activeQuery),
-    [resolvedSpecs, activeQuery],
+    () => collectCatalogInvariants(resolvedSpecs),
+    [resolvedSpecs],
   );
-  const catalog = {
-    filteredDocs, invariants, openDocIds, isOverlay, onOpenDoc, onOpenFile,
+  const searchCatalog = {
+    filteredDocs, openDocIds, isOverlay, onOpenDoc, onOpenFile,
     onCloseOverlay: isOverlay ? onCloseSheet : undefined,
   };
+  const catalog = { ...searchCatalog, invariants };
 
   return (
     <div ref={ingest.rootRef} {...ingest.dropHandlers}
@@ -441,7 +455,7 @@ export function KnowledgeNavigatorSheet({
             <VernierURIBadge resource={resource} />
           </div>
         ) : activeQuery ? (
-          <KnowledgeSearchResults query={activeQuery} isLive={isLive} catalog={catalog} onOpenRAGDoc={onOpenRAGDoc} />
+          <KnowledgeSearchResults query={activeQuery} isLive={isLive} catalog={searchCatalog} onOpenRAGDoc={onOpenRAGDoc} />
         ) : (
           <>
             {tab === "catalog" && <KnowledgeCatalogTab {...catalog} filter="" onFilterChange={setFilter} showSearch={false} />}
