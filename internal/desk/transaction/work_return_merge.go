@@ -186,7 +186,7 @@ func (w Work) ResolveReturnMergeTask(c Command, taskRef, partRef, shaRef string)
 	if err != nil {
 		return "", "", err
 	}
-	if kind != "work" || closedStatus != "" || workState != "merge_due" {
+	if kind != "work" || closedStatus != "" || (workState != "merge_due" && workState != "checks_due") {
 		return "", "", stale
 	}
 	if reqTaskID != "" && reqTaskID != taskID {
@@ -202,9 +202,23 @@ func (w Work) ResolveReturnMergeTask(c Command, taskRef, partRef, shaRef string)
 }
 
 func (w Work) selectReturnMergeTarget(taskID string, reqID int64, partRef, shaRef string) (mergeReturnCandidate, error) {
-	items, err := dbgen.New(w.Tx).WorkListMergeDueItems(w.Context, taskID)
+	q := dbgen.New(w.Tx)
+	items, err := q.WorkListMergeDueItems(w.Context, taskID)
 	if err != nil {
 		return mergeReturnCandidate{}, err
+	}
+	if len(items) == 0 {
+		checksItems, cErr := q.WorkListChecksDueReturnItems(w.Context, taskID)
+		if cErr != nil {
+			return mergeReturnCandidate{}, cErr
+		}
+		for _, ci := range checksItems {
+			items = append(items, dbgen.WorkListMergeDueItemsRow{
+				RequestID: ci.RequestID,
+				Repo:      ci.Repo,
+				Sha:       ci.Sha,
+			})
+		}
 	}
 	if len(items) == 0 {
 		return mergeReturnCandidate{}, stale

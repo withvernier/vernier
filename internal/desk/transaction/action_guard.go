@@ -263,6 +263,9 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 			expectedReason = "result_review_due"
 			reviewer, err = lockInboxReview(ctx, tx, req.RequestID)
 			part.Reviewer = projectedReviewer(reviewer, actor, delegated)
+			if err == nil && req.Verdict == "approve" && partRow.BlockingChecksDueCount > 0 {
+				return deskkit.Problem("Нельзя принять результат: остались непройденные обязательные проверки (checks_due).")
+			}
 		} else {
 			action = projection.ActionReviewCritical
 			expectedReason = "critical_review_due"
