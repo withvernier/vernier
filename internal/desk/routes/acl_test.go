@@ -148,3 +148,51 @@ func TestOperatorHunkNotesACLPrivateProjectHumanOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewSubthreadACLOperatorMaintainerOnly(t *testing.T) {
+	reg := DefaultACLRegistry()
+	const path = "/api/tasks/VRN-1224/review-subthread"
+
+	// Local mode: local operator allowed; agent, connector, unknown denied.
+	for _, role := range []deskkit.PrincipalRole{
+		deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown,
+	} {
+		allowed, matched := reg.Authorize(role, http.MethodPost, path)
+		want := role == deskkit.RoleOperator
+		if !matched || allowed != want {
+			t.Fatalf("local POST %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+				path, role, matched, allowed, want)
+		}
+	}
+
+	// Remote mode: admin/maintainer allowed; member/viewer/agent/connector/unknown denied.
+	remotePrincipals := []struct {
+		name      string
+		principal deskkit.Principal
+		want      bool
+	}{
+		{"admin", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true},
+		{"maintainer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, true},
+		{"member", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, false},
+		{"viewer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, false},
+		{"actor-without-role", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:norole"}, false},
+		{"agent", deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}, false},
+		{"connector", deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}, false},
+		{"unknown", deskkit.Principal{Role: deskkit.RoleUnknown, ID: "unknown"}, false},
+	}
+	for _, tc := range remotePrincipals {
+		allowed, matched := reg.AuthorizePrincipal(tc.principal, http.MethodPost, path, true)
+		if !matched || allowed != tc.want {
+			t.Fatalf("remote POST %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+				path, tc.name, matched, allowed, tc.want)
+		}
+	}
+
+	// Unregistered HTTP methods must stay deny-by-default even for remote admin and local operator.
+	admin := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if reg.CanAccessPrincipal(admin, method, path, true) || reg.CanAccess(deskkit.RoleOperator, method, path) {
+			t.Fatalf("unregistered %s %s must be denied", method, path)
+		}
+	}
+}

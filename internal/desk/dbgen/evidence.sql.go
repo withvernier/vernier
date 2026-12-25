@@ -275,6 +275,230 @@ func (q *Queries) ReviewGitSnapshotInsert(ctx context.Context, arg ReviewGitSnap
 	return err
 }
 
+const reviewSubthreadGetCompareSnapshot = `-- name: ReviewSubthreadGetCompareSnapshot :one
+SELECT
+    r.id AS request_id,
+    COALESCE(gs.repo, '')::text AS repo,
+    COALESCE(gs.base_sha, '')::text AS base_sha,
+    COALESCE(gs.base_tree_sha, '')::text AS base_tree_sha,
+    COALESCE(gs.head_sha, '')::text AS head_sha,
+    COALESCE(gs.tree_sha, '')::text AS tree_sha,
+    COALESCE(gs.file_blobs, '{}'::jsonb)::jsonb AS file_blobs
+FROM review_request r
+JOIN review_request_git_snapshot gs ON gs.request_id = r.id
+WHERE r.task_id = $1::uuid
+  AND r.part IS NOT NULL
+  AND (
+      ($2::bigint > 0 AND r.id = $2::bigint)
+      OR (
+          $2::bigint = 0
+          AND r.part = $3::text
+          AND r.id < $4::bigint
+      )
+  )
+ORDER BY r.id DESC
+LIMIT 1
+`
+
+type ReviewSubthreadGetCompareSnapshotParams struct {
+	TaskID           string `json:"task_id"`
+	CompareRequestID int64  `json:"compare_request_id"`
+	Part             string `json:"part"`
+	BeforeRequestID  int64  `json:"before_request_id"`
+}
+
+type ReviewSubthreadGetCompareSnapshotRow struct {
+	RequestID   int64           `json:"request_id"`
+	Repo        string          `json:"repo"`
+	BaseSha     string          `json:"base_sha"`
+	BaseTreeSha string          `json:"base_tree_sha"`
+	HeadSha     string          `json:"head_sha"`
+	TreeSha     string          `json:"tree_sha"`
+	FileBlobs   json.RawMessage `json:"file_blobs"`
+}
+
+func (q *Queries) ReviewSubthreadGetCompareSnapshot(ctx context.Context, arg ReviewSubthreadGetCompareSnapshotParams) (ReviewSubthreadGetCompareSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, reviewSubthreadGetCompareSnapshot,
+		arg.TaskID,
+		arg.CompareRequestID,
+		arg.Part,
+		arg.BeforeRequestID,
+	)
+	var i ReviewSubthreadGetCompareSnapshotRow
+	err := row.Scan(
+		&i.RequestID,
+		&i.Repo,
+		&i.BaseSha,
+		&i.BaseTreeSha,
+		&i.HeadSha,
+		&i.TreeSha,
+		&i.FileBlobs,
+	)
+	return i, err
+}
+
+const reviewSubthreadGetRequestGrounding = `-- name: ReviewSubthreadGetRequestGrounding :one
+SELECT
+    r.id AS request_id,
+    r.plan_rev,
+    COALESCE(r.part, '')::text AS part,
+    r.commits,
+    COALESCE(sub.body, '')::text AS submit_body,
+    COALESCE((
+        SELECT string_agg(c.meaning, E'\n' ORDER BY pc.code)
+        FROM part_criterion pc
+        JOIN criterion c USING (task_id, code, revision)
+        WHERE pc.task_id = r.task_id AND pc.plan_rev = r.plan_rev AND pc.part = r.part
+    ), '')::text AS criterion_text,
+    COALESCE(fs.sheet, '{}'::jsonb)::jsonb AS fact_sheet,
+    COALESCE(gs.repo, '')::text AS snapshot_repo,
+    COALESCE(gs.base_sha, '')::text AS snapshot_base_sha,
+    COALESCE(gs.base_tree_sha, '')::text AS snapshot_base_tree_sha,
+    COALESCE(gs.head_sha, '')::text AS snapshot_head_sha,
+    COALESCE(gs.tree_sha, '')::text AS snapshot_tree_sha,
+    COALESCE(gs.file_blobs, '{}'::jsonb)::jsonb AS snapshot_file_blobs,
+    COALESCE(wr.id, 0)::bigint AS run_id,
+    COALESCE(wr.base_sha, '')::text AS run_base_sha,
+    COALESCE(wr.root, '')::text AS worktree_path,
+    COALESCE(cd.id, 0)::bigint AS dispatch_id,
+    COALESCE(rt.ledger, '{}'::jsonb)::jsonb AS ledger_json
+FROM review_request r
+LEFT JOIN submission sub ON sub.request_id = r.id
+LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id = r.id
+LEFT JOIN review_request_git_snapshot gs ON gs.request_id = r.id
+LEFT JOIN LATERAL (
+    SELECT u.id, u.base_sha, u.root
+    FROM work_run u
+    WHERE u.request_id = r.id
+       OR (u.task_id = r.task_id AND u.part = r.part)
+    ORDER BY (u.request_id = r.id) DESC, u.id DESC
+    LIMIT 1
+) wr ON true
+LEFT JOIN LATERAL (
+    SELECT d.id
+    FROM coordinator_dispatch d
+    WHERE wr.id > 0 AND d.work_run_id = wr.id
+    ORDER BY d.id DESC
+    LIMIT 1
+) cd ON true
+LEFT JOIN LATERAL (
+    SELECT t.ledger
+    FROM run_telemetry t
+    WHERE wr.id > 0 AND t.run_id = wr.id
+    ORDER BY t.id DESC
+    LIMIT 1
+) rt ON true
+WHERE r.task_id = $1::uuid
+  AND r.part IS NOT NULL
+  AND ($2::bigint = 0 OR r.id = $2::bigint)
+  AND ($3::text = '' OR r.part = $3::text)
+  AND ($4::text = '' OR gs.tree_sha = $4::text)
+ORDER BY r.id DESC
+LIMIT 1
+`
+
+type ReviewSubthreadGetRequestGroundingParams struct {
+	TaskID    string `json:"task_id"`
+	RequestID int64  `json:"request_id"`
+	Part      string `json:"part"`
+	TreeSha   string `json:"tree_sha"`
+}
+
+type ReviewSubthreadGetRequestGroundingRow struct {
+	RequestID           int64           `json:"request_id"`
+	PlanRev             int32           `json:"plan_rev"`
+	Part                string          `json:"part"`
+	Commits             json.RawMessage `json:"commits"`
+	SubmitBody          string          `json:"submit_body"`
+	CriterionText       string          `json:"criterion_text"`
+	FactSheet           json.RawMessage `json:"fact_sheet"`
+	SnapshotRepo        string          `json:"snapshot_repo"`
+	SnapshotBaseSha     string          `json:"snapshot_base_sha"`
+	SnapshotBaseTreeSha string          `json:"snapshot_base_tree_sha"`
+	SnapshotHeadSha     string          `json:"snapshot_head_sha"`
+	SnapshotTreeSha     string          `json:"snapshot_tree_sha"`
+	SnapshotFileBlobs   json.RawMessage `json:"snapshot_file_blobs"`
+	RunID               int64           `json:"run_id"`
+	RunBaseSha          string          `json:"run_base_sha"`
+	WorktreePath        string          `json:"worktree_path"`
+	DispatchID          int64           `json:"dispatch_id"`
+	LedgerJson          json.RawMessage `json:"ledger_json"`
+}
+
+func (q *Queries) ReviewSubthreadGetRequestGrounding(ctx context.Context, arg ReviewSubthreadGetRequestGroundingParams) (ReviewSubthreadGetRequestGroundingRow, error) {
+	row := q.db.QueryRow(ctx, reviewSubthreadGetRequestGrounding,
+		arg.TaskID,
+		arg.RequestID,
+		arg.Part,
+		arg.TreeSha,
+	)
+	var i ReviewSubthreadGetRequestGroundingRow
+	err := row.Scan(
+		&i.RequestID,
+		&i.PlanRev,
+		&i.Part,
+		&i.Commits,
+		&i.SubmitBody,
+		&i.CriterionText,
+		&i.FactSheet,
+		&i.SnapshotRepo,
+		&i.SnapshotBaseSha,
+		&i.SnapshotBaseTreeSha,
+		&i.SnapshotHeadSha,
+		&i.SnapshotTreeSha,
+		&i.SnapshotFileBlobs,
+		&i.RunID,
+		&i.RunBaseSha,
+		&i.WorktreePath,
+		&i.DispatchID,
+		&i.LedgerJson,
+	)
+	return i, err
+}
+
+const reviewSubthreadResolveTask = `-- name: ReviewSubthreadResolveTask :one
+
+SELECT
+    t.id::text AS task_id,
+    COALESCE(i.number, 0)::integer AS number,
+    t.title,
+    i.repo,
+    i.branch
+FROM task t
+JOIN item i ON i.task_id = t.id
+WHERE ($1::text <> '' AND t.id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END)
+   OR ($2::integer > 0 AND i.number = $2::integer)
+LIMIT 1
+`
+
+type ReviewSubthreadResolveTaskParams struct {
+	TaskID     string `json:"task_id"`
+	TaskNumber int32  `json:"task_number"`
+}
+
+type ReviewSubthreadResolveTaskRow struct {
+	TaskID string `json:"task_id"`
+	Number int32  `json:"number"`
+	Title  string `json:"title"`
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+}
+
+// Read-only grounding queries for ADR-0063 Read-only Review Subthread.
+// By design these queries NEVER touch operator_hunk_note (2D IFC private wall).
+func (q *Queries) ReviewSubthreadResolveTask(ctx context.Context, arg ReviewSubthreadResolveTaskParams) (ReviewSubthreadResolveTaskRow, error) {
+	row := q.db.QueryRow(ctx, reviewSubthreadResolveTask, arg.TaskID, arg.TaskNumber)
+	var i ReviewSubthreadResolveTaskRow
+	err := row.Scan(
+		&i.TaskID,
+		&i.Number,
+		&i.Title,
+		&i.Repo,
+		&i.Branch,
+	)
+	return i, err
+}
+
 const testGuardFindApprovedWaiver = `-- name: TestGuardFindApprovedWaiver :one
 SELECT g.letter_id, cr.change_text
 FROM critical_gate g

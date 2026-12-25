@@ -84,6 +84,7 @@ func (a *Services) RegisterCoordinatorAPI(api huma.API, _ string) {
 	registerCoordinatorStatusRoutes(api, coord, errs)
 	registerCoordinatorDispatchRoutes(api, coord, errs)
 	registerCoordinatorLiveDiff(api, coord)
+	a.registerReviewSubthreadAPI(api)
 	registerCoordinatorRunnerRoutes(api, coord, errs)
 	a.registerCoordinatorChiefAPI(api, coord, errs)
 	a.registerCoordinatorAutonomyAPI(api, errs)

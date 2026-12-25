@@ -424,6 +424,8 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		{"viewer hunk-notes post", viewerTok, http.MethodPost, "/api/tasks/VRN-1/hunk-notes"},
 		{"member hunk-notes get", memberTok, http.MethodGet, "/api/tasks/VRN-1/hunk-notes"},
 		{"member hunk-notes promote", memberTok, http.MethodPost, "/api/tasks/VRN-1/hunk-notes/1/promote"},
+		{"viewer review-subthread post", viewerTok, http.MethodPost, "/api/tasks/VRN-1/review-subthread"},
+		{"member review-subthread post", memberTok, http.MethodPost, "/api/tasks/VRN-1/review-subthread"},
 		{"member merge", memberTok, http.MethodPost, "/api/git/merge"},
 		{"member pr publish", memberTok, http.MethodPost, "/api/pr/publish"},
 		{"member autonomy put", memberTok, http.MethodPut, "/api/coordinator/autonomy"},
