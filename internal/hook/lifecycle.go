@@ -20,21 +20,23 @@ type ReportCheckOutcomeFunc func(ctx context.Context, report StopGateReport) err
 
 // LifecycleConfig supplies dependencies for the 5-event hook dispatcher.
 type LifecycleConfig struct {
-	WorkDir          string
-	Task             string
-	RunID            int64
-	Part             string
-	Plan             int
-	Repo             string
-	Branch           string
-	HeadSHA          string
-	Phase            Phase
-	AllowedPaths     []string
-	CoEdit           *CoEditTracker
-	Trajectory       *TrajectoryTracker
-	SessionStartFunc InboxSignalFunc
-	InboxSignalFunc  InboxSignalFunc
-	PreToolFunc      PreToolFunc
+	WorkDir              string
+	Task                 string
+	TaskKey              string
+	RunID                int64
+	Part                 string
+	Plan                 int
+	Repo                 string
+	Branch               string
+	HeadSHA              string
+	Phase                Phase
+	AllowedPaths         []string
+	CoEdit               *CoEditTracker
+	Trajectory           *TrajectoryTracker
+	SessionStartFunc     InboxSignalFunc
+	InboxSignalFunc      InboxSignalFunc
+	PendingAttentionFunc PendingAttentionFunc
+	PreToolFunc          PreToolFunc
 	// DeferShellPolicy delegates phase- and scope-dependent shell policy checks
 	// to PreToolFunc (which resolves active run bindings and allowedPaths).
 	// Unconditional secret, dynamic-command, and harness-perimeter checks still
@@ -71,7 +73,7 @@ func HandleEvent(ctx context.Context, cfg LifecycleConfig, ev HookEvent) (Lifecy
 	case EventPreTool:
 		return handlePreTool(ctx, cfg, ev, workDir), nil
 	case EventPostTool:
-		return handlePostTool(cfg, ev, workDir)
+		return handlePostTool(ctx, cfg, ev, workDir)
 	case EventStop:
 		return handleStop(ctx, cfg, workDir), nil
 	case EventGitPreCommit, EventGitPrePush:
@@ -111,6 +113,7 @@ func handleBeforeTurn(ctx context.Context, cfg LifecycleConfig, ev HookEvent, wo
 				res.InjectContext = append(res.InjectContext, warn)
 			}
 		}
+		appendPendingAttentionContext(ctx, cfg, &res)
 		return res
 	}
 	if cfg.InboxSignalFunc != nil {
@@ -118,6 +121,7 @@ func handleBeforeTurn(ctx context.Context, cfg LifecycleConfig, ev HookEvent, wo
 			res.InjectContext = append(res.InjectContext, cleanLines(signals)...)
 		}
 	}
+	appendPendingAttentionContext(ctx, cfg, &res)
 	if cfg.CoEdit != nil && workDir != "" {
 		if conflicts, err := cfg.CoEdit.DetectConflicts(workDir); err == nil && len(conflicts) > 0 {
 			res.CoEdits = conflicts
@@ -293,7 +297,7 @@ func evalPreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir
 	return res
 }
 
-func handlePostTool(cfg LifecycleConfig, ev HookEvent, workDir string) (LifecycleResult, error) {
+func handlePostTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir string) (LifecycleResult, error) {
 	res := LifecycleResult{Allowed: true}
 	if ev.ToolSucceeded && cfg.CoEdit != nil && workDir != "" {
 		switch {
@@ -320,6 +324,9 @@ func handlePostTool(cfg LifecycleConfig, ev HookEvent, workDir string) (Lifecycl
 				res.InjectContext = append(res.InjectContext, msg)
 			}
 		}
+	}
+	if ev.Harness == HarnessCodex || ev.Harness == HarnessClaude {
+		appendPendingAttentionContext(ctx, cfg, &res)
 	}
 	return res, nil
 }
@@ -490,6 +497,7 @@ func handleStop(ctx context.Context, cfg LifecycleConfig, workDir string) Lifecy
 		}
 		res.Reason = reason
 		res.InjectContext = append(res.InjectContext, details)
+		applyStopPendingAttention(ctx, cfg, &res)
 		return res
 	}
 
@@ -500,6 +508,7 @@ func handleStop(ctx context.Context, cfg LifecycleConfig, workDir string) Lifecy
 		res.InjectContext = append(res.InjectContext, msg)
 	}
 
+	applyStopPendingAttention(ctx, cfg, &res)
 	return res
 }
 

@@ -269,6 +269,7 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	explicitBinding := opts.task != "" || opts.run > 0 || opts.part != ""
 	var initialBinding *RunBinding
 	var initialState deskclient.State
+	var initialPendingAttention []hook.PendingAttention
 	var initialStateErr error
 	if workDir != "" || explicitBinding {
 		if opts.eventKind == hook.EventPreTool && c.IsRemote() {
@@ -277,11 +278,12 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 			}
 		}
 		if initialBinding == nil {
-			if bound, st, _, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run); stateErr != nil {
+			if bound, st, _, pendingAtt, stateErr, runErr := resolveRunWithTaintAndAttention(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run); stateErr != nil {
 				initialStateErr = stateErr
 			} else if runErr == nil {
 				initialBinding = bound
 				initialState = st
+				initialPendingAttention = pendingAtt
 			}
 		}
 	}
@@ -292,7 +294,7 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	}
 	tracker, trajectoryTracker := initHookTrackers(opts.harness, workDir, sessionKey, opts.coeditState, opts.trajectoryState)
 
-	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialStateErr)
+	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialPendingAttention, initialStateErr)
 
 	res, err := hook.HandleEvent(ctx, cfg, ev)
 	if err != nil {
@@ -325,6 +327,7 @@ func buildHookLifecycleConfig(
 	explicitBinding bool,
 	initialBinding *RunBinding,
 	initialState deskclient.State,
+	initialPendingAttention []hook.PendingAttention,
 	initialStateErr error,
 ) hook.LifecycleConfig {
 	cfg := hook.LifecycleConfig{
@@ -332,7 +335,8 @@ func buildHookLifecycleConfig(
 		CoEdit:     tracker,
 		Trajectory: trajectoryTracker,
 		SessionStartFunc: func(ctx context.Context) ([]string, error) {
-			signals, err := InboxSignals(ctx, c, workDir, opts.task, opts.part, opts.run, opts.consumer, sessionKey, true)
+			PreserveOpenAttentionOnSessionStart(c, workDir, initialBinding, sessionKey, initialPendingAttention)
+			signals, err := inboxSignals(ctx, c, workDir, opts.task, opts.part, opts.run, opts.consumer, sessionKey, true, initialPendingAttention)
 			if err != nil {
 				signals = nil
 			}
@@ -345,7 +349,13 @@ func buildHookLifecycleConfig(
 			return signals, nil
 		},
 		InboxSignalFunc: func(ctx context.Context) ([]string, error) {
-			return InboxSignals(ctx, c, workDir, opts.task, opts.part, opts.run, opts.consumer, sessionKey, false)
+			return inboxSignals(ctx, c, workDir, opts.task, opts.part, opts.run, opts.consumer, sessionKey, false, initialPendingAttention)
+		},
+		PendingAttentionFunc: func(ctx context.Context, newOnly bool) ([]hook.PendingAttention, error) {
+			if !newOnly {
+				return ResolveStopPendingAttention(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, initialPendingAttention)
+			}
+			return ConsumeNewPendingAttention(c, workDir, initialBinding, sessionKey, initialPendingAttention), nil
 		},
 		PreToolFunc: func(ctx context.Context, ev hook.HookEvent) (hook.LifecycleResult, error) {
 			return PreToolCheck(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, ev)
@@ -362,6 +372,7 @@ func buildHookLifecycleConfig(
 	}
 	if initialBinding != nil {
 		cfg.Task = initialBinding.TaskID
+		cfg.TaskKey = initialBinding.TaskKey
 		cfg.RunID = initialBinding.RunID
 		cfg.Part = initialBinding.Part
 		cfg.Plan = initialBinding.Plan

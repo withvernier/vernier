@@ -121,7 +121,7 @@ func formatAgyOutput(event EventKind, res LifecycleResult, reason string, steps 
 	case EventBeforeTurn:
 		turnSteps := steps
 		if res.InvocationNum > 0 {
-			turnSteps = filterDiagnosticSteps(steps)
+			turnSteps = filterAgyContinuationSteps(steps)
 		}
 		if len(turnSteps) == 0 {
 			raw = []byte("{}")
@@ -372,6 +372,16 @@ func filterDiagnosticSteps(steps []string) []string {
 	var out []string
 	for _, s := range steps {
 		if IsDiagnosticContextMessage(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func filterAgyContinuationSteps(steps []string) []string {
+	var out []string
+	for _, s := range steps {
+		if IsDiagnosticContextMessage(s) || IsAttentionContextMessage(s) {
 			out = append(out, s)
 		}
 	}
