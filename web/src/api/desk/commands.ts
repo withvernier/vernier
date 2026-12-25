@@ -452,10 +452,11 @@ function pushUniqueWarning(list: string[], raw: unknown, source?: string): void 
   if (!list.includes(entry)) list.push(entry);
 }
 
-function extractMergeOutcome(res: unknown, fallbackSource?: string): { verified?: boolean; cleanupWarnings: string[] } {
+function extractMergeOutcome(res: unknown, fallbackSource?: string): { verified?: boolean; cleanupWarnings: string[]; targetHead?: string } {
   if (!res || typeof res !== "object") return { cleanupWarnings: [] };
   const r = res as Record<string, unknown>;
   const verified = typeof r.verified === "boolean" ? r.verified : undefined;
+  const targetHead = typeof r.targetHead === "string" && r.targetHead.trim() ? r.targetHead.trim() : undefined;
   const cleanupWarnings: string[] = [];
   pushUniqueWarning(cleanupWarnings, r.cleanup_warning, fallbackSource);
   const items = Array.isArray(r.mergedItems) ? r.mergedItems : Array.isArray(r.merged_items) ? r.merged_items : [];
@@ -465,122 +466,68 @@ function extractMergeOutcome(res: unknown, fallbackSource?: string): { verified?
     const src = typeof rec.source === "string" ? rec.source.trim() : "";
     pushUniqueWarning(cleanupWarnings, rec.cleanup_warning, src || undefined);
   }
-  return { verified, cleanupWarnings };
+  return { verified, cleanupWarnings, targetHead };
 }
 
 function buildBatchOutcome(rev: number, verified?: boolean, cleanupWarnings?: string[]): DecideItemsBatchOutcome {
-  return {
-    rev,
-    ...(verified !== undefined ? { verified } : {}),
-    ...(cleanupWarnings && cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
-  };
+  return { rev, ...(verified !== undefined ? { verified } : {}), ...(cleanupWarnings && cleanupWarnings.length > 0 ? { cleanupWarnings } : {}) };
 }
 
-async function executeSingleDecideItem(
-  item: DeskInboxItem,
-  curRev: number,
-  params: ExecuteDecideItemsBatchParams,
-): Promise<DecideItemsBatchOutcome> {
-  const {
-    verdict, reason, defaultRepo, cleanupWorktree = false, diffComments,
-    backgroundMerge = true, postAction, postMerge,
-    getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal,
-  } = params;
+type SingleStepOutcome = DecideItemsBatchOutcome & { targetHead?: string };
+
+async function executeSingleDecideItem(item: DeskInboxItem, curRev: number, params: ExecuteDecideItemsBatchParams): Promise<SingleStepOutcome> {
+  const { verdict, reason, defaultRepo, cleanupWorktree = false, diffComments, backgroundMerge = true, postAction, postMerge, getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal } = params;
   if (item.liveRef?.merge) {
     if (verdict === "approved") {
-      const req = buildMergeRequest({
-        merge: item.liveRef.merge,
-        rev: curRev,
-        cleanupWorktree,
-        background: backgroundMerge,
-      });
+      const req = buildMergeRequest({ merge: item.liveRef.merge, rev: curRev, cleanupWorktree, background: backgroundMerge });
       const initialRes = await postMerge(req);
-      const res = await resolveMergeCommandResult({
-        response: initialRes,
-        commandId: req.command_id,
-        getCommandStatus: fetchCommandStatus,
-        pollIntervalMs,
-        pollTimeoutMs,
-        signal,
-      });
-      const { verified, cleanupWarnings } = extractMergeOutcome(res, item.liveRef.merge.source?.trim() || undefined);
-      return buildBatchOutcome(nextRevFromResponse(res, curRev), verified, cleanupWarnings);
+      const res = await resolveMergeCommandResult({ response: initialRes, commandId: req.command_id, getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal });
+      const { verified, cleanupWarnings, targetHead } = extractMergeOutcome(res, item.liveRef.merge.source?.trim() || undefined);
+      return { ...buildBatchOutcome(nextRevFromResponse(res, curRev), verified, cleanupWarnings), targetHead };
     }
-    const res = await postAction(
-      buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }),
-    );
+    const res = await postAction(buildReturnMergeCommand({ item, reason, rev: curRev, defaultRepo, diffComments }));
     return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.requestId) {
-    const res = await postAction(
-      makeCommand({
-        Action: verdict === "approved" ? "approve" : "return",
-        ID: item.liveRef.requestId,
-        Body: reason ?? "",
-        Rev: curRev,
-        confirm_l3: item.level === "L3" ? true : undefined,
-        diff_comments: verdict === "returned" && diffComments?.length ? diffComments : undefined,
-      }),
-    );
+    const res = await postAction(makeCommand({ Action: verdict === "approved" ? "approve" : "return", ID: item.liveRef.requestId, Body: reason ?? "", Rev: curRev, confirm_l3: item.level === "L3" ? true : undefined, diff_comments: verdict === "returned" && diffComments?.length ? diffComments : undefined }));
     return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.critical && item.liveRef?.letterId) {
-    if (verdict === "returned" && !reason?.trim()) {
-      throw new Error("Укажите, что доработать");
-    }
-    const res = await postAction(
-      makeCommand({
-        Action: "decide_critical",
-        ID: item.liveRef.letterId,
-        Task: item.liveRef.taskId ?? "",
-        Plan: item.liveRef.critical.plan ?? 1,
-        Part: item.liveRef.critical.part,
-        Verdict: verdict === "approved" ? "approve" : "return",
-        Body: reason ?? "",
-        Rev: curRev,
-        page_sha256: item.liveRef.critical.page_sha256 ?? "",
-        confirm_l3: true,
-      }),
-    );
+    if (verdict === "returned" && !reason?.trim()) throw new Error("Укажите, что доработать");
+    const res = await postAction(makeCommand({ Action: "decide_critical", ID: item.liveRef.letterId, Task: item.liveRef.taskId ?? "", Plan: item.liveRef.critical.plan ?? 1, Part: item.liveRef.critical.part, Verdict: verdict === "approved" ? "approve" : "return", Body: reason ?? "", Rev: curRev, page_sha256: item.liveRef.critical.page_sha256 ?? "", confirm_l3: true }));
     return { rev: nextRevFromResponse(res, curRev) };
   }
   if (item.liveRef?.letterId) {
-    const res = await postAction(
-      makeCommand({
-        Action: verdict === "approved" ? "take" : "dismiss",
-        ID: item.liveRef.letterId,
-        Task: item.liveRef.taskId ?? "",
-        Repo: verdict === "approved" ? (defaultRepo ?? "") : "",
-        Body: reason ?? "",
-        Rev: curRev,
-      }),
-    );
+    const res = await postAction(makeCommand({ Action: verdict === "approved" ? "take" : "dismiss", ID: item.liveRef.letterId, Task: item.liveRef.taskId ?? "", Repo: verdict === "approved" ? (defaultRepo ?? "") : "", Body: reason ?? "", Rev: curRev }));
     return { rev: nextRevFromResponse(res, curRev) };
   }
-  throw new Error(
-    `Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`,
-  );
+  throw new Error(`Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`);
 }
 
-export async function executeDecideItemsBatchWithOutcome(
-  params: ExecuteDecideItemsBatchParams,
-): Promise<DecideItemsBatchOutcome> {
-  const { targets, verdict, initialRev, cleanupWorktree = false, postMergeBatch } = params;
+export async function executeDecideItemsBatchWithOutcome(params: ExecuteDecideItemsBatchParams): Promise<DecideItemsBatchOutcome> {
+  const { targets, verdict, initialRev, cleanupWorktree = false, postMergeBatch, getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal } = params;
   if (verdict === "approved" && targets.length > MAX_ATOMIC_MERGE_BATCH_ITEMS && hasSharedMergeTargetHead(targets)) {
     throw new MergeBatchLimitError(targets.length);
   }
   let curRev = initialRev;
   if (postMergeBatch && canUseAtomicMergeBatch(targets, verdict)) {
     const req = buildTaskMergeBatchRequest({ targets, rev: curRev, cleanupWorktree });
-    const res = await postMergeBatch(req);
+    const initialRes = await postMergeBatch(req);
+    const res = await resolveMergeCommandResult({ response: initialRes, commandId: req.command_id, getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal });
     const { verified, cleanupWarnings } = extractMergeOutcome(res);
     return buildBatchOutcome(nextRevFromResponse(res, curRev), verified, cleanupWarnings);
   }
   let verified: boolean | undefined;
   const cleanupWarnings: string[] = [];
+  const latestTargetHead = new Map<string, string>();
   for (const item of targets) {
-    const step = await executeSingleDecideItem(item, curRev, params);
+    const merge = item.liveRef?.merge;
+    const mergeKey = merge ? `${merge.repo.trim()}\0${merge.target.trim()}` : "";
+    const freshHead = mergeKey ? latestTargetHead.get(mergeKey) : undefined;
+    const effectiveItem = merge && freshHead ? { ...item, liveRef: { ...item.liveRef, merge: { ...merge, targetHead: freshHead } } } : item;
+    const step = await executeSingleDecideItem(effectiveItem, curRev, params);
     curRev = step.rev;
+    if (mergeKey && step.targetHead) latestTargetHead.set(mergeKey, step.targetHead);
     if (step.verified === false) verified = false;
     else if (step.verified === true && verified === undefined) verified = true;
     for (const warning of step.cleanupWarnings ?? []) {

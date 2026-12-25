@@ -87,6 +87,14 @@ export function decisionKey(entity: StreamEntity) {
   return version ? `${entity.code}@${version}` : entity.code;
 }
 
+function hasBlockingChecksDue(entity: StreamEntity): boolean {
+  if (entity.state.trim().toLowerCase() === "checks_due") return true;
+  const partKey = entity.liveRef?.partKey ?? entity.part;
+  if (!partKey) return false;
+  const targetPart = entity.parts.find((p) => p.key === partKey);
+  return targetPart?.state.trim().toLowerCase() === "checks_due";
+}
+
 export function canApprove(entity: StreamEntity) {
   const ref = entity.liveRef;
   const batchMergeBlocked =
@@ -104,6 +112,7 @@ export function canApprove(entity: StreamEntity) {
     entity.isPending &&
     !entity.closedStatus &&
     !needsQuarantine(entity) &&
+    !hasBlockingChecksDue(entity) &&
     !ref?.options?.length &&
     !ref?.critical &&
     !ref?.merge?.mergeBlocked &&

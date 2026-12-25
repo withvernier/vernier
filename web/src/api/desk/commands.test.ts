@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { Command, CommandRecord } from "@/api/generated/model";
 import {
   executeDecideItemsBatch,
+  executeDecideItemsBatchWithOutcome,
   isAbortError,
   makeCommand,
   pollBackgroundCommand,
@@ -563,5 +564,26 @@ describe("useDeskMutations per-task background merge tracking", () => {
       queryClient.clear();
       Object.assign(globalThis, saved);
     }
+  });
+
+  it("propagates updated targetHead across sequential fallback merges on the same repo/target", async () => {
+    const itemA = makeMergeInboxItem("VRN-801", "task-801", "sha-a");
+    const itemB = makeMergeInboxItem("VRN-802", "task-802", "sha-b");
+    const sentHeads: string[] = [];
+    const outcome = await executeDecideItemsBatchWithOutcome({
+      targets: [itemA, itemB],
+      verdict: "approved",
+      initialRev: 50,
+      postAction: async () => ({ rev: 51 }),
+      postMerge: async (req) => {
+        sentHeads.push(req.targetHead ?? "");
+        return sentHeads.length === 1
+          ? { merged: true, verified: true, rev: 51, targetHead: "1111222233334444" }
+          : { merged: true, verified: true, rev: 52, targetHead: "5555666677778888" };
+      },
+    });
+    expect(outcome.rev).toBe(52);
+    expect(outcome.verified).toBe(true);
+    expect(sentHeads).toEqual(["0000111122223333", "1111222233334444"]);
   });
 });

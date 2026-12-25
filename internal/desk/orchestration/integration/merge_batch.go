@@ -36,6 +36,7 @@ type MergeBatchRequest struct {
 	UpdateCheckout  bool             `json:"updateCheckout" required:"false"`
 	Confirm         bool             `json:"confirm_l4" required:"false"`
 	CleanupWorktree bool             `json:"cleanup_worktree,omitempty" required:"false"`
+	Background      bool             `json:"background,omitempty" required:"false"`
 }
 
 type mergeBatchMergedItem struct {
@@ -51,6 +52,7 @@ type MergeBatchResponse struct {
 	Rev          int64                  `json:"rev,omitempty"`
 	Merged       bool                   `json:"merged"`
 	Verified     bool                   `json:"verified"`
+	Pending      bool                   `json:"pending,omitempty"`
 	Mode         string                 `json:"mode"`
 	Target       string                 `json:"target"`
 	TargetHead   string                 `json:"targetHead,omitempty"`

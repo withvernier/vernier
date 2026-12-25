@@ -491,7 +491,7 @@ export function BatchMergeDialog({
       const msg = err instanceof Error ? err.message : "Не удалось выполнить пакетное слияние.";
       setErrorMsg(msg);
       toast.error(msg);
-      if (isConflictError(err)) onRefresh?.();
+      onRefresh?.();
     } finally {
       setSubmitting(false);
     }

@@ -309,6 +309,33 @@ func registerBatchWorkAPI(a *App, api huma.API) {
 		},
 	}, func(ctx context.Context, in *mergeBatchInput) (*mergeBatchOutput, error) {
 		const cmdActor = "developer"
+		if in.Body.Background {
+			resp, err := a.mergeService().QueueMergeBatch(
+				ctx,
+				in.Body,
+				func(rCtx context.Context, id string, payload integration.MergeBatchRequest, running bool) (*integration.MergeBatchResponse, error) {
+					existing, err := commandsFor(a).ReserveCommand(rCtx, cmdActor, "git_merge_batch", id, payload)
+					if err != nil || existing == nil {
+						return nil, err
+					}
+					if existing.Status == commandStatusReserved && running {
+						return &integration.MergeBatchResponse{Pending: true}, nil
+					}
+					replay, err := commands.ReplayCommand[integration.MergeBatchResponse](existing)
+					return &replay, err
+				},
+				func(rCtx context.Context, id string, run func() (integration.MergeBatchResponse, bool, error)) {
+					_, _ = commands.RunReserved(rCtx, commandsFor(a), id, func() (integration.MergeBatchResponse, bool, error) {
+						result, applied, err := run()
+						return result, applied, mapAPIError(err)
+					})
+				},
+			)
+			if err != nil {
+				return nil, mapAPIError(err)
+			}
+			return &mergeBatchOutput{Body: resp}, nil
+		}
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
 		hashPayload.CommandID = ""
