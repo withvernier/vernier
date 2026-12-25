@@ -173,21 +173,60 @@ func assertSummaryEquivalenceForFixture(t *testing.T, f *projectFixture) {
 	legacyState := mail.State{Source: legacyFullOnlySource{base: adapter}, Enricher: adapter}
 	ctx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleAgent})
 	for _, closedLimit := range []int{-1, 0, 1} {
-		opts := mail.StateOptions{Mode: mail.StateModeSummary, ClosedLimit: closedLimit, IncludeSources: false}
-		got, err := summaryState.SnapshotWithOptions(ctx, opts)
-		if err != nil {
-			t.Fatalf("summary snapshot closed_limit=%d: %v", closedLimit, err)
+		for _, omitBodies := range []bool{false, true} {
+			opts := mail.StateOptions{
+				Mode:             mail.StateModeSummary,
+				ClosedLimit:      closedLimit,
+				IncludeSources:   false,
+				OmitLetterBodies: omitBodies,
+			}
+			got, err := summaryState.SnapshotWithOptions(ctx, opts)
+			if err != nil {
+				t.Fatalf("summary snapshot closed_limit=%d omit_bodies=%v: %v", closedLimit, omitBodies, err)
+			}
+			want, err := legacyState.SnapshotWithOptions(ctx, opts)
+			if err != nil {
+				t.Fatalf("legacy snapshot closed_limit=%d omit_bodies=%v: %v", closedLimit, omitBodies, err)
+			}
+			if canonicalizeJSONBytes(t, got.Data) != canonicalizeJSONBytes(t, want.Data) {
+				t.Fatalf("summary SQL vs Go slim mismatch (closed_limit=%d omit_bodies=%v):\ngot:  %s\nwant: %s", closedLimit, omitBodies, got.Data, want.Data)
+			}
+			if !reflect.DeepEqual(got.Risks, want.Risks) {
+				t.Fatalf("risks mismatch (closed_limit=%d omit_bodies=%v): got=%+v want=%+v", closedLimit, omitBodies, got.Risks, want.Risks)
+			}
 		}
-		want, err := legacyState.SnapshotWithOptions(ctx, opts)
-		if err != nil {
-			t.Fatalf("legacy snapshot closed_limit=%d: %v", closedLimit, err)
+	}
+}
+
+func assertSummaryLettersFiltered(t *testing.T, data json.RawMessage, unrelatedClosedID, cancelledDepID string) {
+	t.Helper()
+	var letterSnap struct {
+		Letters []struct {
+			Title  string `json:"title"`
+			Status string `json:"status"`
+			Task   string `json:"task"`
+		} `json:"letters"`
+	}
+	if err := json.Unmarshal(data, &letterSnap); err != nil {
+		t.Fatalf("decode letters from summary snapshot: %v", err)
+	}
+	var hasDepClosedLetter, hasUntaskedPending bool
+	for _, l := range letterSnap.Letters {
+		if l.Task == unrelatedClosedID && l.Status != "pending" {
+			t.Fatalf("summary at closed_limit=0 retained non-pending letter for omitted closed task %s: %+v", unrelatedClosedID, l)
 		}
-		if canonicalizeJSONBytes(t, got.Data) != canonicalizeJSONBytes(t, want.Data) {
-			t.Fatalf("summary SQL vs Go slim mismatch (closed_limit=%d):\ngot:  %s\nwant: %s", closedLimit, got.Data, want.Data)
+		if l.Task == cancelledDepID {
+			hasDepClosedLetter = true
 		}
-		if !reflect.DeepEqual(got.Risks, want.Risks) {
-			t.Fatalf("risks mismatch (closed_limit=%d): got=%+v want=%+v", closedLimit, got.Risks, want.Risks)
+		if l.Title == "Untasked pending summary letter" && l.Task == "" && l.Status == "pending" {
+			hasUntaskedPending = true
 		}
+	}
+	if !hasDepClosedLetter {
+		t.Fatalf("expected summary to retain letter linked to referenced closed task %s, got %+v", cancelledDepID, letterSnap.Letters)
+	}
+	if !hasUntaskedPending {
+		t.Fatalf("expected summary to retain untasked pending letter, got %+v", letterSnap.Letters)
 	}
 }
 
@@ -216,6 +255,7 @@ func TestStateSummaryPreservesDependsAndOpenSpec(t *testing.T) {
 
 	unrelatedClosedID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Unrelated closed"}, http.StatusOK)
 	f.post(t, Command{Action: "close_task", Task: unrelatedClosedID, Status: "cancelled", Reason: "noise"}, http.StatusOK)
+	f.post(t, Command{Action: "receive", Sender: "Оператор", Title: "Untasked pending summary letter", Body: "Visible in summary"}, http.StatusOK)
 
 	// 3. Active task whose R1 depends on doneKey + doneKey:R1 (and owns the OpenSpec proposal), while R2 depends on cancelledDepKey.
 	const proposalPath = "openspec/changes/vrn-a6/proposal.md"
@@ -281,6 +321,7 @@ func TestStateSummaryPreservesDependsAndOpenSpec(t *testing.T) {
 		t.Fatalf("expected OpenSpecReadinessBlocker on R2 from R1, got %+v", blocker)
 	}
 
+	assertSummaryLettersFiltered(t, snap.Data, unrelatedClosedID, cancelledDepID)
 	assertSummaryEquivalenceForFixture(t, f)
 }
 
@@ -324,7 +365,13 @@ func TestStateSummarySlimProjectionUnit(t *testing.T) {
 				"history": [{"id": 120, "plan": 1, "spec": "HUGE_SPEC", "openspec": {"change": "ch-12", "files": [{"path": "openspec/changes/ch-12/proposal.md", "body": "HUGE_OPEN_BODY"}]}}]
 			}
 		],
-		"letters": [],
+		"letters": [
+			{"id": 1, "status": "linked", "task": "t-10", "title": "Done dep letter", "body": "keep dep"},
+			{"id": 2, "status": "linked", "task": "t-11", "title": "Unrelated closed letter", "body": "drop closed"},
+			{"id": 3, "status": "pending", "task": "t-11", "title": "Pending on closed", "body": "keep pending"},
+			{"id": 4, "status": "accepted", "task": null, "title": "Untasked letter", "body": "keep untasked"},
+			{"id": 5, "status": "linked", "task": "t-12", "title": "Open consumer letter", "body": "keep open"}
+		],
 		"sources": [{"id": 1, "title": "note"}]
 	}`)
 
@@ -369,5 +416,20 @@ func TestStateSummarySlimProjectionUnit(t *testing.T) {
 	}
 	if blocker := schedule.OpenSpecReadinessBlocker(openTask, openTask.Parts[1], bundle); blocker == nil || blocker.Code != "openspec_not_ready" {
 		t.Fatalf("expected openspec_not_ready blocker on R2, got %+v", blocker)
+	}
+	var unitLetters struct {
+		Letters []struct {
+			ID int `json:"id"`
+		} `json:"letters"`
+	}
+	if err := json.Unmarshal(snap.Data, &unitLetters); err != nil {
+		t.Fatalf("unmarshal unit letters: %v", err)
+	}
+	gotLetterIDs := make([]int, 0, len(unitLetters.Letters))
+	for _, l := range unitLetters.Letters {
+		gotLetterIDs = append(gotLetterIDs, l.ID)
+	}
+	if !slices.Equal(gotLetterIDs, []int{1, 3, 4, 5}) {
+		t.Fatalf("summary unit projection letters = %v, want [1 3 4 5]", gotLetterIDs)
 	}
 }

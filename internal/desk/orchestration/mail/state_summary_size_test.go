@@ -51,7 +51,10 @@ func buildLetterSummaryFixture(t *testing.T, count, bodyBytes int) json.RawMessa
 		Letters []summaryFixtureLetter `json:"letters"`
 		Sources []map[string]any       `json:"sources"`
 	}{
-		Tasks:   []map[string]any{{"number": 1, "state": "closed"}},
+		Tasks: []map[string]any{
+			{"id": "task-1", "number": 1, "state": "results_due"},
+			{"id": "task-closed", "number": 2, "state": "closed"},
+		},
 		Letters: letters,
 		Sources: []map[string]any{{"id": "src-1"}},
 	})
@@ -64,15 +67,15 @@ func buildLetterSummaryFixture(t *testing.T, count, bodyBytes int) json.RawMessa
 func assertSummaryLettersOmitted(t *testing.T, label string, data json.RawMessage, wantCount int) {
 	t.Helper()
 	var doc struct {
-		Tasks   []json.RawMessage            `json:"tasks"`
+		Tasks   []map[string]json.RawMessage `json:"tasks"`
 		Letters []map[string]json.RawMessage `json:"letters"`
 		Sources []json.RawMessage            `json:"sources"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("%s: unmarshal: %v", label, err)
 	}
-	if len(doc.Tasks) != 0 {
-		t.Fatalf("%s: expected closed task omitted, got %d tasks", label, len(doc.Tasks))
+	if len(doc.Tasks) != 1 || jsonStringField(doc.Tasks[0], "id") != "task-1" {
+		t.Fatalf("%s: expected only active task-1 kept and closed task omitted, got %d tasks", label, len(doc.Tasks))
 	}
 	if len(doc.Sources) != 0 {
 		t.Fatalf("%s: expected sources omitted, got %d sources", label, len(doc.Sources))
@@ -124,7 +127,7 @@ func assertLetterMetadata(t *testing.T, label string, letter map[string]json.Raw
 func assertSummaryLettersWithBodies(t *testing.T, label string, data json.RawMessage, wantCount, wantBodyBytes int) {
 	t.Helper()
 	var doc struct {
-		Tasks   []json.RawMessage `json:"tasks"`
+		Tasks   []map[string]json.RawMessage `json:"tasks"`
 		Letters []struct {
 			Body *string `json:"body"`
 		} `json:"letters"`
@@ -132,8 +135,8 @@ func assertSummaryLettersWithBodies(t *testing.T, label string, data json.RawMes
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("%s: unmarshal: %v", label, err)
 	}
-	if len(doc.Tasks) != 0 {
-		t.Fatalf("%s: expected closed task omitted, got %d tasks", label, len(doc.Tasks))
+	if len(doc.Tasks) != 1 || jsonStringField(doc.Tasks[0], "id") != "task-1" {
+		t.Fatalf("%s: expected only active task-1 kept and closed task omitted, got %d tasks", label, len(doc.Tasks))
 	}
 	if len(doc.Letters) != wantCount {
 		t.Fatalf("%s: expected %d letters, got %d", label, wantCount, len(doc.Letters))

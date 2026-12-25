@@ -25,16 +25,18 @@ func projectStateData(raw json.RawMessage, opts StateOptions) (json.RawMessage, 
 	if !opts.IncludeSources {
 		doc["sources"] = json.RawMessage("[]")
 	}
+	var selectedTaskIDs map[string]bool
 	if rawTasks, ok := doc["tasks"]; ok && len(rawTasks) > 0 && string(rawTasks) != "null" {
-		projectedTasks, err := projectStateTasks(rawTasks, summary, opts.ClosedLimit)
+		projectedTasks, keptIDs, err := projectStateTasks(rawTasks, summary, opts.ClosedLimit)
 		if err != nil {
 			return nil, err
 		}
 		doc["tasks"] = projectedTasks
+		selectedTaskIDs = keptIDs
 	}
-	if opts.OmitLetterBodies {
+	if opts.ClosedLimit >= 0 || opts.OmitLetterBodies {
 		if rawLetters, ok := doc["letters"]; ok && hasNonNullJSON(rawLetters) {
-			if projectedLetters, changed := slimLettersArray(rawLetters); changed {
+			if projectedLetters, changed := projectStateLetters(rawLetters, selectedTaskIDs, opts.ClosedLimit, opts.OmitLetterBodies); changed {
 				doc["letters"] = projectedLetters
 			}
 		}
@@ -63,25 +65,52 @@ func omitLetterBodiesFromStateData(raw json.RawMessage) (json.RawMessage, error)
 }
 
 func slimLettersArray(raw json.RawMessage) (json.RawMessage, bool) {
+	return projectStateLetters(raw, nil, -1, true)
+}
+
+func projectStateLetters(raw json.RawMessage, selectedTaskIDs map[string]bool, closedLimit int, omitBodies bool) (json.RawMessage, bool) {
+	if closedLimit < 0 && !omitBodies {
+		return raw, false
+	}
 	var letters []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &letters); err != nil {
 		return raw, false
 	}
+	filterByTasks := closedLimit >= 0
+	out := make([]map[string]json.RawMessage, 0, len(letters))
 	changed := false
 	for _, letter := range letters {
-		if _, has := letter["body"]; has {
-			delete(letter, "body")
+		if filterByTasks && !keepLetterInSummary(letter, selectedTaskIDs) {
 			changed = true
+			continue
 		}
+		if omitBodies {
+			if _, has := letter["body"]; has {
+				delete(letter, "body")
+				changed = true
+			}
+		}
+		out = append(out, letter)
 	}
 	if !changed {
 		return raw, false
 	}
-	out, err := json.Marshal(letters)
+	outBytes, err := json.Marshal(out)
 	if err != nil {
 		return raw, false
 	}
-	return out, true
+	return outBytes, true
+}
+
+func keepLetterInSummary(letter map[string]json.RawMessage, selectedTaskIDs map[string]bool) bool {
+	if jsonStringField(letter, "status") == "pending" {
+		return true
+	}
+	taskID := jsonStringField(letter, "task")
+	if taskID == "" {
+		return true
+	}
+	return selectedTaskIDs[taskID]
 }
 
 type taskSortEntry struct {
@@ -90,15 +119,17 @@ type taskSortEntry struct {
 	number     int64
 }
 
-func projectStateTasks(rawTasks json.RawMessage, summary bool, closedLimit int) (json.RawMessage, error) {
+func projectStateTasks(rawTasks json.RawMessage, summary bool, closedLimit int) (json.RawMessage, map[string]bool, error) {
 	var tasks []map[string]json.RawMessage
 	if err := json.Unmarshal(rawTasks, &tasks); err != nil {
-		return rawTasks, nil
+		return rawTasks, nil, nil
 	}
 	keepClosed := selectKeptClosedIndices(tasks, closedLimit)
 	var depNumbers map[int64]bool
+	var keptIDs map[string]bool
 	if closedLimit >= 0 {
 		depNumbers = referencedClosedTaskNumbers(tasks)
+		keptIDs = make(map[string]bool, len(tasks))
 	}
 	out := make([]map[string]json.RawMessage, 0, len(tasks))
 	for i, task := range tasks {
@@ -109,9 +140,18 @@ func projectStateTasks(rawTasks json.RawMessage, summary bool, closedLimit int) 
 		if summary {
 			slimTaskPayload(task, closed)
 		}
+		if keptIDs != nil {
+			if id := jsonStringField(task, "id"); id != "" {
+				keptIDs[id] = true
+			}
+		}
 		out = append(out, task)
 	}
-	return json.Marshal(out)
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encoded, keptIDs, nil
 }
 
 func referencedClosedTaskNumbers(tasks []map[string]json.RawMessage) map[int64]bool {
