@@ -167,6 +167,40 @@ func (q *Queries) ListInboxTaskIDsByRequestIDs(ctx context.Context, requestIds [
 	return items, nil
 }
 
+const listOpenQuestionTaskIDsByLetterIDs = `-- name: ListOpenQuestionTaskIDsByLetterIDs :many
+SELECT DISTINCT mt.task_id::text AS task_id
+FROM question q
+JOIN letter l ON l.id = q.letter_id
+JOIN message m ON m.id = q.letter_id
+JOIN message_task mt ON mt.message_id = q.letter_id
+JOIN item i ON i.task_id = mt.task_id
+LEFT JOIN current_plan cp ON cp.task_id = mt.task_id
+WHERE q.letter_id = ANY($1::bigint[])
+  AND COALESCE(q.answer, '')::text = ''
+  AND q.plan_rev = COALESCE(cp.plan_rev, 0)::integer
+ORDER BY 1
+`
+
+func (q *Queries) ListOpenQuestionTaskIDsByLetterIDs(ctx context.Context, letterIds []int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOpenQuestionTaskIDsByLetterIDs, letterIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var task_id string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const loadMigrationReservations = `-- name: LoadMigrationReservations :many
 WITH live_plans AS (
     SELECT task_id, plan_rev FROM current_plan WHERE verdict IS NULL

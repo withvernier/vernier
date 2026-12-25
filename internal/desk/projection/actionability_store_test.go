@@ -1,13 +1,16 @@
 package projection
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/desktest"
 )
 
@@ -20,8 +23,9 @@ func TestTaskActionabilityStore(t *testing.T) {
 		"current plan":        testActionabilityCurrentPlan,
 		"review before start": testActionabilityReviewBeforeStart,
 		"dependencies":        testActionabilityDependencies,
-		"proof and checks":    testActionabilityProof,
-		"open questions":      testActionabilityQuestions,
+		"proof and checks":     testActionabilityProof,
+		"open questions":       testActionabilityQuestions,
+		"open questions batch": testActionabilityQuestionsBatch,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, db := suite.Database(t, desktest.Project)
@@ -505,4 +509,80 @@ func (f actionabilityFixture) question(task string, rev int, external string) in
 	f.exec("INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)", letter, task)
 	f.exec("INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, $2, ARRAY['Yes', 'No'])", letter, rev)
 	return letter
+}
+
+type countingActionabilityDB struct {
+	*pgxpool.Pool
+	queryCount    int
+	queryRowCount int
+}
+
+func (c *countingActionabilityDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.queryCount++
+	return c.Pool.Query(ctx, sql, args...)
+}
+
+func (c *countingActionabilityDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.queryRowCount++
+	return c.Pool.QueryRow(ctx, sql, args...)
+}
+
+func testActionabilityQuestionsBatch(f actionabilityFixture) {
+	f.exec("INSERT INTO actor (id, kind) VALUES ('worker', 'agent')")
+	tOpen0 := f.task("local")
+	qOpen0 := f.question(tOpen0, 0, "batch-q-open0")
+
+	mkActive := func(external, part string, qRev int) (string, int64) {
+		id := f.task("local")
+		f.decide(f.plan(id, 1, "local", "{}", nil, `[{}]`, part), "local", "approve", "human_direct")
+		f.run(id, 1, part, "worker")
+		return id, f.question(id, qRev, external)
+	}
+	tOpen1, qOpen1 := mkActive("batch-q-open1", "R1", 1)
+	tOpen2, qOpen2 := mkActive("batch-q-open2", "R2", 1)
+	tStale, qStale := mkActive("batch-q-stale", "R3", 0)
+	tAnswered, qAnswered := mkActive("batch-q-answered", "R4", 1)
+	f.exec("UPDATE question SET answer = 'Yes', answered_at = clock_timestamp() WHERE letter_id = $1", qAnswered)
+
+	counter := &countingActionabilityDB{Pool: f.db}
+	page, err := LoadTaskActionability(f.t.Context(), counter, ActionabilityListOptions{
+		Viewer: "local",
+		Repo:   "actionability-store",
+	})
+	if err != nil {
+		f.t.Fatalf("LoadTaskActionability failed: %v", err)
+	}
+	if counter.queryRowCount != 0 || counter.queryCount != 3 {
+		f.t.Fatalf("query counts = (Query=%d, QueryRow=%d), want (3, 0)", counter.queryCount, counter.queryRowCount)
+	}
+	wantReasons := map[string]string{
+		tOpen0: "question_due", tOpen1: "question_due", tOpen2: "question_due",
+		tStale: "active_run", tAnswered: "active_run",
+	}
+	for _, task := range page.Tasks {
+		want, ok := wantReasons[task.TaskID]
+		if !ok || task.Reason != want {
+			f.t.Fatalf("task %s reason = %q, want %q (ok=%v)", task.TaskID, task.Reason, want, ok)
+		}
+		delete(wantReasons, task.TaskID)
+	}
+	if len(wantReasons) != 0 {
+		f.t.Fatalf("missing tasks from page: %+v", wantReasons)
+	}
+
+	batchCounter := &countingActionabilityDB{Pool: f.db}
+	gotIDs, err := dbgen.New(batchCounter).ListOpenQuestionTaskIDsByLetterIDs(
+		f.t.Context(), []int64{qOpen0, qOpen1, qOpen2, qStale, qAnswered},
+	)
+	if err != nil {
+		f.t.Fatalf("ListOpenQuestionTaskIDsByLetterIDs failed: %v", err)
+	}
+	if batchCounter.queryCount != 1 || batchCounter.queryRowCount != 0 {
+		f.t.Fatalf("batch query counts = (%d, %d), want (1, 0)", batchCounter.queryCount, batchCounter.queryRowCount)
+	}
+	wantIDs := []string{tOpen0, tOpen1, tOpen2}
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		f.t.Fatalf("batch task IDs = %v, want %v", gotIDs, wantIDs)
+	}
 }
