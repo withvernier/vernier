@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,31 +126,16 @@ func TestAskRecommendPersistenceAndValidation(t *testing.T) {
 	repo := f.app.repos[f.app.project]
 	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Ask recommend test"}, 200)
 
-	// Invalid recommended_option rejected server-side.
-	rec := postFeature(f.handler, Command{
-		Action: "ask", Rev: f.Rev, Task: taskID, Title: "Q", Body: "Pick one",
-		Options: []string{"CSV", "JSON"}, RecommendedOption: "XML",
-	})
+	rec := postFeature(f.handler, Command{Action: "ask", Rev: f.Rev, Task: taskID, Title: "Q", Body: "Pick one", Options: []string{"CSV", "JSON"}, RecommendedOption: "XML"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid recommended_option, got %d: %s", rec.Code, rec.Body.String())
 	}
-
-	// Secret in recommend_reason rejected by checkNoSecrets.
 	syntheticToken := "ghp_" + "9xK2mPqR7vN4wL8sT3bF6hJ1cD5zA0yE2uW4"
-	recSecret := postFeature(f.handler, Command{
-		Action: "ask", Rev: f.Rev, Task: taskID, Title: "Q", Body: "Pick one",
-		Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON",
-		RecommendReason: "use token " + syntheticToken,
-	})
+	recSecret := postFeature(f.handler, Command{Action: "ask", Rev: f.Rev, Task: taskID, Title: "Q", Body: "Pick one", Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON", RecommendReason: "use token " + syntheticToken})
 	if recSecret.Code == http.StatusOK {
 		t.Fatalf("expected secret in recommend_reason to be rejected, got 200")
 	}
-
-	// Valid ask with recommended_option and recommend_reason persisted and visible in /api/state.
-	res := postActionRes(t, f, Command{
-		Action: "ask", Task: taskID, Title: "Export format", Body: "Pick format",
-		Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON", RecommendReason: "Matches API schema",
-	})
+	res := postActionRes(t, f, Command{Action: "ask", Task: taskID, Title: "Export format", Body: "Pick format", Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON", RecommendReason: "Matches API schema"})
 	var state struct {
 		Letters []struct {
 			ID                int64  `json:"id"`
@@ -216,14 +202,9 @@ func fakeGateDecisionExecutor(t *testing.T, summary, dedupeKey, taskKey, title s
 		out := coordinator.ChiefTurnOutput{
 			TurnSummary: summary,
 			ActionCards: []coordinator.ActionCardDraft{{
-				Kind:           coordinator.CardKindGateDecision,
-				Priority:       1,
-				RiskLevel:      coordinator.RiskLow,
-				DedupeKey:      dedupeKey,
-				TaskKey:        taskKey,
-				Title:          title,
-				Rationale:      []string{taskKey + ": gate decision"},
-				ProposedAction: mustMarshalJSON(payload),
+				Kind: coordinator.CardKindGateDecision, Priority: 1, RiskLevel: coordinator.RiskLow,
+				DedupeKey: dedupeKey, TaskKey: taskKey, Title: title,
+				Rationale: []string{taskKey + ": gate decision"}, ProposedAction: mustMarshalJSON(payload),
 			}},
 		}
 		return coordinator.ChiefExecResult{Output: "```vrn-actions\n" + string(mustMarshalJSON(out)) + "\n```"}, nil
@@ -238,16 +219,10 @@ func TestChiefGateDecisionA1AutoExecuteAndOperatorOverride(t *testing.T) {
 	if stA3Check.ControlLevel != coordination.ControlLevelA3 || stA3Check.AutonomyMode != coordination.ControlLevelA3 {
 		t.Fatalf("expected synced a3 level, got %+v", stA3Check)
 	}
-	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{
-		ControlLevel: strPtr("a5"),
-	}); rec.Code != http.StatusBadRequest {
+	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr("a5")}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when setting control_level=a5, got %d: %s", rec.Code, rec.Body.String())
 	}
-
-	qRes := postActionRes(t, f, Command{
-		Action: "ask", Task: taskID, Title: "Output format", Body: "Select output format",
-		Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON", RecommendReason: "Typed JSON",
-	})
+	qRes := postActionRes(t, f, Command{Action: "ask", Task: taskID, Title: "Output format", Body: "Select output format", Options: []string{"CSV", "JSON"}, RecommendedOption: "JSON", RecommendReason: "Typed JSON"})
 	payload := coordinator.GateDecisionPayload{Gate: "A1", Action: "answer_question", LetterID: qRes.Letter, Answer: "JSON"}
 
 	// At a0, gate_decision stays pending & executable for Operator.
@@ -387,12 +362,7 @@ func mustMarshalJSON(v any) json.RawMessage {
 	}
 	return raw
 }
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
-}
-
+func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 func readRawState(t *testing.T, f *mergeFixture) []byte {
 	t.Helper()
 	var raw json.RawMessage
@@ -401,7 +371,6 @@ func readRawState(t *testing.T, f *mergeFixture) []byte {
 	}
 	return raw
 }
-
 func assertQuestionAnswer(t *testing.T, rawState []byte, letterID int64, wantAns, wantBy string) {
 	t.Helper()
 	var state struct {
@@ -424,7 +393,6 @@ func assertQuestionAnswer(t *testing.T, rawState []byte, letterID int64, wantAns
 	}
 	t.Fatalf("question #%d not found", letterID)
 }
-
 func assertLetterStatus(t *testing.T, f *mergeFixture, letterID int64, want string) {
 	t.Helper()
 	var status string
@@ -432,7 +400,6 @@ func assertLetterStatus(t *testing.T, f *mergeFixture, letterID int64, want stri
 		t.Fatalf("letter #%d status=(%q, err=%v), want %q", letterID, status, err, want)
 	}
 }
-
 func postFeatureAsRole(t *testing.T, f *mergeFixture, asAgent bool, cmd Command) *httptest.ResponseRecorder {
 	t.Helper()
 	rdr, err := harness.MarshalJSONBody(cmd)
@@ -588,4 +555,39 @@ func TestA4VetoCommitSetDriftAndRestartReconcile(t *testing.T) {
 			t.Fatalf("orphaned veto_pending must move to operator review, got %+v err=%v", got, err)
 		}
 	})
+}
+
+type spyMergeService struct {
+	coordination.MergeService
+	cleanupRequested *atomic.Bool
+}
+
+func (s spyMergeService) MergeFromMail(ctx context.Context, req coordination.MergeRequest) (coordination.MergeResult, error) {
+	if req.CleanupWorktree {
+		s.cleanupRequested.Store(true)
+	}
+	return s.MergeService.MergeFromMail(ctx, req)
+}
+
+func TestAutonomyA4AutoMergeCleansWorktree(t *testing.T) {
+	f := newMergeFixture(t)
+	var cleanupRequested atomic.Bool
+	svc := f.app.coordination()
+	svc.MergeService = spyMergeService{MergeService: svc.MergeService, cleanupRequested: &cleanupRequested}
+	setChiefEnabledForTest(t, f, false)
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	})
+	subReq, _ := setupA4DriftTask(t, f, "A4 cleanup worktree", "feat/a4-cleanup", "main", "docs/a4-cleanup.md", "# A4\n")
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		for _, m := range getAutonomyStatus(t, f).RecentMerges {
+			if m.RequestID == subReq && m.Status == "merged" {
+				if !cleanupRequested.Load() {
+					t.Fatalf("expected A4 auto-merge to set CleanupWorktree=true")
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("timed out waiting for A4 auto-merge req %d to complete", subReq)
 }

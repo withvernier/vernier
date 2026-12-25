@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultWorktreeGCInterval = time.Hour
+	defaultWorktreeGCInterval = 10 * time.Minute
 	defaultWorktreeGCAge      = 24 * time.Hour
 	worktreeGCRunTimeout      = 2 * time.Minute
 )
