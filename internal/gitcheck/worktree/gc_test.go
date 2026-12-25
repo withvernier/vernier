@@ -280,3 +280,120 @@ func TestPruneStaleWorktreesMergedOlderThanAndProtectsPoolSlots(t *testing.T) {
 		t.Fatalf("expected 2 pool_slot skipped worktrees, got %+v", report.SkippedWorktrees)
 	}
 }
+
+func TestPruneStaleWorktreesProtectsAlignedPoolPrefixesAndDetachedCoordSlots(t *testing.T) {
+	repo := initGCTestRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("web/node_modules/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitGC(t, repo, "add", ".gitignore")
+	runGitGC(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "ignore node_modules")
+
+	wtRoot := filepath.Join(repo, ".worktrees")
+	if err := os.MkdirAll(wtRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Regular merged worktree that should be pruned after MergedOlderThan.
+	mergedWT := filepath.Join(wtRoot, "coord-vrn-1200-r1-merged")
+	runGitGC(t, repo, "worktree", "add", "-b", "coord/vrn-1200-r1-merged", mergedWT, "main")
+
+	// Real WorktreePool idle slot: coord-<slug> detached HEAD with preserved ignored web/node_modules.
+	detachedPoolSlotWT := filepath.Join(wtRoot, "coord-vrn-1200-r2-agy-abc123")
+	runGitGC(t, repo, "worktree", "add", "--detach", detachedPoolSlotWT, "main")
+	nmFile := filepath.Join(detachedPoolSlotWT, "web", "node_modules", "pkg", "index.js")
+	if err := os.MkdirAll(filepath.Dir(nmFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nmFile, []byte("module.exports = 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit pool prefixes across both coord and runner namespaces (dir and branch).
+	runnerPoolDetachedWT := filepath.Join(wtRoot, "runner-pool-0")
+	runnerPoolBranchWT := filepath.Join(wtRoot, "runner-pool-1")
+	coordPoolBranchOnlyWT := filepath.Join(wtRoot, "coord-slot-branch")
+	runGitGC(t, repo, "worktree", "add", "--detach", runnerPoolDetachedWT, "main")
+	runGitGC(t, repo, "worktree", "add", "-b", "runner/pool-1", runnerPoolBranchWT, "main")
+	runGitGC(t, repo, "worktree", "add", "-b", "coord/pool/slot-1", coordPoolBranchOnlyWT, "main")
+
+	// Orphan merged pool branches must never be pruned, while regular orphan branches must be pruned.
+	for _, br := range []string{"coord/pool/orphan", "runner/pool-orphan", "runner/pool/orphan", "runner/orphan-merged"} {
+		runGitGC(t, repo, "branch", br, "main")
+	}
+
+	// Pass 1: after MergedOlderThan (15m) but before OlderThan (24h).
+	// Regular merged worktree is pruned; detached WorktreePool slot and explicit pool slots stay protected.
+	midReport, err := PruneStaleWorktrees(t.Context(), repo, StaleWorktreeGCOptions{
+		TargetBranch:        "main",
+		OlderThan:           DefaultStaleWorktreeMaxAge,
+		MergedOlderThan:     DefaultMergedWorktreeMaxAge,
+		Now:                 time.Now().Add(DefaultMergedWorktreeMaxAge + 5*time.Minute),
+		ForceDirtyMerged:    true,
+		PruneMergedBranches: true,
+	})
+	if err != nil {
+		t.Fatalf("mid-window PruneStaleWorktrees failed: %v", err)
+	}
+	if len(midReport.Errors) != 0 {
+		t.Fatalf("unexpected mid-window GC errors: %+v", midReport.Errors)
+	}
+	if len(midReport.PrunedWorktrees) != 1 || midReport.PrunedWorktrees[0].Path != mergedWT {
+		t.Fatalf("mid-window expected only %s pruned, got %+v", mergedWT, midReport.PrunedWorktrees)
+	}
+	if !slices.Contains(midReport.PrunedBranches, "coord/vrn-1200-r1-merged") || !slices.Contains(midReport.PrunedBranches, "runner/orphan-merged") {
+		t.Fatalf("mid-window expected regular merged branches pruned, got %+v", midReport.PrunedBranches)
+	}
+	for _, keptBranch := range []string{"coord/pool/orphan", "runner/pool-orphan", "runner/pool/orphan", "runner/pool-1", "coord/pool/slot-1"} {
+		if slices.Contains(midReport.PrunedBranches, keptBranch) {
+			t.Fatalf("pool branch %s must not be pruned: %+v", keptBranch, midReport.PrunedBranches)
+		}
+	}
+	skipReasons := make(map[string]string, len(midReport.SkippedWorktrees))
+	for _, s := range midReport.SkippedWorktrees {
+		skipReasons[s.Path] = s.Reason
+	}
+	for _, protectedWT := range []string{detachedPoolSlotWT, runnerPoolDetachedWT, runnerPoolBranchWT, coordPoolBranchOnlyWT} {
+		if _, err := os.Stat(protectedWT); err != nil {
+			t.Fatalf("expected pool worktree %s preserved in mid-window: %v", protectedWT, err)
+		}
+		if skipReasons[protectedWT] != "pool_slot" {
+			t.Fatalf("expected pool_slot reason for %s, got %q (all=%+v)", protectedWT, skipReasons[protectedWT], skipReasons)
+		}
+	}
+
+	// Pass 2: after OlderThan (48h > 24h).
+	// Abandoned detached coord-* slot is reclaimed (preventing post-crash leak),
+	// while explicit pool worktrees and pool branches remain protected.
+	staleReport, err := PruneStaleWorktrees(t.Context(), repo, StaleWorktreeGCOptions{
+		TargetBranch:        "main",
+		OlderThan:           DefaultStaleWorktreeMaxAge,
+		MergedOlderThan:     DefaultMergedWorktreeMaxAge,
+		Now:                 time.Now().Add(48 * time.Hour),
+		ForceDirtyMerged:    true,
+		PruneMergedBranches: true,
+	})
+	if err != nil {
+		t.Fatalf("stale-window PruneStaleWorktrees failed: %v", err)
+	}
+	if len(staleReport.Errors) != 0 {
+		t.Fatalf("unexpected stale-window GC errors: %+v", staleReport.Errors)
+	}
+	if len(staleReport.PrunedWorktrees) != 1 || staleReport.PrunedWorktrees[0].Path != detachedPoolSlotWT {
+		t.Fatalf("stale-window expected abandoned detached slot %s pruned, got %+v", detachedPoolSlotWT, staleReport.PrunedWorktrees)
+	}
+	if _, err := os.Stat(detachedPoolSlotWT); !os.IsNotExist(err) {
+		t.Fatalf("expected abandoned detached slot %s removed after OlderThan, err=%v", detachedPoolSlotWT, err)
+	}
+	for _, explicitPoolWT := range []string{runnerPoolDetachedWT, runnerPoolBranchWT, coordPoolBranchOnlyWT} {
+		if _, err := os.Stat(explicitPoolWT); err != nil {
+			t.Fatalf("explicit pool worktree %s must remain intact after OlderThan: %v", explicitPoolWT, err)
+		}
+	}
+	branches := runGitGC(t, repo, "branch", "--list")
+	for _, keptBranch := range []string{"coord/pool/orphan", "runner/pool-orphan", "runner/pool/orphan", "runner/pool-1", "coord/pool/slot-1"} {
+		if !strings.Contains(branches, keptBranch) {
+			t.Fatalf("expected pool branch %s preserved, got:\n%s", keptBranch, branches)
+		}
+	}
+}
