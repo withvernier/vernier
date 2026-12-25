@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 const (
 	hostWorkerGoEnvTimeout = 5 * time.Second
 	workerGoTmpDirPrefix   = "vrn-worker-gotmp-"
+	workerGoMaxProcsEnvKey = "VRN_WORKER_GOMAXPROCS"
 )
 
 var (
@@ -38,39 +41,73 @@ func runCleanup(fn func()) {
 	}
 }
 
+func combineCleanups(fns ...func()) func() {
+	active := make([]func(), 0, len(fns))
+	for _, fn := range fns {
+		if fn != nil {
+			active = append(active, fn)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	if len(active) == 1 {
+		return active[0]
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, fn := range active {
+				fn()
+			}
+		})
+	}
+}
+
 func prepareProcessEnv(opts StartProcessOptions, args []string) (preparedProcessEnv, error) {
 	if opts.Isolation != nil {
 		if !filepath.IsAbs(opts.Binary) || filepath.Base(opts.Binary) != "docker" {
 			return preparedProcessEnv{}, errors.New("isolation: Docker CLI required")
 		}
+		releaseSem, err := acquireHostCLISlotForProcess(opts)
+		if err != nil {
+			return preparedProcessEnv{}, err
+		}
 		isoArgs, cleanupContainer, err := isolatedCommand(opts, args)
 		if err != nil {
+			runCleanup(releaseSem)
 			return preparedProcessEnv{}, err
 		}
 		return preparedProcessEnv{
 			args:             isoArgs,
 			env:              dockerClientEnv(),
 			cleanupContainer: cleanupContainer,
+			cleanupEnv:       releaseSem,
 		}, nil
 	}
 
+	releaseSem, err := acquireHostCLISlotForProcess(opts)
+	if err != nil {
+		return preparedProcessEnv{}, err
+	}
 	env := BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
 	env, cleanupEnv, err := prepareWorkerGoEnv(env)
 	if err != nil {
+		runCleanup(releaseSem)
 		return preparedProcessEnv{}, err
 	}
 	return preparedProcessEnv{
 		args:       args,
 		env:        env,
-		cleanupEnv: cleanupEnv,
+		cleanupEnv: combineCleanups(cleanupEnv, releaseSem),
 	}, nil
 }
 
 // prepareWorkerGoEnv enriches a local (non-Docker) worker environment with shared
-// host GOCACHE/GOMODCACHE, -trimpath in GOFLAGS (without duplication), and a
-// dedicated per-run GOTMPDIR removed by the returned cleanup function.
+// host GOCACHE/GOMODCACHE, -trimpath in GOFLAGS (without duplication), a bounded
+// GOMAXPROCS default, and a dedicated per-run GOTMPDIR removed by the returned cleanup.
 func prepareWorkerGoEnv(env []string) ([]string, func(), error) {
-	return prepareWorkerGoEnvWith(env, hostWorkerGoCacheEnv, "")
+	return prepareWorkerGoEnvWithOptions(env, hostWorkerGoCacheEnv, "", runtime.NumCPU(), os.LookupEnv)
 }
 
 func prepareWorkerGoEnvWith(
@@ -78,9 +115,51 @@ func prepareWorkerGoEnvWith(
 	resolveCache func() (goCache, goModCache string),
 	tmpBaseDir string,
 ) ([]string, func(), error) {
+	return prepareWorkerGoEnvWithOptions(env, resolveCache, tmpBaseDir, runtime.NumCPU(), os.LookupEnv)
+}
+
+func prepareWorkerGoEnvWithOptions(
+	env []string,
+	resolveCache func() (goCache, goModCache string),
+	tmpBaseDir string,
+	numCPU int,
+	lookupEnv func(string) (string, bool),
+) ([]string, func(), error) {
 	out := ensureWorkerGoCacheEnvWith(env, resolveCache)
 	out = ensureWorkerGoFlagsTrimpath(out)
+	out = ensureWorkerGoMaxProcsWith(out, numCPU, lookupEnv)
 	return ensureWorkerGoTmpDir(out, tmpBaseDir)
+}
+
+func defaultWorkerGoMaxProcs(numCPU int) int {
+	return max(2, numCPU/2)
+}
+
+func resolveWorkerGoMaxProcs(numCPU int, lookupEnv func(string) (string, bool)) int {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(workerGoMaxProcsEnvKey); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultWorkerGoMaxProcs(numCPU)
+}
+
+func ensureWorkerGoMaxProcsWith(env []string, numCPU int, lookupEnv func(string) (string, bool)) []string {
+	idx, val, found := lastEnvEntry(env, "GOMAXPROCS")
+	if found && val != "" {
+		return env
+	}
+	entry := "GOMAXPROCS=" + strconv.Itoa(resolveWorkerGoMaxProcs(numCPU, lookupEnv))
+	out := slices.Clone(env)
+	if found {
+		out[idx] = entry
+	} else {
+		out = append(out, entry)
+	}
+	return out
 }
 
 func ensureWorkerGoFlagsTrimpath(env []string) []string {

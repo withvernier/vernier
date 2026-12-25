@@ -479,3 +479,95 @@ func waitForLineValue(t *testing.T, ch <-chan string, timeout time.Duration) str
 		return ""
 	}
 }
+
+func TestPrepareWorkerGoEnvLimitsGoMaxProcs(t *testing.T) {
+	t.Parallel()
+
+	noEnv := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		cpus int
+		want string
+	}{
+		{1, "2"}, {2, "2"}, {3, "2"}, {4, "2"}, {6, "3"}, {8, "4"}, {16, "8"},
+	} {
+		got, cleanup, err := prepareWorkerGoEnvWithOptions([]string{"PATH=/usr/bin"}, nil, t.TempDir(), tc.cpus, noEnv)
+		if err != nil {
+			t.Fatalf("cpus=%d: %v", tc.cpus, err)
+		}
+		runCleanup(cleanup)
+		assertEnvValue(t, got, "GOMAXPROCS", tc.want)
+	}
+
+	envOverride := func(k string) (string, bool) {
+		if k == workerGoMaxProcsEnvKey {
+			return " 5 ", true
+		}
+		return "", false
+	}
+	got, cleanup, err := prepareWorkerGoEnvWithOptions([]string{"PATH=/usr/bin"}, nil, t.TempDir(), 16, envOverride)
+	if err != nil {
+		t.Fatalf("env override: %v", err)
+	}
+	runCleanup(cleanup)
+	assertEnvValue(t, got, "GOMAXPROCS", "5")
+
+	// Preserves explicit profile GOMAXPROCS even when VRN_WORKER_GOMAXPROCS is set.
+	explicit, cleanup2, err := prepareWorkerGoEnvWithOptions([]string{"GOMAXPROCS=7"}, nil, t.TempDir(), 16, envOverride)
+	if err != nil {
+		t.Fatalf("explicit override: %v", err)
+	}
+	runCleanup(cleanup2)
+	assertEnvValue(t, explicit, "GOMAXPROCS", "7")
+
+	// Replaces empty GOMAXPROCS entry and ignores invalid VRN_WORKER_GOMAXPROCS values.
+	for _, bad := range []string{"", "0", "-3", "auto"} {
+		badLookup := func(k string) (string, bool) {
+			if k == workerGoMaxProcsEnvKey {
+				return bad, true
+			}
+			return "", false
+		}
+		out := ensureWorkerGoMaxProcsWith([]string{"GOMAXPROCS="}, 10, badLookup)
+		assertEnvValue(t, out, "GOMAXPROCS", "5")
+	}
+}
+
+func TestPrepareWorkerGoEnvStartProcessPassesGoMaxProcs(t *testing.T) {
+	t.Setenv(workerGoMaxProcsEnvKey, "3")
+	run := func(profEnv map[string]string) string {
+		outCh := make(chan string, 1)
+		proc, err := StartProcess(t.Context(), StartProcessOptions{
+			Binary: "/bin/sh",
+			Profile: RunnerProfile{
+				Binary:     "/bin/sh",
+				Args:       []string{"-c", `printf 'GOMAXPROCS=%s\n' "${GOMAXPROCS:-}"`},
+				Parser:     ParserText,
+				PromptMode: PromptModeStdin,
+				Env:        profEnv,
+			},
+			WorkDir: t.TempDir(),
+			OnRawLine: func(stream StreamKind, line string) {
+				if stream == StreamStdout && strings.HasPrefix(line, "GOMAXPROCS=") {
+					select {
+					case outCh <- strings.TrimSpace(strings.TrimPrefix(line, "GOMAXPROCS=")):
+					default:
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartProcess: %v", err)
+		}
+		if res := proc.Wait(); res.ExitCode != 0 || res.Err != nil {
+			t.Fatalf("Wait: %+v", res)
+		}
+		return waitForLineValue(t, outCh, 5*time.Second)
+	}
+
+	if got := run(nil); got != "3" {
+		t.Fatalf("worker GOMAXPROCS=%q, want 3", got)
+	}
+	if got := run(map[string]string{"GOMAXPROCS": "6"}); got != "6" {
+		t.Fatalf("profile-overridden GOMAXPROCS=%q, want 6", got)
+	}
+}

@@ -3,14 +3,20 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/gofrs/flock"
 )
 
 var alwaysStrippedEnvKeys = map[string]bool{
@@ -330,4 +336,226 @@ func newManagedExecCmd(procCtx context.Context, binary string, args, env []strin
 	}
 	cmd.WaitDelay = grace
 	return cmd
+}
+
+const (
+	hostCLIMaxParallelEnvKey = "VRN_HOST_CLI_MAX_PARALLEL"
+	hostCLISemDirEnvKey      = "VRN_HOST_CLI_SEM_DIR"
+	hostCLISemWaitEnvKey     = "VRN_HOST_CLI_SEM_WAIT_TIMEOUT"
+
+	hostCLISemMinParallel = 2
+	hostCLISemMaxDefault  = 6
+	hostCLISemPollPeriod  = 25 * time.Millisecond
+)
+
+var (
+	hostCLISemNotifyMu sync.Mutex
+	hostCLISemNotifies = map[string]chan struct{}{}
+)
+
+// HostCLISemaphore coordinates a host-wide concurrency cap across agent CLI spawns
+// (agy, claude, codex, and ACP providers) using per-slot advisory file locks.
+type HostCLISemaphore struct {
+	dir          string
+	limit        int
+	pollInterval time.Duration
+}
+
+// NewHostCLISemaphore creates a host-wide file-lock semaphore rooted at dir with the given slot limit.
+func NewHostCLISemaphore(dir string, limit int) *HostCLISemaphore {
+	if limit < 1 {
+		limit = 1
+	}
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." {
+		cleanDir = resolveHostCLISemDir(os.LookupEnv)
+	}
+	return &HostCLISemaphore{
+		dir:          cleanDir,
+		limit:        limit,
+		pollInterval: hostCLISemPollPeriod,
+	}
+}
+
+// Dir returns the directory storing slot lock files for this semaphore.
+func (s *HostCLISemaphore) Dir() string { return s.dir }
+
+// Limit returns the maximum concurrent agent CLI processes allowed by this semaphore.
+func (s *HostCLISemaphore) Limit() int { return s.limit }
+
+// DefaultHostCLIMaxParallel returns the bounded host-wide agent CLI concurrency default.
+func DefaultHostCLIMaxParallel(numCPU int) int {
+	return max(hostCLISemMinParallel, min(hostCLISemMaxDefault, numCPU/2))
+}
+
+func resolveHostCLIMaxParallel(numCPU int, lookupEnv func(string) (string, bool)) int {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(hostCLIMaxParallelEnvKey); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return DefaultHostCLIMaxParallel(numCPU)
+}
+
+func resolveHostCLISemDir(lookupEnv func(string) (string, bool)) string {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(hostCLISemDirEnvKey); ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			return filepath.Clean(trimmed)
+		}
+	}
+	if cfgDir, err := DefaultConfigDir(); err == nil && cfgDir != "" {
+		return filepath.Join(cfgDir, "locks", "host-cli-sem")
+	}
+	return filepath.Join(os.TempDir(), "vrn-host-cli-sem")
+}
+
+func resolveHostCLISemWaitTimeout(lookupEnv func(string) (string, bool)) time.Duration {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(hostCLISemWaitEnvKey); ok {
+		if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func isHostCLIAgentBinary(raw string) bool {
+	bin := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(raw))), ".exe")
+	switch bin {
+	case "agy", "claude", "codex", "claude-agent-acp", "codex-acp", "gemini", "opencode":
+		return true
+	default:
+		return false
+	}
+}
+
+func requiresHostCLISemaphore(opts StartProcessOptions) bool {
+	if opts.Isolation != nil {
+		return isHostCLIAgentBinary(opts.Profile.Binary)
+	}
+	return isHostCLIAgentBinary(firstNonEmpty(opts.Binary, opts.Profile.Binary)) ||
+		isHostCLIAgentBinary(opts.Profile.Binary)
+}
+
+func acquireHostCLISlotForProcess(opts StartProcessOptions) (func(), error) {
+	if !requiresHostCLISemaphore(opts) {
+		return nil, nil
+	}
+	sem := NewHostCLISemaphore(
+		resolveHostCLISemDir(os.LookupEnv),
+		resolveHostCLIMaxParallel(runtime.NumCPU(), os.LookupEnv),
+	)
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if waitTimeout := resolveHostCLISemWaitTimeout(os.LookupEnv); waitTimeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, waitTimeout)
+		defer cancel()
+	}
+	return sem.Acquire(ctx)
+}
+
+// TryAcquire attempts to lock one free host CLI slot without blocking.
+func (s *HostCLISemaphore) TryAcquire() (func(), bool, error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, false, fmt.Errorf("create host CLI semaphore dir %s: %w", s.dir, err)
+	}
+	return s.tryAcquireSlot()
+}
+
+// Acquire blocks until a host CLI slot becomes available or ctx is canceled.
+func (s *HostCLISemaphore) Acquire(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create host CLI semaphore dir %s: %w", s.dir, err)
+	}
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		waitCh := hostCLISemWaitCh(s.dir)
+		release, acquired, err := s.tryAcquireSlot()
+		if err != nil {
+			return nil, err
+		}
+		if acquired {
+			return release, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("acquire host CLI semaphore (limit=%d): %w", s.limit, err)
+		}
+		if timer == nil {
+			timer = time.NewTimer(s.pollInterval)
+		} else {
+			timer.Reset(s.pollInterval)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("acquire host CLI semaphore (limit=%d): %w", s.limit, ctx.Err())
+		case <-waitCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *HostCLISemaphore) tryAcquireSlot() (func(), bool, error) {
+	for i := range s.limit {
+		slotPath := filepath.Join(s.dir, fmt.Sprintf("slot-%d.lock", i))
+		fl := flock.New(slotPath, flock.SetPermissions(0o600))
+		locked, err := fl.TryLock()
+		if err != nil {
+			return nil, false, fmt.Errorf("try lock host CLI slot %d (%s): %w", i, slotPath, err)
+		}
+		if locked {
+			var once sync.Once
+			release := func() {
+				once.Do(func() {
+					_ = fl.Unlock()
+					notifyHostCLISemReleased(s.dir)
+				})
+			}
+			return release, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func hostCLISemWaitCh(dir string) <-chan struct{} {
+	hostCLISemNotifyMu.Lock()
+	defer hostCLISemNotifyMu.Unlock()
+	ch := hostCLISemNotifies[dir]
+	if ch == nil {
+		ch = make(chan struct{})
+		hostCLISemNotifies[dir] = ch
+	}
+	return ch
+}
+
+func notifyHostCLISemReleased(dir string) {
+	hostCLISemNotifyMu.Lock()
+	if ch := hostCLISemNotifies[dir]; ch != nil {
+		close(ch)
+		delete(hostCLISemNotifies, dir)
+	}
+	hostCLISemNotifyMu.Unlock()
 }
