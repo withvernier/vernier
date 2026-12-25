@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, desk-orchestration, desk-transaction, coord, coordinator, ui-api, ui-desk, agent]
 capabilities: [mail, work-review, worktree-git, agent-inbox, coordinator-waves, desk-workbench]
 ---

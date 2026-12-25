@@ -24,7 +24,7 @@ SELECT t.id::text AS id,
 FROM task t
 JOIN item i ON i.task_id = t.id
 WHERE i.number = $1
-FOR UPDATE OF t;
+FOR NO KEY UPDATE OF t;
 
 -- name: WorkGetTaskForCloseByID :one
 SELECT t.id::text AS id,
@@ -45,7 +45,7 @@ SELECT t.id::text AS id,
 FROM task t
 JOIN item i ON i.task_id = t.id
 WHERE t.id = CASE WHEN sqlc.arg(id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(id)::text::uuid END
-FOR UPDATE OF t;
+FOR NO KEY UPDATE OF t;
 
 -- name: WorkCountActiveRunsForTask :one
 SELECT count(*) AS active_runs
