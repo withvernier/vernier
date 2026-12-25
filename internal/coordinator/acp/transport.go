@@ -90,7 +90,7 @@ func (t *transport) call(ctx context.Context, method string, params any, resultO
 	}
 	if resultOut != nil && len(raw) != 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, resultOut); err != nil {
-			return fmt.Errorf("%w: decode %s result: %v", ErrProtocol, method, err)
+			return fmt.Errorf("%w: decode %s result: %w", ErrProtocol, method, err)
 		}
 	}
 	return nil
@@ -206,7 +206,7 @@ type ndjsonStream struct {
 
 func (s *ndjsonStream) WriteObject(v any) error {
 	var frame bytes.Buffer
-	if err := (jsonrpc2.PlainObjectCodec{}).WriteObject(&frame, v); err != nil {
+	if err := json.NewEncoder(&frame).Encode(v); err != nil {
 		return fmt.Errorf("acp marshal frame: %w", err)
 	}
 	if size := frame.Len() - 1; size > s.maxFrameBytes {
@@ -228,7 +228,7 @@ func (s *ndjsonStream) WriteObject(v any) error {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
-		return fmt.Errorf("%w: write: %v", ErrTransportClosed, err)
+		return fmt.Errorf("%w: write: %w", ErrTransportClosed, err)
 	}
 	return nil
 }
@@ -260,7 +260,7 @@ func (s *ndjsonStream) readObject(v any) error {
 			if errors.Is(err, io.EOF) || errors.Is(err, ErrFrameTooLarge) {
 				return err
 			}
-			return fmt.Errorf("%w: %v", ErrTransportClosed, err)
+			return fmt.Errorf("%w: %w", ErrTransportClosed, err)
 		}
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -285,7 +285,7 @@ func decodeFrame(line []byte, v any) error {
 		ID     json.RawMessage `json:"id"`
 	}
 	if err := json.Unmarshal(line, &envelope); err != nil {
-		return fmt.Errorf("%w: invalid JSON frame: %v", ErrProtocol, err)
+		return fmt.Errorf("%w: invalid JSON frame: %w", ErrProtocol, err)
 	}
 	// Outbound calls use numeric IDs. In particular, jsonrpc2 maps a missing
 	// or null response ID to zero, which would otherwise match the first call.
@@ -295,7 +295,7 @@ func decodeFrame(line []byte, v any) error {
 		}
 	}
 	if err := json.Unmarshal(line, v); err != nil {
-		return fmt.Errorf("%w: invalid JSON-RPC message: %v", ErrProtocol, err)
+		return fmt.Errorf("%w: invalid JSON-RPC message: %w", ErrProtocol, err)
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"os"
@@ -41,11 +42,11 @@ func importCodexTraceSessions(ctx context.Context, scope traceImportScope, home 
 	root := filepath.Join(home, "sessions")
 	batch, rollouts, rolloutErr := importCodexTraceRollouts(ctx, scope, root)
 	history, historyErr := importCodexTraceHistory(ctx, scope, home, rollouts, maxTraceJSONLSessions-len(batch.Episodes))
-	if rolloutErr == traceImportSourceUnavailable && historyErr == traceImportSourceUnavailable {
+	if errors.Is(rolloutErr, traceImportSourceUnavailable) && errors.Is(historyErr, traceImportSourceUnavailable) {
 		return traceJSONLBatch{}, traceImportSourceUnavailable
 	}
 	for _, err := range []error{rolloutErr, historyErr} {
-		if err != nil && err != traceImportSourceUnavailable {
+		if err != nil && !errors.Is(err, traceImportSourceUnavailable) {
 			batch.add(traceJSONLEpisode{}, err)
 		}
 	}
@@ -412,7 +413,7 @@ func importCodexTraceHistory(ctx context.Context, scope traceImportScope, home s
 		}
 		return read(ctx, state)
 	})
-	if !stateOpened && err == traceImportSourceUnavailable {
+	if !stateOpened && errors.Is(err, traceImportSourceUnavailable) {
 		err = read(ctx, nil)
 	}
 	if err != nil {
@@ -457,7 +458,7 @@ func readCodexTraceHistory(ctx context.Context, scope traceImportScope, state, h
 		if err == nil {
 			episode, err = readCodexTraceItems(ctx, scope, history, session)
 		}
-		if err == traceImportSQLiteSnapshot || err == traceImportSQLiteUnsupported {
+		if errors.Is(err, traceImportSQLiteSnapshot) || errors.Is(err, traceImportSQLiteUnsupported) {
 			return traceJSONLBatch{}, err
 		}
 		batch.add(episode, err)

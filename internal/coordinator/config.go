@@ -63,7 +63,7 @@ func readSecureConfigFile(path string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", ErrInsecureConfigPath, err)
+		return nil, false, fmt.Errorf("%w: %w", ErrInsecureConfigPath, err)
 	}
 	if !dirInfo.IsDir() || !ownedCheckPath(dirInfo) || dirInfo.Mode().Perm()&0o022 != 0 {
 		return nil, false, fmt.Errorf("%w: каталог %s должен принадлежать оператору без прав записи для group/other", ErrInsecureConfigPath, dir)
@@ -74,7 +74,7 @@ func readSecureConfigFile(path string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", ErrInsecureConfigPath, err)
+		return nil, false, fmt.Errorf("%w: %w", ErrInsecureConfigPath, err)
 	}
 	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
 		return nil, false, fmt.Errorf("%w: %s не является обычным файлом (симлинки запрещены)", ErrInsecureConfigPath, path)
@@ -88,7 +88,7 @@ func readSecureConfigFile(path string) ([]byte, bool, error) {
 
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: open %s: %v", ErrInsecureConfigPath, path, err)
+		return nil, false, fmt.Errorf("%w: open %s: %w", ErrInsecureConfigPath, path, err)
 	}
 	defer f.Close()
 
