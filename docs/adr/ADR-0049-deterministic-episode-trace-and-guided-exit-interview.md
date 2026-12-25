@@ -67,7 +67,7 @@ The operator command verifies the local Desk binding before discovery. Each adap
 
 PostgreSQL 17 stores a distinct external-episode kind in `coordinator_journal` with project scope, source, observed time and a project- and source-scoped deduplication key. That kind is excluded from general journal reads, pinning, grounding and prompt context. Today Shift and the existing optimization metrics expose per-source episode and observed friction counts for the selected project and time window. Imported evidence is excluded from native runner totals, A0, Hedwig, friction corroboration and human scoring under [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md).
 
-The operator contract, supported layouts and verification scenarios are defined in the [OpenSpec change](../../openspec/changes/import-local-agent-traces/proposal.md).
+The operator contract, supported layouts and verification scenarios are defined in the [archived OpenSpec change](../../openspec/changes/archive/import-local-agent-traces/proposal.md) and promoted to [desk-workbench/spec.md](../../openspec/specs/desk-workbench/spec.md).
 
 ## Рассмотренные альтернативы
 
