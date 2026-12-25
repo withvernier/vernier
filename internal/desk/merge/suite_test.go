@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/gitcheck"
 )
@@ -282,4 +284,47 @@ func TestVerifyDocsOnlyDiffIgnoresUnrelatedMainGoCommit(t *testing.T) {
 	if _, err := buildTestSuite(t, repo, mainHead, codePlan, json.RawMessage(`{}`), false); err == nil || err.Error() != "missing:*" {
 		t.Fatalf("expected code 3-way branch without checks to fail with missing:*, got %v", err)
 	}
+}
+
+func TestBuildIntegrationSuiteStructuredErrors(t *testing.T) {
+	repo, runGit, _ := initSuiteGitRepo(t)
+	base := runGit("rev-parse", "main")
+	plans := []gitcheck.Integration{{TargetHead: base, SHA: base, Commits: []string{base}}}
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+
+	t.Run("invalid snapshot json maps to 400", func(t *testing.T) {
+		_, err := buildTestSuite(t, repo, base, plans, json.RawMessage(`{not-json`), false)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("invalid non-batch targetHead in readMigrationConfig maps to 400", func(t *testing.T) {
+		_, err := buildTestSuite(t, repo, "not-a-sha", plans, json.RawMessage(`{}`), false)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("deadline exceeded maps to 504 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		part := func(p testSuitePart, _ string) (string, []string) { return p.Commit, p.Required }
+		verify := func(testSuitePart, []testSuiteReview, string, string, string) (string, bool) { return "", false }
+		missing := func(name string) error { return errors.New("missing:" + name) }
+		_, err := BuildIntegrationSuite(ctx, repo, part, verify, missing, base, plans, json.RawMessage(`{}`), false)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusGatewayTimeout)
+	})
+
+	t.Run("canceled maps to 408 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		part := func(p testSuitePart, _ string) (string, []string) { return p.Commit, p.Required }
+		verify := func(testSuitePart, []testSuiteReview, string, string, string) (string, bool) { return "", false }
+		missing := func(name string) error { return errors.New("missing:" + name) }
+		_, err := BuildIntegrationSuite(ctx, repo, part, verify, missing, base, plans, json.RawMessage(`{}`), false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusRequestTimeout)
+	})
 }
