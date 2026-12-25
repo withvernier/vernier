@@ -84,7 +84,7 @@ components:
   - id: desk-shared
     name: Общие контракты Desk, правила путей и запросы sqlc
     container: server
-    code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen, internal/desk/pgops]
+    code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen, internal/desk/dbgen/crashdb, internal/desk/dbgen/metricsdb, internal/desk/pgops]
     capabilities: [work-review, worktree-git, context-sources]
   - id: coordinator
     name: Координатор, карантин и CLI-воркеры

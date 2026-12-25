@@ -45,3 +45,7 @@ func CompareErosionFS(baseFS, headFS fs.FS, budget ErosionBudget) (ErosionReport
 func ProjectErosionBudget(dir string) (ErosionBudget, error) {
 	return erosion.ProjectErosionBudget(dir)
 }
+
+func ClassifyScope(rel string) string {
+	return erosion.ClassifyScope(rel)
+}

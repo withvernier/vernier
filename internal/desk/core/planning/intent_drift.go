@@ -9,7 +9,6 @@ import (
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/openspec"
-	"vernier/internal/openspec/erosion"
 )
 
 const (
@@ -183,7 +182,7 @@ func prepareCandidatePart(
 	}
 	prodCount := 0
 	for _, p := range planned {
-		if erosion.ClassifyScope(strings.TrimSuffix(p, "/")) != "test" {
+		if openspec.ClassifyScope(strings.TrimSuffix(p, "/")) != "test" {
 			prodCount++
 		}
 	}

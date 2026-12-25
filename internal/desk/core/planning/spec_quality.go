@@ -10,7 +10,6 @@ import (
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/openspec"
-	"vernier/internal/openspec/erosion"
 )
 
 const (
@@ -115,7 +114,7 @@ func collectProdPaths(rawPaths []string) (prodPaths []string, firstRiskPath stri
 			continue
 		}
 		seen[clean] = true
-		if erosion.ClassifyScope(clean) == "test" {
+		if openspec.ClassifyScope(clean) == "test" {
 			continue
 		}
 		prodPaths = append(prodPaths, clean)
