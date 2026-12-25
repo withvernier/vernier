@@ -236,7 +236,7 @@ func (q *Queries) RecheckListApprovedReviewRequests(ctx context.Context, request
 const recheckWorkTaskExists = `-- name: RecheckWorkTaskExists :one
 
 SELECT EXISTS (
-    SELECT 1 FROM task WHERE id::text = $1 AND kind = 'work'
+    SELECT 1 FROM task WHERE id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END AND kind = 'work'
 )::boolean AS exists
 `
 

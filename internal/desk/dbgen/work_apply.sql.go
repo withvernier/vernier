@@ -72,7 +72,7 @@ SELECT t.id::text AS id,
        COALESCE(t.closed_status, '')::text AS closed_status
 FROM task t
 JOIN item i ON i.task_id = t.id
-WHERE t.id::text = $1
+WHERE t.id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END
 `
 
 type WorkGetTaskForCloseByIDRow struct {
@@ -136,7 +136,7 @@ SELECT t.id::text AS id,
        COALESCE(t.closed_status, '')::text AS closed_status
 FROM task t
 JOIN item i ON i.task_id = t.id
-WHERE t.id::text = $1
+WHERE t.id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END
 FOR UPDATE OF t
 `
 

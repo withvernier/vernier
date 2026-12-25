@@ -2,7 +2,7 @@
 
 -- name: RecheckWorkTaskExists :one
 SELECT EXISTS (
-    SELECT 1 FROM task WHERE id::text = $1 AND kind = 'work'
+    SELECT 1 FROM task WHERE id = CASE WHEN sqlc.arg(id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(id)::text::uuid END AND kind = 'work'
 )::boolean AS exists;
 
 -- name: RecheckApprovedPlanExists :one

@@ -34,7 +34,7 @@ SELECT t.id::text AS id,
        COALESCE(t.closed_status, '')::text AS closed_status
 FROM task t
 JOIN item i ON i.task_id = t.id
-WHERE t.id::text = $1;
+WHERE t.id = CASE WHEN sqlc.arg(id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(id)::text::uuid END;
 
 -- name: WorkLockTaskForCloseByID :one
 SELECT t.id::text AS id,
@@ -44,7 +44,7 @@ SELECT t.id::text AS id,
        COALESCE(t.closed_status, '')::text AS closed_status
 FROM task t
 JOIN item i ON i.task_id = t.id
-WHERE t.id::text = $1
+WHERE t.id = CASE WHEN sqlc.arg(id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(id)::text::uuid END
 FOR UPDATE OF t;
 
 -- name: WorkCountActiveRunsForTask :one

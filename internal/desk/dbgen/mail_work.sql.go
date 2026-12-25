@@ -13,7 +13,7 @@ import (
 const decisionsCountEligibleParts = `-- name: DecisionsCountEligibleParts :one
 SELECT count(*) AS eligible
 FROM inbox i
-WHERE i.task_id::text = $1::text
+WHERE i.task_id = $1::uuid
   AND i.id = ANY($2::bigint[])
   AND i.part IS NOT NULL
   AND (i.reviewer IN ('local', '*') OR i.reviewer = COALESCE(NULLIF($3::text, ''), 'local'))
@@ -319,7 +319,7 @@ FROM (
         COALESCE(t.closed_status, w.state) AS state,
         t.closed_status,
         t.closed_reason,
-        COALESCE((SELECT 'VRN-' || si.number FROM item si WHERE si.task_id::text = t.superseded_by_task), t.superseded_by_task) AS superseded_by,
+        COALESCE((SELECT 'VRN-' || si.number FROM item si WHERE si.task_id = CASE WHEN t.superseded_by_task ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN t.superseded_by_task::uuid END), t.superseded_by_task) AS superseded_by,
         t.closed_at,
         p.plan_rev AS plan, p.request_id AS request, p.verdict,
         (SELECT jsonb_agg(jsonb_build_object(
@@ -431,7 +431,7 @@ FROM (
     JOIN item i ON i.task_id = t.id
     LEFT JOIN work_progress w ON w.task_id = t.id
     LEFT JOIN current_plan p ON p.task_id = t.id
-    WHERE ($1::text <> '' AND t.id::text = $1::text)
+    WHERE ($1::text <> '' AND i.task_id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END)
        OR ($2::int > 0 AND i.number = $2::int)
     LIMIT 1
 ) x
