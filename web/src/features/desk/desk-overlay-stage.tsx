@@ -2,7 +2,6 @@ import { AnimatePresence, motion } from "motion/react";
 import * as React from "react";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
-import { ExposeOverlay } from "@/features/desk/expose-overlay";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
 import type { TodayShiftOverlayProps } from "@/features/desk/today-shift-overlay";
@@ -35,6 +34,11 @@ function lazyOverlay<M, K extends keyof M>(
   ) as unknown as M[K];
 }
 
+const LazyExposeOverlay = lazyOverlay(
+  () => import("@/features/desk/expose-overlay"),
+  "ExposeOverlay",
+  "./expose-overlay",
+);
 const LazyGraphOverlay = React.lazy(() =>
   import("@/features/desk/graph-overlay").then((m) => ({ default: m.GraphOverlay })),
 );
@@ -211,11 +215,13 @@ function renderOverlayContent(
 
   if (mode.kind === "expose") {
     return (
-      <ExposeOverlay
-        sheets={sheets} focusedSheetId={focusedSheetId} entities={entities} docs={docs}
-        realityGraph={realityGraph} onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet}
-        onReorderSheet={onReorderSheet} onClose={onClose}
-      />
+      <React.Suspense fallback={<OverlayLoadingFallback label={tr("common.loading")} />}>
+        <LazyExposeOverlay
+          sheets={sheets} focusedSheetId={focusedSheetId} entities={entities} docs={docs}
+          realityGraph={realityGraph} onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet}
+          onReorderSheet={onReorderSheet} onClose={onClose}
+        />
+      </React.Suspense>
     );
   }
   if (mode.kind === "today") {

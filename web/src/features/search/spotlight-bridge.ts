@@ -2,6 +2,7 @@ import * as React from "react";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import { type MessageKey, t } from "@/lib/i18n";
 import type {
+  SearchFilter,
   UniversalSearchActionInput,
   UniversalSearchItem,
 } from "./types";
@@ -11,11 +12,46 @@ import {
   projectSearch,
   searchKindLabelKey,
 } from "./universal-search-bridge";
-import {
-  initialSearchOptions,
-  mergeUniversalResults,
-  parseSearchInput,
-} from "./universal-search-merge";
+
+type SearchMergeModule = typeof import("./universal-search-merge");
+
+let searchMergeModule: SearchMergeModule | undefined;
+let searchMergePromise: Promise<SearchMergeModule> | undefined;
+
+function loadSearchMerge(): Promise<SearchMergeModule> {
+  if (searchMergeModule) return Promise.resolve(searchMergeModule);
+  if (!searchMergePromise) {
+    searchMergePromise = import("./universal-search-merge")
+      .then((mod) => {
+        searchMergeModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        searchMergePromise = undefined;
+        throw err;
+      });
+  }
+  return searchMergePromise;
+}
+
+const PREFIX_TO_FILTER: Record<string, Exclude<SearchFilter, "all">> = {
+  "#": "tasks",
+  "@": "docs",
+  "/": "code",
+  ">": "commands",
+};
+
+function parseSpotlightQuery(raw: string): {
+  cleanQuery: string;
+  effectiveFilter: SearchFilter;
+} {
+  const trimmedStart = raw.trimStart();
+  const mapped = PREFIX_TO_FILTER[trimmedStart.slice(0, 1)];
+  if (mapped) {
+    return { cleanQuery: trimmedStart.slice(1).trim(), effectiveFilter: mapped };
+  }
+  return { cleanQuery: raw.trim(), effectiveFilter: "all" };
+}
 
 type Actions = readonly UniversalSearchActionInput[];
 interface SpotlightRow {
@@ -232,11 +268,10 @@ async function searchChoices(
   timeoutMs: number,
   isCurrent: () => boolean,
 ) {
-  const { cleanQuery, effectiveFilter } = parseSearchInput(
-    session.query,
-    "all",
-  );
+  const { cleanQuery, effectiveFilter } = parseSpotlightQuery(session.query);
   const bridge = getUniversalSearchBridge(latest());
+  const mergeLoader = searchMergeModule ? null : loadSearchMerge();
+  mergeLoader?.catch(() => {});
   let serverHits: UniversalSearchHit[] = [];
   const request = bridge?.isLive
     ? projectSearch(effectiveFilter, cleanQuery, bridge.fetchUniversal, session.paged ? 50 : MAX_RESULTS * 2,
@@ -250,10 +285,20 @@ async function searchChoices(
     }
   }
   if (!isCurrent()) return [];
+  let engine = searchMergeModule;
+  if (!engine) {
+    try {
+      engine = await (mergeLoader ?? loadSearchMerge());
+    } catch {
+      session.error = true;
+      return [];
+    }
+  }
+  if (!isCurrent()) return [];
   const merge = (hits: UniversalSearchHit[]) =>
     !session.paged && !cleanQuery && effectiveFilter === "all"
-      ? initialSearchOptions(latest())
-      : mergeUniversalResults({
+      ? engine.initialSearchOptions(latest())
+      : engine.mergeUniversalResults({
           clientActions: latest(),
           code: getUniversalSearchBridge(latest())?.code,
           verifiedOnly: bridge?.isLive && !bridge.fetchUniversal && !session.error,
