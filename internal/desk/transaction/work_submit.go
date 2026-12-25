@@ -124,20 +124,7 @@ func (w Work) reviewFallbackCommitSHA(requestID int64) (string, error) {
 		}
 		return "", err
 	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
-	}
-	var commits map[string]string
-	if err := json.Unmarshal(raw, &commits); err != nil {
-		return "", nil
-	}
-	for _, sha := range commits {
-		trimmed := strings.TrimSpace(sha)
-		if diffCommentSHAPattern.MatchString(trimmed) {
-			return trimmed, nil
-		}
-	}
-	return "", nil
+	return selectDeterministicCommitSHA(raw), nil
 }
 
 func (w Work) saveDiffComments(requestID int64, comments []DiffCommentInput, author string) error {

@@ -198,6 +198,9 @@ func (w Work) presentResult(c Command) (int64, error) {
 		if e == nil {
 			e = w.saveCommitFactSheet(c, id, r)
 		}
+		if e == nil {
+			e = w.saveReviewGitSnapshot(c, id, repo, r, commitTree)
+		}
 	}
 	if e == nil && len(evidence) > 0 {
 		e = w.saveScenarioEvidence(id, evidence)
@@ -288,7 +291,7 @@ func normalizeDiffComments(ctx context.Context, raw []DiffCommentInput, fallback
 	}
 	fallbackSHA = strings.TrimSpace(fallbackSHA)
 	clean := make([]DiffCommentInput, 0, len(raw))
-	secretFields := make([]string, 0, len(raw)*2)
+	secretFields := make([]string, 0, len(raw)*3)
 	for _, c := range raw {
 		filePath := strings.TrimSpace(c.FilePath)
 		body := strings.TrimSpace(c.Body)
@@ -319,7 +322,7 @@ func normalizeDiffComments(ctx context.Context, raw []DiffCommentInput, fallback
 			CommitSHA:  commitSHA,
 			Body:       body,
 		})
-		secretFields = append(secretFields, filePath, body)
+		secretFields = append(secretFields, filePath, lineKey, body)
 	}
 	if err := CheckNoSecrets(ctx, secretFields...); err != nil {
 		return nil, err
