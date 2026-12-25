@@ -467,7 +467,9 @@ func isVerifiedOrphanGroup(procs []OrphanProcInfo, row dbgen.CoordinatorDispatch
 func defaultInspectPGIDProcesses(_, pgid int) ([]OrphanProcInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,pgid=,lstart=,comm=,args=").Output()
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,pgid=,lstart=,comm=,args=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
