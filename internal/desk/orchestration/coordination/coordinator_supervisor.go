@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -99,6 +98,7 @@ type DeskCoordinatorSupervisor struct {
 	rotConfig                            coordinator.RotConfig
 	mu                                   sync.Mutex
 	active                               map[int64]*ActiveDispatch
+	worktreePool                         *coord.WorktreePool
 	logs                                 *coord.LogStore
 	telemetry                            *supervisorTelemetryRegistry
 	rag                                  *supervisorRAGState
@@ -125,7 +125,10 @@ func NewDeskCoordinatorSupervisor(app *Services, opts ...CoordinatorSupervisorOp
 }
 
 func newDeskCoordinatorSupervisor(app *Services, coordCfg coordinator.CoordinatorConfig, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {
-	s := &DeskCoordinatorSupervisor{app: app, port: "8791", stopGrace: coordinator.DefaultStopGrace, maxAutoCompactions: defaultMaxAutoCompactions, active: make(map[int64]*ActiveDispatch)}
+	s := &DeskCoordinatorSupervisor{
+		app: app, port: "8791", stopGrace: coordinator.DefaultStopGrace, maxAutoCompactions: defaultMaxAutoCompactions,
+		active: make(map[int64]*ActiveDispatch), worktreePool: coord.NewWorktreePool(runnerWorktreeRuntime{}, coord.DefaultWorktreePoolSize),
+	}
 	if app.AuthRoot != "" {
 		s.logDir = filepath.Join(app.AuthRoot, "coordinator-logs")
 	}
@@ -210,23 +213,9 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 	}
 	d = launch.spec.dispatch
 	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
-	wtPath, branch, baseSHA, err := CoordinatorWorktrees().Create(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
+	wtPath, branch, baseSHA, err := s.acquireDispatchWorktree(ctx, launch.q, launch.repo, d, baseRef)
 	if err != nil {
-		// Worktree Git diagnostics can lose the context error. Filesystem errors retain their cause.
-		var pathErr *os.PathError
-		if ctx.Err() == nil || errors.As(err, &pathErr) {
-			s.recordLaunchBreakerFailure(err)
-		}
 		return err
-	}
-	if expectedSHA := strings.TrimSpace(d.StackBaseSHA); expectedSHA != "" && baseSHA != expectedSHA {
-		deskruntime.CleanupRunnerWorktreeContext(ctx, launch.repo.Path, wtPath, branch)
-		err = fmt.Errorf("фактическая база worktree (%.7s) не совпадает с подтверждённой принятой основой (%.7s)", baseSHA, expectedSHA)
-		s.recordLaunchBreakerFailure(err)
-		return err
-	}
-	if deskruntime.PathsTouchWebUI(d.Paths) {
-		deskruntime.ProvisionWorktreeNodeModules(ctx, launch.repo.Path, wtPath)
 	}
 	launch.SetWorktree(wtPath, branch, baseSHA, false)
 	launch.spec.baseRef = baseRef

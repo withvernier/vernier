@@ -132,7 +132,20 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 		wtParent = filepath.Join(wtPath, relParent)
 	}
 	src := filepath.Join(srcParent, "node_modules")
-	if info, err := os.Stat(src); err != nil || !info.IsDir() {
+	linfo, lerr := os.Lstat(src)
+	if lerr != nil {
+		return
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		if opts.NoSharedNodeModulesSymlink {
+			log.Printf("worktree: source %s is a symlink; skipping shared node_modules in isolated mode", src)
+			return
+		}
+		info, err := os.Stat(src)
+		if err != nil || !info.IsDir() {
+			return
+		}
+	} else if !linfo.IsDir() {
 		return
 	}
 	if info, err := os.Stat(wtParent); err != nil || !info.IsDir() {
@@ -142,7 +155,7 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 	if _, err := os.Lstat(dst); err == nil {
 		return
 	}
-	if cloneNodeModules(ctx, src, dst) {
+	if linfo.Mode()&os.ModeSymlink == 0 && cloneNodeModules(ctx, src, dst) {
 		return
 	}
 	if opts.NoSharedNodeModulesSymlink {
@@ -158,30 +171,56 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 	_ = os.Symlink(src, dst)
 }
 
-func cloneNodeModules(ctx context.Context, src, dst string) bool {
-	var args []string
-	switch runtime.GOOS {
+func cloneNodeModulesArgs(goos, src, dst string) []string {
+	switch goos {
 	case "darwin":
-		args = []string{"-cR", src, dst}
+		return []string{"-cRP", src, dst}
 	case "linux":
-		args = []string{"--reflink=always", "-a", src, dst}
+		return []string{"--reflink=always", "-a", src, dst}
 	default:
+		return nil
+	}
+}
+
+func copyNodeModulesIsolatedArgs(goos, src, dst string) []string {
+	if goos == "linux" {
+		return []string{"-a", src, dst}
+	}
+	return []string{"-RP", src, dst}
+}
+
+func isUnsupportedOptionOutput(out []byte) bool {
+	lower := strings.ToLower(string(out))
+	return strings.Contains(lower, "invalid option") ||
+		strings.Contains(lower, "illegal option") ||
+		strings.Contains(lower, "unrecognized option")
+}
+
+func cloneNodeModules(ctx context.Context, src, dst string) bool {
+	args := cloneNodeModulesArgs(runtime.GOOS, src, dst)
+	if len(args) == 0 {
 		return false
 	}
+	cpBin := lookupCP()
 	cloneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if exec.CommandContext(cloneCtx, lookupCP(), args...).Run() == nil {
+	out, err := exec.CommandContext(cloneCtx, cpBin, args...).CombinedOutput()
+	if err == nil {
 		return true
 	}
 	_ = os.RemoveAll(dst)
+	if runtime.GOOS == "darwin" && cloneCtx.Err() == nil && isUnsupportedOptionOutput(out) {
+		// GNU cp in PATH on macOS rejects BSD -c; try GNU --reflink=always.
+		if exec.CommandContext(cloneCtx, cpBin, "--reflink=always", "-a", src, dst).Run() == nil {
+			return true
+		}
+		_ = os.RemoveAll(dst)
+	}
 	return false
 }
 
 func copyNodeModulesIsolated(ctx context.Context, src, dst string) bool {
-	args := []string{"-RP", src, dst}
-	if runtime.GOOS == "linux" {
-		args = []string{"-a", src, dst}
-	}
+	args := copyNodeModulesIsolatedArgs(runtime.GOOS, src, dst)
 	copyCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if exec.CommandContext(copyCtx, lookupCP(), args...).Run() == nil {

@@ -6,7 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 const bootstrapPolicy = ".vernier/policy.yaml"
@@ -121,6 +124,15 @@ func TestPortableCPLookupAndFlags(t *testing.T) {
 	if got := cpCopyFlags("freebsd"); got != "-RP" {
 		t.Fatalf("cpCopyFlags(freebsd) = %q, want -RP", got)
 	}
+	if got := cpFallbackFlags("darwin"); got != "-RP" {
+		t.Fatalf("cpFallbackFlags(darwin) = %q, want -RP", got)
+	}
+	if got := cpFallbackFlags("linux"); got != "" {
+		t.Fatalf("cpFallbackFlags(linux) = %q, want empty", got)
+	}
+	if got := cpFallbackFlags("freebsd"); got != "" {
+		t.Fatalf("cpFallbackFlags(freebsd) = %q, want empty", got)
+	}
 
 	fakeBin := t.TempDir()
 	fakeCP := filepath.Join(fakeBin, "cp")
@@ -136,4 +148,130 @@ func TestPortableCPLookupAndFlags(t *testing.T) {
 	if got := lookupCP(); got != "/bin/cp" {
 		t.Fatalf("lookupCP() with empty PATH = %q, want /bin/cp", got)
 	}
+}
+
+func TestBootstrapCopyFallbackWhenCloneUnsupported(t *testing.T) {
+	realCP := "/bin/cp"
+	if p, err := exec.LookPath("cp"); err == nil && p != "" {
+		realCP = p
+	}
+	logFile := filepath.Join(t.TempDir(), "cp-calls.log")
+	fakeBin := t.TempDir()
+	fakeCP := filepath.Join(fakeBin, "cp")
+	script := `#!/bin/sh
+echo "$@" >> ` + logFile + `
+if [ "$1" = "-cRP" ]; then
+  echo partial > "$3/partial-leftover"
+  echo "cp: Operation not supported" >&2
+  exit 1
+fi
+exec ` + realCP + ` "$@"
+`
+	if err := os.WriteFile(fakeCP, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	f := newGoFixtureRepo(t)
+	f.write(bootstrapPolicy, "version: 1\nworktree:\n  bootstrap_cmd: copy-web-node-modules\n")
+	f.write("web/index.ts", "export const ok = true;\n")
+	f.commitAll("add web policy")
+	f.write("web/node_modules/pkg/marker", "original")
+	if err := os.MkdirAll(filepath.Join(f.dir, "web/node_modules/.bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../pkg/marker", filepath.Join(f.dir, "web/node_modules/.bin/marker")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.dir, filepath.Join(f.dir, "web/node_modules/escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := newSlotPool(t.TempDir())
+	pool.slotCount = 1
+	report, err := evaluateWithPool(t.Context(), Request{
+		RepoDir: f.dir,
+		Ref:     "HEAD",
+		Commands: []string{
+			`test ! -L web/node_modules && test ! -e web/node_modules/partial-leftover && test ! -L web/node_modules/escape && test -L web/node_modules/.bin/marker && test "$(cat web/node_modules/pkg/marker)" = original && echo edited > web/node_modules/pkg/marker`,
+		},
+		Timeout: 30 * time.Second,
+	}, pool)
+	if err != nil {
+		t.Fatalf("evaluateWithPool failed: %v", err)
+	}
+	if !report.Passed || report.DirtyAfterEval {
+		t.Fatalf("expected passed clean report, got %+v", report)
+	}
+	hostMarker, err := os.ReadFile(filepath.Join(f.dir, "web/node_modules/pkg/marker"))
+	if err != nil || string(hostMarker) != "original" {
+		t.Fatalf("host marker mutated: %q, err=%v", string(hostMarker), err)
+	}
+	calls, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "darwin" {
+		if !strings.Contains(string(calls), "-cRP ") || !strings.Contains(string(calls), "-RP ") {
+			t.Fatalf("expected -cRP attempt followed by -RP fallback, got:\n%s", string(calls))
+		}
+	} else if strings.TrimSpace(string(calls)) == "" {
+		t.Fatalf("expected cp invocation, got empty log")
+	}
+}
+
+func TestBootstrapWebNodeModulesLocalAndRemoteDirtyAfterEval(t *testing.T) {
+	f := newGoFixtureRepo(t)
+	f.write("web/index.ts", "export const v = 1;\n")
+	f.commitAll("add web")
+	f.write("web/node_modules/marker", "original")
+
+	t.Run("local_mode_cleaned_symlink", func(t *testing.T) {
+		t.Setenv("VRN_MODE", "local")
+		t.Setenv("VRN_NO_SHARED_NODE_MODULES_SYMLINK", "0")
+		pool := newSlotPool(t.TempDir())
+		pool.slotCount = 1
+		report, err := evaluateWithPool(t.Context(), Request{
+			RepoDir:  f.dir,
+			Ref:      "HEAD",
+			Commands: []string{`test -L web/node_modules && test "$(cat web/node_modules/marker)" = original`},
+			Timeout:  30 * time.Second,
+		}, pool)
+		if err != nil || !report.Passed || report.DirtyAfterEval {
+			t.Fatalf("local mode eval failed or dirty: %+v, err=%v", report, err)
+		}
+		slots, err := filepath.Glob(filepath.Join(pool.baseDir, "*", "slot-0"))
+		if err != nil || len(slots) != 1 {
+			t.Fatalf("expected one slot, got %v, err=%v", slots, err)
+		}
+		if _, err := os.Lstat(filepath.Join(slots[0], "web/node_modules")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected symlink cleaned up after eval, got err=%v", err)
+		}
+	})
+
+	t.Run("remote_mode_isolated_and_clean", func(t *testing.T) {
+		t.Setenv("VRN_MODE", "remote")
+		pool := newSlotPool(t.TempDir())
+		pool.slotCount = 1
+		report, err := evaluateWithPool(t.Context(), Request{
+			RepoDir:  f.dir,
+			Ref:      "HEAD",
+			Commands: []string{`test ! -L web/node_modules && test -d web/node_modules && echo mutated > web/node_modules/marker`},
+			Timeout:  30 * time.Second,
+		}, pool)
+		if err != nil || !report.Passed || report.DirtyAfterEval {
+			t.Fatalf("remote mode eval failed or dirty: %+v, err=%v", report, err)
+		}
+		hostMarker, err := os.ReadFile(filepath.Join(f.dir, "web/node_modules/marker"))
+		if err != nil || string(hostMarker) != "original" {
+			t.Fatalf("host web/node_modules mutated in remote mode: %q, err=%v", string(hostMarker), err)
+		}
+		slots, err := filepath.Glob(filepath.Join(pool.baseDir, "*", "slot-0"))
+		if err != nil || len(slots) != 1 {
+			t.Fatalf("expected one slot, got %v, err=%v", slots, err)
+		}
+		if _, err := os.Lstat(filepath.Join(slots[0], "web/node_modules")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected isolated copy cleaned up after eval, got err=%v", err)
+		}
+	})
 }

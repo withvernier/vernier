@@ -249,10 +249,14 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	if repoKey == "" || (c.app.Project != "" && repoKey != c.app.Project) {
 		return CoordinatorDispatch{}, deskkit.Problem("Повтор запуска недоступен: задача не привязана к репозиторию рабочего проекта")
 	}
+	_ = q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
+		TaskKey: prev.TaskKey, PartKey: prev.PartKey,
+	})
 	created, err := q.CoordinatorInsertQueuedRetry(ctx, retryParams)
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
+	c.recycleReplacedDispatchWorktree(ctx, q, sup, prev, created.ID)
 	if !c.Dispatcher().StartViaSupervisor(ctx, q, sup, created, profile, true) {
 		created, _ = q.CoordinatorGetDispatchByID(ctx, created.ID)
 	}

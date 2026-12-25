@@ -167,6 +167,13 @@ func cpCopyFlags(goos string) string {
 	}
 }
 
+func cpFallbackFlags(goos string) string {
+	if goos == "darwin" {
+		return "-RP"
+	}
+	return ""
+}
+
 func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -186,11 +193,7 @@ func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
 		return nil, err
 	}
 	target := filepath.Join(dst, "node_modules")
-	cmd := exec.CommandContext(ctx, lookupCP(), cpCopyFlags(runtime.GOOS), deps+"/.", target)
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
+	err = runCopyDependencies(ctx, root, deps, target)
 	if err == nil {
 		err = checkCopiedLinks(ctx, target)
 	}
@@ -200,6 +203,32 @@ func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
 		return nil, err
 	}
 	return root, nil
+}
+
+func runCopyDependencies(ctx context.Context, root *os.Root, deps, target string) error {
+	cpBin := lookupCP()
+	err := exec.CommandContext(ctx, cpBin, cpCopyFlags(runtime.GOOS), deps+"/.", target).Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return nil
+	}
+	fallback := cpFallbackFlags(runtime.GOOS)
+	if fallback == "" {
+		return err
+	}
+	if rmErr := root.RemoveAll("node_modules"); rmErr != nil {
+		return err
+	}
+	if mkErr := root.Mkdir("node_modules", 0700); mkErr != nil {
+		return mkErr
+	}
+	err = exec.CommandContext(ctx, cpBin, fallback, deps+"/.", target).Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Keep relative package links inside the copy and drop links to the host.

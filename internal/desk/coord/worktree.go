@@ -28,6 +28,11 @@ type Worktrees struct {
 	Runtime WorktreeRuntime
 }
 
+// IsCoordinatorWorktreePath reports whether wtPath and branch belong to a coordinator worktree inside repoPath/.worktrees.
+func IsCoordinatorWorktreePath(repoPath, wtPath, branch string) bool {
+	return isCoordinatorWorktreePath(repoPath, wtPath, branch)
+}
+
 func isCoordinatorWorktreePath(repoPath, wtPath, branch string) bool {
 	repoPath = strings.TrimSpace(repoPath)
 	wtPath = strings.TrimSpace(wtPath)
@@ -109,12 +114,16 @@ func ResolveDispatchBaseRef(d coordinator.Dispatch, fallbackBranch string) strin
 	return "main"
 }
 
-func (w Worktrees) Create(ctx context.Context, repo gitcheck.Repository, taskKey, part, profileID, baseRef string) (wtPath, branch, baseSHA string, err error) {
+func coordinatorWorktreeSlug(taskKey, part, profileID, suffix string) string {
 	profSlug := strings.ToLower(strings.TrimSpace(profileID))
 	if profSlug == "" {
 		profSlug = "agent"
 	}
-	slug := fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), profSlug, w.Runtime.ShortSuffix())
+	return fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), profSlug, suffix)
+}
+
+func (w Worktrees) Create(ctx context.Context, repo gitcheck.Repository, taskKey, part, profileID, baseRef string) (wtPath, branch, baseSHA string, err error) {
+	slug := coordinatorWorktreeSlug(taskKey, part, profileID, w.Runtime.ShortSuffix())
 	branch = "coord/" + slug
 	worktreesDir := filepath.Join(repo.Path, ".worktrees")
 	if err = os.MkdirAll(worktreesDir, 0o755); err != nil {
