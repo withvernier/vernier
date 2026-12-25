@@ -456,6 +456,7 @@ private func testNativeModuleLocalizationAndProcessProbe() throws {
         "recorder.error.logFailed",
         "liveAgents.panel", "liveAgents.pin", "liveAgents.empty", "liveAgents.open",
         "liveAgents.editor", "liveAgents.changes", "liveAgents.result", "liveAgents.remind",
+        "liveAgents.holdActive", "liveAgents.releaseHold",
     ]
     for locale in VernierL10n.supportedLocales {
         for key in requiredKeys {
@@ -468,6 +469,7 @@ private func testNativeModuleLocalizationAndProcessProbe() throws {
         let live = LiveAgentLabels.localized(locale)
         try XCTAssertEqual(live.panel, VernierL10n.t("liveAgents.panel", locale: locale))
         try XCTAssertEqual(live.remind, VernierL10n.t("liveAgents.remind", locale: locale))
+        try XCTAssertEqual(live.releaseHold, VernierL10n.t("liveAgents.releaseHold", locale: locale))
         for error in MeetingRecorderError.allCases {
             try XCTAssertEqual(error.localizedDescription(locale: locale), VernierL10n.t(error.localizationKey, locale: locale))
         }

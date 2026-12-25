@@ -1,7 +1,7 @@
 import Foundation
 
 struct LiveAgentLabels {
-    let panel, pin, empty, open, editor, changes, result, remind: String
+    let panel, pin, empty, open, editor, changes, result, remind, holdActive, releaseHold: String
 
     static func localized(_ locale: String? = nil) -> Self {
         Self(
@@ -12,7 +12,9 @@ struct LiveAgentLabels {
             editor: VernierL10n.t("liveAgents.editor", locale: locale),
             changes: VernierL10n.t("liveAgents.changes", locale: locale),
             result: VernierL10n.t("liveAgents.result", locale: locale),
-            remind: VernierL10n.t("liveAgents.remind", locale: locale)
+            remind: VernierL10n.t("liveAgents.remind", locale: locale),
+            holdActive: VernierL10n.t("liveAgents.holdActive", locale: locale),
+            releaseHold: VernierL10n.t("liveAgents.releaseHold", locale: locale)
         )
     }
 }

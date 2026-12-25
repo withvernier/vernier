@@ -11,6 +11,7 @@ export interface WorkspaceRow {
   branch: string;
   comparison: PreviewState;
   head: string;
+  holdActive?: boolean;
   part: string;
   run: number;
   state: PreviewState;

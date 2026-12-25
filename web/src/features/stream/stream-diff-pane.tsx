@@ -259,6 +259,7 @@ export interface StreamDiffPaneProps {
   preloadedData?: ResolvedEntityDiffData;
   hideToolbarSummary?: boolean;
   onSelectTarget?: (targetId: string) => void;
+  onOpenInEditor?: (filePath: string, line?: number) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
   onDeleteRemark: (id: string) => void;
   onOpenC4Node?: (nodeId: string) => void;
@@ -453,6 +454,7 @@ function StreamDiffPaneBody({
             activeTargetHead={activeTarget?.head}
             onToggleViewed={fileList.toggleViewed}
             onToggleCollapsed={fileList.toggleCollapsed}
+            onOpenInEditor={props.onOpenInEditor}
             onAddCodeRemark={props.onAddCodeRemark}
             onDeleteRemark={props.onDeleteRemark}
             onOpenC4Node={props.onOpenC4Node}

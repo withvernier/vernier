@@ -138,7 +138,11 @@ func (a *Service) performWorkspaceAction(ctx context.Context, in workspaceAction
 		if isRemoteMode(ctx) {
 			return deskkit.Forbidden("Локальные действия хоста (editor, mac) отключены в удалённом режиме сервера.")
 		}
-		if err := openWorkspaceEditor(options.Editors, in.Editor, root); err != nil {
+		targetFile, err := resolveWorktreeFile(root, in.File, in.Line)
+		if err != nil {
+			return deskkit.UnprocessableEntity("Некорректный файл или номер строки внутри рабочей копии.", err)
+		}
+		if err := openWorkspaceEditor(options.Editors, in.Editor, root, targetFile, in.Line); err != nil {
 			return deskkit.UnprocessableEntity("Не удалось открыть редактор. Проверьте установку или выберите другой.", err)
 		}
 	case "start", "restart":

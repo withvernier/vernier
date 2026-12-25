@@ -4,6 +4,7 @@ import { CodeDiffCard, type InlineComment } from "@/components/ui/code-diff";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { normalizeDiffPath } from "@/features/desk/sheets/diff-flow-order";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
@@ -280,6 +281,7 @@ export interface StreamDiffFileListProps {
   focusTarget?: DiffFocusTarget;
   onToggleViewed: (path: string, meta?: { hasDraft?: boolean }) => void;
   onToggleCollapsed: (path: string) => void;
+  onOpenInEditor?: (filePath: string, line?: number) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
   onDeleteRemark: (id: string) => void;
   onOpenC4Node?: (nodeId: string) => void;
@@ -287,32 +289,20 @@ export interface StreamDiffFileListProps {
 
 export function StreamDiffFileList(props: StreamDiffFileListProps) {
   const {
-    scrollKey = "",
-    activePart,
-    annotatedFiles,
-    viewedFiles,
-    collapsedFiles,
-    codeCommentsByFile,
-    fileCardRefs,
-    viewMode,
-    wrapLines,
-    isGitDiffLoading,
-    isPlanDiffFetching,
-    entityPaths,
-    activeTargetHead,
-    focusTarget,
-    onToggleViewed,
-    onToggleCollapsed,
-    onAddCodeRemark,
-    onDeleteRemark,
-    onOpenC4Node,
+    scrollKey = "", activePart, annotatedFiles, viewedFiles, collapsedFiles,
+    codeCommentsByFile, fileCardRefs, viewMode, wrapLines, isGitDiffLoading,
+    isPlanDiffFetching, entityPaths, activeTargetHead, focusTarget,
+    onToggleViewed, onToggleCollapsed, onOpenInEditor, onAddCodeRemark, onDeleteRemark, onOpenC4Node,
   } = props;
+  const tr = useT();
+  const openInEditorLabel = tr("diff.hold.openFileInEditor");
+  const openLineInEditorLabel = React.useCallback(
+    (line: number) => tr("diff.hold.openLineInEditor", { line }),
+    [tr],
+  );
   const activeFocusLine =
     focusTarget !== undefined
-      ? resolveFocusLineTarget(
-          focusTarget,
-          annotatedFiles.map((item) => item.file),
-        )
+      ? resolveFocusLineTarget(focusTarget, annotatedFiles.map((item) => item.file))
       : (focusLineByCardRefs.get(fileCardRefs) ?? null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const bindScrollContainer = React.useCallback((inner: HTMLDivElement | null) => {
@@ -331,12 +321,8 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
         {activePart && activePart.text && (
           <div className="flex items-center gap-2 rounded-xl border border-border-subtle bg-surface-subtle/40 px-3 py-2 text-[12px]">
             <Layers className="size-3.5 shrink-0 text-l2-fg" />
-            <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground">
-              {activePart.key}
-            </span>
-            <span className="min-w-0 truncate text-foreground-secondary" title={activePart.text}>
-              {activePart.text}
-            </span>
+            <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground">{activePart.key}</span>
+            <span className="min-w-0 truncate text-foreground-secondary" title={activePart.text}>{activePart.text}</span>
           </div>
         )}
 
@@ -358,15 +344,10 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
                 className="scroll-mt-3"
               >
                 <CodeDiffCard
-                  filePath={item.file.filePath}
-                  additions={item.file.additions}
-                  deletions={item.file.deletions}
-                  lines={item.file.lines}
-                  isGenerated={item.isGenerated}
+                  filePath={item.file.filePath} additions={item.file.additions} deletions={item.file.deletions}
+                  lines={item.file.lines} isGenerated={item.isGenerated}
                   badge={<DiffFileCardBadge item={item} onOpenC4Node={onOpenC4Node} />}
-                  mode={viewMode}
-                  wrap={wrapLines}
-                  viewed={viewedFiles.has(item.file.filePath)}
+                  mode={viewMode} wrap={wrapLines} viewed={viewedFiles.has(item.file.filePath)}
                   onToggleViewed={(meta) => onToggleViewed(item.file.filePath, meta)}
                   collapsed={collapsedFiles.has(item.file.filePath)}
                   onToggleCollapsed={() => onToggleCollapsed(item.file.filePath)}
@@ -376,6 +357,9 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
                   onAddComment={(lineKey, lineNum, text) =>
                     onAddCodeRemark(item.file.filePath, lineKey, lineNum, text, activeTargetHead)
                   }
+                  onOpenInEditor={onOpenInEditor}
+                  openInEditorLabel={openInEditorLabel}
+                  openLineInEditorLabel={openLineInEditorLabel}
                   onDeleteComment={onDeleteRemark}
                 />
               </div>
@@ -385,11 +369,7 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
           <EmptyState
             size="lg"
             icon={<GitBranch className="size-5" />}
-            title={
-              isPlanDiffFetching
-                ? "Загружаем дифф из vrn-desk…"
-                : "Для этой задачи пока нет патча"
-            }
+            title={isPlanDiffFetching ? "Загружаем дифф из vrn-desk…" : "Для этой задачи пока нет патча"}
             description={
               entityPaths.length > 0
                 ? `Область записи: ${entityPaths.slice(0, 4).join(", ")}${entityPaths.length > 4 ? ` (+${entityPaths.length - 4})` : ""}`

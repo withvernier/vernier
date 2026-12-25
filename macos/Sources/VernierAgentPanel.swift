@@ -140,7 +140,8 @@ final class VernierAgentPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
         if let selected {
             for run in selected.menuActiveRunItems {
                 let target = LiveAgentTarget(project: selected.notificationWindow, command: "open:\(run.code)")
-                let badge = [run.code, run.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+                let hold = run.holdActive ? "[\(labels.holdActive)]" : ""
+                let badge = [run.code, run.subtitle, hold].filter { !$0.isEmpty }.joined(separator: " · ")
                 rows.append((target, "\(badge) — \(run.title)"))
             }
         }

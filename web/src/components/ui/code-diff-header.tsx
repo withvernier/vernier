@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  Check, ChevronDown, ChevronRight, Columns2, Copy, FileCode2, MessageSquare, Rows2, WrapText,
+  Check, ChevronDown, ChevronRight, CodeXml, Columns2, Copy, FileCode2, MessageSquare, Rows2, WrapText,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 
@@ -50,6 +50,8 @@ export interface CodeDiffHeaderProps {
   onToggleMode: (e: React.MouseEvent) => void;
   onToggleWrap: (e: React.MouseEvent) => void;
   onToggleViewed?: (meta?: { hasDraft: boolean }) => void;
+  onOpenInEditor?: (e: React.MouseEvent) => void;
+  openInEditorLabel?: string;
   onCopy: (e: React.MouseEvent) => void;
 }
 
@@ -138,6 +140,18 @@ export function CodeDiffHeader(p: CodeDiffHeaderProps) {
               {p.viewed && <Check className="size-2.5 stroke-[3]" />}
             </span>
             <span className="hidden @[420px]/diffcard:inline">{p.viewed ? "Просмотрено" : "Отметить"}</span>
+          </button>
+        )}
+        {p.onOpenInEditor && (
+          <button
+            type="button"
+            onClick={p.onOpenInEditor}
+            data-diff-open-editor={p.filePath}
+            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            title={p.openInEditorLabel ?? "Open in editor"}
+            aria-label={p.openInEditorLabel ?? "Open in editor"}
+          >
+            <CodeXml className="size-3.5" aria-hidden="true" />
           </button>
         )}
         <button

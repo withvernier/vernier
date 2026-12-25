@@ -169,13 +169,20 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         guard !runs.isEmpty else { return }
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.activeRunsCount", locale: locale, args: ["count": "\(runs.count)"])))
+        let labels = LiveAgentLabels.localized(locale)
         for run in runs {
             let part = run.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            let badge = part.isEmpty ? run.code : "\(run.code) · \(part)"
+            let holdBadge = run.holdActive ? " [\(labels.holdActive)]" : ""
+            let badge = (part.isEmpty ? run.code : "\(run.code) · \(part)") + holdBadge
             let shortTitle = truncateMenuText(run.title, limit: 38)
             let row = NSMenuItem(title: "\(badge) — \(shortTitle)", action: nil, keyEquivalent: "")
             row.submenu = liveAgentMenu(run, project: controller.notificationWindow, locale: locale, isRemote: controller.isRemote)
-            row.image = makeMenuSymbol("circle.fill", tint: .systemGreen, pointSize: 8.5, weight: .semibold)
+            row.image = makeMenuSymbol(
+                run.holdActive ? "pause.circle.fill" : "circle.fill",
+                tint: run.holdActive ? .systemOrange : .systemGreen,
+                pointSize: run.holdActive ? 10 : 8.5,
+                weight: .semibold
+            )
             row.toolTip = "\(badge) — \(run.title)"
             menu.addItem(row)
         }

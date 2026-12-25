@@ -53,10 +53,16 @@ extension VernierAppDelegate {
         if LiveAgentCommand.isTask(run.code) {
             add(labels.changes, "plusminus", "live:changes:\(run.code)")
         }
-        if !isRemote, let id = LiveAgentCommand.workspaceID(run) {
-            menu.addItem(.separator())
-            add(labels.editor, "chevron.left.forwardslash.chevron.right", "live:editor:\(id)")
-            add("Terminal", "terminal", "live:terminal:\(id)")
+        if let id = LiveAgentCommand.workspaceID(run) {
+            if !isRemote {
+                menu.addItem(.separator())
+                add(labels.editor, "chevron.left.forwardslash.chevron.right", "live:editor:\(id)")
+                add("Terminal", "terminal", "live:terminal:\(id)")
+            }
+            if run.holdActive {
+                if isRemote { menu.addItem(.separator()) }
+                add(labels.releaseHold, "lock.open", "live:hold-release:\(id)")
+            }
         }
         return menu
     }

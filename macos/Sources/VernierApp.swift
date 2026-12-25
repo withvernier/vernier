@@ -16,6 +16,14 @@ struct MenuQueueItem {
     let code: String
     let title: String
     let subtitle: String
+    let holdActive: Bool
+
+    init(code: String, title: String, subtitle: String, holdActive: Bool = false) {
+        self.code = code
+        self.title = title
+        self.subtitle = subtitle
+        self.holdActive = holdActive
+    }
 }
 
 @main

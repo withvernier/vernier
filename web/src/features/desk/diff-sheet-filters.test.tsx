@@ -147,4 +147,50 @@ describe("DiffSheetHeader mobile accessibility", () => {
     expect(html).toContain("internal/desk/b.go");
     queryClient.clear();
   });
+
+  it("renders DiffHoldBanner and per-file/line open-in-editor buttons when an active worktree run exists", () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const entity: StreamEntity = {
+      id: "VRN-1223", code: "VRN-1223", number: 1223, title: "Open in editor with hold",
+      kind: "work", level: "L2", risk: "low", riskReason: "", origin: "internal",
+      isPending: false, state: "in_progress", unread: false, time: "12:00", author: "Agent",
+      summary: "", branch: "coord/vrn-1223-r3", parentTaskId: null, part: "R3",
+      paths: ["internal/desk/workspace/workspace.go"], unblocks: [], openspecFiles: [],
+      parts: [{ key: "R3", text: "Part R3", state: "missing", paths: ["internal/desk/workspace/workspace.go"], requiredChecks: [] }],
+      runs: [{ id: 2196, part: "R3", branch: "coord/vrn-1223-r3", base: "1111111", root: "/tmp/wt", hold_active: true, lease_fingerprint: "deadbeef1234" }],
+      inputChecks: [],
+      history: [{ id: 1, key: "R3", decision: "", at: "12:00", reason: "rev1", baseSha: "1111111", commitSha: "2222222" }],
+      letters: [], timeline: [], markdownBody: "", hasConversation: false, hasDiff: true,
+    };
+    queryClient.setQueryData(getGetTaskDetailQueryKey("VRN-1223"), {});
+    queryClient.setQueryData(getGetGitDiffQueryKey({ repo: undefined, base: "1111111", head: "2222222" }), {
+      files: [
+        { path: "internal/desk/workspace/workspace.go", status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n package workspace\n+// line 2" },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        React.createElement(DiffSheet, {
+          entity,
+          isLive: true,
+          remarks: [],
+          onAddCodeRemark: () => {},
+          onDeleteRemark: () => {},
+          onOpenSpecSheet: () => {},
+          onCloseSheet: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain('data-diff-hold-banner="true"');
+    expect(html).toContain('data-hold-active="true"');
+    expect(html).toContain('data-diff-hold-release="true"');
+    expect(html).toContain('data-diff-open-editor="internal/desk/workspace/workspace.go"');
+    expect(html).toContain('data-diff-open-line="2"');
+    queryClient.clear();
+  });
 });

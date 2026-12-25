@@ -188,6 +188,7 @@ private func customTaskPrefixes(_ group: VernierGroup) throws {
     precondition(LiveAgentCommand.isTask("VRN-12") && LiveAgentCommand.isTask("RINT-42") && LiveAgentCommand.isTask("PROJ2-7"))
     precondition(!LiveAgentCommand.isTask("MAIL-1") && !LiveAgentCommand.isTask("A-1") && !LiveAgentCommand.isTask("RINT-0"))
     precondition(LiveAgentCommand.workspaceID(MenuQueueItem(code: "RINT-42", title: "Custom", subtitle: "R2 · #9")) == "RINT-42:R2:9")
+    precondition(LiveAgentCommand.workspaceID(MenuQueueItem(code: "RINT-42", title: "Held", subtitle: "R2 · #9", holdActive: true)) == "RINT-42:R2:9")
     precondition(VernierProjectWindowController.openTaskCommand(12) == "open:VRN-12")
     precondition(VernierProjectWindowController.openTaskCommand(42, prefix: "RINT") == "open:RINT-42")
     precondition(VernierDownloadPolicy.shouldAllowDownload(scheme: "blob", isActiveDeskOrigin: false, isTrustedSource: true))

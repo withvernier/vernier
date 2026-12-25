@@ -1,8 +1,10 @@
 import {
-  AlertTriangle, ChevronDown, ChevronUp, Clock, GitBranch, Play,
+  AlertTriangle, ChevronDown, ChevronUp, Clock, GitBranch, Lock, LockOpen, Play,
   PlayCircle, RefreshCw, RotateCcw, Settings, Square, Terminal,
 } from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
+import { isRunHeld, releaseRunHold, useRunHoldStoreVersion } from "@/api/desk/hold";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -69,6 +71,37 @@ function deriveDockState(props: ChatLiveAgentsDockProps) {
 }
 type DockState = ReturnType<typeof deriveDockState>;
 
+function DockHoldControls({
+  taskCode, part, runId, enabled, disabled,
+}: { taskCode: string; part: string; runId: number; enabled: boolean; disabled: boolean }) {
+  const [releasing, setReleasing] = React.useState(false);
+  return (
+    <>
+      <Badge variant="warning" mono data-dock-hold-badge={runId} className="h-4 px-1.5 py-0 text-[10px]">
+        <Lock className="mr-0.5 size-2.5" aria-hidden="true" />
+        {t("coordinator.holdActiveBadge")}
+      </Badge>
+      {enabled && (
+        <Button
+          type="button" variant="outline" size="xs" data-dock-hold-release={runId}
+          disabled={disabled || releasing}
+          onClick={() => {
+            setReleasing(true);
+            void releaseRunHold({ taskCode, part, runId })
+              .then(() => toast.success(t("diff.hold.releasedToast")))
+              .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))
+              .finally(() => setReleasing(false));
+          }}
+          className="h-6 px-1.5 text-[10.5px]"
+        >
+          <LockOpen className="size-2.5" aria-hidden="true" />
+          <span>{t("coordinator.holdReleaseShort")}</span>
+        </Button>
+      )}
+    </>
+  );
+}
+
 function DockDispatchActions(props: {
   dispatch: Dispatch; enabled: boolean; isBusy: boolean; elapsed: string; logsOpen: boolean;
   canResume: boolean; canRetry: boolean; canStop: boolean; onToggleLogs: () => void;
@@ -79,8 +112,13 @@ function DockDispatchActions(props: {
 }) {
   const { dispatch, enabled, isBusy, elapsed, logsOpen, canResume, canRetry, canStop } = props;
   const dis = !enabled || isBusy;
+  const runId = dispatch.work_run_id ?? 0;
+  const holdActive = runId > 0 && isRunHeld(runId, Boolean((dispatch as { hold_active?: boolean }).hold_active));
   return (
     <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+      {holdActive && (
+        <DockHoldControls taskCode={dispatch.task_key} part={dispatch.part_key} runId={runId} enabled={enabled} disabled={dis} />
+      )}
       {dispatch.profile_id && (
         <Badge variant="outline" mono className="h-4 px-1.5 py-0 text-[10px]">
           {dispatch.profile_id}
@@ -201,10 +239,13 @@ function DockManualRunRow({
 }: { run: CoordinatorManualRun; nowMs: number; onOpenTask?: (taskCode: string) => void }) {
   const [locale] = useLocale();
   const elapsed = formatIdleDuration(run.started_at, nowMs, locale);
+  const holdActive = run.run_id > 0 && isRunHeld(run.run_id, Boolean((run as { hold_active?: boolean }).hold_active));
   return (
     <div data-dock-manual-run={run.run_id} className="flex flex-nowrap items-center justify-between gap-2.5 px-3 py-2 text-[11.5px]">
       <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
-        <Status variant="info" ping className="shrink-0">{t("coordinator.dockManualBadge")}</Status>
+        <Status variant={holdActive ? "warning" : "info"} ping={!holdActive} className="shrink-0">
+          {holdActive ? t("coordinator.holdActiveBadge") : t("coordinator.dockManualBadge")}
+        </Status>
         {onOpenTask ? (
           <button
             type="button" data-dock-manual-open-task={run.task_key} onClick={() => onOpenTask(run.task_key)}
@@ -221,6 +262,9 @@ function DockManualRunRow({
         )}
       </div>
       <div className="flex shrink-0 flex-nowrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        {holdActive && (
+          <DockHoldControls taskCode={run.task_key} part={run.part_key ?? ""} runId={run.run_id} enabled disabled={false} />
+        )}
         {run.holder && <Badge variant="outline" mono className="h-4 px-1.5 py-0 text-[10px]">{run.holder}</Badge>}
         {run.branch && (
           <span className="inline-flex max-w-[180px] items-center gap-1 font-mono text-[10.5px]">
@@ -460,6 +504,7 @@ function DockHeaderStrip({
 
 export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
   useT();
+  useRunHoldStoreVersion();
   const state = deriveDockState(props);
   const [expanded, setExpanded] = React.useState(Boolean(props.initialExpanded));
   const [logDispatchId, setLogDispatchId] = React.useState<number | null>(props.initialLogDispatchId ?? null);
@@ -488,7 +533,13 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
                 key={dispatch.id} dispatch={dispatch} enabled={props.enabled} busyAction={props.busyAction}
                 nowMs={nowMs} logsOpen={logDispatchId === dispatch.id} initialLogs={props.initialLogs}
                 onToggleLogs={() => setLogDispatchId((cur) => (cur === dispatch.id ? null : dispatch.id))}
-                onOpenDiff={() => setDiffTarget({ dispatchId: dispatch.id, label: `${dispatch.task_key} ${dispatch.part_key}`.trim() })}
+                onOpenDiff={() => setDiffTarget({
+                  dispatchId: dispatch.id,
+                  label: `${dispatch.task_key} ${dispatch.part_key}`.trim(),
+                  taskCode: dispatch.task_key,
+                  partKey: dispatch.part_key,
+                  runId: dispatch.work_run_id,
+                })}
                 onOpenTask={props.onOpenTask} onStopDispatch={props.onStopDispatch}
                 onRetryDispatch={props.onRetryDispatch} onResumeDispatch={props.onResumeDispatch}
               />

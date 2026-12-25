@@ -1,6 +1,6 @@
 import * as React from "react";
 import { clamp, compact, uniqBy } from "es-toolkit";
-import { Send, Trash2 } from "lucide-react";
+import { CodeXml, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
@@ -66,6 +66,8 @@ export interface DiffCommentHandlers {
   onSubmitComment: (lineKey: string, lineNumber: number, text: string) => void;
   onDeleteComment?: (id: string) => void;
   canAddComment: boolean;
+  onOpenLineInEditor?: (lineNumber: number) => void;
+  openLineInEditorLabel?: (lineNumber: number) => string;
 }
 
 function DiffCommentThreads({
@@ -197,6 +199,37 @@ function DiffCommentButton({
   );
 }
 
+function DiffOpenLineButton({
+  lineNumber,
+  handlers,
+}: {
+  lineNumber?: number;
+  handlers: DiffCommentHandlers;
+}) {
+  if (!handlers.onOpenLineInEditor || !lineNumber || lineNumber <= 0) return null;
+  const label = handlers.openLineInEditorLabel?.(lineNumber) ?? `Open line ${lineNumber} in editor`;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        handlers.onOpenLineInEditor!(lineNumber);
+      }}
+      data-diff-open-line={lineNumber}
+      title={label}
+      aria-label={label}
+      className={cn(
+        "inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] border border-border bg-surface/95 text-muted-foreground shadow-[0_1px_2px_oklch(0_0_0/6%)]",
+        "transition-[transform,background-color,border-color,color,opacity] duration-100 cursor-pointer hover:border-border-strong hover:text-foreground active:scale-95",
+        "opacity-0 [@media(hover:hover)]:pointer-events-none group-hover/diff-comment:pointer-events-auto group-hover/diff-comment:opacity-100 [@media(hover:none)]:group-active/diff-comment:opacity-100",
+        "focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+      )}
+    >
+      <CodeXml className="size-2.5" aria-hidden="true" />
+    </button>
+  );
+}
+
 function DiffLineAnnotationBadges({ annotations }: { annotations?: readonly DiffLineAnnotation[] }) {
   if (!annotations || annotations.length === 0) return null;
   return (
@@ -296,7 +329,10 @@ export function UnifiedDiffRowContent({
             isDel && "bg-[var(--diff-del-gutter)]",
           )}
         >
-          {line.newLine ?? ""}
+          <div className="flex items-center justify-between gap-1">
+            {!isDel && <DiffOpenLineButton lineNumber={line.newLine} handlers={handlers} />}
+            <span className="ml-auto">{line.newLine ?? ""}</span>
+          </div>
         </td>
         <td className={cn("px-3 py-0.5 align-top", codeCellWrap)}>
           <span className={cn("inline-block w-4 select-none font-semibold", isAdd && "text-success-fg", isDel && "text-danger-fg", !isAdd && !isDel && "text-muted-foreground/35")}>
@@ -411,6 +447,7 @@ function SplitDiffPairRow({
         >
           <div className="flex items-center justify-between gap-1">
             <DiffCommentButton lineKey={primaryLineKey} tone={isRightAdd ? "add" : isLeftDel ? "del" : "ctx"} handlers={handlers} />
+            <DiffOpenLineButton lineNumber={right?.line.newLine} handlers={handlers} />
             <span className="ml-auto">{right?.line.newLine ?? ""}</span>
           </div>
         </td>

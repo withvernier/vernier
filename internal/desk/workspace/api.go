@@ -17,6 +17,8 @@ type workspaceAction struct {
 	Run    int64  `json:"run,omitempty"`
 	Head   string `json:"head,omitempty"`
 	Editor string `json:"editor,omitempty"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty" minimum:"0"`
 	Base   bool   `json:"base,omitempty"`
 }
 type workspaceResponse struct {
@@ -36,6 +38,7 @@ type workspaceRow struct {
 	State      previewState `json:"state"`
 	Comparison previewState `json:"comparison"`
 	Blocked    bool         `json:"blocked"`
+	HoldActive bool         `json:"holdActive,omitempty"`
 }
 type previewState struct {
 	Status string `json:"status"`

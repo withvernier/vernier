@@ -66,8 +66,12 @@ export const DeskSSEUpdateEventSchema = z
     rev: z.number().int().nonnegative().optional(),
     kind: z.string().trim().min(1),
     task: z.string().optional(),
+    part: z.string().optional(),
+    run: z.number().int().nonnegative().optional(),
     letter: z.number().int().nonnegative().optional(),
     request: z.number().int().nonnegative().optional(),
+    lease_fingerprint: z.string().optional(),
+    reason: z.string().optional(),
     ts: z.string().optional(),
   })
   .passthrough();
@@ -142,7 +146,11 @@ export const MacosOpenNativeCommandSchema = z.string().refine(
 export const MacosNativeCommandSchema = z.union([
   MacosStaticNativeCommandSchema,
   MacosOpenNativeCommandSchema,
-  z.string().regex(/^live:(?:changes:VRN-[1-9]\d{0,14}|(?:editor|terminal):VRN-[1-9]\d{0,14}:R[1-9]\d{0,14}:[1-9]\d{0,14})$/),
+  z
+    .string()
+    .regex(
+      /^live:(?:changes:[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,14}|(?:editor|terminal|hold-release):[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,14}:R[1-9]\d{0,14}:[1-9]\d{0,14})$/,
+    ),
 ]);
 export type MacosNativeCommand = z.infer<typeof MacosNativeCommandSchema>;
 
@@ -169,6 +177,8 @@ export const MacosMenuActiveRunItemSchema = z.object({
   code: z.string().min(1),
   title: z.string(),
   part: z.string(),
+  holdActive: z.boolean().optional(),
+  leaseFingerprint: z.string().optional(),
 });
 
 export const MacosMenuStatePayloadSchema = z.object({

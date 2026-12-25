@@ -1,7 +1,11 @@
-import { FileDiff, X } from "lucide-react";
+import { CodeXml, FileDiff, Lock, LockOpen, X } from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
+import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
+import { openInEditorWithHold, releaseRunHold, useRunHoldState } from "@/api/desk/hold";
 import { getDeskApiError } from "@/api/desk/http-helpers";
 import { getLiveDiff, type LiveDiffSnapshot } from "@/api/desk/live-diff";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { type Locale, useLocale, useT } from "@/lib/i18n";
@@ -11,7 +15,17 @@ export const LIVE_DIFF_POLL_MS = 3_000;
 export type LiveDiffTarget = {
   dispatchId: number;
   label: string;
+  taskCode?: string;
+  partKey?: string;
+  runId?: number;
 };
+
+function parseTaskNumber(taskCode?: string): number {
+  if (!taskCode) return 0;
+  const idx = taskCode.lastIndexOf("-");
+  const num = Number(idx >= 0 ? taskCode.slice(idx + 1) : taskCode);
+  return Number.isSafeInteger(num) && num > 0 ? num : 0;
+}
 
 export function LiveDiffButton({
   onClick,
@@ -78,7 +92,17 @@ function useLiveDiff(dispatchId: number) {
   return { snapshot, error, retry };
 }
 
-function LiveDiffChanges({ snapshot, locale }: { snapshot: LiveDiffSnapshot; locale: Locale }) {
+function LiveDiffChanges({
+  snapshot,
+  locale,
+  onOpenFile,
+  openFileLabel,
+}: {
+  snapshot: LiveDiffSnapshot;
+  locale: Locale;
+  onOpenFile?: (filePath: string) => void;
+  openFileLabel?: string;
+}) {
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "numeric", second: "numeric" })
     .format(new Date(snapshot.updated_at));
   return (
@@ -106,6 +130,18 @@ function LiveDiffChanges({ snapshot, locale }: { snapshot: LiveDiffSnapshot; loc
               className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-1.5 text-xs"
             >
               <code className="min-w-0 flex-1 wrap-anywhere">{file.path}</code>
+              {onOpenFile && file.status !== "deleted" && (
+                <button
+                  type="button"
+                  data-live-diff-open-file={file.path}
+                  onClick={() => onOpenFile(file.path)}
+                  title={openFileLabel}
+                  aria-label={openFileLabel}
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-surface-subtle hover:text-foreground"
+                >
+                  <CodeXml className="size-3" aria-hidden="true" />
+                </button>
+              )}
               <span className="capitalize text-muted-foreground">{file.status}</span>
               {file.binary ? (
                 <span className="text-muted-foreground">Binary</span>
@@ -129,12 +165,87 @@ function LiveDiffChanges({ snapshot, locale }: { snapshot: LiveDiffSnapshot; loc
   );
 }
 
-export function LiveDiffBody({ dispatchId }: { dispatchId: number }) {
+export function LiveDiffBody({
+  dispatchId,
+  taskCode,
+  partKey,
+  runId,
+}: {
+  dispatchId: number;
+  taskCode?: string;
+  partKey?: string;
+  runId?: number;
+}) {
   const [locale] = useLocale();
   const t = useT();
   const { snapshot, error, retry } = useLiveDiff(dispatchId);
+  const capabilities = useServerCapabilitiesSnapshot();
+  const allowLocalTools = capabilities.mode !== "remote" && capabilities.local_workspace_tools;
+  const holdState = useRunHoldState(runId);
+  const [holdBusy, setHoldBusy] = React.useState(false);
+  const taskNumber = parseTaskNumber(taskCode);
+  const canOpenEditor = allowLocalTools && taskNumber > 0 && Boolean(taskCode) && Boolean(runId && runId > 0);
+  const holdActive = Boolean(holdState?.holdActive);
+
+  const handleOpenFile = React.useCallback(
+    async (filePath?: string) => {
+      if (!canOpenEditor || !taskCode || !runId) return;
+      setHoldBusy(true);
+      try {
+        const res = await openInEditorWithHold({
+          taskNumber, taskCode, part: partKey, runId, file: filePath, alreadyHeld: holdActive,
+        });
+        toast.success(
+          res.file
+            ? t("diff.hold.openedFileToast", { file: res.file, editor: res.editorName })
+            : t("diff.hold.openedToast", { editor: res.editorName }),
+        );
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setHoldBusy(false);
+      }
+    },
+    [canOpenEditor, holdActive, partKey, runId, t, taskCode, taskNumber],
+  );
+
+  const handleReleaseHold = React.useCallback(async () => {
+    if (!taskCode || !partKey || !runId) return;
+    setHoldBusy(true);
+    try {
+      await releaseRunHold({ taskCode, part: partKey, runId });
+      toast.success(t("diff.hold.releasedToast"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHoldBusy(false);
+    }
+  }, [partKey, runId, t, taskCode]);
+
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
+      {(holdActive || canOpenEditor) && runId && (
+        <div data-live-diff-hold-bar={runId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2 text-xs">
+          <Badge variant={holdActive ? "warning" : "outline"} mono>
+            {holdActive && <Lock className="mr-1 size-2.5" aria-hidden="true" />}
+            {holdActive ? t("diff.hold.activeBadge") : t("diff.hold.leaseReadyBadge")}
+          </Badge>
+          <div className="flex items-center gap-1.5">
+            {canOpenEditor && (
+              <Button type="button" variant="outline" size="xs" disabled={holdBusy} onClick={() => void handleOpenFile()}>
+                <CodeXml className="size-3" aria-hidden="true" />
+                {holdActive ? t("diff.hold.reopenInEditor") : t("diff.hold.openInEditor")}
+              </Button>
+            )}
+            {holdActive && partKey && (
+              <Button type="button" variant="primary" size="xs" data-live-diff-hold-release={runId} disabled={holdBusy} onClick={() => void handleReleaseHold()}>
+                <LockOpen className="size-3" aria-hidden="true" />
+                {t("diff.hold.releaseButton")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {!snapshot && !error && <p role="status" className="text-sm text-muted-foreground">{t("common.loading")}</p>}
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-subtle p-2">
@@ -142,7 +253,14 @@ export function LiveDiffBody({ dispatchId }: { dispatchId: number }) {
           <Button type="button" variant="outline" size="xs" onClick={retry}>{t("common.retry")}</Button>
         </div>
       )}
-      {snapshot && <LiveDiffChanges snapshot={snapshot} locale={locale} />}
+      {snapshot && (
+        <LiveDiffChanges
+          snapshot={snapshot}
+          locale={locale}
+          onOpenFile={canOpenEditor ? (path) => void handleOpenFile(path) : undefined}
+          openFileLabel={t("diff.hold.openFileInEditor")}
+        />
+      )}
     </div>
   );
 }
@@ -176,7 +294,15 @@ export function LiveDiffDrawer({
             <X className="size-4" aria-hidden="true" />
           </Button>
         </DialogHeader>
-        {target && <LiveDiffBody key={target.dispatchId} dispatchId={target.dispatchId} />}
+        {target && (
+          <LiveDiffBody
+            key={target.dispatchId}
+            dispatchId={target.dispatchId}
+            taskCode={target.taskCode}
+            partKey={target.partKey}
+            runId={target.runId}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

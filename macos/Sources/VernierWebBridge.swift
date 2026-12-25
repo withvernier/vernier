@@ -286,7 +286,8 @@ extension VernierProjectWindowController {
             guard let code = item["code"] as? String else { return nil }
             let title = (item["title"] as? String) ?? code
             let part = (item["part"] as? String) ?? ""
-            return MenuQueueItem(code: code, title: title, subtitle: part)
+            let holdActive = (item["holdActive"] as? Bool) ?? (item["hold_active"] as? Bool) ?? false
+            return MenuQueueItem(code: code, title: title, subtitle: part, holdActive: holdActive)
         }
     }
 
