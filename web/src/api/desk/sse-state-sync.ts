@@ -12,24 +12,36 @@ import {
   type DeskEventSourceLike,
 } from "./sse-hub";
 import {
+  createDeskSSEDetailScopeAccumulator,
   fallbackPollMs,
   isBrowserOnline,
   isDeskActionabilityQueryKey,
   isDeskDetailQueryKey,
   isDocumentVisible,
+  matchesDeskDetailQueryScope,
+  resolveDeskDetailInvalidationScope,
   shouldInvalidateClaimsForSSEKind,
   shouldInvalidateKnowledgeForSSEKind,
   shouldInvalidateStateForSSEKind,
   SSE_FALLBACK_POLL_MS,
+  type DeskDetailInvalidationScope,
 } from "./sse-resilience";
 import type { DataMode } from "./types";
 
+export interface DeskStateInvalidationOptions {
+  taskKeys?: readonly string[];
+  letterIds?: readonly string[];
+  requestIds?: readonly string[];
+}
+
 export interface DeskSSEInvalidationCallbacks {
-  invalidateState: (minRev?: number) => void;
+  invalidateState: (minRev?: number, options?: DeskStateInvalidationOptions) => void;
   invalidateKnowledge: () => void;
   invalidateClaims?: () => void;
   onConnectionChange?: (connected: boolean) => void;
 }
+
+let activeSSEInvalidationScope: DeskDetailInvalidationScope | undefined;
 
 const IGNORED_SSE_EVENT_KINDS = new Set(["ping", "heartbeat"]);
 
@@ -123,8 +135,8 @@ function attachStandaloneSSE(client: QueryClient, entry: StandaloneSSEEntry): vo
   entry.detach = attachDeskSSEInternal(
     acquireSharedDeskEventSource(),
     {
-      invalidateState: (minRev) => {
-        void invalidateDeskState(client, minRev);
+      invalidateState: (minRev, options) => {
+        void invalidateDeskState(client, minRev, options);
       },
       invalidateKnowledge: () => {},
     },
@@ -174,6 +186,20 @@ export function acquireStandaloneDeskSSE(client: QueryClient): () => void {
   };
 }
 
+function invokeStateInvalidationWithScope(
+  invalidateState: DeskSSEInvalidationCallbacks["invalidateState"],
+  minRev: number | undefined,
+  scope: DeskDetailInvalidationScope | undefined,
+): void {
+  const prevScope = activeSSEInvalidationScope;
+  activeSSEInvalidationScope = scope;
+  try {
+    invalidateState(minRev, scope);
+  } finally {
+    activeSSEInvalidationScope = prevScope;
+  }
+}
+
 function attachDeskSSEInternal(
   source: DeskEventSourceLike,
   callbacks: DeskSSEInvalidationCallbacks,
@@ -194,28 +220,25 @@ function attachDeskSSEInternal(
   let hasOpened = false;
   let needsResync = false;
   let detached = false;
+  const detailScope = createDeskSSEDetailScopeAccumulator();
 
   const flush = () => {
     timer = null;
     const doState = pendingState;
     const minRev = pendingStateForce ? undefined : pendingStateMinRev;
+    const scope = detailScope.consume();
     const doKnowledge = pendingKnowledge;
     const doClaims = pendingClaims;
-    pendingState = false;
+    pendingState = pendingStateForce = pendingKnowledge = pendingClaims = false;
     pendingStateMinRev = undefined;
-    pendingStateForce = false;
-    pendingKnowledge = false;
-    pendingClaims = false;
-    if (doState) callbacks.invalidateState(minRev);
+    if (doState) invokeStateInvalidationWithScope(callbacks.invalidateState, minRev, scope);
     if (doKnowledge) callbacks.invalidateKnowledge();
     if (doClaims) callbacks.invalidateClaims?.();
   };
 
   const handleEvent = (ev: Event) => {
-    const rawData = (ev as MessageEvent).data;
-    const parsed = parseDeskSSEEvent(rawData);
+    const parsed = parseDeskSSEEvent((ev as MessageEvent).data);
     if (!parsed.ok) return;
-
     const { kind } = parsed.data;
     if (IGNORED_SSE_EVENT_KINDS.has(kind)) return;
 
@@ -228,6 +251,8 @@ function attachDeskSSEInternal(
 
     if (hitState) {
       pendingState = true;
+      if (hitConnectedRev) detailScope.markAll();
+      else detailScope.recordEvent(parsed.data);
       if (evRev !== undefined) {
         pendingStateMinRev =
           pendingStateMinRev === undefined ? evRev : Math.max(pendingStateMinRev, evRev);
@@ -237,8 +262,6 @@ function attachDeskSSEInternal(
     }
     if (hitKnowledge) pendingKnowledge = true;
     if (hitClaims) pendingClaims = true;
-
-    // Bound the delay from the first event, even on a continuous stream.
     if (timer === null) timer = setTimeout(flush, debounceMs);
   };
 
@@ -255,18 +278,15 @@ function attachDeskSSEInternal(
       }
       callbacks.onConnectionChange?.(true);
       if (isReconnect) {
-        // The reconnect refresh covers events queued before disconnection.
         if (timer !== null) clearTimeout(timer);
-        pendingState = pendingKnowledge = pendingClaims = true;
-        pendingStateForce = true;
+        pendingState = pendingKnowledge = pendingClaims = pendingStateForce = true;
+        detailScope.markAll();
         flush();
       }
     },
     onError: () => {
       needsResync = true;
-      if (connectedDeskSSETokens.delete(token)) {
-        notifyDeskSSEStateListeners();
-      }
+      if (connectedDeskSSETokens.delete(token)) notifyDeskSSEStateListeners();
       callbacks.onConnectionChange?.(false);
     },
   });
@@ -278,6 +298,7 @@ function attachDeskSSEInternal(
       clearTimeout(timer);
       timer = null;
     }
+    detailScope.reset();
     unbind();
     const wasConnected = connectedDeskSSETokens.delete(token);
     if (isPrimary) {
@@ -430,13 +451,22 @@ function refreshTrackedQuery(
   return fn(targetRev);
 }
 
-export function invalidateDeskState(client: QueryClient, minRev?: number): Promise<void> {
+export function invalidateDeskState(
+  client: QueryClient,
+  minRev?: number,
+  options?: DeskStateInvalidationOptions,
+): Promise<void> {
   const targetRev = normalizeMinRev(minRev);
   const dayKey = getGetDaySummaryQueryKey();
   const stateKey = getGetStateQueryKey();
+  const stateQueries = client.getQueryCache().findAll({ queryKey: stateKey });
+  const detailScope = resolveDeskDetailInvalidationScope(
+    options === undefined ? activeSSEInvalidationScope : options,
+    stateQueries.map((query) => query.state.data),
+  );
   const pending: Promise<void>[] = [];
 
-  for (const query of client.getQueryCache().findAll({ queryKey: stateKey })) {
+  for (const query of stateQueries) {
     // The base state uses its shared refresh below. Variants have their own revisions.
     if (query.queryKey.length === stateKey.length) continue;
     pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
@@ -446,8 +476,10 @@ export function invalidateDeskState(client: QueryClient, minRev?: number): Promi
   }
   for (const query of client.getQueryCache().findAll({
     predicate: (candidate) =>
-      isDeskDetailQueryKey(candidate.queryKey) ||
-      isDeskActionabilityQueryKey(candidate.queryKey),
+      isDeskActionabilityQueryKey(candidate.queryKey) ||
+      (isDeskDetailQueryKey(candidate.queryKey) &&
+        (detailScope === null ||
+          matchesDeskDetailQueryScope(candidate.queryKey, candidate.state.data, detailScope))),
   })) {
     pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
   }

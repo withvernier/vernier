@@ -2,9 +2,13 @@ import { describe, expect, it } from "bun:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import {
   getGetDaySummaryQueryKey,
+  getGetLetterDetailQueryKey,
+  getGetReviewDetailQueryKey,
   getGetStateQueryKey,
+  getGetTaskAttentionQueryKey,
   getGetTaskDetailQueryKey,
 } from "@/api/generated/desk";
+import { reuseUnchangedEntities, type StreamEntity } from "@/lib/stream-items";
 import { getSharedDeskEventSubscriberCount, type DeskEventSourceLike } from "./sse-hub";
 import { isDeskActionabilityQueryKey } from "./sse-resilience";
 import {
@@ -308,5 +312,237 @@ describe("invalidateDeskState in-flight rev catch-up", () => {
     expect(getSharedDeskEventSubscriberCount()).toBe(0);
     expect(isDeskSSEConnected()).toBe(false);
     client.clear();
+  });
+});
+
+function watchQuery<T>(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  queryFn: () => Promise<T>,
+): () => void {
+  return new QueryObserver(client, {
+    queryKey,
+    staleTime: 10_000,
+    retry: false,
+    queryFn,
+  }).subscribe(() => {});
+}
+
+function createFakeSSE(): DeskEventSourceLike & { emitUpdate: (payload: unknown) => void } {
+  const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  return {
+    readyState: 1,
+    onopen: null,
+    onerror: null,
+    onmessage: null,
+    addEventListener(type, listener) {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    close() {},
+    emitUpdate(payload: unknown) {
+      const ev = { type: "update", data: JSON.stringify(payload) } as unknown as MessageEvent;
+      for (const listener of listeners.get("update") ?? []) {
+        if (typeof listener === "function") listener(ev);
+        else listener.handleEvent(ev);
+      }
+    },
+  };
+}
+
+function makeClosedTestEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
+  return {
+    id: "VRN-400",
+    code: "VRN-400",
+    number: 400,
+    title: "Closed task",
+    kind: "work",
+    level: "L2",
+    risk: "low",
+    riskReason: "",
+    origin: "internal",
+    isPending: false,
+    state: "evidence_complete",
+    closedStatus: "done",
+    closedReason: null,
+    verdict: "approve",
+    unread: false,
+    time: "2d",
+    author: "agent",
+    summary: "Done",
+    branch: "feat/vrn-400",
+    sha: "abc1234",
+    parentTaskId: null,
+    supersededBy: null,
+    lastActivityAt: "2026-12-20T10:00:00Z",
+    paths: ["web/src/a.ts"],
+    unblocks: [],
+    openspecChange: null,
+    openspecFiles: [],
+    parts: [{ key: "R1", text: "Part 1", state: "accepted", paths: ["web/src/a.ts"], requiredChecks: [] }],
+    runs: [],
+    inputChecks: [],
+    history: [{ id: 10, key: "R1", decision: "approve", at: "2d", reason: "", commitSha: "abc1234" }],
+    letters: [{
+      id: 1,
+      parent: null,
+      sender: "agent",
+      title: "Done",
+      body: "Completed",
+      createdAt: "2026-12-20T10:00:00Z",
+      timeLabel: "2d",
+      status: "resolved",
+    }],
+    timeline: [],
+    markdownBody: "Completed",
+    hasConversation: true,
+    hasDiff: true,
+    ...overrides,
+  };
+}
+
+describe("targeted SSE detail invalidation by task_key", () => {
+  it("invalidates only matching task detail queries when SSE carries task_key, including via 1-arg invalidateState", async () => {
+    const client = new QueryClient();
+    const source = createFakeSSE();
+    const key999 = getGetTaskDetailQueryKey("VRN-999");
+    let rev = 42;
+    const hits = { state: 0, d280: 0, a280: 0, d999: 0 };
+    const stops = [
+      watchQuery(client, getGetStateQueryKey(), async () => ({ data: { rev: (hits.state += 1, rev) } })),
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-280"), async () => ({ rev: (hits.d280 += 1, rev) })),
+      watchQuery(client, getGetTaskAttentionQueryKey("VRN-280"), async () => ({ rev: (hits.a280 += 1, rev) })),
+      watchQuery(client, key999, async () => ({ rev: (hits.d999 += 1, rev) })),
+    ];
+    // Mirrors useDeskSync (sse.ts), which forwards only minRev to invalidateDeskState.
+    const detach = attachDeskSSE(
+      source,
+      { invalidateState: (minRev) => { void invalidateDeskState(client, minRev); }, invalidateKnowledge: () => {} },
+      10,
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hits).toEqual({ state: 1, d280: 1, a280: 1, d999: 1 });
+      rev = 43;
+      source.emitUpdate({ kind: "progress", rev: 43, task_key: "vrn-280" });
+      await new Promise((r) => setTimeout(r, 35));
+      expect(hits).toEqual({ state: 2, d280: 2, a280: 2, d999: 1 });
+      expect(client.getQueryState(key999)?.isInvalidated).toBe(false);
+    } finally {
+      detach();
+      for (const stop of stops) stop();
+      client.clear();
+    }
+  });
+
+  it("coalesces multiple task_keys in one debounce window and widens on unscoped event or reconnect", async () => {
+    const client = new QueryClient();
+    const source = createFakeSSE();
+    let rev = 50;
+    const hits = { d280: 0, d281: 0, d999: 0 };
+    const stops = [
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-280"), async () => ({ rev: (hits.d280 += 1, rev) })),
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-281"), async () => ({ rev: (hits.d281 += 1, rev) })),
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-999"), async () => ({ rev: (hits.d999 += 1, rev) })),
+    ];
+    const detach = attachDeskSSE(
+      source,
+      { invalidateState: (minRev, opts) => { void invalidateDeskState(client, minRev, opts); }, invalidateKnowledge: () => {} },
+      15,
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hits).toEqual({ d280: 1, d281: 1, d999: 1 });
+      rev = 52;
+      source.emitUpdate({ kind: "progress", rev: 51, task_key: "VRN-280" });
+      source.emitUpdate({ kind: "mail", rev: 52, task: "VRN-281" });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(hits).toEqual({ d280: 2, d281: 2, d999: 1 });
+
+      rev = 54;
+      source.emitUpdate({ kind: "progress", rev: 53, task_key: "VRN-280" });
+      source.emitUpdate({ kind: "git", rev: 54 });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(hits).toEqual({ d280: 3, d281: 3, d999: 2 });
+
+      rev = 55;
+      source.onerror?.(new Event("error"));
+      source.onopen?.(new Event("open"));
+      await new Promise((r) => setTimeout(r, 25));
+      expect(hits).toEqual({ d280: 4, d281: 4, d999: 3 });
+    } finally {
+      detach();
+      for (const stop of stops) stop();
+      client.clear();
+    }
+  });
+
+  it("resolves UUID task targets via cached state and scopes letter/review detail queries", async () => {
+    const client = new QueryClient();
+    const uuid280 = "487a434e-ab93-4907-9f48-80f43b723a1f";
+    const uuid999 = "99999999-0000-4000-8000-000000000999";
+    client.setQueryData(getGetStateQueryKey(), {
+      data: { rev: 60, tasks: [{ id: uuid280, number: 280 }, { id: uuid999, number: 999 }] },
+    });
+    let rev = 60;
+    const hits = { d280: 0, d999: 0, r101: 0, r202: 0, l50: 0, l51: 0 };
+    const stops = [
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-280"), async () => ({ rev: (hits.d280 += 1, rev), task: { id: uuid280, number: 280 } })),
+      watchQuery(client, getGetTaskDetailQueryKey("VRN-999"), async () => ({ rev: (hits.d999 += 1, rev), task: { id: uuid999, number: 999 } })),
+      watchQuery(client, getGetReviewDetailQueryKey("101"), async () => ({ rev: (hits.r101 += 1, rev) })),
+      watchQuery(client, getGetReviewDetailQueryKey("202"), async () => ({ rev: (hits.r202 += 1, rev) })),
+      watchQuery(client, getGetLetterDetailQueryKey("50"), async () => ({ rev: (hits.l50 += 1, rev) })),
+      watchQuery(client, getGetLetterDetailQueryKey("51"), async () => ({ rev: (hits.l51 += 1, rev) })),
+    ];
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hits).toEqual({ d280: 1, d999: 1, r101: 1, r202: 1, l50: 1, l51: 1 });
+      rev = 61;
+      await invalidateDeskState(client, 61, { taskKeys: [uuid280], requestIds: ["101"] });
+      expect(hits).toEqual({ d280: 2, d999: 1, r101: 2, r202: 1, l50: 1, l51: 1 });
+      rev = 62;
+      await invalidateDeskState(client, 62, { taskKeys: ["VRN-280"], letterIds: ["50"] });
+      expect(hits).toEqual({ d280: 3, d999: 1, r101: 2, r202: 1, l50: 2, l51: 1 });
+    } finally {
+      for (const stop of stops) stop();
+      client.clear();
+    }
+  });
+});
+
+describe("reuseUnchangedEntities closed-task fast path", () => {
+  it("short-circuits unchanged closed entities without recursing into deep nested taskItem", () => {
+    let deepReads = 0;
+    const prevClosed = makeClosedTestEntity();
+    Object.defineProperty(prevClosed, "taskItem", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        deepReads += 1;
+        return { id: "t-400" };
+      },
+    });
+    const merged = reuseUnchangedEntities([prevClosed], [makeClosedTestEntity()]);
+    expect(merged[0]).toBe(prevClosed);
+    expect(deepReads).toBe(0);
+
+    // Reopening or mutating closed metadata must invalidate immediately.
+    expect(reuseUnchangedEntities(merged, [makeClosedTestEntity({ closedStatus: null, state: "in_progress" })])[0]).not.toBe(prevClosed);
+    expect(reuseUnchangedEntities(merged, [makeClosedTestEntity({ closedReason: "Superseded", supersededBy: "VRN-401" })])[0]).not.toBe(prevClosed);
+
+    // Pending evidence_complete entities still run deep comparison for nested changes.
+    const prevPending = makeClosedTestEntity({ closedStatus: null, isPending: true });
+    const nextPending = makeClosedTestEntity({
+      closedStatus: null,
+      isPending: true,
+      letters: [{ ...prevPending.letters[0], body: "Updated pending note" }],
+    });
+    const pendingMerged = reuseUnchangedEntities([prevPending], [nextPending]);
+    expect(pendingMerged[0]).not.toBe(prevPending);
+    expect(pendingMerged[0].letters[0].body).toBe("Updated pending note");
   });
 });

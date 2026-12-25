@@ -228,6 +228,90 @@ function deepDataEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
+const ARCHIVED_ENTITY_STATES = new Set([
+  "dismissed",
+  "cancelled",
+  "superseded",
+  "closed",
+  "done",
+  "completed",
+  "merged",
+  "evidence_complete",
+]);
+
+function isClosedOrArchivedEntity(entity: StreamEntity): boolean {
+  if (entity.isPending) return false;
+  if (entity.pendingMergeItems && entity.pendingMergeItems.length > 0) {
+    return false;
+  }
+  const closed = entity.closedStatus?.trim().toLowerCase() ?? "";
+  if (closed.length > 0) return true;
+  return ARCHIVED_ENTITY_STATES.has(entity.state.trim().toLowerCase());
+}
+
+function isSameClosedEntity(prev: StreamEntity, next: StreamEntity): boolean {
+  if (
+    prev.number !== next.number ||
+    prev.kind !== next.kind ||
+    prev.level !== next.level ||
+    prev.risk !== next.risk ||
+    prev.origin !== next.origin ||
+    prev.time !== next.time ||
+    prev.author !== next.author ||
+    prev.branch !== next.branch ||
+    prev.part !== next.part ||
+    prev.parentTaskId !== next.parentTaskId ||
+    prev.closedReason !== next.closedReason ||
+    prev.supersededBy !== next.supersededBy ||
+    prev.openspecChange !== next.openspecChange ||
+    prev.hasConversation !== next.hasConversation ||
+    prev.hasDiff !== next.hasDiff ||
+    prev.markdownBody !== next.markdownBody ||
+    prev.paths.length !== next.paths.length ||
+    prev.unblocks.length !== next.unblocks.length ||
+    prev.inputChecks.length !== next.inputChecks.length ||
+    prev.openspecFiles.length !== next.openspecFiles.length ||
+    prev.timeline.length !== next.timeline.length ||
+    prev.inboxItem?.id !== next.inboxItem?.id ||
+    prev.reviewItem?.id !== next.reviewItem?.id ||
+    prev.reviewItem?.rev !== next.reviewItem?.rev ||
+    prev.reviewItem?.state !== next.reviewItem?.state ||
+    prev.liveRef?.requestId !== next.liveRef?.requestId ||
+    prev.liveRef?.letterId !== next.liveRef?.letterId ||
+    prev.oobCommit?.id !== next.oobCommit?.id ||
+    prev.oobCommit?.status !== next.oobCommit?.status ||
+    prev.resultRisk?.tier !== next.resultRisk?.tier
+  ) {
+    return false;
+  }
+  const letterCount = prev.letters.length;
+  if (letterCount > 0) {
+    const prevLast = prev.letters[letterCount - 1];
+    const nextLast = next.letters[letterCount - 1];
+    if (
+      prevLast.id !== nextLast.id ||
+      prevLast.createdAt !== nextLast.createdAt ||
+      prevLast.status !== nextLast.status ||
+      prevLast.answer !== nextLast.answer
+    ) {
+      return false;
+    }
+  }
+  const historyCount = prev.history.length;
+  if (historyCount > 0) {
+    const prevFirst = prev.history[0];
+    const nextFirst = next.history[0];
+    if (
+      prevFirst.id !== nextFirst.id ||
+      prevFirst.decision !== nextFirst.decision ||
+      prevFirst.commitSha !== nextFirst.commitSha
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSameStreamEntity(prev: StreamEntity, next: StreamEntity): boolean {
   if (prev === next) return true;
   if (
@@ -249,6 +333,9 @@ function isSameStreamEntity(prev: StreamEntity, next: StreamEntity): boolean {
   ) {
     return false;
   }
+  if (isClosedOrArchivedEntity(prev) && isClosedOrArchivedEntity(next)) {
+    return isSameClosedEntity(prev, next);
+  }
   return deepDataEqual(prev, next);
 }
 
@@ -262,16 +349,24 @@ export function reuseUnchangedEntities(
 ): StreamEntity[] {
   if (prev === next) return prev;
   if (prev.length === 0) return next;
-  const prevByCode = new Map<string, StreamEntity>();
-  for (const item of prev) {
-    prevByCode.set(item.code, item);
-  }
+  let prevByCode: Map<string, StreamEntity> | null = null;
   let allSameInOrder = prev.length === next.length;
   let anyReused = false;
   const merged = new Array<StreamEntity>(next.length);
   for (let i = 0; i < next.length; i += 1) {
     const candidate = next[i];
-    const existing = prevByCode.get(candidate.code);
+    let existing: StreamEntity | undefined;
+    if (i < prev.length && prev[i].code === candidate.code) {
+      existing = prev[i];
+    } else {
+      if (prevByCode === null) {
+        prevByCode = new Map<string, StreamEntity>();
+        for (const item of prev) {
+          prevByCode.set(item.code, item);
+        }
+      }
+      existing = prevByCode.get(candidate.code);
+    }
     if (existing && isSameStreamEntity(existing, candidate)) {
       merged[i] = existing;
       anyReused = true;
