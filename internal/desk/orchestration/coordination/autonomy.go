@@ -466,7 +466,7 @@ func (e *Autonomy) executePendingAutoMergeLocked(ctx context.Context, id int64, 
 		return AutonomyAuditEntry{}, deskkit.Problem("Репозиторий не подключён")
 	}
 	preMergeSHA, _ := repo.Head(ctx, repo.Branch)
-	mergeRes, err := e.app.MergeFromMail(ctx, MergeRequest{Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target, SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead, UpdateCheckout: plan.UpdateCheckout, Confirm: true})
+	mergeRes, err := e.app.MergeFromMail(ctx, MergeRequest{Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target, SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead, UpdateCheckout: plan.UpdateCheckout, Confirm: true, CleanupWorktree: true})
 	if err != nil {
 		e.untrackPendingVeto(id)
 		log.Printf("autonomy A4 auto-merge %d failed: %v", id, err)

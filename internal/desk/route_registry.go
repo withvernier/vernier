@@ -17,6 +17,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/routes"
 	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/worktree"
 )
 
 type FeatureAPIMount = routes.FeatureAPIMount[*App]
@@ -145,9 +146,9 @@ func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
 }
 func NormalizePublicURL(raw string) (string, string, error) { return auth.NormalizePublicURL(raw) }
 func ParseCSVList(raw string) []string                      { return auth.ParseCSVList(raw) }
-func ConfigureServer(a *App, cfg ServerConfig)    { credentials(a).SetServerConfig(cfg) }
-func ConfigureOAuth(a *App, cfg auth.OAuthConfig) { credentials(a).SetOAuthConfig(cfg) }
-func AgentToken(a *App) string                    { return credentials(a).AgentToken() }
+func ConfigureServer(a *App, cfg ServerConfig)              { credentials(a).SetServerConfig(cfg) }
+func ConfigureOAuth(a *App, cfg auth.OAuthConfig)           { credentials(a).SetOAuthConfig(cfg) }
+func AgentToken(a *App) string                              { return credentials(a).AgentToken() }
 
 const operatorSessionCookieName = auth.OperatorSessionCookieName
 
@@ -213,7 +214,9 @@ func RunWorktreeGC(ctx context.Context, a *App, olderThan time.Duration) (gitche
 	return gitcheck.PruneStaleWorktrees(ctx, repo.Path, gitcheck.StaleWorktreeGCOptions{
 		TargetBranch:        targetBranch,
 		OlderThan:           olderThan,
+		MergedOlderThan:     worktree.DefaultMergedWorktreeMaxAge,
 		ProtectedRoots:      protected,
+		ForceDirtyMerged:    true,
 		PruneMergedBranches: true,
 	})
 }

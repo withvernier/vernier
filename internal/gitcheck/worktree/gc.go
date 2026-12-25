@@ -16,11 +16,15 @@ import (
 // DefaultStaleWorktreeMaxAge is the minimum age before abandoned managed worktrees become GC candidates.
 const DefaultStaleWorktreeMaxAge = 24 * time.Hour
 
+// DefaultMergedWorktreeMaxAge is the minimal retention window before merged managed worktrees become GC candidates.
+const DefaultMergedWorktreeMaxAge = 15 * time.Minute
+
 // StaleWorktreeGCOptions configures server-side background garbage collection
 // of stale coord-*/runner-* worktrees and merged coord/*/runner/* branches.
 type StaleWorktreeGCOptions struct {
 	TargetBranch        string
 	OlderThan           time.Duration
+	MergedOlderThan     time.Duration
 	Now                 time.Time
 	ProtectedRoots      map[string]bool
 	ForceDirtyMerged    bool
@@ -57,6 +61,10 @@ func PruneStaleWorktrees(ctx context.Context, repoRoot string, opts StaleWorktre
 	if olderThan <= 0 {
 		olderThan = DefaultStaleWorktreeMaxAge
 	}
+	mergedOlderThan := olderThan
+	if opts.MergedOlderThan > 0 && opts.MergedOlderThan < mergedOlderThan {
+		mergedOlderThan = opts.MergedOlderThan
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -85,7 +93,7 @@ func PruneStaleWorktrees(ctx context.Context, repoRoot string, opts StaleWorktre
 		if wt.Main || wt.Bare || wt.Branch == targetBranch {
 			continue
 		}
-		candidate, eligible, needsForce := evaluateGCWorktree(ctx, r, wt, targetHead, cwdCanon, olderThan, now, protected, opts.ForceDirtyMerged)
+		candidate, eligible, needsForce := evaluateGCWorktree(ctx, r, wt, targetHead, cwdCanon, mergedOlderThan, now, protected, opts.ForceDirtyMerged)
 		if !eligible {
 			report.SkippedWorktrees = append(report.SkippedWorktrees, candidate)
 			continue
@@ -108,7 +116,7 @@ func PruneStaleWorktrees(ctx context.Context, repoRoot string, opts StaleWorktre
 	}
 
 	if opts.PruneMergedBranches {
-		pruneMergedEphemeralBranches(ctx, r, targetBranch, targetHead, olderThan, now, opts.DryRun, prunedBranches, &report)
+		pruneMergedEphemeralBranches(ctx, r, targetBranch, targetHead, mergedOlderThan, now, opts.DryRun, prunedBranches, &report)
 	}
 	return report, nil
 }
@@ -128,7 +136,15 @@ func resolveGCTargetBranch(ctx context.Context, repoRoot, explicit string) (stri
 	return branch, nil
 }
 
+func isPoolWorktree(wt WorktreeEntry) bool {
+	base := filepath.Base(filepath.Clean(wt.Path))
+	return strings.HasPrefix(base, "coord-pool-")
+}
+
 func isManagedEphemeralWorktree(wt WorktreeEntry) bool {
+	if isPoolWorktree(wt) {
+		return false
+	}
 	base := filepath.Base(filepath.Clean(wt.Path))
 	if !strings.HasPrefix(base, "coord-") && !strings.HasPrefix(base, "runner-") {
 		return false
@@ -137,6 +153,9 @@ func isManagedEphemeralWorktree(wt WorktreeEntry) bool {
 }
 
 func isManagedEphemeralBranch(branch string) bool {
+	if strings.HasPrefix(branch, "coord/pool-") || strings.HasPrefix(branch, "coord/pool/") {
+		return false
+	}
 	return strings.HasPrefix(branch, "coord/") || strings.HasPrefix(branch, "runner/")
 }
 
@@ -151,6 +170,10 @@ func evaluateGCWorktree(
 	forceDirtyMerged bool,
 ) (WorktreeEntry, bool, bool) {
 	wt.MergeStatus = "unknown"
+	if isPoolWorktree(wt) {
+		wt.Reason = "pool_slot"
+		return wt, false, false
+	}
 	if !isManagedEphemeralWorktree(wt) {
 		wt.Reason = "unmanaged"
 		return wt, false, false

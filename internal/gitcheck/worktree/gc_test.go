@@ -210,3 +210,73 @@ func TestPruneStaleWorktreesRespectsOlderThanAge(t *testing.T) {
 		t.Fatalf("expected too_recent skip reason, got %+v", report.SkippedWorktrees)
 	}
 }
+
+func TestPruneStaleWorktreesMergedOlderThanAndProtectsPoolSlots(t *testing.T) {
+	repo := initGCTestRepo(t)
+	wtRoot := filepath.Join(repo, ".worktrees")
+	if err := os.MkdirAll(wtRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mergedWT := filepath.Join(wtRoot, "coord-merged-1")
+	poolDetachedWT := filepath.Join(wtRoot, "coord-pool-0")
+	poolBranchWT := filepath.Join(wtRoot, "coord-pool-1")
+	runGitGC(t, repo, "worktree", "add", "-b", "coord/merged-1", mergedWT, "main")
+	runGitGC(t, repo, "worktree", "add", "--detach", poolDetachedWT, "main")
+	runGitGC(t, repo, "worktree", "add", "-b", "coord/pool-1", poolBranchWT, "main")
+
+	// Before DefaultMergedWorktreeMaxAge elapses, merged worktree is kept as too_recent.
+	tooEarly, err := PruneStaleWorktrees(t.Context(), repo, StaleWorktreeGCOptions{
+		TargetBranch:        "main",
+		OlderThan:           DefaultStaleWorktreeMaxAge,
+		MergedOlderThan:     DefaultMergedWorktreeMaxAge,
+		Now:                 time.Now().Add(DefaultMergedWorktreeMaxAge / 2),
+		ForceDirtyMerged:    true,
+		PruneMergedBranches: true,
+	})
+	if err != nil {
+		t.Fatalf("PruneStaleWorktrees tooEarly failed: %v", err)
+	}
+	if len(tooEarly.PrunedWorktrees) != 0 {
+		t.Fatalf("merged worktree younger than MergedOlderThan must not be pruned: %+v", tooEarly.PrunedWorktrees)
+	}
+
+	// After DefaultMergedWorktreeMaxAge (still well below 24h OlderThan), merged worktree is pruned
+	// while coord-pool-* slots remain protected.
+	report, err := PruneStaleWorktrees(t.Context(), repo, StaleWorktreeGCOptions{
+		TargetBranch:        "main",
+		OlderThan:           DefaultStaleWorktreeMaxAge,
+		MergedOlderThan:     DefaultMergedWorktreeMaxAge,
+		Now:                 time.Now().Add(DefaultMergedWorktreeMaxAge + 5*time.Minute),
+		ForceDirtyMerged:    true,
+		PruneMergedBranches: true,
+	})
+	if err != nil {
+		t.Fatalf("PruneStaleWorktrees with MergedOlderThan failed: %v", err)
+	}
+	if len(report.Errors) != 0 {
+		t.Fatalf("unexpected GC errors: %+v", report.Errors)
+	}
+	if len(report.PrunedWorktrees) != 1 || report.PrunedWorktrees[0].Path != mergedWT {
+		t.Fatalf("expected only %s pruned, got %+v", mergedWT, report.PrunedWorktrees)
+	}
+	if !slices.Contains(report.PrunedBranches, "coord/merged-1") {
+		t.Fatalf("expected coord/merged-1 branch pruned, got %+v", report.PrunedBranches)
+	}
+	if slices.Contains(report.PrunedBranches, "coord/pool-1") {
+		t.Fatalf("pool branch must not be pruned: %+v", report.PrunedBranches)
+	}
+	for _, poolWT := range []string{poolDetachedWT, poolBranchWT} {
+		if _, err := os.Stat(poolWT); err != nil {
+			t.Fatalf("pool slot %s must remain intact: %v", poolWT, err)
+		}
+	}
+	poolSkipped := 0
+	for _, s := range report.SkippedWorktrees {
+		if s.Reason == "pool_slot" {
+			poolSkipped++
+		}
+	}
+	if poolSkipped != 2 {
+		t.Fatalf("expected 2 pool_slot skipped worktrees, got %+v", report.SkippedWorktrees)
+	}
+}

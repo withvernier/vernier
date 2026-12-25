@@ -81,14 +81,18 @@ func CleanupMergedWorktreesWithProtected(
 		if CanonicalCleanupPath(pin.Path) == CanonicalCleanupPath(repoPath) || isCleanupPathProtected(pin.Path, normPaths) {
 			return "", "", fmt.Sprintf("worktree %s защищён от удаления", pin.Path)
 		}
-		statusOut, statusErr := RunCleanupGit(ctx, pin.Path, "status", "--porcelain", "--ignored", "--untracked-files=normal", "--ignore-submodules=none")
-		if statusErr != nil || statusOut != "" {
+		statusOut, statusErr := RunCleanupGit(ctx, pin.Path, "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=none")
+		clean, hasAllowedIgnored := cleanupStatusAllowsRemoval(statusOut)
+		if statusErr != nil || !clean {
 			return "", "", fmt.Sprintf("worktree %s содержит локальные файлы или его чистота не подтверждена", pin.Path)
 		}
 		if head, err := repo.WorktreeHead(ctx, pin.Path, sourceBranch); err != nil || head != pin.Head {
 			return "", "", fmt.Sprintf("ветка или каталог %s изменились перед очисткой", sourceBranch)
 		}
 		rmOut, rmErr := RunCleanupGit(ctx, repoPath, "worktree", "remove", "--", pin.Path)
+		if rmErr != nil && hasAllowedIgnored {
+			rmOut, rmErr = RunCleanupGit(ctx, repoPath, "worktree", "remove", "--force", "--", pin.Path)
+		}
 		if rmErr != nil {
 			return "", "", fmt.Sprintf("не удалось удалить worktree %s: %s", pin.Path, formatCleanupErr(rmOut, rmErr))
 		}
@@ -103,6 +107,27 @@ func CleanupMergedWorktreesWithProtected(
 	}
 
 	return cleanedWorktree, sourceBranch, ""
+}
+
+func cleanupStatusAllowsRemoval(statusOut string) (allowed bool, hasAllowedIgnored bool) {
+	for entry := range strings.SplitSeq(statusOut, "\x00") {
+		if entry == "" {
+			continue
+		}
+		if !isAllowedIgnoredCleanupEntry(entry) {
+			return false, false
+		}
+		hasAllowedIgnored = true
+	}
+	return true, hasAllowedIgnored
+}
+
+func isAllowedIgnoredCleanupEntry(entry string) bool {
+	if !strings.HasPrefix(entry, "!! ") {
+		return false
+	}
+	rel := strings.TrimPrefix(entry, "!! ")
+	return rel == "web/node_modules" || rel == "web/node_modules/" || strings.HasPrefix(rel, "web/node_modules/")
 }
 
 func normalizeCleanupBranch(raw string) string {
