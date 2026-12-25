@@ -1,13 +1,5 @@
 import type { ParsedPlanRow } from "./plan-rows";
 
-/**
- * Top-level backtick fence regex reference matching Go's `planDraftFence` in
- * `internal/desk/transaction/work.go`. Scanning uses `scanTopLevelPlanFences`
- * for LF/CRLF-only line boundaries (Go RE2 parity) and outer fence skipping.
- */
-export const PLAN_DRAFT_FENCE_SOURCE =
-  "^[ \\t]*```vrn-plan[ \\t]*\\r?\\n([\\s\\S]*?)^[ \\t]*```[ \\t]*\\r?$";
-
 export const EMPTY_PLAN_DRAFT_ERROR = "Блок vrn-plan пуст";
 export const INVALID_PLAN_DRAFT_ERROR =
   "Некорректный JSON черновика плана в блоке vrn-plan";
@@ -355,22 +347,6 @@ export function decodeJsonCriteriaItem(
   };
   if (acc.depends !== undefined) row.Depends = acc.depends;
   return { ok: true, row };
-}
-
-/** Decodes an already-parsed JS value as Go's `desk.Criteria` struct. */
-export function decodeCriteriaItem(
-  item: unknown,
-  options?: CriteriaDecodeOptions,
-): { ok: true; row: ParsedPlanRow } | { ok: false } {
-  let serialized: string | undefined;
-  try {
-    serialized = JSON.stringify(item);
-  } catch {
-    return { ok: false };
-  }
-  if (serialized === undefined) return { ok: false };
-  const ast = parseJsonAst(serialized);
-  return ast ? decodeJsonCriteriaItem(ast, options) : { ok: false };
 }
 
 /** Decodes either `[Criteria...]` or `{ rows: [Criteria...] }` from a parsed JSON AST. */

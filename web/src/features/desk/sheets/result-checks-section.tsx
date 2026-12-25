@@ -279,7 +279,7 @@ function DiagnosticArtifactRow({ artifact }: { artifact: ReviewArtifact }) {
   );
 }
 
-export function A4MergeCheckRow({ logs }: { logs: readonly ReviewArtifact[] }) {
+function A4MergeCheckRow({ logs }: { logs: readonly ReviewArtifact[] }) {
   const tr = useT();
   const [open, setOpen] = React.useState(false);
   if (logs.length === 0) return null;

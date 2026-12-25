@@ -68,7 +68,7 @@ export const INVARIANTS_LABELS: Record<Locale, InvariantsCopy> = {
   },
 };
 
-export function useInvariantsCopy(): InvariantsCopy {
+function useInvariantsCopy(): InvariantsCopy {
   const [locale] = useLocale();
   return INVARIANTS_LABELS[locale] ?? INVARIANTS_LABELS.en;
 }

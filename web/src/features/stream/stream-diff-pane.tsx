@@ -105,7 +105,7 @@ function buildDiffScenarios(
   return [];
 }
 
-export function useEntityDiffQueries(
+function useEntityDiffQueries(
   entity: StreamEntity,
   activeTarget: EntityDiffTarget | null,
   selectedTargetId: string | null,

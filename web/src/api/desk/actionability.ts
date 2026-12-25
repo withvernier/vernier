@@ -119,16 +119,6 @@ export function getActionabilityCommand(
   };
 }
 
-export function matchesActionabilityCommand(
-  current: ActionabilityPage,
-  expected: BoundActionabilityCommand,
-): boolean {
-  const task = current.items.find(({ task_id }) => task_id === expected.taskId);
-  return (
-    !!task && isEqual(getActionabilityCommand(task, current.rev), expected)
-  );
-}
-
 export interface ActionabilityQuery {
   group?: ActionabilityGroup;
   include_closed?: boolean;
