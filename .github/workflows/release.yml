@@ -112,11 +112,12 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
 
-      - name: Test macOS Swift shell, extensions, sync, and app destination
+      - name: Test macOS Swift shell, extensions, sync, install, and app destination
         run: |
           bash macos/scripts/run-tests.sh
           bash macos/scripts/test-extensions.sh
           bash macos/scripts/test-sync-extensions.sh
+          bash macos/scripts/test-install-app.sh
           python3 scripts/test-release-config.py app
 
       - name: Select macOS signing profile and load credentials

@@ -5,7 +5,6 @@
 .vrn-agent/
 bin/
 dist/
-_site/
 macos/
 e2e/
 output/

@@ -1,4 +1,2 @@
 *.pdf binary
-internal/desk/ui/app.js -diff
-internal/desk/ui/style.css -diff
 web/src/api/generated/** whitespace=-blank-at-eol,-blank-at-eof
