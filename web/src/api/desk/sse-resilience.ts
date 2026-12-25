@@ -62,6 +62,8 @@ export function shouldInvalidateClaimsForSSEKind(kind: string | undefined): bool
   return true;
 }
 
+const DESK_ACTIONABILITY_QUERY_KEY_RE = /(?:^|\/)api\/actionability(?:$|[/?#])/;
+
 export function isDeskDetailQueryKey(queryKey: readonly unknown[]): boolean {
   const first = queryKey[0];
   return (
@@ -70,6 +72,11 @@ export function isDeskDetailQueryKey(queryKey: readonly unknown[]): boolean {
       first.startsWith("/api/letters/") ||
       first.startsWith("/api/reviews/"))
   );
+}
+
+export function isDeskActionabilityQueryKey(queryKey: readonly unknown[]): boolean {
+  const first = queryKey[0];
+  return typeof first === "string" && DESK_ACTIONABILITY_QUERY_KEY_RE.test(first);
 }
 
 export function fallbackPollMs(raw: string | null): number {

@@ -27,7 +27,7 @@ function submit(before: StateSnapshot, after: StateSnapshot, overrides = {}) {
   const calls: Command[] = [];
   let reads = 0;
   globalThis.fetch = (async (url, opts) => {
-    expect(String(url)).toBe("/api/state");
+    expect(String(url)).toBe("/api/state?mode=summary&closed_limit=40&include_sources=false");
     expect(opts?.cache).toBe("no-store");
     reads++;
     return Response.json(after);

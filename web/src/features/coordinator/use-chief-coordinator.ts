@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { DeskApiError } from "@/api/mutator";
+import { invalidateDeskState } from "@/api/desk/sse";
 import {
   getGetCoordinatorCardsQueryKey, getGetCoordinatorChiefStatusQueryKey,
   getGetCoordinatorIntakeQueryKey, getGetCoordinatorStatusQueryKey, getGetStateQueryKey,
@@ -250,6 +251,7 @@ function useChiefCardAndIntakeActions(
           return next;
         });
         invalidateChiefQueries(queryClient);
+        if (req.decision === "accept") void invalidateDeskState(queryClient);
         toast.success(req.decision === "accept" ? res.execution_note || "Карточка принята" : "Карточка отклонена");
         return res;
       } catch (err) {
@@ -257,6 +259,7 @@ function useChiefCardAndIntakeActions(
           const msg = err instanceof Error ? err.message : "Состояние проекта изменилось (409). Пересоберите карточку.";
           setExpiredCardIds((prev) => ({ ...prev, [id]: msg }));
           invalidateChiefQueries(queryClient);
+          void invalidateDeskState(queryClient);
           toast.warning("Карточка устарела (409) — пересоберите план Шефа");
           return null;
         }

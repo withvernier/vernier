@@ -101,9 +101,12 @@ type ActionContext = DeskMutationOptions & {
   postActionMutation: ReturnType<typeof usePostAction>;
 };
 
-function useQuestionAnswer({ liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
-  return React.useCallback(async (item: DeskInboxItem, answer: string) => {
-    if (!liveReady || !item.liveRef?.letterId) {
+function useQuestionAnswer({ mode, liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
+  const answeringRef = React.useRef(false);
+  const [isAnswering, setIsAnswering] = React.useState(false);
+
+  const answerQuestion = React.useCallback(async (item: DeskInboxItem, answer: string): Promise<boolean> => {
+    if (mode === "demo") {
       setDemoItems((prev) =>
         prev.map((x) => x.id === item.id ? {
           ...x, status: "approved", unread: false,
@@ -111,19 +114,34 @@ function useQuestionAnswer({ liveReady, rev, postActionMutation, invalidateAll, 
         } : x),
       );
       toast.success(`Ответ выбран: ${answer}`);
-      return;
+      return true;
     }
+    if (!liveReady || !Number.isSafeInteger(rev) || rev <= 0) {
+      invalidateAll();
+      toast.warning("Дождитесь загрузки актуальной версии карточки.");
+      return false;
+    }
+    if (!item.liveRef?.letterId || answeringRef.current) return false;
+    answeringRef.current = true;
+    setIsAnswering(true);
     try {
       const res = await postActionMutation.mutateAsync({
         data: makeCommand({ Action: "answer", ID: item.liveRef.letterId, Answer: answer, Rev: rev }),
       });
-      invalidateState(responseRev(res));
+      await invalidateState(responseRev(res));
       toast.success(`Ответ A1 записан: ${answer}`);
+      return true;
     } catch (err) {
       reportActionError(err, invalidateAll, "Состояние вопроса обновилось",
         "Карточка синхронизирована с сервером — повторите ответ при необходимости.", "Ошибка ответа A1");
+      return false;
+    } finally {
+      answeringRef.current = false;
+      setIsAnswering(false);
     }
-  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+  }, [mode, liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
+
+  return { answerQuestion, isAnswering };
 }
 
 export function resolveReplyTaskId(
@@ -528,7 +546,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
   );
 
   const context = { ...options, invalidateState, postActionMutation };
-  const answerQuestion = useQuestionAnswer(context);
+  const { answerQuestion, isAnswering } = useQuestionAnswer(context);
   const { sendReply, sendTaskReply } = useThreadReplies(context);
   const { createTask, closeTask } = useTaskLifecycle(context);
   const retrospectiveTask = useRetrospectiveTask(context);
@@ -545,7 +563,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const createNote = useCreateNote(context);
 
   return {
-    isMutating: isDeciding || postActionMutation.isPending,
+    isMutating: isDeciding || isAnswering || postActionMutation.isPending,
     mergingTaskKeys,
     isTaskMerging,
     mergeErrorsByCode,

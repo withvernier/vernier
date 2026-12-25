@@ -5,10 +5,15 @@ import {
   type ActionabilityPage,
   fetchActionability,
   isActionabilityUnavailable,
-  subscribeActionabilityUpdates,
   type TaskActionability,
 } from "@/api/desk/actionability";
-import { resolveDeskUrl } from "@/api/desk/auth-session";
+import { resolveDeskUrl, useAuthRequired } from "@/api/desk/auth-session";
+import { useOnlineAndVisibility } from "@/api/desk/sse-resilience";
+import {
+  acquireStandaloneDeskSSE,
+  getLiveFallbackPollMs,
+  useDeskSSEConnected,
+} from "@/api/desk/sse-state-sync";
 import type { StreamEntity } from "@/lib/stream-items";
 
 const STREAM_ACTIONABILITY_PAGE_SIZE = 200;
@@ -104,6 +109,14 @@ export function useStreamActionability({
   includeClosed = true,
 }: StreamActionabilityOptions): StreamActionabilityState {
   const queryClient = useQueryClient();
+  const { authRequired } = useAuthRequired();
+  const sseConnected = useDeskSSEConnected();
+  const { online, visible } = useOnlineAndVisibility(isLive && !authRequired);
+  const fallbackPollInterval = getLiveFallbackPollMs(
+    isLive ? "live" : "demo",
+    sseConnected,
+    { online, visible, authRequired },
+  );
   const deskUrl = resolveDeskUrl(ACTIONABILITY_PATH);
   const queryKey = React.useMemo(
     () => [deskUrl, "stream", { includeClosed }] as const,
@@ -114,25 +127,16 @@ export function useStreamActionability({
     queryKey,
     queryFn: ({ signal }) =>
       fetchStreamActionabilitySnapshot(includeClosed, signal),
-    enabled: isLive,
+    enabled: isLive && !authRequired,
     retry: false,
     refetchOnWindowFocus: false,
+    refetchInterval: fallbackPollInterval,
   });
 
   React.useEffect(() => {
-    if (!isLive) return;
-    return subscribeActionabilityUpdates((minRev) => {
-      const cached = queryClient.getQueryData<ActionabilityPage>(queryKey);
-      if (minRev !== undefined && cached && cached.rev >= minRev) {
-        return;
-      }
-      void queryClient.invalidateQueries({
-        queryKey,
-        exact: true,
-        refetchType: "active",
-      });
-    });
-  }, [isLive, queryClient, queryKey]);
+    if (!isLive || authRequired || !online) return;
+    return acquireStandaloneDeskSSE(queryClient);
+  }, [isLive, authRequired, online, queryClient]);
 
   const byKey = React.useMemo(
     () =>

@@ -5,7 +5,14 @@ import {
   getGetStateQueryKey,
   getGetTaskDetailQueryKey,
 } from "@/api/generated/desk";
-import { invalidateDeskState } from "./sse-state-sync";
+import { getSharedDeskEventSubscriberCount, type DeskEventSourceLike } from "./sse-hub";
+import { isDeskActionabilityQueryKey } from "./sse-resilience";
+import {
+  acquireStandaloneDeskSSE,
+  attachDeskSSE,
+  invalidateDeskState,
+  isDeskSSEConnected,
+} from "./sse-state-sync";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -206,5 +213,100 @@ describe("invalidateDeskState in-flight rev catch-up", () => {
       stopDay();
       client.clear();
     }
+  });
+
+  it("refetches /api/actionability after an in-flight GET resolves with an older rev and skips stale rev", async () => {
+    const client = new QueryClient();
+    const actionabilityKey = ["/p/example/api/actionability", "stream", { includeClosed: true }] as const;
+    const first = deferred<{ rev: number; items: unknown[] }>();
+    let attempts = 0;
+    let aborted = 0;
+
+    const stop = new QueryObserver(client, {
+      queryKey: actionabilityKey,
+      staleTime: 10_000,
+      retry: false,
+      queryFn: async ({ signal }) => {
+        attempts += 1;
+        signal.addEventListener("abort", () => {
+          aborted += 1;
+        });
+        if (attempts === 1) return first.promise;
+        return { rev: 52, items: [] };
+      },
+    }).subscribe(() => {});
+
+    try {
+      expect(attempts).toBe(1);
+      const pending = invalidateDeskState(client, 52);
+      expect(aborted).toBe(0);
+
+      first.resolve({ rev: 51, items: [] });
+      await pending;
+
+      expect(aborted).toBe(0);
+      expect(attempts).toBe(2);
+      expect(client.getQueryData(actionabilityKey)).toEqual({ rev: 52, items: [] });
+
+      // Stale rev must not trigger another refetch.
+      await invalidateDeskState(client, 52);
+      expect(attempts).toBe(2);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it("matches actionability query keys across plain, project-scoped, and absolute URLs", () => {
+    expect(isDeskActionabilityQueryKey(["/api/actionability", "stream"])).toBe(true);
+    expect(isDeskActionabilityQueryKey(["/p/demo/api/actionability", "stream"])).toBe(true);
+    expect(isDeskActionabilityQueryKey(["https://desk.example/p/demo/api/actionability"])).toBe(true);
+    expect(isDeskActionabilityQueryKey(["/api/actionability?include_closed=true"])).toBe(true);
+    expect(isDeskActionabilityQueryKey(["/api/actionability-extra"])).toBe(false);
+    expect(isDeskActionabilityQueryKey(["/api/state"])).toBe(false);
+    expect(isDeskActionabilityQueryKey([123])).toBe(false);
+  });
+
+  it("tracks desk SSE connectivity and yields standalone SSE while primary desk SSE is attached", () => {
+    const client = new QueryClient();
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const source: DeskEventSourceLike = {
+      readyState: 1,
+      onopen: null,
+      onerror: null,
+      onmessage: null,
+      addEventListener(type, listener) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener(type, listener) {
+        listeners.get(type)?.delete(listener);
+      },
+      close() {},
+    };
+
+    const releaseStandalone = acquireStandaloneDeskSSE(client);
+    expect(getSharedDeskEventSubscriberCount()).toBe(1);
+    expect(isDeskSSEConnected()).toBe(false);
+
+    const detachPrimary = attachDeskSSE(source, {
+      invalidateState: () => {},
+      invalidateKnowledge: () => {},
+    });
+    // Standalone fallback must detach immediately once primary desk SSE attaches.
+    expect(getSharedDeskEventSubscriberCount()).toBe(0);
+
+    source.onopen?.(new Event("open"));
+    expect(isDeskSSEConnected()).toBe(true);
+
+    source.onerror?.(new Event("error"));
+    expect(isDeskSSEConnected()).toBe(false);
+
+    detachPrimary();
+    releaseStandalone();
+    expect(getSharedDeskEventSubscriberCount()).toBe(0);
+    expect(isDeskSSEConnected()).toBe(false);
+    client.clear();
   });
 });

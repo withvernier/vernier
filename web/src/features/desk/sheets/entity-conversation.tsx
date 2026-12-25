@@ -1,8 +1,10 @@
+import * as React from "react";
 import {
   Check,
   ChevronRight,
   Layers,
   ListTree,
+  Loader2,
   MessageSquareQuote,
   RotateCcw,
   Sparkles,
@@ -418,45 +420,77 @@ function ConversationOptions({
   onAnswerQuestion,
 }: Pick<ConversationProps, "entity" | "isMutating" | "onAnswerQuestion">) {
   const t = useT();
+  const [pendingOption, setPendingOption] = React.useState<string | null>(null);
+  const submittingRef = React.useRef(false);
+  const letterId = entity.liveRef?.letterId;
+  const answered = Boolean(entity.liveRef?.answer);
+
+  React.useEffect(() => {
+    submittingRef.current = false;
+    setPendingOption(null);
+  }, [letterId, answered]);
+
+  const handleSelectOption = (opt: string) => {
+    if (submittingRef.current || isMutating || answered || !entity.inboxItem) return;
+    submittingRef.current = true;
+    setPendingOption(opt);
+    const result: unknown = onAnswerQuestion(entity.inboxItem, opt);
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(result).finally(() => {
+        submittingRef.current = false;
+        setPendingOption(null);
+      });
+    } else {
+      submittingRef.current = false;
+      setPendingOption(null);
+    }
+  };
+
+  if (!entity.liveRef?.options?.length || !entity.inboxItem) return null;
+  const isDisabled = isMutating || pendingOption !== null || answered;
+
   return (
-    <>
-      {entity.liveRef?.options &&
-        entity.liveRef.options.length > 0 &&
-        entity.inboxItem && (
-          <div data-slot="question-options" className="space-y-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg">
-              {t("sheet.chooseOptionL1")}
-            </span>
-            <div className="grid gap-2">
-              {entity.liveRef.options.map((opt, idx) => {
-                const chosen = entity.liveRef?.answer === opt;
-                return (
-                  <button
-                    key={opt}
-                    type="button"
-                    disabled={isMutating || Boolean(entity.liveRef?.answer)}
-                    onClick={() => onAnswerQuestion(entity.inboxItem!, opt)}
-                    className={cn(
-                      "flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-[13px] transition-all cursor-pointer",
-                      chosen
-                        ? "border-success-border bg-success-bg text-success-fg font-medium"
-                        : "border-border bg-surface-subtle/40 text-foreground hover:border-l1-border hover:bg-l1-bg/50",
-                    )}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <span className="inline-flex size-5 items-center justify-center rounded-md border border-border bg-surface font-mono text-[11px] text-muted-foreground">
-                        {String.fromCharCode(65 + idx)}
-                      </span>
-                      <span>{opt}</span>
-                    </span>
-                    {chosen && <Check className="size-4 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-    </>
+    <div data-slot="question-options" className="space-y-2">
+      <span className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg">
+        {t("sheet.chooseOptionL1")}
+      </span>
+      <div className="grid gap-2">
+        {entity.liveRef.options.map((opt, idx) => {
+          const chosen = entity.liveRef?.answer === opt;
+          const isSelectedPending = pendingOption === opt;
+          return (
+            <button
+              key={opt}
+              type="button"
+              disabled={isDisabled}
+              aria-busy={isSelectedPending || undefined}
+              onClick={() => handleSelectOption(opt)}
+              className={cn(
+                "flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-[13px] transition-all",
+                isDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                chosen
+                  ? "border-success-border bg-success-bg text-success-fg font-medium opacity-100"
+                  : isSelectedPending
+                    ? "border-l1-border bg-l1-bg/50 text-foreground font-medium opacity-100"
+                    : "border-border bg-surface-subtle/40 text-foreground enabled:hover:border-l1-border enabled:hover:bg-l1-bg/50",
+              )}
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="inline-flex size-5 items-center justify-center rounded-md border border-border bg-surface font-mono text-[11px] text-muted-foreground">
+                  {String.fromCharCode(65 + idx)}
+                </span>
+                <span>{opt}</span>
+              </span>
+              {isSelectedPending ? (
+                <Loader2 className="size-4 shrink-0 animate-spin text-l1-fg" />
+              ) : chosen ? (
+                <Check className="size-4 shrink-0" />
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

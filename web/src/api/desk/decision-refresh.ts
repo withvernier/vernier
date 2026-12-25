@@ -5,6 +5,7 @@ import {
   executeDecideItemsBatchWithOutcome,
   isConflictError,
 } from "./commands";
+import { DEFAULT_DESK_STATE_PARAMS } from "./detail";
 import type { DeskInboxItem, RawDeskData } from "./types";
 
 type Decision = Parameters<typeof executeDecideItemsBatchWithOutcome>[0];
@@ -73,8 +74,8 @@ export async function executeDeskDecisionWithOutcome(
     if (!original || (snapshot.data as RawDeskData).rev !== input.initialRev) throw error;
 
     // An in-flight query may predate the rejected POST. Read a fresh snapshot
-    // without changing the revision on the stale cache entry.
-    const fresh = await getState(undefined, { cache: "no-store" }).catch(() => undefined);
+    // with the same summary params without changing the revision on the stale cache entry.
+    const fresh = await getState(DEFAULT_DESK_STATE_PARAMS, { cache: "no-store" }).catch(() => undefined);
     const rev = (fresh?.data as RawDeskData | undefined)?.rev;
     if (!fresh || !rev || !Number.isSafeInteger(rev) || rev <= input.initialRev ||
         decisionContext(fresh, item) !== original) throw error;

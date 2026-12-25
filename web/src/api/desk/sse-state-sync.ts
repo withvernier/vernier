@@ -1,14 +1,20 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import * as React from "react";
 import {
   getGetDaySummaryQueryKey,
   getGetStateQueryKey,
 } from "@/api/generated/desk";
 import { parseDeskSSEEvent } from "@/lib/runtime-schemas";
 import { isAuthRequired } from "./auth-session";
-import { bindEventSourceHandlers, type DeskEventSourceLike } from "./sse-hub";
+import {
+  acquireSharedDeskEventSource,
+  bindEventSourceHandlers,
+  type DeskEventSourceLike,
+} from "./sse-hub";
 import {
   fallbackPollMs,
   isBrowserOnline,
+  isDeskActionabilityQueryKey,
   isDeskDetailQueryKey,
   isDocumentVisible,
   shouldInvalidateClaimsForSSEKind,
@@ -76,11 +82,109 @@ function readQueryRev(data: unknown): number | null {
   return normalizeMinRev(raw.rev ?? raw.data?.rev) ?? null;
 }
 
-export function attachDeskSSE(
+const primaryDeskSSETokens = new Set<symbol>();
+const connectedDeskSSETokens = new Set<symbol>();
+const deskSSEStateListeners = new Set<() => void>();
+
+function notifyDeskSSEStateListeners(): void {
+  for (const listener of Array.from(deskSSEStateListeners)) {
+    listener();
+  }
+}
+
+export function isDeskSSEConnected(): boolean {
+  return connectedDeskSSETokens.size > 0;
+}
+
+export function subscribeDeskSSEConnected(listener: () => void): () => void {
+  deskSSEStateListeners.add(listener);
+  return () => {
+    deskSSEStateListeners.delete(listener);
+  };
+}
+
+export function useDeskSSEConnected(): boolean {
+  return React.useSyncExternalStore(
+    subscribeDeskSSEConnected,
+    isDeskSSEConnected,
+    isDeskSSEConnected,
+  );
+}
+
+interface StandaloneSSEEntry {
+  refs: number;
+  detach: (() => void) | null;
+}
+
+const standaloneSSEByClient = new Map<QueryClient, StandaloneSSEEntry>();
+
+function attachStandaloneSSE(client: QueryClient, entry: StandaloneSSEEntry): void {
+  if (entry.detach || primaryDeskSSETokens.size > 0 || entry.refs <= 0) return;
+  entry.detach = attachDeskSSEInternal(
+    acquireSharedDeskEventSource(),
+    {
+      invalidateState: (minRev) => {
+        void invalidateDeskState(client, minRev);
+      },
+      invalidateKnowledge: () => {},
+    },
+    200,
+    false,
+  );
+}
+
+function detachAllStandaloneSSE(): void {
+  for (const entry of standaloneSSEByClient.values()) {
+    if (!entry.detach) continue;
+    const cleanup = entry.detach;
+    entry.detach = null;
+    cleanup();
+  }
+}
+
+function resumeStandaloneSSE(): void {
+  if (primaryDeskSSETokens.size > 0) return;
+  for (const [client, entry] of standaloneSSEByClient) {
+    attachStandaloneSSE(client, entry);
+  }
+}
+
+// Standalone fallback SSE for isolated components mounted without useDeskSync.
+// Automatically yields whenever a primary desk SSE attachment is active.
+export function acquireStandaloneDeskSSE(client: QueryClient): () => void {
+  let entry = standaloneSSEByClient.get(client);
+  if (!entry) {
+    entry = { refs: 0, detach: null };
+    standaloneSSEByClient.set(client, entry);
+  }
+  entry.refs += 1;
+  attachStandaloneSSE(client, entry);
+
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    entry.refs -= 1;
+    if (entry.refs <= 0) {
+      const cleanup = entry.detach;
+      entry.detach = null;
+      standaloneSSEByClient.delete(client);
+      cleanup?.();
+    }
+  };
+}
+
+function attachDeskSSEInternal(
   source: DeskEventSourceLike,
   callbacks: DeskSSEInvalidationCallbacks,
-  debounceMs = 200,
+  debounceMs: number,
+  isPrimary: boolean,
 ): () => void {
+  const token = Symbol("desk-sse");
+  if (isPrimary) {
+    primaryDeskSSETokens.add(token);
+    detachAllStandaloneSSE();
+  }
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingState = false;
   let pendingStateMinRev: number | undefined;
@@ -89,6 +193,7 @@ export function attachDeskSSE(
   let pendingClaims = false;
   let hasOpened = false;
   let needsResync = false;
+  let detached = false;
 
   const flush = () => {
     timer = null;
@@ -144,6 +249,10 @@ export function attachDeskSSE(
       const isReconnect = hasOpened || needsResync;
       hasOpened = true;
       needsResync = false;
+      if (!connectedDeskSSETokens.has(token)) {
+        connectedDeskSSETokens.add(token);
+        notifyDeskSSEStateListeners();
+      }
       callbacks.onConnectionChange?.(true);
       if (isReconnect) {
         // The reconnect refresh covers events queued before disconnection.
@@ -155,18 +264,37 @@ export function attachDeskSSE(
     },
     onError: () => {
       needsResync = true;
+      if (connectedDeskSSETokens.delete(token)) {
+        notifyDeskSSEStateListeners();
+      }
       callbacks.onConnectionChange?.(false);
     },
   });
 
   return () => {
+    if (detached) return;
+    detached = true;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
     unbind();
+    const wasConnected = connectedDeskSSETokens.delete(token);
+    if (isPrimary) {
+      primaryDeskSSETokens.delete(token);
+      queueMicrotask(resumeStandaloneSSE);
+    }
+    if (wasConnected) notifyDeskSSEStateListeners();
     callbacks.onConnectionChange?.(false);
   };
+}
+
+export function attachDeskSSE(
+  source: DeskEventSourceLike,
+  callbacks: DeskSSEInvalidationCallbacks,
+  debounceMs = 200,
+): () => void {
+  return attachDeskSSEInternal(source, callbacks, debounceMs, true);
 }
 
 type QueryRefreshFn = (minRev?: number) => Promise<void>;
@@ -317,7 +445,9 @@ export function invalidateDeskState(client: QueryClient, minRev?: number): Promi
     pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
   }
   for (const query of client.getQueryCache().findAll({
-    predicate: (candidate) => isDeskDetailQueryKey(candidate.queryKey),
+    predicate: (candidate) =>
+      isDeskDetailQueryKey(candidate.queryKey) ||
+      isDeskActionabilityQueryKey(candidate.queryKey),
   })) {
     pending.push(refreshTrackedQuery(client, query.queryHash, query.queryKey, targetRev));
   }
