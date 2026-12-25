@@ -14,6 +14,7 @@ export interface UnifiedRemark {
   lineNum?: number;
   lineKey?: string;
   commitSha?: string;
+  sourceNoteId?: number;
 }
 
 export interface EntityGitDiffTarget {
@@ -32,6 +33,7 @@ export interface EntityDiffTarget extends EntityGitDiffTarget {
   at?: string;
   priorDecision?: string;
   priorDecisionRequestId?: number;
+  treeSha?: string;
   decisionBaselineBlobs?: Record<string, string>;
   currentFileBlobs?: Record<string, string>;
 }
@@ -191,6 +193,7 @@ function appendHistoryDiffTargets(
         head: h.gitSnapshot.treeSha,
         priorDecision: priorDecided.decision,
         priorDecisionRequestId: priorDecided.id,
+        treeSha: h.gitSnapshot.treeSha,
         decisionBaselineBlobs: priorDecided.gitSnapshot.fileBlobs,
         currentFileBlobs: h.gitSnapshot.fileBlobs,
       });
@@ -209,6 +212,7 @@ function appendHistoryDiffTargets(
       head,
       priorDecision: priorDecided?.decision,
       priorDecisionRequestId: priorDecided?.id,
+      treeSha: h.gitSnapshot?.treeSha,
       decisionBaselineBlobs: priorDecided?.gitSnapshot?.fileBlobs,
       currentFileBlobs: h.gitSnapshot?.fileBlobs,
     });
@@ -227,6 +231,36 @@ export function computeStaleFileSet(target: EntityDiffTarget | null | undefined)
     }
   }
   return stale;
+}
+
+export function resolveTargetBlobOid(
+  target: EntityDiffTarget | null | undefined,
+  filePath: string,
+): string | undefined {
+  const blobs = target?.currentFileBlobs;
+  if (!blobs) return undefined;
+  const normalized = filePath.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+  if (!normalized) return undefined;
+  if (blobs[normalized]) return blobs[normalized];
+  for (const [key, val] of Object.entries(blobs)) {
+    const cleanKey = key.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+    if (cleanKey === normalized && val) return val;
+  }
+  return undefined;
+}
+
+export function parseLineNumberFromLineKey(lineKey: string | undefined): number | undefined {
+  if (!lineKey) return undefined;
+  const trimmed = lineKey.trim();
+  const nMatch = /^n-(\d+)$/.exec(trimmed);
+  if (nMatch) {
+    const parsed = Number.parseInt(nMatch[1], 10);
+    return parsed > 0 ? parsed : undefined;
+  }
+  const idx = trimmed.lastIndexOf(":");
+  if (idx < 0 || idx + 1 >= trimmed.length) return undefined;
+  const parsed = Number.parseInt(trimmed.slice(idx + 1).trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 export function resolveEntityGitDiffTarget(entity: StreamEntity): EntityGitDiffTarget | null {
