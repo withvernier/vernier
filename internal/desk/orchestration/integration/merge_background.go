@@ -121,6 +121,72 @@ func (a *Service) finishMerge(ctx context.Context, id string, input MergeRequest
 	})
 }
 
+func (a *Service) QueueMergeBatch(
+	ctx context.Context,
+	input MergeBatchRequest,
+	reserve func(ctx context.Context, id string, payload MergeBatchRequest, running bool) (*MergeBatchResponse, error),
+	runReserved func(ctx context.Context, id string, run func() (MergeBatchResponse, bool, error)),
+) (MergeBatchResponse, error) {
+	var zero MergeBatchResponse
+	id := strings.TrimSpace(input.CommandID)
+	if id == "" {
+		return zero, deskkit.BadRequest("Подтвердите целевую ветку, версию, список веток и номер команды.")
+	}
+	if _, err := input.normalizedItems(); err != nil {
+		return zero, err
+	}
+	w := a.Worker
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.id != "" && w.id != id {
+		return zero, deskkit.Conflict("Слияние сейчас недоступно. Проверьте текущую команду.")
+	}
+	payload := input
+	payload.CommandID = ""
+	existing, err := reserve(ctx, id, payload, w.id == id)
+	if err != nil {
+		return zero, err
+	}
+	if existing != nil {
+		return *existing, nil
+	}
+	w.id, w.done = id, make(chan struct{})
+	go a.finishMergeBatch(context.WithoutCancel(ctx), id, payload, runReserved)
+	return MergeBatchResponse{Pending: true}, nil
+}
+
+func (a *Service) finishMergeBatch(
+	ctx context.Context,
+	id string,
+	input MergeBatchRequest,
+	runReserved func(ctx context.Context, id string, run func() (MergeBatchResponse, bool, error)),
+) {
+	w := a.Worker
+	defer func() {
+		if failure := recover(); failure != nil {
+			log.Printf("Пакетное слияние прервано: %T", failure)
+		}
+		save, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := dbgen.New(a.DB).CommandMarkReservedUncertain(save, dbgen.CommandMarkReservedUncertainParams{
+			NextStatus:     a.UncertainStatus,
+			ErrorText:      "Нет подтверждения результата пакетного слияния. Сверьте Git перед повтором.",
+			CommandID:      id,
+			ExpectedStatus: a.ReservedStatus,
+		}); err != nil {
+			log.Printf("Не удалось сверить запись пакетного слияния: %T", err)
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		close(w.done)
+		w.id, w.done = "", nil
+	}()
+	runReserved(ctx, id, func() (MergeBatchResponse, bool, error) {
+		result, err := a.MergeBatchFromMail(ctx, input)
+		return result, result.Merged || ctx.Err() != nil, err
+	})
+}
+
 func (a *Service) MergeOperationBudget() time.Duration {
 	if a == nil || a.Project == "" {
 		return merge.DefaultMergeBudget
