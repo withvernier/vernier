@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	DefaultLocalDBMaxConns    = 5
+	DefaultLocalDBMaxConns    = 16
 	DefaultExternalDBMaxConns = 20
 	MinDBMaxConns             = 1
 	MaxLocalDBMaxConns        = 64

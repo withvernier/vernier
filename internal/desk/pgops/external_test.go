@@ -32,13 +32,19 @@ func TestResolveDatabaseURLAndMaxConns(t *testing.T) {
 		t.Fatalf("expected explicit DatabaseURL precedence, got %q", got)
 	}
 
-	if got := pgops.ResolveDBMaxConns(0, false); got != pgops.DefaultLocalDBMaxConns {
-		t.Fatalf("local default max conns = %d, want %d", got, pgops.DefaultLocalDBMaxConns)
+	if pgops.DefaultLocalDBMaxConns != 16 {
+		t.Fatalf("DefaultLocalDBMaxConns = %d, want 16", pgops.DefaultLocalDBMaxConns)
+	}
+	if got := pgops.ResolveDBMaxConns(0, false); got != 16 {
+		t.Fatalf("local default max conns = %d, want 16", got)
 	}
 	if got := pgops.ResolveDBMaxConns(0, true); got != pgops.DefaultExternalDBMaxConns {
 		t.Fatalf("external default max conns = %d, want %d", got, pgops.DefaultExternalDBMaxConns)
 	}
 	t.Setenv("VRN_DB_MAX_CONNS", "36")
+	if got := pgops.ResolveDBMaxConns(0, false); got != 36 {
+		t.Fatalf("local env max conns = %d, want 36", got)
+	}
 	if got := pgops.ResolveDBMaxConns(0, true); got != 36 {
 		t.Fatalf("env max conns = %d, want 36", got)
 	}

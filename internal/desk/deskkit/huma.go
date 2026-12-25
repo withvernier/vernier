@@ -1,12 +1,20 @@
 package deskkit
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	pgCodeQueryCanceled           = "57014"
+	DBTimeoutAPIErrorMessage      = "База данных временно перегружена (таймаут запроса). Повторите попытку."
+	GatewayTimeoutAPIErrorMessage = "Превышено время ожидания операции. Повторите попытку."
 )
 
 // ToHumaError converts domain errors into Huma status errors at the HTTP boundary.
@@ -39,6 +47,7 @@ func ToHumaError(err error) error {
 		return huma.NewError(status, detail)
 	}
 	var p Problem
+	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, Stale) || errors.Is(err, pgx.ErrNoRows):
 		return huma.Error409Conflict(Stale.Error())
@@ -48,6 +57,12 @@ func ToHumaError(err error) error {
 		return huma.Error403Forbidden(err.Error())
 	case errors.As(err, &p):
 		return huma.Error400BadRequest(p.Error())
+	case errors.As(err, &pgErr) && pgErr.Code == pgCodeQueryCanceled:
+		log.Printf("ошибка операции (%d): %T: %v", http.StatusServiceUnavailable, err, err)
+		return huma.Error503ServiceUnavailable(DBTimeoutAPIErrorMessage)
+	case errors.Is(err, context.DeadlineExceeded):
+		log.Printf("ошибка операции (%d): %T: %v", http.StatusGatewayTimeout, err, err)
+		return huma.Error504GatewayTimeout(GatewayTimeoutAPIErrorMessage)
 	default:
 		log.Printf("ошибка операции: %T: %v", err, err)
 		return huma.Error500InternalServerError(InternalAPIErrorMessage)

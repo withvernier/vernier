@@ -116,6 +116,9 @@ func (s Server) StartContext(ctx context.Context, writeDurable func(string, []by
 	return nil
 }
 
+// DefaultLocalPGMaxConnections is the connection cap configured for managed local PostgreSQL clusters.
+const DefaultLocalPGMaxConnections = 40
+
 // InitExtraConf returns the initial private socket and durability settings.
 func InitExtraConf(root, goos string) string {
 	walSync := ""
@@ -123,12 +126,12 @@ func InitExtraConf(root, goos string) string {
 		walSync = "wal_sync_method = 'fsync_writethrough'\n"
 	}
 	return fmt.Sprintf(
-		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = 14\nmax_locks_per_transaction = 256\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
-		strings.ReplaceAll(root, "'", "''"), localPGPort, walSync,
+		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = %d\nmax_locks_per_transaction = 256\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
+		strings.ReplaceAll(root, "'", "''"), localPGPort, DefaultLocalPGMaxConnections, walSync,
 	)
 }
 
-// SyncRuntimeConf keeps unix_socket_directories and crash-durability GUC directives
+// SyncRuntimeConf keeps unix_socket_directories, connection limits, and crash-durability GUC directives
 // aligned in postgresql.conf across restarts and directory moves.
 func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []byte, os.FileMode) error) error {
 	raw, err := os.ReadFile(confPath)
@@ -155,6 +158,7 @@ func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []by
 		}
 	}
 	upsert("unix_socket_directories", fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''")))
+	upsert("max_connections", fmt.Sprintf("max_connections = %d", DefaultLocalPGMaxConnections))
 	upsert("max_locks_per_transaction", "max_locks_per_transaction = 256")
 	upsert("fsync", "fsync = on")
 	upsert("full_page_writes", "full_page_writes = on")
