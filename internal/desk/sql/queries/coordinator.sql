@@ -105,20 +105,59 @@ WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
 ORDER BY priority ASC, id ASC;
 
 -- name: CoordinatorListTerminalDispatchesWithOpenWorkRun :many
-SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority,
-	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
-	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
-	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
-FROM coordinator_dispatch
-WHERE status IN ('completed', 'failed', 'stopped', 'skipped')
-	AND work_run_id > 0
-	AND EXISTS (
-		SELECT 1
-		FROM work_run wr
-		WHERE wr.id = coordinator_dispatch.work_run_id
-			AND wr.ended_at IS NULL
-	)
+SELECT id, task_id, task_key, part_key, holder, status, work_run_id
+FROM (
+	SELECT DISTINCT ON (wr.id)
+		cd.id,
+		cd.task_id,
+		cd.task_key,
+		cd.part_key,
+		cd.holder,
+		cd.status,
+		wr.id AS work_run_id
+	FROM work_run wr
+	JOIN coordinator_dispatch cd
+		ON cd.status IN ('completed', 'failed', 'stopped', 'skipped')
+		AND (
+			(cd.work_run_id > 0 AND wr.id = cd.work_run_id)
+			OR (
+				cd.task_id IS NOT NULL
+				AND btrim(cd.holder) <> ''
+				AND wr.task_id = cd.task_id
+				AND wr.part = cd.part_key
+				AND wr.holder = cd.holder
+			)
+		)
+	WHERE wr.ended_at IS NULL
+		AND wr.parent_run_id IS NULL
+		AND NOT EXISTS (
+			SELECT 1
+			FROM coordinator_dispatch active
+			WHERE active.status IN ('pending_confirm', 'queued', 'running', 'stalled')
+				AND (
+					(active.work_run_id > 0 AND active.work_run_id = wr.id)
+					OR (
+						active.task_id IS NOT NULL
+						AND btrim(active.holder) <> ''
+						AND active.task_id = wr.task_id
+						AND active.part_key = wr.part
+						AND active.holder = wr.holder
+					)
+				)
+		)
+	ORDER BY wr.id ASC, (cd.work_run_id = wr.id) DESC, cd.id DESC
+) orphans
+ORDER BY id ASC, work_run_id ASC;
+
+-- name: CoordinatorListOpenWorkRunsByTaskPartHolder :many
+SELECT id
+FROM work_run
+WHERE task_id = sqlc.arg(task_id)::uuid
+	AND part = sqlc.arg(part)::text
+	AND holder = sqlc.arg(holder)::text
+	AND btrim(holder) <> ''
+	AND ended_at IS NULL
+	AND parent_run_id IS NULL
 ORDER BY id ASC;
 
 -- name: CoordinatorHasSkippedForPlan :one

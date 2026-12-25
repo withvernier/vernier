@@ -227,9 +227,7 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		delete(s.active, ad.id)
 	}
 	s.mu.Unlock()
-	if ad.workRunID > 0 {
-		s.app.StopRunnerWorkRunBestEffort(ad.taskID, ad.workRunID, ad.holder)
-	}
+	s.stopDispatchWorkRuns(ad)
 
 	wasStopped := ad.stopRequested.Load()
 	maxTimedOut := ad.maxTimedOut.Load()
@@ -258,6 +256,24 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 	}
 	s.FinalizeDispatchTelemetry(ad, res, status, errMsg)
 	s.publishCoordinatorEvent("coordinator", ad.id)
+}
+
+func (s *DeskCoordinatorSupervisor) stopDispatchWorkRuns(ad *ActiveDispatch) {
+	if ad.workRunID > 0 {
+		s.app.StopRunnerWorkRunBestEffort(ad.taskID, ad.workRunID, ad.holder)
+	}
+	if ad.taskID == "" || ad.partKey == "" || strings.TrimSpace(ad.holder) == "" {
+		return
+	}
+	var ids []int64
+	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
+		ids, _ = q.CoordinatorListOpenWorkRunsByTaskPartHolder(ctx, dbgen.CoordinatorListOpenWorkRunsByTaskPartHolderParams{TaskID: ad.taskID, Part: ad.partKey, Holder: ad.holder})
+	})
+	for _, id := range ids {
+		if id > 0 && id != ad.workRunID {
+			s.app.StopRunnerWorkRunBestEffort(ad.taskID, id, ad.holder)
+		}
+	}
 }
 
 func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) bool {

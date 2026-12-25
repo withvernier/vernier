@@ -125,7 +125,15 @@ func ReconcileOrphansWithTelemetry(
 		}
 		stoppedRuns[row.WorkRunID] = struct{}{}
 		if stopRun != nil {
-			stopRun(rCtx, row)
+			stopRun(rCtx, dbgen.CoordinatorDispatch{
+				ID:        row.ID,
+				TaskID:    row.TaskID,
+				TaskKey:   row.TaskKey,
+				PartKey:   row.PartKey,
+				Holder:    row.Holder,
+				Status:    row.Status,
+				WorkRunID: row.WorkRunID,
+			})
 		}
 	}
 }
