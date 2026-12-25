@@ -586,3 +586,15 @@ func TestMigrationsExtraValidationAndSQLCConfig(t *testing.T) {
 		t.Fatalf("unexpected coupling warnings for extra migration: %+v", warnings)
 	}
 }
+
+func TestMigrations058HotPathIndexes(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := initTempPGPool(t, "ctx-mig-058-")
+	app := &App{db: pool}
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
+	if err != nil || !slices.Contains(trace, "058_hot_path_indexes.sql") {
+		t.Fatalf("migrate 058 err=%v trace=%v", err, trace)
+	}
+	assertTablesExist(t, ctx, pool, "ctx_next.idx_message_thread_key", "ctx_next.idx_task_open_id", "ctx_next.idx_item_repo_branch", "ctx_next.idx_item_updated_rev_number", "ctx_next.idx_review_request_task_id_desc", "ctx_next.idx_review_request_plan_rev_desc", "ctx_next.idx_run_check_outcome_part_check_id_desc", "ctx_next.idx_git_proof_repo_branch", "ctx_next.idx_git_oob_commit_detected_at_desc")
+	assertRepeatMigrateNoop(t, ctx, app)
+}

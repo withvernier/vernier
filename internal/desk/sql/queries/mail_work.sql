@@ -64,7 +64,7 @@ VALUES ($1, $2, $3, $4, $5, 'git merge-base --is-ancestor');
 -- name: DecisionsCountEligibleParts :one
 SELECT count(*) AS eligible
 FROM inbox i
-WHERE i.task_id::text = sqlc.arg(task_id)::text
+WHERE i.task_id = sqlc.arg(task_id)::uuid
   AND i.id = ANY(sqlc.arg(request_ids)::bigint[])
   AND i.part IS NOT NULL
   AND (i.reviewer IN ('local', '*') OR i.reviewer = COALESCE(NULLIF(sqlc.arg(actor_id)::text, ''), 'local'))
@@ -214,7 +214,7 @@ FROM (
         COALESCE(t.closed_status, w.state) AS state,
         t.closed_status,
         t.closed_reason,
-        COALESCE((SELECT 'VRN-' || si.number FROM item si WHERE si.task_id::text = t.superseded_by_task), t.superseded_by_task) AS superseded_by,
+        COALESCE((SELECT 'VRN-' || si.number FROM item si WHERE si.task_id = CASE WHEN t.superseded_by_task ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN t.superseded_by_task::uuid END), t.superseded_by_task) AS superseded_by,
         t.closed_at,
         p.plan_rev AS plan, p.request_id AS request, p.verdict,
         (SELECT jsonb_agg(jsonb_build_object(
@@ -326,7 +326,7 @@ FROM (
     JOIN item i ON i.task_id = t.id
     LEFT JOIN work_progress w ON w.task_id = t.id
     LEFT JOIN current_plan p ON p.task_id = t.id
-    WHERE (sqlc.arg(task_id)::text <> '' AND t.id::text = sqlc.arg(task_id)::text)
+    WHERE (sqlc.arg(task_id)::text <> '' AND i.task_id = CASE WHEN sqlc.arg(task_id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(task_id)::text::uuid END)
        OR (sqlc.arg(task_number)::int > 0 AND i.number = sqlc.arg(task_number)::int)
     LIMIT 1
 ) x;
