@@ -352,7 +352,7 @@ func LocalOperatorToken() string {
 	active, _ := currentActiveTarget()
 	active.Actor = "operator"
 	rec, _, err := resolveLocalAddress(active.options(), nil)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoLiveDesk) {
 		return ""
 	}
 	return operatorTokenForDir(rec.DataDir)

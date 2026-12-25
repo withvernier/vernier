@@ -8,7 +8,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"vernier/internal/projectid"
 )
+
+// ErrNoLiveDesk indicates that local discovery found no live vrn-desk for the
+// working directory and no explicit port (--port, VRN_PORT, .vernier/port) was configured.
+var ErrNoLiveDesk = errors.New("живой vrn-desk не найден")
 
 // RemoteConfig configures a remote vrn-desk HTTP/SSE client.
 type RemoteConfig struct {
@@ -290,7 +296,7 @@ func LocalTargetConfig(port int, pinned bool, token, caCert, actor string) Targe
 // 1. --server flag
 // 2. VRN_SERVER_URL env
 // 3. Profile in ~/.config/vernier/config.yaml (when --port is not explicitly forced)
-// 4. Local --port / VRN_PORT, then live selectors or cwd, .vernier/port, 8791.
+// 4. Local --port / VRN_PORT, then live selectors or cwd, .vernier/port (without silent fallback to 8791).
 func ResolveTarget(opts TargetOptions) (TargetConfig, error) {
 	if remoteCfg, ok, err := ResolveRemoteTarget(opts); err != nil || ok {
 		return remoteCfg, err
@@ -388,10 +394,23 @@ func resolveLocalAddress(opts TargetOptions, lookup PortLookup) (RuntimePortReco
 	}
 	if port, ok := readDotVernierPort(s.cwd); ok {
 		rec.Port = port
-	} else {
-		rec.Port = DefaultPort
+		return rec, false, nil
 	}
-	return rec, false, nil
+	return RuntimePortRecord{}, false, noLiveDeskError(s.cwd)
+}
+
+func noLiveDeskError(cwd string) error {
+	portsDir := projectid.PortsDir()
+	if portsDir == "" {
+		portsDir = "~/.vernier/runtime/ports"
+	}
+	if root, ok := CanonicalGitRepoRoot(cwd); ok {
+		return fmt.Errorf("%w для репозитория %s в %s (запустите vrn desk start или укажите --port / VRN_PORT)", ErrNoLiveDesk, root, portsDir)
+	}
+	if cwd != "" {
+		return fmt.Errorf("%w для каталога %s в %s (запустите vrn desk start или укажите --port / VRN_PORT / --project)", ErrNoLiveDesk, cwd, portsDir)
+	}
+	return fmt.Errorf("%w в %s (запустите vrn desk start или укажите --port / VRN_PORT / --project)", ErrNoLiveDesk, portsDir)
 }
 
 func dataDirForPort(port int) (string, error) {

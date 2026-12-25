@@ -89,6 +89,24 @@ func runDeskCommandEnv(env *ctxRunEnv, args []string) error {
 			return fmt.Errorf("неизвестная подкоманда vrn desk %q (доступны: start, stop, restart, status)", args[0])
 		}
 	}
+	if env.targetErr != nil {
+		switch args[0] {
+		case "start", "serve", "restart":
+			// Команды запуска сервера сохраняют дефолт 8791, когда живой Desk ещё не запущен.
+		case "stop":
+			if !hasPortFlag(args[1:]) {
+				_ = json.NewEncoder(env.out).Encode(map[string]any{
+					"ok": false, "stopped": false, "running": false, "error": env.targetErr.Error(),
+				})
+				return env.targetErr
+			}
+		case "status":
+			_ = json.NewEncoder(env.out).Encode(map[string]any{
+				"ok": false, "running": false, "error": env.targetErr.Error(),
+			})
+			return env.targetErr
+		}
+	}
 	return runDeskCommand(env.ctx, env.port, args, env.in, env.out, env.errOut)
 }
 

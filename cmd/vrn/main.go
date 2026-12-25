@@ -22,6 +22,7 @@ type ctxRunEnv struct {
 	port           int
 	portExplicit   bool
 	target         deskclient.TargetConfig
+	targetErr      error
 	rawServer      string
 	serverExplicit bool
 	rawProject     string
@@ -394,17 +395,11 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		return cli.Open.runURI(ctx, opts, out)
 	}
 	// Agent flags and hook work directories are only known inside their
-	// handlers. Do not select a local operator credential on their behalf.
-	resolvedPort := cli.Port
-	var target deskclient.TargetConfig
-	if name := kctx.Selected().Name; name != "agent" && name != "hook" {
-		target, err = deskclient.ResolveTarget(opts)
-		if err != nil {
-			return err
-		}
-		if !target.Remote {
-			resolvedPort = target.Port
-		}
+	// handlers. Offline commands and server-start paths skip or tolerate
+	// missing live Desk discovery so they never fail on default 8791.
+	resolvedPort, target, targetErr, err := resolveRootTarget(kctx.Selected().Name, &cli, opts)
+	if err != nil {
+		return err
 	}
 	restoreTarget := deskclient.PushActiveTarget(deskclient.ActiveTarget(opts))
 	defer restoreTarget()
@@ -417,6 +412,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		port:           resolvedPort,
 		portExplicit:   portExplicit,
 		target:         target,
+		targetErr:      targetErr,
 		rawServer:      cli.Server,
 		serverExplicit: serverExplicit,
 		rawProject:     cli.Project,
@@ -429,6 +425,46 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		out:            out,
 		errOut:         errOut,
 	})
+}
+
+func skipRootTargetResolution(name string, cli *CLI) bool {
+	switch name {
+	case "agent", "hook", "setup", "init", "backup", "demo", "login", "logout", "version", "completion", "i18n":
+		return true
+	case "desk":
+		return agentcli.WantsHelp(cli.Desk.Args)
+	case "doctor":
+		return agentcli.WantsHelp(cli.Doctor.Args)
+	case "worktree":
+		return agentcli.WantsHelp(cli.Worktree.Args)
+	case "pair":
+		return agentcli.WantsHelp(cli.Pair.Args)
+	case "journal":
+		return agentcli.WantsHelp(cli.Journal.Args)
+	case "metrics":
+		return agentcli.WantsHelp(cli.Metrics.Args)
+	case "rag":
+		return agentcli.WantsHelp(cli.RAG.Args)
+	default:
+		return false
+	}
+}
+
+func resolveRootTarget(name string, cli *CLI, opts deskclient.TargetOptions) (int, deskclient.TargetConfig, error, error) {
+	if skipRootTargetResolution(name, cli) {
+		return cli.Port, deskclient.TargetConfig{}, nil, nil
+	}
+	target, err := deskclient.ResolveTarget(opts)
+	if err != nil {
+		if errors.Is(err, deskclient.ErrNoLiveDesk) && (name == "desk" || name == "doctor" || name == "worktree") {
+			return cli.Port, deskclient.TargetConfig{}, err, nil
+		}
+		return 0, deskclient.TargetConfig{}, nil, err
+	}
+	if !target.Remote {
+		return target.Port, target, nil, nil
+	}
+	return cli.Port, target, nil, nil
 }
 
 func hasKongFlagExplicit(kctx *kong.Context, name string) bool {
