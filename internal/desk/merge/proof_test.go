@@ -1,11 +1,15 @@
 package merge
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/gitcheck"
 )
@@ -162,4 +166,57 @@ func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
 	if got := countRuns(); got != 3 {
 		t.Fatalf("expected cache hit with absent policy after unrelated commit, got %d runs", got)
 	}
+}
+
+func TestProofStructuredErrorsAvoidHTTP500(t *testing.T) {
+	repo, runGit, _ := initSuiteGitRepo(t)
+	head := runGit("rev-parse", "HEAD")
+	suite := Suite{ID: "proof-structured-errors", Commands: []string{"true"}}
+
+	t.Run("missing commit in Run maps to 400", func(t *testing.T) {
+		_, err := suite.Run(repo)(t.Context(), strings.Repeat("0", 40))
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("missing target branch in Run maps to 400", func(t *testing.T) {
+		badBranchRepo := repo
+		badBranchRepo.Branch = "nonexistent-branch"
+		_, err := suite.Run(badBranchRepo)(t.Context(), head)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("missing target branch in FastForwardProof maps to 400", func(t *testing.T) {
+		badBranchRepo := repo
+		badBranchRepo.Branch = "nonexistent-branch"
+		_, err := suite.FastForwardProof(t.Context(), badBranchRepo, gitcheck.Integration{SHA: head}, gitcheck.IntegrationProof{})
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("resolvePolicyBlob git failure maps to 400", func(t *testing.T) {
+		_, err := resolvePolicyBlob(t.Context(), repo, strings.Repeat("0", 40))
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("deadline exceeded in Run maps to 504 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := suite.Run(repo)(ctx, head)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "прервана") {
+			t.Fatalf("expected interrupted message, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusGatewayTimeout)
+	})
+
+	t.Run("canceled in FastForwardProof maps to 408 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := suite.FastForwardProof(ctx, repo, gitcheck.Integration{SHA: head}, gitcheck.IntegrationProof{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusRequestTimeout)
+	})
 }

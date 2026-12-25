@@ -2,7 +2,9 @@ package merge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,62 @@ func (e *CheckError) Unwrap() error {
 		return nil
 	}
 	return deskkit.Problem(e.Error())
+}
+
+func wrapMergeContextError(ctx context.Context, err error) error {
+	ctxErr := err
+	if ctxErr == nil && ctx != nil {
+		ctxErr = ctx.Err()
+	}
+	if ctxErr == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(ctxErr, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)):
+		cause := ctxErr
+		if !errors.Is(cause, context.DeadlineExceeded) {
+			cause = context.DeadlineExceeded
+		}
+		return deskkit.StatusError(http.StatusGatewayTimeout, "Проверка слияния прервана по таймауту. Обновите письмо и сверьте Git.", cause)
+	case errors.Is(ctxErr, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)):
+		cause := ctxErr
+		if !errors.Is(cause, context.Canceled) {
+			cause = context.Canceled
+		}
+		return deskkit.StatusError(http.StatusRequestTimeout, "Проверка слияния прервана. Сверьте состояние Git.", cause)
+	default:
+		return nil
+	}
+}
+
+func wrapMergeError(ctx context.Context, prefix string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := wrapMergeContextError(ctx, err); ctxErr != nil {
+		return ctxErr
+	}
+	var appErr *deskkit.Error
+	if errors.As(err, &appErr) {
+		detail := appErr.Error()
+		if prefix != "" {
+			detail = prefix + ": " + detail
+		}
+		return deskkit.StatusError(appErr.HTTPStatus(), detail, err)
+	}
+	var p deskkit.Problem
+	if errors.As(err, &p) {
+		detail := p.Error()
+		if prefix != "" {
+			detail = prefix + ": " + detail
+		}
+		return deskkit.Problem(detail)
+	}
+	detail := err.Error()
+	if prefix != "" {
+		detail = prefix + ": " + detail
+	}
+	return deskkit.BadRequest(detail, err)
 }
 
 func (s Suite) Deadline() time.Duration {
@@ -124,12 +182,15 @@ func (s Suite) RunCancelable(repo gitcheck.Repository) gitcheck.IntegrationCheck
 }
 
 func resolvePolicyBlob(ctx context.Context, repo gitcheck.Repository, policyCommit string) (string, error) {
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(repo.Path) == "" || strings.TrimSpace(policyCommit) == "" {
 		return "", nil
 	}
 	raw, err := RunReadOnlyGit(ctx, repo.Path, "ls-tree", policyCommit, "--", repoPolicyRelPath)
 	if err != nil {
-		return "", err
+		return "", wrapMergeError(ctx, fmt.Sprintf("Не удалось прочитать %s в целевой ветке", repoPolicyRelPath), err)
 	}
 	entry := strings.TrimSpace(raw)
 	if entry == "" {
@@ -146,16 +207,16 @@ func resolvePolicyBlob(ctx context.Context, repo gitcheck.Repository, policyComm
 func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.IntegrationCheck {
 	return func(ctx context.Context, commit string) (gitcheck.IntegrationProof, error) {
 		var empty gitcheck.IntegrationProof
-		if err := ctx.Err(); err != nil {
+		if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
 			return empty, err
 		}
 		tree, err := repo.CommitTreeSHA(ctx, commit)
 		if err != nil {
-			return empty, err
+			return empty, wrapMergeError(ctx, "Не удалось определить tree_sha проверяемого коммита", err)
 		}
 		policyCommit, err := repo.Head(ctx, repo.Branch)
 		if err != nil {
-			return empty, err
+			return empty, wrapMergeError(ctx, "Не удалось определить HEAD целевой ветки", err)
 		}
 		policyBlob, err := resolvePolicyBlob(ctx, repo, policyCommit)
 		if err != nil {
@@ -169,7 +230,7 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 			}
 			migrations = &config
 		}
-		if err := ctx.Err(); err != nil {
+		if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
 			return empty, err
 		}
 		key := integrationProofKey{policyBlob: policyBlob, migrationBlob: migrations.blob, repo: repo, tree: tree, checks: s.ID}
@@ -189,9 +250,9 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 			if cancelable {
 				releaseCancelableFlight(flightKey, flight)
 			}
-			return empty, deskkit.Problem("Проверка слияния прервана. Сверьте состояние Git.")
+			return empty, wrapMergeContextError(ctx, ctx.Err())
 		case <-flight.done:
-			if err := ctx.Err(); err != nil {
+			if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
 				return empty, err
 			}
 			if flight.err != nil {
@@ -293,7 +354,7 @@ func (s Suite) FastForwardProofCancelable(ctx context.Context, repo gitcheck.Rep
 }
 
 func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, proof gitcheck.IntegrationProof, cancelable bool) (gitcheck.IntegrationProof, error) {
-	if err := ctx.Err(); err != nil {
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
 		return gitcheck.IntegrationProof{}, err
 	}
 	tip := strings.TrimSpace(p.SyncHead)
@@ -301,7 +362,13 @@ func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 		tip = strings.TrimSpace(p.SHA)
 	}
 	tree, err := repo.CommitTreeSHA(ctx, tip)
-	if err != nil || tree == "" {
+	if err != nil {
+		if ctxErr := wrapMergeContextError(ctx, err); ctxErr != nil {
+			return gitcheck.IntegrationProof{}, ctxErr
+		}
+		return gitcheck.IntegrationProof{}, deskkit.Problem("Не удалось определить tree_sha итогового коммита.")
+	}
+	if tree == "" {
 		return gitcheck.IntegrationProof{}, deskkit.Problem("Не удалось определить tree_sha итогового коммита.")
 	}
 	unbound := s.migrations == nil
@@ -310,7 +377,7 @@ func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 		if target == "" {
 			target, err = repo.Head(ctx, repo.Branch)
 			if err != nil {
-				return gitcheck.IntegrationProof{}, err
+				return gitcheck.IntegrationProof{}, wrapMergeError(ctx, "Не удалось определить HEAD целевой ветки", err)
 			}
 		}
 		config, err := readMigrationConfig(ctx, repo, target)
@@ -333,7 +400,7 @@ func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 			return gitcheck.IntegrationProof{}, err
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
 		return gitcheck.IntegrationProof{}, err
 	}
 	return proof, nil

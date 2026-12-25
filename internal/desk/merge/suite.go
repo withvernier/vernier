@@ -79,9 +79,15 @@ func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []
 }
 
 func verifyDocsOnlyDiff(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration, missing func(string) error) error {
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
+		return err
+	}
 	for _, p := range plans {
 		base, tip := resolvePlanDiffEndpoints(ctx, repo, p)
 		stats, err := repo.DiffStats(ctx, base, tip)
+		if ctxErr := wrapMergeContextError(ctx, err); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || stats.Unknown {
 			return deskkit.Problem("Не удалось определить состав проверки. Настройте VRN_MERGE_CHECKS.")
 		}
@@ -159,7 +165,13 @@ func resolveSuiteChecks(
 	if !res.hasPathScoped && !hasProtectedHoldout {
 		return res, nil
 	}
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
+		return resolvedSuiteChecks{}, err
+	}
 	res.changedPaths, res.changedKnown = collectChangedPaths(ctx, repo, plans)
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
+		return resolvedSuiteChecks{}, err
+	}
 	if hasProtectedHoldout {
 		if !res.changedKnown {
 			return resolvedSuiteChecks{}, deskkit.Problem("Не удалось определить изменённые файлы для проверки целостности защищённых путей holdout/canary.")
@@ -187,6 +199,9 @@ func BuildIntegrationSuite[P any, R any](
 	data json.RawMessage,
 	isBatch bool,
 ) (Suite, error) {
+	if err := wrapMergeContextError(ctx, ctx.Err()); err != nil {
+		return Suite{}, err
+	}
 	if len(plans) == 0 {
 		return Suite{}, deskkit.Problem("Не указаны ветки для проверки слияния.")
 	}
@@ -201,7 +216,7 @@ func BuildIntegrationSuite[P any, R any](
 		}
 	}
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return Suite{}, err
+		return Suite{}, deskkit.BadRequest("Некорректный снимок состояния для проверки слияния.", err)
 	}
 	settings, err := LoadPolicy(repo)
 	if err != nil {
@@ -296,7 +311,13 @@ func resolvePartTreeSHA(ctx context.Context, repo gitcheck.Repository, partSHA s
 		return tree, nil
 	}
 	tree, err := repo.CommitTreeSHA(ctx, partSHA)
-	if err != nil || tree == "" {
+	if err != nil {
+		if ctxErr := wrapMergeContextError(ctx, err); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", deskkit.Problem("Не удалось определить tree_sha принятого коммита для сверки проверки.")
+	}
+	if tree == "" {
 		return "", deskkit.Problem("Не удалось определить tree_sha принятого коммита для сверки проверки.")
 	}
 	cache[partSHA] = tree

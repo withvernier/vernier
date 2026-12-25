@@ -3,12 +3,16 @@ package merge
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
@@ -219,9 +223,101 @@ func requireMigrationConflict(t *testing.T, err error, version string, paths ...
 	if err == nil || !strings.Contains(err.Error(), "duplicate extra migration version "+version+" (") {
 		t.Fatalf("expected migration conflict, got %v", err)
 	}
+	requireHTTPStatus(t, err, http.StatusConflict)
 	for _, path := range paths {
 		if !strings.Contains(err.Error(), path) {
 			t.Errorf("missing %q in %v", path, err)
 		}
 	}
+}
+
+func requireHTTPStatus(t *testing.T, err error, wantStatus int) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error with HTTP %d, got nil", wantStatus)
+	}
+	var statusErr huma.StatusError
+	if !errors.As(deskkit.ToHumaError(err), &statusErr) {
+		t.Fatalf("ToHumaError(%v) did not return huma.StatusError", err)
+	}
+	if statusErr.GetStatus() != wantStatus {
+		t.Fatalf("ToHumaError(%v) status = %d, want %d", err, statusErr.GetStatus(), wantStatus)
+	}
+}
+
+func TestMigrationVersionsStructuredErrorStatuses(t *testing.T) {
+	repo, git, commit := initSuiteGitRepo(t)
+	base := commit(migrationDirsPath, "db/migrations\n")
+
+	t.Run("invalid target sha maps to 400", func(t *testing.T) {
+		_, err := readMigrationConfig(t.Context(), repo, "not-a-sha")
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("non-regular migration-dirs entry maps to 400", func(t *testing.T) {
+		git("switch", "--detach", base)
+		git("rm", migrationDirsPath)
+		dirTarget := commit(migrationDirsPath+"/nested", "dir\n")
+		_, err := readMigrationConfig(t.Context(), repo, dirTarget)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("invalid migration dir path maps to 400", func(t *testing.T) {
+		git("switch", "--detach", base)
+		badTarget := commit(migrationDirsPath, "../escape\n")
+		_, err := readMigrationConfig(t.Context(), repo, badTarget)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("non-directory target in final tree maps to 400", func(t *testing.T) {
+		git("switch", "--detach", base)
+		fileTip := commit("db/migrations", "not a dir\n")
+		cfg, err := readMigrationConfig(t.Context(), repo, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.checkVersions(t.Context(), repo, fileTip)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("invalid migration filename maps to 400", func(t *testing.T) {
+		git("switch", "--detach", base)
+		badNameTip := commit("db/migrations/invalid.sql", "bad\n")
+		cfg, err := readMigrationConfig(t.Context(), repo, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.checkVersions(t.Context(), repo, badNameTip)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("git failure maps to 400", func(t *testing.T) {
+		missingRepo := gitcheck.Repository{Key: "missing", Path: filepath.Join(t.TempDir(), "absent"), Branch: "main"}
+		_, err := readMigrationConfig(t.Context(), missingRepo, base)
+		requireHTTPStatus(t, err, http.StatusBadRequest)
+	})
+
+	t.Run("deadline exceeded maps to 504 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := readMigrationConfig(ctx, repo, base)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusGatewayTimeout)
+	})
+
+	t.Run("canceled maps to 408 and preserves sentinel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		cfg, err := readMigrationConfig(t.Context(), repo, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.checkVersions(ctx, repo, base)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		requireHTTPStatus(t, err, http.StatusRequestTimeout)
+	})
 }
