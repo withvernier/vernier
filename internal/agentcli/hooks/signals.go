@@ -21,6 +21,10 @@ import (
 // To avoid repeating historical reviews on every turn, unbound turns emit nothing and
 // bound sessions seed a hook-only per-session cursor on first observation.
 func InboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64, consumer, sessionKey string, sessionStart bool) ([]string, error) {
+	return inboxSignals(ctx, c, workDir, taskFlag, partFlag, runFlag, consumer, sessionKey, sessionStart, nil)
+}
+
+func inboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64, consumer, sessionKey string, sessionStart bool, openAttention []hook.PendingAttention) ([]string, error) {
 	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
@@ -63,6 +67,7 @@ func InboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	cursorPath := hookSignalCursorPath(scope, cursorSession)
 	seenCursor, hasCursor := readHookSignalCursor(cursorPath)
 
+	openLetterKeys := openAttentionLetterKeys(openAttention)
 	var signals []string
 	if sessionStart {
 		if boundRun != nil {
@@ -76,14 +81,21 @@ func InboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 				onlyTask.Key(), onlyTask.Plan, onlyTask.State, c.Link("task", onlyTask.Number),
 			))
 		}
-		writeHookSignalCursor(cursorPath, hookSignalCursor{Rev: s.Data.Rev, Items: currentItems})
+		writeHookSignalCursor(cursorPath, hookSignalCursor{
+			Rev:   s.Data.Rev,
+			Items: excludeBaselineKeys(currentItems, openLetterKeys),
+		})
 		return signals, nil
 	}
 
 	// First before_turn in a session without a seeded cursor: baseline current notices
-	// so historical reviews/letters are not re-injected as "new" on every turn.
+	// so historical reviews/letters are not re-injected as "new" on every turn,
+	// while keeping open waiting_worker source letters out of the baseline.
 	if !hasCursor {
-		writeHookSignalCursor(cursorPath, hookSignalCursor{Rev: s.Data.Rev, Items: currentItems})
+		writeHookSignalCursor(cursorPath, hookSignalCursor{
+			Rev:   s.Data.Rev,
+			Items: excludeBaselineKeys(currentItems, openLetterKeys),
+		})
 		return nil, nil
 	}
 
@@ -97,6 +109,12 @@ func InboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	const maxSignals = 8
 	for _, n := range notices {
 		if seenCursor.Items[n.Key] == n.Hash {
+			continue
+		}
+		if openLetterKeys[n.Key] {
+			// PendingAttentionFunc delivers the richer data-only task_attention signal
+			// on this turn; record the notice hash so it does not replay after resolution.
+			nextItems[n.Key] = n.Hash
 			continue
 		}
 		if acked != nil && acked[n.Key] == n.Hash {

@@ -52,10 +52,11 @@ type hookBindingItemWire struct {
 	PartState    string   `json:"part_state"`
 	AllowedPaths []string `json:"allowed_paths"`
 	TaintWire
-	WorktreePath string `json:"worktree_path"`
-	Branch       string `json:"branch"`
-	BaseSHA      string `json:"base_sha"`
-	Holder       string `json:"holder"`
+	WorktreePath     string                  `json:"worktree_path"`
+	Branch           string                  `json:"branch"`
+	BaseSHA          string                  `json:"base_sha"`
+	Holder           string                  `json:"holder"`
+	PendingAttention []hook.PendingAttention `json:"pending_attention,omitempty"`
 }
 
 type hookBindingResponseWire struct {
@@ -178,22 +179,27 @@ func readHookStateWithTaint(ctx context.Context, c deskclient.Client) (deskclien
 }
 
 func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, error, error) {
+	bound, s, taintByRun, _, stateErr, runErr := resolveRunWithTaintAndAttention(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag)
+	return bound, s, taintByRun, stateErr, runErr
+}
+
+func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, []hook.PendingAttention, error, error) {
 	remote := c.IsRemote()
 	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
 	resp, err := readHookBinding(ctx, c, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {
 		s, taints, err := readHookStateWithTaint(ctx, c)
 		if err != nil {
-			return nil, deskclient.State{}, nil, err, nil
+			return nil, deskclient.State{}, nil, nil, err, nil
 		}
 		if remote {
 			InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, s.Data.Rev)
 		}
 		matched, runErr := query.fromState(ctx, s, remote)
-		return matched, s, taints, nil, runErr
+		return matched, s, taints, nil, nil, runErr
 	}
 	if err != nil {
-		return nil, deskclient.State{}, nil, err, nil
+		return nil, deskclient.State{}, nil, nil, err, nil
 	}
 	if remote {
 		InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, resp.Rev)
@@ -226,7 +232,7 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 		}
 	}
 	if matched == nil {
-		return nil, s, taintByRun, nil, query.missing()
+		return nil, s, taintByRun, nil, nil, query.missing()
 	}
 
 	verdict := matched.Verdict
@@ -267,7 +273,7 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 		phase, _ := ResolveRunPhaseAndPaths(s, bound)
 		StoreCachedPolicyLease(ctx, c, workDir, bound, string(phase), resp.PolicyLease, resp.PolicyLeaseSig, resp.LeaseKeyID)
 	}
-	return bound, s, taintByRun, nil, nil
+	return bound, s, taintByRun, hook.FilterOpenPendingAttention(matched.PendingAttention), nil, nil
 }
 
 func (q hookRunQuery) fromState(ctx context.Context, s deskclient.State, remote bool) (*RunBinding, error) {
