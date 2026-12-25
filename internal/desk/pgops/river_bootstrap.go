@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+
+	"vernier/internal/desk/dbgen"
 )
 
 // RiverRuntime owns one River client. The caller owns the database pool and
@@ -54,8 +56,7 @@ func migrateRiverWithLock(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("connect for River migration lock: %w", err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `SELECT pg_catalog.pg_advisory_lock(
-		pg_catalog.hashtext('vernier.river.bootstrap'), pg_catalog.hashtext($1))`, riverSchema); err != nil {
+	if err := dbgen.New(conn).LockRiverBootstrapAdvisory(ctx, riverSchema); err != nil {
 		return fmt.Errorf("acquire River migration lock: %w", err)
 	}
 	// Closing the private pool releases the session lock, even on failure.

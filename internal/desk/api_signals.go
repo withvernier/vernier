@@ -2,6 +2,7 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/url"
@@ -172,32 +173,34 @@ func (a *App) readSignals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) listDeskSignalRevisions(ctx context.Context, project, connection, item string) ([]deskSignalRevision, error) {
-	rows, err := a.db.Query(ctx, `
-		SELECT s.connection_id, s.envelope, s.delivered_by, s.integrity, s.confidentiality, s.content_sha256,
-			s.valid_from, s.recorded_at, s.valid_to, s.superseded_at, s.invalidated_at,
-			EXISTS (
-				SELECT 1 FROM signal_basis_link b
-				WHERE b.project_id = s.project_id AND b.connection_id = s.connection_id AND b.item = s.item
-				  AND b.status = 'stale_input' AND ($3 = '' OR b.revision = s.revision)
-			)
-		FROM external_signal_revision s
-		WHERE s.project_id = $1 AND ($2 = '' OR s.connection_id = $2)
-		  AND (($3 = '' AND s.valid_to IS NULL) OR s.item = $3)
-		ORDER BY s.connection_id, s.item, s.sequence
-	`, project, connection, item)
+	rows, err := dbgen.New(a.db).ListDeskSignalRevisions(ctx, dbgen.ListDeskSignalRevisionsParams{
+		Item:         item,
+		ProjectID:    project,
+		ConnectionID: connection,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	revisions := []deskSignalRevision{}
-	for rows.Next() {
-		var rev deskSignalRevision
-		if err := rows.Scan(&rev.ConnectionID, &rev.Envelope, &rev.DeliveredBy, &rev.Integrity, &rev.Confidentiality,
-			&rev.ContentSHA256, &rev.ValidFrom, &rev.RecordedAt, &rev.ValidTo, &rev.SupersededAt, &rev.InvalidatedAt,
-			&rev.StaleInput); err != nil {
+	revisions := make([]deskSignalRevision, 0, len(rows))
+	for _, row := range rows {
+		var env knowledge.SignalV1
+		if err := json.Unmarshal(row.Envelope, &env); err != nil {
 			return nil, err
 		}
-		revisions = append(revisions, rev)
+		revisions = append(revisions, deskSignalRevision{
+			ConnectionID:    row.ConnectionID,
+			Envelope:        env,
+			DeliveredBy:     knowledge.DeliveredBy(row.DeliveredBy),
+			Integrity:       row.Integrity,
+			Confidentiality: row.Confidentiality,
+			ContentSHA256:   row.ContentSha256,
+			ValidFrom:       row.ValidFrom,
+			RecordedAt:      row.RecordedAt,
+			ValidTo:         row.ValidTo,
+			SupersededAt:    row.SupersededAt,
+			InvalidatedAt:   row.InvalidatedAt,
+			StaleInput:      row.StaleInput,
+		})
 	}
-	return revisions, rows.Err()
+	return revisions, nil
 }

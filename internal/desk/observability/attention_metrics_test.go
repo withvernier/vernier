@@ -3,6 +3,8 @@ package observability
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -98,10 +100,10 @@ func TestAttentionMetricsExcludesHumanPrivacyFields(t *testing.T) {
 		"granted_by_actor", "author_principal_id", "ingress_principal_id",
 		"presence", "inbox", "human_response",
 	}
-	lowerSQL := strings.ToLower(attentionMetricsSQL)
+	lowerSQL := strings.ToLower(loadListAttentionMetricsSQL(t))
 	for _, token := range forbiddenSQL {
 		if strings.Contains(lowerSQL, token) {
-			t.Errorf("attentionMetricsSQL must not reference forbidden human field %q", token)
+			t.Errorf("ListAttentionMetrics SQL must not reference forbidden human field %q", token)
 		}
 	}
 
@@ -223,9 +225,33 @@ func TestAttentionMetricsOptimizationAndPrometheusPG17(t *testing.T) {
 	}
 }
 
+func loadListAttentionMetricsSQL(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "sql", "queries", "observability_ops.sql"))
+	if err != nil {
+		t.Fatalf("read observability_ops.sql: %v", err)
+	}
+	const marker = "-- name: ListAttentionMetrics :many"
+	_, after, ok := strings.Cut(string(raw), marker)
+	if !ok {
+		t.Fatalf("observability_ops.sql missing %q", marker)
+	}
+	if nextIdx := strings.Index(after, "\n-- name:"); nextIdx >= 0 {
+		after = after[:nextIdx]
+	}
+	query := strings.TrimSpace(after)
+	if query == "" {
+		t.Fatalf("ListAttentionMetrics query body is empty")
+	}
+	return query
+}
+
 func seedAttentionMetricsFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, now time.Time, waveID string) {
 	t.Helper()
 	const taskID = "6b5a52db-50e4-43c4-9ad2-3d217f8d65f1"
+	for _, migration := range []string{"013_create_desk_project.sql", "014_alter_desk_project_ids.sql"} {
+		desktest.MustExec(t, ctx, pool, desktest.LoadMigrationSQL(t, migration))
+	}
 	var projectID string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO desk_project (repo) VALUES ('proj-alpha')
@@ -237,10 +263,10 @@ func seedAttentionMetricsFixture(t *testing.T, ctx context.Context, pool *pgxpoo
 		UPDATE coordinator_settings
 		SET control_level = 'a2', auto_stage = 'review', max_auto_risk = 'standard', chief_enabled = true
 		WHERE id = 1`)
-	desktest.MustExec(t, ctx, pool, `INSERT INTO task (id, kind, status, title) VALUES ($1, 'work', 'open', 'Attention metrics task')`, taskID)
-	desktest.MustExec(t, ctx, pool, `INSERT INTO item (task_id, repo, number, title, status) VALUES ($1, 'proj-alpha', 1, 'Attention metrics task', 'open')`, taskID)
-	desktest.MustExec(t, ctx, pool, `INSERT INTO plan (task_id, rev) VALUES ($1, 1)`, taskID)
-	desktest.MustExec(t, ctx, pool, `INSERT INTO plan_part (task_id, plan_rev, part, position) VALUES ($1, 1, 'R1', 1)`, taskID)
+	desktest.MustExec(t, ctx, pool, `INSERT INTO task (id, kind, title, owner_id) VALUES ($1, 'work', 'Attention metrics task', 'local')`, taskID)
+	desktest.MustExec(t, ctx, pool, `INSERT INTO item (task_id, repo) VALUES ($1, 'proj-alpha')`, taskID)
+	desktest.MustExec(t, ctx, pool, `INSERT INTO plan (task_id, rev, body_ref) VALUES ($1, 1, 'plan')`, taskID)
+	desktest.MustExec(t, ctx, pool, `INSERT INTO plan_part (task_id, plan_rev, part) VALUES ($1, 1, 'R1')`, taskID)
 
 	var runID, sessionID, turnID, cardID int64
 	if err := pool.QueryRow(ctx, `

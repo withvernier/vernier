@@ -280,7 +280,7 @@ func selectReplayCandidates(requested []replayCandidate, records map[replayCandi
 		}
 	}
 	if len(selected) > maxReplayCandidates {
-		return nil, fmt.Errorf("select at most %d candidates in the bundle", maxReplayCandidates)
+		return nil, fmt.Errorf("bundle may specify at most %d candidates", maxReplayCandidates)
 	}
 	return slices.SortedFunc(maps.Keys(selected), func(a, b replayCandidate) int {
 		return cmp.Or(cmp.Compare(a.Profile, b.Profile), cmp.Compare(a.SkillSHA, b.SkillSHA))

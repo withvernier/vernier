@@ -2,6 +2,7 @@ package transaction
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -190,41 +191,25 @@ func (w Work) loadMigrationReservations(repoKey, excludeTaskID string) ([]planni
 	}
 
 	// An approved baseline still reserves paths while a replacement is open or returned.
-	rows, err := db.Query(w.Context, `
-		WITH live_plans AS (
-			SELECT task_id, plan_rev FROM current_plan WHERE verdict IS NULL
-			UNION ALL
-			SELECT task_id, plan_rev FROM approved_plan
-		)
-		SELECT t.id::text, i.number, s.part, s.paths
-		FROM item i
-		JOIN task t ON t.id = i.task_id
-		JOIN live_plans p ON p.task_id = t.id
-		JOIN desk_scope s ON (s.task_id, s.plan_rev) = (p.task_id, p.plan_rev)
-		LEFT JOIN work_progress w ON w.task_id = t.id
-		WHERE btrim(i.repo) = $1 AND t.id::text <> $2
-		  AND t.closed_status IS NULL
-		  AND COALESCE(w.state, '') NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
-		  AND jsonb_typeof(s.paths) = 'array'
-	`, repoKey, strings.TrimSpace(excludeTaskID))
+	rows, err := dbgen.New(db).LoadMigrationReservations(w.Context, dbgen.LoadMigrationReservationsParams{
+		Repo:          repoKey,
+		ExcludeTaskID: strings.TrimSpace(excludeTaskID),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("load migration reservations: %w", err)
 	}
-	defer rows.Close()
 
-	var reservations []planning.MigrationReservation
-	for rows.Next() {
-		var taskID, part string
-		var number *int32
+	reservations := make([]planning.MigrationReservation, 0, len(rows))
+	for _, row := range rows {
 		var paths []string
-		if err := rows.Scan(&taskID, &number, &part, &paths); err != nil {
+		if err := json.Unmarshal(row.Paths, &paths); err != nil {
 			return nil, fmt.Errorf("read migration reservation: %w", err)
 		}
-		label := taskID
-		if number != nil && *number > 0 {
-			label = fmt.Sprintf("VRN-%d", *number)
+		label := row.TaskID
+		if row.Number != nil && *row.Number > 0 {
+			label = fmt.Sprintf("VRN-%d", *row.Number)
 		}
-		reservations = append(reservations, planning.MigrationReservation{Label: label + ":" + part, Paths: paths})
+		reservations = append(reservations, planning.MigrationReservation{Label: label + ":" + row.Part, Paths: paths})
 	}
-	return reservations, rows.Err()
+	return reservations, nil
 }

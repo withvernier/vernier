@@ -49,29 +49,25 @@ type TokenWasteReason struct {
 	Runs   int64  `json:"runs"`
 }
 
-const tokenWasteTelemetry = `
-SELECT tokens_in, tokens_out, cached_tokens, cache_creation_tokens, skill_sha, status,
-       NULLIF(ledger, '{}'::jsonb)
-FROM run_telemetry
-WHERE created_at >= $1::timestamptz AND created_at <= $2::timestamptz`
-
 func loadTokenWasteBreakdown(ctx context.Context, db dbgen.DBTX, since, until time.Time) (*TokenWasteBreakdown, error) {
-	rows, err := db.Query(ctx, tokenWasteTelemetry, since, until)
+	rows, err := dbgen.New(db).ListTokenWasteTelemetry(ctx, dbgen.ListTokenWasteTelemetryParams{
+		Since: since,
+		Until: until,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query token waste telemetry: %w", err)
 	}
-	defer rows.Close()
 	var totals tokenWasteTotals
-	for rows.Next() {
-		var run tokenWasteRun
-		if err := rows.Scan(&run.tokensIn, &run.tokensOut, &run.cachedTokens, &run.cacheCreationTokens,
-			&run.skillSHA, &run.status, &run.ledger); err != nil {
-			return nil, fmt.Errorf("scan token waste telemetry: %w", err)
-		}
-		totals.add(run)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read token waste telemetry: %w", err)
+	for _, r := range rows {
+		totals.add(tokenWasteRun{
+			tokensIn:            r.TokensIn,
+			tokensOut:           r.TokensOut,
+			cachedTokens:        r.CachedTokens,
+			cacheCreationTokens: r.CacheCreationTokens,
+			skillSHA:            r.SkillSha,
+			status:              r.Status,
+			ledger:              r.Ledger,
+		})
 	}
 	return totals.breakdown(), nil
 }

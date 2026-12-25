@@ -328,3 +328,47 @@ SELECT pg_catalog.pg_advisory_lock(
 -- name: ListRagSourceKeys :many
 SELECT source_key
 FROM rag_sources;
+
+-- name: ListAttentionMetrics :many
+SELECT
+	COALESCE(NULLIF(dp.repo, ''), NULLIF(i.repo, ''), a.project_id::text)::text AS project,
+	COALESCE(awr.wave_id::text, lwr.wave_id::text, '')::text AS wave_id,
+	COALESCE(
+		cs.control_level || '_' || cs.auto_stage || '_' || cs.max_auto_risk ||
+			CASE WHEN cs.chief_enabled THEN '_chief_on' ELSE '_chief_off' END,
+		'default'
+	)::text AS policy,
+	a.status,
+	a.attempt_count,
+	a.claim_until,
+	a.created_at,
+	ac.created_at AS action_card_created_at,
+	ct.ended_at AS chief_turn_ended_at,
+	a.completed_at,
+	COALESCE(a.outcome_kind, '')::text AS outcome_kind
+FROM task_attention a
+LEFT JOIN desk_project dp ON dp.project_id = a.project_id
+LEFT JOIN item i ON i.task_id = a.task_id
+LEFT JOIN work_run awr ON awr.id = a.assigned_run_id
+LEFT JOIN LATERAL (
+	SELECT wr.wave_id
+	FROM work_run wr
+	WHERE wr.task_id = a.task_id
+	  AND wr.wave_id IS NOT NULL
+	  AND wr.started_at <= sqlc.arg(until)::timestamptz
+	  AND (a.part_key IS NULL OR wr.part = a.part_key)
+	ORDER BY wr.started_at DESC, wr.id DESC
+	LIMIT 1
+) lwr ON awr.wave_id IS NULL
+LEFT JOIN coordinator_settings cs ON cs.id = 1
+LEFT JOIN coordinator_action_card ac ON ac.id = a.action_card_id
+LEFT JOIN coordinator_turn ct ON ct.id = a.chief_turn_id
+WHERE a.created_at <= sqlc.arg(until)::timestamptz
+  AND (
+      sqlc.narg(since)::timestamptz IS NULL
+      OR a.completed_at IS NULL
+      OR a.created_at >= sqlc.narg(since)::timestamptz
+      OR a.completed_at >= sqlc.narg(since)::timestamptz
+      OR COALESCE(ac.created_at, ct.ended_at, a.completed_at) >= sqlc.narg(since)::timestamptz
+  )
+ORDER BY a.id;

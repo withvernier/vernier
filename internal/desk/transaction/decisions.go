@@ -39,15 +39,16 @@ type DecideBatchResponse struct {
 // The single-review path has already validated its revision, including the
 // compatibility rule for revisions changed by unrelated tasks.
 func (w Work) decideWithOrigin(requestID int64, verdict, reason string) error {
-	var isPlan bool
-	if err := w.Tx.QueryRow(w.Context, "SELECT part IS NULL FROM review_request WHERE id = $1", requestID).Scan(&isPlan); err != nil {
+	q := dbgen.New(w.Tx)
+	isPlan, err := q.IsReviewRequestPlan(w.Context, requestID)
+	if err != nil {
 		return err
 	}
 	kind := ActionResultReview
 	if isPlan {
 		kind = ActionPlanReview
 	}
-	rev, err := dbgen.New(w.Tx).GetDeskRev(w.Context)
+	rev, err := q.GetDeskRev(w.Context)
 	if err != nil {
 		return err
 	}
@@ -64,16 +65,16 @@ func (w Work) recordReviewDecision(bound ExecutionContext, reason string) error 
 	if bound.Verdict == "return" && strings.TrimSpace(reason) == "" {
 		return problem("Укажите, что доработать")
 	}
-	if err := dbgen.New(w.Tx).WorkInsertDecision(w.Context, dbgen.WorkInsertDecisionParams{
+	q := dbgen.New(w.Tx)
+	if err := q.WorkInsertDecision(w.Context, dbgen.WorkInsertDecisionParams{
 		RequestID: bound.RequestID, Verdict: bound.Verdict, Reason: &reason, ActorID: bound.ActorID,
 	}); err != nil {
 		return err
 	}
-	_, err := w.Tx.Exec(w.Context,
-		"INSERT INTO decision_origin (request_id, origin) VALUES ($1, $2)",
-		bound.RequestID, bound.DecisionOrigin,
-	)
-	return err
+	return q.InsertDecisionOrigin(w.Context, dbgen.InsertDecisionOriginParams{
+		RequestID: bound.RequestID,
+		Origin:    bound.DecisionOrigin,
+	})
 }
 
 func (w Work) decideParts(c Command) ([]string, error) {

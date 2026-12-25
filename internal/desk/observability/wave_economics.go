@@ -3,6 +3,7 @@ package observability
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -414,155 +415,23 @@ func computeWaveEconomics(facts waveFacts, window waveInterval) *WaveEconomicsRe
 	return report
 }
 
-// Use a single database snapshot and project only workflow facts. Telemetry duration
-// and check observation timestamps do not establish machine start/finish boundaries.
-const waveEconomicsSQL = `
-WITH downstream_runs AS (
-	SELECT c.run_id FROM run_check_outcome c WHERE c.observed_at >= $1 AND c.observed_at <= $2
-	UNION
-	SELECT w.id FROM work_run w JOIN review_request r ON r.id = w.request_id
-	LEFT JOIN decision d ON d.request_id = r.id AND d.decided_at <= $2
-	WHERE r.requested_at <= $2 AND (d.decided_at IS NULL OR d.decided_at >= $1 OR EXISTS (
-	    SELECT FROM autonomy_audit_log l WHERE l.request_id = r.id AND l.stage = 'A4'
-	      AND l.created_at <= $2 AND l.updated_at >= $1
-	))
-), dispatches AS (
-	SELECT d.*, CASE
-	    WHEN t.run_id > 0 AND d.work_run_id > 0 AND t.run_id <> d.work_run_id THEN 0
-	    ELSE coalesce(nullif(d.work_run_id, 0), t.run_id, 0) END AS linked_run
-	FROM coordinator_dispatch d
-	LEFT JOIN run_telemetry t ON t.dispatch_id = d.id AND t.actor_kind = 'worker' AND t.created_at <= $2
-	WHERE d.created_at < $2 AND (d.ended_at IS NULL OR d.ended_at >= $1
-	      OR coalesce(nullif(d.work_run_id, 0), t.run_id) IN (SELECT run_id FROM downstream_runs))
-), attempts AS (
-	SELECT 'dispatch:' || d.id AS id, coalesce(nullif(d.repo, ''), i.repo, '') AS project, d.linked_run AS run_id,
-	       d.task_id, d.part_key AS part, d.plan_version AS plan, d.created_at AS created,
-	       d.started_at AS start, d.ended_at AS "end", d.status,
-	       d.trigger_event IN ('retry', 'resume', 'auto_resume') AS queued_on_create,
-	       coalesce(prev.ended_at <= d.created_at AND (
-	           prev.status = 'failed' OR EXISTS (
-	               SELECT FROM run_check_outcome c WHERE c.run_id = prev.work_run_id
-	                 AND NOT c.passed AND c.tree_sha <> '' AND c.observed_at <= d.created_at
-	           )), false) AS corrective
-	FROM dispatches d LEFT JOIN item i ON i.task_id = d.task_id
-	LEFT JOIN LATERAL (
-		SELECT p.work_run_id, p.status, p.ended_at, count(*) OVER () AS candidates
-		FROM coordinator_dispatch p
-		WHERE p.task_id = d.task_id AND p.part_key = d.part_key AND p.plan_version = d.plan_version
-		  AND p.ended_at <= d.created_at AND (p.resumed_by_dispatch_id = d.id
-		       OR (d.trigger_event = 'retry' AND d.trigger_rev > 0 AND p.trigger_rev = d.trigger_rev))
-		LIMIT 1
-	) prev ON prev.candidates = 1
-	UNION ALL
-	SELECT 'run:' || w.id, coalesce(i.repo, ''), w.id, w.task_id, w.part, w.plan_rev,
-	       w.started_at, w.started_at, w.ended_at, '', false, false
-	FROM work_run w LEFT JOIN item i ON i.task_id = w.task_id
-	WHERE w.started_at < $2 AND (w.ended_at IS NULL OR w.ended_at >= $1
-	      OR w.id IN (SELECT run_id FROM downstream_runs))
-	  AND (w.wave_id IS NOT NULL OR EXISTS (
-	      SELECT FROM run_telemetry t WHERE t.run_id = w.id AND t.actor_kind = 'worker' AND t.created_at <= $2
-	  ))
-	  AND NOT EXISTS (SELECT FROM coordinator_dispatch d WHERE d.work_run_id = w.id AND d.created_at < $2)
-	  AND NOT EXISTS (SELECT FROM dispatches d WHERE d.linked_run = w.id)
-), attributed AS (
-	SELECT a.*, w.wave_id, w.request_id, w.outcome AS run_outcome, w.ended_at AS run_end
-	FROM attempts a LEFT JOIN work_run w ON w.id = a.run_id AND w.task_id = a.task_id
-		AND w.part = a.part AND w.plan_rev = a.plan AND w.started_at < $2
-), scopes AS (
-	SELECT run_id, min(project) AS project, min(wave_id::text) AS wave_id, max(request_id) AS request_id
-	FROM attributed WHERE run_id > 0
-	GROUP BY run_id HAVING count(DISTINCT project) = 1
-), execution AS (
-	SELECT a.id, a.project, coalesce(a.wave_id::text, '') AS wave_id, a.created,
-	       a.start, a."end", a.queued_on_create,
-	       CASE
-	           WHEN r.id IS NOT NULL AND (latest.id <> r.id OR stale.changed OR verdict.verdict = 'return')
-	               THEN 'discarded'
-	           WHEN r.id IS NOT NULL AND verdict.verdict = 'approve' THEN 'accepted'
-	           WHEN r.id IS NOT NULL THEN 'pending'
-	           WHEN a."end" <= $2 AND (a.status IN ('failed', 'stopped')
-	               OR (a.run_end <= $2 AND a.run_outcome IN ('stopped', 'superseded'))) THEN 'discarded'
-	           WHEN a."end" IS NULL OR a."end" > $2 THEN 'pending'
-	           ELSE 'unknown'
-	       END AS outcome,
-	       a.corrective OR coalesce(prior.verdict = 'return', false) AS rework
-	FROM attributed a
-	LEFT JOIN review_request r ON r.id = a.request_id AND r.requested_at <= $2
-	LEFT JOIN decision verdict ON verdict.request_id = r.id AND verdict.decided_at <= $2
-	LEFT JOIN LATERAL (
-	    SELECT q.id FROM review_request q WHERE q.task_id = r.task_id AND q.part = r.part
-	      AND q.requested_at <= $2 ORDER BY q.id DESC LIMIT 1
-	) latest ON true
-	LEFT JOIN LATERAL (
-	    SELECT (b.criteria, b.target_branches) IS DISTINCT FROM (old.criteria, old.target_branches) AS changed
-	    FROM review_request q JOIN decision d ON d.request_id = q.id
-	    JOIN part_basis old ON old.task_id = r.task_id AND old.part = r.part AND old.plan_rev = r.plan_rev
-	    LEFT JOIN part_basis b ON b.task_id = q.task_id AND b.part = r.part AND b.plan_rev = q.plan_rev
-	    WHERE q.task_id = r.task_id AND q.part IS NULL AND q.plan_rev > r.plan_rev
-	      AND q.requested_at <= $2 AND d.verdict = 'approve' AND d.decided_at <= $2
-	      AND (b.criteria, b.target_branches) IS DISTINCT FROM (old.criteria, old.target_branches)
-	    LIMIT 1
-	) stale ON true
-	LEFT JOIN LATERAL (
-	    SELECT d.verdict FROM review_request q LEFT JOIN decision d ON d.request_id = q.id AND d.decided_at <= a.start
-	    WHERE q.task_id = a.task_id AND q.part = a.part AND q.plan_rev = a.plan AND q.requested_at < a.start
-	    ORDER BY q.id DESC LIMIT 1
-	) prior ON true
-), checks AS (
-	SELECT c.id, s.project, coalesce(s.wave_id, '') AS wave_id,
-	       c.tree_sha AS tree, c.observed_at AS observed, c.duration_ms, c.passed
-	FROM run_check_outcome c JOIN scopes s ON s.run_id = c.run_id
-	WHERE c.observed_at >= $1 AND c.observed_at <= $2
-), gates AS (
-	SELECT r.id AS request_id, s.project, coalesce(s.wave_id, '') AS wave_id,
-	       r.task_id::text AS task, r.part, coalesce(nullif(r.commits, '{}'::jsonb)::text, r.artifact_ref) AS revision, k.kind,
-	       coalesce(a.risk_tier, '') AS risk,
-	       CASE WHEN a.gate_snapshot ? 'control_level' THEN
-	           jsonb_build_array(a.autonomy_mode, a.gate_snapshot->>'control_level',
-	               a.gate_snapshot->>'auto_stage', a.gate_snapshot->>'max_auto_risk',
-	               a.gate_snapshot->>'merge_target_mode', a.gate_snapshot->>'hedwig_policy',
-	               a.gate_snapshot->>'audit_sample_pct', a.gate_snapshot->>'lease_expired')::text
-	           ELSE '' END AS policy,
-	       coalesce(a.action, '') AS action,
-	       CASE WHEN k.kind = 'A2' AND d.verdict IS NOT NULL THEN d.verdict
-	            WHEN k.kind = 'A2' AND next.requested_at IS NOT NULL THEN 'superseded'
-	            WHEN a.status IN ('merged', 'vetoed', 'reverted', 'overridden', 'failed') THEN a.status
-	            ELSE 'unresolved' END AS outcome,
-	       CASE WHEN k.kind = 'A2' THEN r.requested_at ELSE a.created_at END AS opened,
-	       a.created_at AS actionable,
-	       CASE WHEN k.kind = 'A2' THEN d.decided_at END AS resolved, next.requested_at AS superseded,
-	       t.closed_at
-	FROM scopes s JOIN review_request r ON r.id = s.request_id AND r.requested_at <= $2
-	JOIN task t ON t.id = r.task_id
-	CROSS JOIN (VALUES ('A2'), ('A4')) AS k(kind)
-	LEFT JOIN decision d ON d.request_id = r.id AND d.decided_at <= $2
-	LEFT JOIN LATERAL (
-	    SELECT l.action, l.status, l.risk_tier, l.autonomy_mode, l.gate_snapshot, l.created_at
-	    FROM autonomy_audit_log l WHERE l.request_id = r.id AND l.stage = k.kind
-	      AND l.created_at <= $2 AND l.updated_at <= $2
-	    ORDER BY l.updated_at DESC, l.id DESC LIMIT 1
-	) a ON true
-	LEFT JOIN LATERAL (
-	    SELECT q.requested_at FROM review_request q WHERE q.task_id = r.task_id AND q.part = r.part
-	      AND q.id > r.id AND q.requested_at <= $2 ORDER BY q.id LIMIT 1
-	) next ON true
-	WHERE (k.kind = 'A2' OR a.action IS NOT NULL)
-	  AND (r.requested_at >= $1 OR coalesce(d.decided_at, next.requested_at, $2) >= $1
-	       OR a.created_at >= $1)
-)
-SELECT coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM execution e
-                 WHERE (e."end" IS NULL OR e."end" >= $1)
-                   AND (e.start IS DISTINCT FROM e."end" OR e.start IS NULL OR e.wave_id <> ''
-                        OR e.queued_on_create OR e.outcome IN ('accepted', 'discarded'))), '[]'::jsonb),
-       coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM checks c), '[]'::jsonb),
-       coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.opened, g.request_id) FROM gates g), '[]'::jsonb)
-`
-
 func loadWaveEconomics(ctx context.Context, db dbgen.DBTX, since, cutoff time.Time) (*WaveEconomicsReport, error) {
-	var facts waveFacts
-	err := db.QueryRow(ctx, waveEconomicsSQL, since, cutoff).Scan(&facts.Attempts, &facts.Checks, &facts.Gates)
+	row, err := dbgen.New(db).LoadWaveEconomicsFacts(ctx, dbgen.LoadWaveEconomicsFactsParams{
+		Since:  since,
+		Cutoff: cutoff,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("load wave economics: %w", err)
+	}
+	var facts waveFacts
+	if err := json.Unmarshal(row.Attempts, &facts.Attempts); err != nil {
+		return nil, fmt.Errorf("decode wave economics attempts: %w", err)
+	}
+	if err := json.Unmarshal(row.Checks, &facts.Checks); err != nil {
+		return nil, fmt.Errorf("decode wave economics checks: %w", err)
+	}
+	if err := json.Unmarshal(row.Gates, &facts.Gates); err != nil {
+		return nil, fmt.Errorf("decode wave economics gates: %w", err)
 	}
 	return computeWaveEconomics(facts, waveInterval{since, cutoff}), nil
 }

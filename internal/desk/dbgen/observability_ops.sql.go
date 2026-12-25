@@ -55,6 +55,102 @@ func (q *Queries) ListActivityPendingReviewDetails(ctx context.Context, arg List
 	return items, nil
 }
 
+const listAttentionMetrics = `-- name: ListAttentionMetrics :many
+SELECT
+	COALESCE(NULLIF(dp.repo, ''), NULLIF(i.repo, ''), a.project_id::text)::text AS project,
+	COALESCE(awr.wave_id::text, lwr.wave_id::text, '')::text AS wave_id,
+	COALESCE(
+		cs.control_level || '_' || cs.auto_stage || '_' || cs.max_auto_risk ||
+			CASE WHEN cs.chief_enabled THEN '_chief_on' ELSE '_chief_off' END,
+		'default'
+	)::text AS policy,
+	a.status,
+	a.attempt_count,
+	a.claim_until,
+	a.created_at,
+	ac.created_at AS action_card_created_at,
+	ct.ended_at AS chief_turn_ended_at,
+	a.completed_at,
+	COALESCE(a.outcome_kind, '')::text AS outcome_kind
+FROM task_attention a
+LEFT JOIN desk_project dp ON dp.project_id = a.project_id
+LEFT JOIN item i ON i.task_id = a.task_id
+LEFT JOIN work_run awr ON awr.id = a.assigned_run_id
+LEFT JOIN LATERAL (
+	SELECT wr.wave_id
+	FROM work_run wr
+	WHERE wr.task_id = a.task_id
+	  AND wr.wave_id IS NOT NULL
+	  AND wr.started_at <= $1::timestamptz
+	  AND (a.part_key IS NULL OR wr.part = a.part_key)
+	ORDER BY wr.started_at DESC, wr.id DESC
+	LIMIT 1
+) lwr ON awr.wave_id IS NULL
+LEFT JOIN coordinator_settings cs ON cs.id = 1
+LEFT JOIN coordinator_action_card ac ON ac.id = a.action_card_id
+LEFT JOIN coordinator_turn ct ON ct.id = a.chief_turn_id
+WHERE a.created_at <= $1::timestamptz
+  AND (
+      $2::timestamptz IS NULL
+      OR a.completed_at IS NULL
+      OR a.created_at >= $2::timestamptz
+      OR a.completed_at >= $2::timestamptz
+      OR COALESCE(ac.created_at, ct.ended_at, a.completed_at) >= $2::timestamptz
+  )
+ORDER BY a.id
+`
+
+type ListAttentionMetricsParams struct {
+	Until time.Time  `json:"until"`
+	Since *time.Time `json:"since"`
+}
+
+type ListAttentionMetricsRow struct {
+	Project             string     `json:"project"`
+	WaveID              string     `json:"wave_id"`
+	Policy              string     `json:"policy"`
+	Status              string     `json:"status"`
+	AttemptCount        int32      `json:"attempt_count"`
+	ClaimUntil          *time.Time `json:"claim_until"`
+	CreatedAt           time.Time  `json:"created_at"`
+	ActionCardCreatedAt *time.Time `json:"action_card_created_at"`
+	ChiefTurnEndedAt    *time.Time `json:"chief_turn_ended_at"`
+	CompletedAt         *time.Time `json:"completed_at"`
+	OutcomeKind         string     `json:"outcome_kind"`
+}
+
+func (q *Queries) ListAttentionMetrics(ctx context.Context, arg ListAttentionMetricsParams) ([]ListAttentionMetricsRow, error) {
+	rows, err := q.db.Query(ctx, listAttentionMetrics, arg.Until, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttentionMetricsRow{}
+	for rows.Next() {
+		var i ListAttentionMetricsRow
+		if err := rows.Scan(
+			&i.Project,
+			&i.WaveID,
+			&i.Policy,
+			&i.Status,
+			&i.AttemptCount,
+			&i.ClaimUntil,
+			&i.CreatedAt,
+			&i.ActionCardCreatedAt,
+			&i.ChiefTurnEndedAt,
+			&i.CompletedAt,
+			&i.OutcomeKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDayReviewPriorityDetails = `-- name: ListDayReviewPriorityDetails :many
 
 SELECT (CASE WHEN p_ids.part = '' THEN plan.request_id ELSE part.request_id END)::bigint AS request_id,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/riskpath"
@@ -35,6 +36,22 @@ type ActionabilityQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
+type actionabilityQueryDB struct {
+	ActionabilityQuerier
+}
+
+func (actionabilityQueryDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, fmt.Errorf("actionability querier does not support Exec")
+}
+
+func (actionabilityQueryDB) QueryRow(context.Context, string, ...any) pgx.Row {
+	panic("actionability querier does not support QueryRow")
+}
+
+func (actionabilityQueryDB) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	return 0, fmt.Errorf("actionability querier does not support CopyFrom")
+}
+
 // LoadTaskActionability projects the page and totals from one PostgreSQL
 // statement snapshot. SQL loads facts, while the pure projection assigns groups.
 func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts ActionabilityListOptions) (TaskActionabilityPage, error) {
@@ -49,15 +66,20 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	if opts.Limit == 0 {
 		opts.Limit = 50
 	}
-	rows, err := db.Query(ctx, loadTaskActionabilitySQL, opts.Repo, opts.Viewer)
+	var dbtx dbgen.DBTX
+	if v, ok := db.(dbgen.DBTX); ok {
+		dbtx = v
+	} else {
+		dbtx = actionabilityQueryDB{db}
+	}
+	rows, err := dbgen.New(dbtx).LoadTaskActionability(ctx, dbgen.LoadTaskActionabilityParams{
+		Repo:   opts.Repo,
+		Viewer: opts.Viewer,
+	})
 	if err != nil {
 		return TaskActionabilityPage{}, fmt.Errorf("query task actionability: %w", err)
 	}
-	factsList, err := collectActionabilityFacts(rows, opts)
-	rows.Close()
-	if err != nil {
-		return TaskActionabilityPage{}, err
-	}
+	factsList := collectActionabilityFacts(rows, opts)
 	openQuestions, err := loadOpenQuestionTasks(ctx, db, factsList)
 	if err != nil {
 		return TaskActionabilityPage{}, err
@@ -90,7 +112,7 @@ func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts Ac
 	return page, nil
 }
 
-func collectActionabilityFacts(rows pgx.Rows, opts ActionabilityListOptions) ([]TaskActionabilityFacts, error) {
+func collectActionabilityFacts(rows []dbgen.LoadTaskActionabilityRow, opts ActionabilityListOptions) []TaskActionabilityFacts {
 	var list []TaskActionabilityFacts
 	var facts TaskActionabilityFacts
 	prefixes := make(map[string]string)
@@ -99,11 +121,8 @@ func collectActionabilityFacts(rows pgx.Rows, opts ActionabilityListOptions) ([]
 		facts.MergeVerified = facts.MergeVerified && allPartsMerged
 		list = append(list, facts)
 	}
-	for rows.Next() {
-		task, part, repo, err := scanActionabilityRow(rows, opts.Viewer)
-		if err != nil {
-			return nil, fmt.Errorf("scan task actionability: %w", err)
-		}
+	for _, row := range rows {
+		task, part, repo := actionabilityFactsFromRow(row, opts.Viewer)
 		if task.TaskID != facts.TaskID {
 			if facts.TaskID != "" {
 				appendTask()
@@ -123,13 +142,10 @@ func collectActionabilityFacts(rows pgx.Rows, opts ActionabilityListOptions) ([]
 			allPartsMerged = allPartsMerged && part.State == "accepted" && !part.MergeDue
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read task actionability: %w", err)
-	}
 	if facts.TaskID != "" {
 		appendTask()
 	}
-	return list, nil
+	return list
 }
 
 func loadOpenQuestionTasks(ctx context.Context, db ActionabilityQuerier, factsList []TaskActionabilityFacts) (map[string]bool, error) {
@@ -176,34 +192,43 @@ func loadOpenQuestionTasks(ctx context.Context, db ActionabilityQuerier, factsLi
 	return openTasks, nil
 }
 
-func scanActionabilityRow(row pgx.Rows, viewer string) (TaskActionabilityFacts, PartActionabilityFacts, string, error) {
-	var task TaskActionabilityFacts
-	var part PartActionabilityFacts
-	var repo string
-	var ownerID, ownerKind, planReviewerID, planReviewerKind, reviewerID, reviewerKind, holderID, holderKind string
-	var sharedReviewer bool
-	err := row.Scan(
-		&task.TaskID, &task.Number, &task.Title, &repo, &task.Lifecycle, &task.State, &ownerID, &ownerKind,
-		&planReviewerID, &planReviewerKind, &task.PlanDecisionOrigin, &sharedReviewer,
-		&part.Part, &part.State, &reviewerID, &reviewerKind, &holderID, &holderKind, &part.ActiveRun,
-		&part.DependencyBlocked, &part.CriticalStatus, &part.ChecksDue, &part.MergeDue, &part.MergeVerified,
-		&part.DecisionOrigin, &part.CriticalDecisionOrigin,
-	)
-	if err != nil {
-		return task, part, repo, err
+func actionabilityFactsFromRow(row dbgen.LoadTaskActionabilityRow, viewer string) (TaskActionabilityFacts, PartActionabilityFacts, string) {
+	var number int32
+	if row.Number != nil {
+		number = *row.Number
+	}
+	task := TaskActionabilityFacts{
+		TaskID:             row.TaskID,
+		Number:             number,
+		Title:              row.Title,
+		Lifecycle:          ActionabilityLifecycle(row.Lifecycle),
+		State:              row.State,
+		PlanDecisionOrigin: row.PlanDecisionOrigin,
+	}
+	part := PartActionabilityFacts{
+		Part:                   row.Part,
+		State:                  row.PartState,
+		ActiveRun:              row.ActiveRun,
+		DependencyBlocked:      row.DependencyBlocked,
+		CriticalStatus:         row.CriticalStatus,
+		ChecksDue:              row.ChecksDue,
+		MergeDue:               row.MergeDue,
+		MergeVerified:          row.MergeVerified,
+		DecisionOrigin:         row.DecisionOrigin,
+		CriticalDecisionOrigin: row.CriticalDecisionOrigin,
 	}
 
-	task.Planner = resolveActionabilityOwner(ownerID, ownerKind, OwnerHuman)
-	task.PlanReviewer = resolveActionabilityReviewer(planReviewerID, planReviewerKind, viewer, sharedReviewer)
-	task.QuestionOwner = resolveActionabilityQuestionOwner(task.PlanReviewer, ownerID, ownerKind, viewer, sharedReviewer)
+	task.Planner = resolveActionabilityOwner(row.OwnerID, row.OwnerKind, OwnerHuman)
+	task.PlanReviewer = resolveActionabilityReviewer(row.PlanReviewerID, row.PlanReviewerKind, viewer, row.SharedReviewer)
+	task.QuestionOwner = resolveActionabilityQuestionOwner(task.PlanReviewer, row.OwnerID, row.OwnerKind, viewer, row.SharedReviewer)
 	part.Executor = task.Planner
 	if part.ActiveRun {
-		part.Executor = resolveActionabilityOwner(holderID, holderKind, OwnerAgent)
+		part.Executor = resolveActionabilityOwner(row.HolderID, row.HolderKind, OwnerAgent)
 	}
-	part.Reviewer = resolveActionabilityReviewer(reviewerID, reviewerKind, viewer, sharedReviewer)
+	part.Reviewer = resolveActionabilityReviewer(row.ReviewerID, row.ReviewerKind, viewer, row.SharedReviewer)
 	part.CriticalReviewer = task.PlanReviewer
 	part.MergeOwner = task.Planner
-	return task, part, repo, nil
+	return task, part, row.Repo
 }
 
 func resolveActionabilityReviewer(id, kind, viewer string, sharedReviewer bool) ActionabilityOwner {
@@ -244,87 +269,3 @@ func resolveActionabilityOwner(id, kind string, fallback ActionabilityOwnerKind)
 		return ActionabilityOwner{Kind: ActionabilityOwnerKind(kind), ID: id}
 	}
 }
-
-const loadTaskActionabilitySQL = `
-WITH viewer AS (
-    SELECT EXISTS (
-        SELECT FROM project_member pm JOIN actor a ON a.id = pm.actor_id
-        WHERE pm.actor_id = $2 AND pm.role IN ('admin', 'maintainer')
-          AND a.kind = 'human' AND a.disabled_at IS NULL
-    ) AS shared_reviewer
-)
-SELECT t.id::text, i.number, t.title, i.repo, COALESCE(t.closed_status, ''), w.state,
-       t.owner_id, COALESCE(CASE WHEN owner.disabled_at IS NOT NULL THEN 'disabled' ELSE owner.kind END, ''),
-       COALESCE(plan_inbox.reviewer, plan_request.reviewer, ''),
-       COALESCE(CASE WHEN plan_actor.disabled_at IS NOT NULL THEN 'disabled' ELSE plan_actor.kind END, ''),
-       COALESCE(plan_origin.origin, ''), viewer.shared_reviewer,
-       COALESCE(p.part, ''), COALESCE(p.state, ''), COALESCE(result_inbox.reviewer, ''),
-       COALESCE(CASE WHEN result_actor.disabled_at IS NOT NULL THEN 'disabled' ELSE result_actor.kind END, ''),
-       COALESCE(run.holder, ''),
-       COALESCE(CASE WHEN holder.disabled_at IS NOT NULL THEN 'disabled' ELSE holder.kind END, ''), run.id IS NOT NULL,
-       EXISTS (` + blockedActionabilityDependencySQL + `),
-       COALESCE(gate.status, ''), COALESCE(cardinality(p.checks_due) > 0, false),
-       COALESCE(cardinality(p.repos_due) > 0, false),
-       COALESCE(p.state = 'accepted' AND p.target_branches <> '{}' AND cardinality(p.repos_due) = 0, false),
-       COALESCE(result_origin.origin, ''), COALESCE(critical_origin.origin, '')
-FROM item i
-JOIN task t ON t.id = i.task_id
-JOIN work_progress w ON w.task_id = i.task_id
-CROSS JOIN viewer
-LEFT JOIN current_plan plan ON plan.task_id = i.task_id
-LEFT JOIN review_request plan_request ON plan_request.id = plan.request_id
-LEFT JOIN inbox plan_inbox ON plan_inbox.id = plan.request_id
-LEFT JOIN decision_origin plan_origin ON plan_origin.request_id = plan.request_id
-LEFT JOIN submission plan_body ON plan_body.request_id = plan.request_id
-LEFT JOIN part_progress p ON (p.task_id, p.plan_rev) = (plan.task_id, plan.plan_rev)
-    AND plan.verdict = 'approve'
-LEFT JOIN inbox result_inbox ON result_inbox.id = p.request_id AND result_inbox.plan_rev = p.plan_rev
-LEFT JOIN decision_origin result_origin ON result_origin.request_id = p.request_id
-LEFT JOIN critical_gate gate ON gate.task_id = p.task_id AND gate.part = p.part
-LEFT JOIN critical_decision_origin critical_origin ON critical_origin.letter_id = gate.letter_id
-    AND gate.plan_rev = p.plan_rev
-LEFT JOIN work_run run ON (run.task_id, run.plan_rev, run.part) = (p.task_id, p.plan_rev, p.part)
-    AND run.ended_at IS NULL AND run.parent_run_id IS NULL
-LEFT JOIN actor owner ON owner.id = t.owner_id
-LEFT JOIN actor plan_actor ON plan_actor.id = COALESCE(plan_inbox.reviewer, plan_request.reviewer)
-LEFT JOIN actor result_actor ON result_actor.id = result_inbox.reviewer
-LEFT JOIN actor holder ON holder.id = run.holder
-WHERE ($1 = '' OR i.repo = $1)
-ORDER BY i.updated_rev DESC, i.number DESC, p.part
-`
-
-// A dependency is satisfied by acceptance of the referenced part in its current
-// approved plan, or complete evidence for a reference to a whole task.
-const blockedActionabilityDependencySQL = `
-    SELECT
-    FROM LATERAL (
-        SELECT CASE WHEN p.part ~ '^R[1-9][0-9]?$' AND pg_input_is_valid(plan_body.body, 'jsonb')
-                    THEN plan_body.body::jsonb -> (substring(p.part, 2)::int - 1) -> 'Depends'
-               END AS dependencies
-    ) AS plan_part_body
-    CROSS JOIN LATERAL jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(plan_part_body.dependencies) = 'array'
-             THEN plan_part_body.dependencies ELSE '[]'::jsonb END
-    ) AS ref(raw)
-    CROSS JOIN LATERAL (
-        SELECT upper(btrim(ref.raw)) AS key,
-               regexp_match(upper(btrim(ref.raw)), '^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)(?::(R[1-9][0-9]?))?$') AS target
-    ) AS dep
-    LEFT JOIN item dep_item ON dep_item.number = CASE WHEN pg_input_is_valid(dep.target[1], 'integer') THEN dep.target[1]::int END
-    WHERE (p.state IN ('missing', 'returned', 'stale', 'resubmit'))
-      AND NOT CASE
-        WHEN dep.key ~ '^R[1-9][0-9]?$' THEN EXISTS (
-            SELECT FROM current_part x
-            WHERE x.task_id = p.task_id AND x.plan_rev = p.plan_rev AND x.part = dep.key AND x.state = 'accepted'
-        )
-        WHEN dep.target[2] IS NOT NULL THEN EXISTS (
-            SELECT FROM current_plan cp JOIN current_part x USING (task_id, plan_rev)
-            WHERE cp.task_id = dep_item.task_id AND cp.verdict = 'approve'
-              AND x.part = dep.target[2] AND x.state = 'accepted'
-        )
-        WHEN dep.target[1] IS NOT NULL THEN EXISTS (
-            SELECT FROM work_progress wp WHERE wp.task_id = dep_item.task_id AND wp.state = 'evidence_complete'
-        )
-        ELSE false
-      END
-`

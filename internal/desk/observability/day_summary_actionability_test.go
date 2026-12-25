@@ -47,7 +47,7 @@ func TestDaySummaryActionabilityParity(t *testing.T) {
 	}
 	reviewCount := 0
 	countReview := func(step projection.Actionability) {
-		if step.Phase == projection.PhaseReview && step.PrimaryAction != projection.ActionReviewCritical {
+		if step.Phase == projection.PhaseReview && (step.Reason == "plan_review_due" || step.Reason == "result_review_due") {
 			reviewCount++
 		}
 	}

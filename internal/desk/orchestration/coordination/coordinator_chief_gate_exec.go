@@ -222,11 +222,10 @@ func (e *ChiefEngine) autoExecuteGateReview(
 		}
 		principal.AuthorizeDelegation = func(ctx context.Context, tx pgx.Tx, locked transaction.ActionRequest) (bool, error) {
 			// Keep delegation settings stable until the bound verdict is committed.
-			var id int
-			if err := tx.QueryRow(ctx, "SELECT id FROM coordinator_settings WHERE id = 1 FOR SHARE").Scan(&id); err != nil {
+			q := dbgen.New(tx)
+			if _, err := q.LockCoordinatorSettingsForShare(ctx); err != nil {
 				return false, err
 			}
-			q := dbgen.New(tx)
 			live, enabled, ok := transaction.LoadAutonomySettingsWithChief(ctx, q)
 			if !ok || !enabled {
 				return false, transaction.ErrActionForbidden
@@ -433,7 +432,9 @@ func (e *ChiefEngine) recordChiefReview(
 		if err != nil {
 			return event, err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO critical_decision_origin (letter_id, origin) VALUES ($1, $2)", letterID, bound.DecisionOrigin); err != nil {
+		if err := q.InsertCriticalDecisionOrigin(ctx, dbgen.InsertCriticalDecisionOriginParams{
+			LetterID: letterID, Origin: bound.DecisionOrigin,
+		}); err != nil {
 			return event, err
 		}
 		event.Kind, event.Letter, event.Request = "decision", letterID, 0
@@ -443,7 +444,9 @@ func (e *ChiefEngine) recordChiefReview(
 		}); err != nil {
 			return event, err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO decision_origin (request_id, origin) VALUES ($1, $2)", bound.RequestID, bound.DecisionOrigin); err != nil {
+		if err := q.InsertDecisionOrigin(ctx, dbgen.InsertDecisionOriginParams{
+			RequestID: bound.RequestID, Origin: bound.DecisionOrigin,
+		}); err != nil {
 			return event, err
 		}
 		if err := e.app.NewWork(ctx, tx).AfterApprove(bound.RequestID); err != nil {
