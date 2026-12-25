@@ -6,7 +6,7 @@ capabilities: [work-review, worktree-git, desk-workbench, coordinator-waves]
 
 # ADR-0061: Происхождение hunk, детектор `unobserved_diff` и неизменяемые снимки деревьев решений
 
-> Развивает [ADR-0001](ADR-0001-git-and-decisions.md), [ADR-0002](ADR-0002-part-review.md), [ADR-0005](ADR-0005-versioned-contracts.md), [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md), [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md), [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md) и [ADR-0049](ADR-0049-deterministic-episode-trace-and-guided-exit-interview.md).
+> Развивает [ADR-0001](ADR-0001-git-and-decisions.md), [ADR-0002](ADR-0002-part-review.md), [ADR-0005](ADR-0005-versioned-contracts.md), [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md), [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md), [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md) и [ADR-0049](ADR-0049-deterministic-episode-trace-and-guided-exit-interview.md); дорожная карта Фаз 2–3 согласована с [ADR-0062](ADR-0062-private-operator-hunk-notes-and-structural-run-lease.md) и [ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md).
 
 ## Контекст
 
@@ -50,16 +50,18 @@ capabilities: [work-review, worktree-git, desk-workbench, coordinator-waves]
 
 ### 3. Происхождение hunk (`Hunk Provenance`) и детектор `unobserved_diff`
 
-Над неизменяемыми снимками деревьев и детерминированным `EpisodeTrace` ([ADR-0049](ADR-0049-deterministic-episode-trace-and-guided-exit-interview.md)) вводится модель происхождения изменений (эпистемический класс `observed_fact`):
+Над неизменяемыми снимками деревьев (`review_request_git_snapshot` и sub-commit слоем `run_live_snapshot` по [ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md)) и детерминированным `EpisodeTrace` ([ADR-0049](ADR-0049-deterministic-episode-trace-and-guided-exit-interview.md)) вводится модель происхождения изменений (эпистемический класс `observed_fact`):
 
 | Метка происхождения | Детерминированное условие |
 | --- | --- |
 | `agent_observed` | Файл прочитан в наблюдаемой трассе запуска (`coverage == full`) до записи и изменён зарегистрированным инструментом записи агента. |
 | `blind_edit` | Зафиксирована правка файла без предварительного чтения (`coordinator.TPBlindEdit`). Поворотные точки `TPBlindEdit` сохраняются в `projectEpisodeRetrospective` и не отбрасываются при сериализации. |
 | `carried_over` | Blob OID файла в текущем `review_request_git_snapshot` полностью совпадает с `new_oid` предыдущего снимка решения по той же части. |
-| `unobserved_diff` | Изменение присутствует в `head_tree_sha` (или в `decision_delta`), но не подтверждено наблюдаемыми операциями записи агента в `EpisodeTrace` (например, внешняя правка, неперехваченная shell-модификация, скрытый rebase или изменение после последнего оценённого `tree_sha`). |
+| `operator_edit` | Точечная правка, выполненная оператором прямо в `DiffSheet` через серверную транзакцию ([ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md)) с явной атрибуцией `actor_id` и фиксацией нового `tree_sha` (не классифицируется как `unobserved_diff`). |
+| `human_direct` | Прямая правка человека в рабочей копии (`vrn pair` или подтверждённый серверный коммит человека по [ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md)), отличаемая от неперехваченной мутации агента. |
+| `unobserved_diff` | Изменение присутствует в `head_tree_sha` (или в `decision_delta` / `run_live_snapshot`), но не подтверждено ни наблюдаемыми операциями записи агента в `EpisodeTrace`, ни серверным фактом `operator_edit` / `human_direct` (например, внешняя правка, неперехваченная shell-модификация, скрытый rebase или изменение после последнего оценённого `tree_sha`). |
 
-Детектор `unobserved_diff` работает строго по фактам Git (`review_request_git_snapshot`, `DiffFileBlobs`) и событиям харнесса (`EpisodeTrace`), не вызывает LLM и при неполном покрытии трассы (`coverage != full`) явно маркирует недостаточность наблюдения (`not_observed` / `unknown` по [ADR-0027](ADR-0027-open-world-verification-observability-and-discovery.md)), не порождая ложных обвинений.
+Детектор `unobserved_diff` работает строго по фактам Git (`review_request_git_snapshot`, `run_live_snapshot`, `DiffFileBlobs`), серверным фактам правок оператора и событиям харнесса (`EpisodeTrace`), не вызывает LLM и при неполном покрытии трассы (`coverage != full`) явно маркирует недостаточность наблюдения (`not_observed` / `unknown` по [ADR-0027](ADR-0027-open-world-verification-observability-and-discovery.md)), не порождая ложных обвинений.
 
 ### 4. `decision_delta` и маркер `stale`-файлов в `DiffSheet` (без слежки по ADR-0048)
 
@@ -81,7 +83,8 @@ capabilities: [work-review, worktree-git, desk-workbench, coordinator-waves]
 | Этап | Область | Критерий готовности |
 | --- | --- | --- |
 | **Фаза 1 (VRN-1198)** | `DiffPatch` (деревья + фикс `base == head`), `DiffFileBlobs` (`--full-index`), миграция `059_review_request_git_snapshot.sql`, SQL-проекции и `dbgen`, сохранение снимков на `submit` и `return_merge`, `TPBlindEdit` в ретроспективе, `CheckNoSecrets` для `line_key`, детерминированный fallback SHA, `gitSnapshot`, `decision_delta`, `computeStaleFileSet`, `diff-flow-labels.ts` (9 локалей) и маркер `stale` в `DiffFlowOutline`/`DiffSheet`. | Все целевые Go- и Web-тесты, `go run ./cmd/vrn agent spec validate`, `arch check -reflexion -strict` и `arch check -erosion` зелёные; исторические задачи без снимков рендерятся без регрессий. |
-| **Фаза 2** | Сопоставитель происхождения на уровне hunk-ов (`HunkProvenance`), детектор `unobserved_diff` поверх `EpisodeTrace` + `review_request_git_snapshot` в `internal/gitcheck/factsheet` и отображение hunk-бейджей происхождения в `DiffSheet`. | Детерминированная классификация `agent_observed` / `blind_edit` / `carried_over` / `unobserved_diff` с честной деградацией `not_observed` при `coverage != full` и нулевой слежкой за человеком. |
+| **Фаза 2 (согласовано с [ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md))** | Открытый sub-commit слой снимков деревьев (`run_live_snapshot` в PG17 + `refs/vernier/live/<run_id>` поверх `WorktreeTreeSHA`, узкий интерфейс бэкенда снимков для будущего `jj`), сопоставитель происхождения на уровне hunk-ов (`HunkProvenance`) и детектор `unobserved_diff` поверх `EpisodeTrace` + `review_request_git_snapshot` + `run_live_snapshot` в `internal/gitcheck/factsheet`, а также hunk-бейджи происхождения и инкрементальные переходы между sub-commit чекпоинтами в `DiffSheet` и структурированном live-стриме. | Детерминированная классификация `agent_observed` / `blind_edit` / `carried_over` / `operator_edit` / `human_direct` / `unobserved_diff` с честной деградацией `not_observed` при `coverage != full`, воспроизводимые `tree..tree` снимки в `local` и C1 (`refs/vernier/live/<run_id>` + GC) и нулевая слежка за человеком. |
+| **Фаза 3 (согласовано с [ADR-0063](ADR-0063-agent-native-workspace-subcommit-snapshots-and-team-review.md) и [ADR-0062](ADR-0062-private-operator-hunk-notes-and-structural-run-lease.md))** | Интеграция точечных правок оператора в `DiffSheet` (`origin_kind = operator_edit` / `human_direct`) с фиксацией нового снимка дерева и инвалидацией прежних `A0`-доказательств; поставка снимков, `decision_delta` и `HunkProvenance` как машинного grounding-контекста в Read-only Review Subthread; опциональный адаптер бэкенда снимков `jj` поверх общего контракта `tree_sha` и `file_blobs`. | Правки `operator_edit` / `human_direct` не вызывают ложного `unobserved_diff` и обязательно перепроверяются оракулом `A0`; Review Subthread разделяет `observed_fact` и `agent_hypothesis` без прав записи; ядро остаётся полностью независимым от `jj`. |
 
 ## Альтернативы и последствия
 
