@@ -351,8 +351,8 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		TrustedProxies: proxies,
 	})
 	ConfigureOAuth(app, auth.OAuthConfig{
-		GitHub: &auth.OAuthProviderConfig{ClientID: "gh-id", ClientSecret: "gh-sec"},
-		Gitea:  &auth.OAuthProviderConfig{BaseURL: "https://gitea.corp.local", ClientID: "gt-id", ClientSecret: "gt-sec"},
+		GitHub:          &auth.OAuthProviderConfig{ClientID: "gh-id", ClientSecret: "gh-sec"},
+		Gitea:           &auth.OAuthProviderConfig{BaseURL: "https://gitea.corp.local", ClientID: "gt-id", ClientSecret: "gt-sec"},
 		IssuerAllowlist: []string{"https://github.com", "https://api.github.com", "https://gitea.corp.local"},
 	})
 
@@ -420,6 +420,10 @@ func TestRemoteRBACAndActorEncryptedPRSecretPG(t *testing.T) {
 		{"viewer backup", viewerTok, http.MethodGet, "/api/backup/export"},
 		{"viewer merge", viewerTok, http.MethodPost, "/api/git/merge"},
 		{"viewer action", viewerTok, http.MethodPost, "/api/action"},
+		{"viewer hunk-notes get", viewerTok, http.MethodGet, "/api/tasks/VRN-1/hunk-notes"},
+		{"viewer hunk-notes post", viewerTok, http.MethodPost, "/api/tasks/VRN-1/hunk-notes"},
+		{"member hunk-notes get", memberTok, http.MethodGet, "/api/tasks/VRN-1/hunk-notes"},
+		{"member hunk-notes promote", memberTok, http.MethodPost, "/api/tasks/VRN-1/hunk-notes/1/promote"},
 		{"member merge", memberTok, http.MethodPost, "/api/git/merge"},
 		{"member pr publish", memberTok, http.MethodPost, "/api/pr/publish"},
 		{"member autonomy put", memberTok, http.MethodPut, "/api/coordinator/autonomy"},

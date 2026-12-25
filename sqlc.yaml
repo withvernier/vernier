@@ -24,6 +24,7 @@ sql:
       - "internal/desk/sql/queries/meta.sql"
       - "internal/desk/sql/queries/observability_ops.sql"
       - "internal/desk/sql/queries/oob_git.sql"
+      - "internal/desk/sql/queries/operator_hunk_notes.sql"
       - "internal/desk/sql/queries/ops.sql"
       - "internal/desk/sql/queries/ops_commands.sql"
       - "internal/desk/sql/queries/pair_wave.sql"

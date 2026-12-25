@@ -293,12 +293,15 @@ func normalizeDiffComments(ctx context.Context, raw []DiffCommentInput, fallback
 	clean := make([]DiffCommentInput, 0, len(raw))
 	secretFields := make([]string, 0, len(raw)*3)
 	for _, c := range raw {
-		filePath := strings.TrimSpace(c.FilePath)
-		body := strings.TrimSpace(c.Body)
-		lineKey := strings.TrimSpace(c.LineKey)
+		filePath := sanitizeHunkNoteField(c.FilePath)
+		body := sanitizeHunkNoteField(c.Body)
+		lineKey := sanitizeHunkNoteField(c.LineKey)
 		commitSHA := strings.TrimSpace(c.CommitSHA)
 		if commitSHA == "" {
 			commitSHA = fallbackSHA
+		}
+		if c.SourceNoteID < 0 {
+			return nil, problem("Некорректный source_note_id в комментарии к diff")
 		}
 		if filePath == "" || len([]rune(filePath)) > 512 || strings.Contains(filePath, "\x00") || strings.Contains(filePath, "..") {
 			return nil, problem("Укажите корректный путь файла в комментарии к diff")
@@ -316,15 +319,16 @@ func normalizeDiffComments(ctx context.Context, raw []DiffCommentInput, fallback
 			return nil, problem("Некорректный commit_sha в комментарии к diff")
 		}
 		clean = append(clean, DiffCommentInput{
-			FilePath:   filePath,
-			LineNumber: c.LineNumber,
-			LineKey:    lineKey,
-			CommitSHA:  commitSHA,
-			Body:       body,
+			FilePath:     filePath,
+			LineNumber:   c.LineNumber,
+			LineKey:      lineKey,
+			CommitSHA:    commitSHA,
+			Body:         body,
+			SourceNoteID: c.SourceNoteID,
 		})
 		secretFields = append(secretFields, filePath, lineKey, body)
 	}
-	if err := CheckNoSecrets(ctx, secretFields...); err != nil {
+	if err := auditHunkNoteFields(ctx, "review_diff_comment", secretFields...); err != nil {
 		return nil, err
 	}
 	return clean, nil

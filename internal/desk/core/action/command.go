@@ -24,11 +24,12 @@ type QuestionImpact struct {
 }
 
 type DiffCommentInput struct {
-	FilePath   string `json:"file_path"`
-	LineNumber int    `json:"line_number"`
-	LineKey    string `json:"line_key,omitempty" required:"false"`
-	CommitSHA  string `json:"commit_sha,omitempty" required:"false"`
-	Body       string `json:"body"`
+	FilePath     string `json:"file_path"`
+	LineNumber   int    `json:"line_number"`
+	LineKey      string `json:"line_key,omitempty" required:"false"`
+	CommitSHA    string `json:"commit_sha,omitempty" required:"false"`
+	Body         string `json:"body"`
+	SourceNoteID int64  `json:"source_note_id,omitempty" required:"false"`
 }
 
 type Command struct {

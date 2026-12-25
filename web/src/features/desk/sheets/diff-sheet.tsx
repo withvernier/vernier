@@ -39,6 +39,7 @@ import {
   orderDiffFiles,
 } from "./diff-flow-order";
 import { DiffFlowOutline } from "./diff-flow-outline";
+import { DiffHunkNotesPanel } from "./diff-hunk-notes-panel";
 import {
   DiffMutationBanner,
   getDiffMutationLabels,
@@ -352,8 +353,12 @@ export function DiffSheetHeader({
 }
 
 function DiffSheetReviewBanners({
-  flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, activeFocus, onSelectFile, locale,
+  entity, activeTarget, diffFiles, isLive, flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, activeFocus, onSelectFile, locale,
 }: {
+  entity: StreamEntity;
+  activeTarget: EntityDiffTarget | null;
+  diffFiles: readonly MockDiffFile[];
+  isLive: boolean;
   flow: ReturnType<typeof useDiffSheetFlowState>;
   plannedPaths: readonly string[];
   serverOutside: readonly string[] | undefined;
@@ -367,41 +372,33 @@ function DiffSheetReviewBanners({
 }) {
   return (
     <>
-      <DiffDriftBanner
-        diffPaths={flow.diffPaths}
-        plannedPaths={plannedPaths}
-        serverOutside={serverOutside}
-        driftReport={flow.driftReport}
-        hideGenerated={flow.hideGenerated}
-        onToggleHideGenerated={flow.toggleHideGenerated}
-        onSelectFile={onSelectFile}
-        locale={locale}
-      />
-      <DiffMutationBanner
-        summary={mutationSummary}
-        activeFilePath={activeFocus?.filePath}
-        activeLineNum={activeFocus?.lineNum}
-        onSelectFinding={onSelectFile}
-        locale={locale}
-      />
-      <DiffFilterBar
-        activeFilter={quickFilter.effectiveFilter}
-        counts={quickFilter.filterCounts}
-        onChangeFilter={quickFilter.setActiveFilter}
-        factSheet={factSheet}
-        locale={locale}
-      />
-      <DiffFlowOutline
-        orderedFiles={quickFilter.filteredOrderedFiles}
-        orderMode={flow.orderMode}
-        hideGenerated={flow.hideGenerated}
-        outOfPlanSet={flow.outOfPlanSet}
-        highRiskSet={flow.highRiskSet}
-        staleFileSet={staleFileSet}
-        activeFilePath={activeFocus?.filePath}
-        defaultExpanded={false}
-        onSelectFile={onSelectFile}
-        locale={locale}
+      {diffFiles.length > 0 && (
+        <>
+          <DiffDriftBanner
+            diffPaths={flow.diffPaths} plannedPaths={plannedPaths} serverOutside={serverOutside}
+            driftReport={flow.driftReport} hideGenerated={flow.hideGenerated}
+            onToggleHideGenerated={flow.toggleHideGenerated} onSelectFile={onSelectFile} locale={locale}
+          />
+          <DiffMutationBanner
+            summary={mutationSummary} activeFilePath={activeFocus?.filePath}
+            activeLineNum={activeFocus?.lineNum} onSelectFinding={onSelectFile} locale={locale}
+          />
+          <DiffFilterBar
+            activeFilter={quickFilter.effectiveFilter} counts={quickFilter.filterCounts}
+            onChangeFilter={quickFilter.setActiveFilter} factSheet={factSheet} locale={locale}
+          />
+          <DiffFlowOutline
+            orderedFiles={quickFilter.filteredOrderedFiles} orderMode={flow.orderMode}
+            hideGenerated={flow.hideGenerated} outOfPlanSet={flow.outOfPlanSet}
+            highRiskSet={flow.highRiskSet} staleFileSet={staleFileSet}
+            activeFilePath={activeFocus?.filePath} defaultExpanded={false}
+            onSelectFile={onSelectFile} locale={locale}
+          />
+        </>
+      )}
+      <DiffHunkNotesPanel
+        entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
+        activeFilePath={activeFocus?.filePath} onSelectLocation={onSelectFile} locale={locale}
       />
     </>
   );
@@ -553,20 +550,13 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
         onCloseSheet={onCloseSheet}
       />
 
-      {diffFilesCount > 0 && (
-        <DiffSheetReviewBanners
-          flow={flow}
-          plannedPaths={plannedPaths}
-          serverOutside={serverOutside}
-          mutationSummary={mutationSummary}
-          factSheet={activeFactSheet}
-          quickFilter={quickFilter}
-          staleFileSet={staleFileSet}
-          activeFocus={nav.effectiveFocusTarget}
-          onSelectFile={nav.handleSelectFile}
-          locale={locale}
-        />
-      )}
+      <DiffSheetReviewBanners
+        entity={entity} activeTarget={nav.activeTarget} diffFiles={diffFiles} isLive={isLive}
+        flow={flow} plannedPaths={plannedPaths} serverOutside={serverOutside}
+        mutationSummary={mutationSummary} factSheet={activeFactSheet} quickFilter={quickFilter}
+        staleFileSet={staleFileSet} activeFocus={nav.effectiveFocusTarget}
+        onSelectFile={nav.handleSelectFile} locale={locale}
+      />
 
       <CodeDiffAnnotationsProvider
         value={mutationAnnotationsByFile.size > 0 ? mutationAnnotationsByFile : null}
