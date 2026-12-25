@@ -5,7 +5,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import type { WarningHandlerWithDefault } from "rollup";
-import { defineConfig, type ProxyOptions } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 function readDevOperatorToken(): string {
   const home = os.homedir();
@@ -61,6 +61,12 @@ const BASE_UI_PACKAGES = new Set([
   "use-sync-external-store",
 ]);
 const MOTION_PACKAGES = new Set(["motion", "motion-dom", "motion-utils", "framer-motion"]);
+const DIFF_VIEW_PACKAGES = new Set([
+  "@git-diff-view/react",
+  "@git-diff-view/core",
+  "fast-diff",
+  "reactivity-store",
+]);
 const MARKDOWN_EXACT_PACKAGES = new Set(["react-markdown", "unified", "vfile"]);
 const MARKDOWN_PREFIXES = ["remark-", "rehype-", "mdast-", "micromark", "hast-", "unist-", "vfile-"];
 
@@ -76,6 +82,7 @@ export function resolveManualChunk(id: string): string | undefined {
   if (TANSTACK_PACKAGES.has(pkg)) return "vendor-tanstack";
   if (BASE_UI_PACKAGES.has(pkg)) return "vendor-base-ui";
   if (MOTION_PACKAGES.has(pkg)) return "vendor-motion";
+  if (DIFF_VIEW_PACKAGES.has(pkg)) return "vendor-diff-view";
   if (pkg === "lucide-react") return "vendor-icons";
   if (pkg === "zod") return "vendor-zod";
   if (pkg === "tailwind-merge") return "vendor-tailwind-merge";
@@ -87,6 +94,32 @@ export function resolveManualChunk(id: string): string | undefined {
     return "vendor-markdown";
   }
   return undefined;
+}
+
+export const LAZY_LOWLIGHT_VIRTUAL_ID = "\0vernier:lazy-git-diff-lowlight";
+
+export function createLazyLowlightPlugin(): Plugin {
+  const helpersPath = path
+    .resolve(__dirname, "./src/components/ui/code-diff-helpers.tsx")
+    .replace(/\\/g, "/");
+  return {
+    name: "vernier-lazy-git-diff-lowlight",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "@git-diff-view/lowlight") return LAZY_LOWLIGHT_VIRTUAL_ID;
+      return null;
+    },
+    load(id) {
+      if (id !== LAZY_LOWLIGHT_VIRTUAL_ID) return null;
+      return [
+        `import { diffViewHighlighter, processDiffAST } from ${JSON.stringify(helpersPath)};`,
+        "export const highlighter = diffViewHighlighter;",
+        "export const processAST = processDiffAST;",
+        'export function _getAST() { return { type: "root", children: [] }; }',
+        'export const versions = "0.1.8";',
+      ].join("\n");
+    },
+  };
 }
 
 export const onBuildWarning: WarningHandlerWithDefault = (warning, warn) => {
@@ -127,7 +160,10 @@ export function createDeskProxy(
 
 export default defineConfig(({ command }) => ({
   cacheDir: resolveViteCacheDir(),
-  plugins: [react(), tailwindcss()],
+  plugins: [createLazyLowlightPlugin(), react(), tailwindcss()],
+  optimizeDeps: {
+    exclude: ["@git-diff-view/lowlight"],
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

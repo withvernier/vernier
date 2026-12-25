@@ -3,7 +3,15 @@ import "@git-diff-view/react/styles/diff-view.css";
 import * as React from "react";
 import { cn } from "@/lib/cn";
 import type { CodeDiffCardProps, DiffLine } from "./code-diff";
-import { buildSplitRows, CodeDiffCurtain, CodeDiffHunkRibbon, extractHunks } from "./code-diff-helpers";
+import {
+  buildSplitRows,
+  CodeDiffCurtain,
+  CodeDiffHunkRibbon,
+  diffViewHighlighter,
+  extractHunks,
+  fileLanguage,
+  useHighlightLanguage,
+} from "./code-diff-helpers";
 import { type DiffCommentHandlers, SplitDiffRows, UnifiedDiffRows } from "./code-diff-rows";
 import {
   DIFF_VIRTUAL_THRESHOLD,
@@ -63,13 +71,14 @@ function serializeTextPatch(lines: readonly DiffLine[]): string | null {
   return isChange && next[0] === ends[0] && next[1] === ends[1] ? patch.join("\n") + "\n" : null;
 }
 
-function createDiffFile(filePath: string, lines: DiffLine[]): DiffFile | null {
+function createDiffFile(filePath: string, lines: DiffLine[], highlightReady: boolean): DiffFile | null {
   const patch = serializeTextPatch(lines);
   if (!patch) return null;
 
+  const fileLang = fileLanguage(filePath) ?? "";
   const file = DiffFile.createInstance({
-    oldFile: { fileName: filePath },
-    newFile: { fileName: filePath },
+    oldFile: { fileName: filePath, fileLang },
+    newFile: { fileName: filePath, fileLang },
     hunks: [patch],
   });
   // DiffView clones the instance. The source instance does not need a reserved DOM ID.
@@ -77,7 +86,9 @@ function createDiffFile(filePath: string, lines: DiffLine[]): DiffFile | null {
   file.initRaw();
   // Patch-only inputs can compose identical files, which DiffView doesn't display reliably.
   if (file.getExpandEnabled()) return null;
-  file.initSyntax();
+  if (highlightReady) {
+    file.initSyntax({ registerHighlighter: diffViewHighlighter });
+  }
   file.buildSplitDiffLines();
   file.buildUnifiedDiffLines();
   return file;
@@ -104,7 +115,17 @@ const patchColors = {
   "--diff-empty-content--": "var(--surface-subtle)",
 } as React.CSSProperties;
 
-function LibraryDiffView({ file, mode, wrap }: { file: DiffFile; mode: "unified" | "split"; wrap: boolean }) {
+function LibraryDiffView({
+  file,
+  mode,
+  wrap,
+  highlightReady,
+}: {
+  file: DiffFile;
+  mode: "unified" | "split";
+  wrap: boolean;
+  highlightReady: boolean;
+}) {
   const theme = React.useSyncExternalStore(subscribeToTheme, getTheme, getServerTheme);
   return (
     <DiffView
@@ -112,7 +133,8 @@ function LibraryDiffView({ file, mode, wrap }: { file: DiffFile; mode: "unified"
       diffViewMode={mode === "unified" ? DiffModeEnum.Unified : DiffModeEnum.SplitGitHub}
       diffViewWrap={wrap}
       diffViewTheme={theme}
-      diffViewHighlight
+      diffViewHighlight={highlightReady}
+      registerHighlighter={diffViewHighlighter}
       diffViewFontSize={12}
       style={patchColors}
     />
@@ -145,16 +167,17 @@ type DiffBodyProps = VirtualizedDiffTableProps & {
   totalRows: number;
   virtual: boolean;
   diffFile: DiffFile | null;
+  highlightReady: boolean;
 };
 
-function DiffBody({ totalRows, virtual, diffFile, ...props }: DiffBodyProps) {
+function DiffBody({ totalRows, virtual, diffFile, highlightReady, ...props }: DiffBodyProps) {
   if (virtual) return <VirtualizedDiffTable {...props} />;
 
   const { activeMode, activeWrap } = props;
   return (
     <div data-diff-virtualized="false" data-diff-total-rows={totalRows} className="w-full overflow-x-auto font-mono text-[12px] leading-[1.65]">
       {diffFile ? (
-        <LibraryDiffView file={diffFile} mode={activeMode} wrap={activeWrap} />
+        <LibraryDiffView file={diffFile} mode={activeMode} wrap={activeWrap} highlightReady={highlightReady} />
       ) : (
         <table className={cn("w-full border-collapse", activeWrap && "table-fixed")}>
           <DiffColumns mode={activeMode} wrap={activeWrap} />
@@ -191,9 +214,10 @@ export function CodeDiffViewAdapter({
   // Review rows keep the existing comment keys, accessible controls and active-line markers.
   const requiresReviewRows = handlers.canAddComment || commentsCount > 0 ||
     Boolean(lineAnnotations?.size) || targetRow >= 0;
+  const highlightReady = useHighlightLanguage(filePath);
   const diffFile = React.useMemo(
-    () => virtual || showCurtain || requiresReviewRows ? null : createDiffFile(filePath, visibleLines),
-    [virtual, showCurtain, requiresReviewRows, filePath, visibleLines],
+    () => virtual || showCurtain || requiresReviewRows ? null : createDiffFile(filePath, visibleLines, highlightReady),
+    [virtual, showCurtain, requiresReviewRows, filePath, visibleLines, highlightReady],
   );
 
   const scrollToHunk = React.useCallback((lineIndex: number) => {
@@ -246,7 +270,7 @@ export function CodeDiffViewAdapter({
       {hunks.length >= 2 && <CodeDiffHunkRibbon hunks={hunks} onJumpToHunk={jumpToHunk} />}
       <div ref={bodyRef} className="relative w-full overflow-hidden rounded-b-xl">
         <DiffBody
-          totalRows={totalRows} virtual={virtual} diffFile={diffFile}
+          totalRows={totalRows} virtual={virtual} diffFile={diffFile} highlightReady={highlightReady}
           filePath={filePath} activeMode={mode} activeWrap={wrap}
           codeCellWrap={wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}
           visibleLines={visibleLines} splitRows={splitRows} handlers={handlers}
