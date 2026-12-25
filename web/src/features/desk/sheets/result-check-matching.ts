@@ -84,12 +84,6 @@ export function filterCheckLogsForScope(
   });
 }
 
-export function isDiagnosticCheckLog(
-  artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
-): boolean {
-  return isA4DiagnosticArtifact(artifact);
-}
-
 export function isFailedCheckLog(
   artifact: Pick<ReviewArtifact, "caption"> & { group_key?: string },
 ): boolean {

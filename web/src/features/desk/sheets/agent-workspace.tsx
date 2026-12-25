@@ -207,7 +207,7 @@ function useWorkspace(task: number): WorkspaceViewProps {
   };
 }
 
-export function WorkspacePanel({ task, onOpenDiff }: {
+function WorkspacePanel({ task, onOpenDiff }: {
   task: number;
   onOpenDiff?: (target: LiveDiffTarget) => void;
 }) {

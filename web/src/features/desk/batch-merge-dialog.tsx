@@ -134,7 +134,7 @@ export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
   );
 }
 
-export function useBatchBlrdPlan(
+function useBatchBlrdPlan(
   open: boolean,
   batch: CompatibleMergeBatch | null,
   rev: number,
