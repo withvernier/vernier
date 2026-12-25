@@ -137,12 +137,8 @@ func (reports Reports) Lifecycle(ctx context.Context, since time.Time) (ReturnCo
 	if reports.q == nil {
 		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, nil
 	}
-	raw, err := reports.readState(ctx)
+	tasks, err := reports.loadLifecycleTasks(ctx)
 	if err != nil {
-		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
-	}
-	var snap deskStateLifecycleSnap
-	if err := json.Unmarshal(raw, &snap); err != nil {
 		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
 	}
 	q := reports.q
@@ -157,11 +153,66 @@ func (reports Reports) Lifecycle(ctx context.Context, since time.Time) (ReturnCo
 		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
 	}
 	mergeByCommit, mergeByPart := indexDeskMergeTimestamps(mergeRows)
-	returns, latencies, countedReqs := reports.codes.aggregateDeskLifecycleStats(snap.Tasks, mergeByCommit, mergeByPart, since)
+	returns, latencies, countedReqs := reports.codes.aggregateDeskLifecycleStats(tasks, mergeByCommit, mergeByPart, since)
 	if a4Rows, a4Err := q.AutonomyListRecentA4(ctx, 500); a4Err == nil {
 		reports.codes.appendAutonomyL4Failures(&returns, a4Rows, countedReqs, since)
 	}
 	return returns, latencies, nil
+}
+
+func (reports Reports) loadLifecycleTasks(ctx context.Context) ([]deskStateLifecycleTask, error) {
+	if reports.db != nil {
+		rows, err := reports.q.DayListLifecycleRequests(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return buildLifecycleTasksFromRows(rows), nil
+	}
+	if reports.readState == nil {
+		return nil, nil
+	}
+	raw, err := reports.readState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var snap deskStateLifecycleSnap
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return nil, err
+	}
+	return snap.Tasks, nil
+}
+
+func buildLifecycleTasksFromRows(rows []dbgen.DayListLifecycleRequestsRow) []deskStateLifecycleTask {
+	if len(rows) == 0 {
+		return nil
+	}
+	tasks := make([]deskStateLifecycleTask, 0)
+	byNumber := make(map[int]int)
+	for _, r := range rows {
+		num := int(r.Number)
+		idx, ok := byNumber[num]
+		if !ok {
+			idx = len(tasks)
+			byNumber[num] = idx
+			tasks = append(tasks, deskStateLifecycleTask{Number: num})
+		}
+		at := r.RequestedAt.UTC()
+		var commits map[string]string
+		if strings.TrimSpace(r.Part) != "" && len(r.Commits) > 2 {
+			_ = json.Unmarshal(r.Commits, &commits)
+		}
+		tasks[idx].History = append(tasks[idx].History, deskStateLifecycleEntry{
+			ID:       r.ID,
+			Plan:     int(r.PlanRev),
+			Key:      r.Part,
+			At:       &at,
+			Decision: r.Verdict,
+			Reason:   r.Reason,
+			When:     r.DecidedAt,
+			Commits:  commits,
+		})
+	}
+	return tasks
 }
 
 func indexDeskMergeTimestamps(rows []dbgen.CoordinatorJournalFactsMergesRow) (map[mergeCommitKey]time.Time, map[mergePartKey]time.Time) {

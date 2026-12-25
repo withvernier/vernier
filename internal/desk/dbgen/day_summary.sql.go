@@ -216,6 +216,64 @@ func (q *Queries) DayListCriticalPriorities(ctx context.Context) ([]DayListCriti
 	return items, nil
 }
 
+const dayListLifecycleRequests = `-- name: DayListLifecycleRequests :many
+SELECT COALESCE(i.number, 0)::integer AS number,
+       r.id,
+       r.plan_rev,
+       COALESCE(r.part, '')::text AS part,
+       r.requested_at,
+       r.commits,
+       COALESCE(d.verdict, '')::text AS verdict,
+       COALESCE(d.reason, '')::text AS reason,
+       d.decided_at
+FROM review_request r
+JOIN item i ON i.task_id = r.task_id
+LEFT JOIN decision d ON d.request_id = r.id
+ORDER BY i.number ASC, r.id ASC
+`
+
+type DayListLifecycleRequestsRow struct {
+	Number      int32           `json:"number"`
+	ID          int64           `json:"id"`
+	PlanRev     int32           `json:"plan_rev"`
+	Part        string          `json:"part"`
+	RequestedAt time.Time       `json:"requested_at"`
+	Commits     json.RawMessage `json:"commits"`
+	Verdict     string          `json:"verdict"`
+	Reason      string          `json:"reason"`
+	DecidedAt   *time.Time      `json:"decided_at"`
+}
+
+func (q *Queries) DayListLifecycleRequests(ctx context.Context) ([]DayListLifecycleRequestsRow, error) {
+	rows, err := q.db.Query(ctx, dayListLifecycleRequests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DayListLifecycleRequestsRow{}
+	for rows.Next() {
+		var i DayListLifecycleRequestsRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.ID,
+			&i.PlanRev,
+			&i.Part,
+			&i.RequestedAt,
+			&i.Commits,
+			&i.Verdict,
+			&i.Reason,
+			&i.DecidedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dayListPendingOOBCommits = `-- name: DayListPendingOOBCommits :many
 SELECT id, repo, branch, commit_sha, author, subject,
        files, affected_c4, affected_specs, affected_adrs,

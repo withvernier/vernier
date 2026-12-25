@@ -99,3 +99,18 @@ FROM git_oob_commit
 WHERE status = 'pending'
 ORDER BY detected_at DESC, id DESC
 LIMIT 20;
+
+-- name: DayListLifecycleRequests :many
+SELECT COALESCE(i.number, 0)::integer AS number,
+       r.id,
+       r.plan_rev,
+       COALESCE(r.part, '')::text AS part,
+       r.requested_at,
+       r.commits,
+       COALESCE(d.verdict, '')::text AS verdict,
+       COALESCE(d.reason, '')::text AS reason,
+       d.decided_at
+FROM review_request r
+JOIN item i ON i.task_id = r.task_id
+LEFT JOIN decision d ON d.request_id = r.id
+ORDER BY i.number ASC, r.id ASC;

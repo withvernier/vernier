@@ -1,38 +1,77 @@
-WITH legacy_sync AS (
-  SELECT m.thread_key, mt.task_id,
-         first_value(m.thread_key) OVER (PARTITION BY mt.task_id,l.title,l.body ORDER BY m.id) AS canonical
-  FROM message m JOIN letter l ON l.id=m.id JOIN message_task mt ON mt.message_id=m.id
-  WHERE m.account='local' AND l.status='linked' AND NOT l.private AND l.sender='Вы'
-    AND NOT EXISTS (SELECT FROM reply r WHERE r.letter_id=l.id)
-    AND ((l.title LIKE 'Актуализировать ветку % для слияния в %'
-          AND l.body LIKE 'Требуется актуализировать ветку для слияния в %'
-          AND l.body LIKE '%- Задача: %' AND l.body LIKE '%- Ветка: %')
-      OR (l.title LIKE 'Синхронизация ветки % с %'
-          AND l.body LIKE 'Требуется синхронизировать ветку % с целевой веткой %'
-          AND l.body LIKE '%vrn-agent merge-sync --continue%'))
-    AND NOT EXISTS (SELECT FROM message peer JOIN letter pl ON pl.id=peer.id
-                    WHERE peer.thread_key=m.thread_key AND pl.private)
-),
-task_candidates AS (
+WITH open_tasks_base AS (
   SELECT t.id, t.title, t.kind, t.parent_id, i.number, i.repo, i.branch, i.updated_rev,
-         COALESCE(t.closed_status, w.state) AS state,
-         t.closed_status, t.closed_reason, t.superseded_by_task, t.closed_at,
-         p.plan_rev, p.request_id, p.verdict,
-         (btrim(COALESCE(t.closed_status, '')) <> ''
-          OR btrim(COALESCE(t.closed_status, w.state, '')) IN (
-            'evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged'
-          )) AS is_closed
+         t.closed_status, t.closed_reason, t.superseded_by_task, t.closed_at
   FROM task t
   JOIN item i ON i.task_id = t.id
-  LEFT JOIN work_progress w ON w.task_id = t.id
-  LEFT JOIN current_plan p ON p.task_id = t.id
+  WHERE t.closed_status IS NULL
+),
+open_task_plans AS (
+  SELECT ob.id AS task_id, cp.plan_rev, cp.request_id, cp.verdict
+  FROM open_tasks_base ob
+  LEFT JOIN LATERAL (
+    SELECT r.plan_rev, r.id AS request_id, d.verdict
+    FROM review_request r
+    LEFT JOIN decision d ON d.request_id = r.id
+    WHERE r.task_id = ob.id AND r.part IS NULL
+    ORDER BY r.plan_rev DESC
+    LIMIT 1
+  ) cp ON true
+),
+open_approved_progress AS (
+  SELECT op.task_id,
+         CASE
+           WHEN count(x.part) = 0 OR bool_or(x.state <> 'accepted') THEN 'results_due'
+           WHEN bool_or(cardinality(x.checks_due) > 0) THEN 'checks_due'
+           WHEN bool_or(cardinality(x.repos_due) > 0) THEN 'merge_due'
+           ELSE 'evidence_complete'
+         END AS state
+  FROM open_task_plans op
+  JOIN open_tasks_base ob ON ob.id = op.task_id
+  LEFT JOIN LATERAL (
+    SELECT pp.part, pp.state, pp.checks_due, pp.repos_due
+    FROM part_progress pp
+    WHERE pp.task_id = op.task_id
+    OFFSET 0
+  ) x ON true
+  WHERE ob.kind = 'work' AND op.verdict = 'approve'
+  GROUP BY op.task_id
+),
+open_task_candidates AS (
+  SELECT ob.id, ob.title, ob.kind, ob.parent_id, ob.number, ob.repo, ob.branch, ob.updated_rev,
+         CASE
+           WHEN ob.kind <> 'work' THEN NULL
+           WHEN op.request_id IS NULL THEN 'needs_plan'
+           WHEN op.verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(op.verdict, 'review')
+           ELSE COALESCE(oap.state, 'results_due')
+         END AS state,
+         ob.closed_status, ob.closed_reason, ob.superseded_by_task, ob.closed_at,
+         op.plan_rev, op.request_id, op.verdict,
+         (ob.kind = 'work' AND op.verdict = 'approve' AND COALESCE(oap.state, '') = 'evidence_complete') AS is_closed
+  FROM open_tasks_base ob
+  LEFT JOIN open_task_plans op ON op.task_id = ob.id
+  LEFT JOIN open_approved_progress oap ON oap.task_id = ob.id
+),
+closed_candidates AS (
+  SELECT id, title, kind, parent_id, number, repo, branch, updated_rev,
+         state, closed_status, closed_reason, superseded_by_task, closed_at,
+         plan_rev, request_id, verdict
+  FROM open_task_candidates
+  WHERE is_closed
+  UNION ALL
+  SELECT t.id, t.title, t.kind, t.parent_id, i.number, i.repo, i.branch, i.updated_rev,
+         t.closed_status AS state,
+         t.closed_status, t.closed_reason, t.superseded_by_task, t.closed_at,
+         NULL::integer AS plan_rev, NULL::bigint AS request_id, NULL::text AS verdict
+  FROM task t
+  JOIN item i ON i.task_id = t.id
+  WHERE t.closed_status IS NOT NULL
 ),
 open_dep_numbers AS (
   SELECT DISTINCT (regexp_match(
     upper(btrim(dep.value)),
     '^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]{0,17})(?::R[1-9][0-9]?)?$'
   ))[1]::bigint AS number
-  FROM task_candidates tc
+  FROM open_task_candidates tc
   JOIN plan_part pp ON pp.task_id = tc.id AND pp.plan_rev = tc.plan_rev
   JOIN submission plan_sub ON plan_sub.request_id = tc.request_id
   CROSS JOIN LATERAL jsonb_array_elements_text(
@@ -48,23 +87,74 @@ open_dep_numbers AS (
     AND tc.request_id IS NOT NULL
     AND upper(btrim(dep.value)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,17}(?::R[1-9][0-9]?)?$'
 ),
-ranked_tasks AS (
-  SELECT tc.*,
-         CASE WHEN tc.is_closed
-              THEN row_number() OVER (PARTITION BY tc.is_closed ORDER BY COALESCE(tc.updated_rev, 0) DESC, tc.number DESC)
-              ELSE 0
-         END AS closed_rank
-  FROM task_candidates tc
+selected_closed_base AS (
+  SELECT id, title, kind, parent_id, number, repo, branch, updated_rev,
+         state, closed_status, closed_reason, superseded_by_task, closed_at,
+         plan_rev, request_id, verdict
+  FROM (
+    SELECT cc.*,
+           row_number() OVER (ORDER BY COALESCE(cc.updated_rev, 0) DESC, cc.number DESC) AS closed_rank
+    FROM closed_candidates cc
+  ) ranked
+  WHERE $1::integer < 0
+     OR closed_rank <= $1::integer
+     OR number::bigint IN (SELECT number FROM open_dep_numbers)
 ),
-selected_tasks AS (
+selected_closed_tasks AS (
+  SELECT sc.id, sc.title, sc.kind, sc.parent_id, sc.number, sc.repo, sc.branch, sc.updated_rev,
+         sc.state, sc.closed_status, sc.closed_reason, sc.superseded_by_task, sc.closed_at,
+         COALESCE(sc.plan_rev, cp.plan_rev) AS plan_rev,
+         COALESCE(sc.request_id, cp.request_id) AS request_id,
+         COALESCE(sc.verdict, cp.verdict) AS verdict,
+         true AS is_closed
+  FROM selected_closed_base sc
+  LEFT JOIN LATERAL (
+    SELECT r.plan_rev, r.id AS request_id, d.verdict
+    FROM review_request r
+    LEFT JOIN decision d ON d.request_id = r.id
+    WHERE sc.closed_status IS NOT NULL AND r.task_id = sc.id AND r.part IS NULL
+    ORDER BY r.plan_rev DESC
+    LIMIT 1
+  ) cp ON true
+),
+selected_tasks AS MATERIALIZED (
+  SELECT id, title, kind, parent_id, number, repo, branch, updated_rev,
+         state, closed_status, closed_reason, superseded_by_task, closed_at,
+         plan_rev, request_id, verdict, false AS is_closed
+  FROM open_task_candidates
+  WHERE NOT is_closed
+  UNION ALL
   SELECT id, title, kind, parent_id, number, repo, branch, updated_rev,
          state, closed_status, closed_reason, superseded_by_task, closed_at,
          plan_rev, request_id, verdict, is_closed
-  FROM ranked_tasks
-  WHERE NOT is_closed
-     OR $1::integer < 0
-     OR closed_rank <= $1::integer
-     OR number::bigint IN (SELECT number FROM open_dep_numbers)
+  FROM selected_closed_tasks
+),
+selected_letters AS MATERIALIZED (
+  SELECT l.id, l.sender, l.title, l.body, l.private, l.status, l.created_at,
+         m.account, m.thread_key, m.external_id, mt.task_id
+  FROM letter l
+  JOIN message m ON m.id = l.id
+  LEFT JOIN message_task mt ON mt.message_id = l.id
+  WHERE $1::integer < 0
+     OR l.status = 'pending'
+     OR mt.task_id IS NULL
+     OR mt.task_id IN (SELECT id FROM selected_tasks)
+),
+legacy_sync AS (
+  SELECT sl.thread_key, sl.task_id,
+         first_value(sl.thread_key) OVER (PARTITION BY sl.task_id, sl.title, sl.body ORDER BY sl.id) AS canonical
+  FROM selected_letters sl
+  WHERE sl.task_id IS NOT NULL
+    AND sl.account='local' AND sl.status='linked' AND NOT sl.private AND sl.sender='Вы'
+    AND NOT EXISTS (SELECT FROM reply r WHERE r.letter_id=sl.id)
+    AND ((sl.title LIKE 'Актуализировать ветку % для слияния в %'
+          AND sl.body LIKE 'Требуется актуализировать ветку для слияния в %'
+          AND sl.body LIKE '%- Задача: %' AND sl.body LIKE '%- Ветка: %')
+      OR (sl.title LIKE 'Синхронизация ветки % с %'
+          AND sl.body LIKE 'Требуется синхронизировать ветку % с целевой веткой %'
+          AND sl.body LIKE '%vrn-agent merge-sync --continue%'))
+    AND NOT EXISTS (SELECT FROM message peer JOIN letter pl ON pl.id=peer.id
+                    WHERE peer.thread_key=sl.thread_key AND pl.private)
 ),
 -- Keep the legacy text comparison for superseded IDs, once per referenced target.
 superseded_numbers AS MATERIALIZED (
@@ -213,6 +303,20 @@ part_checks AS (
   ) o
   GROUP BY o.task_id,o.plan_rev,o.part
 ),
+selected_part_progress AS (
+  SELECT pp.*
+  FROM selected_tasks st
+  CROSS JOIN LATERAL (
+    SELECT a.* FROM part_progress a WHERE a.task_id=st.id OFFSET 0
+  ) pp
+),
+selected_critical_gates AS (
+  SELECT cg.*
+  FROM selected_tasks st
+  CROSS JOIN LATERAL (
+    SELECT g.* FROM critical_gate g WHERE g.task_id=st.id OFFSET 0
+  ) cg
+),
 task_parts AS (
   SELECT pc.task_id, jsonb_agg(jsonb_build_object(
     'key',pc.part,'text',c.meaning,'source',c.source_version_id,
@@ -240,8 +344,8 @@ task_parts AS (
   LEFT JOIN part_criterion prior ON prior.task_id=pc.task_id AND prior.plan_rev=pc.plan_rev-1
         AND prior.part=pc.part AND prior.code=pc.code
   LEFT JOIN criterion pr ON pr.task_id=prior.task_id AND pr.code=prior.code AND pr.revision=prior.revision
-  LEFT JOIN part_progress a ON a.task_id=pc.task_id AND a.part=pc.part
-  LEFT JOIN critical_gate g ON g.task_id=pc.task_id AND g.part=pc.part
+  LEFT JOIN selected_part_progress a ON a.task_id=pc.task_id AND a.part=pc.part
+  LEFT JOIN selected_critical_gates g ON g.task_id=pc.task_id AND g.part=pc.part
   LEFT JOIN submission sub ON sub.request_id=a.request_id
   LEFT JOIN decision d ON d.request_id=a.request_id
   LEFT JOIN request_comments dc ON dc.request_id=a.request_id
@@ -326,19 +430,20 @@ SELECT jsonb_build_object(
    LEFT JOIN task_history rh ON rh.task_id=st.id
  ) x),'[]'::jsonb),
  'letters',COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id DESC) FROM (
-   SELECT l.*,m.account='maildir' AS imported,mt.task_id AS task,coalesce(ls.canonical,m.thread_key) AS thread,m.external_id AS external,r.parent_id AS parent,
+   SELECT sl.id,sl.sender,sl.title,sl.body,sl.private,sl.status,sl.created_at,
+          sl.account='maildir' AS imported,sl.task_id AS task,coalesce(ls.canonical,sl.thread_key) AS thread,sl.external_id AS external,r.parent_id AS parent,
           q.options,q.answer,q.answered_at,q.recommended_option,q.recommend_reason,q.answered_by,
           (SELECT jsonb_agg(jsonb_build_object(
             'task',qi.task_id,'option',qi.option_value,'reason',qi.reason)
             ORDER BY qi.task_id,qi.option_value)
-           FROM question_impact qi WHERE qi.letter_id=l.id) AS impacts,
+           FROM question_impact qi WHERE qi.letter_id=sl.id) AS impacts,
           case when h.letter_id is not null then jsonb_build_object(
             'part',h.part,'plan',h.plan_rev,'before',h.baseline,'change',h.change_text,
             'allowed',h.allowed,'verdict',h.verdict,'reason',h.reason,'page_sha256',h.page_sha256,
             'actor',h.actor_id,'decided_at',h.decided_at) end AS critical,
           case when lc.letter_id is not null then jsonb_build_object(
             'part',lc.part,'plan',lc.plan_rev,'plan_request',lc.plan_request_id,
-            'version',lc.criterion_rev,'current_version',cur_pc.revision,'current_plan',current.plan_rev,
+            'version',lc.criterion_rev,'current_version',cur_pc.revision,'current_plan',COALESCE(lst.plan_rev, fallback_plan.plan_rev),
             'status',case when cur_pc.revision = lc.criterion_rev then 'current' else 'changed' end) end AS criterion,
           case when mp.message_id is not null then jsonb_build_object(
             'channel',mp.channel,'sender_kind',mp.sender_kind,
@@ -347,16 +452,25 @@ SELECT jsonb_build_object(
             'sanitized_blob_sha256',mp.sanitized_blob_sha256,'original_sha256',mp.original_sha256,
             'audit_findings',mp.audit_findings,'suggested_task_id',mp.suggested_task_id,
             'received_at',mp.received_at) end AS provenance,
-          coalesce(h.obsolete, q.letter_id IS NOT NULL AND q.answer IS NULL AND q.plan_rev IS DISTINCT FROM coalesce(current.plan_rev,0)) AS obsolete
-   FROM letter l JOIN message m ON m.id=l.id LEFT JOIN message_task mt ON mt.message_id=l.id
-   LEFT JOIN message_provenance mp ON mp.message_id=l.id
-   LEFT JOIN legacy_sync ls ON ls.thread_key=m.thread_key AND ls.task_id=mt.task_id
-   LEFT JOIN reply r ON r.letter_id=l.id
-   LEFT JOIN question q ON q.letter_id=l.id
-   LEFT JOIN critical_history h ON h.letter_id=l.id
-   LEFT JOIN current_plan current on current.task_id=mt.task_id
-   LEFT JOIN letter_criterion lc ON lc.letter_id=l.id
-   LEFT JOIN part_criterion cur_pc ON cur_pc.task_id=lc.task_id AND cur_pc.plan_rev=current.plan_rev AND cur_pc.part=lc.part AND cur_pc.code=lc.code
+          coalesce(h.obsolete, q.letter_id IS NOT NULL AND q.answer IS NULL AND q.plan_rev IS DISTINCT FROM coalesce(COALESCE(lst.plan_rev, fallback_plan.plan_rev),0)) AS obsolete
+   FROM selected_letters sl
+   LEFT JOIN message_provenance mp ON mp.message_id=sl.id
+   LEFT JOIN legacy_sync ls ON ls.thread_key=sl.thread_key AND ls.task_id=sl.task_id
+   LEFT JOIN reply r ON r.letter_id=sl.id
+   LEFT JOIN question q ON q.letter_id=sl.id
+   LEFT JOIN LATERAL (
+     SELECT ch.* FROM critical_history ch WHERE ch.letter_id=sl.id OFFSET 0
+   ) h ON true
+   LEFT JOIN selected_tasks lst ON lst.id=sl.task_id
+   LEFT JOIN LATERAL (
+     SELECT rr.plan_rev
+     FROM review_request rr
+     WHERE sl.task_id IS NOT NULL AND lst.id IS NULL AND rr.task_id=sl.task_id AND rr.part IS NULL
+     ORDER BY rr.plan_rev DESC
+     LIMIT 1
+   ) fallback_plan ON true
+   LEFT JOIN letter_criterion lc ON lc.letter_id=sl.id
+   LEFT JOIN part_criterion cur_pc ON cur_pc.task_id=lc.task_id AND cur_pc.plan_rev=COALESCE(lst.plan_rev, fallback_plan.plan_rev) AND cur_pc.part=lc.part AND cur_pc.code=lc.code
  ) x),'[]'::jsonb),
  'sources',CASE WHEN $2::boolean THEN COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id DESC) FROM (
     SELECT n.*,v.object_key,v.revision,v.source_id,v.digest,
