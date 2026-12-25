@@ -4,6 +4,7 @@ package desktest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -52,6 +53,8 @@ type Cluster struct {
 	workers      sync.Once
 	externalStop func()
 	shutdownOnce sync.Once
+	signalFn     func(int, syscall.Signal) error
+	removeShm    func(int) error
 
 	trackedFile  string
 	bgCtx        context.Context
@@ -261,7 +264,9 @@ func (c *Cluster) Close() {
 			}
 			return
 		}
-		c.owner.StopTracked(c.trackedFile)
+		if c.owner.StopTracked != nil {
+			c.owner.StopTracked(c.trackedFile)
+		}
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Signal(syscall.SIGINT)
 			select {
@@ -274,8 +279,113 @@ func (c *Cluster) Close() {
 				}
 			}
 		}
+		if c.pgData != "" {
+			CleanupPostmasterShm(c.pgData, c.signalFn, c.removeShm)
+		}
 		if c.dir != "" {
 			_ = os.RemoveAll(c.dir)
 		}
 	})
+}
+
+// ParsePostmasterShmID extracts the postmaster PID, data directory, and SysV
+// shared memory ID from postmaster.pid. PostgreSQL 10-17 stores "<key> <shmid>"
+// on line 7 (index 6, LOCK_FILE_LINE_SHMEM_KEY); line 6 (index 5) is checked as
+// a fallback when line 6 holds a "<key> <shmid>" pair instead of listen_address.
+func ParsePostmasterShmID(raw []byte) (pid int, dataDir string, shmid int, ok bool) {
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	if len(lines) < 2 {
+		return 0, "", 0, false
+	}
+	parsedPID, err := strconv.ParseInt(strings.TrimSpace(lines[0]), 10, 32)
+	if err != nil || parsedPID <= 1 {
+		return 0, "", 0, false
+	}
+	pid = int(parsedPID)
+	dataDir = strings.TrimSpace(lines[1])
+	for _, idx := range []int{6, 5} {
+		if len(lines) > idx {
+			if id, valid := parseShmLine(lines[idx]); valid {
+				return pid, dataDir, id, true
+			}
+		}
+	}
+	return pid, dataDir, 0, false
+}
+
+func parseShmLine(line string) (int, bool) {
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		return 0, false
+	}
+	key, errKey := strconv.ParseInt(fields[0], 10, 64)
+	id, errID := strconv.ParseInt(fields[1], 10, 32)
+	if errKey != nil || errID != nil || key <= 0 || id < 0 {
+		return 0, false
+	}
+	return int(id), true
+}
+
+// RemoveShm releases a SysV shared memory segment via `ipcrm -m`.
+func RemoveShm(shmid int) error {
+	if shmid < 0 {
+		return os.ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "ipcrm", "-m", strconv.Itoa(shmid)).Run()
+}
+
+// CleanupPostmasterShm reads shmid from pgData/postmaster.pid, verifies that
+// the recorded data directory matches pgData and the postmaster PID is dead
+// (ESRCH), and releases the SysV shared memory segment before pgData removal.
+func CleanupPostmasterShm(pgData string, signalFn func(int, syscall.Signal) error, removeFn func(int) error) bool {
+	if pgData == "" {
+		return false
+	}
+	raw, err := readPrivateRegularFile(filepath.Join(pgData, "postmaster.pid"))
+	if err != nil {
+		return false
+	}
+	pid, dataDir, shmid, ok := ParsePostmasterShmID(raw)
+	if !ok || dataDir == "" || !sameDataDir(pgData, dataDir) {
+		return false
+	}
+	if signalFn == nil {
+		signalFn = syscall.Kill
+	}
+	if !errors.Is(signalFn(pid, 0), syscall.ESRCH) {
+		return false
+	}
+	if removeFn == nil {
+		removeFn = RemoveShm
+	}
+	return removeFn(shmid) == nil
+}
+
+func readPrivateRegularFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	stat, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+		return nil, os.ErrPermission
+	}
+	return os.ReadFile(path)
+}
+
+func sameDataDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA == nil && ra == b {
+		return true
+	}
+	if errB == nil && a == rb {
+		return true
+	}
+	return errA == nil && errB == nil && ra == rb
 }
