@@ -1,13 +1,24 @@
 import { describe, expect, it } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  getGetLetterDetailQueryKey,
+  getGetStateQueryKey,
+  getGetTaskDetailQueryKey,
+} from "@/api/generated/desk";
 import { ThreadMessageCard } from "@/features/inbox/thread-message-card";
 import type { StreamEntity } from "@/lib/stream-items";
 import {
   type DeskThreadLetter,
   isSystemThreadMessage,
 } from "@/lib/thread-tree";
-import { mergeLetterDetailIntoEntity } from "./detail";
+import {
+  mergeLetterDetailIntoEntity,
+  mergeReviewDetailIntoEntity,
+  mergeTaskDetailIntoEntity,
+  useHydratedSheetEntity,
+} from "./detail";
 import type { SnapshotContext } from "./snapshot";
 import { projectLetterProvenance } from "./snapshot-provenance";
 import { mapSnapshotThreads, mapThreadLetter } from "./snapshot-threads";
@@ -81,6 +92,17 @@ function makeSnapshotContext(letters: RawLetter[]): SnapshotContext {
     sessionModeForTask: () => undefined,
     lettersByTaskId: new Map(),
   };
+}
+
+function HydrationProbe({
+  entity,
+  onHydrated,
+}: {
+  entity: StreamEntity;
+  onHydrated: (hydrated: StreamEntity) => void;
+}) {
+  onHydrated(useHydratedSheetEntity(entity, { enabled: false }));
+  return null;
 }
 
 function hasMessageActionsMenu(letter: DeskThreadLetter): boolean {
@@ -393,5 +415,169 @@ describe("mergeLetterDetailIntoEntity", () => {
     expect(afterFull.imported).toBe(true);
     expect(isSystemThreadMessage(afterFull)).toBe(true);
     expect(hasMessageActionsMenu(afterFull)).toBe(false);
+  });
+
+  it("ignores stale letter, task and review details when detail.rev < stateRev and protects recorded answer from null", () => {
+    const answered = mapThreadLetter(
+      makeRawLetter({
+        id: 50,
+        body: "Свежий ответ из /api/state",
+        options: ["Да", "Нет"],
+        answer: "Да",
+      }),
+    );
+    const letterEntity = makeEntity([answered], {
+      liveRef: {
+        letterId: 50,
+        options: ["Да", "Нет"],
+        answer: "Да",
+        markdownBody: answered.body,
+      },
+    });
+
+    // Stale detail (rev 10 < stateRev 11) must be ignored completely.
+    const staleLetterMerged = mergeLetterDetailIntoEntity(
+      letterEntity,
+      {
+        rev: 10,
+        letter: makeRawLetter({
+          id: 50,
+          body: "Устаревший текст из кэша",
+          options: ["Да", "Нет"],
+          answer: null,
+        }),
+      },
+      11,
+    );
+    expect(staleLetterMerged).toBe(letterEntity);
+    expect(staleLetterMerged.liveRef?.answer).toBe("Да");
+    expect(staleLetterMerged.letters[0]?.answer).toBe("Да");
+
+    // Even without stateRev, null/empty answer alongside active options must not clobber a recorded answer.
+    const nullAnswerMerged = mergeLetterDetailIntoEntity(letterEntity, {
+      rev: 11,
+      letter: makeRawLetter({
+        id: 50,
+        body: "Полный текст вопроса",
+        options: ["Да", "Нет"],
+        answer: null,
+      }),
+    });
+    expect(nullAnswerMerged.markdownBody).toBe("Полный текст вопроса");
+    expect(nullAnswerMerged.liveRef?.answer).toBe("Да");
+    expect(nullAnswerMerged.letters[0]?.answer).toBe("Да");
+
+    // Task & review details must also skip merge when detail.rev < stateRev and apply when rev >= stateRev.
+    const taskEntity = makeEntity([], {
+      id: "VRN-55",
+      code: "VRN-55",
+      number: 55,
+      markdownBody: "Свежее состояние задачи",
+      liveRef: { taskId: "11111111-1111-4111-8111-111111111111", requestId: 9 },
+    });
+    const staleTask = mergeTaskDetailIntoEntity(
+      taskEntity,
+      {
+        rev: 10,
+        task: {
+          id: "11111111-1111-4111-8111-111111111111",
+          number: 55,
+          title: "Task",
+          kind: "work",
+          state: "open",
+          parts: [{ key: "R1", text: "Old", body: "Устаревшее тело части" }],
+          history: [],
+        },
+      },
+      11,
+    );
+    expect(staleTask).toBe(taskEntity);
+
+    const freshTask = mergeTaskDetailIntoEntity(
+      taskEntity,
+      {
+        rev: 11,
+        task: {
+          id: "11111111-1111-4111-8111-111111111111",
+          number: 55,
+          title: "Task",
+          kind: "work",
+          state: "open",
+          parts: [{ key: "R1", text: "New", body: "Актуальное тело части" }],
+          history: [],
+        },
+      },
+      11,
+    );
+    expect(freshTask.parts[0]?.body).toBe("Актуальное тело части");
+
+    const staleReview = mergeReviewDetailIntoEntity(
+      taskEntity,
+      {
+        rev: 10,
+        task_id: "11111111-1111-4111-8111-111111111111",
+        review: {
+          id: 9,
+          plan: 1,
+          key: "R1",
+          body: "Устаревшее ревью",
+          ref: "abc",
+          at: "2026-12-22T12:00:00Z",
+          decision: "",
+          reason: "",
+        },
+      },
+      11,
+    );
+    expect(staleReview).toBe(taskEntity);
+
+    // useHydratedSheetEntity automatically reads stateRev from QueryClient /api/state cache.
+    const client = new QueryClient();
+    client.setQueryData(getGetStateQueryKey(), { data: { rev: 25 } });
+    client.setQueryData(getGetLetterDetailQueryKey("50"), {
+      rev: 24,
+      letter: makeRawLetter({
+        id: 50,
+        body: "Устаревший detail из кэша",
+        options: ["Да", "Нет"],
+        answer: null,
+      }),
+    });
+    client.setQueryData(getGetTaskDetailQueryKey("VRN-55"), {
+      rev: 24,
+      task: {
+        id: "11111111-1111-4111-8111-111111111111",
+        number: 55,
+        title: "Task",
+        kind: "work",
+        state: "open",
+        parts: [{ key: "R1", text: "Old", body: "Устаревшее тело задачи" }],
+        history: [],
+      },
+    });
+
+    let hydratedLetter: StreamEntity | undefined;
+    let hydratedTask: StreamEntity | undefined;
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(HydrationProbe, {
+          entity: letterEntity,
+          onHydrated: (v) => {
+            hydratedLetter = v;
+          },
+        }),
+        createElement(HydrationProbe, {
+          entity: taskEntity,
+          onHydrated: (v) => {
+            hydratedTask = v;
+          },
+        }),
+      ),
+    );
+    expect(hydratedLetter).toBe(letterEntity);
+    expect(hydratedTask).toBe(taskEntity);
+    client.clear();
   });
 });

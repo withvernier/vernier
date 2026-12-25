@@ -184,7 +184,10 @@ function useStreamSheetModel(props: StreamSheetProps) {
       if (isLive) void actionability.refetch();
     };
   }, [props.onRefresh, isLive, actionability.refetch]);
-  const focusedSheet = sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1];
+  const focusedSheet = React.useMemo(
+    () => sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1],
+    [sheets, focusedSheetId],
+  );
   const batchSlots = resolveStreamBatchSlots({
     batchState,
     hasWaiting: filters.groups.waiting.length > 0,
@@ -202,28 +205,36 @@ function useStreamSheetModel(props: StreamSheetProps) {
  * active agent work, warm recent tail, and collapsed archive.
  */
 export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetProps) {
-  const { entities, sheets } = props;
+  const { entities, sheets, activeTrailRoot, savedTrailCounts, remarkCounts } = props;
+  const { onOpenEntity, onStackEntity, onHoverSheetId } = props;
   const m = useStreamSheetModel(props);
 
-  const renderRow = (item: StreamEntity, variant: StreamRowVariant) => (
-    <StreamEntityRow
-      key={item.code}
-      item={item}
-      variant={variant}
-      entities={entities}
-      sheets={sheets}
-      focusedSheet={m.focusedSheet}
-      activeTrailRoot={props.activeTrailRoot}
-      savedTrailCounts={props.savedTrailCounts}
-      remarkCounts={props.remarkCounts}
-      activeCollisionsByCode={m.filters.activeCollisionsByCode}
-      batchState={m.batchState}
-      query={m.deferredQuery}
-      hoveredCodeRef={m.hoveredCodeRef}
-      onOpenEntity={props.onOpenEntity}
-      onStackEntity={props.onStackEntity}
-      onHoverSheetId={props.onHoverSheetId}
-    />
+  const renderRow = React.useCallback(
+    (item: StreamEntity, variant: StreamRowVariant) => (
+      <StreamEntityRow
+        key={item.code}
+        item={item}
+        variant={variant}
+        entities={entities}
+        sheets={sheets}
+        focusedSheet={m.focusedSheet}
+        activeTrailRoot={activeTrailRoot}
+        savedTrailCounts={savedTrailCounts}
+        remarkCounts={remarkCounts}
+        activeCollisionsByCode={m.filters.activeCollisionsByCode}
+        batchState={m.batchState}
+        query={m.deferredQuery}
+        hoveredCodeRef={m.hoveredCodeRef}
+        onOpenEntity={onOpenEntity}
+        onStackEntity={onStackEntity}
+        onHoverSheetId={onHoverSheetId}
+      />
+    ),
+    [
+      entities, sheets, m.focusedSheet, activeTrailRoot, savedTrailCounts, remarkCounts,
+      m.filters.activeCollisionsByCode, m.batchState, m.deferredQuery, m.hoveredCodeRef,
+      onOpenEntity, onStackEntity, onHoverSheetId,
+    ],
   );
 
   return (
