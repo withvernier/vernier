@@ -303,7 +303,7 @@ func spaceTableDelimiters(_ converter.Context, md []byte) []byte {
 
 func renderLocalHTMLCell(ctx converter.Context, w converter.Writer, node *html.Node) converter.RenderStatus {
 	if node.PrevSibling != nil {
-		w.WriteByte(' ')
+		_ = w.WriteByte(' ')
 	}
 	ctx.RenderChildNodes(ctx, w, node)
 	return converter.RenderSuccess

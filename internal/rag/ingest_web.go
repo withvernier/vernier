@@ -211,16 +211,16 @@ func (c *webCrawl) discover(ctx context.Context) []*url.URL {
 	for _, base := range slices.Compact([]string{c.prefix, "/"}) {
 		for _, name := range []string{"llms.txt", "sitemap.xml"} {
 			u := c.entry.ResolveReference(&url.URL{Path: path.Join(base, name)})
-			data, resp, err := c.fetch(ctx, u, WebPage{})
+			data, meta, err := c.fetch(ctx, u, WebPage{})
 			if err != nil {
 				continue
 			}
 			if name == "llms.txt" {
 				for _, match := range llmsIngestLink.FindAllSubmatch(data, -1) {
-					add(resp.Request.URL, string(match[1]))
+					add(meta.url, string(match[1]))
 				}
 			} else {
-				c.readSitemap(ctx, data, resp.Request.URL, add)
+				c.readSitemap(ctx, data, meta.url, add)
 			}
 			if len(seeds) > 0 {
 				return append(seeds, c.entry)
@@ -251,11 +251,11 @@ func (c *webCrawl) readSitemap(ctx context.Context, data []byte, base *url.URL, 
 		if !c.inScope(u) {
 			continue
 		}
-		data, resp, err := c.fetch(ctx, u, WebPage{})
+		data, meta, err := c.fetch(ctx, u, WebPage{})
 		var child sitemap
 		if err == nil && xml.Unmarshal(data, &child) == nil {
 			for _, loc := range child.URLs {
-				add(resp.Request.URL, loc)
+				add(meta.url, loc)
 			}
 		}
 	}
@@ -270,24 +270,24 @@ func (c *webCrawl) collect(ctx context.Context, u *url.URL) (bool, error) {
 	} else if data, err := os.ReadFile(filepath.Join(c.dir, name)); err != nil || ingestHash(data) != old.MarkdownHash {
 		old = WebPage{}
 	}
-	data, resp, err := c.fetch(ctx, u, old)
+	data, meta, err := c.fetch(ctx, u, old)
 	if err != nil {
 		return false, err
 	}
 	page := old
-	if resp.StatusCode != http.StatusNotModified {
-		page.ETag, page.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	if meta.statusCode != http.StatusNotModified {
+		page.ETag, page.LastModified = meta.etag, meta.lastModified
 		digest := ingestHash(data)
-		if old.SHA256 != digest || old.SourceURL != resp.Request.URL.String() {
-			title, body, links := ingestWebMarkdown(resp.Request.URL, resp.Header.Get("Content-Type"), data, c.inScope, c.pages)
+		if old.SHA256 != digest || old.SourceURL != meta.url.String() {
+			title, body, links := ingestWebMarkdown(meta.url, meta.contentType, data, c.inScope, c.pages)
 			if strings.TrimSpace(body) == "" {
 				return false, errors.New("rag: empty web document")
 			}
 			page.File, page.SHA256, page.Title, page.Links = name, digest, title, links
 			page.ExtractionVersion = webExtractVersion
-			page.SourceURL = resp.Request.URL.String()
+			page.SourceURL = meta.url.String()
 			page.FetchedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			doc := []byte(ingestMarkdown(body, "source_url", resp.Request.URL.String(), "title", title, "fetched_at", page.FetchedAt))
+			doc := []byte(ingestMarkdown(body, "source_url", meta.url.String(), "title", title, "fetched_at", page.FetchedAt))
 			page.MarkdownHash = ingestHash(doc)
 			if err := writeIngestFile(filepath.Join(c.dir, name), doc); err != nil {
 				return false, fmt.Errorf("%w: %w", errIngestWrite, err)
@@ -298,13 +298,21 @@ func (c *webCrawl) collect(ctx context.Context, u *url.URL) (bool, error) {
 	return true, nil
 }
 
-func (c *webCrawl) fetch(ctx context.Context, u *url.URL, prior WebPage) ([]byte, *http.Response, error) {
+type webFetchMeta struct {
+	url          *url.URL
+	statusCode   int
+	etag         string
+	lastModified string
+	contentType  string
+}
+
+func (c *webCrawl) fetch(ctx context.Context, u *url.URL, prior WebPage) ([]byte, webFetchMeta, error) {
 	if c.remaining <= 0 {
-		return nil, nil, errors.New("rag: web ingest byte budget exhausted")
+		return nil, webFetchMeta{}, errors.New("rag: web ingest byte budget exhausted")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, webFetchMeta{}, err
 	}
 	if prior.SourceURL == u.String() && prior.ETag != "" {
 		req.Header.Set("If-None-Match", prior.ETag)
@@ -314,26 +322,33 @@ func (c *webCrawl) fetch(ctx context.Context, u *url.URL, prior WebPage) ([]byte
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, webFetchMeta{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified && prior.SourceURL == resp.Request.URL.String() &&
+	meta := webFetchMeta{
+		url:          resp.Request.URL,
+		statusCode:   resp.StatusCode,
+		etag:         resp.Header.Get("ETag"),
+		lastModified: resp.Header.Get("Last-Modified"),
+		contentType:  resp.Header.Get("Content-Type"),
+	}
+	if resp.StatusCode == http.StatusNotModified && prior.SourceURL == meta.url.String() &&
 		(resp.Request.Header.Get("If-None-Match") != "" || resp.Request.Header.Get("If-Modified-Since") != "") {
-		return nil, resp, nil
+		return nil, meta, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("rag: fetch %s: HTTP %d", u, resp.StatusCode)
+		return nil, webFetchMeta{}, fmt.Errorf("rag: fetch %s: HTTP %d", u, resp.StatusCode)
 	}
 	limit := min(c.remaining, c.pageBytes)
 	if resp.ContentLength > int64(limit) {
-		return nil, nil, fmt.Errorf("rag: response exceeds byte limit: %s", u)
+		return nil, webFetchMeta{}, fmt.Errorf("rag: response exceeds byte limit: %s", u)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(min(c.remaining, limit+1))))
 	c.remaining -= len(data)
 	if len(data) > limit || c.remaining == 0 && resp.ContentLength != int64(limit) {
-		return nil, nil, fmt.Errorf("rag: response exceeds byte limit or is incomplete: %s", u)
+		return nil, webFetchMeta{}, fmt.Errorf("rag: response exceeds byte limit or is incomplete: %s", u)
 	}
-	return data, resp, err
+	return data, meta, err
 }
 
 func (c *webCrawl) inScope(u *url.URL) bool {

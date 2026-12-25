@@ -29,7 +29,7 @@ func TestChiefIntentDriftMatchesOnlyRetainedPlanDecision(t *testing.T) {
 		item.RequestID = id
 		in.IntentDrift = append(in.IntentDrift, item)
 	}
-	pkt, raw, err := BuildChiefTurnPacket(in)
+	pkt, _, err := BuildChiefTurnPacket(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestChiefIntentDriftMatchesOnlyRetainedPlanDecision(t *testing.T) {
 		t.Fatalf("unexpected packet evidence or delegation: %+v", pkt)
 	}
 	in.IntentDrift = slices.Repeat([]ChiefIntentDriftAdvisory{advisory}, 50)
-	pkt, raw, err = BuildChiefTurnPacket(in)
+	pkt, raw, err := BuildChiefTurnPacket(in)
 	if err != nil || len(pkt.IntentDrift) <= 1 || len(pkt.IntentDrift) >= len(in.IntentDrift) ||
 		len(raw)-len(baseRaw) > maxChiefIntentDriftBytes || len(raw) > MaxChiefTurnPacketBytes {
 		t.Fatalf("unexpected advisory budget: evidence=%d bytes=%d error=%v", len(pkt.IntentDrift), len(raw)-len(baseRaw), err)

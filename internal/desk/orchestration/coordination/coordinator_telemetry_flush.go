@@ -12,6 +12,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen/metricsdb"
+	"vernier/internal/desk/pgops"
 )
 
 const dispatchTelemetryFlushInterval = time.Second
@@ -119,7 +120,7 @@ func (flush *dispatchTelemetryFlush) stop() {
 
 func (s *DeskCoordinatorSupervisor) persistDispatchUsage(ad *ActiveDispatch, snap coordinator.UsageSnapshot) error {
 	dt := ad.telemetry
-	ctx, cancel := boundedTelemetryContext(nil)
+	ctx, cancel := boundedTelemetryContext(context.Background())
 	defer cancel()
 	_, err := metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, metricsdb.MetricsInsertRunTelemetryParams{
 		RunID:               max(ad.workRunID, 0),
@@ -150,7 +151,7 @@ func (s *DeskCoordinatorSupervisor) persistDispatchUsage(ad *ActiveDispatch, sna
 
 func (s *DeskCoordinatorSupervisor) writeFinalDispatchUsage(ctx context.Context, row metricsdb.MetricsInsertRunTelemetryParams) {
 	if row.DispatchID > 0 && (row.TelemetryStatus == "partial" || row.TelemetryStatus == "complete") {
-		_ = pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
+		err := pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
 			mq := metricsdb.New(tx)
 			// A provider bill may be lower than the streamed estimate.
 			row.ReplaceCheckpoint = true
@@ -162,13 +163,15 @@ func (s *DeskCoordinatorSupervisor) writeFinalDispatchUsage(ctx context.Context,
 			_, err = mq.MetricsInsertRunTelemetry(ctx, row)
 			return err
 		})
+		pgops.LogNonFatalErrf(err, "telemetry.write_final_dispatch_usage(dispatch=%d)", row.DispatchID)
 		return
 	}
-	_, _ = metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, row)
+	_, err := metricsdb.New(s.app.DB).MetricsInsertRunTelemetry(ctx, row)
+	pgops.LogNonFatalErrf(err, "telemetry.insert_final_dispatch_usage(dispatch=%d)", row.DispatchID)
 }
 
 func (s *DeskCoordinatorSupervisor) writeInterruptedDispatchUsage(ctx context.Context, row metricsdb.MetricsInsertRunTelemetryParams) {
-	_ = pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.app.DB, func(tx pgx.Tx) error {
 		mq := metricsdb.New(tx)
 		updated, err := mq.MetricsMarkTelemetryInterrupted(ctx, metricsdb.MetricsMarkTelemetryInterruptedParams{
 			DispatchID: row.DispatchID,
@@ -182,4 +185,5 @@ func (s *DeskCoordinatorSupervisor) writeInterruptedDispatchUsage(ctx context.Co
 		_, err = mq.MetricsInsertRunTelemetry(ctx, row)
 		return err
 	})
+	pgops.LogNonFatalErrf(err, "telemetry.write_interrupted_dispatch_usage(dispatch=%d)", row.DispatchID)
 }

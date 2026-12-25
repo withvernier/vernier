@@ -17,6 +17,7 @@ import (
 	"vernier/internal/desk/mergediag"
 	"vernier/internal/desk/orchestration/integration"
 	runner "vernier/internal/desk/orchestration/runners"
+	"vernier/internal/desk/pgops"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -57,10 +58,11 @@ func (c mergeCommandStore) ReserveMerge(ctx context.Context, actor, id string, i
 }
 
 func (c mergeCommandStore) RunReservedMerge(ctx context.Context, id string, run func() (integration.MergeResponse, bool, error)) {
-	_, _ = commands.RunReserved(ctx, commandsFor(c.app), id, func() (integration.MergeResponse, bool, error) {
+	_, err := commands.RunReserved(ctx, commandsFor(c.app), id, func() (integration.MergeResponse, bool, error) {
 		result, applied, err := run()
 		return result, applied, mapAPIError(err)
 	})
+	pgops.LogNonFatalErrf(err, "merge.run_reserved(id=%s)", id)
 }
 
 func (c mergeCommandStore) ReceiveOOB(ctx context.Context, tx pgx.Tx, msg Command, external string, findings []security.AuditFinding) (int64, error) {
