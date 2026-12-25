@@ -18,6 +18,7 @@ import (
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/pgops"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
@@ -224,11 +225,13 @@ func (a *Service) stopRunnerWorkRunWithContext(parent context.Context, mgr *Mana
 	defer cancel()
 	const maxAttempts = 5
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if sCtx.Err() != nil {
+		if err := sCtx.Err(); err != nil {
+			pgops.LogNonFatalErr(fmt.Sprintf("runners.stop_work_run(task=%s run=%d attempt=%d/%d)", taskID, runID, attempt+1, maxAttempts), err)
 			return
 		}
 		rev, err := dbgen.New(a.DB).GetDeskRev(sCtx)
 		if err != nil {
+			pgops.LogNonFatalErr(fmt.Sprintf("runners.stop_work_run.get_desk_rev(task=%s run=%d attempt=%d/%d)", taskID, runID, attempt+1, maxAttempts), err)
 			return
 		}
 		if mgr != nil {
@@ -240,10 +243,18 @@ func (a *Service) stopRunnerWorkRunWithContext(parent context.Context, mgr *Mana
 			}
 		}
 		_, err = a.Change(sCtx, action.Command{Action: "stop", Rev: rev, Task: taskID, Run: runID, Holder: holder})
-		if err == nil || !errors.Is(err, deskkit.Stale) {
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, deskkit.Stale) {
+			pgops.LogNonFatalErr(fmt.Sprintf("runners.stop_work_run(task=%s run=%d attempt=%d/%d)", taskID, runID, attempt+1, maxAttempts), err, pgx.ErrNoRows)
 			return
 		}
 	}
+	pgops.LogNonFatalErr(
+		fmt.Sprintf("runners.stop_work_run.retries_exhausted(task=%s run=%d attempts=%d)", taskID, runID, maxAttempts),
+		deskkit.Stale,
+	)
 }
 
 func (a *Service) ResolveRunnerTask(ctx context.Context, rawTask string) (taskID, taskKey string, err error) {
