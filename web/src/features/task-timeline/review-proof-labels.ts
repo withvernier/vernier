@@ -1,4 +1,4 @@
-import type { Locale } from "@/lib/i18n/types";
+import type { Locale } from "@/lib/i18n";
 
 const ru = {
   checks: "Проверки", passed: "Пройдено", failed: "Ошибка", missing: "Нет данных",

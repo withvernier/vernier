@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 import { getGetGitDiffQueryKey, getGetTaskDetailQueryKey } from "@/api/generated/desk";
 import type { MockDiffFile } from "@/data/mock-desk-types";
-import { SUPPORTED_LOCALES } from "@/lib/i18n/types";
+import { SUPPORTED_LOCALES } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { overrideGlobals } from "../../../../test/with-window";
 import {

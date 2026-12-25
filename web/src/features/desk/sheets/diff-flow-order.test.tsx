@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MockDiffFile } from "@/data/mock-desk-types";
-import { SUPPORTED_LOCALES } from "@/lib/i18n/types";
+import { SUPPORTED_LOCALES } from "@/lib/i18n";
 import { DiffDriftBanner } from "./diff-drift-banner";
 import {
   analyzeIntentDrift,

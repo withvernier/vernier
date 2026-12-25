@@ -1,4 +1,4 @@
-import type { Locale } from "@/lib/i18n/types";
+import type { Locale } from "@/lib/i18n";
 import { isGeneratedDiffPath } from "@/lib/vernier-insights/paths";
 
 export type DiffLayer = "contracts" | "domain" | "adapters" | "tests" | "other";
