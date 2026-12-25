@@ -3,9 +3,11 @@ package hooks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -257,5 +259,342 @@ func TestPreToolCheckSubdirWorkDirPreservesCwdForShellAndWriteTools(t *testing.T
 	})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected edit_file src/App.tsx from web/ denied against root-only scope, got res=%+v err=%v", res, err)
+	}
+}
+
+func setupIsolatedHookPorts(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	for _, key := range []string{"VRN_PORT", "VRN_SERVER_URL", "VRN_PROJECT", "VRN_REPO", "VRN_PROFILE"} {
+		t.Setenv(key, "")
+	}
+	ports := filepath.Join(t.TempDir(), "ports")
+	if err := os.Mkdir(ports, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", ports)
+	return ports
+}
+
+func registerHookRuntimePort(t *testing.T, portsDir, repo string, srv *httptest.Server) string {
+	t.Helper()
+	hash := deskclient.RepoRootHash(repo)
+	rec := deskclient.RuntimePortRecord{
+		Repo: repo, RepoHash: hash, Port: hookDeskPort(t, srv), PID: os.Getpid(),
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(portsDir, hash[:16]+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+func addHookLinkedWorktree(t *testing.T, repo, name, branch string) string {
+	t.Helper()
+	wtDir := filepath.Join(repo, ".worktrees", name)
+	cmd := exec.Command("git", "-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", branch, wtDir, "HEAD")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	if resolved, err := filepath.EvalSymlinks(wtDir); err == nil {
+		wtDir = resolved
+	}
+	return wtDir
+}
+
+func TestPreToolResolvesClientByFilePathsFromOutsideRepo(t *testing.T) {
+	outside := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		outside = resolved
+	}
+	t.Chdir(outside)
+	ports := setupIsolatedHookPorts(t)
+
+	repo, _ := initHookGitWorktree(t)
+	wt := addHookLinkedWorktree(t, repo, "wt-files", "feat/wt-files")
+	if err := os.WriteFile(filepath.Join(wt, "app.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	state := &subdirPreToolMock{
+		repoHash:     deskclient.RepoRootHash(repo),
+		allowedPaths: []string{"app.go", "newsub/"},
+	}
+	srv := newSubdirPreToolServer(t, wt, state)
+	registerHookRuntimePort(t, ports, repo, srv)
+
+	for _, tc := range []struct {
+		name   string
+		client func() deskclient.Client
+	}{
+		{"local auto client", func() deskclient.Client { return deskclient.Local(deskclient.DefaultPort) }},
+		{"error client from discovery miss", func() deskclient.Client {
+			return deskclient.ErrorClient(errors.New("живой vrn-desk не найден в runtime/ports"), "agent")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.client()
+			defer c.Close()
+
+			// 1. Existing allowed file in linked worktree.
+			allowedPath := filepath.Join(wt, "app.go")
+			res, err := PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{allowedPath},
+			})
+			if err != nil || !res.Allowed {
+				t.Fatalf("expected allowedPath permitted, got res=%+v err=%v", res, err)
+			}
+			state.mu.Lock()
+			gotPaths := append([]string(nil), state.lastPaths...)
+			state.lastPaths = nil
+			state.mu.Unlock()
+			if len(gotPaths) != 1 || gotPaths[0] != allowedPath {
+				t.Fatalf("check-write paths = %v, want [%q]", gotPaths, allowedPath)
+			}
+
+			// 2. New file in non-existent subdir inside allowed_paths.
+			newPath := filepath.Join(wt, "newsub", "new.go")
+			res, err = PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "write_file", FilePaths: []string{newPath},
+			})
+			if err != nil || !res.Allowed {
+				t.Fatalf("expected newPath in missing subdir permitted, got res=%+v err=%v", res, err)
+			}
+
+			// 3. Out-of-scope file in linked worktree is denied by target Desk.
+			deniedPath := filepath.Join(wt, "forbidden.go")
+			res, err = PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{deniedPath},
+			})
+			if err != nil || res.Allowed {
+				t.Fatalf("expected deniedPath rejected, got res=%+v err=%v", res, err)
+			}
+		})
+	}
+
+	// 4. Full Cmd invocation without cwd in stdin JSON:
+	//    a) edit_file from a non-git parent workspace into a child repo worktree;
+	//    b) run_command with cd <wt> from an unrelated non-git directory.
+	parentDir := filepath.Dir(repo)
+	t.Chdir(parentDir)
+	c := deskclient.Local(deskclient.DefaultPort)
+	defer c.Close()
+	input := `{"toolName":"edit_file","toolInput":{"Path":` + strconv.Quote(filepath.Join(wt, "app.go")) + `}}`
+	var out bytes.Buffer
+	if err := Cmd(t.Context(), c, []string{"-harness", "agy", "-event", "pre_tool"}, strings.NewReader(input), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"decision":"allow"`) {
+		t.Fatalf("expected allow from Cmd edit_file without cwd, got %s", out.String())
+	}
+
+	t.Chdir(outside)
+	cOut := deskclient.Local(deskclient.DefaultPort)
+	defer cOut.Close()
+	out.Reset()
+	cmdInput := `{"toolName":"run_command","toolInput":{"CommandLine":` + strconv.Quote("cd "+wt+" && echo ok >> app.go") + `}}`
+	if err := Cmd(t.Context(), cOut, []string{"-harness", "agy", "-event", "pre_tool"}, strings.NewReader(cmdInput), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"decision":"allow"`) {
+		t.Fatalf("expected allow from Cmd cd without cwd, got %s", out.String())
+	}
+}
+
+func TestPreToolResolvesClientByCdFromOutsideAndOtherRepo(t *testing.T) {
+	outside := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		outside = resolved
+	}
+	ports := setupIsolatedHookPorts(t)
+
+	repoA, _ := initHookGitWorktree(t)
+	repoB, _ := initHookGitWorktree(t)
+	wtB := addHookLinkedWorktree(t, repoB, "wt-b", "feat/wt-b")
+
+	var repoACheckWrites atomic.Int32
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(deskclient.HeaderRepoHash, deskclient.RepoRootHash(repoA))
+		switch r.URL.Path {
+		case "/api/hook/binding":
+			_ = json.NewEncoder(w).Encode(map[string]any{"rev": 2, "project": "repo-a", "repo_root": repoA, "bindings": []any{}})
+		case "/api/check-write":
+			repoACheckWrites.Add(1)
+			http.Error(w, "wrong desk", http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srvA.Close()
+	registerHookRuntimePort(t, ports, repoA, srvA)
+
+	stateB := &subdirPreToolMock{
+		repoHash:     deskclient.RepoRootHash(repoB),
+		allowedPaths: []string{"app.go"},
+	}
+	srvB := newSubdirPreToolServer(t, wtB, stateB)
+	registerHookRuntimePort(t, ports, repoB, srvB)
+
+	for _, tc := range []struct {
+		name string
+		cwd  string
+	}{
+		{"outside repo", outside},
+		{"other repo with live desk", repoA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.cwd)
+			repoACheckWrites.Store(0)
+			c := deskclient.Local(deskclient.DefaultPort)
+			defer c.Close()
+
+			// Allowed shell write via cd <wtB>.
+			res, err := PreToolCheck(t.Context(), c, tc.cwd, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "run_command",
+				Command: "cd " + wtB + " && echo ok >> app.go",
+			})
+			if err != nil || !res.Allowed {
+				t.Fatalf("expected cd shell write to app.go allowed, got res=%+v err=%v", res, err)
+			}
+
+			// Out-of-scope shell write via cd <wtB> is denied.
+			res, err = PreToolCheck(t.Context(), c, tc.cwd, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "run_command",
+				Command: "cd " + wtB + " && echo bad >> forbidden.go",
+			})
+			if err != nil || res.Allowed {
+				t.Fatalf("expected cd shell write to forbidden.go denied, got res=%+v err=%v", res, err)
+			}
+
+			// FilePaths write into wtB sends /api/check-write to repoB's Desk, never repoA.
+			stateB.mu.Lock()
+			stateB.lastPaths = nil
+			stateB.mu.Unlock()
+			targetFile := filepath.Join(wtB, "app.go")
+			res, err = PreToolCheck(t.Context(), c, tc.cwd, "", "", "", 0, hook.HookEvent{
+				Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{targetFile},
+			})
+			if err != nil || !res.Allowed {
+				t.Fatalf("expected edit_file into wtB allowed, got res=%+v err=%v", res, err)
+			}
+			if n := repoACheckWrites.Load(); n != 0 {
+				t.Fatalf("sent %d check-write requests to repoA Desk", n)
+			}
+			stateB.mu.Lock()
+			got := append([]string(nil), stateB.lastPaths...)
+			stateB.mu.Unlock()
+			if len(got) != 1 || got[0] != targetFile {
+				t.Fatalf("repoB check-write paths = %v, want [%q]", got, targetFile)
+			}
+		})
+	}
+}
+
+func TestPreToolNoLiveDeskDoesNotFallbackToDefaultPort(t *testing.T) {
+	outside := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		outside = resolved
+	}
+	t.Chdir(outside)
+	ports := setupIsolatedHookPorts(t)
+
+	// 1. Bound Vernier repo without live Desk fails closed with honest diagnostic (no 8791 fallback).
+	boundRepo, _ := initHookGitWorktree(t)
+	if err := os.MkdirAll(filepath.Join(boundRepo, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := deskclient.Local(deskclient.DefaultPort)
+	defer c.Close()
+
+	res, err := PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(boundRepo, "app.go")},
+	})
+	if err != nil || res.Allowed {
+		t.Fatalf("expected fail-closed for bound repo without live Desk, got res=%+v err=%v", res, err)
+	}
+	if strings.Contains(res.Reason, "8791") || strings.Contains(res.Reason, "connection refused") {
+		t.Fatalf("unexpected fallback to 8791 in reason: %q", res.Reason)
+	}
+
+	// 2. Unbound non-Vernier repo without live Desk stays fail-open without hitting 8791.
+	plainRepo, _ := initHookGitWorktree(t)
+	res, err = PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(plainRepo, "app.go")},
+	})
+	if err != nil || !res.Allowed {
+		t.Fatalf("expected fail-open for non-Vernier repo without Desk, got res=%+v err=%v", res, err)
+	}
+
+	// 3. Candidate Desk returning wrong X-VRN-Repo-Hash fails closed on isolation mismatch.
+	mismatchState := &subdirPreToolMock{
+		repoHash:     deskclient.RepoRootHash(outside),
+		allowedPaths: []string{"app.go"},
+	}
+	mismatchSrv := newSubdirPreToolServer(t, plainRepo, mismatchState)
+	registerHookRuntimePort(t, ports, plainRepo, mismatchSrv)
+	res, err = PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(plainRepo, "app.go")},
+	})
+	if err != nil || res.Allowed || !strings.Contains(res.Reason, deskclient.ErrProjectIsolationMismatch.Error()) {
+		t.Fatalf("expected fail-closed isolation mismatch, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestPreToolRespectsPinnedAndRemoteClientsOnHintDirs(t *testing.T) {
+	outside := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		outside = resolved
+	}
+	t.Chdir(outside)
+	ports := setupIsolatedHookPorts(t)
+
+	repo, _ := initHookGitWorktree(t)
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer targetSrv.Close()
+	registerHookRuntimePort(t, ports, repo, targetSrv)
+
+	pinnedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/hook/binding" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"rev": 1, "project": "pinned", "bindings": []any{}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer pinnedSrv.Close()
+
+	// 1. Explicit VRN_PORT pin prevents re-resolution to repo's runtime port.
+	t.Setenv("VRN_PORT", strconv.Itoa(hookDeskPort(t, pinnedSrv)))
+	pinnedClient := deskclient.Local(deskclient.DefaultPort)
+	defer pinnedClient.Close()
+	res, err := PreToolCheck(t.Context(), pinnedClient, outside, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(repo, "app.go")},
+	})
+	if err != nil || !res.Allowed {
+		t.Fatalf("pinned VRN_PORT check failed: res=%+v err=%v", res, err)
+	}
+	if n := targetHits.Load(); n != 0 {
+		t.Fatalf("pinned VRN_PORT client unexpectedly hit target repo Desk %d times", n)
+	}
+
+	// 2. Remote client never re-resolves to a local runtime port.
+	t.Setenv("VRN_PORT", "")
+	remoteClient := newRemoteDeskClient(t, pinnedSrv, "")
+	res, err = PreToolCheck(t.Context(), remoteClient, outside, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(repo, "app.go")},
+	})
+	if err != nil || !res.Allowed {
+		t.Fatalf("remote client check failed: res=%+v err=%v", res, err)
+	}
+	if n := targetHits.Load(); n != 0 {
+		t.Fatalf("remote client unexpectedly hit local repo Desk %d times", n)
 	}
 }

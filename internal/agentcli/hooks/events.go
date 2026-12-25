@@ -51,16 +51,20 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
-	remote := c.IsRemote()
+	remote := c.ConfigErr == nil && c.IsRemote()
 	if remote {
 		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
 			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 		}
 	}
 
-	bound, s, taintByRun, resolvedFromHint, stateErr, runErr := resolveHookRunForPreTool(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev)
+	resolved := resolveHookRunForPreTool(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev)
+	defer resolved.close()
+	c = resolved.client
+	remote = c.ConfigErr == nil && c.IsRemote()
+	bound, s, taintByRun, resolvedFromHint, stateErr, runErr := resolved.bound, resolved.state, resolved.taintByRun, resolved.resolvedFromHint, resolved.stateErr, resolved.runErr
 	if stateErr != nil {
-		if taskFlag != "" || runFlag > 0 || IsBoundProjectWorktree(workDir) {
+		if taskFlag != "" || runFlag > 0 || IsBoundProjectWorktree(workDir) || resolved.failClosed {
 			return hook.LifecycleResult{
 				Allowed: false,
 				Reason:  fmt.Sprintf("fail-closed: не удалось проверить политику и taint активного запуска: %v", stateErr),
@@ -78,7 +82,11 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		if res, denied := evalUnboundShellPolicy(ev, workDir); denied {
 			return res, nil
 		}
-		if res, denied := checkUnboundMainBranch(ctx, workDir, ev); denied {
+		unboundDir := workDir
+		if resolved.unboundDir != "" {
+			unboundDir = resolved.unboundDir
+		}
+		if res, denied := checkUnboundMainBranch(ctx, unboundDir, ev); denied {
 			return res, nil
 		}
 		return hook.LifecycleResult{Allowed: true}, nil
@@ -283,39 +291,6 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 		return errors.New("vrn-desk не подтвердил запись результатов Stop-gate")
 	}
 	return nil
-}
-
-func resolveHookRunForPreTool(
-	ctx context.Context,
-	c deskclient.Client,
-	workDir, taskFlag, partFlag, holderFlag string,
-	runFlag int64,
-	ev hook.HookEvent,
-) (*RunBinding, deskclient.State, map[int64]security.TaintState, bool, error, error) {
-	bound, s, taintByRun, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag)
-	if stateErr != nil || runErr == nil || taskFlag != "" || runFlag > 0 {
-		return bound, s, taintByRun, false, stateErr, runErr
-	}
-
-	resolvedFiles := workflow.ResolveHookEventFilePaths(workDir, ev.FilePaths)
-	cdDirs, hasCd := workflow.ExtractHookCdDirs(workDir, ev.Command)
-	hasCmd := strings.TrimSpace(ev.Command) != ""
-
-	candidates := workflow.CollectHookHintDirs(workDir, resolvedFiles, cdDirs)
-	for _, candDir := range candidates {
-		cb, cs, ct, cStateErr, cRunErr := ResolveRunWithTaint(ctx, c, candDir, taskFlag, partFlag, holderFlag, runFlag)
-		if cStateErr != nil {
-			return nil, deskclient.State{}, nil, false, cStateErr, nil
-		}
-		if cRunErr != nil || cb == nil {
-			continue
-		}
-		if !workflow.HookEventContainedInRoot(cb.Root, resolvedFiles, hasCmd, cdDirs, hasCd) {
-			continue
-		}
-		return cb, cs, ct, true, nil, nil
-	}
-	return nil, s, taintByRun, false, nil, runErr
 }
 
 func enrichHookWriteDenialReason(reason, boundRoot, workDir string, paths []string) string {
