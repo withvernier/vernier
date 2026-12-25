@@ -175,19 +175,16 @@ func resolveActionRequest(ctx context.Context, tx pgx.Tx, req ActionRequest) (Ac
 	}
 	// Review/critical requests are append-only. Resolve their scope before
 	// acquiring locks, then validate currentness in a new statement under lock.
+	q := dbgen.New(tx)
 	var task, part, page string
 	var plan int32
 	var err error
 	if req.Kind == ActionCriticalReview {
-		err = tx.QueryRow(ctx, `
-			SELECT task_id::text, plan_rev, part, page_sha256
-			FROM critical_request WHERE letter_id = $1
-		`, req.RequestID).Scan(&task, &plan, &part, &page)
+		row, qErr := q.ResolveCriticalActionRequest(ctx, req.RequestID)
+		task, plan, part, page, err = row.TaskID, row.PlanRev, row.Part, row.PageSha256, qErr
 	} else {
-		err = tx.QueryRow(ctx, `
-			SELECT task_id::text, plan_rev, COALESCE(part, '')
-			FROM review_request WHERE id = $1
-		`, req.RequestID).Scan(&task, &plan, &part)
+		row, qErr := q.ResolveReviewActionRequest(ctx, req.RequestID)
+		task, plan, part, err = row.TaskID, row.PlanRev, row.Part, qErr
 	}
 	if err != nil {
 		return ActionRequest{}, actionLookupError(err)
@@ -206,12 +203,10 @@ func lockActionReviewer(ctx context.Context, tx pgx.Tx, actor string, principal 
 	if actor == "local" && strings.TrimSpace(principal.ActorID) == "" {
 		return nil
 	}
-	var role string
-	err := tx.QueryRow(ctx, `
-		SELECT m.role FROM project_member m JOIN actor a ON a.id = m.actor_id
-		WHERE m.actor_id = $1 AND m.project_id = $2 AND a.kind = 'human' AND a.disabled_at IS NULL
-		FOR SHARE OF m, a
-	`, actor, principal.ProjectID).Scan(&role)
+	role, err := dbgen.New(tx).LockActionReviewer(ctx, dbgen.LockActionReviewerParams{
+		ActorID:   actor,
+		ProjectID: principal.ProjectID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && role != deskkit.ProjectRoleAdmin && role != deskkit.ProjectRoleMaintainer) {
 		return ErrActionForbidden
 	}
@@ -219,13 +214,15 @@ func lockActionReviewer(ctx context.Context, tx pgx.Tx, actor string, principal 
 }
 
 func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor, projectID string, delegated bool) error {
+	q := dbgen.New(tx)
 	facts := projection.TaskActionabilityFacts{TaskID: req.TaskID}
-	err := tx.QueryRow(ctx, `SELECT state FROM work_progress WHERE task_id = $1::uuid`, req.TaskID).Scan(&facts.State)
+	var err error
+	facts.State, err = q.GetWorkProgressState(ctx, req.TaskID)
 	if err != nil {
 		return actionLookupError(err)
 	}
 	if req.Kind == ActionCancelTask {
-		count, err := dbgen.New(tx).WorkCountActiveRunsForTask(ctx, req.TaskID)
+		count, err := q.WorkCountActiveRunsForTask(ctx, req.TaskID)
 		if err != nil {
 			return err
 		}
@@ -246,14 +243,18 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 		facts.PlanReviewer = projectedReviewer(reviewer, actor, delegated)
 		step = projection.ComputeTaskActionability(facts, actor).Actionability
 	} else {
-		part := projection.PartActionabilityFacts{Part: req.Part}
-		err = tx.QueryRow(ctx, `
-			SELECT p.state, COALESCE(g.status, '')
-			FROM part_progress p LEFT JOIN critical_gate g USING (task_id, part)
-			WHERE p.task_id = $1::uuid AND p.plan_rev = $2 AND p.part = $3
-		`, req.TaskID, req.Plan, req.Part).Scan(&part.State, &part.CriticalStatus)
-		if err != nil {
-			return actionLookupError(err)
+		partRow, qErr := q.GetPartProgressAndCriticalStatus(ctx, dbgen.GetPartProgressAndCriticalStatusParams{
+			TaskID:  req.TaskID,
+			PlanRev: req.Plan,
+			Part:    req.Part,
+		})
+		if qErr != nil {
+			return actionLookupError(qErr)
+		}
+		part := projection.PartActionabilityFacts{
+			Part:           req.Part,
+			State:          partRow.State,
+			CriticalStatus: partRow.CriticalStatus,
 		}
 		if req.Kind == ActionResultReview {
 			action = projection.ActionReviewResult
@@ -282,35 +283,18 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 }
 
 func lockInboxReview(ctx context.Context, tx pgx.Tx, requestID int64) (string, error) {
-	var reviewer string
-	err := tx.QueryRow(ctx, `
-		SELECT r.reviewer FROM review_request r JOIN inbox i ON i.id = r.id
-		WHERE r.id = $1 FOR UPDATE OF r
-	`, requestID).Scan(&reviewer)
-	return reviewer, err
+	return dbgen.New(tx).LockInboxReview(ctx, requestID)
 }
 
 func lockCriticalReview(ctx context.Context, tx pgx.Tx, req ActionRequest, projectID string) (string, error) {
-	var reviewer string
-	var ownerAllowed bool
-	err := tx.QueryRow(ctx, `
-		SELECT r.reviewer, t.owner_id = 'local' OR EXISTS (
-			SELECT 1 FROM project_member m JOIN actor a ON a.id = m.actor_id
-			WHERE m.actor_id = t.owner_id AND m.project_id = $2 AND a.disabled_at IS NULL
-			FOR SHARE OF m, a
-		)
-		FROM critical_request c
-		JOIN critical_gate g USING (letter_id, task_id, plan_rev, part, page_sha256)
-		JOIN current_plan p USING (task_id, plan_rev)
-		JOIN review_request r ON r.id = p.request_id
-		JOIN task t ON t.id = c.task_id
-		WHERE c.letter_id = $1 AND g.status = 'pending'
-		FOR UPDATE OF r, c
-	`, req.RequestID, projectID).Scan(&reviewer, &ownerAllowed)
-	if err == nil && !ownerAllowed {
+	row, err := dbgen.New(tx).LockCriticalReview(ctx, dbgen.LockCriticalReviewParams{
+		ProjectID: projectID,
+		LetterID:  req.RequestID,
+	})
+	if err == nil && !row.OwnerAllowed {
 		return "", ErrActionForbidden
 	}
-	return reviewer, err
+	return row.Reviewer, err
 }
 
 func projectedReviewer(reviewer, actor string, delegated bool) projection.ActionabilityOwner {

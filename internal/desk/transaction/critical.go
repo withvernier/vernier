@@ -113,11 +113,11 @@ func (w Work) maybeAutoApproveCritical(taskID string, c Command, out *Result) {
 	principal := w.actionPrincipal()
 	principal.Principal = deskkit.Principal{Role: deskkit.RoleAgent, ActorID: AutonomyActorSystem}
 	principal.AuthorizeDelegation = func(ctx context.Context, tx pgx.Tx, req ActionRequest) (bool, error) {
-		var id int
-		if err := tx.QueryRow(ctx, "SELECT id FROM coordinator_settings WHERE id = 1 FOR SHARE").Scan(&id); err != nil {
+		qTx := dbgen.New(tx)
+		if _, err := qTx.LockCoordinatorSettingsForShare(ctx); err != nil {
 			return false, err
 		}
-		cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(ctx, dbgen.New(tx))
+		cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(ctx, qTx)
 		stage, maxRisk, _, _, _, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
 		if !ok || !axesOK || chiefEnabled ||
 			coord.AutoStageRank(stage) < coord.AutoStageRank(coord.AutoStageReview) ||
@@ -227,11 +227,7 @@ func (w Work) criticalDecisionError(id int64, err error) error {
 	if errors.Is(err, ErrActionStale) {
 		// A scope mismatch can fail before the gate locks the task. Preserve
 		// the command's closed-task response even in that case.
-		var status string
-		if w.Tx.QueryRow(w.Context, `
-			SELECT COALESCE(t.closed_status, '') FROM critical_request c
-			JOIN task t ON t.id = c.task_id WHERE c.letter_id = $1
-		`, id).Scan(&status) == nil && status != "" {
+		if status, qErr := dbgen.New(w.Tx).GetCriticalRequestTaskClosedStatus(w.Context, id); qErr == nil && status != "" {
 			return deskkit.BadRequest("Задача закрыта ("+status+")", ErrTaskClosed)
 		}
 	}
@@ -239,18 +235,18 @@ func (w Work) criticalDecisionError(id int64, err error) error {
 }
 
 func (w Work) recordCriticalDecision(bound ExecutionContext, reason string) error {
-	letterID, err := dbgen.New(w.Tx).CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
+	q := dbgen.New(w.Tx)
+	letterID, err := q.CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
 		ActorID: bound.ActorID, Verdict: bound.Verdict, Reason: reason, LetterID: bound.RequestID,
 		TaskID: bound.TaskID, PlanRev: bound.Plan, Part: bound.Part, PageSha256: bound.PageSHA256,
 	})
 	if err != nil {
 		return err
 	}
-	_, err = w.Tx.Exec(w.Context,
-		"INSERT INTO critical_decision_origin (letter_id, origin) VALUES ($1, $2)",
-		letterID, bound.DecisionOrigin,
-	)
-	return err
+	return q.InsertCriticalDecisionOrigin(w.Context, dbgen.InsertCriticalDecisionOriginParams{
+		LetterID: letterID,
+		Origin:   bound.DecisionOrigin,
+	})
 }
 
 // Recheck on submit even for runs opened before the change was raised.

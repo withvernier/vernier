@@ -111,14 +111,11 @@ func (w *AttentionRiverWorker) Work(ctx context.Context, job *river.Job[Attentio
 
 func (w *AttentionRiverWorker) claim(ctx context.Context, args AttentionJobArgs) (claim attentionClaim, wait time.Duration, err error) {
 	err = pgx.BeginFunc(ctx, w.engine.app.DB, func(tx pgx.Tx) error {
-		var taskID string
-		var waitSeconds float64
-		err := tx.QueryRow(ctx, `
-SELECT task_id, extract(epoch FROM (
-    greatest(available_at, claim_until) - statement_timestamp()))::float8
-FROM task_attention
-WHERE project_id = $1 AND id = $2 AND status IN ('pending', 'deferred', 'claimed', 'routing')
-`, args.ProjectID, args.AttentionID).Scan(&taskID, &waitSeconds)
+		q := dbgen.New(tx)
+		info, err := q.GetTaskAttentionWaitInfo(ctx, dbgen.GetTaskAttentionWaitInfoParams{
+			ProjectID: args.ProjectID,
+			ID:        args.AttentionID,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -128,26 +125,31 @@ WHERE project_id = $1 AND id = $2 AND status IN ('pending', 'deferred', 'claimed
 		// Snoozes preserve River's retry budget while Desk waits for a due
 		// group or an existing lease. Clamp the delay so a newer group can
 		// observe an early commit or an operator reschedule.
-		wait = max(attentionPollInterval, time.Duration(min(waitSeconds, 2)*float64(time.Second)))
-		if err := tx.QueryRow(ctx, attentionLockTask, args.ProjectID, taskID).Scan(&claim.taskID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
+		wait = max(attentionPollInterval, time.Duration(min(info.WaitSeconds, 2)*float64(time.Second)))
+		lockedTaskID, err := q.LockReadyAttentionTask(ctx, dbgen.LockReadyAttentionTaskParams{
+			ProjectID: args.ProjectID,
+			TaskID:    &info.TaskID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
-		rows, err := tx.Query(ctx, attentionClaimGroup, args.ProjectID, taskID, attentionLeaseSeconds)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id, &claim.token); err != nil {
-				return err
-			}
-			claim.ids = append(claim.ids, id)
+		claim.taskID = lockedTaskID
+		claimed, err := q.ClaimReadyAttentionGroup(ctx, dbgen.ClaimReadyAttentionGroupParams{
+			ProjectID:    args.ProjectID,
+			TaskID:       &info.TaskID,
+			LeaseSeconds: attentionLeaseSeconds,
+		})
+		if err != nil {
+			return err
 		}
-		return rows.Err()
+		for _, row := range claimed {
+			claim.ids = append(claim.ids, row.ID)
+			claim.token = row.ClaimToken
+		}
+		return nil
 	})
 	return claim, wait, err
 }

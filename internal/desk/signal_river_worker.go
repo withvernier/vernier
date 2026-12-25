@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/pgops"
 )
 
@@ -44,19 +46,30 @@ func (w *signalRiverWorker) Work(ctx context.Context, job *river.Job[SignalPropa
 	if args.ProjectID == "" || args.OutboxID <= 0 {
 		return river.JobCancel(errors.New("signal propagation requires a project and outbox ID"))
 	}
-	var event signalPropagation
-	var ready bool
-	err := event.scan(w.pipeline.db.QueryRow(ctx, `SELECT `+signalPropagationColumns+`, `+signalPropagationReady+`
-		`+signalPropagationFrom+`
-		WHERE o.project_id = $1 AND o.id = $2 AND o.status = 'pending'`, args.ProjectID, args.OutboxID), &ready)
+	row, err := dbgen.New(w.pipeline.db).GetPendingSignalPropagationEvent(ctx, dbgen.GetPendingSignalPropagationEventParams{
+		ProjectID: args.ProjectID,
+		ID:        args.OutboxID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("load signal event %d: %w", args.OutboxID, err)
 	}
-	if !ready {
+	if !row.Ready {
 		return river.JobSnooze(signalRiverInterval)
+	}
+	event := signalPropagation{
+		id: row.ID,
+		key: knowledge.SignalV1ItemKey{
+			Project:    row.ProjectID,
+			Connection: row.ConnectionID,
+			Item:       row.ExternalObjectID,
+		},
+		revision:   row.Revision,
+		replaces:   row.Replaces,
+		op:         knowledge.SignalV1Op(row.EventKind),
+		recordedAt: row.RecordedAt,
 	}
 	_, err = w.pipeline.processSignalPropagation(ctx, event)
 	return err
@@ -79,20 +92,22 @@ func (w *signalRiverDispatcher) Work(ctx context.Context, _ *river.Job[signalRiv
 	for {
 		var count int
 		err := pgx.BeginFunc(ctx, w.db, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, `SELECT o.project_id, o.id, o.revision_num
-				FROM signal_propagation_outbox o
-				WHERE o.status = 'pending' AND o.revision_num > $1 AND `+signalPropagationReady+`
-				ORDER BY o.revision_num LIMIT $2`, after, signalRiverBatchSize)
-			if err != nil {
+			rows, err := dbgen.New(tx).ListReadySignalPropagationOutbox(ctx, dbgen.ListReadySignalPropagationOutboxParams{
+				RevisionNum: after,
+				Limit:       signalRiverBatchSize,
+			})
+			if err != nil || len(rows) == 0 {
 				return err
 			}
-			params, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (river.InsertManyParams, error) {
-				var args SignalPropagationArgs
-				err := row.Scan(&args.ProjectID, &args.OutboxID, &after)
-				return river.InsertManyParams{Args: args}, err
-			})
-			if err != nil || len(params) == 0 {
-				return err
+			params := make([]river.InsertManyParams, 0, len(rows))
+			for _, row := range rows {
+				after = row.RevisionNum
+				params = append(params, river.InsertManyParams{
+					Args: SignalPropagationArgs{
+						ProjectID: row.ProjectID,
+						OutboxID:  row.ID,
+					},
+				})
 			}
 			count = len(params)
 			_, err = client.InsertManyTx(ctx, tx, params)

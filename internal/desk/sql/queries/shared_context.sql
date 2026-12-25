@@ -87,12 +87,9 @@ INSERT INTO shared_context_entry (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
 
 -- name: HasClosedSharedContextSources :one
-WITH anchors AS (
-    SELECT * FROM jsonb_to_recordset(sqlc.arg(anchors)::jsonb)
-        AS a(source_uri text, revision text, content_sha256 text)
-)
 SELECT EXISTS (
-    SELECT FROM anchors a
+    SELECT FROM jsonb_to_recordset(sqlc.arg(anchors)::jsonb)
+        AS a(source_uri text, revision text, content_sha256 text)
     WHERE EXISTS (
         SELECT FROM shared_context_invalidation i
         WHERE (i.project_id, i.source_uri, i.source_revision) = (sqlc.arg(project_id), a.source_uri, a.revision)

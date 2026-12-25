@@ -73,6 +73,7 @@ func (w Work) checkSupersedeCycle(taskID, targetID string) error {
 	if targetID == taskID {
 		return problem("Задача не может быть дубликатом самой себя")
 	}
+	q := dbgen.New(w.Tx)
 	visited := map[string]struct{}{taskID: {}}
 	for deskkit.IsUUID(targetID) {
 		targetID = strings.ToLower(targetID)
@@ -81,13 +82,14 @@ func (w Work) checkSupersedeCycle(taskID, targetID string) error {
 		}
 		visited[targetID] = struct{}{}
 		// Only stored task IDs are edges. Empty and legacy external references end the walk.
-		err := w.QueryRow(w.Context, `SELECT COALESCE(superseded_by_task, '') FROM task WHERE id = $1::uuid`, targetID).Scan(&targetID)
+		nextTarget, err := q.GetTaskSupersededBy(w.Context, targetID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		targetID = nextTarget
 	}
 	return nil
 }
@@ -97,10 +99,11 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	if taskRef == "" {
 		return "", problem("Укажите задачу")
 	}
+	q := dbgen.New(w.Tx)
 	supersededByRef := strings.TrimSpace(c.SupersededBy)
 	if supersededByRef != "" {
 		// Serialize replacement checks and writes through commit, before locking the source row.
-		if _, err := w.Exec(w.Context, `SELECT pg_advisory_xact_lock(hashtext(current_schema()), hashtext('vernier.task.superseded_by'))`); err != nil {
+		if err := q.LockTaskSupersedeXact(w.Context); err != nil {
 			return "", err
 		}
 	}
@@ -120,7 +123,6 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	if workState == "evidence_complete" {
 		return "", problem("Завершённую задачу нельзя закрыть")
 	}
-	q := dbgen.New(w.Tx)
 	activeRuns, err := q.WorkCountActiveRunsForTask(w.Context, taskID)
 	if err != nil {
 		return "", err

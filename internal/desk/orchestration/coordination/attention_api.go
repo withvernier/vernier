@@ -81,25 +81,23 @@ func (a *Services) readTaskAttention(ctx context.Context, ref string) (taskAtten
 
 	// Select only status metadata from sources that are still public and
 	// linked to this thread. Counts use the same projection as the entries.
-	rows, err := a.DB.Query(ctx, `
-SELECT a.id, a.source_letter_id, a.status, a.created_at, a.completed_at
-FROM task_attention a
-JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
-JOIN letter l ON l.id = mt.message_id
-JOIN message_provenance mp ON mp.message_id = l.id
-WHERE a.project_id = $1 AND a.task_id = $2 AND `+attentionPublicSource+`
-ORDER BY a.created_at, a.id`, project.ProjectID, taskID)
-	if err != nil {
-		return taskAttentionResponse{}, deskkit.MapAPIError(err)
-	}
-	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskAttentionEntry, error) {
-		var entry taskAttentionEntry
-		err := row.Scan(&entry.ID, &entry.SourceLetterID, &entry.Status, &entry.CreatedAt, &entry.CompletedAt)
-		entry.SourceURI = attentionLetterURI(entry.SourceLetterID)
-		return entry, err
+	rows, err := q.ListPublicTaskAttention(ctx, dbgen.ListPublicTaskAttentionParams{
+		ProjectID: project.ProjectID,
+		TaskID:    taskID,
 	})
 	if err != nil {
 		return taskAttentionResponse{}, deskkit.MapAPIError(err)
+	}
+	entries := make([]taskAttentionEntry, len(rows))
+	for i, row := range rows {
+		entries[i] = taskAttentionEntry{
+			ID:             row.ID,
+			SourceLetterID: row.SourceLetterID,
+			SourceURI:      attentionLetterURI(row.SourceLetterID),
+			Status:         row.Status,
+			CreatedAt:      row.CreatedAt,
+			CompletedAt:    row.CompletedAt,
+		}
 	}
 	return taskAttentionResponse{TaskID: taskID, Entries: entries, Summary: summarizeAttention(entries)}, nil
 }

@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 )
 
@@ -31,17 +33,6 @@ var _ SharedContextProvider = (*LocalPG17Provider)(nil)
 func NewLocalPG17Provider(db *pgxpool.Pool) *LocalPG17Provider {
 	return &LocalPG17Provider{db: db}
 }
-
-const sharedContextRecordColumns = `
-	project_id, scope, source_uri, source_revision, content_sha256, provenance, derived_from,
-	actor_id, run_id, valid_from, valid_to, recorded_at`
-
-const sharedContextRecallFilter = `
-	WHERE project_id = $1 AND scope IN ('global', $2)
-	  AND status = 'active' AND valid_from <= transaction_timestamp() AND valid_to IS NULL
-	  AND superseded_at IS NULL AND invalidated_at IS NULL
-	  AND (provenance->>'confidentiality' = 'public'
-	       OR ($3 AND provenance->>'confidentiality' = 'private'))`
 
 func (p *LocalPG17Provider) Recall(ctx context.Context, q SharedContextQuery) (SharedContextRecall, error) {
 	if err := q.Validate(ctx); err != nil {
@@ -63,16 +54,28 @@ func (p *LocalPG17Provider) Recall(ctx context.Context, q SharedContextQuery) (S
 }
 
 func recallPinnedBriefs(ctx context.Context, tx pgx.Tx, q SharedContextQuery) ([]PinnedBrief, error) {
-	rows, err := tx.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, revision, body, superseded_at, invalidated_at
-		FROM shared_context_brief`+sharedContextRecallFilter+`
-		AND provenance->>'trust_level' IN ('trusted_local', 'endorsed')
-		ORDER BY (scope <> 'global'), scope`, q.ProjectID, q.Scope, deskkit.PrincipalFromContext(ctx).CanReviewOrMerge())
+	rows, err := dbgen.New(tx).RecallPinnedSharedContextBriefs(ctx, dbgen.RecallPinnedSharedContextBriefsParams{
+		ProjectID:    q.ProjectID,
+		Scope:        string(q.Scope),
+		AllowPrivate: deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(),
+	})
 	if err != nil {
 		return nil, err
 	}
-	briefs, err := scanPinnedBriefs(ctx, q, rows)
-	if err != nil {
-		return nil, err
+	var briefs []PinnedBrief
+	for _, row := range rows {
+		rec, err := decodeSharedContextRecord(
+			row.ProjectID, row.Scope, row.SourceUri, row.SourceRevision, row.ContentSha256,
+			row.Provenance, row.DerivedFrom, row.ActorID, row.RunID,
+			row.ValidFrom, row.ValidTo, row.RecordedAt, row.Status, row.SupersededAt, row.InvalidatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		brief := PinnedBrief{SharedContextRecord: rec, Revision: row.Revision, Body: row.Body}
+		if q.CanReadPinnedBriefSnapshot(ctx, brief) {
+			briefs = append(briefs, brief)
+		}
 	}
 	return omitClosedSignalSources(ctx, tx, q.ProjectID, briefs, func(b PinnedBrief) SharedContextRecord {
 		return b.SharedContextRecord
@@ -85,40 +88,67 @@ func (p *LocalPG17Provider) RecallPinnedBriefSnapshot(ctx context.Context, q Sha
 	if err := q.Validate(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := p.db.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, revision,
-		CASE WHEN status = 'active' THEN body ELSE '' END, superseded_at, invalidated_at
-		FROM (SELECT 'global'::text UNION SELECT $2::text) AS scopes(role)
-		CROSS JOIN LATERAL (
-			SELECT * FROM shared_context_brief
-			WHERE project_id = $1 AND scope = scopes.role
-			ORDER BY revision DESC LIMIT 1
-		) head
-		WHERE valid_from <= statement_timestamp() AND valid_to IS NULL
-		  AND superseded_at IS NULL AND (status = 'stale_input' OR (status = 'active' AND invalidated_at IS NULL))
-		  AND (provenance->>'confidentiality' = 'public'
-		       OR ($3 AND provenance->>'confidentiality' = 'private'))
-		ORDER BY (scope <> 'global'), scope`, q.ProjectID, q.Scope, deskkit.PrincipalFromContext(ctx).CanReviewOrMerge())
+	rows, err := dbgen.New(p.db).RecallPinnedSharedContextBriefSnapshot(ctx, dbgen.RecallPinnedSharedContextBriefSnapshotParams{
+		Scope:        string(q.Scope),
+		ProjectID:    q.ProjectID,
+		AllowPrivate: deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("recall pinned brief snapshot: %w", err)
 	}
-	return scanPinnedBriefs(ctx, q, rows)
-}
-
-func scanPinnedBriefs(ctx context.Context, q SharedContextQuery, rows pgx.Rows) ([]PinnedBrief, error) {
-	defer rows.Close()
-
 	var briefs []PinnedBrief
-	for rows.Next() {
-		var brief PinnedBrief
-		if err := rows.Scan(append(sharedContextScan(&brief.SharedContextRecord),
-			&brief.Revision, &brief.Body, &brief.SupersededAt, &brief.InvalidatedAt)...); err != nil {
+	for _, row := range rows {
+		rec, err := decodeSharedContextRecord(
+			row.ProjectID, row.Scope, row.SourceUri, row.SourceRevision, row.ContentSha256,
+			row.Provenance, row.DerivedFrom, row.ActorID, row.RunID,
+			row.ValidFrom, row.ValidTo, row.RecordedAt, row.Status, row.SupersededAt, row.InvalidatedAt,
+		)
+		if err != nil {
 			return nil, err
 		}
+		brief := PinnedBrief{SharedContextRecord: rec, Revision: row.Revision, Body: row.Body}
 		if q.CanReadPinnedBriefSnapshot(ctx, brief) {
 			briefs = append(briefs, brief)
 		}
 	}
-	return briefs, rows.Err()
+	return briefs, nil
+}
+
+func decodeSharedContextRecord(
+	projectID, scope, sourceURI, sourceRevision, contentSHA256 string,
+	provenanceRaw, derivedFromRaw json.RawMessage,
+	actorID string, runID int64,
+	validFrom time.Time, validTo *time.Time, recordedAt time.Time,
+	status string, supersededAt, invalidatedAt *time.Time,
+) (SharedContextRecord, error) {
+	rec := SharedContextRecord{
+		ProjectID: projectID,
+		Scope:     SharedContextScope(scope),
+		Anchor: SharedContextAnchor{
+			SourceURI:     sourceURI,
+			Revision:      sourceRevision,
+			ContentSHA256: contentSHA256,
+		},
+		Status:        SharedContextStatus(status),
+		ActorID:       actorID,
+		RunID:         runID,
+		ValidFrom:     validFrom,
+		ValidTo:       validTo,
+		RecordedAt:    recordedAt,
+		SupersededAt:  supersededAt,
+		InvalidatedAt: invalidatedAt,
+	}
+	if len(provenanceRaw) > 0 {
+		if err := json.Unmarshal(provenanceRaw, &rec.Provenance); err != nil {
+			return SharedContextRecord{}, err
+		}
+	}
+	if len(derivedFromRaw) > 0 {
+		if err := json.Unmarshal(derivedFromRaw, &rec.DerivedFrom); err != nil {
+			return SharedContextRecord{}, err
+		}
+	}
+	return rec, nil
 }
 
 // CanReadPinnedBriefSnapshot applies the brief's visibility rules to a stale
@@ -179,29 +209,40 @@ func readSharedEntryPage(ctx context.Context, tx pgx.Tx, q SharedContextQuery, s
 	if after != nil {
 		afterID, afterTime = &after.id, &after.recordedAt
 	}
-	rows, err := tx.Query(ctx, `SELECT`+sharedContextRecordColumns+`, status, kind, body, id
-		FROM shared_context_entry`+sharedContextRecallFilter+`
-		AND ((kind IN ('episode', 'observation') AND provenance->>'trust_level' IN ('trusted_local', 'endorsed'))
-		     OR ($4 AND kind = 'untrusted_observations' AND provenance->>'trust_level' = 'untrusted_external'))
-		AND ($5::bigint IS NULL OR (recorded_at, id) < ($6::timestamptz, $5))
-		ORDER BY recorded_at DESC, id DESC LIMIT $7`, q.ProjectID, q.Scope,
-		deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(), q.IncludeUntrustedObservations, afterID, afterTime, size)
+	rows, err := dbgen.New(tx).ListSharedContextEntriesPage(ctx, dbgen.ListSharedContextEntriesPageParams{
+		ProjectID:        q.ProjectID,
+		Scope:            string(q.Scope),
+		AllowPrivate:     deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(),
+		IncludeUntrusted: q.IncludeUntrustedObservations,
+		AfterID:          afterID,
+		AfterRecordedAt:  afterTime,
+		PageLimit:        int32(size),
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
 
 	page := make([]SharedContextEntry, 0, size)
 	var cursor sharedContextPageKey
-	for rows.Next() {
-		var entry SharedContextEntry
-		if err := rows.Scan(append(sharedContextScan(&entry.SharedContextRecord), &entry.Kind, &entry.Body, &cursor.id)...); err != nil {
+	for _, row := range rows {
+		rec, err := decodeSharedContextRecord(
+			row.ProjectID, row.Scope, row.SourceUri, row.SourceRevision, row.ContentSha256,
+			row.Provenance, row.DerivedFrom, row.ActorID, row.RunID,
+			row.ValidFrom, row.ValidTo, row.RecordedAt, row.Status, nil, nil,
+		)
+		if err != nil {
 			return nil, nil, err
 		}
+		entry := SharedContextEntry{
+			SharedContextRecord: rec,
+			Kind:                SharedContextEntryKind(row.Kind),
+			Body:                row.Body,
+		}
+		cursor.id = row.ID
 		cursor.recordedAt = entry.RecordedAt
 		page = append(page, entry)
 	}
-	return page, &cursor, rows.Err()
+	return page, &cursor, nil
 }
 
 type sharedSignalReference struct {
@@ -227,17 +268,16 @@ func omitClosedSignalSources[T any](ctx context.Context, tx pgx.Tx, project stri
 		return records, nil
 	}
 
+	refsJSON, err := json.Marshal(refs)
+	if err != nil {
+		return nil, err
+	}
 	// The ledger closes revisions at delivery time. The shared context rows
 	// and their provenance can still look active until River propagates it.
-	var closed []int
-	err := tx.QueryRow(ctx, `
-		SELECT ARRAY(
-			SELECT DISTINCT r.result_index
-			FROM jsonb_to_recordset($2::jsonb) AS r(result_index int, connection_id text, item text, revision text)
-			JOIN external_signal_revision s
-			  ON (s.project_id, s.connection_id, s.item, s.revision) = ($1, r.connection_id, r.item, r.revision)
-			WHERE s.superseded_at IS NOT NULL OR s.invalidated_at IS NOT NULL
-		)`, project, refs).Scan(&closed)
+	closed, err := dbgen.New(tx).ListClosedSignalResultIndices(ctx, dbgen.ListClosedSignalResultIndicesParams{
+		Refs:      refsJSON,
+		ProjectID: project,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -280,13 +320,6 @@ func decodeSharedSignalSegment(path string) (string, bool) {
 		!strings.ContainsRune(value, 0) && url.PathEscape(value) == path
 }
 
-func sharedContextScan(r *SharedContextRecord) []any {
-	return []any{
-		&r.ProjectID, &r.Scope, &r.Anchor.SourceURI, &r.Anchor.Revision, &r.Anchor.ContentSHA256,
-		&r.Provenance, &r.DerivedFrom, &r.ActorID, &r.RunID, &r.ValidFrom, &r.ValidTo, &r.RecordedAt, &r.Status,
-	}
-}
-
 func (p *LocalPG17Provider) Retain(ctx context.Context, w SharedContextWrite) error {
 	if err := w.Validate(ctx); err != nil {
 		return err
@@ -302,7 +335,7 @@ func (p *LocalPG17Provider) Retain(ctx context.Context, w SharedContextWrite) er
 			if err := checkSharedContextSources(ctx, tx, entry.SharedContextRecord); err != nil {
 				return err
 			}
-			return insertSharedContext(ctx, tx, entry.SharedContextRecord, now, "shared_context_entry", "kind", entry.Kind, entry.Body)
+			return insertSharedContextEntry(ctx, tx, *entry, now)
 		})
 	}
 	if err != nil {
@@ -314,11 +347,21 @@ func (p *LocalPG17Provider) Retain(ctx context.Context, w SharedContextWrite) er
 func retainPinnedBrief(ctx context.Context, tx pgx.Tx, brief PinnedBrief, now time.Time) error {
 	var previous int64
 	var anchor SharedContextAnchor
-	err := tx.QueryRow(ctx, `SELECT revision, source_uri, source_revision, content_sha256
-		FROM shared_context_brief WHERE project_id = $1 AND scope = $2 ORDER BY revision DESC LIMIT 1`,
-		brief.ProjectID, brief.Scope).Scan(&previous, &anchor.SourceURI, &anchor.Revision, &anchor.ContentSHA256)
+	q := dbgen.New(tx)
+	latest, err := q.GetLatestSharedContextBrief(ctx, dbgen.GetLatestSharedContextBriefParams{
+		ProjectID: brief.ProjectID,
+		Scope:     string(brief.Scope),
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if err == nil {
+		previous = latest.Revision
+		anchor = SharedContextAnchor{
+			SourceURI:     latest.SourceUri,
+			Revision:      latest.SourceRevision,
+			ContentSHA256: latest.ContentSha256,
+		}
 	}
 	if previous != brief.Revision-1 {
 		return ErrPinnedBriefRevisionConflict
@@ -327,9 +370,12 @@ func retainPinnedBrief(ctx context.Context, tx pgx.Tx, brief PinnedBrief, now ti
 		return err
 	}
 	if previous != 0 {
-		if _, err := tx.Exec(ctx, `UPDATE shared_context_brief SET status = 'superseded', superseded_at = $4
-			WHERE project_id = $1 AND scope = $2 AND revision = $3 AND status = 'active'`,
-			brief.ProjectID, brief.Scope, previous, now); err != nil {
+		if err := q.SupersedeSharedContextBrief(ctx, dbgen.SupersedeSharedContextBriefParams{
+			ProjectID:    brief.ProjectID,
+			Scope:        string(brief.Scope),
+			Revision:     previous,
+			SupersededAt: &now,
+		}); err != nil {
 			return err
 		}
 		if anchor != brief.Anchor {
@@ -342,22 +388,75 @@ func retainPinnedBrief(ctx context.Context, tx pgx.Tx, brief PinnedBrief, now ti
 			}
 		}
 	}
-	return insertSharedContext(ctx, tx, brief.SharedContextRecord, now, "shared_context_brief", "revision", brief.Revision, brief.Body)
+	return insertSharedContextBrief(ctx, tx, brief, now)
 }
 
-func insertSharedContext(ctx context.Context, tx pgx.Tx, r SharedContextRecord, now time.Time, table, column string, key any, body string) error {
-	if r.ValidFrom.IsZero() {
-		r.ValidFrom = now
+func encodeSharedContextMetadata(r SharedContextRecord, now time.Time) (time.Time, json.RawMessage, json.RawMessage, error) {
+	validFrom := r.ValidFrom
+	if validFrom.IsZero() {
+		validFrom = now
 	}
-	if r.DerivedFrom == nil {
-		r.DerivedFrom = []SharedContextInput{}
+	derived := r.DerivedFrom
+	if derived == nil {
+		derived = []SharedContextInput{}
 	}
-	// Table and discriminator column are fixed by the two internal call sites.
-	_, err := tx.Exec(ctx, `INSERT INTO `+table+` (`+sharedContextRecordColumns+`, `+column+`, body)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		r.ProjectID, r.Scope, r.Anchor.SourceURI, r.Anchor.Revision, r.Anchor.ContentSHA256,
-		r.Provenance, r.DerivedFrom, sharedContextActor(ctx), r.RunID, r.ValidFrom, r.ValidTo, now, key, body)
-	return err
+	provJSON, err := json.Marshal(r.Provenance)
+	if err != nil {
+		return time.Time{}, nil, nil, err
+	}
+	derivedJSON, err := json.Marshal(derived)
+	if err != nil {
+		return time.Time{}, nil, nil, err
+	}
+	return validFrom, provJSON, derivedJSON, nil
+}
+
+func insertSharedContextBrief(ctx context.Context, tx pgx.Tx, brief PinnedBrief, now time.Time) error {
+	r := brief.SharedContextRecord
+	validFrom, provJSON, derivedJSON, err := encodeSharedContextMetadata(r, now)
+	if err != nil {
+		return err
+	}
+	return dbgen.New(tx).InsertSharedContextBrief(ctx, dbgen.InsertSharedContextBriefParams{
+		ProjectID:      r.ProjectID,
+		Scope:          string(r.Scope),
+		SourceUri:      r.Anchor.SourceURI,
+		SourceRevision: r.Anchor.Revision,
+		ContentSha256:  r.Anchor.ContentSHA256,
+		Provenance:     provJSON,
+		DerivedFrom:    derivedJSON,
+		ActorID:        sharedContextActor(ctx),
+		RunID:          r.RunID,
+		ValidFrom:      validFrom,
+		ValidTo:        r.ValidTo,
+		RecordedAt:     now,
+		Revision:       brief.Revision,
+		Body:           brief.Body,
+	})
+}
+
+func insertSharedContextEntry(ctx context.Context, tx pgx.Tx, entry SharedContextEntry, now time.Time) error {
+	r := entry.SharedContextRecord
+	validFrom, provJSON, derivedJSON, err := encodeSharedContextMetadata(r, now)
+	if err != nil {
+		return err
+	}
+	return dbgen.New(tx).InsertSharedContextEntry(ctx, dbgen.InsertSharedContextEntryParams{
+		ProjectID:      r.ProjectID,
+		Scope:          string(r.Scope),
+		SourceUri:      r.Anchor.SourceURI,
+		SourceRevision: r.Anchor.Revision,
+		ContentSha256:  r.Anchor.ContentSHA256,
+		Provenance:     provJSON,
+		DerivedFrom:    derivedJSON,
+		ActorID:        sharedContextActor(ctx),
+		RunID:          r.RunID,
+		ValidFrom:      validFrom,
+		ValidTo:        r.ValidTo,
+		RecordedAt:     now,
+		Kind:           string(entry.Kind),
+		Body:           entry.Body,
+	})
 }
 
 func checkSharedContextSources(ctx context.Context, tx pgx.Tx, r SharedContextRecord) error {
@@ -366,31 +465,16 @@ func checkSharedContextSources(ctx context.Context, tx pgx.Tx, r SharedContextRe
 	for _, input := range r.DerivedFrom {
 		anchors = append(anchors, input.SharedContextAnchor)
 	}
-	var closed bool
+	anchorsJSON, err := json.Marshal(anchors)
+	if err != nil {
+		return err
+	}
 	// An unchanged anchor can appear in both an active and a superseded brief.
 	// An explicit invalidation always wins, regardless of the recorded hash.
-	err := tx.QueryRow(ctx, `
-		WITH anchors AS (
-			SELECT * FROM jsonb_to_recordset($2::jsonb)
-				AS a(source_uri text, revision text, content_sha256 text)
-		)
-		SELECT EXISTS (
-			SELECT FROM anchors a
-			WHERE EXISTS (
-				SELECT FROM shared_context_invalidation i
-				WHERE (i.project_id, i.source_uri, i.source_revision) = ($1, a.source_uri, a.revision)
-			) OR (
-				SELECT bool_and(status <> 'active') FROM (
-					SELECT status FROM shared_context_brief
-					WHERE (project_id, source_uri, source_revision, content_sha256) =
-					      ($1, a.source_uri, a.revision, a.content_sha256)
-					UNION ALL
-					SELECT status FROM shared_context_entry
-					WHERE (project_id, source_uri, source_revision, content_sha256) =
-					      ($1, a.source_uri, a.revision, a.content_sha256)
-				) versions
-			)
-		)`, r.ProjectID, anchors).Scan(&closed)
+	closed, err := dbgen.New(tx).HasClosedSharedContextSources(ctx, dbgen.HasClosedSharedContextSourcesParams{
+		Anchors:   anchorsJSON,
+		ProjectID: r.ProjectID,
+	})
 	if err != nil {
 		return err
 	}
@@ -414,11 +498,15 @@ func (p *LocalPG17Provider) Invalidate(ctx context.Context, event SharedContextI
 		return errors.New("shared context invalidation requires a project, source URI, and source revision")
 	}
 	err := p.withProjectWrite(ctx, event.ProjectID, func(tx pgx.Tx, now time.Time) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO shared_context_invalidation
-			(project_id, source_uri, source_revision, reason, actor_id, invalidated_at)
-			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-			event.ProjectID, event.SourceURI, event.Revision, event.Reason, sharedContextActor(ctx), now)
-		if err != nil || tag.RowsAffected() == 0 {
+		rowsAffected, err := dbgen.New(tx).InsertSharedContextInvalidation(ctx, dbgen.InsertSharedContextInvalidationParams{
+			ProjectID:      event.ProjectID,
+			SourceUri:      event.SourceURI,
+			SourceRevision: event.Revision,
+			Reason:         event.Reason,
+			ActorID:        sharedContextActor(ctx),
+			InvalidatedAt:  now,
+		})
+		if err != nil || rowsAffected == 0 {
 			return err
 		}
 		return cascadeSharedContext(ctx, tx, event.ProjectID, event.SourceURI, event.Revision, nil, now)
@@ -431,12 +519,13 @@ func (p *LocalPG17Provider) Invalidate(ctx context.Context, event SharedContextI
 
 func (p *LocalPG17Provider) withProjectWrite(ctx context.Context, project string, write func(pgx.Tx, time.Time) error) error {
 	return pgx.BeginTxFunc(ctx, p.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
 		// Read committed takes a fresh snapshot after locking, including writes by the previous holder.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('shared-context:' || $1, 0))`, project); err != nil {
+		if err := q.LockSharedContextProject(ctx, project); err != nil {
 			return err
 		}
-		var now time.Time
-		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		now, err := q.GetClockTimestamp(ctx)
+		if err != nil {
 			return err
 		}
 		return write(tx, now)
@@ -446,40 +535,11 @@ func (p *LocalPG17Provider) withProjectWrite(ctx context.Context, project string
 func cascadeSharedContext(ctx context.Context, tx pgx.Tx, project, uri, revision string, hash *string, now time.Time) error {
 	// UNION visits each anchor once, including when several paths reach it or a cycle exists.
 	// A source event matches any hash of that revision. Brief replacement seeds one exact anchor.
-	_, err := tx.Exec(ctx, `
-		WITH RECURSIVE affected(source_uri, revision, content_sha256, needle) AS (
-			SELECT $2::text, $3::text, $4::text,
-			       jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
-			           'source_uri', $2::text, 'revision', $3::text, 'content_sha256', $4::text)))
-			UNION
-			SELECT d.source_uri, d.source_revision, d.content_sha256,
-			       jsonb_build_array(jsonb_build_object(
-			           'source_uri', d.source_uri, 'revision', d.source_revision, 'content_sha256', d.content_sha256))
-			FROM affected a
-			CROSS JOIN LATERAL (
-				SELECT b.source_uri, b.source_revision, b.content_sha256 FROM shared_context_brief b
-				WHERE b.project_id = $1 AND b.status = 'active' AND b.derived_from @> a.needle
-				UNION ALL
-				SELECT e.source_uri, e.source_revision, e.content_sha256 FROM shared_context_entry e
-				WHERE e.project_id = $1 AND e.status = 'active' AND e.derived_from @> a.needle
-			) d
-		), closed_briefs AS (
-			UPDATE shared_context_brief b
-			SET status = CASE WHEN b.source_uri = $2 AND b.source_revision = $3
-			                       AND ($4 IS NULL OR b.content_sha256 = $4) THEN 'invalidated' ELSE 'stale_input' END,
-			    invalidated_at = $5
-			WHERE b.project_id = $1 AND b.status = 'active' AND EXISTS (
-				SELECT FROM affected a WHERE (a.source_uri, a.revision) = (b.source_uri, b.source_revision)
-					AND (a.content_sha256 IS NULL OR a.content_sha256 = b.content_sha256)
-			)
-		)
-		UPDATE shared_context_entry e
-		SET status = CASE WHEN e.source_uri = $2 AND e.source_revision = $3
-		                       AND ($4 IS NULL OR e.content_sha256 = $4) THEN 'invalidated' ELSE 'stale_input' END,
-		    invalidated_at = $5
-		WHERE e.project_id = $1 AND e.status = 'active' AND EXISTS (
-			SELECT FROM affected a WHERE (a.source_uri, a.revision) = (e.source_uri, e.source_revision)
-				AND (a.content_sha256 IS NULL OR a.content_sha256 = e.content_sha256)
-		)`, project, uri, revision, hash, now)
-	return err
+	return dbgen.New(tx).CascadeSharedContextInvalidation(ctx, dbgen.CascadeSharedContextInvalidationParams{
+		SourceUri:      uri,
+		SourceRevision: revision,
+		ContentSha256:  hash,
+		InvalidatedAt:  now,
+		ProjectID:      project,
+	})
 }
