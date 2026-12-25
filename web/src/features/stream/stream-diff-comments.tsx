@@ -25,11 +25,15 @@ export interface EntityGitDiffTarget {
 export interface EntityDiffTarget extends EntityGitDiffTarget {
   id: string;
   label: string;
-  kind: "merge" | "oob" | "history" | "fallback";
+  kind: "merge" | "oob" | "decision_delta" | "history" | "fallback";
   partKey?: string;
   requestId?: number;
   decision?: string;
   at?: string;
+  priorDecision?: string;
+  priorDecisionRequestId?: number;
+  decisionBaselineBlobs?: Record<string, string>;
+  currentFileBlobs?: Record<string, string>;
 }
 
 export interface DiffFocusTarget {
@@ -48,7 +52,7 @@ export interface PendingPlanCheckParams {
   artifactRef: string;
 }
 
-const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const GIT_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const MIN_SHORT_SHA_LEN = 7;
 
 function commitShaMatches(a?: string, b?: string): boolean {
@@ -109,40 +113,7 @@ export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget
     });
   }
 
-  const validHistory = entity.history.filter(
-    (h) => Boolean(h.commitSha && GIT_SHA_RE.test(h.commitSha.trim())),
-  );
-  const partKeyCounts = new Map<string, number>();
-  for (const h of validHistory) {
-    if (h.key) {
-      partKeyCounts.set(h.key, (partKeyCounts.get(h.key) ?? 0) + 1);
-    }
-  }
-
-  for (const h of validHistory) {
-    const head = h.commitSha!.trim();
-    const rawBase = h.baseSha?.trim();
-    const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
-    const partKey = h.key?.trim() || undefined;
-    const duplicateKey = partKey ? (partKeyCounts.get(partKey) ?? 0) > 1 : false;
-    const label = partKey
-      ? duplicateKey
-        ? `${partKey} · ${head.slice(0, 7)}`
-        : partKey
-      : head.slice(0, 7);
-    pushTarget({
-      id: `hist:${h.id}:${partKey ?? head.slice(0, 7)}`,
-      label,
-      kind: "history",
-      partKey,
-      requestId: h.id,
-      decision: h.decision || undefined,
-      at: h.at || undefined,
-      repo: h.repo || undefined,
-      base,
-      head,
-    });
-  }
+  appendHistoryDiffTargets(entity.history, pushTarget);
 
   if (targets.length === 0) {
     const fallbackSha = entity.sha?.trim();
@@ -157,6 +128,105 @@ export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget
   }
 
   return targets;
+}
+
+function appendHistoryDiffTargets(
+  history: StreamEntity["history"],
+  pushTarget: (t: EntityDiffTarget) => void,
+) {
+  const validHistory = history.filter(
+    (h) => Boolean(h.commitSha && GIT_SHA_RE.test(h.commitSha.trim())),
+  );
+  const partKeyCounts = new Map<string, number>();
+  for (const h of validHistory) {
+    if (h.key) {
+      partKeyCounts.set(h.key, (partKeyCounts.get(h.key) ?? 0) + 1);
+    }
+  }
+
+  const latestByPart = new Set<string>();
+  for (const h of validHistory) {
+    const head = h.commitSha!.trim();
+    const rawBase = h.baseSha?.trim();
+    const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
+    const partKey = h.key?.trim() || undefined;
+    const duplicateKey = partKey ? (partKeyCounts.get(partKey) ?? 0) > 1 : false;
+    const label = partKey
+      ? duplicateKey
+        ? `${partKey} · ${head.slice(0, 7)}`
+        : partKey
+      : head.slice(0, 7);
+
+    const priorDecided = partKey
+      ? validHistory.find(
+          (cand) =>
+            cand.id < h.id &&
+            cand.key?.trim() === partKey &&
+            (cand.decision === "return" || cand.decision === "approve") &&
+            Boolean(cand.gitSnapshot?.treeSha),
+        )
+      : undefined;
+
+    const isLatestForPart = partKey ? !latestByPart.has(partKey) : false;
+    if (partKey) latestByPart.add(partKey);
+
+    if (
+      isLatestForPart &&
+      !h.decision &&
+      priorDecided?.gitSnapshot?.treeSha &&
+      h.gitSnapshot?.treeSha &&
+      GIT_SHA_RE.test(priorDecided.gitSnapshot.treeSha) &&
+      GIT_SHA_RE.test(h.gitSnapshot.treeSha)
+    ) {
+      pushTarget({
+        id: `since-decision:${h.id}:${priorDecided.id}`,
+        label: `${partKey} · Δ`,
+        kind: "decision_delta",
+        partKey,
+        requestId: h.id,
+        decision: h.decision || undefined,
+        at: h.at || undefined,
+        repo: h.repo || h.gitSnapshot.repo || undefined,
+        base: priorDecided.gitSnapshot.treeSha,
+        head: h.gitSnapshot.treeSha,
+        priorDecision: priorDecided.decision,
+        priorDecisionRequestId: priorDecided.id,
+        decisionBaselineBlobs: priorDecided.gitSnapshot.fileBlobs,
+        currentFileBlobs: h.gitSnapshot.fileBlobs,
+      });
+    }
+
+    pushTarget({
+      id: `hist:${h.id}:${partKey ?? head.slice(0, 7)}`,
+      label,
+      kind: "history",
+      partKey,
+      requestId: h.id,
+      decision: h.decision || undefined,
+      at: h.at || undefined,
+      repo: h.repo || undefined,
+      base,
+      head,
+      priorDecision: priorDecided?.decision,
+      priorDecisionRequestId: priorDecided?.id,
+      decisionBaselineBlobs: priorDecided?.gitSnapshot?.fileBlobs,
+      currentFileBlobs: h.gitSnapshot?.fileBlobs,
+    });
+  }
+}
+
+export function computeStaleFileSet(target: EntityDiffTarget | null | undefined): Set<string> {
+  const stale = new Set<string>();
+  const baseline = target?.decisionBaselineBlobs;
+  const current = target?.currentFileBlobs;
+  if (!baseline || !current) return stale;
+  const allPaths = new Set([...Object.keys(baseline), ...Object.keys(current)]);
+  for (const rawPath of allPaths) {
+    if (baseline[rawPath] !== current[rawPath]) {
+      stale.add(rawPath.replace(/^(\.\/)+/, "").replace(/^\/+/, ""));
+    }
+  }
+  return stale;
 }
 
 export function resolveEntityGitDiffTarget(entity: StreamEntity): EntityGitDiffTarget | null {

@@ -16,6 +16,7 @@ import { classifyAndSortDiffFiles } from "@/lib/vernier-insights";
 import {
   buildDiffCommentsByFile,
   collectEntityDiffTargets,
+  computeStaleFileSet,
   matchFocusTarget,
   resolveEntityGitDiffTarget,
   resolvePendingPlanCheckParams,
@@ -44,6 +45,7 @@ import { StreamDiffToolbar, type DiffSubTab } from "./stream-diff-toolbar";
 export {
   buildDiffCommentsByFile,
   collectEntityDiffTargets,
+  computeStaleFileSet,
   matchFocusTarget,
   resolveEntityGitDiffTarget,
   resolvePendingPlanCheckParams,
