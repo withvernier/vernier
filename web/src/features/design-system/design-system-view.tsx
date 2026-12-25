@@ -9,6 +9,7 @@ import {
   DEFAULT_LIGHT_THEME,
   isThemeId,
   THEME_PRESET_BY_ID,
+  type ThemeId,
   type ThemePreset,
 } from "@/app/theme";
 import {
@@ -28,9 +29,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { LEVEL_COLOR } from "@/lib/color-coding";
+import { useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { CardStatusMatrix } from "./card-status-matrix";
 
 const SWATCHES = [
   { name: "Canvas", token: "--canvas", cls: "bg-canvas" },
@@ -327,13 +331,65 @@ function InteractiveShowcaseSection({
   );
 }
 
+function OrvalApiShowcaseSection({
+  isFetching,
+  onProbeApi,
+}: {
+  isFetching: boolean;
+  onProbeApi: () => void;
+}) {
+  return (
+    <section>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Zap className="size-4 text-muted-foreground" />
+              Orval + Huma v2 OpenAPI 3.1
+            </CardTitle>
+            <CardDescription>
+              Автогенерация хуков TanStack Query и X-VRN-Desk мутатора из{" "}
+              <span className="font-mono text-foreground">web/openapi.json</span>.
+            </CardDescription>
+          </div>
+          <Button variant="outline" size="xs" onClick={onProbeApi}>
+            <RefreshCw className={isFetching ? "size-3 animate-spin" : "size-3"} />
+            Проверить API
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-1.5">
+          {ORVAL_HOOKS.map((hook) => (
+            <div
+              key={hook.name}
+              className="flex items-center justify-between rounded-lg bg-surface-subtle/55 px-2.5 py-1.5 font-mono text-[11.5px]"
+            >
+              <span className="text-foreground">{hook.name}</span>
+              <span className="text-muted-foreground">{hook.endpoint}</span>
+            </div>
+          ))}
+        </CardContent>
+        <CardFooter className="text-[11.5px] text-muted-foreground">
+          <span>Команда обновления:</span>
+          <span className="font-mono text-foreground">bun run generate:api</span>
+        </CardFooter>
+      </Card>
+    </section>
+  );
+}
+
 export function DesignSystemView({
   activeThemePreset,
+  onSelectTheme,
+  initialTab = "matrix",
   onClose,
 }: {
   activeThemePreset?: ThemePreset;
+  onSelectTheme?: (id: ThemeId) => void;
+  initialTab?: "matrix" | "primitives";
   onClose?: () => void;
 }) {
+  const tr = useT();
+  const [viewTab, setViewTab] = React.useState<"matrix" | "primitives">(initialTab);
   const [seg, setSeg] = React.useState("overview");
   const demoSelectRef = React.useRef<HTMLDivElement>(null);
   const activeTheme = useActiveThemePreset(activeThemePreset);
@@ -369,57 +425,50 @@ export function DesignSystemView({
       <div className="mx-auto flex h-full min-h-0 w-full max-w-[1040px] flex-col overflow-hidden">
         <OverlayHeader
           icon={<Palette className="size-4 text-foreground" />}
-          title="Дизайн-система Vernier — Quiet Precision"
-          hint={`Активная тема: ${activeTheme.label} · OKLCH`}
+          title={tr("designSystem.title")}
+          hint={`${activeTheme.label} · OKLCH`}
           onClose={onClose}
+          tabs={
+            <SegmentedTrack>
+              <SegmentedItem
+                active={viewTab === "matrix"}
+                onClick={() => setViewTab("matrix")}
+              >
+                {tr("designSystem.tabCardMatrix")}
+              </SegmentedItem>
+              <SegmentedItem
+                active={viewTab === "primitives"}
+                onClick={() => setViewTab("primitives")}
+              >
+                {tr("designSystem.tabPrimitives")}
+              </SegmentedItem>
+            </SegmentedTrack>
+          }
         />
 
         <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-2 pb-10 space-y-6">
-          <p className="max-w-[700px] text-[13px] leading-relaxed text-muted-foreground">
-            Тёплый алебастр в светлой теме, Smoked Graphite в тёмной, тактильные кнопки-кейкапы,
-            доступные примитивы <span className="font-mono text-foreground">@base-ui/react</span> и
-            типобезопасный клиент Orval поверх Huma v2 OpenAPI 3.1.
-          </p>
+          {viewTab === "matrix" ? (
+            <CardStatusMatrix
+              activeTheme={activeTheme}
+              onSelectTheme={onSelectTheme}
+            />
+          ) : (
+            <>
+              <p className="max-w-[700px] text-[13px] leading-relaxed text-muted-foreground">
+                Тёплый алебастр в светлой теме, Smoked Graphite в тёмной, тактильные кнопки-кейкапы,
+                доступные примитивы <span className="font-mono text-foreground">@base-ui/react</span> и
+                типобезопасный клиент Orval поверх Huma v2 OpenAPI 3.1.
+              </p>
 
-          <TokensAndLevelsSection activeTheme={activeTheme} />
-          <ControlsShowcaseSection seg={seg} onSegChange={setSeg} />
-          <InteractiveShowcaseSection demoSelectRef={demoSelectRef} />
-
-          <section>
-            <Card>
-              <CardHeader>
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <Zap className="size-4 text-muted-foreground" />
-                    Orval + Huma v2 OpenAPI 3.1
-                  </CardTitle>
-                  <CardDescription>
-                    Автогенерация хуков TanStack Query и X-VRN-Desk мутатора из{" "}
-                    <span className="font-mono text-foreground">web/openapi.json</span>.
-                  </CardDescription>
-                </div>
-                <Button variant="outline" size="xs" onClick={() => void handleProbeApi()}>
-                  <RefreshCw className={revisionQuery.isFetching ? "size-3 animate-spin" : "size-3"} />
-                  Проверить API
-                </Button>
-              </CardHeader>
-              <CardContent className="space-y-1.5">
-                {ORVAL_HOOKS.map((hook) => (
-                  <div
-                    key={hook.name}
-                    className="flex items-center justify-between rounded-lg bg-surface-subtle/55 px-2.5 py-1.5 font-mono text-[11.5px]"
-                  >
-                    <span className="text-foreground">{hook.name}</span>
-                    <span className="text-muted-foreground">{hook.endpoint}</span>
-                  </div>
-                ))}
-              </CardContent>
-              <CardFooter className="text-[11.5px] text-muted-foreground">
-                <span>Команда обновления:</span>
-                <span className="font-mono text-foreground">bun run generate:api</span>
-              </CardFooter>
-            </Card>
-          </section>
+              <TokensAndLevelsSection activeTheme={activeTheme} />
+              <ControlsShowcaseSection seg={seg} onSegChange={setSeg} />
+              <InteractiveShowcaseSection demoSelectRef={demoSelectRef} />
+              <OrvalApiShowcaseSection
+                isFetching={revisionQuery.isFetching}
+                onProbeApi={() => void handleProbeApi()}
+              />
+            </>
+          )}
         </ScrollFade>
       </div>
     </div>

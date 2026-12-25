@@ -134,11 +134,12 @@ export function useAppWorkspace() {
   const [dataMode, setDataMode] = React.useState<DataMode>(initialDataMode);
   const theme = useThemePreference();
   const [project, setProject] = React.useState<ProjectItem>(DEMO_PROJECTS[0]);
-  const [kitOpen, setKitOpen] = React.useState(() =>
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("kit") === "1"
-      : false,
-  );
+  const [kitOpen, setKitOpen] = React.useState(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("kit") === "1") return true;
+    return /^#(?:cards|layout|design-system)$/i.test(window.location.hash.trim());
+  });
   const {
     activeOverlay,
     setActiveOverlay,

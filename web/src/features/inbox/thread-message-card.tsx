@@ -22,6 +22,7 @@ import {
 import { PlanRowsView } from "@/components/ui/plan-rows-view";
 import { ProposalBody } from "@/features/task-timeline/task-timeline";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
 import { hasServerProposalPlanFence } from "@/lib/proposal-plan-draft";
 import {
@@ -45,6 +46,7 @@ function ObsoleteThreadRow({
   setRowRef: (el: HTMLDivElement | null) => void;
   onToggleObsolete: (id: number) => void;
 }) {
+  const t = useT();
   return (
     <div
       ref={setRowRef}
@@ -74,7 +76,7 @@ function ObsoleteThreadRow({
             #{letter.id} · {letter.timeLabel}
           </span>
           <span className="shrink-0 rounded border border-dashed border-border-subtle px-1 py-0 text-[9.5px] text-muted-foreground">
-            устарел
+            {t("thread.obsolete")}
           </span>
           <span className="hidden @[400px]/thread:inline truncate text-[11px] text-muted-foreground/75 line-through">
             {letter.body.replace(/\s+/g, " ").slice(0, 72)}
@@ -114,6 +116,7 @@ function ThreadMessageHeaderMeta({
   ThreadMessageHeaderProps,
   "letter" | "depth" | "isObsolete" | "parentLetter" | "onToggleObsolete"
 >) {
+  const t = useT();
   return (
     <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
       <span
@@ -146,17 +149,17 @@ function ThreadMessageHeaderMeta({
       {letter.private && (
         <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
           <Lock className="size-2.5" />
-          Личное
+          {t("thread.private")}
         </Badge>
       )}
       {isObsolete && (
         <button
           type="button"
           onClick={() => onToggleObsolete(letter.id)}
-          title="Свернуть устаревшее сообщение"
+          title={t("thread.collapseObsolete")}
           className="inline-flex shrink-0 items-center gap-0.5 rounded border border-dashed border-border-subtle px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
         >
-          устарел
+          {t("thread.obsolete")}
           <ChevronDown className="size-2.5" />
         </button>
       )}
@@ -205,6 +208,7 @@ function ThreadMessageHeaderActions({
   | "onUseMessageInPlan"
   | "onDisputeMessage"
 > & { hasMoreActions: boolean }) {
+  const t = useT();
   return (
     <div
       className={cn(
@@ -217,7 +221,7 @@ function ThreadMessageHeaderActions({
           type="button"
           onClick={() => onToggleFold(letter.id)}
           className="inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
-          title={isFolded ? "Развернуть ответы" : "Свернуть ветку"}
+          title={isFolded ? t("thread.expandReplies") : t("thread.collapseThread")}
         >
           {isFolded ? (
             <ChevronRight className="size-3" />
@@ -231,7 +235,7 @@ function ThreadMessageHeaderActions({
         type="button"
         onClick={() => onReply(letter)}
         className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
-        title="Ответить на это сообщение"
+        title={t("thread.reply")}
       >
         <Reply className="size-3.5" />
       </button>
@@ -239,7 +243,7 @@ function ThreadMessageHeaderActions({
         type="button"
         onClick={() => onQuote(letter)}
         className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
-        title="Цитировать в ответ"
+        title={t("thread.quote")}
       >
         <Quote className="size-3.5" />
       </button>
@@ -249,7 +253,7 @@ function ThreadMessageHeaderActions({
             render={
               <button
                 type="button"
-                aria-label="Действия с сообщением"
+                aria-label={t("thread.actionsAria")}
                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="size-3.5" />
@@ -260,13 +264,13 @@ function ThreadMessageHeaderActions({
             {onVerifyMessage && (
               <MenuItem onClick={() => onVerifyMessage(letter)}>
                 <ShieldCheck className="size-3.5 text-muted-foreground" />
-                <span>Проверить</span>
+                <span>{t("thread.verify")}</span>
               </MenuItem>
             )}
             {onUseMessageInPlan && (
               <MenuItem onClick={() => onUseMessageInPlan(letter)}>
                 <ListPlus className="size-3.5 text-muted-foreground" />
-                <span>Взять в план</span>
+                <span>{t("thread.useInPlan")}</span>
               </MenuItem>
             )}
             {onDisputeMessage && (
@@ -275,7 +279,7 @@ function ThreadMessageHeaderActions({
                 className="text-danger-fg focus:text-danger-fg"
               >
                 <Flag className="size-3.5" />
-                <span>Оспорить</span>
+                <span>{t("thread.dispute")}</span>
               </MenuItem>
             )}
           </MenuContent>
@@ -325,14 +329,17 @@ function ThreadMessageHeader(props: ThreadMessageHeaderProps) {
 function ThreadMessageBody({
   letter,
   timelineLetterId,
+  escalationLetterId,
   isObsolete,
   onOpenDiscrepancy,
 }: {
   letter: DeskThreadLetter;
   timelineLetterId?: number;
+  escalationLetterId?: number;
   isObsolete: boolean;
   onOpenDiscrepancy?: (discrepancy: LetterDiscrepancy) => void;
 }) {
+  const t = useT();
   const planRows = parsePlanRows(letter.body);
 
   return (
@@ -343,7 +350,21 @@ function ThreadMessageBody({
           "text-muted-foreground [&_p]:line-through [&_p]:decoration-muted-foreground/45",
       )}
     >
-      {letter.id === timelineLetterId ? (
+      {letter.id === escalationLetterId ? (
+        <button
+          type="button"
+          className="cursor-pointer text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          onClick={(event) => {
+            const root = event.currentTarget.closest("[data-sheet-id]");
+            const card = root?.querySelector<HTMLElement>(
+              "[data-agent-escalation-card]",
+            );
+            card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }}
+        >
+          {t("thread.jumpToEscalation")}
+        </button>
+      ) : letter.id === timelineLetterId ? (
         <button
           type="button"
           className="cursor-pointer text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
@@ -358,7 +379,7 @@ function ThreadMessageBody({
             original.scrollIntoView({ block: "nearest" });
           }}
         >
-          К предложению ↑
+          {t("thread.jumpToProposal")}
         </button>
       ) : letter.status === "accepted" &&
         hasServerProposalPlanFence(letter.body) ? (
@@ -403,6 +424,7 @@ interface ThreadMessageCardProps {
   taskCode: string;
   taskTitle?: string;
   timelineLetterId?: number;
+  escalationLetterId?: number;
   flatOrder: boolean;
   isTarget: boolean;
   isFolded: boolean;
@@ -428,6 +450,7 @@ export function ThreadMessageCard({
   taskCode,
   taskTitle,
   timelineLetterId,
+  escalationLetterId,
   flatOrder,
   isTarget,
   isFolded,
@@ -470,7 +493,7 @@ export function ThreadMessageCard({
           "group/msg relative rounded-xl border border-border/60 px-4 py-3 transition-colors",
           isObsolete
             ? "bg-surface-subtle/25 opacity-80"
-            : letter.sender === "Вы"
+            : letter.senderKind === "human" || letter.sender === "Вы" || letter.sender === "You"
               ? "bg-surface-subtle/35"
               : "bg-surface",
           isTarget && "border-l1-border ring-2 ring-l1-border/50",
@@ -504,6 +527,7 @@ export function ThreadMessageCard({
         <ThreadMessageBody
           letter={letter}
           timelineLetterId={timelineLetterId}
+          escalationLetterId={escalationLetterId}
           isObsolete={isObsolete}
           onOpenDiscrepancy={onOpenDiscrepancy}
         />

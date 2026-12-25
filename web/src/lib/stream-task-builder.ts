@@ -4,7 +4,7 @@ import type {
   DeskTaskItem,
 } from "@/api/use-desk-data";
 import type { DecisionLevel } from "@/lib/color-coding";
-import { getLocale, type Locale, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 import {
   dedupeUnblocks,
@@ -15,34 +15,16 @@ import {
 import type { StreamEntity } from "./stream-items";
 import { formatTaskKey } from "./task-prefix";
 
-interface TaskBuilderMessages {
-  taskCreated: string;
-  inputChanged: (part: string) => string;
-  threadMessages: (count: number) => string;
-  stateReason: (state: string) => string;
-}
-
-const DEFAULT_TASK_BUILDER_MESSAGES: TaskBuilderMessages = {
-  taskCreated: "Task created",
-  inputChanged: (part) => `Input ${part} updated — re-verification required`,
-  threadMessages: (count) =>
-    count === 1 ? "Thread of 1 message" : `Thread of ${count} messages`,
-  stateReason: (state) => `State: ${state}`,
-};
-
-const TASK_BUILDER_MESSAGES: Partial<Record<Locale, TaskBuilderMessages>> = {
-  en: DEFAULT_TASK_BUILDER_MESSAGES,
-  ru: {
-    taskCreated: "Задача создана",
-    inputChanged: (part) =>
-      `Обновился вход ${part} — требуется повторная сверка`,
-    threadMessages: (count) => `Тред из ${count} сообщ.`,
-    stateReason: (state) => `Состояние: ${state}`,
-  },
-};
-
-function getTaskBuilderMessages(): TaskBuilderMessages {
-  return TASK_BUILDER_MESSAGES[getLocale()] ?? DEFAULT_TASK_BUILDER_MESSAGES;
+function getTaskBuilderMessages() {
+  return {
+    taskCreated: t("taskBuilder.taskCreated"),
+    inputChanged: (part: string) => t("taskBuilder.inputChanged", { part }),
+    threadMessages: (count: number) =>
+      count === 1
+        ? t("taskBuilder.threadMessagesOne")
+        : t("taskBuilder.threadMessagesMany", { count }),
+    stateReason: (state: string) => t("taskBuilder.stateReason", { state }),
+  };
 }
 
 const GIT_COMMIT_SHA_RE = /^[0-9a-f]{6,40}$/i;

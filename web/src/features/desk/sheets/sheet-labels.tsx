@@ -1,6 +1,6 @@
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { getLocale, type Locale, type MessageKey, t as tr, useT } from "@/lib/i18n";
+import { type MessageKey, t as tr, useT } from "@/lib/i18n";
 import { type StreamEntity } from "@/lib/stream-items";
 
 export interface EntityResultRisk {
@@ -72,7 +72,13 @@ export function PolicyProfileBadge({
   const lvl = (level || "").trim().toUpperCase();
   const t = (tier || "").trim().toLowerCase();
   const isFailClosed = p === "fail-closed";
-  const isStrict = p === "strict" || t === "high" || lvl === "L3" || lvl === "L4";
+  const isStrict =
+    p === "strict" ||
+    t === "high" ||
+    lvl === "L3" ||
+    lvl === "L4" ||
+    lvl === "A3" ||
+    lvl === "A4";
 
   const pillTone = isFailClosed
     ? "border-danger-border/80 bg-danger-bg/65 text-danger-fg"
@@ -153,18 +159,6 @@ export type ExtendedStreamEntity = StreamEntity & {
   resultRisk?: EntityResultRisk | null;
 };
 
-const resubmitLabels: Record<Locale, string> = {
-  en: "resubmission required",
-  ru: "требуется повторная сдача",
-  "zh-CN": "需要重新提交",
-  ja: "再提出が必要",
-  de: "Erneute Einreichung erforderlich",
-  es: "se requiere volver a enviar",
-  fr: "nouvelle soumission requise",
-  ko: "재제출 필요",
-  "pt-BR": "reenvio necessário",
-};
-
 export function humanPartStateLabel(state?: string | null): string {
   const s = normalizeStatus(state);
   if (!s) return tr("sheet.partWaiting");
@@ -198,7 +192,11 @@ export function humanPartStateLabel(state?: string | null): string {
     case "changes_requested":
       return tr("sheet.partReturned");
     case "resubmit":
-      return resubmitLabels[getLocale()];
+      return tr("sheet.partResubmit");
+    case "renew":
+      return tr("state.criticalRenew");
+    case "unauthorized":
+      return tr("state.criticalUnauthorized");
     default:
       return tr("sheet.partWaiting");
   }

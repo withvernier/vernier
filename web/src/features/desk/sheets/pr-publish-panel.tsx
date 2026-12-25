@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   applyPublishResult, applyRemoteCreateResult, applySyncResult, buildPRPreviewQuery,
@@ -26,24 +27,32 @@ import {
 export * from "./pr-publish-api";
 
 function DeliveryStatusBadge({ status }: { status?: PRDeliveryStatus | null }) {
+  const tr = useT();
   if (!status) return null;
   const variant = status === "merged" ? "success" : status === "published" ? "info" : "neutral";
-  return <Badge variant={variant} mono data-pr-status={status}>{status}</Badge>;
+  const label =
+    status === "merged"
+      ? tr("pr.statusMerged")
+      : status === "published"
+        ? tr("pr.statusPublished")
+        : tr("pr.statusDraft");
+  return <Badge variant={variant} mono data-pr-status={status}>{label}</Badge>;
 }
 
 function PRIncludedTasksList({ tasks }: { tasks: PRDeliveryTask[] }) {
+  const tr = useT();
   if (tasks.length === 0) return null;
   return (
     <div data-pr-tasks="true" className="space-y-1">
-      <div className="text-[10.5px] font-medium text-foreground-secondary">Задачи в PR ({tasks.length})</div>
+      <div className="text-[10.5px] font-medium text-foreground-secondary">{tr("pr.tasksHeading", { count: tasks.length })}</div>
       <div className="flex flex-wrap items-center gap-1.5">
-        {tasks.map((t) => (
+        {tasks.map((taskItem) => (
           <span
-            key={t.task_key} data-pr-task-key={t.task_key}
+            key={taskItem.task_key} data-pr-task-key={taskItem.task_key}
             className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border-subtle/80 bg-surface px-1.5 py-0.5 text-[10.5px]"
           >
-            <span className="shrink-0 font-mono font-semibold text-foreground">{t.task_key}</span>
-            {t.title && <span className="truncate text-muted-foreground">{t.title}</span>}
+            <span className="shrink-0 font-mono font-semibold text-foreground">{taskItem.task_key}</span>
+            {taskItem.title && <span className="truncate text-muted-foreground">{taskItem.title}</span>}
           </span>
         ))}
       </div>
@@ -52,6 +61,7 @@ function PRIncludedTasksList({ tasks }: { tasks: PRDeliveryTask[] }) {
 }
 
 function PRMetadataSummary({ preview }: { preview: PRPreviewResponse }) {
+  const tr = useT();
   const tasks = preview.tasks?.length ? preview.tasks : (preview.delivery?.tasks ?? []);
   const files = preview.files ?? [], checks = preview.checks ?? [], commits = preview.commits ?? [];
   if (tasks.length === 0 && files.length === 0 && checks.length === 0 && commits.length === 0) return null;
@@ -69,14 +79,14 @@ function PRMetadataSummary({ preview }: { preview: PRPreviewResponse }) {
       )}
       {files.length > 0 && (
         <div data-pr-files="true" className="flex flex-wrap items-center gap-1 text-muted-foreground">
-          <span className="font-medium text-foreground-secondary">Файлы ({files.length}):</span>
+          <span className="font-medium text-foreground-secondary">{tr("pr.filesHeading", { count: files.length })}</span>
           {files.slice(0, 6).map((file) => <span key={file} className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px]">{file}</span>)}
           {files.length > 6 && <span className="font-mono text-[10px]">+{files.length - 6}</span>}
         </div>
       )}
       {commits.length > 0 && (
         <div data-pr-commits="true" className="font-mono text-[10.5px] text-muted-foreground">
-          Коммиты ({commits.length}): {commits.slice(0, 3).map((c) => `${c.sha.slice(0, 7)} ${c.subject}`).join(" | ")}
+          {tr("pr.commitsHeading", { count: commits.length })} {commits.slice(0, 3).map((c) => `${c.sha.slice(0, 7)} ${c.subject}`).join(" | ")}
         </div>
       )}
     </div>
@@ -84,6 +94,7 @@ function PRMetadataSummary({ preview }: { preview: PRPreviewResponse }) {
 }
 
 function PRRemoteStatusBar({ remote }: { remote: PRRemoteStatusResponse | null }) {
+  const tr = useT();
   if (!remote || !remote.token_configured) return null;
   const ci = formatCIStatus(remote.ci_status);
   const safeWebUrl = isSafeExternalPRUrl(remote.web_url) ? remote.web_url : "";
@@ -93,12 +104,12 @@ function PRRemoteStatusBar({ remote }: { remote: PRRemoteStatusResponse | null }
     <div data-pr-remote-status="true" className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-border-subtle/70 bg-surface/70 px-2.5 py-1.5 text-[11px]">
       <span className="flex flex-wrap items-center gap-1.5">
         {ci && <Badge variant={ci.variant} mono data-pr-ci-status={ci.code}>{ci.label}</Badge>}
-        {showApprovals && <Badge variant="outline" mono data-pr-approvals={remote.approvals}>Одобрения: {remote.approvals}</Badge>}
+        {showApprovals && <Badge variant="outline" mono data-pr-approvals={remote.approvals}>{tr("pr.approvals", { count: remote.approvals })}</Badge>}
         {remote.number > 0 && <span className="font-mono text-[10.5px] text-muted-foreground">#{remote.number}</span>}
       </span>
       {safeWebUrl && (
         <a href={safeWebUrl} target="_blank" rel="noopener noreferrer" data-pr-remote-url="true" className="inline-flex items-center gap-1 font-medium text-info-fg hover:underline">
-          {remote.number > 0 ? `PR #${remote.number}` : "Открыть PR"}<ExternalLink className="size-3" />
+          {remote.number > 0 ? `PR #${remote.number}` : tr("pr.openPr")}<ExternalLink className="size-3" />
         </a>
       )}
     </div>
@@ -108,10 +119,11 @@ function PRRemoteStatusBar({ remote }: { remote: PRRemoteStatusResponse | null }
 function PRImportedCommentsList({ comments, copiedCommentId, onCopyRemark }: {
   comments: PRImportedComment[]; copiedCommentId: string | null; onCopyRemark: (id: string, remark: string) => void;
 }) {
+  const tr = useT();
   if (comments.length === 0) return null;
   return (
     <div data-pr-imported-comments="true" className="space-y-1.5 rounded-lg border border-border-subtle/70 bg-surface/70 p-2 text-[11px]">
-      <div className="text-[10.5px] font-medium text-foreground-secondary">Замечания из PR ({comments.length})</div>
+      <div className="text-[10.5px] font-medium text-foreground-secondary">{tr("pr.commentsHeading", { count: comments.length })}</div>
       {comments.map((c, idx) => {
         const key = c.comment_id || `${c.author}-${idx}`;
         const loc = c.file_path ? (c.line && c.line > 0 ? `${c.file_path}:${c.line}` : c.file_path) : "";
@@ -127,7 +139,7 @@ function PRImportedCommentsList({ comments, copiedCommentId, onCopyRemark }: {
               {c.return_remark && (
                 <Button variant="ghost" size="xs" data-pr-copy-remark={key} onClick={() => onCopyRemark(key, c.return_remark)}>
                   {isCopied ? <Check className="size-3 text-success-fg" /> : <Copy className="size-3" />}
-                  {isCopied ? "Скопировано" : "Копировать для возврата"}
+                  {isCopied ? tr("pr.copied") : tr("pr.copyForReturn")}
                 </Button>
               )}
             </div>
@@ -211,7 +223,7 @@ function usePRRemoteReview(params: {
 
   const resolvedPRNumber = remoteStatus?.number || detectedPRNumber || 0;
   const handleImportComments = React.useCallback(async () => {
-    if (resolvedPRNumber <= 0) { setSyncNotice("Не найден номер PR для загрузки замечаний"); return; }
+    if (resolvedPRNumber <= 0) { setSyncNotice(t("pr.noPrNumber")); return; }
     setImportingComments(true); setError(null); setSyncNotice(null);
     try {
       const res = await importPRRemoteComments({
@@ -219,7 +231,7 @@ function usePRRemoteReview(params: {
         pr_number: resolvedPRNumber, ...(task?.trim() ? { task_key: task.trim() } : {}),
       });
       setImportedComments(res.comments ?? []);
-      if (!res.comments?.length) setSyncNotice("Замечаний ревьюеров не найдено");
+      if (!res.comments?.length) setSyncNotice(t("pr.noCommentsFound"));
     } catch (err) { setError(formatPRError(err)); } finally { setImportingComments(false); }
   }, [preview?.delivery?.provider, preview?.provider, preview?.remote_url, remoteStatus?.provider, resolvedPRNumber, setError, setSyncNotice, task]);
 
@@ -266,7 +278,7 @@ function usePRPublishController(props: PRPublishPanelProps) {
   const applyLoaded = React.useCallback((result: PRPreviewResult) => {
     setLoading(false);
     if (result.unavailable) { setUnavailable(true); setPreview(null); onPreviewChange?.(null); return; }
-    if (result.error || !result.preview) { setError(result.error ?? "Не удалось загрузить предпросмотр PR"); return; }
+    if (result.error || !result.preview) { setError(result.error ?? t("pr.loadPreviewError")); return; }
     setPreview(result.preview); setTitle(result.preview.title); setDescription(result.preview.description);
     onPreviewChange?.(result.preview);
     if (result.preview.delivery) setExpanded(true);
@@ -342,6 +354,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
   ctrl: PRPublishController; preview: PRPreviewResponse; disabled?: boolean; createPrUrl?: string;
   showInlineBadges?: boolean; onSwitchToBaseBranch?: () => void; switchingToBaseBranch?: boolean;
 }) {
+  const tr = useT();
   const { remote } = ctrl;
   const busy = Boolean(disabled || ctrl.publishing || ctrl.syncing || remote.creatingRemote || remote.importingComments || switchingToBaseBranch);
   const safeUrl = isSafeExternalPRUrl(createPrUrl) ? createPrUrl : "";
@@ -350,7 +363,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
   const hasRemotePR = Boolean(remote.remoteStatus && (remote.remoteStatus.number > 0 || isSafeExternalPRUrl(remote.remoteStatus.web_url)));
   const canImportComments = tokenConfigured && (hasRemotePR || remote.resolvedPRNumber > 0);
   const showSquashFallback = ctrl.syncCheckedUnmerged && status === "published";
-  const publishLabel = ctrl.publishing ? "Отправка…" : status === "published" ? "Обновить ветку PR" : "Отправить ветку и открыть PR";
+  const publishLabel = ctrl.publishing ? tr("pr.publishing") : status === "published" ? tr("pr.updateBranch") : tr("pr.pushAndOpen");
 
   return (
     <>
@@ -371,15 +384,15 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
       </div>
       <PRRemoteStatusBar remote={remote.remoteStatus} />
       <label className="block space-y-1 text-[10.5px] font-medium text-muted-foreground">
-        <span>Заголовок PR</span>
+        <span>{tr("pr.titleLabel")}</span>
         <input type="text" data-pr-title="true" value={ctrl.title} disabled={busy} onChange={(e) => ctrl.setTitle(e.target.value)} className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground outline-none focus:border-foreground/40" />
       </label>
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10.5px] font-medium text-muted-foreground">Описание PR (Markdown)</span>
+          <span className="text-[10.5px] font-medium text-muted-foreground">{tr("pr.descriptionLabel")}</span>
           <button type="button" data-pr-mode-toggle="true" onClick={() => ctrl.setShowMarkdown((v) => !v)} className="inline-flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground hover:text-foreground cursor-pointer">
             {ctrl.showMarkdown ? <Pencil className="size-3" /> : <Eye className="size-3" />}
-            {ctrl.showMarkdown ? "Редактор" : "Предпросмотр"}
+            {ctrl.showMarkdown ? tr("pr.editorMode") : tr("pr.previewMode")}
           </button>
         </div>
         {ctrl.showMarkdown ? (
@@ -387,7 +400,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{ctrl.description}</ReactMarkdown>
           </ScrollFade>
         ) : (
-          <textarea rows={4} data-pr-description-input="true" aria-label="Описание PR" value={ctrl.description} disabled={busy} onChange={(e) => ctrl.setDescription(e.target.value)} className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-[11.5px] text-foreground outline-none focus:border-foreground/40" />
+          <textarea rows={4} data-pr-description-input="true" aria-label={tr("pr.descriptionAria")} value={ctrl.description} disabled={busy} onChange={(e) => ctrl.setDescription(e.target.value)} className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-[11.5px] text-foreground outline-none focus:border-foreground/40" />
         )}
       </div>
       <PRMetadataSummary preview={preview} />
@@ -398,34 +411,34 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
         </Button>
         {tokenConfigured && !hasRemotePR && (
           <Button variant="outline" size="xs" data-pr-remote-create="true" disabled={busy} onClick={() => void remote.handleRemoteCreate()}>
-            <GitPullRequest className="size-3" />{remote.creatingRemote ? "Создание PR…" : "Создать PR через API"}
+            <GitPullRequest className="size-3" />{remote.creatingRemote ? tr("pr.creatingRemote") : tr("pr.createViaApi")}
           </Button>
         )}
         <Button variant="outline" size="xs" data-pr-copy="true" disabled={busy} onClick={ctrl.handleCopy}>
           {ctrl.copied ? <Check className="size-3 text-success-fg" /> : <Copy className="size-3" />}
-          {ctrl.copied ? "Скопировано" : "Копировать описание"}
+          {ctrl.copied ? tr("pr.copied") : tr("pr.copyDescription")}
         </Button>
         <Button variant="outline" size="xs" data-pr-sync="true" disabled={busy} onClick={() => void ctrl.handleSync(false)}>
-          <RefreshCw className={cn("size-3", ctrl.syncing && "animate-spin")} />Проверить статус PR
+          <RefreshCw className={cn("size-3", ctrl.syncing && "animate-spin")} />{tr("pr.checkStatus")}
         </Button>
         {showSquashFallback && (
           <Button variant="outline" size="xs" data-pr-confirm-squash="true" disabled={busy} onClick={() => void ctrl.handleSync(true)}>
-            <GitMerge className="size-3" />Подтвердить слияние (Squash &amp; Merge)
+            <GitMerge className="size-3" />{tr("pr.confirmSquash")}
           </Button>
         )}
         {canImportComments && (
           <Button variant="outline" size="xs" data-pr-import-comments="true" disabled={busy} onClick={() => void remote.handleImportComments()}>
-            <MessageSquare className="size-3" />{remote.importingComments ? "Загрузка замечаний…" : "Загрузить замечания из PR"}
+            <MessageSquare className="size-3" />{remote.importingComments ? tr("pr.loadingComments") : tr("pr.importComments")}
           </Button>
         )}
         {status === "merged" && onSwitchToBaseBranch && (
           <Button variant="outline" size="xs" data-pr-switch-base="true" disabled={busy} onClick={onSwitchToBaseBranch}>
-            <GitBranch className="size-3" />{switchingToBaseBranch ? "Переключение…" : `Переключиться на ${preview.target}`}
+            <GitBranch className="size-3" />{switchingToBaseBranch ? tr("pr.switching") : tr("pr.switchToBranch", { target: preview.target })}
           </Button>
         )}
         {safeUrl && (
           <a href={safeUrl} target="_blank" rel="noopener noreferrer" data-pr-create-link="true" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-info-fg hover:underline">
-            Открыть PR<ExternalLink className="size-3" />
+            {tr("pr.openPr")}<ExternalLink className="size-3" />
           </a>
         )}
       </div>
@@ -439,6 +452,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
 function PRPublishPanelHeader({ ctrl, source, target, providerLabel, status }: {
   ctrl: PRPublishController; source: string; target: string; providerLabel: string; status: PRDeliveryStatus | null;
 }) {
+  const tr = useT();
   return (
     <button
       type="button" aria-expanded={ctrl.expanded} data-pr-publish-toggle="true"
@@ -452,7 +466,7 @@ function PRPublishPanelHeader({ ctrl, source, target, providerLabel, status }: {
       <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground-secondary">
         {ctrl.expanded ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
         <GitPullRequest className="size-3.5 shrink-0 text-l4-fg" />
-        <span className="truncate">Публикация в PR</span>
+        <span className="truncate">{tr("pr.publishTitle")}</span>
         {ctrl.preview && <Badge variant="outline" mono data-pr-provider={ctrl.preview.provider}>{providerLabel}</Badge>}
         <DeliveryStatusBadge status={status} />
       </span>
@@ -465,6 +479,7 @@ function PRPublishPanelHeader({ ctrl, source, target, providerLabel, status }: {
 }
 
 export function PRPublishPanel(props: PRPublishPanelProps) {
+  const tr = useT();
   const { task, source, target, disabled, hideHeader = false, onSwitchToBaseBranch, switchingToBaseBranch, className } = props;
   const ctrl = usePRPublishController(props);
   if (ctrl.unavailable) return null;
@@ -475,11 +490,11 @@ export function PRPublishPanel(props: PRPublishPanelProps) {
 
   const body = (
     <div className={cn("space-y-2.5", hideHeader ? "px-5 pb-4 pt-1" : "border-t border-border-subtle/70 bg-surface-subtle/20 px-3 py-2.5")}>
-      {ctrl.loading && !ctrl.preview && <p className="font-mono text-[11px] text-muted-foreground">Загрузка предпросмотра PR…</p>}
+      {ctrl.loading && !ctrl.preview && <p className="font-mono text-[11px] text-muted-foreground">{tr("pr.loadingPreview")}</p>}
       {ctrl.error && (
         <div role="alert" data-pr-error="true" className="flex items-start justify-between gap-2 rounded-lg border border-danger-border/60 bg-danger-bg/40 px-2.5 py-1.5 text-[11.5px] text-danger-fg">
           <span className="flex items-start gap-1.5"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" /><span>{ctrl.error}</span></span>
-          {!ctrl.preview && <Button variant="ghost" size="xs" onClick={() => void ctrl.loadPreview()}>Повторить</Button>}
+          {!ctrl.preview && <Button variant="ghost" size="xs" onClick={() => void ctrl.loadPreview()}>{tr("common.retry")}</Button>}
         </div>
       )}
       {ctrl.preview && (

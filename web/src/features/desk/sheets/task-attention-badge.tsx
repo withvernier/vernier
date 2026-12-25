@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { fetchTaskAttention, type TaskAttention } from "@/api/desk/attention";
+import { acquireSharedDeskEventSource } from "@/api/desk/sse-hub";
+import { attachDeskSSE } from "@/api/desk/sse-state-sync";
 import { Badge } from "@/components/ui/badge";
-import { type Locale, useLocale } from "@/lib/i18n";
+import { type MessageKey, useT } from "@/lib/i18n";
 
 const statusVariants = {
   pending: "neutral",
@@ -13,28 +15,14 @@ const statusVariants = {
 } as const;
 
 type BadgeStatus = keyof typeof statusVariants;
-type BadgeLabels = Record<BadgeStatus | "announcement", string>;
 
-const englishLabels: BadgeLabels = {
-  announcement: "Message processing",
-  pending: "Waiting",
-  processing: "Processing",
-  delivered: "Sent to worker",
-  replied: "Replied",
-  processed: "Processed",
-  paused: "Paused",
-};
-
-const localizedLabels: Partial<Record<Locale, BadgeLabels>> = {
-  ru: {
-    announcement: "Обработка сообщений",
-    pending: "Ожидает",
-    processing: "В обработке",
-    delivered: "Передано воркеру",
-    replied: "Отвечено",
-    processed: "Обработано",
-    paused: "На паузе",
-  },
+const statusLabelKeys: Record<BadgeStatus, MessageKey> = {
+  pending: "attention.pending",
+  processing: "attention.processing",
+  delivered: "attention.delivered",
+  replied: "attention.replied",
+  processed: "attention.processed",
+  paused: "attention.paused",
 };
 
 function badgeStatus({
@@ -64,7 +52,7 @@ function badgeStatus({
   }
 }
 
-const REFRESH_INTERVAL_MS = 5_000;
+const FALLBACK_REFRESH_INTERVAL_MS = 15_000;
 
 function useTaskAttentionStatus(taskId: string): BadgeStatus | null {
   const [result, setResult] = useState<{
@@ -76,8 +64,12 @@ function useTaskAttentionStatus(taskId: string): BadgeStatus | null {
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
+    let inFlight = false;
 
     async function refresh() {
+      if (inFlight || signal.aborted) return;
+      inFlight = true;
+      window.clearTimeout(timer);
       try {
         if (!document.hidden) {
           const { summary } = await fetchTaskAttention(taskId, signal);
@@ -87,15 +79,27 @@ function useTaskAttentionStatus(taskId: string): BadgeStatus | null {
       } catch {
         if (!signal.aborted) setResult({ taskId, status: null });
       } finally {
+        inFlight = false;
         if (!signal.aborted)
-          timer = window.setTimeout(refresh, REFRESH_INTERVAL_MS);
+          timer = window.setTimeout(refresh, FALLBACK_REFRESH_INTERVAL_MS);
       }
     }
+
+    const detachSSE =
+      typeof EventSource !== "undefined"
+        ? attachDeskSSE(acquireSharedDeskEventSource(), {
+            invalidateState: () => {
+              void refresh();
+            },
+            invalidateKnowledge: () => {},
+          })
+        : undefined;
 
     void refresh();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      detachSSE?.();
     };
   }, [taskId]);
 
@@ -104,14 +108,13 @@ function useTaskAttentionStatus(taskId: string): BadgeStatus | null {
 
 export function TaskAttentionBadge({ taskId }: { taskId: string }) {
   const status = useTaskAttentionStatus(taskId);
-  const [locale] = useLocale();
-  const labels = localizedLabels[locale] ?? englishLabels;
+  const t = useT();
 
   return (
-    <div role="status" aria-label={labels.announcement}>
+    <div role="status" aria-label={t("attention.announcement")}>
       {status && (
         <Badge className="mb-2" dot variant={statusVariants[status]}>
-          {labels[status]}
+          {t(statusLabelKeys[status])}
         </Badge>
       )}
     </div>

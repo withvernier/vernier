@@ -57,6 +57,7 @@ type ThreadStreamProps = {
   taskCode: string;
   taskTitle?: string;
   timelineLetterId?: number;
+  escalationLetterId?: number;
   letters: DeskThreadLetter[];
   replyTargetId: number | null;
   onSelectReplyTarget: (id: number | null) => void;
@@ -241,6 +242,7 @@ function ThreadMessageList({
     taskCode,
     taskTitle,
     timelineLetterId,
+    escalationLetterId,
     replyTargetId,
     onOpenTask,
     onOpenDiscrepancy,
@@ -264,6 +266,7 @@ function ThreadMessageList({
             taskCode={taskCode}
             taskTitle={taskTitle}
             timelineLetterId={timelineLetterId}
+            escalationLetterId={escalationLetterId}
             flatOrder={flatOrder}
             isTarget={activeTarget?.id === letter.id && replyTargetId !== null}
             isFolded={collapsed.has(letter.id)}

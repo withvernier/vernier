@@ -9,6 +9,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import { parsePriorityPrefix } from "@/lib/stream-items";
 import { stripMarkdownInline } from "@/lib/strip-markdown";
 import type { SlidingDeskState } from "./use-sliding-desk";
@@ -36,7 +37,7 @@ function formatConflictReason(
   subtitle?: string,
 ): string {
   const raw = (relationLabel || subtitle || "").trim();
-  if (!raw) return "≠ Пересечение путей";
+  if (!raw) return t("connection.pathOverlap");
   const colonIdx = raw.indexOf(":");
   if (colonIdx >= 0) {
     const after = raw.slice(colonIdx + 1).trim();
@@ -294,6 +295,7 @@ export function DeskConnectionCard({
   isArchivedRow?: boolean;
   onHoverLinkSheet: (sheetId: string | null) => void;
 }) {
+  const tr = useT();
   const {
     isDanger,
     isWarning,
@@ -357,8 +359,8 @@ export function DeskConnectionCard({
               <span
                 title={
                   card.c4Status === "verified"
-                    ? "Подтверждено в коде"
-                    : "Связь C4 не найдена в коде"
+                    ? tr("connection.c4VerifiedTooltip")
+                    : tr("connection.c4MissingTooltip")
                 }
                 className={cn(
                   "inline-flex shrink-0 items-center rounded border px-1 py-0 font-mono text-[9.5px] font-semibold leading-tight",

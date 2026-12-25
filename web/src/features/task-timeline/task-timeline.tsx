@@ -225,6 +225,7 @@ interface TaskTimelineProps {
   allEntities?: StreamEntity[];
   onOpenRelatedTask?: (code: string) => void;
   blockerNotice?: ReactNode;
+  escalationSlot?: ReactNode;
   heroSlot?: ReactNode;
   caliperSlot?: ReactNode;
   passportSlot?: ReactNode;
@@ -399,6 +400,7 @@ function TaskTimelineDefaultBody({
   entity,
   view,
   blockerNotice,
+  escalationSlot,
   returnedBanner,
   caliperOrPassport,
   closedReasonBlock,
@@ -407,6 +409,7 @@ function TaskTimelineDefaultBody({
   entity: StreamEntity;
   view: TaskTimelineViewModel;
   blockerNotice?: ReactNode;
+  escalationSlot?: ReactNode;
   returnedBanner: ReactNode;
   caliperOrPassport: ReactNode;
   closedReasonBlock: ReactNode;
@@ -416,6 +419,7 @@ function TaskTimelineDefaultBody({
   return (
     <>
       {blockerNotice}
+      {escalationSlot}
       <TaskDescriptionBlock
         entity={entity}
         incoming={incoming}
@@ -436,7 +440,7 @@ function TaskTimelineDefaultBody({
           approvalReason={view.approval.reason}
         />
       )}
-      {view.active && !incoming && !view.merge && (
+      {view.active && !incoming && !view.merge && !escalationSlot && (
         <CurrentContent entity={entity} />
       )}
       {view.merge && view.active && (
@@ -463,6 +467,7 @@ export const TaskTimeline = memo(function TaskTimeline({
   allEntities,
   onOpenRelatedTask,
   blockerNotice,
+  escalationSlot,
   heroSlot,
   caliperSlot,
   passportSlot,
@@ -513,6 +518,7 @@ export const TaskTimeline = memo(function TaskTimeline({
         {isResultFocused ? (
           <>
             {blockerNotice}
+            {escalationSlot}
             <TaskDescriptionBlock
               entity={entity}
               incoming={incoming}
@@ -528,20 +534,24 @@ export const TaskTimeline = memo(function TaskTimeline({
             {closedReasonBlock}
           </>
         ) : view.isPlanReview ? (
-          <TaskTimelinePlanReviewBody
-            entity={entity}
-            view={view}
-            blockerNotice={blockerNotice}
-            returnedBanner={returnedBanner}
-            caliperOrPassport={caliperOrPassport}
-            closedReasonBlock={closedReasonBlock}
-            onOpenRelatedTask={onOpenRelatedTask}
-          />
+          <>
+            {escalationSlot}
+            <TaskTimelinePlanReviewBody
+              entity={entity}
+              view={view}
+              blockerNotice={blockerNotice}
+              returnedBanner={returnedBanner}
+              caliperOrPassport={caliperOrPassport}
+              closedReasonBlock={closedReasonBlock}
+              onOpenRelatedTask={onOpenRelatedTask}
+            />
+          </>
         ) : (
           <TaskTimelineDefaultBody
             entity={entity}
             view={view}
             blockerNotice={blockerNotice}
+            escalationSlot={escalationSlot}
             returnedBanner={returnedBanner}
             caliperOrPassport={caliperOrPassport}
             closedReasonBlock={closedReasonBlock}

@@ -103,10 +103,10 @@ test("matches the original task and standalone inbox projection", () => {
   expect(result[1].quarantined).toBe(true);
   expect(result[1].hasDiff).toBe(false);
   expect(result[1].systemArea).toBe("ui-desk");
-  // Entire ordered projection (updated after mapping web/ systemArea from mail-ui to ui-desk).
+  // Entire ordered projection (updated after normalizing mock-desk timeline gates to A1/A2/A4).
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-  ).toBe("8da94b455d96544b9a64eac6d1af25c7d3c5096d728dc593f9f695745956e71f");
+  ).toBe("b05c35625a0676599a1cae72d55d48c847ffd391c4bac3ea87a44fe3d6ab6253");
 });
 
 test("retains task routing, discussion ordering and the addressed draft", () => {

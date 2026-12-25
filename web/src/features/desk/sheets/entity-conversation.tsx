@@ -1,18 +1,14 @@
 import * as React from "react";
 import {
-  Check,
   ChevronRight,
   Layers,
   ListTree,
-  Loader2,
   MessageSquareQuote,
-  RotateCcw,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { Editable } from "@/components/dice/editable";
 import { Status } from "@/components/dice/status";
-import { Button } from "@/components/ui/button";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { PlanRowsView } from "@/components/ui/plan-rows-view";
@@ -23,6 +19,11 @@ import { useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
 import { dedupeUnblocks, parseUnblockEntry } from "@/lib/stream-entities";
 import { entityStateMeta } from "@/lib/stream-items";
+import {
+  AgentEscalationCard,
+  hasActiveAgentEscalation,
+  resolveEscalationLetter,
+} from "./agent-escalation-card";
 import { TaskAttentionBadge } from "./task-attention-badge";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
@@ -60,13 +61,14 @@ type ConversationProps = Pick<
 
 export function EntityConversation({
   hideThread = false,
+  hideEscalation = false,
   ...props
-}: ConversationProps & { hideThread?: boolean }) {
+}: ConversationProps & { hideThread?: boolean; hideEscalation?: boolean }) {
   return (
     <>
       <ConversationRemarks {...props} />
       <ConversationRelations {...props} />
-      <ConversationDecision {...props} />
+      <ConversationDecision {...props} hideEscalation={hideEscalation} />
       {!hideThread && <ConversationThread {...props} />}
       <ConversationUnblocks {...props} />
     </>
@@ -248,10 +250,54 @@ function ConversationRelations({
   );
 }
 
-function hasMeaningfulCriticalValue(value?: string | null): boolean {
-  const trimmed = (value ?? "").trim();
-  return Boolean(
-    trimmed && trimmed !== "—" && trimmed !== "-" && trimmed !== "–",
+function ConversationDecision({
+  entity,
+  isMutating,
+  hideEscalation = false,
+  onAnswerQuestion,
+  onDecideCritical,
+  onOpenReturnDialog,
+}: Pick<
+  ConversationProps,
+  "entity" | "isMutating" | "onAnswerQuestion" | "onDecideCritical" | "onOpenReturnDialog"
+> & { hideEscalation?: boolean }) {
+  if (!hideEscalation && hasActiveAgentEscalation(entity)) {
+    return (
+      <AgentEscalationCard
+        entity={entity}
+        isMutating={isMutating}
+        onAnswerQuestion={onAnswerQuestion}
+        onDecideCritical={onDecideCritical}
+        onOpenReturnDialog={onOpenReturnDialog}
+      />
+    );
+  }
+  const showFallbackBody =
+    !hasTimeline(entity) && entity.markdownBody && entity.letters.length === 0;
+  const showCard =
+    entity.isPending &&
+    !entity.closedStatus &&
+    ((!hasTimeline(entity) && Boolean(entity.liveRef?.merge?.mergeBlocked)) ||
+      showFallbackBody);
+  if (!showCard) return null;
+  const fallbackPlanRows = showFallbackBody
+    ? parsePlanRows(entity.markdownBody)
+    : null;
+  return (
+    <article className="rounded-2xl border border-border bg-surface p-4 coss-panel space-y-3.5 overflow-hidden">
+      {showFallbackBody &&
+        (fallbackPlanRows ? (
+          <PlanRowsView rows={fallbackPlanRows} />
+        ) : (
+          <MarkdownProse content={entity.markdownBody} />
+        ))}
+
+      {!hasTimeline(entity) && entity.liveRef?.merge?.mergeBlocked && (
+        <div className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger-fg">
+          {entity.liveRef.merge.mergeBlocked}
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -280,218 +326,6 @@ function resolveTimelineLetterId(
     }
   }
   return undefined;
-}
-
-function ConversationCriticalGate({
-  entity,
-  isMutating,
-  onDecideCritical,
-  onOpenReturnDialog,
-}: Pick<ConversationProps, "entity" | "isMutating" | "onDecideCritical" | "onOpenReturnDialog">) {
-  const t = useT();
-  const critical = entity.liveRef?.critical;
-  if (!critical || !entity.inboxItem) return null;
-  const hasBefore = hasMeaningfulCriticalValue(critical.before);
-  const hasChange = hasMeaningfulCriticalValue(critical.change);
-  const criticalReason =
-    "reason" in critical && typeof critical.reason === "string"
-      ? critical.reason.trim()
-      : "";
-  return (
-    <div data-slot="critical-gate" className="space-y-3">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-danger-fg">
-        {critical.part
-          ? t("sheet.criticalL3PartTitle", { part: critical.part })
-          : t("sheet.criticalL3Title")}
-      </div>
-      {(hasBefore || hasChange) && (
-        <div
-          className={cn(
-            "grid gap-2.5",
-            hasBefore && hasChange && "@[480px]:grid-cols-2",
-          )}
-        >
-          {hasBefore && (
-            <div className="rounded-xl border border-border bg-surface-subtle/40 p-3 text-[12.5px]">
-              <div className="mb-1 text-[10px] font-semibold uppercase text-muted-foreground">
-                {t("sheet.criticalBefore")}
-              </div>
-              {critical.before}
-            </div>
-          )}
-          {hasChange && (
-            <div className="rounded-xl border border-warning-border bg-warning-bg/35 p-3 text-[12.5px]">
-              <div className="mb-1 text-[10px] font-semibold uppercase text-warning-fg">
-                {t("sheet.criticalChange")}
-              </div>
-              {critical.change}
-            </div>
-          )}
-        </div>
-      )}
-      {criticalReason && (
-        <div className="rounded-xl border border-danger-border/60 bg-danger-bg/25 p-3 text-[12.5px]">
-          <MarkdownProse content={criticalReason} />
-        </div>
-      )}
-      {!critical.verdict && (
-        <div className="flex items-center gap-2">
-          <Button
-            variant="primary"
-            size="xs"
-            disabled={isMutating}
-            onClick={() => onDecideCritical(entity.inboxItem!, "approve")}
-          >
-            <Check className="size-3.5" />
-            {t("footer.allowL3")}
-          </Button>
-          <Button
-            variant="destructive-outline"
-            size="xs"
-            disabled={isMutating}
-            onClick={() => onOpenReturnDialog()}
-          >
-            <RotateCcw className="size-3.5" />
-            {t("footer.forbid")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ConversationDecision({
-  entity,
-  isMutating,
-  onAnswerQuestion,
-  onDecideCritical,
-  onOpenReturnDialog,
-}: Pick<
-  ConversationProps,
-  "entity" | "isMutating" | "onAnswerQuestion" | "onDecideCritical" | "onOpenReturnDialog"
->) {
-  const showFallbackBody =
-    !hasTimeline(entity) && entity.markdownBody && entity.letters.length === 0;
-  const showCard =
-    entity.isPending &&
-    !entity.closedStatus &&
-    (Boolean(entity.liveRef?.options?.length) ||
-      Boolean(entity.liveRef?.critical) ||
-      (!hasTimeline(entity) && Boolean(entity.liveRef?.merge?.mergeBlocked)) ||
-      showFallbackBody);
-  if (!showCard) return null;
-  const fallbackPlanRows = showFallbackBody
-    ? parsePlanRows(entity.markdownBody)
-    : null;
-  return (
-    <article className="rounded-2xl border border-border bg-surface p-4 coss-panel space-y-3.5 overflow-hidden">
-      {showFallbackBody &&
-        (fallbackPlanRows ? (
-          <PlanRowsView rows={fallbackPlanRows} />
-        ) : (
-          <MarkdownProse content={entity.markdownBody} />
-        ))}
-
-      <ConversationOptions
-        entity={entity}
-        isMutating={isMutating}
-        onAnswerQuestion={onAnswerQuestion}
-      />
-
-      <ConversationCriticalGate
-        entity={entity}
-        isMutating={isMutating}
-        onDecideCritical={onDecideCritical}
-        onOpenReturnDialog={onOpenReturnDialog}
-      />
-
-      {!hasTimeline(entity) && entity.liveRef?.merge?.mergeBlocked && (
-        <div className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger-fg">
-          {entity.liveRef.merge.mergeBlocked}
-        </div>
-      )}
-    </article>
-  );
-}
-
-function ConversationOptions({
-  entity,
-  isMutating,
-  onAnswerQuestion,
-}: Pick<ConversationProps, "entity" | "isMutating" | "onAnswerQuestion">) {
-  const t = useT();
-  const [pendingOption, setPendingOption] = React.useState<string | null>(null);
-  const submittingRef = React.useRef(false);
-  const letterId = entity.liveRef?.letterId;
-  const answered = Boolean(entity.liveRef?.answer);
-
-  React.useEffect(() => {
-    submittingRef.current = false;
-    setPendingOption(null);
-  }, [letterId, answered]);
-
-  const handleSelectOption = (opt: string) => {
-    if (submittingRef.current || isMutating || answered || !entity.inboxItem) return;
-    submittingRef.current = true;
-    setPendingOption(opt);
-    const result: unknown = onAnswerQuestion(entity.inboxItem, opt);
-    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
-      void Promise.resolve(result).finally(() => {
-        submittingRef.current = false;
-        setPendingOption(null);
-      });
-    } else {
-      submittingRef.current = false;
-      setPendingOption(null);
-    }
-  };
-
-  if (!entity.liveRef?.options?.length || !entity.inboxItem) return null;
-  const isDisabled = isMutating || pendingOption !== null || answered;
-
-  return (
-    <div data-slot="question-options" className="space-y-2">
-      <span className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg">
-        {t("sheet.chooseOptionL1")}
-      </span>
-      <div className="grid gap-2">
-        {entity.liveRef.options.map((opt, idx) => {
-          const chosen = entity.liveRef?.answer === opt;
-          const isSelectedPending = pendingOption === opt;
-          return (
-            <button
-              key={opt}
-              type="button"
-              disabled={isDisabled}
-              aria-busy={isSelectedPending || undefined}
-              onClick={() => handleSelectOption(opt)}
-              className={cn(
-                "flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-[13px] transition-all",
-                isDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-                chosen
-                  ? "border-success-border bg-success-bg text-success-fg font-medium opacity-100"
-                  : isSelectedPending
-                    ? "border-l1-border bg-l1-bg/50 text-foreground font-medium opacity-100"
-                    : "border-border bg-surface-subtle/40 text-foreground enabled:hover:border-l1-border enabled:hover:bg-l1-bg/50",
-              )}
-            >
-              <span className="flex items-center gap-2.5">
-                <span className="inline-flex size-5 items-center justify-center rounded-md border border-border bg-surface font-mono text-[11px] text-muted-foreground">
-                  {String.fromCharCode(65 + idx)}
-                </span>
-                <span>{opt}</span>
-              </span>
-              {isSelectedPending ? (
-                <Loader2 className="size-4 shrink-0 animate-spin text-l1-fg" />
-              ) : chosen ? (
-                <Check className="size-4 shrink-0" />
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 export function ConversationThread({
@@ -527,6 +361,7 @@ export function ConversationThread({
     entity.taskItem?.id || entity.liveRef?.taskId || entity.code;
   const isWorkThread =
     entity.origin === "internal" && (entity.taskItem?.kind ?? "work") === "work";
+  const escalationLetterId = resolveEscalationLetter(entity)?.id;
   return (
     <>
       {isWorkThread && attentionTaskId && (
@@ -534,6 +369,7 @@ export function ConversationThread({
       )}
       <ThreadStream
         timelineLetterId={resolveTimelineLetterId(entity)}
+        escalationLetterId={escalationLetterId}
         taskCode={entity.code}
         letters={entity.letters}
         replyTargetId={replyTargetId}

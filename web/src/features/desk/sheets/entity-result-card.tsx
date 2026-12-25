@@ -405,6 +405,12 @@ export function WorkResultSummaryCard({
 
   return (
     <div data-work-result-card={entity.code} className="space-y-3">
+      <RunPassportStrip
+        factSheet={factSheet}
+        testGuardPassed={meta.guardPassed}
+        checkOutcomes={meta.latestReview?.checkOutcomes}
+      />
+
       <ResultOverviewCard
         entity={entity}
         meta={meta}
@@ -414,12 +420,6 @@ export function WorkResultSummaryCard({
         onSelectPartKey={selectPartKey}
         onOpenDiffSheet={handleOpenDiffSheet}
         onHoverLinkSheet={onHoverLinkSheet}
-      />
-
-      <RunPassportStrip
-        factSheet={factSheet}
-        testGuardPassed={meta.guardPassed}
-        checkOutcomes={meta.latestReview?.checkOutcomes}
       />
 
       <ResultChecksCard

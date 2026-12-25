@@ -90,6 +90,7 @@ function ClaimRow({
   "onAttestClaim"
 > &
   Pick<EntitySheetState, "attestingClaimId" | "handleClaimAttest">) {
+  const tr = useT();
   const st = claimStateMeta(cl.claim_state);
   const busy = attestingClaimId === cl.id;
   const hasActiveAttestation = (cl.evidence ?? []).some(
@@ -130,14 +131,16 @@ function ClaimRow({
             disabled={busy || cl.claim_state === "verified"}
             title={
               cl.claim_state === "contradicted"
-                ? "Снять противоречие и подтвердить тезис"
-                : "Подтвердить тезис"
+                ? tr("claims.clearTooltip")
+                : tr("claims.confirmTooltip")
             }
             onClick={() => handleClaimAttest(cl.id, "supports")}
             className="h-6 px-2 text-[11px]"
           >
             <Check className="size-3 text-success-fg" />
-            {cl.claim_state === "contradicted" ? "Снять" : "Подтвердить"}
+            {cl.claim_state === "contradicted"
+              ? tr("claims.clearContradiction")
+              : tr("claims.confirm")}
           </Button>
           <Button
             variant="ghost"
@@ -147,7 +150,7 @@ function ClaimRow({
             className="h-6 px-2 text-[11px] text-muted-foreground hover:text-danger-fg"
           >
             <ShieldAlert className="size-3" />
-            Оспорить
+            {tr("claims.dispute")}
           </Button>
           {cl.claim_state !== "contradicted" && (
             <Button
@@ -157,14 +160,14 @@ function ClaimRow({
               disabled={busy}
               title={
                 hasActiveAttestation
-                  ? "Отозвать подтверждение (supersede) и скрыть из карточки"
-                  : "Скрыть неактуальный тезис из карточки"
+                  ? tr("claims.revokeTooltip")
+                  : tr("claims.hideTooltip")
               }
               onClick={() => handleClaimAttest(cl.id, "dismiss")}
               className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
               <X className="size-3" />
-              {hasActiveAttestation ? "Отозвать" : "Скрыть"}
+              {hasActiveAttestation ? tr("claims.revoke") : tr("claims.hide")}
             </Button>
           )}
         </div>

@@ -1,16 +1,21 @@
 import { Loader2 } from "lucide-react";
+import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 
 export interface StreamLiveDotProps {
   title?: string;
+  className?: string;
 }
 
-export function StreamLiveDot({ title }: StreamLiveDotProps) {
+export function StreamLiveDot({ title, className }: StreamLiveDotProps) {
   const t = useT();
   return (
     <span
       title={title}
-      className="relative flex size-3 shrink-0 items-center justify-center overflow-visible"
+      className={cn(
+        "relative flex size-3 shrink-0 items-center justify-center overflow-visible",
+        className,
+      )}
       aria-label={t("stream.activeAgentAria")}
     >
       <span className="absolute inline-flex size-2.5 animate-ping rounded-full bg-info-fg/75 opacity-80" />

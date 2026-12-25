@@ -13,11 +13,16 @@ import type { EntitySheetProps } from "./use-entity-sheet";
 const MAX_VISIBLE_GROUP_CHILDREN = 8;
 
 function isChildDone(entity: StreamEntity): boolean {
+  const closed = (entity.closedStatus ?? "").trim().toLowerCase();
+  const state = entity.state.trim().toLowerCase();
   return (
-    entity.state === "evidence_complete" ||
-    entity.state === "done" ||
-    entity.closedStatus === "done" ||
-    entity.closedStatus === "merged"
+    state === "evidence_complete" ||
+    state === "done" ||
+    state === "completed" ||
+    state === "merged" ||
+    closed === "done" ||
+    closed === "completed" ||
+    closed === "merged"
   );
 }
 
@@ -271,12 +276,14 @@ export function EntityOverview({
   allEntities,
   onOpenRelatedTask,
   blockerNotice,
+  escalationSlot,
   heroSlot,
   caliperSlot,
   passportSlot,
   hideProvenance,
 }: Pick<EntitySheetProps, "entity" | "allEntities" | "onOpenRelatedTask"> & {
   blockerNotice?: React.ReactNode;
+  escalationSlot?: React.ReactNode;
   heroSlot?: React.ReactNode;
   caliperSlot?: React.ReactNode;
   passportSlot?: React.ReactNode;
@@ -299,6 +306,7 @@ export function EntityOverview({
           allEntities={allEntities}
           onOpenRelatedTask={onOpenRelatedTask}
           blockerNotice={blockerNotice}
+          escalationSlot={escalationSlot}
           heroSlot={heroSlot}
           caliperSlot={caliperSlot}
           passportSlot={passportSlot}
@@ -324,6 +332,7 @@ export function EntityOverview({
             {cleanTitle}
           </h2>
           {blockerNotice}
+          {escalationSlot}
           {entity.summary &&
             !summaryRedundantWithFirstLetter &&
             entity.summary.trim().toLowerCase() !== cleanTitle.toLowerCase() &&

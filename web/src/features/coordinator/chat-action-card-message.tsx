@@ -41,6 +41,8 @@ const WARN =
 const ST_KEYS: Record<string, [MessageKey, DiceStatusVariant]> = {
   accepted: ["coordinator.cardStatusAccepted", "success"],
   rejected: ["coordinator.cardStatusRejected", "neutral"],
+  edited: ["coordinator.cardStatusEdited", "info"],
+  superseded: ["coordinator.cardStatusSuperseded", "neutral"],
   executed: ["coordinator.cardStatusExecuted", "success"],
   auto_executed: ["coordinator.cardStatusAutoExecuted", "success"],
   veto_pending: ["coordinator.cardStatusVetoPending", "warning"],
@@ -196,8 +198,8 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
       )}
       {m.isGateDecision && <GateDecisionDetails card={card} />}
       {rat.length > 0 && (
-        <div className="space-y-1 rounded-xl border border-border-subtle/80 bg-surface-subtle/40 px-3 py-2 text-[11.5px] text-foreground-secondary">
-          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div className="space-y-0.5 border-l-2 border-border-strong/70 pl-3 py-0.5 text-[11.5px] text-foreground-secondary">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             {t("coordinator.cardRationale")}
           </div>
           {rat.map((line, i) => (
@@ -208,8 +210,11 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
         </div>
       )}
       {(foil || (m.risk === "high" && m.isPend)) && (
-        <div data-action-card-foil={card.id} className={`space-y-1 ${WARN}`}>
-          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider">
+        <div
+          data-action-card-foil={card.id}
+          className="space-y-0.5 border-l-2 border-warning-fg/75 pl-3 py-0.5 text-[11.5px]"
+        >
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-warning-fg">
             <Scale className="size-3 shrink-0" />
             <span>{foil ? t("coordinator.cardWhatToCheck") : t("risk.high.label")}</span>
           </div>
@@ -237,98 +242,101 @@ function CardHeader(a: {
   const { m, exp } = a;
   const spin = busyAction === "chief-wake" ? "size-3 animate-spin" : "size-3";
   const k = card.task_key;
+  const isCollapsedHeader = !m.isPend && !m.isActiveGate;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-        {m.isPend ? (
-          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-            <Bot className="size-3.5 text-foreground-secondary" />
-            {t("coordinator.agentCoordinator")} · {m.kind}
-          </span>
-        ) : (
-          <>
-            <Status variant={m.stVar}>{m.stLabel}</Status>
-            <span className="shrink-0 font-mono">{m.kind}</span>
-          </>
-        )}
-        {m.isGateDecision && <GateDecisionHeaderBadges card={card} />}
-        {k && (
-          <button
-            type="button"
-            disabled={!onOpenTask}
-            data-action-card-source={k}
-            onClick={onOpenTask ? () => onOpenTask(k) : undefined}
-            className={
-              onOpenTask ? `${SRC} hover:underline cursor-pointer` : SRC
-            }
-          >
-            {k}
-            {onOpenTask && (
-              <ExternalLink className="size-2.5 text-muted-foreground" />
-            )}
-          </button>
-        )}
-        {m.isPend && card.part_key && (
-          <span className="font-mono text-[10.5px]">{card.part_key}</span>
-        )}
-        {m.isPend && (m.risk === "high" || m.risk === "medium") && (
-          <Badge
-            variant={m.risk === "high" ? "danger" : "warning"}
-            className={CHIP}
-          >
-            {m.risk === "high" && <ShieldAlert className="size-2.5" />}
-            {m.risk === "high" ? t("risk.high.label") : t("risk.medium.label")}
-          </Badge>
-        )}
-        {!m.isPend && !m.isActiveGate && (
-          <span
-            className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground-secondary"
-            title={card.title}
-          >
-            {card.title}
-          </span>
-        )}
-        {m.isPriv && (
-          <Badge
-            variant="warning"
-            mono
-            data-action-card-private={card.id}
-            className={`${CHIP} gap-1`}
-          >
-            <Lock className="size-2.5" />
-            private
-          </Badge>
-        )}
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          {m.isPend ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+              <Bot className="size-3.5 text-foreground-secondary" />
+              {t("coordinator.agentCoordinator")} · {m.kind}
+            </span>
+          ) : (
+            <>
+              <Status variant={m.stVar}>{m.stLabel}</Status>
+              <span className="shrink-0 font-mono">{m.kind}</span>
+            </>
+          )}
+          {m.isGateDecision && <GateDecisionHeaderBadges card={card} />}
+          {k && (
+            <button
+              type="button"
+              disabled={!onOpenTask}
+              data-action-card-source={k}
+              onClick={onOpenTask ? () => onOpenTask(k) : undefined}
+              className={
+                onOpenTask ? `${SRC} hover:underline cursor-pointer` : SRC
+              }
+            >
+              {k}
+              {onOpenTask && (
+                <ExternalLink className="size-2.5 text-muted-foreground" />
+              )}
+            </button>
+          )}
+          {m.isPend && card.part_key && (
+            <span className="font-mono text-[10.5px]">{card.part_key}</span>
+          )}
+          {m.isPend && (m.risk === "high" || m.risk === "medium") && (
+            <Badge
+              variant={m.risk === "high" ? "danger" : "warning"}
+              className={CHIP}
+            >
+              {m.risk === "high" && <ShieldAlert className="size-2.5" />}
+              {m.risk === "high" ? t("risk.high.label") : t("risk.medium.label")}
+            </Badge>
+          )}
+          {m.isPriv && (
+            <Badge
+              variant="warning"
+              mono
+              data-action-card-private={card.id}
+              className={`${CHIP} gap-1`}
+            >
+              <Lock className="size-2.5" />
+              private
+            </Badge>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {m.time && (
+            <span className="shrink-0 font-mono text-[10.5px]">{m.time}</span>
+          )}
+          {!m.isPend && m.isProminentExp && onRebuildExpired && (
+            <Button
+              variant="outline"
+              size="xs"
+              data-action-card-rebuild={card.id}
+              disabled={!enabled || Boolean(busyAction)}
+              onClick={() => void onRebuildExpired(card)}
+            >
+              <RefreshCw className={spin} />
+              {t("coordinator.cardRebuild")}
+            </Button>
+          )}
+          {isCollapsedHeader && (
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-expanded={exp}
+              data-chat-card-toggle={card.id}
+              onClick={a.toggle}
+            >
+              {exp ? t("common.collapse") : t("coordinator.cardDetails")}
+              <ChevronDown className={exp ? "size-3 rotate-180" : "size-3"} />
+            </Button>
+          )}
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {m.time && (
-          <span className="shrink-0 font-mono text-[10.5px]">{m.time}</span>
-        )}
-        {!m.isPend && m.isProminentExp && onRebuildExpired && (
-          <Button
-            variant="outline"
-            size="xs"
-            data-action-card-rebuild={card.id}
-            disabled={!enabled || Boolean(busyAction)}
-            onClick={() => void onRebuildExpired(card)}
-          >
-            <RefreshCw className={spin} />
-            {t("coordinator.cardRebuild")}
-          </Button>
-        )}
-        {!m.isPend && !m.isActiveGate && (
-          <Button
-            variant="ghost"
-            size="xs"
-            aria-expanded={exp}
-            data-chat-card-toggle={card.id}
-            onClick={a.toggle}
-          >
-            {exp ? t("common.collapse") : t("coordinator.cardDetails")}
-            <ChevronDown className={exp ? "size-3 rotate-180" : "size-3"} />
-          </Button>
-        )}
-      </div>
+      {isCollapsedHeader && (
+        <div
+          className="text-[12.5px] font-medium leading-snug text-foreground-secondary line-clamp-1"
+          title={card.title}
+        >
+          {card.title}
+        </div>
+      )}
     </div>
   );
 }

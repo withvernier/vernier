@@ -19,6 +19,7 @@ import type { DecisionLevel } from "@/lib/color-coding";
 import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 
+import { isMergeBlocked, resolveCardStatus } from "@/api/desk/card-status";
 import { humanStateLabel } from "./stream-entities";
 
 export { buildStreamEntities, humanStateLabel } from "./stream-entities";
@@ -131,16 +132,6 @@ export function parsePriorityPrefix(title: string): {
 
 const COMPLETED_CLOSED_STATUSES = new Set(["done", "completed", "merged"]);
 
-function isBlockedMergeEntity(e: StreamEntity): boolean {
-  const merge = e.liveRef?.merge;
-  if (!merge) return false;
-  return (
-    merge.canMerge === false ||
-    Boolean(merge.mergeBlocked?.trim()) ||
-    Boolean(merge.conflicts?.length)
-  );
-}
-
 function isExcludedClosedChild(e: StreamEntity): boolean {
   const closed = (e.closedStatus ?? "").trim().toLowerCase();
   return closed.length > 0 && !COMPLETED_CLOSED_STATUSES.has(closed);
@@ -162,46 +153,11 @@ export function entityStateMeta(e: StreamEntity): {
   label: string;
   variant: "success" | "warning" | "danger" | "info" | "neutral";
 } {
-  if (e.closedStatus) {
-    return {
-      label:
-        e.closedStatus === "superseded"
-          ? t("state.superseded")
-          : t("state.closed"),
-      variant: "neutral",
-    };
-  }
-  if (e.kind === "group")
-    return { label: t("state.group"), variant: "neutral" };
-  if (e.isPending) {
-    if (e.level === "L4") {
-      return isBlockedMergeEntity(e)
-        ? { label: t("timeline.stepMergeBlocked"), variant: "danger" }
-        : { label: t("state.toMerge"), variant: "success" };
-    }
-    if (e.level === "L3")
-      return { label: t("state.criticalL3"), variant: "danger" };
-    if (e.level === "L1")
-      return { label: t("state.awaitingAnswer"), variant: "info" };
-    return { label: t("state.waitingDecision"), variant: "warning" };
-  }
-  if (e.kind === "merge" && isBlockedMergeEntity(e)) {
-    return { label: t("timeline.stepMergeBlocked"), variant: "danger" };
-  }
-  if (e.state === "evidence_complete" || e.state === "done") {
-    return { label: t("state.done"), variant: "success" };
-  }
-  if (e.state === "needs_plan")
-    return { label: t("state.needsPlan"), variant: "warning" };
-  if (e.state.includes("review"))
-    return { label: t("state.inReview"), variant: "info" };
-  if (e.state === "dismissed")
-    return { label: t("state.dismissed"), variant: "neutral" };
-  return {
-    label: humanStateLabel(e.state, t("state.inProgress")),
-    variant: "info",
-  };
+  const spec = resolveCardStatus(e, humanStateLabel);
+  return { label: spec.label, variant: spec.variant };
 }
+
+export { isMergeBlocked };
 
 export function computeEntityProgress(
   entity: StreamEntity,

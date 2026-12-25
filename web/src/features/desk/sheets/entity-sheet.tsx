@@ -12,6 +12,7 @@ import {
   computeEntityBlastRadius,
   computeEntityCalibration,
 } from "@/lib/vernier-insights";
+import { AgentEscalationCard, hasActiveAgentEscalation } from "./agent-escalation-card";
 import { EntityClaims } from "./entity-claims";
 import { ConversationThread, EntityConversation } from "./entity-conversation";
 import { EntityGitImpact } from "./entity-git-impact";
@@ -184,6 +185,7 @@ function EntityConversationAndEvidence({
     <>
       <EntityConversation
         hideThread={!isExternalOrigin}
+        hideEscalation
         entity={entity}
         isMutating={props.isMutating}
         remarks={props.remarks}
@@ -340,6 +342,7 @@ function EntityOverviewWithPassport({
   blastRadius: ReturnType<typeof computeEntityBlastRadius>;
 }) {
   const { entity, allEntities } = props;
+  const hasEscalation = hasActiveAgentEscalation(entity);
   return (
     <EntityOverview
       entity={entity}
@@ -352,6 +355,17 @@ function EntityOverviewWithPassport({
           onOpenC4Node={props.onOpenC4Node}
           onHoverLinkSheet={props.onHoverLinkSheet}
         />
+      }
+      escalationSlot={
+        hasEscalation ? (
+          <AgentEscalationCard
+            entity={entity}
+            isMutating={props.isMutating}
+            onAnswerQuestion={props.onAnswerQuestion}
+            onDecideCritical={props.onDecideCritical}
+            onOpenReturnDialog={props.onOpenReturnDialog}
+          />
+        ) : undefined
       }
       hideProvenance
       heroSlot={

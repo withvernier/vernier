@@ -170,6 +170,7 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
         >
           <LazyDesignSystemView
             activeThemePreset={activeThemePreset}
+            onSelectTheme={workspace.setThemePreference}
             onClose={() => setKitOpen(false)}
           />
         </React.Suspense>

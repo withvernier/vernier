@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isProposal } from "@/features/task-timeline/timeline";
+import { isMergeBlocked } from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
 import { t, useT } from "@/lib/i18n";
@@ -44,7 +45,7 @@ export function resolvePendingLevelBadge(
   if (isProposal(entity)) {
     return { text: t("stream.statusProposal"), pillClass: lc.pill, dotClass: lc.dot };
   }
-  if (entity.level === "L4" && Boolean(entity.liveRef?.merge?.mergeBlocked)) {
+  if (entity.level === "L4" && isMergeBlocked(entity.liveRef?.merge)) {
     return {
       text: t("sheet.levelBadge.L4Blocked"),
       pillClass: "border-danger-border bg-danger-bg text-danger-fg",
@@ -382,23 +383,9 @@ function EntityHeaderIdentity({
         display={entity.code}
         className="shrink-0 rounded-lg bg-surface-subtle font-semibold text-foreground hover:bg-surface-hover"
       />
-      {entity.authorityTag ? (
-        <span className="inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border border-border bg-surface-subtle/75 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary">
-          {entity.authorityTag}
-        </span>
-      ) : entity.channelLabel ? (
+      {entity.isPending ? (
         <span
-          className={cn(
-            "inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none text-muted-foreground",
-            entity.origin === "external_ai"
-              ? "border-dashed border-border-strong bg-surface-subtle/50"
-              : "border-border-subtle bg-surface-subtle/60",
-          )}
-        >
-          {entity.channelLabel}
-        </span>
-      ) : entity.isPending ? (
-        <span
+          data-header-gate-badge="true"
           className={cn(
             "inline-flex h-5 min-w-0 shrink items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none whitespace-nowrap truncate",
             levelBadge.pillClass,
@@ -415,26 +402,54 @@ function EntityHeaderIdentity({
       ) : (
         <Status
           variant={meta.variant}
-          ping={entity.runs.length > 0}
+          ping={entity.runs.length > 0 && !entity.closedStatus}
           className="shrink-0 whitespace-nowrap"
         >
           {meta.label}
         </Status>
       )}
+      {entity.authorityTag ? (
+        <span className="hidden @[360px]/head:inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border border-border bg-surface-subtle/75 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary">
+          {entity.authorityTag}
+        </span>
+      ) : entity.channelLabel ? (
+        <span
+          className={cn(
+            "hidden @[360px]/head:inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none text-muted-foreground",
+            entity.origin === "external_ai"
+              ? "border-dashed border-border-strong bg-surface-subtle/50"
+              : "border-border-subtle bg-surface-subtle/60",
+          )}
+        >
+          {entity.channelLabel}
+        </span>
+      ) : null}
       {(entity.sessionMode === "pair" ||
-        entity.sessionMode === "wave_worker") && (
+        entity.sessionMode === "wave_worker" ||
+        entity.sessionMode === "quarantine_spoke") && (
         <Tooltip
           content={
             entity.sessionMode === "pair"
               ? t("sheet.sessionPairTooltip")
-              : t("sheet.sessionWaveTooltip")
+              : entity.sessionMode === "quarantine_spoke"
+                ? t("sheet.sessionQuarantineTooltip")
+                : t("sheet.sessionWaveTooltip")
           }
         >
           <span
             data-session-mode={entity.sessionMode}
-            className="hidden @[460px]/head:inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary"
+            className={cn(
+              "hidden @[460px]/head:inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none",
+              entity.sessionMode === "quarantine_spoke"
+                ? "border-warning-border/80 bg-warning-bg/60 text-warning-fg"
+                : "border-border-subtle bg-surface-subtle/80 text-foreground-secondary",
+            )}
           >
-            {entity.sessionMode === "pair" ? "Pair" : t("sheet.sessionWaveBadge")}
+            {entity.sessionMode === "pair"
+              ? "Pair"
+              : entity.sessionMode === "quarantine_spoke"
+                ? t("sheet.sessionQuarantineBadge")
+                : t("sheet.sessionWaveBadge")}
           </span>
         </Tooltip>
       )}

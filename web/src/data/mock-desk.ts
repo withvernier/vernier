@@ -60,10 +60,10 @@ export const INITIAL_INBOX_ITEMS: MockInboxItem[] = [
     unblocks: ["VRN-282 · Перенос SSE и команд", "VRN-283 · Визуальные регрессии"],
     paths: ["web/", "scripts/gen_openapi.go", "internal/desk/openapi_export.go"],
     timeline: [
-      { label: "Предложение L1", time: "16:59", state: "done" },
+      { label: "Предложение A1", time: "16:59", state: "done" },
       { label: "OpenAPI + Orval", time: "17:04", state: "done" },
-      { label: "Ревью прототипа L2", time: "сейчас", state: "current" },
-      { label: "Перенос в web/ и L4", time: "далее", state: "next" },
+      { label: "Ревью прототипа A2", time: "сейчас", state: "current" },
+      { label: "Перенос в web/ и A4", time: "далее", state: "next" },
     ],
   },
   {

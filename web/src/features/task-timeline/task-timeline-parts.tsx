@@ -8,6 +8,7 @@ import { type ReactNode, useState } from "react";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { humanPartStateLabel } from "@/features/desk/sheets/sheet-labels";
+import { resolvePartStatusStyle, type PartStatusStyle } from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
 import { plural, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -130,77 +131,46 @@ function PartPerimeterChips({ paths }: { paths: string[] }) {
 }
 
 function PartStatusIcon({
-  accepted,
-  isRunning,
-  isAttention,
-  pendingIconClassName,
+  style,
 }: {
-  accepted: boolean;
-  isRunning: boolean;
-  isAttention: boolean;
-  pendingIconClassName: string;
+  style: PartStatusStyle;
 }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
         "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border text-[9.5px]",
-        accepted
-          ? "border-success-border bg-success-bg text-success-fg"
-          : isRunning
-            ? "border-info-border bg-info-bg text-info-fg"
-            : isAttention
-              ? "border-warning-border bg-warning-bg text-warning-fg"
-              : cn("border-border bg-surface-subtle", pendingIconClassName),
+        style.iconClass,
       )}
     >
-      {accepted ? (
+      {style.isAccepted ? (
         <Check className="size-2.5" />
       ) : (
-        <span
-          className={cn(
-            "size-1.5 rounded-full",
-            isRunning
-              ? "bg-info-fg animate-pulse"
-              : isAttention
-                ? "bg-warning-fg"
-                : "bg-current opacity-65",
-          )}
-        />
+        <span className={cn("size-1.5 rounded-full", style.dotClass)} />
       )}
     </span>
   );
 }
 
-function PartHeaderBadges({
+function PartStatusTrailing({
   partKey,
   statusLabel,
+  tone,
   badgeClass,
   testGuardPassed,
 }: {
   partKey: string;
   statusLabel: string;
+  tone: PartStatusStyle["tone"];
   badgeClass: string;
   testGuardPassed: boolean | null | undefined;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-semibold leading-none text-foreground">
-        {partKey}
-      </span>
-      <span
-        data-part-status-badge={partKey}
-        className={cn(
-          "inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none",
-          badgeClass,
-        )}
-      >
-        {statusLabel}
-      </span>
+    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
       {testGuardPassed !== null && testGuardPassed !== undefined && (
         <span
           className={cn(
-            "inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[11px] font-medium leading-none",
+            "inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10.5px] font-medium leading-none",
             testGuardPassed
               ? "border-border-subtle bg-surface-subtle/75 text-muted-foreground"
               : "border-danger-border/75 bg-danger-bg/50 text-danger-fg",
@@ -212,6 +182,16 @@ function PartHeaderBadges({
           <span>test-guard</span>
         </span>
       )}
+      <span
+        data-part-status-badge={partKey}
+        data-part-status-tone={tone}
+        className={cn(
+          "inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 py-0 text-[10.5px] font-medium leading-none whitespace-nowrap",
+          badgeClass,
+        )}
+      >
+        {statusLabel}
+      </span>
     </div>
   );
 }
@@ -234,61 +214,54 @@ function TaskPartRow({
   const rawState = part.state.toLowerCase();
   const accepted = ["accepted", "approve", "approved"].includes(rawState);
   const isRunning = !accepted && activeRunParts.has(part.key.trim().toUpperCase());
-  const isAttention =
-    !accepted &&
-    (["review", "review_pending", "pending"].includes(rawState) ||
-      ["returned", "changes_requested"].includes(rawState));
+  const style = resolvePartStatusStyle(part.state, isRunning, pendingIconClassName);
   const effectiveState = isRunning ? "in_progress" : part.state;
   const statusLabel = capitalizeFirst(humanPartStateLabel(effectiveState));
   const checks = part.requiredChecks.map((c) => c.trim()).filter(Boolean);
-  const badgeClass = accepted
-    ? "border-success-border/70 bg-success-bg/50 text-success-fg"
-    : isRunning
-      ? "border-info-border/75 bg-info-bg/50 text-info-fg"
-      : isAttention
-        ? "border-warning-border/75 bg-warning-bg/50 text-warning-fg"
-        : "border-border-subtle bg-surface-subtle/75 text-muted-foreground";
+  const hasTechMeta = part.paths.length > 0 || checks.length > 0;
 
   return (
     <div
       data-plan-part={part.key}
       className={cn(
-        "space-y-1.5 leading-snug",
-        flat ? "py-2.5 first:pt-1 last:pb-0" : "px-3 py-2.5",
+        "space-y-1 leading-snug",
+        flat ? "py-2 first:pt-1 last:pb-0" : "px-3 py-2",
         itemTextClassName,
       )}
     >
-      <div className="flex items-start gap-2.5">
-        <PartStatusIcon
-          accepted={accepted}
-          isRunning={isRunning}
-          isAttention={isAttention}
-          pendingIconClassName={pendingIconClassName}
-        />
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <PartHeaderBadges
-            partKey={part.key}
-            statusLabel={statusLabel}
-            badgeClass={badgeClass}
-            testGuardPassed={part.testGuardPassed}
-          />
-          <PartScopeText partKey={part.key} text={part.text} clamp={clampPartText} />
-          <PartPerimeterChips paths={part.paths} />
-          {checks.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-              {checks.map((chk) => (
-                <span
-                  key={chk}
-                  className="inline-flex h-5 max-w-full items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-1.5 py-0 font-mono text-[11px] leading-none text-muted-foreground"
-                >
-                  <ShieldCheck className="size-3 shrink-0 text-success-fg/80" />
-                  <span className="truncate">{chk}</span>
-                </span>
-              ))}
-            </div>
-          )}
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <PartStatusIcon style={style} />
+          <span className="mt-[1px] inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-semibold leading-none text-foreground">
+            {part.key}
+          </span>
+          <div className="min-w-0 flex-1 pt-[1px]">
+            <PartScopeText partKey={part.key} text={part.text} clamp={clampPartText} />
+          </div>
         </div>
+        <PartStatusTrailing
+          partKey={part.key}
+          statusLabel={statusLabel}
+          tone={style.tone}
+          badgeClass={style.badgeClass}
+          testGuardPassed={part.testGuardPassed}
+        />
       </div>
+
+      {hasTechMeta && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-6">
+          <PartPerimeterChips paths={part.paths} />
+          {checks.map((chk) => (
+            <span
+              key={chk}
+              className="inline-flex h-5 max-w-full items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-1.5 py-0 font-mono text-[10.5px] leading-none text-muted-foreground"
+            >
+              <ShieldCheck className="size-3 shrink-0 text-success-fg/80" />
+              <span className="truncate">{chk}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

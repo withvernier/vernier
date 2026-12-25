@@ -6,6 +6,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import * as React from "react";
+import { isMergeBlocked, mergeBlockedReason } from "@/api/desk/card-status";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
@@ -21,13 +22,15 @@ import {
 } from "@/lib/stream-items";
 import type { StreamCollision } from "@/lib/vernier-insights";
 import type { useStreamBatchState } from "./stream-batch-panel";
-import {
-  StreamLiveDot,
-  StreamLivePartBadge,
-} from "./stream-live-indicator";
+import { StreamLiveDot, StreamLivePartBadge } from "./stream-live-indicator";
 
 export type StreamRowVariant =
-  "waiting" | "external" | "work" | "maintenance" | "recent" | "archive";
+  | "waiting"
+  | "external"
+  | "work"
+  | "maintenance"
+  | "recent"
+  | "archive";
 
 const LEVEL_TEXT: Record<DecisionLevel, string> = {
   L1: "text-l1-fg",
@@ -73,7 +76,9 @@ function resolveRowStatusText(
   if (variant === "waiting") {
     if (isProposal(item)) return t("stream.statusProposal");
     if (item.level === "L4")
-      return isBlockedMerge ? t("stream.statusMergeBlocked") : t("stream.statusMerge");
+      return isBlockedMerge
+        ? t("stream.statusMergeBlocked")
+        : t("stream.statusMerge");
     if (item.level === "L3") return t("stream.statusCritical");
     if (hasQuestionDecision(item)) return t("stream.statusAnswer");
     if (isPlanReviewEntity(item, "stream-row")) return t("stream.statusPlan");
@@ -101,6 +106,20 @@ function resolveRowStatusText(
     }
     return metaLabel === t("state.inProgress") ? null : metaLabel;
   }
+  if (variant === "archive") {
+    const closed = (item.closedStatus ?? "").trim().toLowerCase();
+    if (closed === "superseded") {
+      return item.supersededBy
+        ? t("stream.statusSupersededTo", { code: item.supersededBy })
+        : t("state.superseded");
+    }
+    if (closed === "cancelled" || closed === "canceled") {
+      return t("state.cancelled");
+    }
+    if (item.state.trim().toLowerCase() === "dismissed") {
+      return t("state.dismissed");
+    }
+  }
   return null;
 }
 
@@ -112,8 +131,15 @@ interface StreamRowSubProps {
   m: StreamRowModel;
 }
 
-function dot(cls: string) {
-  return <span className={cn("size-1.5 shrink-0 rounded-full", cls)} />;
+function dot(cls: string, label?: string) {
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      role={label ? "img" : undefined}
+      className={cn("mt-[5px] size-2 shrink-0 rounded-full", cls)}
+    />
+  );
 }
 
 function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
@@ -121,74 +147,53 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
     return (
       <span
         title={t("stream.discrepancyTitle")}
-        className="shrink-0 font-mono text-[11px] font-bold leading-none text-danger-fg"
+        className="mt-[4px] shrink-0 font-mono text-[11px] font-bold leading-none text-danger-fg"
       >
         ≠
       </span>
     );
   }
   if (variant === "waiting") {
-    return dot(m.isBlockedMerge ? "bg-danger-fg" : LEVEL_COLOR[item.level].dot);
+    return dot(
+      m.isBlockedMerge ? "bg-danger-fg" : LEVEL_COLOR[item.level].dot,
+      m.statusText ?? m.meta.label,
+    );
   }
   if (variant === "external") {
     return dot(
       item.origin === "external_ai"
         ? "border border-dashed border-muted-foreground bg-transparent"
         : "bg-muted-foreground/75",
+      m.statusText ?? t("stream.statusExternal"),
     );
   }
   if (variant === "maintenance") {
-    return <Sparkles className="size-3 shrink-0 text-muted-foreground/75" />;
+    return <Sparkles className="mt-[3px] size-3 shrink-0 text-muted-foreground/75" />;
   }
   if (variant === "archive" || variant === "recent") {
     return item.closedStatus || item.code.startsWith("MAIL-") ? (
-      dot("bg-muted-foreground/45")
+      dot("bg-muted-foreground/45", m.statusText ?? m.meta.label)
     ) : (
-      <CheckCircle2 className="size-3 shrink-0 text-success-fg/65" />
+      <CheckCircle2 className="mt-[2.5px] size-3.5 shrink-0 text-success-fg/65" />
     );
   }
   if (item.kind === "group") {
-    return <Layers className="size-3 shrink-0 text-muted-foreground" />;
+    return <Layers className="mt-[3px] size-3 shrink-0 text-muted-foreground" />;
   }
   if (m.isLiveWorker) {
-    return <StreamLiveDot title={m.liveRunTooltip} />;
+    return <StreamLiveDot title={m.liveRunTooltip} className="mt-[3.5px]" />;
   }
-  return dot(STATE_DOT[m.meta.variant]);
+  return dot(STATE_DOT[m.meta.variant], m.statusText ?? m.meta.label);
 }
 
-function StreamRowRightBadges({
-  item,
-  m,
-}: {
-  item: StreamEntity;
-  m: StreamRowModel;
-}) {
+function StreamRowRightAnchor({ item, m }: { item: StreamEntity; m: StreamRowModel }) {
   const isOpen = m.openSheetIdx >= 0;
+  const rawTime = item.time?.trim().toLowerCase();
+  const isReady = rawTime === "готово" || rawTime === "ready";
   return (
-    <div className="flex items-center gap-1 shrink-0">
-      {m.draftRemarks > 0 && (
-        <span
-          title={t("stream.draftRemarksTitle", { count: m.draftRemarks })}
-          className="inline-flex items-center gap-0.5 rounded-md border border-warning-border bg-warning-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-warning-fg"
-        >
-          <MessageSquareQuote className="size-2.5" />
-          {m.draftRemarks}
-        </span>
-      )}
-      {m.savedTrailCount > 1 && !isOpen && (
-        <span
-          title={t("stream.savedTrailTitle", { count: m.savedTrailCount })}
-          className="inline-flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 font-mono text-[9.5px] text-muted-foreground"
-        >
-          <Layers className="size-2.5 opacity-70" />
-          {m.savedTrailCount}
-        </span>
-      )}
+    <div className="mt-[2px] flex shrink-0 items-center gap-1">
       {m.groupProgressText && (
-        <span
-          data-group-progress="true"
-          className="font-mono text-[10px] tabular-nums text-muted-foreground/85"
-        >
+        <span data-group-progress="true" className="font-mono text-[10px] tabular-nums text-muted-foreground/85">
           {m.groupProgressText}
         </span>
       )}
@@ -196,31 +201,66 @@ function StreamRowRightBadges({
         <span
           className={cn(
             "inline-flex items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[9.5px] font-medium",
-            m.isFocused
-              ? "border-info-border bg-info-bg text-info-fg"
-              : "border-border-subtle bg-surface text-muted-foreground",
+            m.isFocused ? "border-info-border bg-info-bg text-info-fg" : "border-border-subtle bg-surface text-muted-foreground",
           )}
         >
-          {m.isFocused && <span className="size-1 rounded-full bg-info-fg" />}#
-          {m.openSheetIdx + 1}
+          {m.isFocused && <span className="size-1 rounded-full bg-info-fg" />}#{m.openSheetIdx + 1}
         </span>
       ) : !m.groupProgressText && item.time ? (
-        <span
-          className={cn(
-            "font-mono text-[10px] tabular-nums",
-            item.time.trim().toLowerCase() === "готово" || item.time.trim().toLowerCase() === "ready"
-              ? "font-semibold text-success-fg"
-              : "text-muted-foreground/75",
-          )}
-        >
-          {item.time.trim().toLowerCase() === "готово" ? t("stream.ready") : item.time}
+        <span className={cn("font-mono text-[10px] tabular-nums", isReady ? "font-semibold text-success-fg" : "text-muted-foreground/75")}>
+          {rawTime === "готово" ? t("stream.ready") : item.time}
         </span>
       ) : null}
     </div>
   );
 }
 
-function StreamRowAlarmLine({ item, variant, m }: StreamRowSubProps) {
+function StreamRowPassportMeta({ item, variant, m }: StreamRowSubProps) {
+  const isOpen = m.openSheetIdx >= 0;
+  const isIdle = variant === "work" && item.state === "results_due" && item.runs.length === 0;
+  const statusCls =
+    variant === "waiting"
+      ? cn("font-semibold", m.isBlockedMerge ? "text-danger-fg" : LEVEL_TEXT[item.level])
+      : isIdle
+        ? "inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+        : variant === "work" && m.meta.variant === "danger"
+          ? "font-medium text-danger-fg"
+          : variant === "work" && m.meta.variant === "warning"
+            ? "font-medium text-warning-fg"
+            : variant === "archive"
+              ? "rounded border border-border-subtle/80 bg-surface-subtle/60 px-1.5 py-0 text-[9.5px] font-medium text-muted-foreground"
+              : "text-muted-foreground/85";
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-none">
+      <span className={cn("shrink-0 font-mono tabular-nums", variant === "archive" && !m.isFocused ? "font-medium text-muted-foreground/85" : m.isFocused ? "font-semibold text-foreground" : "font-medium text-muted-foreground")}>
+        {item.code}
+      </span>
+      {m.statusText && (
+        <>
+          <span aria-hidden="true" className="text-muted-foreground/40">·</span>
+          <span data-row-status="true" title={isIdle ? t("stream.statusIdleTitle") : undefined} className={cn("truncate text-[10.5px]", statusCls)}>
+            {m.statusText}
+          </span>
+        </>
+      )}
+      {m.isLiveWorker && <StreamLivePartBadge part={item.runs[0]?.part} runCount={item.runs.length} title={m.liveRunTooltip} />}
+      {m.draftRemarks > 0 && (
+        <span title={t("stream.draftRemarksTitle", { count: m.draftRemarks })} className="inline-flex items-center gap-0.5 rounded-md border border-warning-border bg-warning-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-warning-fg">
+          <MessageSquareQuote className="size-2.5" />
+          {m.draftRemarks}
+        </span>
+      )}
+      {m.savedTrailCount > 1 && !isOpen && (
+        <span title={t("stream.savedTrailTitle", { count: m.savedTrailCount })} className="inline-flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 font-mono text-[9.5px] text-muted-foreground">
+          <Layers className="size-2.5 opacity-70" />
+          {m.savedTrailCount}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function StreamRowSignalLine({ item, variant, m }: StreamRowSubProps) {
   if (item.discrepancy) {
     return (
       <div className="flex items-center gap-1.5 pt-0.5 text-[11px] leading-snug text-danger-fg">
@@ -254,14 +294,16 @@ function StreamRowAlarmLine({ item, variant, m }: StreamRowSubProps) {
       </div>
     );
   }
-  const mergeBlocked = item.liveRef?.merge?.mergeBlocked?.trim();
-  if (mergeBlocked) {
+  const blockedReason = m.isBlockedMerge
+    ? mergeBlockedReason(item.liveRef?.merge)
+    : item.liveRef?.merge?.mergeBlocked?.trim() || null;
+  if (blockedReason) {
     return (
       <div
         data-merge-blocked-alarm="true"
         className="flex items-center gap-1.5 pt-0.5 text-[10.5px] leading-snug font-medium text-danger-fg"
       >
-        <span className="truncate font-mono">≠ {mergeBlocked}</span>
+        <span className="truncate font-mono">≠ {blockedReason}</span>
       </div>
     );
   }
@@ -272,80 +314,38 @@ function StreamRowAlarmLine({ item, variant, m }: StreamRowSubProps) {
       </div>
     );
   }
-  if (variant === "work" && m.isLiveWorker && item.runs[0]) {
+  const showBranch = variant === "work" && m.isLiveWorker && Boolean(item.runs[0]?.branch);
+  if (showBranch || (m.showProgress && m.prog)) {
     return (
-      <div className="flex items-center gap-1.5 truncate font-mono text-[10px] text-info-fg/85">
-        <GitBranch className="size-2.5 shrink-0 opacity-80" />
-        <span className="truncate">{item.runs[0].branch}</span>
+      <div className="flex items-center gap-2 pt-0.5">
+        {showBranch && (
+          <div className="flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[10px] text-info-fg/85">
+            <GitBranch className="size-2.5 shrink-0 opacity-80" />
+            <span className="truncate">{item.runs[0].branch}</span>
+          </div>
+        )}
+        {m.showProgress && m.prog && (
+          <div
+            className={cn(
+              "flex items-center gap-1.5",
+              showBranch ? "w-20 shrink-0" : "flex-1",
+            )}
+          >
+            <div className="h-[3px] flex-1 overflow-hidden rounded-full bg-surface-subtle">
+              <div
+                className="h-full rounded-full bg-success-fg/80 transition-[width]"
+                style={{ width: `${m.prog.percent}%` }}
+              />
+            </div>
+            <span className="font-mono text-[9.5px] tabular-nums text-muted-foreground">
+              {m.prog.done}/{m.prog.total}
+            </span>
+          </div>
+        )}
       </div>
     );
   }
   return null;
-}
-
-function StreamRowTopMeta({ item, variant, m }: StreamRowSubProps) {
-  return (
-    <div className="flex items-center justify-between gap-2 min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <StreamRowLeadingIcon item={item} variant={variant} m={m} />
-        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-          <span
-            className={cn(
-              "shrink-0 font-mono text-[11px] tabular-nums",
-              variant === "archive" && !m.isFocused
-                ? "font-medium text-muted-foreground"
-                : m.isFocused
-                  ? "font-semibold text-foreground"
-                  : "font-medium text-foreground",
-            )}
-          >
-            {item.code}
-          </span>
-          {(m.priority === "P0" || m.priority === "P1") &&
-            variant !== "archive" && (
-              <span
-                className={cn(
-                  "shrink-0 font-mono text-[9.5px] font-semibold leading-[15px]",
-                  m.priority === "P0"
-                    ? "rounded border border-danger-border/80 bg-danger-bg/80 px-1 py-0 text-danger-fg"
-                    : "rounded border border-border-subtle bg-surface-subtle px-1 py-0 text-muted-foreground",
-                )}
-              >
-                {m.priority}
-              </span>
-            )}
-          {m.isLiveWorker && (
-            <StreamLivePartBadge
-              part={item.runs[0]?.part}
-              runCount={item.runs.length}
-              title={m.liveRunTooltip}
-            />
-          )}
-          {m.statusText && (
-            <span
-              className={cn(
-                "truncate text-[10.5px]",
-                variant === "waiting"
-                  ? cn(
-                      "font-semibold",
-                      m.isBlockedMerge
-                        ? "text-danger-fg"
-                        : LEVEL_TEXT[item.level],
-                    )
-                  : variant === "work" && item.state === "results_due" && item.runs.length === 0
-                    ? "inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
-                    : "text-muted-foreground/85",
-              )}
-            >
-              {m.statusText}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <StreamRowRightBadges item={item} m={m} />
-    </div>
-  );
 }
 
 export interface StreamEntityRowProps {
@@ -386,7 +386,7 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
   const isBlockedMerge =
     variant === "waiting" &&
     item.level === "L4" &&
-    Boolean(item.liveRef?.merge?.mergeBlocked?.trim());
+    isMergeBlocked(item.liveRef?.merge);
   const isLiveWorker = isActiveVariant && item.runs.length > 0;
   const { priority, cleanTitle } = parsePriorityPrefix(
     item.taskItem?.title || item.title,
@@ -416,7 +416,9 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
     isLiveWorker,
     liveRunTooltip: isLiveWorker
       ? t("stream.activeWorktreeTooltip", {
-          runs: item.runs.map((r) => [r.part, r.branch].filter(Boolean).join(" · ")).join(", "),
+          runs: item.runs
+            .map((r) => [r.part, r.branch].filter(Boolean).join(" · "))
+            .join(", "),
         })
       : undefined,
     priority,
@@ -535,44 +537,49 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
           }
         }}
         className={cn(
-          "flex min-w-0 flex-1 flex-col gap-1 text-left cursor-pointer",
+          "flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer",
           !m.isActiveVariant ? "py-2" : "py-2.5",
           hasBatchCheckbox
             ? "pl-2 pr-3.5"
             : isExternalAI
               ? "pl-3 pr-3.5"
-              : "px-3.5",
+              : "px-3",
         )}
       >
-        <StreamRowTopMeta item={item} variant={variant} m={m} />
-
-        <div
-          className={cn(
-            "leading-snug",
-            !m.isActiveVariant
-              ? "text-[12px] line-clamp-1 font-normal text-foreground-secondary"
-              : "text-[12.5px] line-clamp-2 font-medium text-foreground",
-            m.isFocused && "font-semibold text-foreground",
-          )}
-        >
-          {highlightMatch(m.cleanTitle, props.query)}
-        </div>
-
-        <StreamRowAlarmLine item={item} variant={variant} m={m} />
-
-        {m.showProgress && m.prog && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <div className="h-[3px] flex-1 overflow-hidden rounded-full bg-surface-subtle">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <StreamRowLeadingIcon item={item} variant={variant} m={m} />
+          <div className="min-w-0 flex-1 overflow-hidden space-y-1">
+            <div className="flex min-w-0 items-start justify-between gap-2">
               <div
-                className="h-full rounded-full bg-success-fg/80 transition-[width]"
-                style={{ width: `${m.prog.percent}%` }}
-              />
+                className={cn(
+                  "min-w-0 flex-1 leading-[1.35]",
+                  !m.isActiveVariant
+                    ? "text-[12px] line-clamp-1 font-normal text-foreground-secondary"
+                    : "text-[13px] line-clamp-2 font-medium text-foreground",
+                  m.isFocused && "font-semibold text-foreground",
+                )}
+              >
+                {(m.priority === "P0" || m.priority === "P1") && variant !== "archive" && (
+                  <span
+                    className={cn(
+                      "mr-1.5 inline-flex align-[1px] items-center rounded border px-1 py-0 font-mono text-[9.5px] font-semibold leading-[14px]",
+                      m.priority === "P0"
+                        ? "border-danger-border/80 bg-danger-bg/80 text-danger-fg"
+                        : "border-border-subtle bg-surface-subtle text-muted-foreground",
+                    )}
+                  >
+                    {m.priority}
+                  </span>
+                )}
+                {highlightMatch(m.cleanTitle, props.query)}
+              </div>
+              <StreamRowRightAnchor item={item} m={m} />
             </div>
-            <span className="font-mono text-[9.5px] tabular-nums text-muted-foreground">
-              {m.prog.done}/{m.prog.total}
-            </span>
+
+            <StreamRowPassportMeta item={item} variant={variant} m={m} />
+            <StreamRowSignalLine item={item} variant={variant} m={m} />
           </div>
-        )}
+        </div>
       </button>
     </div>
   );

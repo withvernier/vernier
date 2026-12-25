@@ -90,10 +90,21 @@ export function humanStateLabel(
       return t("state.done");
     case "needs_plan":
       return t("state.needsPlan");
+    case "plan_return":
+    case "plan_returned":
+      return t("state.planReturned");
     case "plan_pending":
     case "plan_review":
     case "awaiting_plan":
       return t("state.planReview");
+    case "critical_renew":
+    case "renew":
+      return t("state.criticalRenew");
+    case "critical_unauthorized":
+    case "unauthorized":
+      return t("state.criticalUnauthorized");
+    case "critical_returned":
+      return t("state.criticalReturned");
     case "in_progress":
     case "running":
     case "active":

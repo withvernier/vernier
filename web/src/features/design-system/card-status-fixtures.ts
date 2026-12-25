@@ -1,0 +1,406 @@
+import type { StreamRowVariant } from "@/features/desk/stream-entity-row";
+import type { StreamEntity } from "@/lib/stream-items";
+import type { StreamCollision } from "@/lib/vernier-insights";
+
+export function baseMatrixEntity(overrides: Partial<StreamEntity>): StreamEntity {
+  return {
+    id: overrides.code ?? "VRN-100",
+    code: "VRN-100",
+    number: 100,
+    title: "Пример задачи Vernier",
+    kind: "work",
+    level: "L2",
+    risk: "low",
+    riskReason: "Локальное изменение",
+    origin: "internal",
+    isPending: false,
+    state: "in_progress",
+    unread: false,
+    time: "12м",
+    author: "Агент",
+    summary: "Краткое описание задачи",
+    branch: "feat/vrn-100",
+    parentTaskId: null,
+    paths: ["web/src/api/desk/card-status.ts"],
+    unblocks: [],
+    openspecFiles: [],
+    parts: [],
+    runs: [],
+    inputChecks: [],
+    history: [],
+    letters: [],
+    timeline: [],
+    markdownBody: "",
+    hasConversation: true,
+    hasDiff: false,
+    ...overrides,
+  };
+}
+
+export interface StreamMatrixEntry {
+  id: string;
+  caption: string;
+  variant: StreamRowVariant;
+  entity: StreamEntity;
+  collisions?: StreamCollision[];
+  remarkCount?: number;
+}
+
+export const STREAM_WAITING_ENTRIES: StreamMatrixEntry[] = [
+  {
+    id: "wait-proposal",
+    caption: "A1 · Предложение (proposal)",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "MAIL-401",
+      number: 401,
+      title: "Добавить единый модуль статусов карточек",
+      kind: "review",
+      level: "L1",
+      isPending: true,
+      state: "pending",
+      liveRef: { letterId: 401 },
+    }),
+  },
+  {
+    id: "wait-question",
+    caption: "A1 · Вопрос с вариантами",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "VRN-402",
+      number: 402,
+      title: "Скрывать ли префикс A4 на узкой карточке 360px?",
+      kind: "question",
+      level: "L1",
+      isPending: true,
+      state: "results_due",
+      liveRef: {
+        taskId: "t-402",
+        letterId: 402,
+        options: ["Оставить A4 ·", "Сократить до Слияние"],
+      },
+    }),
+  },
+  {
+    id: "wait-plan",
+    caption: "A2 · План на ревью (CP1)",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "VRN-403",
+      number: 403,
+      title: "P1 · Унифицировать статусы карточек и матрицу тем",
+      kind: "review",
+      level: "L2",
+      risk: "medium",
+      isPending: true,
+      state: "plan_review",
+      liveRef: { taskId: "t-403", requestId: 901 },
+    }),
+  },
+  {
+    id: "wait-part-live",
+    caption: "A2 · Приёмка R2 + live-воркер + черновик замечаний",
+    variant: "waiting",
+    remarkCount: 2,
+    entity: baseMatrixEntity({
+      code: "VRN-404",
+      number: 404,
+      title: "P0 · Вынести проверку mergeBlocked в единый хелпер",
+      kind: "review",
+      level: "L2",
+      risk: "high",
+      isPending: true,
+      state: "results_due",
+      part: "R2",
+      runs: [
+        { id: 12, part: "R3", branch: "feat/vrn-404-r3", base: "main", root: "/wt/404" },
+      ],
+      parts: [
+        { key: "R1", text: "Контракт", state: "accepted", paths: [], requiredChecks: [] },
+        { key: "R2", text: "UI", state: "review", paths: [], requiredChecks: [] },
+        { key: "R3", text: "Тесты", state: "missing", paths: [], requiredChecks: [] },
+      ],
+      liveRef: { taskId: "t-404", requestId: 902, partKey: "R2" },
+    }),
+  },
+  {
+    id: "wait-critical-collision",
+    caption: "A3 · Критический гейт + коллизия путей",
+    variant: "waiting",
+    collisions: [
+      {
+        id: "col-1",
+        aCode: "VRN-405",
+        bCode: "VRN-409",
+        sharedPaths: ["web/src/features/desk/stream-entity-row.tsx"],
+        kind: "active_run",
+      },
+    ],
+    entity: baseMatrixEntity({
+      code: "VRN-405",
+      number: 405,
+      title: "Исключение test-guard при переносе legacy-фикстур",
+      kind: "review",
+      level: "L3",
+      risk: "high",
+      isPending: true,
+      state: "results_due",
+      liveRef: {
+        taskId: "t-405",
+        letterId: 505,
+        critical: { part: "R1", before: "strict", change: "waive fixture path", verdict: null },
+      },
+    }),
+  },
+  {
+    id: "wait-merge-ready",
+    caption: "A4 · Готово к слиянию",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "VRN-406",
+      number: 406,
+      title: "Слияние feat/vrn-406 → main",
+      kind: "merge",
+      level: "L4",
+      risk: "low",
+      isPending: true,
+      state: "merge_due",
+      time: "готово",
+      liveRef: {
+        taskId: "t-406",
+        merge: {
+          repo: "vernier",
+          source: "feat/vrn-406",
+          target: "main",
+          sha: "a94c2e1f00000000000000000000000000000000",
+          commits: ["a94c2e1"],
+          tasks: ["VRN-406"],
+          canMerge: true,
+          mergeMode: "fast_forward",
+        },
+      },
+    }),
+  },
+  {
+    id: "wait-merge-blocked-reason",
+    caption: "A4 · Слияние заблокировано (mergeBlocked)",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "VRN-407",
+      number: 407,
+      title: "Слияние feat/vrn-407 → main",
+      kind: "merge",
+      level: "L4",
+      risk: "high",
+      isPending: true,
+      state: "merge_due",
+      liveRef: {
+        taskId: "t-407",
+        merge: {
+          repo: "vernier",
+          source: "feat/vrn-407",
+          target: "main",
+          sha: "b72d10a000000000000000000000000000000000",
+          commits: ["b72d10a"],
+          tasks: ["VRN-407"],
+          canMerge: false,
+          mergeBlocked: "Ветка отстала от main на 3 коммита",
+        },
+      },
+    }),
+  },
+  {
+    id: "wait-merge-blocked-conflicts",
+    caption: "A4 · Слияние заблокировано (canMerge=false + conflicts)",
+    variant: "waiting",
+    entity: baseMatrixEntity({
+      code: "VRN-408",
+      number: 408,
+      title: "Слияние feat/vrn-408 → main",
+      kind: "merge",
+      level: "L4",
+      risk: "high",
+      isPending: true,
+      state: "merge_due",
+      liveRef: {
+        taskId: "t-408",
+        merge: {
+          repo: "vernier",
+          source: "feat/vrn-408",
+          target: "main",
+          sha: "c81e90b000000000000000000000000000000000",
+          commits: ["c81e90b"],
+          tasks: ["VRN-408"],
+          canMerge: false,
+          conflicts: ["web/src/lib/stream-items.ts", "web/src/styles/themes.css"],
+        },
+      },
+    }),
+  },
+];
+
+export const STREAM_WORK_AND_OTHER_ENTRIES: StreamMatrixEntry[] = [
+  {
+    id: "work-running",
+    caption: "В работе · Активный агент + прогресс 1/3",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-410",
+      number: 410,
+      title: "SSE-инвалидация TaskAttentionBadge вместо 5s polling",
+      state: "results_due",
+      runs: [
+        { id: 21, part: "R2", branch: "feat/vrn-410-sse-attention", base: "main", root: "/wt/410" },
+      ],
+      parts: [
+        { key: "R1", text: "SSE hub", state: "accepted", paths: [], requiredChecks: [] },
+        { key: "R2", text: "Badge", state: "in_progress", paths: [], requiredChecks: [] },
+        { key: "R3", text: "Tests", state: "missing", paths: [], requiredChecks: [] },
+      ],
+    }),
+  },
+  {
+    id: "work-idle",
+    caption: "В работе · Ждёт запуска (results_due, 0 runs)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-411",
+      number: 411,
+      title: "Перенести PRPublishPanel на 9-локальный i18n",
+      state: "results_due",
+      runs: [],
+    }),
+  },
+  {
+    id: "work-needs-plan",
+    caption: "В работе · Ждёт плана (needs_plan)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-412",
+      number: 412,
+      title: "Подсвечивать все 6 состояний части плана",
+      state: "needs_plan",
+    }),
+  },
+  {
+    id: "work-plan-return",
+    caption: "В работе · План на доработке (plan_return)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-413",
+      number: 413,
+      title: "Разбить миграцию токенов на два независимых этапа",
+      state: "plan_return",
+    }),
+  },
+  {
+    id: "work-checks-due",
+    caption: "В работе · Ждёт проверок A0 (checks_due)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-414",
+      number: 414,
+      title: "Ожидаются обязательные проверки bun test + biome",
+      state: "checks_due",
+    }),
+  },
+  {
+    id: "work-blocked",
+    caption: "В работе · Заблокирована (blocked)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-415",
+      number: 415,
+      title: "Неавторизованный актор или внешняя блокировка",
+      state: "blocked",
+    }),
+  },
+  {
+    id: "work-critical-renew",
+    caption: "В работе · Обновить A3 (critical_renew)",
+    variant: "work",
+    entity: baseMatrixEntity({
+      code: "VRN-416",
+      number: 416,
+      title: "План изменился — требуется повторное подтверждение A3",
+      state: "critical_renew",
+    }),
+  },
+  {
+    id: "ext-ai-discrepancy",
+    caption: "Внешнее · Внешний AI с расхождением (≠ discrepancy)",
+    variant: "external",
+    entity: baseMatrixEntity({
+      code: "EXT-321",
+      number: 321,
+      title: "Миграция платежей на API v2: отключение v1",
+      origin: "external_ai",
+      channelLabel: "Внешний AI · core-api",
+      discrepancy: {
+        summary: "В main осталось 2 вызова /v1/charge (legacy_handler.go:148)",
+        targetKind: "diff",
+        targetId: "EXT-321",
+        targetLabel: "Открыть →",
+      },
+    }),
+  },
+  {
+    id: "maint-knowledge",
+    caption: "Обслуживание · Сверка знаний",
+    variant: "maintenance",
+    entity: baseMatrixEntity({
+      code: "VRN-418",
+      number: 418,
+      title: "Обновить знания проекта после релиза UI",
+      isKnowledgeMaintenance: true,
+      state: "in_progress",
+    }),
+  },
+  {
+    id: "arch-done",
+    caption: "Архив · Завершена (evidence_complete)",
+    variant: "archive",
+    entity: baseMatrixEntity({
+      code: "VRN-390",
+      number: 390,
+      title: "OKLCH-токены 12 тем и WCAG AA контраст",
+      state: "evidence_complete",
+    }),
+  },
+  {
+    id: "arch-cancelled",
+    caption: "Архив · Отменена (closed_status = cancelled)",
+    variant: "archive",
+    entity: baseMatrixEntity({
+      code: "VRN-391",
+      number: 391,
+      title: "Отменённый прототип альтернативного тулбара",
+      state: "cancelled",
+      closedStatus: "cancelled",
+    }),
+  },
+  {
+    id: "arch-superseded",
+    caption: "Архив · Заменена (closed_status = superseded)",
+    variant: "archive",
+    entity: baseMatrixEntity({
+      code: "VRN-392",
+      number: 392,
+      title: "Старая схема статусов без actionability",
+      state: "superseded",
+      closedStatus: "superseded",
+      supersededBy: "VRN-412",
+    }),
+  },
+  {
+    id: "arch-dismissed",
+    caption: "Архив · Отклонено (dismissed)",
+    variant: "archive",
+    entity: baseMatrixEntity({
+      code: "MAIL-393",
+      number: 393,
+      title: "Несвязанное входящее уведомление из карантина",
+      state: "dismissed",
+    }),
+  },
+];
