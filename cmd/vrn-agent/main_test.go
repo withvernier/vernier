@@ -31,6 +31,13 @@ const sample = `{"project":"local","data":{"rev":12,"tasks":[
  {"id":26,"private":false,"options":["A","B"],"answer":"secret"},
  {"id":27,"task":"u","options":["secret"],"answer":"secret"}]}}`
 
+const sampleActionability = `{"rev":12,"counts":{"mine":1,"other":1,"past":0},"items":[` +
+	`{"task_id":"u","number":102,"code":"VRN-102","title":"Excel","lifecycle":"open","primary_part":"R1","group":"mine","phase":"rework","reason":"part_rework_due","owner":{"kind":"agent"}},` +
+	`{"task_id":"v","number":103,"code":"VRN-103","lifecycle":"open","group":"other","phase":"review","reason":"plan_review_due","owner":{"kind":"human"}}` +
+	`]}`
+
+const sampleActionabilityPast = `{"rev":12,"counts":{"mine":1,"other":1,"past":0},"items":[]}`
+
 func fixture(t *testing.T, post func(http.ResponseWriter, *http.Request)) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +47,13 @@ func fixture(t *testing.T, post func(http.ResponseWriter, *http.Request)) string
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/state":
 			io.WriteString(w, sample)
+		case r.Method == "GET" && r.URL.Path == "/api/actionability":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("group") == "past" {
+				io.WriteString(w, sampleActionabilityPast)
+			} else {
+				io.WriteString(w, sampleActionability)
+			}
 		case post != nil && r.Method == "POST" && r.URL.Path == "/api/action":
 			post(w, r)
 		default:

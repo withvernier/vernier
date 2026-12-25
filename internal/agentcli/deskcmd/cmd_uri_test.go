@@ -3,10 +3,13 @@ package deskcmd_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
-	"vernier/internal/agentcli"
+	"github.com/alecthomas/kong"
+
+	"vernier/internal/agentcli/deskcmd"
 	"vernier/internal/vernieruri"
 )
 
@@ -93,7 +96,29 @@ func requireInvalidURI(t *testing.T, input string, args ...string) {
 
 func runURICommand(t *testing.T, input string, args []string) (string, error) {
 	t.Helper()
+	var cli struct {
+		Pretty bool           `name:"pretty"`
+		URI    deskcmd.URICmd `cmd:"" name:"uri"`
+	}
 	var out bytes.Buffer
-	err := agentcli.RunAgent(t.Context(), "vrn", append([]string{"agent", "uri"}, args...), strings.NewReader(input), &out)
+	parser, err := kong.New(
+		&cli,
+		kong.Writers(&out, io.Discard),
+		kong.WithHyphenPrefixedParameters(true),
+		kong.Exit(func(int) {}),
+	)
+	if err != nil {
+		return "", err
+	}
+	kctx, err := parser.Parse(append([]string{"uri"}, args...))
+	if err != nil {
+		return "", err
+	}
+	err = kctx.Run(&deskcmd.Context{
+		Ctx:    t.Context(),
+		In:     strings.NewReader(input),
+		Out:    &out,
+		Pretty: cli.Pretty,
+	})
 	return out.String(), err
 }

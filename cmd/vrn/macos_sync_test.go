@@ -117,27 +117,25 @@ func setupMacosSyncSandbox(t *testing.T, repoRoot string) (string, string, []byt
 			t.Fatal(err)
 		}
 	}
-	for _, cp := range [][2]string{
-		{"macos/sync-app.sh", "macos/sync-app.sh"},
-		{"macos/scripts/app-destination.sh", "macos/scripts/app-destination.sh"},
-		{"macos/scripts/build-extensions.sh", "macos/scripts/build-extensions.sh"},
-		{"macos/scripts/swift-sources.sh", "macos/scripts/swift-sources.sh"},
-		{"macos/Info.plist", "macos/Info.plist"},
-		{"macos/Resources/Vernier.icns", "macos/Resources/Vernier.icns"},
+	for _, rel := range []string{
+		"macos/sync-app.sh", "macos/scripts/build-common.sh", "macos/scripts/app-destination.sh",
+		"macos/scripts/build-extensions.sh", "macos/scripts/swift-sources.sh", "macos/Info.plist", "macos/Resources/Vernier.icns",
 	} {
-		data, rerr := os.ReadFile(filepath.Join(repoRoot, cp[0]))
+		data, rerr := os.ReadFile(filepath.Join(repoRoot, rel))
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		if werr := os.WriteFile(filepath.Join(fakeRepo, cp[1]), data, 0755); werr != nil {
+		if werr := os.WriteFile(filepath.Join(fakeRepo, rel), data, 0755); werr != nil {
 			t.Fatal(werr)
 		}
 	}
 	// Stage a local Mach-O so the sync test exercises helper signing without a download.
 	bundleStub := `#!/bin/bash
 set -euo pipefail
+if [[ "${1:-}" == "--print-version" ]]; then echo "test-llama"; exit 0; fi
 mkdir -p "$1"
 install -m 755 /usr/bin/true "$1/llama-server"
+printf 'test-llama\n' > "$1/.llama-version"
 `
 	if err := os.WriteFile(filepath.Join(fakeRepo, "macos", "scripts", "bundle-llama.sh"), []byte(bundleStub), 0755); err != nil {
 		t.Fatal(err)
@@ -209,13 +207,20 @@ func TestMacosVersionValidationAcrossScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if commonRaw, rerr := os.ReadFile(filepath.Join(repoRoot, "macos", "scripts", "build-common.sh")); rerr != nil {
+		t.Fatal(rerr)
+	} else if !strings.Contains(string(commonRaw), "SEMVER_RE=") {
+		t.Fatalf("macos/scripts/build-common.sh missing unified SEMVER_RE validation")
+	}
 	for _, script := range []string{"build-dmg.sh", "build-app.sh", "sync-app.sh"} {
 		raw, rerr := os.ReadFile(filepath.Join(repoRoot, "macos", script))
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		if !strings.Contains(string(raw), "SEMVER_RE=") {
-			t.Fatalf("macos/%s missing unified SEMVER_RE validation", script)
+		body := string(raw)
+		if !strings.Contains(body, "scripts/build-common.sh") ||
+			(!strings.Contains(body, "validate_semver_version") && !strings.Contains(body, "validate_app_version_env")) {
+			t.Fatalf("macos/%s missing unified SEMVER_RE validation via scripts/build-common.sh", script)
 		}
 	}
 	if runtime.GOOS != "darwin" {
@@ -376,18 +381,12 @@ func assertAcceptedMacosVersions(t *testing.T, env macosVersionTestEnv) {
 			}
 
 			_ = os.RemoveAll(env.appBundle)
-			runAndCheck("build-app.sh", filepath.Join(env.appBundle, "Contents", "Info.plist"),
-				filepath.Join(env.fakeRepo, "macos", "build-app.sh"))
-
+			runAndCheck("build-app.sh", filepath.Join(env.appBundle, "Contents", "Info.plist"), filepath.Join(env.fakeRepo, "macos", "build-app.sh"))
 			_ = os.RemoveAll(env.appBundle)
 			_ = os.RemoveAll(filepath.Join(env.fakeRepo, "dist"))
 			_ = os.Remove(env.stagedPlist)
-			runAndCheck("build-dmg.sh", env.stagedPlist,
-				filepath.Join(env.fakeRepo, "macos", "build-dmg.sh"))
-
-			runAndCheck("sync-app.sh", filepath.Join(env.syncTarget, "Contents", "Info.plist"),
-				filepath.Join(env.fakeRepo, "macos", "sync-app.sh"),
-				"--skip-build", "--app-dst", env.syncTarget, "--no-launch")
+			runAndCheck("build-dmg.sh", env.stagedPlist, filepath.Join(env.fakeRepo, "macos", "build-dmg.sh"))
+			runAndCheck("sync-app.sh", filepath.Join(env.syncTarget, "Contents", "Info.plist"), filepath.Join(env.fakeRepo, "macos", "sync-app.sh"), "--skip-build", "--app-dst", env.syncTarget, "--no-launch")
 		})
 	}
 }
@@ -395,24 +394,19 @@ func assertAcceptedMacosVersions(t *testing.T, env macosVersionTestEnv) {
 func setupMacosVersionSandbox(t *testing.T, repoRoot string) (string, string, []byte) {
 	t.Helper()
 	sandbox, fakeRepo, trueBin := setupMacosSyncSandbox(t, repoRoot)
-	for _, cp := range [][2]string{
-		{"macos/build-app.sh", "macos/build-app.sh"},
-		{"macos/build-dmg.sh", "macos/build-dmg.sh"},
-	} {
-		data, err := os.ReadFile(filepath.Join(repoRoot, cp[0]))
+	for _, rel := range []string{"macos/build-app.sh", "macos/build-dmg.sh"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, rel))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(fakeRepo, cp[1]), data, 0755); err != nil {
+		if err := os.WriteFile(filepath.Join(fakeRepo, rel), data, 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(fakeRepo, "macos", "Sources", "Fixture.swift"),
-		[]byte("@main struct App { static func main() {} }\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(fakeRepo, "macos", "Sources", "Fixture.swift"), []byte("@main struct App { static func main() {} }\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fakeRepo, "macos", "scripts", "extract-app-intents.sh"),
-		[]byte("#!/bin/bash\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(fakeRepo, "macos", "scripts", "extract-app-intents.sh"), []byte("#!/bin/bash\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -422,6 +416,7 @@ func setupMacosVersionSandbox(t *testing.T, repoRoot string) (string, string, []
 	}
 	fakeSwiftc := `#!/bin/bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then echo "fake swiftc"; exit 0; fi
 printf 'swiftc %s\n' "$*" >>"$TRACE_FILE"
 out=""
 while [[ $# -gt 0 ]]; do
