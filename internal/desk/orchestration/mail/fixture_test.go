@@ -175,6 +175,7 @@ func newProjectFixture(t *testing.T) *projectFixture {
 		t.Fatal(err)
 	}
 	b := harness.NewBase(t, &pgSuite, "", repo, nil)
+	harness.EnsureSimpleDeskProject(t, b.DB, repo)
 	stateQuery = b.StateQuery
 	if _, err := b.DB.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key); err != nil {
 		if !strings.Contains(err.Error(), "desk_project") {
