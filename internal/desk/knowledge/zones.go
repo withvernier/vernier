@@ -432,7 +432,7 @@ func (a *Zones) RecordTelemetry(ctx context.Context, req TelemetryCreateRequest)
 	if err != nil {
 		return TelemetryRecord{}, err
 	}
-	return toTelemetryRecord(row), nil
+	return toTelemetryRecord(dbgen.ZoneListTelemetryRow(row)), nil
 }
 
 func normalizeTelemetryActorKind(raw string, dispatchID int64) (string, error) {
@@ -479,7 +479,7 @@ func normalizeTelemetryLedger(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(trimmed), nil
 }
 
-func toTelemetryRecord(r dbgen.RunTelemetry) TelemetryRecord {
+func toTelemetryRecord(r dbgen.ZoneListTelemetryRow) TelemetryRecord {
 	ledger := r.Ledger
 	if len(bytes.TrimSpace(ledger)) == 0 {
 		ledger = json.RawMessage(`{}`)

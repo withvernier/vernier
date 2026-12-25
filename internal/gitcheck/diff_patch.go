@@ -16,7 +16,7 @@ const (
 	defaultMaxBuiltFileBytes = 4 << 10   // 4 KiB for minified bundles
 )
 
-var shortOrFullSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+var shortOrFullSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
 // PatchFile represents one file inside a unified Git diff response.
 type PatchFile struct {
@@ -37,15 +37,16 @@ type DiffPatch struct {
 	Truncated bool        `json:"truncated,omitempty"`
 }
 
-// DiffPatch returns a bounded unified diff for base..head (or single commit head when base is empty).
+// DiffPatch returns a bounded unified diff for base..head (supporting both commit and tree
+// objects), or the single-commit diff of head when base is empty.
 func (r Repository) DiffPatch(ctx context.Context, base, head string, maxTotalBytes, maxFileBytes int) (DiffPatch, error) {
 	head = strings.TrimSpace(head)
 	base = strings.TrimSpace(base)
 	if !shortOrFullSHAPattern.MatchString(head) {
-		return DiffPatch{}, errors.New("некорректный SHA коммита head")
+		return DiffPatch{}, errors.New("некорректный SHA объекта head")
 	}
 	if base != "" && !shortOrFullSHAPattern.MatchString(base) {
-		return DiffPatch{}, errors.New("некорректный SHA коммита base")
+		return DiffPatch{}, errors.New("некорректный SHA объекта base")
 	}
 	if maxTotalBytes <= 0 {
 		maxTotalBytes = defaultMaxDiffTotalBytes
@@ -54,19 +55,27 @@ func (r Repository) DiffPatch(ctx context.Context, base, head string, maxTotalBy
 		maxFileBytes = defaultMaxDiffFileBytes
 	}
 
-	resolvedHead, err := r.git(ctx, "rev-parse", "--verify", head+"^{commit}")
+	resolvedHead, headIsCommit, err := r.resolveDiffObject(ctx, head)
 	if err != nil {
-		return DiffPatch{}, errors.New("коммит не найден в репозитории")
+		return DiffPatch{}, errors.New("объект head не найден в репозитории")
 	}
 	resolvedBase := ""
 	if base != "" {
-		rb, err := r.git(ctx, "rev-parse", "--verify", base+"^{commit}")
+		rb, _, err := r.resolveDiffObject(ctx, base)
 		if err != nil {
-			return DiffPatch{}, errors.New("базовый коммит не найден в репозитории")
+			return DiffPatch{}, errors.New("базовый объект не найден в репозитории")
 		}
-		if rb != resolvedHead {
-			resolvedBase = rb
+		resolvedBase = rb
+		if resolvedBase == resolvedHead {
+			return DiffPatch{
+				Base:      resolvedBase,
+				Head:      resolvedHead,
+				Files:     []PatchFile{},
+				Truncated: false,
+			}, nil
 		}
+	} else if !headIsCommit {
+		return DiffPatch{}, errors.New("для сравнения дерева требуется указать базовый объект base")
 	}
 
 	var args []string

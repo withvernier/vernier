@@ -334,6 +334,10 @@ task_parts AS (
          'base_sha',prg.base_sha,'tip_sha',prg.tip_sha,'tree_sha',prg.tree_sha,'commits',prg.commits))
        ELSE '{}'::jsonb END
     || CASE WHEN fs.request_id IS NOT NULL THEN jsonb_build_object('fact_sheet',fs.sheet) ELSE '{}'::jsonb END
+    || CASE WHEN gs.request_id IS NOT NULL THEN jsonb_build_object('git_snapshot', jsonb_build_object(
+         'repo',gs.repo,'base_sha',gs.base_sha,'base_tree_sha',gs.base_tree_sha,
+         'head_sha',gs.head_sha,'tree_sha',gs.tree_sha,'file_blobs',gs.file_blobs))
+       ELSE '{}'::jsonb END
     ORDER BY substring(pc.part,2)::int) AS parts
   FROM part_criterion pc JOIN criterion c USING(task_id,code,revision)
   JOIN plan_part pp ON (pp.task_id,pp.plan_rev,pp.part)=(pc.task_id,pc.plan_rev,pc.part)
@@ -355,6 +359,7 @@ task_parts AS (
   LEFT JOIN part_checks ck ON (ck.task_id,ck.plan_rev,ck.part)=(pc.task_id,pc.plan_rev,pc.part)
   LEFT JOIN pair_result_range prg ON prg.request_id=a.request_id
   LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id=a.request_id
+  LEFT JOIN review_request_git_snapshot gs ON gs.request_id=a.request_id
   GROUP BY pc.task_id
 ),
 task_history AS (
@@ -396,6 +401,10 @@ task_history AS (
          'base_sha',prg.base_sha,'tip_sha',prg.tip_sha,'tree_sha',prg.tree_sha,'commits',prg.commits))
        ELSE '{}'::jsonb END
     || CASE WHEN fs.request_id IS NOT NULL THEN jsonb_build_object('fact_sheet',fs.sheet) ELSE '{}'::jsonb END
+    || CASE WHEN gs.request_id IS NOT NULL THEN jsonb_build_object('git_snapshot', jsonb_build_object(
+         'repo',gs.repo,'base_sha',gs.base_sha,'base_tree_sha',gs.base_tree_sha,
+         'head_sha',gs.head_sha,'tree_sha',gs.tree_sha,'file_blobs',gs.file_blobs))
+       ELSE '{}'::jsonb END
     ORDER BY r.id DESC) AS history
   FROM selected_requests r
   LEFT JOIN decision dd ON r.id=dd.request_id
@@ -410,6 +419,7 @@ task_history AS (
   LEFT JOIN request_comments dc ON dc.request_id=r.id
   LEFT JOIN pair_result_range prg ON prg.request_id=r.id
   LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id=r.id
+  LEFT JOIN review_request_git_snapshot gs ON gs.request_id=r.id
   GROUP BY r.task_id
 )
 SELECT jsonb_build_object(

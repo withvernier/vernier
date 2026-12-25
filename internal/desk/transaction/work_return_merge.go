@@ -100,6 +100,9 @@ func (w Work) applyReturnMerge(c Command, out *Result) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	if err := w.copyOrBuildReviewGitSnapshot(target.requestID, newReqID, commits); err != nil {
+		return "", err
+	}
 	if l4Diag, ok, l4Err := w.linkLatestL4DiagnosticArtifact(target.requestID, newReqID); l4Err != nil {
 		return "", l4Err
 	} else if ok {

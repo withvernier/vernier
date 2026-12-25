@@ -232,3 +232,234 @@ func TestParseUnifiedDiffTruncationLimits(t *testing.T) {
 		t.Fatalf("expected built bundle to hit per-file built cap, got files=%+v totalTrunc=%v", bundleFiles, bundleTotalTrunc)
 	}
 }
+
+func newDiffPatchTestRepo(t *testing.T) (Repository, string, func(args ...string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	return Repository{Key: "demo", Path: dir, Branch: "main"}, dir, runGit
+}
+
+func writeDiffPatchTestFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	full := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiffPatchTreesAndSameRef(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo, dir, runGit := newDiffPatchTestRepo(t)
+
+	writeDiffPatchTestFile(t, dir, "keep.go", "package demo\n\nconst v = 1\n")
+	writeDiffPatchTestFile(t, dir, "old.txt", "remove me\n")
+	runGit("add", "-A")
+	runGit("commit", "-m", "c1")
+	c1 := runGit("rev-parse", "HEAD")
+	t1 := runGit("rev-parse", "HEAD^{tree}")
+
+	writeDiffPatchTestFile(t, dir, "keep.go", "package demo\n\nconst v = 2\n")
+	if err := os.Remove(filepath.Join(dir, "old.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeDiffPatchTestFile(t, dir, "new.txt", "hello tree\n")
+	runGit("add", "-A")
+	runGit("commit", "-m", "c2")
+	c2 := runGit("rev-parse", "HEAD")
+	t2 := runGit("rev-parse", "HEAD^{tree}")
+
+	// 1. base == head (commit == commit, short == full, tree == tree) returns empty diff, never git show.
+	for _, pair := range [][2]string{
+		{c2, c2},
+		{c2[:7], c2},
+		{strings.ToUpper(c2[:8]), c2},
+		{t2, t2},
+		{t2[:7], t2},
+	} {
+		same, err := repo.DiffPatch(ctx, pair[0], pair[1], 0, 0)
+		if err != nil {
+			t.Fatalf("DiffPatch(%q, %q): %v", pair[0], pair[1], err)
+		}
+		if same.Base == "" || same.Base != same.Head {
+			t.Fatalf("DiffPatch(%q, %q): expected Base==Head non-empty, got %+v", pair[0], pair[1], same)
+		}
+		if same.Files == nil || len(same.Files) != 0 || same.Truncated {
+			t.Fatalf("DiffPatch(%q, %q): expected empty non-nil Files, got %+v", pair[0], pair[1], same)
+		}
+	}
+
+	// 2. tree..tree, commit..tree, tree..commit all produce the expected diff.
+	for _, pair := range [][2]string{
+		{t1, t2},
+		{t1[:7], t2[:7]},
+		{c1, t2},
+		{t1, c2},
+	} {
+		got, err := repo.DiffPatch(ctx, pair[0], pair[1], 0, 0)
+		if err != nil {
+			t.Fatalf("DiffPatch(%q, %q): %v", pair[0], pair[1], err)
+		}
+		if len(got.Files) != 3 {
+			t.Fatalf("DiffPatch(%q, %q): expected 3 files, got %+v", pair[0], pair[1], got.Files)
+		}
+	}
+
+	// 3. WorktreeTreeSHA (uncommitted tree object) diffs cleanly against committed tree.
+	writeDiffPatchTestFile(t, dir, "draft.txt", "uncommitted\n")
+	wtTree, err := WorktreeTreeSHA(ctx, dir)
+	if err != nil {
+		t.Fatalf("WorktreeTreeSHA: %v", err)
+	}
+	wtDiff, err := repo.DiffPatch(ctx, t2, wtTree, 0, 0)
+	if err != nil {
+		t.Fatalf("DiffPatch(t2, wtTree): %v", err)
+	}
+	if wtDiff.Base != t2 || wtDiff.Head != wtTree || len(wtDiff.Files) != 1 || wtDiff.Files[0].Path != "draft.txt" || wtDiff.Files[0].Status != "added" {
+		t.Fatalf("unexpected worktree tree diff: %+v", wtDiff)
+	}
+
+	// 4. Rejects single tree without base and rejects blob OIDs.
+	if _, err := repo.DiffPatch(ctx, "", t2, 0, 0); err == nil {
+		t.Fatal("expected error for tree head with empty base")
+	}
+	blobOID := runGit("rev-parse", c2+":keep.go")
+	if _, err := repo.DiffPatch(ctx, t1, blobOID, 0, 0); err == nil {
+		t.Fatal("expected error for blob head")
+	}
+	if _, err := repo.DiffPatch(ctx, blobOID, t2, 0, 0); err == nil {
+		t.Fatal("expected error for blob base")
+	}
+}
+
+func TestDiffPatchFileBlobs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo, dir, runGit := newDiffPatchTestRepo(t)
+
+	writeDiffPatchTestFile(t, dir, "keep.go", "package demo\n\nconst v = 1\n")
+	writeDiffPatchTestFile(t, dir, "remove.txt", "bye\n")
+	writeDiffPatchTestFile(t, dir, "unchanged.txt", "same\n")
+	runGit("add", "-A")
+	runGit("commit", "-m", "root")
+	c1 := runGit("rev-parse", "HEAD")
+	t1 := runGit("rev-parse", "HEAD^{tree}")
+
+	writeDiffPatchTestFile(t, dir, "keep.go", "package demo\n\nconst v = 2\n")
+	if err := os.Remove(filepath.Join(dir, "remove.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeDiffPatchTestFile(t, dir, "dir/my file 🚀.txt", "utf8 content\n")
+	runGit("add", "-A")
+	runGit("commit", "-m", "second")
+	c2 := runGit("rev-parse", "HEAD")
+	t2 := runGit("rev-parse", "HEAD^{tree}")
+
+	wantKeep := runGit("rev-parse", c2+":keep.go")
+	wantAdded := runGit("rev-parse", c2+":dir/my file 🚀.txt")
+	zeroOID := strings.Repeat("0", len(wantKeep))
+
+	// 1. commit..commit and tree..tree return identical full-length OIDs.
+	for _, pair := range [][2]string{{c1, c2}, {t1, t2}, {c1[:7], t2[:7]}} {
+		blobs, err := repo.DiffFileBlobs(ctx, pair[0], pair[1])
+		if err != nil {
+			t.Fatalf("DiffFileBlobs(%q, %q): %v", pair[0], pair[1], err)
+		}
+		if len(blobs) != 3 {
+			t.Fatalf("DiffFileBlobs(%q, %q): expected 3 entries, got %+v", pair[0], pair[1], blobs)
+		}
+		if blobs["keep.go"] != wantKeep || len(blobs["keep.go"]) != 40 {
+			t.Fatalf("keep.go blob = %q, want full %q", blobs["keep.go"], wantKeep)
+		}
+		if blobs["dir/my file 🚀.txt"] != wantAdded || len(blobs["dir/my file 🚀.txt"]) != 40 {
+			t.Fatalf("utf8 space path blob = %q, want full %q", blobs["dir/my file 🚀.txt"], wantAdded)
+		}
+		if blobs["remove.txt"] != zeroOID {
+			t.Fatalf("deleted file blob = %q, want %q", blobs["remove.txt"], zeroOID)
+		}
+		if _, ok := blobs["unchanged.txt"]; ok {
+			t.Fatalf("unchanged.txt should not be in diff blobs: %+v", blobs)
+		}
+	}
+
+	// 2. Single commit (empty base), including root commit, works with full OIDs.
+	rootBlobs, err := repo.DiffFileBlobs(ctx, "", c1)
+	if err != nil {
+		t.Fatalf("DiffFileBlobs root commit: %v", err)
+	}
+	if len(rootBlobs) != 3 || rootBlobs["unchanged.txt"] != runGit("rev-parse", c1+":unchanged.txt") {
+		t.Fatalf("unexpected root commit blobs: %+v", rootBlobs)
+	}
+	c2Blobs, err := repo.DiffFileBlobs(ctx, "", c2[:7])
+	if err != nil {
+		t.Fatalf("DiffFileBlobs single commit c2: %v", err)
+	}
+	if len(c2Blobs) != 3 || c2Blobs["keep.go"] != wantKeep || c2Blobs["remove.txt"] != zeroOID {
+		t.Fatalf("unexpected single commit blobs: %+v", c2Blobs)
+	}
+
+	// 3. base == head returns empty non-nil map (commit and tree).
+	for _, pair := range [][2]string{{c2, c2}, {c2[:7], c2}, {t2, t2}} {
+		empty, err := repo.DiffFileBlobs(ctx, pair[0], pair[1])
+		if err != nil || empty == nil || len(empty) != 0 {
+			t.Fatalf("DiffFileBlobs(%q, %q): want empty non-nil map, got %+v err=%v", pair[0], pair[1], empty, err)
+		}
+	}
+
+	// 4. Rejects single tree without base, blob OIDs, and invalid SHAs.
+	if _, err := repo.DiffFileBlobs(ctx, "", t2); err == nil {
+		t.Fatal("expected error for tree head with empty base")
+	}
+	if _, err := repo.DiffFileBlobs(ctx, t1, wantKeep); err == nil {
+		t.Fatal("expected error for blob head")
+	}
+	if _, err := repo.DiffFileBlobs(ctx, "--help", c2); err == nil {
+		t.Fatal("expected error for flag injection base")
+	}
+	if _, err := repo.DiffFileBlobs(ctx, c1, "not-a-sha"); err == nil {
+		t.Fatal("expected error for invalid head")
+	}
+}
+
+func TestDiffPatchFileBlobsParserErrors(t *testing.T) {
+	t.Parallel()
+	fullA := strings.Repeat("a", 40)
+	fullB := strings.Repeat("b", 40)
+
+	valid, err := parseRawDiffFileBlobs([]byte(":100644 100644 " + fullA + " " + fullB + " M\x00a/b.go\x00"))
+	if err != nil || valid["a/b.go"] != fullB {
+		t.Fatalf("valid raw diff failed: %+v err=%v", valid, err)
+	}
+
+	badInputs := [][]byte{
+		[]byte(":100644 100644 1234567 89abcde M\x00short.go\x00"),               // abbreviated OIDs rejected
+		[]byte("100644 100644 " + fullA + " " + fullB + " M\x00no-colon.go\x00"), // missing leading colon
+		[]byte(":100644 100644 " + fullA + " " + fullB + " M\x00truncated.go"),   // missing trailing NUL
+		[]byte(":100644 100644 " + fullA + " " + fullB + " M\x00\x00"),           // empty path
+		[]byte(":100644 100644 " + fullA + " " + fullB + " M\x00\xffbad\x00"),    // invalid UTF-8
+	}
+	for i, raw := range badInputs {
+		if _, err := parseRawDiffFileBlobs(raw); err == nil {
+			t.Fatalf("badInputs[%d]: expected parse error", i)
+		}
+	}
+}
