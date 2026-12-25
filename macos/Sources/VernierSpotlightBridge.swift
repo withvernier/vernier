@@ -56,10 +56,15 @@ struct SpotlightResults: Decodable {
 @MainActor
 protocol SpotlightSource: AnyObject {
     var projectName: String { get }
+    var appearance: NSAppearance? { get }
     func search(_ query: String, token: String) async -> SpotlightResults?
     func select(_ id: String, token: String) async -> Bool
     func cancel(_ token: String)
     func reveal()
+}
+
+extension SpotlightSource {
+    var appearance: NSAppearance? { nil }
 }
 
 /// A search belongs to one open window. Never reroute a late response to the
@@ -74,6 +79,13 @@ final class VernierSpotlightBridge: SpotlightSource {
         self.controller = controller
         self.registry = registry
         self.projectName = controller.displayName
+    }
+
+    var appearance: NSAppearance? {
+        guard let controller, registry.controller(forWindow: controller.window) === controller else {
+            return nil
+        }
+        return controller.window.appearance
     }
 
     var target: VernierProjectWindowController? {

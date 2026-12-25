@@ -5,6 +5,7 @@ import WebKit
 @MainActor
 private final class Fixture: SpotlightSource {
     let projectName = "Sample"
+    var appearance: NSAppearance?
     var queries: [String] = []
     var requested: [String] = []
     var cancelled: [String] = []
@@ -218,7 +219,7 @@ struct SpotlightTests {
         let source = Fixture()
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            ui.panel.appearance = NSAppearance(named: appearance)
+            source.appearance = NSAppearance(named: appearance)
             ui.prepare(source: source, screen: screen)
             try await waitFor { ui.rows.count == 2 }
             let root = ui.panel.contentView!
@@ -562,18 +563,17 @@ struct SpotlightTests {
         try XCTAssertNil(releasedBackdrop)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
 
-        let ui = VernierSpotlight()
-        defer { ui.dismiss() }
-        try XCTAssertNil(ui.panel.appearance)
+        let ui = VernierSpotlight(); defer { ui.dismiss() }
         let recorder = MeetingRecorderWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         VernierProjectWindowController.syncAuxiliaryPanelsAppearance(NSAppearance(named: .darkAqua), in: [ui.panel, recorder])
-        try XCTAssertNil(ui.panel.appearance)
+        try XCTAssertTrue(ui.panel.appearance?.name == .darkAqua)
         try XCTAssertTrue(recorder.appearance?.name == .darkAqua)
-        ui.panel.appearance = NSAppearance(named: .aqua)
-        ui.prepare(source: Fixture(), screen: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let source = Fixture(); source.appearance = NSAppearance(named: .aqua)
+        ui.prepare(source: source, screen: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        try XCTAssertTrue(ui.panel.appearance?.name == .aqua)
         try await waitFor { ui.rows.count == 2 }
         let lightColor = try XCTUnwrap(ui.motion.highlightColor)
-        ui.panel.appearance = NSAppearance(named: .darkAqua)
+        VernierProjectWindowController.syncAuxiliaryPanelsAppearance(NSAppearance(named: .darkAqua), in: [ui.panel, recorder])
         try XCTAssertTrue(lightColor != (try XCTUnwrap(ui.motion.highlightColor)))
 
         ui.panel.makeFirstResponder(ui.input)

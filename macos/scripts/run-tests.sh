@@ -154,6 +154,15 @@ swiftc \
   "$MACOS_DIR/Tests/SpotlightTests.swift" -o "$SPOTLIGHT_BIN"
 "$SPOTLIGHT_BIN"
 
+SPOTLIGHT_APPEARANCE_BIN="$TMP_DIR/spotlight-appearance-tests"
+swiftc \
+  -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" -framework AppKit -framework WebKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
+  "$MACOS_DIR/Tests/SpotlightAppearanceTests.swift" -o "$SPOTLIGHT_APPEARANCE_BIN"
+"$SPOTLIGHT_APPEARANCE_BIN"
+
 REMOTE_BIN="$TMP_DIR/remote-mode-tests"
 swiftc \
   -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \

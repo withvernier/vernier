@@ -145,6 +145,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     private let notice = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     private var text = SpotlightText(VernierL10n.currentLocale())
+    private let settings: VernierSettingsStore
     private var source: SpotlightSource?
     private var bounds = NSRect.zero
     private var request: Task<Void, Never>?
@@ -157,7 +158,8 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     static let barHeight: CGFloat = 88
     static let resultHeight: CGFloat = 45
 
-    override init() {
+    init(settings: VernierSettingsStore = .shared) {
+        self.settings = settings
         super.init()
         panel.delegate = self
         panel.isReleasedWhenClosed = false
@@ -168,7 +170,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.appearance = nil
+        panel.appearance = Self.resolvedAppearance(for: nil, settings: settings)
         panel.contentView = glass
         table.wantsLayer = true
         lens.image = makeMenuSymbol("magnifyingglass", pointSize: 16, weight: .regular)
@@ -252,10 +254,22 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.makeFirstResponder(input)
     }
 
+    static func resolvedAppearance(
+        for source: SpotlightSource?,
+        settings: VernierSettingsStore = .shared
+    ) -> NSAppearance? {
+        if let appearance = source?.appearance { return appearance }
+        if let dark = settings.lastThemeDark {
+            return NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
+        return nil
+    }
+
     func prepare(source: SpotlightSource?, screen: NSRect) {
         motion.interruptClose(panel)
         invalidate()
         self.source = source
+        panel.appearance = Self.resolvedAppearance(for: source, settings: settings)
         bounds = screen
         text = SpotlightText(VernierL10n.currentLocale())
         let labels = SearchInstructions(VernierL10n.currentLocale())

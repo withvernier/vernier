@@ -79,7 +79,7 @@ final class SearchBackdrop: NSVisualEffectView {
 }
 
 final class SearchFilters: NSControl {
-    private var buttons: [NSButton] = []
+    private(set) var buttons: [NSButton] = []
     var segmentCount: Int { buttons.count }
     var selectedSegment = 0 { didSet { updateSelection() } }
 
@@ -122,13 +122,26 @@ final class SearchFilters: NSControl {
     }
 
     private func updateSelection() {
-        for button in buttons {
-            let active = button.tag == selectedSegment
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                button.layer?.backgroundColor = active ? NSColor.labelColor.cgColor : nil
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let activeBackground = NSColor.labelColor.cgColor
+            let activeForeground = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .windowBackgroundColor
+            let inactiveForeground = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) ?? .secondaryLabelColor
+            for button in buttons {
+                let active = button.tag == selectedSegment
+                let font = button.font ?? .systemFont(ofSize: 12, weight: .medium)
+                button.layer?.backgroundColor = active ? activeBackground : nil
+                button.attributedTitle = NSAttributedString(
+                    string: button.title,
+                    attributes: [
+                        .font: font,
+                        .foregroundColor: active ? activeForeground : inactiveForeground,
+                        .paragraphStyle: paragraph,
+                    ]
+                )
+                button.setAccessibilityValue(active ? 1 : 0)
             }
-            button.contentTintColor = active ? .windowBackgroundColor : .secondaryLabelColor
-            button.setAccessibilityValue(active ? 1 : 0)
         }
     }
 }
