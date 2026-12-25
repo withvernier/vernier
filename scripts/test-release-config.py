@@ -407,7 +407,9 @@ printf 'fixture binary' > "$output"
             sandbox = Path(temp)
             macos = sandbox / "macos"
             (macos / "build/Vernier.app").mkdir(parents=True)
+            (macos / "scripts").mkdir(parents=True)
             shutil.copyfile(ROOT / "macos/build-dmg.sh", macos / "build-dmg.sh")
+            shutil.copyfile(ROOT / "macos/scripts/build-common.sh", macos / "scripts/build-common.sh")
             fake_bin(sandbox, "codesign", """
 printf 'codesign %s\n' "$*" >>"$TRACE"
 if [ "$1" = --display ]; then printf 'Authority=%s\n' "$DEVELOPER_ID" >&2; fi
