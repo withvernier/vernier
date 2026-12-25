@@ -128,10 +128,6 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	return f
 }
 
-func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
-	return harness.OperatorCookie(h, host)
-}
-
 func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
 	return harness.PostFeature(h, cmd)
 }
