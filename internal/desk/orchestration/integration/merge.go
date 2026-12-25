@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -50,6 +49,7 @@ type MergeRequest struct {
 }
 
 type MergeResponse struct {
+	Rev             int64  `json:"rev,omitempty"`
 	Pending         bool   `json:"pending,omitempty"`
 	Merged          bool   `json:"merged"`
 	Verified        bool   `json:"verified"`
@@ -102,42 +102,24 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 	if input.CleanupWorktree {
 		pins = merge.CaptureCleanupPins(ctx, a.Repos[a.Project].Path)
 	}
-	requests, mode, mergedSHA, err := a.mergeReviewedWithHead(ctx, input)
+	repo, requests, mode, mergedSHA, err := a.mergeReviewedWithHead(ctx, input)
 	if err != nil {
 		return MergeResponse{}, err
 	}
 	// Git and PostgreSQL cannot commit atomically. The watcher retries missing proofs.
-	verified := false
-	err = a.ObserveGit(ctx)
-	if err == nil {
-		verified, err = dbgen.New(a.DB).MergeVerifyGitProofCount(ctx, dbgen.MergeVerifyGitProofCountParams{
-			Repo:          input.Repo,
-			Branch:        input.Target,
-			ExpectedCount: int64(len(requests)),
-			RequestIds:    requests,
-		})
-	}
-	if err != nil {
-		log.Printf("Ожидается сверка Git после слияния: %T", err)
-	}
+	verified, rev := a.finalizeMergedRepo(ctx, repo, requests, "после слияния")
 	a.StopBranch(input.Source)
-	resp := MergeResponse{Merged: true, Verified: verified, Mode: mode, MergedSHA: mergedSHA}
-	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") == "1" {
-		if repo, ok := a.Repos[firstNonEmptyTrimmed(input.Repo, a.Project)]; ok {
-			remote := configuredIntegrationRemote()
-			if pushErr := runBestEffortRemoteGit(ctx, repo.Path, "push", "--", remote, input.Target); pushErr != nil {
-				log.Printf("git push %s %s после слияния не выполнен: %v", remote, input.Target, pushErr)
-				resp.CleanupWarning = fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, input.Target, pushErr)
-			}
-		}
+	resp := MergeResponse{Rev: rev, Merged: true, Verified: verified, Mode: mode, MergedSHA: mergedSHA}
+	if pushWarn := pushOnMergeIfEnabled(ctx, repo.Path, repo.Branch); pushWarn != "" {
+		resp.CleanupWarning = pushWarn
 	}
 	if input.CleanupWorktree {
-		if repo, ok := a.Repos[a.Project]; ok {
+		if cleanupRepo, ok := a.Repos[a.Project]; ok {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cleanCancel()
-			if unlock, lockErr := LockRepoMerge(cleanCtx, repo.Path); lockErr == nil {
+			if unlock, lockErr := LockRepoMerge(cleanCtx, cleanupRepo.Path); lockErr == nil {
 				var cleanWarn string
-				resp.CleanedWorktree, resp.CleanedBranch, cleanWarn = a.CleanupMergedWorktree(cleanCtx, repo.Path, input.Source, input.Target, pins.ForSource(input.Source, input.SHA, input.SyncHead))
+				resp.CleanedWorktree, resp.CleanedBranch, cleanWarn = a.CleanupMergedWorktree(cleanCtx, cleanupRepo.Path, input.Source, input.Target, pins.ForSource(input.Source, input.SHA, input.SyncHead))
 				resp.CleanupWarning = strings.Trim(strings.Join([]string{resp.CleanupWarning, cleanWarn}, "; "), "; ")
 				unlock()
 			} else {
@@ -159,38 +141,41 @@ func (a *Service) CleanupMergedWorktree(ctx context.Context, repoPath, sourceBra
 }
 
 func (a *Service) MergeReviewed(ctx context.Context, input MergeRequest) ([]int64, string, error) {
-	requests, mode, _, err := a.mergeReviewedWithHead(ctx, input)
+	_, requests, mode, _, err := a.mergeReviewedWithHead(ctx, input)
 	return requests, mode, err
 }
 
-func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest) ([]int64, string, string, error) {
+func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest) (gitcheck.Repository, []int64, string, string, error) {
 	repo, err := a.ResolveMergeTargetRepo(ctx, input.Repo, input.Target)
 	if err != nil {
-		return nil, "", "", err
+		return gitcheck.Repository{}, nil, "", "", err
 	}
 	if !input.Confirm {
-		return nil, "", "", problem("Подтвердите слияние в Почте.")
+		return gitcheck.Repository{}, nil, "", "", problem("Подтвердите слияние в Почте.")
 	}
 	prep, err := a.PrepareMerge(ctx, input, repo)
 	if err != nil {
-		return nil, "", "", err
+		return gitcheck.Repository{}, nil, "", "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	if err := validatePreparedPlanBeforeLock(ctx, input, prep); err != nil {
+		return gitcheck.Repository{}, nil, "", "", err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	unlock, err := LockRepoMerge(ctx, repo.Path)
+	unlock, err := LockRepoMerge(lockCtx, repo.Path)
 	if err != nil {
-		return nil, "", "", mapMergeTimeoutErr(ctx, err)
+		return gitcheck.Repository{}, nil, "", "", mapMergeTimeoutErr(lockCtx, err)
 	}
 	defer unlock()
 
-	receipt, err := a.applyPendingMerge(ctx, repo, input, prep)
+	receipt, err := a.applyPendingMerge(lockCtx, repo, input, prep)
 	if err != nil {
-		return nil, "", "", err
+		return gitcheck.Repository{}, nil, "", "", err
 	}
 	mode := firstNonEmptyTrimmed(receipt.Plan.MergeMode, gitcheck.MergeModeFastForward)
-	appliedSHA := a.recordReviewedMerge(ctx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
-	return receipt.requests, mode, appliedSHA, nil
+	appliedSHA := a.recordReviewedMerge(lockCtx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
+	return repo, receipt.requests, mode, appliedSHA, nil
 }
 
 type mergeReceipt struct {
@@ -230,7 +215,7 @@ func (a *Service) applyPendingMerge(ctx context.Context, repo gitcheck.Repositor
 		if err != nil {
 			return mergeReceipt{}, mapMergeTimeoutErr(ctx, err)
 		}
-		plan, suite, err = a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
+		plan, suite, err = a.revalidatePreparedPlanLocked(ctx, repo, data, snap, input, prep)
 		if err != nil {
 			return mergeReceipt{}, err
 		}
@@ -310,7 +295,7 @@ func (a *Service) PrepareMerge(ctx context.Context, input MergeRequest, repo git
 			return prep, nil
 		}
 		if p.UpdateCheckout != input.UpdateCheckout {
-			return empty, nil
+			return empty, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
 		}
 		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
 			return prep, nil
@@ -489,62 +474,6 @@ func updateDerivedTargetRef(ctx context.Context, repo gitcheck.Repository, p git
 	return nil
 }
 
-func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, mode, primaryTaskID string, requests []int64) string {
-	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-
-	mergeKind := "ff"
-	if mode == gitcheck.MergeModeThreeWay {
-		mergeKind = "three_way"
-	}
-	sourceSHA := matched.SHA
-	if matched.SyncHead != "" {
-		sourceSHA = matched.SyncHead
-	}
-	appliedSHA, headErr := repo.Head(logCtx, repo.Branch)
-	if headErr != nil || appliedSHA == "" {
-		appliedSHA = sourceSHA
-	}
-	var taskArg *string
-	if primaryTaskID != "" {
-		taskArg = &primaryTaskID
-	}
-	var reqArg *int64
-	if len(requests) > 0 {
-		id := requests[0]
-		reqArg = &id
-	}
-	if logErr := dbgen.New(a.DB).MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
-		Repo:       repo.Key,
-		Branch:     repo.Branch,
-		AppliedSha: appliedSHA,
-		SourceSha:  sourceSHA,
-		MergeKind:  mergeKind,
-		TaskID:     taskArg,
-		RequestID:  reqArg,
-	}); logErr != nil {
-		log.Printf("Не удалось записать harness_merge_log: %v", logErr)
-	}
-	return appliedSHA
-}
-
-func (a *Service) recordRevertCommit(ctx context.Context, repo gitcheck.Repository, revertSHA string) {
-	if a.DB == nil || revertSHA == "" {
-		return
-	}
-	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if logErr := dbgen.New(a.DB).MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
-		Repo:       repo.Key,
-		Branch:     repo.Branch,
-		AppliedSha: revertSHA,
-		SourceSha:  "",
-		MergeKind:  "three_way",
-	}); logErr != nil {
-		log.Printf("Не удалось записать revert в harness_merge_log: %v", logErr)
-	}
-}
-
 func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA, mergedSHA string) (string, error) {
 	repo, err := a.ResolveMergeTargetRepo(ctx, a.Project, targetBranch)
 	if err != nil {
@@ -557,7 +486,14 @@ func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA
 	if err != nil {
 		return "", mapMergeTimeoutErr(ctx, err)
 	}
-	defer unlock()
+	unlocked := false
+	release := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer release()
 	head, err := repo.Head(ctx, repo.Branch)
 	if err != nil {
 		return "", problem("Не удалось прочитать текущую вершину ветки: " + err.Error())
@@ -569,7 +505,8 @@ func (a *Service) RevertAutoMerge(ctx context.Context, targetBranch, preMergeSHA
 	if revertedSHA != "" && revertedSHA != preMergeSHA && revertedSHA != head {
 		a.recordRevertCommit(ctx, repo, revertedSHA)
 	}
-	_ = a.ObserveGit(ctx)
+	release()
+	a.observeMergedRepoDetached(ctx, repo, "после отката автослияния")
 	return revertedSHA, nil
 }
 

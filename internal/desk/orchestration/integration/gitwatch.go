@@ -125,28 +125,43 @@ func (a *Service) ObserveGit(ctx context.Context) error {
 			}
 		}
 	}
+	var errs []error
 	for _, repo := range repos {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
 		if err := a.observeGitRepo(ctx, repo); err != nil {
-			return err
+			if ctx.Err() != nil {
+				errs = append(errs, err)
+				break
+			}
+			log.Printf("Наблюдение Git для %s (%s) завершилось ошибкой: %v", repo.Key, repo.Branch, err)
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (a *Service) observeGitRepo(ctx context.Context, repo gitcheck.Repository) error {
+	_, err := a.observeGitRepoWithRev(ctx, repo)
+	return err
+}
+
+func (a *Service) observeGitRepoWithRev(ctx context.Context, repo gitcheck.Repository) (int64, error) {
 	commits, err := dbgen.New(a.DB).GitWatchListPendingCommits(ctx, dbgen.GitWatchListPendingCommitsParams{
 		Repo:   repo.Key,
 		Branch: repo.Branch,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// Run Git outside the write lock. Only positive ancestry checks are evidence.
 	var reviewed, heads []string
 	for _, sha := range commits {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 		head, err := repo.Verify(ctx, sha)
 		if err == nil {
@@ -155,7 +170,7 @@ func (a *Service) observeGitRepo(ctx context.Context, repo gitcheck.Repository) 
 		}
 	}
 	if len(reviewed) == 0 {
-		return nil
+		return 0, nil
 	}
 	var nextRev int64
 	err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
@@ -186,7 +201,7 @@ func (a *Service) observeGitRepo(ctx context.Context, repo gitcheck.Repository) 
 			a.PublishEvent(deskkit.StreamEvent{Rev: nextRev, Kind: "git"})
 		}
 	}
-	return err
+	return nextRev, err
 }
 
 func (a *Service) ObserveOutOfBandCommits(ctx context.Context) error {

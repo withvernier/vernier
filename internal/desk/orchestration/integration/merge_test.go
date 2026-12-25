@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
@@ -126,11 +128,15 @@ func (f *mergeFixture) applyMerge(t *testing.T, input map[string]any, verified b
 	t.Helper()
 	rec := f.merge(t, input)
 	var result struct {
+		Rev      int64
 		Merged   bool
 		Verified *bool
 	}
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || !result.Merged || result.Verified == nil || *result.Verified != verified {
 		t.Fatalf("expected merged with verified=%v, HTTP %d: %s", verified, rec.Code, rec.Body)
+	}
+	if result.Rev != f.Rev {
+		t.Fatalf("merge response rev = %d, want %d", result.Rev, f.Rev)
 	}
 	if f.git("rev-parse", "main") != input["sha"] || f.git("rev-parse", "feat/one") != input["sha"] {
 		t.Fatal("wrong branch tips after merge")
@@ -300,12 +306,13 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 	input["targetHead"] = mainAhead
 	mergeRec := f.merge(t, input)
 	var mergeResp struct {
+		Rev      int64  `json:"rev"`
 		Merged   bool   `json:"merged"`
 		Verified bool   `json:"verified"`
 		Mode     string `json:"mode"`
 	}
-	if mergeRec.Code != 200 || json.Unmarshal(mergeRec.Body.Bytes(), &mergeResp) != nil || !mergeResp.Merged || !mergeResp.Verified || mergeResp.Mode != "three_way" {
-		t.Fatalf("expected verified three_way merge, got HTTP %d %s", mergeRec.Code, mergeRec.Body)
+	if mergeRec.Code != 200 || json.Unmarshal(mergeRec.Body.Bytes(), &mergeResp) != nil || !mergeResp.Merged || !mergeResp.Verified || mergeResp.Mode != "three_way" || mergeResp.Rev != f.Rev {
+		t.Fatalf("expected verified three_way merge with rev=%d, got HTTP %d %s", f.Rev, mergeRec.Code, mergeRec.Body)
 	}
 
 	newMain := git("rev-parse", "main")
@@ -499,5 +506,84 @@ func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 	kB, okB := part.VerificationKey(makeHist(treeB), "repo", "S", treeB)
 	if !okA || !okB || kA == kB || !strings.Contains(kA, treeA) {
 		t.Fatalf("verificationKey did not bind TreeSHA: kA=%q (%v) kB=%q (%v)", kA, okA, kB, okB)
+	}
+}
+
+func TestMergePostFinalizeWithoutCancelAndBatchRev(t *testing.T) {
+	f := newMergeFixture(t)
+	sha := f.accept(t, "detached post-merge")
+	targetHead := f.git("rev-parse", "main")
+	beforeRev := f.Rev
+	t.Setenv("VRN_GIT_AUTO_FETCH", "1")
+	t.Setenv("VRN_GIT_REMOTE", "missing-remote")
+
+	// Hold an exclusive lock on harness_merge_log so recordReviewedMerge pauses right after Git updates main.
+	tx, err := f.app.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), `LOCK TABLE harness_merge_log IN EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	reqCtx, cancelReq := context.WithCancel(t.Context())
+	defer cancelReq()
+	type mergeOut struct {
+		resp integration.MergeResponse
+		err  error
+	}
+	done := make(chan mergeOut, 1)
+	go func() {
+		resp, mErr := f.app.mergeService().MergeFromMail(reqCtx, integration.MergeRequest{
+			Rev: beforeRev, Repo: f.app.project, Source: "feat/one", Target: "main",
+			SHA: sha, TargetHead: targetHead, Confirm: true,
+		})
+		done <- mergeOut{resp: resp, err: mErr}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for f.git("rev-parse", "main") != sha {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for main ref update")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Cancel caller context AFTER ref update and BEFORE harness_merge_log + observeGitRepo finish.
+	cancelReq()
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	out := <-done
+	f.read(t)
+	if out.err != nil || !out.resp.Merged || !out.resp.Verified || out.resp.Rev != f.Rev || out.resp.Rev <= beforeRev {
+		t.Fatalf("detached post-merge failed: resp=%+v err=%v f.Rev=%d", out.resp, out.err, f.Rev)
+	}
+	if f.Tasks[0].State != "evidence_complete" || f.Tasks[0].History[0].Proof != sha {
+		t.Fatalf("expected git_proof recorded under WithoutCancel: %+v", f.Tasks[0])
+	}
+	var logCount int
+	if err := f.app.db.QueryRow(t.Context(), `SELECT count(*) FROM harness_merge_log WHERE applied_sha = $1`, sha).Scan(&logCount); err != nil || logCount != 1 {
+		t.Fatalf("expected harness_merge_log row under WithoutCancel, count=%d err=%v", logCount, err)
+	}
+
+	// Verify MergeBatchResponse also returns the updated rev.
+	baseMain := f.git("rev-parse", "main")
+	_, _, _ = f.acceptOnWorktree(t, "batch rev", "feat/brev", "brev.txt", "ok\n", baseMain)
+	f.git("switch", "main")
+	f.git("commit", "--allow-empty", "-m", "main diverge batch rev")
+	batchHead := f.git("rev-parse", "main")
+	f.git("switch", "feat/one")
+	f.read(t)
+	batchBefore := f.Rev
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+	bResp, bErr := f.app.mergeService().MergeBatchFromMail(t.Context(), integration.MergeBatchRequest{
+		Rev: batchBefore, Repo: f.app.project, Target: "main", TargetHead: batchHead,
+		Sources: []string{"feat/brev"}, Confirm: true,
+	})
+	f.read(t)
+	if bErr != nil || !bResp.Merged || !bResp.Verified || bResp.Rev != f.Rev || bResp.Rev <= batchBefore {
+		t.Fatalf("batch merge rev mismatch: resp=%+v err=%v f.Rev=%d", bResp, bErr, f.Rev)
 	}
 }

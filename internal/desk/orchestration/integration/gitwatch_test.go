@@ -115,3 +115,58 @@ func TestWatchGit(t *testing.T) {
 func TestWatchGitSkipsDemo(t *testing.T) {
 	(&App{}).WatchGit(t.Context())
 }
+
+func TestGitWatchObserveGitContinuesAfterAuxiliaryBranchError(t *testing.T) {
+	f := newMergeFixture(t)
+	ctx := t.Context()
+
+	shaMain := f.accept(t, "main branch task")
+	mainTaskID := f.Tasks[0].ID
+
+	// Switch active branch to aux/broken so watchedRepos checks aux/broken first and main second.
+	f.git("branch", "aux/broken", "main")
+	if _, err := f.app.db.Exec(ctx,
+		`INSERT INTO desk_project (repo, base_branch, active_branch)
+		 VALUES ($1, 'main', 'aux/broken')
+		 ON CONFLICT (repo) DO UPDATE SET base_branch = 'main', active_branch = 'aux/broken'`,
+		f.app.project,
+	); err != nil {
+		t.Fatalf("set active branch: %v", err)
+	}
+	f.app.base().SetBranchMirror("main", "aux/broken")
+	f.git("switch", "-C", "feat/one", "aux/broken")
+
+	shaAux := f.accept(t, "aux branch task")
+	auxTaskID := f.Tasks[1].ID
+
+	f.git("branch", "-f", "aux/broken", shaAux)
+	f.git("branch", "-f", "main", shaMain)
+
+	if _, err := f.app.db.Exec(ctx, `ALTER TABLE git_proof ADD CONSTRAINT fail_aux_branch CHECK (branch <> 'aux/broken')`); err != nil {
+		t.Fatalf("add aux constraint: %v", err)
+	}
+
+	// First branch fails git_proof insert, yet ObserveGit must continue and record main's proof.
+	obsErr := f.app.mergeService().ObserveGit(ctx)
+	if obsErr == nil {
+		t.Fatal("expected ObserveGit to report auxiliary branch error")
+	}
+	f.read(t)
+	if f.Tasks[0].ID != mainTaskID || f.Tasks[0].State != "evidence_complete" || f.Tasks[0].History[0].Proof != shaMain {
+		t.Fatalf("main task did not receive proof after aux branch error: %+v", f.Tasks[0])
+	}
+	if f.Tasks[1].ID != auxTaskID || f.Tasks[1].State != "merge_due" {
+		t.Fatalf("aux task unexpectedly closed despite constraint: %+v", f.Tasks[1])
+	}
+
+	if _, err := f.app.db.Exec(ctx, `ALTER TABLE git_proof DROP CONSTRAINT fail_aux_branch`); err != nil {
+		t.Fatalf("drop aux constraint: %v", err)
+	}
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
+		t.Fatalf("ObserveGit after clearing aux constraint: %v", err)
+	}
+	f.read(t)
+	if f.Tasks[1].State != "evidence_complete" || f.Tasks[1].History[0].Proof != shaAux {
+		t.Fatalf("aux task did not recover proof: %+v", f.Tasks[1])
+	}
+}
