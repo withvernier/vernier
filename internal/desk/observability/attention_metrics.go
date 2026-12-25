@@ -294,6 +294,13 @@ func queryAttentionRows(ctx context.Context, db dbgen.DBTX, since *time.Time, un
 	if db == nil {
 		return nil, nil
 	}
+	hasDeskProject, err := dbgen.New(db).OpsHasDeskProjectTable(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check desk_project relation: %w", err)
+	}
+	if !hasDeskProject {
+		return nil, nil
+	}
 	rows, err := db.Query(ctx, attentionMetricsSQL, since, until)
 	if err != nil {
 		return nil, fmt.Errorf("query task attention metrics: %w", err)
@@ -441,4 +448,3 @@ func buildPrometheusAttention(rows []attentionRow, since7d, now time.Time) Prome
 	}
 	return snap
 }
-
