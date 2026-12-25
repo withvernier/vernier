@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { z } from "zod";
 import { resolveDeskUrl } from "@/api/desk/auth-session";
 import { getDeskApiError } from "@/api/desk/http-helpers";
@@ -155,7 +156,7 @@ export function TodayShiftRetrospective({ isLive, taskMutation }: { isLive: bool
   const status = getDeskApiError(query.error)?.status;
   const candidates = query.data?.entries?.flatMap(candidateFromEntry) ?? [];
 
-  let content;
+  let content: ReactNode;
   if (!isLive || !online || query.isPaused) {
     content = <p role="status">{copy.offline}</p>;
   } else if (status === 401 || status === 403) {

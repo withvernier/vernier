@@ -68,16 +68,18 @@ type ViteImportMeta = ImportMeta & {
   env?: {
     PROD?: boolean;
     DEV?: boolean;
+    MODE?: string;
   };
 };
 
-// Vite statically replaces import.meta.env.PROD / DEV so this branch is
+// Vite statically replaces import.meta.env.PROD / DEV / MODE so this branch is
 // dead-code-eliminated from browser builds while preserving synchronous
-// lookups in headless Bun tests.
+// lookups in headless Bun tests (where Bun 1.5+ sets DEV=true and MODE="test").
 const IS_BUN_SYNC_FALLBACK_ENABLED =
   typeof (globalThis as BunRuntimeGlobal).Bun !== "undefined" &&
   !((import.meta as ViteImportMeta).env as { PROD?: boolean }).PROD &&
-  !((import.meta as ViteImportMeta).env as { DEV?: boolean }).DEV;
+  (!((import.meta as ViteImportMeta).env as { DEV?: boolean }).DEV ||
+    ((import.meta as ViteImportMeta).env as { MODE?: string }).MODE === "test");
 
 const bunSyncFallbackCatalogs: Partial<Record<BundledLocale, Messages>> = {};
 

@@ -431,6 +431,25 @@ test("separates interactive Desk decisions from execution steps (start/plan/rewo
   );
 });
 
+function FooterStatsHarness({ entities }: { entities: StreamEntity[] }) {
+  const actionability = useStreamActionability({ isLive: true });
+  const controls = useDeskControls({
+    entities, actionabilityByKey: actionability.byKey,
+    sheets: [{ id: "stream:root", kind: "stream" }], overlayMode: null,
+    onFocusSheet: noop, onExposeChange: noop, onOpenEntitySheet: noop,
+    onStackDiffSheet: noop, onStackSpecSheet: noop, onCloseSheet: noop,
+    onDecide: noop, onReplyInbox: noop, onReplyTask: noop, onCloseTask: noop,
+    onBulkCloseTasks: noop, setComposerSheetId: noop, remarksByCode: {},
+    setRemarksByCode: noop, returnTargetCode: null, setReturnTargetCode: noop,
+    returnReason: "", setReturnReason: noop, closeTargetCode: null,
+    setCloseTargetCode: noop, closeReason: "", setCloseReason: noop,
+    setDiffFocusByCode: noop, unfoldSheet: noop,
+    focusedSheet: { id: "stream:root", kind: "stream" }, focusedEntity: undefined,
+    openComposerFor: noop, requestApprove: noop,
+  });
+  return <div data-stats="true">{JSON.stringify(controls.streamStats)}</div>;
+}
+
 test("synchronizes streamStats in useDeskControls with useStreamActionability", async () => {
   const entities = [
     makeEntity({ code: "VRN-601", number: 601, isPending: false, state: "needs_plan" }),
@@ -461,30 +480,11 @@ test("synchronizes streamStats in useDeskControls with useStreamActionability", 
   const root = createRoot(container);
   const client = new QueryClient();
 
-  function FooterStatsHarness() {
-    const actionability = useStreamActionability({ isLive: true });
-    const controls = useDeskControls({
-      entities, actionabilityByKey: actionability.byKey,
-      sheets: [{ id: "stream:root", kind: "stream" }], overlayMode: null,
-      onFocusSheet: noop, onExposeChange: noop, onOpenEntitySheet: noop,
-      onStackDiffSheet: noop, onStackSpecSheet: noop, onCloseSheet: noop,
-      onDecide: noop, onReplyInbox: noop, onReplyTask: noop, onCloseTask: noop,
-      onBulkCloseTasks: noop, setComposerSheetId: noop, remarksByCode: {},
-      setRemarksByCode: noop, returnTargetCode: null, setReturnTargetCode: noop,
-      returnReason: "", setReturnReason: noop, closeTargetCode: null,
-      setCloseTargetCode: noop, closeReason: "", setCloseReason: noop,
-      setDiffFocusByCode: noop, unfoldSheet: noop,
-      focusedSheet: { id: "stream:root", kind: "stream" }, focusedEntity: undefined,
-      openComposerFor: noop, requestApprove: noop,
-    });
-    return <div data-stats="true">{JSON.stringify(controls.streamStats)}</div>;
-  }
-
   try {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <FooterStatsHarness />
+          <FooterStatsHarness entities={entities} />
         </QueryClientProvider>,
       );
     });

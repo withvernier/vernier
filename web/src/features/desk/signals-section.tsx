@@ -5,22 +5,26 @@ import { listSignalRevisions, listSignals, type SignalRevision } from "@/api/des
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { formatDateTime, useLocale, useT } from "@/lib/i18n";
+import { formatDateTime, type Locale, useLocale, useT } from "@/lib/i18n";
 
-const signalsCopy = {
-  en: {
-    empty: "No external signals yet.",
-    loadError: "Could not load external signals.",
-    history: "Revision history",
-    historyEmpty: "No revisions available.",
-    historyError: "Could not load revision history.",
-    revision: "Revision",
-    replaces: "Replaces",
-    withdrawn: "Withdrawn",
-    stale: "Source changed. Review required.",
-    author: { human: "Human", external_ai: "External AI", unknown: "Unknown author" },
-    delivery: { bound_connection: "Bound connection", assistant_relay: "Relayed by assistant" },
-  },
+const enSignalsCopy = {
+  empty: "No external signals yet.",
+  loadError: "Could not load external signals.",
+  history: "Revision history",
+  historyEmpty: "No revisions available.",
+  historyError: "Could not load revision history.",
+  revision: "Revision",
+  replaces: "Replaces",
+  withdrawn: "Withdrawn",
+  stale: "Source changed. Review required.",
+  author: { human: "Human", external_ai: "External AI", unknown: "Unknown author" },
+  delivery: { bound_connection: "Bound connection", assistant_relay: "Relayed by assistant" },
+};
+
+type SignalsCopy = typeof enSignalsCopy;
+
+const signalsCopy: Partial<Record<Locale, SignalsCopy>> = {
+  en: enSignalsCopy,
   ru: {
     empty: "Внешних сигналов пока нет.",
     loadError: "Не удалось загрузить внешние сигналы.",
@@ -36,9 +40,9 @@ const signalsCopy = {
   },
 };
 
-function useSignalsCopy() {
+function useSignalsCopy(): SignalsCopy {
   const [locale] = useLocale();
-  return locale === "ru" ? signalsCopy.ru : signalsCopy.en;
+  return signalsCopy[locale] ?? enSignalsCopy;
 }
 
 function SignalLoadError({ message, retry }: { message: string; retry: () => void }) {

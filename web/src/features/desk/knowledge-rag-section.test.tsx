@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { createRoot } from "react-dom/client";
@@ -26,20 +26,23 @@ import {
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
 import { DocSheet } from "@/features/desk/sheets/doc-sheet";
 import { findKnowledgeDoc } from "@/features/desk/sliding/desk-sheets";
-import { t } from "@/lib/i18n";
+import { getLocale, setLocale, t } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 const ORIGINAL_CLIPBOARD = globalThis.navigator?.clipboard;
+let savedLocale = getLocale();
+
+beforeEach(() => {
+  savedLocale = getLocale();
+  setLocale("ru", { persist: false, notifyBridge: false });
+});
 
 afterEach(() => {
+  setLocale(savedLocale, { persist: false, notifyBridge: false });
   globalThis.fetch = ORIGINAL_FETCH;
   if (typeof navigator !== "undefined") {
-    Object.defineProperty(navigator, "clipboard", {
-      value: ORIGINAL_CLIPBOARD,
-      configurable: true,
-      writable: true,
-    });
+    Object.defineProperty(navigator, "clipboard", { value: ORIGINAL_CLIPBOARD, configurable: true, writable: true });
   }
 });
 
@@ -70,10 +73,7 @@ function mockFetch(
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+  return new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
 }
 
 const SAMPLE_SOURCES: RAGSource[] = [
