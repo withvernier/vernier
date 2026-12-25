@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
@@ -88,12 +92,183 @@ type daySummaryResponse struct {
 	StageLatencies StageLatencyBreakdown   `json:"stage_latencies"`
 }
 
+const (
+	daySummaryCacheMaxEntries  = 8
+	daySummaryCacheLoadTimeout = 30 * time.Second
+)
+
+type daySummaryCacheKey struct {
+	rev           int64
+	date          string
+	canSeePrivate bool
+	hasReports    bool
+	codes         L4Codes
+}
+
+func (k daySummaryCacheKey) flightKey() string {
+	visibility := "shared"
+	if k.canSeePrivate {
+		visibility = "private"
+	}
+	reports := "noreports"
+	if k.hasReports {
+		reports = "reports"
+	}
+	return fmt.Sprintf("%d:%s:%s:%s:%s:%s:%s",
+		k.rev, k.date, visibility, reports, k.codes.MissingCmd, k.codes.CheckFailed, k.codes.DirtyEval)
+}
+
+type cachedDaySummary struct {
+	resp     daySummaryResponse
+	lastUsed uint64
+}
+
+type daySummaryCache struct {
+	mu      sync.Mutex
+	maxRev  int64
+	clock   uint64
+	entries map[daySummaryCacheKey]*cachedDaySummary
+	group   singleflight.Group
+}
+
+var daySummaryCaches sync.Map // *pgxpool.Pool -> *daySummaryCache
+
+func daySummaryCacheForPool(pool *pgxpool.Pool) *daySummaryCache {
+	if pool == nil {
+		return nil
+	}
+	if v, ok := daySummaryCaches.Load(pool); ok {
+		return v.(*daySummaryCache)
+	}
+	c := &daySummaryCache{
+		entries: make(map[daySummaryCacheKey]*cachedDaySummary, daySummaryCacheMaxEntries),
+	}
+	actual, _ := daySummaryCaches.LoadOrStore(pool, c)
+	return actual.(*daySummaryCache)
+}
+
+func (c *daySummaryCache) get(key daySummaryCacheKey) (daySummaryResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return daySummaryResponse{}, false
+	}
+	c.clock++
+	entry.lastUsed = c.clock
+	return cloneDaySummaryResponse(entry.resp), true
+}
+
+func (c *daySummaryCache) put(key daySummaryCacheKey, val daySummaryResponse) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if key.rev > c.maxRev {
+		c.maxRev = key.rev
+		for k := range c.entries {
+			if k.rev < c.maxRev {
+				delete(c.entries, k)
+			}
+		}
+	} else if key.rev < c.maxRev {
+		return
+	}
+	c.clock++
+	stored := cachedDaySummary{
+		resp:     cloneDaySummaryResponse(val),
+		lastUsed: c.clock,
+	}
+	c.entries[key] = &stored
+	for len(c.entries) > daySummaryCacheMaxEntries {
+		var oldestKey daySummaryCacheKey
+		var oldestClock uint64
+		first := true
+		for k, v := range c.entries {
+			if first || v.lastUsed < oldestClock {
+				oldestKey = k
+				oldestClock = v.lastUsed
+				first = false
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+}
+
+func cloneDaySummaryResponse(in daySummaryResponse) daySummaryResponse {
+	out := in
+	out.Priorities = slices.Clone(in.Priorities)
+	out.ActiveRuns = slices.Clone(in.ActiveRuns)
+	out.Merges.Recent = slices.Clone(in.Merges.Recent)
+	if len(in.OutOfBand) > 0 {
+		out.OutOfBand = make([]dayOOBCommit, len(in.OutOfBand))
+		for i, item := range in.OutOfBand {
+			cp := item
+			cp.Files = slices.Clone(item.Files)
+			cp.AffectedC4 = slices.Clone(item.AffectedC4)
+			cp.AffectedSpecs = slices.Clone(item.AffectedSpecs)
+			cp.AffectedADRs = slices.Clone(item.AffectedADRs)
+			cp.ActiveTaskOverlaps = slices.Clone(item.ActiveTaskOverlaps)
+			if item.ReflexionOK != nil {
+				v := *item.ReflexionOK
+				cp.ReflexionOK = &v
+			}
+			if item.LetterID != nil {
+				v := *item.LetterID
+				cp.LetterID = &v
+			}
+			out.OutOfBand[i] = cp
+		}
+	}
+	return out
+}
+
 func (a *Metrics) DaySummary(ctx context.Context) (daySummaryResponse, error) {
 	rev, err := dbgen.New(a.DB).GetDeskRev(ctx)
 	if err != nil {
 		return daySummaryResponse{}, err
 	}
+	date := time.Now().UTC().Format("2006-01-02")
+	cache := daySummaryCacheForPool(a.DB)
+	if cache == nil || rev <= 0 {
+		return a.buildDaySummary(ctx, rev, date)
+	}
+	key := daySummaryCacheKey{
+		rev:           rev,
+		date:          date,
+		canSeePrivate: deskkit.PrincipalFromContext(ctx).CanReviewOrMerge(),
+		hasReports:    a.Reports.q != nil,
+		codes:         a.Reports.codes,
+	}
+	if hit, ok := cache.get(key); ok {
+		return hit, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return daySummaryResponse{}, err
+	}
+	ch := cache.group.DoChan(key.flightKey(), func() (any, error) {
+		if hit, ok := cache.get(key); ok {
+			return hit, nil
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daySummaryCacheLoadTimeout)
+		defer cancel()
+		built, buildErr := a.buildDaySummary(loadCtx, rev, date)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		cache.put(key, built)
+		return built, nil
+	})
+	select {
+	case <-ctx.Done():
+		return daySummaryResponse{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return daySummaryResponse{}, res.Err
+		}
+		return cloneDaySummaryResponse(res.Val.(daySummaryResponse)), nil
+	}
+}
 
+func (a *Metrics) buildDaySummary(ctx context.Context, rev int64, date string) (daySummaryResponse, error) {
 	priorities, err := a.dayPriorities(ctx)
 	if err != nil {
 		return daySummaryResponse{}, err
@@ -124,7 +299,7 @@ func (a *Metrics) DaySummary(ctx context.Context) (daySummaryResponse, error) {
 	}
 
 	return daySummaryResponse{
-		Date:           time.Now().UTC().Format("2006-01-02"),
+		Date:           date,
 		Rev:            rev,
 		Priorities:     priorities,
 		ActiveRuns:     activeRuns,

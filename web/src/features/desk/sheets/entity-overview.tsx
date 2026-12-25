@@ -1,9 +1,5 @@
-import { QueryClient, QueryClientContext } from "@tanstack/react-query";
 import { Check, ChevronRight, Terminal } from "lucide-react";
 import * as React from "react";
-import { isDeskLiveMode } from "@/api/desk/sse";
-import type { RawTask } from "@/api/desk/types";
-import { useGetState } from "@/api/generated/desk";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { TaskTimeline } from "@/features/task-timeline/task-timeline";
@@ -13,16 +9,6 @@ import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import type { EntitySheetProps } from "./use-entity-sheet";
-
-const INERT_GROUP_QUERY_CLIENT = new QueryClient({
-  defaultOptions: {
-    queries: {
-      enabled: false,
-      retry: false,
-      staleTime: Infinity,
-    },
-  },
-});
 
 const MAX_VISIBLE_GROUP_CHILDREN = 8;
 
@@ -202,101 +188,17 @@ function GroupChildrenList({
   );
 }
 
-function mapRawGroupChild(raw: RawTask): StreamEntity {
-  const code = `VRN-${raw.number}`;
-  const state = raw.state || "open";
-  return {
-    id: raw.id,
-    code,
-    number: raw.number,
-    title: raw.title || code,
-    kind: raw.kind === "group" ? "group" : "work",
-    level: "L2",
-    risk: "low",
-    riskReason: "",
-    origin: "internal",
-    isPending: false,
-    state,
-    closedStatus: raw.closed_status ?? null,
-    closedReason: raw.closed_reason ?? null,
-    verdict: raw.verdict ?? null,
-    unread: false,
-    time: "",
-    author: "",
-    summary: "",
-    branch: raw.branch || "",
-    parentTaskId: raw.parent ?? null,
-    paths: [],
-    unblocks: [],
-    openspecFiles: [],
-    parts: [],
-    runs: [],
-    inputChecks: [],
-    history: [],
-    letters: [],
-    timeline: [],
-    markdownBody: "",
-    hasConversation: false,
-    hasDiff: false,
-  };
-}
-
 function useGroupChildren(
   entity: StreamEntity,
   allEntities: StreamEntity[],
 ): StreamEntity[] {
-  const contextClient = React.useContext(QueryClientContext);
-  const directChildren = React.useMemo(
-    () => findGroupChildren(entity, allEntities),
-    [entity, allEntities],
-  );
-  const shouldHydrate =
-    entity.kind === "group" &&
-    Boolean(contextClient) &&
-    isDeskLiveMode();
-
-  const fullSummaryQuery = useGetState(
-    { mode: "summary", closed_limit: 1000, include_sources: false },
-    {
-      query: {
-        enabled: shouldHydrate,
-        retry: false,
-        staleTime: 60_000,
-      },
-    },
-    contextClient ?? INERT_GROUP_QUERY_CLIENT,
-  );
-
   return React.useMemo(() => {
     const byCode = new Map<string, StreamEntity>();
-    for (const child of directChildren) {
+    for (const child of findGroupChildren(entity, allEntities)) {
       byCode.set(child.code.toUpperCase(), child);
     }
-
-    const rawData = fullSummaryQuery.data?.data as { tasks?: RawTask[] } | undefined;
-    const rawTasks = Array.isArray(rawData?.tasks) ? rawData.tasks : [];
-    if (rawTasks.length > 0) {
-      const keys = new Set<string>();
-      const addKey = (val?: string | null) => {
-        const trimmed = val?.trim();
-        if (trimmed) keys.add(trimmed.toUpperCase());
-      };
-      addKey(entity.id);
-      addKey(entity.code);
-      addKey(entity.taskItem?.id);
-
-      for (const task of rawTasks) {
-        const parentRef = (task.parent ?? "").trim().toUpperCase();
-        if (!parentRef || !keys.has(parentRef)) continue;
-        const code = `VRN-${task.number}`;
-        if (!byCode.has(code)) {
-          byCode.set(code, mapRawGroupChild(task));
-        }
-      }
-    }
-
     return Array.from(byCode.values()).sort((a, b) => a.number - b.number);
-  }, [directChildren, fullSummaryQuery.data, entity.id, entity.code, entity.taskItem?.id]);
+  }, [entity, allEntities]);
 }
 
 function GroupSummaryCard({
