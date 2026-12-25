@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/scanner"
 	"go/token"
+	"hash"
 	"slices"
 	"strings"
 
@@ -156,29 +157,57 @@ func isCloneExcludedNodeType(nodeType string) bool {
 
 type windowPos struct{ fileIdx, start int }
 
+func hashCloneWindow(h hash.Hash, langKey []byte, lines []string, buf []byte, dst *[sha256.Size]byte) []byte {
+	h.Reset()
+	h.Write(langKey)
+	for _, line := range lines {
+		buf = append(append(buf[:0], line...), '\n')
+		h.Write(buf)
+	}
+	h.Sum(dst[:0])
+	return buf
+}
+
+func markWindowCloned(marks []bool, start, window int) {
+	for j := start; j < start+window; j++ {
+		marks[j] = true
+	}
+}
+
 func computeClones(corpus []fileCodeLines, window int) (totalLines, clonedLines int, topFile, topLang string, involvedFiles []string) {
 	if window < 1 {
 		window = DefaultCloneWindow
 	}
-	cloned := make([][]bool, len(corpus))
-	windows := make(map[[32]byte][]windowPos)
-	for i, item := range corpus {
+	totalWindows := 0
+	for _, item := range corpus {
 		n := len(item.lines)
 		totalLines += n
-		cloned[i] = make([]bool, n)
-		langKey := item.lang + "\x00" + item.scope + "\x00"
-		for start := 0; start <= n-window; start++ {
-			digest := sha256.Sum256([]byte(langKey + strings.Join(item.lines[start:start+window], "\n") + "\n"))
-			windows[digest] = append(windows[digest], windowPos{fileIdx: i, start: start})
+		if n >= window {
+			totalWindows += n - window + 1
 		}
 	}
-	for _, positions := range windows {
-		if len(positions) < 2 {
+	cloned := make([][]bool, len(corpus))
+	windows := make(map[[sha256.Size]byte]windowPos, totalWindows)
+	h := sha256.New()
+	var digest [sha256.Size]byte
+	var lineBuf []byte
+	for i, item := range corpus {
+		n := len(item.lines)
+		cloned[i] = make([]bool, n)
+		if n < window {
 			continue
 		}
-		for _, pos := range positions {
-			for j := pos.start; j < pos.start+window; j++ {
-				cloned[pos.fileIdx][j] = true
+		langKey := []byte(item.lang + "\x00" + item.scope + "\x00")
+		for start := 0; start <= n-window; start++ {
+			lineBuf = hashCloneWindow(h, langKey, item.lines[start:start+window], lineBuf, &digest)
+			if prev, seen := windows[digest]; seen {
+				if prev.fileIdx >= 0 {
+					markWindowCloned(cloned[prev.fileIdx], prev.start, window)
+					windows[digest] = windowPos{fileIdx: -1}
+				}
+				markWindowCloned(cloned[i], start, window)
+			} else {
+				windows[digest] = windowPos{fileIdx: i, start: start}
 			}
 		}
 	}

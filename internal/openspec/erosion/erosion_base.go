@@ -3,6 +3,7 @@ package erosion
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"vernier/internal/langast"
@@ -231,20 +234,62 @@ func sortErosionViolations(list []ErosionViolation) {
 	})
 }
 
+type erosionFileCacheKey struct {
+	rel   string
+	lang  string
+	scope string
+	hash  [sha256.Size]byte
+}
+
+type erosionFileCache struct {
+	mu      sync.RWMutex
+	entries map[erosionFileCacheKey]erosionFileResult
+	hits    atomic.Int64
+	misses  atomic.Int64
+}
+
+func newErosionFileCache() *erosionFileCache {
+	return &erosionFileCache{
+		entries: make(map[erosionFileCacheKey]erosionFileResult),
+	}
+}
+
+func (c *erosionFileCache) get(key erosionFileCacheKey) (erosionFileResult, bool) {
+	c.mu.RLock()
+	res, ok := c.entries[key]
+	c.mu.RUnlock()
+	if ok {
+		c.hits.Add(1)
+	} else {
+		c.misses.Add(1)
+	}
+	return res, ok
+}
+
+func (c *erosionFileCache) set(key erosionFileCacheKey, res erosionFileResult) {
+	c.mu.Lock()
+	c.entries[key] = res
+	c.mu.Unlock()
+}
+
 // CompareErosionFS compares headFS against baseFS using the erosion ratchet rule:
 // new violations and grown existing violations block (report.Violations, OK=false);
 // unchanged and reduced existing violations pass and are returned in BaselineViolations.
 // An empty comparison (zero checked source files in either baseFS or headFS) is an error.
 func CompareErosionFS(baseFS, headFS fs.FS, budget ErosionBudget) (ErosionReport, error) {
+	return compareErosionFSWithCache(baseFS, headFS, budget, newErosionFileCache())
+}
+
+func compareErosionFSWithCache(baseFS, headFS fs.FS, budget ErosionBudget, cache *erosionFileCache) (ErosionReport, error) {
 	if baseFS == nil || headFS == nil {
 		return ErosionReport{}, errors.New("erosion comparison: base and head filesystems are required")
 	}
 	budget = normalizeBudget(budget)
-	baseReport, err := CheckErosionFS(baseFS, budget)
+	baseReport, err := checkErosionFSWithCache(baseFS, budget, cache)
 	if err != nil {
 		return ErosionReport{}, fmt.Errorf("check base erosion: %w", err)
 	}
-	headReport, err := CheckErosionFS(headFS, budget)
+	headReport, err := checkErosionFSWithCache(headFS, budget, cache)
 	if err != nil {
 		return ErosionReport{}, fmt.Errorf("check head erosion: %w", err)
 	}
