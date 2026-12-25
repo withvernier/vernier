@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"vernier/internal/desk/routes"
 )
 
 const (
@@ -219,9 +217,7 @@ func nativeOAuthTestMux(store *IdentityStore) (*Credentials, http.Handler) {
 	creds.SetOAuthConfig(OAuthConfig{GitHub: &OAuthProviderConfig{ClientID: "client", ClientSecret: "secret"}})
 	mux := http.NewServeMux()
 	RegisterAuthMux(mux, creds)
-	return creds, routes.SecurityMiddleware(routes.SecurityOptions{
-		Host: "desk.example.com", Mode: "remote", PublicOrigin: testNativeProfile,
-	})(mux)
+	return creds, mux
 }
 
 func nativeLoginParams() url.Values {
