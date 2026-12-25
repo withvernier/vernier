@@ -117,6 +117,11 @@ func allowed(from, to string, test bool) bool {
 	if to == "core/action" {
 		return from == "core/revision" || from == "core/planning" || from == "core/review"
 	}
+	// Pure read-only state projections remain a leaf package (importing only foundation);
+	// explicit Desk readers may consume projection without inverting C4 boundaries.
+	if to == "projection" {
+		return from == "integrations" || from == "observability"
+	}
 	if from == "core/action" || from == "core/planning" || from == "core/review" {
 		return to == "deskkit"
 	}
@@ -231,6 +236,17 @@ func TestImportRules(t *testing.T) {
 		{"core/planning", "core/revision", false, false},
 		{"core/revision", "core/planning", false, false},
 		{"coord", "core/action", false, false},
+		{"integrations", "projection", false, true},
+		{"observability", "projection", false, true},
+		{"orchestration/reports", "projection", false, true},
+		{"transaction", "projection", false, true},
+		{"projection", "dbgen", false, true},
+		{"projection", "riskpath", false, true},
+		{"projection", "transaction", false, false},
+		{"projection", "integrations", false, false},
+		{"coord", "projection", false, false},
+		{"pgops", "projection", false, false},
+		{"core/action", "projection", false, false},
 	} {
 		if got := allowed(owner(tc.from), owner(tc.to), tc.test); got != tc.want {
 			t.Errorf("%q -> %q (test=%v): allowed=%v, want %v", tc.from, tc.to, tc.test, got, tc.want)
@@ -264,6 +280,10 @@ func TestHumaImportBoundaryRules(t *testing.T) {
 		{"workspace/workspace.go", false},
 		{"orchestration/coordination/autonomy.go", false},
 		{"orchestration/coordination/api_coordinator.go", true},
+		{"orchestration/coordination/live_diff.go", false},
+		{"orchestration/coordination/api_live_diff.go", true},
+		{"orchestration/reports/trace_import.go", false},
+		{"orchestration/reports/api_trace_import.go", true},
 	} {
 		if got := humaAllowedFile(tc.file); got != tc.want {
 			t.Errorf("humaAllowedFile(%q) = %v, want %v", tc.file, got, tc.want)
@@ -279,10 +299,10 @@ var applicationImports = map[string]map[string]bool{
 	"orchestration/intake":       {"knowledge": true, "mail": true, "transaction": true},
 	"orchestration/integration":  {"artifacts": true, "completion": true, "core/action": true, "knowledge": true, "merge": true, "project": true, "reviewpolicy": true, "runtime": true},
 	"orchestration/mail":         {"core/action": true, "project": true, "reviewpolicy": true, "transaction": true},
-	"orchestration/reports":      {"coord": true, "observability": true, "transaction": true},
+	"orchestration/reports":      {"coord": true, "observability": true, "projection": true, "transaction": true},
 	"orchestration/runners":      {"core/action": true, "core/planning": true, "runtime": true},
 	"orchestration/search":       {"knowledge": true, "observability": true},
-	"transaction":                {"artifacts": true, "coord": true, "core/action": true, "core/planning": true, "core/review": true, "knowledge": true, "mail": true, "merge": true, "reviewpolicy": true, "runtime": true},
+	"transaction":                {"artifacts": true, "coord": true, "core/action": true, "core/planning": true, "core/review": true, "knowledge": true, "mail": true, "merge": true, "projection": true, "reviewpolicy": true, "runtime": true},
 }
 
 // Explicit domain/infrastructure dependencies allowed for the test-only harness.
