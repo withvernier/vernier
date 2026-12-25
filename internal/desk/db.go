@@ -39,6 +39,7 @@ type App struct {
 	closeOnce        sync.Once
 	coordOnce        sync.Once
 	coordService     *coordination.Services
+	riverState       atomic.Pointer[riverRuntimeState]
 	facts            atomic.Pointer[delivery.CompletionFactsStore]
 	listenPort       branches.RuntimePort
 	prProvider       atomic.Pointer[integrations.ProviderConfig]
