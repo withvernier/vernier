@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPrincipalContextAndActor(t *testing.T) {
@@ -96,6 +97,69 @@ func TestMapAPIErrorLogsInternalCauseDetail(t *testing.T) {
 	}
 	if !strings.Contains(logged, "wrapped root cause") {
 		t.Fatalf("500 log missing wrapped cause: %q", logged)
+	}
+}
+
+func TestMapAPIErrorTimeouts(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	origFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(origOut)
+		log.SetFlags(origFlags)
+	}()
+
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantDetail string
+		wantLog    string
+	}{
+		{
+			name: "pg_statement_timeout_57014",
+			err: fmt.Errorf("load state: %w", &pgconn.PgError{
+				Code:    "57014",
+				Message: "canceling statement due to statement timeout",
+			}),
+			wantStatus: http.StatusServiceUnavailable,
+			wantDetail: DBTimeoutAPIErrorMessage,
+			wantLog:    "canceling statement due to statement timeout",
+		},
+		{
+			name:       "context_deadline_exceeded",
+			err:        fmt.Errorf("acquire pool conn: %w", context.DeadlineExceeded),
+			wantStatus: http.StatusGatewayTimeout,
+			wantDetail: GatewayTimeoutAPIErrorMessage,
+			wantLog:    context.DeadlineExceeded.Error(),
+		},
+		{
+			name: "other_pg_error_stays_500",
+			err: fmt.Errorf("insert row: %w", &pgconn.PgError{
+				Code:    "23505",
+				Message: "duplicate key value violates unique constraint",
+			}),
+			wantStatus: http.StatusInternalServerError,
+			wantDetail: InternalAPIErrorMessage,
+			wantLog:    "duplicate key value violates unique constraint",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf.Reset()
+			err := MapAPIError(tc.err)
+			var got huma.StatusError
+			if !errors.As(err, &got) || got.GetStatus() != tc.wantStatus || got.Error() != tc.wantDetail {
+				t.Fatalf("MapAPIError(%v): got %v, want %d %q", tc.err, err, tc.wantStatus, tc.wantDetail)
+			}
+			if strings.Contains(got.Error(), tc.wantLog) {
+				t.Fatalf("HTTP detail leaked internal cause: %q", got.Error())
+			}
+			if !strings.Contains(buf.String(), tc.wantLog) {
+				t.Fatalf("log missing root cause %q: %q", tc.wantLog, buf.String())
+			}
+		})
 	}
 }
 
