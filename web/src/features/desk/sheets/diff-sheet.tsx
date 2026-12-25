@@ -14,6 +14,7 @@ import type { KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types";
 import { resolveEntityPlannedPaths } from "@/features/stream/stream-diff-data";
 import {
   collectEntityDiffTargets,
+  computeStaleFileSet,
   type DiffFocusTarget,
   type EntityDiffTarget,
   matchFocusTarget,
@@ -30,11 +31,10 @@ import {
   useDiffBracketFileNav,
   useDiffSheetQuickFilter,
 } from "./diff-filter-bar";
+import { type DiffFlowLabels, getDiffFlowLabels } from "./diff-flow-labels";
 import {
   analyzeIntentDrift,
-  type DiffFlowLabels,
   type DiffOrderMode,
-  getDiffFlowLabels,
   normalizeDiffPath,
   orderDiffFiles,
 } from "./diff-flow-order";
@@ -204,6 +204,7 @@ function useDiffSheetData(
     () => diffFiles.reduce((sum, f) => sum + f.deletions, 0),
     [diffFiles],
   );
+  const staleFileSet = React.useMemo(() => computeStaleFileSet(activeTarget), [activeTarget]);
 
   return {
     preloadedData,
@@ -213,6 +214,7 @@ function useDiffSheetData(
     serverOutside,
     totalAdd,
     totalDel,
+    staleFileSet,
   };
 }
 
@@ -254,22 +256,16 @@ function useDiffSheetFlowState(
 }
 
 export function DiffSheetHeader({
-  entity,
-  diffFilesCount,
-  totalAdd,
-  totalDel,
-  codeRemarksCount,
-  orderMode,
-  onOrderModeChange,
-  labels,
-  onFoldSheet,
-  onCloseSheet,
+  entity, diffFilesCount, totalAdd, totalDel, codeRemarksCount, staleFilesCount = 0, isDecisionDelta = false,
+  orderMode, onOrderModeChange, labels, onFoldSheet, onCloseSheet,
 }: {
   entity: StreamEntity;
   diffFilesCount: number;
   totalAdd: number;
   totalDel: number;
   codeRemarksCount: number;
+  staleFilesCount?: number;
+  isDecisionDelta?: boolean;
   orderMode: DiffOrderMode;
   onOrderModeChange: (mode: DiffOrderMode) => void;
   labels: DiffFlowLabels;
@@ -300,6 +296,16 @@ export function DiffSheetHeader({
         <div className="hidden md:inline-flex shrink-0">
           <RiskEvidenceChip entity={entity} />
         </div>
+        {isDecisionDelta && (
+          <Badge variant="info" mono data-diff-decision-delta="true">
+            {labels.decisionDeltaBadge}
+          </Badge>
+        )}
+        {staleFilesCount > 0 && (
+          <Badge variant="info" mono data-diff-stale-badge="true" title={labels.staleFileTitle}>
+            {staleFilesCount} {labels.staleBadge}
+          </Badge>
+        )}
         {codeRemarksCount > 0 && (
           <Badge variant="info" mono>
             {t("sheet.diffCommentsCount", { count: codeRemarksCount })}
@@ -346,7 +352,7 @@ export function DiffSheetHeader({
 }
 
 function DiffSheetReviewBanners({
-  flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, activeFocus, onSelectFile, locale,
+  flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, activeFocus, onSelectFile, locale,
 }: {
   flow: ReturnType<typeof useDiffSheetFlowState>;
   plannedPaths: readonly string[];
@@ -354,6 +360,7 @@ function DiffSheetReviewBanners({
   mutationSummary: DiffMutationSummary | null;
   factSheet: CommitFactSheet | null;
   quickFilter: ReturnType<typeof useDiffSheetQuickFilter<MockDiffFile>>;
+  staleFileSet: ReadonlySet<string>;
   activeFocus?: DiffFocusTarget;
   onSelectFile: (filePath: string, lineNum?: number) => void;
   locale: ReturnType<typeof useLocale>[0];
@@ -390,6 +397,7 @@ function DiffSheetReviewBanners({
         hideGenerated={flow.hideGenerated}
         outOfPlanSet={flow.outOfPlanSet}
         highRiskSet={flow.highRiskSet}
+        staleFileSet={staleFileSet}
         activeFilePath={activeFocus?.filePath}
         defaultExpanded={false}
         onSelectFile={onSelectFile}
@@ -481,7 +489,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
   const nav = useDiffSheetTargetAndFocus(entity, focusTarget);
   const {
-    preloadedData, diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel,
+    preloadedData, diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel, staleFileSet,
   } = useDiffSheetData(entity, nav.activeTarget, isLive, docs, plannedPathsProp);
   const flow = useDiffSheetFlowState(
     diffFiles, plannedPaths, serverOutside, defaultOrderMode, defaultHideGenerated,
@@ -536,6 +544,8 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
         totalAdd={totalAdd}
         totalDel={totalDel}
         codeRemarksCount={codeRemarksCount}
+        staleFilesCount={staleFileSet.size}
+        isDecisionDelta={nav.activeTarget?.kind === "decision_delta"}
         orderMode={flow.orderMode}
         onOrderModeChange={flow.setOrderMode}
         labels={labels}
@@ -551,6 +561,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
           mutationSummary={mutationSummary}
           factSheet={activeFactSheet}
           quickFilter={quickFilter}
+          staleFileSet={staleFileSet}
           activeFocus={nav.effectiveFocusTarget}
           onSelectFile={nav.handleSelectFile}
           locale={locale}
