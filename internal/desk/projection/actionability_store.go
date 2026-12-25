@@ -2,7 +2,6 @@ package projection
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -173,21 +172,25 @@ func loadOpenQuestionTasks(ctx context.Context, db ActionabilityQuerier, factsLi
 	if len(openRows) == 0 {
 		return nil, nil
 	}
-	openTasks := make(map[string]bool)
+	letterIDs := make([]int64, 0, len(openRows))
+	seenLetters := make(map[int64]bool, len(openRows))
 	for _, row := range openRows {
-		if !numbers[row.Number] {
+		if !numbers[row.Number] || seenLetters[row.LetterID] {
 			continue
 		}
-		qCtx, err := q.AutonomyGetQuestionContext(ctx, row.LetterID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("load question context %d: %w", row.LetterID, err)
-		}
-		if qCtx.Answer == "" && qCtx.PlanRev == qCtx.CurrentPlanRev {
-			openTasks[qCtx.TaskID] = true
-		}
+		seenLetters[row.LetterID] = true
+		letterIDs = append(letterIDs, row.LetterID)
+	}
+	if len(letterIDs) == 0 {
+		return nil, nil
+	}
+	taskIDs, err := q.ListOpenQuestionTaskIDsByLetterIDs(ctx, letterIDs)
+	if err != nil {
+		return nil, fmt.Errorf("list open question tasks: %w", err)
+	}
+	openTasks := make(map[string]bool, len(taskIDs))
+	for _, taskID := range taskIDs {
+		openTasks[taskID] = true
 	}
 	return openTasks, nil
 }

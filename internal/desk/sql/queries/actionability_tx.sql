@@ -226,3 +226,16 @@ SELECT DISTINCT task_id::text AS task_id
 FROM inbox
 WHERE id = ANY(sqlc.arg(request_ids)::bigint[])
 ORDER BY 1;
+
+-- name: ListOpenQuestionTaskIDsByLetterIDs :many
+SELECT DISTINCT mt.task_id::text AS task_id
+FROM question q
+JOIN letter l ON l.id = q.letter_id
+JOIN message m ON m.id = q.letter_id
+JOIN message_task mt ON mt.message_id = q.letter_id
+JOIN item i ON i.task_id = mt.task_id
+LEFT JOIN current_plan cp ON cp.task_id = mt.task_id
+WHERE q.letter_id = ANY(sqlc.arg(letter_ids)::bigint[])
+  AND COALESCE(q.answer, '')::text = ''
+  AND q.plan_rev = COALESCE(cp.plan_rev, 0)::integer
+ORDER BY 1;
