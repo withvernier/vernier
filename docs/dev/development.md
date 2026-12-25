@@ -44,7 +44,7 @@ pg_config --version   # PostgreSQL 17.x
 | `make web-build` | Устанавливает зависимости основного Sliding Desk UI (`web/`, `bun install --frozen-lockfile`) и собирает Vite 6 бандл прямо в `internal/desk/ui/`. |
 | `make dogfood` | Собирает бинарники, устанавливает `vrn` и навыки, запускает `vrn init --git-hooks`, `vrn doctor` и синхронизирует `Vernier.app` (macOS). |
 | `make macos-install` / `macos-sync` / `macos-dmg` | Сборка, быстрое in-place обновление (`~5 с`) и упаковка `.dmg` приложения `Vernier.app` (macOS). |
-| `make lint` | Проверяет форматирование и статические правила фронтенда (`biome check`) и кодовой базы. |
+| `make lint` / `lint-diff` / `lint-critical` | Запускает `golangci-lint run ./...` по Go-кодовой базе (`lint-diff` проверяет только изменения от `LINT_BASE=main`, `lint-critical` включает `bodyclose,errcheck,ineffassign`). Для фронтенда отдельно используется `cd web && bun run lint:check` (`biome check`). |
 | `make test-go` | Выполняет `go vet ./...` и `go test -race -timeout 25m ./...`. |
 | `make test-pages` | Выполняет `go vet -tags pagesgen ./scripts/...` и `go test -race -tags pagesgen ./scripts/...`. |
 | `make test-web` | При необходимости устанавливает зависимости и запускает `tsc --noEmit`, `bun test` (включая `i18n-parity.test.ts` и `sheet-scroll-preservation.test.tsx`) и `bun run build` в каталоге `web/`. |
@@ -54,12 +54,12 @@ pg_config --version   # PostgreSQL 17.x
 | `make test-t2` | Все пакеты Go, включая тесты с Git и PostgreSQL. |
 | `make test-t3` | Полный `make test` с vet, детектором гонок, Pages и веб-проверками. |
 | `make health BASE=main` | Строгая сверка архитектуры, сравнение эрозии с указанным коммитом и тесты T1. |
-| `make spec-validate` | Проверяет `openspec/`, ADR-медиацию (`24/24` компонентов) и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
-| `make arch-check` | Проверяет манифест C4 и правила зависимостей через `go run ./cmd/vrn agent arch check`. |
+| `make spec-validate` | Проверяет `openspec/`, ADR-медиацию (`23/23` компонентов) и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
+| `make arch-check` | Выполняет строгий `vrn agent arch check -reflexion -strict` и проверку бюджета эрозии `vrn agent arch check -erosion`. |
 | `make pages` | Генерирует контент VitePress (`scripts/gen_pages.go -format vitepress`), собирает сайт (`docs-site/.vitepress/dist`) и создаёт `.nojekyll`. |
 | `make pdfs` / `make test-pdfs` | Сборка печатных PDF-руководств (`output/pdf/`) и проверка свежести `docs/diagrams/atlas.html` (`python3 docs/print/check_guides.py`). |
 | `make release` | Кросс-компиляция релизных бинарников в `dist/$(VERSION)/` с `checksums.txt` и установочными скриптами. |
-| `make clean` | Удаляет временные каталоги сборки (`bin`, `dist`, `_site`, `docs-site/content`, `docs-site/.vitepress/{cache,dist,generated-sidebar.json}`). |
+| `make clean` | Удаляет временные артефакты и каталоги сборки (`bin`, `dist`, `macos/build`, `internal/desk/ui/dist`, `docs-site/content`, `docs-site/.vitepress/{cache,dist,generated-sidebar.json}`). |
 
 Без аргументов `make` запускает сборку. Для отдельного запуска уровней проверки подходит и `make -f mk/test.mk test-t1`. Состав пакетов задан в `mk/test.mk`. Для полного прогона Go в T2 и T3 лимит на пакет составляет 25 минут.
 
@@ -91,9 +91,12 @@ go run ./cmd/vrn-desk -port 8792
 ```
 
 Полезные флаги `vrn-desk`:
+- `--mode=local|remote` (или `VRN_MODE`) — локальный loopback-режим по умолчанию либо fail-closed удалённый сервер ([ADR-0050](../adr/ADR-0050-remote-server-mode-authn-rbac-and-multi-user.md));
+- `-listen <addr>` и `-public-host <host>` — сетевой интерфейс и ожидаемый заголовок `Host` (в `--mode=remote` или Docker);
+- `-database-url <dsn>` (или `VRN_DATABASE_URL` / `DATABASE_URL`) — внешний PostgreSQL 17+ с TLS ([ADR-0051](../adr/ADR-0051-external-postgresql-and-headless-server-deployment.md));
 - `-branch <name>` — целевая ветка вместо `main`;
 - `-data <dir>` — отдельный каталог данных для второго репозитория;
-- `-port <N>` — локальный порт на `127.0.0.1`.
+- `-port <N>` — порт HTTP-сервера (по умолчанию `8791`).
 
 Настройка локальной политики команд проверки для 3-way слияния (`~/.vernier/merge-checks/<project>.json`) описана в [`merge-checks.md`](merge-checks.md).
 
@@ -168,7 +171,7 @@ cd docs-site && bun run dev
 # Пример: раздать собранный VitePress dist под base-префиксом /vernier/
 python3 -c '
 import http.server, os, shutil, tempfile
-root = tempfile.mkdtemp(prefix="ctx-pages-")
+root = tempfile.mkdtemp(prefix="vrn-pages-")
 os.symlink(os.path.abspath("docs-site/.vitepress/dist"), os.path.join(root, "vernier"))
 os.chdir(root)
 http.server.ThreadingHTTPServer(("127.0.0.1", 18803), http.server.SimpleHTTPRequestHandler).serve_forever()
@@ -217,7 +220,12 @@ vrn agent test-guard -base main -worktree
 
 # Изолированный read-only прогон проверок по точному tree_sha
 vrn agent evaluate -ref HEAD -cmd "go test -race ./internal/..."
+
+# Офлайн-анализ повторяющихся циклов вызовов и отказов (подробнее: docs/dev/loop-miner.md)
+go run ./scripts/loopmine provider_jsonl=run-a.jsonl episode_trace=run-b.json
 ```
+
+Подробнее об офлайн-анализе логов провайдеров и `EpisodeTrace` см. в [`loop-miner.md`](loop-miner.md).
 
 В `checks.garden.recommendations` каждая запись содержит состояние (`status`), относительный путь к источнику (`source`), основание (`reason`) и следующий шаг (`next_step`).
 

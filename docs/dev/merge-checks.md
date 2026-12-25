@@ -1,6 +1,6 @@
 # Проверки слияния в локальном проекте
 
-Для трёхстороннего слияния с изменением кода задайте разрешённые команды проверки итогового дерева. Решение A4 остаётся у оператора (или проходит через окно вето при `control_level = a4`, [ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md)). Fast-forward сохраняет отдельные проверки Git.
+Для трёхстороннего слияния с изменением кода задайте разрешённые команды проверки итогового дерева. Решение A4 остаётся у оператора (или проходит через окно вето с обратимым откатом при `auto_stage = merge` / `control_level = a4`, [ADR-0046](../adr/ADR-0046-orthogonal-autonomy-axes.md)). Fast-forward сохраняет отдельные проверки Git.
 
 ## Валидация ревизии и живых Git-пинов (`internal/desk/orchestration/integration/merge_rev_check.go`)
 
@@ -84,9 +84,9 @@
 - **Fail-closed поведение:** если `mergiraf` отсутствует, не поддерживает расширение конфликтного файла, не может разрешить конфликт, превышает таймаут или возвращает невалидный вывод (`validateStructuralOutput`), слияние безопасно откатывается к стандартному конфликту `git merge-tree` без порчи дерева и без обхода проверок A4.
 - **Атомарные метрики (`StructuralMergeMetrics`):** пакет ведёт потокобезопасные атомарные счётчики `attempts`, `resolved`, `fallbacks` и `errors` (`DefaultStructuralMergeMetrics().Snapshot()`).
 
-## Спекулятивная бисекция батча (`BisectBatch`) и BLRD (`POST /api/git/merge-batch/plan`, `ADR-0038`, `ADR-0043`)
+## Спекулятивная бисекция батча (`BisectBatch`) и BLRD (`POST /api/git/merge-batch/plan`, `ADR-0038`)
 
 Для устойчивого пакетного слияния нескольких веток в `internal/desk/merge/bisect.go` реализованы два взаимодополняющих механизма:
 
-- **BLRD (`Batch-Level Risk Diagnostics` и `POST /api/git/merge-batch/plan`):** операторский read-only эндпоинт оценивает профиль риска пачки (`EvaluateBatchRisk` -> `BatchRiskProfile`: `totalFiles`, `distinctPackages`, `highRiskFiles`, `overlapFiles`, `riskScore`, `riskLevel` `low|elevated|high` с учётом зон высокого риска `openspec/`, `docs/adr/`, `sql/migrations/`, `security/`, `eval/`, `transaction/`, `testguard/`) и детерминированно делит пачку на безопасные подпачки (`PartitionSafeBatches`) с сохранением порядка и ограничением по `MaxBatchRisk` (`0.60`), `MaxBatchFiles` (`30`) и `MaxBatchSize` (`6`). Превью отображается в диалоге `BatchMergeDialog` до запуска A4 ([ADR-0038](../adr/ADR-0038-speculative-batch-bisection-and-blrd.md), [ADR-0043](../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)).
+- **BLRD (`Batch-Level Risk Diagnostics` и `POST /api/git/merge-batch/plan`):** операторский read-only эндпоинт оценивает профиль риска пачки (`EvaluateBatchRisk` -> `BatchRiskProfile`: `totalFiles`, `distinctPackages`, `highRiskFiles`, `overlapFiles`, `riskScore`, `riskLevel` `low|elevated|high` с учётом зон высокого риска `openspec/`, `docs/adr/`, `sql/migrations/`, `security/`, `eval/`, `transaction/`, `testguard/`) и детерминированно делит пачку на безопасные подпачки (`PartitionSafeBatches`) с сохранением порядка и ограничением по `MaxBatchRisk` (`0.60`), `MaxBatchFiles` (`30`) и `MaxBatchSize` (`6`). Превью отображается в диалоге `BatchMergeDialog` до запуска A4 ([ADR-0038](../adr/ADR-0038-speculative-batch-bisection-and-blrd.md)).
 - **`BisectBatch` (`O(log N)` изоляция виновника):** при отказе объединённого батча детерминированная бинарная бисекция изолирует отдельные ломающие кандидаты (`Culprits`) за `O(log N)` проб (`probe`). Соблюдается строгий инвариант: **для непустого `Passed` гарантируется `probe(ctx, Passed) == true`**. Если по отдельности здоровые подпачки падают при объединении, они классифицируются как `InteractionConflict: true` и выносятся в `Sequential` для последовательного слияния.
