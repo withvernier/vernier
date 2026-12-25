@@ -7,13 +7,17 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 func TestCtxOpenAndDelegatedDeskBackup(t *testing.T) {
@@ -403,5 +407,112 @@ func TestDeskStartupExitDuringMigration(t *testing.T) {
 	}
 	if _, err := waitDeskReadyWithProgress(t.Context(), 8799, exitCh, dir, time.Second); !errors.Is(err, crash) {
 		t.Fatalf("failed migration: %v", err)
+	}
+}
+
+func TestDeskLaunchCompatibilityAndNoLiveDeskDiagnostics(t *testing.T) {
+	home := t.TempDir()
+	portsDir := filepath.Join(home, ".vernier", "runtime", "ports")
+	if err := os.MkdirAll(portsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("VRN_CONFIG_DIR", filepath.Join(home, "cfg"))
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", portsDir)
+	for _, k := range []string{"VRN_PORT", "VRN_SERVER_URL", "VRN_PROJECT", "VRN_REPO", "VRN_PROFILE"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "--template=", "-b", "main"}, {"commit", "--allow-empty", "-m", "init"}} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo, "-c", "user.name=Test", "-c", "user.email=t@e.invalid"}, args...)...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, b)
+		}
+	}
+	t.Chdir(repo)
+	root, ok := deskclient.CanonicalGitRepoRoot(repo)
+	if !ok {
+		t.Fatal("expected canonical repo root")
+	}
+
+	fakeBin := filepath.Join(t.TempDir(), "fake-vrn-desk")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\necho \"ARGV:$*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origResolve := resolveDeskBinaryFn
+	resolveDeskBinaryFn = func() (string, error) { return fakeBin, nil }
+	t.Cleanup(func() { resolveDeskBinaryFn = origResolve })
+
+	// 1. vrn desk start / serve without -port retain default 8791 when no live Desk exists.
+	var out, errOut bytes.Buffer
+	if err := runWithProgram(t.Context(), "vrn", []string{"desk", "start", "-project"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn desk start without live desk: %v", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "ARGV:-port 8791 -project" {
+		t.Fatalf("desk start args = %q, want default 8791", got)
+	}
+	out.Reset()
+	if err := runWithProgram(t.Context(), "vrn", []string{"desk", "serve"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn desk serve without live desk: %v", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "ARGV:-port 8791" {
+		t.Fatalf("desk serve args = %q, want default 8791", got)
+	}
+
+	// 2. vrn desk status / stop, vrn status, and vrn agent brief report ErrNoLiveDesk (no 8791 fallback).
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"desk status", []string{"desk", "status"}},
+		{"desk stop", []string{"desk", "stop"}},
+		{"status", []string{"status"}},
+		{"agent brief", []string{"agent", "brief"}},
+	} {
+		out.Reset()
+		err := runWithProgram(t.Context(), "vrn", tc.args, strings.NewReader(""), &out, &errOut)
+		if !errors.Is(err, deskclient.ErrNoLiveDesk) {
+			t.Fatalf("vrn %s err = %v, want ErrNoLiveDesk", tc.name, err)
+		}
+		if !strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "8791") || strings.Contains(out.String(), "8791") {
+			t.Fatalf("vrn %s leaked 8791 or missed repo diagnostic: err=%v out=%s", tc.name, err, out.String())
+		}
+	}
+
+	// 3. vrn doctor still runs without live Desk and reports diagnostic error in desk check.
+	out.Reset()
+	if err := runWithProgram(t.Context(), "vrn", []string{"doctor"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn doctor without live desk: %v", err)
+	}
+	if !strings.Contains(out.String(), deskclient.ErrNoLiveDesk.Error()) || strings.Contains(out.String(), "127.0.0.1:8791") {
+		t.Fatalf("unexpected vrn doctor output: %s", out.String())
+	}
+
+	// 4. Live dynamic port registered in runtime/ports is picked up by vrn desk status automatically.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/revision" {
+			_, _ = w.Write([]byte("77"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	dynPort, err := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := deskclient.RepoRootHash(root)
+	raw, _ := json.Marshal(deskclient.RuntimePortRecord{Repo: root, RepoHash: hash, Port: dynPort, PID: os.Getpid()})
+	if err := os.WriteFile(filepath.Join(portsDir, hash[:16]+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runWithProgram(t.Context(), "vrn", []string{"desk", "status"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("vrn desk status via dynamic port %d: %v (out=%s)", dynPort, err, out.String())
+	}
+	if !strings.Contains(out.String(), `"running":true`) || !strings.Contains(out.String(), srv.URL) {
+		t.Fatalf("unexpected dynamic desk status output: %s", out.String())
 	}
 }

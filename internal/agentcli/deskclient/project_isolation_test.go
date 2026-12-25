@@ -153,9 +153,9 @@ func TestProjectIsolationResolveAutoClientPortPriority(t *testing.T) {
 	t.Setenv("VRN_RUNTIME_PORTS_DIR", portsDir)
 	t.Setenv("VRN_PORT", "")
 
-	// 5. Fallback 8791 when nothing is configured.
-	if got := ResolveAutoClientPort(wtDir, 8791, false); got != 8791 {
-		t.Fatalf("fallback port = %d, want 8791", got)
+	// 5. No silent fallback to 8791 when nothing is configured.
+	if got := ResolveAutoClientPort(wtDir, 8791, false); got != 0 {
+		t.Fatalf("unresolved port = %d, want 0", got)
 	}
 
 	// A live registration overrides the default, even from a linked worktree.
@@ -503,5 +503,58 @@ func TestOperatorRebindKeepsSelectedProject(t *testing.T) {
 	publishRecord(t, dir, b)
 	if _, err := deskclient.ResolveClient(deskclient.TargetOptions{Port: a.Port, PortExplicit: true, Actor: "operator"}); err == nil {
 		t.Fatal("ambiguous data_dir for pinned port")
+	}
+}
+
+func TestResolveTargetAndClientNoSilent8791Fallback(t *testing.T) {
+	dir := isolatedRegistry(t)
+	repo := initIsolationGitRepo(t)
+	root, ok := CanonicalGitRepoRoot(repo)
+	if !ok {
+		t.Fatal("expected canonical git root")
+	}
+	t.Chdir(repo)
+
+	// 1. Missing runtime port record returns ErrNoLiveDesk with repo & ports dir diagnostics.
+	if _, err := deskclient.ResolveTarget(deskclient.TargetOptions{CWD: repo}); !errors.Is(err, deskclient.ErrNoLiveDesk) ||
+		!strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), ":8791") {
+		t.Fatalf("ResolveTarget(missing) = %v, want ErrNoLiveDesk with repo and ports dir", err)
+	}
+	if _, err := deskclient.ResolveClient(deskclient.TargetOptions{CWD: repo}); !errors.Is(err, deskclient.ErrNoLiveDesk) {
+		t.Fatalf("ResolveClient(missing) = %v, want ErrNoLiveDesk", err)
+	}
+	c := deskclient.LocalWithActor(deskclient.DefaultPort, "agent")
+	defer c.Close()
+	if !errors.Is(c.ConfigErr, deskclient.ErrNoLiveDesk) || c.IsRemote() || c.EffectiveBaseURL() != "" {
+		t.Fatalf("LocalWithActor(missing) = {ConfigErr:%v Remote:%v BaseURL:%q}", c.ConfigErr, c.IsRemote(), c.EffectiveBaseURL())
+	}
+	if _, err := c.DoDesk(t.Context(), http.MethodGet, "/api/state", nil, ""); !errors.Is(err, deskclient.ErrNoLiveDesk) {
+		t.Fatalf("DoDesk(missing) = %v, want ErrNoLiveDesk", err)
+	}
+
+	// 2. Non-git directory and stale PID also fail honestly without 8791 fallback.
+	nonGit := t.TempDir()
+	if _, err := deskclient.ResolveTarget(deskclient.TargetOptions{CWD: nonGit}); !errors.Is(err, deskclient.ErrNoLiveDesk) || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("ResolveTarget(non-git) = %v, want ErrNoLiveDesk", err)
+	}
+	writeTestRuntimePortFile(t, dir, root, 8793, deadProcessPID(t))
+	if _, err := deskclient.ResolveTarget(deskclient.TargetOptions{CWD: repo}); !errors.Is(err, deskclient.ErrNoLiveDesk) {
+		t.Fatalf("ResolveTarget(stale PID) = %v, want ErrNoLiveDesk", err)
+	}
+
+	// 3. Live dynamic port (8793) resolves cleanly; explicit --port 8791 and VRN_PORT still work.
+	writeTestRuntimePortFile(t, dir, root, 8793, os.Getpid())
+	got, err := deskclient.ResolveTarget(deskclient.TargetOptions{CWD: repo})
+	if err != nil || got.Port != 8793 || got.PortPinned {
+		t.Fatalf("ResolveTarget(live 8793) = %+v, err=%v", got, err)
+	}
+	got, err = deskclient.ResolveTarget(deskclient.TargetOptions{CWD: nonGit, Port: 8791, PortExplicit: true})
+	if err != nil || got.Port != 8791 || !got.PortPinned {
+		t.Fatalf("ResolveTarget(explicit 8791) = %+v, err=%v", got, err)
+	}
+	t.Setenv("VRN_PORT", "8791")
+	got, err = deskclient.ResolveTarget(deskclient.TargetOptions{CWD: nonGit})
+	if err != nil || got.Port != 8791 || !got.PortPinned {
+		t.Fatalf("ResolveTarget(VRN_PORT=8791) = %+v, err=%v", got, err)
 	}
 }

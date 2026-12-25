@@ -50,7 +50,7 @@ type Client struct {
 func ErrorClient(err error, actor string) Client {
 	return Client{
 		Actor:     actor,
-		Remote:    true,
+		Remote:    !errors.Is(err, ErrNoLiveDesk),
 		ConfigErr: err,
 		HTTP:      &http.Client{},
 		Stream:    &http.Client{},
@@ -86,9 +86,16 @@ func LocalWithActor(port int, actor string) Client {
 
 func NewLocalClient(resolvedPort int, actor string, pinned bool) Client {
 	active, ok := currentActiveTarget()
+	if active.PortExplicit && active.Port != 0 && active.Port != resolvedPort {
+		active, ok = ActiveTarget{}, false
+	}
 	opts := active.options()
 	opts.Actor, opts.Port, opts.PortExplicit = actor, resolvedPort, pinned || !ok
 	target, err := resolveLocalTarget(opts, actor)
+	if errors.Is(err, ErrNoLiveDesk) && ValidPort(resolvedPort) && resolvedPort != DefaultPort && opts.Project == "" && opts.Repo == "" {
+		opts.PortExplicit = true
+		target, err = resolveLocalTarget(opts, actor)
+	}
 	if err != nil {
 		return ErrorClient(err, actor)
 	}
