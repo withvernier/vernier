@@ -137,7 +137,7 @@ SELECT t.id::text AS id,
 FROM task t
 JOIN item i ON i.task_id = t.id
 WHERE t.id = CASE WHEN $1::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN $1::text::uuid END
-FOR UPDATE OF t
+FOR NO KEY UPDATE OF t
 `
 
 type WorkLockTaskForCloseByIDRow struct {
@@ -170,7 +170,7 @@ SELECT t.id::text AS id,
 FROM task t
 JOIN item i ON i.task_id = t.id
 WHERE i.number = $1
-FOR UPDATE OF t
+FOR NO KEY UPDATE OF t
 `
 
 type WorkLockTaskForCloseByNumberRow struct {
