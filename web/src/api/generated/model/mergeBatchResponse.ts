@@ -13,7 +13,9 @@ export interface MergeBatchResponse {
   /** @nullable */
   mergedItems: MergeBatchMergedItem[] | null;
   mode: string;
+  pending?: boolean;
   requestCount: number;
+  rev?: number;
   target: string;
   targetHead?: string;
   verified: boolean;

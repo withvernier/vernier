@@ -4,16 +4,20 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { HookPendingAttention } from './hookPendingAttention.ts';
 
 export interface HookBindingItem {
   /** @nullable */
   allowed_paths: string[] | null;
   base_sha: string;
   branch: string;
+  critical_status?: string;
   holder?: string;
   parent_run_id?: number;
   part: string;
   part_state?: string;
+  /** @nullable */
+  pending_attention?: HookPendingAttention[] | null;
   phase: string;
   plan: number;
   run_id: number;

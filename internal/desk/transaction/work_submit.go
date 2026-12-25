@@ -38,6 +38,9 @@ func (w Work) applySubmit(c Command, out *Result) (string, error) {
 	if err := w.checkRun(c); err != nil {
 		return c.Task, err
 	}
+	if err := w.checkSubmitPendingAttention(c); err != nil {
+		return c.Task, err
+	}
 	guard, err := w.checkTestGuard(c)
 	if err != nil {
 		return c.Task, err

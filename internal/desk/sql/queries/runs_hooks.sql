@@ -117,3 +117,25 @@ RETURNING id;
 -- name: HookInsertCheckOutcome :exec
 INSERT INTO check_outcome (attempt_id, passed, evidence_ref)
 VALUES ($1, $2, $3);
+
+-- name: HookListPendingAttentionByRuns :many
+SELECT a.id,
+       COALESCE(a.assigned_run_id, 0)::bigint AS assigned_run_id,
+       a.source_letter_id,
+       left(l.title, 1024)::text AS title,
+       left(l.body, 2048)::text AS body,
+       (length(l.title) > 1024 OR length(l.body) > 2048)::boolean AS truncated,
+       a.created_at
+FROM task_attention a
+JOIN desk_project dp ON dp.project_id = a.project_id
+JOIN work_run r ON r.id = a.assigned_run_id AND r.task_id = a.task_id AND r.ended_at IS NULL
+JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
+JOIN letter l ON l.id = mt.message_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.assigned_run_id = ANY(sqlc.arg(run_ids)::bigint[])
+  AND a.status = 'waiting_worker'
+  AND NOT l.private
+  AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted'
+  AND mp.authorship = 'human_direct'
+ORDER BY a.created_at ASC, a.id ASC;

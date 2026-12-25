@@ -11,6 +11,10 @@ export interface AutonomyAuditLog {
   audit_sampled: boolean;
   autonomy_mode: string;
   card_id: number;
+  /** @nullable */
+  claim_token: string | null;
+  /** @nullable */
+  claim_until: string | null;
   commit_sha: string;
   created_at: string;
   /** @nullable */

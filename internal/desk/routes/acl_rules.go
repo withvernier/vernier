@@ -72,7 +72,8 @@ var (
 		"GET /api/shared-context/brief": aclOperatorOnly,
 		"PUT /api/shared-context/brief": aclOperatorMaintainer,
 
-		"GET /api/tasks/{id}/attention": aclOperatorAgent,
+		"GET /api/tasks/{id}/attention":                         aclOperatorAgent,
+		"POST /api/tasks/{id}/attention/{attention_id}/resolve": aclOperatorAgentWrite,
 
 		// Git inspection, plan checks, hook checks, and merge endpoints.
 		"GET /api/git/diff": aclOperatorAgent,

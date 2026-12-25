@@ -9,6 +9,7 @@ export interface CommandRecord {
   actor: string;
   command_id: string;
   error?: string;
+  error_status?: number;
   operation: string;
   request_sha256: string;
   result?: unknown;

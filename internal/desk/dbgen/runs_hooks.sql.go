@@ -298,6 +298,67 @@ func (q *Queries) HookListActiveBindings(ctx context.Context, arg HookListActive
 	return items, nil
 }
 
+const hookListPendingAttentionByRuns = `-- name: HookListPendingAttentionByRuns :many
+SELECT a.id,
+       COALESCE(a.assigned_run_id, 0)::bigint AS assigned_run_id,
+       a.source_letter_id,
+       left(l.title, 1024)::text AS title,
+       left(l.body, 2048)::text AS body,
+       (length(l.title) > 1024 OR length(l.body) > 2048)::boolean AS truncated,
+       a.created_at
+FROM task_attention a
+JOIN desk_project dp ON dp.project_id = a.project_id
+JOIN work_run r ON r.id = a.assigned_run_id AND r.task_id = a.task_id AND r.ended_at IS NULL
+JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
+JOIN letter l ON l.id = mt.message_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.assigned_run_id = ANY($1::bigint[])
+  AND a.status = 'waiting_worker'
+  AND NOT l.private
+  AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted'
+  AND mp.authorship = 'human_direct'
+ORDER BY a.created_at ASC, a.id ASC
+`
+
+type HookListPendingAttentionByRunsRow struct {
+	ID             int64     `json:"id"`
+	AssignedRunID  int64     `json:"assigned_run_id"`
+	SourceLetterID int64     `json:"source_letter_id"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body"`
+	Truncated      bool      `json:"truncated"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (q *Queries) HookListPendingAttentionByRuns(ctx context.Context, runIds []int64) ([]HookListPendingAttentionByRunsRow, error) {
+	rows, err := q.db.Query(ctx, hookListPendingAttentionByRuns, runIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HookListPendingAttentionByRunsRow{}
+	for rows.Next() {
+		var i HookListPendingAttentionByRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AssignedRunID,
+			&i.SourceLetterID,
+			&i.Title,
+			&i.Body,
+			&i.Truncated,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hookLockActiveRunForOutcome = `-- name: HookLockActiveRunForOutcome :one
 SELECT u.plan_rev,
        i.repo,

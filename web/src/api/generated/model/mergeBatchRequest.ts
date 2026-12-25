@@ -7,6 +7,7 @@
 import type { MergeBatchItem } from './mergeBatchItem.ts';
 
 export interface MergeBatchRequest {
+  background?: boolean;
   cleanup_worktree?: boolean;
   command_id?: string;
   confirm_l4?: boolean;

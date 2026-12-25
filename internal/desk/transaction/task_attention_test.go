@@ -2,8 +2,12 @@ package transaction_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -327,4 +331,104 @@ func checkAttentionLeaseRecovery(t *testing.T, f *projectFixture, claim dbgen.Cl
 	if _, err := q.ClaimTaskAttention(ctx, claim); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("completed or deferred row was claimable: %v", err)
 	}
+}
+
+func TestApplySubmitBlockedByPendingWorkerAttention(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Submit attention gate"}, 200)
+	f.post(t, Command{
+		Action: "plan",
+		Task:   task,
+		Rows: []Criteria{
+			{Text: "Part R1", Paths: []string{"reports/"}},
+			{Text: "Part R2", Paths: []string{"docs/"}},
+		},
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	head := f.git("rev-parse", "HEAD")
+	run1 := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head,
+	}).Run
+	wt2 := filepath.Join(t.TempDir(), "wt-r2")
+	f.git("worktree", "add", "-b", "feat/two", wt2, "HEAD")
+	if resolved, err := filepath.EvalSymlinks(wt2); err == nil {
+		wt2 = resolved
+	}
+	run2 := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R2", Root: wt2, Branch: "feat/two", SHA: head,
+	}).Run
+
+	reportPath := filepath.Join(repo.Path, "reports", "out.txt")
+	if err := os.MkdirAll(filepath.Dir(reportPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reportPath, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "--", "reports/out.txt")
+	f.git("commit", "-m", "test: submit gate report")
+	commitSHA := f.git("rev-parse", "HEAD")
+
+	project := attentionProjectID(t, f)
+	human := transaction.WithInteractiveTaskMessage(attentionOperator(t.Context()), project, "")
+	letterRun1 := receiveAttentionLetter(t, f, human, attentionLetter(task), "local")
+	letterRun2 := receiveAttentionLetter(t, f, human, attentionLetter(task), "local")
+	letterPriv := receiveAttentionLetter(t, f, human, attentionLetter(task), "local")
+
+	var attRun1 int64
+	if err := f.app.db.QueryRow(t.Context(), `
+UPDATE task_attention SET status = 'waiting_worker', assigned_run_id = $1, attempt_count = 1
+WHERE source_letter_id = $2 RETURNING id`, run1, letterRun1).Scan(&attRun1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.Exec(t.Context(), `
+UPDATE task_attention SET status = 'waiting_worker', assigned_run_id = $1, attempt_count = 1
+WHERE source_letter_id = $2`, run2, letterRun2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.Exec(t.Context(), `
+UPDATE task_attention SET status = 'waiting_worker', assigned_run_id = $1, attempt_count = 1
+WHERE source_letter_id = $2`, run1, letterPriv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.Exec(t.Context(), `UPDATE letter SET private = true WHERE id = $1`, letterPriv); err != nil {
+		t.Fatal(err)
+	}
+	f.read(t)
+
+	submitCmd := Command{
+		Rev: f.Rev, Action: "submit", Task: task, Part: "R1", Run: run1,
+		Root: repo.Path, Branch: "feat/one", SHA: commitSHA, Body: "Ready",
+	}
+	rec := postFeature(f.handler, submitCmd)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("submit with waiting_worker = HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
+		t.Fatalf("expected application/problem+json, got %q", ct)
+	}
+	var refusal transaction.PendingAttentionSubmitError
+	if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode refusal: %v (%s)", err, rec.Body.String())
+	}
+	if refusal.Code != "pending_task_attention" || len(refusal.PendingAttentionIDs) != 1 || refusal.PendingAttentionIDs[0] != attRun1 {
+		t.Fatalf("unexpected refusal payload: %+v", refusal)
+	}
+	if refusal.Remediation == nil || !strings.Contains(refusal.Remediation.NextCmd, "vrn agent context") ||
+		!strings.Contains(refusal.Remediation.NextCmd, "vrn agent attention list") {
+		t.Fatalf("missing remediation.next_cmd: %+v", refusal.Remediation)
+	}
+
+	// Closing run1's public waiting_worker unblocks submit even while run2's and private rows remain.
+	if _, err := f.app.db.Exec(t.Context(), `
+UPDATE task_attention
+SET status = 'completed', outcome_kind = 'incorporated', outcome_ref = $2, completed_at = clock_timestamp()
+WHERE id = $1`, attRun1, "commit:"+commitSHA); err != nil {
+		t.Fatal(err)
+	}
+	f.read(t)
+	submitCmd.Rev = f.Rev
+	f.post(t, submitCmd, http.StatusOK)
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
@@ -14,9 +15,12 @@ import (
 )
 
 const (
-	defaultHookPolicyLeaseTTL = security.DefaultPolicyLeaseTTL
-	maxHookPolicyLeaseTTL     = security.MaxPolicyLeaseTTL
-	bearerDerivedLeaseKeyID   = "bearer-derived"
+	defaultHookPolicyLeaseTTL       = security.DefaultPolicyLeaseTTL
+	maxHookPolicyLeaseTTL           = security.MaxPolicyLeaseTTL
+	bearerDerivedLeaseKeyID         = "bearer-derived"
+	maxPendingAttentionTitleRunes   = 160
+	maxPendingAttentionExcerptRunes = 320
+	maxPendingAttentionPerRun       = 20
 )
 
 // HookPolicyLease aliases security.PolicyLease so server and hook share one canonical contract.
@@ -52,30 +56,41 @@ type HookBindingFilter struct {
 	RunID    int64
 }
 
+type HookPendingAttention struct {
+	AttentionID    int64     `json:"attention_id"`
+	SourceLetterID int64     `json:"source_letter_id"`
+	SourceURI      string    `json:"source_uri"`
+	Title          string    `json:"title"`
+	Excerpt        string    `json:"excerpt"`
+	Truncated      bool      `json:"truncated,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 type HookBindingItem struct {
-	RunID           int64      `json:"run_id"`
-	TaskID          string     `json:"task_id"`
-	TaskKey         string     `json:"task_key"`
-	TaskNumber      int64      `json:"task_number"`
-	Part            string     `json:"part"`
-	Plan            int64      `json:"plan"`
-	Phase           string     `json:"phase"`
-	Verdict         string     `json:"verdict,omitempty"`
-	PartState       string     `json:"part_state,omitempty"`
-	CriticalStatus  string     `json:"critical_status,omitempty"`
-	AllowedPaths    []string   `json:"allowed_paths"`
-	Tainted         bool       `json:"tainted"`
-	TaintSource     string     `json:"taint_source,omitempty"`
-	TaintedAt       *time.Time `json:"tainted_at,omitempty"`
-	TaintEndorsedAt *time.Time `json:"taint_endorsed_at,omitempty"`
-	TaintEndorsedBy string     `json:"taint_endorsed_by,omitempty"`
-	WorktreePath    string     `json:"worktree_path"`
-	Branch          string     `json:"branch"`
-	BaseSHA         string     `json:"base_sha"`
-	Holder          string     `json:"holder,omitempty"`
-	SessionMode     string     `json:"session_mode"`
-	WaveID          string     `json:"wave_id,omitempty"`
-	ParentRunID     *int64     `json:"parent_run_id,omitempty"`
+	RunID            int64                  `json:"run_id"`
+	TaskID           string                 `json:"task_id"`
+	TaskKey          string                 `json:"task_key"`
+	TaskNumber       int64                  `json:"task_number"`
+	Part             string                 `json:"part"`
+	Plan             int64                  `json:"plan"`
+	Phase            string                 `json:"phase"`
+	Verdict          string                 `json:"verdict,omitempty"`
+	PartState        string                 `json:"part_state,omitempty"`
+	CriticalStatus   string                 `json:"critical_status,omitempty"`
+	AllowedPaths     []string               `json:"allowed_paths"`
+	Tainted          bool                   `json:"tainted"`
+	TaintSource      string                 `json:"taint_source,omitempty"`
+	TaintedAt        *time.Time             `json:"tainted_at,omitempty"`
+	TaintEndorsedAt  *time.Time             `json:"taint_endorsed_at,omitempty"`
+	TaintEndorsedBy  string                 `json:"taint_endorsed_by,omitempty"`
+	WorktreePath     string                 `json:"worktree_path"`
+	Branch           string                 `json:"branch"`
+	BaseSHA          string                 `json:"base_sha"`
+	Holder           string                 `json:"holder,omitempty"`
+	SessionMode      string                 `json:"session_mode"`
+	WaveID           string                 `json:"wave_id,omitempty"`
+	ParentRunID      *int64                 `json:"parent_run_id,omitempty"`
+	PendingAttention []HookPendingAttention `json:"pending_attention,omitempty"`
 }
 
 type HookBindingResponse struct {
@@ -292,6 +307,12 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 		})
 	}
 
+	if len(bindings) > 0 {
+		if err := attachPendingAttention(qCtx, q, bindings); err != nil {
+			return HookBindingResponse{}, err
+		}
+	}
+
 	resp := HookBindingResponse{
 		Rev:      rev,
 		Project:  project,
@@ -303,4 +324,80 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 		resp.Binding = &first
 	}
 	return resp, nil
+}
+
+func attachPendingAttention(ctx context.Context, q *dbgen.Queries, bindings []HookBindingItem) error {
+	runIDs := make([]int64, 0, len(bindings))
+	for _, b := range bindings {
+		runIDs = append(runIDs, b.RunID)
+	}
+	rows, err := q.HookListPendingAttentionByRuns(ctx, runIDs)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	byRun := make(map[int64][]HookPendingAttention)
+	for _, row := range rows {
+		if len(byRun[row.AssignedRunID]) >= maxPendingAttentionPerRun {
+			continue
+		}
+		title, titleCut, err := sanitizeAttentionField(ctx, row.Title, maxPendingAttentionTitleRunes, true)
+		if err != nil {
+			return err
+		}
+		excerpt, bodyCut, err := sanitizeAttentionField(ctx, row.Body, maxPendingAttentionExcerptRunes, false)
+		if err != nil {
+			return err
+		}
+		byRun[row.AssignedRunID] = append(byRun[row.AssignedRunID], HookPendingAttention{
+			AttentionID:    row.ID,
+			SourceLetterID: row.SourceLetterID,
+			SourceURI:      fmt.Sprintf("vernier://self/this/-/letters/%d", row.SourceLetterID),
+			Title:          title,
+			Excerpt:        excerpt,
+			Truncated:      row.Truncated || titleCut || bodyCut,
+			CreatedAt:      row.CreatedAt,
+		})
+	}
+	for i := range bindings {
+		if items := byRun[bindings[i].RunID]; len(items) > 0 {
+			bindings[i].PendingAttention = items
+		}
+	}
+	return nil
+}
+
+func sanitizeAttentionField(ctx context.Context, raw string, maxRunes int, singleLine bool) (string, bool, error) {
+	cleaned, _ := security.StripIngressUnicode(raw)
+	redacted, _, err := security.Redact(ctx, cleaned)
+	if err != nil {
+		return "", false, err
+	}
+	redacted = strings.ReplaceAll(redacted, "\r\n", "\n")
+	redacted = strings.ReplaceAll(redacted, "\r", "\n")
+	if singleLine {
+		redacted = strings.Join(strings.Fields(redacted), " ")
+	} else {
+		redacted = strings.TrimSpace(redacted)
+	}
+	if utf8.RuneCountInString(redacted) <= maxRunes {
+		return redacted, false, nil
+	}
+	return truncateRunes(redacted, maxRunes), true, nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for idx := range s {
+		if count == maxRunes {
+			return strings.TrimRight(s[:idx], " \t\n") + "…"
+		}
+		count++
+	}
+	return s
 }
