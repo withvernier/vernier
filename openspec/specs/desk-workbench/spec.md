@@ -384,7 +384,7 @@ The existing optimization metrics friction summary SHALL report per-source exter
 - **THEN** the panel shows each source's external counts for the selected project and window, including windows with external activity alone
 - **AND** native coverage and dispatch totals retain their own values
 - **AND** empty, demo and older responses without an external breakdown retain their existing behavior
-- Test: `internal/desk/observability/imported_friction_test.go#TestImportedFrictionOptimizationPG17`
+- Test: `internal/desk/imported_friction_test.go#TestImportedFrictionOptimizationPG17`
 - Test: `web/src/features/desk/today-shift-agent-health.test.tsx#shows imported episodes and observed friction for the selected window alongside native health`
 
 ## Invariants
