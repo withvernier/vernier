@@ -70,22 +70,23 @@ type ThreadStreamProps = {
   composerRef?: React.RefObject<HTMLTextAreaElement | null>;
 };
 
+export const THREAD_CONTENT_VISIBILITY_THRESHOLD = 20;
+
 function useThreadStreamModel({
-  letters,
-  timelineLetterId,
-  replyTargetId,
-  onSelectReplyTarget,
-  onQuoteLetter,
-  composerRef,
+  letters, timelineLetterId, replyTargetId, onSelectReplyTarget, onQuoteLetter, composerRef,
 }: ThreadStreamProps) {
   const [flatOrder, setFlatOrder] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState<Set<number>>(() => new Set());
   const [expandedObsolete, setExpandedObsolete] = React.useState<Set<number>>(() => new Set());
   const msgRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
 
+  const letterById = React.useMemo(
+    () => new Map(letters.map((l) => [l.id, l])),
+    [letters],
+  );
   const sourceLetter = React.useMemo(
-    () => (timelineLetterId ? letters.find((l) => l.id === timelineLetterId) : undefined),
-    [letters, timelineLetterId],
+    () => (timelineLetterId ? letterById.get(timelineLetterId) : undefined),
+    [letterById, timelineLetterId],
   );
   const discussionLetters = React.useMemo(
     () => (timelineLetterId ? letters.filter((l) => l.id !== timelineLetterId) : letters),
@@ -110,58 +111,55 @@ function useThreadStreamModel({
       ? discussionLetters.find((l) => l.id === replyTargetId)
       : defaultReplyTarget(letters, currentActorSender);
 
-  const toggleFold = (id: number) => {
+  const toggleFold = React.useCallback((id: number) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
-  const toggleObsolete = (id: number) => {
+  const toggleObsolete = React.useCallback((id: number) => {
     setExpandedObsolete((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
-  const scrollToLetter = (id: number) => {
+  const registerRowRef = React.useCallback((id: number, el: HTMLDivElement | null) => {
+    if (el) msgRefs.current.set(id, el);
+    else msgRefs.current.delete(id);
+  }, []);
+
+  const scrollToLetter = React.useCallback((id: number) => {
     const el = msgRefs.current.get(id);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  };
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
 
-  const handleQuote = (letter: DeskThreadLetter) => {
-    onSelectReplyTarget(letter.id);
-    const quote = formatQuoteMarkdown(letter.sender, letter.body);
-    onQuoteLetter(quote, letter.id);
-    requestAnimationFrame(() => composerRef?.current?.focus());
-  };
+  const handleQuote = React.useCallback(
+    (letter: DeskThreadLetter) => {
+      onSelectReplyTarget(letter.id);
+      onQuoteLetter(formatQuoteMarkdown(letter.sender, letter.body), letter.id);
+      requestAnimationFrame(() => composerRef?.current?.focus());
+    },
+    [onSelectReplyTarget, onQuoteLetter, composerRef],
+  );
 
-  const handleReplyClick = (letter: DeskThreadLetter) => {
-    onSelectReplyTarget(letter.id);
-    requestAnimationFrame(() => composerRef?.current?.focus());
-  };
+  const handleReplyClick = React.useCallback(
+    (letter: DeskThreadLetter) => {
+      onSelectReplyTarget(letter.id);
+      requestAnimationFrame(() => composerRef?.current?.focus());
+    },
+    [onSelectReplyTarget, composerRef],
+  );
+
   return {
-    flatOrder,
-    setFlatOrder,
-    collapsed,
-    expandedObsolete,
-    msgRefs,
-    sourceLetter,
-    discussionLetters,
-    rows,
-    participants,
-    activeTarget,
-    toggleFold,
-    toggleObsolete,
-    scrollToLetter,
-    handleQuote,
-    handleReplyClick,
+    flatOrder, setFlatOrder, collapsed, expandedObsolete, letterById,
+    sourceLetter, discussionLetters, rows, participants, activeTarget,
+    toggleFold, toggleObsolete, registerRowRef, scrollToLetter, handleQuote, handleReplyClick,
   };
 }
 
@@ -226,68 +224,45 @@ function ThreadMessageList({
   props: ThreadStreamProps;
 }) {
   const {
-    rows,
-    flatOrder,
-    activeTarget,
-    collapsed,
-    expandedObsolete,
-    msgRefs,
-    toggleFold,
-    toggleObsolete,
-    handleReplyClick,
-    handleQuote,
+    rows, flatOrder, activeTarget, collapsed, expandedObsolete, letterById,
+    registerRowRef, toggleFold, toggleObsolete, handleReplyClick, handleQuote,
   } = model;
   const {
-    letters,
-    taskCode,
-    taskTitle,
-    timelineLetterId,
-    escalationLetterId,
-    replyTargetId,
-    onOpenTask,
-    onOpenDiscrepancy,
-    onVerifyMessage,
-    onUseMessageInPlan,
-    onDisputeMessage,
+    taskCode, taskTitle, timelineLetterId, escalationLetterId, replyTargetId,
+    onOpenTask, onOpenDiscrepancy, onVerifyMessage, onUseMessageInPlan, onDisputeMessage,
   } = props;
+  const isLongThread = rows.length >= THREAD_CONTENT_VISIBILITY_THRESHOLD;
   return (
     <div className="space-y-2.5">
-      {rows.map(({ letter, depth, replies }, rowIdx) => {
-        const parentLetter = letter.parent
-          ? letters.find((x) => x.id === letter.parent)
-          : undefined;
-        return (
-          <ThreadMessageCard
-            key={letter.id}
-            letter={letter}
-            depth={depth}
-            replies={replies}
-            rowIdx={rowIdx}
-            taskCode={taskCode}
-            taskTitle={taskTitle}
-            timelineLetterId={timelineLetterId}
-            escalationLetterId={escalationLetterId}
-            flatOrder={flatOrder}
-            isTarget={activeTarget?.id === letter.id && replyTargetId !== null}
-            isFolded={collapsed.has(letter.id)}
-            isObsoleteExpanded={expandedObsolete.has(letter.id)}
-            parentLetter={parentLetter}
-            setRowRef={(el) => {
-              if (el) msgRefs.current.set(letter.id, el);
-              else msgRefs.current.delete(letter.id);
-            }}
-            onToggleFold={toggleFold}
-            onToggleObsolete={toggleObsolete}
-            onReply={handleReplyClick}
-            onQuote={handleQuote}
-            onOpenTask={onOpenTask}
-            onOpenDiscrepancy={onOpenDiscrepancy}
-            onVerifyMessage={onVerifyMessage}
-            onUseMessageInPlan={onUseMessageInPlan}
-            onDisputeMessage={onDisputeMessage}
-          />
-        );
-      })}
+      {rows.map(({ letter, depth, replies }, rowIdx) => (
+        <ThreadMessageCard
+          key={letter.id}
+          letter={letter}
+          depth={depth}
+          replies={replies}
+          showTaskLink={rowIdx === 0}
+          deferOffscreen={isLongThread}
+          taskCode={taskCode}
+          taskTitle={taskTitle}
+          timelineLetterId={timelineLetterId}
+          escalationLetterId={escalationLetterId}
+          flatOrder={flatOrder}
+          isTarget={activeTarget?.id === letter.id && replyTargetId !== null}
+          isFolded={collapsed.has(letter.id)}
+          isObsoleteExpanded={expandedObsolete.has(letter.id)}
+          parentLetter={letter.parent ? letterById.get(letter.parent) : undefined}
+          onRegisterRowRef={registerRowRef}
+          onToggleFold={toggleFold}
+          onToggleObsolete={toggleObsolete}
+          onReply={handleReplyClick}
+          onQuote={handleQuote}
+          onOpenTask={onOpenTask}
+          onOpenDiscrepancy={onOpenDiscrepancy}
+          onVerifyMessage={onVerifyMessage}
+          onUseMessageInPlan={onUseMessageInPlan}
+          onDisputeMessage={onDisputeMessage}
+        />
+      ))}
     </div>
   );
 }

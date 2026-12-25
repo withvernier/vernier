@@ -188,6 +188,26 @@ function useStreamSheetModel(props: StreamSheetProps) {
     () => sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1],
     [sheets, focusedSheetId],
   );
+  const openSheetByCode = React.useMemo(() => {
+    const map = new Map<string, { idx: number; id: string }>();
+    for (let i = 0; i < sheets.length; i += 1) {
+      const s = sheets[i];
+      if (
+        (s.kind === "entity" || s.kind === "diff" || s.kind === "spec") &&
+        !map.has(s.code)
+      ) {
+        map.set(s.code, { idx: i, id: s.id });
+      }
+    }
+    return map;
+  }, [sheets]);
+  const focusedCode =
+    focusedSheet &&
+    (focusedSheet.kind === "entity" ||
+      focusedSheet.kind === "diff" ||
+      focusedSheet.kind === "spec")
+      ? focusedSheet.code
+      : undefined;
   const batchSlots = resolveStreamBatchSlots({
     batchState,
     hasWaiting: filters.groups.waiting.length > 0,
@@ -196,8 +216,68 @@ function useStreamSheetModel(props: StreamSheetProps) {
   return {
     isLive, targetBranch, loadError, mergeDialogOpen, setMergeDialogOpen,
     streamScrollElRef, streamListRef, batchState, hoveredCodeRef, quickLookEntity,
-    closeQuickLook, deferredQuery, filters, handleRefresh, focusedSheet, batchSlots,
+    closeQuickLook, deferredQuery, filters, handleRefresh, openSheetByCode,
+    focusedCode, batchSlots,
   };
+}
+
+type StreamSheetModel = ReturnType<typeof useStreamSheetModel>;
+
+function useStreamRowRenderer(props: StreamSheetProps, m: StreamSheetModel) {
+  const { activeTrailRoot, savedTrailCounts, remarkCounts } = props;
+  const { onOpenEntity, onStackEntity, onHoverSheetId } = props;
+  const { selectionActive, greenByTaskCode, selectedIds, toggleGreenRequests } = m.batchState;
+
+  return React.useCallback(
+    (item: StreamEntity, variant: StreamRowVariant) => {
+      const openInfo = m.openSheetByCode.get(item.code);
+      const isActiveVariant = variant !== "archive" && variant !== "recent";
+      const greenBatchEntries =
+        variant === "waiting" && selectionActive
+          ? greenByTaskCode.get(item.code)
+          : undefined;
+      const groupProgress =
+        item.kind === "group" && item.taskItem
+          ? (m.filters.groupProgressByParentId.get(item.taskItem.id) ?? null)
+          : undefined;
+      return (
+        <StreamEntityRow
+          key={item.code}
+          item={item}
+          variant={variant}
+          groupProgress={groupProgress}
+          openSheetIdx={openInfo?.idx ?? -1}
+          openSheetId={openInfo?.id}
+          isFocused={m.focusedCode === item.code}
+          savedTrailCount={
+            activeTrailRoot !== item.code
+              ? (savedTrailCounts?.[item.code] ?? 0)
+              : 0
+          }
+          draftRemarks={remarkCounts?.[item.code] ?? 0}
+          itemCollisions={
+            isActiveVariant
+              ? m.filters.activeCollisionsByCode.get(item.code)
+              : undefined
+          }
+          greenBatchEntries={greenBatchEntries}
+          batchSelectedIds={greenBatchEntries?.length ? selectedIds : undefined}
+          onToggleGreenRequests={toggleGreenRequests}
+          query={m.deferredQuery}
+          hoveredCodeRef={m.hoveredCodeRef}
+          onOpenEntity={onOpenEntity}
+          onStackEntity={onStackEntity}
+          onHoverSheetId={onHoverSheetId}
+        />
+      );
+    },
+    [
+      m.openSheetByCode, m.focusedCode, activeTrailRoot, savedTrailCounts, remarkCounts,
+      m.filters.groupProgressByParentId, m.filters.activeCollisionsByCode,
+      selectionActive, greenByTaskCode, selectedIds, toggleGreenRequests,
+      m.deferredQuery, m.hoveredCodeRef, onOpenEntity, onStackEntity, onHoverSheetId,
+    ],
+  );
 }
 
 /**
@@ -205,37 +285,8 @@ function useStreamSheetModel(props: StreamSheetProps) {
  * active agent work, warm recent tail, and collapsed archive.
  */
 export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetProps) {
-  const { entities, sheets, activeTrailRoot, savedTrailCounts, remarkCounts } = props;
-  const { onOpenEntity, onStackEntity, onHoverSheetId } = props;
   const m = useStreamSheetModel(props);
-
-  const renderRow = React.useCallback(
-    (item: StreamEntity, variant: StreamRowVariant) => (
-      <StreamEntityRow
-        key={item.code}
-        item={item}
-        variant={variant}
-        entities={entities}
-        sheets={sheets}
-        focusedSheet={m.focusedSheet}
-        activeTrailRoot={activeTrailRoot}
-        savedTrailCounts={savedTrailCounts}
-        remarkCounts={remarkCounts}
-        activeCollisionsByCode={m.filters.activeCollisionsByCode}
-        batchState={m.batchState}
-        query={m.deferredQuery}
-        hoveredCodeRef={m.hoveredCodeRef}
-        onOpenEntity={onOpenEntity}
-        onStackEntity={onStackEntity}
-        onHoverSheetId={onHoverSheetId}
-      />
-    ),
-    [
-      entities, sheets, m.focusedSheet, activeTrailRoot, savedTrailCounts, remarkCounts,
-      m.filters.activeCollisionsByCode, m.batchState, m.deferredQuery, m.hoveredCodeRef,
-      onOpenEntity, onStackEntity, onHoverSheetId,
-    ],
-  );
+  const renderRow = useStreamRowRenderer(props, m);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -260,7 +311,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
           isLive={m.isLive}
           loadError={m.loadError}
           targetBranch={m.targetBranch}
-          totalEntities={entities.length}
+          totalEntities={props.entities.length}
           waitingHeaderAction={m.batchSlots.waitingHeaderAction}
           waitingSubbarControls={m.batchSlots.waitingSubbarControls}
           batchControls={m.batchSlots.fallbackBatchControls}

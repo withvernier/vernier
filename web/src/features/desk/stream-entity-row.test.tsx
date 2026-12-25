@@ -1,8 +1,22 @@
 import { describe, expect, it } from "bun:test";
+import { JSDOM } from "jsdom";
 import * as React from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { GraphNodeCard } from "@/features/desk/graph-node-card";
+import {
+  buildGroupProgressMap,
+  partitionAndSortStreamEntities,
+} from "@/features/desk/stream-sheet-filters";
+import { ThreadMessageCard } from "@/features/inbox/thread-message-card";
+import {
+  THREAD_CONTENT_VISIBILITY_THRESHOLD,
+  ThreadStream,
+} from "@/features/inbox/thread-stream";
 import { t } from "@/lib/i18n";
-import type { StreamEntity } from "@/lib/stream-items";
+import type { LayoutNode } from "@/lib/reality-graph";
+import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
+import type { DeskThreadLetter } from "@/lib/thread-tree";
 import {
   StreamEntityRow,
   type StreamEntityRowProps,
@@ -312,4 +326,195 @@ describe("VRN-1175: StreamEntityRow waiting question badge", () => {
       t("stream.statusAnswer"),
     );
   });
+});
+
+function withDom(run: (ctx: { container: HTMLDivElement; root: Root }) => Promise<void>) {
+  return async () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    const globals: Record<string, unknown> = {
+      window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
+      SVGElement: dom.window.SVGElement, Element: dom.window.Element, Node: dom.window.Node,
+      navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    for (const [k, v] of Object.entries(globals)) {
+      saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+      Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v });
+    }
+    const container = dom.window.document.getElementById("root") as HTMLDivElement;
+    const root = createRoot(container);
+    try {
+      await run({ container, root });
+    } finally {
+      await React.act(async () => { root.unmount(); });
+      for (const [k, d] of saved.entries()) {
+        if (d) Object.defineProperty(globalThis, k, d);
+        else Reflect.deleteProperty(globalThis, k);
+      }
+      dom.window.close();
+    }
+  };
+}
+
+function trackGetter<T extends object, K extends keyof T>(obj: T, key: K, value: T[K]): () => number {
+  let reads = 0;
+  Object.defineProperty(obj, key, {
+    enumerable: true, configurable: true,
+    get() { reads += 1; return value; },
+  });
+  return () => reads;
+}
+
+function makeLetter(id: number, overrides: Partial<DeskThreadLetter> = {}): DeskThreadLetter {
+  return {
+    id, parent: null, sender: "Агент", title: `Msg ${id}`, body: `Тело сообщения #${id}`,
+    createdAt: `2026-12-25T00:${String(id % 60).padStart(2, "0")}:00Z`,
+    timeLabel: `${id}м`, status: "linked", ...overrides,
+  };
+}
+
+describe("VRN-1218 R2: O(N) group progress and StreamEntityRow memoization", () => {
+  it("precomputes group progress in O(N) matching computeEntityProgress and caches by array ref", () => {
+    const mkGroup = (id: string, code: string, number: number) =>
+      makeEntity({ id, code, number, kind: "group", state: "in_progress", taskItem: { id } as StreamEntity["taskItem"] });
+    const g1 = mkGroup("task-g1", "VRN-900", 900);
+    const gDone = mkGroup("task-g2", "VRN-901", 901);
+    const gEmpty = mkGroup("task-g3", "VRN-902", 902);
+    const entities = [
+      g1, gDone, gEmpty,
+      makeEntity({ id: "c1", code: "VRN-903", parentTaskId: "task-g1", state: "done" }),
+      makeEntity({ id: "c2", code: "VRN-904", parentTaskId: "task-g1", state: "in_progress" }),
+      makeEntity({ id: "c3", code: "VRN-905", parentTaskId: "task-g1", closedStatus: "cancelled" }),
+      makeEntity({ id: "c4", code: "VRN-906", parentTaskId: "task-g2", closedStatus: "merged" }),
+    ];
+
+    const map = buildGroupProgressMap(entities);
+    expect(buildGroupProgressMap(entities)).toBe(map);
+    expect(map.get("task-g1")).toEqual(computeEntityProgress(g1, entities) ?? undefined);
+    expect(map.get("task-g1")).toEqual({ done: 1, total: 2, percent: 50 });
+    expect(map.get("task-g2")).toEqual({ done: 1, total: 1, percent: 100 });
+    expect(map.has("task-g3")).toBe(false);
+
+    const partitioned = partitionAndSortStreamEntities(entities, entities, false);
+    expect(partitioned.inWork.some((e) => e.code === "VRN-900")).toBe(true);
+    expect(partitioned.restArchive.some((e) => e.code === "VRN-901")).toBe(true);
+  });
+
+  it(
+    "memoizes StreamEntityRow across unchanged re-renders and value-equal groupProgress without entities prop",
+    withDom(async ({ container, root }) => {
+      expect((StreamEntityRow as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+      const item = makeEntity({ code: "VRN-910", kind: "group" });
+      const getTitleReads = trackGetter(item, "title", "Группа задач");
+      const baseProps: StreamEntityRowProps = {
+        item, variant: "work", groupProgress: { done: 1, total: 3, percent: 33 },
+        openSheetIdx: -1, isFocused: false, savedTrailCount: 0, draftRemarks: 0,
+        query: "", hoveredCodeRef: { current: null }, onOpenEntity: noop, onStackEntity: noop,
+      };
+
+      await React.act(async () => { root.render(React.createElement(StreamEntityRow, baseProps)); });
+      expect(container.querySelector('[data-group-progress="true"]')?.textContent).toBe("1/3");
+      const readsAfterMount = getTitleReads();
+
+      // Fresh value-equal groupProgress object must bail out via custom comparator.
+      await React.act(async () => {
+        root.render(React.createElement(StreamEntityRow, { ...baseProps, groupProgress: { done: 1, total: 3, percent: 33 } }));
+      });
+      expect(getTitleReads()).toBe(readsAfterMount);
+
+      await React.act(async () => {
+        root.render(React.createElement(StreamEntityRow, { ...baseProps, groupProgress: { done: 2, total: 3, percent: 67 } }));
+      });
+      expect(getTitleReads()).toBeGreaterThan(readsAfterMount);
+      expect(container.querySelector('[data-group-progress="true"]')?.textContent).toBe("2/3");
+    }),
+  );
+});
+
+describe("VRN-1218 R2: ThreadMessageCard memoization and content-visibility: auto", () => {
+  it(
+    "skips re-rendering unaffected ThreadMessageCard siblings when replyTargetId changes",
+    withDom(async ({ root }) => {
+      expect((ThreadMessageCard as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+      const letter1 = makeLetter(1);
+      const letter2 = makeLetter(2);
+      const getBody1Reads = trackGetter(letter1, "body", "Первое сообщение");
+      const getBody2Reads = trackGetter(letter2, "body", "Второе сообщение");
+      const letters = [letter1, letter2];
+      const base = { taskCode: "VRN-1218", letters, onSelectReplyTarget: noop, onQuoteLetter: noop };
+
+      await React.act(async () => { root.render(React.createElement(ThreadStream, { ...base, replyTargetId: null })); });
+      const reads1AfterMount = getBody1Reads();
+      const reads2AfterMount = getBody2Reads();
+
+      await React.act(async () => { root.render(React.createElement(ThreadStream, { ...base, replyTargetId: 2 })); });
+      expect(getBody1Reads()).toBe(reads1AfterMount);
+      expect(getBody2Reads()).toBeGreaterThan(reads2AfterMount);
+    }),
+  );
+
+  it("applies content-visibility: auto only for long threads (>= threshold) including obsolete rows", () => {
+    const shortLetters = Array.from({ length: 3 }, (_, i) => makeLetter(i + 1));
+    const shortHtml = renderToStaticMarkup(
+      React.createElement(ThreadStream, {
+        taskCode: "VRN-1218", letters: shortLetters, replyTargetId: null,
+        onSelectReplyTarget: noop, onQuoteLetter: noop,
+      }),
+    );
+    expect(shortHtml).not.toContain("[content-visibility:auto]");
+
+    const longLetters = Array.from(
+      { length: THREAD_CONTENT_VISIBILITY_THRESHOLD + 2 },
+      (_, i) => makeLetter(i + 1, i === 0 ? { obsolete: true } : {}),
+    );
+    const longHtml = renderToStaticMarkup(
+      React.createElement(ThreadStream, {
+        taskCode: "VRN-1218", letters: longLetters, replyTargetId: null,
+        onSelectReplyTarget: noop, onQuoteLetter: noop,
+      }),
+    );
+    expect(longHtml).toContain("[content-visibility:auto]");
+    expect(longHtml).toContain("[contain-intrinsic-size:auto_120px]");
+    expect(longHtml).toContain("[contain-intrinsic-size:auto_40px]");
+  });
+});
+
+describe("VRN-1218 R2: GraphNodeCard memoization and fresh callback delivery", () => {
+  it(
+    "skips inner re-render when only inline callbacks change while delivering latest handler on click",
+    withDom(async ({ container, root }) => {
+      expect((GraphNodeCard as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+      const ln: LayoutNode = {
+        x: 120, y: 80, column: 0, zone: "focus", isFocused: false,
+        node: {
+          id: "task:VRN-1218", kind: "task", layer: "work", badge: "VRN-1218", title: "Оптимизация рендера UI",
+          subtitle: "", tone: "l2", sheetId: "entity:VRN-1218", integrity: "trusted", confidentiality: "public",
+        },
+      };
+      const getTitleReads = trackGetter(ln.node, "title", "Оптимизация рендера UI");
+      const clicks: string[] = [];
+      const base = { ln, idx: 0, sceneWidth: 800, sceneHeight: 600, active: false, onHoverNode: noop, onSelectNode: noop, onClose: noop };
+
+      await React.act(async () => {
+        root.render(React.createElement(GraphNodeCard, { ...base, dimmed: false, onLeaveNode: () => {}, onInspectNode: () => { clicks.push("v1"); } }));
+      });
+      const readsAfterMount = getTitleReads();
+      const btnBefore = container.querySelector('[data-graph-node="task:VRN-1218"]') as HTMLButtonElement;
+      expect(btnBefore).not.toBeNull();
+
+      await React.act(async () => {
+        root.render(React.createElement(GraphNodeCard, { ...base, dimmed: false, onLeaveNode: () => {}, onInspectNode: () => { clicks.push("v2"); } }));
+      });
+      expect(getTitleReads()).toBe(readsAfterMount);
+      expect(container.querySelector('[data-graph-node="task:VRN-1218"]')).toBe(btnBefore);
+
+      await React.act(async () => { btnBefore.click(); });
+      expect(clicks).toEqual(["v2"]);
+
+      await React.act(async () => {
+        root.render(React.createElement(GraphNodeCard, { ...base, dimmed: true, onLeaveNode: () => {}, onInspectNode: () => { clicks.push("v3"); } }));
+      });
+      expect(getTitleReads()).toBeGreaterThan(readsAfterMount);
+    }),
+  );
 });

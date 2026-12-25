@@ -1,3 +1,4 @@
+import * as React from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -91,7 +92,22 @@ function GraphNodeBadgeSlot({
   return null;
 }
 
-export interface GraphNodeCardProps {
+const NODE_INITIAL = { opacity: 0, scale: 0.92 } as const;
+const NODE_ANIMATE_VISIBLE = { opacity: 1, scale: 1 } as const;
+const NODE_ANIMATE_DIMMED = { opacity: 0.22, scale: 1 } as const;
+const NODE_WHILE_HOVER = { scale: 1.035, transition: { duration: 0.12, ease: EASE.silk } } as const;
+const NODE_WHILE_TAP = { scale: 0.97, transition: { duration: 0.08 } } as const;
+
+interface GraphNodeCardHandlers {
+  onHoverNode: (id: string) => void;
+  onLeaveNode: (id: string) => void;
+  onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
+  onInspectNode?: (node: GraphNode, opts: { shiftKey: boolean }) => void;
+  onOpenNode?: (node: GraphNode) => void;
+  onClose: () => void;
+}
+
+export interface GraphNodeCardProps extends GraphNodeCardHandlers {
   ln: LayoutNode;
   idx: number;
   sceneWidth: number;
@@ -103,19 +119,27 @@ export interface GraphNodeCardProps {
   reachDistance?: number;
   routeBadge?: string;
   routeMode?: boolean;
-  onHoverNode: (id: string) => void;
-  onLeaveNode: (id: string) => void;
-  onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
-  onInspectNode?: (node: GraphNode, opts: { shiftKey: boolean }) => void;
-  onOpenNode?: (node: GraphNode) => void;
-  onClose: () => void;
 }
 
-export function GraphNodeCard({
-  ln, idx, sceneWidth, sceneHeight, dimmed, active, selected = false, searchMatched = false,
-  reachDistance, routeBadge, routeMode, onHoverNode, onLeaveNode, onSelectNode,
-  onInspectNode, onOpenNode, onClose,
-}: GraphNodeCardProps) {
+interface GraphNodeCardInnerProps {
+  ln: LayoutNode;
+  idx: number;
+  sceneWidth: number;
+  sceneHeight: number;
+  dimmed: boolean;
+  active: boolean;
+  selected: boolean;
+  searchMatched: boolean;
+  reachDistance?: number;
+  routeBadge?: string;
+  routeMode?: boolean;
+  handlersRef: React.RefObject<GraphNodeCardHandlers>;
+}
+
+const GraphNodeCardInner = React.memo(function GraphNodeCardInner({
+  ln, idx, sceneWidth, sceneHeight, dimmed, active, selected, searchMatched,
+  reachDistance, routeBadge, routeMode, handlersRef,
+}: GraphNodeCardInnerProps) {
   const n = ln.node;
   const Icon = nodeIcon(n);
   const isC4 = n.kind === "c4_component";
@@ -130,6 +154,10 @@ export function GraphNodeCard({
         : n.tone === "l2"
           ? "text-l2-fg"
           : "text-muted-foreground";
+  const transition = React.useMemo(
+    () => ({ duration: 0.2, delay: staggerDelay(idx, 0.012, 12), ease: EASE.silk }),
+    [idx],
+  );
 
   return (
     <div
@@ -147,25 +175,27 @@ export function GraphNodeCard({
         data-search-match={searchMatched ? "true" : undefined}
         data-reach-hop={reachDistance !== undefined ? String(reachDistance) : undefined}
         data-route-step={routeBadge}
-        initial={{ opacity: 0, scale: 0.92 }}
-        animate={{ opacity: dimmed ? 0.22 : 1, scale: 1 }}
-        whileHover={{ scale: 1.035, transition: { duration: 0.12, ease: EASE.silk } }}
-        whileTap={{ scale: 0.97, transition: { duration: 0.08 } }}
-        transition={{ duration: 0.2, delay: staggerDelay(idx, 0.012, 12), ease: EASE.silk }}
-        onMouseEnter={() => onHoverNode(n.id)}
-        onMouseLeave={() => onLeaveNode(n.id)}
+        initial={NODE_INITIAL}
+        animate={dimmed ? NODE_ANIMATE_DIMMED : NODE_ANIMATE_VISIBLE}
+        whileHover={NODE_WHILE_HOVER}
+        whileTap={NODE_WHILE_TAP}
+        transition={transition}
+        onMouseEnter={() => handlersRef.current.onHoverNode(n.id)}
+        onMouseLeave={() => handlersRef.current.onLeaveNode(n.id)}
         onClick={(e) => {
           e.stopPropagation();
-          if (onInspectNode) { onInspectNode(n, { shiftKey: e.shiftKey }); return; }
-          onSelectNode(n, { shiftKey: e.shiftKey });
-          if (!e.shiftKey && !routeMode) onClose();
+          const h = handlersRef.current;
+          if (h.onInspectNode) { h.onInspectNode(n, { shiftKey: e.shiftKey }); return; }
+          h.onSelectNode(n, { shiftKey: e.shiftKey });
+          if (!e.shiftKey && !routeMode) h.onClose();
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
           if (routeMode) return;
-          if (onOpenNode) { onOpenNode(n); return; }
-          onSelectNode(n, { shiftKey: false });
-          onClose();
+          const h = handlersRef.current;
+          if (h.onOpenNode) { h.onOpenNode(n); return; }
+          h.onSelectNode(n, { shiftKey: false });
+          h.onClose();
         }}
         className={resolveCardToneClasses(n, ln, { selected, routeBadge, searchMatched, active })}
       >
@@ -204,4 +234,38 @@ export function GraphNodeCard({
       </motion.button>
     </div>
   );
-}
+});
+
+export const GraphNodeCard = React.memo(function GraphNodeCard(props: GraphNodeCardProps) {
+  const handlersRef = React.useRef<GraphNodeCardHandlers>({
+    onHoverNode: props.onHoverNode,
+    onLeaveNode: props.onLeaveNode,
+    onSelectNode: props.onSelectNode,
+    onInspectNode: props.onInspectNode,
+    onOpenNode: props.onOpenNode,
+    onClose: props.onClose,
+  });
+  handlersRef.current.onHoverNode = props.onHoverNode;
+  handlersRef.current.onLeaveNode = props.onLeaveNode;
+  handlersRef.current.onSelectNode = props.onSelectNode;
+  handlersRef.current.onInspectNode = props.onInspectNode;
+  handlersRef.current.onOpenNode = props.onOpenNode;
+  handlersRef.current.onClose = props.onClose;
+
+  return (
+    <GraphNodeCardInner
+      ln={props.ln}
+      idx={props.idx}
+      sceneWidth={props.sceneWidth}
+      sceneHeight={props.sceneHeight}
+      dimmed={props.dimmed}
+      active={props.active}
+      selected={props.selected ?? false}
+      searchMatched={props.searchMatched ?? false}
+      reachDistance={props.reachDistance}
+      routeBadge={props.routeBadge}
+      routeMode={props.routeMode}
+      handlersRef={handlersRef}
+    />
+  );
+});

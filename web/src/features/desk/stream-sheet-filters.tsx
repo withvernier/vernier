@@ -39,6 +39,60 @@ export interface StreamGroups {
   restArchive: StreamEntity[];
 }
 
+export type EntityProgress = NonNullable<ReturnType<typeof computeEntityProgress>>;
+
+const EMPTY_ENTITIES: StreamEntity[] = [];
+const COMPLETED_CLOSED_STATUSES = new Set(["done", "completed", "merged"]);
+
+function isExcludedClosedChild(e: StreamEntity): boolean {
+  const closed = (e.closedStatus ?? "").trim().toLowerCase();
+  return closed.length > 0 && !COMPLETED_CLOSED_STATUSES.has(closed);
+}
+
+function isCompletedGroupChild(e: StreamEntity): boolean {
+  const closed = (e.closedStatus ?? "").trim().toLowerCase();
+  if (COMPLETED_CLOSED_STATUSES.has(closed)) return true;
+  const state = e.state.trim().toLowerCase();
+  return (
+    state === "evidence_complete" ||
+    state === "done" ||
+    state === "completed" ||
+    state === "merged"
+  );
+}
+
+const groupProgressMapCache = new WeakMap<
+  StreamEntity[],
+  Map<string, EntityProgress>
+>();
+
+/** Precomputes group child progress for every parentTaskId in a single O(N) pass. */
+export function buildGroupProgressMap(
+  entities: StreamEntity[],
+): Map<string, EntityProgress> {
+  const cached = groupProgressMapCache.get(entities);
+  if (cached) return cached;
+
+  const counts = new Map<string, { done: number; total: number }>();
+  for (const e of entities) {
+    const parentId = e.parentTaskId;
+    if (!parentId || isExcludedClosedChild(e)) continue;
+    let entry = counts.get(parentId);
+    if (!entry) {
+      entry = { done: 0, total: 0 };
+      counts.set(parentId, entry);
+    }
+    entry.total += 1;
+    if (isCompletedGroupChild(e)) entry.done += 1;
+  }
+  const map = new Map<string, EntityProgress>();
+  for (const [parentId, { done, total }] of counts) {
+    map.set(parentId, { done, total, percent: Math.round((done / total) * 100) });
+  }
+  groupProgressMapCache.set(entities, map);
+  return map;
+}
+
 const activeCollisionsMapCache = new WeakMap<
   StreamCollision[],
   Map<string, StreamCollision[]>
@@ -77,12 +131,14 @@ function isLocallyClosedOrDone(e: StreamEntity): boolean {
 
 function classifyDemoFallbackGroup(
   e: StreamEntity,
-  allEntities: StreamEntity[],
+  groupProgressByParentId: Map<string, EntityProgress>,
 ): ActionabilityGroup {
   if (e.isPending) return "mine";
   if (isLocallyClosedOrDone(e)) return "past";
   if (e.kind === "group") {
-    const prog = computeEntityProgress(e, allEntities);
+    const prog = e.taskItem
+      ? (groupProgressByParentId.get(e.taskItem.id) ?? null)
+      : computeEntityProgress(e, EMPTY_ENTITIES);
     if (prog && prog.total > 0 && prog.done >= prog.total) return "past";
   }
   return "other";
@@ -139,18 +195,18 @@ function resolveProjectedStreamGroup(
 
 function resolveStreamEntityGroup(
   e: StreamEntity,
-  allEntities: StreamEntity[],
+  groupProgressByParentId: Map<string, EntityProgress>,
   actionabilityByKey?: ActionabilityByKey,
 ): ActionabilityGroup {
   const projected = lookupEntityActionability(e, actionabilityByKey);
   if (projected) return resolveProjectedStreamGroup(projected);
-  return classifyDemoFallbackGroup(e, allEntities);
+  return classifyDemoFallbackGroup(e, groupProgressByParentId);
 }
 
 function filterStreamEntities(
   entities: StreamEntity[],
   opts: {
-    allEntities: StreamEntity[];
+    groupProgressByParentId: Map<string, EntityProgress>;
     actionabilityByKey?: ActionabilityByKey;
     pendingOnly: boolean;
     originFilter: StreamOriginFilter;
@@ -164,8 +220,11 @@ function filterStreamEntities(
   return entities.filter((e) => {
     if (
       opts.pendingOnly &&
-      resolveStreamEntityGroup(e, opts.allEntities, opts.actionabilityByKey) !==
-        "mine"
+      resolveStreamEntityGroup(
+        e,
+        opts.groupProgressByParentId,
+        opts.actionabilityByKey,
+      ) !== "mine"
     ) {
       return false;
     }
@@ -215,19 +274,21 @@ export function partitionAndSortStreamEntities(
   allEntities: StreamEntity[],
   showWarmTail: boolean,
   actionabilityByKey?: ActionabilityByKey,
+  groupProgressByParentId?: Map<string, EntityProgress>,
 ): StreamGroups {
   const waiting: StreamEntity[] = [];
   const external: StreamEntity[] = [];
   const inWork: StreamEntity[] = [];
   const maintenance: StreamEntity[] = [];
   const arch: StreamEntity[] = [];
+  const progressMap = groupProgressByParentId ?? buildGroupProgressMap(allEntities);
 
   for (const e of filtered) {
     const isExternal = e.origin === "external_human" || e.origin === "external_ai";
     const projected = lookupEntityActionability(e, actionabilityByKey);
     const group = projected
       ? resolveProjectedStreamGroup(projected)
-      : classifyDemoFallbackGroup(e, allEntities);
+      : classifyDemoFallbackGroup(e, progressMap);
 
     if (isExternal && !projected && !isLocallyClosedOrDone(e)) {
       external.push(e);
@@ -389,14 +450,15 @@ export function useStreamSheetFilters(params: StreamSheetFilterParams) {
   const [discrepancyOnly, setDiscrepancyOnly] = React.useState(false);
   const [filterOpen, setFilterOpen] = React.useState(false);
 
+  const groupProgressByParentId = React.useMemo(() => buildGroupProgressMap(entities), [entities]);
   const internalPendingTotal = React.useMemo(
     () =>
       entities.filter(
         (e) =>
           e.origin === "internal" &&
-          resolveStreamEntityGroup(e, entities, actionabilityByKey) === "mine",
+          resolveStreamEntityGroup(e, groupProgressByParentId, actionabilityByKey) === "mine",
       ).length,
-    [entities, actionabilityByKey],
+    [entities, groupProgressByParentId, actionabilityByKey],
   );
   const activeCollisionsByCode = React.useMemo(() => buildActiveCollisionsMap(entities), [entities]);
 
@@ -408,10 +470,16 @@ export function useStreamSheetFilters(params: StreamSheetFilterParams) {
 
   const groups = React.useMemo(() => {
     const filtered = filterStreamEntities(entities, {
-      allEntities: entities, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query,
+      groupProgressByParentId, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query,
     });
-    return partitionAndSortStreamEntities(filtered, entities, !hasSearch && !hasActiveFilters, actionabilityByKey);
-  }, [entities, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query, hasSearch, hasActiveFilters]);
+    return partitionAndSortStreamEntities(
+      filtered,
+      entities,
+      !hasSearch && !hasActiveFilters,
+      actionabilityByKey,
+      groupProgressByParentId,
+    );
+  }, [entities, groupProgressByParentId, actionabilityByKey, pendingOnly, originFilter, discrepancyOnly, levels, risks, query, hasSearch, hasActiveFilters]);
 
   const totalMatched = countStreamGroups(groups);
   React.useEffect(() => { setArchiveLimit(ARCHIVE_PAGE_SIZE); }, [query, levels, risks, scope, originFilter, discrepancyOnly]);
@@ -426,7 +494,7 @@ export function useStreamSheetFilters(params: StreamSheetFilterParams) {
 
   return {
     archiveLimit, originFilter, setOriginFilter, discrepancyOnly, setDiscrepancyOnly, filterOpen, setFilterOpen,
-    internalPendingTotal, activeCollisionsByCode, hasSearch, pendingOnly, activeFilterCount, hasActiveFilters,
+    internalPendingTotal, activeCollisionsByCode, groupProgressByParentId, hasSearch, pendingOnly, activeFilterCount, hasActiveFilters,
     groups, totalMatched,
     isArchiveExpanded: archiveOpen || hasSearch || scope === "all",
     visibleArchive: groups.restArchive.slice(0, archiveLimit),
