@@ -2,9 +2,13 @@ package revision
 
 import (
 	"context"
-
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/dbgen"
 )
 
 func TestRevFloorUnitChecks(t *testing.T) {
@@ -78,6 +82,112 @@ func TestRevFloorUnitChecks(t *testing.T) {
 		}
 		if err := checkActionRevFloor(ctx, nil, Command{Action: "ask", Rev: 4}, 5, 10); !errors.Is(err, stale) {
 			t.Fatalf("non-start/submit stale task rev = %v, want stale", err)
+		}
+	})
+}
+
+func itemRevRow(taskRev, updatedRev int64, err error) pgx.Row {
+	return stubFuncRow(func(dest ...any) error {
+		if err != nil {
+			return err
+		}
+		*dest[0].(*int64) = taskRev
+		*dest[1].(*int64) = updatedRev
+		return nil
+	})
+}
+
+func int64Row(val int64, err error) pgx.Row {
+	return stubFuncRow(func(dest ...any) error {
+		if err != nil {
+			return err
+		}
+		*dest[0].(*int64) = val
+		return nil
+	})
+}
+
+func TestResolveMissingPreLockTasksAndAcquireRows(t *testing.T) {
+	const taskA = "11111111-1111-1111-1111-111111111111"
+	ctx := t.Context()
+
+	t.Run("decide_critical short answer resolves and locks item before desk rev", func(t *testing.T) {
+		stub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"GetCriticalRequestTaskID": func([]any) pgx.Row { return stringRow(taskA, nil) },
+			"LockItemRevForUpdate":     func([]any) pgx.Row { return itemRevRow(2, 4, nil) },
+			"LockDeskRevForUpdate":     func([]any) pgx.Row { return int64Row(7, nil) },
+		}}
+		tasks, err := acquireRows(ctx, dbgen.New(stub), Command{Action: "decide_critical", ID: 9, Answer: "approve", Rev: 5}, false, nil, "")
+		if err != nil {
+			t.Fatalf("acquireRows = %v, want nil", err)
+		}
+		if !slices.Equal(tasks, []string{taskA}) {
+			t.Fatalf("locked tasks = %v, want [%s]", tasks, taskA)
+		}
+		wantOrder := []string{"GetCriticalRequestTaskID", "LockItemRevForUpdate", "LockDeskRevForUpdate", "GetCriticalRequestTaskID"}
+		if !slices.Equal(stub.calls, wantOrder) {
+			t.Fatalf("query order = %v, want %v", stub.calls, wantOrder)
+		}
+	})
+
+	t.Run("close_task VRN ref resolves and accepts per-item CAS", func(t *testing.T) {
+		stub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"SubmitGetTaskIDByNumber": func([]any) pgx.Row { return stringRow(taskA, nil) },
+			"LockItemRevForUpdate":    func([]any) pgx.Row { return itemRevRow(3, 5, nil) },
+			"LockDeskRevForUpdate":    func([]any) pgx.Row { return int64Row(9, nil) },
+		}}
+		tasks, err := acquireRows(ctx, dbgen.New(stub), Command{Action: "close_task", Task: "VRN-42", Rev: 5}, false, nil, "")
+		if err != nil {
+			t.Fatalf("acquireRows = %v, want nil", err)
+		}
+		if !slices.Equal(tasks, []string{taskA}) {
+			t.Fatalf("locked tasks = %v, want [%s]", tasks, taskA)
+		}
+	})
+
+	t.Run("standalone dismiss and link acquire cleanly while take stays strict", func(t *testing.T) {
+		dismissStub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"LockDeskRevForUpdate":    func([]any) pgx.Row { return int64Row(8, nil) },
+			"SubmitLockPendingLetter": func([]any) pgx.Row { return pendingLetterRow("Mail", false, nil) },
+			"GetMessageTaskID":        func([]any) pgx.Row { return stringRow("", pgx.ErrNoRows) },
+		}}
+		if tasks, err := acquireRows(ctx, dbgen.New(dismissStub), Command{Action: "dismiss", ID: 12, Rev: 5}, false, nil, ""); err != nil || len(tasks) != 0 {
+			t.Fatalf("dismiss acquireRows = (%v, %v), want ([], nil)", tasks, err)
+		}
+
+		linkStub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"LockItemRevForUpdate":    func([]any) pgx.Row { return itemRevRow(2, 4, nil) },
+			"LockDeskRevForUpdate":    func([]any) pgx.Row { return int64Row(8, nil) },
+			"SubmitLockPendingLetter": func([]any) pgx.Row { return pendingLetterRow("Mail", false, nil) },
+			"GetMessageTaskID":        func([]any) pgx.Row { return stringRow("", pgx.ErrNoRows) },
+		}}
+		if tasks, err := acquireRows(ctx, dbgen.New(linkStub), Command{Action: "link", ID: 13, Task: taskA, Rev: 5}, false, nil, ""); err != nil || !slices.Equal(tasks, []string{taskA}) {
+			t.Fatalf("link acquireRows = (%v, %v), want ([%s], nil)", tasks, err, taskA)
+		}
+
+		takeStub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"LockDeskRevForUpdate":    func([]any) pgx.Row { return int64Row(8, nil) },
+			"SubmitLockPendingLetter": func([]any) pgx.Row { return pendingLetterRow("Mail", false, nil) },
+		}}
+		if _, err := acquireRows(ctx, dbgen.New(takeStub), Command{Action: "take", ID: 14, Rev: 5}, false, nil, ""); !errors.Is(err, stale) {
+			t.Fatalf("take acquireRows err = %v, want stale", err)
+		}
+	})
+
+	t.Run("resolveMissingPreLockTasks preserves db error and ignores ErrNoRows", func(t *testing.T) {
+		dbErr := errors.New("lookup failed")
+		errStub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"GetMessageTaskID": func([]any) pgx.Row { return stringRow("", dbErr) },
+		}}
+		if _, err := resolveMissingPreLockTasks(ctx, dbgen.New(errStub), Command{Action: "answer", ID: 5}, nil); !errors.Is(err, dbErr) {
+			t.Fatalf("got %v, want %v", err, dbErr)
+		}
+		noRowsStub := &stubQueryDB{handlers: map[string]func([]any) pgx.Row{
+			"GetMessageTaskID": func([]any) pgx.Row { return stringRow("", pgx.ErrNoRows) },
+		}}
+		got, err := resolveMissingPreLockTasks(ctx, dbgen.New(noRowsStub), Command{Action: "answer", ID: 5}, nil)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("ErrNoRows got (%v, %v), want ([], nil)", got, err)
 		}
 	})
 }
