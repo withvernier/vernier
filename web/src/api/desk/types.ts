@@ -220,6 +220,7 @@ export interface DeskTaskItem {
     repo?: string;
     baseSha?: string;
     commitSha?: string;
+    gitSnapshot?: DeskGitSnapshot;
     hasProof?: boolean;
     checkOutcomes?: DeskCheckOutcome[];
     guardPassed?: boolean;
@@ -321,6 +322,7 @@ export interface RawReview {
   proof?: unknown;
   checkout?: { branch: string; base: string; run: number } | null;
   result_risk?: RawResultRisk | null;
+  git_snapshot?: RawGitSnapshot | null;
   diff_comments?: RawDiffComment[] | null;
   actor_id?: string | null;
   actor_name?: string | null;
@@ -338,7 +340,26 @@ export interface RawPart {
   test_guard?: { passed?: boolean; request?: number; code_sha?: string } | null;
   check_outcomes?: (DeskCheckOutcome & { run: number; code_sha: string })[] | null;
   inputs?: { task?: string; part?: string }[] | null;
+  git_snapshot?: RawGitSnapshot | null;
   diff_comments?: RawDiffComment[] | null;
+}
+
+export interface RawGitSnapshot {
+  repo?: string | null;
+  base_sha?: string | null;
+  base_tree_sha?: string | null;
+  head_sha?: string | null;
+  tree_sha?: string | null;
+  file_blobs?: Record<string, string> | null;
+}
+
+export interface DeskGitSnapshot {
+  repo: string;
+  baseSha?: string;
+  baseTreeSha?: string;
+  headSha: string;
+  treeSha: string;
+  fileBlobs: Record<string, string>;
 }
 
 export interface RawIntentDriftAdvisory {

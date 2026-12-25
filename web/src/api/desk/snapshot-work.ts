@@ -5,7 +5,7 @@ import { formatTaskKey } from "@/lib/task-prefix";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { formatShortTime, mapResultRisk, projectLetterProvenance, shortCommitRef } from "./snapshot-provenance";
 import type { SnapshotContext } from "./snapshot";
-import type { DeskDiffComment, DeskInboxItem, DeskReviewItem, DeskTaskItem, RawDiffComment, RawTask } from "./types";
+import type { DeskDiffComment, DeskGitSnapshot, DeskInboxItem, DeskReviewItem, DeskTaskItem, RawDiffComment, RawGitSnapshot, RawTask } from "./types";
 
 type SnapshotMerge = SnapshotContext["merges"][number];
 type RawHistoryEntry = NonNullable<RawTask["history"]>[number];
@@ -40,6 +40,26 @@ export function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[
   }));
 }
 
+function mapGitSnapshot(raw?: RawGitSnapshot | null): DeskGitSnapshot | undefined {
+  const headSha = raw?.head_sha?.trim();
+  const treeSha = raw?.tree_sha?.trim();
+  if (!headSha || !treeSha) return undefined;
+  const fileBlobs: Record<string, string> = {};
+  if (raw?.file_blobs && typeof raw.file_blobs === "object") {
+    for (const [path, oid] of Object.entries(raw.file_blobs)) {
+      if (typeof oid === "string") fileBlobs[path] = oid;
+    }
+  }
+  return {
+    repo: raw?.repo?.trim() || "",
+    baseSha: raw?.base_sha?.trim() || undefined,
+    baseTreeSha: raw?.base_tree_sha?.trim() || undefined,
+    headSha,
+    treeSha,
+    fileBlobs,
+  };
+}
+
 export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "repo" | "parts">) {
   // Part outcomes only contain the latest attempt per check. Never transfer an
   // outcome to a different request for the same part or even the same commit.
@@ -63,7 +83,8 @@ export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "re
     (typeof h.proof === "string" && /^[0-9a-f]{7,40}$/i.test(h.proof.trim())
       ? h.proof.trim()
       : undefined);
-  const baseSha = h.checkout?.base?.trim() || undefined;
+  const gitSnapshot = mapGitSnapshot(h.git_snapshot);
+  const baseSha = h.checkout?.base?.trim() || gitSnapshot?.baseSha || undefined;
   const guardPassed = commitSha && guard?.request === h.id && guard.code_sha === commitSha
     ? guard.passed : undefined;
   const checkOutcomes = commitSha
@@ -80,9 +101,10 @@ export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "re
     rawAt: h.at,
     reason: h.reason,
     ref: shortCommitRef(h.ref),
-    repo: commit?.[0] ?? task?.repo,
+    repo: commit?.[0] ?? gitSnapshot?.repo ?? task?.repo,
     baseSha,
     commitSha,
+    gitSnapshot,
     hasProof: Boolean(h.proof),
     checkOutcomes,
     guardPassed,

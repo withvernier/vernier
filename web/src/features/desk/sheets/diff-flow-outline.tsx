@@ -1,18 +1,29 @@
-import { ChevronDown, ChevronRight, ShieldAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, ShieldAlert } from "lucide-react";
 import * as React from "react";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
 import { type Locale, useLocale } from "@/lib/i18n";
+import { type DiffFlowLabels, getDiffFlowLabels } from "./diff-flow-labels";
 import {
-  type DiffFlowLabels,
   type DiffLayer,
   type DiffLayerSection,
   type DiffOrderMode,
-  getDiffFlowLabels,
   groupOrderedDiffFiles,
   normalizeDiffPath,
   type OrderedDiffFile,
 } from "./diff-flow-order";
+
+const EMPTY_STALE_SET: ReadonlySet<string> = new Set();
+
+function normalizeStaleFileSet(staleFileSet?: ReadonlySet<string>): ReadonlySet<string> {
+  if (!staleFileSet || staleFileSet.size === 0) return EMPTY_STALE_SET;
+  const normalized = new Set<string>();
+  for (const raw of staleFileSet) {
+    const clean = normalizeDiffPath(raw);
+    if (clean) normalized.add(clean);
+  }
+  return normalized;
+}
 
 function fileBasename(path: string): string {
   const idx = path.lastIndexOf("/");
@@ -29,14 +40,18 @@ const LAYER_HEADER_TONE: Record<DiffLayer, string> = {
 
 function FlowFileButton({
   item,
+  labels,
   isOutOfPlan,
   isHighRisk,
+  isStale,
   isActive,
   onSelectFile,
 }: {
   item: OrderedDiffFile<MockDiffFile>;
+  labels: DiffFlowLabels;
   isOutOfPlan: boolean;
   isHighRisk: boolean;
+  isStale: boolean;
   isActive: boolean;
   onSelectFile: (filePath: string) => void;
 }) {
@@ -44,7 +59,8 @@ function FlowFileButton({
     <button
       type="button"
       data-flow-file={item.path}
-      title={item.path}
+      data-flow-stale={isStale ? "true" : undefined}
+      title={isStale ? `${item.path} · ${labels.staleFileTitle}` : item.path}
       onClick={() => onSelectFile(item.path)}
       className={cn(
         "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
@@ -52,15 +68,25 @@ function FlowFileButton({
           ? "border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
           : isOutOfPlan
             ? "border-warning-border bg-warning-bg/60 text-warning-fg hover:bg-warning-bg"
-            : isActive
-              ? "border-border-strong bg-surface text-foreground"
-              : item.isGenerated
-                ? "border-border-subtle bg-surface-subtle/35 text-muted-foreground hover:text-foreground"
-                : "border-border-subtle bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
+            : isStale
+              ? "border-info-border bg-info-bg/60 text-info-fg hover:bg-info-bg"
+              : isActive
+                ? "border-border-strong bg-surface text-foreground"
+                : item.isGenerated
+                  ? "border-border-subtle bg-surface-subtle/35 text-muted-foreground hover:text-foreground"
+                  : "border-border-subtle bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
       )}
     >
       {isHighRisk && <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />}
       <span className="max-w-[190px] truncate">{fileBasename(item.path)}</span>
+      {isStale && (
+        <span
+          data-stale-badge="true"
+          className="rounded border border-info-border bg-info-bg px-1 text-[9.5px] font-semibold leading-tight text-info-fg"
+        >
+          {labels.staleBadge}
+        </span>
+      )}
       <span className="text-[10px] tabular-nums text-success-fg">+{item.file.additions}</span>
       {item.file.deletions > 0 && (
         <span className="text-[10px] tabular-nums text-danger-fg">-{item.file.deletions}</span>
@@ -74,6 +100,7 @@ function FlowLayerSections({
   labels,
   outOfPlanSet,
   highRiskSet,
+  staleFileSet,
   normalizedActivePath,
   onSelectFile,
 }: {
@@ -81,6 +108,7 @@ function FlowLayerSections({
   labels: DiffFlowLabels;
   outOfPlanSet: ReadonlySet<string>;
   highRiskSet: ReadonlySet<string>;
+  staleFileSet: ReadonlySet<string>;
   normalizedActivePath?: string;
   onSelectFile: (filePath: string) => void;
 }) {
@@ -113,8 +141,10 @@ function FlowLayerSections({
                   <FlowFileButton
                     key={item.path}
                     item={item}
+                    labels={labels}
                     isOutOfPlan={outOfPlanSet.has(item.path)}
                     isHighRisk={highRiskSet.has(item.path)}
+                    isStale={staleFileSet.has(item.path)}
                     isActive={normalizedActivePath === item.path}
                     onSelectFile={onSelectFile}
                   />
@@ -128,12 +158,70 @@ function FlowLayerSections({
   );
 }
 
+function FlowOutlineHeader({
+  expanded,
+  onToggle,
+  labels,
+  visibleCount,
+  staleCount,
+  hiddenCount,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  labels: DiffFlowLabels;
+  visibleCount: number;
+  staleCount: number;
+  hiddenCount: number;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-[11px]">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary hover:text-foreground transition-colors cursor-pointer"
+      >
+        {expanded ? (
+          <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+        )}
+        <span>{labels.flowMapTitle}</span>
+        <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+          {visibleCount}
+        </span>
+      </button>
+
+      <div className="flex items-center gap-2">
+        {staleCount > 0 && (
+          <span
+            data-diff-stale-count={staleCount}
+            title={labels.staleFileTitle}
+            className="inline-flex items-center gap-1 rounded border border-info-border bg-info-bg px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-info-fg"
+          >
+            <RefreshCw className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>
+              {staleCount} {labels.staleCountNote}
+            </span>
+          </span>
+        )}
+        {hiddenCount > 0 && (
+          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
+            {hiddenCount} {labels.generatedHiddenNote}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DiffFlowOutline({
   orderedFiles,
   orderMode,
   hideGenerated,
   outOfPlanSet,
   highRiskSet,
+  staleFileSet,
   activeFilePath,
   defaultExpanded = true,
   onSelectFile,
@@ -144,6 +232,7 @@ export function DiffFlowOutline({
   hideGenerated: boolean;
   outOfPlanSet: ReadonlySet<string>;
   highRiskSet: ReadonlySet<string>;
+  staleFileSet?: ReadonlySet<string>;
   activeFilePath?: string;
   defaultExpanded?: boolean;
   onSelectFile: (filePath: string) => void;
@@ -157,9 +246,17 @@ export function DiffFlowOutline({
     () => (activeFilePath ? normalizeDiffPath(activeFilePath) : undefined),
     [activeFilePath],
   );
+  const normalizedStaleSet = React.useMemo(
+    () => normalizeStaleFileSet(staleFileSet),
+    [staleFileSet],
+  );
   const visibleItems = React.useMemo(
     () => (hideGenerated ? orderedFiles.filter((item) => !item.isGenerated) : [...orderedFiles]),
     [orderedFiles, hideGenerated],
+  );
+  const staleCount = React.useMemo(
+    () => visibleItems.reduce((sum, item) => sum + (normalizedStaleSet.has(item.path) ? 1 : 0), 0),
+    [visibleItems, normalizedStaleSet],
   );
   const hiddenCount = orderedFiles.length - visibleItems.length;
   const sections = React.useMemo(
@@ -174,30 +271,14 @@ export function DiffFlowOutline({
       data-diff-flow-outline={orderMode}
       className="shrink-0 border-b border-border-subtle bg-surface/85 px-3 sm:px-5 py-1.5"
     >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary hover:text-foreground transition-colors cursor-pointer"
-        >
-          {expanded ? (
-            <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-          )}
-          <span>{labels.flowMapTitle}</span>
-          <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
-            {visibleItems.length}
-          </span>
-        </button>
-
-        {hiddenCount > 0 && (
-          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-            {hiddenCount} {labels.generatedHiddenNote}
-          </span>
-        )}
-      </div>
+      <FlowOutlineHeader
+        expanded={expanded}
+        onToggle={() => setExpanded((v) => !v)}
+        labels={labels}
+        visibleCount={visibleItems.length}
+        staleCount={staleCount}
+        hiddenCount={hiddenCount}
+      />
 
       {expanded && visibleItems.length > 0 && (
         <div className="mt-2 max-h-40 space-y-2 overflow-y-auto pr-1 pb-0.5">
@@ -207,6 +288,7 @@ export function DiffFlowOutline({
               labels={labels}
               outOfPlanSet={outOfPlanSet}
               highRiskSet={highRiskSet}
+              staleFileSet={normalizedStaleSet}
               normalizedActivePath={normalizedActivePath}
               onSelectFile={onSelectFile}
             />
@@ -216,8 +298,10 @@ export function DiffFlowOutline({
                 <FlowFileButton
                   key={item.path}
                   item={item}
+                  labels={labels}
                   isOutOfPlan={outOfPlanSet.has(item.path)}
                   isHighRisk={highRiskSet.has(item.path)}
+                  isStale={normalizedStaleSet.has(item.path)}
                   isActive={normalizedActivePath === item.path}
                   onSelectFile={onSelectFile}
                 />

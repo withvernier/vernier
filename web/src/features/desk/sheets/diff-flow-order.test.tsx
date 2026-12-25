@@ -15,8 +15,14 @@ import {
   matchesPlannedPath,
   orderDiffFiles,
 } from "./diff-flow-order";
-import { DiffFlowOutline } from "./diff-sheet";
+import { DiffFlowOutline, DiffSheetHeader } from "./diff-sheet";
 import { computeEffectivePlanCheck } from "@/features/stream/stream-diff-data";
+import { collectEntityDiffTargets, computeStaleFileSet } from "@/features/stream/stream-diff-pane";
+import type { StreamEntity } from "@/lib/stream-items";
+import {
+  DIFF_FLOW_LABELS as DIRECT_DIFF_FLOW_LABELS,
+  getDiffFlowLabels as getDirectDiffFlowLabels,
+} from "./diff-flow-labels";
 
 function makeMockFile(filePath: string, additions = 10, deletions = 2): MockDiffFile {
   return {
@@ -264,8 +270,10 @@ describe("9-locale dictionary completeness", () => {
       SUPPORTED_LOCALES.map((l) => l.code).sort(),
     );
 
+    expect(DIRECT_DIFF_FLOW_LABELS).toBe(DIFF_FLOW_LABELS);
     for (const meta of SUPPORTED_LOCALES) {
       const labels = getDiffFlowLabels(meta.code);
+      expect(getDirectDiffFlowLabels(meta.code)).toBe(labels);
       expect(labels.orderFlow.trim().length).toBeGreaterThan(0);
       expect(labels.orderAlpha.trim().length).toBeGreaterThan(0);
       expect(labels.driftTitle.trim().length).toBeGreaterThan(0);
@@ -277,6 +285,10 @@ describe("9-locale dictionary completeness", () => {
       expect(labels.showGenerated.trim().length).toBeGreaterThan(0);
       expect(labels.showOutOfPlan.trim().length).toBeGreaterThan(0);
       expect(labels.hideOutOfPlan.trim().length).toBeGreaterThan(0);
+      expect(labels.staleBadge.trim().length).toBeGreaterThan(0);
+      expect(labels.staleCountNote.trim().length).toBeGreaterThan(0);
+      expect(labels.staleFileTitle.trim().length).toBeGreaterThan(0);
+      expect(labels.decisionDeltaBadge.trim().length).toBeGreaterThan(0);
       for (const layer of DIFF_LAYER_ORDER) {
         expect(labels.layers[layer].trim().length).toBeGreaterThan(0);
       }
@@ -465,5 +477,100 @@ describe("matchesPlannedPath strictness and serverOutside precedence", () => {
     expect(bannerHtml).toContain('data-diff-drift-banner="warning"');
     expect(bannerHtml).toContain('data-drift-file="internal/desk/b.go"');
     expect(bannerHtml).toContain("1 out of plan");
+  });
+});
+
+describe("stale file markers in DiffFlowOutline and DiffSheetHeader", () => {
+  it("highlights stale files with count and badge in both flow and alpha modes", () => {
+    const files = [
+      makeMockFile("web/src/features/desk/sheets/diff-sheet.tsx", 14, 3),
+      makeMockFile("web/src/features/desk/sheets/diff-flow-order.ts", 4, 2),
+    ];
+    const staleSet = new Set(["./web/src/features/desk/sheets/diff-sheet.tsx"]);
+
+    const flowHtml = renderToStaticMarkup(
+      <DiffFlowOutline
+        orderedFiles={orderDiffFiles(files, "flow")}
+        orderMode="flow"
+        hideGenerated={false}
+        outOfPlanSet={new Set()}
+        highRiskSet={new Set()}
+        staleFileSet={staleSet}
+        onSelectFile={() => {}}
+        locale="ru"
+      />,
+    );
+    expect(flowHtml).toContain('data-diff-stale-count="1"');
+    expect(flowHtml).toContain("1 изм. после решения");
+    expect(flowHtml).toContain('data-flow-file="web/src/features/desk/sheets/diff-sheet.tsx" data-flow-stale="true"');
+    expect(flowHtml).toContain('data-stale-badge="true"');
+    expect(flowHtml).toContain("обновлён");
+    expect(flowHtml).toContain('data-flow-file="web/src/features/desk/sheets/diff-flow-order.ts" title="web/src/features/desk/sheets/diff-flow-order.ts"');
+
+    const alphaHtml = renderToStaticMarkup(
+      <DiffFlowOutline
+        orderedFiles={orderDiffFiles(files, "alpha")}
+        orderMode="alpha"
+        hideGenerated={false}
+        outOfPlanSet={new Set()}
+        highRiskSet={new Set()}
+        staleFileSet={staleSet}
+        onSelectFile={() => {}}
+        locale="en"
+      />,
+    );
+    expect(alphaHtml).toContain('data-diff-stale-count="1"');
+    expect(alphaHtml).toContain("1 changed since decision");
+    expect(alphaHtml).toContain('data-flow-stale="true"');
+    expect(alphaHtml).toContain(">stale<");
+  });
+
+  it("renders decision_delta and stale badges in DiffSheetHeader from gitSnapshot target and omits them without snapshots", () => {
+    const entity = {
+      code: "VRN-1198",
+      title: "Tree diff",
+      parts: [],
+      paths: [],
+      history: [
+        {
+          id: 20, key: "R7", commitSha: "2222222222222222222222222222222222222222",
+          baseSha: "0000000000000000000000000000000000000000",
+          gitSnapshot: {
+            treeSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            fileBlobs: { "web/src/a.ts": "blob-new", "web/src/b.ts": "blob-same" },
+          },
+        },
+        {
+          id: 10, key: "R7", decision: "return", commitSha: "1111111111111111111111111111111111111111",
+          baseSha: "0000000000000000000000000000000000000000",
+          gitSnapshot: {
+            treeSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            fileBlobs: { "web/src/a.ts": "blob-old", "web/src/b.ts": "blob-same" },
+          },
+        },
+      ],
+    } as unknown as StreamEntity;
+
+    const deltaTarget = collectEntityDiffTargets(entity).find((t) => t.kind === "decision_delta");
+    expect(deltaTarget).toBeDefined();
+    const staleSet = computeStaleFileSet(deltaTarget);
+    expect([...staleSet]).toEqual(["web/src/a.ts"]);
+
+    const baseProps = {
+      entity, diffFilesCount: 2, totalAdd: 10, totalDel: 3, codeRemarksCount: 0,
+      orderMode: "flow" as const, onOrderModeChange: () => {},
+      labels: getDirectDiffFlowLabels("en"), onCloseSheet: () => {},
+    };
+    const headerWithStale = renderToStaticMarkup(
+      <DiffSheetHeader {...baseProps} staleFilesCount={staleSet.size} isDecisionDelta={deltaTarget?.kind === "decision_delta"} />,
+    );
+    expect(headerWithStale).toContain('data-diff-decision-delta="true"');
+    expect(headerWithStale).toContain("Δ since decision");
+    expect(headerWithStale).toContain('data-diff-stale-badge="true"');
+    expect(headerWithStale).toContain("1 stale");
+
+    const headerClean = renderToStaticMarkup(<DiffSheetHeader {...baseProps} />);
+    expect(headerClean).not.toContain("data-diff-decision-delta");
+    expect(headerClean).not.toContain("data-diff-stale-badge");
   });
 });
