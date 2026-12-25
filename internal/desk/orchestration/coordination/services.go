@@ -4,9 +4,11 @@ package coordination
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
@@ -111,6 +113,30 @@ type Services struct {
 	Host
 	coordinatorServices coordinatorServices
 	autonomy            atomic.Pointer[Autonomy]
+	reviewSubthreadMu   sync.RWMutex
+	reviewSubthreadExec coordinator.IntakeExecutor
+	reviewTwoTierProv   ReviewSubthreadTwoTierProvider
+}
+
+// SetReviewSubthreadExecutor overrides the 0-tool advisor executor (primarily for tests).
+func (a *Services) SetReviewSubthreadExecutor(exec coordinator.IntakeExecutor) {
+	a.reviewSubthreadMu.Lock()
+	a.reviewSubthreadExec = exec
+	a.reviewSubthreadMu.Unlock()
+}
+
+// SetReviewSubthreadTwoTierProvider attaches an optional provider for two-tier snapshots
+// (run_write_blob_snapshot / run_live_snapshot) and HunkProvenance grounding.
+func (a *Services) SetReviewSubthreadTwoTierProvider(p ReviewSubthreadTwoTierProvider) {
+	a.reviewSubthreadMu.Lock()
+	a.reviewTwoTierProv = p
+	a.reviewSubthreadMu.Unlock()
+}
+
+func (a *Services) reviewSubthreadDeps() (coordinator.IntakeExecutor, ReviewSubthreadTwoTierProvider) {
+	a.reviewSubthreadMu.RLock()
+	defer a.reviewSubthreadMu.RUnlock()
+	return a.reviewSubthreadExec, a.reviewTwoTierProv
 }
 
 func (a *Services) ListenPort() string {

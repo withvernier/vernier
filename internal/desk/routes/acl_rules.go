@@ -83,6 +83,10 @@ var (
 		"DELETE /api/tasks/{id}/hunk-notes/{note_id}":       aclOperatorMaintainer,
 		"POST /api/tasks/{id}/hunk-notes/{note_id}/promote": aclOperatorMaintainer,
 
+		// Ephemeral Read-only Review Subthread grounded on server facts (ADR-0063 §5).
+		// Strictly operator/reviewer-only (admin/maintainer in remote mode, local operator in local mode).
+		"POST /api/tasks/{id}/review-subthread": aclOperatorMaintainer,
+
 		// Git inspection, plan checks, hook checks, and merge endpoints.
 		"GET /api/git/diff": aclOperatorAgent,
 		"GET /api/git/file": aclOperatorOnly,

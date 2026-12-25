@@ -100,3 +100,102 @@ FROM run_check_outcome
 WHERE run_id = $1
   AND (sqlc.arg(tree_sha)::text = '' OR tree_sha = sqlc.arg(tree_sha)::text)
 ORDER BY id ASC;
+
+-- Read-only grounding queries for ADR-0063 Read-only Review Subthread.
+-- By design these queries NEVER touch operator_hunk_note (2D IFC private wall).
+
+-- name: ReviewSubthreadResolveTask :one
+SELECT
+    t.id::text AS task_id,
+    COALESCE(i.number, 0)::integer AS number,
+    t.title,
+    i.repo,
+    i.branch
+FROM task t
+JOIN item i ON i.task_id = t.id
+WHERE (sqlc.arg(task_id)::text <> '' AND t.id = CASE WHEN sqlc.arg(task_id)::text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sqlc.arg(task_id)::text::uuid END)
+   OR (sqlc.arg(task_number)::integer > 0 AND i.number = sqlc.arg(task_number)::integer)
+LIMIT 1;
+
+-- name: ReviewSubthreadGetRequestGrounding :one
+SELECT
+    r.id AS request_id,
+    r.plan_rev,
+    COALESCE(r.part, '')::text AS part,
+    r.commits,
+    COALESCE(sub.body, '')::text AS submit_body,
+    COALESCE((
+        SELECT string_agg(c.meaning, E'\n' ORDER BY pc.code)
+        FROM part_criterion pc
+        JOIN criterion c USING (task_id, code, revision)
+        WHERE pc.task_id = r.task_id AND pc.plan_rev = r.plan_rev AND pc.part = r.part
+    ), '')::text AS criterion_text,
+    COALESCE(fs.sheet, '{}'::jsonb)::jsonb AS fact_sheet,
+    COALESCE(gs.repo, '')::text AS snapshot_repo,
+    COALESCE(gs.base_sha, '')::text AS snapshot_base_sha,
+    COALESCE(gs.base_tree_sha, '')::text AS snapshot_base_tree_sha,
+    COALESCE(gs.head_sha, '')::text AS snapshot_head_sha,
+    COALESCE(gs.tree_sha, '')::text AS snapshot_tree_sha,
+    COALESCE(gs.file_blobs, '{}'::jsonb)::jsonb AS snapshot_file_blobs,
+    COALESCE(wr.id, 0)::bigint AS run_id,
+    COALESCE(wr.base_sha, '')::text AS run_base_sha,
+    COALESCE(wr.root, '')::text AS worktree_path,
+    COALESCE(cd.id, 0)::bigint AS dispatch_id,
+    COALESCE(rt.ledger, '{}'::jsonb)::jsonb AS ledger_json
+FROM review_request r
+LEFT JOIN submission sub ON sub.request_id = r.id
+LEFT JOIN desk_commit_fact_sheet fs ON fs.request_id = r.id
+LEFT JOIN review_request_git_snapshot gs ON gs.request_id = r.id
+LEFT JOIN LATERAL (
+    SELECT u.id, u.base_sha, u.root
+    FROM work_run u
+    WHERE u.request_id = r.id
+       OR (u.task_id = r.task_id AND u.part = r.part)
+    ORDER BY (u.request_id = r.id) DESC, u.id DESC
+    LIMIT 1
+) wr ON true
+LEFT JOIN LATERAL (
+    SELECT d.id
+    FROM coordinator_dispatch d
+    WHERE wr.id > 0 AND d.work_run_id = wr.id
+    ORDER BY d.id DESC
+    LIMIT 1
+) cd ON true
+LEFT JOIN LATERAL (
+    SELECT t.ledger
+    FROM run_telemetry t
+    WHERE wr.id > 0 AND t.run_id = wr.id
+    ORDER BY t.id DESC
+    LIMIT 1
+) rt ON true
+WHERE r.task_id = sqlc.arg(task_id)::uuid
+  AND r.part IS NOT NULL
+  AND (sqlc.arg(request_id)::bigint = 0 OR r.id = sqlc.arg(request_id)::bigint)
+  AND (sqlc.arg(part)::text = '' OR r.part = sqlc.arg(part)::text)
+  AND (sqlc.arg(tree_sha)::text = '' OR gs.tree_sha = sqlc.arg(tree_sha)::text)
+ORDER BY r.id DESC
+LIMIT 1;
+
+-- name: ReviewSubthreadGetCompareSnapshot :one
+SELECT
+    r.id AS request_id,
+    COALESCE(gs.repo, '')::text AS repo,
+    COALESCE(gs.base_sha, '')::text AS base_sha,
+    COALESCE(gs.base_tree_sha, '')::text AS base_tree_sha,
+    COALESCE(gs.head_sha, '')::text AS head_sha,
+    COALESCE(gs.tree_sha, '')::text AS tree_sha,
+    COALESCE(gs.file_blobs, '{}'::jsonb)::jsonb AS file_blobs
+FROM review_request r
+JOIN review_request_git_snapshot gs ON gs.request_id = r.id
+WHERE r.task_id = sqlc.arg(task_id)::uuid
+  AND r.part IS NOT NULL
+  AND (
+      (sqlc.arg(compare_request_id)::bigint > 0 AND r.id = sqlc.arg(compare_request_id)::bigint)
+      OR (
+          sqlc.arg(compare_request_id)::bigint = 0
+          AND r.part = sqlc.arg(part)::text
+          AND r.id < sqlc.arg(before_request_id)::bigint
+      )
+  )
+ORDER BY r.id DESC
+LIMIT 1;
