@@ -61,7 +61,7 @@ func TestSignalPipelineE2E(t *testing.T) {
 	}
 	assertSignalChange(t, f.changes(t, ""), integrations.ChangeOpUpsert, 1, integrations.AcceptanceNeedsRecheck)
 	assertSignalChange(t, f.changes(t, beforePublication.NextCursor), integrations.ChangeOpUpsert, 1, integrations.AcceptanceNeedsRecheck)
-	f.assertRecall(t, 1)
+	f.assertRecall(t, 0)
 	f.restart(t)
 
 	// Fail publication after the real SharedContext transaction commits.

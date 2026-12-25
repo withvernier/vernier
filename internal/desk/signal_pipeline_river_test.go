@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
 )
 
@@ -38,21 +39,36 @@ func TestSignalPipelineRiverMode(t *testing.T) {
 // not start River. A failed event stays pending and blocks later events for
 // its item. Other items can still advance.
 func (p *SignalPipeline) ProcessPending(ctx context.Context, limit int) (int, error) {
+	q := dbgen.New(p.db)
 	var after int64
 	var processed int
 	var failures error
 	for range limit {
-		var event signalPropagation
-		err := event.scan(p.db.QueryRow(ctx, `SELECT `+signalPropagationColumns+`, o.revision_num `+signalPropagationFrom+`
-			WHERE o.status = 'pending' AND o.revision_num > $1 AND `+signalPropagationReady+`
-			ORDER BY o.revision_num LIMIT 1`, after), &after)
-		if errors.Is(err, pgx.ErrNoRows) {
+		ready, err := q.ListReadySignalPropagationOutbox(ctx, dbgen.ListReadySignalPropagationOutboxParams{
+			RevisionNum: after,
+			Limit:       1,
+		})
+		if err != nil {
+			return processed, errors.Join(failures, err)
+		}
+		if len(ready) == 0 {
 			break
+		}
+		after = ready[0].RevisionNum
+		row, err := q.GetPendingSignalPropagationEvent(ctx, dbgen.GetPendingSignalPropagationEventParams{
+			ProjectID: ready[0].ProjectID,
+			ID:        ready[0].ID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
 		}
 		if err != nil {
 			return processed, errors.Join(failures, err)
 		}
-		changed, err := p.processSignalPropagation(ctx, event)
+		if !row.Ready {
+			continue
+		}
+		changed, err := p.processSignalPropagation(ctx, signalPropagationFromRow(row))
 		failures = errors.Join(failures, err)
 		if changed {
 			processed++

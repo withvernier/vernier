@@ -18,7 +18,7 @@ type riverRuntimeState struct {
 	active atomic.Bool
 }
 
-func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) {
+func runRiverRuntime(ctx context.Context, a *App, engine *coordination.Engine) {
 	state := &riverRuntimeState{wake: make(chan struct{}, 1)}
 	if !a.riverState.CompareAndSwap(nil, state) {
 		return
@@ -26,7 +26,7 @@ func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) 
 	defer a.riverState.CompareAndSwap(state, nil)
 
 	bootstrapCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	runtime, err := pgops.BootstrapRiver(bootstrapCtx, a.db, a.riverConfig(engine))
+	runtime, err := pgops.BootstrapRiver(bootstrapCtx, a.db, riverConfig(a, engine))
 	cancel()
 	if err != nil {
 		pgops.LogNonFatalErr("river.bootstrap", err, context.Canceled)
@@ -53,7 +53,7 @@ func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) 
 	}
 }
 
-func (a *App) riverConfig(engine *coordination.Engine) river.Config {
+func riverConfig(a *App, engine *coordination.Engine) river.Config {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &signalRiverWorker{pipeline: NewSignalPipeline(a.db)})
 	river.AddWorker(workers, &signalRiverDispatcher{db: a.db})
@@ -86,7 +86,7 @@ func (a *App) AttentionRiverActive() bool {
 	return state != nil && state.active.Load()
 }
 
-func (a *App) wakeSignalRiver() {
+func wakeSignalRiver(a *App) {
 	if a == nil {
 		return
 	}

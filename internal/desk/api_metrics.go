@@ -214,7 +214,7 @@ func registerSignalsMux(mux *http.ServeMux, a *App) {
 		return knowledge.SignalV1Scope{ProjectID: projectIDForIdentity(a), ConnectionID: connection}, p.IsConnector() && ok
 	})
 	mux.HandleFunc("POST "+signalsPath, func(w http.ResponseWriter, r *http.Request) {
-		ingress.ServeHTTP(signalDispatchResponse{ResponseWriter: w, wake: a.wakeSignalRiver}, r)
+		ingress.ServeHTTP(signalDispatchResponse{ResponseWriter: w, wake: func() { wakeSignalRiver(a) }}, r)
 	})
 	mux.HandleFunc("GET "+signalsPath, func(w http.ResponseWriter, r *http.Request) { readSignals(a, w, r) })
 	mux.HandleFunc("GET "+signalRevisionsPath, func(w http.ResponseWriter, r *http.Request) { readSignals(a, w, r) })

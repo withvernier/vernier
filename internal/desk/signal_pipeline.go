@@ -149,24 +149,19 @@ type signalPropagation struct {
 	recordedAt         time.Time
 }
 
-const signalPropagationColumns = `o.id, o.project_id, o.connection_id, o.external_object_id, o.revision,
-	COALESCE(r.replaces, ''), o.event_kind, r.recorded_at`
-
-const signalPropagationFrom = `FROM signal_propagation_outbox o
-	JOIN external_signal_revision r ON (r.project_id, r.connection_id, r.item, r.revision)
-	    = (o.project_id, o.connection_id, o.external_object_id, o.revision)`
-
-const signalPropagationReady = `NOT EXISTS (
-	SELECT FROM signal_propagation_outbox prior
-	WHERE (prior.project_id, prior.connection_id, prior.external_object_id)
-	    = (o.project_id, o.connection_id, o.external_object_id)
-	  AND prior.status = 'pending' AND prior.revision_num < o.revision_num
-)`
-
-func (e *signalPropagation) scan(row pgx.Row, extra ...any) error {
-	fields := []any{&e.id, &e.key.Project, &e.key.Connection, &e.key.Item, &e.revision,
-		&e.replaces, &e.op, &e.recordedAt}
-	return row.Scan(append(fields, extra...)...)
+func signalPropagationFromRow(row dbgen.GetPendingSignalPropagationEventRow) signalPropagation {
+	return signalPropagation{
+		id: row.ID,
+		key: knowledge.SignalV1ItemKey{
+			Project:    row.ProjectID,
+			Connection: row.ConnectionID,
+			Item:       row.ExternalObjectID,
+		},
+		revision:   row.Revision,
+		replaces:   row.Replaces,
+		op:         knowledge.SignalV1Op(row.EventKind),
+		recordedAt: row.RecordedAt,
+	}
 }
 
 func (p *SignalPipeline) processSignalPropagation(ctx context.Context, event signalPropagation) (bool, error) {
@@ -382,19 +377,7 @@ func (w *signalRiverWorker) Work(ctx context.Context, job *river.Job[SignalPropa
 	if !row.Ready {
 		return river.JobSnooze(signalRiverInterval)
 	}
-	event := signalPropagation{
-		id: row.ID,
-		key: knowledge.SignalV1ItemKey{
-			Project:    row.ProjectID,
-			Connection: row.ConnectionID,
-			Item:       row.ExternalObjectID,
-		},
-		revision:   row.Revision,
-		replaces:   row.Replaces,
-		op:         knowledge.SignalV1Op(row.EventKind),
-		recordedAt: row.RecordedAt,
-	}
-	_, err = w.pipeline.processSignalPropagation(ctx, event)
+	_, err = w.pipeline.processSignalPropagation(ctx, signalPropagationFromRow(row))
 	return err
 }
 

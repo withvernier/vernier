@@ -339,11 +339,11 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 	if err != nil {
 		return result, err
 	}
-	a.publishChangeResult(ctx, c, &result, nextRev, event)
+	publishChangeResult(ctx, a, c, &result, nextRev, event)
 	return result, nil
 }
 
-func (a *App) publishChangeResult(ctx context.Context, c Command, result *transaction.Result, nextRev int64, event *NotifyEvent) {
+func publishChangeResult(ctx context.Context, a *App, c Command, result *transaction.Result, nextRev int64, event *NotifyEvent) {
 	result.Rev = nextRev
 	kind := eventKindForAction(c.Action)
 	a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})

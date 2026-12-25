@@ -316,7 +316,7 @@ func (a *App) StartCoordinator() {
 	engine.Start()
 	if a.db != nil && a.warmupCtx != nil {
 		services.RunBackground(func(ctx context.Context) {
-			a.runRiverRuntime(ctx, engine)
+			runRiverRuntime(ctx, a, engine)
 		})
 	}
 }
@@ -397,7 +397,7 @@ func (a *App) coordination() *coordination.Services {
 				OperatorTopic: sseTopicOperator,
 				RunBackground: func(run func(context.Context)) {
 					a.warmupMu.Lock()
-					if a.warmupCtx.Err() != nil {
+					if a.warmupCtx == nil || a.warmupCtx.Err() != nil {
 						a.warmupMu.Unlock()
 						return
 					}

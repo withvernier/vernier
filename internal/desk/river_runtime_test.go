@@ -178,13 +178,13 @@ func TestRiverRuntimeState(t *testing.T) {
 	if nilApp.AttentionRiverActive() {
 		t.Fatal("nil App reported River as active")
 	}
-	nilApp.wakeSignalRiver()
+	wakeSignalRiver(nilApp)
 
 	var app, other App
 	if app.AttentionRiverActive() {
 		t.Fatal("idle App reported River as active")
 	}
-	app.wakeSignalRiver()
+	wakeSignalRiver(&app)
 
 	state := &riverRuntimeState{wake: make(chan struct{}, 1)}
 	if !app.riverState.CompareAndSwap(nil, state) {
@@ -197,8 +197,8 @@ func TestRiverRuntimeState(t *testing.T) {
 		t.Fatal("unstarted River reported active")
 	}
 
-	app.wakeSignalRiver()
-	app.wakeSignalRiver() // Must coalesce without blocking.
+	wakeSignalRiver(&app)
+	wakeSignalRiver(&app) // Must coalesce without blocking.
 	select {
 	case <-state.wake:
 	default:
