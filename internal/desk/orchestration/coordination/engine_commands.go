@@ -17,8 +17,8 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/dbgen/metricsdb"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/observability"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
 )
@@ -63,8 +63,10 @@ func (engineDispatchRuntime) CurrentSkillSHA() string {
 }
 
 func (r engineDispatchRuntime) LoadRunnerHistory(ctx context.Context, project string, since, asOf time.Time, limit int) ([]coord.ReliabilityObservation, error) {
-	reports := observability.NewReports(r.engine.app.DB, nil, observability.L4Codes{})
-	return reports.RunnerHistory(ctx, project, since, asOf, limit)
+	if r.engine == nil || r.engine.app == nil || r.engine.app.DB == nil {
+		return coord.RunnerHistory(ctx, nil, project, since, asOf, limit)
+	}
+	return coord.RunnerHistory(ctx, metricsdb.New(r.engine.app.DB), project, since, asOf, limit)
 }
 
 func (c *Engine) UpdateMode(ctx context.Context, req CoordinatorModeRequest) (CoordinatorStatusResponse, error) {
@@ -253,12 +255,7 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	if repoKey == "" || (c.app.Project != "" && repoKey != c.app.Project) {
 		return CoordinatorDispatch{}, deskkit.Problem("Повтор запуска недоступен: задача не привязана к репозиторию рабочего проекта")
 	}
-	if err := q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
-		TaskKey: prev.TaskKey, PartKey: prev.PartKey,
-	}); err != nil {
-		return CoordinatorDispatch{}, err
-	}
-	created, err := q.CoordinatorInsertQueuedRetry(ctx, retryParams)
+	created, err := c.reserveRetryDispatch(ctx, prev, retryParams)
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
@@ -274,6 +271,27 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	pgops.LogNonFatalErr("coordinator.retry.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return MapDispatchRow(created), nil
+}
+
+func (c *Engine) reserveRetryDispatch(ctx context.Context, prev dbgen.CoordinatorDispatch, retryParams dbgen.CoordinatorInsertQueuedRetryParams) (dbgen.CoordinatorDispatch, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	var created dbgen.CoordinatorDispatch
+	err := pgx.BeginFunc(ctx, c.app.DB, func(tx pgx.Tx) error {
+		txq := dbgen.New(tx)
+		if err := coord.CheckParallelCapacity(ctx, txq); err != nil {
+			return err
+		}
+		if err := txq.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
+			TaskKey: prev.TaskKey, PartKey: prev.PartKey,
+		}); err != nil {
+			return err
+		}
+		var err error
+		created, err = txq.CoordinatorInsertQueuedRetry(ctx, retryParams)
+		return err
+	})
+	return created, err
 }
 
 func (c *Engine) buildRetryDispatchParams(ctx context.Context, prev dbgen.CoordinatorDispatch, resolvedID string) dbgen.CoordinatorInsertQueuedRetryParams {

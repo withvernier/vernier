@@ -9,7 +9,6 @@ import (
 
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen/metricsdb"
-	"vernier/internal/desk/observability"
 )
 
 const (
@@ -51,8 +50,8 @@ func TestPG17RunnerHistoryAttributesFirstDecidedRequest(t *testing.T) {
 		t.Fatalf("unexpected run and verdict links: %+v", rows)
 	}
 
-	reports := observability.NewReports(pool, nil, observability.L4Codes{})
-	history, err := reports.RunnerHistory(t.Context(), query.Project, query.Since, query.AsOf, 10)
+	mq := metricsdb.New(pool)
+	history, err := coord.RunnerHistory(t.Context(), mq, query.Project, query.Since, query.AsOf, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +75,11 @@ func TestPG17RunnerHistoryAttributesFirstDecidedRequest(t *testing.T) {
 			t.Fatalf("unexpected first-pass yield: %+v", cohort)
 		}
 	}
-	history, err = reports.RunnerHistory(t.Context(), query.Project, now.Add(-45*time.Minute), now, 1)
+	history, err = coord.RunnerHistory(t.Context(), mq, query.Project, now.Add(-45*time.Minute), now, 1)
 	if err != nil || len(history) != 1 || history[0].RunnerProfile != "claude" || history[0].FirstDecision != nil {
 		t.Fatalf("narrow window promoted a later decision: %+v, %v", history, err)
 	}
-	history, err = reports.RunnerHistory(t.Context(), query.Project, query.Since, now.Add(-90*time.Minute), 10)
+	history, err = coord.RunnerHistory(t.Context(), mq, query.Project, query.Since, now.Add(-90*time.Minute), 10)
 	if err != nil || len(history) != 1 || history[0].RunnerProfile != "codex" || history[0].FirstDecision != nil {
 		t.Fatalf("read a future decision or observation: %+v, %v", history, err)
 	}
@@ -116,8 +115,8 @@ func TestPG17RunnerHistoryScopesAndPreservesUnknowns(t *testing.T) {
 	match(0, 0, 1, "worker", "no-project-link", "{}")
 	match(run, 0, 0, "worker", "", `{"coverage":"none","edit_fail_loops":0,"tool_calls_total":0,"tool_errors_total":0}`)
 
-	reports := observability.NewReports(pool, nil, observability.L4Codes{})
-	history, err := reports.RunnerHistory(t.Context(), runnerHistoryProject, now.Add(-time.Hour), now, 2)
+	mq := metricsdb.New(pool)
+	history, err := coord.RunnerHistory(t.Context(), mq, runnerHistoryProject, now.Add(-time.Hour), now, 2)
 	if err != nil || len(history) != 2 {
 		t.Fatalf("expected exactly two observations after filtering and deduplication: %+v, %v", history, err)
 	}
@@ -131,7 +130,7 @@ func TestPG17RunnerHistoryScopesAndPreservesUnknowns(t *testing.T) {
 			t.Fatalf("missing evidence became a measurement: %+v", row)
 		}
 	}
-	history, err = reports.RunnerHistory(t.Context(), runnerHistoryProject, now.Add(-time.Hour), now.Add(-time.Minute), 10)
+	history, err = coord.RunnerHistory(t.Context(), mq, runnerHistoryProject, now.Add(-time.Hour), now.Add(-time.Minute), 10)
 	if err != nil || len(history) != 2 || history[1].RunnerProfile != "selected" ||
 		history[1].ID != fmt.Sprintf("work-run:%d", run) || history[1].RecordedTurns != nil || history[1].Tools != nil {
 		t.Fatalf("exact dispatch-to-run link or partial counters mishandled: %+v, %v", history, err)
