@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -116,5 +118,113 @@ func TestCacheReadUnavailableBranch(t *testing.T) {
 	var appErr *deskkit.Error
 	if !errors.As(err, &appErr) || appErr.HTTPStatus() != http.StatusServiceUnavailable || cache.BuildCount() != 0 {
 		t.Fatalf("unavailable branch: got %v after %d loads", err, cache.BuildCount())
+	}
+}
+
+func TestBuildSnapshotParallelCommitLoadAndRaceSafety(t *testing.T) {
+	repo := indexRepo(t)
+	sha := commitIndexDocs(t, repo, map[string]string{
+		"go.mod":           "module example.com/demo\n\ngo 1.24\n",
+		"pkg/core/core.go": "package core\n\nfunc Ping() string { return \"ok\" }\n",
+		"openspec/architecture.yaml": strings.Join([]string{
+			"system: {id: demo, name: Demo}",
+			"people: [{id: user, name: User}]",
+			"external: [{id: fs, name: Storage}]",
+			"containers:",
+			"  - {id: app, name: App}",
+			"components:",
+			"  - id: core",
+			"    name: Core",
+			"    container: app",
+			"    code: [pkg/core]",
+			"    capabilities: [core]",
+			"relations:",
+			"  - {from: user, to: app, label: Uses}",
+			"  - {from: core, to: fs, label: Reads}",
+			"traces:",
+			"  - {component: core, file: pkg/core/core.go, symbol: Ping, test: pkg/core/core_test.go#TestPing}",
+		}, "\n") + "\n",
+		"openspec/specs/core/spec.md": strings.Join([]string{
+			"# core Specification",
+			"",
+			"## Purpose",
+			"",
+			"Core behavior.",
+			"",
+			"## Requirements",
+			"",
+			"### Requirement: Ping",
+			"",
+			"Core SHALL respond with ok.",
+			"",
+			"#### Scenario: Ping succeeds",
+			"",
+			"- **WHEN** caller invokes Ping",
+			"- **THEN** Ping returns ok",
+			"- Test: `pkg/core/core_test.go#TestPing`",
+		}, "\n") + "\n",
+		"docs/adr/ADR-0001-core.md": strings.Join([]string{
+			"---",
+			"status: accepted",
+			"affects_c4: [core]",
+			"capabilities: [core]",
+			"---",
+			"# ADR-0001: Core",
+			"",
+			"## Context",
+			"",
+			"Use core package.",
+		}, "\n") + "\n",
+		"openspec/changes/clean-change/proposal.md":  "---\ntask: VRN-1227\n---\n# Clean\n",
+		"openspec/changes/clean-change/tasks.md":     "- [ ] safe task\n",
+		"openspec/changes/leaked-change/proposal.md": "---\ntask: VRN-1228\n---\n# Leaked\n",
+		"openspec/changes/leaked-change/tasks.md":    "- [ ] contains SECRET_TOKEN\n",
+	})
+
+	secretCheck := func(_ context.Context, bodies ...string) error {
+		for _, body := range bodies {
+			if strings.Contains(body, "SECRET_TOKEN") {
+				return errors.New("secret detected")
+			}
+		}
+		return nil
+	}
+
+	const workers = 4
+	results := make([]knowledge.KnowledgeResponse, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = knowledge.BuildSnapshot(t.Context(), repo, sha, secretCheck)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d BuildSnapshot: %v", i, errs[i])
+		}
+		got := results[i]
+		if got.SHA != sha || got.Branch != repo.Branch {
+			t.Fatalf("worker %d metadata: got sha=%q branch=%q", i, got.SHA, got.Branch)
+		}
+		if len(got.Specs) != 1 || got.Specs[0].UpdatedSHA == "" || got.Specs[0].UpdatedAt == "" {
+			t.Fatalf("worker %d specs missing FileLastModified metadata: %+v", i, got.Specs)
+		}
+		if len(got.ADRs) != 1 || got.ADRs[0].UpdatedSHA == "" || got.ADRs[0].UpdatedAt == "" {
+			t.Fatalf("worker %d ADRs missing FileLastModified metadata: %+v", i, got.ADRs)
+		}
+		if got.Reflexion == nil || got.ReflexionError != "" {
+			t.Fatalf("worker %d reflexion failed: report=%+v err=%q", i, got.Reflexion, got.ReflexionError)
+		}
+		if len(got.Checklists) != 1 {
+			t.Fatalf("worker %d expected 1 filtered checklist, got %+v", i, got.Checklists)
+		}
+		if _, ok := got.Checklists["clean-change"]; !ok {
+			t.Fatalf("worker %d missing clean-change checklist in %+v", i, got.Checklists)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,5 +140,129 @@ func TestReadActivityTimelineEmptyAndSyntheticGitRepo(t *testing.T) {
 	}
 	if merges != 1 {
 		t.Errorf("merge commits = %d, want 1", merges)
+	}
+}
+
+func TestReadGitCommitsCacheHitSingleflightAndFreshCommitInvalidation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	bucket := time.Now().UTC().Truncate(15 * time.Second)
+	from := bucket.Add(-30 * time.Minute)
+	to := bucket.Add(14 * time.Second)
+	runGitAt := func(ts time.Time, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", append([]string{
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", "user.email=test@example.invalid",
+			"-c", "commit.gpgSign=false",
+		}, args...)...)
+		if !ts.IsZero() {
+			stamp := ts.UTC().Format(time.RFC3339)
+			cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_DATE="+stamp, "GIT_COMMITTER_DATE="+stamp)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGitAt(time.Time{}, "init", "--template=", "-b", "main")
+	runGitAt(bucket.Add(-2*time.Minute), "commit", "--allow-empty", "-m", "feat: VRN-1227 initial cached commit")
+	opts := reports.ActivityTimelineOptions{TargetBranch: "main"}
+
+	// Pre-canceled context returns an empty non-nil slice without panicking.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := reports.ReadGitCommits(canceledCtx, dir, from, to, opts); got == nil || len(got) != 0 {
+		t.Fatalf("canceled context: got %#v, want empty non-nil slice", got)
+	}
+
+	// Concurrent cold readers coalesce through singleflight without data races.
+	_, missesBefore := reports.GitCommitsCacheStats()
+	const workers = 8
+	results := make([][]reports.ActivityTimelineCommit, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx] = reports.ReadGitCommits(ctx, dir, from, to, opts)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, got := range results {
+		if len(got) != 1 || got[0].Task != "VRN-1227" {
+			t.Fatalf("worker %d: got %+v, want single VRN-1227 commit", i, got)
+		}
+	}
+	hitsAfterBurst, missesAfterBurst := reports.GitCommitsCacheStats()
+	if missesAfterBurst-missesBefore != 1 {
+		t.Fatalf("expected singleflight cold burst to run git log once, misses delta = %d", missesAfterBurst-missesBefore)
+	}
+
+	// A follow-up call within the same 15s bucket hits cache and returns an isolated copy.
+	cached := reports.ReadGitCommits(ctx, dir, from.Add(time.Second), to.Add(-time.Second), opts)
+	if len(cached) != 1 || cached[0].Task != "VRN-1227" {
+		t.Fatalf("cached read: got %+v, want single VRN-1227 commit", cached)
+	}
+	hitsAfterHit, missesAfterHit := reports.GitCommitsCacheStats()
+	if hitsAfterHit <= hitsAfterBurst || missesAfterHit != missesAfterBurst {
+		t.Fatalf("expected cache hit without new miss: hits %d->%d, misses %d->%d", hitsAfterBurst, hitsAfterHit, missesAfterBurst, missesAfterHit)
+	}
+	cached[0].Subject = "mutated-by-caller"
+	again := reports.ReadGitCommits(ctx, dir, from, to, opts)
+	if len(again) != 1 || again[0].Subject == "mutated-by-caller" {
+		t.Fatalf("cached slice was mutated by caller: %+v", again)
+	}
+
+	// Adding a new commit on main changes the resolved HEAD SHA and is visible immediately for the exact same window.
+	runGitAt(bucket.Add(-1*time.Minute), "commit", "--allow-empty", "-m", "feat: VRN-1228 fresh commit")
+	fresh := reports.ReadGitCommits(ctx, dir, from, to, opts)
+	if len(fresh) != 2 || fresh[0].Task != "VRN-1227" || fresh[1].Task != "VRN-1228" {
+		t.Fatalf("fresh read after commit: got %+v, want [VRN-1227, VRN-1228]", fresh)
+	}
+	_, missesAfterFresh := reports.GitCommitsCacheStats()
+	if missesAfterFresh != missesAfterHit+1 {
+		t.Fatalf("expected fresh commit to miss cache once: misses %d->%d", missesAfterHit, missesAfterFresh)
+	}
+}
+
+func TestReadActivityTimelineParallelDBAndGit(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := initTempPGPool(t, "ctx-activity-parallel-")
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", append([]string{
+			"-C", dir,
+			"-c", "user.name=Test",
+			"-c", "user.email=test@example.invalid",
+			"-c", "commit.gpgSign=false",
+		}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit("init", "--template=", "-b", "main")
+	runGit("commit", "--allow-empty", "-m", "feat: VRN-1227 parallel timeline commit")
+
+	resp, err := reports.ReadActivityTimeline(ctx, pool, dir, "1h")
+	if err != nil {
+		t.Fatalf("ReadActivityTimeline with DB+git: %v", err)
+	}
+	if len(resp.Commits) != 1 || resp.Commits[0].Task != "VRN-1227" {
+		t.Fatalf("expected parallel git commit VRN-1227, got %+v", resp.Commits)
+	}
+	if resp.Runs == nil || resp.Friction.Items == nil {
+		t.Fatalf("expected non-nil runs and friction items, got %+v", resp)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := reports.ReadActivityTimeline(canceledCtx, pool, dir, "1h"); err == nil {
+		t.Fatal("expected error for canceled context with DB")
 	}
 }

@@ -152,8 +152,29 @@ func BuildSnapshot(ctx context.Context, repo gitcheck.Repository, sha string, ch
 		return KnowledgeResponse{}, deskkit.UnprocessableEntity("В каталоге есть ошибки. Проверьте спецификации, ADR и карту C4.", err)
 	}
 
-	if !fromShadow {
-		fileMeta, _ = repo.FileLastModified(ctx, sha, "docs/adr", "openspec/specs")
+	var reflexion *openspec.ReflexionReport
+	var reflexionErr string
+	var checklistDocs map[string]string
+	var checklistErr error
+	if fromShadow {
+		reflexion, reflexionErr = checkPathReflexion(repo.Path, library.Architecture)
+		checklistDocs, checklistErr = loadShadowChecklistDocuments(repo.Path)
+	} else {
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			fileMeta, _ = repo.FileLastModified(ctx, sha, "docs/adr", "openspec/specs")
+		}()
+		go func() {
+			defer wg.Done()
+			reflexion, reflexionErr = checkCommitReflexion(ctx, repo, sha, library.Architecture)
+		}()
+		go func() {
+			defer wg.Done()
+			checklistDocs, checklistErr = repo.Documents(ctx, sha, isActiveChecklistDocument, "openspec/changes")
+		}()
+		wg.Wait()
 	}
 
 	var specs []KnowledgeSpecDocument
@@ -181,35 +202,8 @@ func BuildSnapshot(ctx context.Context, repo gitcheck.Repository, sha string, ch
 		}
 	}
 
-	var reflexion *openspec.ReflexionReport
-	var reflexionErr string
-	if fromShadow {
-		if report, rerr := openspec.CheckReflexion(repo.Path, library.Architecture); rerr == nil {
-			reflexion = &report
-		} else {
-			reflexionErr = rerr.Error()
-		}
-	} else if treeFS, terr := repo.SourceTreeFS(ctx, sha); terr == nil {
-		if report, rerr := openspec.CheckReflexionFS(treeFS, library.Architecture); rerr == nil {
-			reflexion = &report
-		} else {
-			reflexionErr = rerr.Error()
-		}
-	} else if report, rerr := openspec.CheckReflexion(repo.Path, library.Architecture); rerr == nil {
-		reflexion = &report
-	} else {
-		reflexionErr = rerr.Error()
-	}
-
 	// A missing or unreadable work list must not block the specification catalog.
 	var lists map[string]openspec.Checklist
-	var checklistDocs map[string]string
-	var checklistErr error
-	if fromShadow {
-		checklistDocs, checklistErr = loadShadowChecklistDocuments(repo.Path)
-	} else {
-		checklistDocs, checklistErr = repo.Documents(ctx, sha, isActiveChecklistDocument, "openspec/changes")
-	}
 	if checklistErr == nil {
 		lists = openspec.Checklists(checklistDocs)
 		for change, list := range lists {
@@ -228,4 +222,23 @@ func BuildSnapshot(ctx context.Context, repo gitcheck.Repository, sha string, ch
 		Reflexion:      reflexion,
 		ReflexionError: reflexionErr,
 	}, nil
+}
+
+func checkCommitReflexion(ctx context.Context, repo gitcheck.Repository, sha string, arch openspec.Architecture) (*openspec.ReflexionReport, string) {
+	if treeFS, err := repo.SourceTreeFS(ctx, sha); err == nil {
+		report, rerr := openspec.CheckReflexionFS(treeFS, arch)
+		if rerr != nil {
+			return nil, rerr.Error()
+		}
+		return &report, ""
+	}
+	return checkPathReflexion(repo.Path, arch)
+}
+
+func checkPathReflexion(root string, arch openspec.Architecture) (*openspec.ReflexionReport, string) {
+	report, err := openspec.CheckReflexion(root, arch)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return &report, ""
 }
