@@ -70,3 +70,81 @@ func TestWavePlanACLOperatorAndAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorHunkNotesACLPrivateProjectHumanOnly(t *testing.T) {
+	reg := DefaultACLRegistry()
+	endpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/tasks/VRN-1214/hunk-notes"},
+		{http.MethodPost, "/api/tasks/VRN-1214/hunk-notes"},
+		{http.MethodPatch, "/api/tasks/VRN-1214/hunk-notes/42"},
+		{http.MethodDelete, "/api/tasks/VRN-1214/hunk-notes/42"},
+		{http.MethodPost, "/api/tasks/VRN-1214/hunk-notes/42/promote"},
+	}
+
+	// Local mode: local operator allowed; agent, connector, unknown denied.
+	for _, ep := range endpoints {
+		for _, role := range []deskkit.PrincipalRole{
+			deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown,
+		} {
+			allowed, matched := reg.Authorize(role, ep.method, ep.path)
+			want := role == deskkit.RoleOperator
+			if !matched || allowed != want {
+				t.Fatalf("local %s %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, role, matched, allowed, want)
+			}
+		}
+	}
+
+	// Remote mode: 2D IFC private = project-human-only (admin/maintainer only; member/viewer/agent/connector/unknown denied).
+	remotePrincipals := []struct {
+		name      string
+		principal deskkit.Principal
+		want      bool
+	}{
+		{"admin", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true},
+		{"maintainer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, true},
+		{"member", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, false},
+		{"viewer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, false},
+		{"actor-without-role", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:norole"}, false},
+		{"agent", deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}, false},
+		{"connector", deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}, false},
+		{"unknown", deskkit.Principal{Role: deskkit.RoleUnknown, ID: "unknown"}, false},
+	}
+	for _, ep := range endpoints {
+		for _, tc := range remotePrincipals {
+			allowed, matched := reg.AuthorizePrincipal(tc.principal, ep.method, ep.path, true)
+			if !matched || allowed != tc.want {
+				t.Fatalf("remote %s %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, tc.name, matched, allowed, tc.want)
+			}
+		}
+	}
+
+	// Unregistered methods must stay deny-by-default even for remote admin and local operator.
+	disallowed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/tasks/VRN-1214/hunk-notes"},
+		{http.MethodDelete, "/api/tasks/VRN-1214/hunk-notes"},
+		{http.MethodGet, "/api/tasks/VRN-1214/hunk-notes/42"},
+		{http.MethodPut, "/api/tasks/VRN-1214/hunk-notes/42"},
+		{http.MethodGet, "/api/tasks/VRN-1214/hunk-notes/42/promote"},
+	}
+	admin := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}
+	for _, ep := range disallowed {
+		if reg.CanAccessPrincipal(admin, ep.method, ep.path, true) || reg.CanAccess(deskkit.RoleOperator, ep.method, ep.path) {
+			t.Fatalf("unregistered %s %s must be denied", ep.method, ep.path)
+		}
+	}
+
+	// Agents cannot invoke return/return_merge/decide via /api/action to trigger promote.
+	for _, forbiddenAction := range []string{"return", "return_merge", "decide", "decide_batch"} {
+		if AgentAllowedActions[forbiddenAction] {
+			t.Fatalf("AgentAllowedActions must not allow %q", forbiddenAction)
+		}
+	}
+}

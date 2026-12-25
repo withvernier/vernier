@@ -1,6 +1,7 @@
 package transaction
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
@@ -142,7 +144,14 @@ func (w Work) saveDiffComments(requestID int64, comments []DiffCommentInput, aut
 		author = "Вы"
 	}
 	q := dbgen.New(w.Tx)
+	seenPromotedNotes := make(map[int64]bool)
 	for _, c := range comments {
+		if c.SourceNoteID > 0 {
+			if err := w.savePromotedDiffComment(requestID, c, author, seenPromotedNotes); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := q.SubmitInsertReviewDiffComment(w.Context, dbgen.SubmitInsertReviewDiffCommentParams{
 			RequestID:  requestID,
 			FilePath:   c.FilePath,
@@ -156,6 +165,151 @@ func (w Work) saveDiffComments(requestID int64, comments []DiffCommentInput, aut
 		}
 	}
 	return nil
+}
+
+func insertAndPromoteNote(ctx context.Context, q *dbgen.Queries, projectID, taskID string, requestID, noteID int64, c DiffCommentInput, author string) (dbgen.OperatorHunkNote, int64, error) {
+	existing, err := loadHunkNoteForTask(ctx, q, projectID, taskID, noteID, "Заметка не найдена")
+	if err != nil {
+		return dbgen.OperatorHunkNote{}, 0, err
+	}
+	if existing.Status == HunkNoteStatusPromoted {
+		return dbgen.OperatorHunkNote{}, 0, deskkit.Conflict("Заметка уже продвинута в комментарий ревью")
+	}
+	commentID, err := q.InsertPromotedReviewDiffComment(ctx, dbgen.InsertPromotedReviewDiffCommentParams{
+		RequestID: requestID, FilePath: c.FilePath, LineNumber: int32(c.LineNumber),
+		LineKey: c.LineKey, CommitSha: c.CommitSHA, Body: c.Body, Author: author,
+	})
+	if err != nil {
+		return dbgen.OperatorHunkNote{}, 0, err
+	}
+	promoted, err := q.PromoteOperatorHunkNote(ctx, dbgen.PromoteOperatorHunkNoteParams{
+		ID: existing.ID, ProjectID: projectID, PromotedCommentID: &commentID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.OperatorHunkNote{}, 0, deskkit.Conflict("Заметка уже продвинута в комментарий ревью")
+	}
+	return promoted, commentID, err
+}
+
+func (w Work) savePromotedDiffComment(requestID int64, c DiffCommentInput, author string, seen map[int64]bool) error {
+	if err := requireOperatorHunkNoteAccess(w.Context); err != nil {
+		return err
+	}
+	if seen[c.SourceNoteID] {
+		return problem("Одна заметка не может быть продвинута дважды в одном возврате")
+	}
+	seen[c.SourceNoteID] = true
+	q := dbgen.New(w.Tx)
+	project := ""
+	if w.Services != nil {
+		project = w.Services.Project
+	}
+	if strings.TrimSpace(project) == "" {
+		return deskkit.Conflict("Нет активного проекта.")
+	}
+	proj, err := q.GetProjectIdentity(w.Context, project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deskkit.Conflict("Проект не привязан к репозиторию.")
+	}
+	if err != nil {
+		return err
+	}
+	sub, err := q.AutonomyGetSubmitContext(w.Context, requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deskkit.NotFound("Запрос ревью не найден")
+	}
+	if err != nil {
+		return err
+	}
+	_, _, err = insertAndPromoteNote(w.Context, q, proj.ProjectID, sub.TaskID, requestID, c.SourceNoteID, c, author)
+	return err
+}
+
+// PromoteOperatorHunkNoteInput configures explicit operator promotion of a private hunk note.
+type PromoteOperatorHunkNoteInput struct {
+	TaskRef    string `json:"-"`
+	NoteID     int64  `json:"-"`
+	RequestID  int64  `json:"request_id,omitempty" required:"false"`
+	LineNumber int    `json:"line_number,omitempty" required:"false"`
+	LineKey    string `json:"line_key,omitempty" required:"false"`
+	CommitSHA  string `json:"commit_sha,omitempty" required:"false"`
+	Body       string `json:"body,omitempty" required:"false"`
+}
+
+// PromoteOperatorHunkNoteResponse returns the promoted note and newly created review_diff_comment ID.
+type PromoteOperatorHunkNoteResponse struct {
+	Note              OperatorHunkNote `json:"note"`
+	PromotedCommentID int64            `json:"promoted_comment_id"`
+	RequestID         int64            `json:"request_id"`
+}
+
+// PromoteOperatorHunkNote explicitly promotes a private note into an immutable review_diff_comment.
+func (s *Services) PromoteOperatorHunkNote(ctx context.Context, in PromoteOperatorHunkNoteInput) (PromoteOperatorHunkNoteResponse, error) {
+	if err := requireOperatorHunkNoteAccess(ctx); err != nil {
+		return PromoteOperatorHunkNoteResponse{}, err
+	}
+	if in.NoteID <= 0 {
+		return PromoteOperatorHunkNoteResponse{}, problem("Некорректный идентификатор заметки")
+	}
+	var resp PromoteOperatorHunkNoteResponse
+	err := s.withHunkNotesTx(ctx, in.TaskRef, false, func(q *dbgen.Queries, projectID, taskID string) error {
+		existing, err := loadHunkNoteForTask(ctx, q, projectID, taskID, in.NoteID, "Заметка не найдена")
+		if err != nil {
+			return err
+		}
+		reqID := in.RequestID
+		if reqID <= 0 && existing.RequestID != nil {
+			reqID = *existing.RequestID
+		}
+		if reqID <= 0 {
+			return problem("Укажите request_id для публикации замечания")
+		}
+		sub, err := q.AutonomyGetSubmitContext(ctx, reqID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && sub.TaskID != taskID) {
+			return deskkit.NotFound("Запрос ревью не найден")
+		}
+		if err != nil {
+			return err
+		}
+		body := firstNonEmptyStr(strings.TrimSpace(in.Body), existing.Body)
+		lineKey := firstNonEmptyStr(strings.TrimSpace(in.LineKey), existing.LineKey)
+		lineNumber := in.LineNumber
+		if lineNumber <= 0 {
+			lineNumber = parseLineNumberFromKey(lineKey)
+		}
+		cleaned, err := normalizeDiffComments(ctx, []DiffCommentInput{{
+			FilePath: existing.FilePath, LineNumber: lineNumber, LineKey: lineKey,
+			CommitSHA: in.CommitSHA, Body: body, SourceNoteID: existing.ID,
+		}}, selectDeterministicCommitSHA(sub.Commits))
+		if err != nil {
+			return err
+		}
+		author := firstNonEmptyStr(currentActorDisplayName(ctx), "Вы")
+		promoted, commentID, err := insertAndPromoteNote(ctx, q, projectID, taskID, reqID, existing.ID, cleaned[0], author)
+		if err != nil {
+			return err
+		}
+		dto, err := toOperatorHunkNoteDTO(ctx, q, map[hunkNoteSnapshotKey]*hunkNoteSnapshotState{}, promoted)
+		if err != nil {
+			return err
+		}
+		resp = PromoteOperatorHunkNoteResponse{Note: dto, PromotedCommentID: commentID, RequestID: reqID}
+		return nil
+	})
+	return resp, err
+}
+
+func parseLineNumberFromKey(lineKey string) int {
+	trimmed := strings.TrimSpace(lineKey)
+	idx := strings.LastIndex(trimmed, ":")
+	if idx < 0 || idx+1 >= len(trimmed) {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(trimmed[idx+1:]))
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 func (w Work) resolve(c Command, out *Result) (string, error) {

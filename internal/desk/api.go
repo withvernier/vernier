@@ -61,6 +61,7 @@ func registerAPI(a *App, r chi.Router, host string) huma.API {
 	if a.project != "" {
 		registerWorkAPI(a, api)
 		registerPlanCheck(a, api)
+		registerHunkNotesAPI(a, api)
 	}
 	registerZonesAPI(a, api)
 
