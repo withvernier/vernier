@@ -1,7 +1,6 @@
 import {
   ChevronDown, History, Inbox, ListChecks, MessageSquare, Plus,
 } from "lucide-react";
-import { motion } from "motion/react";
 import * as React from "react";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
@@ -9,7 +8,6 @@ import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { type MessageKey, useT } from "@/lib/i18n";
-import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatHeaderMeta } from "./agent-chat-context-health";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
@@ -434,26 +432,26 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const ph = p.enabled ? tr("coordinator.chatPlaceholderLive") : tr("coordinator.chatPlaceholderDemo");
   const openGlobalSettings = p.onOpenSettings ?? (() => requestOpenCoordinatorSettings());
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas/25">
       {p.onSetControlLevel && (
         <AutonomyCalibrationBanner
           autonomy={p.autonomy}
           enabled={p.enabled}
           busyAction={p.busyAction}
           onApplyLevel={p.onSetControlLevel}
-          className="mx-auto mb-2 w-full max-w-[820px] shrink-0"
+          className="mx-auto mt-3 w-full max-w-[820px] shrink-0 px-4"
         />
       )}
       {ctl.isViewingHistory && (
-        <div className="mx-auto mb-2 flex w-full max-w-[820px] shrink-0 items-center justify-between gap-2 rounded-xl border border-border bg-surface/90 px-3.5 py-1.5 text-[11.5px] text-muted-foreground">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/45 px-5 py-1.5 text-[11.5px] text-muted-foreground">
           <span>{tr("coordinator.chatViewingArchive", { id: p.selectedSessionId ?? 0 })}</span>
           <Button variant="outline" size="xs" onClick={() => p.onSelectSession(null)}>{tr("coordinator.chatBackToActive")}</Button>
         </div>
       )}
-      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto no-scrollbar pb-6">
-        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-3.5 py-1">
+      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 py-4">
+        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-3.5">
           {ctl.viewedSession?.compaction_summary && (
-            <div className="rounded-xl border border-border-subtle bg-surface/75 px-3.5 py-2 text-[11.5px] text-muted-foreground">
+            <div className="rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-[11.5px] text-muted-foreground">
               <span className="font-medium text-foreground-secondary">{tr("coordinator.chiefContextSummary")}</span>
               {ctl.viewedSession.compaction_summary}
             </div>
@@ -461,7 +459,7 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           {(p.hasMoreHistory || p.loadingMoreHistory) && (
             <div className="flex justify-center" data-agent-chat-load-older="true">
               <Button type="button" variant="ghost" size="xs" disabled={p.loadingMoreHistory} onClick={ctl.triggerLoadOlder}>
-                {p.loadingMoreHistory ? tr("common.loading") : "Загрузить ранние сообщения"}
+                {p.loadingMoreHistory ? tr("common.loading") : tr("coordinator.chatLoadOlder")}
               </Button>
             </div>
           )}
@@ -472,7 +470,7 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           <div ref={ctl.scrollEndRef} />
         </div>
       </div>
-      <div className="shrink-0 pt-2 pb-1">
+      <div className="shrink-0 border-t border-border-subtle bg-surface/95 px-4 sm:px-6 py-3">
         <div className="mx-auto w-full max-w-[820px] space-y-2">
           <ChatLiveAgentsDock
             status={p.coordStatus ?? null} runners={ctl.runnerList} defaultProfile={p.defaultProfile}
@@ -499,15 +497,18 @@ export function AgentChatOverlayView(p: ViewProps) {
   const tr = useT();
   const ctl = useAgentChatController(p);
   return (
-    <motion.div
-      key="overlay-agent-chat" role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
-      data-agent-chat-overlay="true" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
+    <div
+      role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
+      data-agent-chat-overlay="true"
       onClick={(e) => e.stopPropagation()}
-      className={cn("flex h-full w-full flex-col overflow-hidden", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]")}
+      className={cn(
+        "mx-auto flex h-full w-full flex-col overflow-hidden transition-[max-width] duration-200",
+        ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]",
+      )}
     >
       <AgentChatHeader p={p} ctl={ctl} />
       {ctl.showIntake && p.onEnqueueIntake && (
-        <ScrollFade className="min-h-0 flex-1 overflow-y-auto px-1">
+        <ScrollFade className="min-h-0 flex-1 overflow-y-auto bg-canvas/25 p-4 sm:p-5">
           <CoordinatorIntakePanel
             jobs={p.intakeJobs ?? []}
             enabled={p.enabled}
@@ -518,7 +519,7 @@ export function AgentChatOverlayView(p: ViewProps) {
         </ScrollFade>
       )}
       <div hidden={ctl.showIntake} className={cn(
-        "min-h-0 flex-1 flex-col gap-3 overflow-hidden px-1 lg:flex-row",
+        "min-h-0 flex-1 flex-col overflow-hidden lg:flex-row",
         !ctl.showIntake && "flex",
       )}>
         {ctl.sessionsOpen && (
@@ -534,7 +535,7 @@ export function AgentChatOverlayView(p: ViewProps) {
         )}
         <AgentChatMainColumn p={p} ctl={ctl} />
       </div>
-    </motion.div>
+    </div>
   );
 }
 

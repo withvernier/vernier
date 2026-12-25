@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
 import { getLocaleMetadata, type Locale, useLocale, useT } from "@/lib/i18n";
 import type {
@@ -116,7 +117,7 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
     status!.wave_used >= status!.wave_budget;
 
   return (
-    <div className="space-y-2.5 p-3.5">
+    <div className="space-y-2.5 px-5 py-4">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-semibold text-foreground">
           {tr("coordinator.chatSettingsModeLabel")}
@@ -145,32 +146,32 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
         </div>
       </div>
 
-      <div role="radiogroup" aria-label={tr("coordinator.chatSettingsModeLabel")} data-chat-settings-mode="true" className="grid grid-cols-3 gap-1">
+      <SegmentedTrack
+        role="radiogroup"
+        aria-label={tr("coordinator.chatSettingsModeLabel")}
+        data-chat-settings-mode="true"
+        className="w-full"
+      >
         {SWITCHABLE_MODES.map((mode) => {
           const meta = COORDINATOR_MODES[mode];
           const active = currentMode === mode;
           return (
-            <button
+            <SegmentedItem
               key={mode}
-              type="button"
+              active={active}
               role="radio"
               aria-checked={active}
               data-chat-settings-mode-option={mode}
               disabled={!enabled || isBusy || !onSetMode}
               onClick={() => { if (!active) void onSetMode?.({ mode }); }}
-              className={cn(
-                "inline-flex h-7 items-center justify-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:pointer-events-none disabled:opacity-45",
-                active
-                  ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
-                  : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
-              )}
+              className="flex-1 justify-center gap-1.5"
             >
               <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
               <span>{meta.shortLabel}</span>
-            </button>
+            </SegmentedItem>
           );
         })}
-      </div>
+      </SegmentedTrack>
 
       {enabled && status?.paused_by_breaker && (
         <div role="alert" data-chat-settings-breaker="true" className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg/50 px-2.5 py-1.5 text-[11px] text-warning-fg">
@@ -209,7 +210,7 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
 
   return (
     <div data-chat-settings-panel="runners" className="divide-y divide-border-subtle">
-      <div data-chat-settings-wave-preview="true" className="space-y-2 p-3.5">
+      <div data-chat-settings-wave-preview="true" className="space-y-2 px-5 py-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11.5px] font-semibold text-foreground">{tr("coordinator.chatSettingsWavePreviewTitle")}</span>
           {onRefreshPlan && (
@@ -250,7 +251,7 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
           </div>
         )}
       </div>
-      <div className="p-3.5">
+      <div className="px-5 py-4">
         {!enabled ? (
           <p className="text-[12px] text-muted-foreground">{tr("coordinator.runnersLiveOnly")}</p>
         ) : (
@@ -308,7 +309,7 @@ export function SettingsJournalSection(props: ChatSettingsDrawerProps) {
   const recentDispatches = groupDispatches(normalizeDispatches(props.status)).recent;
   return (
     <div data-chat-settings-panel="journal" className="divide-y divide-border-subtle">
-      <div data-chat-settings-recent-dispatches="true" className="space-y-1.5 p-3.5">
+      <div data-chat-settings-recent-dispatches="true" className="space-y-1.5 px-5 py-4">
         <div className="text-[11.5px] font-semibold text-foreground">{tr("coordinator.chatSettingsRecentDispatches")}</div>
         {recentDispatches.length === 0 ? (
           <p className="text-[11.5px] text-muted-foreground">{tr("coordinator.chatSettingsNoRecentDispatches")}</p>
@@ -323,7 +324,7 @@ export function SettingsJournalSection(props: ChatSettingsDrawerProps) {
           </div>
         )}
       </div>
-      <div className="p-3.5">
+      <div className="px-5 py-4">
         <CoordinatorJournalPanel entries={props.journalEntries} enabled={props.enabled} busyAction={props.busyAction} onOpenTask={props.onOpenTask} />
       </div>
     </div>

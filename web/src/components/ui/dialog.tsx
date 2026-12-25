@@ -2,6 +2,7 @@ import * as React from "react";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export const Dialog = BaseDialog.Root;
 export const DialogTrigger = BaseDialog.Trigger;
@@ -21,6 +22,7 @@ export function DialogContent({
   backdropClassName?: string;
   ssrFallback?: boolean;
 }) {
+  const tr = useT();
   if (ssrFallback && typeof document === "undefined") {
     const {
       initialFocus: _initialFocus,
@@ -61,7 +63,7 @@ export function DialogContent({
         {!hideClose && (
           <BaseDialog.Close
             data-slot="dialog-close"
-            aria-label="Закрыть"
+            aria-label={tr("common.close")}
             className={cn(
               "absolute right-3.5 top-3.5 inline-flex size-7 items-center justify-center rounded-lg",
               "text-muted-foreground transition-colors duration-150 cursor-pointer outline-none",

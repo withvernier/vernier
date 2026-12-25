@@ -1610,5 +1610,21 @@
   "designSystem.themeLabel": "テーマ",
   "designSystem.widthLabel": "幅",
   "designSystem.tabLayoutProposals": "情報レイアウト（比較）",
-  "thread.jumpToEscalation": "エスカレーションへ ↑"
+  "thread.jumpToEscalation": "エスカレーションへ ↑",
+  "overlay.closeOthers": "他を閉じる",
+  "overlay.exposeShortcutJump": "移動",
+  "overlay.exposeShortcutReorder": "並び替え",
+  "overlay.quickLookTitle": "クイックルック {code}",
+  "overlay.quickLookClose": "プレビューを閉じる",
+  "overlay.quickLookNoDesc": "説明はありません。",
+  "overlay.quickLookMessages": "{count}件",
+  "overlay.quickLookFiles": "{count}ファイル",
+  "overlay.quickLookParts": "{count}パート",
+  "overlay.quickLookCloseHint": "閉じる",
+  "overlay.quickLookOpenBeside": "横に開く",
+  "overlay.quickLookOpen": "開く",
+  "coordinator.chatLoadOlder": "以前のメッセージを読み込む",
+  "today.shift.tabOverview": "概要",
+  "today.shift.tabHealth": "エージェントとウェーブ",
+  "today.shift.tabRetro": "振り返り"
 }

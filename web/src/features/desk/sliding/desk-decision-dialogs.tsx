@@ -5,6 +5,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -79,36 +80,38 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleReturnSubmit} className="space-y-4 px-5 pb-5">
-          {returnRemarks.length > 0 && (
-            <ScrollFade
-              fadeSize={16}
-              className="max-h-36 overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/50 p-3 space-y-1.5 text-[12px]"
-            >
-              {returnRemarks.map((rm) => (
-                <div key={rm.id} className="flex items-start gap-1.5">
-                  <Lightbulb className="mt-0.5 size-3 shrink-0 text-info-fg" />
-                  <span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {rm.source === "code"
-                        ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}`
-                        : `«${rm.anchor.slice(0, 32)}…»`}
-                    </span>{" "}
-                    — {rm.note}
-                  </span>
-                </div>
-              ))}
-            </ScrollFade>
-          )}
-          <Textarea
-            autoFocus
-            required={requiresReason}
-            disabled={props.isMutating}
-            value={returnReason}
-            onChange={(e) => setReturnReason(e.target.value)}
-            placeholder={copy.placeholder}
-          />
-          <div className="flex justify-end gap-2">
+        <form onSubmit={handleReturnSubmit}>
+          <div className="space-y-4 px-5 pb-5">
+            {returnRemarks.length > 0 && (
+              <ScrollFade
+                fadeSize={16}
+                className="max-h-36 overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/50 p-3 space-y-1.5 text-[12px]"
+              >
+                {returnRemarks.map((rm) => (
+                  <div key={rm.id} className="flex items-start gap-1.5">
+                    <Lightbulb className="mt-0.5 size-3 shrink-0 text-info-fg" />
+                    <span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {rm.source === "code"
+                          ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}`
+                          : `«${rm.anchor.slice(0, 32)}…»`}
+                      </span>{" "}
+                      — {rm.note}
+                    </span>
+                  </div>
+                ))}
+              </ScrollFade>
+            )}
+            <Textarea
+              autoFocus
+              required={requiresReason}
+              disabled={props.isMutating}
+              value={returnReason}
+              onChange={(e) => setReturnReason(e.target.value)}
+              placeholder={copy.placeholder}
+            />
+          </div>
+          <DialogFooter>
             <Button
               variant="ghost"
               size="sm"
@@ -126,7 +129,7 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
             >
               {copy.submitLabel}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -185,7 +188,7 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               : tr("sheet.confirmApproveChanged")}
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 px-5 pb-5">
+        <div className="px-5 pb-5">
           <ul className="space-y-2 rounded-xl border border-warning-border/80 bg-warning-bg/30 p-3.5 text-[12.5px] text-foreground">
             {(approveConfirmTarget?.reasons ?? []).map((reason, idx) => (
               <li key={`${reason}-${idx}`} className="flex items-start gap-2">
@@ -194,57 +197,57 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               </li>
             ))}
           </ul>
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setApproveConfirmTarget(null)}
-            >
-              {tr("common.cancel")}
-            </Button>
-            <Button
-              ref={confirmBtnRef}
-              data-approve-confirm="true"
-              variant="primary"
-              size="sm"
-              disabled={!canConfirm}
-              onClick={() => {
-                const freshTarget = resolveDeskApprovalTarget(
-                  props.entities,
-                  approveConfirmTarget,
-                );
-                if (!freshTarget || isEntityMergeInFlight(freshTarget, props)) {
-                  return;
-                }
-                const confirmedTargets = approveConfirmTarget
-                  ? resolveEntityMergeTargets(approveConfirmTarget.entity)
-                  : [];
-                const targets = resolveEntityMergeTargets(freshTarget);
-                if (
-                  targets.length === 0 ||
-                  approvalTargetsKey(targets) !==
-                    approvalTargetsKey(confirmedTargets)
-                ) {
-                  return;
-                }
-                setApproveConfirmTarget(null);
-                onDecide(
-                  targets,
-                  "approved",
-                  undefined,
-                  freshTarget.kind === "merge"
-                    ? { cleanupWorktree: isCleanupWorktree(freshTarget.code) }
-                    : undefined,
-                );
-              }}
-            >
-              <Check className="size-3.5" />
-              {approveConfirmTarget?.entity.kind === "merge"
-                ? tr("sheet.confirmMerge")
-                : tr("sheet.confirmApprove")}
-            </Button>
-          </div>
         </div>
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setApproveConfirmTarget(null)}
+          >
+            {tr("common.cancel")}
+          </Button>
+          <Button
+            ref={confirmBtnRef}
+            data-approve-confirm="true"
+            variant="primary"
+            size="sm"
+            disabled={!canConfirm}
+            onClick={() => {
+              const freshTarget = resolveDeskApprovalTarget(
+                props.entities,
+                approveConfirmTarget,
+              );
+              if (!freshTarget || isEntityMergeInFlight(freshTarget, props)) {
+                return;
+              }
+              const confirmedTargets = approveConfirmTarget
+                ? resolveEntityMergeTargets(approveConfirmTarget.entity)
+                : [];
+              const targets = resolveEntityMergeTargets(freshTarget);
+              if (
+                targets.length === 0 ||
+                approvalTargetsKey(targets) !==
+                  approvalTargetsKey(confirmedTargets)
+              ) {
+                return;
+              }
+              setApproveConfirmTarget(null);
+              onDecide(
+                targets,
+                "approved",
+                undefined,
+                freshTarget.kind === "merge"
+                  ? { cleanupWorktree: isCleanupWorktree(freshTarget.code) }
+                  : undefined,
+              );
+            }}
+          >
+            <Check className="size-3.5" />
+            {approveConfirmTarget?.entity.kind === "merge"
+              ? tr("sheet.confirmMerge")
+              : tr("sheet.confirmApprove")}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -274,14 +277,16 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
           </DialogTitle>
           <DialogDescription>{tr("sheet.closeTaskDesc")}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleCloseSubmit} className="space-y-4 px-5 pb-5">
-          <Textarea
-            autoFocus
-            value={closeReason}
-            onChange={(e) => setCloseReason(e.target.value)}
-            placeholder={tr("sheet.closeTaskPlaceholder")}
-          />
-          <div className="flex justify-end gap-2">
+        <form onSubmit={handleCloseSubmit}>
+          <div className="px-5 pb-5">
+            <Textarea
+              autoFocus
+              value={closeReason}
+              onChange={(e) => setCloseReason(e.target.value)}
+              placeholder={tr("sheet.closeTaskPlaceholder")}
+            />
+          </div>
+          <DialogFooter>
             <Button
               variant="ghost"
               size="sm"
@@ -297,7 +302,7 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
             >
               {tr("sheet.closeTaskSubmit")}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

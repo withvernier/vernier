@@ -369,6 +369,7 @@ export interface TodayShiftChartProps {
   preset: ActivityRangePreset;
   onSelectPreset: (preset: ActivityRangePreset) => void;
   onSelectTask: (taskKey: string) => void;
+  showWindowControls?: boolean;
 }
 
 export function TodayShiftChart({
@@ -377,6 +378,7 @@ export function TodayShiftChart({
   preset,
   onSelectPreset,
   onSelectTask,
+  showWindowControls = true,
 }: TodayShiftChartProps) {
   const tr = useT();
   const [cursorTs, setCursorTs] = React.useState<number>(model.to);
@@ -396,34 +398,36 @@ export function TodayShiftChart({
   ];
 
   return (
-    <section data-today-shift-chart="true" className="rounded-2xl border border-border-subtle bg-surface/90 p-4 shadow-xs">
+    <section data-today-shift-chart="true" className="rounded-xl border border-border-subtle bg-surface p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h3 className="text-[13.5px] font-semibold tracking-tight text-foreground">{tr("today.shift.chartTitle")}</h3>
+          <h3 className="text-[13px] font-semibold tracking-tight text-foreground">{tr("today.shift.chartTitle")}</h3>
           <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-l4-bar" />{tr("today.shift.legendAgents")}</span>
             <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-l3-bar" />{tr("today.shift.legendCommits")}</span>
           </div>
         </div>
-        <SegmentedTrack role="group" aria-label={tr("today.shift.chartTitle")}>
-          {presets.map((item) => {
-            const isActive = preset === item.id;
-            return (
-              <SegmentedItem
-                key={item.id}
-                active={isActive}
-                aria-pressed={isActive}
-                disabled={item.disabled}
-                data-today-window-preset={item.id}
-                onClick={() => onSelectPreset(item.id)}
-                className="gap-1 px-2 text-[11px]"
-              >
-                {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
-                {item.label}
-              </SegmentedItem>
-            );
-          })}
-        </SegmentedTrack>
+        {showWindowControls && (
+          <SegmentedTrack role="group" aria-label={tr("today.shift.chartTitle")}>
+            {presets.map((item) => {
+              const isActive = preset === item.id;
+              return (
+                <SegmentedItem
+                  key={item.id}
+                  active={isActive}
+                  aria-pressed={isActive}
+                  disabled={item.disabled}
+                  data-today-window-preset={item.id}
+                  onClick={() => onSelectPreset(item.id)}
+                  className="gap-1 px-2 text-[11px]"
+                >
+                  {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
+                  {item.label}
+                </SegmentedItem>
+              );
+            })}
+          </SegmentedTrack>
+        )}
       </div>
 
       <ShiftSvgPlot model={model} sample={sample} onScrubTs={setCursorTs} />

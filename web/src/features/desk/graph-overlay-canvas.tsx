@@ -374,7 +374,7 @@ export function GraphOverlayCanvas(props: GraphOverlayCanvasProps) {
     <div
       data-graph-canvas="true"
       onClick={(e) => e.stopPropagation()}
-      className="relative min-h-0 min-w-0 flex-1 overflow-hidden flex rounded-2xl border border-border bg-surface/95 bg-dot-grid coss-panel"
+      className="relative min-h-0 min-w-0 flex-1 overflow-hidden flex rounded-2xl bg-canvas/35 bg-dot-grid coss-panel"
     >
       <div
         ref={canvasScrollRef}

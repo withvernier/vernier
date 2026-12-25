@@ -6,6 +6,7 @@ import { ExposeOverlay } from "@/features/desk/expose-overlay";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
 import type { TodayShiftOverlayProps } from "@/features/desk/today-shift-overlay";
+import { OverlaySurface } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
@@ -180,12 +181,12 @@ export interface DeskOverlayStageProps {
 }
 
 const OVERLAY_WIDTH_BY_KIND: Record<Exclude<DeskOverlayMode, null>["kind"], string> = {
-  expose: "max-w-[1040px]",
-  knowledge: "max-w-[1040px]",
-  chat: "max-w-[1220px] items-center",
-  coordinator: "max-w-[1220px] items-center",
-  today: "max-w-[1380px] items-center",
-  graph: "max-w-[1380px]",
+  expose: "max-w-[1080px]",
+  knowledge: "max-w-[1080px]",
+  chat: "max-w-[1220px]",
+  coordinator: "max-w-[1220px]",
+  today: "max-w-[1360px]",
+  graph: "max-w-[1440px]",
 };
 
 function OverlayLoadingFallback({ label }: { label: string }) {
@@ -287,9 +288,9 @@ function DeskOverlayPanel(
       animate="visible"
       exit="exit"
       onClick={(e) => e.stopPropagation()}
-      className={cn("flex h-full w-full flex-col overflow-hidden", OVERLAY_WIDTH_BY_KIND[props.mode.kind])}
+      className={cn("flex h-full max-h-[920px] w-full flex-col", OVERLAY_WIDTH_BY_KIND[props.mode.kind])}
     >
-      {renderOverlayContent(props, tr)}
+      <OverlaySurface>{renderOverlayContent(props, tr)}</OverlaySurface>
     </motion.div>
   );
 }
@@ -320,8 +321,8 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           exit="exit"
           onClick={onClose}
           className={cn(
-            "inset-0 flex flex-col items-center p-4 sm:p-8 outline-none",
-            "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
+            "inset-0 flex flex-col items-center p-3 sm:p-6 outline-none",
+            "absolute z-40 justify-center bg-canvas/72 dark:bg-canvas/78 backdrop-blur-[6px]",
           )}
         >
           <AnimatePresence mode="wait">

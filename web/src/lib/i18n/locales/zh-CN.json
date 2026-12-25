@@ -1610,5 +1610,21 @@
   "designSystem.themeLabel": "主题",
   "designSystem.widthLabel": "宽度",
   "designSystem.tabLayoutProposals": "信息布局（对比）",
-  "thread.jumpToEscalation": "前往升级处理 ↑"
+  "thread.jumpToEscalation": "前往升级处理 ↑",
+  "overlay.closeOthers": "关闭其他",
+  "overlay.exposeShortcutJump": "跳转",
+  "overlay.exposeShortcutReorder": "排序",
+  "overlay.quickLookTitle": "快速预览 {code}",
+  "overlay.quickLookClose": "关闭预览",
+  "overlay.quickLookNoDesc": "暂无描述。",
+  "overlay.quickLookMessages": "{count} 条消息",
+  "overlay.quickLookFiles": "{count} 个文件",
+  "overlay.quickLookParts": "{count} 个部分",
+  "overlay.quickLookCloseHint": "关闭",
+  "overlay.quickLookOpenBeside": "并排打开",
+  "overlay.quickLookOpen": "打开",
+  "coordinator.chatLoadOlder": "加载更早的消息",
+  "today.shift.tabOverview": "概览",
+  "today.shift.tabHealth": "智能体与波次",
+  "today.shift.tabRetro": "复盘"
 }

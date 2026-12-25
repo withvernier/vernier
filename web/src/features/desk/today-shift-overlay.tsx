@@ -1,6 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
-import { motion } from "motion/react";
+import { AlertTriangle, CalendarClock, RefreshCw, Sparkles } from "lucide-react";
 import * as React from "react";
 import {
   getGetOptimizationMetricsQueryKey,
@@ -10,7 +9,8 @@ import {
 import type { RetrospectiveTaskMutation } from "@/api/desk/use-desk-mutations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { OverlayHeader } from "@/components/ui/overlay-shell";
+import { OverlayHeader, OverlaySubBar } from "@/components/ui/overlay-shell";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import {
   type ActivityRangePreset,
   type ActivityTimelineInput,
@@ -22,7 +22,6 @@ import {
   type HourlyDeliveryRow,
 } from "@/lib/activity-timeline";
 import { useT } from "@/lib/i18n";
-import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import type { RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -94,12 +93,14 @@ function formatDuration(minutes: number, tr: ReturnType<typeof useT>): string {
     : tr("today.shift.durationM", { minutes: mins });
 }
 
-function KpiCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function KpiCell({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-xl border border-border-subtle bg-surface/90 px-3.5 py-2.5">
-      <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
-      <div className="mt-1 font-mono text-[18px] font-semibold tracking-tight text-foreground">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{sub}</div>}
+    <div className="px-4 py-2.5">
+      <div className="text-[10.5px] font-medium text-muted-foreground">{label}</div>
+      <div className="mt-0.5 font-mono text-[17px] font-semibold tracking-tight text-foreground tabular-nums">
+        {value}
+      </div>
+      {sub && <div className="mt-0.5 truncate text-[10.5px] text-muted-foreground">{sub}</div>}
     </div>
   );
 }
@@ -107,16 +108,16 @@ function KpiCard({ label, value, sub }: { label: string; value: string; sub?: st
 function ShiftKpiRow({ kpi }: { kpi: ActivityTimelineKPI }) {
   const tr = useT();
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-      <KpiCard label={tr("today.shift.kpiWallTime")} value={formatDuration(kpi.wallMinutes, tr)} />
-      <KpiCard label={tr("today.shift.kpiAgentTime")} value={formatDuration(kpi.agentMinutes, tr)} />
-      <KpiCard label={tr("today.shift.kpiParallelism")} value={`${kpi.effectiveParallelism.toFixed(2)}x`} />
-      <KpiCard
+    <div className="grid grid-cols-2 divide-y sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0 sm:divide-x divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
+      <KpiCell label={tr("today.shift.kpiWallTime")} value={formatDuration(kpi.wallMinutes, tr)} />
+      <KpiCell label={tr("today.shift.kpiAgentTime")} value={formatDuration(kpi.agentMinutes, tr)} />
+      <KpiCell label={tr("today.shift.kpiParallelism")} value={`${kpi.effectiveParallelism.toFixed(2)}x`} />
+      <KpiCell
         label={tr("today.shift.kpiPeak")}
         value={`${kpi.peakConcurrency}`}
         sub={kpi.peakTs !== null ? tr("today.shift.kpiPeakAt", { time: formatClockHMS(kpi.peakTs) }) : undefined}
       />
-      <KpiCard
+      <KpiCell
         label={tr("today.shift.kpiCommits")}
         value={`${kpi.totalCommits}`}
         sub={tr("today.shift.kpiCommitsSplit", { nonMerge: kpi.nonMergeCommits, merge: kpi.mergeCommits })}
@@ -129,7 +130,7 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
   const { rows, onSelectTask } = props;
   const tr = useT();
   return (
-    <section data-today-hourly-table="true" className="rounded-2xl border border-border-subtle bg-surface/90 p-4">
+    <section data-today-hourly-table="true" className="rounded-xl border border-border-subtle bg-surface p-4">
       <h3 className="mb-3 text-[13.5px] font-semibold tracking-tight text-foreground">{tr("today.shift.hourlyTitle")}</h3>
       {rows.length === 0 ? (
         <p className="text-[12px] text-muted-foreground">{tr("today.shift.hourlyEmpty")}</p>
@@ -181,6 +182,8 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
   );
 }
 
+type ShiftSectionTab = "overview" | "health" | "retro";
+
 function TodayShiftBody(props: {
   isLive: boolean;
   windowKey: ActivityWindowKey;
@@ -195,10 +198,12 @@ function TodayShiftBody(props: {
   entities?: readonly StreamEntity[];
   realityGraph?: RealityGraph;
   onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
+  healthSectionRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const {
     isLive, windowKey, isLoading, isError, onRetry, normalizedData, displayModel,
     preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
+    healthSectionRef,
   } = props;
   const tr = useT();
   const { data: waveEconomics } = useGetOptimizationMetrics(
@@ -217,14 +222,14 @@ function TodayShiftBody(props: {
 
   if (isLive && isLoading && !normalizedData) {
     return (
-      <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-border-subtle bg-surface/80 text-[12.5px] text-muted-foreground">
+      <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-border-subtle bg-surface text-[12.5px] text-muted-foreground">
         {tr("today.shift.loading")}
       </div>
     );
   }
   if (isLive && isError && !normalizedData) {
     return (
-      <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border bg-surface/90 p-6 text-center">
+      <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-xl border border-danger-border bg-surface p-6 text-center">
         <AlertTriangle className="size-5 text-danger-fg" />
         <div className="text-[13.5px] font-medium text-foreground">{tr("today.shift.errorTitle")}</div>
         <Button variant="outline" size="xs" onClick={onRetry}>{tr("today.shift.retry")}</Button>
@@ -237,17 +242,23 @@ function TodayShiftBody(props: {
     <div className="space-y-4">
       <ShiftKpiRow kpi={displayModel.kpi} />
       <TodayShiftChart
-        data={normalizedData} model={displayModel} preset={preset}
-        onSelectPreset={onSelectPreset} onSelectTask={onSelectTask}
+        data={normalizedData}
+        model={displayModel}
+        preset={preset}
+        showWindowControls={false}
+        onSelectPreset={onSelectPreset}
+        onSelectTask={onSelectTask}
       />
       {isEmptyShift && (
-        <div className="rounded-2xl border border-border-subtle bg-surface/85 px-5 py-6 text-center">
+        <div className="rounded-xl border border-border-subtle bg-surface px-5 py-6 text-center">
           <div className="text-[13.5px] font-semibold text-foreground">{tr("today.shift.emptyTitle")}</div>
           <p className="mt-1 text-[12px] text-muted-foreground">{tr("today.shift.emptyDesc")}</p>
         </div>
       )}
-      <TodayShiftAgentHealth isLive={isLive} windowKey={windowKey} />
-      {isLive && <TodayShiftWaveEconomics report={waveEconomics} />}
+      <div ref={healthSectionRef} className="space-y-4 scroll-mt-3">
+        <TodayShiftAgentHealth isLive={isLive} windowKey={windowKey} />
+        {isLive && <TodayShiftWaveEconomics report={waveEconomics} />}
+      </div>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
         <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
         <TodayShiftFriction
@@ -264,21 +275,89 @@ function TodayShiftBody(props: {
   );
 }
 
-export function TodayShiftOverlay({
-  isLive,
-  onClose,
-  onOpenEntity,
-  entities,
-  realityGraph,
-  onCreateFrictionTask,
-  retrospectiveTask,
-}: TodayShiftOverlayProps) {
-  const queryClient = useQueryClient();
-  const evidenceId = retrospectiveEvidenceId();
+function TodayShiftSectionTabs({
+  sectionTab,
+  onSelect,
+}: {
+  sectionTab: ShiftSectionTab;
+  onSelect: (next: ShiftSectionTab) => void;
+}) {
   const tr = useT();
-  const [windowKey, setWindowKey] = React.useState<ActivityWindowKey>("12h");
-  const [preset, setPreset] = React.useState<ActivityRangePreset>("12h");
+  const items: Array<{ id: ShiftSectionTab; label: string }> = [
+    { id: "overview", label: tr("today.shift.tabOverview") },
+    { id: "health", label: tr("today.shift.tabHealth") },
+    { id: "retro", label: tr("today.shift.tabRetro") },
+  ];
+  return (
+    <SegmentedTrack role="tablist" aria-label={tr("today.shift.title")}>
+      {items.map((item) => (
+        <SegmentedItem
+          key={item.id}
+          active={sectionTab === item.id}
+          role="tab"
+          aria-selected={sectionTab === item.id}
+          onClick={() => onSelect(item.id)}
+        >
+          {item.label}
+        </SegmentedItem>
+      ))}
+    </SegmentedTrack>
+  );
+}
 
+function TodayShiftWindowBar({
+  displayModel,
+  hasPeak,
+  preset,
+  onSelectPreset,
+}: {
+  displayModel: ReturnType<typeof buildActivityTimeline> | null;
+  hasPeak: boolean;
+  preset: ActivityRangePreset;
+  onSelectPreset: (next: ActivityRangePreset) => void;
+}) {
+  const tr = useT();
+  const windowPresets: Array<{ id: ActivityRangePreset; label: string; disabled?: boolean }> = [
+    { id: "1h", label: tr("today.shift.window1h") },
+    { id: "6h", label: tr("today.shift.window6h") },
+    { id: "12h", label: tr("today.shift.window12h") },
+    { id: "24h", label: tr("today.shift.window24h") },
+    { id: "peak", label: tr("today.shift.windowPeak"), disabled: !hasPeak },
+  ];
+  return (
+    <OverlaySubBar>
+      <span className="text-[11.5px] text-muted-foreground">
+        {tr("today.shift.hint")}
+        {displayModel ? (
+          <span className="ml-2 font-mono text-[11px] text-foreground-secondary tabular-nums">
+            {formatClockHM(displayModel.from)}–{formatClockHM(displayModel.to)}
+          </span>
+        ) : null}
+      </span>
+      <SegmentedTrack role="group" aria-label={tr("today.shift.chartTitle")}>
+        {windowPresets.map((item) => {
+          const isActive = preset === item.id;
+          return (
+            <SegmentedItem
+              key={item.id}
+              active={isActive}
+              aria-pressed={isActive}
+              disabled={item.disabled}
+              data-today-window-preset={item.id}
+              onClick={() => onSelectPreset(item.id)}
+              className="gap-1 px-2 text-[11px]"
+            >
+              {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
+              {item.label}
+            </SegmentedItem>
+          );
+        })}
+      </SegmentedTrack>
+    </OverlaySubBar>
+  );
+}
+
+function useTodayShiftData(isLive: boolean, windowKey: ActivityWindowKey, preset: ActivityRangePreset) {
   const query = useGetActivityTimeline(
     { window: windowKey },
     { query: { enabled: isLive, staleTime: 10_000, refetchInterval: isLive ? 30_000 : false } },
@@ -298,14 +377,55 @@ export function TodayShiftOverlay({
     };
   }, [isLive, query.data, windowKey]);
 
-  const fullModel = React.useMemo(() => (normalizedData ? buildActivityTimeline(normalizedData) : null), [normalizedData]);
+  const fullModel = React.useMemo(
+    () => (normalizedData ? buildActivityTimeline(normalizedData) : null),
+    [normalizedData],
+  );
   const displayModel = React.useMemo(() => {
     if (!normalizedData || !fullModel) return null;
     if (preset === "peak" && fullModel.kpi.peakWindowFrom !== null && fullModel.kpi.peakWindowTo !== null) {
-      return buildActivityTimeline(normalizedData, undefined, { from: fullModel.kpi.peakWindowFrom, to: fullModel.kpi.peakWindowTo });
+      return buildActivityTimeline(normalizedData, undefined, {
+        from: fullModel.kpi.peakWindowFrom,
+        to: fullModel.kpi.peakWindowTo,
+      });
     }
     return fullModel;
   }, [normalizedData, fullModel, preset]);
+
+  return { query, normalizedData, fullModel, displayModel };
+}
+
+export function TodayShiftOverlay({
+  isLive,
+  onClose,
+  onOpenEntity,
+  entities,
+  realityGraph,
+  onCreateFrictionTask,
+  retrospectiveTask,
+}: TodayShiftOverlayProps) {
+  const queryClient = useQueryClient();
+  const evidenceId = retrospectiveEvidenceId();
+  const tr = useT();
+  const [windowKey, setWindowKey] = React.useState<ActivityWindowKey>("12h");
+  const [preset, setPreset] = React.useState<ActivityRangePreset>("12h");
+  const [sectionTab, setSectionTab] = React.useState<ShiftSectionTab>("overview");
+  const overviewSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const healthSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const retroSectionRef = React.useRef<HTMLDivElement | null>(null);
+
+  const jumpToSection = React.useCallback((next: ShiftSectionTab) => {
+    setSectionTab(next);
+    const target =
+      next === "overview"
+        ? overviewSectionRef.current
+        : next === "health"
+          ? healthSectionRef.current
+          : retroSectionRef.current;
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  const { query, normalizedData, fullModel, displayModel } = useTodayShiftData(isLive, windowKey, preset);
 
   const handleSelectPreset = (next: ActivityRangePreset) => {
     setPreset(next);
@@ -319,21 +439,24 @@ export function TodayShiftOverlay({
   }, [onClose, onOpenEntity]);
 
   const handleCreateFrictionTask = React.useMemo(
-    () =>
-      onCreateFrictionTask
-        ? (draft: FrictionTaskDraft) => {
-            onClose();
-            onCreateFrictionTask(draft);
-          }
-        : undefined,
+    () => (onCreateFrictionTask ? (draft: FrictionTaskDraft) => { onClose(); onCreateFrictionTask(draft); } : undefined),
     [onClose, onCreateFrictionTask],
   );
 
+  const handleRefresh = () => {
+    void query.refetch();
+    void queryClient.invalidateQueries({ queryKey: getGetOptimizationMetricsQueryKey({ window: windowKey }) });
+    void queryClient.invalidateQueries({ queryKey: retrospectiveJournalQueryKey() });
+  };
+
   return (
-    <motion.div
-      key="overlay-today" role="dialog" aria-modal="true" aria-label={tr("today.shift.title")} data-today-shift-overlay="true"
-      variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit" onClick={(e) => e.stopPropagation()}
-      className="flex h-full w-full max-w-[1600px] flex-col overflow-hidden"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr("today.shift.title")}
+      data-today-shift-overlay="true"
+      onClick={(e) => e.stopPropagation()}
+      className="flex h-full w-full flex-col overflow-hidden"
     >
       <OverlayHeader
         icon={<CalendarClock className="size-4 text-l4-fg" />}
@@ -341,15 +464,11 @@ export function TodayShiftOverlay({
         meta={!isLive
           ? <Badge variant="neutral" className="text-[10.5px]">{tr("today.shift.demoNotice")}</Badge>
           : displayModel
-            ? <span className="font-mono text-[11px] text-muted-foreground">{formatClockHM(displayModel.from)}–{formatClockHM(displayModel.to)}</span>
+            ? <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{formatClockHM(displayModel.from)}–{formatClockHM(displayModel.to)}</span>
             : null}
-        hint={tr("today.shift.hint")}
+        tabs={<TodayShiftSectionTabs sectionTab={sectionTab} onSelect={jumpToSection} />}
         actions={isLive ? (
-          <Button variant="ghost" size="xs" onClick={() => {
-            void query.refetch();
-            void queryClient.invalidateQueries({ queryKey: getGetOptimizationMetricsQueryKey({ window: windowKey }) });
-            void queryClient.invalidateQueries({ queryKey: retrospectiveJournalQueryKey() });
-          }} disabled={query.isFetching}>
+          <Button variant="ghost" size="xs" onClick={handleRefresh} disabled={query.isFetching}>
             <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
             {tr("today.shift.refresh")}
           </Button>
@@ -357,25 +476,37 @@ export function TodayShiftOverlay({
         onClose={onClose}
       />
 
-      <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
-        {evidenceId && <TodayShiftRetrospectiveEvidence id={evidenceId} isLive={isLive} />}
-        <TodayShiftBody
-          isLive={isLive}
-          windowKey={windowKey}
-          isLoading={query.isLoading}
-          isError={query.isError}
-          onRetry={() => void query.refetch()}
-          normalizedData={normalizedData}
-          displayModel={displayModel}
-          preset={preset}
-          onSelectPreset={handleSelectPreset}
-          onSelectTask={handleSelectTask}
-          entities={entities}
-          realityGraph={realityGraph}
-          onCreateFrictionTask={handleCreateFrictionTask}
-        />
-        <TodayShiftRetrospective isLive={isLive} taskMutation={retrospectiveTask} />
+      <TodayShiftWindowBar
+        displayModel={displayModel}
+        hasPeak={Boolean(fullModel && fullModel.kpi.peakTs !== null)}
+        preset={preset}
+        onSelectPreset={handleSelectPreset}
+      />
+
+      <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar bg-canvas/35 p-4 sm:p-5">
+        <div ref={overviewSectionRef} className="space-y-4 scroll-mt-3">
+          {evidenceId && <TodayShiftRetrospectiveEvidence id={evidenceId} isLive={isLive} />}
+          <TodayShiftBody
+            isLive={isLive}
+            windowKey={windowKey}
+            isLoading={query.isLoading}
+            isError={query.isError}
+            onRetry={() => void query.refetch()}
+            normalizedData={normalizedData}
+            displayModel={displayModel}
+            preset={preset}
+            onSelectPreset={handleSelectPreset}
+            onSelectTask={handleSelectTask}
+            entities={entities}
+            realityGraph={realityGraph}
+            onCreateFrictionTask={handleCreateFrictionTask}
+            healthSectionRef={healthSectionRef}
+          />
+          <div ref={retroSectionRef} className="scroll-mt-3">
+            <TodayShiftRetrospective isLive={isLive} taskMutation={retrospectiveTask} />
+          </div>
+        </div>
       </ScrollFade>
-    </motion.div>
+    </div>
   );
 }

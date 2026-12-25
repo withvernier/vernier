@@ -1610,5 +1610,21 @@
   "designSystem.themeLabel": "Тема",
   "designSystem.widthLabel": "Ширина",
   "designSystem.tabLayoutProposals": "Компоновка (До / После)",
-  "thread.jumpToEscalation": "К эскалации ↑"
+  "thread.jumpToEscalation": "К эскалации ↑",
+  "overlay.closeOthers": "Закрыть остальные",
+  "overlay.exposeShortcutJump": "переход",
+  "overlay.exposeShortcutReorder": "порядок",
+  "overlay.quickLookTitle": "Предпросмотр {code}",
+  "overlay.quickLookClose": "Закрыть предпросмотр",
+  "overlay.quickLookNoDesc": "Нет описания.",
+  "overlay.quickLookMessages": "{count} сообщ.",
+  "overlay.quickLookFiles": "{count} файлов",
+  "overlay.quickLookParts": "{count} частей",
+  "overlay.quickLookCloseHint": "закрыть",
+  "overlay.quickLookOpenBeside": "Рядом",
+  "overlay.quickLookOpen": "Открыть",
+  "coordinator.chatLoadOlder": "Загрузить ранние сообщения",
+  "today.shift.tabOverview": "Обзор",
+  "today.shift.tabHealth": "Агенты и волны",
+  "today.shift.tabRetro": "Ретроспектива"
 }

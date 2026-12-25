@@ -284,7 +284,7 @@ export function ChatSessionsRail({
     <aside
       data-agent-chat-sessions-rail="true"
       aria-label={tr("coordinator.chatSessionsAria")}
-      className="flex w-full shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface lg:w-[272px]"
+      className="flex w-full shrink-0 flex-col overflow-hidden border-b border-border-subtle bg-surface-subtle/30 lg:w-[264px] lg:border-b-0 lg:border-r"
     >
       <SessionRailHeader
         totalCount={sessions.length}

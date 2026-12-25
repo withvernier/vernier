@@ -81,8 +81,7 @@ export function GraphAdrCoverageStrip({
       role="region" aria-label={t("graph.adrCoverageSpotlightAria")} data-graph-adr-spotlight="true"
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "shrink-0 flex flex-wrap items-center justify-between gap-2 text-[11px]",
-        embedded ? "desk-glass-island mx-1 mb-1.5 rounded-2xl px-3 py-1.5" : "border-b px-4 py-1.5",
+        "shrink-0 flex flex-wrap items-center justify-between gap-2 border-b px-4 sm:px-5 py-1.5 text-[11px]",
         hasGaps ? "border-warning-border/80 bg-warning-bg/35 text-foreground" : "border-success-border/70 bg-success-bg/30 text-foreground",
       )}
     >
@@ -393,10 +392,7 @@ export function GraphArchifyToolbar(p: GraphArchifyToolbarProps) {
     <div
       role="toolbar" aria-label={t("graph.toolbarAria")} data-graph-archify-toolbar="true"
       onClick={(e) => e.stopPropagation()}
-      className={cn(
-        "shrink-0 flex flex-wrap items-center justify-between gap-2 text-[11px]",
-        p.embedded ? "desk-glass-island mx-1 mb-1 rounded-2xl px-2.5 py-1.5" : "border-b border-border-subtle/80 bg-surface-subtle/35 px-4 py-1.5",
-      )}
+      className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/35 px-4 sm:px-5 py-2 text-[11px]"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         {p.onToggleWorkingSet && (
@@ -469,11 +465,11 @@ export function GraphOverlayHeader(p: {
   const t = useT();
   return (
     <OverlayHeader
-      framed={!p.embedded} onClick={(e) => e.stopPropagation()}
+      framed onClick={(e) => e.stopPropagation()}
       icon={<Network className="size-4 text-l2-fg" />} title={t("graph.title")}
       meta={p.viewMode !== "http" && (
         <>
-          <span className="font-mono text-[11px] text-muted-foreground">
+          <span className="rounded-md bg-surface-subtle px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
             {p.nodeCount} · {p.edgeCount}{p.hiddenArchiveCount > 0 ? t("graph.hiddenArchive", { count: p.hiddenArchiveCount }) : ""}
           </span>
           {p.adrCoverage && <GraphAdrCoverageBadge coverage={p.adrCoverage} spotlightOpen={p.adrSpotlightOpen ?? false} onToggleSpotlight={p.onToggleAdrSpotlight} />}
@@ -486,15 +482,12 @@ export function GraphOverlayHeader(p: {
   );
 }
 
-export function GraphOverlayLegendFooter({ embedded, viewMode }: { embedded: boolean; viewMode: GraphViewMode }) {
+export function GraphOverlayLegendFooter({ viewMode }: { embedded: boolean; viewMode: GraphViewMode }) {
   const t = useT();
   return (
     <footer
       onClick={(e) => e.stopPropagation()}
-      className={cn(
-        "shrink-0 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground",
-        embedded ? "desk-glass-island mx-auto mt-1 rounded-2xl px-4 py-1.5" : "border-t border-border-subtle px-5 py-2.5",
-      )}
+      className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/35 px-4 sm:px-5 py-1.5 text-[11px] text-muted-foreground"
     >
       <div className="flex flex-wrap items-center gap-3.5">
         <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-xs bg-c4-bar" /> {t("graph.legendC4")}</span>

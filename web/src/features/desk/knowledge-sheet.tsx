@@ -100,12 +100,12 @@ function KnowledgeSheetTabs({ id, tab, onTabChange }: {
   };
   return (
     <SegmentedTrack role="tablist" aria-label={tr("knowledge.sectionsAria")}
-      className="h-auto max-w-full" onKeyDown={onKeyDown}>
+      className="max-w-full" onKeyDown={onKeyDown}>
       {tabs.map((item) => (
         <SegmentedItem
           key={item}
           id={`${id}-${item}`}
-          className="h-auto min-h-6 flex-1 whitespace-normal px-1.5 py-0.5 sm:px-2.5"
+          className="whitespace-nowrap px-2.5"
           active={tab === item}
           role="tab"
           tabIndex={tab === item ? 0 : -1}
@@ -341,7 +341,7 @@ function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
   return (
     <ScrollFade className={cn(
       "min-h-0 flex-1 space-y-4 overflow-y-auto",
-      catalog.isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
+      catalog.isOverlay ? "bg-canvas/35 p-4 sm:p-5 pb-8" : "px-4 py-3 pb-5",
     )}>
       <div role="region" aria-label={labels.search} data-knowledge-search-results="true" className="space-y-4">
         {docsMatch && <KnowledgeCatalogResults {...catalog} showSource />}

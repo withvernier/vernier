@@ -1610,5 +1610,21 @@
   "designSystem.themeLabel": "테마",
   "designSystem.widthLabel": "너비",
   "designSystem.tabLayoutProposals": "정보 배치 (비교)",
-  "thread.jumpToEscalation": "에스컬레이션으로 ↑"
+  "thread.jumpToEscalation": "에스컬레이션으로 ↑",
+  "overlay.closeOthers": "나머지 닫기",
+  "overlay.exposeShortcutJump": "이동",
+  "overlay.exposeShortcutReorder": "정렬",
+  "overlay.quickLookTitle": "미리보기 {code}",
+  "overlay.quickLookClose": "미리보기 닫기",
+  "overlay.quickLookNoDesc": "설명이 없습니다.",
+  "overlay.quickLookMessages": "{count}건",
+  "overlay.quickLookFiles": "{count}개 파일",
+  "overlay.quickLookParts": "{count}개 파트",
+  "overlay.quickLookCloseHint": "닫기",
+  "overlay.quickLookOpenBeside": "옆에 열기",
+  "overlay.quickLookOpen": "열기",
+  "coordinator.chatLoadOlder": "이전 메시지 불러오기",
+  "today.shift.tabOverview": "개요",
+  "today.shift.tabHealth": "에이전트 및 웨이브",
+  "today.shift.tabRetro": "회고"
 }

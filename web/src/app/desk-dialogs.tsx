@@ -2,7 +2,7 @@ import * as React from "react";
 import { MAX_TASK_TITLE, taskTitleTooLong } from "@/api/desk/task-files";
 import type { useDeskData } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { DraftFiles, useTaskDraft } from "./draft-files";
@@ -48,40 +48,42 @@ export function NewTaskDialog({
           if (!e.clipboardData.files.length) return;
           e.preventDefault();
           add(Array.from(e.clipboardData.files));
-        }} className="space-y-4 px-5 pb-5">
-          <div className="space-y-1.5">
-            <label className="text-[12px] font-medium text-foreground">
-              {t("dialog.taskTitleLabel")}
-            </label>
-            <Input
-              autoFocus
-              disabled={disabled || !!draft.taskId}
-              aria-invalid={tooLong || undefined}
-              value={draft.title}
-              onChange={(e) => update({ title: e.target.value })}
-              placeholder={t("dialog.taskTitlePlaceholder")}
-            />
-            {tooLong && <p role="alert" className="text-xs text-danger-fg">
-              {t("dialog.taskTitleTooLong", { max: MAX_TASK_TITLE })}
+        }}>
+          <div className="space-y-4 px-5 pb-5">
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-medium text-foreground">
+                {t("dialog.taskTitleLabel")}
+              </label>
+              <Input
+                autoFocus
+                disabled={disabled || !!draft.taskId}
+                aria-invalid={tooLong || undefined}
+                value={draft.title}
+                onChange={(e) => update({ title: e.target.value })}
+                placeholder={t("dialog.taskTitlePlaceholder")}
+              />
+              {tooLong && <p role="alert" className="text-xs text-danger-fg">
+                {t("dialog.taskTitleTooLong", { max: MAX_TASK_TITLE })}
+              </p>}
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-medium text-foreground">
+                {t("dialog.taskContextLabel")}
+              </label>
+              <Textarea
+                disabled={disabled}
+                value={draft.body}
+                onChange={(e) => update({ body: e.target.value })}
+                placeholder={t("dialog.taskContextPlaceholder")}
+              />
+            </div>
+            <DraftFiles files={draft.files} add={add} disabled={disabled} invalid={invalid}
+              remove={index => update({ files: draft.files.filter((_, i) => i !== index) })} />
+            {draft.taskId && !saving && <p role="alert" className="text-xs text-danger-fg">
+              {t("dialog.taskCreatedRetryHint")}
             </p>}
           </div>
-          <div className="space-y-1.5">
-            <label className="text-[12px] font-medium text-foreground">
-              {t("dialog.taskContextLabel")}
-            </label>
-            <Textarea
-              disabled={disabled}
-              value={draft.body}
-              onChange={(e) => update({ body: e.target.value })}
-              placeholder={t("dialog.taskContextPlaceholder")}
-            />
-          </div>
-          <DraftFiles files={draft.files} add={add} disabled={disabled} invalid={invalid}
-            remove={index => update({ files: draft.files.filter((_, i) => i !== index) })} />
-          {draft.taskId && !saving && <p role="alert" className="text-xs text-danger-fg">
-            {t("dialog.taskCreatedRetryHint")}
-          </p>}
-          <div className="flex justify-end gap-2">
+          <DialogFooter>
             <Button variant="ghost" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>
               {t("common.cancel")}
             </Button>
@@ -93,7 +95,7 @@ export function NewTaskDialog({
             >
               {t(saving ? "common.loading" : draft.taskId ? "common.retry" : "dialog.createTask")}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

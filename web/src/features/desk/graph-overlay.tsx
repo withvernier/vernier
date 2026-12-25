@@ -186,10 +186,7 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
     return (
       <div
         onClick={(e) => e.stopPropagation()}
-        className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
-          embedded && "rounded-2xl border border-border-subtle shadow-sm",
-        )}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
       >
         <HTTPRegistryPanel />
       </div>
@@ -197,7 +194,7 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
   }
   if (viewMode === "waves" && hasWavesData) {
     return (
-      <div onClick={(e) => e.stopPropagation()} className="relative min-h-0 flex-1 overflow-hidden p-1 sm:p-2">
+      <div onClick={(e) => e.stopPropagation()} className="relative min-h-0 flex-1 overflow-hidden bg-canvas/30 p-3 sm:p-4">
         <CausalWavesGraph entities={props.entities ?? []} docs={props.docs ?? []} onOpenEntity={props.onOpenWaveEntity} />
       </div>
     );
@@ -211,7 +208,7 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
   );
 
   return (
-    <div className={cn("flex min-h-0 flex-1 gap-2", embedded ? "mx-1 my-1" : "mx-3 my-2")}>
+    <div className="flex min-h-0 flex-1 overflow-hidden">
       <GraphOverlayCanvas
         scene={sceneState.scene} nodeMap={sceneState.nodeMap} zoom={props.zoom} embedded={embedded}
         canvasScrollRef={props.canvasScrollRef} hoveredNodeId={sceneState.effectiveHoveredNodeId}

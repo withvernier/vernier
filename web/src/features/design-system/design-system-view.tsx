@@ -424,6 +424,7 @@ export function DesignSystemView({
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas/40 px-4 py-3 sm:px-7">
       <div className="mx-auto flex h-full min-h-0 w-full max-w-[1040px] flex-col overflow-hidden">
         <OverlayHeader
+          framed={false}
           icon={<Palette className="size-4 text-foreground" />}
           title={tr("designSystem.title")}
           hint={`${activeTheme.label} · OKLCH`}

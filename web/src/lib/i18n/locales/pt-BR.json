@@ -1610,5 +1610,21 @@
   "designSystem.themeLabel": "Tema",
   "designSystem.widthLabel": "Largura",
   "designSystem.tabLayoutProposals": "Layout (Antes / Depois)",
-  "thread.jumpToEscalation": "Ir à escalação ↑"
+  "thread.jumpToEscalation": "Ir à escalação ↑",
+  "overlay.closeOthers": "Fechar outros",
+  "overlay.exposeShortcutJump": "ir",
+  "overlay.exposeShortcutReorder": "ordenar",
+  "overlay.quickLookTitle": "Prévia {code}",
+  "overlay.quickLookClose": "Fechar prévia",
+  "overlay.quickLookNoDesc": "Sem descrição.",
+  "overlay.quickLookMessages": "{count} msg",
+  "overlay.quickLookFiles": "{count} arquivos",
+  "overlay.quickLookParts": "{count} partes",
+  "overlay.quickLookCloseHint": "fechar",
+  "overlay.quickLookOpenBeside": "Ao lado",
+  "overlay.quickLookOpen": "Abrir",
+  "coordinator.chatLoadOlder": "Carregar mensagens anteriores",
+  "today.shift.tabOverview": "Visão geral",
+  "today.shift.tabHealth": "Agentes e ondas",
+  "today.shift.tabRetro": "Retrospectiva"
 }

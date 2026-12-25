@@ -1,7 +1,9 @@
 import * as React from "react";
 import { ArrowLeft, ArrowRight, BookOpen, FileCode2, FileText, Layers, LayoutGrid, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { OverlayHeader } from "@/components/ui/overlay-shell";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { OverlayFooter, OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import {
   type DeskSheet,
@@ -26,6 +28,7 @@ interface OverlaySheetMeta {
   summary: string;
   footerMeta: string;
   dotClass: string;
+  accentBorder?: string;
 }
 
 function findEntityAndTitle(entities: StreamEntity[], code: string) {
@@ -77,19 +80,35 @@ function describeEntitySheet(
   tr: TranslateFn,
 ): OverlaySheetMeta {
   const { ent, title } = findEntityAndTitle(entities, code);
-  const stateLabel = ent ? entityStateMeta(ent).label : "";
+  const stateMeta = ent ? entityStateMeta(ent) : null;
+  const stateLabel = stateMeta?.label ?? "";
   const messagesSuffix = ent?.letters.length
     ? tr("overlay.entityMessagesSuffix", { count: ent.letters.length })
     : "";
   const levelColor = ent?.isPending ? LEVEL_COLOR[ent.level] : undefined;
+  const isDanger = stateMeta?.variant === "danger";
+  const isWarning = stateMeta?.variant === "warning";
   return {
     kindLabel: code,
     title,
     summary: `${stateLabel}${messagesSuffix}`,
-    footerMeta: levelColor
-      ? `${levelColor.gateCode} · ${levelColor.short}`
-      : ent?.branch || tr("overlay.taskFallback"),
-    dotClass: levelColor ? levelColor.dot : "bg-muted-foreground/75",
+    footerMeta: isDanger
+      ? stateLabel
+      : levelColor
+        ? `${levelColor.gateCode} · ${levelColor.short}`
+        : ent?.branch || tr("overlay.taskFallback"),
+    dotClass: isDanger
+      ? "bg-danger-fg"
+      : isWarning
+        ? "bg-warning-fg"
+        : levelColor
+          ? levelColor.dot
+          : "bg-muted-foreground/75",
+    accentBorder: isDanger
+      ? "border-danger-border/75"
+      : isWarning
+        ? "border-warning-border/70"
+        : undefined,
   };
 }
 
@@ -258,15 +277,20 @@ function ExposeSheetCard(props: {
         }
       }}
       className={cn(
-        "group relative flex min-h-[164px] flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer",
-        isFocused ? "desk-sheet-active" : "desk-sheet-idle hover:bg-surface",
+        "group relative flex min-h-[152px] flex-col justify-between overflow-hidden rounded-xl border p-4 text-left transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer",
+        isFocused
+          ? "border-info-border/80 bg-surface shadow-[0_6px_20px_-8px_oklch(0_0_0/12%)] ring-1 ring-info-border/40"
+          : cn(
+              "border-border bg-surface hover:border-border-strong hover:bg-surface-subtle/35",
+              meta.accentBorder,
+            ),
       )}
     >
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <ExposeCardIndexBadge idx={idx} isFocused={isFocused} />
-            <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
+            <span className={cn("size-2 rounded-full shrink-0", meta.dotClass)} />
             <span className="truncate font-mono text-[11.5px] font-semibold text-foreground">
               {meta.kindLabel}
             </span>
@@ -279,20 +303,20 @@ function ExposeSheetCard(props: {
                 onCloseSheet(sheet.id);
               }}
               aria-label={tr("nav.closeSheet")}
-              className="rounded-md p-1 text-muted-foreground opacity-50 hover:bg-surface-hover hover:text-foreground hover:opacity-100 cursor-pointer"
+              className="rounded-md p-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-75 group-focus-within:opacity-75 hover:bg-surface-hover hover:text-foreground hover:!opacity-100 cursor-pointer"
             >
               <X className="size-3.5" />
             </button>
           )}
         </div>
-        <div className="text-[14px] font-semibold leading-snug text-foreground line-clamp-2 break-words [overflow-wrap:anywhere]">
+        <div className="text-[13.5px] font-semibold leading-snug text-foreground line-clamp-2 break-words [overflow-wrap:anywhere]">
           {meta.title}
         </div>
         <div className="text-[12px] text-muted-foreground line-clamp-2 break-words [overflow-wrap:anywhere]">
           {meta.summary}
         </div>
       </div>
-      <div className="mt-4 flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+      <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-border-subtle/80 pt-2">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
           <ExposeSheetIcon kind={sheet.kind} />
           <span className="truncate font-mono text-[10.5px]">{meta.footerMeta}</span>
@@ -303,7 +327,10 @@ function ExposeSheetCard(props: {
           )}
         </span>
         {total > 1 && (
-          <div className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
               disabled={idx === 0}
@@ -395,6 +422,12 @@ export function ExposeOverlay(props: ExposeOverlayProps) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [sheets, onFocusSheet, onClose]);
 
+  const closeOtherSheets = React.useCallback(() => {
+    for (const s of sheets) {
+      if (s.id !== focusedSheetId) onCloseSheet(s.id);
+    }
+  }, [sheets, focusedSheetId, onCloseSheet]);
+
   return (
     <div
       role="dialog"
@@ -405,12 +438,22 @@ export function ExposeOverlay(props: ExposeOverlayProps) {
       <OverlayHeader
         icon={<LayoutGrid className="size-4 text-muted-foreground" />}
         title={tr("overlay.exposeTitle")}
-        meta={<span className="font-mono text-[11px] text-muted-foreground">{sheets.length}</span>}
-        hint={tr("overlay.exposeHint")}
+        meta={
+          <span className="rounded-md bg-surface-subtle px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-muted-foreground tabular-nums">
+            {sheets.length}
+          </span>
+        }
+        actions={
+          sheets.length > 2 ? (
+            <Button variant="ghost" size="xs" onClick={closeOtherSheets}>
+              {tr("overlay.closeOthers")}
+            </Button>
+          ) : undefined
+        }
         onClose={onClose}
       />
-      <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+      <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar bg-canvas/35 p-4 sm:p-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <AnimatePresence mode="popLayout">
             {sheets.map((sheet, idx) => (
               <ExposeSheetCard
@@ -431,6 +474,20 @@ export function ExposeOverlay(props: ExposeOverlayProps) {
           </AnimatePresence>
         </div>
       </ScrollFade>
+      <OverlayFooter>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <Kbd>1–9</Kbd>
+            <span>{tr("overlay.exposeShortcutJump")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>←</Kbd>
+            <Kbd>→</Kbd>
+            <span>{tr("overlay.exposeShortcutReorder")}</span>
+          </span>
+        </div>
+        <span>{tr("overlay.exposeHint")}</span>
+      </OverlayFooter>
     </div>
   );
 }

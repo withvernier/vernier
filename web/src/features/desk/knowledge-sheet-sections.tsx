@@ -176,25 +176,27 @@ function KnowledgeCatalogCard({
       type="button"
       onClick={() => onOpenDoc(doc.code)}
       className={cn(
-        "group flex w-full flex-col gap-1 rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer",
+        "group flex w-full flex-col gap-1.5 rounded-xl border px-3.5 py-3 text-left transition-all cursor-pointer",
         isOpen
-          ? "border-border-strong bg-surface-subtle/80 shadow-[0_1px_3px_oklch(0_0_0/6%)]"
-          : "border-border bg-surface coss-panel hover:border-border-strong hover:bg-surface-subtle/40",
+          ? "border-info-border/80 bg-info-bg/20 shadow-[0_1px_3px_oklch(0_0_0/5%)]"
+          : "border-border bg-surface hover:border-border-strong hover:bg-surface-subtle/35",
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-mono text-[11px] font-medium text-muted-foreground">
-          {eyebrowLabel}
-        </span>
-        <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground">
+          {cardTitle}
+        </div>
+        <span className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
           {t("knowledge.openBeside")}
           <ArrowRight className="size-3" />
         </span>
       </div>
-      <div className="text-[13px] font-semibold leading-snug text-foreground">
-        {cardTitle}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="truncate font-mono text-[10.5px] font-medium text-muted-foreground">
+          {eyebrowLabel}
+        </span>
+        {showSource && <KnowledgeSourceBadges source={CAT_META[cat].source} trusted />}
       </div>
-      {showSource && <KnowledgeSourceBadges source={CAT_META[cat].source} trusted />}
       {doc.summary && (
         <p className="text-[12px] leading-snug text-muted-foreground line-clamp-2">
           {doc.summary}
@@ -221,8 +223,8 @@ export function KnowledgeCatalogSearchBar({
   return (
     <div
       className={cn(
-        "shrink-0",
-        isOverlay ? "px-1 pb-3" : "border-b border-border-subtle px-4 py-2.5",
+        "shrink-0 border-b border-border-subtle",
+        isOverlay ? "bg-surface-subtle/35 px-4 sm:px-5 py-2.5" : "px-4 py-2.5",
       )}
     >
       <div className="relative">
@@ -241,7 +243,7 @@ export function KnowledgeCatalogSearchBar({
           aria-label={placeholder ?? tr("knowledge.filterCatalogPlaceholder")}
           className={cn(
             isOverlay
-              ? "h-9 rounded-lg border-border bg-surface pl-9 pr-9 text-[13px] shadow-xs"
+              ? "h-8.5 rounded-lg border-border bg-surface pl-9 pr-9 text-[12.5px]"
               : "h-8 rounded-lg pl-8 pr-8 text-[12px] bg-surface-subtle/50 border-border-subtle",
           )}
         />
@@ -347,7 +349,7 @@ export function KnowledgeCatalogTab({
       />}
       <ScrollFade fadeSize={24} className={cn(
         "min-h-0 flex-1 overflow-y-auto no-scrollbar space-y-5",
-        isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
+        isOverlay ? "bg-canvas/35 p-4 sm:p-5 pb-8" : "px-4 py-3 pb-5",
       )}>
         {filter.trim() && !hasAnyMatches ? (
           <EmptyState
@@ -426,8 +428,8 @@ export function KnowledgeZonesTab({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         className={cn(
-          "shrink-0 space-y-2",
-          isOverlay ? "px-1 pb-3" : "border-b border-border-subtle px-4 py-2.5",
+          "shrink-0 space-y-2 border-b border-border-subtle",
+          isOverlay ? "bg-surface px-4 sm:px-5 py-3" : "px-4 py-2.5",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -466,7 +468,7 @@ export function KnowledgeZonesTab({
         fadeSize={24}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto space-y-2",
-          isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
+          isOverlay ? "bg-canvas/35 p-4 sm:p-5 pb-8" : "px-4 py-3 pb-5",
         )}
       >
         {zoneRecords.map((rec, idx) => (

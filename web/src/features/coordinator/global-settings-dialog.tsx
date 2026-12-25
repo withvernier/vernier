@@ -111,9 +111,7 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
 
   return (
     <div data-global-settings-panel="settings" className="divide-y divide-border-subtle">
-      <div className="px-1.5 py-0.5">
-        <SettingsModeBlock {...props} />
-      </div>
+      <SettingsModeBlock {...props} />
 
       <SettingsLanguagesSection
         policy={enabled ? languagePolicy.data : undefined}
@@ -268,16 +266,8 @@ function GlobalSettingsDialogBody({
         className="min-h-0 flex-1 overflow-y-auto no-scrollbar"
       >
         {section === "settings" && <GlobalCoordinatorTab {...sharedProps} />}
-        {section === "runners" && (
-          <div className="px-1.5 py-0.5">
-            <SettingsRunnersSection {...sharedProps} />
-          </div>
-        )}
-        {section === "journal" && (
-          <div className="px-1.5 py-0.5">
-            <SettingsJournalSection {...sharedProps} />
-          </div>
-        )}
+        {section === "runners" && <SettingsRunnersSection {...sharedProps} />}
+        {section === "journal" && <SettingsJournalSection {...sharedProps} />}
       </div>
     </>
   );
