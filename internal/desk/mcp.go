@@ -27,7 +27,7 @@ const (
 )
 
 func mcpHandler(a *App) http.Handler {
-	return a.newMCPHandler(MCPConfig{})
+	return newMCPHandler(a, MCPConfig{})
 }
 
 // MCPConfig supplies the host's current consumer and delivery authorization.
@@ -56,7 +56,7 @@ func (a *App) HandlerWithMCP(host string, config MCPConfig) http.Handler {
 	desk := a.Handler(host)
 	creds := credentials(a)
 	cfg := creds.ServerConfig()
-	mcp := branchesFor(a).WithProjectIdentityHeader(a.newMCPHandler(config))
+	mcp := branchesFor(a).WithProjectIdentityHeader(newMCPHandler(a, config))
 	// Apply the shared MCP transport checks. The role gate below also
 	// accepts a verified external consumer with a project-bound policy.
 	secured := routes.SecurityMiddleware(routes.SecurityOptions{
@@ -67,7 +67,7 @@ func (a *App) HandlerWithMCP(host string, config MCPConfig) http.Handler {
 		if config.AuthenticateConsumer != nil {
 			binding, external := config.AuthenticateConsumer(r)
 			if external {
-				a.serveMCPConsumer(w, r, mcp, binding)
+				serveMCPConsumer(a, w, r, mcp, binding)
 				return
 			}
 		}
@@ -96,7 +96,7 @@ func (a *App) HandlerWithMCP(host string, config MCPConfig) http.Handler {
 	})
 }
 
-func (a *App) serveMCPConsumer(w http.ResponseWriter, r *http.Request, next http.Handler, binding MCPConsumerBinding) {
+func serveMCPConsumer(a *App, w http.ResponseWriter, r *http.Request, next http.Handler, binding MCPConsumerBinding) {
 	policy := binding.Policy
 	if a.db == nil || strings.TrimSpace(binding.ID) == "" || binding.ChannelID == "" ||
 		policy.ProjectID != projectIDForIdentity(a) || policy.Revoked || policy.Validate() != nil {
@@ -119,7 +119,7 @@ func (a *App) serveMCPConsumer(w http.ResponseWriter, r *http.Request, next http
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
-func (a *App) newMCPHandler(config MCPConfig) http.Handler {
+func newMCPHandler(a *App, config MCPConfig) http.Handler {
 	tools := integrations.MCP[SearchResponse]{
 		Repo: a.search().Repo,
 		ListTasks: func(ctx context.Context, filter string) ([]integrations.MCPTaskSummary, error) {
@@ -129,7 +129,7 @@ func (a *App) newMCPHandler(config MCPConfig) http.Handler {
 	}
 	if a.db != nil {
 		tools.ExternalStore = integrations.NewMCPExternalStore(a.db)
-		tools.OutboundActions = a.mcpOutboundActions(config)
+		tools.OutboundActions = mcpOutboundActions(a, config)
 		tools.Propose = func(ctx context.Context, title, body string, findings []security.AuditFinding) (int64, string, error) {
 			title = mail.NormalizeTitle(title)
 			id, err := createMCPProposalLetter(a, ctx, title, body, findings)
@@ -139,7 +139,7 @@ func (a *App) newMCPHandler(config MCPConfig) http.Handler {
 	return tools.Handler()
 }
 
-func (a *App) mcpOutboundActions(config MCPConfig) *integrations.MCPOutboundActions {
+func mcpOutboundActions(a *App, config MCPConfig) *integrations.MCPOutboundActions {
 	if config.ResolvePublication == nil || config.SendPublication == nil {
 		return nil
 	}
@@ -158,7 +158,7 @@ func (a *App) mcpOutboundActions(config MCPConfig) *integrations.MCPOutboundActi
 			if policy.ProjectID != projectIDForIdentity(a) || !policy.AllowsTool(integrations.MCPToolGetResult) {
 				return integrations.MCPPublicationState{}, integrations.ErrApprovalInvalidated
 			}
-			revision, err := a.mcpPublicationRevision(ctx, policy, req.ResultRef)
+			revision, err := mcpPublicationRevision(a, ctx, policy, req.ResultRef)
 			if err != nil {
 				return integrations.MCPPublicationState{}, err
 			}
@@ -171,7 +171,7 @@ func (a *App) mcpOutboundActions(config MCPConfig) *integrations.MCPOutboundActi
 	}
 }
 
-func (a *App) mcpPublicationRevision(ctx context.Context, policy integrations.ExternalConsumerPolicy, ref string) (int64, error) {
+func mcpPublicationRevision(a *App, ctx context.Context, policy integrations.ExternalConsumerPolicy, ref string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// Delivery rechecks the revision while holding the approval transaction.
