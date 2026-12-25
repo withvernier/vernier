@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 
 	"vernier/internal/desk/dbgen"
@@ -63,6 +64,7 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	if err != nil {
 		return false, err
 	}
+	prep.stateData = data
 	if !slices.Contains(prep.expectedReqs, finish.RequestID) {
 		return false, stale
 	}
@@ -78,7 +80,14 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	if err != nil {
 		return false, err
 	}
-	defer unlock()
+	unlocked := false
+	release := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer release()
 	input := MergeRequest{
 		Rev: finish.Rev, Target: matched.Target, Source: branch, SHA: sha,
 		TargetHead: matched.TargetHead, SyncHead: matched.SyncHead, UpdateCheckout: matched.UpdateCheckout,
@@ -87,17 +96,22 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	if err != nil {
 		return false, err
 	}
-	if err := dbgen.New(a.DB).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
+	postCtx, postCancel := postMergeContext(ctx)
+	defer postCancel()
+	logErr := dbgen.New(a.DB).PairInsertMergeLog(postCtx, dbgen.PairInsertMergeLogParams{
 		Repo:       repo.Key,
 		Branch:     repo.Branch,
 		AppliedSha: firstNonEmptyTrimmed(receipt.Plan.SyncHead, receipt.Plan.SHA),
 		SourceSha:  sha,
 		TaskID:     finish.TaskID,
 		RequestID:  finish.RequestID,
-	}); err != nil {
-		return false, err
+	})
+	release()
+	a.observeMergedRepoDetached(ctx, repo, "после pair-слияния")
+	if logErr != nil {
+		log.Printf("Не удалось записать harness_merge_log после pair-слияния: %v", logErr)
+		return true, logErr
 	}
-	_ = a.ObserveGit(ctx)
 	return true, nil
 }
 

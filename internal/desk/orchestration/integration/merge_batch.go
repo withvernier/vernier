@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -50,6 +48,7 @@ type mergeBatchMergedItem struct {
 }
 
 type MergeBatchResponse struct {
+	Rev          int64                  `json:"rev,omitempty"`
 	Merged       bool                   `json:"merged"`
 	Verified     bool                   `json:"verified"`
 	Mode         string                 `json:"mode"`
@@ -164,22 +163,11 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 		return MergeBatchResponse{}, err
 	}
 
-	verified := false
-	obsErr := a.ObserveGit(ctx)
-	if obsErr == nil {
-		verified, obsErr = dbgen.New(a.DB).MergeVerifyGitProofCount(ctx, dbgen.MergeVerifyGitProofCountParams{
-			Repo:          input.Repo,
-			Branch:        input.Target,
-			ExpectedCount: int64(len(requests)),
-			RequestIds:    requests,
-		})
-	}
-	if obsErr != nil {
-		log.Printf("Ожидается сверка Git после пакетного слияния: %T", obsErr)
-	}
+	verified, rev := a.finalizeMergedRepo(ctx, repo, requests, "после пакетного слияния")
 
 	mergedPlans := prep.verified.Plans()
 	resp := MergeBatchResponse{
+		Rev:          rev,
 		Merged:       true,
 		Verified:     verified,
 		Mode:         "batch",
@@ -215,22 +203,6 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 	}
 	a.TriggerMergePrewarm("merge_batch", "")
 	return resp, nil
-}
-
-func pushOnMergeIfEnabled(ctx context.Context, repoPath, target string) string {
-	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") != "1" {
-		return ""
-	}
-	target = strings.TrimSpace(target)
-	if strings.TrimSpace(repoPath) == "" || target == "" {
-		return ""
-	}
-	remote := configuredIntegrationRemote()
-	if pushErr := runBestEffortRemoteGit(ctx, repoPath, "push", "--", remote, target); pushErr != nil {
-		log.Printf("git push %s %s после пакетного слияния не выполнен: %v", remote, target, pushErr)
-		return fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, target, pushErr)
-	}
-	return ""
 }
 
 func (a *Service) prepareBatchMerge(
@@ -367,7 +339,7 @@ func (a *Service) applyPreparedBatchMerge(
 		return nil, "", err
 	}
 	if snap.Rev != prep.rev {
-		if err := a.revalidatePreparedBatchMerge(applyCtx, repo, data, snap, input, prep); err != nil {
+		if err := a.revalidatePreparedBatchLocked(applyCtx, repo, data, snap, input, prep); err != nil {
 			return nil, "", mapMergeTimeoutErr(applyCtx, err)
 		}
 	} else {

@@ -70,3 +70,32 @@ func TestPairAutoMergeRequiresItsOwnAcceptedRequest(t *testing.T) {
 		t.Fatalf("expected stale pair request and unchanged main, got merged=%v err=%v", merged, err)
 	}
 }
+
+func TestPairMergeObservesGitEvenWhenMergeLogFails(t *testing.T) {
+	f, _ := newIsolatedMergeFixture(t)
+	sha := f.accept(t, "pair log failure still observes")
+	repo := f.app.repos[f.app.project]
+	task := f.Tasks[0]
+	finish := transaction.PairFinishResponse{Rev: f.Rev, TaskID: task.ID, RequestID: task.Parts[0].Request}
+
+	t.Setenv("VRN_GIT_AUTO_FETCH", "1")
+	t.Setenv("VRN_GIT_REMOTE", "missing-remote")
+	if _, err := f.app.db.Exec(t.Context(), `ALTER TABLE harness_merge_log ADD CONSTRAINT fail_pair_log CHECK (false)`); err != nil {
+		t.Fatalf("add harness_merge_log constraint: %v", err)
+	}
+	defer func() {
+		_, _ = f.app.db.Exec(t.Context(), `ALTER TABLE harness_merge_log DROP CONSTRAINT IF EXISTS fail_pair_log`)
+	}()
+
+	merged, err := f.app.mergeService().TryPairAutoMerge(t.Context(), repo, finish, "feat/one", sha)
+	if !merged || err == nil {
+		t.Fatalf("expected merged=true with PairInsertMergeLog error, got merged=%v err=%v", merged, err)
+	}
+	if head := f.git("rev-parse", "main"); head != sha {
+		t.Fatalf("main = %s, want %s", head, sha)
+	}
+	f.read(t)
+	if row := f.Tasks[0]; row.State != "evidence_complete" || row.History[0].Proof != sha {
+		t.Fatalf("expected TryPairAutoMerge to record git_proof despite PairInsertMergeLog failure: %+v", row)
+	}
+}
