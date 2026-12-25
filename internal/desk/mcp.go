@@ -121,7 +121,7 @@ func serveMCPConsumer(a *App, w http.ResponseWriter, r *http.Request, next http.
 
 func newMCPHandler(a *App, config MCPConfig) http.Handler {
 	tools := integrations.MCP[SearchResponse]{
-		Repo: a.search().Repo,
+		Repo: searchFor(a).Repo,
 		ListTasks: func(ctx context.Context, filter string) ([]integrations.MCPTaskSummary, error) {
 			return integrations.ListMCPTasks(ctx, a.db, filter)
 		},
@@ -241,7 +241,7 @@ func createMCPProposalLetter(a *App, ctx context.Context, title, body string, fi
 }
 
 func mcpSearch(a *App, ctx context.Context, query string) SearchResponse {
-	resp, _ := a.search().Search(ctx, query)
+	resp, _ := searchFor(a).Search(ctx, query)
 	if resp.Hits == nil {
 		resp.Hits = []rag.Hit{}
 	}

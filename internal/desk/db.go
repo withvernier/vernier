@@ -178,7 +178,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 	a.warmupInFlight = map[string]struct{}{}
 	a.stream.Ensure()
 	if a.embedder != nil {
-		a.search().StartWarmup()
+		searchFor(a).StartWarmup()
 	}
 	if !externalDB {
 		//nolint:contextcheck // Background backup scheduler lifecycle is owned by App.Close, not the open context.

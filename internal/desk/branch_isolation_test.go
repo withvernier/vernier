@@ -258,7 +258,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 
 	// 2. Switch active_branch to feat/x (without switching checkout) and search/index feat/x.
 	switchProjectBranchForTest(t, app, "feat/x", false)
-	featResp, code := app.search().Search(t.Context(), "featonlymarker882")
+	featResp, code := searchFor(app).Search(t.Context(), "featonlymarker882")
 	if code != http.StatusOK || featResp.Status != rag.StatusOK || len(featResp.Hits) == 0 {
 		t.Fatalf("expected feat/x search hit, code=%d resp=%+v", code, featResp)
 	}
@@ -282,7 +282,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 
 	// 4. Switching active_branch back to main serves main's documents cleanly.
 	switchProjectBranchForTest(t, app, "main", false)
-	mainResp, mainCode := app.search().Search(t.Context(), "baseonlymarker771")
+	mainResp, mainCode := searchFor(app).Search(t.Context(), "baseonlymarker771")
 	if mainCode != http.StatusOK || mainResp.Status != rag.StatusOK || len(mainResp.Hits) == 0 {
 		t.Fatalf("expected main search hit after switching back, code=%d resp=%+v", mainCode, mainResp)
 	}
@@ -357,14 +357,14 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	}
 
 	// readKnowledge and readKnowledgeDoc MUST also read from active_branch!
-	kn, err := app.search().ReadKnowledge(t.Context())
+	kn, err := searchFor(app).ReadKnowledge(t.Context())
 	if err != nil {
 		t.Fatalf("readKnowledge failed: %v", err)
 	}
 	if kn.Branch != "feat/policy-branch" {
 		t.Fatalf("expected knowledge branch feat/policy-branch, got %q", kn.Branch)
 	}
-	doc, err := app.search().ReadKnowledgeDoc(t.Context(), "openspec/specs/sample/spec.md", "")
+	doc, err := searchFor(app).ReadKnowledgeDoc(t.Context(), "openspec/specs/sample/spec.md", "")
 	if err != nil {
 		t.Fatalf("readKnowledgeDoc failed: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	}
 
 	// A drift check may pin an older commit while a different branch is active.
-	repo, ok := app.search().KnowledgeRepo()
+	repo, ok := searchFor(app).KnowledgeRepo()
 	if !ok || repo.Branch != kn.Branch {
 		t.Fatalf("unexpected active knowledge repository: %+v", repo)
 	}

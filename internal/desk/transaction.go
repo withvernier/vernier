@@ -105,7 +105,7 @@ func (m mailAdapter) Execute(ctx context.Context, actor, id string, payload, bod
 			(p.ID == "operator:session" || (p.ActorID != "" && p.ID == "user:"+p.ActorID)) {
 			writeCtx = transaction.WithInteractiveTaskMessage(ctx, m.app.identity.ProjectID, "")
 		}
-		res, err := m.app.change(writeCtx, body)
+		res, err := applyChange(m.app, writeCtx, body)
 		return res, false, err
 	})
 }
@@ -219,7 +219,7 @@ func registerMailAPI(a *App, api huma.API, host string) {
 		Detail:       adapter,
 	}
 	handlers.Register(api)
-	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch { return a.search().Universal(readState(a), runReadOnlyGit) })
+	search.RegisterAPI(api, func() *search.Service { return searchFor(a) }, func() *knowledge.UniversalSearch { return searchFor(a).Universal(readState(a), runReadOnlyGit) })
 }
 
 type taskIntentDriftAdvisory struct {
@@ -340,7 +340,7 @@ func (c coordinationActions) Change(ctx context.Context, cmd Command) (transacti
 	if cmd.Action == "receive" {
 		ctx = transaction.WithDelegatedTaskMessage(ctx)
 	}
-	return c.app.change(ctx, cmd)
+	return applyChange(c.app, ctx, cmd)
 }
 
 func (c coordinationActions) NewWork(ctx context.Context, tx pgx.Tx) transaction.Work {

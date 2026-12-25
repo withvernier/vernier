@@ -286,7 +286,7 @@ func preflightActionWithRevFloor(a *App, ctx context.Context, c Command) (*trans
 	}
 }
 
-func (a *App) change(ctx context.Context, c Command) (transaction.Result, error) {
+func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if c.Action == "return_merge" {

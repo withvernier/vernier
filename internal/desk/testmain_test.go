@@ -151,7 +151,7 @@ func openSharedProjectApp(t *testing.T, root, repoPath, branch string) *App {
 	a.warmupInFlight = map[string]struct{}{}
 	a.stream.Ensure()
 	if a.embedder != nil {
-		a.search().StartWarmup()
+		searchFor(a).StartWarmup()
 	}
 	// Registered AFTER acquirePrewarmedProjectDB so LIFO closes app/goroutines before DROP DATABASE.
 	t.Cleanup(func() {

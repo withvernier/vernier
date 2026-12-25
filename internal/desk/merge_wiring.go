@@ -31,16 +31,16 @@ func (w *mergeWorker) close() { w.Close() }
 type mergeSearchObserver struct{ app *App }
 
 func (o mergeSearchObserver) ActiveSearchRepo() (gitcheck.Repository, bool) {
-	return o.app.search().ActiveRepo()
+	return searchFor(o.app).ActiveRepo()
 }
-func (o mergeSearchObserver) DefaultFallbackScope() string        { return o.app.search().FallbackScope() }
-func (o mergeSearchObserver) HybridIndex() *knowledge.HybridIndex { return o.app.search().Hybrid }
-func (o mergeSearchObserver) TriggerHybridWarmup()                { o.app.search().StartWarmup() }
+func (o mergeSearchObserver) DefaultFallbackScope() string        { return searchFor(o.app).FallbackScope() }
+func (o mergeSearchObserver) HybridIndex() *knowledge.HybridIndex { return searchFor(o.app).Hybrid }
+func (o mergeSearchObserver) TriggerHybridWarmup()                { searchFor(o.app).StartWarmup() }
 func (o mergeSearchObserver) ReadKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, error) {
-	return o.app.search().ReadKnowledge(ctx)
+	return searchFor(o.app).ReadKnowledge(ctx)
 }
 func (o mergeSearchObserver) SyncHybridIndex(ctx context.Context, repo gitcheck.Repository, sha, scope string) (bool, []knowledge.SearchIssue, error) {
-	return o.app.search().Hybrid.Sync(ctx, repo, sha, scope)
+	return searchFor(o.app).Hybrid.Sync(ctx, repo, sha, scope)
 }
 
 type mergeCommandStore struct{ app *App }
@@ -195,7 +195,7 @@ func runners(a *App) *runner.Service {
 		RepoForBranch:  branchesFor(a).RepoForBranch,
 		CheckNoSecrets: transaction.CheckNoSecrets,
 		Change: func(ctx context.Context, c Command) (int64, error) {
-			result, err := a.change(ctx, c)
+			result, err := applyChange(a, ctx, c)
 			return result.Run, err
 		},
 		PublishEvent: a.stream.Publish,

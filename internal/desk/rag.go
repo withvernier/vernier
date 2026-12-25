@@ -69,7 +69,7 @@ func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
 			panic("unexpected GitFilePreviewPath: " + knowledge.GitFilePreviewPath)
 		}
 		mux.HandleFunc("GET /api/git/file", func(w http.ResponseWriter, r *http.Request) {
-			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
+			preview := knowledge.GitPreview{Repo: searchFor(a).KnowledgeRepo, Project: a.project}
 			preview.ServeHTTP(w, r)
 		})
 	})
@@ -87,7 +87,7 @@ func ragHandler(a *App) *knowledge.RAGHandler {
 }
 
 func readRAGDocument(a *App, handler *knowledge.RAGHandler, w http.ResponseWriter, r *http.Request) {
-	scope := a.vernierURIContext()
+	scope := vernierURIContext(a)
 	if scope.SelectedProjectID != "" && isVernierV3URI(r.URL.Query().Get("uri")) {
 		sources, err := vernierURISources(a, r.Context())
 		if err != nil {
@@ -127,7 +127,7 @@ func (a *App) SetHybridEmbedBudget(d time.Duration) {
 	a.retrieval.EmbedBudget = d
 }
 
-func (a *App) search() *search.Service {
+func searchFor(a *App) *search.Service {
 	branches := branchesFor(a)
 	ss := &knowledge.SearchService{
 		Active: branches.ActiveRepo, BaseBranch: branches.BaseBranch, Cache: &a.retrieval.Cache,
@@ -186,7 +186,7 @@ const (
 type syncSnapshotResponse = knowledge.SyncSnapshotResponse
 
 func registerZonesAPI(a *App, api huma.API) {
-	zones := func() *knowledge.Zones { return a.search().Zones() }
+	zones := func() *knowledge.Zones { return searchFor(a).Zones() }
 	knowledge.RegisterZonesAPI(api, zones, a.transactions().CheckAnyActiveRunTaint)
 	knowledge.RegisterTelemetryAPI(api, zones)
 	reportsFor(a).RegisterDaySummary(api)
@@ -209,7 +209,7 @@ func CanonicalSourceInputsDigest(inputs []ClaimSourceInput) string {
 }
 
 func claimsFor(a *App) *knowledge.Claims {
-	return a.search().Claims()
+	return searchFor(a).Claims()
 }
 
 // Claim writes share Desk's command reservation and replay semantics.
@@ -243,7 +243,7 @@ func isVernierV3URI(raw string) bool {
 	return ok && strings.EqualFold(scheme, "vernier") && !strings.EqualFold(authority, "resources")
 }
 
-func (a *App) vernierURIContext() knowledge.VernierURIContext {
+func vernierURIContext(a *App) knowledge.VernierURIContext {
 	ref := a.identity
 	repo, ok := a.repos[a.project]
 	if a.project == "" || !ok || ref.ProjectID == "" || ref.RepositoryID == "" {

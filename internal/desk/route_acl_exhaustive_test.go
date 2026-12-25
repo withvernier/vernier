@@ -446,7 +446,7 @@ func verifyPrivateLetterIsolationPG(t *testing.T, app *App, call func(method, pa
 	if err != nil {
 		t.Fatalf("GetDeskRev: %v", err)
 	}
-	res, err := app.change(t.Context(), Command{Action: "receive", Rev: rev, Sender: "Оператор", Title: "Private Strategy", Body: "top-secret-salary-note", Private: true})
+	res, err := applyChange(app, t.Context(), Command{Action: "receive", Rev: rev, Sender: "Оператор", Title: "Private Strategy", Body: "top-secret-salary-note", Private: true})
 	if err != nil || res.Letter <= 0 {
 		t.Fatalf("create private note: res=%+v err=%v", res, err)
 	}

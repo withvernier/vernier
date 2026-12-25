@@ -148,7 +148,7 @@ func registerWorkReadAPI(a *App, api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}, func(ctx context.Context, _ *struct{}) (*knowledgeOutput, error) {
-		resp, err := a.search().ReadKnowledge(ctx)
+		resp, err := searchFor(a).ReadKnowledge(ctx)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -169,9 +169,9 @@ func registerWorkReadAPI(a *App, api huma.API) {
 		},
 	}, func(ctx context.Context, in *knowledgeDocInput) (*knowledgeDocOutput, error) {
 		if isVernierV3URI(in.Path) || isVernierV3URI(in.URI) {
-			ctx = knowledge.WithVernierURIContext(ctx, a.vernierURIContext())
+			ctx = knowledge.WithVernierURIContext(ctx, vernierURIContext(a))
 		}
-		resp, err := a.search().ReadKnowledgeDoc(ctx, in.Path, in.URI)
+		resp, err := searchFor(a).ReadKnowledgeDoc(ctx, in.Path, in.URI)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
