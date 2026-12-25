@@ -1,6 +1,6 @@
 GO ?= go
 BUN ?= bun
-SQLC_VERSION ?= v1.29.0
+SQLC_VERSION ?= v1.30.0
 SQLC_FORCE ?= 0
 SQLC_STAMP := .vrn/sqlc.sha256
 WEB_STAMP := .vrn/web-build.sha256
@@ -43,7 +43,11 @@ sqlc:
 		LC_ALL=C hash_cmd sqlc.yaml internal/desk/sql/schema/*.sql \
 			internal/desk/sql/migrations/*.sql internal/desk/sql/migrations/extra/*.sql internal/desk/sql/queries/*.sql; \
 	} | hash_cmd | awk '{print $$1}' )"; \
-	if [ "$(SQLC_FORCE)" != "1" ] && [ -f "$(SQLC_STAMP)" ] && [ -f internal/desk/dbgen/db.go ] && [ "$$(cat "$(SQLC_STAMP)")" = "$$current_hash" ]; then \
+	if [ "$(SQLC_FORCE)" != "1" ] && [ -f "$(SQLC_STAMP)" ] && \
+		[ -f internal/desk/dbgen/db.go ] && \
+		[ -f internal/desk/dbgen/crashdb/db.go ] && \
+		[ -f internal/desk/dbgen/metricsdb/db.go ] && \
+		[ "$$(cat "$(SQLC_STAMP)")" = "$$current_hash" ]; then \
 		echo "sqlc: inputs unchanged (skipping; set SQLC_FORCE=1 to regenerate)"; \
 		exit 0; \
 	fi; \
@@ -115,7 +119,7 @@ macos-sync:
 	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/sync-app.sh
 
 macos-test:
-	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh
+	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh && bash macos/scripts/test-install-app.sh
 
 test-go:
 	$(GO) vet ./...

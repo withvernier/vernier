@@ -72,6 +72,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12
+          install-only: true
+
       - name: Resolve base commit for erosion ratchet
         id: base
         env:
@@ -125,7 +131,7 @@ jobs:
           echo "Resolved base commit: $resolved (from $base_ref, event=$EVENT_NAME)"
           echo "BASE_SHA=$resolved" >> "$GITHUB_ENV"
 
-      - name: Run quality gate (strict reflexion and erosion ratchet)
+      - name: Run quality gate (strict reflexion, erosion ratchet, and diff lint)
         run: sh scripts/check-quality.sh --base "$BASE_SHA" --full-erosion --skip-sync
 
   web-verify:
@@ -272,11 +278,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Verify macOS Swift shell, extensions, sync, and app destination
+      - name: Verify macOS Swift shell, extensions, sync, install, and app destination
         run: |
           bash macos/scripts/run-tests.sh
           bash macos/scripts/test-extensions.sh
           bash macos/scripts/test-sync-extensions.sh
+          bash macos/scripts/test-install-app.sh
           python3 scripts/test-release-config.py app
 
   docs-verify:
