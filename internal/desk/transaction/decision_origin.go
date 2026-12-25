@@ -19,7 +19,8 @@ func decisionOrigin(ctx context.Context, actor string) string {
 }
 
 func (w Work) insertCriticalDecision(c Command, actor string) error {
-	letterID, err := dbgen.New(w.Tx).CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
+	q := dbgen.New(w.Tx)
+	letterID, err := q.CriticalInsertDecisionFromGate(w.Context, dbgen.CriticalInsertDecisionFromGateParams{
 		ActorID:    actor,
 		Verdict:    c.Verdict,
 		Reason:     c.Body,
@@ -32,9 +33,8 @@ func (w Work) insertCriticalDecision(c Command, actor string) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.Tx.Exec(w.Context,
-		"INSERT INTO critical_decision_origin (letter_id, origin) VALUES ($1, $2)",
-		letterID, decisionOrigin(w.Context, actor),
-	)
-	return err
+	return q.InsertCriticalDecisionOrigin(w.Context, dbgen.InsertCriticalDecisionOriginParams{
+		LetterID: letterID,
+		Origin:   decisionOrigin(w.Context, actor),
+	})
 }

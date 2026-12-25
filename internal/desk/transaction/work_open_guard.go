@@ -41,10 +41,8 @@ func (w Work) decideOpenWork(taskID string, requestID int64, verdict, comment st
 }
 
 func (w Work) ensureCriticalTaskOpen(letterID int64) error {
-	var taskID string
-	if err := w.Tx.QueryRow(w.Context,
-		"SELECT task_id::text FROM critical_request WHERE letter_id = $1", letterID,
-	).Scan(&taskID); err != nil {
+	taskID, err := dbgen.New(w.Tx).GetCriticalRequestTaskID(w.Context, letterID)
+	if err != nil {
 		return err
 	}
 	return ensureTaskOpenForWork(w.Context, w.Tx, taskID)
@@ -62,15 +60,8 @@ func (w Work) countEligibleOpenParts(taskID string, requestIDs []int64) (int64, 
 }
 
 func (w Work) openBatchSnapshot(requestIDs []int64) (json.RawMessage, error) {
-	rows, err := w.Tx.Query(w.Context, `
-		SELECT DISTINCT task_id::text FROM inbox
-		WHERE id = ANY($1::bigint[])
-		ORDER BY 1
-	`, requestIDs)
-	if err != nil {
-		return nil, err
-	}
-	taskIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	q := dbgen.New(w.Tx)
+	taskIDs, err := q.ListInboxTaskIDsByRequestIDs(w.Context, requestIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -79,5 +70,5 @@ func (w Work) openBatchSnapshot(requestIDs []int64) (json.RawMessage, error) {
 			return nil, err
 		}
 	}
-	return dbgen.New(w.Tx).DecisionsGetBatchSnapshot(w.Context, requestIDs)
+	return q.DecisionsGetBatchSnapshot(w.Context, requestIDs)
 }
