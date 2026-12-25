@@ -268,8 +268,7 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 
 	ghLogin := "alice-old"
 	ghSrv, ghVerifier := newMockOAuthProviderServer(t, &ghLogin, 10042, "alice@example.org", true)
-	glLogin := "alice-gl"
-	glSrv, glVerifier := newMockOAuthProviderServer(t, &glLogin, 20099, "alice@example.org", false)
+	glOIDC := newOIDCTestIssuer(t)
 	gtLogin := "bob-gitea"
 	gtSrv, gtVerifier := newMockOAuthProviderServer(t, &gtLogin, 30077, "bob@example.org", true)
 
@@ -280,8 +279,10 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 	creds.SetIdentityStore(store)
 	creds.SetOAuthConfig(OAuthConfig{
 		GitHub:                   &OAuthProviderConfig{BaseURL: ghSrv.URL, APIBaseURL: ghSrv.URL, ClientID: "gh-id", ClientSecret: "gh-sec"},
-		GitLab:                   &OAuthProviderConfig{BaseURL: glSrv.URL, APIBaseURL: glSrv.URL, ClientID: "gl-id", ClientSecret: "gl-sec"},
+		GitLab:                   &OAuthProviderConfig{BaseURL: glOIDC.server.URL, APIBaseURL: glOIDC.server.URL, ClientID: oidcClientID, ClientSecret: glOIDC.clientSecret},
 		Gitea:                    &OAuthProviderConfig{BaseURL: gtSrv.URL, APIBaseURL: gtSrv.URL, ClientID: "gt-id", ClientSecret: "gt-sec"},
+		IssuerAllowlist:          []string{ghSrv.URL, glOIDC.server.URL, gtSrv.URL},
+		HTTPClient:               glOIDC.server.Client(),
 		DefaultRole:              deskkit.ProjectRoleMaintainer,
 		AllowInsecureHTTPForTest: true,
 	})
@@ -300,13 +301,11 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 	if recUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth GET /api/auth/me = %d, want 401", recUnauth.Code)
 	}
-
 	// 2. Full GitHub OAuth login + PKCE S256 callback with native macOS redirect.
 	sessionCookie, aliceActorID := runOAuthLoginFlow(t, handler, "github", NativeAuthCallbackURL, ghVerifier)
 	if sessionCookie == nil || !sessionCookie.HttpOnly || !sessionCookie.Secure || sessionCookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("unexpected vrn_user_session cookie attributes: %+v", sessionCookie)
 	}
-
 	// 3. GET /api/auth/me with vrn_user_session returns authenticated profile.
 	meReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/me", nil)
 	meReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -324,7 +323,6 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 		me.GitName != "Alice Engineer" || me.GitEmail != "alice@example.org" || me.Role != "admin" || me.Mode != "remote" {
 		t.Fatalf("unexpected /api/auth/me payload (first user must bootstrap admin): %+v", me)
 	}
-
 	// 4. Changing login at GitHub while keeping immutable numeric external_subject_id preserves the same actor_id.
 	ghLogin = "alice-renamed"
 	_, aliceAgainID := runOAuthLoginFlow(t, handler, "github", "/", ghVerifier)
@@ -332,8 +330,30 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 		t.Fatalf("renamed login created new actor %q, want same %q", aliceAgainID, aliceActorID)
 	}
 
-	// 5. GitLab account with SAME unverified email must NOT auto-merge into Alice's actor.
-	_, glActorID := runOAuthLoginFlow(t, handler, "gitlab", "/", glVerifier)
+	// 5. GitLab OIDC account with SAME unverified email must NOT auto-merge into Alice's actor.
+	glKey := oidcTestKey(t)
+	glQ, glStateCookie := startOIDCTestLogin(t, handler, glOIDC.server.URL)
+	glClaims := oidcTestClaims(glOIDC.server.URL, glQ.Get("nonce"))
+	glClaims["email"], glClaims["email_verified"], glClaims["preferred_username"] = "alice@example.org", false, "alice-gl"
+	glOIDC.reply.Store(&oidcTestReply{challenge: glQ.Get("code_challenge"), keyID: "gl-k1", publicKey: &glKey.PublicKey, idToken: signOIDCTestToken(t, glKey, "gl-k1", glClaims)})
+	glCB := oidcTestCallback(handler, glStateCookie, glQ.Get("state"))
+	if glCB.Code != http.StatusFound || glCB.Header().Get("Location") != "/projects" {
+		t.Fatalf("gitlab OIDC callback = %d loc=%q body=%s", glCB.Code, glCB.Header().Get("Location"), glCB.Body.String())
+	}
+	glCookie := oidcTestCookie(glCB, UserSessionCookieName)
+	if glCookie == nil || !glCookie.HttpOnly || !glCookie.Secure || glCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("unexpected gitlab session cookie: %+v", glCookie)
+	}
+	if glOIDC.exchanges.Load() != 1 {
+		t.Fatalf("unexpected gitlab OIDC exchanges=%d", glOIDC.exchanges.Load())
+	}
+	if glOIDC.keyRequests.Load() != 1 {
+		t.Fatalf("unexpected gitlab OIDC keyRequests=%d", glOIDC.keyRequests.Load())
+	}
+	glActorID := fetchOAuthActorID(t, handler, glCookie)
+	if glActorID == "" {
+		t.Fatal("empty gitlab actor_id")
+	}
 	if glActorID == aliceActorID {
 		t.Fatalf("unverified GitLab email must never auto-merge with GitHub actor %q", aliceActorID)
 	}
@@ -350,14 +370,11 @@ func TestOAuthCallbackFlowSessionsTokensAndAuditPG(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("tampered callback = %d, want 400", badRec.Code)
 	}
-
 	// 7. Scoped API token CRUD + auth + privilege escalation block + revoke (using maintainer Gitea user).
 	verifyTokenLifecycleHTTP(t, ctx, pool, handler, gtSessionCookie, gtActorID)
-
 	// 8. Logout + audit log verification.
 	verifyLogoutAndAuditLogPG(t, ctx, pool, handler, sessionCookie)
 }
-
 func verifyLogoutAndAuditLogPG(t *testing.T, ctx context.Context, pool *pgxpool.Pool, handler http.Handler, sessionCookie *http.Cookie) {
 	t.Helper()
 	logoutReq := httptest.NewRequest(http.MethodPost, "https://desk.example.com/api/auth/logout", nil)
@@ -396,12 +413,13 @@ func verifyLogoutAndAuditLogPG(t *testing.T, ctx context.Context, pool *pgxpool.
 func runOAuthLoginFlow(t *testing.T, h http.Handler, provider, redirect string, seenVerifier *string) (*http.Cookie, string) {
 	t.Helper()
 	loginURL := "https://desk.example.com/api/auth/login/" + provider
-	if redirect != "" {
+	if redirect == NativeAuthCallbackURL {
+		loginURL += "?" + nativeLoginParams().Encode()
+	} else if redirect != "" {
 		loginURL += "?redirect=" + url.QueryEscape(redirect)
 	}
-	loginReq := httptest.NewRequest(http.MethodGet, loginURL, nil)
 	loginRec := httptest.NewRecorder()
-	h.ServeHTTP(loginRec, loginReq)
+	h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, loginURL, nil))
 	if loginRec.Code != http.StatusFound {
 		t.Fatalf("login %s = %d body=%s", provider, loginRec.Code, loginRec.Body.String())
 	}
@@ -415,65 +433,77 @@ func runOAuthLoginFlow(t *testing.T, h http.Handler, provider, redirect string, 
 	if strings.Contains(loc.Query().Get("scope"), "repo") {
 		t.Fatalf("forbidden broad scope in login redirect: %q", loc.Query().Get("scope"))
 	}
-	var stateCookie *http.Cookie
-	for _, ck := range loginRec.Result().Cookies() {
-		if ck.Name == OAuthStateCookieName {
-			stateCookie = ck
-		}
-	}
+	stateCookie := oidcTestCookie(loginRec, OAuthStateCookieName)
 	if stateCookie == nil {
 		t.Fatalf("missing %s cookie", OAuthStateCookieName)
 	}
-
-	cbURL := "https://desk.example.com/api/auth/callback/" + provider + "?code=mock-auth-code&state=" + url.QueryEscape(loc.Query().Get("state"))
-	cbReq := httptest.NewRequest(http.MethodGet, cbURL, nil)
+	cbReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/callback/"+provider+"?code=mock-auth-code&state="+url.QueryEscape(loc.Query().Get("state")), nil)
 	cbReq.AddCookie(stateCookie)
 	cbRec := httptest.NewRecorder()
 	h.ServeHTTP(cbRec, cbReq)
 	if cbRec.Code != http.StatusFound {
 		t.Fatalf("callback %s = %d body=%s", provider, cbRec.Code, cbRec.Body.String())
 	}
-	var sessionCookie *http.Cookie
-	for _, ck := range cbRec.Result().Cookies() {
-		if ck.Name == UserSessionCookieName {
-			sessionCookie = ck
-		}
-	}
-	if sessionCookie == nil {
-		t.Fatalf("callback %s did not set %s", provider, UserSessionCookieName)
-	}
 	wantRedirect := redirect
 	if wantRedirect == "" {
 		wantRedirect = "/"
 	}
 	gotLoc := cbRec.Header().Get("Location")
+	var sessionCookie *http.Cookie
 	if wantRedirect == NativeAuthCallbackURL {
-		parsedLoc, err := url.Parse(gotLoc)
-		if err != nil || parsedLoc.Scheme+"://"+parsedLoc.Host != NativeAuthCallbackURL {
+		parsedLoc, parseErr := url.Parse(gotLoc)
+		if parseErr != nil || parsedLoc.Scheme+"://"+parsedLoc.Host != NativeAuthCallbackURL {
 			t.Fatalf("native callback redirect = %q, want %s?...", gotLoc, NativeAuthCallbackURL)
 		}
-		if parsedLoc.Query().Get("session_token") != sessionCookie.Value || parsedLoc.Query().Get("cookie_name") != UserSessionCookieName {
-			t.Fatalf("native callback query missing session_token/cookie_name: %q", gotLoc)
+		if parsedLoc.Query().Get("session_token") != "" || parsedLoc.Query().Get("cookie_name") != "" {
+			t.Fatalf("native callback must not leak session token: %q", gotLoc)
 		}
+		code := parsedLoc.Query().Get("code")
+		if code == "" || parsedLoc.Query().Get("state") != testNativeState {
+			t.Fatalf("native callback invalid code/state: %q", gotLoc)
+		}
+		if oidcTestCookie(cbRec, UserSessionCookieName) != nil {
+			t.Fatalf("native callback must not set %s before exchange", UserSessionCookieName)
+		}
+		exchRec := httptest.NewRecorder()
+		h.ServeHTTP(exchRec, nativeExchangeRequest(nativeExchangeForm(code)))
+		if exchRec.Code != http.StatusNoContent {
+			t.Fatalf("native exchange %s = %d body=%s", provider, exchRec.Code, exchRec.Body.String())
+		}
+		sessionCookie = oidcTestCookie(exchRec, UserSessionCookieName)
 	} else {
+		sessionCookie = oidcTestCookie(cbRec, UserSessionCookieName)
 		if gotLoc != wantRedirect || strings.Contains(gotLoc, "session_token") {
 			t.Fatalf("callback redirect = %q, want %q without session_token", gotLoc, wantRedirect)
 		}
 	}
+	if sessionCookie == nil {
+		t.Fatalf("oauth %s did not set %s", provider, UserSessionCookieName)
+	}
 	if seenVerifier != nil && *seenVerifier != "" && ComputePKCEChallenge(*seenVerifier) != loc.Query().Get("code_challenge") {
 		t.Fatalf("PKCE code_verifier does not match S256 code_challenge")
 	}
+	return sessionCookie, fetchOAuthActorID(t, h, sessionCookie)
+}
 
+func fetchOAuthActorID(t *testing.T, h http.Handler, sessionCookie *http.Cookie) string {
+	t.Helper()
+	if sessionCookie == nil {
+		t.Fatalf("missing %s cookie", UserSessionCookieName)
+	}
 	meReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/me", nil)
 	meReq.Header.Set("Sec-Fetch-Site", "same-origin")
 	meReq.AddCookie(sessionCookie)
 	meRec := httptest.NewRecorder()
 	h.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("me after login = %d body=%s", meRec.Code, meRec.Body.String())
+	}
 	var me AuthMeResponse
 	if err := json.Unmarshal(meRec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	return sessionCookie, me.ActorID
+	return me.ActorID
 }
 
 func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.Pool, h http.Handler, sessionCookie *http.Cookie, actorID string) {
@@ -507,7 +537,6 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 	if !strings.HasPrefix(created.Token, TokenPrefixPAT) || created.Record.ID <= 0 {
 		t.Fatalf("unexpected created token: %+v", created)
 	}
-
 	// Authenticate with Bearer vrn_pat_ token on GET /api/auth/me.
 	patReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/me", nil)
 	patReq.Header.Set("Authorization", "Bearer "+created.Token)
@@ -520,7 +549,6 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 	if err := json.Unmarshal(patRec.Body.Bytes(), &me); err != nil || me.ActorID != actorID || me.Role != "maintainer" || me.AvatarURL == "" || me.GitName == "" || me.GitEmail == "" {
 		t.Fatalf("unexpected PAT /api/auth/me: %+v (err=%v)", me, err)
 	}
-
 	// GET /api/auth/tokens lists metadata without exposing raw token or hash and records last_used_at.
 	listReq := httptest.NewRequest(http.MethodGet, "https://desk.example.com/api/auth/tokens", nil)
 	listReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -531,13 +559,10 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 	if listRec.Code != http.StatusOK || strings.Contains(listRec.Body.String(), created.Token) || strings.Contains(listRec.Body.String(), HashToken(created.Token)) {
 		t.Fatalf("GET /api/auth/tokens invalid or leaked secret: %d %s", listRec.Code, listRec.Body.String())
 	}
-	var listed struct {
-		Tokens []APITokenSummary `json:"tokens"`
-	}
+	var listed struct{ Tokens []APITokenSummary `json:"tokens"` }
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil || len(listed.Tokens) != 1 || listed.Tokens[0].LastUsedAt == nil {
 		t.Fatalf("expected 1 token with last_used_at, got %+v (err=%v)", listed.Tokens, err)
 	}
-
 	// Revoke token via DELETE /api/auth/tokens/{id} -> Bearer immediately fails with 401.
 	delReq := httptest.NewRequest(http.MethodDelete, "https://desk.example.com/api/auth/tokens/"+strings.TrimSpace(jsonNumberString(created.Record.ID)), nil)
 	delReq.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -555,7 +580,6 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 	if recAfterRevoke.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked PAT GET /api/auth/me = %d, want 401", recAfterRevoke.Code)
 	}
-
 	// Verify expired token is rejected directly by ResolveAPIToken.
 	past := time.Now().UTC().Add(-time.Minute)
 	expTok, err := NewIdentityStore(pool, func() string { return "proj-alpha" }).CreateAPIToken(ctx, CreateAPITokenInput{
@@ -568,8 +592,4 @@ func verifyTokenLifecycleHTTP(t *testing.T, ctx context.Context, pool *pgxpool.P
 		t.Fatalf("expired token must be rejected: ok=%v err=%v", ok, err)
 	}
 }
-
-func jsonNumberString(v int64) string {
-	b, _ := json.Marshal(v)
-	return string(b)
-}
+func jsonNumberString(v int64) string { b, _ := json.Marshal(v); return string(b) }

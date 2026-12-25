@@ -78,12 +78,15 @@ func projectedActivityReviewItems(t *testing.T, pool *pgxpool.Pool, prefix strin
 		part   string
 	}
 	projected := make(map[reviewKey]bool)
+	isPendingReview := func(step projection.Actionability) bool {
+		return step.Phase == projection.PhaseReview && (step.Reason == "plan_review_due" || step.Reason == "result_review_due")
+	}
 	for _, task := range page.Tasks {
-		if task.PrimaryAction == projection.ActionReviewPlan || task.PrimaryAction == projection.ActionReviewResult {
+		if isPendingReview(task.Actionability) {
 			projected[reviewKey{task.TaskID, task.PrimaryPart}] = true
 		}
 		for _, part := range task.SecondaryParts {
-			if part.PrimaryAction == projection.ActionReviewResult {
+			if isPendingReview(part.Actionability) {
 				projected[reviewKey{task.TaskID, part.Part}] = true
 			}
 		}
