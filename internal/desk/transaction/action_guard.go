@@ -237,8 +237,10 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 	var reviewer string
 	var step projection.Actionability
 	var action projection.ActionabilityAction
+	var expectedReason string
 	if req.Kind == ActionPlanReview {
 		action = projection.ActionReviewPlan
+		expectedReason = "plan_review_due"
 		reviewer, err = lockInboxReview(ctx, tx, req.RequestID)
 		facts.PlanReviewer = projectedReviewer(reviewer, actor, delegated)
 		step = projection.ComputeTaskActionability(facts, actor).Actionability
@@ -258,10 +260,12 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 		}
 		if req.Kind == ActionResultReview {
 			action = projection.ActionReviewResult
+			expectedReason = "result_review_due"
 			reviewer, err = lockInboxReview(ctx, tx, req.RequestID)
 			part.Reviewer = projectedReviewer(reviewer, actor, delegated)
 		} else {
 			action = projection.ActionReviewCritical
+			expectedReason = "critical_review_due"
 			reviewer, err = lockCriticalReview(ctx, tx, req, projectID)
 			part.CriticalReviewer = projectedReviewer(reviewer, actor, delegated)
 		}
@@ -270,8 +274,11 @@ func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor,
 	if err != nil {
 		return actionLookupError(err)
 	}
-	if step.PrimaryAction != action {
+	if step.Phase != projection.PhaseReview || step.Reason != expectedReason {
 		return ErrActionStale
+	}
+	if step.PrimaryAction != action {
+		return ErrActionForbidden
 	}
 	if req.Verdict == "return" {
 		action = projection.ActionReturn
