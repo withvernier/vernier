@@ -202,10 +202,13 @@ enum DeskProcessHelpers {
     ) -> [String: String] {
         var env = baseEnv
         var pathParts = [
+            "\(home)/.bun/bin",
             "\(home)/.local/bin",
+            "\(home)/go/bin",
             "/opt/homebrew/opt/postgresql@17/bin",
             "/opt/homebrew/bin",
             "/usr/local/opt/postgresql@17/bin",
+            "/usr/local/go/bin",
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
