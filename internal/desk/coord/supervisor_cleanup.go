@@ -72,15 +72,15 @@ func ReconcileOrphans(rCtx context.Context, q *dbgen.Queries, supervisor func() 
 	ReconcileOrphansWithTelemetry(rCtx, q, supervisor, terminate, stopRun, nil)
 }
 
-// ReconcileOrphansWithTelemetry interrupts abandoned dispatches and records interrupted telemetry.
+// ReconcileOrphansWithTelemetry interrupts abandoned dispatches, records interrupted telemetry,
+// and closes orphaned open work_run rows left behind by terminal dispatches.
 func ReconcileOrphansWithTelemetry(
 	rCtx context.Context, q *dbgen.Queries, supervisor func() Supervisor,
 	terminate func(context.Context, dbgen.CoordinatorDispatch),
 	stopRun func(context.Context, dbgen.CoordinatorDispatch),
 	onInterrupted func(context.Context, dbgen.CoordinatorDispatch, string),
 ) {
-	active, err := q.CoordinatorListActiveDispatches(rCtx)
-	if err != nil {
+	if q == nil {
 		return
 	}
 	var sup Supervisor
@@ -89,18 +89,42 @@ func ReconcileOrphansWithTelemetry(
 	}
 	checker, _ := sup.(interface{ HasActiveDispatch(int64) bool })
 	recorder, _ := sup.(orphanTelemetryRecorder)
+	stoppedRuns := make(map[int64]struct{})
 	const interruptMsg = "остановлен при перезапуске vrn-desk (нет активного процесса)"
-	for _, row := range active {
-		if row.Status == coordinator.DispatchPendingConfirm || (checker != nil && checker.HasActiveDispatch(row.ID)) {
+	if active, err := q.CoordinatorListActiveDispatches(rCtx); err == nil {
+		for _, row := range active {
+			if row.Status == coordinator.DispatchPendingConfirm || (checker != nil && checker.HasActiveDispatch(row.ID)) {
+				continue
+			}
+			if terminate != nil {
+				terminate(rCtx, row)
+			}
+			_, _ = q.CoordinatorMarkDispatchInterruptedByRestart(rCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
+				ID: row.ID, ExitCode: row.ExitCode,
+				ErrorMessage: interruptMsg,
+			})
+			recordOrphanInterruptedTelemetry(rCtx, q, recorder, onInterrupted, row, interruptMsg)
+			if row.WorkRunID > 0 {
+				stoppedRuns[row.WorkRunID] = struct{}{}
+				if stopRun != nil {
+					stopRun(rCtx, row)
+				}
+			}
+		}
+	}
+	terminal, err := q.CoordinatorListTerminalDispatchesWithOpenWorkRun(rCtx)
+	if err != nil {
+		return
+	}
+	for _, row := range terminal {
+		if row.WorkRunID <= 0 || (checker != nil && checker.HasActiveDispatch(row.ID)) {
 			continue
 		}
-		terminate(rCtx, row)
-		_, _ = q.CoordinatorMarkDispatchInterruptedByRestart(rCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
-			ID: row.ID, ExitCode: row.ExitCode,
-			ErrorMessage: interruptMsg,
-		})
-		recordOrphanInterruptedTelemetry(rCtx, q, recorder, onInterrupted, row, interruptMsg)
-		if row.WorkRunID > 0 {
+		if _, already := stoppedRuns[row.WorkRunID]; already {
+			continue
+		}
+		stoppedRuns[row.WorkRunID] = struct{}{}
+		if stopRun != nil {
 			stopRun(rCtx, row)
 		}
 	}

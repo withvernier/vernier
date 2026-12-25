@@ -104,6 +104,23 @@ FROM coordinator_dispatch
 WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
 ORDER BY priority ASC, id ASC;
 
+-- name: CoordinatorListTerminalDispatchesWithOpenWorkRun :many
+SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority,
+	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
+	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
+	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
+FROM coordinator_dispatch
+WHERE status IN ('completed', 'failed', 'stopped', 'skipped')
+	AND work_run_id > 0
+	AND EXISTS (
+		SELECT 1
+		FROM work_run wr
+		WHERE wr.id = coordinator_dispatch.work_run_id
+			AND wr.ended_at IS NULL
+	)
+ORDER BY id ASC;
+
 -- name: CoordinatorHasSkippedForPlan :one
 SELECT EXISTS (
 	SELECT 1
