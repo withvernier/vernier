@@ -28,6 +28,7 @@ const (
 	RuleWriteScopeDenied       = "write_scope_denied"
 	RuleHarnessPerimeterDenied = "harness_perimeter_denied"
 	RuleChiefReadOnly          = "chief_read_only"
+	RuleRunHoldActive          = "run_hold_active"
 
 	EnvCoordinatorRole   = "VRN_COORDINATOR_ROLE"
 	CoordinatorRoleChief = "chief"
@@ -41,6 +42,7 @@ type PolicyInput struct {
 	BoundRoot       string
 	AllowedPaths    []string
 	CoordinatorRole string
+	HoldActive      bool
 }
 
 // PolicyDecision is the deterministic, fail-closed result of EvaluatePreToolPolicy.
@@ -174,6 +176,13 @@ func EvaluatePreToolPolicy(in PolicyInput) PolicyDecision {
 	// Invariant 2c: Chief Coordinator role (VRN_COORDINATOR_ROLE=chief) is strictly read-only fail-closed in all phases.
 	if isChiefCoordinatorRole(in.CoordinatorRole) {
 		return evaluateChiefPolicyScoped(scoped)
+	}
+	// Invariant 2d: Active operator hold (ADR-0062/0063) enforces fail-closed read-only mode.
+	if in.HoldActive {
+		if dec := evaluateReadOnlyPhasePolicyScoped(in.Phase, scoped); !dec.Allowed {
+			return deny(RuleRunHoldActive, "активен hold запуска (hold_active=true): "+dec.Reason)
+		}
+		return allow("read-only command allowed while run hold is active")
 	}
 	// Invariant 3: Phases spec and review allow strictly read-only commands and vrn-agent.
 	if in.Phase == PhaseSpec || in.Phase == PhaseReview {

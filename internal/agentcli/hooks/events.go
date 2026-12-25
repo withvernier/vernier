@@ -106,6 +106,7 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 			WorkDir:      polDir,
 			BoundRoot:    boundRoot,
 			AllowedPaths: allowedPaths,
+			HoldActive:   bound.HoldActive,
 		})
 		if !dec.Allowed {
 			return hook.LifecycleResult{Allowed: false, Reason: dec.Reason}, nil
@@ -118,6 +119,12 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 
 	if !hasPaths || workflow.IsReadOnlyToolName(ev.ToolName) {
 		return hook.LifecycleResult{Allowed: true}, nil
+	}
+	if bound.HoldActive {
+		return hook.LifecycleResult{
+			Allowed: false,
+			Reason:  "активен hold запуска (hold_active=true): запись файлов запрещена fail-closed до снятия удержания оператором",
+		}, nil
 	}
 
 	if remote {

@@ -569,3 +569,20 @@ func TestPreToolVernierPromptsPerimeterDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluatePreToolPolicyHoldActiveFailClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, cmd := range []string{"touch a.go", "echo x > a.go", "git add a.go", "rm -f a.go"} {
+		dec := EvaluatePreToolPolicy(PolicyInput{Phase: PhaseImplement, Command: cmd, WorkDir: dir, AllowedPaths: []string{"."}, HoldActive: true})
+		if dec.Allowed || dec.Rule != RuleRunHoldActive {
+			t.Fatalf("hold_active cmd=%q: got %+v, want denied with %q", cmd, dec, RuleRunHoldActive)
+		}
+	}
+	for _, cmd := range []string{"git status", "ls -la", "cat a.go"} {
+		dec := EvaluatePreToolPolicy(PolicyInput{Phase: PhaseImplement, Command: cmd, WorkDir: dir, AllowedPaths: []string{"."}, HoldActive: true})
+		if !dec.Allowed {
+			t.Fatalf("hold_active read-only cmd=%q unexpectedly denied: %+v", cmd, dec)
+		}
+	}
+}

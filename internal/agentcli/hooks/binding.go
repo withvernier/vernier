@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"vernier/internal/agentcli/deskclient"
@@ -41,16 +42,19 @@ func (w TaintWire) State() security.TaintState {
 }
 
 type hookBindingItemWire struct {
-	RunID        int64    `json:"run_id"`
-	TaskID       string   `json:"task_id"`
-	TaskKey      string   `json:"task_key"`
-	TaskNumber   int64    `json:"task_number"`
-	Part         string   `json:"part"`
-	Plan         int64    `json:"plan"`
-	Phase        string   `json:"phase"`
-	Verdict      string   `json:"verdict"`
-	PartState    string   `json:"part_state"`
-	AllowedPaths []string `json:"allowed_paths"`
+	RunID            int64    `json:"run_id"`
+	TaskID           string   `json:"task_id"`
+	TaskKey          string   `json:"task_key"`
+	TaskNumber       int64    `json:"task_number"`
+	Part             string   `json:"part"`
+	Plan             int64    `json:"plan"`
+	Phase            string   `json:"phase"`
+	Verdict          string   `json:"verdict"`
+	PartState        string   `json:"part_state"`
+	CriticalStatus   string   `json:"critical_status,omitempty"`
+	HoldActive       bool     `json:"hold_active,omitempty"`
+	LeaseFingerprint string   `json:"lease_fingerprint,omitempty"`
+	AllowedPaths     []string `json:"allowed_paths"`
 	TaintWire
 	WorktreePath     string                  `json:"worktree_path"`
 	Branch           string                  `json:"branch"`
@@ -60,19 +64,21 @@ type hookBindingItemWire struct {
 }
 
 type hookBindingResponseWire struct {
-	Rev            int64                 `json:"rev"`
-	Project        string                `json:"project"`
-	RepoRoot       string                `json:"repo_root"`
-	Binding        *hookBindingItemWire  `json:"binding"`
-	Bindings       []hookBindingItemWire `json:"bindings"`
-	PolicyLease    *hook.PolicyLease     `json:"policy_lease,omitempty"`
-	PolicyLeaseSig string                `json:"policy_lease_sig,omitempty"`
-	LeaseKeyID     string                `json:"lease_key_id,omitempty"`
+	Rev              int64                 `json:"rev"`
+	Project          string                `json:"project"`
+	RepoRoot         string                `json:"repo_root"`
+	Binding          *hookBindingItemWire  `json:"binding"`
+	Bindings         []hookBindingItemWire `json:"bindings"`
+	LeaseFingerprint string                `json:"lease_fingerprint,omitempty"`
+	LeaseUnchanged   bool                  `json:"lease_unchanged,omitempty"`
+	PolicyLease      *hook.PolicyLease     `json:"policy_lease,omitempty"`
+	PolicyLeaseSig   string                `json:"policy_lease_sig,omitempty"`
+	LeaseKeyID       string                `json:"lease_key_id,omitempty"`
 }
 
 type hookRunQuery struct {
-	workDir, task, part, holder string
-	run                         int64
+	workDir, task, part, holder, leaseFingerprint string
+	run                                           int64
 }
 
 // An explicit run replaces the checkout filter, never the part filter.
@@ -107,6 +113,9 @@ func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuer
 	if query.run == 0 && query.workDir != "" {
 		q.Set("worktree", query.workDir)
 	}
+	if fp := strings.TrimSpace(query.leaseFingerprint); fp != "" {
+		q.Set("lease_fingerprint", fp)
+	}
 	path := "/api/hook/binding"
 	if encoded := q.Encode(); encoded != "" {
 		path += "?" + encoded
@@ -139,6 +148,9 @@ func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuer
 	}
 	if out.Rev < 1 {
 		return hookBindingResponseWire{}, errors.New("нет версии снимка Vernier")
+	}
+	if strings.TrimSpace(out.LeaseFingerprint) == "" {
+		out.LeaseFingerprint = strings.TrimSpace(res.Header.Get("X-VRN-Lease-Fingerprint"))
 	}
 	return out, nil
 }
@@ -186,6 +198,9 @@ func ResolveRunWithTaint(ctx context.Context, c deskclient.Client, workDir, task
 func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*RunBinding, deskclient.State, map[int64]security.TaintState, []hook.PendingAttention, error, error) {
 	remote := c.IsRemote()
 	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
+	if remote {
+		query.leaseFingerprint = CachedPolicyLeaseFingerprint(c, workDir)
+	}
 	resp, err := readHookBinding(ctx, c, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {
 		s, taints, err := readHookStateWithTaint(ctx, c)
@@ -200,9 +215,6 @@ func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, w
 	}
 	if err != nil {
 		return nil, deskclient.State{}, nil, nil, err, nil
-	}
-	if remote {
-		InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, resp.Rev)
 	}
 
 	var s deskclient.State
@@ -232,7 +244,22 @@ func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, w
 		}
 	}
 	if matched == nil {
+		if remote {
+			InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), workDir)
+		}
 		return nil, s, taintByRun, nil, nil, query.missing()
+	}
+
+	fp := cmp.Or(strings.TrimSpace(matched.LeaseFingerprint), strings.TrimSpace(resp.LeaseFingerprint))
+	if fp == "" && resp.PolicyLease != nil {
+		fp = strings.TrimSpace(resp.PolicyLease.LeaseFingerprint)
+	}
+	if remote {
+		if fp != "" {
+			InvalidatePolicyLeaseOnFingerprint(c.EffectiveBaseURL(), workDir, matched.RunID, fp)
+		} else {
+			InvalidatePolicyLeaseOnRev(c.EffectiveBaseURL(), workDir, resp.Rev)
+		}
 	}
 
 	verdict := matched.Verdict
@@ -247,6 +274,9 @@ func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, w
 		default:
 			verdict = "approve"
 		}
+	}
+	if verdict == "approve" && security.IsCriticalGateBlocked(matched.CriticalStatus) {
+		partState = "review"
 	}
 	s.Data.Tasks = []deskclient.Task{{
 		ID:      matched.TaskID,
@@ -267,11 +297,19 @@ func resolveRunWithTaintAndAttention(ctx context.Context, c deskclient.Client, w
 	bound := query.resolveCheckout(ctx, resp.RepoRoot, RunBinding{
 		Rev: resp.Rev, Repo: resp.Project, TaskID: matched.TaskID, TaskKey: key,
 		Plan: int(matched.Plan), Part: matched.Part, RunID: matched.RunID,
+		CriticalStatus: matched.CriticalStatus, HoldActive: matched.HoldActive, LeaseFingerprint: fp,
 		Root: matched.WorktreePath, Branch: matched.Branch, HeadSHA: matched.BaseSHA, Holder: matched.Holder,
 	}, remote)
 	if remote {
-		phase, _ := ResolveRunPhaseAndPaths(s, bound)
-		StoreCachedPolicyLease(ctx, c, workDir, bound, string(phase), resp.PolicyLease, resp.PolicyLeaseSig, resp.LeaseKeyID)
+		if matched.HoldActive {
+			InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), workDir)
+			if bound.Root != "" && bound.Root != workDir {
+				InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), bound.Root)
+			}
+		} else {
+			phase, _ := ResolveRunPhaseAndPaths(s, bound)
+			StoreCachedPolicyLease(ctx, c, workDir, bound, string(phase), resp.PolicyLease, resp.PolicyLeaseSig, resp.LeaseKeyID)
+		}
 	}
 	return bound, s, taintByRun, hook.FilterOpenPendingAttention(matched.PendingAttention), nil, nil
 }
