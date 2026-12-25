@@ -10,6 +10,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/app-destination.sh"
 
+LLAMA_VERSION="b13050"
+if [[ "${1:-}" == "--print-version" ]]; then
+  printf '%s\n' "$LLAMA_VERSION"
+  exit 0
+fi
+
 DEST_DIR="${1:-}"
 if [[ -z "$DEST_DIR" ]]; then
   echo "Usage: $0 <dest-llama-dir>" >&2
@@ -17,7 +23,6 @@ if [[ -z "$DEST_DIR" ]]; then
 fi
 reject_unsafe_rm_target "$DEST_DIR"
 
-LLAMA_VERSION="b13050"
 ARCH="$(uname -m)"
 if [[ "$ARCH" == "arm64" ]]; then
   LLAMA_ARCH="arm64"
@@ -178,6 +183,9 @@ if modified and shutil.which("codesign"):
         subprocess.check_call(["codesign", "--force", "--sign", "-", path], stderr=subprocess.DEVNULL)
 PY
   fi
+
+  printf '%s\n' "$LLAMA_VERSION" > "$dest_dir/.llama-version"
+  chmod 644 "$dest_dir/.llama-version"
 }
 
 find_local_llama_bin() {

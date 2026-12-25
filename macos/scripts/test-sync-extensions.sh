@@ -9,8 +9,8 @@ TMP="$(cd "$TMP" && pwd -P)"
 APP="$TMP/Target with spaces.app"
 REPO="$TMP/source"
 mkdir -p "$APP/Contents/"{MacOS,Helpers/postgres,Resources} "$REPO/"{bin,macos/{Sources,Resources,scripts}} "$TMP/tools"
-cp "$HERE/sync-app.sh" "$REPO/macos/"
-cp "$HERE/scripts/"{app-destination,build-extensions,extract-app-intents,swift-sources}.sh "$REPO/macos/scripts/"
+cp "$HERE/sync-app.sh" "$HERE/build-dmg.sh" "$REPO/macos/"
+cp "$HERE/scripts/"{app-destination,build-common,build-extensions,bundle-llama,extract-app-intents,swift-sources}.sh "$REPO/macos/scripts/"
 cp "$HERE/Info.plist" "$REPO/macos/"
 cp "$HERE/Info.plist" "$APP/Contents/"
 
@@ -41,6 +41,9 @@ codesign --force --sign - "$APP"
 # verification, compilation, bundle copying, and swapping use macOS tools.
 cat > "$TMP/tools/codesign" <<'SH'
 #!/bin/bash
+if [[ -n "${CODESIGN_LOG:-}" && "$1" == --force ]]; then
+  printf '%s\n' "${@: -1}" >> "$CODESIGN_LOG"
+fi
 if [[ "$1" == -dv && "$2" == "$VERNIER_APP_DST" && -n "${FIXTURE_TEAM:-}" ]]; then
   echo "TeamIdentifier=$FIXTURE_TEAM" >&2
   exit
@@ -111,7 +114,7 @@ if sync_fixture > "$TMP/concurrent" 2>&1; then
   echo "Concurrent update was overwritten" >&2
   exit 1
 fi
-grep -F "changed since staging" "$TMP/concurrent"
+grep -F "Vernier target changed before swap" "$TMP/concurrent"
 [[ "$(stat -f '%d:%i' "$APP")" == "$(cat "$APP.identity")" ]]
 rm -f "$TMP/tools/lsof"
 inode="$(stat -f '%d:%i' "$APP")"
@@ -123,4 +126,155 @@ done
 [[ "$inode" != "$(stat -f '%d:%i' "$APP")" ]]
 codesign --verify --deep --strict "$APP"
 cmp "$APP/Contents/Helpers/postgres/runtime" "$TMP/runtime"
-echo "PASS signed target protection, Shortcuts metadata, runtime preservation, direct and detached swaps"
+
+test_build_common_helpers() {
+  (
+    source "$REPO/macos/scripts/build-common.sh"
+    [[ "$SWIFT_TARGET" == "$(uname -m)-apple-macosx14.0" ]]
+    [[ " ${VERNIER_SWIFT_FRAMEWORK_ARGS[*]} " == *" -framework AppKit "* ]]
+    [[ " ${VERNIER_SWIFT_FRAMEWORK_ARGS[*]} " == *" -framework AuthenticationServices "* ]]
+
+    validate_semver_version "v1.2.3"
+    validate_semver_version "1.2.3-rc.1"
+    validate_semver_version "0.0.0-dev.abc123"
+    for bad_ver in "" "not-a-version" "1.2" "v1.2.3+meta"; do
+      if validate_semver_version "$bad_ver" >/dev/null 2>&1; then
+        echo "Expected validate_semver_version to reject: $bad_ver" >&2
+        exit 1
+      fi
+    done
+
+    validate_build_number ""
+    validate_build_number "42"
+    validate_build_number "1.2.3"
+    for bad_build in "abc" "1.2-rc" ".1"; do
+      if validate_build_number "$bad_build" >/dev/null 2>&1; then
+        echo "Expected validate_build_number to reject: $bad_build" >&2
+        exit 1
+      fi
+    done
+
+    local tree="$TMP/macho-tree"
+    mkdir -p "$tree/sub"
+    printf 'int deep_fn(void) { return 1; }\n' | cc -dynamiclib -x c - -o "$tree/sub/libdeep.dylib"
+    printf 'int top_fn(void) { return 2; }\n' | cc -dynamiclib -x c - -o "$tree/libtop.dylib"
+    printf 'int main(void) { return 0; }\n' | cc -x c - -o "$tree/runner"
+    printf '#!/bin/sh\necho non-macho\n' > "$tree/script.sh"
+    chmod +x "$tree/script.sh"
+    printf 'b13050\n' > "$tree/.llama-version"
+
+    local log="$TMP/bottom-up.log"
+    : > "$log"
+    SIGN_IDENTITY=- CODESIGN_LOG="$log" sign_macho_tree_bottom_up "$tree"
+
+    local deep_line top_line bin_line
+    deep_line="$(grep -nFx "$tree/sub/libdeep.dylib" "$log" | cut -d: -f1)"
+    top_line="$(grep -nFx "$tree/libtop.dylib" "$log" | cut -d: -f1)"
+    bin_line="$(grep -nFx "$tree/runner" "$log" | cut -d: -f1)"
+    [[ -n "$deep_line" && -n "$top_line" && -n "$bin_line" ]]
+    (( deep_line < top_line && top_line < bin_line ))
+    if grep -Fq "script.sh" "$log" || grep -Fq ".llama-version" "$log"; then
+      echo "Non-Mach-O file should not be passed to codesign" >&2
+      cat "$log" >&2
+      exit 1
+    fi
+    codesign --verify --strict "$tree/sub/libdeep.dylib" "$tree/libtop.dylib" "$tree/runner"
+  )
+
+  if VERSION="bad-ver" sync_fixture >"$TMP/bad-ver.out" 2>&1; then
+    echo "Expected sync-app.sh to reject invalid VERSION" >&2
+    exit 1
+  fi
+  grep -F "Invalid version: bad-ver" "$TMP/bad-ver.out" >/dev/null
+
+  if BUILD_NUMBER="bad-build" sync_fixture >"$TMP/bad-build.out" 2>&1; then
+    echo "Expected sync-app.sh to reject invalid BUILD_NUMBER" >&2
+    exit 1
+  fi
+  grep -F "Invalid build number: bad-build" "$TMP/bad-build.out" >/dev/null
+
+  if VERSION="bad-release" bash "$REPO/macos/build-dmg.sh" >"$TMP/bad-dmg.out" 2>&1; then
+    echo "Expected build-dmg.sh to reject invalid VERSION" >&2
+    exit 1
+  fi
+  grep -F "Invalid release version: bad-release" "$TMP/bad-dmg.out" >/dev/null
+}
+
+test_llama_stamp_and_bottom_up_signing() {
+  local llama_src="$TMP/llama-src"
+  mkdir -p "$llama_src/lib" "$llama_src/v1" "$llama_src/v2"
+  cc -dynamiclib -install_name "$llama_src/lib/libfake_llama.dylib" -x c - -o "$llama_src/lib/libfake_llama.dylib" <<'C'
+int fake_llama_tag(void) { return 42; }
+C
+  cc -x c - -x none "$llama_src/lib/libfake_llama.dylib" -o "$llama_src/v1/llama-server" <<'C'
+#include <stdio.h>
+int fake_llama_tag(void);
+int main(void) { printf("v1-%d\n", fake_llama_tag()); return 0; }
+C
+  cc -x c - -x none "$llama_src/lib/libfake_llama.dylib" -o "$llama_src/v2/llama-server" <<'C'
+#include <stdio.h>
+int fake_llama_tag(void);
+int main(void) { printf("v2-%d\n", fake_llama_tag()); return 0; }
+C
+
+  local expected_ver
+  expected_ver="$(bash "$REPO/macos/scripts/bundle-llama.sh" --print-version)"
+  [[ -n "$expected_ver" ]]
+
+  # Initial bundling writes .llama-version and signs .dylib before llama-server.
+  local llama_log="$TMP/llama-sign.log"
+  : > "$llama_log"
+  BUNDLE_LLAMA=1 VRN_LLAMA_SERVER_BIN="$llama_src/v1/llama-server" CODESIGN_LOG="$llama_log" sync_fixture
+  [[ "$("$APP/Contents/Helpers/llama/llama-server")" == "v1-42" ]]
+  [[ "$(cat "$APP/Contents/Helpers/llama/.llama-version")" == "$expected_ver" ]]
+  codesign --verify --deep --strict "$APP"
+
+  local dylib_line server_line
+  dylib_line="$(grep -n '/Helpers/llama/libfake_llama\.dylib$' "$llama_log" | tail -n 1 | cut -d: -f1)"
+  server_line="$(grep -n '/Helpers/llama/llama-server$' "$llama_log" | tail -n 1 | cut -d: -f1)"
+  [[ -n "$dylib_line" && -n "$server_line" && "$dylib_line" -lt "$server_line" ]]
+
+  # Matching .llama-version skips re-bundling.
+  BUNDLE_LLAMA=1 VRN_LLAMA_SERVER_BIN="$llama_src/v2/llama-server" sync_fixture
+  [[ "$("$APP/Contents/Helpers/llama/llama-server")" == "v1-42" ]]
+
+  # Bumping LLAMA_VERSION invalidates the stale stamp and updates llama-server.
+  sed -i '' "s/^LLAMA_VERSION=.*/LLAMA_VERSION=\"b99999\"/" "$REPO/macos/scripts/bundle-llama.sh"
+  [[ "$(bash "$REPO/macos/scripts/bundle-llama.sh" --print-version)" == "b99999" ]]
+  BUNDLE_LLAMA=1 VRN_LLAMA_SERVER_BIN="$llama_src/v2/llama-server" sync_fixture
+  [[ "$("$APP/Contents/Helpers/llama/llama-server")" == "v2-42" ]]
+  [[ "$(cat "$APP/Contents/Helpers/llama/.llama-version")" == "b99999" ]]
+  codesign --verify --deep --strict "$APP"
+
+  # Missing .llama-version stamp on a legacy bundle triggers re-bundling.
+  rm -f "$APP/Contents/Helpers/llama/.llama-version" "$APP/Contents/Resources/.llama-version"
+  codesign --force --sign - "$APP"
+  BUNDLE_LLAMA=1 VRN_LLAMA_SERVER_BIN="$llama_src/v1/llama-server" sync_fixture
+  [[ "$("$APP/Contents/Helpers/llama/llama-server")" == "v1-42" ]]
+  [[ "$(cat "$APP/Contents/Helpers/llama/.llama-version")" == "b99999" ]]
+  [[ "$(cat "$APP/Contents/Resources/.llama-version")" == "b99999" ]]
+  [[ -L "$APP/Contents/Helpers/llama/.llama-version" ]]
+  codesign --verify --deep --strict "$APP"
+
+  # Symlinked Helpers/llama must be rejected without touching the symlink target.
+  mkdir -p "$TMP/llama-victim"
+  cp "$APP/Contents/Helpers/llama/llama-server" "$TMP/llama-victim/llama-server"
+  printf 'b99999\n' > "$TMP/llama-victim/.llama-version"
+  printf 'untouched' > "$TMP/llama-victim/sentinel.txt"
+  rm -rf "$APP/Contents/Helpers/llama"
+  ln -s "$TMP/llama-victim" "$APP/Contents/Helpers/llama"
+  codesign --force --sign - "$APP"
+  if BUNDLE_LLAMA=1 VRN_LLAMA_SERVER_BIN="$llama_src/v2/llama-server" sync_fixture >"$TMP/symlink-llama.out" 2>&1; then
+    echo "Expected sync-app.sh to reject symlinked Helpers/llama" >&2
+    exit 1
+  fi
+  [[ -L "$APP/Contents/Helpers/llama" ]]
+  [[ "$(cat "$TMP/llama-victim/sentinel.txt")" == "untouched" ]]
+
+  # Ensure no leftover staging directories remain after syncs.
+  [[ -z "$(find "$TMP" -maxdepth 1 -name '.vernier-sync.*')" ]]
+}
+
+test_build_common_helpers
+test_llama_stamp_and_bottom_up_signing
+echo "PASS signed target protection, Shortcuts metadata, runtime preservation, direct/detached swaps, build-common, and llama stamp"

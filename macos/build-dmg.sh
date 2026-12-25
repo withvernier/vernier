@@ -3,9 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
+source "$MACOS_DIR/scripts/build-common.sh"
 APP_BUNDLE="$MACOS_DIR/build/Vernier.app"
 DIST_DIR="$ROOT_DIR/dist"
-SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
 if [[ -z "${VERSION:-}" ]]; then
   _git_desc="$(git -C "$ROOT_DIR" describe --tags --dirty 2>/dev/null || true)"
   if [[ "$_git_desc" =~ $SEMVER_RE ]]; then
@@ -19,15 +19,8 @@ if [[ -z "${VERSION:-}" ]]; then
     fi
   fi
 fi
-if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
-  echo "Invalid release version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
-  exit 1
-fi
-if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
-  exit 1
-fi
-ARCH="$(uname -m)"
+validate_semver_version "$VERSION" "release version"
+validate_build_number "${BUILD_NUMBER:-}"
 DMG_NAME="Vernier-${VERSION}-${ARCH}.dmg"
 SIGN_IDENTITY="${DEVELOPER_ID:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"

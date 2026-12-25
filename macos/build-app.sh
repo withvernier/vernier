@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
+source "$MACOS_DIR/scripts/build-common.sh"
 BUILD_DIR="$MACOS_DIR/build"
 APP_BUNDLE="$BUILD_DIR/Vernier.app"
 CONTENTS="$APP_BUNDLE/Contents"
@@ -13,22 +14,8 @@ RESOURCES="$CONTENTS/Resources"
 BUNDLE_POSTGRES="${BUNDLE_POSTGRES:-1}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
-ARCH="$(uname -m)"
-SWIFT_TARGET="${ARCH}-apple-macosx14.0"
 
-SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
-APP_VERSION=""
-if [[ -n "${VERSION:-}" ]]; then
-  if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
-    echo "Invalid version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
-    exit 1
-  fi
-  APP_VERSION="${VERSION#v}"
-fi
-if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
-  exit 1
-fi
+validate_app_version_env
 
 echo "[1/6] Ensuring Vernier Go binaries are built..."
 if [[ ! -x "$ROOT_DIR/bin/vrn-desk" || ! -x "$ROOT_DIR/bin/vrn" || ! -x "$ROOT_DIR/bin/vrn-agent" ]]; then
@@ -48,12 +35,7 @@ echo "[3/6] Assembling Vernier.app bundle..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$HELPERS" "$RESOURCES"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
-if [[ -n "$APP_VERSION" ]]; then
-  /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
-fi
-if [[ -n "${BUILD_NUMBER:-}" ]]; then
-  /usr/bin/plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS/Info.plist"
-fi
+apply_bundle_version_plist "$CONTENTS/Info.plist" "$APP_VERSION" "${BUILD_NUMBER:-}"
 cp "$ICON_FILE" "$RESOURCES/Vernier.icns"
 if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
   cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/Localizable.xcstrings"
@@ -78,6 +60,7 @@ fi
 if [[ "$BUNDLE_LLAMA" == "1" ]]; then
   echo "[4b/6] Bundling relocatable llama-server runtime..."
   bash "$MACOS_DIR/scripts/bundle-llama.sh" "$HELPERS/llama"
+  relocate_llama_stamp "$HELPERS/llama" "$RESOURCES"
 else
   echo "[4b/6] Skipping bundled llama-server (BUNDLE_LLAMA=0; runtime resolver will use system/cached llama-server)."
 fi
@@ -92,52 +75,14 @@ if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
   echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
   exit 1
 fi
-SWIFT_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-swiftc \
-  -O \
-  -whole-module-optimization \
-  -num-threads "$SWIFT_JOBS" \
-  -D VERNIER_EXTENSIONS \
-  -parse-as-library \
-  -target "$SWIFT_TARGET" \
-  -framework AppKit \
-  -framework WebKit \
-  -framework UserNotifications \
-  -framework Security \
-  -framework AuthenticationServices \
-  "${SWIFT_SOURCES[@]}" \
-  -o "$MACOS_BIN"
+compile_vernier_swift_shell "$MACOS_BIN" "${SWIFT_SOURCES[@]}"
 
 if [[ -f "$MACOS_DIR/scripts/extract-app-intents.sh" ]]; then
   bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${SWIFT_SOURCES[@]}"
 fi
 
-sign_item() {
-  local target="$1"
-  if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    codesign --force --sign - "$target"
-  else
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"
-  fi
-}
-
 echo "[6/6] Signing Vernier.app bottom-up (identity: $SIGN_IDENTITY)..."
-# 1. Sign nested Mach-O shared libraries (.dylib / .so) deepest-first.
-while IFS= read -r -d '' lib_path; do
-  if file -b "$lib_path" | grep -q "Mach-O"; then
-    sign_item "$lib_path"
-  fi
-done < <(find "$HELPERS" -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
-
-# 2. Sign nested Mach-O helper executables (Go helpers + bundled PG17 binaries).
-while IFS= read -r -d '' bin_path; do
-  case "$bin_path" in
-    *.dylib|*.so) continue ;;
-  esac
-  if file -b "$bin_path" | grep -q "Mach-O"; then
-    sign_item "$bin_path"
-  fi
-done < <(find "$HELPERS" -type f -perm -111 -print0)
+sign_macho_tree_bottom_up "$HELPERS"
 
 # 3. Sign nested extensions before sealing the host with the same App Group.
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
