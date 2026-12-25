@@ -214,7 +214,30 @@ type ZoneInsertTelemetryParams struct {
 	Ledger              json.RawMessage `json:"ledger"`
 }
 
-func (q *Queries) ZoneInsertTelemetry(ctx context.Context, arg ZoneInsertTelemetryParams) (RunTelemetry, error) {
+type ZoneInsertTelemetryRow struct {
+	ID                  int64           `json:"id"`
+	RunID               int64           `json:"run_id"`
+	TaskID              string          `json:"task_id"`
+	Part                string          `json:"part"`
+	Model               string          `json:"model"`
+	TokensIn            int64           `json:"tokens_in"`
+	TokensOut           int64           `json:"tokens_out"`
+	DurationMs          int64           `json:"duration_ms"`
+	CostUsd             float64         `json:"cost_usd"`
+	CreatedAt           time.Time       `json:"created_at"`
+	CachedTokens        int64           `json:"cached_tokens"`
+	CacheCreationTokens int64           `json:"cache_creation_tokens"`
+	DispatchID          int64           `json:"dispatch_id"`
+	RunnerProfile       string          `json:"runner_profile"`
+	SkillSha            string          `json:"skill_sha"`
+	Status              string          `json:"status"`
+	ActorKind           string          `json:"actor_kind"`
+	ThinkingTokens      int64           `json:"thinking_tokens"`
+	TelemetryStatus     string          `json:"telemetry_status"`
+	Ledger              json.RawMessage `json:"ledger"`
+}
+
+func (q *Queries) ZoneInsertTelemetry(ctx context.Context, arg ZoneInsertTelemetryParams) (ZoneInsertTelemetryRow, error) {
 	row := q.db.QueryRow(ctx, zoneInsertTelemetry,
 		arg.RunID,
 		arg.TaskID,
@@ -235,7 +258,7 @@ func (q *Queries) ZoneInsertTelemetry(ctx context.Context, arg ZoneInsertTelemet
 		arg.TelemetryStatus,
 		arg.Ledger,
 	)
-	var i RunTelemetry
+	var i ZoneInsertTelemetryRow
 	err := row.Scan(
 		&i.ID,
 		&i.RunID,
@@ -463,15 +486,38 @@ type ZoneListTelemetryParams struct {
 	RunID  int64  `json:"run_id"`
 }
 
-func (q *Queries) ZoneListTelemetry(ctx context.Context, arg ZoneListTelemetryParams) ([]RunTelemetry, error) {
+type ZoneListTelemetryRow struct {
+	ID                  int64           `json:"id"`
+	RunID               int64           `json:"run_id"`
+	TaskID              string          `json:"task_id"`
+	Part                string          `json:"part"`
+	Model               string          `json:"model"`
+	TokensIn            int64           `json:"tokens_in"`
+	TokensOut           int64           `json:"tokens_out"`
+	DurationMs          int64           `json:"duration_ms"`
+	CostUsd             float64         `json:"cost_usd"`
+	CreatedAt           time.Time       `json:"created_at"`
+	CachedTokens        int64           `json:"cached_tokens"`
+	CacheCreationTokens int64           `json:"cache_creation_tokens"`
+	DispatchID          int64           `json:"dispatch_id"`
+	RunnerProfile       string          `json:"runner_profile"`
+	SkillSha            string          `json:"skill_sha"`
+	Status              string          `json:"status"`
+	ActorKind           string          `json:"actor_kind"`
+	ThinkingTokens      int64           `json:"thinking_tokens"`
+	TelemetryStatus     string          `json:"telemetry_status"`
+	Ledger              json.RawMessage `json:"ledger"`
+}
+
+func (q *Queries) ZoneListTelemetry(ctx context.Context, arg ZoneListTelemetryParams) ([]ZoneListTelemetryRow, error) {
 	rows, err := q.db.Query(ctx, zoneListTelemetry, arg.TaskID, arg.RunID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []RunTelemetry{}
+	items := []ZoneListTelemetryRow{}
 	for rows.Next() {
-		var i RunTelemetry
+		var i ZoneListTelemetryRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.RunID,

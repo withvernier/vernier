@@ -213,6 +213,68 @@ func (q *Queries) ResultRiskInsert(ctx context.Context, arg ResultRiskInsertPara
 	return err
 }
 
+const reviewGitSnapshotGet = `-- name: ReviewGitSnapshotGet :one
+SELECT request_id, repo, base_sha, base_tree_sha, head_sha, tree_sha, file_blobs
+FROM review_request_git_snapshot
+WHERE request_id = $1
+`
+
+type ReviewGitSnapshotGetRow struct {
+	RequestID   int64           `json:"request_id"`
+	Repo        string          `json:"repo"`
+	BaseSha     string          `json:"base_sha"`
+	BaseTreeSha string          `json:"base_tree_sha"`
+	HeadSha     string          `json:"head_sha"`
+	TreeSha     string          `json:"tree_sha"`
+	FileBlobs   json.RawMessage `json:"file_blobs"`
+}
+
+func (q *Queries) ReviewGitSnapshotGet(ctx context.Context, requestID int64) (ReviewGitSnapshotGetRow, error) {
+	row := q.db.QueryRow(ctx, reviewGitSnapshotGet, requestID)
+	var i ReviewGitSnapshotGetRow
+	err := row.Scan(
+		&i.RequestID,
+		&i.Repo,
+		&i.BaseSha,
+		&i.BaseTreeSha,
+		&i.HeadSha,
+		&i.TreeSha,
+		&i.FileBlobs,
+	)
+	return i, err
+}
+
+const reviewGitSnapshotInsert = `-- name: ReviewGitSnapshotInsert :exec
+INSERT INTO review_request_git_snapshot (
+    request_id, repo, base_sha, base_tree_sha, head_sha, tree_sha, file_blobs
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7::jsonb
+)
+`
+
+type ReviewGitSnapshotInsertParams struct {
+	RequestID   int64           `json:"request_id"`
+	Repo        string          `json:"repo"`
+	BaseSha     string          `json:"base_sha"`
+	BaseTreeSha string          `json:"base_tree_sha"`
+	HeadSha     string          `json:"head_sha"`
+	TreeSha     string          `json:"tree_sha"`
+	FileBlobs   json.RawMessage `json:"file_blobs"`
+}
+
+func (q *Queries) ReviewGitSnapshotInsert(ctx context.Context, arg ReviewGitSnapshotInsertParams) error {
+	_, err := q.db.Exec(ctx, reviewGitSnapshotInsert,
+		arg.RequestID,
+		arg.Repo,
+		arg.BaseSha,
+		arg.BaseTreeSha,
+		arg.HeadSha,
+		arg.TreeSha,
+		arg.FileBlobs,
+	)
+	return err
+}
+
 const testGuardFindApprovedWaiver = `-- name: TestGuardFindApprovedWaiver :one
 SELECT g.letter_id, cr.change_text
 FROM critical_gate g

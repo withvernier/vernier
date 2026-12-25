@@ -80,6 +80,18 @@ SELECT EXISTS (
 INSERT INTO desk_commit_fact_sheet (request_id, sheet)
 VALUES ($1, sqlc.arg(sheet)::jsonb);
 
+-- name: ReviewGitSnapshotInsert :exec
+INSERT INTO review_request_git_snapshot (
+    request_id, repo, base_sha, base_tree_sha, head_sha, tree_sha, file_blobs
+) VALUES (
+    $1, $2, $3, $4, $5, $6, sqlc.arg(file_blobs)::jsonb
+);
+
+-- name: ReviewGitSnapshotGet :one
+SELECT request_id, repo, base_sha, base_tree_sha, head_sha, tree_sha, file_blobs
+FROM review_request_git_snapshot
+WHERE request_id = $1;
+
 -- name: EvalListRunOutcomesByTree :many
 SELECT
     id, check_key, source, code_sha, tree_sha, passed, exit_code,

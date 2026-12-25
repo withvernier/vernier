@@ -270,6 +270,10 @@ FROM (
                       WHERE task_id = pc.task_id AND plan_rev = pc.plan_rev AND part = pc.part
                       ORDER BY check_key, id DESC) o))
             || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = a.request_id), '{}'::jsonb)
+            || COALESCE((SELECT jsonb_build_object('git_snapshot', jsonb_build_object(
+                 'repo', gs.repo, 'base_sha', gs.base_sha, 'base_tree_sha', gs.base_tree_sha,
+                 'head_sha', gs.head_sha, 'tree_sha', gs.tree_sha, 'file_blobs', gs.file_blobs))
+               FROM review_request_git_snapshot gs WHERE gs.request_id = a.request_id), '{}'::jsonb)
          ORDER BY substring(pc.part, 2)::int)
          FROM part_criterion pc JOIN criterion c USING (task_id, code, revision)
          JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
@@ -318,6 +322,10 @@ FROM (
                ) ORDER BY dc.id))
                FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id = dc.author WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
             || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
+            || COALESCE((SELECT jsonb_build_object('git_snapshot', jsonb_build_object(
+                 'repo', gs.repo, 'base_sha', gs.base_sha, 'base_tree_sha', gs.base_tree_sha,
+                 'head_sha', gs.head_sha, 'tree_sha', gs.tree_sha, 'file_blobs', gs.file_blobs))
+               FROM review_request_git_snapshot gs WHERE gs.request_id = r.id), '{}'::jsonb)
             ORDER BY r.id DESC)
          FROM review_request r LEFT JOIN decision dd ON r.id = dd.request_id
          LEFT JOIN actor da ON da.id = dd.actor_id
@@ -427,6 +435,10 @@ SELECT
            ) ORDER BY dc.id))
            FROM review_diff_comment dc LEFT JOIN actor dca ON dca.id = dc.author WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
         || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
+        || COALESCE((SELECT jsonb_build_object('git_snapshot', jsonb_build_object(
+             'repo', gs.repo, 'base_sha', gs.base_sha, 'base_tree_sha', gs.base_tree_sha,
+             'head_sha', gs.head_sha, 'tree_sha', gs.tree_sha, 'file_blobs', gs.file_blobs))
+           FROM review_request_git_snapshot gs WHERE gs.request_id = r.id), '{}'::jsonb)
     )::jsonb AS review
 FROM review_request r
 JOIN item i ON i.task_id = r.task_id
