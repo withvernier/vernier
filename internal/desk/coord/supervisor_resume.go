@@ -13,6 +13,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/pgops"
 )
 
 type coordinatorResumeSupervisor interface {
@@ -29,7 +30,7 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	}
 	if prev.Status == coordinator.DispatchStalled {
 		if sup := dispatcher().Supervisor; sup != nil {
-			_ = sup.StopDispatch(ctx, id)
+			pgops.LogNonFatalErrf(sup.StopDispatch(ctx, id), "coord.resume.stop_stalled_dispatch(id=%d)", id)
 		}
 		prev, err = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 			ID: id, Status: coordinator.DispatchStopped, ErrorMessage: "Продолжение зависшей сессии оператором",
@@ -62,9 +63,11 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	if prev.ProfileID != "" && resolvedID != prev.ProfileID {
 		resumeSessionID = ""
 	}
-	_ = q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
+	if err := q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
 		TaskKey: prev.TaskKey, PartKey: prev.PartKey,
-	})
+	}); err != nil {
+		return coordinator.Dispatch{}, fmt.Errorf("не удалось очистить ожидающие запуски перед продолжением: %w", err)
+	}
 	created, err := q.CoordinatorInsertQueuedResume(ctx, dbgen.CoordinatorInsertQueuedResumeParams{
 		TaskID: prev.TaskID, TaskKey: prev.TaskKey, TaskTitle: prev.TaskTitle, PartKey: prev.PartKey,
 		PlanVersion: prev.PlanVersion, Repo: prev.Repo, Priority: prev.Priority, ProfileID: resolvedID,
@@ -97,8 +100,11 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	c.ResumeViaSupervisor(ctx, q, sup, created, prev, profile, req.Prompt)
 	if refreshed, getErr := q.CoordinatorGetDispatchByID(ctx, created.ID); getErr == nil {
 		created = refreshed
+	} else {
+		pgops.LogNonFatalErrf(getErr, "coord.resume.refresh_dispatch(id=%d)", created.ID)
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coord.resume.get_desk_rev", revErr)
 	publish(deskkit.StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return MapDispatchRow(created, c.reportErr), nil
 }

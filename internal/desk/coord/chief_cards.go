@@ -13,6 +13,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
 )
 
@@ -61,7 +62,7 @@ func (e ChiefCards) List(ctx context.Context, q *dbgen.Queries, status, kind, ta
 		return CoordinatorCardsListResponse{}, errors.New("база данных не инициализирована")
 	}
 
-	_ = q.CoordinatorCardExpireStale(ctx)
+	pgops.LogNonFatalErr("chief.expire_stale_cards", q.CoordinatorCardExpireStale(ctx))
 	if limit <= 0 {
 		limit = defaultChiefCardsLimit
 	}
@@ -81,6 +82,7 @@ func (e ChiefCards) List(ctx context.Context, q *dbgen.Queries, status, kind, ta
 	if errors.As(err, &failure) {
 		return CoordinatorCardsListResponse{}, err
 	}
+	pgops.LogNonFatalErr("chief.list_cards.snapshot", err)
 	return CoordinatorCardsListResponse{Cards: out, StateDigest: snap.StateDigest, Rev: snap.Rev}, nil
 }
 
@@ -109,7 +111,8 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 	if err != nil {
 		return ChiefStateSnapshot{}, err
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("chief.snapshot.get_desk_rev", revErr)
 	report, rawState, err := e.Source.ScheduleWithState(ctx)
 	if err != nil {
 		return ChiefStateSnapshot{}, err
@@ -120,7 +123,8 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 	if err != nil {
 		return ChiefStateSnapshot{}, err
 	}
-	pendingCards, _ := q.CoordinatorCardListPendingPublic(ctx, 32)
+	pendingCards, pendingErr := q.CoordinatorCardListPendingPublic(ctx, 32)
+	pgops.LogNonFatalErr("chief.snapshot.list_pending_cards", pendingErr)
 	activeTaints := ActiveTaintsFailClosed(ctx, q)
 	dispatchIDByKey, activeRuns := BuildChiefActiveRuns(dispatches, report.Active)
 	compatible := make([]coordinator.ChiefSchedulePart, 0, len(report.Compatible))
@@ -188,7 +192,9 @@ type CardVerifier struct {
 }
 
 func (e CardVerifier) expireCardConflict(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, rev int64, msg string) error {
-	_, _ = q.CoordinatorCardMarkExpired(ctx, card.ID)
+	if _, expErr := q.CoordinatorCardMarkExpired(ctx, card.ID); expErr != nil && !errors.Is(expErr, pgx.ErrNoRows) {
+		pgops.LogNonFatalErrf(expErr, "chief.mark_card_expired(id=%d)", card.ID)
+	}
 	e.Runtime.PublishEvent(deskkit.StreamEvent{
 		Rev: rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID,
 		Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate,
@@ -340,7 +346,9 @@ func (e RecoveryActions) Execute(ctx context.Context, q *dbgen.Queries, payload 
 		ProfileID string `json:"profile_id"`
 		Prompt    string `json:"prompt"`
 	}
-	_ = json.Unmarshal(payload, &req)
+	if len(strings.TrimSpace(string(payload))) > 0 {
+		pgops.LogNonFatalErr("chief.recovery.unmarshal_payload", json.Unmarshal(payload, &req))
+	}
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "reset_breaker":
 		e.Controller.ResetBreaker()

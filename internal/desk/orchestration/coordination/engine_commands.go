@@ -154,10 +154,12 @@ func (c *Engine) ApproveDispatches(ctx context.Context, ids []int64, profileID s
 			out = append(out, MapDispatchRow(current))
 			continue
 		}
+		pgops.LogNonFatalErrf(err, "coordinator.approve.get_dispatch(id=%d)", row.ID)
 		accepted := err == nil && dispatcher.StartViaSupervisor(ctx, q, sup, row, profile, true)
 		out = append(out, dispatcher.Outcome(ctx, q, row, accepted))
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coordinator.approve.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return out, nil
 }
@@ -181,7 +183,8 @@ func (c *Engine) skipDispatches(ctx context.Context, ids []int64) ([]Coordinator
 		}
 		out = append(out, MapDispatchRow(row))
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coordinator.skip.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return out, nil
 }
@@ -196,7 +199,7 @@ func (c *Engine) stopDispatch(ctx context.Context, id int64) (CoordinatorDispatc
 		return CoordinatorDispatch{}, err
 	}
 	if sup := c.ResolveSupervisor(); sup != nil {
-		_ = sup.StopDispatch(ctx, id)
+		pgops.LogNonFatalErrf(sup.StopDispatch(ctx, id), "coordinator.stop.stop_dispatch(id=%d)", id)
 	}
 	finished, err := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 		ID: id, Status: coordinator.DispatchStopped, ExitCode: row.ExitCode, ErrorMessage: "Остановлено оператором",
@@ -204,7 +207,8 @@ func (c *Engine) stopDispatch(ctx context.Context, id int64) (CoordinatorDispatc
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coordinator.stop.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return MapDispatchRow(finished), nil
 }
@@ -224,7 +228,7 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	}
 	if prev.Status == coordinator.DispatchStalled {
 		if sup := c.ResolveSupervisor(); sup != nil {
-			_ = sup.StopDispatch(ctx, id)
+			pgops.LogNonFatalErrf(sup.StopDispatch(ctx, id), "coordinator.retry.stop_stalled_dispatch(id=%d)", id)
 		}
 		if _, err := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 			ID: id, Status: coordinator.DispatchStopped, ErrorMessage: "Перезапуск зависшей сессии оператором",
@@ -249,18 +253,25 @@ func (c *Engine) retryDispatch(ctx context.Context, id int64, profileID string) 
 	if repoKey == "" || (c.app.Project != "" && repoKey != c.app.Project) {
 		return CoordinatorDispatch{}, deskkit.Problem("Повтор запуска недоступен: задача не привязана к репозиторию рабочего проекта")
 	}
-	_ = q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
+	if err := q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
 		TaskKey: prev.TaskKey, PartKey: prev.PartKey,
-	})
+	}); err != nil {
+		return CoordinatorDispatch{}, err
+	}
 	created, err := q.CoordinatorInsertQueuedRetry(ctx, retryParams)
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
 	c.recycleReplacedDispatchWorktree(ctx, q, sup, prev, created.ID)
 	if !c.Dispatcher().StartViaSupervisor(ctx, q, sup, created, profile, true) {
-		created, _ = q.CoordinatorGetDispatchByID(ctx, created.ID)
+		if refreshed, getErr := q.CoordinatorGetDispatchByID(ctx, created.ID); getErr == nil {
+			created = refreshed
+		} else {
+			pgops.LogNonFatalErrf(getErr, "coordinator.retry.refresh_dispatch(id=%d)", created.ID)
+		}
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coordinator.retry.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return MapDispatchRow(created), nil
 }
@@ -347,16 +358,22 @@ func (c *Engine) stopAll(ctx context.Context) (CoordinatorStatusResponse, error)
 		return CoordinatorStatusResponse{}, err
 	}
 	sup := c.ResolveSupervisor()
+	var finishErrs []error
 	for _, row := range active {
 		if row.Status == coordinator.DispatchPendingConfirm {
 			continue
 		}
 		if sup != nil {
-			_ = sup.StopDispatch(ctx, row.ID)
+			pgops.LogNonFatalErrf(sup.StopDispatch(ctx, row.ID), "coordinator.stop_all.stop_dispatch(id=%d)", row.ID)
 		}
-		_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
+		if _, err := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 			ID: row.ID, Status: coordinator.DispatchStopped, ErrorMessage: "Аварийная остановка оператором",
-		})
+		}); err != nil {
+			finishErrs = append(finishErrs, fmt.Errorf("dispatch #%d: %w", row.ID, err))
+		}
+	}
+	if len(finishErrs) > 0 {
+		return CoordinatorStatusResponse{}, fmt.Errorf("не удалось завершить запуски при аварийной остановке: %w", errors.Join(finishErrs...))
 	}
 	status, err := c.Status(ctx)
 	if err != nil {
@@ -368,8 +385,9 @@ func (c *Engine) stopAll(ctx context.Context) (CoordinatorStatusResponse, error)
 
 func (c *Engine) listRunners(ctx context.Context) (CoordinatorRunnersResponse, error) {
 	q := dbgen.New(c.app.DB)
-	_ = q.CoordinatorEnsureSettings(ctx)
-	settings, _ := q.CoordinatorGetSettings(ctx)
+	pgops.LogNonFatalErr("coordinator.list_runners.ensure_settings", q.CoordinatorEnsureSettings(ctx))
+	settings, sErr := q.CoordinatorGetSettings(ctx)
+	pgops.LogNonFatalErr("coordinator.list_runners.get_settings", sErr)
 	c.mu.RLock()
 	cfg, look := c.runnersCfg, c.lookPath
 	c.mu.RUnlock()
@@ -398,15 +416,21 @@ func (c *Engine) saveRunners(ctx context.Context, cfg coordinator.RunnersConfig)
 	c.runnersCfg = cfg
 	c.mu.Unlock()
 	q := dbgen.New(c.app.DB)
-	if err := q.CoordinatorEnsureSettings(ctx); err == nil {
-		if cur, err := q.CoordinatorGetSettings(ctx); err == nil {
-			_, _ = q.CoordinatorUpdateSettings(ctx, dbgen.CoordinatorUpdateSettingsParams{
-				Mode: cur.Mode, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget,
-				DefaultProfile: strings.TrimSpace(cfg.DefaultProfile), PauseReason: cur.PauseReason, PausedByBreaker: cur.PausedByBreaker,
-			})
-		}
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		return CoordinatorRunnersResponse{}, err
 	}
-	rev, _ := q.GetDeskRev(ctx)
+	cur, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return CoordinatorRunnersResponse{}, err
+	}
+	if _, err := q.CoordinatorUpdateSettings(ctx, dbgen.CoordinatorUpdateSettingsParams{
+		Mode: cur.Mode, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget,
+		DefaultProfile: strings.TrimSpace(cfg.DefaultProfile), PauseReason: cur.PauseReason, PausedByBreaker: cur.PausedByBreaker,
+	}); err != nil {
+		return CoordinatorRunnersResponse{}, err
+	}
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("coordinator.save_runners.get_desk_rev", revErr)
 	c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
 	return c.listRunners(ctx)
 }

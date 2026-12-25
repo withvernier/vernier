@@ -8,6 +8,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/pgops"
 )
 
 const (
@@ -91,29 +92,33 @@ func ReconcileOrphansWithTelemetry(
 	recorder, _ := sup.(orphanTelemetryRecorder)
 	stoppedRuns := make(map[int64]struct{})
 	const interruptMsg = "остановлен при перезапуске vrn-desk (нет активного процесса)"
-	if active, err := q.CoordinatorListActiveDispatches(rCtx); err == nil {
-		for _, row := range active {
-			if row.Status == coordinator.DispatchPendingConfirm || (checker != nil && checker.HasActiveDispatch(row.ID)) {
-				continue
-			}
-			if terminate != nil {
-				terminate(rCtx, row)
-			}
-			_, _ = q.CoordinatorMarkDispatchInterruptedByRestart(rCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
-				ID: row.ID, ExitCode: row.ExitCode,
-				ErrorMessage: interruptMsg,
-			})
-			recordOrphanInterruptedTelemetry(rCtx, q, recorder, onInterrupted, row, interruptMsg)
-			if row.WorkRunID > 0 {
-				stoppedRuns[row.WorkRunID] = struct{}{}
-				if stopRun != nil {
-					stopRun(rCtx, row)
-				}
+	active, err := q.CoordinatorListActiveDispatches(rCtx)
+	if err != nil {
+		pgops.LogNonFatalErr("coord.reconcile_orphans.list_active", err, context.Canceled)
+	}
+	for _, row := range active {
+		if row.Status == coordinator.DispatchPendingConfirm || (checker != nil && checker.HasActiveDispatch(row.ID)) {
+			continue
+		}
+		if terminate != nil {
+			terminate(rCtx, row)
+		}
+		_, markErr := q.CoordinatorMarkDispatchInterruptedByRestart(rCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
+			ID: row.ID, ExitCode: row.ExitCode,
+			ErrorMessage: interruptMsg,
+		})
+		pgops.LogNonFatalErrf(markErr, "coord.reconcile_orphans.mark_interrupted(id=%d)", row.ID)
+		recordOrphanInterruptedTelemetry(rCtx, q, recorder, onInterrupted, row, interruptMsg)
+		if row.WorkRunID > 0 {
+			stoppedRuns[row.WorkRunID] = struct{}{}
+			if stopRun != nil {
+				stopRun(rCtx, row)
 			}
 		}
 	}
 	terminal, err := q.CoordinatorListTerminalDispatchesWithOpenWorkRun(rCtx)
 	if err != nil {
+		pgops.LogNonFatalErr("coord.reconcile_orphans.list_terminal_open_runs", err, context.Canceled)
 		return
 	}
 	for _, row := range terminal {
@@ -148,7 +153,7 @@ func recordOrphanInterruptedTelemetry(
 		return
 	}
 	if recorder != nil {
-		recorder.RecordOrphanInterrupted(ctx, MapDispatchRow(row, func(string, error, ...error) {}), errMsg)
+		recorder.RecordOrphanInterrupted(ctx, MapDispatchRow(row, pgops.LogNonFatalErr), errMsg)
 		return
 	}
 	if q == nil || row.ID <= 0 {
@@ -158,7 +163,7 @@ func recordOrphanInterruptedTelemetry(
 	if row.StartedAt != nil && !row.StartedAt.IsZero() {
 		durMS = max(time.Since(*row.StartedAt).Milliseconds(), 0)
 	}
-	_, _ = q.ZoneInsertTelemetry(ctx, dbgen.ZoneInsertTelemetryParams{
+	_, telErr := q.ZoneInsertTelemetry(ctx, dbgen.ZoneInsertTelemetryParams{
 		RunID:           max(row.WorkRunID, 0),
 		TaskID:          strings.TrimSpace(row.TaskKey),
 		Part:            strings.TrimSpace(row.PartKey),
@@ -171,4 +176,5 @@ func recordOrphanInterruptedTelemetry(
 		TelemetryStatus: "interrupted",
 		Ledger:          json.RawMessage(`{}`),
 	})
+	pgops.LogNonFatalErrf(telErr, "coord.reconcile_orphans.insert_telemetry(dispatch=%d)", row.ID)
 }
