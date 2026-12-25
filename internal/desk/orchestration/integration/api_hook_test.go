@@ -9,7 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
 
@@ -170,5 +175,104 @@ func assertAgentGetsTaintedRunBinding(t *testing.T, repo gitcheck.Repository, ta
 	}
 	if b.WorktreePath != repo.Path || b.Branch != "feat/one" || b.BaseSHA != head || b.Holder != "agent-hook" {
 		t.Fatalf("unexpected worktree/branch/holder metadata: %+v", b)
+	}
+}
+
+func TestHookBindingPendingAttentionProjection(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+
+	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Hook pending attention"}, 200)
+	f.post(t, Command{
+		Action: "plan",
+		Task:   taskID,
+		Rows: []Criteria{
+			{Text: "Part R1", Paths: []string{"internal/desk/runtime/"}},
+			{Text: "Part R2", Paths: []string{"internal/hook/"}},
+		},
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	head := f.git("rev-parse", "HEAD")
+	runA := acceptedAction(t, postFeature(f.handler, Command{
+		Rev: f.Rev, Action: "start", Task: taskID, Part: "R1",
+		Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "worker-r1",
+	})).Run
+	f.read(t)
+	wtB := filepath.Join(t.TempDir(), "wt-r2")
+	f.git("worktree", "add", "-b", "feat/r2", wtB, "HEAD")
+	if resolved, err := filepath.EvalSymlinks(wtB); err == nil {
+		wtB = resolved
+	}
+	runB := acceptedAction(t, postFeature(f.handler, Command{
+		Rev: f.Rev, Action: "start", Task: taskID, Part: "R2",
+		Root: wtB, Branch: "feat/r2", SHA: head, Holder: "worker-r2",
+	})).Run
+	f.read(t)
+
+	proj, err := dbgen.New(f.app.db).GetProjectIdentity(t.Context(), f.app.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendHuman := func(title, body string) int64 {
+		ctx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:session"})
+		ctx = transaction.WithInteractiveTaskMessage(ctx, proj.ProjectID, "")
+		res, err := f.app.change(ctx, Command{
+			Action: "receive", Task: taskID, Rev: f.Rev, Title: title, Body: body,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.read(t)
+		return res.Letter
+	}
+
+	fakeSecret := "ghp_" + "9xK2mPqR7vN4wL8sT3bF6hJ1cD5zA0yE2uW4"
+	letterPublicA := sendHuman("Уточнение\u202e R1", "Учти проверку и сохрани обратную совместимость.")
+	letterPrivateA := sendHuman("Секретное письмо", "Приватное содержимое не должно утечь.")
+	letterClosedA := sendHuman("Уже закрытое", "Закрыто ранее.")
+	letterPublicB := sendHuman("Уточнение R2", "Только для run B.")
+
+	// Assign letters directly to simulate reconciler routing, defense-in-depth redaction, and post-hoc privacy change.
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE letter SET body = $2 WHERE id = $1`, []any{letterPublicA, "Учти проверку " + fakeSecret + " и сохрани обратную совместимость."}},
+		{`UPDATE task_attention SET status = 'waiting_worker', assigned_run_id = $1 WHERE source_letter_id IN ($2, $3)`, []any{runA, letterPublicA, letterPrivateA}},
+		{`UPDATE letter SET private = true WHERE id = $1`, []any{letterPrivateA}},
+		{`UPDATE task_attention SET status = 'completed', assigned_run_id = $1, outcome_kind = 'incorporated', outcome_ref = 'commit:abcdef1', completed_at = clock_timestamp() WHERE source_letter_id = $2`, []any{runA, letterClosedA}},
+		{`UPDATE task_attention SET status = 'waiting_worker', assigned_run_id = $1 WHERE source_letter_id = $2`, []any{runB, letterPublicB}},
+	} {
+		if _, err := f.app.db.Exec(t.Context(), q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/hook/binding?run=%d", origin, runA), nil)
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("X-VRN-Actor", "agent")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/hook/binding = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp hookBindingResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode binding response: %v", err)
+	}
+	if resp.Binding == nil || len(resp.Binding.PendingAttention) != 1 {
+		t.Fatalf("expected 1 pending_attention for runA, got %+v", resp.Binding)
+	}
+	item := resp.Binding.PendingAttention[0]
+	if item.SourceLetterID != letterPublicA || item.SourceURI != fmt.Sprintf("vernier://self/this/-/letters/%d", letterPublicA) {
+		t.Fatalf("unexpected pending_attention item: %+v", item)
+	}
+	if strings.Contains(item.Title, "\u202e") || strings.Contains(item.Excerpt, fakeSecret) {
+		t.Fatalf("unsanitized/unredacted content in pending_attention: %+v", item)
+	}
+	if strings.Contains(rec.Body.String(), "Приватное содержимое") || strings.Contains(rec.Body.String(), "Только для run B") {
+		t.Fatalf("private or foreign-run letter leaked into /api/hook/binding: %s", rec.Body.String())
 	}
 }

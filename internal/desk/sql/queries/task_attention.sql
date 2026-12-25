@@ -98,12 +98,16 @@ FROM expired
 WHERE a.id = expired.id;
 
 -- name: ListPublicTaskAttention :many
-SELECT a.id, a.source_letter_id, a.status, a.created_at, a.completed_at
+SELECT a.id, a.source_letter_id, a.status, a.assigned_run_id,
+       COALESCE(a.outcome_kind, '')::text AS outcome_kind,
+       a.created_at, a.completed_at
 FROM task_attention a
 JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
 JOIN letter l ON l.id = mt.message_id
 JOIN message_provenance mp ON mp.message_id = l.id
-WHERE a.project_id = $1 AND a.task_id = $2
+WHERE a.project_id = sqlc.arg(project_id) AND a.task_id = sqlc.arg(task_id)
+  AND (sqlc.arg(run_id)::bigint = 0 OR a.assigned_run_id = sqlc.arg(run_id)::bigint)
+  AND (sqlc.arg(status_filter)::text = '' OR a.status = sqlc.arg(status_filter)::text)
   AND NOT l.private AND mp.confidentiality = 'public'
   AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
 ORDER BY a.created_at, a.id;
@@ -448,3 +452,64 @@ SELECT task_id,
 FROM task_attention
 WHERE project_id = $1 AND id = $2
   AND status IN ('pending', 'deferred', 'claimed', 'routing');
+
+-- name: LockAttentionForWorkerOutcome :one
+SELECT a.id, a.source_letter_id, a.status, a.assigned_run_id,
+       a.action_card_id, a.outcome_kind, a.outcome_ref, a.completed_at
+FROM task_attention a
+JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
+JOIN letter l ON l.id = mt.message_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.project_id = sqlc.arg(project_id) AND a.task_id = sqlc.arg(task_id) AND a.id = sqlc.arg(id)
+  AND NOT l.private AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
+FOR UPDATE OF a;
+
+-- name: GetAttentionWorkerRun :one
+SELECT r.id, r.part, r.plan_rev, r.holder, r.tainted,
+       (r.ended_at IS NULL)::boolean AS active,
+       EXISTS (
+           SELECT FROM work_run newer
+           WHERE newer.task_id = r.task_id AND newer.part = r.part
+             AND newer.id > r.id AND newer.ended_at IS NULL
+       )::boolean AS superseded
+FROM work_run r
+WHERE r.id = sqlc.arg(run_id)::bigint AND r.task_id = sqlc.arg(task_id)::uuid
+FOR SHARE OF r;
+
+-- name: VerifyAttentionReplyLetter :one
+SELECT l.id
+FROM letter l
+JOIN message_task mt ON mt.message_id = l.id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE l.id = sqlc.arg(letter_id)::bigint
+  AND mt.task_id = sqlc.arg(task_id)::uuid
+  AND l.id <> sqlc.arg(source_letter_id)::bigint
+  AND NOT l.private AND mp.confidentiality = 'public' AND mp.integrity = 'trusted';
+
+-- name: VerifyAttentionReviewRequest :one
+SELECT id FROM review_request WHERE id = sqlc.arg(review_id)::bigint AND task_id = sqlc.arg(task_id)::uuid;
+
+-- name: SetTaskAttentionWorkerOutcome :one
+UPDATE task_attention
+SET status = sqlc.arg(status)::text,
+    outcome_kind = sqlc.arg(outcome_kind)::text,
+    outcome_ref = sqlc.arg(outcome_ref)::text,
+    action_card_id = sqlc.narg(action_card_id),
+    completed_at = clock_timestamp()
+WHERE project_id = sqlc.arg(project_id) AND task_id = sqlc.arg(task_id) AND id = sqlc.arg(id)
+  AND status = 'waiting_worker' AND assigned_run_id = sqlc.arg(assigned_run_id)::bigint
+RETURNING completed_at;
+
+-- name: ListOpenWorkerAttentionForSubmit :many
+SELECT a.id, a.source_letter_id, i.number
+FROM task_attention a
+JOIN item i ON i.task_id = a.task_id
+JOIN message_task mt ON mt.task_id = a.task_id AND mt.message_id = a.source_letter_id
+JOIN letter l ON l.id = mt.message_id
+JOIN message_provenance mp ON mp.message_id = l.id
+WHERE a.project_id = sqlc.arg(project_id) AND a.task_id = sqlc.arg(task_id)
+  AND a.assigned_run_id = sqlc.arg(run_id)::bigint AND a.status = 'waiting_worker'
+  AND NOT l.private AND mp.confidentiality = 'public'
+  AND mp.integrity = 'trusted' AND mp.authorship = 'human_direct'
+ORDER BY a.created_at, a.id;

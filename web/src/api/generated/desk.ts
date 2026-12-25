@@ -25,6 +25,7 @@ import type {
 
 import type {
   ActionResult,
+  ActionabilityResponse,
   ActivityTimelineResponse,
   AgentFleetLogsResponse,
   AgentFleetStatusResponse,
@@ -85,6 +86,7 @@ import type {
   ErrorModel,
   ExitInterviewRequest,
   ExitInterviewResponse,
+  GetActionabilityParams,
   GetActivityTimelineParams,
   GetAgentCoordinatorFleetLogsParams,
   GetAgentCoordinatorIntakeParams,
@@ -95,6 +97,7 @@ import type {
   GetCoordinatorCardsParams,
   GetCoordinatorChiefSessionsParams,
   GetCoordinatorChiefTurnsParams,
+  GetCoordinatorDispatchLiveDiffParams,
   GetCoordinatorDispatchLogsParams,
   GetCoordinatorIntakeParams,
   GetCoordinatorJournalParams,
@@ -106,6 +109,7 @@ import type {
   GetPrRemoteStatusParams,
   GetRunnersParams,
   GetStateParams,
+  GetTaskAttentionParams,
   GetTelemetryParams,
   GitDiffResponse,
   GitStatusResponse,
@@ -118,6 +122,7 @@ import type {
   KnowledgeDocResponse,
   KnowledgeResponse,
   LetterDetailResponse,
+  LiveDiffResponse,
   LogsResponse,
   MergeBatchRequest,
   MergeBatchResponse,
@@ -158,6 +163,8 @@ import type {
   ProjectBranchGetResponse,
   ProjectBranchSwitchRequest,
   ProjectBranchSwitchResponse,
+  ResolveTaskAttentionRequest,
+  ResolveTaskAttentionResponse,
   ResumeRequest,
   RetryRequest,
   ReviewDetailResponse,
@@ -171,6 +178,7 @@ import type {
   SkipRequest,
   StateSnapshot,
   SyncSnapshotResponse,
+  TaskAttentionResponse,
   TaskDetailResponse,
   TelemetryCreateRequest,
   TelemetryListResponse,
@@ -302,6 +310,115 @@ export const usePostAction = <TError = ErrorModel,
       > => {
       return useMutation(getPostActionMutationOptions(options), queryClient);
     }
+
+export const getGetActionabilityUrl = (params?: GetActionabilityParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/actionability?${stringifiedParams}` : `/api/actionability`
+}
+
+/**
+ * @summary List task actionability and exact group totals at one Desk revision
+ */
+export const getActionability = async (params?: GetActionabilityParams, options?: Parameters<typeof deskFetch>[1]): Promise<ActionabilityResponse> => {
+
+  return deskFetch<ActionabilityResponse>(getGetActionabilityUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetActionabilityQueryKey = (params?: GetActionabilityParams,) => {
+    const queryKey = [
+    `/api/actionability`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetActionabilityQueryOptions = <TData = Awaited<ReturnType<typeof getActionability>>, TError = ErrorModel>(params?: GetActionabilityParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetActionabilityQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getActionability>>> = ({ signal }) => getActionability(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> }
+}
+
+export type GetActionabilityQueryResult = NonNullable<Awaited<ReturnType<typeof getActionability>>>
+export type GetActionabilityQueryError = ErrorModel
+
+
+/** @summary List task actionability and exact group totals at one Desk revision */
+export function useGetActionability<TData = Awaited<ReturnType<typeof getActionability>>, TError = ErrorModel>(
+ params: undefined |  GetActionabilityParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getActionability>>,
+          TError,
+          Awaited<ReturnType<typeof getActionability>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> }
+/** @summary List task actionability and exact group totals at one Desk revision */
+export function useGetActionability<TData = Awaited<ReturnType<typeof getActionability>>, TError = ErrorModel>(
+ params?: GetActionabilityParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getActionability>>,
+          TError,
+          Awaited<ReturnType<typeof getActionability>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> }
+/** @summary List task actionability and exact group totals at one Desk revision */
+export function useGetActionability<TData = Awaited<ReturnType<typeof getActionability>>, TError = ErrorModel>(
+ params?: GetActionabilityParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> }
+/** @summary List task actionability and exact group totals at one Desk revision */
+export function useGetActionability<TData = Awaited<ReturnType<typeof getActionability>>, TError = ErrorModel>(
+ params?: GetActionabilityParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActionability>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> } {
+
+  const queryOptions = getGetActionabilityQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getActionability>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export const getGetAgentCoordinatorFleetLogsUrl = (id: number,
     params?: GetAgentCoordinatorFleetLogsParams,) => {
@@ -3225,6 +3342,123 @@ export const usePostCoordinatorDispatchesSkip = <TError = ErrorModel,
       > => {
       return useMutation(getPostCoordinatorDispatchesSkipMutationOptions(options), queryClient);
     }
+
+export const getGetCoordinatorDispatchLiveDiffUrl = (id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/coordinator/dispatches/${id}/live-diff?${stringifiedParams}` : `/api/coordinator/dispatches/${id}/live-diff`
+}
+
+/**
+ * @summary Read the current sanitized worktree diff for a coordinator dispatch (operator-only)
+ */
+export const getCoordinatorDispatchLiveDiff = async (id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams, options?: Parameters<typeof deskFetch>[1]): Promise<LiveDiffResponse> => {
+
+  return deskFetch<LiveDiffResponse>(getGetCoordinatorDispatchLiveDiffUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCoordinatorDispatchLiveDiffQueryKey = (id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams,) => {
+    const queryKey = [
+    `/api/coordinator/dispatches/${id}/live-diff`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetCoordinatorDispatchLiveDiffQueryOptions = <TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError = ErrorModel>(id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCoordinatorDispatchLiveDiffQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>> = ({ signal }) => getCoordinatorDispatchLiveDiff(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> }
+}
+
+export type GetCoordinatorDispatchLiveDiffQueryResult = NonNullable<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>>
+export type GetCoordinatorDispatchLiveDiffQueryError = ErrorModel
+
+
+/** @summary Read the current sanitized worktree diff for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveDiff<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError = ErrorModel>(
+ id: number,
+    params: undefined |  GetCoordinatorDispatchLiveDiffParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>,
+          TError,
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> }
+/** @summary Read the current sanitized worktree diff for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveDiff<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>,
+          TError,
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> }
+/** @summary Read the current sanitized worktree diff for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveDiff<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> }
+/** @summary Read the current sanitized worktree diff for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveDiff<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveDiffParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> } {
+
+  const queryOptions = getGetCoordinatorDispatchLiveDiffQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export const getGetCoordinatorDispatchLogsUrl = (id: number,
     params?: GetCoordinatorDispatchLogsParams,) => {
@@ -8860,6 +9094,198 @@ export function useGetTaskDetail<TData = Awaited<ReturnType<typeof getTaskDetail
 
 
 
+
+export const getGetTaskAttentionUrl = (id: string,
+    params?: GetTaskAttentionParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/tasks/${id}/attention?${stringifiedParams}` : `/api/tasks/${id}/attention`
+}
+
+/**
+ * @summary Read processing status for public task thread messages
+ */
+export const getTaskAttention = async (id: string,
+    params?: GetTaskAttentionParams, options?: Parameters<typeof deskFetch>[1]): Promise<TaskAttentionResponse> => {
+
+  return deskFetch<TaskAttentionResponse>(getGetTaskAttentionUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetTaskAttentionQueryKey = (id: string,
+    params?: GetTaskAttentionParams,) => {
+    const queryKey = [
+    `/api/tasks/${id}/attention`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetTaskAttentionQueryOptions = <TData = Awaited<ReturnType<typeof getTaskAttention>>, TError = ErrorModel>(id: string,
+    params?: GetTaskAttentionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetTaskAttentionQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getTaskAttention>>> = ({ signal }) => getTaskAttention(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> }
+}
+
+export type GetTaskAttentionQueryResult = NonNullable<Awaited<ReturnType<typeof getTaskAttention>>>
+export type GetTaskAttentionQueryError = ErrorModel
+
+
+/** @summary Read processing status for public task thread messages */
+export function useGetTaskAttention<TData = Awaited<ReturnType<typeof getTaskAttention>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  GetTaskAttentionParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskAttention>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskAttention>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> }
+/** @summary Read processing status for public task thread messages */
+export function useGetTaskAttention<TData = Awaited<ReturnType<typeof getTaskAttention>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskAttentionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskAttention>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskAttention>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> }
+/** @summary Read processing status for public task thread messages */
+export function useGetTaskAttention<TData = Awaited<ReturnType<typeof getTaskAttention>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskAttentionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> }
+/** @summary Read processing status for public task thread messages */
+export function useGetTaskAttention<TData = Awaited<ReturnType<typeof getTaskAttention>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskAttentionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskAttention>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> } {
+
+  const queryOptions = getGetTaskAttentionQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskAttention>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getResolveTaskAttentionUrl = (id: string,
+    attentionId: number,) => {
+
+
+
+
+  return `/api/tasks/${id}/attention/${attentionId}/resolve`
+}
+
+/**
+ * @summary Record a worker outcome for an assigned task_attention obligation (ADR-0058)
+ */
+export const resolveTaskAttention = async (id: string,
+    attentionId: number,
+    resolveTaskAttentionRequest: ResolveTaskAttentionRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ResolveTaskAttentionResponse> => {
+
+  return deskFetch<ResolveTaskAttentionResponse>(getResolveTaskAttentionUrl(id,attentionId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(resolveTaskAttentionRequest)
+  }
+);}
+
+
+
+
+
+export const getResolveTaskAttentionMutationKey = () => ['resolveTaskAttention'] as const;
+
+export const getResolveTaskAttentionMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resolveTaskAttention>>, TError,ResolveTaskAttentionMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof resolveTaskAttention>>, TError,ResolveTaskAttentionMutationVariables, TContext> => {
+
+const mutationKey = getResolveTaskAttentionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof resolveTaskAttention>>, ResolveTaskAttentionMutationVariables> = (props) => {
+          const {id,attentionId,data} = props ?? {};
+
+          return  resolveTaskAttention(id,attentionId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ResolveTaskAttentionMutationResult = NonNullable<Awaited<ReturnType<typeof resolveTaskAttention>>>
+    export type ResolveTaskAttentionMutationBody = ResolveTaskAttentionRequest
+    export type ResolveTaskAttentionMutationError = ErrorModel
+    export type ResolveTaskAttentionMutationVariables = {id: string;attentionId: number;data: ResolveTaskAttentionRequest}
+
+    /** @summary Record a worker outcome for an assigned task_attention obligation (ADR-0058) */
+export const useResolveTaskAttention = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resolveTaskAttention>>, TError,ResolveTaskAttentionMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof resolveTaskAttention>>,
+        TError,
+        ResolveTaskAttentionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getResolveTaskAttentionMutationOptions(options), queryClient);
+    }
 
 export const getGetTelemetryUrl = (params?: GetTelemetryParams,) => {
   const normalizedParams = new URLSearchParams();

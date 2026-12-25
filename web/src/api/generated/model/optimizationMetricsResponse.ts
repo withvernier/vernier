@@ -4,6 +4,7 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { AttentionMetricsReport } from './attentionMetricsReport.ts';
 import type { CycleTimeBreakdown } from './cycleTimeBreakdown.ts';
 import type { FirstPassYieldStats } from './firstPassYieldStats.ts';
 import type { FrictionRow } from './frictionRow.ts';
@@ -13,8 +14,11 @@ import type { ReturnCodeBreakdown } from './returnCodeBreakdown.ts';
 import type { RunnerEconomicsRow } from './runnerEconomicsRow.ts';
 import type { SkillVersionRow } from './skillVersionRow.ts';
 import type { StageLatencyBreakdown } from './stageLatencyBreakdown.ts';
+import type { TokenWasteBreakdown } from './tokenWasteBreakdown.ts';
+import type { WaveEconomicsReport } from './waveEconomicsReport.ts';
 
 export interface OptimizationMetricsResponse {
+  attention?: AttentionMetricsReport;
   current_skill_sha: string;
   cycle_time: CycleTimeBreakdown;
   first_pass_yield: FirstPassYieldStats;
@@ -30,9 +34,11 @@ export interface OptimizationMetricsResponse {
   telemetry_coverage: string;
   telemetry_coverage_pct: number;
   to: string;
+  token_waste_breakdown?: TokenWasteBreakdown;
   /** @nullable */
   top_friction: FrictionRow[] | null;
   /** @nullable */
   top_path_contention: PathContentionRow[] | null;
+  wave_economics?: WaveEconomicsReport;
   window: string;
 }

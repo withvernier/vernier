@@ -12,5 +12,6 @@ export interface MergeResponse {
   merged: boolean;
   mode?: string;
   pending?: boolean;
+  rev?: number;
   verified: boolean;
 }

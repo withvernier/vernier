@@ -2,7 +2,11 @@ package transaction
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
@@ -142,4 +146,84 @@ func (w Work) finishTaskMessage(c Command, letterID int64, prov ProvenanceInput,
 		return fmt.Errorf("enqueue task attention for letter %d: %w", letterID, err)
 	}
 	return nil
+}
+
+// SubmitRemediation describes an actionable self-correction hint returned when submit is blocked.
+type SubmitRemediation struct {
+	Violation       string `json:"violation"`
+	RuleID          string `json:"rule_id"`
+	RemediationHint string `json:"remediation_hint"`
+	NextCmd         string `json:"next_cmd"`
+}
+
+// PendingAttentionSubmitError is a structured application/problem+json refusal
+// returned by applySubmit when open waiting_worker task_attention obligations remain.
+type PendingAttentionSubmitError struct {
+	Status              int                `json:"status"`
+	Title               string             `json:"title"`
+	Detail              string             `json:"detail"`
+	Code                string             `json:"code"`
+	PendingAttentionIDs []int64            `json:"pending_attention_ids"`
+	SourceURIs          []string           `json:"source_uris"`
+	Remediation         *SubmitRemediation `json:"remediation"`
+}
+
+func (e *PendingAttentionSubmitError) Error() string  { return e.Detail }
+func (e *PendingAttentionSubmitError) GetStatus() int { return e.Status }
+func (e *PendingAttentionSubmitError) ContentType(string) string {
+	return "application/problem+json"
+}
+
+func (w Work) checkSubmitPendingAttention(c Command) error {
+	if c.Run <= 0 || w.Services == nil || w.Services.Project == "" {
+		return nil
+	}
+	q := dbgen.New(w.Tx)
+	project, err := q.GetProjectIdentity(w.Context, w.Services.Project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := q.ListOpenWorkerAttentionForSubmit(w.Context, dbgen.ListOpenWorkerAttentionForSubmitParams{
+		ProjectID: project.ProjectID,
+		TaskID:    c.Task,
+		RunID:     c.Run,
+	})
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	taskKey := c.Task
+	if num := deskkit.RunTaskNumber(rows[0].Number); num > 0 {
+		taskKey = fmt.Sprintf("VRN-%d", num)
+	}
+	ids := make([]int64, len(rows))
+	uris := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+		uris[i] = fmt.Sprintf("vernier://self/this/-/letters/%d", row.SourceLetterID)
+	}
+	nextCmd := fmt.Sprintf("vrn agent context %s && vrn agent attention list %s --run %d", taskKey, taskKey, c.Run)
+	if c.Part != "" {
+		nextCmd = fmt.Sprintf("vrn agent context %s --part %s && vrn agent attention list %s --run %d", taskKey, c.Part, taskKey, c.Run)
+	}
+	detail := fmt.Sprintf(
+		"Нельзя сдать результат: у запуска #%d есть необработанные обязательства task_attention (%d). Перечитайте контекст и закройте их перед сдачей: %s",
+		c.Run, len(rows), nextCmd,
+	)
+	return &PendingAttentionSubmitError{
+		Status:              http.StatusUnprocessableEntity,
+		Title:               http.StatusText(http.StatusUnprocessableEntity),
+		Detail:              detail,
+		Code:                "pending_task_attention",
+		PendingAttentionIDs: ids,
+		SourceURIs:          uris,
+		Remediation: &SubmitRemediation{
+			Violation:       fmt.Sprintf("У запуска #%d есть открытые обязательства task_attention в статусе waiting_worker (%d).", c.Run, len(rows)),
+			RuleID:          "adr0058_submit_pending_attention",
+			RemediationHint: "Перечитайте контекст задачи и зафиксируйте исход (answered, incorporated, needs_clarification, requires_replan или blocked) для каждого открытого task_attention перед повторной сдачей.",
+			NextCmd:         nextCmd,
+		},
+	}
 }

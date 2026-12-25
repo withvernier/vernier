@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,8 +251,9 @@ func TestHookPolicyLeaseBlocksCriticalGate(t *testing.T) {
 }
 
 type stubHookBindingDB struct {
-	rev  int64
-	rows []dbgen.HookListActiveBindingsRow
+	rev         int64
+	rows        []dbgen.HookListActiveBindingsRow
+	pendingRows []dbgen.HookListPendingAttentionByRunsRow
 }
 
 func (s *stubHookBindingDB) Exec(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
@@ -266,8 +268,122 @@ func (s *stubHookBindingDB) QueryRow(context.Context, string, ...interface{}) pg
 	return stubRevRow{rev: s.rev}
 }
 
-func (s *stubHookBindingDB) Query(context.Context, string, ...interface{}) (pgx.Rows, error) {
+func (s *stubHookBindingDB) Query(_ context.Context, sql string, _ ...interface{}) (pgx.Rows, error) {
+	if strings.Contains(sql, "HookListPendingAttentionByRuns") {
+		return &stubPendingAttentionRows{rows: s.pendingRows, idx: -1}, nil
+	}
 	return &stubBindingRows{rows: s.rows, idx: -1}, nil
+}
+
+type stubPendingAttentionRows struct {
+	pgx.Rows
+	rows []dbgen.HookListPendingAttentionByRunsRow
+	idx  int
+}
+
+func (r *stubPendingAttentionRows) Close()     {}
+func (r *stubPendingAttentionRows) Err() error { return nil }
+func (r *stubPendingAttentionRows) Next() bool {
+	r.idx++
+	return r.idx < len(r.rows)
+}
+
+func (r *stubPendingAttentionRows) Scan(dest ...any) error {
+	row := r.rows[r.idx]
+	if len(dest) != 7 {
+		return fmt.Errorf("unexpected pending attention scan count %d", len(dest))
+	}
+	*(dest[0].(*int64)) = row.ID
+	*(dest[1].(*int64)) = row.AssignedRunID
+	*(dest[2].(*int64)) = row.SourceLetterID
+	*(dest[3].(*string)) = row.Title
+	*(dest[4].(*string)) = row.Body
+	*(dest[5].(*bool)) = row.Truncated
+	*(dest[6].(*time.Time)) = row.CreatedAt
+	return nil
+}
+
+func TestReadHookBindingsProjectsSanitizedPendingAttention(t *testing.T) {
+	root := t.TempDir()
+	num := int32(1209)
+	now := time.Unix(1_766_300_000, 0).UTC()
+	longBody := strings.Repeat("уточнение ", 60)
+	fakeSecret := "ghp_" + "9xK2mPqR7vN4wL8sT3bF6hJ1cD5zA0yE2uW4"
+
+	pending := []dbgen.HookListPendingAttentionByRunsRow{
+		{
+			ID:             11,
+			AssignedRunID:  2095,
+			SourceLetterID: 1262,
+			Title:          "Уточнение\u202e\nпо\tтреду " + fakeSecret,
+			Body:           "Проверь\u200b крайний случай " + fakeSecret + " " + longBody,
+			CreatedAt:      now,
+		},
+		{
+			ID:             12,
+			AssignedRunID:  9999,
+			SourceLetterID: 1263,
+			Title:          "Другой запуск",
+			Body:           "Не должно попасть в run 2095",
+			CreatedAt:      now.Add(time.Second),
+		},
+	}
+	for i := 0; i < 25; i++ {
+		pending = append(pending, dbgen.HookListPendingAttentionByRunsRow{
+			ID:             int64(100 + i),
+			AssignedRunID:  2095,
+			SourceLetterID: int64(2000 + i),
+			Title:          fmt.Sprintf("Item %d", i),
+			Body:           "Short body",
+			CreatedAt:      now.Add(time.Duration(i+2) * time.Second),
+		})
+	}
+
+	db := &stubHookBindingDB{
+		rev: 77,
+		rows: []dbgen.HookListActiveBindingsRow{{
+			ID:           2095,
+			TaskID:       "task-1209",
+			Number:       &num,
+			Part:         "R1",
+			PlanRev:      2,
+			Root:         root,
+			Branch:       "feat/r1",
+			BaseSha:      "41349a4306382a9c4573bf69b7b85544022e5ed9",
+			Holder:       "worker-r1",
+			SessionMode:  "standard",
+			Verdict:      "approve",
+			PartState:    "missing",
+			AllowedPaths: json.RawMessage(`["internal/desk/runtime/hook.go"]`),
+		}},
+		pendingRows: pending,
+	}
+
+	resp, err := ReadHookBindings(t.Context(), dbgen.New(db), "demo", root, HookBindingFilter{RunID: 2095})
+	if err != nil {
+		t.Fatalf("ReadHookBindings: %v", err)
+	}
+	if resp.Binding == nil || len(resp.Binding.PendingAttention) != maxPendingAttentionPerRun {
+		t.Fatalf("pending count = %d, want %d", len(resp.Binding.PendingAttention), maxPendingAttentionPerRun)
+	}
+	first := resp.Binding.PendingAttention[0]
+	if first.AttentionID != 11 || first.SourceLetterID != 1262 || first.SourceURI != "vernier://self/this/-/letters/1262" {
+		t.Fatalf("unexpected identity: %+v", first)
+	}
+	if strings.Contains(first.Title, fakeSecret) || strings.Contains(first.Excerpt, fakeSecret) {
+		t.Fatalf("secret leaked in pending_attention: %+v", first)
+	}
+	if strings.ContainsAny(first.Title, "\n\r\u202e") || strings.Contains(first.Excerpt, "\u200b") {
+		t.Fatalf("control/hidden unicode leaked: %+v", first)
+	}
+	if !first.Truncated || !strings.HasSuffix(first.Excerpt, "…") {
+		t.Fatalf("expected truncated excerpt, got %+v", first)
+	}
+	for _, item := range resp.Binding.PendingAttention {
+		if item.AttentionID == 12 {
+			t.Fatalf("unrelated run attention leaked into run 2095: %+v", item)
+		}
+	}
 }
 
 type stubRevRow struct{ rev int64 }

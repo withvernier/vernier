@@ -8,6 +8,8 @@
 export interface StackBase {
   branch?: string;
   command?: string;
+  /** @nullable */
+  extra_parents?: string[] | null;
   hint?: string;
   part: string;
   sha: string;
