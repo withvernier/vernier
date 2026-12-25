@@ -134,6 +134,7 @@ type CLI struct {
 	Wait        WaitCmd        `cmd:"" help:"Ожидать решения по письму или запросу."`
 	Wave        WaveCmd        `cmd:"" help:"Запуск и статус монотонных волн воркеров (spawn, status)."`
 	Journal     JournalCmd     `cmd:"" help:"Read-only чтение и поиск по дневнику координатора (list, show, search)."`
+	Attention   AttentionCmd   `cmd:"" help:"Чтение и закрытие обязательств task_attention по письмам треда задачи (list, resolve)."`
 	RAG         RAGCmd         `cmd:"" name:"rag" help:"Read-only доступ к локальной базе знаний RAG (vrn agent rag sources|search|read)."`
 	Research    ResearchCmd    `cmd:"" name:"research" help:"Read-only поиск и чтение научных статей (vrn agent research search, vrn agent research fetch)."`
 	Friction    FrictionCmd    `cmd:"" help:"Отправить безоценочный отчёт о трении (vrn agent friction -category ... или -category none; hook_false_positive и др.) или list."`
