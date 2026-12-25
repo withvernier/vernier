@@ -552,10 +552,7 @@ func canonicalPlanCommits(plan gitcheck.Integration, fallbackSHA string) []strin
 	return slices.Compact(out)
 }
 
-func resolvePlannedVetoScope(tracked pendingAutoMergeVeto, hasTracked bool, row AutonomyAuditEntry) (commits []string, headSHA, targetHead string) {
-	if hasTracked {
-		return tracked.Commits, tracked.PlanSHA, tracked.TargetHead
-	}
+func resolvePlannedVetoScope(row AutonomyAuditEntry) (commits []string, headSHA, targetHead string) {
 	var snap AutonomyGateSnapshot
 	if len(row.GateSnapshot) > 0 && json.Unmarshal(row.GateSnapshot, &snap) == nil {
 		commits = slices.Clone(snap.PlannedCommits)

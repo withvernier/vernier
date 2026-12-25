@@ -502,22 +502,7 @@ func (e *ChiefEngine) autoExecuteGateA4Merge(
 	if !queued {
 		return e.leaveGateCardPending(ctx, q, card, "Гейт A4 не пройден или уровень контроля ниже A4")
 	}
-	updated := e.markGateCardAutoExecuted(ctx, q, card, entry.Reason)
-	e.app.AutonomyEngine().scheduleQueuedA4Execution(entry)
-	return updated
-}
-
-func (e *Autonomy) scheduleQueuedA4Execution(entry AutonomyAuditEntry) {
-	a := e.app
-	if a == nil || a.DB == nil || a.WarmupCtx == nil {
-		return
-	}
-	a.RunBackground(func(ctx context.Context) {
-		defer e.untrackPendingVeto(entry.ID)
-		if entry.VetoUntil == nil || sleepCtx(ctx, time.Until(*entry.VetoUntil)) {
-			_, _ = e.executePendingAutoMerge(ctx, entry.ID)
-		}
-	})
+	return e.markGateCardAutoExecuted(ctx, q, card, entry.Reason)
 }
 
 func (e *ChiefEngine) buildSubmitInputInTx(ctx context.Context, sub dbgen.AutonomyGetSubmitContextRow) (AutonomyGateInput, string, error) {

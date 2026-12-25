@@ -2,6 +2,9 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/auth"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
@@ -27,6 +31,8 @@ func TestRiverRuntimeLiveWiring(t *testing.T) {
 		testRiverRuntimeSignal(t, app)
 	})
 	t.Run("Task Attention worker registration", testRiverRuntimeAttention)
+	t.Run("Coordinator Intake worker registration, drain, and rollback", testRiverRuntimeIntake)
+	t.Run("Autonomy A4 Veto worker registration, deadline, and rollback", testRiverRuntimeA4Veto)
 }
 
 func testRiverRuntimeSignal(t *testing.T, app *App) {
@@ -150,6 +156,238 @@ func waitRiverRuntimeSchema(t *testing.T, db *pgxpool.Pool) {
 		err := db.QueryRow(ctx, "SELECT to_regclass('ctx_next.river_job') IS NOT NULL").Scan(&ready)
 		return ready, err
 	})
+}
+
+func waitRiverRuntimeActive(t *testing.T, app *App) {
+	t.Helper()
+	waitRiverRuntimeSchema(t, app.db)
+	waitSignalRiverCondition(t, "River runtime active", func(context.Context) (bool, error) {
+		return app.AttentionRiverActive(), nil
+	})
+}
+
+type stubRuntimeIntakeExec struct {
+	fn func(ctx context.Context, prof coordinator.RunnerProfile, prompt string) (string, error)
+}
+
+func (s stubRuntimeIntakeExec) Execute(ctx context.Context, prof coordinator.RunnerProfile, prompt string) (string, error) {
+	return s.fn(ctx, prof, prompt)
+}
+
+func testRiverRuntimeIntake(t *testing.T) {
+	f := newProjectFixture(t)
+	t.Setenv("VRN_COORDINATOR_CONFIG_DIR", t.TempDir())
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubRuntimeIntakeExec{fn: func(ctx context.Context, prof coordinator.RunnerProfile, prompt string) (string, error) {
+		if err := coordinator.ValidateZeroToolProfile(prof); err != nil {
+			return "", err
+		}
+		if strings.Contains(prompt, "DRAIN_BLOCKED_JOB") {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		raw, _ := json.Marshal(coordinator.ChunkExtract{
+			ChunkIndex: 0, SuggestedTaskKey: "VRN-1167", Intent: "status_update",
+			Claims: []coordinator.IntakeClaim{{Statement: "Живая обработка через River", QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
+		})
+		return string(raw), nil
+	}})
+
+	f.app.StartCoordinator()
+	waitRiverRuntimeActive(t, f.app)
+
+	job1, err := f.app.coordination().EnqueueCoordinatorIntake(t.Context(), coordination.CoordinatorIntakeEnqueueRequest{
+		SourceKind: "eml", SourceRef: "eml:river-live-1", Body: "Быстрое письмо через River.", Confidentiality: "public",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCoordinatorIntake(1): %v", err)
+	}
+	waitSignalRiverCondition(t, "intake job 1 completed via River", func(ctx context.Context) (bool, error) {
+		var ok bool
+		err := f.app.db.QueryRow(ctx, `SELECT j.state = 'completed' AND i.status = 'completed' AND i.claim_token IS NULL
+			FROM ctx_next.river_job j CROSS JOIN coordinator_intake_job i
+			WHERE j.queue = $1 AND j.kind = 'coordinator_intake_process'
+				AND (j.args->>'intake_job_id')::bigint = $2 AND i.id = $2`,
+			coordination.IntakeRiverQueue, job1.ID).Scan(&ok)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return ok, err
+	})
+
+	observer, err := pgxpool.NewWithConfig(t.Context(), f.app.db.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+
+	job2, err := f.app.coordination().EnqueueCoordinatorIntake(t.Context(), coordination.CoordinatorIntakeEnqueueRequest{
+		SourceKind: "jira", SourceRef: "jira:river-drain-2", Body: "DRAIN_BLOCKED_JOB письмо для проверки дренирования.", Confidentiality: "public",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCoordinatorIntake(2): %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("intake River worker did not start drain test job")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		f.app.Close()
+	}()
+	select {
+	case <-f.app.warmupCtx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Desk did not initiate shutdown for intake drain")
+	}
+	select {
+	case <-closed:
+		t.Fatal("Desk closed while intake River job was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Desk did not close after intake River job drained")
+	}
+
+	waitSignalRiverCondition(t, "intake job 2 drained to completed", func(ctx context.Context) (bool, error) {
+		var ok bool
+		err := observer.QueryRow(ctx, `SELECT j.state = 'completed' AND i.status = 'completed' AND i.claim_token IS NULL
+			FROM ctx_next.river_job j CROSS JOIN coordinator_intake_job i
+			WHERE j.queue = $1 AND j.kind = 'coordinator_intake_process'
+				AND (j.args->>'intake_job_id')::bigint = $2 AND i.id = $2`,
+			coordination.IntakeRiverQueue, job2.ID).Scan(&ok)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return ok, err
+	})
+
+	testRiverRuntimeIntakeRollback(t)
+}
+
+func testRiverRuntimeIntakeRollback(t *testing.T) {
+	t.Helper()
+	f := newProjectFixture(t)
+	t.Setenv("VRN_COORDINATOR_CONFIG_DIR", t.TempDir())
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubRuntimeIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+		raw, _ := json.Marshal(coordinator.ChunkExtract{
+			ChunkIndex: 0, SuggestedTaskKey: "VRN-1167", Intent: "status_update",
+			Claims: []coordinator.IntakeClaim{{Statement: "Откат intake", QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
+		})
+		return string(raw), nil
+	}})
+	job, err := f.app.coordination().EnqueueCoordinatorIntake(t.Context(), coordination.CoordinatorIntakeEnqueueRequest{
+		SourceKind: "eml", SourceRef: "eml:river-rollback", Body: "Письмо для отката без River.", Confidentiality: "public",
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCoordinatorIntake(rollback): %v", err)
+	}
+	if _, err := f.app.db.Exec(t.Context(), `UPDATE coordinator_intake_job
+		SET status = 'mapping', claim_token = gen_random_uuid(), claim_until = now() - interval '1 second'
+		WHERE id = $1`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	released, err := f.app.coordination().IntakeEngine().ReleaseExpiredIntakeClaims(t.Context())
+	if err != nil || released != 1 {
+		t.Fatalf("ReleaseExpiredIntakeClaims = (%d, %v), want (1, nil)", released, err)
+	}
+	done, err := f.app.coordination().ProcessCoordinatorIntakeJob(t.Context(), job.ID)
+	if err != nil || done.Status != coordinator.IntakeStatusCompleted || done.InputDigest != job.InputDigest {
+		t.Fatalf("ProcessCoordinatorIntakeJob after rollback = (%+v, %v)", done, err)
+	}
+}
+
+func testRiverRuntimeA4Veto(t *testing.T) {
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"true","accept_verified_scenarios":true}}`)
+	f := newMergeFixture(t)
+	f.app.StartCoordinator()
+	waitRiverRuntimeActive(t, f.app)
+	repo := f.app.repos[f.app.project]
+
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(1),
+	})
+	tid := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "River A4 live merge"}, 200)
+	p := postActionRes(t, f, Command{Action: "plan", Task: tid, Rows: []Criteria{{Text: "A4 doc", Paths: []string{"docs/river-a4.md"}, RequiredChecks: []string{"unit"}}}})
+	assertDecisionActor(t, f, p.Request, coordination.AutonomyActorSystem)
+	subReq, sha := submitGreenPart(t, f, tid, "feat/river-a4", "docs/river-a4.md", "# River A4\n")
+	assertDecisionActor(t, f, subReq, coordination.AutonomyActorSystem)
+
+	waitSignalRiverCondition(t, "A4 veto merged via Desk River runtime", func(ctx context.Context) (bool, error) {
+		var ok bool
+		err := f.app.db.QueryRow(ctx, `SELECT j.state = 'completed' AND a.status = 'merged' AND a.claim_token IS NULL
+			FROM ctx_next.river_job j CROSS JOIN autonomy_audit_log a
+			WHERE j.queue = $1 AND j.kind = 'autonomy_veto_execute'
+				AND (j.args->>'audit_id')::bigint = a.id AND a.request_id = $2 AND a.stage = 'A4'`,
+			coordination.AutonomyVetoRiverQueue, subReq).Scan(&ok)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return ok, err
+	})
+	if head := f.git("rev-parse", "main"); head != sha {
+		t.Fatalf("main HEAD=%s want %s", head, sha)
+	}
+
+	testRiverRuntimeA4VetoRollback(t)
+}
+
+func testRiverRuntimeA4VetoRollback(t *testing.T) {
+	t.Helper()
+	f := newMergeFixture(t)
+	repo := f.app.repos[f.app.project]
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(30),
+	})
+	tid := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "River A4 rollback"}, 200)
+	p := postActionRes(t, f, Command{Action: "plan", Task: tid, Rows: []Criteria{{Text: "Rollback doc", Paths: []string{"docs/river-a4-rb.md"}, RequiredChecks: []string{"unit"}}}})
+	assertDecisionActor(t, f, p.Request, coordination.AutonomyActorSystem)
+	mainBefore := f.git("rev-parse", "main")
+	subReq, _ := submitGreenPart(t, f, tid, "feat/river-a4-rb", "docs/river-a4-rb.md", "# Rollback\n")
+	assertDecisionActor(t, f, subReq, coordination.AutonomyActorSystem)
+
+	waitRiverRuntimeSchema(t, f.app.db)
+	var auditID int64
+	waitSignalRiverCondition(t, "A4 veto_pending queued in River tx", func(ctx context.Context) (bool, error) {
+		err := f.app.db.QueryRow(ctx, `SELECT a.id FROM autonomy_audit_log a
+			JOIN ctx_next.river_job j ON j.queue = $1 AND j.kind = 'autonomy_veto_execute' AND (j.args->>'audit_id')::bigint = a.id
+			WHERE a.request_id = $2 AND a.status = 'veto_pending'`,
+			coordination.AutonomyVetoRiverQueue, subReq).Scan(&auditID)
+		if err == pgx.ErrNoRows {
+			return false, nil
+		}
+		return auditID > 0, err
+	})
+	if _, err := f.app.db.Exec(t.Context(), `UPDATE autonomy_audit_log
+		SET claim_token = gen_random_uuid(), claim_until = now() - interval '1 second'
+		WHERE id = $1`, auditID); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := f.app.coordination().AutonomyEngine().RollbackA4VetoRiver(t.Context())
+	if err != nil || rolledBack != 1 {
+		t.Fatalf("RollbackA4VetoRiver = (%d, %v), want (1, nil)", rolledBack, err)
+	}
+	row, err := dbgen.New(f.app.db).AutonomyGetAuditByID(t.Context(), auditID)
+	if err != nil || row.Status != "vetoed" || row.ClaimToken != nil {
+		t.Fatalf("rollback must fail-closed to vetoed with cleared claim: row=%+v err=%v", row, err)
+	}
+	if head := f.git("rev-parse", "main"); head != mainBefore {
+		t.Fatalf("rollback must not merge main: got %s want %s", head, mainBefore)
+	}
 }
 
 func insertLiveAttentionJob(t *testing.T, db *pgxpool.Pool, args coordination.AttentionJobArgs) int64 {

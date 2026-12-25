@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/security"
 )
 
@@ -55,15 +55,15 @@ type agentFleetLogsInput struct {
 type agentFleetLogsOutput struct{ Body AgentFleetLogsResponse }
 
 type IntakeEngine struct {
-	app      *Services
-	mu       sync.RWMutex
-	drainMu  sync.Mutex
-	drainCh  chan struct{}
-	executor coordinator.IntakeExecutor
-	started  bool
-	stopped  bool
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	app        *Services
+	mu         sync.RWMutex
+	riverMu    sync.Mutex
+	riverQueue *pgops.RiverQueue
+	executor   coordinator.IntakeExecutor
+	started    bool
+	stopped    bool
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 func (a *Services) IntakeEngine() *IntakeEngine {
@@ -71,7 +71,7 @@ func (a *Services) IntakeEngine() *IntakeEngine {
 	services.mu.Lock()
 	defer services.mu.Unlock()
 	if services.intake == nil {
-		services.intake = &IntakeEngine{app: a, stopped: services.closing, drainCh: make(chan struct{}, 1)}
+		services.intake = &IntakeEngine{app: a, stopped: services.closing}
 	}
 	return services.intake
 }
@@ -115,7 +115,7 @@ func (e *IntakeEngine) Start() {
 	ctx, cancel := context.WithCancel(e.app.WarmupCtx)
 	e.cancel = cancel
 	// Register workers before Stop can observe a started engine and wait.
-	e.wg.Add(3)
+	e.wg.Add(2)
 	e.mu.Unlock()
 	evCh, broker := make(chan StreamEvent, 32), e.app.Subscribe
 	go func() {
@@ -139,79 +139,36 @@ func (e *IntakeEngine) Start() {
 			}
 		}
 	}()
-	go func() {
-		defer e.wg.Done()
-		e.runDrainLoop(ctx)
-	}()
 }
 
-func (e *IntakeEngine) notifyDrain() {
-	if e == nil || e.drainCh == nil {
+func ensureHostRiverWorkers(app *Services) {
+	if app == nil {
 		return
 	}
-	select {
-	case e.drainCh <- struct{}{}:
-	default:
+	if starter, ok := app.RuntimeHost.(interface{ EnsureRiverWorkers() }); ok {
+		starter.EnsureRiverWorkers()
 	}
 }
 
-func (e *IntakeEngine) runDrainLoop(ctx context.Context) {
-	e.drainQueuedJobs(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.drainCh:
-			e.drainQueuedJobs(ctx)
-		}
+// ReconcilePendingIntakeToRiver releases expired intake claim leases and
+// idempotently enqueues any pending intake rows into IntakeRiverQueue.
+func (e *IntakeEngine) ReconcilePendingIntakeToRiver(ctx context.Context) error {
+	if e == nil || e.app == nil || e.app.DB == nil || e.app.Project == "" {
+		return nil
 	}
-}
-
-func (e *IntakeEngine) drainQueuedJobs(ctx context.Context) {
-	if e == nil || e.app == nil || e.app.DB == nil {
-		return
+	pending, err := dbgen.New(e.app.DB).CoordinatorIntakeListReconcilableJobs(ctx, 1)
+	if err != nil || len(pending) == 0 {
+		return err
 	}
-	e.drainMu.Lock()
-	defer e.drainMu.Unlock()
-	attempted := make(map[int64]bool)
-	q := dbgen.New(e.app.DB)
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		listCtx, listCancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
-		jobs, err := q.CoordinatorIntakeListQueuedJobs(listCtx, coordinatorIntakeRecoveryLimit)
-		listCancel()
-		if err != nil || len(jobs) == 0 {
-			return
-		}
-		processedAny := false
-		for _, job := range jobs {
-			if ctx.Err() != nil {
-				return
-			}
-			if attempted[job.ID] {
-				continue
-			}
-			attempted[job.ID] = true
-			checkCtx, checkCancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
-			cur, getErr := q.CoordinatorIntakeGetJobByID(checkCtx, job.ID)
-			checkCancel()
-			if getErr != nil || cur.Status != coordinator.IntakeStatusQueued {
-				continue
-			}
-			processedAny = true
-			intakeTimeout := e.app.CoordinatorEngine().ExecutionConfig().IntakeExecutionTimeout()
-			jobCtx, jobCancel := context.WithTimeout(ctx, coord.IntakeJobBudget(intakeTimeout))
-			if _, pErr := e.processJob(jobCtx, job.ID, "", intakeTimeout); pErr != nil && !errors.Is(pErr, context.Canceled) {
-				log.Printf("coordinator intake drain error (job=%d): %v", job.ID, pErr)
-			}
-			jobCancel()
-		}
-		if !processedAny {
-			return
-		}
+	riverQueue, err := ensureInsertOnlyRiverQueue(ctx, e.app.DB, &e.riverMu, &e.riverQueue)
+	if err != nil {
+		return err
 	}
+	if err := e.reconcileIntakeToRiver(ctx, riverQueue); err != nil {
+		return err
+	}
+	ensureHostRiverWorkers(e.app)
+	return nil
 }
 
 func (e *IntakeEngine) lastSynthesizedIntakeID(ctx context.Context) int64 {
@@ -292,40 +249,77 @@ func (e *IntakeEngine) enqueue(ctx context.Context, req CoordinatorIntakeEnqueue
 	if !coordinator.ValidIntakeSourceKind(sourceKind) || sourceRef == "" {
 		return CoordinatorIntakeJobView{}, deskkit.Problem("Укажите корректные source_kind (eml|jira|mcp|external_ai|derived) и source_ref")
 	}
-	q, conf := dbgen.New(e.app.DB), coordinator.NormalizeIntakeConfidentiality(req.Confidentiality)
-	if req.LetterID > 0 {
-		if prov, err := q.ClaimGetOriginMessageProvenance(ctx, req.LetterID); err == nil && prov.Confidentiality == coordinator.IntakeConfidentialityPrivate {
-			conf = coordinator.IntakeConfidentialityPrivate
-		}
-	}
-	blobSHA := strings.ToLower(strings.TrimSpace(req.SourceBlobSHA256))
-	if blobSHA == "" {
-		if strings.TrimSpace(req.Body) == "" {
-			return CoordinatorIntakeJobView{}, deskkit.Problem("Укажите source_blob_sha256 или body")
-		}
+	var riverQueue *pgops.RiverQueue
+	if !req.Sync && e.app.Project != "" {
 		var err error
-		if blobSHA, err = sanitizeAndStoreIntakeBlob(ctx, q, req.Body); err != nil {
+		if riverQueue, err = ensureInsertOnlyRiverQueue(ctx, e.app.DB, &e.riverMu, &e.riverQueue); err != nil {
 			return CoordinatorIntakeJobView{}, err
 		}
-	} else if _, err := q.ZoneGetBlob(ctx, blobSHA); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return CoordinatorIntakeJobView{}, errIntakeJobNotFound
-		}
-		return CoordinatorIntakeJobView{}, err
 	}
-	row, err := q.CoordinatorIntakeInsertJob(ctx, dbgen.CoordinatorIntakeInsertJobParams{
-		SourceKind: sourceKind, SourceRef: sourceRef, SourceBlobSha256: blobSHA,
-		InputDigest: coordinator.CanonicalIntakeDigest(sourceKind, sourceRef, blobSHA, conf), Confidentiality: conf,
+	var row dbgen.CoordinatorIntakeJob
+	err := pgx.BeginFunc(ctx, e.app.DB, func(tx pgx.Tx) error {
+		qTx := dbgen.New(tx)
+		conf := coordinator.NormalizeIntakeConfidentiality(req.Confidentiality)
+		if req.LetterID > 0 {
+			if prov, err := qTx.ClaimGetOriginMessageProvenance(ctx, req.LetterID); err == nil && prov.Confidentiality == coordinator.IntakeConfidentialityPrivate {
+				conf = coordinator.IntakeConfidentialityPrivate
+			}
+		}
+		blobSHA := strings.ToLower(strings.TrimSpace(req.SourceBlobSHA256))
+		if blobSHA == "" {
+			if strings.TrimSpace(req.Body) == "" {
+				return deskkit.Problem("Укажите source_blob_sha256 или body")
+			}
+			var err error
+			if blobSHA, err = sanitizeAndStoreIntakeBlob(ctx, qTx, req.Body); err != nil {
+				return err
+			}
+		} else if _, err := qTx.ZoneGetBlob(ctx, blobSHA); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errIntakeJobNotFound
+			}
+			return err
+		}
+		inserted, err := qTx.CoordinatorIntakeInsertJob(ctx, dbgen.CoordinatorIntakeInsertJobParams{
+			SourceKind: sourceKind, SourceRef: sourceRef, SourceBlobSha256: blobSHA,
+			InputDigest: coordinator.CanonicalIntakeDigest(sourceKind, sourceRef, blobSHA, conf), Confidentiality: conf,
+		})
+		if err != nil {
+			return err
+		}
+		if !req.Sync && riverQueue != nil {
+			project, pErr := qTx.GetProjectIdentity(ctx, e.app.Project)
+			if pErr != nil && !errors.Is(pErr, pgx.ErrNoRows) {
+				return pErr
+			}
+			if pErr == nil && project.ProjectID != "" {
+				if _, err := EnqueueIntakeJobTx(ctx, tx, riverQueue, IntakeJobArgs{
+					ProjectID:   project.ProjectID,
+					IntakeJobID: inserted.ID,
+					InputDigest: inserted.InputDigest,
+					Header:      req.Header,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		row = inserted
+		return nil
 	})
 	if err != nil {
 		return CoordinatorIntakeJobView{}, err
 	}
-	rev, _ := q.GetDeskRev(ctx)
-	e.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator_intake", Private: conf == coordinator.IntakeConfidentialityPrivate})
+	rev, _ := dbgen.New(e.app.DB).GetDeskRev(ctx)
+	e.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator_intake", Private: row.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 	if req.Sync {
 		return e.processSynchronousJob(ctx, row.ID, req.Header)
 	}
-	e.notifyDrain()
+	e.mu.RLock()
+	started := e.started
+	e.mu.RUnlock()
+	if started && riverQueue != nil {
+		ensureHostRiverWorkers(e.app)
+	}
 	return coord.MapIntakeJobRow(row), nil
 }
 
@@ -347,6 +341,12 @@ func (e *IntakeEngine) processJob(ctx context.Context, jobID int64, header strin
 	}
 	if err != nil {
 		return CoordinatorIntakeJobView{}, err
+	}
+	if claimed, cErr := q.CoordinatorIntakeClaimJob(ctx, dbgen.CoordinatorIntakeClaimJobParams{
+		ID: row.ID, InputDigest: row.InputDigest, LeaseSeconds: intakeLeaseSeconds,
+	}); cErr == nil && claimed.ClaimToken != nil {
+		stopRenew := e.startIntakeLeaseRenewer(ctx, row.ID, *claimed.ClaimToken, intakeLeaseSeconds)
+		defer stopRenew()
 	}
 	blob, err := q.ZoneGetBlob(ctx, row.SourceBlobSha256)
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 func newIntakeRiverFixture(t *testing.T) (*coordTestFixture, *pgops.RiverQueue, string) {
 	t.Helper()
 	f := newCoordinatorFixture(t)
+	f.app.StopTestRiver()
 	f.app.coordination().StopCoordinatorIntake()
 	f.app.coordination().StopCoordinator()
 	desktest.AssertRowInt(t, t.Context(), f.app.db, `SELECT current_setting('server_version_num')::int / 10000`, 17)
@@ -319,14 +320,19 @@ WHERE id = $1`, rollbackRow.ID); err != nil {
 		t.Fatalf("unexpected row after rollback release: row=%+v err=%v", resetRow, err)
 	}
 
-	svc.IntakeEngine().Start()
-	t.Cleanup(svc.StopCoordinatorIntake)
-	completedRollback := awaitIntakeRowStatus(t, f, rollbackRow.ID, coordinator.IntakeStatusCompleted)
-	if completedRollback.InputDigest != rollbackRow.InputDigest || completedRollback.ClaimToken != nil {
+	completedRollback, err := svc.ProcessCoordinatorIntakeJob(t.Context(), rollbackRow.ID)
+	if err != nil {
+		t.Fatalf("ProcessCoordinatorIntakeJob after rollback: %v", err)
+	}
+	if completedRollback.Status != coordinator.IntakeStatusCompleted || completedRollback.InputDigest != rollbackRow.InputDigest {
 		t.Fatalf("unexpected rollback completion: %+v", completedRollback)
 	}
+	finalRollback, err := dbgen.New(f.app.db).CoordinatorIntakeGetJobByID(t.Context(), rollbackRow.ID)
+	if err != nil || finalRollback.ClaimToken != nil {
+		t.Fatalf("rollback row must clear claim_token: row=%+v err=%v", finalRollback, err)
+	}
 	if execCalls.Load() <= callsAfterRiver {
-		t.Fatalf("expected legacy executor to process rollback row: before=%d after=%d", callsAfterRiver, execCalls.Load())
+		t.Fatalf("expected fallback executor to process rollback row: before=%d after=%d", callsAfterRiver, execCalls.Load())
 	}
 }
 

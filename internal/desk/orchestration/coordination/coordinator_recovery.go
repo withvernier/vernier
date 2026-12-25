@@ -27,9 +27,8 @@ import (
 )
 
 const (
-	coordinatorIntakeRecoveryLimit = 64
-	chiefInterruptedByRestartMsg   = "interrupted_by_restart: ход Шеф-Координатора прерван при перезапуске vrn-desk"
-	chiefRecoveryWakeInstruction   = "Предыдущий ход по сообщению оператора был прерван перезапуском vrn-desk (interrupted_by_restart). Проверь актуальное состояние и заверши ответ в текущей сессии."
+	chiefInterruptedByRestartMsg = "interrupted_by_restart: ход Шеф-Координатора прерван при перезапуске vrn-desk"
+	chiefRecoveryWakeInstruction = "Предыдущий ход по сообщению оператора был прерван перезапуском vrn-desk (interrupted_by_restart). Проверь актуальное состояние и заверши ответ в текущей сессии."
 )
 
 var (
@@ -555,25 +554,7 @@ func (c *Engine) reconcileOrphanedIntakeJobs(ctx context.Context) {
 	}
 	rCtx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
 	defer cancel()
-	q := dbgen.New(c.app.DB)
-	requeued, err := q.CoordinatorIntakeRequeueOrphanedJobs(rCtx)
-	pgops.LogNonFatalErr("coordinator_recovery.requeue_orphaned_intake", err, context.Canceled)
-	if err == nil && len(requeued) > 0 {
-		rev, revErr := q.GetDeskRev(rCtx)
-		pgops.LogNonFatalErr("coordinator_recovery.intake_reconcile.get_desk_rev", revErr)
-		for _, job := range requeued {
-			c.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator_intake", Private: job.Confidentiality == coordinator.IntakeConfidentialityPrivate})
-		}
-	}
-	queued, err := q.CoordinatorIntakeListQueuedJobs(rCtx, coordinatorIntakeRecoveryLimit)
-	if err != nil || len(queued) == 0 {
-		return
-	}
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		c.app.IntakeEngine().drainQueuedJobs(ctx)
-	}()
+	pgops.LogNonFatalErr("coordinator_recovery.reconcile_intake_river", c.app.IntakeEngine().ReconcilePendingIntakeToRiver(rCtx), context.Canceled)
 }
 
 func (c *Engine) reconcileOrphanedDispatches(ctx context.Context) {

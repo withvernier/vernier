@@ -429,6 +429,8 @@ func TestAutonomyStrictAndSemiAutoEndToEnd(t *testing.T) {
 
 func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	f := newMergeFixture(t)
+	f.app.StartCoordinator()
+	waitRiverRuntimeActive(t, f.app)
 	repo := f.app.repos[f.app.project]
 	// Configure repository merge check acceptance for verified scenario evidence.
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"true","accept_verified_scenarios":true}}`)

@@ -54,16 +54,24 @@ func runRiverRuntime(ctx context.Context, a *App, engine *coordination.Engine) {
 }
 
 func riverConfig(a *App, engine *coordination.Engine) river.Config {
+	services := a.coordination()
+	intake := services.IntakeEngine()
+	autonomy := services.AutonomyEngine()
+
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &signalRiverWorker{pipeline: NewSignalPipeline(a.db)})
 	river.AddWorker(workers, &signalRiverDispatcher{db: a.db})
 	river.AddWorker(workers, coordination.NewAttentionRiverWorker(engine))
+	river.AddWorker(workers, coordination.NewIntakeRiverWorker(intake))
+	river.AddWorker(workers, coordination.NewA4VetoRiverWorker(autonomy))
 
 	config := river.Config{
 		Workers: workers,
 		Queues: map[string]river.QueueConfig{
-			signalRiverQueueName:             {MaxWorkers: 4},
-			coordination.AttentionRiverQueue: {MaxWorkers: 2},
+			signalRiverQueueName:               {MaxWorkers: 4},
+			coordination.AttentionRiverQueue:   {MaxWorkers: 2},
+			coordination.IntakeRiverQueue:      {MaxWorkers: 2},
+			coordination.AutonomyVetoRiverQueue: {MaxWorkers: 2},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
 			river.NewPeriodicJob(river.PeriodicInterval(signalRiverInterval), signalDispatchJob,
@@ -72,7 +80,11 @@ func riverConfig(a *App, engine *coordination.Engine) river.Config {
 		SoftStopTimeout: 10 * time.Second,
 	}
 	if a.project != "" {
-		config.PeriodicJobs = append(config.PeriodicJobs, engine.RegisterAttentionReconciler(workers))
+		config.PeriodicJobs = append(config.PeriodicJobs,
+			engine.RegisterAttentionReconciler(workers),
+			intake.RegisterIntakeReconciler(workers),
+			autonomy.RegisterA4VetoReconciler(workers),
+		)
 	}
 	return config
 }

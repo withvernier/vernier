@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -148,7 +150,6 @@ func (w *A4VetoRiverWorker) claimOrWait(ctx context.Context, auditID int64) (Aut
 		return AutonomyAuditEntry{}, 0, false, gErr
 	}
 	if row.Status != "veto_pending" {
-		w.autonomy.untrackPendingVeto(auditID)
 		return AutonomyAuditEntry{}, 0, false, nil
 	}
 	return AutonomyAuditEntry{}, computeA4VetoSnooze(row, time.Now()), false, nil
@@ -180,7 +181,8 @@ func (e *Autonomy) executeClaimedA4Veto(ctx context.Context, claimed AutonomyAud
 	claimToken := strings.TrimSpace(*claimed.ClaimToken)
 	q := dbgen.New(e.app.DB)
 	if (claimed.Stage != "A4" && claimed.Stage != "L4") || strings.TrimSpace(claimed.CommitSha) == "" {
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Некорректная запись A4 для автослияния (fail-closed)")
+		_, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, "Некорректная запись A4 для автослияния (fail-closed)")
+		return err
 	}
 	cfg, _, ok := transaction.LoadAutonomySettingsWithChief(ctx, q)
 	stage, _, targetMode, _, leaseExpired, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
@@ -189,7 +191,8 @@ func (e *Autonomy) executeClaimedA4Veto(ctx context.Context, claimed AutonomyAud
 		if leaseExpired {
 			reason = "Срок аренды автономности истёк во время окна вето"
 		}
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, reason)
+		_, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, reason)
+		return err
 	}
 	_, rev, plan, found, err := e.loadMergePlan(ctx, claimed.CommitSha)
 	if err != nil {
@@ -202,25 +205,49 @@ func (e *Autonomy) executeClaimedA4Veto(ctx context.Context, claimed AutonomyAud
 		return e.markClaimedFailed(ctx, q, claimed, claimToken, "Условия слияния изменились во время окна вето")
 	}
 	if blocker := coord.CheckA4MergeTarget(targetMode, plan.Target, e.resolveBaseBranch(ctx, q)); blocker != "" {
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, blocker)
-	}
-	tracked, hasTracked := e.getPendingVeto(claimed.ID)
-	plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(tracked, hasTracked, claimed)
-	if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(plan, plan.SHA), plan) {
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Состав коммитов изменился во время окна вето: текущее автослияние отменено")
+		_, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, blocker)
+		return err
 	}
 	var snap AutonomyGateSnapshot
 	if len(claimed.GateSnapshot) == 0 || json.Unmarshal(claimed.GateSnapshot, &snap) != nil {
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Отсутствует подтверждённый снимок решения A4 (fail-closed)")
+		_, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, "Отсутствует подтверждённый снимок решения A4 (fail-closed)")
+		return err
+	}
+	plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(claimed)
+	if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(plan, plan.SHA), plan) {
+		return e.handleDriftedA4Veto(ctx, q, claimed, claimToken, cfg, snap, plan)
 	}
 	if dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, snap.AutonomyGateInput, snap.Paths); !dec.Allowed {
-		return e.markClaimedVetoed(ctx, q, claimed, claimToken, dec.Reason)
+		_, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, dec.Reason)
+		return err
 	}
-	return e.commitClaimedA4Merge(ctx, q, claimed, claimToken, rev, plan)
+	return e.commitClaimedA4Merge(ctx, q, claimed, claimToken, rev, cfg, snap, plan)
+}
+
+func (e *Autonomy) handleDriftedA4Veto(
+	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken string,
+	cfg AutonomySettings, snap AutonomyGateSnapshot, plan gitcheck.Integration,
+) error {
+	marked, err := e.markClaimedVetoed(ctx, q, claimed, claimToken, "Состав коммитов изменился во время окна вето: текущее автослияние отменено")
+	if err != nil {
+		return err
+	}
+	if marked && cfg.MergeVetoSeconds > 0 && strings.TrimSpace(plan.SHA) != "" {
+		nextCand := transaction.AutoCandidate{
+			CardID:    claimed.CardID,
+			CommitSHA: strings.TrimSpace(plan.SHA),
+			ActorID:   claimed.ActorID,
+			GateInput: AutonomyGateInput{CoordinatorActor: snap.CoordinatorActor},
+			Settings:  cfg,
+		}
+		_, _ = e.queueA4AutoMerge(ctx, nextCand)
+	}
+	return nil
 }
 
 func (e *Autonomy) commitClaimedA4Merge(
-	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken string, rev int64, plan gitcheck.Integration,
+	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken string,
+	rev int64, cfg AutonomySettings, snap AutonomyGateSnapshot, plan gitcheck.Integration,
 ) error {
 	repo, ok := e.app.RepoForBranch(e.app.Project, plan.Target)
 	if !ok {
@@ -235,7 +262,6 @@ func (e *Autonomy) commitClaimedA4Merge(
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Operator vetoed or another worker took over this claim generation.
-			e.untrackPendingVeto(claimed.ID)
 			return nil
 		}
 		return fmt.Errorf("renew A4 veto claim %d: %w", claimed.ID, err)
@@ -244,9 +270,15 @@ func (e *Autonomy) commitClaimedA4Merge(
 	mergeRes, mErr := e.app.MergeFromMail(ctx, MergeRequest{
 		Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target,
 		SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead,
-		UpdateCheckout: plan.UpdateCheckout, Confirm: true,
+		UpdateCheckout: plan.UpdateCheckout, Confirm: true, CleanupWorktree: true,
 	})
 	if mErr != nil {
+		if _, _, latestPlan, latestFound, lErr := e.loadMergePlan(ctx, claimed.CommitSha); lErr == nil && latestFound {
+			plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(claimed)
+			if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(latestPlan, latestPlan.SHA), latestPlan) {
+				return e.handleDriftedA4Veto(ctx, q, claimed, claimToken, cfg, snap, latestPlan)
+			}
+		}
 		log.Printf("autonomy A4 river auto-merge %d failed: %v", claimed.ID, mErr)
 		return e.markClaimedFailed(ctx, q, claimed, claimToken, mErr.Error())
 	}
@@ -266,7 +298,6 @@ func (e *Autonomy) commitClaimedA4Merge(
 		Reason:       "Автослияние (" + actor + ")",
 		GateSnapshot: claimed.GateSnapshot,
 	})
-	e.untrackPendingVeto(claimed.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -279,21 +310,20 @@ func (e *Autonomy) commitClaimedA4Merge(
 
 func (e *Autonomy) markClaimedVetoed(
 	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken, reason string,
-) error {
+) (bool, error) {
 	updated, err := q.AutonomyMarkVetoedClaimed(ctx, dbgen.AutonomyMarkVetoedClaimedParams{
 		ID:         claimed.ID,
 		ClaimToken: claimToken,
 		Reason:     reason,
 	})
-	e.untrackPendingVeto(claimed.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("mark A4 veto %d vetoed: %w", claimed.ID, err)
+		return false, fmt.Errorf("mark A4 veto %d vetoed: %w", claimed.ID, err)
 	}
 	e.publishEvent(ctx, q, auditTaskRef(updated), updated.ID)
-	return nil
+	return true, nil
 }
 
 func (e *Autonomy) markClaimedFailed(
@@ -304,7 +334,6 @@ func (e *Autonomy) markClaimedFailed(
 		ClaimToken: claimToken,
 		Reason:     reason,
 	})
-	e.untrackPendingVeto(claimed.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -313,6 +342,25 @@ func (e *Autonomy) markClaimedFailed(
 	}
 	e.publishEvent(ctx, q, auditTaskRef(updated), updated.ID)
 	return nil
+}
+
+func ensureInsertOnlyRiverQueue(
+	ctx context.Context, db *pgxpool.Pool, mu *sync.Mutex, cached **pgops.RiverQueue,
+) (*pgops.RiverQueue, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if *cached != nil {
+		return *cached, nil
+	}
+	if _, err := pgops.BootstrapRiver(ctx, db, river.Config{}); err != nil {
+		return nil, err
+	}
+	q, err := pgops.NewRiverQueue(db, river.Config{})
+	if err != nil {
+		return nil, err
+	}
+	*cached = q
+	return q, nil
 }
 
 func auditTaskRef(row AutonomyAuditEntry) string {

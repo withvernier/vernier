@@ -16,6 +16,7 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/riskpath"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -70,17 +71,11 @@ type CoordinatorAutonomyActionRequest struct {
 	ID     int64  `json:"id"`
 	Reason string `json:"reason,omitempty"`
 }
-type pendingAutoMergeVeto struct {
-	Commits    []string
-	PlanSHA    string
-	TargetHead string
-	Candidate  transaction.AutoCandidate
-}
 type Autonomy struct {
-	app          *Services
-	mergeMu      sync.Mutex
-	vetoMu       sync.Mutex
-	activeVetoes map[int64]pendingAutoMergeVeto
+	app        *Services
+	mergeMu    sync.Mutex
+	riverMu    sync.Mutex
+	riverQueue *pgops.RiverQueue
 }
 
 func ValidAutonomyMode(mode string) bool {
@@ -101,47 +96,13 @@ func (a *Services) AutonomyEngine() *Autonomy {
 	if engine := a.autonomy.Load(); engine != nil {
 		return engine
 	}
-	eng := &Autonomy{app: a, activeVetoes: make(map[int64]pendingAutoMergeVeto)}
-	if a.autonomy.CompareAndSwap(nil, eng) && a.DB != nil && a.WarmupCtx != nil && a.RunBackground != nil {
-		a.RunBackground(func(ctx context.Context) {
-			_, _ = eng.ReconcilePendingAutoMergeVetoes(ctx)
-		})
-	}
+	eng := &Autonomy{app: a}
+	a.autonomy.CompareAndSwap(nil, eng)
 	return a.autonomy.Load()
 }
 
-func (e *Autonomy) trackPendingVeto(id int64, v pendingAutoMergeVeto) {
-	if id <= 0 {
-		return
-	}
-	e.vetoMu.Lock()
-	if e.activeVetoes == nil {
-		e.activeVetoes = make(map[int64]pendingAutoMergeVeto)
-	}
-	e.activeVetoes[id] = v
-	e.vetoMu.Unlock()
-}
-
-func (e *Autonomy) untrackPendingVeto(id int64) {
-	e.vetoMu.Lock()
-	delete(e.activeVetoes, id)
-	e.vetoMu.Unlock()
-}
-
-func (e *Autonomy) getPendingVeto(id int64) (pendingAutoMergeVeto, bool) {
-	e.vetoMu.Lock()
-	v, ok := e.activeVetoes[id]
-	e.vetoMu.Unlock()
-	return v, ok
-}
-
-func (e *Autonomy) hasActiveVeto(id int64) bool {
-	_, ok := e.getPendingVeto(id)
-	return ok
-}
-
-// ReconcilePendingAutoMergeVetoes transitions orphaned veto_pending rows (without an active in-memory timer)
-// to operator review so restarts never leave A4 auto-merges stuck in veto_pending.
+// ReconcilePendingAutoMergeVetoes transitions pending A4 veto rows to operator
+// review during explicit fail-closed rollback after stopping River workers.
 func (e *Autonomy) ReconcilePendingAutoMergeVetoes(ctx context.Context) (int, error) {
 	if e == nil || e.app == nil || e.app.DB == nil {
 		return 0, nil
@@ -155,9 +116,6 @@ func (e *Autonomy) ReconcilePendingAutoMergeVetoes(ctx context.Context) (int, er
 	}
 	reconciled := 0
 	for _, row := range pending {
-		if e.hasActiveVeto(row.ID) {
-			continue
-		}
 		updated, mErr := q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{
 			ID:     row.ID,
 			Reason: "Перезапуск Desk прервал окно вето: требуется подтверждение оператора",
@@ -186,7 +144,6 @@ func mapAutonomyErr(err error) error {
 }
 
 func (e *Autonomy) status(ctx context.Context) (CoordinatorAutonomyStatusResponse, error) {
-	_, _ = e.ReconcilePendingAutoMergeVetoes(ctx)
 	q := dbgen.New(e.app.DB)
 	eErr := q.CoordinatorEnsureSettings(ctx)
 	s, sErr := q.AutonomyGetSettings(ctx)
@@ -279,31 +236,15 @@ func (e *Autonomy) SchedulePostCommitA4(cand transaction.AutoCandidate) {
 				if decided, err := q.AutonomyHasDecision(ctx, cand.RequestID); err == nil && decided {
 					break
 				}
-				if !sleepCtx(ctx, 15*time.Millisecond) {
+				select {
+				case <-ctx.Done():
 					return
+				case <-time.After(15 * time.Millisecond):
 				}
 			}
 		}
-		if entry, queued := e.queueA4AutoMerge(ctx, cand); queued {
-			defer e.untrackPendingVeto(entry.ID)
-			if entry.VetoUntil == nil || sleepCtx(ctx, time.Until(*entry.VetoUntil)) {
-				_, _ = e.executePendingAutoMerge(ctx, entry.ID)
-			}
-		}
+		_, _ = e.queueA4AutoMerge(ctx, cand)
 	})
-}
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
 }
 
 func (e *Autonomy) queueA4AutoMerge(ctx context.Context, cand transaction.AutoCandidate) (AutonomyAuditEntry, bool) {
@@ -349,144 +290,53 @@ func (e *Autonomy) queueA4AutoMerge(ctx context.Context, cand transaction.AutoCa
 		transaction.RecordAutonomyDecisionLog(ctx, q, cand.TaskID, cand.TaskKey, cand.PartKey, cand.PlanVersion, cand.RequestID, "A4", cand.CommitSHA, plan.Source, plan.Target, cfg.AutonomyMode, a4In.Risk, dec)
 		return AutonomyAuditEntry{}, false
 	}
-	plannedCommits := collectPlanCommitSHAs(plan, cand.CommitSHA)
-	dec.GateSnapshot.PlannedCommits = plannedCommits
+	riverQueue, qErr := ensureInsertOnlyRiverQueue(ctx, e.app.DB, &e.riverMu, &e.riverQueue)
+	if qErr != nil {
+		log.Printf("autonomy A4 river queue init failed: %v", qErr)
+		return AutonomyAuditEntry{}, false
+	}
+	ensureHostRiverWorkers(e.app)
+	dec.GateSnapshot.PlannedCommits = collectPlanCommitSHAs(plan, cand.CommitSHA)
 	dec.GateSnapshot.PlannedHeadSHA = strings.TrimSpace(plan.SHA)
 	dec.GateSnapshot.PlannedTargetHead = strings.TrimSpace(plan.TargetHead)
 	snapJSON, _ := json.Marshal(dec.GateSnapshot)
-	vetoUntil := time.Now().Add(time.Duration(cfg.MergeVetoSeconds) * time.Second)
-	e.mergeMu.Lock()
-	row, err := q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
-		TaskID: cand.TaskID, TaskKey: cand.TaskKey, PartKey: cand.PartKey, PlanVersion: int32(cand.PlanVersion), RequestID: cand.RequestID,
-		Stage: "A4", Action: "veto_queued", ActorID: actorID, AutonomyMode: cfg.AutonomyMode, RiskTier: string(a4In.Risk),
-		CommitSha: cand.CommitSHA, SourceBranch: plan.Source, TargetBranch: plan.Target, PreMergeSha: plan.TargetHead,
-		Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %d с перед A4 автослиянием", cfg.MergeVetoSeconds),
-		GateSnapshot: snapJSON, CardID: cand.CardID,
-	})
-	if err == nil {
-		e.trackPendingVeto(row.ID, pendingAutoMergeVeto{
-			Commits:    plannedCommits,
-			PlanSHA:    strings.TrimSpace(plan.SHA),
-			TargetHead: strings.TrimSpace(plan.TargetHead),
-			Candidate:  cand,
-		})
+	vetoUntil := time.Now().UTC().Add(time.Duration(cfg.MergeVetoSeconds) * time.Second)
+	var scheduledAt *time.Time
+	if cfg.MergeVetoSeconds > 0 {
+		scheduledAt = &vetoUntil
 	}
-	e.mergeMu.Unlock()
+	var row AutonomyAuditEntry
+	err = pgx.BeginFunc(ctx, e.app.DB, func(tx pgx.Tx) error {
+		qTx := dbgen.New(tx)
+		project, pErr := qTx.GetProjectIdentity(ctx, e.app.Project)
+		if pErr != nil {
+			return pErr
+		}
+		inserted, iErr := qTx.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
+			TaskID: cand.TaskID, TaskKey: cand.TaskKey, PartKey: cand.PartKey, PlanVersion: int32(cand.PlanVersion), RequestID: cand.RequestID,
+			Stage: "A4", Action: "veto_queued", ActorID: actorID, AutonomyMode: cfg.AutonomyMode, RiskTier: string(a4In.Risk),
+			CommitSha: cand.CommitSHA, SourceBranch: plan.Source, TargetBranch: plan.Target, PreMergeSha: plan.TargetHead,
+			Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %d с перед A4 автослиянием", cfg.MergeVetoSeconds),
+			GateSnapshot: snapJSON, CardID: cand.CardID,
+		})
+		if iErr != nil {
+			return iErr
+		}
+		if _, jErr := EnqueueA4VetoJobTx(ctx, tx, riverQueue, A4VetoJobArgs{
+			ProjectID: project.ProjectID,
+			AuditID:   inserted.ID,
+		}, scheduledAt); jErr != nil {
+			return jErr
+		}
+		row = inserted
+		return nil
+	})
 	if err != nil {
+		log.Printf("autonomy A4 veto enqueue tx failed: %v", err)
 		return AutonomyAuditEntry{}, false
 	}
 	e.publishEvent(ctx, q, cand.TaskID, row.ID)
 	return row, true
-}
-
-func (e *Autonomy) executePendingAutoMerge(ctx context.Context, id int64) (AutonomyAuditEntry, error) {
-	var rescheduleCand *transaction.AutoCandidate
-	updated, err := e.executePendingAutoMergeLocked(ctx, id, &rescheduleCand)
-	if rescheduleCand != nil {
-		if nextEntry, queued := e.queueA4AutoMerge(ctx, *rescheduleCand); queued {
-			e.scheduleQueuedA4Execution(nextEntry)
-		}
-	}
-	return updated, err
-}
-
-func (e *Autonomy) executePendingAutoMergeLocked(ctx context.Context, id int64, rescheduleOut **transaction.AutoCandidate) (AutonomyAuditEntry, error) {
-	e.mergeMu.Lock()
-	defer e.mergeMu.Unlock()
-	q := dbgen.New(e.app.DB)
-	row, err := q.AutonomyGetAuditByID(ctx, id)
-	if err != nil || row.Status != "veto_pending" {
-		e.untrackPendingVeto(id)
-		return row, err
-	}
-	cfg, _, ok := transaction.LoadAutonomySettingsWithChief(ctx, q)
-	stage, _, targetMode, _, leaseExpired, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
-	if !ok || !axesOK || stage != coord.AutoStageMerge {
-		e.untrackPendingVeto(id)
-		reason := "Уровень контроля снижен во время окна вето"
-		if leaseExpired {
-			reason = "Срок аренды автономности истёк во время окна вето"
-		}
-		return q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: reason})
-	}
-	_, rev, plan, found, err := e.loadMergePlan(ctx, row.CommitSha)
-	if err != nil {
-		e.untrackPendingVeto(id)
-		return AutonomyAuditEntry{}, err
-	}
-	if !found || !plan.CanMerge || plan.Dirty || len(plan.DirtyPaths) > 0 || len(plan.Warnings) > 0 || plan.MergeBlocked != "" {
-		e.untrackPendingVeto(id)
-		failed, _ := q.AutonomyMarkFailed(ctx, dbgen.AutonomyMarkFailedParams{ID: id, Reason: "Условия слияния изменились во время окна вето"})
-		return failed, nil
-	}
-	if blocker := coord.CheckA4MergeTarget(targetMode, plan.Target, e.resolveBaseBranch(ctx, q)); blocker != "" {
-		e.untrackPendingVeto(id)
-		vetoed, vErr := q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: blocker})
-		if vErr == nil {
-			e.publishEvent(ctx, q, "", id)
-		}
-		return vetoed, vErr
-	}
-	tracked, hasTracked := e.getPendingVeto(id)
-	plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(tracked, hasTracked, row)
-	if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(plan, plan.SHA), plan) {
-		e.untrackPendingVeto(id)
-		vetoed, vErr := q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{
-			ID: id, Reason: "Состав коммитов изменился во время окна вето: текущее автослияние отменено",
-		})
-		if vErr == nil {
-			e.publishEvent(ctx, q, "", id)
-			if cfg.MergeVetoSeconds > 0 && hasTracked && strings.TrimSpace(plan.SHA) != "" {
-				nextCand := transaction.AutoCandidate{
-					CardID:    tracked.Candidate.CardID,
-					CommitSHA: strings.TrimSpace(plan.SHA),
-					ActorID:   tracked.Candidate.ActorID,
-					GateInput: AutonomyGateInput{CoordinatorActor: tracked.Candidate.GateInput.CoordinatorActor},
-					Settings:  cfg,
-				}
-				*rescheduleOut = &nextCand
-			}
-		}
-		return vetoed, vErr
-	}
-	var snap AutonomyGateSnapshot
-	if len(row.GateSnapshot) > 0 && json.Unmarshal(row.GateSnapshot, &snap) == nil {
-		if dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, snap.AutonomyGateInput, snap.Paths); !dec.Allowed {
-			e.untrackPendingVeto(id)
-			vetoed, vErr := q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: dec.Reason})
-			if vErr == nil {
-				e.publishEvent(ctx, q, "", id)
-			}
-			return vetoed, vErr
-		}
-	}
-	repo, ok := e.app.RepoForBranch(e.app.Project, plan.Target)
-	if !ok {
-		e.untrackPendingVeto(id)
-		return AutonomyAuditEntry{}, deskkit.Problem("Репозиторий не подключён")
-	}
-	preMergeSHA, _ := repo.Head(ctx, repo.Branch)
-	mergeRes, err := e.app.MergeFromMail(ctx, MergeRequest{Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target, SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead, UpdateCheckout: plan.UpdateCheckout, Confirm: true, CleanupWorktree: true})
-	if err != nil {
-		e.untrackPendingVeto(id)
-		log.Printf("autonomy A4 auto-merge %d failed: %v", id, err)
-		failed, _ := q.AutonomyMarkFailed(ctx, dbgen.AutonomyMarkFailedParams{ID: id, Reason: err.Error()})
-		return failed, err
-	}
-	mergedSHA := strings.TrimSpace(mergeRes.MergedSHA)
-	if mergedSHA == "" {
-		mergedSHA, _ = repo.Head(ctx, repo.Branch)
-	}
-	actor := row.ActorID
-	if strings.TrimSpace(actor) == "" {
-		actor = AutonomyActorSystem
-	}
-	e.untrackPendingVeto(id)
-	updated, err := q.AutonomyMarkMerged(ctx, dbgen.AutonomyMarkMergedParams{ID: id, PreMergeSha: preMergeSHA, MergedSha: mergedSHA, Reason: "Автослияние (" + actor + ")", GateSnapshot: row.GateSnapshot})
-	if err == nil {
-		e.publishEvent(ctx, q, "", id)
-	}
-	return updated, err
 }
 func (e *Autonomy) transitionA4(ctx context.Context, id int64, reason string, undo bool) (AutonomyAuditEntry, error) {
 	if id <= 0 {
@@ -510,9 +360,6 @@ func (e *Autonomy) transitionA4(ctx context.Context, id int64, reason string, un
 		}
 		if updated, err = q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: reason}); errors.Is(err, pgx.ErrNoRows) {
 			return AutonomyAuditEntry{}, errAutonomyConflict
-		}
-		if err == nil {
-			e.untrackPendingVeto(id)
 		}
 	} else {
 		if (cur.Stage != "A4" && cur.Stage != "L4") || cur.Status != "merged" {

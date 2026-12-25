@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
@@ -23,6 +24,7 @@ import (
 	"vernier/internal/desk/events"
 	"vernier/internal/desk/onboarding"
 	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/reviewpolicy"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
@@ -68,6 +70,9 @@ type App struct {
 
 	coordOnce        sync.Once
 	coordService     *coordination.Services
+	riverMu          sync.Mutex
+	riverQueue       *pgops.RiverQueue
+	riverDisabled    bool
 	port             string
 	workspace        workspace.Service
 	researchOverride atomic.Pointer[research.Client]
@@ -95,11 +100,86 @@ func (a *App) OperatorToken() string  { return a.base().OperatorToken() }
 func (a *App) ConnectorToken() string { return a.base().ConnectorToken() }
 func (a *App) ListenPort() string     { return a.port }
 
+func (a *App) EnsureRiverWorkers() {
+	if a == nil || a.db == nil || a.project == "" {
+		return
+	}
+	a.riverMu.Lock()
+	if a.riverDisabled || a.riverQueue != nil {
+		a.riverMu.Unlock()
+		return
+	}
+	a.warmupMu.Lock()
+	wCtx := a.warmupCtx
+	a.warmupMu.Unlock()
+	if wCtx == nil || wCtx.Err() != nil {
+		a.riverMu.Unlock()
+		return
+	}
+	services := a.coordination()
+	workers := river.NewWorkers()
+	river.AddWorker(workers, coordination.NewIntakeRiverWorker(services.IntakeEngine()))
+	river.AddWorker(workers, coordination.NewA4VetoRiverWorker(services.AutonomyEngine()))
+	bootCtx, cancel := context.WithTimeout(wCtx, 15*time.Second)
+	var ready bool
+	_ = a.db.QueryRow(bootCtx, "SELECT to_regclass('ctx_next.river_job') IS NOT NULL").Scan(&ready)
+	if !ready {
+		if _, err := pgops.BootstrapRiver(bootCtx, a.db, river.Config{}); err != nil {
+			cancel()
+			a.riverMu.Unlock()
+			return
+		}
+	}
+	cancel()
+	q, err := pgops.NewRiverQueue(a.db, river.Config{
+		Workers: workers,
+		Queues: map[string]river.QueueConfig{
+			coordination.IntakeRiverQueue:       {MaxWorkers: 2},
+			coordination.AutonomyVetoRiverQueue: {MaxWorkers: 2},
+		},
+		TestOnly: true,
+	})
+	if err != nil {
+		a.riverMu.Unlock()
+		return
+	}
+	if err := q.Start(wCtx); err != nil {
+		a.riverMu.Unlock()
+		return
+	}
+	a.riverQueue = q
+	a.riverMu.Unlock()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && wCtx.Err() == nil; time.Sleep(15 * time.Millisecond) {
+		var elected bool
+		if err := a.db.QueryRow(wCtx, "SELECT EXISTS(SELECT 1 FROM ctx_next.river_leader)").Scan(&elected); err == nil && elected {
+			time.Sleep(50 * time.Millisecond)
+			break
+		}
+	}
+}
+
+func (a *App) StopTestRiver() {
+	if a == nil {
+		return
+	}
+	a.riverMu.Lock()
+	a.riverDisabled = true
+	q := a.riverQueue
+	a.riverQueue = nil
+	a.riverMu.Unlock()
+	if q != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = q.Stop(ctx)
+		cancel()
+	}
+}
+
 func (a *App) Close() {
 	if a == nil {
 		return
 	}
 	a.coordination().BeginClose()
+	a.StopTestRiver()
 	a.coordination().StopCoordinatorChief()
 	a.coordination().StopCoordinatorIntake()
 	a.coordination().StopCoordinator()
@@ -140,6 +220,9 @@ func OpenProject(ctx context.Context, root, repoPath, branch string) (*App, erro
 		repos:    map[string]gitcheck.Repository{repo.Key: repo},
 	}
 	a.warmupCtx, a.warmupCancel = context.WithCancel(context.Background())
+	if ownerT != nil {
+		ownerT.Cleanup(a.StopTestRiver)
+	}
 	a.base().SetBranchMirror(repo.Branch, repo.Branch)
 	a.base().Credentials()
 	a.stream.Ensure()
