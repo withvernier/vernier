@@ -21,6 +21,9 @@ const DefaultMergedWorktreeMaxAge = 15 * time.Minute
 
 // StaleWorktreeGCOptions configures server-side background garbage collection
 // of stale coord-*/runner-* worktrees and merged coord/*/runner/* branches.
+// Explicit pool slots (coord-pool-*/runner-pool-* and coord/pool*/runner/pool*)
+// are always protected; detached coord-* slots from WorktreePool use OlderThan
+// rather than MergedOlderThan retention.
 type StaleWorktreeGCOptions struct {
 	TargetBranch        string
 	OlderThan           time.Duration
@@ -93,7 +96,7 @@ func PruneStaleWorktrees(ctx context.Context, repoRoot string, opts StaleWorktre
 		if wt.Main || wt.Bare || wt.Branch == targetBranch {
 			continue
 		}
-		candidate, eligible, needsForce := evaluateGCWorktree(ctx, r, wt, targetHead, cwdCanon, mergedOlderThan, now, protected, opts.ForceDirtyMerged)
+		candidate, eligible, needsForce := evaluateGCWorktree(ctx, r, wt, targetHead, cwdCanon, olderThan, mergedOlderThan, now, protected, opts.ForceDirtyMerged)
 		if !eligible {
 			report.SkippedWorktrees = append(report.SkippedWorktrees, candidate)
 			continue
@@ -136,9 +139,40 @@ func resolveGCTargetBranch(ctx context.Context, repoRoot, explicit string) (stri
 	return branch, nil
 }
 
+var (
+	ephemeralWorktreePrefixes = []string{"coord-", "runner-"}
+	ephemeralBranchPrefixes   = []string{"coord/", "runner/"}
+	poolWorktreePrefixes      = []string{"coord-pool-", "runner-pool-"}
+	poolBranchPrefixes        = []string{"coord/pool-", "coord/pool/", "runner/pool-", "runner/pool/"}
+)
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPoolBranch(branch string) bool {
+	return hasAnyPrefix(branch, poolBranchPrefixes)
+}
+
 func isPoolWorktree(wt WorktreeEntry) bool {
 	base := filepath.Base(filepath.Clean(wt.Path))
-	return strings.HasPrefix(base, "coord-pool-")
+	return hasAnyPrefix(base, poolWorktreePrefixes) || isPoolBranch(wt.Branch)
+}
+
+// isDetachedCoordPoolSlot matches idle WorktreePool slots: WorktreePool.Release
+// keeps the original coord-<slug> directory and detaches HEAD after deleting
+// its ephemeral coord/* branch.
+func isDetachedCoordPoolSlot(wt WorktreeEntry) bool {
+	if isPoolWorktree(wt) || !wt.Detached || wt.Branch != "" {
+		return false
+	}
+	base := filepath.Base(filepath.Clean(wt.Path))
+	return strings.HasPrefix(base, "coord-")
 }
 
 func isManagedEphemeralWorktree(wt WorktreeEntry) bool {
@@ -146,17 +180,17 @@ func isManagedEphemeralWorktree(wt WorktreeEntry) bool {
 		return false
 	}
 	base := filepath.Base(filepath.Clean(wt.Path))
-	if !strings.HasPrefix(base, "coord-") && !strings.HasPrefix(base, "runner-") {
+	if !hasAnyPrefix(base, ephemeralWorktreePrefixes) {
 		return false
 	}
 	return wt.Branch == "" || wt.Detached || isManagedEphemeralBranch(wt.Branch)
 }
 
 func isManagedEphemeralBranch(branch string) bool {
-	if strings.HasPrefix(branch, "coord/pool-") || strings.HasPrefix(branch, "coord/pool/") {
+	if isPoolBranch(branch) {
 		return false
 	}
-	return strings.HasPrefix(branch, "coord/") || strings.HasPrefix(branch, "runner/")
+	return hasAnyPrefix(branch, ephemeralBranchPrefixes)
 }
 
 func evaluateGCWorktree(
@@ -164,7 +198,7 @@ func evaluateGCWorktree(
 	r gitcmd.Repo,
 	wt WorktreeEntry,
 	targetHead, cwdCanon string,
-	olderThan time.Duration,
+	olderThan, mergedOlderThan time.Duration,
 	now time.Time,
 	protected map[string]bool,
 	forceDirtyMerged bool,
@@ -224,7 +258,12 @@ func evaluateGCWorktree(
 	}
 	wt.LastActivity = ts
 	wt.Age = max(now.Sub(ts), 0).Truncate(time.Second).String()
-	if now.Sub(ts) < olderThan {
+	if isDetachedCoordPoolSlot(wt) {
+		if now.Sub(ts) < olderThan {
+			wt.Reason = "pool_slot"
+			return wt, false, false
+		}
+	} else if now.Sub(ts) < mergedOlderThan {
 		wt.Reason = "too_recent"
 		return wt, false, false
 	}
