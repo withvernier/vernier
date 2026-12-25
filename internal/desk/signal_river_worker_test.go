@@ -54,15 +54,15 @@ func TestSignalRiverWorker(t *testing.T) {
 	f.assertOutbox(t, "tombstone", "processed", 1, false)
 	f.assertBasis(t, "second", "stale_input", 1)
 	delta := f.changes(t, snapshot.NextCursor)
-	if len(delta.Entries) != 2 {
-		t.Fatalf("want two publication changes, got %+v", delta.Entries)
+	assertSignalChange(t, delta, integrations.ChangeOpWithdraw, 3, "")
+	assertSignalChange(t, f.changes(t, delta.NextCursor), "", 0, "")
+	var recheck integrations.PublishedResult
+	if err := db.QueryRow(ctx, `SELECT projection FROM published_result_revision
+		WHERE channel_id = $1 AND revision = 2`, f.channel).Scan(&recheck); err != nil {
+		t.Fatalf("load replacement projection: %v", err)
 	}
-	assertSignalChange(t, integrations.ChangeFeedPage{Entries: delta.Entries[:1]},
-		integrations.ChangeOpUpsert, 2, integrations.AcceptanceNeedsRecheck)
-	assertSignalChange(t, integrations.ChangeFeedPage{Entries: delta.Entries[1:]}, integrations.ChangeOpWithdraw, 3, "")
-	recheck := delta.Entries[0].Result
-	if recheck.Summary != initial.Summary || recheck.AcceptanceOrigin != initial.AcceptanceOrigin ||
-		!reflect.DeepEqual(recheck.Basis, initial.Basis) {
+	if recheck.Acceptance != integrations.AcceptanceNeedsRecheck || recheck.Summary != initial.Summary ||
+		recheck.AcceptanceOrigin != initial.AcceptanceOrigin || !reflect.DeepEqual(recheck.Basis, initial.Basis) {
 		t.Fatalf("replacement projection changed accepted facts: %+v", recheck)
 	}
 

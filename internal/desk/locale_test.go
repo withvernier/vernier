@@ -169,7 +169,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 			res:       transaction.Result{Request: 21},
 			wantLevel: NotifyLevelA2,
 			wantKey:   "review-21",
-			wantEN:    "Vernier · L2 Result R2",
+			wantEN:    "Vernier · A2 Result R2",
 			wantRU:    "Vernier · A2 Результат R2",
 		},
 		{

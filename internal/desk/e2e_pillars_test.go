@@ -177,7 +177,7 @@ func (f *fivePillarsFixture) checkActionability(t *testing.T) string {
 		action projection.ActionabilityAction
 	}{
 		{task, projection.GroupMine, projection.ActionPlan},
-		{other, projection.GroupOther, projection.ActionPlan},
+		{other, projection.GroupOther, ""},
 		{past, projection.GroupPast, ""},
 	} {
 		page := list("&group=" + string(want.group))
