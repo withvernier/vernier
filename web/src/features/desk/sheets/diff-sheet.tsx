@@ -40,6 +40,7 @@ import {
 } from "./diff-flow-order";
 import { DiffFlowOutline } from "./diff-flow-outline";
 import { DiffHunkNotesPanel } from "./diff-hunk-notes-panel";
+import { DiffReviewSubthreadPanel } from "./diff-review-subthread-panel";
 import {
   DiffMutationBanner,
   getDiffMutationLabels,
@@ -397,6 +398,10 @@ function DiffSheetReviewBanners({
         </>
       )}
       <DiffHunkNotesPanel
+        entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
+        activeFilePath={activeFocus?.filePath} onSelectLocation={onSelectFile} locale={locale}
+      />
+      <DiffReviewSubthreadPanel
         entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
         activeFilePath={activeFocus?.filePath} onSelectLocation={onSelectFile} locale={locale}
       />
