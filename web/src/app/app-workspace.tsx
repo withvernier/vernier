@@ -11,6 +11,16 @@ import type { AppWorkspace, AppWorkspaceControls } from "./use-app-workspace";
 import { AuthLoginScreen } from "./auth-login-screen";
 import { DeskCommands } from "./desk-commands";
 import { LiveConnectionFallback } from "./live-connection-fallback";
+import {
+  setStreamLevels,
+  setStreamQuery,
+  setStreamRisks,
+  useStreamFilterStore,
+} from "./stream-filter-store";
+import {
+  toggleDeskNotifications,
+  useDeskNotifyEnabled,
+} from "./use-desk-notifications";
 import { WorkspaceRail } from "./workspace-rail";
 
 const LazyDesignSystemView = React.lazy(() =>
@@ -64,9 +74,8 @@ export function AppWorkspaceHeader({
     checkoutDirty,
     onBranchChanged,
     statusDotClass,
-    effectiveNotifyEnabled,
-    toggleNotifications,
   } = controls;
+  const effectiveNotifyEnabled = useDeskNotifyEnabled();
   return (
     <header
       onMouseDown={(e) => {
@@ -115,7 +124,7 @@ export function AppWorkspaceHeader({
         setThemePreference={setThemePreference}
         toggleTheme={toggleTheme}
         notifyEnabled={effectiveNotifyEnabled}
-        toggleNotifications={toggleNotifications}
+        toggleNotifications={toggleDeskNotifications}
         setNewTaskOpen={setNewTaskOpen}
         setShortcutsOpen={setShortcutsOpen}
       />
@@ -220,10 +229,13 @@ function AppDeskContent({ workspace, controls }: WorkspaceViewProps) {
 function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
   const {
     navigation, desk, activeOverlay, setActiveOverlay, setNewTaskOpen, entities,
-    realityGraph, scope, query, levels, risks,
-    setQuery, setLevels, setRisks, pendingCount, searchInputRef,
+    realityGraph, pendingCount, searchInputRef,
   } = workspace;
   const { displayProject, activeBranch, baseBranch, handleScopeChange } = controls;
+  const scope = useStreamFilterStore((s) => s.scope);
+  const query = useStreamFilterStore((s) => s.query);
+  const levels = useStreamFilterStore((s) => s.levels);
+  const risks = useStreamFilterStore((s) => s.risks);
   const streamRuntime = React.useMemo(
     () => ({
       targetBranch: activeBranch || baseBranch || undefined,
@@ -269,9 +281,9 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         nav={navigator}
         searchInputRef={searchInputRef}
         onScopeChange={handleScopeChange}
-        onQueryChange={setQuery}
-        onLevelsChange={setLevels}
-        onRisksChange={setRisks}
+        onQueryChange={setStreamQuery}
+        onLevelsChange={setStreamLevels}
+        onRisksChange={setStreamRisks}
         onFocusSheet={focusAndUnfold}
         onFocusSheetSilent={focusSheetSilent}
         onExposeChange={(open) =>
@@ -311,13 +323,13 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     setActiveOverlay,
     setNewTaskOpen,
     desk,
-    scope,
     pendingCount,
     entities,
     realityGraph,
     navigation,
   } = workspace;
   const { handleScopeChange } = controls;
+  const isPendingScope = useStreamFilterStore((s) => s.scope === "pending");
   const {
     sheets,
     focusedSheetId,
@@ -363,7 +375,7 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       entities={entities}
       docs={desk.knowledgeDocs}
       isLive={desk.liveReady}
-      isInboxZero={scope === "pending" && pendingCount === 0}
+      isInboxZero={isPendingScope && pendingCount === 0}
       realityGraph={realityGraph}
       onFocusSheet={focusAndUnfold}
       onCloseSheet={closeSheet}
