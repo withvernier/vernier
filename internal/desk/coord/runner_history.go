@@ -1,4 +1,4 @@
-package observability
+package coord
 
 import (
 	"context"
@@ -8,9 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen/metricsdb"
-	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/deskkit"
 )
 
 const (
@@ -20,19 +19,19 @@ const (
 
 // RunnerHistory loads worker observations newest first, from an inclusive
 // project-scoped window capped at 365 days and 5,000 observations.
-func (reports Reports) RunnerHistory(ctx context.Context, project string, since, asOf time.Time, limit int) ([]coord.ReliabilityObservation, error) {
+func RunnerHistory(ctx context.Context, mq *metricsdb.Queries, project string, since, asOf time.Time, limit int) ([]ReliabilityObservation, error) {
 	project = strings.TrimSpace(project)
 	if project == "" || since.IsZero() || asOf.IsZero() || since.After(asOf) || limit <= 0 {
 		return nil, fmt.Errorf("runner history requires a project, ordered time bounds, and a positive limit")
 	}
-	observations := []coord.ReliabilityObservation{}
-	if reports.mq == nil {
+	observations := []ReliabilityObservation{}
+	if mq == nil {
 		return observations, nil
 	}
 	if oldest := asOf.Add(-maxRunnerHistoryAge); since.Before(oldest) {
 		since = oldest
 	}
-	rows, err := reports.mq.MetricsRunnerHistory(ctx, metricsdb.MetricsRunnerHistoryParams{
+	rows, err := mq.MetricsRunnerHistory(ctx, metricsdb.MetricsRunnerHistoryParams{
 		Project: project, Since: since, AsOf: asOf, RowLimit: int32(min(limit, maxRunnerHistoryRows)),
 	})
 	if err != nil {
@@ -44,20 +43,20 @@ func (reports Reports) RunnerHistory(ctx context.Context, project string, since,
 	return observations, nil
 }
 
-func runnerHistoryObservation(row metricsdb.MetricsRunnerHistoryRow) coord.ReliabilityObservation {
+func runnerHistoryObservation(row metricsdb.MetricsRunnerHistoryRow) ReliabilityObservation {
 	id := "telemetry:" + strconv.FormatInt(row.TelemetryID, 10)
 	if row.WorkRunID != 0 {
 		id = "work-run:" + strconv.FormatInt(row.WorkRunID, 10)
 	}
-	paths := reviewpolicy.JSONPathsToStrings(row.ScopePaths)
-	observation := coord.ReliabilityObservation{
+	paths, _ := deskkit.DecodeRunPaths(row.ScopePaths)
+	observation := ReliabilityObservation{
 		ID: id, RecordedAt: row.CreatedAt.UTC(),
 		RunnerProfile: strings.TrimSpace(row.RunnerProfile), SkillSHA: strings.TrimSpace(row.SkillSha),
-		Workload:      coord.ClassifyReliabilityWorkload(paths, row.TaskTitle, historyCounter(row.DiffLines)),
+		Workload:      ClassifyReliabilityWorkload(paths, row.TaskTitle, historyCounter(row.DiffLines)),
 		RecordedTurns: historyCounter(row.RecordedTurns),
 	}
 	if row.FirstDecided && row.DecidedAt != nil {
-		observation.FirstDecision = &coord.ReliabilityDecision{At: row.DecidedAt.UTC(), Approved: row.Verdict == "approve"}
+		observation.FirstDecision = &ReliabilityDecision{At: row.DecidedAt.UTC(), Approved: row.Verdict == "approve"}
 	}
 	if row.TriggerEvent != "" {
 		observation.Retry = new(row.TriggerEvent == "retry" || row.TriggerEvent == "resume" || row.TriggerEvent == "auto_resume")
@@ -69,7 +68,7 @@ func runnerHistoryObservation(row metricsdb.MetricsRunnerHistoryRow) coord.Relia
 	}
 	calls, errors := historyCounter(row.ToolCalls), historyCounter(row.ToolErrors)
 	if calls != nil && errors != nil && *errors <= *calls {
-		observation.Tools = &coord.ReliabilityTools{Calls: int64(*calls), Errors: int64(*errors)}
+		observation.Tools = &ReliabilityTools{Calls: int64(*calls), Errors: int64(*errors)}
 	}
 	// Older rows use zero as the default when no worker duration was saved.
 	if row.DurationMs > 0 {

@@ -407,6 +407,9 @@ func (s *DeskCoordinatorSupervisor) Shutdown(ctx context.Context) {
 	}
 	wg.Wait()
 	s.logs.CloseAll()
+	if s.worktreePool != nil {
+		s.worktreePool.Drain("")
+	}
 }
 
 func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDispatch, res coordinator.RunResult) bool {

@@ -63,6 +63,9 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	if prev.ProfileID != "" && resolvedID != prev.ProfileID {
 		resumeSessionID = ""
 	}
+	if err := CheckParallelCapacity(ctx, q); err != nil {
+		return coordinator.Dispatch{}, err
+	}
 	if err := q.CoordinatorDeletePendingForTaskPart(ctx, dbgen.CoordinatorDeletePendingForTaskPartParams{
 		TaskKey: prev.TaskKey, PartKey: prev.PartKey,
 	}); err != nil {
@@ -135,6 +138,22 @@ func validateResumeDispatchPair(row, prev dbgen.CoordinatorDispatch) error {
 	if row.TaskKey != prev.TaskKey || row.PartKey != prev.PartKey {
 		return fmt.Errorf("задача или часть продолжения %d (%s/%s) не совпадает с запуском %d (%s/%s)",
 			row.ID, row.TaskKey, row.PartKey, prev.ID, prev.TaskKey, prev.PartKey)
+	}
+	return nil
+}
+
+// CheckParallelCapacity ensures at least one coordinator slot is free under max_parallel.
+func CheckParallelCapacity(ctx context.Context, q *dbgen.Queries) error {
+	settings, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	running, err := q.CoordinatorCountRunningDispatches(ctx)
+	if err != nil {
+		return err
+	}
+	if running >= settings.MaxParallel {
+		return deskkit.Problem(fmt.Sprintf("Нет свободных мест для запуска. Лимит max_parallel=%d, занято %d", settings.MaxParallel, running))
 	}
 	return nil
 }

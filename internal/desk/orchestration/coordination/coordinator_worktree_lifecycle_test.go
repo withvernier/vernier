@@ -1,6 +1,7 @@
 package coordination_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -177,5 +178,143 @@ func TestRetryStoppedPartRecyclesWorktreeAcrossRestart(t *testing.T) {
 	}
 	if dirs := countCoordWorktreeDirs(t, repoPath); len(dirs) != 1 {
 		t.Fatalf("expected 1 coord worktree on disk (no leak), got %v", dirs)
+	}
+}
+
+func saveShellProfiles(t *testing.T, f *coordTestFixture, defaultID string, scripts map[string]string) {
+	t.Helper()
+	profiles := make(map[string]coordinator.RunnerProfile, len(scripts))
+	for id, script := range scripts {
+		profiles[id] = coordinator.RunnerProfile{
+			Label: id, Binary: "/bin/sh", Args: []string{"-c", script},
+			Parser: coordinator.ParserText, PromptMode: coordinator.PromptModeStdin,
+		}
+	}
+	if rec := f.doOperator(t, http.MethodPut, "/api/coordinator/runners", coordinator.RunnersConfig{
+		DefaultProfile: defaultID, Profiles: profiles,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/coordinator/runners = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func refreshAndApprovePending(t *testing.T, f *coordTestFixture, title string, paths []string, profileID string) coordination.CoordinatorDispatch {
+	t.Helper()
+	f.createApprovedTask(t, title, paths)
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/refresh", nil); rec.Code != http.StatusOK {
+		t.Fatalf("refresh = %d %s", rec.Code, rec.Body.String())
+	}
+	st := f.getStatus(t)
+	var targetID int64
+	for _, d := range st.Dispatches {
+		if d.Status == coordinator.DispatchPendingConfirm && d.TaskTitle == title {
+			targetID = d.ID
+			break
+		}
+	}
+	if targetID == 0 {
+		t.Fatalf("expected pending dispatch for %q, got %+v", title, st.Dispatches)
+	}
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{
+		IDs: []int64{targetID}, ProfileID: profileID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", rec.Code, rec.Body.String())
+	}
+	var resp coordination.CoordinatorDispatchesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || len(resp.Dispatches) != 1 {
+		t.Fatalf("decode approve = %+v err=%v", resp, err)
+	}
+	return resp.Dispatches[0]
+}
+
+func TestWorktreePoolDrainedOnShutdown(t *testing.T) {
+	f, sup, _ := newSupervisorFixture(t, coordination.WithSupervisorWorktreePoolSize(2), coordination.WithSupervisorBreaker(10, 2*time.Minute))
+	allowTestBinaries(f, "/bin/sh")
+	saveShellProfiles(t, f, "quick-fail", map[string]string{
+		"quick-fail": "mkdir -p pkg && printf '// dirty' > pkg/a.go && exit 1",
+		"sleep-wip":  "mkdir -p pkg && printf 'wip' > pkg/wip.txt && sleep 30",
+	})
+
+	d2Queued := refreshAndApprovePending(t, f, "P1 · active wip", []string{"pkg/b.go"}, "sleep-wip")
+	d2 := waitForDispatchRunningWithWorktree(t, f, d2Queued.ID, 15*time.Second)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(d2.WorktreePath, "pkg/wip.txt")); err == nil {
+			break
+		}
+	}
+
+	d1Queued := refreshAndApprovePending(t, f, "P1 · idle pooled slot", []string{"pkg/a.go"}, "quick-fail")
+	d1 := waitForDispatchTerminal(t, f, d1Queued.ID, 15*time.Second)
+	if d1.Status != coordinator.DispatchFailed || d1.WorktreePath == "" || d1.WorktreePath == d2.WorktreePath {
+		t.Fatalf("expected distinct failed dispatch #1 with worktree, got d1=%+v d2=%+v", d1, d2)
+	}
+	repoPath := f.app.repos[f.app.project].Path
+	if !sup.RecycleDispatchWorktree(t.Context(), f.app.project, d1.WorktreePath, d1.Branch) {
+		t.Fatalf("expected d1 worktree %q retained in pool", d1.WorktreePath)
+	}
+	if got := sup.WorktreePool().Len(repoPath); got != 1 {
+		t.Fatalf("pool len before shutdown = %d, want 1", got)
+	}
+
+	sup.Shutdown(context.Background())
+
+	if got := sup.WorktreePool().Len(repoPath); got != 0 {
+		t.Fatalf("pool len after shutdown = %d, want 0", got)
+	}
+	if _, err := os.Stat(d1.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected drained pooled worktree %q removed on Shutdown, err=%v", d1.WorktreePath, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(d2.WorktreePath, "pkg/wip.txt")); err != nil || string(raw) != "wip" {
+		t.Fatalf("expected interrupted dispatch worktree preserved on Shutdown, raw=%q err=%v", string(raw), err)
+	}
+}
+
+func TestRetryDispatchRespectsMaxParallel(t *testing.T) {
+	f, _, _ := newSupervisorFixture(t, coordination.WithSupervisorWorktreePoolSize(1), coordination.WithSupervisorBreaker(10, 2*time.Minute))
+	allowTestBinaries(f, "/bin/sh")
+	saveShellProfiles(t, f, "quick-fail", map[string]string{
+		"quick-fail": "mkdir -p pkg && printf '// wip' > pkg/a.go && exit 1",
+		"sleep-sh":   "sleep 30",
+	})
+
+	maxParallel := 1
+	if _, err := f.app.coordination().CoordinatorEngine().UpdateMode(t.Context(), coordination.CoordinatorModeRequest{
+		Mode: coordinator.ModeSuggest, MaxParallel: &maxParallel,
+	}); err != nil {
+		t.Fatalf("UpdateMode max_parallel=1: %v", err)
+	}
+
+	d1Queued := refreshAndApprovePending(t, f, "P1 · retry target", []string{"pkg/a.go"}, "quick-fail")
+	d1 := waitForDispatchTerminal(t, f, d1Queued.ID, 15*time.Second)
+	if d1.Status != coordinator.DispatchFailed {
+		t.Fatalf("expected failed dispatch #1, got %+v", d1)
+	}
+
+	d2Queued := refreshAndApprovePending(t, f, "P1 · slot occupier", []string{"pkg/b.go"}, "sleep-sh")
+	d2 := waitForDispatchRunningWithWorktree(t, f, d2Queued.ID, 15*time.Second)
+	defer func() {
+		_ = f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/stop", d2.ID), nil)
+	}()
+
+	beforeCount := len(f.getStatus(t).Dispatches)
+	retryRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/retry", d1.ID), map[string]string{"profile_id": "quick-fail"})
+	if retryRec.Code != http.StatusBadRequest || !strings.Contains(retryRec.Body.String(), "max_parallel=1") {
+		t.Fatalf("expected HTTP 400 with max_parallel=1 on retry, got %d %s", retryRec.Code, retryRec.Body.String())
+	}
+	resumeRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/resume", d1.ID), coordination.CoordinatorResumeRequest{})
+	if resumeRec.Code != http.StatusBadRequest || !strings.Contains(resumeRec.Body.String(), "max_parallel=1") {
+		t.Fatalf("expected HTTP 400 with max_parallel=1 on resume, got %d %s", resumeRec.Code, resumeRec.Body.String())
+	}
+	if afterCount := len(f.getStatus(t).Dispatches); afterCount != beforeCount {
+		t.Fatalf("rejected retry/resume created dispatch rows: before=%d after=%d", beforeCount, afterCount)
+	}
+
+	if rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/stop", d2.ID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("stop slot occupier = %d %s", rec.Code, rec.Body.String())
+	}
+	retried := retryDispatchHTTP(t, f, d1.ID, "quick-fail")
+	done := waitForDispatchTerminal(t, f, retried.ID, 15*time.Second)
+	if done.Status != coordinator.DispatchFailed {
+		t.Fatalf("expected retried dispatch to run after slot freed, got %+v", done)
 	}
 }
