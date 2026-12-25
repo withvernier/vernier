@@ -8,6 +8,7 @@ import type { Integration, StateSnapshot } from "@/api/generated/model";
 import { mapSnapshotToLiveItems } from "./snapshot";
 import type { DataMode, DeskInboxItem, RawTask } from "./types";
 import { useDeskMutations } from "./use-desk-mutations";
+import { overrideGlobals } from "../../../test/with-window";
 
 const mergeFailure = "Merge conflict in app.ts";
 
@@ -63,17 +64,13 @@ it("keeps pending merge errors and removes errors for missing, completed, or clo
   const initialSnapshot = makeSnapshot(10, tasks, merges);
   const { items } = mapSnapshotToLiveItems(initialSnapshot);
   const dom = new JSDOM("<!doctype html><div id='root'></div>");
-  const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
-  const saved = {
-    window: globals.window, document: globals.document, navigator: globals.navigator,
-    fetch: globals.fetch, IS_REACT_ACT_ENVIRONMENT: globals.IS_REACT_ACT_ENVIRONMENT,
-  };
   const queryClient = new QueryClient();
   let latest!: DeskMutationsResult;
   const onUpdate = (value: DeskMutationsResult) => { latest = value; };
 
-  Object.assign(globals, {
+  const restore = overrideGlobals({
     window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    Element: dom.window.Element, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch: async (url: string) => {
       expect(url).toBe("/api/git/merge");
@@ -117,7 +114,7 @@ it("keeps pending merge errors and removes errors for missing, completed, or clo
   } finally {
     await act(async () => { root.unmount(); });
     queryClient.clear();
-    Object.assign(globals, saved);
+    restore();
     dom.window.close();
   }
 });
@@ -137,11 +134,6 @@ it("guards answerQuestion against demo fallback in live mode, blocks double-clic
   };
   const [questionItem] = mapSnapshotToLiveItems(questionSnapshot).items;
   const dom = new JSDOM("<!doctype html><div id='root'></div>");
-  const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
-  const saved = {
-    window: globals.window, document: globals.document, navigator: globals.navigator,
-    fetch: globals.fetch, IS_REACT_ACT_ENVIRONMENT: globals.IS_REACT_ACT_ENVIRONMENT,
-  };
   const queryClient = new QueryClient();
   let latest!: DeskMutationsResult;
   let invalidated = 0;
@@ -176,8 +168,9 @@ it("guards answerQuestion against demo fallback in live mode, blocks double-clic
     },
   }).subscribe(() => {});
 
-  Object.assign(globals, {
+  const restore = overrideGlobals({
     window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    Element: dom.window.Element, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch: (url: string) => {
       expect(url).toBe("/api/action");
@@ -240,7 +233,7 @@ it("guards answerQuestion against demo fallback in live mode, blocks double-clic
     stopActionability();
     await act(async () => { root.unmount(); });
     queryClient.clear();
-    Object.assign(globals, saved);
+    restore();
     dom.window.close();
   }
 });

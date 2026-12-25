@@ -85,8 +85,15 @@ afterEach(() => {
   setLocale(INITIAL_TEST_LOCALE, { persist: false, notifyBridge: false });
 });
 
+async function resetLazyLocaleForTest(locale: Exclude<Locale, "en">): Promise<void> {
+  // Drain any background load triggered by an earlier test file in the shared Bun process.
+  await ensureLocaleLoaded(locale);
+  delete (LOCALE_CATALOGS as Partial<Record<Locale, unknown>>)[locale];
+}
+
 describe("dynamic lazy locale loading", () => {
   it("preloads only en synchronously and lazy-loads other locales with in-flight deduplication", async () => {
+    await resetLazyLocaleForTest("ko");
     expect(isLocaleLoaded("en")).toBe(true);
     expect(LOCALE_CATALOGS.en).toBe(DIRECT_CATALOGS.en);
     expect(getLoadedLocaleCatalog("en")).toBe(DIRECT_CATALOGS.en);
@@ -120,6 +127,7 @@ describe("dynamic lazy locale loading", () => {
   });
 
   it("triggers background loading and notifies subscribers when setLocale selects an unloaded locale", async () => {
+    await resetLazyLocaleForTest("fr");
     expect(isLocaleLoaded("fr")).toBe(false);
 
     let notifications = 0;

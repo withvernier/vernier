@@ -134,6 +134,7 @@ describe("coordinatorUIStore (zustand)", () => {
   });
 
   it("manages chiefUnreadCount via store and backwards-compatible chief helpers", () => {
+    markChiefRead();
     expect(getChiefUnreadCount()).toBe(0);
 
     let unreadCalls = 0;

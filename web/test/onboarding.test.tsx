@@ -26,6 +26,7 @@ import {
   useOnboardingUIStore,
 } from "@/features/onboarding/onboarding-store";
 import { BUNDLED_LOCALES, getLocale, setLocale } from "@/lib/i18n";
+import { withWindow } from "./with-window";
 
 const INITIAL_LOCALE = getLocale();
 
@@ -477,21 +478,24 @@ describe("OnboardingView repository dry-run gate, quick start, and craft grammar
 describe("macOS CLI install bridge helpers and native onboarding command", () => {
   it("parses bridge status payloads and dispatches install/status actions cleanly", () => {
     const posted: unknown[] = [];
-    (globalThis as Record<string, unknown>).window = {
-      webkit: {
-        messageHandlers: {
-          vernierInstallCLI: {
-            postMessage: (msg: unknown) => posted.push(msg),
+    withWindow(
+      {
+        webkit: {
+          messageHandlers: {
+            vernierInstallCLI: {
+              postMessage: (msg: unknown) => posted.push(msg),
+            },
           },
         },
       },
-    };
-
-    expect(hasMacosCLIInstallBridge()).toBe(true);
-    expect(requestMacosCLIStatus()).toBe(true);
-    expect(requestMacosCLIInstall()).toBe(true);
-    expect(posted).toEqual(["status", "install"]);
-    expect(useOnboardingUIStore.getState().cliInstalling).toBe(true);
+      () => {
+        expect(hasMacosCLIInstallBridge()).toBe(true);
+        expect(requestMacosCLIStatus()).toBe(true);
+        expect(requestMacosCLIInstall()).toBe(true);
+        expect(posted).toEqual(["status", "install"]);
+        expect(useOnboardingUIStore.getState().cliInstalling).toBe(true);
+      },
+    );
 
     const parsed = parseMacosCLIInstallBridgeStatus({
       detail: {

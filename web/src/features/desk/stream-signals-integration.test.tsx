@@ -58,7 +58,10 @@ async function withStream(
     window: dom.window,
     document: dom.window.document,
     navigator: dom.window.navigator,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
     HTMLElement: dom.window.HTMLElement,
+    SVGElement: dom.window.SVGElement,
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch: async (input: string) => {
       const { pathname } = new URL(input, projectUrl);

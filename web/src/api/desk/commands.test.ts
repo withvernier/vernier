@@ -17,6 +17,7 @@ import { runDecideItems, useDeskMutations } from "./use-desk-mutations";
 import type { DeskInboxItem } from "./types";
 import { buildReturnDiffComments } from "@/features/desk/sliding/use-desk-controls";
 import type { StreamEntity } from "@/lib/stream-items";
+import { overrideGlobals } from "../../../test/with-window";
 
 const baseItem: DeskInboxItem = {
   id: "live-req-601",
@@ -497,15 +498,12 @@ function BackgroundMergeHarness({
 describe("useDeskMutations per-task background merge tracking", () => {
   it("tracks per-task merging state without blocking other tasks and prevents duplicate merges", async () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
-    const saved = {
-      window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
-      fetch: globalThis.fetch, IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
-    };
     let releaseCommandA!: () => void;
     const commandAReady = new Promise<void>((resolve) => { releaseCommandA = resolve; });
     const { counters, mockFetch } = createBackgroundMergeFetchMock(commandAReady);
-    Object.assign(globalThis, {
+    const restore = overrideGlobals({
       window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+      Element: dom.window.Element, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement,
       fetch: mockFetch, IS_REACT_ACT_ENVIRONMENT: true,
     });
 
@@ -562,7 +560,8 @@ describe("useDeskMutations per-task background merge tracking", () => {
     } finally {
       await React.act(async () => { root.unmount(); });
       queryClient.clear();
-      Object.assign(globalThis, saved);
+      restore();
+      dom.window.close();
     }
   });
 
