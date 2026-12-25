@@ -116,43 +116,33 @@ func (s State) Snapshot(ctx context.Context) (StateSnapshot, error) {
 func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (StateSnapshot, error) {
 	normOpts := normalizeStateOptions(opts)
 	canSeePrivate := deskkit.PrincipalFromContext(ctx).CanReviewOrMerge()
+	policy := s.Source.RiskPolicy()
+	taskPrefix := policy.EffectiveTaskPrefix()
 
-	loaded, err := s.loadCoalescedDBState(ctx, normOpts, canSeePrivate)
-	if err != nil {
-		return StateSnapshot{}, err
-	}
-	raw := loaded.raw
-	raw, err = s.Enricher.AnnotatePriorities(raw)
+	loaded, err := s.loadCoalescedDBState(ctx, normOpts, canSeePrivate, policy, taskPrefix)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
 	snapshot := s.Source.Metadata(ctx)
-	raw, err = s.Enricher.AnnotateMergeWarnings(raw, snapshot.Repos)
-	if err != nil {
-		return StateSnapshot{}, err
-	}
-	policy := s.Source.RiskPolicy()
-	snapshot.TaskPrefix = policy.EffectiveTaskPrefix()
-	raw, err = applyTaskPrefixToStateData(raw, snapshot.TaskPrefix)
+	snapshot.TaskPrefix = taskPrefix
+	raw, err := s.Enricher.AnnotateMergeWarnings(loaded.raw, snapshot.Repos)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
 	snapshot.Merges = s.Source.Integrations(ctx, raw)
 	snapshot.Unblocks = loaded.unblocks
-	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, policy)
-	if loaded.fromSummarySQL {
-		snapshot.Data = raw
-	} else {
-		projected, err := projectStateData(raw, normOpts)
-		if err != nil {
-			return StateSnapshot{}, err
-		}
-		snapshot.Data = projected
-	}
+	snapshot.Risks = loaded.risks
+	snapshot.Data = raw
 	return snapshot, nil
 }
 
-func (s State) readAndFilterState(ctx context.Context, opts StateOptions, canSeePrivate bool) (cachedStatePayload, error) {
+func (s State) readAndFilterState(
+	ctx context.Context,
+	opts StateOptions,
+	canSeePrivate bool,
+	policy reviewpolicy.RiskPolicy,
+	taskPrefix string,
+) (cachedStatePayload, error) {
 	var (
 		raw            json.RawMessage
 		fromSummarySQL bool
@@ -177,17 +167,41 @@ func (s State) readAndFilterState(ctx context.Context, opts StateOptions, canSee
 			return cachedStatePayload{}, err
 		}
 	}
-	if opts.OmitLetterBodies {
-		raw, err = omitLetterBodiesFromStateData(raw)
-		if err != nil {
-			return cachedStatePayload{}, err
-		}
+	unblocks := ComputeUnblocks(raw)
+	risks := reviewpolicy.ComputeRisksWithPolicy(raw, policy)
+	raw, err = projectLoadedStateData(raw, opts, fromSummarySQL)
+	if err != nil {
+		return cachedStatePayload{}, err
+	}
+	raw, err = s.Enricher.AnnotatePriorities(raw)
+	if err != nil {
+		return cachedStatePayload{}, err
+	}
+	raw, err = applyTaskPrefixToStateData(raw, taskPrefix)
+	if err != nil {
+		return cachedStatePayload{}, err
 	}
 	return cachedStatePayload{
-		raw:            raw,
-		fromSummarySQL: fromSummarySQL,
-		unblocks:       ComputeUnblocks(raw),
+		raw:      raw,
+		unblocks: unblocks,
+		risks:    risks,
 	}, nil
+}
+
+func projectLoadedStateData(raw json.RawMessage, opts StateOptions, fromSummarySQL bool) (json.RawMessage, error) {
+	if fromSummarySQL {
+		if opts.OmitLetterBodies {
+			return omitLetterBodiesFromStateData(raw)
+		}
+		return raw, nil
+	}
+	if opts.Mode != StateModeSummary && opts.ClosedLimit < 0 && opts.IncludeSources {
+		if opts.OmitLetterBodies {
+			return omitLetterBodiesFromStateData(raw)
+		}
+		return raw, nil
+	}
+	return projectStateData(raw, opts)
 }
 
 func hasNonNullJSON(raw json.RawMessage) bool {
@@ -195,11 +209,24 @@ func hasNonNullJSON(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
+var (
+	jsonKeySupersededByNum = []byte(`"superseded_by_number"`)
+	jsonKeyTaskNum         = []byte(`"task_number"`)
+	jsonKeySupersededBy    = []byte(`"superseded_by"`)
+	jsonKeyTask            = []byte(`"task"`)
+)
+
 func applyTaskPrefixToStateData(raw json.RawMessage, prefix string) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
-	normPrefix := riskpath.NormalizeTaskPrefix(prefix)
+	normPrefix := riskpath.DefaultTaskPrefix
+	if prefix != "" && prefix != riskpath.DefaultTaskPrefix {
+		normPrefix = riskpath.NormalizeTaskPrefix(prefix)
+	}
+	if normPrefix == riskpath.DefaultTaskPrefix && !mayNeedDefaultPrefixRewrite(raw) {
+		return raw, nil
+	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return raw, nil
@@ -208,15 +235,28 @@ func applyTaskPrefixToStateData(raw json.RawMessage, prefix string) (json.RawMes
 	if !ok || !hasNonNullJSON(rawTasks) {
 		return raw, nil
 	}
-	var tasks []map[string]json.RawMessage
+	var tasks []json.RawMessage
 	if err := json.Unmarshal(rawTasks, &tasks); err != nil || len(tasks) == 0 {
 		return raw, nil
 	}
 	changed := false
-	for _, task := range tasks {
-		if rewriteTaskPrefixLinks(task, normPrefix) {
-			changed = true
+	for i, rawTask := range tasks {
+		if normPrefix == riskpath.DefaultTaskPrefix && !mayNeedDefaultPrefixRewrite(rawTask) {
+			continue
 		}
+		var task map[string]json.RawMessage
+		if err := json.Unmarshal(rawTask, &task); err != nil {
+			continue
+		}
+		if !rewriteTaskPrefixLinks(task, normPrefix) {
+			continue
+		}
+		encodedTask, err := json.Marshal(task)
+		if err != nil {
+			return nil, err
+		}
+		tasks[i] = encodedTask
+		changed = true
 	}
 	if !changed {
 		return raw, nil
@@ -227,6 +267,103 @@ func applyTaskPrefixToStateData(raw json.RawMessage, prefix string) (json.RawMes
 	}
 	doc["tasks"] = encodedTasks
 	return json.Marshal(doc)
+}
+
+func mayNeedDefaultPrefixRewrite(raw []byte) bool {
+	return hasPositiveJSONIntField(raw, jsonKeySupersededByNum) ||
+		hasPositiveJSONIntField(raw, jsonKeyTaskNum) ||
+		hasNonCanonicalDefaultTaskKeyField(raw, jsonKeySupersededBy) ||
+		hasNonCanonicalDefaultTaskKeyField(raw, jsonKeyTask)
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func afterJSONFieldColon(b []byte, afterKey int) (int, bool) {
+	i := skipJSONSpace(b, afterKey)
+	if i >= len(b) || b[i] != ':' {
+		return 0, false
+	}
+	i = skipJSONSpace(b, i+1)
+	if i >= len(b) {
+		return 0, false
+	}
+	return i, true
+}
+
+func hasPositiveJSONIntField(b, key []byte) bool {
+	offset := 0
+	for offset < len(b) {
+		idx := bytes.Index(b[offset:], key)
+		if idx < 0 {
+			return false
+		}
+		after := offset + idx + len(key)
+		if valIdx, ok := afterJSONFieldColon(b, after); ok && b[valIdx] >= '1' && b[valIdx] <= '9' {
+			return true
+		}
+		offset = after
+	}
+	return false
+}
+
+func hasNonCanonicalDefaultTaskKeyField(b, key []byte) bool {
+	offset := 0
+	for offset < len(b) {
+		idx := bytes.Index(b[offset:], key)
+		if idx < 0 {
+			return false
+		}
+		after := offset + idx + len(key)
+		valIdx, ok := afterJSONFieldColon(b, after)
+		if ok && b[valIdx] == '"' && jsonStringMayNeedDefaultPrefixRewrite(b[valIdx+1:]) {
+			return true
+		}
+		offset = after
+	}
+	return false
+}
+
+func jsonStringMayNeedDefaultPrefixRewrite(rest []byte) bool {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == '\\' {
+			return true
+		}
+		if rest[i] == '"' {
+			return isNonCanonicalDefaultPrefixToken(rest[:i])
+		}
+	}
+	return false
+}
+
+func isNonCanonicalDefaultPrefixToken(val []byte) bool {
+	val = bytes.TrimSpace(val)
+	const prefixLen = len(riskpath.DefaultTaskPrefix)
+	if len(val) <= prefixLen+1 || val[prefixLen] != '-' {
+		return false
+	}
+	exact := true
+	for i := range prefixLen {
+		c := val[i]
+		if c == riskpath.DefaultTaskPrefix[i] {
+			continue
+		}
+		if c >= 'a' && c <= 'z' && c-('a'-'A') == riskpath.DefaultTaskPrefix[i] {
+			exact = false
+			continue
+		}
+		return false
+	}
+	return !exact
 }
 
 func rewriteTaskPrefixLinks(task map[string]json.RawMessage, prefix string) bool {
