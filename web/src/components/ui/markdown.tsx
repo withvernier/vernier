@@ -1,5 +1,5 @@
 import * as React from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/ui/markdown-code-block";
 import {
@@ -77,6 +77,7 @@ interface MarkdownRenderState {
   allowOneClickPlanDraft: boolean;
   serverBlockAlreadyExtracted: boolean;
   filePreview?: FileMarkdownOptions;
+  nav: DeskNavigator | null;
 }
 
 const InLinkContext = React.createContext(false);
@@ -87,6 +88,7 @@ const MarkdownRenderContext = React.createContext<MarkdownRenderState>({
   blocks: [],
   allowOneClickPlanDraft: false,
   serverBlockAlreadyExtracted: false,
+  nav: null,
 });
 
 export function MarkdownLink({
@@ -257,7 +259,7 @@ function MarkdownCode({
   children,
   ...rest
 }: React.HTMLAttributes<HTMLElement> & { node?: unknown }) {
-  const nav = useDeskNav();
+  const { nav } = React.useContext(MarkdownRenderContext);
   const inLink = React.useContext(InLinkContext);
   const inPre = React.useContext(InPreContext);
   const rawText =
@@ -445,6 +447,82 @@ function linkifyNode(
   return node;
 }
 
+const REMARK_PLUGINS = [remarkGfm];
+const MemoizedReactMarkdown = React.memo(ReactMarkdown);
+
+function MarkdownParagraph({ children }: React.HTMLAttributes<HTMLParagraphElement>) {
+  const { nav } = React.useContext(MarkdownRenderContext);
+  return <p>{linkifyNode(children, nav, "p")}</p>;
+}
+
+function MarkdownListItem({ id, className, children }: React.LiHTMLAttributes<HTMLLIElement>) {
+  const { nav } = React.useContext(MarkdownRenderContext);
+  return <li id={id} className={className}>{linkifyNode(children, nav, "li")}</li>;
+}
+
+function MarkdownTableCell({ style, align, children }: React.TdHTMLAttributes<HTMLTableCellElement>) {
+  const { nav } = React.useContext(MarkdownRenderContext);
+  return (
+    <td style={resolveTableCellStyle(style, align)} className="border-b border-border-subtle px-2.5 py-1.5 align-top">
+      {linkifyNode(children, nav, "td")}
+    </td>
+  );
+}
+
+function MarkdownTableHeader({ style, align, children }: React.ThHTMLAttributes<HTMLTableCellElement>) {
+  const { nav } = React.useContext(MarkdownRenderContext);
+  const cellStyle = resolveTableCellStyle(style, align);
+  return (
+    <th
+      style={cellStyle}
+      className={cn(
+        "border-b border-border bg-surface-subtle/50 px-2.5 py-1.5 text-[12px] font-medium text-foreground",
+        !cellStyle?.textAlign && "text-left",
+      )}
+    >
+      {linkifyNode(children, nav, "th")}
+    </th>
+  );
+}
+
+function MarkdownTable({ children }: React.TableHTMLAttributes<HTMLTableElement>) {
+  return (
+    <div className="w-full overflow-x-auto rounded-lg border border-border-subtle">
+      <table className="w-full border-collapse text-[12.5px]">{children}</table>
+    </div>
+  );
+}
+
+function MarkdownBlockquote({ children }: React.BlockquoteHTMLAttributes<HTMLQuoteElement>) {
+  const { nav } = React.useContext(MarkdownRenderContext);
+  return (
+    <InBlockquoteContext.Provider value={true}>
+      <blockquote>{linkifyNode(children, nav, "bq")}</blockquote>
+    </InBlockquoteContext.Provider>
+  );
+}
+
+function MarkdownFilePreviewImg({ alt }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  return <span>{alt}</span>;
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  a: MarkdownAnchor,
+  p: MarkdownParagraph,
+  li: MarkdownListItem,
+  td: MarkdownTableCell,
+  th: MarkdownTableHeader,
+  table: MarkdownTable,
+  blockquote: MarkdownBlockquote,
+  pre: MarkdownPreBlock,
+  code: MarkdownCode,
+};
+
+const FILE_PREVIEW_MARKDOWN_COMPONENTS: Components = {
+  ...MARKDOWN_COMPONENTS,
+  img: MarkdownFilePreviewImg,
+};
+
 interface MarkdownProseProps {
   content: string;
   className?: string;
@@ -477,9 +555,11 @@ export const MarkdownProse = React.memo(function MarkdownProse({
       allowOneClickPlanDraft,
       serverBlockAlreadyExtracted,
       filePreview,
+      nav,
     }),
-    [cleaned, draftBlocks, allowOneClickPlanDraft, serverBlockAlreadyExtracted, filePreview],
+    [cleaned, draftBlocks, allowOneClickPlanDraft, serverBlockAlreadyExtracted, filePreview, nav],
   );
+  const components = filePreview ? FILE_PREVIEW_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS;
 
   return (
     <div
@@ -504,64 +584,9 @@ export const MarkdownProse = React.memo(function MarkdownProse({
       )}
     >
       <MarkdownRenderContext.Provider value={renderState}>
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            a: MarkdownAnchor,
-            ...(filePreview
-              ? {
-                  img: ({ alt }: React.ImgHTMLAttributes<HTMLImageElement>) => (
-                    <span>{alt}</span>
-                  ),
-                }
-              : {}),
-            p: ({ children }) => <p>{linkifyNode(children, nav, "p")}</p>,
-            li: ({ id, className: liClassName, children }) => (
-              <li id={id} className={liClassName}>
-                {linkifyNode(children, nav, "li")}
-              </li>
-            ),
-            td: ({ style, align, children }) => {
-              const cellStyle = resolveTableCellStyle(style, align);
-              return (
-                <td
-                  style={cellStyle}
-                  className="border-b border-border-subtle px-2.5 py-1.5 align-top"
-                >
-                  {linkifyNode(children, nav, "td")}
-                </td>
-              );
-            },
-            th: ({ style, align, children }) => {
-              const cellStyle = resolveTableCellStyle(style, align);
-              return (
-                <th
-                  style={cellStyle}
-                  className={cn(
-                    "border-b border-border bg-surface-subtle/50 px-2.5 py-1.5 text-[12px] font-medium text-foreground",
-                    !cellStyle?.textAlign && "text-left",
-                  )}
-                >
-                  {linkifyNode(children, nav, "th")}
-                </th>
-              );
-            },
-            table: ({ children }) => (
-              <div className="w-full overflow-x-auto rounded-lg border border-border-subtle">
-                <table className="w-full border-collapse text-[12.5px]">{children}</table>
-              </div>
-            ),
-            blockquote: ({ children }) => (
-              <InBlockquoteContext.Provider value={true}>
-                <blockquote>{linkifyNode(children, nav, "bq")}</blockquote>
-              </InBlockquoteContext.Provider>
-            ),
-            pre: MarkdownPreBlock,
-            code: MarkdownCode,
-          }}
-        >
+        <MemoizedReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
           {cleaned}
-        </ReactMarkdown>
+        </MemoizedReactMarkdown>
       </MarkdownRenderContext.Provider>
     </div>
   );

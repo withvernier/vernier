@@ -348,17 +348,35 @@ function StreamRowSignalLine({ item, variant, m }: StreamRowSubProps) {
   return null;
 }
 
+export type StreamRowProgress = NonNullable<ReturnType<typeof computeEntityProgress>>;
+type GreenBatchEntries = NonNullable<
+  ReturnType<ReturnType<typeof useStreamBatchState>["greenByTaskCode"]["get"]>
+>;
+const EMPTY_ENTITIES: StreamEntity[] = [];
+const EMPTY_COLLISIONS: StreamCollision[] = [];
+const EMPTY_BATCH: GreenBatchEntries = [];
+
 export interface StreamEntityRowProps {
   item: StreamEntity;
   variant: StreamRowVariant;
-  entities: StreamEntity[];
-  sheets: DeskSheet[];
+  entities?: StreamEntity[];
+  groupProgress?: StreamRowProgress | null;
+  sheets?: DeskSheet[];
   focusedSheet?: DeskSheet;
+  openSheetIdx?: number;
+  openSheetId?: string;
+  isFocused?: boolean;
   activeTrailRoot?: string | null;
   savedTrailCounts?: Record<string, number>;
+  savedTrailCount?: number;
   remarkCounts?: Record<string, number>;
-  activeCollisionsByCode: Map<string, StreamCollision[]>;
-  batchState: ReturnType<typeof useStreamBatchState>;
+  draftRemarks?: number;
+  activeCollisionsByCode?: Map<string, StreamCollision[]>;
+  itemCollisions?: StreamCollision[];
+  batchState?: ReturnType<typeof useStreamBatchState>;
+  greenBatchEntries?: GreenBatchEntries;
+  batchSelectedIds?: Set<number>;
+  onToggleGreenRequests?: (requestIds: number[]) => void;
   query: string;
   hoveredCodeRef: React.MutableRefObject<string | null>;
   onOpenEntity: (code: string) => void;
@@ -368,84 +386,61 @@ export interface StreamEntityRowProps {
 
 function matchesEntitySheet(sheet: DeskSheet | undefined, code: string) {
   return Boolean(
-    sheet &&
-      (sheet.kind === "entity" ||
-        sheet.kind === "diff" ||
-        sheet.kind === "spec") &&
-      sheet.code === code,
+    sheet && (sheet.kind === "entity" || sheet.kind === "diff" || sheet.kind === "spec") && sheet.code === code,
   );
 }
 
 function deriveStreamRowModel(props: StreamEntityRowProps) {
   const { item, variant } = props;
-  const openSheetIdx = props.sheets.findIndex((s) =>
-    matchesEntitySheet(s, item.code),
-  );
+  const openSheetIdx =
+    props.openSheetIdx ?? (props.sheets?.findIndex((s) => matchesEntitySheet(s, item.code)) ?? -1);
+  const openSheetId =
+    props.openSheetId ?? (openSheetIdx >= 0 ? props.sheets?.[openSheetIdx]?.id : undefined);
+  const isFocused = props.isFocused ?? matchesEntitySheet(props.focusedSheet, item.code);
   const meta = entityStateMeta(item);
   const isActiveVariant = variant !== "archive" && variant !== "recent";
-  const isBlockedMerge =
-    variant === "waiting" &&
-    item.level === "L4" &&
-    isMergeBlocked(item.liveRef?.merge);
+  const isBlockedMerge = variant === "waiting" && item.level === "L4" && isMergeBlocked(item.liveRef?.merge);
   const isLiveWorker = isActiveVariant && item.runs.length > 0;
-  const { priority, cleanTitle } = parsePriorityPrefix(
-    item.taskItem?.title || item.title,
-  );
-  const prog = isActiveVariant
-    ? computeEntityProgress(item, props.entities)
-    : null;
-  const groupProgressText =
-    item.kind === "group" && prog && prog.total > 0
-      ? `${prog.done}/${prog.total}`
-      : undefined;
+  const { priority, cleanTitle } = parsePriorityPrefix(item.taskItem?.title || item.title);
+  const prog = !isActiveVariant
+    ? null
+    : props.groupProgress !== undefined
+      ? props.groupProgress
+      : computeEntityProgress(item, props.entities ?? EMPTY_ENTITIES);
+  const groupProgressText = item.kind === "group" && prog && prog.total > 0 ? `${prog.done}/${prog.total}` : undefined;
   return {
     openSheetIdx,
-    openSheet: openSheetIdx >= 0 ? props.sheets[openSheetIdx] : undefined,
+    openSheetId,
     savedTrailCount:
-      props.activeTrailRoot !== item.code
-        ? (props.savedTrailCounts?.[item.code] ?? 0)
-        : 0,
-    draftRemarks: props.remarkCounts?.[item.code] ?? 0,
-    isFocused: matchesEntitySheet(props.focusedSheet, item.code),
+      props.savedTrailCount ?? (props.activeTrailRoot !== item.code ? (props.savedTrailCounts?.[item.code] ?? 0) : 0),
+    draftRemarks: props.draftRemarks ?? (props.remarkCounts?.[item.code] ?? 0),
+    isFocused,
     meta,
     isBlockedMerge,
     isActiveVariant,
     itemCollisions: isActiveVariant
-      ? (props.activeCollisionsByCode.get(item.code) ?? [])
-      : [],
+      ? (props.itemCollisions ?? props.activeCollisionsByCode?.get(item.code) ?? EMPTY_COLLISIONS)
+      : EMPTY_COLLISIONS,
     isLiveWorker,
     liveRunTooltip: isLiveWorker
       ? t("stream.activeWorktreeTooltip", {
-          runs: item.runs
-            .map((r) => [r.part, r.branch].filter(Boolean).join(" · "))
-            .join(", "),
+          runs: item.runs.map((r) => [r.part, r.branch].filter(Boolean).join(" · ")).join(", "),
         })
       : undefined,
     priority,
     cleanTitle,
     prog,
     groupProgressText,
-    showProgress: Boolean(
-      prog &&
-        prog.total > 0 &&
-        item.kind !== "group" &&
-        prog.done > 0 &&
-        prog.done < prog.total,
-    ),
+    showProgress: Boolean(prog && prog.total > 0 && item.kind !== "group" && prog.done > 0 && prog.done < prog.total),
     statusText: resolveRowStatusText(item, variant, isBlockedMerge, meta.label),
   };
 }
 
 function StreamRowBatchCheckbox({
-  taskCode,
-  candidates,
-  selectedIds,
-  onToggle,
+  taskCode, candidates, selectedIds, onToggle,
 }: {
   taskCode: string;
-  candidates: NonNullable<
-    ReturnType<ReturnType<typeof useStreamBatchState>["greenByTaskCode"]["get"]>
-  >;
+  candidates: GreenBatchEntries;
   selectedIds: Set<number>;
   onToggle: (requestIds: number[]) => void;
 }) {
@@ -458,7 +453,6 @@ function StreamRowBatchCheckbox({
   }, [isIndeterminate]);
   const parts = candidates.map((c) => c.partKey).join(", ");
   const partSuffix = candidates.length > 1 ? ` (${parts})` : "";
-
   return (
     <div className="flex shrink-0 items-start pl-3 pt-2.5">
       <input
@@ -475,16 +469,44 @@ function StreamRowBatchCheckbox({
   );
 }
 
-export function StreamEntityRow(props: StreamEntityRowProps) {
+function sameGroupProgress(a?: StreamRowProgress | null, b?: StreamRowProgress | null) {
+  return a === b || Boolean(a && b && a.done === b.done && a.total === b.total && a.percent === b.percent);
+}
+
+function sameCollisions(a?: StreamCollision[], b?: StreamCollision[]) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((c, i) => c.id === b[i].id && c.sharedPaths[0] === b[i].sharedPaths[0]);
+}
+
+function areStreamRowPropsEqual(prev: StreamEntityRowProps, next: StreamEntityRowProps): boolean {
+  const keys = Object.keys(next) as (keyof StreamEntityRowProps)[];
+  if (keys.length !== Object.keys(prev).length) return false;
+  for (const k of keys) {
+    if (k === "groupProgress") {
+      if (!sameGroupProgress(prev.groupProgress, next.groupProgress)) return false;
+    } else if (k === "itemCollisions") {
+      if (!sameCollisions(prev.itemCollisions, next.itemCollisions)) return false;
+    } else if (!Object.is(prev[k], next[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const StreamEntityRow = React.memo(function StreamEntityRow(props: StreamEntityRowProps) {
   useT();
   const { item, variant, batchState } = props;
   const m = deriveStreamRowModel(props);
   const isExternalAI = item.origin === "external_ai";
   const greenBatchEntries =
-    variant === "waiting" && batchState.selectionActive
-      ? (batchState.greenByTaskCode.get(item.code) ?? [])
-      : [];
-  const hasBatchCheckbox = greenBatchEntries.length > 0;
+    props.greenBatchEntries ??
+    (variant === "waiting" && batchState?.selectionActive
+      ? (batchState.greenByTaskCode.get(item.code) ?? EMPTY_BATCH)
+      : EMPTY_BATCH);
+  const batchSelectedIds = props.batchSelectedIds ?? batchState?.selectedIds;
+  const onToggleGreenRequests = props.onToggleGreenRequests ?? batchState?.toggleGreenRequests;
+  const hasBatchCheckbox = greenBatchEntries.length > 0 && Boolean(batchSelectedIds && onToggleGreenRequests);
 
   return (
     <div
@@ -494,14 +516,10 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
       data-live-worker={m.isLiveWorker ? "true" : undefined}
       onMouseEnter={() => {
         props.hoveredCodeRef.current = item.code;
-        props.onHoverSheetId?.(
-          m.openSheet ? m.openSheet.id : `entity:${item.code}`,
-        );
+        props.onHoverSheetId?.(m.openSheetId ?? `entity:${item.code}`);
       }}
       onMouseLeave={() => {
-        if (props.hoveredCodeRef.current === item.code) {
-          props.hoveredCodeRef.current = null;
-        }
+        if (props.hoveredCodeRef.current === item.code) props.hoveredCodeRef.current = null;
         props.onHoverSheetId?.(null);
       }}
       className={cn(
@@ -515,35 +533,23 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
               : "hover:bg-surface-subtle/55",
       )}
     >
-      {hasBatchCheckbox && (
+      {hasBatchCheckbox && batchSelectedIds && onToggleGreenRequests && (
         <StreamRowBatchCheckbox
           taskCode={item.code}
           candidates={greenBatchEntries}
-          selectedIds={batchState.selectedIds}
-          onToggle={batchState.toggleGreenRequests}
+          selectedIds={batchSelectedIds}
+          onToggle={onToggleGreenRequests}
         />
       )}
 
       <button
         type="button"
-        onClick={(e) =>
-          e.metaKey || e.ctrlKey
-            ? props.onStackEntity(item.code)
-            : props.onOpenEntity(item.code)
-        }
-        onKeyDown={(e) => {
-          if (e.key === " " || e.key === "Enter") {
-            e.stopPropagation();
-          }
-        }}
+        onClick={(e) => (e.metaKey || e.ctrlKey ? props.onStackEntity(item.code) : props.onOpenEntity(item.code))}
+        onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") e.stopPropagation(); }}
         className={cn(
           "flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer",
           !m.isActiveVariant ? "py-2" : "py-2.5",
-          hasBatchCheckbox
-            ? "pl-2 pr-3.5"
-            : isExternalAI
-              ? "pl-3 pr-3.5"
-              : "px-3",
+          hasBatchCheckbox ? "pl-2 pr-3.5" : isExternalAI ? "pl-3 pr-3.5" : "px-3",
         )}
       >
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -583,4 +589,4 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
       </button>
     </div>
   );
-}
+}, areStreamRowPropsEqual);

@@ -84,6 +84,7 @@ function createRafScheduler(callback: () => void) {
       typeof window.cancelAnimationFrame === "function"
     ) {
       window.cancelAnimationFrame(rafId);
+      rafId = 0;
     }
   };
 
@@ -151,55 +152,93 @@ function bindScrollFadeElement(
   };
 }
 
-/**
- * Bind zero-re-render dynamic scroll-edge fade masks onto an actual DOM node.
- * - Observes the container + ALL direct children in ResizeObserver (catches Archive expand,
- *   Ghost Card cascades, Diff accordions, and window/sheet resize with zero subtree thrash).
- * - Uses a subpixel-safe 2px epsilon (no phantom fades on Retina displays).
- * - Clamps fade width on compact containers so content never fades completely away.
- */
-function useBindScrollFade<T extends HTMLElement>(
-  el: T | null,
-  axis: ScrollFadeAxis,
-  fadeSize: number,
-  disabled: boolean,
-): void {
-  React.useEffect(() => {
-    if (!el) return;
-
-    el.setAttribute("data-scroll-fade", axis);
-
-    if (disabled) {
-      el.setAttribute("data-fade-start", "false");
-      el.setAttribute("data-fade-end", "false");
-      return;
-    }
-
-    return bindScrollFadeElement(el, axis, fadeSize);
-  }, [el, axis, fadeSize, disabled]);
+interface BoundScrollFade<T extends HTMLElement> {
+  node: T;
+  axis: ScrollFadeAxis;
+  fadeSize: number;
+  disabled: boolean;
 }
 
 /**
- * Callback-ref hook that safely re-binds whenever a conditionally mounted or keyed
- * scroll container swaps DOM nodes (e.g. keyed Connection Rail, toggled top tab rail).
+ * Callback-ref hook that binds zero-re-render dynamic scroll-edge fade masks
+ * directly via ref + cleanupRef (no useState, eliminating double mount renders)
+ * while safely re-binding whenever a conditionally mounted or keyed scroll
+ * container swaps DOM nodes or options change.
  */
 export function useScrollFadeCallback<T extends HTMLElement = HTMLDivElement>(
   axis: ScrollFadeAxis = "y",
   options?: ScrollFadeOptions,
   externalRef?: React.MutableRefObject<T | null>,
 ): (node: T | null) => void {
-  const [el, setEl] = React.useState<T | null>(null);
   const fadeSize = options?.fadeSize ?? (axis === "x" ? 24 : 26);
   const disabled = options?.disabled ?? false;
 
-  useBindScrollFade(el, axis, fadeSize, disabled);
+  const nodeRef = React.useRef<T | null>(null);
+  const cleanupRef = React.useRef<(() => void) | null>(null);
+  const boundRef = React.useRef<BoundScrollFade<T> | null>(null);
+  const configRef = React.useRef({ axis, fadeSize, disabled });
+  configRef.current = { axis, fadeSize, disabled };
+
+  const syncBinding = React.useCallback((node: T | null) => {
+    if (!node) {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      boundRef.current = null;
+      return;
+    }
+
+    const {
+      axis: nextAxis,
+      fadeSize: nextFadeSize,
+      disabled: nextDisabled,
+    } = configRef.current;
+    const prev = boundRef.current;
+    if (
+      prev &&
+      prev.node === node &&
+      prev.axis === nextAxis &&
+      prev.fadeSize === nextFadeSize &&
+      prev.disabled === nextDisabled
+    ) {
+      return;
+    }
+
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+    boundRef.current = {
+      node,
+      axis: nextAxis,
+      fadeSize: nextFadeSize,
+      disabled: nextDisabled,
+    };
+
+    node.setAttribute("data-scroll-fade", nextAxis);
+
+    if (nextDisabled) {
+      node.setAttribute("data-fade-start", "false");
+      node.setAttribute("data-fade-end", "false");
+      return;
+    }
+
+    cleanupRef.current = bindScrollFadeElement(node, nextAxis, nextFadeSize);
+  }, []);
+
+  React.useEffect(() => {
+    syncBinding(nodeRef.current);
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      boundRef.current = null;
+    };
+  }, [axis, fadeSize, disabled, syncBinding]);
 
   return React.useCallback(
     (node: T | null) => {
       if (externalRef) externalRef.current = node;
-      setEl(node);
+      nodeRef.current = node;
+      syncBinding(node);
     },
-    [externalRef],
+    [externalRef, syncBinding],
   );
 }
 

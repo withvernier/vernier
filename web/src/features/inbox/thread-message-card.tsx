@@ -1,3 +1,4 @@
+import * as React from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -35,14 +36,21 @@ import {
 
 export { isSystemThreadMessage } from "@/lib/thread-tree";
 
+const THREAD_CARD_CONTENT_VISIBILITY_CLS =
+  "[content-visibility:auto] [contain-intrinsic-size:auto_120px]";
+const THREAD_OBSOLETE_CONTENT_VISIBILITY_CLS =
+  "[content-visibility:auto] [contain-intrinsic-size:auto_40px]";
+
 function ObsoleteThreadRow({
   letter,
   depth,
+  deferOffscreen,
   setRowRef,
   onToggleObsolete,
 }: {
   letter: DeskThreadLetter;
   depth: number;
+  deferOffscreen?: boolean;
   setRowRef: (el: HTMLDivElement | null) => void;
   onToggleObsolete: (id: number) => void;
 }) {
@@ -51,6 +59,7 @@ function ObsoleteThreadRow({
     <div
       ref={setRowRef}
       data-obsolete="true"
+      className={deferOffscreen ? THREAD_OBSOLETE_CONTENT_VISIBILITY_CLS : undefined}
       style={
         depth > 0 ? { marginLeft: `${Math.min(depth, 3) * 12}px` } : undefined
       }
@@ -340,7 +349,7 @@ function ThreadMessageBody({
   onOpenDiscrepancy?: (discrepancy: LetterDiscrepancy) => void;
 }) {
   const t = useT();
-  const planRows = parsePlanRows(letter.body);
+  const planRows = React.useMemo(() => parsePlanRows(letter.body), [letter.body]);
 
   return (
     <div
@@ -416,11 +425,13 @@ function ThreadMessageBody({
   );
 }
 
-interface ThreadMessageCardProps {
+export interface ThreadMessageCardProps {
   letter: DeskThreadLetter;
   depth: number;
   replies: number;
-  rowIdx: number;
+  rowIdx?: number;
+  showTaskLink?: boolean;
+  deferOffscreen?: boolean;
   taskCode: string;
   taskTitle?: string;
   timelineLetterId?: number;
@@ -430,7 +441,8 @@ interface ThreadMessageCardProps {
   isFolded: boolean;
   isObsoleteExpanded: boolean;
   parentLetter?: DeskThreadLetter;
-  setRowRef: (el: HTMLDivElement | null) => void;
+  setRowRef?: (el: HTMLDivElement | null) => void;
+  onRegisterRowRef?: (id: number, el: HTMLDivElement | null) => void;
   onToggleFold: (id: number) => void;
   onToggleObsolete: (id: number) => void;
   onReply: (letter: DeskThreadLetter) => void;
@@ -442,40 +454,33 @@ interface ThreadMessageCardProps {
   onDisputeMessage?: (msg: DeskThreadLetter) => void;
 }
 
-export function ThreadMessageCard({
-  letter,
-  depth,
-  replies,
-  rowIdx,
-  taskCode,
-  taskTitle,
-  timelineLetterId,
-  escalationLetterId,
-  flatOrder,
-  isTarget,
-  isFolded,
-  isObsoleteExpanded,
-  parentLetter,
-  setRowRef,
-  onToggleFold,
-  onToggleObsolete,
-  onReply,
-  onQuote,
-  onOpenTask,
-  onOpenDiscrepancy,
-  onVerifyMessage,
-  onUseMessageInPlan,
-  onDisputeMessage,
-}: ThreadMessageCardProps) {
+export const ThreadMessageCard = React.memo(function ThreadMessageCard(
+  props: ThreadMessageCardProps,
+) {
+  const {
+    letter, depth, replies, rowIdx, showTaskLink, deferOffscreen, taskCode, taskTitle,
+    timelineLetterId, escalationLetterId, flatOrder, isTarget, isFolded, isObsoleteExpanded,
+    parentLetter, setRowRef, onRegisterRowRef, onToggleFold, onToggleObsolete, onReply, onQuote,
+    onOpenTask, onOpenDiscrepancy, onVerifyMessage, onUseMessageInPlan, onDisputeMessage,
+  } = props;
   const isExternalAI = letter.senderKind === "external_ai";
   const isObsolete = Boolean(letter.obsolete);
+  const shouldShowTaskLink = showTaskLink ?? rowIdx === 0;
+  const handleRowRef = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      setRowRef?.(el);
+      onRegisterRowRef?.(letter.id, el);
+    },
+    [setRowRef, onRegisterRowRef, letter.id],
+  );
 
   if (isObsolete && !isObsoleteExpanded) {
     return (
       <ObsoleteThreadRow
         letter={letter}
         depth={depth}
-        setRowRef={setRowRef}
+        deferOffscreen={deferOffscreen}
+        setRowRef={handleRowRef}
         onToggleObsolete={onToggleObsolete}
       />
     );
@@ -484,13 +489,14 @@ export function ThreadMessageCard({
   return (
     <>
       <div
-        ref={setRowRef}
+        ref={handleRowRef}
         data-obsolete={isObsolete ? "true" : undefined}
         style={
           depth > 0 ? { marginLeft: `${Math.min(depth, 3) * 12}px` } : undefined
         }
         className={cn(
           "group/msg relative rounded-xl border border-border/60 px-4 py-3 transition-colors",
+          deferOffscreen && THREAD_CARD_CONTENT_VISIBILITY_CLS,
           isObsolete
             ? "bg-surface-subtle/25 opacity-80"
             : letter.senderKind === "human" || letter.sender === "Вы" || letter.sender === "You"
@@ -533,7 +539,7 @@ export function ThreadMessageCard({
         />
       </div>
 
-      {rowIdx === 0 && onOpenTask && taskTitle && (
+      {shouldShowTaskLink && onOpenTask && taskTitle && (
         <div className="py-2 pl-8">
           <button
             type="button"
@@ -555,4 +561,4 @@ export function ThreadMessageCard({
       )}
     </>
   );
-}
+});
