@@ -49,7 +49,7 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyGetAuditByID :one
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
@@ -57,7 +57,7 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
 FROM autonomy_audit_log
 WHERE id = $1;
 
@@ -67,7 +67,7 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
 FROM autonomy_audit_log
 WHERE card_id = $1
 ORDER BY id DESC
@@ -79,7 +79,7 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
 FROM autonomy_audit_log
 ORDER BY id DESC
 LIMIT $1;
@@ -90,7 +90,7 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
 FROM autonomy_audit_log
 WHERE status = 'veto_pending'
 ORDER BY veto_until ASC, id ASC;
@@ -101,7 +101,7 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
 FROM autonomy_audit_log
 WHERE stage = 'A4'
 	AND status IN ('veto_pending', 'merged', 'vetoed', 'reverted', 'overridden', 'failed')
@@ -134,6 +134,8 @@ UPDATE autonomy_audit_log
 SET status = 'vetoed',
 	action = 'vetoed',
 	reason = CASE WHEN sqlc.arg(reason)::text <> '' THEN sqlc.arg(reason)::text ELSE reason END,
+	claim_token = NULL,
+	claim_until = NULL,
 	updated_at = now()
 WHERE id = $1 AND status = 'veto_pending'
 RETURNING id, task_id, task_key, part_key, plan_version, request_id,
@@ -141,7 +143,7 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyMarkMerged :one
 UPDATE autonomy_audit_log
@@ -151,6 +153,8 @@ SET status = 'merged',
 	merged_sha = $3,
 	reason = $4,
 	gate_snapshot = $5,
+	claim_token = NULL,
+	claim_until = NULL,
 	updated_at = now()
 WHERE id = $1 AND status = 'veto_pending'
 RETURNING id, task_id, task_key, part_key, plan_version, request_id,
@@ -158,12 +162,14 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyMarkFailed :one
 UPDATE autonomy_audit_log
 SET status = 'failed',
 	reason = $2,
+	claim_token = NULL,
+	claim_until = NULL,
 	updated_at = now()
 WHERE id = $1 AND status = 'veto_pending'
 RETURNING id, task_id, task_key, part_key, plan_version, request_id,
@@ -171,7 +177,7 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyMarkReverted :one
 UPDATE autonomy_audit_log
@@ -186,7 +192,7 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyMarkOverridden :one
 UPDATE autonomy_audit_log
@@ -194,6 +200,8 @@ SET status = 'overridden',
 	overridden_at = now(),
 	override_reason = $2,
 	override_actor = $3,
+	claim_token = NULL,
+	claim_until = NULL,
 	updated_at = now()
 WHERE id = $1
 	AND overridden_at IS NULL
@@ -203,7 +211,7 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
 	reason, gate_snapshot, created_at, updated_at,
-	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
 
 -- name: AutonomyGetPlanContext :one
 SELECT r.task_id::text AS task_id,
@@ -370,3 +378,114 @@ SELECT base_branch
 FROM desk_project
 WHERE repo = $1
 LIMIT 1;
+
+-- name: AutonomyClaimDueVeto :one
+WITH candidate AS (
+	SELECT id
+	FROM autonomy_audit_log
+	WHERE id = sqlc.arg(id)::bigint
+		AND status = 'veto_pending'
+		AND (veto_until IS NULL OR veto_until <= clock_timestamp())
+		AND (claim_token IS NULL OR claim_until <= clock_timestamp())
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE autonomy_audit_log AS a
+SET claim_token = gen_random_uuid(),
+	claim_until = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::integer),
+	updated_at = clock_timestamp()
+FROM candidate
+WHERE a.id = candidate.id
+	AND sqlc.arg(lease_seconds)::integer > 0
+RETURNING a.id, a.task_id, a.task_key, a.part_key, a.plan_version, a.request_id, a.stage, a.action, a.actor_id, a.autonomy_mode, a.risk_tier, a.audit_sampled, a.commit_sha, a.source_branch, a.target_branch, a.pre_merge_sha, a.merged_sha, a.reverted_sha, a.status, a.veto_until, a.reason, a.gate_snapshot, a.created_at, a.updated_at, a.card_id, a.followed_recommendation, a.overridden_at, a.override_reason, a.override_actor, a.claim_token, a.claim_until;
+
+-- name: AutonomyRenewVetoClaim :one
+UPDATE autonomy_audit_log
+SET claim_until = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::integer),
+	updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status = 'veto_pending'
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+	AND sqlc.arg(lease_seconds)::integer > 0
+RETURNING id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
+
+-- name: AutonomyMarkMergedClaimed :one
+UPDATE autonomy_audit_log
+SET status = 'merged',
+	action = 'auto_merged',
+	pre_merge_sha = sqlc.arg(pre_merge_sha)::text,
+	merged_sha = sqlc.arg(merged_sha)::text,
+	reason = sqlc.arg(reason)::text,
+	gate_snapshot = sqlc.arg(gate_snapshot)::jsonb,
+	claim_token = NULL,
+	claim_until = NULL,
+	updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status = 'veto_pending'
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
+
+-- name: AutonomyMarkVetoedClaimed :one
+UPDATE autonomy_audit_log
+SET status = 'vetoed',
+	action = 'vetoed',
+	reason = CASE WHEN sqlc.arg(reason)::text <> '' THEN sqlc.arg(reason)::text ELSE reason END,
+	claim_token = NULL,
+	claim_until = NULL,
+	updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status = 'veto_pending'
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
+
+-- name: AutonomyMarkFailedClaimed :one
+UPDATE autonomy_audit_log
+SET status = 'failed',
+	reason = sqlc.arg(reason)::text,
+	claim_token = NULL,
+	claim_until = NULL,
+	updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status = 'veto_pending'
+	AND claim_token = sqlc.arg(claim_token)::uuid
+	AND claim_until > clock_timestamp()
+RETURNING id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
+
+-- name: AutonomyReleaseVetoClaim :one
+UPDATE autonomy_audit_log
+SET claim_token = NULL,
+	claim_until = NULL,
+	updated_at = clock_timestamp()
+WHERE id = sqlc.arg(id)::bigint
+	AND status = 'veto_pending'
+	AND claim_token = sqlc.arg(claim_token)::uuid
+RETURNING id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until;
+
+-- name: AutonomyReleaseExpiredVetoClaims :many
+WITH expired AS (
+	SELECT id
+	FROM autonomy_audit_log
+	WHERE status = 'veto_pending'
+		AND claim_token IS NOT NULL
+		AND claim_until <= clock_timestamp()
+	ORDER BY claim_until ASC, id ASC
+	LIMIT sqlc.arg(row_limit)::integer
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE autonomy_audit_log AS a
+SET claim_token = NULL,
+	claim_until = NULL,
+	updated_at = clock_timestamp()
+FROM expired
+WHERE a.id = expired.id
+RETURNING a.id, a.task_id, a.task_key, a.part_key, a.plan_version, a.request_id, a.stage, a.action, a.actor_id, a.autonomy_mode, a.risk_tier, a.audit_sampled, a.commit_sha, a.source_branch, a.target_branch, a.pre_merge_sha, a.merged_sha, a.reverted_sha, a.status, a.veto_until, a.reason, a.gate_snapshot, a.created_at, a.updated_at, a.card_id, a.followed_recommendation, a.overridden_at, a.override_reason, a.override_actor, a.claim_token, a.claim_until;
+
+-- name: AutonomyListReconcilableVetoes :many
+SELECT id, task_id, task_key, part_key, plan_version, request_id, stage, action, actor_id, autonomy_mode, risk_tier, audit_sampled, commit_sha, source_branch, target_branch, pre_merge_sha, merged_sha, reverted_sha, status, veto_until, reason, gate_snapshot, created_at, updated_at, card_id, followed_recommendation, overridden_at, override_reason, override_actor, claim_token, claim_until
+FROM autonomy_audit_log
+WHERE status = 'veto_pending'
+	AND (claim_token IS NULL OR claim_until <= clock_timestamp())
+ORDER BY veto_until ASC NULLS FIRST, id ASC
+LIMIT sqlc.arg(row_limit)::integer;

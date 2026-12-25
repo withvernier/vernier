@@ -1,0 +1,412 @@
+package coordination
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"vernier/internal/desk/coord"
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/pgops"
+	"vernier/internal/desk/transaction"
+	"vernier/internal/gitcheck"
+)
+
+const (
+	// AutonomyVetoRiverQueue is the River queue serving deferred A4 veto deadlines.
+	AutonomyVetoRiverQueue        = "autonomy_veto"
+	autonomyVetoReconcileInterval = 2 * time.Second
+	autonomyVetoLeaseSeconds      = 30
+	autonomyVetoReconcileBatch    = 32
+	autonomyVetoSnoozeMin         = 200 * time.Millisecond
+	autonomyVetoSnoozeMax         = 2 * time.Second
+)
+
+// A4VetoJobArgs addresses a durable A4 veto_pending audit record in Desk.
+type A4VetoJobArgs struct {
+	ProjectID string `json:"project_id"`
+	AuditID   int64  `json:"audit_id"`
+}
+
+func (A4VetoJobArgs) Kind() string { return "autonomy_veto_execute" }
+
+func (A4VetoJobArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue: AutonomyVetoRiverQueue,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+				rivertype.JobStateRetryable, rivertype.JobStateScheduled,
+			},
+		},
+	}
+}
+
+func a4VetoInsertOpts(args A4VetoJobArgs, vetoUntil *time.Time) *river.InsertOpts {
+	opts := args.InsertOpts()
+	if vetoUntil != nil && !vetoUntil.IsZero() {
+		opts.ScheduledAt = vetoUntil.UTC()
+	}
+	return &opts
+}
+
+// EnqueueA4VetoJobTx inserts an A4 veto execution job inside the caller's
+// transaction, scheduled at vetoUntil when provided.
+func EnqueueA4VetoJobTx(
+	ctx context.Context, tx pgx.Tx, queue *pgops.RiverQueue, args A4VetoJobArgs, vetoUntil *time.Time,
+) (*rivertype.JobInsertResult, error) {
+	if args.ProjectID == "" || args.AuditID <= 0 {
+		return nil, errors.New("A4 veto job requires a project ID and audit ID")
+	}
+	if queue == nil {
+		return nil, errors.New("A4 veto job requires a River queue")
+	}
+	result, err := queue.InsertTx(ctx, tx, args, a4VetoInsertOpts(args, vetoUntil))
+	if err != nil {
+		return nil, fmt.Errorf("enqueue A4 veto %d: %w", args.AuditID, err)
+	}
+	return result, nil
+}
+
+// A4VetoRiverWorker executes due A4 veto_pending entries under domain claim leases.
+type A4VetoRiverWorker struct {
+	river.WorkerDefaults[A4VetoJobArgs]
+	autonomy *Autonomy
+}
+
+// NewA4VetoRiverWorker prepares a worker for registration on AutonomyVetoRiverQueue.
+func NewA4VetoRiverWorker(autonomy *Autonomy) *A4VetoRiverWorker {
+	return &A4VetoRiverWorker{autonomy: autonomy}
+}
+
+func (*A4VetoRiverWorker) Timeout(*river.Job[A4VetoJobArgs]) time.Duration {
+	return time.Duration(autonomyVetoLeaseSeconds) * time.Second
+}
+
+func (*A4VetoRiverWorker) NextRetry(job *river.Job[A4VetoJobArgs]) time.Time {
+	exponent := min(max(job.Attempt-1, 0), 5)
+	return time.Now().Add((1 << exponent) * time.Second)
+}
+
+func (w *A4VetoRiverWorker) Work(ctx context.Context, job *river.Job[A4VetoJobArgs]) error {
+	if w == nil || w.autonomy == nil || w.autonomy.app == nil || w.autonomy.app.DB == nil {
+		return nil
+	}
+	args := job.Args
+	if args.ProjectID == "" || args.AuditID <= 0 {
+		return river.JobCancel(errors.New("A4 veto job requires a project ID and audit ID"))
+	}
+	project, err := dbgen.New(w.autonomy.app.DB).GetProjectIdentity(ctx, w.autonomy.app.Project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("resolve A4 veto project: %w", err)
+	}
+	if args.ProjectID != project.ProjectID {
+		return nil
+	}
+	claimed, wait, ok, err := w.claimOrWait(ctx, args.AuditID)
+	if err != nil {
+		return fmt.Errorf("claim A4 veto %d: %w", args.AuditID, err)
+	}
+	if !ok {
+		if wait > 0 {
+			return river.JobSnooze(wait)
+		}
+		return nil
+	}
+	return w.autonomy.executeClaimedA4Veto(ctx, claimed)
+}
+
+func (w *A4VetoRiverWorker) claimOrWait(ctx context.Context, auditID int64) (AutonomyAuditEntry, time.Duration, bool, error) {
+	q := dbgen.New(w.autonomy.app.DB)
+	claimed, err := q.AutonomyClaimDueVeto(ctx, dbgen.AutonomyClaimDueVetoParams{
+		LeaseSeconds: autonomyVetoLeaseSeconds,
+		ID:           auditID,
+	})
+	if err == nil {
+		return claimed, 0, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return AutonomyAuditEntry{}, 0, false, err
+	}
+	row, gErr := q.AutonomyGetAuditByID(ctx, auditID)
+	if errors.Is(gErr, pgx.ErrNoRows) {
+		return AutonomyAuditEntry{}, 0, false, nil
+	}
+	if gErr != nil {
+		return AutonomyAuditEntry{}, 0, false, gErr
+	}
+	if row.Status != "veto_pending" {
+		w.autonomy.untrackPendingVeto(auditID)
+		return AutonomyAuditEntry{}, 0, false, nil
+	}
+	return AutonomyAuditEntry{}, computeA4VetoSnooze(row, time.Now()), false, nil
+}
+
+func computeA4VetoSnooze(row AutonomyAuditEntry, now time.Time) time.Duration {
+	var wait time.Duration
+	if row.VetoUntil != nil && row.VetoUntil.After(now) {
+		wait = row.VetoUntil.Sub(now)
+	}
+	if row.ClaimToken != nil && row.ClaimUntil != nil && row.ClaimUntil.After(now) {
+		if leaseWait := row.ClaimUntil.Sub(now); leaseWait > wait {
+			wait = leaseWait
+		}
+	}
+	if wait < autonomyVetoSnoozeMin {
+		return autonomyVetoSnoozeMin
+	}
+	if wait > autonomyVetoSnoozeMax {
+		return autonomyVetoSnoozeMax
+	}
+	return wait
+}
+
+func (e *Autonomy) executeClaimedA4Veto(ctx context.Context, claimed AutonomyAuditEntry) error {
+	if claimed.ClaimToken == nil || strings.TrimSpace(*claimed.ClaimToken) == "" {
+		return errors.New("claimed A4 veto row is missing claim_token")
+	}
+	claimToken := strings.TrimSpace(*claimed.ClaimToken)
+	q := dbgen.New(e.app.DB)
+	if (claimed.Stage != "A4" && claimed.Stage != "L4") || strings.TrimSpace(claimed.CommitSha) == "" {
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Некорректная запись A4 для автослияния (fail-closed)")
+	}
+	cfg, _, ok := transaction.LoadAutonomySettingsWithChief(ctx, q)
+	stage, _, targetMode, _, leaseExpired, axesOK := coord.EffectiveAutonomyAxes(cfg, time.Now().UTC())
+	if !ok || !axesOK || stage != coord.AutoStageMerge {
+		reason := "Уровень контроля снижен во время окна вето"
+		if leaseExpired {
+			reason = "Срок аренды автономности истёк во время окна вето"
+		}
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, reason)
+	}
+	_, rev, plan, found, err := e.loadMergePlan(ctx, claimed.CommitSha)
+	if err != nil {
+		_, _ = q.AutonomyReleaseVetoClaim(ctx, dbgen.AutonomyReleaseVetoClaimParams{
+			ID: claimed.ID, ClaimToken: claimToken,
+		})
+		return fmt.Errorf("load merge plan for A4 veto %d: %w", claimed.ID, err)
+	}
+	if !found || !plan.CanMerge || plan.Dirty || len(plan.DirtyPaths) > 0 || len(plan.Warnings) > 0 || plan.MergeBlocked != "" {
+		return e.markClaimedFailed(ctx, q, claimed, claimToken, "Условия слияния изменились во время окна вето")
+	}
+	if blocker := coord.CheckA4MergeTarget(targetMode, plan.Target, e.resolveBaseBranch(ctx, q)); blocker != "" {
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, blocker)
+	}
+	tracked, hasTracked := e.getPendingVeto(claimed.ID)
+	plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(tracked, hasTracked, claimed)
+	if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(plan, plan.SHA), plan) {
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Состав коммитов изменился во время окна вето: текущее автослияние отменено")
+	}
+	var snap AutonomyGateSnapshot
+	if len(claimed.GateSnapshot) == 0 || json.Unmarshal(claimed.GateSnapshot, &snap) != nil {
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, "Отсутствует подтверждённый снимок решения A4 (fail-closed)")
+	}
+	if dec, _ := transaction.EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, snap.AutonomyGateInput, snap.Paths); !dec.Allowed {
+		return e.markClaimedVetoed(ctx, q, claimed, claimToken, dec.Reason)
+	}
+	return e.commitClaimedA4Merge(ctx, q, claimed, claimToken, rev, plan)
+}
+
+func (e *Autonomy) commitClaimedA4Merge(
+	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken string, rev int64, plan gitcheck.Integration,
+) error {
+	repo, ok := e.app.RepoForBranch(e.app.Project, plan.Target)
+	if !ok {
+		return e.markClaimedFailed(ctx, q, claimed, claimToken, "Репозиторий не подключён")
+	}
+	e.mergeMu.Lock()
+	defer e.mergeMu.Unlock()
+	if _, err := q.AutonomyRenewVetoClaim(ctx, dbgen.AutonomyRenewVetoClaimParams{
+		LeaseSeconds: autonomyVetoLeaseSeconds,
+		ID:           claimed.ID,
+		ClaimToken:   claimToken,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Operator vetoed or another worker took over this claim generation.
+			e.untrackPendingVeto(claimed.ID)
+			return nil
+		}
+		return fmt.Errorf("renew A4 veto claim %d: %w", claimed.ID, err)
+	}
+	preMergeSHA, _ := repo.Head(ctx, repo.Branch)
+	mergeRes, mErr := e.app.MergeFromMail(ctx, MergeRequest{
+		Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target,
+		SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead,
+		UpdateCheckout: plan.UpdateCheckout, Confirm: true,
+	})
+	if mErr != nil {
+		log.Printf("autonomy A4 river auto-merge %d failed: %v", claimed.ID, mErr)
+		return e.markClaimedFailed(ctx, q, claimed, claimToken, mErr.Error())
+	}
+	mergedSHA := strings.TrimSpace(mergeRes.MergedSHA)
+	if mergedSHA == "" {
+		mergedSHA, _ = repo.Head(ctx, repo.Branch)
+	}
+	actor := strings.TrimSpace(claimed.ActorID)
+	if actor == "" {
+		actor = AutonomyActorSystem
+	}
+	updated, err := q.AutonomyMarkMergedClaimed(ctx, dbgen.AutonomyMarkMergedClaimedParams{
+		ID:           claimed.ID,
+		ClaimToken:   claimToken,
+		PreMergeSha:  preMergeSHA,
+		MergedSha:    mergedSHA,
+		Reason:       "Автослияние (" + actor + ")",
+		GateSnapshot: claimed.GateSnapshot,
+	})
+	e.untrackPendingVeto(claimed.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mark A4 veto %d merged: %w", claimed.ID, err)
+	}
+	e.publishEvent(ctx, q, auditTaskRef(updated), updated.ID)
+	return nil
+}
+
+func (e *Autonomy) markClaimedVetoed(
+	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken, reason string,
+) error {
+	updated, err := q.AutonomyMarkVetoedClaimed(ctx, dbgen.AutonomyMarkVetoedClaimedParams{
+		ID:         claimed.ID,
+		ClaimToken: claimToken,
+		Reason:     reason,
+	})
+	e.untrackPendingVeto(claimed.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mark A4 veto %d vetoed: %w", claimed.ID, err)
+	}
+	e.publishEvent(ctx, q, auditTaskRef(updated), updated.ID)
+	return nil
+}
+
+func (e *Autonomy) markClaimedFailed(
+	ctx context.Context, q *dbgen.Queries, claimed AutonomyAuditEntry, claimToken, reason string,
+) error {
+	updated, err := q.AutonomyMarkFailedClaimed(ctx, dbgen.AutonomyMarkFailedClaimedParams{
+		ID:         claimed.ID,
+		ClaimToken: claimToken,
+		Reason:     reason,
+	})
+	e.untrackPendingVeto(claimed.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mark A4 veto %d failed: %w", claimed.ID, err)
+	}
+	e.publishEvent(ctx, q, auditTaskRef(updated), updated.ID)
+	return nil
+}
+
+func auditTaskRef(row AutonomyAuditEntry) string {
+	if row.TaskID != nil {
+		return *row.TaskID
+	}
+	return ""
+}
+
+type a4VetoReconcileArgs struct{}
+
+func (a4VetoReconcileArgs) Kind() string { return "autonomy_veto_reconcile" }
+
+type a4VetoReconcileWorker struct {
+	river.WorkerDefaults[a4VetoReconcileArgs]
+	autonomy *Autonomy
+}
+
+func (w *a4VetoReconcileWorker) Work(ctx context.Context, _ *river.Job[a4VetoReconcileArgs]) error {
+	client := river.ClientFromContext[pgx.Tx](ctx)
+	_, err := w.autonomy.ReconcileA4VetoesOnce(ctx, client)
+	return err
+}
+
+// RegisterA4VetoReconciler registers the periodic reconciler worker and returns its
+// schedule. Each sweep releases expired claim leases and enqueues any due or pending
+// veto_pending records missing an active River job.
+func (e *Autonomy) RegisterA4VetoReconciler(workers *river.Workers) *river.PeriodicJob {
+	river.AddWorker(workers, &a4VetoReconcileWorker{autonomy: e})
+	return river.NewPeriodicJob(river.PeriodicInterval(autonomyVetoReconcileInterval), func() (river.JobArgs, *river.InsertOpts) {
+		return a4VetoReconcileArgs{}, &river.InsertOpts{
+			Queue:       AutonomyVetoRiverQueue,
+			MaxAttempts: 1, // The next sweep retries any remaining work.
+			UniqueOpts: river.UniqueOpts{ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+				rivertype.JobStateRetryable, rivertype.JobStateScheduled,
+			}},
+		}
+	}, &river.PeriodicJobOpts{RunOnStart: true})
+}
+
+// ReconcileA4VetoesOnce releases expired claim leases and enqueues reconcilable
+// veto_pending records into AutonomyVetoRiverQueue.
+func (e *Autonomy) ReconcileA4VetoesOnce(ctx context.Context, client *river.Client[pgx.Tx]) (int, error) {
+	if e == nil || e.app == nil || e.app.DB == nil || client == nil {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	defer cancel()
+	q := dbgen.New(e.app.DB)
+	project, err := q.GetProjectIdentity(ctx, e.app.Project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("resolve project for A4 veto reconcile: %w", err)
+	}
+	if _, err := q.AutonomyReleaseExpiredVetoClaims(ctx, autonomyVetoReconcileBatch); err != nil {
+		return 0, fmt.Errorf("release expired A4 veto claims: %w", err)
+	}
+	rows, err := q.AutonomyListReconcilableVetoes(ctx, autonomyVetoReconcileBatch)
+	if err != nil {
+		return 0, fmt.Errorf("list reconcilable A4 vetoes: %w", err)
+	}
+	enqueued := 0
+	for _, row := range rows {
+		args := A4VetoJobArgs{ProjectID: project.ProjectID, AuditID: row.ID}
+		opts := a4VetoInsertOpts(args, row.VetoUntil)
+		err := pgx.BeginFunc(ctx, e.app.DB, func(tx pgx.Tx) error {
+			res, iErr := client.InsertTx(ctx, tx, args, opts)
+			if iErr != nil {
+				return iErr
+			}
+			if !res.UniqueSkippedAsDuplicate {
+				enqueued++
+			}
+			return nil
+		})
+		if err != nil {
+			return enqueued, fmt.Errorf("reconcile enqueue A4 veto %d: %w", row.ID, err)
+		}
+	}
+	return enqueued, nil
+}
+
+// RollbackA4VetoRiver performs a fail-closed rollback after stopping River A4 veto
+// workers: it releases expired leases and transitions remaining veto_pending rows
+// to operator review so no orphaned auto-merges execute unexpectedly.
+func (e *Autonomy) RollbackA4VetoRiver(ctx context.Context) (int, error) {
+	if e == nil || e.app == nil || e.app.DB == nil {
+		return 0, nil
+	}
+	if _, err := dbgen.New(e.app.DB).AutonomyReleaseExpiredVetoClaims(ctx, autonomyVetoReconcileBatch); err != nil {
+		return 0, fmt.Errorf("release expired A4 veto claims during rollback: %w", err)
+	}
+	return e.ReconcilePendingAutoMergeVetoes(ctx)
+}
