@@ -8,7 +8,6 @@ MACOS_DIR="$ROOT_DIR/macos"
 APP_DST="${VERNIER_APP_DST:-/Applications/Vernier.app}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
-SWIFT_TARGET="$(uname -m)-apple-macosx14.0"
 SKIP_BUILD=0
 NO_LAUNCH=0
 DETACHED_SWAP=0
@@ -29,31 +28,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
-APP_VERSION=""
-if [[ -n "${VERSION:-}" ]]; then
-  if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
-    echo "Invalid version: $VERSION (expected semver like v1.2.3 or 1.2.3-rc.1)" >&2
-    exit 1
-  fi
-  APP_VERSION="${VERSION#v}"
-fi
-if [[ -n "${BUILD_NUMBER:-}" && ! "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-  echo "Invalid build number: $BUILD_NUMBER (expected numeric CFBundleVersion like 42 or 1.2.3)" >&2
-  exit 1
-fi
-
+source "$MACOS_DIR/scripts/build-common.sh"
 source "$MACOS_DIR/scripts/app-destination.sh"
 source "$MACOS_DIR/scripts/build-extensions.sh"
 source "$MACOS_DIR/scripts/swift-sources.sh"
+validate_app_version_env
 APP_DST="$(resolve_app_destination "$APP_DST")"
 PARENT="$(dirname "$APP_DST")"
 
-sign_item() {
-  if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    codesign --force --sign - "$1"
-  else
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
+cleanup_build_dir() {
+  if [[ -n "${BUILD_DIR:-}" && -d "$BUILD_DIR" ]]; then
+    reject_unsafe_rm_target "$BUILD_DIR" && rm -rf -- "$BUILD_DIR"
   fi
 }
 
@@ -125,7 +110,7 @@ build_swift_shell() (
     {
       printf '%s\n' "$SWIFT_TARGET" "$swift_version" "$sdk_path" "$sdk_build" "$processor" "$xcode_version" "$bundle_id" \
         "${SDKROOT:-}" "${TOOLCHAINS:-}" "${DEVELOPER_DIR:-}" "${SWIFT_EXEC:-}"
-      shasum -a 256 "$SELF_SCRIPT" "$MACOS_DIR/scripts/extract-app-intents.sh" "${sources[@]}"
+      shasum -a 256 "$SELF_SCRIPT" "$MACOS_DIR/scripts/build-common.sh" "$MACOS_DIR/scripts/extract-app-intents.sh" "${sources[@]}"
     } | shasum -a 256 | awk '{print $1}'
   )"
 
@@ -139,13 +124,8 @@ build_swift_shell() (
   fi
   rm -rf "$MACOS_BIN" "$RESOURCES/Metadata.appintents"
 
-  local swift_jobs
-  swift_jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
   echo "Compiling the Swift shell and Shortcuts metadata..."
-  swiftc -O -whole-module-optimization -num-threads "$swift_jobs" \
-    -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
-    -framework AppKit -framework WebKit -framework UserNotifications -framework Security -framework AuthenticationServices \
-    "${sources[@]}" -o "$MACOS_BIN"
+  compile_vernier_swift_shell "$MACOS_BIN" "${sources[@]}"
   bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${sources[@]}"
 
   if ! archive_tmp="$(mkdir -p "$cache_dir" && mktemp "$cache_dir/.sync-swift.XXXXXXXX")"; then
@@ -163,21 +143,7 @@ build_swift_shell() (
 apply_swap() {
   stop_bundle_processes "$APP_DST" "$WAIT_PID" "$WAIT_DESK_PID"
   # Both bundles are on the same volume. A failed exchange leaves the target untouched.
-  python3 - "$APP_DST" "$BUILD_DIR/Vernier.app" "$(cat "$BUILD_DIR/original")" <<'PY'
-import ctypes, fcntl, os, sys
-# Coordinate concurrent updaters on the original directory. Re-read the pathname
-# after waiting for process shutdown and the lock, not just before the wait.
-fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-fcntl.flock(fd, fcntl.LOCK_EX)
-current = os.stat(sys.argv[1], follow_symlinks=False)
-if f"{current.st_dev}:{current.st_ino}" != sys.argv[3]:
-    raise SystemExit("Vernier has changed since staging. Run the update again.")
-rename = ctypes.CDLL(None, use_errno=True).renamex_np
-RENAME_SWAP = 0x00000002  # <sys/stdio.h>
-if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), RENAME_SWAP):
-    err = ctypes.get_errno()
-    raise OSError(err, os.strerror(err))
-PY
+  atomic_swap_vernier_bundle "$APP_DST" "$BUILD_DIR/Vernier.app" "$(cat "$BUILD_DIR/original")"
   if [[ "$NO_LAUNCH" != "1" ]]; then
     open "$APP_DST"
   fi
@@ -187,8 +153,9 @@ if [[ -n "$BUILD_DIR" ]]; then
   # The detached worker only accepts our private sibling directory, never a loose binary.
   [[ "$BUILD_DIR" == "$PARENT"/.vernier-sync.???????? && -d "$BUILD_DIR" &&
      -O "$BUILD_DIR" && ! -L "$BUILD_DIR" && "$(dirname "$BUILD_DIR")" == "$PARENT" ]] || exit 2
+  reject_unsafe_rm_target "$BUILD_DIR"
   check_prepared
-  trap 'rm -rf "$BUILD_DIR"' EXIT
+  trap cleanup_build_dir EXIT
   apply_swap
   exit 0
 fi
@@ -217,7 +184,7 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
 fi
 
 BUILD_DIR="$(mktemp -d "$PARENT/.vernier-sync.XXXXXXXX")"
-trap 'rm -rf "$BUILD_DIR"' EXIT
+trap cleanup_build_dir EXIT
 APP_BUNDLE="$BUILD_DIR/Vernier.app"
 CONTENTS="$APP_BUNDLE/Contents"
 HELPERS="$CONTENTS/Helpers"
@@ -230,12 +197,7 @@ verify_vernier_bundle "$APP_BUNDLE"
 rm -rf "$CONTENTS/PlugIns" "$RESOURCES/Metadata.appintents" "$CONTENTS/_CodeSignature"
 rm -f "$MACOS_BIN" "$RESOURCES/Vernier.icns" "$RESOURCES/Localizable.xcstrings"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
-if [[ -n "$APP_VERSION" ]]; then
-  /usr/bin/plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS/Info.plist"
-fi
-if [[ -n "${BUILD_NUMBER:-}" ]]; then
-  /usr/bin/plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$CONTENTS/Info.plist"
-fi
+apply_bundle_version_plist "$CONTENTS/Info.plist" "$APP_VERSION" "${BUILD_NUMBER:-}"
 cp "$MACOS_DIR/Resources/Vernier.icns" "$RESOURCES/"
 if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
   cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/"
@@ -248,12 +210,14 @@ for binary in vrn-desk vrn vrn-agent; do
   install -m 755 "$ROOT_DIR/bin/$binary" "$HELPERS/$binary"
   sign_item "$HELPERS/$binary"
 done
-if [[ "$BUNDLE_LLAMA" == "1" && ! -x "$HELPERS/llama/llama-server" ]]; then
-  [[ ! -L "$HELPERS/llama" ]] || exit 1
-  bash "$MACOS_DIR/scripts/bundle-llama.sh" "$HELPERS/llama"
-  while IFS= read -r -d '' item; do
-    if file -b "$item" | grep -q "Mach-O"; then sign_item "$item"; fi
-  done < <(find "$HELPERS/llama" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) -print0)
+if [[ "$BUNDLE_LLAMA" == "1" ]]; then
+  expected_llama_version="$(bash "$MACOS_DIR/scripts/bundle-llama.sh" --print-version)"
+  if ! llama_stamp_matches "$HELPERS/llama" "$expected_llama_version" "$RESOURCES"; then
+    [[ ! -L "$HELPERS/llama" ]] || exit 1
+    bash "$MACOS_DIR/scripts/bundle-llama.sh" "$HELPERS/llama"
+    relocate_llama_stamp "$HELPERS/llama" "$RESOURCES"
+    sign_macho_tree_bottom_up "$HELPERS/llama"
+  fi
 fi
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   sign_item "$MACOS_BIN"
