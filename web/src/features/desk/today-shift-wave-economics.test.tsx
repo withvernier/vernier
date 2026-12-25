@@ -18,7 +18,7 @@ afterEach(() => {
   setLocale(initialLocale, { persist: false, notifyBridge: false });
 });
 
-const report: WaveEconomicsReport = {
+const report = {
   cutoff: "2026-12-24T12:00:00Z",
   agent_compute_time: 120,
   active_wall_time: 90,
@@ -74,7 +74,7 @@ const report: WaveEconomicsReport = {
     gates_without_policy: 0,
     source_gaps: ["runner_wait_transitions"],
   },
-};
+} satisfies WaveEconomicsReport;
 
 test("shows observed time, outcome attribution, workflow gates and coverage", () => {
   const html = renderToStaticMarkup(
@@ -120,6 +120,8 @@ test("keeps undefined ratios and intervals distinct from measured zero", () => {
           recorded_seconds: 0,
         },
         pipeline_waiting_time: { union_seconds: null, by_reason: {} },
+        autonomy_leverage: null,
+        coverage: { ...report.coverage, source_gaps: null },
       }}
     />,
   );
@@ -132,6 +134,7 @@ test("keeps undefined ratios and intervals distinct from measured zero", () => {
   );
   expect(html).toContain("Elapsed · Unavailable");
   expect(html).toContain("Recorded consumption · 0 s");
+  expect(html).toContain("Source gaps · 0");
   expect(renderToStaticMarkup(<TodayShiftWaveEconomics />)).toBe("");
   expect(renderToStaticMarkup(<TodayShiftWaveEconomics report={null} />)).toBe(
     "",
