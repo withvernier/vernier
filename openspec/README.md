@@ -13,7 +13,7 @@
 | [Координатор и волны](specs/coordinator-waves/spec.md) | Chief Coordinator, ACP, Action Cards, уровень контроля A0-A4 и DAG-волны |
 | [Рабочий стол Desk](specs/desk-workbench/spec.md) | Huma v2/SSE, Sliding Desk, 12 OKLCH-тем, 9 локалей, Graph/Working Set и `Vernier.app` |
 
-Девять [первоначальных документов](../docs/specs/README.md) доступны для сопоставления. [Архив VRN-110](changes/archive/2026-12-13-guard-worktree-writes/proposal.md) показывает, как описать уже влитое изменение, не выдавая реконструкцию за исходный снимок.
+Десять [первоначальных документов](../docs/specs/README.md) доступны для сопоставления. [Архив VRN-110](changes/archive/2026-12-13-guard-worktree-writes/proposal.md) показывает, как описать уже влитое изменение, не выдавая реконструкцию за исходный снимок.
 
 ## Найти последствия изменения
 
