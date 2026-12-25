@@ -82,15 +82,16 @@ func TestMergePrewarmEventDrivenAfterApproveNotOnRead(t *testing.T) {
 	}
 
 	// L3 approve MUST trigger event-driven background pre-warm.
+	beforeCount := f.app.mergeService().MergePrewarmCompletedCount()
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Parts[0].Request}, 200)
 
 	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	for f.app.mergeService().MergePrewarmCompletedCount() == 0 {
+	for f.app.mergeService().MergePrewarmCompletedCount() <= beforeCount {
 		if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 			t.Fatalf("timed out waiting for prewarm: %v", err)
 		}
-		if f.app.mergeService().MergePrewarmCompletedCount() > 0 {
+		if f.app.mergeService().MergePrewarmCompletedCount() > beforeCount {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)

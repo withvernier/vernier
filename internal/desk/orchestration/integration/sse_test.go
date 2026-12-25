@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 	"vernier/internal/desk/events"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/transaction"
 
 	"github.com/tmaxmax/go-sse"
@@ -477,4 +478,86 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 		t.Fatalf("unexpected gitwatch SSE event: %+v", gitEv)
 	}
 	_ = fmt.Sprintf("verified rev %d", gitEv.Rev)
+}
+
+func TestMergePrewarmSSETriggerFiltering(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   StreamEvent
+		want bool
+	}{
+		{"approve_or_decide_task", StreamEvent{Kind: "decision", Task: "task-1"}, true},
+		{"decide_batch", StreamEvent{Kind: "decision"}, true},
+		{"git_event", StreamEvent{Kind: "git"}, true},
+		{"verify_git_task", StreamEvent{Kind: "git", Task: "task-1"}, true},
+		{"decision_letter_reply", StreamEvent{Kind: "decision", Letter: 7}, false},
+		{"decision_publication_only", StreamEvent{Kind: "decision", Request: 9}, false},
+		{"revision_non_merge", StreamEvent{Kind: "revision", Task: "task-1"}, false},
+		{"mail_event", StreamEvent{Kind: "mail", Letter: 3}, false},
+		{"coordinator_event", StreamEvent{Kind: "coordinator"}, false},
+		{"connected_event", StreamEvent{Kind: "connected"}, false},
+	}
+	for _, tc := range cases {
+		if got := integration.ShouldTriggerMergePrewarmEvent(tc.ev); got != tc.want {
+			t.Fatalf("%s: ShouldTriggerMergePrewarmEvent(%+v)=%v, want %v", tc.name, tc.ev, got, tc.want)
+		}
+	}
+
+	f := newMergeFixture(t)
+	waitIdle := func() {
+		t.Helper()
+		wCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := f.app.mergeService().WaitMergePrewarmIdle(wCtx); err != nil {
+			t.Fatalf("WaitMergePrewarmIdle: %v", err)
+		}
+	}
+	waitIdle()
+	before := f.app.mergeService().MergePrewarmCompletedCount()
+	for _, ev := range []StreamEvent{
+		{Rev: 901, Kind: "revision", Task: "t-plan"},
+		{Rev: 902, Kind: "mail", Letter: 11},
+		{Rev: 903, Kind: "coordinator"},
+		{Rev: 904, Kind: "decision", Letter: 12},
+		{Rev: 905, Kind: "decision", Request: 13},
+	} {
+		f.app.stream.Publish(ev)
+	}
+	time.Sleep(80 * time.Millisecond)
+	waitIdle()
+	if got := f.app.mergeService().MergePrewarmCompletedCount(); got != before {
+		t.Fatalf("non-merge_due SSE events triggered prewarm: before=%d after=%d", before, got)
+	}
+
+	// Non-merge_due task skips state.sql completely inside RunMergePrewarmPass.
+	repo := f.app.repos[f.app.project]
+	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "prewarm gate"}, 200)
+	f.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "gate", Paths: []string{"g.go"}}}}, 200)
+	waitIdle()
+
+	const seq = "ctx_next.test_prewarm_state_probe_seq"
+	mustExec(t, t.Context(), f.app.db, `DROP SEQUENCE IF EXISTS `+seq+`; CREATE SEQUENCE `+seq)
+	svc := f.app.mergeService()
+	svc.StateQuery = `SELECT json_build_object('tasks', '[]'::json)::jsonb FROM (SELECT nextval('` + seq + `')) s`
+	svc.RunMergePrewarmPass(t.Context(), integration.Trigger{Reason: "decision", TaskID: taskID})
+
+	var called bool
+	if err := f.app.db.QueryRow(t.Context(), `SELECT is_called FROM `+seq).Scan(&called); err != nil {
+		t.Fatalf("probe seq: %v", err)
+	}
+	if called {
+		t.Fatalf("RunMergePrewarmPass executed state.sql for non-merge_due task %s", taskID)
+	}
+
+	// Publishing kind="git" wakes the SSE prewarm listener.
+	beforeGit := f.app.mergeService().MergePrewarmCompletedCount()
+	f.app.stream.Publish(StreamEvent{Rev: 910, Kind: "git"})
+	deadline := time.Now().Add(5 * time.Second)
+	for f.app.mergeService().MergePrewarmCompletedCount() <= beforeGit {
+		if time.Now().After(deadline) {
+			t.Fatalf("kind=git SSE event did not trigger merge prewarm")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	waitIdle()
 }

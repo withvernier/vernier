@@ -375,10 +375,14 @@ func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (Coor
 	if changed {
 		c.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator", Private: true})
 	}
-	return c.Status(ctx)
+	return c.status(ctx, report.Active, true)
 }
 
 func (c *Engine) Status(ctx context.Context) (CoordinatorStatusResponse, error) {
+	return c.status(ctx, nil, false)
+}
+
+func (c *Engine) status(ctx context.Context, preloadedActive []schedule.Active, usePreloaded bool) (CoordinatorStatusResponse, error) {
 	q := dbgen.New(c.app.DB)
 	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
 		return CoordinatorStatusResponse{}, err
@@ -396,12 +400,18 @@ func (c *Engine) Status(ctx context.Context) (CoordinatorStatusResponse, error) 
 	c.mu.RLock()
 	runnersCfg, lookPath, cfgErr := c.runnersCfg, c.lookPath, c.configErr
 	waiting := slices.Clone(c.lastReport.Waiting)
-	fallbackActive := slices.Clone(c.lastReport.Active)
+	var fallbackActive []schedule.Active
+	if !usePreloaded {
+		fallbackActive = slices.Clone(c.lastReport.Active)
+	}
 	c.mu.RUnlock()
 	if waiting == nil {
 		waiting = []schedule.Waiting{}
 	}
-	reportActive := c.liveActiveRuns(ctx, fallbackActive)
+	reportActive := preloadedActive
+	if !usePreloaded {
+		reportActive = c.liveActiveRuns(ctx, fallbackActive)
+	}
 	if settings.DefaultProfile != "" {
 		runnersCfg.DefaultProfile = settings.DefaultProfile
 	}
