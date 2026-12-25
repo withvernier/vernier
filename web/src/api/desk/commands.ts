@@ -522,7 +522,9 @@ export async function executeDecideItemsBatchWithOutcome(params: ExecuteDecideIt
   const latestTargetHead = new Map<string, string>();
   for (const item of targets) {
     const merge = item.liveRef?.merge;
-    const mergeKey = merge ? `${merge.repo.trim()}\0${merge.target.trim()}` : "";
+    const repo = merge?.repo?.trim() ?? "";
+    const target = merge?.target?.trim() ?? "";
+    const mergeKey = repo && target ? `${repo}\0${target}` : "";
     const freshHead = mergeKey ? latestTargetHead.get(mergeKey) : undefined;
     const effectiveItem = merge && freshHead ? { ...item, liveRef: { ...item.liveRef, merge: { ...merge, targetHead: freshHead } } } : item;
     const step = await executeSingleDecideItem(effectiveItem, curRev, params);

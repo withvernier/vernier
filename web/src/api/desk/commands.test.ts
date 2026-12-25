@@ -586,4 +586,14 @@ describe("useDeskMutations per-task background merge tracking", () => {
     expect(outcome.verified).toBe(true);
     expect(sentHeads).toEqual(["0000111122223333", "1111222233334444"]);
   });
+  it("handles undefined merge.repo and merge.target without throwing or leaking targetHead", async () => {
+    const partial = (merge: Record<string, unknown>) => ({ ...baseItem, level: "L4", liveRef: { merge } }) as unknown as DeskInboxItem;
+    const sentHeads: Array<string | undefined> = [];
+    const outcome = await executeDecideItemsBatchWithOutcome({
+      targets: [partial({ repo: "vernier", targetHead: "h1" }), partial({ repo: "vernier", targetHead: "h2" }), partial({ target: "main", targetHead: "h3" }), partial({})],
+      verdict: "approved", initialRev: 60, postAction: async () => ({ rev: 61 }),
+      postMerge: async (req) => { sentHeads.push(req.targetHead); return { merged: true, rev: 60 + sentHeads.length, targetHead: `next-${sentHeads.length}` }; },
+    });
+    expect([outcome.rev, sentHeads]).toEqual([64, ["h1", "h2", "h3", undefined]]);
+  });
 });
