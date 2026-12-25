@@ -353,6 +353,11 @@ func (a *App) publishChangeResult(ctx context.Context, c Command, result *transa
 	if event != nil && a.notifier != nil {
 		a.notifier.Notify(*event)
 	}
+	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && os.Getenv("VRN_GIT_AUTO_FETCH") != "1" {
+		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_ = a.mergeService().ObserveGit(obsCtx)
+	}
 }
 
 func (a *App) Handler(host string) http.Handler {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/transaction"
+	"vernier/internal/openspec"
 )
 
 var actionGuardOperator = transaction.ActionPrincipal{
@@ -202,4 +205,61 @@ func actionGuardRev(t *testing.T, f *projectFixture) int64 {
 		t.Fatal(err)
 	}
 	return rev
+}
+
+func TestActionGuardBlocksApproveWithChecksDueAndAllowsReturnMergePG17(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Guard checks due"}, http.StatusOK)
+	f.post(t, Command{
+		Action: "plan", Task: task,
+		Rows: []Criteria{{Text: "Код с обязательной проверкой", Paths: []string{"check.txt"}, RequiredChecks: []string{"Сценарий A"}}},
+	}, http.StatusOK)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, http.StatusOK)
+
+	baseHead := f.git("rev-parse", "HEAD")
+	f.git("checkout", "-b", "feat/checks-due")
+	runID := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/checks-due", SHA: baseHead, Holder: "agent",
+	}).Run
+	if err := os.WriteFile(filepath.Join(repo.Path, "check.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "--", "check.txt")
+	f.git("commit", "-m", "feat: check")
+	sha := f.git("rev-parse", "HEAD")
+	treeSHA := f.git("rev-parse", "--verify", sha+"^{tree}")
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
+		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
+		Repo: repo.Key, Root: repo.Path, Branch: "feat/checks-due", SHA: sha, TreeSHA: treeSHA, Holder: "agent",
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 5, EvidenceRef: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+	}, http.StatusOK)
+	resReq := criticalAccept(t, &f.client, Command{
+		Action: "submit", Task: task, Part: "R1", Run: runID, Repo: repo.Key, Root: repo.Path, Branch: "feat/checks-due", Holder: "agent", SHA: sha, Body: "С проваленной проверкой",
+		Evidence: []openspec.ScenarioEvidence{{
+			Scenario: "Сценарий A", Test: "t", Status: openspec.EvidenceFailed, SHA: sha, TreeSHA: treeSHA, Report: "FAIL",
+		}},
+	}).Request
+
+	// Approve on code submission with failing required checks must be rejected (400), while return stays allowed.
+	f.post(t, Command{Action: "approve", ID: resReq}, http.StatusBadRequest)
+	returnReq := transaction.ActionRequest{
+		Kind: transaction.ActionResultReview, Verdict: "return", RequestID: resReq,
+		TaskID: task, Plan: 1, Part: "R1", Rev: actionGuardRev(t, f),
+	}
+	actionGuardCall(t, f, returnReq, actionGuardOperator, nil)
+
+	// Legacy accepted part stuck in checks_due must be returnable via return_merge.
+	if _, err := f.app.db.Exec(t.Context(), `INSERT INTO decision (request_id, actor_id, verdict, reason) VALUES ($1, 'local', 'approve', 'legacy')`, resReq); err != nil {
+		t.Fatal(err)
+	}
+	f.read(t)
+	if f.Tasks[0].State != "checks_due" {
+		t.Fatalf("expected legacy task state checks_due, got %q", f.Tasks[0].State)
+	}
+	f.post(t, Command{Action: "return_merge", Task: task, Part: "R1", ID: resReq, Body: "Починить обязательную проверку"}, http.StatusOK)
+	f.read(t)
+	if f.Tasks[0].State != "results_due" {
+		t.Fatalf("expected task returned from checks_due to results_due, got %q", f.Tasks[0].State)
+	}
 }

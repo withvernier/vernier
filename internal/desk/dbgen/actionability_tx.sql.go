@@ -38,7 +38,13 @@ func (q *Queries) GetCriticalRequestTaskID(ctx context.Context, letterID int64) 
 }
 
 const getPartProgressAndCriticalStatus = `-- name: GetPartProgressAndCriticalStatus :one
-SELECT p.state, COALESCE(g.status, '')::text AS critical_status
+SELECT p.state,
+       COALESCE(g.status, '')::text AS critical_status,
+       (CASE
+           WHEN COALESCE(p.commits, '{}'::jsonb) <> '{}'::jsonb THEN
+               COALESCE((SELECT count(*)::integer FROM unnest(p.checks_due) AS ck WHERE ck <> 'input_versions'), 0)
+           ELSE 0
+       END)::integer AS blocking_checks_due_count
 FROM part_progress p
 LEFT JOIN critical_gate g USING (task_id, part)
 WHERE p.task_id = $1::uuid
@@ -53,14 +59,15 @@ type GetPartProgressAndCriticalStatusParams struct {
 }
 
 type GetPartProgressAndCriticalStatusRow struct {
-	State          string `json:"state"`
-	CriticalStatus string `json:"critical_status"`
+	State                  string `json:"state"`
+	CriticalStatus         string `json:"critical_status"`
+	BlockingChecksDueCount int32  `json:"blocking_checks_due_count"`
 }
 
 func (q *Queries) GetPartProgressAndCriticalStatus(ctx context.Context, arg GetPartProgressAndCriticalStatusParams) (GetPartProgressAndCriticalStatusRow, error) {
 	row := q.db.QueryRow(ctx, getPartProgressAndCriticalStatus, arg.TaskID, arg.PlanRev, arg.Part)
 	var i GetPartProgressAndCriticalStatusRow
-	err := row.Scan(&i.State, &i.CriticalStatus)
+	err := row.Scan(&i.State, &i.CriticalStatus, &i.BlockingChecksDueCount)
 	return i, err
 }
 
@@ -527,4 +534,44 @@ func (q *Queries) ResolveReviewActionRequest(ctx context.Context, id int64) (Res
 	var i ResolveReviewActionRequestRow
 	err := row.Scan(&i.TaskID, &i.PlanRev, &i.Part)
 	return i, err
+}
+
+const workListChecksDueReturnItems = `-- name: WorkListChecksDueReturnItems :many
+SELECT p.request_id,
+       i.repo,
+       COALESCE(p.commits ->> i.repo, '')::text AS sha
+FROM part_progress p
+JOIN item i USING (task_id)
+JOIN work_progress w USING (task_id)
+JOIN task t ON t.id = p.task_id AND t.closed_status IS NULL
+WHERE p.task_id = $1::uuid
+  AND w.state = 'checks_due'
+  AND cardinality(p.checks_due) > 0
+  AND p.request_id IS NOT NULL
+`
+
+type WorkListChecksDueReturnItemsRow struct {
+	RequestID int64  `json:"request_id"`
+	Repo      string `json:"repo"`
+	Sha       string `json:"sha"`
+}
+
+func (q *Queries) WorkListChecksDueReturnItems(ctx context.Context, taskID string) ([]WorkListChecksDueReturnItemsRow, error) {
+	rows, err := q.db.Query(ctx, workListChecksDueReturnItems, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorkListChecksDueReturnItemsRow{}
+	for rows.Next() {
+		var i WorkListChecksDueReturnItemsRow
+		if err := rows.Scan(&i.RequestID, &i.Repo, &i.Sha); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

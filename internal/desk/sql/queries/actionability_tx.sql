@@ -131,12 +131,31 @@ FROM work_progress
 WHERE task_id = sqlc.arg(task_id)::uuid;
 
 -- name: GetPartProgressAndCriticalStatus :one
-SELECT p.state, COALESCE(g.status, '')::text AS critical_status
+SELECT p.state,
+       COALESCE(g.status, '')::text AS critical_status,
+       (CASE
+           WHEN COALESCE(p.commits, '{}'::jsonb) <> '{}'::jsonb THEN
+               COALESCE((SELECT count(*)::integer FROM unnest(p.checks_due) AS ck WHERE ck <> 'input_versions'), 0)
+           ELSE 0
+       END)::integer AS blocking_checks_due_count
 FROM part_progress p
 LEFT JOIN critical_gate g USING (task_id, part)
 WHERE p.task_id = sqlc.arg(task_id)::uuid
   AND p.plan_rev = sqlc.arg(plan_rev)
   AND p.part = sqlc.arg(part);
+
+-- name: WorkListChecksDueReturnItems :many
+SELECT p.request_id,
+       i.repo,
+       COALESCE(p.commits ->> i.repo, '')::text AS sha
+FROM part_progress p
+JOIN item i USING (task_id)
+JOIN work_progress w USING (task_id)
+JOIN task t ON t.id = p.task_id AND t.closed_status IS NULL
+WHERE p.task_id = sqlc.arg(task_id)::uuid
+  AND w.state = 'checks_due'
+  AND cardinality(p.checks_due) > 0
+  AND p.request_id IS NOT NULL;
 
 -- name: LockInboxReview :one
 SELECT r.reviewer
