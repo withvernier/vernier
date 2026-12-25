@@ -260,6 +260,29 @@ type CoordinatorTurn struct {
 	OperatorInstruction string          `json:"operator_instruction"`
 }
 
+type OperatorHunkNote struct {
+	ID                int64     `json:"id"`
+	ProjectID         string    `json:"project_id"`
+	ParentNoteID      *int64    `json:"parent_note_id"`
+	TaskID            string    `json:"task_id"`
+	Part              string    `json:"part"`
+	RequestID         *int64    `json:"request_id"`
+	LiveSnapshotID    *int64    `json:"live_snapshot_id"`
+	TreeSha           string    `json:"tree_sha"`
+	Repo              string    `json:"repo"`
+	FilePath          string    `json:"file_path"`
+	BlobOid           string    `json:"blob_oid"`
+	HunkHeader        string    `json:"hunk_header"`
+	HunkFingerprint   string    `json:"hunk_fingerprint"`
+	LineKey           string    `json:"line_key"`
+	AuthorID          string    `json:"author_id"`
+	Body              string    `json:"body"`
+	Status            string    `json:"status"`
+	PromotedCommentID *int64    `json:"promoted_comment_id"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
 type ProjectMember struct {
 	ProjectID         string     `json:"project_id"`
 	ActorID           string     `json:"actor_id"`
@@ -278,29 +301,6 @@ type ResearchQueryCache struct {
 	Payload   json.RawMessage `json:"payload"`
 	CachedAt  time.Time       `json:"cached_at"`
 	ExpiresAt time.Time       `json:"expires_at"`
-}
-
-type RunTelemetry struct {
-	ID                  int64           `json:"id"`
-	RunID               int64           `json:"run_id"`
-	TaskID              string          `json:"task_id"`
-	Part                string          `json:"part"`
-	Model               string          `json:"model"`
-	TokensIn            int64           `json:"tokens_in"`
-	TokensOut           int64           `json:"tokens_out"`
-	DurationMs          int64           `json:"duration_ms"`
-	CostUsd             float64         `json:"cost_usd"`
-	CreatedAt           time.Time       `json:"created_at"`
-	CachedTokens        int64           `json:"cached_tokens"`
-	CacheCreationTokens int64           `json:"cache_creation_tokens"`
-	DispatchID          int64           `json:"dispatch_id"`
-	RunnerProfile       string          `json:"runner_profile"`
-	SkillSha            string          `json:"skill_sha"`
-	Status              string          `json:"status"`
-	ActorKind           string          `json:"actor_kind"`
-	ThinkingTokens      int64           `json:"thinking_tokens"`
-	TelemetryStatus     string          `json:"telemetry_status"`
-	Ledger              json.RawMessage `json:"ledger"`
 }
 
 type SecurityAuditLog struct {
