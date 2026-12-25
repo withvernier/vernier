@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/core/action"
-	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 )
@@ -44,10 +43,16 @@ func validSingleTaskRevWindow(c Command, locked []string, updated, global int64)
 
 func parseTaskNumber(ref string) (int32, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(ref))
-	if !planning.IsTask(upper) {
+	rest, ok := strings.CutPrefix(upper, "VRN-")
+	if !ok || rest == "" || rest[0] < '1' || rest[0] > '9' {
 		return 0, false
 	}
-	num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
+	for i := 1; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return 0, false
+		}
+	}
+	num, err := strconv.Atoi(rest)
 	if err != nil || num <= 0 || int(int32(num)) != num {
 		return 0, false
 	}

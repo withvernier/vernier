@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/bluekeyes/go-gitdiff/gitdiff"
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
@@ -36,16 +34,6 @@ const (
 	liveDiffUntrackedSize = 64 << 10
 	liveDiffFileLimit     = 256
 )
-
-type liveDiffInput struct {
-	ID       int64  `path:"id" doc:"Coordinator dispatch identifier"`
-	SinceSHA string `query:"since_sha" doc:"diff_sha returned by a previous snapshot"`
-}
-
-type liveDiffOutput struct {
-	CacheControl string `header:"Cache-Control"`
-	Body         liveDiffResponse
-}
 
 type liveDiffResponse struct {
 	DispatchID int64           `json:"dispatch_id"`
@@ -64,22 +52,6 @@ type liveDiffFile struct {
 	Added   int64  `json:"added"`
 	Deleted int64  `json:"deleted"`
 	Binary  bool   `json:"binary,omitempty"`
-}
-
-func registerCoordinatorLiveDiff(api huma.API, c *Engine) {
-	huma.Register(api, huma.Operation{
-		OperationID: "get-coordinator-dispatch-live-diff",
-		Method:      http.MethodGet,
-		Path:        "/api/coordinator/dispatches/{id}/live-diff",
-		Summary:     "Read the current sanitized worktree diff for a coordinator dispatch (operator-only)",
-		Errors:      []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError},
-	}, func(ctx context.Context, in *liveDiffInput) (*liveDiffOutput, error) {
-		res, err := c.readDispatchLiveDiff(ctx, in.ID, in.SinceSHA)
-		if err != nil {
-			return nil, mapDispatchErr(err)
-		}
-		return &liveDiffOutput{CacheControl: "no-store", Body: res}, nil
-	})
 }
 
 func (c *Engine) readDispatchLiveDiff(ctx context.Context, id int64, since string) (liveDiffResponse, error) {

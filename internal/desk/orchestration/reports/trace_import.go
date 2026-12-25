@@ -7,12 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"regexp"
 	"slices"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -32,11 +30,6 @@ var (
 	errTraceImportObject   = errors.New("invalid trace import object")
 )
 
-type TraceImportRequest struct {
-	RepoHash string               `json:"repo_hash" pattern:"^[0-9a-f]{64}$" doc:"Canonical local repository hash"`
-	Episodes []TraceImportEpisode `json:"episodes" minItems:"1" maxItems:"12"`
-}
-
 type TraceImportEpisode struct {
 	Source        string           `json:"source" enum:"codex,agy,claude,cursor,opencode"`
 	ObservedAt    time.Time        `json:"observed_at"`
@@ -47,10 +40,6 @@ type TraceImportEpisode struct {
 // Keep the incoming trace bytes intact for the coordinator's canonical validator.
 type traceImportTrace struct {
 	json.RawMessage
-}
-
-func (traceImportTrace) Schema(r huma.Registry) *huma.Schema {
-	return r.Schema(reflect.TypeFor[coordinator.EpisodeTrace](), true, "")
 }
 
 type TraceImportResult struct {
