@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -317,20 +316,7 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 		cmd.Stdout = io.MultiWriter(buf, junit)
 	}
 	cmd.Stderr = buf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	deadlineKilledProcess := false
-	cmd.Cancel = func() error {
-		if cmd.Process == nil || cmd.Process.Pid <= 0 {
-			return nil
-		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		deadlineKilledProcess = err == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
-		return err
-	}
-	cmd.WaitDelay = 2 * time.Second
+	deadlineKilledProcess := configureProcessGroupCancel(ctx, cmd)
 
 	err := cmd.Run()
 	durationMS := time.Since(start).Milliseconds()
@@ -369,7 +355,7 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 				res.Output = err.Error()
 			}
 		}
-		if deadlineKilledProcess || errors.Is(err, context.DeadlineExceeded) {
+		if deadlineKilledProcess() || errors.Is(err, context.DeadlineExceeded) {
 			res.FailureKind = FailureTimeout
 		}
 	} else if zeroReason := checkZeroTestsExecuted(command, res.Output, events, res.FactsV1, junitParsed); zeroReason != "" {

@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 )
@@ -168,14 +167,7 @@ func runGoRegressionTest(evalCtx, parentCtx context.Context, worktreeDir string,
 	cmd := exec.CommandContext(evalCtx, "go", args...)
 	cmd.Dir = worktreeDir
 	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 2 * time.Second
+	deadlineKilledProcess := configureProcessGroupCancel(evalCtx, cmd)
 
 	stdoutBuf := &cappedBuffer{max: maxGoTestJSONBytes}
 	stderrBuf := newTailBuffer(MaxOutputBytes)
@@ -199,7 +191,7 @@ func runGoRegressionTest(evalCtx, parentCtx context.Context, worktreeDir string,
 		}
 	}
 
-	timedOut := errors.Is(evalCtx.Err(), context.DeadlineExceeded)
+	timedOut := deadlineKilledProcess() || errors.Is(evalCtx.Err(), context.DeadlineExceeded)
 	return parseGoTestRun(stdoutBuf.Bytes(), stderrBuf.String(), cmdDisplay, testName, exitCode, durationMS, timedOut, runErr), nil
 }
 

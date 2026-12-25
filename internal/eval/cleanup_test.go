@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -287,5 +291,231 @@ func TestVal(t *testing.T) {
 				t.Fatalf("leftover regression vrn-owner-* entries after %s: %v, %v", mode, paths, globErr)
 			}
 		})
+	}
+}
+
+func TestCleanupProcessGroupGracefulSignals(t *testing.T) {
+	if defaultProcessKillGrace < 3*time.Second || defaultProcessKillGrace > 5*time.Second {
+		t.Fatalf("defaultProcessKillGrace = %v, want within [3s, 5s]", defaultProcessKillGrace)
+	}
+	cases := []struct {
+		name        string
+		aliveUntil  time.Duration
+		esrchOnInit bool
+		wantErr     error
+		wantSigs    []syscall.Signal
+		wantElapsed time.Duration
+	}{
+		{"already_exited", 0, true, os.ErrProcessDone, []syscall.Signal{syscall.SIGINT}, 0},
+		{"exits_on_sigint", 60 * time.Millisecond, false, nil, []syscall.Signal{syscall.SIGINT}, 60 * time.Millisecond},
+		{"exits_on_sigterm", time.Second + 100*time.Millisecond, false, nil, []syscall.Signal{syscall.SIGINT, syscall.SIGTERM}, time.Second + 100*time.Millisecond},
+		{"escalates_to_sigkill", 10 * time.Second, false, nil, []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL}, 4 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Unix(1_700_000_000, 0)
+			now := start
+			var sigs []syscall.Signal
+			k := processGroupKiller{
+				grace:        4 * time.Second,
+				pollInterval: 20 * time.Millisecond,
+				now:          func() time.Time { return now },
+				sleep:        func(d time.Duration) { now = now.Add(d) },
+				kill: func(_ int, sig syscall.Signal) error {
+					if sig != 0 {
+						sigs = append(sigs, sig)
+						if tc.esrchOnInit {
+							return syscall.ESRCH
+						}
+						return nil
+					}
+					if now.Sub(start) >= tc.aliveUntil {
+						return syscall.ESRCH
+					}
+					return nil
+				},
+			}
+			err := k.terminate(4242)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("terminate() = %v, want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(sigs, tc.wantSigs) {
+				t.Fatalf("signals = %v, want %v", sigs, tc.wantSigs)
+			}
+			if got := now.Sub(start); got != tc.wantElapsed {
+				t.Fatalf("elapsed = %v, want %v", got, tc.wantElapsed)
+			}
+		})
+	}
+}
+
+func TestCleanupProcessGroupGracefulShutdown(t *testing.T) {
+	repo := newGoFixtureRepo(t)
+	repo.write("main.go", "package main\nfunc main() {}\n")
+	repo.commitAll("initial")
+
+	cases := []struct {
+		name   string
+		script func(cleaned string) string
+		want   string
+	}{
+		{
+			name: "sigint_graceful_cleanup",
+			script: func(cleaned string) string {
+				return fmt.Sprintf("trap 'printf int > %q; exit 0' INT\nwhile :; do sleep 1; done\n", cleaned)
+			},
+			want: "int",
+		},
+		{
+			name: "sigterm_graceful_cleanup_when_sigint_ignored",
+			script: func(cleaned string) string {
+				return fmt.Sprintf("trap '' INT\ntrap 'printf term > %q; exit 0' TERM\nwhile :; do sleep 1; done\n", cleaned)
+			},
+			want: "term",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cleaned := filepath.Join(t.TempDir(), "cleaned")
+			pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
+			report, err := evaluateWithPool(t.Context(), Request{
+				RepoDir:  repo.dir,
+				Ref:      "HEAD",
+				Commands: []string{tc.script(cleaned)},
+				Timeout:  250 * time.Millisecond,
+			}, pool)
+			if err != nil {
+				t.Fatalf("evaluateWithPool unexpected error: %v", err)
+			}
+			if report.Passed || len(report.Checks) != 1 || report.Checks[0].FailureKind != FailureTimeout {
+				t.Fatalf("expected timeout failure despite exit 0 trap, got %+v", report)
+			}
+			raw, readErr := os.ReadFile(cleaned)
+			if readErr != nil || string(raw) != tc.want {
+				t.Fatalf("expected %q cleanup marker, got %q (err=%v)", tc.want, string(raw), readErr)
+			}
+		})
+	}
+}
+
+func TestCleanupProcessGroupSIGKILLEscalation(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	ready := filepath.Join(dir, "ready")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	script := fmt.Sprintf(`trap '' INT TERM
+sh -c 'trap "" INT TERM; echo $$ > %q; : > %q; while :; do sleep 1; done' &
+wait
+`, pidFile, ready)
+	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	grace := 400 * time.Millisecond
+	configureProcessGroupCancelWithGrace(ctx, cmd, grace)
+
+	cancelAt := make(chan time.Time, 1)
+	go func() {
+		cancelWhenReady(ctx, func() {
+			cancelAt <- time.Now()
+			cancel()
+		}, ready)
+	}()
+
+	if err := cmd.Run(); err == nil {
+		t.Fatal("expected canceled stubborn process group to fail")
+	}
+	var started time.Time
+	select {
+	case started = <-cancelAt:
+	default:
+		t.Fatal("ready marker was never created before command exited")
+	}
+	if waited := time.Since(started); waited < grace-50*time.Millisecond {
+		t.Fatalf("process group killed before grace window: waited %v, grace %v", waited, grace)
+	}
+
+	raw, readErr := os.ReadFile(pidFile)
+	if readErr != nil {
+		t.Fatalf("read grandchild pid: %v", readErr)
+	}
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if convErr != nil || pid <= 0 {
+		t.Fatalf("invalid grandchild pid %q: %v", string(raw), convErr)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("stubborn grandchild PID %d survived SIGKILL escalation", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRegressionGracefulSignalCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("VRN_TMPDIR", "")
+	t.Setenv("TMPDIR", tmp)
+	markerDir := t.TempDir()
+	ready := filepath.Join(markerDir, "ready")
+	cleaned := filepath.Join(markerDir, "cleaned")
+
+	repo := newGoFixtureRepo(t)
+	repo.write("pkg/val.go", "package pkg\nfunc Val() int { return 1 }\n")
+	baseSHA, _ := repo.commitAll("base")
+
+	repo.write("pkg/val.go", "package pkg\nfunc Val() int { return 2 }\n")
+	repo.write("pkg/val_test.go", fmt.Sprintf(`package pkg
+
+import (
+	"os"
+	"os/signal"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestVal(t *testing.T) {
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	if err := os.WriteFile(%q, []byte("ready"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sig := <-sigCh:
+		_ = os.WriteFile(%q, []byte(sig.String()), 0o600)
+		os.Exit(130)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for signal")
+	}
+}
+`, ready, cleaned))
+	headSHA, _ := repo.commitAll("head")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	go cancelWhenReady(ctx, cancel, ready)
+
+	_, evalErr := EvaluateRegression(ctx, RegressionRequest{
+		RepoDir: repo.dir,
+		BaseRef: baseSHA,
+		HeadRef: headSHA,
+		Package: "./pkg",
+		Test:    "TestVal",
+		Timeout: 30 * time.Second,
+	})
+	if !errors.Is(evalErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from EvaluateRegression, got %v", evalErr)
+	}
+	raw, readErr := os.ReadFile(cleaned)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		t.Fatalf("expected graceful signal cleanup marker from regression test, got %q (err=%v)", string(raw), readErr)
+	}
+	if paths, globErr := filepath.Glob(filepath.Join(tmp, evalGoTmpDirPrefix+"*")); globErr != nil || len(paths) != 0 {
+		t.Fatalf("leftover regression GOTMPDIR entries: %v, %v", paths, globErr)
 	}
 }
