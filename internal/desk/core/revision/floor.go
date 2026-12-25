@@ -3,11 +3,13 @@ package revision
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/core/action"
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 )
@@ -35,28 +37,148 @@ func checkGlobalActionRev(c Command, lockedTasks []string, globalRev int64) erro
 	return nil
 }
 
-// A single review may outlive unrelated desk activity. Re-read the pending
-// request while holding the item and desk locks. Never trust a caller-provided
-// task ID as proof of the request's owner.
-func checkSingleReviewRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
-	if (c.Action != "approve" && c.Action != "return") || c.ID <= 0 || c.Publish || len(c.Decisions) != 0 ||
-		len(locked) != 1 || updated <= 0 || updated > c.Rev || c.Rev >= global {
+func validSingleTaskRevWindow(c Command, locked []string, updated, global int64) bool {
+	return !c.Publish && len(c.Decisions) == 0 &&
+		len(locked) == 1 && updated > 0 && updated <= c.Rev && c.Rev < global
+}
+
+func parseTaskNumber(ref string) (int32, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(ref))
+	if !planning.IsTask(upper) {
+		return 0, false
+	}
+	num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
+	if err != nil || num <= 0 || int(int32(num)) != num {
+		return 0, false
+	}
+	return int32(num), true
+}
+
+func verifyLockedTaskOwner(callerTask, lockedTask string, lookup func() (string, error)) error {
+	if task := strings.TrimSpace(callerTask); task != "" && !strings.EqualFold(task, lockedTask) {
 		return stale
 	}
-	if task := strings.TrimSpace(c.Task); task != "" && task != locked[0] {
-		return stale
-	}
-	owner, err := q.SubmitGetInboxTaskID(ctx, c.ID)
+	owner, err := lookup()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stale
 	}
 	if err != nil {
 		return err
 	}
-	if owner != locked[0] {
+	if !strings.EqualFold(owner, lockedTask) {
 		return stale
 	}
 	return nil
+}
+
+func verifyStandalonePendingLetter(ctx context.Context, q *dbgen.Queries, letterID int64) error {
+	if q == nil || letterID <= 0 {
+		return stale
+	}
+	if _, err := q.SubmitLockPendingLetter(ctx, letterID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return stale
+		}
+		return err
+	}
+	_, err := q.GetMessageTaskID(ctx, letterID)
+	if err == nil {
+		return stale
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
+// checkSingleActionRev extends per-item CAS beyond approve/return to single
+// operator actions (answer, decide_critical, close_task, and standalone pending
+// dismiss/link) so unrelated desk activity does not cause spurious 409s.
+// Standalone take stays on strict globalRev until letter tracks its own revision.
+func checkSingleActionRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
+	switch c.Action {
+	case "approve", "return":
+		return checkSingleReviewRev(ctx, q, c, locked, updated, global)
+	case "answer":
+		return checkSingleTaskMessageRev(q, c, locked, updated, global, func() (string, error) {
+			return q.GetMessageTaskID(ctx, c.ID)
+		})
+	case "decide_critical":
+		return checkSingleTaskMessageRev(q, c, locked, updated, global, func() (string, error) {
+			return q.GetCriticalRequestTaskID(ctx, c.ID)
+		})
+	case "close_task":
+		return checkSingleCloseTaskRev(ctx, q, c, locked, updated, global)
+	case "dismiss":
+		return checkStandalonePendingDismissRev(ctx, q, c, locked, global)
+	case "link":
+		return checkStandalonePendingLinkRev(ctx, q, c, locked, updated, global)
+	default:
+		return stale
+	}
+}
+
+// A single review may outlive unrelated desk activity. Re-read the pending
+// request while holding the item and desk locks. Never trust a caller-provided
+// task ID as proof of the request's owner.
+func checkSingleReviewRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
+	if q == nil || (c.Action != "approve" && c.Action != "return") || c.ID <= 0 || !validSingleTaskRevWindow(c, locked, updated, global) {
+		return stale
+	}
+	return verifyLockedTaskOwner(c.Task, locked[0], func() (string, error) {
+		return q.SubmitGetInboxTaskID(ctx, c.ID)
+	})
+}
+
+func checkSingleTaskMessageRev(q *dbgen.Queries, c Command, locked []string, updated, global int64, lookup func() (string, error)) error {
+	if q == nil || c.ID <= 0 || !validSingleTaskRevWindow(c, locked, updated, global) {
+		return stale
+	}
+	return verifyLockedTaskOwner(c.Task, locked[0], lookup)
+}
+
+func checkSingleCloseTaskRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
+	if c.Action != "close_task" || !validSingleTaskRevWindow(c, locked, updated, global) {
+		return stale
+	}
+	taskRef := strings.TrimSpace(c.Task)
+	if taskRef == "" {
+		return stale
+	}
+	if num, ok := parseTaskNumber(taskRef); ok {
+		if q == nil {
+			return stale
+		}
+		return verifyLockedTaskOwner("", locked[0], func() (string, error) {
+			return q.SubmitGetTaskIDByNumber(ctx, &num)
+		})
+	}
+	if !strings.EqualFold(taskRef, locked[0]) {
+		return stale
+	}
+	return nil
+}
+
+func checkStandalonePendingDismissRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, global int64) error {
+	if c.Action != "dismiss" || c.ID <= 0 || c.Publish || len(c.Decisions) != 0 ||
+		strings.TrimSpace(c.Task) != "" || len(locked) != 0 || c.Rev >= global {
+		return stale
+	}
+	if err := deskkit.ValidateRevFloor(c.Rev, global); err != nil {
+		return err
+	}
+	return verifyStandalonePendingLetter(ctx, q, c.ID)
+}
+
+func checkStandalonePendingLinkRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
+	if c.Action != "link" || c.ID <= 0 || !validSingleTaskRevWindow(c, locked, updated, global) {
+		return stale
+	}
+	taskRef := strings.TrimSpace(c.Task)
+	if taskRef == "" || !strings.EqualFold(taskRef, locked[0]) {
+		return stale
+	}
+	return verifyStandalonePendingLetter(ctx, q, c.ID)
 }
 
 // checkActionRevFloor validates per-task CAS for a locked task row. When

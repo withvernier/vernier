@@ -77,9 +77,13 @@ func acquireRows(ctx context.Context, q *dbgen.Queries, c Command, perTask bool,
 		}
 		return []string{c.Task}, nil
 	}
+	resolvedPreLock, err := resolveMissingPreLockTasks(ctx, q, c, preLockTasks)
+	if err != nil {
+		return nil, err
+	}
 	var lockedItemRev int64
-	lockedTasks := make([]string, 0, len(preLockTasks))
-	for _, taskID := range preLockTasks {
+	lockedTasks := make([]string, 0, len(resolvedPreLock))
+	for _, taskID := range resolvedPreLock {
 		if item, err := q.LockItemRevForUpdate(ctx, taskID); err == nil {
 			lockedItemRev = item.UpdatedRev
 			lockedTasks = append(lockedTasks, taskID)
@@ -92,11 +96,60 @@ func acquireRows(ctx context.Context, q *dbgen.Queries, c Command, perTask bool,
 		return nil, err
 	}
 	if err := checkGlobalActionRev(c, lockedTasks, rev); err != nil {
-		if err := checkSingleReviewRev(ctx, q, c, lockedTasks, lockedItemRev, rev); err != nil {
+		if err := checkSingleActionRev(ctx, q, c, lockedTasks, lockedItemRev, rev); err != nil {
 			return nil, err
 		}
 	}
 	return lockedTasks, nil
+}
+
+func resolveMissingPreLockTasks(ctx context.Context, q *dbgen.Queries, c Command, preLockTasks []string) ([]string, error) {
+	if len(preLockTasks) > 0 || q == nil {
+		return preLockTasks, nil
+	}
+	var (
+		owner string
+		err   error
+	)
+	switch c.Action {
+	case "decide_critical":
+		if c.ID <= 0 || strings.TrimSpace(c.Task) != "" {
+			return preLockTasks, nil
+		}
+		owner, err = q.GetCriticalRequestTaskID(ctx, c.ID)
+	case "answer":
+		if c.ID <= 0 || strings.TrimSpace(c.Task) != "" {
+			return preLockTasks, nil
+		}
+		owner, err = q.GetMessageTaskID(ctx, c.ID)
+	case "close_task":
+		taskRef := strings.TrimSpace(c.Task)
+		if deskkit.IsUUID(taskRef) {
+			return []string{taskRef}, nil
+		}
+		num, ok := parseTaskNumber(taskRef)
+		if !ok {
+			return preLockTasks, nil
+		}
+		owner, err = q.SubmitGetTaskIDByNumber(ctx, &num)
+	case "link":
+		if taskRef := strings.TrimSpace(c.Task); deskkit.IsUUID(taskRef) {
+			return []string{taskRef}, nil
+		}
+		return preLockTasks, nil
+	default:
+		return preLockTasks, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return preLockTasks, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if owner = strings.TrimSpace(owner); deskkit.IsUUID(owner) {
+		return []string{owner}, nil
+	}
+	return preLockTasks, nil
 }
 
 func (l *Locked) allowsNewTask() bool {
