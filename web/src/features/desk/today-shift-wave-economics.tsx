@@ -107,10 +107,11 @@ function CoverageDetails({
   copy: (typeof COPY)[keyof typeof COPY];
   numbers: Intl.NumberFormat;
 }) {
+  const sourceGaps = coverage.source_gaps ?? [];
   const knownGaps = Object.entries(copy.gaps).filter(([code]) =>
-    coverage.source_gaps.includes(code),
+    sourceGaps.includes(code),
   );
-  const gapCount = `${copy.sourceGaps} · ${numbers.format(coverage.source_gaps.length)}`;
+  const gapCount = `${copy.sourceGaps} · ${numbers.format(sourceGaps.length)}`;
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       <span>
@@ -149,14 +150,15 @@ function AutonomyLeverage({
   numbers: Intl.NumberFormat;
   share: (value: number | null) => string;
 }) {
+  const items = cohorts ?? [];
   return (
     <div className="space-y-1 border-t border-border-subtle pt-2 text-xs">
       <h4 className="font-medium text-foreground">{copy.autonomy}</h4>
-      {cohorts.length === 0 ? (
+      {items.length === 0 ? (
         <p className="text-muted-foreground">{copy.unknown}</p>
       ) : (
         <ul className="space-y-1 text-muted-foreground">
-          {cohorts.map((cohort, index) => {
+          {items.map((cohort, index) => {
             const { gate_kind, risk_class } = cohort;
             const kind =
               gate_kind === "A2" || gate_kind === "A4" ? gate_kind : null;

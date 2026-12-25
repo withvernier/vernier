@@ -77,7 +77,7 @@ function makeAutonomyEntry(overrides: Partial<AutonomyAuditEntry> = {}): Autonom
     source_branch: "feat/vrn-403-r2", target_branch: "main", pre_merge_sha: "111aaaa", merged_sha: "", reverted_sha: "",
     status: "veto_pending", veto_until: "2026-12-17T10:00:15Z", reason: "Зелёные гейты",
     created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z",
-    card_id: 0, task_id: null, followed_recommendation: null, gate_snapshot: null,
+    card_id: 0, claim_token: null, claim_until: null, task_id: null, followed_recommendation: null, gate_snapshot: null,
     overridden_at: null, override_actor: "", override_reason: "", ...overrides,
   };
 }

@@ -7,7 +7,6 @@ import {
   useGetActivityTimeline,
   useGetOptimizationMetrics,
 } from "@/api/generated/desk";
-import type { DeskOptimizationMetricsResponse } from "@/api/desk/types";
 import type { RetrospectiveTaskMutation } from "@/api/desk/use-desk-mutations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -209,7 +208,7 @@ function TodayShiftBody(props: {
         enabled: isLive && normalizedData !== null,
         retry: false,
         staleTime: 15_000,
-        select: (data: DeskOptimizationMetricsResponse) => data?.wave_economics,
+        select: (data) => data?.wave_economics,
       },
     },
   );
