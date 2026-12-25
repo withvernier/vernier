@@ -1,0 +1,224 @@
+package factsheet
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestClassifyHunkProvenanceAllLabelsAndDeterminism(t *testing.T) {
+	blobA := strings.Repeat("a", 40)
+	blobB := strings.Repeat("b", 40)
+	blobC := strings.Repeat("c", 40)
+	blobD := strings.Repeat("d", 40)
+	blobE := strings.Repeat("e", 40)
+	blobF := strings.Repeat("f", 40)
+
+	in := ProvenanceInput{
+		RunID:    42,
+		Coverage: CoverageFull,
+		Trace: &ProcessTrace{
+			Coverage:       CoverageFull,
+			ReadFiles:      []string{"pkg/observed.go"},
+			BlindEditFiles: []string{"pkg/blind.go"},
+			TurningPoints: []TraceTurningPoint{
+				{ID: "tp-1", Kind: "blind_edit", Paths: []string{"pkg/blind_tp.go"}},
+			},
+		},
+		WrittenFiles: []string{"pkg/observed.go", "pkg/blind.go", "pkg/blind_tp.go", "pkg/mixed.go"},
+		DiffFiles: []DiffFileBlob{
+			{Path: "pkg/unobserved.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobB},
+			{Path: "pkg/observed.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobC},
+			{Path: "pkg/blind.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobD},
+			{Path: "pkg/blind_tp.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobD},
+			{Path: "pkg/carried.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobE},
+			{Path: "pkg/human.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobF},
+			{Path: "pkg/mixed.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobF},
+		},
+		PrevDecisionBlobs: map[string]string{
+			"pkg/carried.go": blobE,
+		},
+		WriteBlobSnapshots: []WriteBlobSnapshotInput{
+			{Path: "pkg/observed.go", PrevBlobOID: blobA, NewBlobOID: blobC, OriginKind: "agent"},
+			{Path: "pkg/mixed.go", PrevBlobOID: blobA, NewBlobOID: blobC, OriginKind: "agent"},
+		},
+		HumanDirectEdits: []HumanDirectEditInput{
+			{Path: "pkg/human.go", NewBlobOID: blobF, ActorID: "local"},
+		},
+	}
+
+	rep := ClassifyHunkProvenance(in)
+	if rep.Epistemic != EpistemicObservedFact || rep.Coverage != CoverageFull || !rep.HasUnobservedDiff {
+		t.Fatalf("unexpected report header: %+v", rep)
+	}
+	wantUnobserved := []string{"pkg/mixed.go", "pkg/unobserved.go"}
+	if !slices.Equal(rep.UnobservedPaths, wantUnobserved) {
+		t.Fatalf("UnobservedPaths = %v, want %v", rep.UnobservedPaths, wantUnobserved)
+	}
+
+	got := make(map[string]FileProvenance, len(rep.Files))
+	for _, f := range rep.Files {
+		got[f.Path] = f
+	}
+	wantLabels := map[string]struct {
+		label  ProvenanceLabel
+		reason string
+	}{
+		"pkg/observed.go":   {ProvenanceAgentObserved, ReasonAgentBlobMatched},
+		"pkg/blind.go":      {ProvenanceBlindEdit, ReasonBlindEditObserved},
+		"pkg/blind_tp.go":   {ProvenanceBlindEdit, ReasonBlindEditObserved},
+		"pkg/carried.go":    {ProvenanceCarriedOver, ReasonCarriedOverBlob},
+		"pkg/human.go":      {ProvenanceHumanDirect, ReasonConfirmedHumanDirect},
+		"pkg/unobserved.go": {ProvenanceUnobservedDiff, ReasonNoObservedWriteEvent},
+		"pkg/mixed.go":      {ProvenanceUnobservedDiff, ReasonBlobMismatchAfterWrite},
+	}
+	for p, want := range wantLabels {
+		f, ok := got[p]
+		if !ok {
+			t.Fatalf("missing path %s in report", p)
+		}
+		if f.Label != want.label || f.Reason != want.reason || f.Epistemic != EpistemicObservedFact {
+			t.Errorf("%s: got (%s, %s, %s), want (%s, %s, %s)", p, f.Label, f.Reason, f.Epistemic, want.label, want.reason, EpistemicObservedFact)
+		}
+	}
+	if rep.Summary.TotalFiles != 7 || rep.Summary.AgentObserved != 1 || rep.Summary.BlindEdit != 2 ||
+		rep.Summary.CarriedOver != 1 || rep.Summary.HumanDirect != 1 || rep.Summary.UnobservedDiff != 2 {
+		t.Fatalf("unexpected summary: %+v", rep.Summary)
+	}
+}
+
+func TestClassifyHunkProvenanceIncompleteCoverageDegradesHonestly(t *testing.T) {
+	blobA := strings.Repeat("1", 40)
+	blobB := strings.Repeat("2", 40)
+	blobC := strings.Repeat("3", 40)
+
+	for _, cov := range []string{"", CoveragePartial, CoverageNone, "untrusted"} {
+		res := DetectUnobservedDiff(ProvenanceInput{
+			Coverage: cov,
+			DiffFiles: []DiffFileBlob{
+				{Path: "a.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobB},
+				{Path: "carried.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobC},
+				{Path: "human.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobB},
+			},
+			PrevDecisionBlobs: map[string]string{"carried.go": blobC},
+			HumanDirectEdits:  []HumanDirectEditInput{{Path: "human.go", NewBlobOID: blobB}},
+		})
+		if res.Blocking || len(res.UnobservedPaths) != 0 || res.Epistemic != EpistemicNotObserved {
+			t.Fatalf("coverage=%q expected non-blocking not_observed, got %+v", cov, res)
+		}
+
+		rep := ClassifyHunkProvenance(ProvenanceInput{
+			Coverage: cov,
+			DiffFiles: []DiffFileBlob{
+				{Path: "a.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobB},
+				{Path: "carried.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobC},
+				{Path: "human.go", Status: "M", OldBlobOID: blobA, NewBlobOID: blobB},
+			},
+			PrevDecisionBlobs: map[string]string{"carried.go": blobC},
+			HumanDirectEdits:  []HumanDirectEditInput{{Path: "human.go", NewBlobOID: blobB}},
+		})
+		if rep.Summary.NotObserved != 1 || rep.Summary.CarriedOver != 1 || rep.Summary.HumanDirect != 1 || rep.Summary.UnobservedDiff != 0 {
+			t.Fatalf("coverage=%q unexpected summary: %+v", cov, rep.Summary)
+		}
+	}
+}
+
+func TestComputeHunkFingerprintSurvivesLineNumberShiftsAndParseDiffHunks(t *testing.T) {
+	patchV1 := strings.Join([]string{
+		"diff --git a/pkg/calc.go b/pkg/calc.go",
+		"--- a/pkg/calc.go",
+		"+++ b/pkg/calc.go",
+		"@@ -10,2 +10,2 @@ func Add()",
+		"-return a + b",
+		"+return a + b + 1",
+	}, "\n")
+	patchV2Shifted := strings.Join([]string{
+		"diff --git a/pkg/calc.go b/pkg/calc.go",
+		"--- a/pkg/calc.go",
+		"+++ b/pkg/calc.go",
+		"@@ -95,2 +120,2 @@ func Add()",
+		"-return a + b",
+		"+return a + b + 1",
+	}, "\n")
+
+	h1 := ParseDiffHunks(patchV1)["pkg/calc.go"]
+	h2 := ParseDiffHunks(patchV2Shifted)["pkg/calc.go"]
+	if len(h1) != 1 || len(h2) != 1 {
+		t.Fatalf("expected 1 hunk each, got %d and %d", len(h1), len(h2))
+	}
+	fp1 := ComputeHunkFingerprint(h1[0].OldLines, h1[0].NewLines)
+	fp2 := ComputeHunkFingerprint(h2[0].OldLines, h2[0].NewLines)
+	if len(fp1) != 64 || fp1 != fp2 {
+		t.Fatalf("expected identical 64-char fingerprint across shifted lines: %q vs %q", fp1, fp2)
+	}
+
+	fpDifferent := ComputeHunkFingerprint(h1[0].OldLines, []string{"return a + b + 2"})
+	if fp1 == fpDifferent {
+		t.Fatal("expected distinct fingerprint for changed hunk body")
+	}
+}
+
+func TestBuildPopulatesFactSheetProvenanceAndUnobservedSummary(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package demo\nfunc A() int { return 1 }\n")
+	r.write("b.go", "package demo\nfunc B() int { return 1 }\n")
+	baseSHA := r.commit("base")
+
+	r.write("a.go", "package demo\nfunc A() int { return 2 }\n")
+	r.write("b.go", "package demo\nfunc B() int { return 2 }\n")
+	headSHA := r.commit("head")
+
+	sheet, err := Build(context.Background(), Input{
+		RepoDir: r.dir,
+		BaseSHA: baseSHA,
+		HeadSHA: headSHA,
+		Provenance: &ProvenanceInput{
+			RunID:        77,
+			Coverage:     CoverageFull,
+			ReadFiles:    []string{"a.go"},
+			WrittenFiles: []string{"a.go"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if sheet.Provenance == nil {
+		t.Fatal("expected sheet.Provenance to be populated")
+	}
+	if !sheet.Provenance.HasUnobservedDiff || !slices.Equal(sheet.Provenance.UnobservedPaths, []string{"b.go"}) {
+		t.Fatalf("unexpected unobserved paths: %+v", sheet.Provenance)
+	}
+	if sheet.Summary.UnobservedDiffFiles != 1 {
+		t.Fatalf("Summary.UnobservedDiffFiles = %d, want 1", sheet.Summary.UnobservedDiffFiles)
+	}
+	if len(sheet.Provenance.Files) != 2 || len(sheet.Provenance.Files[0].Hunks) == 0 || len(sheet.Provenance.Files[0].NewBlobOID) != 40 {
+		t.Fatalf("expected full 40-char blob OID and parsed hunks, got %+v", sheet.Provenance.Files)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "a.go")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClassifyHunkProvenanceDeletedFileAndHumanDirectSnapshot(t *testing.T) {
+	zeroOID := strings.Repeat("0", 40)
+	blobOld := strings.Repeat("a", 40)
+	blobHuman := strings.Repeat("9", 40)
+
+	rep := ClassifyHunkProvenance(ProvenanceInput{
+		Coverage: CoverageFull,
+		DiffFiles: []DiffFileBlob{
+			{Path: "old.go", Status: "D", OldBlobOID: blobOld, NewBlobOID: zeroOID},
+			{Path: "human_snap.go", Status: "M", OldBlobOID: blobOld, NewBlobOID: blobHuman},
+		},
+		WriteBlobSnapshots: []WriteBlobSnapshotInput{
+			{Path: "old.go", PrevBlobOID: blobOld, NewBlobOID: "", OriginKind: "agent"},
+			{Path: "human_snap.go", PrevBlobOID: blobOld, NewBlobOID: blobHuman, OriginKind: "human_direct"},
+		},
+	})
+	if rep.HasUnobservedDiff || rep.Summary.AgentObserved != 1 || rep.Summary.HumanDirect != 1 {
+		t.Fatalf("expected deleted agent file and human_direct snapshot without unobserved_diff, got %+v", rep)
+	}
+}
