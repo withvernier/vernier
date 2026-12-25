@@ -5,14 +5,21 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/commands"
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/onboarding"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/orchestration/mail"
 	"vernier/internal/desk/orchestration/search"
 	"vernier/internal/desk/projection"
@@ -213,4 +220,200 @@ func registerMailAPI(a *App, api huma.API, host string) {
 	}
 	handlers.Register(api)
 	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch { return a.search().Universal(readState(a), runReadOnlyGit) })
+}
+
+type taskIntentDriftAdvisory struct {
+	TaskID  string `json:"task_id"`
+	PlanRev int    `json:"plan_rev"`
+	planning.IntentDriftAdvisory
+}
+
+func (m mailAdapter) addIntentDriftAdvisories(ctx context.Context, raw json.RawMessage) json.RawMessage {
+	if !deskkit.PrincipalFromContext(ctx).CanReviewOrMerge() {
+		return raw
+	}
+	var task struct {
+		ID, Kind, Repo, State, Verdict string
+		Plan                           int
+		ClosedStatus                   string `json:"closed_status"`
+		Parts                          []struct {
+			Key, State     string
+			Paths          []string
+			RequiredChecks []string `json:"required_checks"`
+		}
+	}
+	if json.Unmarshal(raw, &task) != nil || !deskkit.IsUUID(task.ID) || task.Repo == "" ||
+		task.Kind != "work" || task.ClosedStatus != "" || task.State != "results_due" ||
+		task.Plan <= 0 || task.Verdict != "approve" {
+		return raw
+	}
+
+	var rows []Criteria
+	parts := make(map[string]string)
+	seen := make(map[string]bool)
+	for _, part := range task.Parts {
+		switch part.State {
+		case "missing", "returned", "resubmit":
+		default:
+			continue
+		}
+		if part.Key == "" || len(part.Paths) == 0 || seen[part.Key] {
+			continue
+		}
+		seen[part.Key] = true
+		rows = append(rows, Criteria{Paths: part.Paths, RequiredChecks: part.RequiredChecks})
+		// The shared evaluator numbers its input rows from R1.
+		parts["R"+strconv.Itoa(len(rows))] = part.Key
+	}
+	if len(rows) == 0 {
+		return raw
+	}
+
+	evaluation := m.app.transactions().EvaluateIntentDrift(ctx, task.Repo, task.ID, rows, nil)
+	if evaluation.Degraded || len(evaluation.Advisories) == 0 {
+		return raw
+	}
+	advisories := make([]taskIntentDriftAdvisory, 0, len(evaluation.Advisories))
+	for _, advisory := range evaluation.Advisories {
+		part, ok := parts[advisory.Part]
+		if !ok {
+			continue
+		}
+		advisory.Part = part
+		advisories = append(advisories, taskIntentDriftAdvisory{
+			TaskID: task.ID, PlanRev: task.Plan, IntentDriftAdvisory: advisory,
+		})
+	}
+	if len(advisories) == 0 {
+		return raw
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return raw
+	}
+	encoded, err := json.Marshal(advisories)
+	if err != nil {
+		return raw
+	}
+	fields["intent_drift_advisories"] = encoded
+	enriched, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return enriched
+}
+
+func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {
+	return coordination.NewDeskCoordinatorSupervisor(app.coordination(), opts...)
+}
+
+// StartCoordinator starts the engine and the Desk River workers.
+// App.Close joins the workers before closing the database.
+func (a *App) StartCoordinator() {
+	services := a.coordination()
+	engine := services.CoordinatorEngine()
+	engine.Start()
+	if a.db != nil && a.warmupCtx != nil {
+		services.RunBackground(func(ctx context.Context) {
+			a.runRiverRuntime(ctx, engine)
+		})
+	}
+}
+
+type CoordinatorSupervisorOption = coordination.CoordinatorSupervisorOption
+type DeskCoordinatorSupervisor = coordination.DeskCoordinatorSupervisor
+
+func currentSkillSHA() string { return coordination.CurrentSkillSHA() }
+
+func revertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, preMergeSHA, mergedSHA string) (string, error) {
+	return coordination.RevertAutoMergeGit(ctx, repo, head, preMergeSHA, mergedSHA)
+}
+
+func synchronousIntakeJobBudget(timeout time.Duration) time.Duration {
+	return coordination.SynchronousIntakeJobBudget(timeout)
+}
+
+type coordinationActions struct{ app *App }
+
+func (c coordinationActions) Change(ctx context.Context, cmd Command) (transaction.Result, error) {
+	if cmd.Action == "receive" {
+		ctx = transaction.WithDelegatedTaskMessage(ctx)
+	}
+	return c.app.change(ctx, cmd)
+}
+
+func (c coordinationActions) NewWork(ctx context.Context, tx pgx.Tx) transaction.Work {
+	return c.app.transactions().NewWork(ctx, tx)
+}
+
+func (c coordinationActions) ReconcileReservedCommands(ctx context.Context) error {
+	return reconcileReservedCommands(c.app, ctx)
+}
+
+type coordinationMerges struct{ app *App }
+
+func (m coordinationMerges) Integrations(ctx context.Context, state json.RawMessage) []gitcheck.Integration {
+	return m.app.mergeService().Integrations(ctx, state)
+}
+
+func (m coordinationMerges) MergeFromMail(ctx context.Context, r coordination.MergeRequest) (coordination.MergeResult, error) {
+	resp, err := m.app.mergeService().MergeFromMail(ctx, integration.MergeRequest{
+		Rev: r.Rev, Repo: r.Repo, Source: r.Source, Target: r.Target,
+		SHA: r.SHA, TargetHead: r.TargetHead, SyncHead: r.SyncHead,
+		UpdateCheckout: r.UpdateCheckout, Confirm: r.Confirm, CleanupWorktree: r.CleanupWorktree,
+	})
+	return coordination.MergeResult{Mode: resp.Mode, Verified: resp.Verified, MergedSHA: resp.MergedSHA}, err
+}
+
+func (m coordinationMerges) RevertAutoMerge(ctx context.Context, target, preMerge, merged string) (string, error) {
+	return m.app.mergeService().RevertAutoMerge(ctx, target, preMerge, merged)
+}
+
+func (m coordinationMerges) IntegrationSuite(ctx context.Context, repo gitcheck.Repository, plan gitcheck.Integration, state json.RawMessage) error {
+	_, err := integrationSuite(ctx, repo, plan, state)
+	return err
+}
+
+func (a *App) coordination() *coordination.Services {
+	if a == nil {
+		return nil
+	}
+	a.coordOnce.Do(func() {
+		a.coordService = &coordination.Services{
+			Workspace: coordination.Workspace{
+				DB: a.db, StateQuery: stateQuery, Project: a.project, AuthRoot: a.authRoot, Repos: a.repos,
+				BranchResolver: branchesFor(a),
+			},
+			Actions: coordination.Actions{
+				ActionExecutor: coordinationActions{app: a},
+				RunnerControl:  runners(a),
+			},
+			MergeService: coordinationMerges{app: a},
+			Host: coordination.Host{
+				WarmupCtx:     a.warmupCtx,
+				EventStream:   &a.stream,
+				RuntimeHost:   a,
+				OperatorTopic: sseTopicOperator,
+				RunBackground: func(run func(context.Context)) {
+					a.warmupMu.Lock()
+					if a.warmupCtx.Err() != nil {
+						a.warmupMu.Unlock()
+						return
+					}
+					a.warmupWG.Add(1)
+					a.warmupMu.Unlock()
+					go func() {
+						defer a.warmupWG.Done()
+						run(a.warmupCtx)
+					}()
+				},
+			},
+		}
+	})
+	return a.coordService
+}
+
+func onboardingService(a *App) *onboarding.Service {
+	return a.coordination().OnboardingService(a.onboardingProbes)
 }
