@@ -10,6 +10,7 @@ enum VernierAgentProcessProbe {
 
     private static let ignoredDeskChildProcessNames: Set<String> = [
         "postgres", "pg_ctl", "initdb", "pg_isready", "pg_config", "pg_dump", "pg_restore", "psql",
+        "llama-server",
         "git", "git-remote-https", "git-remote-http", "ssh", "lsof", "ps", "osascript", "open", "afplay",
     ]
 

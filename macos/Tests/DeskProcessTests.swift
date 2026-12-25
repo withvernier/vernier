@@ -169,7 +169,11 @@ private func testArgumentsEnvironmentAndProbeHelpers() throws {
     )
     try XCTAssertNil(bundledEnv["VRN_PG_BIN"])
     try XCTAssertNil(bundledEnv["VRN_PG_AUTO_DOWNLOAD"], "do not set auto-download with bundled pg")
-    try XCTAssertTrue(bundledEnv["PATH"]?.hasPrefix("/App/Contents/Helpers/postgres/bin:/Users/test/.local/bin:") == true)
+    let bundledPathParts = (bundledEnv["PATH"] ?? "").split(separator: ":").map(String.init)
+    try XCTAssertTrue(
+        bundledEnv["PATH"]?.hasPrefix("/App/Contents/Helpers/postgres/bin:/Users/test/.bun/bin:/Users/test/.local/bin:/Users/test/go/bin:") == true
+    )
+    try XCTAssertTrue(bundledPathParts.contains("/usr/local/go/bin"), "child PATH includes /usr/local/go/bin")
     try XCTAssertTrue(bundledEnv["PATH"]?.hasSuffix(":/custom/bin") == true)
 
     let overrideEnv = DeskProcessHelpers.buildChildEnvironment(
@@ -192,6 +196,9 @@ private func testArgumentsEnvironmentAndProbeHelpers() throws {
         bundledPostgresBinPath: nil
     )
     try XCTAssertEqual(autoDownloadEnv["VRN_PG_AUTO_DOWNLOAD"], "1")
+    try XCTAssertTrue(
+        autoDownloadEnv["PATH"]?.hasPrefix("/Users/test/.bun/bin:/Users/test/.local/bin:/Users/test/go/bin:") == true
+    )
 
     let rebuildEnv = DeskProcessHelpers.buildRebuildEnvironment(
         baseEnv: ["PATH": "/extra"],

@@ -128,17 +128,18 @@ final class RemoteTLSSessionDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
+    // Use the async protocol requirement so Swift 6.1's ClangImporter does not
+    // conflict on the auth-challenge block's @MainActor/@Sendable annotation
+    // between WKNavigationDelegate (WebKit) and URLSessionDelegate (Foundation).
     func urlSession(
         _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        let (disposition, credential) = VernierTLSValidator.handleAuthChallenge(
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        VernierTLSValidator.handleAuthChallenge(
             challenge,
             profile: profile,
             secretStore: secretStore
         )
-        completionHandler(disposition, credential)
     }
 
     func urlSession(
@@ -146,7 +147,7 @@ final class RemoteTLSSessionDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         completionHandler(stopOnRedirect ? nil : request)
     }
