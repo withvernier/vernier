@@ -62,6 +62,7 @@ type HookBindingItem struct {
 	Phase           string     `json:"phase"`
 	Verdict         string     `json:"verdict,omitempty"`
 	PartState       string     `json:"part_state,omitempty"`
+	CriticalStatus  string     `json:"critical_status,omitempty"`
 	AllowedPaths    []string   `json:"allowed_paths"`
 	Tainted         bool       `json:"tainted"`
 	TaintSource     string     `json:"taint_source,omitempty"`
@@ -166,7 +167,13 @@ func AttachPolicyLease(resp *HookBindingResponse, cfg HookLeaseConfig) {
 	copy(paths, b.AllowedPaths)
 	phase := strings.TrimSpace(b.Phase)
 	if phase == "" {
-		phase = hookBindingPhase(b.Verdict, b.PartState)
+		phase = hookBindingPhase(b.Verdict, b.PartState, b.CriticalStatus)
+	} else if phase == "implement" && isCriticalGateBlocked(b.CriticalStatus) {
+		if b.Verdict != "" && b.Verdict != "approve" {
+			phase = "spec"
+		} else {
+			phase = "review"
+		}
 	}
 	lease := HookPolicyLease{
 		RunID:        b.RunID,
@@ -189,11 +196,16 @@ func AttachPolicyLease(resp *HookBindingResponse, cfg HookLeaseConfig) {
 	resp.LeaseKeyID = hookLeaseKeyID(cfg.Secret, cfg.KeyID)
 }
 
-func hookBindingPhase(verdict, partState string) string {
+func isCriticalGateBlocked(criticalStatus string) bool {
+	status := strings.TrimSpace(criticalStatus)
+	return status != "" && status != "approved"
+}
+
+func hookBindingPhase(verdict, partState, criticalStatus string) string {
 	if verdict != "approve" {
 		return "spec"
 	}
-	if partState == "review" {
+	if partState == "review" || isCriticalGateBlocked(criticalStatus) {
 		return "review"
 	}
 	return "implement"
@@ -260,9 +272,10 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 			TaskNumber:      taskNum,
 			Part:            row.Part,
 			Plan:            int64(row.PlanRev),
-			Phase:           hookBindingPhase(row.Verdict, row.PartState),
+			Phase:           hookBindingPhase(row.Verdict, row.PartState, row.CriticalStatus),
 			Verdict:         row.Verdict,
 			PartState:       row.PartState,
+			CriticalStatus:  row.CriticalStatus,
 			AllowedPaths:    paths,
 			Tainted:         row.Tainted,
 			TaintSource:     row.TaintSource,

@@ -1,22 +1,36 @@
 package runtime
 
 import (
+	"context"
 	"crypto/hmac"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/security"
 )
 
 func TestBindingPhaseAndWorktreeFilter(t *testing.T) {
-	for _, tc := range []struct{ verdict, state, want string }{
-		{"return", "review", "spec"},
-		{"approve", "review", "review"},
-		{"approve", "active", "implement"},
+	for _, tc := range []struct{ verdict, state, critical, want string }{
+		{"return", "review", "", "spec"},
+		{"return", "active", "pending", "spec"},
+		{"approve", "review", "", "review"},
+		{"approve", "review", "approved", "review"},
+		{"approve", "active", "", "implement"},
+		{"approve", "active", "approved", "implement"},
+		{"approve", "active", "pending", "review"},
+		{"approve", "active", "returned", "review"},
+		{"approve", "active", "renew", "review"},
+		{"approve", "active", "unauthorized", "review"},
 	} {
-		if got := hookBindingPhase(tc.verdict, tc.state); got != tc.want {
+		if got := hookBindingPhase(tc.verdict, tc.state, tc.critical); got != tc.want {
 			t.Errorf("%+v gave %q", tc, got)
 		}
 	}
@@ -120,4 +134,190 @@ func TestPerBearerPolicyLeaseIssuanceAndVerification(t *testing.T) {
 	if string(explicitCfg.Secret) != "shared-secret" {
 		t.Fatalf("expected VRN_HOOK_LEASE_SECRET precedence, got %q", string(explicitCfg.Secret))
 	}
+}
+
+func TestReadHookBindingsPropagatesCriticalStatus(t *testing.T) {
+	root := t.TempDir()
+	num := int32(1198)
+	makeRow := func(id int64, verdict, partState, critical string) dbgen.HookListActiveBindingsRow {
+		return dbgen.HookListActiveBindingsRow{
+			ID:             id,
+			TaskID:         "task-1198",
+			Number:         &num,
+			Part:           "R5",
+			PlanRev:        3,
+			Root:           root,
+			Branch:         "feat/r5",
+			BaseSha:        "41349a4306382a9c4573bf69b7b85544022e5ed9",
+			Holder:         "worker-r5",
+			SessionMode:    "worker",
+			Verdict:        verdict,
+			PartState:      partState,
+			CriticalStatus: critical,
+			AllowedPaths:   json.RawMessage(`["internal/desk/runtime/hook.go"]`),
+		}
+	}
+
+	cases := []struct {
+		name           string
+		verdict        string
+		partState      string
+		criticalStatus string
+		wantPhase      string
+	}{
+		{"no_gate", "approve", "active", "", "implement"},
+		{"approved", "approve", "active", "approved", "implement"},
+		{"pending", "approve", "active", "pending", "review"},
+		{"returned", "approve", "active", "returned", "review"},
+		{"renew", "approve", "active", "renew", "review"},
+		{"unauthorized", "approve", "active", "unauthorized", "review"},
+		{"unapproved_plan_with_pending_gate", "return", "active", "pending", "spec"},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &stubHookBindingDB{
+				rev:  int64(100 + i),
+				rows: []dbgen.HookListActiveBindingsRow{makeRow(int64(2000+i), tc.verdict, tc.partState, tc.criticalStatus)},
+			}
+			resp, err := ReadHookBindings(t.Context(), dbgen.New(db), "demo", root, HookBindingFilter{Worktree: root})
+			if err != nil {
+				t.Fatalf("ReadHookBindings: %v", err)
+			}
+			if resp.Rev != db.rev || resp.Binding == nil || len(resp.Bindings) != 1 {
+				t.Fatalf("unexpected response: %+v", resp)
+			}
+			if resp.Binding.CriticalStatus != tc.criticalStatus {
+				t.Fatalf("CriticalStatus = %q, want %q", resp.Binding.CriticalStatus, tc.criticalStatus)
+			}
+			if resp.Binding.Phase != tc.wantPhase {
+				t.Fatalf("Phase = %q, want %q", resp.Binding.Phase, tc.wantPhase)
+			}
+		})
+	}
+}
+
+func TestHookPolicyLeaseBlocksCriticalGate(t *testing.T) {
+	now := time.Unix(1_766_300_000, 0).UTC()
+	secret := []byte("lease-test-secret")
+	cfg := HookLeaseConfig{Secret: secret, KeyID: "test-key", Now: func() time.Time { return now }}
+
+	for _, tc := range []struct {
+		name           string
+		phase          string
+		verdict        string
+		partState      string
+		criticalStatus string
+		wantPhase      string
+	}{
+		{"empty_gate_allows_implement", "", "approve", "active", "", "implement"},
+		{"approved_gate_allows_implement", "", "approve", "active", "approved", "implement"},
+		{"pending_gate_blocks_derived", "", "approve", "active", "pending", "review"},
+		{"returned_gate_blocks_derived", "", "approve", "active", "returned", "review"},
+		{"renew_gate_blocks_derived", "", "approve", "active", "renew", "review"},
+		{"unauthorized_gate_blocks_derived", "", "approve", "active", "unauthorized", "review"},
+		{"pending_gate_overrides_implement_phase", "implement", "approve", "active", "pending", "review"},
+		{"pending_gate_before_plan_approval_stays_spec", "", "return", "active", "pending", "spec"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := HookBindingResponse{
+				Rev:     55,
+				Project: "demo",
+				Binding: &HookBindingItem{
+					RunID:          2064,
+					TaskKey:        "VRN-1198",
+					Part:           "R5",
+					Plan:           3,
+					Phase:          tc.phase,
+					Verdict:        tc.verdict,
+					PartState:      tc.partState,
+					CriticalStatus: tc.criticalStatus,
+					AllowedPaths:   []string{"internal/desk/runtime/hook.go"},
+				},
+			}
+			AttachPolicyLease(&resp, cfg)
+			if resp.PolicyLease == nil || resp.PolicyLeaseSig == "" {
+				t.Fatalf("expected signed PolicyLease, got %+v", resp)
+			}
+			if resp.PolicyLease.Phase != tc.wantPhase {
+				t.Fatalf("PolicyLease.Phase = %q, want %q", resp.PolicyLease.Phase, tc.wantPhase)
+			}
+			if err := security.VerifyPolicyLease(*resp.PolicyLease, resp.PolicyLeaseSig, secret, now.Add(5*time.Second)); err != nil {
+				t.Fatalf("VerifyPolicyLease failed: %v", err)
+			}
+		})
+	}
+}
+
+type stubHookBindingDB struct {
+	rev  int64
+	rows []dbgen.HookListActiveBindingsRow
+}
+
+func (s *stubHookBindingDB) Exec(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errors.New("unexpected Exec")
+}
+
+func (s *stubHookBindingDB) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	return 0, errors.New("unexpected CopyFrom")
+}
+
+func (s *stubHookBindingDB) QueryRow(context.Context, string, ...interface{}) pgx.Row {
+	return stubRevRow{rev: s.rev}
+}
+
+func (s *stubHookBindingDB) Query(context.Context, string, ...interface{}) (pgx.Rows, error) {
+	return &stubBindingRows{rows: s.rows, idx: -1}, nil
+}
+
+type stubRevRow struct{ rev int64 }
+
+func (r stubRevRow) Scan(dest ...any) error {
+	if len(dest) != 1 {
+		return fmt.Errorf("unexpected rev scan count %d", len(dest))
+	}
+	*(dest[0].(*int64)) = r.rev
+	return nil
+}
+
+type stubBindingRows struct {
+	pgx.Rows
+	rows []dbgen.HookListActiveBindingsRow
+	idx  int
+}
+
+func (r *stubBindingRows) Close()     {}
+func (r *stubBindingRows) Err() error { return nil }
+func (r *stubBindingRows) Next() bool {
+	r.idx++
+	return r.idx < len(r.rows)
+}
+
+func (r *stubBindingRows) Scan(dest ...any) error {
+	row := r.rows[r.idx]
+	if len(dest) != 21 {
+		return fmt.Errorf("unexpected binding scan count %d", len(dest))
+	}
+	*(dest[0].(*int64)) = row.ID
+	*(dest[1].(*string)) = row.TaskID
+	*(dest[2].(**int32)) = row.Number
+	*(dest[3].(*string)) = row.Part
+	*(dest[4].(*int32)) = row.PlanRev
+	*(dest[5].(*string)) = row.Root
+	*(dest[6].(*string)) = row.Branch
+	*(dest[7].(*string)) = row.BaseSha
+	*(dest[8].(*string)) = row.Holder
+	*(dest[9].(*string)) = row.SessionMode
+	*(dest[10].(*string)) = row.WaveID
+	*(dest[11].(**int64)) = row.ParentRunID
+	*(dest[12].(*bool)) = row.Tainted
+	*(dest[13].(*string)) = row.TaintSource
+	*(dest[14].(**time.Time)) = row.TaintedAt
+	*(dest[15].(**time.Time)) = row.TaintEndorsedAt
+	*(dest[16].(*string)) = row.TaintEndorsedBy
+	*(dest[17].(*string)) = row.Verdict
+	*(dest[18].(*string)) = row.PartState
+	*(dest[19].(*string)) = row.CriticalStatus
+	*(dest[20].(*json.RawMessage)) = row.AllowedPaths
+	return nil
 }

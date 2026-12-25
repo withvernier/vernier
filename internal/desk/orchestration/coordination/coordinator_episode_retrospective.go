@@ -122,7 +122,7 @@ func projectEpisodeRetrospective(trace coordinator.EpisodeTrace, verified map[st
 		case coordinator.TPTestPass:
 		case coordinator.TPHookDeny:
 			point.Code, point.Repeat = retrospectiveDenyCode(tp.Code), tp.Repeat
-		case coordinator.TPExplicitRevert:
+		case coordinator.TPExplicitRevert, coordinator.TPBlindEdit:
 			point.Paths = retainedEpisodePaths(tp.Paths, verified)
 		default:
 			continue
@@ -202,7 +202,7 @@ func retrospectivePathCandidates(trace coordinator.EpisodeTrace) []string {
 	}
 	add(trace.FinalDiffFiles...)
 	for _, point := range trace.TurningPoints {
-		if point.Kind == coordinator.TPExplicitRevert {
+		if point.Kind == coordinator.TPExplicitRevert || point.Kind == coordinator.TPBlindEdit {
 			add(point.Paths...)
 		}
 	}

@@ -117,6 +117,57 @@ func TestEpisodeRetrospectiveReadsLegacyAndPartialLedger(t *testing.T) {
 	}
 }
 
+func TestEpisodeRetrospectivePreservesBlindEditVerifiedPaths(t *testing.T) {
+	sup, mq := retrospectiveTelemetryFixture(t)
+	repo, base, _ := retrospectiveGitFixture(t)
+
+	// Create an ephemeral file that exists during Observe (triggering TPBlindEdit)
+	// and is removed before finalization so it cannot be verified in git trees.
+	ephemeral := filepath.Join(repo, "src/ephemeral.go")
+	if err := os.WriteFile(ephemeral, []byte("package ephemeral\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := coordination.CoordinatorDispatch{ID: 702, TaskKey: "VRN-1198", PartKey: "R5", ProfileID: "claude", WorktreePath: repo}
+	ad := sup.TrackDispatch(d, coordinator.RunnerProfile{Binary: "claude", Parser: coordinator.ParserClaudeJSONL}, 2064)
+	ad.ConfigureEpisodeRepo(repo, base)
+
+	var sessionRecorded atomic.Bool
+	// src/rollback.go is unchanged in git diff/HEAD vs base, and no test arcs or reverts happen,
+	// so only retrospectivePathCandidates collecting TPBlindEdit paths can verify it.
+	sup.HandleDispatchEvent(ad, d.ID, "", &sessionRecorded, coordinator.ParsedEvent{
+		Kind: coordinator.EventToolStart,
+		Tool: &coordinator.ToolEvent{CallID: "w1", Action: "write", Paths: []string{"src/rollback.go", "src/ephemeral.go"}},
+	})
+	if err := os.Remove(ephemeral); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	sup.FinalizeDispatchTelemetry(ad, coordinator.RunResult{StartedAt: now.Add(-time.Second), EndedAt: now}, coordinator.DispatchCompleted, "")
+	rows := retrospectiveTelemetryRows(t, mq)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(rows))
+	}
+	_, raw := decodeRetrospectiveLedger(t, rows[0].Ledger)
+	var projection retainedEpisodeAssertions
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		t.Fatal(err)
+	}
+	if len(projection.TurningPoints) != 2 {
+		t.Fatalf("got %d turning points, want 2: %+v", len(projection.TurningPoints), projection.TurningPoints)
+	}
+	if projection.TurningPoints[0].Kind != coordinator.TPBlindEdit || !slices.Equal(projection.TurningPoints[0].Paths, []string{"src/rollback.go"}) {
+		t.Errorf("tracked blind edit not preserved: %+v", projection.TurningPoints[0])
+	}
+	if projection.TurningPoints[1].Kind != coordinator.TPBlindEdit || len(projection.TurningPoints[1].Paths) != 0 {
+		t.Errorf("unverified blind edit path was not filtered: %+v", projection.TurningPoints[1])
+	}
+	if bytes.Contains(raw, []byte("src/ephemeral.go")) || bytes.Contains(raw, []byte("blind edit:")) {
+		t.Errorf("projection leaked unverified path or summary: %s", raw)
+	}
+}
+
 type retainedEpisodeAssertions struct {
 	SchemaVersion      int    `json:"schema_version"`
 	TraceSchemaVersion int    `json:"trace_schema_version"`
@@ -142,10 +193,17 @@ func assertRetrospectiveSignals(t *testing.T, p retainedEpisodeAssertions) {
 	if !slices.Equal(p.FinalDiffFiles, []string{"src/changed.go", "src/new.go", "src/untracked.go"}) {
 		t.Errorf("unexpected final diff paths: %v", p.FinalDiffFiles)
 	}
-	if len(p.TestArcs) != 1 || len(p.TurningPoints) != 5 {
+	if len(p.TestArcs) != 1 || len(p.TurningPoints) != 7 {
 		t.Fatalf("unexpected signals: %+v", p)
 	}
-	arc, fail, deny, unknown, revert, pass := p.TestArcs[0], p.TurningPoints[0], p.TurningPoints[1], p.TurningPoints[2], p.TurningPoints[3], p.TurningPoints[4]
+	arc := p.TestArcs[0]
+	blindChanged, fail, deny, unknown, blindRollback, revert, pass := p.TurningPoints[0], p.TurningPoints[1], p.TurningPoints[2], p.TurningPoints[3], p.TurningPoints[4], p.TurningPoints[5], p.TurningPoints[6]
+	if blindChanged.Kind != coordinator.TPBlindEdit || !slices.Equal(blindChanged.Paths, []string{"src/changed.go"}) {
+		t.Errorf("blind edit signal for changed file lost: %+v", blindChanged)
+	}
+	if blindRollback.Kind != coordinator.TPBlindEdit || !slices.Equal(blindRollback.Paths, []string{"src/rollback.go"}) {
+		t.Errorf("blind edit signal for rollback file lost: %+v", blindRollback)
+	}
 	if fail.Kind != coordinator.TPTestFail || fail.Failure == nil || fail.Failure.FailureKind != coordinator.FailureKindAssertion ||
 		fail.Failure.ExitCode == nil || *fail.Failure.ExitCode != 1 || !slices.Equal(fail.Failure.FailedTests, []string{"TestRegression"}) {
 		t.Errorf("failure signal lost: %+v", fail)
