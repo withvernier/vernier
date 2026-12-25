@@ -30,6 +30,24 @@ function makeMerge(task: RawTask): Integration {
   };
 }
 
+type DeskMutationsResult = ReturnType<typeof useDeskMutations>;
+
+function Harness({
+  snapshot,
+  rev,
+  onUpdate,
+}: {
+  snapshot?: StateSnapshot;
+  rev: number;
+  onUpdate: (value: DeskMutationsResult) => void;
+}) {
+  onUpdate(useDeskMutations({
+    mode: "live", liveReady: true, rev, snapshot, defaultRepo: "vernier",
+    invalidateAll: () => {}, demoItems: [], setDemoItems: () => {},
+  }));
+  return null;
+}
+
 it("keeps pending merge errors and removes errors for missing, completed, or closed merges on refresh", async () => {
   const tasks = [101, 102, 103, 104].map(makeTask);
   const merges = tasks.map(makeMerge);
@@ -42,15 +60,8 @@ it("keeps pending merge errors and removes errors for missing, completed, or clo
     fetch: globals.fetch, IS_REACT_ACT_ENVIRONMENT: globals.IS_REACT_ACT_ENVIRONMENT,
   };
   const queryClient = new QueryClient();
-  let latest!: ReturnType<typeof useDeskMutations>;
-
-  function Harness({ snapshot, rev }: { snapshot?: StateSnapshot; rev: number }) {
-    latest = useDeskMutations({
-      mode: "live", liveReady: true, rev, snapshot, defaultRepo: "vernier",
-      invalidateAll: () => {}, demoItems: [], setDemoItems: () => {},
-    });
-    return null;
-  }
+  let latest!: DeskMutationsResult;
+  const onUpdate = (value: DeskMutationsResult) => { latest = value; };
 
   Object.assign(globals, {
     window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
@@ -62,7 +73,7 @@ it("keeps pending merge errors and removes errors for missing, completed, or clo
   });
   const root = createRoot(dom.window.document.getElementById("root")!);
   const refresh = (rev: number, snapshot?: StateSnapshot) => act(async () => {
-    root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Harness, { snapshot, rev })));
+    root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Harness, { snapshot, rev, onUpdate })));
   });
 
   try {
