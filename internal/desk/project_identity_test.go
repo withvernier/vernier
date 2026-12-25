@@ -11,12 +11,17 @@ import (
 func identityProject(t *testing.T, dir, repo string) *App {
 	t.Helper()
 	requireDeskPostgres(t)
+	t.Setenv("VRN_COORDINATOR_CONFIG_DIR", t.TempDir())
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_EMBED_MODEL", "")
 	t.Setenv("VRN_EMBED_URL", "")
 	app, err := OpenProject(t.Context(), dir, repo, "main")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.db.Exec(t.Context(), `UPDATE coordinator_settings SET mode = 'paused' WHERE id = 1`); err != nil {
+		app.Close()
 		t.Fatal(err)
 	}
 	return app

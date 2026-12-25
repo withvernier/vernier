@@ -108,6 +108,9 @@ func Start(ctx context.Context, b Bootstrap) (*Cluster, error) {
 	if err := b.InitDB(ctx, c.pgData); err != nil {
 		return nil, err
 	}
+	if err := appendPGConfig(filepath.Join(c.pgData, "postgresql.conf"), "\nmax_locks_per_transaction = 256\n"); err != nil {
+		return nil, err
+	}
 	blankData := filepath.Join(dir, "blank-pgdata")
 	if err := clonePGDataDir(c.pgData, blankData); err != nil {
 		return nil, fmt.Errorf("clone blank pgdata: %w", err)
@@ -131,15 +134,19 @@ func Start(ctx context.Context, b Bootstrap) (*Cluster, error) {
 	return c, nil
 }
 
-func appendSharedPGConfig(confPath, socketDir string) error {
+func appendPGConfig(confPath, content string) error {
 	f, err := os.OpenFile(confPath, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	escaped := strings.ReplaceAll(socketDir, "'", "''")
-	_, err = fmt.Fprintf(f, "\ncluster_name = '%s'\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nmax_connections = 200\nshared_buffers = '64MB'\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\nautovacuum = off\nwal_level = minimal\nmax_wal_senders = 0\ncheckpoint_timeout = '30min'\njit = off\n", filepath.Base(socketDir), escaped)
+	_, err = f.WriteString(content)
 	return err
+}
+
+func appendSharedPGConfig(confPath, socketDir string) error {
+	escaped := strings.ReplaceAll(socketDir, "'", "''")
+	return appendPGConfig(confPath, fmt.Sprintf("\ncluster_name = '%s'\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nmax_connections = 200\nshared_buffers = '64MB'\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\nautovacuum = off\nwal_level = minimal\nmax_wal_senders = 0\ncheckpoint_timeout = '30min'\njit = off\n", filepath.Base(socketDir), escaped))
 }
 
 func (c *Cluster) startForegroundPostgres(ctx context.Context) error {
