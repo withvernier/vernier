@@ -22,19 +22,19 @@ import (
 )
 
 type ChiefEngine struct {
-	app          *Services
-	mu           sync.RWMutex
-	turnMu       sync.Mutex
-	executor     coordinator.ChiefExecutor
-	coalescer    *coordinator.EventCoalescer
+	app                       *Services
+	mu                        sync.RWMutex
+	turnMu                    sync.Mutex
+	executor                  coordinator.ChiefExecutor
+	coalescer                 *coordinator.EventCoalescer
 	stream                    *coord.ChiefTurnStreamHub
 	lastIntakeID              int64
 	synthesizedAboveWatermark map[int64]struct{}
 	started                   bool
-	stopped      bool
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
-	cardLocks    chiefCardLocks
+	stopped                   bool
+	cancel                    context.CancelFunc
+	wg                        sync.WaitGroup
+	cardLocks                 chiefCardLocks
 }
 
 func (e *ChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
@@ -129,6 +129,8 @@ func (e *ChiefEngine) Start() {
 	cancelSettings()
 	if latest, err := q.CoordinatorChiefGetLatestCompletedTurn(ctx, e.ProjectKey()); err == nil && latest.InputDigest != "" {
 		e.coalescer.SetLastProcessedDigest(latest.InputDigest)
+	} else if err != nil {
+		pgops.LogNonFatalErr("chief.load_latest_completed_turn", err, pgx.ErrNoRows, context.Canceled)
 	}
 	if persisted := e.app.IntakeEngine().lastSynthesizedIntakeID(ctx); persisted > 0 {
 		e.mu.Lock()
@@ -285,6 +287,8 @@ func (e *ChiefEngine) PersistActionCards(
 				continue
 			}
 			pgops.LogNonFatalErrf(q.CoordinatorCardSupersedePendingByDedupeKey(ctx, card.DedupeKey), "chief.supersede_pending_card(dedupe=%s)", card.DedupeKey)
+		} else if !errors.Is(gErr, pgx.ErrNoRows) {
+			pgops.LogNonFatalErrf(gErr, "chief.get_pending_card(dedupe=%s)", card.DedupeKey)
 		}
 		bDec := e.coalescer.Budget().EvaluateCard(coordinator.CardCandidate{Kind: card.Kind, DedupeKey: card.DedupeKey, StateDigest: card.StateDigest, Priority: coordinator.EventPriority(card.Priority), RiskLevel: card.RiskLevel, Title: card.Title})
 		if bDec.Action != coordinator.BudgetActionAllow {

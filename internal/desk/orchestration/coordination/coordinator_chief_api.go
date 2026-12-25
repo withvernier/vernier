@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
@@ -170,17 +171,23 @@ func (e *ChiefEngine) status(ctx context.Context) (CoordinatorChiefStatusRespons
 	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey()); err == nil {
 		v := coord.MapCoordinatorSessionRow(sess)
 		sessView = &v
+	} else {
+		pgops.LogNonFatalErr("chief.status.get_active_session", err, pgx.ErrNoRows)
 	}
 	var turnView *CoordinatorTurnView
 	if turn, err := q.CoordinatorChiefGetLatestCompletedTurn(ctx, e.ProjectKey()); err == nil {
 		v := coord.TurnViewFromRow(turn)
 		turnView = &v
+	} else {
+		pgops.LogNonFatalErr("chief.status.get_latest_completed_turn", err, pgx.ErrNoRows)
 	}
 	counts := map[string]int{}
 	if rows, err := q.CoordinatorCardCountByStatus(ctx); err == nil {
 		for _, r := range rows {
 			counts[r.Status] = int(r.Total)
 		}
+	} else {
+		pgops.LogNonFatalErr("chief.status.count_cards_by_status", err)
 	}
 	return CoordinatorChiefStatusResponse{
 		Settings: coord.MapChiefSettingsRow(snap.ChiefSettings), Session: sessView, LatestTurn: turnView,
@@ -193,20 +200,35 @@ func (e *ChiefEngine) resetSession(ctx context.Context, reason string) (Coordina
 	if e.app == nil || e.app.DB == nil {
 		return CoordinatorChiefStatusResponse{}, errors.New("база данных не инициализирована")
 	}
+	if err := e.closeActiveSessionForReset(ctx, reason); err != nil {
+		return CoordinatorChiefStatusResponse{}, err
+	}
+	return e.status(ctx)
+}
+
+func (e *ChiefEngine) closeActiveSessionForReset(ctx context.Context, reason string) error {
 	e.turnMu.Lock()
+	defer e.turnMu.Unlock()
 	q := dbgen.New(e.app.DB)
 	snap, snapErr := e.BuildStateSnapshot(ctx, q)
-	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey()); err == nil {
-		summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, strings.TrimSpace(reason))
-		_, _ = q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
-			ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
-		})
-		if snapErr == nil {
-			e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: sess.ID, Private: true})
-		}
+	pgops.LogNonFatalErr("chief.reset_session.build_snapshot", snapErr)
+	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	e.turnMu.Unlock()
-	return e.status(ctx)
+	if err != nil {
+		return err
+	}
+	summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, strings.TrimSpace(reason))
+	if _, err := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
+		ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
+	}); err != nil {
+		return err
+	}
+	if snapErr == nil {
+		e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: sess.ID, Private: true})
+	}
+	return nil
 }
 
 var errChiefSessionNotFound = coord.ErrChiefSessionNotFound
@@ -283,7 +305,8 @@ func (e *ChiefEngine) listTurns(ctx context.Context, sessionID int64, limit int,
 		return CoordinatorChiefTurnsResponse{}, errors.New("база данных не инициализирована")
 	}
 	q := dbgen.New(e.app.DB)
-	rev, _ := q.GetDeskRev(ctx)
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("chief.list_turns.get_desk_rev", revErr)
 	var cachedDigest string
 	if e.coalescer != nil {
 		cachedDigest = e.coalescer.Stats().LastDigest

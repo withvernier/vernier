@@ -11,12 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/pgops"
 )
 
 type ActiveDispatch struct {
@@ -144,7 +142,7 @@ func (s *DeskCoordinatorSupervisor) startDispatchProcess(ad *ActiveDispatch, spe
 			ad.maxTimedOut.Store(true)
 			spec.logStream.Append(coordinator.StreamStderr, fmt.Sprintf("max runtime exceeded (%s); stopping process group", elapsed.Round(time.Second)))
 			if proc := ad.currentProc(); proc != nil {
-				_ = proc.Stop(context.Background(), s.stopGrace)
+				pgops.LogNonFatalErrf(proc.Stop(context.Background(), s.stopGrace), "supervisor.max_duration.stop_process(dispatch=%d)", d.ID)
 			}
 		},
 	})
@@ -183,7 +181,7 @@ func (s *DeskCoordinatorSupervisor) activateDispatch(ctx context.Context, q *dbg
 		Pid: int32(ad.proc.PID()), Pgid: int32(ad.proc.PGID()), LogPath: logPath,
 	}); err != nil {
 		ad.stopRequested.Store(true)
-		_ = ad.proc.Stop(context.Background(), s.stopGrace)
+		pgops.LogNonFatalErrf(ad.proc.Stop(context.Background(), s.stopGrace), "supervisor.activate.stop_process(dispatch=%d)", ad.id)
 		ad.logStream.Close()
 		close(ad.done)
 		return err
@@ -243,11 +241,7 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 			status, errMsg = s.verifyExitZeroOutcome(ad)
 		}
 		s.cleanupDispatchFastFailure(ad, res, status, maxTimedOut)
-		s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-			_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
-				ID: ad.id, Status: status, ExitCode: &exitCode32, ErrorMessage: errMsg,
-			})
-		})
+		s.finishDispatchState(ad.id, status, &exitCode32, errMsg)
 		if status == coordinator.DispatchCompleted {
 			s.breaker.RecordSuccess()
 		} else if status == coordinator.DispatchFailed {
@@ -256,24 +250,6 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 	}
 	s.FinalizeDispatchTelemetry(ad, res, status, errMsg)
 	s.publishCoordinatorEvent("coordinator", ad.id)
-}
-
-func (s *DeskCoordinatorSupervisor) stopDispatchWorkRuns(ad *ActiveDispatch) {
-	if ad.workRunID > 0 {
-		s.app.StopRunnerWorkRunBestEffort(ad.taskID, ad.workRunID, ad.holder)
-	}
-	if ad.taskID == "" || ad.partKey == "" || strings.TrimSpace(ad.holder) == "" {
-		return
-	}
-	var ids []int64
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-		ids, _ = q.CoordinatorListOpenWorkRunsByTaskPartHolder(ctx, dbgen.CoordinatorListOpenWorkRunsByTaskPartHolderParams{TaskID: ad.taskID, Part: ad.partKey, Holder: ad.holder})
-	})
-	for _, id := range ids {
-		if id > 0 && id != ad.workRunID {
-			s.app.StopRunnerWorkRunBestEffort(ad.taskID, id, ad.holder)
-		}
-	}
 }
 
 func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) bool {
@@ -350,9 +326,7 @@ func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) b
 		return false
 	}
 	ad.swapRuntime(proc, wd)
-	_ = crashdb.New(s.app.DB).CrashUpdateDispatchRunningProcess(ctx, crashdb.CrashUpdateDispatchRunningProcessParams{
-		ID: ad.id, Pid: int32(proc.PID()), Pgid: int32(proc.PGID()),
-	})
+	s.updateRunningDispatchProcess(ctx, ad.id, proc, "auto_compact")
 	wd.Start(context.Background())
 	s.publishCoordinatorEvent("coordinator", ad.id)
 	return true
@@ -427,130 +401,12 @@ func (s *DeskCoordinatorSupervisor) Shutdown(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, dispatchID := range ids {
 		wg.Go(func() {
-			_ = s.StopDispatch(ctx, dispatchID)
-			s.withDB(func(dbCtx context.Context, q *dbgen.Queries) {
-				_, _ = q.CoordinatorMarkDispatchInterruptedByRestart(dbCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
-					ID: dispatchID, ErrorMessage: "остановлен при завершении работы vrn-desk",
-				})
-			})
+			pgops.LogNonFatalErrf(s.StopDispatch(ctx, dispatchID), "supervisor.shutdown.stop_dispatch(id=%d)", dispatchID)
+			s.markDispatchInterruptedByRestart(dispatchID, "остановлен при завершении работы vrn-desk")
 		})
 	}
 	wg.Wait()
 	s.logs.CloseAll()
-}
-
-// ReadLogTail returns trailing log lines from the live ring buffer or persisted log file.
-func (s *DeskCoordinatorSupervisor) ReadLogTail(dispatchID int64, maxLines int) (string, error) {
-	if lines, ok := s.logs.Tail(dispatchID, maxLines); ok && lines != "" {
-		return lines, nil
-	}
-	if s.app == nil || s.app.DB == nil {
-		return "", nil
-	}
-	qCtx, cancel := context.WithTimeout(context.Background(), coordDBOpTimeout)
-	defer cancel()
-	row, err := dbgen.New(s.app.DB).CoordinatorGetDispatchByID(qCtx, dispatchID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errDispatchNotFound
-	}
-	if err != nil || row.LogPath == "" {
-		return "", err
-	}
-	return coord.ReadTailFromFile(row.LogPath, maxLines)
-}
-
-func (s *DeskCoordinatorSupervisor) handleBreakerTrip(reason string) {
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-		_ = q.CoordinatorEnsureSettings(ctx)
-		_, _ = q.CoordinatorSetPausedByBreaker(ctx, reason)
-		s.publishCoordinatorEvent("coordinator", 0)
-	})
-}
-
-func (s *DeskCoordinatorSupervisor) markDispatchStalled(dispatchID int64) {
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-		if _, err := q.CoordinatorMarkDispatchStalled(ctx, dispatchID); err == nil {
-			s.publishCoordinatorEvent("coordinator", dispatchID)
-		}
-	})
-}
-
-func (s *DeskCoordinatorSupervisor) touchDispatchActivity(dispatchID int64) {
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) { _ = q.CoordinatorTouchDispatchActivity(ctx, dispatchID) })
-}
-
-func (s *DeskCoordinatorSupervisor) publishCoordinatorEvent(kind string, dispatchID int64) {
-	if s.app == nil {
-		return
-	}
-	var rev int64
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) { rev, _ = q.GetDeskRev(ctx) })
-	s.app.PublishEvent(StreamEvent{Rev: rev, Kind: kind, Request: dispatchID, Private: true})
-}
-
-func (s *DeskCoordinatorSupervisor) resolveWatchdogTimeouts(profile coordinator.RunnerProfile) (time.Duration, time.Duration) {
-	coord := s.app.CoordinatorEngine()
-	coord.mu.RLock()
-	cfg := coord.coordCfg
-	coord.mu.RUnlock()
-
-	idle, maxDur := coordinator.ResolveTimeouts(cfg, profile)
-	if s.overrideIdle > 0 {
-		idle = s.overrideIdle
-	}
-	if s.overrideMax > 0 {
-		maxDur = s.overrideMax
-	}
-	return idle, maxDur
-}
-
-func (s *DeskCoordinatorSupervisor) recordDispatchSessionID(dispatchID int64, sessionID string) {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		return
-	}
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-		_ = q.CoordinatorSetDispatchSessionID(ctx, dbgen.CoordinatorSetDispatchSessionIDParams{
-			ID: dispatchID, ProviderSessionID: sid,
-		})
-	})
-}
-
-func (s *DeskCoordinatorSupervisor) verifyExitZeroOutcome(ad *ActiveDispatch) (string, string) {
-	if s == nil || s.app == nil || s.app.DB == nil || ad == nil || ad.taskID == "" || ad.partKey == "" {
-		return coordinator.DispatchCompleted, ""
-	}
-	if coordinator.IsPlanDispatch(ad.partKey) {
-		return s.verifyPlanOutcome(ad.taskID)
-	}
-	var partState string
-	var stateErr error
-	var hasPendingGate bool
-	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
-		partState, stateErr = q.RunGetPartState(ctx, dbgen.RunGetPartStateParams{
-			TaskID: ad.taskID, PlanRev: int32(max(ad.planVersion, 1)), Part: ad.partKey,
-		})
-		if stateErr != nil || !coord.UnsubmittedPartState(partState) {
-			return
-		}
-		if qs, err := q.HandoffListOpenPublicQuestions(ctx, ad.taskID); err == nil && len(qs) > 0 {
-			hasPendingGate = true
-		} else if cs, err := q.HandoffListOpenCriticalGates(ctx, ad.taskID); err == nil && len(cs) > 0 {
-			hasPendingGate = true
-		}
-	})
-	if stateErr != nil || hasPendingGate || !coord.UnsubmittedPartState(partState) {
-		return coordinator.DispatchCompleted, ""
-	}
-	if ad.resumed {
-		ctx, cancel := context.WithTimeout(context.Background(), coord.CleanupGitTimeout)
-		empty := CoordinatorWorktrees().Empty(ctx, ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
-		cancel()
-		if !empty {
-			return coordinator.DispatchCompleted, ""
-		}
-	}
-	return coordinator.DispatchFailed, fmt.Sprintf("%s (состояние части: %s)", coord.ExitedWithoutSubmitMsg, partState)
 }
 
 func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDispatch, res coordinator.RunResult) bool {
@@ -584,15 +440,13 @@ func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDisp
 		dispatch: d, profile: meta.profile, binPath: meta.binPath, taskID: ad.taskID, workRunID: ad.workRunID,
 		holder: ad.holder, repoPath: ad.repoPath, wtPath: ad.worktreePath, branch: ad.branch, baseSHA: ad.baseSHA,
 		allowedPaths: resolveDispatchAllowedPaths(ctx, q, d, ad.taskID, ad.workRunID),
-		prompt: prompt, resumeSessionID: "", resumed: true, logStream: ad.logStream,
+		prompt:       prompt, resumeSessionID: "", resumed: true, logStream: ad.logStream,
 	})
 	if err != nil {
 		return false
 	}
 	ad.swapRuntime(proc, wd)
-	_ = crashdb.New(s.app.DB).CrashUpdateDispatchRunningProcess(ctx, crashdb.CrashUpdateDispatchRunningProcessParams{
-		ID: ad.id, Pid: int32(proc.PID()), Pgid: int32(proc.PGID()),
-	})
+	s.updateRunningDispatchProcess(ctx, ad.id, proc, "fallback_resume")
 	wd.Start(context.Background())
 	s.publishCoordinatorEvent("coordinator", ad.id)
 	return true
