@@ -17,6 +17,15 @@ import (
 // Repository identifies one checkout and target branch.
 type Repository struct{ Key, Path, Branch string }
 
+// CmdRepo holds the minimal local checkout coordinates used by low-level Git helpers.
+type CmdRepo = gitcmd.Repo
+
+// DefaultGitTimeout is the default deadline applied to local Git commands.
+const DefaultGitTimeout = gitcmd.DefaultTimeout
+
+// SHAPattern matches full SHA-1 (40 hex) and SHA-256 (64 hex) Git object IDs.
+var SHAPattern = gitcmd.SHAPattern
+
 var gitCommandTimeout = gitcmd.DefaultTimeout
 
 var shaPattern = gitcmd.SHAPattern
@@ -27,6 +36,16 @@ var (
 	isGitEntry   = gitcmd.IsGitEntry
 	hasNestedGit = gitcmd.HasNestedGit
 )
+
+// DirRaw executes an isolated Git command in an arbitrary directory without trimming stdout.
+func DirRaw(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitcmd.DirRaw(ctx, dir, args...)
+}
+
+// ValidPath validates a repository-relative path against traversal, control characters, and .git segments.
+func ValidPath(name string) bool {
+	return gitcmd.ValidPath(name)
+}
 
 func (r Repository) cmd() gitcmd.Repo {
 	return gitcmd.Repo{

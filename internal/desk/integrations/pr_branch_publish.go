@@ -14,7 +14,6 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
-	"vernier/internal/gitcheck/prpublish"
 	"vernier/internal/runtimeconfig"
 )
 
@@ -387,15 +386,15 @@ func (a *PRService) resolveActorScopedPRToken(ctx context.Context, provider, hos
 	if sec.ExpiresAt != nil && !sec.ExpiresAt.After(time.Now().UTC()) {
 		return "", nil
 	}
-	cipher, err := prpublish.ParseSecretCipherFromEnv(rawMasterKey)
+	cipher, err := gitcheck.ParseSecretCipherFromEnv(rawMasterKey)
 	if err != nil {
 		return "", err
 	}
-	plain, err := cipher.Decrypt(prpublish.EncryptedSecret{
+	plain, err := cipher.Decrypt(gitcheck.EncryptedSecret{
 		KeyID:      sec.KeyID,
 		Nonce:      sec.Nonce,
 		Ciphertext: sec.Ciphertext,
-	}, prpublish.SecretAAD{
+	}, gitcheck.SecretAAD{
 		ActorID:  actorID,
 		Provider: provider,
 		Host:     host,
