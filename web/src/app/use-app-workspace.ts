@@ -3,12 +3,10 @@ import { useAuthRequired } from "@/api/desk/auth-session";
 import { useCurrentUser, useServerCapabilities } from "@/api/desk/capabilities";
 import { hasUIUpdate, subscribeToUIVersion } from "@/api/mutator";
 import { useDeskData, type DataMode } from "@/api/use-desk-data";
-import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { StreamScope } from "@/features/desk/stream-sheet";
-import type { DecisionLevel } from "@/lib/color-coding";
 import { t, useLocale } from "@/lib/i18n";
-import { buildRealityGraph } from "@/lib/reality-graph";
+import { buildRealityGraph, type RealityGraph } from "@/lib/reality-graph";
 import { setActiveStorageProjectKey } from "@/lib/scoped-storage";
 import {
   buildStreamEntities,
@@ -21,10 +19,9 @@ import {
   parseInitialOverlayDeepLink,
 } from "./deep-links";
 import { deriveLiveConnectionState } from "./live-connection-fallback";
+import { setStreamScope } from "./stream-filter-store";
 import { useThemePreference } from "./theme";
 import { useDeskNavigation } from "./use-desk-navigation";
-import { useDeskNotifications } from "./use-desk-notifications";
-import { useDeskPalette } from "./use-desk-palette";
 import { useDeskShortcuts } from "./use-desk-shortcuts";
 import { useMacosBridge } from "./use-macos-bridge";
 import { buildLiveProjectItems, type ProjectItem } from "./workspace-rail";
@@ -130,6 +127,28 @@ export function buildDeskNavigationOptions(params: {
   };
 }
 
+export function useDeferredRealityGraph(
+  entities: StreamEntity[],
+  docs: ReturnType<typeof useDeskData>["knowledgeDocs"],
+  graphInputs: ReturnType<typeof useDeskData>["graphInputs"],
+): RealityGraph {
+  const input = React.useMemo(
+    () => ({
+      entities,
+      docs,
+      reflexion: graphInputs.reflexion,
+      checklists: graphInputs.checklists,
+      claims: graphInputs.claims,
+    }),
+    [entities, docs, graphInputs],
+  );
+  const deferredInput = React.useDeferredValue(input);
+  return React.useMemo(
+    () => buildRealityGraph(deferredInput),
+    [deferredInput],
+  );
+}
+
 export function useAppWorkspace() {
   const [dataMode, setDataMode] = React.useState<DataMode>(initialDataMode);
   const theme = useThemePreference();
@@ -147,10 +166,6 @@ export function useAppWorkspace() {
     toggleOverlay,
     closeOverlay,
   } = useOverlayState(setKitOpen);
-  const [scope, setScope] = React.useState<StreamScope>("active");
-  const [query, setQuery] = React.useState("");
-  const [levels, setLevels] = React.useState<DecisionLevel[]>([]);
-  const [risks, setRisks] = React.useState<RiskLevel[]>([]);
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [uiUpdateAvailable, setUiUpdateAvailable] = React.useState(hasUIUpdate);
@@ -172,16 +187,10 @@ export function useAppWorkspace() {
   }, [desk.tasks, desk.inboxItems, desk.liveReviews]);
   entitiesRef.current = entities;
 
-  const realityGraph = React.useMemo(
-    () =>
-      buildRealityGraph({
-        entities,
-        docs: desk.knowledgeDocs,
-        reflexion: desk.graphInputs.reflexion,
-        checklists: desk.graphInputs.checklists,
-        claims: desk.graphInputs.claims,
-      }),
-    [entities, desk.knowledgeDocs, desk.graphInputs],
+  const realityGraph = useDeferredRealityGraph(
+    entities,
+    desk.knowledgeDocs,
+    desk.graphInputs,
   );
 
   const pendingCount = React.useMemo(
@@ -219,14 +228,6 @@ export function useAppWorkspace() {
     openOverlay,
     toggleOverlay,
     closeOverlay,
-    scope,
-    setScope,
-    query,
-    setQuery,
-    levels,
-    setLevels,
-    risks,
-    setRisks,
     newTaskOpen,
     setNewTaskOpen,
     shortcutsOpen,
@@ -285,7 +286,7 @@ export function useWorkspaceEffects({
   }, [dataMode]);
 }
 
-function useWorkspaceNotifications(
+function useWorkspaceMacosBridge(
   {
     dataMode,
     desk,
@@ -296,7 +297,6 @@ function useWorkspaceNotifications(
     toggleOverlay,
     setNewTaskOpen,
     toggleTheme,
-    entitiesRef,
     navigation,
   }: AppWorkspace,
   displayProject: string,
@@ -324,23 +324,7 @@ function useWorkspaceNotifications(
     refresh: desk.refresh,
   });
 
-  const { effectiveNotifyEnabled, toggleNotifications } = useDeskNotifications({
-    dataMode,
-    displayProject,
-    activeBranch,
-    notificationsReady,
-    inboxItems: desk.inboxItems,
-    entities,
-    entitiesRef,
-    isNativeMacApp,
-    nativeNotifyEnabled,
-    setKitOpen,
-    setActiveOverlay,
-    openPrimaryEntity,
-    openStreamSheet,
-  });
-
-  return { effectiveNotifyEnabled, toggleNotifications };
+  return { notificationsReady, isNativeMacApp, nativeNotifyEnabled };
 }
 
 function useLiveProjectSelection(workspace: AppWorkspace) {
@@ -384,20 +368,11 @@ function useLiveProjectSelection(workspace: AppWorkspace) {
 export function useWorkspaceControls(workspace: AppWorkspace) {
   const {
     dataMode,
-    setDataMode,
-    themePreference,
-    activeThemePreset,
-    dark,
-    setThemePreference,
     toggleTheme,
     project,
     desk,
-    entities,
-    realityGraph,
     pendingCount,
-    setKitOpen,
     activeOverlay,
-    setActiveOverlay,
     toggleOverlay,
     closeOverlay,
     newTaskOpen,
@@ -405,16 +380,9 @@ export function useWorkspaceControls(workspace: AppWorkspace) {
     shortcutsOpen,
     setShortcutsOpen,
     searchInputRef,
-    setScope,
     navigation,
   } = workspace;
-  const {
-    openPrimaryEntity,
-    openStreamSheet,
-    openTodaySheet,
-    stackC4Sheet,
-    stackDocSheet,
-  } = navigation;
+  const { openStreamSheet, openTodaySheet } = navigation;
   const { availableProjects, activeProject, displayProject } =
     useLiveProjectSelection(workspace);
   const activeBranch = dataMode === "live" ? desk.activeBranch : project.branch;
@@ -422,17 +390,17 @@ export function useWorkspaceControls(workspace: AppWorkspace) {
   const checkoutBranch = dataMode === "live" ? desk.checkoutBranch : "";
   const checkoutDirty = dataMode === "live" ? desk.checkoutDirty : false;
 
-  const { effectiveNotifyEnabled, toggleNotifications } =
-    useWorkspaceNotifications(workspace, displayProject, activeBranch);
+  const { notificationsReady, isNativeMacApp, nativeNotifyEnabled } =
+    useWorkspaceMacosBridge(workspace, displayProject, activeBranch);
 
   const handleScopeChange = React.useCallback(
     (next: StreamScope) => {
-      setScope(next);
+      setStreamScope(next);
       if (next === "pending" && pendingCount === 0) {
         openTodaySheet();
       }
     },
-    [pendingCount, openTodaySheet, setScope],
+    [pendingCount, openTodaySheet],
   );
 
   useDeskShortcuts({
@@ -446,27 +414,6 @@ export function useWorkspaceControls(workspace: AppWorkspace) {
     shortcutsOpen,
     setShortcutsOpen,
     toggleTheme,
-  });
-
-  useDeskPalette({
-    openFile: navigation.navigator.openFile,
-    entities,
-    c4Nodes: realityGraph.c4Nodes,
-    docs: desk.knowledgeDocs,
-    dataMode,
-    dark,
-    themePreference,
-    activeThemePreset,
-    setActiveOverlay,
-    setNewTaskOpen,
-    setDataMode,
-    setThemePreference,
-    toggleTheme,
-    setKitOpen,
-    openStreamSheet,
-    openPrimaryEntity,
-    stackC4Sheet,
-    stackDocSheet,
   });
 
   const [locale] = useLocale();
@@ -488,8 +435,9 @@ export function useWorkspaceControls(workspace: AppWorkspace) {
     checkoutBranch,
     checkoutDirty,
     onBranchChanged: desk.refresh,
-    effectiveNotifyEnabled,
-    toggleNotifications,
+    notificationsReady,
+    isNativeMacApp,
+    nativeNotifyEnabled,
     handleScopeChange,
     liveConnection,
     statusDotClass,

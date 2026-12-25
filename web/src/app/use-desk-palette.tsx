@@ -22,7 +22,7 @@ import type { RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import { THEME_PRESETS, type ThemePreference, type ThemePreset } from "./theme";
 
-interface DeskPaletteOptions {
+export interface DeskPaletteOptions {
   openFile: DeskNavigator["openFile"];
   entities: StreamEntity[];
   c4Nodes: RealityGraph["c4Nodes"];
@@ -513,3 +513,15 @@ export function useDeskPalette({
   useSpotlightBridge(palette, workspace);
   return palette;
 }
+
+/**
+ * Isolated leaf bridge that builds command-palette actions and drives the
+ * native Spotlight bridge without bubbling coordinator/suggestion updates
+ * into the root App component.
+ */
+export const DeskSpotlightBridge = React.memo(function DeskSpotlightBridge(
+  props: DeskPaletteOptions,
+): null {
+  useDeskPalette(props);
+  return null;
+});

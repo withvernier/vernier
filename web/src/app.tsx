@@ -18,6 +18,8 @@ import {
   type AppWorkspace,
   type AppWorkspaceControls,
 } from "./app/use-app-workspace";
+import { DeskNotificationsBridge } from "./app/use-desk-notifications";
+import { DeskSpotlightBridge } from "./app/use-desk-palette";
 
 export {
   parseHashDeepLink,
@@ -45,6 +47,85 @@ const LazyGlobalSettingsDialog = React.lazy(() =>
     default: m.GlobalSettingsDialog,
   })),
 );
+
+function AppWorkspaceBridges({
+  workspace,
+  controls,
+}: {
+  workspace: AppWorkspace;
+  controls: AppWorkspaceControls;
+}) {
+  const {
+    dataMode,
+    setDataMode,
+    dark,
+    themePreference,
+    activeThemePreset,
+    setThemePreference,
+    toggleTheme,
+    setKitOpen,
+    setActiveOverlay,
+    setNewTaskOpen,
+    desk,
+    entities,
+    entitiesRef,
+    realityGraph,
+    navigation,
+  } = workspace;
+  const {
+    displayProject,
+    activeBranch,
+    notificationsReady,
+    isNativeMacApp,
+    nativeNotifyEnabled,
+  } = controls;
+  const {
+    navigator,
+    openPrimaryEntity,
+    openStreamSheet,
+    stackC4Sheet,
+    stackDocSheet,
+  } = navigation;
+  return (
+    <>
+      <DeskNotificationsBridge
+        dataMode={dataMode}
+        displayProject={displayProject}
+        activeBranch={activeBranch}
+        notificationsReady={notificationsReady}
+        inboxItems={desk.inboxItems}
+        entities={entities}
+        entitiesRef={entitiesRef}
+        isNativeMacApp={isNativeMacApp}
+        nativeNotifyEnabled={nativeNotifyEnabled}
+        setKitOpen={setKitOpen}
+        setActiveOverlay={setActiveOverlay}
+        openPrimaryEntity={openPrimaryEntity}
+        openStreamSheet={openStreamSheet}
+      />
+      <DeskSpotlightBridge
+        openFile={navigator.openFile}
+        entities={entities}
+        c4Nodes={realityGraph.c4Nodes}
+        docs={desk.knowledgeDocs}
+        dataMode={dataMode}
+        dark={dark}
+        themePreference={themePreference}
+        activeThemePreset={activeThemePreset}
+        setActiveOverlay={setActiveOverlay}
+        setNewTaskOpen={setNewTaskOpen}
+        setDataMode={setDataMode}
+        setThemePreference={setThemePreference}
+        toggleTheme={toggleTheme}
+        setKitOpen={setKitOpen}
+        openStreamSheet={openStreamSheet}
+        openPrimaryEntity={openPrimaryEntity}
+        stackC4Sheet={stackC4Sheet}
+        stackDocSheet={stackDocSheet}
+      />
+    </>
+  );
+}
 
 export function App() {
   const t = useT();
@@ -95,6 +176,7 @@ export function App() {
           createTask={desk.createTask}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <AppWorkspaceBridges workspace={workspace} controls={controls} />
         {settingsOpen && (
           <React.Suspense fallback={null}>
             <LazyGlobalSettingsDialog
