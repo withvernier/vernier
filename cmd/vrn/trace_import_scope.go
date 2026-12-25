@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"vernier/internal/gitcheck/gitcmd"
+	"vernier/internal/gitcheck"
 	"vernier/internal/projectid"
 )
 
@@ -67,7 +67,7 @@ func resolveTraceImportRepository(ctx context.Context, path string) (traceImport
 
 	// projectid maps a common directory named .git to its parent for Desk lookup.
 	// Keep the exact common directory too, since distinct Git directories can map to the same parent.
-	out, err := gitcmd.DirRaw(ctx, dir, "rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-common-dir")
+	out, err := gitcheck.DirRaw(ctx, dir, "rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-common-dir")
 	inside, common, found := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
 	if err != nil || !found || inside != "true" || !validTraceImportOwnerPath(common) {
 		return traceImportRepository{}, false

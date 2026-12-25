@@ -8,6 +8,9 @@ import (
 	"vernier/internal/gitcheck/worktree"
 )
 
+// DefaultMergedWorktreeMaxAge is the minimal retention window before merged managed worktrees become GC candidates.
+const DefaultMergedWorktreeMaxAge = worktree.DefaultMergedWorktreeMaxAge
+
 // WorktreeEntry describes a Git worktree and its audit classification state.
 type WorktreeEntry = worktree.WorktreeEntry
 

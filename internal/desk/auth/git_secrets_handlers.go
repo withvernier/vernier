@@ -12,7 +12,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/gitcheck/prpublish"
+	"vernier/internal/gitcheck"
 )
 
 const defaultGitSecretScopeKind = "pr_publish"
@@ -72,17 +72,17 @@ func (a *Credentials) HandleUpsertGitSecret(w http.ResponseWriter, r *http.Reque
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Не указан токен для сохранения.")
 		return
 	}
-	cipher, err := prpublish.ParseSecretCipherFromEnv(os.Getenv("VRN_MASTER_KEY"))
+	cipher, err := gitcheck.ParseSecretCipherFromEnv(os.Getenv("VRN_MASTER_KEY"))
 	if err != nil {
 		msg := "некорректный формат VRN_MASTER_KEY: ожидается 32-байтный AES-256 ключ в hex или base64"
-		if errors.Is(err, prpublish.ErrMissingMasterKey) {
+		if errors.Is(err, gitcheck.ErrMissingMasterKey) {
 			msg = "шифрование секретов недоступно: не задана переменная VRN_MASTER_KEY"
 		}
 		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, msg)
 		return
 	}
 	actorID := tokenOwnerActorID(p)
-	sealed, err := cipher.Encrypt([]byte(token), prpublish.SecretAAD{
+	sealed, err := cipher.Encrypt([]byte(token), gitcheck.SecretAAD{
 		ActorID:  actorID,
 		Provider: provider,
 		Host:     host,

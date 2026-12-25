@@ -22,6 +22,9 @@ const (
 // ErrPRTokenNotConfigured indicates neither ~/.vernier/pr-tokens.json nor VRN_PR_TOKEN provides a token.
 var ErrPRTokenNotConfigured = prpublish.ErrPRTokenNotConfigured
 
+// ErrMissingMasterKey indicates VRN_MASTER_KEY is empty or unset.
+var ErrMissingMasterKey = prpublish.ErrMissingMasterKey
+
 // PRRemoteInfo describes a parsed Git remote URL for PR publication workflows.
 type PRRemoteInfo = prpublish.PRRemoteInfo
 
@@ -124,6 +127,11 @@ func FetchOriginWithOptions(ctx context.Context, repo Repository, remoteName str
 // NewSecretCipher constructs a cipher with an active key and optional legacy keys for rotation.
 func NewSecretCipher(active SecretKey, legacy ...SecretKey) (*SecretCipher, error) {
 	return prpublish.NewSecretCipher(active, legacy...)
+}
+
+// ParseSecretCipherFromEnv parses VRN_MASTER_KEY into an active encryption cipher with optional rotation keys.
+func ParseSecretCipherFromEnv(rawEnv string) (*SecretCipher, error) {
+	return prpublish.ParseSecretCipherFromEnv(rawEnv)
 }
 
 // EncryptSecret seals plaintext with key using AES-256-GCM and AAD=(actor_id, provider, host).

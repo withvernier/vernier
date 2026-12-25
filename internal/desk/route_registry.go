@@ -17,7 +17,6 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/routes"
 	"vernier/internal/gitcheck"
-	"vernier/internal/gitcheck/worktree"
 )
 
 type FeatureAPIMount = routes.FeatureAPIMount[*App]
@@ -214,7 +213,7 @@ func RunWorktreeGC(ctx context.Context, a *App, olderThan time.Duration) (gitche
 	return gitcheck.PruneStaleWorktrees(ctx, repo.Path, gitcheck.StaleWorktreeGCOptions{
 		TargetBranch:        targetBranch,
 		OlderThan:           olderThan,
-		MergedOlderThan:     worktree.DefaultMergedWorktreeMaxAge,
+		MergedOlderThan:     gitcheck.DefaultMergedWorktreeMaxAge,
 		ProtectedRoots:      protected,
 		ForceDirtyMerged:    true,
 		PruneMergedBranches: true,
