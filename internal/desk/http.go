@@ -346,9 +346,6 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 func (a *App) publishChangeResult(ctx context.Context, c Command, result *transaction.Result, nextRev int64, event *NotifyEvent) {
 	result.Rev = nextRev
 	kind := eventKindForAction(c.Action)
-	if c.Action == "return_merge" {
-		kind = "decision"
-	}
 	a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
 	if result.Delivery == "pending" {
 		result.Delivery = deliveryFor(a).PublishComment(ctx, result.Request)
@@ -554,7 +551,7 @@ func eventKindForAction(action string) string {
 	switch action {
 	case "receive", "ask", "critical", "note", "request_sync":
 		return "mail"
-	case "answer", "take", "link", "dismiss", "decide_critical", "decide", "approve", "return", "plan", "submit":
+	case "approve", "decide":
 		return "decision"
 	case "verify":
 		return "git"

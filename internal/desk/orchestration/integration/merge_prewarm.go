@@ -9,6 +9,7 @@ import (
 
 	"github.com/tmaxmax/go-sse"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/pgops"
@@ -155,6 +156,9 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 	}
 	repo, ok := a.Repos[a.Project]
 	if !ok {
+		return
+	}
+	if !a.hasMergeDueWork(ctx, req.TaskID) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -338,14 +342,45 @@ type prewarmEventWriter struct {
 	ready     chan struct{}
 }
 
+func (a *Service) hasMergeDueWork(ctx context.Context, taskID string) bool {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return true
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	items, err := dbgen.New(a.DB).WorkListMergeDueItems(checkCtx, taskID)
+	cancel()
+	if err != nil {
+		pgops.LogNonFatalErr("merge_prewarm.check_merge_due", err, context.Canceled)
+		return false
+	}
+	return len(items) > 0
+}
+
+// ShouldTriggerMergePrewarmEvent reports whether an SSE event can affect
+// merge_due state (approve/decide/verify/git) and should wake the prewarmer.
+func ShouldTriggerMergePrewarmEvent(ev deskkit.StreamEvent) bool {
+	switch ev.Kind {
+	case "decision":
+		if ev.Letter > 0 || (ev.Task == "" && ev.Request > 0) {
+			return false
+		}
+		return true
+	case "git":
+		return true
+	default:
+		return false
+	}
+}
+
 func (w *prewarmEventWriter) Send(m *sse.Message) error {
 	w.readyOnce.Do(func() { close(w.ready) })
 	ev, ok := parseStreamEventMessage(m)
 	if !ok {
 		return nil
 	}
-	if ev.Kind == "decision" {
-		w.app.TriggerMergePrewarm("decision", ev.Task)
+	if ShouldTriggerMergePrewarmEvent(ev) {
+		w.app.TriggerMergePrewarm(ev.Kind, ev.Task)
 	}
 	return nil
 }
