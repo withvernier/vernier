@@ -210,9 +210,22 @@ function attachFlowPipeline({
     trackEl,
     scheduler.scheduleSettle,
   );
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      scheduler.pause();
+    } else {
+      scheduler.resume();
+    }
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
   scheduler.scheduleSettle(420);
 
   return () => {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
     events.detachHover();
     triggerSettleRef.current = null;
     if (syncRef) syncRef.current = null;
