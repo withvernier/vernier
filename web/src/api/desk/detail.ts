@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import * as React from "react";
 import {
+  getGetStateQueryKey,
   useGetLetterDetail,
   useGetReviewDetail,
   useGetTaskDetail,
@@ -30,6 +31,7 @@ export const DEFAULT_DESK_STATE_PARAMS: GetStateParams = {
 
 export interface DetailQueryOptions {
   enabled?: boolean;
+  stateRev?: number;
 }
 
 const INERT_DETAIL_QUERY_CLIENT = new QueryClient({
@@ -48,6 +50,47 @@ const UUID_RE =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readPositiveRev(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function readStateSnapshotRev(data: unknown): number | undefined {
+  if (!isRecord(data)) return undefined;
+  const nested = isRecord(data.data) ? data.data.rev : undefined;
+  return readPositiveRev(data.rev ?? nested);
+}
+
+function readCachedStateRev(
+  client: QueryClient | undefined,
+): number | undefined {
+  if (!client) return undefined;
+  let maxRev = readStateSnapshotRev(client.getQueryData(getGetStateQueryKey()));
+  for (const query of client
+    .getQueryCache()
+    .findAll({ queryKey: getGetStateQueryKey() })) {
+    const rev = readStateSnapshotRev(query.state.data);
+    if (rev !== undefined && (maxRev === undefined || rev > maxRev)) {
+      maxRev = rev;
+    }
+  }
+  return maxRev;
+}
+
+function isDetailStale(
+  detailRev: unknown,
+  stateRev: number | undefined,
+): boolean {
+  const normalizedStateRev = readPositiveRev(stateRev);
+  if (normalizedStateRev === undefined) return false;
+  return (
+    typeof detailRev === "number" &&
+    Number.isSafeInteger(detailRev) &&
+    detailRev < normalizedStateRev
+  );
 }
 
 function normalizePositiveId(id: number | string | null | undefined): string {
@@ -218,8 +261,10 @@ function mergeTaskReviewItem(
 export function mergeTaskDetailIntoEntity(
   entity: StreamEntity,
   detail: TaskDetailResponse | undefined,
+  stateRev?: number,
 ): StreamEntity {
-  if (!detail || !isRecord(detail.task)) return entity;
+  if (!detail || !isRecord(detail.task) || isDetailStale(detail.rev, stateRev))
+    return entity;
   const rawTask = detail.task as unknown as RawTask;
   if (
     entity.number > 0 &&
@@ -330,8 +375,10 @@ export function mergeTaskDetailIntoEntity(
 export function mergeReviewDetailIntoEntity(
   entity: StreamEntity,
   detail: ReviewDetailResponse | undefined,
+  stateRev?: number,
 ): StreamEntity {
-  if (!detail || !isRecord(detail.review)) return entity;
+  if (!detail || !isRecord(detail.review) || isDetailStale(detail.rev, stateRev))
+    return entity;
   const rawReview = detail.review as unknown as RawReview;
   const mappedEntry = mapTaskHistoryEntry(rawReview);
   const existing = entity.history.find((entry) => entry.id === mappedEntry.id);
@@ -395,20 +442,32 @@ export function mergeReviewDetailIntoEntity(
 export function mergeLetterDetailIntoEntity(
   entity: StreamEntity,
   detail: LetterDetailResponse | undefined,
+  stateRev?: number,
 ): StreamEntity {
-  if (!detail || !isRecord(detail.letter)) return entity;
+  if (!detail || !isRecord(detail.letter) || isDetailStale(detail.rev, stateRev))
+    return entity;
   const rawLetter = detail.letter as unknown as RawLetter;
   if (!Number.isSafeInteger(rawLetter.id) || rawLetter.id <= 0) return entity;
   const targetId = resolveLetterDetailId(entity);
   if (targetId !== null && targetId !== rawLetter.id) return entity;
 
   const existingIdx = entity.letters.findIndex((l) => l.id === rawLetter.id);
+  const existingLetter =
+    existingIdx >= 0 ? entity.letters[existingIdx] : undefined;
+  const existingAnswer = existingLetter?.answer || entity.liveRef?.answer;
+  const preserveExistingAnswer =
+    Boolean(existingAnswer) &&
+    (rawLetter.answer === null || rawLetter.answer === "") &&
+    rawLetter.options !== null;
+  const effectiveRawLetter = preserveExistingAnswer
+    ? { ...rawLetter, answer: existingAnswer }
+    : rawLetter;
   const letterOob =
     entity.oobCommit && entity.oobCommit.letterId === rawLetter.id
       ? entity.oobCommit
       : undefined;
-  const mapped = mapThreadLetter(rawLetter, {
-    existing: existingIdx >= 0 ? entity.letters[existingIdx] : undefined,
+  const mapped = mapThreadLetter(effectiveRawLetter, {
+    existing: existingLetter,
     oobCommit: letterOob,
   });
   const letters =
@@ -422,16 +481,16 @@ export function mergeLetterDetailIntoEntity(
         ...entity.liveRef,
         markdownBody: markdownBody || entity.liveRef.markdownBody,
         options:
-          rawLetter.options !== undefined
-            ? (rawLetter.options ?? undefined)
+          effectiveRawLetter.options !== undefined
+            ? (effectiveRawLetter.options ?? undefined)
             : entity.liveRef.options,
         answer:
-          rawLetter.answer !== undefined
-            ? rawLetter.answer
+          effectiveRawLetter.answer !== undefined
+            ? effectiveRawLetter.answer
             : entity.liveRef.answer,
         critical:
-          rawLetter.critical !== undefined
-            ? rawLetter.critical
+          effectiveRawLetter.critical !== undefined
+            ? effectiveRawLetter.critical
             : entity.liveRef.critical,
       }
     : undefined;
@@ -449,7 +508,9 @@ export function useHydratedSheetEntity(
   entity: StreamEntity,
   options?: DetailQueryOptions,
 ): StreamEntity {
+  const contextClient = React.useContext(QueryClientContext);
   const baseEnabled = options?.enabled ?? isDeskLiveMode();
+  const stateRev = options?.stateRev ?? readCachedStateRev(contextClient);
   const taskId = resolveTaskDetailId(entity);
   const reviewId = !taskId ? resolveReviewDetailId(entity) : null;
   const letterId = !taskId && !reviewId ? resolveLetterDetailId(entity) : null;
@@ -466,11 +527,11 @@ export function useHydratedSheetEntity(
 
   return React.useMemo(() => {
     if (taskQuery.data)
-      return mergeTaskDetailIntoEntity(entity, taskQuery.data);
+      return mergeTaskDetailIntoEntity(entity, taskQuery.data, stateRev);
     if (reviewQuery.data)
-      return mergeReviewDetailIntoEntity(entity, reviewQuery.data);
+      return mergeReviewDetailIntoEntity(entity, reviewQuery.data, stateRev);
     if (letterQuery.data)
-      return mergeLetterDetailIntoEntity(entity, letterQuery.data);
+      return mergeLetterDetailIntoEntity(entity, letterQuery.data, stateRev);
     return entity;
-  }, [entity, taskQuery.data, reviewQuery.data, letterQuery.data]);
+  }, [entity, taskQuery.data, reviewQuery.data, letterQuery.data, stateRev]);
 }

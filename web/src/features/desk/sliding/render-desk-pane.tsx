@@ -145,18 +145,42 @@ function paneGeometry({ props, state, details }: RenderedPaneProps) {
 
 type PositionedPaneProps = RenderedPaneProps & { geometry: ReturnType<typeof paneGeometry> };
 
-function focusFromPaneMouseDown(
-  e: React.MouseEvent,
+const PANE_FOCUS_IGNORE_SELECTOR = [
+  '[data-fold-trigger="true"]',
+  '[data-spine-drag="true"]',
+  '[data-resize-handle="true"]',
+  '[data-sheet-close="true"]',
+  "button",
+  "a[href]",
+  "input",
+  "textarea",
+  "select",
+  "label",
+  "summary",
+  '[role="button"]',
+  '[role="link"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="tab"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="option"]',
+  '[contenteditable="true"]',
+].join(", ");
+
+export function focusFromPaneMouseDown(
+  e: Pick<React.MouseEvent, "target">,
   { props, state, details }: RenderedPaneProps,
   isCollapsed: boolean,
 ) {
   const { sheet, isFocused } = details;
-  const target = e.target as HTMLElement | null;
-  if (
-    target?.closest(
-      '[data-fold-trigger="true"], [data-spine-drag="true"], [data-resize-handle="true"], [data-sheet-close="true"]',
-    )
-  ) {
+  const rawTarget = e.target as Node | null;
+  const target =
+    rawTarget && "closest" in rawTarget
+      ? (rawTarget as HTMLElement)
+      : (rawTarget?.parentElement ?? null);
+  if (target?.closest(PANE_FOCUS_IGNORE_SELECTOR)) {
     return;
   }
   if (!isCollapsed && !isFocused) {

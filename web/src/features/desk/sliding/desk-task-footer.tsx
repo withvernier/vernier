@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/menu";
 import { canApprove } from "@/features/task-timeline/decision";
 import { isProposal } from "@/features/task-timeline/timeline";
+import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import {
   ExternalEntityFooter,
@@ -222,10 +223,15 @@ function MergeActionButton({
     >
       {approveIcon}
       {label}
-      {isFocused && !isMerging && (
+      {!isMerging && (
         <Kbd
+          aria-hidden={!isFocused || undefined}
           variant={approveDisabled ? "default" : "inverted"}
-          className={approveDisabled ? "ml-0.5" : PRIMARY_KBD_CLASS}
+          className={cn(
+            approveDisabled ? "ml-0.5" : PRIMARY_KBD_CLASS,
+            "transition-opacity",
+            !isFocused && "opacity-0",
+          )}
         >
           A
         </Kbd>
@@ -238,6 +244,15 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
   const { props, state, pane, sheetEntity } = ctx;
   const proposal = isProposal(sheetEntity);
   const optionCount = sheetEntity.liveRef?.options?.length ?? 0;
+  const questionLetterId = sheetEntity.liveRef?.letterId;
+  const questionLetter =
+    questionLetterId !== undefined
+      ? sheetEntity.letters.find((l) => l.id === questionLetterId)
+      : undefined;
+  const hasRecordedAnswer = Boolean(
+    sheetEntity.liveRef?.answer?.trim() || questionLetter?.answer?.trim(),
+  );
+  const hasUnansweredOptions = optionCount > 0 && !hasRecordedAnswer;
   const criticalPending =
     sheetEntity.isPending &&
     !sheetEntity.closedStatus &&
@@ -296,7 +311,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     />
   );
   const primaryBtn =
-    optionCount > 0 ? (
+    hasUnansweredOptions ? (
       <Button
         {...primaryBtnProps()}
         size="xs"
@@ -315,6 +330,8 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       >
         <ArrowDown className="size-3" />{t("footer.jumpToL3")}
       </Button>
+    ) : optionCount > 0 && hasRecordedAnswer && !canApproveEntity ? (
+      null
     ) : showCleanupSplit ? (
       <div className="inline-flex items-stretch">
         {mergeActionBtn}
@@ -378,7 +395,15 @@ function TaskReplyActions(ctx: TaskActionProps) {
         >
           <MessageSquare className="size-3" />
           {t("sheet.reply")}
-          {pane.isFocused && <Kbd className="ml-0.5">E</Kbd>}
+          <Kbd
+            aria-hidden={!pane.isFocused || undefined}
+            className={cn(
+              "ml-0.5 transition-opacity",
+              !pane.isFocused && "opacity-0",
+            )}
+          >
+            E
+          </Kbd>
         </Button>
         {canCloseNeedsPlan && (
           <Button
