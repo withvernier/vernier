@@ -111,8 +111,11 @@ func assertRiverRuntimeDrains(t *testing.T, app *App, pipeline *signalPipelineFi
 	waitSignalRiverJob(t, pipeline, "live", "completed")
 	pipeline.assertOutbox(t, "live", "processed", 1, false)
 	pipeline.assertRecall(t, 0)
-	if _, running := signalRiverWakes.Load(app); running {
+	if app.riverState.Load() != nil {
 		t.Fatal("closed Desk retained its dispatcher wake channel")
+	}
+	if app.AttentionRiverActive() {
+		t.Fatal("closed Desk reported River as active")
 	}
 }
 
@@ -168,4 +171,52 @@ func insertLiveAttentionJob(t *testing.T, db *pgxpool.Pool, args coordination.At
 		t.Fatal(err)
 	}
 	return jobID
+}
+
+func TestRiverRuntimeState(t *testing.T) {
+	var nilApp *App
+	if nilApp.AttentionRiverActive() {
+		t.Fatal("nil App reported River as active")
+	}
+	nilApp.wakeSignalRiver()
+
+	var app, other App
+	if app.AttentionRiverActive() {
+		t.Fatal("idle App reported River as active")
+	}
+	app.wakeSignalRiver()
+
+	state := &riverRuntimeState{wake: make(chan struct{}, 1)}
+	if !app.riverState.CompareAndSwap(nil, state) {
+		t.Fatal("failed to register initial River state")
+	}
+	if app.riverState.CompareAndSwap(nil, &riverRuntimeState{wake: make(chan struct{}, 1)}) {
+		t.Fatal("duplicate River state registration succeeded")
+	}
+	if app.AttentionRiverActive() || other.AttentionRiverActive() {
+		t.Fatal("unstarted River reported active")
+	}
+
+	app.wakeSignalRiver()
+	app.wakeSignalRiver() // Must coalesce without blocking.
+	select {
+	case <-state.wake:
+	default:
+		t.Fatal("expected wake signal")
+	}
+
+	state.active.Store(true)
+	if !app.AttentionRiverActive() {
+		t.Fatal("started River reported inactive")
+	}
+	if other.AttentionRiverActive() {
+		t.Fatal("unrelated App observed River as active")
+	}
+
+	if !app.riverState.CompareAndSwap(state, nil) {
+		t.Fatal("failed to clear River state")
+	}
+	if app.AttentionRiverActive() {
+		t.Fatal("cleared River reported active")
+	}
 }

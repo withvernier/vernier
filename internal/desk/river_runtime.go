@@ -2,7 +2,6 @@ package desk
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,9 +12,7 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-// Each Desk registers its runtime state before bootstrap and removes it on exit.
-var signalRiverWakes sync.Map // *App -> *riverRuntimeState
-
+// riverRuntimeState holds per-Desk River wake and readiness state on App.riverState.
 type riverRuntimeState struct {
 	wake   chan struct{}
 	active atomic.Bool
@@ -23,10 +20,10 @@ type riverRuntimeState struct {
 
 func (a *App) runRiverRuntime(ctx context.Context, engine *coordination.Engine) {
 	state := &riverRuntimeState{wake: make(chan struct{}, 1)}
-	if _, running := signalRiverWakes.LoadOrStore(a, state); running {
+	if !a.riverState.CompareAndSwap(nil, state) {
 		return
 	}
-	defer signalRiverWakes.Delete(a)
+	defer a.riverState.CompareAndSwap(state, nil)
 
 	bootstrapCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	runtime, err := pgops.BootstrapRiver(bootstrapCtx, a.db, a.riverConfig(engine))
@@ -82,14 +79,20 @@ func (a *App) riverConfig(engine *coordination.Engine) river.Config {
 
 // AttentionRiverActive reports whether River has started on this Desk.
 func (a *App) AttentionRiverActive() bool {
-	state, ok := signalRiverWakes.Load(a)
-	return ok && state.(*riverRuntimeState).active.Load()
+	if a == nil {
+		return false
+	}
+	state := a.riverState.Load()
+	return state != nil && state.active.Load()
 }
 
 func (a *App) wakeSignalRiver() {
-	if state, running := signalRiverWakes.Load(a); running {
+	if a == nil {
+		return
+	}
+	if state := a.riverState.Load(); state != nil {
 		select {
-		case state.(*riverRuntimeState).wake <- struct{}{}:
+		case state.wake <- struct{}{}:
 		default: // A dispatch wake is already pending.
 		}
 	}
