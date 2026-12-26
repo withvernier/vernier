@@ -475,7 +475,13 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 			kb = BuildDecisionKeyboard(ev.ReviewID, ev.Rev, ev.DeepLinkURI)
 		}
 	}
-	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: FormatNotifyMessage(ev, cfg.RedactionMode), ReplyMarkup: kb, DisableWebPagePreview: true})
+	msgID, err := bot.SendMessage(ctx, SendMessageParams{
+		ChatID:                cfg.ChatID,
+		Text:                  FormatHTMLNotifyMessage(ev, cfg.RedactionMode),
+		ParseMode:             ParseModeHTML,
+		ReplyMarkup:           kb,
+		DisableWebPagePreview: true,
+	})
 	if err != nil {
 		status := NotifyStatusPermanentError
 		var apiErr *APIError
