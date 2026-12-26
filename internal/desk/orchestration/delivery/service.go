@@ -12,11 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var _ deskkit.CommentPublisher = (*jira.Client)(nil)
+
 type Service struct {
 	DB                *pgxpool.Pool
 	Project           string
 	Repos             map[string]gitcheck.Repository
-	Jira              *jira.Client
+	Jira              deskkit.CommentPublisher
 	StateQuery        string
 	Facts             *atomic.Pointer[CompletionFactsStore]
 	NewWork           func(context.Context, pgx.Tx) transaction.Work

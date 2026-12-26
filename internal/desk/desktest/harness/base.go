@@ -17,11 +17,11 @@ import (
 	"vernier/internal/desk/commands"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/events"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
-	"vernier/internal/jira"
 	"vernier/internal/schedule"
 )
 
@@ -40,7 +40,7 @@ type Base struct {
 	Repos      map[string]gitcheck.Repository
 	AuthRoot   string
 	StateQuery string
-	Jira       *jira.Client
+	Jira       deskkit.CommentPublisher
 	Stream     *events.Hub
 	ownStream  events.Hub
 	Auth       auth.Credentials
@@ -56,7 +56,7 @@ type baseSnapshot struct {
 	repos      map[string]gitcheck.Repository
 	authRoot   string
 	stateQuery string
-	jira       *jira.Client
+	jira       deskkit.CommentPublisher
 	stream     *events.Hub
 }
 
@@ -72,7 +72,7 @@ func (b *Base) snapshot() baseSnapshot {
 		repos:      b.Repos,
 		authRoot:   b.AuthRoot,
 		stateQuery: b.StateQuery,
-		jira:       b.Jira,
+		jira:       deskkit.NormalizeCommentPublisher(b.Jira),
 		stream:     b.Stream,
 	}
 }
@@ -86,14 +86,31 @@ func sameRepoMap(a, b map[string]gitcheck.Repository) bool {
 	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
 }
 
-func (b *Base) unchanged(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient *jira.Client, stream *events.Hub) bool {
+func sameCommentPublisher(a, b deskkit.CommentPublisher) bool {
+	a = deskkit.NormalizeCommentPublisher(a)
+	b = deskkit.NormalizeCommentPublisher(b)
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
+		return false
+	}
+	if ta.Comparable() {
+		return a == b
+	}
+	return false
+}
+
+func (b *Base) unchanged(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient deskkit.CommentPublisher, stream *events.Hub) bool {
 	if b.DB != db || b.Project != proj || b.AuthRoot != authRoot || !sameRepoMap(b.Repos, repos) {
 		return false
 	}
 	if stateQuery != "" && b.StateQuery != stateQuery {
 		return false
 	}
-	if jiraClient != nil && b.Jira != jiraClient {
+	jiraClient = deskkit.NormalizeCommentPublisher(jiraClient)
+	if jiraClient != nil && !sameCommentPublisher(b.Jira, jiraClient) {
 		return false
 	}
 	if stream != nil && b.Stream != stream {
@@ -103,7 +120,8 @@ func (b *Base) unchanged(db *pgxpool.Pool, proj string, repos map[string]gitchec
 }
 
 // Sync copies adapter fields into Base so tests constructing &App{...} literals work.
-func (b *Base) Sync(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient *jira.Client, stream *events.Hub) {
+func (b *Base) Sync(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient deskkit.CommentPublisher, stream *events.Hub) {
+	jiraClient = deskkit.NormalizeCommentPublisher(jiraClient)
 	b.mu.RLock()
 	same := b.unchanged(db, proj, repos, authRoot, stateQuery, jiraClient, stream)
 	b.mu.RUnlock()
@@ -284,7 +302,7 @@ func (b *Base) Transactions(opts TxOptions) *transaction.Services {
 		DB:                   snap.db,
 		Project:              snap.project,
 		Repos:                snap.repos,
-		Jira:                 snap.jira,
+		Jira:                 deskkit.NormalizeCommentPublisher(snap.jira),
 		StateQuery:           snap.stateQuery,
 		BranchResolver:       resolver,
 		Events:               b.Hub(),

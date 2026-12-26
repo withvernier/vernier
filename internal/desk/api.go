@@ -282,7 +282,7 @@ func deliveryFor(a *App) *delivery.Service {
 	if a == nil {
 		return nil
 	}
-	return &delivery.Service{DB: a.db, Project: a.project, Repos: a.repos, Jira: a.jira, StateQuery: stateQuery, Facts: &a.facts, NewWork: a.transactions().NewWork, Publish: a.stream.Publish, BaseBranch: branchesFor(a).BaseBranch,
+	return &delivery.Service{DB: a.db, Project: a.project, Repos: a.repos, Jira: deskkit.NormalizeCommentPublisher(a.jira), StateQuery: stateQuery, Facts: &a.facts, NewWork: a.transactions().NewWork, Publish: a.stream.Publish, BaseBranch: branchesFor(a).BaseBranch,
 		ResolveSearchFact: func(ctx context.Context, repo, branch string) SearchIndexFact {
 			return a.mergeService().ResolveSearchFactForRepo(ctx, repo, branch)
 		}}

@@ -19,6 +19,7 @@ import (
 	"vernier/internal/desk/auth"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/events"
 	"vernier/internal/desk/integrations"
 	"vernier/internal/desk/onboarding"
@@ -55,7 +56,7 @@ type App struct {
 	warmupWG         sync.WaitGroup
 	warmupMu         sync.Mutex
 	warmupInFlight   map[string]struct{}
-	jira             *jira.Client
+	jira             deskkit.CommentPublisher
 	project          string
 	identity         branches.ProjectIdentity
 	branches         branches.Mirror
@@ -245,10 +246,11 @@ func initIntegrations(a *App, ctx context.Context, root, path, branch string, pr
 		return err
 	}
 	if project {
-		a.jira, err = jira.FromEnv()
+		client, err := jira.FromEnv()
 		if err != nil {
 			return err
 		}
+		a.jira = deskkit.NormalizeCommentPublisher(client)
 	}
 	if path != "" {
 		repo, err := gitcheck.Open(ctx, path, branch)

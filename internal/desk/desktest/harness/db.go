@@ -16,10 +16,10 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
-	"vernier/internal/jira"
 )
 
 // PrepareFeatureEnv sets isolated HOME/Jira env vars and returns the temp root and empty repo path.
@@ -49,7 +49,7 @@ func InitBareMainRepo(root, repoDir string) error {
 }
 
 // NewBase creates a Base backed by a freshly allocated Project database.
-func NewBase(t testing.TB, suite *desktest.Suite, authRoot string, repo gitcheck.Repository, jiraClient *jira.Client) *Base {
+func NewBase(t testing.TB, suite *desktest.Suite, authRoot string, repo gitcheck.Repository, jiraClient deskkit.CommentPublisher) *Base {
 	t.Helper()
 	_, pool := suite.Database(t, desktest.Project)
 	b := &Base{
@@ -58,7 +58,7 @@ func NewBase(t testing.TB, suite *desktest.Suite, authRoot string, repo gitcheck
 		Repos:      map[string]gitcheck.Repository{repo.Key: repo},
 		AuthRoot:   authRoot,
 		StateQuery: desktest.ReadDeskSQL(t, "state.sql"),
-		Jira:       jiraClient,
+		Jira:       deskkit.NormalizeCommentPublisher(jiraClient),
 	}
 	b.Credentials()
 	return b

@@ -10,13 +10,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/integrations"
 	"vernier/internal/desk/orchestration/delivery"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
-	"vernier/internal/jira"
 )
 
 type (
@@ -42,7 +42,7 @@ type App struct {
 	authRoot   string
 	project    string
 	repos      map[string]gitcheck.Repository
-	jira       *jira.Client
+	jira       deskkit.CommentPublisher
 	facts      atomic.Pointer[delivery.CompletionFactsStore]
 	prPush     atomic.Pointer[integrations.PushFunc]
 	prProvider atomic.Pointer[integrations.ProviderConfig]
@@ -51,7 +51,7 @@ type App struct {
 }
 
 func (a *App) base() *harness.Base {
-	a.h.Sync(a.db, a.project, a.repos, a.authRoot, stateQuery, a.jira, nil)
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, stateQuery, deskkit.NormalizeCommentPublisher(a.jira), nil)
 	return &a.h
 }
 
@@ -97,7 +97,7 @@ func (a *App) transactions() *transaction.Services {
 
 func deliveryFor(a *App) *delivery.Service {
 	return &delivery.Service{
-		DB: a.db, Project: a.project, Repos: a.repos, Jira: a.jira, StateQuery: stateQuery,
+		DB: a.db, Project: a.project, Repos: a.repos, Jira: deskkit.NormalizeCommentPublisher(a.jira), StateQuery: stateQuery,
 		Facts: &a.facts, NewWork: a.transactions().NewWork, Publish: a.base().Hub().Publish,
 		BaseBranch: a.baseBranchName, ResolveSearchFact: a.resolveSearchFact,
 	}
