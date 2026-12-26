@@ -50,6 +50,7 @@ func newDeskRouteRegistry() *RouteRegistry {
 		auth.RegisterAuthMux(mux, credentials(a))
 	})
 	registerCoreFeatureRoutes(reg)
+	reg.MustRegisterAPI("provenance", registerProvenanceAPI)
 	registerMetricsFeatureRoutes(reg)
 	registerRetrievalFeatureRoutes(reg)
 	return reg
