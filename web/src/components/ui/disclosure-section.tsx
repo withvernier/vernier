@@ -138,7 +138,7 @@ function DisclosureHeader({
       className={cn(
         "flex items-center gap-2 transition-colors",
         isHairline
-          ? "min-h-[38px] px-3.5 py-2.5 hover:bg-surface-hover/45"
+          ? "min-h-[42px] px-3.5 py-2 hover:bg-surface-hover/45"
           : "min-h-[34px] px-3 py-1.5",
         headerClassName,
       )}
