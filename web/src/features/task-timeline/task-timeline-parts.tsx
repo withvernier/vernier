@@ -17,6 +17,19 @@ import { parseTimelineMarkdown, walkTimelineMarkdown } from "./timeline";
 const MAX_INLINE_PART_PATHS = 3;
 const PART_TEXT_CLAMP_THRESHOLD = 140;
 
+/** Compact a plan perimeter path to its trailing 2 segments (or trailing dir segment) while keeping short paths intact. */
+export function formatCompactPlanPath(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) return trimmed;
+  const normalized = trimmed.replace(/\\/g, "/");
+  const isDir = normalized.endsWith("/");
+  const clean = normalized.replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
+  const segments = clean.split("/").filter(Boolean);
+  if (segments.length <= 2) return trimmed;
+  if (isDir) return `${segments[segments.length - 1]}/`;
+  return segments.slice(-2).join("/");
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -113,7 +126,7 @@ function PartPerimeterChips({ paths }: { paths: string[] }) {
           key={p}
           kind="path"
           value={p}
-          display={p}
+          display={formatCompactPlanPath(p)}
           className="h-5 rounded-md border border-border-subtle bg-surface-subtle/65 px-1.5 py-0 font-mono text-[10.5px] text-foreground-secondary hover:border-border hover:text-foreground"
         />
       ))}

@@ -16,6 +16,7 @@ import { proofLabels } from "./review-proof-labels";
 import {
   ActiveWorkProgress,
   CollapsibleTaskPlan,
+  formatCompactPlanPath,
   stripPartKeyPrefix,
   TaskPartsList,
 } from "./task-timeline-parts";
@@ -23,6 +24,7 @@ import {
 export {
   ActiveWorkProgress,
   CollapsibleTaskPlan,
+  formatCompactPlanPath,
   stripPartKeyPrefix,
   TaskPartsList,
 };
@@ -73,17 +75,21 @@ export function TaskTimelineStepBar({
 }: TaskTimelineStepBarProps) {
   const metaParts: string[] = [];
   if (source) {
-    metaParts.push(`№${source.id}`);
     if (source.sender) metaParts.push(source.sender);
     if (source.timeLabel) metaParts.push(source.timeLabel);
   }
+  const sourceRefTitle = source ? `№${source.id}` : undefined;
   const showVersion = typeof version === "number" && version > 1;
   const hasMergeBranch = Boolean(merge && active);
   if (metaParts.length === 0 && !showVersion && !hasMergeBranch) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      {metaParts.length > 0 && <span>{metaParts.join(" · ")}</span>}
+      {metaParts.length > 0 && (
+        <span data-task-source-meta="true" title={sourceRefTitle}>
+          {metaParts.join(" · ")}
+        </span>
+      )}
       {showVersion && (
         <span
           data-plan-version={`v${version}`}

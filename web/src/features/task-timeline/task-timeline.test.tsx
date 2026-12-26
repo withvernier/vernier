@@ -10,6 +10,7 @@ import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { canApprove, decisionKey } from "./decision";
 import { ProposalBody, TaskTimeline } from "./task-timeline";
 import {
+  formatCompactPlanPath,
   stripPartKeyPrefix,
   TaskPartsList,
   TaskTimelineStepBar,
@@ -512,5 +513,53 @@ describe("TaskTimeline", () => {
     expect(partsHtml).toContain('data-part-test-guard="fail"');
     expect(partsHtml).toContain("Контроль тестов");
     expect(partsHtml).toContain('title="test-guard:');
+  });
+
+  it("moves raw source id out of visible meta text into title attribute (VRN-1246 R1)", () => {
+    const html = renderToStaticMarkup(
+      <TaskTimelineStepBar
+        step="План"
+        active
+        source={{ id: 1508, sender: "Агент", timeLabel: "51 мин" }}
+      />,
+    );
+    expect(html).toContain('data-task-source-meta="true"');
+    expect(html).toContain('title="№1508"');
+    expect(html).toContain(">Агент · 51 мин<");
+    expect(html).not.toContain(">№1508");
+  });
+
+  it("compacts deep plan perimeter paths to trailing segments while preserving full path for tooltip and copy", () => {
+    expect(formatCompactPlanPath("web/src/lib/i18n/locales/de.json")).toBe(
+      "locales/de.json",
+    );
+    expect(formatCompactPlanPath("web/src/lib/i18n/locales/")).toBe("locales/");
+    expect(formatCompactPlanPath("internal/eval/")).toBe("internal/eval/");
+    expect(formatCompactPlanPath("web/a.tsx")).toBe("web/a.tsx");
+    expect(formatCompactPlanPath("a.go")).toBe("a.go");
+
+    const html = renderToStaticMarkup(
+      <TaskPartsList
+        parts={[
+          {
+            key: "R1",
+            text: "Обновить переводы",
+            state: "open",
+            paths: [
+              "web/src/lib/i18n/locales/de.json",
+              "web/src/lib/i18n/locales/",
+            ],
+            requiredChecks: [],
+          },
+        ]}
+        containerClassName=""
+        itemTextClassName=""
+        pendingIconClassName=""
+      />,
+    );
+    expect(html).toContain(">locales/de.json<");
+    expect(html).toContain(">locales/<");
+    expect(html).toContain('title="Скопировать: web/src/lib/i18n/locales/de.json"');
+    expect(html).toContain('title="Скопировать: web/src/lib/i18n/locales/"');
   });
 });

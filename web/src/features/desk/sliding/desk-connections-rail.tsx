@@ -1,9 +1,9 @@
-import { BookOpen, ChevronDown, ChevronRight, Link2, Network } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, ChevronUp, Link2, Network } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { plural, t, useT } from "@/lib/i18n";
+import { plural, t, useLocale, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { clearSavedSheetScroll, usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
@@ -16,12 +16,76 @@ import {
   visibleConnectionRows,
 } from "./connections-rail-model";
 import { DeskAdrStack } from "./desk-adr-stack";
-import { DeskConnectionCard } from "./desk-connection-card";
+import { type ConnectionCardItem, DeskConnectionCard } from "./desk-connection-card";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
 export { isAdrCard, resolveRailAnchorKey } from "./connections-rail-model";
 export { DeskAdrStack } from "./desk-adr-stack";
+
+export const ARCH_GROUP_COLLAPSED_LIMIT = 4;
+const ESTIMATED_GROUP_TOGGLE_HEIGHT = 36;
+
+export type RailDisplayRow =
+  | VirtualRow
+  | {
+      kind: "group-toggle";
+      id: string;
+      group: ConnectionCardItem["group"];
+      hiddenCount: number;
+      expanded: boolean;
+      estHeight: number;
+    };
+
+export function collapseRailConnectionRows(
+  rows: VirtualRow[],
+  expandedGroups: Readonly<Partial<Record<ConnectionCardItem["group"], boolean>>>,
+): RailDisplayRow[] {
+  const out: RailDisplayRow[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "card" && !row.archived && row.card.group === "architecture") {
+      const start = i;
+      while (
+        i < rows.length &&
+        rows[i].kind === "card" &&
+        !(rows[i] as Extract<VirtualRow, { kind: "card" }>).archived &&
+        (rows[i] as Extract<VirtualRow, { kind: "card" }>).card.group === "architecture"
+      ) {
+        i++;
+      }
+      const groupRows = rows.slice(start, i);
+      if (groupRows.length > ARCH_GROUP_COLLAPSED_LIMIT) {
+        const expanded = Boolean(expandedGroups.architecture);
+        const visibleRows = expanded
+          ? groupRows
+          : groupRows.slice(0, ARCH_GROUP_COLLAPSED_LIMIT);
+        out.push(...visibleRows);
+        out.push({
+          kind: "group-toggle",
+          id: "group-toggle:architecture",
+          group: "architecture",
+          hiddenCount: groupRows.length - ARCH_GROUP_COLLAPSED_LIMIT,
+          expanded,
+          estHeight: ESTIMATED_GROUP_TOGGLE_HEIGHT,
+        });
+      } else {
+        out.push(...groupRows);
+      }
+      continue;
+    }
+    out.push(row);
+    i++;
+  }
+  return out;
+}
+
+function formatExpandGroupLabel(locale: string, hiddenCount: number): string {
+  return locale === "ru"
+    ? `Показать ещё ${hiddenCount}`
+    : `Show ${hiddenCount} more`;
+}
 
 function ConnectionsRailHeader({
   heading,
@@ -33,9 +97,9 @@ function ConnectionsRailHeader({
   onOpenGraph: SlidingDeskProps["onOpenGraph"];
 }) {
   return (
-    <div className="shrink-0 flex items-center justify-between gap-2 px-1 pb-1">
-      <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-medium tracking-[-0.01em] text-muted-foreground">
-        <Link2 className="size-3 shrink-0 opacity-70" />
+    <div className="shrink-0 flex items-center justify-between gap-2 px-1.5 pb-1.5">
+      <div className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-medium tracking-[-0.01em] text-foreground-secondary">
+        <Link2 className="size-3 shrink-0 text-muted-foreground/80" />
         <span className="truncate">{heading}</span>
       </div>
       <div className="flex items-center gap-1 shrink-0">
@@ -50,7 +114,7 @@ function ConnectionsRailHeader({
             <span>{t("nav.graph")}</span>
           </button>
         )}
-        <span className="rounded-full border border-border/70 bg-surface/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground tabular-nums">
+        <span className="rounded-full border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground tabular-nums">
           {count}
         </span>
       </div>
@@ -67,10 +131,10 @@ function NoConnections({
 }) {
   return (
     <div className="rounded-2xl border border-dashed border-border/80 bg-surface/65 p-4 text-center space-y-2.5">
-      <p className="text-[12px] font-medium text-foreground/85">
+      <p className="text-[12px] font-medium text-foreground">
         {t("rail.noConnectionsTitle")}
       </p>
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-[11px] leading-relaxed text-foreground-secondary/85">
         {t("rail.noConnectionsHint")}
       </p>
       <Button
@@ -91,18 +155,45 @@ function ConnectionRailRow({
   state,
   showAllAdrs,
   onToggleAllAdrs,
+  onToggleGroup,
 }: {
-  row: VirtualRow;
+  row: RailDisplayRow;
   props: SlidingDeskProps;
   state: SlidingDeskState;
   showAllAdrs: boolean;
   onToggleAllAdrs: () => void;
+  onToggleGroup: (group: ConnectionCardItem["group"]) => void;
 }) {
+  const [locale] = useLocale();
+  const tr = useT();
+
   if (row.kind === "header") {
     return (
-      <div className="px-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
+      <div className="px-1.5 text-[10px] font-semibold uppercase tracking-[0.07em] text-muted-foreground/90">
         {row.label}
       </div>
+    );
+  }
+  if (row.kind === "group-toggle") {
+    const label = row.expanded
+      ? tr("common.collapse")
+      : formatExpandGroupLabel(locale, row.hiddenCount);
+    return (
+      <button
+        type="button"
+        data-connections-expand-group="true"
+        data-connections-group={row.group}
+        aria-expanded={row.expanded}
+        onClick={() => onToggleGroup(row.group)}
+        className="flex w-full items-center justify-between rounded-xl border border-border-subtle/90 bg-surface-subtle/50 px-3 py-1.5 text-[11px] font-medium text-foreground-secondary hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
+      >
+        <span className="truncate">{label}</span>
+        {row.expanded ? (
+          <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+      </button>
     );
   }
   if (row.kind === "adr-stack") {
@@ -121,7 +212,7 @@ function ConnectionRailRow({
         type="button"
         data-horizon-archive="true"
         onClick={() => state.setShowArchivedConnections((v) => !v)}
-        className="flex w-full items-center justify-between rounded-xl border border-border/65 bg-surface-subtle/60 px-3 py-1.5 text-[11px] font-medium text-muted-foreground hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
+        className="flex w-full items-center justify-between rounded-xl border border-border-subtle/90 bg-surface-subtle/50 px-3 py-1.5 text-[11px] font-medium text-foreground-secondary hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
       >
         <span className="truncate">
           {plural(row.count, {
@@ -158,16 +249,18 @@ function ConnectionsScroll({
   state,
   showAllAdrs,
   onToggleAllAdrs,
+  onToggleGroup,
 }: {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   setViewport: React.Dispatch<React.SetStateAction<RailViewport>>;
-  rows: VirtualRow[];
+  rows: RailDisplayRow[];
   visible: ReturnType<typeof visibleConnectionRows>;
   measureRowRef: (rowId: string) => (el: HTMLDivElement | null) => void;
   props: SlidingDeskProps;
   state: SlidingDeskState;
   showAllAdrs: boolean;
   onToggleAllAdrs: () => void;
+  onToggleGroup: (group: ConnectionCardItem["group"]) => void;
 }) {
   const { startIdx, endIdx, topSpacer, bottomSpacer } = visible;
   const fadeRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 28 }, scrollRef);
@@ -199,7 +292,7 @@ function ConnectionsScroll({
             <div
               key={row.id}
               ref={measureRowRef(row.id)}
-              className={row.kind === "header" ? "pb-1.5 pt-1" : "pb-2"}
+              className={row.kind === "header" ? "pb-1.5 pt-2.5 first:pt-0.5" : "pb-2"}
             >
               <ConnectionRailRow
                 row={row}
@@ -207,6 +300,7 @@ function ConnectionsScroll({
                 state={state}
                 showAllAdrs={showAllAdrs}
                 onToggleAllAdrs={onToggleAllAdrs}
+                onToggleGroup={onToggleGroup}
               />
             </div>
           ))}
@@ -243,12 +337,65 @@ function useRailViewportHeight(
   }, [scrollRef, setViewport, active]);
 }
 
-export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps; state: SlidingDeskState }) {
+function toMeasurableVirtualRows(rows: RailDisplayRow[]): VirtualRow[] {
+  return rows.map((row) =>
+    row.kind === "group-toggle"
+      ? {
+          kind: "archive-toggle",
+          id: row.id,
+          count: row.hiddenCount,
+          estHeight: row.estHeight,
+        }
+      : row,
+  );
+}
+
+function useConnectionsRailRows(
+  ghostContext: GhostContext,
+  showArchivedConnections: boolean,
+  showAllAdrs: boolean,
+  expandedGroups: Readonly<Partial<Record<ConnectionCardItem["group"], boolean>>>,
+  heightsRef: React.RefObject<Map<string, number>>,
+  viewport: RailViewport,
+) {
   const tr = useT();
+  const rows = React.useMemo(() => {
+    const baseRows = buildConnectionRows(
+      ghostContext.allItems,
+      ghostContext.archived,
+      showArchivedConnections,
+      showAllAdrs,
+    );
+    return collapseRailConnectionRows(baseRows, expandedGroups);
+  }, [
+    ghostContext.allItems,
+    ghostContext.archived,
+    showArchivedConnections,
+    showAllAdrs,
+    expandedGroups,
+    tr,
+  ]);
+
+  const { scrollTop, height } = viewport;
+  const visible = React.useMemo(
+    () =>
+      visibleConnectionRows(toMeasurableVirtualRows(rows), heightsRef.current, {
+        scrollTop,
+        height,
+      }),
+    [rows, heightsRef, scrollTop, height],
+  );
+  return { rows, visible };
+}
+
+export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps; state: SlidingDeskState }) {
   const { ghostContext, showArchivedConnections, flowSyncRef } = state;
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const heightsRef = React.useRef<Map<string, number>>(new Map());
   const [showAllAdrs, setShowAllAdrs] = React.useState(false);
+  const [expandedGroups, setExpandedGroups] = React.useState<
+    Partial<Record<ConnectionCardItem["group"], boolean>>
+  >({});
   const [viewport, setViewport] = React.useState<RailViewport>({ scrollTop: 0, height: 760 });
   const anchorKey = resolveRailAnchorKey(ghostContext);
   const prevAnchorRef = React.useRef(anchorKey);
@@ -266,6 +413,7 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
     prevAnchorRef.current = anchorKey;
     heightsRef.current.clear();
     setShowAllAdrs(false);
+    setExpandedGroups({});
     clearSavedSheetScroll(`rail:${anchorKey}`);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
@@ -278,33 +426,27 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
     setShowAllAdrs((prev) => !prev);
   }, []);
 
-  const rows = React.useMemo(
-    () =>
-      buildConnectionRows(
-        ghostContext.allItems,
-        ghostContext.archived,
-        showArchivedConnections,
-        showAllAdrs,
-      ),
-    [
-      ghostContext.allItems,
-      ghostContext.archived,
-      showArchivedConnections,
-      showAllAdrs,
-      tr,
-    ],
+  const handleToggleGroup = React.useCallback(
+    (group: ConnectionCardItem["group"]) => {
+      heightsRef.current.delete(`group-toggle:${group}`);
+      setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+    },
+    [],
   );
-  const { scrollTop, height } = viewport;
-  const visible = React.useMemo(
-    () =>
-      visibleConnectionRows(rows, heightsRef.current, { scrollTop, height }),
-    [rows, scrollTop, height],
+
+  const { rows, visible } = useConnectionsRailRows(
+    ghostContext,
+    showArchivedConnections,
+    showAllAdrs,
+    expandedGroups,
+    heightsRef,
+    viewport,
   );
   const { startIdx, endIdx } = visible;
 
   React.useLayoutEffect(() => {
     flowSyncRef.current?.(60);
-  }, [startIdx, endIdx, rows.length, showAllAdrs, flowSyncRef]);
+  }, [startIdx, endIdx, rows.length, showAllAdrs, expandedGroups, flowSyncRef]);
 
   const measureRowRef = React.useCallback(
     (rowId: string) => (el: HTMLDivElement | null) => {
@@ -349,6 +491,7 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
         state={state}
         showAllAdrs={showAllAdrs}
         onToggleAllAdrs={handleToggleAllAdrs}
+        onToggleGroup={handleToggleGroup}
       />
     </motion.aside>
   );
