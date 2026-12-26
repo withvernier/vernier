@@ -3,6 +3,7 @@ package knowledge
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,6 +27,20 @@ type HybridIndex struct {
 	HasTrgm     bool
 	EmbedBudget time.Duration
 	Warmup      func(gitcheck.Repository, string)
+
+	vecMu     sync.RWMutex
+	vecCache  map[hybridVectorKey]*hybridVectorSnapshot
+	vecBuilds int
+}
+
+type hybridVectorKey struct {
+	repoKey, branch, sha, modelID string
+}
+
+type hybridVectorSnapshot struct {
+	fingerprint [32]byte
+	index       *rag.HNSWVectorIndex
+	chunks      map[string]rag.DocChunk
 }
 
 const (
@@ -270,7 +285,8 @@ func (a *HybridIndex) queryHybridVectors(ctx context.Context, repo gitcheck.Repo
 	embedCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
-	vecsByHash, remaining, err := a.EnsureEmbeddings(embedCtx, repo.Key, NormalizeSearchBranch(repo.Branch), sha)
+	branch := NormalizeSearchBranch(repo.Branch)
+	vecsByHash, remaining, err := a.EnsureEmbeddings(embedCtx, repo.Key, branch, sha)
 	inProgress := false
 	if err != nil {
 		timedOut := remaining > 0 && (errors.Is(err, context.DeadlineExceeded) || embedCtx.Err() != nil) && ctx.Err() == nil
@@ -299,39 +315,118 @@ func (a *HybridIndex) queryHybridVectors(ctx context.Context, repo gitcheck.Repo
 		}
 		return nil, false, err
 	}
-	qVec := queryVecs[0]
+	key := hybridVectorKey{repoKey: repo.Key, branch: branch, sha: sha, modelID: a.Embedder.ModelID()}
+	return a.rankHybridVectors(key, chunks, vecsByHash, queryVecs[0], limit), inProgress, nil
+}
 
-	scored := make([]rag.RankedCandidate, 0, len(chunks))
-	for _, c := range chunks {
-		vec, ok := vecsByHash[c.ContentSHA256]
-		if !ok {
-			continue
-		}
-		sim := rag.CosineSimilarity(qVec, vec)
-		if sim < hybridMinCosine {
-			continue
-		}
-		scored = append(scored, rag.RankedCandidate{
-			Chunk:       c,
-			VectorScore: sim,
-		})
+// InvalidateVectorCache drops cached HNSW vector indexes for a repository branch
+// (or for the entire repository/index when branch or repoKey is empty).
+func (a *HybridIndex) InvalidateVectorCache(repoKey, branch string) {
+	normBranch := NormalizeSearchBranch(branch)
+	a.vecMu.Lock()
+	defer a.vecMu.Unlock()
+	if repoKey == "" {
+		clear(a.vecCache)
+		return
 	}
-	slices.SortFunc(scored, func(a, b rag.RankedCandidate) int {
-		if c := cmp.Compare(b.VectorScore, a.VectorScore); c != 0 {
-			return c
+	for k := range a.vecCache {
+		if k.repoKey == repoKey && (normBranch == "" || k.branch == normBranch) {
+			delete(a.vecCache, k)
 		}
-		if c := cmp.Compare(a.Chunk.Path, b.Chunk.Path); c != 0 {
-			return c
+	}
+}
+
+func (a *HybridIndex) rankHybridVectors(key hybridVectorKey, chunks []rag.DocChunk, vecsByHash map[string][]float32, queryVec []float32, limit int) []rag.RankedCandidate {
+	if limit <= 0 || len(chunks) == 0 || len(vecsByHash) == 0 || len(queryVec) == 0 {
+		return nil
+	}
+	snap := a.vectorSnapshot(key, chunks, vecsByHash)
+	if snap == nil || snap.index.Len() == 0 {
+		return nil
+	}
+	hits := snap.index.Search(queryVec, rag.SearchFilter{SourceKeys: []string{key.repoKey}}, limit)
+	scored := make([]rag.RankedCandidate, 0, len(hits))
+	for _, h := range hits {
+		if h.Score < hybridMinCosine {
+			continue
 		}
-		return cmp.Compare(a.Chunk.ChunkIndex, b.Chunk.ChunkIndex)
+		if chunk, ok := snap.chunks[h.ChunkID]; ok {
+			scored = append(scored, rag.RankedCandidate{Chunk: chunk, VectorScore: h.Score})
+		}
+	}
+	slices.SortFunc(scored, func(x, y rag.RankedCandidate) int {
+		return cmp.Or(
+			cmp.Compare(y.VectorScore, x.VectorScore),
+			cmp.Compare(x.Chunk.Path, y.Chunk.Path),
+			cmp.Compare(x.Chunk.ChunkIndex, y.Chunk.ChunkIndex),
+		)
 	})
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
 	for i := range scored {
 		scored[i].VectorRank = i + 1
 	}
-	return scored, inProgress, nil
+	return scored
+}
+
+func (a *HybridIndex) vectorSnapshot(key hybridVectorKey, chunks []rag.DocChunk, vecsByHash map[string][]float32) *hybridVectorSnapshot {
+	fp := hybridVectorFingerprint(chunks, vecsByHash)
+	a.vecMu.RLock()
+	if snap, ok := a.vecCache[key]; ok && snap.fingerprint == fp {
+		a.vecMu.RUnlock()
+		return snap
+	}
+	a.vecMu.RUnlock()
+
+	built := buildHybridVectorSnapshot(key.repoKey, chunks, vecsByHash, fp)
+	a.vecMu.Lock()
+	defer a.vecMu.Unlock()
+	if a.vecCache == nil {
+		a.vecCache = make(map[hybridVectorKey]*hybridVectorSnapshot)
+	}
+	if cur, ok := a.vecCache[key]; ok && cur.fingerprint == fp {
+		return cur
+	}
+	for existing := range a.vecCache {
+		if existing.repoKey == key.repoKey && existing.branch == key.branch && existing != key {
+			delete(a.vecCache, existing)
+		}
+	}
+	a.vecCache[key] = built
+	a.vecBuilds++
+	return built
+}
+
+func buildHybridVectorSnapshot(repoKey string, chunks []rag.DocChunk, vecsByHash map[string][]float32, fp [32]byte) *hybridVectorSnapshot {
+	idx := rag.NewHNSWVectorIndex()
+	chunkMap := make(map[string]rag.DocChunk, len(chunks))
+	records := make([]rag.VectorRecord, 0, len(chunks))
+	for _, c := range chunks {
+		vec, ok := vecsByHash[c.ContentSHA256]
+		if !ok || len(vec) == 0 {
+			continue
+		}
+		cid := fmt.Sprintf("%s\x00%010d", c.Path, c.ChunkIndex)
+		chunkMap[cid] = c
+		records = append(records, rag.VectorRecord{
+			ChunkID: cid, DocURI: c.URI, SourceKey: repoKey, SectionPath: c.Heading, Content: c.Body, Vector: vec,
+		})
+	}
+	idx.Upsert(records...)
+	return &hybridVectorSnapshot{fingerprint: fp, index: idx, chunks: chunkMap}
+}
+
+func hybridVectorFingerprint(chunks []rag.DocChunk, vecsByHash map[string][]float32) [32]byte {
+	h := sha256.New()
+	for _, c := range chunks {
+		vec, ok := vecsByHash[c.ContentSHA256]
+		if !ok || len(vec) == 0 {
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "%d:%s|%d|%d:%s|%d:%s|", len(c.Path), c.Path, c.ChunkIndex, len(c.URI), c.URI, len(c.ContentSHA256), c.ContentSHA256)
+		h.Write(rag.EncodeVector(vec))
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 // PrepareWarmup pins one revision and model before Desk reserves the background job.
@@ -452,7 +547,7 @@ func (a *HybridIndex) HasIndexedChunks(ctx context.Context, repoKey, branch, sha
 
 func (a *HybridIndex) replaceBranchSearchChunks(ctx context.Context, repoKey, branch string, copyRows []dbgen.SearchCopyChunksParams) error {
 	normBranch := NormalizeSearchBranch(branch)
-	return pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := q.SearchDeleteChunksByRepoBranch(ctx, dbgen.SearchDeleteChunksByRepoBranchParams{
 			RepoKey: repoKey,
@@ -463,4 +558,8 @@ func (a *HybridIndex) replaceBranchSearchChunks(ctx context.Context, repoKey, br
 		_, err := q.SearchCopyChunks(ctx, copyRows)
 		return err
 	})
+	if err == nil {
+		a.InvalidateVectorCache(repoKey, normBranch)
+	}
+	return err
 }
