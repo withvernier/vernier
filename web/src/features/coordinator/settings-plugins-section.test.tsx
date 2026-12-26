@@ -392,4 +392,170 @@ describe("SettingsPluginsSection UI", () => {
       await harness.unmount();
     }
   });
+
+  it("renders trust recovery for paused_drift, disables toggle/test, and clears stale errors on trust", async () => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    const drifted: PluginInfo = {
+      ...makeFixturePlugins()[0],
+      id: "custom-drift",
+      display_name: "Custom Drift",
+      origin: "custom",
+      state: "paused_drift",
+      enabled: true,
+      error: "binary sha256 pin mismatch",
+    };
+    const fetchMock = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method });
+      if (url === "/api/plugins/custom-drift/trust" && init?.method === "POST") {
+        return Response.json({ plugin: { ...drifted, state: "idle", error: undefined } });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const harness = await mountPlugins(
+      <SettingsPluginsSection enabled canAdmin initialPlugins={[drifted]} />,
+      fetchMock,
+    );
+    try {
+      const trustBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-trust="custom-drift"]');
+      const toggleBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-toggle="custom-drift"]');
+      const testBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]');
+      expect(trustBtn?.textContent).toContain("Обновить доверие");
+      expect(harness.container.textContent).toContain("Остановлен (дрейф)");
+      expect(toggleBtn?.disabled).toBe(true);
+      expect(testBtn?.disabled).toBe(true);
+      expect(harness.container.querySelector('[data-plugin-error="custom-drift"]')?.textContent).toContain("binary sha256 pin mismatch");
+
+      await React.act(async () => { trustBtn?.click(); await Promise.resolve(); });
+      expect(calls).toEqual([{ url: "/api/plugins/custom-drift/trust", method: "POST" }]);
+      expect(harness.container.querySelector('[data-plugin-card="custom-drift"]')?.getAttribute("data-plugin-state")).toBe("idle");
+      expect(harness.container.querySelector('[data-plugin-trust="custom-drift"]')).toBeNull();
+      expect(harness.container.querySelector('[data-plugin-error="custom-drift"]')).toBeNull();
+      expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-toggle="custom-drift"]')?.disabled).toBe(false);
+      expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]')?.disabled).toBe(false);
+    } finally {
+      await harness.unmount();
+    }
+  });
+
+  it("refreshes plugin state after failed test to surface paused_drift trust recovery and clears health error on trust", async () => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    const basePlugin: PluginInfo = {
+      ...makeFixturePlugins()[0],
+      id: "custom-drift",
+      display_name: "Custom Drift",
+      origin: "custom",
+      state: "idle",
+      enabled: true,
+    };
+    const driftedPlugin: PluginInfo = {
+      ...basePlugin,
+      state: "paused_drift",
+      error: "binary sha256 pin mismatch",
+    };
+    const fetchMock = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method });
+      if (url === "/api/plugins/custom-drift/test" && init?.method === "POST") {
+        return new Response(JSON.stringify({ detail: "binary sha256 pin mismatch" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/plugins" && init?.method === "GET") {
+        return Response.json({ plugins: [driftedPlugin] });
+      }
+      if (url === "/api/plugins/custom-drift/trust" && init?.method === "POST") {
+        return Response.json({ plugin: { ...basePlugin, state: "idle", error: undefined } });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const harness = await mountPlugins(
+      <SettingsPluginsSection enabled canAdmin initialPlugins={[basePlugin]} />,
+      fetchMock,
+    );
+    try {
+      const testBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]');
+      await React.act(async () => {
+        testBtn?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(calls).toEqual([
+        { url: "/api/plugins/custom-drift/test", method: "POST" },
+        { url: "/api/plugins", method: "GET" },
+      ]);
+      expect(harness.container.querySelector('[data-plugin-card="custom-drift"]')?.getAttribute("data-plugin-state")).toBe("paused_drift");
+      expect(harness.container.textContent).toContain("Остановлен (дрейф)");
+      expect(harness.container.querySelector('[data-plugin-trust="custom-drift"]')?.textContent).toContain("Обновить доверие");
+      expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-toggle="custom-drift"]')?.disabled).toBe(true);
+      expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]')?.disabled).toBe(true);
+      expect(harness.container.querySelector('[data-plugin-health-result="custom-drift"]')?.textContent).toContain("binary sha256 pin mismatch");
+      expect(harness.container.querySelector('[data-plugin-error="custom-drift"]')).toBeNull();
+      expect(harness.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      const trustBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-trust="custom-drift"]');
+      await React.act(async () => { trustBtn?.click(); await Promise.resolve(); });
+      expect(harness.container.querySelector('[data-plugin-card="custom-drift"]')?.getAttribute("data-plugin-state")).toBe("idle");
+      expect(harness.container.querySelector('[data-plugin-health-result="custom-drift"]')).toBeNull();
+      expect(harness.container.querySelector('[data-plugin-error="custom-drift"]')).toBeNull();
+      expect(harness.container.querySelector('[data-plugin-trust="custom-drift"]')).toBeNull();
+    } finally {
+      await harness.unmount();
+    }
+  });
+
+  it("deduplicates matching plugin.error with non-ok healthResult.detail but keeps distinct errors", async () => {
+    let attempt = 0;
+    const basePlugin: PluginInfo = { ...makeFixturePlugins()[0], error: "  binary sha256 pin mismatch  " };
+    const fetchMock = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/test") && init?.method === "POST") {
+        attempt += 1;
+        return Response.json({
+          ok: false,
+          status: "error",
+          latency_ms: 7,
+          detail: attempt === 1 ? "binary sha256 pin mismatch" : "connection refused",
+        });
+      }
+      if (url === "/api/plugins" && init?.method === "GET") {
+        return Response.json({ plugins: [basePlugin] });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const harness = await mountPlugins(
+      <SettingsPluginsSection enabled canAdmin initialPlugins={[basePlugin]} />,
+      fetchMock,
+    );
+    try {
+      const testBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="vernier.research"]');
+      await React.act(async () => {
+        testBtn?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(harness.container.querySelector('[data-plugin-health-result="vernier.research"]')?.textContent).toContain("binary sha256 pin mismatch");
+      expect(harness.container.querySelector('[data-plugin-error="vernier.research"]')).toBeNull();
+      expect(harness.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      await React.act(async () => {
+        testBtn?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(harness.container.querySelector('[data-plugin-health-result="vernier.research"]')?.textContent).toContain("connection refused");
+      expect(harness.container.querySelector('[data-plugin-error="vernier.research"]')?.textContent).toContain("binary sha256 pin mismatch");
+      expect(harness.container.querySelectorAll('[role="alert"]')).toHaveLength(2);
+    } finally {
+      await harness.unmount();
+    }
+  });
 });
