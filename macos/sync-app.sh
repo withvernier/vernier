@@ -7,6 +7,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
 APP_DST="${VERNIER_APP_DST:-/Applications/Vernier.app}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
+BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
+OFFICIAL_PLUGINS=(office research jira)
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 SKIP_BUILD=0
 NO_LAUNCH=0
@@ -64,6 +66,9 @@ check_prepared() {
   }
   verify_vernier_bundle "$prepared"
   codesign --verify --deep --strict "$prepared"
+  if [[ -f "$prepared/Contents/Resources/plugins/SHA256SUMS" ]]; then
+    (cd "$prepared/Contents" && shasum -a 256 -c Resources/plugins/SHA256SUMS >/dev/null)
+  fi
   team="$(signing_team "$prepared")"
   if [[ "$CURRENT_TEAM" != "not set" && "$CURRENT_TEAM" != "$team" ]]; then
     echo "Refusing to change the signing team of Vernier." >&2
@@ -160,9 +165,54 @@ if [[ -n "$BUILD_DIR" ]]; then
   exit 0
 fi
 
+sync_official_plugins() {
+  local plugin bin_src manifest_src sums_file="$RESOURCES/plugins/SHA256SUMS"
+  [[ ! -L "$HELPERS/plugins" && ! -L "$RESOURCES/plugins" ]] || {
+    echo "Refusing symlinked plugin directory inside bundle." >&2
+    exit 1
+  }
+  if [[ "$BUNDLE_PLUGINS" != "1" ]]; then
+    rm -rf "$HELPERS/plugins" "$RESOURCES/plugins"
+    return 0
+  fi
+  if [[ ! -d "$ROOT_DIR/bin/plugins" && ! -d "$ROOT_DIR/plugins" ]]; then
+    return 0
+  fi
+  rm -rf "$HELPERS/plugins" "$RESOURCES/plugins"
+  mkdir -p "$HELPERS/plugins" "$RESOURCES/plugins"
+  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+    bin_src="$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin"
+    manifest_src="$ROOT_DIR/bin/plugins/$plugin/manifest.json"
+    if [[ ! -f "$manifest_src" ]]; then
+      manifest_src="$ROOT_DIR/plugins/$plugin/manifest.json"
+    fi
+    if [[ ! -x "$bin_src" || ! -f "$manifest_src" ]]; then
+      echo "Missing official plugin artifacts for $plugin (run 'make build-plugins' or set BUNDLE_PLUGINS=0)." >&2
+      exit 1
+    fi
+    mkdir -p "$HELPERS/plugins/$plugin" "$RESOURCES/plugins/$plugin"
+    install -m 755 "$bin_src" "$HELPERS/plugins/$plugin/vrn-plugin-$plugin"
+    install -m 644 "$manifest_src" "$RESOURCES/plugins/$plugin/manifest.json"
+  done
+  # Sign plugin Mach-O binaries bottom-up before generating sealed SHA256SUMS.
+  sign_macho_tree_bottom_up "$HELPERS/plugins"
+  (
+    cd "$CONTENTS"
+    {
+      for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+        printf '%s\n' "Helpers/plugins/$plugin/vrn-plugin-$plugin"
+        printf '%s\n' "Resources/plugins/$plugin/manifest.json"
+      done
+    } | LC_ALL=C sort | while IFS= read -r rel; do
+      shasum -a 256 "$rel"
+    done > "$sums_file"
+  )
+  chmod 644 "$sums_file"
+}
+
 if [[ ! -e "$APP_DST" ]]; then
   if [[ "$SKIP_BUILD" != 1 ]]; then
-    (cd "$ROOT_DIR" && make macos-app)
+    (cd "$ROOT_DIR" && BUNDLE_LLAMA="$BUNDLE_LLAMA" BUNDLE_PLUGINS="$BUNDLE_PLUGINS" make macos-app)
   fi
   export VERNIER_APP_DST="$APP_DST"
   if [[ "$NO_LAUNCH" == 1 ]]; then
@@ -180,7 +230,11 @@ if [[ -d "$APP_DST/Contents/Resources/Metadata.appintents" ]] &&
   exit 1
 fi
 if [[ "$SKIP_BUILD" != "1" ]]; then
-  (cd "$ROOT_DIR" && make build)
+  if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+    (cd "$ROOT_DIR" && make build-all)
+  else
+    (cd "$ROOT_DIR" && make build-core)
+  fi
 fi
 
 BUILD_DIR="$(mktemp -d "$PARENT/.vernier-sync.XXXXXXXX")"
@@ -210,6 +264,7 @@ for binary in vrn-desk vrn vrn-agent; do
   install -m 755 "$ROOT_DIR/bin/$binary" "$HELPERS/$binary"
   sign_item "$HELPERS/$binary"
 done
+sync_official_plugins
 if [[ "$BUNDLE_LLAMA" == "1" ]]; then
   expected_llama_version="$(bash "$MACOS_DIR/scripts/bundle-llama.sh" --print-version)"
   if ! llama_stamp_matches "$HELPERS/llama" "$expected_llama_version" "$RESOURCES"; then

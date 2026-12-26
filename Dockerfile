@@ -17,14 +17,34 @@ ARG BUILD_TIME=unknown
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+COPY pkg/pluginapi/go.mod ./pkg/pluginapi/
+COPY plugins/office/go.mod plugins/office/go.sum ./plugins/office/
+COPY plugins/research/go.mod plugins/research/go.sum ./plugins/research/
+COPY plugins/jira/go.mod plugins/jira/go.sum ./plugins/jira/
+RUN go mod download && \
+    (cd plugins/office && go mod download) && \
+    (cd plugins/research && go mod download) && \
+    (cd plugins/jira && go mod download)
 
 COPY . .
 COPY --from=ui-builder /src/internal/desk/ui/dist ./internal/desk/ui/dist
 RUN LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT} -X main.buildTime=${BUILD_TIME}" && \
     CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn ./cmd/vrn && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-agent ./cmd/vrn-agent && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk
+    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk && \
+    mkdir -p /out/plugins && \
+    for plugin in office research jira; do \
+      mkdir -p "/out/plugins/${plugin}" && \
+      (cd "plugins/${plugin}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+        -o "/out/plugins/${plugin}/vrn-plugin-${plugin}" "./cmd/vrn-plugin-${plugin}") && \
+      cp "plugins/${plugin}/manifest.json" "/out/plugins/${plugin}/manifest.json" && \
+      chmod 0755 "/out/plugins/${plugin}/vrn-plugin-${plugin}" && \
+      chmod 0644 "/out/plugins/${plugin}/manifest.json"; \
+    done && \
+    (cd /out/plugins && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS) && \
+    chmod 0644 /out/plugins/SHA256SUMS && \
+    (cd /out/plugins && sha256sum -c SHA256SUMS) && \
+    chmod -R a+rX,go-w /out/plugins
 
 FROM postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8 AS runtime
 
@@ -38,12 +58,14 @@ RUN apt-get update && \
 COPY --from=go-builder /out/vrn /usr/local/bin/vrn
 COPY --from=go-builder /out/vrn-agent /usr/local/bin/vrn-agent
 COPY --from=go-builder /out/vrn-desk /usr/local/bin/vrn-desk
+COPY --from=go-builder --chown=root:root /out/plugins /usr/local/lib/vernier/plugins
 
 USER postgres
 WORKDIR /workspace
 
 ENV HOME=/var/lib/postgresql \
     VRN_DOCKER_PUBLIC_HOST=127.0.0.1:8791 \
+    VRN_PLUGINS_DIR=/usr/local/lib/vernier/plugins \
     PATH="/usr/lib/postgresql/17/bin:/usr/local/bin:${PATH}"
 
 EXPOSE 8791

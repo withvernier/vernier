@@ -14,26 +14,55 @@ LDFLAGS := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT) -
 RELEASE_STRICT_WINDOWS ?= 0
 BUNDLE_POSTGRES ?= 1
 BUNDLE_LLAMA ?= 1
+BUNDLE_PLUGINS ?= 1
+OFFICIAL_PLUGINS ?= office research jira
+PLUGIN_BIN_DIR := bin/plugins
 export VERNIER_APP_DST ?= /Applications/Vernier.app
 
 include mk/test.mk
 
 .DEFAULT_GOAL := build
-.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync macos-test test test-go test-pages test-web lint lint-diff lint-critical spec-validate arch-check pages pdfs test-pdfs release clean
+.PHONY: build build-core build-plugins build-all test-plugins dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync macos-test test test-go test-pages test-web lint lint-diff lint-critical spec-validate arch-check pages pdfs test-pdfs release clean
 
-build: web-build
+build: build-core
+
+build-core: web-build
 	mkdir -p bin
 	$(GO) build -trimpath -o bin/ \
 		-ldflags="./cmd/vrn=$(LDFLAGS)" -ldflags="./cmd/vrn-desk=$(LDFLAGS)" \
 		./cmd/vrn ./cmd/vrn-agent ./cmd/vrn-desk
 
-dogfood: build
+build-plugins:
+	@set -eu; \
+	hash_cmd() { command -v sha256sum >/dev/null 2>&1 && sha256sum "$$@" || shasum -a 256 "$$@"; }; \
+	rm -rf "$(PLUGIN_BIN_DIR)"; \
+	mkdir -p "$(PLUGIN_BIN_DIR)"; \
+	out_dir="$$(cd "$(PLUGIN_BIN_DIR)" && pwd)"; \
+	for plugin in $(OFFICIAL_PLUGINS); do \
+		mkdir -p "$$out_dir/$$plugin"; \
+		(cd "plugins/$$plugin" && $(GO) build -trimpath -ldflags="-s -w" \
+			-o "$$out_dir/$$plugin/vrn-plugin-$$plugin" \
+			"./cmd/vrn-plugin-$$plugin"); \
+		chmod 755 "$$out_dir/$$plugin/vrn-plugin-$$plugin"; \
+		cp "plugins/$$plugin/manifest.json" "$$out_dir/$$plugin/manifest.json"; \
+		chmod 644 "$$out_dir/$$plugin/manifest.json"; \
+	done; \
+	(cd "$$out_dir" && \
+		find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | \
+		while IFS= read -r f; do \
+			[ -n "$$f" ] && hash_cmd "$$f"; \
+		done > SHA256SUMS && \
+		chmod 644 SHA256SUMS)
+
+build-all: build-core build-plugins
+
+dogfood: build-core $(if $(filter 1,$(BUNDLE_PLUGINS)),build-plugins)
 	./bin/vrn setup --install-bin
 	./bin/vrn init --git-hooks
 	./bin/vrn doctor
 	@if [ "$$(uname -s)" = "Darwin" ] && [ -d "$${VERNIER_APP_DST}" ]; then \
 		echo "Syncing $${VERNIER_APP_DST} in-place..."; \
-		VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )bash macos/sync-app.sh --skip-build --no-launch; \
+		VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/sync-app.sh --skip-build --no-launch; \
 	fi
 
 sqlc:
@@ -106,8 +135,8 @@ web-build:
 	output_hash="$$(tree_hash "$(WEB_DIST)")"; \
 	printf '%s %s\n' "$$input_hash" "$$output_hash" > "$(WEB_STAMP)"
 
-macos-app: build
-	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
+macos-app: build-core $(if $(filter 1,$(BUNDLE_PLUGINS)),build-plugins)
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/build-app.sh
 
 macos-dmg: macos-app
 	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )bash macos/build-dmg.sh
@@ -116,10 +145,16 @@ macos-install: macos-app
 	bash macos/install-app.sh
 
 macos-sync:
-	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/sync-app.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/sync-app.sh
 
 macos-test:
 	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh && bash macos/scripts/test-install-app.sh
+
+test-plugins:
+	@set -eu; \
+	for mod in pkg/pluginapi $(addprefix plugins/,$(OFFICIAL_PLUGINS)); do \
+		(cd "$$mod" && $(GO) vet ./... && $(GO) test -race ./...); \
+	done
 
 test-go:
 	$(GO) vet ./...
