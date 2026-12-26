@@ -1,4 +1,4 @@
-package desk
+package coordination
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/pgops"
 )
 
@@ -33,29 +32,29 @@ type liveStreamQueryInput struct {
 
 type liveStreamSnapshotOutput struct {
 	CacheControl string `header:"Cache-Control"`
-	Body         coordination.WorkerLiveStreamSnapshot
+	Body         WorkerLiveStreamSnapshot
 }
 
 type liveStreamSSEConnectedPayload struct {
-	SchemaVersion int                                         `json:"schema_version"`
-	Rev           int64                                       `json:"rev"`
-	RunID         int64                                       `json:"run_id"`
-	DispatchID    int64                                       `json:"dispatch_id,omitempty"`
-	TaskID        string                                      `json:"task_id"`
-	TaskKey       string                                      `json:"task_key,omitempty"`
-	Part          string                                      `json:"part"`
-	Repo          string                                      `json:"repo"`
-	Mode          string                                      `json:"mode"`
-	Topology      string                                      `json:"topology"`
-	Active        bool                                        `json:"active"`
-	Status        string                                      `json:"status"`
-	LiveRef       string                                      `json:"live_ref"`
-	DiffBaseURL   string                                      `json:"diff_base_url,omitempty"`
-	CursorSeq     int64                                       `json:"cursor_seq"`
-	Lease         coordination.WorkerLiveStreamLease          `json:"lease"`
-	Episode       coordination.WorkerLiveStreamEpisodeSummary `json:"episode"`
-	Checkpoints   []coordination.WorkerLiveStreamCheckpoint   `json:"checkpoints"`
-	Timestamp     string                                      `json:"ts"`
+	SchemaVersion int                            `json:"schema_version"`
+	Rev           int64                          `json:"rev"`
+	RunID         int64                          `json:"run_id"`
+	DispatchID    int64                          `json:"dispatch_id,omitempty"`
+	TaskID        string                         `json:"task_id"`
+	TaskKey       string                         `json:"task_key,omitempty"`
+	Part          string                         `json:"part"`
+	Repo          string                         `json:"repo"`
+	Mode          string                         `json:"mode"`
+	Topology      string                         `json:"topology"`
+	Active        bool                           `json:"active"`
+	Status        string                         `json:"status"`
+	LiveRef       string                         `json:"live_ref"`
+	DiffBaseURL   string                         `json:"diff_base_url,omitempty"`
+	CursorSeq     int64                          `json:"cursor_seq"`
+	Lease         WorkerLiveStreamLease          `json:"lease"`
+	Episode       WorkerLiveStreamEpisodeSummary `json:"episode"`
+	Checkpoints   []WorkerLiveStreamCheckpoint   `json:"checkpoints"`
+	Timestamp     string                         `json:"ts"`
 }
 
 type liveStreamSSECompletePayload struct {
@@ -88,7 +87,7 @@ func requireLiveStreamPrincipal(ctx context.Context) error {
 	return nil
 }
 
-func registerLiveStreamAPI(api huma.API, a *App) {
+func RegisterLiveStreamAPI(api huma.API, svc *Services, isRemote func(context.Context) bool, diffBaseURL func(int64) string) {
 	errs := []int{
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusServiceUnavailable, http.StatusInternalServerError,
@@ -104,15 +103,15 @@ func registerLiveStreamAPI(api huma.API, a *App) {
 		if err := requireLiveStreamPrincipal(ctx); err != nil {
 			return nil, err
 		}
-		filter, err := buildLiveStreamFilter(in.AfterSeq, in.Limit, in.IncludeBlobs)
+		filter, err := buildLiveStreamFilter(in.AfterSeq, in.Limit, in.IncludeBlobs, isRemote != nil && isRemote(ctx))
 		if err != nil {
-			return nil, mapAPIError(err)
+			return nil, deskkit.MapAPIError(err)
 		}
-		snap, err := a.coordination().ReadRunLiveStream(ctx, in.ID, filter)
+		snap, err := svc.ReadRunLiveStream(ctx, in.ID, filter)
 		if err != nil {
 			return nil, mapLiveStreamErr(err)
 		}
-		enrichLiveStreamDiffURLs(&snap)
+		enrichLiveStreamDiffURLs(&snap, diffBaseURL)
 		return &liveStreamSnapshotOutput{CacheControl: "no-store", Body: snap}, nil
 	})
 
@@ -127,29 +126,44 @@ func registerLiveStreamAPI(api huma.API, a *App) {
 		if err := requireLiveStreamPrincipal(ctx); err != nil {
 			return nil, err
 		}
-		filter, err := buildLiveStreamFilter(in.AfterSeq, in.Limit, in.IncludeBlobs)
+		filter, err := buildLiveStreamFilter(in.AfterSeq, in.Limit, in.IncludeBlobs, isRemote != nil && isRemote(ctx))
 		if err != nil {
-			return nil, mapAPIError(err)
+			return nil, deskkit.MapAPIError(err)
 		}
-		snap, err := a.coordination().ReadDispatchLiveStream(ctx, in.ID, filter)
+		snap, err := svc.ReadDispatchLiveStream(ctx, in.ID, filter)
 		if err != nil {
 			return nil, mapLiveStreamErr(err)
 		}
-		enrichLiveStreamDiffURLs(&snap)
+		enrichLiveStreamDiffURLs(&snap, diffBaseURL)
 		return &liveStreamSnapshotOutput{CacheControl: "no-store", Body: snap}, nil
 	})
 }
 
-func registerLiveStreamSSE(mux *http.ServeMux, a *App) {
+func RegisterLiveStreamSSE(mux *http.ServeMux, svc *Services, stream EventStream, topics []string, isRemote func(context.Context) bool, diffBaseURL func(int64) string) {
+	if stream == nil && svc != nil {
+		stream = svc.EventStream
+	}
+	if len(topics) == 0 && svc != nil && svc.OperatorTopic != "" {
+		topics = []string{svc.OperatorTopic}
+	}
 	mux.HandleFunc("GET /api/runs/{id}/live-stream/events", func(w http.ResponseWriter, r *http.Request) {
-		handleWorkerLiveStreamSSE(a, w, r, false)
+		handleWorkerLiveStreamSSE(svc, stream, topics, isRemote, diffBaseURL, w, r, false)
 	})
 	mux.HandleFunc("GET /api/coordinator/dispatches/{id}/live-stream/events", func(w http.ResponseWriter, r *http.Request) {
-		handleWorkerLiveStreamSSE(a, w, r, true)
+		handleWorkerLiveStreamSSE(svc, stream, topics, isRemote, diffBaseURL, w, r, true)
 	})
 }
 
-func handleWorkerLiveStreamSSE(a *App, w http.ResponseWriter, r *http.Request, byDispatch bool) {
+func handleWorkerLiveStreamSSE(
+	svc *Services,
+	stream EventStream,
+	topics []string,
+	isRemote func(context.Context) bool,
+	diffBaseURL func(int64) string,
+	w http.ResponseWriter,
+	r *http.Request,
+	byDispatch bool,
+) {
 	if !deskkit.PrincipalFromContext(r.Context()).IsOperator() {
 		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Доступ к live-стриму активных воркеров разрешён только оператору.")
 		return
@@ -165,17 +179,22 @@ func handleWorkerLiveStreamSSE(a *App, w http.ResponseWriter, r *http.Request, b
 		return
 	}
 
-	loadFull := func(ctx context.Context) (coordination.WorkerLiveStreamSnapshot, error) {
-		f := coordination.WorkerLiveStreamFilter{AfterSeq: 0, Limit: 1000, IncludeBlobs: includeBlobs}
-		var snap coordination.WorkerLiveStreamSnapshot
+	loadFull := func(ctx context.Context) (WorkerLiveStreamSnapshot, error) {
+		f := WorkerLiveStreamFilter{
+			AfterSeq:     0,
+			Limit:        1000,
+			IncludeBlobs: includeBlobs,
+			IsRemote:     isRemote != nil && isRemote(ctx),
+		}
+		var snap WorkerLiveStreamSnapshot
 		var loadErr error
 		if byDispatch {
-			snap, loadErr = a.coordination().ReadDispatchLiveStream(ctx, targetID, f)
+			snap, loadErr = svc.ReadDispatchLiveStream(ctx, targetID, f)
 		} else {
-			snap, loadErr = a.coordination().ReadRunLiveStream(ctx, targetID, f)
+			snap, loadErr = svc.ReadRunLiveStream(ctx, targetID, f)
 		}
 		if loadErr == nil {
-			enrichLiveStreamDiffURLs(&snap)
+			enrichLiveStreamDiffURLs(&snap, diffBaseURL)
 		}
 		return snap, loadErr
 	}
@@ -213,27 +232,28 @@ func handleWorkerLiveStreamSSE(a *App, w http.ResponseWriter, r *http.Request, b
 		_ = writeLiveSSEFrame(w, flusher, "", "complete", buildCompleteSSEPayload(initial, nextSeq))
 		return
 	}
-	streamActiveWorkerSSE(a, w, r, flusher, loadFull, seen, nextSeq)
+	streamActiveWorkerSSE(stream, topics, w, r, flusher, loadFull, seen, nextSeq)
 }
 
 func streamActiveWorkerSSE(
-	a *App,
+	stream EventStream,
+	topics []string,
 	w http.ResponseWriter,
 	r *http.Request,
 	flusher http.Flusher,
-	loadFull func(context.Context) (coordination.WorkerLiveStreamSnapshot, error),
+	loadFull func(context.Context) (WorkerLiveStreamSnapshot, error),
 	seen map[string]bool,
 	nextSeq int64,
 ) {
 	ctx := r.Context()
 	wakeCh := make(chan struct{}, 1)
-	if a != nil {
+	if stream != nil && len(topics) > 0 {
 		subCtx, cancelSub := context.WithCancel(ctx)
 		defer cancelSub()
 		go func() {
-			_ = a.stream.Subscribe(subCtx, sse.Subscription{
+			_ = stream.Subscribe(subCtx, sse.Subscription{
 				Client: &liveStreamWakeAdapter{wake: wakeCh},
-				Topics: []string{sseTopicOperator, sseTopicAgent},
+				Topics: topics,
 			})
 		}()
 	}
@@ -309,12 +329,17 @@ func parseLiveStreamSSERequest(r *http.Request) (id, afterSeq int64, includeBlob
 	return id, afterSeq, includeBlobs, nil
 }
 
-func buildLiveStreamFilter(afterSeq int64, limit int, rawIncludeBlobs string) (coordination.WorkerLiveStreamFilter, error) {
+func buildLiveStreamFilter(afterSeq int64, limit int, rawIncludeBlobs string, isRemote bool) (WorkerLiveStreamFilter, error) {
 	includeBlobs, err := parseOptionalBoolParam(rawIncludeBlobs)
 	if err != nil {
-		return coordination.WorkerLiveStreamFilter{}, deskkit.BadRequest(err.Error())
+		return WorkerLiveStreamFilter{}, deskkit.BadRequest(err.Error())
 	}
-	return coordination.WorkerLiveStreamFilter{AfterSeq: afterSeq, Limit: limit, IncludeBlobs: includeBlobs}, nil
+	return WorkerLiveStreamFilter{
+		AfterSeq:     afterSeq,
+		Limit:        limit,
+		IncludeBlobs: includeBlobs,
+		IsRemote:     isRemote,
+	}, nil
 }
 
 func parseOptionalBoolParam(raw string) (*bool, error) {
@@ -334,7 +359,7 @@ func parseOptionalBoolParam(raw string) (*bool, error) {
 	}
 }
 
-func buildConnectedSSEPayload(snap coordination.WorkerLiveStreamSnapshot) liveStreamSSEConnectedPayload {
+func buildConnectedSSEPayload(snap WorkerLiveStreamSnapshot) liveStreamSSEConnectedPayload {
 	return liveStreamSSEConnectedPayload{
 		SchemaVersion: snap.SchemaVersion, Rev: snap.Rev, RunID: snap.RunID, DispatchID: snap.DispatchID,
 		TaskID: snap.TaskID, TaskKey: snap.TaskKey, Part: snap.Part, Repo: snap.Repo,
@@ -345,7 +370,7 @@ func buildConnectedSSEPayload(snap coordination.WorkerLiveStreamSnapshot) liveSt
 	}
 }
 
-func buildCompleteSSEPayload(snap coordination.WorkerLiveStreamSnapshot, cursorSeq int64) liveStreamSSECompletePayload {
+func buildCompleteSSEPayload(snap WorkerLiveStreamSnapshot, cursorSeq int64) liveStreamSSECompletePayload {
 	return liveStreamSSECompletePayload{
 		RunID: snap.RunID, DispatchID: snap.DispatchID, Status: snap.Status,
 		Active: false, CursorSeq: cursorSeq, Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
@@ -369,11 +394,14 @@ func writeLiveSSEFrame(w http.ResponseWriter, flusher http.Flusher, id, eventNam
 	return nil
 }
 
-func enrichLiveStreamDiffURLs(snap *coordination.WorkerLiveStreamSnapshot) {
-	if snap == nil || snap.RunID <= 0 {
+func enrichLiveStreamDiffURLs(snap *WorkerLiveStreamSnapshot, diffBaseURL func(int64) string) {
+	if snap == nil || snap.RunID <= 0 || diffBaseURL == nil {
 		return
 	}
-	base := fmt.Sprintf("/api/runs/%d/snapshots/diff", snap.RunID)
+	base := strings.TrimSpace(diffBaseURL(snap.RunID))
+	if base == "" {
+		return
+	}
 	snap.DiffBaseURL = base
 	formatDiffURL := func(fromTree, toTree string, seq int64) string {
 		if fromTree != "" && toTree != "" {
@@ -394,7 +422,7 @@ func enrichLiveStreamDiffURLs(snap *coordination.WorkerLiveStreamSnapshot) {
 	}
 	for i := range snap.Events {
 		ev := &snap.Events[i]
-		if ev.Kind == coordination.LiveEventKindCheckpoint {
+		if ev.Kind == LiveEventKindCheckpoint {
 			ev.DiffURL = formatDiffURL(ev.FromTreeSHA, ev.TreeSHA, ev.SnapshotSeq)
 		}
 	}
@@ -404,17 +432,17 @@ func mapLiveStreamErr(err error) error {
 	if errors.Is(err, coord.ErrDispatchNotFound) {
 		return huma.Error404NotFound(err.Error())
 	}
-	return mapAPIError(err)
+	return deskkit.MapAPIError(err)
 }
 
 func writeLiveStreamSSEError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
-	msg := internalAPIErrorMessage
+	msg := deskkit.InternalAPIErrorMessage
 	if errors.Is(err, coord.ErrDispatchNotFound) {
 		status, msg = http.StatusNotFound, err.Error()
 	} else {
 		var statusErr huma.StatusError
-		if errors.As(mapAPIError(err), &statusErr) {
+		if errors.As(deskkit.MapAPIError(err), &statusErr) {
 			status, msg = statusErr.GetStatus(), statusErr.Error()
 		}
 	}

@@ -2,17 +2,12 @@ package desk
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"os"
-	"path"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,223 +32,71 @@ import (
 //go:embed ui
 var assets embed.FS
 
-const missingUIHTML = `<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Vernier</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1.5rem;line-height:1.5;color:#1f2328}code{background:#f3f4f6;padding:.15rem .35rem;border-radius:4px}</style>
-</head>
-<body>
-<h1>Vernier Desk UI не собран</h1>
-<p>Встроенный бандл <code>internal/desk/ui/dist</code> отсутствует в этом бинарнике.</p>
-<p>Соберите UI и перезапустите сервер командой <code>make web-build &amp;&amp; make build</code> или передайте <code>-ui-dir internal/desk/ui/dist</code>.</p>
-</body>
-</html>
-`
+func embeddedUIFS(fsys fs.FS) (fs.FS, bool) { return runtime.EmbeddedUIFS(fsys) }
 
-func embeddedUIFS(fsys fs.FS) (fs.FS, bool) {
-	if _, err := fs.Stat(fsys, "ui/dist/index.html"); err != nil {
-		return nil, false
-	}
-	sub, err := fs.Sub(fsys, "ui/dist")
-	if err != nil {
-		return nil, false
-	}
-	return sub, true
-}
-
-func serveUIHandler(ui fs.FS) http.Handler {
-	if ui != nil {
-		fileServer := http.FileServer(http.FS(ui))
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			clean := path.Clean("/" + req.URL.Path)
-			rel := strings.TrimPrefix(clean, "/")
-			if info, err := fs.Stat(ui, rel); rel == "" || rel == "index.html" || (err == nil && !info.IsDir()) {
-				fileServer.ServeHTTP(w, req)
-				return
-			}
-			isBlocked := clean == "/api" || clean == "/files" || clean == "/assets" ||
-				strings.HasPrefix(clean, "/api/") || strings.HasPrefix(clean, "/files/") || strings.HasPrefix(clean, "/assets/")
-			if req.Method == http.MethodGet && !isBlocked && path.Ext(clean) == "" && strings.Contains(req.Header.Get("Accept"), "text/html") {
-				if data, err := fs.ReadFile(ui, "index.html"); err == nil {
-					w.Header().Set("Content-Type", "text/html; charset=utf-8")
-					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write(data)
-					return
-				}
-			}
-			http.NotFound(w, req)
-		})
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/" || req.URL.Path == "/index.html" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(missingUIHTML))
-			return
-		}
-		http.NotFound(w, req)
-	})
-}
+func serveUIHandler(ui fs.FS) http.Handler { return runtime.ServeUIHandler(ui) }
 
 // The version identifies the complete UI served by this process.
-var uiVersion = func() string {
-	var paths []string
-	_ = fs.WalkDir(assets, "ui", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		paths = append(paths, path)
-		return nil
-	})
-	sort.Strings(paths)
-	h := sha256.New()
-	for _, name := range paths {
-		data, err := assets.ReadFile(name)
-		if err != nil {
-			panic(err)
-		}
-		h.Write([]byte(name))
-		h.Write([]byte{0})
-		sum := sha256.Sum256(data)
-		h.Write(sum[:])
-	}
-	return hex.EncodeToString(h.Sum(nil)[:12])
-}()
-
-type preLockTaskCollector struct {
-	ctx  context.Context
-	q    *dbgen.Queries
-	seen map[string]struct{}
-	ids  []string
-}
-
-func (tc *preLockTaskCollector) add(id string) {
-	id = strings.TrimSpace(id)
-	if !deskkit.IsUUID(id) {
-		return
-	}
-	if _, dup := tc.seen[id]; dup {
-		return
-	}
-	tc.seen[id] = struct{}{}
-	tc.ids = append(tc.ids, id)
-}
-
-func (tc *preLockTaskCollector) addByNumber(num int) {
-	if num <= 0 {
-		return
-	}
-	n32 := int32(num)
-	if id, err := tc.q.SubmitGetTaskIDByNumber(tc.ctx, &n32); err == nil {
-		tc.add(id)
-	}
-}
-
-func (tc *preLockTaskCollector) addRef(ref string) {
-	ref = strings.TrimSpace(ref)
-	if deskkit.IsUUID(ref) {
-		tc.add(ref)
-		return
-	}
-	upper := strings.ToUpper(ref)
-	if !planning.IsTask(upper) {
-		return
-	}
-	if _, numPart, ok := strings.Cut(upper, "-"); ok {
-		if num, err := strconv.Atoi(numPart); err == nil {
-			tc.addByNumber(num)
-		}
-	}
-}
+var uiVersion = runtime.ComputeUIVersion(assets, "ui")
 
 func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
-	tc := &preLockTaskCollector{
-		ctx:  ctx,
-		q:    dbgen.New(a.db),
-		seen: make(map[string]struct{}),
-	}
+	q := dbgen.New(a.db)
+	tc := runtime.NewPreLockTaskCollector(ctx, q, planning.IsTask)
 	if task := strings.TrimSpace(c.Task); deskkit.IsUUID(task) {
-		tc.add(task)
+		tc.Add(task)
 	}
 	switch c.Action {
 	case "approve", "return":
 		if c.ID > 0 {
-			if id, err := tc.q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
-				tc.add(id)
+			if id, err := q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
+				tc.Add(id)
 			}
 		}
 	case "return_merge":
-		resolveReturnMergePreLockTasks(a, tc, c)
+		tc.AddRef(c.Task)
+		if c.ID > 0 {
+			if rows, err := q.RecheckListApprovedReviewRequests(ctx, []int64{c.ID}); err == nil {
+				for _, row := range rows {
+					tc.Add(row.TaskID)
+				}
+			}
+		}
+		if tc.Len() == 0 && strings.TrimSpace(c.SHA) != "" {
+			tc.AddAll(a.mergeService().ResolveReturnMergeSHATaskIDs(ctx, q, c.Repo, c.SHA))
+		}
 	case "answer":
 		if c.ID > 0 {
-			if id, err := tc.q.GetMessageTaskID(ctx, c.ID); err == nil {
-				tc.add(id)
+			if id, err := q.GetMessageTaskID(ctx, c.ID); err == nil {
+				tc.Add(id)
 			}
 		}
 	case "close_task":
-		tc.addRef(c.Task)
+		tc.AddRef(c.Task)
 	case "hold_enter", "hold_release":
-		tc.addRef(c.Task)
-		if len(tc.ids) == 0 && c.Run > 0 {
-			if row, err := tc.q.RunGetActiveParentForWave(ctx, c.Run); err == nil {
-				tc.add(row.TaskID)
+		tc.AddRef(c.Task)
+		if tc.Len() == 0 && c.Run > 0 {
+			if row, err := q.RunGetActiveParentForWave(ctx, c.Run); err == nil {
+				tc.Add(row.TaskID)
 			}
 		}
 	case "decide":
-		for _, id := range a.transactions().ResolveBatchDecisionTaskIDs(ctx, c.Decisions) {
-			tc.add(id)
-		}
+		tc.AddAll(a.transactions().ResolveBatchDecisionTaskIDs(ctx, c.Decisions))
 	case "request_sync":
-		resolveRequestSyncPreLockTasks(tc, c)
+		tc.AddRef(c.Task)
+		tc.AddRefs(c.Tasks)
+		for _, item := range c.SyncItems {
+			tc.AddRefs(item.Tasks)
+		}
 	case "receive":
-		resolveReceivePreLockTasks(tc, c)
-	}
-	slices.Sort(tc.ids)
-	return tc.ids
-}
-
-func resolveReturnMergePreLockTasks(a *App, tc *preLockTaskCollector, c Command) {
-	tc.addRef(c.Task)
-	if c.ID > 0 {
-		if rows, err := tc.q.RecheckListApprovedReviewRequests(tc.ctx, []int64{c.ID}); err == nil {
-			for _, row := range rows {
-				tc.add(row.TaskID)
+		if c.ID > 0 {
+			if parent, err := q.SubmitGetReplyParent(ctx, c.ID); err == nil {
+				tc.Add(parent.TaskID)
 			}
+		} else if tc.Len() == 0 && !transaction.DiscoveredFromLine.MatchString(c.Body) {
+			tc.AddByNumber(singleTicketNumberFromMessage(c.Title, c.Body))
 		}
 	}
-	if len(tc.ids) == 0 && strings.TrimSpace(c.SHA) != "" {
-		for _, taskID := range a.mergeService().ResolveReturnMergeSHATaskIDs(tc.ctx, tc.q, c.Repo, c.SHA) {
-			tc.add(taskID)
-		}
-	}
-}
-
-func resolveRequestSyncPreLockTasks(tc *preLockTaskCollector, c Command) {
-	tc.addRef(c.Task)
-	for _, ref := range c.Tasks {
-		tc.addRef(ref)
-	}
-	for _, item := range c.SyncItems {
-		for _, ref := range item.Tasks {
-			tc.addRef(ref)
-		}
-	}
-}
-
-func resolveReceivePreLockTasks(tc *preLockTaskCollector, c Command) {
-	if c.ID > 0 {
-		if parent, err := tc.q.SubmitGetReplyParent(tc.ctx, c.ID); err == nil {
-			tc.add(parent.TaskID)
-		}
-		return
-	}
-	if len(tc.ids) > 0 || transaction.DiscoveredFromLine.MatchString(c.Body) {
-		return
-	}
-	tc.addByNumber(singleTicketNumberFromMessage(c.Title, c.Body))
+	return tc.SortedIDs()
 }
 
 func singleTicketNumberFromMessage(title, body string) int {
@@ -551,18 +394,8 @@ func (a *App) ShutdownEvents(ctx context.Context) error {
 }
 
 func handleEvents(a *App, w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	topic := ""
-	switch p.Role {
-	case RoleOperator:
-		if p.CanReviewOrMerge() {
-			topic = sseTopicOperator
-		} else {
-			topic = sseTopicAgent
-		}
-	case RoleAgent:
-		topic = sseTopicAgent
-	default:
+	topic, ok := runtime.ResolveSSETopic(deskkit.Principal(principalFromContext(r.Context())), sseTopicOperator, sseTopicAgent)
+	if !ok {
 		writeSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для подключения к потоку событий.")
 		return
 	}

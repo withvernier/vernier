@@ -1,14 +1,9 @@
 package desk
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -157,35 +152,13 @@ func registerProjectRoutes(a *App, api huma.API, host string) {
 	merge.RegisterChecksAPI(api, branchesFor(a).PrimaryRepo, a.repos)
 }
 
-func resolveDefaultDeskPort() int {
-	raw := strings.TrimSpace(os.Getenv("VRN_PORT"))
-	if raw == "" {
-		return 8791
-	}
-	p, err := strconv.Atoi(raw)
-	if err != nil || p < 1 || p > 65535 {
-		return 8791
-	}
-	return p
-}
-
 // OpenAPISpecJSON renders the complete OpenAPI 3.1 specification (including
 // project-scoped work and plan-check routes) directly from the Huma v2 router
 // without requiring a database connection.
 func OpenAPISpecJSON() ([]byte, error) {
-	host := fmt.Sprintf("127.0.0.1:%d", resolveDefaultDeskPort())
+	host := runtime.DefaultDeskHost()
 	app := &App{project: "project"}
-	h := app.Handler(host)
-	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/openapi.json", nil)
-	req.Host = host
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Authorization", "Bearer "+app.OperatorToken())
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		return nil, fmt.Errorf("openapi export failed with HTTP %d: %s", rec.Code, rec.Body.String())
-	}
-	return rec.Body.Bytes(), nil
+	return runtime.FetchOpenAPISpecJSON(app.Handler(host), host, app.OperatorToken())
 }
 
 func reviewArtifacts(a *App) *artifacts.Service {
@@ -205,15 +178,7 @@ func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
 func isReviewArtifactContentPath(path string) bool { return artifacts.IsContentPath(path) }
 
 func apiBodyLimitForRequest(r *http.Request) int64 {
-	if r != nil && r.Method == http.MethodPost {
-		switch r.URL.Path {
-		case "/api/review-artifacts":
-			return artifacts.MaxRequestBytes
-		case "/api/backup/verify", "/api/backup/restore":
-			return maxBackupUploadBytes
-		}
-	}
-	return maxAPIBodyBytes
+	return runtime.APIBodyLimitForRequest(r, artifacts.MaxRequestBytes, maxBackupUploadBytes)
 }
 
 func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p Principal) Principal {
@@ -363,7 +328,7 @@ func readActionability(a *App, ctx context.Context, opts projection.Actionabilit
 		if txErr != nil {
 			return txErr
 		}
-		opts.Viewer, txErr = actionabilityViewer(ctx, q)
+		opts.Viewer, txErr = runtime.ResolveActionabilityViewer(ctx, q)
 		if txErr != nil {
 			return txErr
 		}
@@ -384,58 +349,19 @@ func readActionability(a *App, ctx context.Context, opts projection.Actionabilit
 }
 
 func scheduleWaitingBlockers(waiting []schedule.Waiting, repoFilter string) []projection.ScheduleWaitingBlocker {
-	blockers := make([]projection.ScheduleWaitingBlocker, 0, len(waiting))
-	for _, w := range waiting {
-		if repoFilter != "" && w.Repo != "" && w.Repo != repoFilter {
-			continue
+	raw := runtime.BuildScheduleWaitingBlockers(waiting, repoFilter, runtime.ScheduleWaitingReasonMap{
+		Deadlock:      projection.ReasonScheduleDeadlock,
+		PendingResult: projection.ReasonSchedulePendingResult,
+		PathConflict:  projection.ReasonSchedulePathConflict,
+	})
+	blockers := make([]projection.ScheduleWaitingBlocker, len(raw))
+	for i, b := range raw {
+		blockers[i] = projection.ScheduleWaitingBlocker{
+			Task: b.Task, Part: b.Part, Reason: b.Reason, Hint: b.Hint,
+			BlockedByTask: b.BlockedByTask, BlockedByPart: b.BlockedByPart,
 		}
-		mapped, best, ok := selectScheduleWaitingReason(w.Reasons)
-		if !ok {
-			continue
-		}
-		blocker := projection.ScheduleWaitingBlocker{
-			Task:   w.Task,
-			Part:   w.Part,
-			Reason: mapped,
-			Hint:   strings.TrimSpace(w.UnblockHint),
-		}
-		if blocker.Hint == "" {
-			blocker.Hint = strings.TrimSpace(best.Message)
-		}
-		if blocker.Hint == "" {
-			blocker.Hint = strings.TrimSpace(w.Reason)
-		}
-		if best.Owner != nil {
-			blocker.BlockedByTask = best.Owner.Task
-			blocker.BlockedByPart = best.Owner.Part
-		}
-		blockers = append(blockers, blocker)
 	}
 	return blockers
-}
-
-func selectScheduleWaitingReason(reasons []schedule.Reason) (string, schedule.Reason, bool) {
-	var (
-		bestReason schedule.Reason
-		bestMapped string
-		bestPrio   int
-	)
-	for _, r := range reasons {
-		var mapped string
-		var prio int
-		switch r.Code {
-		case schedule.ReasonPendingResultDeadlock:
-			mapped, prio = projection.ReasonScheduleDeadlock, 3
-		case "pending_result":
-			mapped, prio = projection.ReasonSchedulePendingResult, 2
-		case "path_conflict":
-			mapped, prio = projection.ReasonSchedulePathConflict, 1
-		}
-		if prio > bestPrio {
-			bestMapped, bestReason, bestPrio = mapped, r, prio
-		}
-	}
-	return bestMapped, bestReason, bestPrio > 0
 }
 
 func actionabilityTaskPrefix(a *App, repoKey string) string {
@@ -447,33 +373,6 @@ func actionabilityTaskPrefix(a *App, repoKey string) string {
 		return ""
 	}
 	return reviewpolicy.LoadRepoPolicyForBranch(repo.Path, repo.Branch).EffectiveTaskPrefix()
-}
-
-func actionabilityViewer(ctx context.Context, q *dbgen.Queries) (string, error) {
-	p := principalFromContext(ctx)
-	id := strings.TrimSpace(p.ActorID)
-	if p.CanReviewOrMerge() {
-		if id == "" {
-			return "local", nil
-		}
-		return id, nil
-	}
-	if !p.IsAgent() || id == "" {
-		return "", nil
-	}
-	// An agent token can belong to a human. It only acts as a viewer of
-	// assigned work when its actor is an active agent.
-	actor, err := q.IdentityGetActor(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if actor.Kind == "agent" && actor.DisabledAt == nil {
-		return id, nil
-	}
-	return "", nil
 }
 
 func registerHunkNotesAPI(a *App, api huma.API) {
@@ -501,97 +400,40 @@ func mountPluginsMux(mux *http.ServeMux, a *App) {
 	plugindesk.MountMux(mux, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
 }
 
-type appTelegramActions struct{ app *App }
-
-func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions { return &appTelegramActions{app: a} }
-func (a *appTelegramActions) queries() (*dbgen.Queries, error) {
-	if a == nil || a.app == nil || a.app.db == nil {
-		return nil, errors.New("telegram bridge: desk app database unavailable")
-	}
-	return dbgen.New(a.app.db), nil
-}
-func (a *appTelegramActions) SendCoordinatorPrompt(ctx context.Context, text string) (string, error) {
-	if _, err := a.queries(); err != nil || strings.TrimSpace(text) == "" {
-		return "", cmp.Or(err, errors.New("telegram bridge: prompt text is empty"))
-	}
-	resp, err := a.app.coordination().ChiefEngine().Wake(telegramOperatorCtx(ctx), coordination.CoordinatorChiefWakeRequest{Instruction: strings.TrimSpace(text), IncludeIntake: true, Force: true})
-	if err != nil {
-		return "", err
-	}
-	fallback := map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", len(resp.Cards)), false: "Сообщение передано Координатору."}[len(resp.Cards) > 0]
-	return cmp.Or(strings.TrimSpace(resp.Turn.TurnSummary), fallback), nil
-}
-func (a *appTelegramActions) AnswerQuestion(ctx context.Context, taskKey, questionID, text string) (string, error) {
-	q, err := a.queries()
-	letterID, pErr := strconv.ParseInt(strings.TrimSpace(questionID), 10, 64)
-	if err := cmp.Or(err, pErr); err != nil || letterID <= 0 {
-		return "", cmp.Or(err, errors.New("telegram bridge: invalid question_id"))
-	}
-	if rev, rErr := q.GetDeskRev(ctx); rErr != nil {
-		err = rErr
-	} else {
-		_, err = applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: "answer", Task: strings.TrimSpace(taskKey), ID: letterID, Answer: strings.TrimSpace(text), Rev: rev})
-	}
-	return fmt.Sprintf("Ответ на вопрос #%d записан.", letterID), err
-}
-func (a *appTelegramActions) GetShiftStatus(ctx context.Context) (string, error) {
-	q, err := a.queries()
-	if err != nil {
-		return "", err
-	}
-	rev, rErr := q.GetDeskRev(ctx)
-	runs, aErr := q.DayListActiveRuns(ctx)
-	reqs, qErr := q.DayListLifecycleRequests(ctx)
-	blockers, bErr := q.DayListCriticalPriorities(ctx)
-	if err := cmp.Or(rErr, aErr, qErr, bErr); err != nil {
-		return "", err
-	}
-	pending := 0
-	for _, r := range reqs {
-		if strings.TrimSpace(r.Verdict) == "" {
-			pending++
-		}
-	}
-	lines := []string{fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))}
-	for i := range min(len(runs), 5) {
-		lines = append(lines, fmt.Sprintf("- VRN-%d %s (run #%d)", runs[i].Number, runs[i].Part, runs[i].ID))
-	}
-	return strings.Join(lines, "\n"), nil
-}
-func (a *appTelegramActions) StopTaskRun(ctx context.Context, taskKey string) (string, error) {
-	q, err := a.queries()
-	if err != nil {
-		return "", err
-	}
-	svc := runners(a.app)
-	taskID, key, err := svc.ResolveRunnerTask(ctx, strings.TrimSpace(taskKey))
-	if err != nil {
-		return "", err
-	}
-	runs, err := q.HandoffListActiveRunsByTask(ctx, taskID)
-	if err != nil || len(runs) == 0 {
-		return fmt.Sprintf("Нет активных запусков для %s.", key), err
-	}
-	for _, run := range runs {
-		rev, err := q.GetDeskRev(ctx)
-		if err == nil {
-			_, err = applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: "stop", Task: taskID, Run: run.ID, Holder: run.Holder, Rev: rev})
-		}
-		if err != nil {
-			return "", err
-		}
-		svc.StopRunnerWorkRunBestEffort(taskID, run.ID, run.Holder)
-	}
-	return fmt.Sprintf("Остановлено запусков для %s: %d.", key, len(runs)), nil
-}
-func (a *appTelegramActions) DecideReview(ctx context.Context, reviewID, rev int64, action, reason string) (string, error) {
-	act := strings.ToLower(strings.TrimSpace(action))
-	if _, err := a.queries(); err != nil || reviewID <= 0 || rev <= 0 || (act != pluginapi.IngressDecisionApprove && act != pluginapi.IngressDecisionReturn) {
-		return "", cmp.Or(err, errors.New("telegram bridge: invalid decision parameters"))
-	}
-	_, err := applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: act, ID: reviewID, Rev: rev, Body: strings.TrimSpace(reason), Sender: "human_direct"})
-	return fmt.Sprintf("Решение %s для review #%d применено (origin=human_direct).", act, reviewID), err
-}
-func telegramOperatorCtx(ctx context.Context) context.Context {
-	return deskkit.WithPrincipal(cmp.Or(ctx, context.Background()), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:telegram"})
+func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
+	return runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
+		Queries: func() (*dbgen.Queries, error) {
+			if a == nil || a.db == nil {
+				return nil, errors.New("telegram bridge: desk app database unavailable")
+			}
+			return dbgen.New(a.db), nil
+		},
+		WakeCoordinator: func(ctx context.Context, instruction string) (string, int, error) {
+			resp, err := a.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: instruction, IncludeIntake: true, Force: true})
+			if err != nil {
+				return "", 0, err
+			}
+			return resp.Turn.TurnSummary, len(resp.Cards), nil
+		},
+		ApplyAnswer: func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error {
+			_, err := applyChange(a, ctx, Command{Action: "answer", Task: taskKey, ID: letterID, Answer: answer, Rev: rev})
+			return err
+		},
+		ResolveRunnerTask: func(ctx context.Context, taskKey string) (string, string, error) {
+			return runners(a).ResolveRunnerTask(ctx, taskKey)
+		},
+		ApplyStopRun: func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error {
+			_, err := applyChange(a, ctx, Command{Action: "stop", Task: taskID, Run: runID, Holder: holder, Rev: rev})
+			return err
+		},
+		StopRunnerBestEffort: func(taskID string, runID int64, holder string) {
+			runners(a).StopRunnerWorkRunBestEffort(taskID, runID, holder)
+		},
+		ApplyDecision: func(ctx context.Context, reviewID, rev int64, action, reason string) error {
+			_, err := applyChange(a, ctx, Command{Action: action, ID: reviewID, Rev: rev, Body: reason, Sender: "human_direct"})
+			return err
+		},
+		ApproveDecisionAction: pluginapi.IngressDecisionApprove,
+		ReturnDecisionAction:  pluginapi.IngressDecisionReturn,
+	})
 }
