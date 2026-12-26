@@ -332,9 +332,21 @@ function StreamExternalSection({
       />
     );
   }
+  const isEmpty = items.length === 0;
   return (
-    <DisclosureSection title={label} defaultOpen={false} unmountOnCollapse>
-      {items.length > 0 && (
+    <DisclosureSection
+      title={label}
+      count={isEmpty ? undefined : items.length}
+      defaultOpen={false}
+      unmountOnCollapse
+      data-stream-external-empty={isEmpty ? "true" : undefined}
+      className={
+        isEmpty
+          ? "border-border-subtle/45 bg-transparent opacity-75 transition-opacity hover:opacity-100 [&>div:first-child]:min-h-7 [&>div:first-child]:bg-transparent [&>div:first-child]:px-2.5 [&>div:first-child]:py-1"
+          : undefined
+      }
+    >
+      {!isEmpty && (
         <StreamSectionRows
           items={items}
           variant="external"

@@ -1,5 +1,5 @@
 import {
-  ChevronDown, History, Inbox, ListChecks, MessageSquare, Plus,
+  ChevronDown, History, Inbox, ListChecks, Maximize2, MessageSquare, Minimize2, Plus,
 } from "lucide-react";
 import * as React from "react";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { type MessageKey, useT } from "@/lib/i18n";
+import { type MessageKey, useLocale, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatHeaderMeta } from "./agent-chat-context-health";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
@@ -74,6 +74,7 @@ export interface AgentChatOverlayViewProps {
   loadingMoreHistory?: boolean;
   onLoadOlderHistory?: () => Promise<unknown> | void;
   initialOnlyCards?: boolean;
+  initialLayout?: "drawer" | "expanded";
   initialSettingsOpen?: boolean;
   initialSettingsSection?: ChatSettingsSection;
   initialDockExpanded?: boolean;
@@ -184,6 +185,8 @@ function useAgentChatController(p: ViewProps) {
   const showIntake = intakeOpen && p.enabled && Boolean(p.onEnqueueIntake);
   const [sessionsOpen, setSessionsOpen] = React.useState(false);
   const [onlyCards, setOnlyCards] = React.useState(Boolean(p.initialOnlyCards));
+  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">(p.initialLayout ?? "drawer");
+  const toggleChatLayout = React.useCallback(() => setChatLayout((v) => (v === "drawer" ? "expanded" : "drawer")), []);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const sessionPromptCacheRef = React.useRef<Map<number, string>>(new Map());
   React.useEffect(() => {
@@ -261,7 +264,7 @@ function useAgentChatController(p: ViewProps) {
   );
   return {
     draft, setDraft, includeIntake, setIncludeIntake, showIntake, setIntakeOpen, sessionsOpen, setSessionsOpen,
-    onlyCards, setOnlyCards, scrollEndRef, scrollFadeRef: mergedScrollRef, handleScroll: handleChatScroll,
+    onlyCards, setOnlyCards, chatLayout, toggleChatLayout, scrollEndRef, scrollFadeRef: mergedScrollRef, handleScroll: handleChatScroll,
     triggerLoadOlder, textareaRef, runnerList, activeSession, viewedSession, pendingCardsCount, sessionTitles,
     latestTurnId, isRunning: live.isRunning, isBusy, isViewingHistory, activeLiveTurn: live.activeLiveTurn,
     runningTurnId: live.runningTurnId, runningStartedAtMs: live.runningStartedAtMs,
@@ -326,6 +329,10 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
+  const [locale] = useLocale();
+  const layoutLabel = ctl.chatLayout === "drawer"
+    ? (locale === "ru" ? "Развернуть чат" : "Expand chat")
+    : (locale === "ru" ? "Свернуть в панель" : "Collapse to drawer");
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
@@ -374,6 +381,11 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               <span className="hidden sm:inline">{tr("coordinator.tabIntake")}</span>
             </Button>
           )}
+          <Tooltip content={layoutLabel}>
+            <Button variant="ghost" size="icon-sm" aria-pressed={ctl.chatLayout === "expanded"} aria-label={layoutLabel} data-chat-layout-toggle="true" onClick={ctl.toggleChatLayout} className="size-7 rounded-lg">
+              {ctl.chatLayout === "drawer" ? <Maximize2 className="size-3.5" /> : <Minimize2 className="size-3.5" />}
+            </Button>
+          </Tooltip>
         </>
       }
       onClose={p.onClose}
@@ -432,7 +444,7 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const ph = p.enabled ? tr("coordinator.chatPlaceholderLive") : tr("coordinator.chatPlaceholderDemo");
   const openGlobalSettings = p.onOpenSettings ?? (() => requestOpenCoordinatorSettings());
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas/25">
+    <div className="mx-auto flex min-h-0 min-w-0 w-full max-w-[1040px] flex-1 flex-col overflow-hidden bg-canvas/25">
       {p.onSetControlLevel && (
         <AutonomyCalibrationBanner
           autonomy={p.autonomy}
@@ -500,10 +512,13 @@ export function AgentChatOverlayView(p: ViewProps) {
     <div
       role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
       data-agent-chat-overlay="true"
+      data-chat-layout={ctl.chatLayout}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "mx-auto flex h-full w-full flex-col overflow-hidden transition-[max-width] duration-200",
-        ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]",
+        "flex h-full w-full flex-col overflow-hidden transition-[max-width] duration-200",
+        ctl.chatLayout === "drawer"
+          ? cn("ml-auto border-l border-border-subtle/80 bg-surface", ctl.sessionsOpen ? "max-w-[980px]" : "max-w-[780px]")
+          : cn("mx-auto", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]"),
       )}
     >
       <AgentChatHeader p={p} ctl={ctl} />
