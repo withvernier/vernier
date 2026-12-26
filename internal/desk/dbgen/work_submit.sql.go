@@ -10,6 +10,47 @@ import (
 	"encoding/json"
 )
 
+const submitAdvanceUnaffectedRunsForApprovedPlans = `-- name: SubmitAdvanceUnaffectedRunsForApprovedPlans :exec
+UPDATE work_run u
+SET plan_rev = r.plan_rev
+FROM review_request r
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+JOIN current_plan cp ON cp.task_id = r.task_id AND cp.plan_rev = r.plan_rev AND cp.verdict = 'approve'
+WHERE r.id = ANY($1::bigint[])
+  AND r.part IS NULL
+  AND u.task_id = r.task_id
+  AND u.ended_at IS NULL
+  AND u.plan_rev < r.plan_rev
+  AND EXISTS (
+      SELECT 1
+      FROM part_basis old_pb
+      JOIN part_basis new_pb
+        ON new_pb.task_id = u.task_id
+       AND new_pb.plan_rev = r.plan_rev
+       AND new_pb.part = u.part
+      LEFT JOIN desk_scope old_ds
+        ON old_ds.task_id = u.task_id
+       AND old_ds.plan_rev = u.plan_rev
+       AND old_ds.part = u.part
+      LEFT JOIN desk_scope new_ds
+        ON new_ds.task_id = u.task_id
+       AND new_ds.plan_rev = r.plan_rev
+       AND new_ds.part = u.part
+      WHERE old_pb.task_id = u.task_id
+        AND old_pb.plan_rev = u.plan_rev
+        AND old_pb.part = u.part
+        AND old_pb.criteria IS NOT DISTINCT FROM new_pb.criteria
+        AND old_pb.target_branches IS NOT DISTINCT FROM new_pb.target_branches
+        AND old_pb.required_checks IS NOT DISTINCT FROM new_pb.required_checks
+        AND COALESCE(old_ds.paths, '[]'::jsonb) IS NOT DISTINCT FROM COALESCE(new_ds.paths, '[]'::jsonb)
+  )
+`
+
+func (q *Queries) SubmitAdvanceUnaffectedRunsForApprovedPlans(ctx context.Context, requestIds []int64) error {
+	_, err := q.db.Exec(ctx, submitAdvanceUnaffectedRunsForApprovedPlans, requestIds)
+	return err
+}
+
 const submitCancelPendingHandoffs = `-- name: SubmitCancelPendingHandoffs :exec
 
 UPDATE run_handoff
@@ -20,6 +61,43 @@ WHERE task_id = $1 AND status = 'pending'
 // Queries from internal/desk/work_submit.go (lifecycle, provenance, message receive)
 func (q *Queries) SubmitCancelPendingHandoffs(ctx context.Context, taskID string) error {
 	_, err := q.db.Exec(ctx, submitCancelPendingHandoffs, taskID)
+	return err
+}
+
+const submitCancelPendingHandoffsForApprovedPlans = `-- name: SubmitCancelPendingHandoffsForApprovedPlans :exec
+UPDATE run_handoff h
+SET status = 'cancelled', resolved_at = clock_timestamp()
+FROM review_request r
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+JOIN current_plan cp ON cp.task_id = r.task_id AND cp.plan_rev = r.plan_rev AND cp.verdict = 'approve',
+work_run u
+WHERE r.id = ANY($1::bigint[])
+  AND r.part IS NULL
+  AND h.task_id = r.task_id
+  AND h.run_id = u.id
+  AND h.status = 'pending'
+  AND u.ended_at IS NOT NULL
+`
+
+func (q *Queries) SubmitCancelPendingHandoffsForApprovedPlans(ctx context.Context, requestIds []int64) error {
+	_, err := q.db.Exec(ctx, submitCancelPendingHandoffsForApprovedPlans, requestIds)
+	return err
+}
+
+const submitCancelPendingHandoffsForEndedRuns = `-- name: SubmitCancelPendingHandoffsForEndedRuns :exec
+UPDATE run_handoff h
+SET status = 'cancelled', resolved_at = clock_timestamp()
+FROM review_request r, work_run u
+WHERE r.id = $1
+  AND r.part IS NULL
+  AND h.task_id = r.task_id
+  AND h.run_id = u.id
+  AND h.status = 'pending'
+  AND u.ended_at IS NOT NULL
+`
+
+func (q *Queries) SubmitCancelPendingHandoffsForEndedRuns(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, submitCancelPendingHandoffsForEndedRuns, id)
 	return err
 }
 
@@ -246,5 +324,84 @@ WHERE task_id = $1 AND ended_at IS NULL
 
 func (q *Queries) SubmitSupersedeActiveRuns(ctx context.Context, taskID string) error {
 	_, err := q.db.Exec(ctx, submitSupersedeActiveRuns, taskID)
+	return err
+}
+
+const submitSupersedeAffectedActiveRuns = `-- name: SubmitSupersedeAffectedActiveRuns :exec
+UPDATE work_run u
+SET ended_at = clock_timestamp(), hold_active = false, outcome = 'superseded'
+FROM review_request r
+WHERE r.id = $1
+  AND r.part IS NULL
+  AND u.task_id = r.task_id
+  AND u.ended_at IS NULL
+  AND u.plan_rev <> r.plan_rev
+  AND NOT EXISTS (
+      SELECT 1
+      FROM part_basis old_pb
+      JOIN part_basis new_pb
+        ON new_pb.task_id = u.task_id
+       AND new_pb.plan_rev = r.plan_rev
+       AND new_pb.part = u.part
+      LEFT JOIN desk_scope old_ds
+        ON old_ds.task_id = u.task_id
+       AND old_ds.plan_rev = u.plan_rev
+       AND old_ds.part = u.part
+      LEFT JOIN desk_scope new_ds
+        ON new_ds.task_id = u.task_id
+       AND new_ds.plan_rev = r.plan_rev
+       AND new_ds.part = u.part
+      WHERE old_pb.task_id = u.task_id
+        AND old_pb.plan_rev = u.plan_rev
+        AND old_pb.part = u.part
+        AND old_pb.criteria IS NOT DISTINCT FROM new_pb.criteria
+        AND old_pb.target_branches IS NOT DISTINCT FROM new_pb.target_branches
+        AND old_pb.required_checks IS NOT DISTINCT FROM new_pb.required_checks
+        AND COALESCE(old_ds.paths, '[]'::jsonb) IS NOT DISTINCT FROM COALESCE(new_ds.paths, '[]'::jsonb)
+  )
+`
+
+func (q *Queries) SubmitSupersedeAffectedActiveRuns(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, submitSupersedeAffectedActiveRuns, id)
+	return err
+}
+
+const submitSupersedeRemainingStaleRunsForApprovedPlans = `-- name: SubmitSupersedeRemainingStaleRunsForApprovedPlans :exec
+UPDATE work_run u
+SET ended_at = clock_timestamp(), hold_active = false, outcome = 'superseded'
+FROM review_request r
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+JOIN current_plan cp ON cp.task_id = r.task_id AND cp.plan_rev = r.plan_rev AND cp.verdict = 'approve'
+WHERE r.id = ANY($1::bigint[])
+  AND r.part IS NULL
+  AND u.task_id = r.task_id
+  AND u.ended_at IS NULL
+  AND u.plan_rev <> r.plan_rev
+`
+
+func (q *Queries) SubmitSupersedeRemainingStaleRunsForApprovedPlans(ctx context.Context, requestIds []int64) error {
+	_, err := q.db.Exec(ctx, submitSupersedeRemainingStaleRunsForApprovedPlans, requestIds)
+	return err
+}
+
+const submitSyncPendingHandoffsForApprovedPlans = `-- name: SubmitSyncPendingHandoffsForApprovedPlans :exec
+UPDATE run_handoff h
+SET plan_rev = u.plan_rev
+FROM review_request r
+JOIN decision d ON d.request_id = r.id AND d.verdict = 'approve'
+JOIN current_plan cp ON cp.task_id = r.task_id AND cp.plan_rev = r.plan_rev AND cp.verdict = 'approve',
+work_run u
+WHERE r.id = ANY($1::bigint[])
+  AND r.part IS NULL
+  AND h.task_id = r.task_id
+  AND h.run_id = u.id
+  AND h.part = u.part
+  AND h.status = 'pending'
+  AND u.ended_at IS NULL
+  AND h.plan_rev <> u.plan_rev
+`
+
+func (q *Queries) SubmitSyncPendingHandoffsForApprovedPlans(ctx context.Context, requestIds []int64) error {
+	_, err := q.db.Exec(ctx, submitSyncPendingHandoffsForApprovedPlans, requestIds)
 	return err
 }
