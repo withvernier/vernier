@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "vernier.secret-scan",
+  "name": "Vernier Secret Scanner (gitleaks)",
+  "version": "1.0.0",
+  "description": "Out-of-process secret detection and redaction plugin powered by gitleaks/v8.",
+  "capabilities": [
+    "secret.scan"
+  ],
+  "permissions": {},
+  "min_protocol": 1,
+  "max_protocol": 1
+}
