@@ -56,8 +56,9 @@ func RAGPathPolicyFromContext(ctx context.Context) (RAGPathPolicy, bool) {
 
 // RAGHandler serves authorized requests with the project's managed runtime.
 type RAGHandler struct {
-	Service *RAGService
-	Policy  *RAGPathPolicy
+	Service         *RAGService
+	Policy          *RAGPathPolicy
+	BinaryExtractor func() rag.BinaryExtractor
 }
 
 func (a *RAGHandler) effectivePathPolicy(ctx context.Context) RAGPathPolicy {
@@ -229,6 +230,9 @@ func (a *RAGHandler) Reindex(w http.ResponseWriter, r *http.Request) {
 	pdf := rag.DefaultPDFToTextConverter()
 	pdf.Timeout = profile.Integrations.PDFTimeout
 	extract := rag.ExtractOptions{PDFConverter: pdf, MaxFileBytes: int64(profile.Integrations.MaxFileBytes)}
+	if a.BinaryExtractor != nil {
+		extract.BinaryExtractor = a.BinaryExtractor()
+	}
 	resp := RAGReindexResponse{Mode: "lexical_only"}
 	for _, src := range sources {
 		if err := a.Service.ReindexSource(r.Context(), src, req.Force, emb, &embedAvail, &resp, extract); err != nil {

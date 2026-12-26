@@ -21,6 +21,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/search"
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/rag"
 	"vernier/internal/research"
@@ -82,8 +83,22 @@ func (a *App) SetRAGEmbedder(emb rag.Embedder) {
 
 func (a *App) SetRAGReranker(r rag.Reranker) { a.retrieval.RAG(a.db).SetRAGReranker(r) }
 
+func currentPlugins(a *App) *plugindesk.Runtime {
+	if a == nil {
+		return nil
+	}
+	a.pluginsMu.Lock()
+	defer a.pluginsMu.Unlock()
+	return a.plugins
+}
+
 func ragHandler(a *App) *knowledge.RAGHandler {
-	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db)}
+	return &knowledge.RAGHandler{
+		Service: a.retrieval.RAG(a.db),
+		BinaryExtractor: func() rag.BinaryExtractor {
+			return plugindesk.NewOfficeBinaryExtractor(func() *plugindesk.Runtime { return currentPlugins(a) }, rag.DefaultBinaryExtractor())
+		},
+	}
 }
 
 func readRAGDocument(a *App, handler *knowledge.RAGHandler, w http.ResponseWriter, r *http.Request) {
@@ -170,8 +185,10 @@ func researchService(a *App) knowledge.ResearchService {
 		return knowledge.ResearchService{}
 	}
 	return knowledge.ResearchService{
-		Queries:       dbgen.New(a.db),
-		Provider:      researchProvider,
+		Queries: dbgen.New(a.db),
+		Provider: func() (research.Provider, error) {
+			return plugindesk.NewResearchPluginProvider(func() *plugindesk.Runtime { return currentPlugins(a) }, researchProvider), nil
+		},
 		InternalError: internalAPIErrorMessage,
 	}
 }
