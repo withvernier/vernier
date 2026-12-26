@@ -498,3 +498,98 @@ func TestPolicyLeaseCacheSignedPhaseAndDualKeyInvalidation(t *testing.T) {
 		}
 	})
 }
+
+func TestStructuralLeaseFingerprintNoiseIsolationSSEAndHoldFailClosed(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("VRN_HOOK_LEASE_SECRET", "structural-client-secret")
+	workDir, headSHA := initHookGitWorktree(t)
+	if err := os.MkdirAll(filepath.Join(workDir, "internal", "hook"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "internal", "hook", "ok.go"), []byte("package hook\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_766_500_000, 0).UTC()
+	origNow := policyLeaseNow
+	policyLeaseNow = func() time.Time { return now }
+	t.Cleanup(func() { policyLeaseNow = origNow })
+
+	secret := []byte("structural-client-secret")
+	var mu sync.Mutex
+	rev, holdActive := int64(100), false
+	var seenQueryFPs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/api/hook/binding" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if qfp := r.URL.Query().Get("lease_fingerprint"); qfp != "" {
+			seenQueryFPs = append(seenQueryFPs, qfp)
+		}
+		lease := hook.PolicyLease{
+			RunID: 2169, TaskID: "task-1223", TaskKey: "VRN-1223", PartKey: "R1", PlanVersion: 2,
+			Phase: string(hook.PhaseImplement), CriticalStatus: "approved", HoldActive: holdActive,
+			AllowedPaths: []string{"internal/hook/"}, Rev: rev,
+			IssuedAt: now.Unix(), ExpiresAt: now.Add(45 * time.Second).Unix(),
+		}
+		fp, _ := lease.ComputeFingerprint()
+		lease.LeaseFingerprint = fp
+		sig, _ := hook.SignPolicyLease(lease, secret)
+		w.Header().Set("X-VRN-Lease-Fingerprint", fp)
+		item := map[string]any{
+			"run_id": 2169, "task_id": "task-1223", "task_key": "VRN-1223", "task_number": 1223,
+			"part": "R1", "plan": 2, "phase": "implement", "verdict": "approve", "part_state": "missing",
+			"critical_status": "approved", "hold_active": holdActive, "lease_fingerprint": fp,
+			"allowed_paths": []string{"internal/hook/"}, "worktree_path": workDir,
+			"branch": "feat/vrn-943", "base_sha": headSHA, "holder": "worker-r1",
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"rev": rev, "project": "demo", "repo_root": "/srv/nonexistent",
+			"binding": item, "bindings": []any{item}, "lease_fingerprint": fp,
+			"policy_lease": lease, "policy_lease_sig": sig, "lease_key_id": "k1",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newRemoteDeskClient(t, srv, "vrn_agt_tok")
+	t.Cleanup(func() { InvalidatePolicyLeaseCache(c.EffectiveBaseURL(), workDir) })
+
+	// 1. Fetch & cache structural lease; identical fingerprint survives unrelated rev noise.
+	res, err := PreToolCheck(t.Context(), c, workDir, "", "", "", 0, hook.HookEvent{
+		Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{"internal/hook/ok.go"},
+	})
+	if err != nil || !res.Allowed {
+		t.Fatalf("initial write failed: res=%+v err=%v", res, err)
+	}
+	cached, ok := LookupCachedPolicyLease(c, workDir, "", "", 0)
+	if !ok || cached.Lease.LeaseFingerprint == "" {
+		t.Fatalf("expected cached structural lease, got ok=%v cached=%+v", ok, cached)
+	}
+	if InvalidatePolicyLeaseOnFingerprint(c.EffectiveBaseURL(), workDir, 2169, cached.Lease.LeaseFingerprint) {
+		t.Fatal("same structural fingerprint must NOT evict cache on unrelated rev noise")
+	}
+	// 2. SSE invalidation for hold_active evicts cache immediately; next PreToolCheck blocks fail-closed.
+	mu.Lock()
+	rev, holdActive = 105, true
+	mu.Unlock()
+	if !ApplyPolicyLeaseInvalidationEvent(c.EffectiveBaseURL(), workDir, 2169, "next-fp", "hold_active") {
+		t.Fatal("expected SSE hold_active event to evict cached lease")
+	}
+	if _, ok := LookupCachedPolicyLease(c, workDir, "", "", 0); ok {
+		t.Fatal("cache must be empty after SSE invalidation")
+	}
+	for _, ev := range []hook.HookEvent{
+		{Event: hook.EventPreTool, ToolName: "write_file", FilePaths: []string{"internal/hook/ok.go"}},
+		{Event: hook.EventPreTool, ToolName: "run_command", Command: "touch internal/hook/ok.go"},
+	} {
+		res, err = PreToolCheck(t.Context(), c, workDir, "", "", "", 0, ev)
+		if err != nil || res.Allowed || hook.ClassifyDenyCode(res.Reason) != hook.RuleRunHoldActive {
+			t.Fatalf("ev=%+v expected hold_active deny fail-closed, got res=%+v err=%v", ev, res, err)
+		}
+	}
+	if _, ok := LookupCachedPolicyLease(c, workDir, "", "", 0); ok {
+		t.Fatal("held lease must never be cached")
+	}
+}

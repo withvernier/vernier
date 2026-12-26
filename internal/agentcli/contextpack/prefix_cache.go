@@ -70,7 +70,7 @@ func ClassifyMaterialSection(item object) (string, int, bool) {
 		return "code_outline", 3, true
 	case "criterion", "task_state", "plan", "plan_snapshot", "task_part":
 		return "task_state", 4, true
-	case "chronicle_l0", "chronicle_note":
+	case "chronicle_l0", "chronicle_note", "hold_release_fact":
 		return "dynamic_tail", 5, false
 	default:
 		return "dynamic_tail", 5, false

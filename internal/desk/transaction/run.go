@@ -10,6 +10,7 @@ import (
 
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
@@ -265,6 +266,7 @@ type runScope struct {
 	plan                                           int
 	updatedRev                                     int64
 	repo, root, branch, targetBranch, base, holder string
+	holdActive                                     bool
 	paths                                          []string
 }
 
@@ -292,6 +294,7 @@ func (w Work) activeRunBinding(c Command) (runScope, error) {
 		targetBranch: row.TargetBranch,
 		base:         row.BaseSha,
 		holder:       row.Holder,
+		holdActive:   row.HoldActive,
 		paths:        paths,
 	}
 	if holder := strings.TrimSpace(c.Holder); holder != "" && holder != b.holder {
@@ -311,6 +314,9 @@ func (w Work) activeRun(c Command) (runScope, error) {
 	}
 	if err = w.CheckCritical(c.Task, c.Part); err != nil {
 		return b, err
+	}
+	if b.holdActive {
+		return b, deskkit.Forbidden(c.Part+": запуск удерживается оператором (hold_active); дождитесь снятия hold.", ErrRunHeld)
 	}
 	if pf := ActionPreflightFromContext(w.Context); pf.matchesSubmit(c, b) {
 		if pf.headErr != nil {

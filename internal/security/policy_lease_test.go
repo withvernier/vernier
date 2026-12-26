@@ -150,3 +150,155 @@ func TestPolicyLeaseKeyDerivationAndCanonicalNilPaths(t *testing.T) {
 		t.Fatalf("VerifyPolicyLease empty vs nil paths: %v", err)
 	}
 }
+
+func sampleStructuralPolicyLease(now time.Time) PolicyLease {
+	lease := PolicyLease{
+		RunID:          2169,
+		TaskID:         "task-1223",
+		TaskKey:        "VRN-1223",
+		PartKey:        "R1",
+		PlanVersion:    2,
+		Phase:          "implement",
+		CriticalStatus: "approved",
+		HoldActive:     false,
+		AllowedPaths:   []string{"internal/security/", "internal/hook/"},
+		Rev:            11894,
+		TaintBlocked:   false,
+		IssuedAt:       now.Unix(),
+		ExpiresAt:      now.Add(DefaultPolicyLeaseTTL).Unix(),
+	}
+	lease.LeaseFingerprint, _ = lease.ComputeFingerprint()
+	return lease
+}
+
+func TestStructuralLeaseTupleFingerprint(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(1_766_500_000, 0).UTC()
+	base := sampleStructuralPolicyLease(now)
+	fp := base.LeaseFingerprint
+	if len(fp) != 64 {
+		t.Fatalf("ComputeFingerprint = %q, want 64-char hex", fp)
+	}
+
+	// Noise isolation: rev bump and path reordering keep identical structural fingerprint.
+	noisy := base
+	noisy.Rev += 99
+	noisy.AllowedPaths = []string{"internal/hook/", "internal/security/"}
+	noisyFP, err := noisy.ComputeFingerprint()
+	if err != nil || noisyFP != fp {
+		t.Fatalf("expected noise-isolated fingerprint %q, got (%q, %v)", fp, noisyFP, err)
+	}
+
+	// Every field in StructuralLeaseTuple must alter the fingerprint.
+	baseTuple := base.StructuralTuple(true)
+	mutations := []struct {
+		name  string
+		tuple StructuralLeaseTuple
+	}{
+		{"run_id", func() StructuralLeaseTuple { c := baseTuple; c.RunID++; return c }()},
+		{"task_id", func() StructuralLeaseTuple { c := baseTuple; c.TaskID = "task-other"; return c }()},
+		{"part", func() StructuralLeaseTuple { c := baseTuple; c.Part = "R2"; return c }()},
+		{"plan_version", func() StructuralLeaseTuple { c := baseTuple; c.PlanVersion++; return c }()},
+		{"phase", func() StructuralLeaseTuple { c := baseTuple; c.Phase = "review"; return c }()},
+		{"critical_status", func() StructuralLeaseTuple { c := baseTuple; c.CriticalStatus = "pending"; return c }()},
+		{"hold_active", func() StructuralLeaseTuple { c := baseTuple; c.HoldActive = true; return c }()},
+		{"allowed_paths", func() StructuralLeaseTuple { c := baseTuple; c.AllowedPaths = []string{"internal/security/"}; return c }()},
+		{"taint_blocked", func() StructuralLeaseTuple { c := baseTuple; c.TaintBlocked = true; return c }()},
+		{"run_active", func() StructuralLeaseTuple { c := baseTuple; c.RunActive = false; return c }()},
+	}
+	for _, m := range mutations {
+		got, err := ComputeLeaseFingerprint(m.tuple)
+		if err != nil {
+			t.Fatalf("%s: ComputeLeaseFingerprint: %v", m.name, err)
+		}
+		if got == fp {
+			t.Fatalf("%s: expected fingerprint to change from %q", m.name, fp)
+		}
+	}
+}
+
+func TestStructuralLeaseFailClosedVerification(t *testing.T) {
+	t.Parallel()
+
+	secret := []byte("structural-lease-secret-2026")
+	now := time.Unix(1_766_500_000, 0).UTC()
+	base := sampleStructuralPolicyLease(now)
+
+	sig, err := SignPolicyLease(base, secret)
+	if err != nil {
+		t.Fatalf("SignPolicyLease: %v", err)
+	}
+	if err := VerifyPolicyLease(base, sig, secret, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("VerifyPolicyLease valid structural lease: %v", err)
+	}
+
+	t.Run("tampering structural fields breaks signature", func(t *testing.T) {
+		tamperedHold := base
+		tamperedHold.HoldActive = true
+		if err := VerifyPolicyLease(tamperedHold, sig, secret, now); !errors.Is(err, ErrPolicyLeaseSignature) {
+			t.Fatalf("tampered hold_active err=%v, want ErrPolicyLeaseSignature", err)
+		}
+		tamperedCrit := base
+		tamperedCrit.CriticalStatus = "pending"
+		if err := VerifyPolicyLease(tamperedCrit, sig, secret, now); !errors.Is(err, ErrPolicyLeaseSignature) {
+			t.Fatalf("tampered critical_status err=%v, want ErrPolicyLeaseSignature", err)
+		}
+		tamperedFP := base
+		tamperedFP.LeaseFingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+		if err := VerifyPolicyLease(tamperedFP, sig, secret, now); !errors.Is(err, ErrPolicyLeaseSignature) {
+			t.Fatalf("tampered lease_fingerprint err=%v, want ErrPolicyLeaseSignature", err)
+		}
+	})
+
+	t.Run("signed hold_active rejected fail-closed", func(t *testing.T) {
+		held := base
+		held.HoldActive = true
+		held.LeaseFingerprint, _ = held.ComputeFingerprint()
+		hSig, err := SignPolicyLease(held, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyPolicyLease(held, hSig, secret, now); !errors.Is(err, ErrPolicyLeaseHeld) {
+			t.Fatalf("held lease err=%v, want ErrPolicyLeaseHeld", err)
+		}
+	})
+
+	t.Run("signed implement lease with blocked critical_status rejected fail-closed", func(t *testing.T) {
+		for _, st := range []string{"pending", "returned", "renew", "unauthorized"} {
+			crit := base
+			crit.CriticalStatus = st
+			crit.LeaseFingerprint, _ = crit.ComputeFingerprint()
+			cSig, err := SignPolicyLease(crit, secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := VerifyPolicyLease(crit, cSig, secret, now); !errors.Is(err, ErrPolicyLeaseCritical) {
+				t.Fatalf("critical_status=%q err=%v, want ErrPolicyLeaseCritical", st, err)
+			}
+		}
+		reviewCrit := base
+		reviewCrit.Phase = "review"
+		reviewCrit.CriticalStatus = "pending"
+		reviewCrit.LeaseFingerprint, _ = reviewCrit.ComputeFingerprint()
+		rSig, err := SignPolicyLease(reviewCrit, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyPolicyLease(reviewCrit, rSig, secret, now); err != nil {
+			t.Fatalf("review phase with pending critical_status should pass VerifyPolicyLease: %v", err)
+		}
+	})
+
+	t.Run("signed mismatched lease_fingerprint rejected fail-closed", func(t *testing.T) {
+		badFP := base
+		badFP.LeaseFingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		bSig, err := SignPolicyLease(badFP, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyPolicyLease(badFP, bSig, secret, now); !errors.Is(err, ErrPolicyLeaseFingerprint) {
+			t.Fatalf("mismatched fingerprint err=%v, want ErrPolicyLeaseFingerprint", err)
+		}
+	})
+}

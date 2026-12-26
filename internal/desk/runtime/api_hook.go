@@ -13,11 +13,12 @@ import (
 )
 
 type hookBindingInput struct {
-	Task       string `query:"task"`
-	Part       string `query:"part"`
-	Worktree   string `query:"worktree"`
-	Run        string `query:"run"`
-	authHeader string
+	Task             string `query:"task"`
+	Part             string `query:"part"`
+	Worktree         string `query:"worktree"`
+	Run              string `query:"run"`
+	LeaseFingerprint string `query:"lease_fingerprint"`
+	authHeader       string
 }
 
 func (i *hookBindingInput) Resolve(ctx huma.Context) []error {
@@ -26,18 +27,25 @@ func (i *hookBindingInput) Resolve(ctx huma.Context) []error {
 }
 
 type hookBindingOutput struct {
-	Body HookBindingResponse
+	LeaseFingerprint string `header:"X-VRN-Lease-Fingerprint"`
+	Body             HookBindingResponse
 }
 
 // HookAPIOptions configures optional behavior for RegisterHookAPI.
 type HookAPIOptions struct {
-	Lease HookLeaseConfig
+	Lease       HookLeaseConfig
+	Events      deskkit.EventPublisher
+	Invalidator *PolicyLeaseInvalidator
 }
 
 func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot func() string, opts ...HookAPIOptions) {
 	var apiOpts HookAPIOptions
 	if len(opts) > 0 {
 		apiOpts = opts[0]
+	}
+	invalidator := apiOpts.Invalidator
+	if invalidator == nil && apiOpts.Events != nil {
+		invalidator = NewPolicyLeaseInvalidator(apiOpts.Events)
 	}
 	huma.Register(api, huma.Operation{
 		OperationID: "get-hook-binding",
@@ -68,6 +76,20 @@ func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot fu
 			return nil, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
 		}
 		AttachPolicyLease(&resp, resolveEffectiveHookLeaseConfig(ctx, apiOpts.Lease, extractBearerToken(in.authHeader)))
-		return &hookBindingOutput{Body: resp}, nil
+		if reqFP := strings.TrimSpace(in.LeaseFingerprint); reqFP != "" && resp.LeaseFingerprint != "" && strings.EqualFold(reqFP, resp.LeaseFingerprint) {
+			resp.LeaseUnchanged = true
+		}
+		if invalidator != nil {
+			for _, b := range resp.Bindings {
+				invalidator.ObserveBinding(resp.Rev, b)
+			}
+			if filter.RunID > 0 && resp.Binding == nil {
+				invalidator.ObserveRunMissing(resp.Rev, filter.RunID)
+			}
+		}
+		return &hookBindingOutput{
+			LeaseFingerprint: resp.LeaseFingerprint,
+			Body:             resp,
+		}, nil
 	})
 }

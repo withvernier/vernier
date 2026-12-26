@@ -15,6 +15,7 @@ import (
 	"vernier/internal/agentcli/workflow"
 	"vernier/internal/gitcheck"
 	"vernier/internal/hook"
+	"vernier/internal/security"
 )
 
 const maxLocalPolicyLeaseCacheTTL = hook.DefaultPolicyLeaseTTL
@@ -225,6 +226,105 @@ func InvalidatePolicyLeaseOnRev(origin, workDir string, rev int64) {
 	}
 }
 
+// CachedPolicyLeaseFingerprint returns the last cached structural lease_fingerprint for (origin, workDir)
+// so lightweight renewal requests can compare fingerprints without reading a full desk snapshot.
+func CachedPolicyLeaseFingerprint(c deskclient.Client, workDir string) string {
+	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || strings.TrimSpace(workDir) == "" {
+		return ""
+	}
+	key := policyLeaseCacheKey(c.EffectiveBaseURL(), workDir)
+	entry, ok := loadPolicyLeaseEntry(key)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(entry.Lease.LeaseFingerprint)
+}
+
+// InvalidatePolicyLeaseOnFingerprint evicts cached leases when the structural lease_fingerprint
+// changes, while preserving cached entries across unrelated desk_meta.rev noise (ADR-0062 §2.2).
+func InvalidatePolicyLeaseOnFingerprint(origin, workDir string, runID int64, fingerprint string) bool {
+	if strings.TrimSpace(origin) == "" || strings.TrimSpace(workDir) == "" {
+		return false
+	}
+	key := policyLeaseCacheKey(origin, workDir)
+	entry, ok := loadPolicyLeaseEntry(key)
+	if !ok {
+		return false
+	}
+	cachedFP := strings.TrimSpace(entry.Lease.LeaseFingerprint)
+	nextFP := strings.TrimSpace(fingerprint)
+	if cachedFP != "" && nextFP != "" && strings.EqualFold(cachedFP, nextFP) && (runID <= 0 || entry.Lease.RunID == runID) {
+		return false
+	}
+	evictCachedPolicyLeaseMatches(origin, key, entry, runID, nextFP)
+	return true
+}
+
+// ApplyPolicyLeaseInvalidationEvent handles an addressed SSE policy_lease_invalidated event
+// by evicting any cached lease affected by the structural transition (including hold_active).
+func ApplyPolicyLeaseInvalidationEvent(origin, workDir string, runID int64, leaseFingerprint, reason string) bool {
+	if strings.TrimSpace(origin) == "" {
+		return false
+	}
+	normOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	nextFP := strings.TrimSpace(leaseFingerprint)
+	forceEvict := nextFP == "" || reason == "hold_active" || reason == "run_inactive" || reason == "taint_blocked"
+	evicted := false
+	if strings.TrimSpace(workDir) != "" {
+		key := policyLeaseCacheKey(origin, workDir)
+		if entry, ok := loadPolicyLeaseEntry(key); ok && (runID <= 0 || entry.Lease.RunID == runID) {
+			if forceEvict || !strings.EqualFold(strings.TrimSpace(entry.Lease.LeaseFingerprint), nextFP) {
+				deletePolicyLeaseForEntry(origin, key, entry)
+				evicted = true
+			}
+		}
+	}
+	if runID > 0 {
+		policyLeaseCacheMu.RLock()
+		var matching []string
+		for k, e := range policyLeaseCache {
+			if strings.TrimRight(strings.TrimSpace(e.Origin), "/") != normOrigin || e.Lease.RunID != runID {
+				continue
+			}
+			if forceEvict || !strings.EqualFold(strings.TrimSpace(e.Lease.LeaseFingerprint), nextFP) {
+				matching = append(matching, k)
+			}
+		}
+		policyLeaseCacheMu.RUnlock()
+		for _, k := range matching {
+			deletePolicyLeaseKey(k)
+			evicted = true
+		}
+	}
+	return evicted
+}
+
+func evictCachedPolicyLeaseMatches(origin, key string, entry CachedPolicyLease, runID int64, nextFP string) {
+	deletePolicyLeaseForEntry(origin, key, entry)
+	if entry.LocalRoot == "" {
+		return
+	}
+	normOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	normRoot := workflow.NormalizeHookHintPath(entry.LocalRoot)
+	policyLeaseCacheMu.RLock()
+	var staleKeys []string
+	for k, e := range policyLeaseCache {
+		if strings.TrimRight(strings.TrimSpace(e.Origin), "/") != normOrigin || workflow.NormalizeHookHintPath(e.LocalRoot) != normRoot {
+			continue
+		}
+		if runID > 0 && e.Lease.RunID != runID {
+			continue
+		}
+		if nextFP == "" || !strings.EqualFold(strings.TrimSpace(e.Lease.LeaseFingerprint), nextFP) {
+			staleKeys = append(staleKeys, k)
+		}
+	}
+	policyLeaseCacheMu.RUnlock()
+	for _, k := range staleKeys {
+		deletePolicyLeaseKey(k)
+	}
+}
+
 // LookupCachedPolicyLease returns a cryptographically verified, non-expired, non-tainted
 // PolicyLease cached for (c.EffectiveBaseURL(), workDir) in remote mode.
 func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64) (*CachedPolicyLease, bool) {
@@ -286,7 +386,7 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 		return
 	}
 	baseURL := c.EffectiveBaseURL()
-	if lease == nil || strings.TrimSpace(sig) == "" || lease.TaintBlocked {
+	if lease == nil || strings.TrimSpace(sig) == "" || lease.TaintBlocked || lease.HoldActive || bound.HoldActive {
 		InvalidatePolicyLeaseCache(baseURL, workDir)
 		if bound.Root != "" && bound.Root != workDir {
 			InvalidatePolicyLeaseCache(baseURL, bound.Root)
@@ -350,17 +450,20 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 
 func cachedLeaseToBindingAndState(entry *CachedPolicyLease, holderFlag string) (*RunBinding, deskclient.State) {
 	bound := &RunBinding{
-		Rev:     entry.Lease.Rev,
-		TaskID:  cmp.Or(entry.TaskID, entry.Lease.TaskKey),
-		TaskKey: entry.Lease.TaskKey,
-		Plan:    entry.Lease.PlanVersion,
-		Part:    entry.Lease.PartKey,
-		RunID:   entry.Lease.RunID,
-		Repo:    entry.Repo,
-		Root:    entry.LocalRoot,
-		Branch:  entry.Branch,
-		HeadSHA: entry.HeadSHA,
-		Holder:  cmp.Or(holderFlag, entry.Holder),
+		Rev:              entry.Lease.Rev,
+		TaskID:           cmp.Or(entry.TaskID, entry.Lease.TaskID, entry.Lease.TaskKey),
+		TaskKey:          entry.Lease.TaskKey,
+		Plan:             entry.Lease.PlanVersion,
+		Part:             entry.Lease.PartKey,
+		RunID:            entry.Lease.RunID,
+		CriticalStatus:   entry.Lease.CriticalStatus,
+		HoldActive:       entry.Lease.HoldActive,
+		LeaseFingerprint: entry.Lease.LeaseFingerprint,
+		Repo:             entry.Repo,
+		Root:             entry.LocalRoot,
+		Branch:           entry.Branch,
+		HeadSHA:          entry.HeadSHA,
+		Holder:           cmp.Or(holderFlag, entry.Holder),
 	}
 	verdict := "approve"
 	partState := ""
@@ -392,6 +495,9 @@ func remotePreToolCheckWithLease(workDir string, entry *CachedPolicyLease, ev ho
 	hasCmd := strings.TrimSpace(ev.Command) != ""
 	hasPaths := len(ev.FilePaths) > 0
 	phase := hook.Phase(strings.TrimSpace(entry.Lease.Phase))
+	if phase == hook.PhaseImplement && security.IsCriticalGateBlocked(entry.Lease.CriticalStatus) {
+		phase = hook.PhaseReview
+	}
 	if hasCmd {
 		polDir, boundRoot := resolveBoundShellDirs(workDir, entry.LocalRoot)
 		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{
@@ -400,6 +506,7 @@ func remotePreToolCheckWithLease(workDir string, entry *CachedPolicyLease, ev ho
 			WorkDir:      polDir,
 			BoundRoot:    boundRoot,
 			AllowedPaths: entry.Lease.AllowedPaths,
+			HoldActive:   entry.Lease.HoldActive,
 		})
 		if !dec.Allowed {
 			return hook.LifecycleResult{Allowed: false, Reason: dec.Reason}
@@ -407,6 +514,9 @@ func remotePreToolCheckWithLease(workDir string, entry *CachedPolicyLease, ev ho
 	}
 	if !hasPaths || workflow.IsReadOnlyToolName(ev.ToolName) {
 		return hook.LifecycleResult{Allowed: true}
+	}
+	if entry.Lease.HoldActive {
+		return hook.LifecycleResult{Allowed: false, Reason: "активен hold запуска (hold_active=true): запись файлов запрещена fail-closed"}
 	}
 	relPaths := workflow.NormalizeRelativeWritePaths(workDir, entry.LocalRoot, ev.FilePaths)
 	if err := gitcheck.CheckWritePaths(entry.LocalRoot, entry.Lease.AllowedPaths, relPaths); err != nil {

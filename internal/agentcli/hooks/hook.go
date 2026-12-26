@@ -34,17 +34,20 @@ func (e *ExitError) Error() string {
 }
 
 type RunBinding struct {
-	Rev     int64
-	TaskID  string
-	TaskKey string
-	Plan    int
-	Part    string
-	RunID   int64
-	Repo    string
-	Root    string
-	Branch  string
-	HeadSHA string
-	Holder  string
+	Rev              int64
+	TaskID           string
+	TaskKey          string
+	Plan             int
+	Part             string
+	RunID            int64
+	CriticalStatus   string
+	HoldActive       bool
+	LeaseFingerprint string
+	Repo             string
+	Root             string
+	Branch           string
+	HeadSHA          string
+	Holder           string
 }
 
 type hookCmdArgs struct {
@@ -379,6 +382,7 @@ func buildHookLifecycleConfig(
 		cfg.Repo = initialBinding.Repo
 		cfg.Branch = initialBinding.Branch
 		cfg.HeadSHA = initialBinding.HeadSHA
+		cfg.HoldActive = initialBinding.HoldActive
 		cfg.Phase, cfg.AllowedPaths = ResolveRunPhaseAndPaths(initialState, initialBinding)
 	}
 	return cfg

@@ -33,10 +33,18 @@ type ActionResult struct {
 	Letter   int64                           `json:"letter,omitempty"`
 	Letters  []int64                         `json:"letters,omitempty"`
 	Synced   int                             `json:"synced,omitempty"`
-	Request  int64                           `json:"request,omitempty"`
-	Delivery string                          `json:"delivery,omitempty"`
-	Warnings []openspec.PlanPreflightWarning `json:"warnings,omitempty"`
-	Private  bool                            `json:"-"`
+	Request           int64                           `json:"request,omitempty"`
+	Delivery          string                          `json:"delivery,omitempty"`
+	Part              string                          `json:"part,omitempty"`
+	HoldActive        *bool                           `json:"hold_active,omitempty"`
+	LeaseFingerprint  string                          `json:"lease_fingerprint,omitempty"`
+	CheckpointTreeSHA string                          `json:"checkpoint_tree_sha,omitempty"`
+	ChangedFiles      []string                        `json:"changed_files,omitempty"`
+	A0Invalidated     bool                            `json:"a0_invalidated,omitempty"`
+	LiveSnapshot      int64                           `json:"live_snapshot,omitempty"`
+	Origin            string                          `json:"origin,omitempty"`
+	Warnings          []openspec.PlanPreflightWarning `json:"warnings,omitempty"`
+	Private           bool                            `json:"-"`
 }
 
 type Command = action.Command

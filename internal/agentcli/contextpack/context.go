@@ -139,6 +139,9 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 		}
 		materials["chronicle_l0"] = chronicleL0
 	}
+	if holdFacts := BuildHoldReleaseFacts(t, focus); len(holdFacts) > 0 {
+		materials = AppendHoldReleaseFacts(materials, holdFacts)
+	}
 	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
 	applyContextPacket(step, scope, opts, s.Data.Rev, compactL0, work, letters, git, snap, materials, contextLanguages(s, t, git, workflow.IsRemoteOrigin(c.Origin)))
 
@@ -223,6 +226,9 @@ func applyContextPacket(step object, scope string, opts ContextOptions, rev int6
 	if includedMaterials, ok := asObject(step["materials"]); ok {
 		if ch, ok := includedMaterials["chronicle_l0"]; ok && ch != nil {
 			step["chronicle_l0"] = ch
+		}
+		if holdFacts := extractHoldReleaseFacts(includedMaterials); len(holdFacts) > 0 {
+			step["hold_facts"] = holdFacts
 		}
 	}
 }

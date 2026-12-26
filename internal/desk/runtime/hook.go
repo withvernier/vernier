@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -21,6 +23,18 @@ const (
 	maxPendingAttentionTitleRunes   = 160
 	maxPendingAttentionExcerptRunes = 320
 	maxPendingAttentionPerRun       = 20
+
+	HeaderPolicyLeaseFingerprint            = "X-VRN-Lease-Fingerprint"
+	EventKindPolicyLeaseInvalidated         = deskkit.EventKindPolicyLeaseInvalidated
+	LeaseInvalidationReasonHoldActive       = "hold_active"
+	LeaseInvalidationReasonHoldReleased     = "hold_released"
+	LeaseInvalidationReasonCriticalStatus   = "critical_status"
+	LeaseInvalidationReasonTaintBlocked     = "taint_blocked"
+	LeaseInvalidationReasonAllowedPaths     = "allowed_paths"
+	LeaseInvalidationReasonPhase            = "phase"
+	LeaseInvalidationReasonPlanVersion      = "plan_version"
+	LeaseInvalidationReasonRunInactive      = "run_inactive"
+	LeaseInvalidationReasonStructuralChange = "structural_change"
 )
 
 // HookPolicyLease aliases security.PolicyLease so server and hook share one canonical contract.
@@ -77,6 +91,8 @@ type HookBindingItem struct {
 	Verdict          string                 `json:"verdict,omitempty"`
 	PartState        string                 `json:"part_state,omitempty"`
 	CriticalStatus   string                 `json:"critical_status,omitempty"`
+	HoldActive       bool                   `json:"hold_active,omitempty"`
+	LeaseFingerprint string                 `json:"lease_fingerprint,omitempty"`
 	AllowedPaths     []string               `json:"allowed_paths"`
 	Tainted          bool                   `json:"tainted"`
 	TaintSource      string                 `json:"taint_source,omitempty"`
@@ -94,14 +110,16 @@ type HookBindingItem struct {
 }
 
 type HookBindingResponse struct {
-	Rev            int64             `json:"rev"`
-	Project        string            `json:"project"`
-	RepoRoot       string            `json:"repo_root,omitempty"`
-	Binding        *HookBindingItem  `json:"binding,omitempty"`
-	Bindings       []HookBindingItem `json:"bindings"`
-	PolicyLease    *HookPolicyLease  `json:"policy_lease,omitempty"`
-	PolicyLeaseSig string            `json:"policy_lease_sig,omitempty"`
-	LeaseKeyID     string            `json:"lease_key_id,omitempty"`
+	Rev              int64             `json:"rev"`
+	Project          string            `json:"project"`
+	RepoRoot         string            `json:"repo_root,omitempty"`
+	Binding          *HookBindingItem  `json:"binding,omitempty"`
+	Bindings         []HookBindingItem `json:"bindings"`
+	LeaseFingerprint string            `json:"lease_fingerprint,omitempty"`
+	LeaseUnchanged   bool              `json:"lease_unchanged,omitempty"`
+	PolicyLease      *HookPolicyLease  `json:"policy_lease,omitempty"`
+	PolicyLeaseSig   string            `json:"policy_lease_sig,omitempty"`
+	LeaseKeyID       string            `json:"lease_key_id,omitempty"`
 }
 
 func hookLeaseKeyID(secret []byte, explicit string) string {
@@ -171,36 +189,29 @@ func AttachPolicyLease(resp *HookBindingResponse, cfg HookLeaseConfig) {
 	}
 	now := nowFn().UTC()
 	b := resp.Binding
-	taint := security.TaintState{
-		Tainted:    b.Tainted,
-		Source:     b.TaintSource,
-		TaintedAt:  b.TaintedAt,
-		EndorsedAt: b.TaintEndorsedAt,
-		EndorsedBy: b.TaintEndorsedBy,
-	}
+	taint := bindingTaintState(*b)
 	paths := make([]string, len(b.AllowedPaths))
 	copy(paths, b.AllowedPaths)
-	phase := strings.TrimSpace(b.Phase)
-	if phase == "" {
-		phase = hookBindingPhase(b.Verdict, b.PartState, b.CriticalStatus)
-	} else if phase == "implement" && isCriticalGateBlocked(b.CriticalStatus) {
-		if b.Verdict != "" && b.Verdict != "approve" {
-			phase = "spec"
-		} else {
-			phase = "review"
-		}
-	}
+	phase := effectiveBindingPhase(*b)
 	lease := HookPolicyLease{
-		RunID:        b.RunID,
-		TaskKey:      b.TaskKey,
-		PartKey:      b.Part,
-		PlanVersion:  int(b.Plan),
-		Phase:        phase,
-		AllowedPaths: paths,
-		Rev:          resp.Rev,
-		TaintBlocked: taint.IsActiveTaint(),
-		IssuedAt:     now.Unix(),
-		ExpiresAt:    now.Add(ttl).Unix(),
+		RunID:          b.RunID,
+		TaskID:         strings.TrimSpace(b.TaskID),
+		TaskKey:        b.TaskKey,
+		PartKey:        b.Part,
+		PlanVersion:    int(b.Plan),
+		Phase:          phase,
+		CriticalStatus: strings.TrimSpace(b.CriticalStatus),
+		HoldActive:     b.HoldActive,
+		AllowedPaths:   paths,
+		Rev:            resp.Rev,
+		TaintBlocked:   taint.IsActiveTaint(),
+		IssuedAt:       now.Unix(),
+		ExpiresAt:      now.Add(ttl).Unix(),
+	}
+	if fp, err := lease.ComputeFingerprint(); err == nil {
+		lease.LeaseFingerprint = fp
+		b.LeaseFingerprint = fp
+		resp.LeaseFingerprint = fp
 	}
 	sig, err := security.SignPolicyLease(lease, cfg.Secret)
 	if err != nil {
@@ -211,9 +222,172 @@ func AttachPolicyLease(resp *HookBindingResponse, cfg HookLeaseConfig) {
 	resp.LeaseKeyID = hookLeaseKeyID(cfg.Secret, cfg.KeyID)
 }
 
+func bindingTaintState(b HookBindingItem) security.TaintState {
+	return security.TaintState{
+		Tainted: b.Tainted, Source: b.TaintSource, TaintedAt: b.TaintedAt,
+		EndorsedAt: b.TaintEndorsedAt, EndorsedBy: b.TaintEndorsedBy,
+	}
+}
+
+func effectiveBindingPhase(b HookBindingItem) string {
+	phase := strings.TrimSpace(b.Phase)
+	if phase == "" {
+		return hookBindingPhase(b.Verdict, b.PartState, b.CriticalStatus)
+	}
+	if phase == "implement" && security.IsCriticalGateBlocked(b.CriticalStatus) {
+		if b.Verdict != "" && b.Verdict != "approve" {
+			return "spec"
+		}
+		return "review"
+	}
+	return phase
+}
+
+// StructuralLeaseTupleFromBinding builds the canonical StructuralLeaseTuple for a HookBindingItem.
+func StructuralLeaseTupleFromBinding(b HookBindingItem, runActive bool) security.StructuralLeaseTuple {
+	taskID := strings.TrimSpace(b.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(b.TaskKey)
+	}
+	return security.CanonicalizeStructuralLeaseTuple(security.StructuralLeaseTuple{
+		RunID: b.RunID, TaskID: taskID, Part: b.Part, PlanVersion: int(b.Plan),
+		Phase: effectiveBindingPhase(b), CriticalStatus: b.CriticalStatus, HoldActive: b.HoldActive,
+		AllowedPaths: b.AllowedPaths, TaintBlocked: bindingTaintState(b).IsActiveTaint(), RunActive: runActive,
+	})
+}
+
+// ComputeBindingLeaseFingerprint computes the SHA-256 structural lease fingerprint for an active binding.
+func ComputeBindingLeaseFingerprint(b HookBindingItem) string {
+	fp, _ := security.ComputeLeaseFingerprint(StructuralLeaseTupleFromBinding(b, true))
+	return fp
+}
+
+// PublishPolicyLeaseInvalidation emits an addressed non-private SSE event on structural lease drift.
+func PublishPolicyLeaseInvalidation(pub deskkit.EventPublisher, rev int64, task, part string, runID int64, fingerprint, reason string) {
+	if pub == nil || runID <= 0 {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = LeaseInvalidationReasonStructuralChange
+	}
+	pub.Publish(deskkit.StreamEvent{
+		Rev: rev, Kind: EventKindPolicyLeaseInvalidated, Task: strings.TrimSpace(task),
+		Part: strings.TrimSpace(part), Run: runID, LeaseFingerprint: strings.TrimSpace(fingerprint),
+		Reason: strings.TrimSpace(reason), Private: false,
+	})
+}
+
+type trackedRunLease struct {
+	task, part, fingerprint string
+	tuple                   security.StructuralLeaseTuple
+}
+
+// PolicyLeaseInvalidator emits addressed SSE invalidation events only on structural tuple transitions.
+type PolicyLeaseInvalidator struct {
+	pub  deskkit.EventPublisher
+	mu   sync.Mutex
+	last map[int64]trackedRunLease
+}
+
+func NewPolicyLeaseInvalidator(pub deskkit.EventPublisher) *PolicyLeaseInvalidator {
+	return &PolicyLeaseInvalidator{pub: pub, last: map[int64]trackedRunLease{}}
+}
+
+func (t *PolicyLeaseInvalidator) ObserveBinding(rev int64, b HookBindingItem) (bool, string) {
+	if t == nil || b.RunID <= 0 {
+		return false, ""
+	}
+	tuple := StructuralLeaseTupleFromBinding(b, true)
+	fp, err := security.ComputeLeaseFingerprint(tuple)
+	if err != nil {
+		return false, ""
+	}
+	task := strings.TrimSpace(b.TaskKey)
+	if task == "" {
+		task = strings.TrimSpace(b.TaskID)
+	}
+	next := trackedRunLease{task: task, part: strings.TrimSpace(b.Part), fingerprint: fp, tuple: tuple}
+	t.mu.Lock()
+	prev, seen := t.last[b.RunID]
+	t.last[b.RunID] = next
+	t.mu.Unlock()
+	if !seen || prev.fingerprint == fp {
+		return false, ""
+	}
+	reason := classifyLeaseTransition(prev.tuple, tuple)
+	PublishPolicyLeaseInvalidation(t.pub, rev, task, next.part, b.RunID, fp, reason)
+	return true, reason
+}
+
+func (t *PolicyLeaseInvalidator) InvalidateRun(rev int64, task, part string, runID int64, tuple security.StructuralLeaseTuple, reason string) string {
+	if runID <= 0 {
+		return ""
+	}
+	tuple.RunID = runID
+	canon := security.CanonicalizeStructuralLeaseTuple(tuple)
+	fp, err := security.ComputeLeaseFingerprint(canon)
+	if err != nil {
+		return ""
+	}
+	if t != nil {
+		t.mu.Lock()
+		if canon.RunActive {
+			t.last[runID] = trackedRunLease{task: strings.TrimSpace(task), part: strings.TrimSpace(part), fingerprint: fp, tuple: canon}
+		} else {
+			delete(t.last, runID)
+		}
+		t.mu.Unlock()
+		PublishPolicyLeaseInvalidation(t.pub, rev, task, part, runID, fp, reason)
+	}
+	return fp
+}
+
+func (t *PolicyLeaseInvalidator) ObserveRunMissing(rev int64, runID int64) bool {
+	if t == nil || runID <= 0 {
+		return false
+	}
+	t.mu.Lock()
+	prev, seen := t.last[runID]
+	if seen {
+		delete(t.last, runID)
+	}
+	t.mu.Unlock()
+	if !seen {
+		return false
+	}
+	inactive := prev.tuple
+	inactive.RunActive = false
+	if fp, err := security.ComputeLeaseFingerprint(inactive); err == nil {
+		PublishPolicyLeaseInvalidation(t.pub, rev, prev.task, prev.part, runID, fp, LeaseInvalidationReasonRunInactive)
+	}
+	return true
+}
+
+func classifyLeaseTransition(prev, next security.StructuralLeaseTuple) string {
+	switch {
+	case prev.RunActive && !next.RunActive:
+		return LeaseInvalidationReasonRunInactive
+	case !prev.HoldActive && next.HoldActive:
+		return LeaseInvalidationReasonHoldActive
+	case prev.HoldActive && !next.HoldActive:
+		return LeaseInvalidationReasonHoldReleased
+	case prev.TaintBlocked != next.TaintBlocked:
+		return LeaseInvalidationReasonTaintBlocked
+	case prev.CriticalStatus != next.CriticalStatus:
+		return LeaseInvalidationReasonCriticalStatus
+	case !slices.Equal(prev.AllowedPaths, next.AllowedPaths):
+		return LeaseInvalidationReasonAllowedPaths
+	case prev.PlanVersion != next.PlanVersion:
+		return LeaseInvalidationReasonPlanVersion
+	case prev.Phase != next.Phase:
+		return LeaseInvalidationReasonPhase
+	default:
+		return LeaseInvalidationReasonStructuralChange
+	}
+}
+
 func isCriticalGateBlocked(criticalStatus string) bool {
-	status := strings.TrimSpace(criticalStatus)
-	return status != "" && status != "approved"
+	return security.IsCriticalGateBlocked(criticalStatus)
 }
 
 func hookBindingPhase(verdict, partState, criticalStatus string) string {
@@ -280,7 +454,7 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 		if paths == nil {
 			paths = []string{}
 		}
-		bindings = append(bindings, HookBindingItem{
+		item := HookBindingItem{
 			RunID:           row.ID,
 			TaskID:          row.TaskID,
 			TaskKey:         fmt.Sprintf("VRN-%d", taskNum),
@@ -291,6 +465,7 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 			Verdict:         row.Verdict,
 			PartState:       row.PartState,
 			CriticalStatus:  row.CriticalStatus,
+			HoldActive:      row.HoldActive,
 			AllowedPaths:    paths,
 			Tainted:         row.Tainted,
 			TaintSource:     row.TaintSource,
@@ -304,7 +479,9 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 			SessionMode:     row.SessionMode,
 			WaveID:          row.WaveID,
 			ParentRunID:     row.ParentRunID,
-		})
+		}
+		item.LeaseFingerprint = ComputeBindingLeaseFingerprint(item)
+		bindings = append(bindings, item)
 	}
 
 	if len(bindings) > 0 {
@@ -322,6 +499,7 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 	if len(bindings) > 0 {
 		first := bindings[0]
 		resp.Binding = &first
+		resp.LeaseFingerprint = first.LeaseFingerprint
 	}
 	return resp, nil
 }

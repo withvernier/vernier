@@ -571,3 +571,26 @@ func TestLifecyclePreToolBlocksChiefOnWriteTools(t *testing.T) {
 		t.Fatalf("expected chief read-only shell command allowed, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestLifecyclePreToolBlocksHoldActiveFailClosed(t *testing.T) {
+	t.Parallel()
+	called := false
+	cfg := LifecycleConfig{
+		WorkDir: t.TempDir(), Phase: PhaseImplement, HoldActive: true, DeferShellPolicy: true,
+		PreToolFunc: func(context.Context, HookEvent) (LifecycleResult, error) { called = true; return LifecycleResult{Allowed: true}, nil },
+	}
+	for _, ev := range []HookEvent{
+		{Harness: HarnessAgy, Event: EventPreTool, ToolName: "write_file", FilePaths: []string{"main.go"}},
+		{Harness: HarnessCodex, Event: EventPreTool, ToolName: "apply_patch"},
+		{Harness: HarnessAgy, Event: EventPreTool, ToolName: "run_command", Command: "touch a.go"},
+	} {
+		called = false
+		res, err := HandleEvent(t.Context(), cfg, ev)
+		if err != nil || res.Allowed || called || ClassifyDenyCode(res.Reason) != RuleRunHoldActive {
+			t.Fatalf("ev=%+v expected hold_active deny without PreToolFunc, got res=%+v called=%v err=%v", ev, res, called, err)
+		}
+	}
+	if res, err := HandleEvent(t.Context(), cfg, HookEvent{Harness: HarnessAgy, Event: EventPreTool, ToolName: "read_file", FilePaths: []string{"main.go"}}); err != nil || !res.Allowed {
+		t.Fatalf("expected hold_active read_file allowed, got res=%+v err=%v", res, err)
+	}
+}

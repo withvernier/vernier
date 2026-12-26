@@ -30,6 +30,7 @@ type LifecycleConfig struct {
 	Branch               string
 	HeadSHA              string
 	Phase                Phase
+	HoldActive           bool
 	AllowedPaths         []string
 	CoEdit               *CoEditTracker
 	Trajectory           *TrajectoryTracker
@@ -221,8 +222,20 @@ func evalPreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir
 	if cmdRes, denied := evalPreToolCommand(ctx, cfg, ev.Command, workDir); denied {
 		return cmdRes
 	}
+	if cfg.HoldActive && strings.TrimSpace(ev.Command) != "" {
+		phase := cfg.Phase
+		if phase == "" {
+			phase = PhaseImplement
+		}
+		if dec := EvaluatePreToolPolicy(PolicyInput{Phase: phase, Command: ev.Command, WorkDir: workDir, AllowedPaths: cfg.AllowedPaths, HoldActive: true}); !dec.Allowed {
+			return LifecycleResult{Allowed: false, Reason: dec.Reason}
+		}
+	}
 	if isChiefCoordinatorRole("") && isWriteTool(ev.ToolName) && (strings.TrimSpace(ev.Command) == "" || len(ev.FilePaths) > 0) {
 		return LifecycleResult{Allowed: false, Reason: "VRN_COORDINATOR_ROLE=chief: запись файлов и мутирующие инструменты запрещены (режим строго read-only)"}
+	}
+	if cfg.HoldActive && isWriteTool(ev.ToolName) && (strings.TrimSpace(ev.Command) == "" || len(ev.FilePaths) > 0) {
+		return LifecycleResult{Allowed: false, Reason: "активен hold запуска (hold_active=true): запись файлов и мутирующие инструменты запрещены fail-closed"}
 	}
 	if len(ev.FilePaths) > 0 && isWriteTool(ev.ToolName) {
 		if cfg.Phase == PhaseSpec || cfg.Phase == PhaseReview {
@@ -542,6 +555,8 @@ func ClassifyDenyCode(reason string) string {
 		return "hook_denied"
 	case strings.Contains(lower, "vrn_coordinator_role=chief") || strings.Contains(lower, "chief"):
 		return RuleChiefReadOnly
+	case strings.Contains(lower, "hold_active") || strings.Contains(lower, "hold запуска"):
+		return RuleRunHoldActive
 	case strings.Contains(lower, "operator.token") || strings.Contains(lower, "connector.token") || strings.Contains(lower, ".env"):
 		return RuleSecretReadDenied
 	case strings.Contains(lower, "секрет") || strings.Contains(lower, "secret"):

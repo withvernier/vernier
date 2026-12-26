@@ -163,3 +163,72 @@ func TestPolicyLeaseTTLCanonicalAndKeyDerivation(t *testing.T) {
 		}
 	})
 }
+
+func TestPolicyLeaseStructuralHoldAndCriticalStatus(t *testing.T) {
+	t.Parallel()
+
+	secret := []byte("hook-structural-lease-secret")
+	now := time.Unix(1_766_500_000, 0).UTC()
+	base := PolicyLease{
+		RunID:          2169,
+		TaskID:         "task-1223",
+		TaskKey:        "VRN-1223",
+		PartKey:        "R1",
+		PlanVersion:    2,
+		Phase:          string(PhaseImplement),
+		CriticalStatus: "approved",
+		HoldActive:     false,
+		AllowedPaths:   []string{"internal/hook/", "internal/security/"},
+		Rev:            11894,
+		IssuedAt:       now.Unix(),
+		ExpiresAt:      now.Add(DefaultPolicyLeaseTTL).Unix(),
+	}
+	fp, err := base.ComputeFingerprint()
+	if err != nil || len(fp) != 64 {
+		t.Fatalf("ComputeFingerprint = (%q, %v)", fp, err)
+	}
+	base.LeaseFingerprint = fp
+
+	sig, err := SignPolicyLease(base, secret)
+	if err != nil {
+		t.Fatalf("SignPolicyLease: %v", err)
+	}
+	if err := VerifyPolicyLease(base, sig, secret, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("VerifyPolicyLease valid: %v", err)
+	}
+
+	// Active hold is rejected fail-closed even with a valid signature and matching fingerprint.
+	held := base
+	held.HoldActive = true
+	held.LeaseFingerprint, _ = held.ComputeFingerprint()
+	hSig, err := SignPolicyLease(held, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPolicyLease(held, hSig, secret, now); !errors.Is(err, ErrPolicyLeaseHeld) {
+		t.Fatalf("held lease err=%v, want ErrPolicyLeaseHeld", err)
+	}
+
+	// Implement phase with non-approved critical_status is rejected fail-closed.
+	crit := base
+	crit.CriticalStatus = "pending"
+	crit.LeaseFingerprint, _ = crit.ComputeFingerprint()
+	cSig, err := SignPolicyLease(crit, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPolicyLease(crit, cSig, secret, now); !errors.Is(err, ErrPolicyLeaseCritical) {
+		t.Fatalf("critical lease err=%v, want ErrPolicyLeaseCritical", err)
+	}
+
+	// Mismatched fingerprint is rejected fail-closed.
+	badFP := base
+	badFP.LeaseFingerprint = "deadbeef"
+	bSig, err := SignPolicyLease(badFP, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPolicyLease(badFP, bSig, secret, now); !errors.Is(err, ErrPolicyLeaseFingerprint) {
+		t.Fatalf("mismatched fingerprint err=%v, want ErrPolicyLeaseFingerprint", err)
+	}
+}

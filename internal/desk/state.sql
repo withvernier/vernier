@@ -58,6 +58,13 @@ task_runs AS (
     'session_mode',u.session_mode,'wave_id',u.wave_id,'parent_run_id',u.parent_run_id,
     'tainted',u.tainted,'taint_source',u.taint_source,'tainted_at',u.tainted_at,
     'taint_endorsed_at',u.taint_endorsed_at,'taint_endorsed_by',u.taint_endorsed_by,
+    'hold_active',u.hold_active,'hold_actor_id',NULLIF(u.hold_actor_id,''),'hold_reason',NULLIF(u.hold_reason,''),
+    'hold_entered_at',u.hold_entered_at,'hold_checkpoint_tree_sha',NULLIF(u.hold_checkpoint_tree_sha,''),
+    'hold_last_released_at',u.hold_last_released_at,'hold_last_released_by',NULLIF(u.hold_last_released_by,''),
+    'hold_last_released_tree_sha',NULLIF(u.hold_last_released_tree_sha,''),
+    'hold_last_changed_files',CASE WHEN jsonb_array_length(u.hold_last_changed_files) > 0 THEN u.hold_last_changed_files END,
+    'hold_last_origin',NULLIF(u.hold_last_origin,''),'hold_last_actor_kind',NULLIF(u.hold_last_actor_kind,''),
+    'hold_last_a0_invalidated',u.hold_last_a0_invalidated,
     'test_guard',tg.outcome,'check_outcomes',ck.outcomes) ORDER BY u.id) AS runs
   FROM active_runs u
   LEFT JOIN run_test_guards tg ON tg.run_id=u.id

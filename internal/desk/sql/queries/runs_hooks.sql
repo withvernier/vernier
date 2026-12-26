@@ -23,6 +23,7 @@ SELECT u.id,
        coalesce(p.verdict, '')::text AS verdict,
        coalesce(a.state, '')::text AS part_state,
        coalesce(g.status, '')::text AS critical_status,
+       u.hold_active,
        coalesce(u.allowed_paths, s_cur.paths, s_run.paths, '[]'::jsonb)::jsonb AS allowed_paths
 FROM work_run u
 JOIN item i ON i.task_id = u.task_id
@@ -139,3 +140,15 @@ WHERE a.assigned_run_id = ANY(sqlc.arg(run_ids)::bigint[])
   AND mp.integrity = 'trusted'
   AND mp.authorship = 'human_direct'
 ORDER BY a.created_at ASC, a.id ASC;
+
+-- name: RunSetHoldEnter :exec
+UPDATE work_run SET hold_active = true, hold_actor_id = $2, hold_reason = $3, hold_entered_at = clock_timestamp(), hold_checkpoint_tree_sha = $4 WHERE id = $1 AND ended_at IS NULL;
+
+-- name: RunSetHoldRelease :exec
+UPDATE work_run SET hold_active = false, hold_last_released_at = clock_timestamp(), hold_last_released_by = $2, hold_last_released_tree_sha = $3, hold_last_changed_files = sqlc.arg(changed_files)::jsonb, hold_last_origin = $4, hold_last_actor_kind = $5, hold_last_a0_invalidated = (hold_last_a0_invalidated OR sqlc.arg(a0_invalidated)::boolean), hold_a0_watermark_id = CASE WHEN sqlc.arg(a0_invalidated)::boolean THEN GREATEST(hold_a0_watermark_id, COALESCE((SELECT MAX(o.id) FROM run_check_outcome o WHERE o.run_id = $1), 0)) ELSE hold_a0_watermark_id END WHERE id = $1 AND ended_at IS NULL;
+
+-- name: RunInsertLiveSnapshot :one
+INSERT INTO run_live_snapshot (run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha, file_blobs, changed_files, trigger_kind, origin_kind, actor_kind, actor_id, reason, a0_invalidated) VALUES ($1, $2, $3, $4, COALESCE((SELECT MAX(s.seq) FROM run_live_snapshot s WHERE s.run_id = $1), 0) + 1, $5, $6, $7, sqlc.arg(file_blobs)::jsonb, sqlc.arg(changed_files)::jsonb, $8, $9, $10, $11, $12, $13) RETURNING id;
+
+-- name: RunGetHoldA0State :one
+SELECT u.hold_last_a0_invalidated, u.hold_a0_watermark_id, u.hold_last_released_tree_sha, COALESCE((SELECT o.tree_sha FROM run_check_outcome o WHERE o.run_id = u.id AND o.id > u.hold_a0_watermark_id AND o.tree_sha <> '' ORDER BY o.id DESC LIMIT 1), '')::text AS fresh_tree_sha, EXISTS(SELECT 1 FROM run_check_outcome o WHERE o.run_id = u.id AND o.id > u.hold_a0_watermark_id AND o.source = 'evaluate' AND o.passed AND o.exit_code = 0 AND o.tree_sha = sqlc.arg(commit_tree)::text AND (sqlc.arg(evidence_ref)::text = '' OR o.evidence_ref = sqlc.arg(evidence_ref)::text))::boolean AS has_fresh_eval FROM work_run u WHERE u.id = $1;

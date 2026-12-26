@@ -16,6 +16,23 @@ import (
 
 func (w Work) checkRunOutcomeTree(runID int64, part, commitTree string) error {
 	q := dbgen.New(w.Tx)
+	holdA0, holdErr := q.RunGetHoldA0State(w.Context, dbgen.RunGetHoldA0StateParams{
+		ID:          runID,
+		CommitTree:  commitTree,
+		EvidenceRef: "",
+	})
+	if holdErr != nil && !errors.Is(holdErr, pgx.ErrNoRows) {
+		return holdErr
+	}
+	if holdErr == nil && holdA0.HoldLastA0Invalidated {
+		if holdA0.FreshTreeSha == "" {
+			return problem(fmt.Sprintf("%s: прежние доказательства A0 инвалидированы после правки человека (human_direct / hold_release); повторите проверки на коммите", part))
+		}
+		if holdA0.FreshTreeSha != commitTree {
+			return problem(fmt.Sprintf("%s: Дерево файлов (tree_sha) изменилось после прогона проверок (ожидалось %s, записано %s); повторите проверки на коммите", part, commitTree, holdA0.FreshTreeSha))
+		}
+		return nil
+	}
 	recordedTree, err := q.EvidenceGetLatestRunTreeSHA(w.Context, runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		run, runErr := q.RunGetActiveParentForWave(w.Context, runID)
@@ -177,6 +194,19 @@ func (w Work) checkObservedEvidence(run int64, items []openspec.ScenarioEvidence
 		}
 		if !ok || item.Status != openspec.EvidencePassed {
 			return problem("Условия запуска не подтверждены зарегистрированным прогоном для этого коммита и дерева.")
+		}
+		if run > 0 {
+			holdA0, holdErr := q.RunGetHoldA0State(w.Context, dbgen.RunGetHoldA0StateParams{
+				ID:          run,
+				CommitTree:  item.TreeSHA,
+				EvidenceRef: "sha256:" + digest,
+			})
+			if holdErr != nil && !errors.Is(holdErr, pgx.ErrNoRows) {
+				return holdErr
+			}
+			if holdErr == nil && holdA0.HoldLastA0Invalidated && !holdA0.HasFreshEval {
+				return problem("Доказательства A0 инвалидированы после правки человека (human_direct / hold_release); повторите оценку для нового tree_sha.")
+			}
 		}
 	}
 	return nil

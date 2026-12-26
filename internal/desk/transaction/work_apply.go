@@ -65,6 +65,10 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 		return w.taintRun(c, out)
 	case "endorse_run":
 		return w.endorseRun(c, out)
+	case "hold_enter":
+		return w.holdEnter(c, out)
+	case "hold_release":
+		return w.holdRelease(c, out)
 	case "consult":
 		return w.consult(c, out)
 	case "handoff_offer":

@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/security"
 )
 
@@ -411,7 +416,7 @@ func (r *stubBindingRows) Next() bool {
 
 func (r *stubBindingRows) Scan(dest ...any) error {
 	row := r.rows[r.idx]
-	if len(dest) != 21 {
+	if len(dest) != 22 {
 		return fmt.Errorf("unexpected binding scan count %d", len(dest))
 	}
 	*(dest[0].(*int64)) = row.ID
@@ -434,6 +439,142 @@ func (r *stubBindingRows) Scan(dest ...any) error {
 	*(dest[17].(*string)) = row.Verdict
 	*(dest[18].(*string)) = row.PartState
 	*(dest[19].(*string)) = row.CriticalStatus
-	*(dest[20].(*json.RawMessage)) = row.AllowedPaths
+	*(dest[20].(*bool)) = row.HoldActive
+	*(dest[21].(*json.RawMessage)) = row.AllowedPaths
 	return nil
+}
+
+type captureEventPublisher struct{ events []deskkit.StreamEvent }
+
+func (p *captureEventPublisher) Publish(ev deskkit.StreamEvent) { p.events = append(p.events, ev) }
+
+func TestStructuralPolicyLeaseHoldAndSSEInvalidation(t *testing.T) {
+	now := time.Unix(1_766_500_000, 0).UTC()
+	secret := []byte("structural-runtime-secret")
+	cfg := HookLeaseConfig{Secret: secret, KeyID: "k1", Now: func() time.Time { return now }}
+	base := HookBindingItem{
+		RunID: 2169, TaskID: "task-1223", TaskKey: "VRN-1223", Part: "R1", Plan: 2,
+		Phase: "implement", Verdict: "approve", PartState: "missing", CriticalStatus: "approved",
+		AllowedPaths: []string{"internal/desk/runtime/hook.go", "internal/security/policy_lease.go"},
+	}
+
+	resp := HookBindingResponse{Rev: 100, Project: "demo", Binding: &base}
+	AttachPolicyLease(&resp, cfg)
+	if resp.PolicyLease == nil || resp.LeaseFingerprint == "" || resp.PolicyLease.LeaseFingerprint != resp.LeaseFingerprint {
+		t.Fatalf("expected structural lease_fingerprint on response and lease, got %+v", resp)
+	}
+	if resp.PolicyLease.CriticalStatus != "approved" || resp.PolicyLease.HoldActive {
+		t.Fatalf("unexpected lease fields: %+v", resp.PolicyLease)
+	}
+	if err := security.VerifyPolicyLease(*resp.PolicyLease, resp.PolicyLeaseSig, secret, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("VerifyPolicyLease valid: %v", err)
+	}
+
+	// Active hold flips fingerprint and is rejected fail-closed by VerifyPolicyLease.
+	heldItem := base
+	heldItem.HoldActive = true
+	heldResp := HookBindingResponse{Rev: 101, Project: "demo", Binding: &heldItem}
+	AttachPolicyLease(&heldResp, cfg)
+	if !heldResp.PolicyLease.HoldActive || heldResp.LeaseFingerprint == resp.LeaseFingerprint {
+		t.Fatalf("hold_active must flip lease_fingerprint: %+v", heldResp.PolicyLease)
+	}
+	if err := security.VerifyPolicyLease(*heldResp.PolicyLease, heldResp.PolicyLeaseSig, secret, now); !errors.Is(err, security.ErrPolicyLeaseHeld) {
+		t.Fatalf("held VerifyPolicyLease err=%v, want ErrPolicyLeaseHeld", err)
+	}
+
+	// Noise isolation & addressed SSE invalidation on structural transitions.
+	pub := &captureEventPublisher{}
+	inv := NewPolicyLeaseInvalidator(pub)
+	if changed, _ := inv.ObserveBinding(100, base); changed || len(pub.events) != 0 {
+		t.Fatalf("initial observation should not emit invalidation: changed=%v events=%+v", changed, pub.events)
+	}
+	if changed, _ := inv.ObserveBinding(150, base); changed || len(pub.events) != 0 {
+		t.Fatalf("unrelated rev bump must be noise-isolated: changed=%v events=%+v", changed, pub.events)
+	}
+
+	transitions := []struct {
+		name   string
+		mutate func(HookBindingItem) HookBindingItem
+		want   string
+	}{
+		{"hold_enter", func(b HookBindingItem) HookBindingItem { b.HoldActive = true; return b }, LeaseInvalidationReasonHoldActive},
+		{"hold_release", func(b HookBindingItem) HookBindingItem { b.HoldActive = false; return b }, LeaseInvalidationReasonHoldReleased},
+		{"critical_pending", func(b HookBindingItem) HookBindingItem { b.CriticalStatus = "pending"; return b }, LeaseInvalidationReasonCriticalStatus},
+		{"allowed_paths", func(b HookBindingItem) HookBindingItem { b.AllowedPaths = []string{"internal/security/policy_lease.go"}; return b }, LeaseInvalidationReasonAllowedPaths},
+		{"taint", func(b HookBindingItem) HookBindingItem { b.Tainted = true; return b }, LeaseInvalidationReasonTaintBlocked},
+	}
+	cur := base
+	for i, tr := range transitions {
+		cur = tr.mutate(cur)
+		changed, reason := inv.ObserveBinding(int64(200+i), cur)
+		if !changed || reason != tr.want {
+			t.Fatalf("%s: got (%v, %q), want (true, %q)", tr.name, changed, reason, tr.want)
+		}
+		ev := pub.events[len(pub.events)-1]
+		if ev.Kind != EventKindPolicyLeaseInvalidated || ev.Run != base.RunID || ev.Part != "R1" || ev.Task != "VRN-1223" || ev.Reason != tr.want || ev.LeaseFingerprint == "" || ev.Private {
+			t.Fatalf("%s: unexpected SSE event %+v", tr.name, ev)
+		}
+	}
+	if !inv.ObserveRunMissing(299, base.RunID) {
+		t.Fatal("expected run_inactive SSE invalidation when tracked run vanishes")
+	}
+	if last := pub.events[len(pub.events)-1]; last.Reason != LeaseInvalidationReasonRunInactive || last.Run != base.RunID {
+		t.Fatalf("unexpected run_inactive event: %+v", last)
+	}
+}
+
+func TestHookBindingAPIFingerprintHeaderAndNoiseIsolatedRenewal(t *testing.T) {
+	root := t.TempDir()
+	num := int32(1223)
+	now := time.Unix(1_766_500_000, 0).UTC()
+	db := &stubHookBindingDB{
+		rev: 100,
+		rows: []dbgen.HookListActiveBindingsRow{{
+			ID: 2169, TaskID: "task-1223", Number: &num, Part: "R1", PlanRev: 2,
+			Root: root, Branch: "feat/r1", BaseSha: "41349a4306382a9c4573bf69b7b85544022e5ed9",
+			Holder: "worker-r1", SessionMode: "standard", Verdict: "approve", PartState: "missing",
+			CriticalStatus: "approved", AllowedPaths: json.RawMessage(`["internal/hook/lease.go"]`),
+		}},
+	}
+	pub := &captureEventPublisher{}
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
+	RegisterHookAPI(api, dbgen.New(db), "demo", func() string { return root }, HookAPIOptions{
+		Lease:  HookLeaseConfig{Secret: []byte("api-lease-secret"), KeyID: "k1", Now: func() time.Time { return now }},
+		Events: pub,
+	})
+
+	call := func(q string) (*httptest.ResponseRecorder, HookBindingResponse) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/hook/binding"+q, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/hook/binding%s = %d: %s", q, rec.Code, rec.Body.String())
+		}
+		var out HookBindingResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return rec, out
+	}
+
+	rec1, out1 := call("?run=2169")
+	fp1 := rec1.Header().Get(HeaderPolicyLeaseFingerprint)
+	if fp1 == "" || fp1 != out1.LeaseFingerprint || out1.LeaseUnchanged {
+		t.Fatalf("first binding response unexpected: hdr=%q body=%+v", fp1, out1)
+	}
+
+	// Unrelated desk_meta.rev bump keeps fingerprint identical and marks LeaseUnchanged=true with 0 SSE noise.
+	db.rev = 142
+	rec2, out2 := call("?run=2169&lease_fingerprint=" + fp1)
+	if rec2.Header().Get(HeaderPolicyLeaseFingerprint) != fp1 || !out2.LeaseUnchanged || len(pub.events) != 0 {
+		t.Fatalf("noise-isolated renewal unexpected: hdr=%q unchanged=%v events=%+v", rec2.Header().Get(HeaderPolicyLeaseFingerprint), out2.LeaseUnchanged, pub.events)
+	}
+
+	// Structural change (critical_status -> pending) changes fingerprint, clears LeaseUnchanged, emits SSE invalidation.
+	db.rev = 143
+	db.rows[0].CriticalStatus = "pending"
+	rec3, out3 := call("?run=2169&lease_fingerprint=" + fp1)
+	if rec3.Header().Get(HeaderPolicyLeaseFingerprint) == fp1 || out3.LeaseUnchanged || len(pub.events) != 1 || pub.events[0].Reason != LeaseInvalidationReasonCriticalStatus {
+		t.Fatalf("structural change expected SSE invalidation: hdr=%q unchanged=%v events=%+v", rec3.Header().Get(HeaderPolicyLeaseFingerprint), out3.LeaseUnchanged, pub.events)
+	}
 }

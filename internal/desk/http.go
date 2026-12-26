@@ -195,6 +195,13 @@ func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
 		}
 	case "close_task":
 		tc.addRef(c.Task)
+	case "hold_enter", "hold_release":
+		tc.addRef(c.Task)
+		if len(tc.ids) == 0 && c.Run > 0 {
+			if row, err := tc.q.RunGetActiveParentForWave(ctx, c.Run); err == nil {
+				tc.add(row.TaskID)
+			}
+		}
 	case "decide":
 		for _, id := range a.transactions().ResolveBatchDecisionTaskIDs(ctx, c.Decisions) {
 			tc.add(id)
@@ -347,6 +354,7 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 	result.Rev = nextRev
 	kind := eventKindForAction(c.Action)
 	a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
+	publishHoldLeaseEvent(a, c, *result, nextRev)
 	if result.Delivery == "pending" {
 		result.Delivery = deliveryFor(a).PublishComment(ctx, result.Request)
 	}
@@ -358,6 +366,25 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 		defer cancel()
 		_ = a.mergeService().ObserveGit(obsCtx)
 	}
+}
+
+func publishHoldLeaseEvent(a *App, c Command, result transaction.Result, nextRev int64) {
+	if a == nil || result.Run <= 0 {
+		return
+	}
+	reason := ""
+	if c.Action == "hold_enter" {
+		reason = runtime.LeaseInvalidationReasonHoldActive
+	} else if c.Action == "hold_release" {
+		reason = runtime.LeaseInvalidationReasonHoldReleased
+	} else {
+		return
+	}
+	task := strings.TrimSpace(result.Task)
+	if upper := strings.ToUpper(strings.TrimSpace(c.Task)); planning.IsTask(upper) {
+		task = upper
+	}
+	runtime.PublishPolicyLeaseInvalidation(&a.stream, nextRev, task, result.Part, result.Run, result.LeaseFingerprint, reason)
 }
 
 func (a *App) Handler(host string) http.Handler {
