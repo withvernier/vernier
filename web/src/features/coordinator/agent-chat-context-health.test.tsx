@@ -8,7 +8,9 @@ import { getLocale, setLocale } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 import {
   AgentChatContextHealth,
+  AgentChatHeaderMeta,
   evaluateContextHealth,
+  SessionDetailsPopoverBody,
 } from "./agent-chat-context-health";
 import { AgentChatOverlayView } from "./agent-chat-overlay";
 import type { CoordinatorChiefStatusResponse, CoordinatorSessionView } from "./types";
@@ -145,10 +147,19 @@ describe("AgentChatContextHealth (Quiet Precision)", () => {
       document: dom.window.document,
       navigator: dom.window.navigator,
       HTMLElement: dom.window.HTMLElement,
+      HTMLButtonElement: dom.window.HTMLButtonElement,
+      SVGElement: dom.window.SVGElement,
       Node: dom.window.Node,
       Element: dom.window.Element,
       Event: dom.window.Event,
       MouseEvent: dom.window.MouseEvent,
+      FocusEvent: dom.window.FocusEvent,
+      KeyboardEvent: dom.window.KeyboardEvent,
+      DocumentFragment: dom.window.DocumentFragment,
+      getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+      requestAnimationFrame: (cb: FrameRequestCallback) =>
+        dom.window.setTimeout(() => cb(0), 0),
+      cancelAnimationFrame: (id: number) => dom.window.clearTimeout(id),
       MutationObserver: dom.window.MutationObserver,
       ResizeObserver: class {
         observe() {}
@@ -215,6 +226,139 @@ describe("AgentChatContextHealth (Quiet Precision)", () => {
         resetBtn?.click();
       });
       expect(resetReasons).toHaveLength(1);
+    } finally {
+      await React.act(async () => {
+        root.unmount();
+      });
+      dom.window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      restore();
+      dom.window.close();
+    }
+  });
+
+  it("keeps raw cli UUID and token counters out of the visible header row and exposes them in click popover", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const session = makeSession({
+      turn_count: 1,
+      tokens_in: 57900,
+      tokens_out: 6300,
+      cli_session_id: "5b63d3c2-4d71-9988-aabbccddeeff",
+    });
+
+    const staticHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <AgentChatOverlayView
+          chiefStatus={makeChiefStatus(session)}
+          sessions={[session]}
+          selectedSessionId={null}
+          onSelectSession={() => {}}
+          cards={[]}
+          chatEntries={[]}
+          runners={[]}
+          chiefProfile="claude"
+          onChangeChiefProfile={() => {}}
+          enabled
+          busyAction={null}
+          onWake={() => {}}
+          onResetSession={() => {}}
+          onDecideCard={() => {}}
+          onClose={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const visibleText = staticHtml.replace(/<[^>]+>/g, " ");
+    expect(staticHtml).toContain('data-agent-chat-session-trigger="true"');
+    expect(visibleText).toContain("Сессия активна");
+    expect(visibleText).not.toContain("cli:5b63d3c2");
+    expect(visibleText).not.toContain("57.9k↑/6.3k↓");
+
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:8791/",
+    });
+    const origScrollIntoView = dom.window.HTMLElement.prototype.scrollIntoView;
+    dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+    const restore = overrideGlobals({
+      IS_REACT_ACT_ENVIRONMENT: true,
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: dom.window.HTMLElement,
+      HTMLButtonElement: dom.window.HTMLButtonElement,
+      SVGElement: dom.window.SVGElement,
+      Node: dom.window.Node,
+      Element: dom.window.Element,
+      Event: dom.window.Event,
+      MouseEvent: dom.window.MouseEvent,
+      FocusEvent: dom.window.FocusEvent,
+      KeyboardEvent: dom.window.KeyboardEvent,
+      DocumentFragment: dom.window.DocumentFragment,
+      getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+      requestAnimationFrame: (cb: FrameRequestCallback) =>
+        dom.window.setTimeout(() => cb(0), 0),
+      cancelAnimationFrame: (id: number) => dom.window.clearTimeout(id),
+      MutationObserver: dom.window.MutationObserver,
+      ResizeObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+    const container = dom.window.document.getElementById("root") as HTMLDivElement;
+    const root = createRoot(container);
+    const resets: Array<string | undefined> = [];
+
+    try {
+      await React.act(async () => {
+        root.render(
+          <TooltipProvider>
+            <AgentChatHeaderMeta
+              session={session}
+              settings={{ max_turns_per_session: 20 }}
+              selectedSessionId={null}
+              isViewingHistory={false}
+              isRunning={false}
+              enabled
+              disabled={false}
+              onResetSession={() => {
+                resets.push("header-reset");
+              }}
+            />
+            <SessionDetailsPopoverBody
+              session={session}
+              statusText="Сессия активна"
+              turnsLabel="1/20"
+              healthLabel="Контекст в норме"
+              tokenPair="57.9k↑/6.3k↓"
+              isViewingHistory={false}
+              isRunning={false}
+              enabled
+              disabled={false}
+              onReset={() => {
+                resets.push("popover-reset");
+              }}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const trigger = container.querySelector<HTMLButtonElement>('[data-agent-chat-session-trigger="true"]');
+      expect(trigger).not.toBeNull();
+      expect(trigger?.getAttribute("title")).toContain("cli:5b63d3c2-4d71-9988-aabbccddeeff");
+
+      const popover = container.querySelector('[data-agent-chat-session-popover="true"]');
+      expect(popover).not.toBeNull();
+      expect(popover?.textContent).toContain("1/20");
+      expect(popover?.textContent).toContain("57.9k↑/6.3k↓");
+      expect(popover?.textContent).toContain("5b63d3c2-4d71-9988");
+
+      const resetBtn = container.querySelector<HTMLButtonElement>(
+        '[data-agent-chat-session-popover-reset="true"]',
+      );
+      expect(resetBtn).not.toBeNull();
+      await React.act(async () => {
+        resetBtn?.click();
+      });
+      expect(resets).toHaveLength(1);
     } finally {
       await React.act(async () => {
         root.unmount();

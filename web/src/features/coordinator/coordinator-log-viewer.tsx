@@ -38,12 +38,82 @@ export { parseStreamJsonLogEntry, type ReadableStreamLogEntry };
 export type LogViewMode = "readable" | "raw";
 
 const LOG_TONE_CLASS: Record<LogLineTone, string> = {
-  error: "text-danger-fg bg-danger-bg/30",
-  warn: "text-warning-fg bg-warning-bg/25",
+  error: "border-l-2 border-danger-fg/80 bg-danger-bg/30 text-danger-fg pl-2",
+  warn: "border-l-2 border-warning-fg/70 bg-warning-bg/25 text-warning-fg pl-2",
   info: "text-info-fg",
-  muted: "text-muted-foreground/75",
+  muted: "text-muted-foreground/80",
   default: "text-foreground-secondary",
 };
+
+type LogStepPhase = "read" | "edit" | "command" | "test" | "error" | "answer" | "result" | "thought" | "step";
+
+const READ_TOOL_RE =
+  /\b(read_file|view_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir|search_web|read|grep|glob|ls|cat|find)\b/i;
+const EDIT_TOOL_RE =
+  /\b(edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|notebook_edit|edit|write|patch)\b/i;
+const CMD_TOOL_RE =
+  /\b(run_command|command_execution|bash|shell|exec|terminal)\b/i;
+const TEST_CMD_RE =
+  /\b(bun\s+test|go\s+test|pytest|vitest|jest|cargo\s+test|npm\s+test|pnpm\s+test|typecheck)\b/i;
+const TELEMETRY_PART_RE =
+  /^(готово|выполняется|завершено|exit=\d+|\d+(?:\.\d+)?с|\d+↑\/\d+↓|ходов:\s*\d+|мысль\s+\d+)$/i;
+
+const PHASE_BADGE_CLASS: Record<LogStepPhase, string> = {
+  read: "border-border bg-surface-subtle/90 text-foreground-secondary",
+  edit: "border-warning-border/80 bg-warning-bg/35 text-warning-fg",
+  command: "border-info-border/80 bg-info-bg/30 text-info-fg",
+  test: "border-info-border/85 bg-info-bg/40 text-info-fg",
+  error: "border-danger-border bg-danger-bg text-danger-fg",
+  answer: "border-border bg-surface text-foreground",
+  result: "border-success-border/80 bg-success-bg/30 text-success-fg",
+  thought: "border-border-subtle bg-surface-subtle/50 text-muted-foreground",
+  step: "border-border-subtle bg-surface-subtle/75 text-foreground-secondary",
+};
+
+function classifyLogStepPhase(entry: ReadableStreamLogEntry): {
+  phase: LogStepPhase;
+  label: string;
+} {
+  const rawBadge = (entry.badge || "").trim();
+  const badgeLower = rawBadge.toLowerCase();
+  const summary = entry.summary || "";
+  const detail = entry.detail || "";
+
+  if (entry.tone === "error" || badgeLower === "ошибка") {
+    return { phase: "error", label: rawBadge || "Ошибка" };
+  }
+  if (badgeLower === "файл" || EDIT_TOOL_RE.test(summary)) {
+    return { phase: "edit", label: "Правка" };
+  }
+  if (badgeLower === "команда" || CMD_TOOL_RE.test(summary)) {
+    const isTest = TEST_CMD_RE.test(`${summary} ${detail}`);
+    return { phase: isTest ? "test" : "command", label: isTest ? "Тест" : "Команда" };
+  }
+  if (READ_TOOL_RE.test(summary)) {
+    return { phase: "read", label: "Чтение" };
+  }
+  if (badgeLower === "итог") {
+    return { phase: "result", label: "Итог" };
+  }
+  if (badgeLower === "ответ") {
+    return { phase: "answer", label: "Ответ" };
+  }
+  if (badgeLower === "мысль" || badgeLower === "старт" || badgeLower === "результат") {
+    return { phase: "thought", label: rawBadge };
+  }
+  return { phase: "step", label: rawBadge || "Шаг" };
+}
+
+function splitReadableDetail(detail?: string): { args: string[]; meta: string[] } {
+  if (!detail) return { args: [], meta: [] };
+  const args: string[] = [];
+  const meta: string[] = [];
+  for (const part of detail.split(" · ").map((s) => s.trim()).filter(Boolean)) {
+    if (TELEMETRY_PART_RE.test(part)) meta.push(part);
+    else args.push(part);
+  }
+  return { args, meta };
+}
 
 export interface CoordinatorLogViewerProps {
   dispatch: Dispatch | null;
@@ -201,6 +271,86 @@ function LogViewerToolbar(props: {
   );
 }
 
+function LogLineRow({
+  line,
+  viewMode,
+}: {
+  line: ParsedLogLine;
+  viewMode: LogViewMode;
+}) {
+  const readable = viewMode === "readable" ? parseStreamJsonLogEntry(line.text) : null;
+  const tone = readable ? readable.tone : line.tone;
+  const stepMeta = readable ? classifyLogStepPhase(readable) : null;
+  const splitDetail = readable ? splitReadableDetail(readable.detail) : null;
+
+  return (
+    <div
+      data-log-tone={tone}
+      data-log-stream-json={readable ? "true" : undefined}
+      data-log-phase={stepMeta?.phase}
+      className={cn(
+        "flex items-start gap-2.5 rounded px-1.5 py-1 whitespace-pre-wrap [overflow-wrap:anywhere]",
+        readable
+          ? tone === "error"
+            ? "border-l-2 border-danger-fg/80 bg-danger-bg/30 pl-2"
+            : tone === "warn"
+              ? "border-l-2 border-warning-fg/70 bg-warning-bg/25 pl-2"
+              : "hover:bg-surface-subtle/40"
+          : LOG_TONE_CLASS[tone],
+      )}
+    >
+      <span className="w-7 shrink-0 select-none pt-0.5 text-right font-mono text-[10px] tabular-nums text-muted-foreground/55">
+        {line.index}
+      </span>
+      {readable && stepMeta ? (
+        <div className="flex min-w-0 flex-1 items-start gap-2 font-sans">
+          <Badge
+            variant={tone === "error" ? "danger" : "neutral"}
+            mono
+            className={cn(
+              "mt-0.5 h-4.5 min-w-[66px] shrink-0 justify-center px-1.5 py-0 text-[9.5px] font-medium",
+              PHASE_BADGE_CLASS[stepMeta.phase],
+            )}
+          >
+            {stepMeta.label}
+          </Badge>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+              <span
+                className={cn(
+                  "min-w-0 text-[12px] leading-[1.45] [overflow-wrap:anywhere]",
+                  tone === "error"
+                    ? "font-semibold text-danger-fg"
+                    : stepMeta.phase === "thought"
+                      ? "text-muted-foreground"
+                      : "font-medium text-foreground",
+                )}
+              >
+                {readable.summary}
+              </span>
+              {splitDetail && splitDetail.meta.length > 0 && (
+                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground/80">
+                  {splitDetail.meta.join(" · ")}
+                </span>
+              )}
+            </div>
+            {splitDetail && splitDetail.args.length > 0 && (
+              <div
+                data-log-step-args="true"
+                className="rounded bg-surface-subtle/60 px-2 py-0.5 font-mono text-[11px] leading-[1.45] text-foreground-secondary [overflow-wrap:anywhere]"
+              >
+                {splitDetail.args.join(" · ")}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <span className="min-w-0 flex-1">{line.text}</span>
+      )}
+    </div>
+  );
+}
+
 function LogLinesViewport({
   scrollRef,
   parsedLines,
@@ -218,7 +368,7 @@ function LogLinesViewport({
       ref={scrollFadeRef}
       data-coordinator-log-lines="true"
       data-log-active-mode={viewMode}
-      className="min-h-[260px] flex-1 overflow-auto bg-canvas/70 px-3 py-2.5 font-mono text-[11.5px] leading-[1.6]"
+      className="min-h-[260px] flex-1 overflow-auto bg-canvas/70 px-3 py-2.5 font-mono text-[11.5px] leading-[1.6] space-y-0.5"
     >
       {parsedLines.length === 0 ? (
         <div className="flex h-full min-h-[200px] items-center justify-center text-center text-[12px] text-muted-foreground">
@@ -227,48 +377,9 @@ function LogLinesViewport({
             : "Логи пока пусты — новые строки появятся автоматически по SSE."}
         </div>
       ) : (
-        parsedLines.map((line) => {
-          const readable = viewMode === "readable" ? parseStreamJsonLogEntry(line.text) : null;
-          const tone = readable ? readable.tone : line.tone;
-          return (
-            <div
-              key={line.index}
-              data-log-tone={tone}
-              data-log-stream-json={readable ? "true" : undefined}
-              className={cn(
-                "flex items-start gap-3 rounded px-1.5 py-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]",
-                LOG_TONE_CLASS[tone],
-              )}
-            >
-              <span className="w-8 shrink-0 select-none text-right text-[10px] text-muted-foreground/60">
-                {line.index}
-              </span>
-              {readable ? (
-                <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-1.5 font-sans text-[12px]">
-                  {readable.badge && (
-                    <Badge
-                      variant={tone === "error" ? "danger" : tone === "info" ? "info" : "neutral"}
-                      mono
-                      className="h-4 px-1 py-0 text-[9.5px]"
-                    >
-                      {readable.badge}
-                    </Badge>
-                  )}
-                  <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
-                    {readable.summary}
-                  </span>
-                  {readable.detail && (
-                    <span className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-                      {readable.detail}
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="min-w-0 flex-1">{line.text}</span>
-              )}
-            </div>
-          );
-        })
+        parsedLines.map((line) => (
+          <LogLineRow key={line.index} line={line} viewMode={viewMode} />
+        ))
       )}
     </div>
   );
