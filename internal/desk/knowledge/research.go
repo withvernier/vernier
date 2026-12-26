@@ -18,50 +18,78 @@ const (
 	researchQueryCacheTTL = 24 * time.Hour
 )
 
-// ResearchService executes research requests with an injected client and cache.
+// ResearchService executes research requests with an injected provider and cache.
 type ResearchService struct {
 	Queries       *dbgen.Queries
-	Client        func() (*research.Client, error)
+	Provider      func() (research.Provider, error)
 	InternalError string
+}
+
+func (s ResearchService) resolveProvider() (research.Provider, error) {
+	if s.Provider == nil {
+		return nil, errors.New("research provider is not configured")
+	}
+	p, err := s.Provider()
+	if err != nil {
+		return nil, err
+	}
+	p = research.NormalizeProvider(p)
+	if p == nil {
+		return nil, errors.New("research provider is nil")
+	}
+	return p, nil
 }
 
 func (s ResearchService) Search(ctx context.Context, req research.SearchRequest, qHash string) (research.SearchResult, int, string) {
 	q := s.Queries
-	if !req.Refresh {
+	if !req.Refresh && q != nil {
 		if cached, ok := loadCachedResearchQuery(ctx, q, qHash); ok {
 			return cached, http.StatusOK, ""
 		}
 	}
 	if req.Offline {
+		if q == nil {
+			return research.SearchResult{}, http.StatusInternalServerError, s.InternalError
+		}
 		res, err := searchResearchOfflineFTS(ctx, q, req, qHash, false, "")
 		if err != nil {
 			return research.SearchResult{}, http.StatusInternalServerError, s.InternalError
 		}
 		return res, http.StatusOK, ""
 	}
-	cli, err := s.Client()
+	provider, err := s.resolveProvider()
 	if err != nil {
 		return research.SearchResult{}, http.StatusInternalServerError, s.InternalError
 	}
-	res, searchErr := cli.Search(ctx, req)
+	res, searchErr := provider.Search(ctx, req)
 	if searchErr != nil {
-		fallback, fErr := searchResearchOfflineFTS(ctx, q, req, qHash, true, fmt.Sprintf("upstream unavailable (%v); served from offline PG17 FTS cache", searchErr))
-		if fErr == nil && len(fallback.Papers) > 0 {
-			return fallback, http.StatusOK, ""
+		if q != nil {
+			fallback, fErr := searchResearchOfflineFTS(ctx, q, req, qHash, true, fmt.Sprintf("upstream unavailable (%v); served from offline PG17 FTS cache", searchErr))
+			if fErr == nil && len(fallback.Papers) > 0 {
+				return fallback, http.StatusOK, ""
+			}
 		}
 		return research.SearchResult{}, http.StatusBadGateway, fmt.Sprintf("Внешние научные источники недоступны: %v", searchErr)
 	}
-	s.persistResearchSearch(ctx, q, res)
+	res = normalizeProviderSearchResult(res, req, qHash)
+	if q != nil {
+		s.persistResearchSearch(ctx, q, res)
+	}
 	return res, http.StatusOK, ""
 }
 
 func (s ResearchService) Fetch(ctx context.Context, rawID, canonicalID, doiLookup string, offline, refresh bool) (research.FetchResult, int, string) {
 	q := s.Queries
-	cachedRow, cacheErr := q.ResearchGetPaperByIDOrDOI(ctx, dbgen.ResearchGetPaperByIDOrDOIParams{
-		PaperID: canonicalID,
-		Doi:     doiLookup,
-	})
-	hasCached := cacheErr == nil
+	var cachedRow dbgen.ResearchGetPaperByIDOrDOIRow
+	hasCached := false
+	if q != nil {
+		var cacheErr error
+		cachedRow, cacheErr = q.ResearchGetPaperByIDOrDOI(ctx, dbgen.ResearchGetPaperByIDOrDOIParams{
+			PaperID: canonicalID,
+			Doi:     doiLookup,
+		})
+		hasCached = cacheErr == nil
+	}
 	if hasCached && ((cachedRow.IsFresh && !refresh) || offline) {
 		paper := mapCachedPaperRow(cachedRow.PaperID, cachedRow.Source, cachedRow.Doi, cachedRow.Title, cachedRow.Authors, cachedRow.PublishedYear, cachedRow.Venue, cachedRow.Citations, cachedRow.Url, cachedRow.Abstract, cachedRow.Payload, cachedRow.Tainted)
 		return research.FetchResult{
@@ -74,11 +102,11 @@ func (s ResearchService) Fetch(ctx context.Context, rawID, canonicalID, doiLooku
 	if offline {
 		return research.FetchResult{}, http.StatusNotFound, "Статья не найдена в офлайн-кэше PG17."
 	}
-	cli, err := s.Client()
+	provider, err := s.resolveProvider()
 	if err != nil {
 		return research.FetchResult{}, http.StatusInternalServerError, s.InternalError
 	}
-	res, fetchErr := cli.Fetch(ctx, rawID)
+	res, fetchErr := provider.Fetch(ctx, rawID)
 	if fetchErr != nil {
 		if hasCached {
 			paper := mapCachedPaperRow(cachedRow.PaperID, cachedRow.Source, cachedRow.Doi, cachedRow.Title, cachedRow.Authors, cachedRow.PublishedYear, cachedRow.Venue, cachedRow.Citations, cachedRow.Url, cachedRow.Abstract, cachedRow.Payload, cachedRow.Tainted)
@@ -95,8 +123,65 @@ func (s ResearchService) Fetch(ctx context.Context, rawID, canonicalID, doiLooku
 		}
 		return research.FetchResult{}, http.StatusBadGateway, fmt.Sprintf("Ошибка запроса к научным источникам: %v", fetchErr)
 	}
-	s.persistResearchPaper(ctx, q, res.Paper)
+	res = normalizeProviderFetchResult(res)
+	if q != nil {
+		s.persistResearchPaper(ctx, q, res.Paper)
+	}
 	return res, http.StatusOK, ""
+}
+
+func normalizeProviderSearchResult(res research.SearchResult, req research.SearchRequest, qHash string) research.SearchResult {
+	if res.Query == "" {
+		res.Query = req.Query
+	}
+	if res.QueryHash == "" {
+		res.QueryHash = qHash
+	}
+	if len(res.Sources) == 0 && len(req.Sources) > 0 {
+		res.Sources = append([]string(nil), req.Sources...)
+	}
+	if res.Papers == nil {
+		res.Papers = []research.Paper{}
+	}
+	res.IFC.Integrity = research.IFCIntegrityUntrusted
+	res.IFC.Confidentiality = research.IFCConfidentialityPublic
+	res.IFC.TrustLevel = research.TrustLevelUntrustedExternal
+	res.IFC.Sanitized = true
+	for i := range res.Papers {
+		enforceUntrustedPaperIFC(&res.Papers[i])
+		if res.Papers[i].IFC.Tainted {
+			res.IFC.Tainted = true
+		}
+		if res.Papers[i].IFC.AuditBlocked {
+			res.IFC.AuditBlocked = true
+		}
+	}
+	return res
+}
+
+func normalizeProviderFetchResult(res research.FetchResult) research.FetchResult {
+	enforceUntrustedPaperIFC(&res.Paper)
+	res.IFC.Integrity = research.IFCIntegrityUntrusted
+	res.IFC.Confidentiality = research.IFCConfidentialityPublic
+	res.IFC.TrustLevel = research.TrustLevelUntrustedExternal
+	res.IFC.Sanitized = true
+	if res.Paper.IFC.Tainted {
+		res.IFC.Tainted = true
+	}
+	if res.Paper.IFC.AuditBlocked {
+		res.IFC.AuditBlocked = true
+	}
+	return res
+}
+
+func enforceUntrustedPaperIFC(p *research.Paper) {
+	p.IFC.Integrity = research.IFCIntegrityUntrusted
+	p.IFC.Confidentiality = research.IFCConfidentialityPublic
+	p.IFC.TrustLevel = research.TrustLevelUntrustedExternal
+	p.IFC.Sanitized = true
+	if p.Authors == nil {
+		p.Authors = []string{}
+	}
 }
 
 func loadCachedResearchQuery(ctx context.Context, q *dbgen.Queries, qHash string) (research.SearchResult, bool) {

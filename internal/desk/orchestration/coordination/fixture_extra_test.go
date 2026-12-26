@@ -66,11 +66,11 @@ func (a *App) ResolvePrincipal(r *http.Request, host string) Principal {
 
 func (a *App) SetResearchClient(c *research.Client) { a.researchOverride.Store(c) }
 
-func researchClient(a *App) (*research.Client, error) {
+func researchProvider(a *App) (research.Provider, error) {
 	if cli := a.researchOverride.Load(); cli != nil {
 		return cli, nil
 	}
-	return research.NewClient(research.Config{})
+	return research.NewDefaultProvider()
 }
 
 func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {

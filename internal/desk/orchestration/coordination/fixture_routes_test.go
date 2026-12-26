@@ -183,7 +183,7 @@ func registerTestFrictionAPI(a *App, r chi.Router) {
 func registerTestResearchAPI(a *App, r chi.Router) {
 	mux := http.NewServeMux()
 	svc := knowledge.ResearchService{
-		Client:        func() (*research.Client, error) { return researchClient(a) },
+		Provider:      func() (research.Provider, error) { return researchProvider(a) },
 		InternalError: "Внутренняя ошибка сервера.",
 	}
 	if a.db != nil {
