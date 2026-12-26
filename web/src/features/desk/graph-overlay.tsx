@@ -1,5 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
+import { Waves } from "lucide-react";
 import * as React from "react";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { CausalWavesGraph } from "@/features/desk/causal-waves-graph";
 import {
@@ -80,6 +82,7 @@ function useGraphZoom(
 function useGraphOverlayShortcuts(
   open: boolean,
   embedded: boolean,
+  disableViewShortcut: boolean,
   hasWavesData: boolean,
   viewMode: GraphViewMode,
   searchInputRef: React.RefObject<HTMLInputElement | null>,
@@ -97,7 +100,7 @@ function useGraphOverlayShortcuts(
             : m === "layers" ? "http" : "horizon",
       );
     },
-    { enabled: open },
+    { enabled: open && !disableViewShortcut },
   );
 
   useDeskHotkeys(
@@ -133,6 +136,12 @@ function useGraphOverlayShortcuts(
   }, [open, viewMode, searchInputRef, onDismissInternal, onClose]);
 }
 
+export interface GraphOverlayMetrics {
+  nodeCount: number;
+  edgeCount: number;
+  hiddenArchiveCount: number;
+}
+
 export interface GraphOverlayProps {
   open: boolean;
   graph: RealityGraph;
@@ -145,10 +154,16 @@ export interface GraphOverlayProps {
   onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
   onOpenEntity?: (code: string) => void;
   embedded?: boolean;
+  hideHeader?: boolean;
+  viewMode?: GraphViewMode;
+  onViewModeChange?: (next: GraphViewMode) => void;
+  disableViewShortcut?: boolean;
+  onSceneMetricsChange?: (metrics: GraphOverlayMetrics) => void;
 }
 
 interface GraphOverlayPanelProps {
   embedded: boolean;
+  hideHeader: boolean;
   hasWavesData: boolean;
   hasSourceNodes: boolean;
   graph: RealityGraph;
@@ -181,6 +196,7 @@ interface GraphOverlayPanelProps {
 }
 
 function GraphOverlayBody(props: GraphOverlayPanelProps) {
+  const t = useT();
   const { embedded, hasWavesData, hasSourceNodes, viewMode, sceneState, archify, selectedNode, onClose } = props;
   if (viewMode === "http") {
     return (
@@ -192,10 +208,20 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
       </div>
     );
   }
-  if (viewMode === "waves" && hasWavesData) {
+  if (viewMode === "waves") {
     return (
-      <div onClick={(e) => e.stopPropagation()} className="relative min-h-0 flex-1 overflow-hidden bg-canvas/30 p-3 sm:p-4">
-        <CausalWavesGraph entities={props.entities ?? []} docs={props.docs ?? []} onOpenEntity={props.onOpenWaveEntity} />
+      <div onClick={(e) => e.stopPropagation()} className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas/30 p-3 sm:p-4">
+        {hasWavesData ? (
+          <CausalWavesGraph entities={props.entities ?? []} docs={props.docs ?? []} onOpenEntity={props.onOpenWaveEntity} />
+        ) : (
+          <div data-graph-waves-empty="true" className="flex flex-1 items-center justify-center">
+            <EmptyState
+              icon={<Waves className="size-5 opacity-60" />}
+              title={t("graph.modeWaves")}
+              description={t("graph.footerWaves")}
+            />
+          </div>
+        )}
       </div>
     );
   }
@@ -244,17 +270,19 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
 }
 
 function GraphOverlayPanel(props: GraphOverlayPanelProps) {
-  const { embedded, hasWavesData, viewMode, sceneState, adrSpotlight, archify, onClose } = props;
+  const { embedded, hideHeader, hasWavesData, viewMode, sceneState, adrSpotlight, archify, onClose } = props;
   const { scene } = sceneState;
   const t = useT();
   const activeGraph = archify.filteredGraph;
   const content = (
     <>
-      <GraphOverlayHeader
-        embedded={embedded} nodeCount={scene.nodes.length} edgeCount={scene.edges.length}
-        hiddenArchiveCount={scene.hiddenArchiveCount} viewMode={viewMode} hasWavesData={hasWavesData}
-        onViewModeChange={props.onViewModeChange} onClose={onClose}
-      />
+      {!hideHeader && (
+        <GraphOverlayHeader
+          embedded={embedded} nodeCount={scene.nodes.length} edgeCount={scene.edges.length}
+          hiddenArchiveCount={scene.hiddenArchiveCount} viewMode={viewMode} hasWavesData={hasWavesData}
+          onViewModeChange={props.onViewModeChange} onClose={onClose}
+        />
+      )}
       {viewMode !== "http" && viewMode !== "waves" && (
         <GraphArchifyToolbar
           embedded={embedded} availableKinds={archify.availableKinds} kindPreset={archify.kindPreset}
@@ -293,9 +321,11 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
   if (embedded) {
     return (
       <div
-        role="dialog" aria-modal="true" aria-label={t("graph.title")}
+        role={hideHeader ? undefined : "dialog"}
+        aria-modal={hideHeader ? undefined : "true"}
+        aria-label={t("graph.title")}
         data-graph-overlay-panel="true" onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full flex-col overflow-hidden"
+        className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
       >
         {content}
       </div>
@@ -313,12 +343,31 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
   );
 }
 
+function useControlledViewMode(
+  controlled: GraphViewMode | undefined,
+  onChange: ((next: GraphViewMode) => void) | undefined,
+): [GraphViewMode, React.Dispatch<React.SetStateAction<GraphViewMode>>] {
+  const [local, setLocal] = React.useState<GraphViewMode>(controlled ?? "horizon");
+  const current = controlled ?? local;
+  const setViewMode = React.useCallback<React.Dispatch<React.SetStateAction<GraphViewMode>>>(
+    (action) => {
+      const next = typeof action === "function" ? action(current) : action;
+      if (controlled === undefined) setLocal(next);
+      onChange?.(next);
+    },
+    [controlled, current, onChange],
+  );
+  return [current, setViewMode];
+}
+
 export function GraphOverlay({
   open, graph, sheets, focusedSheetId, entities, docs, lens,
   onClose, onSelectNode, onOpenEntity, embedded = false,
+  hideHeader = false, viewMode: controlledViewMode, onViewModeChange,
+  disableViewShortcut = false, onSceneMetricsChange,
 }: GraphOverlayProps) {
   const hasWavesData = Boolean(entities && entities.length > 0);
-  const [viewMode, setViewMode] = React.useState<GraphViewMode>("horizon");
+  const [viewMode, setViewMode] = useControlledViewMode(controlledViewMode, onViewModeChange);
   const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = React.useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
@@ -338,6 +387,14 @@ export function GraphOverlay({
     canvasScrollRef, viewMode, sceneState.scene.width, sceneState.scene.height,
   );
 
+  React.useEffect(() => {
+    onSceneMetricsChange?.({
+      nodeCount: sceneState.scene.nodes.length,
+      edgeCount: sceneState.scene.edges.length,
+      hiddenArchiveCount: sceneState.scene.hiddenArchiveCount,
+    });
+  }, [onSceneMetricsChange, sceneState.scene.nodes.length, sceneState.scene.edges.length, sceneState.scene.hiddenArchiveCount]);
+
   const dismissInternalMode = React.useCallback((): boolean => {
     if (kindLensOpen) { setKindLensOpen(false); return true; }
     if (searchQuery.trim().length > 0) { setSearchQuery(""); searchInputRef.current?.blur(); return true; }
@@ -349,7 +406,7 @@ export function GraphOverlay({
   }, [kindLensOpen, searchQuery, archify, adrSpotlight, selectedNodeId]);
 
   useGraphOverlayShortcuts(
-    open, embedded, hasWavesData, viewMode, searchInputRef, dismissInternalMode, onClose, setViewMode,
+    open, embedded, disableViewShortcut, hasWavesData, viewMode, searchInputRef, dismissInternalMode, onClose, setViewMode,
   );
 
   const handleInspectNode = React.useCallback((node: GraphNode, opts: { shiftKey: boolean }) => {
@@ -380,7 +437,7 @@ export function GraphOverlay({
 
   const panelContent = (
     <GraphOverlayPanel
-      embedded={embedded} hasWavesData={hasWavesData} hasSourceNodes={graph.nodesById.size > 0}
+      embedded={embedded} hideHeader={hideHeader} hasWavesData={hasWavesData} hasSourceNodes={graph.nodesById.size > 0}
       graph={graph} viewMode={viewMode} zoom={zoom} selectedNode={selectedNode}
       searchQuery={searchQuery} kindLensOpen={kindLensOpen} sceneState={sceneState}
       adrSpotlight={adrSpotlight} archify={archify} entities={entities} docs={docs}

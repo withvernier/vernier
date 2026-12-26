@@ -39,11 +39,10 @@ const LazyExposeOverlay = lazyOverlay(
   "ExposeOverlay",
   "./expose-overlay",
 );
-const LazyGraphOverlay = React.lazy(() =>
-  import("@/features/desk/graph-overlay").then((m) => ({ default: m.GraphOverlay })),
-);
-const LazyKnowledgeNavigatorSheet = React.lazy(() =>
-  import("@/features/desk/knowledge-sheet").then((m) => ({ default: m.KnowledgeNavigatorSheet })),
+const LazyTerritoryOverlay = lazyOverlay(
+  () => import("@/features/desk/territory-overlay"),
+  "TerritoryOverlay",
+  "./territory-overlay",
 );
 const LazyAgentChatOverlay = lazyOverlay(
   () => import("@/features/coordinator/agent-chat-overlay"),
@@ -186,7 +185,7 @@ export interface DeskOverlayStageProps {
 
 const OVERLAY_WIDTH_BY_KIND: Record<Exclude<DeskOverlayMode, null>["kind"], string> = {
   expose: "max-w-[1080px]",
-  knowledge: "max-w-[1080px]",
+  knowledge: "max-w-[1440px]",
   chat: "max-w-[1220px]",
   coordinator: "max-w-[1220px]",
   today: "max-w-[1360px]",
@@ -256,35 +255,44 @@ function renderOverlayContent(
       </React.Suspense>
     );
   }
-  if (mode.kind === "knowledge") {
+  if (mode.kind === "knowledge" || mode.kind === "graph") {
+    const loadingLabel =
+      mode.kind === "knowledge" ? tr("overlay.loadingKnowledge") : tr("overlay.loadingGraph");
     return (
-      <div role="dialog" aria-modal="true" aria-label={tr("nav.knowledge")} className="flex h-full w-full flex-col overflow-hidden">
-        <React.Suspense fallback={<OverlayLoadingFallback label={tr("overlay.loadingKnowledge")} />}>
-          <LazyKnowledgeNavigatorSheet
-            layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
-            onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
-          />
-        </React.Suspense>
-      </div>
+      <React.Suspense fallback={<OverlayLoadingFallback label={loadingLabel} />}>
+        <LazyTerritoryOverlay
+          embedded
+          open
+          mode={mode}
+          graph={realityGraph}
+          sheets={sheets}
+          focusedSheetId={focusedSheetId}
+          entities={entities}
+          docs={docs}
+          isLive={isLive}
+          openDocIds={openDocIds}
+          onClose={onClose}
+          onSwitchMode={props.onSwitchMode}
+          onSelectNode={onSelectGraphNode}
+          onOpenEntity={onOpenEntityFromOverlay}
+          onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }}
+        />
+      </React.Suspense>
     );
   }
-  return (
-    <React.Suspense fallback={<OverlayLoadingFallback label={tr("overlay.loadingGraph")} />}>
-      <LazyGraphOverlay
-        embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
-        entities={entities} docs={docs}
-        onClose={onClose} onSelectNode={onSelectGraphNode}
-        onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
-      />
-    </React.Suspense>
-  );
+  return null;
 }
 
 function DeskOverlayPanel(
   props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] },
 ) {
   const tr = useT();
-  const panelKey = props.mode.kind === "coordinator" ? "chat" : props.mode.kind;
+  const panelKey =
+    props.mode.kind === "coordinator"
+      ? "chat"
+      : props.mode.kind === "knowledge" || props.mode.kind === "graph"
+        ? "territory"
+        : props.mode.kind;
   return (
     <motion.div
       key={`overlay-${panelKey}`}
