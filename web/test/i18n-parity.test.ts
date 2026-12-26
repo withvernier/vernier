@@ -240,6 +240,48 @@ describe("CI i18n parity gate across all 9 locales", () => {
       }
     }
   });
+
+  it("forbids internal plumbing jargon across all 9 locales and A3/A4 codes in primary labels", () => {
+    const forbiddenJargon =
+      /\bMWIS\b|\bBLRD\b|\bCP[12]\b|\bbreaker\b|\bstalled\b|\bwaivers?\b|operator_note|Quarantined Intake|IntakeBrief|\bIFC\b|\bBFS\b|r\{rev\}/i;
+    const primaryNoGateCodeKeys: readonly MessageKey[] = [
+      "state.criticalL3",
+      "state.criticalRenew",
+      "state.criticalUnauthorized",
+      "state.criticalReturned",
+      "footer.criticalDecisionAbove",
+      "footer.jumpToL3",
+      "sheet.criticalL3Title",
+      "sheet.criticalL3PartTitle",
+      "sheet.planMergeWarningsTitle",
+      "sheet.caliperReturnMergeErrorPayload",
+      "sheet.resultA4CheckFailed",
+      "sheet.resultA4PreMergeTitle",
+      "sheet.resultA4RowTitle",
+      "diff.commentReturnA3",
+      "coordinator.vetoSuccess",
+      "coordinator.undoSuccess",
+      "coordinator.undoError",
+      "coordinator.cardKind.escalation_l3",
+      "coordinator.cardKind.escalation_a3",
+      "coordinator.journalFactRollbacks",
+      "coordinator.gateUndoBtn",
+      "coordinator.vetoWindowA4Label",
+    ];
+
+    for (const locale of ALL_LOCALES) {
+      const catalog = DIRECT_CATALOGS[locale];
+      const jargonHits = Object.entries(catalog)
+        .filter(([, value]) => forbiddenJargon.test(value))
+        .map(([key, value]) => `${key}=${value}`);
+      expect({ locale, jargonHits }).toEqual({ locale, jargonHits: [] });
+
+      const gateCodeHits = primaryNoGateCodeKeys
+        .filter((key) => /\bA[34]\b/.test(catalog[key] ?? ""))
+        .map((key) => `${key}=${catalog[key]}`);
+      expect({ locale, gateCodeHits }).toEqual({ locale, gateCodeHits: [] });
+    }
+  });
 });
 
 describe("Tier-2 locale detection, switching, formatting, and LocaleMenu", () => {

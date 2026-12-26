@@ -209,7 +209,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       level: "L3", liveRef: { taskId: "task-545", critical: { part: "R1", before: "", change: "—", verdict: null } },
     });
     expect(disabledApproveTitle(criticalEntity)).toBe(
-      "Критичное отклонение A3: примите решение в карточке выше",
+      "Критичное отклонение: примите решение в карточке выше",
     );
 
     const verdicts: string[] = [];
@@ -243,7 +243,8 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
     const jumpHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(criticalEntity)));
     expect(jumpHtml).toContain('data-critical-gate-jump="true"');
-    expect(jumpHtml).toContain("К решению A3");
+    expect(jumpHtml).toContain("К решению");
+    expect(jumpHtml).not.toContain("К решению A3");
     expect(jumpHtml).not.toContain('disabled=""');
 
     let scrolled = false;

@@ -108,7 +108,7 @@ describe("Coordinator Journal helpers and panel UI", () => {
     expect(extractJournalRefs(entries[1].refs_json)).toEqual(["VRN-398", "#14"]);
     expect(extractJournalFactChips(entries[0].facts_json)).toEqual([
       { label: "Влито", value: "2" },
-      { label: "Откаты A4", value: "0" },
+      { label: "Откаты слияния", value: "0" },
       { label: "Токены", value: "12400" },
     ]);
   });
@@ -155,7 +155,8 @@ describe("Coordinator Journal helpers and panel UI", () => {
     expect(html).toContain("Закреплённые уроки");
     expect(html).toContain('data-journal-note-form="true"');
     expect(html).toContain('data-journal-note-submit="true"');
-    expect(html).toContain("Заметка оператора (operator_note)");
+    expect(html).toContain("Заметка оператора");
+    expect(html).not.toContain("(operator_note)");
     expect(html).toContain('data-journal-digest-btn="true"');
     expect(html).toContain("Подвести итог дня");
     expect(html).toContain('data-journal-ref="VRN-398"');

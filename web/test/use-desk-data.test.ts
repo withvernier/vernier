@@ -350,7 +350,8 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     // 6. Canonical ADR-0002 level labels & tooltips
     expect(LEVEL_COLOR.L2.label).toContain("План");
     expect(LEVEL_COLOR.L3.label).toContain("Критический");
-    expect(LEVEL_TOOLTIP.L2).toContain("CP1/CP2");
+    expect(LEVEL_TOOLTIP.L2).toContain("План и приёмка части");
+    expect(LEVEL_TOOLTIP.L2).not.toContain("CP1/CP2");
     expect(LEVEL_TOOLTIP.L3).toContain("Критический гейт");
   });
 
