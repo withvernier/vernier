@@ -1,0 +1,165 @@
+package research
+
+import (
+	"context"
+	"encoding/xml"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"vernier/pkg/pluginapi"
+)
+
+type arxivFeed struct {
+	XMLName xml.Name     `xml:"feed"`
+	Entries []arxivEntry `xml:"entry"`
+}
+
+type arxivEntry struct {
+	ID              string        `xml:"id"`
+	Title           string        `xml:"title"`
+	Summary         string        `xml:"summary"`
+	Published       string        `xml:"published"`
+	Authors         []arxivAuthor `xml:"author"`
+	DOI             string        `xml:"doi"`
+	JournalRef      string        `xml:"journal_ref"`
+	PrimaryCategory arxivCategory `xml:"primary_category"`
+	Links           []arxivLink   `xml:"link"`
+}
+
+type arxivAuthor struct {
+	Name string `xml:"name"`
+}
+
+type arxivCategory struct {
+	Term string `xml:"term,attr"`
+}
+
+type arxivLink struct {
+	Href string `xml:"href,attr"`
+	Rel  string `xml:"rel,attr"`
+	Type string `xml:"type,attr"`
+}
+
+func (c *Client) searchArxiv(ctx context.Context, query string, limit int) ([]pluginapi.ResearchPaper, error) {
+	q := url.Values{}
+	q.Set("search_query", "all:"+query)
+	q.Set("start", "0")
+	q.Set("max_results", strconv.Itoa(limit))
+	q.Set("sortBy", "relevance")
+	q.Set("sortOrder", "descending")
+
+	endpoint := strings.TrimRight(c.arxivBaseURL, "/") + "/api/query?" + q.Encode()
+	return c.fetchArxivFeed(ctx, endpoint)
+}
+
+func (c *Client) fetchArxivByID(ctx context.Context, arxivID string) (pluginapi.ResearchPaper, bool, error) {
+	q := url.Values{}
+	q.Set("id_list", arxivID)
+	q.Set("max_results", "1")
+
+	endpoint := strings.TrimRight(c.arxivBaseURL, "/") + "/api/query?" + q.Encode()
+	papers, err := c.fetchArxivFeed(ctx, endpoint)
+	if err != nil {
+		return pluginapi.ResearchPaper{}, false, err
+	}
+	if len(papers) == 0 {
+		return pluginapi.ResearchPaper{}, false, nil
+	}
+	return papers[0], true, nil
+}
+
+func (c *Client) fetchArxivFeed(ctx context.Context, endpoint string) ([]pluginapi.ResearchPaper, error) {
+	raw, err := c.doGET(ctx, SourceArxiv, endpoint, "application/atom+xml, application/xml")
+	if err != nil {
+		return nil, fmt.Errorf("arxiv request: %w", err)
+	}
+	dec, err := NewSafeXMLDecoder(raw)
+	if err != nil {
+		return nil, fmt.Errorf("arxiv xml guard: %w", err)
+	}
+	var feed arxivFeed
+	if err := dec.Decode(&feed); err != nil {
+		return nil, fmt.Errorf("arxiv xml decode: %w", err)
+	}
+	papers := make([]pluginapi.ResearchPaper, 0, len(feed.Entries))
+	for _, entry := range feed.Entries {
+		if p, ok := mapArxivEntry(entry); ok {
+			papers = append(papers, p)
+		}
+	}
+	return papers, nil
+}
+
+func mapArxivEntry(e arxivEntry) (pluginapi.ResearchPaper, bool) {
+	rawID := extractArxivID(e.ID)
+	if !isValidArxivID(rawID) {
+		return pluginapi.ResearchPaper{}, false
+	}
+	authors := make([]string, 0, len(e.Authors))
+	for _, a := range e.Authors {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			authors = append(authors, name)
+		}
+	}
+	year := parsePublishedYear(e.Published)
+	venue := strings.TrimSpace(e.JournalRef)
+	if venue == "" && strings.TrimSpace(e.PrimaryCategory.Term) != "" {
+		venue = "arXiv:" + strings.TrimSpace(e.PrimaryCategory.Term)
+	}
+	paperURL := strings.TrimSpace(e.ID)
+	for _, l := range e.Links {
+		if l.Rel == "alternate" && strings.TrimSpace(l.Href) != "" {
+			paperURL = strings.TrimSpace(l.Href)
+			break
+		}
+	}
+	paper := pluginapi.ResearchPaper{
+		PaperID:  "arxiv:" + rawID,
+		Source:   SourceArxiv,
+		DOI:      strings.TrimSpace(e.DOI),
+		Title:    e.Title,
+		Authors:  authors,
+		Year:     year,
+		Venue:    venue,
+		URL:      paperURL,
+		Abstract: e.Summary,
+	}
+	return normalizePaper(paper, false), true
+}
+
+func extractArxivID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, prefix := range []string{
+		"https://arxiv.org/abs/",
+		"http://arxiv.org/abs/",
+		"https://export.arxiv.org/abs/",
+		"http://export.arxiv.org/abs/",
+		"arxiv:",
+	} {
+		if rest, ok := trimPrefixFold(s, prefix); ok {
+			s = rest
+			break
+		}
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.Trim(strings.TrimSpace(s), "/")
+}
+
+func parsePublishedYear(published string) int {
+	s := strings.TrimSpace(published)
+	if len(s) < 4 {
+		return 0
+	}
+	yr, err := strconv.Atoi(s[:4])
+	if err != nil || yr < 1900 || yr > 2200 {
+		return 0
+	}
+	return yr
+}
