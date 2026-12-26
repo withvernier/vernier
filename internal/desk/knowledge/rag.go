@@ -31,6 +31,7 @@ type RAGService struct {
 	vecMeta   map[string]RAGChunkMeta
 	vecModel  string
 	vecLoaded bool
+	pgvec     pgvectorState
 }
 
 type RAGReindexResponse struct {
@@ -51,12 +52,14 @@ type RAGReindexResponse struct {
 func (st *RAGService) SetRAGEmbedder(emb rag.Embedder) {
 	st.mu.Lock()
 	st.embedder, st.vecLoaded, st.vecIndex, st.vecMeta, st.vecModel = emb, false, nil, nil, ""
+	st.pgvec.resetCache()
 	st.mu.Unlock()
 }
 
 func (st *RAGService) ResetVectorCache() {
 	st.mu.Lock()
 	st.vecLoaded, st.vecIndex, st.vecMeta, st.vecModel = false, nil, nil, ""
+	st.pgvec.resetCache()
 	st.mu.Unlock()
 }
 
@@ -92,7 +95,7 @@ func (st *RAGService) ReindexSource(ctx context.Context, src dbgen.RagListSource
 	if err := q.RagDeleteStaleDocuments(ctx, dbgen.RagDeleteStaleDocumentsParams{SourceKey: src.SourceKey, KeepRelPaths: keepPaths}); err != nil {
 		return err
 	}
-	if err := backfillRAGSourceEmbeddings(ctx, st.db, src.SourceKey, emb, embedAvail, stats); err != nil {
+	if err := backfillRAGSourceEmbeddingsWithHook(ctx, st.db, src.SourceKey, emb, embedAvail, stats, st.mirrorChunkToPGVector); err != nil {
 		return err
 	}
 	return q.RagTouchSourceIndexedAt(ctx, src.SourceKey)
@@ -167,7 +170,13 @@ const (
 
 type ragBackfillChunk = dbgen.RagListUnembeddedChunksRow
 
+type ragEmbedMirrorFunc func(ctx context.Context, chunkID int64, model string, vec []float32)
+
 func backfillRAGSourceEmbeddings(ctx context.Context, db dbgen.DBTX, sourceKey string, emb rag.Embedder, embedAvail *bool, stats *RAGReindexResponse) error {
+	return backfillRAGSourceEmbeddingsWithHook(ctx, db, sourceKey, emb, embedAvail, stats, nil)
+}
+
+func backfillRAGSourceEmbeddingsWithHook(ctx context.Context, db dbgen.DBTX, sourceKey string, emb rag.Embedder, embedAvail *bool, stats *RAGReindexResponse, mirror ragEmbedMirrorFunc) error {
 	if !*embedAvail || emb == nil {
 		return nil
 	}
@@ -222,6 +231,9 @@ func backfillRAGSourceEmbeddings(ctx context.Context, db dbgen.DBTX, sourceKey s
 			}); err != nil {
 				return err
 			}
+			if mirror != nil {
+				mirror(ctx, row.ID, model, vec)
+			}
 			stats.EmbeddedChunks++
 		}
 	}
@@ -272,6 +284,9 @@ func (st *RAGService) SearchDense(ctx context.Context, query, sourceKey string, 
 	emb := st.Embedder()
 	if emb == nil || !emb.Available(ctx) {
 		return "lexical_only", nil
+	}
+	if mode, hits, handled := st.searchDensePGVector(ctx, emb, query, sourceKey, authority, candLimit, metaByChunk); handled {
+		return mode, hits
 	}
 	vecIdx, vecMeta, err := st.ensureRAGVectorIndex(ctx, emb.Model())
 	if err != nil || vecIdx == nil || vecIdx.Len() == 0 {

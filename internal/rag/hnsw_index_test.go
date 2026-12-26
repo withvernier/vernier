@@ -159,3 +159,57 @@ func TestHNSWVectorIndexConcurrentAccess(t *testing.T) {
 		t.Fatalf("Len() after concurrent writes = %d, want 1", idx.Len())
 	}
 }
+
+func TestHnswIndexProjectIsolationAndAccessRevocation(t *testing.T) {
+	idx := NewHNSWVectorIndex()
+	records := make([]VectorRecord, 0, 80)
+	for i := range 72 {
+		records = append(records, VectorRecord{
+			ChunkID:   fmt.Sprintf("noise-%03d", i),
+			DocURI:    fmt.Sprintf("docs/noise-%03d.md", i),
+			SourceKey: "other-project",
+			Authority: AuthorityProduct,
+			Vector:    []float32{0.2, float32(i + 1), 0.1},
+		})
+	}
+	// Identical logical DocURI across two isolated projects.
+	records = append(records,
+		VectorRecord{
+			ChunkID: "proj-a::docs/adr.md#0", DocURI: "docs/adr.md", SourceKey: "project-a",
+			Authority: AuthorityNormative, Content: "project A doc", Vector: []float32{1, 0, 0},
+		},
+		VectorRecord{
+			ChunkID: "proj-b::docs/adr.md#0", DocURI: "docs/adr.md", SourceKey: "project-b",
+			Authority: AuthorityNormative, Content: "project B doc", Vector: []float32{1, 0, 0},
+		},
+	)
+	idx.Upsert(records...)
+
+	hitsA := idx.Search([]float32{1, 0, 0}, SearchFilter{SourceKeys: []string{"project-a"}}, 5)
+	if len(hitsA) != 1 || hitsA[0].ChunkID != "proj-a::docs/adr.md#0" {
+		t.Fatalf("project-a search leaked or missed: %+v", hitsA)
+	}
+	hitsB := idx.Search([]float32{1, 0, 0}, SearchFilter{SourceKeys: []string{"project-b"}}, 5)
+	if len(hitsB) != 1 || hitsB[0].ChunkID != "proj-b::docs/adr.md#0" {
+		t.Fatalf("project-b search leaked or missed: %+v", hitsB)
+	}
+
+	// Revoking access by removing the project from the allowed SourceKeys excludes its chunks.
+	if hitsRevoked := idx.Search([]float32{1, 0, 0}, SearchFilter{SourceKeys: []string{"project-c"}}, 5); len(hitsRevoked) != 0 {
+		t.Fatalf("revoked project returned hits: %+v", hitsRevoked)
+	}
+
+	// Deleting the document removes stale entries across projects sharing that DocURI.
+	idx.DeleteByDoc("docs/adr.md")
+	if hitsAfterDelete := idx.Search([]float32{1, 0, 0}, SearchFilter{SourceKeys: []string{"project-a", "project-b"}}, 5); len(hitsAfterDelete) != 0 {
+		t.Fatalf("deleted document still returned hits: %+v", hitsAfterDelete)
+	}
+
+	// Rebuilding from stored records reproduces the same search results.
+	rebuilt := NewHNSWVectorIndex()
+	rebuilt.Upsert(records...)
+	rebuiltHitsA := rebuilt.Search([]float32{1, 0, 0}, SearchFilter{SourceKeys: []string{"project-a"}}, 5)
+	if len(rebuiltHitsA) != 1 || rebuiltHitsA[0].ChunkID != hitsA[0].ChunkID {
+		t.Fatalf("rebuilt index diverged: got %+v, want %+v", rebuiltHitsA, hitsA)
+	}
+}
