@@ -395,7 +395,7 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
         makeFooter(blockedMerge),
       ),
     );
-    expect(sheetEn).toContain("A4 preflight warning");
+    expect(sheetEn).toContain("Pre-merge warning");
     expect(sheetEn).toContain("History");
     expect(sheetEn).toContain("Approve plan");
     expect(sheetEn).toContain("Request changes");
@@ -447,9 +447,9 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(coordEn).toContain("Rationale");
     expect(coordEn).toContain("What to check");
     expect(coordEn).toContain("Coordinator mode");
-    expect(coordEn).toContain("Wave preview (MWIS)");
+    expect(coordEn).toContain("Wave preview");
     expect(coordEn).toContain("Recent dispatches");
-    expect(coordEn).toContain("Quarantined Intake");
+    expect(coordEn).toContain("Quarantine inbox panel");
     expect(coordEn).not.toMatch(CYRILLIC_RE);
 
     setLocale("ru", { persist: false, notifyBridge: false });
