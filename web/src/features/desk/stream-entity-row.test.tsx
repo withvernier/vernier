@@ -585,3 +585,16 @@ describe("VRN-1229 R1: StreamEntityRow actionability projection and single-part 
     expect(workHtml).not.toMatch(/\bA[1-4]\b/);
   });
 });
+
+describe("VRN-1241 R2: StreamEntityRow schedule blockers", () => {
+  it("renders deadlock, pending_result, and path_conflict with honest tone, title, deadlock hint, and no idle fallback", () => {
+    const idle = makeEntity({ code: "VRN-1241", state: "results_due", runs: [] });
+    const mk = (reason: string, blocked_by_task?: string, blocked_hint?: string): TaskActionability => ({ task_id: "t-1", lifecycle: "open", group: "other", phase: "results_due", reason, blocked_by_task, blocked_hint });
+    const cases = [["schedule_deadlock", "deadlock", "Циклическая блокировка", "danger", "VRN-1242", "Цикл с VRN-1242", true], ["schedule_pending_result", "pending_result", "Ждёт слияния VRN-1200", "warning", "VRN-1200", "Ждёт VRN-1200", false], ["schedule_path_conflict", "path_conflict", "Ждёт освобождения файлов", "info", "VRN-1205", "Общие файлы: api.go", false]] as const;
+    for (const [reason, kind, label, tone, peer, hint, hasLine] of cases) {
+      const html = renderRow(idle, "work", { actionability: mk(reason, peer, hint), actionabilityRev: 20 });
+      expect(html).toContain(`data-schedule-blocker="${kind}"`); expect(html).toContain(label); expect(html).toContain(`text-${tone}-fg`); expect(html).toContain(`bg-${tone}-fg`); expect(html).toContain(`title="${hint}"`); expect(html).not.toContain(t("stream.statusIdle")); expect(html.includes('data-schedule-deadlock-hint="true"')).toBe(hasLine);
+    }
+    expect(renderRow(idle, "work", { actionability: mk("schedule_deadlock", "VRN-1242"), actionabilityRev: 20 })).toContain("Взаимная блокировка с VRN-1242");
+    expect(renderRow(idle, "archive", { actionability: mk("schedule_path_conflict", "VRN-1205"), actionabilityRev: 20 })).not.toContain("data-schedule-blocker=");
+  }); });

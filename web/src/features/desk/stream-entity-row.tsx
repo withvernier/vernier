@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import {
+  getActionabilityScheduleBlocker,
   isActionabilityMergeBlocked,
   type TaskActionability,
 } from "@/api/desk/actionability";
@@ -57,6 +58,14 @@ const STATE_DOT = {
   neutral: "bg-muted-foreground/60",
 } as const;
 
+const STATE_TEXT = {
+  success: "text-success-fg",
+  warning: "text-warning-fg",
+  danger: "text-danger-fg",
+  info: "text-info-fg",
+  neutral: "text-muted-foreground/85",
+} as const;
+
 function formatCollisionPathSample(raw?: string): string | undefined {
   if (!raw) return undefined;
   const isDir = raw.endsWith("/");
@@ -83,7 +92,11 @@ function resolveRowStatusText(
   isBlockedMerge: boolean,
   nextStep: NextStepView,
   actionability?: TaskActionability,
+  hasScheduleBlocker = false,
 ): string | null {
+  if (hasScheduleBlocker && (variant === "work" || variant === "waiting")) {
+    return nextStep.factLabel;
+  }
   if (variant === "waiting") {
     if (isBlockedMerge) return t("stream.statusMergeBlocked");
     if (isProposal(item)) return t("stream.statusProposal");
@@ -158,7 +171,8 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
     );
   }
   if (variant === "waiting") {
-    return dot(m.isBlockedMerge ? "bg-danger-fg" : LEVEL_COLOR[item.level].dot, m.statusText ?? m.meta.label);
+    const dotCls = m.isBlockedMerge ? "bg-danger-fg" : m.scheduleBlocker ? STATE_DOT[m.meta.variant] : LEVEL_COLOR[item.level].dot;
+    return dot(dotCls, m.statusText ?? m.meta.label);
   }
   if (variant === "external") {
     return dot(
@@ -210,20 +224,22 @@ function StreamRowPassportMeta({ item, variant, m }: StreamRowSubProps) {
   const isOpen = m.openSheetIdx >= 0;
   const isIdle =
     variant === "work" &&
+    !m.scheduleBlocker &&
     m.meta.variant === "neutral" &&
     m.statusText === t("stream.statusIdle");
   const statusCls =
     variant === "waiting"
-      ? cn("font-semibold", m.isBlockedMerge ? "text-danger-fg" : LEVEL_TEXT[item.level])
+      ? cn("font-semibold", m.isBlockedMerge ? "text-danger-fg" : m.scheduleBlocker ? STATE_TEXT[m.meta.variant] : LEVEL_TEXT[item.level])
       : isIdle
         ? "inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
-        : variant === "work" && m.meta.variant === "danger"
-          ? "font-medium text-danger-fg"
-          : variant === "work" && m.meta.variant === "warning"
-            ? "font-medium text-warning-fg"
-            : variant === "archive"
-              ? "rounded border border-border-subtle/80 bg-surface-subtle/60 px-1.5 py-0 text-[9.5px] font-medium text-muted-foreground"
-              : "text-muted-foreground/85";
+        : variant === "work" && (m.scheduleBlocker || m.meta.variant === "danger" || m.meta.variant === "warning")
+          ? cn("font-medium", STATE_TEXT[m.meta.variant])
+          : variant === "archive"
+            ? "rounded border border-border-subtle/80 bg-surface-subtle/60 px-1.5 py-0 text-[9.5px] font-medium text-muted-foreground"
+            : "text-muted-foreground/85";
+  const statusTitle = isIdle
+    ? t("stream.statusIdleTitle")
+    : (m.scheduleBlocker?.hint ?? (m.scheduleBlocker ? m.nextStep.stopReason : null) ?? undefined);
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-none">
       <span className={cn("shrink-0 font-mono tabular-nums", variant === "archive" && !m.isFocused ? "font-medium text-muted-foreground/85" : m.isFocused ? "font-semibold text-foreground" : "font-medium text-muted-foreground")}>
@@ -232,7 +248,7 @@ function StreamRowPassportMeta({ item, variant, m }: StreamRowSubProps) {
       {m.statusText && (
         <>
           <span aria-hidden="true" className="text-muted-foreground/40">·</span>
-          <span data-row-status="true" title={isIdle ? t("stream.statusIdleTitle") : undefined} className={cn("truncate text-[10.5px]", statusCls)}>
+          <span data-row-status="true" title={statusTitle} className={cn("truncate text-[10.5px]", statusCls)}>
             {m.statusText}
           </span>
         </>
@@ -282,6 +298,13 @@ function StreamRowSignalLine({ item, variant, m }: StreamRowSubProps) {
     return (
       <div data-merge-blocked-alarm="true" className="flex items-center gap-1.5 pt-0.5 text-[10.5px] leading-snug font-medium text-danger-fg">
         <span className="truncate font-mono">≠ {blockedReason}</span>
+      </div>
+    );
+  }
+  if (m.scheduleBlocker?.kind === "deadlock" && m.nextStep.stopReason) {
+    return (
+      <div data-schedule-deadlock-hint="true" title={m.nextStep.stopReason} className="flex items-center gap-1.5 pt-0.5 text-[10.5px] leading-snug font-medium text-danger-fg">
+        <span className="truncate">{m.nextStep.stopReason}</span>
       </div>
     );
   }
@@ -366,6 +389,10 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
   const meta = entityStateMeta(item, actionability);
   const nextStep = resolveNextStepView(item, actionability, actionabilityRev);
   const isActiveVariant = variant !== "archive" && variant !== "recent";
+  const scheduleBlocker =
+    isActiveVariant && !item.closedStatus && item.kind !== "group" && actionability?.lifecycle === "open"
+      ? getActionabilityScheduleBlocker(actionability)
+      : null;
   const isBlockedMerge =
     (variant === "waiting" && item.level === "L4" && isMergeBlocked(item.liveRef?.merge)) ||
     isActionabilityMergeBlocked(actionability);
@@ -386,6 +413,7 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
     isFocused,
     meta,
     nextStep,
+    scheduleBlocker,
     isBlockedMerge,
     isActiveVariant,
     itemCollisions: isActiveVariant
@@ -402,7 +430,7 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
     prog,
     groupProgressText,
     showProgress: Boolean(prog && prog.total > 0 && item.kind !== "group" && prog.done > 0 && prog.done < prog.total),
-    statusText: resolveRowStatusText(item, variant, isBlockedMerge, nextStep, actionability),
+    statusText: resolveRowStatusText(item, variant, isBlockedMerge, nextStep, actionability, Boolean(scheduleBlocker)),
   };
 }
 
@@ -484,6 +512,7 @@ export const StreamEntityRow = React.memo(function StreamEntityRow(props: Stream
       data-origin={item.origin}
       data-discrepancy={item.discrepancy ? "true" : undefined}
       data-live-worker={m.isLiveWorker ? "true" : undefined}
+      data-schedule-blocker={m.scheduleBlocker?.kind}
       onMouseEnter={() => {
         props.hoveredCodeRef.current = item.code;
         props.onHoverSheetId?.(m.openSheetId ?? `entity:${item.code}`);
