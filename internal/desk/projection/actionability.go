@@ -65,6 +65,30 @@ const (
 	ActionAnswerQuestion ActionabilityAction = "answer_question"
 )
 
+const (
+	ReasonMergeBlocked = "merge_blocked"
+)
+
+type ActionabilityScope string
+
+const (
+	ScopeDeskOperator ActionabilityScope = "desk_operator"
+	ScopeAgentWorker  ActionabilityScope = "agent_worker"
+)
+
+// ActionScopeFor maps an actionability action to the execution surface responsible for it.
+func ActionScopeFor(action ActionabilityAction) ActionabilityScope {
+	switch action {
+	case ActionReviewPlan, ActionReviewResult, ActionReviewCritical,
+		ActionAnswerQuestion, ActionMerge, ActionReturn, ActionRenewCritical:
+		return ScopeDeskOperator
+	case ActionPlan, ActionStart, ActionSubmit, ActionRework:
+		return ScopeAgentWorker
+	default:
+		return ""
+	}
+}
+
 // Actionability describes the next step from the viewer's perspective.
 // PrimaryAction is the recommended action available to the viewer.
 // AvailableActions lists actions at the step or across a task's current parts.
@@ -76,6 +100,7 @@ type Actionability struct {
 	AvailableActions []ActionabilityAction `json:"available_actions,omitempty"`
 	Reason           string                `json:"reason"`
 	DecisionOrigin   string                `json:"decision_origin,omitempty"`
+	ActionScope      ActionabilityScope    `json:"action_scope,omitempty"`
 }
 
 // ActionabilityCompletion keeps acceptance, Git proof, and release evidence independent.
@@ -119,6 +144,7 @@ type PartActionabilityFacts struct {
 	ChecksDue              bool
 	MergeDue               bool   // This part has outstanding repository proofs.
 	MergeReady             bool   // Whole-task work_progress permits merge.
+	MergeBlocked           bool   // Live Git state blocks merge even when merge is due and ready.
 	MergeVerified          bool   // Observed Git proof, when applicable.
 	DeploymentConfirmed    bool   // Independent release evidence, when available.
 	DecisionOrigin         string // Origin of the current result decision.
@@ -166,6 +192,8 @@ func computePartStep(facts PartActionabilityFacts, viewer string) Actionability 
 		switch {
 		case facts.ChecksDue:
 			return actionabilityStep(viewer, PhaseBlocked, system, "", "checks_due", facts.DecisionOrigin)
+		case facts.MergeDue && facts.MergeReady && facts.MergeBlocked:
+			return mergeBlockedStep(viewer, facts.MergeOwner, facts.DecisionOrigin)
 		case facts.MergeDue && facts.MergeReady:
 			return actionabilityStep(viewer, PhaseMerge, facts.MergeOwner, ActionMerge, "merge_due", facts.DecisionOrigin)
 		case facts.MergeDue:
@@ -227,7 +255,26 @@ func actionabilityStep(viewer string, phase ActionabilityPhase, owner Actionabil
 			step.AvailableActions = append(step.AvailableActions, ActionReturn)
 		}
 	}
+	step.ActionScope = actionScopeForStep(step)
 	return step
+}
+
+func mergeBlockedStep(viewer string, owner ActionabilityOwner, origin string) Actionability {
+	step := actionabilityStep(viewer, PhaseBlocked, owner, "", ReasonMergeBlocked, origin)
+	if viewer != "" && step.Owner.ID == viewer && (step.Owner.Kind == OwnerHuman || step.Owner.Kind == OwnerAgent) {
+		step.Group = GroupMine
+	}
+	return step
+}
+
+func actionScopeForStep(step Actionability) ActionabilityScope {
+	if scope := ActionScopeFor(step.PrimaryAction); scope != "" {
+		return scope
+	}
+	if step.Reason == ReasonMergeBlocked {
+		return ScopeDeskOperator
+	}
+	return ""
 }
 
 // ComputeTaskActionability folds current plan parts into one primary step.
@@ -379,7 +426,7 @@ func stepPriority(step Actionability) int {
 		return 0
 	case PhaseBlocked:
 		// A viewer who can renew a critical decision still has a transition.
-		if step.Group != GroupMine {
+		if step.Group != GroupMine || step.PrimaryAction == "" {
 			return 0
 		}
 	}
