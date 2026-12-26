@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,14 +25,18 @@ import (
 	"vernier/internal/desk/locale"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/onboarding"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/orchestration/delivery"
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/projection"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
+	"vernier/pkg/pluginapi"
 )
 
 const (
@@ -469,4 +474,124 @@ func actionabilityViewer(ctx context.Context, q *dbgen.Queries) (string, error) 
 		return id, nil
 	}
 	return "", nil
+}
+
+func registerHunkNotesAPI(a *App, api huma.API) {
+	tx := a.transactions()
+	runtime.RegisterHunkNotesAPI(api, runtime.HunkNotesHandlers[transaction.OperatorHunkNotesListResponse, transaction.CreateOperatorHunkNoteInput, transaction.OperatorHunkNote, transaction.UpdateOperatorHunkNoteInput, transaction.DeleteOperatorHunkNoteResponse, transaction.PromoteOperatorHunkNoteInput, transaction.PromoteOperatorHunkNoteResponse]{
+		List: func(ctx context.Context, q runtime.HunkNotesListQuery) (transaction.OperatorHunkNotesListResponse, error) {
+			return tx.ListOperatorHunkNotes(ctx, transaction.ListOperatorHunkNotesInput{TaskRef: q.TaskRef, Part: q.Part, RequestID: q.RequestID, Status: q.Status})
+		},
+		Create: func(ctx context.Context, id string, req transaction.CreateOperatorHunkNoteInput) (transaction.OperatorHunkNote, error) {
+			req.TaskRef = id
+			return tx.CreateOperatorHunkNote(ctx, req)
+		},
+		Update: func(ctx context.Context, id string, nid int64, req transaction.UpdateOperatorHunkNoteInput) (transaction.OperatorHunkNote, error) {
+			req.TaskRef, req.NoteID = id, nid
+			return tx.UpdateOperatorHunkNote(ctx, req)
+		},
+		Delete: tx.DeleteOperatorHunkNote,
+		Promote: func(ctx context.Context, id string, nid int64, req transaction.PromoteOperatorHunkNoteInput) (transaction.PromoteOperatorHunkNoteResponse, error) {
+			req.TaskRef, req.NoteID = id, nid
+			return tx.PromoteOperatorHunkNote(ctx, req)
+		},
+	})
+}
+func mountPluginsMux(mux *http.ServeMux, a *App) {
+	plugindesk.MountMux(mux, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
+}
+
+type appTelegramActions struct{ app *App }
+
+func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions { return &appTelegramActions{app: a} }
+func (a *appTelegramActions) queries() (*dbgen.Queries, error) {
+	if a == nil || a.app == nil || a.app.db == nil {
+		return nil, errors.New("telegram bridge: desk app database unavailable")
+	}
+	return dbgen.New(a.app.db), nil
+}
+func (a *appTelegramActions) SendCoordinatorPrompt(ctx context.Context, text string) (string, error) {
+	if _, err := a.queries(); err != nil || strings.TrimSpace(text) == "" {
+		return "", cmp.Or(err, errors.New("telegram bridge: prompt text is empty"))
+	}
+	resp, err := a.app.coordination().ChiefEngine().Wake(telegramOperatorCtx(ctx), coordination.CoordinatorChiefWakeRequest{Instruction: strings.TrimSpace(text), IncludeIntake: true, Force: true})
+	if err != nil {
+		return "", err
+	}
+	fallback := map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", len(resp.Cards)), false: "Сообщение передано Координатору."}[len(resp.Cards) > 0]
+	return cmp.Or(strings.TrimSpace(resp.Turn.TurnSummary), fallback), nil
+}
+func (a *appTelegramActions) AnswerQuestion(ctx context.Context, taskKey, questionID, text string) (string, error) {
+	q, err := a.queries()
+	letterID, pErr := strconv.ParseInt(strings.TrimSpace(questionID), 10, 64)
+	if err := cmp.Or(err, pErr); err != nil || letterID <= 0 {
+		return "", cmp.Or(err, errors.New("telegram bridge: invalid question_id"))
+	}
+	if rev, rErr := q.GetDeskRev(ctx); rErr != nil {
+		err = rErr
+	} else {
+		_, err = applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: "answer", Task: strings.TrimSpace(taskKey), ID: letterID, Answer: strings.TrimSpace(text), Rev: rev})
+	}
+	return fmt.Sprintf("Ответ на вопрос #%d записан.", letterID), err
+}
+func (a *appTelegramActions) GetShiftStatus(ctx context.Context) (string, error) {
+	q, err := a.queries()
+	if err != nil {
+		return "", err
+	}
+	rev, rErr := q.GetDeskRev(ctx)
+	runs, aErr := q.DayListActiveRuns(ctx)
+	reqs, qErr := q.DayListLifecycleRequests(ctx)
+	blockers, bErr := q.DayListCriticalPriorities(ctx)
+	if err := cmp.Or(rErr, aErr, qErr, bErr); err != nil {
+		return "", err
+	}
+	pending := 0
+	for _, r := range reqs {
+		if strings.TrimSpace(r.Verdict) == "" {
+			pending++
+		}
+	}
+	lines := []string{fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))}
+	for i := range min(len(runs), 5) {
+		lines = append(lines, fmt.Sprintf("- VRN-%d %s (run #%d)", runs[i].Number, runs[i].Part, runs[i].ID))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+func (a *appTelegramActions) StopTaskRun(ctx context.Context, taskKey string) (string, error) {
+	q, err := a.queries()
+	if err != nil {
+		return "", err
+	}
+	svc := runners(a.app)
+	taskID, key, err := svc.ResolveRunnerTask(ctx, strings.TrimSpace(taskKey))
+	if err != nil {
+		return "", err
+	}
+	runs, err := q.HandoffListActiveRunsByTask(ctx, taskID)
+	if err != nil || len(runs) == 0 {
+		return fmt.Sprintf("Нет активных запусков для %s.", key), err
+	}
+	for _, run := range runs {
+		rev, err := q.GetDeskRev(ctx)
+		if err == nil {
+			_, err = applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: "stop", Task: taskID, Run: run.ID, Holder: run.Holder, Rev: rev})
+		}
+		if err != nil {
+			return "", err
+		}
+		svc.StopRunnerWorkRunBestEffort(taskID, run.ID, run.Holder)
+	}
+	return fmt.Sprintf("Остановлено запусков для %s: %d.", key, len(runs)), nil
+}
+func (a *appTelegramActions) DecideReview(ctx context.Context, reviewID, rev int64, action, reason string) (string, error) {
+	act := strings.ToLower(strings.TrimSpace(action))
+	if _, err := a.queries(); err != nil || reviewID <= 0 || rev <= 0 || (act != pluginapi.IngressDecisionApprove && act != pluginapi.IngressDecisionReturn) {
+		return "", cmp.Or(err, errors.New("telegram bridge: invalid decision parameters"))
+	}
+	_, err := applyChange(a.app, telegramOperatorCtx(ctx), Command{Action: act, ID: reviewID, Rev: rev, Body: strings.TrimSpace(reason), Sender: "human_direct"})
+	return fmt.Sprintf("Решение %s для review #%d применено (origin=human_direct).", act, reviewID), err
+}
+func telegramOperatorCtx(ctx context.Context) context.Context {
+	return deskkit.WithPrincipal(cmp.Or(ctx, context.Background()), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:telegram"})
 }

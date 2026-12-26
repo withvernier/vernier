@@ -1,4 +1,4 @@
-package desk
+package plugindesk
 
 import (
 	"cmp"
@@ -25,22 +25,32 @@ import (
 )
 
 const (
+	// StateFilename is the 0600 ciphertext-only plugin state persistence file under Desk authRoot.
+	StateFilename             = "plugins-state.json"
 	maxPluginSecretBytes      = 16 << 10
 	maxPluginRequestBodyBytes = 64 << 10
 	pluginHealthTestTimeout   = 15 * time.Second
-	pluginsStateFilename      = "plugins-state.json"
 )
 
 type (
-	pluginAPIConfigField struct {
+	// RuntimeOptions configures a per-App plugindesk Runtime without global *App registries.
+	RuntimeOptions struct {
+		AuthRoot, RepoRoot, ProjectID, OperatorToken string
+		IsRemote                                     bool
+		TelegramActions                              TelegramDeskActions
+		Discover                                     *plugins.DiscoverOptions
+		Registry                                     *plugins.Registry
+		SecretBox                                    *plugins.SecretBox
+	}
+	PluginConfigField struct {
 		Key string `json:"key"`
 		pluginapi.ConfigField
 	}
-	pluginAPISecretStatus struct {
+	PluginSecretStatus struct {
 		Configured bool   `json:"configured"`
 		UpdatedAt  string `json:"updated_at,omitempty"`
 	}
-	pluginAPIInfo struct {
+	PluginInfo struct {
 		ID           string                 `json:"id"`
 		DisplayName  string                 `json:"display_name"`
 		Description  string                 `json:"description"`
@@ -55,10 +65,10 @@ type (
 		LastUsedAt   string                 `json:"last_used_at,omitempty"`
 		Error        string                 `json:"error,omitempty"`
 		ConfigSchema struct {
-			Fields []pluginAPIConfigField `json:"fields"`
+			Fields []PluginConfigField `json:"fields"`
 		} `json:"config_schema"`
-		Config  map[string]any                   `json:"config"`
-		Secrets map[string]pluginAPISecretStatus `json:"secrets"`
+		Config  map[string]any                `json:"config"`
+		Secrets map[string]PluginSecretStatus `json:"secrets"`
 	}
 	persistedPluginSecret struct {
 		KeyID      string    `json:"key_id"`
@@ -71,151 +81,164 @@ type (
 		Config  map[string]any                   `json:"config,omitempty"`
 		Secrets map[string]persistedPluginSecret `json:"secrets,omitempty"`
 	}
-	pluginAppRuntime struct {
-		mu           sync.Mutex
-		reg          *plugins.Registry
-		discovered   map[string]plugins.DiscoveredPlugin
-		state        map[string]*persistedPluginState
-		secretBox    *plugins.SecretBox
-		statePath    string
-		projectID    string
-		hasCustomReg bool
+	// Runtime owns per-project plugin registry state, AEAD secret persistence, and TelegramBridge lifecycle.
+	Runtime struct {
+		mu                           sync.Mutex
+		reg                          *plugins.Registry
+		discovered                   map[string]plugins.DiscoveredPlugin
+		state                        map[string]*persistedPluginState
+		secretBox                    *plugins.SecretBox
+		statePath, scratchRoot       string
+		projectID                    string
+		hasCustomReg, closed         bool
+		tgMu                         sync.Mutex
+		tgActions                    TelegramDeskActions
+		tgClientFactory              TelegramClientFactory
+		tgBridge                     *TelegramBridge
+		tgCleanup                    func(context.Context) error
+		tgPollInterval, tgMaxBackoff time.Duration
 	}
 )
 
 var (
-	pluginsRuntimeMu sync.Mutex
-	pluginsRuntimes  = map[*App]*pluginAppRuntime{}
-	pluginOriginAPI  = map[plugins.Origin]string{plugins.OriginBundled: "official", plugins.OriginUser: "local", plugins.OriginCustom: "custom", plugins.OriginRepoDeclared: "repo_declared"}
-	pluginStateAPI   = map[plugins.PluginState]string{plugins.PluginStatePendingApproval: "pending_operator_approval", plugins.PluginStateDisabled: "disabled", plugins.PluginStatePausedDrift: "paused_drift", plugins.PluginStateDegradedOpen: "degraded"}
+	pluginOriginAPI = map[plugins.Origin]string{plugins.OriginBundled: "official", plugins.OriginUser: "local", plugins.OriginCustom: "custom", plugins.OriginRepoDeclared: "repo_declared"}
+	pluginStateAPI  = map[plugins.PluginState]string{plugins.PluginStatePendingApproval: "pending_operator_approval", plugins.PluginStateDisabled: "disabled", plugins.PluginStatePausedDrift: "paused_drift", plugins.PluginStateDegradedOpen: "degraded"}
 )
 
-// SetTestPluginsRegistry binds a preconfigured plugins.Registry to a for tests or App wiring.
-func SetTestPluginsRegistry(a *App, reg *plugins.Registry) {
-	if a == nil {
-		return
-	}
-	pluginsRuntimeMu.Lock()
-	prev := pluginsRuntimes[a]
-	if reg == nil {
-		delete(pluginsRuntimes, a)
-	} else {
-		pluginsRuntimes[a] = &pluginAppRuntime{
-			reg: reg, discovered: discoverPluginMap(buildPluginDiscoverOptions(a)), state: map[string]*persistedPluginState{},
-			projectID: cmp.Or(strings.TrimSpace(projectIDForIdentity(a)), "local"), hasCustomReg: true,
-		}
-	}
-	pluginsRuntimeMu.Unlock()
-	if prev != nil && !prev.hasCustomReg && prev.reg != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = prev.reg.Shutdown(ctx)
-		cancel()
-	}
-}
-
-// ResetPluginsRegistry detaches any cached plugins.Registry for a and shuts down owned runtimes.
-func ResetPluginsRegistry(a *App) { SetTestPluginsRegistry(a, nil) }
-
-func registerPluginsMux(mux *http.ServeMux, a *App) {
-	mux.HandleFunc("GET /api/plugins", func(w http.ResponseWriter, r *http.Request) {
-		if rt, ok := requirePluginRuntime(a, w, r); ok {
-			list := rt.reg.List()
-			items := make([]pluginAPIInfo, 0, len(list))
-			for _, st := range list {
-				items = append(items, rt.buildInfo(st))
-			}
-			deskkit.WriteJSON(w, http.StatusOK, map[string]any{"plugins": items})
-		}
-	})
-	mount := func(pat string, fn func(*pluginAppRuntime, plugins.PluginStatus, http.ResponseWriter, *http.Request)) {
-		mux.HandleFunc(pat, func(w http.ResponseWriter, r *http.Request) {
-			id := strings.TrimSpace(r.PathValue("id"))
-			if !isSafePluginSegment(id) {
-				writeSecurityError(w, r, http.StatusBadRequest, "Некорректный идентификатор плагина.")
-				return
-			}
-			if rt, ok := requirePluginRuntime(a, w, r); ok {
-				if st, found := rt.reg.Get(id); found {
-					fn(rt, st, w, r)
-				} else {
-					writeSecurityError(w, r, http.StatusNotFound, "Плагин не найден.")
-				}
-			}
-		})
-	}
-	mount("GET /api/plugins/{id}", func(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, _ *http.Request) {
-		deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(st))
-	})
-	mount("POST /api/plugins/{id}/enable", handlePluginsToggle)
-	mount("POST /api/plugins/{id}/disable", handlePluginsToggle)
-	mount("POST /api/plugins/{id}/trust", handlePluginsTrust)
-	mount("POST /api/plugins/{id}/test", handlePluginsTest)
-	mount("PATCH /api/plugins/{id}/config", handlePluginsConfigPatch)
-	mount("PUT /api/plugins/{id}/secrets/{key}", handlePluginsSecret)
-	mount("DELETE /api/plugins/{id}/secrets/{key}", handlePluginsSecret)
-}
-
-func requirePluginRuntime(a *App, w http.ResponseWriter, r *http.Request) (*pluginAppRuntime, bool) {
-	pluginsRuntimeMu.Lock()
-	defer pluginsRuntimeMu.Unlock()
-	if rt, ok := pluginsRuntimes[a]; ok {
-		return rt, true
-	}
-	rt, err := initPluginAppRuntime(a)
-	if err != nil {
-		writePluginErr(w, r, err)
-		return nil, false
-	}
-	pluginsRuntimes[a] = rt
-	return rt, true
-}
-
-func initPluginAppRuntime(a *App) (*pluginAppRuntime, error) {
-	opts := buildPluginDiscoverOptions(a)
-	secretBox, err := resolvePluginSecretBox(a)
-	if err != nil {
-		return nil, err
-	}
-	root, pinsPath, scratchRoot, statePath := "", strings.TrimSpace(os.Getenv("VRN_PLUGIN_PINS_FILE")), "", ""
-	if a != nil && strings.TrimSpace(a.authRoot) != "" {
-		root = filepath.Clean(strings.TrimSpace(a.authRoot))
-		scratchRoot, statePath, pinsPath = filepath.Join(root, "plugins-scratch"), filepath.Join(root, pluginsStateFilename), cmp.Or(pinsPath, filepath.Join(root, "plugin-pins.json"))
+// OpenRuntime initializes a per-project Runtime, loads persisted ciphertext-only state,
+// and auto-starts TelegramBridge when vrn-plugin-telegram is enabled and configured.
+func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
+	discoverOpts, projID := buildDiscoverOptions(opts), cmp.Or(strings.TrimSpace(opts.ProjectID), "local")
+	pinsPath, scratchRoot, statePath := strings.TrimSpace(os.Getenv("VRN_PLUGIN_PINS_FILE")), "", ""
+	if root := strings.TrimSpace(opts.AuthRoot); root != "" {
+		clean := filepath.Clean(root)
+		scratchRoot, statePath, pinsPath = filepath.Join(clean, "plugins-scratch"), filepath.Join(clean, StateFilename), cmp.Or(pinsPath, filepath.Join(clean, "plugin-pins.json"))
 	} else if home, _ := os.UserHomeDir(); pinsPath == "" && strings.TrimSpace(home) != "" {
 		pinsPath = filepath.Join(home, ".vernier", "plugin-pins.json")
 	}
-	var pinStore *plugins.PinStore
-	if pinsPath != "" {
-		pinStore = plugins.NewPinStore(filepath.Clean(pinsPath))
+	reg, secretBox, hasCustom := opts.Registry, opts.SecretBox, opts.Registry != nil
+	if !hasCustom {
+		var err error
+		if secretBox == nil {
+			secretBox, err = resolveSecretBox(opts)
+		}
+		var pinStore *plugins.PinStore
+		if err == nil && pinsPath != "" {
+			pinStore = plugins.NewPinStore(filepath.Clean(pinsPath))
+		}
+		if err == nil {
+			reg, err = plugins.NewRegistry(plugins.RegistryOptions{Discover: discoverOpts, PinStore: pinStore, SecretBox: secretBox, ScratchRoot: scratchRoot, ProjectID: projID})
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	projID := cmp.Or(strings.TrimSpace(projectIDForIdentity(a)), "local")
-	reg, err := plugins.NewRegistry(plugins.RegistryOptions{Discover: opts, PinStore: pinStore, SecretBox: secretBox, ScratchRoot: scratchRoot, ProjectID: projID})
-	if err != nil {
-		return nil, err
+	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions}
+	if !hasCustom {
+		loadPersistedState(rt)
 	}
-	rt := &pluginAppRuntime{reg: reg, discovered: discoverPluginMap(opts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, projectID: projID}
-	loadPersistedPluginState(rt)
+	rt.reconcileTelegramBridge()
 	return rt, nil
 }
-
-func buildPluginDiscoverOptions(a *App) plugins.DiscoverOptions {
-	opts := plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR"))}
-	if dir := strings.TrimSpace(os.Getenv("VRN_PLUGINS_CUSTOM_DIR")); dir != "" {
-		allow := strings.ToLower(strings.TrimSpace(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")))
-		if !slices.Contains([]string{"0", "false", "no", "off"}, allow) && (a == nil || !credentials(a).IsRemote() || slices.Contains([]string{"1", "true", "yes", "on"}, allow)) {
-			opts.CustomDir = dir
-		}
+func (rt *Runtime) Registry() *plugins.Registry {
+	if rt == nil {
+		return nil
 	}
-	if a != nil {
-		if repo, ok := branchesFor(a).PrimaryRepo(); ok && strings.TrimSpace(repo.Path) != "" {
-			opts.RepoRoot = strings.TrimSpace(repo.Path)
-		} else if repo, ok := a.repos[a.project]; ok {
-			opts.RepoRoot = strings.TrimSpace(repo.Path)
-		}
+	return rt.reg
+}
+func (rt *Runtime) SetTelegramActions(actions TelegramDeskActions) {
+	if rt != nil {
+		rt.mu.Lock()
+		rt.tgActions = actions
+		rt.mu.Unlock()
+		rt.reconcileTelegramBridge()
 	}
-	return opts
+}
+func (rt *Runtime) Close(ctx context.Context) error {
+	if rt == nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	rt.mu.Lock()
+	rt.closed = true
+	custom, reg := rt.hasCustomReg, rt.reg
+	rt.mu.Unlock()
+	err := rt.stopTelegramBridge(ctx)
+	if !custom && reg != nil {
+		err = cmp.Or(err, reg.Shutdown(ctx))
+	}
+	return err
+}
+func (rt *Runtime) MountMux(mux *http.ServeMux) {
+	MountMux(mux, func() (*Runtime, error) {
+		return rt, map[bool]error{true: errors.New("plugindesk: runtime is nil")}[rt == nil]
+	})
 }
 
-func resolvePluginSecretBox(a *App) (*plugins.SecretBox, error) {
+// MountMux mounts all 9 operator-only /api/plugins/* routes on mux using a lazy runtime resolver.
+func MountMux(mux *http.ServeMux, resolve func() (*Runtime, error)) {
+	mux.HandleFunc("GET /api/plugins", func(w http.ResponseWriter, r *http.Request) {
+		rt, err := resolve()
+		if err != nil {
+			writePluginErr(w, r, err)
+			return
+		}
+		list := rt.reg.List()
+		items := make([]PluginInfo, 0, len(list))
+		for _, st := range list {
+			items = append(items, rt.buildInfo(st))
+		}
+		deskkit.WriteJSON(w, http.StatusOK, map[string]any{"plugins": items})
+	})
+	mount := func(pat string, fn func(*Runtime, plugins.PluginStatus, http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pat, func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(r.PathValue("id"))
+			if !isSafePluginSegment(id) {
+				deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный идентификатор плагина.")
+				return
+			}
+			rt, err := resolve()
+			if err != nil {
+				writePluginErr(w, r, err)
+				return
+			}
+			if st, found := rt.reg.Get(id); found {
+				fn(rt, st, w, r)
+			} else {
+				deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Плагин не найден.")
+			}
+		})
+	}
+	mount("GET /api/plugins/{id}", func(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, _ *http.Request) {
+		deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(st))
+	})
+	for pat, fn := range map[string]func(*Runtime, plugins.PluginStatus, http.ResponseWriter, *http.Request){
+		"POST /api/plugins/{id}/enable": handleToggle, "POST /api/plugins/{id}/disable": handleToggle,
+		"POST /api/plugins/{id}/trust": handleTrust, "POST /api/plugins/{id}/test": handleTest,
+		"PATCH /api/plugins/{id}/config": handleConfigPatch, "PUT /api/plugins/{id}/secrets/{key}": handleSecret,
+		"DELETE /api/plugins/{id}/secrets/{key}": handleSecret,
+	} {
+		mount(pat, fn)
+	}
+}
+func buildDiscoverOptions(opts RuntimeOptions) plugins.DiscoverOptions {
+	if opts.Discover != nil {
+		return *opts.Discover
+	}
+	out := plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR")), RepoRoot: strings.TrimSpace(opts.RepoRoot)}
+	if dir := strings.TrimSpace(os.Getenv("VRN_PLUGINS_CUSTOM_DIR")); dir != "" {
+		allow := strings.ToLower(strings.TrimSpace(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")))
+		if !slices.Contains([]string{"0", "false", "no", "off"}, allow) && (!opts.IsRemote || slices.Contains([]string{"1", "true", "yes", "on"}, allow)) {
+			out.CustomDir = dir
+		}
+	}
+	return out
+}
+func resolveSecretBox(opts RuntimeOptions) (*plugins.SecretBox, error) {
 	if raw := strings.TrimSpace(os.Getenv("VRN_MASTER_KEY")); raw != "" {
 		c, err := security.ParseSecretCipherFromEnv(raw)
 		if err != nil {
@@ -223,12 +246,12 @@ func resolvePluginSecretBox(a *App) (*plugins.SecretBox, error) {
 		}
 		return plugins.NewSecretBox(c)
 	}
-	if a != nil && credentials(a).IsRemote() {
+	if opts.IsRemote {
 		return nil, nil
 	}
 	var key [security.SecretKeySize]byte
-	if a != nil {
-		key = sha256.Sum256([]byte("vernier:local-plugin-secrets:v1:" + credentials(a).OperatorToken()))
+	if opts.OperatorToken != "" {
+		key = sha256.Sum256([]byte("vernier:local-plugin-secrets:v1:" + opts.OperatorToken))
 	} else {
 		_, _ = io.ReadFull(rand.Reader, key[:])
 	}
@@ -238,7 +261,6 @@ func resolvePluginSecretBox(a *App) (*plugins.SecretBox, error) {
 	}
 	return plugins.NewSecretBox(c)
 }
-
 func discoverPluginMap(opts plugins.DiscoverOptions) map[string]plugins.DiscoveredPlugin {
 	out := map[string]plugins.DiscoveredPlugin{}
 	items, _ := plugins.Discover(opts)
@@ -249,8 +271,7 @@ func discoverPluginMap(opts plugins.DiscoverOptions) map[string]plugins.Discover
 	}
 	return out
 }
-
-func loadPersistedPluginState(rt *pluginAppRuntime) {
+func loadPersistedState(rt *Runtime) {
 	data, err := os.ReadFile(rt.statePath)
 	var file struct {
 		Version int                              `json:"version"`
@@ -282,8 +303,7 @@ func loadPersistedPluginState(rt *pluginAppRuntime) {
 		rt.state[id] = entry
 	}
 }
-
-func (rt *pluginAppRuntime) mutateState(id string, fn func(*persistedPluginState)) {
+func (rt *Runtime) mutateState(id string, fn func(*persistedPluginState)) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.state[id] == nil {
@@ -310,29 +330,30 @@ func (rt *pluginAppRuntime) mutateState(id string, fn func(*persistedPluginState
 		}
 	}
 }
-
-func handlePluginsToggle(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
-	enable := strings.HasSuffix(r.URL.Path, "/enable")
-	err := rt.reg.Disable(st.ID)
-	if enable {
-		err = rt.reg.Enable(st.ID)
+func (rt *Runtime) writeUpdatedInfo(w http.ResponseWriter, id string, reconcile bool) {
+	if reconcile {
+		rt.reconcileTelegramIfMatch(id)
 	}
+	updated, _ := rt.reg.Get(id)
+	deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(updated))
+}
+func handleToggle(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
+	enable := strings.HasSuffix(r.URL.Path, "/enable")
+	err := map[bool]func(string) error{true: rt.reg.Enable, false: rt.reg.Disable}[enable](st.ID)
 	if err != nil {
 		writePluginErr(w, r, err)
 		return
 	}
 	rt.mutateState(st.ID, func(s *persistedPluginState) { s.Enabled = enable })
-	updated, _ := rt.reg.Get(st.ID)
-	deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(updated))
+	rt.writeUpdatedInfo(w, st.ID, true)
 }
-
-func handlePluginsTrust(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
+func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		BinarySHA256     string `json:"binary_sha256,omitempty"`
 		ToolSchemaSHA256 string `json:"tool_schema_sha256,omitempty"`
 	}
 	if !st.Executable || decodePluginJSON(r.Body, &req, true, true) != nil {
-		writeSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос доверия или неисполняемый плагин.")
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос доверия или неисполняемый плагин.")
 		return
 	}
 	rt.mu.Lock()
@@ -359,11 +380,9 @@ func handlePluginsTrust(rt *pluginAppRuntime, st plugins.PluginStatus, w http.Re
 		writePluginErr(w, r, err)
 		return
 	}
-	updated, _ := rt.reg.Get(st.ID)
-	deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(updated))
+	rt.writeUpdatedInfo(w, st.ID, false)
 }
-
-func handlePluginsTest(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
+func handleTest(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), pluginHealthTestTimeout)
 	defer cancel()
 	start := time.Now()
@@ -378,11 +397,10 @@ func handlePluginsTest(rt *pluginAppRuntime, st plugins.PluginStatus, w http.Res
 	detail, _ := plugins.SanitizeEgressText(strings.TrimSpace(res.Message))
 	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"ok": status == pluginapi.HealthStatusOK, "status": status, "latency_ms": latency, "detail": detail})
 }
-
-func handlePluginsConfigPatch(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
+func handleConfigPatch(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	var rawMap map[string]any
 	if decodePluginJSON(r.Body, &rawMap, false, false) != nil || rawMap == nil {
-		writeSecurityError(w, r, http.StatusBadRequest, "Некорректный JSON-запрос конфигурации плагина.")
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный JSON-запрос конфигурации плагина.")
 		return
 	}
 	rt.mu.Lock()
@@ -398,7 +416,7 @@ func handlePluginsConfigPatch(rt *pluginAppRuntime, st plugins.PluginStatus, w h
 	if manifest != nil {
 		for _, k := range manifest.SecretKeys() {
 			if _, present := patch[k]; present {
-				writeSecurityError(w, r, http.StatusBadRequest, fmt.Sprintf("field %q is a secret; use PUT /api/plugins/%s/secrets/%s", k, st.ID, k))
+				deskkit.WriteSecurityError(w, r, http.StatusBadRequest, fmt.Sprintf("field %q is a secret; use PUT /api/plugins/%s/secrets/%s", k, st.ID, k))
 				return
 			}
 		}
@@ -415,14 +433,12 @@ func handlePluginsConfigPatch(rt *pluginAppRuntime, st plugins.PluginStatus, w h
 		return
 	}
 	rt.mutateState(st.ID, func(s *persistedPluginState) { s.Config = filterNonSecretConfig(merged, manifest) })
-	updated, _ := rt.reg.Get(st.ID)
-	deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(updated))
+	rt.writeUpdatedInfo(w, st.ID, true)
 }
-
-func handlePluginsSecret(rt *pluginAppRuntime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
+func handleSecret(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	if !isSafePluginSegment(key) {
-		writeSecurityError(w, r, http.StatusBadRequest, "Некорректное имя ключа секрета.")
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректное имя ключа секрета.")
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -431,6 +447,7 @@ func handlePluginsSecret(rt *pluginAppRuntime, st plugins.PluginStatus, w http.R
 			return
 		}
 		rt.mutateState(st.ID, func(s *persistedPluginState) { delete(s.Secrets, key) })
+		rt.reconcileTelegramIfMatch(st.ID)
 		deskkit.WriteJSON(w, http.StatusOK, map[string]any{"key": key, "configured": false})
 		return
 	}
@@ -438,14 +455,14 @@ func handlePluginsSecret(rt *pluginAppRuntime, st plugins.PluginStatus, w http.R
 		Value string `json:"value"`
 	}
 	if decodePluginJSON(r.Body, &req, false, true) != nil || req.Value == "" || len(req.Value) > maxPluginSecretBytes {
-		writeSecurityError(w, r, http.StatusBadRequest, "Требуется непустое значение секрета размером не более 16 КиБ.")
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Требуется непустое значение секрета размером не более 16 КиБ.")
 		return
 	}
 	rt.mu.Lock()
 	manifest := rt.discovered[st.ID].Manifest
 	rt.mu.Unlock()
 	if manifest != nil && !slices.Contains(manifest.SecretKeys(), key) {
-		writeSecurityError(w, r, http.StatusBadRequest, fmt.Sprintf("ключ %q не объявлен как секрет в manifest плагина", key))
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, fmt.Sprintf("ключ %q не объявлен как секрет в manifest плагина", key))
 		return
 	}
 	if err := rt.reg.SetSecret(rt.projectID, st.ID, key, req.Value); err != nil {
@@ -453,7 +470,7 @@ func handlePluginsSecret(rt *pluginAppRuntime, st plugins.PluginStatus, w http.R
 		return
 	}
 	now := time.Now().UTC()
-	if rt.statePath != "" && rt.secretBox != nil {
+	if rt.secretBox != nil {
 		if sealed, err := rt.secretBox.SealSecret(rt.projectID, st.ID, key, req.Value); err == nil {
 			rt.mutateState(st.ID, func(s *persistedPluginState) {
 				if s.Secrets == nil {
@@ -463,25 +480,29 @@ func handlePluginsSecret(rt *pluginAppRuntime, st plugins.PluginStatus, w http.R
 			})
 		}
 	}
+	rt.reconcileTelegramIfMatch(st.ID)
 	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"key": key, "configured": true, "updated_at": now.Format(time.RFC3339)})
 }
-
-func (rt *pluginAppRuntime) buildInfo(st plugins.PluginStatus) pluginAPIInfo {
+func (rt *Runtime) reconcileTelegramIfMatch(id string) {
+	if id == DefaultTelegramPluginID {
+		rt.reconcileTelegramBridge()
+	}
+}
+func (rt *Runtime) buildInfo(st plugins.PluginStatus) PluginInfo {
 	rt.mu.Lock()
-	manifest := rt.discovered[st.ID].Manifest
-	var rawCfg map[string]any
+	manifest, rawCfg := rt.discovered[st.ID].Manifest, map[string]any(nil)
 	if cur := rt.state[st.ID]; cur != nil {
 		rawCfg = cur.Config
 	}
 	cfgCopy := filterNonSecretConfig(rawCfg, manifest)
 	rt.mu.Unlock()
-	caps, secrets, fields := make([]string, 0, len(st.Capabilities)), map[string]pluginAPISecretStatus{}, []pluginAPIConfigField{}
+	caps, secrets, fields := make([]string, 0, len(st.Capabilities)), map[string]PluginSecretStatus{}, []PluginConfigField{}
 	for _, c := range st.Capabilities {
 		caps = append(caps, string(c))
 	}
 	if list, err := rt.reg.ListSecretStatus(st.ID); err == nil {
 		for _, s := range list {
-			sec := pluginAPISecretStatus{Configured: s.Configured}
+			sec := PluginSecretStatus{Configured: s.Configured}
 			if s.UpdatedAt != nil {
 				sec.UpdatedAt = s.UpdatedAt.UTC().Format(time.RFC3339)
 			}
@@ -492,11 +513,7 @@ func (rt *pluginAppRuntime) buildInfo(st plugins.PluginStatus) pluginAPIInfo {
 	if st.State == plugins.PluginStateReady && st.LastUsedAt != nil && st.LastError == "" {
 		state = "running"
 	}
-	info := pluginAPIInfo{
-		ID: st.ID, DisplayName: cmp.Or(strings.TrimSpace(st.Name), st.ID), Version: cmp.Or(strings.TrimSpace(st.Version), "0.0.0"),
-		Origin: cmp.Or(pluginOriginAPI[st.Origin], "custom"), State: state, Enabled: st.Enabled, Capabilities: caps,
-		SandboxMode: string(st.SandboxMode), Config: cfgCopy, Secrets: secrets,
-	}
+	info := PluginInfo{ID: st.ID, DisplayName: cmp.Or(strings.TrimSpace(st.Name), st.ID), Version: cmp.Or(strings.TrimSpace(st.Version), "0.0.0"), Origin: cmp.Or(pluginOriginAPI[st.Origin], "custom"), State: state, Enabled: st.Enabled, Capabilities: caps, SandboxMode: string(st.SandboxMode), Config: cfgCopy, Secrets: secrets}
 	if manifest != nil {
 		info.DisplayName, info.Description = cmp.Or(strings.TrimSpace(manifest.Name), info.DisplayName), strings.TrimSpace(manifest.Description)
 		perms := manifest.Permissions
@@ -506,7 +523,7 @@ func (rt *pluginAppRuntime) buildInfo(st plugins.PluginStatus) pluginAPIInfo {
 			if f.Secret {
 				f.Type, f.Default = "secret", nil
 			}
-			fields = append(fields, pluginAPIConfigField{Key: f.Name, ConfigField: f})
+			fields = append(fields, PluginConfigField{Key: f.Name, ConfigField: f})
 		}
 	}
 	info.ConfigSchema.Fields = fields
@@ -522,10 +539,8 @@ func (rt *pluginAppRuntime) buildInfo(st plugins.PluginStatus) pluginAPIInfo {
 	}
 	return info
 }
-
 func filterNonSecretConfig(cfg map[string]any, m *pluginapi.Manifest) map[string]any {
-	out := map[string]any{}
-	var secretKeys []string
+	out, secretKeys := map[string]any{}, []string(nil)
 	if m != nil {
 		secretKeys = m.SecretKeys()
 	}
@@ -536,11 +551,9 @@ func filterNonSecretConfig(cfg map[string]any, m *pluginapi.Manifest) map[string
 	}
 	return out
 }
-
 func isSafePluginSegment(s string) bool {
 	return s != "" && len(s) <= 128 && !strings.Contains(s, "..") && !strings.ContainsAny(s, "/\\ \t\r\n\x00")
 }
-
 func decodePluginJSON(body io.Reader, dst any, optional, disallowUnknown bool) error {
 	if body == nil {
 		return map[bool]error{true: nil, false: errors.New("empty body")}[optional]
@@ -551,29 +564,22 @@ func decodePluginJSON(body io.Reader, dst any, optional, disallowUnknown bool) e
 	}
 	var extra any
 	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) && optional {
-			return nil
-		}
-		return err
+		return map[bool]error{true: nil, false: err}[errors.Is(err, io.EOF) && optional]
 	}
-	if dec.Decode(&extra) != io.EOF {
-		return errors.New("trailing JSON data")
-	}
-	return nil
+	return map[bool]error{true: nil, false: errors.New("trailing JSON data")}[dec.Decode(&extra) == io.EOF]
 }
-
 func writePluginErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, plugins.ErrPluginNotFound):
-		writeSecurityError(w, r, http.StatusNotFound, "Плагин не найден.")
+		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Плагин не найден.")
 	case errors.Is(err, plugins.ErrPluginDrifted), errors.Is(err, plugins.ErrPinMismatch), errors.Is(err, plugins.ErrSchemaDrift):
-		writeSecurityError(w, r, http.StatusConflict, err.Error())
+		deskkit.WriteSecurityError(w, r, http.StatusConflict, err.Error())
 	case errors.Is(err, plugins.ErrUntrustedPlugin), errors.Is(err, plugins.ErrPluginNotExecutable), errors.Is(err, plugins.ErrUnsafeBinary),
 		errors.Is(err, pluginapi.ErrInvalidConfig), errors.Is(err, pluginapi.ErrInvalidConfigSchema):
-		writeSecurityError(w, r, http.StatusBadRequest, err.Error())
+		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, err.Error())
 	case errors.Is(err, plugins.ErrSecretBoxUnavailable), errors.Is(err, security.ErrMissingMasterKey), errors.Is(err, security.ErrInvalidSecretKey):
-		writeSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище секретов плагинов недоступно: проверьте VRN_MASTER_KEY.")
+		deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Хранилище секретов плагинов недоступно: проверьте VRN_MASTER_KEY.")
 	default:
-		writeSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 	}
 }

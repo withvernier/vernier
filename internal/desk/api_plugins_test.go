@@ -13,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/plugins"
 	"vernier/internal/security"
 	"vernier/pkg/pluginapi"
 )
+
+const testMaxPluginSecretBytes = 16 << 10
 
 func testPluginsAPIManifest() pluginapi.Manifest {
 	minVal, maxVal := 1.0, 100.0
@@ -121,8 +124,9 @@ func setupTestPluginAppAndRegistry(t *testing.T, host string) (*App, http.Handle
 	if err != nil {
 		t.Fatalf("NewSecretBox: %v", err)
 	}
+	discOpts := plugins.DiscoverOptions{PluginsDir: pluginsDir, DisableSystemDir: true, DisableUserDir: true}
 	reg, err := plugins.NewRegistry(plugins.RegistryOptions{
-		Discover:        plugins.DiscoverOptions{PluginsDir: pluginsDir, DisableSystemDir: true, DisableUserDir: true},
+		Discover:        discOpts,
 		PinStore:        plugins.NewPinStore(filepath.Join(t.TempDir(), "pins.json")),
 		SecretBox:       box,
 		ProjectID:       "proj-e2e",
@@ -138,13 +142,20 @@ func setupTestPluginAppAndRegistry(t *testing.T, host string) (*App, http.Handle
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	app := &App{authRoot: t.TempDir(), project: "proj-e2e"}
-	SetTestPluginsRegistry(app, reg)
+	rt, err := plugindesk.OpenRuntime(plugindesk.RuntimeOptions{
+		AuthRoot: app.authRoot, ProjectID: "proj-e2e", Discover: &discOpts, Registry: reg, SecretBox: box,
+	})
+	if err != nil {
+		t.Fatalf("OpenRuntime: %v", err)
+	}
+	app.pluginsMu.Lock()
+	app.plugins = rt
+	app.pluginsMu.Unlock()
 	t.Cleanup(func() {
-		ResetPluginsRegistry(app)
+		app.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = reg.Shutdown(ctx)
 		cancel()
-		app.Close()
 	})
 	return app, app.Handler(host), binPath, manifest
 }
@@ -173,10 +184,7 @@ func TestPluginsAPIACLForbidsAgentAndConnector(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	app := &App{authRoot: t.TempDir(), project: "proj-acl"}
-	defer func() {
-		ResetPluginsRegistry(app)
-		app.Close()
-	}()
+	defer app.Close()
 	h := app.Handler(host)
 
 	endpoints := []struct {
@@ -216,7 +224,7 @@ func TestPluginsAPIOperatorLifecycleAndHealth(t *testing.T) {
 		t.Fatalf("GET /api/plugins = %d: %s", listRec.Code, listRec.Body.String())
 	}
 	var listResp struct {
-		Plugins []pluginAPIInfo `json:"plugins"`
+		Plugins []plugindesk.PluginInfo `json:"plugins"`
 	}
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil || len(listResp.Plugins) != 1 {
 		t.Fatalf("decode list = (%+v, %v)", listResp, err)
@@ -286,7 +294,7 @@ func TestPluginsAPIConfigValidationAndWriteOnlySecrets(t *testing.T) {
 	if rec := doPluginAPIRequest(h, host, opTok, http.MethodPut, "/api/plugins/"+manifest.ID+"/secrets/api_token", `{"value":""}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT empty secret = %d, want 400", rec.Code)
 	}
-	oversized := `{"value":"` + strings.Repeat("a", maxPluginSecretBytes+1) + `"}`
+	oversized := `{"value":"` + strings.Repeat("a", testMaxPluginSecretBytes+1) + `"}`
 	if rec := doPluginAPIRequest(h, host, opTok, http.MethodPut, "/api/plugins/"+manifest.ID+"/secrets/api_token", oversized); rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT oversized secret = %d, want 400", rec.Code)
 	}
@@ -303,7 +311,7 @@ func TestPluginsAPIConfigValidationAndWriteOnlySecrets(t *testing.T) {
 	}
 
 	getRec := doPluginAPIRequest(h, host, opTok, http.MethodGet, "/api/plugins/"+manifest.ID, "")
-	var single pluginAPIInfo
+	var single plugindesk.PluginInfo
 	if err := json.Unmarshal(getRec.Body.Bytes(), &single); err != nil {
 		t.Fatalf("unmarshal single: %v", err)
 	}
@@ -349,7 +357,7 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 		}
 	}
 
-	statePath := filepath.Join(root, pluginsStateFilename)
+	statePath := filepath.Join(root, plugindesk.StateFilename)
 	fi, err := os.Stat(statePath)
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("state file stat = (%v, %v), want mode 0600", fi, err)
@@ -358,19 +366,15 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("plugins-state.json leaked plaintext or unreadable: err=%v", err)
 	}
 
-	ResetPluginsRegistry(app1)
 	app1.Close()
 
 	app2 := &App{authRoot: root, project: "proj-persist"}
-	defer func() {
-		ResetPluginsRegistry(app2)
-		app2.Close()
-	}()
+	defer app2.Close()
 	rec := doPluginAPIRequest(app2.Handler(host), host, app2.OperatorToken(), http.MethodGet, "/api/plugins/"+manifest.ID, "")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), secretVal) {
 		t.Fatalf("GET after restart = %d: %s", rec.Code, rec.Body.String())
 	}
-	var restored pluginAPIInfo
+	var restored plugindesk.PluginInfo
 	if err := json.Unmarshal(rec.Body.Bytes(), &restored); err != nil {
 		t.Fatalf("unmarshal restored: %v", err)
 	}
