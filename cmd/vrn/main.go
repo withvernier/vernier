@@ -67,6 +67,7 @@ type CLI struct {
 	Journal  JournalCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Экспорт Дневника Координатора в Markdown/JSON (export)."`
 	Metrics  MetricsCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Метрики оптимизации харнеса и скилла (skill_sha), FPY и экспорт OTel GenAI JSONL."`
 	RAG      RAGCmd      `cmd:"" name:"rag" passthrough:"" group:"Операторские команды:" help:"Управление локальной базой знаний RAG (mount, unmount, reindex, status)."`
+	Plugin   PluginCmd   `cmd:"" name:"plugin" passthrough:"" group:"Операторские команды:" help:"Управление плагинами Vernier (list, status, inspect, enable, disable, trust, config, secret, test, install, remove, doctor)."`
 	Trace    TraceCmd    `cmd:"" group:"Операторские команды:" help:"Import scrubbed local agent traces."`
 
 	// Diagnostics and shell helpers.
@@ -445,6 +446,8 @@ func skipRootTargetResolution(name string, cli *CLI) bool {
 		return agentcli.WantsHelp(cli.Metrics.Args)
 	case "rag":
 		return agentcli.WantsHelp(cli.RAG.Args)
+	case "plugin":
+		return isPluginOfflineCommand(cli.Plugin.Args)
 	default:
 		return false
 	}
@@ -456,7 +459,7 @@ func resolveRootTarget(name string, cli *CLI, opts deskclient.TargetOptions) (in
 	}
 	target, err := deskclient.ResolveTarget(opts)
 	if err != nil {
-		if errors.Is(err, deskclient.ErrNoLiveDesk) && (name == "desk" || name == "doctor" || name == "worktree") {
+		if errors.Is(err, deskclient.ErrNoLiveDesk) && (name == "desk" || name == "doctor" || name == "worktree" || name == "plugin") {
 			return cli.Port, deskclient.TargetConfig{}, err, nil
 		}
 		return 0, deskclient.TargetConfig{}, nil, err
