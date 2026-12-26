@@ -489,4 +489,108 @@ describe("card-status unified resolver & production card layouts (ADR-0025)", ()
       ),
     ).toBe(true);
   });
+
+  it("maps schedule_deadlock, schedule_pending_result, and schedule_path_conflict honestly in RU and EN without idle fallback", () => {
+    const idleCandidate = makeEntity({ state: "results_due", runs: [] });
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+
+    const deadlockWithHint: TaskActionability = {
+      task_id: "t-dl-1",
+      lifecycle: "open",
+      group: "other",
+      phase: "results_due",
+      reason: "schedule_deadlock",
+      blocked_by_task: "VRN-812",
+      blocked_hint: "Взаимное ожидание слияния с VRN-812",
+    };
+    const dlSpec = resolveCardStatus(idleCandidate, humanStateLabel, deadlockWithHint);
+    expect(dlSpec.code).toBe("schedule_deadlock");
+    expect(dlSpec.variant).toBe("danger");
+    expect(dlSpec.label).toBe("Циклическая блокировка");
+    expect(dlSpec.isBlocked).toBe(true);
+    const dlView = resolveNextStepView(idleCandidate, deadlockWithHint);
+    expect(dlView.tone).toBe("danger");
+    expect(dlView.factLabel).toBe("Циклическая блокировка");
+    expect(dlView.stopReason).toBe("Взаимное ожидание слияния с VRN-812");
+    expect(dlView.factLabel).not.toBe(t("stream.statusIdle"));
+
+    const dlFallbackView = resolveNextStepView(idleCandidate, {
+      ...deadlockWithHint,
+      blocked_hint: undefined,
+    });
+    expect(dlFallbackView.stopReason).toBe("Взаимная блокировка с VRN-812");
+
+    const pendingWithTask: TaskActionability = {
+      task_id: "t-pr-1",
+      lifecycle: "open",
+      group: "other",
+      phase: "results_due",
+      reason: "schedule_pending_result",
+      blocked_by_task: "VRN-810",
+      blocked_hint: "Ждёт завершения слияния VRN-810",
+    };
+    const prSpec = resolveCardStatus(idleCandidate, humanStateLabel, pendingWithTask);
+    expect(prSpec.code).toBe("schedule_pending_result");
+    expect(prSpec.variant).toBe("warning");
+    expect(prSpec.label).toBe("Ждёт слияния VRN-810");
+    const prView = resolveNextStepView(idleCandidate, pendingWithTask);
+    expect(prView.tone).toBe("warning");
+    expect(prView.factLabel).toBe("Ждёт слияния VRN-810");
+    expect(prView.stopReason).toBe("Ждёт завершения слияния VRN-810");
+
+    const prNoTaskView = resolveNextStepView(idleCandidate, {
+      ...pendingWithTask,
+      blocked_by_task: undefined,
+      blocked_hint: undefined,
+    });
+    expect(prNoTaskView.factLabel).toBe("Ждёт слияния");
+    expect(prNoTaskView.stopReason).toBeNull();
+
+    const pathConflict: TaskActionability = {
+      task_id: "t-pc-1",
+      lifecycle: "open",
+      group: "other",
+      phase: "results_due",
+      reason: "schedule_path_conflict",
+      blocked_by_task: "VRN-815",
+    };
+    const pcSpec = resolveCardStatus(idleCandidate, humanStateLabel, pathConflict);
+    expect(pcSpec.code).toBe("schedule_path_conflict");
+    expect(pcSpec.variant).toBe("info");
+    expect(pcSpec.label).toBe("Ждёт освобождения файлов");
+    const pcView = resolveNextStepView(idleCandidate, pathConflict);
+    expect(pcView.tone).toBe("info");
+    expect(pcView.factLabel).toBe("Ждёт освобождения файлов");
+    expect(pcView.stopReason).toBe("Общие файлы с VRN-815");
+
+    const pcHintView = resolveNextStepView(idleCandidate, {
+      ...pathConflict,
+      blocked_hint: "Пересечение по api.go с VRN-815",
+    });
+    expect(pcHintView.stopReason).toBe("Пересечение по api.go с VRN-815");
+
+    // Closed tasks stay closed rather than showing a schedule blocker.
+    const closedSpec = resolveCardStatus(idleCandidate, humanStateLabel, {
+      ...deadlockWithHint,
+      lifecycle: "cancelled",
+    });
+    expect(closedSpec.code).toBe("cancelled");
+
+    // English locale labels
+    setLocale("en", { persist: false, notifyBridge: false });
+    expect(resolveNextStepView(idleCandidate, deadlockWithHint).factLabel).toBe("Deadlock");
+    expect(resolveNextStepView(idleCandidate, pendingWithTask).factLabel).toBe(
+      "Waiting for VRN-810",
+    );
+    expect(
+      resolveNextStepView(idleCandidate, {
+        ...pendingWithTask,
+        blocked_by_task: undefined,
+      }).factLabel,
+    ).toBe("Waiting for merge");
+    expect(resolveNextStepView(idleCandidate, pathConflict).factLabel).toBe(
+      "Waiting on shared files",
+    );
+  });
 });

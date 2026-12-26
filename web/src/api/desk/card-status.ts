@@ -1,6 +1,7 @@
 import {
   type ActionabilityGroup,
   type BoundActionabilityCommand,
+  formatActionabilityScheduleBlocker,
   getActionabilityActionKind,
   getActionabilityCommand,
   getActionabilityReasonCode,
@@ -9,7 +10,7 @@ import {
   type TaskActionability,
 } from "@/api/desk/actionability";
 import type { Integration } from "@/api/generated/model";
-import { t } from "@/lib/i18n";
+import { getLocale, t } from "@/lib/i18n";
 import { humanStateLabel } from "@/lib/stream-entity-labels";
 import type { StreamEntity } from "@/lib/stream-items";
 
@@ -190,6 +191,10 @@ function resolveClosedCardStatus(closedStatus: string): CardStatusSpec {
 function resolveActionabilityOverride(actionability?: TaskActionability): CardStatusSpec | null {
   if (!actionability) return null;
   if (actionability.lifecycle !== "open") return resolveClosedCardStatus(actionability.lifecycle);
+  const schedule = formatActionabilityScheduleBlocker(actionability, getLocale());
+  if (schedule) {
+    return { code: schedule.code, label: schedule.factLabel, variant: schedule.tone, isBlocked: true };
+  }
   const reason = getActionabilityReasonCode(actionability);
   if (reason === "merge_blocked") return { code: "merge_blocked", label: t("timeline.stepMergeBlocked"), variant: "danger", isBlocked: true };
   if (reason === "critical_renewal_due") return { code: "critical_renew", label: t("state.criticalRenew"), variant: "warning", isBlocked: true };
@@ -514,13 +519,19 @@ export function resolveNextStepView(
       : group === "past"
         ? t("state.done")
         : t("state.inProgress");
-  const factLabel = sanitizeFactLabel(spec.label, fallbackLabel);
-  const stopReason = blockedMerge
-    ? (mergeBlockedReason(entity.liveRef?.merge) ??
-      (actionability?.explanation?.trim() || t("timeline.stepMergeBlocked")))
-    : spec.isBlocked
-      ? actionability?.explanation?.trim() || factLabel
+  const schedule =
+    !entity.closedStatus && entity.kind !== "group" && actionability?.lifecycle === "open"
+      ? formatActionabilityScheduleBlocker(actionability, getLocale())
       : null;
+  const factLabel = schedule?.factLabel ?? sanitizeFactLabel(spec.label, fallbackLabel);
+  const stopReason = schedule
+    ? (schedule.stopReason ?? (actionability?.explanation?.trim() || null))
+    : blockedMerge
+      ? (mergeBlockedReason(entity.liveRef?.merge) ??
+        (actionability?.explanation?.trim() || t("timeline.stepMergeBlocked")))
+      : spec.isBlocked
+        ? actionability?.explanation?.trim() || factLabel
+        : null;
   const delegatedOrigin =
     actionability?.decision_origin === "human_direct" ||
     actionability?.decision_origin === "delegated_auto"

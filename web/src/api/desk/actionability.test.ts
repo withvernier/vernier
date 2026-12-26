@@ -2,7 +2,9 @@ import { afterEach, expect, it } from "bun:test";
 import { ZodError } from "zod";
 import {
   fetchActionability,
+  formatActionabilityScheduleBlocker,
   getActionabilityReasonCode,
+  getActionabilityScheduleBlocker,
   isActionabilityMergeBlocked,
   isOperatorActionability,
   type TaskActionability,
@@ -136,4 +138,113 @@ it("parses optional action_scope and detects merge_blocked reason and operator a
   expect(isActionabilityMergeBlocked(mergeBlockedTask)).toBe(true);
   expect(isActionabilityMergeBlocked({ reason: "merge_blocked" })).toBe(true);
   expect(isActionabilityMergeBlocked({ reason: "work_due" })).toBe(false);
+});
+
+it("parses additive schedule blocker fields and classifies schedule blockers cleanly", async () => {
+  const deadlockTask: TaskActionability = {
+    task_id: "t-deadlock",
+    lifecycle: "open",
+    phase: "results_due",
+    group: "other",
+    reason: "schedule_deadlock",
+    blocked_by_task: "VRN-202",
+    blocked_by_part: "R1",
+    blocked_hint: "Цикл ожидания между VRN-201 и VRN-202",
+  };
+  const pendingMergeTask: TaskActionability = {
+    task_id: "t-pending",
+    lifecycle: "open",
+    phase: "results_due",
+    group: "other",
+    reason: { code: "schedule_pending_result" },
+    blocked_by_task: "VRN-200",
+    blocked_hint: "Часть R1 ждёт слияния VRN-200",
+  };
+  const pathConflictTask: TaskActionability = {
+    task_id: "t-conflict",
+    lifecycle: "open",
+    phase: "results_due",
+    group: "other",
+    reason: "schedule_path_conflict",
+    blocked_by_task: "VRN-205",
+    blocked_by_part: "R2",
+    blocked_hint: null,
+  };
+  mockResponse({
+    items: [deadlockTask, pendingMergeTask, pathConflictTask],
+    counts,
+    rev: 17,
+  });
+
+  const page = await fetchActionability();
+  expect(page.items[0]?.blocked_by_task).toBe("VRN-202");
+  expect(page.items[0]?.blocked_by_part).toBe("R1");
+  expect(page.items[0]?.blocked_hint).toBe(
+    "Цикл ожидания между VRN-201 и VRN-202",
+  );
+  expect(page.items[2]?.blocked_hint).toBeNull();
+
+  expect(getActionabilityScheduleBlocker(deadlockTask)).toEqual({
+    kind: "deadlock",
+    blockedByTask: "VRN-202",
+    blockedByPart: "R1",
+    hint: "Цикл ожидания между VRN-201 и VRN-202",
+  });
+  expect(getActionabilityScheduleBlocker(pendingMergeTask)).toEqual({
+    kind: "pending_result",
+    blockedByTask: "VRN-200",
+    hint: "Часть R1 ждёт слияния VRN-200",
+  });
+  expect(getActionabilityScheduleBlocker(pathConflictTask)).toEqual({
+    kind: "path_conflict",
+    blockedByTask: "VRN-205",
+    blockedByPart: "R2",
+  });
+  expect(
+    getActionabilityScheduleBlocker({
+      reason: "schedule_deadlock",
+      blocked_by_task: "   ",
+      blocked_by_part: "",
+      blocked_hint: "  ",
+    }),
+  ).toEqual({ kind: "deadlock" });
+  expect(getActionabilityScheduleBlocker({ reason: "merge_blocked" })).toBeNull();
+  expect(getActionabilityScheduleBlocker({ reason: "work_due" })).toBeNull();
+  expect(getActionabilityScheduleBlocker(null)).toBeNull();
+
+  expect(formatActionabilityScheduleBlocker(deadlockTask, "ru")).toEqual({
+    kind: "deadlock",
+    code: "schedule_deadlock",
+    tone: "danger",
+    factLabel: "Циклическая блокировка",
+    stopReason: "Цикл ожидания между VRN-201 и VRN-202",
+  });
+  expect(
+    formatActionabilityScheduleBlocker(
+      { reason: "schedule_deadlock", blocked_by_task: "VRN-202" },
+      "en",
+    ),
+  ).toEqual({
+    kind: "deadlock",
+    code: "schedule_deadlock",
+    tone: "danger",
+    factLabel: "Deadlock",
+    stopReason: "Mutual deadlock with VRN-202",
+  });
+  expect(
+    formatActionabilityScheduleBlocker({ reason: "schedule_pending_result" }, "en"),
+  ).toEqual({
+    kind: "pending_result",
+    code: "schedule_pending_result",
+    tone: "warning",
+    factLabel: "Waiting for merge",
+    stopReason: null,
+  });
+  expect(formatActionabilityScheduleBlocker(pathConflictTask, "en")).toEqual({
+    kind: "path_conflict",
+    code: "schedule_path_conflict",
+    tone: "info",
+    factLabel: "Waiting on shared files",
+    stopReason: "Shared files with VRN-205",
+  });
 });
