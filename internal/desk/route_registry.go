@@ -54,6 +54,8 @@ func newDeskRouteRegistry() *RouteRegistry {
 	reg.MustRegisterAPI("run-snapshots", func(api huma.API, a *App) {
 		runtime.RegisterSnapshotsAPI(api, snapshotServiceFor(a))
 	})
+	reg.MustRegisterAPI("live-stream", registerLiveStreamAPI)
+	reg.MustRegisterMux("live-stream-sse", registerLiveStreamSSE)
 	registerCoreFeatureRoutes(reg)
 	reg.MustRegisterAPI("provenance", registerProvenanceAPI)
 	registerMetricsFeatureRoutes(reg)
