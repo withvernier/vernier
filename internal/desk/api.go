@@ -400,8 +400,30 @@ func mountPluginsMux(mux *http.ServeMux, a *App) {
 	plugindesk.MountMux(mux, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
 }
 
+type appTelegramActions struct {
+	*runtime.TelegramDeskBridge
+}
+
+var _ plugindesk.TelegramExtendedDeskActions = appTelegramActions{}
+
+func (a appTelegramActions) ListPending(ctx context.Context) ([]plugindesk.TelegramPendingItem, error) {
+	items, err := a.TelegramDeskBridge.ListPending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]plugindesk.TelegramPendingItem, len(items))
+	for i, it := range items {
+		out[i] = plugindesk.TelegramPendingItem{
+			GateLevel: it.GateLevel, Kind: it.Kind, TaskKey: it.TaskKey, Part: it.Part,
+			Title: it.Title, Summary: it.Summary, QuestionID: it.QuestionID,
+			ReviewID: it.ReviewID, Rev: it.Rev, Confidentiality: it.Confidentiality,
+		}
+	}
+	return out, nil
+}
+
 func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
-	return runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
+	return appTelegramActions{TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
 		Queries: func() (*dbgen.Queries, error) {
 			if a == nil || a.db == nil {
 				return nil, errors.New("telegram bridge: desk app database unavailable")
@@ -433,7 +455,31 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 			_, err := applyChange(a, ctx, Command{Action: action, ID: reviewID, Rev: rev, Body: reason, Sender: "human_direct"})
 			return err
 		},
+		SetCoordinatorPaused: func(ctx context.Context, paused bool) (string, error) {
+			if a == nil || a.db == nil {
+				return "", errors.New("telegram bridge: desk app database unavailable")
+			}
+			mode, reason := "armed", ""
+			if paused {
+				mode, reason = "paused", "paused via Telegram"
+			}
+			res, err := a.coordination().CoordinatorEngine().UpdateMode(ctx, coordination.CoordinatorModeRequest{Mode: mode, PauseReason: reason})
+			if err != nil {
+				return "", err
+			}
+			return res.Mode, nil
+		},
+		GetCoordinatorMode: func(ctx context.Context) (string, error) {
+			if a == nil || a.db == nil {
+				return "", errors.New("telegram bridge: desk app database unavailable")
+			}
+			st, err := dbgen.New(a.db).CoordinatorGetSettings(ctx)
+			if err != nil {
+				return "", err
+			}
+			return st.Mode, nil
+		},
 		ApproveDecisionAction: pluginapi.IngressDecisionApprove,
 		ReturnDecisionAction:  pluginapi.IngressDecisionReturn,
-	})
+	})}
 }

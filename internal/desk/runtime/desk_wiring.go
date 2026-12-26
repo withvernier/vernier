@@ -328,6 +328,20 @@ func TelegramOperatorContext(ctx context.Context) context.Context {
 	return deskkit.WithPrincipal(cmp.Or(ctx, context.Background()), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:telegram"})
 }
 
+// TelegramPendingItem describes a pending A1 question, A2 review, or A3 critical blocker.
+type TelegramPendingItem struct {
+	GateLevel       string
+	Kind            string
+	TaskKey         string
+	Part            string
+	Title           string
+	Summary         string
+	QuestionID      string
+	ReviewID        int64
+	Rev             int64
+	Confidentiality string
+}
+
 // TelegramDeskDeps wires Desk database and command callbacks into TelegramDeskBridge.
 type TelegramDeskDeps struct {
 	Queries               func() (*dbgen.Queries, error)
@@ -337,6 +351,8 @@ type TelegramDeskDeps struct {
 	ApplyStopRun          func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error
 	StopRunnerBestEffort  func(taskID string, runID int64, holder string)
 	ApplyDecision         func(ctx context.Context, reviewID, rev int64, action, reason string) error
+	SetCoordinatorPaused  func(ctx context.Context, paused bool) (mode string, err error)
+	GetCoordinatorMode    func(ctx context.Context) (mode string, err error)
 	ApproveDecisionAction string
 	ReturnDecisionAction  string
 }
@@ -399,11 +415,105 @@ func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error)
 			pending++
 		}
 	}
-	lines := []string{fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))}
+	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))
+	if mode, mErr := b.GetCoordinatorMode(ctx); mErr == nil && strings.TrimSpace(mode) != "" {
+		header += "\nРежим Координатора: " + strings.TrimSpace(mode)
+	}
+	lines := []string{header}
 	for i := range min(len(runs), 5) {
 		lines = append(lines, fmt.Sprintf("- VRN-%d %s (run #%d)", runs[i].Number, runs[i].Part, runs[i].ID))
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPendingItem, error) {
+	q, err := b.queries()
+	if err != nil {
+		return nil, err
+	}
+	rev, rErr := q.GetDeskRev(ctx)
+	blockers, bErr := q.DayListCriticalPriorities(ctx)
+	reviews, revErr := q.DayListReviewPriorities(ctx)
+	questions, qErr := q.DayListQuestionPriorities(ctx, true)
+	if err := cmp.Or(rErr, bErr, revErr, qErr); err != nil {
+		return nil, err
+	}
+	items := make([]TelegramPendingItem, 0, len(blockers)+len(reviews)+len(questions))
+	for _, c := range blockers {
+		conf := "public"
+		if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, c.LetterID); lErr != nil || row.Private {
+			conf = "private"
+		}
+		items = append(items, TelegramPendingItem{
+			GateLevel:       "A3",
+			Kind:            "critical",
+			TaskKey:         formatTelegramTaskKey(c.Number),
+			Part:            strings.TrimSpace(c.Part),
+			Title:           strings.TrimSpace(c.ChangeText),
+			Summary:         strings.TrimSpace(c.ChangeText),
+			QuestionID:      strconv.FormatInt(c.LetterID, 10),
+			Rev:             rev,
+			Confidentiality: conf,
+		})
+	}
+	for _, r := range reviews {
+		items = append(items, TelegramPendingItem{
+			GateLevel:       "A2",
+			Kind:            strings.TrimSpace(r.Kind),
+			TaskKey:         formatTelegramTaskKey(r.Number),
+			Part:            strings.TrimSpace(r.Part),
+			Title:           strings.TrimSpace(r.Title),
+			Summary:         strings.TrimSpace(r.Title),
+			ReviewID:        r.ID,
+			Rev:             rev,
+			Confidentiality: "public",
+		})
+	}
+	for _, qRow := range questions {
+		items = append(items, TelegramPendingItem{
+			GateLevel:       "A1",
+			Kind:            "question",
+			TaskKey:         formatTelegramTaskKey(qRow.Number),
+			Title:           strings.TrimSpace(qRow.Title),
+			Summary:         strings.TrimSpace(qRow.Title),
+			QuestionID:      strconv.FormatInt(qRow.LetterID, 10),
+			Rev:             rev,
+			Confidentiality: "public",
+		})
+	}
+	return items, nil
+}
+
+func (b *TelegramDeskBridge) SetCoordinatorPaused(ctx context.Context, paused bool) (string, error) {
+	if _, err := b.queries(); err != nil {
+		return "", err
+	}
+	if b.deps.SetCoordinatorPaused == nil {
+		return "", errors.New("telegram bridge: coordinator pause callback unavailable")
+	}
+	return b.deps.SetCoordinatorPaused(TelegramOperatorContext(ctx), paused)
+}
+
+func (b *TelegramDeskBridge) GetCoordinatorMode(ctx context.Context) (string, error) {
+	if b != nil && b.deps.GetCoordinatorMode != nil {
+		return b.deps.GetCoordinatorMode(TelegramOperatorContext(ctx))
+	}
+	q, err := b.queries()
+	if err != nil {
+		return "", err
+	}
+	st, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(st.Mode), nil
+}
+
+func formatTelegramTaskKey(num int32) string {
+	if num > 0 {
+		return fmt.Sprintf("VRN-%d", num)
+	}
+	return ""
 }
 
 func (b *TelegramDeskBridge) StopTaskRun(ctx context.Context, taskKey string) (string, error) {
