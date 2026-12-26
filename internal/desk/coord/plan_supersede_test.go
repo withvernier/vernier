@@ -105,20 +105,29 @@ func TestSupersedeFinishesAfterRefreshCancellation(t *testing.T) {
 	var changed bool
 	var err error
 	var status string
+	var recycled []recycledWorktreeCall
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var stopCtx context.Context
-		sup := planSupersedeSupervisor{stop: func(ctx context.Context, _ int64) error {
-			stopCtx = ctx
-			cancel()
-			checkDispatchTimeout(t, ctx, supersedeStopTimeout)
-			return nil
-		}}
+		sup := planSupersedeSupervisor{
+			stop: func(ctx context.Context, _ int64) error {
+				stopCtx = ctx
+				cancel()
+				checkDispatchTimeout(t, ctx, supersedeStopTimeout)
+				return nil
+			},
+			recycle: func(ctx context.Context, repoKey, wtPath, branch string) bool {
+				checkDispatchTimeout(t, ctx, CleanupGitTimeout)
+				recycled = append(recycled, recycledWorktreeCall{repo: repoKey, wtPath: wtPath, branch: branch})
+				return true
+			},
+		}
 		db := &planSupersedeDB{
 			t: t,
 			dispatches: []dbgen.CoordinatorDispatch{{
 				ID: 1, TaskKey: "APP-1", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchRunning,
+				WorktreePath: "/repo/.worktrees/wt-1", Branch: "coord/app-1-r1",
 			}},
 			beforeFinish: func(ctx context.Context) {
 				if stopCtx.Err() != context.Canceled {
@@ -134,15 +143,118 @@ func TestSupersedeFinishesAfterRefreshCancellation(t *testing.T) {
 	if err != nil || !changed || status != coordinator.DispatchStopped {
 		t.Fatalf("supersede changed = %v, error = %v, status = %q", changed, err, status)
 	}
+	wantRecycled := []recycledWorktreeCall{{repo: "repo", wtPath: "/repo/.worktrees/wt-1", branch: "coord/app-1-r1"}}
+	if !slices.Equal(recycled, wantRecycled) {
+		t.Fatalf("recycled = %+v, want %+v", recycled, wantRecycled)
+	}
+}
+
+func TestSupersedeFromApprovedTasksWhenCompatibleEmpty(t *testing.T) {
+	db := &planSupersedeDB{t: t, dispatches: []dbgen.CoordinatorDispatch{
+		{ID: 1, TaskKey: "APP-1", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchRunning, WorktreePath: "/repo/.worktrees/wt-1", Branch: "coord/app-1-r1"},
+		{ID: 2, TaskKey: "APP-2", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchRunning, WorktreePath: "/repo/.worktrees/wt-2", Branch: "coord/app-2-r1"},
+		{ID: 3, TaskKey: "APP-3", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchRunning, WorktreePath: "/repo/.worktrees/wt-3", Branch: "coord/app-3-r1"},
+		{ID: 4, TaskKey: "APP-4", PartKey: "R1", Repo: "other", PlanVersion: 1, Status: coordinator.DispatchRunning, WorktreePath: "/other/.worktrees/wt-4", Branch: "coord/app-4-r1"},
+		{ID: 5, TaskKey: "APP-5", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchQueued},
+	}}
+	var stopped []int64
+	var recycled []recycledWorktreeCall
+	sup := planSupersedeSupervisor{
+		stop: func(_ context.Context, id int64) error {
+			stopped = append(stopped, id)
+			return nil
+		},
+		recycle: func(_ context.Context, repoKey, wtPath, branch string) bool {
+			recycled = append(recycled, recycledWorktreeCall{repo: repoKey, wtPath: wtPath, branch: branch})
+			return true
+		},
+	}
+	taskByKey := map[string]schedule.Task{
+		"APP-1": {Repo: "repo", Plan: 2, Verdict: "approve", State: "results_due"},
+		"APP-2": {Repo: "repo", Plan: 3, Verdict: "return", State: "plan_due"},
+		"APP-3": {Repo: "repo", Plan: 4, Verdict: "approve", Kind: "group"},
+		"APP-4": {Repo: "other", Plan: 2, Verdict: "approve", State: "results_due"},
+		"APP-5": {Repo: " repo ", Plan: 2, Verdict: "approve", State: "results_due"},
+	}
+
+	changed, err := supersedeStalePlanDispatches(t.Context(), dbgen.New(db), sup, nil, "repo", taskByKey)
+	if err != nil || !changed {
+		t.Fatalf("supersede changed = %v, error = %v", changed, err)
+	}
+	if !slices.Equal(stopped, []int64{1, 5}) {
+		t.Fatalf("stopped = %v, want [1 5]", stopped)
+	}
+	wantStatuses := []string{
+		coordinator.DispatchStopped,
+		coordinator.DispatchRunning,
+		coordinator.DispatchRunning,
+		coordinator.DispatchRunning,
+		coordinator.DispatchStopped,
+	}
+	for i, row := range db.dispatches {
+		if row.Status != wantStatuses[i] {
+			t.Errorf("dispatch %d status = %q, want %q", row.ID, row.Status, wantStatuses[i])
+		}
+	}
+	wantRecycled := []recycledWorktreeCall{{repo: "repo", wtPath: "/repo/.worktrees/wt-1", branch: "coord/app-1-r1"}}
+	if !slices.Equal(recycled, wantRecycled) {
+		t.Fatalf("recycled = %+v, want %+v", recycled, wantRecycled)
+	}
+}
+
+func TestSupersedeRecyclesWorktreeUnlessSharedWithActive(t *testing.T) {
+	db := &planSupersedeDB{t: t, dispatches: []dbgen.CoordinatorDispatch{
+		{ID: 1, TaskKey: "APP-1", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchRunning, WorktreePath: "/repo/.worktrees/wt-shared", Branch: "coord/old"},
+		{ID: 2, TaskKey: "APP-1", PartKey: "R1", Repo: "repo", PlanVersion: 2, Status: coordinator.DispatchRunning, WorktreePath: "/repo/.worktrees/wt-shared", Branch: "coord/new"},
+		{ID: 3, TaskKey: "APP-2", PartKey: "R1", Repo: "repo", PlanVersion: 1, Status: coordinator.DispatchStalled, WorktreePath: "/repo/.worktrees/wt-stale", Branch: "coord/stale"},
+	}}
+	var recycled []recycledWorktreeCall
+	sup := planSupersedeSupervisor{
+		stop: func(context.Context, int64) error { return nil },
+		recycle: func(_ context.Context, repoKey, wtPath, branch string) bool {
+			recycled = append(recycled, recycledWorktreeCall{repo: repoKey, wtPath: wtPath, branch: branch})
+			return true
+		},
+	}
+	taskByKey := map[string]schedule.Task{
+		"APP-1": {Repo: "repo", Plan: 2, Verdict: "approve"},
+		"APP-2": {Repo: "repo", Plan: 2, Verdict: "approve"},
+	}
+
+	changed, err := supersedeStalePlanDispatches(t.Context(), dbgen.New(db), sup, nil, "repo", taskByKey)
+	if err != nil || !changed {
+		t.Fatalf("supersede changed = %v, error = %v", changed, err)
+	}
+	if db.dispatches[0].Status != coordinator.DispatchStopped || db.dispatches[1].Status != coordinator.DispatchRunning || db.dispatches[2].Status != coordinator.DispatchStopped {
+		t.Fatalf("unexpected statuses: %q, %q, %q", db.dispatches[0].Status, db.dispatches[1].Status, db.dispatches[2].Status)
+	}
+	wantRecycled := []recycledWorktreeCall{{repo: "repo", wtPath: "/repo/.worktrees/wt-stale", branch: "coord/stale"}}
+	if !slices.Equal(recycled, wantRecycled) {
+		t.Fatalf("recycled = %+v, want %+v", recycled, wantRecycled)
+	}
+}
+
+type recycledWorktreeCall struct {
+	repo   string
+	wtPath string
+	branch string
 }
 
 type planSupersedeSupervisor struct {
 	dispatchTimeoutSupervisor
-	stop func(context.Context, int64) error
+	stop    func(context.Context, int64) error
+	recycle func(context.Context, string, string, string) bool
 }
 
 func (s planSupersedeSupervisor) StopDispatch(ctx context.Context, id int64) error {
 	return s.stop(ctx, id)
+}
+
+func (s planSupersedeSupervisor) RecycleDispatchWorktree(ctx context.Context, repoKey, wtPath, branch string) bool {
+	if s.recycle == nil {
+		return false
+	}
+	return s.recycle(ctx, repoKey, wtPath, branch)
 }
 
 type planSupersedeDB struct {
@@ -249,4 +361,6 @@ func scanSupersedeDispatch(dest []any, row dbgen.CoordinatorDispatch) {
 	*dest[5].(*int64) = row.PlanVersion
 	*dest[6].(*string) = row.Repo
 	*dest[10].(*string) = row.Status
+	*dest[16].(*string) = row.Branch
+	*dest[17].(*string) = row.WorktreePath
 }
