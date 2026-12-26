@@ -441,8 +441,8 @@ func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (sched
 	if e.app == nil || e.app.DB == nil {
 		return schedule.Report{}, nil, errors.New("база данных не инициализирована")
 	}
-	var rawState json.RawMessage
-	if err := e.app.DB.QueryRow(ctx, e.app.StateQuery).Scan(&rawState); err != nil {
+	rawState, err := e.app.ReadOpenState(ctx)
+	if err != nil {
 		return schedule.Report{}, nil, err
 	}
 	repos := make(map[string]schedule.Repo, len(e.app.Repos))

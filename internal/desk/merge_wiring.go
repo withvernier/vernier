@@ -86,9 +86,10 @@ func (a *App) mergeService() *integration.Service {
 		return nil
 	}
 	return &integration.Service{
-		DB:         a.db,
-		StateQuery: stateQuery,
-		Worker:     &a.merges.Worker,
+		DB:                a.db,
+		StateQuery:        stateQuery,
+		StateSummaryQuery: stateSummaryQuery,
+		Worker:            &a.merges.Worker,
 		Repositories: integration.Repositories{
 			Project:        a.project,
 			Repos:          a.repos,

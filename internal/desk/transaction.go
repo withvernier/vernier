@@ -385,7 +385,7 @@ func (a *App) coordination() *coordination.Services {
 	a.coordOnce.Do(func() {
 		a.coordService = &coordination.Services{
 			Workspace: coordination.Workspace{
-				DB: a.db, StateQuery: stateQuery, Project: a.project, AuthRoot: a.authRoot, Repos: a.repos,
+				DB: a.db, StateQuery: stateQuery, StateSummaryQuery: stateSummaryQuery, Project: a.project, AuthRoot: a.authRoot, Repos: a.repos,
 				BranchResolver: branchesFor(a),
 			},
 			Actions: coordination.Actions{
