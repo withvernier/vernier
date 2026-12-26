@@ -20,10 +20,10 @@ import (
 
 type fakeTelegramExtendedClient struct {
 	fakeTelegramPluginClient
-	actionMu      sync.Mutex
-	chatActions   []string
-	actionNotify  chan string
-	replyErr      error
+	actionMu     sync.Mutex
+	chatActions  []string
+	actionNotify chan string
+	replyErr     error
 }
 
 func (f *fakeTelegramExtendedClient) SendChatAction(_ context.Context, _ string, action string) error {
@@ -557,5 +557,35 @@ func TestRegistryTelegramClientSendChatAction(t *testing.T) {
 	}
 	if !slices.Equal(rpc.methods, []string{telegramMethodChatAction}) {
 		t.Fatalf("rpc methods = %v, want [%s]", rpc.methods, telegramMethodChatAction)
+	}
+}
+
+func TestTelegramPromptTypingHeartbeat(t *testing.T) {
+	defer func(orig time.Duration) { telegramTypingInterval = orig }(telegramTypingInterval)
+	defer goleak.VerifyNone(t)
+	telegramTypingInterval = 15 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	promptCtx, release := context.WithCancel(ctx)
+	actionCh := make(chan string, 32)
+	client := &fakeTelegramExtendedClient{actionNotify: actionCh}
+	actions := &fakeTelegramExtendedActions{promptFn: func(context.Context, string) (string, error) { <-promptCtx.Done(); return "готово", nil }}
+	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+	bridge.promptWG.Add(1)
+	defer bridge.promptWG.Wait()
+	defer cancel()
+	go bridge.runPromptWorker(ctx, TelegramInboundEvent{MessageID: 61}, "долгий запрос")
+	for range 3 {
+		select {
+		case <-actionCh:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for typing heartbeat: %v", client.snapshotActions())
+		}
+	}
+	release()
+	bridge.promptWG.Wait()
+	afterDone := len(client.snapshotActions())
+	time.Sleep(4 * telegramTypingInterval)
+	if got := client.snapshotActions(); len(got) != afterDone || afterDone < 3 || slices.ContainsFunc(got, func(a string) bool { return a != "typing" }) {
+		t.Fatalf("typing actions = %v (afterDone=%d), want stable >= 3 typing", got, afterDone)
 	}
 }

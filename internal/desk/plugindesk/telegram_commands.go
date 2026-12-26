@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -21,6 +22,8 @@ const (
 	telegramPromptAckMsg     = "⏳ Передал Координатору…"
 	maxTelegramErrorRunes    = 220
 )
+
+var telegramTypingInterval = 4 * time.Second
 
 type telegramEventCtxKey struct{}
 
@@ -104,8 +107,10 @@ func (b *TelegramBridge) runPromptWorker(ctx context.Context, ev TelegramInbound
 	case <-ctx.Done():
 		return
 	}
-	b.sendTypingBestEffort(ctx)
+	stopTyping := b.startTypingHeartbeat(ctx)
+	defer stopTyping()
 	reply, err := b.actions.SendCoordinatorPrompt(ctx, text)
+	stopTyping()
 	if ctx.Err() != nil {
 		return
 	}
@@ -115,6 +120,36 @@ func (b *TelegramBridge) runPromptWorker(ctx context.Context, ev TelegramInbound
 		return
 	}
 	b.sendReply(ctx, ev, cmp.Or(strings.TrimSpace(reply), "Сообщение передано Координатору."))
+}
+
+func (b *TelegramBridge) startTypingHeartbeat(ctx context.Context) func() {
+	b.sendTypingBestEffort(ctx)
+	interval := telegramTypingInterval
+	if interval <= 0 {
+		return func() {}
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				if hbCtx.Err() != nil {
+					return
+				}
+				b.sendTypingBestEffort(hbCtx)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func (b *TelegramBridge) sendTypingBestEffort(ctx context.Context) {
