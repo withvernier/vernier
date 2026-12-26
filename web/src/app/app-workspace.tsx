@@ -54,6 +54,7 @@ export function AppWorkspaceHeader({
     setActiveOverlay,
     navigation,
     activeOverlay,
+    closeOverlay,
     toggleOverlay,
     openOverlay,
     themePreference,
@@ -109,11 +110,13 @@ export function AppWorkspaceHeader({
         rev={desk.rev}
         pendingCount={pendingCount}
         setLinkedSheetId={setHoveredLinkSheet}
+        activeOverlay={activeOverlay}
         setActiveOverlay={setActiveOverlay}
         navigation={navigation}
       />
       <DeskCommands
         activeOverlay={activeOverlay}
+        closeOverlay={closeOverlay}
         toggleOverlay={toggleOverlay}
         openOverlay={openOverlay}
         activeRunsCount={desk.activeRunsCount}

@@ -16,7 +16,7 @@ import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { OnboardingSkillsDriftChip } from "@/features/onboarding/onboarding-skills-drift-chip";
 import { cn } from "@/lib/cn";
 import { useHoveredLinkSheet } from "@/lib/hover-link-store";
-import { useT } from "@/lib/i18n";
+import { type Locale, t as translate, useLocale, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { LiveBinaryStaleIndicator } from "./binary-stale-banner";
 import type { useDeskNavigation } from "./use-desk-navigation";
@@ -126,6 +126,85 @@ function ProjectBadgeMark({ statusDotClass }: { statusDotClass: string }) {
   );
 }
 
+export function formatProjectConnectionLabel(
+  dataMode: DataMode,
+  locale: Locale,
+): string {
+  if (dataMode === "demo") {
+    return translate("header.modeDemo", undefined, locale);
+  }
+  return locale === "ru" ? "Подключено" : "Connected";
+}
+
+function ProjectSwitcherMenuContent({
+  availableProjects,
+  project,
+  displayProject,
+  dataMode,
+  setDataMode,
+  kitOpen,
+  setKitOpen,
+  rev,
+  connectionLabel,
+  onChooseProject,
+}: Pick<
+  WorkspaceRailProps,
+  "availableProjects" | "project" | "displayProject" | "dataMode" | "setDataMode" | "kitOpen" | "setKitOpen" | "rev"
+> & {
+  connectionLabel: string;
+  onChooseProject: (p: ProjectItem, isCurrent: boolean) => void;
+}) {
+  const t = useT();
+  return (
+    <MenuContent align="start">
+      {availableProjects.map((p) => {
+        const isCurrent = p.id === project.id || p.name === displayProject;
+        return (
+          <MenuItem
+            key={p.id}
+            data-project-option={p.id}
+            onClick={() => onChooseProject(p, isCurrent)}
+          >
+            <FolderGit2 />
+            <span className="flex-1 truncate">{p.name}</span>
+            {p.href?.startsWith("/p/") && (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {p.href.replace(/\/$/, "")}
+              </span>
+            )}
+            {isCurrent && <Check className="size-3.5 text-foreground" />}
+          </MenuItem>
+        );
+      })}
+      <MenuSeparator />
+      <MenuItem onClick={() => setDataMode((m) => (m === "live" ? "demo" : "live"))}>
+        <Radio />
+        <span className="flex-1">
+          {t("header.mode", {
+            mode: dataMode === "live" ? t("header.modeLive") : t("header.modeDemo"),
+          })}
+        </span>
+        <span className="text-[10.5px] text-muted-foreground">{connectionLabel}</span>
+      </MenuItem>
+      <MenuItem onClick={() => setKitOpen((v) => !v)}>
+        <Palette />
+        {kitOpen ? t("nav.backToDesk") : t("nav.designSystem")}
+      </MenuItem>
+      {rev > 0 && (
+        <>
+          <MenuSeparator />
+          <div
+            data-project-menu-diagnostic="true"
+            className="px-2.5 py-0.5 text-[10px] text-muted-foreground/65 select-none"
+          >
+            {connectionLabel} · sync #{rev}
+          </div>
+        </>
+      )}
+    </MenuContent>
+  );
+}
+
 function ProjectBadgeControl({
   availableProjects,
   project,
@@ -153,11 +232,16 @@ function ProjectBadgeControl({
   | "rev"
 >) {
   const t = useT();
+  const [locale] = useLocale();
+  const connectionLabel = formatProjectConnectionLabel(dataMode, locale);
   if (availableProjects.length <= 1) {
+    const badgeSummary = `${displayProject} · ${connectionLabel}`;
     return (
-      <Tooltip content={`${displayProject} · ${t("header.modeLive")} · r${rev}`}>
+      <Tooltip content={badgeSummary}>
         <div
-          data-project-badge="live"
+          data-project-badge={dataMode}
+          data-connection-status={connectionLabel}
+          aria-label={badgeSummary}
           className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left select-none"
         >
           <ProjectBadgeMark statusDotClass={statusDotClass} />
@@ -189,7 +273,8 @@ function ProjectBadgeControl({
           <button
             type="button"
             data-project-switcher-trigger="true"
-            aria-label={t("header.project", { name: displayProject })}
+            data-connection-status={connectionLabel}
+            aria-label={`${t("header.project", { name: displayProject })} · ${connectionLabel}`}
             className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left hover:bg-surface-hover/70 active:scale-[0.98] transition-all cursor-pointer"
           >
             <ProjectBadgeMark statusDotClass={statusDotClass} />
@@ -200,41 +285,18 @@ function ProjectBadgeControl({
           </button>
         }
       />
-      <MenuContent align="start">
-        {availableProjects.map((p) => {
-          const isCurrent = p.id === project.id || p.name === displayProject;
-          return (
-            <MenuItem
-              key={p.id}
-              data-project-option={p.id}
-              onClick={() => handleChooseProject(p, isCurrent)}
-            >
-              <FolderGit2 />
-              <span className="flex-1 truncate">{p.name}</span>
-              {p.href?.startsWith("/p/") && (
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {p.href.replace(/\/$/, "")}
-                </span>
-              )}
-              {isCurrent && <Check className="size-3.5 text-foreground" />}
-            </MenuItem>
-          );
-        })}
-        <MenuSeparator />
-        <MenuItem onClick={() => setDataMode((m) => (m === "live" ? "demo" : "live"))}>
-          <Radio />
-          <span className="flex-1">
-            {t("header.mode", {
-              mode: dataMode === "live" ? t("header.modeLive") : t("header.modeDemo"),
-            })}
-          </span>
-          <span className="font-mono text-[10px] text-muted-foreground">r{rev}</span>
-        </MenuItem>
-        <MenuItem onClick={() => setKitOpen((v) => !v)}>
-          <Palette />
-          {kitOpen ? t("nav.backToDesk") : t("nav.designSystem")}
-        </MenuItem>
-      </MenuContent>
+      <ProjectSwitcherMenuContent
+        availableProjects={availableProjects}
+        project={project}
+        displayProject={displayProject}
+        dataMode={dataMode}
+        setDataMode={setDataMode}
+        kitOpen={kitOpen}
+        setKitOpen={setKitOpen}
+        rev={rev}
+        connectionLabel={connectionLabel}
+        onChooseProject={handleChooseProject}
+      />
     </Menu>
   );
 }
@@ -262,6 +324,7 @@ interface WorkspaceRailProps {
   setLinkedSheetId: (
     next: string | null | ((cur: string | null) => string | null),
   ) => void;
+  activeOverlay?: DeskOverlayMode;
   setActiveOverlay: (overlay: DeskOverlayMode) => void;
   navigation: Pick<
     ReturnType<typeof useDeskNavigation>,
@@ -337,6 +400,7 @@ export function WorkspaceRail({
   pendingCount,
   linkedSheetId: propLinkedSheetId,
   setLinkedSheetId,
+  activeOverlay = null,
   setActiveOverlay,
   navigation,
 }: WorkspaceRailProps) {
@@ -410,6 +474,7 @@ export function WorkspaceRail({
             handleTabPointerDown={handleTabPointerDown}
             linkedSheetId={linkedSheetId}
             setLinkedSheetId={setLinkedSheetId}
+            overlayActive={activeOverlay !== null}
             setActiveOverlay={setActiveOverlay}
             hasStreamOpen={hasStreamOpen}
             pendingCount={pendingCount}
