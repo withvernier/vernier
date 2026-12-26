@@ -207,7 +207,17 @@ describe("9-locale dictionary completeness for hunk notes", () => {
       for (const value of Object.values(dict)) {
         expect(value.trim().length).toBeGreaterThan(0);
       }
+      expect(dict.promoteConfirmWarning).not.toContain("review_diff_comment");
+      expect(dict.promoteNoRequestHint).not.toContain("request_id");
     }
+    expect(DIFF_HUNK_NOTES_LABELS.ru.panelTitle).toBe("Заметки команды к коду");
+    expect(DIFF_HUNK_NOTES_LABELS.en.panelTitle).toBe("Team code notes");
+    expect(DIFF_HUNK_NOTES_LABELS.ru.hunkLabel).toBe("Фрагмент");
+    expect(DIFF_HUNK_NOTES_LABELS.en.hunkLabel).toBe("Section");
+    expect(DIFF_HUNK_NOTES_LABELS.ru.staleBadge).toBe("Код изменился");
+    expect(DIFF_HUNK_NOTES_LABELS.en.staleBadge).toBe("Code changed");
+    expect(DIFF_HUNK_NOTES_LABELS.ru.promoteConfirmSubmit).toBe("Отправить агенту как замечание");
+    expect(DIFF_HUNK_NOTES_LABELS.en.promoteConfirmSubmit).toBe("Send as agent feedback");
   });
 });
 
@@ -333,6 +343,10 @@ describe("DiffHunkNotesPanel and DiffSheet integration", () => {
     expect(html).toContain('data-hunk-note-stale="true"');
     expect(html).toContain('data-hunk-note-depth="1"');
     expect(html).toContain('data-hunk-note-promoted-comment="555"');
+    expect(html).toContain("Заметки команды к коду");
+    expect(html).toContain("Код изменился");
+    expect(html).toContain("Отправить агенту");
+    expect(html).toContain("blob_oid");
     expect(html).toContain("Корневая приватная заметка");
     expect(html).toContain("Ответ команды, продвинутый в ревью");
   });

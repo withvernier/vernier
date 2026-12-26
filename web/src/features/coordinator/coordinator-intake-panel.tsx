@@ -19,7 +19,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { type Locale, t, useLocale, useT } from "@/lib/i18n";
 import type {
   CoordinatorIntakeEnqueueRequest,
   CoordinatorIntakeJobView,
@@ -44,27 +44,44 @@ const JOB_STATUS_META: Record<string, { label: string; variant: DiceStatusVarian
   rejected: { get label() { return t("coordinator.intakeStatusRejected"); }, variant: "warning" },
 };
 
-const INTEGRITY_META: Record<string, { label: string; variant: DiceStatusVariant }> = {
-  untrusted: { label: "untrusted", variant: "warning" },
-  sanitized: { label: "sanitized", variant: "info" },
-  verified: { label: "verified", variant: "success" },
+const INTEGRITY_VARIANT: Record<string, DiceStatusVariant> = {
+  untrusted: "warning",
+  sanitized: "info",
+  verified: "success",
+};
+
+const IFC_BADGE_LABELS: Partial<Record<Locale, {
+  untrusted: string; sanitized: string; verified: string; private: string; public: string;
+}>> = {
+  ru: { untrusted: "Внешний источник", sanitized: "Очищено", verified: "Проверено", private: "Только для команды", public: "Видно агентам" },
+  en: { untrusted: "External input", sanitized: "Sanitized", verified: "Verified", private: "Team only", public: "Visible to agents" },
 };
 
 function IfcBadges({ integrity, confidentiality }: { integrity: string; confidentiality: string }) {
+  const [locale] = useLocale();
+  const labels = IFC_BADGE_LABELS[locale] ?? IFC_BADGE_LABELS.en!;
   const intKey = (integrity || "untrusted").toLowerCase();
   const confKey = (confidentiality || "public").toLowerCase();
-  const intMeta = INTEGRITY_META[intKey] ?? { label: intKey, variant: "neutral" as const };
+  const intVariant = INTEGRITY_VARIANT[intKey] ?? "neutral";
+  const intLabel = intKey === "untrusted"
+    ? labels.untrusted
+    : intKey === "sanitized"
+      ? labels.sanitized
+      : intKey === "verified"
+        ? labels.verified
+        : intKey;
   const isPrivate = confKey === "private";
+  const confLabel = isPrivate ? labels.private : confKey === "public" ? labels.public : confKey;
 
   return (
     <div className="inline-flex flex-wrap items-center gap-1" data-intake-ifc="true">
-      <Badge variant={intMeta.variant} mono className="text-[10px]">
+      <Badge variant={intVariant} title={`integrity:${intKey}`} className="text-[10px]">
         {intKey === "verified" ? <ShieldCheck className="size-2.5" /> : <Shield className="size-2.5" />}
-        integrity:{intMeta.label}
+        {intLabel}
       </Badge>
-      <Badge variant={isPrivate ? "warning" : "outline"} mono className="text-[10px]">
+      <Badge variant={isPrivate ? "warning" : "outline"} title={confKey} className="text-[10px]">
         {isPrivate && <Lock className="size-2.5" />}
-        {confKey}
+        {confLabel}
       </Badge>
     </div>
   );

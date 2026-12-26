@@ -23,7 +23,7 @@ import type {
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { normalizeSpecSlug, useDeskNav } from "@/lib/nav-graph";
-import { useT } from "@/lib/i18n";
+import { type Locale, useLocale, useT } from "@/lib/i18n";
 import { humanDocStatusMeta } from "./sheet-labels";
 import { SheetActions } from "./sheet-actions";
 import { useIndexedDoc } from "./use-indexed-doc";
@@ -363,9 +363,16 @@ function ragMarkdownBody(doc: RAGReadResponse): string | undefined {
   return source;
 }
 
+const RAG_SOURCE_LABELS: Partial<Record<Locale, { trusted: string; untrusted: string; external: string }>> = {
+  ru: { trusted: "Проверенный источник", untrusted: "Непроверенный источник", external: "Внешний источник" },
+  en: { trusted: "Verified source", untrusted: "Unverified source", external: "External input" },
+};
+
 function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
   Pick<DocSheetProps, "isLive" | "onFoldSheet" | "onCloseSheet"> & { uri: string }) {
   const t = useT();
+  const [locale] = useLocale();
+  const sourceLabels = RAG_SOURCE_LABELS[locale] ?? RAG_SOURCE_LABELS.en!;
   const [doc, setDoc] = React.useState<RAGReadResponse | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
@@ -405,8 +412,14 @@ function RAGDocSheet({ uri, isLive = true, onFoldSheet, onCloseSheet }:
             <h2 className="break-words text-[20px] font-semibold">{cleanRAGTitle(doc.title) || uri}</h2>
             <div className="flex flex-wrap gap-1.5">
               {authority && <Badge variant={authority.variant}>{authority.label}</Badge>}
-              <Badge variant={doc.trust === "trusted" ? "success" : "warning"}>{doc.trust}</Badge>
-              {doc.tainted && <Badge variant="warning">tainted</Badge>}
+              <Badge variant={doc.trust === "trusted" ? "success" : "warning"} title={`trust: ${doc.trust}`}>
+                {doc.trust === "trusted" ? sourceLabels.trusted : sourceLabels.untrusted}
+              </Badge>
+              {doc.tainted && (
+                <Badge variant="warning" data-rag-doc-tainted="true" title="IFC tainted">
+                  {sourceLabels.external}
+                </Badge>
+              )}
             </div>
             {markdown?.trim() ? <MarkdownProse content={markdown} stripFrontmatter={false} /> : (
               <div className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed [overflow-wrap:anywhere]">
