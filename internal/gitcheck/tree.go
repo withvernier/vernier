@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,10 @@ import (
 )
 
 func runTreeGit(ctx context.Context, root string, extraEnv []string, args ...string) (string, error) {
+	return runTreeGitWithInput(ctx, root, extraEnv, nil, args...)
+}
+
+func runTreeGitWithInput(ctx context.Context, root string, extraEnv []string, stdin io.Reader, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	fullArgs := append([]string{
@@ -22,11 +27,14 @@ func runTreeGit(ctx context.Context, root string, extraEnv []string, args ...str
 		"-c", "core.fsmonitor=false",
 	}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.Stdin = stdin
+	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"),
 		"LC_ALL=C",
 		"HOME=" + os.Getenv("HOME"),
 		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=",
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_OPTIONAL_LOCKS=0",
@@ -34,6 +42,9 @@ func runTreeGit(ctx context.Context, root string, extraEnv []string, args ...str
 		"GIT_CONFIG_NOSYSTEM=1",
 	}, extraEnv...)
 	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return strings.TrimSpace(string(out)), ctx.Err()
+	}
 	return strings.TrimSpace(string(out)), err
 }
 

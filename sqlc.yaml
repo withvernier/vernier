@@ -37,6 +37,7 @@ sql:
       - "internal/desk/sql/queries/runs.sql"
       - "internal/desk/sql/queries/workspace.sql"
       - "internal/desk/sql/queries/runs_hooks.sql"
+      - "internal/desk/sql/queries/runs_snapshots.sql"
       - "internal/desk/sql/queries/search.sql"
       - "internal/desk/sql/queries/shared_context.sql"
       - "internal/desk/sql/queries/signals.sql"
