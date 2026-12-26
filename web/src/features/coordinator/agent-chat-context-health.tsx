@@ -217,7 +217,7 @@ export function SessionDetailsPopoverBody({
   return (
     <div data-agent-chat-session-popover="true" className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <Status variant={isRunning ? "info" : "neutral"} ping={isRunning}>
+        <Status variant={isRunning ? "info" : "neutral"} ping={isRunning} className="whitespace-nowrap shrink-0">
           {statusText}
         </Status>
         {session.profile_id && (
@@ -322,7 +322,11 @@ function SessionStatusPopover({
 
   if (!session) {
     return (
-      <Status variant={isRunning ? "info" : "neutral"} ping={isRunning}>
+      <Status
+        variant={isRunning ? "info" : "neutral"}
+        ping={isRunning}
+        className="whitespace-nowrap shrink-0"
+      >
         {statusText}
       </Status>
     );
@@ -344,18 +348,20 @@ function SessionStatusPopover({
         data-agent-chat-cli-session={cliRef || undefined}
         title={triggerTitle}
         aria-label={tr("coordinator.contextHealth.ariaLabel")}
-        className="inline-flex shrink-0 items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer"
+        className="inline-flex shrink-0 whitespace-nowrap items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer"
       >
         <Status
           variant={isRunning ? "info" : "neutral"}
           ping={isRunning}
-          className="transition-colors hover:border-border-strong"
+          className="whitespace-nowrap shrink-0 transition-colors hover:border-border-strong"
         >
-          <span>{statusText}</span>
-          <ChevronDown
-            className={cn("ml-0.5 size-2.5 opacity-60 transition-transform", open && "rotate-180")}
-            aria-hidden="true"
-          />
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span>{statusText}</span>
+            <ChevronDown
+              className={cn("size-2.5 shrink-0 opacity-60 transition-transform", open && "rotate-180")}
+              aria-hidden="true"
+            />
+          </span>
         </Status>
       </PopoverTrigger>
       <PopoverContent

@@ -573,4 +573,25 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     expect(runnersSectionHtml).toContain('data-chat-settings-panel="runners"');
     expect(runnersSectionHtml).toContain('data-chat-settings-wave-preview="true"');
   });
+
+  it("renders compact single-row CoordinatorLogViewer toolbar with collapsible metadata block", () => {
+    const dispatch = makeResumableDispatch({ branch: "feat/vrn-1251-r1", worktree_path: "/tmp/wt/1251", log_path: "/tmp/1251.log", work_run_id: 99, pid: 4321 });
+    const collapsedHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorLogViewerView, { dispatch, logData: { dispatch_id: 301, status: "running", lines: "hello" }, loading: false, error: null, onReload: () => {} }),
+    );
+    expect(collapsedHtml).toContain('data-log-toolbar-row="true"');
+    expect(collapsedHtml).toContain("flex-nowrap");
+    expect(collapsedHtml).toContain('data-log-meta-toggle="true"');
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).toContain('data-log-meta-open="false"');
+    expect(collapsedHtml).toMatch(/data-log-meta-panel="true"[^>]*hidden/);
+    const expandedHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorLogViewerView, { dispatch, logData: { dispatch_id: 301, status: "running", lines: "hello" }, loading: false, error: null, initialMetaOpen: true, onReload: () => {} }),
+    );
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain('data-log-meta-open="true"');
+    expect(expandedHtml).not.toMatch(/data-log-meta-panel="true"[^>]*hidden/);
+    expect(expandedHtml).toContain("feat/vrn-1251-r1");
+    expect(expandedHtml).toContain("PID 4321");
+  });
 });

@@ -368,4 +368,65 @@ describe("AgentChatContextHealth (Quiet Precision)", () => {
       dom.window.close();
     }
   });
+
+  it("keeps the session status pill and chevron on a single non-wrapping line", () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const session = makeSession({ status: "active" });
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <AgentChatHeaderMeta
+          session={session}
+          settings={{ max_turns_per_session: 20 }}
+          selectedSessionId={null}
+          isViewingHistory={false}
+          isRunning={false}
+          enabled
+          disabled={false}
+          onResetSession={() => {}}
+        />
+      </TooltipProvider>,
+    );
+
+    const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
+    try {
+      const trigger = dom.window.document.querySelector('[data-agent-chat-session-trigger="true"]');
+      expect(trigger?.className).toContain("whitespace-nowrap");
+      expect(trigger?.className).toContain("shrink-0");
+
+      const statusPill = trigger?.querySelector('[data-slot="status"]');
+      expect(statusPill?.className).toContain("whitespace-nowrap");
+      expect(statusPill?.className).toContain("shrink-0");
+
+      const statusLabel = statusPill?.querySelector('[data-slot="status-label"]');
+      const inlineRow = statusLabel?.firstElementChild;
+      expect(inlineRow?.className).toContain("inline-flex");
+      expect(inlineRow?.className).toContain("items-center");
+      expect(inlineRow?.className).toContain("whitespace-nowrap");
+      expect(inlineRow?.textContent).toBe("Сессия активна");
+
+      const chevron = inlineRow?.querySelector("svg");
+      expect(chevron).not.toBeNull();
+      expect(chevron?.getAttribute("class")).toContain("shrink-0");
+    } finally {
+      dom.window.close();
+    }
+
+    const noSessionHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <AgentChatHeaderMeta
+          session={null}
+          settings={{ max_turns_per_session: 20 }}
+          selectedSessionId={null}
+          isViewingHistory={false}
+          isRunning
+          enabled
+          disabled={false}
+          onResetSession={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(noSessionHtml).toContain("whitespace-nowrap");
+    expect(noSessionHtml).toContain("shrink-0");
+  });
 });

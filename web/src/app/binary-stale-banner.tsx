@@ -161,12 +161,12 @@ export function BinaryStaleToastCard({
       data-binary-stale-toast="true"
       data-binary-stale-expanded={expanded ? "true" : "false"}
       data-binary-stale-reason={trimmedReason || undefined}
-      className="relative inline-flex flex-col items-end"
+      className="relative inline-flex flex-col items-start"
     >
       {expanded && (
         <div
           data-binary-stale-popover="true"
-          className="absolute right-0 bottom-full mb-1.5 w-[312px] max-w-[calc(100vw-24px)] rounded-xl border border-warning-border bg-surface p-3 text-foreground shadow-xl space-y-2"
+          className="absolute left-0 bottom-full mb-1.5 w-[312px] max-w-[calc(100vw-24px)] rounded-xl border border-warning-border bg-surface p-3 text-foreground shadow-xl space-y-2"
         >
           <p className="text-[11.5px] leading-snug text-foreground-secondary">
             {description}
@@ -289,8 +289,10 @@ export function BinaryStaleIndicator({
       ),
       {
         id: BINARY_STALE_TOAST_ID,
+        position: "bottom-left",
         duration: Number.POSITIVE_INFINITY,
         className: "!border-0 !bg-transparent !p-0 !shadow-none",
+        style: { right: "auto" },
         onDismiss: () => {
           if (
             !programmaticDismissRef.current &&

@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   GitBranch,
+  Info,
   PlayCircle,
   RefreshCw,
   RotateCcw,
@@ -129,51 +130,64 @@ export interface CoordinatorLogViewerProps {
 
 function LogViewerActionButtons(props: {
   dispatch: Dispatch; canResume: boolean; canRetry: boolean; canStop: boolean;
-  hasLines: boolean; copied: boolean; autoScroll: boolean; viewMode: LogViewMode;
+  hasLines: boolean; hasMeta: boolean; metaOpen: boolean; copied: boolean; autoScroll: boolean; viewMode: LogViewMode;
   loading: boolean; isBusy: boolean; onChangeViewMode: (mode: LogViewMode) => void;
-  onCopyLogs: () => void; onToggleAutoScroll: () => void; onReload: () => void;
+  onCopyLogs: () => void; onToggleAutoScroll: () => void; onToggleMeta: () => void; onReload: () => void;
   onResumeDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
 }) {
   const {
-    dispatch, canResume, canRetry, canStop, hasLines, copied, autoScroll, viewMode, loading, isBusy,
-    onChangeViewMode, onCopyLogs, onToggleAutoScroll, onReload, onResumeDispatch, onStopDispatch, onRetryDispatch,
+    dispatch, canResume, canRetry, canStop, hasLines, hasMeta, metaOpen, copied, autoScroll, viewMode, loading, isBusy,
+    onChangeViewMode, onCopyLogs, onToggleAutoScroll, onToggleMeta, onReload, onResumeDispatch, onStopDispatch, onRetryDispatch,
   } = props;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1">
-      <SegmentedTrack role="radiogroup" aria-label="Формат логов">
-        <SegmentedItem active={viewMode === "readable"} role="radio" aria-checked={viewMode === "readable"} data-log-view-mode="readable" onClick={() => onChangeViewMode("readable")} className="px-2">
+    <div className="flex shrink-0 flex-nowrap items-center gap-1">
+      <SegmentedTrack role="radiogroup" aria-label="Формат логов" className="shrink-0">
+        <SegmentedItem active={viewMode === "readable"} role="radio" aria-checked={viewMode === "readable"} data-log-view-mode="readable" onClick={() => onChangeViewMode("readable")} className="px-1.5 text-[10.5px]">
           Читаемый
         </SegmentedItem>
-        <SegmentedItem active={viewMode === "raw"} role="radio" aria-checked={viewMode === "raw"} data-log-view-mode="raw" onClick={() => onChangeViewMode("raw")} className="px-2">
+        <SegmentedItem active={viewMode === "raw"} role="radio" aria-checked={viewMode === "raw"} data-log-view-mode="raw" onClick={() => onChangeViewMode("raw")} className="px-1.5 text-[10.5px]">
           Raw JSON
         </SegmentedItem>
       </SegmentedTrack>
       {canResume && onResumeDispatch && (
-        <Button variant="primary" size="xs" data-log-resume={dispatch.id} disabled={isBusy} onClick={() => void onResumeDispatch(dispatch.id, dispatch.profile_id)} className="h-6 px-2 text-[10.5px]">
+        <Button variant="primary" size="xs" data-log-resume={dispatch.id} disabled={isBusy} onClick={() => void onResumeDispatch(dispatch.id, dispatch.profile_id)} className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]">
           <PlayCircle className="size-3" />Продолжить
         </Button>
       )}
       {canRetry && onRetryDispatch && (
-        <Button variant="outline" size="xs" data-log-retry={dispatch.id} disabled={isBusy} onClick={() => void onRetryDispatch(dispatch.id, dispatch.profile_id)} className="h-6 px-2 text-[10.5px]">
+        <Button variant="outline" size="xs" data-log-retry={dispatch.id} disabled={isBusy} onClick={() => void onRetryDispatch(dispatch.id, dispatch.profile_id)} className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]">
           <RotateCcw className="size-3" />Повторить
         </Button>
       )}
       {canStop && onStopDispatch && (
-        <Button variant="destructive-outline" size="xs" data-log-stop={dispatch.id} disabled={isBusy} onClick={() => void onStopDispatch(dispatch.id)} className="h-6 px-2 text-[10.5px]">
+        <Button variant="destructive-outline" size="xs" data-log-stop={dispatch.id} disabled={isBusy} onClick={() => void onStopDispatch(dispatch.id)} className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]">
           <Square className="size-3" />Стоп
         </Button>
       )}
-      <Button variant="ghost" size="xs" data-log-copy="true" disabled={!hasLines} onClick={onCopyLogs} className="h-6 px-1.5 text-[10.5px]" title="Копировать логи">
+      {hasMeta && (
+        <Button
+          type="button"
+          variant={metaOpen ? "secondary" : "ghost"}
+          size="icon-sm"
+          data-log-meta-toggle="true"
+          aria-expanded={metaOpen}
+          aria-label="Детали запуска"
+          title="Детали запуска (ветка, worktree, PID)"
+          onClick={onToggleMeta}
+          className="size-6 shrink-0"
+        >
+          <Info className="size-3" />
+        </Button>
+      )}
+      <Button variant="ghost" size="icon-sm" data-log-copy="true" aria-label={copied ? "Скопировано" : "Копировать логи"} disabled={!hasLines} onClick={onCopyLogs} className="size-6 shrink-0" title={copied ? "Скопировано" : "Копировать логи"}>
         {copied ? <Check className="size-3 text-success-fg" /> : <Copy className="size-3" />}
-        <span className="hidden sm:inline">{copied ? "Скопировано" : "Копировать"}</span>
       </Button>
-      <Button variant={autoScroll ? "secondary" : "ghost"} size="xs" data-log-autoscroll={autoScroll ? "true" : "false"} onClick={onToggleAutoScroll} className="h-6 px-1.5 text-[10.5px]" title="Автопрокрутка">
+      <Button variant={autoScroll ? "secondary" : "ghost"} size="icon-sm" data-log-autoscroll={autoScroll ? "true" : "false"} aria-label="Автопрокрутка" onClick={onToggleAutoScroll} className="size-6 shrink-0" title="Автопрокрутка">
         <ArrowDownToLine className="size-3" />
-        <span className="hidden xl:inline">Автопрокрутка</span>
       </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Обновить логи" disabled={loading} onClick={onReload} className="size-6">
+      <Button variant="ghost" size="icon-sm" aria-label="Обновить логи" disabled={loading} onClick={onReload} className="size-6 shrink-0" title="Обновить логи">
         <RefreshCw className={cn("size-3", loading && "animate-spin")} />
       </Button>
     </div>
@@ -183,44 +197,53 @@ function LogViewerActionButtons(props: {
 function LogViewerToolbar(props: {
   dispatch: Dispatch; status?: string; logPath?: string; hasLines: boolean; copied: boolean;
   autoScroll: boolean; viewMode: LogViewMode; loading: boolean; isBusy: boolean; isRemote?: boolean;
+  initialMetaOpen?: boolean;
   onOpenTask?: (taskCode: string) => void; onChangeViewMode: (mode: LogViewMode) => void;
   onCopyLogs: () => void; onToggleAutoScroll: () => void; onReload: () => void;
   onResumeDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
 }) {
-  const { dispatch, status, logPath, onOpenTask, isRemote = false } = props;
+  const { dispatch, status, logPath, onOpenTask, isRemote = false, initialMetaOpen = false } = props;
+  const [metaOpen, setMetaOpen] = React.useState(initialMetaOpen);
   const statusMeta = getDispatchStatusMeta(status || dispatch.status);
   const hasMeta = Boolean(dispatch.branch || dispatch.worktree_path || logPath || dispatch.work_run_id || dispatch.pid);
 
+  React.useEffect(() => {
+    setMetaOpen(initialMetaOpen);
+  }, [dispatch.id, initialMetaOpen]);
+
   return (
-    <div className="sticky top-0 z-10 shrink-0 space-y-1.5 border-b border-border-subtle bg-surface px-3.5 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <Terminal className="size-3.5 text-muted-foreground shrink-0" />
+    <div data-log-toolbar="true" className="sticky top-0 z-10 shrink-0 border-b border-border-subtle bg-surface px-2.5 py-1.5">
+      <div data-log-toolbar-row="true" className="flex min-w-0 flex-nowrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          <Terminal className="size-3.5 shrink-0 text-muted-foreground" />
           {onOpenTask ? (
             <button
               type="button"
               data-log-open-task={dispatch.task_key}
               onClick={() => onOpenTask(dispatch.task_key)}
-              className="font-mono text-[12px] font-semibold text-foreground hover:underline cursor-pointer"
+              className="shrink-0 whitespace-nowrap font-mono text-[11.5px] font-semibold text-foreground hover:underline cursor-pointer"
             >
               {dispatch.task_key}
             </button>
           ) : (
-            <span className="font-mono text-[12px] font-semibold text-foreground">
+            <span className="shrink-0 whitespace-nowrap font-mono text-[11.5px] font-semibold text-foreground">
               {dispatch.task_key}
             </span>
           )}
-          <span className="font-mono text-[11px] text-muted-foreground">{dispatch.part_key}</span>
+          <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{dispatch.part_key}</span>
           {dispatch.profile_id && (
-            <span className="font-mono text-[10.5px] text-muted-foreground">· {dispatch.profile_id}</span>
+            <span className="hidden min-w-0 truncate font-mono text-[10.5px] text-muted-foreground sm:inline">· {dispatch.profile_id}</span>
           )}
-          <span className="font-mono text-[10.5px] text-muted-foreground/75">#{dispatch.id}</span>
-          <Status variant={statusMeta.variant} ping={statusMeta.ping}>{statusMeta.label}</Status>
+          <span className="hidden shrink-0 font-mono text-[10px] text-muted-foreground/75 md:inline">#{dispatch.id}</span>
+          <Status variant={statusMeta.variant} ping={statusMeta.ping} className="shrink-0 whitespace-nowrap">{statusMeta.label}</Status>
         </div>
         <LogViewerActionButtons
           {...props}
+          hasMeta={hasMeta}
+          metaOpen={metaOpen}
+          onToggleMeta={() => setMetaOpen((v) => !v)}
           canResume={canResumeDispatch(dispatch)}
           canRetry={statusMeta.canRetry}
           canStop={statusMeta.canStop}
@@ -228,7 +251,16 @@ function LogViewerToolbar(props: {
       </div>
 
       {hasMeta && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <div
+          data-log-meta-panel="true"
+          data-log-meta-open={metaOpen ? "true" : "false"}
+          hidden={!metaOpen}
+          className={cn(
+            metaOpen
+              ? "mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-border-subtle/60 pt-1.5 text-[10.5px] text-muted-foreground"
+              : "hidden",
+          )}
+        >
           {dispatch.branch && (
             <span className="inline-flex items-center gap-1">
               <GitBranch className="size-3 shrink-0 text-muted-foreground/80" />
@@ -386,11 +418,11 @@ function LogLinesViewport({
 }
 
 export function CoordinatorLogViewerView({
-  dispatch, logData, loading, error, busyAction, initialViewMode = "readable", className, isRemote,
+  dispatch, logData, loading, error, busyAction, initialViewMode = "readable", initialMetaOpen = false, className, isRemote,
   onReload, onOpenTask, onResumeDispatch, onStopDispatch, onRetryDispatch,
 }: {
   dispatch: Dispatch | null; logData: LogsResponse | null; loading: boolean; error: string | null;
-  busyAction?: string | null; initialViewMode?: LogViewMode; className?: string; isRemote?: boolean; onReload: () => void;
+  busyAction?: string | null; initialViewMode?: LogViewMode; initialMetaOpen?: boolean; className?: string; isRemote?: boolean; onReload: () => void;
   onOpenTask?: (taskCode: string) => void;
   onResumeDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onStopDispatch?: (id: number) => Promise<unknown> | void;
@@ -446,6 +478,7 @@ export function CoordinatorLogViewerView({
         loading={loading}
         isBusy={Boolean(busyAction)}
         isRemote={effectiveIsRemote}
+        initialMetaOpen={initialMetaOpen}
         onOpenTask={onOpenTask}
         onChangeViewMode={setViewMode}
         onCopyLogs={handleCopyLogs}

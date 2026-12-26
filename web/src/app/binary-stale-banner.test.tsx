@@ -318,19 +318,15 @@ describe("BinaryStaleIndicator persistent toast", () => {
 
     const root = createRoot(env.container);
     await React.act(async () => {
-      root.render(
-        <BinaryStaleIndicator
-          stale={true}
-          reason="main ушёл вперёд на 2 коммита"
-          headSha="aaa1111"
-        />,
-      );
+      root.render(<BinaryStaleIndicator stale={true} reason="main ушёл вперёд на 2 коммита" headSha="aaa1111" />);
     });
 
     expect(env.rootNode.childNodes).toHaveLength(0);
     expect(toastStub.customCalls).toHaveLength(1);
     const firstOptions = toastStub.customCalls[0]?.options;
     expect(firstOptions?.id).toBe(BINARY_STALE_TOAST_ID);
+    expect(firstOptions?.position).toBe("bottom-left");
+    expect(firstOptions?.style).toEqual({ right: "auto" });
     expect(firstOptions?.duration).toBe(Number.POSITIVE_INFINITY);
 
     await React.act(async () => {
@@ -346,13 +342,7 @@ describe("BinaryStaleIndicator persistent toast", () => {
 
     const hostRoot = createRoot(env.container);
     await React.act(async () => {
-      hostRoot.render(
-        <BinaryStaleIndicator
-          stale={true}
-          reason="Бинарник отстаёт от main"
-          headSha="bbb2222"
-        />,
-      );
+      hostRoot.render(<BinaryStaleIndicator stale={true} reason="Бинарник отстаёт от main" headSha="bbb2222" />);
     });
     const renderToast = toastStub.customCalls[0]?.render;
     expect(renderToast).toBeDefined();
@@ -364,24 +354,24 @@ describe("BinaryStaleIndicator persistent toast", () => {
     });
 
     expect(toastContainer.textContent).toContain("Обновите бинарник");
+    const toastCard = findNode(toastContainer, (n) => n.getAttribute("data-binary-stale-toast") === "true");
+    expect(toastCard?.getAttribute("class")).toContain("items-start");
 
-    const toggleBtn = findNode(
-      toastContainer,
-      (n) => n.getAttribute("data-binary-stale-toggle") === "true",
-    );
+    const toggleBtn = findNode(toastContainer, (n) => n.getAttribute("data-binary-stale-toggle") === "true");
     expect(toggleBtn).not.toBeNull();
     await React.act(async () => {
       toggleBtn?.dispatchEvent({ type: "click", bubbles: true });
     });
 
+    const popover = findNode(toastContainer, (n) => n.getAttribute("data-binary-stale-popover") === "true");
+    const popoverClass = popover?.getAttribute("class") ?? "";
+    expect(popoverClass).toContain("left-0");
+    expect(popoverClass).not.toContain("right-0");
     expect(toastContainer.textContent).toContain("Бинарник отстаёт от main");
     expect(toastContainer.textContent).toContain(DOGFOOD_COMMAND);
     expect(toastContainer.textContent).toContain("Обновить");
 
-    const copyBtn = findNode(
-      toastContainer,
-      (n) => n.getAttribute("data-slot") === "copy-chip",
-    );
+    const copyBtn = findNode(toastContainer, (n) => n.getAttribute("data-slot") === "copy-chip");
     expect(copyBtn).not.toBeNull();
     await React.act(async () => {
       copyBtn?.dispatchEvent({ type: "click", bubbles: true });
@@ -390,20 +380,14 @@ describe("BinaryStaleIndicator persistent toast", () => {
     expect(copyBtn?.getAttribute("data-copied")).toBe("true");
     expect(copyBtn?.getAttribute("aria-label")).toBe("Скопировано");
 
-    const refreshBtn = findNode(
-      toastContainer,
-      (n) => n.getAttribute("data-binary-stale-refresh") === "true",
-    );
+    const refreshBtn = findNode(toastContainer, (n) => n.getAttribute("data-binary-stale-refresh") === "true");
     expect(refreshBtn).not.toBeNull();
     await React.act(async () => {
       refreshBtn?.dispatchEvent({ type: "click", bubbles: true });
     });
     expect(env.getReloadCalls()).toBe(1);
 
-    const closeBtn = findNode(
-      toastContainer,
-      (n) => n.getAttribute("aria-label") === "Закрыть уведомление",
-    );
+    const closeBtn = findNode(toastContainer, (n) => n.getAttribute("aria-label") === "Закрыть уведомление");
     expect(closeBtn).not.toBeNull();
     await React.act(async () => {
       closeBtn?.dispatchEvent({ type: "click", bubbles: true });
