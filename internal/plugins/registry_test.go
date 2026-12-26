@@ -313,6 +313,157 @@ func TestRegistryEndToEndLifecycleAndDriftFailClosed(t *testing.T) {
 	}
 }
 
+func setupBundledPinFixture(t *testing.T, staleSHA string) (string, string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	exeDir := filepath.Join(root, "Vernier.app", "Contents", "MacOS")
+	helpersDir := filepath.Join(root, "Vernier.app", "Contents", "Helpers", "plugins", "suite")
+	resDir := filepath.Join(root, "Vernier.app", "Contents", "Resources", "plugins", "suite")
+	for _, d := range []string{exeDir, helpersDir, resDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	manifest := testSuiteManifest()
+	mRaw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(resDir, "manifest.json"), mRaw, 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	binPath := filepath.Join(helpersDir, "vrn-plugin-suite")
+	copyTestBinary(t, os.Args[0], binPath)
+	actualSHA, err := ComputeFileSHA256(binPath)
+	if err != nil {
+		t.Fatalf("ComputeFileSHA256: %v", err)
+	}
+	sumsPath := filepath.Join(root, "Vernier.app", "Contents", "Resources", "plugins", "SHA256SUMS")
+	if err := os.WriteFile(sumsPath, []byte(actualSHA+"  Helpers/plugins/suite/vrn-plugin-suite\n"), 0o644); err != nil {
+		t.Fatalf("write SHA256SUMS: %v", err)
+	}
+	pinStorePath := filepath.Join(root, "pins.json")
+	if err := NewPinStore(pinStorePath).SavePins(map[string]TrustPin{
+		manifest.ID: {PluginID: manifest.ID, Version: "0.9.0", BinarySHA256: staleSHA},
+	}); err != nil {
+		t.Fatalf("SavePins stale: %v", err)
+	}
+	return filepath.Join(exeDir, "vernier"), binPath, pinStorePath, actualSHA
+}
+
+func TestRegistryBundledSHA256SUMSAutoRefresh(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	manifest, staleSHA := testSuiteManifest(), strings.Repeat("a", 64)
+	exePath, _, pinStorePath, actualSHA := setupBundledPinFixture(t, staleSHA)
+	reg, err := NewRegistry(RegistryOptions{
+		Discover: DiscoverOptions{ExecutablePath: exePath, DisableSystemDir: true, DisableUserDir: true},
+		PinStore: NewPinStore(pinStorePath),
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	defer func() { _ = reg.Shutdown(ctx) }()
+
+	st, ok := reg.Get(manifest.ID)
+	if !ok || st.Origin != OriginBundled || st.BinarySHA256 != actualSHA || st.State != PluginStateDisabled {
+		t.Fatalf("status after auto-refresh = (%+v, %v), want bundled disabled with sha %s", st, ok, actualSHA)
+	}
+	persisted, err := NewPinStore(pinStorePath).LoadPins()
+	if err != nil || persisted[manifest.ID].BinarySHA256 != actualSHA || persisted[manifest.ID].ToolSchemaSHA256 == "" || persisted[manifest.ID].PermissionsDigest == "" {
+		t.Fatalf("persisted pin = (%+v, %v), want updated digests", persisted[manifest.ID], err)
+	}
+	if err := reg.Enable(manifest.ID); err != nil {
+		t.Fatalf("Enable after auto-refresh: %v", err)
+	}
+}
+
+func TestRegistryBundledTamperedBinaryFailsClosed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	manifest, staleSHA := testSuiteManifest(), strings.Repeat("a", 64)
+	exePath, binPath, pinStorePath, _ := setupBundledPinFixture(t, staleSHA)
+	f, err := os.OpenFile(binPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open binary: %v", err)
+	}
+	_, _ = f.WriteString("\x00tamper")
+	_ = f.Close()
+
+	reg, err := NewRegistry(RegistryOptions{
+		Discover: DiscoverOptions{ExecutablePath: exePath, DisableSystemDir: true, DisableUserDir: true},
+		PinStore: NewPinStore(pinStorePath),
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry tampered: %v", err)
+	}
+	defer func() { _ = reg.Shutdown(ctx) }()
+
+	if st, _ := reg.Get(manifest.ID); st.BinarySHA256 != staleSHA {
+		t.Fatalf("tampered bundled binary unexpectedly refreshed pin: %+v", st)
+	}
+	if err := reg.Enable(manifest.ID); !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("Enable tampered bundled = %v, want ErrPinMismatch", err)
+	}
+	if st, _ := reg.Get(manifest.ID); st.State != PluginStatePausedDrift {
+		t.Fatalf("status after tampered Enable = %+v, want paused_drift", st)
+	}
+}
+
+func TestRegistryNonBundledPluginsNeverAutoRefresh(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	manifest, staleSHA := testSuiteManifest(), strings.Repeat("a", 64)
+	for _, origin := range []Origin{OriginCustom, OriginUser} {
+		t.Run(string(origin), func(t *testing.T) {
+			root := t.TempDir()
+			baseDir := filepath.Join(root, string(origin))
+			pluginDir := filepath.Join(baseDir, "suite")
+			if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			mRaw, _ := json.Marshal(manifest)
+			if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), mRaw, 0o644); err != nil {
+				t.Fatalf("write manifest: %v", err)
+			}
+			binPath := filepath.Join(pluginDir, "vrn-plugin-suite")
+			copyTestBinary(t, os.Args[0], binPath)
+			actualSHA, _ := ComputeFileSHA256(binPath)
+			_ = os.WriteFile(filepath.Join(baseDir, "SHA256SUMS"), []byte(actualSHA+"  suite/vrn-plugin-suite\n"), 0o644)
+			pinStorePath := filepath.Join(root, "pins.json")
+			if err := NewPinStore(pinStorePath).SavePins(map[string]TrustPin{
+				manifest.ID: {PluginID: manifest.ID, Version: "0.9.0", BinarySHA256: staleSHA},
+			}); err != nil {
+				t.Fatalf("SavePins: %v", err)
+			}
+			opts := DiscoverOptions{ExecutablePath: filepath.Join(root, "nope", "vernier"), DisableSystemDir: true, DisableUserDir: origin != OriginUser}
+			if origin == OriginUser {
+				opts.UserDir = baseDir
+			} else {
+				opts.CustomDir = baseDir
+			}
+			reg, err := NewRegistry(RegistryOptions{Discover: opts, PinStore: NewPinStore(pinStorePath)})
+			if err != nil {
+				t.Fatalf("NewRegistry %s: %v", origin, err)
+			}
+			defer func() { _ = reg.Shutdown(ctx) }()
+
+			if st, _ := reg.Get(manifest.ID); st.Origin != origin || st.BinarySHA256 != staleSHA {
+				t.Fatalf("%s plugin unexpectedly refreshed pin: %+v", origin, st)
+			}
+			if err := reg.Enable(manifest.ID); !errors.Is(err, ErrPinMismatch) {
+				t.Fatalf("Enable %s = %v, want ErrPinMismatch", origin, err)
+			}
+			if st, _ := reg.Get(manifest.ID); st.State != PluginStatePausedDrift {
+				t.Fatalf("status %s = %+v, want paused_drift", origin, st)
+			}
+		})
+	}
+}
+
 func spawnRegistryHelperWorker(ctx context.Context, scratchDir string) (*managedWorker, error) {
 	proc, err := SpawnProcess(ctx, SpawnConfig{
 		PluginID: "vernier.suite", BinaryPath: os.Args[0],

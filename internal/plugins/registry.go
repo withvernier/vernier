@@ -142,23 +142,81 @@ func (r *Registry) Discover() ([]PluginStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	var pinsCopy map[string]TrustPin
+	var poolsToClose []*Pool
+	pinsDirty := false
 	r.mu.Lock()
 	for _, item := range found {
-		if entry, exists := r.entries[item.ID]; exists {
+		entry, exists := r.entries[item.ID]
+		if exists {
 			if item.Executable || !entry.discovered.Executable {
 				entry.discovered = item
 			}
-			continue
+		} else {
+			entry = &pluginEntry{discovered: item, config: map[string]any{}, secrets: map[string]map[string]storedSecret{}, state: PluginStatePendingApproval}
+			if pin, ok := r.pins[item.ID]; ok {
+				pCopy := pin
+				entry.pin, entry.state = &pCopy, PluginStateDisabled
+			}
+			r.entries[item.ID] = entry
 		}
-		entry := &pluginEntry{discovered: item, config: map[string]any{}, secrets: map[string]map[string]storedSecret{}, state: PluginStatePendingApproval}
-		if pin, ok := r.pins[item.ID]; ok {
-			pCopy := pin
-			entry.pin, entry.state = &pCopy, PluginStateDisabled
+		if r.refreshBundledPinLocked(entry, item) {
+			pinsDirty = true
+			if pool := detachPoolLocked(entry); pool != nil {
+				poolsToClose = append(poolsToClose, pool)
+			}
 		}
-		r.entries[item.ID] = entry
+	}
+	if pinsDirty && r.opts.PinStore != nil {
+		pinsCopy = maps.Clone(r.pins)
 	}
 	r.mu.Unlock()
+	for _, pool := range poolsToClose {
+		_ = closePoolIfAny(pool)
+	}
+	if pinsCopy != nil {
+		if err := r.opts.PinStore.SavePins(pinsCopy); err != nil {
+			return nil, err
+		}
+	}
 	return r.List(), nil
+}
+
+func (r *Registry) refreshBundledPinLocked(entry *pluginEntry, item DiscoveredPlugin) bool {
+	if item.Origin != OriginBundled || !item.Executable || item.BundledVerifiedSHA256 == "" {
+		return false
+	}
+	existingPin, hasPin := r.pins[item.ID]
+	if !hasPin || strings.EqualFold(existingPin.BinarySHA256, item.BundledVerifiedSHA256) {
+		return false
+	}
+	updated := TrustPin{
+		PluginID:          item.ID,
+		Version:           cmp.Or(item.Version, existingPin.Version),
+		BinarySHA256:      strings.ToLower(item.BundledVerifiedSHA256),
+		ToolSchemaSHA256:  existingPin.ToolSchemaSHA256,
+		PermissionsDigest: existingPin.PermissionsDigest,
+	}
+	if item.Manifest != nil {
+		if sum, err := ComputeToolSchemaSHA256(*item.Manifest); err == nil {
+			updated.ToolSchemaSHA256 = sum
+		}
+		if permSum, err := ComputePermissionsDigest(item.Manifest.Permissions); err == nil {
+			updated.PermissionsDigest = permSum
+		}
+	}
+	if err := updated.Validate(); err != nil {
+		return false
+	}
+	pCopy := updated
+	r.pins[item.ID], entry.pin, entry.lastError = updated, &pCopy, ""
+	if entry.state == PluginStatePausedDrift {
+		entry.state = PluginStateDisabled
+		if entry.enabled {
+			entry.state = PluginStateReady
+		}
+	}
+	return true
 }
 
 // List returns a deterministic snapshot of all known plugins.

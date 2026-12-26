@@ -7,10 +7,12 @@ package plugins
 import (
 	"bytes"
 	"cmp"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,6 +65,7 @@ type DiscoveredPlugin struct {
 	Manifest                 *pluginapi.Manifest `json:"manifest,omitempty"`
 	DeclaredSHA256           string              `json:"declared_sha256,omitempty"`
 	DeclaredToolSchemaSHA256 string              `json:"declared_tool_schema_sha256,omitempty"`
+	BundledVerifiedSHA256    string              `json:"bundled_verified_sha256,omitempty"`
 	Executable               bool                `json:"executable"`
 }
 
@@ -225,6 +228,7 @@ func scanPluginRoot(target pluginScanTarget) ([]DiscoveredPlugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read plugin dir %s: %w", target.binaryRoot, err)
 	}
+	bundledSums := loadBundledSHA256Sums(target)
 	var out []DiscoveredPlugin
 	for _, entry := range entries {
 		name := entry.Name()
@@ -250,7 +254,7 @@ func scanPluginRoot(target pluginScanTarget) ([]DiscoveredPlugin, error) {
 				return nil, err
 			}
 		}
-		if item, ok, err := inspectPluginDir(target, name, subDir); err != nil {
+		if item, ok, err := inspectPluginDir(target, bundledSums, name, subDir); err != nil {
 			return nil, err
 		} else if ok {
 			out = append(out, item)
@@ -259,7 +263,7 @@ func scanPluginRoot(target pluginScanTarget) ([]DiscoveredPlugin, error) {
 	return out, nil
 }
 
-func inspectPluginDir(target pluginScanTarget, dirName, subDir string) (DiscoveredPlugin, bool, error) {
+func inspectPluginDir(target pluginScanTarget, sums bundledSHA256Sums, dirName, subDir string) (DiscoveredPlugin, bool, error) {
 	manifestPath, err := locateManifestPath(target, dirName, subDir)
 	if err != nil || manifestPath == "" {
 		return DiscoveredPlugin{}, false, err
@@ -276,7 +280,8 @@ func inspectPluginDir(target pluginScanTarget, dirName, subDir string) (Discover
 	return DiscoveredPlugin{
 		ID: manifest.ID, Version: manifest.Version, Origin: target.origin,
 		BinaryPath: binPath, ManifestPath: manifestPath, PluginDir: subDir,
-		Manifest: &mCopy, Executable: true,
+		Manifest: &mCopy, BundledVerifiedSHA256: verifyBundledBinarySHA256(target, sums, dirName, binPath),
+		Executable: true,
 	}, true, nil
 }
 
@@ -466,4 +471,104 @@ func originRank(o Origin) int {
 	default:
 		return 4
 	}
+}
+
+type bundledSHA256Sums struct {
+	byPath map[string]string
+	byBase map[string]string
+}
+
+func loadBundledSHA256Sums(target pluginScanTarget) bundledSHA256Sums {
+	if target.origin != OriginBundled {
+		return bundledSHA256Sums{}
+	}
+	dirs := []string{target.manifestDir, target.binaryRoot, filepath.Dir(target.binaryRoot)}
+	seen := make(map[string]struct{}, len(dirs))
+	for _, dir := range dirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || dir == "." {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		if _, dup := seen[dir]; dup {
+			continue
+		}
+		seen[dir] = struct{}{}
+		cand := filepath.Join(dir, "SHA256SUMS")
+		fi, err := os.Lstat(cand)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return bundledSHA256Sums{}
+		}
+		data, err := readBoundedFile(cand, maxManifestReadBytes)
+		if err != nil {
+			return bundledSHA256Sums{}
+		}
+		return parseBundledSHA256Sums(data)
+	}
+	return bundledSHA256Sums{}
+}
+
+func parseBundledSHA256Sums(data []byte) bundledSHA256Sums {
+	sums := bundledSHA256Sums{byPath: map[string]string{}, byBase: map[string]string{}}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if len(line) < 66 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		digest := strings.ToLower(line[:64])
+		if !isValidSHA256Hex(digest) || (line[64] != ' ' && line[64] != '\t') {
+			continue
+		}
+		rel := strings.TrimPrefix(strings.TrimSpace(line[64:]), "*")
+		rel = filepath.ToSlash(rel)
+		for strings.HasPrefix(rel, "./") {
+			rel = strings.TrimPrefix(rel, "./")
+		}
+		if rel == "" {
+			continue
+		}
+		if prev, exists := sums.byPath[rel]; !exists {
+			sums.byPath[rel] = digest
+		} else if prev != digest {
+			sums.byPath[rel] = ""
+		}
+		base := path.Base(rel)
+		if _, exists := sums.byBase[base]; !exists {
+			sums.byBase[base] = digest
+		} else {
+			sums.byBase[base] = ""
+		}
+	}
+	return sums
+}
+
+func (s bundledSHA256Sums) lookup(dirName, binBase string) string {
+	for _, cand := range []string{
+		"Helpers/plugins/" + dirName + "/" + binBase,
+		"plugins/" + dirName + "/" + binBase,
+		dirName + "/" + binBase,
+	} {
+		if sum, ok := s.byPath[cand]; ok {
+			return sum
+		}
+	}
+	return s.byBase[binBase]
+}
+
+func verifyBundledBinarySHA256(target pluginScanTarget, sums bundledSHA256Sums, dirName, binPath string) string {
+	if target.origin != OriginBundled || len(sums.byPath) == 0 {
+		return ""
+	}
+	expected := sums.lookup(dirName, filepath.Base(binPath))
+	if expected == "" {
+		return ""
+	}
+	actual, err := ComputeFileSHA256(binPath)
+	if err != nil || subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
+		return ""
+	}
+	return actual
 }
