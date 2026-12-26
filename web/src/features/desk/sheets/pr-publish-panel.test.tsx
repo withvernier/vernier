@@ -571,7 +571,9 @@ describe("PRPublishPanel Stage 2 remote API and IFC review sync", () => {
     expect(html).toContain("@ext-reviewer");
     expect(html).toContain('data-pr-comment-tainted="true"');
     expect(html).toContain('data-pr-ifc-tainted="true"');
-    expect(html).toContain("IFC tainted");
+    expect(html).toContain('title="IFC tainted"');
+    expect(html).toMatch(/Внешний источник|External input/);
+    expect(html).not.toContain(">IFC tainted<");
     expect(html).toContain('data-pr-copy-remark="c-2"');
     expect(html).toContain("Копировать для возврата");
 

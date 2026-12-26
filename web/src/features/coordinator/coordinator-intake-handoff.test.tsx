@@ -40,4 +40,20 @@ describe("meeting summary handoff", () => {
     expect(buildCoordinatorHandoff(draft, sourceRef)).toEqual(request);
     expect(buildCoordinatorHandoff(" \n ", sourceRef)).toBeNull();
   });
+
+  it("renders human-readable IFC badges and preserves technical labels in title tooltips", () => {
+    const privateHtml = render({ ...makeIntakeJob(), integrity: "untrusted", confidentiality: "private" });
+    expect(privateHtml).toContain('title="integrity:untrusted"');
+    expect(privateHtml).toContain('title="private"');
+    expect(privateHtml).toMatch(/Внешний источник|External input/);
+    expect(privateHtml).toMatch(/Только для команды|Team only/);
+    expect(privateHtml).not.toContain(">integrity:untrusted<");
+    expect(privateHtml).not.toContain(">private<");
+
+    const publicHtml = render({ ...makeIntakeJob(), integrity: "verified", confidentiality: "public" });
+    expect(publicHtml).toContain('title="integrity:verified"');
+    expect(publicHtml).toContain('title="public"');
+    expect(publicHtml).toMatch(/Видно агентам|Visible to agents/);
+    expect(publicHtml).not.toContain(">public<");
+  });
 });

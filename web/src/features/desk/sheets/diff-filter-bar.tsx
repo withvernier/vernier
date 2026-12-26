@@ -68,7 +68,9 @@ export interface DiffFilterLabels {
   mutants: string;
   unwired: string;
   unevaluated: string;
+  unevaluatedTitle: string;
   claims: string;
+  factPillChecked: string;
   factPillClean: string;
   factPillBreaking: string;
   factPillSideEffects: string;
@@ -81,72 +83,72 @@ export const DIFF_FILTER_LABELS: Record<Locale, DiffFilterLabels> = {
   en: {
     toolbarAriaLabel: "Diff quick filters",
     all: "All", outOfPlan: "Out of plan", highRisk: "High risk", codeOnly: "Code only", mutants: "Surviving mutants",
-    unwired: "Unwired", unevaluated: "No A0", claims: "Mismatches",
-    factPillClean: "Facts OK", factPillBreaking: "Breaking API", factPillSideEffects: "Side effects", factPillPartial: "Partial",
+    unwired: "Unwired", unevaluated: "Unchecked", unevaluatedTitle: "Files without automated A0 checks", claims: "Mismatches",
+    factPillChecked: "Checked", factPillClean: "Facts OK", factPillBreaking: "Breaking API", factPillSideEffects: "Side effects", factPillPartial: "Partial",
     navShortcutHint: "Alt+[ / ] files",
     navShortcutTitle: "Navigate visible files with Alt+[ (previous) and Alt+] (next)",
   },
   ru: {
     toolbarAriaLabel: "Быстрые фильтры диффа",
     all: "Все", outOfPlan: "Вне плана", highRisk: "Высокий риск", codeOnly: "Только код", mutants: "Выжившие мутанты",
-    unwired: "Не подключено", unevaluated: "Без A0", claims: "Расхождения",
-    factPillClean: "Факты ок", factPillBreaking: "Ломающий API", factPillSideEffects: "Эффекты", factPillPartial: "Неполные",
+    unwired: "Не подключено", unevaluated: "Без проверок", unevaluatedTitle: "Файлы без автоматических проверок A0", claims: "Расхождения",
+    factPillChecked: "Проверено", factPillClean: "Факты ок", factPillBreaking: "Ломающий API", factPillSideEffects: "Эффекты", factPillPartial: "Неполные",
     navShortcutHint: "Alt+[ / ] файлы",
     navShortcutTitle: "Навигация по видимым файлам: Alt+[ (предыдущий) и Alt+] (следующий)",
   },
   de: {
     toolbarAriaLabel: "Schnellfilter für Diff",
     all: "Alle", outOfPlan: "Außerhalb Plan", highRisk: "Hohes Risiko", codeOnly: "Nur Code", mutants: "Überlebende Mutanten",
-    unwired: "Nicht verdrahtet", unevaluated: "Ohne A0", claims: "Abweichungen",
-    factPillClean: "Fakten ok", factPillBreaking: "Breaking API", factPillSideEffects: "Seiteneffekte", factPillPartial: "Teilweise",
+    unwired: "Nicht verdrahtet", unevaluated: "Ungeprüft", unevaluatedTitle: "Dateien ohne automatische A0-Prüfungen", claims: "Abweichungen",
+    factPillChecked: "Geprüft", factPillClean: "Fakten ok", factPillBreaking: "Breaking API", factPillSideEffects: "Seiteneffekte", factPillPartial: "Teilweise",
     navShortcutHint: "Alt+[ / ] Dateien",
     navShortcutTitle: "Sichtbare Dateien mit Alt+[ (zurück) und Alt+] (weiter) wechseln",
   },
   es: {
     toolbarAriaLabel: "Filtros rápidos del diff",
     all: "Todos", outOfPlan: "Fuera de plan", highRisk: "Alto riesgo", codeOnly: "Solo código", mutants: "Mutantes vivos",
-    unwired: "Sin conectar", unevaluated: "Sin A0", claims: "Discrepancias",
-    factPillClean: "Hechos ok", factPillBreaking: "API incompatible", factPillSideEffects: "Efectos", factPillPartial: "Parciales",
+    unwired: "Sin conectar", unevaluated: "Sin revisar", unevaluatedTitle: "Archivos sin controles automáticos A0", claims: "Discrepancias",
+    factPillChecked: "Revisado", factPillClean: "Hechos ok", factPillBreaking: "API incompatible", factPillSideEffects: "Efectos", factPillPartial: "Parciales",
     navShortcutHint: "Alt+[ / ] archivos",
     navShortcutTitle: "Navegar archivos visibles con Alt+[ (anterior) y Alt+] (siguiente)",
   },
   fr: {
     toolbarAriaLabel: "Filtres rapides du diff",
     all: "Tous", outOfPlan: "Hors plan", highRisk: "Haut risque", codeOnly: "Code seul", mutants: "Mutants survivants",
-    unwired: "Non reliés", unevaluated: "Sans A0", claims: "Écarts",
-    factPillClean: "Faits ok", factPillBreaking: "Rupture API", factPillSideEffects: "Effets", factPillPartial: "Partiels",
+    unwired: "Non reliés", unevaluated: "Non vérifié", unevaluatedTitle: "Fichiers sans contrôles automatiques A0", claims: "Écarts",
+    factPillChecked: "Vérifié", factPillClean: "Faits ok", factPillBreaking: "Rupture API", factPillSideEffects: "Effets", factPillPartial: "Partiels",
     navShortcutHint: "Alt+[ / ] fichiers",
     navShortcutTitle: "Naviguer entre les fichiers visibles avec Alt+[ (précédent) et Alt+] (suivant)",
   },
   ja: {
     toolbarAriaLabel: "差分のクイックフィルター",
     all: "すべて", outOfPlan: "計画外", highRisk: "高リスク", codeOnly: "コードのみ", mutants: "生存ミュータント",
-    unwired: "未接続", unevaluated: "A0未検証", claims: "不一致",
-    factPillClean: "事実正常", factPillBreaking: "破壊的API", factPillSideEffects: "副作用", factPillPartial: "一部のみ",
+    unwired: "未接続", unevaluated: "未検証", unevaluatedTitle: "A0 自動チェック未実行のファイル", claims: "不一致",
+    factPillChecked: "検証済み", factPillClean: "事実正常", factPillBreaking: "破壊的API", factPillSideEffects: "副作用", factPillPartial: "一部のみ",
     navShortcutHint: "Alt+[ / ] ファイル",
     navShortcutTitle: "Alt+[ (前) と Alt+] (次) で表示中のファイルを移動",
   },
   ko: {
     toolbarAriaLabel: "Diff 빠른 필터",
     all: "전체", outOfPlan: "계획 외", highRisk: "고위험", codeOnly: "코드만", mutants: "생존 뮤턴트",
-    unwired: "미연결", unevaluated: "A0 미검증", claims: "불일치",
-    factPillClean: "팩트 정상", factPillBreaking: "호환성 깨짐 API", factPillSideEffects: "부수 효과", factPillPartial: "일부만",
+    unwired: "미연결", unevaluated: "미검증", unevaluatedTitle: "자동 A0 검사가 없는 파일", claims: "불일치",
+    factPillChecked: "검증됨", factPillClean: "팩트 정상", factPillBreaking: "호환성 깨짐 API", factPillSideEffects: "부수 효과", factPillPartial: "일부만",
     navShortcutHint: "Alt+[ / ] 파일",
     navShortcutTitle: "Alt+[ (이전) 및 Alt+] (다음) 키로 표시된 파일 이동",
   },
   "pt-BR": {
     toolbarAriaLabel: "Filtros rápidos do diff",
     all: "Todos", outOfPlan: "Fora do plano", highRisk: "Alto risco", codeOnly: "Somente código", mutants: "Mutantes vivos",
-    unwired: "Desconectados", unevaluated: "Sem A0", claims: "Divergências",
-    factPillClean: "Fatos ok", factPillBreaking: "API incompatível", factPillSideEffects: "Efeitos", factPillPartial: "Parciais",
+    unwired: "Desconectados", unevaluated: "Sem verificação", unevaluatedTitle: "Arquivos sem verificações automáticas A0", claims: "Divergências",
+    factPillChecked: "Verificado", factPillClean: "Fatos ok", factPillBreaking: "API incompatível", factPillSideEffects: "Efeitos", factPillPartial: "Parciais",
     navShortcutHint: "Alt+[ / ] arquivos",
     navShortcutTitle: "Navegar pelos arquivos visíveis com Alt+[ (anterior) e Alt+] (próximo)",
   },
   "zh-CN": {
     toolbarAriaLabel: "差异快速筛选",
     all: "全部", outOfPlan: "计划外", highRisk: "高风险", codeOnly: "仅代码", mutants: "存活变异体",
-    unwired: "未接入", unevaluated: "无 A0", claims: "声明不符",
-    factPillClean: "事实正常", factPillBreaking: "破坏性 API", factPillSideEffects: "副作用", factPillPartial: "部分",
+    unwired: "未接入", unevaluated: "未检查", unevaluatedTitle: "未通过自动 A0 检查的文件", claims: "声明不符",
+    factPillChecked: "已检查", factPillClean: "事实正常", factPillBreaking: "破坏性 API", factPillSideEffects: "副作用", factPillPartial: "部分",
     navShortcutHint: "Alt+[ / ] 文件",
     navShortcutTitle: "使用 Alt+[（上一个）和 Alt+]（下一个）切换可见文件",
   },
@@ -372,6 +374,7 @@ interface FilterChipSpec {
   count: number;
   tone: "neutral" | "warning" | "danger" | "info";
   icon: React.ReactNode;
+  title?: string;
 }
 
 function getChipToneClasses(tone: FilterChipSpec["tone"], active: boolean, disabled: boolean): string {
@@ -401,7 +404,7 @@ function DiffFactPill({
   const hasA0 = digest.impactTotalCount > 0 || digest.unevaluatedCount > 0;
   const segments: string[] = [];
   if (hasA0) {
-    segments.push(`A0 ${digest.evaluatedCount}/${digest.impactTotalCount}`);
+    segments.push(`${labels.factPillChecked} ${digest.evaluatedCount}/${digest.impactTotalCount}`);
   }
   if (digest.unwiredTotal > 0) segments.push(`${labels.unwired}: ${digest.unwiredTotal}`);
   if (digest.claimsCount > 0) segments.push(`${labels.claims}: ${digest.claimsCount}`);
@@ -426,6 +429,7 @@ function DiffFactPill({
         : "border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-fg)]";
 
   const tooltip = [
+    hasA0 ? `A0 ${digest.evaluatedCount}/${digest.impactTotalCount}` : "",
     digest.unevaluatedPackages.length > 0
       ? `${labels.unevaluated}: ${digest.unevaluatedPackages.join(", ")}`
       : "",
@@ -490,7 +494,7 @@ export function DiffFilterBar({
     chips.push({ id: "unwired", label: labels.unwired, count: counts.unwired ?? 0, tone: "warning", icon: <Unplug className="size-3 shrink-0" aria-hidden="true" /> });
   }
   if ((counts.unevaluated ?? 0) > 0) {
-    chips.push({ id: "unevaluated", label: labels.unevaluated, count: counts.unevaluated ?? 0, tone: "warning", icon: <AlertTriangle className="size-3 shrink-0" aria-hidden="true" /> });
+    chips.push({ id: "unevaluated", label: labels.unevaluated, title: labels.unevaluatedTitle, count: counts.unevaluated ?? 0, tone: "warning", icon: <AlertTriangle className="size-3 shrink-0" aria-hidden="true" /> });
   }
   if ((counts.claims ?? 0) > 0) {
     chips.push({ id: "claims", label: labels.claims, count: counts.claims ?? 0, tone: "danger", icon: <FileWarning className="size-3 shrink-0" aria-hidden="true" /> });
@@ -518,6 +522,7 @@ export function DiffFilterBar({
               type="button"
               data-diff-filter={chip.id}
               data-diff-filter-count={chip.count}
+              title={chip.title}
               aria-pressed={isActive}
               disabled={isDisabled}
               onClick={() => onChangeFilter(chip.id)}

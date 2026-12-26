@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { type Locale, t, useLocale, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   applyPublishResult, applyRemoteCreateResult, applySyncResult, buildPRPreviewQuery,
@@ -116,10 +116,17 @@ function PRRemoteStatusBar({ remote }: { remote: PRRemoteStatusResponse | null }
   );
 }
 
+const EXTERNAL_INPUT_LABEL: Partial<Record<Locale, string>> = {
+  ru: "Внешний источник",
+  en: "External input",
+};
+
 function PRImportedCommentsList({ comments, copiedCommentId, onCopyRemark }: {
   comments: PRImportedComment[]; copiedCommentId: string | null; onCopyRemark: (id: string, remark: string) => void;
 }) {
   const tr = useT();
+  const [locale] = useLocale();
+  const externalInputLabel = EXTERNAL_INPUT_LABEL[locale] ?? EXTERNAL_INPUT_LABEL.en;
   if (comments.length === 0) return null;
   return (
     <div data-pr-imported-comments="true" className="space-y-1.5 rounded-lg border border-border-subtle/70 bg-surface/70 p-2 text-[11px]">
@@ -134,7 +141,12 @@ function PRImportedCommentsList({ comments, copiedCommentId, onCopyRemark }: {
               <span className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-foreground-secondary">
                 <span data-pr-comment-author="true" className="font-medium text-foreground">@{c.author}</span>
                 {loc && <span data-pr-comment-location="true" className="rounded bg-surface-subtle px-1 py-0.5 text-[10px] text-muted-foreground">{loc}</span>}
-                {c.tainted && <Badge variant="warning" mono data-pr-ifc-tainted="true"><ShieldAlert className="size-2.5" />IFC tainted</Badge>}
+                {c.tainted && (
+                  <Badge variant="warning" data-pr-ifc-tainted="true" title="IFC tainted">
+                    <ShieldAlert className="size-2.5" />
+                    {externalInputLabel}
+                  </Badge>
+                )}
               </span>
               {c.return_remark && (
                 <Button variant="ghost" size="xs" data-pr-copy-remark={key} onClick={() => onCopyRemark(key, c.return_remark)}>

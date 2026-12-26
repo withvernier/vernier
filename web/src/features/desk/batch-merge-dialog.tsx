@@ -7,7 +7,7 @@ import { isConflictError } from "@/api/use-desk-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { t, useT } from "@/lib/i18n";
+import { getLocale, type Locale, t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { QueueChanges, QueueDependencies, queueKey } from "./batch-queue";
 import { buildMergeBatchPayload, type CompatibleMergeBatch, type ExcludedBatchBranch } from "./batch-selection";
@@ -42,8 +42,17 @@ function formatBlrdSubBatchTargets(sub: SafeSubBatch): string[] {
   });
 }
 
+const BATCH_COPY: Partial<Record<Locale, {
+  title: string; loading: string; unavailable: string; dryRun: string; untouched: string; split: (n: number) => string;
+}>> = {
+  ru: { title: "Риск пакета слияния", loading: "Оценка риска пакета слияния…", unavailable: "Оценка риска недоступна для этого пакета.", dryRun: "Пробное слияние прошло чисто", untouched: "Без изменения рабочей копии", split: (n) => `Пакет слишком крупный: рекомендуется разбить на безопасные группы (${n}).` },
+  en: { title: "Batch merge risk", loading: "Evaluating batch merge risk…", unavailable: "Batch merge risk preview is unavailable.", dryRun: "Dry-run merge clean", untouched: "Working tree untouched", split: (n) => `Batch is too large: recommended split into ${n} safe groups.` },
+};
+const batchCopy = () => BATCH_COPY[getLocale()] ?? BATCH_COPY.en!;
+
 export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
   useT();
+  const copy = batchCopy();
   const { assessment } = plan;
   const groups = Array.isArray(plan.safeBatches) ? plan.safeBatches : [];
   const hasOverlap = assessment.overlapFiles > 0;
@@ -58,12 +67,12 @@ export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
       className="space-y-2 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 text-[11.5px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground" title={t("batch.blrdTitle")}>
           <Layers className="size-3.5 shrink-0 text-muted-foreground" />
-          <span>{t("batch.blrdTitle")}</span>
+          <span>{copy.title}</span>
         </span>
-        <Badge variant={blrdRiskVariant(assessment.riskLevel)} mono className="px-1.5 py-0 text-[10px]">
-          {blrdRiskLabel(assessment.riskLevel)} · {assessment.riskScore.toFixed(2)}
+        <Badge variant={blrdRiskVariant(assessment.riskLevel)} title={`BLRD riskScore: ${assessment.riskScore.toFixed(2)}`} className="px-1.5 py-0 text-[10px]">
+          {blrdRiskLabel(assessment.riskLevel)}
         </Badge>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10.5px] text-muted-foreground tabular-nums">
@@ -85,7 +94,7 @@ export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
           <span>
             {hasOverlap
               ? t("batch.blrdOverlapWarning", { count: assessment.overlapFiles, groups: Math.max(1, groups.length) })
-              : t("batch.blrdSplitRecommended", { groups: Math.max(1, groups.length) })}
+              : copy.split(Math.max(1, groups.length))}
           </span>
         </div>
       )}
@@ -112,8 +121,8 @@ export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
                 {sub.exceedsLimit && (
                   <Badge variant="warning" className="px-1.5 py-0 text-[9.5px]">{t("batch.blrdExceedsLimit")}</Badge>
                 )}
-                <Badge variant={blrdRiskVariant(sub.risk.riskLevel)} mono className="px-1.5 py-0 text-[9.5px]">
-                  {sub.risk.riskScore.toFixed(2)}
+                <Badge variant={blrdRiskVariant(sub.risk.riskLevel)} title={`BLRD riskScore: ${sub.risk.riskScore.toFixed(2)}`} className="px-1.5 py-0 text-[9.5px]">
+                  {blrdRiskLabel(sub.risk.riskLevel)}
                 </Badge>
               </div>
             </div>
@@ -197,20 +206,20 @@ function useBatchBlrdPlan(
 }
 
 export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch }) {
+  const copy = batchCopy();
   return (
     <div className="space-y-2.5">
       {batch.dryRunVerified && (
         <div
           data-batch-dryrun-verified="true"
+          title="Проверено merge-tree (dry-run)"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success-border/75 bg-success-bg/50 px-3 py-1.5 text-[11.5px] text-success-fg"
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
             <ShieldCheck className="size-3.5 shrink-0" />
-            <span>Проверено merge-tree (dry-run)</span>
+            <span>{copy.dryRun}</span>
           </span>
-          <span className="text-[10.5px] opacity-85">
-            Без изменения рабочей копии
-          </span>
+          <span className="text-[10.5px] opacity-85">{copy.untouched}</span>
         </div>
       )}
 
@@ -439,6 +448,7 @@ function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null)
 }
 
 function BatchBlrdSection({ blrd }: { blrd: ReturnType<typeof useBatchBlrdPlan> }) {
+  const copy = batchCopy();
   if (blrd.loading) {
     return (
       <div
@@ -446,7 +456,7 @@ function BatchBlrdSection({ blrd }: { blrd: ReturnType<typeof useBatchBlrdPlan> 
         className="flex items-center gap-1.5 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 text-[11px] text-muted-foreground"
       >
         <Loader2 className="size-3.5 animate-spin shrink-0" />
-        <span>{t("batch.blrdLoading")}</span>
+        <span>{copy.loading}</span>
       </div>
     );
   }
@@ -454,7 +464,7 @@ function BatchBlrdSection({ blrd }: { blrd: ReturnType<typeof useBatchBlrdPlan> 
   if (blrd.unavailable) {
     return (
       <p data-batch-blrd-fallback="true" className="text-[11px] text-muted-foreground">
-        {t("batch.blrdUnavailable")}
+        {copy.unavailable}
       </p>
     );
   }
@@ -509,7 +519,7 @@ export function BatchMergeDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitMerge className="size-4 text-l4-fg" />
-            <span className="min-w-0">Пакетное слияние A4{targetBranch && ` → ${targetBranch}`}</span>
+            <span className="min-w-0">Пакетное слияние{targetBranch && ` → ${targetBranch}`}</span>
           </DialogTitle>
           <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>

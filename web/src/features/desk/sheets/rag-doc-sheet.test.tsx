@@ -7,7 +7,7 @@ import { overrideGlobals } from "../../../../test/with-window";
 import { DocSheet } from "./doc-sheet";
 
 async function renderRAGDocument(
-  document: Pick<RAGReadResponse, "uri" | "title" | "content">,
+  document: Pick<RAGReadResponse, "uri" | "title" | "content"> & Partial<Pick<RAGReadResponse, "trust" | "tainted">>,
   query = document.uri,
 ): Promise<HTMLElement> {
   const { window } = new JSDOM("<!doctype html><div id='root'></div>");
@@ -24,7 +24,7 @@ async function renderRAGDocument(
       if (request.pathname !== "/api/rag/read" || request.searchParams.get("uri") !== query) {
         return new Response(null, { status: 404 });
       }
-      return Response.json({ ...document, authority: 4, trust: "untrusted" });
+      return Response.json({ authority: 4, trust: "untrusted", ...document });
     },
   });
   const container = window.document.querySelector("#root")!;
@@ -104,4 +104,19 @@ describe("RAG document sheet", () => {
       expect(article.querySelector("i, strong, h1")).toBeNull();
     });
   }
+
+  it("renders human-readable external input badge with IFC tainted diagnostic tooltip", async () => {
+    const article = await renderRAGDocument({
+      uri: "rag://docs/external.md",
+      title: "External note",
+      content: "Body",
+      trust: "untrusted",
+      tainted: true,
+    });
+    const badge = article.querySelector('[data-rag-doc-tainted="true"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute("title")).toBe("IFC tainted");
+    expect(badge?.textContent).toMatch(/Внешний источник|External input/);
+    expect(badge?.textContent).not.toBe("tainted");
+  });
 });

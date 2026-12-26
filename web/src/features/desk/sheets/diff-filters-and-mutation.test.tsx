@@ -239,9 +239,12 @@ describe("diff-filter-bar filtering logic and UI", () => {
     };
     const findingsHtml = renderToStaticMarkup(<DiffFilterBar activeFilter="unwired" counts={{ all: 3, out_of_plan: 0, high_risk: 0, code_only: 3, mutants: 0, unwired: 1, unevaluated: 1, claims: 1 }} onChangeFilter={() => {}} factSheet={findingsSheet} locale="ru" />);
     expect(findingsHtml).toContain('data-diff-fact-pill-tone="danger"');
-    for (const token of ['data-diff-filter="unwired"', "Не подключено", 'data-diff-filter="unevaluated"', "Без A0", 'data-diff-filter="claims"', "Расхождения"]) {
+    for (const token of ['data-diff-filter="unwired"', "Не подключено", 'data-diff-filter="unevaluated"', "Без проверок", 'title="Файлы без автоматических проверок A0"', 'data-diff-filter="claims"', "Расхождения"]) {
       expect(findingsHtml).toContain(token);
     }
+    expect(findingsHtml).not.toContain(">Без A0<");
+    expect(DIFF_FILTER_LABELS.en.unevaluated).toBe("Unchecked");
+    expect(DIFF_FILTER_LABELS.en.unevaluatedTitle).toContain("A0");
   });
 });
 
