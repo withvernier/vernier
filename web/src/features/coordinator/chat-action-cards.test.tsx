@@ -374,13 +374,23 @@ describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () =>
       React.createElement(AgentChatOverlayView, overlayProps),
     );
     expect(fullHtml).not.toContain('data-agent-chat-cards-rail="true"');
-    expect(fullHtml).toContain("max-w-[1040px]");
+    expect(fullHtml).toContain('data-chat-layout="drawer"');
+    expect(fullHtml).toContain("max-w-[780px]");
     expect(fullHtml).toContain('data-agent-chat-cards-filter="true"');
     expect(fullHtml).toContain('data-agent-chat-inline-cards="3"');
     expect(fullHtml).toContain('data-agent-chat-standalone-card="61"');
     expect(fullHtml).toContain('data-agent-chat-standalone-card="63"');
     expect(fullHtml).toContain("Покажи статус");
     expect(fullHtml).not.toContain("Карточки решений");
+
+    const expandedHtml = renderToStaticMarkup(
+      React.createElement(AgentChatOverlayView, {
+        ...overlayProps,
+        initialLayout: "expanded",
+      }),
+    );
+    expect(expandedHtml).toContain('data-chat-layout="expanded"');
+    expect(expandedHtml).toContain("max-w-[1040px]");
 
     const filteredHtml = renderToStaticMarkup(
       React.createElement(AgentChatOverlayView, {
