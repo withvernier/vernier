@@ -14,10 +14,15 @@ RESOURCES="$CONTENTS/Resources"
 BUNDLE_POSTGRES="${BUNDLE_POSTGRES:-1}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
-OFFICIAL_PLUGINS=(office research jira)
+OFFICIAL_PLUGINS=(office research jira telegram)
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 
 validate_app_version_env
+
+should_bundle_plugins() {
+  [[ "$BUNDLE_PLUGINS" == "1" ]] || return 1
+  [[ -d "$ROOT_DIR/plugins" || -d "$ROOT_DIR/bin/plugins" ]] || return 1
+}
 
 plugins_built() {
   local plugin
@@ -70,7 +75,7 @@ echo "[1/6] Ensuring Vernier Go binaries are built..."
 if [[ ! -x "$ROOT_DIR/bin/vrn-desk" || ! -x "$ROOT_DIR/bin/vrn" || ! -x "$ROOT_DIR/bin/vrn-agent" ]]; then
   (cd "$ROOT_DIR" && make build-core)
 fi
-if [[ "$BUNDLE_PLUGINS" == "1" ]] && ! plugins_built; then
+if should_bundle_plugins && ! plugins_built; then
   (cd "$ROOT_DIR" && make build-plugins)
 fi
 
@@ -97,13 +102,15 @@ cp "$ROOT_DIR/bin/vrn" "$HELPERS/vrn"
 cp "$ROOT_DIR/bin/vrn-agent" "$HELPERS/vrn-agent"
 chmod 755 "$HELPERS/vrn-desk" "$HELPERS/vrn" "$HELPERS/vrn-agent"
 
-if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+if should_bundle_plugins; then
   # Official plugin Mach-O binaries live under Contents/Helpers/plugins/<id>/
   # and metadata under Contents/Resources/plugins/ to avoid APFS collision with
   # Apple's reserved Contents/PlugIns (.appex) directory.
   stage_official_plugins
-else
+elif [[ "$BUNDLE_PLUGINS" != "1" ]]; then
   echo "Skipping bundled official plugins (BUNDLE_PLUGINS=0)."
+else
+  echo "Skipping bundled official plugins (no plugins/ or bin/plugins/ directory)."
 fi
 
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
@@ -144,7 +151,7 @@ fi
 
 echo "[6/6] Signing Vernier.app bottom-up (identity: $SIGN_IDENTITY)..."
 sign_macho_tree_bottom_up "$HELPERS"
-if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+if should_bundle_plugins; then
   # Compute plugin checksums after Mach-O signing and before sealing the app bundle.
   write_bundle_plugin_checksums
 fi
@@ -160,7 +167,7 @@ else
 fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"
-if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+if should_bundle_plugins; then
   (cd "$CONTENTS" && shasum -a 256 -c Resources/plugins/SHA256SUMS >/dev/null)
 fi
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
