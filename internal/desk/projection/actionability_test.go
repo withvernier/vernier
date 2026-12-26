@@ -543,3 +543,50 @@ func TestApplyScheduleWaitingOverlay(t *testing.T) {
 		t.Fatalf("unexpected JSON overlay fields: %s", raw)
 	}
 }
+
+func TestActionabilityScheduleWaitingOverlayMovesMineToOther(t *testing.T) {
+	t.Parallel()
+
+	agent := ActionabilityOwner{Kind: OwnerAgent, ID: "worker"}
+	human := ActionabilityOwner{Kind: OwnerHuman, ID: "operator"}
+
+	minePage := TaskActionabilityPage{
+		Counts: ActionabilityCounts{Mine: 5, Other: 2, Past: 1},
+		Tasks: []TaskActionability{
+			{
+				TaskID: "t-mine-blocked", Code: "VRN-301", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{
+					Phase: PhaseReady, Group: GroupMine, Owner: agent,
+					PrimaryAction: ActionStart, AvailableActions: []ActionabilityAction{ActionStart},
+					Reason: "part_ready", ActionScope: ScopeAgentWorker,
+				},
+			},
+			{
+				TaskID: "t-mine-review", Code: "VRN-302", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{
+					Phase: PhaseReview, Group: GroupMine, Owner: human,
+					PrimaryAction: ActionReviewResult, AvailableActions: []ActionabilityAction{ActionReviewResult, ActionReturn},
+					Reason: "result_review_due", ActionScope: ScopeDeskOperator,
+				},
+			},
+		},
+	}
+	mineBlockers := []ScheduleWaitingBlocker{
+		{Task: "VRN-301", Part: "R1", Reason: ReasonSchedulePendingResult, BlockedByTask: "VRN-400", BlockedByPart: "R1", Hint: "waiting merge"},
+	}
+
+	updated := ApplyScheduleWaitingOverlay(minePage, mineBlockers)
+	if minePage.Tasks[0].Group != GroupMine {
+		t.Fatalf("input mine page was mutated: %+v", minePage.Tasks[0])
+	}
+	assertActionability(t, updated.Tasks[0].Actionability, Actionability{
+		Phase: PhaseBlocked, Group: GroupOther, Owner: agent,
+		Reason: ReasonSchedulePendingResult, BlockedByTask: "VRN-400", BlockedByPart: "R1", BlockedHint: "waiting merge",
+	})
+	if !reflect.DeepEqual(updated.Tasks[1], minePage.Tasks[1]) {
+		t.Fatalf("unblocked mine task was modified: got=%+v want=%+v", updated.Tasks[1], minePage.Tasks[1])
+	}
+	if want := (ActionabilityCounts{Mine: 4, Other: 3, Past: 1}); updated.Counts != want {
+		t.Fatalf("counts = %+v, want %+v", updated.Counts, want)
+	}
+}
