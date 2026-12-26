@@ -56,6 +56,9 @@ func (a *App) transactions() *transaction.Services {
 		Events:               &a.stream,
 		Merges:               transactionMergeHooks{app: a},
 		SchedulePostCommitA4: func(c transaction.AutoCandidate) { a.coordination().AutonomyEngine().SchedulePostCommitA4(c) },
+		EnqueueTaskAttentionTx: func(ctx context.Context, tx pgx.Tx, projectID string, attentionID int64) error {
+			return a.coordination().CoordinatorEngine().EnqueueTaskAttentionTx(ctx, tx, projectID, attentionID)
+		},
 	}
 }
 

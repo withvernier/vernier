@@ -134,7 +134,7 @@ func (w Work) finishTaskMessage(c Command, letterID int64, prov ProvenanceInput,
 	if origin.credentialRef != "" {
 		credentialRef = &origin.credentialRef
 	}
-	_, err = q.EnqueueTaskAttention(w.Context, dbgen.EnqueueTaskAttentionParams{
+	row, err := q.EnqueueTaskAttention(w.Context, dbgen.EnqueueTaskAttentionParams{
 		ProjectID:           project.ProjectID,
 		TaskID:              c.Task,
 		SourceLetterID:      letterID,
@@ -144,6 +144,11 @@ func (w Work) finishTaskMessage(c Command, letterID int64, prov ProvenanceInput,
 	})
 	if err != nil {
 		return fmt.Errorf("enqueue task attention for letter %d: %w", letterID, err)
+	}
+	if w.Services != nil && w.Services.EnqueueTaskAttentionTx != nil {
+		if err := w.Services.EnqueueTaskAttentionTx(w.Context, w.Tx, row.ProjectID, row.ID); err != nil {
+			return fmt.Errorf("enqueue task attention river job %d: %w", row.ID, err)
+		}
 	}
 	return nil
 }

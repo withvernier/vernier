@@ -527,6 +527,9 @@ func riverConfig(a *App, engine *coordination.Engine) river.Config {
 	return config
 }
 
+// AttentionRiverManaged reports that Desk owns the shared River runtime.
+func (a *App) AttentionRiverManaged() bool { return a != nil }
+
 // AttentionRiverActive reports whether River has started on this Desk.
 func (a *App) AttentionRiverActive() bool {
 	if a == nil {

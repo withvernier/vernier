@@ -16,10 +16,10 @@ import (
 
 type attentionRiverHost struct {
 	coordination.RuntimeHost
-	active atomic.Bool
+	managed atomic.Bool
 }
 
-func (h *attentionRiverHost) AttentionRiverActive() bool { return h.active.Load() }
+func (h *attentionRiverHost) AttentionRiverManaged() bool { return h.managed.Load() }
 
 func TestAttentionReconcilerRiverMode(t *testing.T) {
 	f := newCoordinatorFixture(t)
@@ -30,37 +30,36 @@ func TestAttentionReconcilerRiverMode(t *testing.T) {
 		MergeService: fixtureSvc.MergeService, Host: fixtureSvc.Host,
 	}
 	host := &attentionRiverHost{RuntimeHost: svc.RuntimeHost}
+	host.managed.Store(true)
 	svc.Host.RuntimeHost = host
 	svc.SetCoordinatorConfigDir(f.cfgDir)
 	svc.SetCoordinatorSupervisor(f.sup)
 	t.Cleanup(svc.StopCoordinator)
 
-	fallbackTask := f.createApprovedTask(t, "Attention before River", []string{"pkg/a.go"})
-	backlogTask := f.createApprovedTask(t, "Attention waiting at cutover", []string{"pkg/b.go"})
-	liveTask := f.createApprovedTask(t, "Attention after cutover", []string{"pkg/c.go"})
-	sendAttentionMessage(t, f, fallbackTask)
+	backlogTask := f.createApprovedTask(t, "Attention waiting for River", []string{"pkg/b.go"})
+	liveTask := f.createApprovedTask(t, "Attention after River start", []string{"pkg/c.go"})
 	sendAttentionMessage(t, f, backlogTask)
-	execAttentionSQL(t, f, `UPDATE task_attention SET created_at = now() - interval '3 seconds' WHERE task_id = $1`, fallbackTask)
-	execAttentionSQL(t, f, `UPDATE task_attention SET available_at = now() + interval '1 hour' WHERE task_id = $1`, backlogTask)
+	execAttentionSQL(t, f, `UPDATE task_attention SET available_at = now(), created_at = now() - interval '3 seconds' WHERE task_id = $1`, backlogTask)
 
 	engine := svc.CoordinatorEngine()
 	engine.Start()
-	awaitAttentionRows(t, f, fallbackTask, attentionEscalatedOnce)
+
+	// Without a legacy 250ms poller, starting Engine under a River-managed host
+	// must leave the ready obligation untouched until River runs.
+	time.Sleep(600 * time.Millisecond)
+	rows := readAttentionRows(t, f, backlogTask)
+	if len(rows) != 1 || rows[0].Status != "pending" || rows[0].AttemptCount != 0 {
+		t.Fatalf("expected unclaimed obligation before River started: %+v", rows)
+	}
 
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	startAttentionReconcileRiver(t, engine, f, entered, release)
-	host.active.Store(true)
 	select {
 	case <-entered:
 	case <-time.After(8 * time.Second):
 		t.Fatal("River did not start a reconciliation job")
 	}
-	execAttentionSQL(t, f, `UPDATE task_attention SET available_at = now(), created_at = now() - interval '3 seconds' WHERE task_id = $1`, backlogTask)
-
-	// Give the 250 ms fallback several chances to claim the ready row while
-	// the River job is blocked before it can touch the durable queue.
-	time.Sleep(time.Second)
-	rows := readAttentionRows(t, f, backlogTask)
+	rows = readAttentionRows(t, f, backlogTask)
 	if len(rows) != 1 || rows[0].Status != "pending" || rows[0].AttemptCount != 0 {
 		t.Fatalf("expected one unclaimed obligation while River was blocked: %+v", rows)
 	}

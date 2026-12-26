@@ -43,9 +43,10 @@ type Services struct {
 	Jira       deskkit.CommentPublisher
 	StateQuery string
 	BranchResolver
-	Events               deskkit.EventPublisher
-	Merges               MergeHooks
-	SchedulePostCommitA4 func(AutoCandidate)
+	Events                 deskkit.EventPublisher
+	Merges                 MergeHooks
+	SchedulePostCommitA4   func(AutoCandidate)
+	EnqueueTaskAttentionTx func(ctx context.Context, tx pgx.Tx, projectID string, attentionID int64) error
 }
 
 func (s *Services) PublishEvent(ev deskkit.StreamEvent) {
