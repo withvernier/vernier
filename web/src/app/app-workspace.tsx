@@ -65,6 +65,7 @@ export function AppWorkspaceHeader({
     toggleTheme,
     setNewTaskOpen,
     setShortcutsOpen,
+    workspaceMaturity,
   } = workspace;
   const {
     availableProjects,
@@ -130,6 +131,7 @@ export function AppWorkspaceHeader({
         toggleNotifications={toggleDeskNotifications}
         setNewTaskOpen={setNewTaskOpen}
         setShortcutsOpen={setShortcutsOpen}
+        workspaceMaturity={workspaceMaturity}
       />
     </header>
   );
@@ -232,7 +234,7 @@ function AppDeskContent({ workspace, controls }: WorkspaceViewProps) {
 function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
   const {
     navigation, desk, activeOverlay, setActiveOverlay, setNewTaskOpen, entities,
-    realityGraph, pendingCount, searchInputRef,
+    realityGraph, pendingCount, searchInputRef, workspaceMaturity,
   } = workspace;
   const { displayProject, activeBranch, baseBranch, handleScopeChange } = controls;
   const scope = useStreamFilterStore((s) => s.scope);
@@ -243,8 +245,17 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
     () => ({
       targetBranch: activeBranch || baseBranch || undefined,
       loadError: workspace.dataMode === "live" && desk.liveError,
+      showBatchControls: workspaceMaturity.showBatchControls,
+      showExternalSignals: workspaceMaturity.showExternalSignals,
     }),
-    [activeBranch, baseBranch, workspace.dataMode, desk.liveError],
+    [
+      activeBranch,
+      baseBranch,
+      workspace.dataMode,
+      desk.liveError,
+      workspaceMaturity.showBatchControls,
+      workspaceMaturity.showExternalSignals,
+    ],
   );
   const {
     sheets, focusedSheetId, focusSeq, activeTrailRoot, savedTrailCounts,

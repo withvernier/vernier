@@ -57,6 +57,8 @@ const LazyBatchMergeDialog = (
 export interface DeskStreamRuntime {
   targetBranch?: string;
   loadError?: boolean;
+  showBatchControls?: boolean;
+  showExternalSignals?: boolean;
 }
 
 export const DeskStreamRuntimeContext =
@@ -91,6 +93,8 @@ export interface StreamSheetProps {
   onRefresh?: () => void;
   onOpenToday?: () => void;
   onOpenChat?: () => void;
+  showBatchControls?: boolean;
+  showExternalSignals?: boolean;
   snapshotOverride?: StateSnapshot;
   submitMergeBatch?: (payload: MergeBatchRequest) => Promise<MergeBatchResponse>;
   submitDecisionsBatch?: (payload: DecideBatchRequest) => Promise<DecideBatchResponse>;
@@ -157,6 +161,10 @@ function useStreamSheetModel(props: StreamSheetProps) {
   const runtime = React.useContext(DeskStreamRuntimeContext);
   const targetBranch = props.targetBranch ?? runtime.targetBranch;
   const loadError = props.loadError ?? runtime.loadError ?? false;
+  const showBatchControls =
+    props.showBatchControls ?? runtime.showBatchControls ?? true;
+  const showExternalSignals =
+    props.showExternalSignals ?? runtime.showExternalSignals ?? true;
   const [mergeDialogOpen, setMergeDialogOpen] = React.useState(false);
   const handleOpenMergeDialog = React.useCallback(() => setMergeDialogOpen(true), []);
   const streamScrollElRef = React.useRef<HTMLDivElement | null>(null);
@@ -211,32 +219,49 @@ function useStreamSheetModel(props: StreamSheetProps) {
       focusedSheet.kind === "spec")
       ? focusedSheet.code
       : undefined;
-  const batchSlots = resolveStreamBatchSlots({
-    batchState,
-    hasWaiting: filters.groups.waiting.length > 0,
-    onOpenMergeDialog: handleOpenMergeDialog,
-  });
+  const batchSlots = showBatchControls
+    ? resolveStreamBatchSlots({
+        batchState,
+        hasWaiting: filters.groups.waiting.length > 0,
+        onOpenMergeDialog: handleOpenMergeDialog,
+      })
+    : {
+        waitingHeaderAction: null,
+        waitingSubbarControls: null,
+        fallbackBatchControls: null,
+      };
+  const visibleGroups = React.useMemo(
+    () =>
+      showExternalSignals
+        ? filters.groups
+        : { ...filters.groups, external: [] },
+    [showExternalSignals, filters.groups],
+  );
   const pulseMetrics = React.useMemo(
     () =>
       derivePulseShiftMetrics({
         entities,
         waitingItems: filters.groups.waiting,
         inWorkItems: filters.groups.inWork,
-        mergeBatchCount: batchState.compatibleMergeBatch?.items.length ?? 0,
+        mergeBatchCount: showBatchControls
+          ? (batchState.compatibleMergeBatch?.items.length ?? 0)
+          : 0,
         activeCollisionsByCode: filters.activeCollisionsByCode,
       }),
     [
       entities,
       filters.groups.waiting,
       filters.groups.inWork,
+      showBatchControls,
       batchState.compatibleMergeBatch?.items.length,
       filters.activeCollisionsByCode,
     ],
   );
   return {
-    isLive, targetBranch, loadError, mergeDialogOpen, setMergeDialogOpen,
+    isLive, targetBranch, loadError, showBatchControls, showExternalSignals,
+    mergeDialogOpen, setMergeDialogOpen,
     streamScrollElRef, streamListRef, batchState, hoveredCodeRef, quickLookEntity,
-    closeQuickLook, deferredQuery, filters, handleRefresh, openSheetByCode,
+    closeQuickLook, deferredQuery, filters, visibleGroups, handleRefresh, openSheetByCode,
     focusedCode, batchSlots, pulseMetrics,
   };
 }
@@ -253,7 +278,7 @@ function useStreamRowRenderer(props: StreamSheetProps, m: StreamSheetModel) {
       const openInfo = m.openSheetByCode.get(item.code);
       const isActiveVariant = variant !== "archive" && variant !== "recent";
       const greenBatchEntries =
-        variant === "waiting" && selectionActive
+        m.showBatchControls && variant === "waiting" && selectionActive
           ? greenByTaskCode.get(item.code)
           : undefined;
       const groupProgress =
@@ -294,7 +319,7 @@ function useStreamRowRenderer(props: StreamSheetProps, m: StreamSheetModel) {
     [
       m.openSheetByCode, m.focusedCode, activeTrailRoot, savedTrailCounts, remarkCounts,
       m.filters.groupProgressByParentId, m.filters.activeCollisionsByCode,
-      selectionActive, greenByTaskCode, selectedIds, toggleGreenRequests,
+      m.showBatchControls, selectionActive, greenByTaskCode, selectedIds, toggleGreenRequests,
       m.deferredQuery, m.hoveredCodeRef, onOpenEntity, onStackEntity, onHoverSheetId,
     ],
   );
@@ -309,7 +334,10 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   const renderRow = useStreamRowRenderer(props, m);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div
+      data-stream-batch-controls={m.showBatchControls ? "visible" : "hidden"}
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+    >
       <StreamSheetFilterBars
         filters={m.filters}
         query={props.query}
@@ -341,14 +369,14 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
       <div ref={m.streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
         <StreamSectionsBody
           isQuietDay={m.filters.isQuietDay}
-          isLive={m.isLive}
+          isLive={m.isLive && m.showExternalSignals}
           loadError={m.loadError}
           targetBranch={m.targetBranch}
           totalEntities={props.entities.length}
           waitingHeaderAction={m.batchSlots.waitingHeaderAction}
           waitingSubbarControls={m.batchSlots.waitingSubbarControls}
           batchControls={m.batchSlots.fallbackBatchControls}
-          groups={m.filters.groups}
+          groups={m.visibleGroups}
           isArchiveExpanded={m.filters.isArchiveExpanded}
           totalMatched={m.filters.totalMatched}
           pendingOnly={m.filters.pendingOnly}
@@ -364,12 +392,14 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
         />
       </div>
 
-      <StreamBatchApproveBar
-        batchState={m.batchState}
-        onRefresh={m.handleRefresh}
-        submitDecisionsBatch={props.submitDecisionsBatch}
-      />
-      {(m.mergeDialogOpen || isBunSsr) && (
+      {m.showBatchControls && (
+        <StreamBatchApproveBar
+          batchState={m.batchState}
+          onRefresh={m.handleRefresh}
+          submitDecisionsBatch={props.submitDecisionsBatch}
+        />
+      )}
+      {m.showBatchControls && (m.mergeDialogOpen || isBunSsr) && (
         <React.Suspense fallback={null}>
           <LazyBatchMergeDialog
             open={m.mergeDialogOpen}

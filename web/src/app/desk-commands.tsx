@@ -33,6 +33,7 @@ import { LocaleMenuBody } from "./locale-menu";
 import { resolveTheme, type ThemePreference, type ThemePreset } from "./theme";
 import { ThemeMenuBody } from "./theme-menu";
 import { UserAccountBadge } from "./user-account-badge";
+import type { WorkspaceMaturityState } from "./workspace-maturity";
 
 export interface DeskCommandsProps {
   activeOverlay: DeskOverlayMode;
@@ -51,6 +52,7 @@ export interface DeskCommandsProps {
   toggleNotifications: () => Promise<void>;
   setNewTaskOpen?: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
+  workspaceMaturity?: WorkspaceMaturityState;
 }
 
 export function getNextSupportedLocale(current: Locale): Locale {
@@ -122,10 +124,12 @@ function TopbarCompass({
   activeOverlay,
   onSelectDesk,
   toggleOverlay,
+  hideSecondaryLevels = false,
 }: {
   activeOverlay: DeskOverlayMode;
   onSelectDesk: () => void;
   toggleOverlay: (target: Exclude<DeskOverlayMode, null>) => void;
+  hideSecondaryLevels?: boolean;
 }) {
   const t = useT();
   const [locale] = useLocale();
@@ -142,21 +146,23 @@ function TopbarCompass({
       aria-label={copy.compassAria}
       className="hidden md:inline-flex h-7 items-center gap-0.5 rounded-xl bg-surface-subtle/70 p-0.5 select-none"
     >
-      <Tooltip content={t("nav.todayTooltip")}>
-        <button
-          type="button"
-          aria-label={t("nav.today")}
-          aria-pressed={isTodayActive}
-          data-desk-today-trigger="true"
-          data-desk-today-active={isTodayActive ? "true" : "false"}
-          onClick={() => toggleOverlay({ kind: "today" })}
-          className={compassSegmentClass(isTodayActive)}
-        >
-          <CalendarClock className="size-3.5 text-l4-fg shrink-0" />
-          <span className="hidden xl:inline">{copy.pulse}</span>
-          <Kbd className="hidden 2xl:inline-flex ml-0.5">S</Kbd>
-        </button>
-      </Tooltip>
+      {!hideSecondaryLevels && (
+        <Tooltip content={t("nav.todayTooltip")}>
+          <button
+            type="button"
+            aria-label={t("nav.today")}
+            aria-pressed={isTodayActive}
+            data-desk-today-trigger="true"
+            data-desk-today-active={isTodayActive ? "true" : "false"}
+            onClick={() => toggleOverlay({ kind: "today" })}
+            className={compassSegmentClass(isTodayActive)}
+          >
+            <CalendarClock className="size-3.5 text-l4-fg shrink-0" />
+            <span className="hidden xl:inline">{copy.pulse}</span>
+            <Kbd className="hidden 2xl:inline-flex ml-0.5">S</Kbd>
+          </button>
+        </Tooltip>
+      )}
 
       <Tooltip content={copy.deskTooltip}>
         <button
@@ -174,52 +180,54 @@ function TopbarCompass({
         </button>
       </Tooltip>
 
-      <div
-        role="group"
-        aria-label={copy.territory}
-        data-topbar-compass-territory="true"
-        data-territory-active={isTerritoryActive ? "true" : "false"}
-        className={cn(
-          "inline-flex items-center rounded-[8px] transition-colors",
-          isTerritoryActive && "bg-surface/45 dark:bg-surface-hover/40",
-        )}
-      >
-        <Tooltip content={t("nav.knowledgeTooltip")}>
-          <button
-            type="button"
-            aria-label={t("nav.knowledgeBase")}
-            aria-pressed={isKnowledgeActive}
-            data-desk-knowledge-trigger="true"
-            data-desk-knowledge-active={isKnowledgeActive ? "true" : "false"}
-            onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}
-            className={compassSegmentClass(isKnowledgeActive)}
-          >
-            <BookOpen className="size-3.5 text-l1-fg shrink-0" />
-            <span className="hidden xl:inline">{t("nav.knowledge")}</span>
-            <Kbd className="hidden 2xl:inline-flex ml-0.5">B</Kbd>
-          </button>
-        </Tooltip>
+      {!hideSecondaryLevels && (
+        <div
+          role="group"
+          aria-label={copy.territory}
+          data-topbar-compass-territory="true"
+          data-territory-active={isTerritoryActive ? "true" : "false"}
+          className={cn(
+            "inline-flex items-center rounded-[8px] transition-colors",
+            isTerritoryActive && "bg-surface/45 dark:bg-surface-hover/40",
+          )}
+        >
+          <Tooltip content={t("nav.knowledgeTooltip")}>
+            <button
+              type="button"
+              aria-label={t("nav.knowledgeBase")}
+              aria-pressed={isKnowledgeActive}
+              data-desk-knowledge-trigger="true"
+              data-desk-knowledge-active={isKnowledgeActive ? "true" : "false"}
+              onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}
+              className={compassSegmentClass(isKnowledgeActive)}
+            >
+              <BookOpen className="size-3.5 text-l1-fg shrink-0" />
+              <span className="hidden xl:inline">{t("nav.knowledge")}</span>
+              <Kbd className="hidden 2xl:inline-flex ml-0.5">B</Kbd>
+            </button>
+          </Tooltip>
 
-        {!isKnowledgeActive && !isGraphActive && (
-          <span aria-hidden="true" className="h-3 w-px bg-border-subtle/75 shrink-0" />
-        )}
+          {!isKnowledgeActive && !isGraphActive && (
+            <span aria-hidden="true" className="h-3 w-px bg-border-subtle/75 shrink-0" />
+          )}
 
-        <Tooltip content={t("nav.graphTooltip")}>
-          <button
-            type="button"
-            aria-label={t("nav.graphTitle")}
-            aria-pressed={isGraphActive}
-            data-desk-graph-trigger="true"
-            data-desk-graph-active={isGraphActive ? "true" : "false"}
-            onClick={() => toggleOverlay({ kind: "graph" })}
-            className={compassSegmentClass(isGraphActive)}
-          >
-            <Network className="size-3.5 text-l2-fg shrink-0" />
-            <span className="hidden xl:inline">{t("nav.graph")}</span>
-            <Kbd className="hidden 2xl:inline-flex ml-0.5">G</Kbd>
-          </button>
-        </Tooltip>
-      </div>
+          <Tooltip content={t("nav.graphTooltip")}>
+            <button
+              type="button"
+              aria-label={t("nav.graphTitle")}
+              aria-pressed={isGraphActive}
+              data-desk-graph-trigger="true"
+              data-desk-graph-active={isGraphActive ? "true" : "false"}
+              onClick={() => toggleOverlay({ kind: "graph" })}
+              className={compassSegmentClass(isGraphActive)}
+            >
+              <Network className="size-3.5 text-l2-fg shrink-0" />
+              <span className="hidden xl:inline">{t("nav.graph")}</span>
+              <Kbd className="hidden 2xl:inline-flex ml-0.5">G</Kbd>
+            </button>
+          </Tooltip>
+        </div>
+      )}
     </nav>
   );
 }
@@ -504,6 +512,7 @@ export function DeskCommands({
   activeOverlay, closeOverlay, toggleOverlay, openOverlay, activeRunsCount,
   dark, setDark, themePreference, activeThemePreset, systemThemePreset,
   setThemePreference, notifyEnabled, toggleNotifications, setShortcutsOpen,
+  workspaceMaturity,
 }: DeskCommandsProps) {
   const t = useT();
   const isChatActive = activeOverlay?.kind === "chat" || activeOverlay?.kind === "coordinator";
@@ -537,9 +546,22 @@ export function DeskCommands({
     toggleOverlay({ kind: "chat" });
   };
 
+  const hideSecondaryLevels = Boolean(
+    workspaceMaturity && workspaceMaturity.layer === "day1_pair" && !workspaceMaturity.showTerritorySpecs,
+  );
+
   return (
-    <div data-desk-commands="true" className="desk-glass-island pointer-events-auto flex h-[38px] items-center gap-1 rounded-2xl px-1.5 shrink-0">
-      <TopbarCompass activeOverlay={activeOverlay} onSelectDesk={handleSelectDesk} toggleOverlay={toggleOverlay} />
+    <div
+      data-desk-commands="true"
+      data-workspace-maturity-layer={workspaceMaturity?.layer}
+      className="desk-glass-island pointer-events-auto flex h-[38px] items-center gap-1 rounded-2xl px-1.5 shrink-0"
+    >
+      <TopbarCompass
+        activeOverlay={activeOverlay}
+        onSelectDesk={handleSelectDesk}
+        toggleOverlay={toggleOverlay}
+        hideSecondaryLevels={hideSecondaryLevels}
+      />
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle/80 hidden md:inline-block" />
       <ChatOverlayButton
         active={isChatActive}

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Clock, Settings } from "lucide-react";
+import * as React from "react";
 import { getDeskBaseUrl } from "@/api/desk/auth-session";
 import { loadRepositoryFile } from "@/api/desk/repository-file";
 import { DeskApiError } from "@/api/mutator";
@@ -39,6 +40,117 @@ import { useChiefCoordinator } from "./use-chief-coordinator";
 import { useCoordinator } from "./use-coordinator";
 
 const LANGUAGE_POLICY_PATH = ".vernier/policy.yaml";
+const SHOW_ALL_PANELS_STORAGE_KEY = "vernier.ui.showAllEngineeringPanels";
+const SHOW_ALL_PANELS_EVENT = "vernier:show-all-engineering-panels";
+
+function readStoredShowAllEngineeringPanels(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(SHOW_ALL_PANELS_STORAGE_KEY);
+    return raw === "true" || raw === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredShowAllEngineeringPanels(next: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      SHOW_ALL_PANELS_STORAGE_KEY,
+      next ? "true" : "false",
+    );
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+  window.dispatchEvent(new CustomEvent(SHOW_ALL_PANELS_EVENT, { detail: next }));
+}
+
+function getWorkspacePanelsCopy(locale: Locale) {
+  if (locale === "ru") {
+    return {
+      label: "Показывать все инженерные панели",
+      description:
+        "Раскрыть Территорию, пакетные действия и расширенные панели даже в новом проекте",
+    };
+  }
+  return {
+    label: "Show all engineering panels",
+    description:
+      "Reveal Territory, batch actions, and advanced panels even in a new project",
+  };
+}
+
+function SettingsWorkspacePanelsSection({
+  showAllEngineeringPanels,
+  onToggleShowAllEngineeringPanels,
+}: {
+  showAllEngineeringPanels?: boolean;
+  onToggleShowAllEngineeringPanels?: (next: boolean) => void;
+}) {
+  useT();
+  const locale = getLocale();
+  const copy = getWorkspacePanelsCopy(locale);
+  const switchId = React.useId();
+  const [localChecked, setLocalChecked] = React.useState<boolean>(
+    readStoredShowAllEngineeringPanels,
+  );
+
+  const checked = showAllEngineeringPanels ?? localChecked;
+
+  const handleToggle = () => {
+    const next = !checked;
+    if (showAllEngineeringPanels === undefined) {
+      setLocalChecked(next);
+    }
+    if (onToggleShowAllEngineeringPanels) {
+      onToggleShowAllEngineeringPanels(next);
+    } else {
+      writeStoredShowAllEngineeringPanels(next);
+    }
+  };
+
+  return (
+    <div className="px-5 py-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0 space-y-0.5">
+          <label
+            htmlFor={switchId}
+            className="block cursor-pointer text-[11.5px] font-semibold text-foreground"
+          >
+            {copy.label}
+          </label>
+          <p className="text-[11px] text-muted-foreground">{copy.description}</p>
+        </div>
+        <button
+          id={switchId}
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={copy.label}
+          data-setting-show-all-panels="true"
+          data-state={checked ? "checked" : "unchecked"}
+          onClick={handleToggle}
+          className={cn(
+            "relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors outline-none",
+            "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+            checked
+              ? "border-primary bg-primary"
+              : "border-border-strong bg-surface-subtle",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none block size-3.5 rounded-full bg-surface shadow-xs transition-transform",
+              checked ? "translate-x-4" : "translate-x-0.5",
+            )}
+          />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function parsePolicyLocale(raw: unknown): Locale | null {
   if (raw == null || raw === "") return null;
@@ -70,7 +182,12 @@ export async function loadCoordinatorLanguagePolicy(signal?: AbortSignal): Promi
   };
 }
 
-function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
+function GlobalCoordinatorTab(
+  props: ChatSettingsDrawerProps & {
+    showAllEngineeringPanels?: boolean;
+    onToggleShowAllEngineeringPanels?: (next: boolean) => void;
+  },
+) {
   useT();
   const {
     status,
@@ -80,6 +197,8 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
     onSetControlLevel,
     onUpdateAutonomy,
     onSetMode,
+    showAllEngineeringPanels,
+    onToggleShowAllEngineeringPanels,
   } = props;
   const languagePolicy = useQuery({
     queryKey: ["coordinator-language-policy", getDeskBaseUrl()],
@@ -117,6 +236,11 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
         policy={enabled ? languagePolicy.data : undefined}
         loading={languagePolicy.isLoading}
         unavailable={enabled && languagePolicy.isError}
+      />
+
+      <SettingsWorkspacePanelsSection
+        showAllEngineeringPanels={showAllEngineeringPanels}
+        onToggleShowAllEngineeringPanels={onToggleShowAllEngineeringPanels}
       />
 
       {onSetMode && (
@@ -180,12 +304,16 @@ function GlobalSettingsDialogBody({
   onSectionChange,
   onOpenTask,
   onClose,
+  showAllEngineeringPanels,
+  onToggleShowAllEngineeringPanels,
 }: {
   isLive: boolean;
   section: ChatSettingsSection;
   onSectionChange: (next: ChatSettingsSection) => void;
   onOpenTask?: (taskCode: string) => void;
   onClose: () => void;
+  showAllEngineeringPanels?: boolean;
+  onToggleShowAllEngineeringPanels?: (next: boolean) => void;
 }) {
   const tr = useT();
   const scrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 24 });
@@ -265,7 +393,13 @@ function GlobalSettingsDialogBody({
         data-global-settings-scroll="true"
         className="min-h-0 flex-1 overflow-y-auto no-scrollbar"
       >
-        {section === "settings" && <GlobalCoordinatorTab {...sharedProps} />}
+        {section === "settings" && (
+          <GlobalCoordinatorTab
+            {...sharedProps}
+            showAllEngineeringPanels={showAllEngineeringPanels}
+            onToggleShowAllEngineeringPanels={onToggleShowAllEngineeringPanels}
+          />
+        )}
         {section === "runners" && <SettingsRunnersSection {...sharedProps} />}
         {section === "journal" && <SettingsJournalSection {...sharedProps} />}
       </div>
@@ -276,9 +410,13 @@ function GlobalSettingsDialogBody({
 export function GlobalSettingsDialog({
   isLive,
   onOpenTask,
+  showAllEngineeringPanels,
+  onToggleShowAllEngineeringPanels,
 }: {
   isLive: boolean;
   onOpenTask?: (taskCode: string) => void;
+  showAllEngineeringPanels?: boolean;
+  onToggleShowAllEngineeringPanels?: (next: boolean) => void;
 }) {
   useT();
   const open = useCoordinatorUIStore((s) => s.settingsOpen);
@@ -301,6 +439,8 @@ export function GlobalSettingsDialog({
             onSectionChange={setSettingsSection}
             onOpenTask={onOpenTask}
             onClose={() => setSettingsOpen(false)}
+            showAllEngineeringPanels={showAllEngineeringPanels}
+            onToggleShowAllEngineeringPanels={onToggleShowAllEngineeringPanels}
           />
         )}
       </DialogContent>

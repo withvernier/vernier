@@ -1,8 +1,10 @@
 import * as React from "react";
 import { useAuthRequired } from "@/api/desk/auth-session";
 import { useCurrentUser, useServerCapabilities } from "@/api/desk/capabilities";
+import { useGetCoordinatorStatus } from "@/api/generated/desk";
 import { hasUIUpdate, subscribeToUIVersion } from "@/api/mutator";
 import { useDeskData, type DataMode } from "@/api/use-desk-data";
+import { getTotalActiveRuns } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { StreamScope } from "@/features/desk/stream-sheet";
 import { t, useLocale } from "@/lib/i18n";
@@ -24,6 +26,10 @@ import { useThemePreference } from "./theme";
 import { useDeskNavigation } from "./use-desk-navigation";
 import { useDeskShortcuts } from "./use-desk-shortcuts";
 import { useMacosBridge } from "./use-macos-bridge";
+import {
+  setShowAllPanelsPreference,
+  useWorkspaceMaturity,
+} from "./workspace-maturity";
 import { buildLiveProjectItems, type ProjectItem } from "./workspace-rail";
 
 const DEMO_PROJECTS: ProjectItem[] = [
@@ -32,6 +38,62 @@ const DEMO_PROJECTS: ProjectItem[] = [
 ];
 
 const STORAGE_MODE = "vrn-next-ui-mode";
+export const STORAGE_SHOW_ALL_ENGINEERING_PANELS = "vernier.ui.showAllEngineeringPanels";
+export const SHOW_ALL_ENGINEERING_PANELS_EVENT = "vernier:show-all-engineering-panels";
+
+function readShowAllEngineeringPanels(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_SHOW_ALL_ENGINEERING_PANELS);
+    return raw === "true" || raw === "1";
+  } catch {
+    return false;
+  }
+}
+
+function useShowAllEngineeringPanels() {
+  const [showAll, setShowAllState] = React.useState<boolean>(readShowAllEngineeringPanels);
+  const setShowAll = React.useCallback((next: boolean) => {
+    const normalized = Boolean(next);
+    setShowAllState(normalized);
+    setShowAllPanelsPreference(normalized);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(STORAGE_SHOW_ALL_ENGINEERING_PANELS, normalized ? "true" : "false");
+      } catch {}
+      window.dispatchEvent(new CustomEvent(SHOW_ALL_ENGINEERING_PANELS_EVENT, { detail: normalized }));
+    }
+  }, []);
+
+  React.useEffect(() => {
+    setShowAllPanelsPreference(showAll);
+  }, [showAll]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = (next: boolean) => {
+      setShowAllState(next);
+      setShowAllPanelsPreference(next);
+    };
+    const onCustom = (ev: Event) => {
+      const detail = (ev as CustomEvent<boolean>).detail;
+      if (typeof detail === "boolean") sync(detail);
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === STORAGE_SHOW_ALL_ENGINEERING_PANELS) {
+        sync(ev.newValue === "true" || ev.newValue === "1");
+      }
+    };
+    window.addEventListener(SHOW_ALL_ENGINEERING_PANELS_EVENT, onCustom);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(SHOW_ALL_ENGINEERING_PANELS_EVENT, onCustom);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  return [showAll, setShowAll] as const;
+}
 
 function initialDataMode(): DataMode {
   if (typeof window === "undefined") return "live";
@@ -149,6 +211,52 @@ export function useDeferredRealityGraph(
   );
 }
 
+function useLiveWorkspaceMaturity(params: {
+  dataMode: DataMode;
+  authRequired: boolean;
+  capabilitiesMode: string | undefined;
+  desk: Pick<ReturnType<typeof useDeskData>, "liveReady" | "knowledgeDocs" | "tasks" | "activeRunsCount">;
+  entities: StreamEntity[];
+  showAllEngineeringPanels: boolean;
+}) {
+  const { dataMode, authRequired, capabilitiesMode, desk, entities, showAllEngineeringPanels } = params;
+  const coordinatorStatusQuery = useGetCoordinatorStatus({
+    query: { enabled: dataMode === "live" && !authRequired && desk.liveReady, staleTime: 15_000, retry: false },
+  });
+  const facts = React.useMemo(() => {
+    let hasOpenspec = false;
+    let hasAdrs = false;
+    let hasC4Architecture = false;
+    for (const doc of desk.knowledgeDocs) {
+      if (doc.category === "spec") hasOpenspec = true;
+      else if (doc.category === "adr") hasAdrs = true;
+      else if (doc.category === "c4") hasC4Architecture = true;
+    }
+    let externalSignalsCount = 0;
+    let entityRunsCount = 0;
+    for (const entity of entities) {
+      if (entity.origin === "external_human" || entity.origin === "external_ai") externalSignalsCount += 1;
+      entityRunsCount += entity.runs.length;
+    }
+    return {
+      specDocsCount: desk.knowledgeDocs.length,
+      hasOpenspec,
+      hasAdrs,
+      hasC4Architecture,
+      externalSignalsCount,
+      activeRunsCount: Math.max(desk.activeRunsCount, getTotalActiveRuns(coordinatorStatusQuery.data), entityRunsCount),
+    };
+  }, [desk.knowledgeDocs, desk.activeRunsCount, entities, coordinatorStatusQuery.data]);
+
+  return useWorkspaceMaturity({
+    ...facts,
+    tasks: desk.tasks.length > 0 ? desk.tasks : entities,
+    coordinatorMode: coordinatorStatusQuery.data?.mode ?? null,
+    mode: dataMode === "demo" ? "demo" : capabilitiesMode,
+    showAllPanels: showAllEngineeringPanels,
+  });
+}
+
 export function useAppWorkspace() {
   const [dataMode, setDataMode] = React.useState<DataMode>(initialDataMode);
   const theme = useThemePreference();
@@ -169,6 +277,8 @@ export function useAppWorkspace() {
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [uiUpdateAvailable, setUiUpdateAvailable] = React.useState(hasUIUpdate);
+  const [showAllEngineeringPanels, setShowAllEngineeringPanels] =
+    useShowAllEngineeringPanels();
 
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const { authRequired, detail: authDetail } = useAuthRequired();
@@ -186,6 +296,15 @@ export function useAppWorkspace() {
     return reuseUnchangedEntities(entitiesRef.current, next);
   }, [desk.tasks, desk.inboxItems, desk.liveReviews]);
   entitiesRef.current = entities;
+
+  const workspaceMaturity = useLiveWorkspaceMaturity({
+    dataMode,
+    authRequired,
+    capabilitiesMode: capabilities.mode,
+    desk,
+    entities,
+    showAllEngineeringPanels,
+  });
 
   const realityGraph = useDeferredRealityGraph(
     entities,
@@ -247,6 +366,9 @@ export function useAppWorkspace() {
     realityGraph,
     pendingCount,
     navigation,
+    workspaceMaturity,
+    showAllEngineeringPanels,
+    setShowAllEngineeringPanels,
   };
 }
 
