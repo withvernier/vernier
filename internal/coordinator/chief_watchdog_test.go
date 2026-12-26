@@ -162,3 +162,86 @@ sleep 30
 		t.Fatalf("parent cancellation must not set ResumeFailed=true: %+v", res)
 	}
 }
+
+func TestChiefExecuteTurnKillsGrandchildHoldingPipesOnCancel(t *testing.T) {
+	// Fake CLI spawns a background grandchild holding inherited stdout/stderr open
+	// while ignoring SIGTERM and ignoring stdin/wait. Without mp.Stop(-pgid),
+	// readWG.Wait() in ManagedProcess.await would hang for the full 30s.
+	const grandchildScript = `#!/bin/sh
+trap '' TERM
+sleep 30 &
+`
+
+	t.Run("watchdog", func(t *testing.T) {
+		dir, prof := writeWatchdogStubScript(t, grandchildScript)
+		exec := ChiefCLIExecutor{
+			StopGrace:               100 * time.Millisecond,
+			ResumeFirstEventTimeout: 150 * time.Millisecond,
+		}
+		start := time.Now()
+		res, err := exec.ExecuteTurn(context.Background(), ChiefExecRequest{
+			ProfileID:       "claude",
+			Profile:         prof,
+			WorkDir:         dir,
+			Prompt:          "grandchild pipe leak watchdog",
+			ResumeSessionID: "stale-grandchild-sess",
+			Timeout:         5 * time.Second,
+		})
+		elapsed := time.Since(start)
+		if err == nil || !res.ResumeFailed || res.TimedOut {
+			t.Fatalf("expected ResumeFailed=true TimedOut=false on watchdog trip, got res=%+v err=%v", res, err)
+		}
+		if elapsed >= 3*time.Second {
+			t.Fatalf("ExecuteTurn hung %s waiting on grandchild stdout/stderr pipe", elapsed)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		dir, prof := writeWatchdogStubScript(t, grandchildScript)
+		exec := ChiefCLIExecutor{
+			StopGrace: 100 * time.Millisecond,
+		}
+		start := time.Now()
+		res, err := exec.ExecuteTurn(context.Background(), ChiefExecRequest{
+			ProfileID: "claude",
+			Profile:   prof,
+			WorkDir:   dir,
+			Prompt:    "grandchild pipe leak timeout",
+			Timeout:   150 * time.Millisecond,
+		})
+		elapsed := time.Since(start)
+		if err == nil || !res.TimedOut {
+			t.Fatalf("expected TimedOut=true on turn timeout, got res=%+v err=%v", res, err)
+		}
+		if elapsed >= 3*time.Second {
+			t.Fatalf("ExecuteTurn hung %s waiting on grandchild stdout/stderr pipe", elapsed)
+		}
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		dir, prof := writeWatchdogStubScript(t, grandchildScript)
+		exec := ChiefCLIExecutor{
+			StopGrace: 100 * time.Millisecond,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			cancel()
+		}()
+		start := time.Now()
+		res, err := exec.ExecuteTurn(ctx, ChiefExecRequest{
+			ProfileID: "claude",
+			Profile:   prof,
+			WorkDir:   dir,
+			Prompt:    "grandchild pipe leak cancel",
+			Timeout:   10 * time.Second,
+		})
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got err=%v res=%+v", err, res)
+		}
+		if elapsed >= 3*time.Second {
+			t.Fatalf("ExecuteTurn hung %s waiting on grandchild stdout/stderr pipe", elapsed)
+		}
+	})
+}

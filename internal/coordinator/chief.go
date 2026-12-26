@@ -430,7 +430,7 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 		mu.Unlock()
 		defer stopWatchdog()
 	}
-	res := mp.Wait()
+	res := waitChiefProcess(runCtx, mp, e.StopGrace)
 	stopWatchdog()
 	cancelled := errors.Is(ctx.Err(), context.Canceled)
 	timedOut := errors.Is(timeoutCtx.Err(), context.DeadlineExceeded)
@@ -457,4 +457,40 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 		return out, fmt.Errorf("chief turn failed (exit=%d): %v", res.ExitCode, res.Err)
 	}
 	return out, responseErr
+}
+
+const (
+	defaultChiefStopGrace     = 2 * time.Second
+	chiefProcessDrainFallback = 3 * time.Second
+)
+
+// waitChiefProcess waits for mp to finish, or on runCtx cancellation/timeout terminates
+// the entire child process group (-pgid) and drains mp.Done with a bounded fallback so
+// leaked grandchild stdout/stderr pipes cannot deadlock Chief turns.
+func waitChiefProcess(runCtx context.Context, mp *ManagedProcess, stopGrace time.Duration) RunResult {
+	select {
+	case <-mp.Done():
+		return mp.Wait()
+	case <-runCtx.Done():
+		grace := stopGrace
+		if grace <= 0 {
+			grace = defaultChiefStopGrace
+		}
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), grace+2*time.Second)
+		defer cancelStop()
+		_ = mp.Stop(stopCtx, grace)
+		select {
+		case <-mp.Done():
+			return mp.Wait()
+		default:
+		}
+		waitTimer := time.NewTimer(chiefProcessDrainFallback)
+		defer waitTimer.Stop()
+		select {
+		case <-mp.Done():
+			return mp.Wait()
+		case <-waitTimer.C:
+			return RunResult{ExitCode: -1, Err: runCtx.Err(), TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded)}
+		}
+	}
 }
