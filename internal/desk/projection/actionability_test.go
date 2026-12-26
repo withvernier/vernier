@@ -426,3 +426,120 @@ func assertActionability(t *testing.T, got, want Actionability) {
 		t.Fatalf("actionability = %+v, want %+v", got, want)
 	}
 }
+
+func TestApplyScheduleWaitingOverlay(t *testing.T) {
+	t.Parallel()
+
+	agent := ActionabilityOwner{Kind: OwnerAgent, ID: "worker"}
+	human := ActionabilityOwner{Kind: OwnerHuman, ID: "operator"}
+
+	page := TaskActionabilityPage{
+		Counts: ActionabilityCounts{Mine: 2, Other: 6, Past: 1},
+		Tasks: []TaskActionability{
+			{
+				TaskID: "t-deadlock", Code: "VRN-101", Lifecycle: LifecycleOpen, PrimaryPart: "R2",
+				Actionability: Actionability{
+					Phase: PhaseReady, Group: GroupOther, Owner: agent,
+					PrimaryAction: ActionStart, AvailableActions: []ActionabilityAction{ActionStart},
+					Reason: "part_ready", ActionScope: ScopeAgentWorker,
+				},
+			},
+			{
+				TaskID: "t-pending", Code: "VRN-102", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseReady, Group: GroupOther, Owner: agent, Reason: "part_ready"},
+			},
+			{
+				TaskID: "t-conflict", Code: "VRN-103", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseReady, Group: GroupOther, Owner: agent, Reason: "part_ready"},
+			},
+			{
+				TaskID: "t-running", Code: "VRN-104", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseRunning, Group: GroupMine, Owner: agent, PrimaryAction: ActionSubmit, Reason: "active_run", ActionScope: ScopeAgentWorker},
+			},
+			{
+				TaskID: "t-review", Code: "VRN-105", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionReviewResult, Reason: "result_review_due", ActionScope: ScopeDeskOperator},
+			},
+			{
+				TaskID: "t-merge", Code: "VRN-106", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseMerge, Group: GroupOther, Owner: human, Reason: "merge_due"},
+			},
+			{
+				TaskID: "t-rework", Code: "VRN-107", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseRework, Group: GroupOther, Owner: agent, Reason: "part_rework_due"},
+			},
+			{
+				TaskID: "t-blocked", Code: "VRN-108", Lifecycle: LifecycleOpen, PrimaryPart: "R1",
+				Actionability: Actionability{Phase: PhaseBlocked, Group: GroupOther, Owner: ActionabilityOwner{Kind: OwnerDependency}, Reason: "dependency_due"},
+			},
+			{
+				TaskID: "t-done", Code: "VRN-109", Lifecycle: LifecycleCancelled, PrimaryPart: "",
+				Actionability: Actionability{Phase: PhaseDone, Group: GroupPast, Owner: ActionabilityOwner{Kind: OwnerNone}, Reason: "cancelled"},
+			},
+		},
+	}
+
+	blockers := []ScheduleWaitingBlocker{
+		// VRN-101 has both path_conflict and deadlock on R2; deadlock must win.
+		{Task: "VRN-101", Part: "R2", Reason: ReasonSchedulePathConflict, BlockedByTask: "VRN-999", BlockedByPart: "R1", Hint: "conflict hint"},
+		{Task: "VRN-101", Part: "R2", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "deadlock hint"},
+		// Mismatched part on VRN-102 must be ignored in favor of matching R1 blocker.
+		{Task: "VRN-102", Part: "R9", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-888", BlockedByPart: "R1", Hint: "wrong part"},
+		{Task: "VRN-102", Part: "R1", Reason: ReasonSchedulePendingResult, BlockedByTask: "VRN-201", BlockedByPart: "R1", Hint: "pending hint"},
+		// Empty blocker part matches any ready primary part.
+		{Task: "VRN-103", Part: "", Reason: ReasonSchedulePathConflict, BlockedByTask: "VRN-202", BlockedByPart: "R3", Hint: "path conflict hint"},
+		// Blockers for non-ready tasks must be ignored.
+		{Task: "VRN-104", Part: "R1", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+		{Task: "VRN-105", Part: "R1", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+		{Task: "VRN-106", Part: "R1", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+		{Task: "VRN-107", Part: "R1", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+		{Task: "VRN-108", Part: "R1", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+		{Task: "VRN-109", Part: "", Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", Hint: "ignored"},
+	}
+
+	got := ApplyScheduleWaitingOverlay(page, blockers)
+
+	// Input page must not be mutated and counts must remain unchanged.
+	if page.Tasks[0].Phase != PhaseReady || page.Tasks[0].Reason != "part_ready" {
+		t.Fatalf("input page was mutated: %+v", page.Tasks[0])
+	}
+	if got.Counts != page.Counts {
+		t.Fatalf("counts changed from %+v to %+v", page.Counts, got.Counts)
+	}
+
+	byCode := make(map[string]TaskActionability, len(got.Tasks))
+	for _, task := range got.Tasks {
+		byCode[task.Code] = task
+	}
+
+	assertActionability(t, byCode["VRN-101"].Actionability, Actionability{
+		Phase: PhaseBlocked, Group: GroupOther, Owner: agent,
+		Reason: ReasonScheduleDeadlock, BlockedByTask: "VRN-200", BlockedByPart: "R1", BlockedHint: "deadlock hint",
+	})
+	assertActionability(t, byCode["VRN-102"].Actionability, Actionability{
+		Phase: PhaseBlocked, Group: GroupOther, Owner: agent,
+		Reason: ReasonSchedulePendingResult, BlockedByTask: "VRN-201", BlockedByPart: "R1", BlockedHint: "pending hint",
+	})
+	assertActionability(t, byCode["VRN-103"].Actionability, Actionability{
+		Phase: PhaseBlocked, Group: GroupOther, Owner: agent,
+		Reason: ReasonSchedulePathConflict, BlockedByTask: "VRN-202", BlockedByPart: "R3", BlockedHint: "path conflict hint",
+	})
+
+	for idx, code := range []string{"VRN-104", "VRN-105", "VRN-106", "VRN-107", "VRN-108", "VRN-109"} {
+		if !reflect.DeepEqual(byCode[code], page.Tasks[idx+3]) {
+			t.Fatalf("non-ready task %s was modified: got=%+v want=%+v", code, byCode[code], page.Tasks[idx+3])
+		}
+	}
+
+	raw, err := json.Marshal(byCode["VRN-101"])
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if decoded["blocked_by_task"] != "VRN-200" || decoded["blocked_by_part"] != "R1" || decoded["blocked_hint"] != "deadlock hint" {
+		t.Fatalf("unexpected JSON overlay fields: %s", raw)
+	}
+}

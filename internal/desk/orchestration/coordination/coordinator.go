@@ -558,3 +558,13 @@ func (c *Engine) SetRunnerProfile(id string, profile coordinator.RunnerProfile) 
 	c.runnersCfg.Profiles = profiles
 }
 func (c *Engine) Stopped() bool { c.mu.RLock(); defer c.mu.RUnlock(); return c.stopped }
+
+// CachedScheduleWaiting returns a shallow copy of the last computed waiting entries.
+func (c *Engine) CachedScheduleWaiting() []schedule.Waiting {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return slices.Clone(c.lastReport.Waiting)
+}

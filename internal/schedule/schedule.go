@@ -150,6 +150,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 	if err := probeCtx.Err(); err != nil {
 		return interruptedReport(report, tasks, activeByTaskPart, err), byKey
 	}
+	AnnotatePendingResultDeadlocks(report.Waiting)
 	return report, byKey
 }
 
