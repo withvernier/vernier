@@ -1,11 +1,13 @@
 package desk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/projection"
+	"vernier/internal/desk/transaction"
+	"vernier/internal/schedule"
 )
 
 const actionabilityTestOrigin = "https://actionability.example.test"
@@ -326,4 +330,181 @@ func decodeActionabilityPage(t *testing.T, rec *httptest.ResponseRecorder) actio
 		t.Fatalf("invalid actionability response %s: %v", rec.Body.String(), err)
 	}
 	return page
+}
+
+func TestActionabilityAPIScheduleWaitingOverlay(t *testing.T) {
+	requireDeskPostgres(t)
+	repoPath, sha1, sha2 := prepareOverlayGitRepo(t)
+	app := openSharedProjectApp(t, newTempDeskDir(t, "actionability-overlay-"), repoPath, "main")
+	ConfigureServer(app, ServerConfig{Mode: ModeRemote, PublicOrigin: actionabilityTestOrigin})
+	f := actionabilityHTTPFixture{app: app, handler: app.Handler("actionability.example.test"), project: projectIDForIdentity(app)}
+	desktest.MustExec(t, t.Context(), app.db, `
+		INSERT INTO actor (id, kind, display_name)
+		VALUES ('overlay-operator', 'human', 'Overlay Operator') ON CONFLICT DO NOTHING
+	`)
+	desktest.MustExec(t, t.Context(), app.db, `
+		INSERT INTO project_member (project_id, actor_id, role)
+		VALUES ($1, 'overlay-operator', 'admin') ON CONFLICT DO NOTHING
+	`, f.project)
+	writerTok, err := credentials(app).IdentityStore().CreateAPIToken(t.Context(), auth.CreateAPITokenInput{
+		ActorID: "overlay-operator", Prefix: auth.TokenPrefixPAT, Role: deskkit.ProjectRoleAdmin,
+		ProjectIDs: []string{f.project}, Scopes: []string{"read", "write"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.operator = writerTok.Token
+
+	t1Code, t2Code, t3Code := seedScheduleOverlayTasks(t, f, sha1, sha2)
+
+	_, report, err := app.coordination().CoordinatorEngine().BuildScheduleSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("BuildScheduleSnapshot failed: %v", err)
+	}
+	if cached := app.coordination().CoordinatorEngine().CachedScheduleWaiting(); len(cached) != len(report.Waiting) || len(cached) < 3 {
+		t.Fatalf("unexpected cached waiting entries: cached=%d report=%d (%+v)", len(cached), len(report.Waiting), report.Waiting)
+	}
+	var sawDeadlock bool
+	for _, w := range report.Waiting {
+		if len(w.Reasons) > 0 && w.Reasons[0].Code == schedule.ReasonPendingResultDeadlock {
+			sawDeadlock = true
+		}
+	}
+	if !sawDeadlock {
+		t.Fatalf("expected %s in schedule report.Waiting: %+v", schedule.ReasonPendingResultDeadlock, report.Waiting)
+	}
+
+	page := f.page(t, t.Context(), "/p/"+f.project+"/api/actionability?repo="+app.project, f.operator)
+	byCode := make(map[string]projection.TaskActionability, len(page.Items))
+	for _, item := range page.Items {
+		byCode[item.Code] = item
+	}
+
+	for _, tc := range []struct {
+		code, wantReason, wantByTask, wantByPart, hintSubstr string
+	}{
+		{t1Code, projection.ReasonScheduleDeadlock, t2Code, "R1", "Циклическая блокировка"},
+		{t2Code, projection.ReasonScheduleDeadlock, t1Code, "R1", "Циклическая блокировка"},
+		{t3Code, projection.ReasonSchedulePendingResult, t1Code, "R1", t1Code},
+	} {
+		item, ok := byCode[tc.code]
+		if !ok {
+			t.Fatalf("task %s missing from /api/actionability response: %+v", tc.code, page.Items)
+		}
+		if item.Phase != projection.PhaseBlocked || item.Reason != tc.wantReason {
+			t.Fatalf("task %s phase=%q reason=%q, want phase=blocked reason=%q (item=%+v)", tc.code, item.Phase, item.Reason, tc.wantReason, item)
+		}
+		if item.PrimaryAction != "" || item.ActionScope != "" || len(item.AvailableActions) != 0 {
+			t.Fatalf("task %s unexpected action fields: %+v", tc.code, item)
+		}
+		if item.BlockedByTask != tc.wantByTask || item.BlockedByPart != tc.wantByPart {
+			t.Fatalf("task %s blocked_by=%s:%s, want %s:%s", tc.code, item.BlockedByTask, item.BlockedByPart, tc.wantByTask, tc.wantByPart)
+		}
+		if !strings.Contains(item.BlockedHint, tc.hintSubstr) {
+			t.Fatalf("task %s blocked_hint=%q, want substring %q", tc.code, item.BlockedHint, tc.hintSubstr)
+		}
+	}
+	if wantCounts := projection.SummarizeActionabilityCounts(page.Items); page.Counts != wantCounts {
+		t.Fatalf("counts=%+v inconsistent with items=%+v", page.Counts, wantCounts)
+	}
+}
+
+func prepareOverlayGitRepo(t *testing.T) (repoPath, sha1, sha2 string) {
+	t.Helper()
+	repoPath = initTestGitRepo(t)
+	desktest.WriteAndCommit(t, repoPath, "a.go", "package main\n", "Add a.go")
+	desktest.WriteAndCommit(t, repoPath, "b.go", "package main\n", "Add b.go")
+	mainSHA := strings.TrimSpace(desktest.RunGit(t, repoPath, "rev-parse", "HEAD"))
+
+	desktest.RunGit(t, repoPath, "checkout", "-b", "feat/overlay-t1-r1", mainSHA)
+	desktest.WriteAndCommit(t, repoPath, "a.go", "package main\n// task1\n", "Task 1 R1")
+	sha1 = strings.TrimSpace(desktest.RunGit(t, repoPath, "rev-parse", "HEAD"))
+
+	desktest.RunGit(t, repoPath, "checkout", "-b", "feat/overlay-t2-r1", mainSHA)
+	desktest.WriteAndCommit(t, repoPath, "b.go", "package main\n// task2\n", "Task 2 R1")
+	sha2 = strings.TrimSpace(desktest.RunGit(t, repoPath, "rev-parse", "HEAD"))
+	desktest.RunGit(t, repoPath, "checkout", "main")
+	return repoPath, sha1, sha2
+}
+
+func seedScheduleOverlayTasks(t *testing.T, f actionabilityHTTPFixture, sha1, sha2 string) (string, string, string) {
+	t.Helper()
+	t1ID := f.postAction(t, Command{Action: "create", Repo: f.app.project, Title: "Deadlock task 1"}).Task
+	p1 := f.postAction(t, Command{Action: "plan", Task: t1ID, Rows: []Criteria{
+		{Text: "R1 modifies a.go", Paths: []string{"a.go"}},
+		{Text: "R2 modifies b.go", Paths: []string{"b.go"}},
+	}})
+	f.postAction(t, Command{Action: "approve", ID: p1.Request})
+	f.approvePartR1(t, t1ID, sha1)
+
+	t2ID := f.postAction(t, Command{Action: "create", Repo: f.app.project, Title: "Deadlock task 2"}).Task
+	p2 := f.postAction(t, Command{Action: "plan", Task: t2ID, Rows: []Criteria{
+		{Text: "R1 modifies b.go", Paths: []string{"b.go"}},
+		{Text: "R2 modifies a.go", Paths: []string{"a.go"}},
+	}})
+	f.postAction(t, Command{Action: "approve", ID: p2.Request})
+	f.approvePartR1(t, t2ID, sha2)
+
+	t3ID := f.postAction(t, Command{Action: "create", Repo: f.app.project, Title: "Pending waiter task 3"}).Task
+	p3 := f.postAction(t, Command{Action: "plan", Task: t3ID, Rows: []Criteria{
+		{Text: "R1 modifies a.go", Paths: []string{"a.go"}},
+	}})
+	f.postAction(t, Command{Action: "approve", ID: p3.Request})
+
+	return f.lookupTaskCode(t, t1ID), f.lookupTaskCode(t, t2ID), f.lookupTaskCode(t, t3ID)
+}
+
+func (f actionabilityHTTPFixture) postAction(t *testing.T, cmd Command) transaction.Result {
+	t.Helper()
+	rev, err := dbgen.New(f.app.db).GetDeskRev(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Rev = rev
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, actionabilityTestOrigin+"/p/"+f.project+"/api/action", bytes.NewReader(raw))
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Origin", actionabilityTestOrigin)
+	req.Header.Set("Authorization", "Bearer "+f.operator)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/action (%s) = %d: %s", cmd.Action, rec.Code, rec.Body.String())
+	}
+	var res transaction.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func (f actionabilityHTTPFixture) approvePartR1(t *testing.T, taskID, sha string) {
+	t.Helper()
+	var reviewID int64
+	if err := f.app.db.QueryRow(t.Context(), `
+		WITH review AS (
+			INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits)
+			SELECT task_id, plan_rev, 'R1', 'overlay-operator', 'worker', 'r1-result', jsonb_build_object($2::text, $3::text)
+			FROM approved_plan WHERE task_id = $1
+			RETURNING id
+		)
+		INSERT INTO submission (request_id, body)
+		SELECT id, 'R1 completed.' FROM review RETURNING request_id
+	`, taskID, f.app.project, sha).Scan(&reviewID); err != nil {
+		t.Fatal(err)
+	}
+	f.postAction(t, Command{Action: "approve", ID: reviewID})
+}
+
+func (f actionabilityHTTPFixture) lookupTaskCode(t *testing.T, taskID string) string {
+	t.Helper()
+	var num int
+	if err := f.app.db.QueryRow(t.Context(), `SELECT number FROM item WHERE task_id = $1::uuid`, taskID).Scan(&num); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("VRN-%d", num)
 }

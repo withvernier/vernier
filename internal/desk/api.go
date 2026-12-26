@@ -31,6 +31,7 @@ import (
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 const (
@@ -344,29 +345,92 @@ func registerActionabilityAPI(api huma.API, a *App) {
 }
 
 func readActionability(a *App, ctx context.Context, opts projection.ActionabilityListOptions) (actionabilityResponse, error) {
-	var result actionabilityResponse
+	var page projection.TaskActionabilityPage
+	var rev int64
 	opts.TaskPrefixForRepo = func(repoKey string) string {
 		return actionabilityTaskPrefix(a, repoKey)
 	}
 	// The revision read and loader must share the same MVCC snapshot.
 	err := pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		rev, err := q.GetDeskRev(ctx)
-		if err != nil {
-			return err
+		var txErr error
+		rev, txErr = q.GetDeskRev(ctx)
+		if txErr != nil {
+			return txErr
 		}
-		opts.Viewer, err = actionabilityViewer(ctx, q)
-		if err != nil {
-			return err
+		opts.Viewer, txErr = actionabilityViewer(ctx, q)
+		if txErr != nil {
+			return txErr
 		}
-		page, err := projection.LoadTaskActionability(ctx, tx, opts)
-		if err != nil {
-			return err
-		}
-		result = actionabilityResponse{Items: page.Tasks, Counts: page.Counts, Rev: rev}
-		return nil
+		page, txErr = projection.LoadTaskActionability(ctx, tx, opts)
+		return txErr
 	})
-	return result, err
+	if err != nil {
+		return actionabilityResponse{}, err
+	}
+	if a != nil {
+		if coord := a.coordination(); coord != nil {
+			if waiting := coord.CoordinatorEngine().CachedScheduleWaiting(); len(waiting) > 0 {
+				page = projection.ApplyScheduleWaitingOverlay(page, scheduleWaitingBlockers(waiting, opts.Repo))
+			}
+		}
+	}
+	return actionabilityResponse{Items: page.Tasks, Counts: page.Counts, Rev: rev}, nil
+}
+
+func scheduleWaitingBlockers(waiting []schedule.Waiting, repoFilter string) []projection.ScheduleWaitingBlocker {
+	blockers := make([]projection.ScheduleWaitingBlocker, 0, len(waiting))
+	for _, w := range waiting {
+		if repoFilter != "" && w.Repo != "" && w.Repo != repoFilter {
+			continue
+		}
+		mapped, best, ok := selectScheduleWaitingReason(w.Reasons)
+		if !ok {
+			continue
+		}
+		blocker := projection.ScheduleWaitingBlocker{
+			Task:   w.Task,
+			Part:   w.Part,
+			Reason: mapped,
+			Hint:   strings.TrimSpace(w.UnblockHint),
+		}
+		if blocker.Hint == "" {
+			blocker.Hint = strings.TrimSpace(best.Message)
+		}
+		if blocker.Hint == "" {
+			blocker.Hint = strings.TrimSpace(w.Reason)
+		}
+		if best.Owner != nil {
+			blocker.BlockedByTask = best.Owner.Task
+			blocker.BlockedByPart = best.Owner.Part
+		}
+		blockers = append(blockers, blocker)
+	}
+	return blockers
+}
+
+func selectScheduleWaitingReason(reasons []schedule.Reason) (string, schedule.Reason, bool) {
+	var (
+		bestReason schedule.Reason
+		bestMapped string
+		bestPrio   int
+	)
+	for _, r := range reasons {
+		var mapped string
+		var prio int
+		switch r.Code {
+		case schedule.ReasonPendingResultDeadlock:
+			mapped, prio = projection.ReasonScheduleDeadlock, 3
+		case "pending_result":
+			mapped, prio = projection.ReasonSchedulePendingResult, 2
+		case "path_conflict":
+			mapped, prio = projection.ReasonSchedulePathConflict, 1
+		}
+		if prio > bestPrio {
+			bestMapped, bestReason, bestPrio = mapped, r, prio
+		}
+	}
+	return bestMapped, bestReason, bestPrio > 0
 }
 
 func actionabilityTaskPrefix(a *App, repoKey string) string {

@@ -66,7 +66,10 @@ const (
 )
 
 const (
-	ReasonMergeBlocked = "merge_blocked"
+	ReasonMergeBlocked          = "merge_blocked"
+	ReasonScheduleDeadlock      = "schedule_deadlock"
+	ReasonSchedulePendingResult = "schedule_pending_result"
+	ReasonSchedulePathConflict  = "schedule_path_conflict"
 )
 
 type ActionabilityScope string
@@ -101,6 +104,20 @@ type Actionability struct {
 	Reason           string                `json:"reason"`
 	DecisionOrigin   string                `json:"decision_origin,omitempty"`
 	ActionScope      ActionabilityScope    `json:"action_scope,omitempty"`
+	BlockedByTask    string                `json:"blocked_by_task,omitempty"`
+	BlockedByPart    string                `json:"blocked_by_part,omitempty"`
+	BlockedHint      string                `json:"blocked_hint,omitempty"`
+}
+
+// ScheduleWaitingBlocker represents a cached scheduler waiting blocker
+// that can be overlaid onto ready task actionability items.
+type ScheduleWaitingBlocker struct {
+	Task          string
+	Part          string
+	Reason        string
+	BlockedByTask string
+	BlockedByPart string
+	Hint          string
 }
 
 // ActionabilityCompletion keeps acceptance, Git proof, and release evidence independent.
@@ -454,4 +471,68 @@ func SummarizeActionabilityCounts(tasks []TaskActionability) ActionabilityCounts
 		}
 	}
 	return counts
+}
+
+// ApplyScheduleWaitingOverlay overlays cached scheduler waiting blockers onto
+// open ready tasks without altering group membership or aggregate counts.
+func ApplyScheduleWaitingOverlay(page TaskActionabilityPage, blockers []ScheduleWaitingBlocker) TaskActionabilityPage {
+	if len(page.Tasks) == 0 || len(blockers) == 0 {
+		return page
+	}
+	tasks := slices.Clone(page.Tasks)
+	for i := range tasks {
+		t := &tasks[i]
+		if t.Lifecycle != LifecycleOpen || t.Phase != PhaseReady || t.Reason != "part_ready" {
+			continue
+		}
+		best, ok := selectScheduleWaitingBlocker(t.Code, t.PrimaryPart, blockers)
+		if !ok {
+			continue
+		}
+		t.Phase = PhaseBlocked
+		t.Reason = best.Reason
+		t.PrimaryAction = ""
+		t.AvailableActions = nil
+		t.ActionScope = ""
+		t.BlockedByTask = best.BlockedByTask
+		t.BlockedByPart = best.BlockedByPart
+		t.BlockedHint = best.Hint
+	}
+	page.Tasks = tasks
+	return page
+}
+
+func selectScheduleWaitingBlocker(taskCode, primaryPart string, blockers []ScheduleWaitingBlocker) (ScheduleWaitingBlocker, bool) {
+	if taskCode == "" {
+		return ScheduleWaitingBlocker{}, false
+	}
+	var best ScheduleWaitingBlocker
+	bestPrio := 0
+	for _, b := range blockers {
+		if b.Task != taskCode {
+			continue
+		}
+		if primaryPart != "" && b.Part != "" && b.Part != primaryPart {
+			continue
+		}
+		prio := scheduleBlockerPriority(b.Reason)
+		if prio > bestPrio {
+			best = b
+			bestPrio = prio
+		}
+	}
+	return best, bestPrio > 0
+}
+
+func scheduleBlockerPriority(reason string) int {
+	switch reason {
+	case ReasonScheduleDeadlock:
+		return 3
+	case ReasonSchedulePendingResult:
+		return 2
+	case ReasonSchedulePathConflict:
+		return 1
+	default:
+		return 0
+	}
 }
