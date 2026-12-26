@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +17,7 @@ import (
 
 const (
 	telegramMethodChatAction = "telegram/chat_action"
+	telegramParseModeHTML    = "HTML"
 	telegramSecretBlockedMsg = "⚠️ Ответ скрыт фильтром безопасности (обнаружен возможный секрет)."
 	telegramPromptAckMsg     = "⏳ Передал Координатору…"
 	maxTelegramErrorRunes    = 220
@@ -169,7 +169,7 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 	case "status":
 		return captureTelegramReply(ctx, "Смена активна, блокировок нет.", func() (string, error) { return b.handleStatusCommand(ctx) })
 	case "pending":
-		return captureTelegramReply(ctx, "Очередь решений пуста.", func() (string, error) { return b.handlePendingCommand(ctx, cmd) })
+		return captureTelegramHTMLReply(ctx, "Очередь решений пуста.", func() (string, error) { return b.handlePendingCommand(ctx) })
 	case "pause":
 		return captureTelegramReply(ctx, "Координатор поставлен на паузу.", func() (string, error) { return b.handlePauseCommand(ctx, true) })
 	case "resume":
@@ -251,13 +251,13 @@ func (b *TelegramBridge) handlePauseCommand(ctx context.Context, paused bool) (s
 	return fmt.Sprintf("Координатор возобновлён (режим: %s).", cmp.Or(mode, "armed")), nil
 }
 
-func (b *TelegramBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.IngressCommand) (string, error) {
+func (b *TelegramBridge) handlePendingCommand(ctx context.Context) (string, error) {
 	ext, hasExt := b.actions.(TelegramExtendedDeskActions)
 	_, hasCards := b.actions.(TelegramCardDeskActions)
 	if !hasExt && !hasCards {
 		return "", errors.New("список ожидающих решений недоступен")
 	}
-	cardLines, err := b.collectPendingCards(ctx, cmd)
+	cardLines, err := b.collectPendingCards(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -268,104 +268,39 @@ func (b *TelegramBridge) handlePendingCommand(ctx context.Context, cmd pluginapi
 			return "", err
 		}
 	}
-	filtered, hasA1 := limitPendingA1Questions(items, maxPendingA1Questions)
-	lines := make([]string, 0, len(cardLines)+len(filtered))
-	lines = append(lines, cardLines...)
-	for i, item := range filtered {
-		conf := cmp.Or(strings.TrimSpace(item.Confidentiality), string(plugins.NotifyVisibilityPublic))
-		isPrivate := strings.EqualFold(conf, string(plugins.NotifyVisibilityPrivate))
-		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
-		if gate == "A2" || gate == "A3" || item.ReviewID > 0 {
-			ev := b.buildPendingNotifyEvent(cmd, item, gate, i)
-			if nErr := b.Notify(ctx, ev, conf); nErr != nil {
-				log.Printf("telegram bridge: pending notify failed (%s): %v", strings.TrimSpace(item.TaskKey), sanitizeTelegramErrorForLog(nErr))
-			}
-		}
-		if isPrivate {
-			continue
-		}
-		lines = append(lines, formatPendingSummaryLine(item, gate))
-	}
-	if len(lines) == 0 {
+	a3, a2, a1, totalA1 := partitionPublicPendingItems(items, maxPendingA1Questions)
+	total := len(cardLines) + len(a3) + len(a2) + totalA1
+	if total == 0 {
 		return "Очередь решений пуста.", nil
 	}
-	out := "Ожидают решения:\n" + strings.Join(lines, "\n")
-	if hasA1 {
-		out += "\n\n" + telegramA1SwipeHint
+	sections := []string{fmt.Sprintf("<b>Ожидают решения (%d)</b>", total)}
+	if len(cardLines) > 0 {
+		sections = append(sections, "<b>⚡ Карточки Координатора</b>\n"+strings.Join(cardLines, "\n"))
 	}
-	return out, nil
+	if len(a3) > 0 {
+		sections = append(sections, formatPendingSectionHTML("🚨 Блокеры (A3)", a3, b.redactionMode))
+	}
+	if len(a2) > 0 {
+		sections = append(sections, formatPendingSectionHTML("📋 Приёмка (A2)", a2, b.redactionMode))
+	}
+	if len(a1) > 0 {
+		header := "💬 Вопросы (A1)"
+		if totalA1 > len(a1) {
+			header = fmt.Sprintf("💬 Вопросы (A1, показаны %d из %d)", len(a1), totalA1)
+		}
+		sections = append(sections, formatPendingSectionHTML(header, a1, b.redactionMode))
+		sections = append(sections, telegramA1SwipeHint)
+	}
+	return strings.Join(sections, "\n\n"), nil
 }
 
-func (b *TelegramBridge) buildPendingNotifyEvent(cmd pluginapi.IngressCommand, item TelegramPendingItem, gate string, idx int) pluginapi.NotifyEvent {
-	attrs := map[string]string{
-		"gate_level": gate,
-		"chat_type":  cmp.Or(strings.TrimSpace(cmd.ChatType), "private"),
+func formatPendingSectionHTML(title string, items []TelegramPendingItem, redaction pluginapi.NotifyRedactionMode) string {
+	lines := make([]string, 0, len(items)+1)
+	lines = append(lines, "<b>"+title+"</b>")
+	for _, item := range items {
+		lines = append(lines, formatPendingItemHTML(item, redaction))
 	}
-	if item.ReviewID > 0 {
-		attrs["review_id"] = strconv.FormatInt(item.ReviewID, 10)
-	}
-	if item.Rev > 0 {
-		attrs["rev"] = strconv.FormatInt(item.Rev, 10)
-	}
-	if qid := strings.TrimSpace(item.QuestionID); qid != "" {
-		attrs["question_id"] = qid
-	}
-	taskKey := strings.TrimSpace(item.TaskKey)
-	title := formatPendingNotifyTitle(item, gate)
-	summary := strings.TrimSpace(cmp.Or(item.Summary, item.Title, title))
-	return pluginapi.NotifyEvent{
-		SchemaVersion: pluginapi.NotifySchemaVersion,
-		Kind:          pluginapi.NotifyEventDecisionBlocked,
-		Priority:      pluginapi.NotifyPriorityP0,
-		RiskLevel:     pluginapi.NotifyRiskHigh,
-		RedactionMode: b.redactionMode,
-		TaskKey:       taskKey,
-		DedupeKey:     fmt.Sprintf("pending:%s:%s:%d:%d:%s:%d", gate, taskKey, item.ReviewID, item.Rev, cmd.UpdateID, idx),
-		OccurredAt:    b.now().UTC(),
-		Title:         title,
-		Summary:       summary,
-		Attributes:    attrs,
-	}
-}
-
-func formatPendingNotifyTitle(item TelegramPendingItem, gate string) string {
-	ref := cmp.Or(strings.TrimSpace(item.TaskKey), "Vernier")
-	if part := strings.TrimSpace(item.Part); part != "" {
-		ref += " " + part
-	}
-	switch {
-	case gate == "A3":
-		return fmt.Sprintf("[%s] Критический блокер: %s", gate, ref)
-	case item.ReviewID > 0:
-		return fmt.Sprintf("[%s] Требуется решение: %s (review #%d)", gate, ref, item.ReviewID)
-	default:
-		return fmt.Sprintf("[%s] Требуется внимание: %s", gate, ref)
-	}
-}
-
-func formatPendingSummaryLine(item TelegramPendingItem, gate string) string {
-	ref := cmp.Or(strings.TrimSpace(item.TaskKey), "Vernier")
-	if part := strings.TrimSpace(item.Part); part != "" {
-		ref += " (" + part + ")"
-	}
-	detail := ""
-	switch {
-	case item.ReviewID > 0:
-		detail = fmt.Sprintf("review #%d", item.ReviewID)
-	case strings.TrimSpace(item.QuestionID) != "":
-		detail = "#" + strings.TrimSpace(item.QuestionID)
-	}
-	title := sanitizeSingleLineText(cmp.Or(item.Title, item.Summary), 120)
-	if detail != "" && title != "" {
-		return fmt.Sprintf("• [%s] %s %s — %s", gate, ref, detail, title)
-	}
-	if detail != "" {
-		return fmt.Sprintf("• [%s] %s %s", gate, ref, detail)
-	}
-	if title != "" {
-		return fmt.Sprintf("• [%s] %s — %s", gate, ref, title)
-	}
-	return fmt.Sprintf("• [%s] %s", gate, ref)
+	return strings.Join(lines, "\n")
 }
 
 func (b *TelegramBridge) handleGateError(ctx context.Context, ev TelegramInboundEvent, cmd pluginapi.IngressCommand, err error) {
@@ -394,13 +329,17 @@ func (b *TelegramBridge) isAuthorizedOrigin(cmd pluginapi.IngressCommand) bool {
 }
 
 func (b *TelegramBridge) sendReply(ctx context.Context, ev TelegramInboundEvent, text string) {
+	b.sendReplyWithParseMode(ctx, ev, text, "")
+}
+
+func (b *TelegramBridge) sendReplyWithParseMode(ctx context.Context, ev TelegramInboundEvent, text, parseMode string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
 		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
-		text = telegramSecretBlockedMsg
+		text, parseMode = telegramSecretBlockedMsg, ""
 	}
 	chunks := chunkTelegramText(text, maxTelegramReplyRunes)
 	for i, chunk := range chunks {
@@ -410,6 +349,7 @@ func (b *TelegramBridge) sendReply(ctx context.Context, ev TelegramInboundEvent,
 		}
 		if _, err := b.client.Reply(ctx, b.pluginID, TelegramReplyParams{
 			Text:                  chunk,
+			ParseMode:             parseMode,
 			ReplyToMessageID:      replyTo,
 			TaskKey:               strings.TrimSpace(ev.TaskKey),
 			QuestionID:            strings.TrimSpace(ev.QuestionID),
@@ -477,14 +417,27 @@ func findTelegramChunkCut(window []rune) int {
 func captureTelegramReply(ctx context.Context, fallback string, fn func() (string, error)) error {
 	reply, err := fn()
 	if err == nil {
-		setTelegramReply(ctx, cmp.Or(strings.TrimSpace(reply), fallback))
+		setTelegramReplyWithParseMode(ctx, cmp.Or(strings.TrimSpace(reply), fallback), "")
+	}
+	return err
+}
+
+func captureTelegramHTMLReply(ctx context.Context, fallback string, fn func() (string, error)) error {
+	reply, err := fn()
+	if err == nil {
+		setTelegramReplyWithParseMode(ctx, cmp.Or(strings.TrimSpace(reply), fallback), telegramParseModeHTML)
 	}
 	return err
 }
 
 func setTelegramReply(ctx context.Context, text string) {
-	if dst, ok := ctx.Value(telegramReplyCtxKey{}).(*string); ok && dst != nil {
-		*dst = strings.TrimSpace(text)
+	setTelegramReplyWithParseMode(ctx, text, "")
+}
+
+func setTelegramReplyWithParseMode(ctx context.Context, text, parseMode string) {
+	if dst, ok := ctx.Value(telegramReplyCtxKey{}).(*telegramReplyState); ok && dst != nil {
+		dst.text = strings.TrimSpace(text)
+		dst.parseMode = strings.TrimSpace(parseMode)
 	}
 }
 
