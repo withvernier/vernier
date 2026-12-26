@@ -32,6 +32,10 @@ type nextActionabilityStep struct {
 	AvailableActions []string               `json:"available_actions,omitempty"`
 	Reason           string                 `json:"reason"`
 	DecisionOrigin   string                 `json:"decision_origin,omitempty"`
+	ActionScope      string                 `json:"action_scope,omitempty"`
+	BlockedByTask    string                 `json:"blocked_by_task,omitempty"`
+	BlockedByPart    string                 `json:"blocked_by_part,omitempty"`
+	BlockedHint      string                 `json:"blocked_hint,omitempty"`
 }
 
 type nextPartActionability struct {
