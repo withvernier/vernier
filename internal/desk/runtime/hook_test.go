@@ -416,7 +416,7 @@ func (r *stubBindingRows) Next() bool {
 
 func (r *stubBindingRows) Scan(dest ...any) error {
 	row := r.rows[r.idx]
-	if len(dest) != 21 {
+	if len(dest) != 22 {
 		return fmt.Errorf("unexpected binding scan count %d", len(dest))
 	}
 	*(dest[0].(*int64)) = row.ID
@@ -439,7 +439,8 @@ func (r *stubBindingRows) Scan(dest ...any) error {
 	*(dest[17].(*string)) = row.Verdict
 	*(dest[18].(*string)) = row.PartState
 	*(dest[19].(*string)) = row.CriticalStatus
-	*(dest[20].(*json.RawMessage)) = row.AllowedPaths
+	*(dest[20].(*bool)) = row.HoldActive
+	*(dest[21].(*json.RawMessage)) = row.AllowedPaths
 	return nil
 }
 

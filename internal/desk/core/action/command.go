@@ -129,5 +129,6 @@ func (c *Command) Prepare() error {
 	c.Body = strings.TrimSpace(c.Body)
 	c.Title = strings.TrimSpace(c.Title)
 	c.SHA = strings.TrimSpace(c.SHA)
+	c.Reason = strings.TrimSpace(c.Reason)
 	return nil
 }

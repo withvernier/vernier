@@ -100,6 +100,7 @@ SELECT u.plan_rev,
        u.branch,
        u.base_sha,
        u.holder,
+       u.hold_active,
        coalesce(u.allowed_paths, b.paths)::jsonb AS paths
 FROM work_run u
 JOIN item i ON i.task_id = u.task_id
@@ -148,6 +149,7 @@ FOR UPDATE;
 -- name: RunEnd :one
 UPDATE work_run
 SET ended_at = clock_timestamp(),
+    hold_active = false,
     outcome = CASE WHEN sqlc.arg(request_id)::bigint = 0 THEN 'stopped' ELSE 'submitted' END,
     request_id = nullif(sqlc.arg(request_id)::bigint, 0)
 WHERE id = sqlc.arg(id)::bigint
@@ -161,3 +163,15 @@ SET status = 'cancelled',
     resolved_at = clock_timestamp()
 WHERE run_id = $1
   AND status = 'pending';
+
+-- name: RunLockForHold :one
+SELECT u.id, u.task_id::text AS task_id, i.number, u.part, u.plan_rev, i.repo, i.branch AS target_branch, u.root, u.branch, u.base_sha, u.holder, u.tainted, u.taint_endorsed_at, u.taint_endorsed_by, u.hold_active, u.hold_actor_id, u.hold_checkpoint_tree_sha, coalesce(p.verdict, '')::text AS verdict, coalesce(a.state, '')::text AS part_state, coalesce(g.status, '')::text AS critical_status, coalesce(u.allowed_paths, s_cur.paths, s_run.paths, '[]'::jsonb)::jsonb AS allowed_paths
+FROM work_run u
+JOIN item i ON i.task_id = u.task_id
+LEFT JOIN current_plan p ON p.task_id = u.task_id
+LEFT JOIN part_progress a ON a.task_id = u.task_id AND a.part = u.part
+LEFT JOIN critical_gate g ON g.task_id = u.task_id AND g.part = u.part
+LEFT JOIN desk_scope s_cur ON (s_cur.task_id, s_cur.plan_rev, s_cur.part) = (u.task_id, p.plan_rev, u.part)
+LEFT JOIN desk_scope s_run ON (s_run.task_id, s_run.plan_rev, s_run.part) = (u.task_id, u.plan_rev, u.part)
+WHERE u.id = $1 AND u.ended_at IS NULL
+FOR UPDATE OF u;

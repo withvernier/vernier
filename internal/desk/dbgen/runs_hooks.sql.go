@@ -204,6 +204,7 @@ SELECT u.id,
        coalesce(p.verdict, '')::text AS verdict,
        coalesce(a.state, '')::text AS part_state,
        coalesce(g.status, '')::text AS critical_status,
+       u.hold_active,
        coalesce(u.allowed_paths, s_cur.paths, s_run.paths, '[]'::jsonb)::jsonb AS allowed_paths
 FROM work_run u
 JOIN item i ON i.task_id = u.task_id
@@ -250,6 +251,7 @@ type HookListActiveBindingsRow struct {
 	Verdict         string          `json:"verdict"`
 	PartState       string          `json:"part_state"`
 	CriticalStatus  string          `json:"critical_status"`
+	HoldActive      bool            `json:"hold_active"`
 	AllowedPaths    json.RawMessage `json:"allowed_paths"`
 }
 
@@ -286,6 +288,7 @@ func (q *Queries) HookListActiveBindings(ctx context.Context, arg HookListActive
 			&i.Verdict,
 			&i.PartState,
 			&i.CriticalStatus,
+			&i.HoldActive,
 			&i.AllowedPaths,
 		); err != nil {
 			return nil, err
@@ -416,4 +419,128 @@ func (q *Queries) HookLockActiveRunForOutcome(ctx context.Context, arg HookLockA
 		&i.Paths,
 	)
 	return i, err
+}
+
+const runGetHoldA0State = `-- name: RunGetHoldA0State :one
+SELECT u.hold_last_a0_invalidated, u.hold_a0_watermark_id, u.hold_last_released_tree_sha, COALESCE((SELECT o.tree_sha FROM run_check_outcome o WHERE o.run_id = u.id AND o.id > u.hold_a0_watermark_id AND o.tree_sha <> '' ORDER BY o.id DESC LIMIT 1), '')::text AS fresh_tree_sha, EXISTS(SELECT 1 FROM run_check_outcome o WHERE o.run_id = u.id AND o.id > u.hold_a0_watermark_id AND o.source = 'evaluate' AND o.passed AND o.exit_code = 0 AND o.tree_sha = $2::text AND ($3::text = '' OR o.evidence_ref = $3::text))::boolean AS has_fresh_eval FROM work_run u WHERE u.id = $1
+`
+
+type RunGetHoldA0StateParams struct {
+	ID          int64  `json:"id"`
+	CommitTree  string `json:"commit_tree"`
+	EvidenceRef string `json:"evidence_ref"`
+}
+
+type RunGetHoldA0StateRow struct {
+	HoldLastA0Invalidated   bool   `json:"hold_last_a0_invalidated"`
+	HoldA0WatermarkID       int64  `json:"hold_a0_watermark_id"`
+	HoldLastReleasedTreeSha string `json:"hold_last_released_tree_sha"`
+	FreshTreeSha            string `json:"fresh_tree_sha"`
+	HasFreshEval            bool   `json:"has_fresh_eval"`
+}
+
+func (q *Queries) RunGetHoldA0State(ctx context.Context, arg RunGetHoldA0StateParams) (RunGetHoldA0StateRow, error) {
+	row := q.db.QueryRow(ctx, runGetHoldA0State, arg.ID, arg.CommitTree, arg.EvidenceRef)
+	var i RunGetHoldA0StateRow
+	err := row.Scan(
+		&i.HoldLastA0Invalidated,
+		&i.HoldA0WatermarkID,
+		&i.HoldLastReleasedTreeSha,
+		&i.FreshTreeSha,
+		&i.HasFreshEval,
+	)
+	return i, err
+}
+
+const runInsertLiveSnapshot = `-- name: RunInsertLiveSnapshot :one
+INSERT INTO run_live_snapshot (run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha, file_blobs, changed_files, trigger_kind, origin_kind, actor_kind, actor_id, reason, a0_invalidated) VALUES ($1, $2, $3, $4, COALESCE((SELECT MAX(s.seq) FROM run_live_snapshot s WHERE s.run_id = $1), 0) + 1, $5, $6, $7, $14::jsonb, $15::jsonb, $8, $9, $10, $11, $12, $13) RETURNING id
+`
+
+type RunInsertLiveSnapshotParams struct {
+	RunID         int64           `json:"run_id"`
+	TaskID        string          `json:"task_id"`
+	Part          string          `json:"part"`
+	Repo          string          `json:"repo"`
+	BaseSha       string          `json:"base_sha"`
+	ParentTreeSha string          `json:"parent_tree_sha"`
+	TreeSha       string          `json:"tree_sha"`
+	TriggerKind   string          `json:"trigger_kind"`
+	OriginKind    string          `json:"origin_kind"`
+	ActorKind     string          `json:"actor_kind"`
+	ActorID       string          `json:"actor_id"`
+	Reason        string          `json:"reason"`
+	A0Invalidated bool            `json:"a0_invalidated"`
+	FileBlobs     json.RawMessage `json:"file_blobs"`
+	ChangedFiles  json.RawMessage `json:"changed_files"`
+}
+
+func (q *Queries) RunInsertLiveSnapshot(ctx context.Context, arg RunInsertLiveSnapshotParams) (int64, error) {
+	row := q.db.QueryRow(ctx, runInsertLiveSnapshot,
+		arg.RunID,
+		arg.TaskID,
+		arg.Part,
+		arg.Repo,
+		arg.BaseSha,
+		arg.ParentTreeSha,
+		arg.TreeSha,
+		arg.TriggerKind,
+		arg.OriginKind,
+		arg.ActorKind,
+		arg.ActorID,
+		arg.Reason,
+		arg.A0Invalidated,
+		arg.FileBlobs,
+		arg.ChangedFiles,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const runSetHoldEnter = `-- name: RunSetHoldEnter :exec
+UPDATE work_run SET hold_active = true, hold_actor_id = $2, hold_reason = $3, hold_entered_at = clock_timestamp(), hold_checkpoint_tree_sha = $4 WHERE id = $1 AND ended_at IS NULL
+`
+
+type RunSetHoldEnterParams struct {
+	ID                    int64  `json:"id"`
+	HoldActorID           string `json:"hold_actor_id"`
+	HoldReason            string `json:"hold_reason"`
+	HoldCheckpointTreeSha string `json:"hold_checkpoint_tree_sha"`
+}
+
+func (q *Queries) RunSetHoldEnter(ctx context.Context, arg RunSetHoldEnterParams) error {
+	_, err := q.db.Exec(ctx, runSetHoldEnter,
+		arg.ID,
+		arg.HoldActorID,
+		arg.HoldReason,
+		arg.HoldCheckpointTreeSha,
+	)
+	return err
+}
+
+const runSetHoldRelease = `-- name: RunSetHoldRelease :exec
+UPDATE work_run SET hold_active = false, hold_last_released_at = clock_timestamp(), hold_last_released_by = $2, hold_last_released_tree_sha = $3, hold_last_changed_files = $6::jsonb, hold_last_origin = $4, hold_last_actor_kind = $5, hold_last_a0_invalidated = (hold_last_a0_invalidated OR $7::boolean), hold_a0_watermark_id = CASE WHEN $7::boolean THEN GREATEST(hold_a0_watermark_id, COALESCE((SELECT MAX(o.id) FROM run_check_outcome o WHERE o.run_id = $1), 0)) ELSE hold_a0_watermark_id END WHERE id = $1 AND ended_at IS NULL
+`
+
+type RunSetHoldReleaseParams struct {
+	RunID                   int64           `json:"run_id"`
+	HoldLastReleasedBy      string          `json:"hold_last_released_by"`
+	HoldLastReleasedTreeSha string          `json:"hold_last_released_tree_sha"`
+	HoldLastOrigin          string          `json:"hold_last_origin"`
+	HoldLastActorKind       string          `json:"hold_last_actor_kind"`
+	ChangedFiles            json.RawMessage `json:"changed_files"`
+	A0Invalidated           bool            `json:"a0_invalidated"`
+}
+
+func (q *Queries) RunSetHoldRelease(ctx context.Context, arg RunSetHoldReleaseParams) error {
+	_, err := q.db.Exec(ctx, runSetHoldRelease,
+		arg.RunID,
+		arg.HoldLastReleasedBy,
+		arg.HoldLastReleasedTreeSha,
+		arg.HoldLastOrigin,
+		arg.HoldLastActorKind,
+		arg.ChangedFiles,
+		arg.A0Invalidated,
+	)
+	return err
 }

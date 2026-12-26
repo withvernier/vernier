@@ -465,6 +465,7 @@ func ReadHookBindings(ctx context.Context, q *dbgen.Queries, project, repoRoot s
 			Verdict:         row.Verdict,
 			PartState:       row.PartState,
 			CriticalStatus:  row.CriticalStatus,
+			HoldActive:      row.HoldActive,
 			AllowedPaths:    paths,
 			Tainted:         row.Tainted,
 			TaintSource:     row.TaintSource,

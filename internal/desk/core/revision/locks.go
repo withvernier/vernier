@@ -20,7 +20,8 @@ func PerTask(c Command) bool {
 	switch c.Action {
 	case "start", "submit", "stop", "plan", "ask", "critical",
 		"consult", "handoff_offer", "handoff_accept", "handoff_decline", "handoff_cancel",
-		"receive", "record_input_check", "sync_input_checks", "taint_run", "endorse_run":
+		"receive", "record_input_check", "sync_input_checks", "taint_run", "endorse_run",
+		"hold_enter", "hold_release":
 		return true
 	default:
 		return false
@@ -122,16 +123,20 @@ func resolveMissingPreLockTasks(ctx context.Context, q *dbgen.Queries, c Command
 			return preLockTasks, nil
 		}
 		owner, err = q.GetMessageTaskID(ctx, c.ID)
-	case "close_task":
+	case "close_task", "hold_enter", "hold_release":
 		taskRef := strings.TrimSpace(c.Task)
 		if deskkit.IsUUID(taskRef) {
 			return []string{taskRef}, nil
 		}
-		num, ok := parseTaskNumber(taskRef)
-		if !ok {
+		if num, ok := parseTaskNumber(taskRef); ok {
+			owner, err = q.SubmitGetTaskIDByNumber(ctx, &num)
+		} else if c.Action != "close_task" && c.Run > 0 {
+			var row dbgen.RunGetActiveParentForWaveRow
+			row, err = q.RunGetActiveParentForWave(ctx, c.Run)
+			owner = row.TaskID
+		} else {
 			return preLockTasks, nil
 		}
-		owner, err = q.SubmitGetTaskIDByNumber(ctx, &num)
 	case "link":
 		if taskRef := strings.TrimSpace(c.Task); deskkit.IsUUID(taskRef) {
 			return []string{taskRef}, nil

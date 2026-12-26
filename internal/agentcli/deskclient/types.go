@@ -108,13 +108,25 @@ type Letter struct {
 }
 
 type Binding struct {
-	ID     int64  `json:"id"`
-	Plan   int64  `json:"plan"`
-	Part   string `json:"part"`
-	Root   string `json:"root"`
-	Branch string `json:"branch"`
-	Base   string `json:"base"`
-	Holder string `json:"holder,omitempty"`
+	ID                    int64    `json:"id"`
+	Plan                  int64    `json:"plan"`
+	Part                  string   `json:"part"`
+	Root                  string   `json:"root"`
+	Branch                string   `json:"branch"`
+	Base                  string   `json:"base"`
+	Holder                string   `json:"holder,omitempty"`
+	HoldActive            bool     `json:"hold_active,omitempty"`
+	HoldActorID           string   `json:"hold_actor_id,omitempty"`
+	HoldReason            string   `json:"hold_reason,omitempty"`
+	HoldEnteredAt         string   `json:"hold_entered_at,omitempty"`
+	HoldCheckpointTree    string   `json:"hold_checkpoint_tree_sha,omitempty"`
+	HoldLastReleasedAt    string   `json:"hold_last_released_at,omitempty"`
+	HoldLastReleasedBy    string   `json:"hold_last_released_by,omitempty"`
+	HoldLastReleasedTree  string   `json:"hold_last_released_tree_sha,omitempty"`
+	HoldLastChangedFiles  []string `json:"hold_last_changed_files,omitempty"`
+	HoldLastOrigin        string   `json:"hold_last_origin,omitempty"`
+	HoldLastActorKind     string   `json:"hold_last_actor_kind,omitempty"`
+	HoldLastA0Invalidated bool     `json:"hold_last_a0_invalidated,omitempty"`
 }
 
 type Handoff struct {

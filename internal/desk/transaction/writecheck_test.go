@@ -267,3 +267,36 @@ func TestWriteCheckRevokedAfterHandoff(t *testing.T) {
 	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"other/file.txt"}}, 400)
 	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 200)
 }
+
+func TestWriteCheckBlockedWhileRunHeld(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Hold writecheck"}, 200)
+	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "Report", Paths: []string{"reports/"}}}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+	head := f.git("rev-parse", "HEAD")
+	runID := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head,
+	}).Run
+	f.read(t)
+
+	q := transaction.WriteRequest{
+		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
+		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Paths: []string{"reports/a.txt"},
+	}
+	if !f.preflight(t, q, 200) {
+		t.Fatal("expected check-write allowed before hold_enter")
+	}
+
+	f.post(t, Command{Action: "hold_enter", Task: task, Part: "R1", Run: runID, Reason: "open_in_editor"}, 200)
+	q.Rev = f.Rev
+	if f.preflight(t, q, 403) {
+		t.Fatal("expected check-write denied while hold_active=true")
+	}
+
+	f.post(t, Command{Action: "hold_release", Task: task, Part: "R1", Run: runID}, 200)
+	q.Rev = f.Rev
+	if !f.preflight(t, q, 200) {
+		t.Fatal("expected check-write allowed after hold_release")
+	}
+}

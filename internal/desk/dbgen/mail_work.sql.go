@@ -302,7 +302,7 @@ FROM (
         (SELECT jsonb_agg(jsonb_build_object(
             'id', u.id, 'part', u.part, 'plan', u.plan_rev, 'root', u.root, 'branch', u.branch, 'base', u.base_sha, 'holder', u.holder,
             'session_mode', u.session_mode, 'wave_id', u.wave_id, 'parent_run_id', u.parent_run_id,
-            'tainted', u.tainted, 'taint_source', u.taint_source, 'tainted_at', u.tainted_at, 'taint_endorsed_at', u.taint_endorsed_at, 'taint_endorsed_by', u.taint_endorsed_by,
+            'tainted', u.tainted, 'taint_source', u.taint_source, 'tainted_at', u.tainted_at, 'taint_endorsed_at', u.taint_endorsed_at, 'taint_endorsed_by', u.taint_endorsed_by, 'hold_active', u.hold_active, 'hold_actor_id', NULLIF(u.hold_actor_id, ''), 'hold_reason', NULLIF(u.hold_reason, ''), 'hold_entered_at', u.hold_entered_at, 'hold_checkpoint_tree_sha', NULLIF(u.hold_checkpoint_tree_sha, ''), 'hold_last_released_at', u.hold_last_released_at, 'hold_last_released_by', NULLIF(u.hold_last_released_by, ''), 'hold_last_released_tree_sha', NULLIF(u.hold_last_released_tree_sha, ''), 'hold_last_changed_files', CASE WHEN jsonb_array_length(u.hold_last_changed_files) > 0 THEN u.hold_last_changed_files END, 'hold_last_origin', NULLIF(u.hold_last_origin, ''), 'hold_last_actor_kind', NULLIF(u.hold_last_actor_kind, ''), 'hold_last_a0_invalidated', u.hold_last_a0_invalidated,
             'test_guard', (SELECT jsonb_build_object(
                 'passed', tg.passed, 'code_sha', tg.code_sha, 'findings_digest', tg.findings_digest,
                 'findings', tg.findings, 'waived_by_letter', tg.waived_by_letter, 'observed_at', tg.observed_at)

@@ -205,7 +205,7 @@ func isReviewOrDecisionAction(op string) bool {
 	switch op {
 	case "approve", "return", "return_merge", "decide", "decide_critical",
 		"answer", "take", "link", "dismiss", "endorse_run", "verify",
-		"request_sync", "close_task":
+		"request_sync", "close_task", "hold_enter", "hold_release":
 		return true
 	default:
 		return false

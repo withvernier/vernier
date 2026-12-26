@@ -86,6 +86,9 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 		if err := wtx.CheckRunTaint(in.Run, in.Task, security.ActionCheckWrite); err != nil {
 			return err
 		}
+		if b.holdActive {
+			return ErrRunHeld
+		}
 		scope = b
 		return nil
 	})
@@ -101,6 +104,9 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 	}
 	if errors.Is(err, ErrTaintBlocked) {
 		return CheckWriteResponse{}, deskkit.Forbidden(err.Error(), err)
+	}
+	if errors.Is(err, ErrRunHeld) {
+		return CheckWriteResponse{}, deskkit.Forbidden(in.Part+": запуск удерживается оператором (hold_active); запись агента заблокирована до снятия hold.", ErrRunHeld)
 	}
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, stale) {
 		return CheckWriteResponse{}, deskkit.Conflict("Проверка "+in.Part+" устарела. Сверьте запуск и план через next.", err)

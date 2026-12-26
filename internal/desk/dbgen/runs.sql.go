@@ -27,6 +27,7 @@ func (q *Queries) RunCancelPendingHandoffs(ctx context.Context, runID int64) err
 const runEnd = `-- name: RunEnd :one
 UPDATE work_run
 SET ended_at = clock_timestamp(),
+    hold_active = false,
     outcome = CASE WHEN $1::bigint = 0 THEN 'stopped' ELSE 'submitted' END,
     request_id = nullif($1::bigint, 0)
 WHERE id = $2::bigint
@@ -122,6 +123,7 @@ SELECT u.plan_rev,
        u.branch,
        u.base_sha,
        u.holder,
+       u.hold_active,
        coalesce(u.allowed_paths, b.paths)::jsonb AS paths
 FROM work_run u
 JOIN item i ON i.task_id = u.task_id
@@ -151,6 +153,7 @@ type RunGetActiveBindingRow struct {
 	Branch       string          `json:"branch"`
 	BaseSha      string          `json:"base_sha"`
 	Holder       string          `json:"holder"`
+	HoldActive   bool            `json:"hold_active"`
 	Paths        json.RawMessage `json:"paths"`
 }
 
@@ -166,6 +169,7 @@ func (q *Queries) RunGetActiveBinding(ctx context.Context, arg RunGetActiveBindi
 		&i.Branch,
 		&i.BaseSha,
 		&i.Holder,
+		&i.HoldActive,
 		&i.Paths,
 	)
 	return i, err
@@ -496,4 +500,70 @@ func (q *Queries) RunLockActiveHolder(ctx context.Context, arg RunLockActiveHold
 	var holder string
 	err := row.Scan(&holder)
 	return holder, err
+}
+
+const runLockForHold = `-- name: RunLockForHold :one
+SELECT u.id, u.task_id::text AS task_id, i.number, u.part, u.plan_rev, i.repo, i.branch AS target_branch, u.root, u.branch, u.base_sha, u.holder, u.tainted, u.taint_endorsed_at, u.taint_endorsed_by, u.hold_active, u.hold_actor_id, u.hold_checkpoint_tree_sha, coalesce(p.verdict, '')::text AS verdict, coalesce(a.state, '')::text AS part_state, coalesce(g.status, '')::text AS critical_status, coalesce(u.allowed_paths, s_cur.paths, s_run.paths, '[]'::jsonb)::jsonb AS allowed_paths
+FROM work_run u
+JOIN item i ON i.task_id = u.task_id
+LEFT JOIN current_plan p ON p.task_id = u.task_id
+LEFT JOIN part_progress a ON a.task_id = u.task_id AND a.part = u.part
+LEFT JOIN critical_gate g ON g.task_id = u.task_id AND g.part = u.part
+LEFT JOIN desk_scope s_cur ON (s_cur.task_id, s_cur.plan_rev, s_cur.part) = (u.task_id, p.plan_rev, u.part)
+LEFT JOIN desk_scope s_run ON (s_run.task_id, s_run.plan_rev, s_run.part) = (u.task_id, u.plan_rev, u.part)
+WHERE u.id = $1 AND u.ended_at IS NULL
+FOR UPDATE OF u
+`
+
+type RunLockForHoldRow struct {
+	ID                    int64           `json:"id"`
+	TaskID                string          `json:"task_id"`
+	Number                *int32          `json:"number"`
+	Part                  string          `json:"part"`
+	PlanRev               int32           `json:"plan_rev"`
+	Repo                  string          `json:"repo"`
+	TargetBranch          string          `json:"target_branch"`
+	Root                  string          `json:"root"`
+	Branch                string          `json:"branch"`
+	BaseSha               string          `json:"base_sha"`
+	Holder                string          `json:"holder"`
+	Tainted               bool            `json:"tainted"`
+	TaintEndorsedAt       *time.Time      `json:"taint_endorsed_at"`
+	TaintEndorsedBy       string          `json:"taint_endorsed_by"`
+	HoldActive            bool            `json:"hold_active"`
+	HoldActorID           string          `json:"hold_actor_id"`
+	HoldCheckpointTreeSha string          `json:"hold_checkpoint_tree_sha"`
+	Verdict               string          `json:"verdict"`
+	PartState             string          `json:"part_state"`
+	CriticalStatus        string          `json:"critical_status"`
+	AllowedPaths          json.RawMessage `json:"allowed_paths"`
+}
+
+func (q *Queries) RunLockForHold(ctx context.Context, id int64) (RunLockForHoldRow, error) {
+	row := q.db.QueryRow(ctx, runLockForHold, id)
+	var i RunLockForHoldRow
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.Number,
+		&i.Part,
+		&i.PlanRev,
+		&i.Repo,
+		&i.TargetBranch,
+		&i.Root,
+		&i.Branch,
+		&i.BaseSha,
+		&i.Holder,
+		&i.Tainted,
+		&i.TaintEndorsedAt,
+		&i.TaintEndorsedBy,
+		&i.HoldActive,
+		&i.HoldActorID,
+		&i.HoldCheckpointTreeSha,
+		&i.Verdict,
+		&i.PartState,
+		&i.CriticalStatus,
+		&i.AllowedPaths,
+	)
+	return i, err
 }
