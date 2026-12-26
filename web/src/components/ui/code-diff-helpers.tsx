@@ -1,6 +1,6 @@
 import * as React from "react";
 import { zip } from "es-toolkit";
-import type { Root, RootContent } from "hast";
+import type { RootContent } from "hast";
 import type { LanguageFn } from "highlight.js";
 import { createLowlight } from "lowlight";
 import { ChevronDown } from "lucide-react";
@@ -207,105 +207,6 @@ export function renderHighlightedCode(text: string, filePath?: string): React.Re
     return text;
   }
 }
-
-export type DiffSyntaxNode = {
-  type: string;
-  value: string;
-  lineNumber: number;
-  startIndex: number;
-  endIndex: number;
-  properties?: { className?: string[]; [key: string]: unknown };
-  children?: DiffSyntaxNode[];
-};
-
-export type DiffSyntaxLine = {
-  value: string;
-  lineNumber: number;
-  valueLength: number;
-  nodeList: { node: DiffSyntaxNode; wrapper?: DiffSyntaxNode }[];
-};
-
-function pushSyntaxSegment(
-  syntaxFileObject: Record<number, DiffSyntaxLine>,
-  lineNumber: number,
-  value: string,
-  wrapper?: DiffSyntaxNode,
-) {
-  const len = value.length;
-  const existing = syntaxFileObject[lineNumber];
-  const startIndex = existing ? existing.valueLength : 0;
-  const node: DiffSyntaxNode = { type: "text", value, lineNumber, startIndex, endIndex: startIndex + len - 1 };
-  if (existing) {
-    existing.value += value;
-    existing.valueLength += len;
-    existing.nodeList.push({ node, wrapper });
-  } else {
-    syntaxFileObject[lineNumber] = { value, lineNumber, valueLength: len, nodeList: [{ node, wrapper }] };
-  }
-}
-
-export function processDiffAST(ast: Root): {
-  syntaxFileObject: Record<number, DiffSyntaxLine>;
-  syntaxFileLineNumber: number;
-} {
-  let lineNumber = 1;
-  const syntaxFileObject: Record<number, DiffSyntaxLine> = {};
-  const walk = (nodes: RootContent[], wrapper?: DiffSyntaxNode) => {
-    for (const node of nodes) {
-      if (node.type === "text") {
-        if (!node.value.includes("\n")) {
-          pushSyntaxSegment(syntaxFileObject, lineNumber, node.value, wrapper);
-          continue;
-        }
-        const parts = node.value.split("\n");
-        for (let i = 0; i < parts.length; i++) {
-          const segment = i === parts.length - 1 ? parts[i] : `${parts[i]}\n`;
-          pushSyntaxSegment(syntaxFileObject, i === 0 ? lineNumber : ++lineNumber, segment, wrapper);
-        }
-      } else if (node.type === "element") {
-        const rawClasses = node.properties.className;
-        const className = Array.isArray(rawClasses)
-          ? rawClasses.filter((v): v is string => typeof v === "string")
-          : undefined;
-        const nextWrapper: DiffSyntaxNode | undefined = className?.length
-          ? { type: "element", value: "", lineNumber, startIndex: 0, endIndex: 0, properties: { className } }
-          : wrapper;
-        walk(node.children, nextWrapper);
-      }
-    }
-  };
-  walk(ast.children);
-  return { syntaxFileObject, syntaxFileLineNumber: lineNumber };
-}
-
-let maxDiffSyntaxLines = 2000;
-const ignoredDiffSyntaxFiles: (string | RegExp)[] = [];
-
-export const diffViewHighlighter = {
-  name: "lazy-lowlight",
-  type: "class" as const,
-  get maxLineToIgnoreSyntax() { return maxDiffSyntaxLines; },
-  setMaxLineToIgnoreSyntax(v: number) { maxDiffSyntaxLines = v; },
-  get ignoreSyntaxHighlightList() { return ignoredDiffSyntaxFiles; },
-  setIgnoreSyntaxHighlightList(v: (string | RegExp)[]) {
-    ignoredDiffSyntaxFiles.length = 0;
-    ignoredDiffSyntaxFiles.push(...v);
-  },
-  hasRegisteredCurrentLang(lang: string) {
-    const resolved = normalizeLanguage(lang);
-    return Boolean(resolved && highlightLibrary.registered(resolved));
-  },
-  getAST(raw: string, fileName?: string, lang?: string): Root {
-    if (fileName && ignoredDiffSyntaxFiles.some((p) => (p instanceof RegExp ? p.test(fileName) : p === fileName))) {
-      return undefined as unknown as Root;
-    }
-    const resolved = normalizeLanguage(lang) ?? (fileName ? fileLanguage(fileName) : undefined);
-    if (!resolved || !highlightLibrary.registered(resolved)) return undefined as unknown as Root;
-    try { return highlightLibrary.highlight(resolved, raw); } catch { return undefined as unknown as Root; }
-  },
-  processAST: processDiffAST,
-  getHighlighterEngine() { return highlightLibrary; },
-};
 
 export interface SplitRow {
   kind: "hunk" | "pair";

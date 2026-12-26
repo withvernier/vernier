@@ -1,5 +1,5 @@
-import { DiffFile, DiffModeEnum, DiffView } from "@git-diff-view/react";
-import "@git-diff-view/react/styles/diff-view.css";
+import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import { FileDiff } from "@pierre/diffs/react";
 import * as React from "react";
 import { cn } from "@/lib/cn";
 import type { CodeDiffCardProps, DiffLine } from "./code-diff";
@@ -7,10 +7,7 @@ import {
   buildSplitRows,
   CodeDiffCurtain,
   CodeDiffHunkRibbon,
-  diffViewHighlighter,
   extractHunks,
-  fileLanguage,
-  useHighlightLanguage,
 } from "./code-diff-helpers";
 import { type DiffCommentHandlers, SplitDiffRows, UnifiedDiffRows } from "./code-diff-rows";
 import {
@@ -23,11 +20,26 @@ import {
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:[^\r\n]*)$/;
 const PATCH_PREFIX = { ctx: " ", add: "+", del: "-" };
-// DiffFile fills gaps up to the largest file line number even when only a patch is provided.
 const MAX_SOURCE_LINE = 10_000;
 
-function serializeTextPatch(lines: readonly DiffLine[]): string | null {
-  const patch = ["--- a/file", "+++ b/file"];
+const PIERRE_DIFF_UNSAFE_CSS = `
+:host, [data-diffs] {
+  --diffs-font-size: 12px;
+  --diffs-line-height: 1.65;
+  --diffs-bg: var(--surface);
+  --diffs-addition-color-override: var(--diff-add-bg);
+  --diffs-deletion-color-override: var(--diff-del-bg);
+}
+`;
+
+function sanitizePatchPath(filePath: string): string {
+  const cleaned = filePath.replace(/[\r\n\t]/g, "").replace(/^\/+/, "");
+  return cleaned || "file";
+}
+
+function serializeTextPatch(filePath: string, lines: readonly DiffLine[]): string | null {
+  const safePath = sanitizePatchPath(filePath);
+  const patch = [`diff --git a/${safePath} b/${safePath}`, `--- a/${safePath}`, `+++ b/${safePath}`];
   let ends: [number, number] = [0, 0];
   let next: [number, number] = [0, 0];
   let isChange = false;
@@ -43,7 +55,6 @@ function serializeTextPatch(lines: readonly DiffLine[]): string | null {
       for (const side of [0, 1] as const) {
         const start = starts[side];
         const count = counts[side];
-        // An empty range denotes the gap after its start line.
         const first = start + Number(count === 0);
         if (first < 1 || first < ends[side] || first + count > MAX_SOURCE_LINE + 1) return null;
         next[side] = first;
@@ -71,83 +82,118 @@ function serializeTextPatch(lines: readonly DiffLine[]): string | null {
   return isChange && next[0] === ends[0] && next[1] === ends[1] ? patch.join("\n") + "\n" : null;
 }
 
-function createDiffFile(filePath: string, lines: DiffLine[], highlightReady: boolean): DiffFile | null {
-  const patch = serializeTextPatch(lines);
-  if (!patch) return null;
+function supportsPierreDiffs(): boolean {
+  return (
+    typeof window === "undefined" ||
+    (typeof SVGElement !== "undefined" &&
+      typeof HTMLElement !== "undefined" &&
+      "attachShadow" in HTMLElement.prototype)
+  );
+}
 
-  const fileLang = fileLanguage(filePath) ?? "";
-  const file = DiffFile.createInstance({
-    oldFile: { fileName: filePath, fileLang },
-    newFile: { fileName: filePath, fileLang },
-    hunks: [patch],
-  });
-  // DiffView clones the instance. The source instance does not need a reserved DOM ID.
-  file.clearId();
-  file.initRaw();
-  // Patch-only inputs can compose identical files, which DiffView doesn't display reliably.
-  if (file.getExpandEnabled()) return null;
-  if (highlightReady) {
-    file.initSyntax({ registerHighlighter: diffViewHighlighter });
+function createPierreFileDiff(filePath: string, lines: readonly DiffLine[]): FileDiffMetadata | null {
+  if (!supportsPierreDiffs()) return null;
+  const patch = serializeTextPatch(filePath, lines);
+  if (!patch) return null;
+  try {
+    const parsed = parsePatchFiles(patch);
+    const file = parsed[0]?.files[0];
+    if (!file || file.hunks.length === 0) return null;
+    return file;
+  } catch {
+    return null;
   }
-  file.buildSplitDiffLines();
-  file.buildUnifiedDiffLines();
-  return file;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function buildSsrPrerenderedHtml(lines: readonly DiffLine[], mode: "unified" | "split"): string {
+  const rows: string[] = [];
+  for (const line of lines) {
+    if (line.type === "hunk") {
+      rows.push(`<div data-hunk-separator="">${escapeHtml(line.text)}</div>`);
+      continue;
+    }
+    const oldAttr = line.oldLine != null ? ` data-line-old-num="${line.oldLine}"` : "";
+    const newAttr = line.newLine != null ? ` data-line-new-num="${line.newLine}"` : "";
+    const oldCell = line.oldLine != null ? `<span data-column-number="old"${oldAttr}>${line.oldLine}</span>` : "";
+    const newCell = line.newLine != null ? `<span data-column-number="new"${newAttr}>${line.newLine}</span>` : "";
+    rows.push(
+      `<div data-line="" data-line-type="${line.type}">${oldCell}${newCell}<span data-line-content="">${escapeHtml(line.text)}</span></div>`,
+    );
+  }
+  return `<pre data-diffs="" data-diff-style="${mode}"><code>${rows.join("")}</code></pre>`;
 }
 
 function subscribeToTheme(onChange: () => void) {
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+    return () => {};
+  }
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   return () => observer.disconnect();
 }
 
-const getTheme = () => document.documentElement.classList.contains("dark") ? "dark" : "light";
+const getTheme = () =>
+  typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+    ? ("dark" as const)
+    : ("light" as const);
 const getServerTheme = () => "light" as const;
 
-const patchColors = {
-  "--diff-border--": "var(--border-subtle)",
-  "--diff-add-content--": "var(--diff-add-bg)",
-  "--diff-del-content--": "var(--diff-del-bg)",
-  "--diff-add-lineNumber--": "var(--diff-add-gutter)",
-  "--diff-del-lineNumber--": "var(--diff-del-gutter)",
-  "--diff-plain-content--": "var(--surface)",
-  "--diff-plain-lineNumber--": "var(--surface-subtle)",
-  "--diff-plain-lineNumber-color--": "var(--muted-foreground)",
-  "--diff-empty-content--": "var(--surface-subtle)",
-} as React.CSSProperties;
-
 function LibraryDiffView({
-  file,
+  fileDiff,
+  lines,
   mode,
   wrap,
-  highlightReady,
 }: {
-  file: DiffFile;
+  fileDiff: FileDiffMetadata;
+  lines: readonly DiffLine[];
   mode: "unified" | "split";
   wrap: boolean;
-  highlightReady: boolean;
 }) {
   const theme = React.useSyncExternalStore(subscribeToTheme, getTheme, getServerTheme);
+  const options = React.useMemo(
+    () => ({
+      diffStyle: mode,
+      overflow: wrap ? ("wrap" as const) : ("scroll" as const),
+      themeType: theme,
+      disableFileHeader: true,
+      diffIndicators: "classic" as const,
+      hunkSeparators: "line-info" as const,
+      unsafeCSS: PIERRE_DIFF_UNSAFE_CSS,
+    }),
+    [mode, wrap, theme],
+  );
+  const prerenderedHTML = React.useMemo(
+    () => (typeof window === "undefined" ? buildSsrPrerenderedHtml(lines, mode) : undefined),
+    [lines, mode],
+  );
+
   return (
-    <DiffView
-      diffFile={file}
-      diffViewMode={mode === "unified" ? DiffModeEnum.Unified : DiffModeEnum.SplitGitHub}
-      diffViewWrap={wrap}
-      diffViewTheme={theme}
-      diffViewHighlight={highlightReady}
-      registerHighlighter={diffViewHighlighter}
-      diffViewFontSize={12}
-      style={patchColors}
-    />
+    <div data-component="pierre-diff-view" data-diff-mode={mode}>
+      <FileDiff
+        fileDiff={fileDiff}
+        options={options}
+        prerenderedHTML={prerenderedHTML}
+        disableWorkerPool
+      />
+    </div>
   );
 }
 
-function findLibraryHunkRow(root: HTMLElement, firstLine: DiffLine, mode: "unified" | "split") {
-  const side = firstLine.type === "del" ? "old" : "new";
-  const lineNumber = side === "old" ? firstLine.oldLine : firstLine.newLine;
-  const selector = mode === "unified"
-    ? `[data-line-${side}-num="${lineNumber}"]`
-    : `td[data-side="${side}"] [data-line-num="${lineNumber}"], table[data-mode="${side}"] [data-line-num="${lineNumber}"]`;
-  return root.querySelector(selector)?.closest("tr");
+function findLibraryHunkRow(root: HTMLElement, firstLine: DiffLine) {
+  const container = root.querySelector("diffs-container");
+  const shadow = container?.shadowRoot;
+  if (!shadow) return null;
+  const lineNumber = firstLine.type === "del" ? firstLine.oldLine : firstLine.newLine;
+  if (lineNumber == null) return null;
+  return shadow.querySelector<HTMLElement>(`[data-line="${lineNumber}"], [data-column-number="${lineNumber}"]`);
 }
 
 type AdapterProps = Pick<
@@ -166,18 +212,17 @@ type AdapterProps = Pick<
 type DiffBodyProps = VirtualizedDiffTableProps & {
   totalRows: number;
   virtual: boolean;
-  diffFile: DiffFile | null;
-  highlightReady: boolean;
+  pierreDiff: FileDiffMetadata | null;
 };
 
-function DiffBody({ totalRows, virtual, diffFile, highlightReady, ...props }: DiffBodyProps) {
+function DiffBody({ totalRows, virtual, pierreDiff, ...props }: DiffBodyProps) {
   if (virtual) return <VirtualizedDiffTable {...props} />;
 
-  const { activeMode, activeWrap } = props;
+  const { activeMode, activeWrap, visibleLines } = props;
   return (
     <div data-diff-virtualized="false" data-diff-total-rows={totalRows} className="w-full overflow-x-auto font-mono text-[12px] leading-[1.65]">
-      {diffFile ? (
-        <LibraryDiffView file={diffFile} mode={activeMode} wrap={activeWrap} highlightReady={highlightReady} />
+      {pierreDiff ? (
+        <LibraryDiffView fileDiff={pierreDiff} lines={visibleLines} mode={activeMode} wrap={activeWrap} />
       ) : (
         <table className={cn("w-full border-collapse", activeWrap && "table-fixed")}>
           <DiffColumns mode={activeMode} wrap={activeWrap} />
@@ -214,10 +259,9 @@ export function CodeDiffViewAdapter({
   // Review rows keep the existing comment keys, accessible controls and active-line markers.
   const requiresReviewRows = handlers.canAddComment || commentsCount > 0 ||
     Boolean(handlers.onOpenLineInEditor) || Boolean(lineAnnotations?.size) || targetRow >= 0;
-  const highlightReady = useHighlightLanguage(filePath);
-  const diffFile = React.useMemo(
-    () => virtual || showCurtain || requiresReviewRows ? null : createDiffFile(filePath, visibleLines, highlightReady),
-    [virtual, showCurtain, requiresReviewRows, filePath, visibleLines, highlightReady],
+  const pierreDiff = React.useMemo(
+    () => virtual || showCurtain || requiresReviewRows ? null : createPierreFileDiff(filePath, visibleLines),
+    [virtual, showCurtain, requiresReviewRows, filePath, visibleLines],
   );
 
   const scrollToHunk = React.useCallback((lineIndex: number) => {
@@ -231,12 +275,12 @@ export function CodeDiffViewAdapter({
     window.requestAnimationFrame(() => {
       const root = bodyRef.current;
       if (!root) return;
-      const row = diffFile && visibleLines[lineIndex + 1]
-        ? findLibraryHunkRow(root, visibleLines[lineIndex + 1], mode)
+      const row = pierreDiff && visibleLines[lineIndex + 1]
+        ? findLibraryHunkRow(root, visibleLines[lineIndex + 1])
         : root.querySelector(`tr[data-hunk-idx="${lineIndex}"]`);
       row?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
-  }, [diffFile, mode, splitRows, virtual, visibleLines]);
+  }, [pierreDiff, mode, splitRows, virtual, visibleLines]);
 
   function jumpToHunk(lineIndex: number) {
     if (showCurtain) {
@@ -270,7 +314,7 @@ export function CodeDiffViewAdapter({
       {hunks.length >= 2 && <CodeDiffHunkRibbon hunks={hunks} onJumpToHunk={jumpToHunk} />}
       <div ref={bodyRef} className="relative w-full overflow-hidden rounded-b-xl">
         <DiffBody
-          totalRows={totalRows} virtual={virtual} diffFile={diffFile} highlightReady={highlightReady}
+          totalRows={totalRows} virtual={virtual} pierreDiff={pierreDiff}
           filePath={filePath} activeMode={mode} activeWrap={wrap}
           codeCellWrap={wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}
           visibleLines={visibleLines} splitRows={splitRows} handlers={handlers}

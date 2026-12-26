@@ -1,4 +1,6 @@
-import { CodeXml, FileDiff, Lock, LockOpen, X } from "lucide-react";
+import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import { FileDiff } from "@pierre/diffs/react";
+import { CodeXml, FileDiff as FileDiffIcon, Lock, LockOpen, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
@@ -41,7 +43,7 @@ export function LiveDiffButton({
       data-live-diff-trigger
       onClick={onClick}
     >
-      <FileDiff className="size-3.5" aria-hidden="true" />
+      <FileDiffIcon className="size-3.5" aria-hidden="true" />
       {!compact && "Live diff"}
     </Button>
   );
@@ -90,6 +92,63 @@ function useLiveDiff(dispatchId: number) {
   }, [dispatchId, attempt]);
 
   return { snapshot, error, retry };
+}
+
+function parseLiveDiffFiles(patch: string): FileDiffMetadata[] {
+  if (!patch.includes("@@")) return [];
+  if (
+    typeof window !== "undefined" &&
+    (typeof SVGElement === "undefined" ||
+      typeof HTMLElement === "undefined" ||
+      !("attachShadow" in HTMLElement.prototype))
+  ) {
+    return [];
+  }
+  try {
+    const parsed = parsePatchFiles(patch);
+    const files = parsed.flatMap((entry) => entry.files).filter((file) => file.hunks.length > 0);
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+function LiveDiffPatchView({ patch }: { patch: string }) {
+  const parsedFiles = React.useMemo(() => parseLiveDiffFiles(patch), [patch]);
+  const options = React.useMemo(
+    () => ({
+      diffStyle: "unified" as const,
+      overflow: "wrap" as const,
+      themeType:
+        typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+          ? ("dark" as const)
+          : ("light" as const),
+      diffIndicators: "classic" as const,
+      hunkSeparators: "line-info" as const,
+    }),
+    [],
+  );
+
+  if (parsedFiles.length === 0) {
+    return (
+      <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed">
+        <code>{patch}</code>
+      </pre>
+    );
+  }
+
+  return (
+    <div data-live-diff-pierre="true" className="space-y-3">
+      {parsedFiles.map((fileDiff, index) => (
+        <div
+          key={`${index}:${fileDiff.name}`}
+          className="overflow-hidden rounded-lg border border-border-subtle bg-surface font-mono text-xs"
+        >
+          <FileDiff fileDiff={fileDiff} options={options} disableWorkerPool />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function LiveDiffChanges({
@@ -156,11 +215,7 @@ function LiveDiffChanges({
           ))}
         </ul>
       )}
-      {snapshot.patch && (
-        <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed">
-          <code>{snapshot.patch}</code>
-        </pre>
-      )}
+      {snapshot.patch && <LiveDiffPatchView patch={snapshot.patch} />}
     </>
   );
 }

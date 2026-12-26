@@ -60,6 +60,7 @@ function mount(fetchImpl: typeof fetch) {
     Window: win.Window,
     Document: win.Document,
     HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement,
     HTMLButtonElement: win.HTMLButtonElement,
     Node: win.Node,
     Element: win.Element,
@@ -207,5 +208,31 @@ test("the client rejects mismatched dispatches, incomplete snapshots, and unchan
     expect(await readError(initial)).toEqual(new Error("Unchanged live diff response has no matching snapshot."));
   } finally {
     restore();
+  }
+});
+
+test("the drawer renders unified git patches via @pierre/diffs without injecting raw HTML", async () => {
+  const unifiedPatch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,1 +1,1 @@",
+    '-const a = "<img src=x onerror=alert(1)>";',
+    '+const a = "safe";',
+    "",
+  ].join("\n");
+  const snapshot: LiveDiffSnapshot = {
+    ...initial,
+    running: false,
+    patch: unifiedPatch,
+  };
+  const app = mount(async () => Response.json(snapshot));
+  try {
+    await app.render(<LiveDiffBody dispatchId={dispatchId} />);
+    expect(app.content.querySelector('[data-live-diff-pierre="true"]')).not.toBeNull();
+    expect(app.content.querySelector("diffs-container")).not.toBeNull();
+    expect(app.content.querySelector("img")).toBeNull();
+  } finally {
+    await app.cleanup();
   }
 });
