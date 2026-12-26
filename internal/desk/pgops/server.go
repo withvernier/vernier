@@ -116,8 +116,16 @@ func (s Server) StartContext(ctx context.Context, writeDurable func(string, []by
 	return nil
 }
 
-// DefaultLocalPGMaxConnections is the connection cap configured for managed local PostgreSQL clusters.
-const DefaultLocalPGMaxConnections = 40
+const (
+	// DefaultLocalPGMaxConnections is the connection cap configured for managed local PostgreSQL clusters.
+	DefaultLocalPGMaxConnections = 40
+	// DefaultLocalPGSharedBuffers is the shared buffer pool size configured for managed local PostgreSQL clusters.
+	DefaultLocalPGSharedBuffers = "64MB"
+	// DefaultLocalPGStatementTimeout is the per-statement timeout configured for managed local PostgreSQL clusters.
+	DefaultLocalPGStatementTimeout = "45s"
+	// DefaultLocalPGIdleInTxTimeout is the idle-in-transaction session timeout for managed local PostgreSQL clusters.
+	DefaultLocalPGIdleInTxTimeout = "60s"
+)
 
 // InitExtraConf returns the initial private socket and durability settings.
 func InitExtraConf(root, goos string) string {
@@ -126,13 +134,19 @@ func InitExtraConf(root, goos string) string {
 		walSync = "wal_sync_method = 'fsync_writethrough'\n"
 	}
 	return fmt.Sprintf(
-		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = %d\nmax_locks_per_transaction = 256\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
-		strings.ReplaceAll(root, "'", "''"), localPGPort, DefaultLocalPGMaxConnections, walSync,
+		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = %d\nmax_locks_per_transaction = 256\nshared_buffers = '%s'\nstatement_timeout = '%s'\nidle_in_transaction_session_timeout = '%s'\nfsync = on\nfull_page_writes = on\n%s",
+		strings.ReplaceAll(root, "'", "''"),
+		localPGPort,
+		DefaultLocalPGMaxConnections,
+		DefaultLocalPGSharedBuffers,
+		DefaultLocalPGStatementTimeout,
+		DefaultLocalPGIdleInTxTimeout,
+		walSync,
 	)
 }
 
-// SyncRuntimeConf keeps unix_socket_directories, connection limits, and crash-durability GUC directives
-// aligned in postgresql.conf across restarts and directory moves.
+// SyncRuntimeConf keeps unix_socket_directories, connection limits, memory, timeouts, and crash-durability GUC
+// directives aligned in postgresql.conf across restarts and directory moves.
 func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []byte, os.FileMode) error) error {
 	raw, err := os.ReadFile(confPath)
 	if err != nil {
@@ -160,6 +174,9 @@ func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []by
 	upsert("unix_socket_directories", fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''")))
 	upsert("max_connections", fmt.Sprintf("max_connections = %d", DefaultLocalPGMaxConnections))
 	upsert("max_locks_per_transaction", "max_locks_per_transaction = 256")
+	upsert("shared_buffers", fmt.Sprintf("shared_buffers = '%s'", DefaultLocalPGSharedBuffers))
+	upsert("statement_timeout", fmt.Sprintf("statement_timeout = '%s'", DefaultLocalPGStatementTimeout))
+	upsert("idle_in_transaction_session_timeout", fmt.Sprintf("idle_in_transaction_session_timeout = '%s'", DefaultLocalPGIdleInTxTimeout))
 	upsert("fsync", "fsync = on")
 	upsert("full_page_writes", "full_page_writes = on")
 	if goos == "darwin" {

@@ -434,3 +434,101 @@ func TestPGResolveRejectsCorruptChecksumAndZipSlip(t *testing.T) {
 		t.Fatalf("expected zip-slip rejection, got %v", err)
 	}
 }
+
+func TestInitExtraConfMemoryAndTimeouts(t *testing.T) {
+	if DefaultLocalPGSharedBuffers != "64MB" || DefaultLocalPGStatementTimeout != "45s" || DefaultLocalPGIdleInTxTimeout != "60s" {
+		t.Fatalf("unexpected defaults: shared_buffers=%q statement_timeout=%q idle_in_tx=%q",
+			DefaultLocalPGSharedBuffers, DefaultLocalPGStatementTimeout, DefaultLocalPGIdleInTxTimeout)
+	}
+	wantLines := []string{
+		"shared_buffers = '64MB'",
+		"statement_timeout = '45s'",
+		"idle_in_transaction_session_timeout = '60s'",
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		extra := InitExtraConf("/tmp/vrn-data", goos)
+		for _, want := range wantLines {
+			if !strings.Contains(extra, want+"\n") {
+				t.Fatalf("InitExtraConf(%q) missing %q:\n%s", goos, want, extra)
+			}
+		}
+		if strings.Contains(extra, "shared_buffers = '16MB'") {
+			t.Fatalf("InitExtraConf(%q) kept legacy shared_buffers = '16MB':\n%s", goos, extra)
+		}
+	}
+}
+
+func TestSyncRuntimeConfMemoryAndTimeouts(t *testing.T) {
+	wantLines := []string{
+		"shared_buffers = '64MB'",
+		"statement_timeout = '45s'",
+		"idle_in_transaction_session_timeout = '60s'",
+	}
+	conf := filepath.Join(t.TempDir(), "postgresql.conf")
+
+	// Appends all three settings when missing.
+	if err := os.WriteFile(conf, []byte("listen_addresses = ''\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncRuntimeConf(conf, "/tmp/vrn-data", "linux", WriteFileDurable); err != nil {
+		t.Fatalf("SyncRuntimeConf append failed: %v", err)
+	}
+	got, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range wantLines {
+		if !strings.Contains(string(got), want) {
+			t.Fatalf("expected %q to be appended, got:\n%s", want, got)
+		}
+	}
+
+	// Upgrades legacy shared_buffers and stale timeout values.
+	stale := strings.Join([]string{
+		"shared_buffers = 128MB\t# min 128kB",
+		"listen_addresses = ''",
+		"unix_socket_directories = '/tmp/vrn-data'",
+		"max_connections = 40",
+		"max_locks_per_transaction = 256",
+		"shared_buffers = '16MB'",
+		"statement_timeout = '0'",
+		"idle_in_transaction_session_timeout = '0'",
+		"fsync = on",
+		"full_page_writes = on",
+		"",
+	}, "\n")
+	if err := os.WriteFile(conf, []byte(stale), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncRuntimeConf(conf, "/tmp/vrn-data", "linux", WriteFileDurable); err != nil {
+		t.Fatalf("SyncRuntimeConf update failed: %v", err)
+	}
+	got, err = os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	for _, want := range wantLines {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %q after update, got:\n%s", want, text)
+		}
+	}
+	for _, legacy := range []string{"shared_buffers = '16MB'", "shared_buffers = 128MB", "statement_timeout = '0'", "idle_in_transaction_session_timeout = '0'"} {
+		if strings.Contains(text, legacy) {
+			t.Fatalf("expected stale %q to be replaced, got:\n%s", legacy, text)
+		}
+	}
+
+	// Idempotent no-op when already aligned.
+	writes := 0
+	countingWrite := func(path string, data []byte, perm os.FileMode) error {
+		writes++
+		return WriteFileDurable(path, data, perm)
+	}
+	if err := SyncRuntimeConf(conf, "/tmp/vrn-data", "linux", countingWrite); err != nil {
+		t.Fatalf("SyncRuntimeConf re-sync failed: %v", err)
+	}
+	if writes != 0 {
+		t.Fatalf("expected idempotent SyncRuntimeConf to perform 0 writes, got %d", writes)
+	}
+}
