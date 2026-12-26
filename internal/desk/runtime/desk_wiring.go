@@ -554,8 +554,7 @@ func (b *TelegramDeskBridge) DecideReview(ctx context.Context, reviewID, rev int
 	if _, err := b.queries(); err != nil || reviewID <= 0 || rev <= 0 || (act != b.deps.ApproveDecisionAction && act != b.deps.ReturnDecisionAction) {
 		return "", cmp.Or(err, errors.New("telegram bridge: invalid decision parameters"))
 	}
-	err := b.deps.ApplyDecision(TelegramOperatorContext(ctx), reviewID, rev, act, strings.TrimSpace(reason))
-	return fmt.Sprintf("Решение %s для review #%d применено (origin=human_direct).", act, reviewID), err
+	return b.decideReviewWithStaleHandling(ctx, reviewID, rev, act, strings.TrimSpace(reason))
 }
 
 func (b *TelegramDeskBridge) ListPendingCards(ctx context.Context) ([]TelegramActionCard, error) {
@@ -586,5 +585,5 @@ func (b *TelegramDeskBridge) DecideActionCard(ctx context.Context, cardID int64,
 	if b.deps.DecideActionCard == nil {
 		return "", errors.New("telegram bridge: action card decision callback unavailable")
 	}
-	return b.deps.DecideActionCard(TelegramOperatorContext(ctx), cardID, act)
+	return b.decideActionCardWithStaleHandling(ctx, cardID, act)
 }
