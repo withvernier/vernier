@@ -248,3 +248,88 @@ it("parses additive schedule blocker fields and classifies schedule blockers cle
     stopReason: "Shared files with VRN-205",
   });
 });
+
+it("excludes schedule-blocked and actionless blocked tasks from operator waiting queue while preserving merge_blocked", () => {
+  const scheduleBlockedBase: TaskActionability = {
+    task_id: "t-sched",
+    lifecycle: "open",
+    phase: "results_due",
+    group: "mine",
+    reason: "schedule_pending_result",
+    blocked_by_task: "VRN-1223",
+  };
+  expect(isOperatorActionability(scheduleBlockedBase)).toBe(false);
+  expect(
+    isOperatorActionability({
+      ...scheduleBlockedBase,
+      action_scope: "desk_operator",
+      primary_action: "review_result",
+      available_actions: ["review_result"],
+    }),
+  ).toBe(false);
+  expect(
+    isOperatorActionability({
+      ...scheduleBlockedBase,
+      reason: "schedule_deadlock",
+    }),
+  ).toBe(false);
+  expect(
+    isOperatorActionability({
+      ...scheduleBlockedBase,
+      reason: "schedule_path_conflict",
+    }),
+  ).toBe(false);
+
+  // Blocked phase with no primary action and no interactive Desk action must not enter waiting.
+  expect(
+    isOperatorActionability({
+      task_id: "t-blocked-no-action",
+      lifecycle: "open",
+      phase: "blocked",
+      group: "mine",
+      reason: "waiting_dependency",
+      available_actions: [],
+    }),
+  ).toBe(false);
+  expect(
+    isOperatorActionability({
+      task_id: "t-blocked-exec-only",
+      lifecycle: "open",
+      phase: "blocked",
+      group: "mine",
+      reason: "waiting_dependency",
+      available_actions: ["start"],
+    }),
+  ).toBe(false);
+
+  // merge_blocked with explicit desk_operator scope or interactive merge action stays operator-actionable.
+  expect(
+    isOperatorActionability({
+      task_id: "t-merge-blocked-scope",
+      lifecycle: "open",
+      phase: "blocked",
+      group: "mine",
+      action_scope: "desk_operator",
+      reason: "merge_blocked",
+    }),
+  ).toBe(true);
+  expect(
+    isOperatorActionability({
+      task_id: "t-merge-blocked-action",
+      lifecycle: "open",
+      phase: "blocked",
+      group: "mine",
+      available_actions: ["merge"],
+      reason: { code: "merge_blocked" },
+    }),
+  ).toBe(true);
+  expect(
+    isOperatorActionability({
+      task_id: "t-merge-blocked-due",
+      lifecycle: "open",
+      phase: "merge_due",
+      group: "mine",
+      reason: { code: "merge_blocked" },
+    }),
+  ).toBe(true);
+});

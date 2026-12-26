@@ -171,7 +171,7 @@ function PulseFleetMarker({
     <>
       {dot}
       <Activity className="size-3 shrink-0 opacity-80" aria-hidden="true" />
-      <span className="truncate font-medium tabular-nums">{label}</span>
+      <span className="whitespace-nowrap font-medium tabular-nums">{label}</span>
     </>
   );
 
@@ -183,7 +183,7 @@ function PulseFleetMarker({
         data-pulse-fleet-marker="true"
         onClick={handleClick}
         className={cn(
-          "inline-flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer",
+          "inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer",
           hasCollision
             ? "text-warning-fg hover:bg-warning-bg/45"
             : "text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
@@ -196,9 +196,10 @@ function PulseFleetMarker({
 
   return (
     <span
+      title={title}
       data-pulse-fleet-marker="true"
       className={cn(
-        "inline-flex min-w-0 items-center gap-1.5 px-1 py-0.5",
+        "inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-1 py-0.5",
         hasCollision ? "text-warning-fg" : "text-foreground-secondary",
       )}
     >
@@ -286,18 +287,22 @@ export function PulseShiftStrip({
       data-pulse-merge-ready={mergeReadyCount}
       data-pulse-collisions={collisionCount}
       className={cn(
-        "shrink-0 flex min-h-7 items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-subtle/30 px-3 py-1 text-[11px] leading-none",
+        "shrink-0 flex min-h-7 items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-subtle/30 px-3 py-1.5 text-[11px] leading-tight",
         className,
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+      <div
+        data-pulse-facts="true"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1"
+      >
         {isIdle ? (
           <span
             data-pulse-idle="true"
-            className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground"
+            title={copy.idle}
+            className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
           >
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground/45" />
-            <span className="truncate">{copy.idle}</span>
+            <span className="whitespace-nowrap">{copy.idle}</span>
           </span>
         ) : (
           <>
@@ -311,15 +316,18 @@ export function PulseShiftStrip({
                 onOpenEntity={onOpenEntity}
               />
             )}
-            {secondaryFacts.map((fact, idx) => (
-              <React.Fragment key={fact.key}>
-                {(hasFleetSignal || idx > 0) && (
-                  <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">·</span>
+            {secondaryFacts.map((fact) => (
+              <span
+                key={fact.key}
+                data-pulse-fact={fact.key}
+                title={fact.text}
+                className={cn(
+                  "shrink-0 whitespace-nowrap font-medium tabular-nums",
+                  fact.toneClass,
                 )}
-                <span data-pulse-fact={fact.key} className={cn("truncate font-medium tabular-nums", fact.toneClass)}>
-                  {fact.text}
-                </span>
-              </React.Fragment>
+              >
+                {fact.text}
+              </span>
             ))}
           </>
         )}
@@ -331,7 +339,7 @@ export function PulseShiftStrip({
           title={copy.shiftTitle}
           data-pulse-open-today="true"
           onClick={onOpenToday}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
+          className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
         >
           <CalendarClock className="size-3 shrink-0 opacity-75" aria-hidden="true" />
           <span>{copy.shiftLink}</span>
