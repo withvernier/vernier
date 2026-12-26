@@ -255,14 +255,23 @@ JOIN LATERAL (
     WHERE x.task_id = b.task_id AND x.part = b.part
     ORDER BY x.id DESC LIMIT 1
 ) r ON true
-WHERE NOT EXISTS (
-    SELECT FROM review_request q
+WHERE NOT (r.plan_rev < b.plan_rev AND EXISTS (
+    SELECT 1
+    FROM review_request q
     JOIN decision dq ON dq.request_id = q.id AND dq.verdict = 'approve'
-    LEFT JOIN part_basis prev
-        ON prev.task_id = q.task_id AND prev.plan_rev = q.plan_rev AND prev.part = b.part
-    WHERE q.task_id = b.task_id AND q.part IS NULL AND q.plan_rev BETWEEN r.plan_rev AND b.plan_rev
-      AND (prev.criteria, prev.target_branches) IS DISTINCT FROM (b.criteria, b.target_branches)
-);
+    LEFT JOIN plan_part prev_pp
+        ON prev_pp.task_id = q.task_id AND prev_pp.plan_rev = q.plan_rev AND prev_pp.part = b.part
+    WHERE q.task_id = b.task_id AND q.part IS NULL
+      AND q.plan_rev >= r.plan_rev AND q.plan_rev < b.plan_rev
+      AND (
+          prev_pp.target_branches IS DISTINCT FROM b.target_branches
+          OR (
+              SELECT jsonb_object_agg(pc.code, pc.revision)
+              FROM part_criterion pc
+              WHERE pc.task_id = q.task_id AND pc.plan_rev = q.plan_rev AND pc.part = b.part
+          ) IS DISTINCT FROM b.criteria
+      )
+));
 
 CREATE OR REPLACE VIEW input_check_view AS
 SELECT ic.id,
