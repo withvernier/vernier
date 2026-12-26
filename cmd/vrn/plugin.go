@@ -40,7 +40,7 @@ type PluginCmd struct {
 func (c *PluginCmd) Run(env *ctxRunEnv) error { return runPluginCommandEnv(env, c.Args) }
 
 func isPluginOfflineCommand(args []string) bool {
-	return len(args) == 0 || agentcli.WantsHelp(args) || slices.Contains([]string{"install", "remove", "doctor", "help"}, strings.ToLower(strings.TrimSpace(args[0])))
+	return len(args) == 0 || agentcli.WantsHelp(args) || slices.Contains([]string{"install", "remove", "doctor", "init", "help"}, strings.ToLower(strings.TrimSpace(args[0])))
 }
 
 type pluginConfigField struct {
@@ -100,7 +100,7 @@ func (s *stringSliceFlag) Set(v string) error { *s = append(*s, v); return nil }
 
 func runPluginCommandEnv(env *ctxRunEnv, args []string) error {
 	if len(args) == 0 || agentcli.WantsHelp(args) || strings.EqualFold(strings.TrimSpace(args[0]), "help") {
-		_, err := fmt.Fprintln(env.out, "Usage: vrn plugin <list|status|inspect|enable|disable|trust|test|config|secret|install|remove|doctor> [flags]")
+		_, err := fmt.Fprintln(env.out, "Usage: vrn plugin <list|status|inspect|enable|disable|trust|test|config|secret|install|remove|doctor|init> [flags]")
 		return err
 	}
 	sub, tail := strings.ToLower(strings.TrimSpace(args[0])), args[1:]
@@ -110,7 +110,7 @@ func runPluginCommandEnv(env *ctxRunEnv, args []string) error {
 		"disable": func(e *ctxRunEnv, a []string) error { return runPluginAction(e, "disable", a) },
 		"trust":   func(e *ctxRunEnv, a []string) error { return runPluginAction(e, "trust", a) },
 		"test":    runPluginTest, "config": runPluginConfig, "secret": runPluginSecret,
-		"install": runPluginInstall, "remove": runPluginRemove, "doctor": runPluginDoctor,
+		"install": runPluginInstall, "remove": runPluginRemove, "doctor": runPluginDoctor, "init": runPluginInit,
 	}
 	if fn, ok := handlers[sub]; ok {
 		return fn(env, tail)
