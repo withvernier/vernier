@@ -35,6 +35,7 @@ type ChiefEngine struct {
 	cancel                    context.CancelFunc
 	wg                        sync.WaitGroup
 	cardLocks                 chiefCardLocks
+	preempt                   chiefTurnPreempt
 }
 
 func (e *ChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
@@ -183,7 +184,12 @@ func (e *ChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinator.Co
 	}
 	e.turnMu.Lock()
 	defer e.turnMu.Unlock()
-	snap, err := e.BuildStateSnapshot(ctx, q)
+	bgCtx, finishBg, ok := e.preempt.beginBackground(ctx)
+	if !ok {
+		return
+	}
+	defer finishBg()
+	snap, err := e.BuildStateSnapshot(bgCtx, q)
 	if err != nil {
 		pgops.LogNonFatalErr("chief.build_state_snapshot", err, context.Canceled)
 		return
@@ -191,15 +197,15 @@ func (e *ChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinator.Co
 	if batch.StateDigest == "" {
 		batch.StateDigest = snap.StateDigest
 	}
-	sess, err := e.ensureActiveSession(ctx, q, snap, "")
+	sess, err := e.ensureActiveSession(bgCtx, q, snap, "")
 	if err != nil {
 		pgops.LogNonFatalErr("chief.ensure_active_session", err, context.Canceled)
 		return
 	}
-	_, _, _, _, _, turnErr := e.executeMainTurn(ctx, q, snap, sess, batch, "", "")
+	_, _, _, _, _, turnErr := e.executeMainTurn(bgCtx, q, snap, sess, batch, "", "")
 	pgops.LogNonFatalErr("chief.execute_main_turn", turnErr, context.Canceled)
-	if slices.Contains(batch.TriggerKinds, "intake_ready") {
-		_, _, _, _, _ = e.runEphemeralIntakeTurn(ctx, q, snap, sess.ID, "")
+	if bgCtx.Err() == nil && slices.Contains(batch.TriggerKinds, "intake_ready") {
+		_, _, _, _, _ = e.runEphemeralIntakeTurn(bgCtx, q, snap, sess.ID, "")
 	}
 }
 
@@ -207,7 +213,9 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if e.app == nil || e.app.DB == nil {
 		return CoordinatorChiefWakeResponse{}, errors.New("база данных не инициализирована")
 	}
+	releasePreempt, _ := e.preempt.preemptForInteractive()
 	e.turnMu.Lock()
+	releasePreempt()
 	defer e.turnMu.Unlock()
 	q := dbgen.New(e.app.DB)
 	snap, err := e.BuildStateSnapshot(ctx, q)
@@ -322,6 +330,10 @@ func (e *ChiefEngine) PersistActionCards(
 		e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_card", Task: view.TaskKey, Request: view.ID, Private: view.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 	}
 	return cards, deferred, rejected, dedupeKeys
+}
+
+func (e *ChiefEngine) DecideCard(ctx context.Context, cardID int64, req CoordinatorCardDecideRequest) (CoordinatorCardDecideResponse, error) {
+	return e.decideCard(ctx, cardID, req)
 }
 
 func (e *ChiefEngine) decideCard(ctx context.Context, cardID int64, req CoordinatorCardDecideRequest) (CoordinatorCardDecideResponse, error) {

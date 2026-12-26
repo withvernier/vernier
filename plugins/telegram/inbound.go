@@ -205,6 +205,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	if !r.isAuthorized(chatID, userID) {
 		return nil, nil
 	}
+	if cardID, action, ok := parseCardCallback(cb.Data); ok {
+		return r.routeCardCallback(ctx, updateID, cb, chatID, userID, cardID, action)
+	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
 		return nil, nil
@@ -465,8 +468,12 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	var kb *InlineKeyboardMarkup
-	if ev.EventType == "decision.blocked" && ev.ReviewID != "" && ev.Rev > 0 && router.CanAcceptRemoteDecision(effectiveChatType(cfg.ChatID, ev.ChatType)) {
-		kb = BuildDecisionKeyboard(ev.ReviewID, ev.Rev, ev.DeepLinkURI)
+	if router.CanAcceptRemoteDecision(effectiveChatType(cfg.ChatID, ev.ChatType)) {
+		if cardID, ok := extractActionCardID(ev); ok {
+			kb = BuildActionCardKeyboard(cardID, ev.DeepLinkURI)
+		} else if ev.EventType == "decision.blocked" && ev.ReviewID != "" && ev.Rev > 0 {
+			kb = BuildDecisionKeyboard(ev.ReviewID, ev.Rev, ev.DeepLinkURI)
+		}
 	}
 	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: FormatNotifyMessage(ev, cfg.RedactionMode), ReplyMarkup: kb, DisableWebPagePreview: true})
 	if err != nil {

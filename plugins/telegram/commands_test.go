@@ -493,3 +493,97 @@ func TestFallbackReplyCorrelationAfterRestart(t *testing.T) {
 		t.Fatalf("unrelated reply should route to coordinator_chat: ev=%+v err=%v", ev5, err)
 	}
 }
+
+func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
+	var mu sync.Mutex
+	var markups []*InlineKeyboardMarkup
+	var answers []string
+	cleared := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body struct {
+				ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			markups = append(markups, body.ReplyMarkup)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":701,"chat":{"id":700001,"type":"private"}}}`)
+		case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+			mu.Lock()
+			cleared++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			answers = append(answers, body.Text)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pOn, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, pOn, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	for _, ev := range []NotifyEvent{
+		{EventType: "coordinator.card", ReviewID: "42", TaskKey: "VRN-1295", Title: "Слить ветку"},
+		{EventType: "decision.blocked", ReviewID: "card:77", TaskKey: "VRN-1296", Title: "Запустить 2 части"},
+	} {
+		raw, _ := json.Marshal(ev)
+		if _, err := pOn.handleNotifySend(t.Context(), raw); err != nil {
+			t.Fatalf("handleNotifySend(%+v): %v", ev, err)
+		}
+	}
+	pOff, _ := newPluginWithBaseURL(nil, srv.URL)
+	initPluginForTest(t, pOff, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": false})
+	rawOff, _ := json.Marshal(NotifyEvent{EventType: "decision.blocked", ReviewID: "card:99", Title: "Blocked"})
+	if _, err := pOff.handleNotifySend(t.Context(), rawOff); err != nil {
+		t.Fatalf("handleNotifySend(off): %v", err)
+	}
+	mu.Lock()
+	if len(markups) != 3 || markups[0] == nil || markups[1] == nil || markups[2] != nil {
+		t.Fatalf("markups = %+v, want [kb, kb, nil]", markups)
+	}
+	if r0, r1 := markups[0].InlineKeyboard[0], markups[1].InlineKeyboard[0]; r0[0].CallbackData != "c:42:approve" || r0[1].CallbackData != "c:42:dismiss" || r1[0].CallbackData != "c:77:approve" || r1[1].CallbackData != "c:77:dismiss" {
+		t.Fatalf("unexpected card buttons: %+v / %+v", r0, r1)
+	}
+	mu.Unlock()
+
+	bot, _ := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
+	rOn := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: true}, bot)
+	mkCB := func(updID int64, cbID, data, chatType string) TelegramUpdate {
+		return TelegramUpdate{UpdateID: updID, CallbackQuery: &CallbackQuery{ID: cbID, From: BotUser{ID: 700001}, Message: &Message{MessageID: 701, Chat: Chat{ID: 700001, Type: chatType}}, Data: data}}
+	}
+	ev1, err := rOn.RouteUpdate(t.Context(), mkCB(1, "cb1", "c:42:approve", "private"))
+	if err != nil || ev1 == nil || ev1.Kind != KindCommand || ev1.Command != "decide_card" || ev1.ReviewID != "42" || ev1.Action != "approve" || ev1.Text != "approve" {
+		t.Fatalf("approve callback = (%+v, %v)", ev1, err)
+	}
+	if dup, err := rOn.RouteUpdate(t.Context(), mkCB(2, "cb2", "c:42:dismiss", "private")); err != nil || dup != nil {
+		t.Fatalf("replay card callback must be dropped: (%+v, %v)", dup, err)
+	}
+	ev2, err := rOn.RouteUpdate(t.Context(), mkCB(3, "cb3", "c:77:dismiss", "private"))
+	if err != nil || ev2 == nil || ev2.Command != "decide_card" || ev2.ReviewID != "77" || ev2.Action != "dismiss" {
+		t.Fatalf("dismiss callback = (%+v, %v)", ev2, err)
+	}
+	rOff := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: false}, bot)
+	if denied, err := rOff.RouteUpdate(t.Context(), mkCB(4, "cb4", "c:99:approve", "private")); err != nil || denied != nil {
+		t.Fatalf("disabled remote decision must fail closed: (%+v, %v)", denied, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if cleared != 3 || len(answers) != 4 || answers[0] != "Принято" || answers[1] != "Решение уже обработано" || answers[2] != "Отклонено" || !strings.Contains(answers[3], "отключены") {
+		t.Fatalf("cleared=%d answers=%v", cleared, answers)
+	}
+}

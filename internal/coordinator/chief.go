@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,7 +19,8 @@ const (
 	MaxChiefTurnPacketBytes, MaxChiefCompactionBytes, MaxChiefOperatorInstructionBytes = 16 * 1024, 2048, 8192
 	MaxChiefCardsPerTurn, MaxChiefCardTitleBytes                                       = 16, 200
 	MaxChiefCardSummaryBytes, MaxChiefFoilBytes                                        = 1024, 1024
-	DefaultChiefTurnTimeout, DefaultChiefDeepAnalysisTimeout                           = 90 * time.Second, 5 * time.Minute
+	DefaultChiefTurnTimeout, DefaultChiefDeepAnalysisTimeout                           = 90 * time.Second, 2 * time.Minute
+	DefaultChiefResumeFirstEventTimeout                                                = 35 * time.Second
 	DefaultChiefMaxTurns, DefaultChiefMaxTokens                                        = 20, int64(200000)
 	ChiefRoleEnvKey, ChiefRoleValue, ChiefEphemeralEnv                                 = "VRN_COORDINATOR_ROLE", "chief", "VRN_CHIEF_EPHEMERAL"
 	CardKindDispatchBatch, CardKindPlanProposal                                        = "dispatch_batch", "plan_proposal"
@@ -196,15 +198,16 @@ type ChiefExecutor interface {
 	ExecuteTurn(ctx context.Context, req ChiefExecRequest) (ChiefExecResult, error)
 }
 type ChiefCLIExecutor struct {
-	StopGrace time.Duration
-	LookupEnv func(string) (string, bool)
+	StopGrace               time.Duration
+	ResumeFirstEventTimeout time.Duration
+	LookupEnv               func(string) (string, bool)
 }
 
 func ValidCardKind(kind string) bool {
 	return cardKindAllowed(strings.ToLower(strings.TrimSpace(kind)), false)
 }
 
-// ChiefTurnTimeout selects 5m for interactive/deep-analysis operator turns vs 90s for background SSE batches.
+// ChiefTurnTimeout selects 2m for interactive/deep-analysis operator turns vs 90s for background SSE batches.
 func ChiefTurnTimeout(batch CoalescedBatch, instruction string) time.Duration {
 	return (CoordinatorConfig{}).ChiefTurnTimeout(batch, instruction)
 }
@@ -354,8 +357,10 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, timeout)
+	defer cancelTimeout()
+	runCtx, cancelRun := context.WithCancel(timeoutCtx)
+	defer cancelRun()
 	profile, resumeID := PrepareChiefProfile(req.Profile, req.Ephemeral), strings.TrimSpace(req.ResumeSessionID)
 	extraEnv := map[string]string{"VRN_AGENT_MODE": "1", ChiefRoleEnvKey: ChiefRoleValue}
 	if port := strings.TrimSpace(req.Port); port != "" {
@@ -367,7 +372,20 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 	if req.LookupEnv == nil {
 		req.LookupEnv = e.LookupEnv
 	}
-	var mu sync.Mutex
+	var (
+		mu                  sync.Mutex
+		sawFirstEvent       atomic.Bool
+		resumeWatchdogFired atomic.Bool
+		watchdogTimer       *time.Timer
+		firstEventTimeout   time.Duration
+	)
+	stopWatchdog := func() {
+		mu.Lock()
+		if watchdogTimer != nil {
+			watchdogTimer.Stop()
+		}
+		mu.Unlock()
+	}
 	response := newResponseAccumulator(profile.Parser, true)
 	var capturedSession string
 	usageAcc := NewUsageAccumulator(profile.Parser)
@@ -376,6 +394,9 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 		Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt, ResumeSessionID: resumeID,
 		ExtraEnv: extraEnv, LookupEnv: req.LookupEnv, StopGrace: e.StopGrace,
 		OnEvent: func(ev ParsedEvent) {
+			if ev.Stream != StreamStderr && sawFirstEvent.CompareAndSwap(false, true) {
+				stopWatchdog()
+			}
 			mu.Lock()
 			if sid := strings.TrimSpace(ev.SessionID); sid != "" && !req.Ephemeral {
 				capturedSession = sid
@@ -390,15 +411,42 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 		},
 	})
 	if err != nil {
-		return ChiefExecResult{ResumeFailed: resumeID != ""}, err
+		return ChiefExecResult{ResumeFailed: resumeID != "" && !errors.Is(ctx.Err(), context.Canceled)}, err
+	}
+	if resumeID != "" && !sawFirstEvent.Load() {
+		firstEventTimeout = e.ResumeFirstEventTimeout
+		if firstEventTimeout <= 0 {
+			firstEventTimeout = DefaultChiefResumeFirstEventTimeout
+		}
+		mu.Lock()
+		if !sawFirstEvent.Load() {
+			watchdogTimer = time.AfterFunc(firstEventTimeout, func() {
+				if sawFirstEvent.CompareAndSwap(false, true) {
+					resumeWatchdogFired.Store(true)
+					cancelRun()
+				}
+			})
+		}
+		mu.Unlock()
+		defer stopWatchdog()
 	}
 	res := mp.Wait()
-	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	stopWatchdog()
 	cancelled := errors.Is(ctx.Err(), context.Canceled)
+	timedOut := errors.Is(timeoutCtx.Err(), context.DeadlineExceeded)
+	watchdogTriggered := resumeWatchdogFired.Load() && !cancelled && !timedOut
 	mu.Lock()
 	outText, responseErr := response.result()
-	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), Ledger: ledgerAcc.Snapshot(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && !cancelled && (res.Err != nil || res.ExitCode != 0)}
+	out := ChiefExecResult{
+		Output: outText, RawOutput: response.raw(), SessionID: capturedSession,
+		Usage: usageAcc.TokenUsage(), Ledger: ledgerAcc.Snapshot(), ExitCode: res.ExitCode,
+		TimedOut:     timedOut,
+		ResumeFailed: resumeID != "" && !cancelled && (watchdogTriggered || (!timedOut && (res.Err != nil || res.ExitCode != 0))),
+	}
 	mu.Unlock()
+	if watchdogTriggered {
+		return out, fmt.Errorf("chief --resume stalled: no first event within %s", firstEventTimeout)
+	}
 	if timedOut {
 		return out, fmt.Errorf("chief turn timed out after %s", timeout)
 	}
