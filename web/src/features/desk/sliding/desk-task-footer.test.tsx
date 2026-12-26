@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { TaskActionability } from "@/api/desk/actionability";
 import type { DeskInboxItem } from "@/api/use-desk-data";
 import type { C4Node } from "@/data/mock-desk-types";
 import { EntityConversation } from "@/features/desk/sheets/entity-conversation";
@@ -23,13 +24,7 @@ import type { DeskPaneActionProps, DeskPaneProps } from "./pane-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
 function makeInboxItem(overrides: Partial<DeskInboxItem> = {}): DeskInboxItem {
-  return {
-    id: "item-1",
-    kind: "question",
-    title: "Уточнение по задаче",
-    body: "Выберите подходящий вариант",
-    ...overrides,
-  } as DeskInboxItem;
+  return { id: "item-1", kind: "question", title: "Уточнение по задаче", body: "Выберите подходящий вариант", ...overrides } as DeskInboxItem;
 }
 
 function makeEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
@@ -45,76 +40,39 @@ function makeEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
   };
 }
 
-function makeFooterArgs(
-  entity: StreamEntity,
-  overrides: {
-    isFocused?: boolean;
-    isMutating?: boolean;
-    isTaskMerging?: boolean;
-    mergingTaskKeys?: ReadonlySet<string>;
-    requestApprove?: (e: StreamEntity) => void;
-    onDecideCritical?: (item: DeskInboxItem, verdict: "approve" | "return") => void;
-  } = {},
-) {
+type FooterOverrides = {
+  isFocused?: boolean; isMutating?: boolean; isTaskMerging?: boolean;
+  mergingTaskKeys?: ReadonlySet<string>; requestApprove?: (e: StreamEntity) => void;
+  onDecideCritical?: (item: DeskInboxItem, verdict: "approve" | "return") => void;
+  actionability?: TaskActionability; actionabilityRev?: number;
+};
+
+function makeFooterArgs(entity: StreamEntity, overrides: FooterOverrides = {}) {
   const noop = () => {};
-  const props = {
-    isMutating: overrides.isMutating ?? false,
-    isTaskMerging: overrides.isTaskMerging,
-    mergingTaskKeys: overrides.mergingTaskKeys,
-    onRefresh: noop, onFocusSheet: noop, onDecideCritical: overrides.onDecideCritical,
-  } as unknown as SlidingDeskProps;
-
-  const state = {
-    requestApprove: overrides.requestApprove ?? noop,
-    setReturnTargetCode: noop, openComposerFor: noop, remarksSheetId: null,
-    setRemarksSheetId: noop, setCloseTargetCode: noop, handleQuarantineAction: async () => {},
-    handleOpenDiscrepancy: noop, setReplyTextFor: noop, handleUseInPlan: noop,
-  } as unknown as SlidingDeskState;
-
-  const pane = {
-    sheet: { id: `sheet-${entity.code.toLowerCase()}`, kind: "entity", code: entity.code },
-    idx: 1, isFocused: overrides.isFocused ?? true, matchedDoc: undefined,
-    sheetEntity: entity, sheetNav: {} as DeskPaneProps["sheetNav"],
-  } as DeskPaneProps;
-
-  const actions: DeskPaneActionProps = {
-    sheetRemarks: [], showComposer: false, diffAlreadyOpen: false,
-    specAlreadyOpen: false, hasSpecContent: false, groupProg: null,
-  };
-
-  return { props, state, pane, actions };
+  const props = { isMutating: overrides.isMutating ?? false, isTaskMerging: overrides.isTaskMerging, mergingTaskKeys: overrides.mergingTaskKeys, onRefresh: noop, onFocusSheet: noop, onDecideCritical: overrides.onDecideCritical } as unknown as SlidingDeskProps;
+  const state = { requestApprove: overrides.requestApprove ?? noop, setReturnTargetCode: noop, openComposerFor: noop, remarksSheetId: null, setRemarksSheetId: noop, setCloseTargetCode: noop, handleQuarantineAction: async () => {}, handleOpenDiscrepancy: noop, setReplyTextFor: noop, handleUseInPlan: noop } as unknown as SlidingDeskState;
+  const pane = { sheet: { id: `sheet-${entity.code.toLowerCase()}`, kind: "entity", code: entity.code }, idx: 1, isFocused: overrides.isFocused ?? true, matchedDoc: undefined, sheetEntity: entity, sheetNav: {} as DeskPaneProps["sheetNav"] } as DeskPaneProps;
+  const actions: DeskPaneActionProps = { sheetRemarks: [], showComposer: false, diffAlreadyOpen: false, specAlreadyOpen: false, hasSpecContent: false, groupProg: null };
+  return { props, state, pane, actions, actionability: overrides.actionability, actionabilityRev: overrides.actionabilityRev };
 }
+
+const renderFooter = (entity: StreamEntity, overrides?: FooterOverrides) =>
+  renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(entity, overrides)));
 
 function renderHeader(e: StreamEntity): string {
   const noop = () => {};
-  return renderToStaticMarkup(React.createElement(EntitySheetHeader, {
-    entity: e, allEntities: [e], diffOpen: false, specOpen: false, canClose: true,
-    onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop,
-    onCloseSheet: noop, onOpenCloseDialog: noop, lc: LEVEL_COLOR[e.level],
-    meta: entityStateMeta(e), hasSpecOrPlan: false,
-  }));
+  return renderToStaticMarkup(React.createElement(EntitySheetHeader, { entity: e, allEntities: [e], diffOpen: false, specOpen: false, canClose: true, onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop, onCloseSheet: noop, onOpenCloseDialog: noop, lc: LEVEL_COLOR[e.level], meta: entityStateMeta(e), hasSpecOrPlan: false }));
 }
 
 function renderCaliper(e: StreamEntity, c4Nodes: C4Node[] = [], calibrated = false): string {
   const baseCal = computeEntityCalibration({ entity: e, allEntities: [e] });
   const noop = () => {};
-  return renderToStaticMarkup(React.createElement(VernierCaliperBar, {
-    entity: e, calibration: calibrated ? { ...baseCal, status: "calibrated" } : baseCal,
-    blastRadius: { c4Nodes, boundaries: [] }, hasSpecOrPlan: false, diffOpen: false, specOpen: false,
-    onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop,
-  }));
+  return renderToStaticMarkup(React.createElement(VernierCaliperBar, { entity: e, calibration: calibrated ? { ...baseCal, status: "calibrated" } : baseCal, blastRadius: { c4Nodes, boundaries: [] }, hasSpecOrPlan: false, diffOpen: false, specOpen: false, onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop }));
 }
 
 function renderConversation(entity: StreamEntity): string {
   const noop = () => {};
-  return renderToStaticMarkup(React.createElement(EntityConversation, {
-    entity, isMutating: false, remarks: [], replyTargetId: null,
-    onOpenRelatedTask: noop, onSelectReplyTarget: noop, onQuoteToReply: noop,
-    onUpdateRemark: noop, onDeleteRemark: noop, onOpenDiscrepancy: noop,
-    onAnswerQuestion: noop, onDecideCritical: noop, onOpenReturnDialog: noop,
-    progress: null, handleVerifyMessage: noop, handleUseMessageInPlan: noop,
-    handleDisputeMessage: noop, parentEntity: undefined, childEntities: [],
-  }));
+  return renderToStaticMarkup(React.createElement(EntityConversation, { entity, isMutating: false, remarks: [], replyTargetId: null, onOpenRelatedTask: noop, onSelectReplyTarget: noop, onQuoteToReply: noop, onUpdateRemark: noop, onDeleteRemark: noop, onOpenDiscrepancy: noop, onAnswerQuestion: noop, onDecideCritical: noop, onOpenReturnDialog: noop, progress: null, handleVerifyMessage: noop, handleUseMessageInPlan: noop, handleDisputeMessage: noop, parentEntity: undefined, childEntities: [] }));
 }
 
 function collectElements(node: React.ReactNode): React.ReactElement[] {
@@ -209,10 +167,21 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const approved: string[] = [];
     const args = makeFooterArgs(entity, { requestApprove: (e) => approved.push(e.code) });
     const html = renderToStaticMarkup(React.createElement(DeskTaskFooter, args));
-    expect(html).toContain("Принять R1");
+    expect(html).toContain("Принять");
+    expect(html).not.toContain("Принять R1");
     expect(html).toContain("На доработку");
     expect(html).not.toContain('data-question-options-jump="true"');
     expect(html).not.toContain('disabled=""');
+
+    const multiPart = makeEntity({
+      kind: "review",
+      parts: [
+        { key: "R1", text: "First", state: "review", paths: [], requiredChecks: [] },
+        { key: "R2", text: "Second", state: "open", paths: [], requiredChecks: [] },
+      ],
+      liveRef: { taskId: "task-545", requestId: 1088, partKey: "R1" },
+    });
+    expect(renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(multiPart)))).toContain("Принять R1");
 
     const elements = collectElements(DeskTaskFooter(args));
     const approveBtn = elements.find(
@@ -248,10 +217,21 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const returnTargets: string[] = [];
     directArgs.state.setReturnTargetCode = (code) => { if (code) returnTargets.push(code); };
     const directHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, directArgs));
-    expect(directHtml).toContain("Разрешить A3");
+    expect(directHtml).toContain("Разрешить");
+    expect(directHtml).not.toContain("Разрешить A3");
     expect(directHtml).toContain("Запретить");
     expect(directHtml).not.toContain("Утвердить");
     expect(directHtml).not.toContain('disabled=""');
+
+    const prevLoc = getLocale();
+    try {
+      setLocale("en", { persist: false, notifyBridge: false });
+      const enDirectHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, directArgs));
+      expect(enDirectHtml).toContain("Allow");
+      expect(enDirectHtml).not.toContain("Allow A3");
+    } finally {
+      setLocale(prevLoc, { persist: false, notifyBridge: false });
+    }
 
     const directEls = collectElements(DeskTaskFooter(directArgs));
     const approveL3 = directEls.find((el) => (el.props as Record<string, unknown>)["data-critical-approve"] === "true");
@@ -387,7 +367,8 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       DeskTaskFooter,
       makeFooterArgs(makeEntity({ liveRef: { taskId: "t", requestId: 9, partKey: "R1" } }), { isMutating: true }),
     ));
-    expect(reviewMutatingHtml).toContain("Принять R1");
+    expect(reviewMutatingHtml).toContain("Принять");
+    expect(reviewMutatingHtml).not.toContain("Принять R1");
     expect(reviewMutatingHtml).not.toContain("animate-spin");
     expect(reviewMutatingHtml).not.toContain('aria-busy="true"');
   });
@@ -571,5 +552,36 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     expect(focusedIds).toEqual([]);
     focusFromPaneMouseDown(mkTarget("div"), paneCtx, false);
     expect(focusedIds).toEqual(["silent:sheet-vrn-545"]);
+  });
+
+  it("integrates ADR-0060 actionability command contract, merge_blocked, and action_scope in DeskTaskFooter", () => {
+    const review = makeEntity({ kind: "review", liveRef: { taskId: "task-545", requestId: 1088, partKey: "R1" } });
+    const boundActionability: TaskActionability = {
+      task_id: "task-545", rev: 50, lifecycle: "open", group: "mine", phase: "review_due",
+      action_scope: "desk_operator", primary_part: "R1", reason: "review_pending",
+      primary_action: { kind: "review_result", part: "R1", task_id: "task-545", rev: 50 },
+      available_actions: [{ kind: "review_result", part: "R1", task_id: "task-545", rev: 50 }],
+    };
+    const validHtml = renderFooter(review, { actionability: boundActionability, actionabilityRev: 50 });
+    expect(validHtml).toContain("Принять");
+    expect(validHtml).not.toContain("Принять R1");
+    expect(validHtml).not.toContain('disabled=""');
+    expect(renderFooter(review, { actionability: boundActionability, actionabilityRev: 51 })).toContain('disabled=""');
+
+    const mergeEntity = makeEntity({
+      kind: "merge", level: "L4", inboxItem: makeInboxItem({ kind: "merge" }),
+      liveRef: { taskId: "task-545", merge: { repo: "vernier", target: "main", sha: "a".repeat(40), commits: ["a".repeat(40)], tasks: ["VRN-545"], canMerge: true } },
+    });
+    const mergeBlockedHtml = renderFooter(mergeEntity, {
+      actionability: { task_id: "task-545", lifecycle: "open", group: "mine", phase: "merge_due", action_scope: "desk_operator", reason: "merge_blocked", explanation: "Требуется обновление ветки" },
+      actionabilityRev: 50,
+    });
+    expect(mergeBlockedHtml).toContain('data-return-primary="true"');
+    expect(mergeBlockedHtml).toContain("Слить (блок)");
+    expect(mergeBlockedHtml).toContain('title="Требуется обновление ветки"');
+
+    const workerScopeHtml = renderFooter(review, { actionability: { ...boundActionability, action_scope: "agent_worker" }, actionabilityRev: 50 });
+    expect(workerScopeHtml).not.toContain("Принять");
+    expect(workerScopeHtml).toContain("Ответить");
   });
 });

@@ -1,4 +1,17 @@
 import { toast } from "sonner";
+import {
+  type BoundActionabilityCommand,
+  getActionabilityCommand,
+  isActionabilityMergeBlocked,
+  isOperatorActionability,
+  type TaskActionability,
+} from "@/api/desk/actionability";
+import {
+  type NextStepView,
+  resolveNextStepView,
+  shouldDisplayPartKey,
+  stripGateCodesFromLabel,
+} from "@/api/desk/card-status";
 import type { DeskInboxItem } from "@/api/use-desk-data";
 import { canApprove } from "@/features/task-timeline/decision";
 import { needsQuarantine } from "@/features/task-timeline/timeline";
@@ -13,7 +26,15 @@ export type TaskFooterProps = {
   state: SlidingDeskState;
   pane: DeskPaneProps;
   actions: DeskPaneActionProps;
+  actionability?: TaskActionability;
+  actionabilityRev?: number;
 };
+
+export interface FooterActionabilityState {
+  view: NextStepView;
+  command: BoundActionabilityCommand | null;
+  blockedByActionability: boolean;
+}
 
 export type TaskActionProps = TaskFooterProps & { sheetEntity: StreamEntity };
 
@@ -58,15 +79,39 @@ export function notifyOobDriftOutcome(
 
 export function canUseStandardDecisionFooter(
   entity: StreamEntity | undefined,
+  actionability?: TaskActionability,
 ): boolean {
   if (!entity?.isPending || !entity.inboxItem || entity.closedStatus)
     return false;
+  if (actionability && !isOperatorActionability(actionability)) return false;
   if (entity.kind === "group") return false;
   const isPendingMerge = entity.inboxItem.kind === "merge" && entity.isPending;
   if (entity.oobCommit && !isPendingMerge) return false;
   const isExternal =
     entity.origin === "external_human" || entity.origin === "external_ai";
   return !isExternal || isPendingMerge;
+}
+
+export function resolveFooterActionabilityState(
+  entity: StreamEntity,
+  actionability?: TaskActionability,
+  rev?: number,
+): FooterActionabilityState {
+  const view = resolveNextStepView(entity, actionability, rev);
+  const command =
+    actionability && rev ? getActionabilityCommand(actionability, rev) : null;
+  const hasCommandContract = Boolean(
+    actionability && rev && actionability.primary_action,
+  );
+  const blockedByActionability = Boolean(
+    isActionabilityMergeBlocked(actionability) ||
+      (hasCommandContract && !command),
+  );
+  return { view, command, blockedByActionability };
+}
+
+export function criticalApproveButtonLabel(): string {
+  return stripGateCodesFromLabel(t("footer.allowL3"));
 }
 
 function scrollToSheetSlot(el: HTMLElement | null, slot: string): boolean {
@@ -132,9 +177,13 @@ export function approveButtonLabel(
   proposal: boolean,
   blockedMerge: boolean,
   isMerging: boolean,
+  actionability?: TaskActionability,
+  rev?: number,
 ): string {
+  const effectiveBlockedMerge =
+    blockedMerge || isActionabilityMergeBlocked(actionability);
   if (entity.kind === "merge" || entity.level === "L4") {
-    if (blockedMerge) return t("footer.mergeBlocked");
+    if (effectiveBlockedMerge) return t("footer.mergeBlocked");
     if (isMerging) return t("footer.merging");
     const mergeCount = entity.pendingMergeItems?.length ?? 0;
     return mergeCount > 1
@@ -142,13 +191,39 @@ export function approveButtonLabel(
       : t("footer.merge");
   }
   if (proposal) return t("footer.acceptProposal");
+  if (actionability) {
+    const view = resolveNextStepView(entity, actionability, rev);
+    if (view.primaryCta?.label) return view.primaryCta.label;
+  }
   if (entity.level !== "L2") return t("sheet.approve");
   if (isPlanReviewEntity(entity)) return t("sheet.approvePlan");
   const part = entity.liveRef?.partKey || entity.part;
-  return part ? t("footer.acceptPart", { part }) : t("sheet.approve");
+  if (part && shouldDisplayPartKey(entity, part, actionability)) {
+    return t("footer.acceptPart", { part });
+  }
+  return t("coordinator.cardAccept");
 }
 
-export function disabledApproveTitle(entity: StreamEntity): string | undefined {
+export function disabledApproveTitle(
+  entity: StreamEntity,
+  actionability?: TaskActionability,
+  rev?: number,
+): string | undefined {
+  if (isActionabilityMergeBlocked(actionability)) {
+    return (
+      actionability?.explanation?.trim() ||
+      entity.liveRef?.merge?.mergeBlocked ||
+      t("footer.mergeUnavailable")
+    );
+  }
+  if (
+    actionability &&
+    rev &&
+    actionability.primary_action &&
+    !getActionabilityCommand(actionability, rev)
+  ) {
+    return actionability.explanation?.trim() || t("footer.approveUnavailable");
+  }
   if (canApprove(entity)) return undefined;
   const merge = entity.liveRef?.merge;
   if (

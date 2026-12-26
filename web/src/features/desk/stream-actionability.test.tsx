@@ -10,7 +10,10 @@ import type { StreamEntity } from "@/lib/stream-items";
 import { overrideGlobals } from "../../../test/with-window";
 import { useDeskControls } from "./sliding/use-desk-controls";
 import { StreamSheet, type StreamSheetProps } from "./stream-sheet";
-import { useStreamActionability } from "./use-stream-actionability";
+import {
+  clearStreamActionabilityCache,
+  useStreamActionability,
+} from "./use-stream-actionability";
 
 const projectUrl = "http://localhost/p/example/";
 const actionabilityPath = "/p/example/api/actionability";
@@ -497,4 +500,71 @@ test("synchronizes streamStats in useDeskControls with useStreamActionability", 
     restore();
     dom.window.close();
   }
+});
+
+test("deduplicates concurrent and sequential /api/actionability requests across multiple subscribers", async () => {
+  clearStreamActionabilityCache();
+  let fetchCount = 0;
+  let resolveFetch!: (res: Response) => void;
+  const firstResponse = new Promise<Response>((resolve) => { resolveFetch = resolve; });
+  const page: ActionabilityPage = {
+    rev: 77, counts: { mine: 1, other: 0, past: 0, total: 1 },
+    items: [makeProjectedTask({ task_id: "task-771", code: "VRN-771", group: "mine", action_scope: "desk_operator" })],
+  };
+  function Subscriber({ id }: { id: string }) {
+    const state = useStreamActionability({ isLive: true });
+    return <div data-sub={id}>{state.rev ?? "loading"}</div>;
+  }
+  const dom = new JSDOM('<div id="root"></div>', { url: projectUrl });
+  const restore = overrideGlobals({
+    window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node,
+    Event: dom.window.Event, IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: async (input: string) => {
+      if (new URL(input, projectUrl).pathname !== actionabilityPath) return new Response(null, { status: 404 });
+      fetchCount += 1;
+      return fetchCount === 1 ? firstResponse : Response.json({ ...page, rev: 78 });
+    },
+  });
+  const container = dom.window.document.getElementById("root")!;
+  const root = createRoot(container);
+  const [clientA, clientB, clientC] = [new QueryClient(), new QueryClient(), new QueryClient()];
+  try {
+    await act(async () => {
+      root.render(<div><QueryClientProvider client={clientA}><Subscriber id="a" /></QueryClientProvider><QueryClientProvider client={clientB}><Subscriber id="b" /></QueryClientProvider></div>);
+    });
+    expect(fetchCount).toBe(1);
+    resolveFetch(Response.json(page));
+    await waitFor(() => container.querySelector('[data-sub="a"]')?.textContent === "77" && container.querySelector('[data-sub="b"]')?.textContent === "77");
+    expect(fetchCount).toBe(1);
+    await act(async () => {
+      root.render(<div><QueryClientProvider client={clientA}><Subscriber id="a" /></QueryClientProvider><QueryClientProvider client={clientB}><Subscriber id="b" /></QueryClientProvider><QueryClientProvider client={clientC}><Subscriber id="c" /></QueryClientProvider></div>);
+    });
+    await waitFor(() => container.querySelector('[data-sub="c"]')?.textContent === "77");
+    expect(fetchCount).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    clientA.clear(); clientB.clear(); clientC.clear(); clearStreamActionabilityCache();
+    restore(); dom.window.close();
+  }
+});
+
+test("uses action_scope from /api/actionability to classify desk_operator vs agent_worker tasks", async () => {
+  const entities = [
+    makeEntity({ code: "VRN-801", number: 801, isPending: false, state: "results_due" }),
+    makeEntity({ code: "VRN-802", number: 802, isPending: true, state: "review" }),
+  ];
+  const page: ActionabilityPage = {
+    rev: 80, counts: { mine: 2, other: 0, past: 0, total: 2 },
+    items: [
+      makeProjectedTask({ task_id: "task-801", code: "VRN-801", group: "mine", action_scope: "desk_operator", primary_action: "start", available_actions: ["start"] }),
+      makeProjectedTask({ task_id: "task-802", code: "VRN-802", group: "mine", action_scope: "agent_worker", primary_action: "review_result", available_actions: ["review_result"] }),
+    ],
+  };
+  await withStream({ isLive: true, entities, onActionabilityRequest: () => page }, async ({ container }) => {
+    await waitFor(() => sectionText(container, "Waiting for decision").includes("VRN-801"));
+    expect(sectionText(container, "Waiting for decision")).toContain("VRN-801");
+    expect(sectionText(container, "Waiting for decision")).not.toContain("VRN-802");
+    expect(sectionText(container, "In progress")).toContain("VRN-802");
+  });
 });

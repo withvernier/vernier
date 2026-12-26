@@ -11,6 +11,8 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
+import { isActionabilityMergeBlocked } from "@/api/desk/actionability";
+import { isMergeBlocked } from "@/api/desk/card-status";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import {
@@ -32,11 +34,13 @@ import {
 import {
   approveButtonLabel,
   canUseStandardDecisionFooter,
+  criticalApproveButtonLabel,
   disabledApproveTitle,
   isEntityMergeInFlight,
   mergeSplitBtnProps,
   PRIMARY_KBD_CLASS,
   primaryBtnProps,
+  resolveFooterActionabilityState,
   scrollToCriticalGate,
   scrollToQuestionOptions,
   type TaskActionProps,
@@ -101,7 +105,7 @@ function CriticalDecisionButtons({
         onClick={onApprove}
       >
         <Check className="size-3" />
-        {t("footer.allowL3")}
+        {criticalApproveButtonLabel()}
       </Button>
       <Button
         variant="destructive-outline"
@@ -240,8 +244,8 @@ function MergeActionButton({
   );
 }
 
-function TaskPrimaryButtons(ctx: TaskActionProps) {
-  const { props, state, pane, sheetEntity } = ctx;
+function derivePrimaryButtonsModel(ctx: TaskActionProps) {
+  const { props, state, sheetEntity } = ctx;
   const proposal = isProposal(sheetEntity);
   const optionCount = sheetEntity.liveRef?.options?.length ?? 0;
   const questionLetterId = sheetEntity.liveRef?.letterId;
@@ -259,33 +263,24 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     ((sheetEntity.liveRef?.critical && !sheetEntity.liveRef.critical.verdict) ||
       sheetEntity.level === "L3");
   const isMerge = sheetEntity.level === "L4" || sheetEntity.kind === "merge";
-  const blockedMerge = Boolean(isMerge && sheetEntity.liveRef?.merge?.mergeBlocked);
-  if (criticalPending && props.onDecideCritical && sheetEntity.inboxItem) {
-    const item = sheetEntity.inboxItem;
-    return (
-      <CriticalDecisionButtons
-        isMutating={props.isMutating}
-        onApprove={() => props.onDecideCritical(item, "approve")}
-        onReject={() => state.setReturnTargetCode(sheetEntity.code)}
-      />
-    );
-  }
+  const footerActionability = resolveFooterActionabilityState(
+    sheetEntity,
+    ctx.actionability,
+    ctx.actionabilityRev,
+  );
+  const blockedMerge = Boolean(
+    isMerge &&
+      (isMergeBlocked(sheetEntity.liveRef?.merge) ||
+        isActionabilityMergeBlocked(ctx.actionability)),
+  );
   const canApproveEntity = canApprove(sheetEntity);
   const isMerging = isEntityMergeInFlight(sheetEntity, props);
-  const title = disabledApproveTitle(sheetEntity);
-  const label = approveButtonLabel(sheetEntity, proposal, blockedMerge, isMerging);
-  if (blockedMerge) {
-    return (
-      <>
-        <TaskReturnButton ctx={ctx} primary proposal={proposal} />
-        <Button variant="outline" size="xs" disabled title={title}>
-          <GitMerge className="size-3" />
-          {label}
-        </Button>
-      </>
-    );
-  }
-  const approveDisabled = Boolean(props.isMutating || isMerging || !canApproveEntity);
+  const approveDisabled = Boolean(
+    props.isMutating ||
+      isMerging ||
+      !canApproveEntity ||
+      footerActionability.blockedByActionability,
+  );
   const showCleanupSplit =
     isMerge &&
     !blockedMerge &&
@@ -293,66 +288,112 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     sheetEntity.liveRef?.merge?.canMerge !== false &&
     typeof state.isCleanupWorktree === "function" &&
     typeof state.setCleanupWorktreeByCode === "function";
-  const cleanupChecked = showCleanupSplit
-    ? state.isCleanupWorktree(sheetEntity.code)
-    : false;
+  return {
+    proposal,
+    optionCount,
+    hasRecordedAnswer,
+    hasUnansweredOptions,
+    criticalPending,
+    isMerge,
+    footerActionability,
+    blockedMerge,
+    canApproveEntity,
+    isMerging,
+    approveDisabled,
+    showCleanupSplit,
+    cleanupChecked: showCleanupSplit
+      ? state.isCleanupWorktree(sheetEntity.code)
+      : false,
+    title: disabledApproveTitle(sheetEntity, ctx.actionability, ctx.actionabilityRev),
+    label: approveButtonLabel(
+      sheetEntity,
+      proposal,
+      blockedMerge,
+      isMerging,
+      ctx.actionability,
+      ctx.actionabilityRev,
+    ),
+  };
+}
+
+function TaskPrimaryButtons(ctx: TaskActionProps) {
+  const { props, state, pane, sheetEntity } = ctx;
+  const m = derivePrimaryButtonsModel(ctx);
+  if (m.criticalPending && props.onDecideCritical && sheetEntity.inboxItem) {
+    const item = sheetEntity.inboxItem;
+    return (
+      <CriticalDecisionButtons
+        isMutating={props.isMutating || m.footerActionability.blockedByActionability}
+        onApprove={() => props.onDecideCritical(item, "approve")}
+        onReject={() => state.setReturnTargetCode(sheetEntity.code)}
+      />
+    );
+  }
+  if (m.blockedMerge) {
+    return (
+      <>
+        <TaskReturnButton ctx={ctx} primary proposal={m.proposal} />
+        <Button variant="outline" size="xs" disabled title={m.title}>
+          <GitMerge className="size-3" />
+          {m.label}
+        </Button>
+      </>
+    );
+  }
   const mergeActionBtn = (
     <MergeActionButton
-      approveDisabled={approveDisabled}
-      isMerging={isMerging}
-      isMerge={isMerge}
+      approveDisabled={m.approveDisabled}
+      isMerging={m.isMerging}
+      isMerge={m.isMerge}
       isFocused={pane.isFocused}
-      showCleanupSplit={showCleanupSplit}
-      title={title}
-      label={label}
+      showCleanupSplit={m.showCleanupSplit}
+      title={m.title}
+      label={m.label}
       onClick={() => {
-        if (!approveDisabled) state.requestApprove(sheetEntity);
+        if (!m.approveDisabled) state.requestApprove(sheetEntity);
       }}
     />
   );
-  const primaryBtn =
-    hasUnansweredOptions ? (
-      <Button
-        {...primaryBtnProps()}
-        size="xs"
-        data-question-options-jump="true"
-        onClick={(e) => scrollToQuestionOptions(e.currentTarget)}
-      >
-        <ArrowDown className="size-3" />
-        {t("footer.jumpToOptionsCount", { count: optionCount })}
-      </Button>
-    ) : criticalPending ? (
-      <Button
-        {...primaryBtnProps()}
-        size="xs"
-        data-critical-gate-jump="true"
-        onClick={(e) => scrollToCriticalGate(e.currentTarget)}
-      >
-        <ArrowDown className="size-3" />{t("footer.jumpToL3")}
-      </Button>
-    ) : optionCount > 0 && hasRecordedAnswer && !canApproveEntity ? (
-      null
-    ) : showCleanupSplit ? (
-      <div className="inline-flex items-stretch">
-        {mergeActionBtn}
-        <MergeCleanupSplitMenu
-          approveDisabled={approveDisabled}
-          isMerging={isMerging}
-          cleanupChecked={cleanupChecked}
-          mergeMode={sheetEntity.liveRef?.merge?.mergeMode}
-          targetBranch={sheetEntity.liveRef?.merge?.target || "main"}
-          onToggleCleanup={() =>
-            state.setCleanupWorktreeByCode(sheetEntity.code, !cleanupChecked)
-          }
-        />
-      </div>
-    ) : (
-      mergeActionBtn
-    );
+  const primaryBtn = m.hasUnansweredOptions ? (
+    <Button
+      {...primaryBtnProps()}
+      size="xs"
+      data-question-options-jump="true"
+      onClick={(e) => scrollToQuestionOptions(e.currentTarget)}
+    >
+      <ArrowDown className="size-3" />
+      {t("footer.jumpToOptionsCount", { count: m.optionCount })}
+    </Button>
+  ) : m.criticalPending ? (
+    <Button
+      {...primaryBtnProps()}
+      size="xs"
+      data-critical-gate-jump="true"
+      onClick={(e) => scrollToCriticalGate(e.currentTarget)}
+    >
+      <ArrowDown className="size-3" />{t("footer.jumpToL3")}
+    </Button>
+  ) : m.optionCount > 0 && m.hasRecordedAnswer && !m.canApproveEntity ? null : m.showCleanupSplit ? (
+    <div className="inline-flex items-stretch">
+      {mergeActionBtn}
+      <MergeCleanupSplitMenu
+        approveDisabled={m.approveDisabled}
+        isMerging={m.isMerging}
+        cleanupChecked={m.cleanupChecked}
+        mergeMode={sheetEntity.liveRef?.merge?.mergeMode}
+        targetBranch={sheetEntity.liveRef?.merge?.target || "main"}
+        onToggleCleanup={() =>
+          state.setCleanupWorktreeByCode(sheetEntity.code, !m.cleanupChecked)
+        }
+      />
+    </div>
+  ) : (
+    mergeActionBtn
+  );
   return (
     <>
       {primaryBtn}
-      <TaskReturnButton ctx={ctx} proposal={proposal} />
+      <TaskReturnButton ctx={ctx} proposal={m.proposal} />
     </>
   );
 }
@@ -468,7 +509,7 @@ export function DeskTaskFooter(ctx: TaskFooterProps) {
       </>
     );
   }
-  return canUseStandardDecisionFooter(sheetEntity) ? (
+  return canUseStandardDecisionFooter(sheetEntity, ctx.actionability) ? (
     <TaskDecisionActions {...actionProps} />
   ) : (
     <TaskReplyActions {...actionProps} />

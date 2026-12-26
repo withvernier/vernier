@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { TaskActionability } from "@/api/desk/actionability";
 import {
   isMergeBlocked,
   resolveCardStatus,
+  resolveNextStepView,
   resolvePartStatusStyle,
+  shouldDisplayPartKey,
 } from "@/api/desk/card-status";
 import { THEME_PRESET_BY_ID } from "@/app/theme";
 import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
@@ -369,5 +372,121 @@ describe("card-status unified resolver & production card layouts (ADR-0025)", ()
     );
     expect(matrixHtml).toContain('data-card-status-matrix="true"');
     expect(matrixHtml).toContain('data-agent-escalation-card="VRN-405"');
+  });
+
+  it("projects unified NextStepView over ADR-0060 actionability without leaking snake_case or A1..A4 codes", () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const rawStates = [
+      "results_due",
+      "merge_due",
+      "checks_due",
+      "evidence_complete",
+      "needs_plan",
+      "plan_return",
+    ] as const;
+    for (const raw of rawStates) {
+      const view = resolveNextStepView(makeEntity({ state: raw, runs: [] }));
+      expect(view.factLabel).not.toContain("_");
+      expect(view.factLabel).not.toMatch(/\bA[1-4]\b/);
+    }
+
+    const criticalPending = makeEntity({ level: "L3", isPending: true, state: "results_due" });
+    const criticalView = resolveNextStepView(criticalPending);
+    expect(criticalView.factLabel).not.toMatch(/\bA[1-4]\b/);
+    expect(criticalView.primaryCta?.label).toBe("Разрешить");
+    expect(criticalView.primaryCta?.label).not.toContain("A3");
+
+    const actionabilityReview: TaskActionability = {
+      task_id: "t-700",
+      project_id: "proj-1",
+      rev: 42,
+      lifecycle: "open",
+      group: "mine",
+      phase: "review_due",
+      action_scope: "desk_operator",
+      primary_part: "R1",
+      primary_action: { kind: "review_result", part: "R1", task_id: "t-700", rev: 42 },
+      available_actions: [{ kind: "review_result", part: "R1", task_id: "t-700", rev: 42 }],
+      reason: "review_pending",
+      decision_origin: "delegated_auto",
+      secondary_parts: [
+        { group: "other", phase: "results_due", part: "R2", reason: "running" },
+      ],
+    };
+    const multiPartView = resolveNextStepView(
+      makeEntity({ isPending: true, state: "review_due", part: "R1" }),
+      actionabilityReview,
+      42,
+    );
+    expect(multiPartView.group).toBe("mine");
+    expect(multiPartView.delegatedOrigin).toBe("delegated_auto");
+    expect(multiPartView.primaryCta?.command?.rev).toBe(42);
+    expect(multiPartView.primaryCta?.enabled).toBe(true);
+    expect(multiPartView.primaryCta?.label).toBe("Принять R1");
+    expect(multiPartView.secondarySummary).toContain("R2");
+    expect(multiPartView.secondarySummary).not.toContain("results_due");
+
+    const staleRevView = resolveNextStepView(
+      makeEntity({ isPending: true, state: "review_due", part: "R1" }),
+      actionabilityReview,
+      99,
+    );
+    expect(staleRevView.primaryCta?.command).toBeNull();
+    expect(staleRevView.primaryCta?.enabled).toBe(false);
+
+    const mergeBlockedActionability: TaskActionability = {
+      task_id: "t-701",
+      lifecycle: "open",
+      group: "mine",
+      phase: "merge_due",
+      reason: "merge_blocked",
+      explanation: "Конфликт с main",
+    };
+    const blockedMeta = entityStateMeta(
+      makeEntity({ isPending: true, level: "L4", kind: "merge" }),
+      mergeBlockedActionability,
+    );
+    expect(blockedMeta.variant).toBe("danger");
+    const blockedView = resolveNextStepView(
+      makeEntity({ isPending: true, level: "L4", kind: "merge" }),
+      mergeBlockedActionability,
+      42,
+    );
+    expect(blockedView.tone).toBe("danger");
+    expect(blockedView.stopReason).toBe("Конфликт с main");
+    expect(blockedView.primaryCta?.enabled).toBe(false);
+
+    const renewView = resolveNextStepView(
+      makeEntity({ isPending: true, state: "results_due" }),
+      {
+        task_id: "t-702",
+        lifecycle: "open",
+        group: "other",
+        phase: "blocked",
+        reason: "critical_renewal_due",
+      },
+    );
+    expect(renewView.tone).toBe("warning");
+    expect(renewView.factLabel).not.toMatch(/\bA[1-4]\b/);
+    expect(renewView.stopReason).not.toBeNull();
+
+    expect(shouldDisplayPartKey(makeEntity({ parts: [] }), "R1")).toBe(false);
+    expect(
+      shouldDisplayPartKey(
+        makeEntity({ parts: [{ key: "R1", text: "One", state: "review", paths: [], requiredChecks: [] }] }),
+        "R1",
+      ),
+    ).toBe(false);
+    expect(
+      shouldDisplayPartKey(
+        makeEntity({
+          parts: [
+            { key: "R1", text: "One", state: "review", paths: [], requiredChecks: [] },
+            { key: "R2", text: "Two", state: "open", paths: [], requiredChecks: [] },
+          ],
+        }),
+        "R1",
+      ),
+    ).toBe(true);
   });
 });

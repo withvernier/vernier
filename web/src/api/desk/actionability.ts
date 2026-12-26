@@ -7,6 +7,7 @@ import { attachDeskSSE } from "./sse-state-sync";
 export const ACTIONABILITY_PATH = "/api/actionability";
 
 const groupSchema = z.enum(["mine", "other", "past"]);
+const actionScopeSchema = z.enum(["desk_operator", "agent_worker"]);
 const key = z.string().trim().min(1);
 const count = z.number().int().nonnegative();
 const descriptorSchema = z.looseObject({
@@ -30,6 +31,7 @@ const stepSchema = z.looseObject({
     .nullish(),
   primary_action: z.union([z.literal(""), actionSchema]).nullish(),
   available_actions: z.array(actionSchema).nullish(),
+  action_scope: z.union([actionScopeSchema, z.literal("")]).nullish(),
   reason: z.union([key, z.looseObject({ code: key })]),
   decision_origin: z.enum(["human_direct", "delegated_auto", ""]).nullish(),
   completion: z
@@ -68,9 +70,75 @@ const pageSchema = z.object({
 });
 
 export type ActionabilityGroup = z.infer<typeof groupSchema>;
+export type ActionabilityScope = z.infer<typeof actionScopeSchema>;
 export type ActionabilityCommand = z.infer<typeof actionSchema>;
 export type TaskActionability = z.infer<typeof taskSchema>;
 export type ActionabilityPage = z.infer<typeof pageSchema>;
+
+const EXECUTION_STEP_ACTIONS = new Set([
+  "start",
+  "plan",
+  "rework",
+  "submit",
+  "renew_critical",
+]);
+
+const INTERACTIVE_DESK_ACTIONS = new Set([
+  "review_plan",
+  "review_result",
+  "review_critical",
+  "merge",
+  "answer_question",
+]);
+
+export function getActionabilityReasonCode(
+  task?: Pick<TaskActionability, "reason"> | null,
+): string {
+  if (!task) return "";
+  const raw = typeof task.reason === "string" ? task.reason : task.reason.code;
+  return raw.trim().toLowerCase();
+}
+
+export function isActionabilityMergeBlocked(
+  task?: Pick<TaskActionability, "reason"> | null,
+): boolean {
+  return getActionabilityReasonCode(task) === "merge_blocked";
+}
+
+export function getActionabilityActionKind(
+  action?: TaskActionability["primary_action"],
+): string {
+  if (!action) return "";
+  return (typeof action === "string" ? action : action.kind).trim().toLowerCase();
+}
+
+/**
+ * Classifies whether a task's current actionability step belongs to the interactive
+ * Desk operator (`desk_operator`) rather than an agent execution step (`agent_worker`).
+ * Prefers server-provided `action_scope` and falls back to action-kind heuristics.
+ */
+export function isOperatorActionability(task: TaskActionability): boolean {
+  if (task.group !== "mine" || task.lifecycle !== "open") {
+    return false;
+  }
+  if (task.action_scope === "desk_operator") return true;
+  if (task.action_scope === "agent_worker") return false;
+
+  const primary = getActionabilityActionKind(task.primary_action);
+  const availableKinds = (task.available_actions ?? [])
+    .map(getActionabilityActionKind)
+    .filter(Boolean);
+  if (availableKinds.some((kind) => INTERACTIVE_DESK_ACTIONS.has(kind))) {
+    return true;
+  }
+  if (primary) {
+    return !EXECUTION_STEP_ACTIONS.has(primary);
+  }
+  return !(
+    availableKinds.length > 0 &&
+    availableKinds.every((kind) => EXECUTION_STEP_ACTIONS.has(kind))
+  );
+}
 
 export interface BoundActionabilityCommand {
   taskId: string;

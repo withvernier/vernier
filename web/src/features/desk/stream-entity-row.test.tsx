@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { TaskActionability } from "@/api/desk/actionability";
 import { GraphNodeCard } from "@/features/desk/graph-node-card";
 import {
   buildGroupProgressMap,
@@ -517,4 +518,70 @@ describe("VRN-1218 R2: GraphNodeCard memoization and fresh callback delivery", (
       expect(getTitleReads()).toBeGreaterThan(readsAfterMount);
     }),
   );
+});
+
+describe("VRN-1229 R1: StreamEntityRow actionability projection and single-part R1 hiding", () => {
+  it("hides machine key R1 for single-part waiting rows and preserves part key for multi-part tasks", () => {
+    const singlePart = makeEntity({
+      level: "L2",
+      kind: "review",
+      isPending: true,
+      state: "review_due",
+      part: "R1",
+      parts: [{ key: "R1", text: "Single", state: "review", paths: [], requiredChecks: [] }],
+      liveRef: { taskId: "t-1", requestId: 10, partKey: "R1" },
+    });
+    const singleHtml = renderRow(singlePart, "waiting");
+    expect(singleHtml).toContain(t("stream.statusReviewPart", { part: "" }).trim());
+    expect(singleHtml).not.toContain(t("stream.statusReviewPart", { part: "R1" }));
+
+    const multiPart = makeEntity({
+      level: "L2",
+      kind: "review",
+      isPending: true,
+      state: "review_due",
+      part: "R1",
+      parts: [
+        { key: "R1", text: "First", state: "review", paths: [], requiredChecks: [] },
+        { key: "R2", text: "Second", state: "open", paths: [], requiredChecks: [] },
+      ],
+      liveRef: { taskId: "t-2", requestId: 11, partKey: "R1" },
+    });
+    const multiHtml = renderRow(multiPart, "waiting");
+    expect(multiHtml).toContain(t("stream.statusReviewPart", { part: "R1" }));
+  });
+
+  it("renders merge_blocked alarm and clean critical override from TaskActionability", () => {
+    const mergeBlocked: TaskActionability = {
+      task_id: "t-merge",
+      lifecycle: "open",
+      group: "mine",
+      phase: "merge_due",
+      reason: "merge_blocked",
+      explanation: "Нужен rebase на main",
+    };
+    const blockedHtml = renderRow(
+      makeEntity({ code: "VRN-1229", level: "L4", kind: "merge", isPending: true }),
+      "waiting",
+      { actionability: mergeBlocked, actionabilityRev: 12 },
+    );
+    expect(blockedHtml).toContain(t("stream.statusMergeBlocked"));
+    expect(blockedHtml).toContain('data-merge-blocked-alarm="true"');
+    expect(blockedHtml).toContain("Нужен rebase на main");
+
+    const criticalRenew: TaskActionability = {
+      task_id: "t-renew",
+      lifecycle: "open",
+      group: "other",
+      phase: "blocked",
+      reason: "critical_renewal_due",
+    };
+    const workHtml = renderRow(
+      makeEntity({ code: "VRN-1230", isPending: false, state: "results_due" }),
+      "work",
+      { actionability: criticalRenew, actionabilityRev: 12 },
+    );
+    expect(workHtml).toContain("text-warning-fg");
+    expect(workHtml).not.toMatch(/\bA[1-4]\b/);
+  });
 });
