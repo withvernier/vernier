@@ -67,6 +67,11 @@ func (c *registryTelegramClient) SendChatAction(ctx context.Context, pluginID, a
 }
 
 func (b *TelegramBridge) handlePrompt(ctx context.Context, cmd pluginapi.IngressCommand) error {
+	if qid, answer, ok := parseQuickQuestionAnswer(cmd.Text); ok {
+		return captureTelegramReply(ctx, fmt.Sprintf("Ответ на вопрос #%s записан.", qid), func() (string, error) {
+			return b.actions.AnswerQuestion(ctx, "", qid, answer)
+		})
+	}
 	b.sendTypingBestEffort(ctx)
 	ev, _ := ctx.Value(telegramEventCtxKey{}).(TelegramInboundEvent)
 	if b.dispatchPromptAsync(ev, cmd.Text) {
@@ -144,6 +149,8 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 			return errors.New("telegram bridge: await_return_reason requires review_id and rev")
 		}
 		return captureTelegramReply(ctx, fmt.Sprintf("Ответьте на это сообщение с причиной возврата для review #%d (rev %d).", cmd.ReviewID, cmd.Rev), func() (string, error) { return "", nil })
+	case telegramActionCardCmd:
+		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleDecideCardCommand(ctx, cmd) })
 	default:
 		return fmt.Errorf("telegram bridge: unsupported command %q", cmd.Action)
 	}
@@ -210,16 +217,26 @@ func (b *TelegramBridge) handlePauseCommand(ctx context.Context, paused bool) (s
 }
 
 func (b *TelegramBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.IngressCommand) (string, error) {
-	ext, ok := b.actions.(TelegramExtendedDeskActions)
-	if !ok {
+	ext, hasExt := b.actions.(TelegramExtendedDeskActions)
+	_, hasCards := b.actions.(TelegramCardDeskActions)
+	if !hasExt && !hasCards {
 		return "", errors.New("список ожидающих решений недоступен")
 	}
-	items, err := ext.ListPending(ctx)
+	cardLines, err := b.collectPendingCards(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
-	lines := make([]string, 0, len(items))
-	for i, item := range items {
+	var items []TelegramPendingItem
+	if hasExt {
+		items, err = ext.ListPending(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
+	filtered, hasA1 := limitPendingA1Questions(items, maxPendingA1Questions)
+	lines := make([]string, 0, len(cardLines)+len(filtered))
+	lines = append(lines, cardLines...)
+	for i, item := range filtered {
 		conf := cmp.Or(strings.TrimSpace(item.Confidentiality), string(plugins.NotifyVisibilityPublic))
 		isPrivate := strings.EqualFold(conf, string(plugins.NotifyVisibilityPrivate))
 		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
@@ -237,7 +254,11 @@ func (b *TelegramBridge) handlePendingCommand(ctx context.Context, cmd pluginapi
 	if len(lines) == 0 {
 		return "Очередь решений пуста.", nil
 	}
-	return "Ожидают решения:\n" + strings.Join(lines, "\n"), nil
+	out := "Ожидают решения:\n" + strings.Join(lines, "\n")
+	if hasA1 {
+		out += "\n\n" + telegramA1SwipeHint
+	}
+	return out, nil
 }
 
 func (b *TelegramBridge) buildPendingNotifyEvent(cmd pluginapi.IngressCommand, item TelegramPendingItem, gate string, idx int) pluginapi.NotifyEvent {

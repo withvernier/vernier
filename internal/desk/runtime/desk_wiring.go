@@ -330,16 +330,17 @@ func TelegramOperatorContext(ctx context.Context) context.Context {
 
 // TelegramPendingItem describes a pending A1 question, A2 review, or A3 critical blocker.
 type TelegramPendingItem struct {
-	GateLevel       string
-	Kind            string
-	TaskKey         string
-	Part            string
-	Title           string
-	Summary         string
-	QuestionID      string
-	ReviewID        int64
-	Rev             int64
-	Confidentiality string
+	GateLevel, Kind, TaskKey, Part string
+	Title, Summary, QuestionID     string
+	ReviewID, Rev                  int64
+	Confidentiality                string
+}
+
+// TelegramActionCard describes a pending public Coordinator Action Card.
+type TelegramActionCard struct {
+	ID                                            int64
+	Kind, RiskLevel, TaskKey, Part                string
+	Title, Summary, Confidentiality               string
 }
 
 // TelegramDeskDeps wires Desk database and command callbacks into TelegramDeskBridge.
@@ -351,6 +352,7 @@ type TelegramDeskDeps struct {
 	ApplyStopRun          func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error
 	StopRunnerBestEffort  func(taskID string, runID int64, holder string)
 	ApplyDecision         func(ctx context.Context, reviewID, rev int64, action, reason string) error
+	DecideActionCard      func(ctx context.Context, cardID int64, decision string) (string, error)
 	SetCoordinatorPaused  func(ctx context.Context, paused bool) (mode string, err error)
 	GetCoordinatorMode    func(ctx context.Context) (mode string, err error)
 	ApproveDecisionAction string
@@ -469,6 +471,10 @@ func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPending
 			Confidentiality: "public",
 		})
 	}
+	slices.SortFunc(questions, func(a, b dbgen.DayListQuestionPrioritiesRow) int { return cmp.Compare(b.LetterID, a.LetterID) })
+	if len(questions) > 5 {
+		questions = questions[:5]
+	}
 	for _, qRow := range questions {
 		items = append(items, TelegramPendingItem{
 			GateLevel:       "A1",
@@ -549,4 +555,34 @@ func (b *TelegramDeskBridge) DecideReview(ctx context.Context, reviewID, rev int
 	}
 	err := b.deps.ApplyDecision(TelegramOperatorContext(ctx), reviewID, rev, act, strings.TrimSpace(reason))
 	return fmt.Sprintf("Решение %s для review #%d применено (origin=human_direct).", act, reviewID), err
+}
+
+func (b *TelegramDeskBridge) ListPendingCards(ctx context.Context) ([]TelegramActionCard, error) {
+	q, err := b.queries()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.CoordinatorCardListPendingPublic(ctx, 10)
+	if err != nil {
+		return nil, err
+	}
+	cards := make([]TelegramActionCard, 0, len(rows))
+	for _, r := range rows {
+		if strings.EqualFold(strings.TrimSpace(r.Confidentiality), "private") {
+			continue
+		}
+		cards = append(cards, TelegramActionCard{ID: r.ID, Kind: strings.TrimSpace(r.Kind), RiskLevel: strings.TrimSpace(r.RiskLevel), TaskKey: strings.TrimSpace(r.TaskKey), Part: strings.TrimSpace(r.PartKey), Title: strings.TrimSpace(r.Title), Summary: strings.TrimSpace(r.Summary), Confidentiality: cmp.Or(strings.TrimSpace(r.Confidentiality), "public")})
+	}
+	return cards, nil
+}
+
+func (b *TelegramDeskBridge) DecideActionCard(ctx context.Context, cardID int64, decision string) (string, error) {
+	act := strings.ToLower(strings.TrimSpace(decision))
+	if _, err := b.queries(); err != nil || cardID <= 0 || (act != "approve" && act != "dismiss") {
+		return "", cmp.Or(err, errors.New("telegram bridge: invalid action card decision parameters"))
+	}
+	if b.deps.DecideActionCard == nil {
+		return "", errors.New("telegram bridge: action card decision callback unavailable")
+	}
+	return b.deps.DecideActionCard(TelegramOperatorContext(ctx), cardID, act)
 }

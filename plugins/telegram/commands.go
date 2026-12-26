@@ -20,6 +20,7 @@ const (
 	MethodTelegramChatAction = "telegram/chat_action"
 	ChatActionTyping         = "typing"
 	ParseModeHTML            = "HTML"
+	CardCallbackPrefix       = "c:"
 
 	maxReplyTotalRunes   = 10 * maxMessageRunes
 	setMyCommandsTimeout = 3 * time.Second
@@ -27,6 +28,7 @@ const (
 
 var (
 	botCommandNameRe  = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	cardIDRe          = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	telegramHTMLTagRe = regexp.MustCompile(`(?i)</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>`)
 	fallbackTaskRe    = regexp.MustCompile(`(?i)\b(VRN-[1-9][0-9]*)\b`)
 	fallbackReviewRe  = regexp.MustCompile(`(?i)\breview\s*#([1-9][0-9]*)\b`)
@@ -371,4 +373,95 @@ func (p *Plugin) handleTelegramChatAction(ctx context.Context, raw json.RawMessa
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
 	}
 	return TelegramChatActionResult{OK: true}, nil
+}
+
+func extractActionCardID(ev NotifyEvent) (string, bool) {
+	rid := strings.TrimSpace(ev.ReviewID)
+	if strings.HasPrefix(rid, "card:") {
+		id := strings.TrimPrefix(rid, "card:")
+		if cardIDRe.MatchString(id) {
+			return id, true
+		}
+		return "", false
+	}
+	if strings.TrimSpace(ev.EventType) == "coordinator.card" && cardIDRe.MatchString(rid) {
+		return rid, true
+	}
+	return "", false
+}
+
+// BuildActionCardKeyboard builds opt-in inline Approve/Dismiss buttons for Coordinator Action Cards.
+func BuildActionCardKeyboard(cardID, deepLinkURI string) *InlineKeyboardMarkup {
+	id := strings.TrimSpace(cardID)
+	if !cardIDRe.MatchString(id) {
+		return nil
+	}
+	prefix := CardCallbackPrefix + id + ":"
+	if len(prefix+"dismiss") > maxCallbackDataBytes {
+		return nil
+	}
+	rows := [][]InlineKeyboardButton{
+		{{Text: "✅ Принять", CallbackData: prefix + "approve"}, {Text: "❌ Отклонить", CallbackData: prefix + "dismiss"}},
+	}
+	if safeURL := sanitizeHTTPSLink(deepLinkURI); safeURL != "" {
+		rows = append(rows, []InlineKeyboardButton{{Text: "Открыть в Vernier", URL: safeURL}})
+	}
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func parseCardCallback(data string) (string, string, bool) {
+	if !strings.HasPrefix(data, CardCallbackPrefix) {
+		return "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(data, CardCallbackPrefix), ":")
+	if len(parts) != 2 || !cardIDRe.MatchString(parts[0]) || (parts[1] != "approve" && parts[1] != "dismiss") {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+func (r *InboundRouter) routeCardCallback(ctx context.Context, updateID int64, cb *CallbackQuery, chatID, userID, cardID, action string) (*InboundEvent, error) {
+	if !r.CanAcceptRemoteDecision(cb.Message.Chat.Type) {
+		if r.bot != nil {
+			_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, "Удалённые решения отключены в настройках Vernier")
+		}
+		return nil, nil
+	}
+	key := "card:" + cardID
+	r.mu.Lock()
+	if _, seen := r.seenDecisions[key]; seen {
+		r.mu.Unlock()
+		if r.bot != nil {
+			_ = r.bot.ClearReplyMarkup(ctx, chatID, cb.Message.MessageID)
+			_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, "Решение уже обработано")
+		}
+		return nil, nil
+	}
+	if len(r.seenOrder) >= defaultSeenDecisionsCap {
+		delete(r.seenDecisions, r.seenOrder[0])
+		r.seenOrder = r.seenOrder[1:]
+	}
+	r.seenOrder, r.seenDecisions[key] = append(r.seenOrder, key), struct{}{}
+	corr := r.corrMap[cb.Message.MessageID]
+	r.mu.Unlock()
+	if r.bot != nil {
+		_ = r.bot.ClearReplyMarkup(ctx, chatID, cb.Message.MessageID)
+		ack := "Принято"
+		if action == "dismiss" {
+			ack = "Отклонено"
+		}
+		_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, ack)
+	}
+	return &InboundEvent{
+		Kind:      KindCommand,
+		UpdateID:  updateID,
+		MessageID: cb.Message.MessageID,
+		UserID:    userID,
+		ChatID:    chatID,
+		TaskKey:   corr.TaskKey,
+		ReviewID:  cardID,
+		Action:    action,
+		Command:   "decide_card",
+		Text:      action,
+	}, nil
 }
