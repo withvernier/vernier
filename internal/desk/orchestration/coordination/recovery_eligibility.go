@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -22,8 +21,8 @@ func effectiveTaskPrefix(app *Services) string {
 }
 
 func (c *Engine) LoadScheduleSnapshot(ctx context.Context) (schedule.Snapshot, error) {
-	var rawState json.RawMessage
-	if err := c.app.DB.QueryRow(ctx, c.app.StateQuery).Scan(&rawState); err != nil {
+	rawState, err := c.app.ReadOpenState(ctx)
+	if err != nil {
 		return schedule.Snapshot{}, fmt.Errorf("read desk state: %w", err)
 	}
 	repos := make(map[string]schedule.Repo, len(c.app.Repos))

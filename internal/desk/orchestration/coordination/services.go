@@ -82,6 +82,7 @@ type RuntimeHost interface {
 type Workspace struct {
 	DB                *pgxpool.Pool
 	StateQuery        string
+	StateSummaryQuery string
 	Project, AuthRoot string
 	Repos             map[string]gitcheck.Repository
 	BranchResolver
@@ -112,6 +113,7 @@ type Services struct {
 	MergeService
 	Host
 	coordinatorServices coordinatorServices
+	openStateCache      openStateCache
 	autonomy            atomic.Pointer[Autonomy]
 	reviewSubthreadMu   sync.RWMutex
 	reviewSubthreadExec coordinator.IntakeExecutor
