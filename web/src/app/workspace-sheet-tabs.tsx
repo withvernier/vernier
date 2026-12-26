@@ -29,6 +29,7 @@ type SheetTabsProps = {
   tabButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   linkedSheetId?: string | null;
   setLinkedSheetId: React.Dispatch<React.SetStateAction<string | null>>;
+  overlayActive?: boolean;
   setActiveOverlay: (overlay: DeskOverlayMode) => void;
   hasStreamOpen: boolean;
   pendingCount: number;
@@ -47,6 +48,7 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
     navigation: { sheets, openStreamSheet },
     tabRailRef,
     hasStreamOpen,
+    overlayActive = false,
     setActiveOverlay,
     pendingCount,
   } = props;
@@ -56,7 +58,11 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
   return (
     <div
       ref={tabRailRef}
-      className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+      data-sheets-muted={overlayActive ? "true" : "false"}
+      className={cn(
+        "flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar transition-opacity duration-150",
+        overlayActive && "opacity-60 hover:opacity-100",
+      )}
     >
       {!hasStreamOpen && (
         <button
@@ -81,13 +87,72 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
       <div
         role="toolbar"
         aria-label={t("nav.openSheets")}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-surface-subtle/80 p-0.5 border border-border-subtle/70 select-none"
+        className={cn(
+          "inline-flex shrink-0 items-center gap-0.5 rounded-xl p-0.5 select-none transition-colors",
+          overlayActive ? "bg-surface-subtle/45" : "bg-surface-subtle/75",
+        )}
       >
         <AnimatePresence initial={false} mode="popLayout">
           {sheets.map((sheet, index) =>
             renderWorkspaceTab(props, sheet, index),
           )}
         </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+function WorkspaceTabPill({
+  props,
+  sheet,
+  index,
+  focused,
+  linked,
+  dragging,
+  label,
+}: {
+  props: SheetTabsProps;
+  sheet: SheetTabsProps["navigation"]["sheets"][number];
+  index: number;
+  focused: boolean;
+  linked: boolean;
+  dragging: boolean;
+  label: string;
+}) {
+  return (
+    <div className="relative inline-flex items-center">
+      {focused && (
+        <motion.span
+          layoutId="desk-active-tab"
+          transition={SPRING.indicator}
+          className="pointer-events-none absolute inset-0 rounded-[9px] border border-border-strong/75 bg-surface dark:bg-surface-hover shadow-[0_1px_3px_oklch(0_0_0/9%),inset_0_1px_0_oklch(1_0_0/80%)] dark:shadow-[0_1px_4px_oklch(0_0_0/38%),inset_0_1px_0_oklch(1_0_0/12%)]"
+        />
+      )}
+      <div
+        className={cn(
+          "relative z-10 inline-flex h-[24px] items-center gap-1 rounded-[9px] px-1.5 xl:px-2 font-mono text-[11px] transition-colors",
+          dragging &&
+            "bg-surface text-foreground shadow-[0_6px_16px_-4px_oklch(0_0_0/20%)] ring-1 ring-border-strong",
+          focused
+            ? "font-semibold text-foreground"
+            : linked
+              ? "text-foreground bg-surface/60"
+              : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <WorkspaceTabTrigger
+          props={props}
+          sheet={sheet}
+          index={index}
+          focused={focused}
+          label={label}
+        />
+        {props.navigation.sheets.length > 1 && (
+          <WorkspaceTabClose
+            focused={focused}
+            onClose={() => props.navigation.closeSheet(sheet.id)}
+          />
+        )}
       </div>
     </div>
   );
@@ -102,6 +167,7 @@ function renderWorkspaceTab(
   const {
     navigation,
     linkedSheetId,
+    overlayActive = false,
     draggingTab,
     tabItemRefs,
     handleTabPointerDown,
@@ -110,7 +176,8 @@ function renderWorkspaceTab(
   const { sheets, focusedSheetId, evictedMidSheets, restoreEvictedSheet } =
     navigation;
   const isFocused = s.id === focusedSheetId;
-  const isLinked = linkedSheetId === s.id && !isFocused;
+  const isVisuallyFocused = isFocused && !overlayActive;
+  const isLinked = linkedSheetId === s.id && !isVisuallyFocused;
   const isDragging = draggingTab?.id === s.id;
   const curCluster = sheetClusterKey(s);
   const prevCluster = idx > 0 ? sheetClusterKey(sheets[idx - 1]) : null;
@@ -146,7 +213,7 @@ function renderWorkspaceTab(
         else tabItemRefs.current.delete(s.id);
       }}
       data-tab-id={s.id}
-      data-active-tab={isFocused ? "true" : "false"}
+      data-active-tab={isVisuallyFocused ? "true" : "false"}
       onPointerDown={(e) => handleTabPointerDown(e, s.id)}
       onMouseEnter={() => {
         if (!draggingTab) setLinkedSheetId(s.id);
@@ -170,41 +237,15 @@ function renderWorkspaceTab(
           className="mx-0.5 h-[2px] w-1.5 rounded-full bg-border-strong/70 shrink-0 pointer-events-none"
         />
       )}
-      <div className="relative inline-flex items-center">
-        {isFocused && (
-          <motion.span
-            layoutId="desk-active-tab"
-            transition={SPRING.indicator}
-            className="pointer-events-none absolute inset-0 rounded-[9px] border border-border-strong/75 bg-surface dark:bg-surface-hover shadow-[0_1px_3px_oklch(0_0_0/9%),inset_0_1px_0_oklch(1_0_0/80%)] dark:shadow-[0_1px_4px_oklch(0_0_0/38%),inset_0_1px_0_oklch(1_0_0/12%)]"
-          />
-        )}
-        <div
-          className={cn(
-            "relative z-10 inline-flex h-[24px] items-center gap-1 rounded-[9px] px-1.5 xl:px-2 font-mono text-[11px] transition-colors",
-            isDragging &&
-              "bg-surface text-foreground shadow-[0_6px_16px_-4px_oklch(0_0_0/20%)] ring-1 ring-border-strong",
-            isFocused
-              ? "font-semibold text-foreground"
-              : isLinked
-                ? "text-foreground bg-surface/60"
-                : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <WorkspaceTabTrigger
-            props={props}
-            sheet={s}
-            index={idx}
-            focused={isFocused}
-            label={compactLabel}
-          />
-          {sheets.length > 1 && (
-            <WorkspaceTabClose
-              focused={isFocused}
-              onClose={() => navigation.closeSheet(s.id)}
-            />
-          )}
-        </div>
-      </div>
+      <WorkspaceTabPill
+        props={props}
+        sheet={s}
+        index={idx}
+        focused={isVisuallyFocused}
+        linked={isLinked}
+        dragging={isDragging}
+        label={compactLabel}
+      />
       {idx === 0 && evictedMidSheets.length > 0 && (
         <RestoreWorkspaceTab
           sheets={evictedMidSheets}
