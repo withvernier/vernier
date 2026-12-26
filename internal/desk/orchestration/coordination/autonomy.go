@@ -211,8 +211,8 @@ func (e *Autonomy) updateSettings(ctx context.Context, req CoordinatorAutonomyUp
 }
 
 func (e *Autonomy) loadMergePlan(ctx context.Context, sha string) (json.RawMessage, int64, gitcheck.Integration, bool, error) {
-	var state json.RawMessage
-	if err := e.app.DB.QueryRow(ctx, e.app.StateQuery).Scan(&state); err != nil {
+	state, err := e.app.ReadOpenState(ctx)
+	if err != nil {
 		return nil, 0, gitcheck.Integration{}, false, err
 	}
 	var meta struct{ Rev int64 }
