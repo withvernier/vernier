@@ -474,12 +474,14 @@ func SummarizeActionabilityCounts(tasks []TaskActionability) ActionabilityCounts
 }
 
 // ApplyScheduleWaitingOverlay overlays cached scheduler waiting blockers onto
-// open ready tasks without altering group membership or aggregate counts.
+// open ready tasks, moving blocked tasks out of GroupMine into GroupOther and
+// adjusting aggregate counts by the number of moved tasks.
 func ApplyScheduleWaitingOverlay(page TaskActionabilityPage, blockers []ScheduleWaitingBlocker) TaskActionabilityPage {
 	if len(page.Tasks) == 0 || len(blockers) == 0 {
 		return page
 	}
 	tasks := slices.Clone(page.Tasks)
+	movedFromMine := 0
 	for i := range tasks {
 		t := &tasks[i]
 		if t.Lifecycle != LifecycleOpen || t.Phase != PhaseReady || t.Reason != "part_ready" {
@@ -488,6 +490,10 @@ func ApplyScheduleWaitingOverlay(page TaskActionabilityPage, blockers []Schedule
 		best, ok := selectScheduleWaitingBlocker(t.Code, t.PrimaryPart, blockers)
 		if !ok {
 			continue
+		}
+		if t.Group == GroupMine {
+			t.Group = GroupOther
+			movedFromMine++
 		}
 		t.Phase = PhaseBlocked
 		t.Reason = best.Reason
@@ -499,6 +505,10 @@ func ApplyScheduleWaitingOverlay(page TaskActionabilityPage, blockers []Schedule
 		t.BlockedHint = best.Hint
 	}
 	page.Tasks = tasks
+	if movedFromMine > 0 {
+		page.Counts.Mine = max(0, page.Counts.Mine-movedFromMine)
+		page.Counts.Other += movedFromMine
+	}
 	return page
 }
 
