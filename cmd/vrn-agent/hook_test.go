@@ -153,6 +153,7 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 	root, head := setupHookRepo(t)
 	stateDir := t.TempDir()
 	t.Setenv("VRN_AGENT_STATE_DIR", stateDir)
+	t.Setenv("VRN_DISPATCH_ID", "")
 	coeditFile := filepath.Join(stateDir, "coedit-e2e.json")
 
 	s := hookLifecycleState(root, head)
@@ -160,6 +161,7 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 	var mu sync.Mutex
 	var outcomes []hookRecordedOutcome
 	var telemetryEvents []hookRecordedTelemetryEvent
+	var blobSnaps, liveSnaps []map[string]any
 	allowWrite := true
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +213,7 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 			json.NewEncoder(w).Encode(map[string]any{"accepted": true, "queued": true})
+		case recordHookSnapshotRoute(w, r, &mu, &blobSnaps, &liveSnaps, false):
 		default:
 			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -261,6 +264,55 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 		t.Fatalf("expected fourth outcome all passed: %+v", outcomes[3])
 	}
 	assertHookTelemetryEvents(t, telemetryEvents)
+	assertHookLifecycleSnapshots(t, root, blobSnaps, liveSnaps)
+}
+
+func recordHookSnapshotRoute(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, blobs, lives *[]map[string]any, fail bool) bool {
+	if r.Method != http.MethodPost || (r.URL.Path != "/api/runs/7/snapshots/blobs" && r.URL.Path != "/api/runs/7/snapshots") {
+		return false
+	}
+	if fail {
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.HasSuffix(r.URL.Path, "/blobs") {
+		*blobs = append(*blobs, body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": len(*blobs), "run_id": 7, "seq": len(*blobs), "file_path": body["file_path"], "new_blob_oid": body["new_blob_oid"], "origin_kind": body["origin_kind"]})
+	} else {
+		*lives = append(*lives, body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": len(*lives), "run_id": 7, "seq": len(*lives), "tree_sha": body["tree_sha"], "trigger_kind": body["trigger_kind"], "actor_kind": body["actor_kind"], "ref": "refs/vernier/live/7"})
+	}
+	return true
+}
+
+func assertHookLifecycleSnapshots(t *testing.T, root string, blobs, lives []map[string]any) {
+	t.Helper()
+	if len(blobs) != 1 || blobs[0]["file_path"] != "pkg/demo.go" || len(stringField(blobs[0]["new_blob_oid"])) != 40 || blobs[0]["origin_kind"] != "agent_observed" {
+		t.Fatalf("unexpected post_tool blob snapshots: %+v", blobs)
+	}
+	if len(lives) != 4 {
+		t.Fatalf("expected 4 Stop-gate live checkpoints, got %d: %+v", len(lives), lives)
+	}
+	for i, snap := range lives {
+		if snap["trigger_kind"] != "eval_check" || snap["actor_kind"] != "agent" || len(stringField(snap["tree_sha"])) != 40 {
+			t.Fatalf("unexpected Stop-gate checkpoint[%d]: %+v", i, snap)
+		}
+	}
+	if gotTree := checkoutGit(t, root, "rev-parse", "--verify", "refs/vernier/live/7^{tree}"); gotTree != stringField(lives[len(lives)-1]["tree_sha"]) {
+		t.Fatalf("refs/vernier/live/7^{tree} = %q, want %q", gotTree, lives[len(lives)-1]["tree_sha"])
+	}
+}
+
+func stringField(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func assertHookTelemetryEvents(t *testing.T, events []hookRecordedTelemetryEvent) {
@@ -461,5 +513,72 @@ func assertHookStopGateBothHarnesses(t *testing.T, root string, port string) {
 	}, `{}`)
 	if err != nil || strings.TrimSpace(codexStopPass) != `{"continue":true}` {
 		t.Fatalf("unexpected codex stop pass: out=%q err=%v", codexStopPass, err)
+	}
+}
+
+func TestHookSnapshotsBestEffortAndPostToolTriggers(t *testing.T) {
+	root, head := setupHookRepo(t)
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	t.Setenv("VRN_DISPATCH_ID", "")
+	if err := os.MkdirAll(filepath.Join(root, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".vrn", "checks.json"), []byte(`{"checks":[{"id":"unit","argv":["sh","-c","exit 0"],"required":true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	indexBefore, err := os.ReadFile(filepath.Join(root, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := hookLifecycleState(root, head)
+	var mu sync.Mutex
+	var blobs, lives []map[string]any
+	failSnaps := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fail := failSnaps
+		mu.Unlock()
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/hook/binding":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == "GET" && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(s)
+		case r.Method == "POST" && r.URL.Path == "/api/check-outcome":
+			var req struct{ Checks []any `json:"checks"` }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"recorded": len(req.Checks), "passed": true, "rev": s.Data.Rev + 1, "run": 7, "part": "R1"})
+		case recordHookSnapshotRoute(w, r, &mu, &blobs, &lives, fail):
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+
+	if out, err := invokeHook(port, []string{"-harness", "agy", "-event", "post_tool", "-dir", root}, `{"conversationId":"s1","toolCall":{"name":"edit_file","args":{"Path":"pkg/demo.go"}}}`); err != nil || strings.TrimSpace(out) != `{}` {
+		t.Fatalf("post_tool edit failed: out=%q err=%v", out, err)
+	}
+	mu.Lock()
+	if len(blobs) != 1 || len(lives) != 0 {
+		t.Fatalf("post_tool edit must only record Level-1 blob: blobs=%d lives=%d", len(blobs), len(lives))
+	}
+	mu.Unlock()
+	if out, err := invokeHook(port, []string{"-harness", "agy", "-event", "post_tool", "-dir", root}, `{"conversationId":"s1","toolCall":{"name":"run_command","args":{"CommandLine":"go test ./pkg"}}}`); err != nil || strings.TrimSpace(out) != `{}` {
+		t.Fatalf("post_tool test_run failed: out=%q err=%v", out, err)
+	}
+	mu.Lock()
+	if len(lives) != 1 || lives[0]["trigger_kind"] != "test_run" {
+		t.Fatalf("expected test_run live checkpoint, got: %+v", lives)
+	}
+	failSnaps = true
+	mu.Unlock()
+	if out, err := invokeHook(port, []string{"-harness", "agy", "-event", "post_tool", "-dir", root}, `{"conversationId":"s1","toolCall":{"name":"write_file","args":{"Path":"pkg/demo.go"}}}`); err != nil || strings.TrimSpace(out) != `{}` {
+		t.Fatalf("best-effort post_tool must not fail on Desk 500: out=%q err=%v", out, err)
+	}
+	if out, err := invokeHook(port, []string{"-harness", "agy", "-event", "stop", "-dir", root, "-task", "VRN-143", "-run", "7", "-part", "R1"}, `{}`); err != nil || strings.TrimSpace(out) != `{}` {
+		t.Fatalf("best-effort stop snapshot must not block passing stop: out=%q err=%v", out, err)
+	}
+	if indexAfter, err := os.ReadFile(filepath.Join(root, ".git", "index")); err != nil || !bytes.Equal(indexBefore, indexAfter) {
+		t.Fatalf(".git/index must remain untouched by hook snapshots (err=%v)", err)
 	}
 }

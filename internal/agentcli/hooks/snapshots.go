@@ -209,7 +209,7 @@ func (s *SnapshotClient) RecordPostToolWriteBlobs(ctx context.Context, binding *
 	if binding != nil && binding.RunID > 0 {
 		rep.RunID = binding.RunID
 	}
-	if binding == nil || binding.RunID <= 0 || !s.deskReady() {
+	if binding == nil || binding.RunID <= 0 || binding.HoldActive || !s.deskReady() {
 		rep.Coverage = SnapshotCoverageNotObserved
 		return rep
 	}
@@ -295,6 +295,9 @@ func (s *SnapshotClient) CaptureLiveCheckpoint(ctx context.Context, binding *Run
 	}
 	if binding == nil || binding.RunID <= 0 {
 		return fail(gitcheck.ErrSnapshotInvalidRunID)
+	}
+	if binding.HoldActive {
+		return fail(errors.New("активен hold запуска: агентский чекпоинт пропущен"))
 	}
 	rep.RunID = binding.RunID
 	if !isAllowedAgentSnapshotTrigger(trigger) {

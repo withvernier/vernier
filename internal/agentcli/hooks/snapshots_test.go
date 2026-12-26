@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -533,5 +534,66 @@ func TestClassifyHookCheckpointTrigger(t *testing.T) {
 		if got := ClassifyHookCheckpointTrigger(tc.cmd); got != tc.want {
 			t.Fatalf("ClassifyHookCheckpointTrigger(%q) = %q, want %q", tc.cmd, got, tc.want)
 		}
+	}
+}
+
+func TestHookCmdSnapshotsPostToolStopAndHold(t *testing.T) {
+	repoDir, headSHA := initSnapshotTestRepo(t)
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	t.Setenv("VRN_DISPATCH_ID", "")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".vrn", "checks.json"), []byte(`{"checks":[{"id":"unit","argv":["sh","-c","exit 0"],"required":true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spy, deskState := &spySnapshotBackend{}, &mockSnapshotDesk{}
+	hookSnapshotBackend = spy
+	t.Cleanup(func() { hookSnapshotBackend = nil })
+	var holdActive atomic.Bool
+	snapSrv := newMockSnapshotDeskServer(t, deskState)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/hook/binding":
+			_ = json.NewEncoder(w).Encode(map[string]any{"rev": 9, "project": "vernier", "repo_root": repoDir, "binding": map[string]any{
+				"run_id": 42, "task_id": "task-42", "task_key": "VRN-42", "part": "R1", "plan": 1, "verdict": "approve",
+				"hold_active": holdActive.Load(), "allowed_paths": []string{"app.go", "sub/helper.go"}, "worktree_path": repoDir, "branch": "main", "base_sha": headSHA,
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/check-outcome":
+			var req struct{ Checks []any `json:"checks"` }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"recorded": len(req.Checks), "passed": true, "rev": 10, "run": 42, "part": "R1"})
+		case strings.HasPrefix(r.URL.Path, "/api/runs/42/snapshots"):
+			snapSrv.Config.Handler.ServeHTTP(w, r)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := deskclient.Client{Origin: srv.URL, Actor: "agent", HTTP: srv.Client()}
+	run := func(ev, body string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := Cmd(t.Context(), c, []string{"-harness", "agy", "-event", ev, "-dir", repoDir}, strings.NewReader(body), &out); err != nil {
+			t.Fatalf("%s failed: %v (out=%q)", ev, err, out.String())
+		}
+	}
+	run("post_tool", `{"conversationId":"c1","toolCall":{"name":"read_file","args":{"Path":"app.go"}}}`)
+	run("post_tool", `{"conversationId":"c1","toolCall":{"name":"edit_file","args":{"Path":"sub/helper.go"}}}`)
+	if spy.hashCalls.Load() != 1 || spy.liveCalls.Load() != 0 {
+		t.Fatalf("post_tool edit must be O(1): hash=%d live=%d", spy.hashCalls.Load(), spy.liveCalls.Load())
+	}
+	run("post_tool", `{"conversationId":"c1","toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`)
+	deskState.mu.Lock()
+	deskState.failLiveCode = http.StatusInternalServerError
+	deskState.mu.Unlock()
+	run("stop", `{"conversationId":"c1"}`)
+	holdActive.Store(true)
+	run("post_tool", `{"conversationId":"c1","toolCall":{"name":"edit_file","args":{"Path":"app.go"}}}`)
+	run("stop", `{"conversationId":"c1"}`)
+	deskState.mu.Lock()
+	defer deskState.mu.Unlock()
+	if spy.hashCalls.Load() != 1 || spy.liveCalls.Load() != 2 || len(deskState.blobReqs) != 1 || deskState.blobReqs[0].OriginKind != SnapshotOriginBlindEdit || len(deskState.liveReqs) != 1 || deskState.liveReqs[0].TriggerKind != SnapshotTriggerTestRun {
+		t.Fatalf("unexpected snapshot calls/reqs: hash=%d live=%d blobs=%+v lives=%+v", spy.hashCalls.Load(), spy.liveCalls.Load(), deskState.blobReqs, deskState.liveReqs)
 	}
 }

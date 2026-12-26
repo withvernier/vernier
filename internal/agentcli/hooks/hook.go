@@ -14,12 +14,16 @@ import (
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/ops"
+	"vernier/internal/gitcheck"
 	"vernier/internal/hook"
 )
 
 const SessionStartSkillDriftNotice = "Внимание: установленный навык vernier устарел относительно бинарника vrn — выполните vrn setup для обновления."
 
-var UserHomeDir = os.UserHomeDir
+var (
+	UserHomeDir         = os.UserHomeDir
+	hookSnapshotBackend gitcheck.SnapshotBackend
+)
 
 type ExitError struct {
 	Code   int
@@ -299,9 +303,13 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 
 	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialPendingAttention, initialStateErr)
 
+	blindBefore, trackBlind := snapshotBlindEditsCount(opts.eventKind, trajectoryTracker)
 	res, err := hook.HandleEvent(ctx, cfg, ev)
 	if err != nil {
 		return err
+	}
+	if opts.eventKind == hook.EventPostTool {
+		recordPostToolHookSnapshots(ctx, c, initialBinding, workDir, ev, trajectoryTracker, blindBefore, trackBlind)
 	}
 	emitHookTelemetry(ctx, c, opts, initialBinding, workDir, ev, res, trajectoryTracker)
 
@@ -370,7 +378,11 @@ func buildHookLifecycleConfig(
 		},
 		ReportCheckOutcomeFunc: func(ctx context.Context, report hook.StopGateReport) error {
 			required := explicitBinding || initialBinding != nil || (initialStateErr != nil && IsBoundProjectWorktree(workDir))
-			return ReportCheckOutcome(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, required, report)
+			bound, err := reportCheckOutcome(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, required, report)
+			if bound != nil && !bound.HoldActive {
+				_ = newHookSnapshotClient(c).CaptureStopGateCheckpoint(ctx, bound, workDir, report, trajectoryTracker)
+			}
+			return err
 		},
 	}
 	if initialBinding != nil {
@@ -404,4 +416,70 @@ func emitHookTelemetry(
 	if opts.eventKind == hook.EventStop {
 		ReportManualStopTelemetry(ctx, c, opts.harness, binding, opts.task, opts.part, opts.run, tracker)
 	}
+}
+
+func newHookSnapshotClient(c deskclient.Client) *SnapshotClient {
+	sc := NewSnapshotClient(c, hookSnapshotBackend)
+	if _, ok := parsePositiveDispatchID(os.Getenv("VRN_DISPATCH_ID")); ok {
+		sc.ActorKind = SnapshotActorWorker
+	}
+	return sc
+}
+
+func snapshotBlindEditsCount(kind hook.EventKind, tracker *hook.TrajectoryTracker) (int, bool) {
+	if kind != hook.EventPostTool || tracker == nil {
+		return 0, false
+	}
+	if snap := tracker.Snapshot(); snap.BlindEdits != nil {
+		return *snap.BlindEdits, true
+	}
+	return 0, false
+}
+
+func recordPostToolHookSnapshots(
+	ctx context.Context,
+	c deskclient.Client,
+	binding *RunBinding,
+	workDir string,
+	ev hook.HookEvent,
+	tracker *hook.TrajectoryTracker,
+	blindBefore int,
+	trackBlind bool,
+) {
+	if binding == nil || binding.RunID <= 0 || binding.HoldActive {
+		return
+	}
+	var blindPaths map[string]bool
+	if trackBlind && tracker != nil && ev.ToolSucceeded {
+		if snap := tracker.Snapshot(); snap.BlindEdits != nil && *snap.BlindEdits > blindBefore {
+			blindPaths = resolvePostToolBlindPaths(workDir, binding, ev, *snap.BlindEdits-blindBefore)
+		}
+	}
+	client := newHookSnapshotClient(c)
+	rep := client.RecordPostToolWriteBlobs(ctx, binding, workDir, ev, tracker, PostToolSnapshotOptions{
+		BlindPaths: blindPaths,
+	})
+	if rep.CheckpointTrigger != "" {
+		_ = client.CaptureLiveCheckpoint(ctx, binding, workDir, rep.CheckpointTrigger, tracker)
+	}
+}
+
+func resolvePostToolBlindPaths(workDir string, binding *RunBinding, ev hook.HookEvent, delta int) map[string]bool {
+	if delta <= 0 {
+		return nil
+	}
+	root, rawRoot := resolveSnapshotWorktreeRoot(workDir, binding)
+	if root == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, raw := range extractPostToolWriteTargets(ev) {
+		if rel, ok := normalizeHookSnapshotRelPath(workDir, root, rawRoot, raw); ok {
+			seen[rel] = true
+		}
+	}
+	if len(seen) == 0 || delta < len(seen) {
+		return nil
+	}
+	return seen
 }
