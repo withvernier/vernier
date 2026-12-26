@@ -59,7 +59,76 @@ func TestBuiltinPresetsHaveHeadlessNonInteractiveFlags(t *testing.T) {
 	if !slices.Equal(presets["agy"].Args, wantAgyArgs) || presets["agy"].PromptMode != PromptModeArg {
 		t.Fatalf("agy preset mismatch: args=%v prompt_mode=%q", presets["agy"].Args, presets["agy"].PromptMode)
 	}
+}
 
+func TestBuiltinPresetsFastProfiles(t *testing.T) {
+	t.Parallel()
+	builtins := BuiltinPresets()
+	fast := FastBuiltinPresets()
+	wantOrder := []string{"agy-fast", "claude-haiku", "codex-mini"}
+	if !slices.Equal(FastBuiltinPresetOrder(), wantOrder) {
+		t.Fatalf("FastBuiltinPresetOrder() = %v, want %v", FastBuiltinPresetOrder(), wantOrder)
+	}
+	if len(fast) != len(wantOrder) {
+		t.Fatalf("expected %d fast presets, got %d", len(wantOrder), len(fast))
+	}
+	wantEnv := DefaultEnvAllow()
+
+	cases := []struct {
+		id         string
+		binary     string
+		parser     string
+		promptMode string
+		args       []string
+	}{
+		{
+			id:         "agy-fast",
+			binary:     "agy",
+			parser:     ParserClaudeJSONL,
+			promptMode: PromptModeArg,
+			args:       []string{"--dangerously-skip-permissions", "--effort", "low", "--output-format", "stream-json", "-p={{prompt}}"},
+		},
+		{
+			id:         "claude-haiku",
+			binary:     "claude",
+			parser:     ParserClaudeJSONL,
+			promptMode: PromptModeStdin,
+			args:       []string{"--dangerously-skip-permissions", "--model", "haiku", "-p", "--output-format", "stream-json", "--verbose"},
+		},
+		{
+			id:         "codex-mini",
+			binary:     "codex",
+			parser:     ParserCodexJSONL,
+			promptMode: PromptModeStdin,
+			args:       []string{"--model", "codex-mini", "--sandbox", "workspace-write", "exec", "--json", "-"},
+		},
+	}
+
+	for _, tc := range cases {
+		if _, leaked := builtins[tc.id]; leaked {
+			t.Fatalf("BuiltinPresets() must not include fast preset %q directly", tc.id)
+		}
+		prof, ok := fast[tc.id]
+		if !ok {
+			t.Fatalf("missing fast preset %q", tc.id)
+		}
+		lookedUp, found := LookupFastBuiltinPreset(" " + tc.id + " ")
+		if !found || lookedUp.Binary != prof.Binary || !slices.Equal(lookedUp.Args, prof.Args) {
+			t.Fatalf("LookupFastBuiltinPreset(%q) = (%+v, %v), want %+v", tc.id, lookedUp, found, prof)
+		}
+		if prof.Binary != tc.binary || prof.Parser != tc.parser || prof.PromptMode != tc.promptMode || !slices.Equal(prof.Args, tc.args) {
+			t.Fatalf("%s mismatch: got binary=%q parser=%q prompt_mode=%q args=%v", tc.id, prof.Binary, prof.Parser, prof.PromptMode, prof.Args)
+		}
+		if !slices.Equal(prof.EnvAllow, wantEnv) {
+			t.Fatalf("%s EnvAllow = %v, want %v", tc.id, prof.EnvAllow, wantEnv)
+		}
+		if !prof.IsEnabled() {
+			t.Fatalf("%s must be enabled by default", tc.id)
+		}
+	}
+	if _, ok := LookupFastBuiltinPreset("unknown-fast"); ok {
+		t.Fatal("LookupFastBuiltinPreset(unknown-fast) = true, want false")
+	}
 }
 
 func TestDetectRunnersAndHookStatus(t *testing.T) {
