@@ -149,6 +149,7 @@ type InlineKeyboardMarkup struct {
 type SendMessageParams struct {
 	ChatID                string
 	Text                  string
+	ParseMode             string
 	ReplyToMessageID      int64
 	ReplyMarkup           *InlineKeyboardMarkup
 	DisableWebPagePreview bool
@@ -219,28 +220,32 @@ func (c *BotClient) GetMe(ctx context.Context) (BotUser, error) {
 }
 
 func (c *BotClient) SendMessage(ctx context.Context, p SendMessageParams) (int64, error) {
-	chatID, text := strings.TrimSpace(p.ChatID), clampRunes(sanitizeMessageText(p.Text), maxMessageRunes)
-	if chatID == "" || text == "" {
+	chatID := strings.TrimSpace(p.ChatID)
+	parseMode, ok := normalizeParseMode(p.ParseMode)
+	if !ok {
+		return 0, &APIError{Message: "telegram: unsupported parse_mode"}
+	}
+	chunks := SplitMessageChunks(p.Text, maxMessageRunes)
+	if chatID == "" || len(chunks) == 0 {
 		return 0, &APIError{Message: "telegram: chat_id and text are required"}
 	}
-	payload := map[string]any{"chat_id": chatID, "text": text}
-	if p.ReplyToMessageID > 0 {
-		payload["reply_to_message_id"] = p.ReplyToMessageID
+	var lastMsgID int64
+	for i, chunk := range chunks {
+		replyTo := int64(0)
+		if i == 0 {
+			replyTo = p.ReplyToMessageID
+		}
+		var markup *InlineKeyboardMarkup
+		if i == len(chunks)-1 {
+			markup = p.ReplyMarkup
+		}
+		msgID, err := c.sendMessageChunk(ctx, chatID, chunk, parseMode, replyTo, markup, p.DisableWebPagePreview)
+		if err != nil {
+			return lastMsgID, err
+		}
+		lastMsgID = msgID
 	}
-	if p.ReplyMarkup != nil {
-		payload["reply_markup"] = p.ReplyMarkup
-	}
-	if p.DisableWebPagePreview {
-		payload["disable_web_page_preview"] = true
-	}
-	var msg Message
-	if err := c.callJSON(ctx, "sendMessage", payload, &msg, c.timeout); err != nil {
-		return 0, err
-	}
-	if msg.MessageID <= 0 {
-		return 0, &APIError{Message: "telegram: sendMessage returned invalid message_id"}
-	}
-	return msg.MessageID, nil
+	return lastMsgID, nil
 }
 
 func (c *BotClient) AnswerCallbackQuery(ctx context.Context, callbackID, text string) error {

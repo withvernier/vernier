@@ -264,7 +264,7 @@ func (r *InboundRouter) routeMessage(updateID int64, msg *Message) *InboundEvent
 		return ev
 	}
 	if msg.ReplyToMessage != nil {
-		if ev := r.routeTrackedReply(updateID, msg.MessageID, msg.ReplyToMessage.MessageID, userID, chatID, text); ev != nil {
+		if ev := r.routeTrackedReply(updateID, msg.MessageID, msg.ReplyToMessage, userID, chatID, text); ev != nil {
 			return ev
 		}
 	}
@@ -274,7 +274,11 @@ func (r *InboundRouter) routeMessage(updateID int64, msg *Message) *InboundEvent
 	return nil
 }
 
-func (r *InboundRouter) routeTrackedReply(updateID, msgID, replyToID int64, userID, chatID, text string) *InboundEvent {
+func (r *InboundRouter) routeTrackedReply(updateID, msgID int64, replyTo *Message, userID, chatID, text string) *InboundEvent {
+	if replyTo == nil {
+		return nil
+	}
+	replyToID := replyTo.MessageID
 	r.mu.Lock()
 	entry, ok := r.corrMap[replyToID]
 	kind := KindReply
@@ -287,39 +291,19 @@ func (r *InboundRouter) routeTrackedReply(updateID, msgID, replyToID int64, user
 	}
 	r.mu.Unlock()
 	if !ok {
-		return nil
+		entry, ok = extractFallbackCorrelation(replyTo.Text)
+		if !ok {
+			return nil
+		}
+		if entry.AwaitingReturnReason {
+			kind = KindReturnReason
+		}
 	}
 	ev := &InboundEvent{Kind: kind, UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID, TaskKey: entry.TaskKey, ReviewID: entry.ReviewID, Rev: entry.Rev, Text: text}
 	if kind == KindReply {
 		ev.QuestionID = entry.QuestionID
 	}
 	return ev
-}
-
-func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *InboundEvent {
-	if !strings.HasPrefix(text, "/") {
-		return nil
-	}
-	cmd, arg, _ := strings.Cut(text, " ")
-	cmd, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(cmd)), "@")
-	arg = strings.TrimSpace(arg)
-	ev := &InboundEvent{UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID}
-	switch cmd {
-	case "/status":
-		ev.Kind, ev.Command = KindCommand, "status"
-		return ev
-	case "/stop":
-		if key := strings.ToUpper(arg); taskKeyRe.MatchString(key) {
-			ev.Kind, ev.Command, ev.TaskKey = KindCommand, "stop", key
-			return ev
-		}
-	case "/task":
-		if arg != "" {
-			ev.Kind, ev.Text = KindTaskPrompt, arg
-			return ev
-		}
-	}
-	return nil
 }
 
 func parseDecisionCallback(data string) (string, int64, string, bool) {
@@ -345,6 +329,7 @@ type NotifySendResult struct {
 
 type TelegramReplyParams struct {
 	Text                  string `json:"text"`
+	ParseMode             string `json:"parse_mode,omitempty"`
 	ReplyToMessageID      int64  `json:"reply_to_message_id,omitempty"`
 	TaskKey               string `json:"task_key,omitempty"`
 	QuestionID            string `json:"question_id,omitempty"`
@@ -401,7 +386,12 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 	if err != nil {
 		return nil, err
 	}
-	for method, fn := range map[string]pluginapi.HandlerFunc{MethodNotifySend: p.handleNotifySend, MethodTelegramReply: p.handleTelegramReply, MethodTelegramPollOnce: p.handleTelegramPollOnce} {
+	for method, fn := range map[string]pluginapi.HandlerFunc{
+		MethodNotifySend:         p.handleNotifySend,
+		MethodTelegramReply:      p.handleTelegramReply,
+		MethodTelegramPollOnce:   p.handleTelegramPollOnce,
+		MethodTelegramChatAction: p.handleTelegramChatAction,
+	} {
 		if err := srv.Handle(method, fn); err != nil {
 			return nil, err
 		}
@@ -422,7 +412,7 @@ func (p *Plugin) requireState() (PluginConfig, *BotClient, *InboundRouter, error
 	return cfg, bot, router, nil
 }
 
-func (p *Plugin) onInitialize(_ context.Context, init pluginapi.InitContext) error {
+func (p *Plugin) onInitialize(ctx context.Context, init pluginapi.InitContext) error {
 	cfg, err := ConfigFromInit(init, p.fdSecrets)
 	if err != nil {
 		return pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, err.Error())
@@ -438,6 +428,7 @@ func (p *Plugin) onInitialize(_ context.Context, init pluginapi.InitContext) err
 	p.mu.Lock()
 	p.cfg, p.bot, p.router, p.fdSecrets = cfg, bot, NewInboundRouter(cfg, bot), nil
 	p.mu.Unlock()
+	p.registerBotCommandsBestEffort(ctx, bot)
 	return nil
 }
 
@@ -495,7 +486,11 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if err := decodeStrictRPC(raw, &params); err != nil {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/reply params")
 	}
-	text := clampRunes(sanitizeMessageText(params.Text), maxMessageRunes)
+	parseMode, ok := normalizeParseMode(params.ParseMode)
+	if !ok {
+		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
+	}
+	text := clampRunes(sanitizeMessageText(params.Text), maxReplyTotalRunes)
 	if text == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
 	}
@@ -503,7 +498,7 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: text, ReplyToMessageID: params.ReplyToMessageID, DisableWebPagePreview: params.DisableWebPagePreview})
+	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: text, ParseMode: parseMode, ReplyToMessageID: params.ReplyToMessageID, DisableWebPagePreview: params.DisableWebPagePreview})
 	if err != nil {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
 	}
