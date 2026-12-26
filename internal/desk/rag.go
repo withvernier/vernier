@@ -161,8 +161,8 @@ func (a *App) WaitHybridWarmup() {
 	a.warmupWG.Wait()
 }
 
-func researchClient() (*research.Client, error) {
-	return research.NewClient(research.Config{})
+func researchProvider() (research.Provider, error) {
+	return research.NewDefaultProvider()
 }
 
 func researchService(a *App) knowledge.ResearchService {
@@ -171,7 +171,7 @@ func researchService(a *App) knowledge.ResearchService {
 	}
 	return knowledge.ResearchService{
 		Queries:       dbgen.New(a.db),
-		Client:        researchClient,
+		Provider:      researchProvider,
 		InternalError: internalAPIErrorMessage,
 	}
 }

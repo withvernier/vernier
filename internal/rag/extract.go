@@ -136,6 +136,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // ExtractOptions configures format extraction.
 type ExtractOptions struct {
 	PDFConverter        PDFConverter
+	BinaryExtractor     BinaryExtractor
 	MaxOfficeEntryBytes int64
 	MaxFileBytes        int64
 }
@@ -165,14 +166,8 @@ func Extract(ctx context.Context, relPath string, data []byte, opts ExtractOptio
 		return extractHTML(stem, data)
 	case ".txt":
 		return finalizeDoc(stem, "# "+stem+"\n\n"+normalizeText(string(data))), nil
-	case ".xlsx":
-		return extractXLSX(stem, data, opts.MaxOfficeEntryBytes)
-	case ".docx":
-		return extractDOCX(stem, data, opts.MaxOfficeEntryBytes)
-	case ".pdf":
-		return extractPDFBytes(ctx, stem, data, opts.PDFConverter)
 	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, ext)
+		return extractBinaryWithSeam(ctx, relPath, ext, data, opts)
 	}
 }
 
