@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 const (
@@ -40,7 +42,7 @@ type slotPool struct {
 type acquiredSlot struct {
 	Dir         string
 	pool        *slotPool
-	lockFile    *os.File
+	lock        *flock.Flock
 	commitSHA   string
 	releaseOnce sync.Once
 }
@@ -76,18 +78,18 @@ func (p *slotPool) Acquire(ctx context.Context, repoRoot, commitSHA, treeSHA str
 		return nil, fmt.Errorf("eval: prepare repo slot dir: %w", err)
 	}
 
-	slotDir, lockFile, err := p.acquireSlotLock(ctx, repoSlotDir)
+	slotDir, slotLock, err := p.acquireSlotLock(ctx, repoSlotDir)
 	if err != nil {
 		return nil, err
 	}
 	if err := prepareSlot(ctx, slotDir, objectsDir, commitSHA, treeSHA); err != nil {
-		p.releaseSlotLock(slotDir, lockFile)
+		p.releaseSlotLock(slotDir, slotLock)
 		return nil, err
 	}
 	slot := &acquiredSlot{
 		Dir:       slotDir,
 		pool:      p,
-		lockFile:  lockFile,
+		lock:      slotLock,
 		commitSHA: commitSHA,
 	}
 	if err := prepareSlotNodeModules(ctx, filepath.Dir(commonGitDir), repoRoot, slotDir); err != nil {
@@ -102,7 +104,7 @@ func (s *acquiredSlot) Release(dirtyAfterEval bool) {
 		return
 	}
 	s.releaseOnce.Do(func() {
-		defer s.pool.releaseSlotLock(s.Dir, s.lockFile)
+		defer s.pool.releaseSlotLock(s.Dir, s.lock)
 
 		if err := verifySlotTreeNoSymlinks(s.Dir); err != nil {
 			return
@@ -169,7 +171,7 @@ func resolveDefaultEvalSlotsRoot() (string, error) {
 	return slotsRoot, nil
 }
 
-func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (string, *os.File, error) {
+func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (string, *flock.Flock, error) {
 	count := p.slotCount
 	if count <= 0 {
 		count = resolveEvalSlotCount(runtime.NumCPU(), os.LookupEnv)
@@ -192,7 +194,7 @@ func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (str
 				continue
 			}
 
-			lockFile, busy, err := tryFlockSlot(lockPath)
+			slotLock, busy, err := tryFlockSlot(lockPath)
 			if err != nil {
 				p.unclaimInProcess(slotDir, true)
 				return "", nil, err
@@ -204,7 +206,7 @@ func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (str
 				p.unclaimInProcess(slotDir, false)
 				continue
 			}
-			return slotDir, lockFile, nil
+			return slotDir, slotLock, nil
 		}
 
 		timer := time.NewTimer(slotPollInterval)
@@ -239,15 +241,14 @@ func (p *slotPool) unclaimInProcess(slotDir string, notify bool) {
 	p.mu.Unlock()
 }
 
-func (p *slotPool) releaseSlotLock(slotDir string, lockFile *os.File) {
-	if lockFile != nil {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-		_ = lockFile.Close()
+func (p *slotPool) releaseSlotLock(slotDir string, slotLock *flock.Flock) {
+	if slotLock != nil {
+		_ = slotLock.Unlock()
 	}
 	p.unclaimInProcess(slotDir, true)
 }
 
-func tryFlockSlot(lockPath string) (*os.File, bool, error) {
+func tryFlockSlot(lockPath string) (*flock.Flock, bool, error) {
 	if err := verifyNotSymlinkIfExists(lockPath, false); err != nil {
 		return nil, false, err
 	}
@@ -259,22 +260,23 @@ func tryFlockSlot(lockPath string) (*os.File, bool, error) {
 		return nil, false, fmt.Errorf("eval: open slot lock %q: %w", lockPath, err)
 	}
 	info, statErr := f.Stat()
+	_ = f.Close()
 	if statErr != nil || !info.Mode().IsRegular() {
-		_ = f.Close()
 		if statErr != nil {
 			return nil, false, fmt.Errorf("eval: stat slot lock %q: %w", lockPath, statErr)
 		}
 		return nil, false, fmt.Errorf("eval: slot lock %q is not a regular file", lockPath)
 	}
 
-	if flockErr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); flockErr != nil {
-		_ = f.Close()
-		if errors.Is(flockErr, syscall.EWOULDBLOCK) || errors.Is(flockErr, syscall.EAGAIN) {
-			return nil, true, nil
-		}
+	fl := flock.New(lockPath)
+	locked, flockErr := fl.TryLock()
+	if flockErr != nil {
 		return nil, false, fmt.Errorf("eval: flock slot lock %q: %w", lockPath, flockErr)
 	}
-	return f, false, nil
+	if !locked {
+		return nil, true, nil
+	}
+	return fl, false, nil
 }
 
 func prepareSlot(ctx context.Context, slotDir, objectsDir, commitSHA, treeSHA string) error {

@@ -15,9 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/ulikunitz/xz"
 )
 
@@ -151,15 +151,11 @@ func ensureManagedPGRuntime(ctx context.Context, opts pgResolveOptions, art pgPo
 		return "", fmt.Errorf("создание кэша PostgreSQL (%s): %w", opts.CacheDir, err)
 	}
 	lockPath := filepath.Join(opts.CacheDir, fmt.Sprintf("pg-%s-%s.lock", art.Version, art.Platform))
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return "", fmt.Errorf("блокировка кэша PostgreSQL: %w", err)
-	}
-	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	fl := flock.New(lockPath)
+	if err := fl.Lock(); err != nil {
 		return "", fmt.Errorf("flock кэша PostgreSQL: %w", err)
 	}
-	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = fl.Unlock() }()
 
 	finalRoot := managedPGRootDir(opts.CacheDir, art)
 	finalBin := filepath.Join(finalRoot, "bin")

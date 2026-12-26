@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
@@ -330,16 +330,17 @@ func (e *ChiefEngine) listSessions(ctx context.Context, limit int) (CoordinatorC
 
 type ChiefStreamEvent = coord.ChiefStreamEvent
 
-func writeChiefSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev ChiefStreamEvent) error {
+func writeChiefSSEEvent(session *sse.Session, ev ChiefStreamEvent) error {
 	payload, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload); err != nil {
+	msg := &sse.Message{Type: sse.Type(ev.Type)}
+	msg.AppendData(string(payload))
+	if err := session.Send(msg); err != nil {
 		return err
 	}
-	flusher.Flush()
-	return nil
+	return session.Flush()
 }
 
 func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.Request) {
@@ -352,19 +353,14 @@ func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.R
 		}
 		requestedTurnID = id
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	rc := http.NewResponseController(w)
+	pgops.LogNonFatalErr("chief.stream.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
+	w.Header().Set("X-Accel-Buffering", "no")
+	session, err := sse.Upgrade(w, r)
+	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	rc := http.NewResponseController(w)
-	pgops.LogNonFatalErr("chief.stream.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
 
 	hub := a.ChiefEngine().streamHub()
 	activeTurnID, replay, ch, unsub := hub.Subscribe(requestedTurnID)
@@ -375,11 +371,11 @@ func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.R
 		TurnID:    activeTurnID,
 		Timestamp: hub.Now().UTC().Format(time.RFC3339Nano),
 	}
-	if err := writeChiefSSEEvent(w, flusher, connected); err != nil {
+	if err := writeChiefSSEEvent(session, connected); err != nil {
 		return
 	}
 	for _, ev := range replay {
-		if err := writeChiefSSEEvent(w, flusher, ev); err != nil {
+		if err := writeChiefSSEEvent(session, ev); err != nil {
 			return
 		}
 	}
@@ -393,14 +389,18 @@ func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.R
 			if !ok {
 				return
 			}
-			if err := writeChiefSSEEvent(w, flusher, ev); err != nil {
+			if err := writeChiefSSEEvent(session, ev); err != nil {
 				return
 			}
 		case <-ticker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			ka := &sse.Message{}
+			ka.AppendComment("keepalive")
+			if err := session.Send(ka); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := session.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }

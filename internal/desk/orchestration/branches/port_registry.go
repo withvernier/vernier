@@ -14,6 +14,8 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/google/renameio/v2"
+
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
 	"vernier/internal/projectid"
@@ -298,33 +300,7 @@ func WriteRuntimePortRecord(dir, filePath string, rec RuntimePortRecord) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp, err := os.CreateTemp(dir, ".port-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, filePath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-	return nil
+	return renameio.WriteFile(filePath, raw, 0o600, renameio.WithTempDir(dir))
 }
 
 func removeOwnedRuntimePortRecord(filePath string, pid, port int) {
