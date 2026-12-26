@@ -28,6 +28,7 @@ import (
 	"vernier/internal/desk/orchestration/delivery"
 	"vernier/internal/desk/orchestration/search"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
@@ -73,6 +74,8 @@ type App struct {
 	uiDir            string
 	backupSched      *pgops.BackupScheduler
 	backupRestoreMu  sync.Mutex
+	pluginsMu        sync.Mutex
+	plugins          *plugindesk.Runtime
 }
 
 // SetUIDir configures an optional filesystem directory to serve live UI files
@@ -184,6 +187,9 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 	if !externalDB {
 		//nolint:contextcheck // Background backup scheduler lifecycle is owned by App.Close, not the open context.
 		a.backupSched = pgops.StartBackupScheduler(root, settings.Backup)
+	}
+	if _, err := os.Stat(filepath.Join(root, plugindesk.StateFilename)); err == nil {
+		_, _ = pluginsFor(a)
 	}
 	success = true
 	return a, nil
@@ -428,6 +434,15 @@ func closeServices(a *App) {
 	stopHybridWarmup(a)
 	a.retrieval.Close()
 	a.merges.close()
+	a.pluginsMu.Lock()
+	pluginRT := a.plugins
+	a.plugins = nil
+	a.pluginsMu.Unlock()
+	if pluginRT != nil {
+		pluginCtx, pluginCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = pluginRT.Close(pluginCtx)
+		pluginCancel()
+	}
 	runnerCtx, runnerCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	runners(a).Shutdown(runnerCtx)
 	runnerCancel()
@@ -540,4 +555,35 @@ func (a *App) ListenPort() string                  { return branchesFor(a).Liste
 func (a *App) RegisterRuntimePort(port int) func() { return branchesFor(a).RegisterRuntimePort(port) }
 func (a *App) RegisterRuntimePortInDir(dir string, port int) func() {
 	return branchesFor(a).RegisterRuntimePortInDir(dir, port)
+}
+
+func pluginsFor(a *App) (*plugindesk.Runtime, error) {
+	if a == nil {
+		return nil, errors.New("desk app unavailable")
+	}
+	a.pluginsMu.Lock()
+	defer a.pluginsMu.Unlock()
+	if a.plugins != nil {
+		return a.plugins, nil
+	}
+	repoRoot := ""
+	if repo, ok := branchesFor(a).PrimaryRepo(); ok && strings.TrimSpace(repo.Path) != "" {
+		repoRoot = strings.TrimSpace(repo.Path)
+	} else if repo, ok := a.repos[a.project]; ok {
+		repoRoot = strings.TrimSpace(repo.Path)
+	}
+	creds := credentials(a)
+	rt, err := plugindesk.OpenRuntime(plugindesk.RuntimeOptions{
+		AuthRoot:        a.authRoot,
+		RepoRoot:        repoRoot,
+		ProjectID:       projectIDForIdentity(a),
+		IsRemote:        creds.IsRemote(),
+		OperatorToken:   creds.OperatorToken(),
+		TelegramActions: newAppTelegramActions(a),
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.plugins = rt
+	return rt, nil
 }
