@@ -47,6 +47,8 @@ import {
   useDiffSheetProofAndPocket,
 } from "./diff-sheet-proof";
 import type { ProvenanceReport } from "@/api/desk/hunk-provenance";
+import type { WorkerLiveStreamSnapshot } from "@/api/desk/live-stream";
+import { WorkerLiveStreamPanel } from "@/features/coordinator/worker-live-stream";
 import { DiffMutationBanner } from "./diff-mutation-banner";
 import type { DiffMutationSummary } from "./diff-mutation-summary";
 import type { CommitFactSheet } from "./run-passport-strip";
@@ -409,6 +411,7 @@ export interface DiffSheetProps {
   mutationSummary?: DiffMutationSummary | null;
   factSheet?: CommitFactSheet | null;
   provenanceReport?: ProvenanceReport | null;
+  liveStreamSnapshot?: WorkerLiveStreamSnapshot | null;
   onAddCodeRemark: (
     filePath: string,
     lineKey: string,
@@ -531,6 +534,15 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
         labels={labels} onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet}
       />
       <DiffHoldBanner controller={hold} />
+      {(hold.activeRun || props.liveStreamSnapshot !== undefined) && (
+        <WorkerLiveStreamPanel
+          runId={hold.activeRun?.id}
+          isLive={isLive}
+          locale={locale}
+          initialSnapshot={props.liveStreamSnapshot}
+          onSelectFile={nav.handleSelectFile}
+        />
+      )}
       <DiffProofSummaryBar
         summary={proof.summary} uncertaintyFilterActive={proof.isUncertaintyFilterEffective}
         onToggleUncertaintyFilter={proof.toggleUncertaintyFilter} detailsOpen={proof.detailsExpanded}
