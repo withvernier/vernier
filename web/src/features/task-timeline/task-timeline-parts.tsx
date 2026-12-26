@@ -10,7 +10,7 @@ import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { humanPartStateLabel } from "@/features/desk/sheets/sheet-labels";
 import { resolvePartStatusStyle, type PartStatusStyle } from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
-import { plural, useLocale, useT } from "@/lib/i18n";
+import { plural, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { parseTimelineMarkdown, walkTimelineMarkdown } from "./timeline";
 
@@ -179,13 +179,7 @@ function PartStatusTrailing({
   testGuardPassed: boolean | null | undefined;
 }) {
   const tr = useT();
-  const [locale] = useLocale();
-  const guardFailLabel =
-    locale === "ru"
-      ? "Контроль тестов"
-      : locale === "en"
-        ? "Test guard"
-        : "test-guard";
+  const guardFailLabel = tr("sheet.passport.testGuardLabel");
 
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">

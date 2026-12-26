@@ -247,7 +247,10 @@ describe("Timeline source letter selection", () => {
       expect(originalLetter(entity)).toBe(current);
       const html = renderToStaticMarkup(<TaskTimeline entity={entity} />);
       expect(html).toContain("Current proposal body");
-      expect(html).toContain("№2 · Agent");
+      expect(html).toContain('data-task-source-meta="true"');
+      expect(html).toContain('title="№2"');
+      expect(html).toContain(">Agent · 12:00<");
+      expect(html).not.toContain("№2 · Agent");
       expect(html).not.toContain("Old proposal body");
     }
   });
@@ -306,4 +309,40 @@ describe("Timeline localized labels", () => {
       }
     });
   }
+
+  it("renders localized test-guard badge in TaskPartsList across en, ru, and Tier-2 locales", () => {
+    const previous = getLocale();
+    const cases = [
+      { locale: "en" as const, guardLabel: "Test guard" },
+      { locale: "ru" as const, guardLabel: "Контроль тестов" },
+      { locale: "de" as const, guardLabel: "Testwächter" },
+      { locale: "ja" as const, guardLabel: "テストガード" },
+    ];
+    try {
+      for (const c of cases) {
+        setLocale(c.locale, { persist: false, notifyBridge: false });
+        const html = renderToStaticMarkup(
+          <TaskPartsList
+            parts={[
+              {
+                key: "R1",
+                text: "Verify checks",
+                state: "review",
+                paths: [],
+                requiredChecks: [],
+                testGuardPassed: false,
+              },
+            ]}
+            containerClassName=""
+            itemTextClassName=""
+            pendingIconClassName=""
+          />,
+        );
+        expect(html).toContain('data-part-test-guard="fail"');
+        expect(html).toContain(`>${c.guardLabel}<`);
+      }
+    } finally {
+      setLocale(previous, { persist: false, notifyBridge: false });
+    }
+  });
 });
