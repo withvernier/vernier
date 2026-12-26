@@ -211,18 +211,23 @@ func resolveBoundShellDirs(workDir, boundRoot string) (string, string) {
 }
 
 func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport) error {
+	_, err := reportCheckOutcome(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, required, report)
+	return err
+}
+
+func reportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport) (*RunBinding, error) {
 	bound, _, _, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag)
 	if stateErr != nil {
 		if required || IsBoundProjectWorktree(workDir) {
-			return fmt.Errorf("fail-closed: vrn-desk недоступен при проверке Stop-gate в привязанном worktree: %w", stateErr)
+			return nil, fmt.Errorf("fail-closed: vrn-desk недоступен при проверке Stop-gate в привязанном worktree: %w", stateErr)
 		}
-		return nil
+		return nil, nil
 	}
 	if runErr != nil {
 		if required {
-			return runErr
+			return nil, runErr
 		}
-		return nil
+		return nil, nil
 	}
 
 	type wireCheck struct {
@@ -281,7 +286,7 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 128<<10 {
-		return errors.New("результат Stop-gate превышает 128 КиБ")
+		return nil, errors.New("результат Stop-gate превышает 128 КиБ")
 	}
 
 	var reply struct {
@@ -292,12 +297,12 @@ func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskF
 		Part     string `json:"part"`
 	}
 	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, bound.Part); err != nil {
-		return err
+		return nil, err
 	}
 	if reply.Recorded != len(checks) || reply.Run != bound.RunID || reply.Part != bound.Part {
-		return errors.New("vrn-desk не подтвердил запись результатов Stop-gate")
+		return nil, errors.New("vrn-desk не подтвердил запись результатов Stop-gate")
 	}
-	return nil
+	return bound, nil
 }
 
 func enrichHookWriteDenialReason(reason, boundRoot, workDir string, paths []string) string {
