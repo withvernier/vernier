@@ -1,6 +1,6 @@
 import type { ClaimView } from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
-import { t } from "@/lib/i18n";
+import { pluralRu, t } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
 import {
   entityStateMeta,
@@ -179,20 +179,6 @@ function registerEntityTaskNode(
   });
 }
 
-function pluralRuWord(
-  count: number,
-  one: string,
-  few: string,
-  many: string,
-): string {
-  const mod100 = Math.abs(count) % 100;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  const mod10 = mod100 % 10;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
 function registerEntityDiffNode(
   ent: StreamEntity,
   code: string,
@@ -203,11 +189,9 @@ function registerEntityDiffNode(
   const branch = ent.branch?.trim();
   const countLabel =
     ent.paths.length > 0
-      ? `${ent.paths.length} ${
-          hasDirScope
-            ? pluralRuWord(ent.paths.length, "путь", "пути", "путей")
-            : pluralRuWord(ent.paths.length, "файл", "файла", "файлов")
-        }`
+      ? hasDirScope
+        ? pluralRu(ent.paths.length, "путь", "пути", "путей")
+        : pluralRu(ent.paths.length, "файл", "файла", "файлов")
       : "";
   const scopeSubtitle =
     countLabel && branch

@@ -531,3 +531,35 @@ export function formatDateTime(
     minute: "2-digit",
   }).format(d);
 }
+
+/**
+ * Builds a memoized per-locale resolver and Record<Locale, T> backed by lazy
+ * per-locale JSON catalogs via enumerable getters so non-active locales are
+ * not eagerly bundled into JS while preserving referential stability.
+ */
+export function createLazyLocaleResolver<T>(
+  build: (locale: Locale) => T,
+): {
+  get: (locale: Locale) => T;
+  map: Readonly<Record<Locale, T>>;
+} {
+  const cache = new Map<Locale, { version: number; value: T }>();
+  const get = (locale: Locale): T => {
+    const normalized: Locale = isBundledLocale(locale) ? locale : DEFAULT_LOCALE;
+    const hit = cache.get(normalized);
+    if (hit && hit.version === catalogVersion) {
+      return hit.value;
+    }
+    const value = build(normalized);
+    cache.set(normalized, { version: catalogVersion, value });
+    return value;
+  };
+  const map = {} as Record<Locale, T>;
+  for (const meta of SUPPORTED_LOCALES) {
+    Object.defineProperty(map, meta.code, {
+      enumerable: true,
+      get: () => get(meta.code),
+    });
+  }
+  return { get, map };
+}
