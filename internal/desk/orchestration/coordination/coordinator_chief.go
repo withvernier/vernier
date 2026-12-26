@@ -234,6 +234,16 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
+	if e.shouldUseFastChat(req, instr) {
+		if fastTurn, fallback, fErr := e.executeFastChatTurn(ctx, q, snap, sess, batch, instr); fErr != nil {
+			return CoordinatorChiefWakeResponse{}, fErr
+		} else if !fallback {
+			return CoordinatorChiefWakeResponse{
+				Session: coord.MapCoordinatorSessionRow(sess), Turn: coord.TurnViewFromRow(fastTurn),
+				Cards: []CoordinatorActionCardView{}, Silent: true, StateDigest: snap.StateDigest,
+			}, nil
+		}
+	}
 	sess, turn, cards, deferred, rejected, err := e.executeMainTurn(ctx, q, snap, sess, batch, instr, req.ProfileID)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
