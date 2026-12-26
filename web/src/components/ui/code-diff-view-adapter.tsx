@@ -213,7 +213,7 @@ export function CodeDiffViewAdapter({
   );
   // Review rows keep the existing comment keys, accessible controls and active-line markers.
   const requiresReviewRows = handlers.canAddComment || commentsCount > 0 ||
-    Boolean(lineAnnotations?.size) || targetRow >= 0;
+    Boolean(handlers.onOpenLineInEditor) || Boolean(lineAnnotations?.size) || targetRow >= 0;
   const highlightReady = useHighlightLanguage(filePath);
   const diffFile = React.useMemo(
     () => virtual || showCurtain || requiresReviewRows ? null : createDiffFile(filePath, visibleLines, highlightReady),

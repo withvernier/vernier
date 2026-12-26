@@ -1,6 +1,14 @@
-import { Check, ChevronDown, CodeXml, Copy, ExternalLink, RotateCw, Square } from "lucide-react";
+import { Check, ChevronDown, CodeXml, Copy, ExternalLink, Lock, LockOpen, RotateCw, Square } from "lucide-react";
 import * as React from "react";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
+import {
+  isRunHeld,
+  openInEditorWithHold,
+  readPreferredEditor,
+  releaseRunHold,
+  useRunHoldStoreVersion,
+  writePreferredEditor,
+} from "@/api/desk/hold";
 import { postWorkspace, useGetCoordinatorStatus } from "@/api/generated/desk";
 import type {
   WorkspaceAction,
@@ -14,21 +22,12 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { LiveDiffButton, LiveDiffDrawer, type LiveDiffTarget } from "@/features/coordinator/live-diff-drawer";
 import { useLocale } from "@/lib/i18n";
-import { readScopedStorageItem, writeScopedStorageItem } from "@/lib/scoped-storage";
+import { formatTaskKey } from "@/lib/task-prefix";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { workspaceLabels } from "./workspace-labels";
 import { WorkspaceMacActions } from "./workspace-mac";
 
-const preference = "vernier.workspace.editor";
 const feedbackMs = 1500;
-
-function readPreference() {
-  return readScopedStorageItem(preference) ?? "";
-}
-
-function writePreference(id: string) {
-  writeScopedStorageItem(preference, id);
-}
 
 export function previewLink(
   port: number | undefined,
@@ -121,6 +120,7 @@ type WorkspaceViewProps = {
   localToolsEnabled?: boolean;
   renderLiveDiff?: (row: WorkspaceRow) => React.ReactNode;
   perform: (action: Action) => Promise<void>;
+  onReleaseHold?: (row: WorkspaceRow) => Promise<void>;
   select: (id: string) => void;
 };
 
@@ -133,7 +133,7 @@ function selectVisibleEditors(data: WorkspaceResponse | undefined) {
 
 function useWorkspace(task: number): WorkspaceViewProps {
   const [data, setData] = React.useState<WorkspaceResponse>();
-  const [preferred, prefer] = React.useState(readPreference);
+  const [preferred, prefer] = React.useState(readPreferredEditor);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const [opened, setOpened] = React.useState<WorkspaceOpened>();
@@ -143,32 +143,47 @@ function useWorkspace(task: number): WorkspaceViewProps {
   const perform = React.useCallback(
     async (action: Action, quiet = false) => {
       const seq = ++sequence.current;
-      if (!quiet) {
-        setBusy(true);
-        setError("");
-        setOpened(undefined);
-      }
+      if (!quiet) { setBusy(true); setError(""); setOpened(undefined); }
       try {
+        if (action.action === "editor" && action.run && action.editor) {
+          const row = data?.rows.find((r) => r.run === action.run);
+          const res = await openInEditorWithHold({
+            taskNumber: task, taskCode: formatTaskKey(task), part: row?.part,
+            runId: action.run, branch: row?.branch, editorId: action.editor,
+            file: action.file, line: action.line, alreadyHeld: Boolean(row?.holdActive),
+          });
+          if (seq !== sequence.current) return;
+          setData(res.workspace);
+          setOpened({ run: action.run, kind: "editor", id: action.editor });
+          return;
+        }
         const result = await postWorkspace({ ...action, task });
         if (seq !== sequence.current) return;
         setData(result);
-        if (action.action === "mac" && action.editor) {
-          const tool = result.macTools?.find((t) => t.id === action.editor);
-          if (tool) setOpened({ run: action.run ?? 0, kind: "mac", id: tool.id });
-        }
-        if (action.action === "editor" && action.editor) {
-          setOpened({ run: action.run ?? 0, kind: "editor", id: action.editor });
-          writePreference(action.editor);
+        if (action.action === "mac" && action.editor && result.macTools?.some((t) => t.id === action.editor)) {
+          setOpened({ run: action.run ?? 0, kind: "mac", id: action.editor });
         }
       } catch (err) {
-        if (seq === sequence.current)
-          setError(err instanceof Error ? err.message : String(err));
+        if (seq === sequence.current) setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (seq === sequence.current) setBusy(false);
       }
     },
-    [task],
+    [data?.rows, task],
   );
+  const onReleaseHold = React.useCallback(async (row: WorkspaceRow) => {
+    const seq = ++sequence.current;
+    setBusy(true); setError("");
+    try {
+      await releaseRunHold({ taskCode: formatTaskKey(task), part: row.part, runId: row.run });
+      const result = await postWorkspace({ action: "list", task });
+      if (seq === sequence.current) setData(result);
+    } catch (err) {
+      if (seq === sequence.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === sequence.current) setBusy(false);
+    }
+  }, [task]);
   React.useEffect(() => {
     void perform({ action: "list" });
     return () => {
@@ -192,18 +207,8 @@ function useWorkspace(task: number): WorkspaceViewProps {
   }, [data, busy, error, perform]);
 
   return {
-    data,
-    editor,
-    editors,
-    busy,
-    error,
-    opened,
-    perform,
-    select: (id: string) => {
-      prefer(id);
-      writePreference(id);
-      setOpened(undefined);
-    },
+    data, editor, editors, busy, error, opened, perform, onReleaseHold,
+    select: (id: string) => { prefer(id); writePreferredEditor(id); setOpened(undefined); },
   };
 }
 
@@ -219,23 +224,15 @@ function WorkspacePanel({ task, onOpenDiff }: {
     if (!onOpenDiff || row.blocked || !row.head) return null;
     const dispatch = status.data?.dispatches?.find((d) => d.work_run_id === row.run && d.branch === row.branch);
     if (!dispatch) return null;
-    return <LiveDiffButton onClick={() => onOpenDiff({ dispatchId: dispatch.id, label: row.branch })} />;
+    return <LiveDiffButton onClick={() => onOpenDiff({ dispatchId: dispatch.id, label: row.branch, taskCode: formatTaskKey(task), partKey: row.part, runId: row.run })} />;
   }} />;
 }
 
 export function WorkspacePanelView({
-  data,
-  editor,
-  editors,
-  busy,
-  error,
-  opened,
-  localToolsEnabled,
-  renderLiveDiff,
-  perform,
-  select,
+  data, editor, editors, busy, error, opened, localToolsEnabled, renderLiveDiff, perform, onReleaseHold, select,
 }: WorkspaceViewProps) {
   const [locale] = useLocale();
+  useRunHoldStoreVersion();
   const capabilities = useServerCapabilitiesSnapshot();
   const allowLocalTools =
     localToolsEnabled ??
@@ -264,6 +261,7 @@ export function WorkspacePanelView({
           opened={opened}
           busy={busy}
           perform={perform}
+          onReleaseHold={onReleaseHold}
           select={select}
           configured={Boolean(data?.preview)}
           allowLocalTools={allowLocalTools}
@@ -502,6 +500,7 @@ type WorktreeItemProps = {
   opened?: WorkspaceOpened;
   busy: boolean;
   perform: (action: Action) => Promise<void>;
+  onReleaseHold?: (row: WorkspaceRow) => Promise<void>;
   select: (id: string) => void;
   configured: boolean;
   allowLocalTools: boolean;
@@ -509,18 +508,7 @@ type WorktreeItemProps = {
 };
 
 function WorktreeItem({
-  tools,
-  row,
-  first,
-  editor,
-  editors,
-  opened,
-  busy,
-  perform,
-  select,
-  configured,
-  allowLocalTools,
-  liveDiff,
+  tools, row, first, editor, editors, opened, busy, perform, onReleaseHold, select, configured, allowLocalTools, liveDiff,
 }: WorktreeItemProps) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
@@ -528,6 +516,7 @@ function WorktreeItem({
   const isCopied = opened?.run === row.run && opened.kind === "mac" && opened.id === "copy-path";
   const isEditorOpened = opened?.run === row.run && opened.kind === "editor";
   const openedMacTool = opened?.run === row.run && opened.kind === "mac" ? opened.id : undefined;
+  const holdActive = isRunHeld(row.run, row.holdActive);
   return (
     <article className={first ? "space-y-2" : "space-y-2 border-t border-border-subtle pt-3"}>
       <WorktreeHeader
@@ -537,6 +526,14 @@ function WorktreeItem({
         busy={busy}
         onCopyPath={() => void perform({ action: "mac", run: row.run, head: row.head, editor: "copy-path" })}
       />
+      {holdActive && (
+        <div data-workspace-hold-active={row.run} className="flex items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg/50 px-2.5 py-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-medium text-warning-fg"><Lock className="size-3 shrink-0" />{t.holdActive}</span>
+          <Button type="button" variant="outline" size="xs" data-workspace-hold-release={row.run} disabled={busy} onClick={() => void onReleaseHold?.(row)} className="h-6 px-2 text-[10.5px]">
+            <LockOpen className="size-3" />{t.releaseHold}
+          </Button>
+        </div>
+      )}
       {liveDiff}
       {!allowLocalTools ? (
         row.blocked || !row.head ? (

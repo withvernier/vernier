@@ -2,6 +2,7 @@ import { openAgentChanges, openLiveWorkspace } from "./macos-live-actions";
 import * as React from "react";
 import { toast } from "sonner";
 import { z } from "zod";
+import { isRunHeld, useRunHoldStoreVersion } from "@/api/desk/hold";
 import { requestOpenAgentChat } from "@/features/coordinator/coordinator-events";
 import { workspaceLabels } from "@/features/desk/sheets/workspace-labels";
 import { toggleVisibleWorkspace } from "@/features/desk/sheets/workspace-mac";
@@ -47,7 +48,7 @@ declare global {
             project: string;
             branch?: string;
             pending: { code: string; title: string; level: string }[];
-            activeRuns: { code: string; title: string; part: string }[];
+            activeRuns: { code: string; title: string; part: string; holdActive?: boolean; leaseFingerprint?: string }[];
           }) => void;
         };
         vernierNotify?: {
@@ -309,6 +310,8 @@ export function buildNativeMenuPayload(
       // The native queue has one subtitle. Include the run number so a
       // replacement on the same part cannot inherit an old menu action.
       part: run.id ? `${run.part} · #${run.id}` : run.part || "",
+      holdActive: isRunHeld(run.id, run.hold_active),
+      ...(run.lease_fingerprint ? { leaseFingerprint: run.lease_fingerprint } : {}),
     })));
   const branch = activeBranch?.trim();
   return {
@@ -355,7 +358,7 @@ export function dispatchNativeCommand(
     return true;
   }
   if (cmd.startsWith("live:")) {
-    openLiveWorkspace(cmd, opts.entities ?? []);
+    openLiveWorkspace(cmd, opts.entities ?? [], opts.refresh);
     return true;
   }
   if (cmd.startsWith("open:")) {
@@ -500,6 +503,7 @@ export function useMacosBridge({
     typeof window.webkit?.messageHandlers?.vernierNotifyControl?.postMessage ===
       "function";
   const [nativeNotifyEnabled, setNativeNotifyEnabled] = React.useState<boolean>(false);
+  const holdVersion = useRunHoldStoreVersion();
 
   React.useEffect(() => {
     document.title =
@@ -514,12 +518,13 @@ export function useMacosBridge({
   }, [pendingCount, displayProject]);
 
   React.useEffect(() => {
+    void holdVersion;
     postWebkitMessage(
       window.webkit?.messageHandlers?.vernierMenuState,
       MacosMenuStatePayloadWithBranchSchema,
       buildNativeMenuPayload(displayProject, entities, trimmedBranch),
     );
-  }, [entities, displayProject, trimmedBranch]);
+  }, [entities, displayProject, trimmedBranch, holdVersion]);
 
   useMacosLocaleBridge();
 

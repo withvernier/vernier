@@ -443,6 +443,20 @@ private func testLiveAgents() throws {
     try XCTAssertEqual(targets.map(\.command), [
         "open:VRN-17", "live:changes:VRN-17", "live:editor:VRN-17:R2:43", "live:terminal:VRN-17:R2:43",
     ])
+    let heldRun = MenuQueueItem(code: "VRN-17", title: "Test", subtitle: "R2 · #43", holdActive: true)
+    let heldMenu = VernierAppDelegate().liveAgentMenu(heldRun, project: first.notificationWindow, locale: "ru")
+    let heldTargets = heldMenu.items.compactMap { $0.representedObject as? LiveAgentTarget }
+    try XCTAssertEqual(heldTargets.map(\.command), [
+        "open:VRN-17", "live:changes:VRN-17", "live:editor:VRN-17:R2:43", "live:terminal:VRN-17:R2:43", "live:hold-release:VRN-17:R2:43",
+    ])
+    let remoteHeldMenu = VernierAppDelegate().liveAgentMenu(heldRun, project: first.notificationWindow, locale: "en", isRemote: true)
+    let remoteHeldTargets = remoteHeldMenu.items.compactMap { $0.representedObject as? LiveAgentTarget }
+    try XCTAssertEqual(remoteHeldTargets.map(\.command), [
+        "open:VRN-17", "live:changes:VRN-17", "live:hold-release:VRN-17:R2:43",
+    ])
+    first.applyStatusPayload(["activeRuns": [["code": "VRN-17", "title": "Held", "part": "R2 · #43", "holdActive": true]]])
+    try XCTAssertEqual(first.menuActiveRunItems.first?.holdActive, true)
+    first.menuActiveRunItems = [run]
     for subtitle in ["", "R2", "R2 · #0", "R2 · #43:accept", "R2 · #4\n"] {
         try XCTAssertNil(LiveAgentCommand.workspaceID(MenuQueueItem(code: run.code, title: run.title, subtitle: subtitle)))
     }

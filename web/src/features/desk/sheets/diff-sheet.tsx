@@ -39,6 +39,7 @@ import {
   orderDiffFiles,
 } from "./diff-flow-order";
 import { DiffFlowOutline } from "./diff-flow-outline";
+import { DiffHoldBanner, useDiffSheetHold } from "./diff-hold-banner";
 import { DiffHunkNotesPanel } from "./diff-hunk-notes-panel";
 import { DiffReviewSubthreadPanel } from "./diff-review-subthread-panel";
 import {
@@ -533,6 +534,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
 
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
   const codeRemarksCount = remarks.filter((r) => r.source === "code").length + persistedCount;
+  const hold = useDiffSheetHold(entity, nav.activeTarget, isLive, nav.effectiveFocusTarget, diffFiles);
 
   return (
     <div
@@ -555,6 +557,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
         onCloseSheet={onCloseSheet}
       />
 
+      <DiffHoldBanner controller={hold} />
       <DiffSheetReviewBanners
         entity={entity} activeTarget={nav.activeTarget} diffFiles={diffFiles} isLive={isLive}
         flow={flow} plannedPaths={plannedPaths} serverOutside={serverOutside}
@@ -577,6 +580,7 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
           preloadedData={preloadedData}
           hideToolbarSummary
           onSelectTarget={nav.handleSelectTarget}
+          onOpenInEditor={hold.canOpenInEditor ? hold.openFileInEditor : undefined}
           onAddCodeRemark={onAddCodeRemark}
           onDeleteRemark={onDeleteRemark}
           onOpenC4Node={onOpenC4Node}

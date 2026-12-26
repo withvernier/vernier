@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { clearRunHoldState, setRunHoldState } from "@/api/desk/hold";
 import { getLiveDiff, type LiveDiffSnapshot } from "@/api/desk/live-diff";
 import { overrideGlobals } from "../../../test/with-window";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
@@ -105,6 +106,17 @@ function mount(fetchImpl: typeof fetch) {
 test("the dock offers a live diff button for an active dispatch with a worktree", () => {
   expect(renderToStaticMarkup(dock(true))).toContain('aria-label="Live diff"');
   expect(renderToStaticMarkup(dock(false))).not.toContain('aria-label="Live diff"');
+});
+
+test("the dock shows hold badge and release action when an active dispatch run is held", () => {
+  setRunHoldState({ runId: 1607, taskCode: "VRN-1074", part: "R2", holdActive: true });
+  try {
+    const html = renderToStaticMarkup(dock(true));
+    expect(html).toContain('data-dock-hold-badge="1607"');
+    expect(html).toContain('data-dock-hold-release="1607"');
+  } finally {
+    clearRunHoldState();
+  }
 });
 
 test("the drawer polls by digest and retains the final snapshot when the run ends", async () => {

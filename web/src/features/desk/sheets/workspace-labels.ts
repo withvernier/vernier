@@ -23,6 +23,8 @@ export const workspaceLabels = {
     stale: "Версия изменилась",
     loading: "Загрузка…",
     invalid: "Проверьте настройки",
+    holdActive: "Hold активен",
+    releaseHold: "Завершить правку (снять hold)",
   },
   en: {
     copyPath: "Copy path",
@@ -46,6 +48,8 @@ export const workspaceLabels = {
     stale: "Revision changed",
     loading: "Loading…",
     invalid: "Check settings",
+    holdActive: "Hold active",
+    releaseHold: "Finish editing (release hold)",
   },
   "zh-CN": {
     copyPath: "复制路径",
@@ -69,6 +73,8 @@ export const workspaceLabels = {
     stale: "版本已更改",
     loading: "加载中…",
     invalid: "检查设置",
+    holdActive: "已启用 Hold",
+    releaseHold: "完成编辑（解除 Hold）",
   },
   ja: {
     copyPath: "パスをコピー",
@@ -92,6 +98,8 @@ export const workspaceLabels = {
     stale: "リビジョンが変更されました",
     loading: "読み込み中…",
     invalid: "設定を確認",
+    holdActive: "ホールド中",
+    releaseHold: "編集を完了（ホールド解除）",
   },
   de: {
     copyPath: "Pfad kopieren",
@@ -115,6 +123,8 @@ export const workspaceLabels = {
     stale: "Revision geändert",
     loading: "Laden…",
     invalid: "Einstellungen prüfen",
+    holdActive: "Hold aktiv",
+    releaseHold: "Bearbeitung beenden (Hold aufheben)",
   },
   es: {
     copyPath: "Copiar ruta",
@@ -138,6 +148,8 @@ export const workspaceLabels = {
     stale: "Cambió la revisión",
     loading: "Cargando…",
     invalid: "Revisar ajustes",
+    holdActive: "Hold activo",
+    releaseHold: "Finalizar edición (liberar hold)",
   },
   fr: {
     copyPath: "Copier le chemin",
@@ -161,6 +173,8 @@ export const workspaceLabels = {
     stale: "Révision modifiée",
     loading: "Chargement…",
     invalid: "Vérifier les réglages",
+    holdActive: "Hold actif",
+    releaseHold: "Terminer l’édition (lever le hold)",
   },
   ko: {
     copyPath: "경로 복사",
@@ -184,6 +198,8 @@ export const workspaceLabels = {
     stale: "버전 변경됨",
     loading: "로드 중…",
     invalid: "설정 확인",
+    holdActive: "홀드 활성",
+    releaseHold: "편집 완료 (홀드 해제)",
   },
   "pt-BR": {
     copyPath: "Copiar caminho",
@@ -207,5 +223,7 @@ export const workspaceLabels = {
     stale: "Versão alterada",
     loading: "Carregando…",
     invalid: "Verifique as configurações",
+    holdActive: "Hold ativo",
+    releaseHold: "Concluir edição (liberar hold)",
   },
 } satisfies Record<Locale, Record<string, string>>;

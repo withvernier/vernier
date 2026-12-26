@@ -10,7 +10,10 @@ export interface WorkspaceAction {
   action: WorkspaceActionAction;
   base?: boolean;
   editor?: string;
+  file?: string;
   head?: string;
+  /** @minimum 0 */
+  line?: number;
   run?: number;
   /** @minimum 1 */
   task: number;

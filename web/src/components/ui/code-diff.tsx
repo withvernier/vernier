@@ -120,6 +120,9 @@ export interface CodeDiffCardProps {
   activeLineNumber?: number | null;
   focusLineSeq?: number;
   lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
+  onOpenInEditor?: (filePath: string, line?: number) => void;
+  openInEditorLabel?: string;
+  openLineInEditorLabel?: (line: number) => string;
 }
 
 function groupCommentsByLine(comments: InlineComment[]): Map<string, InlineComment[]> {
@@ -201,6 +204,7 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   collapsed: controlledCollapsed, onToggleCollapsed, comments = [],
   onAddComment, onDeleteComment, onModeChange, onWrapChange, showControls = false,
   scrollContainerRef, maxHeightClassName, activeLineNumber, focusLineSeq, lineAnnotations,
+  onOpenInEditor, openInEditorLabel, openLineInEditorLabel,
 }: CodeDiffCardProps) {
   const resolvedLineAnnotations = useResolvedLineAnnotations(filePath, lineAnnotations);
   const [looking, setLooking] = React.useState(false);
@@ -229,10 +233,23 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
     },
     [onAddComment],
   );
+  const handleOpenFileInEditor = React.useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onOpenInEditor?.(filePath);
+    },
+    [onOpenInEditor, filePath],
+  );
+  const handleOpenLineInEditor = React.useMemo(
+    () => (onOpenInEditor ? (lineNumber: number) => onOpenInEditor(filePath, lineNumber) : undefined),
+    [onOpenInEditor, filePath],
+  );
   const commentsByLine = React.useMemo(() => groupCommentsByLine(comments), [comments]);
   const commentHandlers = {
     commentsByLine, draftLineKey, onToggleDraftLine: setDraftLineKey,
     onSubmitComment: submitComment, onDeleteComment, canAddComment: Boolean(onAddComment),
+    onOpenLineInEditor: handleOpenLineInEditor,
+    openLineInEditorLabel,
   };
 
   return (
@@ -247,7 +264,10 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
         commentsCount={comments.length} collapsed={collapsed} activeMode={activeMode}
         activeWrap={activeWrap} viewed={viewed} copied={copied} hasDraft={draftLineKey !== null}
         showModeControl={Boolean(showControls || onModeChange)} showWrapControl={Boolean(showControls || onWrapChange)}
-        onToggleCollapse={toggleCollapse} onToggleViewed={onToggleViewed} onCopy={onCopy}
+        onToggleCollapse={toggleCollapse} onToggleViewed={onToggleViewed}
+        onOpenInEditor={onOpenInEditor ? handleOpenFileInEditor : undefined}
+        openInEditorLabel={openInEditorLabel}
+        onCopy={onCopy}
         onToggleMode={(e) => { e.stopPropagation(); const next = activeMode === "unified" ? "split" : "unified"; if (onModeChange) onModeChange(next); else setLocalMode(next); }}
         onToggleWrap={(e) => { e.stopPropagation(); const next = !activeWrap; if (onWrapChange) onWrapChange(next); else setLocalWrap(next); }}
       />

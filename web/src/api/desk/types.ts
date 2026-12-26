@@ -106,6 +106,11 @@ export interface DeskTaskRun {
   session_mode?: DeskSessionMode | string | null;
   wave_id?: string | null;
   parent_run_id?: number | null;
+  hold_active?: boolean;
+  hold_actor_id?: string | null;
+  hold_checkpoint_tree_sha?: string | null;
+  lease_fingerprint?: string | null;
+  critical_status?: string | null;
 }
 
 export interface DeskInputCheck {
@@ -414,6 +419,9 @@ export interface RawTopLevelRun {
   session_mode?: string | null;
   wave_id?: string | null;
   parent_run_id?: number | null;
+  hold_active?: boolean;
+  lease_fingerprint?: string | null;
+  critical_status?: string | null;
 }
 
 export interface RawDeskData {

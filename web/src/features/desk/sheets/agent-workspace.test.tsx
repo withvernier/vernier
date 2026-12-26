@@ -243,3 +243,31 @@ test("workspace.yaml warning appears only on configError and header shows count 
     setLocale(prev);
   }
 });
+
+test("WorkspacePanelView displays hold badge and release hold button when a worktree run is held", () => {
+  const prev = getLocale();
+  setLocale("ru");
+  try {
+    const data = makeData({
+      rows: [makeRow({ run: 2196, part: "R3", holdActive: true })],
+    });
+    const html = renderToStaticMarkup(
+      <WorkspacePanelView
+        data={data}
+        editor={data.editors[0]}
+        editors={data.editors}
+        busy={false}
+        error=""
+        perform={noopPerform}
+        onReleaseHold={async () => {}}
+        select={noopSelect}
+      />,
+    );
+    expect(html).toContain('data-workspace-hold-active="2196"');
+    expect(html).toContain('data-workspace-hold-release="2196"');
+    expect(html).toContain(workspaceLabels.ru.holdActive);
+    expect(html).toContain(workspaceLabels.ru.releaseHold);
+  } finally {
+    setLocale(prev);
+  }
+});
