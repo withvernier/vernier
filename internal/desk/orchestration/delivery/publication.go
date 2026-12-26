@@ -53,9 +53,13 @@ func (a *Service) PublishComment(ctx context.Context, id int64) string {
 		})
 		return "unknown"
 	}
+	publisher := deskkit.NormalizeCommentPublisher(a.Jira)
+	if publisher == nil {
+		return recordUnknown(errors.New("Jira не подключена"))
+	}
 	row, err := dbgen.New(a.DB).PubGetClaimedJiraComment(ctx, dbgen.PubGetClaimedJiraCommentParams{
 		RequestID: id,
-		Server:    a.Jira.BaseURL(),
+		Server:    publisher.BaseURL(),
 	})
 	if err != nil {
 		return recordUnknown(err)
@@ -67,7 +71,7 @@ func (a *Service) PublishComment(ctx context.Context, id int64) string {
 		CanAutoRetry: false,
 		UpdatedAt:    &now,
 	})
-	key, err := a.Jira.PostComment(ctx, row.Issue, row.Body)
+	key, err := publisher.PostComment(ctx, row.Issue, row.Body)
 	if err != nil {
 		return recordUnknown(err)
 	}
@@ -97,7 +101,9 @@ func (a *Service) PublishComment(ctx context.Context, id int64) string {
 		CanAutoRetry: false,
 		UpdatedAt:    &sentAt,
 	})
-	a.Publish(deskkit.StreamEvent{Rev: nextRev, Kind: "decision", Request: id})
+	if a.Publish != nil {
+		a.Publish(deskkit.StreamEvent{Rev: nextRev, Kind: "decision", Request: id})
+	}
 	return "sent"
 }
 

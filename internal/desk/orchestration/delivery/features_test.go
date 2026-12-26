@@ -2,7 +2,9 @@ package delivery_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/orchestration/delivery"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
@@ -149,7 +153,7 @@ func featureProject(t *testing.T, server string) *App {
 		authRoot: filepath.Join(root, "desk"),
 		project:  repo.Key,
 		repos:    map[string]gitcheck.Repository{repo.Key: repo},
-		jira:     jiraClient,
+		jira:     deskkit.NormalizeCommentPublisher(jiraClient),
 	}
 }
 
@@ -305,4 +309,126 @@ func TestJiraPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mockCommentPublisher struct {
+	baseURL string
+	post    func(ctx context.Context, issue, body string) (string, error)
+}
+
+func (m *mockCommentPublisher) BaseURL() string { return m.baseURL }
+
+func (m *mockCommentPublisher) PostComment(ctx context.Context, issue, body string) (string, error) {
+	return m.post(ctx, issue, body)
+}
+
+func setupMockPublicationTask(t *testing.T, pub deskkit.CommentPublisher, title, issue, body string) (*App, client, int64) {
+	t.Helper()
+	app := featureProject(t, "")
+	app.jira = pub
+	c := client{handler: app.Handler(testHost)}
+	c.read(t)
+	taskID := c.post(t, Command{Action: "create", Title: title, Repo: "none"}, 200)
+	c.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "Publish via mock"}}}, 200)
+	c.post(t, Command{Action: "approve", ID: c.Tasks[0].Request}, 200)
+	subRes := acceptedAction(t, postFeature(c.handler, Command{
+		Action: "submit", Task: taskID, Part: "R1", Body: "Local report",
+		Issue: issue, JiraBody: body, Rev: c.Rev,
+	}))
+	c.read(t)
+	return app, c, subRes.Request
+}
+
+func TestDeliveryPublishCommentWithCustomPublisher(t *testing.T) {
+	const (
+		mockBaseURL = "https://mock-jira.example.test"
+		draftBody   = "Одобренный комментарий через шов CommentPublisher."
+	)
+
+	t.Run("records unknown before network and transitions to sent", func(t *testing.T) {
+		var (
+			calls            atomic.Int32
+			seenUnknownState bool
+			seenIssue        string
+			seenBody         string
+			app              *App
+			reqID            int64
+		)
+		pub := &mockCommentPublisher{
+			baseURL: mockBaseURL,
+			post: func(_ context.Context, issue, body string) (string, error) {
+				calls.Add(1)
+				seenIssue, seenBody = issue, body
+				fact, ok := deliveryFor(app).CompletionStore().GetSpecFact("", reqID, "")
+				seenUnknownState = ok && fact.Status == delivery.SpecFactUnknown && !fact.CanAutoRetry
+				return "9001", nil
+			},
+		}
+		var c client
+		app, c, reqID = setupMockPublicationTask(t, pub, "Custom publisher sent", "MOCK-1", draftBody)
+
+		appRes := acceptedAction(t, postFeature(c.handler, Command{
+			Action: "approve", ID: reqID, Publish: true, Rev: c.Rev,
+		}))
+		if appRes.Delivery != "sent" || calls.Load() != 1 {
+			t.Fatalf("unexpected delivery=%q calls=%d", appRes.Delivery, calls.Load())
+		}
+		if !seenUnknownState {
+			t.Fatal("expected SpecFactUnknown with CanAutoRetry=false to be recorded before PostComment")
+		}
+		if seenIssue != "MOCK-1" || seenBody != draftBody {
+			t.Fatalf("unexpected PostComment args: issue=%q body=%q", seenIssue, seenBody)
+		}
+
+		fact, ok := deliveryFor(app).CompletionStore().GetSpecFact("", reqID, "")
+		if !ok || fact.Status != delivery.SpecFactPublished || fact.CommentID != "9001" {
+			t.Fatalf("unexpected final completion fact: ok=%v fact=%+v", ok, fact)
+		}
+		v := readFeatures(t, c.handler)
+		gotPub := v.Tasks[0].History[0].Publication
+		want := publicationView{Issue: "MOCK-1", Body: draftBody, Server: mockBaseURL, Status: "sent", Comment: "9001"}
+		if gotPub == nil || *gotPub != want {
+			t.Fatalf("publication = %+v, want %+v", gotPub, want)
+		}
+	})
+
+	t.Run("failure stays unknown and blocks automatic retry", func(t *testing.T) {
+		var calls atomic.Int32
+		pub := &mockCommentPublisher{
+			baseURL: mockBaseURL,
+			post: func(_ context.Context, _, _ string) (string, error) {
+				calls.Add(1)
+				return "", errors.New("mock transport failure")
+			},
+		}
+		app, c, reqID := setupMockPublicationTask(t, pub, "Custom publisher fail", "MOCK-2", draftBody)
+
+		appRes := acceptedAction(t, postFeature(c.handler, Command{
+			Action: "approve", ID: reqID, Publish: true, Rev: c.Rev,
+		}))
+		if appRes.Delivery != "unknown" || calls.Load() != 1 {
+			t.Fatalf("unexpected delivery=%q calls=%d", appRes.Delivery, calls.Load())
+		}
+		if retryStatus := deliveryFor(app).PublishComment(t.Context(), reqID); retryStatus != "unknown" {
+			t.Fatalf("retry PublishComment = %q, want unknown", retryStatus)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("PostComment called %d times after unknown, want 1", calls.Load())
+		}
+	})
+
+	t.Run("typed nil jira client returns unknown safely", func(t *testing.T) {
+		var (
+			typedNil *jira.Client
+			facts    atomic.Pointer[delivery.CompletionFactsStore]
+		)
+		svc := &delivery.Service{Jira: typedNil, Facts: &facts}
+		if got := svc.PublishComment(t.Context(), 42); got != "unknown" {
+			t.Fatalf("PublishComment with typed-nil Jira = %q, want unknown", got)
+		}
+		fact, ok := svc.CompletionStore().GetSpecFact("", 42, "")
+		if !ok || fact.Status != delivery.SpecFactUnknown || fact.CanAutoRetry {
+			t.Fatalf("unexpected fact for typed-nil Jira: ok=%v fact=%+v", ok, fact)
+		}
+	})
 }

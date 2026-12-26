@@ -18,7 +18,6 @@ import (
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
-	"vernier/internal/jira"
 	"vernier/internal/security"
 )
 
@@ -65,7 +64,7 @@ type App struct {
 	db       *pgxpool.Pool
 	project  string
 	repos    map[string]gitcheck.Repository
-	jira     *jira.Client
+	jira     deskkit.CommentPublisher
 	authRoot string
 	h        *harness.Base
 }
@@ -74,7 +73,7 @@ func (a *App) base() *harness.Base {
 	if a.h == nil {
 		a.h = &harness.Base{}
 	}
-	a.h.Sync(a.db, a.project, a.repos, a.authRoot, stateQuery, a.jira, nil)
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, stateQuery, deskkit.NormalizeCommentPublisher(a.jira), nil)
 	return a.h
 }
 

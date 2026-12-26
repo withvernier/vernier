@@ -72,7 +72,7 @@ type App struct {
 	stateQuery string
 	facts      *completion.Store
 	catalog    knowledge.Cache
-	jira       *jira.Client
+	jira       deskkit.CommentPublisher
 	h          *harness.Base
 }
 
@@ -80,7 +80,7 @@ func (a *App) base() *harness.Base {
 	if a.h == nil {
 		a.h = &harness.Base{}
 	}
-	a.h.Sync(a.db, a.project, a.repos, a.authRoot, a.stateQuery, a.jira, &a.stream)
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, a.stateQuery, deskkit.NormalizeCommentPublisher(a.jira), &a.stream)
 	return a.h
 }
 
@@ -258,7 +258,7 @@ func featureProject(t *testing.T, server string) *App {
 	if err := os.MkdirAll(authRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b := harness.NewBase(t, &pgSuite, authRoot, repo, jiraClient)
+	b := harness.NewBase(t, &pgSuite, authRoot, repo, deskkit.NormalizeCommentPublisher(jiraClient))
 	binding, err := harness.BindProject(t.Context(), t, b.DB, repo)
 	if err != nil {
 		t.Fatal(err)

@@ -7,7 +7,6 @@ import (
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
-	"vernier/internal/jira"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,7 +40,7 @@ type Services struct {
 	DB         *pgxpool.Pool
 	Project    string
 	Repos      map[string]gitcheck.Repository
-	Jira       *jira.Client
+	Jira       deskkit.CommentPublisher
 	StateQuery string
 	BranchResolver
 	Events               deskkit.EventPublisher
