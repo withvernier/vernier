@@ -77,14 +77,18 @@ export function TaskTimelineStepBar({
     if (source.sender) metaParts.push(source.sender);
     if (source.timeLabel) metaParts.push(source.timeLabel);
   }
+  const showVersion = typeof version === "number" && version > 1;
   const hasMergeBranch = Boolean(merge && active);
-  if (metaParts.length === 0 && !version && !hasMergeBranch) return null;
+  if (metaParts.length === 0 && !showVersion && !hasMergeBranch) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       {metaParts.length > 0 && <span>{metaParts.join(" · ")}</span>}
-      {version && (
-        <span className="inline-flex h-5 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none text-foreground-secondary">
+      {showVersion && (
+        <span
+          data-plan-version={`v${version}`}
+          className="inline-flex h-5 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none text-foreground-secondary"
+        >
           v{version}
         </span>
       )}

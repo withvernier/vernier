@@ -1,11 +1,32 @@
 import { Bot, Check, Loader2, RotateCcw } from "lucide-react";
 import * as React from "react";
+import {
+  shouldDisplayPartKey,
+  stripGateCodesFromLabel,
+} from "@/api/desk/card-status";
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { getLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
+
+function stripGateCodeText(raw: string): string {
+  const withoutParens = raw.replace(/\s*\(\s*A[1-4]\s*\)\s*/gi, " ").trim();
+  return stripGateCodesFromLabel(withoutParens);
+}
+
+function escalationBadgeLabel(isCritical: boolean, fallback: string): string {
+  const locale = getLocale();
+  if (isCritical) {
+    if (locale === "ru") return "Требует подтверждения";
+    if (locale === "en") return "Needs confirmation";
+    return stripGateCodeText(fallback);
+  }
+  if (locale === "ru") return "Вопрос агента";
+  if (locale === "en") return "Agent question";
+  return stripGateCodeText(fallback);
+}
 
 function hasMeaningfulCriticalValue(value?: string | null): boolean {
   const trimmed = (value ?? "").trim();
@@ -98,8 +119,11 @@ function EscalationOptionsBlock({
 
   return (
     <div data-slot="question-options" className="space-y-2">
-      <span className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg">
-        {t("sheet.chooseOptionL1")}
+      <span
+        title={t("sheet.chooseOptionL1")}
+        className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg"
+      >
+        {stripGateCodeText(t("sheet.chooseOptionL1"))}
       </span>
       <div className="grid gap-1.5">
         {entity.liveRef.options.map((opt, idx) => {
@@ -157,11 +181,11 @@ function EscalationCriticalBlock({
 }: {
   entity: StreamEntity;
   isMutating?: boolean;
-  onDecideCritical: (
+  onDecideCritical?: (
     item: NonNullable<StreamEntity["inboxItem"]>,
     verdict: "approve" | "return",
   ) => unknown;
-  onOpenReturnDialog: () => void;
+  onOpenReturnDialog?: () => void;
 }) {
   const t = useT();
   const critical = entity.liveRef?.critical;
@@ -172,13 +196,27 @@ function EscalationCriticalBlock({
     "reason" in critical && typeof critical.reason === "string"
       ? critical.reason.trim()
       : "";
+  const showPart = Boolean(
+    critical.part &&
+      shouldDisplayPartKey({ parts: entity.parts ?? [] }, critical.part),
+  );
+  const criticalBaseTitle = stripGateCodeText(t("sheet.criticalL3Title"));
+  const criticalHeading = showPart
+    ? `${criticalBaseTitle} · ${critical.part}`
+    : criticalBaseTitle;
+  const criticalTooltip = critical.part
+    ? t("sheet.criticalL3PartTitle", { part: critical.part })
+    : t("sheet.criticalL3Title");
+  const allowLabel = stripGateCodeText(t("footer.allowL3"));
+  const hasInlineActions = Boolean(onDecideCritical || onOpenReturnDialog);
 
   return (
     <div data-slot="critical-gate" className="space-y-3">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-danger-fg">
-        {critical.part
-          ? t("sheet.criticalL3PartTitle", { part: critical.part })
-          : t("sheet.criticalL3Title")}
+      <div
+        title={criticalTooltip}
+        className="text-[11px] font-semibold uppercase tracking-wider text-danger-fg"
+      >
+        {criticalHeading}
       </div>
       {(hasBefore || hasChange) && (
         <div
@@ -214,26 +252,31 @@ function EscalationCriticalBlock({
           <MarkdownProse content={criticalReason} />
         </div>
       )}
-      {!critical.verdict && (
+      {!critical.verdict && hasInlineActions && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <Button
-            variant="primary"
-            size="xs"
-            disabled={isMutating}
-            onClick={() => onDecideCritical(entity.inboxItem!, "approve")}
-          >
-            <Check className="size-3.5" />
-            {t("footer.allowL3")}
-          </Button>
-          <Button
-            variant="destructive-outline"
-            size="xs"
-            disabled={isMutating}
-            onClick={() => onOpenReturnDialog()}
-          >
-            <RotateCcw className="size-3.5" />
-            {t("footer.forbid")}
-          </Button>
+          {onDecideCritical && (
+            <Button
+              variant="primary"
+              size="xs"
+              disabled={isMutating}
+              title={t("footer.allowL3")}
+              onClick={() => onDecideCritical(entity.inboxItem!, "approve")}
+            >
+              <Check className="size-3.5" />
+              {allowLabel}
+            </Button>
+          )}
+          {onOpenReturnDialog && (
+            <Button
+              variant="destructive-outline"
+              size="xs"
+              disabled={isMutating}
+              onClick={() => onOpenReturnDialog()}
+            >
+              <RotateCcw className="size-3.5" />
+              {t("footer.forbid")}
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -247,11 +290,11 @@ export interface AgentEscalationCardProps {
     item: NonNullable<StreamEntity["inboxItem"]>,
     option: string,
   ) => unknown;
-  onDecideCritical: (
+  onDecideCritical?: (
     item: NonNullable<StreamEntity["inboxItem"]>,
     verdict: "approve" | "return",
   ) => unknown;
-  onOpenReturnDialog: () => void;
+  onOpenReturnDialog?: () => void;
 }
 
 /**
@@ -274,7 +317,16 @@ export function AgentEscalationCard({
   const agentBody = resolveEscalationAgentBody(entity, letter);
   const sender = letter?.sender || entity.author;
   const timeLabel = letter?.timeLabel || entity.time;
-  const partKey = entity.liveRef?.critical?.part || entity.part;
+  const rawPartKey = entity.liveRef?.critical?.part || entity.part;
+  const partKey =
+    rawPartKey &&
+    shouldDisplayPartKey({ parts: entity.parts ?? [] }, rawPartKey)
+      ? rawPartKey
+      : undefined;
+  const badgeTitle = isCritical
+    ? t("sheet.levelBadge.L3")
+    : t("sheet.levelBadge.L1");
+  const badgeLabel = escalationBadgeLabel(isCritical, badgeTitle);
 
   return (
     <article
@@ -310,8 +362,10 @@ export function AgentEscalationCard({
           )}
         </div>
         <span
+          data-escalation-badge="true"
+          title={badgeTitle}
           className={cn(
-            "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border px-1.5 font-mono text-[10.5px] font-semibold leading-none",
+            "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border px-1.5 text-[11px] font-medium leading-none",
             isCritical
               ? "border-l3-border bg-l3-bg text-l3-fg"
               : "border-l1-border bg-l1-bg text-l1-fg",
@@ -323,7 +377,7 @@ export function AgentEscalationCard({
               isCritical ? "bg-l3-bar" : "bg-l1-bar",
             )}
           />
-          {isCritical ? t("sheet.levelBadge.L3") : t("sheet.levelBadge.L1")}
+          {badgeLabel}
         </span>
       </div>
 

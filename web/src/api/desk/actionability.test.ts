@@ -1,6 +1,12 @@
 import { afterEach, expect, it } from "bun:test";
 import { ZodError } from "zod";
-import { fetchActionability } from "./actionability";
+import {
+  fetchActionability,
+  getActionabilityReasonCode,
+  isActionabilityMergeBlocked,
+  isOperatorActionability,
+  type TaskActionability,
+} from "./actionability";
 
 const task = {
   task_id: "migration",
@@ -81,4 +87,53 @@ it("forwards include_closed query parameter to /api/actionability", async () => 
     "/api/actionability?include_closed=true&limit=200",
     "/api/actionability?include_closed=false&limit=50&offset=50",
   ]);
+});
+
+it("parses optional action_scope and detects merge_blocked reason and operator actionability", async () => {
+  const operatorTask: TaskActionability = {
+    task_id: "t-op",
+    lifecycle: "open",
+    phase: "plan_review",
+    group: "mine",
+    action_scope: "desk_operator",
+    primary_action: "start",
+    available_actions: ["start"],
+    reason: "plan_review_pending",
+  };
+  const workerTask: TaskActionability = {
+    task_id: "t-worker",
+    lifecycle: "open",
+    phase: "results_due",
+    group: "mine",
+    action_scope: "agent_worker",
+    primary_action: "review_result",
+    available_actions: ["review_result"],
+    reason: "work_due",
+  };
+  const mergeBlockedTask: TaskActionability = {
+    task_id: "t-merge-blocked",
+    lifecycle: "open",
+    phase: "merge_due",
+    group: "mine",
+    reason: { code: "merge_blocked" },
+  };
+  mockResponse({ items: [operatorTask, workerTask, mergeBlockedTask], counts, rev: 16 });
+
+  const result = await fetchActionability();
+  expect(result.items[0]?.action_scope).toBe("desk_operator");
+  expect(result.items[1]?.action_scope).toBe("agent_worker");
+  expect(result.items[2]?.action_scope).toBeUndefined();
+
+  expect(isOperatorActionability(operatorTask)).toBe(true);
+  expect(isOperatorActionability(workerTask)).toBe(false);
+  expect(isOperatorActionability({ ...operatorTask, action_scope: undefined, primary_action: "start", available_actions: ["start"] })).toBe(false);
+  expect(isOperatorActionability({ ...operatorTask, action_scope: undefined, primary_action: "start", available_actions: ["start", "merge"] })).toBe(true);
+  expect(isOperatorActionability({ ...operatorTask, action_scope: undefined, primary_action: undefined, available_actions: undefined })).toBe(true);
+  expect(isOperatorActionability({ ...operatorTask, group: "other" })).toBe(false);
+  expect(isOperatorActionability({ ...operatorTask, lifecycle: "cancelled" })).toBe(false);
+
+  expect(getActionabilityReasonCode(mergeBlockedTask)).toBe("merge_blocked");
+  expect(isActionabilityMergeBlocked(mergeBlockedTask)).toBe(true);
+  expect(isActionabilityMergeBlocked({ reason: "merge_blocked" })).toBe(true);
+  expect(isActionabilityMergeBlocked({ reason: "work_due" })).toBe(false);
 });

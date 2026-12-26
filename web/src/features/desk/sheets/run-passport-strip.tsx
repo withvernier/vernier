@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   FileWarning,
   ShieldAlert,
-  ShieldCheck,
   Unplug,
   Zap,
 } from "lucide-react";
@@ -11,7 +10,7 @@ import * as React from "react";
 import type { DeskCheckOutcome } from "@/api/desk/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { useLocale, useT } from "@/lib/i18n";
 import { normalizeDiffPath } from "./diff-flow-order";
 import {
   type CommitFactSheet,
@@ -205,10 +204,36 @@ export function extractFactSheetDiffSets(
   };
 }
 
+function formatPassportChecksLabel(
+  digest: FactSheetDigest,
+  isPartial: boolean,
+  locale: string,
+  tr: ReturnType<typeof useT>,
+): string {
+  const base = tr("sheet.passport.checks", {
+    passed: digest.evaluatedCount,
+    total: digest.impactTotalCount,
+  });
+  if (!isPartial) return base;
+  if (locale === "ru") {
+    return `${base} (не проверено: ${digest.unevaluatedCount})`;
+  }
+  if (locale === "en") {
+    return `${base} (unchecked: ${digest.unevaluatedCount})`;
+  }
+  const localized = tr("sheet.passport.a0Uncovered", {
+    covered: digest.evaluatedCount,
+    total: digest.impactTotalCount,
+    uncovered: digest.unevaluatedCount,
+  });
+  return localized.replace(/^A0\s*[:：]\s*\d+\/\d+/i, base);
+}
+
 function PassportA0Pill({ digest }: { digest: FactSheetDigest }) {
   const tr = useT();
+  const [locale] = useLocale();
   const isPartial = digest.unevaluatedCount > 0;
-  const title =
+  const rawTooltip =
     isPartial && digest.unevaluatedPackages.length > 0
       ? tr("sheet.passport.a0UncoveredTooltip", {
           packages: digest.unevaluatedPackages.join(", "),
@@ -217,6 +242,8 @@ function PassportA0Pill({ digest }: { digest: FactSheetDigest }) {
           covered: digest.evaluatedCount,
           total: digest.impactTotalCount,
         });
+  const title = /\bA0\b/.test(rawTooltip) ? rawTooltip : `A0 · ${rawTooltip}`;
+  const label = formatPassportChecksLabel(digest, isPartial, locale, tr);
   return (
     <Badge
       variant={isPartial ? "warning" : "success"}
@@ -229,16 +256,7 @@ function PassportA0Pill({ digest }: { digest: FactSheetDigest }) {
       ) : (
         <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
       )}
-      {isPartial
-        ? tr("sheet.passport.a0Uncovered", {
-            covered: digest.evaluatedCount,
-            total: digest.impactTotalCount,
-            uncovered: digest.unevaluatedCount,
-          })
-        : tr("sheet.passport.a0Coverage", {
-            covered: digest.evaluatedCount,
-            total: digest.impactTotalCount,
-          })}
+      {label}
     </Badge>
   );
 }
@@ -330,6 +348,7 @@ export function RunPassportStrip({
   className,
 }: RunPassportStripProps) {
   const tr = useT();
+  const [locale] = useLocale();
   const digest = React.useMemo(
     () => (factSheet ? summarizeFactSheet(factSheet) : null),
     [factSheet],
@@ -340,36 +359,43 @@ export function RunPassportStrip({
   const outcomesPassed = checkOutcomes?.filter((o) => o.passed).length ?? 0;
   const hasA0Coverage =
     digest.impactTotalCount > 0 || digest.unevaluatedCount > 0;
-  const hasTestGuard =
-    testGuardPassed !== null && testGuardPassed !== undefined;
+  const showTestGuardFailure = testGuardPassed === false;
+  const testGuardFailLabel =
+    locale === "ru"
+      ? "Контроль тестов"
+      : locale === "en"
+        ? "Test guard"
+        : tr("sheet.passport.testGuardFail");
   const hasAnyPill =
-    hasA0Coverage || hasTestGuard || outcomesTotal > 0 || digest.hasAnyFinding;
+    hasA0Coverage ||
+    showTestGuardFailure ||
+    outcomesTotal > 0 ||
+    digest.hasAnyFinding;
 
   return (
     <div
       data-run-passport-strip="true"
       role="group"
       aria-label={tr("sheet.passport.ariaLabel")}
+      title={
+        testGuardPassed === true
+          ? tr("sheet.passport.testGuardPass")
+          : undefined
+      }
       className={cn(
         "flex flex-wrap items-center gap-1.5 rounded-xl border border-border-subtle bg-surface-subtle/50 px-2.5 py-1.5",
         className,
       )}
     >
       {hasA0Coverage && <PassportA0Pill digest={digest} />}
-      {hasTestGuard && (
+      {showTestGuardFailure && (
         <Badge
-          variant={testGuardPassed ? "success" : "danger"}
-          mono
-          data-passport-test-guard={testGuardPassed ? "pass" : "fail"}
+          variant="danger"
+          data-passport-test-guard="fail"
+          title={tr("sheet.passport.testGuardFail")}
         >
-          {testGuardPassed ? (
-            <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
-          ) : (
-            <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
-          )}
-          {testGuardPassed
-            ? tr("sheet.passport.testGuardPass")
-            : tr("sheet.passport.testGuardFail")}
+          <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
+          {testGuardFailLabel}
         </Badge>
       )}
       {outcomesTotal > 0 && (

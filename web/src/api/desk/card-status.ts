@@ -1,6 +1,16 @@
-import type { TaskActionability } from "@/api/desk/actionability";
+import {
+  type ActionabilityGroup,
+  type BoundActionabilityCommand,
+  getActionabilityActionKind,
+  getActionabilityCommand,
+  getActionabilityReasonCode,
+  isActionabilityMergeBlocked,
+  isOperatorActionability,
+  type TaskActionability,
+} from "@/api/desk/actionability";
 import type { Integration } from "@/api/generated/model";
 import { t } from "@/lib/i18n";
+import { humanStateLabel } from "@/lib/stream-entity-labels";
 import type { StreamEntity } from "@/lib/stream-items";
 
 export type CardStatusTone = "success" | "warning" | "danger" | "info" | "neutral";
@@ -12,6 +22,24 @@ export interface CardStatusSpec {
   variant: CardStatusTone;
   isBlocked: boolean;
   ping?: boolean;
+}
+
+export interface NextStepPrimaryCta {
+  kind: string;
+  label: string;
+  part?: string;
+  command: BoundActionabilityCommand | null;
+  enabled: boolean;
+}
+
+export interface NextStepView {
+  group: ActionabilityGroup;
+  tone: CardStatusTone;
+  factLabel: string;
+  stopReason: string | null;
+  primaryCta: NextStepPrimaryCta | null;
+  secondarySummary: string | null;
+  delegatedOrigin: "human_direct" | "delegated_auto" | null;
 }
 
 export interface PartStatusStyle {
@@ -153,117 +181,32 @@ export function resolvePartStatusStyle(
 
 function resolveClosedCardStatus(closedStatus: string): CardStatusSpec {
   const s = closedStatus.trim().toLowerCase();
-  if (s === "superseded") {
-    return {
-      code: "superseded",
-      label: t("state.superseded"),
-      variant: "neutral",
-      isBlocked: false,
-    };
-  }
-  if (s === "cancelled" || s === "canceled") {
-    return {
-      code: "cancelled",
-      label: t("state.cancelled"),
-      variant: "neutral",
-      isBlocked: false,
-    };
-  }
-  if (s === "done" || s === "completed" || s === "merged") {
-    return {
-      code: s,
-      label: t("state.done"),
-      variant: "success",
-      isBlocked: false,
-    };
-  }
-  return {
-    code: "closed",
-    label: t("state.closed"),
-    variant: "neutral",
-    isBlocked: false,
-  };
+  if (s === "superseded") return { code: "superseded", label: t("state.superseded"), variant: "neutral", isBlocked: false };
+  if (s === "cancelled" || s === "canceled") return { code: "cancelled", label: t("state.cancelled"), variant: "neutral", isBlocked: false };
+  if (s === "done" || s === "completed" || s === "merged") return { code: s, label: t("state.done"), variant: "success", isBlocked: false };
+  return { code: "closed", label: t("state.closed"), variant: "neutral", isBlocked: false };
 }
 
-function resolveActionabilityOverride(
-  actionability?: TaskActionability,
-): CardStatusSpec | null {
+function resolveActionabilityOverride(actionability?: TaskActionability): CardStatusSpec | null {
   if (!actionability) return null;
-  const reason = (
-    typeof actionability.reason === "string"
-      ? actionability.reason
-      : actionability.reason.code
-  )
-    .trim()
-    .toLowerCase();
-  if (reason === "critical_renewal_due") {
-    return {
-      code: "critical_renew",
-      label: t("state.criticalRenew"),
-      variant: "warning",
-      isBlocked: true,
-    };
-  }
-  if (reason === "critical_unavailable") {
-    return {
-      code: "critical_unauthorized",
-      label: t("state.criticalUnauthorized"),
-      variant: "danger",
-      isBlocked: true,
-    };
-  }
-  if (reason === "critical_returned") {
-    return {
-      code: "critical_returned",
-      label: t("state.criticalReturned"),
-      variant: "warning",
-      isBlocked: true,
-    };
-  }
+  if (actionability.lifecycle !== "open") return resolveClosedCardStatus(actionability.lifecycle);
+  const reason = getActionabilityReasonCode(actionability);
+  if (reason === "merge_blocked") return { code: "merge_blocked", label: t("timeline.stepMergeBlocked"), variant: "danger", isBlocked: true };
+  if (reason === "critical_renewal_due") return { code: "critical_renew", label: t("state.criticalRenew"), variant: "warning", isBlocked: true };
+  if (reason === "critical_unavailable") return { code: "critical_unauthorized", label: t("state.criticalUnauthorized"), variant: "danger", isBlocked: true };
+  if (reason === "critical_returned") return { code: "critical_returned", label: t("state.criticalReturned"), variant: "warning", isBlocked: true };
   return null;
 }
 
-function resolvePendingCardStatus(
-  entity: StreamEntity,
-  mergeBlocked: boolean,
-): CardStatusSpec {
+function resolvePendingCardStatus(entity: StreamEntity, mergeBlocked: boolean): CardStatusSpec {
   if (entity.level === "L4") {
     return mergeBlocked
-      ? {
-          code: "merge_blocked",
-          label: t("timeline.stepMergeBlocked"),
-          variant: "danger",
-          isBlocked: true,
-        }
-      : {
-          code: "merge_ready",
-          label: t("state.toMerge"),
-          variant: "success",
-          isBlocked: false,
-        };
+      ? { code: "merge_blocked", label: t("timeline.stepMergeBlocked"), variant: "danger", isBlocked: true }
+      : { code: "merge_ready", label: t("state.toMerge"), variant: "success", isBlocked: false };
   }
-  if (entity.level === "L3") {
-    return {
-      code: "critical_pending",
-      label: t("state.criticalL3"),
-      variant: "danger",
-      isBlocked: false,
-    };
-  }
-  if (entity.level === "L1") {
-    return {
-      code: "awaiting_answer",
-      label: t("state.awaitingAnswer"),
-      variant: "info",
-      isBlocked: false,
-    };
-  }
-  return {
-    code: "waiting_decision",
-    label: t("state.waitingDecision"),
-    variant: "warning",
-    isBlocked: false,
-  };
+  if (entity.level === "L3") return { code: "critical_pending", label: t("state.criticalL3"), variant: "danger", isBlocked: false };
+  if (entity.level === "L1") return { code: "awaiting_answer", label: t("state.awaitingAnswer"), variant: "info", isBlocked: false };
+  return { code: "waiting_decision", label: t("state.waitingDecision"), variant: "warning", isBlocked: false };
 }
 
 function resolveKnownStateStatus(state: string): CardStatusSpec | null {
@@ -344,7 +287,12 @@ export function resolveCardStatus(
     return { code: "group", label: t("state.group"), variant: "neutral", isBlocked: false };
   }
 
-  const mergeBlocked = isMergeBlocked(entity.liveRef?.merge);
+  const actionOverride = resolveActionabilityOverride(actionability);
+  if (actionOverride) return actionOverride;
+
+  const mergeBlocked =
+    isMergeBlocked(entity.liveRef?.merge) ||
+    isActionabilityMergeBlocked(actionability);
   if (entity.isPending) return resolvePendingCardStatus(entity, mergeBlocked);
   if (entity.kind === "merge" && mergeBlocked) {
     return {
@@ -355,12 +303,13 @@ export function resolveCardStatus(
     };
   }
 
-  const actionOverride = resolveActionabilityOverride(actionability);
-  if (actionOverride) return actionOverride;
-
-  const state = entity.state.trim().toLowerCase();
+  const rawState = actionability?.phase?.trim() || entity.state;
+  const state = rawState.trim().toLowerCase();
   const known = resolveKnownStateStatus(state);
   if (known) return known;
+  if (state === "plan_review" || state === "plan_pending" || state === "awaiting_plan") {
+    return { code: "plan_review", label: t("state.planReview"), variant: "warning", isBlocked: false };
+  }
   if (state.includes("review")) {
     return { code: state, label: t("state.inReview"), variant: "info", isBlocked: false };
   }
@@ -369,9 +318,228 @@ export function resolveCardStatus(
   }
   return {
     code: state || "in_progress",
-    label: humanFallback(entity.state, t("state.inProgress")),
+    label: humanFallback(rawState, t("state.inProgress")),
     variant: "info",
     isBlocked: false,
     ping: entity.runs.length > 0,
+  };
+}
+
+const SNAKE_CASE_STATUS_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i;
+
+/** Removes internal A1..A4 gate codes from user-facing fact labels and CTAs. */
+export function stripGateCodesFromLabel(raw: string): string {
+  const cleaned = raw
+    .replace(/(?:^|\s*[·—–-]\s*)\bA[1-4]\b(?:\s*[·—–-]\s*|$)/gi, " ")
+    .replace(/\bA[1-4]\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s·—–-]+|[\s·—–-]+$/g, "")
+    .trim();
+  if (!cleaned) return raw.trim();
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/** Hides the machine key `R1` for single-part tasks (`<= 1` parts), preserving part labels when `> 1` parts exist. */
+export function shouldDisplayPartKey(
+  entity: Pick<StreamEntity, "parts">,
+  part?: string | null,
+  actionability?: TaskActionability,
+): boolean {
+  const normalized = part?.trim();
+  if (!normalized || normalized.toLowerCase() === "plan") return false;
+  const projectedCount = actionability?.secondary_parts
+    ? actionability.secondary_parts.length + (actionability.primary_part ? 1 : 0)
+    : 0;
+  if (Math.max(entity.parts.length, projectedCount) > 1) return true;
+  return normalized.toUpperCase() !== "R1";
+}
+
+function sanitizeFactLabel(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const translated = SNAKE_CASE_STATUS_RE.test(trimmed)
+    ? humanStateLabel(trimmed, fallback)
+    : trimmed;
+  const safe = SNAKE_CASE_STATUS_RE.test(translated.trim())
+    ? fallback
+    : translated;
+  return stripGateCodesFromLabel(safe);
+}
+
+function resolveNextStepGroup(
+  entity: StreamEntity,
+  actionability?: TaskActionability,
+): ActionabilityGroup {
+  if (actionability) {
+    if (actionability.group === "mine" && !isOperatorActionability(actionability)) {
+      return "other";
+    }
+    return actionability.group;
+  }
+  if (
+    entity.closedStatus ||
+    entity.state === "evidence_complete" ||
+    entity.state === "done" ||
+    entity.state === "approved" ||
+    entity.state === "dismissed"
+  ) {
+    return "past";
+  }
+  return entity.isPending ? "mine" : "other";
+}
+
+function resolveMergeCtaLabel(entity: StreamEntity, blocked: boolean): string {
+  if (blocked) return t("footer.mergeBlocked");
+  const mergeCount = entity.pendingMergeItems?.length ?? 0;
+  return mergeCount > 1
+    ? `${t("footer.merge")} (${mergeCount})`
+    : t("footer.merge");
+}
+
+function resolvePrimaryCtaLabel(
+  kind: string,
+  entity: StreamEntity,
+  part: string | undefined,
+  blockedMerge: boolean,
+  actionability?: TaskActionability,
+): string {
+  if (kind === "merge") return resolveMergeCtaLabel(entity, blockedMerge);
+  if (kind === "review_plan") return t("sheet.approvePlan");
+  if (kind === "review_critical" || kind === "approve_critical") {
+    return stripGateCodesFromLabel(t("footer.allowL3"));
+  }
+  if (kind === "answer_question") return t("stream.statusAnswer");
+  if (kind === "return") return t("sheet.returnForRevision");
+  if (part && shouldDisplayPartKey(entity, part, actionability)) {
+    return t("footer.acceptPart", { part });
+  }
+  return t("coordinator.cardAccept");
+}
+
+function resolveNextStepPrimaryCta(
+  entity: StreamEntity,
+  group: ActionabilityGroup,
+  spec: CardStatusSpec,
+  blockedMerge: boolean,
+  actionability?: TaskActionability,
+  rev?: number,
+): NextStepPrimaryCta | null {
+  if (group !== "mine") return null;
+  const command =
+    actionability && rev ? getActionabilityCommand(actionability, rev) : null;
+  if (command) {
+    const kind = getActionabilityActionKind(command.action) || "review_result";
+    const part =
+      command.part ??
+      actionability?.primary_part ??
+      entity.liveRef?.partKey ??
+      entity.part ??
+      undefined;
+    const enabled = !(kind === "merge" && blockedMerge);
+    return {
+      kind,
+      label: resolvePrimaryCtaLabel(kind, entity, part, blockedMerge, actionability),
+      part,
+      command,
+      enabled,
+    };
+  }
+
+  const rawActionKind = getActionabilityActionKind(actionability?.primary_action);
+  const part =
+    actionability?.primary_part ??
+    entity.liveRef?.partKey ??
+    entity.part ??
+    undefined;
+  const phase = (actionability?.phase ?? entity.state).trim().toLowerCase();
+  const kind =
+    rawActionKind ||
+    (entity.kind === "merge" || entity.level === "L4" || phase === "merge_due"
+      ? "merge"
+      : entity.level === "L3"
+        ? "review_critical"
+        : entity.kind === "question" || entity.level === "L1"
+          ? "answer_question"
+          : phase === "plan_review" ||
+              phase === "plan_pending" ||
+              phase === "awaiting_plan" ||
+              (!part && Boolean(entity.liveRef?.requestId))
+            ? "review_plan"
+            : "review_result");
+  const rejectedByContract = Boolean(
+    actionability && rev && actionability.primary_action,
+  );
+  const enabled = !rejectedByContract && !(kind === "merge" && blockedMerge) && !spec.isBlocked;
+  return {
+    kind,
+    label: resolvePrimaryCtaLabel(kind, entity, part, blockedMerge, actionability),
+    part,
+    command: null,
+    enabled,
+  };
+}
+
+function formatSecondarySummary(
+  secondaryParts?: TaskActionability["secondary_parts"],
+): string | null {
+  if (!secondaryParts || secondaryParts.length === 0) return null;
+  return secondaryParts
+    .map((part) => {
+      const label = sanitizeFactLabel(
+        humanStateLabel(part.phase, t("state.inProgress")),
+        t("state.inProgress"),
+      );
+      return `${part.part} · ${label}`;
+    })
+    .join(", ");
+}
+
+/**
+ * Unified pure next-step projection over ADR-0060 `TaskActionability` and `StreamEntity`.
+ * Feeds Stream rows, task footers, and headers without leaking raw `snake_case` states or `A1..A4` codes.
+ */
+export function resolveNextStepView(
+  entity: StreamEntity,
+  actionability?: TaskActionability,
+  rev?: number,
+): NextStepView {
+  const group = resolveNextStepGroup(entity, actionability);
+  const spec = resolveCardStatus(entity, humanStateLabel, actionability);
+  const blockedMerge =
+    isMergeBlocked(entity.liveRef?.merge) ||
+    isActionabilityMergeBlocked(actionability);
+  const fallbackLabel =
+    group === "mine"
+      ? t("state.waitingDecision")
+      : group === "past"
+        ? t("state.done")
+        : t("state.inProgress");
+  const factLabel = sanitizeFactLabel(spec.label, fallbackLabel);
+  const stopReason = blockedMerge
+    ? (mergeBlockedReason(entity.liveRef?.merge) ??
+      (actionability?.explanation?.trim() || t("timeline.stepMergeBlocked")))
+    : spec.isBlocked
+      ? actionability?.explanation?.trim() || factLabel
+      : null;
+  const delegatedOrigin =
+    actionability?.decision_origin === "human_direct" ||
+    actionability?.decision_origin === "delegated_auto"
+      ? actionability.decision_origin
+      : null;
+  return {
+    group,
+    tone: spec.variant,
+    factLabel,
+    stopReason,
+    primaryCta: resolveNextStepPrimaryCta(
+      entity,
+      group,
+      spec,
+      blockedMerge,
+      actionability,
+      rev,
+    ),
+    secondarySummary: formatSecondarySummary(actionability?.secondary_parts),
+    delegatedOrigin,
   };
 }

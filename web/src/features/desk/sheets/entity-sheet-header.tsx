@@ -18,17 +18,28 @@ import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isProposal } from "@/features/task-timeline/timeline";
-import { isMergeBlocked } from "@/api/desk/card-status";
+import {
+  isMergeBlocked,
+  shouldDisplayPartKey,
+  stripGateCodesFromLabel,
+} from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
-import { t, useT } from "@/lib/i18n";
+import { getLocale, t, useT } from "@/lib/i18n";
 import { isPlanReviewEntity, type StreamEntity } from "@/lib/stream-items";
-import { RiskEvidenceChip } from "./sheet-labels";
+import { type ExtendedStreamEntity, RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
 const LazyAgentWorkspace = lazy(() =>
   import("./agent-workspace").then((m) => ({ default: m.AgentWorkspace })),
 );
+
+const PASSING_INPUT_CHECK_STATUSES = new Set([
+  "passed",
+  "ok",
+  "accepted",
+  "verified",
+]);
 
 function compactLevelLabel(level: string): string | undefined {
   if (level === "L1") return t("sheet.levelBadge.L1");
@@ -38,33 +49,115 @@ function compactLevelLabel(level: string): string | undefined {
   return undefined;
 }
 
+function criticalPendingLabel(): string {
+  const locale = getLocale();
+  if (locale === "ru") return "Требует подтверждения";
+  if (locale === "en") return "Needs confirmation";
+  return stripGateCodesFromLabel(t("sheet.levelBadge.L3"));
+}
+
+/**
+ * Quiet precision: hide green low-risk chip in header when risk is low and all checks pass.
+ * Full risk details remain in Properties popover and RunPassportStrip.
+ */
+export function shouldShowHeaderRiskChip(entity: StreamEntity): boolean {
+  if (entity.kind === "group") return false;
+  const ext = entity as ExtendedStreamEntity;
+  const riskTier = (ext.resultRisk?.tier || entity.risk || "low").toLowerCase();
+  if (riskTier === "medium" || riskTier === "high") return true;
+  if (entity.parts.some((p) => p.testGuardPassed === false)) return true;
+  const hasBadEvidence = (
+    evidence?: ReadonlyArray<{ status: string }>,
+  ): boolean =>
+    Boolean(
+      evidence?.some(
+        (ev) =>
+          ev.status === "failed" ||
+          ev.status === "skipped" ||
+          ev.status === "missing",
+      ),
+    );
+  if (hasBadEvidence(entity.liveRef?.evidence)) return true;
+  if (
+    entity.history.some(
+      (h) =>
+        h.guardPassed === false ||
+        Boolean(h.checkOutcomes?.some((o) => !o.passed)) ||
+        hasBadEvidence(h.evidence),
+    )
+  ) {
+    return true;
+  }
+  return entity.inputChecks.some((c) => {
+    const s = c.status.trim().toLowerCase();
+    return Boolean(s && !PASSING_INPUT_CHECK_STATUSES.has(s));
+  });
+}
+
 export function resolvePendingLevelBadge(
   entity: StreamEntity,
   lc: Pick<EntitySheetState["lc"], "label" | "pill" | "dot">,
-): { text: string; pillClass: string; dotClass: string } {
+): { text: string; title?: string; pillClass: string; dotClass: string } {
   if (isProposal(entity)) {
     return { text: t("stream.statusProposal"), pillClass: lc.pill, dotClass: lc.dot };
   }
   if (entity.level === "L4" && isMergeBlocked(entity.liveRef?.merge)) {
     return {
-      text: t("sheet.levelBadge.L4Blocked"),
+      text: t("stream.statusMergeBlocked"),
+      title: t("sheet.levelBadge.L4Blocked"),
       pillClass: "border-danger-border bg-danger-bg text-danger-fg",
       dotClass: "bg-danger-fg",
     };
   }
-  if (entity.level === "L2") {
-    if (isPlanReviewEntity(entity)) {
-      return { text: t("sheet.levelBadge.L2Plan"), pillClass: lc.pill, dotClass: lc.dot };
-    }
-    const part = entity.liveRef?.partKey || entity.part;
+  if (entity.level === "L4") {
+    const readyText = t("timeline.stepMergeReady");
     return {
-      text: part ? t("sheet.levelBadge.L2Part", { part }) : t("sheet.levelBadge.L2"),
+      text: readyText,
+      title: `A4 · ${readyText}`,
       pillClass: lc.pill,
       dotClass: lc.dot,
     };
   }
+  if (entity.level === "L3") {
+    return {
+      text: criticalPendingLabel(),
+      title: t("sheet.levelBadge.L3"),
+      pillClass: lc.pill,
+      dotClass: lc.dot,
+    };
+  }
+  if (entity.level === "L1") {
+    return {
+      text: t("timeline.stepAnswerNeeded"),
+      title: t("sheet.levelBadge.L1"),
+      pillClass: lc.pill,
+      dotClass: lc.dot,
+    };
+  }
+  if (entity.level === "L2") {
+    if (isPlanReviewEntity(entity)) {
+      return {
+        text: t("stream.statusPlan"),
+        title: t("sheet.levelBadge.L2Plan"),
+        pillClass: lc.pill,
+        dotClass: lc.dot,
+      };
+    }
+    const part = entity.liveRef?.partKey || entity.part;
+    const showPart = Boolean(part && shouldDisplayPartKey(entity, part));
+    return {
+      text: showPart
+        ? t("stream.statusReviewPart", { part: part! })
+        : stripGateCodesFromLabel(t("sheet.levelBadge.L2")),
+      title: part ? t("sheet.levelBadge.L2Part", { part }) : t("sheet.levelBadge.L2"),
+      pillClass: lc.pill,
+      dotClass: lc.dot,
+    };
+  }
+  const raw = compactLevelLabel(entity.level);
   return {
-    text: compactLevelLabel(entity.level) ?? lc.label,
+    text: stripGateCodesFromLabel(raw ?? lc.label),
+    title: raw,
     pillClass: lc.pill,
     dotClass: lc.dot,
   };
@@ -375,6 +468,8 @@ function EntityHeaderIdentity({
   meta,
 }: Pick<EntitySheetHeaderProps, "entity" | "lc" | "meta">) {
   const levelBadge = resolvePendingLevelBadge(entity, lc);
+  const showRiskChip = shouldShowHeaderRiskChip(entity);
+  const metaChannel = entity.authorityTag || entity.channelLabel;
   return (
     <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
       <CopyChip
@@ -386,6 +481,7 @@ function EntityHeaderIdentity({
       {entity.isPending ? (
         <span
           data-header-gate-badge="true"
+          title={levelBadge.title}
           className={cn(
             "inline-flex h-5 min-w-0 shrink items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none whitespace-nowrap truncate",
             levelBadge.pillClass,
@@ -408,22 +504,17 @@ function EntityHeaderIdentity({
           {meta.label}
         </Status>
       )}
-      {entity.authorityTag ? (
-        <span className="hidden @[360px]/head:inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border border-border bg-surface-subtle/75 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary">
-          {entity.authorityTag}
-        </span>
-      ) : entity.channelLabel ? (
+      {metaChannel && (
         <span
-          className={cn(
-            "hidden @[360px]/head:inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none text-muted-foreground",
-            entity.origin === "external_ai"
-              ? "border-dashed border-border-strong bg-surface-subtle/50"
-              : "border-border-subtle bg-surface-subtle/60",
-          )}
+          data-header-meta="channel"
+          className="hidden @[360px]/head:inline-flex min-w-0 items-center gap-1 truncate text-[11px] font-medium leading-none text-muted-foreground"
         >
-          {entity.channelLabel}
+          <span aria-hidden="true" className="text-border-strong">
+            ·
+          </span>
+          <span className="truncate">{metaChannel}</span>
         </span>
-      ) : null}
+      )}
       {(entity.sessionMode === "pair" ||
         entity.sessionMode === "wave_worker" ||
         entity.sessionMode === "quarantine_spoke") && (
@@ -439,23 +530,30 @@ function EntityHeaderIdentity({
           <span
             data-session-mode={entity.sessionMode}
             className={cn(
-              "hidden @[460px]/head:inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none",
+              "hidden @[460px]/head:inline-flex shrink-0 items-center gap-1 text-[11px] font-medium leading-none",
               entity.sessionMode === "quarantine_spoke"
-                ? "border-warning-border/80 bg-warning-bg/60 text-warning-fg"
-                : "border-border-subtle bg-surface-subtle/80 text-foreground-secondary",
+                ? "text-warning-fg"
+                : "text-muted-foreground",
             )}
           >
-            {entity.sessionMode === "pair"
-              ? "Pair"
-              : entity.sessionMode === "quarantine_spoke"
-                ? t("sheet.sessionQuarantineBadge")
-                : t("sheet.sessionWaveBadge")}
+            <span aria-hidden="true" className="text-border-strong">
+              ·
+            </span>
+            <span>
+              {entity.sessionMode === "pair"
+                ? "Pair"
+                : entity.sessionMode === "quarantine_spoke"
+                  ? t("sheet.sessionQuarantineBadge")
+                  : t("sheet.sessionWaveBadge")}
+            </span>
           </span>
         </Tooltip>
       )}
-      <div className="hidden @[380px]/head:inline-flex shrink-0">
-        <RiskEvidenceChip entity={entity} />
-      </div>
+      {showRiskChip && (
+        <div className="hidden @[380px]/head:inline-flex shrink-0">
+          <RiskEvidenceChip entity={entity} />
+        </div>
+      )}
     </div>
   );
 }

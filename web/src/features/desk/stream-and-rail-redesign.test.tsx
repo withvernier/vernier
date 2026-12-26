@@ -168,15 +168,27 @@ describe("StreamEntityRow redesign (Packet A)", () => {
       part: "R1",
       liveRef: { requestId: 42 },
     });
-    const byPart = makeEntity({
+    const singlePart = makeEntity({
       level: "L2",
       part: "R1",
+      parts: [],
       liveRef: { requestId: 43, partKey: "R1" },
+    });
+    const multiPart = makeEntity({
+      level: "L2",
+      part: "R1",
+      parts: [
+        { key: "R1", text: "Часть 1", state: "review", paths: [], requiredChecks: [] },
+        { key: "R2", text: "Часть 2", state: "open", paths: [], requiredChecks: [] },
+      ],
+      liveRef: { requestId: 44, partKey: "R1" },
     });
     expect(renderRow(byState, "waiting")).toContain(">План<");
     expect(renderRow(byState, "waiting")).not.toContain("Приёмка R1");
     expect(renderRow(byReq, "waiting")).toContain(">План<");
-    expect(renderRow(byPart, "waiting")).toContain("Приёмка R1");
+    expect(renderRow(singlePart, "waiting")).toContain(">Приёмка<");
+    expect(renderRow(singlePart, "waiting")).not.toContain("Приёмка R1");
+    expect(renderRow(multiPart, "waiting")).toContain("Приёмка R1");
   });
 
   it("keeps leading level dot and active agent ping on collisions, reserving ≠ for discrepancy", () => {

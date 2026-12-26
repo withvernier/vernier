@@ -175,8 +175,10 @@ describe("RunPassportStrip and CommitFactSheet helpers", () => {
     );
     expect(html).toContain('data-run-passport-strip="true"');
     expect(html).toContain('data-passport-a0="covered"');
-    expect(html).toContain("A0: 2/2");
-    expect(html).toContain('data-passport-test-guard="pass"');
+    expect(html).toContain("Checks: 2/2");
+    expect(html).toContain('title="A0 · Evaluated packages: 2/2"');
+    expect(html).not.toContain('data-passport-test-guard="pass"');
+    expect(html).toContain('title="test-guard: ok"');
     expect(html).toContain('data-passport-checks="1/1"');
     expect(html).not.toContain("data-passport-unwired");
     expect(html).not.toContain("data-passport-claims");
@@ -206,8 +208,11 @@ describe("RunPassportStrip and CommitFactSheet helpers", () => {
       />,
     );
     expect(html).toContain('data-passport-a0="partial"');
-    expect(html).toContain("A0: 1/2 (без A0: 1)");
+    expect(html).toContain("Проверки: 1/2 (не проверено: 1)");
+    expect(html).toContain('title="Пакеты без A0: internal/auth"');
     expect(html).toContain('data-passport-test-guard="fail"');
+    expect(html).toContain("Контроль тестов");
+    expect(html).toContain('title="test-guard: сбой"');
     expect(html).toContain('data-passport-unwired="3"');
     expect(html).toContain('data-passport-claims="1"');
     expect(html).toContain('data-passport-breaking="true"');

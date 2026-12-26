@@ -19,6 +19,7 @@ import type { DecisionLevel } from "@/lib/color-coding";
 import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 
+import type { TaskActionability } from "@/api/desk/actionability";
 import { isMergeBlocked, resolveCardStatus } from "@/api/desk/card-status";
 import { humanStateLabel } from "./stream-entities";
 
@@ -149,11 +150,14 @@ function isCompletedGroupChild(e: StreamEntity): boolean {
   );
 }
 
-export function entityStateMeta(e: StreamEntity): {
+export function entityStateMeta(
+  e: StreamEntity,
+  actionability?: TaskActionability,
+): {
   label: string;
   variant: "success" | "warning" | "danger" | "info" | "neutral";
 } {
-  const spec = resolveCardStatus(e, humanStateLabel);
+  const spec = resolveCardStatus(e, humanStateLabel, actionability);
   return { label: spec.label, variant: spec.variant };
 }
 
