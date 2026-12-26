@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+	"github.com/google/renameio/v2"
 
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/ops"
@@ -116,29 +117,7 @@ func writeAttentionCursorAtomic(path string, cur hookAttentionCursor) {
 	if err != nil {
 		return
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".attention-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	_ = renameio.WriteFile(path, raw, 0o600, renameio.WithTempDir(filepath.Dir(path)))
 }
 
 // PreserveOpenAttentionOnSessionStart ensures currently open waiting_worker obligations

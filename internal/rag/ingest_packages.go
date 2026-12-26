@@ -525,8 +525,7 @@ func makePackageDocument(dep ingestDependency, source string, data []byte) (Pack
 	if strings.TrimSpace(body) == "" {
 		return PackageDocument{}, false
 	}
-	if hasClosedFrontmatter([]byte(body)) {
-		lines := strings.Split(body, "\n")
+	if lines := strings.Split(body, "\n"); len(lines) >= 2 {
 		if end := frontmatterEnd(lines); end >= 0 {
 			body = strings.Join(lines[end+1:], "\n")
 		}

@@ -13,6 +13,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"go.abhg.dev/goldmark/frontmatter"
 	"gopkg.in/yaml.v3"
 
 	"vernier/internal/openspec"
@@ -413,23 +417,43 @@ func inspectGardenADRs(repoRoot string) ([]string, []string, []GardenRecommendat
 	return proposed, warnings, recommendations
 }
 
+var gardenADRFrontmatterParser = goldmark.New(
+	goldmark.WithExtensions(&frontmatter.Extender{
+		Formats: []frontmatter.Format{{
+			Name:  "YAML",
+			Delim: '-',
+			Unmarshal: func(raw []byte, dst any) error {
+				*dst.(*[]byte) = raw
+				return nil
+			},
+		}},
+	}),
+).Parser()
+
 func parseADRFrontmatterStatus(body string) (string, bool) {
 	norm := strings.ReplaceAll(body, "\r\n", "\n")
-	rest, ok := strings.CutPrefix(norm, "---\n")
-	if !ok {
+	if !strings.HasPrefix(norm, "---\n") {
 		return "", false
 	}
-	head, _, found := strings.Cut(rest, "\n---\n")
-	if !found {
+	pc := parser.NewContext()
+	gardenADRFrontmatterParser.Parse(text.NewReader([]byte(norm)), parser.WithContext(pc))
+	data := frontmatter.Get(pc)
+	var rawYAML []byte
+	if data == nil || data.Decode(&rawYAML) != nil {
+		return "", false
+	}
+	end := len("---\n") + len(rawYAML)
+	if end > len(norm) || (norm[end:] != "---" && !strings.HasPrefix(norm[end:], "---\n")) {
 		return "", false
 	}
 	var meta struct {
 		Status string `yaml:"status"`
 	}
-	if err := yaml.Unmarshal([]byte(head), &meta); err != nil {
+	if err := yaml.Unmarshal(rawYAML, &meta); err != nil {
 		return "", false
 	}
-	return strings.TrimSpace(meta.Status), strings.TrimSpace(meta.Status) != ""
+	status := strings.TrimSpace(meta.Status)
+	return status, status != ""
 }
 
 func listUnmappedInternalPackages(repoRoot string) ([]string, bool, []string) {

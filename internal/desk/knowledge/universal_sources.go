@@ -9,6 +9,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"go.abhg.dev/goldmark/frontmatter"
 	"gopkg.in/yaml.v3"
 
 	"vernier/internal/desk/dbgen"
@@ -299,17 +303,65 @@ func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet st
 	})
 }
 
+var universalFrontmatterParser = goldmark.New(
+	goldmark.WithExtensions(&frontmatter.Extender{
+		Formats: []frontmatter.Format{{
+			Name:  "YAML",
+			Delim: '-',
+			Unmarshal: func(raw []byte, dst any) error {
+				*dst.(*string) = string(raw)
+				return nil
+			},
+		}},
+	}),
+).Parser()
+
 func extractFrontmatterYAML(body string) (string, bool) {
 	norm := strings.ReplaceAll(body, "\r\n", "\n")
 	first, rest, ok := strings.Cut(norm, "\n")
 	if !ok || strings.TrimSpace(first) != "---" {
 		return "", false
 	}
-	lines := strings.Split(rest, "\n")
-	for i, line := range lines {
-		if trimmed := strings.TrimSpace(line); trimmed == "---" || trimmed == "..." {
-			return strings.Join(lines[:i], "\n"), true
+	candidate := "---\n" + rest
+	if raw, ok := parseUniversalFrontmatter(candidate); ok {
+		return raw, true
+	}
+	if rewritten, ok := rewriteUniversalYAMLDocEnd(candidate); ok {
+		return parseUniversalFrontmatter(rewritten)
+	}
+	return "", false
+}
+
+func parseUniversalFrontmatter(candidate string) (string, bool) {
+	pc := parser.NewContext()
+	universalFrontmatterParser.Parse(text.NewReader([]byte(candidate)), parser.WithContext(pc))
+	meta := frontmatter.Get(pc)
+	var rawYAML string
+	if meta == nil || meta.Decode(&rawYAML) != nil {
+		return "", false
+	}
+	end := len("---\n") + len(rawYAML)
+	if end > len(candidate) || (candidate[end:] != "---" && !strings.HasPrefix(candidate[end:], "---\n")) {
+		return "", false
+	}
+	return rawYAML, true
+}
+
+func rewriteUniversalYAMLDocEnd(candidate string) (string, bool) {
+	pos := len("---\n")
+	for pos < len(candidate) {
+		rel := strings.IndexByte(candidate[pos:], '\n')
+		end := len(candidate)
+		if rel >= 0 {
+			end = pos + rel
 		}
+		if strings.TrimSpace(candidate[pos:end]) == "..." {
+			return candidate[:pos] + "---" + candidate[end:], true
+		}
+		if rel < 0 {
+			break
+		}
+		pos = end + 1
 	}
 	return "", false
 }

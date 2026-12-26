@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/google/renameio/v2"
 )
 
 const (
@@ -155,29 +157,20 @@ func marshalBackupManifest(m BackupManifest) ([]byte, error) {
 }
 
 func writeBackupArchiveAtomic(archivePath string, manifestBytes []byte, dumpPath string, dumpSize int64, now time.Time) error {
-	tmpArchive := archivePath + ".tmp"
-	outFile, err := os.OpenFile(tmpArchive, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	t, err := renameio.NewPendingFile(
+		archivePath,
+		renameio.WithTempDir(filepath.Dir(archivePath)),
+		renameio.WithStaticPermissions(0o600),
+	)
 	if err != nil {
 		return err
 	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpArchive)
-		}
-	}()
+	defer func() { _ = t.Cleanup() }()
 
-	writeErr := writeArchiveEntries(outFile, manifestBytes, dumpPath, dumpSize, now)
-	syncErr := outFile.Sync()
-	closeErr := outFile.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+	if err := writeArchiveEntries(t, manifestBytes, dumpPath, dumpSize, now); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpArchive, archivePath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-	return nil
+	return t.CloseAtomicallyReplace()
 }
 
 func writeArchiveEntries(dst io.Writer, manifestBytes []byte, dumpPath string, dumpSize int64, now time.Time) error {

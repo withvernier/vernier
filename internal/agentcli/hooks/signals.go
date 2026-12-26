@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/renameio/v2"
+
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/ops"
@@ -195,23 +197,7 @@ func writeHookSignalCursor(path string, cur hookSignalCursor) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".cursor-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	_ = renameio.WriteFile(path, raw, 0o600, renameio.WithTempDir(dir))
 }
 
 func findHookInboxTarget(s *deskclient.State, workDir, taskFlag, partFlag string, runFlag int64) (*deskclient.Task, *deskclient.Binding) {
