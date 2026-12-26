@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strconv"
@@ -18,11 +19,12 @@ func TestTaskActionabilityPlan(t *testing.T) {
 		action                 ActionabilityAction
 		available              []ActionabilityAction
 		reason, decisionOrigin string
+		scope                  ActionabilityScope
 	}{
-		{"unplanned", "needs_plan", "worker", PhasePlan, GroupMine, agent, ActionPlan, []ActionabilityAction{ActionPlan}, "plan_due", ""},
-		{"plan returned", "plan_return", "worker", PhaseRework, GroupMine, agent, ActionPlan, []ActionabilityAction{ActionPlan}, "plan_returned", "human_direct"},
-		{"assigned reviewer", "plan_review", "operator", PhaseReview, GroupMine, human, ActionReviewPlan, []ActionabilityAction{ActionReviewPlan, ActionReturn}, "plan_review_due", ""},
-		{"other reviewer", "plan_review", "worker", PhaseReview, GroupOther, human, "", nil, "plan_review_due", ""},
+		{"unplanned", "needs_plan", "worker", PhasePlan, GroupMine, agent, ActionPlan, []ActionabilityAction{ActionPlan}, "plan_due", "", ScopeAgentWorker},
+		{"plan returned", "plan_return", "worker", PhaseRework, GroupMine, agent, ActionPlan, []ActionabilityAction{ActionPlan}, "plan_returned", "human_direct", ScopeAgentWorker},
+		{"assigned reviewer", "plan_review", "operator", PhaseReview, GroupMine, human, ActionReviewPlan, []ActionabilityAction{ActionReviewPlan, ActionReturn}, "plan_review_due", "", ScopeDeskOperator},
+		{"other reviewer", "plan_review", "worker", PhaseReview, GroupOther, human, "", nil, "plan_review_due", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -35,6 +37,7 @@ func TestTaskActionabilityPlan(t *testing.T) {
 			assertActionability(t, got.Actionability, Actionability{
 				Phase: tt.phase, Group: tt.group, Owner: tt.owner, PrimaryAction: tt.action,
 				AvailableActions: tt.available, Reason: tt.reason, DecisionOrigin: tt.decisionOrigin,
+				ActionScope: tt.scope,
 			})
 			if got.TaskID != facts.TaskID || got.Lifecycle != LifecycleOpen || got.PrimaryPart != "" || len(got.SecondaryParts) != 0 {
 				t.Fatalf("unexpected plan projection: %+v", got)
@@ -58,28 +61,32 @@ func TestTaskActionabilityPart(t *testing.T) {
 		action                 ActionabilityAction
 		available              []ActionabilityAction
 		reason, decisionOrigin string
+		scope                  ActionabilityScope
 	}{
-		{"ready to start", "worker", PartActionabilityFacts{State: "missing", Executor: agent}, PhaseReady, GroupMine, agent, ActionStart, []ActionabilityAction{ActionStart}, "part_ready", ""},
-		{"unassigned", "", PartActionabilityFacts{State: "missing"}, PhaseReady, GroupOther, none, "", nil, "part_ready", ""},
-		{"active run", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true}, PhaseRunning, GroupMine, agent, ActionSubmit, []ActionabilityAction{ActionSubmit}, "active_run", ""},
-		{"another agent's run", "operator", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true}, PhaseRunning, GroupOther, agent, "", nil, "active_run", ""},
-		{"dependency blocked", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, DependencyBlocked: true}, PhaseBlocked, GroupOther, dependency, "", nil, "dependency_due", ""},
-		{"returned result", "worker", PartActionabilityFacts{State: "returned", Executor: agent, DecisionOrigin: "human_via_assistant"}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", "human_via_assistant"},
-		{"stale result", "worker", PartActionabilityFacts{State: "stale", Executor: agent, DecisionOrigin: "human_direct"}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", ""},
-		{"resubmission", "worker", PartActionabilityFacts{State: "resubmit", Executor: agent}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", ""},
-		{"result review", "operator", PartActionabilityFacts{State: "review", Reviewer: human, ActiveRun: true}, PhaseReview, GroupMine, human, ActionReviewResult, []ActionabilityAction{ActionReviewResult, ActionReturn}, "result_review_due", ""},
-		{"critical review", "operator", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, CriticalStatus: "pending", CriticalReviewer: human}, PhaseReview, GroupMine, human, ActionReviewCritical, []ActionabilityAction{ActionReviewCritical, ActionReturn}, "critical_review_due", ""},
-		{"critical review by another actor", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, CriticalStatus: "pending", CriticalReviewer: human}, PhaseReview, GroupOther, human, "", nil, "critical_review_due", ""},
-		{"critical approval", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "approved", CriticalDecisionOrigin: "delegated_auto"}, PhaseReady, GroupMine, agent, ActionStart, []ActionabilityAction{ActionStart}, "part_ready", "delegated_auto"},
-		{"critical return blocks run", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "returned", ActiveRun: true, CriticalDecisionOrigin: "human_direct"}, PhaseRework, GroupMine, agent, ActionRenewCritical, []ActionabilityAction{ActionRenewCritical}, "critical_returned", "human_direct"},
-		{"critical decision obsolete", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "renew", CriticalDecisionOrigin: "human_direct"}, PhaseBlocked, GroupMine, agent, ActionRenewCritical, []ActionabilityAction{ActionRenewCritical}, "critical_renewal_due", ""},
-		{"critical decision unauthorized", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "unauthorized"}, PhaseBlocked, GroupOther, none, "", nil, "critical_unavailable", ""},
-		{"accepted waiting for checks", "operator", PartActionabilityFacts{State: "accepted", ChecksDue: true, MergeDue: true, MergeReady: true, MergeOwner: human, DecisionOrigin: "delegated_auto"}, PhaseBlocked, GroupOther, system, "", nil, "checks_due", "delegated_auto"},
-		{"accepted waiting for another part", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeOwner: human}, PhaseBlocked, GroupOther, dependency, "", nil, "task_not_ready_to_merge", ""},
-		{"merge mine", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeOwner: human, DecisionOrigin: "human_direct"}, PhaseMerge, GroupMine, human, ActionMerge, []ActionabilityAction{ActionMerge}, "merge_due", "human_direct"},
-		{"system merge", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeOwner: ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}}, PhaseMerge, GroupOther, ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}, "", nil, "merge_due", ""},
-		{"evidence complete", "operator", PartActionabilityFacts{State: "accepted", DecisionOrigin: "delegated_auto", CriticalDecisionOrigin: "human_direct"}, PhaseDone, GroupPast, none, "", nil, "evidence_complete", "delegated_auto"},
-		{"unrecognized state", "worker", PartActionabilityFacts{State: "future", Executor: agent, ActiveRun: true}, PhaseBlocked, GroupOther, none, "", nil, "unknown_part_state", ""},
+		{"ready to start", "worker", PartActionabilityFacts{State: "missing", Executor: agent}, PhaseReady, GroupMine, agent, ActionStart, []ActionabilityAction{ActionStart}, "part_ready", "", ScopeAgentWorker},
+		{"unassigned", "", PartActionabilityFacts{State: "missing"}, PhaseReady, GroupOther, none, "", nil, "part_ready", "", ""},
+		{"active run", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true}, PhaseRunning, GroupMine, agent, ActionSubmit, []ActionabilityAction{ActionSubmit}, "active_run", "", ScopeAgentWorker},
+		{"another agent's run", "operator", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true}, PhaseRunning, GroupOther, agent, "", nil, "active_run", "", ""},
+		{"dependency blocked", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, DependencyBlocked: true}, PhaseBlocked, GroupOther, dependency, "", nil, "dependency_due", "", ""},
+		{"returned result", "worker", PartActionabilityFacts{State: "returned", Executor: agent, DecisionOrigin: "human_via_assistant"}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", "human_via_assistant", ScopeAgentWorker},
+		{"stale result", "worker", PartActionabilityFacts{State: "stale", Executor: agent, DecisionOrigin: "human_direct"}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", "", ScopeAgentWorker},
+		{"resubmission", "worker", PartActionabilityFacts{State: "resubmit", Executor: agent}, PhaseRework, GroupMine, agent, ActionRework, []ActionabilityAction{ActionRework}, "part_rework_due", "", ScopeAgentWorker},
+		{"result review", "operator", PartActionabilityFacts{State: "review", Reviewer: human, ActiveRun: true}, PhaseReview, GroupMine, human, ActionReviewResult, []ActionabilityAction{ActionReviewResult, ActionReturn}, "result_review_due", "", ScopeDeskOperator},
+		{"critical review", "operator", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, CriticalStatus: "pending", CriticalReviewer: human}, PhaseReview, GroupMine, human, ActionReviewCritical, []ActionabilityAction{ActionReviewCritical, ActionReturn}, "critical_review_due", "", ScopeDeskOperator},
+		{"critical review by another actor", "worker", PartActionabilityFacts{State: "missing", Executor: agent, ActiveRun: true, CriticalStatus: "pending", CriticalReviewer: human}, PhaseReview, GroupOther, human, "", nil, "critical_review_due", "", ""},
+		{"critical approval", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "approved", CriticalDecisionOrigin: "delegated_auto"}, PhaseReady, GroupMine, agent, ActionStart, []ActionabilityAction{ActionStart}, "part_ready", "delegated_auto", ScopeAgentWorker},
+		{"critical return blocks run", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "returned", ActiveRun: true, CriticalDecisionOrigin: "human_direct"}, PhaseRework, GroupMine, agent, ActionRenewCritical, []ActionabilityAction{ActionRenewCritical}, "critical_returned", "human_direct", ScopeDeskOperator},
+		{"critical decision obsolete", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "renew", CriticalDecisionOrigin: "human_direct"}, PhaseBlocked, GroupMine, agent, ActionRenewCritical, []ActionabilityAction{ActionRenewCritical}, "critical_renewal_due", "", ScopeDeskOperator},
+		{"critical decision unauthorized", "worker", PartActionabilityFacts{State: "missing", Executor: agent, CriticalStatus: "unauthorized"}, PhaseBlocked, GroupOther, none, "", nil, "critical_unavailable", "", ""},
+		{"accepted waiting for checks", "operator", PartActionabilityFacts{State: "accepted", ChecksDue: true, MergeDue: true, MergeReady: true, MergeBlocked: true, MergeOwner: human, DecisionOrigin: "delegated_auto"}, PhaseBlocked, GroupOther, system, "", nil, "checks_due", "delegated_auto", ""},
+		{"accepted waiting for another part", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeBlocked: true, MergeOwner: human}, PhaseBlocked, GroupOther, dependency, "", nil, "task_not_ready_to_merge", "", ""},
+		{"merge blocked mine", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeBlocked: true, MergeOwner: human, DecisionOrigin: "human_direct"}, PhaseBlocked, GroupMine, human, "", nil, ReasonMergeBlocked, "human_direct", ScopeDeskOperator},
+		{"merge blocked other viewer", "outsider", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeBlocked: true, MergeOwner: human, DecisionOrigin: "human_direct"}, PhaseBlocked, GroupOther, human, "", nil, ReasonMergeBlocked, "human_direct", ScopeDeskOperator},
+		{"merge blocked system owner", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeBlocked: true, MergeOwner: ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}}, PhaseBlocked, GroupOther, ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}, "", nil, ReasonMergeBlocked, "", ScopeDeskOperator},
+		{"merge mine", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeOwner: human, DecisionOrigin: "human_direct"}, PhaseMerge, GroupMine, human, ActionMerge, []ActionabilityAction{ActionMerge}, "merge_due", "human_direct", ScopeDeskOperator},
+		{"system merge", "operator", PartActionabilityFacts{State: "accepted", MergeDue: true, MergeReady: true, MergeOwner: ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}}, PhaseMerge, GroupOther, ActionabilityOwner{Kind: OwnerSystem, ID: "operator"}, "", nil, "merge_due", "", ""},
+		{"evidence complete", "operator", PartActionabilityFacts{State: "accepted", MergeBlocked: true, DecisionOrigin: "delegated_auto", CriticalDecisionOrigin: "human_direct"}, PhaseDone, GroupPast, none, "", nil, "evidence_complete", "delegated_auto", ""},
+		{"unrecognized state", "worker", PartActionabilityFacts{State: "future", Executor: agent, ActiveRun: true}, PhaseBlocked, GroupOther, none, "", nil, "unknown_part_state", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -88,6 +95,7 @@ func TestTaskActionabilityPart(t *testing.T) {
 			assertActionability(t, got.Actionability, Actionability{
 				Phase: tt.phase, Group: tt.group, Owner: tt.owner, PrimaryAction: tt.action,
 				AvailableActions: tt.available, Reason: tt.reason, DecisionOrigin: tt.decisionOrigin,
+				ActionScope: tt.scope,
 			})
 			if got.Part != "R1" || got.Completion.Accepted != (tt.facts.State == "accepted") {
 				t.Fatalf("unexpected part projection: %+v", got)
@@ -267,6 +275,7 @@ func TestTaskActionabilityOpenQuestion(t *testing.T) {
 	assertActionability(t, got.Actionability, Actionability{
 		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
 		AvailableActions: []ActionabilityAction{ActionAnswerQuestion}, Reason: "question_due",
+		ActionScope: ScopeDeskOperator,
 	})
 	if got.PrimaryPart != "" || len(got.SecondaryParts) != 1 || got.SecondaryParts[0].Part != "R1" {
 		t.Fatalf("expected task-level question with R1 in secondary parts: %+v", got)
@@ -288,6 +297,7 @@ func TestTaskActionabilityOpenQuestion(t *testing.T) {
 	assertActionability(t, got.Actionability, Actionability{
 		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
 		AvailableActions: []ActionabilityAction{ActionAnswerQuestion, ActionStart}, Reason: "question_due",
+		ActionScope: ScopeDeskOperator,
 	})
 	if got.PrimaryPart != "" || len(got.SecondaryParts) != 1 || got.SecondaryParts[0].Reason != "part_ready" {
 		t.Fatalf("expected question_due ahead of part_ready: %+v", got)
@@ -303,6 +313,7 @@ func TestTaskActionabilityOpenQuestion(t *testing.T) {
 	assertActionability(t, got.Actionability, Actionability{
 		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionReviewResult,
 		AvailableActions: []ActionabilityAction{ActionReviewResult, ActionReturn, ActionAnswerQuestion}, Reason: "result_review_due",
+		ActionScope: ScopeDeskOperator,
 	})
 
 	// Unplanned task with open question prioritizes question_due over plan_due.
@@ -313,6 +324,7 @@ func TestTaskActionabilityOpenQuestion(t *testing.T) {
 	assertActionability(t, got.Actionability, Actionability{
 		Phase: PhaseReview, Group: GroupMine, Owner: human, PrimaryAction: ActionAnswerQuestion,
 		AvailableActions: []ActionabilityAction{ActionAnswerQuestion, ActionPlan}, Reason: "question_due",
+		ActionScope: ScopeDeskOperator,
 	})
 
 	// Completed or closed tasks are not reopened by an open question.
@@ -327,6 +339,84 @@ func TestTaskActionabilityOpenQuestion(t *testing.T) {
 	doneFacts.State = "results_due"
 	if c := ComputeTaskActionability(doneFacts, human.ID); c.Phase != PhaseDone || c.Group != GroupPast || c.Reason != "cancelled" {
 		t.Fatalf("closed task must stay cancelled: %+v", c)
+	}
+}
+
+func TestActionScopeFor(t *testing.T) {
+	tests := []struct {
+		action ActionabilityAction
+		want   ActionabilityScope
+	}{
+		{ActionReviewPlan, ScopeDeskOperator},
+		{ActionReviewResult, ScopeDeskOperator},
+		{ActionReviewCritical, ScopeDeskOperator},
+		{ActionAnswerQuestion, ScopeDeskOperator},
+		{ActionMerge, ScopeDeskOperator},
+		{ActionReturn, ScopeDeskOperator},
+		{ActionRenewCritical, ScopeDeskOperator},
+		{ActionPlan, ScopeAgentWorker},
+		{ActionStart, ScopeAgentWorker},
+		{ActionSubmit, ScopeAgentWorker},
+		{ActionRework, ScopeAgentWorker},
+		{"", ""},
+		{ActionabilityAction("unknown"), ""},
+	}
+	for _, tt := range tests {
+		if got := ActionScopeFor(tt.action); got != tt.want {
+			t.Errorf("ActionScopeFor(%q) = %q, want %q", tt.action, got, tt.want)
+		}
+	}
+}
+
+func TestTaskActionabilityActionScopeJSON(t *testing.T) {
+	human := ActionabilityOwner{Kind: OwnerHuman, ID: "operator"}
+	agent := ActionabilityOwner{Kind: OwnerAgent, ID: "worker"}
+	tests := []struct {
+		name      string
+		facts     TaskActionabilityFacts
+		viewer    string
+		wantScope string
+		present   bool
+	}{
+		{"plan_due", TaskActionabilityFacts{TaskID: "t1", State: "needs_plan", Planner: agent}, "worker", "agent_worker", true},
+		{"plan_returned", TaskActionabilityFacts{TaskID: "t2", State: "plan_return", Planner: agent}, "worker", "agent_worker", true},
+		{"plan_review_due", TaskActionabilityFacts{TaskID: "t3", State: "plan_review", PlanReviewer: human}, "operator", "desk_operator", true},
+		{"plan_review_other", TaskActionabilityFacts{TaskID: "t4", State: "plan_review", PlanReviewer: human}, "worker", "", false},
+		{"part_ready", TaskActionabilityFacts{TaskID: "t5", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", Executor: agent}}}, "worker", "agent_worker", true},
+		{"active_run", TaskActionabilityFacts{TaskID: "t6", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", ActiveRun: true, Executor: agent}}}, "worker", "agent_worker", true},
+		{"part_rework_due", TaskActionabilityFacts{TaskID: "t7", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "returned", Executor: agent}}}, "worker", "agent_worker", true},
+		{"result_review_due", TaskActionabilityFacts{TaskID: "t8", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "review", Reviewer: human}}}, "operator", "desk_operator", true},
+		{"critical_review_due", TaskActionabilityFacts{TaskID: "t9", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", CriticalStatus: "pending", CriticalReviewer: human}}}, "operator", "desk_operator", true},
+		{"critical_returned", TaskActionabilityFacts{TaskID: "t10", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", CriticalStatus: "returned", Executor: agent}}}, "worker", "desk_operator", true},
+		{"critical_renewal_due", TaskActionabilityFacts{TaskID: "t11", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", CriticalStatus: "renew", Executor: agent}}}, "worker", "desk_operator", true},
+		{"question_due", TaskActionabilityFacts{TaskID: "t12", State: "needs_plan", Planner: human, OpenQuestion: true}, "operator", "desk_operator", true},
+		{"merge_due", TaskActionabilityFacts{TaskID: "t13", State: "merge_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted", MergeDue: true, MergeOwner: human}}}, "operator", "desk_operator", true},
+		{"merge_blocked_mine", TaskActionabilityFacts{TaskID: "t14", State: "merge_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted", MergeDue: true, MergeBlocked: true, MergeOwner: human}}}, "operator", "desk_operator", true},
+		{"merge_blocked_other", TaskActionabilityFacts{TaskID: "t15", State: "merge_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted", MergeDue: true, MergeBlocked: true, MergeOwner: human}}}, "outsider", "desk_operator", true},
+		{"checks_due", TaskActionabilityFacts{TaskID: "t16", State: "checks_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted", ChecksDue: true}}}, "operator", "", false},
+		{"dependency_due", TaskActionabilityFacts{TaskID: "t17", State: "results_due", Parts: []PartActionabilityFacts{{Part: "R1", State: "missing", DependencyBlocked: true, Executor: agent}}}, "worker", "", false},
+		{"evidence_complete", TaskActionabilityFacts{TaskID: "t18", State: "evidence_complete", Parts: []PartActionabilityFacts{{Part: "R1", State: "accepted"}}}, "operator", "", false},
+		{"cancelled", TaskActionabilityFacts{TaskID: "t19", Lifecycle: LifecycleCancelled, State: "results_due"}, "operator", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ComputeTaskActionability(tt.facts, tt.viewer)
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("json.Marshal failed: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("json.Unmarshal failed: %v", err)
+			}
+			val, ok := decoded["action_scope"]
+			if ok != tt.present {
+				t.Fatalf("json action_scope present=%v (val=%v), want present=%v; json=%s", ok, val, tt.present, raw)
+			}
+			if tt.present && val != tt.wantScope {
+				t.Fatalf("json action_scope = %v, want %q; json=%s", val, tt.wantScope, raw)
+			}
+		})
 	}
 }
 
