@@ -57,6 +57,7 @@ type (
 	}
 	TelegramReplyParams struct {
 		Text                  string `json:"text"`
+		ParseMode             string `json:"parse_mode,omitempty"`
 		ReplyToMessageID      int64  `json:"reply_to_message_id,omitempty"`
 		TaskKey               string `json:"task_key,omitempty"`
 		QuestionID            string `json:"question_id,omitempty"`
@@ -98,8 +99,12 @@ type (
 		ExternalID string `json:"external_id,omitempty"`
 		Error      string `json:"error,omitempty"`
 	}
-	telegramReplyCtxKey    struct{}
-	notifySenderFunc       func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
+	telegramReplyCtxKey struct{}
+	telegramReplyState  struct {
+		text      string
+		parseMode string
+	}
+	notifySenderFunc func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
 	registryTelegramClient struct {
 		reg *plugins.Registry
 		rpc TelegramRPCInvoker
@@ -161,15 +166,16 @@ func (c *registryTelegramClient) Reply(ctx context.Context, pluginID string, par
 	return res, c.callRPC(ctx, pluginID, telegramMethodReply, params, &res)
 }
 func (c *registryTelegramClient) SendNotification(ctx context.Context, pluginID string, params pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
-	if c != nil && c.reg != nil {
-		return c.reg.SendNotification(ctx, params)
+	if c == nil {
+		return pluginapi.NotifySendResult{}, fmt.Errorf("telegram bridge: RPC invoker unavailable for %s", cmp.Or(strings.TrimSpace(pluginID), DefaultTelegramPluginID))
 	}
 	if err := cmp.Or(params.Validate(), plugins.CheckOutboundNotifySafe(ctx, params)); err != nil {
 		return pluginapi.NotifySendResult{}, err
 	}
-	ev := params.Event
-	rev, _ := strconv.ParseInt(strings.TrimSpace(ev.Attributes["rev"]), 10, 64)
-	payload := map[string]any{"event_type": string(ev.Kind), "task_key": ev.TaskKey, "gate_level": ev.Attributes["gate_level"], "title": ev.Title, "summary": ev.Summary, "deep_link_uri": ev.DeepLink, "review_id": ev.Attributes["review_id"], "rev": max(rev, 0), "question_id": ev.Attributes["question_id"], "chat_type": ev.Attributes["chat_type"]}
+	if c.rpc == nil && c.reg != nil {
+		return c.reg.SendNotification(ctx, params)
+	}
+	payload := buildTelegramFlatNotifyEvent(params.Event)
 	var rawResp telegramPluginNotifyResp
 	if err := c.callRPC(ctx, pluginID, pluginapi.MethodNotifySend, payload, &rawResp); err != nil {
 		return pluginapi.NotifySendResult{}, err
@@ -317,14 +323,14 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 	if !ok {
 		return false
 	}
-	var replyText string
-	reqCtx := context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &replyText), telegramEventCtxKey{}, ev)
+	var reply telegramReplyState
+	reqCtx := context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramEventCtxKey{}, ev)
 	if err := b.gate.Handle(reqCtx, cmd); err != nil {
 		b.handleGateError(ctx, ev, cmd, err)
 		return false
 	}
-	if text := strings.TrimSpace(replyText); text != "" {
-		b.sendReply(ctx, ev, text)
+	if text := strings.TrimSpace(reply.text); text != "" {
+		b.sendReplyWithParseMode(ctx, ev, text, reply.parseMode)
 	}
 	return true
 }

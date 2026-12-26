@@ -256,18 +256,18 @@ func TestTelegramCommandPendingDispatchesButtonsAndDropsPrivate(t *testing.T) {
 	if replies[2].Text != "Очередь решений пуста." {
 		t.Fatalf("private-only /pending reply = %q, want empty message", replies[2].Text)
 	}
-	// Only the 2 public A3/A2 items should have been dispatched as Notify events (private items dropped by 2D IFC).
-	if len(notifs) != 2 {
-		t.Fatalf("dispatched notifs = %d, want 2 (%+v)", len(notifs), notifs)
+	// /pending renders compact HTML without firing an N+1 notify/send storm.
+	if replies[1].ParseMode != telegramParseModeHTML {
+		t.Fatalf("mixed /pending ParseMode = %q, want %q", replies[1].ParseMode, telegramParseModeHTML)
 	}
-	if notifs[0].Event.TaskKey != "VRN-1280" || notifs[0].Event.Attributes["gate_level"] != "A3" {
-		t.Fatalf("unexpected A3 notif: %+v", notifs[0].Event)
+	if !strings.Contains(replies[1].Text, "<b>") || !strings.Contains(replies[1].Text, "<code>VRN-1280 R1</code>") {
+		t.Fatalf("mixed /pending missing compact HTML markup: %s", replies[1].Text)
 	}
-	if notifs[1].Event.TaskKey != "VRN-1294" || notifs[1].Event.Attributes["review_id"] != "42" || notifs[1].Event.Attributes["rev"] != "90" {
-		t.Fatalf("unexpected A2 notif: %+v", notifs[1].Event)
+	if len(notifs) != 0 {
+		t.Fatalf("dispatched notifs = %d, want 0 (no N+1 storm on /pending): %+v", len(notifs), notifs)
 	}
-	if st := bridge.NotifyStats(); st.Sent != 2 {
-		t.Fatalf("NotifyStats.Sent = %d, want 2 (private items must not increment stats)", st.Sent)
+	if st := bridge.NotifyStats(); st.Sent != 0 {
+		t.Fatalf("NotifyStats.Sent = %d, want 0 (no N+1 storm on /pending)", st.Sent)
 	}
 }
 

@@ -5,20 +5,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"html"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"vernier/internal/plugins"
+	"vernier/internal/security"
 	"vernier/pkg/pluginapi"
 )
 
 const (
 	telegramActionCardCmd = "decide_card"
 	maxPendingA1Questions = 5
-	telegramA1SwipeHint   = "↩️ Чтобы ответить на вопрос A1, сделайте свайп-ответ на сообщение агента (или напишите: ответ #<id> <текст>)."
+	telegramA1SwipeHint   = "↩️ Чтобы ответить на вопрос A1, сделайте свайп-ответ на сообщение агента (или напишите: ответ #ID текст)."
 )
 
 var quickQuestionAnswerRe = regexp.MustCompile(`(?is)^ответ\s+#([1-9][0-9]*)\s+(.+)$`)
@@ -42,21 +43,52 @@ type TelegramCardDeskActions interface {
 	DecideActionCard(ctx context.Context, cardID int64, decision string) (string, error)
 }
 
+type telegramFlatNotifyEvent struct {
+	EventType   string `json:"event_type"`
+	TaskKey     string `json:"task_key,omitempty"`
+	GateLevel   string `json:"gate_level,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	DeepLinkURI string `json:"deep_link_uri,omitempty"`
+	ReviewID    string `json:"review_id,omitempty"`
+	Rev         int64  `json:"rev,omitempty"`
+	QuestionID  string `json:"question_id,omitempty"`
+	ChatType    string `json:"chat_type,omitempty"`
+}
+
+func buildTelegramFlatNotifyEvent(ev pluginapi.NotifyEvent) telegramFlatNotifyEvent {
+	rev, _ := strconv.ParseInt(strings.TrimSpace(ev.Attributes["rev"]), 10, 64)
+	return telegramFlatNotifyEvent{
+		EventType:   string(ev.Kind),
+		TaskKey:     strings.TrimSpace(ev.TaskKey),
+		GateLevel:   strings.TrimSpace(ev.Attributes["gate_level"]),
+		Title:       ev.Title,
+		Summary:     ev.Summary,
+		DeepLinkURI: strings.TrimSpace(ev.DeepLink),
+		ReviewID:    strings.TrimSpace(ev.Attributes["review_id"]),
+		Rev:         max(rev, 0),
+		QuestionID:  strings.TrimSpace(ev.Attributes["question_id"]),
+		ChatType:    strings.TrimSpace(ev.Attributes["chat_type"]),
+	}
+}
+
+func isConfidentialityPrivate(raw string) bool {
+	clean, _ := security.StripIngressUnicode(raw)
+	vis := strings.TrimSpace(clean)
+	return vis != "" && !strings.EqualFold(vis, string(plugins.NotifyVisibilityPublic))
+}
+
 // NotifyActionCard dispatches a single public Coordinator Action Card to Telegram
 // with inline Approve/Dismiss buttons. Private cards are dropped fail-closed.
 func (b *TelegramBridge) NotifyActionCard(ctx context.Context, card TelegramActionCard, dedupeSuffix string) error {
-	if b == nil || card.ID <= 0 {
-		return nil
-	}
-	conf := cmp.Or(strings.TrimSpace(card.Confidentiality), string(plugins.NotifyVisibilityPublic))
-	if strings.EqualFold(conf, string(plugins.NotifyVisibilityPrivate)) {
+	if b == nil || card.ID <= 0 || isConfidentialityPrivate(card.Confidentiality) {
 		return nil
 	}
 	ev := b.buildActionCardNotifyEvent(card, "private", dedupeSuffix)
-	return b.Notify(ctx, ev, conf)
+	return b.Notify(ctx, ev, string(plugins.NotifyVisibilityPublic))
 }
 
-func (b *TelegramBridge) collectPendingCards(ctx context.Context, cmd pluginapi.IngressCommand) ([]string, error) {
+func (b *TelegramBridge) collectPendingCards(ctx context.Context) ([]string, error) {
 	cardActions, ok := b.actions.(TelegramCardDeskActions)
 	if !ok {
 		return nil, nil
@@ -65,22 +97,12 @@ func (b *TelegramBridge) collectPendingCards(ctx context.Context, cmd pluginapi.
 	if err != nil {
 		return nil, err
 	}
-	chatType := cmp.Or(strings.ToLower(strings.TrimSpace(cmd.ChatType)), "private")
 	lines := make([]string, 0, len(cards))
-	for i, card := range cards {
-		if card.ID <= 0 {
+	for _, card := range cards {
+		if card.ID <= 0 || isConfidentialityPrivate(card.Confidentiality) {
 			continue
 		}
-		conf := cmp.Or(strings.TrimSpace(card.Confidentiality), string(plugins.NotifyVisibilityPublic))
-		if strings.EqualFold(conf, string(plugins.NotifyVisibilityPrivate)) {
-			continue
-		}
-		suffix := fmt.Sprintf("pending:%s:%d", strings.TrimSpace(cmd.UpdateID), i)
-		ev := b.buildActionCardNotifyEvent(card, chatType, suffix)
-		if nErr := b.Notify(ctx, ev, conf); nErr != nil {
-			log.Printf("telegram bridge: pending card notify failed (#%d): %v", card.ID, sanitizeTelegramErrorForLog(nErr))
-		}
-		lines = append(lines, formatActionCardSummaryLine(card))
+		lines = append(lines, formatActionCardPendingHTML(card, b.redactionMode))
 	}
 	return lines, nil
 }
@@ -96,7 +118,8 @@ func (b *TelegramBridge) buildActionCardNotifyEvent(card TelegramActionCard, cha
 	}
 	taskKey := strings.TrimSpace(card.TaskKey)
 	title := formatActionCardNotifyTitle(card)
-	summary := strings.TrimSpace(cmp.Or(card.Summary, card.Title, title))
+	summary := actionCardNotifySummary(card, title)
+	priority, risk := actionCardPriorityAndRisk(card.RiskLevel)
 	dedupeKey := fmt.Sprintf("card:%d", card.ID)
 	if s := strings.TrimSpace(dedupeSuffix); s != "" {
 		dedupeKey += ":" + s
@@ -104,8 +127,8 @@ func (b *TelegramBridge) buildActionCardNotifyEvent(card TelegramActionCard, cha
 	return pluginapi.NotifyEvent{
 		SchemaVersion: pluginapi.NotifySchemaVersion,
 		Kind:          pluginapi.NotifyEventDecisionBlocked,
-		Priority:      pluginapi.NotifyPriorityP0,
-		RiskLevel:     pluginapi.NotifyRiskHigh,
+		Priority:      priority,
+		RiskLevel:     risk,
 		RedactionMode: b.redactionMode,
 		TaskKey:       taskKey,
 		DedupeKey:     dedupeKey,
@@ -114,6 +137,43 @@ func (b *TelegramBridge) buildActionCardNotifyEvent(card TelegramActionCard, cha
 		Summary:       summary,
 		Attributes:    attrs,
 	}
+}
+
+func actionCardPriorityAndRisk(riskLevel string) (pluginapi.NotifyPriority, pluginapi.NotifyRiskLevel) {
+	switch strings.ToLower(strings.TrimSpace(riskLevel)) {
+	case "critical":
+		return pluginapi.NotifyPriorityP0, pluginapi.NotifyRiskHigh
+	case string(pluginapi.NotifyRiskHigh):
+		return pluginapi.NotifyPriorityP1, pluginapi.NotifyRiskHigh
+	case string(pluginapi.NotifyRiskMedium):
+		return pluginapi.NotifyPriorityP1, pluginapi.NotifyRiskMedium
+	case string(pluginapi.NotifyRiskLow):
+		return pluginapi.NotifyPriorityP2, pluginapi.NotifyRiskLow
+	default:
+		return pluginapi.NotifyPriorityP2, ""
+	}
+}
+
+func actionCardNotifySummary(card TelegramActionCard, formattedTitle string) string {
+	summary := strings.TrimSpace(card.Summary)
+	if summary == "" {
+		return ""
+	}
+	normSummary := sanitizeSingleLineText(summary, 0)
+	if normSummary == "" {
+		return ""
+	}
+	normTitle := sanitizeSingleLineText(card.Title, 0)
+	if normTitle == "" {
+		if sanitizeSingleLineText(summary, 140) == normSummary {
+			return ""
+		}
+		return summary
+	}
+	if strings.EqualFold(normSummary, normTitle) || strings.EqualFold(normSummary, sanitizeSingleLineText(formattedTitle, 0)) {
+		return ""
+	}
+	return summary
 }
 
 func formatActionCardNotifyTitle(card TelegramActionCard) string {
@@ -138,26 +198,56 @@ func formatActionCardNotifyTitle(card TelegramActionCard) string {
 	}
 }
 
-func formatActionCardSummaryLine(card TelegramActionCard) string {
-	ref := strings.TrimSpace(card.TaskKey)
-	if part := strings.TrimSpace(card.Part); part != "" {
+func formatActionCardPendingHTML(card TelegramActionCard, redaction pluginapi.NotifyRedactionMode) string {
+	ref := formatPendingTaskRef(card.TaskKey, card.Part)
+	title := ""
+	if redaction != pluginapi.NotifyRedactionMetadataOnly {
+		title = sanitizeSingleLineText(cmp.Or(card.Title, card.Summary), 120)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "• <b>Карточка #%d</b>", card.ID)
+	if ref != "" {
+		fmt.Fprintf(&b, " · <code>%s</code>", html.EscapeString(ref))
+	}
+	if title != "" {
+		fmt.Fprintf(&b, " — %s", html.EscapeString(title))
+	}
+	return b.String()
+}
+
+func formatPendingTaskRef(taskKey, part string) string {
+	ref := sanitizeSingleLineText(taskKey, 64)
+	if p := sanitizeSingleLineText(part, 32); p != "" {
 		if ref != "" {
-			ref += " (" + part + ")"
-		} else {
-			ref = part
+			return ref + " " + p
 		}
+		return p
 	}
-	title := sanitizeSingleLineText(cmp.Or(card.Title, card.Summary), 120)
+	return ref
+}
+
+func formatPendingItemHTML(item TelegramPendingItem, redaction pluginapi.NotifyRedactionMode) string {
+	ref := cmp.Or(formatPendingTaskRef(item.TaskKey, item.Part), "Vernier")
+	detail := ""
 	switch {
-	case ref != "" && title != "":
-		return fmt.Sprintf("• [Карточка #%d] %s — %s", card.ID, ref, title)
-	case title != "":
-		return fmt.Sprintf("• [Карточка #%d] %s", card.ID, title)
-	case ref != "":
-		return fmt.Sprintf("• [Карточка #%d] %s", card.ID, ref)
-	default:
-		return fmt.Sprintf("• [Карточка #%d]", card.ID)
+	case item.ReviewID > 0:
+		detail = fmt.Sprintf("review #%d", item.ReviewID)
+	case strings.TrimSpace(item.QuestionID) != "":
+		detail = "#" + sanitizeSingleLineText(item.QuestionID, 32)
 	}
+	title := ""
+	if redaction != pluginapi.NotifyRedactionMetadataOnly {
+		title = sanitizeSingleLineText(cmp.Or(item.Title, item.Summary), 120)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "• <code>%s</code>", html.EscapeString(ref))
+	if detail != "" {
+		fmt.Fprintf(&b, " · %s", html.EscapeString(detail))
+	}
+	if title != "" {
+		fmt.Fprintf(&b, " — %s", html.EscapeString(title))
+	}
+	return b.String()
 }
 
 func (b *TelegramBridge) handleDecideCardCommand(ctx context.Context, cmd pluginapi.IngressCommand) (string, error) {
@@ -194,35 +284,36 @@ func (b *TelegramBridge) handleDecideCardCommand(ctx context.Context, cmd plugin
 	return fmt.Sprintf("❌ Карточка #%d отклонена.", cardID), nil
 }
 
-func limitPendingA1Questions(items []TelegramPendingItem, maxA1 int) ([]TelegramPendingItem, bool) {
+func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2, a1 []TelegramPendingItem, totalA1 int) {
 	if maxA1 <= 0 {
 		maxA1 = maxPendingA1Questions
 	}
-	var other []TelegramPendingItem
-	var a1Public []TelegramPendingItem
 	for _, item := range items {
-		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
-		conf := cmp.Or(strings.TrimSpace(item.Confidentiality), string(plugins.NotifyVisibilityPublic))
-		if gate == "A1" && !strings.EqualFold(conf, string(plugins.NotifyVisibilityPrivate)) {
-			a1Public = append(a1Public, item)
+		if isConfidentialityPrivate(item.Confidentiality) {
 			continue
 		}
-		other = append(other, item)
+		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
+		switch gate {
+		case "A3":
+			a3 = append(a3, item)
+		case "A1":
+			a1 = append(a1, item)
+		default:
+			a2 = append(a2, item)
+		}
 	}
-	if len(a1Public) > 1 {
-		slices.SortStableFunc(a1Public, func(a, b TelegramPendingItem) int {
+	totalA1 = len(a1)
+	if len(a1) > 1 {
+		slices.SortStableFunc(a1, func(a, b TelegramPendingItem) int {
 			idA, _ := strconv.ParseInt(strings.TrimSpace(a.QuestionID), 10, 64)
 			idB, _ := strconv.ParseInt(strings.TrimSpace(b.QuestionID), 10, 64)
 			return cmp.Compare(idB, idA)
 		})
 	}
-	if len(a1Public) > maxA1 {
-		a1Public = a1Public[:maxA1]
+	if len(a1) > maxA1 {
+		a1 = a1[:maxA1]
 	}
-	out := make([]TelegramPendingItem, 0, len(other)+len(a1Public))
-	out = append(out, other...)
-	out = append(out, a1Public...)
-	return out, len(a1Public) > 0
+	return a3, a2, a1, totalA1
 }
 
 func parseQuickQuestionAnswer(text string) (string, string, bool) {
