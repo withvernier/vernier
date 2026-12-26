@@ -49,6 +49,7 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 	mvdan.cc/sh/v3 v3.15.0
 	pgregory.net/rapid v1.3.0
+	vernier/pkg/pluginapi v0.0.0
 )
 
 require (
@@ -152,3 +153,5 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
+
+replace vernier/pkg/pluginapi => ./pkg/pluginapi
