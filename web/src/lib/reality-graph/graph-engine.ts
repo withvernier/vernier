@@ -1,19 +1,29 @@
-import { graphlib, layout } from "@dagrejs/dagre";
 import { mean } from "es-toolkit";
 import { MultiDirectedGraph } from "graphology";
 import type { GraphEdge, GraphNode, RealityGraph } from "./types";
 
 export type ReachDirection = "upstream" | "downstream" | "both";
 
-type EdgeRef = { edgeIndex: number; edgeId: string };
+export type EdgeRef = { edgeIndex: number; edgeId: string };
 type GraphStep = EdgeRef & { nextId: string };
-type QueryGraph = MultiDirectedGraph<object, EdgeRef>;
+export type QueryGraph = MultiDirectedGraph<object, EdgeRef>;
 
-export function createQueryGraph(graph: RealityGraph): QueryGraph {
+declare module "./types" {
+  interface RealityGraph {
+    graphology?: QueryGraph;
+  }
+}
+
+const fallbackQueryGraphCache = new WeakMap<RealityGraph, QueryGraph>();
+
+function buildQueryGraph(
+  nodesById: ReadonlyMap<string, GraphNode>,
+  edges: Iterable<GraphEdge>,
+): QueryGraph {
   const indexed = new MultiDirectedGraph<object, EdgeRef>();
-  for (const id of graph.nodesById.keys()) indexed.addNode(id);
+  for (const id of nodesById.keys()) indexed.addNode(id);
   let index = 0;
-  for (const edge of graph.edgesById.values()) {
+  for (const edge of edges) {
     const edgeIndex = index++;
     if (indexed.hasNode(edge.from) && indexed.hasNode(edge.to)) {
       indexed.addDirectedEdgeWithKey(edgeIndex, edge.from, edge.to, {
@@ -23,6 +33,19 @@ export function createQueryGraph(graph: RealityGraph): QueryGraph {
     }
   }
   return indexed;
+}
+
+export function createQueryGraph(graph: RealityGraph): QueryGraph {
+  return buildQueryGraph(graph.nodesById, graph.edgesById.values());
+}
+
+export function getQueryGraph(graph: RealityGraph): QueryGraph {
+  if (graph.graphology) return graph.graphology;
+  const cached = fallbackQueryGraphCache.get(graph);
+  if (cached) return cached;
+  const built = createQueryGraph(graph);
+  fallbackQueryGraphCache.set(graph, built);
+  return built;
 }
 
 function directionalSteps(
@@ -78,6 +101,50 @@ function walkGraph(
     }
   }
   return distances;
+}
+
+export function collectUndirectedNeighbors(
+  indexed: QueryGraph,
+  nodeId: string,
+): string[] {
+  if (!indexed.hasNode(nodeId)) return [];
+  const neighbors: string[] = [];
+  indexed.forEachNeighbor(nodeId, (neighborId) => {
+    neighbors.push(neighborId);
+  });
+  return neighbors.sort();
+}
+
+export function traceUndirectedNeighborhood(
+  indexed: QueryGraph,
+  seedIds: readonly string[],
+  maxHops: number,
+): Set<string> {
+  const distances = new Map<string, number>();
+  const visibleNodeIds = new Set<string>();
+  const queue: string[] = [];
+
+  for (const seed of seedIds) {
+    if (!indexed.hasNode(seed) || distances.has(seed)) continue;
+    distances.set(seed, 0);
+    visibleNodeIds.add(seed);
+    queue.push(seed);
+  }
+
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head];
+    const depth = distances.get(current) ?? 0;
+    if (depth >= maxHops) continue;
+
+    for (const nextId of collectUndirectedNeighbors(indexed, current)) {
+      if (distances.has(nextId)) continue;
+      distances.set(nextId, depth + 1);
+      visibleNodeIds.add(nextId);
+      queue.push(nextId);
+    }
+  }
+
+  return visibleNodeIds;
 }
 
 export function traceReachability(
@@ -157,23 +224,40 @@ export function indexGraphEdges(
   const adjByNodeId = new Map<string, GraphEdge[]>();
   const outDegreeByNodeId = new Map<string, number>();
   const activeDegreeByNodeId = new Map<string, number>();
+  const graphology = new MultiDirectedGraph<object, EdgeRef>();
 
+  for (const id of nodesById.keys()) {
+    adjByNodeId.set(id, []);
+    outDegreeByNodeId.set(id, 0);
+    activeDegreeByNodeId.set(id, 0);
+    graphology.addNode(id);
+  }
+
+  let index = 0;
   for (const edge of edges) {
+    const edgeIndex = index++;
     const { from, to } = edge;
-    outDegreeByNodeId.set(from, (outDegreeByNodeId.get(from) ?? 0) + 1);
     const fromNode = nodesById.get(from);
     const toNode = nodesById.get(to);
+    if (fromNode && toNode) {
+      graphology.addDirectedEdgeWithKey(edgeIndex, from, to, {
+        edgeIndex,
+        edgeId: edge.id,
+      });
+    }
+    outDegreeByNodeId.set(from, (outDegreeByNodeId.get(from) ?? 0) + 1);
     const bothActive =
       fromNode && toNode && !fromNode.isArchived && !toNode.isArchived;
     for (const id of [from, to]) {
       const adj = adjByNodeId.get(id);
       if (adj) adj.push(edge);
       else adjByNodeId.set(id, [edge]);
-      if (bothActive)
+      if (bothActive) {
         activeDegreeByNodeId.set(id, (activeDegreeByNodeId.get(id) ?? 0) + 1);
+      }
     }
   }
-  return { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId };
+  return { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId, graphology };
 }
 
 export function graphRowY(
@@ -186,6 +270,29 @@ export function graphRowY(
   return count <= 1
     ? height / 2
     : Math.round(top + index * (span / (count - 1)));
+}
+
+function hasCrossColumnStructuralEdge(
+  columnById: ReadonlyMap<string, number>,
+  graph: RealityGraph,
+  projectId: (id: string) => string | null,
+): boolean {
+  for (const edge of graph.edgesById.values()) {
+    if (edge.kind === "mentions") continue;
+    const from = projectId(edge.from);
+    const to = projectId(edge.to);
+    if (from === null || to === null) continue;
+    const fromColumn = columnById.get(from);
+    const toColumn = columnById.get(to);
+    if (
+      fromColumn !== undefined &&
+      toColumn !== undefined &&
+      fromColumn !== toColumn
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function stratifiedRowOrder(
@@ -271,70 +378,8 @@ export function orderGraphColumns(
   height: number,
 ): GraphNode[][] {
   if (columns.length < 2) return columns;
-
-  const dag = new graphlib.Graph({ multigraph: true });
-  dag.setGraph({ rankdir: "LR", ranker: "longest-path" });
-  // The sink fixes each rank by its distance from the last semantic column.
-  let sink = "layout:sink";
-  while (columnById.has(sink)) sink += ":";
-  dag.setNode(sink, { width: 1, height: 1 });
-  for (const [id, column] of columnById) {
-    dag.setNode(id, { width: 1, height: 1 });
-    dag.setEdge(id, sink, { minlen: columns.length - column });
+  if (!hasCrossColumnStructuralEdge(columnById, graph, projectId)) {
+    return columns;
   }
-
-  let edgeIndex = 0;
-  for (const edge of graph.edgesById.values()) {
-    if (edge.kind === "mentions") continue;
-    const from = projectId(edge.from);
-    const to = projectId(edge.to);
-    if (from === null || to === null) continue;
-    const fromColumn = columnById.get(from);
-    const toColumn = columnById.get(to);
-    if (
-      fromColumn === undefined ||
-      toColumn === undefined ||
-      fromColumn === toColumn
-    )
-      continue;
-
-    const [left, right] = fromColumn < toColumn ? [from, to] : [to, from];
-    dag.setEdge(
-      left,
-      right,
-      { minlen: Math.abs(toColumn - fromColumn) },
-      String(edgeIndex++),
-    );
-  }
-  if (edgeIndex === 0) return columns;
-
-  // Preserve the scene's two-pass row ordering while Dagre places each rank.
-  const ordered = stratifiedRowOrder(
-    columns,
-    columnById,
-    graph,
-    projectId,
-    height,
-  );
-  layout(dag, {
-    customOrder: (ranked) => {
-      const nextOrder = new Map<number, number>();
-      for (const items of ordered) {
-        items.forEach(({ id }, index) => {
-          const node = ranked.node(id);
-          node.order = index;
-          if (node.rank !== undefined) nextOrder.set(node.rank, index + 1);
-        });
-      }
-      for (const id of ranked.nodes()) {
-        const node = ranked.node(id);
-        if (node.rank === undefined || node.order !== undefined) continue;
-        node.order = nextOrder.get(node.rank) ?? 0;
-        nextOrder.set(node.rank, node.order + 1);
-      }
-    },
-  });
-  return columns.map((items) =>
-    [...items].sort((a, b) => dag.node(a.id).y - dag.node(b.id).y),
-  );
+  return stratifiedRowOrder(columns, columnById, graph, projectId, height);
 }
