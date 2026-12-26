@@ -30,13 +30,19 @@ const (
 	maxNotifyBodyRunes   = 200
 )
 
-// NotifyEvent describes a new pending A1-A3 request eligible for OS desktop notification.
+// NotifyEvent describes a new pending A1-A3 request eligible for OS desktop
+// and external plugin (e.g. Telegram) notifications.
 type NotifyEvent struct {
-	Level string
-	Key   string
-	Title string
-	Body  string
-	Rev   int64
+	Level      string
+	Key        string
+	Title      string
+	Body       string
+	Rev        int64
+	TaskKey    string
+	ReviewID   int64
+	QuestionID int64
+	Action     string
+	Private    bool
 }
 
 func (e NotifyEvent) dedupKey() string {
@@ -230,114 +236,124 @@ func taskPrefix(num int) string {
 	return "Vernier"
 }
 
+func taskKeyFromNumber(num int) string {
+	if num > 0 {
+		return fmt.Sprintf("VRN-%d", num)
+	}
+	return ""
+}
+
 func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction.Result, rev int64) *NotifyEvent {
+	if c.Private || res.Private {
+		return nil
+	}
 	loc := locale.FromContext(ctx)
 	switch c.Action {
 	case "ask":
-		// Private letters must never leak their text into OS notifications.
-		if c.Private || res.Letter <= 0 {
+		if res.Letter <= 0 {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		body := c.Title
-		if body == "" {
-			body = c.Body
-		}
-		if body == "" {
-			body = taskTitle
-		}
+		body := firstNonEmpty(c.Title, c.Body, taskTitle)
 		return &NotifyEvent{
-			Level: NotifyLevelA1,
-			Key:   fmt.Sprintf("msg-%d", res.Letter),
-			Title: locale.NotifyTitle(loc, "ask", taskPrefix(num), ""),
-			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:   rev,
+			Level:      NotifyLevelA1,
+			Key:        fmt.Sprintf("msg-%d", res.Letter),
+			Title:      locale.NotifyTitle(loc, "ask", taskPrefix(num), ""),
+			Body:       sanitizeNotifyText(body, maxNotifyBodyRunes),
+			Rev:        rev,
+			TaskKey:    taskKeyFromNumber(num),
+			QuestionID: res.Letter,
+			Action:     c.Action,
 		}
-
 	case "critical":
-		if c.Private || res.Letter <= 0 {
+		if res.Letter <= 0 {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		body := c.Change
-		if body == "" {
-			body = taskTitle
-		}
-		title := locale.NotifyTitle(loc, "critical", taskPrefix(num), c.Part)
 		return &NotifyEvent{
-			Level: NotifyLevelA3,
-			Key:   fmt.Sprintf("msg-%d", res.Letter),
-			Title: title,
-			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:   rev,
+			Level:    NotifyLevelA3,
+			Key:      fmt.Sprintf("msg-%d", res.Letter),
+			Title:    locale.NotifyTitle(loc, "critical", taskPrefix(num), c.Part),
+			Body:     sanitizeNotifyText(firstNonEmpty(c.Change, taskTitle), maxNotifyBodyRunes),
+			Rev:      rev,
+			TaskKey:  taskKeyFromNumber(num),
+			ReviewID: res.Request,
+			Action:   c.Action,
 		}
-
 	case "plan":
 		if res.Request <= 0 {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		body := taskTitle
-		if body == "" && len(c.Rows) > 0 {
-			body = c.Rows[0].Text
+		rowText := ""
+		if len(c.Rows) > 0 {
+			rowText = c.Rows[0].Text
 		}
 		return &NotifyEvent{
-			Level: NotifyLevelA2,
-			Key:   fmt.Sprintf("review-%d", res.Request),
-			Title: locale.NotifyTitle(loc, "plan", taskPrefix(num), ""),
-			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:   rev,
+			Level:    NotifyLevelA2,
+			Key:      fmt.Sprintf("review-%d", res.Request),
+			Title:    locale.NotifyTitle(loc, "plan", taskPrefix(num), ""),
+			Body:     sanitizeNotifyText(firstNonEmpty(taskTitle, rowText), maxNotifyBodyRunes),
+			Rev:      rev,
+			TaskKey:  taskKeyFromNumber(num),
+			ReviewID: res.Request,
+			Action:   c.Action,
 		}
-
 	case "submit":
 		if res.Request <= 0 {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		title := locale.NotifyTitle(loc, "submit", taskPrefix(num), c.Part)
-		body := taskTitle
-		if body == "" {
-			body = c.Body
-		}
 		return &NotifyEvent{
-			Level: NotifyLevelA2,
-			Key:   fmt.Sprintf("review-%d", res.Request),
-			Title: title,
-			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:   rev,
+			Level:    NotifyLevelA2,
+			Key:      fmt.Sprintf("review-%d", res.Request),
+			Title:    locale.NotifyTitle(loc, "submit", taskPrefix(num), c.Part),
+			Body:     sanitizeNotifyText(firstNonEmpty(taskTitle, c.Body), maxNotifyBodyRunes),
+			Rev:      rev,
+			TaskKey:  taskKeyFromNumber(num),
+			ReviewID: res.Request,
+			Action:   c.Action,
 		}
-
 	case "receive":
-		if c.Private || c.ID != 0 || res.Letter <= 0 {
-			return nil
-		}
-		if tx != nil {
-			row, err := dbgen.New(tx).NotifyGetLetterStatusPrivate(ctx, res.Letter)
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil
-				}
-				return nil
-			}
-			if row.Private || row.Status != "pending" {
-				return nil
-			}
-		} else if c.Task != "" {
-			return nil
-		}
-		body := c.Title
-		if body == "" {
-			body = c.Body
-		}
-		return &NotifyEvent{
-			Level: NotifyLevelA2,
-			Key:   fmt.Sprintf("msg-%d", res.Letter),
-			Title: locale.NotifyTitle(loc, "receive", "", ""),
-			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:   rev,
-		}
-
+		return buildReceiveNotifyEvent(ctx, tx, loc, c, res, rev)
 	default:
 		return nil
 	}
+}
+
+func buildReceiveNotifyEvent(ctx context.Context, tx pgx.Tx, loc string, c Command, res transaction.Result, rev int64) *NotifyEvent {
+	if c.ID != 0 || res.Letter <= 0 {
+		return nil
+	}
+	if tx != nil {
+		row, err := dbgen.New(tx).NotifyGetLetterStatusPrivate(ctx, res.Letter)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return nil
+		}
+		if row.Private || row.Status != "pending" {
+			return nil
+		}
+	} else if c.Task != "" {
+		return nil
+	}
+	return &NotifyEvent{
+		Level:  NotifyLevelA2,
+		Key:    fmt.Sprintf("msg-%d", res.Letter),
+		Title:  locale.NotifyTitle(loc, "receive", "", ""),
+		Body:   sanitizeNotifyText(firstNonEmpty(c.Title, c.Body), maxNotifyBodyRunes),
+		Rev:    rev,
+		Action: c.Action,
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

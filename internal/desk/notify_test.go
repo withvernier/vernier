@@ -3,12 +3,21 @@ package desk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"vernier/internal/coordinator"
+	"vernier/internal/desk/plugindesk"
+	"vernier/internal/desk/transaction"
+	"vernier/internal/plugins"
+	"vernier/pkg/pluginapi"
 )
 
 func TestNotifyEnabledFromEnv(t *testing.T) {
@@ -222,6 +231,305 @@ func TestAppNotifyEventsAndPrivacy(t *testing.T) {
 		}
 		if events[i].Key == "" || events[i].Rev <= 0 {
 			t.Errorf("event[%d] missing key or rev: %+v", i, events[i])
+		}
+	}
+}
+
+type fakeDeskTelegramClient struct {
+	mu            sync.Mutex
+	notifications []pluginapi.NotifySendParams
+	notifyCh      chan pluginapi.NotifySendParams
+}
+
+func (f *fakeDeskTelegramClient) PollOnce(_ context.Context, _ string, _ plugindesk.TelegramPollOnceParams) (plugindesk.TelegramPollOnceResult, error) {
+	return plugindesk.TelegramPollOnceResult{}, nil
+}
+
+func (f *fakeDeskTelegramClient) Reply(_ context.Context, _ string, _ plugindesk.TelegramReplyParams) (plugindesk.TelegramReplyResult, error) {
+	return plugindesk.TelegramReplyResult{MessageID: 1, ExternalID: "1"}, nil
+}
+
+func (f *fakeDeskTelegramClient) SendNotification(_ context.Context, _ string, params pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
+	f.mu.Lock()
+	f.notifications = append(f.notifications, params)
+	idx := len(f.notifications)
+	ch := f.notifyCh
+	f.mu.Unlock()
+	if ch != nil {
+		ch <- params
+	}
+	return pluginapi.NotifySendResult{Delivered: true, MessageID: fmt.Sprintf("tg-%d", idx), Provider: plugindesk.DefaultTelegramPluginID}, nil
+}
+
+func (f *fakeDeskTelegramClient) snapshot() []pluginapi.NotifySendParams {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.notifications)
+}
+
+type noopTelegramDeskActions struct{}
+
+func (noopTelegramDeskActions) SendCoordinatorPrompt(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+func (noopTelegramDeskActions) AnswerQuestion(_ context.Context, _, _, _ string) (string, error) {
+	return "", nil
+}
+func (noopTelegramDeskActions) GetShiftStatus(_ context.Context) (string, error) { return "", nil }
+func (noopTelegramDeskActions) StopTaskRun(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+func (noopTelegramDeskActions) DecideReview(_ context.Context, _, _ int64, _, _ string) (string, error) {
+	return "", nil
+}
+
+func newTestDeskTelegramRuntime(t *testing.T, client plugindesk.TelegramPluginClient) (*plugindesk.Runtime, *plugindesk.TelegramBridge) {
+	t.Helper()
+	bridge, err := plugindesk.NewTelegramBridge(client, noopTelegramDeskActions{}, plugindesk.TelegramBridgeConfig{
+		PollInterval: 50 * time.Millisecond,
+		Policy: plugins.IngressPolicy{
+			AllowedUsers:         map[string]bool{"86481605": true},
+			AllowedChannelID:     "86481605",
+			AllowRemoteDecisions: true,
+		},
+		RedactionMode: pluginapi.NotifyRedactionSummary,
+		NotifyBudget:  coordinator.BudgetConfig{BudgetPct: 100},
+	})
+	if err != nil {
+		t.Fatalf("NewTelegramBridge: %v", err)
+	}
+	return plugindesk.NewRuntimeWithTelegramBridge("proj-tg-test", bridge), bridge
+}
+
+func TestNotifyBuildEventMetadata(t *testing.T) {
+	ctx := context.Background()
+
+	askEv := buildNotifyEvent(ctx, nil, Command{Action: "ask", Title: "Выбрать формат"}, transaction.Result{Letter: 51}, 12)
+	if askEv == nil || askEv.Level != NotifyLevelA1 || askEv.QuestionID != 51 || askEv.ReviewID != 0 || askEv.Action != "ask" || askEv.Private {
+		t.Fatalf("unexpected A1 ask event: %+v", askEv)
+	}
+	if privAsk := buildNotifyEvent(ctx, nil, Command{Action: "ask", Title: "Секрет", Private: true}, transaction.Result{Letter: 52}, 13); privAsk != nil {
+		t.Fatalf("private ask (cmd.Private) must return nil, got %+v", privAsk)
+	}
+	if privResAsk := buildNotifyEvent(ctx, nil, Command{Action: "ask", Title: "Секрет"}, transaction.Result{Letter: 53, Private: true}, 14); privResAsk != nil {
+		t.Fatalf("private ask (result.Private) must return nil, got %+v", privResAsk)
+	}
+
+	planEv := buildNotifyEvent(ctx, nil, Command{Action: "plan", Rows: []Criteria{{Text: "Шаг 1"}}}, transaction.Result{Request: 301}, 15)
+	if planEv == nil || planEv.Level != NotifyLevelA2 || planEv.ReviewID != 301 || planEv.QuestionID != 0 || planEv.Action != "plan" || planEv.Private {
+		t.Fatalf("unexpected A2 plan event: %+v", planEv)
+	}
+	if privPlan := buildNotifyEvent(ctx, nil, Command{Action: "plan", Rows: []Criteria{{Text: "Секрет"}}}, transaction.Result{Request: 302, Private: true}, 16); privPlan != nil {
+		t.Fatalf("private plan must return nil, got %+v", privPlan)
+	}
+
+	submitEv := buildNotifyEvent(ctx, nil, Command{Action: "submit", Part: "R3", Body: "Готово"}, transaction.Result{Request: 303}, 17)
+	if submitEv == nil || submitEv.Level != NotifyLevelA2 || submitEv.ReviewID != 303 || submitEv.Action != "submit" || submitEv.Private {
+		t.Fatalf("unexpected A2 submit event: %+v", submitEv)
+	}
+
+	critEv := buildNotifyEvent(ctx, nil, Command{Action: "critical", Part: "R1", Change: "Миграция БД"}, transaction.Result{Letter: 88, Request: 304}, 18)
+	if critEv == nil || critEv.Level != NotifyLevelA3 || critEv.ReviewID != 304 || critEv.Action != "critical" || critEv.Private {
+		t.Fatalf("unexpected A3 critical event: %+v", critEv)
+	}
+	if privCrit := buildNotifyEvent(ctx, nil, Command{Action: "critical", Part: "R1", Change: "Секрет"}, transaction.Result{Letter: 89, Private: true}, 19); privCrit != nil {
+		t.Fatalf("private critical must return nil, got %+v", privCrit)
+	}
+}
+
+func TestNotifyDeskEventSyncTelegramAndIFC(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := &fakeDeskTelegramClient{}
+	rt, bridge := newTestDeskTelegramRuntime(t, fakeClient)
+
+	// Nil runtime and runtime without bridge are clean no-ops.
+	var nilRT *plugindesk.Runtime
+	if err := nilRT.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{Level: NotifyLevelA2, ReviewID: 1, Rev: 1}); err != nil {
+		t.Fatalf("nil Runtime NotifyDeskEventSync: %v", err)
+	}
+	emptyRT := plugindesk.NewRuntimeWithTelegramBridge("proj-empty", nil)
+	if err := emptyRT.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{Level: NotifyLevelA2, ReviewID: 1, Rev: 1}); err != nil {
+		t.Fatalf("nil bridge NotifyDeskEventSync: %v", err)
+	}
+
+	// 1. A2 review -> decision.blocked with review_id, rev, gate_level=A2, chat_type=private.
+	if err := rt.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{
+		Level:    NotifyLevelA2,
+		Action:   "submit",
+		TaskKey:  "VRN-1294",
+		Title:    "VRN-1294 · A2 Результат R3",
+		Body:     "Подключена доставка уведомлений в Telegram",
+		ReviewID: 3369,
+		Rev:      12700,
+	}); err != nil {
+		t.Fatalf("NotifyDeskEventSync A2: %v", err)
+	}
+
+	// 2. A1 question -> decision.blocked with question_id, gate_level=A1, no review_id.
+	if err := rt.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{
+		Level:      NotifyLevelA1,
+		Action:     "ask",
+		TaskKey:    "VRN-1294",
+		Title:      "VRN-1294 · A1 Уточнение",
+		Body:       "Выберите стратегию ретраев",
+		QuestionID: 777,
+		Rev:        12701,
+	}); err != nil {
+		t.Fatalf("NotifyDeskEventSync A1: %v", err)
+	}
+
+	// 3. A3 critical -> P0 priority with gate_level=A3.
+	if err := rt.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{
+		Level:    NotifyLevelA3,
+		Action:   "critical",
+		TaskKey:  "VRN-1294",
+		Title:    "VRN-1294 · A3 Критическое изменение",
+		Body:     "Требуется ручное подтверждение",
+		ReviewID: 4001,
+		Rev:      12702,
+	}); err != nil {
+		t.Fatalf("NotifyDeskEventSync A3: %v", err)
+	}
+
+	// 4. Private event -> HARD-DROPPED by 2D IFC (0 outbound calls, 0 stats mutations).
+	sentBeforePrivate := bridge.NotifyStats().Sent
+	if err := rt.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{
+		Level:    NotifyLevelA2,
+		Action:   "plan",
+		TaskKey:  "VRN-1294",
+		Title:    "Секретный приватный план",
+		Body:     "Личные данные не должны попасть в Telegram",
+		ReviewID: 9999,
+		Rev:      12703,
+		Private:  true,
+	}); err != nil {
+		t.Fatalf("NotifyDeskEventSync private: %v", err)
+	}
+
+	notifs := fakeClient.snapshot()
+	if len(notifs) != 3 {
+		t.Fatalf("got %d outbound Telegram notifications, want 3 (private must be hard-dropped): %+v", len(notifs), notifs)
+	}
+	if bridge.NotifyStats().Sent != sentBeforePrivate {
+		t.Fatalf("private event mutated NotifyStats().Sent: got %d, want %d", bridge.NotifyStats().Sent, sentBeforePrivate)
+	}
+
+	// Assert A2 review attributes for inline Approve/Return buttons.
+	a2 := notifs[0].Event
+	if a2.Kind != pluginapi.NotifyEventDecisionBlocked || a2.TaskKey != "VRN-1294" ||
+		a2.Attributes["gate_level"] != NotifyLevelA2 || a2.Attributes["review_id"] != "3369" ||
+		a2.Attributes["rev"] != "12700" || a2.Attributes["chat_type"] != "private" {
+		t.Fatalf("unexpected A2 plugin event: %+v", a2)
+	}
+
+	// Assert A1 question attributes for swipe-reply correlation.
+	a1 := notifs[1].Event
+	if a1.Kind != pluginapi.NotifyEventDecisionBlocked || a1.Attributes["gate_level"] != NotifyLevelA1 ||
+		a1.Attributes["question_id"] != "777" || a1.Attributes["review_id"] != "" || a1.Attributes["rev"] != "12701" {
+		t.Fatalf("unexpected A1 plugin event: %+v", a1)
+	}
+
+	// Assert A3 critical P0 priority.
+	a3 := notifs[2].Event
+	if a3.Kind != pluginapi.NotifyEventDecisionBlocked || a3.Priority != pluginapi.NotifyPriorityP0 ||
+		a3.Attributes["gate_level"] != NotifyLevelA3 || a3.Attributes["review_id"] != "4001" {
+		t.Fatalf("unexpected A3 plugin event: %+v", a3)
+	}
+}
+
+func TestNotifyTelegramDispatchWhenOSNotifyDisabled(t *testing.T) {
+	requireDeskPostgres(t)
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+
+	root, err := os.MkdirTemp("/tmp", "ctx-next-notify-tg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+
+	ctx := context.Background()
+	app, err := Open(ctx, root, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+
+	// Simulate -notify=false: OS desktop notifier stays nil!
+	if app.notifier != nil {
+		t.Fatal("expected app.notifier == nil when -notify=false")
+	}
+
+	fakeClient := &fakeDeskTelegramClient{notifyCh: make(chan pluginapi.NotifySendParams, 16)}
+	rt, _ := newTestDeskTelegramRuntime(t, fakeClient)
+	app.pluginsMu.Lock()
+	app.plugins = rt
+	app.pluginsMu.Unlock()
+
+	waitNext := func(label string) pluginapi.NotifySendParams {
+		t.Helper()
+		select {
+		case got := <-fakeClient.notifyCh:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for Telegram notification (%s)", label)
+			return pluginapi.NotifySendParams{}
+		}
+	}
+
+	c := client{handler: app.Handler(testHost)}
+	c.read(t)
+
+	taskID := c.post(t, Command{Action: "create", Title: "Telegram push задача"}, 200)
+
+	// 1. Plan (A2) -> delivered to Telegram even though app.notifier == nil.
+	c.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "Подключить push"}}}, 200)
+	var planReqID int64
+	var wantTaskKey string
+	for _, tk := range c.Tasks {
+		if tk.ID == taskID {
+			planReqID = tk.Request
+			if tk.Number > 0 {
+				wantTaskKey = fmt.Sprintf("VRN-%d", tk.Number)
+			}
+		}
+	}
+	if wantTaskKey == "" || planReqID <= 0 {
+		t.Fatalf("expected task key and plan request id, got key=%q req=%d", wantTaskKey, planReqID)
+	}
+	planNotif := waitNext("A2 plan")
+	if planNotif.Event.TaskKey != wantTaskKey || planNotif.Event.Attributes["gate_level"] != NotifyLevelA2 ||
+		planNotif.Event.Attributes["review_id"] != strconv.FormatInt(planReqID, 10) || planNotif.Event.Attributes["rev"] == "" {
+		t.Fatalf("unexpected A2 plan Telegram notification: %+v", planNotif.Event)
+	}
+
+	// 2. Public A1 ask -> delivered with question_id.
+	c.post(t, Command{Action: "ask", Task: taskID, Title: "Публичный вопрос", Body: "Какой канал?", Options: []string{"A", "B"}}, 200)
+	askNotif := waitNext("A1 ask")
+	if askNotif.Event.TaskKey != wantTaskKey || askNotif.Event.Attributes["gate_level"] != NotifyLevelA1 ||
+		askNotif.Event.Attributes["question_id"] == "" {
+		t.Fatalf("unexpected A1 ask Telegram notification: %+v", askNotif.Event)
+	}
+
+	// 3. Private A1 ask -> MUST NOT reach Telegram (2D IFC).
+	c.post(t, Command{Action: "ask", Task: taskID, Title: "Секретный вопрос", Body: "Личный текст", Options: []string{"Да", "Нет"}, Private: true}, 200)
+
+	// 4. Approve plan & send A3 critical -> proves private ask was skipped and A3 arrives cleanly.
+	c.post(t, Command{Action: "approve", ID: planReqID}, 200)
+	c.post(t, Command{Action: "critical", Task: taskID, Plan: 1, Part: "R1", Change: "Смена протокола", Body: "Нужен апрув"}, 200)
+	critNotif := waitNext("A3 critical")
+	if critNotif.Event.TaskKey != wantTaskKey || critNotif.Event.Attributes["gate_level"] != NotifyLevelA3 ||
+		critNotif.Event.Priority != pluginapi.NotifyPriorityP0 {
+		t.Fatalf("unexpected A3 critical Telegram notification: %+v", critNotif.Event)
+	}
+
+	all := fakeClient.snapshot()
+	if len(all) != 3 {
+		t.Fatalf("got %d Telegram notifications, want exactly 3 (A2 plan, A1 ask, A3 critical): %+v", len(all), all)
+	}
+	for i, n := range all {
+		if strings.Contains(n.Event.Title, "Секрет") || strings.Contains(n.Event.Summary, "Личный") {
+			t.Fatalf("private content leaked into Telegram notification[%d]: %+v", i, n.Event)
 		}
 	}
 }

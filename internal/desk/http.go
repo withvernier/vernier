@@ -23,6 +23,7 @@ import (
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/branches"
 	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
@@ -181,7 +182,7 @@ func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, er
 		if err != nil {
 			return err
 		}
-		if a.notifier != nil {
+		if a.notifier != nil || hasActiveTelegramBridge(a) {
 			event = buildNotifyEvent(ctx, tx, c, result, nextRev)
 		}
 		return nil
@@ -204,11 +205,38 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 	if event != nil && a.notifier != nil {
 		a.notifier.Notify(*event)
 	}
+	notifyTelegramBridge(a, event)
 	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && os.Getenv("VRN_GIT_AUTO_FETCH") != "1" {
 		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		_ = a.mergeService().ObserveGit(obsCtx)
 	}
+}
+
+func hasActiveTelegramBridge(a *App) bool {
+	rt := currentPlugins(a)
+	return rt != nil && rt.TelegramBridge() != nil
+}
+
+func notifyTelegramBridge(a *App, event *NotifyEvent) {
+	if event == nil || event.Private {
+		return
+	}
+	rt := currentPlugins(a)
+	if rt == nil || rt.TelegramBridge() == nil {
+		return
+	}
+	rt.NotifyDeskEvent(plugindesk.DeskNotifyPayload{
+		Level:      event.Level,
+		Action:     event.Action,
+		TaskKey:    event.TaskKey,
+		Title:      event.Title,
+		Body:       event.Body,
+		ReviewID:   event.ReviewID,
+		QuestionID: event.QuestionID,
+		Rev:        event.Rev,
+		Private:    event.Private,
+	})
 }
 
 func publishHoldLeaseEvent(a *App, c Command, result transaction.Result, nextRev int64) {
