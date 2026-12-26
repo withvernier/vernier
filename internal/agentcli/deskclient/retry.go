@@ -2,6 +2,7 @@ package deskclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -46,6 +47,37 @@ func isRetryableStatus(status int) bool {
 	default:
 		return false
 	}
+}
+
+func isRetryablePostStatus(status int) bool {
+	switch status {
+	case http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isIdempotentPost(method string, data []byte) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), http.MethodPost) {
+		return false
+	}
+	return hasCommandID(data)
+}
+
+func hasCommandID(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var payload struct {
+		CommandID string `json:"command_id"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	return strings.TrimSpace(payload.CommandID) != ""
 }
 
 func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
@@ -104,7 +136,9 @@ func backoffWithJitter(attempt int, base, maxDelay time.Duration) time.Duration 
 
 func (c *Client) doDeskRemote(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
 	res, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
-	if !isRetryableMethod(method) {
+	retryableMethod := isRetryableMethod(method)
+	idempotentPost := !retryableMethod && isIdempotentPost(method, data)
+	if !retryableMethod && !idempotentPost {
 		return res, err
 	}
 	maxRetries := RemoteRetryMaxAttemptsFunc()
@@ -113,11 +147,17 @@ func (c *Client) doDeskRemote(ctx context.Context, method, rawPath string, data 
 	}
 	baseBackoff := RemoteRetryBaseBackoffFunc()
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		if err == nil && !isRetryableStatus(res.StatusCode) {
-			return res, nil
-		}
-		if err != nil && (ctx.Err() != nil || !isRemoteRetryableError(err)) {
-			return nil, err
+		if err == nil {
+			if retryableMethod && !isRetryableStatus(res.StatusCode) {
+				return res, nil
+			}
+			if idempotentPost && !isRetryablePostStatus(res.StatusCode) {
+				return res, nil
+			}
+		} else {
+			if !retryableMethod || ctx.Err() != nil || !isRemoteRetryableError(err) {
+				return nil, err
+			}
 		}
 		delay := backoffWithJitter(attempt, baseBackoff, defaultRemoteRetryMaxBackoff)
 		if err == nil && res != nil {
