@@ -160,7 +160,7 @@ func TestMigrationsFreshOpenAndIdempotentRestart(t *testing.T) {
 		"ctx_next.desk_commands", "ctx_next.desk_blobs", "ctx_next.context_zones", "ctx_next.run_telemetry", "ctx_next.message_provenance",
 		"ctx_next.claim", "ctx_next.claim_evidence", "ctx_next.desk_result_risk", "ctx_next.search_chunks", "ctx_next.search_chunk_embeddings",
 		"ctx_next.harness_merge_log", "ctx_next.git_main_cursor", "ctx_next.git_oob_commit", "ctx_next.review_diff_comment", "ctx_next.coordinator_settings",
-		"ctx_next.coordinator_dispatch", "ctx_next.coordinator_session", "ctx_next.coordinator_turn", "ctx_next.coordinator_action_card", "ctx_next.coordinator_intake_job", "ctx_next.autonomy_audit_log",
+		"ctx_next.coordinator_dispatch", "ctx_next.coordinator_session", "ctx_next.coordinator_turn", "ctx_next.coordinator_action_card", "ctx_next.coordinator_intake_job", "ctx_next.autonomy_audit_log", "ctx_next.run_write_blob_snapshot", "ctx_next.run_live_snapshot",
 	)
 	initialTasks := assertRowInt(t, ctx, app.db, "SELECT count(*) FROM ctx_next.task", -1)
 	assertRepeatMigrateNoop(t, ctx, app)

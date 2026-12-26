@@ -303,6 +303,38 @@ type ResearchQueryCache struct {
 	ExpiresAt time.Time       `json:"expires_at"`
 }
 
+type RunLiveSnapshot struct {
+	ID            int64           `json:"id"`
+	RunID         int64           `json:"run_id"`
+	TaskID        string          `json:"task_id"`
+	Part          string          `json:"part"`
+	Repo          string          `json:"repo"`
+	Seq           int64           `json:"seq"`
+	BaseSha       string          `json:"base_sha"`
+	ParentTreeSha string          `json:"parent_tree_sha"`
+	TreeSha       string          `json:"tree_sha"`
+	FileBlobs     json.RawMessage `json:"file_blobs"`
+	TriggerKind   string          `json:"trigger_kind"`
+	OriginKind    string          `json:"origin_kind"`
+	ActorKind     string          `json:"actor_kind"`
+	CreatedAt     time.Time       `json:"created_at"`
+}
+
+type RunWriteBlobSnapshot struct {
+	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
+	TaskID      string    `json:"task_id"`
+	Part        string    `json:"part"`
+	Repo        string    `json:"repo"`
+	Seq         int64     `json:"seq"`
+	ToolCallID  string    `json:"tool_call_id"`
+	FilePath    string    `json:"file_path"`
+	PrevBlobOid string    `json:"prev_blob_oid"`
+	NewBlobOid  string    `json:"new_blob_oid"`
+	OriginKind  string    `json:"origin_kind"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type SecurityAuditLog struct {
 	ID         int64           `json:"id"`
 	OccurredAt time.Time       `json:"occurred_at"`
