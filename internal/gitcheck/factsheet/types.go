@@ -30,40 +30,43 @@ type Input struct {
 	HeadSHA      string             `json:"head_sha"`
 	Body         string             `json:"body,omitempty"`
 	EvalOutcomes []EvalOutcomeInput `json:"eval_outcomes,omitempty"`
+	Provenance   *ProvenanceInput   `json:"provenance,omitempty"`
 	Timeout      time.Duration      `json:"timeout,omitempty"`
 }
 
 // FactSheet is the structured diff-first verification report for a commit range.
 type FactSheet struct {
-	BaseSHA          string           `json:"base_sha"`
-	HeadSHA          string           `json:"head_sha"`
-	DurationMs       int64            `json:"duration_ms"`
-	Incomplete       bool             `json:"incomplete,omitempty"`
-	IncompleteReason string           `json:"incomplete_reason,omitempty"`
-	Summary          Summary          `json:"summary"`
-	UnwiredExports   []UnwiredExport  `json:"unwired_exports,omitempty"`
-	UnwiredRoutes    []UnwiredRoute   `json:"unwired_routes,omitempty"`
-	UnwiredSQL       []UnwiredSQL     `json:"unwired_sql,omitempty"`
-	ImpactEval       ImpactEvalReport `json:"impact_eval"`
-	Surface          SurfaceDelta     `json:"surface"`
-	SideEffects      []SideEffectHit  `json:"side_effects,omitempty"`
-	Claims           []ClaimMismatch  `json:"claims,omitempty"`
+	BaseSHA          string            `json:"base_sha"`
+	HeadSHA          string            `json:"head_sha"`
+	DurationMs       int64             `json:"duration_ms"`
+	Incomplete       bool              `json:"incomplete,omitempty"`
+	IncompleteReason string            `json:"incomplete_reason,omitempty"`
+	Summary          Summary           `json:"summary"`
+	UnwiredExports   []UnwiredExport   `json:"unwired_exports,omitempty"`
+	UnwiredRoutes    []UnwiredRoute    `json:"unwired_routes,omitempty"`
+	UnwiredSQL       []UnwiredSQL      `json:"unwired_sql,omitempty"`
+	ImpactEval       ImpactEvalReport  `json:"impact_eval"`
+	Surface          SurfaceDelta      `json:"surface"`
+	SideEffects      []SideEffectHit   `json:"side_effects,omitempty"`
+	Claims           []ClaimMismatch   `json:"claims,omitempty"`
+	Provenance       *ProvenanceReport `json:"provenance,omitempty"`
 }
 
 // Summary holds aggregate counters across all Commit Fact Sheet sections.
 type Summary struct {
-	FilesChanged    int `json:"files_changed"`
-	FilesAdded      int `json:"files_added"`
-	FilesModified   int `json:"files_modified"`
-	FilesDeleted    int `json:"files_deleted"`
-	UnwiredExports  int `json:"unwired_exports"`
-	TestOnlyExports int `json:"test_only_exports"`
-	UnwiredRoutes   int `json:"unwired_routes"`
-	UnwiredSQL      int `json:"unwired_sql"`
-	UnevaluatedPkgs int `json:"unevaluated_packages"`
-	SurfaceChanges  int `json:"surface_changes"`
-	SideEffectHits  int `json:"side_effect_hits"`
-	ClaimMismatches int `json:"claim_mismatches"`
+	FilesChanged        int `json:"files_changed"`
+	FilesAdded          int `json:"files_added"`
+	FilesModified       int `json:"files_modified"`
+	FilesDeleted        int `json:"files_deleted"`
+	UnwiredExports      int `json:"unwired_exports"`
+	TestOnlyExports     int `json:"test_only_exports"`
+	UnwiredRoutes       int `json:"unwired_routes"`
+	UnwiredSQL          int `json:"unwired_sql"`
+	UnevaluatedPkgs     int `json:"unevaluated_packages"`
+	SurfaceChanges      int `json:"surface_changes"`
+	SideEffectHits      int `json:"side_effect_hits"`
+	ClaimMismatches     int `json:"claim_mismatches"`
+	UnobservedDiffFiles int `json:"unobserved_diff_files,omitempty"`
 }
 
 // UnwiredExport reports a newly exported symbol with zero production callers.

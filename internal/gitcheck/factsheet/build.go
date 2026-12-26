@@ -139,6 +139,10 @@ func Build(ctx context.Context, in Input) (FactSheet, error) {
 		}
 		return sheet, err
 	}
+	if in.Provenance != nil {
+		rep := computeFactSheetProvenance(ctx, repo, sheet.BaseSHA, sheet.HeadSHA, entries, *in.Provenance)
+		sheet.Provenance = &rep
+	}
 
 	finalizeSummary(&sheet, started)
 	return sheet, nil
@@ -174,10 +178,13 @@ func finalizeSummary(sheet *FactSheet, started time.Time) {
 	sheet.Summary.SurfaceChanges = sheet.Surface.TotalChanges
 	sheet.Summary.SideEffectHits = len(sheet.SideEffects)
 	sheet.Summary.ClaimMismatches = len(sheet.Claims)
+	if sheet.Provenance != nil {
+		sheet.Summary.UnobservedDiffFiles = len(sheet.Provenance.UnobservedPaths)
+	}
 }
 
 func loadDiffEntries(ctx context.Context, repo gitcmd.Repo, base, head string) ([]rawDiffEntry, error) {
-	raw, err := gitCommandBytes(ctx, repo, "diff", "--raw", "--no-renames", "-z",
+	raw, err := gitCommandBytes(ctx, repo, "diff", "--raw", "--no-abbrev", "--no-renames", "-z",
 		"--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--ignore-submodules=none",
 		base, head, "--")
 	if err != nil {

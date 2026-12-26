@@ -47,9 +47,16 @@ func (w Work) applySubmit(c Command, out *Result) (string, error) {
 	if err != nil {
 		return c.Task, err
 	}
+	unobs, err := w.checkUnobservedDiff(c)
+	if err != nil {
+		return c.Task, err
+	}
 	id, err := w.presentResult(c)
 	if err == nil && guard != nil {
 		err = w.recordTestGuardAccepted(guard, id)
+	}
+	if err == nil && unobs != nil {
+		err = w.recordUnobservedDiffAccepted(unobs, id)
 	}
 	if err == nil && c.Run != 0 {
 		err = w.endRun(c, id)

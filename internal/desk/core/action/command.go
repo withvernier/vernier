@@ -34,7 +34,9 @@ type DiffCommentInput struct {
 
 type Command struct {
 	CommandID                                                  string `json:"command_id,omitempty"`
-	ConfirmL3                                                  bool   `json:"confirm_l3,omitempty"`
+	ConfirmL3                                                  bool     `json:"confirm_l3,omitempty"`
+	AcceptUnobserved                                           bool     `json:"accept_unobserved,omitempty"`
+	AcceptUnobservedPaths                                      []string `json:"accept_unobserved_paths,omitempty"`
 	PageSHA256                                                 string `json:"page_sha256,omitempty"`
 	Passed                                                     *bool  `json:"passed,omitempty"`
 	Digest                                                     string `json:"digest,omitempty"`
@@ -118,6 +120,19 @@ func (c *Command) Prepare() error {
 	if len(c.Evidence) > 0 && c.Action != "submit" {
 		return deskkit.Problem("Укажите доказательства сценариев только при подаче результата")
 	}
+	if (c.AcceptUnobserved || len(c.AcceptUnobservedPaths) > 0) && c.Action != "submit" {
+		return deskkit.Problem("Принятие unobserved_diff допускается только при подаче результата")
+	}
+	if len(c.AcceptUnobservedPaths) > 0 && !c.AcceptUnobserved {
+		return deskkit.Problem("Для указания accept_unobserved_paths требуется явный флаг accept_unobserved")
+	}
+	if len(c.AcceptUnobservedPaths) > 0 {
+		clean, err := normalizeAcceptUnobservedPaths(c.AcceptUnobservedPaths)
+		if err != nil {
+			return err
+		}
+		c.AcceptUnobservedPaths = clean
+	}
 	if len(c.DiffComments) > 0 && c.Action != "return" && c.Action != "return_merge" {
 		return deskkit.Problem("Построчные комментарии к diff указываются только при возврате результата")
 	}
@@ -131,4 +146,28 @@ func (c *Command) Prepare() error {
 	c.Title = strings.TrimSpace(c.Title)
 	c.SHA = strings.TrimSpace(c.SHA)
 	return nil
+}
+
+const (
+	maxAcceptUnobservedPaths = 256
+	maxAcceptUnobservedRunes = 512
+)
+
+func normalizeAcceptUnobservedPaths(raw []string) ([]string, error) {
+	if len(raw) > maxAcceptUnobservedPaths {
+		return nil, deskkit.Problem("Слишком много путей в accept_unobserved_paths (максимум 256)")
+	}
+	clean := make([]string, 0, len(raw))
+	for _, item := range raw {
+		p := strings.TrimSpace(strings.ReplaceAll(item, "\\", "/"))
+		p = strings.TrimPrefix(p, "./")
+		if p == "" || len([]rune(p)) > maxAcceptUnobservedRunes ||
+			strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") ||
+			p == "." || p == ".." || strings.HasPrefix(p, "../") ||
+			strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
+			return nil, deskkit.Problem("Укажите корректные относительные пути в accept_unobserved_paths")
+		}
+		clean = append(clean, p)
+	}
+	return clean, nil
 }

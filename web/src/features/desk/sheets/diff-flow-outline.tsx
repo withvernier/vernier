@@ -1,5 +1,11 @@
-import { ChevronDown, ChevronRight, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, EyeOff, RefreshCw, ShieldAlert } from "lucide-react";
 import * as React from "react";
+import {
+  type FileProvenance,
+  indexFileProvenanceByPath,
+  type ProvenanceCoverage,
+  type ProvenanceReport,
+} from "@/api/desk/hunk-provenance";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
 import { type Locale, useLocale } from "@/lib/i18n";
@@ -12,8 +18,15 @@ import {
   normalizeDiffPath,
   type OrderedDiffFile,
 } from "./diff-flow-order";
+import {
+  buildProvenanceTooltip,
+  DiffProvenanceSummaryStrip,
+  ProvenanceLabelBadge,
+} from "./diff-provenance-badges";
+import { type DiffProvenanceLabels, getDiffProvenanceLabels } from "./diff-provenance-labels";
 
 const EMPTY_STALE_SET: ReadonlySet<string> = new Set();
+const EMPTY_PROVENANCE_MAP: ReadonlyMap<string, FileProvenance> = new Map();
 
 function normalizeStaleFileSet(staleFileSet?: ReadonlySet<string>): ReadonlySet<string> {
   if (!staleFileSet || staleFileSet.size === 0) return EMPTY_STALE_SET;
@@ -23,6 +36,34 @@ function normalizeStaleFileSet(staleFileSet?: ReadonlySet<string>): ReadonlySet<
     if (clean) normalized.add(clean);
   }
   return normalized;
+}
+
+function resolveProvenanceMap(
+  provenanceReport?: ProvenanceReport | null,
+  provenanceByFile?: ReadonlyMap<string, FileProvenance>,
+): ReadonlyMap<string, FileProvenance> {
+  if (provenanceByFile && provenanceByFile.size > 0) {
+    const normalized = new Map<string, FileProvenance>();
+    for (const [rawPath, entry] of provenanceByFile) {
+      const clean = normalizeDiffPath(rawPath);
+      if (clean) normalized.set(clean, entry);
+    }
+    return normalized;
+  }
+  return indexFileProvenanceByPath(provenanceReport);
+}
+
+function buildFileButtonTitle(
+  path: string,
+  isStale: boolean,
+  labels: DiffFlowLabels,
+  provenance: FileProvenance | undefined,
+  provenanceLabels: DiffProvenanceLabels,
+): string {
+  const parts = [path];
+  if (isStale) parts.push(labels.staleFileTitle);
+  if (provenance) parts.push(buildProvenanceTooltip(provenance, provenanceLabels));
+  return parts.join(" · ");
 }
 
 function fileBasename(path: string): string {
@@ -41,32 +82,42 @@ const LAYER_HEADER_TONE: Record<DiffLayer, string> = {
 function FlowFileButton({
   item,
   labels,
+  provenanceLabels,
+  locale,
   isOutOfPlan,
   isHighRisk,
   isStale,
   isActive,
+  provenance,
   onSelectFile,
 }: {
   item: OrderedDiffFile<MockDiffFile>;
   labels: DiffFlowLabels;
+  provenanceLabels: DiffProvenanceLabels;
+  locale: Locale;
   isOutOfPlan: boolean;
   isHighRisk: boolean;
   isStale: boolean;
   isActive: boolean;
+  provenance?: FileProvenance;
   onSelectFile: (filePath: string) => void;
 }) {
+  const isUnobserved = provenance?.label === "unobserved_diff";
+  const isBlindEdit = provenance?.label === "blind_edit";
+
   return (
     <button
       type="button"
       data-flow-file={item.path}
       data-flow-stale={isStale ? "true" : undefined}
-      title={isStale ? `${item.path} · ${labels.staleFileTitle}` : item.path}
+      data-flow-provenance={provenance?.label}
+      title={buildFileButtonTitle(item.path, isStale, labels, provenance, provenanceLabels)}
       onClick={() => onSelectFile(item.path)}
       className={cn(
         "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
-        isHighRisk
+        isHighRisk || isUnobserved
           ? "border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
-          : isOutOfPlan
+          : isOutOfPlan || isBlindEdit
             ? "border-warning-border bg-warning-bg/60 text-warning-fg hover:bg-warning-bg"
             : isStale
               ? "border-info-border bg-info-bg/60 text-info-fg hover:bg-info-bg"
@@ -87,6 +138,15 @@ function FlowFileButton({
           {labels.staleBadge}
         </span>
       )}
+      {provenance && (
+        <ProvenanceLabelBadge
+          label={provenance.label}
+          epistemic={provenance.epistemic}
+          reason={provenance.reason}
+          compact
+          locale={locale}
+        />
+      )}
       <span className="text-[10px] tabular-nums text-success-fg">+{item.file.additions}</span>
       {item.file.deletions > 0 && (
         <span className="text-[10px] tabular-nums text-danger-fg">-{item.file.deletions}</span>
@@ -98,17 +158,23 @@ function FlowFileButton({
 function FlowLayerSections({
   sections,
   labels,
+  provenanceLabels,
+  locale,
   outOfPlanSet,
   highRiskSet,
   staleFileSet,
+  provenanceMap,
   normalizedActivePath,
   onSelectFile,
 }: {
   sections: readonly DiffLayerSection<MockDiffFile>[];
   labels: DiffFlowLabels;
+  provenanceLabels: DiffProvenanceLabels;
+  locale: Locale;
   outOfPlanSet: ReadonlySet<string>;
   highRiskSet: ReadonlySet<string>;
   staleFileSet: ReadonlySet<string>;
+  provenanceMap: ReadonlyMap<string, FileProvenance>;
   normalizedActivePath?: string;
   onSelectFile: (filePath: string) => void;
 }) {
@@ -142,10 +208,13 @@ function FlowLayerSections({
                     key={item.path}
                     item={item}
                     labels={labels}
+                    provenanceLabels={provenanceLabels}
+                    locale={locale}
                     isOutOfPlan={outOfPlanSet.has(item.path)}
                     isHighRisk={highRiskSet.has(item.path)}
                     isStale={staleFileSet.has(item.path)}
                     isActive={normalizedActivePath === item.path}
+                    provenance={provenanceMap.get(item.path)}
                     onSelectFile={onSelectFile}
                   />
                 ))}
@@ -162,15 +231,23 @@ function FlowOutlineHeader({
   expanded,
   onToggle,
   labels,
+  provenanceLabels,
   visibleCount,
   staleCount,
+  unobservedCount,
+  blindEditCount,
+  degradedCoverage,
   hiddenCount,
 }: {
   expanded: boolean;
   onToggle: () => void;
   labels: DiffFlowLabels;
+  provenanceLabels: DiffProvenanceLabels;
   visibleCount: number;
   staleCount: number;
+  unobservedCount: number;
+  blindEditCount: number;
+  degradedCoverage?: ProvenanceCoverage;
   hiddenCount: number;
 }) {
   return (
@@ -192,7 +269,40 @@ function FlowOutlineHeader({
         </span>
       </button>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {unobservedCount > 0 && (
+          <span
+            data-diff-provenance-unobserved={unobservedCount}
+            title={provenanceLabels.descriptions.unobserved_diff}
+            className="inline-flex items-center gap-1 rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-danger-fg"
+          >
+            <AlertTriangle className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>
+              {unobservedCount} {provenanceLabels.unobservedCountNote}
+            </span>
+          </span>
+        )}
+        {blindEditCount > 0 && (
+          <span
+            data-diff-provenance-blind-edit={blindEditCount}
+            title={provenanceLabels.descriptions.blind_edit}
+            className="inline-flex items-center gap-1 rounded border border-warning-border bg-warning-bg px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-warning-fg"
+          >
+            <EyeOff className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>
+              {blindEditCount} {provenanceLabels.blindEditCountNote}
+            </span>
+          </span>
+        )}
+        {degradedCoverage && (
+          <span
+            data-diff-provenance-coverage={degradedCoverage}
+            title={provenanceLabels.degradedNotice}
+            className="inline-flex items-center rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+          >
+            {provenanceLabels.coverage[degradedCoverage]}
+          </span>
+        )}
         {staleCount > 0 && (
           <span
             data-diff-stale-count={staleCount}
@@ -215,6 +325,111 @@ function FlowOutlineHeader({
   );
 }
 
+function countProvenanceSignals(
+  visibleItems: readonly OrderedDiffFile<MockDiffFile>[],
+  provenanceMap: ReadonlyMap<string, FileProvenance>,
+): { unobservedCount: number; blindEditCount: number } {
+  let unobservedCount = 0;
+  let blindEditCount = 0;
+  if (provenanceMap.size === 0) return { unobservedCount: 0, blindEditCount: 0 };
+  for (const item of visibleItems) {
+    const label = provenanceMap.get(item.path)?.label;
+    if (label === "unobserved_diff") unobservedCount += 1;
+    else if (label === "blind_edit") blindEditCount += 1;
+  }
+  return { unobservedCount, blindEditCount };
+}
+
+function FlowOutlineBody({
+  orderMode,
+  sections,
+  visibleItems,
+  labels,
+  provenanceLabels,
+  locale,
+  outOfPlanSet,
+  highRiskSet,
+  staleFileSet,
+  provenanceReport,
+  provenanceMap,
+  normalizedActivePath,
+  onSelectFile,
+}: {
+  orderMode: DiffOrderMode;
+  sections: readonly DiffLayerSection<MockDiffFile>[];
+  visibleItems: readonly OrderedDiffFile<MockDiffFile>[];
+  labels: DiffFlowLabels;
+  provenanceLabels: DiffProvenanceLabels;
+  locale: Locale;
+  outOfPlanSet: ReadonlySet<string>;
+  highRiskSet: ReadonlySet<string>;
+  staleFileSet: ReadonlySet<string>;
+  provenanceReport?: ProvenanceReport | null;
+  provenanceMap: ReadonlyMap<string, FileProvenance>;
+  normalizedActivePath?: string;
+  onSelectFile: (filePath: string) => void;
+}) {
+  return (
+    <div className="mt-2 max-h-40 space-y-2 overflow-y-auto pr-1 pb-0.5">
+      {provenanceReport && (
+        <DiffProvenanceSummaryStrip
+          report={provenanceReport}
+          onSelectFile={onSelectFile}
+          compact
+          locale={locale}
+        />
+      )}
+      {orderMode === "flow" ? (
+        <FlowLayerSections
+          sections={sections}
+          labels={labels}
+          provenanceLabels={provenanceLabels}
+          locale={locale}
+          outOfPlanSet={outOfPlanSet}
+          highRiskSet={highRiskSet}
+          staleFileSet={staleFileSet}
+          provenanceMap={provenanceMap}
+          normalizedActivePath={normalizedActivePath}
+          onSelectFile={onSelectFile}
+        />
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {visibleItems.map((item) => (
+            <FlowFileButton
+              key={item.path}
+              item={item}
+              labels={labels}
+              provenanceLabels={provenanceLabels}
+              locale={locale}
+              isOutOfPlan={outOfPlanSet.has(item.path)}
+              isHighRisk={highRiskSet.has(item.path)}
+              isStale={staleFileSet.has(item.path)}
+              isActive={normalizedActivePath === item.path}
+              provenance={provenanceMap.get(item.path)}
+              onSelectFile={onSelectFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface DiffFlowOutlineProps {
+  orderedFiles: readonly OrderedDiffFile<MockDiffFile>[];
+  orderMode: DiffOrderMode;
+  hideGenerated: boolean;
+  outOfPlanSet: ReadonlySet<string>;
+  highRiskSet: ReadonlySet<string>;
+  staleFileSet?: ReadonlySet<string>;
+  provenanceReport?: ProvenanceReport | null;
+  provenanceByFile?: ReadonlyMap<string, FileProvenance>;
+  activeFilePath?: string;
+  defaultExpanded?: boolean;
+  onSelectFile: (filePath: string) => void;
+  locale?: Locale;
+}
+
 export function DiffFlowOutline({
   orderedFiles,
   orderMode,
@@ -222,24 +437,17 @@ export function DiffFlowOutline({
   outOfPlanSet,
   highRiskSet,
   staleFileSet,
+  provenanceReport,
+  provenanceByFile,
   activeFilePath,
   defaultExpanded = true,
   onSelectFile,
   locale: localeProp,
-}: {
-  orderedFiles: readonly OrderedDiffFile<MockDiffFile>[];
-  orderMode: DiffOrderMode;
-  hideGenerated: boolean;
-  outOfPlanSet: ReadonlySet<string>;
-  highRiskSet: ReadonlySet<string>;
-  staleFileSet?: ReadonlySet<string>;
-  activeFilePath?: string;
-  defaultExpanded?: boolean;
-  onSelectFile: (filePath: string) => void;
-  locale?: Locale;
-}) {
+}: DiffFlowOutlineProps) {
   const [activeLocale] = useLocale();
-  const labels = getDiffFlowLabels(localeProp ?? activeLocale);
+  const resolvedLocale = localeProp ?? activeLocale;
+  const labels = getDiffFlowLabels(resolvedLocale);
+  const provenanceLabels = getDiffProvenanceLabels(resolvedLocale);
   const [expanded, setExpanded] = React.useState(defaultExpanded);
 
   const normalizedActivePath = React.useMemo(
@@ -250,6 +458,13 @@ export function DiffFlowOutline({
     () => normalizeStaleFileSet(staleFileSet),
     [staleFileSet],
   );
+  const provenanceMap = React.useMemo(
+    () =>
+      provenanceReport || provenanceByFile
+        ? resolveProvenanceMap(provenanceReport, provenanceByFile)
+        : EMPTY_PROVENANCE_MAP,
+    [provenanceReport, provenanceByFile],
+  );
   const visibleItems = React.useMemo(
     () => (hideGenerated ? orderedFiles.filter((item) => !item.isGenerated) : [...orderedFiles]),
     [orderedFiles, hideGenerated],
@@ -258,6 +473,14 @@ export function DiffFlowOutline({
     () => visibleItems.reduce((sum, item) => sum + (normalizedStaleSet.has(item.path) ? 1 : 0), 0),
     [visibleItems, normalizedStaleSet],
   );
+  const { unobservedCount, blindEditCount } = React.useMemo(
+    () => countProvenanceSignals(visibleItems, provenanceMap),
+    [visibleItems, provenanceMap],
+  );
+  const degradedCoverage =
+    provenanceReport && provenanceReport.coverage !== "full"
+      ? provenanceReport.coverage
+      : undefined;
   const hiddenCount = orderedFiles.length - visibleItems.length;
   const sections = React.useMemo(
     () => (orderMode === "flow" ? groupOrderedDiffFiles(visibleItems) : []),
@@ -275,40 +498,31 @@ export function DiffFlowOutline({
         expanded={expanded}
         onToggle={() => setExpanded((v) => !v)}
         labels={labels}
+        provenanceLabels={provenanceLabels}
         visibleCount={visibleItems.length}
         staleCount={staleCount}
+        unobservedCount={unobservedCount}
+        blindEditCount={blindEditCount}
+        degradedCoverage={degradedCoverage}
         hiddenCount={hiddenCount}
       />
 
       {expanded && visibleItems.length > 0 && (
-        <div className="mt-2 max-h-40 space-y-2 overflow-y-auto pr-1 pb-0.5">
-          {orderMode === "flow" ? (
-            <FlowLayerSections
-              sections={sections}
-              labels={labels}
-              outOfPlanSet={outOfPlanSet}
-              highRiskSet={highRiskSet}
-              staleFileSet={normalizedStaleSet}
-              normalizedActivePath={normalizedActivePath}
-              onSelectFile={onSelectFile}
-            />
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {visibleItems.map((item) => (
-                <FlowFileButton
-                  key={item.path}
-                  item={item}
-                  labels={labels}
-                  isOutOfPlan={outOfPlanSet.has(item.path)}
-                  isHighRisk={highRiskSet.has(item.path)}
-                  isStale={normalizedStaleSet.has(item.path)}
-                  isActive={normalizedActivePath === item.path}
-                  onSelectFile={onSelectFile}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+        <FlowOutlineBody
+          orderMode={orderMode}
+          sections={sections}
+          visibleItems={visibleItems}
+          labels={labels}
+          provenanceLabels={provenanceLabels}
+          locale={resolvedLocale}
+          outOfPlanSet={outOfPlanSet}
+          highRiskSet={highRiskSet}
+          staleFileSet={normalizedStaleSet}
+          provenanceReport={provenanceReport}
+          provenanceMap={provenanceMap}
+          normalizedActivePath={normalizedActivePath}
+          onSelectFile={onSelectFile}
+        />
       )}
     </div>
   );
