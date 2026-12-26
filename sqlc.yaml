@@ -29,6 +29,7 @@ sql:
       - "internal/desk/sql/queries/ops_commands.sql"
       - "internal/desk/sql/queries/pair_wave.sql"
       - "internal/desk/sql/queries/plan_eval.sql"
+      - "internal/desk/sql/queries/plugins.sql"
       - "internal/desk/sql/queries/pr_deliveries.sql"
       - "internal/desk/sql/queries/recheck.sql"
       - "internal/desk/sql/queries/recheck_eval.sql"
