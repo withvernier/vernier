@@ -303,6 +303,9 @@ export interface KnowledgeNavigatorSheetProps {
   specs?: readonly KnowledgeSpecDocument[] | null;
   isLive: boolean;
   initialMode?: KnowledgeSheetTab | "search";
+  controlledTab?: KnowledgeSheetTab;
+  onTabChange?: (next: KnowledgeSheetTab) => void;
+  hideHeader?: boolean;
   openDocIds: string[];
   onOpenDoc: (docQuery: string) => void;
   onOpenFile?: (filePath: string) => void;
@@ -383,10 +386,11 @@ function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
 
 /** Knowledge Navigator for sliding panes and overlays. */
 export function KnowledgeNavigatorSheet({
-  docs, specs, isLive, initialMode = "catalog", openDocIds, onOpenDoc, onOpenFile,
-  onFoldSheet, onCloseSheet, layout = "sheet",
+  docs, specs, isLive, initialMode = "catalog", controlledTab, onTabChange, hideHeader = false,
+  openDocIds, onOpenDoc, onOpenFile, onFoldSheet, onCloseSheet, layout = "sheet",
 }: KnowledgeNavigatorSheetProps) {
-  const [tab, setTab] = React.useState(() => normalizePrimaryTab(initialMode));
+  const [localTab, setLocalTab] = React.useState(() => normalizePrimaryTab(controlledTab ?? initialMode));
+  const tab = controlledTab ?? localTab;
   const [filter, setFilter] = React.useState("");
   const [zoneKind, setZoneKind] = React.useState<ZoneKind>("private");
   const [sourceRevision, bumpSourceRevision] = React.useReducer((revision: number) => revision + 1, 0);
@@ -408,9 +412,9 @@ export function KnowledgeNavigatorSheet({
   const isOverlay = layout === "overlay";
 
   React.useEffect(() => {
-    setTab(normalizePrimaryTab(initialMode));
+    setLocalTab(normalizePrimaryTab(controlledTab ?? initialMode));
     setFilter("");
-  }, [initialMode]);
+  }, [initialMode, controlledTab]);
 
   const zonesQuery = useGetContextZones(
     { zone: zoneKind },
@@ -436,19 +440,22 @@ export function KnowledgeNavigatorSheet({
 
   return (
     <div ref={ingest.rootRef} {...ingest.dropHandlers}
-      className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      <KnowledgeSheetHeader
-        docsCount={docs.length} isOverlay={isOverlay} tab={tab} tabsId={tabsId}
-        onTabChange={(next) => {
-          setTab(next);
-          setFilter("");
-        }}
-        onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet}
-      />
+      className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {!hideHeader && (
+        <KnowledgeSheetHeader
+          docsCount={docs.length} isOverlay={isOverlay} tab={tab} tabsId={tabsId}
+          onTabChange={(next) => {
+            if (controlledTab === undefined) setLocalTab(next);
+            onTabChange?.(next);
+            setFilter("");
+          }}
+          onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet}
+        />
+      )}
       <KnowledgeCatalogSearchBar filter={filter} isOverlay={isOverlay} searchInputRef={searchInputRef}
         onFilterChange={setFilter} placeholder={labels.search} />
       <div id={`${tabsId}-panel`} className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        role={activeQuery ? undefined : "tabpanel"} aria-labelledby={activeQuery ? undefined : `${tabsId}-${tab}`}
+        role={activeQuery || hideHeader ? undefined : "tabpanel"} aria-labelledby={activeQuery || hideHeader ? undefined : `${tabsId}-${tab}`}
         data-knowledge-index-panel={!activeQuery && tab === "rag" ? "true" : undefined}>
         {resource ? (
           <div className={isOverlay ? "px-1 py-1" : "px-4 py-3"}>
