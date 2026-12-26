@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "코디네이터",
   "coordinator.chatSettingsTabRunners": "러너",
   "coordinator.chatSettingsTabJournal": "저널",
+  "coordinator.chatSettingsTabPlugins": "플러그인",
   "coordinator.chatSettingsModeLabel": "코디네이터 모드",
   "coordinator.chatSettingsWavePreviewTitle": "웨이브 미리보기",
   "coordinator.chatSettingsWavePreviewEmpty": "현재 웨이브에 호환 가능한 준비 파트가 없습니다.",

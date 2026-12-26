@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "コーディネーター",
   "coordinator.chatSettingsTabRunners": "ランナー",
   "coordinator.chatSettingsTabJournal": "ジャーナル",
+  "coordinator.chatSettingsTabPlugins": "プラグイン",
   "coordinator.chatSettingsModeLabel": "コーディネーターモード",
   "coordinator.chatSettingsWavePreviewTitle": "ウェーブプレビュー",
   "coordinator.chatSettingsWavePreviewEmpty": "現在のウェーブに実行可能な準備完了パートはありません。",

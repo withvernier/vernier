@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Koordinator",
   "coordinator.chatSettingsTabRunners": "Runner",
   "coordinator.chatSettingsTabJournal": "Journal",
+  "coordinator.chatSettingsTabPlugins": "Plugins",
   "coordinator.chatSettingsModeLabel": "Koordinator-Modus",
   "coordinator.chatSettingsWavePreviewTitle": "Wellenvorschau",
   "coordinator.chatSettingsWavePreviewEmpty": "Keine kompatiblen bereiten Teile in der aktuellen Welle.",

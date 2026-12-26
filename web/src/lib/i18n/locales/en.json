@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Coordinator",
   "coordinator.chatSettingsTabRunners": "Runners",
   "coordinator.chatSettingsTabJournal": "Journal",
+  "coordinator.chatSettingsTabPlugins": "Plugins",
   "coordinator.chatSettingsModeLabel": "Coordinator mode",
   "coordinator.chatSettingsWavePreviewTitle": "Wave preview",
   "coordinator.chatSettingsWavePreviewEmpty": "No compatible ready parts in the current wave.",

@@ -6,7 +6,7 @@ export type CoordinatorWorkspaceTab =
   "chief" | "dispatches" | "intake" | "runners";
 export type CoordinatorAutonomyMode =
   "strict" | "semi_auto" | "green_autopilot";
-export type CoordinatorSettingsSection = "settings" | "runners" | "journal";
+export type CoordinatorSettingsSection = "settings" | "runners" | "journal" | "plugins";
 
 export interface CoordinatorUIState {
   liveMode: boolean;

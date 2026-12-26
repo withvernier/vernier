@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Coordenador",
   "coordinator.chatSettingsTabRunners": "Runners",
   "coordinator.chatSettingsTabJournal": "Diário",
+  "coordinator.chatSettingsTabPlugins": "Plugins",
   "coordinator.chatSettingsModeLabel": "Modo do coordenador",
   "coordinator.chatSettingsWavePreviewTitle": "Prévia da onda",
   "coordinator.chatSettingsWavePreviewEmpty": "Nenhuma parte compatível pronta na onda atual.",

@@ -2,6 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Clock, Settings } from "lucide-react";
 import * as React from "react";
 import { getDeskBaseUrl } from "@/api/desk/auth-session";
+import {
+  type ServerCapabilities,
+  useCurrentUserSnapshot,
+  useServerCapabilitiesSnapshot,
+} from "@/api/desk/capabilities";
 import { loadRepositoryFile } from "@/api/desk/repository-file";
 import { DeskApiError } from "@/api/mutator";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -34,6 +39,7 @@ import { AutonomyAxesControl } from "./control-level-switcher";
 import { CoordinatorLimitsEditor } from "./coordinator-runners-panel";
 import { SettingsAuthTokensSection } from "./settings-auth-tokens-section";
 import { SettingsBackupSection } from "./settings-backup-section";
+import { SettingsPluginsSection } from "./settings-plugins-section";
 import { normalizeRunners } from "./types";
 import { useCoordinatorUIStore } from "./ui-store";
 import { useChiefCoordinator } from "./use-chief-coordinator";
@@ -283,9 +289,58 @@ function GlobalCoordinatorTab(
   );
 }
 
+export function canShowPluginsSettingsTab(
+  capabilities: Pick<ServerCapabilities, "mode" | "can_admin">,
+  userMode?: string,
+): boolean {
+  const isRemote = capabilities.mode === "remote" || userMode === "remote";
+  return !isRemote || capabilities.can_admin;
+}
+
+function GlobalSettingsTabsHeader({
+  title,
+  tabs,
+  activeSection,
+  onSelect,
+}: {
+  title: string;
+  tabs: Array<{ id: ChatSettingsSection; label: string }>;
+  activeSection: ChatSettingsSection;
+  onSelect: (next: ChatSettingsSection) => void;
+}) {
+  return (
+    <div className="shrink-0 space-y-3 border-b border-border-subtle px-5 pt-4 pb-3.5">
+      <div className="flex items-center gap-2 pr-8">
+        <Settings className="size-4 shrink-0 text-muted-foreground" />
+        <DialogTitle className="text-[14.5px]">{title}</DialogTitle>
+      </div>
+      <SegmentedTrack
+        role="tablist"
+        aria-label={title}
+        className="w-full max-w-full overflow-x-auto no-scrollbar"
+      >
+        {tabs.map((item) => (
+          <SegmentedItem
+            key={item.id}
+            active={activeSection === item.id}
+            role="tab"
+            aria-selected={activeSection === item.id}
+            data-global-settings-tab={item.id}
+            onClick={() => onSelect(item.id)}
+            className="flex-1 justify-center"
+          >
+            {item.label}
+          </SegmentedItem>
+        ))}
+      </SegmentedTrack>
+    </div>
+  );
+}
+
 function GlobalSettingsDialogBody({
   isLive,
   section,
+  showPluginsTab,
   onSectionChange,
   onOpenTask,
   onClose,
@@ -294,6 +349,7 @@ function GlobalSettingsDialogBody({
 }: {
   isLive: boolean;
   section: ChatSettingsSection;
+  showPluginsTab: boolean;
   onSectionChange: (next: ChatSettingsSection) => void;
   onOpenTask?: (taskCode: string) => void;
   onClose: () => void;
@@ -306,6 +362,8 @@ function GlobalSettingsDialogBody({
   const chief = useChiefCoordinator(isLive);
   const autonomyCtl = useCoordinatorAutonomy(isLive);
   const busyAction = chief.busyAction || coord.busyAction || autonomyCtl.busyAction;
+  const effectiveSection: ChatSettingsSection =
+    section === "plugins" && !showPluginsTab ? "settings" : section;
 
   const openTask = onOpenTask
     ? (code: string) => {
@@ -315,7 +373,7 @@ function GlobalSettingsDialogBody({
     : undefined;
 
   const sharedProps: ChatSettingsDrawerProps = {
-    section,
+    section: effectiveSection,
     onSectionChange,
     status: coord.status ?? null,
     runners: normalizeRunners(coord.runners),
@@ -344,49 +402,38 @@ function GlobalSettingsDialogBody({
     { id: "settings", label: tr("coordinator.chatSettingsTabControl") },
     { id: "runners", label: tr("coordinator.chatSettingsTabRunners") },
     { id: "journal", label: tr("coordinator.chatSettingsTabJournal") },
+    ...(showPluginsTab
+      ? [{ id: "plugins" as const, label: tr("coordinator.chatSettingsTabPlugins") }]
+      : []),
   ];
 
   return (
     <>
-      <div className="shrink-0 space-y-3 border-b border-border-subtle px-5 pt-4 pb-3.5">
-        <div className="flex items-center gap-2 pr-8">
-          <Settings className="size-4 shrink-0 text-muted-foreground" />
-          <DialogTitle className="text-[14.5px]">{tr("coordinator.chatSettingsTitle")}</DialogTitle>
-        </div>
-        <SegmentedTrack
-          role="tablist"
-          aria-label={tr("coordinator.chatSettingsTitle")}
-          className="w-full"
-        >
-          {tabs.map((item) => (
-            <SegmentedItem
-              key={item.id}
-              active={section === item.id}
-              role="tab"
-              aria-selected={section === item.id}
-              data-global-settings-tab={item.id}
-              onClick={() => onSectionChange(item.id)}
-              className="flex-1 justify-center"
-            >
-              {item.label}
-            </SegmentedItem>
-          ))}
-        </SegmentedTrack>
-      </div>
+      <GlobalSettingsTabsHeader
+        title={tr("coordinator.chatSettingsTitle")}
+        tabs={tabs}
+        activeSection={effectiveSection}
+        onSelect={onSectionChange}
+      />
       <div
         ref={scrollRef}
         data-global-settings-scroll="true"
         className="min-h-0 flex-1 overflow-y-auto no-scrollbar"
       >
-        {section === "settings" && (
+        {effectiveSection === "settings" && (
           <GlobalCoordinatorTab
             {...sharedProps}
             showAllEngineeringPanels={showAllEngineeringPanels}
             onToggleShowAllEngineeringPanels={onToggleShowAllEngineeringPanels}
           />
         )}
-        {section === "runners" && <SettingsRunnersSection {...sharedProps} />}
-        {section === "journal" && <SettingsJournalSection {...sharedProps} />}
+        {effectiveSection === "runners" && <SettingsRunnersSection {...sharedProps} />}
+        {effectiveSection === "journal" && <SettingsJournalSection {...sharedProps} />}
+        {effectiveSection === "plugins" && showPluginsTab && (
+          <div data-global-settings-panel="plugins">
+            <SettingsPluginsSection enabled={isLive} />
+          </div>
+        )}
       </div>
     </>
   );
@@ -408,19 +455,31 @@ export function GlobalSettingsDialog({
   const section = useCoordinatorUIStore((s) => s.settingsSection);
   const setSettingsOpen = useCoordinatorUIStore((s) => s.setSettingsOpen);
   const setSettingsSection = useCoordinatorUIStore((s) => s.setSettingsSection);
+  const capabilities = useServerCapabilitiesSnapshot();
+  const user = useCurrentUserSnapshot();
+  const showPluginsTab = canShowPluginsSettingsTab(capabilities, user?.mode);
+  const effectiveSection: ChatSettingsSection =
+    section === "plugins" && !showPluginsTab ? "settings" : section;
+
+  React.useEffect(() => {
+    if (section === "plugins" && !showPluginsTab) {
+      setSettingsSection("settings");
+    }
+  }, [section, showPluginsTab, setSettingsSection]);
 
   return (
     <Dialog open={open} onOpenChange={setSettingsOpen}>
       <DialogContent
         aria-label={tr("coordinator.chatSettingsTitle")}
         data-global-settings-dialog="true"
-        data-global-settings-section={section}
+        data-global-settings-section={effectiveSection}
         className="flex max-h-[84vh] w-[min(94vw,640px)] flex-col overflow-hidden p-0"
       >
         {open && (
           <GlobalSettingsDialogBody
             isLive={isLive}
-            section={section}
+            section={effectiveSection}
+            showPluginsTab={showPluginsTab}
             onSectionChange={setSettingsSection}
             onOpenTask={onOpenTask}
             onClose={() => setSettingsOpen(false)}

@@ -21,7 +21,7 @@ import {
 } from "./types";
 import { useWaveIntentAdvisories, WaveIntentAdvisories } from "./wave-intent-advisories";
 
-export type ChatSettingsSection = "settings" | "runners" | "journal";
+export type ChatSettingsSection = "settings" | "runners" | "journal" | "plugins";
 const SWITCHABLE_MODES: readonly CoordinatorMode[] = ["paused", "suggest", "armed"];
 
 export interface ChatSettingsDrawerProps {
