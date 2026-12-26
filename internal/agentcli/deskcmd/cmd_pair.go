@@ -23,7 +23,7 @@ import (
 var PairPreviewOut io.Writer = os.Stderr
 
 const pairHelpText = `Использование:
-  vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]
+  vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--root DIR] [--base-sha SHA] [--repo KEY] [--holder NAME]
   vrn pair finish [--run ID] [--summary "TEXT"] [--auto-merge] --checks-passed=true|false
   vrn pair abort [--run ID]
 
@@ -40,10 +40,25 @@ func RunOperatorPair(ctx context.Context, port int, args []string, out io.Writer
 		}
 		return err
 	}
-	sub := args[0]
-	rest := args[1:]
 	c := deskclient.LocalWithActor(port, "operator")
 	defer c.Close()
+	return RunOperatorPairWithClient(c, ctx, args, out)
+}
+
+// RunOperatorPairWithClient executes operator-only `vrn pair start|finish|abort` using an explicit local or remote client.
+func RunOperatorPairWithClient(c deskclient.Client, ctx context.Context, args []string, out io.Writer) error {
+	if deskclient.WantsHelpFunc(args) || len(args) == 0 {
+		_, err := fmt.Fprintln(out, pairHelpText)
+		if len(args) == 0 {
+			return errors.New("укажите подкоманду: vrn pair <start|finish|abort>")
+		}
+		return err
+	}
+	if c.ConfigErr != nil {
+		return c.ConfigErr
+	}
+	sub := args[0]
+	rest := args[1:]
 
 	var (
 		res object
@@ -77,13 +92,21 @@ func doJSONRequest(c deskclient.Client, ctx context.Context, method, path, beare
 	}
 	res, err := c.DoDesk(ctx, method, path, data, bearer)
 	if err != nil {
-		return nil, err
+		return nil, deskclient.UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
 
-	if res.StatusCode != http.StatusOK {
-		if detail := deskclient.RefusalReason(res); detail != "" {
-			return nil, errors.New(detail)
+	if reason, authErr := deskclient.InspectAuthStatus(res, method, path, c.IsRemote()); authErr != nil {
+		return nil, authErr
+	} else if res.StatusCode != http.StatusOK {
+		if reason == "" && res.StatusCode != http.StatusForbidden {
+			reason = deskclient.RefusalReason(res)
+		}
+		if reason != "" {
+			return nil, errors.New(reason)
+		}
+		if res.StatusCode >= 500 {
+			return nil, fmt.Errorf("%w: HTTP %d", deskclient.ErrTemporary, res.StatusCode)
 		}
 		return nil, fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
 	}
@@ -180,11 +203,17 @@ func ensurePairWorktree(ctx context.Context, cwd, requestedBranch, title string)
 }
 
 func pairStartCmd(c deskclient.Client, ctx context.Context, tok string, args []string) (object, error) {
+	if c.ConfigErr != nil {
+		return nil, c.ConfigErr
+	}
 	f := deskclient.Flags("pair start")
 	title := f.String("title", "", "")
 	var pathsRaw multiFlag
 	f.Var(&pathsRaw, "paths", "")
 	branch := f.String("branch", "", "")
+	rootFlag := f.String("root", "", "")
+	baseSHAFlag := f.String("base-sha", "", "")
+	repoFlag := f.String("repo", "", "")
 	holder := f.String("holder", "operator", "")
 	if err := f.Parse(args); err != nil {
 		return nil, err
@@ -200,22 +229,43 @@ func pairStartCmd(c deskclient.Client, ctx context.Context, tok string, args []s
 	if strings.TrimSpace(*title) == "" || len(paths) == 0 {
 		return nil, errors.New("укажите --title и --paths (через запятую)")
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
+	var (
+		wtRoot, wtBranch, baseSHA string
+		created                   bool
+		err                       error
+	)
+	if explicitRoot := strings.TrimSpace(*rootFlag); explicitRoot != "" {
+		wtRoot = explicitRoot
+		wtBranch = strings.TrimSpace(*branch)
+		if wtBranch == "" {
+			return nil, errors.New("при указании --root укажите --branch")
+		}
+		baseSHA = strings.TrimSpace(*baseSHAFlag)
+	} else {
+		cwd, cwdErr := os.Getwd()
+		if cwdErr != nil {
+			return nil, cwdErr
+		}
+		wtRoot, wtBranch, baseSHA, created, err = ensurePairWorktree(ctx, cwd, *branch, *title)
+		if err != nil {
+			if c.IsRemote() {
+				return nil, fmt.Errorf("для удалённого vrn-desk укажите --root и --branch (или запустите команду из локального Git-репозитория): %w", err)
+			}
+			return nil, err
+		}
 	}
-	wtRoot, wtBranch, baseSHA, created, err := ensurePairWorktree(ctx, cwd, *branch, *title)
-	if err != nil {
-		return nil, err
-	}
-	res, err := doJSONRequest(c, ctx, http.MethodPost, "/api/pair/start", tok, object{
+	payload := object{
 		"title":    strings.TrimSpace(*title),
 		"paths":    paths,
 		"root":     wtRoot,
 		"branch":   wtBranch,
 		"base_sha": baseSHA,
 		"holder":   strings.TrimSpace(*holder),
-	})
+	}
+	if repo := strings.TrimSpace(*repoFlag); repo != "" {
+		payload["repo"] = repo
+	}
+	res, err := doJSONRequest(c, ctx, http.MethodPost, "/api/pair/start", tok, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -293,19 +343,22 @@ func resolveActivePairBinding(c deskclient.Client, ctx context.Context, tok, cwd
 	return pairBinding{}, errors.New("активный pair-запуск для текущего каталога не найден; передайте --run ID")
 }
 
-func resolvePairBindingByRun(c deskclient.Client, ctx context.Context, tok string, runID int64) (pairBinding, bool) {
+func resolvePairBindingByRun(c deskclient.Client, ctx context.Context, tok string, runID int64) (pairBinding, bool, error) {
 	q := url.Values{}
 	q.Set("run", strconv.FormatInt(runID, 10))
 	matched, err := fetchPairBindings(c, ctx, tok, q)
 	if err != nil {
-		return pairBinding{}, false
+		if errors.Is(err, deskclient.ErrUnauthorized) || errors.Is(err, deskclient.ErrProjectIsolationMismatch) {
+			return pairBinding{}, false, err
+		}
+		return pairBinding{}, false, nil
 	}
 	for _, b := range matched {
 		if b.RunID == runID {
-			return b, true
+			return b, true, nil
 		}
 	}
-	return pairBinding{}, false
+	return pairBinding{}, false, nil
 }
 
 func hasGitDir(path string) bool {
@@ -355,6 +408,9 @@ func isExistingDir(path string) bool {
 }
 
 func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []string) (object, error) {
+	if c.ConfigErr != nil {
+		return nil, c.ConfigErr
+	}
 	f := deskclient.Flags("pair finish")
 	runID := f.Int64("run", 0, "")
 	summary := f.String("summary", "", "")
@@ -384,25 +440,33 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		}
 		id = binding.RunID
 		worktreeDir = strings.TrimSpace(binding.WorktreePath)
-	} else if headSHA == "" || isExistingDir(filepath.Join(cwd, "openspec")) || hasGitDir(cwd) {
-		if resolved, ok := resolvePairBindingByRun(c, ctx, tok, id); ok {
+	} else if headSHA == "" || c.IsRemote() || isExistingDir(filepath.Join(cwd, "openspec")) || hasGitDir(cwd) {
+		resolved, ok, bindErr := resolvePairBindingByRun(c, ctx, tok, id)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+		if ok {
 			binding = resolved
 			worktreeDir = strings.TrimSpace(resolved.WorktreePath)
 		}
 	}
+	localWorktree := isExistingDir(worktreeDir)
+	useLocalCheckout := localWorktree || !c.IsRemote()
 	targetDir := cwd
-	if isExistingDir(worktreeDir) {
+	if localWorktree {
 		targetDir = worktreeDir
 	}
 	if headSHA == "" {
-		if isExistingDir(worktreeDir) || *runID <= 0 {
+		if localWorktree || (*runID <= 0 && !c.IsRemote()) {
 			headSHA, err = deskclient.RunLocalGit(ctx, targetDir, "rev-parse", "HEAD")
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
-	renderPairFinishPreview(ctx, PairPreviewOut, targetDir, binding.BaseSHA, headSHA)
+	if useLocalCheckout {
+		renderPairFinishPreview(ctx, PairPreviewOut, targetDir, binding.BaseSHA, headSHA)
+	}
 
 	payload := object{
 		"run_id":              id,
@@ -412,25 +476,36 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		"auto_merge":          *autoMerge,
 		"escalation_override": *escalate,
 	}
-	if _, statErr := os.Stat(filepath.Join(targetDir, "openspec", "architecture.yaml")); statErr == nil {
-		if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: targetDir}); reflErr == nil {
-			if okVal, ok := reflOut["ok"].(bool); ok {
-				payload["reflexion_ok"] = okVal
+	if useLocalCheckout {
+		if _, statErr := os.Stat(filepath.Join(targetDir, "openspec", "architecture.yaml")); statErr == nil {
+			if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: targetDir}); reflErr == nil {
+				if okVal, ok := reflOut["ok"].(bool); ok {
+					payload["reflexion_ok"] = okVal
+				}
+			} else {
+				payload["reflexion_ok"] = false
 			}
-		} else {
-			payload["reflexion_ok"] = false
 		}
 	}
-	if *autoMerge {
+	if *autoMerge && c.HTTP != nil {
 		// Pair finish has a shared 20s budget for acceptance and final-tree checks.
-		httpClient := *c.HTTP
-		httpClient.Timeout = 25 * time.Second
-		c.HTTP = &httpClient
+		minTimeout := 25 * time.Second
+		if c.IsRemote() {
+			minTimeout = 45 * time.Second
+		}
+		if c.HTTP.Timeout > 0 && c.HTTP.Timeout < minTimeout {
+			httpClient := *c.HTTP
+			httpClient.Timeout = minTimeout
+			c.HTTP = &httpClient
+		}
 	}
 	return doJSONRequest(c, ctx, http.MethodPost, "/api/pair/finish", tok, payload)
 }
 
 func pairAbortCmd(c deskclient.Client, ctx context.Context, tok string, args []string) (object, error) {
+	if c.ConfigErr != nil {
+		return nil, c.ConfigErr
+	}
 	f := deskclient.Flags("pair abort")
 	runID := f.Int64("run", 0, "")
 	if err := f.Parse(args); err != nil {

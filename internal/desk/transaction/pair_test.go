@@ -23,13 +23,7 @@ import (
 func addTestWorktree(t *testing.T, repoPath, branch string) (wtPath, head string) {
 	t.Helper()
 	wtPath = filepath.Join(t.TempDir(), strings.ReplaceAll(branch, "/", "-"))
-	cmd := exec.CommandContext(t.Context(), "git",
-		"-C", repoPath,
-		"-c", "user.name=Test",
-		"-c", "user.email=test@example.invalid",
-		"-c", "core.hooksPath=/dev/null",
-		"worktree", "add", "-b", branch, wtPath, "main",
-	)
+	cmd := exec.CommandContext(t.Context(), "git", "-C", repoPath, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", branch, wtPath, "main")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add %s: %v\n%s", branch, err, out)
@@ -37,18 +31,12 @@ func addTestWorktree(t *testing.T, repoPath, branch string) (wtPath, head string
 	if resolved, err := filepath.EvalSymlinks(wtPath); err == nil {
 		wtPath = resolved
 	}
-	head = gitInDir(t, wtPath, "rev-parse", "HEAD")
-	return wtPath, head
+	return wtPath, gitInDir(t, wtPath, "rev-parse", "HEAD")
 }
 
 func gitInDir(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{
-		"-C", dir,
-		"-c", "user.name=Test",
-		"-c", "user.email=test@example.invalid",
-		"-c", "core.hooksPath=/dev/null",
-	}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"}, args...)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -97,6 +85,15 @@ func doDeskJSON(t *testing.T, h http.Handler, method, path string, body any, con
 	return rec
 }
 
+func readPairItemRev(t *testing.T, f *projectFixture, taskID string) int64 {
+	t.Helper()
+	var rev int64
+	if err := f.app.db.QueryRow(t.Context(), `select updated_rev from item where task_id=$1`, taskID).Scan(&rev); err != nil {
+		t.Fatalf("read item.updated_rev(%s): %v", taskID, err)
+	}
+	return rev
+}
+
 func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
@@ -121,12 +118,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	}
 	// 2. Operator starts pair session atomically.
 	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
-		Title:   "Fast fix",
-		Paths:   []string{"notes"},
-		Root:    wt,
-		Branch:  "pair/clean",
-		BaseSHA: base,
-		Holder:  "dev-op",
+		Title: "Fast fix", Paths: []string{"notes"}, Root: wt, Branch: "pair/clean", BaseSHA: base, Holder: "dev-op",
 	}, opAuth)
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/start = HTTP %d: %s", startRec.Code, startRec.Body.String())
@@ -158,11 +150,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	// 3. Overlapping path on a second pair session MUST be rejected.
 	wt2, base2 := addTestWorktree(t, repo.Path, "pair/overlap")
 	overlapRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
-		Title:   "Overlap",
-		Paths:   []string{"notes/sub.txt"},
-		Root:    wt2,
-		Branch:  "pair/overlap",
-		BaseSHA: base2,
+		Title: "Overlap", Paths: []string{"notes/sub.txt"}, Root: wt2, Branch: "pair/overlap", BaseSHA: base2,
 	}, opAuth)
 	if overlapRec.Code != http.StatusBadRequest {
 		t.Fatalf("overlapping pair start = HTTP %d, want 400 (%s)", overlapRec.Code, overlapRec.Body.String())
@@ -171,11 +159,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	// 4. Commit a clean low-risk doc file inside allowed_paths and finish with auto_merge=true.
 	sha := commitFileInWorktree(t, wt, "notes/readme.md", "pair note\n", "docs: pair note")
 	finRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
-		RunID:        started.RunID,
-		SHA:          sha,
-		Summary:      "Updated pair note",
-		ChecksPassed: true,
-		AutoMerge:    true,
+		RunID: started.RunID, SHA: sha, Summary: "Updated pair note", ChecksPassed: true, AutoMerge: true,
 	}, opAuth)
 	if finRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/finish = HTTP %d: %s", finRec.Code, finRec.Body.String())
@@ -371,7 +355,6 @@ rules:
 	}
 	var s1 transaction.PairStartResponse
 	_ = json.Unmarshal(rec1.Body.Bytes(), &s1)
-
 	sha1 := commitFileInWorktree(t, wt1, "notes/over.md", strings.Repeat("line\n", 20), "docs: 20 lines")
 	fin1 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: s1.RunID, SHA: sha1, Summary: "Over pair_max_lines", ChecksPassed: true,
@@ -387,7 +370,6 @@ rules:
 	if !strings.Contains(strings.Join(res1.EscalationReasons, " "), "15 строк") {
 		t.Fatalf("expected pair_max_lines=15 reason, got %v", res1.EscalationReasons)
 	}
-
 	// 2. Corrupt policy.yaml fails closed to L3 even on tiny doc change.
 	if err := os.WriteFile(policyPath, []byte("version: 1\nbogus_field: 123\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -401,7 +383,6 @@ rules:
 	}
 	var s2 transaction.PairStartResponse
 	_ = json.Unmarshal(rec2.Body.Bytes(), &s2)
-
 	sha2 := commitFileInWorktree(t, wt2, "small/tiny.md", "ok\n", "docs: tiny")
 	fin2 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: s2.RunID, SHA: sha2, Summary: "Tiny", ChecksPassed: true,
@@ -420,15 +401,6 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
-
-	readItemRev := func(taskID string) int64 {
-		t.Helper()
-		var rev int64
-		if err := f.app.db.QueryRow(t.Context(), `select updated_rev from item where task_id=$1`, taskID).Scan(&rev); err != nil {
-			t.Fatalf("read item.updated_rev(%s): %v", taskID, err)
-		}
-		return rev
-	}
 
 	// Concurrent pairStart vs startRun on overlapping path must serialize via LockRepoAdvisory.
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Overlap race"}, 200)
@@ -473,7 +445,7 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 		f.post(t, Command{Action: "stop", Task: task, Run: startRes.Run, Holder: "agent-race"}, 200)
 		return
 	}
-	if got := readItemRev(pairResp.TaskID); got != pairResp.Rev {
+	if got := readPairItemRev(t, f, pairResp.TaskID); got != pairResp.Rev {
 		t.Fatalf("pairStart updated_rev=%d, want %d", got, pairResp.Rev)
 	}
 	abRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: pairResp.RunID}, opAuth)
@@ -482,7 +454,7 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 	}
 	var ab transaction.PairAbortResponse
 	_ = json.Unmarshal(abRec.Body.Bytes(), &ab)
-	if got := readItemRev(ab.TaskID); got != ab.Rev {
+	if got := readPairItemRev(t, f, ab.TaskID); got != ab.Rev {
 		t.Fatalf("pairAbort updated_rev=%d, want %d", got, ab.Rev)
 	}
 }
@@ -491,15 +463,6 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
-
-	readItemRev := func(taskID string) int64 {
-		t.Helper()
-		var rev int64
-		if err := f.app.db.QueryRow(t.Context(), `select updated_rev from item where task_id=$1`, taskID).Scan(&rev); err != nil {
-			t.Fatalf("read item.updated_rev(%s): %v", taskID, err)
-		}
-		return rev
-	}
 
 	// Concurrent pairFinish + /api/check-outcome + taint_run on the same run: zero AB-BA deadlocks (no 500).
 	var wg sync.WaitGroup
@@ -514,7 +477,7 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 		}
 		var s transaction.PairStartResponse
 		_ = json.Unmarshal(sRec.Body.Bytes(), &s)
-		if got := readItemRev(s.TaskID); got != s.Rev {
+		if got := readPairItemRev(t, f, s.TaskID); got != s.Rev {
 			t.Fatalf("pairStart %d updated_rev=%d, want %d", i, got, s.Rev)
 		}
 		sha := commitFileInWorktree(t, wt, fmt.Sprintf("p%d/a.md", i), "ok\n", "docs: ok")
@@ -560,11 +523,73 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 		if codes[0] == http.StatusOK {
 			var fin transaction.PairFinishResponse
 			_ = json.Unmarshal(finBody, &fin)
-			if got := readItemRev(s.TaskID); got < fin.Rev {
+			if got := readPairItemRev(t, f, s.TaskID); got < fin.Rev {
 				t.Fatalf("pairFinish %d updated_rev=%d < fin.Rev=%d", i, got, fin.Rev)
 			}
 		} else {
 			_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: s.RunID}, opAuth)
 		}
+	}
+}
+
+func TestPairPromoteToPlanPreservesHistoryAndSupersedesRun(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	wt, base := addTestWorktree(t, repo.Path, "pair/promote")
+
+	started, err := f.app.transactions().PairStart(t.Context(), transaction.PairStartRequest{
+		Title: "Grow into plan", Paths: []string{"pkg/"}, Root: wt, Branch: "pair/promote", BaseSHA: base, Holder: "op-promote",
+	})
+	if err != nil {
+		t.Fatalf("PairStart: %v", err)
+	}
+	promoted, err := f.app.transactions().PairPromoteToPlan(t.Context(), transaction.PairPromoteToPlanRequest{
+		RunID: started.RunID,
+		Rows: []Criteria{
+			{Text: "Часть 1: ядро", Paths: []string{"pkg/core/"}},
+			{Text: "Часть 2: адаптер", Paths: []string{"pkg/adapter/"}, Depends: []string{"R1"}},
+		},
+		Approve: true,
+		Reason:  "crystallize pair into wave plan",
+	})
+	if err != nil {
+		t.Fatalf("PairPromoteToPlan: %v", err)
+	}
+	if promoted.TaskID != started.TaskID || promoted.TaskKey != started.TaskKey || promoted.PlanRev != 2 || !promoted.Approved || !slices.Equal(promoted.Parts, []string{"R1", "R2"}) {
+		t.Fatalf("unexpected PairPromoteToPlanResponse: %+v", promoted)
+	}
+	if got := readPairItemRev(t, f, started.TaskID); got != promoted.Rev {
+		t.Fatalf("item.updated_rev=%d, want %d", got, promoted.Rev)
+	}
+	var outcome string
+	var planCount int
+	if err := f.app.db.QueryRow(t.Context(), `select outcome from work_run where id=$1`, started.RunID).Scan(&outcome); err != nil || outcome != "superseded" {
+		t.Fatalf("pair run outcome=%q err=%v, want superseded", outcome, err)
+	}
+	if err := f.app.db.QueryRow(t.Context(), `select count(*) from plan where task_id=$1`, started.TaskID).Scan(&planCount); err != nil || planCount != 2 {
+		t.Fatalf("plan history count=%d err=%v, want 2", planCount, err)
+	}
+	// Starting R1 on the crystallized plan reuses the freed worktree and rejects non-pair promote.
+	f.read(t)
+	startRec := postFeature(f.handler, Command{
+		Action: "start", Rev: f.Rev, Task: started.TaskID, Part: "R1",
+		Root: wt, Branch: "pair/promote", SHA: base, Holder: "agent-r1",
+	})
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start R1 after promote: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var r1Run transaction.Result
+	_ = json.Unmarshal(startRec.Body.Bytes(), &r1Run)
+	if _, err := f.app.transactions().PairPromoteToPlan(t.Context(), transaction.PairPromoteToPlanRequest{
+		RunID: r1Run.Run, Rows: []Criteria{{Text: "Not pair", Paths: []string{"pkg/core/"}}},
+	}); err == nil || !strings.Contains(err.Error(), "pair") {
+		t.Fatalf("expected non-pair run promote rejection, got %v", err)
+	}
+	// Manual escalation wording uses Shift lexicon (no Mail lexicon).
+	esc := transaction.EvaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{}, nil, transaction.PairFinishRequest{
+		ChecksPassed: true, EscalationOverride: true,
+	}, reviewpolicy.DefaultRiskPolicy())
+	if len(esc.Reasons) == 0 || strings.Contains(strings.Join(esc.Reasons, " "), "Почт") {
+		t.Fatalf("unexpected escalation reasons: %v", esc.Reasons)
 	}
 }

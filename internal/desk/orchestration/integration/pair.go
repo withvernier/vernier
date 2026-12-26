@@ -50,17 +50,15 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 				return false, errors.New(blockedPlan.MergeBlocked)
 			}
 		}
-		return false, errors.New("автоматическое fast-forward слияние недоступно; выполните слияние через Почту")
-	}
-	if matched.MergeMode == gitcheck.MergeModeThreeWay {
-		return false, errors.New("целевая ветка разошлась (требуется 3-way merge в Почте)")
+		return false, errors.New("автоматическое слияние недоступно; выполните слияние в Смене")
 	}
 	repo.Branch = firstNonEmptyTrimmed(matched.Target, repo.Branch)
 	rules, err := merge.ApprovedDerivedArtifactRules(repo)
 	if err != nil {
 		return false, err
 	}
-	prep, err := pinMergePlan(snap, finish.Rev, *matched)
+	plan := applyPrincipalMergeAuthor(ctx, *matched)
+	prep, err := pinMergePlan(snap, finish.Rev, plan)
 	if err != nil {
 		return false, err
 	}
@@ -68,12 +66,18 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	if !slices.Contains(prep.expectedReqs, finish.RequestID) {
 		return false, stale
 	}
-	if err := a.verifyPairDerivedArtifacts(ctx, repo, *matched, rules); err != nil {
-		return false, err
-	}
-	prep.Suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, *matched, data)
-	if err != nil {
-		return false, err
+	if plan.MergeMode == gitcheck.MergeModeThreeWay {
+		if err := a.preparePairThreeWayMerge(ctx, repo, plan, data, rules, &prep); err != nil {
+			return false, err
+		}
+	} else {
+		if err := a.verifyPairDerivedArtifacts(ctx, repo, plan, rules); err != nil {
+			return false, err
+		}
+		prep.Suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, plan, data)
+		if err != nil {
+			return false, a.attachMergeFailureArtifact(ctx, repo, plan, data, err)
+		}
 	}
 
 	unlock, err := LockRepoMerge(ctx, repo.Path)
@@ -98,10 +102,14 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	}
 	postCtx, postCancel := postMergeContext(ctx)
 	defer postCancel()
+	appliedSHA, headErr := repo.Head(postCtx, repo.Branch)
+	if headErr != nil || appliedSHA == "" {
+		appliedSHA = firstNonEmptyTrimmed(receipt.Plan.SyncHead, receipt.Plan.SHA)
+	}
 	logErr := dbgen.New(a.DB).PairInsertMergeLog(postCtx, dbgen.PairInsertMergeLogParams{
 		Repo:       repo.Key,
 		Branch:     repo.Branch,
-		AppliedSha: firstNonEmptyTrimmed(receipt.Plan.SyncHead, receipt.Plan.SHA),
+		AppliedSha: appliedSHA,
 		SourceSha:  sha,
 		TaskID:     finish.TaskID,
 		RequestID:  finish.RequestID,
@@ -133,7 +141,28 @@ func (a *Service) verifyPairDerivedArtifacts(
 		return problem(err.Error())
 	}
 	if nextTree != sourceTree {
-		return problem("Материализация derived_artifacts требует слияния через Почту.")
+		return problem("Материализация derived_artifacts требует подтверждения слияния в Смене.")
 	}
+	return nil
+}
+
+func (a *Service) preparePairThreeWayMerge(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	plan gitcheck.Integration,
+	data []byte,
+	rules []merge.DerivedArtifactRule,
+	prep *preparedMergeWithPins,
+) error {
+	transform := merge.DerivedTreeTransform(repo, rules, a.Worker.commandTimeout())
+	suite, err := IntegrationSuite(ctx, repo, plan, data)
+	if err != nil {
+		return err
+	}
+	verified, err := repo.CheckIntegrationWithTransform(ctx, plan, suite.ID, transform, withMergeMigrationGuard(repo, suite.Run(repo)))
+	if err != nil {
+		return a.attachMergeFailureArtifact(ctx, repo, plan, data, mergeProblem(err))
+	}
+	prep.Suite, prep.verified = suite, verified
 	return nil
 }

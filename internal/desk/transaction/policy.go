@@ -72,7 +72,7 @@ func EvaluatePairEscalation(
 		addReason("A2", "проверка архитектурного дрейфа (reflexion) не пройдена")
 	}
 	if req.EscalationOverride {
-		addReason("A2", "оператор запросил ручную эскалацию в Почту")
+		addReason("A2", "оператор запросил ручную эскалацию в Смену")
 	}
 	return res
 }

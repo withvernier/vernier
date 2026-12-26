@@ -3,6 +3,7 @@ package agentcli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/deskcmd"
 )
 
@@ -262,5 +264,107 @@ func TestPairFinishShowsCommitListAndAggregateDiffBeforeRequest(t *testing.T) {
 		if !strings.Contains(previewBeforePost, want) {
 			t.Fatalf("expected pre-acceptance preview to contain %q, got:\n%s", want, previewBeforePost)
 		}
+	}
+}
+
+func TestPairRemoteClientStartFinishAbortAndAuth(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var (
+		seenPaths []string
+		seenAuth  []string
+		seenActor []string
+		finBody   map[string]any
+		startBody map[string]any
+		mode      string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.Method+" "+r.URL.Path)
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		seenActor = append(seenActor, r.Header.Get("X-VRN-Actor"))
+		switch mode {
+		case "unauth":
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": "token expired"})
+			return
+		case "mismatch":
+			w.Header().Set(deskclient.HeaderProjectID, "other-proj")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.Header().Set(deskclient.HeaderProjectID, "demo")
+		switch r.URL.Path {
+		case "/p/demo/api/pair/start":
+			_ = json.NewDecoder(r.Body).Decode(&startBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"run_id": 77, "task_key": "VRN-77"})
+		case "/p/demo/api/hook/binding":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bindings": []map[string]any{
+					{"run_id": 77, "session_mode": "pair", "worktree_path": "/srv/remote/wt-77"},
+				},
+			})
+		case "/p/demo/api/pair/finish":
+			_ = json.NewDecoder(r.Body).Decode(&finBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "merged": true, "run_id": 77})
+		case "/p/demo/api/pair/abort":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "aborted", "run_id": 77})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	restore := deskclient.PushActiveTarget(deskclient.ActiveTarget{
+		Server: srv.URL, ServerExplicit: true, Project: "demo", Token: "op-secret",
+	})
+	defer restore()
+
+	var out bytes.Buffer
+	if err := RunOperatorPair(t.Context(), deskclient.DefaultPort, []string{
+		"start", "--title", "Remote pair", "--paths", "pkg/", "--root", "/srv/remote/wt-77", "--branch", "pair/remote",
+	}, &out); err != nil {
+		t.Fatalf("remote pair start failed: %v", err)
+	}
+	if startBody["root"] != "/srv/remote/wt-77" || startBody["branch"] != "pair/remote" {
+		t.Fatalf("unexpected remote start payload: %+v", startBody)
+	}
+
+	out.Reset()
+	if err := RunOperatorPair(t.Context(), deskclient.DefaultPort, []string{
+		"finish", "--checks-passed=true", "--auto-merge",
+	}, &out); err != nil {
+		t.Fatalf("remote pair finish failed: %v", err)
+	}
+	if finBody["run_id"] != float64(77) || finBody["sha"] != "" || finBody["auto_merge"] != true {
+		t.Fatalf("expected remote finish with empty sha so server resolves worktree HEAD, got %+v", finBody)
+	}
+
+	out.Reset()
+	if err := RunOperatorPair(t.Context(), deskclient.DefaultPort, []string{"abort", "--run", "77"}, &out); err != nil {
+		t.Fatalf("remote pair abort failed: %v", err)
+	}
+	for i, auth := range seenAuth {
+		if auth != "Bearer op-secret" || seenActor[i] != "operator" {
+			t.Fatalf("req %d (%s): auth=%q actor=%q", i, seenPaths[i], auth, seenActor[i])
+		}
+	}
+
+	mode = "unauth"
+	if err := RunOperatorPair(t.Context(), deskclient.DefaultPort, []string{"abort", "--run", "77"}, &out); !errors.Is(err, deskclient.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on 401, got %v", err)
+	}
+
+	mode = "mismatch"
+	if err := RunOperatorPair(t.Context(), deskclient.DefaultPort, []string{"abort", "--run", "77"}, &out); !errors.Is(err, deskclient.ErrProjectIsolationMismatch) {
+		t.Fatalf("expected ErrProjectIsolationMismatch, got %v", err)
+	}
+
+	// Remote PairFinishCmd with nil HTTP client must not panic on --auto-merge.
+	mode = ""
+	remoteClient := deskclient.Client{Origin: srv.URL, BaseURL: srv.URL + "/p/demo", Remote: true, Bearer: "op-secret", Actor: "operator"}
+	got, err := deskcmd.PairFinishCmd(remoteClient, t.Context(), "", []string{"--run", "77", "--checks-passed=true", "--auto-merge"})
+	if err != nil || got["status"] != "accepted" {
+		t.Fatalf("remote PairFinishCmd with nil HTTP client failed: %+v, %v", got, err)
 	}
 }

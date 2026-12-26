@@ -130,7 +130,7 @@ func TestPairRangeMainShiftThreeWayMergeAndConflict(t *testing.T) {
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
 	repo := f.app.repos[f.app.project]
 
-	// 1. Non-conflicting main shift -> auto-merge defers to Mail; Mail 3-way merge succeeds.
+	// 1. Non-conflicting main shift -> contactless 3-way auto-merge succeeds in TryPairAutoMerge.
 	s3, wt3 := startPairRangeSession(t, f, "Three-way pair", []string{"tw/"}, "pair/threeway")
 	commitFileInWorktree(t, wt3, "tw/1.md", "one\n", "tw 1")
 	commitFileInWorktree(t, wt3, "tw/2.md", "two\n", "tw 2")
@@ -142,22 +142,8 @@ func TestPairRangeMainShiftThreeWayMergeAndConflict(t *testing.T) {
 	fin3, err := f.app.transactions().PairFinish(t.Context(), transaction.PairFinishRequest{
 		RunID: s3.RunID, SHA: tip3, Summary: "Three commits diverged", ChecksPassed: true, AutoMerge: true,
 	})
-	if err != nil || fin3.Status != "accepted" || fin3.Merged || !strings.Contains(fin3.MergeError, "3-way merge") {
-		t.Fatalf("expected diverged pair to defer to Mail 3-way merge: %+v, %v", fin3, err)
-	}
-	f.read(t)
-	plan3 := findPlanBySHA(t, readPlans(t, f), tip3)
-	if !plan3.CanMerge || plan3.MergeMode != gitcheck.MergeModeThreeWay || len(plan3.Commits) != 3 {
-		t.Fatalf("expected mergeable 3-way plan with 3 commits, got %+v", plan3)
-	}
-	rec := f.merge(t, mailConfirmForPlan(f, plan3))
-	var res struct {
-		Merged   bool
-		Verified bool
-		Mode     string
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil || !res.Merged || !res.Verified || res.Mode != gitcheck.MergeModeThreeWay {
-		t.Fatalf("3-way mail merge failed: HTTP %d: %s", rec.Code, rec.Body.String())
+	if err != nil || fin3.Status != "accepted" || !fin3.Merged || !fin3.ReadyToMerge || fin3.MergeKind != "pair" || fin3.MergeError != "" {
+		t.Fatalf("expected diverged pair to auto-merge via contactless 3-way merge: %+v, %v", fin3, err)
 	}
 	newHead := f.git("rev-parse", "main")
 	if newHead == mainShift || newHead == tip3 {
@@ -167,8 +153,23 @@ func TestPairRangeMainShiftThreeWayMergeAndConflict(t *testing.T) {
 	if len(parents) != 3 || !slices.Contains(parents[1:], mainShift) || !slices.Contains(parents[1:], tip3) {
 		t.Fatalf("expected merge commit parents (%s, %s), got %v", mainShift[:7], tip3[:7], parents)
 	}
+	var logApplied, logSource, logKind string
+	if err := f.app.db.QueryRow(t.Context(), `select applied_sha, source_sha, merge_kind from harness_merge_log where task_id=$1 and request_id=$2`,
+		fin3.TaskID, fin3.RequestID).Scan(&logApplied, &logSource, &logKind); err != nil {
+		t.Fatalf("read harness_merge_log after 3-way pair auto-merge: %v", err)
+	}
+	if logApplied != newHead || logSource != tip3 || logKind != "pair" {
+		t.Fatalf("harness_merge_log = (%s, %s, %s), want (%s, %s, pair)", logApplied, logSource, logKind, newHead, tip3)
+	}
+	f.read(t)
+	if len(f.Tasks) == 0 || f.Tasks[0].State != "evidence_complete" {
+		t.Fatalf("expected 3-way pair auto-merge task to reach evidence_complete, got %+v", f.Tasks)
+	}
+	if gotFiles := f.git("ls-tree", "--name-only", "-r", newHead); !strings.Contains(gotFiles, "unrelated.txt") || !strings.Contains(gotFiles, "tw/3.md") {
+		t.Fatalf("merged tree missing files from both sides: %s", gotFiles)
+	}
 
-	// 2. Conflicting main shift after acceptance -> Mail merge blocked without moving main.
+	// 2. Conflicting main shift after acceptance -> TryPairAutoMerge and manual merge blocked without moving main.
 	sConf, wtConf := startPairRangeSession(t, f, "Conflict pair", []string{"conf/"}, "pair/conflict")
 	commitFileInWorktree(t, wtConf, "conf/data.txt", "pair v1\n", "conf 1")
 	commitFileInWorktree(t, wtConf, "conf/extra.txt", "extra\n", "conf 2")
@@ -181,6 +182,9 @@ func TestPairRangeMainShiftThreeWayMergeAndConflict(t *testing.T) {
 	}
 	f.git("switch", "main")
 	conflictMain := commitFileInWorktree(t, repo.Path, "conf/data.txt", "main conflicting\n", "main conflict")
+	if merged, autoErr := f.app.mergeService().TryPairAutoMerge(t.Context(), repo, finConf, "pair/conflict", tipConf); merged || autoErr == nil {
+		t.Fatalf("expected conflicting TryPairAutoMerge to fail, got merged=%v err=%v", merged, autoErr)
+	}
 	f.read(t)
 	planConf := findPlanBySHA(t, readPlans(t, f), tipConf)
 	if planConf.CanMerge || len(planConf.Conflicts) == 0 || len(planConf.Warnings) == 0 {

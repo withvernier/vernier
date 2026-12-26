@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	"vernier/internal/openspec"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
@@ -430,6 +433,141 @@ func (a *Services) PairAbort(ctx context.Context, req PairAbortRequest) (PairAbo
 		return PairAbortResponse{}, err
 	}
 	a.PublishEvent(StreamEvent{Rev: resp.Rev, Kind: "pair_abort", Task: resp.TaskID})
+	return resp, nil
+}
+
+type PairPromoteToPlanRequest struct {
+	RunID    int64            `json:"run_id"`
+	Rows     []Criteria       `json:"rows"`
+	Spec     string           `json:"spec,omitempty"`
+	OpenSpec *openspec.Bundle `json:"openspec,omitempty"`
+	Approve  bool             `json:"approve,omitempty"`
+	Reason   string           `json:"reason,omitempty"`
+}
+
+type PairPromoteToPlanResponse struct {
+	Rev           int64                           `json:"rev"`
+	RunID         int64                           `json:"run_id"`
+	TaskID        string                          `json:"task_id"`
+	TaskKey       string                          `json:"task_key"`
+	PlanRev       int                             `json:"plan_rev"`
+	PlanRequestID int64                           `json:"plan_request_id"`
+	Approved      bool                            `json:"approved"`
+	Parts         []string                        `json:"parts"`
+	Warnings      []openspec.PlanPreflightWarning `json:"warnings,omitempty"`
+}
+
+func clonePromoteRows(rows []Criteria) []Criteria {
+	out := make([]Criteria, len(rows))
+	for i, row := range rows {
+		row.Paths = slices.Clone(row.Paths)
+		row.Depends = slices.Clone(row.Depends)
+		row.RequiredChecks = slices.Clone(row.RequiredChecks)
+		row.Inputs = slices.Clone(row.Inputs)
+		out[i] = row
+	}
+	return out
+}
+
+// PairPromoteToPlan crystallizes an active pair session into a multi-part plan
+// on the same task without losing plan rev 1 or pair run history.
+func (a *Services) PairPromoteToPlan(ctx context.Context, req PairPromoteToPlanRequest) (PairPromoteToPlanResponse, error) {
+	if req.RunID <= 0 {
+		return PairPromoteToPlanResponse{}, problem("Укажите run_id активного pair-запуска")
+	}
+	if len(req.Rows) < 1 || len(req.Rows) > 24 {
+		return PairPromoteToPlanResponse{}, problem("Нужно от 1 до 24 критериев")
+	}
+	secretFields := make([]string, 0, len(req.Rows)+2)
+	secretFields = append(secretFields, req.Spec, req.Reason)
+	for _, row := range req.Rows {
+		secretFields = append(secretFields, row.Text)
+	}
+	if err := CheckNoSecrets(ctx, secretFields...); err != nil {
+		return PairPromoteToPlanResponse{}, err
+	}
+
+	txCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	runSnap, err := dbgen.New(a.DB).RunGetActiveParentForWave(txCtx, req.RunID)
+	if err != nil {
+		return PairPromoteToPlanResponse{}, err
+	}
+
+	var resp PairPromoteToPlanResponse
+	err = pgx.BeginFunc(txCtx, a.DB, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if _, err := q.LockItemRevForUpdate(txCtx, runSnap.TaskID); err != nil {
+			return err
+		}
+		w := Work{txCtx, tx, a}
+		run, err := q.PairLockActiveRun(txCtx, req.RunID)
+		if err != nil {
+			return err
+		}
+		if run.TaskID != runSnap.TaskID {
+			return stale
+		}
+		if run.SessionMode != "pair" {
+			return problem("Запуск не относится к режиму pair")
+		}
+		if err := w.CheckRunTaint(req.RunID, run.TaskID, "plan"); err != nil {
+			return err
+		}
+		nextCtx, err := q.PlanGetNextRevContext(txCtx, run.TaskID)
+		if err != nil {
+			return err
+		}
+		rows := clonePromoteRows(req.Rows)
+		planReqID, warnings, err := w.planWithWarnings(Command{
+			Task: run.TaskID, Run: req.RunID, Rows: rows,
+			Spec: strings.TrimSpace(req.Spec), OpenSpec: req.OpenSpec,
+		})
+		if err != nil {
+			return err
+		}
+		if err := q.SubmitCancelPendingHandoffs(txCtx, run.TaskID); err != nil {
+			return err
+		}
+		if err := q.SubmitSupersedeActiveRuns(txCtx, run.TaskID); err != nil {
+			return err
+		}
+		if req.Approve {
+			reason := strings.TrimSpace(req.Reason)
+			if reason == "" {
+				reason = "pair promoted to plan"
+			}
+			if err := w.decide(planReqID, "approve", reason); err != nil {
+				return err
+			}
+			if err := w.AfterApprove(planReqID); err != nil {
+				return err
+			}
+		}
+		newRev, err := q.BumpDeskRev(txCtx)
+		if err != nil {
+			return err
+		}
+		if _, err := q.BumpItemRev(txCtx, dbgen.BumpItemRevParams{TaskID: run.TaskID, GlobalRev: newRev}); err != nil {
+			return err
+		}
+		parts := make([]string, len(rows))
+		for i := range rows {
+			parts[i] = "R" + strconv.Itoa(i+1)
+		}
+		resp = PairPromoteToPlanResponse{
+			Rev: newRev, RunID: req.RunID, TaskID: run.TaskID,
+			TaskKey: fmt.Sprintf("VRN-%d", RunTaskNumber(run.Number)),
+			PlanRev: int(nextCtx.NextRev), PlanRequestID: planReqID,
+			Approved: req.Approve, Parts: parts, Warnings: warnings,
+		}
+		return nil
+	})
+	if err != nil {
+		return PairPromoteToPlanResponse{}, err
+	}
+	a.PublishEvent(StreamEvent{Rev: resp.Rev, Kind: "pair_promote", Task: resp.TaskID, Request: resp.PlanRequestID})
 	return resp, nil
 }
 

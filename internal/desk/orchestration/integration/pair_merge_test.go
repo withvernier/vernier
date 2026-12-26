@@ -99,3 +99,53 @@ func TestPairMergeObservesGitEvenWhenMergeLogFails(t *testing.T) {
 		t.Fatalf("expected TryPairAutoMerge to record git_proof despite PairInsertMergeLog failure: %+v", row)
 	}
 }
+
+func TestPairAutoMergeThreeWayVerifiesMergedTree(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		policy    string
+		wantError string
+	}{
+		{"failed_check", `{"*":"false"}`, l4CodeCheckFailed},
+		{"verified_both_sides", `{"*":"test -f main_side.txt && test -f notes/pair_side.go"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newIsolatedMergeFixture(t)
+			repo := f.app.repos[f.app.project]
+			wt, base := addTestWorktree(t, repo.Path, "pair/tw-"+tc.name)
+			started, err := f.app.transactions().PairStart(t.Context(), transaction.PairStartRequest{
+				Title: "Three-way " + tc.name, Paths: []string{"notes/"}, Root: wt,
+				Branch: "pair/tw-" + tc.name, BaseSHA: base, Holder: "dev-op",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := commitFileInWorktree(t, wt, "notes/pair_side.go", "package notes\n", "pair side")
+			f.git("switch", "main")
+			mainHead := commitFileInWorktree(t, repo.Path, "main_side.txt", "main\n", "main side")
+
+			t.Setenv("VRN_MERGE_CHECKS", tc.policy)
+			got, err := f.app.transactions().PairFinish(t.Context(), transaction.PairFinishRequest{
+				RunID: started.RunID, SHA: sha, Summary: "Three-way verify", ChecksPassed: true, AutoMerge: true,
+			})
+			if err != nil || got.Status != "accepted" {
+				t.Fatalf("pair finish: %+v, %v", got, err)
+			}
+			if tc.wantError == "" {
+				if !got.Merged || !got.ReadyToMerge || got.MergeKind != "pair" || got.MergeError != "" {
+					t.Fatalf("expected verified 3-way auto-merge: %+v", got)
+				}
+				if head := f.git("rev-parse", "main"); head == mainHead || head == sha {
+					t.Fatalf("expected new 3-way merge commit on main, got %s", head)
+				}
+			} else {
+				if got.Merged || got.ReadyToMerge || !strings.Contains(got.MergeError, tc.wantError) {
+					t.Fatalf("expected failed 3-way auto-merge with %q: %+v", tc.wantError, got)
+				}
+				if head := f.git("rev-parse", "main"); head != mainHead {
+					t.Fatalf("main moved on failed 3-way check: %s != %s", head, mainHead)
+				}
+			}
+		})
+	}
+}

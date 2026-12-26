@@ -148,8 +148,8 @@ func TestPairAutoMergeEnforcesDerivedArtifactRules(t *testing.T) {
 		if err != nil || finStale.Status != "accepted" {
 			t.Fatalf("pair finish stale: %+v, %v", finStale, err)
 		}
-		if finStale.Merged || finStale.ReadyToMerge || !strings.Contains(finStale.MergeError, "Почту") {
-			t.Fatalf("expected stale derived_artifacts to defer pair auto-merge to Mail, got %+v", finStale)
+		if finStale.Merged || finStale.ReadyToMerge || !strings.Contains(finStale.MergeError, "Смене") || strings.Contains(finStale.MergeError, "Почт") {
+			t.Fatalf("expected stale derived_artifacts to defer pair auto-merge to Shift without Mail lexicon, got %+v", finStale)
 		}
 		if head := f.git("rev-parse", "main"); head != baseBefore {
 			t.Fatalf("main moved on stale derived_artifacts: %s != %s", head, baseBefore)

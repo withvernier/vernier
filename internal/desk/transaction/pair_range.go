@@ -259,7 +259,7 @@ func (a *Services) runPairAutoMerge(
 		resp.ReadyToMerge = false
 		resp.MergeError = mergeErr.Error()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			resp.MergeError = "Время автоматического слияния истекло. Сверьте Git и выполните слияние через Почту."
+			resp.MergeError = "Время автоматического слияния истекло. Сверьте Git и выполните слияние в Смене."
 		}
 	}
 }
