@@ -546,3 +546,37 @@ func TestCoEditShellSyncPreservesUnrelatedAndAskHumanEdits(t *testing.T) {
 		t.Fatalf("pre-shell human edit before Ask=true was swallowed, got %+v", conflicts)
 	}
 }
+
+func TestToolchainCommandsSyncCoEditAndPatchSecretScanOnlyAddedLines(t *testing.T) {
+	workRoot := t.TempDir()
+	tracker := NewCoEditTracker(filepath.Join(t.TempDir(), "coedit.json"))
+	goMod := filepath.Join(workRoot, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module demo\n\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.RecordWrites(workRoot, []string{"go.mod"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"go mod tidy", "bun remove @dagrejs/dagre", "make sqlc", "bunx orval", "npm install"} {
+		if targets, opaque := shellCommandMutationTargets(cmd, workRoot); len(targets) == 0 && !opaque {
+			t.Fatalf("command %q must be classified as mutating/opaque for co-edit sync", cmd)
+		}
+	}
+	cfg := LifecycleConfig{WorkDir: workRoot, Phase: PhaseImplement, AllowedPaths: []string{"go.mod"}, CoEdit: tracker}
+	if res, err := HandleEvent(context.Background(), cfg, HookEvent{Harness: HarnessAgy, Event: EventPreTool, ToolName: "run_command", Command: "go mod tidy"}); err != nil || !res.Allowed {
+		t.Fatalf("pre_tool go mod tidy: res=%+v err=%v", res, err)
+	}
+	if err := os.WriteFile(goMod, []byte("module demo\n\ngo 1.26.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HandleEvent(context.Background(), cfg, HookEvent{Harness: HarnessAgy, Event: EventPostTool, ToolName: "run_command", Command: "go mod tidy", ToolSucceeded: true}); err != nil {
+		t.Fatalf("post_tool go mod tidy: %v", err)
+	}
+	if conflicts, err := tracker.DetectConflicts(workRoot); err != nil || len(conflicts) != 0 {
+		t.Fatalf("go mod tidy must not leave false co-edit conflict, got conflicts=%+v err=%v", conflicts, err)
+	}
+	delPatch := "*** Begin Patch\n*** Update File: a.go\n@@\n-token=" + "ghp_" + "9xK2mPqR7vN4wL8sT3bF6hJ1cD5zA0yE2uW4\n+token=redacted\n*** End Patch"
+	if got := extractAddedSecretScanText(delPatch); strings.Contains(got, "ghp_") || got != "token=redacted" {
+		t.Fatalf("extractAddedSecretScanText leaked deleted line: %q", got)
+	}
+}

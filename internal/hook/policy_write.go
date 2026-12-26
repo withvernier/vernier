@@ -48,9 +48,20 @@ func extractWriteTargets(cmd ShellCommand) (targets []string, opaque bool) {
 		targets = append(targets, fmtTargets...)
 		opaque = opaque || fmtOpaque
 	case "go":
-		if len(args) > 0 && (args[0] == "generate" || args[0] == "fmt") {
+		if len(args) > 0 && (args[0] == "generate" || args[0] == "fmt" || args[0] == "fix" || args[0] == "get" ||
+			(args[0] == "mod" && len(args) >= 2 && slices.Contains([]string{"tidy", "edit", "vendor", "init"}, args[1]))) {
 			opaque = true
 		}
+	case "bun":
+		if len(args) > 0 && slices.Contains([]string{"add", "remove", "rm", "install", "i", "update", "pm", "run", "x", "link", "unlink"}, args[0]) {
+			opaque = true
+		}
+	case "npm", "pnpm", "yarn":
+		if len(args) > 0 && slices.Contains([]string{"install", "i", "ci", "add", "remove", "rm", "uninstall", "update", "up", "dedupe", "prune", "run", "exec", "dlx", "pkg"}, args[0]) {
+			opaque = true
+		}
+	case "make", "cargo", "uv", "poetry", "pip", "pip3":
+		opaque = true
 	case "git":
 		gitTargets, gitOpaque := extractGitWriteTargets(args)
 		targets = append(targets, gitTargets...)
@@ -118,19 +129,54 @@ func extractOutputFlagTargets(args []string, shortFlag, longFlag string) []strin
 
 func unwrapFormatterRunner(base string, args []string) (string, []string) {
 	var rest []string
-	if base == "npx" {
+	switch {
+	case base == "npx":
 		i := 0
 		for i < len(args) && slices.Contains([]string{"-y", "--yes", "--no", "--no-install", "-q", "--quiet"}, args[i]) {
 			i++
 		}
 		rest = args[i:]
-	} else if base == "pnpm" && len(args) >= 2 && (args[0] == "exec" || args[0] == "dlx") {
+	case base == "bunx":
+		i := 0
+		for i < len(args) && slices.Contains([]string{"-y", "--yes", "--bun"}, args[i]) {
+			i++
+		}
+		rest = args[i:]
+	case base == "bun" && len(args) >= 2 && args[0] == "x":
+		rest = args[1:]
+	case base == "pnpm" && len(args) >= 2 && (args[0] == "exec" || args[0] == "dlx"):
 		rest = args[1:]
 	}
 	if len(rest) > 0 && slices.Contains([]string{"prettier", "biome", "eslint", "sqlc", "orval"}, path.Base(rest[0])) {
 		return path.Base(rest[0]), rest[1:]
 	}
 	return base, args
+}
+
+// extractAddedSecretScanText limits unified-diff / apply_patch secret scanning
+// to added (+) lines so deleting a secret or touching surrounding context lines
+// does not trigger false positives. Plain file writes are returned unchanged.
+func extractAddedSecretScanText(payload string) string {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return ""
+	}
+	isPatch := strings.Contains(trimmed, "*** Begin Patch") ||
+		(strings.Contains(trimmed, "\n@@ ") && (strings.Contains(trimmed, "\n+++ ") || strings.Contains(trimmed, "\n--- "))) ||
+		(strings.HasPrefix(trimmed, "--- ") && strings.Contains(trimmed, "\n+++ "))
+	if !isPatch {
+		return payload
+	}
+	var added []string
+	for line := range strings.SplitSeq(payload, "\n") {
+		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "***") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			added = append(added, line[1:])
+		}
+	}
+	return strings.Join(added, "\n")
 }
 
 func hasFlagBeforeDash(args []string, flags ...string) bool {
