@@ -1,4 +1,6 @@
 import * as React from "react";
+import { subscribeWithSelector } from "zustand/middleware";
+import { createStore } from "zustand/vanilla";
 
 /**
  * Organic progressive disclosure layers for the Vernier workspace.
@@ -71,9 +73,6 @@ export const WORKSPACE_MATURITY_SIGNAL_KEYS = [
 
 const SHOW_ALL_STORAGE_KEY = "vrn-workspace-show-all-panels";
 
-let showAllPreference = readStoredShowAllPreference();
-const showAllListeners = new Set<() => void>();
-
 function readStoredShowAllPreference(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -83,33 +82,45 @@ function readStoredShowAllPreference(): boolean {
   }
 }
 
+function writeStoredShowAllPreference(normalized: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (normalized) {
+      window.localStorage.setItem(SHOW_ALL_STORAGE_KEY, "1");
+    } else {
+      window.localStorage.removeItem(SHOW_ALL_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+export interface WorkspaceMaturityStoreState {
+  showAllPanels: boolean;
+  setShowAllPanels: (next: boolean) => void;
+}
+
+export const workspaceMaturityStore =
+  createStore<WorkspaceMaturityStoreState>()(
+    subscribeWithSelector((set) => ({
+      showAllPanels: readStoredShowAllPreference(),
+      setShowAllPanels: (next) => {
+        const normalized = Boolean(next);
+        set((state) => {
+          if (state.showAllPanels === normalized) return state;
+          writeStoredShowAllPreference(normalized);
+          return { showAllPanels: normalized };
+        });
+      },
+    })),
+  );
+
 export function getShowAllPanelsPreference(): boolean {
-  return showAllPreference;
+  return workspaceMaturityStore.getState().showAllPanels;
 }
 
 export function setShowAllPanelsPreference(next: boolean): void {
-  const normalized = Boolean(next);
-  if (showAllPreference === normalized) return;
-  showAllPreference = normalized;
-  if (typeof window !== "undefined") {
-    try {
-      if (normalized) {
-        window.localStorage.setItem(SHOW_ALL_STORAGE_KEY, "1");
-      } else {
-        window.localStorage.removeItem(SHOW_ALL_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage quota / privacy mode errors.
-    }
-  }
-  for (const listener of showAllListeners) listener();
-}
-
-function subscribeShowAllPanelsPreference(listener: () => void): () => void {
-  showAllListeners.add(listener);
-  return () => {
-    showAllListeners.delete(listener);
-  };
+  workspaceMaturityStore.getState().setShowAllPanels(next);
 }
 
 function toNonNegativeCount(raw: number | undefined): number {
@@ -212,7 +223,7 @@ export function useWorkspaceMaturity(
   input: WorkspaceMaturityInput = {},
 ): UseWorkspaceMaturityResult {
   const storedShowAll = React.useSyncExternalStore(
-    subscribeShowAllPanelsPreference,
+    workspaceMaturityStore.subscribe,
     getShowAllPanelsPreference,
     getShowAllPanelsPreference,
   );

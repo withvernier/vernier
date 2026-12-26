@@ -1,3 +1,5 @@
+import { subscribeWithSelector } from "zustand/middleware";
+import { createStore } from "zustand/vanilla";
 import { withDeskRecovery } from "./desk/network";
 import {
   clearAuthRequired,
@@ -27,30 +29,44 @@ export type DeskRequestInit = RequestInit & {
   baseURL?: string;
 };
 
-let observedUIVersion = "";
-const uiVersionListeners = new Set<() => void>();
-
-export function subscribeToUIVersion(listener: () => void): () => void {
-  uiVersionListeners.add(listener);
-  return () => uiVersionListeners.delete(listener);
+export interface UIVersionStoreState {
+  observedVersion: string;
+  updateAvailable: boolean;
+  recordVersion: (version: string | null) => void;
 }
 
-let uiUpdateAvailable = false;
+export const uiVersionStore = createStore<UIVersionStoreState>()(
+  subscribeWithSelector((set) => ({
+    observedVersion: "",
+    updateAvailable: false,
+    recordVersion: (version) => {
+      if (!version) return;
+      set((state) => {
+        if (!state.observedVersion) {
+          return { observedVersion: version };
+        }
+        if (state.observedVersion !== version && !state.updateAvailable) {
+          return { updateAvailable: true };
+        }
+        return state;
+      });
+    },
+  })),
+);
+
+export function subscribeToUIVersion(listener: () => void): () => void {
+  return uiVersionStore.subscribe(
+    (state) => state.updateAvailable,
+    () => listener(),
+  );
+}
 
 export function hasUIUpdate(): boolean {
-  return uiUpdateAvailable;
+  return uiVersionStore.getState().updateAvailable;
 }
 
 function recordUIVersion(version: string | null) {
-  if (!version) return;
-  if (!observedUIVersion) {
-    observedUIVersion = version;
-    return;
-  }
-  if (observedUIVersion !== version && !uiUpdateAvailable) {
-    uiUpdateAvailable = true;
-    uiVersionListeners.forEach((fn) => fn());
-  }
+  uiVersionStore.getState().recordVersion(version);
 }
 
 let sessionRefreshInFlight: Promise<void> | null = null;

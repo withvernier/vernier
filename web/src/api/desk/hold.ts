@@ -1,4 +1,6 @@
 import * as React from "react";
+import { subscribeWithSelector } from "zustand/middleware";
+import { createStore } from "zustand/vanilla";
 import { getRevision, postAction, postWorkspace } from "@/api/generated/desk";
 import type {
   Command,
@@ -32,50 +34,58 @@ export interface RunHoldState {
   a0Invalidated?: boolean;
 }
 
-const holdStore = new Map<number, RunHoldState>();
-const holdListeners = new Set<() => void>();
-let holdStoreVersion = 0;
-
-function emitHoldStoreChange(): void {
-  holdStoreVersion += 1;
-  for (const listener of holdListeners) {
-    listener();
-  }
+export interface RunHoldStoreState {
+  byRunId: ReadonlyMap<number, RunHoldState>;
+  version: number;
+  setHold: (next: RunHoldState) => void;
+  clearHold: (runId?: number) => void;
 }
 
+export const runHoldStore = createStore<RunHoldStoreState>()(
+  subscribeWithSelector((set) => ({
+    byRunId: new Map<number, RunHoldState>(),
+    version: 0,
+    setHold: (next) => {
+      if (!Number.isSafeInteger(next.runId) || next.runId <= 0) return;
+      set((state) => {
+        const byRunId = new Map(state.byRunId);
+        byRunId.set(next.runId, { ...byRunId.get(next.runId), ...next });
+        return { byRunId, version: state.version + 1 };
+      });
+    },
+    clearHold: (runId) =>
+      set((state) => {
+        if (runId === undefined) {
+          if (state.byRunId.size === 0) return state;
+          return { byRunId: new Map<number, RunHoldState>(), version: state.version + 1 };
+        }
+        if (!state.byRunId.has(runId)) return state;
+        const byRunId = new Map(state.byRunId);
+        byRunId.delete(runId);
+        return { byRunId, version: state.version + 1 };
+      }),
+  })),
+);
+
 export function subscribeRunHoldStore(listener: () => void): () => void {
-  holdListeners.add(listener);
-  return () => {
-    holdListeners.delete(listener);
-  };
+  return runHoldStore.subscribe((state) => state.version, () => listener());
 }
 
 export function getRunHoldState(runId: number): RunHoldState | undefined {
-  return holdStore.get(runId);
+  return runHoldStore.getState().byRunId.get(runId);
 }
 
 export function isRunHeld(runId: number, serverHoldActive?: boolean): boolean {
-  const override = holdStore.get(runId);
+  const override = getRunHoldState(runId);
   return override !== undefined ? override.holdActive : Boolean(serverHoldActive);
 }
 
 export function setRunHoldState(next: RunHoldState): void {
-  if (!Number.isSafeInteger(next.runId) || next.runId <= 0) return;
-  const prev = holdStore.get(next.runId);
-  holdStore.set(next.runId, { ...prev, ...next });
-  emitHoldStoreChange();
+  runHoldStore.getState().setHold(next);
 }
 
 export function clearRunHoldState(runId?: number): void {
-  if (runId === undefined) {
-    if (holdStore.size === 0) return;
-    holdStore.clear();
-    emitHoldStoreChange();
-    return;
-  }
-  if (holdStore.delete(runId)) {
-    emitHoldStoreChange();
-  }
+  runHoldStore.getState().clearHold(runId);
 }
 
 export function applyHoldLeaseSSEEvent(event: {
@@ -97,7 +107,7 @@ export function applyHoldLeaseSSEEvent(event: {
     clearRunHoldState(runId);
     return true;
   }
-  const prev = holdStore.get(runId);
+  const prev = getRunHoldState(runId);
   const nextHoldActive =
     reason === "hold_active"
       ? true
@@ -117,8 +127,8 @@ export function applyHoldLeaseSSEEvent(event: {
 export function useRunHoldStoreVersion(): number {
   return React.useSyncExternalStore(
     subscribeRunHoldStore,
-    () => holdStoreVersion,
-    () => holdStoreVersion,
+    () => runHoldStore.getState().version,
+    () => runHoldStore.getState().version,
   );
 }
 
@@ -127,13 +137,21 @@ export function useRunHoldState(
   serverHoldActive?: boolean,
   serverLeaseFingerprint?: string | null,
 ): RunHoldState | null {
-  const version = useRunHoldStoreVersion();
+  const validRunId =
+    runId && Number.isSafeInteger(runId) && runId > 0 ? runId : null;
+  const getSlice = React.useCallback(
+    () => (validRunId ? runHoldStore.getState().byRunId.get(validRunId) : undefined),
+    [validRunId],
+  );
+  const override = React.useSyncExternalStore(
+    subscribeRunHoldStore,
+    getSlice,
+    getSlice,
+  );
   return React.useMemo(() => {
-    void version;
-    if (!runId || !Number.isSafeInteger(runId) || runId <= 0) return null;
-    const override = holdStore.get(runId);
+    if (!validRunId) return null;
     return {
-      runId,
+      runId: validRunId,
       taskCode: override?.taskCode,
       part: override?.part,
       holdActive: override !== undefined ? override.holdActive : Boolean(serverHoldActive),
@@ -143,7 +161,7 @@ export function useRunHoldState(
       lastChangedFiles: override?.lastChangedFiles,
       a0Invalidated: override?.a0Invalidated,
     };
-  }, [runId, serverHoldActive, serverLeaseFingerprint, version]);
+  }, [validRunId, override, serverHoldActive, serverLeaseFingerprint]);
 }
 
 export interface HoldCommandParams {

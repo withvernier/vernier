@@ -1,4 +1,6 @@
 import * as React from "react";
+import { subscribeWithSelector } from "zustand/middleware";
+import { createStore } from "zustand/vanilla";
 import { t } from "@/lib/i18n";
 import { scopedStorageKey } from "@/lib/scoped-storage";
 import { buildDeskUrl, readAuthErrorDetail } from "./url-helpers";
@@ -14,17 +16,25 @@ export interface AuthRequiredDetail {
   at: number;
 }
 
-let customBaseUrl: string | null = null;
-let remoteServerMode = false;
-let authRequiredDetail: AuthRequiredDetail | null = null;
-let inMemoryToken = "";
-const authListeners = new Set<() => void>();
-
-function notifyAuthListeners(): void {
-  for (const listener of Array.from(authListeners)) {
-    listener();
-  }
+export interface AuthSessionStoreState {
+  customBaseUrl: string | null;
+  remoteServerMode: boolean;
+  authRequiredDetail: AuthRequiredDetail | null;
+  inMemoryToken: string;
+  authRev: number;
 }
+
+export const authSessionStore = createStore<AuthSessionStoreState>()(
+  subscribeWithSelector(
+    (): AuthSessionStoreState => ({
+      customBaseUrl: null,
+      remoteServerMode: false,
+      authRequiredDetail: null,
+      inMemoryToken: "",
+      authRev: 0,
+    }),
+  ),
+);
 
 export function normalizeBaseUrl(raw: string | null | undefined): string {
   const trimmed = (raw ?? "").trim();
@@ -50,7 +60,8 @@ function readStoredBaseUrl(): string {
 }
 
 export function getDeskBaseUrl(): string {
-  if (customBaseUrl !== null) return customBaseUrl;
+  const custom = authSessionStore.getState().customBaseUrl;
+  if (custom !== null) return custom;
   const stored = readStoredBaseUrl();
   if (stored) return stored;
   return detectProjectBasePath();
@@ -58,7 +69,7 @@ export function getDeskBaseUrl(): string {
 
 export function setDeskBaseUrl(next: string | null): void {
   const normalized = next === null ? null : normalizeBaseUrl(next);
-  customBaseUrl = normalized;
+  authSessionStore.setState({ customBaseUrl: normalized });
   try {
     if (typeof window !== "undefined" && window.sessionStorage) {
       if (normalized) {
@@ -99,15 +110,16 @@ export function isApiDeskPath(url: string): boolean {
 }
 
 export function isRemoteServerMode(): boolean {
-  return remoteServerMode;
+  return authSessionStore.getState().remoteServerMode;
 }
 
 export function setRemoteServerMode(remote: boolean): void {
-  remoteServerMode = Boolean(remote);
+  authSessionStore.setState({ remoteServerMode: Boolean(remote) });
 }
 
 export function getSessionAuthToken(): string {
-  if (inMemoryToken) return inMemoryToken;
+  const inMemory = authSessionStore.getState().inMemoryToken;
+  if (inMemory) return inMemory;
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return "";
     const key = scopedStorageKey(SESSION_TOKEN_BASE_KEY);
@@ -119,7 +131,7 @@ export function getSessionAuthToken(): string {
 
 export function setSessionAuthToken(token: string | null): void {
   const trimmed = (token ?? "").trim();
-  inMemoryToken = trimmed;
+  authSessionStore.setState({ inMemoryToken: trimmed });
   try {
     if (typeof window !== "undefined" && window.sessionStorage) {
       const key = scopedStorageKey(SESSION_TOKEN_BASE_KEY);
@@ -132,18 +144,18 @@ export function setSessionAuthToken(token: string | null): void {
 }
 
 export function isAuthRequired(): boolean {
-  return authRequiredDetail !== null;
+  return authSessionStore.getState().authRequiredDetail !== null;
 }
 
 export function getAuthRequiredDetail(): AuthRequiredDetail | null {
-  return authRequiredDetail;
+  return authSessionStore.getState().authRequiredDetail;
 }
 
 export function subscribeAuthRequired(listener: () => void): () => void {
-  authListeners.add(listener);
-  return () => {
-    authListeners.delete(listener);
-  };
+  return authSessionStore.subscribe(
+    (state) => state.authRev,
+    () => listener(),
+  );
 }
 
 export function notifyAuthRequired(
@@ -155,13 +167,17 @@ export function notifyAuthRequired(
     detail: detail?.detail,
     at: Date.now(),
   };
-  const changed =
-    authRequiredDetail === null ||
-    authRequiredDetail.status !== next.status ||
-    authRequiredDetail.detail !== next.detail ||
-    authRequiredDetail.url !== next.url;
-  authRequiredDetail = next;
-  if (changed) notifyAuthListeners();
+  authSessionStore.setState((state) => {
+    const prev = state.authRequiredDetail;
+    const changed =
+      prev === null ||
+      prev.status !== next.status ||
+      prev.detail !== next.detail ||
+      prev.url !== next.url;
+    return changed
+      ? { authRequiredDetail: next, authRev: state.authRev + 1 }
+      : { authRequiredDetail: next };
+  });
   if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
     try {
       window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail: next }));
@@ -172,9 +188,11 @@ export function notifyAuthRequired(
 }
 
 export function clearAuthRequired(): void {
-  if (authRequiredDetail === null) return;
-  authRequiredDetail = null;
-  notifyAuthListeners();
+  authSessionStore.setState((state) =>
+    state.authRequiredDetail === null
+      ? state
+      : { authRequiredDetail: null, authRev: state.authRev + 1 },
+  );
 }
 
 export function useAuthRequired() {
@@ -313,18 +331,20 @@ export async function logoutSession(baseURL?: string): Promise<void> {
   } catch {
     // Ignore network or 404 failures on logout.
   }
-  if (remoteServerMode) {
+  if (authSessionStore.getState().remoteServerMode) {
     notifyAuthRequired({ status: 401, url: resolveDeskUrl("/api/auth/logout", baseURL) });
   }
 }
 
 export function resetAuthSessionStateForTests(): void {
-  customBaseUrl = null;
-  remoteServerMode = false;
-  authRequiredDetail = null;
-  inMemoryToken = "";
   probeInFlight = null;
   lastProbeAt = 0;
   lastProbeResult = "unavailable";
-  notifyAuthListeners();
+  authSessionStore.setState((state) => ({
+    customBaseUrl: null,
+    remoteServerMode: false,
+    authRequiredDetail: null,
+    inMemoryToken: "",
+    authRev: state.authRev + 1,
+  }));
 }
