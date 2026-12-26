@@ -1,11 +1,13 @@
 package eval
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEnsureEvalGoCacheEnvPreservesExplicitValues(t *testing.T) {
@@ -422,5 +424,66 @@ func TestResolveEvalSlotCount(t *testing.T) {
 	pool := newSlotPool(t.TempDir())
 	if pool.slotCount != 5 {
 		t.Fatalf("newSlotPool slotCount = %d, want 5 from VRN_EVAL_SLOTS", pool.slotCount)
+	}
+}
+
+func TestPruneStaleGoTmp(t *testing.T) {
+	tmpRoot := t.TempDir()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	mkDir := func(name string, age time.Duration) string {
+		t.Helper()
+		dir := filepath.Join(tmpRoot, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "artifact"), []byte("tmp"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		if err := os.Chtimes(dir, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	staleGoTmp := mkDir("vrn-eval-gotmp-stale", 3*time.Hour)
+	staleCtxEval := mkDir("ctx-eval-stale", 2*time.Hour+time.Minute)
+	freshGoTmp := mkDir("vrn-eval-gotmp-fresh", 30*time.Minute)
+	freshCtxEval := mkDir("ctx-eval-fresh", time.Hour)
+	unrelatedOld := mkDir("other-dir-old", 10*time.Hour)
+
+	staleFile := filepath.Join(tmpRoot, "vrn-eval-gotmp-file")
+	if err := os.WriteFile(staleFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTS := now.Add(-5 * time.Hour)
+	if err := os.Chtimes(staleFile, oldTS, oldTS); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned := PruneStaleGoTmp(tmpRoot, 2*time.Hour, now)
+	if pruned != 2 {
+		t.Fatalf("PruneStaleGoTmp() = %d, want 2", pruned)
+	}
+
+	for _, removed := range []string{staleGoTmp, staleCtxEval} {
+		if _, err := os.Stat(removed); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected stale dir %s to be pruned, stat err=%v", removed, err)
+		}
+	}
+	for _, kept := range []string{freshGoTmp, freshCtxEval, unrelatedOld, staleFile} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s to be preserved, stat err=%v", kept, err)
+		}
+	}
+
+	// Default maxAge (<= 0) falls back to 2h.
+	defaultStale := mkDir("vrn-eval-gotmp-default-stale", 3*time.Hour)
+	if got := PruneStaleGoTmp(tmpRoot, 0, now); got != 1 {
+		t.Fatalf("PruneStaleGoTmp(default maxAge) = %d, want 1", got)
+	}
+	if _, err := os.Stat(defaultStale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s to be pruned under default maxAge, stat err=%v", defaultStale, err)
 	}
 }

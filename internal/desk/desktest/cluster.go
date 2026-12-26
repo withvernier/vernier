@@ -29,13 +29,16 @@ type Bootstrap struct {
 }
 
 const (
-	ClusterPrefix  = "vrn-pgtest-"
-	Project        = "vrn_tpl_project"
-	Demo           = "vrn_tpl_demo"
-	ReadyProjDBBuf = 6
-	DropChBuf      = 64
-	DropWorkers    = 2
+	ClusterPrefix            = "vrn-pgtest-"
+	Project                  = "vrn_tpl_project"
+	Demo                     = "vrn_tpl_demo"
+	ReadyProjDBBuf           = 6
+	DropChBuf                = 64
+	DropWorkers              = 2
+	orphanMissingOwnerMaxAge = 10 * time.Minute
 )
+
+var reapOrphansOnce sync.Once
 
 type Cluster struct {
 	clones       sync.Map // Names created by this client only, including unclaimed prewarmed clones.
@@ -85,6 +88,14 @@ func newCluster(dir string) *Cluster {
 }
 
 func Start(ctx context.Context, b Bootstrap) (*Cluster, error) {
+	reapOrphansOnce.Do(func() {
+		ReapOrphanedClusters("/tmp")
+		if tmpDir := filepath.Clean(os.TempDir()); tmpDir != "" && tmpDir != "/tmp" {
+			if resolved, err := filepath.EvalSymlinks("/tmp"); err != nil || tmpDir != resolved {
+				ReapOrphanedClusters(tmpDir)
+			}
+		}
+	})
 	dir, err := os.MkdirTemp("/tmp", ClusterPrefix)
 	if err != nil {
 		return nil, err
@@ -395,4 +406,130 @@ func sameDataDir(a, b string) bool {
 		return true
 	}
 	return errA == nil && errB == nil && ra == rb
+}
+
+// ReapOrphanedClusters scans tmpRoot for vrn-pgtest-* directories whose owner
+// process is confirmed dead (ESRCH) or missing owner.pid for >10m, terminates
+// any leftover postgres process, cleans SysV shm, and removes the directory.
+func ReapOrphanedClusters(tmpRoot string) int {
+	if tmpRoot == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		return 0
+	}
+	now := time.Now()
+	reaped := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, ClusterPrefix) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(tmpRoot, name)
+		if !isOrphanClusterDir(dir, now) {
+			continue
+		}
+		stopOrphanPostgres(dir)
+		CleanupPostmasterShm(filepath.Join(dir, "postgres"), nil, nil)
+		CleanupPostmasterShm(filepath.Join(dir, "pgdata"), nil, nil)
+		if os.RemoveAll(dir) == nil {
+			reaped++
+		}
+	}
+	return reaped
+}
+
+func isOrphanClusterDir(dir string, now time.Time) bool {
+	ownerPath := filepath.Join(dir, "owner.pid")
+	fi, err := os.Lstat(ownerPath)
+	if errors.Is(err, os.ErrNotExist) {
+		dirInfo, statErr := os.Lstat(dir)
+		return statErr == nil && now.Sub(dirInfo.ModTime()) > orphanMissingOwnerMaxAge
+	}
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	pid, ok := readFirstLinePID(ownerPath)
+	if !ok {
+		return now.Sub(fi.ModTime()) > orphanMissingOwnerMaxAge
+	}
+	if pid == os.Getpid() {
+		return false
+	}
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+func readFirstLinePID(path string) (int, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	parsed, err := strconv.ParseInt(strings.TrimSpace(line), 10, 32)
+	if err != nil || parsed <= 1 {
+		return 0, false
+	}
+	return int(parsed), true
+}
+
+func stopOrphanPostgres(dir string) {
+	candidates := []string{
+		filepath.Join(dir, "postgres", "postmaster.pid"),
+		filepath.Join(dir, "pgdata", "postmaster.pid"),
+		filepath.Join(dir, "postgres.pid"),
+	}
+	self := os.Getpid()
+	seen := make(map[int]struct{}, len(candidates))
+	for _, path := range candidates {
+		pid, ok := readFirstLinePID(path)
+		if !ok || pid == self {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		terminateOrphanPID(pid)
+	}
+}
+
+func terminateOrphanPID(pid int) {
+	if syscall.Kill(pid, 0) != nil {
+		return
+	}
+	steps := []struct {
+		sig  syscall.Signal
+		wait time.Duration
+	}{
+		{syscall.SIGINT, 500 * time.Millisecond},
+		{syscall.SIGTERM, 500 * time.Millisecond},
+		{syscall.SIGKILL, 300 * time.Millisecond},
+	}
+	for _, step := range steps {
+		_ = syscall.Kill(pid, step.sig)
+		if waitPIDDead(pid, step.wait) {
+			return
+		}
+	}
+}
+
+func waitPIDDead(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }

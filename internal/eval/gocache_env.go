@@ -12,22 +12,27 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	hostGoEnvTimeout     = 5 * time.Second
-	evalGoTmpDirPrefix   = "vrn-eval-gotmp-"
-	evalGoMaxProcsEnvKey = "VRN_EVAL_GOMAXPROCS"
-	evalSlotsEnvKey      = "VRN_EVAL_SLOTS"
-	minEvalSlotCount     = 1
-	maxEvalSlotCount     = 8
+	hostGoEnvTimeout      = 5 * time.Second
+	evalGoTmpDirPrefix    = "vrn-eval-gotmp-"
+	evalCtxTmpDirPrefix   = "ctx-eval-"
+	staleGoTmpMaxAge      = 2 * time.Hour
+	staleGoTmpPrunePeriod = 30 * time.Minute
+	evalGoMaxProcsEnvKey  = "VRN_EVAL_GOMAXPROCS"
+	evalSlotsEnvKey       = "VRN_EVAL_SLOTS"
+	minEvalSlotCount      = 1
+	maxEvalSlotCount      = 8
 )
 
 var (
-	hostGoCacheOnce   sync.Once
-	hostGoCacheDir    string
-	hostGoModCacheDir string
+	hostGoCacheOnce    sync.Once
+	hostGoCacheDir     string
+	hostGoModCacheDir  string
+	lastGoTmpPruneUnix atomic.Int64
 )
 
 // ensureEvalGoCacheEnv populates unset or empty GOCACHE and GOMODCACHE entries
@@ -112,6 +117,7 @@ func createEvalGoTmpDir() (string, func(), error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", func() {}, fmt.Errorf("eval: prepare GOTMPDIR root: %w", err)
 	}
+	maybePruneStaleGoTmp(root, time.Now())
 	dir, err := os.MkdirTemp(root, evalGoTmpDirPrefix+"*")
 	if err != nil {
 		return "", func() {}, fmt.Errorf("eval: create GOTMPDIR: %w", err)
@@ -120,6 +126,63 @@ func createEvalGoTmpDir() (string, func(), error) {
 		dir = resolved
 	}
 	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// PruneStaleGoTmp removes vrn-eval-gotmp-* and ctx-eval-* directories under
+// tmpRoot whose modification time is older than maxAge relative to now.
+func PruneStaleGoTmp(tmpRoot string, maxAge time.Duration, now time.Time) int {
+	if tmpRoot == "" {
+		return 0
+	}
+	if maxAge <= 0 {
+		maxAge = staleGoTmpMaxAge
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		return 0
+	}
+	pruned := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, evalGoTmpDirPrefix) && !strings.HasPrefix(name, evalCtxTmpDirPrefix) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		if os.RemoveAll(filepath.Join(tmpRoot, name)) == nil {
+			pruned++
+		}
+	}
+	return pruned
+}
+
+func maybePruneStaleGoTmp(root string, now time.Time) {
+	nowUnix := now.Unix()
+	last := lastGoTmpPruneUnix.Load()
+	if last > 0 && nowUnix-last < int64(staleGoTmpPrunePeriod/time.Second) {
+		return
+	}
+	if !lastGoTmpPruneUnix.CompareAndSwap(last, nowUnix) {
+		return
+	}
+	osTmp := filepath.Clean(os.TempDir())
+	PruneStaleGoTmp(osTmp, staleGoTmpMaxAge, now)
+	if root != "" && filepath.Clean(root) != osTmp {
+		if resolvedOsTmp, err := filepath.EvalSymlinks(osTmp); err != nil || filepath.Clean(root) != resolvedOsTmp {
+			PruneStaleGoTmp(root, staleGoTmpMaxAge, now)
+		}
+	}
 }
 
 func setEnvEntry(env []string, key, value string) []string {

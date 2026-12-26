@@ -129,6 +129,7 @@ func standalone(ctx context.Context) (*Cluster, error) {
 		return nil, fmt.Errorf("build test PG owner: %w: %s", err, out)
 	}
 	cmd := exec.Command(binary, "--desktest-serve")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -143,7 +144,15 @@ func standalone(ctx context.Context) (*Cluster, error) {
 		_ = stdin.Close()
 		return nil, err
 	}
-	stop := func() { _ = stdin.Close(); _ = cmd.Wait() }
+	pgid := cmd.Process.Pid
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	var stopOnce sync.Once
+	stop := func(immediate bool) {
+		stopOnce.Do(func() {
+			stopOwnerGroup(stdin, pgid, waitCh, immediate)
+		})
+	}
 	ready := make(chan string, 1)
 	go func() {
 		line, _ := bufio.NewReader(stdout).ReadString('\n')
@@ -151,16 +160,53 @@ func standalone(ctx context.Context) (*Cluster, error) {
 	}()
 	select {
 	case <-ctx.Done():
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		stop()
+		stop(true)
 		return nil, ctx.Err()
 	case socket := <-ready:
 		c, err := Attach(ctx, socket)
 		if err != nil {
-			stop()
+			stop(true)
 			return nil, err
 		}
-		c.externalStop = stop
+		c.externalStop = func() { stop(false) }
 		return c, nil
+	}
+}
+
+func stopOwnerGroup(stdin io.Closer, pgid int, waitCh <-chan error, immediate bool) {
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	exited := false
+	if !immediate {
+		select {
+		case err := <-waitCh:
+			exited = true
+			if err == nil && (pgid <= 0 || syscall.Kill(-pgid, 0) == syscall.ESRCH) {
+				return
+			}
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	}
+	if !exited {
+		select {
+		case <-waitCh:
+			exited = true
+		case <-time.After(2 * time.Second):
+		}
+	} else if pgid > 0 && syscall.Kill(-pgid, 0) != syscall.ESRCH {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if pgid > 0 && (!exited || syscall.Kill(-pgid, 0) != syscall.ESRCH) {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+	if !exited {
+		select {
+		case <-waitCh:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
