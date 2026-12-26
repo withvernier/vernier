@@ -344,6 +344,60 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
     expect(html).toContain('data-stream-external-empty="true"');
     qc.clear();
   });
+
+  it("wraps shift facts cleanly without truncating individual counters in narrow 352px columns", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const dom = mountDom();
+    try {
+      await act(async () => {
+        dom.root.render(
+          <div style={{ width: 352 }}>
+            <PulseShiftStrip
+              activeRunsCount={2}
+              waitingCount={6}
+              mergeReadyCount={1}
+              collisionCount={6}
+              onOpenChat={() => {}}
+              onOpenToday={() => {}}
+            />
+          </div>,
+        );
+      });
+
+      const factsContainer = dom.container.querySelector<HTMLElement>(
+        '[data-pulse-facts="true"]',
+      );
+      expect(factsContainer).not.toBeNull();
+      expect(factsContainer!.className).toContain("flex-wrap");
+      expect(factsContainer!.className).not.toContain("overflow-hidden");
+
+      const fleetMarker = dom.container.querySelector<HTMLElement>(
+        '[data-pulse-fleet-marker="true"]',
+      );
+      expect(fleetMarker).not.toBeNull();
+      expect(fleetMarker!.className).toContain("shrink-0");
+      expect(fleetMarker!.className).toContain("whitespace-nowrap");
+      expect(fleetMarker!.innerHTML).not.toContain("truncate");
+
+      const factEls = Array.from(
+        dom.container.querySelectorAll<HTMLElement>("[data-pulse-fact]"),
+      );
+      expect(factEls).toHaveLength(3);
+      for (const el of factEls) {
+        expect(el.className).toContain("shrink-0");
+        expect(el.className).toContain("whitespace-nowrap");
+        expect(el.className).not.toContain("truncate");
+        expect(el.getAttribute("title")).toBe(el.textContent);
+      }
+      expect(factEls.map((el) => el.textContent)).toEqual([
+        "6 решений",
+        "к слиянию 1",
+        "6 пересечений",
+      ]);
+    } finally {
+      await dom.cleanup();
+    }
+  });
 });
 
 describe("AgentChatOverlayView right drawer and width toggle", () => {

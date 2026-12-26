@@ -113,6 +113,7 @@ interface StreamHarnessOptions {
   isLive: boolean;
   entities: StreamEntity[];
   scope?: StreamSheetProps["scope"];
+  locale?: "ru" | "en";
   onActionabilityRequest?: (url: URL) => ActionabilityPage | Response;
   withEventSource?: boolean;
 }
@@ -161,7 +162,7 @@ async function withStream(
   }
   const restore = overrideGlobals(globals);
   const locale = getLocale();
-  setLocale("en", { persist: false });
+  setLocale(options.locale ?? "en", { persist: false });
   const container = dom.window.document.getElementById("root")!;
   const root = createRoot(container);
   const client = new QueryClient();
@@ -567,4 +568,33 @@ test("uses action_scope from /api/actionability to classify desk_operator vs age
     expect(sectionText(container, "Waiting for decision")).not.toContain("VRN-802");
     expect(sectionText(container, "In progress")).toContain("VRN-802");
   });
+});
+
+test("keeps schedule_pending_result out of Waiting for decision and passes live actionability into StreamEntityRow", async () => {
+  clearStreamActionabilityCache();
+  const entities = [
+    makeEntity({ code: "VRN-1243", number: 1243, isPending: true, state: "results_due", part: "R1" }),
+    makeEntity({ code: "VRN-1244", number: 1244, isPending: true, state: "results_due", part: "R1" }),
+    makeEntity({ code: "VRN-1245", number: 1245, isPending: false, state: "results_due", part: "R1" }),
+  ];
+  const page: ActionabilityPage = {
+    rev: 91, counts: { mine: 2, other: 1, past: 0, total: 3 },
+    items: [
+      makeProjectedTask({ task_id: "task-1243", code: "VRN-1243", group: "mine", phase: "results_due", reason: "schedule_pending_result", blocked_by_task: "VRN-1223", blocked_by_part: "R1" }),
+      makeProjectedTask({ task_id: "task-1244", code: "VRN-1244", group: "mine", phase: "results_due", reason: "schedule_deadlock", blocked_by_task: "VRN-1224" }),
+      makeProjectedTask({ task_id: "task-1245", code: "VRN-1245", group: "other", phase: "results_due", reason: "schedule_path_conflict", blocked_by_task: "VRN-1225" }),
+    ],
+  };
+  await withStream({ isLive: true, locale: "ru", entities, onActionabilityRequest: () => page }, async ({ container }) => {
+    await waitFor(() => Boolean(container.querySelector('[data-flow-stream-card="VRN-1243"][data-schedule-blocker="pending_result"]')));
+    expect(sectionText(container, "Ждут решения")).not.toContain("VRN-1243");
+    expect(sectionText(container, "Ждут решения")).not.toContain("VRN-1244");
+    expect(sectionText(container, "В работе")).toContain("VRN-1243");
+    const row = (code: string) => container.querySelector<HTMLElement>(`[data-flow-stream-card="${code}"]`);
+    expect(row("VRN-1243")?.querySelector('[data-row-status="true"]')?.textContent).toBe("Ждёт слияния VRN-1223");
+    expect(row("VRN-1243")?.textContent).not.toContain("Приёмка");
+    expect(row("VRN-1244")?.querySelector('[data-row-status="true"]')?.textContent).toBe("Циклическая блокировка");
+    expect(row("VRN-1245")?.querySelector('[data-row-status="true"]')?.textContent).toBe("Ждёт освобождения файлов");
+  });
+  clearStreamActionabilityCache();
 });

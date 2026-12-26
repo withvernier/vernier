@@ -229,10 +229,14 @@ export function getActionabilityActionKind(
 /**
  * Classifies whether a task's current actionability step belongs to the interactive
  * Desk operator (`desk_operator`) rather than an agent execution step (`agent_worker`).
- * Prefers server-provided `action_scope` and falls back to action-kind heuristics.
+ * Schedule-blocked tasks and blocked tasks without an interactive operator action
+ * never enter the operator waiting queue.
  */
 export function isOperatorActionability(task: TaskActionability): boolean {
   if (task.group !== "mine" || task.lifecycle !== "open") {
+    return false;
+  }
+  if (getActionabilityScheduleBlocker(task) !== null) {
     return false;
   }
   if (task.action_scope === "desk_operator") return true;
@@ -247,6 +251,9 @@ export function isOperatorActionability(task: TaskActionability): boolean {
   }
   if (primary) {
     return !EXECUTION_STEP_ACTIONS.has(primary);
+  }
+  if (task.phase.trim().toLowerCase() === "blocked") {
+    return false;
   }
   return !(
     availableKinds.length > 0 &&

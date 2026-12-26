@@ -30,7 +30,10 @@ import {
   useStreamSheetFilters,
 } from "./stream-sheet-filters";
 import { StreamSectionsBody } from "./stream-sheet-sections";
-import { useStreamActionability } from "./use-stream-actionability";
+import {
+  lookupEntityActionability,
+  useStreamActionability,
+} from "./use-stream-actionability";
 
 export type { StreamOriginFilter, StreamScope };
 
@@ -263,6 +266,8 @@ function useStreamSheetModel(props: StreamSheetProps) {
     streamScrollElRef, streamListRef, batchState, hoveredCodeRef, quickLookEntity,
     closeQuickLook, deferredQuery, filters, visibleGroups, handleRefresh, openSheetByCode,
     focusedCode, batchSlots, pulseMetrics,
+    actionabilityByKey: actionability.byKey,
+    actionabilityRev: actionability.rev,
   };
 }
 
@@ -290,6 +295,8 @@ function useStreamRowRenderer(props: StreamSheetProps, m: StreamSheetModel) {
           key={item.code}
           item={item}
           variant={variant}
+          actionability={lookupEntityActionability(item, m.actionabilityByKey)}
+          actionabilityRev={m.actionabilityRev}
           groupProgress={groupProgress}
           openSheetIdx={openInfo?.idx ?? -1}
           openSheetId={openInfo?.id}
@@ -318,6 +325,7 @@ function useStreamRowRenderer(props: StreamSheetProps, m: StreamSheetModel) {
     },
     [
       m.openSheetByCode, m.focusedCode, activeTrailRoot, savedTrailCounts, remarkCounts,
+      m.actionabilityByKey, m.actionabilityRev,
       m.filters.groupProgressByParentId, m.filters.activeCollisionsByCode,
       m.showBatchControls, selectionActive, greenByTaskCode, selectedIds, toggleGreenRequests,
       m.deferredQuery, m.hoveredCodeRef, onOpenEntity, onStackEntity, onHoverSheetId,
