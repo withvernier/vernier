@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "协调器",
   "coordinator.chatSettingsTabRunners": "运行器",
   "coordinator.chatSettingsTabJournal": "日志",
+  "coordinator.chatSettingsTabPlugins": "插件",
   "coordinator.chatSettingsModeLabel": "协调器模式",
   "coordinator.chatSettingsWavePreviewTitle": "波次预览",
   "coordinator.chatSettingsWavePreviewEmpty": "当前波次中没有兼容的就绪任务部分。",

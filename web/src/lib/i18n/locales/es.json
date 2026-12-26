@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Coordinador",
   "coordinator.chatSettingsTabRunners": "Runners",
   "coordinator.chatSettingsTabJournal": "Diario",
+  "coordinator.chatSettingsTabPlugins": "Plugins",
   "coordinator.chatSettingsModeLabel": "Modo del coordinador",
   "coordinator.chatSettingsWavePreviewTitle": "Vista previa de ola",
   "coordinator.chatSettingsWavePreviewEmpty": "No hay partes compatibles listas en la ola actual.",

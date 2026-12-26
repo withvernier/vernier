@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Coordinateur",
   "coordinator.chatSettingsTabRunners": "Runners",
   "coordinator.chatSettingsTabJournal": "Journal",
+  "coordinator.chatSettingsTabPlugins": "Plugins",
   "coordinator.chatSettingsModeLabel": "Mode du coordinateur",
   "coordinator.chatSettingsWavePreviewTitle": "Aperçu de la vague",
   "coordinator.chatSettingsWavePreviewEmpty": "Aucune partie compatible prête dans la vague actuelle.",

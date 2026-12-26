@@ -1002,6 +1002,7 @@
   "coordinator.chatSettingsTabControl": "Координатор",
   "coordinator.chatSettingsTabRunners": "Раннеры",
   "coordinator.chatSettingsTabJournal": "Журнал",
+  "coordinator.chatSettingsTabPlugins": "Плагины",
   "coordinator.chatSettingsModeLabel": "Режим координатора",
   "coordinator.chatSettingsWavePreviewTitle": "Предпросмотр волны",
   "coordinator.chatSettingsWavePreviewEmpty": "Нет совместимых готовых частей в текущей волне.",
