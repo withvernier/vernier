@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CalendarClock, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, CalendarClock, MessageSquare, RefreshCw, Sparkles } from "lucide-react";
 import * as React from "react";
+import type { WaveEconomicsReport } from "@/api/desk/types";
 import {
   getGetOptimizationMetricsQueryKey,
   useGetActivityTimeline,
@@ -40,6 +41,7 @@ export interface TodayShiftOverlayProps {
   isLive: boolean;
   onClose: () => void;
   onOpenEntity: (code: string) => void;
+  onOpenChat?: () => void;
   entities?: readonly StreamEntity[];
   realityGraph?: RealityGraph;
   onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
@@ -184,6 +186,41 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
 
 type ShiftSectionTab = "overview" | "health" | "retro";
 
+function hasWaveEconomicsData(report?: WaveEconomicsReport | null): boolean {
+  if (!report) return false;
+  const touchpoints = Object.values(report.human_touchpoints ?? {}).reduce(
+    (total, outcomes) =>
+      total + Object.values(outcomes).reduce((sum, count) => sum + count, 0),
+    0,
+  );
+  return (
+    (report.coverage?.attempts ?? 0) > 0 ||
+    (report.agent_compute_time ?? 0) > 0 ||
+    (report.active_wall_time ?? 0) > 0 ||
+    (report.rework_time ?? 0) > 0 ||
+    (report.verification_time?.recorded_seconds ?? 0) > 0 ||
+    (report.pipeline_waiting_time?.union_seconds ?? 0) > 0 ||
+    touchpoints > 0
+  );
+}
+
+function hasShiftFrictionData(
+  friction: ActivityTimelineInput["friction"] | null | undefined,
+  optFrictionCount: number,
+): boolean {
+  if (optFrictionCount > 0) return true;
+  if (!friction) return false;
+  return (
+    (friction.total_events ?? 0) > 0 ||
+    (friction.items?.length ?? 0) > 0 ||
+    friction.returns > 0 ||
+    friction.failed_runs > 0 ||
+    friction.test_guard_fails > 0 ||
+    friction.pending_reviews > 0 ||
+    friction.waivers > 0
+  );
+}
+
 function TodayShiftBody(props: {
   isLive: boolean;
   windowKey: ActivityWindowKey;
@@ -206,17 +243,23 @@ function TodayShiftBody(props: {
     healthSectionRef,
   } = props;
   const tr = useT();
-  const { data: waveEconomics } = useGetOptimizationMetrics(
+  const { data: optMetrics } = useGetOptimizationMetrics(
     { window: windowKey },
     {
       query: {
         enabled: isLive && normalizedData !== null,
         retry: false,
         staleTime: 15_000,
-        select: (data) => data?.wave_economics,
+        select: (data) => ({
+          waveEconomics: data?.wave_economics,
+          optFrictionCount: (data?.top_friction ?? []).filter((r) => r.events > 0).length,
+        }),
       },
     },
   );
+  const waveEconomics = optMetrics?.waveEconomics;
+  const hasWaveEconomics = isLive && hasWaveEconomicsData(waveEconomics);
+  const hasFriction = hasShiftFrictionData(normalizedData?.friction, optMetrics?.optFrictionCount ?? 0);
   const isEmptyShift =
     isLive && normalizedData !== null && normalizedData.runs.length === 0 && normalizedData.commits.length === 0;
 
@@ -257,20 +300,24 @@ function TodayShiftBody(props: {
       )}
       <div ref={healthSectionRef} className="space-y-4 scroll-mt-3">
         <TodayShiftAgentHealth isLive={isLive} windowKey={windowKey} />
-        {isLive && <TodayShiftWaveEconomics report={waveEconomics} />}
+        {hasWaveEconomics && <TodayShiftWaveEconomics report={waveEconomics} />}
       </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+      {hasFriction ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+          <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
+          <TodayShiftFriction
+            friction={normalizedData.friction}
+            isLive={isLive}
+            windowKey={windowKey}
+            entities={entities}
+            realityGraph={realityGraph}
+            onSelectTask={onSelectTask}
+            onCreateFrictionTask={onCreateFrictionTask}
+          />
+        </div>
+      ) : (
         <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
-        <TodayShiftFriction
-          friction={normalizedData.friction}
-          isLive={isLive}
-          windowKey={windowKey}
-          entities={entities}
-          realityGraph={realityGraph}
-          onSelectTask={onSelectTask}
-          onCreateFrictionTask={onCreateFrictionTask}
-        />
-      </div>
+      )}
     </div>
   );
 }
@@ -395,37 +442,66 @@ function useTodayShiftData(isLive: boolean, windowKey: ActivityWindowKey, preset
   return { query, normalizedData, fullModel, displayModel };
 }
 
-export function TodayShiftOverlay({
-  isLive,
-  onClose,
-  onOpenEntity,
-  entities,
-  realityGraph,
-  onCreateFrictionTask,
-  retrospectiveTask,
-}: TodayShiftOverlayProps) {
+function TodayShiftHeaderActions(props: {
+  isLive: boolean; isFetching: boolean; onOpenChat?: () => void; onRefresh: () => void;
+}) {
+  const tr = useT();
+  if (!props.onOpenChat && !props.isLive) return null;
+  return (
+    <>
+      {props.onOpenChat && (
+        <Button variant="ghost" size="xs" data-today-open-chat="true" onClick={props.onOpenChat}>
+          <MessageSquare className="size-3.5" />
+          {tr("nav.chatAgent")}
+        </Button>
+      )}
+      {props.isLive && (
+        <Button variant="ghost" size="xs" onClick={props.onRefresh} disabled={props.isFetching}>
+          <RefreshCw className={`size-3.5 ${props.isFetching ? "animate-spin" : ""}`} />
+          {tr("today.shift.refresh")}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function TodayShiftHeaderMeta(props: {
+  isLive: boolean;
+  displayModel: ReturnType<typeof buildActivityTimeline> | null;
+}) {
+  const tr = useT();
+  if (!props.isLive) {
+    return <Badge variant="neutral" className="text-[10.5px]">{tr("today.shift.demoNotice")}</Badge>;
+  }
+  if (!props.displayModel) return null;
+  return (
+    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+      {formatClockHM(props.displayModel.from)}–{formatClockHM(props.displayModel.to)}
+    </span>
+  );
+}
+
+export function TodayShiftOverlay(props: TodayShiftOverlayProps) {
+  const { isLive, onClose, onOpenEntity, onOpenChat, entities, realityGraph, onCreateFrictionTask, retrospectiveTask } = props;
   const queryClient = useQueryClient();
   const evidenceId = retrospectiveEvidenceId();
   const tr = useT();
   const [windowKey, setWindowKey] = React.useState<ActivityWindowKey>("12h");
   const [preset, setPreset] = React.useState<ActivityRangePreset>("12h");
   const [sectionTab, setSectionTab] = React.useState<ShiftSectionTab>("overview");
-  const overviewSectionRef = React.useRef<HTMLDivElement | null>(null);
-  const healthSectionRef = React.useRef<HTMLDivElement | null>(null);
-  const retroSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const overviewRef = React.useRef<HTMLDivElement | null>(null);
+  const healthRef = React.useRef<HTMLDivElement | null>(null);
+  const retroRef = React.useRef<HTMLDivElement | null>(null);
 
   const jumpToSection = React.useCallback((next: ShiftSectionTab) => {
     setSectionTab(next);
-    const target =
-      next === "overview"
-        ? overviewSectionRef.current
-        : next === "health"
-          ? healthSectionRef.current
-          : retroSectionRef.current;
+    const target = next === "overview" ? overviewRef.current : next === "health" ? healthRef.current : retroRef.current;
     target?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
   const { query, normalizedData, fullModel, displayModel } = useTodayShiftData(isLive, windowKey, preset);
+  const isEmptyLiveShift = isLive && normalizedData !== null && normalizedData.runs.length === 0 && normalizedData.commits.length === 0;
+  const showRetrospective = (isLive && (!isEmptyLiveShift || sectionTab === "retro")) || Boolean(evidenceId);
 
   const handleSelectPreset = (next: ActivityRangePreset) => {
     setPreset(next);
@@ -437,12 +513,10 @@ export function TodayShiftOverlay({
     onClose();
     onOpenEntity(clean);
   }, [onClose, onOpenEntity]);
-
   const handleCreateFrictionTask = React.useMemo(
     () => (onCreateFrictionTask ? (draft: FrictionTaskDraft) => { onClose(); onCreateFrictionTask(draft); } : undefined),
     [onClose, onCreateFrictionTask],
   );
-
   const handleRefresh = () => {
     void query.refetch();
     void queryClient.invalidateQueries({ queryKey: getGetOptimizationMetricsQueryKey({ window: windowKey }) });
@@ -451,60 +525,38 @@ export function TodayShiftOverlay({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={tr("today.shift.title")}
-      data-today-shift-overlay="true"
-      onClick={(e) => e.stopPropagation()}
-      className="flex h-full w-full flex-col overflow-hidden"
+      role="dialog" aria-modal="true" aria-label={tr("today.shift.title")} data-today-shift-overlay="true"
+      onClick={(e) => e.stopPropagation()} className="flex h-full w-full flex-col overflow-hidden"
     >
       <OverlayHeader
         icon={<CalendarClock className="size-4 text-l4-fg" />}
         title={tr("today.shift.title")}
-        meta={!isLive
-          ? <Badge variant="neutral" className="text-[10.5px]">{tr("today.shift.demoNotice")}</Badge>
-          : displayModel
-            ? <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{formatClockHM(displayModel.from)}–{formatClockHM(displayModel.to)}</span>
-            : null}
+        meta={<TodayShiftHeaderMeta isLive={isLive} displayModel={displayModel} />}
         tabs={<TodayShiftSectionTabs sectionTab={sectionTab} onSelect={jumpToSection} />}
-        actions={isLive ? (
-          <Button variant="ghost" size="xs" onClick={handleRefresh} disabled={query.isFetching}>
-            <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
-            {tr("today.shift.refresh")}
-          </Button>
-        ) : null}
+        actions={<TodayShiftHeaderActions isLive={isLive} isFetching={query.isFetching} onOpenChat={onOpenChat} onRefresh={handleRefresh} />}
         onClose={onClose}
       />
-
       <TodayShiftWindowBar
         displayModel={displayModel}
         hasPeak={Boolean(fullModel && fullModel.kpi.peakTs !== null)}
         preset={preset}
         onSelectPreset={handleSelectPreset}
       />
-
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar bg-canvas/35 p-4 sm:p-5">
-        <div ref={overviewSectionRef} className="space-y-4 scroll-mt-3">
+        <div ref={overviewRef} className="space-y-4 scroll-mt-3">
           {evidenceId && <TodayShiftRetrospectiveEvidence id={evidenceId} isLive={isLive} />}
           <TodayShiftBody
-            isLive={isLive}
-            windowKey={windowKey}
-            isLoading={query.isLoading}
-            isError={query.isError}
-            onRetry={() => void query.refetch()}
-            normalizedData={normalizedData}
-            displayModel={displayModel}
-            preset={preset}
-            onSelectPreset={handleSelectPreset}
-            onSelectTask={handleSelectTask}
-            entities={entities}
-            realityGraph={realityGraph}
-            onCreateFrictionTask={handleCreateFrictionTask}
-            healthSectionRef={healthSectionRef}
+            isLive={isLive} windowKey={windowKey} isLoading={query.isLoading} isError={query.isError}
+            onRetry={() => void query.refetch()} normalizedData={normalizedData} displayModel={displayModel}
+            preset={preset} onSelectPreset={handleSelectPreset} onSelectTask={handleSelectTask}
+            entities={entities} realityGraph={realityGraph} onCreateFrictionTask={handleCreateFrictionTask}
+            healthSectionRef={healthRef}
           />
-          <div ref={retroSectionRef} className="scroll-mt-3">
-            <TodayShiftRetrospective isLive={isLive} taskMutation={retrospectiveTask} />
-          </div>
+          {showRetrospective && (
+            <div ref={retroRef} className="scroll-mt-3">
+              <TodayShiftRetrospective isLive={isLive} taskMutation={retrospectiveTask} />
+            </div>
+          )}
         </div>
       </ScrollFade>
     </div>

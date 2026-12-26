@@ -19,6 +19,7 @@ import {
   type StreamBatchState,
   useStreamBatchState,
 } from "./stream-batch-panel";
+import { derivePulseShiftMetrics, PulseShiftStrip } from "./pulse-shift-strip";
 import { StreamEntityRow, type StreamRowVariant } from "./stream-entity-row";
 import { StreamQuickLookModal } from "./stream-quick-look";
 import {
@@ -88,6 +89,8 @@ export interface StreamSheetProps {
   onCloseSheet: () => void;
   onHoverSheetId?: (sheetId: string | null) => void;
   onRefresh?: () => void;
+  onOpenToday?: () => void;
+  onOpenChat?: () => void;
   snapshotOverride?: StateSnapshot;
   submitMergeBatch?: (payload: MergeBatchRequest) => Promise<MergeBatchResponse>;
   submitDecisionsBatch?: (payload: DecideBatchRequest) => Promise<DecideBatchResponse>;
@@ -213,11 +216,28 @@ function useStreamSheetModel(props: StreamSheetProps) {
     hasWaiting: filters.groups.waiting.length > 0,
     onOpenMergeDialog: handleOpenMergeDialog,
   });
+  const pulseMetrics = React.useMemo(
+    () =>
+      derivePulseShiftMetrics({
+        entities,
+        waitingItems: filters.groups.waiting,
+        inWorkItems: filters.groups.inWork,
+        mergeBatchCount: batchState.compatibleMergeBatch?.items.length ?? 0,
+        activeCollisionsByCode: filters.activeCollisionsByCode,
+      }),
+    [
+      entities,
+      filters.groups.waiting,
+      filters.groups.inWork,
+      batchState.compatibleMergeBatch?.items.length,
+      filters.activeCollisionsByCode,
+    ],
+  );
   return {
     isLive, targetBranch, loadError, mergeDialogOpen, setMergeDialogOpen,
     streamScrollElRef, streamListRef, batchState, hoveredCodeRef, quickLookEntity,
     closeQuickLook, deferredQuery, filters, handleRefresh, openSheetByCode,
-    focusedCode, batchSlots,
+    focusedCode, batchSlots, pulseMetrics,
   };
 }
 
@@ -304,6 +324,19 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
         onFoldSheet={props.onFoldSheet}
         onCloseSheet={props.onCloseSheet}
       />
+
+      {!m.loadError && (props.entities.length > 0 || Boolean(props.onOpenToday) || Boolean(props.onOpenChat)) && (
+        <PulseShiftStrip
+          activeRunsCount={m.pulseMetrics.activeRunsCount}
+          waitingCount={m.pulseMetrics.waitingCount}
+          mergeReadyCount={m.pulseMetrics.mergeReadyCount}
+          collisionCount={m.pulseMetrics.collisionCount}
+          firstActiveCode={m.pulseMetrics.firstActiveCode}
+          onOpenChat={props.onOpenChat}
+          onOpenToday={props.onOpenToday}
+          onOpenEntity={props.onOpenEntity}
+        />
+      )}
 
       <div ref={m.streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
         <StreamSectionsBody
