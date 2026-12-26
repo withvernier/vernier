@@ -1,5 +1,5 @@
-// Package acp implements a zero-dependency Agent Client Protocol (ACP) client
-// over stdio NDJSON JSON-RPC 2.0 for Coordinator runner processes.
+// Package acp implements an Agent Client Protocol (ACP) client over bounded
+// stdio NDJSON JSON-RPC 2.0 (via sourcegraph/jsonrpc2) for Coordinator runner processes.
 package acp
 
 import (
