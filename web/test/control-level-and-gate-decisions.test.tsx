@@ -20,6 +20,7 @@ import {
   buildPresetUpdateRequest,
   getAutonomyAxesCopy,
 } from "@/features/coordinator/autonomy-axes-copy";
+import { applyAutonomyPreset, formatHumanAutonomyLabel, resolveAutonomyPreset } from "@/features/coordinator/autonomy-presets";
 import {
   AutonomyCalibrationBanner,
   resolveCalibrationSuggestion,
@@ -585,5 +586,14 @@ describe("Autonomy Calibration Hint Banner", () => {
     expect(calls).toEqual([
       { url: "/api/coordinator/autonomy", method: "PUT", body: '{"control_level":"a2"}' },
     ]);
+  });
+  it("resolves 3 human presets, collapses/expands Fine-tune rules, hides A0..A4 on trigger, and emits orthogonal payloads (VRN-1234 R1)", () => {
+    expect([resolveAutonomyPreset(null), resolveAutonomyPreset({ auto_stage: "manual", max_auto_risk: "low" }), resolveAutonomyPreset({ auto_stage: "review", max_auto_risk: "low" }), resolveAutonomyPreset({ auto_stage: "accept", max_auto_risk: "low" }), resolveAutonomyPreset({ auto_stage: "merge", max_auto_risk: "low" }), resolveAutonomyPreset({ auto_stage: "review", max_auto_risk: "standard" })]).toEqual(["manual", "manual", "desk", "desk", "safe_auto", "custom"]);
+    expect([applyAutonomyPreset("manual"), applyAutonomyPreset("desk"), applyAutonomyPreset("safe_auto")]).toEqual([{ auto_stage: "manual", max_auto_risk: "low", merge_target_mode: "main", clear_lease: true }, { auto_stage: "review", max_auto_risk: "low", merge_target_mode: "main", clear_lease: true }, { auto_stage: "merge", max_auto_risk: "low", merge_target_mode: "main", clear_lease: true }]);
+    setLocale("ru", { persist: false, notifyBridge: false }); const desk = makeAutonomy({ control_level: "a2", auto_stage: "review", max_auto_risk: "low", merge_target_mode: "main" }); const deskHtml = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(ControlLevelSwitcherView, { autonomy: desk, enabled: true, busyAction: null, onSelectLevel: () => {}, onUpdateAutonomy: () => {} }), React.createElement(ControlLevelInfoMenuBody, { currentLevel: "a2", autonomy: desk, disabled: false, onSelectLevel: () => {}, onUpdateAutonomy: () => {} })));
+    for (const tok of ['data-autonomy-preset="manual"', 'data-autonomy-preset="desk"', 'data-autonomy-preset="safe_auto"', 'data-autonomy-preset-active="desk"', 'data-autonomy-advanced-toggle="true"', 'data-autonomy-advanced-open="false"', "За столом", "Авто для безопасных", "Тонкая настройка"]) expect(deskHtml).toContain(tok);
+    expect([formatHumanAutonomyLabel(resolveEffectiveAutonomyAxes(desk), "ru").label, formatHumanAutonomyLabel(resolveEffectiveAutonomyAxes(desk), "en").label]).toEqual(["За столом", "At the desk"]); expect(deskHtml.match(/<button[^>]*data-control-level-trigger="true"[^>]*>([\s\S]*?)<\/button>/)?.[1]).not.toMatch(/\bA[0-4]\b/);
+    setLocale("en", { persist: false, notifyBridge: false }); const customHtml = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(ControlLevelInfoMenuBody, { currentLevel: "a4", autonomy: makeAutonomy({ control_level: "a4", auto_stage: "merge", max_auto_risk: "elevated" }), disabled: false, onSelectLevel: () => {}, onUpdateAutonomy: () => {} }))); expect(customHtml).toContain('data-autonomy-advanced-open="true"'); expect(customHtml).toContain("Fine-tune rules"); expect(customHtml).not.toMatch(CYRILLIC_RE);
+    const submitted: unknown[] = []; let tree: React.ReactNode = null; function Capture() { tree = AutonomyAxesControl({ axes: resolveEffectiveAutonomyAxes(makeAutonomy({ control_level: "a0" })), disabled: false, onUpdateAutonomy: (req) => { submitted.push(req); } }); return tree; } renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(Capture))); (findElementProps(tree, (p) => p["data-autonomy-preset"] === "desk")!.onClick as () => void)(); (findElementProps(tree, (p) => p["data-autonomy-preset"] === "safe_auto")!.onClick as () => void)(); expect(submitted).toEqual([applyAutonomyPreset("desk"), applyAutonomyPreset("safe_auto")]);
   });
 });

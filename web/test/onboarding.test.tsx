@@ -537,3 +537,36 @@ describe("macOS CLI install bridge helpers and native onboarding command", () =>
     expect(useOnboardingUIStore.getState().manualOpen).toBe(true);
   });
 });
+
+describe("Calm Day-1 onboarding pair mode fast path (VRN-1234 R1)", () => {
+  it("highlights Day-1 pair mode in first step and Quickstart without forcing C4/ADR/OpenSpec up front", () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const ruFirstHtml = renderOnboarding({ initialStep: "appearance" });
+    expect(ruFirstHtml).toContain('data-onboarding-day1-banner="true"');
+    expect(ruFirstHtml).toContain('data-onboarding-start-pair="true"');
+    expect(ruFirstHtml).toContain("Открыть проект и начать первую задачу в парном режиме");
+
+    const ruQuickHtml = renderOnboarding({ initialStep: "quickstart" });
+    expect(ruQuickHtml).toContain('data-onboarding-day1-pair-card="true"');
+    expect(ruQuickHtml).toContain('data-onboarding-start-first-task="true"');
+    expect(ruQuickHtml).toContain('data-onboarding-growth-note="true"');
+    expect(ruQuickHtml).toContain("Открыть проект и начать первую задачу в парном режиме");
+    expect(ruQuickHtml).toContain("Открыть acme-service в парном режиме");
+    expect(ruQuickHtml).toContain('data-onboarding-open-demo="true"');
+    expect(ruQuickHtml).toContain('data-onboarding-prepare-project="true"');
+
+    setLocale("en", { persist: false, notifyBridge: false });
+    const enFirstHtml = renderOnboarding({ initialStep: "appearance" });
+    expect(enFirstHtml).toContain('data-onboarding-day1-banner="true"');
+    expect(enFirstHtml).toContain("Open project and start your first task in pair mode");
+    expect(enFirstHtml).toContain("Start first task");
+
+    const enQuickHtml = renderOnboarding({ initialStep: "quickstart" });
+    expect(enQuickHtml).toContain('data-onboarding-day1-pair-card="true"');
+    expect(enQuickHtml).toContain("Open project and start your first task in pair mode");
+    expect(enQuickHtml).toContain("Open acme-service in pair mode");
+    const day1CardMatch = enQuickHtml.match(/<section[^>]*data-onboarding-day1-pair-card="true"[\s\S]*?<\/section>/);
+    expect(day1CardMatch).not.toBeNull();
+    expect(day1CardMatch![0]).not.toMatch(/[А-Яа-яЁё]/);
+  });
+});

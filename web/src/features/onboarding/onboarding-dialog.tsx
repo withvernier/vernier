@@ -1,4 +1,4 @@
-import { ArrowRight, RefreshCw } from "lucide-react";
+import { ArrowRight, RefreshCw, Sparkles } from "lucide-react";
 import * as React from "react";
 import type {
   OnboardingInitRepoRequest,
@@ -21,8 +21,9 @@ import {
 } from "@/components/ui/dialog";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { getLocale, type Locale, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { OnboardingQuickstartActionsContext } from "./onboarding-quickstart-section";
 import {
   ONBOARDING_STEPS,
   OnboardingStepPanelContent,
@@ -176,11 +177,69 @@ function OnboardingFooter({
   );
 }
 
+const DAY1_BANNER_COPY: Partial<
+  Record<Locale, { title: string; subtitle: string; startAction: string }>
+> = {
+  ru: {
+    title: "Открыть проект и начать первую задачу в парном режиме",
+    subtitle:
+      "C4, ADR, OpenSpec и волны не обязательны на старте — они откроются спокойно по мере роста проекта.",
+    startAction: "Сразу к первой задаче",
+  },
+  en: {
+    title: "Open project and start your first task in pair mode",
+    subtitle:
+      "C4 maps, ADRs, OpenSpec, and parallel waves are optional on Day 1 and unlock calmly as your project grows.",
+    startAction: "Start first task",
+  },
+};
+
+function getDay1BannerCopy() {
+  const locale = getLocale();
+  return DAY1_BANNER_COPY[locale] ?? DAY1_BANNER_COPY.en!;
+}
+
+function OnboardingDay1Banner({ onStartPair }: { onStartPair: () => void }) {
+  const day1Copy = getDay1BannerCopy();
+  return (
+    <div
+      data-onboarding-day1-banner="true"
+      className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/65 bg-surface-subtle/45 px-3.5 py-2.5"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <Sparkles className="mt-0.5 size-3.5 shrink-0 text-success-fg" />
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-[12px] font-medium leading-snug text-foreground">
+            {day1Copy.title}
+          </p>
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            {day1Copy.subtitle}
+          </p>
+        </div>
+      </div>
+      <Button
+        variant="secondary"
+        size="xs"
+        data-onboarding-start-pair="true"
+        onClick={onStartPair}
+        className="shrink-0"
+      >
+        <span>{day1Copy.startAction}</span>
+        <ArrowRight className="size-3" />
+      </Button>
+    </div>
+  );
+}
+
 export function OnboardingView(props: OnboardingViewProps) {
   const t = useT();
   const { status, isFetching, initialStep = "appearance" } = props;
   const [activeStep, setActiveStep] = React.useState<OnboardingStepId>(initialStep);
   const bodyRef = React.useRef<HTMLDivElement | null>(null);
+  const quickstartActions = React.useMemo(
+    () => ({ onStartPairMode: props.onClose }),
+    [props.onClose],
+  );
 
   const activeStepIndex = ONBOARDING_STEPS.findIndex((step) => step.id === activeStep);
 
@@ -258,7 +317,12 @@ export function OnboardingView(props: OnboardingViewProps) {
         data-onboarding-panel={activeStep}
         className="min-h-[340px] max-h-[58vh] flex-1 overflow-y-auto px-6 py-4"
       >
-        <OnboardingStepPanelContent activeStep={activeStep} props={props} />
+        {activeStep === "appearance" && (
+          <OnboardingDay1Banner onStartPair={props.onClose} />
+        )}
+        <OnboardingQuickstartActionsContext.Provider value={quickstartActions}>
+          <OnboardingStepPanelContent activeStep={activeStep} props={props} />
+        </OnboardingQuickstartActionsContext.Provider>
       </ScrollFade>
 
       <OnboardingFooter
