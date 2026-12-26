@@ -38,6 +38,7 @@ export interface DiffReviewSubthreadPanelProps {
   onSelectLocation: (filePath: string, lineNum?: number) => void;
   locale?: Locale;
   defaultExpanded?: boolean;
+  variant?: "inline" | "pocket";
   exchangesOverride?: readonly ReviewSubthreadExchange[];
   className?: string;
 }
@@ -486,7 +487,7 @@ function SubthreadErrorBanner({ errorKind, errorMessage }: { errorKind: Subthrea
 
 export function DiffReviewSubthreadPanel({
   entity, activeTarget, diffFiles, isLive, activeFilePath, onSelectLocation,
-  locale: localeProp, defaultExpanded = false, exchangesOverride, className,
+  locale: localeProp, defaultExpanded = false, variant = "inline", exchangesOverride, className,
 }: DiffReviewSubthreadPanelProps) {
   const [ctxLocale] = useLocale();
   const labels = getDiffReviewSubthreadLabels(localeProp ?? ctxLocale);
@@ -497,32 +498,48 @@ export function DiffReviewSubthreadPanel({
   });
 
   if (!taskRef && exchangesOverride === undefined) return null;
+  const isPocket = variant === "pocket";
+  const showBody = isPocket || expanded;
   const canSubmit = isLive && Boolean(taskRef) && ctrl.readiness.ok && ctrl.question.trim().length > 0 && !ctrl.isPending;
 
   return (
     <section
       aria-label={labels.panelAriaLabel} data-diff-review-subthread-panel="true"
+      data-review-subthread-variant={variant}
       data-review-subthread-mode="read-only-advisor" data-review-subthread-private-excluded="true"
-      className={cn("shrink-0 border-b border-l2-border/70 border-l-2 border-l-l2-bar bg-l2-bg/20", className)}
+      className={cn(
+        isPocket ? "min-w-0" : "shrink-0 border-b border-l2-border/70 border-l-2 border-l-l2-bar bg-l2-bg/20",
+        className,
+      )}
     >
-      <SubthreadPanelHeader
-        expanded={expanded} exchangeCount={ctrl.exchanges.length} labels={labels}
-        onToggleExpanded={() => setExpanded((prev) => !prev)} onClear={ctrl.clearExchanges}
-      />
-      {expanded && (
-        <div data-review-subthread-body="true" className="max-h-[42vh] space-y-2.5 overflow-y-auto border-t border-l2-border/50 px-4 py-2.5 sm:px-5">
-          <div data-review-subthread-isolation-banner="true" className="flex flex-wrap items-center gap-1.5 rounded-md border border-l2-border/70 bg-surface/75 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-            <ShieldCheck className="size-3.5 shrink-0 text-l2-fg" aria-hidden="true" />
-            <span className="font-mono text-[10.5px] font-semibold text-l2-fg">{labels.privateExcludedBadge}</span>
-            <span className="min-w-0 flex-1">{labels.advisorBoundaryHint}</span>
-          </div>
+      {!isPocket && (
+        <SubthreadPanelHeader
+          expanded={expanded} exchangeCount={ctrl.exchanges.length} labels={labels}
+          onToggleExpanded={() => setExpanded((prev) => !prev)} onClear={ctrl.clearExchanges}
+        />
+      )}
+      {showBody && (
+        <div
+          data-review-subthread-body="true"
+          className={cn(
+            "space-y-2.5",
+            !isPocket && "max-h-[42vh] overflow-y-auto border-t border-l2-border/50 px-4 py-2.5 sm:px-5",
+          )}
+        >
+          {!isPocket && (
+            <div data-review-subthread-isolation-banner="true" className="flex flex-wrap items-center gap-1.5 rounded-md border border-l2-border/70 bg-surface/75 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+              <ShieldCheck className="size-3.5 shrink-0 text-l2-fg" aria-hidden="true" />
+              <span className="font-mono text-[10.5px] font-semibold text-l2-fg">{labels.privateExcludedBadge}</span>
+              <span className="min-w-0 flex-1">{labels.advisorBoundaryHint}</span>
+            </div>
+          )}
 
           <SubthreadErrorBanner errorKind={ctrl.errorKind} errorMessage={ctrl.errorMessage} />
 
           <form
             data-review-subthread-form="true"
             onSubmit={(e) => { e.preventDefault(); void ctrl.submitQuestion(false); }}
-            className="space-y-2 rounded-lg border border-l2-border/70 bg-surface p-2.5"
+            className={cn("space-y-2", isPocket ? "border-b border-border-subtle pb-2.5" : "rounded-lg border border-l2-border/70 bg-surface p-2.5")}
           >
             <SubthreadAnchorControls
               scopeKind={ctrl.scopeKind} diffFiles={diffFiles} filePath={ctrl.filePath}
@@ -539,6 +556,12 @@ export function DiffReviewSubthreadPanel({
               className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground outline-none focus:border-l2-bar"
             />
             <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {isPocket && ctrl.exchanges.length > 0 && (
+                <Button size="xs" variant="ghost" data-review-subthread-clear="true" onClick={ctrl.clearExchanges} className="mr-auto">
+                  <Trash2 className="size-3" aria-hidden="true" />
+                  {labels.clearAction}
+                </Button>
+              )}
               <Button size="xs" variant="outline" disabled={!canSubmit} data-review-subthread-dry-run="true" onClick={() => void ctrl.submitQuestion(true)}>
                 <Eye className="size-3" aria-hidden="true" />
                 {labels.dryRunAction}

@@ -341,4 +341,21 @@ describe("DiffReviewSubthreadPanel visual separation and DiffSheet integration",
       env.cleanup();
     }
   });
+
+  it("renders flat pocket variant without outer collapsible header or duplicate isolation banner", () => {
+    const exchange: ReviewSubthreadExchange = {
+      id: "ex-pocket", question: "Проверка в кармане?", dryRun: false, response: makeResponse(), createdAt: "2026-12-26T02:20:00Z",
+    };
+    const html = renderToStaticMarkup(
+      <DiffReviewSubthreadPanel
+        entity={makeEntity()} activeTarget={null} diffFiles={[SAMPLE_DIFF_FILE]} isLive={false}
+        onSelectLocation={() => {}} exchangesOverride={[exchange]} variant="pocket" locale="ru"
+      />,
+    );
+    expect(html).toContain('data-review-subthread-variant="pocket"');
+    expect(html).toContain('data-review-subthread-body="true"');
+    expect(html).not.toContain('data-toggle-review-subthread="true"');
+    expect(html).not.toContain('data-review-subthread-isolation-banner="true"');
+    expect(html).toContain("Проверка в кармане?");
+  });
 });
