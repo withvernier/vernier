@@ -6,14 +6,30 @@ import (
 	"go/token"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Only scan potential moves. Statement boundaries let a strengthened test append
 // checks without allowing a formerly tested expression to become part of a stub.
 type goMoveBody struct {
-	pkg  string
-	src  []byte
-	ends []int
+	pkg        string
+	isExternal bool
+	src        []byte
+	ends       []int
+}
+
+type goMoveToken struct {
+	kind token.Token
+	lit  string
+}
+
+type goMoveMatcher struct {
+	left      []goMoveToken
+	right     []goMoveToken
+	leftPkgs  map[string]bool
+	rightPkgs map[string]bool
+	renames   map[string]string
+	reverse   map[string]string
 }
 
 func summarizeGoMove(fset *token.FileSet, pkg string, body *ast.BlockStmt, src []byte) goMoveBody {
@@ -22,7 +38,11 @@ func summarizeGoMove(fset *token.FileSet, pkg string, body *ast.BlockStmt, src [
 	}
 	file := fset.File(body.Pos())
 	start := file.Offset(body.List[0].Pos())
-	move := goMoveBody{pkg: strings.TrimSuffix(pkg, "_test"), src: src[start:file.Offset(body.End())]}
+	move := goMoveBody{
+		pkg:        strings.TrimSuffix(pkg, "_test"),
+		isExternal: strings.HasSuffix(pkg, "_test"),
+		src:        src[start:file.Offset(body.End())],
+	}
 	for _, stmt := range body.List {
 		move.ends = append(move.ends, file.Offset(stmt.End())-start)
 	}
@@ -36,31 +56,159 @@ func preservesGoMoveBody(before, after testFuncSummary) bool {
 		return false
 	}
 	left, right := a.tokens(n), b.tokens(n)
-	if len(left) != len(right) {
-		return false
+	m := goMoveMatcher{
+		left:      left,
+		right:     right,
+		leftPkgs:  allowedMoveQualifiers(left, a.pkg, a.isExternal, b.pkg),
+		rightPkgs: allowedMoveQualifiers(right, b.pkg, b.isExternal, a.pkg),
+		renames:   map[string]string{},
+		reverse:   map[string]string{},
 	}
-	renames, reverse := map[string]string{}, map[string]string{}
-	for i := 0; i < len(left); i++ {
-		if i+2 < len(left) && left[i] == a.pkg && right[i] == b.pkg && left[i+1] == "." && right[i+1] == "." {
-			x, y := left[i+2], right[i+2]
-			if !compatibleGoSymbol(x, y) || renames[x] != "" && renames[x] != y || reverse[y] != "" && reverse[y] != x {
+	return m.match()
+}
+
+func (m *goMoveMatcher) match() bool {
+	i, j := 0, 0
+	for i < len(m.left) && j < len(m.right) {
+		lPkg := m.pkgSelectorAt(m.left, m.leftPkgs, i)
+		rPkg := m.pkgSelectorAt(m.right, m.rightPkgs, j)
+		switch {
+		case lPkg && rPkg:
+			if !m.bindSymbol(m.left[i].lit+"."+m.left[i+2].lit, m.right[j].lit+"."+m.right[j+2].lit, m.left[i+2].lit, m.right[j+2].lit) {
 				return false
 			}
-			renames[x], reverse[y] = y, x
-			i += 2
-		} else if left[i] != right[i] {
-			return false
+			i += 3
+			j += 3
+		case lPkg && isUnqualifiedIdentAt(m.right, j):
+			if !m.bindSymbol(m.left[i].lit+"."+m.left[i+2].lit, m.right[j].lit, m.left[i+2].lit, m.right[j].lit) {
+				return false
+			}
+			i += 3
+			j++
+		case isUnqualifiedIdentAt(m.left, i) && rPkg:
+			if !m.bindSymbol(m.left[i].lit, m.right[j].lit+"."+m.right[j+2].lit, m.left[i].lit, m.right[j+2].lit) {
+				return false
+			}
+			i++
+			j += 3
+		default:
+			if !m.matchSingleToken(i, j) {
+				return false
+			}
+			i++
+			j++
 		}
 	}
+	return i == len(m.left) && j == len(m.right)
+}
+
+func (m *goMoveMatcher) pkgSelectorAt(tokens []goMoveToken, pkgs map[string]bool, idx int) bool {
+	if idx+2 >= len(tokens) || tokens[idx].kind != token.IDENT || !pkgs[tokens[idx].lit] {
+		return false
+	}
+	if idx > 0 && tokens[idx-1].kind == token.PERIOD {
+		return false
+	}
+	return tokens[idx+1].kind == token.PERIOD && tokens[idx+2].kind == token.IDENT
+}
+
+func (m *goMoveMatcher) matchSingleToken(i, j int) bool {
+	lt, rt := m.left[i], m.right[j]
+	if lt.kind != rt.kind {
+		return false
+	}
+	if lt.kind != token.IDENT {
+		return lt.lit == rt.lit
+	}
+	lMember := isMemberToken(m.left, i)
+	rMember := isMemberToken(m.right, j)
+	if lMember != rMember {
+		return false
+	}
+	if lMember {
+		return m.bindMember(lt.lit, rt.lit)
+	}
+	return m.bindSymbol(lt.lit, rt.lit, lt.lit, rt.lit)
+}
+
+func (m *goMoveMatcher) bindSymbol(leftKey, rightKey, leftSym, rightSym string) bool {
+	if !compatibleGoMoveSymbol(leftSym, rightSym) {
+		return false
+	}
+	if leftKey == rightKey && isGoPredeclaredIdent(leftSym) {
+		return true
+	}
+	return m.recordBijection(leftKey, rightKey)
+}
+
+func (m *goMoveMatcher) bindMember(leftSym, rightSym string) bool {
+	if leftSym != rightSym && (isGoPredeclaredIdent(leftSym) || isGoPredeclaredIdent(rightSym) || !sameExportToggle(leftSym, rightSym)) {
+		return false
+	}
+	return m.recordBijection("."+leftSym, "."+rightSym)
+}
+
+func (m *goMoveMatcher) recordBijection(leftKey, rightKey string) bool {
+	if prev, ok := m.renames[leftKey]; ok && prev != rightKey {
+		return false
+	}
+	if prev, ok := m.reverse[rightKey]; ok && prev != leftKey {
+		return false
+	}
+	m.renames[leftKey] = rightKey
+	m.reverse[rightKey] = leftKey
 	return true
 }
 
-func (m goMoveBody) tokens(n int) []string {
+func allowedMoveQualifiers(tokens []goMoveToken, ownPkg string, ownExternal bool, otherPkg string) map[string]bool {
+	pkgs := map[string]bool{}
+	if ownExternal && ownPkg != "" && !identUsedOutsidePkgSelector(tokens, ownPkg) {
+		pkgs[ownPkg] = true
+	}
+	if otherPkg != "" && otherPkg != ownPkg && !identUsedOutsidePkgSelector(tokens, otherPkg) {
+		pkgs[otherPkg] = true
+	}
+	return pkgs
+}
+
+func identUsedOutsidePkgSelector(tokens []goMoveToken, name string) bool {
+	for i, tok := range tokens {
+		if tok.kind != token.IDENT || tok.lit != name {
+			continue
+		}
+		if isMemberToken(tokens, i) {
+			continue
+		}
+		if i+2 < len(tokens) && tokens[i+1].kind == token.PERIOD && tokens[i+2].kind == token.IDENT {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isUnqualifiedIdentAt(tokens []goMoveToken, idx int) bool {
+	return tokens[idx].kind == token.IDENT && (idx == 0 || tokens[idx-1].kind != token.PERIOD)
+}
+
+func isMemberToken(tokens []goMoveToken, i int) bool {
+	return (i > 0 && tokens[i-1].kind == token.PERIOD) || isFieldKeyToken(tokens, i)
+}
+
+func isFieldKeyToken(tokens []goMoveToken, i int) bool {
+	if i <= 0 || i+1 >= len(tokens) || tokens[i].kind != token.IDENT {
+		return false
+	}
+	prev := tokens[i-1].kind
+	return (prev == token.LBRACE || prev == token.COMMA) && tokens[i+1].kind == token.COLON
+}
+
+func (m goMoveBody) tokens(n int) []goMoveToken {
 	src := m.src[:m.ends[n-1]]
 	file := token.NewFileSet().AddFile("", -1, len(src))
 	var s scanner.Scanner
 	s.Init(file, src, nil, 0)
-	var tokens []string
+	var tokens []goMoveToken
 	for {
 		_, tok, lit := s.Scan()
 		if tok == token.EOF {
@@ -71,7 +219,52 @@ func (m goMoveBody) tokens(n int) []string {
 		} else if lit == "" {
 			lit = tok.String()
 		}
-		tokens = append(tokens, lit)
+		if tok == token.RBRACE && len(tokens) > 0 && tokens[len(tokens)-1].kind == token.SEMICOLON {
+			tokens = tokens[:len(tokens)-1]
+		}
+		tokens = append(tokens, goMoveToken{kind: tok, lit: lit})
+	}
+}
+
+func compatibleGoMoveSymbol(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if isGoPredeclaredIdent(a) || isGoPredeclaredIdent(b) {
+		return false
+	}
+	if !ast.IsExported(a) && !ast.IsExported(b) {
+		return false
+	}
+	return compatibleGoSymbol(exportGoSymbol(a), exportGoSymbol(b))
+}
+
+func exportGoSymbol(name string) string {
+	r, size := utf8.DecodeRuneInString(name)
+	if r == utf8.RuneError || !unicode.IsLower(r) {
+		return name
+	}
+	return string(unicode.ToUpper(r)) + name[size:]
+}
+
+func sameExportToggle(a, b string) bool {
+	if a == b || a == "" || b == "" || ast.IsExported(a) == ast.IsExported(b) {
+		return false
+	}
+	return exportGoSymbol(a) == exportGoSymbol(b)
+}
+
+func isGoPredeclaredIdent(name string) bool {
+	switch name {
+	case "_", "true", "false", "iota", "nil",
+		"any", "bool", "byte", "comparable", "complex64", "complex128",
+		"error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
+		"rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"append", "cap", "clear", "close", "complex", "copy", "delete",
+		"imag", "len", "make", "max", "min", "new", "panic", "print", "println", "real", "recover":
+		return true
+	default:
+		return false
 	}
 }
 
