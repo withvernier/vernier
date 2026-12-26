@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/auth"
@@ -16,6 +17,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/routes"
+	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 )
 
@@ -48,6 +50,9 @@ func newDeskRouteRegistry() *RouteRegistry {
 	})
 	reg.MustRegisterMux("auth", func(mux *http.ServeMux, a *App) {
 		auth.RegisterAuthMux(mux, credentials(a))
+	})
+	reg.MustRegisterAPI("run-snapshots", func(api huma.API, a *App) {
+		runtime.RegisterSnapshotsAPI(api, snapshotServiceFor(a))
 	})
 	registerCoreFeatureRoutes(reg)
 	registerMetricsFeatureRoutes(reg)
@@ -176,6 +181,39 @@ func (a *App) ResolvePrincipal(r *http.Request, host string) Principal {
 	return Principal(credentials(a).ResolvePrincipal(r, host))
 }
 
+func snapshotServiceFor(a *App) *runtime.SnapshotService {
+	if a == nil {
+		return &runtime.SnapshotService{}
+	}
+	return &runtime.SnapshotService{
+		DB: a.db,
+		RepoLookup: func(repoKey, targetBranch string) (gitcheck.Repository, bool) {
+			return branchesFor(a).RepoForBranch(repoKey, targetBranch)
+		},
+	}
+}
+
+// PruneLiveSnapshotRefs deterministically removes orphaned refs/vernier/live/<run_id>
+// refs for runs that are no longer active, without touching refs/vernier/runs/*.
+func PruneLiveSnapshotRefs(ctx context.Context, a *App) ([]int64, error) {
+	if a == nil || a.project == "" || a.db == nil {
+		return nil, nil
+	}
+	repo, ok := branchesFor(a).PrimaryRepo()
+	if !ok || strings.TrimSpace(repo.Path) == "" {
+		return nil, nil
+	}
+	activeIDs, err := dbgen.New(a.db).RunSnapshotListActiveRunIDsByRepo(ctx, a.project)
+	if err != nil {
+		return nil, err
+	}
+	activeSet := make(map[int64]bool, len(activeIDs))
+	for _, id := range activeIDs {
+		activeSet[id] = true
+	}
+	return gitcheck.NewGitSnapshotBackend().PruneLiveSnapshotRefs(ctx, repo.Path, activeSet)
+}
+
 // RunWorktreeGC prunes stale managed worktrees for the active repository while
 // protecting every worktree root currently referenced by an active work_run.
 func RunWorktreeGC(ctx context.Context, a *App, olderThan time.Duration) (gitcheck.StaleWorktreeGCReport, error) {
@@ -205,6 +243,7 @@ func RunWorktreeGC(ctx context.Context, a *App, olderThan time.Duration) (gitche
 				protected[trimmed] = true
 			}
 		}
+		_, _ = PruneLiveSnapshotRefs(ctx, a)
 	}
 	targetBranch := strings.TrimSpace(branchesFor(a).ActiveBranch())
 	if targetBranch == "" {

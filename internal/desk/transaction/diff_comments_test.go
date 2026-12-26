@@ -241,7 +241,8 @@ func TestDiffCommentsMigrationUpgradeOnV4DB(t *testing.T) {
 		t.Fatalf("initial migrate: %v", err)
 	}
 	// Simulate an already-v4 DB created prior to 017_review_diff_comments.sql.
-	if _, err := pool.Exec(t.Context(), "DROP TABLE ctx_next.review_diff_comment"); err != nil {
+	// CASCADE drops the dependent FK from 061_operator_hunk_notes.sql while keeping the table schema probe intact.
+	if _, err := pool.Exec(t.Context(), "DROP TABLE ctx_next.review_diff_comment CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	_, trace, err := migrationsFor(app).migrateWithTrace(t.Context())
