@@ -50,6 +50,7 @@ export interface DiffHunkNotesPanelProps {
   onSelectLocation: (filePath: string, lineNum?: number) => void;
   locale?: Locale;
   defaultExpanded?: boolean;
+  variant?: "inline" | "pocket";
   notesOverride?: readonly OperatorHunkNote[];
   className?: string;
 }
@@ -380,6 +381,7 @@ function useDiffHunkNotesController({
 
 function HunkNotesPanelBody({
   ctrl, diffFiles, activeFilePath, activeTarget, composerOpen, onCloseComposer, labels,
+  variant = "inline", canCreate = false, onOpenComposer,
 }: {
   ctrl: ReturnType<typeof useDiffHunkNotesController>;
   diffFiles: readonly MockDiffFile[];
@@ -388,10 +390,31 @@ function HunkNotesPanelBody({
   composerOpen: boolean;
   onCloseComposer: () => void;
   labels: DiffHunkNotesLabels;
+  variant?: "inline" | "pocket";
+  canCreate?: boolean;
+  onOpenComposer?: () => void;
 }) {
+  const isPocket = variant === "pocket";
   return (
-    <div data-hunk-notes-body="true" className="max-h-[38vh] space-y-2.5 overflow-y-auto border-t border-border-subtle px-4 py-2.5 sm:px-5">
-      <p className="text-[11px] text-muted-foreground">{labels.privateHint}</p>
+    <div
+      data-hunk-notes-body="true"
+      className={cn(
+        "space-y-2.5",
+        !isPocket && "max-h-[38vh] overflow-y-auto border-t border-border-subtle px-4 py-2.5 sm:px-5",
+      )}
+    >
+      {isPocket ? (
+        canCreate && !composerOpen && onOpenComposer && (
+          <div className="flex items-center justify-end">
+            <Button size="xs" variant="outline" data-hunk-notes-new="true" onClick={onOpenComposer}>
+              <MessageSquarePlus className="size-3" aria-hidden="true" />
+              {labels.newNoteAction}
+            </Button>
+          </div>
+        )
+      ) : (
+        <p className="text-[11px] text-muted-foreground">{labels.privateHint}</p>
+      )}
       {ctrl.accessDenied ? (
         <div data-hunk-notes-access-denied="true" className="flex items-center gap-2 rounded-lg border border-warning-border bg-warning-bg/40 px-2.5 py-2 text-xs text-warning-fg">
           <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
@@ -431,7 +454,7 @@ function HunkNotesPanelBody({
 
 export function DiffHunkNotesPanel({
   entity, activeTarget, diffFiles, isLive, activeFilePath, onSelectLocation,
-  locale: localeProp, defaultExpanded = false, notesOverride, className,
+  locale: localeProp, defaultExpanded = false, variant = "inline", notesOverride, className,
 }: DiffHunkNotesPanelProps) {
   const [ctxLocale] = useLocale();
   const labels = getDiffHunkNotesLabels(localeProp ?? ctxLocale);
@@ -445,14 +468,34 @@ export function DiffHunkNotesPanel({
 
   if (!taskRef && notesOverride === undefined) return null;
 
+  const canCreate = !ctrl.accessDenied && Boolean(taskRef) && isLive;
+  const isPocket = variant === "pocket";
+
+  if (isPocket) {
+    return (
+      <section
+        aria-label={labels.panelAriaLabel}
+        data-diff-hunk-notes-panel="true"
+        data-hunk-notes-variant="pocket"
+        className={cn("min-w-0", className)}
+      >
+        <HunkNotesPanelBody
+          ctrl={ctrl} diffFiles={diffFiles} activeFilePath={activeFilePath} activeTarget={activeTarget}
+          composerOpen={composerOpen} onCloseComposer={() => setComposerOpen(false)} labels={labels}
+          variant="pocket" canCreate={canCreate} onOpenComposer={() => setComposerOpen(true)}
+        />
+      </section>
+    );
+  }
+
   return (
     <section
-      aria-label={labels.panelAriaLabel} data-diff-hunk-notes-panel="true"
+      aria-label={labels.panelAriaLabel} data-diff-hunk-notes-panel="true" data-hunk-notes-variant="inline"
       className={cn("shrink-0 border-b border-border-subtle bg-surface-subtle/30", className)}
     >
       <HunkNotesPanelHeader
         expanded={expanded} counts={ctrl.counts} labels={labels}
-        canCreate={!ctrl.accessDenied && Boolean(taskRef) && isLive}
+        canCreate={canCreate}
         onToggleExpanded={() => setExpanded((prev) => !prev)}
         onOpenComposer={() => { setExpanded(true); setComposerOpen(true); }}
       />

@@ -1,12 +1,6 @@
 import { ArrowDownAZ, FileCode2, Layers } from "lucide-react";
 import * as React from "react";
-import {
-  resolveReviewDetailId,
-  resolveTaskDetailId,
-  useHydratedSheetEntity,
-  useReviewDetail,
-  useTaskDetail,
-} from "@/api/desk/detail";
+import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { Badge } from "@/components/ui/badge";
 import { CodeDiffAnnotationsProvider } from "@/components/ui/code-diff";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
@@ -24,6 +18,7 @@ import {
 } from "@/features/stream/stream-diff-pane";
 import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { DiffContextPocket } from "./diff-context-pocket";
 import { DiffDriftBanner } from "./diff-drift-banner";
 import {
   DiffFilterBar,
@@ -41,25 +36,20 @@ import {
 import { DiffFlowOutline } from "./diff-flow-outline";
 import { DiffHoldBanner, useDiffSheetHold } from "./diff-hold-banner";
 import { DiffHunkNotesPanel } from "./diff-hunk-notes-panel";
+import { DiffProofSummaryBar } from "./diff-proof-summary-bar";
 import { DiffProvenanceSummaryStrip } from "./diff-provenance-badges";
 import { type DiffSheetProvenanceState, useDiffSheetProvenance } from "./diff-provenance-sheet-hook";
 import { DiffReviewSubthreadPanel } from "./diff-review-subthread-panel";
+import {
+  type DiffSheetProofAndPocketState,
+  useDiffSheetFactSheet,
+  useDiffSheetMutationState,
+  useDiffSheetProofAndPocket,
+} from "./diff-sheet-proof";
 import type { ProvenanceReport } from "@/api/desk/hunk-provenance";
-import {
-  DiffMutationBanner,
-  getDiffMutationLabels,
-  useDiffMutationSummary,
-} from "./diff-mutation-banner";
-import {
-  buildMutationLineAnnotations,
-  type DiffMutationSummary,
-  getMutationFileSet,
-} from "./diff-mutation-summary";
-import {
-  type CommitFactSheet,
-  extractEntityFactSheet,
-  extractFactSheetDiffSets,
-} from "./run-passport-strip";
+import { DiffMutationBanner } from "./diff-mutation-banner";
+import type { DiffMutationSummary } from "./diff-mutation-summary";
+import type { CommitFactSheet } from "./run-passport-strip";
 import { SheetActions } from "./sheet-actions";
 import { RiskEvidenceChip } from "./sheet-labels";
 
@@ -358,59 +348,48 @@ export function DiffSheetHeader({
 }
 
 function DiffSheetReviewBanners({
-  entity, activeTarget, diffFiles, isLive, flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, provenance, activeFocus, onSelectFile, locale,
+  diffFiles, flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter,
+  displayedOrderedFiles, onChangeQuickFilter, staleFileSet, provenance, activeFocus, onSelectFile, locale,
 }: {
-  entity: StreamEntity;
-  activeTarget: EntityDiffTarget | null;
   diffFiles: readonly MockDiffFile[];
-  isLive: boolean;
   flow: ReturnType<typeof useDiffSheetFlowState>;
   plannedPaths: readonly string[];
   serverOutside: readonly string[] | undefined;
   mutationSummary: DiffMutationSummary | null;
   factSheet: CommitFactSheet | null;
   quickFilter: ReturnType<typeof useDiffSheetQuickFilter<MockDiffFile>>;
+  displayedOrderedFiles: ReturnType<typeof useDiffSheetFlowState>["orderedFiles"];
+  onChangeQuickFilter: (next: DiffQuickFilter) => void;
   staleFileSet: ReadonlySet<string>;
   provenance: DiffSheetProvenanceState;
   activeFocus?: DiffFocusTarget;
   onSelectFile: (filePath: string, lineNum?: number) => void;
   locale: ReturnType<typeof useLocale>[0];
 }) {
+  if (diffFiles.length === 0) return null;
   return (
     <>
-      {diffFiles.length > 0 && (
-        <>
-          <DiffDriftBanner
-            diffPaths={flow.diffPaths} plannedPaths={plannedPaths} serverOutside={serverOutside}
-            driftReport={flow.driftReport} hideGenerated={flow.hideGenerated}
-            onToggleHideGenerated={flow.toggleHideGenerated} onSelectFile={onSelectFile} locale={locale}
-          />
-          <DiffProvenanceSummaryStrip report={provenance.report} onSelectFile={onSelectFile} locale={locale} />
-          <DiffMutationBanner
-            summary={mutationSummary} activeFilePath={activeFocus?.filePath}
-            activeLineNum={activeFocus?.lineNum} onSelectFinding={onSelectFile} locale={locale}
-          />
-          <DiffFilterBar
-            activeFilter={quickFilter.effectiveFilter} counts={quickFilter.filterCounts}
-            onChangeFilter={quickFilter.setActiveFilter} factSheet={factSheet} locale={locale}
-          />
-          <DiffFlowOutline
-            orderedFiles={quickFilter.filteredOrderedFiles} orderMode={flow.orderMode}
-            hideGenerated={flow.hideGenerated} outOfPlanSet={flow.outOfPlanSet}
-            highRiskSet={flow.highRiskSet} staleFileSet={staleFileSet}
-            provenanceReport={provenance.report} provenanceByFile={provenance.byFile}
-            activeFilePath={activeFocus?.filePath} defaultExpanded={false}
-            onSelectFile={onSelectFile} locale={locale}
-          />
-        </>
-      )}
-      <DiffHunkNotesPanel
-        entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
-        activeFilePath={activeFocus?.filePath} onSelectLocation={onSelectFile} locale={locale}
+      <DiffDriftBanner
+        diffPaths={flow.diffPaths} plannedPaths={plannedPaths} serverOutside={serverOutside}
+        driftReport={flow.driftReport} hideGenerated={flow.hideGenerated}
+        onToggleHideGenerated={flow.toggleHideGenerated} onSelectFile={onSelectFile} locale={locale}
       />
-      <DiffReviewSubthreadPanel
-        entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
-        activeFilePath={activeFocus?.filePath} onSelectLocation={onSelectFile} locale={locale}
+      <DiffProvenanceSummaryStrip report={provenance.report} onSelectFile={onSelectFile} locale={locale} />
+      <DiffMutationBanner
+        summary={mutationSummary} activeFilePath={activeFocus?.filePath}
+        activeLineNum={activeFocus?.lineNum} onSelectFinding={onSelectFile} locale={locale}
+      />
+      <DiffFilterBar
+        activeFilter={quickFilter.effectiveFilter} counts={quickFilter.filterCounts}
+        onChangeFilter={onChangeQuickFilter} factSheet={factSheet} locale={locale}
+      />
+      <DiffFlowOutline
+        orderedFiles={displayedOrderedFiles} orderMode={flow.orderMode}
+        hideGenerated={flow.hideGenerated} outOfPlanSet={flow.outOfPlanSet}
+        highRiskSet={flow.highRiskSet} staleFileSet={staleFileSet}
+        provenanceReport={provenance.report} provenanceByFile={provenance.byFile}
+        activeFilePath={activeFocus?.filePath} defaultExpanded={false}
+        onSelectFile={onSelectFile} locale={locale}
       />
     </>
   );
@@ -444,45 +423,40 @@ export interface DiffSheetProps {
   onCloseSheet: () => void;
 }
 
-function useDiffSheetFactSheet(
-  rawEntity: StreamEntity,
-  entity: StreamEntity,
-  activeTarget: EntityDiffTarget | null,
-  isLive: boolean,
-  diffPaths: readonly string[],
-  factSheetProp: CommitFactSheet | null | undefined,
-) {
-  const taskDetailId = resolveTaskDetailId(rawEntity);
-  const reviewDetailId = !taskDetailId ? resolveReviewDetailId(rawEntity) : null;
-  const taskDetail = useTaskDetail(taskDetailId, { enabled: isLive && Boolean(taskDetailId) });
-  const reviewDetail = useReviewDetail(reviewDetailId, { enabled: isLive && Boolean(reviewDetailId) });
-  const activeFactSheet = React.useMemo(
-    () =>
-      factSheetProp !== undefined
-        ? factSheetProp
-        : extractEntityFactSheet(entity, {
-            rawTask: taskDetail.rawTask,
-            rawReview: reviewDetail.rawReview,
-            requestId: activeTarget?.requestId,
-            partKey: activeTarget?.partKey,
-            commitSha: activeTarget?.head,
-          }),
-    [
-      factSheetProp, entity, taskDetail.rawTask, reviewDetail.rawReview,
-      activeTarget?.requestId, activeTarget?.partKey, activeTarget?.head,
-    ],
+function DiffSheetPocketHost({
+  entity, activeTarget, diffFiles, isLive, activeFilePath, onSelectLocation, proof, locale,
+}: {
+  entity: StreamEntity;
+  activeTarget: EntityDiffTarget | null;
+  diffFiles: readonly MockDiffFile[];
+  isLive: boolean;
+  activeFilePath?: string;
+  onSelectLocation: (filePath: string, lineNum?: number) => void;
+  proof: DiffSheetProofAndPocketState<MockDiffFile>;
+  locale: ReturnType<typeof useLocale>[0];
+}) {
+  return (
+    <DiffContextPocket
+      open={proof.pocketOpen} onOpenChange={proof.setPocketOpen}
+      activeTab={proof.pocketTab} onTabChange={proof.setPocketTab}
+      notesCount={proof.summary.notesCount} advisorCount={proof.summary.subthreadCount}
+      locale={locale}
+      notesContent={
+        <DiffHunkNotesPanel
+          entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
+          activeFilePath={activeFilePath} onSelectLocation={onSelectLocation}
+          variant="pocket" locale={locale}
+        />
+      }
+      advisorContent={
+        <DiffReviewSubthreadPanel
+          entity={entity} activeTarget={activeTarget} diffFiles={diffFiles} isLive={isLive}
+          activeFilePath={activeFilePath} onSelectLocation={onSelectLocation}
+          variant="pocket" locale={locale}
+        />
+      }
+    />
   );
-  const factFilterSets = React.useMemo(() => {
-    if (!activeFactSheet) return undefined;
-    const sets = extractFactSheetDiffSets(activeFactSheet, diffPaths);
-    return {
-      unwiredFileSet: sets.unwiredFiles,
-      unevaluatedFileSet: sets.unevaluatedFiles,
-      claimFileSet: sets.claimFiles,
-      claimMismatchCount: sets.claimMismatchCount,
-    };
-  }, [activeFactSheet, diffPaths]);
-  return { activeFactSheet, factFilterSets };
 }
 
 export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
@@ -494,7 +468,6 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   } = props;
   const [locale] = useLocale();
   const labels = getDiffFlowLabels(locale);
-  const mutationLabels = getDiffMutationLabels(locale);
   const sheetRef = React.useRef<HTMLDivElement | null>(null);
   const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
   const nav = useDiffSheetTargetAndFocus(entity, focusTarget);
@@ -507,38 +480,13 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   const { activeFactSheet, factFilterSets } = useDiffSheetFactSheet(
     rawEntity, entity, nav.activeTarget, isLive, flow.diffPaths, factSheetProp,
   );
-  const mutationSummary = useDiffMutationSummary({
-    entity,
-    activeTarget: nav.activeTarget,
-    activeRequestId: nav.activeTarget?.requestId ?? null,
-    isLive,
-    overrideSummary: mutationSummaryProp,
-    overrideOutput: mutationOutput,
-  });
-  const mutantFileSet = React.useMemo(() => getMutationFileSet(mutationSummary), [mutationSummary]);
-  const mutationAnnotationsByFile = React.useMemo(
-    () =>
-      buildMutationLineAnnotations(mutationSummary, {
-        survived: mutationLabels.badgeSurvived,
-        timeout: mutationLabels.badgeTimeout,
-        error: mutationLabels.badgeError,
-      }),
-    [mutationSummary, mutationLabels],
+  const { mutationSummary, mutantFileSet, mutationAnnotationsByFile } = useDiffSheetMutationState(
+    entity, nav.activeTarget, isLive, locale, mutationSummaryProp, mutationOutput,
   );
   const quickFilter = useDiffSheetQuickFilter(
-    flow.orderedFiles,
-    flow.outOfPlanSet,
-    flow.highRiskSet,
-    mutantFileSet,
-    flow.hideGenerated,
-    defaultQuickFilter,
-    factFilterSets,
+    flow.orderedFiles, flow.outOfPlanSet, flow.highRiskSet, mutantFileSet,
+    flow.hideGenerated, defaultQuickFilter, factFilterSets,
   );
-  useDiffBracketFileNav({
-    sheetRef, visiblePaths: quickFilter.visibleNavPaths,
-    activeFilePath: nav.effectiveFocusTarget?.filePath, onSelectFile: nav.handleSelectFile,
-  });
-
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
   const codeRemarksCount = remarks.filter((r) => r.source === "code").length + persistedCount;
   const hold = useDiffSheetHold(entity, nav.activeTarget, isLive, nav.effectiveFocusTarget, diffFiles);
@@ -546,55 +494,78 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
     rawEntity, entity, activeTarget: nav.activeTarget, isLive, locale,
     provenanceProp: props.provenanceReport, mutationAnnotations: mutationAnnotationsByFile,
   });
+  const resetQuickFilter = React.useCallback(
+    () => quickFilter.setActiveFilter("all"),
+    [quickFilter.setActiveFilter],
+  );
+  const proof = useDiffSheetProofAndPocket({
+    entity, activeTarget: nav.activeTarget, isLive,
+    orderedFiles: flow.orderedFiles, filteredOrderedFiles: quickFilter.filteredOrderedFiles,
+    visibleNavPaths: quickFilter.visibleNavPaths, hideGenerated: flow.hideGenerated,
+    driftReport: flow.driftReport, outOfPlanSet: flow.outOfPlanSet, highRiskSet: flow.highRiskSet,
+    mutantFileSet, mutationSummary, factSheet: activeFactSheet, factFilterSets,
+    provenanceReport: provenance.report, staleFileSet, onResetQuickFilter: resetQuickFilter,
+  });
+  const handleChangeQuickFilter = React.useCallback(
+    (next: DiffQuickFilter) => {
+      proof.clearUncertaintyFilter();
+      quickFilter.setActiveFilter(next);
+    },
+    [proof.clearUncertaintyFilter, quickFilter.setActiveFilter],
+  );
+  useDiffBracketFileNav({
+    sheetRef, visiblePaths: proof.displayedVisibleNavPaths,
+    activeFilePath: nav.effectiveFocusTarget?.filePath, onSelectFile: nav.handleSelectFile,
+  });
 
   return (
     <div
-      ref={sheetRef}
-      data-diff-sheet={entity.code}
+      ref={sheetRef} data-diff-sheet={entity.code} data-diff-proof-mode={proof.summary.mode}
       className="flex h-full min-h-0 flex-col overflow-hidden"
     >
       <DiffSheetHeader
-        entity={entity}
-        diffFilesCount={diffFilesCount}
-        totalAdd={totalAdd}
-        totalDel={totalDel}
-        codeRemarksCount={codeRemarksCount}
-        staleFilesCount={staleFileSet.size}
+        entity={entity} diffFilesCount={diffFilesCount} totalAdd={totalAdd} totalDel={totalDel}
+        codeRemarksCount={codeRemarksCount} staleFilesCount={staleFileSet.size}
         isDecisionDelta={nav.activeTarget?.kind === "decision_delta"}
-        orderMode={flow.orderMode}
-        onOrderModeChange={flow.setOrderMode}
-        labels={labels}
-        onFoldSheet={onFoldSheet}
-        onCloseSheet={onCloseSheet}
+        orderMode={flow.orderMode} onOrderModeChange={flow.setOrderMode}
+        labels={labels} onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet}
       />
-
       <DiffHoldBanner controller={hold} />
-      <DiffSheetReviewBanners
-        entity={entity} activeTarget={nav.activeTarget} diffFiles={diffFiles} isLive={isLive}
-        flow={flow} plannedPaths={plannedPaths} serverOutside={serverOutside}
-        mutationSummary={mutationSummary} factSheet={activeFactSheet} quickFilter={quickFilter}
-        staleFileSet={staleFileSet} provenance={provenance} activeFocus={nav.effectiveFocusTarget}
-        onSelectFile={nav.handleSelectFile} locale={locale}
+      <DiffProofSummaryBar
+        summary={proof.summary} uncertaintyFilterActive={proof.isUncertaintyFilterEffective}
+        onToggleUncertaintyFilter={proof.toggleUncertaintyFilter} detailsOpen={proof.detailsExpanded}
+        onToggleDetails={diffFilesCount > 0 ? proof.toggleDetails : undefined}
+        pocketOpen={proof.pocketOpen} activePocketTab={proof.pocketTab}
+        onOpenPocket={proof.handleOpenPocket} locale={locale}
       />
-
-      <CodeDiffAnnotationsProvider value={provenance.mergedAnnotations}>
-        <StreamDiffPane
-          entity={entity}
-          docs={docs}
-          isLive={isLive}
-          remarks={remarks}
-          focusTarget={nav.effectiveFocusTarget}
-          selectedTargetId={nav.activeTarget?.id ?? null}
-          visibleOrderedPaths={diffFilesCount > 0 ? quickFilter.visibleNavPaths : undefined}
-          preloadedData={preloadedData}
-          hideToolbarSummary
-          onSelectTarget={nav.handleSelectTarget}
-          onOpenInEditor={hold.canOpenInEditor ? hold.openFileInEditor : undefined}
-          onAddCodeRemark={onAddCodeRemark}
-          onDeleteRemark={onDeleteRemark}
-          onOpenC4Node={onOpenC4Node}
+      <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
+          {proof.detailsExpanded && (
+            <DiffSheetReviewBanners
+              diffFiles={diffFiles} flow={flow} plannedPaths={plannedPaths} serverOutside={serverOutside}
+              mutationSummary={mutationSummary} factSheet={activeFactSheet} quickFilter={quickFilter}
+              displayedOrderedFiles={proof.displayedOrderedFiles} onChangeQuickFilter={handleChangeQuickFilter}
+              staleFileSet={staleFileSet} provenance={provenance} activeFocus={nav.effectiveFocusTarget}
+              onSelectFile={nav.handleSelectFile} locale={locale}
+            />
+          )}
+          <CodeDiffAnnotationsProvider value={provenance.mergedAnnotations}>
+            <StreamDiffPane
+              entity={entity} docs={docs} isLive={isLive} remarks={remarks}
+              focusTarget={nav.effectiveFocusTarget} selectedTargetId={nav.activeTarget?.id ?? null}
+              visibleOrderedPaths={diffFilesCount > 0 ? proof.displayedVisibleNavPaths : undefined}
+              preloadedData={preloadedData} hideToolbarSummary onSelectTarget={nav.handleSelectTarget}
+              onOpenInEditor={hold.canOpenInEditor ? hold.openFileInEditor : undefined}
+              onAddCodeRemark={onAddCodeRemark} onDeleteRemark={onDeleteRemark} onOpenC4Node={onOpenC4Node}
+            />
+          </CodeDiffAnnotationsProvider>
+        </div>
+        <DiffSheetPocketHost
+          entity={entity} activeTarget={nav.activeTarget} diffFiles={diffFiles} isLive={isLive}
+          activeFilePath={nav.effectiveFocusTarget?.filePath} onSelectLocation={nav.handleSelectFile}
+          proof={proof} locale={locale}
         />
-      </CodeDiffAnnotationsProvider>
+      </div>
     </div>
   );
 });

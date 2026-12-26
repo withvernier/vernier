@@ -282,14 +282,25 @@ describe("DiffReviewSubthreadPanel visual separation and DiffSheet integration",
       });
       await flush();
 
-      const privatePanel = env.container.querySelector("[data-diff-hunk-notes-panel]");
+      // Context pocket starts collapsed; open Notes first to verify IFC private wall, then switch to Advisor tab.
+      expect(env.container.querySelector('[data-diff-context-pocket="true"]')?.getAttribute("data-pocket-open")).toBe("false");
+      await React.act(async () => {
+        env.container.querySelector<HTMLButtonElement>('[data-diff-proof-open-notes="true"]')?.click();
+      });
+      await flush();
+      expect(env.container.querySelector('[data-ifc-private-wall="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-hunk-notes-variant="pocket"]')).not.toBeNull();
+
+      await React.act(async () => {
+        env.container.querySelector<HTMLButtonElement>('[data-pocket-tab-trigger="advisor"]')?.click();
+      });
+      await flush();
+
       const subthreadPanel = env.container.querySelector("[data-diff-review-subthread-panel]")!;
-      expect(privatePanel?.querySelector("[data-hunk-notes-confidentiality='private']")).not.toBeNull();
+      expect(env.container.querySelector('[data-advisor-readonly="true"]')).not.toBeNull();
+      expect(subthreadPanel.getAttribute("data-review-subthread-variant")).toBe("pocket");
       expect(subthreadPanel.getAttribute("data-review-subthread-mode")).toBe("read-only-advisor");
       expect(subthreadPanel.getAttribute("data-review-subthread-private-excluded")).toBe("true");
-
-      await React.act(async () => { (subthreadPanel.querySelector("[data-toggle-review-subthread]") as HTMLButtonElement).click(); });
-      await flush();
 
       const qInput = subthreadPanel.querySelector("[data-review-subthread-question-input]") as HTMLTextAreaElement;
       const dryRunBtn = subthreadPanel.querySelector("[data-review-subthread-dry-run]") as HTMLButtonElement;
@@ -340,5 +351,22 @@ describe("DiffReviewSubthreadPanel visual separation and DiffSheet integration",
       await React.act(async () => { root.unmount(); });
       env.cleanup();
     }
+  });
+
+  it("renders flat pocket variant without outer collapsible header or duplicate isolation banner", () => {
+    const exchange: ReviewSubthreadExchange = {
+      id: "ex-pocket", question: "Проверка в кармане?", dryRun: false, response: makeResponse(), createdAt: "2026-12-26T02:20:00Z",
+    };
+    const html = renderToStaticMarkup(
+      <DiffReviewSubthreadPanel
+        entity={makeEntity()} activeTarget={null} diffFiles={[SAMPLE_DIFF_FILE]} isLive={false}
+        onSelectLocation={() => {}} exchangesOverride={[exchange]} variant="pocket" locale="ru"
+      />,
+    );
+    expect(html).toContain('data-review-subthread-variant="pocket"');
+    expect(html).toContain('data-review-subthread-body="true"');
+    expect(html).not.toContain('data-toggle-review-subthread="true"');
+    expect(html).not.toContain('data-review-subthread-isolation-banner="true"');
+    expect(html).toContain("Проверка в кармане?");
   });
 });
