@@ -91,6 +91,10 @@ func LockRepoMerge(ctx context.Context, repoPath string) (func(), error) {
 	}
 }
 
+func (r MergeRequest) shouldCleanupWorktree() bool {
+	return r.CleanupWorktree || strings.HasPrefix(strings.TrimSpace(r.Source), "coord/")
+}
+
 // Only the project mailbox exposes this operation. The agent action endpoint has no merge command.
 func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeResponse, error) {
 	if !input.confirmed() {
@@ -98,9 +102,12 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 	}
 	ctx, cancel := a.MergeContext(ctx)
 	defer cancel()
+	cleanupWorktree := input.shouldCleanupWorktree()
 	var pins merge.CleanupPins
-	if input.CleanupWorktree {
-		pins = merge.CaptureCleanupPins(ctx, a.Repos[a.Project].Path)
+	if cleanupWorktree {
+		if cleanupRepo, ok := a.Repos[a.Project]; ok {
+			pins = merge.CaptureCleanupPins(ctx, cleanupRepo.Path)
+		}
 	}
 	repo, requests, mode, mergedSHA, err := a.mergeReviewedWithHead(ctx, input)
 	if err != nil {
@@ -113,7 +120,7 @@ func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeR
 	if pushWarn := pushOnMergeIfEnabled(ctx, repo.Path, repo.Branch); pushWarn != "" {
 		resp.CleanupWarning = pushWarn
 	}
-	if input.CleanupWorktree {
+	if cleanupWorktree {
 		if cleanupRepo, ok := a.Repos[a.Project]; ok {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cleanCancel()
