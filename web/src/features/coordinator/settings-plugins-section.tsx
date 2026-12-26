@@ -124,6 +124,12 @@ function PluginCard({
   const stateMeta = STATE_META[plugin.state] ?? STATE_META.disabled;
   const hasSchema = (plugin.config_schema?.fields?.length ?? 0) > 0;
   const pendingApproval = plugin.state === "pending_operator_approval";
+  const pausedDrift = plugin.state === "paused_drift";
+  const needsTrust = pendingApproval || pausedDrift;
+  const pluginErrorText = plugin.error?.trim() ?? "";
+  const healthErrorText =
+    healthError?.trim() || (!healthResult?.ok ? healthResult?.detail?.trim() : "") || "";
+  const showPluginError = Boolean(pluginErrorText) && pluginErrorText !== healthErrorText;
 
   return (
     <article data-plugin-card={plugin.id} data-plugin-state={plugin.state} className="space-y-2.5 rounded-xl border border-border bg-surface px-3.5 py-3">
@@ -150,7 +156,7 @@ function PluginCard({
         </div>
         <button
           type="button" role="switch" aria-checked={plugin.enabled} aria-label={`Переключить плагин ${plugin.display_name}`}
-          disabled={busy || pendingApproval} data-plugin-toggle={plugin.id} data-state={plugin.enabled ? "checked" : "unchecked"}
+          disabled={busy || needsTrust} data-plugin-toggle={plugin.id} data-state={plugin.enabled ? "checked" : "unchecked"}
           onClick={() => onToggle(plugin)}
           className={cn(
             "relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors outline-none",
@@ -162,7 +168,7 @@ function PluginCard({
         </button>
       </div>
 
-      {plugin.error && (
+      {showPluginError && (
         <div role="alert" data-plugin-error={plugin.id} className="flex items-start gap-1.5 rounded-lg border border-danger-border/75 bg-danger-bg/40 px-2.5 py-1.5 text-[11px] text-danger-fg">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span className="break-words">{plugin.error}</span>
@@ -170,12 +176,12 @@ function PluginCard({
       )}
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {pendingApproval && (
+        {needsTrust && (
           <Button type="button" variant="primary" size="xs" disabled={busy} data-plugin-trust={plugin.id} onClick={() => onTrust(plugin)}>
-            <ShieldCheck className="size-3" /><span>Одобрить</span>
+            <ShieldCheck className="size-3" /><span>{pausedDrift ? "Обновить доверие" : "Одобрить"}</span>
           </Button>
         )}
-        <Button type="button" variant="outline" size="xs" disabled={busy || testing || pendingApproval} data-plugin-test={plugin.id} onClick={() => onTest(plugin)}>
+        <Button type="button" variant="outline" size="xs" disabled={busy || testing || needsTrust} data-plugin-test={plugin.id} onClick={() => onTest(plugin)}>
           <Activity className="size-3" /><span>{testing ? "Проверка…" : "Проверить подключение"}</span>
         </Button>
         {hasSchema && (
@@ -233,13 +239,27 @@ function ReadonlyPluginsSummary({ plugins }: { plugins: PluginInfo[] }) {
   );
 }
 
+type PluginHealthEntry = { result?: PluginHealthTestResult; error?: string };
+
+function omitPluginHealth(
+  prev: Record<string, PluginHealthEntry>,
+  id: string,
+): Record<string, PluginHealthEntry> {
+  if (!(id in prev)) return prev;
+  const next = { ...prev };
+  delete next[id];
+  return next;
+}
+
 function usePluginsController(enabled: boolean, canAdmin: boolean, initialPlugins?: PluginInfo[]) {
   const [plugins, setPlugins] = React.useState<PluginInfo[]>(initialPlugins ?? []);
   const [loading, setLoading] = React.useState(Boolean(enabled && initialPlugins === undefined));
   const [error, setError] = React.useState<string | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [testingId, setTestingId] = React.useState<string | null>(null);
-  const [healthByPlugin, setHealthByPlugin] = React.useState<Record<string, { result?: PluginHealthTestResult; error?: string }>>({});
+  const [healthByPlugin, setHealthByPlugin] = React.useState<Record<string, PluginHealthEntry>>({});
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => () => { mountedRef.current = false; }, []);
 
   const loadPlugins = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -251,6 +271,15 @@ function usePluginsController(enabled: boolean, canAdmin: boolean, initialPlugin
       if (!signal?.aborted) setError(formatPluginApiError(err, "Не удалось загрузить список плагинов"));
     } finally {
       if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  const refreshPluginsSilently = React.useCallback(async () => {
+    try {
+      const list = await fetchPlugins();
+      if (mountedRef.current) setPlugins(list);
+    } catch {
+      // Preserve existing health strip when background refresh fails.
     }
   }, []);
 
@@ -285,7 +314,8 @@ function usePluginsController(enabled: boolean, canAdmin: boolean, initialPlugin
     setError(null);
     try {
       const updated = await trustPlugin(plugin.id);
-      patchPlugin(plugin.id, updated, { state: plugin.enabled ? "idle" : "disabled" });
+      patchPlugin(plugin.id, updated, { state: plugin.enabled ? "idle" : "disabled", error: undefined });
+      setHealthByPlugin((prev) => omitPluginHealth(prev, plugin.id));
     } catch (err) {
       setError(formatPluginApiError(err, "Не удалось одобрить плагин"));
     } finally {
@@ -297,13 +327,17 @@ function usePluginsController(enabled: boolean, canAdmin: boolean, initialPlugin
     if (!canAdmin || testingId) return;
     setTestingId(plugin.id);
     setHealthByPlugin((prev) => ({ ...prev, [plugin.id]: {} }));
+    let shouldRefresh = false;
     try {
       const result = await testPlugin(plugin.id);
       setHealthByPlugin((prev) => ({ ...prev, [plugin.id]: { result } }));
+      shouldRefresh = !result?.ok;
     } catch (err) {
       setHealthByPlugin((prev) => ({ ...prev, [plugin.id]: { error: formatPluginApiError(err, "Ошибка проверки подключения") } }));
+      shouldRefresh = true;
     } finally {
-      setTestingId(null);
+      if (shouldRefresh) await refreshPluginsSilently();
+      if (mountedRef.current) setTestingId(null);
     }
   };
 
