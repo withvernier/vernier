@@ -17,11 +17,11 @@ import {
   resolveEffectiveControlLevel,
 } from "./autonomy-api";
 import {
-  formatAutonomyCompactLabel,
   formatRemainingLease,
   getAutonomyAxesCopy,
 } from "./autonomy-axes-copy";
 import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
+import { formatHumanAutonomyLabel } from "./autonomy-presets";
 import { AutonomyAxesControl } from "./control-level-switcher";
 
 export const AUTONOMY_BOUNDS = {
@@ -299,7 +299,7 @@ export function CoordinatorAutonomyDial({
   const copy = getAutonomyAxesCopy(locale);
   const currentLevel: ControlLevel = resolveEffectiveControlLevel(autonomy);
   const axes = resolveEffectiveAutonomyAxes(autonomy);
-  const compactMeta = formatAutonomyCompactLabel(axes, locale);
+  const compactMeta = formatHumanAutonomyLabel(axes, locale);
   const leaseRemaining = formatRemainingLease(axes.leaseUntil, locale);
   const currentMode: AutonomyMode = normalizeAutonomyMode(autonomy.autonomy_mode);
   const isBusy = Boolean(busyAction);
@@ -314,6 +314,7 @@ export function CoordinatorAutonomyDial({
       data-autonomy-dial={compact ? "compact" : "full"}
       data-autonomy-active-mode={currentMode}
       data-autonomy-control-level={currentLevel}
+      data-autonomy-preset-active={compactMeta.preset}
       data-auto-stage={axes.autoStage}
       data-max-auto-risk={axes.maxAutoRisk}
       className={cn(
