@@ -7,6 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -258,5 +265,319 @@ func TestValidatePlanOpenSpecBaseAwareMissingOwner(t *testing.T) {
 	runPlanGit(t, dir, "commit", "-m", "exact pinned spec")
 	if err := w.validatePlanOpenSpecDependencies("r", "main", bundle, rowsMissing); err != nil {
 		t.Fatalf("expected plan without spec owner to pass when main matches pinned spec, got %v", err)
+	}
+}
+
+type planTestBranches struct{ repo gitcheck.Repository }
+
+func (b planTestBranches) ActiveRepo() (gitcheck.Repository, bool)               { return b.repo, true }
+func (b planTestBranches) ActiveBranch() string                                  { return b.repo.Branch }
+func (b planTestBranches) RepoForBranch(_, _ string) (gitcheck.Repository, bool) { return b.repo, true }
+func (b planTestBranches) LoadActivePolicy() reviewpolicy.RiskPolicy             { return reviewpolicy.DefaultRiskPolicy() }
+
+type planRunEnv struct {
+	t                 *testing.T
+	pool              *pgxpool.Pool
+	services          *Services
+	wt1, wt2, baseSHA string
+	rev               int64
+}
+
+func newPlanRunEnv(t *testing.T, suite *desktest.Suite) *planRunEnv {
+	t.Helper()
+	_, pool := suite.Database(t, desktest.Project)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoDir, wt1, wt2 := filepath.Join(root, "repo"), filepath.Join(root, "wt-r1"), filepath.Join(root, "wt-r2")
+	writePlanTestFile(t, repoDir, "README.md", "base\n")
+	runPlanGit(t, repoDir, "init", "--template=", "-b", "main")
+	runPlanGit(t, repoDir, "add", "README.md")
+	runPlanGit(t, repoDir, "commit", "-m", "base")
+	baseSHA := gitOutPlanTest(t, repoDir, "rev-parse", "HEAD")
+	runPlanGit(t, repoDir, "worktree", "add", "-b", "feat/r1", wt1, "main")
+	runPlanGit(t, repoDir, "worktree", "add", "-b", "feat/r2", wt2, "main")
+	repo := gitcheck.Repository{Key: "r", Path: repoDir, Branch: "main"}
+	desktest.MustExec(t, t.Context(), pool, `CREATE TABLE IF NOT EXISTS desk_project (repo text PRIMARY KEY, project_id uuid NOT NULL DEFAULT gen_random_uuid(), repository_id uuid NOT NULL DEFAULT gen_random_uuid(), base_branch text NOT NULL DEFAULT '', active_branch text NOT NULL DEFAULT '')`)
+	desktest.MustExec(t, t.Context(), pool, `INSERT INTO desk_project (repo, base_branch, active_branch) VALUES ('r', 'main', 'main') ON CONFLICT DO NOTHING`)
+	services := &Services{
+		DB:             pool,
+		Project:        "r",
+		Repos:          map[string]gitcheck.Repository{"r": repo},
+		BranchResolver: planTestBranches{repo: repo},
+	}
+	return &planRunEnv{t: t, pool: pool, services: services, wt1: wt1, wt2: wt2, baseSHA: baseSHA, rev: 1}
+}
+
+func gitOutPlanTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(
+		t.Context(), "git",
+		append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false"}, args...)...,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (e *planRunEnv) mustApply(cmd Command) Result {
+	e.t.Helper()
+	var out Result
+	err := pgx.BeginFunc(e.t.Context(), e.pool, func(tx pgx.Tx) error {
+		taskID, err := e.services.NewWork(e.t.Context(), tx).Apply(cmd, &out, nil)
+		if err != nil {
+			return err
+		}
+		out.Task = taskID
+		q := dbgen.New(tx)
+		rev, err := q.BumpDeskRev(e.t.Context())
+		if err != nil {
+			return err
+		}
+		if taskID != "" {
+			if _, err := q.BumpItemRev(e.t.Context(), dbgen.BumpItemRevParams{TaskID: taskID, GlobalRev: rev}); err != nil {
+				return err
+			}
+		}
+		out.Rev = rev
+		e.rev = rev
+		return nil
+	})
+	if err != nil {
+		e.t.Fatalf("Apply(%s) failed: %v", cmd.Action, err)
+	}
+	return out
+}
+
+func (e *planRunEnv) runState(runID int64) (planRev int, outcome string, active bool) {
+	e.t.Helper()
+	var out *string
+	var ended bool
+	err := e.pool.QueryRow(
+		e.t.Context(),
+		`SELECT plan_rev, outcome, ended_at IS NOT NULL FROM work_run WHERE id = $1`,
+		runID,
+	).Scan(&planRev, &out, &ended)
+	if err != nil {
+		e.t.Fatalf("query work_run %d: %v", runID, err)
+	}
+	if out != nil {
+		outcome = *out
+	}
+	return planRev, outcome, !ended
+}
+
+func (e *planRunEnv) handoffState(handoffID int64) (planRev int, status string) {
+	e.t.Helper()
+	err := e.pool.QueryRow(
+		e.t.Context(),
+		`SELECT plan_rev, status FROM run_handoff WHERE id = $1`,
+		handoffID,
+	).Scan(&planRev, &status)
+	if err != nil {
+		e.t.Fatalf("query run_handoff %d: %v", handoffID, err)
+	}
+	return planRev, status
+}
+
+func (e *planRunEnv) recordEvalOutcome(taskID string, runID int64, planRev int, part, root, branch, sha, tree string) string {
+	e.t.Helper()
+	rep := eval.Report{
+		CommitSHA: sha, TreeSHA: tree, Passed: true,
+		Checks: []eval.CheckResult{{Command: "go test ./pkg/r2", Passed: true}},
+	}
+	rep.EvidenceSHA256 = eval.ComputeEvidenceSHA256(rep)
+	resp, err := e.services.ExecuteRecordCheckOutcome(e.t.Context(), CheckOutcomeRequest{
+		Rev: e.rev, Run: runID, Plan: planRev, Task: taskID, Part: part,
+		Repo: "r", Root: root, Branch: branch, SHA: sha, TreeSHA: tree,
+		Holder: "w2", Source: "evaluate",
+		Checks: []CheckOutcomeItem{{
+			CheckKey:    "unit",
+			Passed:      true,
+			EvidenceRef: "sha256:" + rep.EvidenceSHA256,
+		}},
+	})
+	if err != nil {
+		e.t.Fatalf("ExecuteRecordCheckOutcome(plan=%d): %v", planRev, err)
+	}
+	e.rev = resp.Rev
+	return eval.FormatEvalScenarioReport(rep)
+}
+
+func TestPlanRevisionPreservesUnaffectedRuns(t *testing.T) {
+	var suite desktest.Suite
+	t.Cleanup(suite.Close)
+	env := newPlanRunEnv(t, &suite)
+
+	task := env.mustApply(Command{Action: "create", Title: "Plan revision run preservation", Repo: "r"}).Task
+	v1Rows := []Criteria{
+		{Text: "Part R1 initial", Paths: []string{"pkg/r1/"}},
+		{Text: "Part R2 stable", Paths: []string{"pkg/r2/"}, RequiredChecks: []string{"unit"}},
+	}
+	p1 := env.mustApply(Command{Action: "plan", Task: task, Spec: "Spec v1", Rows: v1Rows})
+	env.mustApply(Command{Action: "approve", ID: p1.Request})
+
+	r1 := env.mustApply(Command{Action: "start", Task: task, Part: "R1", Root: env.wt1, Branch: "feat/r1", SHA: env.baseSHA, Holder: "w1"}).Run
+	r2 := env.mustApply(Command{Action: "start", Task: task, Part: "R2", Root: env.wt2, Branch: "feat/r2", SHA: env.baseSHA, Holder: "w2"}).Run
+
+	h1 := env.mustApply(Command{Action: "handoff_offer", Task: task, Run: r1, Part: "R1", Holder: "w1", Recipient: "w1b", Root: env.wt1, Branch: "feat/r1", SHA: env.baseSHA}).Handoff
+	h2 := env.mustApply(Command{Action: "handoff_offer", Task: task, Run: r2, Part: "R2", Holder: "w2", Recipient: "w2b", Root: env.wt2, Branch: "feat/r2", SHA: env.baseSHA}).Handoff
+
+	// Present plan v2 modifying R1 via -impact R1 and adding R3, leaving R2 untouched.
+	v2Rows := []Criteria{
+		{Text: "Part R1 revised", Paths: []string{"pkg/r1/"}},
+		{Text: "Part R2 stable", Paths: []string{"pkg/r2/"}, RequiredChecks: []string{"unit"}},
+		{Text: "Part R3 added", Paths: []string{"pkg/r3/"}},
+	}
+	env.mustApply(Command{Action: "plan", Task: task, Spec: "Spec v2", Impact: []string{"R1"}, Rows: v2Rows})
+
+	if _, outcome, active := env.runState(r1); active || outcome != "superseded" {
+		t.Fatalf("R1 run after v2 present: active=%v outcome=%q, want superseded", active, outcome)
+	}
+	if _, h1Status := env.handoffState(h1); h1Status != "cancelled" {
+		t.Fatalf("R1 handoff after v2 present: status=%q, want cancelled", h1Status)
+	}
+	if planRev, outcome, active := env.runState(r2); !active || outcome != "" || planRev != 1 {
+		t.Fatalf("R2 run after v2 present: active=%v outcome=%q planRev=%d, want active planRev=1", active, outcome, planRev)
+	}
+	if h2Plan, h2Status := env.handoffState(h2); h2Plan != 1 || h2Status != "pending" {
+		t.Fatalf("R2 handoff after v2 present: plan=%d status=%q, want plan=1 pending", h2Plan, h2Status)
+	}
+
+	// Replace unapproved draft v2 with v3 (still modifying R1 only, R2 untouched), then approve v3.
+	v3Rows := []Criteria{
+		{Text: "Part R1 revised again", Paths: []string{"pkg/r1/"}},
+		{Text: "Part R2 stable", Paths: []string{"pkg/r2/"}, RequiredChecks: []string{"unit"}},
+		{Text: "Part R3 added", Paths: []string{"pkg/r3/"}},
+	}
+	p3 := env.mustApply(Command{Action: "plan", Task: task, Replace: true, Spec: "Spec v3", Impact: []string{"R1"}, Rows: v3Rows})
+	if planRev, _, active := env.runState(r2); !active || planRev != 1 {
+		t.Fatalf("R2 run after v3 replace: active=%v planRev=%d, want active planRev=1", active, planRev)
+	}
+	env.mustApply(Command{Action: "approve", ID: p3.Request})
+
+	if planRev, outcome, active := env.runState(r2); !active || outcome != "" || planRev != 3 {
+		t.Fatalf("R2 run after v3 approve: active=%v outcome=%q planRev=%d, want active planRev=3", active, outcome, planRev)
+	}
+	if h2Plan, h2Status := env.handoffState(h2); h2Plan != 3 || h2Status != "pending" {
+		t.Fatalf("R2 handoff after v3 approve: plan=%d status=%q, want plan=3 pending", h2Plan, h2Status)
+	}
+	env.mustApply(Command{Action: "handoff_cancel", Task: task, Handoff: h2, Holder: "w2", Body: "keeping run"})
+
+	// Unaffected R2 run can check-write, evaluate, and submit under approved plan v3.
+	cw, err := env.services.CheckWrite(t.Context(), WriteRequest{
+		Rev: env.rev, Run: r2, Plan: 3, Task: task, Part: "R2",
+		Repo: "r", Root: env.wt2, Branch: "feat/r2", SHA: env.baseSHA, Holder: "w2",
+		Paths: []string{"pkg/r2/work.go"},
+	})
+	if err != nil || !cw.Allowed {
+		t.Fatalf("CheckWrite on unaffected R2 under plan v3 failed: allowed=%v err=%v", cw.Allowed, err)
+	}
+	writePlanTestFile(t, env.wt2, "pkg/r2/work.go", "package r2\n")
+	runPlanGit(t, env.wt2, "add", "pkg/r2/work.go")
+	runPlanGit(t, env.wt2, "commit", "-m", "feat: r2")
+	r2SHA := gitOutPlanTest(t, env.wt2, "rev-parse", "HEAD")
+	r2Tree := gitOutPlanTest(t, env.wt2, "rev-parse", "HEAD^{tree}")
+	report := env.recordEvalOutcome(task, r2, 3, "R2", env.wt2, "feat/r2", r2SHA, r2Tree)
+
+	sub := env.mustApply(Command{
+		Action: "submit", Task: task, Part: "R2", Run: r2,
+		Root: env.wt2, Branch: "feat/r2", SHA: r2SHA, Holder: "w2", Body: "R2 completed",
+		Evidence: []openspec.ScenarioEvidence{{
+			Scenario: "unit", Test: "go test ./pkg/r2", Status: openspec.EvidencePassed,
+			SHA: r2SHA, TreeSHA: r2Tree, Report: report,
+		}},
+	})
+	var subPlanRev int
+	if err := env.pool.QueryRow(t.Context(), `SELECT plan_rev FROM review_request WHERE id = $1`, sub.Request).Scan(&subPlanRev); err != nil || subPlanRev != 3 {
+		t.Fatalf("submitted review_request plan_rev=%d err=%v, want 3", subPlanRev, err)
+	}
+	if planRev, outcome, active := env.runState(r2); active || outcome != "submitted" || planRev != 3 {
+		t.Fatalf("R2 run after submit: active=%v outcome=%q planRev=%d, want submitted planRev=3", active, outcome, planRev)
+	}
+
+	t.Run("pre_eval_and_affected_basis", func(t *testing.T) {
+		runPlanRevisionPreEvalAndAffectedCases(t, &suite)
+	})
+}
+
+func runPlanRevisionPreEvalAndAffectedCases(t *testing.T, suite *desktest.Suite) {
+	env := newPlanRunEnv(t, suite)
+
+	// 1. Pre-plan evaluate outcome remains valid for submit after unaffected plan revision approval.
+	task1 := env.mustApply(Command{Action: "create", Title: "Pre-eval survives plan bump", Repo: "r"}).Task
+	p1 := env.mustApply(Command{Action: "plan", Task: task1, Rows: []Criteria{
+		{Text: "Part R1", Paths: []string{"pkg/r1/"}},
+		{Text: "Part R2", Paths: []string{"pkg/r2/"}, RequiredChecks: []string{"unit"}},
+	}})
+	env.mustApply(Command{Action: "approve", ID: p1.Request})
+	r2 := env.mustApply(Command{Action: "start", Task: task1, Part: "R2", Root: env.wt2, Branch: "feat/r2", SHA: env.baseSHA, Holder: "w2"}).Run
+
+	writePlanTestFile(t, env.wt2, "pkg/r2/pre.go", "package r2\n")
+	runPlanGit(t, env.wt2, "add", "pkg/r2/pre.go")
+	runPlanGit(t, env.wt2, "commit", "-m", "feat: r2 pre-eval")
+	r2SHA := gitOutPlanTest(t, env.wt2, "rev-parse", "HEAD")
+	r2Tree := gitOutPlanTest(t, env.wt2, "rev-parse", "HEAD^{tree}")
+	report := env.recordEvalOutcome(task1, r2, 1, "R2", env.wt2, "feat/r2", r2SHA, r2Tree)
+
+	p2 := env.mustApply(Command{Action: "plan", Task: task1, Rows: []Criteria{
+		{Text: "Part R1", Paths: []string{"pkg/r1/"}},
+		{Text: "Part R2", Paths: []string{"pkg/r2/"}, RequiredChecks: []string{"unit"}},
+		{Text: "Part R3", Paths: []string{"pkg/r3/"}},
+	}})
+	env.mustApply(Command{Action: "approve", ID: p2.Request})
+	if planRev, _, active := env.runState(r2); !active || planRev != 2 {
+		t.Fatalf("R2 run after plan v2 approve: active=%v planRev=%d, want active planRev=2", active, planRev)
+	}
+	env.mustApply(Command{
+		Action: "submit", Task: task1, Part: "R2", Run: r2,
+		Root: env.wt2, Branch: "feat/r2", SHA: r2SHA, Holder: "w2", Body: "Submitted with pre-v2 eval",
+		Evidence: []openspec.ScenarioEvidence{{
+			Scenario: "unit", Test: "go test ./pkg/r2", Status: openspec.EvidencePassed,
+			SHA: r2SHA, TreeSHA: r2Tree, Report: report,
+		}},
+	})
+
+	// 2. Changing paths, required_checks, or spec without -impact MUST supersede affected runs.
+	for _, tc := range []struct {
+		name string
+		v2   Command
+	}{
+		{
+			name: "paths_changed",
+			v2: Command{Action: "plan", Rows: []Criteria{
+				{Text: "Part R1", Paths: []string{"pkg/r1/", "pkg/r1_extra/"}},
+			}},
+		},
+		{
+			name: "required_checks_changed",
+			v2: Command{Action: "plan", Rows: []Criteria{
+				{Text: "Part R1", Paths: []string{"pkg/r1/"}, RequiredChecks: []string{"unit"}},
+			}},
+		},
+		{
+			name: "spec_changed_without_impact",
+			v2: Command{Action: "plan", Spec: "Spec changed globally", Rows: []Criteria{
+				{Text: "Part R1", Paths: []string{"pkg/r1/"}},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tk := env.mustApply(Command{Action: "create", Title: tc.name, Repo: "r"}).Task
+			pr1 := env.mustApply(Command{Action: "plan", Task: tk, Spec: "Spec v1", Rows: []Criteria{
+				{Text: "Part R1", Paths: []string{"pkg/r1/"}},
+			}})
+			env.mustApply(Command{Action: "approve", ID: pr1.Request})
+			runID := env.mustApply(Command{Action: "start", Task: tk, Part: "R1", Root: env.wt1, Branch: "feat/r1", SHA: env.baseSHA, Holder: "w1"}).Run
+			cmd := tc.v2
+			cmd.Task = tk
+			env.mustApply(cmd)
+			if _, outcome, active := env.runState(runID); active || outcome != "superseded" {
+				t.Fatalf("%s: run active=%v outcome=%q, want superseded", tc.name, active, outcome)
+			}
+		})
 	}
 }

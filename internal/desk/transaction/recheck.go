@@ -141,9 +141,18 @@ func (w Work) afterApproveBatch(requestIDs []int64) error {
 	if err != nil {
 		return err
 	}
+	hasPlanApproval := false
 	items := make([]approvedItem, len(rows))
 	for i, r := range rows {
 		items[i] = approvedItem{TaskID: r.TaskID, Part: r.Part}
+		if r.Part == "" {
+			hasPlanApproval = true
+		}
+	}
+	if hasPlanApproval {
+		if err := w.reconcileActiveRunsOnApprovedPlans(requestIDs); err != nil {
+			return err
+		}
 	}
 	seenTasks := map[string]bool{}
 	for _, it := range items {

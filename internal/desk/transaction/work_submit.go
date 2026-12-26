@@ -22,15 +22,33 @@ func (w Work) applyPlan(c Command, out *Result) (string, error) {
 		return c.Task, err
 	}
 	id, warnings, err := w.planWithWarnings(c)
-	q := dbgen.New(w.Tx)
 	if err == nil {
-		err = q.SubmitCancelPendingHandoffs(w.Context, c.Task)
-	}
-	if err == nil {
-		err = q.SubmitSupersedeActiveRuns(w.Context, c.Task)
+		err = w.reconcileActiveRunsForPlanRequest(id)
 	}
 	out.Request, out.Warnings = id, warnings
 	return c.Task, err
+}
+
+func (w Work) reconcileActiveRunsForPlanRequest(planRequestID int64) error {
+	q := dbgen.New(w.Tx)
+	if err := q.SubmitSupersedeAffectedActiveRuns(w.Context, planRequestID); err != nil {
+		return err
+	}
+	return q.SubmitCancelPendingHandoffsForEndedRuns(w.Context, planRequestID)
+}
+
+func (w Work) reconcileActiveRunsOnApprovedPlans(requestIDs []int64) error {
+	q := dbgen.New(w.Tx)
+	if err := q.SubmitAdvanceUnaffectedRunsForApprovedPlans(w.Context, requestIDs); err != nil {
+		return err
+	}
+	if err := q.SubmitSupersedeRemainingStaleRunsForApprovedPlans(w.Context, requestIDs); err != nil {
+		return err
+	}
+	if err := q.SubmitSyncPendingHandoffsForApprovedPlans(w.Context, requestIDs); err != nil {
+		return err
+	}
+	return q.SubmitCancelPendingHandoffsForApprovedPlans(w.Context, requestIDs)
 }
 
 func (w Work) applySubmit(c Command, out *Result) (string, error) {
