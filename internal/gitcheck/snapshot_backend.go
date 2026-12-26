@@ -15,7 +15,7 @@ import (
 
 // LiveSnapshotRefPrefix is the dedicated ephemeral ref namespace for Level-2 sub-commit checkpoints.
 // It is strictly separated from refs/vernier/runs/<run_id>.
-const LiveSnapshotRefPrefix = "refs/vernier/live/"
+const LiveSnapshotRefPrefix = LiveRunRefPrefix
 
 var (
 	// ErrSnapshotInvalidRunID indicates a non-positive run identifier for a live snapshot ref.
@@ -25,17 +25,6 @@ var (
 	// ErrSnapshotSymlink indicates that the target path or one of its ancestors is a symbolic link.
 	ErrSnapshotSymlink = errors.New("символические ссылки запрещены для blob-снимка")
 )
-
-// LiveCheckpoint describes one Level-2 worktree checkpoint pinned to refs/vernier/live/<run_id>.
-type LiveCheckpoint struct {
-	RunID         int64             `json:"run_id"`
-	Ref           string            `json:"ref"`
-	RefOID        string            `json:"ref_oid"`
-	BaseSHA       string            `json:"base_sha,omitempty"`
-	ParentTreeSHA string            `json:"parent_tree_sha,omitempty"`
-	TreeSHA       string            `json:"tree_sha"`
-	FileBlobs     map[string]string `json:"file_blobs"`
-}
 
 // SnapshotBackend isolates two-tier sub-commit snapshot operations (Level 1 O(1) blob hash,
 // Level 2 tree checkpoint + ref GC, and tree..tree diff) behind a narrow VCS-agnostic contract
@@ -74,10 +63,7 @@ func NewGitSnapshotBackend() GitSnapshotBackend {
 
 // LiveSnapshotRef returns the canonical ephemeral ref name refs/vernier/live/<run_id>.
 func LiveSnapshotRef(runID int64) (string, error) {
-	if runID <= 0 {
-		return "", ErrSnapshotInvalidRunID
-	}
-	return LiveSnapshotRefPrefix + strconv.FormatInt(runID, 10), nil
+	return LiveRunRef(runID)
 }
 
 // HashFileBlob computes and writes a Git blob object for a single regular file inside root
@@ -143,6 +129,7 @@ func (GitSnapshotBackend) CaptureLiveCheckpoint(ctx context.Context, root string
 		ParentTreeSHA: parentTreeSHA,
 		TreeSHA:       treeSHA,
 		FileBlobs:     fileBlobs,
+		ChangedFiles:  sortedBlobKeys(fileBlobs),
 	}, nil
 }
 

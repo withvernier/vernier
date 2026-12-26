@@ -13,20 +13,24 @@ import (
 
 const LiveRunRefPrefix = "refs/vernier/live/"
 
-// LiveCheckpoint captures a worktree tree checkpoint and its diff relative to a parent tree or commit.
+// LiveCheckpoint captures a Level-2 worktree tree checkpoint pinned to refs/vernier/live/<run_id>
+// and its file_blobs / changed_files diff relative to a base commit or parent tree.
 type LiveCheckpoint struct {
-	Ref           string
-	TreeSHA       string
-	ParentTreeSHA string
-	FileBlobs     map[string]string
-	ChangedFiles  []string
+	RunID         int64             `json:"run_id"`
+	Ref           string            `json:"ref"`
+	RefOID        string            `json:"ref_oid,omitempty"`
+	BaseSHA       string            `json:"base_sha,omitempty"`
+	ParentTreeSHA string            `json:"parent_tree_sha,omitempty"`
+	TreeSHA       string            `json:"tree_sha"`
+	FileBlobs     map[string]string `json:"file_blobs"`
+	ChangedFiles  []string          `json:"changed_files,omitempty"`
 }
 
 // LiveRunRef returns the canonical ephemeral Git ref for live checkpoints of runID,
 // strictly separate from refs/vernier/runs/<run_id> used for submitted commits.
 func LiveRunRef(runID int64) (string, error) {
 	if runID <= 0 {
-		return "", errors.New("некорректный идентификатор запуска для live-ссылки")
+		return "", ErrSnapshotInvalidRunID
 	}
 	return fmt.Sprintf("%s%d", LiveRunRefPrefix, runID), nil
 }
@@ -104,6 +108,7 @@ func PinLiveTreeRef(ctx context.Context, root string, runID int64, treeSHA strin
 }
 
 // ReadLiveTreeRef returns the pinned tree OID at refs/vernier/live/<runID>, or "" if absent.
+// It resolves both direct tree refs (PinLiveTreeRef) and commit chain refs (GitSnapshotBackend).
 func ReadLiveTreeRef(ctx context.Context, root string, runID int64) (string, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
@@ -113,7 +118,7 @@ func ReadLiveTreeRef(ctx context.Context, root string, runID int64) (string, err
 	if err != nil {
 		return "", err
 	}
-	oid, err := runTreeGit(ctx, root, nil, "rev-parse", "--verify", "--quiet", ref)
+	oid, err := runTreeGit(ctx, root, nil, "rev-parse", "--verify", "--quiet", ref+"^{tree}")
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -190,6 +195,7 @@ func InspectWorktreeCheckpoint(ctx context.Context, root string, runID int64, ba
 		return LiveCheckpoint{}, err
 	}
 	cp := LiveCheckpoint{
+		RunID:        runID,
 		Ref:          ref,
 		TreeSHA:      treeSHA,
 		FileBlobs:    map[string]string{},
@@ -209,15 +215,20 @@ func InspectWorktreeCheckpoint(ctx context.Context, root string, runID int64, ba
 		return LiveCheckpoint{}, err
 	}
 	cp.FileBlobs = blobs
-	if len(blobs) > 0 {
-		changed := make([]string, 0, len(blobs))
-		for p := range blobs {
-			changed = append(changed, p)
-		}
-		slices.Sort(changed)
-		cp.ChangedFiles = changed
-	}
+	cp.ChangedFiles = sortedBlobKeys(blobs)
 	return cp, nil
+}
+
+func sortedBlobKeys(blobs map[string]string) []string {
+	if len(blobs) == 0 {
+		return []string{}
+	}
+	changed := make([]string, 0, len(blobs))
+	for p := range blobs {
+		changed = append(changed, p)
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // CaptureWorktreeCheckpoint computes WorktreeTreeSHA, diffs against baseObj, and pins
@@ -230,5 +241,6 @@ func CaptureWorktreeCheckpoint(ctx context.Context, root string, runID int64, ba
 	if _, err := PinLiveTreeRef(ctx, root, runID, cp.TreeSHA); err != nil {
 		return LiveCheckpoint{}, err
 	}
+	cp.RefOID = cp.TreeSHA
 	return cp, nil
 }

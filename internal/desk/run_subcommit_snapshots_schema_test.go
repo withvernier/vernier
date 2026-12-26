@@ -9,15 +9,20 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/pgops"
 )
 
-const migration060Name = "060_run_subcommit_snapshots.sql"
+const (
+	migration060Name = "060_run_subcommit_snapshots.sql"
+	migration063Name = "063_reconcile_run_live_snapshot.sql"
+)
 
 type snapshotTestFixture struct {
 	taskID string
@@ -75,8 +80,8 @@ func TestRunSubcommitSnapshotsMigrationAndUpgrade(t *testing.T) {
 	assertRowInt(t, ctx, pool, `SELECT (to_regclass('ctx_next.run_live_snapshot') IS NULL)::int`, 1)
 
 	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
-	if err != nil || !slices.Contains(trace, migration060Name) {
-		t.Fatalf("apply %s: trace=%v err=%v", migration060Name, trace, err)
+	if err != nil || !slices.Contains(trace, migration060Name) || !slices.Contains(trace, migration063Name) {
+		t.Fatalf("apply %s/%s: trace=%v err=%v", migration060Name, migration063Name, trace, err)
 	}
 	assertNoDuplicateMigrations(t, trace)
 	assertRepeatMigrateNoop(t, ctx, app)
@@ -86,9 +91,15 @@ func TestRunSubcommitSnapshotsMigrationAndUpgrade(t *testing.T) {
 		"ctx_next.run_live_snapshot",
 		"ctx_next.idx_run_write_blob_snapshot_run_file_seq",
 		"ctx_next.idx_run_write_blob_snapshot_task_part",
+		"ctx_next.idx_run_live_snapshot_run_seq",
 		"ctx_next.idx_run_live_snapshot_task_part",
 		"ctx_next.idx_run_live_snapshot_repo_tree",
 	)
+	assertRowInt(t, ctx, pool, `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'run_live_snapshot'
+		  AND ((column_name = 'seq' AND data_type = 'bigint')
+		    OR column_name IN ('changed_files', 'actor_id', 'reason', 'a0_invalidated'))`, 5)
 	for _, tbl := range []string{"ctx_next.run_write_blob_snapshot", "ctx_next.run_live_snapshot"} {
 		assertRowInt(t, ctx, pool, fmt.Sprintf(`
 			SELECT count(*) FROM pg_trigger
@@ -456,5 +467,121 @@ func TestRunSubcommitSnapshotsConcurrentSequencing(t *testing.T) {
 				t.Fatalf("live tree chain broken at %d: parent=%s want=%s", i, lives[i].ParentTreeSha, lives[i-1].TreeSha)
 			}
 		}
+	}
+}
+
+func TestRunSubcommitSnapshotsReconcile063FromLegacy062(t *testing.T) {
+	ctx := t.Context()
+	app := migrateHistoricalDesk(t, 61, 60)
+	legacy062 := fstest.MapFS{
+		extraMigrationsDir + "/062_run_hold.sql": {Data: []byte(`
+			ALTER TABLE work_run ADD COLUMN IF NOT EXISTS hold_active boolean NOT NULL DEFAULT false;
+			CREATE TABLE IF NOT EXISTS run_live_snapshot (
+				id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+				run_id bigint NOT NULL REFERENCES work_run(id), task_id uuid NOT NULL REFERENCES task(id),
+				part text NOT NULL CHECK (btrim(part) <> ''), repo text NOT NULL DEFAULT '',
+				seq integer NOT NULL CHECK (seq > 0),
+				base_sha text NOT NULL DEFAULT '' CHECK (base_sha = '' OR base_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				parent_tree_sha text NOT NULL DEFAULT '' CHECK (parent_tree_sha = '' OR parent_tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				tree_sha text NOT NULL CHECK (tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				file_blobs jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(file_blobs) = 'object'),
+				changed_files jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(changed_files) = 'array'),
+				trigger_kind text NOT NULL CHECK (trigger_kind IN ('test_run','eval_check','hold_enter','hold_release','operator_request','pre_submit')),
+				origin_kind text NOT NULL CHECK (origin_kind IN ('agent_observed','human_direct','system')),
+				actor_kind text NOT NULL CHECK (actor_kind IN ('agent','operator','system')),
+				actor_id text NOT NULL DEFAULT '', reason text NOT NULL DEFAULT '',
+				a0_invalidated boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+				UNIQUE (run_id, seq)
+			);
+			CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE ON run_live_snapshot FOR EACH ROW EXECUTE FUNCTION reject_edit();`)},
+	}
+	if _, err := pgops.ApplyExtraMigrationsFromFS(ctx, app.db, legacy062, extraMigrationsDir); err != nil {
+		t.Fatalf("apply legacy 062: %v", err)
+	}
+	f := seedSnapshotTestFixture(t, ctx, app.db)
+	q := dbgen.New(app.db)
+	t1, t2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	if _, err := q.RunInsertLiveSnapshot(ctx, dbgen.RunInsertLiveSnapshotParams{
+		RunID: f.runID, TaskID: f.taskID, Part: f.part, Repo: f.repo, TreeSha: t1,
+		FileBlobs: json.RawMessage(`{"a.go":"` + t1 + `"}`), ChangedFiles: json.RawMessage(`["a.go"]`),
+		TriggerKind: "hold_enter", OriginKind: "human_direct", ActorKind: "operator", ActorID: "op-1", Reason: "edit",
+	}); err != nil {
+		t.Fatalf("legacy 062 RunInsertLiveSnapshot: %v", err)
+	}
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
+	if err != nil || !slices.Contains(trace, migration060Name) || !slices.Contains(trace, migration063Name) {
+		t.Fatalf("upgrade from legacy 062: trace=%v err=%v", trace, err)
+	}
+	assertRepeatMigrateNoop(t, ctx, app)
+	assertTablesExist(t, ctx, app.db, "ctx_next.run_write_blob_snapshot", "ctx_next.idx_run_live_snapshot_repo_tree", "ctx_next.idx_run_live_snapshot_run_seq")
+	assertRowInt(t, ctx, app.db, `SELECT (data_type = 'bigint')::int FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'run_live_snapshot' AND column_name = 'seq'`, 1)
+
+	prev, err := q.RunLiveSnapshotGetByRunSeq(ctx, dbgen.RunLiveSnapshotGetByRunSeqParams{RunID: f.runID, Seq: 1})
+	if err != nil || prev.ActorID != "op-1" || prev.Reason != "edit" || string(prev.ChangedFiles) != `["a.go"]` {
+		t.Fatalf("reconciled row 1 = (%+v, %v)", prev, err)
+	}
+	next, err := q.RunLiveSnapshotInsert(ctx, dbgen.RunLiveSnapshotInsertParams{
+		RunID: f.runID, TaskID: f.taskID, Part: f.part, Repo: f.repo, TreeSha: t2,
+		TriggerKind: "test_run", OriginKind: "blind_edit", ActorKind: "worker",
+	})
+	if err != nil || next.Seq != 2 || next.ParentTreeSha != t1 || next.OriginKind != "blind_edit" || next.ActorKind != "worker" {
+		t.Fatalf("reconciled row 2 = (%+v, %v)", next, err)
+	}
+}
+
+func TestRunSubcommitSnapshotsReconcile063FromLegacy060(t *testing.T) {
+	ctx := t.Context()
+	app := migrateHistoricalDesk(t, 59)
+	legacy060 := fstest.MapFS{
+		extraMigrationsDir + "/" + migration060Name: {Data: []byte(`
+			CREATE TABLE IF NOT EXISTS run_live_snapshot (
+				id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+				run_id bigint NOT NULL REFERENCES work_run(id), task_id uuid NOT NULL REFERENCES task(id),
+				part text NOT NULL CHECK (btrim(part) <> ''), repo text NOT NULL CHECK (btrim(repo) <> ''),
+				seq bigint NOT NULL CHECK (seq > 0),
+				base_sha text NOT NULL DEFAULT '' CHECK (base_sha = '' OR base_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				parent_tree_sha text NOT NULL DEFAULT '' CHECK (parent_tree_sha = '' OR parent_tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				tree_sha text NOT NULL CHECK (tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+				file_blobs jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(file_blobs) = 'object'),
+				trigger_kind text NOT NULL CHECK (trigger_kind IN ('test_run','eval_check','hold_enter','hold_release','operator_request','pre_submit')),
+				origin_kind text NOT NULL DEFAULT 'agent_observed' CHECK (origin_kind IN ('agent_observed','blind_edit','human_direct','unobserved_diff','not_observed')),
+				actor_kind text NOT NULL DEFAULT 'agent' CHECK (actor_kind IN ('agent','worker','operator','system')),
+				created_at timestamptz NOT NULL DEFAULT clock_timestamp(), UNIQUE (run_id, seq)
+			);
+			CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE ON run_live_snapshot FOR EACH ROW EXECUTE FUNCTION reject_edit();`)},
+	}
+	if _, err := pgops.ApplyExtraMigrationsFromFS(ctx, app.db, legacy060, extraMigrationsDir); err != nil {
+		t.Fatalf("apply legacy 060: %v", err)
+	}
+	f := seedSnapshotTestFixture(t, ctx, app.db)
+	t1, t2 := strings.Repeat("3", 40), strings.Repeat("4", 40)
+	mustExec(t, ctx, app.db, `INSERT INTO ctx_next.run_live_snapshot(run_id, task_id, part, repo, seq, tree_sha, trigger_kind) VALUES ($1,$2,$3,$4,1,$5,'eval_check')`, f.runID, f.taskID, f.part, f.repo, t1)
+
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
+	if err != nil || !slices.Contains(trace, migration063Name) {
+		t.Fatalf("upgrade from legacy 060: trace=%v err=%v", trace, err)
+	}
+	assertRepeatMigrateNoop(t, ctx, app)
+	q := dbgen.New(app.db)
+	holdID, err := q.RunInsertLiveSnapshot(ctx, dbgen.RunInsertLiveSnapshotParams{
+		RunID: f.runID, TaskID: f.taskID, Part: f.part, Repo: "", ParentTreeSha: t1, TreeSha: t2,
+		FileBlobs: json.RawMessage(`{}`), ChangedFiles: json.RawMessage(`["b.go"]`),
+		TriggerKind: "hold_release", OriginKind: "system", ActorKind: "operator", ActorID: "op-2", Reason: "done", A0Invalidated: true,
+	})
+	if err != nil {
+		t.Fatalf("reconciled RunInsertLiveSnapshot: %v", err)
+	}
+	got, err := q.RunLiveSnapshotGetByID(ctx, holdID)
+	if err != nil || got.Seq != 2 || got.Repo != "" || !got.A0Invalidated || got.ActorID != "op-2" || string(got.ChangedFiles) != `["b.go"]` {
+		t.Fatalf("reconciled hold row = (%+v, %v)", got, err)
+	}
+	if _, err := q.RunInsertLiveSnapshot(ctx, dbgen.RunInsertLiveSnapshotParams{
+		RunID: f.runID, TaskID: f.taskID, Part: f.part, Repo: f.repo, TreeSha: t2,
+		FileBlobs: json.RawMessage(`{}`), ChangedFiles: json.RawMessage(`{}`),
+		TriggerKind: "hold_enter", OriginKind: "system", ActorKind: "operator",
+	}); err == nil {
+		t.Fatal("non-array changed_files must violate CHECK")
+	} else {
+		assertSnapshotPGCode(t, err, "23514")
 	}
 }

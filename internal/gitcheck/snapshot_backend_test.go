@@ -227,6 +227,9 @@ func TestSnapshotBackendLiveCheckpointChainAndTreeDiff(t *testing.T) {
 	if len(cp1.FileBlobs) != 2 || cp1.FileBlobs["tracked.txt"] == "" || cp1.FileBlobs["note.txt"] == "" {
 		t.Fatalf("unexpected cp1 FileBlobs: %+v", cp1.FileBlobs)
 	}
+	if !slices.Equal(cp1.ChangedFiles, []string{"note.txt", "tracked.txt"}) {
+		t.Fatalf("unexpected cp1 ChangedFiles: %v", cp1.ChangedFiles)
+	}
 
 	// Checkpoint 2 on unchanged tree is idempotent and keeps the same RefOID.
 	cp2, err := backend.CaptureLiveCheckpoint(ctx, dir, 42)
@@ -257,6 +260,9 @@ func TestSnapshotBackendLiveCheckpointChainAndTreeDiff(t *testing.T) {
 	}
 	if cp3.FileBlobs["pkg/sub/code.go"] != "0000000000000000000000000000000000000000" {
 		t.Fatalf("expected null OID for deleted file, got %q", cp3.FileBlobs["pkg/sub/code.go"])
+	}
+	if !slices.Equal(cp3.ChangedFiles, []string{"note.txt", "pkg/sub/code.go", "tracked.txt"}) {
+		t.Fatalf("unexpected cp3 ChangedFiles: %v", cp3.ChangedFiles)
 	}
 
 	// Incremental tree..tree diff between cp1 and cp3 shows only tracked.txt and pkg/sub/code.go (not note.txt).

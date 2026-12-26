@@ -164,24 +164,28 @@ INSERT INTO run_live_snapshot (
     COALESCE(NULLIF(btrim(sqlc.arg(actor_kind)::text), ''), 'agent')
 )
 RETURNING id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-          file_blobs, trigger_kind, origin_kind, actor_kind, created_at;
+          file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+          actor_id, reason, a0_invalidated, created_at;
 
 -- name: RunLiveSnapshotGetByID :one
 SELECT id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-       file_blobs, trigger_kind, origin_kind, actor_kind, created_at
+       file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+       actor_id, reason, a0_invalidated, created_at
 FROM run_live_snapshot
 WHERE id = $1;
 
 -- name: RunLiveSnapshotGetByRunSeq :one
 SELECT id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-       file_blobs, trigger_kind, origin_kind, actor_kind, created_at
+       file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+       actor_id, reason, a0_invalidated, created_at
 FROM run_live_snapshot
 WHERE run_id = $1
   AND seq = $2;
 
 -- name: RunLiveSnapshotGetLatestByRun :one
 SELECT id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-       file_blobs, trigger_kind, origin_kind, actor_kind, created_at
+       file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+       actor_id, reason, a0_invalidated, created_at
 FROM run_live_snapshot
 WHERE run_id = $1
 ORDER BY seq DESC
@@ -189,7 +193,8 @@ LIMIT 1;
 
 -- name: RunLiveSnapshotListByRun :many
 SELECT id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-       file_blobs, trigger_kind, origin_kind, actor_kind, created_at
+       file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+       actor_id, reason, a0_invalidated, created_at
 FROM run_live_snapshot
 WHERE run_id = sqlc.arg(run_id)::bigint
   AND seq > sqlc.arg(after_seq)::bigint
@@ -199,7 +204,8 @@ LIMIT CASE WHEN sqlc.arg(limit_rows)::integer > 0 THEN sqlc.arg(limit_rows)::int
 
 -- name: RunLiveSnapshotListByTask :many
 SELECT id, run_id, task_id, part, repo, seq, base_sha, parent_tree_sha, tree_sha,
-       file_blobs, trigger_kind, origin_kind, actor_kind, created_at
+       file_blobs, changed_files, trigger_kind, origin_kind, actor_kind,
+       actor_id, reason, a0_invalidated, created_at
 FROM run_live_snapshot
 WHERE task_id = sqlc.arg(task_id)::uuid
   AND (sqlc.arg(part)::text = '' OR part = sqlc.arg(part)::text)

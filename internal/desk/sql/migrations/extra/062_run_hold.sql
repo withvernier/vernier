@@ -47,15 +47,15 @@ CREATE TABLE IF NOT EXISTS run_live_snapshot (
 	task_id uuid NOT NULL REFERENCES task(id),
 	part text NOT NULL CHECK (btrim(part) <> ''),
 	repo text NOT NULL DEFAULT '',
-	seq integer NOT NULL CHECK (seq > 0),
+	seq bigint NOT NULL CHECK (seq > 0),
 	base_sha text NOT NULL DEFAULT '' CHECK (base_sha = '' OR base_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
 	parent_tree_sha text NOT NULL DEFAULT '' CHECK (parent_tree_sha = '' OR parent_tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
 	tree_sha text NOT NULL CHECK (tree_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
 	file_blobs jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(file_blobs) = 'object'),
 	changed_files jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(changed_files) = 'array'),
 	trigger_kind text NOT NULL CHECK (trigger_kind IN ('test_run', 'eval_check', 'hold_enter', 'hold_release', 'operator_request', 'pre_submit')),
-	origin_kind text NOT NULL CHECK (origin_kind IN ('agent_observed', 'human_direct', 'system')),
-	actor_kind text NOT NULL CHECK (actor_kind IN ('agent', 'operator', 'system')),
+	origin_kind text NOT NULL DEFAULT 'agent_observed' CHECK (origin_kind IN ('agent_observed', 'blind_edit', 'human_direct', 'unobserved_diff', 'not_observed', 'system')),
+	actor_kind text NOT NULL DEFAULT 'agent' CHECK (actor_kind IN ('agent', 'worker', 'operator', 'system')),
 	actor_id text NOT NULL DEFAULT '',
 	reason text NOT NULL DEFAULT '',
 	a0_invalidated boolean NOT NULL DEFAULT false,
@@ -68,6 +68,9 @@ CREATE INDEX IF NOT EXISTS idx_run_live_snapshot_run_seq
 
 CREATE INDEX IF NOT EXISTS idx_run_live_snapshot_task_part
 	ON run_live_snapshot(task_id, part, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_run_live_snapshot_repo_tree
+	ON run_live_snapshot(repo, tree_sha);
 
 CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE ON run_live_snapshot
 	FOR EACH ROW EXECUTE FUNCTION reject_edit();
