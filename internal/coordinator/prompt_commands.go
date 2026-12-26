@@ -17,6 +17,9 @@ func resolvePromptBaseRef(baseRef string) string {
 }
 
 func testCmdStyleHint(testCmd string) string {
+	if strings.HasPrefix(testCmd, "go vet") {
+		return "fast local vet; heavy go test runs once in evaluate"
+	}
 	if strings.HasPrefix(testCmd, "go test") {
 		return "quiet go test -race, no -v on pass"
 	}

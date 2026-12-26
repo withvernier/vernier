@@ -501,3 +501,59 @@ git() { printf '%s' 'head-sha'; }
 		})
 	}
 }
+
+func seedGoPkgWithTestFiles(t *testing.T, dir, pkgRel string, testCount int) {
+	t.Helper()
+	files := []string{"go.mod"}
+	for i := range testCount {
+		files = append(files, filepath.ToSlash(filepath.Join(pkgRel, "suite_"+string(rune('a'+i/26))+string(rune('a'+i%26))+"_test.go")))
+	}
+	seedPromptRepoFiles(t, dir, files)
+}
+
+func TestOptimizeHeavyGoCommands(t *testing.T) {
+	t.Parallel()
+	smallDir, heavyDir := t.TempDir(), t.TempDir()
+	seedGoPkgWithTestFiles(t, smallDir, "pkg", 4)
+	seedGoPkgWithTestFiles(t, heavyDir, "internal/desk", heavyGoPackageTestFileThreshold)
+	astFile := filepath.Join(heavyDir, "internal/desk/api_plugins_test.go")
+	if err := os.WriteFile(astFile, []byte("package desk\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\nfunc TestPluginsAPIHealth(t *testing.T) {}\nfunc TestPluginsAPIACL(t *testing.T) {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, dir, explicit, wantLocal, wantEval string
+		paths                                    []string
+	}{
+		{"small package unchanged", smallDir, "", "go test -race ./pkg", "go test -race ./pkg", []string{"pkg/feature.go", "pkg/feature_test.go"}},
+		{"heavy isolated stem regex", heavyDir, "", "go vet ./internal/desk", "go vet ./internal/desk && go test -race -timeout 120s -run 'TestTelegramBridge' ./internal/desk", []string{"internal/desk/telegram_bridge.go", "internal/desk/telegram_bridge_test.go"}},
+		{"heavy isolated AST test names", heavyDir, "", "go vet ./internal/desk", "go vet ./internal/desk && go test -race -timeout 120s -run 'TestAPIPlugins|TestPluginsAPIACL|TestPluginsAPIHealth' ./internal/desk", []string{"internal/desk/api_plugins.go", "internal/desk/api_plugins_test.go"}},
+		{"heavy shared hub db.go", heavyDir, "", "go vet ./internal/desk", "go test -race -timeout 180s ./internal/desk", []string{"internal/desk/db.go", "internal/desk/db_test.go"}},
+		{"heavy unmatched prod file", heavyDir, "", "go vet ./internal/desk", "go test -race -timeout 180s ./internal/desk", []string{"internal/desk/telegram_bridge.go"}},
+		{"heavy repo-wide wildcard", heavyDir, "", "go vet ./...", "go test -race -timeout 180s ./...", nil},
+		{"explicit TestCmd preserved", heavyDir, "go test -race -timeout 45s ./internal/desk", "go test -race -timeout 45s ./internal/desk", "go test -race -timeout 45s ./internal/desk", []string{"internal/desk/telegram_bridge.go", "internal/desk/telegram_bridge_test.go"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := PromptInput{TaskKey: "VRN-1280", PartKey: "R1", BaseRef: "main", WorktreePath: tc.dir, AllowedPaths: tc.paths, TestCmd: tc.explicit, RequiredChecks: []string{"verify heavy"}}
+			gotLocal, gotEval := optimizeHeavyGoCommands(in, resolveProjectTestCmd(in))
+			if gotLocal != tc.wantLocal || gotEval != tc.wantEval {
+				t.Fatalf("optimizeHeavyGoCommands = (%q, %q), want (%q, %q)", gotLocal, gotEval, tc.wantLocal, tc.wantEval)
+			}
+			wantChain, wantEvalCmd := formatLocalVerifyChainCmd(tc.wantLocal, "main"), formatEvaluateScenarioCmd("VRN-1280", "R1", in.RequiredChecks, tc.wantEval)
+			dispatch, err := BuildDispatchPrompt(in)
+			if err != nil {
+				t.Fatalf("BuildDispatchPrompt: %v", err)
+			}
+			resume, err := BuildResumePrompt(ResumePromptInput{PromptInput: in, HasProviderSession: true})
+			if err != nil {
+				t.Fatalf("BuildResumePrompt: %v", err)
+			}
+			for _, rendered := range []string{dispatch, resume} {
+				if !strings.Contains(rendered, wantChain) || !strings.Contains(rendered, wantEvalCmd) {
+					t.Fatalf("prompt missing chain %q or eval %q:\n%s", wantChain, wantEvalCmd, rendered)
+				}
+			}
+		})
+	}
+}

@@ -169,6 +169,7 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 	}
 
 	testCmd := resolveProjectTestCmd(in)
+	localTestCmd, evalTestCmd := optimizeHeavyGoCommands(in, testCmd)
 	baseRef := resolvePromptBaseRef(in.BaseRef)
 	ctxStep := "Read compact task context"
 	if sanitizeInline(in.Criterion) != "" {
@@ -191,9 +192,9 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 		RequiredChecks:      renderPromptSection(func(b *strings.Builder) { writePromptRequiredChecks(b, in.RequiredChecks) }),
 		ContextStep:         ctxStep,
 		CheckWriteCmd:       formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
-		TestCmdStyleHint:    testCmdStyleHint(testCmd),
-		LocalVerifyChainCmd: formatLocalVerifyChainCmd(testCmd, baseRef),
-		EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
+		TestCmdStyleHint:    testCmdStyleHint(localTestCmd),
+		LocalVerifyChainCmd: formatLocalVerifyChainCmd(localTestCmd, baseRef),
+		EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, evalTestCmd),
 		SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
 		FrictionSection:     renderPromptSection(func(b *strings.Builder) { writePromptFrictionSection(b, taskKey) }),
 		LanguageRule:        strings.TrimSuffix(workerLanguageGuidance(in.Locale, in.DocumentLanguage, in.CommunicationLanguage, in.LanguageEnforcement), "\n"),
@@ -324,6 +325,7 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			allowedPathsSection = renderPromptSection(func(b *strings.Builder) { writePromptAllowedPaths(b, in.AllowedPaths, in.FileBudgets) })
 		}
 		testCmd, baseRef := resolveProjectTestCmd(in.PromptInput), resolvePromptBaseRef(in.BaseRef)
+		localTestCmd, evalTestCmd := optimizeHeavyGoCommands(in.PromptInput, testCmd)
 		data := resumePromptTemplateData{
 			TaskKey:             taskKey,
 			PartKey:             partKey,
@@ -332,9 +334,9 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			ResumeBlock:         resumeBlock,
 			AllowedPathsSection: allowedPathsSection,
 			CheckWriteCmd:       formatBatchCheckWriteCmd(taskKey, partKey, in.WorkRunID, in.AllowedPaths),
-			TestCmdStyleHint:    testCmdStyleHint(testCmd),
-			LocalVerifyChainCmd: formatLocalVerifyChainCmd(testCmd, baseRef),
-			EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
+			TestCmdStyleHint:    testCmdStyleHint(localTestCmd),
+			LocalVerifyChainCmd: formatLocalVerifyChainCmd(localTestCmd, baseRef),
+			EvaluateCmd:         formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, evalTestCmd),
 			SubmitCmd:           formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev),
 			LanguageRule:        strings.TrimSuffix(workerLanguageGuidance(in.Locale, in.DocumentLanguage, in.CommunicationLanguage, in.LanguageEnforcement), "\n"),
 			SubscriptionRule:    strings.TrimSuffix(workerSubscriptionRule, "\n"),
