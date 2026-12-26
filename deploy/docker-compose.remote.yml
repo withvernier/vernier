@@ -51,12 +51,24 @@ services:
       VRN_OAUTH_DEFAULT_ROLE: "${VRN_OAUTH_DEFAULT_ROLE:-viewer}"
       VRN_GIT_AUTO_FETCH: "${VRN_GIT_AUTO_FETCH:-0}"
       VRN_GIT_PUSH_ON_MERGE: "${VRN_GIT_PUSH_ON_MERGE:-0}"
+      # Official plugins are baked read-only into /usr/local/lib/vernier/plugins.
+      # Custom plugins remain disabled by default (fail-closed) and require a
+      # read-only bind mount at /etc/vernier/plugins plus an explicit pins file.
+      VRN_PLUGINS_DIR: "${VRN_PLUGINS_DIR:-/usr/local/lib/vernier/plugins}"
+      VRN_PLUGINS_ALLOW_CUSTOM: "${VRN_PLUGINS_ALLOW_CUSTOM:-0}"
+      VRN_PLUGINS_CUSTOM_DIR: "${VRN_PLUGINS_CUSTOM_DIR:-/etc/vernier/plugins}"
+      VRN_PLUGINS_PINS_FILE: "${VRN_PLUGINS_PINS_FILE:-}"
     volumes:
       - vernier_data:/data
       # Replace with a host bind mount (e.g. /srv/vernier/repo:/workspace) when
       # serving a pre-cloned server Git mirror for Topology C1.
       - vernier_workspace:/workspace
       - vernier_eval:/var/tmp/vernier-eval
+      # Optional read-only mount for operator-pinned custom plugins (ADR-0064).
+      # Set VRN_CUSTOM_PLUGINS_SOURCE=/srv/vernier/plugins (host bind mount),
+      # VRN_PLUGINS_ALLOW_CUSTOM=1, and VRN_PLUGINS_PINS_FILE=/etc/vernier/plugins/SHA256SUMS.
+      # Defaults to an empty read-only named volume so compose works out of the box.
+      - "${VRN_CUSTOM_PLUGINS_SOURCE:-vernier_custom_plugins}:/etc/vernier/plugins:ro"
     expose:
       - "8791"
     restart: unless-stopped
@@ -82,5 +94,6 @@ volumes:
   vernier_data:
   vernier_workspace:
   vernier_eval:
+  vernier_custom_plugins:
   caddy_data:
   caddy_config:

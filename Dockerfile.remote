@@ -17,14 +17,34 @@ ARG BUILD_TIME=unknown
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+COPY pkg/pluginapi/go.mod ./pkg/pluginapi/
+COPY plugins/office/go.mod plugins/office/go.sum ./plugins/office/
+COPY plugins/research/go.mod plugins/research/go.sum ./plugins/research/
+COPY plugins/jira/go.mod plugins/jira/go.sum ./plugins/jira/
+RUN go mod download && \
+    (cd plugins/office && go mod download) && \
+    (cd plugins/research && go mod download) && \
+    (cd plugins/jira && go mod download)
 
 COPY . .
 COPY --from=ui-builder /src/internal/desk/ui/dist ./internal/desk/ui/dist
 RUN LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT} -X main.buildTime=${BUILD_TIME}" && \
     CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn ./cmd/vrn && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-agent ./cmd/vrn-agent && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk
+    CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk && \
+    mkdir -p /out/plugins && \
+    for plugin in office research jira; do \
+      mkdir -p "/out/plugins/${plugin}" && \
+      (cd "plugins/${plugin}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+        -o "/out/plugins/${plugin}/vrn-plugin-${plugin}" "./cmd/vrn-plugin-${plugin}") && \
+      cp "plugins/${plugin}/manifest.json" "/out/plugins/${plugin}/manifest.json" && \
+      chmod 0755 "/out/plugins/${plugin}/vrn-plugin-${plugin}" && \
+      chmod 0644 "/out/plugins/${plugin}/manifest.json"; \
+    done && \
+    (cd /out/plugins && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS) && \
+    chmod 0644 /out/plugins/SHA256SUMS && \
+    (cd /out/plugins && sha256sum -c SHA256SUMS) && \
+    chmod -R a+rX,go-w /out/plugins
 
 FROM debian:bookworm-slim AS runtime
 
@@ -33,13 +53,16 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --gid 10001 vernier && \
     useradd --uid 10001 --gid 10001 --create-home --home-dir /home/vernier --shell /usr/sbin/nologin vernier && \
-    mkdir -p /data /workspace /var/tmp/vernier-eval && \
+    mkdir -p /data /workspace /var/tmp/vernier-eval /etc/vernier/plugins && \
     chown -R vernier:vernier /data /workspace /var/tmp/vernier-eval && \
-    chmod 0700 /data /var/tmp/vernier-eval
+    chown root:root /etc/vernier/plugins && \
+    chmod 0700 /data /var/tmp/vernier-eval && \
+    chmod 0555 /etc/vernier/plugins
 
 COPY --from=go-builder /out/vrn /usr/local/bin/vrn
 COPY --from=go-builder /out/vrn-agent /usr/local/bin/vrn-agent
 COPY --from=go-builder /out/vrn-desk /usr/local/bin/vrn-desk
+COPY --from=go-builder --chown=root:root /out/plugins /usr/local/lib/vernier/plugins
 
 USER vernier
 WORKDIR /workspace
@@ -47,7 +70,9 @@ WORKDIR /workspace
 ENV HOME=/home/vernier \
     VRN_MODE=remote \
     VRN_CONTAINER_MODE=1 \
-    VRN_TMPDIR=/var/tmp/vernier-eval
+    VRN_TMPDIR=/var/tmp/vernier-eval \
+    VRN_PLUGINS_DIR=/usr/local/lib/vernier/plugins \
+    VRN_PLUGINS_ALLOW_CUSTOM=0
 
 EXPOSE 8791
 

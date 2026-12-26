@@ -13,13 +13,65 @@ RESOURCES="$CONTENTS/Resources"
 
 BUNDLE_POSTGRES="${BUNDLE_POSTGRES:-1}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
+BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
+OFFICIAL_PLUGINS=(office research jira)
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 
 validate_app_version_env
 
+plugins_built() {
+  local plugin
+  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+    [[ -x "$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin" ]] || return 1
+    [[ -f "$ROOT_DIR/bin/plugins/$plugin/manifest.json" || -f "$ROOT_DIR/plugins/$plugin/manifest.json" ]] || return 1
+  done
+}
+
+stage_official_plugins() {
+  local plugin bin_src manifest_src
+  [[ ! -L "$HELPERS/plugins" && ! -L "$RESOURCES/plugins" ]] || {
+    echo "ERROR: refusing symlinked plugin staging directory" >&2
+    exit 1
+  }
+  mkdir -p "$HELPERS/plugins" "$RESOURCES/plugins"
+  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+    bin_src="$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin"
+    manifest_src="$ROOT_DIR/bin/plugins/$plugin/manifest.json"
+    if [[ ! -f "$manifest_src" ]]; then
+      manifest_src="$ROOT_DIR/plugins/$plugin/manifest.json"
+    fi
+    if [[ ! -x "$bin_src" || ! -f "$manifest_src" ]]; then
+      echo "ERROR: missing official plugin artifacts for $plugin (expected $bin_src and manifest.json)" >&2
+      exit 1
+    fi
+    mkdir -p "$HELPERS/plugins/$plugin" "$RESOURCES/plugins/$plugin"
+    install -m 755 "$bin_src" "$HELPERS/plugins/$plugin/vrn-plugin-$plugin"
+    install -m 644 "$manifest_src" "$RESOURCES/plugins/$plugin/manifest.json"
+  done
+}
+
+write_bundle_plugin_checksums() {
+  local sums_file="$RESOURCES/plugins/SHA256SUMS" plugin
+  (
+    cd "$CONTENTS"
+    {
+      for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+        printf '%s\n' "Helpers/plugins/$plugin/vrn-plugin-$plugin"
+        printf '%s\n' "Resources/plugins/$plugin/manifest.json"
+      done
+    } | LC_ALL=C sort | while IFS= read -r rel; do
+      shasum -a 256 "$rel"
+    done > "$sums_file"
+  )
+  chmod 644 "$sums_file"
+}
+
 echo "[1/6] Ensuring Vernier Go binaries are built..."
 if [[ ! -x "$ROOT_DIR/bin/vrn-desk" || ! -x "$ROOT_DIR/bin/vrn" || ! -x "$ROOT_DIR/bin/vrn-agent" ]]; then
-  (cd "$ROOT_DIR" && make build)
+  (cd "$ROOT_DIR" && make build-core)
+fi
+if [[ "$BUNDLE_PLUGINS" == "1" ]] && ! plugins_built; then
+  (cd "$ROOT_DIR" && make build-plugins)
 fi
 
 echo "[2/6] Preparing macOS app icon..."
@@ -44,6 +96,15 @@ cp "$ROOT_DIR/bin/vrn-desk" "$HELPERS/vrn-desk"
 cp "$ROOT_DIR/bin/vrn" "$HELPERS/vrn"
 cp "$ROOT_DIR/bin/vrn-agent" "$HELPERS/vrn-agent"
 chmod 755 "$HELPERS/vrn-desk" "$HELPERS/vrn" "$HELPERS/vrn-agent"
+
+if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+  # Official plugin Mach-O binaries live under Contents/Helpers/plugins/<id>/
+  # and metadata under Contents/Resources/plugins/ to avoid APFS collision with
+  # Apple's reserved Contents/PlugIns (.appex) directory.
+  stage_official_plugins
+else
+  echo "Skipping bundled official plugins (BUNDLE_PLUGINS=0)."
+fi
 
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
   echo "[4/6] Bundling relocatable PostgreSQL 17 runtime..."
@@ -83,6 +144,10 @@ fi
 
 echo "[6/6] Signing Vernier.app bottom-up (identity: $SIGN_IDENTITY)..."
 sign_macho_tree_bottom_up "$HELPERS"
+if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+  # Compute plugin checksums after Mach-O signing and before sealing the app bundle.
+  write_bundle_plugin_checksums
+fi
 
 # 3. Sign nested extensions before sealing the host with the same App Group.
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
@@ -95,6 +160,9 @@ else
 fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"
+if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
+  (cd "$CONTENTS" && shasum -a 256 -c Resources/plugins/SHA256SUMS >/dev/null)
+fi
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
   bash "$MACOS_DIR/scripts/test-bundle-postgres.sh" "$HELPERS/postgres"
 fi
