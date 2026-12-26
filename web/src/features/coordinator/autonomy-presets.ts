@@ -343,6 +343,26 @@ export function getHumanAutonomyPresetsCopy(
   return HUMAN_COPY_BY_LOCALE[locale] ?? HUMAN_COPY_BY_LOCALE.en;
 }
 
+const COMPACT_MERGE_LABELS: Partial<Record<Locale, Record<MaxAutoRisk, string>>> = {
+  ru: {
+    low: "Авто · безопасные",
+    standard: "Авто · стандарт",
+    elevated: "Авто · повышенный",
+    all: "Авто · все",
+  },
+  en: {
+    low: "Auto · low risk",
+    standard: "Auto · standard",
+    elevated: "Auto · elevated",
+    all: "Auto · all",
+  },
+};
+
+function getCompactMergeLabels(locale: Locale): Record<MaxAutoRisk, string> | undefined {
+  if (locale in COMPACT_MERGE_LABELS) return COMPACT_MERGE_LABELS[locale];
+  return locale in HUMAN_COPY_BY_LOCALE ? undefined : COMPACT_MERGE_LABELS.en;
+}
+
 /**
  * Formats a calm human-readable label for the TopBar trigger and dial card header
  * without exposing raw internal A0..A4 codes.
@@ -353,16 +373,28 @@ export function formatHumanAutonomyLabel(
   nowMs: number = Date.now(),
 ): { label: string; preset: ResolvedAutonomyPreset; dotClass: string } {
   const preset = resolveAutonomyPreset(axes, nowMs);
+  const mergeLabels = getCompactMergeLabels(locale);
   if (preset !== "custom") {
     const spec = HUMAN_AUTONOMY_PRESETS.find((item) => item.id === preset)!;
     const copy = getHumanAutonomyPresetsCopy(locale);
+    const label =
+      preset === "safe_auto" && mergeLabels
+        ? mergeLabels.low
+        : copy.presets[preset].label;
     return {
-      label: copy.presets[preset].label,
+      label,
       preset,
       dotClass: spec.dotClass,
     };
   }
   const fallback = formatAutonomyCompactLabel(axes, locale, nowMs);
+  if (!fallback.presetId && axes.autoStage === "merge" && mergeLabels) {
+    return {
+      label: mergeLabels[axes.maxAutoRisk],
+      preset: "custom",
+      dotClass: fallback.dotClass,
+    };
+  }
   return {
     label: fallback.label,
     preset: "custom",
