@@ -468,3 +468,87 @@ func TestOptimizationMetricsRouteAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestOptimizationMetricsHandlesMalformedJSONBAndNullBounds(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := initTempPGPool(t, "ctx-opt-jsonb-")
+	app := &App{db: pool, project: "vernier-test"}
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := time.Now().UTC()
+	taskID := "66666666-6666-6666-6666-666666666666"
+	for _, q := range []string{
+		`INSERT INTO ctx_next.task(id, kind, title, owner_id) VALUES ($1, 'work', 'VRN-1297 edge', 'local')`,
+		`INSERT INTO ctx_next.item(task_id, repo, branch) VALUES ($1, 'vernier-test', 'main')`,
+		`INSERT INTO ctx_next.criterion(task_id, code, revision, meaning) VALUES ($1, 'R1', 1, 'part 1')`,
+		`INSERT INTO ctx_next.plan(task_id, rev, body_ref) VALUES ($1, 1, 'sha256:p1')`,
+		`INSERT INTO ctx_next.plan_part(task_id, plan_rev, part) VALUES ($1, 1, 'R1')`,
+		`INSERT INTO ctx_next.part_criterion(task_id, plan_rev, part, code, revision) VALUES ($1, 1, 'R1', 'R1', 1)`,
+	} {
+		mustExec(t, ctx, pool, q, taskID)
+	}
+	var planReq, partReq, runID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO ctx_next.review_request(task_id, plan_rev, part, reviewer, requested_by, artifact_ref, requested_at) VALUES ($1, 1, NULL, 'local', 'agent', 'sha256:p1', $2) RETURNING id`, taskID, now.Add(-6*time.Hour)).Scan(&planReq); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, pool, `INSERT INTO ctx_next.decision(request_id, actor_id, verdict, reason, decided_at) VALUES ($1, 'local', 'approve', 'ok', $2)`, planReq, now.Add(-6*time.Hour))
+	if err := pool.QueryRow(ctx, `INSERT INTO ctx_next.review_request(task_id, plan_rev, part, reviewer, requested_by, artifact_ref, commits, requested_at) VALUES ($1, 1, 'R1', 'local', 'agent', 'sha256:r1', '{}'::jsonb, $2) RETURNING id`, taskID, now.Add(-5*time.Hour)).Scan(&partReq); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO ctx_next.work_run(task_id, plan_rev, part, root, branch, base_sha, holder, started_at, ended_at, outcome, request_id) VALUES ($1, 1, 'R1', '/tmp/wt', 'feat/r1', '0000000000000000000000000000000000000001', 'worker-1', $2, $3, 'submitted', $4) RETURNING id`, taskID, now.Add(-5*time.Hour-10*time.Minute), now.Add(-5*time.Hour), partReq).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, pool, `INSERT INTO ctx_next.work_run(task_id, plan_rev, part, root, branch, base_sha, holder, started_at, ended_at) VALUES ($1, 1, 'R1', '/tmp/wt2', 'feat/r1-open', '0000000000000000000000000000000000000002', 'worker-2', $2, NULL)`, taskID, now.Add(-4*time.Hour-30*time.Minute))
+	mustExec(t, ctx, pool, `
+		INSERT INTO ctx_next.autonomy_audit_log(task_id, request_id, stage, action, risk_tier, gate_snapshot, created_at, updated_at)
+		VALUES
+			($1, $2, 'A2', 'audit_sample', 'low', 'null'::jsonb, $3, $3),
+			($1, $2, 'A4', 'auto_merged', 'low', '["control_level"]'::jsonb, $3, $3)
+	`, taskID, partReq, now.Add(-5*time.Hour))
+	mustExec(t, ctx, pool, `
+		INSERT INTO ctx_next.coordinator_dispatch(task_id, task_key, part_key, profile_id, status, paths, created_at, started_at, ended_at)
+		VALUES
+			($1, 'VRN-1297', 'R1', 'claude', 'failed', 'null'::jsonb, $2, NULL, NULL),
+			($1, 'VRN-1297', 'R2', 'claude', 'stopped', '{}'::jsonb, $2, NULL, NULL),
+			($1, 'VRN-1297', 'R3', 'claude', 'completed', '"scalar"'::jsonb, $2, $3, $4),
+			($1, 'VRN-1297', 'R4', 'claude', 'completed', '[null, "", "internal/desk/http.go"]'::jsonb, $2, $3, $4)
+	`, taskID, now.Add(-5*time.Hour), now.Add(-4*time.Hour-50*time.Minute), now.Add(-4*time.Hour-40*time.Minute))
+
+	// Drop the ledger check constraint to verify query safety against legacy/unconstrained rows.
+	mustExec(t, ctx, pool, `ALTER TABLE ctx_next.run_telemetry DROP CONSTRAINT IF EXISTS run_telemetry_ledger_check`)
+	mustExec(t, ctx, pool, `
+		INSERT INTO ctx_next.run_telemetry(run_id, task_id, part, model, runner_profile, tokens_in, tokens_out, status, ledger, created_at)
+		VALUES
+			($1, 'VRN-1297', 'R1', 'claude-sonnet', 'claude', 100, 20, 'completed', 'null'::jsonb, $2),
+			($1, 'VRN-1297', 'R2', 'claude-sonnet', 'claude', 100, 20, 'completed', '[]'::jsonb, $2),
+			($1, 'VRN-1297', 'R3', 'claude-sonnet', 'claude', 100, 20, 'completed', '{"write_ops":2,"test_runs":"bad","blind_edits":"9999999999999999999999999","rot":null}'::jsonb, $2),
+			($1, 'VRN-1297', 'R4', 'claude-sonnet', 'claude', 100, 20, 'completed', '{"write_ops":1}'::jsonb, $2)
+	`, runID, now.Add(-5*time.Hour))
+
+	req := httptest.NewRequest(http.MethodGet, origin+"/api/metrics/optimization?window=24h", nil)
+	req.Host = testHost
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Authorization", "Bearer "+app.OperatorToken())
+	rec := httptest.NewRecorder()
+	app.Handler(testHost).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/metrics/optimization?window=24h = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got observability.OptimizationMetricsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode optimization metrics: %v", err)
+	}
+	if len(got.TopPathContention) != 1 || got.TopPathContention[0].Path != "internal/desk/http.go" || got.TopPathContention[0].Dispatches != 1 {
+		t.Fatalf("unexpected top_path_contention: %+v", got.TopPathContention)
+	}
+	if len(got.RunnerEconomics) != 1 || got.RunnerEconomics[0].TelemetryRuns != 4 || got.RunnerEconomics[0].BlindEdits != 0 || got.RunnerEconomics[0].UntestedRuns != 2 {
+		t.Fatalf("unexpected runner_economics: %+v", got.RunnerEconomics)
+	}
+	if got.TokenWasteBreakdown == nil || math.Abs(got.TokenWasteBreakdown.Coverage-0.5) > 1e-6 {
+		t.Fatalf("unexpected token_waste_breakdown: %+v", got.TokenWasteBreakdown)
+	}
+	if got.WaveEconomics == nil || got.WaveEconomics.Coverage.Attempts == 0 {
+		t.Fatalf("expected non-nil wave_economics, got %+v", got.WaveEconomics)
+	}
+}
