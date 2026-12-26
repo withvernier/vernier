@@ -41,7 +41,10 @@ import {
 import { DiffFlowOutline } from "./diff-flow-outline";
 import { DiffHoldBanner, useDiffSheetHold } from "./diff-hold-banner";
 import { DiffHunkNotesPanel } from "./diff-hunk-notes-panel";
+import { DiffProvenanceSummaryStrip } from "./diff-provenance-badges";
+import { type DiffSheetProvenanceState, useDiffSheetProvenance } from "./diff-provenance-sheet-hook";
 import { DiffReviewSubthreadPanel } from "./diff-review-subthread-panel";
+import type { ProvenanceReport } from "@/api/desk/hunk-provenance";
 import {
   DiffMutationBanner,
   getDiffMutationLabels,
@@ -355,7 +358,7 @@ export function DiffSheetHeader({
 }
 
 function DiffSheetReviewBanners({
-  entity, activeTarget, diffFiles, isLive, flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, activeFocus, onSelectFile, locale,
+  entity, activeTarget, diffFiles, isLive, flow, plannedPaths, serverOutside, mutationSummary, factSheet, quickFilter, staleFileSet, provenance, activeFocus, onSelectFile, locale,
 }: {
   entity: StreamEntity;
   activeTarget: EntityDiffTarget | null;
@@ -368,6 +371,7 @@ function DiffSheetReviewBanners({
   factSheet: CommitFactSheet | null;
   quickFilter: ReturnType<typeof useDiffSheetQuickFilter<MockDiffFile>>;
   staleFileSet: ReadonlySet<string>;
+  provenance: DiffSheetProvenanceState;
   activeFocus?: DiffFocusTarget;
   onSelectFile: (filePath: string, lineNum?: number) => void;
   locale: ReturnType<typeof useLocale>[0];
@@ -381,6 +385,7 @@ function DiffSheetReviewBanners({
             driftReport={flow.driftReport} hideGenerated={flow.hideGenerated}
             onToggleHideGenerated={flow.toggleHideGenerated} onSelectFile={onSelectFile} locale={locale}
           />
+          <DiffProvenanceSummaryStrip report={provenance.report} onSelectFile={onSelectFile} locale={locale} />
           <DiffMutationBanner
             summary={mutationSummary} activeFilePath={activeFocus?.filePath}
             activeLineNum={activeFocus?.lineNum} onSelectFinding={onSelectFile} locale={locale}
@@ -393,6 +398,7 @@ function DiffSheetReviewBanners({
             orderedFiles={quickFilter.filteredOrderedFiles} orderMode={flow.orderMode}
             hideGenerated={flow.hideGenerated} outOfPlanSet={flow.outOfPlanSet}
             highRiskSet={flow.highRiskSet} staleFileSet={staleFileSet}
+            provenanceReport={provenance.report} provenanceByFile={provenance.byFile}
             activeFilePath={activeFocus?.filePath} defaultExpanded={false}
             onSelectFile={onSelectFile} locale={locale}
           />
@@ -423,6 +429,7 @@ export interface DiffSheetProps {
   mutationOutput?: string | null;
   mutationSummary?: DiffMutationSummary | null;
   factSheet?: CommitFactSheet | null;
+  provenanceReport?: ProvenanceReport | null;
   onAddCodeRemark: (
     filePath: string,
     lineKey: string,
@@ -535,6 +542,10 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
   const codeRemarksCount = remarks.filter((r) => r.source === "code").length + persistedCount;
   const hold = useDiffSheetHold(entity, nav.activeTarget, isLive, nav.effectiveFocusTarget, diffFiles);
+  const provenance = useDiffSheetProvenance({
+    rawEntity, entity, activeTarget: nav.activeTarget, isLive, locale,
+    provenanceProp: props.provenanceReport, mutationAnnotations: mutationAnnotationsByFile,
+  });
 
   return (
     <div
@@ -562,13 +573,11 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
         entity={entity} activeTarget={nav.activeTarget} diffFiles={diffFiles} isLive={isLive}
         flow={flow} plannedPaths={plannedPaths} serverOutside={serverOutside}
         mutationSummary={mutationSummary} factSheet={activeFactSheet} quickFilter={quickFilter}
-        staleFileSet={staleFileSet} activeFocus={nav.effectiveFocusTarget}
+        staleFileSet={staleFileSet} provenance={provenance} activeFocus={nav.effectiveFocusTarget}
         onSelectFile={nav.handleSelectFile} locale={locale}
       />
 
-      <CodeDiffAnnotationsProvider
-        value={mutationAnnotationsByFile.size > 0 ? mutationAnnotationsByFile : null}
-      >
+      <CodeDiffAnnotationsProvider value={provenance.mergedAnnotations}>
         <StreamDiffPane
           entity={entity}
           docs={docs}
