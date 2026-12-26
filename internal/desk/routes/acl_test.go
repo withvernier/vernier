@@ -196,3 +196,89 @@ func TestReviewSubthreadACLOperatorMaintainerOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSnapshotsACLMatrix(t *testing.T) {
+	reg := DefaultACLRegistry()
+	readEndpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/runs/42/snapshots"},
+		{http.MethodGet, "/api/runs/42/snapshots/diff"},
+	}
+	writeEndpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/runs/42/snapshots"},
+		{http.MethodPost, "/api/runs/42/snapshots/blobs"},
+	}
+
+	// Local mode: operator and agent allowed; connector and unknown denied.
+	for _, ep := range append(readEndpoints, writeEndpoints...) {
+		for _, role := range []deskkit.PrincipalRole{
+			deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown,
+		} {
+			allowed, matched := reg.Authorize(role, ep.method, ep.path)
+			want := role == deskkit.RoleOperator || role == deskkit.RoleAgent
+			if !matched || allowed != want {
+				t.Fatalf("local %s %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, role, matched, allowed, want)
+			}
+		}
+	}
+
+	// Remote mode: read allows admin/maintainer/member/viewer/agent; write denies viewer and actor-without-role.
+	remoteCases := []struct {
+		name      string
+		principal deskkit.Principal
+		wantRead  bool
+		wantWrite bool
+	}{
+		{"admin", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true, true},
+		{"maintainer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, true, true},
+		{"member", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, true, true},
+		{"viewer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, true, false},
+		{"actor-without-role", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:norole"}, true, false},
+		{"agent", deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}, true, true},
+		{"connector", deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}, false, false},
+		{"unknown", deskkit.Principal{Role: deskkit.RoleUnknown, ID: "unknown"}, false, false},
+	}
+	for _, tc := range remoteCases {
+		for _, ep := range readEndpoints {
+			allowed, matched := reg.AuthorizePrincipal(tc.principal, ep.method, ep.path, true)
+			if !matched || allowed != tc.wantRead {
+				t.Fatalf("remote read %s %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, tc.name, matched, allowed, tc.wantRead)
+			}
+		}
+		for _, ep := range writeEndpoints {
+			allowed, matched := reg.AuthorizePrincipal(tc.principal, ep.method, ep.path, true)
+			if !matched || allowed != tc.wantWrite {
+				t.Fatalf("remote write %s %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, tc.name, matched, allowed, tc.wantWrite)
+			}
+		}
+	}
+
+	// Unregistered HTTP methods and sibling routes remain strictly deny-by-default.
+	disallowed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/runs/42/snapshots"},
+		{http.MethodPatch, "/api/runs/42/snapshots"},
+		{http.MethodDelete, "/api/runs/42/snapshots"},
+		{http.MethodGet, "/api/runs/42/snapshots/blobs"},
+		{http.MethodDelete, "/api/runs/42/snapshots/blobs"},
+		{http.MethodPost, "/api/runs/42/snapshots/diff"},
+		{http.MethodDelete, "/api/runs/42/snapshots/diff"},
+		{http.MethodGet, "/api/runs/42/other"},
+	}
+	admin := deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}
+	for _, ep := range disallowed {
+		if reg.CanAccessPrincipal(admin, ep.method, ep.path, true) || reg.CanAccess(deskkit.RoleOperator, ep.method, ep.path) {
+			t.Fatalf("unregistered %s %s must be denied", ep.method, ep.path)
+		}
+	}
+}

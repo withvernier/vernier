@@ -1,6 +1,7 @@
 package transaction
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
+
+import "vernier/internal/gitcheck"
 
 func (w Work) CheckStartAdmission(c Command, cand dbgen.RunGetStartCandidateRow) ([]string, error) {
 	plan, repo := int(cand.PlanRev), cand.Repo
@@ -395,6 +398,7 @@ func (w Work) endRun(c Command, request int64) error {
 	if holder := strings.TrimSpace(c.Holder); holder != "" && holder != curHolder {
 		return problem("Завершить запуск может только его текущий владелец")
 	}
+	meta, metaErr := q.RunSnapshotGetRunMeta(w.Context, c.Run)
 	if _, err := q.RunEnd(w.Context, dbgen.RunEndParams{
 		RequestID: request,
 		ID:        c.Run,
@@ -402,5 +406,40 @@ func (w Work) endRun(c Command, request int64) error {
 	}); err != nil {
 		return err
 	}
-	return q.RunCancelPendingHandoffs(w.Context, c.Run)
+	if err := q.RunCancelPendingHandoffs(w.Context, c.Run); err != nil {
+		return err
+	}
+	if metaErr == nil {
+		w.cleanupLiveSnapshotRef(c.Run, meta)
+	}
+	return nil
+}
+
+// cleanupLiveSnapshotRef deterministically removes refs/vernier/live/<run_id> when a run ends
+// without touching refs/vernier/runs/<run_id> or immutable review_request_git_snapshot rows.
+func (w Work) cleanupLiveSnapshotRef(runID int64, meta dbgen.RunSnapshotGetRunMetaRow) {
+	if runID <= 0 {
+		return
+	}
+	var candidates []string
+	if w.Services != nil && meta.Repo != "" && meta.Repo != "none" {
+		if r, ok := w.Services.RepoForBranch(meta.Repo, meta.TargetBranch); ok && strings.TrimSpace(r.Path) != "" {
+			candidates = append(candidates, strings.TrimSpace(r.Path))
+		} else if r, ok := w.Services.Repos[meta.Repo]; ok && strings.TrimSpace(r.Path) != "" {
+			candidates = append(candidates, strings.TrimSpace(r.Path))
+		}
+	}
+	if root := strings.TrimSpace(meta.Root); root != "" && (len(candidates) == 0 || candidates[0] != root) {
+		candidates = append(candidates, root)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(w.Context, 5*time.Second)
+	defer cancel()
+	for _, dir := range candidates {
+		if err := gitcheck.DefaultSnapshotBackend.CleanupLiveSnapshotRef(ctx, dir, runID); err == nil {
+			return
+		}
+	}
 }

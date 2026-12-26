@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen/metricsdb"
+	"vernier/internal/gitcheck"
 	"vernier/skills"
 )
 
@@ -28,6 +29,7 @@ type dispatchTelemetry struct {
 	turns           *coordinator.ObservedTurnCounter
 	flush           dispatchTelemetryFlush
 	episode         *coordinator.EpisodeRecorder
+	snapshots       *dispatchSnapshotTracker
 	episodeOnce     sync.Once
 	finalEpisode    *coordinator.EpisodeTrace
 	retrospective   dispatchEpisodeRetrospective
@@ -39,8 +41,9 @@ type dispatchTelemetry struct {
 }
 
 type supervisorTelemetryRegistry struct {
-	mu      sync.Mutex
-	entries map[int64]*dispatchTelemetry
+	mu              sync.Mutex
+	entries         map[int64]*dispatchTelemetry
+	snapshotBackend gitcheck.SnapshotBackend
 }
 
 func newSupervisorTelemetryRegistry() *supervisorTelemetryRegistry {
@@ -73,6 +76,9 @@ func (s *DeskCoordinatorSupervisor) attachDispatchTelemetry(d CoordinatorDispatc
 		if workRunID > 0 {
 			existing.workRunID = workRunID
 		}
+		if existing.snapshots == nil {
+			existing.snapshots = newDispatchSnapshotTracker(profile)
+		}
 		return existing
 	}
 	profileID := firstNonEmptyString(d.ProfileID, profile.Label, profile.Binary)
@@ -89,6 +95,7 @@ func (s *DeskCoordinatorSupervisor) attachDispatchTelemetry(d CoordinatorDispatc
 		acc:          newDispatchUsageAccumulator(profile, firstNonEmptyString(d.ProfileID, profile.Binary)),
 		turns:        coordinator.NewObservedTurnCounter(profile),
 		episode:      newDispatchEpisodeRecorder(profile, d.WorktreePath),
+		snapshots:    newDispatchSnapshotTracker(profile),
 	}
 	reg.entries[d.ID] = dt
 	return dt
@@ -159,6 +166,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 			s.observeDispatchUsage(ad, ev)
 			ad.telemetry.turns.Observe(ev)
 			ad.observeEpisodeEvent(ev)
+			s.observeDispatchSnapshotEvent(ad, ev)
 		}
 		if ledger := ad.currentLedger(); ledger != nil {
 			ledger.Observe(ev)

@@ -2,6 +2,7 @@ package gitcheck
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,67 @@ func TestCaptureWorktreeCheckpointPinDiffAndGC(t *testing.T) {
 		t.Fatalf("DeleteLiveTreeRef second call must be idempotent: %v", err)
 	}
 	if got, err := ReadLiveTreeRef(ctx, dir, 42); err != nil || got != "" {
+		t.Fatalf("ReadLiveTreeRef after delete = (%q, %v), want empty", got, err)
+	}
+}
+
+func TestLiveCheckpointUnifiedInteropWithSnapshotBackend(t *testing.T) {
+	ctx := context.Background()
+	dir := liveRefInitRepo(t)
+	liveRefWrite(t, filepath.Join(dir, "a.go"), "package demo\nfunc A() int { return 1 }\n")
+	liveRefGit(t, dir, "add", "a.go")
+	liveRefGit(t, dir, "commit", "-m", "init")
+	baseSHA := liveRefGit(t, dir, "rev-parse", "HEAD")
+
+	if LiveRunRefPrefix != LiveSnapshotRefPrefix {
+		t.Fatalf("ref prefix mismatch: %q != %q", LiveRunRefPrefix, LiveSnapshotRefPrefix)
+	}
+	if _, err := LiveRunRef(0); !errors.Is(err, ErrSnapshotInvalidRunID) {
+		t.Fatalf("LiveRunRef(0) = %v, want ErrSnapshotInvalidRunID", err)
+	}
+
+	backend := NewGitSnapshotBackend()
+	liveRefWrite(t, filepath.Join(dir, "a.go"), "package demo\nfunc A() int { return 2 }\n")
+	liveRefWrite(t, filepath.Join(dir, "z.go"), "package demo\nfunc Z() int { return 1 }\n")
+
+	// Step 1: GitSnapshotBackend pins a commit ref and populates unified LiveCheckpoint fields.
+	cp1, err := backend.CaptureLiveCheckpoint(ctx, dir, 88)
+	if err != nil {
+		t.Fatalf("backend.CaptureLiveCheckpoint: %v", err)
+	}
+	if cp1.RunID != 88 || cp1.BaseSHA != baseSHA || cp1.RefOID == "" || !slices.Equal(cp1.ChangedFiles, []string{"a.go", "z.go"}) {
+		t.Fatalf("unexpected backend cp1: %+v", cp1)
+	}
+	if treeOID, err := ReadLiveTreeRef(ctx, dir, 88); err != nil || treeOID != cp1.TreeSHA {
+		t.Fatalf("ReadLiveTreeRef over commit ref = (%q, %v), want %q", treeOID, err, cp1.TreeSHA)
+	}
+
+	// Step 2: CaptureWorktreeCheckpoint pins a direct tree ref and populates RunID/RefOID.
+	liveRefWrite(t, filepath.Join(dir, "a.go"), "package demo\nfunc A() int { return 3 }\n")
+	cp2, err := CaptureWorktreeCheckpoint(ctx, dir, 88, cp1.TreeSHA)
+	if err != nil {
+		t.Fatalf("CaptureWorktreeCheckpoint: %v", err)
+	}
+	if cp2.RunID != 88 || cp2.RefOID != cp2.TreeSHA || cp2.ParentTreeSHA != cp1.TreeSHA || !slices.Equal(cp2.ChangedFiles, []string{"a.go"}) {
+		t.Fatalf("unexpected worktree cp2: %+v", cp2)
+	}
+	if resolved, err := backend.ResolveLiveSnapshotTree(ctx, dir, 88); err != nil || resolved != cp2.TreeSHA {
+		t.Fatalf("ResolveLiveSnapshotTree over tree ref = (%q, %v), want %q", resolved, err, cp2.TreeSHA)
+	}
+
+	// Step 3: GitSnapshotBackend chains ParentTreeSHA seamlessly from the direct tree ref.
+	liveRefWrite(t, filepath.Join(dir, "a.go"), "package demo\nfunc A() int { return 4 }\n")
+	cp3, err := backend.CaptureLiveCheckpoint(ctx, dir, 88)
+	if err != nil {
+		t.Fatalf("backend.CaptureLiveCheckpoint cp3: %v", err)
+	}
+	if cp3.ParentTreeSHA != cp2.TreeSHA || !slices.Equal(cp3.ChangedFiles, []string{"a.go", "z.go"}) {
+		t.Fatalf("unexpected chained cp3: %+v", cp3)
+	}
+	if err := DeleteLiveTreeRef(ctx, dir, 88); err != nil {
+		t.Fatalf("DeleteLiveTreeRef over commit ref: %v", err)
+	}
+	if got, err := ReadLiveTreeRef(ctx, dir, 88); err != nil || got != "" {
 		t.Fatalf("ReadLiveTreeRef after delete = (%q, %v), want empty", got, err)
 	}
 }
