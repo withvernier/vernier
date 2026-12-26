@@ -12,7 +12,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/pgops"
 )
 
 const AttentionRiverQueue = "task_attention"
@@ -41,7 +40,10 @@ func (AttentionJobArgs) InsertOpts() river.InsertOpts {
 
 // EnqueueTaskAttentionTx inserts the job in the transaction that records the
 // obligation. The caller must propagate an insert error to roll back both.
-func EnqueueTaskAttentionTx(ctx context.Context, tx pgx.Tx, queue *pgops.RiverQueue, args AttentionJobArgs) (*rivertype.JobInsertResult, error) {
+func EnqueueTaskAttentionTx(ctx context.Context, tx pgx.Tx, queue RiverTxInserter, args AttentionJobArgs) (*rivertype.JobInsertResult, error) {
+	if queue == nil {
+		return nil, errors.New("Task Attention queue is required")
+	}
 	if args.ProjectID == "" || args.AttentionID <= 0 {
 		return nil, errors.New("Task Attention job requires a project and an attention ID")
 	}
@@ -50,6 +52,23 @@ func EnqueueTaskAttentionTx(ctx context.Context, tx pgx.Tx, queue *pgops.RiverQu
 		return nil, fmt.Errorf("enqueue Task Attention %d: %w", args.AttentionID, err)
 	}
 	return result, nil
+}
+
+// EnqueueTaskAttentionTx inserts a Task Attention River job in the caller's
+// transaction, lazily bootstrapping the insert-only River client if needed.
+func (c *Engine) EnqueueTaskAttentionTx(ctx context.Context, tx pgx.Tx, projectID string, attentionID int64) error {
+	if c == nil || c.app == nil || c.app.DB == nil {
+		return errors.New("Task Attention engine database is required")
+	}
+	queue, err := ensureInsertOnlyRiverQueue(ctx, c.app.DB, &c.riverMu, &c.riverQueue)
+	if err != nil {
+		return fmt.Errorf("init Task Attention River queue: %w", err)
+	}
+	_, err = EnqueueTaskAttentionTx(ctx, tx, queue, AttentionJobArgs{
+		ProjectID:   projectID,
+		AttentionID: attentionID,
+	})
+	return err
 }
 
 // AttentionRiverWorker uses the Desk reconciler's domain leases and routing.
@@ -98,13 +117,13 @@ func (w *AttentionRiverWorker) Work(ctx context.Context, job *river.Job[Attentio
 	if err := w.engine.routeAttention(ctx, args.ProjectID, claim); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A new owner or a concurrent task write invalidated this claim.
-			return river.JobSnooze(attentionPollInterval)
+			return river.JobSnooze(attentionSnoozeInterval)
 		}
 		return fmt.Errorf("route Task Attention %d: %w", args.AttentionID, err)
 	}
 	if !slices.Contains(claim.ids, args.AttentionID) {
 		// The older group for this task ran first. Keep this obligation queued.
-		return river.JobSnooze(attentionPollInterval)
+		return river.JobSnooze(attentionSnoozeInterval)
 	}
 	return nil
 }
@@ -125,7 +144,7 @@ func (w *AttentionRiverWorker) claim(ctx context.Context, args AttentionJobArgs)
 		// Snoozes preserve River's retry budget while Desk waits for a due
 		// group or an existing lease. Clamp the delay so a newer group can
 		// observe an early commit or an operator reschedule.
-		wait = max(attentionPollInterval, time.Duration(min(info.WaitSeconds, 2)*float64(time.Second)))
+		wait = max(attentionSnoozeInterval, time.Duration(min(info.WaitSeconds, 2)*float64(time.Second)))
 		lockedTaskID, err := q.LockReadyAttentionTask(ctx, dbgen.LockReadyAttentionTaskParams{
 			ProjectID: args.ProjectID,
 			TaskID:    &info.TaskID,

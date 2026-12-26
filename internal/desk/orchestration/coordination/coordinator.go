@@ -63,8 +63,11 @@ type Engine struct {
 	started    bool
 	stopped    bool
 	cancel     context.CancelFunc
-	watcher    *coordinator.ConfigWatcher
-	wg         sync.WaitGroup
+	watcher       *coordinator.ConfigWatcher
+	wg            sync.WaitGroup
+	riverMu       sync.Mutex
+	riverQueue    *pgops.RiverQueue
+	attentionWake chan struct{}
 }
 
 func (a *Services) CoordinatorEngine() *Engine {
@@ -76,7 +79,7 @@ func (a *Services) CoordinatorEngine() *Engine {
 	}
 	c := &Engine{
 		app: a, stopped: services.closing, coordCfg: coordinator.DefaultCoordinatorConfig(),
-		runnersCfg: coordinator.DefaultRunnersConfig(), lookPath: exec.LookPath,
+		runnersCfg: coordinator.DefaultRunnersConfig(), lookPath: exec.LookPath, attentionWake: make(chan struct{}, 1),
 		lastReport: schedule.Report{Compatible: []schedule.Part{}, Waiting: []schedule.Waiting{}, Active: []schedule.Active{}},
 	}
 	services.coordinator = c
@@ -172,7 +175,7 @@ func (c *Engine) Start() {
 
 	go func() {
 		defer c.wg.Done()
-		c.runAttentionReconciler(ctx)
+		c.runAttentionRiver(ctx)
 	}()
 	c.LoadConfigsFromDisk()
 	c.EnsureDefaultSupervisor()
@@ -325,6 +328,7 @@ func (a *Services) RefreshCoordinator(ctx context.Context, triggerKind string, t
 }
 
 func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (CoordinatorStatusResponse, error) {
+	c.signalAttentionRiver()
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if c.app.DB == nil {

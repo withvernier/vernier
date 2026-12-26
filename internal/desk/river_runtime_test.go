@@ -127,10 +127,6 @@ func assertRiverRuntimeDrains(t *testing.T, app *App, pipeline *signalPipelineFi
 
 func testRiverRuntimeAttention(t *testing.T) {
 	f := newProjectFixture(t)
-	f.app.StartCoordinator()
-	// Give River exclusive responsibility for this obligation in the test.
-	f.app.coordination().StopCoordinator()
-	waitRiverRuntimeSchema(t, f.app.db)
 	task := f.post(t, Command{Action: "create", Title: "River attention"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "Review the update"}}}, 200)
 	f.post(t, Command{Action: "receive", Task: task, Part: "R1", Title: "Update", Body: "Check the latest requirement."}, 200)
@@ -140,7 +136,19 @@ func testRiverRuntimeAttention(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Status != "pending" {
 		t.Fatalf("want one pending attention obligation, got %+v, error %v", rows, err)
 	}
-	jobID := insertLiveAttentionJob(t, f.app.db, coordination.AttentionJobArgs{ProjectID: project, AttentionID: rows[0].ID})
+	var jobID int64
+	if err := f.app.db.QueryRow(t.Context(), `SELECT id FROM ctx_next.river_job
+		WHERE queue = $1 AND kind = 'task_attention_delivery'
+			AND args->>'project_id' = $2 AND (args->>'attention_id')::bigint = $3`,
+		coordination.AttentionRiverQueue, project, rows[0].ID).Scan(&jobID); err != nil || jobID <= 0 {
+		t.Fatalf("want transactionally enqueued attention River job, got id=%d err=%v", jobID, err)
+	}
+	if dupID := insertLiveAttentionJob(t, f.app.db, coordination.AttentionJobArgs{ProjectID: project, AttentionID: rows[0].ID}); dupID != jobID {
+		t.Fatalf("duplicate attention River enqueue = %d, want existing job %d", dupID, jobID)
+	}
+
+	f.app.StartCoordinator()
+	waitRiverRuntimeActive(t, f.app)
 	waitSignalRiverCondition(t, "River attention escalation", func(ctx context.Context) (bool, error) {
 		var routed bool
 		err := f.app.db.QueryRow(ctx, `SELECT j.state = 'completed' AND a.status = 'escalated' AND a.outcome_ref IS NOT NULL

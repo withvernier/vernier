@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	attentionPollInterval  = 250 * time.Millisecond
-	attentionRiverInterval = time.Second
-	attentionLeaseSeconds  = 30
+	attentionSnoozeInterval = 250 * time.Millisecond
+	attentionRiverInterval  = time.Second
+	attentionLeaseSeconds   = 30
 )
 
 type attentionClaim struct {
@@ -57,24 +57,68 @@ func (c *Engine) RegisterAttentionReconciler(workers *river.Workers) *river.Peri
 	}, &river.PeriodicJobOpts{RunOnStart: true})
 }
 
-func (c *Engine) runAttentionReconciler(ctx context.Context) {
-	if c.app.DB == nil || c.app.Project == "" {
+func (c *Engine) signalAttentionRiver() {
+	if c == nil || c.attentionWake == nil {
 		return
 	}
-	host, _ := c.app.RuntimeHost.(interface{ AttentionRiverActive() bool })
-	ticker := time.NewTicker(attentionPollInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		if host != nil && host.AttentionRiverActive() {
-			return
+	select {
+	case c.attentionWake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Engine) hasOpenAttention(ctx context.Context) bool {
+	rows, err := dbgen.New(c.app.DB).ListAttentionMetrics(ctx, dbgen.ListAttentionMetricsParams{
+		Until: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		switch row.Status {
+		case "pending", "deferred", "claimed", "routing":
+			return true
 		}
-		pgops.LogNonFatalErr("attention.reconcile", c.ReconcileOnce(ctx), context.Canceled)
+	}
+	return false
+}
+
+func (c *Engine) runAttentionRiver(ctx context.Context) {
+	if c.app == nil || c.app.DB == nil || c.app.Project == "" {
+		return
+	}
+	if host, ok := c.app.RuntimeHost.(interface{ AttentionRiverManaged() bool }); ok && host.AttentionRiverManaged() {
+		return
+	}
+	for !c.hasOpenAttention(ctx) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-c.attentionWake:
 		}
 	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, NewAttentionRiverWorker(c))
+	bootCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	runtime, err := pgops.BootstrapRiver(bootCtx, c.app.DB, river.Config{
+		Workers:         workers,
+		Queues:          map[string]river.QueueConfig{AttentionRiverQueue: {MaxWorkers: 2}},
+		PeriodicJobs:    []*river.PeriodicJob{c.RegisterAttentionReconciler(workers)},
+		SoftStopTimeout: 5 * time.Second,
+	})
+	cancel()
+	if err != nil {
+		pgops.LogNonFatalErr("attention.river.bootstrap", err, context.Canceled)
+		return
+	}
+	if err := runtime.Start(ctx); err != nil {
+		pgops.LogNonFatalErr("attention.river.start", err, context.Canceled)
+		return
+	}
+	<-ctx.Done()
+	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stopCancel()
+	pgops.LogNonFatalErr("attention.river.stop", runtime.Stop(stopCtx))
 }
 
 // ReconcileOnce claims and routes a bounded batch of due attention obligations.
