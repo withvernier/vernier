@@ -369,7 +369,7 @@ export function RunPassportStrip({
           : undefined
       }
       className={cn(
-        "flex flex-wrap items-center gap-1.5 rounded-xl border border-border-subtle bg-surface-subtle/50 px-2.5 py-1.5",
+        "flex flex-wrap items-center gap-1.5 rounded-xl border border-border-subtle bg-surface-subtle/50 min-h-[42px] px-3.5 py-2",
         className,
       )}
     >
