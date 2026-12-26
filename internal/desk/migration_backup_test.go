@@ -240,7 +240,8 @@ func TestMigrationBackupProbedRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, root := migrationFixture(t, 4, all)
-	mustExec(t, ctx, a.db, "DROP TABLE review_diff_comment")
+	// CASCADE drops the dependent FK from 061_operator_hunk_notes.sql while keeping the table schema probe intact.
+	mustExec(t, ctx, a.db, "DROP TABLE review_diff_comment CASCADE")
 	if err := migrationsFor(a).migrateOnOpen(ctx, root, true); err != nil {
 		t.Fatal(err)
 	}
