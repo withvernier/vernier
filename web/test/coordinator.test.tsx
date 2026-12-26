@@ -245,7 +245,7 @@ describe("#coordinator sheet: stalled state, live logs, and runner settings", ()
         onOpenTask: noop, onApprove: noop, onSkip: noop, onStopDispatch: noop, onRetryDispatch: noop,
       }),
     ));
-    expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('role="dialog"'); expect(html).toContain("max-w-[1040px]");
+    expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('role="dialog"'); expect(html).toContain('data-chat-layout="drawer"'); expect(html).toContain("max-w-[780px]");
     expect(html).toContain('data-slot="overlay-header"'); expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain("Вернуться");
     expect(html).toContain("Esc"); expect(html).not.toContain('data-chat-dock-start-wave="true"'); expect(html).toContain('data-dock-pending-dispatch="101"');
     expect(html).toContain('data-dock-dispatch-row="205"'); expect(html).toContain("Завис"); expect(html).toContain('data-dock-dispatch-log-toggle="205"');
@@ -489,7 +489,7 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
     expect(todayHtml).toContain('data-slot="overlay-header"');
     const html = renderStage({ kind: "coordinator" });
     expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('aria-label="Чат с агентом"');
-    expect(html).toContain("max-w-[1040px]"); expect(html).toContain('data-slot="overlay-header"');
+    expect(html).toContain('data-chat-panel-layout="drawer"'); expect(html).toContain("max-w-[840px]"); expect(html).not.toContain("max-w-[1040px]"); expect(html).toContain('data-slot="overlay-header"');
     expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-chat-dock-open-settings="true"');
     expect(html).not.toContain('data-agent-chat-toggle-settings="true"');
     expect(html).toContain('data-agent-chat-toggle-sessions="true"'); expect(html).toContain('data-agent-chat-cards-filter="true"');
