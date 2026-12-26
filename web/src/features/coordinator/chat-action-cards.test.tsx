@@ -494,4 +494,58 @@ describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () =>
     expect(visibleText).toContain("Сырой вывод");
     expect(visibleText).not.toContain("51a832b3");
   });
+
+  it("prevents horizontal clipping in AgentChatOverlay and wraps unbroken commit SHAs and paths in ChatActionCardMessage", () => {
+    const longSha = "commit:dc73bbfde314db37051c270a082776d7e78cd1f2";
+    const longPath =
+      "web/src/features/coordinator/long-unbroken-segment/chat-action-card-message.tsx";
+    const card = makeCard({
+      id: 95,
+      turn_id: 0,
+      title: `Проверить ${longSha}`,
+      summary: `Изменения в ${longPath} для ${longSha}`,
+      rationale: [`Артефакт ${longSha} и путь ${longPath}`],
+      foil: `Сверьте ${longSha} перед подтверждением`,
+    });
+
+    const overlayHtml = renderToStaticMarkup(
+      React.createElement(AgentChatOverlayView, {
+        chiefStatus: makeChiefStatus(),
+        sessions: [makeChiefStatus().session!],
+        selectedSessionId: null,
+        onSelectSession: noop,
+        cards: [card],
+        cardsStateDigest: "digest-v1",
+        chatEntries: [],
+        runners: [],
+        chiefProfile: "claude",
+        onChangeChiefProfile: noop,
+        enabled: true,
+        busyAction: null,
+        onWake: noop,
+        onResetSession: noop,
+        onDecideCard: noop,
+        onClose: noop,
+      }),
+    );
+
+    expect(overlayHtml).toMatch(
+      /data-agent-chat-scroll="true"[^>]*overflow-y-auto overflow-x-hidden/,
+    );
+    expect(overlayHtml).toContain("mx-auto flex w-full min-w-0 max-w-[820px]");
+    expect(overlayHtml).toMatch(
+      /data-agent-chat-standalone-card="95"[^>]*min-w-0 max-w-full/,
+    );
+    expect(overlayHtml).toMatch(
+      /data-action-card="95"[^>]*min-w-0 max-w-full overflow-hidden[^>]*break-words/,
+    );
+    expect(overlayHtml).toMatch(
+      /<h4[^>]*min-w-0[^>]*break-words \[overflow-wrap:anywhere\][^>]*>Проверить commit:dc73bbfde314db37051c270a082776d7e78cd1f2<\/h4>/,
+    );
+    expect(overlayHtml).toMatch(
+      /<p[^>]*min-w-0[^>]*break-words \[overflow-wrap:anywhere\][^>]*>Изменения в /,
+    );
+    expect(overlayHtml).toContain(longSha);
+    expect(overlayHtml).toContain(longPath);
+  });
 });

@@ -413,7 +413,11 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             onRebuildExpiredCard={p.onRebuildExpiredCard} onOpenTask={ctl.openTask}
           />
         ) : (
-          <div key={item.key} data-agent-chat-standalone-card={item.card.id}>
+          <div
+            key={item.key}
+            data-agent-chat-standalone-card={item.card.id}
+            className="min-w-0 max-w-full"
+          >
             <ChatActionCardMessage
               card={item.card} stateDigest={p.cardsStateDigest} expiredReason={p.expiredCardIds?.[item.card.id]}
               isLatestTurn={false}
@@ -450,10 +454,10 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           <Button variant="outline" size="xs" onClick={() => p.onSelectSession(null)}>{tr("coordinator.chatBackToActive")}</Button>
         </div>
       )}
-      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-4 sm:px-6 py-4">
-        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-3.5">
+      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar px-4 sm:px-6 py-4">
+        <div className="mx-auto flex w-full min-w-0 max-w-[820px] flex-col gap-3.5">
           {ctl.viewedSession?.compaction_summary && (
-            <div className="rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-[11.5px] text-muted-foreground">
+            <div className="min-w-0 rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-[11.5px] text-muted-foreground break-words [overflow-wrap:anywhere]">
               <span className="font-medium text-foreground-secondary">{tr("coordinator.chiefContextSummary")}</span>
               {ctl.viewedSession.compaction_summary}
             </div>
@@ -527,7 +531,7 @@ export function AgentChatOverlayView(p: ViewProps) {
         </ScrollFade>
       )}
       <div hidden={ctl.showIntake} className={cn(
-        "min-h-0 flex-1 flex-col overflow-hidden lg:flex-row",
+        "min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-row",
         !ctl.showIntake && "flex",
       )}>
         {ctl.sessionsOpen && (

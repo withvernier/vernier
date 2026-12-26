@@ -33,9 +33,9 @@ import type {
 
 const CHIP = "h-4 px-1.5 py-0 text-[10px]";
 const LINK =
-  "mx-0.5 inline-flex items-center gap-0.5 font-mono text-[11px] font-medium text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground cursor-pointer";
+  "mx-0.5 inline-flex max-w-full items-center gap-0.5 font-mono text-[11px] font-medium text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground cursor-pointer break-words [overflow-wrap:anywhere]";
 const SRC =
-  "inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] font-semibold text-foreground";
+  "inline-flex max-w-full shrink-0 items-center gap-0.5 font-mono text-[11px] font-semibold text-foreground break-words [overflow-wrap:anywhere]";
 const WARN =
   "rounded-r-lg border-l-2 border-warning-fg/75 bg-warning-bg/25 px-3 py-2 text-[11.5px] text-warning-fg";
 type CardAccentKind = "question" | "plan" | "risk" | "merge" | "dispatch";
@@ -216,7 +216,7 @@ function resolveCard(
         ? t("coordinator.cardStatusExpired")
         : rawL,
     stVar: (isProminentExp ? "warning" : isExp ? "neutral" : rawV) as DiceStatusVariant,
-    tone: `relative overflow-hidden rounded-xl border coss-panel transition-colors ${bg}`,
+    tone: `relative min-w-0 max-w-full overflow-hidden rounded-xl border coss-panel transition-colors break-words ${bg}`,
     kind: KIND_KEYS[c.kind] ? t(KIND_KEYS[c.kind]) : c.kind,
   };
 }
@@ -228,8 +228,8 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
   const foil = (card.foil || "").trim();
   const spin = busyAction === "chief-wake" ? "size-3 animate-spin" : "size-3";
   const box = m.isPend || m.isActiveGate
-    ? "space-y-2.5"
-    : "mt-2.5 space-y-2.5 border-t border-border-subtle/70 pt-2.5";
+    ? "min-w-0 space-y-2.5"
+    : "mt-2.5 min-w-0 space-y-2.5 border-t border-border-subtle/70 pt-2.5";
   return (
     <div
       data-chat-card-details={m.isPend || m.isActiveGate ? undefined : card.id}
@@ -243,7 +243,7 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
         >
           <span className="flex min-w-0 flex-1 items-start gap-1.5">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span className="[overflow-wrap:anywhere]">
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
               {p.expiredReason?.trim() || t("coordinator.cardFallback409")}
             </span>
           </span>
@@ -262,18 +262,18 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
         </div>
       )}
       {card.summary && (
-        <p className="text-[12.5px] leading-[1.55] text-foreground-secondary">
+        <p className="min-w-0 text-[12.5px] leading-[1.55] text-foreground-secondary break-words [overflow-wrap:anywhere]">
           {card.summary}
         </p>
       )}
       {m.isGateDecision && <GateDecisionDetails card={card} />}
       {rat.length > 0 && (
-        <div className="space-y-1 border-l-2 border-border-strong/65 pl-3 py-0.5 text-[12px] text-foreground-secondary">
+        <div className="min-w-0 space-y-1 border-l-2 border-border-strong/65 pl-3 py-0.5 text-[12px] text-foreground-secondary">
           <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             {t("coordinator.cardRationale")}
           </div>
           {rat.map((line, i) => (
-            <div key={i} className="leading-[1.5] [overflow-wrap:anywhere]">
+            <div key={i} className="min-w-0 leading-[1.5] break-words [overflow-wrap:anywhere]">
               · {renderLinks(line, onOpenTask)}
             </div>
           ))}
@@ -282,19 +282,19 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
       {(foil || (m.risk === "high" && m.isPend)) && (
         <div
           data-action-card-foil={card.id}
-          className="space-y-1 rounded-r-lg border-l-2 border-warning-fg/75 bg-warning-bg/20 px-3 py-1.5 text-[12px]"
+          className="min-w-0 space-y-1 rounded-r-lg border-l-2 border-warning-fg/75 bg-warning-bg/20 px-3 py-1.5 text-[12px]"
         >
           <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-warning-fg">
             <Scale className="size-3 shrink-0" />
             <span>{foil ? t("coordinator.cardWhatToCheck") : t("risk.high.label")}</span>
           </div>
-          <p className="leading-[1.48] text-foreground-secondary">
+          <p className="min-w-0 leading-[1.48] text-foreground-secondary break-words [overflow-wrap:anywhere]">
             {foil || t("coordinator.cardHighRiskHint")}
           </p>
         </div>
       )}
       {card.decision_note && !m.isPend && (
-        <div className="text-[11px] text-muted-foreground">
+        <div className="min-w-0 text-[11px] text-muted-foreground break-words [overflow-wrap:anywhere]">
           {t("coordinator.cardDecisionNote", { note: card.decision_note })}
         </div>
       )}
@@ -314,18 +314,18 @@ function CardHeader(a: {
   const k = card.task_key;
   const isCollapsedHeader = !m.isPend && !m.isActiveGate;
   return (
-    <div className="space-y-1">
+    <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           {m.isPend ? (
-            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-              <Bot className="size-3.5 text-foreground-secondary" />
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground break-words [overflow-wrap:anywhere]">
+              <Bot className="size-3.5 shrink-0 text-foreground-secondary" />
               {t("coordinator.agentCoordinator")} · {m.kind}
             </span>
           ) : (
             <>
               <Status variant={m.stVar}>{m.stLabel}</Status>
-              <span className="shrink-0 font-mono">{m.kind}</span>
+              <span className="min-w-0 max-w-full font-mono break-words [overflow-wrap:anywhere]">{m.kind}</span>
             </>
           )}
           {m.isGateDecision && <GateDecisionHeaderBadges card={card} />}
@@ -346,7 +346,7 @@ function CardHeader(a: {
             </button>
           )}
           {m.isPend && card.part_key && (
-            <span className="font-mono text-[10.5px]">{card.part_key}</span>
+            <span className="min-w-0 font-mono text-[10.5px] break-words [overflow-wrap:anywhere]">{card.part_key}</span>
           )}
           {m.isPend && (m.risk === "high" || m.risk === "medium") && (
             <Badge
@@ -401,7 +401,7 @@ function CardHeader(a: {
       </div>
       {isCollapsedHeader && (
         <div
-          className="text-[12.5px] font-medium leading-snug text-foreground-secondary line-clamp-1"
+          className="min-w-0 text-[12.5px] font-medium leading-snug text-foreground-secondary line-clamp-1 break-words [overflow-wrap:anywhere]"
           title={card.title}
         >
           {card.title}
@@ -444,18 +444,18 @@ export function ChatActionCardMessage(p: Props) {
           className={`mt-2 flex items-start gap-1.5 ${WARN}`}
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span className="[overflow-wrap:anywhere]">
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
             {p.expiredReason?.trim() || tr("coordinator.cardFallback409")}
           </span>
         </div>
       )}
       {m.isPend && (
-        <h4 className="text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground">
+        <h4 className="min-w-0 text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground break-words [overflow-wrap:anywhere]">
           {p.card.title}
         </h4>
       )}
       {m.isActiveGate && (
-        <h4 className="text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground">
+        <h4 className="min-w-0 text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground break-words [overflow-wrap:anywhere]">
           {p.card.title}
         </h4>
       )}
@@ -511,7 +511,7 @@ export function ChatActionCardList(
 ) {
   const { cards, expiredCardIds = {}, className, ...rest } = p;
   return cards.length === 0 ? null : (
-    <div className={className ? `space-y-2.5 ${className}` : "space-y-2.5"}>
+    <div className={className ? `min-w-0 space-y-2.5 ${className}` : "min-w-0 space-y-2.5"}>
       {cards.map((c) => (
         <ChatActionCardMessage
           key={c.id}
