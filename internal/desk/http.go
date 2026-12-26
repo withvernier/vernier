@@ -393,6 +393,7 @@ func (a *App) Handler(host string) http.Handler {
 	reg.MustRegisterAPI("actionability", registerActionabilityAPI)
 	reg.MustRegisterMux("signals", registerSignalsMux)
 	reg.MustRegisterMux("shared-context", registerSharedContextMux)
+	reg.MustRegisterMux("plugins", registerPluginsMux)
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
 	r.Use(a.coordination().OperatorLocaleMiddleware)
