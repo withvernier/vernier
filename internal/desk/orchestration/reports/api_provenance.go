@@ -1,4 +1,4 @@
-package desk
+package reports
 
 import (
 	"cmp"
@@ -16,8 +16,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/transaction"
@@ -26,9 +26,13 @@ import (
 
 const provenanceAuditScanLimit = 200
 
-// ReviewProvenanceResponse is the read-only HTTP projection of deterministic
-// HunkProvenance for a review request (ADR-0061 §3), built strictly from
-// persisted Desk database snapshots and telemetry without running Git.
+// ProvenanceDeps supplies DB access and task-key matching without coupling reports to core/planning.
+type ProvenanceDeps struct {
+	DB        *pgxpool.Pool
+	IsTaskKey func(string) bool
+}
+
+// ReviewProvenanceResponse is the read-only HTTP projection of deterministic HunkProvenance (ADR-0061 §3).
 type ReviewProvenanceResponse struct {
 	Rev           int64                      `json:"rev"`
 	TaskID        string                     `json:"task_id"`
@@ -59,7 +63,7 @@ type (
 		CacheControl string `header:"Cache-Control"`
 		Body         ReviewProvenanceResponse
 	}
-	projectedReviewRecord struct {
+	ProjectedReviewRecord struct {
 		ID       int64             `json:"id"`
 		Plan     int               `json:"plan"`
 		Key      string            `json:"key"`
@@ -69,10 +73,10 @@ type (
 			Base string `json:"base"`
 			Run  int64  `json:"run"`
 		} `json:"checkout"`
-		GitSnapshot *projectedGitSnapshot     `json:"git_snapshot"`
-		FactSheet   *projectedFactSheetHolder `json:"fact_sheet"`
+		GitSnapshot *ProjectedGitSnapshot     `json:"git_snapshot"`
+		FactSheet   *ProjectedFactSheetHolder `json:"fact_sheet"`
 	}
-	projectedGitSnapshot struct {
+	ProjectedGitSnapshot struct {
 		Repo        string            `json:"repo"`
 		BaseSHA     string            `json:"base_sha"`
 		BaseTreeSHA string            `json:"base_tree_sha"`
@@ -80,13 +84,13 @@ type (
 		TreeSHA     string            `json:"tree_sha"`
 		FileBlobs   map[string]string `json:"file_blobs"`
 	}
-	projectedFactSheetHolder struct {
+	ProjectedFactSheetHolder struct {
 		Provenance *factsheet.ProvenanceReport `json:"provenance"`
 	}
 	projectedTaskDetail struct {
 		ID      string                  `json:"id"`
 		Number  int32                   `json:"number"`
-		History []projectedReviewRecord `json:"history"`
+		History []ProjectedReviewRecord `json:"history"`
 	}
 	provenanceTelemetryPayload struct {
 		Coverage             string                             `json:"coverage"`
@@ -120,22 +124,23 @@ type (
 	}
 )
 
-func requireProvenancePrincipal(ctx context.Context) error {
-	p := deskkit.PrincipalFromContext(ctx)
-	if !p.IsOperator() && !p.IsAgent() {
+// RequireProvenancePrincipal restricts provenance projections to operator and agent principals.
+func RequireProvenancePrincipal(ctx context.Context) error {
+	if p := deskkit.PrincipalFromContext(ctx); !p.IsOperator() && !p.IsAgent() {
 		return huma.Error403Forbidden("Доступ к проекции происхождения ограничен оператором и агентом.")
 	}
 	return nil
 }
 
-func registerProvenanceAPI(api huma.API, a *App) {
+// RegisterProvenanceAPI mounts read-only review and task provenance endpoints.
+func RegisterProvenanceAPI(api huma.API, deps ProvenanceDeps) {
 	readErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError}
 	huma.Register(api, huma.Operation{
 		OperationID: "get-review-provenance", Method: http.MethodGet, Path: "/api/reviews/{id}/provenance",
 		Tags: []string{"Work"}, Errors: readErrors,
 		Summary: "Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061)",
 	}, func(ctx context.Context, in *reviewProvenanceInput) (*provenanceOutput, error) {
-		return serveProvenance(ctx, a, func(q *dbgen.Queries) (ReviewProvenanceResponse, error) {
+		return serveProvenance(ctx, deps.DB, func(q *dbgen.Queries) (ReviewProvenanceResponse, error) {
 			reviewID, err := strconv.ParseInt(strings.TrimSpace(in.ID), 10, 64)
 			if err != nil || reviewID <= 0 {
 				return ReviewProvenanceResponse{}, deskkit.NotFound("Запрос на ревью не найден")
@@ -148,27 +153,27 @@ func registerProvenanceAPI(api huma.API, a *App) {
 		Tags: []string{"Work"}, Errors: readErrors,
 		Summary: "Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061)",
 	}, func(ctx context.Context, in *taskProvenanceInput) (*provenanceOutput, error) {
-		return serveProvenance(ctx, a, func(q *dbgen.Queries) (ReviewProvenanceResponse, error) {
-			return readTaskProvenance(ctx, q, in.ID, in.Part, in.RequestID)
+		return serveProvenance(ctx, deps.DB, func(q *dbgen.Queries) (ReviewProvenanceResponse, error) {
+			return readTaskProvenance(ctx, q, in.ID, in.Part, in.RequestID, deps.IsTaskKey)
 		})
 	})
 }
 
-func serveProvenance(ctx context.Context, a *App, fn func(q *dbgen.Queries) (ReviewProvenanceResponse, error)) (*provenanceOutput, error) {
-	if err := requireProvenancePrincipal(ctx); err != nil {
+func serveProvenance(ctx context.Context, db *pgxpool.Pool, fn func(q *dbgen.Queries) (ReviewProvenanceResponse, error)) (*provenanceOutput, error) {
+	if err := RequireProvenancePrincipal(ctx); err != nil {
 		return nil, err
 	}
-	if a == nil || a.db == nil {
-		return nil, huma.Error500InternalServerError(internalAPIErrorMessage)
+	if db == nil {
+		return nil, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
 	}
 	var resp ReviewProvenanceResponse
-	err := pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var txErr error
 		resp, txErr = fn(dbgen.New(tx))
 		return txErr
 	})
 	if err != nil {
-		return nil, mapAPIError(err)
+		return nil, deskkit.MapAPIError(err)
 	}
 	return &provenanceOutput{CacheControl: "no-store", Body: resp}, nil
 }
@@ -181,7 +186,7 @@ func readReviewProvenance(ctx context.Context, q *dbgen.Queries, reviewID int64)
 	if err != nil {
 		return ReviewProvenanceResponse{}, err
 	}
-	var rec projectedReviewRecord
+	var rec ProjectedReviewRecord
 	if err := json.Unmarshal(row.Review, &rec); err != nil {
 		return ReviewProvenanceResponse{}, err
 	}
@@ -189,7 +194,7 @@ func readReviewProvenance(ctx context.Context, q *dbgen.Queries, reviewID int64)
 	if row.TaskNumber != nil {
 		taskNum = *row.TaskNumber
 	}
-	var history []projectedReviewRecord
+	var history []ProjectedReviewRecord
 	if taskRow, tErr := q.MailGetTaskDetailJSON(ctx, dbgen.MailGetTaskDetailJSONParams{TaskID: row.TaskID}); tErr == nil {
 		var taskDoc projectedTaskDetail
 		if json.Unmarshal(taskRow.Task, &taskDoc) == nil {
@@ -201,8 +206,8 @@ func readReviewProvenance(ctx context.Context, q *dbgen.Queries, reviewID int64)
 	return buildReviewProvenance(ctx, q, row.Rev, row.TaskID, taskNum, rec, history)
 }
 
-func readTaskProvenance(ctx context.Context, q *dbgen.Queries, rawTaskRef, rawPart string, requestID int64) (ReviewProvenanceResponse, error) {
-	taskID, taskNum, ok := parseProvenanceTaskRef(rawTaskRef)
+func readTaskProvenance(ctx context.Context, q *dbgen.Queries, rawTaskRef, rawPart string, requestID int64, isTaskKey func(string) bool) (ReviewProvenanceResponse, error) {
+	taskID, taskNum, ok := parseProvenanceTaskRef(rawTaskRef, isTaskKey)
 	if !ok {
 		return ReviewProvenanceResponse{}, deskkit.NotFound("Задача не найдена")
 	}
@@ -233,17 +238,16 @@ func readTaskProvenance(ctx context.Context, q *dbgen.Queries, rawTaskRef, rawPa
 	return buildReviewProvenance(ctx, q, row.Rev, taskDoc.ID, taskDoc.Number, selected, taskDoc.History)
 }
 
-func buildReviewProvenance(ctx context.Context, q *dbgen.Queries, rev int64, taskID string, taskNum int32, rec projectedReviewRecord, history []projectedReviewRecord) (ReviewProvenanceResponse, error) {
+func buildReviewProvenance(ctx context.Context, q *dbgen.Queries, rev int64, taskID string, taskNum int32, rec ProjectedReviewRecord, history []ProjectedReviewRecord) (ReviewProvenanceResponse, error) {
 	partKey := strings.TrimSpace(rec.Key)
 	repoKey, baseSHA, baseTreeSHA, headSHA, treeSHA, hasSnap := resolveSnapshotMeta(rec)
 	var runID int64
 	if rec.Checkout != nil && rec.Checkout.Run > 0 {
 		runID = rec.Checkout.Run
 	}
-	diffFiles, storedHunks := extractDiffFilesAndStoredHunks(rec)
+	diffFiles, storedHunks := ExtractDiffFilesAndStoredHunks(rec)
 	prevReqID, prevBlobs := findPreviousDecisionBlobs(history, rec.ID, partKey, repoKey)
 	in := factsheet.ProvenanceInput{RunID: runID, DiffFiles: diffFiles, PrevDecisionBlobs: prevBlobs}
-
 	if runID > 0 {
 		if runMeta, err := q.WaveGetParentRunTaint(ctx, runID); err == nil && runMeta.SessionMode == "pair" {
 			for _, df := range diffFiles {
@@ -258,16 +262,13 @@ func buildReviewProvenance(ctx context.Context, q *dbgen.Queries, rev int64, tas
 		}
 		applyProvenanceTelemetry(&in, telemetryRows)
 	}
-
 	acceptedHuman, err := loadAcceptedHumanDirectEdits(ctx, q, rec.ID)
 	if err != nil {
 		return ReviewProvenanceResponse{}, err
 	}
 	in.HumanDirectEdits = append(in.HumanDirectEdits, acceptedHuman...)
-
 	report := factsheet.ClassifyHunkProvenance(in)
-	attachStoredHunks(&report, storedHunks)
-
+	AttachStoredHunks(&report, storedHunks)
 	return ReviewProvenanceResponse{
 		Rev: rev, TaskID: taskID, Task: formatProvenanceTaskKey(taskNum),
 		RequestID: rec.ID, Part: partKey, Repo: repoKey,
@@ -276,7 +277,7 @@ func buildReviewProvenance(ctx context.Context, q *dbgen.Queries, rev int64, tas
 	}, nil
 }
 
-func resolveSnapshotMeta(rec projectedReviewRecord) (repoKey, baseSHA, baseTreeSHA, headSHA, treeSHA string, hasSnap bool) {
+func resolveSnapshotMeta(rec ProjectedReviewRecord) (repoKey, baseSHA, baseTreeSHA, headSHA, treeSHA string, hasSnap bool) {
 	if s := rec.GitSnapshot; s != nil && (strings.TrimSpace(s.TreeSHA) != "" || len(s.FileBlobs) > 0) {
 		hasSnap = true
 		repoKey, baseSHA, baseTreeSHA = strings.TrimSpace(s.Repo), strings.TrimSpace(s.BaseSHA), strings.TrimSpace(s.BaseTreeSHA)
@@ -301,7 +302,7 @@ func resolveSnapshotMeta(rec projectedReviewRecord) (repoKey, baseSHA, baseTreeS
 	return repoKey, baseSHA, baseTreeSHA, headSHA, treeSHA, hasSnap
 }
 
-func extractDiffFilesAndStoredHunks(rec projectedReviewRecord) ([]factsheet.DiffFileBlob, map[string][]factsheet.HunkProvenance) {
+func ExtractDiffFilesAndStoredHunks(rec ProjectedReviewRecord) ([]factsheet.DiffFileBlob, map[string][]factsheet.HunkProvenance) {
 	storedByPath := make(map[string]factsheet.FileProvenance)
 	storedHunks := make(map[string][]factsheet.HunkProvenance)
 	if rec.FactSheet != nil && rec.FactSheet.Provenance != nil {
@@ -351,7 +352,7 @@ func extractDiffFilesAndStoredHunks(rec projectedReviewRecord) ([]factsheet.Diff
 	return out, storedHunks
 }
 
-func attachStoredHunks(report *factsheet.ProvenanceReport, storedHunks map[string][]factsheet.HunkProvenance) {
+func AttachStoredHunks(report *factsheet.ProvenanceReport, storedHunks map[string][]factsheet.HunkProvenance) {
 	if report == nil || len(storedHunks) == 0 {
 		return
 	}
@@ -372,11 +373,11 @@ func attachStoredHunks(report *factsheet.ProvenanceReport, storedHunks map[strin
 	}
 }
 
-func findPreviousDecisionBlobs(history []projectedReviewRecord, currentRequestID int64, partKey, repoKey string) (*int64, map[string]string) {
+func findPreviousDecisionBlobs(history []ProjectedReviewRecord, currentRequestID int64, partKey, repoKey string) (*int64, map[string]string) {
 	if partKey == "" {
 		return nil, nil
 	}
-	var fallback *projectedReviewRecord
+	var fallback *ProjectedReviewRecord
 	for i := range history {
 		h := &history[i]
 		if h.ID >= currentRequestID || !strings.EqualFold(strings.TrimSpace(h.Key), partKey) ||
@@ -535,7 +536,7 @@ func mergeProvenanceTelemetryPayload(in *factsheet.ProvenanceInput, trace *facts
 	}
 }
 
-func selectTaskReviewForProvenance(history []projectedReviewRecord, partFilter string, requestID int64) (projectedReviewRecord, bool) {
+func selectTaskReviewForProvenance(history []ProjectedReviewRecord, partFilter string, requestID int64) (ProjectedReviewRecord, bool) {
 	for _, h := range history {
 		key := strings.TrimSpace(h.Key)
 		if requestID > 0 {
@@ -548,10 +549,10 @@ func selectTaskReviewForProvenance(history []projectedReviewRecord, partFilter s
 			return h, true
 		}
 	}
-	return projectedReviewRecord{}, false
+	return ProjectedReviewRecord{}, false
 }
 
-func parseProvenanceTaskRef(raw string) (string, int32, bool) {
+func parseProvenanceTaskRef(raw string, isTaskKey func(string) bool) (string, int32, bool) {
 	ref := strings.TrimSpace(raw)
 	if ref == "" {
 		return "", 0, false
@@ -560,7 +561,7 @@ func parseProvenanceTaskRef(raw string) (string, int32, bool) {
 		return ref, 0, true
 	}
 	numStr := ref
-	if upper := strings.ToUpper(ref); planning.IsTask(upper) {
+	if upper := strings.ToUpper(ref); isTaskKey != nil && isTaskKey(upper) {
 		_, numStr, _ = strings.Cut(upper, "-")
 	} else if strings.ContainsRune(ref, '-') {
 		return "", 0, false
