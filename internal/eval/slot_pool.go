@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -47,7 +48,7 @@ type acquiredSlot struct {
 func newSlotPool(baseDir string) *slotPool {
 	return &slotPool{
 		baseDir:     strings.TrimSpace(baseDir),
-		slotCount:   defaultEvalSlotCount,
+		slotCount:   resolveEvalSlotCount(runtime.NumCPU(), os.LookupEnv),
 		pruneMinAge: defaultOrphanEvalWorktreeAge,
 		inUse:       make(map[string]bool),
 		notify:      make(chan struct{}),
@@ -171,7 +172,7 @@ func resolveDefaultEvalSlotsRoot() (string, error) {
 func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (string, *os.File, error) {
 	count := p.slotCount
 	if count <= 0 {
-		count = defaultEvalSlotCount
+		count = resolveEvalSlotCount(runtime.NumCPU(), os.LookupEnv)
 	}
 
 	for {

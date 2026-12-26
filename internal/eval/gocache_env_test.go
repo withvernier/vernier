@@ -109,6 +109,10 @@ func TestCleanCommandEnvStripsGitAndPreservesHostGoCache(t *testing.T) {
 	if !gfFound || !hasTrimpathFlag(gfVal) {
 		t.Fatalf("expected GOFLAGS with -trimpath in cleaned env, got %v", got)
 	}
+	_, mpVal, mpFound := lastEnvEntry(got, "GOMAXPROCS")
+	if !mpFound || mpVal == "" {
+		t.Fatalf("expected non-empty GOMAXPROCS in cleaned env, got %v", got)
+	}
 }
 
 func TestEnsureEvalGoFlagsTrimpath(t *testing.T) {
@@ -207,6 +211,9 @@ func TestEnsureEvalGoCommandEnvCreatesAndCleansGoTmpDir(t *testing.T) {
 	if _, gmVal, gmFound := lastEnvEntry(env, "GOMODCACHE"); !gmFound || gmVal == "" {
 		t.Fatalf("expected non-empty GOMODCACHE, got %v", env)
 	}
+	if _, mpVal, mpFound := lastEnvEntry(env, "GOMAXPROCS"); !mpFound || mpVal == "" {
+		t.Fatalf("expected non-empty GOMAXPROCS, got %v", env)
+	}
 
 	ownerDir := filepath.Join(goTmpDir, "vrn-owner-12345")
 	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
@@ -218,5 +225,202 @@ func TestEnsureEvalGoCommandEnvCreatesAndCleansGoTmpDir(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(goTmpDir); !os.IsNotExist(err) {
 		t.Fatalf("expected GOTMPDIR %q to be removed on cleanup, stat err=%v", goTmpDir, err)
+	}
+}
+
+func TestDefaultEvalGoMaxProcs(t *testing.T) {
+	for _, tc := range []struct {
+		cpus int
+		want int
+	}{
+		{0, 2},
+		{1, 2},
+		{2, 2},
+		{3, 2},
+		{4, 2},
+		{6, 3},
+		{8, 4},
+		{12, 6},
+		{16, 8},
+	} {
+		if got := defaultEvalGoMaxProcs(tc.cpus); got != tc.want {
+			t.Fatalf("defaultEvalGoMaxProcs(%d) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+}
+
+func TestResolveEvalGoMaxProcs(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+	if got := resolveEvalGoMaxProcs(8, noEnv); got != 4 {
+		t.Fatalf("resolveEvalGoMaxProcs(8, noEnv) = %d, want 4", got)
+	}
+	if got := resolveEvalGoMaxProcs(4, noEnv); got != 2 {
+		t.Fatalf("resolveEvalGoMaxProcs(4, noEnv) = %d, want 2", got)
+	}
+
+	override := func(k string) (string, bool) {
+		if k == evalGoMaxProcsEnvKey {
+			return " 6 ", true
+		}
+		return "", false
+	}
+	if got := resolveEvalGoMaxProcs(16, override); got != 6 {
+		t.Fatalf("resolveEvalGoMaxProcs(16, override=6) = %d, want 6", got)
+	}
+
+	for _, bad := range []string{"", "   ", "0", "-2", "auto", "3.5"} {
+		badLookup := func(k string) (string, bool) {
+			if k == evalGoMaxProcsEnvKey {
+				return bad, true
+			}
+			return "", false
+		}
+		if got := resolveEvalGoMaxProcs(10, badLookup); got != 5 {
+			t.Fatalf("resolveEvalGoMaxProcs(10, %q) = %d, want 5", bad, got)
+		}
+	}
+
+	t.Setenv(evalGoMaxProcsEnvKey, "3")
+	if got := resolveEvalGoMaxProcs(16, nil); got != 3 {
+		t.Fatalf("resolveEvalGoMaxProcs(16, nil) with env=3 = %d, want 3", got)
+	}
+}
+
+func TestEnsureEvalGoMaxProcsWith(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+	override := func(k string) (string, bool) {
+		if k == evalGoMaxProcsEnvKey {
+			return "5", true
+		}
+		return "", false
+	}
+
+	t.Run("sets default when missing", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin"}
+		orig := slices.Clone(in)
+		got := ensureEvalGoMaxProcsWith(in, 8, noEnv)
+		want := []string{"PATH=/usr/bin", "GOMAXPROCS=4"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("input env slice mutated: got %v, want %v", in, orig)
+		}
+	})
+
+	t.Run("preserves non-empty explicit GOMAXPROCS even when env override set", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin", "GOMAXPROCS=7"}
+		got := ensureEvalGoMaxProcsWith(in, 16, override)
+		if !slices.Equal(got, in) {
+			t.Fatalf("got %v, want %v", got, in)
+		}
+	})
+
+	t.Run("replaces empty GOMAXPROCS and honors VRN_EVAL_GOMAXPROCS", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin", "GOMAXPROCS=   "}
+		orig := slices.Clone(in)
+		got := ensureEvalGoMaxProcsWith(in, 16, override)
+		want := []string{"PATH=/usr/bin", "GOMAXPROCS=5"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("input env slice mutated: got %v, want %v", in, orig)
+		}
+	})
+
+	t.Run("ignores invalid VRN_EVAL_GOMAXPROCS when replacing empty GOMAXPROCS", func(t *testing.T) {
+		badLookup := func(k string) (string, bool) {
+			if k == evalGoMaxProcsEnvKey {
+				return "invalid", true
+			}
+			return "", false
+		}
+		got := ensureEvalGoMaxProcsWith([]string{"GOMAXPROCS="}, 12, badLookup)
+		want := []string{"GOMAXPROCS=6"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("cleanCommandEnv honors VRN_EVAL_GOMAXPROCS", func(t *testing.T) {
+		t.Setenv(evalGoMaxProcsEnvKey, "3")
+		got := cleanCommandEnv([]string{"PATH=/usr/bin"})
+		if _, val, found := lastEnvEntry(got, "GOMAXPROCS"); !found || val != "3" {
+			t.Fatalf("cleanCommandEnv GOMAXPROCS=(%v, %q), want (true, \"3\")", found, val)
+		}
+	})
+}
+
+func TestDefaultEvalSlotCountForCPU(t *testing.T) {
+	for _, tc := range []struct {
+		cpus int
+		want int
+	}{
+		{0, 2},
+		{1, 2},
+		{4, 2},
+		{8, 2},
+		{9, 3},
+		{12, 3},
+		{15, 3},
+		{16, 4},
+		{32, 4},
+	} {
+		if got := defaultEvalSlotCountForCPU(tc.cpus); got != tc.want {
+			t.Fatalf("defaultEvalSlotCountForCPU(%d) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+}
+
+func TestResolveEvalSlotCount(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		cpus int
+		want int
+	}{
+		{4, 2},
+		{8, 2},
+		{12, 3},
+		{16, 4},
+	} {
+		if got := resolveEvalSlotCount(tc.cpus, noEnv); got != tc.want {
+			t.Fatalf("resolveEvalSlotCount(%d, noEnv) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		cpus int
+		want int
+	}{
+		{"1", 16, 1},
+		{" 3 ", 4, 3},
+		{"8", 4, 8},
+		{"9", 4, 8},
+		{"64", 16, 8},
+		{"0", 12, 3},
+		{"-2", 8, 2},
+		{"", 16, 4},
+		{"auto", 12, 3},
+	} {
+		lookup := func(k string) (string, bool) {
+			if k == evalSlotsEnvKey {
+				return tc.raw, true
+			}
+			return "", false
+		}
+		if got := resolveEvalSlotCount(tc.cpus, lookup); got != tc.want {
+			t.Fatalf("resolveEvalSlotCount(%d, %q) = %d, want %d", tc.cpus, tc.raw, got, tc.want)
+		}
+	}
+
+	t.Setenv(evalSlotsEnvKey, "5")
+	if got := resolveEvalSlotCount(8, nil); got != 5 {
+		t.Fatalf("resolveEvalSlotCount(8, nil) with env=5 = %d, want 5", got)
+	}
+	pool := newSlotPool(t.TempDir())
+	if pool.slotCount != 5 {
+		t.Fatalf("newSlotPool slotCount = %d, want 5 from VRN_EVAL_SLOTS", pool.slotCount)
 	}
 }

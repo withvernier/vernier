@@ -7,15 +7,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	hostGoEnvTimeout   = 5 * time.Second
-	evalGoTmpDirPrefix = "vrn-eval-gotmp-"
+	hostGoEnvTimeout     = 5 * time.Second
+	evalGoTmpDirPrefix   = "vrn-eval-gotmp-"
+	evalGoMaxProcsEnvKey = "VRN_EVAL_GOMAXPROCS"
+	evalSlotsEnvKey      = "VRN_EVAL_SLOTS"
+	minEvalSlotCount     = 1
+	maxEvalSlotCount     = 8
 )
 
 var (
@@ -25,11 +31,67 @@ var (
 )
 
 // ensureEvalGoCacheEnv populates unset or empty GOCACHE and GOMODCACHE entries
-// from the host Go environment and ensures GOFLAGS includes -trimpath so
-// detached worktree evaluations reuse compiled build and module caches instead
-// of cold-recompiling.
+// from the host Go environment, ensures GOFLAGS includes -trimpath so detached
+// worktree evaluations reuse compiled build and module caches instead of
+// cold-recompiling, and bounds GOMAXPROCS unless explicitly configured.
 func ensureEvalGoCacheEnv(env []string) []string {
-	return ensureEvalGoFlagsTrimpath(ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv))
+	out := ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv)
+	out = ensureEvalGoFlagsTrimpath(out)
+	return ensureEvalGoMaxProcsWith(out, runtime.NumCPU(), os.LookupEnv)
+}
+
+func defaultEvalGoMaxProcs(numCPU int) int {
+	return max(2, numCPU/2)
+}
+
+func resolveEvalGoMaxProcs(numCPU int, lookupEnv func(string) (string, bool)) int {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(evalGoMaxProcsEnvKey); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultEvalGoMaxProcs(numCPU)
+}
+
+func ensureEvalGoMaxProcsWith(env []string, numCPU int, lookupEnv func(string) (string, bool)) []string {
+	idx, val, found := lastEnvEntry(env, "GOMAXPROCS")
+	if found && val != "" {
+		return env
+	}
+	entry := "GOMAXPROCS=" + strconv.Itoa(resolveEvalGoMaxProcs(numCPU, lookupEnv))
+	out := slices.Clone(env)
+	if found {
+		out[idx] = entry
+	} else {
+		out = append(out, entry)
+	}
+	return out
+}
+
+func defaultEvalSlotCountForCPU(numCPU int) int {
+	switch {
+	case numCPU >= 16:
+		return 4
+	case numCPU >= 9:
+		return 3
+	default:
+		return 2
+	}
+}
+
+func resolveEvalSlotCount(numCPU int, lookupEnv func(string) (string, bool)) int {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if raw, ok := lookupEnv(evalSlotsEnvKey); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			return min(max(n, minEvalSlotCount), maxEvalSlotCount)
+		}
+	}
+	return defaultEvalSlotCountForCPU(numCPU)
 }
 
 // prepareEvalCommandEnv builds a sanitized evaluation environment with shared
