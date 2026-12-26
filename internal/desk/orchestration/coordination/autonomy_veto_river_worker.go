@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,10 +28,18 @@ const (
 	AutonomyVetoRiverQueue        = "autonomy_veto"
 	autonomyVetoReconcileInterval = 2 * time.Second
 	autonomyVetoLeaseSeconds      = 30
+	autonomyVetoMinWorkTimeout    = 6 * time.Minute
+	autonomyVetoBudgetPadding     = 30 * time.Second
+	autonomyVetoRenewInterval     = 10 * time.Second
+	autonomyVetoRenewRPCTimeout   = 5 * time.Second
 	autonomyVetoReconcileBatch    = 32
 	autonomyVetoSnoozeMin         = 200 * time.Millisecond
 	autonomyVetoSnoozeMax         = 2 * time.Second
 )
+
+type mergeBudgetProvider interface {
+	MergeOperationBudget() time.Duration
+}
 
 // A4VetoJobArgs addresses a durable A4 veto_pending audit record in Desk.
 type A4VetoJobArgs struct {
@@ -90,8 +99,18 @@ func NewA4VetoRiverWorker(autonomy *Autonomy) *A4VetoRiverWorker {
 	return &A4VetoRiverWorker{autonomy: autonomy}
 }
 
-func (*A4VetoRiverWorker) Timeout(*river.Job[A4VetoJobArgs]) time.Duration {
-	return time.Duration(autonomyVetoLeaseSeconds) * time.Second
+func (w *A4VetoRiverWorker) Timeout(*river.Job[A4VetoJobArgs]) time.Duration {
+	timeout := autonomyVetoMinWorkTimeout
+	if w != nil && w.autonomy != nil && w.autonomy.app != nil {
+		if bp, ok := any(w.autonomy.app).(mergeBudgetProvider); ok {
+			if budget := bp.MergeOperationBudget(); budget > 0 {
+				if padded := budget + autonomyVetoBudgetPadding; padded > timeout {
+					timeout = padded
+				}
+			}
+		}
+	}
+	return timeout
 }
 
 func (*A4VetoRiverWorker) NextRetry(job *river.Job[A4VetoJobArgs]) time.Time {
@@ -267,12 +286,18 @@ func (e *Autonomy) commitClaimedA4Merge(
 		return fmt.Errorf("renew A4 veto claim %d: %w", claimed.ID, err)
 	}
 	preMergeSHA, _ := repo.Head(ctx, repo.Branch)
-	mergeRes, mErr := e.app.MergeFromMail(ctx, MergeRequest{
+	mergeCtx, claimLost, stopRenew := startA4VetoLeaseRenewer(ctx, q, claimed.ID, claimToken, autonomyVetoRenewInterval)
+	mergeRes, mErr := e.app.MergeFromMail(mergeCtx, MergeRequest{
 		Rev: rev, Repo: e.app.Project, Source: plan.Source, Target: plan.Target,
 		SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead,
 		UpdateCheckout: plan.UpdateCheckout, Confirm: true, CleanupWorktree: true,
 	})
+	stopRenew()
 	if mErr != nil {
+		if claimLost.Load() {
+			// Operator vetoed or another worker took over this claim during merge verification.
+			return nil
+		}
 		if _, _, latestPlan, latestFound, lErr := e.loadMergePlan(ctx, claimed.CommitSha); lErr == nil && latestFound {
 			plannedCommits, plannedSHA, plannedTargetHead := resolvePlannedVetoScope(claimed)
 			if vetoPlanDrifted(plannedCommits, plannedSHA, plannedTargetHead, collectPlanCommitSHAs(latestPlan, latestPlan.SHA), latestPlan) {
@@ -457,4 +482,54 @@ func (e *Autonomy) RollbackA4VetoRiver(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("release expired A4 veto claims during rollback: %w", err)
 	}
 	return e.ReconcilePendingAutoMergeVetoes(ctx)
+}
+
+func startA4VetoLeaseRenewer(
+	parent context.Context, q *dbgen.Queries, auditID int64, claimToken string, interval time.Duration,
+) (context.Context, *atomic.Bool, func()) {
+	mergeCtx, cancel := context.WithCancel(parent)
+	claimLost := &atomic.Bool{}
+	if q == nil || auditID <= 0 || claimToken == "" || interval <= 0 {
+		return mergeCtx, claimLost, cancel
+	}
+	done := make(chan struct{})
+	stopCh := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-mergeCtx.Done():
+				return
+			case <-ticker.C:
+				renewCtx, renewCancel := context.WithTimeout(mergeCtx, autonomyVetoRenewRPCTimeout)
+				_, err := q.AutonomyRenewVetoClaim(renewCtx, dbgen.AutonomyRenewVetoClaimParams{
+					LeaseSeconds: autonomyVetoLeaseSeconds,
+					ID:           auditID,
+					ClaimToken:   claimToken,
+				})
+				renewCancel()
+				if errors.Is(err, pgx.ErrNoRows) {
+					claimLost.Store(true)
+					cancel()
+					return
+				}
+				if err != nil && mergeCtx.Err() == nil {
+					log.Printf("autonomy A4 river lease renew %d failed: %v", auditID, err)
+				}
+			}
+		}
+	}()
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+			<-done
+			cancel()
+		})
+	}
+	return mergeCtx, claimLost, stop
 }
