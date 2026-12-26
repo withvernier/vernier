@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,7 +74,35 @@ func TestLocalProjectDirectory(t *testing.T) {
 	}
 }
 
+func preserveGoCacheBeforeHomeOverride(t *testing.T) {
+	t.Helper()
+	var missing []string
+	for _, key := range []string{"GOMODCACHE", "GOCACHE", "GOPATH"} {
+		if strings.TrimSpace(os.Getenv(key)) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	args := append([]string{"env", "-json"}, missing...)
+	raw, err := exec.CommandContext(t.Context(), "go", args...).Output()
+	if err != nil {
+		t.Fatalf("resolve go env %v: %v", missing, err)
+	}
+	var resolved map[string]string
+	if err := json.Unmarshal(raw, &resolved); err != nil {
+		t.Fatalf("decode go env %v: %v", missing, err)
+	}
+	for _, key := range missing {
+		if val := strings.TrimSpace(resolved[key]); val != "" {
+			t.Setenv(key, val)
+		}
+	}
+}
+
 func TestProjectDestination(t *testing.T) {
+	preserveGoCacheBeforeHomeOverride(t)
 	t.Setenv("HOME", t.TempDir())
 	repo := initTestGitRepo(t)
 	a := identityProject(t, newTempDeskDir(t, "ctx-north-"), repo)
