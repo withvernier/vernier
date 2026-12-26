@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -383,4 +384,175 @@ func collectCrossPkgStructDependencies(ctx *depAnalysisCtx, src *goFileSummary) 
 		}
 	}
 	return deps
+}
+
+type partDepInfo struct {
+	key, normKey                                             string
+	planned                                                  []normalizedPlannedPath
+	goProdDirs                                               map[string]bool
+	goDirReserves, goProdFiles, goAllFiles                   []string
+	tsProdFiles, tsAllFiles                                  []string
+	firstOpenAPIPath, firstOrvalPath, firstSQLPath, firstDBG string
+}
+
+type partDepEdge struct {
+	triggerPath, target, reason string
+}
+
+func (p partDepInfo) ownsGoProdPkg(relPkg string) bool {
+	if p.goProdDirs[relPkg] {
+		return true
+	}
+	for _, dir := range p.goDirReserves {
+		if relPkg == dir || strings.HasPrefix(relPkg, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkMissingPartDependencies(repoDir string, idx *repoTreeIndex, parts []PlanPreflightPart) []PlanPreflightWarning {
+	if idx == nil || len(parts) < 2 {
+		return nil
+	}
+	ctx := &depAnalysisCtx{
+		repoDir:   repoDir,
+		idx:       idx,
+		goCache:   make(map[string]*goFileSummary),
+		fileBytes: make(map[string][]byte),
+	}
+	modPath := readGoModulePath(ctx)
+	infos := buildPartDepInfos(ctx, parts)
+	declared := buildTransitiveDepends(parts)
+
+	var warnings []PlanPreflightWarning
+	for i, consumer := range infos {
+		if consumer.normKey == "" || len(consumer.planned) == 0 {
+			continue
+		}
+		for j, producer := range infos {
+			if i == j || producer.normKey == "" || producer.normKey == consumer.normKey {
+				continue
+			}
+			if declared[consumer.normKey][producer.normKey] {
+				continue
+			}
+			edges := detectPartDepEdges(ctx, modPath, consumer, producer)
+			if len(edges) == 0 {
+				continue
+			}
+			warnings = append(warnings, formatMissingPartDepWarning(consumer.key, producer.key, edges))
+		}
+	}
+	return warnings
+}
+
+func buildPartDepInfos(ctx *depAnalysisCtx, parts []PlanPreflightPart) []partDepInfo {
+	infos := make([]partDepInfo, len(parts))
+	for i, part := range parts {
+		key := strings.TrimSpace(part.Part)
+		info := partDepInfo{
+			key:        key,
+			normKey:    strings.ToUpper(key),
+			planned:    normalizePlannedPaths(part.Paths),
+			goProdDirs: make(map[string]bool),
+		}
+		for _, p := range info.planned {
+			if p.isDir {
+				if isGoPackageDirPath(ctx, p.clean) || !ctx.hasDir(p.clean) {
+					info.goDirReserves = append(info.goDirReserves, p.clean)
+				}
+			} else if strings.HasSuffix(p.clean, ".go") {
+				info.goAllFiles = append(info.goAllFiles, p.clean)
+				if !strings.HasSuffix(p.clean, "_test.go") {
+					info.goProdDirs[path.Dir(p.clean)] = true
+					if ctx.hasFile(p.clean) {
+						info.goProdFiles = append(info.goProdFiles, p.clean)
+					}
+				}
+			} else if strings.HasSuffix(p.lower, ".ts") || strings.HasSuffix(p.lower, ".tsx") {
+				if ctx.hasFile(p.clean) {
+					info.tsAllFiles = append(info.tsAllFiles, p.clean)
+				}
+				if isWebSourceModulePath(p.clean) {
+					info.tsProdFiles = append(info.tsProdFiles, p.clean)
+				}
+			}
+			recordPipelineMarkers(&info, p)
+		}
+		infos[i] = info
+	}
+	return infos
+}
+
+func recordPipelineMarkers(info *partDepInfo, p normalizedPlannedPath) {
+	if info.firstOpenAPIPath == "" && (p.clean == openAPISpecPath || p.clean == openAPIGenScriptPath) {
+		info.firstOpenAPIPath = p.clean
+	}
+	if info.firstOrvalPath == "" && (p.clean == orvalGeneratedDir || strings.HasPrefix(p.clean, orvalGeneratedDirPath)) {
+		info.firstOrvalPath = p.clean
+	}
+	if info.firstSQLPath == "" && (strings.HasSuffix(p.lower, ".sql") || strings.Contains("/"+p.lower+"/", "/sql/")) {
+		info.firstSQLPath = p.clean
+	}
+	if info.firstDBG == "" && (strings.HasSuffix(p.lower, "/dbgen") || strings.Contains("/"+p.lower+"/", "/dbgen/")) {
+		info.firstDBG = p.clean
+	}
+}
+
+func buildTransitiveDepends(parts []PlanPreflightPart) map[string]map[string]bool {
+	direct := make(map[string][]string, len(parts))
+	for _, part := range parts {
+		src := strings.ToUpper(strings.TrimSpace(part.Part))
+		if src == "" {
+			continue
+		}
+		for _, dep := range part.Depends {
+			if norm := strings.ToUpper(strings.TrimSpace(dep)); norm != "" && norm != src {
+				direct[src] = append(direct[src], norm)
+			}
+		}
+	}
+	closure := make(map[string]map[string]bool, len(direct))
+	for src := range direct {
+		visited := make(map[string]bool)
+		stack := slices.Clone(direct[src])
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if visited[cur] {
+				continue
+			}
+			visited[cur] = true
+			stack = append(stack, direct[cur]...)
+		}
+		closure[src] = visited
+	}
+	return closure
+}
+
+func detectPartDepEdges(ctx *depAnalysisCtx, modPath string, consumer, producer partDepInfo) []partDepEdge {
+	var edges []partDepEdge
+	if modPath != "" {
+		modPrefix := modPath + "/"
+		for _, cf := range consumer.goAllFiles {
+			if !ctx.hasFile(cf) {
+				continue
+			}
+			for _, imp := range parseGoFileImports(ctx, cf) {
+				relPkg, ok := strings.CutPrefix(imp, modPrefix)
+				if !ok || relPkg == "" || consumer.ownsGoProdPkg(relPkg) || !producer.ownsGoProdPkg(relPkg) {
+					continue
+				}
+				edges = append(edges, partDepEdge{
+					triggerPath: cf,
+					target:      relPkg + "/",
+					reason:      fmt.Sprintf("импортирует Go-пакет %s из %s", relPkg, producer.key),
+				})
+			}
+		}
+	}
+	edges = append(edges, detectSamePkgGoDepEdges(ctx, consumer, producer)...)
+	edges = append(edges, detectWebAndPipelineDepEdges(ctx, consumer, producer)...)
+	return edges
 }

@@ -3,10 +3,14 @@ package preflight
 import (
 	"bytes"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"vernier/internal/langast"
@@ -17,6 +21,8 @@ const (
 	DefaultPreflightErosionWarnLines  = erosion.DefaultPreflightErosionWarnLines
 	DefaultPreflightErosionLimitLines = erosion.DefaultPreflightErosionLimitLines
 	DirectoryMissingTrailingSlashCode = "directory_missing_trailing_slash"
+	OverlyBroadDirectoryScopeCode     = "overly_broad_directory_scope"
+	MissingPartDependencyCode         = "missing_part_dependency"
 	PreflightUnavailableCode          = "preflight_unavailable"
 	PreflightIncompleteCode           = "preflight_incomplete"
 
@@ -41,14 +47,16 @@ type PlanPreflightWarning struct {
 	Overlaps   []string `json:"overlaps,omitempty"`
 }
 
-// PlanPreflightPart represents one plan part and its declared paths.
+// PlanPreflightPart represents one plan part, its declared paths, and optional part dependencies.
 type PlanPreflightPart struct {
-	Part  string
-	Paths []string
+	Part    string
+	Paths   []string
+	Depends []string
 }
 
 // RunPlanPreflight runs deterministic static checks over plan/proposal paths:
-// ghost_path_typo, erosion_headroom_low, missing_c4_manifest, missing code/API/contract dependencies,
+// ghost_path_typo, overly_broad_directory_scope, shared_directory_reservation,
+// erosion_headroom_low, missing_c4_manifest, missing code/API/contract and cross-part dependencies,
 // and part granularity (oversized_plan_part, mixed_part_concerns).
 func RunPlanPreflight(repoDir string, parts []PlanPreflightPart, opts PlanPreflightOptions) []PlanPreflightWarning {
 	repoDir = strings.TrimSpace(repoDir)
@@ -82,10 +90,12 @@ func RunPlanPreflight(repoDir string, parts []PlanPreflightPart, opts PlanPrefli
 	warnings = append(warnings, idx.walkWarnings()...)
 
 	warnings = append(warnings, checkGhostPathTypos(idx, parts)...)
+	warnings = append(warnings, checkOverlyBroadDirectoryScopes(idx, parts)...)
 	warnings = append(warnings, checkSharedDirectoryReservations(idx, parts)...)
 	warnings = append(warnings, checkErosionHeadroom(repoDir, idx, parts, opts)...)
 	warnings = append(warnings, checkMissingC4Manifest(repoDir, idx, parts)...)
 	warnings = append(warnings, checkMissingCodeDependencies(repoDir, idx, parts)...)
+	warnings = append(warnings, checkMissingPartDependencies(repoDir, idx, parts)...)
 	warnings = append(warnings, checkPartGranularity(repoDir, parts)...)
 
 	return warnings
@@ -267,4 +277,170 @@ func countFileLinesWithLimit(fullPath string, maxBytes int64) (lines int, ok boo
 		lines++
 	}
 	return lines, true, false, nil
+}
+
+func detectSamePkgGoDepEdges(ctx *depAnalysisCtx, consumer, producer partDepInfo) []partDepEdge {
+	var edges []partDepEdge
+	for _, cf := range consumer.goAllFiles {
+		if !strings.HasSuffix(cf, "_test.go") {
+			continue
+		}
+		dir := path.Dir(cf)
+		if !consumer.goProdDirs[dir] && producer.goProdDirs[dir] {
+			edges = append(edges, partDepEdge{
+				triggerPath: cf,
+				target:      dir + "/",
+				reason:      fmt.Sprintf("Go-тест зависит от продакшн-кода пакета %s из %s", dir, producer.key),
+			})
+		}
+	}
+	for _, cf := range consumer.goProdFiles {
+		cDir := path.Dir(cf)
+		if !producer.goProdDirs[cDir] {
+			continue
+		}
+		cSum := ctx.parseGoFile(cf)
+		if cSum == nil {
+			continue
+		}
+		for _, pf := range producer.goProdFiles {
+			if path.Dir(pf) != cDir || pf == cf {
+				continue
+			}
+			if pSum := ctx.parseGoFile(pf); pSum != nil && goSummaryUsesDeclFrom(cSum, pSum) {
+				edges = append(edges, partDepEdge{
+					triggerPath: cf,
+					target:      pf,
+					reason:      fmt.Sprintf("использует символы из %s (%s)", pf, producer.key),
+				})
+			}
+		}
+	}
+	return edges
+}
+
+func detectWebAndPipelineDepEdges(ctx *depAnalysisCtx, consumer, producer partDepInfo) []partDepEdge {
+	var edges []partDepEdge
+	if len(producer.tsProdFiles) > 0 || producer.firstOrvalPath != "" {
+		for _, cf := range consumer.tsAllFiles {
+			raw := ctx.readFileCapped(cf, maxDepFileReadBytes)
+			if len(raw) == 0 {
+				continue
+			}
+			for _, sub := range tsImportSpecRe.FindAllSubmatch(raw, -1) {
+				if len(sub) < 2 {
+					continue
+				}
+				spec := string(sub[1])
+				if producer.firstOrvalPath != "" && consumer.firstOrvalPath == "" && strings.Contains(spec, "api/generated") {
+					edges = append(edges, partDepEdge{
+						triggerPath: cf,
+						target:      producer.firstOrvalPath,
+						reason:      fmt.Sprintf("импортирует Orval-клиент %s из %s", producer.firstOrvalPath, producer.key),
+					})
+				}
+				for _, pf := range producer.tsProdFiles {
+					if isDepTargetCovered(pf, consumer.planned) {
+						continue
+					}
+					tNoExt := stripTSExt(pf)
+					subNoExt := strings.TrimPrefix(tNoExt, "web/src/")
+					isIdx := path.Base(tNoExt) == "index"
+					if matchesWebModuleImport(cf, spec, tNoExt, subNoExt, path.Dir(tNoExt), path.Dir(subNoExt), isIdx) {
+						edges = append(edges, partDepEdge{
+							triggerPath: cf,
+							target:      pf,
+							reason:      fmt.Sprintf("импортирует TS-модуль %s из %s", pf, producer.key),
+						})
+					}
+				}
+			}
+		}
+	}
+	if consumer.firstOrvalPath != "" && producer.firstOpenAPIPath != "" && consumer.firstOpenAPIPath == "" && producer.firstOrvalPath == "" {
+		edges = append(edges, partDepEdge{
+			triggerPath: consumer.firstOrvalPath,
+			target:      producer.firstOpenAPIPath,
+			reason:      fmt.Sprintf("генерируемый Orval-клиент зависит от %s из %s", producer.firstOpenAPIPath, producer.key),
+		})
+	}
+	if consumer.firstDBG != "" && producer.firstSQLPath != "" && consumer.firstSQLPath == "" && producer.firstDBG == "" {
+		edges = append(edges, partDepEdge{
+			triggerPath: consumer.firstDBG,
+			target:      producer.firstSQLPath,
+			reason:      fmt.Sprintf("генерируемый dbgen зависит от SQL %s из %s", producer.firstSQLPath, producer.key),
+		})
+	}
+	return edges
+}
+
+func parseGoFileImports(ctx *depAnalysisCtx, relPath string) []string {
+	raw := ctx.readFileCapped(relPath, maxDepFileReadBytes)
+	if len(raw) == 0 {
+		return nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), relPath, raw, parser.ImportsOnly)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(file.Imports))
+	for _, imp := range file.Imports {
+		if val, err := strconv.Unquote(imp.Path.Value); err == nil && val != "" {
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
+func goSummaryUsesDeclFrom(consumer, producer *goFileSummary) bool {
+	for _, st := range producer.structs {
+		if st.hasFields && consumer.usedIdents[st.name] {
+			return true
+		}
+	}
+	for _, c := range producer.domainConsts {
+		if consumer.usedIdents[c] {
+			return true
+		}
+	}
+	for _, fn := range producer.funcDecls {
+		if consumer.calledFuncs[fn] {
+			return true
+		}
+	}
+	return false
+}
+
+func formatMissingPartDepWarning(consumerKey, producerKey string, edges []partDepEdge) PlanPreflightWarning {
+	slices.SortFunc(edges, func(a, b partDepEdge) int {
+		if c := strings.Compare(a.triggerPath, b.triggerPath); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.target, b.target); c != 0 {
+			return c
+		}
+		return strings.Compare(a.reason, b.reason)
+	})
+	var targets []string
+	var reasons []string
+	for _, e := range edges {
+		if e.target != "" && !slices.Contains(targets, e.target) {
+			targets = append(targets, e.target)
+		}
+		if e.reason != "" && !slices.Contains(reasons, e.reason) {
+			reasons = append(reasons, e.reason)
+		}
+	}
+	if len(targets) > maxDepCandidatesPerWarn {
+		targets = targets[:maxDepCandidatesPerWarn]
+	}
+	return PlanPreflightWarning{
+		Code:       MissingPartDependencyCode,
+		Part:       consumerKey,
+		Path:       edges[0].triggerPath,
+		Overlaps:   []string{producerKey},
+		Candidates: targets,
+		Message:    fmt.Sprintf("Проверка зависимостей частей: часть %s (%s) зависит от %s (%s), но не объявляет -depends %s", consumerKey, edges[0].triggerPath, producerKey, strings.Join(reasons, "; "), producerKey),
+		Suggestion: fmt.Sprintf("добавьте -depends %s к части %s, чтобы Координатор выполнял её после готовности %s", producerKey, consumerKey, producerKey),
+	}
 }
