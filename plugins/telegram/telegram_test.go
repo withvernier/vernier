@@ -545,3 +545,52 @@ func makeCallbackUpd(updateID, msgID int64, chatType, cbID, data string) Telegra
 		},
 	}
 }
+
+func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"id":123456789,"is_bot":true,"username":"vernier_fd_bot"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	plugin, err := newPluginWithBaseURL(map[string]string{"bot_token": testBotToken}, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- plugin.Server().Serve(context.Background(), reqR, respW); _ = respW.Close() }()
+	reader := bufio.NewReader(respR)
+	call := func(line string) pluginapi.Response {
+		t.Helper()
+		if _, err := io.WriteString(reqW, line+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		frame, err := pluginapi.ReadFrame(reader, pluginapi.DefaultMaxFrameBytes)
+		if err != nil {
+			t.Fatalf("ReadFrame: %v", err)
+		}
+		var resp pluginapi.Response
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp
+	}
+	initReq := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"]}}}`, testChatID, testUserID)
+	if r := call(initReq); r.Error != nil {
+		t.Fatalf("initialize with fd secrets failed: %+v", r.Error)
+	}
+	var health pluginapi.HealthResult
+	if r := call(`{"jsonrpc":"2.0","id":2,"method":"plugin/health"}`); r.Error != nil || json.Unmarshal(r.Result, &health) != nil || health.Status != pluginapi.HealthStatusOK {
+		t.Fatalf("health after fd init = %+v", r)
+	}
+	_ = call(`{"jsonrpc":"2.0","id":3,"method":"plugin/shutdown"}`)
+	_ = reqW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}

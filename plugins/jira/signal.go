@@ -385,6 +385,7 @@ func NewPlugin(fdSecrets map[string]string) (*Plugin, error) {
 	}
 	p := &Plugin{fdSecrets: cloneSecretMap(fdSecrets)}
 	srv, err := pluginapi.NewServer(manifest, pluginapi.ServerOptions{
+		Secrets:      cloneSecretMap(fdSecrets),
 		OnInitialize: p.onInitialize,
 		OnHealth:     p.onHealth,
 		OnShutdown:   p.onShutdown,

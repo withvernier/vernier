@@ -397,7 +397,7 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 		return nil, err
 	}
 	p := &Plugin{fdSecrets: maps.Clone(fdSecrets), baseURLForTst: baseURL}
-	srv, err := pluginapi.NewServer(manifest, pluginapi.ServerOptions{OnInitialize: p.onInitialize, OnHealth: p.onHealth, OnShutdown: p.onShutdown})
+	srv, err := pluginapi.NewServer(manifest, pluginapi.ServerOptions{Secrets: maps.Clone(fdSecrets), OnInitialize: p.onInitialize, OnHealth: p.onHealth, OnShutdown: p.onShutdown})
 	if err != nil {
 		return nil, err
 	}

@@ -34,9 +34,12 @@ type InitContext struct {
 type ServerOptions struct {
 	MaxFrameBytes         int
 	MaxConcurrentRequests int
-	OnInitialize          func(ctx context.Context, init InitContext) error
-	OnHealth              func(ctx context.Context) (HealthResult, error)
-	OnShutdown            func(ctx context.Context) error
+	// Secrets holds pre-loaded out-of-band secrets (for example, read from fd:3)
+	// merged into plugin/initialize validation and InitContext.Secrets.
+	Secrets      map[string]string
+	OnInitialize func(ctx context.Context, init InitContext) error
+	OnHealth     func(ctx context.Context) (HealthResult, error)
+	OnShutdown   func(ctx context.Context) error
 }
 
 // Server dispatches NDJSON JSON-RPC 2.0 plugin requests with strict lifecycle enforcement.
@@ -68,6 +71,7 @@ func NewServer(manifest Manifest, opts ...ServerOptions) (*Server, error) {
 	if cfg.MaxConcurrentRequests <= 0 {
 		cfg.MaxConcurrentRequests = DefaultMaxConcurrentRequests
 	}
+	cfg.Secrets = cloneSecrets(cfg.Secrets)
 	return &Server{
 		manifest: manifest,
 		opts:     cfg,
@@ -250,6 +254,7 @@ func (s *Server) handleInitialize(ctx context.Context, raw json.RawMessage) (any
 		s.mu.Unlock()
 		return nil, NewRPCError(ErrCodeInvalidRequest, "plugin already initialized")
 	}
+	fdSecrets := cloneSecrets(s.opts.Secrets)
 	s.mu.Unlock()
 
 	var params InitializeParams
@@ -264,13 +269,14 @@ func (s *Server) handleInitialize(ctx context.Context, raw json.RawMessage) (any
 	if params.PluginID != "" && params.PluginID != s.manifest.ID {
 		return nil, NewRPCError(ErrCodeInvalidParams, fmt.Sprintf("plugin_id mismatch: got %q, want %q", params.PluginID, s.manifest.ID))
 	}
-	if err := s.manifest.ConfigSchema.ValidateConfig(params.Config, params.Secrets); err != nil {
+	mergedSecrets := mergeSecrets(fdSecrets, params.Secrets)
+	if err := s.manifest.ConfigSchema.ValidateConfig(params.Config, mergedSecrets); err != nil {
 		return nil, NewRPCError(ErrCodeInvalidParams, err.Error())
 	}
 
 	initCtx := InitContext{
 		Config:       s.manifest.ConfigSchema.ApplyDefaults(params.Config),
-		Secrets:      cloneSecrets(params.Secrets),
+		Secrets:      mergedSecrets,
 		WorkspaceDir: params.WorkspaceDir,
 		TempDir:      params.TempDir,
 		HostInfo:     params.HostInfo,
@@ -283,6 +289,8 @@ func (s *Server) handleInitialize(ctx context.Context, raw json.RawMessage) (any
 
 	s.mu.Lock()
 	s.initialized = true
+	clear(s.opts.Secrets)
+	s.opts.Secrets = nil
 	s.mu.Unlock()
 
 	return InitializeResult{
@@ -423,6 +431,22 @@ func cloneSecrets(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
 		out[k] = v
+	}
+	return out
+}
+
+func mergeSecrets(base, overlay map[string]string) map[string]string {
+	if len(base) == 0 && len(overlay) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		if v != "" {
+			out[k] = v
+		}
 	}
 	return out
 }

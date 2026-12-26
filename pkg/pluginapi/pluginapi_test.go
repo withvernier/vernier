@@ -408,8 +408,10 @@ func TestServerLifecycleAndFileRef(t *testing.T) {
 	srv, err := NewServer(sampleManifest(), ServerOptions{
 		MaxFrameBytes: 4096,
 		OnInitialize:  func(_ context.Context, init InitContext) error { initSeen = init; return nil },
-		OnHealth:      func(context.Context) (HealthResult, error) { return HealthResult{Status: HealthStatusOK, Message: "ready"}, nil },
-		OnShutdown:    func(context.Context) error { shutdownHit.Store(true); return nil },
+		OnHealth: func(context.Context) (HealthResult, error) {
+			return HealthResult{Status: HealthStatusOK, Message: "ready"}, nil
+		},
+		OnShutdown: func(context.Context) error { shutdownHit.Store(true); return nil },
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -537,4 +539,41 @@ func TestServerCancelPanicAndProtocolErrors(t *testing.T) {
 		t.Fatalf("cancel resp = %+v, want ErrCodeTimeout", r)
 	}
 	h.closeAndWait()
+}
+
+func TestServerInitializeWithPreloadedSecrets(t *testing.T) {
+	callerSecrets := map[string]string{"api_token": "aaaaaaaa"}
+	var initSeen InitContext
+	srv, err := NewServer(sampleManifest(), ServerOptions{
+		Secrets:      callerSecrets,
+		OnInitialize: func(_ context.Context, init InitContext) error { initSeen = init; return nil },
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	callerSecrets["api_token"] = "mutated!"
+
+	h := startRPCHarness(t, srv)
+	h.send(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-office","config":{"endpoint":"https://office.local"}}}`)
+	if r := h.recv(); r.Error != nil {
+		t.Fatalf("initialize with preloaded secrets failed: %+v", r.Error)
+	}
+	if initSeen.Secrets["api_token"] != "aaaaaaaa" {
+		t.Fatalf("InitContext.Secrets = %+v, want api_token=aaaaaaaa", initSeen.Secrets)
+	}
+	if srv.opts.Secrets != nil {
+		t.Fatalf("server retained preloaded secrets after initialize: %+v", srv.opts.Secrets)
+	}
+	h.closeAndWait()
+
+	srvMissing, err := NewServer(sampleManifest())
+	if err != nil {
+		t.Fatalf("NewServer(missing): %v", err)
+	}
+	h2 := startRPCHarness(t, srvMissing)
+	h2.send(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-office","config":{"endpoint":"https://office.local"}}}`)
+	if r := h2.recv(); r.Error == nil || r.Error.Code != ErrCodeInvalidParams || !strings.Contains(r.Error.Message, "api_token") {
+		t.Fatalf("missing secret resp = %+v, want ErrCodeInvalidParams for api_token", r)
+	}
+	h2.closeAndWait()
 }

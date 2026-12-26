@@ -556,3 +556,41 @@ func TestServerNDJSONRoundTrip(t *testing.T) {
 		t.Fatal("Serve did not exit after shutdown")
 	}
 }
+
+func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
+	plugin, err := jira.NewPlugin(map[string]string{"api_token": testToken})
+	if err != nil {
+		t.Fatalf("NewPlugin: %v", err)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- plugin.Server().Serve(context.Background(), inR, outW); _ = outW.Close() }()
+	reader := bufio.NewReader(outR)
+	call := func(line string) pluginapi.Response {
+		t.Helper()
+		if _, err := io.WriteString(inW, line+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		frame, err := pluginapi.ReadFrame(reader, 1<<20)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var resp pluginapi.Response
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp
+	}
+	if r := call(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-jira","config":{"base_url":"https://jira.example.invalid"}}}`); r.Error != nil {
+		t.Fatalf("initialize with fd secrets failed: %+v", r.Error)
+	}
+	if r := call(`{"jsonrpc":"2.0","id":2,"method":"plugin/health"}`); r.Error != nil || !strings.Contains(string(r.Result), `"ok"`) {
+		t.Fatalf("health after fd init = %+v", r)
+	}
+	_ = call(`{"jsonrpc":"2.0","id":3,"method":"plugin/shutdown"}`)
+	_ = inW.Close()
+	if err := <-serveErr; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
