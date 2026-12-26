@@ -25,7 +25,7 @@ import {
 } from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
-import { getLocale, t, useT } from "@/lib/i18n";
+import { t, useT } from "@/lib/i18n";
 import { isPlanReviewEntity, type StreamEntity } from "@/lib/stream-items";
 import { type ExtendedStreamEntity, RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
@@ -47,13 +47,6 @@ function compactLevelLabel(level: string): string | undefined {
   if (level === "L3") return t("sheet.levelBadge.L3");
   if (level === "L4") return t("sheet.levelBadge.L4");
   return undefined;
-}
-
-function criticalPendingLabel(): string {
-  const locale = getLocale();
-  if (locale === "ru") return "Требует подтверждения";
-  if (locale === "en") return "Needs confirmation";
-  return stripGateCodesFromLabel(t("sheet.levelBadge.L3"));
 }
 
 /**
@@ -120,7 +113,7 @@ export function resolvePendingLevelBadge(
   }
   if (entity.level === "L3") {
     return {
-      text: criticalPendingLabel(),
+      text: t("sheet.escalationNeedsConfirmation"),
       title: t("sheet.levelBadge.L3"),
       pillClass: lc.pill,
       dotClass: lc.dot,

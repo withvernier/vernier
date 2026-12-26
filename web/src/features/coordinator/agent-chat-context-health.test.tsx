@@ -4,7 +4,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { getLocale, setLocale } from "@/lib/i18n";
+import { getLocale, type Locale, setLocale } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 import {
   AgentChatContextHealth,
@@ -13,6 +13,7 @@ import {
   SessionDetailsPopoverBody,
 } from "./agent-chat-context-health";
 import { AgentChatOverlayView } from "./agent-chat-overlay";
+import { SettingsWorkspacePanelsSection } from "./global-settings-dialog";
 import type { CoordinatorChiefStatusResponse, CoordinatorSessionView } from "./types";
 import { clearChiefChatHistoryCache } from "./use-chief-chat-history";
 
@@ -428,5 +429,116 @@ describe("AgentChatContextHealth (Quiet Precision)", () => {
     );
     expect(noSessionHtml).toContain("whitespace-nowrap");
     expect(noSessionHtml).toContain("shrink-0");
+  });
+
+  it("renders session details, workspace panels toggle, and chat layout labels via i18n across ru, en, and Tier-2 (de)", () => {
+    const cyrillicRe = /[А-Яа-яЁё]/;
+    const session = makeSession({ cli_session_id: "cli-i18n-01" });
+    const cases: Array<{
+      locale: Locale;
+      turns: string;
+      tokens: string;
+      cli: string;
+      panelsLabel: string;
+      panelsDesc: string;
+      expand: string;
+      collapse: string;
+    }> = [
+      {
+        locale: "ru",
+        turns: "Ходы",
+        tokens: "Токены",
+        cli: "Сессия CLI",
+        panelsLabel: "Показывать все инженерные панели",
+        panelsDesc: "Раскрыть Территорию, пакетные действия и расширенные панели даже в новом проекте",
+        expand: "Развернуть чат",
+        collapse: "Свернуть в панель",
+      },
+      {
+        locale: "en",
+        turns: "Turns",
+        tokens: "Tokens",
+        cli: "CLI session",
+        panelsLabel: "Show all engineering panels",
+        panelsDesc: "Reveal Territory, batch actions, and advanced panels even in a new project",
+        expand: "Expand chat",
+        collapse: "Collapse to drawer",
+      },
+      {
+        locale: "de",
+        turns: "Züge",
+        tokens: "Token",
+        cli: "CLI-Sitzung",
+        panelsLabel: "Alle Engineering-Panels anzeigen",
+        panelsDesc: "Territorium, Stapelaktionen und erweiterte Panels auch in einem neuen Projekt einblenden",
+        expand: "Chat erweitern",
+        collapse: "Als Seitenleiste einklappen",
+      },
+    ];
+
+    for (const c of cases) {
+      setLocale(c.locale, { persist: false, notifyBridge: false });
+      const popoverHtml = renderToStaticMarkup(
+        <SessionDetailsPopoverBody
+          session={session}
+          statusText="OK"
+          turnsLabel="3/20"
+          healthLabel="OK"
+          tokenPair="12.0k↑/3.0k↓"
+          isViewingHistory={false}
+          isRunning={false}
+          enabled
+          disabled={false}
+          onReset={() => {}}
+        />,
+      );
+      expect(popoverHtml).toContain(`>${c.turns}</dt>`);
+      expect(popoverHtml).toContain(`>${c.tokens}</dt>`);
+      expect(popoverHtml).toContain(`>${c.cli}</dt>`);
+
+      const panelsHtml = renderToStaticMarkup(
+        <SettingsWorkspacePanelsSection showAllEngineeringPanels={false} />,
+      );
+      expect(panelsHtml).toContain(c.panelsLabel);
+      expect(panelsHtml).toContain(c.panelsDesc);
+      expect(panelsHtml).toContain(`aria-label="${c.panelsLabel}"`);
+
+      const renderChat = (layout: "drawer" | "expanded") =>
+        renderToStaticMarkup(
+          <TooltipProvider>
+            <AgentChatOverlayView
+              chiefStatus={makeChiefStatus(session)}
+              sessions={[session]}
+              selectedSessionId={null}
+              onSelectSession={() => {}}
+              cards={[]}
+              chatEntries={[]}
+              runners={[]}
+              chiefProfile="claude"
+              onChangeChiefProfile={() => {}}
+              layout={layout}
+              enabled
+              busyAction={null}
+              onWake={() => {}}
+              onResetSession={() => {}}
+              onDecideCard={() => {}}
+              onClose={() => {}}
+            />
+          </TooltipProvider>,
+        );
+      const drawerHtml = renderChat("drawer");
+      const expandedHtml = renderChat("expanded");
+      expect(drawerHtml).toContain(`aria-label="${c.expand}"`);
+      expect(expandedHtml).toContain(`aria-label="${c.collapse}"`);
+
+      if (c.locale !== "ru") {
+        expect(popoverHtml).not.toContain("Ходы");
+        expect(popoverHtml).not.toContain("Токены");
+        expect(popoverHtml).not.toContain("Сессия CLI");
+        expect(panelsHtml).not.toMatch(cyrillicRe);
+        expect(drawerHtml).not.toMatch(cyrillicRe);
+        expect(expandedHtml).not.toMatch(cyrillicRe);
+      }
+    }
   });
 });

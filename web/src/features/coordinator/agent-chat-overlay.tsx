@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { type MessageKey, useLocale, useT } from "@/lib/i18n";
+import { type MessageKey, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatHeaderMeta } from "./agent-chat-context-health";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
@@ -323,10 +323,10 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
-  const [locale] = useLocale();
-  const layoutLabel = ctl.chatLayout === "drawer"
-    ? (locale === "ru" ? "Развернуть чат" : "Expand chat")
-    : (locale === "ru" ? "Свернуть в панель" : "Collapse to drawer");
+  const layoutLabel =
+    ctl.chatLayout === "drawer"
+      ? tr("coordinator.chatExpandLayout")
+      : tr("coordinator.chatCollapseLayout");
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}

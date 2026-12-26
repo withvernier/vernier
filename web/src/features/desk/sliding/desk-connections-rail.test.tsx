@@ -254,4 +254,45 @@ describe("DeskConnectionsRail group collapse (VRN-1246 R1)", () => {
       await env.cleanup();
     }
   });
+
+  it("renders localized expand and collapse labels in Tier-2 locales (de, ja)", async () => {
+    const cases = [
+      { locale: "de" as const, count: 7, expandLabel: "3 weitere anzeigen", collapseLabel: "Einklappen" },
+      { locale: "ja" as const, count: 6, expandLabel: "さらに 2 件を表示", collapseLabel: "折りたたむ" },
+    ];
+
+    for (const c of cases) {
+      setLocale(c.locale, { persist: false, notifyBridge: false });
+      const archCards = makeArchCards(c.count);
+      const { props, state } = makeRailHarness(archCards);
+      const env = mountWithJsdom();
+
+      try {
+        await React.act(async () => {
+          env.root.render(React.createElement(DeskConnectionsRail, { props, state }));
+        });
+
+        const getToggle = () =>
+          env.container.querySelector<HTMLButtonElement>(
+            '[data-connections-expand-group="true"]',
+          );
+
+        expect(getToggle()?.textContent).toContain(c.expandLabel);
+        expect(env.container.querySelectorAll('[data-flow-ghost-id^="ghost-c4-"]').length).toBe(
+          ARCH_GROUP_COLLAPSED_LIMIT,
+        );
+
+        await React.act(async () => {
+          getToggle()?.click();
+        });
+
+        expect(env.container.querySelectorAll('[data-flow-ghost-id^="ghost-c4-"]').length).toBe(
+          c.count,
+        );
+        expect(getToggle()?.textContent).toContain(c.collapseLabel);
+      } finally {
+        await env.cleanup();
+      }
+    }
+  });
 });

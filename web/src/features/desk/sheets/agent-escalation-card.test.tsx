@@ -167,4 +167,49 @@ describe("AgentEscalationCard", () => {
     expect(hasActiveAgentEscalation(idle)).toBe(false);
     expect(resolveEscalationLetter(idle)).toBeUndefined();
   });
+
+  it("renders localized escalation badges across en and Tier-2 locales (de, ja)", () => {
+    const cases = [
+      { locale: "en" as const, critical: "Needs confirmation", question: "Agent question" },
+      { locale: "de" as const, critical: "Bestätigung erforderlich", question: "Frage des Agenten" },
+      { locale: "ja" as const, critical: "確認が必要", question: "エージェントからの質問" },
+    ];
+
+    const questionEntity = makeEntity({
+      level: "L1",
+      inboxItem: {
+        id: "inbox-301",
+        kind: "question",
+        code: "VRN-1215",
+        title: "Caching strategy",
+        level: "L1",
+      } as unknown as NonNullable<StreamEntity["inboxItem"]>,
+      liveRef: {
+        letterId: 101,
+        options: ["Option A", "Option B"],
+      },
+    });
+
+    for (const c of cases) {
+      setLocale(c.locale, { persist: false, notifyBridge: false });
+
+      const criticalHtml = renderToStaticMarkup(
+        <AgentEscalationCard
+          entity={makeEntity()}
+          onAnswerQuestion={noop}
+          onDecideCritical={noop}
+          onOpenReturnDialog={noop}
+        />,
+      );
+      expect(criticalHtml).toContain(c.critical);
+
+      const questionHtml = renderToStaticMarkup(
+        <AgentEscalationCard
+          entity={questionEntity}
+          onAnswerQuestion={noop}
+        />,
+      );
+      expect(questionHtml).toContain(c.question);
+    }
+  });
 });

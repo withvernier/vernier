@@ -7,25 +7,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { cn } from "@/lib/cn";
-import { getLocale, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 
 function stripGateCodeText(raw: string): string {
   const withoutParens = raw.replace(/\s*\(\s*A[1-4]\s*\)\s*/gi, " ").trim();
   return stripGateCodesFromLabel(withoutParens);
-}
-
-function escalationBadgeLabel(isCritical: boolean, fallback: string): string {
-  const locale = getLocale();
-  if (isCritical) {
-    if (locale === "ru") return "Требует подтверждения";
-    if (locale === "en") return "Needs confirmation";
-    return stripGateCodeText(fallback);
-  }
-  if (locale === "ru") return "Вопрос агента";
-  if (locale === "en") return "Agent question";
-  return stripGateCodeText(fallback);
 }
 
 function hasMeaningfulCriticalValue(value?: string | null): boolean {
@@ -326,7 +314,9 @@ export function AgentEscalationCard({
   const badgeTitle = isCritical
     ? t("sheet.levelBadge.L3")
     : t("sheet.levelBadge.L1");
-  const badgeLabel = escalationBadgeLabel(isCritical, badgeTitle);
+  const badgeLabel = isCritical
+    ? t("sheet.escalationNeedsConfirmation")
+    : t("sheet.escalationAgentQuestion");
 
   return (
     <article

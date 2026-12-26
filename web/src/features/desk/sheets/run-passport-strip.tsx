@@ -10,7 +10,7 @@ import * as React from "react";
 import type { DeskCheckOutcome } from "@/api/desk/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/cn";
-import { useLocale, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { normalizeDiffPath } from "./diff-flow-order";
 import {
   type CommitFactSheet,
@@ -207,31 +207,23 @@ export function extractFactSheetDiffSets(
 function formatPassportChecksLabel(
   digest: FactSheetDigest,
   isPartial: boolean,
-  locale: string,
   tr: ReturnType<typeof useT>,
 ): string {
-  const base = tr("sheet.passport.checks", {
+  if (isPartial) {
+    return tr("sheet.passport.checksPartial", {
+      passed: digest.evaluatedCount,
+      total: digest.impactTotalCount,
+      unchecked: digest.unevaluatedCount,
+    });
+  }
+  return tr("sheet.passport.checks", {
     passed: digest.evaluatedCount,
     total: digest.impactTotalCount,
   });
-  if (!isPartial) return base;
-  if (locale === "ru") {
-    return `${base} (не проверено: ${digest.unevaluatedCount})`;
-  }
-  if (locale === "en") {
-    return `${base} (unchecked: ${digest.unevaluatedCount})`;
-  }
-  const localized = tr("sheet.passport.a0Uncovered", {
-    covered: digest.evaluatedCount,
-    total: digest.impactTotalCount,
-    uncovered: digest.unevaluatedCount,
-  });
-  return localized.replace(/^A0\s*[:：]\s*\d+\/\d+/i, base);
 }
 
 function PassportA0Pill({ digest }: { digest: FactSheetDigest }) {
   const tr = useT();
-  const [locale] = useLocale();
   const isPartial = digest.unevaluatedCount > 0;
   const rawTooltip =
     isPartial && digest.unevaluatedPackages.length > 0
@@ -243,7 +235,7 @@ function PassportA0Pill({ digest }: { digest: FactSheetDigest }) {
           total: digest.impactTotalCount,
         });
   const title = /\bA0\b/.test(rawTooltip) ? rawTooltip : `A0 · ${rawTooltip}`;
-  const label = formatPassportChecksLabel(digest, isPartial, locale, tr);
+  const label = formatPassportChecksLabel(digest, isPartial, tr);
   return (
     <Badge
       variant={isPartial ? "warning" : "success"}
@@ -348,7 +340,6 @@ export function RunPassportStrip({
   className,
 }: RunPassportStripProps) {
   const tr = useT();
-  const [locale] = useLocale();
   const digest = React.useMemo(
     () => (factSheet ? summarizeFactSheet(factSheet) : null),
     [factSheet],
@@ -360,12 +351,7 @@ export function RunPassportStrip({
   const hasA0Coverage =
     digest.impactTotalCount > 0 || digest.unevaluatedCount > 0;
   const showTestGuardFailure = testGuardPassed === false;
-  const testGuardFailLabel =
-    locale === "ru"
-      ? "Контроль тестов"
-      : locale === "en"
-        ? "Test guard"
-        : tr("sheet.passport.testGuardFail");
+  const testGuardFailLabel = tr("sheet.passport.testGuardLabel");
   const hasAnyPill =
     hasA0Coverage ||
     showTestGuardFailure ||

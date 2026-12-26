@@ -228,6 +228,22 @@ describe("CI i18n parity gate across all 9 locales", () => {
       "onboarding.title",
       "onboarding.repoModeLocalTitle",
       "onboarding.controlLevelA3Title",
+      "nav.compassAria",
+      "nav.deskTooltip",
+      "nav.territory",
+      "header.utilitiesTooltip",
+      "header.statusConnected",
+      "coordinator.sessionDetails.turns",
+      "coordinator.sessionDetails.cliSession",
+      "coordinator.settings.showAllPanelsLabel",
+      "coordinator.settings.showAllPanelsDescription",
+      "coordinator.chatExpandLayout",
+      "coordinator.chatCollapseLayout",
+      "sheet.escalationNeedsConfirmation",
+      "sheet.escalationAgentQuestion",
+      "sheet.passport.testGuardLabel",
+      "sheet.passport.checksPartial",
+      "rail.showMoreGroup",
     ];
 
     for (const locale of TIER2_LOCALES) {

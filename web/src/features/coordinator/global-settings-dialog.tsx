@@ -7,7 +7,7 @@ import { DeskApiError } from "@/api/mutator";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { getLocale, type Locale, normalizeLocale, t, useT } from "@/lib/i18n";
+import { getLocale, type Locale, normalizeLocale, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   type CoordinatorAutonomyUpdateRequest,
@@ -66,31 +66,16 @@ function writeStoredShowAllEngineeringPanels(next: boolean): void {
   window.dispatchEvent(new CustomEvent(SHOW_ALL_PANELS_EVENT, { detail: next }));
 }
 
-function getWorkspacePanelsCopy(locale: Locale) {
-  if (locale === "ru") {
-    return {
-      label: "Показывать все инженерные панели",
-      description:
-        "Раскрыть Территорию, пакетные действия и расширенные панели даже в новом проекте",
-    };
-  }
-  return {
-    label: "Show all engineering panels",
-    description:
-      "Reveal Territory, batch actions, and advanced panels even in a new project",
-  };
-}
-
-function SettingsWorkspacePanelsSection({
+export function SettingsWorkspacePanelsSection({
   showAllEngineeringPanels,
   onToggleShowAllEngineeringPanels,
 }: {
   showAllEngineeringPanels?: boolean;
   onToggleShowAllEngineeringPanels?: (next: boolean) => void;
 }) {
-  useT();
-  const locale = getLocale();
-  const copy = getWorkspacePanelsCopy(locale);
+  const tr = useT();
+  const label = tr("coordinator.settings.showAllPanelsLabel");
+  const description = tr("coordinator.settings.showAllPanelsDescription");
   const switchId = React.useId();
   const [localChecked, setLocalChecked] = React.useState<boolean>(
     readStoredShowAllEngineeringPanels,
@@ -118,16 +103,16 @@ function SettingsWorkspacePanelsSection({
             htmlFor={switchId}
             className="block cursor-pointer text-[11.5px] font-semibold text-foreground"
           >
-            {copy.label}
+            {label}
           </label>
-          <p className="text-[11px] text-muted-foreground">{copy.description}</p>
+          <p className="text-[11px] text-muted-foreground">{description}</p>
         </div>
         <button
           id={switchId}
           type="button"
           role="switch"
           aria-checked={checked}
-          aria-label={copy.label}
+          aria-label={label}
           data-setting-show-all-panels="true"
           data-state={checked ? "checked" : "unchecked"}
           onClick={handleToggle}
@@ -418,7 +403,7 @@ export function GlobalSettingsDialog({
   showAllEngineeringPanels?: boolean;
   onToggleShowAllEngineeringPanels?: (next: boolean) => void;
 }) {
-  useT();
+  const tr = useT();
   const open = useCoordinatorUIStore((s) => s.settingsOpen);
   const section = useCoordinatorUIStore((s) => s.settingsSection);
   const setSettingsOpen = useCoordinatorUIStore((s) => s.setSettingsOpen);
@@ -427,7 +412,7 @@ export function GlobalSettingsDialog({
   return (
     <Dialog open={open} onOpenChange={setSettingsOpen}>
       <DialogContent
-        aria-label={t("coordinator.chatSettingsTitle")}
+        aria-label={tr("coordinator.chatSettingsTitle")}
         data-global-settings-dialog="true"
         data-global-settings-section={section}
         className="flex max-h-[84vh] w-[min(94vw,640px)] flex-col overflow-hidden p-0"
