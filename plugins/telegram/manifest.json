@@ -1,0 +1,76 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-telegram",
+  "name": "Vernier Telegram Plugin",
+  "version": "1.0.0",
+  "description": "Bidirectional official Vernier Telegram plugin (Long Polling, notifications, replies, commands, and opt-in inline decisions)",
+  "capabilities": [
+    "notify.send",
+    "signal.telegram"
+  ],
+  "permissions": {
+    "network": [
+      "api.telegram.org"
+    ],
+    "secrets": [
+      "bot_token"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "chat_id",
+        "type": "string",
+        "description": "Authorized Telegram chat ID (positive for private chat, negative for group/supergroup)",
+        "required": true,
+        "pattern": "^-?[1-9][0-9]{0,20}$",
+        "min_length": 1,
+        "max_length": 64
+      },
+      {
+        "name": "allowed_user_ids",
+        "type": "string_list",
+        "description": "Allowlist of Telegram user IDs permitted to interact with Vernier",
+        "required": true,
+        "pattern": "^[1-9][0-9]{0,20}$",
+        "min_length": 1,
+        "max_length": 64
+      },
+      {
+        "name": "redaction_mode",
+        "type": "string",
+        "description": "Outbound notification redaction mode",
+        "default": "summary",
+        "enum": [
+          "summary",
+          "metadata_only"
+        ]
+      },
+      {
+        "name": "allow_remote_decisions",
+        "type": "bool",
+        "description": "Opt-in inline Approve/Return decision buttons (single-user private chat only)",
+        "default": false
+      },
+      {
+        "name": "poll_timeout_seconds",
+        "type": "int",
+        "description": "Telegram getUpdates Long Polling timeout in seconds",
+        "default": 25,
+        "min": 5,
+        "max": 50
+      },
+      {
+        "name": "bot_token",
+        "type": "string",
+        "description": "Telegram Bot API token supplied exclusively via the secrets channel",
+        "required": true,
+        "secret": true,
+        "min_length": 10,
+        "max_length": 256
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}
