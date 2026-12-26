@@ -377,6 +377,9 @@ func (h *RAGIngestHandler) ingestSource(ctx context.Context, key, title string, 
 	pdf := rag.DefaultPDFToTextConverter()
 	pdf.Timeout = profile.Integrations.PDFTimeout
 	opts := rag.ExtractOptions{PDFConverter: pdf, MaxFileBytes: int64(profile.Integrations.MaxFileBytes)}
+	if h.BinaryExtractor != nil {
+		opts.BinaryExtractor = h.BinaryExtractor()
+	}
 	force := src.SourceKey != "" && (src.Trust != params.Trust || src.Authority != params.Authority)
 	result = dbgen.RagListSourcesRow{
 		SourceKey: key, Title: title, RootPath: dest, Trust: params.Trust, Authority: params.Authority, IncludeGlobs: globs,

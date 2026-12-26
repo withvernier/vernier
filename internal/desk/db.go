@@ -76,6 +76,7 @@ type App struct {
 	backupRestoreMu  sync.Mutex
 	pluginsMu        sync.Mutex
 	plugins          *plugindesk.Runtime
+	pluginCfg        *plugindesk.PluginConfig
 }
 
 // SetUIDir configures an optional filesystem directory to serve live UI files
@@ -95,6 +96,7 @@ type Options struct {
 	DBMaxConns    int
 	ContainerMode bool
 	RemoteMode    bool
+	Plugins       *plugindesk.PluginConfig
 }
 
 func Open(ctx context.Context, root, path, branch string) (*App, error) {
@@ -128,7 +130,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 	if err != nil {
 		return nil, err
 	}
-	a := &App{authRoot: root, repos: map[string]gitcheck.Repository{}}
+	a := &App{authRoot: root, repos: map[string]gitcheck.Repository{}, pluginCfg: opts.Plugins}
 	credentials(a)
 	success := false
 	defer func() {
@@ -188,8 +190,11 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		//nolint:contextcheck // Background backup scheduler lifecycle is owned by App.Close, not the open context.
 		a.backupSched = pgops.StartBackupScheduler(root, settings.Backup)
 	}
-	if _, err := os.Stat(filepath.Join(root, plugindesk.StateFilename)); err == nil {
+	if _, err := os.Stat(filepath.Join(root, plugindesk.StateFilename)); err == nil || a.pluginCfg != nil {
 		_, _ = pluginsFor(a)
+	}
+	if project {
+		a.jira = plugindesk.NewJiraPluginPublisher(func() *plugindesk.Runtime { return currentPlugins(a) }, a.jira)
 	}
 	success = true
 	return a, nil
@@ -573,14 +578,14 @@ func pluginsFor(a *App) (*plugindesk.Runtime, error) {
 		repoRoot = strings.TrimSpace(repo.Path)
 	}
 	creds := credentials(a)
-	rt, err := plugindesk.OpenRuntime(plugindesk.RuntimeOptions{
+	rt, err := plugindesk.OpenRuntimeWithConfig(plugindesk.RuntimeOptions{
 		AuthRoot:        a.authRoot,
 		RepoRoot:        repoRoot,
 		ProjectID:       projectIDForIdentity(a),
 		IsRemote:        creds.IsRemote(),
 		OperatorToken:   creds.OperatorToken(),
 		TelegramActions: newAppTelegramActions(a),
-	})
+	}, a.pluginCfg)
 	if err != nil {
 		return nil, err
 	}

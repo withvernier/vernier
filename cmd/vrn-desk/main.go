@@ -20,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"vernier/internal/desk"
+	"vernier/internal/desk/plugindesk"
 	"vernier/internal/runtimeconfig"
 )
 
@@ -182,11 +183,20 @@ func main() {
 	notify := flag.Bool("notify", desk.NotifyEnabledFromEnv(), "Отправлять нативные Desktop-уведомления ОС о новых запросах L1–L3")
 	uiDir := flag.String("ui-dir", strings.TrimSpace(os.Getenv("VRN_UI_DIR")), "Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)")
 	pgMode := flag.String("pg-mode", strings.TrimSpace(os.Getenv("VRN_PG_MODE")), "Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)")
+	pluginEnv := plugindesk.PluginConfigFromEnv()
+	pluginsDir := flag.String("plugins-dir", pluginEnv.PluginsDir, "Каталог официальных out-of-process плагинов (или VRN_PLUGINS_DIR)")
+	pluginsCustomDir := flag.String("plugins-custom-dir", pluginEnv.CustomDir, "Каталог пользовательских плагинов (или VRN_PLUGINS_CUSTOM_DIR)")
+	pluginsPinsFile := flag.String("plugins-pins-file", pluginEnv.PinsFile, "Файл закреплённых SHA-256 пинов плагинов (или VRN_PLUGIN_PINS_FILE)")
+	pluginsAllowCustom := flag.Bool("plugins-allow-custom", pluginEnv.AllowCustom, "Разрешить загрузку пользовательских плагинов (по умолчанию false в --mode=remote; или VRN_PLUGINS_ALLOW_CUSTOM)")
 	flag.Parse()
 	notifyExplicit := false
+	allowCustomExplicit := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "notify" {
+		switch f.Name {
+		case "notify":
 			notifyExplicit = true
+		case "plugins-allow-custom":
+			allowCustomExplicit = true
 		}
 	})
 	if strings.TrimSpace(*pgMode) != "" {
@@ -201,7 +211,13 @@ func main() {
 	if !*project && *dir == filepath.Join(home, ".vernier") {
 		*dir = filepath.Join(home, ".vernier-demo")
 	}
-	if err := serveWithOptions(ctx, serveOptions{
+	pluginCfg := plugindesk.PluginConfig{
+		PluginsDir:  strings.TrimSpace(*pluginsDir),
+		CustomDir:   strings.TrimSpace(*pluginsCustomDir),
+		PinsFile:    strings.TrimSpace(*pluginsPinsFile),
+		AllowCustom: *pluginsAllowCustom,
+	}
+	if err := serveWithPluginConfig(ctx, serveOptions{
 		Dir:                   *dir,
 		Listen:                *listen,
 		Port:                  *port,
@@ -222,7 +238,7 @@ func main() {
 		Notify:                *notify,
 		NotifyExplicit:        notifyExplicit,
 		UIDir:                 *uiDir,
-	}); err != nil {
+	}, pluginCfg, allowCustomExplicit); err != nil {
 		os.Exit(writeServeError(os.Stderr, err))
 	}
 }
@@ -355,9 +371,16 @@ func resolveServeAddresses(listen string, port int, publicHost string) (string, 
 }
 
 func serveWithOptions(ctx context.Context, opts serveOptions) error {
+	return serveWithPluginConfig(ctx, opts, plugindesk.PluginConfigFromEnv(), false)
+}
+
+func serveWithPluginConfig(ctx context.Context, opts serveOptions, pluginCfg plugindesk.PluginConfig, allowCustomExplicit bool) error {
 	resolved, err := resolveServeConfig(opts)
 	if err != nil {
 		return err
+	}
+	if resolved.ServerConfig.IsRemote() && !allowCustomExplicit && strings.TrimSpace(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")) == "" {
+		pluginCfg.AllowCustom = false
 	}
 	if len(resolved.ServerConfig.MCPAllowedOrigins) > 0 {
 		_ = os.Setenv("VRN_TRUSTED_MCP_ORIGINS", strings.Join(resolved.ServerConfig.MCPAllowedOrigins, ","))
@@ -366,10 +389,14 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
-	return serveOnListener(ctx, opts, resolved, l)
+	return serveOnListenerWithPlugins(ctx, opts, resolved, l, &pluginCfg)
 }
 
 func serveOnListener(ctx context.Context, opts serveOptions, resolved resolvedServeConfig, l net.Listener) error {
+	return serveOnListenerWithPlugins(ctx, opts, resolved, l, nil)
+}
+
+func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved resolvedServeConfig, l net.Listener, pluginCfg *plugindesk.PluginConfig) error {
 	defer l.Close()
 	expectedHost := resolved.ExpectedHost
 	if expectedHost == "" {
@@ -380,6 +407,7 @@ func serveOnListener(ctx context.Context, opts serveOptions, resolved resolvedSe
 		DBMaxConns:    resolved.DBMaxConns,
 		ContainerMode: resolved.ContainerMode,
 		RemoteMode:    resolved.ServerConfig.IsRemote(),
+		Plugins:       pluginCfg,
 	}
 	var (
 		app *desk.App
@@ -390,7 +418,7 @@ func serveOnListener(ctx context.Context, opts serveOptions, resolved resolvedSe
 		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
 	case (deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote()) && strings.TrimSpace(opts.Repo) != "":
 		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
-	case deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote() || deskOpts.DBMaxConns > 0 || deskOpts.ContainerMode:
+	case deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote() || deskOpts.DBMaxConns > 0 || deskOpts.ContainerMode || deskOpts.Plugins != nil:
 		app, err = desk.OpenWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
 	default:
 		app, err = desk.Open(ctx, opts.Dir, opts.Repo, opts.Branch)

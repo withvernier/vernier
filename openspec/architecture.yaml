@@ -10,6 +10,7 @@ external:
   - {id: arxiv, name: Каталог научных статей arXiv}
   - {id: openalex, name: Каталог научных публикаций OpenAlex}
   - {id: embeddings, name: Эмбеддинги Ollama или OpenAI API}
+  - {id: plugin-workers, name: "Изолированные out-of-process плагины (vrn-plugin-office, vrn-plugin-research, vrn-plugin-jira, vrn-plugin-telegram)"}
 containers:
   - {id: mailbox, name: "Sliding Desk (Web UI / PWA и macOS Vernier.app Local+Remote)"}
   - {id: cli, name: "Клиент vrn, vrn agent, vrn hook и vrn mcp"}
@@ -126,6 +127,16 @@ components:
     container: server
     code: [internal/research]
     capabilities: [context-sources]
+  - id: plugin-api
+    name: Контракт протокола плагинов vernier.plugin.rpc/v1, Manifest v1 и FileRef
+    container: server
+    code: [pkg/pluginapi]
+    capabilities: [context-sources]
+  - id: plugins-host
+    name: Хост-супервизор out-of-process плагинов, pinning, AEAD fd:3 и песочница
+    container: server
+    code: [internal/plugins]
+    capabilities: [context-sources]
   - id: model
     name: Данные задач и представления состояния
     container: postgres
@@ -235,6 +246,14 @@ relations:
   - {from: research, to: arxiv, via: http, label: Запрашивает метаданные статей arXiv}
   - {from: research, to: openalex, via: http, label: Ищет публикации и метаданные OpenAlex}
   - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
+  - {from: desk, to: plugins-host, label: "Подключает реестр out-of-process плагинов, API /api/plugins, TelegramBridge и dual-адаптеры Core-3"}
+  - {from: desk, to: plugin-api, label: "Использует типы манифеста, возможностей и контрактов протокола плагинов"}
+  - {from: agent, to: plugins-host, label: "Управляет доверием, проверкой пинов и диагностикой плагинов в vrn plugin"}
+  - {from: agent, to: plugin-api, label: "Валидирует манифесты и генерирует каркас плагинов в vrn plugin init"}
+  - {from: plugins-host, to: plugin-api, label: "Исполняет протокол vernier.plugin.rpc/v1, FileRef и проверку Manifest v1"}
+  - {from: plugins-host, to: security, label: "Применяет AEAD SecretCipher, очистку Unicode, AuditText и проверку секретов"}
+  - {from: plugins-host, to: coordinator, label: "Учитывает InterventionBudget при доставке уведомлений плагинов"}
+  - {from: plugins-host, to: plugin-workers, label: "Запускает изолированные воркеры vrn-plugin-* по NDJSON JSON-RPC 2.0 через stdio, FileRef и fd:3"}
 traces:
   - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGate, test: internal/desk/coord/autonomy_test.go#TestAutonomyGateRejectsUnsafeDecisions}
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
@@ -351,3 +370,8 @@ traces:
   - {component: ui-desk, file: web/src/features/desk/sheets/diff-mutation-summary.ts, symbol: parseMutationSummary, test: "web/src/features/desk/sheets/diff-filters-and-mutation.test.tsx#parses full ArtifactLog with killed, survived, timeout, skipped, incomplete, and byFile index"}
   - {component: ui-desk, file: web/src/features/desk/today-shift-friction.tsx, symbol: aggregateShiftFriction, test: "web/src/features/desk/today-shift-friction.test.tsx#groups by category and C4 component and sorts hotspots from most frequent to rarest"}
   - {component: ui-desk, file: web/src/features/desk/knowledge-invariants-section.tsx, symbol: collectCatalogInvariants, test: "web/src/features/desk/knowledge-invariants.test.tsx#collects, sorts by INV number, deduplicates, and parses test & verification paths"}
+  - {component: plugin-api, file: pkg/pluginapi/protocol.go, symbol: ReadFrame, test: pkg/pluginapi/pluginapi_test.go#TestNDJSONFramingAndOversizedRecovery}
+  - {component: plugin-api, file: pkg/pluginapi/capabilities.go, symbol: NewFileRef, test: pkg/pluginapi/pluginapi_test.go#TestFileRefVerificationAndSecurityGuards}
+  - {component: plugins-host, file: internal/plugins/registry.go, symbol: NewRegistry, test: internal/plugins/registry_test.go#TestRegistryEndToEndLifecycleAndDriftFailClosed}
+  - {component: plugins-host, file: internal/plugins/gate.go, symbol: StageInputFile, test: internal/plugins/registry_test.go#TestGateStagingSanitizationAndOutboundSecrets}
+  - {component: plugins-host, file: internal/plugins/secrets.go, symbol: NewSecretBox, test: internal/plugins/runtime_test.go#TestSecretBoxAEADAndFD3DeliveryAndStderrScrubbing}
