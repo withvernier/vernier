@@ -63,26 +63,30 @@ func (e *ChiefEngine) executeMainTurn(
 	if rejectedFormat != nil {
 		e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusFailed, rejectedFormat.result, rejectedFormat.parseErr, turnStartedAt.Sub(rejectedFormat.started))
 	}
+	postCtx := ctx
 	cancelled := IsChiefTurnCancelled(turnCtx, execErr)
 	if rejectedFormat == nil && execErr != nil && !cancelled && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
 		e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusFailed, execRes, execErr, time.Since(turnStartedAt))
 		turnStartedAt = time.Now()
-		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir, turnTimeout)
+		retryCtx, cancelRetry := freshRetryContext(ctx, turnTimeout)
+		defer cancelRetry()
+		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(retryCtx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir, turnTimeout)
 		activeTurnID = turn.ID
 		if execErr == nil && !cancelled {
+			postCtx = retryCtx
 			parsed, parseErr = coordinator.ParseChiefTurnOutput(execRes.Output)
 		}
 	}
-	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
+	rawBlobSHA := e.storeRawOutputBestEffort(postCtx, q, execRes.RawOutput)
 	if execErr != nil || cancelled {
 		st, errMsg := chiefTurnFailureStatusAndMessage(execErr, cancelled, execRes.TimedOut)
-		e.recordChiefTurnTelemetry(ctx, "chief", profileID, st, execRes, execErr, time.Since(turnStartedAt))
-		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
+		e.recordChiefTurnTelemetry(postCtx, "chief", profileID, st, execRes, execErr, time.Since(turnStartedAt))
+		return e.failChiefTurn(postCtx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
 	}
 	if parseErr != nil {
-		e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusFailed, execRes, parseErr, time.Since(turnStartedAt))
-		sess, fin, cards, deferred, rejected, failErr := e.failChiefTurn(ctx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.Rev)
-		e.maybeCompactChiefSessionAfterParseError(ctx, q, snap, sess, profileID, execRes)
+		e.recordChiefTurnTelemetry(postCtx, "chief", profileID, coordinator.TurnStatusFailed, execRes, parseErr, time.Since(turnStartedAt))
+		sess, fin, cards, deferred, rejected, failErr := e.failChiefTurn(postCtx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.Rev)
+		e.maybeCompactChiefSessionAfterParseError(postCtx, q, snap, sess, profileID, execRes)
 		return sess, fin, cards, deferred, rejected, failErr
 	}
 	usage := execRes.Usage
@@ -90,16 +94,16 @@ func (e *ChiefEngine) executeMainTurn(
 		usage.InputTokens += rejectedFormat.result.Usage.InputTokens
 		usage.OutputTokens += rejectedFormat.result.Usage.OutputTokens
 	}
-	if updated, rErr := q.CoordinatorChiefRecordSessionTurn(ctx, dbgen.CoordinatorChiefRecordSessionTurnParams{
+	if updated, rErr := q.CoordinatorChiefRecordSessionTurn(postCtx, dbgen.CoordinatorChiefRecordSessionTurnParams{
 		CliSessionID: execRes.SessionID, TokensInDelta: usage.InputTokens, TokensOutDelta: usage.OutputTokens, ID: sess.ID,
 	}); rErr == nil {
 		sess = updated
 	} else {
 		pgops.LogNonFatalErrf(rErr, "chief.record_session_turn(session=%d)", sess.ID)
 	}
-	cards, deferred, rejected, dedupeKeys := e.PersistActionCards(ctx, q, turn.ID, snap, parsed.ActionCards, coordinator.IntakeConfidentialityPublic)
+	cards, deferred, rejected, dedupeKeys := e.PersistActionCards(postCtx, q, turn.ID, snap, parsed.ActionCards, coordinator.IntakeConfidentialityPublic)
 	rejectedCards := len(rejected)
-	finished, err := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
+	finished, err := q.CoordinatorChiefFinishTurn(postCtx, dbgen.CoordinatorChiefFinishTurnParams{
 		ID: turn.ID, Status: coordinator.TurnStatusCompleted, TurnSummary: parsed.TurnSummary, RawOutputBlobSha256: rawBlobSHA,
 	})
 	if err != nil {
@@ -107,13 +111,13 @@ func (e *ChiefEngine) executeMainTurn(
 		return sess, turn, cards, deferred, rejected, err
 	}
 	if parsed.JournalNote != nil {
-		if jErr := e.recordChiefTurnJournalNote(ctx, q, finished.ID, parsed.JournalNote); jErr != nil {
+		if jErr := e.recordChiefTurnJournalNote(postCtx, q, finished.ID, parsed.JournalNote); jErr != nil {
 			rejected = append(rejected, fmt.Sprintf("journal_note: %v", jErr))
 		}
 	}
 	e.coalescer.RecordTurnCompleted(snap.StateDigest, dedupeKeys)
-	e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusCompleted, execRes, nil, time.Since(turnStartedAt))
-	sess = e.maybeCompactChiefSessionAfterTurn(ctx, q, snap, sess, profileID, execRes, parsed, rejectedCards)
+	e.recordChiefTurnTelemetry(postCtx, "chief", profileID, coordinator.TurnStatusCompleted, execRes, nil, time.Since(turnStartedAt))
+	sess = e.maybeCompactChiefSessionAfterTurn(postCtx, q, snap, sess, profileID, execRes, parsed, rejectedCards)
 	hub.FinishTurn(finished.ID, coordinator.TurnStatusCompleted, parsed.TurnSummary, "")
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
 	return sess, finished, cards, deferred, rejected, nil
