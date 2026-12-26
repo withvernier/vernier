@@ -15,7 +15,7 @@ RELEASE_STRICT_WINDOWS ?= 0
 BUNDLE_POSTGRES ?= 1
 BUNDLE_LLAMA ?= 1
 BUNDLE_PLUGINS ?= 1
-OFFICIAL_PLUGINS ?= office research jira
+OFFICIAL_PLUGINS ?= office research jira telegram
 PLUGIN_BIN_DIR := bin/plugins
 export VERNIER_APP_DST ?= /Applications/Vernier.app
 
