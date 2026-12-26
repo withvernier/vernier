@@ -236,7 +236,7 @@ SELECT tokens_in,
        cache_creation_tokens,
        skill_sha,
        status,
-       NULLIF(ledger, '{}'::jsonb)::jsonb AS ledger
+       CASE WHEN jsonb_typeof(ledger) = 'object' AND ledger <> '{}'::jsonb THEN ledger END::jsonb AS ledger
 FROM run_telemetry
 WHERE created_at >= $1::timestamptz
   AND created_at <= $2::timestamptz
@@ -384,9 +384,9 @@ WITH downstream_runs AS (
 	WHERE c.observed_at >= $1::timestamptz AND c.observed_at <= $2::timestamptz
 ), gates AS (
 	SELECT r.id AS request_id, s.project, coalesce(s.wave_id, '') AS wave_id,
-	       r.task_id::text AS task, r.part, coalesce(nullif(r.commits, '{}'::jsonb)::text, r.artifact_ref) AS revision, k.kind,
+	       r.task_id::text AS task, r.part, coalesce(CASE WHEN jsonb_typeof(r.commits) = 'object' AND r.commits <> '{}'::jsonb THEN r.commits::text END, r.artifact_ref) AS revision, k.kind,
 	       coalesce(a.risk_tier, '') AS risk,
-	       CASE WHEN a.gate_snapshot ? 'control_level' THEN
+	       CASE WHEN jsonb_typeof(a.gate_snapshot) = 'object' AND a.gate_snapshot ? 'control_level' THEN
 	           jsonb_build_array(a.autonomy_mode, a.gate_snapshot->>'control_level',
 	               a.gate_snapshot->>'auto_stage', a.gate_snapshot->>'max_auto_risk',
 	               a.gate_snapshot->>'merge_target_mode', a.gate_snapshot->>'hedwig_policy',

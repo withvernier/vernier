@@ -138,8 +138,40 @@ WHERE r.part IS NOT NULL AND d.decided_at >= sqlc.arg(since)::timestamptz
 	AND d.decided_at >= r.requested_at;
 
 -- name: MetricsTelemetryByProfileWindow :many
+WITH scoped AS (
+	SELECT
+		COALESCE(NULLIF(btrim(runner_profile), ''), NULLIF(btrim(model), ''), 'unknown')::text AS runner_profile,
+		tokens_in,
+		tokens_out,
+		cached_tokens,
+		thinking_tokens,
+		cost_usd,
+		duration_ms,
+		CASE WHEN jsonb_typeof(ledger) = 'object' THEN ledger ELSE '{}'::jsonb END AS ledger
+	FROM run_telemetry
+	WHERE created_at >= sqlc.arg(since)::timestamptz
+), parsed AS (
+	SELECT
+		runner_profile,
+		tokens_in,
+		tokens_out,
+		cached_tokens,
+		thinking_tokens,
+		cost_usd,
+		duration_ms,
+		CASE WHEN (ledger->>'blind_edits') ~ '^[0-9]{1,18}$' THEN (ledger->>'blind_edits')::bigint ELSE 0 END AS blind_edits,
+		CASE WHEN (ledger->>'denied_actions') ~ '^[0-9]{1,18}$' THEN (ledger->>'denied_actions')::bigint ELSE 0 END AS denied_actions,
+		CASE WHEN (ledger->>'test_runs') ~ '^[0-9]{1,18}$' THEN (ledger->>'test_runs')::bigint ELSE 0 END AS test_runs,
+		CASE WHEN (ledger->>'edit_fail_loops') ~ '^[0-9]{1,18}$' THEN (ledger->>'edit_fail_loops')::bigint ELSE 0 END AS edit_fail_loops,
+		CASE WHEN (ledger->>'write_ops') ~ '^[0-9]{1,18}$' THEN (ledger->>'write_ops')::bigint ELSE 0 END AS write_ops,
+		CASE WHEN (ledger->>'edits_after_last_test') ~ '^[0-9]{1,18}$' THEN (ledger->>'edits_after_last_test')::bigint ELSE 0 END AS edits_after_last_test,
+		CASE WHEN (ledger->>'auto_compactions') ~ '^[0-9]{1,18}$' THEN (ledger->>'auto_compactions')::bigint ELSE 0 END AS auto_compactions,
+		CASE WHEN (ledger->>'rot_aborts') ~ '^[0-9]{1,18}$' THEN (ledger->>'rot_aborts')::bigint ELSE 0 END AS rot_aborts,
+		((ledger->>'rot_aborted') = 'true' OR (jsonb_typeof(ledger->'rot') = 'object' AND (ledger->'rot'->>'level') = 'abort')) AS rot_aborted
+	FROM scoped
+)
 SELECT
-	COALESCE(NULLIF(btrim(runner_profile), ''), NULLIF(btrim(model), ''), 'unknown')::text AS runner_profile,
+	runner_profile,
 	COUNT(*)::bigint AS telemetry_runs,
 	COALESCE(SUM(CASE WHEN tokens_in > 0 OR tokens_out > 0 OR cached_tokens > 0 OR thinking_tokens > 0 OR cost_usd > 0 THEN 1 ELSE 0 END), 0)::bigint AS telemetry_with_tokens,
 	COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
@@ -148,27 +180,14 @@ SELECT
 	COALESCE(SUM(thinking_tokens), 0)::bigint AS thinking_tokens,
 	COALESCE(SUM(cost_usd), 0)::double precision AS cost_usd,
 	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms,
-	COALESCE(SUM(CASE WHEN (ledger->>'blind_edits') ~ '^[0-9]+$' THEN (ledger->>'blind_edits')::bigint ELSE 0 END), 0)::bigint AS blind_edits,
-	COALESCE(SUM(CASE WHEN (ledger->>'denied_actions') ~ '^[0-9]+$' THEN (ledger->>'denied_actions')::bigint ELSE 0 END), 0)::bigint AS denied_actions,
-	COALESCE(SUM(CASE WHEN (ledger->>'test_runs') ~ '^[0-9]+$' THEN (ledger->>'test_runs')::bigint ELSE 0 END), 0)::bigint AS test_runs,
-	COALESCE(SUM(CASE WHEN (ledger->>'edit_fail_loops') ~ '^[0-9]+$' THEN (ledger->>'edit_fail_loops')::bigint ELSE 0 END), 0)::bigint AS edit_fail_loops,
-	COALESCE(SUM(CASE
-		WHEN (ledger->>'write_ops') ~ '^[0-9]+$' AND (ledger->>'write_ops')::bigint > 0
-			AND (
-				NOT ((ledger->>'test_runs') ~ '^[0-9]+$')
-				OR (ledger->>'test_runs')::bigint = 0
-				OR ((ledger->>'edits_after_last_test') ~ '^[0-9]+$' AND (ledger->>'edits_after_last_test')::bigint > 0)
-			)
-		THEN 1 ELSE 0
-	END), 0)::bigint AS untested_runs,
-	COALESCE(SUM(CASE WHEN (ledger->>'auto_compactions') ~ '^[0-9]+$' THEN (ledger->>'auto_compactions')::bigint ELSE 0 END), 0)::bigint AS auto_compactions,
-	COALESCE(SUM(CASE
-		WHEN (ledger->>'rot_aborts') ~ '^[0-9]+$' AND (ledger->>'rot_aborts')::bigint > 0 THEN (ledger->>'rot_aborts')::bigint
-		WHEN (ledger->>'rot_aborted') = 'true' OR (ledger->'rot'->>'level') = 'abort' THEN 1
-		ELSE 0
-	END), 0)::bigint AS rot_aborts
-FROM run_telemetry
-WHERE created_at >= sqlc.arg(since)::timestamptz
+	COALESCE(SUM(blind_edits), 0)::bigint AS blind_edits,
+	COALESCE(SUM(denied_actions), 0)::bigint AS denied_actions,
+	COALESCE(SUM(test_runs), 0)::bigint AS test_runs,
+	COALESCE(SUM(edit_fail_loops), 0)::bigint AS edit_fail_loops,
+	COALESCE(SUM(CASE WHEN write_ops > 0 AND (test_runs = 0 OR edits_after_last_test > 0) THEN 1 ELSE 0 END), 0)::bigint AS untested_runs,
+	COALESCE(SUM(auto_compactions), 0)::bigint AS auto_compactions,
+	COALESCE(SUM(CASE WHEN rot_aborts > 0 THEN rot_aborts WHEN rot_aborted THEN 1 ELSE 0 END), 0)::bigint AS rot_aborts
+FROM parsed
 GROUP BY 1
 ORDER BY cost_usd DESC, telemetry_runs DESC, runner_profile ASC;
 
@@ -215,7 +234,9 @@ SELECT
 	COUNT(DISTINCT d.task_key)::bigint AS tasks,
 	COALESCE(SUM(CASE WHEN d.status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed_dispatches
 FROM coordinator_dispatch d
-CROSS JOIN LATERAL jsonb_array_elements_text(d.paths) AS p(path)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+	CASE WHEN jsonb_typeof(d.paths) = 'array' THEN d.paths ELSE '[]'::jsonb END
+) AS p(path)
 WHERE d.created_at >= sqlc.arg(since)::timestamptz AND btrim(p.path) <> ''
 GROUP BY p.path
 ORDER BY dispatches DESC, tasks DESC, p.path ASC LIMIT 5;
