@@ -464,6 +464,45 @@ describe("AgentChatOverlayView right drawer and width toggle", () => {
     }
   });
 
+  it("supports controlled stage-hosted layout without inner left void", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const dom = mountDom();
+    const layoutChanges: Array<"drawer" | "expanded"> = [];
+    try {
+      await act(async () => {
+        dom.root.render(
+          <TooltipProvider>
+            <AgentChatOverlayView
+              {...baseChatProps}
+              layout="drawer"
+              onLayoutChange={(next) => layoutChanges.push(next)}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const dialog = dom.container.querySelector<HTMLElement>(
+        '[data-agent-chat-overlay="true"]',
+      );
+      const toggleBtn = dom.container.querySelector<HTMLButtonElement>(
+        '[data-chat-layout-toggle="true"]',
+      );
+      expect(dialog).not.toBeNull();
+      expect(toggleBtn).not.toBeNull();
+      expect(dialog!.getAttribute("data-chat-layout")).toBe("drawer");
+      expect(dialog!.className).toContain("w-full");
+      expect(dialog!.className).not.toContain("ml-auto");
+      expect(dialog!.className).not.toContain("max-w-[780px]");
+
+      await act(async () => {
+        toggleBtn!.click();
+      });
+      expect(layoutChanges).toEqual(["expanded"]);
+    } finally {
+      await dom.cleanup();
+    }
+  });
+
   it("supports EN toggle labels and initialLayout='expanded'", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const html = renderToStaticMarkup(

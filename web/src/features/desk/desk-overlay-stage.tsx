@@ -201,7 +201,13 @@ function OverlayLoadingFallback({ label }: { label: string }) {
 }
 
 function renderOverlayContent(
-  props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] },
+  props: DeskOverlayStageProps & {
+    mode: Exclude<DeskOverlayMode, null>;
+    openDocIds: string[];
+    chatLayout: "drawer" | "expanded";
+    onChatLayoutChange: (next: "drawer" | "expanded") => void;
+    onChatSessionsOpenChange: (open: boolean) => void;
+  },
   tr: ReturnType<typeof useT>,
 ): React.ReactNode {
   const {
@@ -250,6 +256,8 @@ function renderOverlayContent(
         <LazyAgentChatOverlay
           isLive={isLive} draft={chiefChatDraft} onDraftChange={onChiefChatDraftChange}
           initialSettingsOpen={initialSettingsOpen} initialSettingsSection={initialSettingsSection}
+          layout={props.chatLayout} onLayoutChange={props.onChatLayoutChange}
+          onSessionsOpenChange={props.onChatSessionsOpenChange}
           onClose={onClose} onOpenEntity={onOpenEntityFromOverlay}
         />
       </React.Suspense>
@@ -287,24 +295,46 @@ function DeskOverlayPanel(
   props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] },
 ) {
   const tr = useT();
+  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">("drawer");
+  const [chatSessionsOpen, setChatSessionsOpen] = React.useState(false);
+  const isChatMode = props.mode.kind === "chat" || props.mode.kind === "coordinator";
   const panelKey =
     props.mode.kind === "coordinator"
       ? "chat"
       : props.mode.kind === "knowledge" || props.mode.kind === "graph"
         ? "territory"
         : props.mode.kind;
+  const panelWidthClass = isChatMode
+    ? chatLayout === "drawer"
+      ? cn("self-end ml-auto", chatSessionsOpen ? "max-w-[1040px]" : "max-w-[840px]")
+      : "self-center max-w-[1220px]"
+    : OVERLAY_WIDTH_BY_KIND[props.mode.kind];
   return (
     <motion.div
       key={`overlay-${panelKey}`}
       data-desk-overlay-panel={props.mode.kind}
+      data-chat-panel-layout={isChatMode ? chatLayout : undefined}
       variants={OVERLAY_PANEL_VARIANTS}
       initial="hidden"
       animate="visible"
       exit="exit"
       onClick={(e) => e.stopPropagation()}
-      className={cn("flex h-full max-h-[920px] w-full flex-col", OVERLAY_WIDTH_BY_KIND[props.mode.kind])}
+      className={cn(
+        "flex h-full max-h-[920px] w-full flex-col transition-[max-width] duration-200",
+        panelWidthClass,
+      )}
     >
-      <OverlaySurface>{renderOverlayContent(props, tr)}</OverlaySurface>
+      <OverlaySurface>
+        {renderOverlayContent(
+          {
+            ...props,
+            chatLayout,
+            onChatLayoutChange: setChatLayout,
+            onChatSessionsOpenChange: setChatSessionsOpen,
+          },
+          tr,
+        )}
+      </OverlaySurface>
     </motion.div>
   );
 }

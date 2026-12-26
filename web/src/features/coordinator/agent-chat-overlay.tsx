@@ -73,15 +73,12 @@ export interface AgentChatOverlayViewProps {
   hasMoreHistory?: boolean;
   loadingMoreHistory?: boolean;
   onLoadOlderHistory?: () => Promise<unknown> | void;
-  initialOnlyCards?: boolean;
-  initialLayout?: "drawer" | "expanded";
-  initialSettingsOpen?: boolean;
-  initialSettingsSection?: ChatSettingsSection;
-  initialDockExpanded?: boolean;
-  initialLogDispatchId?: number | null;
-  initialLogs?: LogsResponse | null;
-  draft?: string;
-  onDraftChange?: (next: string) => void;
+  initialOnlyCards?: boolean; initialLayout?: "drawer" | "expanded";
+  layout?: "drawer" | "expanded"; onLayoutChange?: (next: "drawer" | "expanded") => void;
+  onSessionsOpenChange?: (open: boolean) => void;
+  initialSettingsOpen?: boolean; initialSettingsSection?: ChatSettingsSection;
+  initialDockExpanded?: boolean; initialLogDispatchId?: number | null; initialLogs?: LogsResponse | null;
+  draft?: string; onDraftChange?: (next: string) => void;
   autonomy?: CoordinatorAutonomyStatus | null;
   onSetControlLevel?: (level: ControlLevel) => Promise<unknown> | void;
   onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
@@ -113,19 +110,10 @@ type ViewProps = AgentChatOverlayViewProps;
 function useChatPrependScroll(params: {
   scrollFadeRef: (node: HTMLDivElement | null) => void;
   handleScroll: (e: React.UIEvent<HTMLDivElement>) => void;
-  hasMoreHistory?: boolean;
-  loadingMoreHistory?: boolean;
-  onLoadOlderHistory?: () => Promise<unknown> | void;
-  timelineLength: number;
+  hasMoreHistory?: boolean; loadingMoreHistory?: boolean;
+  onLoadOlderHistory?: () => Promise<unknown> | void; timelineLength: number;
 }) {
-  const {
-    scrollFadeRef,
-    handleScroll,
-    hasMoreHistory,
-    loadingMoreHistory,
-    onLoadOlderHistory,
-    timelineLength,
-  } = params;
+  const { scrollFadeRef, handleScroll, hasMoreHistory, loadingMoreHistory, onLoadOlderHistory, timelineLength } = params;
   const scrollElRef = React.useRef<HTMLDivElement | null>(null);
   const pendingPrependRef = React.useRef<{ prevHeight: number; prevTop: number; prevCount: number } | null>(null);
 
@@ -185,8 +173,14 @@ function useAgentChatController(p: ViewProps) {
   const showIntake = intakeOpen && p.enabled && Boolean(p.onEnqueueIntake);
   const [sessionsOpen, setSessionsOpen] = React.useState(false);
   const [onlyCards, setOnlyCards] = React.useState(Boolean(p.initialOnlyCards));
-  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">(p.initialLayout ?? "drawer");
-  const toggleChatLayout = React.useCallback(() => setChatLayout((v) => (v === "drawer" ? "expanded" : "drawer")), []);
+  const [localLayout, setLocalLayout] = React.useState<"drawer" | "expanded">(p.initialLayout ?? "drawer");
+  const chatLayout = p.layout ?? localLayout;
+  const toggleChatLayout = React.useCallback(() => {
+    const next = chatLayout === "drawer" ? "expanded" : "drawer";
+    if (p.layout === undefined) setLocalLayout(next);
+    p.onLayoutChange?.(next);
+  }, [chatLayout, p.layout, p.onLayoutChange]);
+  React.useEffect(() => { p.onSessionsOpenChange?.(sessionsOpen); }, [sessionsOpen, p.onSessionsOpenChange]);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const sessionPromptCacheRef = React.useRef<Map<number, string>>(new Map());
   React.useEffect(() => {
@@ -339,13 +333,9 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       title={tr("nav.chatAgent")}
       meta={
         <AgentChatHeaderMeta
-          session={ctl.viewedSession}
-          settings={p.chiefStatus?.settings}
-          selectedSessionId={p.selectedSessionId}
-          isViewingHistory={ctl.isViewingHistory}
-          isRunning={ctl.isRunning}
-          enabled={p.enabled}
-          disabled={ctl.isBusy}
+          session={ctl.viewedSession} settings={p.chiefStatus?.settings}
+          selectedSessionId={p.selectedSessionId} isViewingHistory={ctl.isViewingHistory}
+          isRunning={ctl.isRunning} enabled={p.enabled} disabled={ctl.isBusy}
           onResetSession={ctl.startNewSession}
         />
       }
@@ -444,7 +434,7 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const ph = p.enabled ? tr("coordinator.chatPlaceholderLive") : tr("coordinator.chatPlaceholderDemo");
   const openGlobalSettings = p.onOpenSettings ?? (() => requestOpenCoordinatorSettings());
   return (
-    <div className="mx-auto flex min-h-0 min-w-0 w-full max-w-[1040px] flex-1 flex-col overflow-hidden bg-canvas/25">
+    <div className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden bg-canvas/25">
       {p.onSetControlLevel && (
         <AutonomyCalibrationBanner
           autonomy={p.autonomy}
@@ -508,6 +498,7 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 export function AgentChatOverlayView(p: ViewProps) {
   const tr = useT();
   const ctl = useAgentChatController(p);
+  const isStageHosted = p.layout !== undefined;
   return (
     <div
       role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
@@ -516,9 +507,11 @@ export function AgentChatOverlayView(p: ViewProps) {
       onClick={(e) => e.stopPropagation()}
       className={cn(
         "flex h-full w-full flex-col overflow-hidden transition-[max-width] duration-200",
-        ctl.chatLayout === "drawer"
-          ? cn("ml-auto border-l border-border-subtle/80 bg-surface", ctl.sessionsOpen ? "max-w-[980px]" : "max-w-[780px]")
-          : cn("mx-auto", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]"),
+        isStageHosted
+          ? "w-full"
+          : ctl.chatLayout === "drawer"
+            ? cn("ml-auto border-l border-border-subtle/80 bg-surface", ctl.sessionsOpen ? "max-w-[980px]" : "max-w-[780px]")
+            : cn("mx-auto", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]"),
       )}
     >
       <AgentChatHeader p={p} ctl={ctl} />
@@ -557,6 +550,8 @@ export function AgentChatOverlayView(p: ViewProps) {
 export function AgentChatOverlay(p: {
   isLive: boolean; draft?: string; onDraftChange?: (next: string) => void;
   initialSettingsOpen?: boolean; initialSettingsSection?: ChatSettingsSection;
+  layout?: "drawer" | "expanded"; onLayoutChange?: (next: "drawer" | "expanded") => void;
+  onSessionsOpenChange?: (open: boolean) => void;
   onClose: () => void; onOpenEntity: (code: string) => void;
 }) {
   const coord = useCoordinator(p.isLive);
@@ -579,6 +574,7 @@ export function AgentChatOverlay(p: {
       loadingMoreHistory={chief.loadingMoreHistory} onLoadOlderHistory={chief.loadOlderHistory}
       initialSettingsOpen={p.initialSettingsOpen}
       initialSettingsSection={p.initialSettingsSection} draft={p.draft} onDraftChange={p.onDraftChange}
+      layout={p.layout} onLayoutChange={p.onLayoutChange} onSessionsOpenChange={p.onSessionsOpenChange}
       autonomy={autonomyCtl.autonomy} onSetControlLevel={autonomyCtl.setControlLevel}
       onUpdateAutonomy={autonomyCtl.updateAutonomy} onOverrideGateDecision={autonomyCtl.overrideDecision}
       onVetoMerge={autonomyCtl.vetoMerge} onUndoMerge={autonomyCtl.undoMerge}
