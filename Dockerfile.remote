@@ -21,10 +21,12 @@ COPY pkg/pluginapi/go.mod ./pkg/pluginapi/
 COPY plugins/office/go.mod plugins/office/go.sum ./plugins/office/
 COPY plugins/research/go.mod plugins/research/go.sum ./plugins/research/
 COPY plugins/jira/go.mod plugins/jira/go.sum ./plugins/jira/
+COPY plugins/telegram/go.mod ./plugins/telegram/
 RUN go mod download && \
     (cd plugins/office && go mod download) && \
     (cd plugins/research && go mod download) && \
-    (cd plugins/jira && go mod download)
+    (cd plugins/jira && go mod download) && \
+    (cd plugins/telegram && go mod download)
 
 COPY . .
 COPY --from=ui-builder /src/internal/desk/ui/dist ./internal/desk/ui/dist
@@ -33,7 +35,7 @@ RUN LDFLAGS="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT}
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-agent ./cmd/vrn-agent && \
     CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/vrn-desk ./cmd/vrn-desk && \
     mkdir -p /out/plugins && \
-    for plugin in office research jira; do \
+    for plugin in office research jira telegram; do \
       mkdir -p "/out/plugins/${plugin}" && \
       (cd "plugins/${plugin}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
         -o "/out/plugins/${plugin}/vrn-plugin-${plugin}" "./cmd/vrn-plugin-${plugin}") && \
