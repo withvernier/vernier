@@ -1,0 +1,53 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-jira",
+  "name": "Vernier Jira Plugin",
+  "version": "1.0.0",
+  "description": "Out-of-process Jira Server/Data Center REST v2 comment publisher and Signal v1 inbound mapper",
+  "capabilities": [
+    "comment.publish",
+    "signal.jira"
+  ],
+  "permissions": {
+    "secrets": [
+      "api_token"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "base_url",
+        "type": "url",
+        "description": "Jira Server/Data Center HTTPS base URL (optional context path, no credentials or query parameters)",
+        "required": true
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "int",
+        "description": "Per-request HTTP timeout in seconds",
+        "default": 15,
+        "min": 1,
+        "max": 120
+      },
+      {
+        "name": "retry_budget_seconds",
+        "type": "int",
+        "description": "Total retry time budget in seconds for safe pre-write, HTTP 429, and HTTP 503 retries",
+        "default": 8,
+        "min": 1,
+        "max": 60
+      },
+      {
+        "name": "api_token",
+        "type": "string",
+        "description": "Jira Personal Access Token (PAT) supplied exclusively via the secrets channel",
+        "required": true,
+        "secret": true,
+        "min_length": 1,
+        "max_length": 4096
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}
