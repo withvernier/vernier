@@ -1,0 +1,53 @@
+{
+  "manifest_version": 1,
+  "id": "vernier.office",
+  "name": "Vernier Office & PDF Extractor",
+  "version": "1.0.0",
+  "description": "Out-of-process extractor for XLSX, DOCX, and PDF documents returning normalized Markdown.",
+  "capabilities": [
+    "document.extract"
+  ],
+  "permissions": {
+    "file_access": [
+      "read_only_ref"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "max_entry_bytes",
+        "type": "int",
+        "description": "Maximum uncompressed size in bytes per Office ZIP entry (zip-bomb guard).",
+        "default": 33554432,
+        "min": 1024,
+        "max": 268435456
+      },
+      {
+        "name": "pdf_timeout_seconds",
+        "type": "int",
+        "description": "Timeout in seconds for external pdftotext execution.",
+        "default": 15,
+        "min": 1,
+        "max": 300
+      },
+      {
+        "name": "pdf_max_output_bytes",
+        "type": "int",
+        "description": "Maximum extracted UTF-8 text size in bytes for PDF documents.",
+        "default": 4194304,
+        "min": 1024,
+        "max": 67108864
+      },
+      {
+        "name": "pdftotext_binary",
+        "type": "string",
+        "description": "Optional pdftotext executable name or path.",
+        "default": "pdftotext",
+        "min_length": 1,
+        "max_length": 256
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}
