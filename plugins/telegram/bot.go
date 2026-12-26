@@ -390,27 +390,39 @@ func BuildDecisionKeyboard(reviewID string, rev int64, deepLinkURI string) *Inli
 
 // FormatNotifyMessage formats a Vernier notification according to redaction_mode.
 func FormatNotifyMessage(ev NotifyEvent, redactionMode string) string {
+	header := formatNotifyPlainHeader(ev)
+	deepLink := sanitizeSingleLine(ev.DeepLinkURI)
+	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
+		return clampRunes(strings.TrimSpace(header+"\n"+deepLink), maxMessageRunes)
+	}
+	lines := []string{header}
+	title := sanitizeSingleLine(ev.Title)
+	if title != "" {
+		lines = append(lines, title)
+	}
+	if summary := sanitizeMessageText(ev.Summary); summary != "" && !isDuplicateNotifySummary(title, summary) {
+		lines = append(lines, summary)
+	}
+	if deepLink != "" {
+		lines = append(lines, deepLink)
+	}
+	return clampRunes(strings.Join(lines, "\n"), maxMessageRunes)
+}
+
+func formatNotifyPlainHeader(ev NotifyEvent) string {
+	if isActionCardEvent(ev) {
+		return formatActionCardPlainHeader(ev)
+	}
 	var parts []string
 	for _, s := range []string{ev.TaskKey, ev.EventType, ev.GateLevel} {
 		if clean := sanitizeSingleLine(s); clean != "" {
 			parts = append(parts, clean)
 		}
 	}
-	header := "[VRN]"
-	if len(parts) > 0 {
-		header += " " + strings.Join(parts, " · ")
+	if len(parts) == 0 {
+		return "[VRN]"
 	}
-	deepLink := sanitizeSingleLine(ev.DeepLinkURI)
-	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
-		return clampRunes(strings.TrimSpace(header+"\n"+deepLink), maxMessageRunes)
-	}
-	lines := []string{header}
-	for _, line := range []string{sanitizeSingleLine(ev.Title), sanitizeMessageText(ev.Summary), deepLink} {
-		if line != "" {
-			lines = append(lines, line)
-		}
-	}
-	return clampRunes(strings.Join(lines, "\n"), maxMessageRunes)
+	return "[VRN] " + strings.Join(parts, " · ")
 }
 
 func sanitizeHTTPSLink(raw string) string {

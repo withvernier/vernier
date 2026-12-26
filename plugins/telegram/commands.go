@@ -185,16 +185,7 @@ func trimLeadingSpaces(r []rune) []rune {
 // FormatHTMLNotifyMessage formats a Vernier notification with safely escaped
 // Telegram HTML markup while respecting redaction_mode.
 func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
-	var parts []string
-	for _, s := range []string{ev.TaskKey, ev.EventType, ev.GateLevel} {
-		if clean := sanitizeSingleLine(s); clean != "" {
-			parts = append(parts, html.EscapeString(clean))
-		}
-	}
-	header := "<b>[VRN]</b>"
-	if len(parts) > 0 {
-		header = "<b>[VRN] " + strings.Join(parts, " · ") + "</b>"
-	}
+	header := formatNotifyHTMLHeader(ev)
 	linkLine := formatHTMLDeepLink(ev.DeepLinkURI)
 	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
 		if linkLine == "" {
@@ -203,16 +194,68 @@ func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
 		return header + "\n" + linkLine
 	}
 	lines := []string{header}
-	if title := sanitizeSingleLine(ev.Title); title != "" {
+	title := sanitizeSingleLine(ev.Title)
+	if title != "" {
 		lines = append(lines, "<b>"+html.EscapeString(title)+"</b>")
 	}
-	if summary := sanitizeMessageText(ev.Summary); summary != "" {
+	if summary := sanitizeMessageText(ev.Summary); summary != "" && !isDuplicateNotifySummary(title, summary) {
 		lines = append(lines, html.EscapeString(summary))
 	}
 	if linkLine != "" {
 		lines = append(lines, linkLine)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func formatNotifyHTMLHeader(ev NotifyEvent) string {
+	if isActionCardEvent(ev) {
+		return formatActionCardHTMLHeader(ev)
+	}
+	var parts []string
+	for _, s := range []string{ev.TaskKey, ev.EventType, ev.GateLevel} {
+		if clean := sanitizeSingleLine(s); clean != "" {
+			parts = append(parts, html.EscapeString(clean))
+		}
+	}
+	if len(parts) == 0 {
+		return "<b>[VRN]</b>"
+	}
+	return "<b>[VRN] " + strings.Join(parts, " · ") + "</b>"
+}
+
+func isActionCardEvent(ev NotifyEvent) bool {
+	if strings.EqualFold(strings.TrimSpace(ev.GateLevel), "CARD") ||
+		strings.EqualFold(strings.TrimSpace(ev.EventType), "coordinator.card") {
+		return true
+	}
+	_, ok := extractActionCardID(ev)
+	return ok
+}
+
+func isDuplicateNotifySummary(title, summary string) bool {
+	return title != "" && summary != "" && strings.EqualFold(sanitizeSingleLine(summary), title)
+}
+
+func formatActionCardHTMLHeader(ev NotifyEvent) string {
+	head := "<b>📋 Карточка Координатора</b>"
+	if cardID, ok := extractActionCardID(ev); ok {
+		head = "<b>📋 Карточка Координатора #" + html.EscapeString(cardID) + "</b>"
+	}
+	if taskKey := sanitizeSingleLine(ev.TaskKey); taskKey != "" {
+		head += " · <code>" + html.EscapeString(taskKey) + "</code>"
+	}
+	return head
+}
+
+func formatActionCardPlainHeader(ev NotifyEvent) string {
+	head := "📋 Карточка Координатора"
+	if cardID, ok := extractActionCardID(ev); ok {
+		head += " #" + cardID
+	}
+	if taskKey := sanitizeSingleLine(ev.TaskKey); taskKey != "" {
+		head += " · " + taskKey
+	}
+	return head
 }
 
 func formatHTMLDeepLink(raw string) string {
@@ -384,7 +427,8 @@ func extractActionCardID(ev NotifyEvent) (string, bool) {
 		}
 		return "", false
 	}
-	if strings.TrimSpace(ev.EventType) == "coordinator.card" && cardIDRe.MatchString(rid) {
+	if (strings.EqualFold(strings.TrimSpace(ev.EventType), "coordinator.card") ||
+		strings.EqualFold(strings.TrimSpace(ev.GateLevel), "CARD")) && cardIDRe.MatchString(rid) {
 		return rid, true
 	}
 	return "", false

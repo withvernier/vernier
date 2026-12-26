@@ -102,6 +102,7 @@ func TestNotifySendRedactionAndInlineButtons(t *testing.T) {
 	type sentReq struct {
 		ChatID      string                `json:"chat_id"`
 		Text        string                `json:"text"`
+		ParseMode   string                `json:"parse_mode"`
 		ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup"`
 	}
 	var mu sync.Mutex
@@ -181,6 +182,9 @@ func TestNotifySendRedactionAndInlineButtons(t *testing.T) {
 	defer mu.Unlock()
 	if len(captured) != 2 {
 		t.Fatalf("captured %d requests, want 2", len(captured))
+	}
+	if captured[0].ParseMode != ParseModeHTML || captured[1].ParseMode != ParseModeHTML {
+		t.Fatalf("notify/send must use HTML parse_mode, got %q / %q", captured[0].ParseMode, captured[1].ParseMode)
 	}
 	if !strings.Contains(captured[0].Text, ev.Title) || !strings.Contains(captured[0].Text, ev.Summary) {
 		t.Fatalf("summary mode missing title/summary: %q", captured[0].Text)
