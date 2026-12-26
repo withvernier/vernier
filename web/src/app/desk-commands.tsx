@@ -76,39 +76,6 @@ export function formatActiveAgentRunsTooltip(
   return forms ? plural(count, forms, locale) : translate("nav.chatActiveRunsTooltip", { count }, locale);
 }
 
-function getCompassCopy(locale: Locale) {
-  if (locale === "ru") {
-    return {
-      compassAria: "Компас навигации",
-      pulse: "Пульс",
-      desk: "Стол",
-      deskAria: "Стол (H)",
-      deskTooltip: "Стол — активные листы (H)",
-      territory: "Территория",
-      utilitiesTooltip: "Настройки и утилиты",
-      utilitiesBack: "Назад",
-      utilitiesWorkspaceGroup: "Интерфейс",
-      utilitiesHelpGroup: "Справка",
-      languageLabel: "Язык",
-      themeLabel: "Тема",
-    };
-  }
-  return {
-    compassAria: "Zoom level navigation",
-    pulse: "Pulse",
-    desk: "Desk",
-    deskAria: "Desk (H)",
-    deskTooltip: "Desk — active sheets (H)",
-    territory: "Territory",
-    utilitiesTooltip: "Settings & utilities",
-    utilitiesBack: "Back",
-    utilitiesWorkspaceGroup: "Workspace",
-    utilitiesHelpGroup: "Help",
-    languageLabel: "Language",
-    themeLabel: "Theme",
-  };
-}
-
 function compassSegmentClass(active: boolean) {
   return cn(
     "inline-flex h-6 items-center gap-1 rounded-[8px] px-2 text-[11.5px] font-medium whitespace-nowrap",
@@ -132,8 +99,6 @@ function TopbarCompass({
   hideSecondaryLevels?: boolean;
 }) {
   const t = useT();
-  const [locale] = useLocale();
-  const copy = getCompassCopy(locale);
   const isTodayActive = activeOverlay?.kind === "today";
   const isDeskActive = activeOverlay === null;
   const isKnowledgeActive = activeOverlay?.kind === "knowledge";
@@ -143,7 +108,7 @@ function TopbarCompass({
   return (
     <nav
       data-topbar-compass="true"
-      aria-label={copy.compassAria}
+      aria-label={t("nav.compassAria")}
       className="hidden md:inline-flex h-7 items-center gap-0.5 rounded-xl bg-surface-subtle/70 p-0.5 select-none"
     >
       {!hideSecondaryLevels && (
@@ -158,16 +123,16 @@ function TopbarCompass({
             className={compassSegmentClass(isTodayActive)}
           >
             <CalendarClock className="size-3.5 text-l4-fg shrink-0" />
-            <span className="hidden xl:inline">{copy.pulse}</span>
+            <span className="hidden xl:inline">{t("nav.pulse")}</span>
             <Kbd className="hidden 2xl:inline-flex ml-0.5">S</Kbd>
           </button>
         </Tooltip>
       )}
 
-      <Tooltip content={copy.deskTooltip}>
+      <Tooltip content={t("nav.deskTooltip")}>
         <button
           type="button"
-          aria-label={copy.deskAria}
+          aria-label={t("nav.deskAria")}
           aria-pressed={isDeskActive}
           data-desk-desk-trigger="true"
           data-desk-desk-active={isDeskActive ? "true" : "false"}
@@ -175,7 +140,7 @@ function TopbarCompass({
           className={compassSegmentClass(isDeskActive)}
         >
           <Layers className="size-3.5 shrink-0" />
-          <span className="hidden xl:inline">{copy.desk}</span>
+          <span className="hidden xl:inline">{t("nav.desk")}</span>
           <Kbd className="hidden 2xl:inline-flex ml-0.5">H</Kbd>
         </button>
       </Tooltip>
@@ -183,7 +148,7 @@ function TopbarCompass({
       {!hideSecondaryLevels && (
         <div
           role="group"
-          aria-label={copy.territory}
+          aria-label={t("nav.territory")}
           data-topbar-compass-territory="true"
           data-territory-active={isTerritoryActive ? "true" : "false"}
           className={cn(
@@ -349,14 +314,10 @@ function DeskUtilitiesSubPanel({
 }
 
 function DeskUtilitiesMobileNav({
-  pulseLabel,
-  deskLabel,
   onSelectDesk,
   toggleOverlay,
   activeRunsCount,
 }: {
-  pulseLabel: string;
-  deskLabel: string;
   onSelectDesk: () => void;
   toggleOverlay: (target: Exclude<DeskOverlayMode, null>) => void;
   activeRunsCount: number;
@@ -364,8 +325,8 @@ function DeskUtilitiesMobileNav({
   const t = useT();
   return (
     <div className="md:hidden">
-      <MenuItem onClick={() => toggleOverlay({ kind: "today" })}><CalendarClock className="text-l4-fg" /><span className="flex-1">{pulseLabel}</span><Kbd>S</Kbd></MenuItem>
-      <MenuItem onClick={onSelectDesk}><Layers /><span className="flex-1">{deskLabel}</span><Kbd>H</Kbd></MenuItem>
+      <MenuItem onClick={() => toggleOverlay({ kind: "today" })}><CalendarClock className="text-l4-fg" /><span className="flex-1">{t("nav.pulse")}</span><Kbd>S</Kbd></MenuItem>
+      <MenuItem onClick={onSelectDesk}><Layers /><span className="flex-1">{t("nav.desk")}</span><Kbd>H</Kbd></MenuItem>
       <MenuItem onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}><BookOpen className="text-l1-fg" /><span className="flex-1">{t("nav.knowledge")}</span><Kbd>B</Kbd></MenuItem>
       <MenuItem onClick={() => toggleOverlay({ kind: "graph" })}><Network className="text-l2-fg" /><span className="flex-1">{t("nav.graph")}</span><Kbd>G</Kbd></MenuItem>
       <MenuItem onClick={() => toggleOverlay({ kind: "chat" })}>
@@ -387,14 +348,13 @@ export function DeskUtilitiesMenuBody({
   const t = useT();
   const [locale] = useLocale();
   const localeMeta = getLocaleMetadata(locale);
-  const copy = getCompassCopy(locale);
 
   if (panel === "locale" || panel === "theme") {
     return (
       <DeskUtilitiesSubPanel
         panel={panel}
         setPanel={setPanel}
-        backLabel={copy.utilitiesBack}
+        backLabel={t("header.utilitiesBack")}
         themePreference={themePreference}
         activeThemePreset={activeThemePreset}
         systemThemePreset={systemThemePreset}
@@ -406,15 +366,13 @@ export function DeskUtilitiesMenuBody({
   return (
     <div data-desk-utilities-menu="true">
       <DeskUtilitiesMobileNav
-        pulseLabel={copy.pulse}
-        deskLabel={copy.desk}
         onSelectDesk={onSelectDesk}
         toggleOverlay={toggleOverlay}
         activeRunsCount={activeRunsCount}
       />
 
       <MenuGroup>
-        <MenuGroupLabel>{copy.utilitiesWorkspaceGroup}</MenuGroupLabel>
+        <MenuGroupLabel>{t("header.utilitiesWorkspaceGroup")}</MenuGroupLabel>
         <MenuItem data-desk-global-settings-trigger="true" aria-label={t("coordinator.chatSettingsOpenAria")} onClick={() => requestOpenCoordinatorSettings()}>
           <Settings />
           <span className="flex-1">{t("coordinator.chatSettingsOpen")}</span>
@@ -422,13 +380,13 @@ export function DeskUtilitiesMenuBody({
         </MenuItem>
         <MenuItem closeOnClick={false} data-desk-utility-locale="true" aria-label={t("locale.menuAriaLabel")} onClick={() => setPanel("locale")}>
           <Globe />
-          <span className="flex-1">{copy.languageLabel}</span>
+          <span className="flex-1">{t("header.utilitiesLanguage")}</span>
           <span className="font-mono text-[10.5px] text-muted-foreground">{localeMeta.shortLabel}</span>
           <ChevronRight className="size-3 text-muted-foreground" />
         </MenuItem>
         <MenuItem closeOnClick={false} data-desk-utility-theme="true" aria-label={t("theme.menuAriaLabel")} onClick={() => setPanel("theme")}>
           <Palette />
-          <span className="flex-1">{copy.themeLabel}</span>
+          <span className="flex-1">{t("header.utilitiesTheme")}</span>
           <span className="max-w-[92px] truncate text-[11px] text-muted-foreground">{activeThemeLabel}</span>
           <ChevronRight className="size-3 text-muted-foreground" />
         </MenuItem>
@@ -445,7 +403,7 @@ export function DeskUtilitiesMenuBody({
       <MenuSeparator />
 
       <MenuGroup>
-        <MenuGroupLabel>{copy.utilitiesHelpGroup}</MenuGroupLabel>
+        <MenuGroupLabel>{t("header.utilitiesHelpGroup")}</MenuGroupLabel>
         <MenuItem data-desk-utility-shortcuts="true" aria-label={t("header.shortcuts")} onClick={() => setShortcutsOpen(true)}>
           <Keyboard />
           <span className="flex-1">{t("header.shortcuts")}</span>
@@ -465,8 +423,6 @@ function DeskUtilitiesMenu(
 ) {
   const { settingsOpen, activeRunsCount, ...bodyProps } = props;
   const t = useT();
-  const [locale] = useLocale();
-  const copy = getCompassCopy(locale);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [panel, setPanel] = React.useState<UtilitiesMenuPanel>("main");
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -481,7 +437,7 @@ function DeskUtilitiesMenu(
 
   return (
     <Menu open={menuOpen} onOpenChange={handleOpenChange}>
-      <Tooltip content={copy.utilitiesTooltip} disabled={menuOpen}>
+      <Tooltip content={t("header.utilitiesTooltip")} disabled={menuOpen}>
         <MenuTrigger
           render={
             <Button

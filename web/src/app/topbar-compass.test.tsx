@@ -248,4 +248,62 @@ describe("TopBar 3-level compass & utilities collapse (VRN-1231 R1)", () => {
     expect(onOverlayHtml).toContain('data-sheets-muted="true"');
     expect(onOverlayHtml).not.toContain('data-active-tab="true"');
   });
+
+  it("renders compass, utilities menu, and WorkspaceRail connection status in Tier-2 locales", () => {
+    const cases = [
+      {
+        locale: "de" as const,
+        compassAria: "Ebenennavigation",
+        pulse: "Puls",
+        desk: "Arbeitstisch",
+        deskAria: "Arbeitstisch (H)",
+        territory: "Territorium",
+        workspaceGroup: "Oberfläche",
+        helpGroup: "Hilfe",
+        language: "Sprache",
+        theme: "Design",
+        back: "Zurück",
+        connected: "Verbunden",
+      },
+      {
+        locale: "ja" as const,
+        compassAria: "ズームレベルナビゲーション",
+        pulse: "パルス",
+        desk: "デスク",
+        deskAria: "デスク (H)",
+        territory: "テリトリー",
+        workspaceGroup: "ワークスペース",
+        helpGroup: "ヘルプ",
+        language: "言語",
+        theme: "テーマ",
+        back: "戻る",
+        connected: "接続済み",
+      },
+    ];
+
+    for (const c of cases) {
+      setLocale(c.locale, { persist: false, notifyBridge: false });
+
+      const topbarHtml = renderDeskCommands({ activeOverlay: null });
+      expect(topbarHtml).toContain(`aria-label="${c.compassAria}"`);
+      expect(topbarHtml).toContain(c.pulse);
+      expect(topbarHtml).toContain(`aria-label="${c.deskAria}"`);
+      expect(topbarHtml).toContain(c.desk);
+      expect(topbarHtml).toContain(`aria-label="${c.territory}"`);
+
+      const mainMenuHtml = renderUtilitiesBody("main");
+      expect(mainMenuHtml).toContain(c.workspaceGroup);
+      expect(mainMenuHtml).toContain(c.helpGroup);
+      expect(mainMenuHtml).toContain(c.language);
+      expect(mainMenuHtml).toContain(c.theme);
+
+      const subMenuHtml = renderUtilitiesBody("locale");
+      expect(subMenuHtml).toContain(c.back);
+
+      expect(formatProjectConnectionLabel("live", c.locale)).toBe(c.connected);
+      const railHtml = renderWorkspaceRail({ rev: 12028 });
+      expect(railHtml).toContain(`data-connection-status="${c.connected}"`);
+      expect(railHtml).toContain(`aria-label="vernier · ${c.connected}"`);
+    }
+  });
 });

@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { plural, t, useLocale, useT } from "@/lib/i18n";
+import { plural, t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { clearSavedSheetScroll, usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
@@ -79,12 +79,6 @@ export function collapseRailConnectionRows(
     i++;
   }
   return out;
-}
-
-function formatExpandGroupLabel(locale: string, hiddenCount: number): string {
-  return locale === "ru"
-    ? `Показать ещё ${hiddenCount}`
-    : `Show ${hiddenCount} more`;
 }
 
 function ConnectionsRailHeader({
@@ -164,7 +158,6 @@ function ConnectionRailRow({
   onToggleAllAdrs: () => void;
   onToggleGroup: (group: ConnectionCardItem["group"]) => void;
 }) {
-  const [locale] = useLocale();
   const tr = useT();
 
   if (row.kind === "header") {
@@ -177,7 +170,7 @@ function ConnectionRailRow({
   if (row.kind === "group-toggle") {
     const label = row.expanded
       ? tr("common.collapse")
-      : formatExpandGroupLabel(locale, row.hiddenCount);
+      : tr("rail.showMoreGroup", { count: row.hiddenCount });
     return (
       <button
         type="button"

@@ -133,7 +133,7 @@ export function formatProjectConnectionLabel(
   if (dataMode === "demo") {
     return translate("header.modeDemo", undefined, locale);
   }
-  return locale === "ru" ? "Подключено" : "Connected";
+  return translate("header.statusConnected", undefined, locale);
 }
 
 function ProjectSwitcherMenuContent({
