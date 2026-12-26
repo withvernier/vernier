@@ -84,6 +84,11 @@ function formatChatTime(iso?: string): string {
   return Number.isFinite(ms) ? formatTime(ms) : "";
 }
 
+function formatRawOutputLabel(sha256: string): string {
+  const full = t("coordinator.chatRawOutput", { sha: sha256.slice(0, 8) });
+  return full.replace(/\s*[·•-]\s*[0-9a-f]{4,}$/i, "").trim() || full;
+}
+
 function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
   const [open, setOpen] = React.useState(false);
   const [st, setSt] = React.useState<{
@@ -92,6 +97,8 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
     error: string | null;
   }>({ loading: false, content: null, error: null });
   const Chevron = open ? ChevronDown : ChevronRight;
+  const fullTitle = t("coordinator.chatRawOutput", { sha: sha256.slice(0, 8) });
+  const label = formatRawOutputLabel(sha256);
   const toggle = async () => {
     const next = !open;
     setOpen(next);
@@ -110,21 +117,23 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
     }
   };
   return (
-    <div className="pt-1">
+    <div className="border-t border-border-subtle/50 pt-2">
       <button
         type="button"
+        aria-expanded={open}
+        title={fullTitle}
         data-agent-chat-raw-toggle={sha256}
         onClick={() => void toggle()}
-        className="inline-flex items-center gap-1 font-mono text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/70 hover:text-foreground cursor-pointer"
       >
-        <Chevron className="size-3" />
-        <FileCode2 className="size-3" />
-        <span>{t("coordinator.chatRawOutput", { sha: sha256.slice(0, 8) })}</span>
+        <Chevron className="size-3 shrink-0" />
+        <FileCode2 className="size-3 shrink-0" />
+        <span>{label}</span>
       </button>
       {open && (
         <div
           data-agent-chat-raw-content={sha256}
-          className="mt-1.5 rounded-xl border border-border-subtle bg-surface-subtle/50 p-3"
+          className="mt-2 rounded-lg bg-surface-subtle/50 px-3 py-2.5"
         >
           {st.loading ? (
             <div className="text-[11.5px] text-muted-foreground">
@@ -191,13 +200,15 @@ function ChiefTurnMessageCard({
     : entry.text;
 
   return (
-    <div className="rounded-xl border border-border-subtle bg-surface/92 px-4 py-3.5 coss-panel space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-          <Bot className="size-3.5 text-foreground-secondary" />
-          {tr("coordinator.agentCoordinator")}
+    <div className="rounded-xl border border-border/85 bg-surface px-4 py-3.5 sm:px-5 sm:py-4 coss-panel space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle/60 pb-2.5 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-2 font-semibold tracking-[-0.01em] text-foreground">
+          <span className="inline-flex size-5 items-center justify-center rounded-md bg-surface-subtle text-foreground-secondary">
+            <Bot className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="text-[12px]">{tr("coordinator.agentCoordinator")}</span>
         </span>
-        <div className="flex items-center gap-2 font-mono text-[10.5px]">
+        <div className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums text-muted-foreground/85">
           {entry.turn?.id ? (
             <span>{tr("coordinator.turnNum", { id: entry.turn.id })}</span>
           ) : null}
@@ -227,12 +238,12 @@ function ChiefTurnMessageCard({
           {tr("coordinator.chatCancelledEmpty")}
         </p>
       ) : (
-        <MarkdownProse content={bodyText} className="text-[13.5px] leading-[1.65]" />
+        <MarkdownProse content={bodyText} className="text-[13.5px] leading-[1.68]" />
       )}
       {!isCancelled &&
         entry.turn?.error_message &&
         entry.turn.error_message !== bodyText && (
-          <div className="rounded-lg border border-danger-border/70 bg-danger-bg/50 px-3 py-2 text-[12px] text-danger-fg">
+          <div className="rounded-r-lg border-l-2 border-danger-fg/80 bg-danger-bg/40 px-3 py-2 text-[12px] text-danger-fg">
             {entry.turn.error_message}
           </div>
         )}
@@ -258,9 +269,9 @@ function AgentChatMessageItemInner(p: AgentChatMessageItemProps) {
     return (
       <div
         data-agent-chat-entry="system"
-        className={`flex justify-center py-1 ${CONTENT_VISIBILITY_CLS}`}
+        className={`flex justify-center py-1.5 ${CONTENT_VISIBILITY_CLS}`}
       >
-        <span className="rounded-full border border-border-subtle bg-surface/80 px-3 py-0.5 text-[11px] text-muted-foreground">
+        <span className="rounded-full border border-border-subtle/80 bg-surface-subtle/50 px-3 py-0.5 text-[11px] text-muted-foreground">
           {entry.text}
           {timeStr ? ` · ${timeStr}` : ""}
         </span>
@@ -272,15 +283,15 @@ function AgentChatMessageItemInner(p: AgentChatMessageItemProps) {
     return (
       <div
         data-agent-chat-entry="operator"
-        className={`flex justify-end ${CONTENT_VISIBILITY_CLS}`}
+        className={`flex justify-end pt-1 ${CONTENT_VISIBILITY_CLS}`}
       >
-        <div className="max-w-[85%] sm:max-w-[78%] rounded-xl border border-border bg-surface px-4 py-2.5 coss-panel space-y-1">
+        <div className="max-w-[84%] sm:max-w-[76%] rounded-2xl rounded-br-md border border-border-subtle/90 bg-surface-subtle/75 px-4 py-3 space-y-1.5">
           <div className="flex items-center justify-between gap-3 text-[10.5px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1 font-medium text-foreground-secondary">
-              <User className="size-3" />
+            <span className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary">
+              <User className="size-3 opacity-80" aria-hidden="true" />
               {tr("coordinator.roleYou")}
             </span>
-            {timeStr && <span className="font-mono">{timeStr}</span>}
+            {timeStr && <span className="font-mono tabular-nums opacity-80">{timeStr}</span>}
           </div>
           <p className="whitespace-pre-wrap text-[13.5px] leading-[1.6] text-foreground [overflow-wrap:anywhere]">
             {entry.text}

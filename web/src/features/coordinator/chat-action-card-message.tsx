@@ -37,7 +37,15 @@ const LINK =
 const SRC =
   "inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] font-semibold text-foreground";
 const WARN =
-  "rounded-xl border border-warning-border/75 bg-warning-bg/30 px-3 py-2 text-[11.5px] text-warning-fg";
+  "rounded-r-lg border-l-2 border-warning-fg/75 bg-warning-bg/25 px-3 py-2 text-[11.5px] text-warning-fg";
+type CardAccentKind = "question" | "plan" | "risk" | "merge" | "dispatch";
+const ACCENT_BAR_CLASS: Record<CardAccentKind, string> = {
+  question: "bg-l1-fg/70",
+  plan: "bg-info-fg/70",
+  risk: "bg-danger-fg/75",
+  merge: "bg-success-fg/70",
+  dispatch: "bg-foreground/30",
+};
 const ST_KEYS: Record<string, [MessageKey, DiceStatusVariant]> = {
   accepted: ["coordinator.cardStatusAccepted", "success"],
   rejected: ["coordinator.cardStatusRejected", "neutral"],
@@ -104,6 +112,60 @@ function renderLinks(text: string, onOpen?: (k: string) => void) {
   );
 }
 
+function resolveCardAccent(
+  kind: string,
+  risk: string,
+  statusLower: string,
+  isGateDecision: boolean,
+): { accent: CardAccentKind; accentBarClass: string } {
+  const k = kind.trim().toLowerCase();
+  if (isGateDecision || k.includes("merge")) {
+    return {
+      accent: "merge",
+      accentBarClass:
+        statusLower === "veto_pending" ? "bg-warning-fg/75" : ACCENT_BAR_CLASS.merge,
+    };
+  }
+  if (
+    k === "escalation_l3" ||
+    k === "escalation_a3" ||
+    k === "escalation" ||
+    k === "unblock_conflict" ||
+    k === "recovery_action"
+  ) {
+    return {
+      accent: "risk",
+      accentBarClass: risk === "medium" ? "bg-warning-fg/75" : ACCENT_BAR_CLASS.risk,
+    };
+  }
+  if (
+    k === "plan_proposal" ||
+    k === "plan_draft" ||
+    k === "task_draft" ||
+    k === "harness_improvement"
+  ) {
+    return {
+      accent: "plan",
+      accentBarClass: risk === "high" ? "bg-danger-fg/75" : ACCENT_BAR_CLASS.plan,
+    };
+  }
+  if (k === "triage_intake" || k === "intake_triage" || k === "question") {
+    return {
+      accent: "question",
+      accentBarClass: risk === "high" ? "bg-danger-fg/75" : ACCENT_BAR_CLASS.question,
+    };
+  }
+  return {
+    accent: risk === "high" ? "risk" : "dispatch",
+    accentBarClass:
+      risk === "high"
+        ? ACCENT_BAR_CLASS.risk
+        : risk === "medium"
+          ? "bg-warning-fg/75"
+          : ACCENT_BAR_CLASS.dispatch,
+  };
+}
+
 function resolveCard(
   c: CoordinatorActionCardView,
   expiredReason?: string,
@@ -123,14 +185,22 @@ function resolveCard(
   const stEntry = ST_KEYS[statusLower];
   const rawL = stEntry ? t(stEntry[0]) : c.status;
   const rawV: DiceStatusVariant = stEntry ? stEntry[1] : "neutral";
+  const { accent, accentBarClass } = resolveCardAccent(
+    c.kind || "",
+    risk,
+    statusLower,
+    isGateDecision,
+  );
   const bg = isPend
-    ? `${risk === "high" ? "border-danger-border/75 bg-danger-bg/15" : `${risk === "medium" ? "border-warning-border/65" : "border-border"} bg-surface/95`} px-4 py-3 space-y-2.5`
+    ? `${risk === "high" ? "border-danger-border/75 bg-danger-bg/15" : `${risk === "medium" ? "border-warning-border/65" : "border-border"} bg-surface/95`} pl-4.5 pr-4 py-3.5 space-y-2.5`
     : isActiveGate
-      ? `${statusLower === "veto_pending" ? "border-warning-border/75 bg-warning-bg/15" : "border-border bg-surface/95"} px-4 py-3 space-y-2.5`
-      : `${isProminentExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
+      ? `${statusLower === "veto_pending" ? "border-warning-border/75 bg-warning-bg/15" : "border-border bg-surface/95"} pl-4.5 pr-4 py-3.5 space-y-2.5`
+      : `${isProminentExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} pl-4 pr-3.5 py-2.5`;
   const ts = Date.parse(c.created_at || c.updated_at || "");
   return {
     risk,
+    accent,
+    accentBarClass,
     isExp,
     isProminentExp,
     isPend,
@@ -146,7 +216,7 @@ function resolveCard(
         ? t("coordinator.cardStatusExpired")
         : rawL,
     stVar: (isProminentExp ? "warning" : isExp ? "neutral" : rawV) as DiceStatusVariant,
-    tone: `rounded-xl border coss-panel transition-colors ${bg}`,
+    tone: `relative overflow-hidden rounded-xl border coss-panel transition-colors ${bg}`,
     kind: KIND_KEYS[c.kind] ? t(KIND_KEYS[c.kind]) : c.kind,
   };
 }
@@ -158,8 +228,8 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
   const foil = (card.foil || "").trim();
   const spin = busyAction === "chief-wake" ? "size-3 animate-spin" : "size-3";
   const box = m.isPend || m.isActiveGate
-    ? "space-y-2"
-    : "mt-2.5 space-y-2 border-t border-border-subtle/70 pt-2.5";
+    ? "space-y-2.5"
+    : "mt-2.5 space-y-2.5 border-t border-border-subtle/70 pt-2.5";
   return (
     <div
       data-chat-card-details={m.isPend || m.isActiveGate ? undefined : card.id}
@@ -192,18 +262,18 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
         </div>
       )}
       {card.summary && (
-        <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
+        <p className="text-[12.5px] leading-[1.55] text-foreground-secondary">
           {card.summary}
         </p>
       )}
       {m.isGateDecision && <GateDecisionDetails card={card} />}
       {rat.length > 0 && (
-        <div className="space-y-0.5 border-l-2 border-border-strong/70 pl-3 py-0.5 text-[11.5px] text-foreground-secondary">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <div className="space-y-1 border-l-2 border-border-strong/65 pl-3 py-0.5 text-[12px] text-foreground-secondary">
+          <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             {t("coordinator.cardRationale")}
           </div>
           {rat.map((line, i) => (
-            <div key={i} className="leading-snug [overflow-wrap:anywhere]">
+            <div key={i} className="leading-[1.5] [overflow-wrap:anywhere]">
               · {renderLinks(line, onOpenTask)}
             </div>
           ))}
@@ -212,13 +282,13 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
       {(foil || (m.risk === "high" && m.isPend)) && (
         <div
           data-action-card-foil={card.id}
-          className="space-y-0.5 border-l-2 border-warning-fg/75 pl-3 py-0.5 text-[11.5px]"
+          className="space-y-1 rounded-r-lg border-l-2 border-warning-fg/75 bg-warning-bg/20 px-3 py-1.5 text-[12px]"
         >
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-warning-fg">
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-warning-fg">
             <Scale className="size-3 shrink-0" />
             <span>{foil ? t("coordinator.cardWhatToCheck") : t("risk.high.label")}</span>
           </div>
-          <p className="leading-snug text-foreground-secondary">
+          <p className="leading-[1.48] text-foreground-secondary">
             {foil || t("coordinator.cardHighRiskHint")}
           </p>
         </div>
@@ -361,6 +431,11 @@ export function ChatActionCardMessage(p: Props) {
       data-chat-card-collapsed={openByDefault ? undefined : exp ? "false" : "true"}
       className={m.tone}
     >
+      <span
+        aria-hidden="true"
+        data-action-card-accent={m.accent}
+        className={`pointer-events-none absolute inset-y-2.5 left-0 w-[2px] rounded-r-full transition-opacity ${m.accentBarClass} ${!openByDefault && !exp ? "opacity-55" : "opacity-90"}`}
+      />
       <CardHeader p={p} m={m} exp={exp} toggle={() => setExp((v) => !v)} />
       {m.isProminentExp && (
         <div
@@ -375,12 +450,12 @@ export function ChatActionCardMessage(p: Props) {
         </div>
       )}
       {m.isPend && (
-        <h4 className="text-[13.5px] font-semibold leading-snug text-foreground">
+        <h4 className="text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground">
           {p.card.title}
         </h4>
       )}
       {m.isActiveGate && (
-        <h4 className="text-[13.5px] font-semibold leading-snug text-foreground">
+        <h4 className="text-[14px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground">
           {p.card.title}
         </h4>
       )}
@@ -397,7 +472,7 @@ export function ChatActionCardMessage(p: Props) {
         />
       )}
       {m.isPend && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle/70 pt-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle/70 pt-3">
           {act.map(([d, v, Icon, label]) => (
             <Button
               key={d}
@@ -406,8 +481,8 @@ export function ChatActionCardMessage(p: Props) {
               disabled={dis}
               className={
                 d === "accept"
-                  ? "border-primary bg-primary text-primary-foreground hover:border-primary-hover hover:bg-primary-hover dark:border-primary dark:bg-primary dark:text-primary-foreground dark:hover:border-primary-hover dark:hover:bg-primary-hover"
-                  : undefined
+                  ? "h-7 px-3 font-medium border-primary bg-primary text-primary-foreground hover:border-primary-hover hover:bg-primary-hover dark:border-primary dark:bg-primary dark:text-primary-foreground dark:hover:border-primary-hover dark:hover:bg-primary-hover"
+                  : "h-7 px-2.5"
               }
               {...{ [`data-action-card-${d}`]: p.card.id }}
               onClick={() =>

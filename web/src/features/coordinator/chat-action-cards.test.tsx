@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { buildChatTimeline } from "./agent-chat-message";
+import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
 import { AgentChatOverlayView } from "./agent-chat-overlay";
 import {
   ChatActionCardList,
@@ -442,5 +442,46 @@ describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () =>
     expect(html).toContain('data-chat-card-collapsed="true"');
     expect(html).not.toContain('data-coordinator-action-cards="true"');
     expect(html).not.toContain("border-l-[3px]");
+  });
+
+  it("renders thin semantic left edge accents per card type and keeps raw output hash in title only", () => {
+    const cardsHtml = renderToStaticMarkup(
+      React.createElement(ChatActionCardList, {
+        cards: [
+          makeCard({ id: 81, kind: "triage_intake", risk_level: "low" }),
+          makeCard({ id: 82, kind: "plan_proposal", risk_level: "low" }),
+          makeCard({ id: 83, kind: "escalation_l3", risk_level: "high" }),
+          makeCard({ id: 84, kind: "gate_decision", risk_level: "low", status: "auto_executed" }),
+        ],
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+      }),
+    );
+    expect(cardsHtml).toContain('data-action-card-accent="question"');
+    expect(cardsHtml).toContain('data-action-card-accent="plan"');
+    expect(cardsHtml).toContain('data-action-card-accent="risk"');
+    expect(cardsHtml).toContain('data-action-card-accent="merge"');
+    expect(cardsHtml).not.toContain("border-l-[3px]");
+
+    const msgHtml = renderToStaticMarkup(
+      React.createElement(AgentChatMessageItem, {
+        entry: makeEntry({
+          turn: {
+            ...makeEntry().turn!,
+            raw_output_blob_sha256: "51a832b3deadbeef1234",
+          },
+        }),
+        turnCards: [],
+        enabled: true,
+        busyAction: null,
+        onDecideCard: noop,
+      }),
+    );
+    const visibleText = msgHtml.replace(/<[^>]+>/g, " ");
+    expect(msgHtml).toContain('data-agent-chat-raw-toggle="51a832b3deadbeef1234"');
+    expect(msgHtml).toContain('title="Сырой вывод · 51a832b3"');
+    expect(visibleText).toContain("Сырой вывод");
+    expect(visibleText).not.toContain("51a832b3");
   });
 });

@@ -1,12 +1,13 @@
-import { AlertTriangle, RotateCcw } from "lucide-react";
+import { AlertTriangle, ChevronDown, RotateCcw } from "lucide-react";
 import * as React from "react";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { useLocale, useT } from "@/lib/i18n";
 import { formatSessionTurns } from "./agent-chat-sessions-rail";
 import type { CoordinatorChiefSettingsView, CoordinatorSessionView } from "./types";
 
@@ -118,25 +119,15 @@ export function AgentChatContextHealth({
   });
 
   if (health.status === "healthy") {
-    const compactText = [
-      `${health.turnCount}/${health.maxTurns}`,
-      health.tokensUsed > 0 ? formatTokenPair(session.tokens_in, session.tokens_out) : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
     return (
       <span
         data-agent-chat-context-health="healthy"
         data-context-utilization-pct={health.utilizationPct}
         aria-label={tr("coordinator.contextHealth.ariaLabel")}
         title={`${tr("coordinator.contextHealth.healthy")} · ${tooltipText}`}
-        className={cn(
-          "hidden sm:inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums",
-          className,
-        )}
+        className={cn("sr-only", className)}
       >
-        <span>{compactText}</span>
+        {`${health.turnCount}/${health.maxTurns}`}
       </span>
     );
   }
@@ -152,7 +143,7 @@ export function AgentChatContextHealth({
       data-agent-chat-context-health={health.status}
       data-context-utilization-pct={health.utilizationPct}
       aria-label={tr("coordinator.contextHealth.ariaLabel")}
-      className={cn("inline-flex items-center gap-1", className)}
+      className={cn("inline-flex shrink-0 items-center gap-1", className)}
     >
       <Tooltip content={tooltipText}>
         <Badge variant={badgeVariant} mono className="h-5 gap-1 px-1.5 text-[10.5px]">
@@ -192,7 +183,204 @@ export interface AgentChatHeaderMetaProps {
   isRunning: boolean;
   enabled: boolean;
   disabled: boolean;
+  initialPopoverOpen?: boolean;
   onResetSession: () => void;
+}
+
+export function SessionDetailsPopoverBody({
+  session,
+  statusText,
+  turnsLabel,
+  healthLabel,
+  tokenPair,
+  isViewingHistory,
+  isRunning,
+  enabled,
+  disabled,
+  onReset,
+}: {
+  session: CoordinatorSessionView;
+  statusText: string;
+  turnsLabel: string;
+  healthLabel: string | null;
+  tokenPair: string;
+  isViewingHistory: boolean;
+  isRunning: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  onReset: () => void;
+}) {
+  const tr = useT();
+  const [locale] = useLocale();
+  const isRu = locale === "ru";
+
+  return (
+    <div data-agent-chat-session-popover="true" className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <Status variant={isRunning ? "info" : "neutral"} ping={isRunning}>
+          {statusText}
+        </Status>
+        {session.profile_id && (
+          <Badge variant="neutral" mono className="h-5 px-1.5 text-[10.5px]">
+            {session.profile_id}
+          </Badge>
+        )}
+      </div>
+
+      <dl className="divide-y divide-border-subtle/70 text-[11.5px]">
+        {turnsLabel && (
+          <div className="flex items-center justify-between gap-2 py-1.5">
+            <dt className="text-muted-foreground">{isRu ? "Ходы" : "Turns"}</dt>
+            <dd className="flex items-center gap-1.5 font-mono text-foreground tabular-nums">
+              <span>{turnsLabel}</span>
+              {healthLabel && (
+                <span className="font-sans text-[10.5px] text-muted-foreground">
+                  · {healthLabel}
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
+        {tokenPair && (
+          <div className="flex items-center justify-between gap-2 py-1.5">
+            <dt className="text-muted-foreground">{isRu ? "Токены" : "Tokens"}</dt>
+            <dd className="font-mono text-foreground tabular-nums">{tokenPair}</dd>
+          </div>
+        )}
+        {session.cli_session_id && (
+          <div className="flex items-center justify-between gap-2 py-1.5">
+            <dt className="shrink-0 text-muted-foreground">
+              {isRu ? "Сессия CLI" : "CLI session"}
+            </dt>
+            <dd className="min-w-0">
+              <CopyChip
+                value={session.cli_session_id}
+                display={session.cli_session_id.slice(0, 18)}
+              />
+            </dd>
+          </div>
+        )}
+      </dl>
+
+      {!isViewingHistory && (
+        <div className="border-t border-border-subtle/70 pt-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={!enabled || disabled}
+            data-agent-chat-session-popover-reset="true"
+            onClick={onReset}
+            className="w-full justify-center gap-1.5"
+          >
+            <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+            <span>{tr("coordinator.contextHealth.resetAction")}</span>
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SessionStatusPopover({
+  session,
+  settings,
+  statusText,
+  isViewingHistory,
+  isRunning,
+  enabled,
+  disabled,
+  initialOpen = false,
+  onResetSession,
+}: {
+  session: CoordinatorSessionView | null | undefined;
+  settings?: Pick<CoordinatorChiefSettingsView, "max_turns_per_session"> | null;
+  statusText: string;
+  isViewingHistory: boolean;
+  isRunning: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  initialOpen?: boolean;
+  onResetSession: () => void;
+}) {
+  const tr = useT();
+  const [open, setOpen] = React.useState(initialOpen);
+  const health = React.useMemo(
+    () => (isViewingHistory ? null : evaluateContextHealth(session, settings)),
+    [isViewingHistory, session, settings],
+  );
+
+  const hasTokens = Boolean(session && (session.tokens_in > 0 || session.tokens_out > 0));
+  const tokenPair = session && hasTokens ? formatTokenPair(session.tokens_in, session.tokens_out) : "";
+  const turnsLabel = health
+    ? `${health.turnCount}/${health.maxTurns}`
+    : session
+      ? formatSessionTurns(session.turn_count)
+      : "";
+  const cliRef = session?.cli_session_id ? `cli:${session.cli_session_id}` : "";
+  const triggerTitle = [statusText, turnsLabel, tokenPair, cliRef].filter(Boolean).join(" · ");
+
+  if (!session) {
+    return (
+      <Status variant={isRunning ? "info" : "neutral"} ping={isRunning}>
+        {statusText}
+      </Status>
+    );
+  }
+
+  const healthLabel = health
+    ? health.status === "healthy"
+      ? tr("coordinator.contextHealth.healthy")
+      : health.status === "aging"
+        ? tr("coordinator.contextHealth.aging", { pct: health.utilizationPct })
+        : tr("coordinator.contextHealth.compactRecommended", { pct: health.utilizationPct })
+    : null;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        type="button"
+        data-agent-chat-session-trigger="true"
+        data-agent-chat-cli-session={cliRef || undefined}
+        title={triggerTitle}
+        aria-label={tr("coordinator.contextHealth.ariaLabel")}
+        className="inline-flex shrink-0 items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer"
+      >
+        <Status
+          variant={isRunning ? "info" : "neutral"}
+          ping={isRunning}
+          className="transition-colors hover:border-border-strong"
+        >
+          <span>{statusText}</span>
+          <ChevronDown
+            className={cn("ml-0.5 size-2.5 opacity-60 transition-transform", open && "rotate-180")}
+            aria-hidden="true"
+          />
+        </Status>
+      </PopoverTrigger>
+      <PopoverContent
+        side="bottom"
+        align="start"
+        className="w-72 p-3"
+      >
+        <SessionDetailsPopoverBody
+          session={session}
+          statusText={statusText}
+          turnsLabel={turnsLabel}
+          healthLabel={healthLabel}
+          tokenPair={tokenPair}
+          isViewingHistory={isViewingHistory}
+          isRunning={isRunning}
+          enabled={enabled}
+          disabled={disabled}
+          onReset={() => {
+            setOpen(false);
+            onResetSession();
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function AgentChatHeaderMeta({
@@ -203,6 +391,7 @@ export function AgentChatHeaderMeta({
   isRunning,
   enabled,
   disabled,
+  initialPopoverOpen = false,
   onResetSession,
 }: AgentChatHeaderMetaProps) {
   const tr = useT();
@@ -214,32 +403,22 @@ export function AgentChatHeaderMeta({
         ? tr("coordinator.chiefSessionActive")
         : null;
 
-  const historyMeta =
-    isViewingHistory && session
-      ? [
-          formatSessionTurns(session.turn_count),
-          session.tokens_in > 0 || session.tokens_out > 0
-            ? formatTokenPair(session.tokens_in, session.tokens_out)
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : "";
-
   return (
     <>
       {statusText && (
-        <Status variant={isRunning ? "info" : "neutral"} ping={isRunning}>
-          {statusText}
-        </Status>
+        <SessionStatusPopover
+          session={session}
+          settings={settings}
+          statusText={statusText}
+          isViewingHistory={isViewingHistory}
+          isRunning={isRunning}
+          enabled={enabled}
+          disabled={disabled}
+          initialOpen={initialPopoverOpen}
+          onResetSession={onResetSession}
+        />
       )}
-      {isViewingHistory ? (
-        historyMeta ? (
-          <span className="sr-only sm:not-sr-only font-mono text-[11px] text-muted-foreground">
-            {historyMeta}
-          </span>
-        ) : null
-      ) : (
+      {!isViewingHistory && (
         <AgentChatContextHealth
           session={session}
           settings={settings}
@@ -247,13 +426,6 @@ export function AgentChatHeaderMeta({
           enabled={enabled}
           disabled={disabled}
           onResetSession={onResetSession}
-        />
-      )}
-      {session?.cli_session_id && (
-        <CopyChip
-          className="hidden xl:inline-flex"
-          value={session.cli_session_id}
-          display={`cli:${session.cli_session_id.slice(0, 14)}`}
         />
       )}
     </>

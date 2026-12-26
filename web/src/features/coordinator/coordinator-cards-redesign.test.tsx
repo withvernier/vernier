@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ChatActionCardList } from "./chat-action-card-message";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
 import { SettingsJournalSection } from "./chat-settings-drawer";
+import { CoordinatorLogViewerView } from "./coordinator-log-viewer";
 import type {
   CoordinatorActionCardView,
   CoordinatorStatusResponse,
@@ -349,5 +350,35 @@ describe("CoordinatorActionCards redesign", () => {
     expect(emptyHighFoilHtml).toContain("Высокий риск");
     expect(emptyHighFoilHtml).not.toContain("Контраргумент (Foil)");
     expect(emptyHighFoilHtml).not.toContain("На что обратить внимание");
+  });
+
+  it("renders scannable phase labels, separated arguments, and crisp failure highlights in CoordinatorLogViewerView", () => {
+    const lines = [
+      '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"read_file","input":{"path":"web/src/app.tsx"}}]}}',
+      '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"edit_file","input":{"path":"web/src/app.tsx"}}]}}',
+      '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"bun test web/test/app.test.tsx"}}]}}',
+      '{"type":"item.completed","item":{"type":"command_execution","command":"go test ./...","exit_code":1}}',
+    ].join("\n");
+
+    const html = renderToStaticMarkup(
+      React.createElement(CoordinatorLogViewerView, {
+        dispatch: makeDispatch({ id: 701, status: "running" }),
+        logData: { dispatch_id: 701, status: "running", lines },
+        loading: false,
+        error: null,
+        initialViewMode: "readable",
+        onReload: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-log-phase="read"');
+    expect(html).toContain("Чтение");
+    expect(html).toContain('data-log-phase="edit"');
+    expect(html).toContain("Правка");
+    expect(html).toContain('data-log-phase="test"');
+    expect(html).toContain("Тест");
+    expect(html).toContain('data-log-phase="error"');
+    expect(html).toContain('data-log-step-args="true"');
+    expect(html).toContain("border-danger-fg/80");
   });
 });
