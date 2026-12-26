@@ -353,6 +353,13 @@ describe("DiffSheet revision switch, focus navigation, and serverPlanCheck regre
         seq: 1,
       });
 
+      // Rev 1 is quiet_green: proof bar starts collapsed without banner sandwich; expand Details to inspect outline & drift banner.
+      expect(env.container.querySelector('[data-diff-proof-bar="true"]')?.getAttribute("data-proof-mode")).toBe("quiet_green");
+      expect(env.container.querySelector('[data-diff-drift-banner]')).toBeNull();
+      await React.act(async () => {
+        env.container.querySelector<HTMLButtonElement>('[data-diff-proof-details-toggle="true"]')?.click();
+      });
+
       const outlineToggle = env.container.querySelector<HTMLButtonElement>(
         "[data-diff-flow-outline] button[aria-expanded]",
       );

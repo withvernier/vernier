@@ -282,14 +282,25 @@ describe("DiffReviewSubthreadPanel visual separation and DiffSheet integration",
       });
       await flush();
 
-      const privatePanel = env.container.querySelector("[data-diff-hunk-notes-panel]");
+      // Context pocket starts collapsed; open Notes first to verify IFC private wall, then switch to Advisor tab.
+      expect(env.container.querySelector('[data-diff-context-pocket="true"]')?.getAttribute("data-pocket-open")).toBe("false");
+      await React.act(async () => {
+        env.container.querySelector<HTMLButtonElement>('[data-diff-proof-open-notes="true"]')?.click();
+      });
+      await flush();
+      expect(env.container.querySelector('[data-ifc-private-wall="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-hunk-notes-variant="pocket"]')).not.toBeNull();
+
+      await React.act(async () => {
+        env.container.querySelector<HTMLButtonElement>('[data-pocket-tab-trigger="advisor"]')?.click();
+      });
+      await flush();
+
       const subthreadPanel = env.container.querySelector("[data-diff-review-subthread-panel]")!;
-      expect(privatePanel?.querySelector("[data-hunk-notes-confidentiality='private']")).not.toBeNull();
+      expect(env.container.querySelector('[data-advisor-readonly="true"]')).not.toBeNull();
+      expect(subthreadPanel.getAttribute("data-review-subthread-variant")).toBe("pocket");
       expect(subthreadPanel.getAttribute("data-review-subthread-mode")).toBe("read-only-advisor");
       expect(subthreadPanel.getAttribute("data-review-subthread-private-excluded")).toBe("true");
-
-      await React.act(async () => { (subthreadPanel.querySelector("[data-toggle-review-subthread]") as HTMLButtonElement).click(); });
-      await flush();
 
       const qInput = subthreadPanel.querySelector("[data-review-subthread-question-input]") as HTMLTextAreaElement;
       const dryRunBtn = subthreadPanel.querySelector("[data-review-subthread-dry-run]") as HTMLButtonElement;

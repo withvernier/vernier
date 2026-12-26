@@ -36,24 +36,11 @@ afterEach(() => {
 
 function makeNote(overrides: Partial<OperatorHunkNote> = {}): OperatorHunkNote {
   return {
-    id: 1,
-    task_id: "task-1214",
-    part: "R3",
-    request_id: 3126,
-    tree_sha: "a".repeat(40),
-    repo: "vernier",
-    file_path: "internal/auth/policy.go",
-    blob_oid: "b".repeat(40),
-    hunk_header: "@@ -1,2 +1,4 @@",
-    line_key: "internal/auth/policy.go:3",
-    author_id: "operator:alice",
-    body: "Проверить fail-closed для роли viewer",
-    status: "active",
-    confidentiality: "private",
-    stale: false,
-    created_at: "2026-12-26T00:10:00Z",
-    updated_at: "2026-12-26T00:10:00Z",
-    ...overrides,
+    id: 1, task_id: "task-1214", part: "R3", request_id: 3126, tree_sha: "a".repeat(40), repo: "vernier",
+    file_path: "internal/auth/policy.go", blob_oid: "b".repeat(40), hunk_header: "@@ -1,2 +1,4 @@",
+    line_key: "internal/auth/policy.go:3", author_id: "operator:alice", body: "Проверить fail-closed для роли viewer",
+    status: "active", confidentiality: "private", stale: false,
+    created_at: "2026-12-26T00:10:00Z", updated_at: "2026-12-26T00:10:00Z", ...overrides,
   };
 }
 
@@ -470,11 +457,15 @@ describe("DiffHunkNotesPanel and DiffSheet integration", () => {
       });
       await flush();
 
-      // Panel header renders private & stale counts.
-      expect(env.container.querySelector('[data-hunk-notes-confidentiality="private"]')).not.toBeNull();
-      expect(env.container.querySelector('[data-hunk-notes-stale-count="1"]')).not.toBeNull();
+      // Pocket starts collapsed; Proof bar reflects private notes count and opens Notes pocket with IFC private wall.
+      const openNotesBtn = env.container.querySelector<HTMLButtonElement>('[data-diff-proof-open-notes="true"]');
+      expect(openNotesBtn?.textContent).toContain("(1)");
+      await React.act(async () => { openNotesBtn?.click(); });
+      expect(env.container.querySelector('[data-ifc-private-wall="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-hunk-notes-variant="pocket"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-hunk-note-stale="true"]')).not.toBeNull();
 
-      // Open composer via header button and create a new private note.
+      // Open composer inside pocket and create a new private note.
       const newBtn = env.container.querySelector<HTMLButtonElement>('[data-hunk-notes-new="true"]');
       await React.act(async () => { newBtn?.click(); });
       const bodyInput = env.container.querySelector<HTMLTextAreaElement>('[data-hunk-notes-body-input="true"]');
