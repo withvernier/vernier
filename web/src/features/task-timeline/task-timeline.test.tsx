@@ -9,7 +9,11 @@ import { buildStreamEntities } from "@/lib/stream-items";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import { canApprove, decisionKey } from "./decision";
 import { ProposalBody, TaskTimeline } from "./task-timeline";
-import { stripPartKeyPrefix } from "./task-timeline-gate";
+import {
+  stripPartKeyPrefix,
+  TaskPartsList,
+  TaskTimelineStepBar,
+} from "./task-timeline-gate";
 import {
   isClosedReasonInLetters,
   isTextRedundantWithBody,
@@ -464,5 +468,49 @@ describe("TaskTimeline", () => {
     );
     expect(userCardHtml).toContain('aria-label="Действия с сообщением"');
     expect(userCardHtml).toContain('aria-haspopup="menu"');
+  });
+
+  it("hides plan v1 badge and passing test-guard pill while showing v2 and failing test-guard", () => {
+    expect(
+      renderToStaticMarkup(
+        <TaskTimelineStepBar step="План" version={1} active />,
+      ),
+    ).toBe("");
+    const v2Html = renderToStaticMarkup(
+      <TaskTimelineStepBar step="План" version={2} active />,
+    );
+    expect(v2Html).toContain('data-plan-version="v2"');
+    expect(v2Html).toContain(">v2<");
+
+    const partsHtml = renderToStaticMarkup(
+      <TaskPartsList
+        parts={[
+          {
+            key: "R1",
+            text: "Passing guard part",
+            state: "accepted",
+            paths: [],
+            requiredChecks: [],
+            testGuardPassed: true,
+          },
+          {
+            key: "R2",
+            text: "Failing guard part",
+            state: "returned",
+            paths: [],
+            requiredChecks: [],
+            testGuardPassed: false,
+          },
+        ]}
+        containerClassName=""
+        itemTextClassName=""
+        pendingIconClassName=""
+      />,
+    );
+    expect(partsHtml).not.toContain("✓");
+    expect(partsHtml).not.toContain(">test-guard<");
+    expect(partsHtml).toContain('data-part-test-guard="fail"');
+    expect(partsHtml).toContain("Контроль тестов");
+    expect(partsHtml).toContain('title="test-guard:');
   });
 });

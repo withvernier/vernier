@@ -10,7 +10,7 @@ import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { humanPartStateLabel } from "@/features/desk/sheets/sheet-labels";
 import { resolvePartStatusStyle, type PartStatusStyle } from "@/api/desk/card-status";
 import { cn } from "@/lib/cn";
-import { plural, useT } from "@/lib/i18n";
+import { plural, useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { parseTimelineMarkdown, walkTimelineMarkdown } from "./timeline";
 
@@ -165,21 +165,25 @@ function PartStatusTrailing({
   badgeClass: string;
   testGuardPassed: boolean | null | undefined;
 }) {
+  const tr = useT();
+  const [locale] = useLocale();
+  const guardFailLabel =
+    locale === "ru"
+      ? "Контроль тестов"
+      : locale === "en"
+        ? "Test guard"
+        : "test-guard";
+
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-      {testGuardPassed !== null && testGuardPassed !== undefined && (
+      {testGuardPassed === false && (
         <span
-          className={cn(
-            "inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10.5px] font-medium leading-none",
-            testGuardPassed
-              ? "border-border-subtle bg-surface-subtle/75 text-muted-foreground"
-              : "border-danger-border/75 bg-danger-bg/50 text-danger-fg",
-          )}
+          data-part-test-guard="fail"
+          title={tr("sheet.guardFailed")}
+          className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md border border-danger-border/75 bg-danger-bg/50 px-1.5 py-0 text-[10.5px] font-medium leading-none text-danger-fg"
         >
-          <span className={testGuardPassed ? "text-success-fg" : "text-danger-fg"}>
-            {testGuardPassed ? "✓" : "✕"}
-          </span>
-          <span>test-guard</span>
+          <span aria-hidden="true">✕</span>
+          <span>{guardFailLabel}</span>
         </span>
       )}
       <span

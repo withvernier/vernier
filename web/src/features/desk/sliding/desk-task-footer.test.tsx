@@ -284,10 +284,15 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
     const planEntity = makeEntity({ state: "plan_review", level: "L2", part: "R1", liveRef: { taskId: "task-545", requestId: 901 } });
     expect(renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(planEntity)))).toContain("Утвердить план");
-    expect(renderHeader(planEntity)).toContain("A2 · План");
-    expect(renderHeader(makeEntity({ level: "L2", state: "review_due", part: "R1", liveRef: { taskId: "t", requestId: 1, partKey: "R1" } }))).toContain("A2 · Приёмка R1");
+    const planHdr = renderHeader(planEntity);
+    expect(planHdr).toContain(">План<");
+    expect(planHdr).toContain('title="A2 · План"');
+    const reviewHdr = renderHeader(makeEntity({ level: "L2", state: "review_due", part: "R1", liveRef: { taskId: "t", requestId: 1, partKey: "R1" } }));
+    expect(reviewHdr).toContain(">Приёмка<");
+    expect(reviewHdr).toContain('title="A2 · Приёмка R1"');
     const blockedHdr = renderHeader(blockedMergeEntity);
-    expect(blockedHdr).toContain("A4 · Блок");
+    expect(blockedHdr).toContain(">Слияние · блок<");
+    expect(blockedHdr).toContain('title="A4 · Блок"');
     expect(blockedHdr).toContain("text-danger-fg");
 
     expect(renderCaliper(makeEntity({ id: "MAIL-901", code: "MAIL-901", kind: "work", level: "L1", state: "open", liveRef: { letterId: 901 } }))).toBe("");
