@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, ChevronRight } from "lucide-react";
+import { CalendarClock, ChevronRight } from "lucide-react";
 import * as React from "react";
 import { cn } from "@/lib/cn";
 import { type Locale, useLocale } from "@/lib/i18n";
@@ -59,7 +59,7 @@ const PULSE_COPY: Partial<Record<Locale, PulseShiftCopy>> = {
     idle: "Тихо · активных агентов нет",
     agents: (n) => `${n} ${ruPlural(n, "агент", "агента", "агентов")}`,
     waiting: (n) => `${n} ${ruPlural(n, "решение", "решения", "решений")}`,
-    mergeReady: (n) => `к слиянию ${n}`,
+    mergeReady: (n) => `${n} к слиянию`,
     collisions: (n) =>
       `${n} ${ruPlural(n, "пересечение", "пересечения", "пересечений")}`,
     shiftLink: "Смена",
@@ -128,24 +128,18 @@ export function derivePulseShiftMetrics(params: {
 
 function PulseFleetMarker({
   activeRunsCount,
-  collisionCount,
   firstActiveCode,
   copy,
   onOpenChat,
   onOpenEntity,
 }: {
   activeRunsCount: number;
-  collisionCount: number;
   firstActiveCode?: string;
   copy: PulseShiftCopy;
   onOpenChat?: () => void;
   onOpenEntity?: (code: string) => void;
 }) {
-  const hasCollision = collisionCount > 0;
-  const label =
-    activeRunsCount > 0
-      ? copy.agents(activeRunsCount)
-      : copy.collisions(collisionCount);
+  const label = copy.agents(activeRunsCount);
   const handleClick = onOpenChat
     ? onOpenChat
     : firstActiveCode && onOpenEntity
@@ -157,20 +151,12 @@ function PulseFleetMarker({
       ? copy.focusActiveTitle(firstActiveCode)
       : label;
 
-  const dot = (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        hasCollision ? "bg-warning-fg" : "bg-info-fg",
-      )}
-    />
-  );
-
   const content = (
     <>
-      {dot}
-      <Activity className="size-3 shrink-0 opacity-80" aria-hidden="true" />
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-info-fg"
+      />
       <span className="whitespace-nowrap font-medium tabular-nums">{label}</span>
     </>
   );
@@ -182,12 +168,7 @@ function PulseFleetMarker({
         title={title}
         data-pulse-fleet-marker="true"
         onClick={handleClick}
-        className={cn(
-          "inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors cursor-pointer",
-          hasCollision
-            ? "text-warning-fg hover:bg-warning-bg/45"
-            : "text-foreground-secondary hover:bg-surface-hover/70 hover:text-foreground",
-        )}
+        className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-1 py-0.5 text-foreground-secondary font-medium transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
       >
         {content}
       </button>
@@ -198,10 +179,7 @@ function PulseFleetMarker({
     <span
       title={title}
       data-pulse-fleet-marker="true"
-      className={cn(
-        "inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-1 py-0.5",
-        hasCollision ? "text-warning-fg" : "text-foreground-secondary",
-      )}
+      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-1 py-0.5 text-foreground-secondary font-medium"
     >
       {content}
     </span>
@@ -215,28 +193,70 @@ interface PulseFact {
 }
 
 function buildPulseSecondaryFacts(params: {
-  activeRunsCount: number;
   waitingCount: number;
   mergeReadyCount: number;
-  collisionCount: number;
   copy: PulseShiftCopy;
 }): PulseFact[] {
-  const { activeRunsCount, waitingCount, mergeReadyCount, collisionCount, copy } = params;
+  const { waitingCount, mergeReadyCount, copy } = params;
   const facts: PulseFact[] = [];
-  if (waitingCount > 0) {
-    facts.push({ key: "waiting", text: copy.waiting(waitingCount), toneClass: "text-warning-fg" });
-  }
-  if (mergeReadyCount > 0) {
-    facts.push({ key: "merge", text: copy.mergeReady(mergeReadyCount), toneClass: "text-l4-fg" });
-  }
-  if (activeRunsCount > 0 && collisionCount > 0) {
+  const nonMergeWaiting = Math.max(0, waitingCount - mergeReadyCount);
+  if (nonMergeWaiting > 0) {
     facts.push({
-      key: "collisions",
-      text: copy.collisions(collisionCount),
+      key: "waiting",
+      text: copy.waiting(nonMergeWaiting),
       toneClass: "text-warning-fg",
     });
   }
+  if (mergeReadyCount > 0) {
+    facts.push({
+      key: "merge",
+      text: copy.mergeReady(mergeReadyCount),
+      toneClass: "text-l4-fg",
+    });
+  }
   return facts;
+}
+
+function PulseShiftActions({
+  collisionCount,
+  copy,
+  onOpenToday,
+}: {
+  collisionCount: number;
+  copy: PulseShiftCopy;
+  onOpenToday?: () => void;
+}) {
+  if (collisionCount <= 0 && !onOpenToday) return null;
+  return (
+    <div
+      data-pulse-actions="true"
+      className="flex shrink-0 items-center gap-1.5"
+    >
+      {collisionCount > 0 && (
+        <span
+          data-pulse-fact="collisions"
+          title={copy.collisions(collisionCount)}
+          aria-label={copy.collisions(collisionCount)}
+          className="inline-flex shrink-0 items-center whitespace-nowrap rounded-md border border-warning-border/60 bg-warning-bg/55 px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums text-warning-fg"
+        >
+          {`≠ ${collisionCount}`}
+        </span>
+      )}
+      {onOpenToday && (
+        <button
+          type="button"
+          title={copy.shiftTitle}
+          data-pulse-open-today="true"
+          onClick={onOpenToday}
+          className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
+        >
+          <CalendarClock className="size-3 shrink-0 opacity-75" aria-hidden="true" />
+          <span>{copy.shiftLink}</span>
+          <ChevronRight className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -257,7 +277,7 @@ export function PulseShiftStrip({
   const [locale] = useLocale();
   const copy = PULSE_COPY[locale] ?? PULSE_COPY.en!;
 
-  const hasFleetSignal = activeRunsCount > 0 || collisionCount > 0;
+  const hasFleetSignal = activeRunsCount > 0;
   const isIdle =
     activeRunsCount === 0 &&
     waitingCount === 0 &&
@@ -269,10 +289,8 @@ export function PulseShiftStrip({
       ? "attention"
       : "active";
   const secondaryFacts = buildPulseSecondaryFacts({
-    activeRunsCount,
     waitingCount,
     mergeReadyCount,
-    collisionCount,
     copy,
   });
 
@@ -293,7 +311,7 @@ export function PulseShiftStrip({
     >
       <div
         data-pulse-facts="true"
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5"
       >
         {isIdle ? (
           <span
@@ -309,43 +327,44 @@ export function PulseShiftStrip({
             {hasFleetSignal && (
               <PulseFleetMarker
                 activeRunsCount={activeRunsCount}
-                collisionCount={collisionCount}
                 firstActiveCode={firstActiveCode}
                 copy={copy}
                 onOpenChat={onOpenChat}
                 onOpenEntity={onOpenEntity}
               />
             )}
-            {secondaryFacts.map((fact) => (
-              <span
-                key={fact.key}
-                data-pulse-fact={fact.key}
-                title={fact.text}
-                className={cn(
-                  "shrink-0 whitespace-nowrap font-medium tabular-nums",
-                  fact.toneClass,
+            {secondaryFacts.map((fact, idx) => (
+              <React.Fragment key={fact.key}>
+                {(hasFleetSignal || idx > 0) && (
+                  <span
+                    aria-hidden="true"
+                    data-pulse-separator="true"
+                    className="shrink-0 select-none text-muted-foreground/45"
+                  >
+                    ·
+                  </span>
                 )}
-              >
-                {fact.text}
-              </span>
+                <span
+                  data-pulse-fact={fact.key}
+                  title={fact.text}
+                  className={cn(
+                    "shrink-0 whitespace-nowrap font-medium tabular-nums",
+                    fact.toneClass,
+                  )}
+                >
+                  {fact.text}
+                </span>
+              </React.Fragment>
             ))}
           </>
         )}
       </div>
 
-      {onOpenToday && (
-        <button
-          type="button"
-          title={copy.shiftTitle}
-          data-pulse-open-today="true"
-          onClick={onOpenToday}
-          className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
-        >
-          <CalendarClock className="size-3 shrink-0 opacity-75" aria-hidden="true" />
-          <span>{copy.shiftLink}</span>
-          <ChevronRight className="size-3 shrink-0 opacity-60" aria-hidden="true" />
-        </button>
-      )}
+      <PulseShiftActions
+        collisionCount={collisionCount}
+        copy={copy}
+        onOpenToday={onOpenToday}
+      />
     </div>
   );
 }

@@ -99,33 +99,16 @@ function mountDom() {
 
 const ZERO_WAVE_ECONOMICS: WaveEconomicsReport = {
   cutoff: "2026-12-26T05:00:00Z",
-  agent_compute_time: 0,
-  active_wall_time: 0,
-  accepted_agent_time: 0,
-  useful_parallelism_gain: null,
-  rework_time: 0,
-  waste_ratio: null,
-  pending_agent_time: 0,
-  unknown_outcome_agent_time: 0,
-  verification_time: {
-    recorded_seconds: 0,
-    elapsed_seconds: null,
-    passed: 0,
-    failed: 0,
-  },
+  agent_compute_time: 0, active_wall_time: 0, accepted_agent_time: 0,
+  useful_parallelism_gain: null, rework_time: 0, waste_ratio: null,
+  pending_agent_time: 0, unknown_outcome_agent_time: 0,
+  verification_time: { recorded_seconds: 0, elapsed_seconds: null, passed: 0, failed: 0 },
   pipeline_waiting_time: { union_seconds: 0, by_reason: {} },
-  human_touchpoints: {},
-  autonomy_leverage: [],
+  human_touchpoints: {}, autonomy_leverage: [],
   coverage: {
-    state: "unknown",
-    attempts: 0,
-    attempts_with_runner_bounds: 0,
-    attempts_without_wave: 0,
-    attempts_with_outcome: 0,
-    checks_without_artifact: 0,
-    checks_without_bounds: 0,
-    gates_without_policy: 0,
-    source_gaps: [],
+    state: "unknown", attempts: 0, attempts_with_runner_bounds: 0,
+    attempts_without_wave: 0, attempts_with_outcome: 0, checks_without_artifact: 0,
+    checks_without_bounds: 0, gates_without_policy: 0, source_gaps: [],
   },
 };
 
@@ -133,12 +116,7 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
   it("renders quiet idle state with zero visual alarms in RU and EN", () => {
     setLocale("ru", { persist: false, notifyBridge: false });
     const ruHtml = renderToStaticMarkup(
-      <PulseShiftStrip
-        activeRunsCount={0}
-        waitingCount={0}
-        mergeReadyCount={0}
-        collisionCount={0}
-      />,
+      <PulseShiftStrip activeRunsCount={0} waitingCount={0} mergeReadyCount={0} collisionCount={0} />,
     );
     expect(ruHtml).toContain('data-pulse-shift-strip="true"');
     expect(ruHtml).toContain('data-pulse-state="idle"');
@@ -151,13 +129,7 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
 
     setLocale("en", { persist: false, notifyBridge: false });
     const enHtml = renderToStaticMarkup(
-      <PulseShiftStrip
-        activeRunsCount={0}
-        waitingCount={0}
-        mergeReadyCount={0}
-        collisionCount={0}
-        onOpenToday={() => {}}
-      />,
+      <PulseShiftStrip activeRunsCount={0} waitingCount={0} mergeReadyCount={0} collisionCount={0} onOpenToday={() => {}} />,
     );
     expect(enHtml).toContain('data-pulse-state="idle"');
     expect(enHtml).toContain("Quiet · no active agents");
@@ -168,14 +140,7 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
   it("renders active agents, pending decisions, merge-ready count, and RU/EN pluralization", () => {
     setLocale("ru", { persist: false, notifyBridge: false });
     const ruHtml = renderToStaticMarkup(
-      <PulseShiftStrip
-        activeRunsCount={2}
-        waitingCount={5}
-        mergeReadyCount={2}
-        collisionCount={1}
-        onOpenChat={() => {}}
-        onOpenToday={() => {}}
-      />,
+      <PulseShiftStrip activeRunsCount={2} waitingCount={5} mergeReadyCount={2} collisionCount={1} onOpenChat={() => {}} onOpenToday={() => {}} />,
     );
     expect(ruHtml).toContain('data-pulse-state="attention"');
     expect(ruHtml).toContain('data-pulse-agents="2"');
@@ -183,20 +148,15 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
     expect(ruHtml).toContain('data-pulse-merge-ready="2"');
     expect(ruHtml).toContain('data-pulse-collisions="1"');
     expect(ruHtml).toContain("2 агента");
-    expect(ruHtml).toContain("5 решений");
-    expect(ruHtml).toContain("к слиянию 2");
+    expect(ruHtml).toContain("3 решения");
+    expect(ruHtml).toContain("2 к слиянию");
     expect(ruHtml).toContain("1 пересечение");
+    expect(ruHtml).toContain("≠ 1");
     expect(ruHtml).toContain("Смена");
 
     setLocale("en", { persist: false, notifyBridge: false });
     const enHtml = renderToStaticMarkup(
-      <PulseShiftStrip
-        activeRunsCount={1}
-        waitingCount={0}
-        mergeReadyCount={1}
-        collisionCount={0}
-        onOpenChat={() => {}}
-      />,
+      <PulseShiftStrip activeRunsCount={1} waitingCount={0} mergeReadyCount={1} collisionCount={0} onOpenChat={() => {}} />,
     );
     expect(enHtml).toContain('data-pulse-state="active"');
     expect(enHtml).toContain("1 agent active");
@@ -352,48 +312,71 @@ describe("PulseShiftStrip (Zoom 0 ambient shift strip)", () => {
       await act(async () => {
         dom.root.render(
           <div style={{ width: 352 }}>
-            <PulseShiftStrip
-              activeRunsCount={2}
-              waitingCount={6}
-              mergeReadyCount={1}
-              collisionCount={6}
-              onOpenChat={() => {}}
-              onOpenToday={() => {}}
-            />
+            <PulseShiftStrip activeRunsCount={2} waitingCount={6} mergeReadyCount={1} collisionCount={6} onOpenChat={() => {}} onOpenToday={() => {}} />
           </div>,
         );
       });
-
-      const factsContainer = dom.container.querySelector<HTMLElement>(
-        '[data-pulse-facts="true"]',
-      );
+      const factsContainer = dom.container.querySelector<HTMLElement>('[data-pulse-facts="true"]');
       expect(factsContainer).not.toBeNull();
       expect(factsContainer!.className).toContain("flex-wrap");
       expect(factsContainer!.className).not.toContain("overflow-hidden");
 
-      const fleetMarker = dom.container.querySelector<HTMLElement>(
-        '[data-pulse-fleet-marker="true"]',
-      );
+      const fleetMarker = dom.container.querySelector<HTMLElement>('[data-pulse-fleet-marker="true"]');
       expect(fleetMarker).not.toBeNull();
       expect(fleetMarker!.className).toContain("shrink-0");
       expect(fleetMarker!.className).toContain("whitespace-nowrap");
+      expect(fleetMarker!.className).toContain("text-foreground-secondary");
+      expect(fleetMarker!.className).not.toContain("text-warning-fg");
+      expect(fleetMarker!.querySelector("svg")).toBeNull();
       expect(fleetMarker!.innerHTML).not.toContain("truncate");
 
-      const factEls = Array.from(
-        dom.container.querySelectorAll<HTMLElement>("[data-pulse-fact]"),
-      );
+      const factEls = Array.from(dom.container.querySelectorAll<HTMLElement>("[data-pulse-fact]"));
       expect(factEls).toHaveLength(3);
       for (const el of factEls) {
         expect(el.className).toContain("shrink-0");
         expect(el.className).toContain("whitespace-nowrap");
         expect(el.className).not.toContain("truncate");
-        expect(el.getAttribute("title")).toBe(el.textContent);
+        expect(el.getAttribute("title")).toBe(el.getAttribute("data-pulse-fact") === "collisions" ? "6 пересечений" : el.textContent);
       }
-      expect(factEls.map((el) => el.textContent)).toEqual([
-        "6 решений",
-        "к слиянию 1",
-        "6 пересечений",
-      ]);
+      expect(factEls.map((el) => el.textContent)).toEqual(["5 решений", "1 к слиянию", "≠ 6"]);
+
+      const collisionChip = dom.container.querySelector<HTMLElement>('[data-pulse-actions="true"] [data-pulse-fact="collisions"]');
+      expect(collisionChip).not.toBeNull();
+      expect(collisionChip!.getAttribute("aria-label")).toBe("6 пересечений");
+      expect(factsContainer!.querySelector('[data-pulse-fact="collisions"]')).toBeNull();
+    } finally {
+      await dom.cleanup();
+    }
+  });
+
+  it("avoids double-counting merge-ready items in waiting count and renders calm 1-line layout with right collision chip", async () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const dom = mountDom();
+    try {
+      await act(async () => {
+        dom.root.render(
+          <div style={{ width: 352 }}>
+            <PulseShiftStrip activeRunsCount={2} waitingCount={1} mergeReadyCount={1} collisionCount={3} onOpenChat={() => {}} onOpenToday={() => {}} />
+          </div>,
+        );
+      });
+      const fleetMarker = dom.container.querySelector<HTMLElement>('[data-pulse-fleet-marker="true"]');
+      expect(fleetMarker!.textContent).toBe("2 агента");
+      expect(fleetMarker!.className).toContain("text-foreground-secondary");
+      expect(fleetMarker!.className).not.toContain("text-warning-fg");
+      expect(fleetMarker!.querySelector(".bg-info-fg")).not.toBeNull();
+      expect(fleetMarker!.querySelector("svg")).toBeNull();
+      expect(dom.container.querySelector('[data-pulse-fact="waiting"]')).toBeNull();
+      expect(dom.container.textContent).not.toContain("1 решение");
+      expect(dom.container.querySelector('[data-pulse-facts="true"] [data-pulse-fact="merge"]')!.textContent).toBe("1 к слиянию");
+      expect(dom.container.querySelector('[data-pulse-facts="true"] [data-pulse-separator="true"]')!.textContent).toBe("·");
+
+      const collisionChip = dom.container.querySelector<HTMLElement>('[data-pulse-actions="true"] [data-pulse-fact="collisions"]');
+      expect(collisionChip!.textContent).toBe("≠ 3");
+      expect(collisionChip!.getAttribute("title")).toBe("3 пересечения");
+      expect(collisionChip!.getAttribute("aria-label")).toBe("3 пересечения");
+      expect(collisionChip!.className).toContain("text-warning-fg");
+      expect(dom.container.querySelector('[data-pulse-facts="true"] [data-pulse-fact="collisions"]')).toBeNull();
     } finally {
       await dom.cleanup();
     }
