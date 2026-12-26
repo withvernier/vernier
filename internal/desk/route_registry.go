@@ -16,6 +16,7 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
@@ -54,8 +55,22 @@ func newDeskRouteRegistry() *RouteRegistry {
 	reg.MustRegisterAPI("run-snapshots", func(api huma.API, a *App) {
 		runtime.RegisterSnapshotsAPI(api, snapshotServiceFor(a))
 	})
-	reg.MustRegisterAPI("live-stream", registerLiveStreamAPI)
-	reg.MustRegisterMux("live-stream-sse", registerLiveStreamSSE)
+	isRemote := func(ctx context.Context) bool {
+		return routes.ServerPolicyFromContext(ctx).IsRemote()
+	}
+	diffBaseURL := func(runID int64) string {
+		return fmt.Sprintf("/api/runs/%d/snapshots/diff", runID)
+	}
+	reg.MustRegisterAPI("live-stream", func(api huma.API, a *App) {
+		coordination.RegisterLiveStreamAPI(api, a.coordination(), isRemote, diffBaseURL)
+	})
+	reg.MustRegisterMux("live-stream-sse", func(mux *http.ServeMux, a *App) {
+		var stream coordination.EventStream
+		if a != nil {
+			stream = &a.stream
+		}
+		coordination.RegisterLiveStreamSSE(mux, a.coordination(), stream, []string{sseTopicOperator, sseTopicAgent}, isRemote, diffBaseURL)
+	})
 	registerCoreFeatureRoutes(reg)
 	reg.MustRegisterAPI("provenance", registerProvenanceAPI)
 	registerMetricsFeatureRoutes(reg)

@@ -18,7 +18,6 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/routes"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -42,6 +41,7 @@ type WorkerLiveStreamFilter struct {
 	AfterSeq     int64
 	Limit        int
 	IncludeBlobs *bool
+	IsRemote     bool
 }
 
 type WorkerLiveStreamLease struct {
@@ -266,7 +266,7 @@ func (a *Services) lookupActiveDispatch(dispatchID, runID int64) *ActiveDispatch
 
 func (a *Services) buildLiveStreamSnapshot(ctx context.Context, q *dbgen.Queries, target liveStreamTarget, filter WorkerLiveStreamFilter) (WorkerLiveStreamSnapshot, error) {
 	mode := map[bool]string{true: WorkspaceModePairLiveThread, false: WorkspaceModePlanWaves}[strings.ToLower(target.modeRaw) == "pair" || strings.ToLower(target.modeRaw) == WorkspaceModePairLiveThread]
-	topology := map[bool]string{true: LiveStreamTopologyRemote, false: LiveStreamTopologyLocal}[routes.ServerPolicyFromContext(ctx).IsRemote() || (target.activeDisp == nil && target.root == "")]
+	topology := map[bool]string{true: LiveStreamTopologyRemote, false: LiveStreamTopologyLocal}[filter.IsRemote || (target.activeDisp == nil && target.root == "")]
 	var liveRef string
 	var lives []dbgen.RunLiveSnapshot
 	var blobs []dbgen.RunWriteBlobSnapshot
