@@ -7,7 +7,7 @@ import { CopyChip } from "@/components/ui/copy-chip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { useLocale, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { formatSessionTurns } from "./agent-chat-sessions-rail";
 import type { CoordinatorChiefSettingsView, CoordinatorSessionView } from "./types";
 
@@ -211,8 +211,6 @@ export function SessionDetailsPopoverBody({
   onReset: () => void;
 }) {
   const tr = useT();
-  const [locale] = useLocale();
-  const isRu = locale === "ru";
 
   return (
     <div data-agent-chat-session-popover="true" className="space-y-2.5">
@@ -230,7 +228,7 @@ export function SessionDetailsPopoverBody({
       <dl className="divide-y divide-border-subtle/70 text-[11.5px]">
         {turnsLabel && (
           <div className="flex items-center justify-between gap-2 py-1.5">
-            <dt className="text-muted-foreground">{isRu ? "Ходы" : "Turns"}</dt>
+            <dt className="text-muted-foreground">{tr("coordinator.sessionDetails.turns")}</dt>
             <dd className="flex items-center gap-1.5 font-mono text-foreground tabular-nums">
               <span>{turnsLabel}</span>
               {healthLabel && (
@@ -243,14 +241,14 @@ export function SessionDetailsPopoverBody({
         )}
         {tokenPair && (
           <div className="flex items-center justify-between gap-2 py-1.5">
-            <dt className="text-muted-foreground">{isRu ? "Токены" : "Tokens"}</dt>
+            <dt className="text-muted-foreground">{tr("coordinator.sessionDetails.tokens")}</dt>
             <dd className="font-mono text-foreground tabular-nums">{tokenPair}</dd>
           </div>
         )}
         {session.cli_session_id && (
           <div className="flex items-center justify-between gap-2 py-1.5">
             <dt className="shrink-0 text-muted-foreground">
-              {isRu ? "Сессия CLI" : "CLI session"}
+              {tr("coordinator.sessionDetails.cliSession")}
             </dt>
             <dd className="min-w-0">
               <CopyChip
