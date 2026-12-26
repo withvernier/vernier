@@ -201,6 +201,7 @@ func TestSlotPoolRespectsExternalFlockAndContextCancel(t *testing.T) {
 	}()
 
 	pool := newSlotPool(baseDir)
+	pool.slotCount = defaultEvalSlotCount
 	s1, err := pool.Acquire(t.Context(), repoDir, commitSHA, treeSHA)
 	if err != nil {
 		t.Fatalf("Acquire #1 failed: %v", err)
@@ -245,6 +246,7 @@ func TestSlotPoolRespectsExternalFlockAndContextCancel(t *testing.T) {
 func TestSlotPoolCapsConcurrentAcquiresAtFour(t *testing.T) {
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
+	pool.slotCount = defaultEvalSlotCount
 
 	const totalCalls = 6
 	var (
@@ -290,6 +292,7 @@ func TestSlotPoolCapsConcurrentAcquiresAtFour(t *testing.T) {
 func TestSlotPoolSixConcurrentCallsShareFourSlots(t *testing.T) {
 	repoDir, _, _ := initEvalTestRepo(t)
 	pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
+	pool.slotCount = defaultEvalSlotCount
 
 	beforeWT, err := gitOutput(t.Context(), repoDir, "worktree", "list", "--porcelain")
 	if err != nil {
