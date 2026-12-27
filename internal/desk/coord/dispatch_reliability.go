@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	dispatchHistoryAge     = 3 * HedwigReliabilityHalfLife
-	dispatchHistoryMaxRows = 5000
-	dispatchHistoryTimeout = 2 * time.Second
+	dispatchHistoryAge           = 3 * HedwigReliabilityHalfLife
+	dispatchHistoryMaxRows       = 5000
+	dispatchHistoryTimeout       = 2 * time.Second
+	dispatchSkillMismatchPenalty = HedwigReliabilityHalfLife
 )
 
 type dispatchHistorySource interface {
@@ -52,7 +53,7 @@ func (c Dispatcher) dispatchRecommendations(ctx context.Context, project, prefer
 	}
 	current := make([]ReliabilityObservation, 0, len(rows))
 	for _, row := range rows {
-		if row.SkillSHA != skill || row.RecordedAt.Before(since) {
+		if row.RecordedAt.Before(since) {
 			continue
 		}
 		row.Workload = dispatchReliabilityWorkload(row.Workload)
@@ -62,9 +63,23 @@ func (c Dispatcher) dispatchRecommendations(ctx context.Context, project, prefer
 		if row.FirstDecision != nil && row.FirstDecision.At.Before(since) {
 			row.FirstDecision = nil
 		}
+		row = applySkillSHADecay(row, skill)
 		current = append(current, row)
 	}
 	return c.rankDispatchRecommendations(AggregateHedwigReliability(asOf, current), preferred)
+}
+
+func applySkillSHADecay(row ReliabilityObservation, currentSkill string) ReliabilityObservation {
+	if strings.TrimSpace(row.SkillSHA) == currentSkill {
+		return row
+	}
+	row.RecordedAt = row.RecordedAt.Add(-dispatchSkillMismatchPenalty)
+	if row.FirstDecision != nil {
+		dec := *row.FirstDecision
+		dec.At = dec.At.Add(-dispatchSkillMismatchPenalty)
+		row.FirstDecision = &dec
+	}
+	return row
 }
 
 func (c Dispatcher) rankDispatchRecommendations(cohorts []ReliabilityCohort, preferred string) map[ReliabilityWorkload]dispatchRecommendation {

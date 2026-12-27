@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"time"
@@ -13,8 +14,15 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/riskpath"
 	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
+)
+
+const (
+	RouteProfileFast   = "agy-fast"
+	RouteProfileMedium = "agy-medium"
+	RouteProfileHigh   = "agy-high"
 )
 
 // Supervisor executes and monitors approved dispatches (implemented in VRN-347).
@@ -41,6 +49,7 @@ type Dispatcher struct {
 	Runners            coordinator.RunnersConfig
 	Supervisor         Supervisor
 	Runtime            DispatchRuntime
+	RoutingPolicy      string
 	OnPreLaunchFailure func(ctx context.Context, row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, errMsg string)
 }
 
@@ -84,8 +93,6 @@ func (c Dispatcher) SyncCompatible(
 		return changed, err
 	}
 	recommendations := c.dispatchRecommendations(ctx, project, defaultID)
-	useRecommendation := settings.Mode == coordinator.ModeSuggest || (settings.Mode == coordinator.ModeArmed &&
-		strings.TrimSpace(settings.DefaultProfile) == "" && strings.TrimSpace(runnersCfg.DefaultProfile) == "")
 	waveUsed := settings.WaveUsed
 	for _, part := range compatible {
 		if ctx.Err() != nil {
@@ -95,7 +102,7 @@ func (c Dispatcher) SyncCompatible(
 		if partRepo == "" || (project != "" && partRepo != project) {
 			continue
 		}
-		blocked, err := c.PartBlockedForPlan(ctx, q, part)
+		blocked, failedCount, err := c.partBlockAndFailures(ctx, q, part)
 		if err != nil {
 			return changed, err
 		}
@@ -114,19 +121,11 @@ func (c Dispatcher) SyncCompatible(
 				continue
 			}
 		}
-		profileID, profile, hasProfile := defaultID, defaultProfile, hasDefault
-		recommended := false
-		if useRecommendation && !coordinator.IsPlanDispatch(part.Part) && len(recommendations) > 0 {
-			workload := ClassifyReliabilityWorkload(part.Paths, part.Title, nil)
-			if rec, ok := recommendations[dispatchReliabilityWorkload(workload)]; ok {
-				profileID, profile, hasProfile = rec.id, rec.profile, true
-				recommended = true
-			}
-		}
-		if !recommended {
-			profileID, profile, hasProfile = SelectFastDispatchProfile(runnersCfg, profileID, profile, hasProfile, part, lookPath, os.LookupEnv)
-		}
-		params := c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev)
+		task := taskByKey[part.Task]
+		profileID, profile, hasProfile := c.selectDispatchProfile(
+			settings, runnersCfg, lookPath, defaultID, defaultProfile, hasDefault, recommendations, part, task, failedCount,
+		)
+		params := c.buildPendingDispatchParams(task, part, profileID, triggerKind, rev)
 		if part.StackBase != nil && len(part.StackBase.ExtraParents) > 0 {
 			if err := pinPendingStack(ctx, sup, part, &params); err != nil {
 				c.reportErr("coordinator.prepare_stack", err)
@@ -315,13 +314,183 @@ func waveBudgetExhausted(waveUsed, waveBudget int32) bool {
 }
 
 func (c Dispatcher) PartBlockedForPlan(ctx context.Context, q *dbgen.Queries, part schedule.Part) (bool, error) {
+	blocked, _, err := c.partBlockAndFailures(ctx, q, part)
+	return blocked, err
+}
+
+func (c Dispatcher) partBlockAndFailures(ctx context.Context, q *dbgen.Queries, part schedule.Part) (bool, int64, error) {
 	skipped, err := q.CoordinatorHasSkippedForPlan(ctx, dbgen.CoordinatorHasSkippedForPlanParams{
 		TaskKey: part.Task, PartKey: part.Part, PlanVersion: part.Plan,
 	})
 	if err != nil || skipped {
-		return skipped, err
+		return skipped, 0, err
 	}
-	return c.PartRetryCapReached(ctx, q, part.Task, part.Part, part.Plan)
+	failed, err := q.CoordinatorCountFailedForPlan(ctx, dbgen.CoordinatorCountFailedForPlanParams{
+		TaskKey: part.Task, PartKey: part.Part, PlanVersion: part.Plan,
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	return int(failed) >= c.Runtime.RetryCap(), failed, nil
+}
+
+func (c Dispatcher) configuredRoutingPolicy() string {
+	if raw := strings.TrimSpace(c.RoutingPolicy); raw != "" {
+		if norm, ok := coordinator.NormalizeRoutingPolicy(raw); ok {
+			return norm
+		}
+	}
+	if rp, ok := c.Runtime.(interface{ RoutingPolicy() string }); ok && rp != nil {
+		if raw := strings.TrimSpace(rp.RoutingPolicy()); raw != "" {
+			if norm, ok := coordinator.NormalizeRoutingPolicy(raw); ok {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
+func (c Dispatcher) effectiveRoutingPolicy(settings dbgen.CoordinatorSetting, runnersCfg coordinator.RunnersConfig, defaultID string) string {
+	if policy := c.configuredRoutingPolicy(); policy != "" {
+		return policy
+	}
+	if settings.Mode == coordinator.ModeSuggest {
+		return coordinator.RoutingPolicyAuto
+	}
+	if strings.TrimSpace(settings.DefaultProfile) == "" && strings.TrimSpace(runnersCfg.DefaultProfile) == "" {
+		return coordinator.RoutingPolicyAuto
+	}
+	if isAgyProfileID(defaultID) {
+		return coordinator.RoutingPolicyAuto
+	}
+	return coordinator.RoutingPolicyFixed
+}
+
+func (c Dispatcher) selectDispatchProfile(
+	settings dbgen.CoordinatorSetting, runnersCfg coordinator.RunnersConfig, lookPath func(string) (string, error),
+	defaultID string, defaultProfile coordinator.RunnerProfile, hasDefault bool,
+	recommendations map[ReliabilityWorkload]dispatchRecommendation,
+	part schedule.Part, task schedule.Task, failedCount int64,
+) (string, coordinator.RunnerProfile, bool) {
+	if coordinator.IsPlanDispatch(part.Part) {
+		return defaultID, defaultProfile, hasDefault
+	}
+	if c.effectiveRoutingPolicy(settings, runnersCfg, defaultID) != coordinator.RoutingPolicyAuto {
+		return defaultID, defaultProfile, hasDefault
+	}
+	if isHighComplexityRoute(part, task, failedCount) {
+		if id, prof, ok := resolveAvailableProfile(runnersCfg, RouteProfileHigh, lookPath); ok {
+			return id, prof, true
+		}
+	}
+	workload := ClassifyReliabilityWorkload(part.Paths, part.Title, nil)
+	if len(recommendations) > 0 {
+		if rec, ok := recommendations[dispatchReliabilityWorkload(workload)]; ok {
+			return rec.id, rec.profile, true
+		}
+	}
+	tier := selectSmartRouteTier(part, task, workload, failedCount)
+	if tier == RouteProfileFast && !fastRouteEnabled(os.LookupEnv) {
+		tier = RouteProfileMedium
+	}
+	if id, prof, ok := resolveAvailableProfile(runnersCfg, tier, lookPath); ok {
+		return id, prof, true
+	}
+	return SelectFastDispatchProfile(runnersCfg, defaultID, defaultProfile, hasDefault, part, lookPath, os.LookupEnv)
+}
+
+func selectSmartRouteTier(part schedule.Part, task schedule.Task, workload ReliabilityWorkload, failedCount int64) string {
+	if isHighComplexityRoute(part, task, failedCount) {
+		return RouteProfileHigh
+	}
+	if isSmallOrDocsRoute(part, workload) {
+		return RouteProfileFast
+	}
+	return RouteProfileMedium
+}
+
+func isHighComplexityRoute(part schedule.Part, task schedule.Task, failedCount int64) bool {
+	if failedCount > 0 {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(part.State)) {
+	case "returned", "resubmit":
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(task.Kind), "critical") {
+		return true
+	}
+	for _, p := range riskpath.Normalize(part.Paths) {
+		if isA2OrA3Path(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isA2OrA3Path(p string) bool {
+	if riskpath.Protected(p) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(p))
+	if lower == "openspec" || strings.HasPrefix(lower, "openspec/") {
+		return !strings.HasPrefix(lower, "openspec/changes/")
+	}
+	return false
+}
+
+func isSmallOrDocsRoute(part schedule.Part, workload ReliabilityWorkload) bool {
+	paths := riskpath.Normalize(part.Paths)
+	if len(paths) == 0 {
+		return workload.TaskKind == "docs"
+	}
+	allDocs := true
+	allLowRisk := true
+	for _, p := range paths {
+		if isA2OrA3Path(p) {
+			return false
+		}
+		if !isDocPath(p) {
+			allDocs = false
+		}
+		if !riskpath.LowRisk(p) {
+			allLowRisk = false
+		}
+	}
+	if allDocs || workload.TaskKind == "docs" || workload.Subsystem == "docs" {
+		return true
+	}
+	if allLowRisk && len(paths) <= 2 {
+		return true
+	}
+	return IsSmallLowRiskDispatchPart(part)
+}
+
+func isDocPath(p string) bool {
+	lower := strings.ToLower(strings.TrimSpace(p))
+	return lower == "docs" || strings.HasPrefix(lower, "docs/") ||
+		lower == "docs-site" || strings.HasPrefix(lower, "docs-site/") ||
+		strings.HasPrefix(lower, "openspec/changes/") ||
+		strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".mdx")
+}
+
+func isAgyProfileID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return lower == "agy" || strings.HasPrefix(lower, "agy-")
+}
+
+func resolveAvailableProfile(runnersCfg coordinator.RunnersConfig, candidate string, lookPath func(string) (string, error)) (string, coordinator.RunnerProfile, bool) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	id, prof, ok := coordinator.ResolveProfile(runnersCfg, candidate, lookPath)
+	if !ok {
+		return "", coordinator.RunnerProfile{}, false
+	}
+	if _, err := lookPath(prof.Binary); err != nil {
+		return "", coordinator.RunnerProfile{}, false
+	}
+	return id, prof, true
 }
 
 func (c Dispatcher) PartRetryCapReached(ctx context.Context, q *dbgen.Queries, taskKey, partKey string, planVersion int64) (bool, error) {
