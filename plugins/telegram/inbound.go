@@ -104,8 +104,9 @@ type InboundEvent struct {
 	MessageID       int64  `json:"message_id,omitempty"`
 	CallbackQueryID string `json:"callback_query_id,omitempty"`
 	UserID          string `json:"user_id"`
-	ChatID         string `json:"chat_id"`
-	TaskKey        string `json:"task_key,omitempty"`
+	ChatID          string `json:"chat_id"`
+	ChatType        string `json:"chat_type,omitempty"`
+	TaskKey         string `json:"task_key,omitempty"`
 	QuestionID     string `json:"question_id,omitempty"`
 	ReviewID       string `json:"review_id,omitempty"`
 	Rev            int64  `json:"rev,omitempty"`
@@ -189,7 +190,7 @@ func (r *InboundRouter) RouteUpdate(ctx context.Context, upd TelegramUpdate) (*I
 		return r.routeCallback(ctx, upd.UpdateID, upd.CallbackQuery)
 	}
 	if upd.Message != nil {
-		return r.routeMessage(upd.UpdateID, upd.Message), nil
+		return r.routeMessage(ctx, upd.UpdateID, upd.Message), nil
 	}
 	return nil, nil
 }
@@ -252,10 +253,10 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 		}
 		_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, ack)
 	}
-	return &InboundEvent{Kind: KindDecisionCallback, UpdateID: updateID, MessageID: cb.Message.MessageID, CallbackQueryID: cb.ID, UserID: userID, ChatID: chatID, TaskKey: corr.TaskKey, ReviewID: reviewID, Rev: rev, Action: action, AwaitingReason: action == "return"}, nil
+	return &InboundEvent{Kind: KindDecisionCallback, UpdateID: updateID, MessageID: cb.Message.MessageID, CallbackQueryID: cb.ID, UserID: userID, ChatID: chatID, ChatType: cb.Message.Chat.Type, TaskKey: corr.TaskKey, ReviewID: reviewID, Rev: rev, Action: action, AwaitingReason: action == "return"}, nil
 }
 
-func (r *InboundRouter) routeMessage(updateID int64, msg *Message) *InboundEvent {
+func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *Message) *InboundEvent {
 	if msg == nil || msg.From == nil || msg.From.IsBot {
 		return nil
 	}
@@ -265,18 +266,24 @@ func (r *InboundRouter) routeMessage(updateID int64, msg *Message) *InboundEvent
 	}
 	text := clampRunes(sanitizeMessageText(msg.Text), maxInboundTextRunes)
 	if text == "" {
+		r.replyMediaUnsupported(ctx, chatID, msg)
 		return nil
 	}
 	if ev := parseSlashCommand(updateID, msg.MessageID, userID, chatID, text); ev != nil {
+		ev.ChatType = msg.Chat.Type
 		return ev
+	}
+	if r.replyInvalidSlash(ctx, chatID, msg.MessageID, text) {
+		return nil
 	}
 	if msg.ReplyToMessage != nil {
 		if ev := r.routeTrackedReply(updateID, msg.MessageID, msg.ReplyToMessage, userID, chatID, text); ev != nil {
+			ev.ChatType = msg.Chat.Type
 			return ev
 		}
 	}
 	if msg.Chat.Type == "private" {
-		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, UserID: userID, ChatID: chatID, Text: text}
+		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
 	}
 	return nil
 }
@@ -343,6 +350,7 @@ type TelegramReplyParams struct {
 	ReviewID              string `json:"review_id,omitempty"`
 	Rev                   int64  `json:"rev,omitempty"`
 	DisableWebPagePreview bool   `json:"disable_web_page_preview,omitempty"`
+	AwaitingReturnReason  bool   `json:"awaiting_return_reason,omitempty"`
 }
 
 type TelegramReplyResult struct {
@@ -522,8 +530,8 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
 	}
-	if params.TaskKey != "" || params.QuestionID != "" || params.ReviewID != "" {
-		router.TrackMessage(CorrelationEntry{MessageID: msgID, TaskKey: sanitizeSingleLine(params.TaskKey), QuestionID: sanitizeSingleLine(params.QuestionID), ReviewID: sanitizeSingleLine(params.ReviewID), Rev: params.Rev})
+	if params.TaskKey != "" || params.QuestionID != "" || params.ReviewID != "" || params.AwaitingReturnReason {
+		router.TrackMessage(CorrelationEntry{MessageID: msgID, TaskKey: sanitizeSingleLine(params.TaskKey), QuestionID: sanitizeSingleLine(params.QuestionID), ReviewID: sanitizeSingleLine(params.ReviewID), Rev: params.Rev, AwaitingReturnReason: params.AwaitingReturnReason})
 	}
 	return TelegramReplyResult{MessageID: msgID, ExternalID: strconv.FormatInt(msgID, 10)}, nil
 }

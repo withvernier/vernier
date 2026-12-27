@@ -373,7 +373,7 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *Inbo
 		}
 	case "/task":
 		if arg != "" {
-			ev.Kind, ev.Text = KindTaskPrompt, arg
+			ev.Kind, ev.Command, ev.Text = KindTaskPrompt, "task", arg
 			return ev
 		}
 	}
@@ -542,7 +542,7 @@ func (r *InboundRouter) routeCardCallback(ctx context.Context, updateID int64, c
 	}
 	return &InboundEvent{
 		Kind: KindCommand, UpdateID: updateID, MessageID: cb.Message.MessageID, CallbackQueryID: cb.ID,
-		UserID: userID, ChatID: chatID, TaskKey: corr.TaskKey, ReviewID: cardID, Action: action, Command: "decide_card", Text: action,
+		UserID: userID, ChatID: chatID, ChatType: cb.Message.Chat.Type, TaskKey: corr.TaskKey, ReviewID: cardID, Action: action, Command: "decide_card", Text: action,
 	}, nil
 }
 

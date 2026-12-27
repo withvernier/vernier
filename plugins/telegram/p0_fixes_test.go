@@ -1,0 +1,329 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func TestReturnReasonAwaitingFlagAndChatTypeTaskCommand(t *testing.T) {
+	srv, _ := newNotifyCaptureServer(t, nil, 901)
+	p, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, map[string]any{
+		"chat_id":                testChatID,
+		"allowed_user_ids":       []string{testUserID},
+		"allow_remote_decisions": true,
+	})
+
+	// 1. telegram/reply with AwaitingReturnReason=true stores the flag in corrMap.
+	rawReply, _ := json.Marshal(TelegramReplyParams{
+		Text:                 "Ответьте на это сообщение с причиной возврата для review #42 (rev 7).",
+		TaskKey:              "VRN-1317",
+		ReviewID:             "42",
+		Rev:                  7,
+		AwaitingReturnReason: true,
+	})
+	res, err := p.handleTelegramReply(t.Context(), rawReply)
+	if err != nil {
+		t.Fatalf("handleTelegramReply: %v", err)
+	}
+	promptMsgID := res.(TelegramReplyResult).MessageID
+	if promptMsgID != 901 {
+		t.Fatalf("promptMsgID = %d, want 901", promptMsgID)
+	}
+
+	_, _, router, err := p.requireState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Swipe-reply to the bot prompt must route as KindReturnReason (not KindReply with empty QuestionID).
+	ev, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 1001, "private", "Добавьте тест на retry_after", &Message{MessageID: promptMsgID}))
+	if err != nil || ev == nil {
+		t.Fatalf("RouteUpdate(return_reason) = (%+v, %v)", ev, err)
+	}
+	if ev.Kind != KindReturnReason || ev.ReviewID != "42" || ev.Rev != 7 || ev.TaskKey != "VRN-1317" || ev.QuestionID != "" || ev.ChatType != "private" || ev.Text != "Добавьте тест на retry_after" {
+		t.Fatalf("unexpected return_reason event: %+v", ev)
+	}
+
+	// 2. /task sets Command="task", Kind=KindTaskPrompt, and preserves ChatType.
+	evTask, err := router.RouteUpdate(t.Context(), makeUserMsg(2, 1002, "private", "/task Починить чанкинг HTML", nil))
+	if err != nil || evTask == nil {
+		t.Fatalf("RouteUpdate(/task) = (%+v, %v)", evTask, err)
+	}
+	if evTask.Kind != KindTaskPrompt || evTask.Command != "task" || evTask.Text != "Починить чанкинг HTML" || evTask.ChatType != "private" {
+		t.Fatalf("unexpected /task event: %+v", evTask)
+	}
+
+	// 3. Callbacks and coordinator_chat preserve ChatType.
+	evChat, err := router.RouteUpdate(t.Context(), makeUserMsg(3, 1003, "private", "Как дела по смене?", nil))
+	if err != nil || evChat == nil || evChat.Kind != KindCoordinatorChat || evChat.ChatType != "private" {
+		t.Fatalf("unexpected coordinator_chat event: %+v err=%v", evChat, err)
+	}
+	evDec, err := router.RouteUpdate(t.Context(), makeCallbackUpd(4, 902, "private", "cb-dec", "vrn:d:42:7:approve"))
+	if err != nil || evDec == nil || evDec.Kind != KindDecisionCallback || evDec.ChatType != "private" {
+		t.Fatalf("unexpected decision callback event: %+v err=%v", evDec, err)
+	}
+	evCard, err := router.RouteUpdate(t.Context(), makeCallbackUpd(5, 903, "private", "cb-card", "c:77:approve"))
+	if err != nil || evCard == nil || evCard.Command != "decide_card" || evCard.ChatType != "private" {
+		t.Fatalf("unexpected card callback event: %+v err=%v", evCard, err)
+	}
+}
+
+func TestLocalReplyForInvalidSlashAndMediaWithoutLLM(t *testing.T) {
+	srv, getReqs := newNotifyCaptureServer(t, nil, 555)
+	bot, err := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewInboundRouter(PluginConfig{
+		ChatID:         testChatID,
+		AllowedUserIDs: []string{testUserID},
+		RedactionMode:  RedactionSummary,
+	}, bot)
+
+	// Invalid slash commands must return nil event (no LLM wake) and send a local hint.
+	slashCases := []struct {
+		text     string
+		wantHint string
+	}{
+		{"/stop", "/stop VRN-N"},
+		{"/stop not-a-key", "/stop VRN-N"},
+		{"/task", "/task"},
+		{"/task   ", "/task"},
+		{"/unknown", "/help"},
+		{"/unknown@VernierBot arg", "/help"},
+	}
+	updID := int64(10)
+	for _, tc := range slashCases {
+		updID++
+		ev, err := router.RouteUpdate(t.Context(), makeUserMsg(updID, updID+100, "private", tc.text, nil))
+		if err != nil || ev != nil {
+			t.Fatalf("invalid slash %q must not emit InboundEvent: ev=%+v err=%v", tc.text, ev, err)
+		}
+	}
+
+	// Media messages must return nil event (no LLM wake) and send a local unsupported-media reply.
+	mediaUpdates := []TelegramUpdate{
+		{UpdateID: 30, Message: &Message{MessageID: 130, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: "private"}, Photo: json.RawMessage(`[{"file_id":"p1"}]`), Caption: "Скриншот ошибки"}},
+		{UpdateID: 31, Message: &Message{MessageID: 131, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: "private"}, Document: json.RawMessage(`{"file_id":"d1"}`)}},
+		{UpdateID: 32, Message: &Message{MessageID: 132, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: "private"}, Voice: json.RawMessage(`{"file_id":"v1"}`)}},
+		{UpdateID: 33, Message: &Message{MessageID: 133, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: "private"}, Sticker: json.RawMessage(`{"file_id":"s1"}`)}},
+	}
+	for _, upd := range mediaUpdates {
+		ev, err := router.RouteUpdate(t.Context(), upd)
+		if err != nil || ev != nil {
+			t.Fatalf("media update %d must not emit InboundEvent: ev=%+v err=%v", upd.UpdateID, ev, err)
+		}
+	}
+
+	// Service message (no text, no media, no caption) and unauthorized messages must NOT trigger local replies.
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 40, Message: &Message{MessageID: 140, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: "private"}}}); err != nil || ev != nil {
+		t.Fatalf("service message: ev=%+v err=%v", ev, err)
+	}
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 41, Message: &Message{MessageID: 141, From: &BotUser{ID: 999999}, Chat: Chat{ID: 700001, Type: "private"}, Text: "/unknown"}}); err != nil || ev != nil {
+		t.Fatalf("unauthorized /unknown: ev=%+v err=%v", ev, err)
+	}
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 42, Message: &Message{MessageID: 142, From: &BotUser{ID: 999999}, Chat: Chat{ID: 700001, Type: "private"}, Photo: json.RawMessage(`[{"file_id":"p2"}]`)}}); err != nil || ev != nil {
+		t.Fatalf("unauthorized media: ev=%+v err=%v", ev, err)
+	}
+
+	reqs := getReqs()
+	wantTotal := len(slashCases) + len(mediaUpdates)
+	if len(reqs) != wantTotal {
+		t.Fatalf("local replies count = %d, want %d: %+v", len(reqs), wantTotal, reqs)
+	}
+	for i, tc := range slashCases {
+		if !strings.Contains(reqs[i].Text, tc.wantHint) || reqs[i].ReplyToMessageID == 0 {
+			t.Fatalf("slash reply[%d] for %q = %+v, want hint %q", i, tc.text, reqs[i], tc.wantHint)
+		}
+	}
+	for i := len(slashCases); i < len(reqs); i++ {
+		if !strings.Contains(strings.ToLower(reqs[i].Text), "медиа") || reqs[i].ReplyToMessageID == 0 {
+			t.Fatalf("media reply[%d] = %+v, want media unsupported hint", i, reqs[i])
+		}
+	}
+}
+
+func TestBotClientRetryAfter429AndExponentialBackoff(t *testing.T) {
+	// 1. HTTP 429 with JSON parameters.retry_after + HTTP Retry-After header.
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 3","parameters":{"retry_after":3}}`)
+		case 2:
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":429,"description":"Too Many Requests"}`)
+		default:
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":777,"chat":{"id":700001,"type":"private"}}}`)
+		}
+	}))
+	defer srv.Close()
+
+	bot, err := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var slept []time.Duration
+	bot.sleepFn = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		slept = append(slept, d)
+		mu.Unlock()
+		return nil
+	}
+
+	msgID, err := bot.SendMessage(t.Context(), SendMessageParams{ChatID: testChatID, Text: "ping"})
+	if err != nil || msgID != 777 {
+		t.Fatalf("SendMessage(429 retry) = (%d, %v), want (777, nil)", msgID, err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("calls = %d, want 3", calls.Load())
+	}
+	if len(slept) != 2 || slept[0] != 3*time.Second || slept[1] != 2*time.Second {
+		t.Fatalf("slept durations = %v, want [3s 2s]", slept)
+	}
+
+	// 2. HTTP 503 exponential backoff without retry_after.
+	var calls5xx atomic.Int32
+	srv5xx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls5xx.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":503,"description":"service unavailable"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"id":123,"is_bot":true,"username":"vrn_bot"}}`)
+	}))
+	defer srv5xx.Close()
+
+	bot5xx, err := newBotClientWithBaseURL(srv5xx.URL, testBotToken, DefaultRequestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slept = nil
+	bot5xx.sleepFn = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		slept = append(slept, d)
+		mu.Unlock()
+		return nil
+	}
+	me, err := bot5xx.GetMe(t.Context())
+	if err != nil || me.ID != 123 {
+		t.Fatalf("GetMe(503 retry) = (%+v, %v)", me, err)
+	}
+	if len(slept) != 2 || slept[0] != 100*time.Millisecond || slept[1] != 200*time.Millisecond {
+		t.Fatalf("exponential backoff = %v, want [100ms 200ms]", slept)
+	}
+
+	// 3. Context cancellation stops backoff immediately.
+	ctx, cancel := context.WithCancel(t.Context())
+	botCancel, _ := newBotClientWithBaseURL(srv5xx.URL, testBotToken, DefaultRequestTimeout)
+	calls5xx.Store(0)
+	botCancel.sleepFn = func(_ context.Context, _ time.Duration) error {
+		cancel()
+		return context.Canceled
+	}
+	if _, err := botCancel.GetMe(ctx); err == nil || strings.Contains(err.Error(), testBotToken) {
+		t.Fatalf("expected scrubbed cancellation error, got %v", err)
+	}
+}
+
+func TestHTMLSafeChunkingAndSendMessage(t *testing.T) {
+	// Nested tags + link with attributes + HTML entities across chunk boundaries.
+	longHTML := "<b>Сводка задачи VRN-1317:</b>\n" +
+		"<i>" + strings.Repeat("Проверка &amp; экранирования &lt;тегов&gt; в длинном сообщении. ", 8) + "</i>\n" +
+		`<a href="https://vernier.example.invalid/tasks/VRN-1317?a=1&amp;b=2">` + strings.Repeat("Ссылка на обзор задачи ", 6) + "</a>\n" +
+		"<pre><code>" + strings.Repeat("line := fmt.Sprintf(\"x=%d & y=%d\", 1, 2)\n", 8) + "</code></pre>"
+
+	const limit = 180
+	chunks := SplitHTMLMessageChunks(longHTML, limit)
+	if len(chunks) < 4 {
+		t.Fatalf("expected >=4 HTML chunks for limit=%d, got %d", limit, len(chunks))
+	}
+	brokenTagRe := regexp.MustCompile(`<[^>]*$|^[^<]*>`)
+	brokenEntityRe := regexp.MustCompile(`&[a-zA-Z0-9#]{1,10}$`)
+	for i, ch := range chunks {
+		if n := utf8.RuneCountInString(ch); n == 0 || n > limit {
+			t.Fatalf("chunk[%d] rune count = %d, want 1..%d: %q", i, n, limit, ch)
+		}
+		if brokenTagRe.MatchString(ch) {
+			t.Fatalf("chunk[%d] contains broken HTML tag boundary: %q", i, ch)
+		}
+		if brokenEntityRe.MatchString(ch) {
+			t.Fatalf("chunk[%d] contains broken HTML entity boundary: %q", i, ch)
+		}
+		if err := assertBalancedTelegramHTML(ch); err != nil {
+			t.Fatalf("chunk[%d] has unbalanced HTML (%v): %q", i, err, ch)
+		}
+	}
+
+	// Verify BotClient.SendMessage uses HTML-safe chunking for long HTML payloads (>3500 runes).
+	veryLongHTML := "<b>Заголовок отчёта</b>\n<pre><code>" + strings.Repeat("func check(a, b int) bool { return a &lt; b &amp;&amp; b &gt; 0 }\n", 80) + "</code></pre>"
+	srv, getReqs := newNotifyCaptureServer(t, nil, 888)
+	bot, err := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bot.SendMessage(t.Context(), SendMessageParams{
+		ChatID:           testChatID,
+		Text:             veryLongHTML,
+		ParseMode:        ParseModeHTML,
+		ReplyToMessageID: 55,
+		ReplyMarkup:      BuildDecisionKeyboard("rev-7", 3, ""),
+	}); err != nil {
+		t.Fatalf("SendMessage(veryLongHTML): %v", err)
+	}
+	reqs := getReqs()
+	if len(reqs) < 2 {
+		t.Fatalf("expected >=2 sent HTML chunks, got %d", len(reqs))
+	}
+	for i, req := range reqs {
+		if req.ParseMode != ParseModeHTML {
+			t.Fatalf("req[%d].ParseMode = %q, want HTML", i, req.ParseMode)
+		}
+		if err := assertBalancedTelegramHTML(req.Text); err != nil {
+			t.Fatalf("sent chunk[%d] has unbalanced HTML (%v)", i, err)
+		}
+	}
+	if reqs[0].ReplyToMessageID != 55 || reqs[0].ReplyMarkup != nil {
+		t.Fatalf("first HTML chunk reply_to/markup mismatch: %+v", reqs[0])
+	}
+	if last := reqs[len(reqs)-1]; last.ReplyToMessageID != 0 || last.ReplyMarkup == nil {
+		t.Fatalf("last HTML chunk reply_to/markup mismatch: %+v", last)
+	}
+}
+
+func assertBalancedTelegramHTML(s string) error {
+	var stack []string
+	for _, m := range telegramHTMLTagRe.FindAllString(s, -1) {
+		if strings.HasPrefix(m, "</") {
+			name := parseHTMLTagName(m[2:])
+			if len(stack) == 0 || stack[len(stack)-1] != name {
+				return fmt.Errorf("unexpected closing tag %q (stack=%v)", m, stack)
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		stack = append(stack, parseHTMLTagName(m[1:]))
+	}
+	if len(stack) != 0 {
+		return fmt.Errorf("unclosed tags: %v", stack)
+	}
+	return nil
+}
