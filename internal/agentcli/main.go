@@ -17,7 +17,17 @@ import (
 	"vernier/internal/i18n"
 )
 
-var taskKey = regexp.MustCompile("^VRN-[1-9][0-9]*$")
+var taskKey = deskclient.TaskKey
+
+// TaskKeyRegexp returns a compiled regexp matching task keys for prefix (defaulting to VRN).
+func TaskKeyRegexp(prefix string) *regexp.Regexp {
+	return deskclient.TaskKeyForPrefix(prefix)
+}
+
+// ValidTaskKey reports whether key matches the configured task prefix (defaulting empty prefix to VRN).
+func ValidTaskKey(key, prefix string) bool {
+	return deskclient.ValidTaskKey(key, prefix)
+}
 
 func localizedKongHelp(loc i18n.Locale) kong.HelpPrinter {
 	return func(options kong.HelpOptions, ctx *kong.Context) error {
