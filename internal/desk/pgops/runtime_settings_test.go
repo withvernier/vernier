@@ -70,24 +70,24 @@ func TestRuntimeBackupExternalIsolation(t *testing.T) {
 }
 
 func TestRuntimeConfSyncMaxConnections(t *testing.T) {
-	const wantLine = "max_connections = 40"
-	if pgops.DefaultLocalPGMaxConnections != 40 {
-		t.Fatalf("DefaultLocalPGMaxConnections = %d, want 40", pgops.DefaultLocalPGMaxConnections)
+	const wantLine = "max_connections = 80"
+	if pgops.DefaultLocalPGMaxConnections != 80 {
+		t.Fatalf("DefaultLocalPGMaxConnections = %d, want 80", pgops.DefaultLocalPGMaxConnections)
 	}
 	for _, goos := range []string{"linux", "darwin"} {
 		extra := pgops.InitExtraConf("/tmp/vrn-data", goos)
 		if !strings.Contains(extra, wantLine+"\n") {
 			t.Fatalf("InitExtraConf(%q) missing %q:\n%s", goos, wantLine, extra)
 		}
-		if strings.Contains(extra, "max_connections = 14") {
-			t.Fatalf("InitExtraConf(%q) kept stale max_connections = 14:\n%s", goos, extra)
+		if strings.Contains(extra, "max_connections = 14") || strings.Contains(extra, "max_connections = 40") {
+			t.Fatalf("InitExtraConf(%q) kept stale max_connections:\n%s", goos, extra)
 		}
 	}
 
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "postgresql.conf")
 
-	// Appends max_connections = 40 when absent.
+	// Appends max_connections = 80 when absent.
 	if err := os.WriteFile(conf, []byte("listen_addresses = ''\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +102,8 @@ func TestRuntimeConfSyncMaxConnections(t *testing.T) {
 		t.Fatalf("expected %q to be appended, got:\n%s", wantLine, got)
 	}
 
-	// Upgrades stale max_connections = 14 and aligns initdb default line.
-	stale := "max_connections = 100\t\t\t# (change requires restart)\nlisten_addresses = ''\nunix_socket_directories = '/tmp/vrn-data'\nmax_connections = 14\nmax_locks_per_transaction = 256\nfsync = on\nfull_page_writes = on\n"
+	// Upgrades stale max_connections = 40 and aligns initdb default line.
+	stale := "max_connections = 100\t\t\t# (change requires restart)\nlisten_addresses = ''\nunix_socket_directories = '/tmp/vrn-data'\nmax_connections = 40\nmax_locks_per_transaction = 256\nfsync = on\nfull_page_writes = on\n"
 	if err := os.WriteFile(conf, []byte(stale), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRuntimeConfSyncMaxConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), wantLine) || strings.Contains(string(got), "max_connections = 14") || strings.Contains(string(got), "max_connections = 100") {
+	if !strings.Contains(string(got), wantLine) || strings.Contains(string(got), "max_connections = 40") || strings.Contains(string(got), "max_connections = 100") {
 		t.Fatalf("expected stale max_connections to be updated to %q, got:\n%s", wantLine, got)
 	}
 

@@ -436,12 +436,12 @@ func TestPGResolveRejectsCorruptChecksumAndZipSlip(t *testing.T) {
 }
 
 func TestInitExtraConfMemoryAndTimeouts(t *testing.T) {
-	if DefaultLocalPGSharedBuffers != "64MB" || DefaultLocalPGStatementTimeout != "45s" || DefaultLocalPGIdleInTxTimeout != "60s" {
+	if DefaultLocalPGSharedBuffers != "256MB" || DefaultLocalPGStatementTimeout != "45s" || DefaultLocalPGIdleInTxTimeout != "60s" {
 		t.Fatalf("unexpected defaults: shared_buffers=%q statement_timeout=%q idle_in_tx=%q",
 			DefaultLocalPGSharedBuffers, DefaultLocalPGStatementTimeout, DefaultLocalPGIdleInTxTimeout)
 	}
 	wantLines := []string{
-		"shared_buffers = '64MB'",
+		"shared_buffers = '256MB'",
 		"statement_timeout = '45s'",
 		"idle_in_transaction_session_timeout = '60s'",
 	}
@@ -452,15 +452,15 @@ func TestInitExtraConfMemoryAndTimeouts(t *testing.T) {
 				t.Fatalf("InitExtraConf(%q) missing %q:\n%s", goos, want, extra)
 			}
 		}
-		if strings.Contains(extra, "shared_buffers = '16MB'") {
-			t.Fatalf("InitExtraConf(%q) kept legacy shared_buffers = '16MB':\n%s", goos, extra)
+		if strings.Contains(extra, "shared_buffers = '16MB'") || strings.Contains(extra, "shared_buffers = '64MB'") {
+			t.Fatalf("InitExtraConf(%q) kept legacy shared_buffers:\n%s", goos, extra)
 		}
 	}
 }
 
 func TestSyncRuntimeConfMemoryAndTimeouts(t *testing.T) {
 	wantLines := []string{
-		"shared_buffers = '64MB'",
+		"shared_buffers = '256MB'",
 		"statement_timeout = '45s'",
 		"idle_in_transaction_session_timeout = '60s'",
 	}
@@ -490,7 +490,7 @@ func TestSyncRuntimeConfMemoryAndTimeouts(t *testing.T) {
 		"unix_socket_directories = '/tmp/vrn-data'",
 		"max_connections = 40",
 		"max_locks_per_transaction = 256",
-		"shared_buffers = '16MB'",
+		"shared_buffers = '64MB'",
 		"statement_timeout = '0'",
 		"idle_in_transaction_session_timeout = '0'",
 		"fsync = on",
@@ -513,7 +513,7 @@ func TestSyncRuntimeConfMemoryAndTimeouts(t *testing.T) {
 			t.Fatalf("expected %q after update, got:\n%s", want, text)
 		}
 	}
-	for _, legacy := range []string{"shared_buffers = '16MB'", "shared_buffers = 128MB", "statement_timeout = '0'", "idle_in_transaction_session_timeout = '0'"} {
+	for _, legacy := range []string{"shared_buffers = '64MB'", "shared_buffers = 128MB", "statement_timeout = '0'", "idle_in_transaction_session_timeout = '0'"} {
 		if strings.Contains(text, legacy) {
 			t.Fatalf("expected stale %q to be replaced, got:\n%s", legacy, text)
 		}
