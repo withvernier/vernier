@@ -476,3 +476,11 @@ func TestA4VetoRiverFailClosedRollback(t *testing.T) {
 		t.Fatalf("post-rollback job must not merge main: got %s want %s", head, mainBefore)
 	}
 }
+
+func TestA4VetoRiverWorkerTimeoutExceedsLease(t *testing.T) {
+	w := coordination.NewA4VetoRiverWorker(nil)
+	got := w.Timeout(nil)
+	if got < 6*time.Minute {
+		t.Fatalf("A4VetoRiverWorker.Timeout() = %v, want >= 6m to avoid l4_interrupted on L4 verification", got)
+	}
+}
