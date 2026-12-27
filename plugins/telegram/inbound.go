@@ -107,13 +107,13 @@ type InboundEvent struct {
 	ChatID          string `json:"chat_id"`
 	ChatType        string `json:"chat_type,omitempty"`
 	TaskKey         string `json:"task_key,omitempty"`
-	QuestionID     string `json:"question_id,omitempty"`
-	ReviewID       string `json:"review_id,omitempty"`
-	Rev            int64  `json:"rev,omitempty"`
-	Action         string `json:"action,omitempty"`
-	Command        string `json:"command,omitempty"`
-	Text           string `json:"text,omitempty"`
-	AwaitingReason bool   `json:"awaiting_reason,omitempty"`
+	QuestionID      string `json:"question_id,omitempty"`
+	ReviewID        string `json:"review_id,omitempty"`
+	Rev             int64  `json:"rev,omitempty"`
+	Action          string `json:"action,omitempty"`
+	Command         string `json:"command,omitempty"`
+	Text            string `json:"text,omitempty"`
+	AwaitingReason  bool   `json:"awaiting_reason,omitempty"`
 }
 
 // InboundRouter enforces fail-closed allowlist, replay protection, and routing.
@@ -213,6 +213,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	}
 	if qid, idx, ok := ParseQuestionCallback(cb.Data); ok {
 		return r.routeQuestionCallback(ctx, updateID, cb, chatID, userID, qid, idx)
+	}
+	if action, value, ok := ParseWaveCallback(cb.Data); ok {
+		return r.routeWaveCallback(ctx, updateID, cb, chatID, userID, action, value)
 	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
@@ -345,15 +348,16 @@ type NotifySendResult struct {
 }
 
 type TelegramReplyParams struct {
-	Text                  string `json:"text"`
-	ParseMode             string `json:"parse_mode,omitempty"`
-	ReplyToMessageID      int64  `json:"reply_to_message_id,omitempty"`
-	TaskKey               string `json:"task_key,omitempty"`
-	QuestionID            string `json:"question_id,omitempty"`
-	ReviewID              string `json:"review_id,omitempty"`
-	Rev                   int64  `json:"rev,omitempty"`
-	DisableWebPagePreview bool   `json:"disable_web_page_preview,omitempty"`
-	AwaitingReturnReason  bool   `json:"awaiting_return_reason,omitempty"`
+	Text                  string                `json:"text"`
+	ParseMode             string                `json:"parse_mode,omitempty"`
+	ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
+	TaskKey               string                `json:"task_key,omitempty"`
+	QuestionID            string                `json:"question_id,omitempty"`
+	ReviewID              string                `json:"review_id,omitempty"`
+	Rev                   int64                 `json:"rev,omitempty"`
+	AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
+	ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
 }
 
 type TelegramReplyResult struct {
@@ -410,6 +414,7 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 		MethodTelegramPollOnce:    p.handleTelegramPollOnce,
 		MethodTelegramChatAction:  p.handleTelegramChatAction,
 		MethodTelegramAckCallback: p.handleTelegramAckCallback,
+		MethodTelegramEditMessage: p.handleTelegramEditMessage,
 	} {
 		if err := srv.Handle(method, fn); err != nil {
 			return nil, err
@@ -522,7 +527,7 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: text, ParseMode: parseMode, ReplyToMessageID: params.ReplyToMessageID, DisableWebPagePreview: params.DisableWebPagePreview})
+	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: text, ParseMode: parseMode, ReplyToMessageID: params.ReplyToMessageID, ReplyMarkup: params.ReplyMarkup, DisableWebPagePreview: params.DisableWebPagePreview})
 	if err != nil {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
 	}
@@ -578,17 +583,4 @@ func effectiveChatType(chatID, explicit string) string {
 		return t
 	}
 	return "private"
-}
-
-func decodeStrictRPC(raw json.RawMessage, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err == nil {
-		return errors.New("trailing JSON data")
-	}
-	return nil
 }

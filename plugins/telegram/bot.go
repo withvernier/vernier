@@ -555,3 +555,16 @@ func clampRunes(s string, limit int) string {
 	}
 	return strings.TrimSpace(string(runes[:limit]))
 }
+
+func decodeStrictRPC(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return errors.New("trailing JSON data")
+	}
+	return nil
+}

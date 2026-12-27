@@ -366,8 +366,8 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *Inbo
 	cmd, _, _ = strings.Cut(strings.ToLower(cmd), "@")
 	ev := &InboundEvent{UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID}
 	switch cmd {
-	case "/start", "/help", "/status", "/pending", "/pause", "/resume":
-		ev.Kind, ev.Command = KindCommand, strings.TrimPrefix(cmd, "/")
+	case "/start", "/help", "/status", "/pending", "/wave", "/pause", "/resume":
+		ev.Kind, ev.Command, ev.Text = KindCommand, strings.TrimPrefix(cmd, "/"), arg
 		return ev
 	case "/stop":
 		if key := strings.ToUpper(arg); taskKeyRe.MatchString(key) {
