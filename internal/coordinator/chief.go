@@ -22,6 +22,7 @@ const (
 	DefaultChiefTurnTimeout, DefaultChiefDeepAnalysisTimeout                           = 90 * time.Second, 2 * time.Minute
 	DefaultChiefResumeFirstEventTimeout                                                = 35 * time.Second
 	DefaultChiefMaxTurns, DefaultChiefMaxTokens                                        = 20, int64(200000)
+	DefaultChiefContextCompactPct                                                      = 80
 	ChiefRoleEnvKey, ChiefRoleValue, ChiefEphemeralEnv                                 = "VRN_COORDINATOR_ROLE", "chief", "VRN_CHIEF_EPHEMERAL"
 	CardKindDispatchBatch, CardKindPlanProposal                                        = "dispatch_batch", "plan_proposal"
 	CardKindTriageIntake, CardKindUnblockConflict                                      = "triage_intake", "unblock_conflict"
@@ -294,9 +295,25 @@ func ShouldCompactSession(turnCount, maxTurns int, tokensIn, tokensOut, maxToken
 	return false, ""
 }
 
-// ShouldCompactSessionWithRot combines turn/token budgets with deterministic Chief Context Rot checks.
+// ShouldCompactSessionWithRot combines turn limits, real context-window occupancy
+// (StepInputTokens/ContextWindowTokens, falling back to cumulative tokensUsed only
+// when per-step telemetry is unavailable), and deterministic Chief Context Rot checks.
 func ShouldCompactSessionWithRot(turnCount, maxTurns, tokensUsed, maxTokens int, rot ChiefRotState) (compact bool, reason string) {
-	if ok, r := ShouldCompactSession(turnCount, maxTurns, int64(tokensUsed), 0, int64(maxTokens)); ok {
+	if maxTurns <= 0 {
+		maxTurns = DefaultChiefMaxTurns
+	}
+	if turnCount >= maxTurns {
+		return true, fmt.Sprintf("достигнут лимит ходов сессии (%d/%d)", turnCount, maxTurns)
+	}
+	if rot.StepInputTokens > 0 {
+		window := rot.ContextWindowTokens
+		if window <= 0 {
+			window = int64(maxTokens)
+		}
+		if pct := contextPct(rot.StepInputTokens, window); pct >= DefaultChiefContextCompactPct {
+			return true, fmt.Sprintf("давление контекстного окна Chief (%d%%, %d/%d)", pct, rot.StepInputTokens, window)
+		}
+	} else if ok, r := ShouldCompactSession(turnCount, maxTurns, int64(tokensUsed), 0, int64(maxTokens)); ok {
 		return true, r
 	}
 	if rot.ConsecutiveParseErrors >= 2 {
@@ -310,9 +327,6 @@ func ShouldCompactSessionWithRot(turnCount, maxTurns, tokensUsed, maxTokens int,
 	}
 	if rot.IdenticalToolLoops >= 5 {
 		return true, fmt.Sprintf("цикл повторяющихся вызовов инструмента (%d)", rot.IdenticalToolLoops)
-	}
-	if pct := contextPct(rot.StepInputTokens, rot.ContextWindowTokens); pct >= 80 {
-		return true, fmt.Sprintf("давление контекстного окна Chief (%d%%)", pct)
 	}
 	return false, ""
 }
@@ -463,6 +477,53 @@ const (
 	defaultChiefStopGrace     = 2 * time.Second
 	chiefProcessDrainFallback = 3 * time.Second
 )
+
+// ContextMutex is a zero-value-safe, context-aware single-slot semaphore
+// compatible with sync.Mutex callers (Lock, Unlock, TryLock) plus LockContext.
+type ContextMutex struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (m *ContextMutex) sem() chan struct{} {
+	m.once.Do(func() { m.ch = make(chan struct{}, 1) })
+	return m.ch
+}
+
+func (m *ContextMutex) Lock() { m.sem() <- struct{}{} }
+
+func (m *ContextMutex) Unlock() {
+	select {
+	case <-m.sem():
+	default:
+		panic("coordinator: unlock of unlocked ContextMutex")
+	}
+}
+
+func (m *ContextMutex) TryLock() bool {
+	select {
+	case m.sem() <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *ContextMutex) LockContext(ctx context.Context) error {
+	if ctx == nil {
+		m.Lock()
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.sem() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // waitChiefProcess waits for mp to finish, or on runCtx cancellation/timeout terminates
 // the entire child process group (-pgid) and drains mp.Done with a bounded fallback so

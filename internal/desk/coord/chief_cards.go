@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -204,13 +205,17 @@ type CardVerifier struct {
 }
 
 func (e CardVerifier) expireCardConflict(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, rev int64, msg string) error {
-	if _, expErr := q.CoordinatorCardMarkExpired(ctx, card.ID); expErr != nil && !errors.Is(expErr, pgx.ErrNoRows) {
-		pgops.LogNonFatalErrf(expErr, "chief.mark_card_expired(id=%d)", card.ID)
+	if q != nil {
+		if _, expErr := q.CoordinatorCardMarkExpired(ctx, card.ID); expErr != nil && !errors.Is(expErr, pgx.ErrNoRows) {
+			pgops.LogNonFatalErrf(expErr, "chief.mark_card_expired(id=%d)", card.ID)
+		}
 	}
-	e.Runtime.PublishEvent(deskkit.StreamEvent{
-		Rev: rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID,
-		Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate,
-	})
+	if e.Runtime != nil {
+		e.Runtime.PublishEvent(deskkit.StreamEvent{
+			Rev: rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID,
+			Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate,
+		})
+	}
 	return ChiefConflictError{Message: msg}
 }
 
@@ -237,8 +242,10 @@ func isWorkerDispatchingCard(card dbgen.CoordinatorActionCard) bool {
 }
 
 func (e CardVerifier) VerifyFreshness(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, snap ChiefStateSnapshot, decision, expected string) error {
+	expected = strings.TrimSpace(expected)
+	cardDigest := strings.TrimSpace(card.StateDigest)
 	if decision == "reject" {
-		if expected != "" && expected != card.StateDigest {
+		if expected != "" && expected != cardDigest {
 			return ChiefConflictError{Message: "expected_state_digest не совпадает со state_digest карточки"}
 		}
 		return nil
@@ -246,13 +253,19 @@ func (e CardVerifier) VerifyFreshness(ctx context.Context, q *dbgen.Queries, car
 	if expected == "" {
 		return deskkit.Problem("Для accept/edit обязателен expected_state_digest")
 	}
-	if expected != card.StateDigest {
-		return ChiefConflictError{Message: fmt.Sprintf("expected_state_digest не совпадает со state_digest карточки: ожидался %s, у карточки %s", expected, card.StateDigest)}
+	if cardDigest == "" {
+		return ChiefConflictError{Message: "у карточки отсутствует state_digest"}
+	}
+	if expected != cardDigest {
+		return ChiefConflictError{Message: fmt.Sprintf("expected_state_digest не совпадает со state_digest карточки: ожидался %s, у карточки %s", expected, cardDigest)}
+	}
+	if reason := ttlExpiredReason(card, time.Now().UTC()); reason != "" {
+		return e.expireCardConflict(ctx, q, card, snap.Rev, fmt.Sprintf("срок актуальности карточки истёк (%s)", reason))
 	}
 	if len(snap.Safety.ActiveTaints) > 0 {
 		return e.expireCardConflict(ctx, q, card, snap.Rev, "состояние безопасности деградировало: активен taint")
 	}
-	breakerTripped := snap.Settings.PausedByBreaker || e.Runtime.BreakerOpen()
+	breakerTripped := snap.Settings.PausedByBreaker || (e.Runtime != nil && e.Runtime.BreakerOpen())
 	if isWorkerDispatchingCard(card) {
 		if breakerTripped {
 			return e.expireCardConflict(ctx, q, card, snap.Rev, "состояние безопасности деградировало: сработал FailFastBreaker")
@@ -261,11 +274,22 @@ func (e CardVerifier) VerifyFreshness(ctx context.Context, q *dbgen.Queries, car
 			return e.expireCardConflict(ctx, q, card, snap.Rev, "состояние безопасности деградировало: координатор в режиме paused")
 		}
 	}
+	digestDrifted := strings.TrimSpace(snap.StateDigest) != "" && strings.TrimSpace(snap.StateDigest) != cardDigest
 	switch card.Kind {
 	case coordinator.CardKindDispatchBatch:
 		return e.verifyDispatchBatchFreshness(ctx, q, card, snap)
 	case coordinator.CardKindRecoveryAction:
 		return e.verifyRecoveryActionFreshness(ctx, q, card, snap, breakerTripped)
+	case coordinator.CardKindGateDecision:
+		if digestDrifted && isStaleGateDecisionCard(card, snap) {
+			return e.expireCardConflict(ctx, q, card, snap.Rev, "карточка gate_decision устарела: состояние изменилось и решение по гейту уже неактуально")
+		}
+		return nil
+	case coordinator.CardKindUnblockConflict:
+		if digestDrifted && isStaleUnblockConflictCard(card, snap) {
+			return e.expireCardConflict(ctx, q, card, snap.Rev, "карточка unblock_conflict устарела: состояние изменилось и конфликт уже разрешён")
+		}
+		return nil
 	default:
 		return nil
 	}
@@ -273,8 +297,10 @@ func (e CardVerifier) VerifyFreshness(ctx context.Context, q *dbgen.Queries, car
 
 func (e CardVerifier) verifyDispatchBatchFreshness(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, snap ChiefStateSnapshot) error {
 	var req coordinator.DispatchTargets
-	if err := json.Unmarshal(card.ProposedAction, &req); err != nil {
-		return nil
+	if len(strings.TrimSpace(string(card.ProposedAction))) > 0 {
+		if err := json.Unmarshal(card.ProposedAction, &req); err != nil {
+			return e.expireCardConflict(ctx, q, card, snap.Rev, "карточка dispatch_batch содержит некорректный proposed_action")
+		}
 	}
 	compatSet := make(map[string]bool, len(snap.Report.Compatible))
 	for _, p := range snap.Report.Compatible {
@@ -303,6 +329,16 @@ func (e CardVerifier) verifyDispatchBatchFreshness(ctx context.Context, q *dbgen
 		}
 		if !compatSet[row.TaskKey+":"+row.PartKey] {
 			return e.expireCardConflict(ctx, q, card, snap.Rev, fmt.Sprintf("карточка dispatch_batch устарела: часть %s:%s больше не совместима по MWIS", row.TaskKey, row.PartKey))
+		}
+	}
+	if len(req.Parts) == 0 && len(ids) == 0 {
+		if key := strings.TrimSpace(card.TaskKey) + ":" + strings.TrimSpace(card.PartKey); strings.TrimSpace(card.TaskKey) != "" && strings.TrimSpace(card.PartKey) != "" {
+			if !compatSet[key] {
+				return e.expireCardConflict(ctx, q, card, snap.Rev, fmt.Sprintf("карточка dispatch_batch устарела: часть %s больше не совместима по MWIS", key))
+			}
+			if row, ok := byKey[key]; ok && row.Status != coordinator.DispatchPendingConfirm {
+				return e.expireCardConflict(ctx, q, card, snap.Rev, fmt.Sprintf("карточка dispatch_batch устарела: часть %s уже имеет статус %s", key, row.Status))
+			}
 		}
 	}
 	return nil

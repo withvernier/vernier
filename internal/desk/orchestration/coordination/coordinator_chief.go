@@ -24,7 +24,7 @@ import (
 type ChiefEngine struct {
 	app                       *Services
 	mu                        sync.RWMutex
-	turnMu                    sync.Mutex
+	turnMu                    coordinator.ContextMutex
 	executor                  coordinator.ChiefExecutor
 	coalescer                 *coordinator.EventCoalescer
 	stream                    *coord.ChiefTurnStreamHub
@@ -182,7 +182,9 @@ func (e *ChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinator.Co
 	if !cs.ChiefEnabled {
 		return
 	}
-	e.turnMu.Lock()
+	if err := e.turnMu.LockContext(ctx); err != nil {
+		return
+	}
 	defer e.turnMu.Unlock()
 	bgCtx, finishBg, ok := e.preempt.beginBackground(ctx)
 	if !ok {
@@ -218,7 +220,10 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 		return resp, err
 	}
 	releasePreempt, _ := e.preempt.preemptForInteractive()
-	e.turnMu.Lock()
+	if err := e.turnMu.LockContext(ctx); err != nil {
+		releasePreempt()
+		return CoordinatorChiefWakeResponse{}, err
+	}
 	releasePreempt()
 	defer e.turnMu.Unlock()
 	q := dbgen.New(e.app.DB)
@@ -260,7 +265,9 @@ func (e *ChiefEngine) ensureActiveSession(ctx context.Context, q *dbgen.Queries,
 	profileID, _ := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
 	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey())
 	if err == nil {
-		if ok, reason := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.ChiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
+		// Pre-turn check enforces turn limits; context-window pressure is evaluated
+		// post-turn via ShouldCompactSessionWithRot using real StepInputTokens/ContextWindow.
+		if ok, reason := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.ChiefSettings.MaxTurnsPerSession), 0, 0, 0); ok {
 			summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, reason)
 			_, closeErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary})
 			pgops.LogNonFatalErrf(closeErr, "chief.close_compacted_session(id=%d)", sess.ID)
@@ -428,10 +435,9 @@ func chiefCardExecutable(kind string, action json.RawMessage) bool {
 func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView {
 	return coord.MapCoordinatorCardRow(r, chiefCardExecutable)
 }
-
 func (e *ChiefEngine) ComputeScheduleReport(ctx context.Context) (schedule.Report, error) {
-	report, _, err := e.computeScheduleReportWithState(ctx)
-	return report, err
+	r, _, err := e.computeScheduleReportWithState(ctx)
+	return r, err
 }
 
 func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
@@ -493,14 +499,9 @@ func (e *ChiefEngine) computeStateDigest(ctx context.Context) (string, error) {
 	return snap.StateDigest, err
 }
 func (e *ChiefEngine) verifyActionCardCitations(ctx context.Context, q *dbgen.Queries, card coordinator.ActionCardDraft) error {
-	texts := make([]string, 0, 3+len(card.Rationale))
-	texts = append(texts, card.Title, card.Summary, card.Foil)
-	texts = append(texts, card.Rationale...)
+	texts := append([]string{card.Title, card.Summary, card.Foil}, card.Rationale...)
 	return research.CheckCitations(ctx, texts, func(c context.Context, ref research.CitationRef) (bool, error) {
-		return q.ResearchPaperExistsForCitation(c, dbgen.ResearchPaperExistsForCitationParams{
-			PaperID: ref.CanonicalID,
-			Doi:     ref.DOI,
-		})
+		return q.ResearchPaperExistsForCitation(c, dbgen.ResearchPaperExistsForCitationParams{PaperID: ref.CanonicalID, Doi: ref.DOI})
 	})
 }
 func (e *ChiefEngine) Stopped() bool { e.mu.RLock(); defer e.mu.RUnlock(); return e.stopped }
@@ -512,11 +513,7 @@ func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer {
 
 const intakeInFlightScanLimit int32 = 1000
 
-var publicInFlightIntakeStatuses = [...]string{
-	coordinator.IntakeStatusQueued,
-	coordinator.IntakeStatusMapping,
-	coordinator.IntakeStatusReducing,
-}
+var publicInFlightIntakeStatuses = [...]string{coordinator.IntakeStatusQueued, coordinator.IntakeStatusMapping, coordinator.IntakeStatusReducing}
 
 // ComputeSafeIntakeWatermark advances the intake watermark without skipping any in-flight
 // or unsynthesized public intake job at or above minPendingID (> 0).
