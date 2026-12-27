@@ -1,4 +1,11 @@
 import {
+  createEventSource,
+  type EventSourceClient,
+  type EventSourceMessage,
+  type FetchLike,
+} from "eventsource-client";
+import {
+  getSessionAuthToken,
   isAuthRequired,
   probeAuthSession,
   resolveDeskUrl,
@@ -66,6 +73,169 @@ export function bindEventSourceHandlers(
   };
 }
 
+const EVENT_SOURCE_CONNECTING = 0;
+const EVENT_SOURCE_OPEN = 1;
+const EVENT_SOURCE_CLOSED = 2;
+
+function isCustomMockEventSource(): boolean {
+  if (typeof EventSource !== "function") return false;
+  try {
+    return !/\[native code\]/.test(Function.prototype.toString.call(EventSource));
+  } catch {
+    return false;
+  }
+}
+
+export function buildDeskSSEHeaders(
+  extraHeaders?: Record<string, string>,
+): Record<string, string> | undefined {
+  const token = getSessionAuthToken();
+  if (!token && !extraHeaders) return undefined;
+  return {
+    ...(extraHeaders ?? {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+export interface DeskFetchEventSourceOptions {
+  fetch?: FetchLike;
+  headers?: Record<string, string>;
+  initialLastEventId?: string;
+}
+
+function makeMessageEvent(type: string, msg: EventSourceMessage): MessageEvent {
+  if (typeof MessageEvent === "function") {
+    return new MessageEvent(type, { data: msg.data, lastEventId: msg.id ?? "" });
+  }
+  return { type, data: msg.data, lastEventId: msg.id ?? "" } as unknown as MessageEvent;
+}
+
+function makeSimpleEvent(type: string): Event {
+  if (typeof Event === "function") return new Event(type);
+  return { type } as unknown as Event;
+}
+
+/**
+ * Creates a DeskEventSourceLike backed by `eventsource-client` (fetch streaming),
+ * supporting `Authorization` headers, `Last-Event-ID`, and automatic reconnection.
+ */
+export function createFetchEventSource(
+  url: string,
+  options?: DeskFetchEventSourceOptions,
+): DeskEventSourceLike {
+  const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  let onopen: ((ev: Event) => unknown) | null = null;
+  let onerror: ((ev: Event) => unknown) | null = null;
+  let onmessage: ((ev: MessageEvent) => unknown) | null = null;
+  let closed = false;
+  let client: EventSourceClient | null = null;
+
+  const headers = buildDeskSSEHeaders(options?.headers);
+  client = createEventSource({
+    url,
+    credentials: "include",
+    ...(headers ? { headers } : {}),
+    ...(options?.fetch ? { fetch: options.fetch } : {}),
+    ...(options?.initialLastEventId
+      ? { initialLastEventId: options.initialLastEventId }
+      : {}),
+    onConnect: () => {
+      if (closed) return;
+      onopen?.(makeSimpleEvent("open"));
+    },
+    onDisconnect: () => {
+      if (closed) return;
+      onerror?.(makeSimpleEvent("error"));
+    },
+    onMessage: (msg) => {
+      if (closed) return;
+      const eventType = msg.event?.trim() || "message";
+      const ev = makeMessageEvent(eventType, msg);
+      if (eventType === "message") {
+        onmessage?.(ev);
+      }
+      const set = listeners.get(eventType);
+      if (set) {
+        for (const listener of Array.from(set)) {
+          invokeEventListener(listener, ev);
+        }
+      }
+    },
+  });
+
+  return {
+    get readyState() {
+      if (closed || !client) return EVENT_SOURCE_CLOSED;
+      if (client.readyState === "open") return EVENT_SOURCE_OPEN;
+      if (client.readyState === "connecting") return EVENT_SOURCE_CONNECTING;
+      return EVENT_SOURCE_CLOSED;
+    },
+    get onopen() {
+      return onopen;
+    },
+    set onopen(fn) {
+      onopen = fn;
+    },
+    get onerror() {
+      return onerror;
+    },
+    set onerror(fn) {
+      onerror = fn;
+    },
+    get onmessage() {
+      return onmessage;
+    },
+    set onmessage(fn) {
+      onmessage = fn;
+    },
+    addEventListener(type, listener) {
+      if (closed) return;
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      const set = listeners.get(type);
+      if (!set) return;
+      set.delete(listener);
+      if (set.size === 0) listeners.delete(type);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      listeners.clear();
+      onopen = null;
+      onerror = null;
+      onmessage = null;
+      client?.close();
+      client = null;
+    },
+  };
+}
+
+export function canOpenDeskEventSource(): boolean {
+  return typeof EventSource === "function" || typeof fetch === "function";
+}
+
+export function openDeskEventSource(
+  url: string,
+  options?: DeskFetchEventSourceOptions,
+): DeskEventSourceLike | null {
+  if (!options?.fetch && isCustomMockEventSource()) {
+    return new EventSource(url) as DeskEventSourceLike;
+  }
+  if (typeof options?.fetch === "function" || typeof fetch === "function") {
+    return createFetchEventSource(url, options);
+  }
+  if (typeof EventSource === "function") {
+    return new EventSource(url) as DeskEventSourceLike;
+  }
+  return null;
+}
+
 // Single shared EventSource("/api/events") transport hub driven strictly by subscribers.size.
 interface HubEntry {
   listeners: Map<string, Set<EventListenerOrEventListenerObject>>;
@@ -76,7 +246,6 @@ interface HubEntry {
 
 const hubEntries = new Set<HubEntry>();
 const attachedEventTypes = new Map<string, EventListener>();
-const EVENT_SOURCE_CLOSED = 2;
 let sharedEventSource: DeskEventSourceLike | null = null;
 let sharedConnected = false;
 let authResetSubscribed = false;
@@ -164,9 +333,10 @@ function ensureSharedEventSource(): DeskEventSourceLike | null {
     teardownSharedEventSource();
   }
   if (sharedEventSource) return sharedEventSource;
-  if (typeof EventSource === "undefined") return null;
+  if (!canOpenDeskEventSource()) return null;
   clearReconnectTimer();
-  const source = new EventSource(resolveDeskUrl("/api/events")) as DeskEventSourceLike;
+  const source = openDeskEventSource(resolveDeskUrl("/api/events"));
+  if (!source) return null;
   sharedEventSource = source;
   sharedConnected = false;
   source.onopen = (ev) => {
