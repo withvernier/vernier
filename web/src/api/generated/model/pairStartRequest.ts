@@ -9,6 +9,7 @@ export interface PairStartRequest {
   base_sha: string;
   branch: string;
   holder?: string;
+  mode?: string;
   /** @nullable */
   paths: string[] | null;
   repo?: string;

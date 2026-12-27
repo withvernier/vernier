@@ -16,8 +16,8 @@ import (
 
 type pollCountClient struct {
 	fakeTelegramPluginClient
-	calls   atomic.Int32
-	onPoll  func(call int32) (TelegramPollOnceResult, error)
+	calls  atomic.Int32
+	onPoll func(call int32) (TelegramPollOnceResult, error)
 }
 
 func (c *pollCountClient) PollOnce(ctx context.Context, pluginID string, params TelegramPollOnceParams) (TelegramPollOnceResult, error) {
@@ -323,5 +323,86 @@ func TestTelegramBridgeInterventionBudgetCooldownAndProcessedEvents(t *testing.T
 	st := bridge.NotifyStats()
 	if st.Sent != 1 || st.SuppressedCooldown != 1 {
 		t.Fatalf("NotifyStats = %+v, want Sent=1 SuppressedCooldown=1", st)
+	}
+}
+
+func TestTelegramBridgeReplyWithoutQuestionIDFallsBackToPrompt(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Private chat: Kind="reply" with empty or whitespace QuestionID falls back to
+	// IngressKindPrompt (SendCoordinatorPrompt) without "reply requires question_id",
+	// while non-empty QuestionID still routes through IngressKindReply -> AnswerQuestion.
+	privClient := &fakeTelegramPluginClient{
+		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
+			NextOffset: 610,
+			Events: []TelegramInboundEvent{
+				{Kind: "reply", UpdateID: 601, MessageID: 31, UserID: "86481605", ChatID: "86481605", ChatType: "private", TaskKey: "VRN-1351", ReviewID: "card:88", Rev: 3, Text: "Какой контекст по карточке?"},
+				{Kind: "reply", UpdateID: 602, MessageID: 32, UserID: "86481605", ChatID: "86481605", ChatType: "private", TaskKey: "VRN-1351", QuestionID: "   ", Text: "Уточнение по задаче"},
+				{Kind: "reply", UpdateID: 603, MessageID: 33, UserID: "86481605", ChatID: "86481605", ChatType: "private", TaskKey: "VRN-1351", QuestionID: "q-42", Text: "Выбирай вариант B"},
+			},
+		}}},
+	}
+	privActions := &fakeTelegramDeskActions{}
+	privBridge := newTestTelegramBridge(t, privClient, privActions, plugins.IngressPolicy{
+		AllowedUsers:     map[string]bool{"86481605": true},
+		AllowedChannelID: "86481605",
+	}, pluginapi.NotifyRedactionSummary)
+
+	if n, err := privBridge.PollOnce(ctx); err != nil || n != 3 {
+		t.Fatalf("private PollOnce = (%d, %v), want (3, nil)", n, err)
+	}
+	if len(privActions.prompts) != 2 || privActions.prompts[0] != "Какой контекст по карточке?" || privActions.prompts[1] != "Уточнение по задаче" {
+		t.Fatalf("private prompts = %#v, want 2 coordinator prompts", privActions.prompts)
+	}
+	if len(privActions.answers) != 1 || privActions.answers[0] != (fakeAnswerCall{taskKey: "VRN-1351", questionID: "q-42", text: "Выбирай вариант B"}) {
+		t.Fatalf("private answers = %#v, want 1 AnswerQuestion call for q-42", privActions.answers)
+	}
+	privReplies, _, _ := privClient.snapshot()
+	if len(privReplies) != 3 {
+		t.Fatalf("private replies = %d, want 3 (%+v)", len(privReplies), privReplies)
+	}
+	for i, r := range privReplies {
+		if strings.Contains(r.Text, "reply requires question_id") {
+			t.Fatalf("reply[%d] unexpectedly leaked validation error: %+v", i, r)
+		}
+	}
+	if !strings.Contains(privReplies[0].Text, "Координатор принял: Какой контекст по карточке?") || !strings.Contains(privReplies[1].Text, "Координатор принял: Уточнение по задаче") {
+		t.Fatalf("unexpected coordinator prompt replies: %+v", privReplies[:2])
+	}
+	if !strings.Contains(privReplies[2].Text, "Ответ на VRN-1351/q-42 сохранён") {
+		t.Fatalf("unexpected AnswerQuestion reply: %+v", privReplies[2])
+	}
+
+	// 2. Non-private (group) chat: Kind="reply" without QuestionID must fail-closed (dropped),
+	// whereas a real A1 reply with QuestionID still reaches AnswerQuestion.
+	const groupChatID = "-100700001"
+	groupClient := &fakeTelegramPluginClient{
+		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
+			NextOffset: 710,
+			Events: []TelegramInboundEvent{
+				{Kind: "reply", UpdateID: 701, MessageID: 41, UserID: "86481605", ChatID: groupChatID, ChatType: "group", TaskKey: "VRN-1351", ReviewID: "card:88", Text: "Обсуждение карточки в группе"},
+				{Kind: "reply", UpdateID: 702, MessageID: 42, UserID: "86481605", ChatID: groupChatID, TaskKey: "VRN-1351", QuestionID: "  ", Text: "Неявный group chat по chat_id"},
+				{Kind: "reply", UpdateID: 703, MessageID: 43, UserID: "86481605", ChatID: groupChatID, ChatType: "group", TaskKey: "VRN-1351", QuestionID: "q-77", Text: "Ответ на вопрос в группе"},
+			},
+		}}},
+	}
+	groupActions := &fakeTelegramDeskActions{}
+	groupBridge := newTestTelegramBridge(t, groupClient, groupActions, plugins.IngressPolicy{
+		AllowedUsers:     map[string]bool{"86481605": true},
+		AllowedChannelID: groupChatID,
+	}, pluginapi.NotifyRedactionSummary)
+
+	if n, err := groupBridge.PollOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("group PollOnce = (%d, %v), want (1, nil)", n, err)
+	}
+	if len(groupActions.prompts) != 0 {
+		t.Fatalf("group prompts = %#v, want empty (dropped)", groupActions.prompts)
+	}
+	if len(groupActions.answers) != 1 || groupActions.answers[0] != (fakeAnswerCall{taskKey: "VRN-1351", questionID: "q-77", text: "Ответ на вопрос в группе"}) {
+		t.Fatalf("group answers = %#v, want 1 AnswerQuestion call for q-77", groupActions.answers)
+	}
+	groupReplies, _, _ := groupClient.snapshot()
+	if len(groupReplies) != 1 || !strings.Contains(groupReplies[0].Text, "Ответ на VRN-1351/q-77 сохранён") {
+		t.Fatalf("group replies = %+v, want only AnswerQuestion reply for q-77", groupReplies)
 	}
 }

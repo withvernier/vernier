@@ -9,8 +9,12 @@ import type { ActionabilityOwner } from './actionabilityOwner.ts';
 import type { PartActionability } from './partActionability.ts';
 
 export interface TaskActionability {
+  action_scope?: string;
   /** @nullable */
   available_actions?: string[] | null;
+  blocked_by_part?: string;
+  blocked_by_task?: string;
+  blocked_hint?: string;
   code?: string;
   completion: ActionabilityCompletion;
   decision_origin?: string;

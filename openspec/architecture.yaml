@@ -10,7 +10,7 @@ external:
   - {id: arxiv, name: Каталог научных статей arXiv}
   - {id: openalex, name: Каталог научных публикаций OpenAlex}
   - {id: embeddings, name: Эмбеддинги Ollama или OpenAI API}
-  - {id: plugin-workers, name: "Изолированные out-of-process плагины (vrn-plugin-office, vrn-plugin-research, vrn-plugin-jira, vrn-plugin-telegram)"}
+  - {id: plugin-workers, name: "Изолированные out-of-process плагины (vrn-plugin-office, vrn-plugin-research, vrn-plugin-jira, vrn-plugin-telegram, vrn-plugin-secret-scan)"}
 containers:
   - {id: mailbox, name: "Sliding Desk (Web UI / PWA и macOS Vernier.app Local+Remote)"}
   - {id: cli, name: "Клиент vrn, vrn agent, vrn hook и vrn mcp"}
@@ -102,6 +102,11 @@ components:
     container: cli
     code: [internal/security, internal/runtimeconfig, internal/vernieruri]
     capabilities: [worktree-git, context-sources]
+  - id: processenv
+    name: Типизированный IPC-контракт окружения дочерних процессов (раннеры, хуки, плагины, git)
+    container: cli
+    code: [internal/processenv]
+    capabilities: [worktree-git, coordinator-waves]
   - id: gitcheck
     name: Проверки Git и локальное слияние
     container: server
@@ -254,6 +259,10 @@ relations:
   - {from: plugins-host, to: security, label: "Применяет AEAD SecretCipher, очистку Unicode, AuditText и проверку секретов"}
   - {from: plugins-host, to: coordinator, label: "Учитывает InterventionBudget при доставке уведомлений плагинов"}
   - {from: plugins-host, to: plugin-workers, label: "Запускает изолированные воркеры vrn-plugin-* по NDJSON JSON-RPC 2.0 через stdio, FileRef и fd:3"}
+  - {from: security, to: plugin-workers, via: runtime, label: "Запускает опциональный vrn-plugin-secret-scan по NDJSON JSON-RPC 2.0 через stdio"}
+  - {from: agent, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
+  - {from: desk, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
+  - {from: coordinator, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
 traces:
   - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGate, test: internal/desk/coord/autonomy_test.go#TestAutonomyGateRejectsUnsafeDecisions}
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
@@ -375,3 +384,5 @@ traces:
   - {component: plugins-host, file: internal/plugins/registry.go, symbol: NewRegistry, test: internal/plugins/registry_test.go#TestRegistryEndToEndLifecycleAndDriftFailClosed}
   - {component: plugins-host, file: internal/plugins/gate.go, symbol: StageInputFile, test: internal/plugins/registry_test.go#TestGateStagingSanitizationAndOutboundSecrets}
   - {component: plugins-host, file: internal/plugins/secrets.go, symbol: NewSecretBox, test: internal/plugins/runtime_test.go#TestSecretBoxAEADAndFD3DeliveryAndStderrScrubbing}
+  - {component: processenv, file: internal/processenv/contract.go, symbol: SpecRegistry, test: internal/processenv/processenv_test.go#TestRegistryAndPredicates}
+  - {component: processenv, file: internal/processenv/builders.go, symbol: BuildPluginEnv, test: internal/processenv/processenv_test.go#TestBuildAndParsePluginEnvZeroTrust}

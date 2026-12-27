@@ -1,11 +1,10 @@
+import { dispatchStaticNativeCommand } from "./macos-bridge-navigation";
 import { openAgentChanges, openLiveWorkspace } from "./macos-live-actions";
 import * as React from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { isRunHeld, useRunHoldStoreVersion } from "@/api/desk/hold";
 import { requestOpenAgentChat } from "@/features/coordinator/coordinator-events";
-import { workspaceLabels } from "@/features/desk/sheets/workspace-labels";
-import { toggleVisibleWorkspace } from "@/features/desk/sheets/workspace-mac";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import { LEVEL_COLOR } from "@/lib/color-coding";
@@ -377,47 +376,7 @@ export function dispatchNativeCommand(
     }
     return false;
   }
-  switch (cmd) {
-    case "coordinator":
-      opts.setKitOpen(false);
-      opts.setActiveOverlay(null);
-      requestOpenAgentChat();
-      return true;
-    case "stream":
-      opts.setActiveOverlay(null);
-      opts.openStreamSheet();
-      return true;
-    case "today":
-      opts.toggleOverlay({ kind: "today" });
-      return true;
-    case "knowledge":
-      opts.toggleOverlay({ kind: "knowledge", tab: "catalog" });
-      return true;
-    case "graph":
-      opts.toggleOverlay({ kind: "graph" });
-      return true;
-    case "expose":
-      opts.toggleOverlay({ kind: "expose" });
-      return true;
-    case "search":
-      opts.setActiveOverlay(null);
-      return true;
-    case "agent-workspace":
-      if (!toggleVisibleWorkspace()) toast.info(workspaceLabels[getLocale()].pickTask);
-      return true;
-    case "new-task":
-      opts.setNewTaskOpen(true);
-      return true;
-    case "toggle-theme":
-      if (opts.toggleTheme) opts.toggleTheme();
-      else opts.setDark?.((v) => !v);
-      return true;
-    case "refresh":
-      opts.refresh();
-      return true;
-    default:
-      return false;
-  }
+  return dispatchStaticNativeCommand(cmd, opts);
 }
 
 export interface NativeNotifyStatusCallbacks {

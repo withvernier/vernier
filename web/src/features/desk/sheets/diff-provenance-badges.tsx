@@ -6,7 +6,6 @@ import {
   History,
   UserCheck,
 } from "lucide-react";
-import * as React from "react";
 import {
   type FileProvenance,
   type HunkProvenance,

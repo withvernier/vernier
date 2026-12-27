@@ -211,6 +211,10 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		return b.handleDeveloperCommand(ctx, cmd)
 	case telegramDeveloperActionCmd:
 		return b.handleDeveloperActionCommand(ctx, cmd)
+	case telegramWatchCommand:
+		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleWatchCommand(cmd) })
+	case telegramUnwatchCommand:
+		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleUnwatchCommand(cmd) })
 	case "stop":
 		if strings.TrimSpace(cmd.TaskKey) == "" {
 			return errors.New("telegram bridge: stop requires task_key")
@@ -265,6 +269,8 @@ func (b *TelegramBridge) formatHelpMessage(ctx context.Context) string {
 		"/status — сводка смены и активные запуски",
 		"/pending — очередь решений (A1/A2/A3) и кнопки приёмки",
 		"/task <текст> — отправить задачу Координатору",
+		"/watch [TASK-N] — подписаться на события задачи или показать подписки",
+		"/unwatch <TASK-N> — снять подписку на задачу",
 		"/stop VRN-N — остановить активный запуск задачи",
 		"/pause — поставить Координатор на паузу",
 		"/resume — возобновить работу Координатора",

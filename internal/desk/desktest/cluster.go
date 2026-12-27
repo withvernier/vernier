@@ -44,6 +44,7 @@ type Cluster struct {
 	clones       sync.Map // Names created by this client only, including unclaimed prewarmed clones.
 	dir          string
 	pgData       string
+	blankData    string
 	realBin      string
 	shimBin      string
 	pgSource     string
@@ -51,6 +52,9 @@ type Cluster struct {
 	cmdDone      chan error
 	hasTrgm      bool
 	tplMu        sync.Mutex
+	adminMu      sync.Mutex
+	adminPool    *pgxpool.Pool
+	adminClosed  bool
 	pid          int
 	owner        *Bootstrap
 	workers      sync.Once
@@ -80,6 +84,7 @@ func newCluster(dir string) *Cluster {
 	return &Cluster{
 		dir:         dir,
 		pgData:      filepath.Join(dir, "postgres"),
+		blankData:   filepath.Join(dir, "blank-pgdata"),
 		trackedFile: filepath.Join(dir, "tracked-clusters.log"),
 		bgCtx:       bgCtx, bgCancel: bgCancel,
 		readyProjDBs: make(chan string, ReadyProjDBBuf),
@@ -116,14 +121,13 @@ func Start(ctx context.Context, b Bootstrap) (*Cluster, error) {
 	if err := os.WriteFile(filepath.Join(dir, "owner.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0600); err != nil {
 		return nil, err
 	}
-	if err := b.InitDB(ctx, c.pgData); err != nil {
+	if err := initPGDataFromTemplate(ctx, b.BinDir, c.pgData, b.InitDB); err != nil {
 		return nil, err
 	}
 	if err := appendPGConfig(filepath.Join(c.pgData, "postgresql.conf"), "\nmax_locks_per_transaction = 256\n"); err != nil {
 		return nil, err
 	}
-	blankData := filepath.Join(dir, "blank-pgdata")
-	if err := clonePGDataDir(c.pgData, blankData); err != nil {
+	if err := clonePGDataDir(c.pgData, c.blankData); err != nil {
 		return nil, fmt.Errorf("clone blank pgdata: %w", err)
 	}
 	if err := appendSharedPGConfig(filepath.Join(c.pgData, "postgresql.conf"), dir); err != nil {
@@ -135,7 +139,7 @@ func Start(ctx context.Context, b Bootstrap) (*Cluster, error) {
 	if err := c.prepareTemplateDBs(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.installPGToolShim(blankData); err != nil {
+	if err := c.installPGToolShim(c.blankData); err != nil {
 		return nil, err
 	}
 	if err := c.writeManifest(); err != nil {
@@ -277,11 +281,13 @@ func (c *Cluster) Close() {
 				_ = c.drop(ctx, key.(string))
 				return ctx.Err() == nil
 			})
+			c.closeAdminPool()
 			if c.externalStop != nil {
 				c.externalStop()
 			}
 			return
 		}
+		c.closeAdminPool()
 		if c.owner.StopTracked != nil {
 			c.owner.StopTracked(c.trackedFile)
 		}

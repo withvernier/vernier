@@ -50,6 +50,9 @@ export interface Command {
   Title: string;
   Verdict: string;
   accept?: boolean;
+  accept_unobserved?: boolean;
+  /** @nullable */
+  accept_unobserved_paths?: string[] | null;
   approve_plan?: boolean;
   command_id?: string;
   confirm_l3?: boolean;

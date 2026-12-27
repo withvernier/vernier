@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { clearRunHoldState, setRunHoldState } from "@/api/desk/hold";
 import { getLiveDiff, type LiveDiffSnapshot } from "@/api/desk/live-diff";
+import { ensureLocaleLoaded, getLocale, setLocale, t } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
 import { LIVE_DIFF_POLL_MS, LiveDiffBody } from "./live-diff-drawer";
@@ -131,8 +132,9 @@ function mount(fetchImpl: typeof fetch) {
 }
 
 test("the dock offers a live diff button for an active dispatch with a worktree", () => {
-  expect(renderToStaticMarkup(dock(true))).toContain('aria-label="Live diff"');
-  expect(renderToStaticMarkup(dock(false))).not.toContain('aria-label="Live diff"');
+  const expectedAria = `aria-label="${t("liveDiff.buttonLabel")}"`;
+  expect(renderToStaticMarkup(dock(true))).toContain(expectedAria);
+  expect(renderToStaticMarkup(dock(false))).not.toContain(expectedAria);
 });
 
 test("the dock shows hold badge and release action when an active dispatch run is held", () => {
@@ -171,11 +173,11 @@ test("the drawer polls by digest and retains the final snapshot when the run end
     expect(app.content.querySelector("pre")?.textContent).toBe(patch);
     await app.poll();
     expect(app.content.textContent).toContain("asset.png");
-    expect(app.content.textContent).toContain("Binary");
-    expect(app.content.textContent).toContain("This snapshot is incomplete");
+    expect(app.content.textContent).toContain(t("liveDiff.binaryLabel"));
+    expect(app.content.textContent).toContain(t("liveDiff.truncatedNotice"));
     await app.poll();
     expect(app.content.querySelector("pre")?.textContent).toBe(changed.patch);
-    expect(app.content.textContent).toContain("Run ended");
+    expect(app.content.textContent).toContain(t("liveDiff.statusEnded"));
     expect(app.content.querySelector("time")?.dateTime).toBe("2026-12-24T00:00:18Z");
     expect(app.pendingPolls()).toBe(0);
     expect(requests).toEqual([
@@ -201,10 +203,10 @@ test("an unavailable worktree can be retried, and closing cancels an in-flight r
   });
   try {
     await app.render(<LiveDiffBody dispatchId={dispatchId} />);
-    expect(app.content.querySelector('[role="alert"]')?.textContent).toContain("worktree is no longer available");
+    expect(app.content.querySelector('[role="alert"]')?.textContent).toContain(t("liveDiff.errors.notFound"));
     expect(app.pendingPolls()).toBe(0);
     await app.click("button");
-    expect(app.content.textContent).toContain("No worktree changes.");
+    expect(app.content.textContent).toContain(t("liveDiff.emptyNotice"));
     await app.poll();
     expect(inFlight?.aborted).toBe(false);
     await app.render(null);
@@ -259,6 +261,24 @@ test("the drawer renders unified git patches via @pierre/diffs without injecting
     expect(app.content.querySelector("diffs-container")).not.toBeNull();
     expect(app.content.querySelector("img")).toBeNull();
   } finally {
+    await app.cleanup();
+  }
+});
+
+test("live diff drawer renders localized ru strings when locale is switched", async () => {
+  const prevLocale = getLocale();
+  await ensureLocaleLoaded("ru");
+  setLocale("ru", { persist: false, notifyBridge: false });
+  const app = mount(async () =>
+    Response.json({ ...initial, running: false, files: [], patch: "" }),
+  );
+  try {
+    expect(renderToStaticMarkup(dock(true))).toContain('aria-label="Живой дифф"');
+    await app.render(<LiveDiffBody dispatchId={dispatchId} />);
+    expect(app.content.textContent).toContain("Запуск завершён");
+    expect(app.content.textContent).toContain("В рабочей копии нет изменений.");
+  } finally {
+    setLocale(prevLocale, { persist: false, notifyBridge: false });
     await app.cleanup();
   }
 });

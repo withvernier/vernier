@@ -11,4 +11,5 @@ export interface DiffCommentInput {
   file_path: string;
   line_key?: string;
   line_number: number;
+  source_note_id?: number;
 }
