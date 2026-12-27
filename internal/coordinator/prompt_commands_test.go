@@ -557,3 +557,41 @@ func TestOptimizeHeavyGoCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatEvaluateScenarioCmd(t *testing.T) {
+	t.Parallel()
+	const cmd = "go test -race ./internal/coordinator"
+	cases := []struct {
+		name   string
+		checks []string
+		want   string
+	}{
+		{
+			name: "empty required checks falls back to default single scenario",
+			want: `EV=$(vrn agent evaluate -ref HEAD -scenario 'VRN-1314 R2 verification' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+		},
+		{
+			name:   "single required check keeps scenario_evidence array format",
+			checks: []string{cmd},
+			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'go test -race ./internal/coordinator' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+		},
+		{
+			name:   "multiple required checks use single multi-scenario evaluate invocation",
+			checks: []string{"Check A", "Check B", "Check C"},
+			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'Check A' -scenario 'Check B' -scenario 'Check C' -cmd 'go test -race ./internal/coordinator' | jq -c '.evidence')`,
+		},
+		{
+			name:   "duplicate scenarios are deduplicated before formatting",
+			checks: []string{"Check A", "Check A"},
+			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'Check A' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := formatEvaluateScenarioCmd("VRN-1314", "R2", tc.checks, cmd); got != tc.want {
+				t.Fatalf("formatEvaluateScenarioCmd = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

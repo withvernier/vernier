@@ -74,9 +74,7 @@ func TestBuildDispatchPromptIncludesTaskMetadataAndCommands(t *testing.T) {
 		"PreToolUse",
 		"vrn agent check-write VRN-347 -run 368 -part R1 -path internal/coordinator/runner.go -path internal/desk/coordinator_supervisor.go -path internal/desk/new_helper.go",
 		"go test -race ./internal/coordinator ./internal/desk && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`vrn agent evaluate -ref HEAD -scenario 'Watchdog marks stalled' -cmd 'go test -race ./internal/coordinator ./internal/desk'`,
-		`vrn agent evaluate -ref HEAD -scenario 'Claude hook supported' -cmd 'go test -race ./internal/coordinator ./internal/desk'`,
-		`jq -sc '[.[].scenario_evidence]'`,
+		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Watchdog marks stalled' -scenario 'Claude hook supported' -cmd 'go test -race ./internal/coordinator ./internal/desk' | jq -c '.evidence')`,
 		`NEXT=$(vrn agent next VRN-347) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
 			`printf '%s' "$EV" | vrn agent submit VRN-347 -rev "$REV" -part R1 -run 368 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
 		"Do not read SKILL.md or references/*",
@@ -86,7 +84,7 @@ func TestBuildDispatchPromptIncludesTaskMetadataAndCommands(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, forbidden := range []string{"go test -race -v", "<PKG>", "<REQUIRED_CHECK>", "<REV>", "-rev 1420"} {
+	for _, forbidden := range []string{"go test -race -v", "<PKG>", "<REQUIRED_CHECK>", "<REV>", "-rev 1420", "jq -sc"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Fatalf("prompt must not contain %q:\n%s", forbidden, prompt)
 		}

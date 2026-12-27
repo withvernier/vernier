@@ -408,3 +408,184 @@ func TestAutonomyProposalChiefFailClosedEscalations(t *testing.T) {
 		}
 	})
 }
+
+type chiefSubmitCase struct {
+	title, branch, relPath, content, ref string
+	mismatchScenario, taintRun, openAsk  bool
+	failReflexion                        bool
+}
+
+func runChiefSubmitCase(t *testing.T, f *projectFixture, tc chiefSubmitCase) (int64, string) {
+	t.Helper()
+	ctx := t.Context()
+	repo := f.app.repos[f.app.project]
+	const reqScenario = "docs verification"
+
+	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: tc.title}, 200)
+	rows := []Criteria{{Text: tc.title, Paths: []string{tc.relPath}, RequiredChecks: []string{reqScenario}}}
+	if tc.taintRun {
+		rows = append(rows, Criteria{Text: tc.title + " peer", Paths: []string{tc.relPath + ".peer"}})
+	}
+	f.post(t, Command{Action: "plan", Task: taskID, Rows: rows}, 200)
+	var planReq int64
+	for _, tk := range f.Tasks {
+		if tk.ID == taskID {
+			planReq = tk.Request
+			break
+		}
+	}
+	f.post(t, Command{Action: "approve", ID: planReq}, 200)
+
+	f.git("checkout", "-B", tc.branch, "main")
+	baseSHA := f.git("rev-parse", "HEAD")
+	runID := acceptedAction(t, postFeature(f.handler, Command{
+		Rev: f.Rev, Action: "start", Task: taskID, Part: "R1", Root: repo.Path, Branch: tc.branch, SHA: baseSHA,
+	})).Run
+	f.read(t)
+
+	targetFile := filepath.Join(repo.Path, filepath.FromSlash(tc.relPath))
+	if err := os.MkdirAll(filepath.Dir(targetFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetFile, []byte(tc.content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", tc.relPath)
+	f.git("commit", "-m", "test: "+tc.title)
+	commitSHA := f.git("rev-parse", "HEAD")
+	treeSHA, err := repo.CommitTreeSHA(ctx, commitSHA)
+	if err != nil {
+		t.Fatalf("CommitTreeSHA: %v", err)
+	}
+	f.recordPassedCheckOutcome(t, runID, taskID, repo, tc.branch, commitSHA, treeSHA, tc.ref)
+	f.read(t)
+	if tc.failReflexion {
+		if _, err := f.app.db.Exec(ctx,
+			`INSERT INTO ctx_next.run_check_outcome (run_id, task_id, plan_rev, part, check_key, source, code_sha, tree_sha, passed, exit_code, duration_ms, evidence_ref, output_excerpt)
+			 VALUES ($1, $2::uuid, 1, 'R1', 'arch-reflexion', 'agent', $3, $4, false, 1, 5, $5, 'reflexion failed')`,
+			runID, taskID, commitSHA, treeSHA, tc.ref,
+		); err != nil {
+			t.Fatalf("seed failed arch-reflexion: %v", err)
+		}
+	}
+	if tc.taintRun {
+		if _, err := f.app.db.Exec(ctx,
+			`INSERT INTO ctx_next.work_run (task_id, plan_rev, part, root, branch, base_sha, holder, tainted, taint_source, tainted_at)
+			 SELECT task_id, plan_rev, 'R2', root || '-taint', branch || '-taint', base_sha, 'taint-peer', true, 'untrusted-mail', now()
+			 FROM ctx_next.work_run WHERE id = $1`, runID,
+		); err != nil {
+			t.Fatalf("seed tainted peer work_run: %v", err)
+		}
+		defer func() {
+			_, _ = f.app.db.Exec(ctx, `UPDATE ctx_next.work_run SET ended_at = now(), outcome = 'stopped' WHERE task_id = $1::uuid AND part = 'R2'`, taskID)
+		}()
+	}
+	if tc.openAsk {
+		f.post(t, Command{Action: "ask", Task: taskID, Part: "R1", Title: "Need confirmation", Body: "Open A1 blocker", Options: []string{"Option A", "Option B"}}, 200)
+	}
+	evScenario := reqScenario
+	if tc.mismatchScenario {
+		evScenario = "mismatched-scenario"
+	}
+	submitCmd := Command{
+		Action: "submit", Task: taskID, Part: "R1", Run: runID,
+		Root: repo.Path, Branch: tc.branch, SHA: commitSHA, Body: "Submit " + tc.title,
+		Evidence: []openspec.ScenarioEvidence{{
+			Scenario: evScenario, Test: reqScenario, Status: openspec.EvidencePassed,
+			SHA: commitSHA, TreeSHA: treeSHA, Report: validEvalScenarioReport(commitSHA, treeSHA),
+		}},
+	}
+	f.post(t, submitCmd, 200)
+
+	var reqID int64
+	for _, tk := range f.Tasks {
+		if tk.ID == taskID && len(tk.Parts) > 0 {
+			reqID = tk.Parts[0].Request
+			break
+		}
+	}
+	var verdict string
+	if err := f.app.db.QueryRow(ctx,
+		`SELECT COALESCE((SELECT verdict FROM decision WHERE request_id = $1 LIMIT 1), 'pending')`,
+		reqID,
+	).Scan(&verdict); err != nil {
+		t.Fatalf("query submit decision(%d): %v", reqID, err)
+	}
+	return reqID, verdict
+}
+
+func TestAutonomySubmitGreenFastPathWithChiefEnabled(t *testing.T) {
+	// A1 stays manual for submit even with chiefEnabled=true.
+	fA1, _, _ := setupChiefAutonomyFixture(t, coord.ControlLevelA1, coord.AutoStageTriage, coord.AutoRiskLow, 0)
+	if _, v := runChiefSubmitCase(t, fA1, chiefSubmitCase{
+		title: "A1 submit stays pending", branch: "feat/chief-sub-a1", relPath: "docs/chief_sub_a1.md",
+		content: "# A1\n", ref: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+	}); v != "pending" {
+		t.Fatalf("A1 must not auto-accept submit with chiefEnabled=true, got verdict=%q", v)
+	}
+
+	// A2 + chiefEnabled=true auto-accepts 100% green RiskLow submit.
+	fA2, _, _ := setupChiefAutonomyFixture(t, coord.ControlLevelA2, coord.AutoStageReview, coord.AutoRiskLow, 0)
+	if _, v := runChiefSubmitCase(t, fA2, chiefSubmitCase{
+		title: "A2 green RiskLow submit", branch: "feat/chief-sub-a2", relPath: "docs/chief_sub_a2.md",
+		content: "# A2\n", ref: "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+	}); v != "approve" {
+		t.Fatalf("expected 100%% green RiskLow submit to auto-accept at A2 with chiefEnabled=true, got verdict=%q", v)
+	}
+
+	// A0 stays manual for submit even with chiefEnabled=true.
+	fA0, _, _ := setupChiefAutonomyFixture(t, coord.ControlLevelA0, coord.AutoStageManual, coord.AutoRiskLow, 0)
+	if _, v := runChiefSubmitCase(t, fA0, chiefSubmitCase{
+		title: "A0 submit stays pending", branch: "feat/chief-sub-a0", relPath: "docs/chief_sub_a0.md",
+		content: "# A0\n", ref: "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+	}); v != "pending" {
+		t.Fatalf("A0 must not auto-accept submit with chiefEnabled=true, got verdict=%q", v)
+	}
+}
+
+func TestAutonomySubmitChiefFailClosedEscalations(t *testing.T) {
+	// A4 + max_auto_risk=all + chiefEnabled=true proves fast-path ONLY allows 100% green RiskLow
+	// and escalates RiskMedium, protected perimeter, non-green A0, taint, and open A1 fail-closed.
+	f, _, _ := setupChiefAutonomyFixture(t, coord.ControlLevelA4, coord.AutoStageMerge, coord.AutoRiskAll, 0)
+	cases := []struct {
+		name, want string
+		tc         chiefSubmitCase
+	}{
+		{"green_low_risk_auto_accepts_at_a4_with_chief", "approve", chiefSubmitCase{
+			title: "A4 green docs", branch: "feat/chief-sub-a4-ok", relPath: "docs/chief_sub_a4_ok.md",
+			content: "# OK\n", ref: "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+		}},
+		{"medium_risk_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Medium code", branch: "feat/chief-sub-med", relPath: "internal/demo/chief_med.go",
+			content: "package demo\n\nfunc Med() int { return 1 }\n", ref: "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+		}},
+		{"protected_perimeter_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Perimeter guard", branch: "feat/chief-sub-perim", relPath: "internal/security/chief_guard.go",
+			content: "package security\n\nfunc ChiefGuard() bool { return true }\n", ref: "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+		}},
+		{"missing_evaluator_evidence_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Missing eval", branch: "feat/chief-sub-noeval", relPath: "docs/chief_sub_noeval.md",
+			content: "# No eval\n", mismatchScenario: true,
+			ref: "sha256:6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+		}},
+		{"failed_reflexion_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Failed reflexion", branch: "feat/chief-sub-ref", relPath: "docs/chief_sub_ref.md",
+			content: "# Ref\n", failReflexion: true, ref: "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+		}},
+		{"tainted_run_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Tainted submit", branch: "feat/chief-sub-taint", relPath: "docs/chief_sub_taint.md",
+			content: "# Taint\n", taintRun: true, ref: "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+		}},
+		{"open_a1_blocker_escalates_fail_closed", "pending", chiefSubmitCase{
+			title: "Open A1 submit", branch: "feat/chief-sub-a1open", relPath: "docs/chief_sub_a1open.md",
+			content: "# Open A1\n", openAsk: true, ref: "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, got := runChiefSubmitCase(t, f, c.tc); got != c.want {
+				t.Fatalf("case %s: verdict=%q want %q", c.name, got, c.want)
+			}
+		})
+	}
+}

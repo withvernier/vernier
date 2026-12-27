@@ -488,7 +488,16 @@ func formatLocalVerifyChainCmd(testCmd, baseRef string) string {
 }
 
 func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string, testCmd string) string {
-	checks := sanitizeSlice(requiredChecks)
+	raw := sanitizeSlice(requiredChecks)
+	checks := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, chk := range raw {
+		if _, dup := seen[chk]; dup {
+			continue
+		}
+		seen[chk] = struct{}{}
+		checks = append(checks, chk)
+	}
 	if len(checks) == 0 {
 		checks = []string{fmt.Sprintf("%s %s verification", taskKey, partKey)}
 	}
@@ -496,12 +505,13 @@ func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string,
 		return fmt.Sprintf("EV=$(vrn agent evaluate -ref HEAD -scenario %s -cmd %s | jq -c '[.scenario_evidence]')",
 			shellSingleQuote(checks[0]), shellSingleQuote(testCmd))
 	}
-	parts := make([]string, 0, len(checks))
+	var b strings.Builder
+	b.WriteString("EV=$(vrn agent evaluate -ref HEAD")
 	for _, chk := range checks {
-		parts = append(parts, fmt.Sprintf("vrn agent evaluate -ref HEAD -scenario %s -cmd %s",
-			shellSingleQuote(chk), shellSingleQuote(testCmd)))
+		fmt.Fprintf(&b, " -scenario %s", shellSingleQuote(chk))
 	}
-	return fmt.Sprintf("EV=$({ %s; } | jq -sc '[.[].scenario_evidence]')", strings.Join(parts, "; "))
+	fmt.Fprintf(&b, " -cmd %s | jq -c '.evidence')", shellSingleQuote(testCmd))
+	return b.String()
 }
 
 func formatBatchCheckWriteCmd(taskKey, partKey string, runID int64, allowedPaths []string) string {
