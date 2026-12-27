@@ -14,7 +14,7 @@ RESOURCES="$CONTENTS/Resources"
 BUNDLE_POSTGRES="${BUNDLE_POSTGRES:-1}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
-OFFICIAL_PLUGINS=(office research jira telegram github)
+OFFICIAL_PLUGINS=(office research jira telegram github confluence)
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 
 validate_app_version_env
