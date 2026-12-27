@@ -9,14 +9,19 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"vernier/internal/plugins"
 	"vernier/pkg/pluginapi"
 )
 
 type fakeWaveStreamClient struct {
 	fakeTelegramPluginClient
-	editMu sync.Mutex
-	edits  []TelegramEditMessageParams
+	editMu       sync.Mutex
+	edits        []TelegramEditMessageParams
+	actionMu     sync.Mutex
+	actions      []string
+	actionNotify chan string
 }
 
 func (c *fakeWaveStreamClient) EditMessage(_ context.Context, _ string, params TelegramEditMessageParams) (TelegramEditMessageResult, error) {
@@ -26,10 +31,30 @@ func (c *fakeWaveStreamClient) EditMessage(_ context.Context, _ string, params T
 	return TelegramEditMessageResult{MessageID: params.MessageID}, nil
 }
 
+func (c *fakeWaveStreamClient) SendChatAction(_ context.Context, _ string, action string) error {
+	c.actionMu.Lock()
+	c.actions = append(c.actions, action)
+	ch := c.actionNotify
+	c.actionMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- action:
+		default:
+		}
+	}
+	return nil
+}
+
 func (c *fakeWaveStreamClient) snapshotEdits() []TelegramEditMessageParams {
 	c.editMu.Lock()
 	defer c.editMu.Unlock()
 	return slices.Clone(c.edits)
+}
+
+func (c *fakeWaveStreamClient) snapshotActions() []string {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	return slices.Clone(c.actions)
 }
 
 type fakeWaveStreamActions struct {
@@ -143,6 +168,7 @@ func TestTelegramWaveCommandAndCallbackControlsAndFailClosed(t *testing.T) {
 }
 
 func TestTelegramStreamEditMessageThrottlingAndFinalFlush(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	origInterval := telegramStreamEditInterval
 	telegramStreamEditInterval = 1200 * time.Millisecond
 	defer func() { telegramStreamEditInterval = origInterval }()
@@ -184,17 +210,24 @@ func TestTelegramStreamEditMessageThrottlingAndFinalFlush(t *testing.T) {
 	bridge.promptWG.Add(1)
 	bridge.runPromptWorker(context.Background(), TelegramInboundEvent{MessageID: 77}, "как дела?")
 
+	chatActions := client.snapshotActions()
+	if len(chatActions) == 0 || slices.ContainsFunc(chatActions, func(a string) bool { return a != "typing" }) {
+		t.Fatalf("expected typing chat actions, got %v", chatActions)
+	}
 	replies, _, _ := client.snapshot()
-	if len(replies) != 1 || replies[0].Text != telegramStreamPlaceholder {
-		t.Fatalf("expected 1 placeholder reply, got %+v", replies)
+	if len(replies) != 1 || replies[0].Text != "Первая часть" || replies[0].ParseMode != telegramParseModeHTML || replies[0].ReplyToMessageID != 77 {
+		t.Fatalf("expected 1 lazy initial delta reply, got %+v", replies)
+	}
+	if strings.Contains(replies[0].Text, "Думаю") {
+		t.Fatalf("unexpected placeholder text in initial reply: %+v", replies[0])
 	}
 	edits := client.snapshotEdits()
-	// Edit 1: initial delta; Edit 2: after 1300ms throttle window; Edit 3: final flush.
-	if len(edits) != 3 {
-		t.Fatalf("expected 3 throttled+final edits, got %d (%+v)", len(edits), edits)
+	// Edit 1: after 1300ms throttle window; Edit 2: final flush.
+	if len(edits) != 2 {
+		t.Fatalf("expected 2 throttled+final edits, got %d (%+v)", len(edits), edits)
 	}
-	if edits[2].ParseMode != telegramParseModeHTML || !strings.Contains(edits[2].Text, "<b>готово</b>") {
-		t.Fatalf("unexpected final streamed edit: %+v", edits[2])
+	if edits[1].MessageID != 1 || edits[1].ParseMode != telegramParseModeHTML || !strings.Contains(edits[1].Text, "<b>готово</b>") {
+		t.Fatalf("unexpected final streamed edit: %+v", edits[1])
 	}
 
 	// Verify registryTelegramClient.EditMessage enforces outbound secret guard and calls telegram/edit_message.
@@ -213,4 +246,208 @@ func TestTelegramStreamEditMessageThrottlingAndFinalFlush(t *testing.T) {
 	if !slices.Equal(rpc.methods, []string{telegramMethodEditMessage}) {
 		t.Fatalf("rpc methods = %v, want [%s]", rpc.methods, telegramMethodEditMessage)
 	}
+}
+
+func TestTelegramWaveStreamingTypingAndLazyFirstMessage(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	defer func(orig time.Duration) { telegramTypingInterval = orig }(telegramTypingInterval)
+	defer func(orig time.Duration) { telegramStreamEditInterval = orig }(telegramStreamEditInterval)
+	telegramTypingInterval = 15 * time.Millisecond
+	telegramStreamEditInterval = 1200 * time.Millisecond
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 27, 16, 0, 0, 0, time.UTC)
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	actionCh := make(chan string, 32)
+	client := &fakeWaveStreamClient{actionNotify: actionCh}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var actionsAtFirstDelta int
+	actions := &fakeWaveStreamActions{
+		streamFn: func(sCtx context.Context, _ string, onDelta func(string)) (string, error) {
+			for range 2 {
+				select {
+				case <-actionCh:
+				case <-sCtx.Done():
+					return "", sCtx.Err()
+				}
+			}
+			// Before first non-empty delta, no placeholder reply or edit may be sent.
+			if replies, _, _ := client.snapshot(); len(replies) != 0 {
+				t.Errorf("expected no placeholder replies before first delta, got %+v", replies)
+			}
+			onDelta("   ") // whitespace-only must not create message
+			if replies, _, _ := client.snapshot(); len(replies) != 0 {
+				t.Errorf("expected no replies after whitespace delta, got %+v", replies)
+			}
+
+			onDelta("Шаг 1 ")
+			actionsAtFirstDelta = len(client.snapshotActions())
+			time.Sleep(4 * telegramTypingInterval)
+			if got := len(client.snapshotActions()); got != actionsAtFirstDelta {
+				t.Errorf("typing heartbeat continued after first delta: before=%d after=%d", actionsAtFirstDelta, got)
+			}
+
+			advance(300 * time.Millisecond)
+			onDelta("шаг 2 ")
+			advance(1300 * time.Millisecond)
+			onDelta("**финал**")
+			return "Шаг 1 шаг 2 **финал**", nil
+		},
+	}
+	bridge, err := NewTelegramBridge(client, actions, TelegramBridgeConfig{
+		Policy: plugins.IngressPolicy{
+			AllowedUsers:     map[string]bool{"86481605": true},
+			AllowedChannelID: "86481605",
+		},
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTelegramBridge: %v", err)
+	}
+
+	bridge.runStreamingPromptWorker(ctx, TelegramInboundEvent{MessageID: 88}, "статус?", actions, client)
+
+	chatActions := client.snapshotActions()
+	if len(chatActions) < 2 || slices.ContainsFunc(chatActions, func(a string) bool { return a != "typing" }) {
+		t.Fatalf("chat actions = %v, want >= 2 typing actions", chatActions)
+	}
+	replies, _, _ := client.snapshot()
+	if len(replies) != 1 || replies[0].Text != "Шаг 1" || replies[0].ReplyToMessageID != 88 || replies[0].ParseMode != telegramParseModeHTML {
+		t.Fatalf("replies = %+v, want 1 lazy HTML reply 'Шаг 1'", replies)
+	}
+	if strings.Contains(replies[0].Text, "Думаю") {
+		t.Fatalf("placeholder leaked into reply: %+v", replies[0])
+	}
+	edits := client.snapshotEdits()
+	if len(edits) != 2 || edits[0].MessageID != 1 || edits[1].MessageID != 1 || !strings.Contains(edits[1].Text, "<b>финал</b>") {
+		t.Fatalf("edits = %+v, want 2 edits updating msgID=1 with bold final", edits)
+	}
+}
+
+func TestTelegramWaveStreamingNoDeltasAndEdgeCases(t *testing.T) {
+	t.Run("no_deltas_deep_chat_single_final_and_stops_typing", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+		defer func(orig time.Duration) { telegramTypingInterval = orig }(telegramTypingInterval)
+		telegramTypingInterval = 15 * time.Millisecond
+
+		actionCh := make(chan string, 32)
+		client := &fakeWaveStreamClient{actionNotify: actionCh}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		actions := &fakeWaveStreamActions{
+			streamFn: func(sCtx context.Context, _ string, _ func(string)) (string, error) {
+				for range 2 {
+					select {
+					case <-actionCh:
+					case <-sCtx.Done():
+						return "", sCtx.Err()
+					}
+				}
+				return "Глубокий **анализ** завершён", nil
+			},
+		}
+		bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+		bridge.runStreamingPromptWorker(ctx, TelegramInboundEvent{MessageID: 91}, "глубокий вопрос", actions, client)
+
+		afterDone := len(client.snapshotActions())
+		time.Sleep(4 * telegramTypingInterval)
+		chatActions := client.snapshotActions()
+		if len(chatActions) != afterDone || afterDone < 2 || slices.ContainsFunc(chatActions, func(a string) bool { return a != "typing" }) {
+			t.Fatalf("typing actions = %v (afterDone=%d), want stable >= 2 typing", chatActions, afterDone)
+		}
+		replies, _, _ := client.snapshot()
+		if len(replies) != 1 || replies[0].ParseMode != telegramParseModeHTML || !strings.Contains(replies[0].Text, "<b>анализ</b>") || replies[0].ReplyToMessageID != 91 {
+			t.Fatalf("replies = %+v, want 1 final HTML reply", replies)
+		}
+		if edits := client.snapshotEdits(); len(edits) != 0 {
+			t.Fatalf("expected 0 edits for no-delta deep chat, got %+v", edits)
+		}
+	})
+
+	t.Run("error_without_and_with_deltas", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+		clientNoDelta := &fakeWaveStreamClient{}
+		actionsNoDelta := &fakeWaveStreamActions{
+			streamFn: func(context.Context, string, func(string)) (string, error) {
+				return "", errors.New("stream boom")
+			},
+		}
+		b1 := newTestTelegramBridge(t, clientNoDelta, actionsNoDelta, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+		b1.runStreamingPromptWorker(context.Background(), TelegramInboundEvent{MessageID: 92}, "err", actionsNoDelta, clientNoDelta)
+		if replies, _, _ := clientNoDelta.snapshot(); len(replies) != 1 || !strings.Contains(replies[0].Text, "stream boom") {
+			t.Fatalf("no-delta error replies = %+v, want 1 error reply", replies)
+		}
+		if edits := clientNoDelta.snapshotEdits(); len(edits) != 0 {
+			t.Fatalf("no-delta error edits = %+v, want 0", edits)
+		}
+
+		clientWithDelta := &fakeWaveStreamClient{}
+		actionsWithDelta := &fakeWaveStreamActions{
+			streamFn: func(_ context.Context, _ string, onDelta func(string)) (string, error) {
+				onDelta("Начало")
+				return "", errors.New("mid-stream boom")
+			},
+		}
+		b2 := newTestTelegramBridge(t, clientWithDelta, actionsWithDelta, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+		b2.runStreamingPromptWorker(context.Background(), TelegramInboundEvent{MessageID: 93}, "err2", actionsWithDelta, clientWithDelta)
+		if replies, _, _ := clientWithDelta.snapshot(); len(replies) != 1 || replies[0].Text != "Начало" {
+			t.Fatalf("with-delta replies = %+v, want 1 initial reply", replies)
+		}
+		if edits := clientWithDelta.snapshotEdits(); len(edits) != 1 || !strings.Contains(edits[0].Text, "mid-stream boom") {
+			t.Fatalf("with-delta error edits = %+v, want 1 error edit", edits)
+		}
+	})
+
+	t.Run("context_cancel_and_secret_filter", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+		defer func(orig time.Duration) { telegramTypingInterval = orig }(telegramTypingInterval)
+		telegramTypingInterval = 15 * time.Millisecond
+
+		ctx, cancel := context.WithCancel(context.Background())
+		actionCh := make(chan string, 16)
+		cancelClient := &fakeWaveStreamClient{actionNotify: actionCh}
+		cancelActions := &fakeWaveStreamActions{
+			streamFn: func(sCtx context.Context, _ string, _ func(string)) (string, error) {
+				<-actionCh
+				cancel()
+				<-sCtx.Done()
+				return "", sCtx.Err()
+			},
+		}
+		bCancel := newTestTelegramBridge(t, cancelClient, cancelActions, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+		bCancel.runStreamingPromptWorker(ctx, TelegramInboundEvent{MessageID: 94}, "cancel", cancelActions, cancelClient)
+		if replies, _, _ := cancelClient.snapshot(); len(replies) != 0 {
+			t.Fatalf("canceled stream replies = %+v, want 0", replies)
+		}
+
+		secret := syntheticTestSecret()
+		secClient := &fakeWaveStreamClient{}
+		secActions := &fakeWaveStreamActions{
+			streamFn: func(_ context.Context, _ string, onDelta func(string)) (string, error) {
+				onDelta("leak=" + secret)
+				return "leak=" + secret, nil
+			},
+		}
+		bSec := newTestTelegramBridge(t, secClient, secActions, plugins.IngressPolicy{}, pluginapi.NotifyRedactionSummary)
+		bSec.runStreamingPromptWorker(context.Background(), TelegramInboundEvent{MessageID: 95}, "secret", secActions, secClient)
+		replies, _, _ := secClient.snapshot()
+		if len(replies) != 1 || replies[0].Text != telegramSecretBlockedMsg || strings.Contains(replies[0].Text, secret) {
+			t.Fatalf("secret stream replies = %+v, want blocked msg without secret", replies)
+		}
+		if edits := secClient.snapshotEdits(); len(edits) != 0 {
+			t.Fatalf("secret stream edits = %+v, want 0", edits)
+		}
+	})
 }
