@@ -341,6 +341,10 @@ WITH downstream_runs AS (
 	SELECT run_id, min(project) AS project, min(wave_id::text) AS wave_id, max(request_id) AS request_id
 	FROM attributed WHERE run_id > 0
 	GROUP BY run_id HAVING count(DISTINCT project) = 1
+), part_basis_mat AS MATERIALIZED (
+	SELECT pb.task_id, pb.plan_rev, pb.part, pb.target_branches, pb.criteria
+	FROM part_basis pb
+	WHERE pb.task_id IN (SELECT task_id FROM attributed WHERE task_id IS NOT NULL)
 ), execution AS (
 	SELECT a.id, a.project, coalesce(a.wave_id::text, '') AS wave_id, a.created,
 	       a.start, a."end", a.queued_on_create,
@@ -365,8 +369,8 @@ WITH downstream_runs AS (
 	LEFT JOIN LATERAL (
 	    SELECT (b.criteria, b.target_branches) IS DISTINCT FROM (old.criteria, old.target_branches) AS changed
 	    FROM review_request q JOIN decision d ON d.request_id = q.id
-	    JOIN part_basis old ON old.task_id = r.task_id AND old.part = r.part AND old.plan_rev = r.plan_rev
-	    LEFT JOIN part_basis b ON b.task_id = q.task_id AND b.part = r.part AND b.plan_rev = q.plan_rev
+	    JOIN part_basis_mat old ON old.task_id = r.task_id AND old.part = r.part AND old.plan_rev = r.plan_rev
+	    LEFT JOIN part_basis_mat b ON b.task_id = q.task_id AND b.part = r.part AND b.plan_rev = q.plan_rev
 	    WHERE q.task_id = r.task_id AND q.part IS NULL AND q.plan_rev > r.plan_rev
 	      AND q.requested_at <= $2::timestamptz AND d.verdict = 'approve' AND d.decided_at <= $2::timestamptz
 	      AND (b.criteria, b.target_branches) IS DISTINCT FROM (old.criteria, old.target_branches)
@@ -498,6 +502,10 @@ WITH project_tasks AS (
           ))
         ORDER BY (d.resumed_by_dispatch_id = a.dispatch_id) DESC NULLS LAST, d.id LIMIT 1
     ) link ON true
+), part_basis_mat AS MATERIALIZED (
+    SELECT pb.task_id, pb.plan_rev, pb.part, pb.criteria
+    FROM part_basis pb
+    WHERE pb.task_id IN (SELECT task_id FROM retry_links WHERE task_id IS NOT NULL)
 ), attempt_evidence AS (
     SELECT a.dispatch_id, a.request_id, a.task_id, a.part, a.plan_rev, a.created_at, a.started_at, a.ended_at, a.trigger_event, a.bad_link, a.onset, a.predecessor, a.retry_candidates,
            coalesce(prior.verdict = 'return' AND basis.criteria = old.criteria, false) AS returned,
@@ -506,7 +514,7 @@ WITH project_tasks AS (
                OR (p.run_outcome = 'superseded' AND p.run_end <= a.onset) OR failed.present), false) AS failed_predecessor,
            coalesce(p.conflicting_run, false) AS conflicting_predecessor
     FROM retry_links a
-    LEFT JOIN part_basis basis ON (basis.task_id, basis.part, basis.plan_rev) = (a.task_id, a.part, a.plan_rev)
+    LEFT JOIN part_basis_mat basis ON (basis.task_id, basis.part, basis.plan_rev) = (a.task_id, a.part, a.plan_rev)
     LEFT JOIN LATERAL (
         SELECT q.plan_rev, d.verdict
         FROM review_request q
@@ -515,9 +523,9 @@ WITH project_tasks AS (
           AND q.id IS DISTINCT FROM a.request_id
         ORDER BY q.requested_at DESC, q.id DESC LIMIT 1
     ) prior ON true
-    LEFT JOIN part_basis old ON (old.task_id, old.part, old.plan_rev) = (a.task_id, a.part, prior.plan_rev)
+    LEFT JOIN part_basis_mat old ON (old.task_id, old.part, old.plan_rev) = (a.task_id, a.part, prior.plan_rev)
     LEFT JOIN dispatch_runs p ON p.id = a.predecessor AND a.retry_candidates = 1
-    LEFT JOIN part_basis predecessor_basis ON
+    LEFT JOIN part_basis_mat predecessor_basis ON
         (predecessor_basis.task_id, predecessor_basis.part, predecessor_basis.plan_rev) = (p.task_id, p.part, p.plan_rev)
     LEFT JOIN LATERAL (
         SELECT bool_or(NOT c.passed) AS present

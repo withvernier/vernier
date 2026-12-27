@@ -163,12 +163,22 @@ GROUP BY p.task_id,p.plan_rev,p.part;
 CREATE VIEW current_part AS
 SELECT b.*,r.id AS request_id,r.commits,d.verdict,
     CASE WHEN r.id IS NULL THEN 'missing'
-         WHEN EXISTS (
-            SELECT FROM review_request q JOIN decision dq ON dq.request_id=q.id AND dq.verdict='approve'
-            LEFT JOIN part_basis prev
-            ON prev.task_id=q.task_id AND prev.plan_rev=q.plan_rev AND prev.part=b.part
-            WHERE q.task_id=b.task_id AND q.part IS NULL AND q.plan_rev BETWEEN r.plan_rev AND b.plan_rev
-              AND (prev.criteria,prev.target_branches) IS DISTINCT FROM (b.criteria,b.target_branches)
+         WHEN r.plan_rev < b.plan_rev AND EXISTS (
+            SELECT 1
+            FROM review_request q
+            JOIN decision dq ON dq.request_id = q.id AND dq.verdict = 'approve'
+            LEFT JOIN plan_part prev_pp
+              ON prev_pp.task_id = q.task_id AND prev_pp.plan_rev = q.plan_rev AND prev_pp.part = b.part
+            WHERE q.task_id = b.task_id AND q.part IS NULL
+              AND q.plan_rev >= r.plan_rev AND q.plan_rev < b.plan_rev
+              AND (
+                  prev_pp.target_branches IS DISTINCT FROM b.target_branches
+                  OR (
+                      SELECT jsonb_object_agg(pc.code, pc.revision)
+                      FROM part_criterion pc
+                      WHERE pc.task_id = q.task_id AND pc.plan_rev = q.plan_rev AND pc.part = b.part
+                  ) IS DISTINCT FROM b.criteria
+              )
          ) THEN 'stale'
          WHEN d.verdict='approve' THEN 'accepted'
          WHEN d.verdict='return' THEN 'returned'
@@ -184,9 +194,12 @@ LEFT JOIN decision d ON d.request_id=r.id;
 CREATE VIEW inbox AS
 SELECT r.id,r.task_id,r.reviewer,r.part,r.plan_rev,r.artifact_ref
 FROM review_request r JOIN current_plan p USING(task_id,plan_rev)
-WHERE (r.part IS NULL AND p.verdict IS NULL) OR EXISTS (
-    SELECT FROM current_part x WHERE x.request_id=r.id AND x.state='review'
-);
+WHERE (r.part IS NULL AND p.verdict IS NULL)
+   OR (r.part IS NOT NULL AND EXISTS (
+       SELECT 1 FROM current_part x
+       WHERE x.task_id=r.task_id AND x.plan_rev=r.plan_rev AND x.part=r.part
+         AND x.request_id=r.id AND x.state='review'
+   ));
 
 CREATE FUNCTION validate_answer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

@@ -59,20 +59,29 @@ INSERT INTO harness_event (
 ) RETURNING id, occurred_at;
 
 -- name: MetricsFirstPassYieldWindow :one
-WITH part_first AS (
-	SELECT
-		r.task_id, r.plan_rev, r.part, d.verdict, d.decided_at,
-		ROW_NUMBER() OVER (PARTITION BY r.task_id, r.plan_rev, r.part ORDER BY r.id ASC) AS rn
-	FROM review_request r
-	JOIN decision d ON d.request_id = r.id
-	WHERE r.part IS NOT NULL
+WITH window_first AS (
+	SELECT DISTINCT ON (r.task_id, r.plan_rev, r.part)
+		r.id, r.task_id, r.plan_rev, r.part, d.verdict
+	FROM decision d
+	JOIN review_request r ON r.id = d.request_id
+	WHERE d.decided_at >= sqlc.arg(since)::timestamptz
+	  AND r.part IS NOT NULL
+	ORDER BY r.task_id, r.plan_rev, r.part, r.id ASC
 )
 SELECT
 	COUNT(*)::bigint AS total_parts_decided,
-	COALESCE(SUM(CASE WHEN verdict = 'approve' THEN 1 ELSE 0 END), 0)::bigint AS first_pass_approved,
-	COALESCE(SUM(CASE WHEN verdict = 'return' THEN 1 ELSE 0 END), 0)::bigint AS returned_first_pass
-FROM part_first
-WHERE rn = 1 AND decided_at >= sqlc.arg(since)::timestamptz;
+	COALESCE(SUM(CASE WHEN wf.verdict = 'approve' THEN 1 ELSE 0 END), 0)::bigint AS first_pass_approved,
+	COALESCE(SUM(CASE WHEN wf.verdict = 'return' THEN 1 ELSE 0 END), 0)::bigint AS returned_first_pass
+FROM window_first wf
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM review_request prev_r
+	JOIN decision prev_d ON prev_d.request_id = prev_r.id
+	WHERE prev_r.task_id = wf.task_id
+	  AND prev_r.plan_rev = wf.plan_rev
+	  AND prev_r.part = wf.part
+	  AND prev_r.id < wf.id
+);
 
 -- name: MetricsDispatchSummaryWindow :one
 SELECT

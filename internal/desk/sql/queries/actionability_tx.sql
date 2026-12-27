@@ -21,6 +21,89 @@ WITH viewer AS (
         WHERE pm.actor_id = sqlc.arg(viewer)::text AND pm.role IN ('admin', 'maintainer')
           AND a.kind = 'human' AND a.disabled_at IS NULL
     ) AS shared_reviewer
+),
+cp AS MATERIALIZED (
+    SELECT task_id, plan_rev, request_id, verdict
+    FROM current_plan
+),
+pp AS MATERIALIZED (
+    SELECT task_id, plan_rev, part, target_branches, request_id, state, checks_due, repos_due
+    FROM part_progress
+),
+wp AS MATERIALIZED (
+    SELECT t.id AS task_id,
+           CASE WHEN p.request_id IS NULL THEN 'needs_plan'
+                WHEN p.verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(p.verdict, 'review')
+                WHEN count(x.part) = 0 OR bool_or(x.state <> 'accepted') THEN 'results_due'
+                WHEN bool_or(cardinality(x.checks_due) > 0) THEN 'checks_due'
+                WHEN bool_or(cardinality(x.repos_due) > 0) THEN 'merge_due'
+                ELSE 'evidence_complete' END::text AS state
+    FROM task t
+    LEFT JOIN cp p ON p.task_id = t.id
+    LEFT JOIN pp x ON x.task_id = t.id
+    WHERE t.kind = 'work'
+    GROUP BY t.id, p.request_id, p.verdict
+),
+ib AS MATERIALIZED (
+    SELECT r.id, r.reviewer, r.plan_rev
+    FROM cp p
+    JOIN review_request r ON r.id = p.request_id
+    WHERE p.verdict IS NULL
+    UNION ALL
+    SELECT r.id, r.reviewer, r.plan_rev
+    FROM cp p
+    JOIN pp x ON x.task_id = p.task_id AND x.plan_rev = p.plan_rev
+    JOIN review_request r ON r.id = x.request_id
+    WHERE x.state = 'review' AND r.part IS NOT NULL
+),
+accepted_parts AS MATERIALIZED (
+    SELECT p.task_id, p.plan_rev, p.part, COALESCE(c.verdict = 'approve', false) AS on_current_approved
+    FROM pp p
+    LEFT JOIN cp c ON c.task_id = p.task_id AND c.plan_rev = p.plan_rev
+    WHERE p.state = 'accepted'
+),
+dep_blocked AS MATERIALIZED (
+    SELECT DISTINCT p.task_id, p.plan_rev, p.part
+    FROM item i
+    JOIN cp plan ON plan.task_id = i.task_id AND plan.verdict = 'approve'
+    JOIN pp p ON p.task_id = plan.task_id AND p.plan_rev = plan.plan_rev
+    JOIN submission plan_body ON plan_body.request_id = plan.request_id
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN p.part ~ '^R[1-9][0-9]?$' AND pg_input_is_valid(plan_body.body, 'jsonb')
+                    THEN plan_body.body::jsonb -> (substring(p.part, 2)::int - 1) -> 'Depends'
+               END AS dependencies
+    ) AS plan_part_body
+    CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(plan_part_body.dependencies) = 'array'
+             THEN plan_part_body.dependencies ELSE '[]'::jsonb END
+    ) AS ref(raw)
+    CROSS JOIN LATERAL (
+        SELECT upper(btrim(ref.raw)) AS key,
+               regexp_match(upper(btrim(ref.raw)), '^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)(?::(R[1-9][0-9]?))?$') AS target
+    ) AS dep
+    LEFT JOIN item dep_item ON dep_item.number = CASE WHEN pg_input_is_valid(dep.target[1], 'integer') THEN dep.target[1]::int END
+    LEFT JOIN accepted_parts local_dep
+        ON dep.key ~ '^R[1-9][0-9]?$'
+       AND local_dep.task_id = p.task_id
+       AND local_dep.plan_rev = p.plan_rev
+       AND local_dep.part = dep.key
+    LEFT JOIN accepted_parts ext_part_dep
+        ON dep.target[2] IS NOT NULL
+       AND ext_part_dep.task_id = dep_item.task_id
+       AND ext_part_dep.part = dep.target[2]
+       AND ext_part_dep.on_current_approved
+    LEFT JOIN wp ext_task_dep
+        ON dep.target[1] IS NOT NULL AND dep.target[2] IS NULL
+       AND ext_task_dep.task_id = dep_item.task_id
+       AND ext_task_dep.state = 'evidence_complete'
+    WHERE (sqlc.arg(repo)::text = '' OR i.repo = sqlc.arg(repo)::text)
+      AND p.state IN ('missing', 'returned', 'stale', 'resubmit')
+      AND NOT CASE
+        WHEN dep.key ~ '^R[1-9][0-9]?$' THEN local_dep.task_id IS NOT NULL
+        WHEN dep.target[2] IS NOT NULL THEN ext_part_dep.task_id IS NOT NULL
+        WHEN dep.target[1] IS NOT NULL THEN ext_task_dep.task_id IS NOT NULL
+        ELSE false
+      END
 )
 SELECT t.id::text AS task_id,
        i.number,
@@ -41,39 +124,7 @@ SELECT t.id::text AS task_id,
        COALESCE(run.holder, '')::text AS holder_id,
        COALESCE(CASE WHEN holder.disabled_at IS NOT NULL THEN 'disabled' ELSE holder.kind END, '')::text AS holder_kind,
        (run.id IS NOT NULL)::boolean AS active_run,
-       EXISTS (
-    SELECT
-    FROM LATERAL (
-        SELECT CASE WHEN p.part ~ '^R[1-9][0-9]?$' AND pg_input_is_valid(plan_body.body, 'jsonb')
-                    THEN plan_body.body::jsonb -> (substring(p.part, 2)::int - 1) -> 'Depends'
-               END AS dependencies
-    ) AS plan_part_body
-    CROSS JOIN LATERAL jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(plan_part_body.dependencies) = 'array'
-             THEN plan_part_body.dependencies ELSE '[]'::jsonb END
-    ) AS ref(raw)
-    CROSS JOIN LATERAL (
-        SELECT upper(btrim(ref.raw)) AS key,
-               regexp_match(upper(btrim(ref.raw)), '^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)(?::(R[1-9][0-9]?))?$') AS target
-    ) AS dep
-    LEFT JOIN item dep_item ON dep_item.number = CASE WHEN pg_input_is_valid(dep.target[1], 'integer') THEN dep.target[1]::int END
-    WHERE (p.state IN ('missing', 'returned', 'stale', 'resubmit'))
-      AND NOT CASE
-        WHEN dep.key ~ '^R[1-9][0-9]?$' THEN EXISTS (
-            SELECT FROM current_part x
-            WHERE x.task_id = p.task_id AND x.plan_rev = p.plan_rev AND x.part = dep.key AND x.state = 'accepted'
-        )
-        WHEN dep.target[2] IS NOT NULL THEN EXISTS (
-            SELECT FROM current_plan cp JOIN current_part x USING (task_id, plan_rev)
-            WHERE cp.task_id = dep_item.task_id AND cp.verdict = 'approve'
-              AND x.part = dep.target[2] AND x.state = 'accepted'
-        )
-        WHEN dep.target[1] IS NOT NULL THEN EXISTS (
-            SELECT FROM work_progress wp WHERE wp.task_id = dep_item.task_id AND wp.state = 'evidence_complete'
-        )
-        ELSE false
-      END
-)::boolean AS dependency_blocked,
+       (db.task_id IS NOT NULL)::boolean AS dependency_blocked,
        COALESCE(gate.status, '')::text AS critical_status,
        COALESCE(cardinality(p.checks_due) > 0, false)::boolean AS checks_due,
        COALESCE(cardinality(p.repos_due) > 0, false)::boolean AS merge_due,
@@ -82,16 +133,16 @@ SELECT t.id::text AS task_id,
        COALESCE(critical_origin.origin, '')::text AS critical_decision_origin
 FROM item i
 JOIN task t ON t.id = i.task_id
-JOIN work_progress w ON w.task_id = i.task_id
+JOIN wp w ON w.task_id = i.task_id
 CROSS JOIN viewer
-LEFT JOIN current_plan plan ON plan.task_id = i.task_id
+LEFT JOIN cp plan ON plan.task_id = i.task_id
 LEFT JOIN review_request plan_request ON plan_request.id = plan.request_id
-LEFT JOIN inbox plan_inbox ON plan_inbox.id = plan.request_id
+LEFT JOIN ib plan_inbox ON plan_inbox.id = plan.request_id
 LEFT JOIN decision_origin plan_origin ON plan_origin.request_id = plan.request_id
-LEFT JOIN submission plan_body ON plan_body.request_id = plan.request_id
-LEFT JOIN part_progress p ON (p.task_id, p.plan_rev) = (plan.task_id, plan.plan_rev)
+LEFT JOIN pp p ON (p.task_id, p.plan_rev) = (plan.task_id, plan.plan_rev)
     AND plan.verdict = 'approve'
-LEFT JOIN inbox result_inbox ON result_inbox.id = p.request_id AND result_inbox.plan_rev = p.plan_rev
+LEFT JOIN dep_blocked db ON (db.task_id, db.plan_rev, db.part) = (p.task_id, p.plan_rev, p.part)
+LEFT JOIN ib result_inbox ON result_inbox.id = p.request_id AND result_inbox.plan_rev = p.plan_rev
 LEFT JOIN decision_origin result_origin ON result_origin.request_id = p.request_id
 LEFT JOIN critical_gate gate ON gate.task_id = p.task_id AND gate.part = p.part
 LEFT JOIN critical_decision_origin critical_origin ON critical_origin.letter_id = gate.letter_id
