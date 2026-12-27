@@ -325,6 +325,7 @@ func (b *TelegramDeskBridge) queries() (*dbgen.Queries, error) {
 	}
 	return b.deps.Queries()
 }
+func (b *TelegramDeskBridge) TelegramStateQueries() (*dbgen.Queries, error) { return b.queries() }
 
 func (b *TelegramDeskBridge) SendCoordinatorPrompt(ctx context.Context, text string) (string, error) {
 	if _, err := b.queries(); err != nil || strings.TrimSpace(text) == "" {
