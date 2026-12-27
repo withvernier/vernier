@@ -342,15 +342,15 @@ func TestTelegramBridgeAsyncPromptNonBlockingAndCleanStop(t *testing.T) {
 		t.Fatal("timed out waiting for typing chat action")
 	}
 
-	// Wait for both ack ("⏳ Передал Координатору…") and /status reply while releasePrompt is still open.
+	// Wait for /status reply while releasePrompt is still open — handlePrompt must NOT send any intermediate ack bubble.
 	deadline := time.After(2 * time.Second)
 	for {
 		replies, _, _ := client.snapshot()
-		if len(replies) >= 2 {
-			if replies[0].Text != telegramPromptAckMsg {
-				t.Fatalf("first reply = %q, want %q", replies[0].Text, telegramPromptAckMsg)
+		if len(replies) >= 1 {
+			if strings.Contains(replies[0].Text, "Передал Координатору") {
+				t.Fatalf("unexpected intermediate ack reply before /status: %+v", replies)
 			}
-			if !strings.Contains(replies[1].Text, "Смена активна") {
+			if !strings.Contains(replies[0].Text, "Смена активна") {
 				t.Fatalf("/status did not reply while prompt was blocked: %+v", replies)
 			}
 			break
@@ -362,14 +362,17 @@ func TestTelegramBridgeAsyncPromptNonBlockingAndCleanStop(t *testing.T) {
 		}
 	}
 
-	// Unblock Coordinator and verify final reply arrives.
+	// Unblock Coordinator and verify final reply arrives without any ack spam bubble.
 	close(releasePrompt)
 	deadline = time.After(2 * time.Second)
 	for {
 		replies, _, _ := client.snapshot()
-		if len(replies) >= 3 {
-			if !strings.Contains(replies[2].Text, "Готовый ответ Координатора: Собери статус релиза") {
-				t.Fatalf("unexpected final coordinator reply: %+v", replies[2])
+		if len(replies) >= 2 {
+			if len(replies) != 2 || strings.Contains(replies[1].Text, "Передал Координатору") {
+				t.Fatalf("unexpected reply count or ack spam: %+v", replies)
+			}
+			if !strings.Contains(replies[1].Text, "Готовый ответ Координатора: Собери статус релиза") {
+				t.Fatalf("unexpected final coordinator reply: %+v", replies[1])
 			}
 			break
 		}

@@ -19,7 +19,6 @@ const (
 	telegramMethodChatAction = "telegram/chat_action"
 	telegramParseModeHTML    = "HTML"
 	telegramSecretBlockedMsg = "⚠️ Ответ скрыт фильтром безопасности (обнаружен возможный секрет)."
-	telegramPromptAckMsg     = "⏳ Передал Координатору…"
 	maxTelegramErrorRunes    = 220
 )
 
@@ -78,7 +77,6 @@ func (b *TelegramBridge) handlePrompt(ctx context.Context, cmd pluginapi.Ingress
 	b.sendTypingBestEffort(ctx)
 	ev, _ := ctx.Value(telegramEventCtxKey{}).(TelegramInboundEvent)
 	if b.dispatchPromptAsync(ev, cmd.Text) {
-		setTelegramReply(ctx, telegramPromptAckMsg)
 		return nil
 	}
 	return captureTelegramReply(ctx, "Сообщение передано Координатору.", func() (string, error) {
@@ -428,10 +426,6 @@ func captureTelegramHTMLReply(ctx context.Context, fallback string, fn func() (s
 		setTelegramReplyWithParseMode(ctx, cmp.Or(strings.TrimSpace(reply), fallback), telegramParseModeHTML)
 	}
 	return err
-}
-
-func setTelegramReply(ctx context.Context, text string) {
-	setTelegramReplyWithParseMode(ctx, text, "")
 }
 
 func setTelegramReplyWithParseMode(ctx context.Context, text, parseMode string) {

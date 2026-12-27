@@ -16,10 +16,51 @@ import (
 	"vernier/pkg/pluginapi"
 )
 
+type capturedSendMsg struct {
+	Text             string                `json:"text"`
+	ParseMode        string                `json:"parse_mode"`
+	ReplyToMessageID int64                 `json:"reply_to_message_id"`
+	ReplyMarkup      *InlineKeyboardMarkup `json:"reply_markup"`
+}
+
+func newNotifyCaptureServer(t *testing.T, rejectHTML func() bool, msgID int64) (*httptest.Server, func() []capturedSendMsg) {
+	t.Helper()
+	var mu sync.Mutex
+	var reqs []capturedSendMsg
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.NotFound(w, r)
+			return
+		}
+		var b capturedSendMsg
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Errorf("decode sendMessage: %v", err)
+		}
+		mu.Lock()
+		reqs = append(reqs, b)
+		mu.Unlock()
+		if rejectHTML != nil && rejectHTML() && b.ParseMode == ParseModeHTML {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":700001,"type":"private"}}}`, msgID)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []capturedSendMsg {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]capturedSendMsg(nil), reqs...)
+	}
+}
+
 func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 	var mu sync.Mutex
 	var registered []BotCommand
-
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/setMyCommands") {
 			http.NotFound(w, r)
@@ -37,17 +78,14 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer okSrv.Close()
-
 	p, err := newPluginWithBaseURL(nil, okSrv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
-
 	mu.Lock()
 	got := append([]BotCommand(nil), registered...)
 	mu.Unlock()
-
 	want := []string{"status", "pending", "task", "stop", "pause", "resume", "help"}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d commands (%+v), want %d", len(got), got, len(want))
@@ -57,20 +95,17 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 			t.Fatalf("command[%d] = %+v, want command=%q with description", i, got[i], name)
 		}
 	}
-
 	// Best-effort: failing setMyCommands must NEVER fail onInitialize.
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, `{"ok":false,"error_code":500,"description":"temporary failure"}`)
 	}))
 	defer failSrv.Close()
-
 	pFail, err := newPluginWithBaseURL(nil, failSrv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, pFail, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
-
 	bot, err := newBotClientWithBaseURL(okSrv.URL, testBotToken, DefaultRequestTimeout)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +122,6 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 	var mu sync.Mutex
 	var actions []map[string]string
 	failNext := false
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
@@ -115,12 +149,10 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer srv.Close()
-
 	plugin, err := newPluginWithBaseURL(map[string]string{"bot_token": testBotToken}, srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	reqR, reqW := io.Pipe()
 	respR, respW := io.Pipe()
 	done := make(chan error, 1)
@@ -141,26 +173,19 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 		}
 		return resp
 	}
-
 	initReq := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"]}}}`, testChatID, testUserID)
 	if r := call(initReq); r.Error != nil {
 		t.Fatalf("initialize failed: %+v", r.Error)
 	}
-
-	// Explicit typing action.
 	if r := call(`{"jsonrpc":"2.0","id":2,"method":"telegram/chat_action","params":{"action":"typing"}}`); r.Error != nil {
 		t.Fatalf("chat_action typing failed: %+v", r.Error)
 	}
-	// Default action when params omitted.
 	if r := call(`{"jsonrpc":"2.0","id":3,"method":"telegram/chat_action"}`); r.Error != nil {
 		t.Fatalf("chat_action default failed: %+v", r.Error)
 	}
-	// Unsupported action rejected.
 	if r := call(`{"jsonrpc":"2.0","id":4,"method":"telegram/chat_action","params":{"action":"dance"}}`); r.Error == nil {
 		t.Fatal("expected invalid params error for unsupported action")
 	}
-
-	// Token scrubbing on upstream 500 error.
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
@@ -168,20 +193,16 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 	if rErr.Error == nil || strings.Contains(rErr.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on 500, got %+v", rErr.Error)
 	}
-
-	// Token scrubbing on closed server network error.
 	srv.Close()
 	rNet := call(`{"jsonrpc":"2.0","id":6,"method":"telegram/chat_action","params":{"action":"typing"}}`)
 	if rNet.Error == nil || strings.Contains(rNet.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on network failure, got %+v", rNet.Error)
 	}
-
 	_ = call(`{"jsonrpc":"2.0","id":7,"method":"plugin/shutdown"}`)
 	_ = reqW.Close()
 	if err := <-done; err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
-
 	mu.Lock()
 	defer mu.Unlock()
 	if len(actions) != 2 {
@@ -246,21 +267,15 @@ func TestSplitMessageChunksAndMultiMessageSend(t *testing.T) {
 	}
 
 	// Verify BotClient.SendMessage sends sequential chunks with reply_to on first and reply_markup on last.
-	type sentPayload struct {
-		Text             string                `json:"text"`
-		ReplyToMessageID int64                 `json:"reply_to_message_id"`
-		ReplyMarkup      *InlineKeyboardMarkup `json:"reply_markup"`
-	}
 	var mu sync.Mutex
-	var sent []sentPayload
+	var sent []capturedSendMsg
 	nextID := int64(500)
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
 			http.NotFound(w, r)
 			return
 		}
-		var p sentPayload
+		var p capturedSendMsg
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			t.Errorf("decode sendMessage: %v", err)
 		}
@@ -272,7 +287,6 @@ func TestSplitMessageChunksAndMultiMessageSend(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":700001,"type":"private"}}}`, id)
 	}))
 	defer srv.Close()
-
 	bot, err := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
 	if err != nil {
 		t.Fatal(err)
@@ -306,55 +320,22 @@ func TestHTMLParseModeEscapingAndFallback(t *testing.T) {
 	if htmlMeta := FormatHTMLNotifyMessage(ev, RedactionMetadataOnly); strings.Contains(htmlMeta, "script") || strings.Contains(htmlMeta, "1 &lt; 2") {
 		t.Fatalf("metadata_only HTML leaked title/summary: %q", htmlMeta)
 	}
-
-	type sendReq struct {
-		Text        string                `json:"text"`
-		ParseMode   string                `json:"parse_mode"`
-		ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup"`
-	}
 	var mu sync.Mutex
-	var reqs []sendReq
 	rejectHTML := false
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
-			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
-			return
-		}
-		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
-			http.NotFound(w, r)
-			return
-		}
-		var req sendReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decode sendMessage: %v", err)
-		}
+	srv, getReqs := newNotifyCaptureServer(t, func() bool {
 		mu.Lock()
-		reqs = append(reqs, req)
-		shouldReject := rejectHTML && req.ParseMode == ParseModeHTML
-		mu.Unlock()
-		if shouldReject {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":801,"chat":{"id":700001,"type":"private"}}}`)
-	}))
-	defer srv.Close()
-
+		defer mu.Unlock()
+		return rejectHTML
+	}, 801)
 	p, err := newPluginWithBaseURL(nil, srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
-
-	// 1. Valid HTML reply via telegram/reply RPC.
 	rawOK, _ := json.Marshal(TelegramReplyParams{Text: "<b>Готово</b>", ParseMode: "HTML"})
 	if _, err := p.handleTelegramReply(t.Context(), rawOK); err != nil {
 		t.Fatalf("handleTelegramReply(HTML): %v", err)
 	}
-
-	// 2. Telegram rejects malformed HTML -> automatic plain-text fallback retry for telegram/reply and notify/send.
 	mu.Lock()
 	rejectHTML = true
 	mu.Unlock()
@@ -369,15 +350,11 @@ func TestHTMLParseModeEscapingAndFallback(t *testing.T) {
 	if err != nil || nRes.(NotifySendResult).Status != NotifyStatusDelivered {
 		t.Fatalf("handleNotifySend(HTML fallback): res=%+v err=%v", nRes, err)
 	}
-
-	// 3. Unsupported parse_mode rejected by RPC.
 	rawInvalid, _ := json.Marshal(TelegramReplyParams{Text: "hi", ParseMode: "MarkdownV2"})
 	if _, err := p.handleTelegramReply(t.Context(), rawInvalid); err == nil {
 		t.Fatal("expected error for unsupported parse_mode")
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
+	reqs := getReqs()
 	if len(reqs) != 5 {
 		t.Fatalf("captured %d sendMessage calls, want 5", len(reqs))
 	}
@@ -443,31 +420,7 @@ func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
 	if gotMetaPlain := FormatNotifyMessage(evFull, RedactionMetadataOnly); strings.Contains(gotMetaPlain, "Слить") || strings.Contains(gotMetaPlain, "проверки") || strings.Contains(gotMetaPlain, "decision.blocked") {
 		t.Fatalf("card metadata_only plain leaked or broke header: %q", gotMetaPlain)
 	}
-	type reqBody struct {
-		Text        string                `json:"text"`
-		ParseMode   string                `json:"parse_mode"`
-		ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup"`
-	}
-	var mu sync.Mutex
-	var gotReqs []reqBody
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
-			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
-			return
-		}
-		var b reqBody
-		_ = json.NewDecoder(r.Body).Decode(&b)
-		mu.Lock()
-		gotReqs = append(gotReqs, b)
-		mu.Unlock()
-		if b.ParseMode == ParseModeHTML {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":911,"chat":{"id":700001,"type":"private"}}}`)
-	}))
-	defer srv.Close()
+	srv, getReqs := newNotifyCaptureServer(t, func() bool { return true }, 911)
 	p, err := newPluginWithBaseURL(nil, srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -477,8 +430,7 @@ func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
 	if res, err := p.handleNotifySend(t.Context(), rawCard); err != nil || res.(NotifySendResult).Status != NotifyStatusDelivered {
 		t.Fatalf("card fallback notify/send failed: res=%+v err=%v", res, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	gotReqs := getReqs()
 	if len(gotReqs) != 2 || gotReqs[0].ParseMode != ParseModeHTML || gotReqs[1].ParseMode != "" || gotReqs[0].ReplyMarkup != nil || gotReqs[1].ReplyMarkup != nil {
 		t.Fatalf("unexpected card fallback requests: %+v", gotReqs)
 	}
@@ -488,13 +440,8 @@ func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
 }
 
 func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
-	type cardSend struct {
-		Text        string                `json:"text"`
-		ParseMode   string                `json:"parse_mode"`
-		ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup"`
-	}
 	var mu sync.Mutex
-	var sends []cardSend
+	var sends []capturedSendMsg
 	var answers []string
 	cleared := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -502,7 +449,7 @@ func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
-			var body cardSend
+			var body capturedSendMsg
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
 			sends = append(sends, body)
@@ -589,5 +536,57 @@ func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
 	defer mu.Unlock()
 	if cleared != 3 || len(answers) != 4 || answers[0] != "Принято" || answers[1] != "Решение уже обработано" || answers[2] != "Отклонено" || !strings.Contains(answers[3], "отключены") {
 		t.Fatalf("cleared=%d answers=%v", cleared, answers)
+	}
+}
+
+func TestCompletionAndMergeHTMLRenderingNoButtons(t *testing.T) {
+	if kb := BuildDecisionKeyboard("", 0, "https://vernier.example.invalid/tasks/VRN-1301"); kb != nil {
+		t.Fatalf("BuildDecisionKeyboard(empty, 0) = %+v, want nil", kb)
+	}
+	evDup := NotifyEvent{EventType: "shift.summary", TaskKey: "VRN-1301", Title: "✅ VRN-1301 влита в <main> & готова", Summary: "  ✅ VRN-1301 влита в <main> & готова \n"}
+	gotDup := FormatHTMLNotifyMessage(evDup, RedactionSummary)
+	if gotDup != "✅ <b>VRN-1301</b> — влита в &lt;main&gt; &amp; готова" {
+		t.Fatalf("deduped merge HTML = %q", gotDup)
+	}
+	evFull := NotifyEvent{EventType: "merge_completed", TaskKey: "VRN-1304", Title: "Telegram UX & <HTML>", Summary: "Коммит abc123 влит в main (1 < 2)", DeepLinkURI: "https://vernier.example.invalid/tasks/1304?a=1&b=2"}
+	gotFull := FormatHTMLNotifyMessage(evFull, RedactionSummary)
+	for _, want := range []string{"✅ <b>VRN-1304</b> — Telegram UX &amp; &lt;HTML&gt;", "Коммит abc123 влит в main (1 &lt; 2)", `<a href="https://vernier.example.invalid/tasks/1304?a=1&amp;b=2">`} {
+		if !strings.Contains(gotFull, want) {
+			t.Fatalf("merge_completed HTML missing %q: %q", want, gotFull)
+		}
+	}
+	for _, noise := range []string{"shift.summary", "merge_completed", "MERGE", "[VRN]"} {
+		if strings.Contains(gotFull, noise) || strings.Contains(gotDup, noise) {
+			t.Fatalf("completion HTML leaked machine noise %q: %q / %q", noise, gotFull, gotDup)
+		}
+	}
+	gotMeta := FormatHTMLNotifyMessage(evFull, RedactionMetadataOnly)
+	if !strings.HasPrefix(gotMeta, "✅ <b>VRN-1304</b>\n") || strings.Contains(gotMeta, "Telegram UX") || strings.Contains(gotMeta, "Коммит") {
+		t.Fatalf("metadata_only completion HTML leaked or malformed: %q", gotMeta)
+	}
+	srv, getSends := newNotifyCaptureServer(t, nil, 950)
+	p, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	for _, ev := range []NotifyEvent{
+		{EventType: "shift.summary", TaskKey: "VRN-1301", Title: "влита в main"},
+		{EventType: "merge_completed", TaskKey: "VRN-1302", Title: "готово", ReviewID: "99", Rev: 5},
+		{EventType: "merge.completed", GateLevel: "MERGE", TaskKey: "VRN-1303", Title: "merged"},
+	} {
+		raw, _ := json.Marshal(ev)
+		if res, err := p.handleNotifySend(t.Context(), raw); err != nil || res.(NotifySendResult).Status != NotifyStatusDelivered {
+			t.Fatalf("handleNotifySend(%+v) = (%+v, %v)", ev, res, err)
+		}
+	}
+	sends := getSends()
+	if len(sends) != 3 {
+		t.Fatalf("captured %d sends, want 3", len(sends))
+	}
+	for i, s := range sends {
+		if s.ParseMode != ParseModeHTML || s.ReplyMarkup != nil || !strings.HasPrefix(s.Text, "✅ <b>VRN-") {
+			t.Fatalf("send[%d] must be clean HTML without inline buttons: %+v", i, s)
+		}
 	}
 }

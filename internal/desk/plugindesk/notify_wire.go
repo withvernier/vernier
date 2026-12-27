@@ -21,9 +21,12 @@ const deskNotifyTimeout = 5 * time.Second
 // slow network calls can never accumulate unbounded goroutines.
 var deskNotifySem = make(chan struct{}, 16)
 
-// DeskNotifyPayload carries structured Desk A1-A3 notification metadata into
-// TelegramBridge without coupling plugindesk back to root internal/desk types.
+// DeskNotifyPayload carries structured Desk notification metadata (A1-A3 gates
+// and merge/completion summaries) into TelegramBridge without coupling plugindesk
+// back to root internal/desk types.
 type DeskNotifyPayload struct {
+	Kind       pluginapi.NotifyEventKind
+	EventType  string
 	Level      string
 	Action     string
 	TaskKey    string
@@ -115,10 +118,17 @@ func deskNotifyConfidentiality(private bool) string {
 func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi.NotifyEvent {
 	level := strings.ToUpper(sanitizeDeskSingleLine(payload.Level, 16))
 	action := strings.ToLower(sanitizeDeskSingleLine(payload.Action, 32))
+	eventType := strings.ToLower(sanitizeDeskSingleLine(payload.EventType, 64))
 	taskKey := sanitizeDeskSingleLine(payload.TaskKey, 64)
+	isMerge := isMergeCompletedDeskPayload(eventType, level, action)
+	kind := resolveDeskNotifyKind(payload.Kind, eventType, isMerge)
 	title := sanitizeDeskSingleLine(payload.Title, pluginapi.MaxNotifyTitleRunes)
 	if title == "" {
 		switch {
+		case isMerge && taskKey != "":
+			title = taskKey + " влита в main"
+		case isMerge:
+			title = "Слияние завершено"
 		case taskKey != "" && level != "":
 			title = taskKey + " · " + level
 		case level != "":
@@ -133,23 +143,28 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 	attrs := map[string]string{
 		"chat_type": "private",
 	}
-	if level != "" {
+	if eventType != "" {
+		attrs["event_type"] = eventType
+	} else if isMerge {
+		attrs["event_type"] = "merge_completed"
+	}
+	if level != "" && !isMerge {
 		attrs["gate_level"] = level
 	}
 	if action != "" {
 		attrs["action"] = action
 	}
-	if payload.ReviewID > 0 {
+	if payload.ReviewID > 0 && !isMerge {
 		attrs["review_id"] = strconv.FormatInt(payload.ReviewID, 10)
 	}
 	if payload.Rev > 0 {
 		attrs["rev"] = strconv.FormatInt(payload.Rev, 10)
 	}
-	if payload.QuestionID > 0 {
+	if payload.QuestionID > 0 && !isMerge {
 		attrs["question_id"] = strconv.FormatInt(payload.QuestionID, 10)
 	}
 
-	dedupeKey := buildDeskNotifyDedupeKey(level, action, payload)
+	dedupeKey := buildDeskNotifyDedupeKey(level, action, eventType, taskKey, isMerge, payload)
 	stateDigest := ""
 	if payload.Rev > 0 {
 		stateDigest = fmt.Sprintf("rev-%d", payload.Rev)
@@ -157,7 +172,7 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 
 	return pluginapi.NotifyEvent{
 		SchemaVersion: pluginapi.NotifySchemaVersion,
-		Kind:          pluginapi.NotifyEventDecisionBlocked,
+		Kind:          kind,
 		Priority:      priority,
 		RiskLevel:     risk,
 		ProjectID:     sanitizeDeskSingleLine(projectID, 128),
@@ -169,6 +184,22 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 		Summary:       summary,
 		Attributes:    attrs,
 	}
+}
+
+func isMergeCompletedDeskPayload(eventType, level, action string) bool {
+	return eventType == "merge_completed" || eventType == "merge.completed" ||
+		action == "merge_completed" || action == "merge.completed" ||
+		level == "MERGE"
+}
+
+func resolveDeskNotifyKind(explicit pluginapi.NotifyEventKind, eventType string, isMerge bool) pluginapi.NotifyEventKind {
+	if pluginapi.IsValidNotifyEventKind(explicit) {
+		return explicit
+	}
+	if isMerge || eventType == string(pluginapi.NotifyEventShiftSummary) {
+		return pluginapi.NotifyEventShiftSummary
+	}
+	return pluginapi.NotifyEventDecisionBlocked
 }
 
 func deskNotifyPriorityAndRisk(level string) (pluginapi.NotifyPriority, pluginapi.NotifyRiskLevel) {
@@ -184,14 +215,20 @@ func deskNotifyPriorityAndRisk(level string) (pluginapi.NotifyPriority, pluginap
 	}
 }
 
-func buildDeskNotifyDedupeKey(level, action string, payload DeskNotifyPayload) string {
+func buildDeskNotifyDedupeKey(level, action, eventType, taskKey string, isMerge bool, payload DeskNotifyPayload) string {
+	if isMerge {
+		return fmt.Sprintf("merge:%s:%d", cmp.Or(taskKey, "desk"), payload.Rev)
+	}
 	switch {
 	case payload.ReviewID > 0:
 		return fmt.Sprintf("%s:review:%d", cmp.Or(level, "A2"), payload.ReviewID)
 	case payload.QuestionID > 0:
 		return fmt.Sprintf("%s:question:%d", cmp.Or(level, "A1"), payload.QuestionID)
 	default:
-		return fmt.Sprintf("%s:%s:%d", cmp.Or(level, "desk"), cmp.Or(action, "event"), payload.Rev)
+		if taskKey != "" {
+			return fmt.Sprintf("%s:%s:%s:%d", cmp.Or(level, "desk"), cmp.Or(action, eventType, "event"), taskKey, payload.Rev)
+		}
+		return fmt.Sprintf("%s:%s:%d", cmp.Or(level, "desk"), cmp.Or(action, eventType, "event"), payload.Rev)
 	}
 }
 

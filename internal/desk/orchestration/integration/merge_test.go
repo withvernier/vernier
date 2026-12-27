@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -247,9 +249,7 @@ func TestMergeRecoversProof(t *testing.T) {
 
 func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 	f := newMergeFixture(t)
-	git := f.git
-	root := f.app.repos[f.app.project].Path
-
+	git, root := f.git, f.app.repos[f.app.project].Path
 	writeCommit := func(file, body, msg string) string {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, file), []byte(body), 0600); err != nil {
@@ -259,7 +259,6 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 		git("commit", "-m", msg)
 		return git("rev-parse", "HEAD")
 	}
-
 	// Accept a real file change on feat/one.
 	repo := f.app.repos[f.app.project]
 	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "feat three-way"}, 200)
@@ -272,12 +271,10 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 	sha := writeCommit("feature.txt", "feature content\n", "feat: add feature.txt")
 	f.post(t, Command{Action: "submit", Task: id, Part: "R1", Root: start.Root, Branch: start.Branch, Run: run, SHA: sha, Body: "tested"}, 200)
 	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
-
 	// Advance main on a disjoint file, then switch back to feat/one.
 	git("switch", "main")
 	mainAhead := writeCommit("main_only.txt", "main content\n", "main: disjoint commit")
 	git("switch", "feat/one")
-
 	// Refresh state and verify snapshot reports mergeMode="three_way" and canMerge=true.
 	f.read(t)
 	var snap struct {
@@ -300,7 +297,6 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 	if len(snap.Merges) != 1 || snap.Merges[0].MergeMode != "three_way" || !snap.Merges[0].CanMerge || len(snap.Merges[0].Warnings) != 0 {
 		t.Fatalf("expected clean three_way integration, got %+v", snap.Merges)
 	}
-
 	// Execute contactless 3-way merge through Mail endpoint.
 	input := f.confirmation(sha)
 	input["targetHead"] = mainAhead
@@ -314,18 +310,14 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 	if mergeRec.Code != 200 || json.Unmarshal(mergeRec.Body.Bytes(), &mergeResp) != nil || !mergeResp.Merged || !mergeResp.Verified || mergeResp.Mode != "three_way" || mergeResp.Rev != f.Rev {
 		t.Fatalf("expected verified three_way merge with rev=%d, got HTTP %d %s", f.Rev, mergeRec.Code, mergeRec.Body)
 	}
-
 	newMain := git("rev-parse", "main")
 	parents := strings.Fields(git("rev-list", "--parents", "-n", "1", newMain))
 	if len(parents) != 3 || parents[1] != mainAhead || parents[2] != sha {
 		t.Fatalf("expected 2-parent merge commit (%s, %s), got %v", mainAhead, sha, parents)
 	}
-
 	// Verify L0 git_proof and evidence_complete state.
 	var reviewed, observed string
-	if err := f.app.db.QueryRow(t.Context(),
-		"select reviewed_commit,observed_head from git_proof where request_id=$1 and repo=$2 and branch='main'",
-		current().Parts[0].Request, f.app.project).Scan(&reviewed, &observed); err != nil {
+	if err := f.app.db.QueryRow(t.Context(), "select reviewed_commit,observed_head from git_proof where request_id=$1 and repo=$2 and branch='main'", current().Parts[0].Request, f.app.project).Scan(&reviewed, &observed); err != nil {
 		t.Fatalf("missing git_proof after 3-way merge: %v", err)
 	}
 	if reviewed != sha || observed != newMain || current().State != "evidence_complete" {
@@ -335,12 +327,9 @@ func TestMergeThreeWayDivergedAndL0Proof(t *testing.T) {
 
 func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 	f := newMergeFixture(t)
-	repo := f.app.repos[f.app.project]
-	git := f.git
-
+	repo, git := f.app.repos[f.app.project], f.git
 	// Create task 1 (ready to merge on feat/one).
 	sha := f.accept(t, "merge-target")
-
 	// Create task 2 with an active work_run on a second worktree so we can invoke checkWrite
 	// concurrently while task 1's three-way merge runs a slow Git check.
 	other := filepath.Join(filepath.Dir(repo.Path), "wt-concurrent")
@@ -349,11 +338,8 @@ func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 	f.post(t, Command{Action: "plan", Task: task2, Rows: []Criteria{{Text: "Edit docs", Paths: []string{"docs/"}}}}, 200)
 	f.post(t, Command{Action: "approve", ID: f.Tasks[len(f.Tasks)-1].Request}, 200)
 	otherHead := git("rev-parse", "main")
-	run2 := acceptedAction(t, postFeature(f.handler, Command{
-		Rev: f.Rev, Action: "start", Task: task2, Part: "R1", Root: other, Branch: "feat/two", SHA: otherHead,
-	})).Run
+	run2 := acceptedAction(t, postFeature(f.handler, Command{Rev: f.Rev, Action: "start", Task: task2, Part: "R1", Root: other, Branch: "feat/two", SHA: otherHead})).Run
 	f.read(t)
-
 	// Advance main so task 1 requires a three-way merge with a marker-signaled merge check.
 	git("switch", "main")
 	git("commit", "--allow-empty", "-m", "main: diverge")
@@ -390,16 +376,9 @@ func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 	// While merge is actively executing Git I/O, checkWrite must complete immediately without stalling.
 	start := time.Now()
 	resp, err := f.app.transactions().CheckWrite(t.Context(), transaction.WriteRequest{
-		Rev:    mergeRev,
-		Run:    run2,
-		Plan:   1,
-		Task:   task2,
-		Part:   "R1",
-		Repo:   repo.Key,
-		Root:   other,
-		Branch: "feat/two",
-		SHA:    otherHead,
-		Paths:  []string{"docs/guide.md"},
+		Rev: mergeRev, Run: run2, Plan: 1, Task: task2, Part: "R1",
+		Repo: repo.Key, Root: other, Branch: "feat/two", SHA: otherHead,
+		Paths: []string{"docs/guide.md"},
 	})
 	elapsed := time.Since(start)
 	if err != nil || !resp.Allowed {
@@ -425,16 +404,13 @@ func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 
 func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 	f, _ := newIsolatedMergeFixture(t)
-	repo := f.app.repos[f.app.project]
-	git := f.git
-
+	repo, git := f.app.repos[f.app.project], f.git
 	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "ff l4 check"}, 200)
 	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: "add code", Paths: []string{"go.mod", "app.go"}}}}, 200)
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
 	start := Command{Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: git("rev-parse", "HEAD")}
 	run := acceptedAction(t, postFeature(f.handler, start)).Run
 	f.read(t)
-
 	if err := os.WriteFile(filepath.Join(repo.Path, "go.mod"), []byte("module example.com/ffcheck\n\ngo 1.22\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -444,33 +420,27 @@ func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 	git("add", "go.mod", "app.go")
 	git("commit", "-m", "feat: add app.go")
 	sha := git("rev-parse", "HEAD")
-
 	f.post(t, Command{Action: "submit", Task: id, Part: "R1", Root: repo.Path, Branch: "feat/one", Run: run, SHA: sha, Body: "added app.go"}, 200)
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Parts[0].Request}, 200)
-
 	mainBefore := git("rev-parse", "main")
-
 	// 1. Without VRN_MERGE_CHECKS, Fast-Forward code merge must be rejected.
 	t.Setenv("VRN_MERGE_CHECKS", "{}")
 	rec := f.merge(t, f.confirmation(sha))
 	if rec.Code == 200 || git("rev-parse", "main") != mainBefore {
 		t.Fatalf("expected FF merge rejection without checks, got HTTP %d: %s", rec.Code, rec.Body)
 	}
-
 	// 2. Failing L4 check blocks Fast-Forward merge.
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"exit 1"}`)
 	rec = f.merge(t, f.confirmation(sha))
 	if rec.Code == 200 || !strings.Contains(rec.Body.String(), "не прошла") || git("rev-parse", "main") != mainBefore {
 		t.Fatalf("expected FF merge rejection on failing check, got HTTP %d: %s", rec.Code, rec.Body)
 	}
-
 	// 3. Zero-test go test command (exit 0 with [no test files]) blocks Fast-Forward merge.
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"go test ./..."}`)
 	rec = f.merge(t, f.confirmation(sha))
 	if rec.Code == 200 || git("rev-parse", "main") != mainBefore {
 		t.Fatalf("expected FF merge rejection on 0-test go test, got HTTP %d: %s", rec.Code, rec.Body)
 	}
-
 	// 4. Passing L4 check executes inside eval and allows Fast-Forward merge.
 	marker := filepath.Join(t.TempDir(), "ff-ran")
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test -f app.go && touch '`+marker+`'"}`)
@@ -483,18 +453,12 @@ func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 	}
 
 	// 5. verificationKey requires matching TreeSHA and incorporates it into the key.
-	sha40 := strings.Repeat("a", 40)
-	treeA := strings.Repeat("b", 40)
-	treeB := strings.Repeat("c", 40)
+	sha40, treeA, treeB := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	part := merge.Part{Key: "R1", State: "accepted", Request: 7, Commits: map[string]string{"repo": sha40}}
 	makeHist := func(tree string) []merge.Review {
-		return []merge.Review{{
-			ID: 7, Key: "R1", Decision: "approve", Commits: map[string]string{"repo": sha40},
-			Evidence: []openspec.ScenarioEvidence{{
-				Scenario: "S", Required: true, Status: openspec.EvidencePassed,
-				Test: "pkg_test.go#TestS", SHA: sha40, TreeSHA: tree,
-			}},
-		}}
+		return []merge.Review{{ID: 7, Key: "R1", Decision: "approve", Commits: map[string]string{"repo": sha40}, Evidence: []openspec.ScenarioEvidence{{
+			Scenario: "S", Required: true, Status: openspec.EvidencePassed, Test: "pkg_test.go#TestS", SHA: sha40, TreeSHA: tree,
+		}}}}
 	}
 	if _, ok := part.VerificationKey(makeHist(""), "repo", "S", treeA); ok {
 		t.Fatal("expected empty TreeSHA to be rejected by verificationKey")
@@ -536,12 +500,10 @@ func TestMergePostFinalizeWithoutCancelAndBatchRev(t *testing.T) {
 	done := make(chan mergeOut, 1)
 	go func() {
 		resp, mErr := f.app.mergeService().MergeFromMail(reqCtx, integration.MergeRequest{
-			Rev: beforeRev, Repo: f.app.project, Source: "feat/one", Target: "main",
-			SHA: sha, TargetHead: targetHead, Confirm: true,
+			Rev: beforeRev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: targetHead, Confirm: true,
 		})
 		done <- mergeOut{resp: resp, err: mErr}
 	}()
-
 	deadline := time.Now().Add(10 * time.Second)
 	for f.git("rev-parse", "main") != sha {
 		if time.Now().After(deadline) {
@@ -554,7 +516,6 @@ func TestMergePostFinalizeWithoutCancelAndBatchRev(t *testing.T) {
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-
 	out := <-done
 	f.read(t)
 	if out.err != nil || !out.resp.Merged || !out.resp.Verified || out.resp.Rev != f.Rev || out.resp.Rev <= beforeRev {
@@ -567,7 +528,6 @@ func TestMergePostFinalizeWithoutCancelAndBatchRev(t *testing.T) {
 	if err := f.app.db.QueryRow(t.Context(), `SELECT count(*) FROM harness_merge_log WHERE applied_sha = $1`, sha).Scan(&logCount); err != nil || logCount != 1 {
 		t.Fatalf("expected harness_merge_log row under WithoutCancel, count=%d err=%v", logCount, err)
 	}
-
 	// Verify MergeBatchResponse also returns the updated rev.
 	baseMain := f.git("rev-parse", "main")
 	_, _, _ = f.acceptOnWorktree(t, "batch rev", "feat/brev", "brev.txt", "ok\n", baseMain)
@@ -579,11 +539,58 @@ func TestMergePostFinalizeWithoutCancelAndBatchRev(t *testing.T) {
 	batchBefore := f.Rev
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
 	bResp, bErr := f.app.mergeService().MergeBatchFromMail(t.Context(), integration.MergeBatchRequest{
-		Rev: batchBefore, Repo: f.app.project, Target: "main", TargetHead: batchHead,
-		Sources: []string{"feat/brev"}, Confirm: true,
+		Rev: batchBefore, Repo: f.app.project, Target: "main", TargetHead: batchHead, Sources: []string{"feat/brev"}, Confirm: true,
 	})
 	f.read(t)
 	if bErr != nil || !bResp.Merged || !bResp.Verified || bResp.Rev != f.Rev || bResp.Rev <= batchBefore {
 		t.Fatalf("batch merge rev mismatch: resp=%+v err=%v f.Rev=%d", bResp, bErr, f.Rev)
+	}
+}
+
+func TestMergeOnMergeCompletedCallback(t *testing.T) {
+	f := newMergeFixture(t)
+	sha := f.accept(t, "telegram merge notify")
+	wantTaskKey := fmt.Sprintf("VRN-%d", f.Tasks[0].Number)
+	mainHead := f.git("rev-parse", "main")
+	events := make(chan integration.MergeCompletedEvent, 2)
+	release := make(chan struct{})
+	svc := f.app.mergeService()
+	svc.OnMergeCompleted = func(_ context.Context, ev integration.MergeCompletedEvent) {
+		<-release
+		events <- ev
+	}
+	// Rejected / aborted merges must NOT fire OnMergeCompleted.
+	if _, err := svc.MergeFromMail(t.Context(), integration.MergeRequest{
+		Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: mainHead, Confirm: false,
+	}); err == nil {
+		t.Fatal("expected unconfirmed merge to fail")
+	}
+	if _, err := svc.MergeFromMail(t.Context(), integration.MergeRequest{
+		Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: strings.Repeat("0", 40), Confirm: true,
+	}); err == nil {
+		t.Fatal("expected mismatched targetHead merge to fail")
+	}
+	// Successful merge returns immediately (non-blocking) even while callback is blocked on release.
+	resp, err := svc.MergeFromMail(t.Context(), integration.MergeRequest{
+		Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: mainHead, Confirm: true,
+	})
+	if err != nil || !resp.Merged || !resp.Verified {
+		close(release)
+		t.Fatalf("expected verified merge success: resp=%+v err=%v", resp, err)
+	}
+	close(release)
+	select {
+	case ev := <-events:
+		if !slices.Equal(ev.TaskKeys, []string{wantTaskKey}) || ev.TargetBranch != "main" ||
+			ev.SourceBranch != "feat/one" || ev.MergeSHA != sha || ev.Rev != resp.Rev || !ev.Verified || ev.Private {
+			t.Fatalf("unexpected MergeCompletedEvent: %+v (want task=%s sha=%s rev=%d)", ev, wantTaskKey, sha, resp.Rev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for OnMergeCompleted callback")
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("unexpected duplicate/spurious OnMergeCompleted event: %+v", extra)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
