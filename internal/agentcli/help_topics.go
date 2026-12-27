@@ -56,6 +56,7 @@ vrn-agent [-port 8791] COMMAND
   merge-sync [-target main] [-dir .] [--continue | --abort]
   intake (list [-status STATUS] [-limit N] | show ID)
   fleet (status | logs ID)
+  plugin (list [-all] | tools ID | call ID TOOL [-args JSON | -args-file PATH] [-approval-digest SHA256] | sources ID [-prefix PREFIX] [-cursor CURSOR] [-limit N] | fetch ID URI [-max-bytes N])
 Use -body - to read stdin.`
 
 var passthroughCommandHelp = map[string]string{

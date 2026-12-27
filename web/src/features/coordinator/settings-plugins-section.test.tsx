@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { normalizePluginInfo, type PluginInfo } from "@/api/desk/plugins";
+import { t } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 import { SettingsPluginsSection } from "./settings-plugins-section";
 
@@ -174,14 +175,14 @@ describe("SettingsPluginsSection UI", () => {
     try {
       const activeGroup = harness.container.querySelector('[data-plugins-group="active"]');
       const availableGroup = harness.container.querySelector('[data-plugins-group="available"]');
-      expect(activeGroup?.textContent).toContain("Активные и встроенные");
+      expect(activeGroup?.textContent).toContain(t("plugins.activeGroup"));
       expect(activeGroup?.textContent).toContain("Vernier Research");
       expect(activeGroup?.textContent).toContain("Semgrep Sensor");
       expect(activeGroup?.textContent).not.toContain("Vernier Jira");
 
       const availableToggle = availableGroup?.querySelector<HTMLButtonElement>('[data-plugins-available-toggle="true"]');
       expect(availableToggle?.getAttribute("aria-expanded")).toBe("false");
-      expect(availableToggle?.textContent).toContain("Доступные интеграции (1)");
+      expect(availableToggle?.textContent).toContain(t("plugins.availableGroup", { count: 1 }));
       expect(harness.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
 
       await React.act(async () => { availableToggle?.click(); });
@@ -330,7 +331,7 @@ describe("SettingsPluginsSection UI", () => {
       await React.act(async () => { testBtn?.click(); await Promise.resolve(); });
       let strip = harness.container.querySelector('[data-plugin-health-result="repo-semgrep"]');
       expect(strip?.getAttribute("data-plugin-health-ok")).toBe("true");
-      expect(strip?.textContent).toContain("19 мс");
+      expect(strip?.textContent).toContain(t("plugins.health.latencyMs", { ms: 19 }));
 
       await React.act(async () => { testBtn?.click(); await Promise.resolve(); });
       strip = harness.container.querySelector('[data-plugin-health-result="repo-semgrep"]');
@@ -421,8 +422,8 @@ describe("SettingsPluginsSection UI", () => {
       const trustBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-trust="custom-drift"]');
       const toggleBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-toggle="custom-drift"]');
       const testBtn = harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]');
-      expect(trustBtn?.textContent).toContain("Обновить доверие");
-      expect(harness.container.textContent).toContain("Остановлен (дрейф)");
+      expect(trustBtn?.textContent).toContain(t("plugins.actions.retrust"));
+      expect(harness.container.textContent).toContain(t("plugins.state.paused_drift"));
       expect(toggleBtn?.disabled).toBe(true);
       expect(testBtn?.disabled).toBe(true);
       expect(harness.container.querySelector('[data-plugin-error="custom-drift"]')?.textContent).toContain("binary sha256 pin mismatch");
@@ -490,8 +491,8 @@ describe("SettingsPluginsSection UI", () => {
         { url: "/api/plugins", method: "GET" },
       ]);
       expect(harness.container.querySelector('[data-plugin-card="custom-drift"]')?.getAttribute("data-plugin-state")).toBe("paused_drift");
-      expect(harness.container.textContent).toContain("Остановлен (дрейф)");
-      expect(harness.container.querySelector('[data-plugin-trust="custom-drift"]')?.textContent).toContain("Обновить доверие");
+      expect(harness.container.textContent).toContain(t("plugins.state.paused_drift"));
+      expect(harness.container.querySelector('[data-plugin-trust="custom-drift"]')?.textContent).toContain(t("plugins.actions.retrust"));
       expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-toggle="custom-drift"]')?.disabled).toBe(true);
       expect(harness.container.querySelector<HTMLButtonElement>('[data-plugin-test="custom-drift"]')?.disabled).toBe(true);
       expect(harness.container.querySelector('[data-plugin-health-result="custom-drift"]')?.textContent).toContain("binary sha256 pin mismatch");

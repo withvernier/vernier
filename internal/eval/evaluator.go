@@ -40,6 +40,7 @@ type Request struct {
 	MinMutationScore float64       `json:"min_mutation_score,omitempty"`
 	Commands          []string      `json:"commands"`
 	Timeout           time.Duration `json:"timeout,omitempty"`
+	FailFast          bool          `json:"fail_fast,omitempty"`
 	DefaultGoMaxProcs int           `json:"-"`
 }
 
@@ -169,7 +170,8 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		}
 	}
 
-	slot, err := pool.Acquire(ctx, repoRoot, commitSHA, treeSHA)
+	skipWebModules := commandsSkipWebNodeModules(commands)
+	slot, err := pool.Acquire(withSkipWebModulesIf(ctx, skipWebModules), repoRoot, commitSHA, treeSHA)
 	if err != nil {
 		return Report{}, err
 	}
@@ -186,13 +188,11 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	evalCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	boot, err := plan.prepare(evalCtx, "", slot.Dir)
+	boot, err := plan.prepare(withSkipWebModulesIf(evalCtx, skipWebModules), "", slot.Dir)
 	if err != nil {
 		return Report{}, err
 	}
 	defer boot.clean()
-	checks := make([]CheckResult, 0, len(commands))
-	allChecksPassed := true
 	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnvWith(os.Environ(), req.DefaultGoMaxProcs)
 	if err != nil {
 		return Report{}, err
@@ -200,13 +200,7 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	defer cleanupGoTmpDir()
 	cmdEnv = isolateEvalHostCLISemDir(cmdEnv)
 
-	for _, cmdStr := range commands {
-		res := runSingleCommand(evalCtx, slot.Dir, cmdEnv, cmdStr)
-		if !res.Passed {
-			allChecksPassed = false
-		}
-		checks = append(checks, res)
-	}
+	checks, allChecksPassed := runEvalCommands(evalCtx, slot.Dir, cmdEnv, commands, req.FailFast)
 
 	boot.clean()
 	dirtyAfterEval, dirtyFiles := verifyReadOnlyInvariant(slot.Dir, treeSHA)

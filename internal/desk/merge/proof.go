@@ -402,7 +402,7 @@ func (s Suite) acquireProofFlight(
 		integrationProofCache.flights[flightKey] = flight
 		go func() {
 			defer cancel()
-			proof, evalErr := s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, migrations, key)
+			proof, evalErr := s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, migrations, key, cancelable)
 			integrationProofCache.mu.Lock()
 			flight.proof = proof
 			flight.err = evalErr
@@ -488,7 +488,7 @@ func (s Suite) commandsToEvaluate(ctx context.Context, repo gitcheck.Repository,
 	return commands, scenarios, nil
 }
 
-func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, migrations migrationConfig, key integrationProofKey) (gitcheck.IntegrationProof, error) {
+func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, migrations migrationConfig, key integrationProofKey, cancelable bool) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
 	if err := migrations.checkVersions(ctx, repo, tree); err != nil {
 		return empty, err
@@ -497,16 +497,24 @@ func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commi
 	if err != nil {
 		return empty, err
 	}
-	if len(commands) > 0 || len(s.Commands) == 0 {
+	directChecks, evalCmds, evalScenarios := splitDirectDiffChecks(commands, scenarios, commit)
+	for _, dc := range directChecks {
+		if err := runDirectDiffCheck(ctx, repo, commit, tree, dc, s.Deadline()); err != nil {
+			return empty, err
+		}
+	}
+	if len(evalCmds) > 0 || len(s.Commands) == 0 {
+		_ = cancelable
 		report, evalErr := eval.Evaluate(ctx, eval.Request{
 			PolicyCommit:      policyCommit,
 			RepoDir:           repo.Path,
 			Ref:               commit,
-			Commands:          commands,
+			Commands:          evalCmds,
 			Timeout:           s.Deadline(),
+			FailFast:          true,
 			DefaultGoMaxProcs: DefaultMergeGoMaxProcs,
 		})
-		diagSuite := mergediag.Suite{Commands: commands, Scenarios: scenarios, Timeout: s.Deadline()}
+		diagSuite := mergediag.Suite{Commands: evalCmds, Scenarios: evalScenarios, Timeout: s.Deadline()}
 		if diag := diagSuite.Diagnose(commit, tree, report, evalErr, ctx.Err()); diag != nil {
 			return empty, &CheckError{Diagnostic: *diag}
 		}

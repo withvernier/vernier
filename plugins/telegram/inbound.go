@@ -318,17 +318,19 @@ func (r *InboundRouter) routeTrackedReply(updateID, msgID int64, replyTo *Messag
 	}
 	r.mu.Unlock()
 	if !ok {
-		entry, ok = extractFallbackCorrelation(replyTo.Text)
-		if !ok {
+		if entry, ok = extractFallbackCorrelation(replyTo.Text); !ok {
 			return nil
 		}
 		if entry.AwaitingReturnReason {
 			kind = KindReturnReason
 		}
 	}
+	if kind == KindReply && strings.TrimSpace(entry.QuestionID) == "" {
+		return nil
+	}
 	ev := &InboundEvent{Kind: kind, UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID, TaskKey: entry.TaskKey, ReviewID: entry.ReviewID, Rev: entry.Rev, Text: text}
 	if kind == KindReply {
-		ev.QuestionID = entry.QuestionID
+		ev.QuestionID = strings.TrimSpace(entry.QuestionID)
 	}
 	return ev
 }
@@ -426,6 +428,9 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 		if err := srv.Handle(method, fn); err != nil {
 			return nil, err
 		}
+	}
+	if err := p.registerChatInteractiveHandlers(srv); err != nil {
+		return nil, err
 	}
 	p.server = srv
 	return p, nil

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)) и ACP Wave 2 Client Gatekeeper ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md), расширенный для доверенного удалённого HTTPS `vrn-desk` в [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)), структурированные Action Cards, ортогональные оси автономности и совместимый маппинг A0–A4 ([ADR-0046](../../../docs/adr/ADR-0046-orthogonal-autonomy-axes.md)), объективная калибровка надёжности агента Hedwig без слежки за человеком ([ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md)), атомарный `resumeDispatch`, монотонный watchdog, а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
+Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)) и ACP Wave 2 Client Gatekeeper ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md), расширенный для доверенного удалённого HTTPS `vrn-desk` в [ADR-0053](../../../docs/adr/ADR-0053-thin-clients-and-remote-cli-hooks-mcp.md)), структурированные Action Cards, ортогональные оси автономности и совместимый маппинг A0–A4 ([ADR-0046](../../../docs/adr/ADR-0046-orthogonal-autonomy-axes.md)), объективная калибровка надёжности агента Hedwig без слежки за человеком ([ADR-0048](../../../docs/adr/ADR-0048-agent-first-observability-and-no-human-surveillance.md)), атомарный `resumeDispatch`, монотонный watchdog, классифицированный `FailFastBreaker` ([ADR-0066](../../../docs/adr/ADR-0066-additive-manifests-and-classified-breaker.md)), а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
 
 ## Requirements
 
@@ -328,6 +328,26 @@ Desk SHALL транслировать события активного хода
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestLoopDetectorConsecutiveWindowErrorsAndConcurrency`
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestValidateReadOnlyMCPServers`
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestClientIntegrationWithGatekeeperAndMCPValidation`
+
+### Requirement: Классифицированный FailFastBreaker с изоляцией dependency и backoff для transient (ADR-0066)
+
+Компоненты `coordinator` (`internal/coordinator/watchdog.go`) и `desk-orchestration` (`DeskCoordinatorSupervisor`) SHALL классифицировать ошибки запуска в `FailFastBreaker` через `ClassifyBreakerFailure` на три класса (`dependency`, `transient`, `code`): игнорировать конфликты планирования и зависимостей (`dependency`) без срабатывания breaker, переводить транзиентные ошибки (`HTTP 504`/`429`/`502`/`503`, `context deadline exceeded`, сетевые обрывы) в ограниченный экспоненциальный backoff (`5s`..`60s`) с автоматическим восстановлением по истечении окна без ручной паузы `paused_by_breaker` и переводить breaker в `StateOpen` с вызовом `OnTrip` только после серии быстрых сбоев класса `code` согласно [ADR-0066](../../../docs/adr/ADR-0066-additive-manifests-and-classified-breaker.md).
+
+#### Scenario: Изоляция dependency-блокеров, экспоненциальный backoff с автовосстановлением для transient и trip на code
+
+- **WHEN** `FailFastBreaker.RecordClassifiedFailure` последовательно получает ошибки конфликта путей или зависимостей (`schedule_path_conflict`, `unmet_dependencies`), серию транзиентных ошибок (`HTTP 504`, `HTTP 429`, `context deadline exceeded`) с последующим истечением окна backoff и две быстрые ошибки исполнения кода (`exit status 1/2`)
+- **THEN** ошибки `dependency` увеличивают только `DependencySkips` без открытия breaker, ошибки `transient` включают ограниченный экспоненциальный backoff без вызова `OnTrip` и автоматически возвращают `CanDispatch() == true` после истечения окна (с обнулением `TransientStreak` при `RecordSuccess`), а `Limit` быстрых ошибок `code` переводят breaker в `StateOpen` и вызывают `OnTrip`
+- Test: `internal/coordinator/watchdog_test.go#TestFailFastBreakerClassifiedErrorsBackoffAndRecovery`
+- Test: `internal/coordinator/watchdog_test.go#TestFailFastBreakerTripsAfterTwoRapidFailures`
+
+#### Scenario: Интеграция классифицированного FailFastBreaker в DeskCoordinatorSupervisor
+
+- **WHEN** `DeskCoordinatorSupervisor` сталкивается с конфликтом путей, отменой контекста запуска либо серией быстрых сбоев воркера
+- **THEN** конфликт путей и отмена контекста запуска не ставят Координатор на жёсткую паузу `paused_by_breaker`, тогда как быстрые сбои кода очищают пустой worktree и активируют автопаузу breaker
+- Test: `internal/desk/orchestration/coordination/coordinator_supervisor_test.go#TestCoordinatorSupervisorPathConflictDoesNotTripBreaker`
+- Test: `internal/desk/orchestration/coordination/coordinator_supervisor_timeout_test.go#TestCoordinatorSupervisorLaunchContextDoesNotTripBreaker`
+- Test: `internal/desk/orchestration/coordination/coordinator_supervisor_test.go#TestCoordinatorSupervisorFastFailureCleansEmptyWorktreeAndTripsBreaker`
+- Test: `internal/desk/orchestration/coordination/coordinator_supervisor_timeout_test.go#TestCoordinatorSupervisorLaunchFailuresTripBreaker`
 
 ## Invariants
 

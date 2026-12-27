@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -31,6 +32,9 @@ func executeChiefAttempt(ctx context.Context, exec coordinator.ChiefExecutor, re
 	}
 	if a.execErr == nil {
 		a.output, a.parseErr = coordinator.ParseChiefTurnOutput(a.result.Output)
+		if a.parseErr != nil && strings.HasPrefix(a.parseErr.Error(), "invalid vrn-actions JSON:") {
+			log.Printf("chief vrn-actions parse error: %v (%s)", a.parseErr, coordinator.DiagnoseChiefOutputFormat(a.result.Output))
+		}
 	}
 	return a
 }

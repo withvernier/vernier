@@ -366,3 +366,43 @@ func TestDoctorReportIncludesConfigCheck(t *testing.T) {
 		t.Fatalf("expected unknown_env in checks.config, got %+v", cfgCheck)
 	}
 }
+
+func TestDoctorParallelPerCheckTimeoutsIsolateHookLatency(t *testing.T) {
+	hookStarted := make(chan struct{})
+	deskRelease := make(chan struct{})
+
+	report := ops.Doctor(t.Context(), func(ctx context.Context) (object, bool) {
+		select {
+		case <-hookStarted:
+		case <-ctx.Done():
+			return object{"ok": false, "error": ctx.Err().Error()}, false
+		}
+		close(deskRelease)
+		return object{"ok": true}, true
+	}, ops.DoctorOptions{
+		WorkDir: t.TempDir(),
+		HomeDir: t.TempDir(),
+		HookProbe: func(ctx context.Context) error {
+			close(hookStarted)
+			if dl, ok := ctx.Deadline(); !ok || time.Until(dl) <= 0 {
+				t.Errorf("expected fresh positive deadline for hook_latency check")
+			}
+			select {
+			case <-deskRelease:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		},
+	})
+
+	checks, _ := report["checks"].(object)
+	deskCheck, _ := checks["desk"].(object)
+	latencyCheck, _ := checks["hook_latency"].(object)
+	if deskCheck["ok"] != true {
+		t.Fatalf("expected desk check ok=true when running concurrently with hook_latency, got %+v", deskCheck)
+	}
+	if latencyCheck["ok"] != true {
+		t.Fatalf("expected hook_latency ok=true with isolated per-check timeout, got %+v", latencyCheck)
+	}
+}

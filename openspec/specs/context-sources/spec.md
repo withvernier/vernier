@@ -416,6 +416,102 @@ Desk SHALL предоставлять HTTP-маршруты управления
 - Test: `internal/desk/orchestration/search/rag_test.go#TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint`
 - Test: `internal/desk/knowledge/rag_http_test.go#TestRAGRejectsInvalidRequestsBeforeRuntimeAccess`
 
+### Requirement: Протокол vernier.plugin.rpc/v1, Manifest v1 и pure-stdlib модуль pkg/pluginapi (ADR-0064)
+
+Компонент `plugin-api` (`pkg/pluginapi`) SHALL оставаться pure-Go stdlib-модулем без внешних зависимостей и обеспечивать валидацию `Manifest v1`, `config_schema`, декларативных `UICard`, детерминированный `CanonicalToolSpecsSHA256`, ограниченный по размеру фрейма NDJSON JSON-RPC 2.0 транспорт `vernier.plugin.rpc/v1`, проверку staging `FileRef` и загрузку предпереданных секретов через `fd:3` согласно [ADR-0064](../../../docs/adr/ADR-0064-out-of-process-plugin-platform.md).
+
+#### Scenario: Инвариант pure-stdlib, валидация Manifest v1, FileRef, фреймов NDJSON и секретов fd:3
+
+- **WHEN** проверяются зависимости `pkg/pluginapi`, строгий JSON `Manifest v1` и `config_schema`, передача файлов через `FileRef`, лимит размера NDJSON-фрейма и инициализация сервера плагина с предзагруженными секретами через `fd:3`
+- **THEN** `pkg/pluginapi` не содержит сторонних модулей, невалидные манифесты, symlink-escape в `FileRef` и превышения лимита фрейма отклоняются, а корректный воркер завершает handshake `vernier/initialize` с `CanonicalToolSpecsSHA256` и доступом к секретам без передачи их в окружении
+- Test: `pkg/pluginapi/pluginapi_test.go#TestPureStdlibModuleInvariant`
+- Test: `pkg/pluginapi/pluginapi_test.go#TestManifestValidationAndStrictJSON`
+- Test: `pkg/pluginapi/pluginapi_test.go#TestFileRefVerificationAndSecurityGuards`
+- Test: `pkg/pluginapi/pluginapi_test.go#TestNDJSONFramingAndOversizedRecovery`
+- Test: `pkg/pluginapi/pluginapi_test.go#TestServerInitializeWithPreloadedSecrets`
+- Test: `pkg/pluginapi/tools_test.go#TestCanonicalToolSpecsSHA256DeterministicAndSensitive`
+
+#### Scenario: Строгая валидация декларативных карточек UICard без SVG и исполняемых скриптов
+
+- **WHEN** плагин возвращает декларативную карточку `UICard` с допустимыми блоками либо с неизвестным типом блока, SVG-изображением или управляющими символами
+- **THEN** `ValidateUICard` пропускает строго допустимый поднабор из пяти блоков и отклоняет опасные блоки, SVG и некорректные ссылки на изображения
+- Test: `pkg/pluginapi/ui_cards_test.go#TestValidateUICardAllFiveBlocks`
+- Test: `pkg/pluginapi/ui_cards_test.go#TestValidateUICardRejectsUnknownAndDangerousBlocks`
+- Test: `pkg/pluginapi/ui_cards_test.go#TestValidateUICardRejectsSVGAndInvalidImageRef`
+
+### Requirement: Хост-супервизор плагинов, закрепление хешей (pinning), OS-песочница и AEAD-секреты (ADR-0064)
+
+Компоненты `plugins-host` (`internal/plugins`) и `security` (`internal/security/aead.go`) SHALL управлять out-of-process воркерами в режимах `oneshot`/`pooled` (с idle TTL) и `daemon` (с health-check и circuit breaker), шифровать секреты плагинов через `SecretCipher` с каноническим AAD `EncodeCanonicalAAD`, проверять `SHA-256` бинарника и `tool_schema_sha256` перед запуском с fail-closed переводом в `paused_drift` при дрейфе, санитизировать staging-выход и ограничивать процессы OS-песочницей согласно [ADR-0064](../../../docs/adr/ADR-0064-out-of-process-plugin-platform.md).
+
+#### Scenario: Жизненный цикл pool/daemon, дрейф SHA-256/tool_schema_sha256 и разделение пинов
+
+- **WHEN** `Registry` запускает `pooled` или `daemon` воркер, проверяет закреплённый `SHA-256` бинарника и `tool_schema_sha256`, сталкивается с подменой бинарника или обновлением небандленного плагина
+- **THEN** простаивающие `pooled`-воркеры выгружаются по TTL, `daemon` контролируется health-check и circuit breaker, подменённый бинарник или дрейф схемы отклоняется fail-closed, а небандленный плагин не обновляет пин автоматически
+- Test: `internal/plugins/registry_test.go#TestPoolOneshotAndPooledIdleReaping`
+- Test: `internal/plugins/registry_test.go#TestDaemonHealthRestartCircuitBreakerAndStop`
+- Test: `internal/plugins/registry_test.go#TestRegistryEndToEndLifecycleAndDriftFailClosed`
+- Test: `internal/plugins/registry_test.go#TestRegistryBundledTamperedBinaryFailsClosed`
+- Test: `internal/plugins/registry_test.go#TestRegistryNonBundledPluginsNeverAutoRefresh`
+- Test: `internal/plugins/pin_test.go#TestTrustPinConfigAndToolSchemaSeparation`
+
+#### Scenario: Санитизация staging-выхода, AEAD-секреты с каноническим AAD и запрет чтения токенов в OS-песочнице
+
+- **WHEN** выход плагина проходит через `Gate`, секреты шифруются с `EncodeCanonicalAAD` и `SecretCipher`, а OS-песочница формирует правила изоляции процесса плагина
+- **THEN** исходящие секреты и опасный Unicode перехватываются шлюзом, подмена AAD или шифртекста отклоняется `SecretCipher`, а профиль песочницы блокирует доступ к `runtime.yaml` и файлам `*.token` и отделяет `scratch` от read-only `worktree`
+- Test: `internal/plugins/registry_test.go#TestGateStagingSanitizationAndOutboundSecrets`
+- Test: `internal/security/aead_test.go#TestEncodeCanonicalAADFormatAndCollisionResistance`
+- Test: `internal/security/aead_test.go#TestSecretCipherRoundTripTamperAndRotation`
+- Test: `internal/plugins/sandbox_darwin_test.go#TestSeatbeltProfileDeniesRuntimeYAMLAndTokensAfterAllows`
+- Test: `internal/plugins/sandbox_linux_test.go#TestBuildLandlockAllowlistSeparatesScratchRWFromWorktreeRO`
+
+### Requirement: Слоты плагинов sensor (монотонное A0), notify (2D IFC) и детектор секретов PluginDetector (ADR-0064)
+
+Компоненты `plugins-host` и `security` SHALL исполнять блокирующие плагины слота `sensor` строго монотонно поверх базового `A0` (`CoreA0 && AllBlockingSensorsPassed`) с fail-closed отказом при ошибке или тайм-ауте и кэшированием по 5-кортежу, применять 2D IFC hard drop на `private`-события и запрет слежки за человеком в слоте `notify`, а также поддерживать fail-closed детекцию секретов через `PluginDetector` (`vrn-plugin-secret-scan`).
+
+#### Scenario: Монотонное усиление A0 в SensorRunner и кэширование результатов
+
+- **WHEN** `SensorRunner` запускает блокирующий или рекомендательный `sensor`-плагин, сталкивается с ошибкой, паникой или тайм-аутом воркера либо повторно проверяет тот же 5-кортеж `(tree_sha, base_sha, plugin_sha256, config_sha256, mode)`
+- **THEN** блокирующий сенсор не способен ослабить проваленный `CoreA0`, любой сбой или тайм-аут даёт fail-closed блокировку с каноническим `EvidenceSHA256`, а повторный вызов переиспользует запись кэша без гонок данных
+- Test: `internal/plugins/sensor_test.go#TestSensorRunnerMonotonicA0AndEnforcement`
+- Test: `internal/plugins/sensor_test.go#TestSensorRunnerFailClosedOnErrorTimeoutInvalidAndPanic`
+- Test: `internal/plugins/sensor_test.go#TestSensorCacheKey5TupleAndConcurrentRace`
+- Test: `internal/plugins/sensor_test.go#TestSensorCanonicalEvidenceSHA256AndEgressSanitization`
+
+#### Scenario: 2D IFC hard drop в NotifyDispatcher, InterventionBudget и fail-closed PluginDetector
+
+- **WHEN** `NotifyDispatcher` получает событие зоны `private`, полезную нагрузку с секретами или метриками человека либо всплеск уведомлений при активном `InterventionBudget`, либо `PluginDetector` проверяет текст на секреты
+- **THEN** `private`-событие отбрасывается до вызова плагина с нулевыми побочными эффектами, секреты и запрещённые поля редактируются, `P0` проходит вне cooldown, а `PluginDetector` выявляет секреты и при сбое воркера завершается fail-closed
+- Test: `internal/plugins/notify_test.go#TestNotifyDispatcher2DIFCHardDropZeroSideEffects`
+- Test: `internal/plugins/notify_test.go#TestNotifyDispatcherSecretsUnicodeSurveillanceAndRedaction`
+- Test: `internal/plugins/notify_test.go#TestNotifyDispatcherBudgetP0BypassCooldownAndDeferredDigest`
+- Test: `internal/security/detector_test.go#TestPluginDetectorRoundTripAndFailClosed`
+
+### Requirement: Операторский периметр /api/plugins/*, ToolsBridge /api/agent/plugins/* и операторский CLI vrn plugin (ADR-0064)
+
+Компоненты `desk`, `plugins-host` и `agent` SHALL ограничивать управление плагинами (`/api/plugins/*` и `vrn plugin`) строго ролью `operator` (возвращая `403 Forbidden` для агентов и коннекторов и паникуя при ослаблении зарезервированной границы ACL), сохранять write-only режим для секретов, предоставлять агентам чтение и вызов одобренных инструментов и источников только через `ToolsBridge` (`/api/agent/plugins/*`) с проверкой pinning и 2D IFC и сохранять fallback при отключённых плагинах.
+
+#### Scenario: Операторская граница /api/plugins/*, write-only секреты и раздельный ToolsBridge /api/agent/plugins/*
+
+- **WHEN** агент или коннектор обращается к `/api/plugins/*`, оператор обновляет конфигурацию и write-only секреты либо агент вызывает одобренный инструмент через `/api/agent/plugins/*`
+- **THEN** запросы агента и коннектора к `/api/plugins/*` отклоняются с HTTP `403`, write-only секреты не возвращаются в plaintext, а `ToolsBridge` допускает вызов только закреплённых инструментов с контролем write-gate и 2D IFC
+- Test: `internal/desk/routes/acl_plugins_test.go#TestPluginsACLOperatorOnlyAndRemoteRBAC`
+- Test: `internal/desk/routes/acl_plugins_test.go#TestPluginsReservedBoundaryRejectsNonOperator`
+- Test: `internal/desk/routes/acl_plugins_test.go#TestSecurityMiddlewarePluginsHTTP403ForAgentsAndConnectors`
+- Test: `internal/desk/routes/acl_plugins_test.go#TestPluginsToolsBridgeACLOperatorAndAgentRoutes`
+- Test: `internal/desk/plugindesk/api_test.go#TestPluginsAPIConfigValidationAndWriteOnlySecrets`
+- Test: `internal/desk/plugindesk/tools_api_test.go#TestToolsAPIEndToEndOperatorAndAgent`
+- Test: `internal/plugins/tools_bridge_test.go#TestToolsBridgeEndToEndPinningWriteGateIFCAndSources`
+
+#### Scenario: Операторский CLI vrn plugin, fail-closed установка с --sha256 и fallback адаптеров
+
+- **WHEN** пользователь вызывает `vrn plugin install` без `--sha256` или по незащищённому URL, передаёт секрет через `vrn plugin config`, пытается вызвать `vrn plugin` через `vrn agent` либо отключает плагинные адаптеры
+- **THEN** установка без `--sha256` и небезопасные URL отклоняются fail-closed, секреты не принимаются в `config`, команда `vrn plugin` недоступна агенту и исключена из `codexrules`, а отключённые адаптеры возвращаются к безопасному fallback без потери маршрутизации
+- Test: `cmd/vrn/plugin_test.go#TestPluginConfigAndSecretSafety`
+- Test: `cmd/vrn/plugin_test.go#TestPluginInstallFailClosedAndHTTPS`
+- Test: `cmd/vrn/plugin_test.go#TestPluginOperatorOnlyAndCodexRulesSafety`
+- Test: `internal/desk/plugindesk/adapters_test.go#TestPluginAdaptersFallbackWhenDisabled`
+- Test: `internal/desk/plugindesk/adapters_test.go#TestPluginAdaptersEndToEndRoutingAndIFC`
+
 ## Invariants
 
 ### Invariant: INV-003 Изоляция чтения документов и политик по active_branch из закоммиченного Git

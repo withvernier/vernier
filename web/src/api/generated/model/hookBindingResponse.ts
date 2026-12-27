@@ -11,7 +11,9 @@ export interface HookBindingResponse {
   binding?: HookBindingItem;
   /** @nullable */
   bindings: HookBindingItem[] | null;
+  lease_fingerprint?: string;
   lease_key_id?: string;
+  lease_unchanged?: boolean;
   policy_lease?: PolicyLease;
   policy_lease_sig?: string;
   project: string;

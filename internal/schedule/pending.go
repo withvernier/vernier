@@ -344,6 +344,7 @@ func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p Part
 	var drifts []gitcheck.PathDrift
 	var err error
 	if stackBase != nil && stackBase.SHA != "" {
+		warmStackBaseDriftCache(ctx, s, t, r, stackBase, headCache, driftCache)
 		var probes *stackProbes
 		if group != nil {
 			probes = group.probes

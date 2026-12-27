@@ -15,7 +15,10 @@ import { Input } from "@/components/ui/input";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { type MessageKey, useT } from "@/lib/i18n";
 import { AUTH_SELECT_CLS, formatAuthCompactDate } from "./settings-auth-shared";
+
+type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 export interface PluginSchemaFormProps {
   pluginId: string;
@@ -52,14 +55,14 @@ function buildInitialDraft(fields: PluginConfigField[], config: Record<string, u
   return draft;
 }
 
-function validateStringField(field: PluginConfigField, text: string): string | undefined {
+function validateStringField(field: PluginConfigField, text: string, t: TranslateFn): string | undefined {
   if (!text) return undefined;
-  if (field.min_length !== undefined && text.length < field.min_length) return `Минимум символов: ${field.min_length}`;
-  if (field.max_length !== undefined && text.length > field.max_length) return `Максимум символов: ${field.max_length}`;
-  if (field.format === "url" && !/^https?:\/\/[^\s]+$/i.test(text)) return "Укажите корректный http(s) URL";
+  if (field.min_length !== undefined && text.length < field.min_length) return t("plugins.form.minLength", { min: field.min_length });
+  if (field.max_length !== undefined && text.length > field.max_length) return t("plugins.form.maxLength", { max: field.max_length });
+  if (field.format === "url" && !/^https?:\/\/[^\s]+$/i.test(text)) return t("plugins.form.invalidUrl");
   if (field.pattern) {
     try {
-      if (!new RegExp(field.pattern).test(text)) return "Значение не соответствует формату";
+      if (!new RegExp(field.pattern).test(text)) return t("plugins.form.invalidPattern");
     } catch {
       // Server validates invalid schema regex authoritatively.
     }
@@ -67,27 +70,27 @@ function validateStringField(field: PluginConfigField, text: string): string | u
   return undefined;
 }
 
-function validateNonSecretField(field: PluginConfigField, raw: unknown): { value: unknown; error?: string } {
+function validateNonSecretField(field: PluginConfigField, raw: unknown, t: TranslateFn): { value: unknown; error?: string } {
   if (field.type === "boolean") return { value: Boolean(raw) };
   if (field.type === "integer") {
     const text = String(raw ?? "").trim();
-    if (!text) return field.required ? { value: undefined, error: "Обязательное числовое поле" } : { value: undefined };
+    if (!text) return field.required ? { value: undefined, error: t("plugins.form.requiredInteger") } : { value: undefined };
     const parsed = Number(text);
-    if (!Number.isInteger(parsed)) return { value: undefined, error: "Введите целое число" };
-    if (field.min !== undefined && parsed < field.min) return { value: undefined, error: `Минимум: ${field.min}` };
-    if (field.max !== undefined && parsed > field.max) return { value: undefined, error: `Максимум: ${field.max}` };
+    if (!Number.isInteger(parsed)) return { value: undefined, error: t("plugins.form.invalidInteger") };
+    if (field.min !== undefined && parsed < field.min) return { value: undefined, error: t("plugins.form.minNumber", { min: field.min }) };
+    if (field.max !== undefined && parsed > field.max) return { value: undefined, error: t("plugins.form.maxNumber", { max: field.max }) };
     return { value: parsed };
   }
   if (field.type === "array<string>") {
     const items = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
     const cap = Math.min(field.max_items ?? MAX_PLUGIN_ARRAY_ITEMS, MAX_PLUGIN_ARRAY_ITEMS);
-    if (field.required && items.length === 0) return { value: items, error: "Добавьте хотя бы одно значение" };
-    if (items.length > cap) return { value: items, error: `Максимум элементов: ${cap}` };
+    if (field.required && items.length === 0) return { value: items, error: t("plugins.form.requiredArray") };
+    if (items.length > cap) return { value: items, error: t("plugins.form.maxItems", { max: cap }) };
     return { value: items };
   }
   const text = String(raw ?? "").trim();
-  if (field.required && !text) return { value: text, error: "Обязательное поле" };
-  const err = field.type === "string" ? validateStringField(field, text) : undefined;
+  if (field.required && !text) return { value: text, error: t("plugins.form.requiredField") };
+  const err = field.type === "string" ? validateStringField(field, text, t) : undefined;
   return err ? { value: text, error: err } : { value: text };
 }
 
@@ -101,6 +104,7 @@ function SecretFieldRow({
   onSaveSecret: (key: string, value: string) => Promise<void> | void;
   onDeleteSecret: (key: string) => Promise<void> | void;
 }) {
+  const t = useT();
   const configured = Boolean(status?.configured);
   const [editing, setEditing] = React.useState(!configured);
   const [draft, setDraft] = React.useState("");
@@ -117,7 +121,7 @@ function SecretFieldRow({
     if (!trimmed || busy || disabled) return;
     setBusy(true); setErr(null);
     try { await onSaveSecret(field.key, trimmed); setEditing(false); }
-    catch (error) { setErr(error instanceof Error ? error.message : "Не удалось сохранить секрет"); }
+    catch (error) { setErr(error instanceof Error ? error.message : t("plugins.form.secretSaveFailed")); }
     finally { setDraft(""); setBusy(false); }
   };
 
@@ -125,7 +129,7 @@ function SecretFieldRow({
     if (busy || disabled) return;
     setBusy(true); setErr(null);
     try { await onDeleteSecret(field.key); setEditing(true); }
-    catch (error) { setErr(error instanceof Error ? error.message : "Не удалось удалить секрет"); }
+    catch (error) { setErr(error instanceof Error ? error.message : t("plugins.form.secretDeleteFailed")); }
     finally { setDraft(""); setBusy(false); }
   };
 
@@ -142,7 +146,7 @@ function SecretFieldRow({
           <span>{fieldLabel(field)}</span>
           {field.required && <span className="text-danger-fg">*</span>}
         </label>
-        <Badge variant={configured ? "success" : "neutral"}>{configured ? "AEAD сохранён" : "Не задан"}</Badge>
+        <Badge variant={configured ? "success" : "neutral"}>{configured ? t("plugins.form.secretSaved") : t("plugins.form.secretUnset")}</Badge>
       </div>
       {help && <p className="text-[11px] text-muted-foreground">{help}</p>}
       {configured && !editing ? (
@@ -150,7 +154,7 @@ function SecretFieldRow({
           <div className="flex items-center gap-2 text-[11px]">
             <span data-plugin-secret-masked={field.key} className="font-mono tracking-widest text-foreground">••••••</span>
             {status?.updated_at && (
-              <span className="text-[10.5px] text-muted-foreground">обновлён {formatAuthCompactDate(status.updated_at)}</span>
+              <span className="text-[10.5px] text-muted-foreground">{t("plugins.form.secretUpdated", { date: formatAuthCompactDate(status.updated_at) })}</span>
             )}
           </div>
           <div className="flex items-center gap-1">
@@ -159,11 +163,11 @@ function SecretFieldRow({
               data-plugin-secret-replace={field.key}
               onClick={() => { setDraft(""); setErr(null); setEditing(true); }}
             >
-              Заменить
+              {t("plugins.form.secretReplace")}
             </Button>
             <Button
               type="button" variant="ghost" size="icon-sm" disabled={disabled || busy}
-              aria-label={`Удалить секрет ${fieldLabel(field)}`}
+              aria-label={t("plugins.form.secretDeleteAria", { label: fieldLabel(field) })}
               data-plugin-secret-delete={field.key}
               onClick={() => void handleDelete()}
             >
@@ -176,7 +180,7 @@ function SecretFieldRow({
           <Input
             id={inputId} type="password" autoComplete="new-password"
             value={draft} disabled={disabled || busy}
-            placeholder={field.placeholder || "Введите секретное значение"}
+            placeholder={field.placeholder || t("plugins.form.secretPlaceholder")}
             data-plugin-secret-input={field.key}
             onChange={(e) => setDraft(e.target.value)}
             className="h-7.5 min-w-[160px] flex-1 font-mono text-[11.5px]"
@@ -185,7 +189,7 @@ function SecretFieldRow({
             type="button" variant="outline" size="xs" disabled={disabled || busy || !draft.trim()}
             data-plugin-secret-save={field.key} onClick={() => void handleSave()}
           >
-            Сохранить
+            {t("plugins.form.secretSave")}
           </Button>
           {configured && (
             <Button
@@ -193,7 +197,7 @@ function SecretFieldRow({
               data-plugin-secret-cancel={field.key}
               onClick={() => { setDraft(""); setErr(null); setEditing(false); }}
             >
-              Отмена
+              {t("plugins.actions.cancel")}
             </Button>
           )}
         </div>
@@ -208,6 +212,7 @@ function ArrayStringField({
 }: {
   field: PluginConfigField; items: string[]; disabled: boolean; error?: string; onChange: (next: string[]) => void;
 }) {
+  const t = useT();
   const [entry, setEntry] = React.useState("");
   const cap = Math.min(field.max_items ?? MAX_PLUGIN_ARRAY_ITEMS, MAX_PLUGIN_ARRAY_ITEMS);
   const commit = () => {
@@ -224,7 +229,7 @@ function ArrayStringField({
             <span key={item} className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-surface-subtle px-2 font-mono text-[11px] text-foreground">
               <span>{item}</span>
               <button
-                type="button" disabled={disabled} aria-label={`Удалить ${item}`}
+                type="button" disabled={disabled} aria-label={t("plugins.form.arrayRemoveAria", { item })}
                 data-plugin-array-remove={`${field.key}:${item}`}
                 onClick={() => onChange(items.filter((v) => v !== item))}
                 className="text-muted-foreground hover:text-foreground disabled:opacity-45"
@@ -238,13 +243,13 @@ function ArrayStringField({
       <div className="flex items-center gap-1.5">
         <Input
           value={entry} disabled={disabled || items.length >= cap}
-          placeholder={field.placeholder || "Добавить значение"} aria-invalid={Boolean(error)}
+          placeholder={field.placeholder || t("plugins.form.arrayPlaceholder")} aria-invalid={Boolean(error)}
           data-plugin-array-input={field.key} onChange={(e) => setEntry(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(); } }}
           className="h-7.5 flex-1 font-mono text-[11.5px]"
         />
         <Button type="button" variant="outline" size="xs" disabled={disabled || items.length >= cap || !entry.trim()} data-plugin-array-add={field.key} onClick={commit}>
-          <Plus className="size-3" /><span>Добавить</span>
+          <Plus className="size-3" /><span>{t("plugins.form.arrayAdd")}</span>
         </Button>
       </div>
     </div>
@@ -364,6 +369,7 @@ function SchemaGroupSection({ group, children }: { group: PluginConfigGroup; chi
 export function PluginSchemaForm({
   pluginId, schema, config, secrets, disabled = false, onSaveConfig, onSaveSecret, onDeleteSecret,
 }: PluginSchemaFormProps) {
+  const t = useT();
   const fields = React.useMemo(() => (schema.fields ?? []).slice(0, MAX_PLUGIN_SCHEMA_FIELDS), [schema.fields]);
   const nonSecretFields = React.useMemo(() => fields.filter((f) => !isSecretField(f)), [fields]);
   const [draft, setDraft] = React.useState<Record<string, unknown>>(() => buildInitialDraft(fields, config));
@@ -393,7 +399,7 @@ export function PluginSchemaForm({
     const nextErrors: Record<string, string> = {};
     const payload: Record<string, unknown> = {};
     for (const field of nonSecretFields) {
-      const checked = validateNonSecretField(field, draft[field.key]);
+      const checked = validateNonSecretField(field, draft[field.key], t);
       if (checked.error) nextErrors[field.key] = checked.error;
       else if (checked.value !== undefined) payload[field.key] = checked.value;
     }
@@ -403,7 +409,7 @@ export function PluginSchemaForm({
     try {
       await onSaveConfig(payload);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "Не удалось сохранить конфигурацию");
+      setSubmitError(error instanceof Error ? error.message : t("plugins.form.saveConfigFailed"));
     } finally {
       setSaving(false);
     }
@@ -431,7 +437,7 @@ export function PluginSchemaForm({
       {nonSecretFields.length > 0 && (
         <div className="flex justify-end pt-1">
           <Button type="submit" variant="primary" size="xs" disabled={disabled || saving} data-plugin-config-save={pluginId}>
-            {saving ? "Сохранение…" : "Сохранить настройки"}
+            {saving ? t("plugins.form.savingConfig") : t("plugins.form.saveConfig")}
           </Button>
         </div>
       )}

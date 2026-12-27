@@ -55,31 +55,16 @@ func (a *Service) finalizeMergedRepo(ctx context.Context, repo gitcheck.Reposito
 	return verified, rev
 }
 
-func (a *Service) notifyMergeCompleted(ctx context.Context, repo gitcheck.Repository, requests []int64, verified bool, rev int64) {
+func (a *Service) notifyMergeCompleted(_ context.Context, repo gitcheck.Repository, requests []int64, verified bool, rev int64) {
 	if a == nil || a.OnMergeCompleted == nil || len(requests) == 0 {
 		return
 	}
-	taskKeys, sourceBranch := a.resolveMergedEventMetadata(ctx, requests)
-	if len(taskKeys) == 0 {
-		return
-	}
-	mergeSHA := ""
-	if head, err := repo.Head(ctx, repo.Branch); err == nil {
-		mergeSHA = strings.TrimSpace(head)
-	}
-	ev := MergeCompletedEvent{
-		TaskKeys:     taskKeys,
-		TargetBranch: firstNonEmptyTrimmed(repo.Branch, "main"),
-		SourceBranch: sourceBranch,
-		MergeSHA:     mergeSHA,
-		Rev:          rev,
-		Verified:     verified,
-	}
 	cb := a.OnMergeCompleted
+	reqCopy := slices.Clone(requests)
 	select {
 	case mergeNotifySem <- struct{}{}:
 	default:
-		log.Printf("merge completed notify (%s): skipped (outbound queue busy)", strings.Join(taskKeys, ","))
+		log.Printf("merge completed notify (%d requests): skipped (outbound queue busy)", len(reqCopy))
 		return
 	}
 	go func() {
@@ -91,6 +76,22 @@ func (a *Service) notifyMergeCompleted(ctx context.Context, repo gitcheck.Reposi
 		}()
 		notifyCtx, cancel := context.WithTimeout(context.Background(), mergeNotifyTimeout)
 		defer cancel()
+		taskKeys, sourceBranch := a.resolveMergedEventMetadata(notifyCtx, reqCopy)
+		if len(taskKeys) == 0 {
+			return
+		}
+		mergeSHA := ""
+		if head, err := repo.Head(notifyCtx, repo.Branch); err == nil {
+			mergeSHA = strings.TrimSpace(head)
+		}
+		ev := MergeCompletedEvent{
+			TaskKeys:     taskKeys,
+			TargetBranch: firstNonEmptyTrimmed(repo.Branch, "main"),
+			SourceBranch: sourceBranch,
+			MergeSHA:     mergeSHA,
+			Rev:          rev,
+			Verified:     verified,
+		}
 		cb(notifyCtx, ev)
 	}()
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +14,7 @@ import (
 )
 
 func TestIntegrationProofCacheIsolation(t *testing.T) {
+	t.Parallel()
 	repo := gitcheck.Repository{Key: "app", Path: t.TempDir(), Branch: "main"}
 	key := integrationProofKey{repo: repo, tree: "tree", checks: "suite", policyBlob: "policy-blob"}
 	proof := gitcheck.IntegrationProof{Passed: true, Tree: key.tree, Checks: key.checks}
@@ -38,6 +38,7 @@ func TestIntegrationProofCacheIsolation(t *testing.T) {
 }
 
 func TestSuiteConfirmsOnlySuccessfulMatchingProof(t *testing.T) {
+	t.Parallel()
 	suite := Suite{ID: "suite"}
 	proof := gitcheck.IntegrationProof{Passed: true, Tree: "tree", Checks: suite.ID}
 	if !suite.Confirms(proof, proof.Tree) {
@@ -62,46 +63,14 @@ func TestSuiteConfirmsOnlySuccessfulMatchingProof(t *testing.T) {
 }
 
 func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
-	dir := t.TempDir()
-	runGit := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	writeFile := func(rel, body string) {
-		t.Helper()
-		full := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	runGit("init", "-b", "main")
-	writeFile(".vernier/policy.yaml", "worktree:\n  bootstrap_cmd: none\n")
-	writeFile("README.md", "base\n")
-	runGit("add", ".")
-	runGit("commit", "-m", "init with policy")
-	candSHA := runGit("rev-parse", "HEAD")
+	t.Parallel()
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	candSHA := commitFile(".vernier/policy.yaml", "worktree:\n  bootstrap_cmd: none\n")
 
 	evalLog := filepath.Join(t.TempDir(), "proof-policy-blob.log")
-	t.Setenv("VRN_TEST_PROOF_BLOB_LOG", evalLog)
-	repo := gitcheck.Repository{Key: "app", Path: dir, Branch: "main"}
 	suite := Suite{
 		ID:        "suite-policy-blob-test",
-		Commands:  []string{`echo hit >> "$VRN_TEST_PROOF_BLOB_LOG"`},
+		Commands:  []string{"echo hit >> " + shellQuote(evalLog)},
 		Scenarios: []string{"*"},
 	}
 	countRuns := func() int {
@@ -125,9 +94,7 @@ func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
 	}
 
 	// Unrelated commit on main changes HEAD, but .vernier/policy.yaml blob is unchanged -> cache HIT.
-	writeFile("unrelated.txt", "change\n")
-	runGit("add", "unrelated.txt")
-	runGit("commit", "-m", "unrelated commit")
+	commitFile("unrelated.txt", "change\n")
 	if _, err := suite.Run(repo)(t.Context(), candSHA); err != nil {
 		t.Fatalf("run after unrelated commit failed: %v", err)
 	}
@@ -136,9 +103,7 @@ func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
 	}
 
 	// Modifying .vernier/policy.yaml changes its blob SHA -> strict cache MISS.
-	writeFile(".vernier/policy.yaml", "# updated\nworktree:\n  bootstrap_cmd: none\n")
-	runGit("add", ".vernier/policy.yaml")
-	runGit("commit", "-m", "update policy")
+	commitFile(".vernier/policy.yaml", "# updated\nworktree:\n  bootstrap_cmd: none\n")
 	if _, err := suite.Run(repo)(t.Context(), candSHA); err != nil {
 		t.Fatalf("run after policy update failed: %v", err)
 	}
@@ -157,9 +122,7 @@ func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
 	}
 
 	// Another unrelated commit while policy is absent keeps policyBlob="" -> cache HIT.
-	writeFile("unrelated2.txt", "change2\n")
-	runGit("add", "unrelated2.txt")
-	runGit("commit", "-m", "unrelated commit without policy")
+	commitFile("unrelated2.txt", "change2\n")
 	if _, err := suite.Run(repo)(t.Context(), candSHA); err != nil {
 		t.Fatalf("run after second unrelated commit failed: %v", err)
 	}
@@ -169,16 +132,19 @@ func TestIntegrationProofCacheKeyedByPolicyBlob(t *testing.T) {
 }
 
 func TestProofStructuredErrorsAvoidHTTP500(t *testing.T) {
+	t.Parallel()
 	repo, runGit, _ := initSuiteGitRepo(t)
 	head := runGit("rev-parse", "HEAD")
 	suite := Suite{ID: "proof-structured-errors", Commands: []string{"true"}}
 
 	t.Run("missing commit in Run maps to 400", func(t *testing.T) {
+		t.Parallel()
 		_, err := suite.Run(repo)(t.Context(), strings.Repeat("0", 40))
 		requireHTTPStatus(t, err, http.StatusBadRequest)
 	})
 
 	t.Run("missing target branch in Run maps to 400", func(t *testing.T) {
+		t.Parallel()
 		badBranchRepo := repo
 		badBranchRepo.Branch = "nonexistent-branch"
 		_, err := suite.Run(badBranchRepo)(t.Context(), head)
@@ -186,6 +152,7 @@ func TestProofStructuredErrorsAvoidHTTP500(t *testing.T) {
 	})
 
 	t.Run("missing target branch in FastForwardProof maps to 400", func(t *testing.T) {
+		t.Parallel()
 		badBranchRepo := repo
 		badBranchRepo.Branch = "nonexistent-branch"
 		_, err := suite.FastForwardProof(t.Context(), badBranchRepo, gitcheck.Integration{SHA: head}, gitcheck.IntegrationProof{})
@@ -193,11 +160,13 @@ func TestProofStructuredErrorsAvoidHTTP500(t *testing.T) {
 	})
 
 	t.Run("resolvePolicyBlob git failure maps to 400", func(t *testing.T) {
+		t.Parallel()
 		_, err := resolvePolicyBlob(t.Context(), repo, strings.Repeat("0", 40))
 		requireHTTPStatus(t, err, http.StatusBadRequest)
 	})
 
 	t.Run("deadline exceeded in Run maps to 504 and preserves sentinel", func(t *testing.T) {
+		t.Parallel()
 		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 		_, err := suite.Run(repo)(ctx, head)
@@ -211,6 +180,7 @@ func TestProofStructuredErrorsAvoidHTTP500(t *testing.T) {
 	})
 
 	t.Run("canceled in FastForwardProof maps to 408 and preserves sentinel", func(t *testing.T) {
+		t.Parallel()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := suite.FastForwardProof(ctx, repo, gitcheck.Integration{SHA: head}, gitcheck.IntegrationProof{})

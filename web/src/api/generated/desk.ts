@@ -37,6 +37,7 @@ import type {
   BlobCreateResponse,
   BlobGetResponse,
   CapabilitiesResponse,
+  CaptureLiveSnapshotRequest,
   CheckOutcomeRequest,
   CheckOutcomeResponse,
   CheckPreparedCommitParams,
@@ -77,12 +78,16 @@ import type {
   CoordinatorJournalNoteRequest,
   CoordinatorJournalPinRequest,
   CoordinatorStatusResponse,
+  CreateOperatorHunkNoteInput,
   DaySummaryResponse,
   DecideBatchRequest,
   DecideBatchResponse,
+  DeleteOperatorHunkNoteResponse,
+  DiffRunSnapshotsParams,
   Dispatch,
   DispatchesResponse,
   DryRunResult,
+  EffectiveConfigResponse,
   ErrorModel,
   ExitInterviewRequest,
   ExitInterviewResponse,
@@ -98,6 +103,7 @@ import type {
   GetCoordinatorChiefSessionsParams,
   GetCoordinatorChiefTurnsParams,
   GetCoordinatorDispatchLiveDiffParams,
+  GetCoordinatorDispatchLiveStreamParams,
   GetCoordinatorDispatchLogsParams,
   GetCoordinatorIntakeParams,
   GetCoordinatorJournalParams,
@@ -107,9 +113,11 @@ import type {
   GetOptimizationMetricsParams,
   GetPrPreviewParams,
   GetPrRemoteStatusParams,
+  GetRunLiveStreamParams,
   GetRunnersParams,
   GetStateParams,
   GetTaskAttentionParams,
+  GetTaskProvenanceParams,
   GetTelemetryParams,
   GitDiffResponse,
   GitStatusResponse,
@@ -122,7 +130,10 @@ import type {
   KnowledgeDocResponse,
   KnowledgeResponse,
   LetterDetailResponse,
+  ListRunSnapshotsParams,
+  ListTaskHunkNotesParams,
   LiveDiffResponse,
+  LiveSnapshotRecord,
   LogsResponse,
   MergeBatchRequest,
   MergeBatchResponse,
@@ -139,6 +150,8 @@ import type {
   OnboardingSetupSkillsResponse,
   OnboardingStatusResponse,
   OobDriftCheckResponse,
+  OperatorHunkNote,
+  OperatorHunkNotesListResponse,
   OptimizationMetricsResponse,
   PRInfo,
   PairAbortRequest,
@@ -163,11 +176,20 @@ import type {
   ProjectBranchGetResponse,
   ProjectBranchSwitchRequest,
   ProjectBranchSwitchResponse,
+  PromoteOperatorHunkNoteInput,
+  PromoteOperatorHunkNoteResponse,
+  RecordWriteBlobSnapshotRequest,
   ResolveTaskAttentionRequest,
   ResolveTaskAttentionResponse,
   ResumeRequest,
   RetryRequest,
   ReviewDetailResponse,
+  ReviewProvenanceResponse,
+  ReviewSubthreadRequest,
+  ReviewSubthreadResult,
+  RunSnapshotDiffResponse,
+  RunSnapshotsResponse,
+  RunWriteBlobSnapshot,
   RunnerLaunchRequest,
   RunnerSession,
   RunnersConfig,
@@ -187,11 +209,13 @@ import type {
   TraceImportResult,
   UniversalSearchRequest,
   UniversalSearchResponse,
+  UpdateOperatorHunkNoteInput,
   WavePlanRequest,
   WavePlanResponse,
   WaveSpawnRequest,
   WaveSpawnResponse,
   WaveStatusResponse,
+  WorkerLiveStreamSnapshot,
   WorkspaceAction,
   WorkspaceResponse,
   WriteRequest
@@ -2091,6 +2115,108 @@ export function useGetCommandStatus<TData = Awaited<ReturnType<typeof getCommand
 
 
 
+export const getGetEffectiveConfigUrl = () => {
+
+
+
+
+  return `/api/config/effective`
+}
+
+/**
+ * @summary Read effective process configuration with provenance and redacted secrets
+ */
+export const getEffectiveConfig = async ( options?: Parameters<typeof deskFetch>[1]): Promise<EffectiveConfigResponse> => {
+
+  return deskFetch<EffectiveConfigResponse>(getGetEffectiveConfigUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetEffectiveConfigQueryKey = () => {
+    const queryKey = [
+    `/api/config/effective`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetEffectiveConfigQueryOptions = <TData = Awaited<ReturnType<typeof getEffectiveConfig>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetEffectiveConfigQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getEffectiveConfig>>> = ({ signal }) => getEffectiveConfig({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> }
+}
+
+export type GetEffectiveConfigQueryResult = NonNullable<Awaited<ReturnType<typeof getEffectiveConfig>>>
+export type GetEffectiveConfigQueryError = ErrorModel
+
+
+/** @summary Read effective process configuration with provenance and redacted secrets */
+export function useGetEffectiveConfig<TData = Awaited<ReturnType<typeof getEffectiveConfig>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getEffectiveConfig>>,
+          TError,
+          Awaited<ReturnType<typeof getEffectiveConfig>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> }
+/** @summary Read effective process configuration with provenance and redacted secrets */
+export function useGetEffectiveConfig<TData = Awaited<ReturnType<typeof getEffectiveConfig>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getEffectiveConfig>>,
+          TError,
+          Awaited<ReturnType<typeof getEffectiveConfig>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> }
+/** @summary Read effective process configuration with provenance and redacted secrets */
+export function useGetEffectiveConfig<TData = Awaited<ReturnType<typeof getEffectiveConfig>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> }
+/** @summary Read effective process configuration with provenance and redacted secrets */
+export function useGetEffectiveConfig<TData = Awaited<ReturnType<typeof getEffectiveConfig>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getEffectiveConfig>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> } {
+
+  const queryOptions = getGetEffectiveConfigQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getEffectiveConfig>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export const getGetCoordinatorAutonomyUrl = () => {
 
 
@@ -3450,6 +3576,123 @@ export function useGetCoordinatorDispatchLiveDiff<TData = Awaited<ReturnType<typ
   const queryOptions = getGetCoordinatorDispatchLiveDiffQueryOptions(id,params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveDiff>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetCoordinatorDispatchLiveStreamUrl = (id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/coordinator/dispatches/${id}/live-stream?${stringifiedParams}` : `/api/coordinator/dispatches/${id}/live-stream`
+}
+
+/**
+ * @summary Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only)
+ */
+export const getCoordinatorDispatchLiveStream = async (id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams, options?: Parameters<typeof deskFetch>[1]): Promise<WorkerLiveStreamSnapshot> => {
+
+  return deskFetch<WorkerLiveStreamSnapshot>(getGetCoordinatorDispatchLiveStreamUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCoordinatorDispatchLiveStreamQueryKey = (id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams,) => {
+    const queryKey = [
+    `/api/coordinator/dispatches/${id}/live-stream`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetCoordinatorDispatchLiveStreamQueryOptions = <TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError = ErrorModel>(id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCoordinatorDispatchLiveStreamQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>> = ({ signal }) => getCoordinatorDispatchLiveStream(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> }
+}
+
+export type GetCoordinatorDispatchLiveStreamQueryResult = NonNullable<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>>
+export type GetCoordinatorDispatchLiveStreamQueryError = ErrorModel
+
+
+/** @summary Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveStream<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params: undefined |  GetCoordinatorDispatchLiveStreamParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>,
+          TError,
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveStream<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>,
+          TError,
+          Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveStream<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only) */
+export function useGetCoordinatorDispatchLiveStream<TData = Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetCoordinatorDispatchLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> } {
+
+  const queryOptions = getGetCoordinatorDispatchLiveStreamQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getCoordinatorDispatchLiveStream>>, TError> };
 
   return withQueryKey(query, queryOptions.queryKey);
 }
@@ -6894,7 +7137,7 @@ export const getPostPairAbortUrl = () => {
 }
 
 /**
- * @summary Abort an active operator-only pair session
+ * @summary Abort an active operator-only pair live-thread session
  */
 export const postPairAbort = async (pairAbortRequest: PairAbortRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PairAbortResponse> => {
 
@@ -6945,7 +7188,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostPairAbortMutationError = ErrorModel
     export type PostPairAbortMutationVariables = {data: PairAbortRequest}
 
-    /** @summary Abort an active operator-only pair session */
+    /** @summary Abort an active operator-only pair live-thread session */
 export const usePostPairAbort = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postPairAbort>>, TError,PostPairAbortMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient): UseMutationResult<
@@ -6966,7 +7209,7 @@ export const getPostPairFinishUrl = () => {
 }
 
 /**
- * @summary Finish an operator-only pair fast-track session
+ * @summary Finish or escalate an operator-only pair live-thread session
  */
 export const postPairFinish = async (pairFinishRequest: PairFinishRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PairFinishResponse> => {
 
@@ -7017,7 +7260,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostPairFinishMutationError = ErrorModel
     export type PostPairFinishMutationVariables = {data: PairFinishRequest}
 
-    /** @summary Finish an operator-only pair fast-track session */
+    /** @summary Finish or escalate an operator-only pair live-thread session */
 export const usePostPairFinish = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postPairFinish>>, TError,PostPairFinishMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient): UseMutationResult<
@@ -7038,7 +7281,7 @@ export const getPostPairStartUrl = () => {
 }
 
 /**
- * @summary Start an operator-only pair fast-track session
+ * @summary Start an operator-only pair live-thread session
  */
 export const postPairStart = async (pairStartRequest: PairStartRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PairStartResponse> => {
 
@@ -7089,7 +7332,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostPairStartMutationError = ErrorModel
     export type PostPairStartMutationVariables = {data: PairStartRequest}
 
-    /** @summary Start an operator-only pair fast-track session */
+    /** @summary Start an operator-only pair live-thread session */
 export const usePostPairStart = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postPairStart>>, TError,PostPairStartMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient): UseMutationResult<
@@ -8283,6 +8526,108 @@ export function useGetReviewDetail<TData = Awaited<ReturnType<typeof getReviewDe
 
 
 
+export const getGetReviewProvenanceUrl = (id: string,) => {
+
+
+
+
+  return `/api/reviews/${id}/provenance`
+}
+
+/**
+ * @summary Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061)
+ */
+export const getReviewProvenance = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<ReviewProvenanceResponse> => {
+
+  return deskFetch<ReviewProvenanceResponse>(getGetReviewProvenanceUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetReviewProvenanceQueryKey = (id: string,) => {
+    const queryKey = [
+    `/api/reviews/${id}/provenance`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetReviewProvenanceQueryOptions = <TData = Awaited<ReturnType<typeof getReviewProvenance>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetReviewProvenanceQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getReviewProvenance>>> = ({ signal }) => getReviewProvenance(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> }
+}
+
+export type GetReviewProvenanceQueryResult = NonNullable<Awaited<ReturnType<typeof getReviewProvenance>>>
+export type GetReviewProvenanceQueryError = ErrorModel
+
+
+/** @summary Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061) */
+export function useGetReviewProvenance<TData = Awaited<ReturnType<typeof getReviewProvenance>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getReviewProvenance>>,
+          TError,
+          Awaited<ReturnType<typeof getReviewProvenance>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061) */
+export function useGetReviewProvenance<TData = Awaited<ReturnType<typeof getReviewProvenance>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getReviewProvenance>>,
+          TError,
+          Awaited<ReturnType<typeof getReviewProvenance>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061) */
+export function useGetReviewProvenance<TData = Awaited<ReturnType<typeof getReviewProvenance>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061) */
+export function useGetReviewProvenance<TData = Awaited<ReturnType<typeof getReviewProvenance>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> } {
+
+  const queryOptions = getGetReviewProvenanceQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getReviewProvenance>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export const getGetRevisionUrl = () => {
 
 
@@ -8637,6 +8982,503 @@ export const usePostRunnerStop = <TError = ErrorModel,
       > => {
       return useMutation(getPostRunnerStopMutationOptions(options), queryClient);
     }
+
+export const getGetRunLiveStreamUrl = (id: number,
+    params?: GetRunLiveStreamParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/runs/${id}/live-stream?${stringifiedParams}` : `/api/runs/${id}/live-stream`
+}
+
+/**
+ * @summary Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only)
+ */
+export const getRunLiveStream = async (id: number,
+    params?: GetRunLiveStreamParams, options?: Parameters<typeof deskFetch>[1]): Promise<WorkerLiveStreamSnapshot> => {
+
+  return deskFetch<WorkerLiveStreamSnapshot>(getGetRunLiveStreamUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetRunLiveStreamQueryKey = (id: number,
+    params?: GetRunLiveStreamParams,) => {
+    const queryKey = [
+    `/api/runs/${id}/live-stream`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetRunLiveStreamQueryOptions = <TData = Awaited<ReturnType<typeof getRunLiveStream>>, TError = ErrorModel>(id: number,
+    params?: GetRunLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetRunLiveStreamQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getRunLiveStream>>> = ({ signal }) => getRunLiveStream(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> }
+}
+
+export type GetRunLiveStreamQueryResult = NonNullable<Awaited<ReturnType<typeof getRunLiveStream>>>
+export type GetRunLiveStreamQueryError = ErrorModel
+
+
+/** @summary Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only) */
+export function useGetRunLiveStream<TData = Awaited<ReturnType<typeof getRunLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params: undefined |  GetRunLiveStreamParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getRunLiveStream>>,
+          TError,
+          Awaited<ReturnType<typeof getRunLiveStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only) */
+export function useGetRunLiveStream<TData = Awaited<ReturnType<typeof getRunLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetRunLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getRunLiveStream>>,
+          TError,
+          Awaited<ReturnType<typeof getRunLiveStream>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only) */
+export function useGetRunLiveStream<TData = Awaited<ReturnType<typeof getRunLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetRunLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> }
+/** @summary Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only) */
+export function useGetRunLiveStream<TData = Awaited<ReturnType<typeof getRunLiveStream>>, TError = ErrorModel>(
+ id: number,
+    params?: GetRunLiveStreamParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getRunLiveStream>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> } {
+
+  const queryOptions = getGetRunLiveStreamQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getRunLiveStream>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getListRunSnapshotsUrl = (id: number,
+    params?: ListRunSnapshotsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/runs/${id}/snapshots?${stringifiedParams}` : `/api/runs/${id}/snapshots`
+}
+
+/**
+ * @summary Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only)
+ */
+export const listRunSnapshots = async (id: number,
+    params?: ListRunSnapshotsParams, options?: Parameters<typeof deskFetch>[1]): Promise<RunSnapshotsResponse> => {
+
+  return deskFetch<RunSnapshotsResponse>(getListRunSnapshotsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListRunSnapshotsQueryKey = (id: number,
+    params?: ListRunSnapshotsParams,) => {
+    const queryKey = [
+    `/api/runs/${id}/snapshots`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListRunSnapshotsQueryOptions = <TData = Awaited<ReturnType<typeof listRunSnapshots>>, TError = ErrorModel>(id: number,
+    params?: ListRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListRunSnapshotsQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listRunSnapshots>>> = ({ signal }) => listRunSnapshots(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> }
+}
+
+export type ListRunSnapshotsQueryResult = NonNullable<Awaited<ReturnType<typeof listRunSnapshots>>>
+export type ListRunSnapshotsQueryError = ErrorModel
+
+
+/** @summary Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only) */
+export function useListRunSnapshots<TData = Awaited<ReturnType<typeof listRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params: undefined |  ListRunSnapshotsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listRunSnapshots>>,
+          TError,
+          Awaited<ReturnType<typeof listRunSnapshots>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> }
+/** @summary Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only) */
+export function useListRunSnapshots<TData = Awaited<ReturnType<typeof listRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: ListRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listRunSnapshots>>,
+          TError,
+          Awaited<ReturnType<typeof listRunSnapshots>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> }
+/** @summary Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only) */
+export function useListRunSnapshots<TData = Awaited<ReturnType<typeof listRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: ListRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> }
+/** @summary Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only) */
+export function useListRunSnapshots<TData = Awaited<ReturnType<typeof listRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: ListRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> } {
+
+  const queryOptions = getListRunSnapshotsQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRunSnapshots>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateRunLiveSnapshotUrl = (id: number,) => {
+
+
+
+
+  return `/api/runs/${id}/snapshots`
+}
+
+/**
+ * @summary Capture or record a Level-2 WorktreeTreeSHA checkpoint in refs/vernier/live/<run_id>
+ */
+export const createRunLiveSnapshot = async (id: number,
+    captureLiveSnapshotRequest: CaptureLiveSnapshotRequest, options?: Parameters<typeof deskFetch>[1]): Promise<LiveSnapshotRecord> => {
+
+  return deskFetch<LiveSnapshotRecord>(getCreateRunLiveSnapshotUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(captureLiveSnapshotRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateRunLiveSnapshotMutationKey = () => ['createRunLiveSnapshot'] as const;
+
+export const getCreateRunLiveSnapshotMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRunLiveSnapshot>>, TError,CreateRunLiveSnapshotMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createRunLiveSnapshot>>, TError,CreateRunLiveSnapshotMutationVariables, TContext> => {
+
+const mutationKey = getCreateRunLiveSnapshotMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createRunLiveSnapshot>>, CreateRunLiveSnapshotMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  createRunLiveSnapshot(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateRunLiveSnapshotMutationResult = NonNullable<Awaited<ReturnType<typeof createRunLiveSnapshot>>>
+    export type CreateRunLiveSnapshotMutationBody = CaptureLiveSnapshotRequest
+    export type CreateRunLiveSnapshotMutationError = ErrorModel
+    export type CreateRunLiveSnapshotMutationVariables = {id: number;data: CaptureLiveSnapshotRequest}
+
+    /** @summary Capture or record a Level-2 WorktreeTreeSHA checkpoint in refs/vernier/live/<run_id> */
+export const useCreateRunLiveSnapshot = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRunLiveSnapshot>>, TError,CreateRunLiveSnapshotMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createRunLiveSnapshot>>,
+        TError,
+        CreateRunLiveSnapshotMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateRunLiveSnapshotMutationOptions(options), queryClient);
+    }
+
+export const getCreateRunWriteBlobSnapshotUrl = (id: number,) => {
+
+
+
+
+  return `/api/runs/${id}/snapshots/blobs`
+}
+
+/**
+ * @summary Record a Level-1 O(1) per-file write blob snapshot for an active work_run
+ */
+export const createRunWriteBlobSnapshot = async (id: number,
+    recordWriteBlobSnapshotRequest: RecordWriteBlobSnapshotRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RunWriteBlobSnapshot> => {
+
+  return deskFetch<RunWriteBlobSnapshot>(getCreateRunWriteBlobSnapshotUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(recordWriteBlobSnapshotRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateRunWriteBlobSnapshotMutationKey = () => ['createRunWriteBlobSnapshot'] as const;
+
+export const getCreateRunWriteBlobSnapshotMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>, TError,CreateRunWriteBlobSnapshotMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>, TError,CreateRunWriteBlobSnapshotMutationVariables, TContext> => {
+
+const mutationKey = getCreateRunWriteBlobSnapshotMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>, CreateRunWriteBlobSnapshotMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  createRunWriteBlobSnapshot(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateRunWriteBlobSnapshotMutationResult = NonNullable<Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>>
+    export type CreateRunWriteBlobSnapshotMutationBody = RecordWriteBlobSnapshotRequest
+    export type CreateRunWriteBlobSnapshotMutationError = ErrorModel
+    export type CreateRunWriteBlobSnapshotMutationVariables = {id: number;data: RecordWriteBlobSnapshotRequest}
+
+    /** @summary Record a Level-1 O(1) per-file write blob snapshot for an active work_run */
+export const useCreateRunWriteBlobSnapshot = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>, TError,CreateRunWriteBlobSnapshotMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createRunWriteBlobSnapshot>>,
+        TError,
+        CreateRunWriteBlobSnapshotMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateRunWriteBlobSnapshotMutationOptions(options), queryClient);
+    }
+
+export const getDiffRunSnapshotsUrl = (id: number,
+    params?: DiffRunSnapshotsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/runs/${id}/snapshots/diff?${stringifiedParams}` : `/api/runs/${id}/snapshots/diff`
+}
+
+/**
+ * @summary Compute bounded tree..tree unified diff between two live checkpoints
+ */
+export const diffRunSnapshots = async (id: number,
+    params?: DiffRunSnapshotsParams, options?: Parameters<typeof deskFetch>[1]): Promise<RunSnapshotDiffResponse> => {
+
+  return deskFetch<RunSnapshotDiffResponse>(getDiffRunSnapshotsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDiffRunSnapshotsQueryKey = (id: number,
+    params?: DiffRunSnapshotsParams,) => {
+    const queryKey = [
+    `/api/runs/${id}/snapshots/diff`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getDiffRunSnapshotsQueryOptions = <TData = Awaited<ReturnType<typeof diffRunSnapshots>>, TError = ErrorModel>(id: number,
+    params?: DiffRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDiffRunSnapshotsQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof diffRunSnapshots>>> = ({ signal }) => diffRunSnapshots(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> }
+}
+
+export type DiffRunSnapshotsQueryResult = NonNullable<Awaited<ReturnType<typeof diffRunSnapshots>>>
+export type DiffRunSnapshotsQueryError = ErrorModel
+
+
+/** @summary Compute bounded tree..tree unified diff between two live checkpoints */
+export function useDiffRunSnapshots<TData = Awaited<ReturnType<typeof diffRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params: undefined |  DiffRunSnapshotsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof diffRunSnapshots>>,
+          TError,
+          Awaited<ReturnType<typeof diffRunSnapshots>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> }
+/** @summary Compute bounded tree..tree unified diff between two live checkpoints */
+export function useDiffRunSnapshots<TData = Awaited<ReturnType<typeof diffRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: DiffRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof diffRunSnapshots>>,
+          TError,
+          Awaited<ReturnType<typeof diffRunSnapshots>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> }
+/** @summary Compute bounded tree..tree unified diff between two live checkpoints */
+export function useDiffRunSnapshots<TData = Awaited<ReturnType<typeof diffRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: DiffRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> }
+/** @summary Compute bounded tree..tree unified diff between two live checkpoints */
+export function useDiffRunSnapshots<TData = Awaited<ReturnType<typeof diffRunSnapshots>>, TError = ErrorModel>(
+ id: number,
+    params?: DiffRunSnapshotsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof diffRunSnapshots>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> } {
+
+  const queryOptions = getDiffRunSnapshotsQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof diffRunSnapshots>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export const getPostSearchUrl = () => {
 
@@ -9285,6 +10127,610 @@ export const useResolveTaskAttention = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getResolveTaskAttentionMutationOptions(options), queryClient);
+    }
+
+export const getListTaskHunkNotesUrl = (id: string,
+    params?: ListTaskHunkNotesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/tasks/${id}/hunk-notes?${stringifiedParams}` : `/api/tasks/${id}/hunk-notes`
+}
+
+/**
+ * @summary List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063)
+ */
+export const listTaskHunkNotes = async (id: string,
+    params?: ListTaskHunkNotesParams, options?: Parameters<typeof deskFetch>[1]): Promise<OperatorHunkNotesListResponse> => {
+
+  return deskFetch<OperatorHunkNotesListResponse>(getListTaskHunkNotesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListTaskHunkNotesQueryKey = (id: string,
+    params?: ListTaskHunkNotesParams,) => {
+    const queryKey = [
+    `/api/tasks/${id}/hunk-notes`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListTaskHunkNotesQueryOptions = <TData = Awaited<ReturnType<typeof listTaskHunkNotes>>, TError = ErrorModel>(id: string,
+    params?: ListTaskHunkNotesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListTaskHunkNotesQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listTaskHunkNotes>>> = ({ signal }) => listTaskHunkNotes(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> }
+}
+
+export type ListTaskHunkNotesQueryResult = NonNullable<Awaited<ReturnType<typeof listTaskHunkNotes>>>
+export type ListTaskHunkNotesQueryError = ErrorModel
+
+
+/** @summary List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063) */
+export function useListTaskHunkNotes<TData = Awaited<ReturnType<typeof listTaskHunkNotes>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  ListTaskHunkNotesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listTaskHunkNotes>>,
+          TError,
+          Awaited<ReturnType<typeof listTaskHunkNotes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> }
+/** @summary List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063) */
+export function useListTaskHunkNotes<TData = Awaited<ReturnType<typeof listTaskHunkNotes>>, TError = ErrorModel>(
+ id: string,
+    params?: ListTaskHunkNotesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listTaskHunkNotes>>,
+          TError,
+          Awaited<ReturnType<typeof listTaskHunkNotes>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> }
+/** @summary List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063) */
+export function useListTaskHunkNotes<TData = Awaited<ReturnType<typeof listTaskHunkNotes>>, TError = ErrorModel>(
+ id: string,
+    params?: ListTaskHunkNotesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> }
+/** @summary List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063) */
+export function useListTaskHunkNotes<TData = Awaited<ReturnType<typeof listTaskHunkNotes>>, TError = ErrorModel>(
+ id: string,
+    params?: ListTaskHunkNotesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listTaskHunkNotes>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> } {
+
+  const queryOptions = getListTaskHunkNotesQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listTaskHunkNotes>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateTaskHunkNoteUrl = (id: string,) => {
+
+
+
+
+  return `/api/tasks/${id}/hunk-notes`
+}
+
+/**
+ * @summary Create a private operator hunk note or reply in a team review thread (ADR-0062, ADR-0063)
+ */
+export const createTaskHunkNote = async (id: string,
+    createOperatorHunkNoteInput: CreateOperatorHunkNoteInput, options?: Parameters<typeof deskFetch>[1]): Promise<OperatorHunkNote> => {
+
+  return deskFetch<OperatorHunkNote>(getCreateTaskHunkNoteUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createOperatorHunkNoteInput)
+  }
+);}
+
+
+
+
+
+export const getCreateTaskHunkNoteMutationKey = () => ['createTaskHunkNote'] as const;
+
+export const getCreateTaskHunkNoteMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTaskHunkNote>>, TError,CreateTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createTaskHunkNote>>, TError,CreateTaskHunkNoteMutationVariables, TContext> => {
+
+const mutationKey = getCreateTaskHunkNoteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createTaskHunkNote>>, CreateTaskHunkNoteMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  createTaskHunkNote(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateTaskHunkNoteMutationResult = NonNullable<Awaited<ReturnType<typeof createTaskHunkNote>>>
+    export type CreateTaskHunkNoteMutationBody = CreateOperatorHunkNoteInput
+    export type CreateTaskHunkNoteMutationError = ErrorModel
+    export type CreateTaskHunkNoteMutationVariables = {id: string;data: CreateOperatorHunkNoteInput}
+
+    /** @summary Create a private operator hunk note or reply in a team review thread (ADR-0062, ADR-0063) */
+export const useCreateTaskHunkNote = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTaskHunkNote>>, TError,CreateTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createTaskHunkNote>>,
+        TError,
+        CreateTaskHunkNoteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateTaskHunkNoteMutationOptions(options), queryClient);
+    }
+
+export const getDeleteTaskHunkNoteUrl = (id: string,
+    noteId: number,) => {
+
+
+
+
+  return `/api/tasks/${id}/hunk-notes/${noteId}`
+}
+
+/**
+ * @summary Delete a private operator hunk note and cascade its thread replies
+ */
+export const deleteTaskHunkNote = async (id: string,
+    noteId: number, options?: Parameters<typeof deskFetch>[1]): Promise<DeleteOperatorHunkNoteResponse> => {
+
+  return deskFetch<DeleteOperatorHunkNoteResponse>(getDeleteTaskHunkNoteUrl(id,noteId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteTaskHunkNoteMutationKey = () => ['deleteTaskHunkNote'] as const;
+
+export const getDeleteTaskHunkNoteMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTaskHunkNote>>, TError,DeleteTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteTaskHunkNote>>, TError,DeleteTaskHunkNoteMutationVariables, TContext> => {
+
+const mutationKey = getDeleteTaskHunkNoteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteTaskHunkNote>>, DeleteTaskHunkNoteMutationVariables> = (props) => {
+          const {id,noteId} = props ?? {};
+
+          return  deleteTaskHunkNote(id,noteId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteTaskHunkNoteMutationResult = NonNullable<Awaited<ReturnType<typeof deleteTaskHunkNote>>>
+
+    export type DeleteTaskHunkNoteMutationError = ErrorModel
+    export type DeleteTaskHunkNoteMutationVariables = {id: string;noteId: number}
+
+    /** @summary Delete a private operator hunk note and cascade its thread replies */
+export const useDeleteTaskHunkNote = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTaskHunkNote>>, TError,DeleteTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteTaskHunkNote>>,
+        TError,
+        DeleteTaskHunkNoteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteTaskHunkNoteMutationOptions(options), queryClient);
+    }
+
+export const getUpdateTaskHunkNoteUrl = (id: string,
+    noteId: number,) => {
+
+
+
+
+  return `/api/tasks/${id}/hunk-notes/${noteId}`
+}
+
+/**
+ * @summary Update body or active/resolved status of a private operator hunk note
+ */
+export const updateTaskHunkNote = async (id: string,
+    noteId: number,
+    updateOperatorHunkNoteInput: UpdateOperatorHunkNoteInput, options?: Parameters<typeof deskFetch>[1]): Promise<OperatorHunkNote> => {
+
+  return deskFetch<OperatorHunkNote>(getUpdateTaskHunkNoteUrl(id,noteId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateOperatorHunkNoteInput)
+  }
+);}
+
+
+
+
+
+export const getUpdateTaskHunkNoteMutationKey = () => ['updateTaskHunkNote'] as const;
+
+export const getUpdateTaskHunkNoteMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTaskHunkNote>>, TError,UpdateTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateTaskHunkNote>>, TError,UpdateTaskHunkNoteMutationVariables, TContext> => {
+
+const mutationKey = getUpdateTaskHunkNoteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateTaskHunkNote>>, UpdateTaskHunkNoteMutationVariables> = (props) => {
+          const {id,noteId,data} = props ?? {};
+
+          return  updateTaskHunkNote(id,noteId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateTaskHunkNoteMutationResult = NonNullable<Awaited<ReturnType<typeof updateTaskHunkNote>>>
+    export type UpdateTaskHunkNoteMutationBody = UpdateOperatorHunkNoteInput
+    export type UpdateTaskHunkNoteMutationError = ErrorModel
+    export type UpdateTaskHunkNoteMutationVariables = {id: string;noteId: number;data: UpdateOperatorHunkNoteInput}
+
+    /** @summary Update body or active/resolved status of a private operator hunk note */
+export const useUpdateTaskHunkNote = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTaskHunkNote>>, TError,UpdateTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateTaskHunkNote>>,
+        TError,
+        UpdateTaskHunkNoteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateTaskHunkNoteMutationOptions(options), queryClient);
+    }
+
+export const getPromoteTaskHunkNoteUrl = (id: string,
+    noteId: number,) => {
+
+
+
+
+  return `/api/tasks/${id}/hunk-notes/${noteId}/promote`
+}
+
+/**
+ * @summary Explicitly promote a private hunk note into an immutable review_diff_comment
+ */
+export const promoteTaskHunkNote = async (id: string,
+    noteId: number,
+    promoteOperatorHunkNoteInput: PromoteOperatorHunkNoteInput, options?: Parameters<typeof deskFetch>[1]): Promise<PromoteOperatorHunkNoteResponse> => {
+
+  return deskFetch<PromoteOperatorHunkNoteResponse>(getPromoteTaskHunkNoteUrl(id,noteId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(promoteOperatorHunkNoteInput)
+  }
+);}
+
+
+
+
+
+export const getPromoteTaskHunkNoteMutationKey = () => ['promoteTaskHunkNote'] as const;
+
+export const getPromoteTaskHunkNoteMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof promoteTaskHunkNote>>, TError,PromoteTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof promoteTaskHunkNote>>, TError,PromoteTaskHunkNoteMutationVariables, TContext> => {
+
+const mutationKey = getPromoteTaskHunkNoteMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof promoteTaskHunkNote>>, PromoteTaskHunkNoteMutationVariables> = (props) => {
+          const {id,noteId,data} = props ?? {};
+
+          return  promoteTaskHunkNote(id,noteId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PromoteTaskHunkNoteMutationResult = NonNullable<Awaited<ReturnType<typeof promoteTaskHunkNote>>>
+    export type PromoteTaskHunkNoteMutationBody = PromoteOperatorHunkNoteInput
+    export type PromoteTaskHunkNoteMutationError = ErrorModel
+    export type PromoteTaskHunkNoteMutationVariables = {id: string;noteId: number;data: PromoteOperatorHunkNoteInput}
+
+    /** @summary Explicitly promote a private hunk note into an immutable review_diff_comment */
+export const usePromoteTaskHunkNote = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof promoteTaskHunkNote>>, TError,PromoteTaskHunkNoteMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof promoteTaskHunkNote>>,
+        TError,
+        PromoteTaskHunkNoteMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPromoteTaskHunkNoteMutationOptions(options), queryClient);
+    }
+
+export const getGetTaskProvenanceUrl = (id: string,
+    params?: GetTaskProvenanceParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/tasks/${id}/provenance?${stringifiedParams}` : `/api/tasks/${id}/provenance`
+}
+
+/**
+ * @summary Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061)
+ */
+export const getTaskProvenance = async (id: string,
+    params?: GetTaskProvenanceParams, options?: Parameters<typeof deskFetch>[1]): Promise<ReviewProvenanceResponse> => {
+
+  return deskFetch<ReviewProvenanceResponse>(getGetTaskProvenanceUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetTaskProvenanceQueryKey = (id: string,
+    params?: GetTaskProvenanceParams,) => {
+    const queryKey = [
+    `/api/tasks/${id}/provenance`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetTaskProvenanceQueryOptions = <TData = Awaited<ReturnType<typeof getTaskProvenance>>, TError = ErrorModel>(id: string,
+    params?: GetTaskProvenanceParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetTaskProvenanceQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getTaskProvenance>>> = ({ signal }) => getTaskProvenance(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> }
+}
+
+export type GetTaskProvenanceQueryResult = NonNullable<Awaited<ReturnType<typeof getTaskProvenance>>>
+export type GetTaskProvenanceQueryError = ErrorModel
+
+
+/** @summary Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061) */
+export function useGetTaskProvenance<TData = Awaited<ReturnType<typeof getTaskProvenance>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  GetTaskProvenanceParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskProvenance>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskProvenance>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061) */
+export function useGetTaskProvenance<TData = Awaited<ReturnType<typeof getTaskProvenance>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskProvenanceParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskProvenance>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskProvenance>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061) */
+export function useGetTaskProvenance<TData = Awaited<ReturnType<typeof getTaskProvenance>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskProvenanceParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> }
+/** @summary Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061) */
+export function useGetTaskProvenance<TData = Awaited<ReturnType<typeof getTaskProvenance>>, TError = ErrorModel>(
+ id: string,
+    params?: GetTaskProvenanceParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskProvenance>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> } {
+
+  const queryOptions = getGetTaskProvenanceQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getTaskProvenance>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getPostTaskReviewSubthreadUrl = (id: string,) => {
+
+
+
+
+  return `/api/tasks/${id}/review-subthread`
+}
+
+/**
+ * @summary Run an ephemeral Read-only Review Subthread grounded on FactSheet, EpisodeTrace, snapshots, HunkProvenance, Evaluator, and specs (ADR-0063 §5)
+ */
+export const postTaskReviewSubthread = async (id: string,
+    reviewSubthreadRequest: ReviewSubthreadRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ReviewSubthreadResult> => {
+
+  return deskFetch<ReviewSubthreadResult>(getPostTaskReviewSubthreadUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(reviewSubthreadRequest)
+  }
+);}
+
+
+
+
+
+export const getPostTaskReviewSubthreadMutationKey = () => ['postTaskReviewSubthread'] as const;
+
+export const getPostTaskReviewSubthreadMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postTaskReviewSubthread>>, TError,PostTaskReviewSubthreadMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postTaskReviewSubthread>>, TError,PostTaskReviewSubthreadMutationVariables, TContext> => {
+
+const mutationKey = getPostTaskReviewSubthreadMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postTaskReviewSubthread>>, PostTaskReviewSubthreadMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  postTaskReviewSubthread(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostTaskReviewSubthreadMutationResult = NonNullable<Awaited<ReturnType<typeof postTaskReviewSubthread>>>
+    export type PostTaskReviewSubthreadMutationBody = ReviewSubthreadRequest
+    export type PostTaskReviewSubthreadMutationError = ErrorModel
+    export type PostTaskReviewSubthreadMutationVariables = {id: string;data: ReviewSubthreadRequest}
+
+    /** @summary Run an ephemeral Read-only Review Subthread grounded on FactSheet, EpisodeTrace, snapshots, HunkProvenance, Evaluator, and specs (ADR-0063 §5) */
+export const usePostTaskReviewSubthread = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postTaskReviewSubthread>>, TError,PostTaskReviewSubthreadMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postTaskReviewSubthread>>,
+        TError,
+        PostTaskReviewSubthreadMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostTaskReviewSubthreadMutationOptions(options), queryClient);
     }
 
 export const getGetTelemetryUrl = (params?: GetTelemetryParams,) => {

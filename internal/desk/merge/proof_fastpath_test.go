@@ -89,6 +89,7 @@ func TestVerifiedTreeFastPath(t *testing.T) {
 }
 
 func testCanReuseVerifiedEvidenceFailClosed(t *testing.T) {
+	t.Parallel()
 	tree := strings.Repeat("a", 40)
 	otherTree := strings.Repeat("b", 40)
 	validDigest := strings.Repeat("c", 64)
@@ -145,6 +146,7 @@ func testCanReuseVerifiedEvidenceFailClosed(t *testing.T) {
 }
 
 func testExactFFTreeReusesProof(t *testing.T) {
+	t.Parallel()
 	repo, runGit, commitFile := initSuiteGitRepo(t)
 	base := runGit("rev-parse", "main")
 	runGit("switch", "-c", "feat/ff-reuse", base)
@@ -152,8 +154,7 @@ func testExactFFTreeReusesProof(t *testing.T) {
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
 
 	evalLog := filepath.Join(t.TempDir(), "ff-reuse.log")
-	t.Setenv("VRN_TEST_FF_REUSE_LOG", evalLog)
-	cmd := `echo ran >> "$VRN_TEST_FF_REUSE_LOG"`
+	cmd := "echo ran >> " + shellQuote(evalLog)
 
 	proofEv, _ := makeRealEvalProof(t, repo, candSHA, "unit", cmd)
 	if got := countLines(evalLog); got != 1 {
@@ -180,6 +181,7 @@ func testExactFFTreeReusesProof(t *testing.T) {
 }
 
 func testDifferentTree3WayAlwaysReruns(t *testing.T) {
+	t.Parallel()
 	repo, runGit, commitFile := initSuiteGitRepo(t)
 	base := runGit("rev-parse", "main")
 	runGit("switch", "-c", "feat/3way", base)
@@ -187,8 +189,7 @@ func testDifferentTree3WayAlwaysReruns(t *testing.T) {
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
 
 	evalLog := filepath.Join(t.TempDir(), "3way.log")
-	t.Setenv("VRN_TEST_3WAY_LOG", evalLog)
-	cmd := `echo ran >> "$VRN_TEST_3WAY_LOG"`
+	cmd := "echo ran >> " + shellQuote(evalLog)
 
 	proofEv, _ := makeRealEvalProof(t, repo, candSHA, "unit", cmd)
 	if got := countLines(evalLog); got != 1 {
@@ -221,6 +222,7 @@ func testDifferentTree3WayAlwaysReruns(t *testing.T) {
 }
 
 func testDirtyOrMissingEvidenceAlwaysReruns(t *testing.T) {
+	t.Parallel()
 	repo, runGit, commitFile := initSuiteGitRepo(t)
 	base := runGit("rev-parse", "main")
 	runGit("switch", "-c", "feat/dirty-check", base)
@@ -228,8 +230,7 @@ func testDirtyOrMissingEvidenceAlwaysReruns(t *testing.T) {
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
 
 	evalLog := filepath.Join(t.TempDir(), "dirty-missing.log")
-	t.Setenv("VRN_TEST_DIRTY_MISSING_LOG", evalLog)
-	cmd := `echo ran >> "$VRN_TEST_DIRTY_MISSING_LOG"`
+	cmd := "echo ran >> " + shellQuote(evalLog)
 	proofEv, _ := makeRealEvalProof(t, repo, candSHA, "unit", cmd)
 
 	dirtyEv := proofEv
@@ -266,6 +267,7 @@ func testDirtyOrMissingEvidenceAlwaysReruns(t *testing.T) {
 }
 
 func testPolicyBlobChangeInvalidatesFastPath(t *testing.T) {
+	t.Parallel()
 	repo, runGit, commitFile := initSuiteGitRepo(t)
 	commitFile(".vernier/policy.yaml", "worktree:\n  bootstrap_cmd: none\n")
 	base := runGit("rev-parse", "main")
@@ -274,8 +276,7 @@ func testPolicyBlobChangeInvalidatesFastPath(t *testing.T) {
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
 
 	evalLog := filepath.Join(t.TempDir(), "policy-bind.log")
-	t.Setenv("VRN_TEST_POLICY_BIND_LOG", evalLog)
-	cmd := `echo ran >> "$VRN_TEST_POLICY_BIND_LOG"`
+	cmd := "echo ran >> " + shellQuote(evalLog)
 	proofEv, _ := makeRealEvalProof(t, repo, candSHA, "unit", cmd)
 
 	runGit("switch", "main")
@@ -310,13 +311,10 @@ func testAlwaysRunAndDiffAndMigrations(t *testing.T) {
 	projectLog := filepath.Join(tmp, "project.log")
 	holdoutLog := filepath.Join(tmp, "holdout.log")
 	canaryLog := filepath.Join(tmp, "canary.log")
-	t.Setenv("VRN_TEST_FF_PROJ_LOG", projectLog)
-	t.Setenv("VRN_TEST_FF_HOLD_LOG", holdoutLog)
-	t.Setenv("VRN_TEST_FF_CAN_LOG", canaryLog)
 
-	projCmd := `echo proj >> "$VRN_TEST_FF_PROJ_LOG"`
-	holdCmd := `echo hold >> "$VRN_TEST_FF_HOLD_LOG"`
-	canCmd := `echo can >> "$VRN_TEST_FF_CAN_LOG"`
+	projCmd := "echo proj >> " + shellQuote(projectLog)
+	holdCmd := "echo hold >> " + shellQuote(holdoutLog)
+	canCmd := "echo can >> " + shellQuote(canaryLog)
 
 	_, projReport := makeRealEvalProof(t, repo, candSHA, "unit", projCmd)
 	_, holdReport := makeRealEvalProof(t, repo, candSHA, "holdout-auth", holdCmd)
@@ -393,6 +391,7 @@ func testAlwaysRunAndDiffAndMigrations(t *testing.T) {
 }
 
 func testProofCacheEnlargedCapAndTTL(t *testing.T) {
+	t.Parallel()
 	if integrationProofCacheCap < 64 {
 		t.Fatalf("integrationProofCacheCap = %d, want >= 64", integrationProofCacheCap)
 	}

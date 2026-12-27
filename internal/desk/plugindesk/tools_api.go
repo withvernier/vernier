@@ -36,7 +36,8 @@ type sourceFetchHTTPRequest struct {
 	MaxBytes int64  `json:"max_bytes,omitempty"`
 }
 
-// ToolsBridge returns the Runtime's lazily initialized plugins.ToolsBridge.
+// ToolsBridge returns the Runtime's lazily initialized plugins.ToolsBridge
+// configured in strict fail-closed write-approval mode (ADR-0064).
 func (rt *Runtime) ToolsBridge() (*plugins.ToolsBridge, error) {
 	if rt == nil || rt.reg == nil {
 		return nil, errors.New("plugindesk: runtime or registry is nil")
@@ -46,12 +47,23 @@ func (rt *Runtime) ToolsBridge() (*plugins.ToolsBridge, error) {
 	if rt.toolsBridge != nil {
 		return rt.toolsBridge, nil
 	}
-	bridge, err := plugins.NewToolsBridge(rt.reg)
+	bridge, err := plugins.NewToolsBridge(rt.reg, plugins.WithStrictWriteApproval())
 	if err != nil {
 		return nil, err
 	}
 	rt.toolsBridge = bridge
 	return bridge, nil
+}
+
+// SetWriteApprovalVerifier installs a cryptographic WriteApprovalVerifier on the
+// Runtime's ToolsBridge while preserving strict fail-closed enforcement.
+func (rt *Runtime) SetWriteApprovalVerifier(v plugins.WriteApprovalVerifier) error {
+	bridge, err := rt.ToolsBridge()
+	if err != nil {
+		return err
+	}
+	bridge.SetWriteApprovalVerifier(v)
+	return nil
 }
 
 func mountToolsRoutes(mux *http.ServeMux, resolve func() (*Runtime, error)) {

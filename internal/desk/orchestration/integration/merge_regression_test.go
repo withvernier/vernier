@@ -113,9 +113,13 @@ func TestDerivedPendingStartMatchesSchedule(t *testing.T) {
 		t.Fatalf("scheduler report=%+v err=%v", report, err)
 	}
 	second.Run = criticalAccept(t, &f.client, second).Run
-	// The start exception must not allow concurrent submissions of the same output.
+	// Derived-only overlap on submit is allowed under a valid pinned derived_paths policy (3ecce880).
 	second.Action, second.Body, second.SHA = "submit", "tested", updateOutput("2")
-	f.blockedCandidate(t, second, generatedDBPath)
+	f.post(t, second, 200)
+	// Non-derived overlap with an existing pending part must still fail closed.
+	f.git("switch", "-c", "feat/three", "main")
+	third := f.candidateStart(t, "third", generatedDBPath, "a.go")
+	f.blockedCandidate(t, third, "a.go")
 }
 
 func TestMergeCleanupPreservesUnrelatedWorktree(t *testing.T) {

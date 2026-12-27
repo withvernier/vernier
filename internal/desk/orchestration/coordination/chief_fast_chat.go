@@ -246,14 +246,9 @@ func (e *ChiefEngine) buildFastStateSnapshot(ctx context.Context, q *dbgen.Queri
 	} else if stateErr != nil {
 		pgops.LogNonFatalErr("chief.fast_snapshot.read_open_state", stateErr, context.Canceled)
 	}
-	if eng := e.app.CoordinatorEngine(); eng != nil {
-		eng.mu.RLock()
-		cached := eng.lastReport
-		eng.mu.RUnlock()
-		if len(cached.Compatible) > 0 || len(cached.Waiting) > 0 {
-			report.Compatible = slices.Clone(cached.Compatible)
-			report.Waiting = slices.Clone(cached.Waiting)
-		}
+	if cached, _, ok := e.cachedScheduleReport(); ok {
+		report.Compatible = slices.Clone(cached.Compatible)
+		report.Waiting = slices.Clone(cached.Waiting)
 	}
 
 	dispatchIDByKey, activeRuns := coord.BuildChiefActiveRuns(dispatches, report.Active)
@@ -454,7 +449,14 @@ func (e *ChiefEngine) executeFastChatTurn(
 		pgops.LogNonFatalErr("chief.fast_chat_build_prompt", err)
 		return dbgen.CoordinatorTurn{}, true, nil
 	}
+	freshnessNote, scheduleDegraded := e.scheduleTimeoutFreshness(time.Now().UTC())
+	if scheduleDegraded {
+		prompt += "\nSchedule freshness notice: " + freshnessNote + "\n"
+	}
 	if directTurn, handled, directErr := e.tryExecuteDirectFastChat(ctx, q, snap, sess, batch, instr, pktRaw, prompt); handled {
+		if directErr == nil && scheduleDegraded && directTurn.Status == coordinator.TurnStatusCompleted {
+			directTurn = e.applyWakeFreshnessFooter(ctx, q, directTurn, freshnessNote)
+		}
 		return directTurn, false, directErr
 	}
 	fastProfileID, fastProfile, profErr := e.resolveFastChiefProfile(snap.ChiefSettings)
@@ -507,6 +509,9 @@ func (e *ChiefEngine) executeFastChatTurn(
 		}
 		e.recordChiefTurnTelemetry(ctx, fastChatActorKind, fastProfileID, st, execRes, telErr, time.Since(startedAt))
 		return dbgen.CoordinatorTurn{}, true, nil
+	}
+	if scheduleDegraded {
+		replyText = appendScheduleFreshnessFooter(replyText, freshnessNote)
 	}
 
 	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{

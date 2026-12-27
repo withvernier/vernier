@@ -22,6 +22,12 @@
         "required": true
       },
       {
+        "name": "ca_cert_pem",
+        "type": "string",
+        "description": "Optional PEM-encoded custom Root CA certificate(s) appended to SystemCertPool for self-hosted Jira TLS verification",
+        "max_length": 65536
+      },
+      {
         "name": "timeout_seconds",
         "type": "int",
         "description": "Per-request HTTP timeout in seconds",
