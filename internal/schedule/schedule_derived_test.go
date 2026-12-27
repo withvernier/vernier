@@ -232,10 +232,10 @@ func TestDerivedPathsPendingIndexExclusion(t *testing.T) {
 		Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}},
 		Tasks: []Task{
 			{
-				ID: "t1", Number: 1, Title: "P1 · accepted unmerged", Kind: "work", Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+				ID: "t1", Number: 1, Title: "P1 · review unmerged", Kind: "work", Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
 				Parts: []PartSpec{{
 					Key:     "R1",
-					State:   "accepted",
+					State:   "review",
 					Paths:   []string{"internal/desk/a.go", "internal/desk/dbgen/", "web/openapi.json"},
 					Commits: map[string]string{"repo": r1SHA},
 					Due:     []string{"repo"},
