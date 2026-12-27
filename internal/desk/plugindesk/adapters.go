@@ -13,10 +13,11 @@ import (
 	"vernier/internal/plugins"
 	"vernier/internal/rag"
 	"vernier/internal/research"
+	"vernier/internal/runtimeconfig"
 	"vernier/pkg/pluginapi"
 )
 
-// PluginConfig configures out-of-process plugin discovery and trust pins from CLI flags or env.
+// PluginConfig configures out-of-process plugin discovery and trust pins from CLI flags or runtimeconfig.
 type PluginConfig struct {
 	PluginsDir  string
 	CustomDir   string
@@ -24,22 +25,55 @@ type PluginConfig struct {
 	AllowCustom bool
 }
 
-// PluginConfigFromEnv reads out-of-process plugin runtime configuration from VRN_PLUGINS_* env vars.
-func PluginConfigFromEnv() PluginConfig {
-	pinsFile := cmp.Or(
-		strings.TrimSpace(os.Getenv("VRN_PLUGIN_PINS_FILE")),
-		strings.TrimSpace(os.Getenv("VRN_PLUGINS_PINS_FILE")),
-	)
+// PluginConfigFromRuntimeConfig converts a typed runtimeconfig.Plugins section into PluginConfig.
+func PluginConfigFromRuntimeConfig(cfg runtimeconfig.Plugins) PluginConfig {
 	return PluginConfig{
-		PluginsDir:  strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR")),
-		CustomDir:   strings.TrimSpace(os.Getenv("VRN_PLUGINS_CUSTOM_DIR")),
-		PinsFile:    pinsFile,
-		AllowCustom: parsePluginEnvBool(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")),
+		PluginsDir:  strings.TrimSpace(cfg.Dir),
+		CustomDir:   strings.TrimSpace(cfg.CustomDir),
+		PinsFile:    strings.TrimSpace(cfg.PinsFile),
+		AllowCustom: runtimeconfig.BoolValue(cfg.AllowCustom, false),
 	}
 }
 
-func parsePluginEnvBool(raw string) bool {
-	return slices.Contains([]string{"1", "true", "yes", "on"}, strings.ToLower(strings.TrimSpace(raw)))
+func effectivePluginsConfig(opts RuntimeOptions) runtimeconfig.Plugins {
+	if opts.PluginsConfig != nil {
+		return *opts.PluginsConfig
+	}
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Plugins
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{
+		LookupEnv: filteredPluginsEnvLookup,
+	}); err == nil {
+		return snap.Config.Plugins
+	}
+	return runtimeconfig.Plugins{}
+}
+
+func filteredPluginsEnvLookup(key string) (string, bool) {
+	switch key {
+	case "VRN_PLUGINS_DIR", "VRN_PLUGINS_CUSTOM_DIR", "VRN_PLUGINS_ALLOW_CUSTOM",
+		"VRN_PLUGINS_PINS_FILE", "VRN_PLUGIN_PINS_FILE":
+	default:
+		return "", false
+	}
+	prefix := key + "="
+	for _, entry := range os.Environ() {
+		if val, ok := strings.CutPrefix(entry, prefix); ok {
+			if strings.TrimSpace(val) == "" {
+				return "", false
+			}
+			return val, true
+		}
+	}
+	return "", false
+}
+
+// PluginConfigFromEnv resolves out-of-process plugin runtime configuration through runtimeconfig
+// (unified compat registry for VRN_PLUGINS_DIR, VRN_PLUGINS_CUSTOM_DIR, VRN_PLUGINS_ALLOW_CUSTOM,
+// VRN_PLUGINS_PINS_FILE, and deprecated VRN_PLUGIN_PINS_FILE).
+func PluginConfigFromEnv() PluginConfig {
+	return PluginConfigFromRuntimeConfig(effectivePluginsConfig(RuntimeOptions{}))
 }
 
 // OpenRuntimeWithConfig initializes a per-project Runtime applying optional CLI/env PluginConfig
@@ -62,8 +96,7 @@ func OpenRuntimeWithConfig(opts RuntimeOptions, cfg *PluginConfig) (*Runtime, er
 	projID := cmp.Or(strings.TrimSpace(opts.ProjectID), "local")
 	pinsPath := cmp.Or(
 		strings.TrimSpace(cfg.PinsFile),
-		strings.TrimSpace(os.Getenv("VRN_PLUGIN_PINS_FILE")),
-		strings.TrimSpace(os.Getenv("VRN_PLUGINS_PINS_FILE")),
+		strings.TrimSpace(effectivePluginsConfig(opts).PinsFile),
 	)
 	scratchRoot, statePath := "", ""
 	if root := strings.TrimSpace(opts.AuthRoot); root != "" {

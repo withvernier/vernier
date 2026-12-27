@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"vernier/internal/processenv"
 )
 
 const (
@@ -129,7 +131,7 @@ func IsSecretEnvKey(key string) bool {
 	if upper == "" {
 		return true
 	}
-	if IsForbiddenEnvKey(upper) {
+	if IsForbiddenEnvKey(upper) || processenv.IsForbiddenKey(upper) {
 		return true
 	}
 	if safeEnvAllowlist[upper] {

@@ -28,6 +28,7 @@ var (
 	defaultACLRuleMap     = map[string]aclRuleSpec{
 		// Server mode, thin-client capability discovery, and OAuth2/OIDC auth endpoints.
 		"GET /api/capabilities":               aclAllRoles,
+		"GET /api/config/effective":           aclOperatorAdmin,
 		"GET /api/auth/me":                    aclAllRoles,
 		"GET /api/auth/login/{provider}":      aclAllRoles,
 		"GET /api/auth/callback/{provider}":   aclAllRoles,

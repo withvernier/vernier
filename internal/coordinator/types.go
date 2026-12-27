@@ -4,8 +4,39 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"vernier/internal/processenv"
 )
+
+// HostCLISemaphoreConfig injects host-wide CLI semaphore bounds (ADR-0065).
+type HostCLISemaphoreConfig struct {
+	Dir         string
+	MaxParallel int
+	WaitTimeout time.Duration
+}
+
+var defaultHostCLICfg atomic.Pointer[HostCLISemaphoreConfig]
+
+// SetDefaultHostCLIConfig injects default host CLI semaphore settings via DI.
+func SetDefaultHostCLIConfig(cfg *HostCLISemaphoreConfig) {
+	if cfg == nil {
+		defaultHostCLICfg.Store(nil)
+		return
+	}
+	cp := *cfg
+	defaultHostCLICfg.Store(&cp)
+}
+
+func currentHostCLIConfig() *HostCLISemaphoreConfig {
+	cfg := defaultHostCLICfg.Load()
+	if cfg == nil {
+		return nil
+	}
+	cp := *cfg
+	return &cp
+}
 
 const (
 	ModeSuggest = "suggest"
@@ -403,12 +434,12 @@ func ValidateRunnersConfig(cfg RunnersConfig) error {
 			return fmt.Errorf("runner profile %q: unsupported prompt_mode %q", id, prof.PromptMode)
 		}
 		for _, k := range prof.EnvAllow {
-			if forbiddenEnvKeys[strings.ToUpper(strings.TrimSpace(k))] {
+			if processenv.IsForbiddenKey(k) || forbiddenEnvKeys[strings.ToUpper(strings.TrimSpace(k))] {
 				return fmt.Errorf("runner profile %q: env_allow must not include operator/connector token %q", id, k)
 			}
 		}
 		for k := range prof.Env {
-			if forbiddenEnvKeys[strings.ToUpper(strings.TrimSpace(k))] {
+			if processenv.IsForbiddenKey(k) || forbiddenEnvKeys[strings.ToUpper(strings.TrimSpace(k))] {
 				return fmt.Errorf("runner profile %q: env must not include operator/connector token %q", id, k)
 			}
 		}
