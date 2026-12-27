@@ -578,6 +578,7 @@ func pluginsFor(a *App) (*plugindesk.Runtime, error) {
 		IsRemote:        creds.IsRemote(),
 		OperatorToken:   creds.OperatorToken(),
 		TelegramActions: newAppTelegramActions(a),
+		GitHubSink:      newAppGitHubSink(a),
 	}, a.pluginCfg)
 	if err != nil {
 		return nil, err

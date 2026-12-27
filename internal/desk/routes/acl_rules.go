@@ -197,6 +197,12 @@ var (
 		"POST /api/runners/launch":              aclOperatorAdmin,
 		"POST /api/runners/{id}/stop":           aclOperatorAdmin,
 
+		// Agent ToolsBridge plugin tools and sources (ADR-0064 Phase 5.2, 2D IFC quarantined).
+		"GET /api/agent/plugins/{id}/tools":          aclOperatorAgent,
+		"POST /api/agent/plugins/{id}/tools/call":    aclOperatorAgentWrite,
+		"GET /api/agent/plugins/{id}/sources":        aclOperatorAgent,
+		"POST /api/agent/plugins/{id}/sources/fetch": aclOperatorAgent,
+
 		// Agent coordinator views and bounded chronicle writes.
 		"GET /api/agent/coordinator/intake":          aclOperatorAgent,
 		"GET /api/agent/coordinator/intake/{id}":     aclOperatorAgent,

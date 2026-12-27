@@ -29,8 +29,12 @@ func testPluginsAPIManifest() pluginapi.Manifest {
 		Name:            "Demo Plugin",
 		Version:         "1.2.3",
 		Description:     "End-to-end test plugin for /api/plugins/*",
-		Capabilities:    []pluginapi.Capability{pluginapi.CapabilityDocumentExtract},
-		Permissions:     pluginapi.Permissions{Secrets: []string{"api_token"}},
+		Capabilities: []pluginapi.Capability{
+			pluginapi.CapabilityDocumentExtract,
+			pluginapi.CapabilityToolsProvide,
+			pluginapi.CapabilitySourceProvide,
+		},
+		Permissions: pluginapi.Permissions{Secrets: []string{"api_token"}},
 		ConfigSchema: pluginapi.ConfigSchema{
 			Fields: []pluginapi.ConfigField{
 				{Name: "mode", Type: pluginapi.FieldTypeString, Enum: []string{"fast", "strict"}, Default: "fast"},
@@ -38,6 +42,13 @@ func testPluginsAPIManifest() pluginapi.Manifest {
 				{Name: "api_token", Type: pluginapi.FieldTypeString, Secret: true},
 			},
 		},
+	}
+}
+
+func testPluginsAPIToolSpecs() []pluginapi.PluginToolSpec {
+	return []pluginapi.PluginToolSpec{
+		{Name: "demo.read", Description: "Read demo issue", ReadOnly: true},
+		{Name: "demo.write", Description: "Write demo issue", ReadOnly: false},
 	}
 }
 
@@ -65,6 +76,29 @@ func TestPluginsAPIHelperProcess(t *testing.T) {
 	if err != nil {
 		os.Exit(2)
 	}
+	_ = srv.Handle(pluginapi.MethodToolsList, func(context.Context, json.RawMessage) (any, error) {
+		return pluginapi.ToolsListResult{Tools: testPluginsAPIToolSpecs()}, nil
+	})
+	_ = srv.Handle(pluginapi.MethodToolsCall, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p pluginapi.ToolCallParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, err.Error())
+		}
+		return pluginapi.ToolCallResult{Content: "called:" + p.Name + ":" + p.CallerRole}, nil
+	})
+	_ = srv.Handle(pluginapi.MethodSourceList, func(context.Context, json.RawMessage) (any, error) {
+		return pluginapi.SourceListResult{Items: []pluginapi.SourceItem{{URI: "gh://org/app/issues/1", Title: "#1: Demo"}}}, nil
+	})
+	_ = srv.Handle(pluginapi.MethodSourceFetch, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p pluginapi.SourceFetchParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, err.Error())
+		}
+		return pluginapi.SourceFetchResult{
+			Item:    pluginapi.SourceItem{URI: p.URI, Title: "#1: Demo", MIMEType: "text/markdown"},
+			Content: "# org/app#1\nBody text",
+		}, nil
+	})
 	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		os.Exit(3)
 	}
@@ -380,5 +414,52 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 	}
 	if !restored.Enabled || restored.Config["mode"] != "strict" || !restored.Secrets["api_token"].Configured {
 		t.Fatalf("restored state mismatch: %+v", restored)
+	}
+}
+
+func TestPluginsAPIToolsAndSourcesEndToEnd(t *testing.T) {
+	const host = "127.0.0.1:8791"
+	app, h, _, manifest := setupTestPluginAppAndRegistry(t, host)
+	opTok, agTok := app.OperatorToken(), AgentToken(app)
+
+	schemaSHA, err := pluginapi.CanonicalToolSpecsSHA256(testPluginsAPIToolSpecs())
+	if err != nil {
+		t.Fatalf("CanonicalToolSpecsSHA256: %v", err)
+	}
+	trustBody := `{"tool_schema_sha256":"` + schemaSHA + `"}`
+	if rec := doPluginAPIRequest(h, host, opTok, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", trustBody); rec.Code != http.StatusOK {
+		t.Fatalf("trust = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPluginAPIRequest(h, host, opTok, http.MethodPost, "/api/plugins/"+manifest.ID+"/enable", ""); rec.Code != http.StatusOK {
+		t.Fatalf("enable = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Operator endpoints reject agents (403) and succeed for operators with 2D IFC labels.
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodGet, "/api/plugins/"+manifest.ID+"/tools", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("agent GET /api/plugins/{id}/tools = %d, want 403", rec.Code)
+	}
+	if rec := doPluginAPIRequest(h, host, opTok, http.MethodGet, "/api/plugins/"+manifest.ID+"/tools", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"demo.read"`) {
+		t.Fatalf("operator GET tools = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Agent endpoints enforce 2D IFC quarantine and write-tool bound-approval gating.
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodGet, "/api/agent/plugins/"+manifest.ID+"/tools", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"untrusted_external"`) || !strings.Contains(rec.Body.String(), `"dynamic_tail_only"`) {
+		t.Fatalf("agent GET tools = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", `{"name":"demo.read"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"called:demo.read:agent"`) {
+		t.Fatalf("agent read tool = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", `{"name":"demo.write"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("agent write tool without approval = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	writeBody := `{"name":"demo.write","bound_approval_digest":"` + strings.Repeat("b", 64) + `"}`
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", writeBody); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"called:demo.write:agent"`) {
+		t.Fatalf("agent write tool with approval = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodGet, "/api/agent/plugins/"+manifest.ID+"/sources?prefix=gh://org/app/", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `gh://org/app/issues/1`) {
+		t.Fatalf("agent GET sources = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/sources/fetch", `{"uri":"gh://org/app/issues/1"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `Body text`) {
+		t.Fatalf("agent POST sources/fetch = %d: %s", rec.Code, rec.Body.String())
 	}
 }
