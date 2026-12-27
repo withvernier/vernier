@@ -41,7 +41,66 @@ func effectiveHookTelemetryTimeoutForClient(c deskclient.Client) time.Duration {
 	return effectiveHookTelemetryTimeout(c.EffectiveOrigin())
 }
 
+type preResolvedHookRun struct {
+	resolved   bool
+	bound      *RunBinding
+	state      deskclient.State
+	taintByRun map[int64]security.TaintState
+	stateErr   error
+	runErr     error
+}
+
 func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, ev hook.HookEvent) (hook.LifecycleResult, error) {
+	return preToolCheckWithInitial(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev, nil)
+}
+
+func resolvePreToolBinding(
+	ctx context.Context,
+	c deskclient.Client,
+	workDir, taskFlag, partFlag, holderFlag string,
+	runFlag int64,
+	ev hook.HookEvent,
+	pre *preResolvedHookRun,
+) preToolRunResolution {
+	if pre == nil || !pre.resolved {
+		return resolveHookRunForPreTool(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev)
+	}
+	if pre.stateErr == nil && pre.runErr == nil && pre.bound != nil {
+		return preToolRunResolution{client: c, bound: pre.bound, state: pre.state, taintByRun: pre.taintByRun}
+	}
+	canReResolve := canReResolveHookClient(c)
+	if !canReResolve && (pre.stateErr != nil || taskFlag != "" || runFlag > 0) {
+		return preToolRunResolution{client: c, bound: pre.bound, state: pre.state, taintByRun: pre.taintByRun, stateErr: pre.stateErr, runErr: pre.runErr}
+	}
+	workResolveDir := nearestExistingDir(workDir)
+	workRoot, workInGit := canonicalGitRoot(workResolveDir)
+	resolvedFiles := workflow.ResolveHookEventFilePaths(workDir, ev.FilePaths)
+	cdDirs, hasCd := workflow.ExtractHookCdDirs(workDir, ev.Command)
+	candidates := workflow.CollectHookHintDirs(workDir, resolvedFiles, cdDirs)
+	return resolveHookRunFromCandidates(
+		ctx, c, canReResolve, workRoot, workInGit,
+		taskFlag, partFlag, holderFlag, runFlag,
+		pre.state, pre.taintByRun, pre.stateErr, pre.runErr,
+		candidates, resolvedFiles, strings.TrimSpace(ev.Command) != "", cdDirs, hasCd,
+	)
+}
+
+func isStrictlyReadOnlyPreToolEvent(ev hook.HookEvent, workDir string) bool {
+	for _, p := range ev.FilePaths {
+		if _, blocked := hook.CheckSensitivePath(p); blocked {
+			return false
+		}
+	}
+	if len(ev.FilePaths) > 0 && !workflow.IsReadOnlyToolName(ev.ToolName) {
+		return false
+	}
+	if strings.TrimSpace(ev.Command) != "" && !workflow.IsShellCommandReadOnlyForTaint(ev.Command, workDir) {
+		return false
+	}
+	return len(ev.FilePaths) > 0 || strings.TrimSpace(ev.Command) != ""
+}
+
+func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, ev hook.HookEvent, pre *preResolvedHookRun) (hook.LifecycleResult, error) {
 	if ev.Event == hook.EventGitPreCommit || ev.Event == hook.EventGitPrePush {
 		return GitCheck(ctx, workDir, ev)
 	}
@@ -51,19 +110,21 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
-	remote := c.ConfigErr == nil && c.IsRemote()
-	if remote {
+	if c.ConfigErr == nil {
 		if cached, ok := LookupCachedPolicyLease(c, workDir, taskFlag, partFlag, runFlag); ok {
 			return remotePreToolCheckWithLease(workDir, cached, ev), nil //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 		}
 	}
 
-	resolved := resolveHookRunForPreTool(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev)
+	resolved := resolvePreToolBinding(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, ev, pre)
 	defer resolved.close()
 	c = resolved.client
-	remote = c.ConfigErr == nil && c.IsRemote()
+	remote := c.ConfigErr == nil && c.IsRemote()
 	bound, s, taintByRun, resolvedFromHint, stateErr, runErr := resolved.bound, resolved.state, resolved.taintByRun, resolved.resolvedFromHint, resolved.stateErr, resolved.runErr
 	if stateErr != nil {
+		if !errors.Is(stateErr, deskclient.ErrProjectIsolationMismatch) && isStrictlyReadOnlyPreToolEvent(ev, workDir) {
+			return hook.LifecycleResult{Allowed: true}, nil
+		}
 		if taskFlag != "" || runFlag > 0 || IsBoundProjectWorktree(workDir) || resolved.failClosed {
 			return hook.LifecycleResult{
 				Allowed: false,
@@ -96,6 +157,8 @@ func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, p
 	taintState, hasTaintInfo := taintByRun[bound.RunID]
 	if !hasTaintInfo {
 		taintState = security.TaintState{Corrupted: true}
+	} else if !remote {
+		StoreLocalPolicyLease(ctx, c, workDir, bound, s, taintState)
 	}
 
 	if hasCmd {
@@ -211,23 +274,27 @@ func resolveBoundShellDirs(workDir, boundRoot string) (string, string) {
 }
 
 func ReportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport) error {
-	_, err := reportCheckOutcome(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, required, report)
+	_, err := reportCheckOutcomeWithBinding(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag, required, report, nil)
 	return err
 }
 
-func reportCheckOutcome(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport) (*RunBinding, error) {
-	bound, _, _, stateErr, runErr := ResolveRunWithTaint(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag)
-	if stateErr != nil {
-		if required || IsBoundProjectWorktree(workDir) {
-			return nil, fmt.Errorf("fail-closed: vrn-desk недоступен при проверке Stop-gate в привязанном worktree: %w", stateErr)
+func reportCheckOutcomeWithBinding(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, required bool, report hook.StopGateReport, initialBinding *RunBinding) (*RunBinding, error) {
+	bound := initialBinding
+	if bound == nil {
+		var stateErr, runErr error
+		bound, _, _, stateErr, runErr = ResolveRunWithTaint(ctx, c, workDir, taskFlag, partFlag, holderFlag, runFlag)
+		if stateErr != nil {
+			if required || IsBoundProjectWorktree(workDir) {
+				return nil, fmt.Errorf("fail-closed: vrn-desk недоступен при проверке Stop-gate в привязанном worktree: %w", stateErr)
+			}
+			return nil, nil
 		}
-		return nil, nil
-	}
-	if runErr != nil {
-		if required {
-			return nil, runErr
+		if runErr != nil {
+			if required {
+				return nil, runErr
+			}
+			return nil, nil
 		}
-		return nil, nil
 	}
 
 	type wireCheck struct {

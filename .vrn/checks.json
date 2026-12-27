@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "id": "go-vet",
+      "argv": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "timeout_sec": 60,
+      "required": true,
+      "when_changed": [
+        "**/*.go",
+        "go.mod",
+        "go.sum"
+      ]
+    }
+  ]
+}

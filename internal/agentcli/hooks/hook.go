@@ -278,19 +278,34 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	var initialState deskclient.State
 	var initialPendingAttention []hook.PendingAttention
 	var initialStateErr error
+	var preResolved preResolvedHookRun
 	if workDir != "" || explicitBinding {
-		if opts.eventKind == hook.EventPreTool && c.IsRemote() {
+		if opts.eventKind == hook.EventPreTool && c.ConfigErr == nil {
 			if cached, ok := LookupCachedPolicyLease(c, workDir, opts.task, opts.part, opts.run); ok {
 				initialBinding, initialState = cachedLeaseToBindingAndState(cached, opts.holder)
 			}
 		}
 		if initialBinding == nil {
-			if bound, st, _, pendingAtt, stateErr, runErr := resolveRunWithTaintAndAttention(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run); stateErr != nil {
+			bound, st, taintByRun, pendingAtt, stateErr, runErr := resolveRunWithTaintAndAttention(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run)
+			preResolved = preResolvedHookRun{
+				resolved:   true,
+				bound:      bound,
+				state:      st,
+				taintByRun: taintByRun,
+				stateErr:   stateErr,
+				runErr:     runErr,
+			}
+			if stateErr != nil {
 				initialStateErr = stateErr
 			} else if runErr == nil {
 				initialBinding = bound
 				initialState = st
 				initialPendingAttention = pendingAtt
+				if !c.IsRemote() && bound != nil {
+					if taintState, ok := taintByRun[bound.RunID]; ok {
+						StoreLocalPolicyLease(ctx, c, workDir, bound, st, taintState)
+					}
+				}
 			}
 		}
 	}
@@ -301,7 +316,7 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	}
 	tracker, trajectoryTracker := initHookTrackers(opts.harness, workDir, sessionKey, opts.coeditState, opts.trajectoryState)
 
-	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialPendingAttention, initialStateErr)
+	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, ev.StopHookActive, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialPendingAttention, initialStateErr, &preResolved)
 
 	blindBefore, trackBlind := snapshotBlindEditsCount(opts.eventKind, trajectoryTracker)
 	res, err := hook.HandleEvent(ctx, cfg, ev)
@@ -333,6 +348,7 @@ func buildHookLifecycleConfig(
 	c deskclient.Client,
 	opts hookCmdArgs,
 	workDir, sessionKey string,
+	stopHookActive bool,
 	tracker *hook.CoEditTracker,
 	trajectoryTracker *hook.TrajectoryTracker,
 	explicitBinding bool,
@@ -340,6 +356,7 @@ func buildHookLifecycleConfig(
 	initialState deskclient.State,
 	initialPendingAttention []hook.PendingAttention,
 	initialStateErr error,
+	preResolved *preResolvedHookRun,
 ) hook.LifecycleConfig {
 	cfg := hook.LifecycleConfig{
 		WorkDir:    workDir,
@@ -364,21 +381,29 @@ func buildHookLifecycleConfig(
 		},
 		PendingAttentionFunc: func(ctx context.Context, newOnly bool) ([]hook.PendingAttention, error) {
 			if !newOnly {
+				if stopHookActive {
+					return nil, nil
+				}
 				return ResolveStopPendingAttention(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, initialPendingAttention)
 			}
 			return ConsumeNewPendingAttention(c, workDir, initialBinding, sessionKey, initialPendingAttention), nil
 		},
 		PreToolFunc: func(ctx context.Context, ev hook.HookEvent) (hook.LifecycleResult, error) {
-			return PreToolCheck(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, ev)
+			return preToolCheckWithInitial(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, ev, preResolved)
 		},
 		DeferShellPolicy: true,
 		StopGate: hook.StopGateConfig{
-			WorkRoot:  workDir,
-			ArchCheck: hook.DefaultArchCheck,
+			WorkRoot:         workDir,
+			ArchCheck:        hook.DefaultArchCheck,
+			StopHookActive:   stopHookActive,
+			SkipCleanSession: shouldSkipCleanStopGate(initialBinding, initialState, explicitBinding, trajectoryTracker),
 		},
 		ReportCheckOutcomeFunc: func(ctx context.Context, report hook.StopGateReport) error {
+			if len(report.Checks) == 0 {
+				return nil
+			}
 			required := explicitBinding || initialBinding != nil || (initialStateErr != nil && IsBoundProjectWorktree(workDir))
-			bound, err := reportCheckOutcome(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, required, report)
+			bound, err := reportCheckOutcomeWithBinding(ctx, c, workDir, opts.task, opts.part, opts.holder, opts.run, required, report, initialBinding)
 			if bound != nil && !bound.HoldActive {
 				_ = newHookSnapshotClient(c).CaptureStopGateCheckpoint(ctx, bound, workDir, report, trajectoryTracker)
 			}
@@ -398,6 +423,24 @@ func buildHookLifecycleConfig(
 		cfg.Phase, cfg.AllowedPaths = ResolveRunPhaseAndPaths(initialState, initialBinding)
 	}
 	return cfg
+}
+
+func shouldSkipCleanStopGate(binding *RunBinding, st deskclient.State, explicitBinding bool, tracker *hook.TrajectoryTracker) bool {
+	if binding == nil && !explicitBinding {
+		return true
+	}
+	if binding != nil {
+		phase, _ := ResolveRunPhaseAndPaths(st, binding)
+		if phase == hook.PhaseSpec || phase == hook.PhaseReview {
+			return true
+		}
+	}
+	if tracker != nil {
+		if snap := tracker.Snapshot(); snap.WriteOps > 0 || snap.FilesWritten > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func emitHookTelemetry(
