@@ -13,6 +13,7 @@ import (
 	"vernier/internal/desk/mergediag"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
+	"vernier/internal/openspec"
 )
 
 type CheckError struct {
@@ -97,10 +98,121 @@ func (s Suite) Deadline() time.Duration {
 }
 
 const (
-	integrationProofCacheTTL = 5 * time.Minute
-	integrationProofCacheCap = 16
+	integrationProofCacheTTL = 15 * time.Minute
+	integrationProofCacheCap = 64
 	repoPolicyRelPath        = ".vernier/policy.yaml"
 )
+
+// VerifiedScenarioProof carries harness-captured evaluation evidence bound
+// to an exact Git tree SHA and cryptographic receipt for verified-tree reuse.
+type VerifiedScenarioProof struct {
+	Scenario       string
+	Command        string
+	Status         string
+	CommitSHA      string
+	TreeSHA        string
+	PolicyBlob     string
+	EvidenceSHA256 string
+	Dirty          bool
+	AcceptVerified bool
+	Report         string
+}
+
+func isLowerHexLen(raw string, want int) bool {
+	if len(raw) != want {
+		return false
+	}
+	for i := range raw {
+		if c := raw[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidGitOID(raw string) bool { return isLowerHexLen(raw, 40) || isLowerHexLen(raw, 64) }
+func isHexSHA256(raw string) bool   { return isLowerHexLen(raw, 64) }
+
+func isDiffCheckCommand(cmd, scenario string) bool {
+	if strings.EqualFold(strings.TrimSpace(scenario), "git diff --check") {
+		return true
+	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	if strings.Contains(strings.ToLower(trimmed), "git diff --check") {
+		return true
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 || fields[0] != "git" {
+		return false
+	}
+	var hasDiff, hasCheck bool
+	for _, f := range fields[1:] {
+		hasDiff = hasDiff || f == "diff"
+		hasCheck = hasCheck || f == "--check"
+	}
+	return hasDiff && hasCheck
+}
+
+func isAlwaysRunCommand(scenario, cmd string, alwaysRun []string) bool {
+	if len(alwaysRun) == 0 {
+		return false
+	}
+	sc, trimmedCmd := strings.TrimSpace(scenario), strings.TrimSpace(cmd)
+	if sc == "" {
+		return true
+	}
+	for _, name := range alwaysRun {
+		if n := strings.TrimSpace(name); n != "" && (n == sc || (trimmedCmd != "" && n == trimmedCmd)) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesVerifiedProof(treeSHA, cmd, scenario, policyBlob string, checkPolicy bool, ev VerifiedScenarioProof) bool {
+	treeSHA, cmd = strings.TrimSpace(treeSHA), strings.TrimSpace(cmd)
+	if !isValidGitOID(treeSHA) || cmd == "" || isDiffCheckCommand(cmd, scenario) {
+		return false
+	}
+	if strings.TrimSpace(ev.Status) != openspec.EvidencePassed || ev.Dirty {
+		return false
+	}
+	evTree, digest := strings.TrimSpace(ev.TreeSHA), strings.TrimSpace(ev.EvidenceSHA256)
+	if !isValidGitOID(evTree) || evTree != treeSHA || !isHexSHA256(digest) {
+		return false
+	}
+	if checkPolicy {
+		if evPolicy := strings.TrimSpace(ev.PolicyBlob); evPolicy != "" && evPolicy != policyBlob {
+			return false
+		}
+	}
+	if report := strings.TrimSpace(ev.Report); report != "" {
+		if reportDigest, err := eval.ValidateIsolatedScenarioReport(report, ev.CommitSHA, evTree); err != nil || reportDigest != digest {
+			return false
+		}
+	}
+	if evCmd := strings.TrimSpace(ev.Command); evCmd != "" {
+		return evCmd == cmd
+	}
+	evScenario := strings.TrimSpace(ev.Scenario)
+	return ev.AcceptVerified && evScenario != "" && evScenario == cmd
+}
+
+// CanReuseVerifiedEvidence reports whether cmd on treeSHA is already proven
+// by a clean, harness-bound VerifiedScenarioProof matching treeSHA and cmd.
+// It fails closed on empty/invalid hashes, dirty runs, git diff --check, or
+// mismatched tree, command, or receipt fields.
+func CanReuseVerifiedEvidence(treeSHA string, cmd string, evidence []VerifiedScenarioProof) bool {
+	for _, ev := range evidence {
+		if matchesVerifiedProof(treeSHA, cmd, "", "", false, ev) {
+			return true
+		}
+	}
+	return false
+}
 
 type integrationProofKey struct {
 	policyBlob    string
@@ -324,15 +436,76 @@ func releaseCancelableFlight(flightKey string, flight *proofFlight) {
 	}
 }
 
+func (s Suite) canUseVerifiedTreeFastPath(ctx context.Context, repo gitcheck.Repository, commit, tree, policyBlob string) (bool, error) {
+	if len(s.VerifiedEvidence) == 0 {
+		return false, nil
+	}
+	submittedTree := strings.TrimSpace(s.SubmittedTreeSHA)
+	if !isValidGitOID(tree) || !isValidGitOID(submittedTree) || tree != submittedTree {
+		return false, nil
+	}
+	commitPolicyBlob, err := resolvePolicyBlob(ctx, repo, commit)
+	if err != nil {
+		return false, err
+	}
+	return commitPolicyBlob == policyBlob, nil
+}
+
+func (s Suite) canReuseCommand(tree, cmd, scenario, policyBlob string) bool {
+	if isDiffCheckCommand(cmd, scenario) || isAlwaysRunCommand(scenario, cmd, s.AlwaysRunScenarios) {
+		return false
+	}
+	for _, ev := range s.VerifiedEvidence {
+		if matchesVerifiedProof(tree, cmd, scenario, policyBlob, true, ev) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Suite) commandsToEvaluate(ctx context.Context, repo gitcheck.Repository, commit, tree, policyBlob string) ([]string, []string, error) {
+	eligible, err := s.canUseVerifiedTreeFastPath(ctx, repo, commit, tree, policyBlob)
+	if err != nil || !eligible {
+		return s.Commands, s.Scenarios, err
+	}
+	var commands, scenarios []string
+	for i, cmd := range s.Commands {
+		scenario := ""
+		if i < len(s.Scenarios) {
+			scenario = s.Scenarios[i]
+		}
+		if s.canReuseCommand(tree, cmd, scenario, policyBlob) {
+			continue
+		}
+		commands = append(commands, cmd)
+		if len(s.Scenarios) > 0 {
+			scenarios = append(scenarios, scenario)
+		}
+	}
+	return commands, scenarios, nil
+}
+
 func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, migrations migrationConfig, key integrationProofKey) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
 	if err := migrations.checkVersions(ctx, repo, tree); err != nil {
 		return empty, err
 	}
-	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.Commands, Timeout: s.Deadline()})
-	suite := mergediag.Suite{Commands: s.Commands, Scenarios: s.Scenarios}
-	if diag := suite.Diagnose(commit, tree, report, err, ctx.Err()); diag != nil {
-		return empty, &CheckError{Diagnostic: *diag}
+	commands, scenarios, err := s.commandsToEvaluate(ctx, repo, commit, tree, key.policyBlob)
+	if err != nil {
+		return empty, err
+	}
+	if len(commands) > 0 || len(s.Commands) == 0 {
+		report, evalErr := eval.Evaluate(ctx, eval.Request{
+			PolicyCommit: policyCommit,
+			RepoDir:      repo.Path,
+			Ref:          commit,
+			Commands:     commands,
+			Timeout:      s.Deadline(),
+		})
+		diagSuite := mergediag.Suite{Commands: commands, Scenarios: scenarios}
+		if diag := diagSuite.Diagnose(commit, tree, report, evalErr, ctx.Err()); diag != nil {
+			return empty, &CheckError{Diagnostic: *diag}
+		}
 	}
 	proof := gitcheck.IntegrationProof{Tree: tree, Checks: s.ID, Passed: true}
 	storeIntegrationProof(key, proof)

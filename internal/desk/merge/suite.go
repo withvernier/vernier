@@ -12,7 +12,9 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/mergepolicy"
+	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
+	"vernier/internal/openspec"
 )
 
 type Suite struct {
@@ -20,6 +22,9 @@ type Suite struct {
 	ID                  string
 	Commands, Scenarios []string
 	SkippedByPaths      []string
+	AlwaysRunScenarios  []string
+	VerifiedEvidence    []VerifiedScenarioProof
+	SubmittedTreeSHA    string
 	migrations          *migrationConfig
 }
 
@@ -288,19 +293,115 @@ func BuildIntegrationSuite[P any, R any](
 	if err != nil {
 		return Suite{}, err
 	}
+	submittedTree, verifiedEvidence, err := resolveSuiteFastPathEvidence(ctx, repo, plans, data, approved["*"].AcceptVerified, isBatch, commitTrees)
+	if err != nil {
+		return Suite{}, err
+	}
 	id := buildSuiteID(
 		approved, candidates, resolved.names, resolved.skippedByPaths,
 		commands, shas, verified, resolved.changedPaths, resolved.changedKnown,
 		resolved.hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout, migrations.blob,
 	)
 	return Suite{
-		Timeout:        settings.ChecksTimeout.Duration(),
-		ID:             id,
-		Commands:       commands,
-		Scenarios:      scenarios,
-		SkippedByPaths: resolved.skippedByPaths,
-		migrations:     &migrations,
+		Timeout:            settings.ChecksTimeout.Duration(),
+		ID:                 id,
+		Commands:           commands,
+		Scenarios:          scenarios,
+		SkippedByPaths:     resolved.skippedByPaths,
+		AlwaysRunScenarios: alwaysRunSuiteScenarios(approved, resolved.names),
+		VerifiedEvidence:   verifiedEvidence,
+		SubmittedTreeSHA:   submittedTree,
+		migrations:         &migrations,
 	}, nil
+}
+
+func alwaysRunSuiteScenarios(approved map[string]mergepolicy.Check, names []string) []string {
+	var out []string
+	for _, name := range names {
+		if mergepolicy.IsAlwaysRunCheck(approved[name]) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func resolveSuiteFastPathEvidence(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	plans []gitcheck.Integration,
+	data json.RawMessage,
+	acceptVerified bool,
+	isBatch bool,
+	commitTrees map[string]string,
+) (string, []VerifiedScenarioProof, error) {
+	if isBatch || len(plans) != 1 || plans[0].MergeMode == gitcheck.MergeModeThreeWay {
+		return "", nil, nil
+	}
+	submittedSHA := strings.TrimSpace(plans[0].SHA)
+	if repo.Path == "" || !validSHA(submittedSHA) {
+		return "", nil, nil
+	}
+	submittedTree, err := resolvePartTreeSHA(ctx, repo, submittedSHA, commitTrees)
+	if err != nil {
+		return "", nil, err
+	}
+	proofs := extractVerifiedScenarioProofs(data, repo.Key, submittedSHA, submittedTree, acceptVerified)
+	return submittedTree, proofs, nil
+}
+
+func extractVerifiedScenarioProofs(
+	data json.RawMessage,
+	repoKey, submittedSHA, submittedTree string,
+	acceptVerified bool,
+) []VerifiedScenarioProof {
+	if len(data) == 0 || !isValidGitOID(submittedTree) {
+		return nil
+	}
+	var snap struct {
+		Tasks []struct {
+			Parts   []Part   `json:"parts"`
+			History []Review `json:"history"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return nil
+	}
+	var out []VerifiedScenarioProof
+	for _, task := range snap.Tasks {
+		for _, part := range task.Parts {
+			if part.State != "accepted" || part.Request <= 0 || len(part.Due) != 0 || part.Commits[repoKey] != submittedSHA {
+				continue
+			}
+			for _, rev := range task.History {
+				if rev.ID != part.Request || rev.Key != part.Key || rev.Decision != "approve" || rev.Commits[repoKey] != submittedSHA {
+					continue
+				}
+				for _, ev := range rev.Evidence {
+					if strings.TrimSpace(ev.Status) != openspec.EvidencePassed ||
+						strings.TrimSpace(ev.SHA) != submittedSHA ||
+						strings.TrimSpace(ev.TreeSHA) != submittedTree {
+						continue
+					}
+					digest, err := eval.ValidateIsolatedScenarioReport(ev.Report, submittedSHA, submittedTree)
+					if err != nil {
+						continue
+					}
+					out = append(out, VerifiedScenarioProof{
+						Scenario:       strings.TrimSpace(ev.Scenario),
+						Command:        strings.TrimSpace(ev.Test),
+						Status:         openspec.EvidencePassed,
+						CommitSHA:      submittedSHA,
+						TreeSHA:        submittedTree,
+						EvidenceSHA256: digest,
+						Dirty:          false,
+						AcceptVerified: acceptVerified,
+						Report:         strings.TrimSpace(ev.Report),
+					})
+				}
+			}
+		}
+	}
+	return out
 }
 
 func resolvePartTreeSHA(ctx context.Context, repo gitcheck.Repository, partSHA string, cache map[string]string) (string, error) {
