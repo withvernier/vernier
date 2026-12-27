@@ -63,11 +63,11 @@ func ReconcilePendingCards(ctx context.Context, q *dbgen.Queries, snap ChiefStat
 	if len(cards) == 0 {
 		return 0
 	}
-	closedTasks := loadClosedTaskKeys(ctx, q, cards)
+	closedTasks, evidenceCompleteTasks := loadTerminalTaskKeys(ctx, q, cards)
 	now := time.Now()
 	expired := 0
 	for _, card := range cards {
-		reason := staleCardReasonAt(card, snap, closedTasks, now)
+		reason := staleCardReasonWithEvidenceAt(card, snap, closedTasks, evidenceCompleteTasks, now)
 		if reason == "" {
 			continue
 		}
@@ -97,7 +97,7 @@ func ReconcilePendingCardsLightweight(ctx context.Context, q *dbgen.Queries) int
 	if len(cards) == 0 {
 		return 0
 	}
-	closedTasks := loadClosedTaskKeys(ctx, q, cards)
+	closedTasks, evidenceCompleteTasks := loadTerminalTaskKeys(ctx, q, cards)
 	settings, settingsErr := q.CoordinatorGetSettings(ctx)
 	snap := ChiefStateSnapshot{
 		Settings: settings,
@@ -109,7 +109,7 @@ func ReconcilePendingCardsLightweight(ctx context.Context, q *dbgen.Queries) int
 	now := time.Now()
 	expired := 0
 	for _, card := range cards {
-		reason := lightweightStaleCardReason(card, snap, settingsErr == nil, closedTasks, now)
+		reason := lightweightStaleCardReason(card, snap, settingsErr == nil, closedTasks, evidenceCompleteTasks, now)
 		if reason == "" {
 			continue
 		}
@@ -123,11 +123,13 @@ func ReconcilePendingCardsLightweight(ctx context.Context, q *dbgen.Queries) int
 // StaleCardReason evaluates whether a pending action card is stale against snap and closedTasks.
 // Returns an empty string if the card is still valid.
 func StaleCardReason(card dbgen.CoordinatorActionCard, snap ChiefStateSnapshot, closedTasks map[string]bool) string {
-	return staleCardReasonAt(card, snap, closedTasks, time.Now())
+	return staleCardReasonWithEvidenceAt(card, snap, closedTasks, nil, time.Now())
 }
 
-func staleCardReasonAt(card dbgen.CoordinatorActionCard, snap ChiefStateSnapshot, closedTasks map[string]bool, now time.Time) string {
-	if isTaskClosed(card.TaskKey, closedTasks) {
+func staleCardReasonWithEvidenceAt(
+	card dbgen.CoordinatorActionCard, snap ChiefStateSnapshot, closedTasks, evidenceCompleteTasks map[string]bool, now time.Time,
+) string {
+	if isCardTaskTerminal(card, closedTasks, evidenceCompleteTasks) {
 		return staleReasonTaskClosed
 	}
 	switch strings.ToLower(strings.TrimSpace(card.Kind)) {
@@ -156,9 +158,10 @@ func lightweightStaleCardReason(
 	snap ChiefStateSnapshot,
 	hasSettings bool,
 	closedTasks map[string]bool,
+	evidenceCompleteTasks map[string]bool,
 	now time.Time,
 ) string {
-	if isTaskClosed(card.TaskKey, closedTasks) {
+	if isCardTaskTerminal(card, closedTasks, evidenceCompleteTasks) {
 		return staleReasonTaskClosed
 	}
 	if hasSettings && strings.EqualFold(strings.TrimSpace(card.Kind), coordinator.CardKindRecoveryAction) {
@@ -167,6 +170,29 @@ func lightweightStaleCardReason(
 		}
 	}
 	return ttlExpiredReason(card, now)
+}
+
+func isCardTaskTerminal(card dbgen.CoordinatorActionCard, closedTasks, evidenceCompleteTasks map[string]bool) bool {
+	if isTaskClosed(card.TaskKey, closedTasks) {
+		return true
+	}
+	if !isTaskClosed(card.TaskKey, evidenceCompleteTasks) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(card.Kind), coordinator.CardKindUnblockConflict) {
+		return isMergeOrGateUnblockConflict(card)
+	}
+	return true
+}
+
+func isMergeOrGateUnblockConflict(card dbgen.CoordinatorActionCard) bool {
+	var p coordinator.UnblockConflictPayload
+	if len(strings.TrimSpace(string(card.ProposedAction))) > 0 {
+		_ = json.Unmarshal(card.ProposedAction, &p)
+	}
+	action := strings.ToLower(strings.TrimSpace(p.Action))
+	reqID := cmp.Or(p.ReviewRequestID, p.RequestID)
+	return action == "merge_result" || reqID > 0
 }
 
 func isTaskClosed(taskKey string, closedTasks map[string]bool) bool {
@@ -311,7 +337,11 @@ func isStaleUnblockConflictCard(card dbgen.CoordinatorActionCard, snap ChiefStat
 	if len(strings.TrimSpace(string(card.ProposedAction))) > 0 {
 		_ = json.Unmarshal(card.ProposedAction, &p)
 	}
+	action := strings.ToLower(strings.TrimSpace(p.Action))
 	reqID := cmp.Or(p.ReviewRequestID, p.RequestID)
+	if action != "merge_result" && reqID <= 0 {
+		return false
+	}
 	sha := strings.TrimSpace(p.SHA)
 	taskKey := cmp.Or(strings.TrimSpace(p.TaskKey), strings.TrimSpace(card.TaskKey))
 	partKey := cmp.Or(strings.TrimSpace(p.PartKey), strings.TrimSpace(p.Part), strings.TrimSpace(card.PartKey))
@@ -383,8 +413,9 @@ func ttlExpiredReason(card dbgen.CoordinatorActionCard, now time.Time) string {
 	return ""
 }
 
-func loadClosedTaskKeys(ctx context.Context, q *dbgen.Queries, cards []dbgen.CoordinatorActionCard) map[string]bool {
+func loadTerminalTaskKeys(ctx context.Context, q *dbgen.Queries, cards []dbgen.CoordinatorActionCard) (map[string]bool, map[string]bool) {
 	closed := make(map[string]bool)
+	evidenceComplete := make(map[string]bool)
 	checked := make(map[string]bool)
 	for _, card := range cards {
 		rawKey := strings.TrimSpace(card.TaskKey)
@@ -402,30 +433,24 @@ func loadClosedTaskKeys(ctx context.Context, q *dbgen.Queries, cards []dbgen.Coo
 		}
 		row, err := q.WorkGetTaskForCloseByNumber(ctx, &num)
 		if errors.Is(err, pgx.ErrNoRows) {
-			closed[upper] = true
 			continue
 		}
 		if err != nil {
 			pgops.LogNonFatalErrf(err, "chief.reconcile.task_state(%s)", upper)
 			continue
 		}
-		if isTerminalTaskState(row.ClosedStatus, row.WorkState) {
+		if strings.TrimSpace(row.ClosedStatus) != "" {
 			closed[upper] = true
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(row.WorkState)) {
+		case "merged", "closed":
+			closed[upper] = true
+		case "evidence_complete":
+			evidenceComplete[upper] = true
 		}
 	}
-	return closed
-}
-
-func isTerminalTaskState(closedStatus, workState string) bool {
-	if strings.TrimSpace(closedStatus) != "" {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(workState)) {
-	case "evidence_complete", "merged", "closed":
-		return true
-	default:
-		return false
-	}
+	return closed, evidenceComplete
 }
 
 func parseVRNTaskNumber(taskKey string) (int32, bool) {

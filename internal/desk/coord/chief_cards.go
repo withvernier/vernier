@@ -63,6 +63,12 @@ func (e ChiefCards) List(ctx context.Context, q *dbgen.Queries, status, kind, ta
 	}
 
 	pgops.LogNonFatalErr("chief.expire_stale_cards", q.CoordinatorCardExpireStale(ctx))
+	snap, err := e.Snapshot(ctx, q)
+	var failure *schedule.AssessmentFailure
+	if errors.As(err, &failure) {
+		return CoordinatorCardsListResponse{}, err
+	}
+	pgops.LogNonFatalErr("chief.list_cards.snapshot", err)
 	if limit <= 0 {
 		limit = defaultChiefCardsLimit
 	}
@@ -77,12 +83,6 @@ func (e ChiefCards) List(ctx context.Context, q *dbgen.Queries, status, kind, ta
 	for _, r := range rows {
 		out = append(out, MapCoordinatorCardRow(r, executable))
 	}
-	snap, err := e.Snapshot(ctx, q)
-	var failure *schedule.AssessmentFailure
-	if errors.As(err, &failure) {
-		return CoordinatorCardsListResponse{}, err
-	}
-	pgops.LogNonFatalErr("chief.list_cards.snapshot", err)
 	return CoordinatorCardsListResponse{Cards: out, StateDigest: snap.StateDigest, Rev: snap.Rev}, nil
 }
 
@@ -100,6 +100,14 @@ type ChiefStateSnapshot struct {
 }
 
 func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateSnapshot, error) {
+	return e.snapshot(ctx, q, true)
+}
+
+func (e ChiefCards) SnapshotReadOnly(ctx context.Context, q *dbgen.Queries) (ChiefStateSnapshot, error) {
+	return e.snapshot(ctx, q, false)
+}
+
+func (e ChiefCards) snapshot(ctx context.Context, q *dbgen.Queries, reconcile bool) (ChiefStateSnapshot, error) {
 	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
 		return ChiefStateSnapshot{}, err
 	}
@@ -123,8 +131,6 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 	if err != nil {
 		return ChiefStateSnapshot{}, err
 	}
-	pendingCards, pendingErr := q.CoordinatorCardListPendingPublic(ctx, 32)
-	pgops.LogNonFatalErr("chief.snapshot.list_pending_cards", pendingErr)
 	activeTaints := ActiveTaintsFailClosed(ctx, q)
 	dispatchIDByKey, activeRuns := BuildChiefActiveRuns(dispatches, report.Active)
 	compatible := make([]coordinator.ChiefSchedulePart, 0, len(report.Compatible))
@@ -139,6 +145,22 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 	for _, w := range report.Waiting {
 		waiting = append(waiting, coordinator.ChiefWaitingPart{TaskKey: w.Task, PartKey: w.Part, Reason: w.Reason})
 	}
+	snap := ChiefStateSnapshot{
+		Rev: rev, StateDigest: CanonicalStateDigest(settings, dispatches, report, activeTaints),
+		Settings: settings, ChiefSettings: chiefSettings, Dispatches: dispatches, Report: report,
+		Schedule:         coordinator.ChiefScheduleProjection{Compatible: compatible, Waiting: waiting, Active: activeRuns},
+		PendingDecisions: pendingDecisions,
+		Safety: coordinator.ChiefSafetyState{
+			Mode: settings.Mode, ControlLevel: level, PausedByBreaker: settings.PausedByBreaker, PauseReason: settings.PauseReason,
+			ActiveTaints: activeTaints, WaveUsed: int(settings.WaveUsed),
+			WaveBudget: int(settings.WaveBudget), MaxParallel: int(settings.MaxParallel),
+		},
+	}
+	if reconcile {
+		ReconcilePendingCards(ctx, q, snap)
+	}
+	pendingCards, pendingErr := q.CoordinatorCardListPendingPublic(ctx, 32)
+	pgops.LogNonFatalErr("chief.snapshot.list_pending_cards", pendingErr)
 	openCards := make([]coordinator.ChiefOpenCard, 0, len(pendingCards))
 	for _, c := range pendingCards {
 		openCards = append(openCards, coordinator.ChiefOpenCard{
@@ -147,18 +169,8 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 			PartKey: c.PartKey, Title: c.Title, Confidentiality: c.Confidentiality,
 		})
 	}
-	return ChiefStateSnapshot{
-		Rev: rev, StateDigest: CanonicalStateDigest(settings, dispatches, report, activeTaints),
-		Settings: settings, ChiefSettings: chiefSettings, Dispatches: dispatches, Report: report,
-		Schedule:         coordinator.ChiefScheduleProjection{Compatible: compatible, Waiting: waiting, Active: activeRuns},
-		OpenCards:        openCards,
-		PendingDecisions: pendingDecisions,
-		Safety: coordinator.ChiefSafetyState{
-			Mode: settings.Mode, ControlLevel: level, PausedByBreaker: settings.PausedByBreaker, PauseReason: settings.PauseReason,
-			ActiveTaints: activeTaints, WaveUsed: int(settings.WaveUsed),
-			WaveBudget: int(settings.WaveBudget), MaxParallel: int(settings.MaxParallel),
-		},
-	}, nil
+	snap.OpenCards = openCards
+	return snap, nil
 }
 
 func ValidateCardDecisionRequest(req CoordinatorCardDecideRequest) (string, string, bool, error) {
