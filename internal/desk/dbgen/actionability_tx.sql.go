@@ -202,22 +202,90 @@ func (q *Queries) ListOpenQuestionTaskIDsByLetterIDs(ctx context.Context, letter
 }
 
 const loadMigrationReservations = `-- name: LoadMigrationReservations :many
-WITH live_plans AS (
-    SELECT task_id, plan_rev FROM current_plan WHERE verdict IS NULL
+WITH candidates AS MATERIALIZED (
+    SELECT
+        t.id AS task_id,
+        t.kind,
+        i.number,
+        h.current_plan_rev,
+        h.current_verdict,
+        h.approved_plan_rev
+    FROM item i
+    JOIN task t ON t.id = i.task_id
+    JOIN task_plan_head h ON h.task_id = t.id
+    WHERE btrim(i.repo) = $1::text
+      AND t.id::text <> $2::text
+      AND t.closed_status IS NULL
+      AND (h.current_verdict IS NULL OR h.approved_plan_rev IS NOT NULL)
+),
+active_tasks AS MATERIALIZED (
+    SELECT
+        c.task_id,
+        c.number,
+        c.current_plan_rev,
+        c.current_verdict,
+        c.approved_plan_rev
+    FROM candidates c
+    WHERE c.kind <> 'work'
+       OR c.current_verdict IS DISTINCT FROM 'approve'
+       OR NOT EXISTS (
+           SELECT 1
+           FROM part_state_projection psp
+           WHERE psp.task_id = c.task_id
+             AND psp.active
+       )
+       OR EXISTS (
+           SELECT 1
+           FROM part_state_projection psp
+           WHERE psp.task_id = c.task_id
+             AND psp.active
+             AND psp.state <> 'accepted'
+       )
+       OR EXISTS (
+           SELECT 1
+           FROM part_state_projection psp
+           CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+           WHERE psp.task_id = c.task_id
+             AND psp.active
+             AND NOT COALESCE((
+                 SELECT o.passed
+                 FROM check_attempt a
+                 LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                 WHERE a.request_id = psp.request_id
+                   AND a.check_key = k
+                 ORDER BY a.id DESC
+                 LIMIT 1
+             ), false)
+       )
+       OR EXISTS (
+           SELECT 1
+           FROM part_state_projection psp
+           CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+           WHERE psp.task_id = c.task_id
+             AND psp.active
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM git_proof g
+                 WHERE g.request_id = psp.request_id
+                   AND g.repo = tb.key
+                   AND g.branch = tb.value
+                   AND g.reviewed_commit = psp.commits ->> tb.key
+             )
+       )
+),
+live_plans AS (
+    SELECT task_id, number, current_plan_rev AS plan_rev
+    FROM active_tasks
+    WHERE current_verdict IS NULL
     UNION ALL
-    SELECT task_id, plan_rev FROM approved_plan
+    SELECT task_id, number, approved_plan_rev AS plan_rev
+    FROM active_tasks
+    WHERE approved_plan_rev IS NOT NULL
 )
-SELECT t.id::text AS task_id, i.number, s.part, s.paths::jsonb AS paths
-FROM item i
-JOIN task t ON t.id = i.task_id
-JOIN live_plans p ON p.task_id = t.id
+SELECT p.task_id::text AS task_id, p.number, s.part, s.paths::jsonb AS paths
+FROM live_plans p
 JOIN desk_scope s ON (s.task_id, s.plan_rev) = (p.task_id, p.plan_rev)
-LEFT JOIN work_progress w ON w.task_id = t.id
-WHERE btrim(i.repo) = $1::text
-  AND t.id::text <> $2::text
-  AND t.closed_status IS NULL
-  AND COALESCE(w.state, '') NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
-  AND jsonb_typeof(s.paths) = 'array'
+WHERE jsonb_typeof(s.paths) = 'array'
 `
 
 type LoadMigrationReservationsParams struct {

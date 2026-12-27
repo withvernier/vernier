@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
@@ -131,21 +132,43 @@ func finalizeDeskPlanPreflight(policy reviewpolicy.RiskPolicy, warnings []opensp
 	return warnings, nil
 }
 
+func (w Work) queryActiveBranchRequiredChecks(params dbgen.ListActiveBranchRequiredChecksParams) ([]dbgen.ListActiveBranchRequiredChecksRow, error) {
+	ctx := w.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if w.Services != nil && w.Services.DB != nil {
+		return dbgen.New(w.Services.DB).ListActiveBranchRequiredChecks(ctx, params)
+	}
+	if w.Tx == nil {
+		return nil, nil
+	}
+	sp, err := w.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := dbgen.New(sp).ListActiveBranchRequiredChecks(ctx, params)
+	if err != nil {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = sp.Rollback(rbCtx)
+		return nil, err
+	}
+	if commitErr := sp.Commit(ctx); commitErr != nil {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = sp.Rollback(rbCtx)
+		return nil, commitErr
+	}
+	return rows, nil
+}
+
 func (w Work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID string) []planning.CheckEntry {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return nil
 	}
-	var q *dbgen.Queries
-	switch {
-	case w.Tx != nil:
-		q = dbgen.New(w.Tx)
-	case w.Services != nil && w.Services.DB != nil:
-		q = dbgen.New(w.Services.DB)
-	default:
-		return nil
-	}
-	rows, err := q.ListActiveBranchRequiredChecks(w.Context, dbgen.ListActiveBranchRequiredChecksParams{
+	rows, err := w.queryActiveBranchRequiredChecks(dbgen.ListActiveBranchRequiredChecksParams{
 		Branch:        branch,
 		Repo:          strings.TrimSpace(repoKey),
 		ExcludeTaskID: strings.TrimSpace(excludeTaskID),
