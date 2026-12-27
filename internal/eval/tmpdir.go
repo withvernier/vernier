@@ -6,12 +6,64 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
-// resolveVRNTmpDir returns the cleaned absolute path from VRN_TMPDIR if configured.
-// When VRN_TMPDIR is unset or blank it returns ("", nil).
+// EvalRuntimeConfig injects process-level evaluation paths and isolation flags
+// (ADR-0065) so domain evaluation code does not rely on scattered os.Getenv calls.
+type EvalRuntimeConfig struct {
+	TempDir                    string
+	NoSharedNodeModulesSymlink bool
+	RemoteMode                 bool
+}
+
+var defaultEvalRuntimeConfig atomic.Pointer[EvalRuntimeConfig]
+
+// SetDefaultEvalRuntimeConfig configures process-wide eval runtime defaults via DI.
+// Passing nil clears the injected override.
+func SetDefaultEvalRuntimeConfig(cfg *EvalRuntimeConfig) {
+	if cfg == nil {
+		defaultEvalRuntimeConfig.Store(nil)
+		return
+	}
+	cp := *cfg
+	defaultEvalRuntimeConfig.Store(&cp)
+}
+
+// ResetDefaultEvalRuntimeConfig clears any injected eval runtime configuration.
+func ResetDefaultEvalRuntimeConfig() {
+	defaultEvalRuntimeConfig.Store(nil)
+}
+
+func effectiveEvalRuntimeConfig() EvalRuntimeConfig {
+	if cfg := defaultEvalRuntimeConfig.Load(); cfg != nil {
+		return *cfg
+	}
+	var out EvalRuntimeConfig
+	for _, entry := range os.Environ() {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "VRN_TMPDIR":
+			out.TempDir = strings.TrimSpace(v)
+		case "VRN_MODE":
+			out.RemoteMode = strings.EqualFold(strings.TrimSpace(v), "remote")
+		case "VRN_NO_SHARED_NODE_MODULES_SYMLINK":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1", "true", "yes":
+				out.NoSharedNodeModulesSymlink = true
+			}
+		}
+	}
+	return out
+}
+
+// resolveVRNTmpDir returns the cleaned absolute path from eval.temp_dir / VRN_TMPDIR if configured.
+// When unset or blank it returns ("", nil).
 func resolveVRNTmpDir() (string, error) {
-	raw := strings.TrimSpace(os.Getenv("VRN_TMPDIR"))
+	raw := strings.TrimSpace(effectiveEvalRuntimeConfig().TempDir)
 	if raw == "" {
 		return "", nil
 	}
@@ -35,10 +87,10 @@ func resolveVRNTmpDir() (string, error) {
 	return clean, nil
 }
 
-// evalTempRoot returns VRN_TMPDIR when configured as an existing absolute directory,
+// evalTempRoot returns eval.temp_dir / VRN_TMPDIR when configured as an existing absolute directory,
 // falling back to os.TempDir().
 func evalTempRoot() string {
-	if raw := strings.TrimSpace(os.Getenv("VRN_TMPDIR")); raw != "" && filepath.IsAbs(raw) {
+	if raw := strings.TrimSpace(effectiveEvalRuntimeConfig().TempDir); raw != "" && filepath.IsAbs(raw) {
 		clean := filepath.Clean(raw)
 		if info, err := os.Lstat(clean); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			if resolved, evalErr := filepath.EvalSymlinks(clean); evalErr == nil {
@@ -55,15 +107,8 @@ func evalTempRoot() string {
 }
 
 func noSharedNodeModulesSymlink() bool {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_MODE")), "remote") {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("VRN_NO_SHARED_NODE_MODULES_SYMLINK"))) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
+	cfg := effectiveEvalRuntimeConfig()
+	return cfg.RemoteMode || cfg.NoSharedNodeModulesSymlink
 }
 
 func resolveEvalSlotsBaseDir() (string, error) {

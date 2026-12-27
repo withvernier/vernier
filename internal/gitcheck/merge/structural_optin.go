@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"vernier/internal/gitcheck/gitcmd"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -109,10 +110,38 @@ func (m *StructuralMergeMetrics) RecordError() {
 	}
 }
 
-// IsStructuralMergeEnabled reports whether EnvStructuralMerge is explicitly enabled.
+func effectiveGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{
+		LookupEnv: filteredGitMergeEnvLookup,
+	}); err == nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
+}
+
+func filteredGitMergeEnvLookup(key string) (string, bool) {
+	if key != EnvStructuralMerge && key != EnvMergirafBin {
+		return "", false
+	}
+	prefix := key + "="
+	for _, entry := range os.Environ() {
+		if val, ok := strings.CutPrefix(entry, prefix); ok {
+			if strings.TrimSpace(val) == "" {
+				return "", false
+			}
+			return val, true
+		}
+	}
+	return "", false
+}
+
+// IsStructuralMergeEnabled reports whether structural 3-way merge is explicitly enabled.
 func IsStructuralMergeEnabled(envLookup func(string) string) bool {
 	if envLookup == nil {
-		envLookup = os.Getenv
+		return effectiveGitConfig().StructuralMerge
 	}
 	switch strings.ToLower(strings.TrimSpace(envLookup(EnvStructuralMerge))) {
 	case "1", "true", "yes", "on":
@@ -136,23 +165,24 @@ func NewMergirafMerger(binary string, timeout time.Duration) *StructuralMerger {
 	return NewStructuralMerger(cfg)
 }
 
-// ResolveOptInStructuralMerger resolves the opt-in mergiraf merger from environment and PATH.
-// It returns nil when VRN_STRUCTURAL_MERGE is disabled or the binary cannot be found.
-func ResolveOptInStructuralMerger(
-	envLookup func(string) string,
+// ResolveOptInStructuralMergerFromConfig resolves the opt-in mergiraf merger from typed runtimeconfig.Git.
+// It returns nil when StructuralMerge is disabled or the binary cannot be found.
+func ResolveOptInStructuralMergerFromConfig(
+	cfg runtimeconfig.Git,
 	lookPath func(string) (string, error),
 ) *StructuralMerger {
-	if envLookup == nil {
-		envLookup = os.Getenv
-	}
-	if !IsStructuralMergeEnabled(envLookup) {
+	if !cfg.StructuralMerge {
 		return nil
 	}
+	return resolveStructuralMergerBinary(cfg.MergirafBin, lookPath)
+}
+
+func resolveStructuralMergerBinary(rawBin string, lookPath func(string) (string, error)) *StructuralMerger {
 	customLookPath := lookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	bin := strings.TrimSpace(envLookup(EnvMergirafBin))
+	bin := strings.TrimSpace(rawBin)
 	if bin == "" {
 		bin = StructuralToolMergiraf
 	}
@@ -174,6 +204,21 @@ func ResolveOptInStructuralMerger(
 		}
 	}
 	return merger
+}
+
+// ResolveOptInStructuralMerger resolves the opt-in mergiraf merger from envLookup (or runtimeconfig when nil) and PATH.
+// It returns nil when VRN_STRUCTURAL_MERGE is disabled or the binary cannot be found.
+func ResolveOptInStructuralMerger(
+	envLookup func(string) string,
+	lookPath func(string) (string, error),
+) *StructuralMerger {
+	if envLookup == nil {
+		return ResolveOptInStructuralMergerFromConfig(effectiveGitConfig(), lookPath)
+	}
+	if !IsStructuralMergeEnabled(envLookup) {
+		return nil
+	}
+	return resolveStructuralMergerBinary(envLookup(EnvMergirafBin), lookPath)
 }
 
 type structuralMergerCtxKey struct{}
@@ -206,7 +251,7 @@ func (r Engine) effectiveStructuralMerger(ctx context.Context) StructuralResolve
 			return normalizeStructuralResolver(override.resolver)
 		}
 	}
-	merger := ResolveOptInStructuralMerger(os.Getenv, exec.LookPath)
+	merger := ResolveOptInStructuralMergerFromConfig(effectiveGitConfig(), exec.LookPath)
 	if merger == nil {
 		return nil
 	}

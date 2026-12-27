@@ -20,6 +20,7 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/plugins"
+	"vernier/internal/runtimeconfig"
 	"vernier/internal/security"
 	"vernier/pkg/pluginapi"
 )
@@ -35,12 +36,13 @@ const (
 type (
 	// RuntimeOptions configures a per-App plugindesk Runtime without global *App registries.
 	RuntimeOptions struct {
-		AuthRoot, RepoRoot, ProjectID, OperatorToken string
-		IsRemote                                     bool
-		TelegramActions                              TelegramDeskActions
-		Discover                                     *plugins.DiscoverOptions
-		Registry                                     *plugins.Registry
-		SecretBox                                    *plugins.SecretBox
+		AuthRoot, RepoRoot, ProjectID, OperatorToken, MasterKey string
+		IsRemote                                                bool
+		PluginsConfig                                           *runtimeconfig.Plugins
+		TelegramActions                                         TelegramDeskActions
+		Discover                                                *plugins.DiscoverOptions
+		Registry                                                *plugins.Registry
+		SecretBox                                               *plugins.SecretBox
 	}
 	PluginConfigField struct {
 		Key string `json:"key"`
@@ -109,7 +111,7 @@ var (
 // and auto-starts TelegramBridge when vrn-plugin-telegram is enabled and configured.
 func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
 	discoverOpts, projID := buildDiscoverOptions(opts), cmp.Or(strings.TrimSpace(opts.ProjectID), "local")
-	pinsPath, scratchRoot, statePath := strings.TrimSpace(os.Getenv("VRN_PLUGIN_PINS_FILE")), "", ""
+	pinsPath, scratchRoot, statePath := strings.TrimSpace(effectivePluginsConfig(opts).PinsFile), "", ""
 	if root := strings.TrimSpace(opts.AuthRoot); root != "" {
 		clean := filepath.Clean(root)
 		scratchRoot, statePath, pinsPath = filepath.Join(clean, "plugins-scratch"), filepath.Join(clean, StateFilename), cmp.Or(pinsPath, filepath.Join(clean, "plugin-pins.json"))
@@ -229,17 +231,17 @@ func buildDiscoverOptions(opts RuntimeOptions) plugins.DiscoverOptions {
 	if opts.Discover != nil {
 		return *opts.Discover
 	}
-	out := plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR")), RepoRoot: strings.TrimSpace(opts.RepoRoot)}
-	if dir := strings.TrimSpace(os.Getenv("VRN_PLUGINS_CUSTOM_DIR")); dir != "" {
-		allow := strings.ToLower(strings.TrimSpace(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")))
-		if !slices.Contains([]string{"0", "false", "no", "off"}, allow) && (!opts.IsRemote || slices.Contains([]string{"1", "true", "yes", "on"}, allow)) {
+	cfg := effectivePluginsConfig(opts)
+	out := plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(cfg.Dir), RepoRoot: strings.TrimSpace(opts.RepoRoot)}
+	if dir := strings.TrimSpace(cfg.CustomDir); dir != "" {
+		if runtimeconfig.BoolValue(cfg.AllowCustom, !opts.IsRemote) {
 			out.CustomDir = dir
 		}
 	}
 	return out
 }
 func resolveSecretBox(opts RuntimeOptions) (*plugins.SecretBox, error) {
-	if raw := strings.TrimSpace(os.Getenv("VRN_MASTER_KEY")); raw != "" {
+	if raw := cmp.Or(strings.TrimSpace(opts.MasterKey), strings.TrimSpace(os.Getenv("VRN_MASTER_KEY"))); raw != "" {
 		c, err := security.ParseSecretCipherFromEnv(raw)
 		if err != nil {
 			return nil, err
