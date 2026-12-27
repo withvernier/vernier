@@ -135,8 +135,10 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		}
 		peerScope := p.paths
 		if p.state == "accepted" {
-			peerBase := resolveDeltaBase(ctx, r, d.TargetSHA, c.SHA, p.sha, accepted)
-			peerScope = commitDiffPaths(ctx, r, peerBase, p.sha, p.paths)
+			if submitting && c.SHA != "" && len(p.paths) > 0 && len(schedule.NonDerivedOverlappingPaths(candScope, p.paths, derived)) == 0 {
+				continue
+			}
+			peerScope = acceptedPeerScope(ctx, r, d.TargetSHA, c.SHA, p, accepted)
 		}
 		paths := schedule.NonDerivedOverlappingPaths(candScope, peerScope, derived)
 		if len(paths) == 0 {
@@ -148,6 +150,15 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		return d, deskkit.Stale
 	}
 	return d, nil
+}
+
+func acceptedPeerScope(ctx context.Context, r gitcheck.Repository, targetSHA, candSHA string, p PendingPart, accepted map[string]bool) []string {
+	peerBase := resolveDeltaBase(ctx, r, targetSHA, candSHA, p.sha, accepted)
+	actual := commitDiffPaths(ctx, r, peerBase, p.sha, p.paths)
+	if len(p.paths) == 0 {
+		return actual
+	}
+	return gitcheck.OverlappingPaths(actual, p.paths)
 }
 
 func hasOtherPendingParts(parts []PendingPart, c Candidate) bool {

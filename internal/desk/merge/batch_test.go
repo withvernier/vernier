@@ -461,3 +461,103 @@ func TestBisectBatchFinalVerificationErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectBatchFilterReadyPlansAndDeferred(t *testing.T) {
+	plans := []gitcheck.Integration{
+		{Target: "main", TargetHead: "h1", Source: "feat/ready-1", SHA: "sha-1", CanMerge: true, UpdateCheckout: true},
+		{Target: "main", TargetHead: "h1", Source: "feat/blocked", SHA: "sha-2", CanMerge: false, MergeBlocked: "ожидает R2", UpdateCheckout: true},
+		{Target: "main", TargetHead: "h1", Source: "feat/not-ready", SHA: "sha-3", CanMerge: false, UpdateCheckout: true},
+		{Target: "main", TargetHead: "h1", Source: "feat/conflict", SHA: "sha-4", CanMerge: true, Conflicts: []string{"a.go"}, UpdateCheckout: true},
+		{Target: "main", TargetHead: "h1", Source: "feat/warn", SHA: "sha-5", CanMerge: true, Warnings: []string{"stale sync"}, UpdateCheckout: true},
+		{Target: "main", TargetHead: "h1", Source: "feat/ready-2", SHA: "sha-6", CanMerge: true, UpdateCheckout: true},
+	}
+
+	ready, deferred := FilterReadyBatchPlans(plans)
+	if len(ready) != 2 || ready[0].Source != "feat/ready-1" || ready[1].Source != "feat/ready-2" {
+		t.Fatalf("ready = %+v, want [feat/ready-1 feat/ready-2]", ready)
+	}
+	if len(deferred) != 4 {
+		t.Fatalf("len(deferred) = %d, want 4: %+v", len(deferred), deferred)
+	}
+	if deferred[0].Source != "feat/blocked" || deferred[0].SHA != "sha-2" || deferred[0].Reason != "ожидает R2" {
+		t.Fatalf("deferred[0] = %+v, want feat/blocked with MergeBlocked reason", deferred[0])
+	}
+	if deferred[1].Source != "feat/not-ready" || deferred[1].SHA != "sha-3" || deferred[1].Reason == "" {
+		t.Fatalf("deferred[1] = %+v, want feat/not-ready with non-empty reason", deferred[1])
+	}
+	if deferred[2].Source != "feat/conflict" || deferred[3].Source != "feat/warn" || deferred[3].Reason != "stale sync" {
+		t.Fatalf("deferred[2..3] = %+v", deferred[2:])
+	}
+}
+
+func TestSelectBatchReadyPlansWithTargetAdvance(t *testing.T) {
+	input := BatchInput{Target: "main", TargetHead: "head-1", UpdateCheckout: true}
+	items := []BatchItem{
+		{Source: "feat/merged", SHA: "sha-m"},
+		{Source: "feat/ready-1", SHA: "sha-1"},
+		{Source: "feat/blocked", SHA: "sha-2"},
+		{Source: "feat/ready-2", SHA: "sha-3"},
+	}
+
+	t.Run("defers_blocked_without_target_advance_and_keeps_ready_order", func(t *testing.T) {
+		plans := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-1", Source: "feat/ready-1", SHA: "sha-1", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-1", Source: "feat/blocked", SHA: "sha-2", CanMerge: false, MergeBlocked: "ждёт часть R2", UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-1", Source: "feat/ready-2", SHA: "sha-3", CanMerge: true, UpdateCheckout: true},
+		}
+		sel, err := SelectReadyBatchPlansWithTargetAdvance(plans, input, items[1:], "head-1", nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if sel.TargetAdvanced || sel.TargetHead != "head-1" {
+			t.Fatalf("unexpected target metadata: %+v", sel)
+		}
+		if len(sel.Plans) != 2 || sel.Plans[0].Source != "feat/ready-1" || sel.Plans[1].Source != "feat/ready-2" {
+			t.Fatalf("Plans = %+v, want [feat/ready-1 feat/ready-2]", sel.Plans)
+		}
+		if len(sel.DeferredBlocked) != 1 || sel.DeferredBlocked[0].Source != "feat/blocked" || sel.DeferredBlocked[0].Reason != "ждёт часть R2" {
+			t.Fatalf("DeferredBlocked = %+v", sel.DeferredBlocked)
+		}
+	})
+
+	t.Run("defers_blocked_and_skips_already_merged_on_target_advance", func(t *testing.T) {
+		plans := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-2", Source: "feat/ready-1", SHA: "sha-1", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-2", Source: "feat/blocked", SHA: "sha-2", CanMerge: false, MergeBlocked: "заблокировано", UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-2", Source: "feat/ready-2", SHA: "sha-3", CanMerge: true, UpdateCheckout: true},
+		}
+		sel, err := SelectReadyBatchPlansWithTargetAdvance(plans, input, items, "head-2", func(it BatchItem, head string) bool {
+			return it.Source == "feat/merged" && head == "head-2"
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !sel.TargetAdvanced || sel.TargetHead != "head-2" {
+			t.Fatalf("unexpected target advance: %+v", sel)
+		}
+		if len(sel.SkippedMerged) != 1 || sel.SkippedMerged[0].Source != "feat/merged" {
+			t.Fatalf("SkippedMerged = %+v", sel.SkippedMerged)
+		}
+		if len(sel.Plans) != 2 || sel.Plans[0].Source != "feat/ready-1" || sel.Plans[1].Source != "feat/ready-2" {
+			t.Fatalf("Plans = %+v", sel.Plans)
+		}
+		if len(sel.DeferredBlocked) != 1 || sel.DeferredBlocked[0].Source != "feat/blocked" {
+			t.Fatalf("DeferredBlocked = %+v", sel.DeferredBlocked)
+		}
+	})
+
+	t.Run("rejects_update_checkout_mismatch_and_changed_sha", func(t *testing.T) {
+		badMode := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-1", Source: "feat/ready-1", SHA: "sha-1", CanMerge: true, UpdateCheckout: false},
+		}
+		if _, err := SelectReadyBatchPlansWithTargetAdvance(badMode, input, []BatchItem{{Source: "feat/ready-1", SHA: "sha-1"}}, "head-1", nil); err == nil {
+			t.Fatalf("expected error on UpdateCheckout mismatch")
+		}
+		badSHA := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-1", Source: "feat/ready-1", SHA: "sha-other", CanMerge: true, UpdateCheckout: true},
+		}
+		if _, err := SelectReadyBatchPlansWithTargetAdvance(badSHA, input, []BatchItem{{Source: "feat/ready-1", SHA: "sha-1"}}, "head-1", nil); err == nil {
+			t.Fatalf("expected error on changed SHA")
+		}
+	})
+}
