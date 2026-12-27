@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -334,7 +335,7 @@ func resolveSuiteFastPathEvidence(
 	isBatch bool,
 	commitTrees map[string]string,
 ) (string, []VerifiedScenarioProof, error) {
-	if isBatch || len(plans) != 1 || plans[0].MergeMode == gitcheck.MergeModeThreeWay {
+	if isBatch || len(plans) != 1 {
 		return "", nil, nil
 	}
 	submittedSHA := strings.TrimSpace(plans[0].SHA)
@@ -423,4 +424,167 @@ func resolvePartTreeSHA(ctx context.Context, repo gitcheck.Repository, partSHA s
 	}
 	cache[partSHA] = tree
 	return tree, nil
+}
+
+type goTestPackageSpec struct {
+	dir       string
+	recursive bool
+}
+
+func splitSimpleShellCommand(raw string) ([]string, bool) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	quote := byte(0)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if quote == '"' {
+			if c == '"' {
+				quote = 0
+			} else if strings.ContainsRune("$`\\\n\r", rune(c)) {
+				return nil, false
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch {
+		case c == ' ' || c == '\t':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case c == '\'' || c == '"':
+			quote, inToken = c, true
+		case strings.ContainsRune(";&|`$()<>\n\r*?[]~\\", rune(c)):
+			return nil, false
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, len(args) > 0
+}
+
+func isSafeEnvAssignment(tok string) bool {
+	k, v, ok := strings.Cut(tok, "=")
+	if !ok || k == "" || k == "GOFLAGS" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' || (i == 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && !strings.ContainsRune("_-./:,", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func goTestFlagSpec(flagName string) (takesValue, allowed bool) {
+	switch flagName {
+	case "-v", "-race", "-short", "-json", "-cover", "-failfast", "-fullpath", "-benchmem", "-trimpath":
+		return false, true
+	case "-run", "-skip", "-bench", "-count", "-timeout", "-p", "-parallel", "-cpu",
+		"-vet", "-shuffle", "-list", "-fuzz", "-fuzztime", "-fuzzminimizetime",
+		"-benchtime", "-covermode", "-mod":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func parseGoTestPackageSpecs(cmd string) ([]goTestPackageSpec, bool) {
+	tokens, ok := splitSimpleShellCommand(strings.TrimSpace(cmd))
+	if !ok {
+		return nil, false
+	}
+	idx := 0
+	for idx < len(tokens) && isSafeEnvAssignment(tokens[idx]) {
+		idx++
+	}
+	if idx+2 > len(tokens) || tokens[idx] != "go" || tokens[idx+1] != "test" {
+		return nil, false
+	}
+	var specs []goTestPackageSpec
+	for idx += 2; idx < len(tokens); {
+		tok := tokens[idx]
+		if tok == "--" || tok == "-args" {
+			return nil, false
+		}
+		if strings.HasPrefix(tok, "-") {
+			name, _, hasEq := strings.Cut(tok, "=")
+			takesVal, allowed := goTestFlagSpec(name)
+			if !allowed || (takesVal && !hasEq && idx+1 >= len(tokens)) {
+				return nil, false
+			}
+			if takesVal && !hasEq {
+				idx += 2
+			} else {
+				idx++
+			}
+			continue
+		}
+		spec, valid := parseRelativeGoPackageSpec(tok)
+		if !valid {
+			return nil, false
+		}
+		specs = append(specs, spec)
+		idx++
+	}
+	return specs, len(specs) > 0
+}
+
+func parseRelativeGoPackageSpec(raw string) (goTestPackageSpec, bool) {
+	if !strings.HasPrefix(raw, "./") || strings.Contains(raw, "\\") || strings.HasSuffix(raw, ".go") {
+		return goTestPackageSpec{}, false
+	}
+	trimmed, recursive := strings.CutSuffix(raw, "/...")
+	if !recursive && strings.Contains(trimmed, "...") {
+		return goTestPackageSpec{}, false
+	}
+	cleaned := path.Clean(strings.TrimPrefix(trimmed, "./"))
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return goTestPackageSpec{}, false
+	}
+	return goTestPackageSpec{dir: cleaned, recursive: recursive}, true
+}
+
+func hasGlobalFastPathInvalidator(changedPaths []string) bool {
+	for _, raw := range changedPaths {
+		p := strings.TrimPrefix(path.Clean(strings.ReplaceAll(raw, "\\", "/")), "./")
+		if p == "" || p == "." {
+			continue
+		}
+		switch path.Base(p) {
+		case "go.mod", "go.sum", "go.work", "go.work.sum":
+			return true
+		}
+		if p == repoPolicyRelPath || strings.HasPrefix(p, ".vernier/") ||
+			strings.HasPrefix(p, "sql/") || strings.Contains(p, "/sql/") || strings.HasSuffix(p, ".sql") ||
+			p == "vendor" || strings.HasPrefix(p, "vendor/") {
+			return true
+		}
+	}
+	return false
 }

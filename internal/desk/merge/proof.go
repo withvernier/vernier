@@ -463,10 +463,13 @@ func (s Suite) canReuseCommand(tree, cmd, scenario, policyBlob string) bool {
 	return false
 }
 
-func (s Suite) commandsToEvaluate(ctx context.Context, repo gitcheck.Repository, commit, tree, policyBlob string) ([]string, []string, error) {
+func (s Suite) commandsToEvaluate(ctx context.Context, repo gitcheck.Repository, commit, tree, targetHead, policyBlob string) ([]string, []string, error) {
 	eligible, err := s.canUseVerifiedTreeFastPath(ctx, repo, commit, tree, policyBlob)
-	if err != nil || !eligible {
+	if err != nil {
 		return s.Commands, s.Scenarios, err
+	}
+	if !eligible {
+		return s.commandsToEvaluateThreeWayFastPath(ctx, repo, commit, tree, targetHead, policyBlob)
 	}
 	var commands, scenarios []string
 	for i, cmd := range s.Commands {
@@ -490,7 +493,7 @@ func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commi
 	if err := migrations.checkVersions(ctx, repo, tree); err != nil {
 		return empty, err
 	}
-	commands, scenarios, err := s.commandsToEvaluate(ctx, repo, commit, tree, key.policyBlob)
+	commands, scenarios, err := s.commandsToEvaluate(ctx, repo, commit, tree, policyCommit, key.policyBlob)
 	if err != nil {
 		return empty, err
 	}
