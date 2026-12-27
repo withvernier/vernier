@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getLocale, setLocale } from "@/lib/i18n";
 import {
   CaliperMergeErrorBanner,
+  isExternalMergeDependencyBlock,
   isTransientMergeQueueError,
 } from "./vernier-caliper-error";
 
@@ -90,8 +91,50 @@ describe("CaliperMergeErrorBanner", () => {
       );
       expect(html).toContain('data-merge-error-banner="true"');
       expect(html).toContain('data-merge-error-transient="false"');
+      expect(html).toContain('data-merge-error-external-block="false"');
       expect(html).toContain("Вернуть с этой ошибкой");
       expect(html).toContain("Повторить слияние");
+    }
+  });
+
+  it("hides 'Вернуть с этой ошибкой' on external parent dependency blocks while keeping 'Повторить слияние'", () => {
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const externalBlockSamples = [
+      "VRN-1330 (R1), проверка задачи ещё не завершена.",
+      "VRN-1330 (R1), проверка задачи еще не завершена.",
+      "VRN-1330 (R1), результат вернули на доработку.",
+      "Upstream dependency VRN-1330 is incomplete",
+    ];
+
+    for (const mergeError of externalBlockSamples) {
+      expect(isExternalMergeDependencyBlock(mergeError)).toBe(true);
+      const html = renderToStaticMarkup(
+        React.createElement(CaliperMergeErrorBanner, {
+          mergeError,
+          onRetryMerge: noop,
+          onReturnWithError: noop,
+          onDismissMergeError: noop,
+        }),
+      );
+      expect(html).toContain('data-merge-error-banner="true"');
+      expect(html).toContain('data-merge-error-external-block="true"');
+      expect(html).toContain("Повторить слияние");
+      expect(html).not.toContain("Вернуть с этой ошибкой");
+    }
+  });
+});
+
+describe("isExternalMergeDependencyBlock", () => {
+  it("returns false for empty strings and genuine code/test/conflict failures", () => {
+    const nonExternalErrors = [
+      "",
+      "   ",
+      "l4_check_failed: go test ./internal/desk/... failed",
+      "CONFLICT (content): Merge conflict in internal/desk/merge/batch.go",
+      "unit tests failed in web/src/features/desk/batch-merge-dialog.test.tsx",
+    ];
+    for (const msg of nonExternalErrors) {
+      expect(isExternalMergeDependencyBlock(msg)).toBe(false);
     }
   });
 });
