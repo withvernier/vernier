@@ -33,6 +33,8 @@ func TestIsFastChatInstruction(t *testing.T) {
 		// Explicit /task command -> full turn.
 		{name: "slash task", input: "/task add fast chat", want: false},
 		{name: "slash task uppercase", input: "  /TASK VRN-1298", want: false},
+		{name: "slash task question", input: "/task что сделать с VRN-1298?", want: false},
+		{name: "slash task bot mention", input: "/task@vernier_bot status?", want: false},
 
 		// EN orchestration / code / state-mutation directives -> full turn.
 		{name: "en dispatch", input: "dispatch VRN-1298 R1", want: false},
@@ -297,6 +299,9 @@ func TestResolveFastChatProfile(t *testing.T) {
 		if !ok || id != "agy-fast" || prof.Binary != "agy" {
 			t.Fatalf("ResolveFastChatProfile(agy-medium) = (%q, %+v, %v), want agy-fast", id, prof, ok)
 		}
+		if err := ValidateZeroToolProfile(prof); err != nil {
+			t.Fatalf("agy-fast failed ValidateZeroToolProfile: %v", err)
+		}
 	})
 
 	t.Run("agy family skips disabled agy-fast and picks agy-low", func(t *testing.T) {
@@ -325,6 +330,9 @@ func TestResolveFastChatProfile(t *testing.T) {
 		id, prof, ok := ResolveFastChatProfile(cfg, "claude", lookOK)
 		if !ok || id != "claude-haiku" || prof.Binary != "claude" {
 			t.Fatalf("ResolveFastChatProfile(claude) = (%q, %+v, %v), want claude-haiku", id, prof, ok)
+		}
+		if err := ValidateZeroToolProfile(prof); err != nil {
+			t.Fatalf("claude-haiku failed ValidateZeroToolProfile: %v", err)
 		}
 	})
 
@@ -369,5 +377,33 @@ func TestResolveFastChatProfile(t *testing.T) {
 		if !ok || id != "agy-medium" || prof.Binary != "agy" {
 			t.Fatalf("ResolveFastChatProfile(agy-medium fallback) = (%q, %+v, %v), want agy-medium", id, prof, ok)
 		}
+		if err := ValidateZeroToolProfile(prof); err != nil {
+			t.Fatalf("agy-medium fallback failed ValidateZeroToolProfile: %v", err)
+		}
 	})
+}
+
+func TestResolveFastChatProfileZeroToolHardening(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range FastBuiltinPresetOrder() {
+		base, ok := LookupFastBuiltinPreset(id)
+		if !ok {
+			t.Fatalf("missing fast builtin %q", id)
+		}
+		hardened, err := BuildFastChatZeroToolProfile(id, base)
+		if err != nil {
+			t.Fatalf("BuildFastChatZeroToolProfile(%q) error = %v", id, err)
+		}
+		if err := ValidateZeroToolProfile(hardened); err != nil {
+			t.Fatalf("ValidateZeroToolProfile(%q) error = %v", id, err)
+		}
+		joined := strings.Join(hardened.Args, " ")
+		if strings.Contains(joined, "--dangerously-skip-permissions") || strings.Contains(joined, "workspace-write") {
+			t.Fatalf("hardened %q still contains dangerous args: %v", id, hardened.Args)
+		}
+	}
+	if _, err := BuildFastChatZeroToolProfile("broken", RunnerProfile{}); err == nil {
+		t.Fatal("expected fail-closed error for empty binary profile")
+	}
 }

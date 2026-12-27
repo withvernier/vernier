@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -15,9 +16,11 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/locale"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
+	"vernier/internal/security"
 )
 
 const (
@@ -144,11 +147,25 @@ func shouldSkipWakeIntake(req CoordinatorChiefWakeRequest) bool {
 	return req.skipIntake || (req.Force && !req.IncludeIntake && strings.TrimSpace(req.Instruction) != "")
 }
 
+func auditFastChatInstruction(ctx context.Context, instr string) error {
+	report, err := security.AuditText(ctx, "fast_chat_instruction", instr)
+	if err != nil {
+		return deskkit.Problem("Не удалось проверить инструкцию Fast Chat на безопасность (fail-closed).")
+	}
+	if !report.OK || len(report.Findings) > 0 {
+		return deskkit.Problem(formatAuditRejectMessage(report.Findings))
+	}
+	return nil
+}
+
 func (e *ChiefEngine) tryExecuteLockFreeFastChat(
 	ctx context.Context, req CoordinatorChiefWakeRequest, instr string,
 ) (CoordinatorChiefWakeResponse, bool, error) {
 	if !e.shouldUseFastChat(req, instr) {
 		return CoordinatorChiefWakeResponse{}, false, nil
+	}
+	if err := auditFastChatInstruction(ctx, instr); err != nil {
+		return CoordinatorChiefWakeResponse{}, true, err
 	}
 	q := dbgen.New(e.app.DB)
 	snap, err := e.buildFastStateSnapshot(ctx, q)
@@ -294,21 +311,25 @@ func fastActiveRunsFromState(rawState json.RawMessage, prefix string) []schedule
 	return active
 }
 
-func (e *ChiefEngine) resolveFastChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRow) (string, coordinator.RunnerProfile) {
+func (e *ChiefEngine) resolveFastChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRow) (string, coordinator.RunnerProfile, error) {
 	coordEngine := e.app.CoordinatorEngine()
 	coordEngine.mu.RLock()
 	cfg, look := coordEngine.runnersCfg, coordEngine.lookPath
 	coordEngine.mu.RUnlock()
-	if id, prof, ok := coordinator.ResolveFastChatProfile(cfg, cs.ChiefProfile, look); ok && !strings.EqualFold(strings.TrimSpace(id), strings.TrimSpace(cs.ChiefProfile)) {
-		return id, prof
+	id, prof, ok := coordinator.ResolveFastChatProfile(cfg, cs.ChiefProfile, look)
+	if !ok || strings.EqualFold(strings.TrimSpace(id), strings.TrimSpace(cs.ChiefProfile)) {
+		if bid, bprof, bok := lookupFastBuiltinForChief(cfg, cs.ChiefProfile, look); bok {
+			id, prof, ok = bid, bprof, true
+		}
 	}
-	if id, prof, ok := lookupFastBuiltinForChief(cfg, cs.ChiefProfile, look); ok {
-		return id, prof
+	if !ok {
+		id, prof = e.resolveChiefProfile(cs, "")
 	}
-	if id, prof, ok := coordinator.ResolveFastChatProfile(cfg, cs.ChiefProfile, look); ok {
-		return id, prof
+	hardened, err := coordinator.BuildFastChatZeroToolProfile(id, prof)
+	if err != nil {
+		return "", coordinator.RunnerProfile{}, err
 	}
-	return e.resolveChiefProfile(cs, "")
+	return id, hardened, nil
 }
 
 func lookupFastBuiltinForChief(
@@ -382,6 +403,17 @@ func extractFastChatReply(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
+	var env struct {
+		Type    string `json:"type"`
+		Result  string `json:"result"`
+		IsError bool   `json:"is_error"`
+	}
+	if json.Unmarshal([]byte(trimmed), &env) == nil && strings.TrimSpace(env.Result) != "" {
+		if env.IsError || (env.Type != "" && env.Type != "result") {
+			return ""
+		}
+		trimmed = strings.TrimSpace(env.Result)
+	}
 	if parsed, err := coordinator.ParseChiefTurnOutput(trimmed); err == nil {
 		if summary := strings.TrimSpace(parsed.TurnSummary); summary != "" {
 			return summary
@@ -406,6 +438,19 @@ func (e *ChiefEngine) executeFastChatTurn(
 		pgops.LogNonFatalErr("chief.fast_chat_build_prompt", err)
 		return dbgen.CoordinatorTurn{}, true, nil
 	}
+	fastProfileID, fastProfile, profErr := e.resolveFastChiefProfile(snap.ChiefSettings)
+	if profErr != nil {
+		return dbgen.CoordinatorTurn{}, false, fmt.Errorf("fast chat zero-tool profile: %w", profErr)
+	}
+	if err := coordinator.ValidateZeroToolProfile(fastProfile); err != nil {
+		return dbgen.CoordinatorTurn{}, false, fmt.Errorf("fast chat zero-tool profile invalid: %w", err)
+	}
+	sandboxDir, sbErr := os.MkdirTemp("", "vrn-fast-chat-0tool-")
+	if sbErr != nil {
+		return dbgen.CoordinatorTurn{}, false, fmt.Errorf("create fast chat sandbox dir: %w", sbErr)
+	}
+	defer func() { _ = os.RemoveAll(sandboxDir) }()
+
 	kindsJSON, kErr := json.Marshal(batch.TriggerKinds)
 	pgops.LogNonFatalErr("chief.fast_chat_marshal_trigger_kinds", kErr)
 	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
@@ -422,7 +467,6 @@ func (e *ChiefEngine) executeFastChatTurn(
 	}
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
 
-	fastProfileID, fastProfile := e.resolveFastChiefProfile(snap.ChiefSettings)
 	hub := e.streamHub()
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	hub.BeginTurn(turn.ID, sess.ID, fastProfileID, cancelTurn)
@@ -435,10 +479,10 @@ func (e *ChiefEngine) executeFastChatTurn(
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(turnCtx, coordinator.ChiefExecRequest{
 		ProfileID:       fastProfileID,
 		Profile:         fastProfile,
-		WorkDir:         e.ProjectWorkDir(),
+		WorkDir:         sandboxDir,
 		Prompt:          prompt,
 		ResumeSessionID: "",
-		Port:            e.ChiefListenPort(),
+		Port:            "",
 		Ephemeral:       true,
 		Timeout:         coordinator.DefaultChiefFastChatTimeout,
 		OnEvent:         func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
