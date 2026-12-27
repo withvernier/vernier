@@ -8,7 +8,9 @@ import (
 
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
 
@@ -232,4 +234,177 @@ func TestBuildSubmitAutonomyInputBlocksMissingRequiredScenarioEvidence(t *testin
 	if exactReq <= mismatchReq {
 		t.Fatalf("expected new review request id after return, got exactReq=%d mismatchReq=%d", exactReq, mismatchReq)
 	}
+}
+
+func setupChiefAutonomyFixture(t *testing.T, level, autoStage, maxRisk string, auditPct int32) (*projectFixture, func(Command) transaction.Result, func(int64) string) {
+	t.Helper()
+	f := newProjectFixture(t)
+	ctx := t.Context()
+	q := dbgen.New(f.app.db)
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CoordinatorChiefUpdateSettings(ctx, dbgen.CoordinatorChiefUpdateSettingsParams{
+		ChiefEnabled: true, ChiefProfile: "claude", IntakeProfile: "claude",
+		CoalesceWindowMs: 3000, MaxTurnsPerSession: 20, InterventionBudgetPct: 15,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.AutonomyUpdateSettings(ctx, dbgen.AutonomyUpdateSettingsParams{
+		ControlLevel: level, AutonomyMode: coord.ControlLevelToLegacyMode(level),
+		AuditSamplePct: auditPct, MergeVetoSeconds: 0,
+		AutoStage: autoStage, MaxAutoRisk: maxRisk,
+		MergeTargetMode: coord.MergeTargetMain, HedwigPolicy: coord.HedwigPolicyPause,
+	}); err != nil {
+		t.Fatalf("AutonomyUpdateSettings(%s): %v", level, err)
+	}
+	letterStatus := func(letterID int64) string {
+		t.Helper()
+		var st string
+		if err := f.app.db.QueryRow(ctx, `SELECT status FROM letter WHERE id = $1`, letterID).Scan(&st); err != nil {
+			t.Fatalf("letter status(%d): %v", letterID, err)
+		}
+		return st
+	}
+	receive := func(cmd Command) transaction.Result {
+		t.Helper()
+		cmd.Rev = f.Rev
+		cmd.Action = "receive"
+		res := acceptedAction(t, postFeature(f.handler, cmd))
+		f.read(t)
+		return res
+	}
+	return f, receive, letterStatus
+}
+
+func TestAutonomyProposalGreenFastPathWithChiefEnabled(t *testing.T) {
+	lowRows := func(paths ...string) []Criteria {
+		return []Criteria{{Text: "Update docs", Paths: paths}}
+	}
+
+	// A0 stays manual even with chiefEnabled=true.
+	_, receiveA0, statusA0 := setupChiefAutonomyFixture(t, coord.ControlLevelA0, coord.AutoStageManual, coord.AutoRiskLow, 0)
+	resA0 := receiveA0(Command{Title: "A0 docs proposal", Body: "Stay pending at A0", Rows: lowRows("docs/a0.md")})
+	if resA0.Task != "" || statusA0(resA0.Letter) != "pending" {
+		t.Fatalf("A0 must not auto-accept with chiefEnabled=true: res=%+v status=%s", resA0, statusA0(resA0.Letter))
+	}
+
+	// Enable A4 (max_auto_risk=all) + chiefEnabled=true to prove green fast-path works
+	// AND fail-closed escalation still blocks tainted/untrusted/perimeter/non-low/non-green.
+	_, receive, letterStatus := setupChiefAutonomyFixture(t, coord.ControlLevelA4, coord.AutoStageMerge, coord.AutoRiskAll, 0)
+
+	t.Run("green_low_risk_auto_accepts_with_chief_enabled", func(t *testing.T) {
+		res := receive(Command{
+			Title: "Chief green RiskLow proposal", Body: "Docs only update",
+			Rows: lowRows("docs/chief_green.md"),
+		})
+		if res.Task == "" {
+			t.Fatalf("expected 100%% green RiskLow proposal to auto-accept with chiefEnabled=true, got %+v", res)
+		}
+		if st := letterStatus(res.Letter); st == "pending" {
+			t.Fatalf("expected auto-accepted letter not to stay pending, got %q", st)
+		}
+	})
+
+	t.Run("non_low_risk_and_perimeter_escalate_fail_closed", func(t *testing.T) {
+		resMed := receive(Command{
+			Title: "Medium risk proposal", Body: "Code change",
+			Rows: []Criteria{{Text: "Edit code", Paths: []string{"internal/demo/medium.go"}}},
+		})
+		if resMed.Task != "" || letterStatus(resMed.Letter) != "pending" {
+			t.Fatalf("RiskMedium proposal must escalate to Chief: res=%+v status=%s", resMed, letterStatus(resMed.Letter))
+		}
+		resPerim := receive(Command{
+			Title: "Protected perimeter proposal", Body: "Security guard change",
+			Rows: []Criteria{{Text: "Edit security", Paths: []string{"internal/security/guard.go"}}},
+		})
+		if resPerim.Task != "" || letterStatus(resPerim.Letter) != "pending" {
+			t.Fatalf("protected perimeter proposal must escalate to Chief: res=%+v status=%s", resPerim, letterStatus(resPerim.Letter))
+		}
+	})
+}
+
+func TestAutonomyProposalChiefFailClosedEscalations(t *testing.T) {
+	f, receive, letterStatus := setupChiefAutonomyFixture(t, coord.ControlLevelA4, coord.AutoStageMerge, coord.AutoRiskAll, 0)
+	ctx := t.Context()
+	repo := f.app.repos[f.app.project]
+	lowRows := func(paths ...string) []Criteria {
+		return []Criteria{{Text: "Update docs", Paths: paths}}
+	}
+
+	t.Run("untrusted_proposal_escalates_fail_closed", func(t *testing.T) {
+		tx, err := f.app.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		agentCtx := deskkit.WithPrincipal(ctx, deskkit.Principal{ID: "agent:untrusted-test", Role: deskkit.RoleAgent})
+		w := f.app.transactions().NewWork(agentCtx, tx)
+		var out transaction.Result
+		taskID, err := w.Apply(Command{
+			Action: "receive", Sender: "Система", Title: "Untrusted docs proposal",
+			Body: "Spoofed system sender", Rows: lowRows("docs/untrusted_chief.md"),
+		}, &out, nil)
+		if err != nil {
+			t.Fatalf("Apply untrusted receive: %v", err)
+		}
+		if taskID != "" {
+			t.Fatalf("untrusted proposal must not auto-accept with chiefEnabled=true: task=%q out=%+v", taskID, out)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if st := letterStatus(out.Letter); st != "pending" {
+			t.Fatalf("expected untrusted letter status=pending, got %q", st)
+		}
+	})
+
+	t.Run("non_green_preflight_warning_escalates_fail_closed", func(t *testing.T) {
+		guideFile := filepath.Join(repo.Path, "docs/guide.md")
+		if err := os.MkdirAll(filepath.Dir(guideFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(guideFile, []byte("# Guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.git("add", "docs/guide.md")
+		f.git("commit", "-m", "docs: add guide")
+
+		// Typo of an existing docs file produces a blocking ghost_path_typo preflight warning on a RiskLow proposal.
+		resWarn := receive(Command{
+			Title: "Typo docs proposal", Body: "Triggers blocking ghost_path_typo preflight warning",
+			Rows: lowRows("docs/giude.md"),
+		})
+		if len(resWarn.Warnings) == 0 {
+			t.Fatalf("expected blocking preflight warning for ghost path typo, got none")
+		}
+		if resWarn.Task != "" || letterStatus(resWarn.Letter) != "pending" {
+			t.Fatalf("non-green proposal with preflight warnings must escalate to Chief: res=%+v status=%s", resWarn, letterStatus(resWarn.Letter))
+		}
+	})
+
+	t.Run("active_taint_escalates_fail_closed", func(t *testing.T) {
+		taintTask := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Taint host task"}, 200)
+		f.post(t, Command{Action: "plan", Task: taintTask, Rows: lowRows("docs/taint_host.md")}, 200)
+		f.post(t, Command{Action: "approve", ID: f.Tasks[len(f.Tasks)-1].Request}, 200)
+		f.git("checkout", "-B", "feat/chief-taint", "main")
+		baseSHA := f.git("rev-parse", "HEAD")
+		runID := acceptedAction(t, postFeature(f.handler, Command{
+			Rev: f.Rev, Action: "start", Task: taintTask, Part: "R1", Root: repo.Path, Branch: "feat/chief-taint", SHA: baseSHA,
+		})).Run
+		f.read(t)
+		f.post(t, Command{Action: "taint_run", Task: taintTask, Run: runID, Body: "external untrusted input"}, 200)
+		defer func() {
+			f.post(t, Command{Action: "endorse_run", Task: taintTask, Run: runID, Endorsed: true, EndorsedBy: "reviewer"}, 200)
+			f.post(t, Command{Action: "stop", Task: taintTask, Run: runID}, 200)
+		}()
+
+		resTainted := receive(Command{
+			Title: "Tainted green docs proposal", Body: "Must escalate while tainted",
+			Rows: lowRows("docs/tainted_chief.md"),
+		})
+		if resTainted.Task != "" || letterStatus(resTainted.Letter) != "pending" {
+			t.Fatalf("proposal must escalate to Chief while active taint exists: res=%+v status=%s", resTainted, letterStatus(resTainted.Letter))
+		}
+	})
 }

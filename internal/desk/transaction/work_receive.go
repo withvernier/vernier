@@ -421,13 +421,20 @@ func cloneCriteriaRows(rows []Criteria) []Criteria {
 	return out
 }
 
+func proposalEligibleForChiefGreenFastPath(risk reviewpolicy.RiskTier, paths []string, tainted, untrusted bool, preflightWarnings int) bool {
+	if risk != reviewpolicy.RiskLow || tainted || untrusted || preflightWarnings > 0 {
+		return false
+	}
+	return !slices.ContainsFunc(paths, coord.IsProtectedPerimeterPath)
+}
+
 func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) (string, error) {
 	if w.Services == nil {
 		return "", nil
 	}
 	q := dbgen.New(w.Tx)
 	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
-	if !ok || chiefEnabled || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA1) {
+	if !ok || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA1) {
 		return "", nil
 	}
 	prop, err := q.AutonomyGetProposalContext(w.Context, letterID)
@@ -457,6 +464,9 @@ func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) (s
 	var preflightWarnings int
 	if out != nil {
 		preflightWarnings = planning.CountBlockingWarnings(out.Warnings)
+	}
+	if chiefEnabled && !proposalEligibleForChiefGreenFastPath(risk, allPaths, tainted, untrusted, preflightWarnings) {
+		return "", nil
 	}
 	dec := coord.EvaluateAutonomyGate(cfg, coord.AutonomyGateInput{
 		Stage:             "A1",
