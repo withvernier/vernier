@@ -103,6 +103,7 @@ type InboundEvent struct {
 	UpdateID        int64  `json:"update_id"`
 	MessageID       int64  `json:"message_id,omitempty"`
 	CallbackQueryID string `json:"callback_query_id,omitempty"`
+	CallbackData    string `json:"callback_data,omitempty"`
 	UserID          string `json:"user_id"`
 	ChatID          string `json:"chat_id"`
 	ChatType        string `json:"chat_type,omitempty"`
@@ -218,6 +219,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 		return r.routeWaveCallback(ctx, updateID, cb, chatID, userID, action, value)
 	}
 	if ev, handled, err := r.routeMergeReloadCallback(ctx, updateID, cb, chatID, userID); handled {
+		return ev, err
+	}
+	if ev, handled, err := r.routeDeveloperCallback(ctx, updateID, cb, chatID, userID); handled {
 		return ev, err
 	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
@@ -485,10 +489,11 @@ func (p *Plugin) onShutdown(_ context.Context) error {
 }
 
 func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any, error) {
-	var ev NotifyEvent
-	if err := decodeStrictRPC(raw, &ev); err != nil || strings.TrimSpace(ev.EventType) == "" {
+	var payload NotifySendPayload
+	if err := decodeStrictRPC(raw, &payload); err != nil || strings.TrimSpace(payload.EventType) == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid notify/send params")
 	}
+	ev := payload.NotifyEvent
 	cfg, bot, router, err := p.requireState()
 	if err != nil {
 		return nil, err
@@ -496,7 +501,7 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	kb := selectNotifyKeyboard(ev, cfg, router)
 	msgID, err := bot.SendMessage(ctx, SendMessageParams{
 		ChatID:                cfg.ChatID,
-		Text:                  FormatHTMLNotifyMessage(ev, cfg.RedactionMode),
+		Text:                  FormatHTMLNotifyPayload(payload, cfg.RedactionMode),
 		ParseMode:             ParseModeHTML,
 		ReplyMarkup:           kb,
 		DisableWebPagePreview: true,
