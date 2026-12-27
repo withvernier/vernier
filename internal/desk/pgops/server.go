@@ -118,35 +118,81 @@ func (s Server) StartContext(ctx context.Context, writeDurable func(string, []by
 
 const (
 	// DefaultLocalPGMaxConnections is the connection cap configured for managed local PostgreSQL clusters.
-	DefaultLocalPGMaxConnections = 40
+	DefaultLocalPGMaxConnections = 80
 	// DefaultLocalPGSharedBuffers is the shared buffer pool size configured for managed local PostgreSQL clusters.
-	DefaultLocalPGSharedBuffers = "64MB"
+	DefaultLocalPGSharedBuffers = "256MB"
+	// DefaultLocalPGEffectiveCacheSize is the planner cache size estimate for managed local PostgreSQL clusters.
+	DefaultLocalPGEffectiveCacheSize = "1GB"
+	// DefaultLocalPGWorkMem is the per-operation sort/hash memory budget for managed local PostgreSQL clusters.
+	DefaultLocalPGWorkMem = "16MB"
+	// DefaultLocalPGMaintenanceWorkMem is the maintenance memory budget for managed local PostgreSQL clusters.
+	DefaultLocalPGMaintenanceWorkMem = "128MB"
+	// DefaultLocalPGRandomPageCost is the SSD-tuned random page fetch cost for managed local PostgreSQL clusters.
+	DefaultLocalPGRandomPageCost = "1.1"
+	// DefaultLocalPGEffectiveIOConcurrency is the concurrent I/O hint for managed local PostgreSQL clusters.
+	DefaultLocalPGEffectiveIOConcurrency = 200
+	// DefaultLocalPGAutovacuumVacuumScaleFactor is the dead-tuple scale factor triggering autovacuum.
+	DefaultLocalPGAutovacuumVacuumScaleFactor = "0.05"
+	// DefaultLocalPGAutovacuumAnalyzeScaleFactor is the modified-tuple scale factor triggering autoanalyze.
+	DefaultLocalPGAutovacuumAnalyzeScaleFactor = "0.02"
 	// DefaultLocalPGStatementTimeout is the per-statement timeout configured for managed local PostgreSQL clusters.
 	DefaultLocalPGStatementTimeout = "45s"
 	// DefaultLocalPGIdleInTxTimeout is the idle-in-transaction session timeout for managed local PostgreSQL clusters.
 	DefaultLocalPGIdleInTxTimeout = "60s"
 )
 
-// InitExtraConf returns the initial private socket and durability settings.
-func InitExtraConf(root, goos string) string {
-	walSync := ""
-	if goos == "darwin" {
-		walSync = "wal_sync_method = 'fsync_writethrough'\n"
-	}
-	return fmt.Sprintf(
-		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = %d\nmax_locks_per_transaction = 256\nshared_buffers = '%s'\nstatement_timeout = '%s'\nidle_in_transaction_session_timeout = '%s'\nfsync = on\nfull_page_writes = on\n%s",
-		strings.ReplaceAll(root, "'", "''"),
-		localPGPort,
-		DefaultLocalPGMaxConnections,
-		DefaultLocalPGSharedBuffers,
-		DefaultLocalPGStatementTimeout,
-		DefaultLocalPGIdleInTxTimeout,
-		walSync,
-	)
+type confDirective struct {
+	key  string
+	line string
 }
 
-// SyncRuntimeConf keeps unix_socket_directories, connection limits, memory, timeouts, and crash-durability GUC
-// directives aligned in postgresql.conf across restarts and directory moves.
+func managedRuntimeDirectives(root, goos string) []confDirective {
+	ioConcurrency := DefaultLocalPGEffectiveIOConcurrency
+	if goos == "darwin" || goos == "windows" {
+		// PostgreSQL rejects non-zero effective_io_concurrency on platforms without posix_fadvise().
+		ioConcurrency = 0
+	}
+	directives := []confDirective{
+		{key: "unix_socket_directories", line: fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''"))},
+		{key: "max_connections", line: fmt.Sprintf("max_connections = %d", DefaultLocalPGMaxConnections)},
+		{key: "max_locks_per_transaction", line: "max_locks_per_transaction = 256"},
+		{key: "shared_buffers", line: fmt.Sprintf("shared_buffers = '%s'", DefaultLocalPGSharedBuffers)},
+		{key: "effective_cache_size", line: fmt.Sprintf("effective_cache_size = '%s'", DefaultLocalPGEffectiveCacheSize)},
+		{key: "work_mem", line: fmt.Sprintf("work_mem = '%s'", DefaultLocalPGWorkMem)},
+		{key: "maintenance_work_mem", line: fmt.Sprintf("maintenance_work_mem = '%s'", DefaultLocalPGMaintenanceWorkMem)},
+		{key: "random_page_cost", line: fmt.Sprintf("random_page_cost = %s", DefaultLocalPGRandomPageCost)},
+		{key: "effective_io_concurrency", line: fmt.Sprintf("effective_io_concurrency = %d", ioConcurrency)},
+		{key: "autovacuum_vacuum_scale_factor", line: fmt.Sprintf("autovacuum_vacuum_scale_factor = %s", DefaultLocalPGAutovacuumVacuumScaleFactor)},
+		{key: "autovacuum_analyze_scale_factor", line: fmt.Sprintf("autovacuum_analyze_scale_factor = %s", DefaultLocalPGAutovacuumAnalyzeScaleFactor)},
+		{key: "statement_timeout", line: fmt.Sprintf("statement_timeout = '%s'", DefaultLocalPGStatementTimeout)},
+		{key: "idle_in_transaction_session_timeout", line: fmt.Sprintf("idle_in_transaction_session_timeout = '%s'", DefaultLocalPGIdleInTxTimeout)},
+		{key: "fsync", line: "fsync = on"},
+		{key: "full_page_writes", line: "full_page_writes = on"},
+	}
+	if goos == "darwin" {
+		directives = append(directives, confDirective{
+			key:  "wal_sync_method",
+			line: "wal_sync_method = 'fsync_writethrough'",
+		})
+	}
+	return directives
+}
+
+// InitExtraConf returns the initial private socket, tuning, and durability settings.
+func InitExtraConf(root, goos string) string {
+	var b strings.Builder
+	b.WriteString("\nlisten_addresses = ''\n")
+	b.WriteString("unix_socket_permissions = 0700\n")
+	fmt.Fprintf(&b, "port = %s\n", localPGPort)
+	for _, d := range managedRuntimeDirectives(root, goos) {
+		b.WriteString(d.line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// SyncRuntimeConf keeps unix_socket_directories, connection limits, memory, planner/autovacuum tuning, timeouts,
+// and crash-durability GUC directives aligned in postgresql.conf across restarts and directory moves.
 func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []byte, os.FileMode) error) error {
 	raw, err := os.ReadFile(confPath)
 	if err != nil {
@@ -171,16 +217,8 @@ func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []by
 			changed = true
 		}
 	}
-	upsert("unix_socket_directories", fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''")))
-	upsert("max_connections", fmt.Sprintf("max_connections = %d", DefaultLocalPGMaxConnections))
-	upsert("max_locks_per_transaction", "max_locks_per_transaction = 256")
-	upsert("shared_buffers", fmt.Sprintf("shared_buffers = '%s'", DefaultLocalPGSharedBuffers))
-	upsert("statement_timeout", fmt.Sprintf("statement_timeout = '%s'", DefaultLocalPGStatementTimeout))
-	upsert("idle_in_transaction_session_timeout", fmt.Sprintf("idle_in_transaction_session_timeout = '%s'", DefaultLocalPGIdleInTxTimeout))
-	upsert("fsync", "fsync = on")
-	upsert("full_page_writes", "full_page_writes = on")
-	if goos == "darwin" {
-		upsert("wal_sync_method", "wal_sync_method = 'fsync_writethrough'")
+	for _, d := range managedRuntimeDirectives(root, goos) {
+		upsert(d.key, d.line)
 	}
 	if !changed {
 		return nil
