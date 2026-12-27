@@ -40,10 +40,11 @@ type (
 		NextOffset int64                  `json:"next_offset"`
 	}
 	TelegramInboundEvent struct {
-		Kind           string `json:"kind"`
-		UpdateID       int64  `json:"update_id"`
-		MessageID      int64  `json:"message_id,omitempty"`
-		UserID         string `json:"user_id"`
+		Kind            string `json:"kind"`
+		UpdateID        int64  `json:"update_id"`
+		MessageID       int64  `json:"message_id,omitempty"`
+		CallbackQueryID string `json:"callback_query_id,omitempty"`
+		UserID          string `json:"user_id"`
 		ChatID         string `json:"chat_id"`
 		ChatType       string `json:"chat_type,omitempty"`
 		TaskKey        string `json:"task_key,omitempty"`
@@ -326,9 +327,11 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 	var reply telegramReplyState
 	reqCtx := context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramEventCtxKey{}, ev)
 	if err := b.gate.Handle(reqCtx, cmd); err != nil {
+		b.ackCallbackResult(ctx, ev, false, err)
 		b.handleGateError(ctx, ev, cmd, err)
 		return false
 	}
+	b.ackCallbackResult(ctx, ev, true, nil)
 	if text := strings.TrimSpace(reply.text); text != "" {
 		b.sendReplyWithParseMode(ctx, ev, text, reply.parseMode)
 	}

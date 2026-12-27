@@ -270,15 +270,20 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
+		reviewID := res.Request
+		if reviewID <= 0 {
+			reviewID = res.Letter
+		}
 		return &NotifyEvent{
-			Level:    NotifyLevelA3,
-			Key:      fmt.Sprintf("msg-%d", res.Letter),
-			Title:    locale.NotifyTitle(loc, "critical", taskPrefix(num), c.Part),
-			Body:     sanitizeNotifyText(firstNonEmpty(c.Change, taskTitle), maxNotifyBodyRunes),
-			Rev:      rev,
-			TaskKey:  taskKeyFromNumber(num),
-			ReviewID: res.Request,
-			Action:   c.Action,
+			Level:      NotifyLevelA3,
+			Key:        fmt.Sprintf("msg-%d", res.Letter),
+			Title:      locale.NotifyTitle(loc, "critical", taskPrefix(num), c.Part),
+			Body:       sanitizeNotifyText(firstNonEmpty(c.Change, taskTitle), maxNotifyBodyRunes),
+			Rev:        rev,
+			TaskKey:    taskKeyFromNumber(num),
+			ReviewID:   reviewID,
+			QuestionID: res.Letter,
+			Action:     c.Action,
 		}
 	case "plan":
 		if res.Request <= 0 {

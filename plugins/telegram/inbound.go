@@ -99,10 +99,11 @@ type CorrelationEntry struct {
 }
 
 type InboundEvent struct {
-	Kind           string `json:"kind"`
-	UpdateID       int64  `json:"update_id"`
-	MessageID      int64  `json:"message_id,omitempty"`
-	UserID         string `json:"user_id"`
+	Kind            string `json:"kind"`
+	UpdateID        int64  `json:"update_id"`
+	MessageID       int64  `json:"message_id,omitempty"`
+	CallbackQueryID string `json:"callback_query_id,omitempty"`
+	UserID          string `json:"user_id"`
 	ChatID         string `json:"chat_id"`
 	TaskKey        string `json:"task_key,omitempty"`
 	QuestionID     string `json:"question_id,omitempty"`
@@ -119,6 +120,7 @@ type InboundRouter struct {
 	cfg                PluginConfig
 	allowedUsers       map[string]struct{}
 	bot                *BotClient
+	deferCallbackAck   bool
 	mu                 sync.Mutex
 	lastUpdateID       int64
 	pendingReturnMsgID int64
@@ -228,19 +230,21 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 		}
 		return nil, nil
 	}
-	if len(r.seenOrder) >= defaultSeenDecisionsCap {
-		delete(r.seenDecisions, r.seenOrder[0])
-		r.seenOrder = r.seenOrder[1:]
-	}
-	r.seenOrder, r.seenDecisions[key] = append(r.seenOrder, key), struct{}{}
 	corr := r.corrMap[cb.Message.MessageID]
-	if action == "return" {
-		corr.MessageID, corr.ReviewID, corr.Rev, corr.AwaitingReturnReason = cb.Message.MessageID, reviewID, rev, true
-		r.trackMessageLocked(corr)
-		r.pendingReturnMsgID = cb.Message.MessageID
+	if !r.deferCallbackAck {
+		if len(r.seenOrder) >= defaultSeenDecisionsCap {
+			delete(r.seenDecisions, r.seenOrder[0])
+			r.seenOrder = r.seenOrder[1:]
+		}
+		r.seenOrder, r.seenDecisions[key] = append(r.seenOrder, key), struct{}{}
+		if action == "return" {
+			corr.MessageID, corr.ReviewID, corr.Rev, corr.AwaitingReturnReason = cb.Message.MessageID, reviewID, rev, true
+			r.trackMessageLocked(corr)
+			r.pendingReturnMsgID = cb.Message.MessageID
+		}
 	}
 	r.mu.Unlock()
-	if r.bot != nil {
+	if !r.deferCallbackAck && r.bot != nil {
 		_ = r.bot.ClearReplyMarkup(ctx, chatID, cb.Message.MessageID)
 		ack := "Принято"
 		if action == "return" {
@@ -248,7 +252,7 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 		}
 		_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, ack)
 	}
-	return &InboundEvent{Kind: KindDecisionCallback, UpdateID: updateID, MessageID: cb.Message.MessageID, UserID: userID, ChatID: chatID, TaskKey: corr.TaskKey, ReviewID: reviewID, Rev: rev, Action: action, AwaitingReason: action == "return"}, nil
+	return &InboundEvent{Kind: KindDecisionCallback, UpdateID: updateID, MessageID: cb.Message.MessageID, CallbackQueryID: cb.ID, UserID: userID, ChatID: chatID, TaskKey: corr.TaskKey, ReviewID: reviewID, Rev: rev, Action: action, AwaitingReason: action == "return"}, nil
 }
 
 func (r *InboundRouter) routeMessage(updateID int64, msg *Message) *InboundEvent {
@@ -390,10 +394,11 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 		return nil, err
 	}
 	for method, fn := range map[string]pluginapi.HandlerFunc{
-		MethodNotifySend:         p.handleNotifySend,
-		MethodTelegramReply:      p.handleTelegramReply,
-		MethodTelegramPollOnce:   p.handleTelegramPollOnce,
-		MethodTelegramChatAction: p.handleTelegramChatAction,
+		MethodNotifySend:          p.handleNotifySend,
+		MethodTelegramReply:       p.handleTelegramReply,
+		MethodTelegramPollOnce:    p.handleTelegramPollOnce,
+		MethodTelegramChatAction:  p.handleTelegramChatAction,
+		MethodTelegramAckCallback: p.handleTelegramAckCallback,
 	} {
 		if err := srv.Handle(method, fn); err != nil {
 			return nil, err
@@ -428,8 +433,10 @@ func (p *Plugin) onInitialize(ctx context.Context, init pluginapi.InitContext) e
 	if err != nil {
 		return pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, err.Error())
 	}
+	router := NewInboundRouter(cfg, bot)
+	router.deferCallbackAck = true
 	p.mu.Lock()
-	p.cfg, p.bot, p.router, p.fdSecrets = cfg, bot, NewInboundRouter(cfg, bot), nil
+	p.cfg, p.bot, p.router, p.fdSecrets = cfg, bot, router, nil
 	p.mu.Unlock()
 	p.registerBotCommandsBestEffort(ctx, bot)
 	return nil

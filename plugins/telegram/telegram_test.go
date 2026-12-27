@@ -48,25 +48,10 @@ func TestManifestAndModuleIsolation(t *testing.T) {
 	if len(mDisk.Permissions.FileAccess) != 0 {
 		t.Fatalf("telegram plugin must not request file_access, got %v", mDisk.Permissions.FileAccess)
 	}
-	if err := mDisk.ConfigSchema.ValidateConfig(
-		map[string]any{
-			"chat_id":          testChatID,
-			"allowed_user_ids": []string{testUserID},
-			"bot_token":        testBotToken,
-		}, nil,
-	); !errors.Is(err, pluginapi.ErrInvalidConfig) {
+	if err := mDisk.ConfigSchema.ValidateConfig(map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "bot_token": testBotToken}, nil); !errors.Is(err, pluginapi.ErrInvalidConfig) {
 		t.Fatalf("plaintext bot_token in config must be rejected, got %v", err)
 	}
-	if err := mDisk.ConfigSchema.ValidateConfig(
-		map[string]any{
-			"chat_id":                testChatID,
-			"allowed_user_ids":       []string{testUserID},
-			"redaction_mode":         "metadata_only",
-			"allow_remote_decisions": true,
-			"poll_timeout_seconds":   25,
-		},
-		map[string]string{"bot_token": testBotToken},
-	); err != nil {
+	if err := mDisk.ConfigSchema.ValidateConfig(map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": "metadata_only", "allow_remote_decisions": true, "poll_timeout_seconds": 25}, map[string]string{"bot_token": testBotToken}); err != nil {
 		t.Fatalf("valid config+secrets rejected: %v", err)
 	}
 
@@ -127,35 +112,20 @@ func TestNotifySendRedactionAndInlineButtons(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ev := NotifyEvent{
-		EventType:   "decision.blocked",
-		TaskKey:     "VRN-1270",
-		GateLevel:   "A2",
-		Title:       "Чувствительный заголовок",
-		Summary:     "Подробное описание для режима summary",
-		DeepLinkURI: "https://vernier.example.invalid/reviews/rev-42",
-		ReviewID:    "rev-42",
-		Rev:         7,
-	}
+	ev := NotifyEvent{EventType: "decision.blocked", TaskKey: "VRN-1270", GateLevel: "A2", Title: "Чувствительный заголовок", Summary: "Подробное описание для режима summary", DeepLinkURI: "https://vernier.example.invalid/reviews/rev-42", ReviewID: "rev-42", Rev: 7}
 
 	// Case 1: summary + allow_remote_decisions=true -> full text + inline buttons + link button.
 	p1, err := newPluginWithBaseURL(nil, srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	initPluginForTest(t, p1, map[string]any{
-		"chat_id":                testChatID,
-		"allowed_user_ids":       []string{testUserID},
-		"redaction_mode":         RedactionSummary,
-		"allow_remote_decisions": true,
-	})
+	initPluginForTest(t, p1, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionSummary, "allow_remote_decisions": true})
 	rawEv, _ := json.Marshal(ev)
 	res1, err := p1.handleNotifySend(t.Context(), rawEv)
 	if err != nil {
 		t.Fatalf("handleNotifySend(summary): %v", err)
 	}
-	nr1 := res1.(NotifySendResult)
-	if nr1.Status != NotifyStatusDelivered || nr1.ExternalID != "101" {
+	if nr1 := res1.(NotifySendResult); nr1.Status != NotifyStatusDelivered || nr1.ExternalID != "101" {
 		t.Fatalf("unexpected notify result: %+v", nr1)
 	}
 
@@ -164,12 +134,7 @@ func TestNotifySendRedactionAndInlineButtons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initPluginForTest(t, p2, map[string]any{
-		"chat_id":                testChatID,
-		"allowed_user_ids":       []string{testUserID},
-		"redaction_mode":         RedactionMetadataOnly,
-		"allow_remote_decisions": false,
-	})
+	initPluginForTest(t, p2, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionMetadataOnly, "allow_remote_decisions": false})
 	res2, err := p2.handleNotifySend(t.Context(), rawEv)
 	if err != nil {
 		t.Fatalf("handleNotifySend(metadata_only): %v", err)
@@ -244,45 +209,19 @@ func TestBotTokenNeverLeaksInErrors(t *testing.T) {
 }
 
 func TestInboundAllowlistCommandsRepliesAndChat(t *testing.T) {
-	cfg := PluginConfig{
-		ChatID:         testChatID,
-		AllowedUserIDs: []string{testUserID},
-		RedactionMode:  RedactionSummary,
-	}
-	router := NewInboundRouter(cfg, nil)
-	router.TrackMessage(CorrelationEntry{
-		MessageID:  500,
-		TaskKey:    "VRN-1270",
-		QuestionID: "q-99",
-	})
+	router := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, RedactionMode: RedactionSummary}, nil)
+	router.TrackMessage(CorrelationEntry{MessageID: 500, TaskKey: "VRN-1270", QuestionID: "q-99"})
 
 	// Unauthorized user -> silently dropped.
-	ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{
-		UpdateID: 1,
-		Message: &Message{
-			MessageID: 10,
-			From:      &BotUser{ID: 999999},
-			Chat:      Chat{ID: 700001, Type: "private"},
-			Text:      "/status",
-		},
-	})
-	if err != nil || ev != nil {
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 1, Message: &Message{MessageID: 10, From: &BotUser{ID: 999999}, Chat: Chat{ID: 700001, Type: "private"}, Text: "/status"}}); err != nil || ev != nil {
 		t.Fatalf("unauthorized user must be dropped: ev=%+v err=%v", ev, err)
 	}
 
 	// Wrong chat -> silently dropped.
-	ev, err = router.RouteUpdate(t.Context(), TelegramUpdate{
-		UpdateID: 2,
-		Message: &Message{
-			MessageID: 11,
-			From:      &BotUser{ID: 700001},
-			Chat:      Chat{ID: -100777, Type: "group"},
-			Text:      "/status",
-		},
-	})
-	if err != nil || ev != nil {
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 2, Message: &Message{MessageID: 11, From: &BotUser{ID: 700001}, Chat: Chat{ID: -100777, Type: "group"}, Text: "/status"}}); err != nil || ev != nil {
 		t.Fatalf("wrong chat must be dropped: ev=%+v err=%v", ev, err)
 	}
+	var ev *InboundEvent
 
 	// /task command.
 	ev, _ = router.RouteUpdate(t.Context(), makeUserMsg(3, 12, "private", "/task Реализовать Long Polling", nil))
@@ -385,40 +324,17 @@ func TestInlineDecisionCallbacksAndReplayProtection(t *testing.T) {
 	}
 
 	// 3. Blocked in group chat even if allow_remote_decisions=true.
-	groupRouter := NewInboundRouter(PluginConfig{
-		ChatID:               "-100500",
-		AllowedUserIDs:       []string{testUserID},
-		AllowRemoteDecisions: true,
-	}, bot)
-	if ev, _ := groupRouter.RouteUpdate(t.Context(), TelegramUpdate{
-		UpdateID: 1,
-		CallbackQuery: &CallbackQuery{
-			ID:      "cb-group",
-			From:    BotUser{ID: 700001},
-			Message: &Message{MessageID: 301, Chat: Chat{ID: -100500, Type: "group"}},
-			Data:    "vrn:d:r3:1:approve",
-		},
-	}); ev != nil {
+	groupRouter := NewInboundRouter(PluginConfig{ChatID: "-100500", AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: true}, bot)
+	if ev, _ := groupRouter.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 1, CallbackQuery: &CallbackQuery{ID: "cb-group", From: BotUser{ID: 700001}, Message: &Message{MessageID: 301, Chat: Chat{ID: -100500, Type: "group"}}, Data: "vrn:d:r3:1:approve"}}); ev != nil {
 		t.Fatalf("group chat decision must be blocked: %+v", ev)
 	}
-
 	// 4. Blocked when allow_remote_decisions=false.
-	disabledRouter := NewInboundRouter(PluginConfig{
-		ChatID:               testChatID,
-		AllowedUserIDs:       []string{testUserID},
-		AllowRemoteDecisions: false,
-	}, bot)
+	disabledRouter := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: false}, bot)
 	if ev, _ := disabledRouter.RouteUpdate(t.Context(), makeCallbackUpd(1, 302, "private", "cb-off", "vrn:d:r4:1:approve")); ev != nil {
 		t.Fatalf("disabled remote decision must be blocked: %+v", ev)
 	}
-
 	// 5. Blocked when multiple allowed users configured.
-	multiRouter := NewInboundRouter(PluginConfig{
-		ChatID:               testChatID,
-		AllowedUserIDs:       []string{testUserID, "700002"},
-		AllowRemoteDecisions: true,
-	}, bot)
-	if multiRouter.CanAcceptRemoteDecision("private") {
+	if NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID, "700002"}, AllowRemoteDecisions: true}, bot).CanAcceptRemoteDecision("private") {
 		t.Fatal("multi-user config must never allow remote decisions")
 	}
 
@@ -516,38 +432,17 @@ func TestServerNDJSONRoundTrip(t *testing.T) {
 
 func initPluginForTest(t *testing.T, p *Plugin, cfg map[string]any) {
 	t.Helper()
-	err := p.onInitialize(t.Context(), pluginapi.InitContext{
-		Config:  cfg,
-		Secrets: map[string]string{"bot_token": testBotToken},
-	})
-	if err != nil {
+	if err := p.onInitialize(t.Context(), pluginapi.InitContext{Config: cfg, Secrets: map[string]string{"bot_token": testBotToken}}); err != nil {
 		t.Fatalf("onInitialize: %v", err)
 	}
 }
 
 func makeUserMsg(updateID, msgID int64, chatType, text string, replyTo *Message) TelegramUpdate {
-	return TelegramUpdate{
-		UpdateID: updateID,
-		Message: &Message{
-			MessageID:      msgID,
-			From:           &BotUser{ID: 700001},
-			Chat:           Chat{ID: 700001, Type: chatType},
-			Text:           text,
-			ReplyToMessage: replyTo,
-		},
-	}
+	return TelegramUpdate{UpdateID: updateID, Message: &Message{MessageID: msgID, From: &BotUser{ID: 700001}, Chat: Chat{ID: 700001, Type: chatType}, Text: text, ReplyToMessage: replyTo}}
 }
 
 func makeCallbackUpd(updateID, msgID int64, chatType, cbID, data string) TelegramUpdate {
-	return TelegramUpdate{
-		UpdateID: updateID,
-		CallbackQuery: &CallbackQuery{
-			ID:      cbID,
-			From:    BotUser{ID: 700001},
-			Message: &Message{MessageID: msgID, Chat: Chat{ID: 700001, Type: chatType}},
-			Data:    data,
-		},
-	}
+	return TelegramUpdate{UpdateID: updateID, CallbackQuery: &CallbackQuery{ID: cbID, From: BotUser{ID: 700001}, Message: &Message{MessageID: msgID, Chat: Chat{ID: 700001, Type: chatType}}, Data: data}}
 }
 
 func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
@@ -559,7 +454,6 @@ func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer srv.Close()
-
 	plugin, err := newPluginWithBaseURL(map[string]string{"bot_token": testBotToken}, srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -584,8 +478,7 @@ func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
 		}
 		return resp
 	}
-	initReq := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"]}}}`, testChatID, testUserID)
-	if r := call(initReq); r.Error != nil {
+	if r := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"]}}}`, testChatID, testUserID)); r.Error != nil {
 		t.Fatalf("initialize with fd secrets failed: %+v", r.Error)
 	}
 	var health pluginapi.HealthResult
@@ -597,4 +490,80 @@ func TestServerNDJSONInitializeFromFDSecrets(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
+}
+
+func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
+	var mu sync.Mutex
+	var answered []string
+	cleared := 0
+	updatesJSON := `[{"update_id":50,"callback_query":{"id":"cb-50","from":{"id":700001},"message":{"message_id":901,"chat":{"id":700001,"type":"private"}},"data":"c:55:approve"}}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			_, _ = io.WriteString(w, `{"ok":true,"result":`+updatesJSON+`}`)
+		case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+			mu.Lock()
+			cleared++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":{}}`)
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			var p struct{ Text string `json:"text"` }
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			mu.Lock()
+			answered = append(answered, p.Text)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	res, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`))
+	if err != nil {
+		t.Fatalf("poll_once: %v", err)
+	}
+	evs := res.(TelegramPollOnceResult).Events
+	if len(evs) != 1 || evs[0].CallbackQueryID != "cb-50" || evs[0].Command != "decide_card" || evs[0].ReviewID != "55" {
+		t.Fatalf("unexpected deferred callback event: %+v", evs)
+	}
+	mu.Lock()
+	if cleared != 0 || len(answered) != 0 {
+		t.Fatalf("must not clear/answer before Desk ack: cleared=%d answered=%v", cleared, answered)
+	}
+	mu.Unlock()
+	rawFail, _ := json.Marshal(TelegramAckCallbackParams{CallbackQueryID: "cb-50", MessageID: 901, DecisionKey: "card:55", Accepted: false, AckText: "⚠️ Ошибка: stale"})
+	if _, err := p.handleTelegramAckCallback(t.Context(), rawFail); err != nil {
+		t.Fatalf("ack_callback(fail): %v", err)
+	}
+	mu.Lock()
+	if cleared != 0 || len(answered) != 1 || !strings.Contains(answered[0], "stale") {
+		t.Fatalf("failed Desk response must keep buttons: cleared=%d answered=%v", cleared, answered)
+	}
+	mu.Unlock()
+	// Retry after Desk failure is allowed (not in seenDecisions yet).
+	updatesJSON = `[{"update_id":51,"callback_query":{"id":"cb-51","from":{"id":700001},"message":{"message_id":901,"chat":{"id":700001,"type":"private"}},"data":"c:55:approve"}}]`
+	if retryRes, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(retryRes.(TelegramPollOnceResult).Events) != 1 {
+		t.Fatalf("retry after Desk error must pass through: res=%+v err=%v", retryRes, err)
+	}
+	rawOK, _ := json.Marshal(TelegramAckCallbackParams{CallbackQueryID: "cb-51", MessageID: 901, DecisionKey: "card:55", Accepted: true, AckText: "Принято"})
+	if _, err := p.handleTelegramAckCallback(t.Context(), rawOK); err != nil {
+		t.Fatalf("ack_callback(ok): %v", err)
+	}
+	// Duplicate after Accepted=true is now blocked by seenDecisions.
+	updatesJSON = `[{"update_id":52,"callback_query":{"id":"cb-52","from":{"id":700001},"message":{"message_id":901,"chat":{"id":700001,"type":"private"}},"data":"c:55:approve"}}]`
+	if dupRes, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(dupRes.(TelegramPollOnceResult).Events) != 0 {
+		t.Fatalf("duplicate after accepted ack must be dropped: res=%+v err=%v", dupRes, err)
+	}
+	mu.Lock()
+	if cleared != 2 || len(answered) != 3 || answered[1] != "Принято" || answered[2] != "Решение уже обработано" {
+		t.Fatalf("unexpected final ack state: cleared=%d answered=%v", cleared, answered)
+	}
+	mu.Unlock()
 }

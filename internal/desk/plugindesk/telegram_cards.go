@@ -17,10 +17,75 @@ import (
 )
 
 const (
-	telegramActionCardCmd = "decide_card"
-	maxPendingA1Questions = 5
-	telegramA1SwipeHint   = "↩️ Чтобы ответить на вопрос A1, сделайте свайп-ответ на сообщение агента (или напишите: ответ #ID текст)."
+	telegramActionCardCmd     = "decide_card"
+	telegramMethodAckCallback = "telegram/ack_callback"
+	maxPendingA1Questions     = 5
+	telegramA1SwipeHint       = "↩️ Чтобы ответить на вопрос A1, сделайте свайп-ответ на сообщение агента (или напишите: ответ #ID текст)."
 )
+
+// TelegramAckCallbackParams finalizes an inline callback query in vrn-plugin-telegram
+// only after Desk has processed the decision.
+type TelegramAckCallbackParams struct {
+	CallbackQueryID string `json:"callback_query_id"`
+	MessageID       int64  `json:"message_id,omitempty"`
+	DecisionKey     string `json:"decision_key,omitempty"`
+	Accepted        bool   `json:"accepted"`
+	AckText         string `json:"ack_text,omitempty"`
+	AwaitingReason  bool   `json:"awaiting_reason,omitempty"`
+	ReviewID        string `json:"review_id,omitempty"`
+	Rev             int64  `json:"rev,omitempty"`
+}
+
+// TelegramCallbackAckClient is an optional extension of TelegramPluginClient
+// for finalizing deferred inline button callbacks after Desk executes them.
+type TelegramCallbackAckClient interface {
+	AckCallback(ctx context.Context, pluginID string, params TelegramAckCallbackParams) error
+}
+
+// AckCallback invokes telegram/ack_callback on vrn-plugin-telegram.
+func (c *registryTelegramClient) AckCallback(ctx context.Context, pluginID string, params TelegramAckCallbackParams) error {
+	var out any
+	return c.callRPC(ctx, pluginID, telegramMethodAckCallback, params, &out)
+}
+
+func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInboundEvent, accepted bool, handleErr error) {
+	cbID := strings.TrimSpace(ev.CallbackQueryID)
+	if cbID == "" {
+		return
+	}
+	ackClient, ok := b.client.(TelegramCallbackAckClient)
+	if !ok {
+		return
+	}
+	decisionKey := ""
+	if strings.EqualFold(strings.TrimSpace(ev.Command), telegramActionCardCmd) {
+		if id := strings.TrimPrefix(strings.TrimSpace(ev.ReviewID), "card:"); id != "" {
+			decisionKey = "card:" + id
+		}
+	} else if rid := strings.TrimSpace(ev.ReviewID); rid != "" && ev.Rev > 0 {
+		decisionKey = rid + ":" + strconv.FormatInt(ev.Rev, 10)
+	}
+	ackText := "Принято"
+	if accepted {
+		if strings.EqualFold(strings.TrimSpace(ev.Command), telegramActionCardCmd) && strings.EqualFold(strings.TrimSpace(ev.Action), "dismiss") {
+			ackText = "Отклонено"
+		} else if strings.EqualFold(strings.TrimSpace(ev.Action), "return") && ev.AwaitingReason {
+			ackText = "Ответьте на сообщение с причиной возврата"
+		}
+	} else {
+		ackText = formatTelegramErrorReply(handleErr)
+	}
+	_ = ackClient.AckCallback(ctx, b.pluginID, TelegramAckCallbackParams{
+		CallbackQueryID: cbID,
+		MessageID:       ev.MessageID,
+		DecisionKey:     decisionKey,
+		Accepted:        accepted,
+		AckText:         ackText,
+		AwaitingReason:  accepted && ev.AwaitingReason,
+		ReviewID:        strings.TrimSpace(ev.ReviewID),
+		Rev:             ev.Rev,
+	})
+}
 
 var quickQuestionAnswerRe = regexp.MustCompile(`(?is)^ответ\s+#([1-9][0-9]*)\s+(.+)$`)
 
