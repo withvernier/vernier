@@ -6,6 +6,7 @@ import {
 import { addArchitectureEdges } from "./architecture-edges";
 import { addClaimEdges } from "./claim-edges";
 import { addCollisionEdges } from "./collision-edges";
+import { indexGraphEdges } from "./graph-engine";
 import { registerGraphNodes } from "./graph-nodes";
 import { isBetterGraphEdge } from "./rules";
 import {
@@ -73,41 +74,6 @@ function createEdgeAdder(
       pairBestEdge.set(unorderedPair, fullEdge);
     }
   };
-}
-
-function buildAdjacencyIndices(
-  nodesById: ReadonlyMap<string, GraphNode>,
-  edgesById: ReadonlyMap<string, GraphEdge>,
-) {
-  const adjByNodeId = new Map<string, GraphEdge[]>();
-  const outDegreeByNodeId = new Map<string, number>();
-  const activeDegreeByNodeId = new Map<string, number>();
-  for (const id of nodesById.keys()) {
-    adjByNodeId.set(id, []);
-    outDegreeByNodeId.set(id, 0);
-    activeDegreeByNodeId.set(id, 0);
-  }
-  for (const edge of edgesById.values()) {
-    adjByNodeId.get(edge.from)?.push(edge);
-    adjByNodeId.get(edge.to)?.push(edge);
-    outDegreeByNodeId.set(
-      edge.from,
-      (outDegreeByNodeId.get(edge.from) ?? 0) + 1,
-    );
-    const toNode = nodesById.get(edge.to);
-    const fromNode = nodesById.get(edge.from);
-    if (fromNode && toNode && !fromNode.isArchived && !toNode.isArchived) {
-      activeDegreeByNodeId.set(
-        edge.from,
-        (activeDegreeByNodeId.get(edge.from) ?? 0) + 1,
-      );
-      activeDegreeByNodeId.set(
-        edge.to,
-        (activeDegreeByNodeId.get(edge.to) ?? 0) + 1,
-      );
-    }
-  }
-  return { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId };
 }
 
 export function buildRealityGraph(
@@ -180,15 +146,10 @@ export function buildRealityGraph(
     nodesById,
     edgesById,
   );
-  const { adjByNodeId, outDegreeByNodeId, activeDegreeByNodeId } =
-    buildAdjacencyIndices(nodesById, edgesById);
-
   return {
     nodesById,
     edgesById,
-    adjByNodeId,
-    outDegreeByNodeId,
-    activeDegreeByNodeId,
+    ...indexGraphEdges(nodesById, edgesById.values()),
     c4Nodes,
     adrMediation,
   };

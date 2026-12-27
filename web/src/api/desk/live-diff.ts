@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { deskFetch } from "./http-helpers";
+import { getCoordinatorDispatchLiveDiff } from "@/api/generated/desk";
 
 const liveDiffFile = z.object({
   path: z.string(),
@@ -36,11 +36,11 @@ export async function getLiveDiff(
 ): Promise<LiveDiffSnapshot> {
   const cached = previous?.dispatch_id === dispatchId ? previous : undefined;
   const response = liveDiffResponse.parse(
-    await deskFetch<unknown>(`/api/coordinator/dispatches/${dispatchId}/live-diff`, {
-      query: { since_sha: cached?.diff_sha },
-      signal,
-      cache: "no-store",
-    }),
+    await getCoordinatorDispatchLiveDiff(
+      dispatchId,
+      cached ? { since_sha: cached.diff_sha } : undefined,
+      { signal, cache: "no-store" },
+    ),
   );
   if (response.dispatch_id !== dispatchId) {
     throw new Error("Live diff response belongs to a different dispatch.");

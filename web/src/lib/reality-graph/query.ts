@@ -1,6 +1,6 @@
 import type { C4Node } from "@/data/mock-desk-types";
 import {
-  createQueryGraph,
+  getQueryGraph,
   indexGraphEdges,
   type ReachDirection,
   traceReachability,
@@ -64,7 +64,7 @@ export function computeReachability(
   maxDepth = 6,
 ): ReachabilityResult {
   const safeMaxDepth = Math.max(0, Math.floor(maxDepth));
-  const indexed = createQueryGraph(graph);
+  const indexed = getQueryGraph(graph);
   const upstream = traceReachability(indexed, rootId, "upstream", safeMaxDepth);
   const downstream = traceReachability(
     indexed,
@@ -106,7 +106,7 @@ export function findShortestRoute(
     }
 
     const safeMaxDepth = Math.max(0, Math.floor(maxDepth));
-    const indexed = createQueryGraph(graph);
+    const indexed = getQueryGraph(graph);
     for (const direction of ["downstream", "both"] as const) {
       const route = traceRoute(
         indexed,

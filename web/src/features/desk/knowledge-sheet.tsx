@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { debounce } from "es-toolkit";
 import { BookOpen, PanelLeftClose, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
@@ -321,10 +322,14 @@ function KnowledgeSearchResults({ query, isLive, catalog, onOpenRAGDoc }: {
   const tr = useT();
   const labels = useKnowledgeLabels();
   const [debounced, setDebounced] = React.useState("");
+  const scheduleDebounced = React.useMemo(
+    () => debounce((next: string) => setDebounced(next), 250),
+    [],
+  );
   React.useEffect(() => {
-    const timer = setTimeout(() => setDebounced(query), 250);
-    return () => clearTimeout(timer);
-  }, [query]);
+    scheduleDebounced(query);
+    return () => scheduleDebounced.cancel();
+  }, [query, scheduleDebounced]);
   const zones = useGetContextZones(undefined, { query: { enabled: isLive, retry: false } });
   const rag = useQuery({
     queryKey: [...RAG_SEARCH_KEY, debounced],

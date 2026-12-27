@@ -1,6 +1,7 @@
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import { getActionability } from "@/api/generated/desk";
+import { getDeskApiError } from "./http-helpers";
 import { acquireSharedDeskEventSource } from "./sse-hub";
 import { attachDeskSSE } from "./sse-state-sync";
 
@@ -320,12 +321,10 @@ export async function fetchActionability(
   signal?: AbortSignal,
 ): Promise<ActionabilityPage> {
   const { group, include_closed, limit, offset } = query;
-  const response = await deskFetch<unknown>(ACTIONABILITY_PATH, {
-    method: "GET",
-    cache: "no-store",
-    query: { group, include_closed, limit, offset },
-    signal,
-  });
+  const response = await getActionability(
+    { group, include_closed, limit, offset },
+    { cache: "no-store", signal },
+  );
   return pageSchema.parse(response);
 }
 

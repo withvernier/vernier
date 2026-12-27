@@ -1,4 +1,10 @@
 import type { Locale } from "@/lib/i18n";
+import {
+  collectUndirectedNeighbors,
+  getQueryGraph,
+  indexGraphEdges,
+  traceUndirectedNeighborhood,
+} from "./graph-engine";
 import type { GraphEdge, GraphNode, RealityGraph } from "./types";
 
 export interface WorkingSetOptions {
@@ -164,36 +170,6 @@ function resolveSeedIds(
   return active.sort();
 }
 
-function buildSortedUndirectedAdjacency(
-  graph: RealityGraph,
-): Map<string, string[]> {
-  const neighborSets = new Map<string, Set<string>>();
-  for (const edge of graph.edgesById.values()) {
-    if (!graph.nodesById.has(edge.from) || !graph.nodesById.has(edge.to)) {
-      continue;
-    }
-    let fromSet = neighborSets.get(edge.from);
-    if (!fromSet) {
-      fromSet = new Set<string>();
-      neighborSets.set(edge.from, fromSet);
-    }
-    fromSet.add(edge.to);
-
-    let toSet = neighborSets.get(edge.to);
-    if (!toSet) {
-      toSet = new Set<string>();
-      neighborSets.set(edge.to, toSet);
-    }
-    toSet.add(edge.from);
-  }
-
-  const adj = new Map<string, string[]>();
-  for (const [nodeId, set] of neighborSets) {
-    adj.set(nodeId, Array.from(set).sort());
-  }
-  return adj;
-}
-
 export function computeWorkingSetProjection(
   graph: RealityGraph,
   seedNodeIds: string[],
@@ -216,37 +192,15 @@ export function computeWorkingSetProjection(
     };
   }
 
-  const adj = buildSortedUndirectedAdjacency(graph);
-  const distances = new Map<string, number>();
-  const visibleNodeIds = new Set<string>();
-  const queue: string[] = [];
-
-  for (const seed of seeds) {
-    distances.set(seed, 0);
-    visibleNodeIds.add(seed);
-    queue.push(seed);
-  }
-
-  let head = 0;
-  while (head < queue.length) {
-    const current = queue[head++];
-    const depth = distances.get(current) ?? 0;
-    if (depth >= hops) continue;
-
-    for (const nextId of adj.get(current) ?? []) {
-      if (distances.has(nextId)) continue;
-      distances.set(nextId, depth + 1);
-      visibleNodeIds.add(nextId);
-      queue.push(nextId);
-    }
-  }
+  const indexed = getQueryGraph(graph);
+  const visibleNodeIds = traceUndirectedNeighborhood(indexed, seeds, hops);
 
   if (hops >= 1) {
     const touchedC4Ids = Array.from(visibleNodeIds)
       .filter((id) => graph.nodesById.get(id)?.kind === "c4_component")
       .sort();
     for (const c4Id of touchedC4Ids) {
-      for (const neighborId of adj.get(c4Id) ?? []) {
+      for (const neighborId of collectUndirectedNeighbors(indexed, c4Id)) {
         const neighborKind = graph.nodesById.get(neighborId)?.kind;
         if (neighborKind === "adr" || neighborKind === "openspec") {
           visibleNodeIds.add(neighborId);
@@ -285,39 +239,9 @@ export function filterGraphToWorkingSet(
   }
 
   const edgesById = new Map<string, GraphEdge>();
-  const adjByNodeId = new Map<string, GraphEdge[]>();
-  const outDegreeByNodeId = new Map<string, number>();
-  const activeDegreeByNodeId = new Map<string, number>();
-
   for (const edge of graph.edgesById.values()) {
     if (!nodesById.has(edge.from) || !nodesById.has(edge.to)) continue;
     edgesById.set(edge.id, edge);
-
-    const fromAdj = adjByNodeId.get(edge.from) ?? [];
-    fromAdj.push(edge);
-    adjByNodeId.set(edge.from, fromAdj);
-
-    const toAdj = adjByNodeId.get(edge.to) ?? [];
-    toAdj.push(edge);
-    adjByNodeId.set(edge.to, toAdj);
-
-    outDegreeByNodeId.set(
-      edge.from,
-      (outDegreeByNodeId.get(edge.from) ?? 0) + 1,
-    );
-
-    const fromNode = nodesById.get(edge.from);
-    const toNode = nodesById.get(edge.to);
-    if (fromNode && toNode && !fromNode.isArchived && !toNode.isArchived) {
-      activeDegreeByNodeId.set(
-        edge.from,
-        (activeDegreeByNodeId.get(edge.from) ?? 0) + 1,
-      );
-      activeDegreeByNodeId.set(
-        edge.to,
-        (activeDegreeByNodeId.get(edge.to) ?? 0) + 1,
-      );
-    }
   }
 
   const c4Nodes = graph.c4Nodes.filter((c4) => nodesById.has(`c4:${c4.id}`));
@@ -325,9 +249,7 @@ export function filterGraphToWorkingSet(
   return {
     nodesById,
     edgesById,
-    adjByNodeId,
-    outDegreeByNodeId,
-    activeDegreeByNodeId,
+    ...indexGraphEdges(nodesById, edgesById.values()),
     c4Nodes,
     adrMediation: graph.adrMediation,
   };

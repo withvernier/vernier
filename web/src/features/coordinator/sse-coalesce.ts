@@ -1,7 +1,7 @@
+import { debounce, throttle } from "es-toolkit";
+
 export const SSE_DEBOUNCE_MS = 100;
 export const SSE_MAX_WAIT_MS = 250;
-
-type Timer = ReturnType<typeof setTimeout>;
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return typeof (value as PromiseLike<unknown> | null)?.then === "function";
@@ -17,17 +17,16 @@ export function createSSECoalescer(
   debounceMs = SSE_DEBOUNCE_MS,
   maxWaitMs = SSE_MAX_WAIT_MS,
 ) {
-  let debounceTimer: Timer | undefined;
-  let deadlineTimer: Timer | undefined;
   let inFlight = false;
   let ready = false;
   let disposed = false;
 
+  const debouncedFlush = debounce(flush, debounceMs);
+  const throttledFlush = throttle(flush, maxWaitMs, { edges: ["trailing"] });
+
   function clearTimers() {
-    clearTimeout(debounceTimer);
-    clearTimeout(deadlineTimer);
-    debounceTimer = undefined;
-    deadlineTimer = undefined;
+    debouncedFlush.cancel();
+    throttledFlush.cancel();
   }
 
   function finish() {
@@ -62,9 +61,8 @@ export function createSSECoalescer(
         flush();
         return;
       }
-      deadlineTimer ??= setTimeout(flush, maxWaitMs);
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(flush, debounceMs);
+      throttledFlush();
+      debouncedFlush();
     },
     dispose() {
       disposed = true;

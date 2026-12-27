@@ -1,10 +1,14 @@
-import { CodeXml, FileDiff, Lock, LockOpen, X } from "lucide-react";
+import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import { FileDiff } from "@pierre/diffs/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CodeXml, FileDiff as FileDiffIcon, Lock, LockOpen, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { openInEditorWithHold, releaseRunHold, useRunHoldState } from "@/api/desk/hold";
 import { getDeskApiError } from "@/api/desk/http-helpers";
 import { getLiveDiff, type LiveDiffSnapshot } from "@/api/desk/live-diff";
+import { getGetCoordinatorDispatchLiveDiffQueryKey } from "@/api/generated/desk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -41,55 +45,108 @@ export function LiveDiffButton({
       data-live-diff-trigger
       onClick={onClick}
     >
-      <FileDiff className="size-3.5" aria-hidden="true" />
+      <FileDiffIcon className="size-3.5" aria-hidden="true" />
       {!compact && "Live diff"}
     </Button>
   );
 }
 
+function formatLiveDiffError(failure: unknown): string {
+  const status = getDeskApiError(failure)?.status;
+  if (status === 401 || status === 403) {
+    return "Operator access is required to view this worktree.";
+  }
+  if (status === 404) {
+    return "The worktree is no longer available.";
+  }
+  return "Could not refresh the live diff.";
+}
+
 function useLiveDiff(dispatchId: number) {
-  const [snapshot, setSnapshot] = React.useState<LiveDiffSnapshot>();
-  const [error, setError] = React.useState("");
-  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  const queryClient = useQueryClient();
+  const queryKey = getGetCoordinatorDispatchLiveDiffQueryKey(dispatchId);
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    let previous: LiveDiffSnapshot | undefined;
+  const query = useQuery<LiveDiffSnapshot>({
+    queryKey,
+    queryFn: ({ signal }) => {
+      const previous = queryClient.getQueryData<LiveDiffSnapshot>(queryKey);
+      return getLiveDiff(dispatchId, { previous, signal });
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: (current) => {
+      const status = getDeskApiError(current.state.error)?.status;
+      if (status === 401 || status === 403 || status === 404) return false;
+      return current.state.data?.running ? LIVE_DIFF_POLL_MS : false;
+    },
+  });
 
-    async function refresh() {
-      try {
-        previous = await getLiveDiff(dispatchId, { previous, signal });
-        if (signal.aborted) return;
-        setSnapshot(previous);
-        setError("");
-      } catch (failure) {
-        if (signal.aborted) return;
-        const status = getDeskApiError(failure)?.status;
-        if (status === 401 || status === 403) {
-          setSnapshot(undefined);
-          setError("Operator access is required to view this worktree.");
-          return;
-        }
-        if (status === 404) {
-          setError("The worktree is no longer available.");
-          return;
-        }
-        setError("Could not refresh the live diff.");
-      }
-      if (previous?.running) timer = setTimeout(refresh, LIVE_DIFF_POLL_MS);
-    }
-
-    setError("");
-    void refresh();
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [dispatchId, attempt]);
+  const errorStatus = getDeskApiError(query.error)?.status;
+  const snapshot =
+    errorStatus === 401 || errorStatus === 403 ? undefined : query.data;
+  const error = query.error ? formatLiveDiffError(query.error) : "";
+  const retry = React.useCallback(() => {
+    void query.refetch();
+  }, [query.refetch]);
 
   return { snapshot, error, retry };
+}
+
+function parseLiveDiffFiles(patch: string): FileDiffMetadata[] {
+  if (!patch.includes("@@")) return [];
+  if (
+    typeof window !== "undefined" &&
+    (typeof SVGElement === "undefined" ||
+      typeof HTMLElement === "undefined" ||
+      !("attachShadow" in HTMLElement.prototype))
+  ) {
+    return [];
+  }
+  try {
+    const parsed = parsePatchFiles(patch);
+    const files = parsed.flatMap((entry) => entry.files).filter((file) => file.hunks.length > 0);
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+function LiveDiffPatchView({ patch }: { patch: string }) {
+  const parsedFiles = React.useMemo(() => parseLiveDiffFiles(patch), [patch]);
+  const options = React.useMemo(
+    () => ({
+      diffStyle: "unified" as const,
+      overflow: "wrap" as const,
+      themeType:
+        typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+          ? ("dark" as const)
+          : ("light" as const),
+      diffIndicators: "classic" as const,
+      hunkSeparators: "line-info" as const,
+    }),
+    [],
+  );
+
+  if (parsedFiles.length === 0) {
+    return (
+      <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed">
+        <code>{patch}</code>
+      </pre>
+    );
+  }
+
+  return (
+    <div data-live-diff-pierre="true" className="space-y-3">
+      {parsedFiles.map((fileDiff, index) => (
+        <div
+          key={`${index}:${fileDiff.name}`}
+          className="overflow-hidden rounded-lg border border-border-subtle bg-surface font-mono text-xs"
+        >
+          <FileDiff fileDiff={fileDiff} options={options} disableWorkerPool />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function LiveDiffChanges({
@@ -156,11 +213,7 @@ function LiveDiffChanges({
           ))}
         </ul>
       )}
-      {snapshot.patch && (
-        <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed">
-          <code>{snapshot.patch}</code>
-        </pre>
-      )}
+      {snapshot.patch && <LiveDiffPatchView patch={snapshot.patch} />}
     </>
   );
 }

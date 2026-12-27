@@ -10,7 +10,7 @@ import {
 } from "./code-diff";
 import { buildSplitRows } from "./code-diff-helpers";
 
-describe("git-diff-view adapter", () => {
+describe("pierre diffs adapter", () => {
   for (const mode of ["unified", "split"] as const) {
     it(`renders ${mode} text hunks with their original line numbers and escapes code`, () => {
       const source = '<img src=x onerror="alert(1)">';
@@ -26,15 +26,19 @@ describe("git-diff-view adapter", () => {
         <CodeDiffCard filePath="demo.txt" additions={1} deletions={2} lines={lines} mode={mode} wrap={false} />,
       );
       const doc = JSDOM.fragment(html);
-      const view = doc.querySelector('[data-component="git-diff-view"]');
-      expect(view?.querySelector(`.${mode}-diff-view-normal`)).toBeTruthy();
-      const old = mode === "unified" ? "[data-line-old-num]" : 'table[data-mode="old"] [data-line-num]';
-      const next = mode === "unified" ? "[data-line-new-num]" : 'table[data-mode="new"] [data-line-num]';
-      expect(Array.from(view?.querySelectorAll(old) ?? [], (cell) => cell.textContent)).toEqual(["4", "5", "30"]);
-      expect(Array.from(view?.querySelectorAll(next) ?? [], (cell) => cell.textContent)).toEqual(["7", "8"]);
-      expect(view?.textContent).toContain(source);
-      expect(view?.textContent).toContain("deleted at EOF");
-      expect(view?.querySelector("img")).toBeNull();
+      const view = doc.querySelector('[data-component="pierre-diff-view"]');
+      expect(view?.getAttribute("data-diff-mode")).toBe(mode);
+      const container = view?.querySelector("diffs-container");
+      expect(container).toBeTruthy();
+      const tpl = container?.querySelector("template");
+      expect(tpl?.getAttribute("shadowrootmode")).toBe("open");
+      const shadowDom = JSDOM.fragment(tpl?.innerHTML ?? "");
+      expect(shadowDom.querySelector(`[data-diff-style="${mode}"]`)).toBeTruthy();
+      expect(Array.from(shadowDom.querySelectorAll("[data-line-old-num]"), (cell) => cell.textContent)).toEqual(["4", "5", "30"]);
+      expect(Array.from(shadowDom.querySelectorAll("[data-line-new-num]"), (cell) => cell.textContent)).toEqual(["7", "8"]);
+      expect(shadowDom.textContent).toContain(source);
+      expect(shadowDom.textContent).toContain("deleted at EOF");
+      expect(shadowDom.querySelector("img")).toBeNull();
       expect(doc.querySelectorAll('[data-slot="code-diff-hunk-ribbon"] button')).toHaveLength(2);
     });
   }
@@ -46,7 +50,7 @@ describe("git-diff-view adapter", () => {
         <CodeDiffCard filePath="demo.txt" additions={0} deletions={0} lines={lines} />,
       );
       expect(html).toContain(`data-diff-total-rows="${lines.length}"`);
-      expect(html).not.toContain('data-component="git-diff-view"');
+      expect(html).not.toContain('data-component="pierre-diff-view"');
       if (label) expect(html).toContain(label);
     }
   });

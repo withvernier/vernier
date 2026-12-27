@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+  environmentManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { JSDOM } from "jsdom";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TaskAttention } from "@/api/desk/attention";
 import { getLocale, setLocale } from "@/lib/i18n";
 import { overrideGlobals } from "../../../../test/with-window";
-import { TaskAttentionBadge } from "./task-attention-badge";
+import {
+  ATTENTION_REFRESH_INTERVAL_MS,
+  TaskAttentionBadge,
+} from "./task-attention-badge";
 
 type SummaryStatus = TaskAttention["summary"]["status"];
 
@@ -42,7 +50,22 @@ describe("Task Attention badge", () => {
   let dom: JSDOM;
   let root: Root;
   let container: HTMLElement;
+  let queryClient: QueryClient;
   let restoreGlobals: () => void;
+
+  const flush = () =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+  const renderBadge = async (element: ReactElement) => {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={queryClient}>{element}</QueryClientProvider>,
+      ),
+    );
+    await flush();
+  };
 
   beforeEach(() => {
     dom = new JSDOM("<div id='root'></div>", {
@@ -51,6 +74,10 @@ describe("Task Attention badge", () => {
     });
     requests.length = 0;
     responses.length = 0;
+    environmentManager.setIsServer(() => false);
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
     restoreGlobals = overrideGlobals({
       fetch: fetchMock,
       window: dom.window,
@@ -64,6 +91,8 @@ describe("Task Attention badge", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    queryClient.clear();
+    environmentManager.setIsServer(() => typeof window === "undefined");
     restoreGlobals();
     dom.window.close();
     setLocale(initialLocale, { persist: false, notifyBridge: false });
@@ -85,9 +114,7 @@ describe("Task Attention badge", () => {
   for (const [status, counts, label] of statusCases) {
     it(`renders ${status} with ${Object.keys(counts).join(" and ")} as ${label}`, async () => {
       responses.push(() => attentionResponse(status, counts));
-      await act(async () =>
-        root.render(<TaskAttentionBadge taskId="VRN-1101" />),
-      );
+      await renderBadge(<TaskAttentionBadge taskId="VRN-1101" />);
       expect(
         container.querySelector('[role="status"] [data-slot="badge"]')
           ?.textContent,
@@ -97,9 +124,7 @@ describe("Task Attention badge", () => {
 
   it("encodes the task reference and hides the badge for an empty queue", async () => {
     responses.push(() => attentionResponse("empty", {}));
-    await act(async () =>
-      root.render(<TaskAttentionBadge taskId="task/ref" />),
-    );
+    await renderBadge(<TaskAttentionBadge taskId="task/ref" />);
 
     expect(requests).toHaveLength(1);
     const [[url, options]] = requests;
@@ -111,31 +136,42 @@ describe("Task Attention badge", () => {
 
   it("hides the badge when the task status is unavailable", async () => {
     responses.push(() => new Response(null, { status: 404 }));
-    await act(async () =>
-      root.render(<TaskAttentionBadge taskId="VRN-1101" />),
-    );
+    await renderBadge(<TaskAttentionBadge taskId="VRN-1101" />);
     expect(container.querySelector('[data-slot="badge"]')).toBeNull();
   });
 
   it("refreshes an open thread and displays the current label in Russian", async () => {
     setLocale("ru", { persist: false, notifyBridge: false });
     let refresh: (() => void) | undefined;
-    dom.window.setTimeout = (handler) => {
-      if (typeof handler === "function") refresh = () => handler();
-      return 1;
-    };
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+    const restoreInterval = overrideGlobals({
+      setInterval: (handler: () => void, delay?: number, ...args: unknown[]) => {
+        if (delay !== ATTENTION_REFRESH_INTERVAL_MS) {
+          return origSetInterval(handler, delay, ...args);
+        }
+        refresh = () => handler();
+        return origSetInterval(() => {}, delay);
+      },
+      clearInterval: (id: ReturnType<typeof origSetInterval>) => {
+        origClearInterval(id);
+      },
+    });
     responses.push(
       () => attentionResponse("empty", {}),
       () => attentionResponse("processing", { waiting_worker: 1 }),
     );
 
-    await act(async () =>
-      root.render(<TaskAttentionBadge taskId="VRN-1101" />),
-    );
-    expect(container.textContent).toBe("");
-    expect(refresh).toBeDefined();
-    await act(async () => refresh?.());
-    expect(container.textContent).toBe("Передано воркеру");
+    try {
+      await renderBadge(<TaskAttentionBadge taskId="VRN-1101" />);
+      expect(container.textContent).toBe("");
+      expect(refresh).toBeDefined();
+      await act(async () => refresh?.());
+      await flush();
+      expect(container.textContent).toBe("Передано воркеру");
+    } finally {
+      restoreInterval();
+    }
   });
 
   it("aborts an in-flight read and ignores its result when switching tasks", async () => {
@@ -148,14 +184,10 @@ describe("Task Attention badge", () => {
       () => attentionResponse("empty", {}),
     );
 
-    await act(async () =>
-      root.render(<TaskAttentionBadge taskId="VRN-1101" />),
-    );
+    await renderBadge(<TaskAttentionBadge taskId="VRN-1101" />);
     const firstSignal = requests[0]?.[1]?.signal;
     expect(firstSignal?.aborted).toBe(false);
-    await act(async () =>
-      root.render(<TaskAttentionBadge taskId="VRN-1102" />),
-    );
+    await renderBadge(<TaskAttentionBadge taskId="VRN-1102" />);
     expect(firstSignal?.aborted).toBe(true);
     await act(async () =>
       finishFirstRequest?.(attentionResponse("pending", { pending: 1 })),
