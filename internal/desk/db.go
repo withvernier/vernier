@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -62,7 +62,7 @@ type App struct {
 	identity         branches.ProjectIdentity
 	branches         branches.Mirror
 	db               *pgxpool.Pool
-	lock             *os.File
+	lock             *flock.Flock
 	pg               pgops.Server
 	started          bool
 	repos            map[string]gitcheck.Repository
@@ -139,11 +139,14 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		}
 	}()
 	if !externalDB {
-		a.lock, err = os.OpenFile(filepath.Join(root, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			return nil, err
+		a.lock = flock.New(filepath.Join(root, "desk.lock"))
+		locked, lockErr := a.lock.TryLock()
+		if lockErr != nil {
+			a.lock = nil
+			return nil, lockErr
 		}
-		if syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		if !locked {
+			a.lock = nil
 			return nil, errors.New("этот каталог уже используется Vernier")
 		}
 		a.pg, err = pgops.ResolveServer(ctx, root, project)
@@ -463,7 +466,7 @@ func closeServices(a *App) {
 		}
 	}
 	if a.lock != nil {
-		a.lock.Close()
+		_ = a.lock.Unlock()
 	}
 }
 

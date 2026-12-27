@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"vernier/internal/agentcli/deskclient"
 )
 
@@ -215,15 +217,15 @@ func resetDemoDataDir(dir string) error {
 
 	// Non-blocking exclusive flock on desk.lock to prevent wiping a live vrn-desk data dir.
 	lockPath := filepath.Join(cleanDir, "desk.lock")
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	fl := flock.New(lockPath)
+	locked, err := fl.TryLock()
 	if err != nil {
 		return fmt.Errorf("не удалось открыть %s для проверки блокировки: %w", lockPath, err)
 	}
-	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if !locked {
 		return fmt.Errorf("каталог %q занят запущенным процессом vrn-desk (desk.lock); остановите сервер перед --reset", cleanDir)
 	}
-	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = fl.Unlock() }()
 
 	if err := checkLivePostmasterPID(cleanDir); err != nil {
 		return err

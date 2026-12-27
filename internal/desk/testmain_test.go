@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -125,12 +125,15 @@ func openSharedProjectApp(t *testing.T, root, repoPath, branch string) *App {
 		repos: map[string]gitcheck.Repository{},
 	}
 	credentials(a)
-	if a.lock, err = os.OpenFile(filepath.Join(absRoot, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600); err != nil {
-		t.Fatal(err)
+	a.lock = flock.New(filepath.Join(absRoot, "desk.lock"))
+	locked, lockErr := a.lock.TryLock()
+	if lockErr != nil {
+		a.lock = nil
+		t.Fatalf("flock %s: %v", absRoot, lockErr)
 	}
-	if err := syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = a.lock.Close()
-		t.Fatalf("flock %s: %v", absRoot, err)
+	if !locked {
+		a.lock = nil
+		t.Fatalf("flock %s: already locked", absRoot)
 	}
 	if err := initIntegrations(a, ctx, absRoot, repoPath, branch, true); err != nil {
 		a.Close()

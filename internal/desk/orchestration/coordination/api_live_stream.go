@@ -173,12 +173,6 @@ func handleWorkerLiveStreamSSE(
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, "Потоковая передача не поддерживается.")
-		return
-	}
-
 	loadFull := func(ctx context.Context) (WorkerLiveStreamSnapshot, error) {
 		f := WorkerLiveStreamFilter{
 			AfterSeq:     0,
@@ -206,13 +200,14 @@ func handleWorkerLiveStreamSSE(
 
 	rc := http.NewResponseController(w)
 	pgops.LogNonFatalErr("live_stream.sse.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	session, err := sse.Upgrade(w, r)
+	if err != nil {
+		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, "Потоковая передача не поддерживается.")
+		return
+	}
 
-	if err := writeLiveSSEFrame(w, flusher, "", "connected", buildConnectedSSEPayload(initial)); err != nil {
+	if err := writeLiveSSEFrame(session, "", "connected", buildConnectedSSEPayload(initial)); err != nil {
 		return
 	}
 	seen, nextSeq := make(map[string]bool, len(initial.Events)), afterSeq
@@ -224,23 +219,22 @@ func handleWorkerLiveStreamSSE(
 		if ev.Seq > nextSeq {
 			nextSeq = ev.Seq
 		}
-		if err := writeLiveSSEFrame(w, flusher, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
+		if err := writeLiveSSEFrame(session, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
 			return
 		}
 	}
 	if !initial.Active {
-		_ = writeLiveSSEFrame(w, flusher, "", "complete", buildCompleteSSEPayload(initial, nextSeq))
+		_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(initial, nextSeq))
 		return
 	}
-	streamActiveWorkerSSE(stream, topics, w, r, flusher, loadFull, seen, nextSeq)
+	streamActiveWorkerSSE(stream, topics, session, r, loadFull, seen, nextSeq)
 }
 
 func streamActiveWorkerSSE(
 	stream EventStream,
 	topics []string,
-	w http.ResponseWriter,
+	session *sse.Session,
 	r *http.Request,
-	flusher http.Flusher,
 	loadFull func(context.Context) (WorkerLiveStreamSnapshot, error),
 	seen map[string]bool,
 	nextSeq int64,
@@ -275,12 +269,12 @@ func streamActiveWorkerSSE(
 			seen[ev.ID] = true
 			nextSeq++
 			ev.Seq = nextSeq
-			if err := writeLiveSSEFrame(w, flusher, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
+			if err := writeLiveSSEFrame(session, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
 				return true
 			}
 		}
 		if !snap.Active {
-			_ = writeLiveSSEFrame(w, flusher, "", "complete", buildCompleteSSEPayload(snap, nextSeq))
+			_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(snap, nextSeq))
 			return true
 		}
 		return false
@@ -299,10 +293,14 @@ func streamActiveWorkerSSE(
 				return
 			}
 		case <-keepaliveTicker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			ka := &sse.Message{}
+			ka.AppendComment("keepalive")
+			if err := session.Send(ka); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := session.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -377,21 +375,20 @@ func buildCompleteSSEPayload(snap WorkerLiveStreamSnapshot, cursorSeq int64) liv
 	}
 }
 
-func writeLiveSSEFrame(w http.ResponseWriter, flusher http.Flusher, id, eventName string, payload any) error {
+func writeLiveSSEFrame(session *sse.Session, id, eventName string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
+	msg := &sse.Message{Type: sse.Type(eventName)}
 	if id != "" {
-		if _, err := fmt.Fprintf(w, "id: %s\n", id); err != nil {
-			return err
-		}
+		msg.ID = sse.ID(id)
 	}
-	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); err != nil {
+	msg.AppendData(string(raw))
+	if err := session.Send(msg); err != nil {
 		return err
 	}
-	flusher.Flush()
-	return nil
+	return session.Flush()
 }
 
 func enrichLiveStreamDiffURLs(snap *WorkerLiveStreamSnapshot, diffBaseURL func(int64) string) {

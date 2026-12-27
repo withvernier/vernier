@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/renameio/v2"
+
 	"vernier/pkg/pluginapi"
 )
 
@@ -148,36 +150,9 @@ func (s *PinStore) SavePins(pins map[string]TrustPin) error {
 }
 
 func writeFileAtomic0600(targetPath string, data []byte) error {
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".pins-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp pin file: %w", err)
+	if err := renameio.WriteFile(targetPath, data, 0o600, renameio.WithTempDir(filepath.Dir(targetPath))); err != nil {
+		return fmt.Errorf("write pin file: %w", err)
 	}
-	tmpPath := tmp.Name()
-	success := false
-	defer func() {
-		if !success {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("chmod temp pin file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("write temp pin file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync temp pin file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp pin file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename pin file: %w", err)
-	}
-	success = true
 	return nil
 }
 
