@@ -195,3 +195,91 @@ func TestEvaluateCandidateDerivedSubmitPinsPolicyToTargetSHA(t *testing.T) {
 		t.Fatalf("expected fail-closed when policy exists only on candidate branch, got: %v", err)
 	}
 }
+
+func TestCheckOverlapResubmitStalePartOnMainDisjointPeerPaths(t *testing.T) {
+	repo, runGit, mainHead := setupDerivedCandidateRepo(t, map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 0\n",
+		"pkg/b.go": "package pkg\nconst B = 0\n",
+	})
+
+	// 1. Old superseded commit of T1:R1 edited pkg/a.go on top of main.
+	shaOldA := commitFilesOnBranch(t, repo.Path, runGit, "feat/t1-old", mainHead, "old t1 r1", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 1\n",
+	})
+	// 2. Accepted peer T2:R1 (declared scope: pkg/b.go) was stacked on shaOldA and edited only pkg/b.go.
+	shaPeerB := commitFilesOnBranch(t, repo.Path, runGit, "feat/t2-r1", shaOldA, "peer t2 r1 on top of old t1", map[string]string{
+		"pkg/b.go": "package pkg\nconst B = 1\n",
+	})
+	// 3. T1:R1 became stale/returned and is resubmitted freshly on main editing pkg/a.go.
+	shaNewA := commitFilesOnBranch(t, repo.Path, runGit, "feat/t1-resubmit", mainHead, "resubmit t1 r1 on main", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 2\n",
+	})
+
+	cand := Candidate{Action: "submit", Task: "t1", Part: "R1", Branch: "feat/t1-resubmit", SHA: shaNewA}
+	disjointPeer := []PendingPart{{
+		task: "t2", number: 2, part: "R1", state: "accepted", sha: shaPeerB,
+		paths: []string{"pkg/b.go"},
+	}}
+	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/a.go"}, disjointPeer, true); err != nil {
+		t.Fatalf("resubmit on main against accepted peer with disjoint declared paths failed: %v", err)
+	}
+
+	// Control 1: if peer actually declares an overlapping scope (pkg/) and its ancestry touches pkg/a.go, fail closed.
+	overlappingDeclaredPeer := []PendingPart{{
+		task: "t2", number: 2, part: "R1", state: "accepted", sha: shaPeerB,
+		paths: []string{"pkg/"},
+	}}
+	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/a.go"}, overlappingDeclaredPeer, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected overlap error when peer declared scope includes pkg/a.go, got: %v", err)
+	}
+
+	// Control 2: if candidate itself touches peer's declared path pkg/b.go, fail closed.
+	shaNewTouchBoth := commitFilesOnBranch(t, repo.Path, runGit, "feat/t1-touch-b", mainHead, "resubmit touches peer file", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 3\n",
+		"pkg/b.go": "package pkg\nconst B = 99\n",
+	})
+	candTouchBoth := Candidate{Action: "submit", Task: "t1", Part: "R1", Branch: "feat/t1-touch-b", SHA: shaNewTouchBoth}
+	if _, err := EvaluateCandidate(t.Context(), candTouchBoth, repo, []string{"pkg/a.go", "pkg/b.go"}, disjointPeer, true); err == nil || !strings.Contains(err.Error(), "pkg/b.go") {
+		t.Fatalf("expected overlap error on pkg/b.go when candidate modifies peer's declared path, got: %v", err)
+	}
+
+	// Control 3: if peer has empty declared paths (unscoped), remain fail-closed against ancestry diff.
+	unscopedPeer := []PendingPart{{
+		task: "t2", number: 2, part: "R1", state: "accepted", sha: shaPeerB,
+		paths: nil,
+	}}
+	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/a.go"}, unscopedPeer, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected fail-closed overlap for unscoped accepted peer, got: %v", err)
+	}
+}
+
+func TestCheckOverlapResubmitExcludesPeerAncestryOutsideDeclaredPaths(t *testing.T) {
+	repo, runGit, mainHead := setupDerivedCandidateRepo(t, map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 0\n",
+		"pkg/b.go": "package pkg\nconst B = 0\n",
+		"pkg/c.go": "package pkg\nconst C = 0\n",
+	})
+
+	// Old superseded T1:R1 touched pkg/a.go; accepted peer T2:R1 declared [pkg/b.go, pkg/c.go]
+	// but only modified pkg/b.go on top of shaOldA.
+	shaOldA := commitFilesOnBranch(t, repo.Path, runGit, "feat/t1-old-2", mainHead, "old t1", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 1\n",
+	})
+	shaPeerB := commitFilesOnBranch(t, repo.Path, runGit, "feat/t2-r1-2", shaOldA, "peer edits only b", map[string]string{
+		"pkg/b.go": "package pkg\nconst B = 1\n",
+	})
+	// Resubmitted T1:R1 on main modifies pkg/a.go and pkg/c.go (peer did not touch pkg/c.go).
+	shaNewAC := commitFilesOnBranch(t, repo.Path, runGit, "feat/t1-resubmit-ac", mainHead, "resubmit edits a and c", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 2\n",
+		"pkg/c.go": "package pkg\nconst C = 2\n",
+	})
+
+	cand := Candidate{Action: "submit", Task: "t1", Part: "R1", Branch: "feat/t1-resubmit-ac", SHA: shaNewAC}
+	peer := []PendingPart{{
+		task: "t2", number: 2, part: "R1", state: "accepted", sha: shaPeerB,
+		paths: []string{"pkg/b.go", "pkg/c.go"},
+	}}
+	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/a.go", "pkg/c.go"}, peer, true); err != nil {
+		t.Fatalf("expected no overlap when peer only modified pkg/b.go and pkg/a.go is outside peer.paths, got: %v", err)
+	}
+}

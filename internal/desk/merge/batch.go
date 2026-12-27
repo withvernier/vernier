@@ -13,11 +13,18 @@ type BatchInput struct {
 	UpdateCheckout     bool
 }
 
+type DeferredBatchPlan struct {
+	Source string
+	SHA    string
+	Reason string
+}
+
 type BatchSelection struct {
-	Plans          []gitcheck.Integration
-	SkippedMerged  []BatchItem
-	TargetHead     string
-	TargetAdvanced bool
+	Plans           []gitcheck.Integration
+	SkippedMerged   []BatchItem
+	DeferredBlocked []DeferredBatchPlan
+	TargetHead      string
+	TargetAdvanced  bool
 }
 
 func matchesBatchItemIdentity(plan gitcheck.Integration, it BatchItem) bool {
@@ -176,6 +183,116 @@ func SelectBatchPlansWithTargetAdvance(
 		SkippedMerged:  skipped,
 		TargetHead:     effectiveHead,
 		TargetAdvanced: true,
+	}, nil
+}
+
+func batchPlanBlockedReason(plan gitcheck.Integration) (string, bool) {
+	if plan.MergeBlocked != "" {
+		return plan.MergeBlocked, true
+	}
+	if len(plan.Conflicts) > 0 {
+		return "Ветка " + plan.Source + " конфликтует с целевой веткой.", true
+	}
+	if len(plan.Warnings) > 0 {
+		return plan.Warnings[0], true
+	}
+	if !plan.CanMerge {
+		return "Ветка " + plan.Source + " не готова к слиянию.", true
+	}
+	return "", false
+}
+
+// FilterReadyBatchPlans splits live integration plans into merge-ready plans
+// and deferred plans that are MergeBlocked, have conflicts/warnings, or cannot
+// currently merge. Relative order is preserved in both slices.
+func FilterReadyBatchPlans(plans []gitcheck.Integration) (ready []gitcheck.Integration, deferred []DeferredBatchPlan) {
+	for _, plan := range plans {
+		if reason, blocked := batchPlanBlockedReason(plan); blocked {
+			deferred = append(deferred, DeferredBatchPlan{
+				Source: plan.Source,
+				SHA:    plan.SHA,
+				Reason: reason,
+			})
+			continue
+		}
+		ready = append(ready, plan)
+	}
+	return ready, deferred
+}
+
+func matchReadyBatchItem(
+	livePlans []gitcheck.Integration,
+	input BatchInput,
+	effectiveHead string,
+	it BatchItem,
+) (*gitcheck.Integration, *DeferredBatchPlan, bool, error) {
+	sourceSeen := false
+	for _, plan := range livePlans {
+		if plan.Target != input.Target || plan.Source != it.Source {
+			continue
+		}
+		sourceSeen = true
+		if plan.TargetHead != effectiveHead || !matchesBatchItemIdentity(plan, it) {
+			continue
+		}
+		if plan.UpdateCheckout != input.UpdateCheckout {
+			return nil, nil, true, deskkit.Problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите пакетное слияние.")
+		}
+		if reason, blocked := batchPlanBlockedReason(plan); blocked {
+			return nil, &DeferredBatchPlan{Source: plan.Source, SHA: plan.SHA, Reason: reason}, true, nil
+		}
+		p := plan
+		return &p, nil, true, nil
+	}
+	return nil, nil, sourceSeen, nil
+}
+
+// SelectReadyBatchPlansWithTargetAdvance selects merge-ready batch plans while
+// deferring items whose live integration plan is MergeBlocked or not mergeable,
+// allowing the remaining ready tasks to merge in one click. Target-head advance
+// and already-merged skipping follow the same safety rules as
+// SelectBatchPlansWithTargetAdvance.
+func SelectReadyBatchPlansWithTargetAdvance(
+	livePlans []gitcheck.Integration,
+	input BatchInput,
+	items []BatchItem,
+	liveTargetHead string,
+	isAlreadyMerged func(item BatchItem, targetHead string) bool,
+) (BatchSelection, error) {
+	effectiveHead, err := resolveEffectiveBatchTargetHead(livePlans, input.Target, input.TargetHead, liveTargetHead)
+	if err != nil {
+		return BatchSelection{}, err
+	}
+	targetAdvanced := effectiveHead != "" && effectiveHead != input.TargetHead
+
+	selected := make([]gitcheck.Integration, 0, len(items))
+	var skipped []BatchItem
+	var deferred []DeferredBatchPlan
+	for _, it := range items {
+		matched, def, sourceSeen, err := matchReadyBatchItem(livePlans, input, effectiveHead, it)
+		if err != nil {
+			return BatchSelection{}, err
+		}
+		if def != nil {
+			deferred = append(deferred, *def)
+			continue
+		}
+		if matched != nil {
+			selected = append(selected, *matched)
+			continue
+		}
+		if targetAdvanced && !sourceSeen && isAlreadyMerged != nil && isAlreadyMerged(it, effectiveHead) {
+			skipped = append(skipped, it)
+			continue
+		}
+		return BatchSelection{}, deskkit.Problem("Состав пакетного слияния или ветка " + it.Source + " изменились. Обновите письмо и сверьте Git.")
+	}
+	return BatchSelection{
+		Plans:           selected,
+		SkippedMerged:   skipped,
+		DeferredBlocked: deferred,
+		TargetHead:      effectiveHead,
+		TargetAdvanced:  targetAdvanced,
 	}, nil
 }
 
