@@ -17,6 +17,11 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
+const (
+	defaultStallGrace = 2 * time.Minute
+	minStallGrace     = 2 * time.Second
+)
+
 type ActiveDispatch struct {
 	id, workRunID, planVersion int64
 	taskID, taskKey, partKey   string
@@ -34,6 +39,10 @@ type ActiveDispatch struct {
 	telemetry                  *dispatchTelemetry
 	ledger                     *coordinator.RunLedgerAccumulator
 	stopRequested, maxTimedOut atomic.Bool
+	stallTimedOut              atomic.Bool
+	stallMu                    sync.Mutex
+	stallTimer                 *time.Timer
+	stallEpoch                 uint64
 	rotMu                      sync.Mutex
 	compactions                int
 	compactPending             bool
@@ -100,6 +109,80 @@ func (ad *ActiveDispatch) rotAbortState() (bool, coordinator.RotDecision) {
 	return ad.rotAborted, ad.rotAbortDecision
 }
 
+func (ad *ActiveDispatch) isRotStopping() bool {
+	if ad == nil {
+		return false
+	}
+	ad.rotMu.Lock()
+	defer ad.rotMu.Unlock()
+	return ad.rotAborted || ad.compactPending
+}
+
+func (ad *ActiveDispatch) armStallGrace(grace time.Duration, onExpire func()) {
+	if ad == nil || grace <= 0 || onExpire == nil {
+		return
+	}
+	ad.stallMu.Lock()
+	defer ad.stallMu.Unlock()
+	if ad.stallTimer != nil {
+		ad.stallTimer.Stop()
+	}
+	ad.stallEpoch++
+	epoch := ad.stallEpoch
+	ad.stallTimer = time.AfterFunc(grace, func() {
+		ad.stallMu.Lock()
+		if ad.stallEpoch != epoch {
+			ad.stallMu.Unlock()
+			return
+		}
+		ad.stallTimer = nil
+		ad.stallMu.Unlock()
+		onExpire()
+	})
+}
+
+func (ad *ActiveDispatch) cancelStallGrace() {
+	if ad == nil {
+		return
+	}
+	ad.stallMu.Lock()
+	ad.stallEpoch++
+	if ad.stallTimer != nil {
+		ad.stallTimer.Stop()
+		ad.stallTimer = nil
+	}
+	ad.stallMu.Unlock()
+}
+
+func resolveStallGrace(idleTimeout, maxDuration time.Duration) time.Duration {
+	if idleTimeout <= 0 {
+		return 0
+	}
+	grace := max(min(idleTimeout, defaultStallGrace), minStallGrace)
+	if maxDuration > 0 && idleTimeout < maxDuration {
+		grace = min(grace, maxDuration-idleTimeout)
+	}
+	return grace
+}
+
+func (s *DeskCoordinatorSupervisor) handleStallGraceExpired(ad *ActiveDispatch, dispatchID int64, logStream *coord.DispatchLogStream, grace time.Duration) {
+	if ad == nil || ad.stopRequested.Load() || ad.maxTimedOut.Load() || ad.isRotStopping() {
+		return
+	}
+	if wd := ad.currentWatchdog(); wd != nil && !wd.IsStalled() {
+		return
+	}
+	if !ad.stallTimedOut.CompareAndSwap(false, true) {
+		return
+	}
+	if logStream != nil {
+		logStream.Append(coordinator.StreamStderr, fmt.Sprintf("stall grace exceeded (%s after stall); stopping process group to release slot", grace.Round(time.Second)))
+	}
+	if proc := ad.currentProc(); proc != nil {
+		pgops.LogNonFatalErrf(proc.Stop(context.Background(), s.stopGrace), "supervisor.stall_grace.stop_process(dispatch=%d)", dispatchID)
+	}
+}
+
 func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSpec) (*ActiveDispatch, error) {
 	d := spec.dispatch
 	d.WorktreePath = spec.wtPath
@@ -123,6 +206,7 @@ func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSp
 func (s *DeskCoordinatorSupervisor) startDispatchProcess(ad *ActiveDispatch, spec managedDispatchSpec) (*coordinator.ManagedProcess, *coordinator.RunWatchdog, error) {
 	d := spec.dispatch
 	idleTimeout, maxDuration := s.resolveWatchdogTimeouts(spec.profile)
+	stallGrace := resolveStallGrace(idleTimeout, maxDuration)
 	var lastTouchUnix atomic.Int64
 	touchActivity := func(force bool) {
 		now, prev := time.Now().UnixNano(), lastTouchUnix.Load()
@@ -133,12 +217,19 @@ func (s *DeskCoordinatorSupervisor) startDispatchProcess(ad *ActiveDispatch, spe
 	}
 	wd := coordinator.NewRunWatchdog(coordinator.WatchdogConfig{
 		IdleTimeout: idleTimeout, MaxDuration: maxDuration,
-		OnStalled: func(_ time.Duration) { s.markDispatchStalled(d.ID) },
+		OnStalled: func(_ time.Duration) {
+			s.markDispatchStalled(d.ID)
+			ad.armStallGrace(stallGrace, func() {
+				s.handleStallGraceExpired(ad, d.ID, spec.logStream, stallGrace)
+			})
+		},
 		OnResumed: func() {
+			ad.cancelStallGrace()
 			touchActivity(true)
 			s.publishCoordinatorEvent("coordinator", d.ID)
 		},
 		OnMaxDuration: func(elapsed time.Duration) {
+			ad.cancelStallGrace()
 			ad.maxTimedOut.Store(true)
 			spec.logStream.Append(coordinator.StreamStderr, fmt.Sprintf("max runtime exceeded (%s); stopping process group", elapsed.Round(time.Second)))
 			if proc := ad.currentProc(); proc != nil {
@@ -203,10 +294,11 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 	var res coordinator.RunResult
 	for {
 		res = ad.currentProc().Wait()
+		ad.cancelStallGrace()
 		if wd := ad.currentWatchdog(); wd != nil {
 			wd.Stop()
 		}
-		if ad.stopRequested.Load() || ad.maxTimedOut.Load() {
+		if ad.stopRequested.Load() || ad.maxTimedOut.Load() || ad.stallTimedOut.Load() {
 			break
 		}
 		if s.tryAutoCompactDispatch(ad) {
@@ -229,9 +321,10 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 
 	wasStopped := ad.stopRequested.Load()
 	maxTimedOut := ad.maxTimedOut.Load()
+	stallTimedOut := ad.stallTimedOut.Load()
 	rotAborted, rotDec := ad.rotAbortState()
 	exitCode32 := int32(res.ExitCode)
-	status, errMsg := classifyDispatchOutcome(res, wasStopped, maxTimedOut)
+	status, errMsg := classifyDispatchOutcome(res, wasStopped, maxTimedOut, stallTimedOut)
 	if !wasStopped && rotAborted {
 		status = coordinator.DispatchFailed
 		errMsg = formatThrashingAbortMessage(rotDec)
@@ -240,7 +333,7 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		if status == coordinator.DispatchCompleted {
 			status, errMsg = s.verifyExitZeroOutcome(ad)
 		}
-		s.cleanupDispatchFastFailure(ad, res, status, maxTimedOut)
+		s.cleanupDispatchFastFailure(ad, res, status, maxTimedOut || stallTimedOut)
 		s.finishDispatchState(ad.id, status, &exitCode32, errMsg)
 		if status == coordinator.DispatchCompleted {
 			s.breaker.RecordSuccess()
@@ -332,12 +425,14 @@ func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) b
 	return true
 }
 
-func classifyDispatchOutcome(res coordinator.RunResult, wasStopped, maxTimedOut bool) (status, errMsg string) {
+func classifyDispatchOutcome(res coordinator.RunResult, wasStopped, maxTimedOut, stallTimedOut bool) (status, errMsg string) {
 	switch {
 	case wasStopped:
 		return coordinator.DispatchStopped, "Остановлено оператором"
 	case maxTimedOut:
 		return coordinator.DispatchFailed, "Превышено максимальное время выполнения (max_runtime)"
+	case stallTimedOut:
+		return coordinator.DispatchFailed, "Превышено время ожидания зависшего запуска (stall_grace); слот освобождён"
 	case res.Err == nil && res.ExitCode == 0:
 		return coordinator.DispatchCompleted, ""
 	case res.Err != nil:
@@ -356,6 +451,7 @@ func (s *DeskCoordinatorSupervisor) StopDispatch(ctx context.Context, dispatchID
 		return nil
 	}
 	ad.stopRequested.Store(true)
+	ad.cancelStallGrace()
 	if wd := ad.currentWatchdog(); wd != nil {
 		wd.Stop()
 	}

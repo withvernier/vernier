@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"vernier/internal/coordinator/acp"
 )
 
 const (
@@ -27,6 +29,8 @@ type RotState struct {
 	Code             string `json:"code,omitempty"`
 	Advice           string `json:"advice,omitempty"`
 	IdenticalLoops   int    `json:"identical_loops,omitempty"`
+	LoopPattern      string `json:"loop_pattern,omitempty"`
+	LoopPatternCount int    `json:"loop_pattern_count,omitempty"`
 	StepInputTokens  int64  `json:"step_input_tokens,omitempty"`
 	ContextWindowPct int    `json:"context_window_pct,omitempty"`
 }
@@ -45,6 +49,7 @@ type RotConfig struct {
 	EditFailWarn, EditFailCompact                      int
 	DeniedWarn, DeniedCompact, DeniedAbort             int
 	IdenticalWarn, IdenticalCompact, BlindEditWarn     int
+	LoopPatternWarn, LoopPatternCompact                int
 	ContextWarnPct, ContextCompactPct, ContextAbortPct int
 }
 
@@ -53,27 +58,23 @@ func DefaultRotConfig() RotConfig {
 	return RotConfig{
 		EditThrashWarn: 4, EditThrashCompact: 6, EditFailWarn: 2, EditFailCompact: 3,
 		DeniedWarn: 3, DeniedCompact: 5, DeniedAbort: 7, IdenticalWarn: 3, IdenticalCompact: 5,
-		BlindEditWarn: 2, ContextWarnPct: 65, ContextCompactPct: 80, ContextAbortPct: 95,
+		BlindEditWarn: 2, LoopPatternWarn: 2, LoopPatternCompact: 3,
+		ContextWarnPct: 65, ContextCompactPct: 80, ContextAbortPct: 95,
 	}
 }
 
 func (c RotConfig) withDefaults() RotConfig {
 	d := DefaultRotConfig()
+	pick := func(v, def int) int { return cmp.Or(max(v, 0), def) }
 	return RotConfig{
 		ContextWindowTokens: c.ContextWindowTokens,
-		EditThrashWarn:      cmp.Or(max(c.EditThrashWarn, 0), d.EditThrashWarn),
-		EditThrashCompact:   cmp.Or(max(c.EditThrashCompact, 0), d.EditThrashCompact),
-		EditFailWarn:        cmp.Or(max(c.EditFailWarn, 0), d.EditFailWarn),
-		EditFailCompact:     cmp.Or(max(c.EditFailCompact, 0), d.EditFailCompact),
-		DeniedWarn:          cmp.Or(max(c.DeniedWarn, 0), d.DeniedWarn),
-		DeniedCompact:       cmp.Or(max(c.DeniedCompact, 0), d.DeniedCompact),
-		DeniedAbort:         cmp.Or(max(c.DeniedAbort, 0), d.DeniedAbort),
-		IdenticalWarn:       cmp.Or(max(c.IdenticalWarn, 0), d.IdenticalWarn),
-		IdenticalCompact:    cmp.Or(max(c.IdenticalCompact, 0), d.IdenticalCompact),
-		BlindEditWarn:       cmp.Or(max(c.BlindEditWarn, 0), d.BlindEditWarn),
-		ContextWarnPct:      cmp.Or(max(c.ContextWarnPct, 0), d.ContextWarnPct),
-		ContextCompactPct:   cmp.Or(max(c.ContextCompactPct, 0), d.ContextCompactPct),
-		ContextAbortPct:     cmp.Or(max(c.ContextAbortPct, 0), d.ContextAbortPct),
+		EditThrashWarn:      pick(c.EditThrashWarn, d.EditThrashWarn), EditThrashCompact: pick(c.EditThrashCompact, d.EditThrashCompact),
+		EditFailWarn: pick(c.EditFailWarn, d.EditFailWarn), EditFailCompact: pick(c.EditFailCompact, d.EditFailCompact),
+		DeniedWarn: pick(c.DeniedWarn, d.DeniedWarn), DeniedCompact: pick(c.DeniedCompact, d.DeniedCompact), DeniedAbort: pick(c.DeniedAbort, d.DeniedAbort),
+		IdenticalWarn: pick(c.IdenticalWarn, d.IdenticalWarn), IdenticalCompact: pick(c.IdenticalCompact, d.IdenticalCompact),
+		BlindEditWarn:   pick(c.BlindEditWarn, d.BlindEditWarn),
+		LoopPatternWarn: pick(c.LoopPatternWarn, d.LoopPatternWarn), LoopPatternCompact: pick(c.LoopPatternCompact, d.LoopPatternCompact),
+		ContextWarnPct: pick(c.ContextWarnPct, d.ContextWarnPct), ContextCompactPct: pick(c.ContextCompactPct, d.ContextCompactPct), ContextAbortPct: pick(c.ContextAbortPct, d.ContextAbortPct),
 	}
 }
 
@@ -133,40 +134,39 @@ type ledgerCallState struct {
 
 // RunLedgerAccumulator tracks thread-safe, PII-free tool, test, edit, and Context Rot metrics.
 type RunLedgerAccumulator struct {
-	mu                                      sync.Mutex
-	coverage, worktreeDir, lastToolSig      string
-	existsFn                                func(path string) bool
-	rotCfg                                  RotConfig
-	toolCallsTotal, toolErrorsTotal         int
-	writeOps, blindEdits, deniedActions     int
-	testRuns, testRunsPassed, testRunsFail  int
-	editFailLoops, consecutiveEditFailLoops int
-	editsAfterLastTest, maxSameFileEdits    int
-	identicalStreak                         int
-	stepInputTokens                         int64
-	madeProgressSinceUsage, progressOnStep  bool
-	readSet                                 map[string]bool
-	writesByFile, denyReasons               map[string]int
-	calls                                   map[string]*ledgerCallState
+	mu                                                   sync.Mutex
+	coverage, worktreeDir, lastToolSig, loopPattern      string
+	lastWrittenPath                                      string
+	existsFn                                             func(path string) bool
+	rotCfg                                               RotConfig
+	toolCallsTotal, toolErrorsTotal                      int
+	writeOps, blindEdits, deniedActions                  int
+	testRuns, testRunsPassed, testRunsFail               int
+	editFailLoops, consecutiveEditFailLoops              int
+	editsAfterLastTest, maxSameFileEdits                 int
+	identicalStreak, loopPatternCount                    int
+	loopDetector                                         *acp.LoopDetector
+	stepInputTokens                                      int64
+	madeProgressSinceUsage, progressOnStep, unflushedWrt bool
+	readSet                                              map[string]bool
+	writesByFile, denyReasons                            map[string]int
+	calls                                                map[string]*ledgerCallState
 }
 
 // NewRunLedgerAccumulator constructs a thread-safe RunLedgerAccumulator.
 func NewRunLedgerAccumulator(opts RunLedgerOptions) *RunLedgerAccumulator {
 	cfg := opts.RotConfig
-	if cfg.ContextWindowTokens <= 0 {
-		cfg.ContextWindowTokens = opts.ContextWindowTokens
-	}
+	cfg.ContextWindowTokens = cmp.Or(cfg.ContextWindowTokens, opts.ContextWindowTokens)
 	worktree := strings.TrimSpace(opts.WorktreeDir)
 	if abs, err := filepath.Abs(worktree); worktree != "" && err == nil {
 		worktree = abs
 	}
-	existsFn := opts.ExistsFn
-	if existsFn == nil {
-		existsFn = func(p string) bool { return defaultFileExists(worktree, p) }
+	if opts.ExistsFn == nil {
+		opts.ExistsFn = func(p string) bool { return defaultFileExists(worktree, p) }
 	}
 	return &RunLedgerAccumulator{
-		coverage: inferLedgerCoverage(opts.Parser), worktreeDir: worktree, existsFn: existsFn,
-		rotCfg: cfg.withDefaults(), readSet: make(map[string]bool),
+		coverage: inferLedgerCoverage(opts.Parser), worktreeDir: worktree, existsFn: opts.ExistsFn,
+		rotCfg: cfg.withDefaults(), loopDetector: acp.NewLoopDetector(0, 0), readSet: make(map[string]bool),
 		writesByFile: make(map[string]int), denyReasons: make(map[string]int), calls: make(map[string]*ledgerCallState),
 	}
 }
@@ -207,12 +207,10 @@ func (a *RunLedgerAccumulator) observeToolLocked(ev ParsedEvent) {
 	call := a.mergeCallStateLocked(te, ev.ToolName)
 	eligible := ev.Kind == EventToolStart || ev.Kind == EventToolEnd || te.Denied
 	if !call.countedCall && eligible {
-		a.toolCallsTotal++
-		call.countedCall = true
+		a.toolCallsTotal, call.countedCall = a.toolCallsTotal+1, true
 	}
 	if te.Denied && !call.countedDeny {
-		call.countedDeny = true
-		a.deniedActions++
+		call.countedDeny, a.deniedActions = true, a.deniedActions+1
 		a.denyReasons[firstNonEmpty(te.DenyCode, "denied")]++
 		a.revertDeniedWriteLocked(call)
 	}
@@ -232,7 +230,80 @@ func (a *RunLedgerAccumulator) observeToolLocked(ev ParsedEvent) {
 		if !call.countedDeny && call.action == "exec" && IsTestCommand(call.command) {
 			a.recordTestRunLocked(failed)
 		}
+		a.recordLoopPatternLocked(call, te, failed)
 	}
+}
+
+func (a *RunLedgerAccumulator) recordLoopPatternLocked(call *ledgerCallState, te *ToolEvent, failed bool) {
+	if a.loopDetector == nil {
+		return
+	}
+	if call.action != "write" && a.unflushedWrt {
+		a.loopDetector.Record("write", a.lastWrittenPath, "success")
+		a.unflushedWrt = false
+	}
+	kind, target := a.loopCallKeyLocked(call)
+	if kind == "" || target == "" {
+		return
+	}
+	if call.action == "write" && !failed && !te.Denied {
+		a.unflushedWrt = false
+	}
+	st := a.loopDetector.Record(kind, target, loopCallOutcome(call, te, failed))
+	if st.Pattern != "" {
+		a.loopPattern, a.loopPatternCount = string(st.Pattern), st.Count
+		return
+	}
+	a.loopPattern, a.loopPatternCount = "", 0
+	if st.LoopDetected {
+		a.identicalStreak = max(a.identicalStreak, st.Count)
+	} else if te.Loop != nil && te.Loop.Detected && te.Loop.Pattern() != "" {
+		a.loopPattern, a.loopPatternCount = string(te.Loop.Pattern()), max(a.loopPatternCount+1, a.rotCfg.LoopPatternWarn)
+	}
+}
+
+func (a *RunLedgerAccumulator) loopCallKeyLocked(call *ledgerCallState) (string, string) {
+	if call.action == "exec" {
+		return "execute", loopExecTarget(call.command)
+	}
+	if call.action != "read" && call.action != "write" && call.action != "search" {
+		return "", ""
+	}
+	norm := make([]string, 0, len(call.paths))
+	for _, raw := range call.paths {
+		if p := normalizeLedgerPath(a.worktreeDir, raw); p != "" {
+			norm = append(norm, p)
+		}
+	}
+	slices.Sort(norm)
+	return call.action, strings.Join(slices.Compact(norm), ",")
+}
+
+func loopCallOutcome(call *ledgerCallState, te *ToolEvent, failed bool) string {
+	switch {
+	case te.Denied:
+		code := firstNonEmpty(te.DenyCode, "denied")
+		if code == "write_scope_denied" || code == acp.ReasonPathOutsideScope {
+			code = acp.ReasonPathOutsideScope
+		}
+		return "rejected:" + code
+	case !failed:
+		return "success"
+	case te.Failure != nil:
+		return "env_blocked:" + string(te.Failure.Kind)
+	case te.FailureDigest != nil:
+		names := slices.Clone(te.FailureDigest.FailedTests)
+		slices.Sort(names)
+		return "test_failed:" + te.FailureDigest.FailureKind + ":" + firstNonEmpty(strings.Join(names, ","), te.FailureDigest.ErrorAnchor, te.FailureDigest.FailureKind)
+	}
+	prefix := "error:"
+	if call.action == "exec" && IsTestCommand(call.command) {
+		prefix = "test_failed:"
+	}
+	if te.ExitCode != nil {
+		return fmt.Sprintf("%sexit_%d", prefix, *te.ExitCode)
+	}
+	return prefix + "error"
 }
 
 func (a *RunLedgerAccumulator) mergeCallStateLocked(te *ToolEvent, fallbackName string) *ledgerCallState {
@@ -244,9 +315,7 @@ func (a *RunLedgerAccumulator) mergeCallStateLocked(te *ToolEvent, fallbackName 
 			a.calls[callID] = call
 		}
 	}
-	if call.toolName == "" {
-		call.toolName = firstNonEmpty(te.ToolName, fallbackName)
-	}
+	call.toolName = cmp.Or(call.toolName, firstNonEmpty(te.ToolName, fallbackName))
 	if te.Action != "" && (call.action == "" || call.action == "other") {
 		call.action = te.Action
 	}
@@ -254,17 +323,12 @@ func (a *RunLedgerAccumulator) mergeCallStateLocked(te *ToolEvent, fallbackName 
 	if len(te.Paths) > 0 && len(call.paths) == 0 {
 		call.paths = slices.Clone(te.Paths)
 	}
-	if call.command == "" {
-		call.command = strings.TrimSpace(te.Command)
-	}
+	call.command = cmp.Or(call.command, strings.TrimSpace(te.Command))
 	return call
 }
 
 func (a *RunLedgerAccumulator) recordIdenticalSigLocked(call *ledgerCallState, eligible bool) {
-	if call.countedSig || !eligible || (call.toolName == "" && len(call.paths) == 0 && call.command == "") {
-		return
-	}
-	if call.action != "other" && len(call.paths) == 0 && call.command == "" {
+	if call.countedSig || !eligible || (call.toolName == "" && len(call.paths) == 0 && call.command == "") || (call.action != "other" && len(call.paths) == 0 && call.command == "") {
 		return
 	}
 	call.countedSig = true
@@ -280,24 +344,18 @@ func (a *RunLedgerAccumulator) applyCallEffectLocked(call *ledgerCallState, kind
 	if kind != EventToolStart && kind != EventToolEnd {
 		return
 	}
-	switch call.action {
-	case "read":
-		if len(call.paths) > 0 {
-			a.addReadPathsLocked(call.paths)
-			call.countedEffect = true
-		}
-	case "write":
-		if len(call.paths) > 0 {
-			a.recordWritesLocked(call, call.paths)
-			call.countedEffect = true
-		}
-	case "exec":
-		if call.command != "" {
-			reads, writes := ClassifyShellCommand(call.command)
-			a.addReadPathsLocked(reads)
-			a.recordWritesLocked(call, writes)
-			call.countedEffect = true
-		}
+	switch {
+	case call.action == "read" && len(call.paths) > 0:
+		a.addReadPathsLocked(call.paths)
+		call.countedEffect = true
+	case call.action == "write" && len(call.paths) > 0:
+		a.recordWritesLocked(call, call.paths)
+		call.countedEffect = true
+	case call.action == "exec" && call.command != "":
+		reads, writes := ClassifyShellCommand(call.command)
+		a.addReadPathsLocked(reads)
+		a.recordWritesLocked(call, writes)
+		call.countedEffect = true
 	}
 }
 
@@ -316,15 +374,11 @@ func (a *RunLedgerAccumulator) recordWritesLocked(call *ledgerCallState, rawPath
 			continue
 		}
 		if a.coverage == LedgerCoverageFull && !a.readSet[p] && a.writesByFile[p] == 0 && a.existsFn(p) {
-			a.blindEdits++
-			call.blindPaths = append(call.blindPaths, p)
+			a.blindEdits, call.blindPaths = a.blindEdits+1, append(call.blindPaths, p)
 		}
 		a.writesByFile[p]++
-		a.writeOps++
-		a.editsAfterLastTest++
-		a.madeProgressSinceUsage = true
-		call.writtenPaths = append(call.writtenPaths, p)
-		a.maxSameFileEdits = max(a.maxSameFileEdits, a.writesByFile[p])
+		a.writeOps, a.editsAfterLastTest, a.madeProgressSinceUsage, a.unflushedWrt, a.lastWrittenPath = a.writeOps+1, a.editsAfterLastTest+1, true, true, p
+		call.writtenPaths, a.maxSameFileEdits = append(call.writtenPaths, p), max(a.maxSameFileEdits, a.writesByFile[p])
 	}
 }
 
@@ -333,14 +387,10 @@ func (a *RunLedgerAccumulator) revertDeniedWriteLocked(call *ledgerCallState) {
 		return
 	}
 	for _, p := range call.writtenPaths {
-		if a.writesByFile[p] > 1 {
-			a.writesByFile[p]--
-		} else {
-			delete(a.writesByFile, p)
-		}
+		decrementOrDelete(a.writesByFile, p)
 		a.writeOps, a.editsAfterLastTest = max(a.writeOps-1, 0), max(a.editsAfterLastTest-1, 0)
 	}
-	a.blindEdits = max(a.blindEdits-len(call.blindPaths), 0)
+	a.blindEdits, a.unflushedWrt = max(a.blindEdits-len(call.blindPaths), 0), false
 	call.writtenPaths, call.blindPaths, a.maxSameFileEdits = nil, nil, 0
 	for _, cnt := range a.writesByFile {
 		a.maxSameFileEdits = max(a.maxSameFileEdits, cnt)
@@ -352,13 +402,10 @@ func (a *RunLedgerAccumulator) recordTestRunLocked(failed bool) {
 	if failed {
 		a.testRunsFail++
 		if a.editsAfterLastTest > 0 {
-			a.editFailLoops++
-			a.consecutiveEditFailLoops++
+			a.editFailLoops, a.consecutiveEditFailLoops = a.editFailLoops+1, a.consecutiveEditFailLoops+1
 		}
 	} else {
-		a.testRunsPassed++
-		a.consecutiveEditFailLoops = 0
-		a.madeProgressSinceUsage = true
+		a.testRunsPassed, a.consecutiveEditFailLoops, a.madeProgressSinceUsage = a.testRunsPassed+1, 0, true
 	}
 	a.editsAfterLastTest = 0
 }
@@ -375,22 +422,18 @@ func (a *RunLedgerAccumulator) Snapshot() RunLedgerSnapshot {
 		v := a.blindEdits
 		blindPtr = &v
 	}
-	var reasons map[string]int
-	if len(a.denyReasons) > 0 {
-		reasons = maps.Clone(a.denyReasons)
-	}
 	dec := a.evaluateRotLocked(a.rotCfg)
 	return RunLedgerSnapshot{
 		SchemaVersion: RunLedgerSchemaVersion, Coverage: a.coverage,
 		ToolCallsTotal: a.toolCallsTotal, ToolErrorsTotal: a.toolErrorsTotal,
 		FilesRead: len(a.readSet), FilesWritten: len(a.writesByFile), WriteOps: a.writeOps,
-		BlindEdits: blindPtr, DeniedActions: a.deniedActions, DenyReasons: reasons,
+		BlindEdits: blindPtr, DeniedActions: a.deniedActions, DenyReasons: maps.Clone(a.denyReasons),
 		TestRuns: a.testRuns, TestRunsPassed: a.testRunsPassed, TestRunsFailed: a.testRunsFail,
 		EditFailLoops: a.editFailLoops, EditsAfterLastTest: a.editsAfterLastTest, MaxSameFileEdits: a.maxSameFileEdits,
 		Rot: RotState{
 			Level: dec.Level, Code: dec.Code, Advice: dec.Advice,
-			IdenticalLoops: a.identicalStreak, StepInputTokens: a.stepInputTokens,
-			ContextWindowPct: contextPct(a.stepInputTokens, a.rotCfg.ContextWindowTokens),
+			IdenticalLoops: a.identicalStreak, LoopPattern: a.loopPattern, LoopPatternCount: a.loopPatternCount,
+			StepInputTokens: a.stepInputTokens, ContextWindowPct: contextPct(a.stepInputTokens, a.rotCfg.ContextWindowTokens),
 		},
 	}
 }
@@ -402,9 +445,7 @@ func (a *RunLedgerAccumulator) EvaluateRot(cfg RotConfig) RotDecision {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if cfg.ContextWindowTokens <= 0 {
-		cfg.ContextWindowTokens = a.rotCfg.ContextWindowTokens
-	}
+	cfg.ContextWindowTokens = cmp.Or(cfg.ContextWindowTokens, a.rotCfg.ContextWindowTokens)
 	return a.evaluateRotLocked(cfg.withDefaults())
 }
 
@@ -419,34 +460,37 @@ func (d RotDetector) Evaluate(snap RunLedgerSnapshot) RotDecision {
 	}
 	return evaluateRotSignals(rotInputs{
 		snap.MaxSameFileEdits, snap.EditFailLoops, snap.DeniedActions, snap.Rot.IdenticalLoops, blind,
+		snap.Rot.LoopPatternCount, snap.Rot.LoopPattern,
 		snap.BlindEdits != nil, snap.WriteOps > 0 || snap.TestRunsPassed > 0, snap.Rot.StepInputTokens,
 	}, d.Config.withDefaults())
 }
 
 type rotInputs struct {
-	maxSameFileEdits, editFailStreak, deniedActions, identicalLoops, blindEdits int
-	hasBlindMetric, hasProgress                                                 bool
-	stepInputTokens                                                             int64
+	maxSameFileEdits, editFailStreak, deniedActions, identicalLoops, blindEdits, loopPatternCount int
+	loopPattern                                                                                   string
+	hasBlindMetric, hasProgress                                                                   bool
+	stepInputTokens                                                                               int64
 }
 
 func (a *RunLedgerAccumulator) evaluateRotLocked(cfg RotConfig) RotDecision {
 	return evaluateRotSignals(rotInputs{
 		a.maxSameFileEdits, a.consecutiveEditFailLoops, a.deniedActions, a.identicalStreak, a.blindEdits,
+		a.loopPatternCount, a.loopPattern,
 		a.coverage == LedgerCoverageFull, a.madeProgressSinceUsage || a.progressOnStep, a.stepInputTokens,
 	}, cfg)
 }
 
 func rotLevelFor(val, warn, compact, abort int) string {
-	switch {
-	case abort > 0 && val >= abort:
+	if abort > 0 && val >= abort {
 		return RotLevelAbort
-	case compact > 0 && val >= compact:
-		return RotLevelCompact
-	case warn > 0 && val >= warn:
-		return RotLevelWarn
-	default:
-		return RotLevelNone
 	}
+	if compact > 0 && val >= compact {
+		return RotLevelCompact
+	}
+	if warn > 0 && val >= warn {
+		return RotLevelWarn
+	}
+	return RotLevelNone
 }
 
 func evaluateRotSignals(in rotInputs, cfg RotConfig) RotDecision {
@@ -464,6 +508,9 @@ func evaluateRotSignals(in rotInputs, cfg RotConfig) RotDecision {
 	}
 	check(contextPct(in.stepInputTokens, cfg.ContextWindowTokens), cfg.ContextWarnPct, cfg.ContextCompactPct, abortPct, RotCodeContextPressure, "context window at %d%%")
 	check(in.editFailStreak, cfg.EditFailWarn, cfg.EditFailCompact, 0, RotCodeEditFailLoop, "%d consecutive edit-test failure cycles")
+	if in.loopPattern != "" {
+		check(in.loopPatternCount, cfg.LoopPatternWarn, cfg.LoopPatternCompact, 0, in.loopPattern, in.loopPattern+" repeated %d times")
+	}
 	check(in.identicalLoops, cfg.IdenticalWarn, cfg.IdenticalCompact, 0, RotCodeIdenticalLoop, "identical tool call repeated %d times")
 	check(in.maxSameFileEdits, cfg.EditThrashWarn, cfg.EditThrashCompact, 0, RotCodeEditThrashing, "same file edited %d times")
 	if in.hasBlindMetric {
@@ -504,16 +551,14 @@ func BuildCompactionBrief(reason, diffStat string, snap RunLedgerSnapshot) strin
 	}
 	b.WriteByte('\n')
 	if len(snap.DenyReasons) > 0 {
-		var parts []string
+		parts := make([]string, 0, len(snap.DenyReasons))
 		for _, k := range slices.Sorted(maps.Keys(snap.DenyReasons)) {
 			parts = append(parts, fmt.Sprintf("%s=%d", k, snap.DenyReasons[k]))
 		}
 		fmt.Fprintf(&b, "DenyReasons: %s\n", truncateUTF8Bytes(strings.Join(parts, ", "), 240))
 	}
-	if ds := strings.TrimSpace(diffStat); ds != "" {
-		if budget := MaxCompactionBriefBytes - b.Len() - 14; budget > 0 {
-			fmt.Fprintf(&b, "DiffStat:\n%s\n", truncateUTF8Bytes(ds, budget))
-		}
+	if ds := strings.TrimSpace(diffStat); ds != "" && MaxCompactionBriefBytes-b.Len()-14 > 0 {
+		fmt.Fprintf(&b, "DiffStat:\n%s\n", truncateUTF8Bytes(ds, MaxCompactionBriefBytes-b.Len()-14))
 	}
 	return truncateUTF8Bytes(strings.TrimSpace(b.String()), MaxCompactionBriefBytes)
 }
@@ -542,12 +587,7 @@ func defaultFileExists(worktreeDir, normPath string) bool {
 }
 
 func topDenyReasons(reasons map[string]int, limit int) map[string]int {
-	keys := slices.SortedFunc(maps.Keys(reasons), func(a, b string) int {
-		if reasons[a] != reasons[b] {
-			return cmp.Compare(reasons[b], reasons[a])
-		}
-		return cmp.Compare(a, b)
-	})
+	keys := slices.SortedFunc(maps.Keys(reasons), func(a, b string) int { return cmp.Or(cmp.Compare(reasons[b], reasons[a]), cmp.Compare(a, b)) })
 	out := make(map[string]int, min(len(keys), limit))
 	for _, k := range keys[:min(len(keys), limit)] {
 		out[k] = reasons[k]
