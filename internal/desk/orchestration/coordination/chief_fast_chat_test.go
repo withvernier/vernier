@@ -318,14 +318,10 @@ func TestChiefFastChatFallsBackToMainTurnOnFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list turns: %v", err)
 			}
-			var sawFailedFast bool
 			for _, tr := range turns {
 				if tr.Status == tc.wantState && tr.ID != resp.Turn.ID {
-					sawFailedFast = true
+					t.Fatalf("unexpected fake failed fast-chat turn recorded on fallback: %+v", tr)
 				}
-			}
-			if !sawFailedFast {
-				t.Fatalf("expected failed fast turn recorded before fallback, turns=%+v", turns)
 			}
 		})
 	}

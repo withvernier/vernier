@@ -91,7 +91,10 @@ type chiefFastChatSafety struct {
 	Mode            string `json:"mode,omitempty"`
 	ControlLevel    string `json:"control_level,omitempty"`
 	PausedByBreaker bool   `json:"paused_by_breaker"`
+	BreakerState    string `json:"breaker_state,omitempty"`
 	PauseReason     string `json:"pause_reason,omitempty"`
+	DiskFreeMB      int64  `json:"disk_free_mb,omitempty"`
+	DiskLow         bool   `json:"disk_low,omitempty"`
 	MaxParallel     int    `json:"max_parallel"`
 }
 
@@ -162,7 +165,10 @@ func BuildChiefFastChatPacket(in ChiefFastChatInput) ([]byte, error) {
 			Mode:            strings.TrimSpace(in.Safety.Mode),
 			ControlLevel:    strings.TrimSpace(in.Safety.ControlLevel),
 			PausedByBreaker: in.Safety.PausedByBreaker,
+			BreakerState:    strings.TrimSpace(in.Safety.BreakerState),
 			PauseReason:     truncateUTF8Bytes(strings.TrimSpace(in.Safety.PauseReason), maxFastChatReasonBytes),
+			DiskFreeMB:      in.Safety.DiskFreeMB,
+			DiskLow:         in.Safety.DiskLow,
 			MaxParallel:     in.Safety.MaxParallel,
 		},
 		Active:           compactFastChatActive(in.Schedule.Active),

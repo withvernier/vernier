@@ -86,7 +86,10 @@ type ChiefSafetyState struct {
 	Mode            string   `json:"mode"`
 	ControlLevel    string   `json:"control_level,omitempty"`
 	PausedByBreaker bool     `json:"paused_by_breaker"`
+	BreakerState    string   `json:"breaker_state,omitempty"`
 	PauseReason     string   `json:"pause_reason,omitempty"`
+	DiskFreeMB      int64    `json:"disk_free_mb,omitempty"`
+	DiskLow         bool     `json:"disk_low,omitempty"`
 	ActiveTaints    []string `json:"active_taints,omitempty"`
 	WaveUsed        int      `json:"wave_used"`
 	WaveBudget      int      `json:"wave_budget"`
@@ -122,12 +125,17 @@ type ChiefIntentDriftAdvisory struct {
 type CoordinatorTurnPacket struct {
 	Batch            CoalescedBatch             `json:"batch"`
 	Schedule         ChiefScheduleProjection    `json:"schedule"`
+	FailedDispatches []ChiefFailedDispatch      `json:"failed_dispatches,omitempty"`
 	OpenCards        []ChiefOpenCard            `json:"open_cards"`
 	PendingDecisions []ChiefPendingDecision     `json:"pending_decisions,omitempty"`
+	TaskAttention    []ChiefTaskAttention       `json:"task_attention,omitempty"`
 	IntakeBriefs     []IntakeBrief              `json:"intake_briefs,omitempty"`
 	Journal          []ChiefJournalContext      `json:"journal,omitempty"`
 	Friction         []ChiefFrictionGroup       `json:"friction,omitempty"`
 	IntentDrift      []ChiefIntentDriftAdvisory `json:"intent_drift_advisories,omitempty"`
+	PinnedBrief      string                     `json:"pinned_brief,omitempty"`
+	Languages        *ChiefLanguagePolicy       `json:"languages,omitempty"`
+	RecentFastChat   []ChiefFastChatTurn        `json:"recent_fast_chat,omitempty"`
 	Safety           ChiefSafetyState           `json:"safety"`
 	SessionHandoff   string                     `json:"session_handoff,omitempty"`
 	Instruction      string                     `json:"instruction,omitempty"`
@@ -137,12 +145,17 @@ type CoordinatorTurnPacket struct {
 type ChiefPacketInput struct {
 	Batch                       CoalescedBatch
 	Schedule                    ChiefScheduleProjection
+	FailedDispatches            []ChiefFailedDispatch
 	OpenCards                   []ChiefOpenCard
 	PendingDecisions            []ChiefPendingDecision
+	TaskAttention               []ChiefTaskAttention
 	IntakeBriefs                []IntakeBrief
 	Journal                     []ChiefJournalContext
 	Friction                    []ChiefFrictionGroup
 	IntentDrift                 []ChiefIntentDriftAdvisory
+	PinnedBrief                 string
+	Languages                   *ChiefLanguagePolicy
+	RecentFastChat              []ChiefFastChatTurn
 	Safety                      ChiefSafetyState
 	SessionHandoff, Instruction string
 	EphemeralIntake             bool

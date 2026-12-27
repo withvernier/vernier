@@ -43,6 +43,7 @@ type ChiefPendingDecision struct {
 	SHA               string   `json:"sha,omitempty"`
 	SourceBranch      string   `json:"source_branch,omitempty"`
 	TargetBranch      string   `json:"target_branch,omitempty"`
+	MergeBlocked      string   `json:"merge_blocked,omitempty"`
 	Integrity         string   `json:"integrity,omitempty"`
 	Delegable         bool     `json:"delegable"`
 }
@@ -172,6 +173,7 @@ func boundPendingDecisions(items []ChiefPendingDecision, allowA3 bool) []ChiefPe
 		it.Gate = strings.ToUpper(strings.TrimSpace(it.Gate))
 		it.Kind = strings.ToLower(strings.TrimSpace(it.Kind))
 		it.Title = truncateUTF8Bytes(strings.TrimSpace(it.Title), maxPendingTitleBytes)
+		it.MergeBlocked = truncateUTF8Bytes(strings.TrimSpace(it.MergeBlocked), maxPendingReasonBytes)
 		it.Options = slices.Clone(it.Options)
 		if strings.EqualFold(strings.TrimSpace(it.Integrity), IntakeIntegrityUntrusted) {
 			// IFC ADR-0021: never expose untrusted free-text prose in the main Chief session packet.
