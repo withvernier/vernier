@@ -270,3 +270,80 @@ func TestEnvHygieneRepoSmoke(t *testing.T) {
 		t.Fatalf("expected identical self-ratchet to pass cleanly, got ok=%v new=%d resolved=%d", ratchet.OK, ratchet.NewCount, ratchet.ResolvedCount)
 	}
 }
+
+func TestEnvHygieneDetectsEnvironUnsetenvAndFuncValues(t *testing.T) {
+	fsys := fstest.MapFS{
+		"internal/desk/env_bypass.go": &fstest.MapFile{
+			Data: []byte(`package desk
+
+import "os"
+
+func helper(lookup func(string) (string, bool)) {}
+
+func bypass() {
+	_ = os.Environ()
+	_ = os.Unsetenv("VRN_SECRET")
+	helper(os.LookupEnv)
+	fn := os.Getenv
+	_ = fn
+}
+`),
+		},
+		"internal/rag/dot_bypass.go": &fstest.MapFile{
+			Data: []byte(`package rag
+
+import . "os"
+
+type S struct { LookupEnv int }
+
+func dotBypass() {
+	_ = S{LookupEnv: 1}
+	f := LookupEnv
+	_ = Environ()
+	_ = f
+}
+`),
+		},
+		"internal/eval/alias_bypass.go": &fstest.MapFile{
+			Data: []byte(`package eval
+
+import stdos "os"
+
+func aliasBypass() any {
+	return stdos.Unsetenv
+}
+`),
+		},
+	}
+
+	rep, err := CheckEnvHygieneFS(fsys)
+	if err != nil {
+		t.Fatalf("CheckEnvHygieneFS: %v", err)
+	}
+	if rep.OK {
+		t.Fatalf("expected OK=false, got %+v", rep)
+	}
+	want := []struct {
+		file    string
+		call    string
+		envVar  string
+		snippet string
+	}{
+		{"internal/desk/env_bypass.go", "os.Environ", "", "os.Environ()"},
+		{"internal/desk/env_bypass.go", "os.Unsetenv", "VRN_SECRET", `os.Unsetenv("VRN_SECRET")`},
+		{"internal/desk/env_bypass.go", "os.LookupEnv", "", "os.LookupEnv"},
+		{"internal/desk/env_bypass.go", "os.Getenv", "", "os.Getenv"},
+		{"internal/eval/alias_bypass.go", "os.Unsetenv", "", "os.Unsetenv"},
+		{"internal/rag/dot_bypass.go", "os.LookupEnv", "", "os.LookupEnv"},
+		{"internal/rag/dot_bypass.go", "os.Environ", "", "os.Environ()"},
+	}
+	if len(rep.Violations) != len(want) {
+		t.Fatalf("got %d violations (%+v), want %d", len(rep.Violations), rep.Violations, len(want))
+	}
+	for i, w := range want {
+		got := rep.Violations[i]
+		if got.File != w.file || got.Call != w.call || got.EnvVar != w.envVar || got.Snippet != w.snippet {
+			t.Errorf("violation[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
