@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/commands"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/merge"
@@ -18,10 +21,12 @@ import (
 	"vernier/internal/desk/orchestration/integration"
 	runner "vernier/internal/desk/orchestration/runners"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/desk/plugindesk"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
+	"vernier/pkg/pluginapi"
 )
 
 type mergeWorker struct{ integration.Worker }
@@ -112,7 +117,87 @@ func (a *App) mergeService() *integration.Service {
 		},
 		ExtractProposalPlanDraft: transaction.ExtractProposalPlanDraft,
 		RevertAutoMergeGit:       revertAutoMergeGit,
+		OnMergeCompleted:         a.handleMergeCompleted,
 	}
+}
+
+func (a *App) handleMergeCompleted(ctx context.Context, ev integration.MergeCompletedEvent) {
+	if a == nil || ev.Private || len(ev.TaskKeys) == 0 {
+		return
+	}
+	rt := currentPlugins(a)
+	if rt == nil || rt.TelegramBridge() == nil || a.db == nil {
+		return
+	}
+	targetBranch := strings.TrimSpace(ev.TargetBranch)
+	if targetBranch == "" {
+		targetBranch = "main"
+	}
+	shortSHA := shortMergeSHA(ev.MergeSHA)
+	seen := make(map[string]struct{}, len(ev.TaskKeys))
+	q := dbgen.New(a.db)
+	for _, rawKey := range ev.TaskKeys {
+		taskKey, num, ok := normalizeMergeTaskKey(rawKey)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[taskKey]; dup {
+			continue
+		}
+		seen[taskKey] = struct{}{}
+		// Fail-closed: emit only when task exists and public label lookup succeeds.
+		n32 := int32(num)
+		taskID, err := q.SubmitGetTaskIDByNumber(ctx, &n32)
+		if err != nil || strings.TrimSpace(taskID) == "" {
+			continue
+		}
+		label, err := q.NotifyGetTaskLabel(ctx, taskID)
+		if err != nil || label.Number == nil || int(*label.Number) != num {
+			continue
+		}
+		taskTitle := sanitizeNotifyText(label.Title, maxNotifyTitleRunes)
+		rt.NotifyDeskEvent(plugindesk.DeskNotifyPayload{
+			Kind:      pluginapi.NotifyEventShiftSummary,
+			EventType: "merge_completed",
+			TaskKey:   taskKey,
+			Title:     fmt.Sprintf("Влита в %s", targetBranch),
+			Body:      formatMergeCompletedSummary(taskKey, targetBranch, shortSHA, taskTitle),
+			Rev:       ev.Rev,
+			Private:   false,
+		})
+	}
+}
+
+func normalizeMergeTaskKey(raw string) (string, int, bool) {
+	key := strings.ToUpper(strings.TrimSpace(raw))
+	rest, ok := strings.CutPrefix(key, "VRN-")
+	if !ok || rest == "" {
+		return "", 0, false
+	}
+	num, err := strconv.Atoi(rest)
+	if err != nil || num <= 0 {
+		return "", 0, false
+	}
+	return fmt.Sprintf("VRN-%d", num), num, true
+}
+
+func shortMergeSHA(raw string) string {
+	sha := strings.TrimSpace(raw)
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+func formatMergeCompletedSummary(taskKey, targetBranch, shortSHA, taskTitle string) string {
+	base := fmt.Sprintf("Задача %s влита в %s", taskKey, targetBranch)
+	if shortSHA != "" {
+		base = fmt.Sprintf("Задача %s влита в %s (%s)", taskKey, targetBranch, shortSHA)
+	}
+	if taskTitle != "" {
+		return base + " — " + taskTitle
+	}
+	return base
 }
 
 const (

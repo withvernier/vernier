@@ -16,7 +16,14 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-const postMergeTimeout = 15 * time.Second
+const (
+	postMergeTimeout   = 15 * time.Second
+	mergeNotifyTimeout = 5 * time.Second
+)
+
+// mergeNotifySem caps concurrent asynchronous post-merge callbacks so a slow
+// downstream notifier (e.g., Telegram plugin) can never accumulate unbounded goroutines.
+var mergeNotifySem = make(chan struct{}, 16)
 
 func postMergeContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), postMergeTimeout)
@@ -44,7 +51,95 @@ func (a *Service) finalizeMergedRepo(ctx context.Context, repo gitcheck.Reposito
 			rev = curRev
 		}
 	}
+	a.notifyMergeCompleted(postCtx, repo, requests, verified, rev)
 	return verified, rev
+}
+
+func (a *Service) notifyMergeCompleted(ctx context.Context, repo gitcheck.Repository, requests []int64, verified bool, rev int64) {
+	if a == nil || a.OnMergeCompleted == nil || len(requests) == 0 {
+		return
+	}
+	taskKeys, sourceBranch := a.resolveMergedEventMetadata(ctx, requests)
+	if len(taskKeys) == 0 {
+		return
+	}
+	mergeSHA := ""
+	if head, err := repo.Head(ctx, repo.Branch); err == nil {
+		mergeSHA = strings.TrimSpace(head)
+	}
+	ev := MergeCompletedEvent{
+		TaskKeys:     taskKeys,
+		TargetBranch: firstNonEmptyTrimmed(repo.Branch, "main"),
+		SourceBranch: sourceBranch,
+		MergeSHA:     mergeSHA,
+		Rev:          rev,
+		Verified:     verified,
+	}
+	cb := a.OnMergeCompleted
+	select {
+	case mergeNotifySem <- struct{}{}:
+	default:
+		log.Printf("merge completed notify (%s): skipped (outbound queue busy)", strings.Join(taskKeys, ","))
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("merge completed notify panic: %v", r)
+			}
+			<-mergeNotifySem
+		}()
+		notifyCtx, cancel := context.WithTimeout(context.Background(), mergeNotifyTimeout)
+		defer cancel()
+		cb(notifyCtx, ev)
+	}()
+}
+
+func (a *Service) resolveMergedEventMetadata(ctx context.Context, requests []int64) ([]string, string) {
+	if a == nil || a.DB == nil || len(requests) == 0 {
+		return nil, ""
+	}
+	q := dbgen.New(a.DB)
+	raw, err := q.DecisionsGetBatchSnapshot(ctx, requests)
+	if err != nil {
+		log.Printf("Не удалось получить список задач после слияния: %v", err)
+		return nil, ""
+	}
+	var snap struct {
+		Tasks []struct {
+			Number int `json:"number"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		log.Printf("Не удалось разобрать список задач после слияния: %v", err)
+		return nil, ""
+	}
+	taskKeys := make([]string, 0, len(snap.Tasks))
+	seen := make(map[int]struct{}, len(snap.Tasks))
+	for _, t := range snap.Tasks {
+		if t.Number <= 0 {
+			continue
+		}
+		if _, dup := seen[t.Number]; dup {
+			continue
+		}
+		seen[t.Number] = struct{}{}
+		taskKeys = append(taskKeys, fmt.Sprintf("VRN-%d", t.Number))
+	}
+	sourceBranch := ""
+	if len(requests) == 1 {
+		if detail, detailErr := q.MailGetReviewDetailJSON(ctx, requests[0]); detailErr == nil {
+			var revDetail struct {
+				Checkout struct {
+					Branch string `json:"branch"`
+				} `json:"checkout"`
+			}
+			if json.Unmarshal(detail.Review, &revDetail) == nil {
+				sourceBranch = strings.TrimSpace(revDetail.Checkout.Branch)
+			}
+		}
+	}
+	return taskKeys, sourceBranch
 }
 
 func (a *Service) observeMergedRepoDetached(ctx context.Context, repo gitcheck.Repository, label string) {

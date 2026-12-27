@@ -56,6 +56,18 @@ type MergeCommandStore interface {
 	ReceiveConflict(ctx context.Context, tx pgx.Tx, msg action.Command, account, key string) error
 }
 
+// MergeCompletedEvent describes a successfully integrated and finalized merge
+// onto TargetBranch for best-effort post-merge notification callbacks.
+type MergeCompletedEvent struct {
+	TaskKeys     []string
+	TargetBranch string
+	SourceBranch string
+	MergeSHA     string
+	Rev          int64
+	Verified     bool
+	Private      bool
+}
+
 // Worker is shared by all requests for one application. The other dependencies
 // can be assembled per request without copying any locks or goroutine state.
 type Service struct {
@@ -68,6 +80,7 @@ type Service struct {
 	Commands
 	ExtractProposalPlanDraft func(string) ([]action.Criteria, bool, error)
 	RevertAutoMergeGit       func(context.Context, gitcheck.Repository, string, string, string) (string, error)
+	OnMergeCompleted         func(context.Context, MergeCompletedEvent)
 }
 
 type Repositories struct {
