@@ -140,6 +140,7 @@ type (
 		done                     chan struct{}
 		promptWG                 sync.WaitGroup
 		promptSem                chan struct{}
+		questionOpts             *questionOptionsCache
 	}
 )
 
@@ -206,7 +207,7 @@ func NewTelegramBridge(client TelegramPluginClient, actions TelegramDeskActions,
 		nowFn = time.Now
 	}
 	redactionMode := cmp.Or(cfg.RedactionMode, pluginapi.NotifyRedactionSummary)
-	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: redactionMode, now: nowFn, dispatcher: dispatcher, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1)}
+	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: redactionMode, now: nowFn, dispatcher: dispatcher, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1), questionOpts: newQuestionOptionsCache(maxQuestionOptionsCache)}
 	b.gate = plugins.NewIngressGate(b.policy, plugins.IngressHandler{
 		OnPrompt: b.handlePrompt,
 		OnReply: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
@@ -293,7 +294,10 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 }
 func (b *TelegramBridge) Notify(ctx context.Context, ev pluginapi.NotifyEvent, confidentiality string) error {
 	c := strings.TrimSpace(confidentiality)
-	_, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: ev, Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
+	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: ev, Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
+	if err == nil && res.Status == plugins.NotifyStatusSent {
+		b.cacheQuestionOptionsFromEvent(ev)
+	}
 	return err
 }
 func (b *TelegramBridge) NotifyStats() plugins.NotifyDispatcherStats { return b.dispatcher.Stats() }
@@ -354,9 +358,13 @@ func (b *TelegramBridge) translateInboundEvent(ev TelegramInboundEvent) (plugina
 		cmd.Kind = pluginapi.IngressKindReply
 	case "command":
 		cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, strings.ToLower(strings.TrimSpace(ev.Command))
+	case telegramQuestionCallbackKind:
+		cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, telegramAnswerQuestionCmd
 	case "decision_callback":
 		action := strings.ToLower(strings.TrimSpace(ev.Action))
-		if action == pluginapi.IngressDecisionReturn && ev.AwaitingReason && b.policy.AllowRemoteDecisions && len(b.policy.AllowedUsers) == 1 && chatType == "private" {
+		if isQuestionCallbackData(ev.Action) || isQuestionCallbackData(ev.Text) {
+			cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, telegramAnswerQuestionCmd
+		} else if action == pluginapi.IngressDecisionReturn && ev.AwaitingReason && b.policy.AllowRemoteDecisions && len(b.policy.AllowedUsers) == 1 && chatType == "private" {
 			cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, telegramAwaitReturnCmd
 		} else {
 			cmd.Kind, cmd.Action = pluginapi.IngressKindDecision, action

@@ -533,3 +533,43 @@ func TestNotifyTelegramDispatchWhenOSNotifyDisabled(t *testing.T) {
 		}
 	}
 }
+
+func TestNotifyBuildAskOptionsAndPrivacy(t *testing.T) {
+	ctx := context.Background()
+	longBody := strings.Repeat("б", maxNotifyAskBodyRunes+40)
+	ev := buildNotifyEvent(ctx, nil, Command{
+		Action:            "ask",
+		Title:             "Какой формат?",
+		Body:              longBody,
+		Options:           []string{" JSON ", "YAML", "TOML"},
+		RecommendedOption: "YAML",
+	}, transaction.Result{Letter: 601}, 44)
+	if ev == nil || ev.Level != NotifyLevelA1 || ev.QuestionID != 601 {
+		t.Fatalf("unexpected ask NotifyEvent: %+v", ev)
+	}
+	if ev.Title != "Какой формат?" || !strings.HasSuffix(ev.Body, "…") || len([]rune(ev.Body)) != maxNotifyAskBodyRunes {
+		t.Fatalf("unexpected title/body: title=%q body_runes=%d", ev.Title, len([]rune(ev.Body)))
+	}
+	if !slices.Equal(ev.Options, []string{"JSON", "YAML", "TOML"}) || ev.Recommended != 2 {
+		t.Fatalf("got options=%v recommended=%d, want [JSON YAML TOML] and 2", ev.Options, ev.Recommended)
+	}
+
+	noRec := buildNotifyEvent(ctx, nil, Command{
+		Action: "ask", Title: "Без рекомендации", Body: "Тело", Options: []string{"А", "Б"},
+	}, transaction.Result{Letter: 602}, 45)
+	if noRec == nil || noRec.Recommended != 0 || !slices.Equal(noRec.Options, []string{"А", "Б"}) {
+		t.Fatalf("unexpected ask without recommendation: %+v", noRec)
+	}
+
+	// 2D IFC fail-closed: Private ask with options must return nil.
+	if priv := buildNotifyEvent(ctx, nil, Command{
+		Action: "ask", Title: "Секрет", Body: "Личное", Options: []string{"Да", "Нет"}, RecommendedOption: "Да", Private: true,
+	}, transaction.Result{Letter: 603}, 46); priv != nil {
+		t.Fatalf("private ask (cmd.Private) must be dropped, got %+v", priv)
+	}
+	if privRes := buildNotifyEvent(ctx, nil, Command{
+		Action: "ask", Title: "Секрет", Body: "Личное", Options: []string{"Да", "Нет"}, RecommendedOption: "Да",
+	}, transaction.Result{Letter: 604, Private: true}, 47); privRes != nil {
+		t.Fatalf("private ask (result.Private) must be dropped, got %+v", privRes)
+	}
+}

@@ -62,6 +62,8 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 		if id := strings.TrimPrefix(strings.TrimSpace(ev.ReviewID), "card:"); id != "" {
 			decisionKey = "card:" + id
 		}
+	} else if qKey := questionCallbackDecisionKey(ev); qKey != "" {
+		decisionKey = qKey
 	} else if rid := strings.TrimSpace(ev.ReviewID); rid != "" && ev.Rev > 0 {
 		decisionKey = rid + ":" + strconv.FormatInt(ev.Rev, 10)
 	}
@@ -69,6 +71,8 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 	if accepted {
 		if strings.EqualFold(strings.TrimSpace(ev.Command), telegramActionCardCmd) && strings.EqualFold(strings.TrimSpace(ev.Action), "dismiss") {
 			ackText = "Отклонено"
+		} else if isQuestionCallbackEvent(ev) {
+			ackText = "Ответ принят"
 		} else if strings.EqualFold(strings.TrimSpace(ev.Action), "return") && ev.AwaitingReason {
 			ackText = "Ответьте на сообщение с причиной возврата"
 		}
@@ -109,32 +113,39 @@ type TelegramCardDeskActions interface {
 }
 
 type telegramFlatNotifyEvent struct {
-	EventType   string `json:"event_type"`
-	TaskKey     string `json:"task_key,omitempty"`
-	GateLevel   string `json:"gate_level,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Summary     string `json:"summary,omitempty"`
-	DeepLinkURI string `json:"deep_link_uri,omitempty"`
-	ReviewID    string `json:"review_id,omitempty"`
-	Rev         int64  `json:"rev,omitempty"`
-	QuestionID  string `json:"question_id,omitempty"`
-	ChatType    string `json:"chat_type,omitempty"`
+	EventType   string   `json:"event_type"`
+	TaskKey     string   `json:"task_key,omitempty"`
+	GateLevel   string   `json:"gate_level,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended,omitempty"`
+	DeepLinkURI string   `json:"deep_link_uri,omitempty"`
+	ReviewID    string   `json:"review_id,omitempty"`
+	Rev         int64    `json:"rev,omitempty"`
+	QuestionID  string   `json:"question_id,omitempty"`
+	ChatType    string   `json:"chat_type,omitempty"`
 }
 
 func buildTelegramFlatNotifyEvent(ev pluginapi.NotifyEvent) telegramFlatNotifyEvent {
 	rev, _ := strconv.ParseInt(strings.TrimSpace(ev.Attributes["rev"]), 10, 64)
-	return telegramFlatNotifyEvent{
+	flat := telegramFlatNotifyEvent{
 		EventType:   string(ev.Kind),
 		TaskKey:     strings.TrimSpace(ev.TaskKey),
 		GateLevel:   strings.TrimSpace(ev.Attributes["gate_level"]),
-		Title:       ev.Title,
-		Summary:     ev.Summary,
 		DeepLinkURI: strings.TrimSpace(ev.DeepLink),
 		ReviewID:    strings.TrimSpace(ev.Attributes["review_id"]),
 		Rev:         max(rev, 0),
 		QuestionID:  strings.TrimSpace(ev.Attributes["question_id"]),
 		ChatType:    strings.TrimSpace(ev.Attributes["chat_type"]),
 	}
+	if ev.RedactionMode == pluginapi.NotifyRedactionMetadataOnly {
+		return flat
+	}
+	flat.Title = ev.Title
+	flat.Summary = ev.Summary
+	flat.Options, flat.Recommended = extractQuestionOptionsFromAttributes(ev.Attributes)
+	return flat
 }
 
 func isConfidentialityPrivate(raw string) bool {

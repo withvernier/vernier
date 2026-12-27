@@ -25,17 +25,19 @@ var deskNotifySem = make(chan struct{}, 16)
 // and merge/completion summaries) into TelegramBridge without coupling plugindesk
 // back to root internal/desk types.
 type DeskNotifyPayload struct {
-	Kind       pluginapi.NotifyEventKind
-	EventType  string
-	Level      string
-	Action     string
-	TaskKey    string
-	Title      string
-	Body       string
-	ReviewID   int64
-	QuestionID int64
-	Rev        int64
-	Private    bool
+	Kind        pluginapi.NotifyEventKind
+	EventType   string
+	Level       string
+	Action      string
+	TaskKey     string
+	Title       string
+	Body        string
+	Options     []string
+	Recommended int // 1-based index into Options; 0 means no recommendation.
+	ReviewID    int64
+	QuestionID  int64
+	Rev         int64
+	Private     bool
 }
 
 // NewRuntimeWithTelegramBridge constructs a lightweight Runtime wrapping an
@@ -162,6 +164,7 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 	}
 	if payload.QuestionID > 0 && !isMerge {
 		attrs["question_id"] = strconv.FormatInt(payload.QuestionID, 10)
+		attachQuestionOptionsAttrs(attrs, payload.Options, payload.Recommended)
 	}
 
 	dedupeKey := buildDeskNotifyDedupeKey(level, action, eventType, taskKey, isMerge, payload)

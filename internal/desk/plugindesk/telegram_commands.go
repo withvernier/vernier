@@ -184,6 +184,8 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		return captureTelegramReply(ctx, fmt.Sprintf("Ответьте на это сообщение с причиной возврата для review #%d (rev %d).", cmd.ReviewID, cmd.Rev), func() (string, error) { return "", nil })
 	case telegramActionCardCmd:
 		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleDecideCardCommand(ctx, cmd) })
+	case telegramAnswerQuestionCmd:
+		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleAnswerQuestionCallback(ctx, cmd) })
 	default:
 		return fmt.Errorf("telegram bridge: unsupported command %q", cmd.Action)
 	}

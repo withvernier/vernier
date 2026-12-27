@@ -25,24 +25,29 @@ const (
 	NotifyLevelA2 = "A2"
 	NotifyLevelA3 = "A3"
 
-	defaultNotifyTimeout = 3 * time.Second
-	maxNotifyTitleRunes  = 120
-	maxNotifyBodyRunes   = 200
+	defaultNotifyTimeout  = 3 * time.Second
+	maxNotifyTitleRunes   = 120
+	maxNotifyBodyRunes    = 200
+	maxNotifyAskBodyRunes = 500
+	maxNotifyOptions      = 8
+	maxNotifyOptionRunes  = 120
 )
 
 // NotifyEvent describes a new pending A1-A3 request eligible for OS desktop
 // and external plugin (e.g. Telegram) notifications.
 type NotifyEvent struct {
-	Level      string
-	Key        string
-	Title      string
-	Body       string
-	Rev        int64
-	TaskKey    string
-	ReviewID   int64
-	QuestionID int64
-	Action     string
-	Private    bool
+	Level       string
+	Key         string
+	Title       string
+	Body        string
+	Rev         int64
+	TaskKey     string
+	ReviewID    int64
+	QuestionID  int64
+	Action      string
+	Private     bool
+	Options     []string
+	Recommended int // 1-based index into Options; 0 means no recommendation.
 }
 
 func (e NotifyEvent) dedupKey() string {
@@ -254,16 +259,23 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		body := firstNonEmpty(c.Title, c.Body, taskTitle)
+		title := firstNonEmpty(strings.TrimSpace(c.Title), locale.NotifyTitle(loc, "ask", taskPrefix(num), ""))
+		body := strings.TrimSpace(c.Body)
+		if body == "" && strings.TrimSpace(c.Title) == "" {
+			body = taskTitle
+		}
+		options, recommended := normalizeNotifyOptions(c.Options, c.RecommendedOption)
 		return &NotifyEvent{
-			Level:      NotifyLevelA1,
-			Key:        fmt.Sprintf("msg-%d", res.Letter),
-			Title:      locale.NotifyTitle(loc, "ask", taskPrefix(num), ""),
-			Body:       sanitizeNotifyText(body, maxNotifyBodyRunes),
-			Rev:        rev,
-			TaskKey:    taskKeyFromNumber(num),
-			QuestionID: res.Letter,
-			Action:     c.Action,
+			Level:       NotifyLevelA1,
+			Key:         fmt.Sprintf("msg-%d", res.Letter),
+			Title:       sanitizeNotifyText(title, maxNotifyTitleRunes),
+			Body:        sanitizeNotifyText(body, maxNotifyAskBodyRunes),
+			Rev:         rev,
+			TaskKey:     taskKeyFromNumber(num),
+			QuestionID:  res.Letter,
+			Action:      c.Action,
+			Options:     options,
+			Recommended: recommended,
 		}
 	case "critical":
 		if res.Letter <= 0 {
@@ -352,6 +364,32 @@ func buildReceiveNotifyEvent(ctx context.Context, tx pgx.Tx, loc string, c Comma
 		Rev:    rev,
 		Action: c.Action,
 	}
+}
+
+func normalizeNotifyOptions(raw []string, recommendedOption string) ([]string, int) {
+	if len(raw) == 0 {
+		return nil, 0
+	}
+	recTarget := sanitizeNotifyText(recommendedOption, maxNotifyOptionRunes)
+	opts := make([]string, 0, min(len(raw), maxNotifyOptions))
+	recommended := 0
+	for _, item := range raw {
+		if len(opts) >= maxNotifyOptions {
+			break
+		}
+		clean := sanitizeNotifyText(item, maxNotifyOptionRunes)
+		if clean == "" {
+			continue
+		}
+		opts = append(opts, clean)
+		if recTarget != "" && recommended == 0 && clean == recTarget {
+			recommended = len(opts)
+		}
+	}
+	if len(opts) == 0 {
+		return nil, 0
+	}
+	return opts, recommended
 }
 
 func firstNonEmpty(values ...string) string {
