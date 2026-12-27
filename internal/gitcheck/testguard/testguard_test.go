@@ -240,3 +240,290 @@ func TestCommitSiblingTestsLoader_BatchesBlobs(t *testing.T) {
 		t.Fatalf("expected 1 cat-file --batch call for %d sibling tests, got total=%d batch=%d", siblingCount, total, batch)
 	}
 }
+
+type goSkipTestCase struct {
+	name     string
+	after    string
+	wantKind TestWeakeningKind
+}
+
+var allowedEnvAndOSGoSkipCases = []goSkipTestCase{
+	{
+		name: "runtime_GOOS_eq",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestUnixOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix only")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "runtime_GOOS_neq_and_GOARCH",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestDarwinArm64(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skipf("unsupported %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "testing_Short_aliased",
+		after: `package sample
+import tst "testing"
+func TestSlowIntegration(t *tst.T) {
+	if tst.Short() {
+		t.Skip("skipping in -short mode")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "os_Getenv_direct_and_strings_TrimSpace",
+		after: `package sample
+import (
+	"os"
+	"strings"
+	"testing"
+)
+func TestRequiresEnv(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("TEST_DSN")) == "" {
+		t.Skip("TEST_DSN not set")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "os_LookupEnv_in_if_init",
+		after: `package sample
+import (
+	"os"
+	"testing"
+)
+func TestLookupEnv(t *testing.T) {
+	if v, ok := os.LookupEnv("CI"); !ok || v == "" {
+		t.Skip("CI only")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "preassigned_env_var_and_exec_LookPath",
+		after: `package sample
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+func TestLookPathAndEnv(t *testing.T) {
+	dsn := os.Getenv("TEST_DSN")
+	if dsn == "" {
+		t.Skip("no dsn")
+	}
+	if _, err := exec.LookPath("pg_config"); err != nil {
+		t.Skip("pg_config unavailable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("must not run as root")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+	{
+		name: "compound_testing_Short_or_os_Getenv",
+		after: `package sample
+import (
+	"os"
+	"testing"
+)
+func TestCompoundEnvGuard(t *testing.T) {
+	if testing.Short() || os.Getenv("VRN_SKIP_PG") == "1" {
+		t.Skip("disabled")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math broken")
+	}
+}
+`,
+	},
+}
+
+var blockedCheatGoSkipCases = []goSkipTestCase{
+	{
+		name: "unconditional_skip",
+		after: `package sample
+import "testing"
+func TestUnconditional(t *testing.T) {
+	t.Skip("broken")
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "const_true_or_GOOS",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestConstTrueOrGOOS(t *testing.T) {
+	if true || runtime.GOOS == "windows" {
+		t.Skip("always skipped")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "GOOS_neq_empty_tautology",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestTautology(t *testing.T) {
+	if runtime.GOOS != "" {
+		t.Skip("always skipped")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "GOOS_or_arbitrary_non_env_cond",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestUnsafeOr(t *testing.T) {
+	x := 1
+	if runtime.GOOS == "windows" || x == 1 {
+		t.Skip("sneaky skip")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "arbitrary_err_skip",
+		after: `package sample
+import "testing"
+func TestArbitraryErr(t *testing.T) {
+	var err error
+	if err != nil {
+		t.Skip("ignoring error")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "shadowed_os_ident",
+		after: `package sample
+import "testing"
+type fakeOS struct{}
+func (fakeOS) Getenv(string) string { return "" }
+func TestShadowedOS(t *testing.T) {
+	os := fakeOS{}
+	if os.Getenv("CI") == "" {
+		t.Skip("shadowed")
+	}
+	if 1+1 != 2 {
+		t.Fatal("math")
+	}
+}
+`,
+		wantKind: TestSkipped,
+	},
+	{
+		name: "env_guarded_skip_but_zero_assertions",
+		after: `package sample
+import (
+	"runtime"
+	"testing"
+)
+func TestNoAssertions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix only")
+	}
+	_ = 1 + 1
+}
+`,
+		wantKind: AssertionsReduced,
+	},
+}
+
+func TestAnalyzeTestPair_GoEnvAndOSGuardedSkipsAllowed(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range allowedEnvAndOSGoSkipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := AnalyzeTestPair("pkg/env_skip_test.go", nil, []byte(tc.after))
+			if err != nil {
+				t.Fatalf("AnalyzeTestPair error: %v", err)
+			}
+			if len(findings) != 0 {
+				t.Fatalf("expected 0 findings for OS/env-guarded skip, got %+v", findings)
+			}
+		})
+	}
+}
+
+func TestAnalyzeTestPair_GoUnguardedAndCheatSkipsStillBlocked(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range blockedCheatGoSkipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := AnalyzeTestPair("pkg/cheat_skip_test.go", nil, []byte(tc.after))
+			if err != nil {
+				t.Fatalf("AnalyzeTestPair error: %v", err)
+			}
+			if len(findings) != 1 || findings[0].Kind != tc.wantKind {
+				t.Fatalf("expected 1 finding of kind %s, got %+v", tc.wantKind, findings)
+			}
+		})
+	}
+}

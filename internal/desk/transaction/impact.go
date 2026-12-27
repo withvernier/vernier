@@ -40,6 +40,9 @@ func (w Work) materialImpact(c Command, files []attachment) (map[string]bool, er
 		return nil, err
 	}
 	if len(affected) == 0 {
+		if strings.TrimSpace(c.Spec) == "" && c.OpenSpec == nil && len(files) == 0 {
+			return nil, nil
+		}
 		for i := range c.Rows {
 			affected["R"+strconv.Itoa(i+1)] = true
 		}

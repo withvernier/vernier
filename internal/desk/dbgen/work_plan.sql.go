@@ -87,16 +87,44 @@ SELECT
         FROM approved_plan p
         JOIN part_criterion pc USING (task_id, plan_rev)
         JOIN criterion cr USING (task_id, code, revision)
-        JOIN desk_scope bounds ON (bounds.task_id, bounds.plan_rev, bounds.part) = (pc.task_id, pc.plan_rev, pc.part)
+        LEFT JOIN desk_scope bounds ON (bounds.task_id, bounds.plan_rev, bounds.part) = (pc.task_id, pc.plan_rev, pc.part)
         JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
         LEFT JOIN submission prev_sub ON prev_sub.request_id = p.request_id
         WHERE p.task_id = $1::uuid
           AND pc.code = $2::text
           AND cr.meaning = $3::text
           AND COALESCE(cr.source_version_id, 0) = $4::bigint
-          AND COALESCE(bounds.paths, '[]'::jsonb) = $5::jsonb
-          AND COALESCE((prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends', '[]'::jsonb) = $6::jsonb
-          AND pp.required_checks = $7::text[]
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(bounds.paths) = 'array' THEN bounds.paths ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof($5::jsonb) = 'array' THEN $5::jsonb ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[])
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof((prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends') = 'array'
+                       THEN (prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends'
+                       ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof($6::jsonb) = 'array' THEN $6::jsonb ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[])
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM unnest(pp.required_checks) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM unnest($7::text[]) AS x
+          ), '{}'::text[])
     ), 0)::int AS matched_revision,
     COALESCE((
         SELECT max(revision)
