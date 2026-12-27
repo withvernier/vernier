@@ -210,3 +210,80 @@ func TestRunWatchdogMonotonicTicksResilientToLidSleepAndClockJump(t *testing.T) 
 		t.Fatalf("expected OnMaxDuration at 250ms, elapsed=%s count=%d", wd.Elapsed(), maxCount.Load())
 	}
 }
+
+func TestFailFastBreakerClassifiedErrorsBackoffAndRecovery(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	var trips []string
+	var recoveries []string
+
+	b := NewFailFastBreaker(BreakerConfig{
+		Limit:                2,
+		Window:               2 * time.Minute,
+		Cooldown:             2 * time.Minute,
+		TransientBaseBackoff: 5 * time.Second,
+		TransientMaxBackoff:  20 * time.Second,
+		Now:                  func() time.Time { return now },
+		OnTrip:               func(reason string) { trips = append(trips, reason) },
+		OnRecover:            func(reason string) { recoveries = append(recoveries, reason) },
+	})
+
+	// 1. Dependency / path-conflict blockers must never trip or trigger backoff.
+	for _, depErr := range []error{
+		errors.New("R2: пересечение с VRN-1307 R3 (schedule_path_conflict)"),
+		errors.New("unmet_dependencies: VRN-1308:R3"),
+		errors.New("общий файл internal/desk/http.go занят активным запуском VRN-1307 R1"),
+	} {
+		cls, tripped, backoff := b.RecordClassifiedFailure(depErr)
+		if cls != FailureClassDependency || tripped || backoff != 0 {
+			t.Fatalf("dependency err %q -> (%q, tripped=%v, backoff=%s), want (dependency, false, 0)", depErr, cls, tripped, backoff)
+		}
+	}
+	if b.IsOpen() || b.InTransientBackoff() || len(trips) != 0 {
+		t.Fatalf("dependency blockers must keep breaker healthy: open=%v backoff=%v trips=%v", b.IsOpen(), b.InTransientBackoff(), trips)
+	}
+	if snap := b.Snapshot(); snap.DependencySkips != 3 {
+		t.Fatalf("DependencySkips = %d, want 3", snap.DependencySkips)
+	}
+
+	// 2. Transient HTTP 504/429 errors apply bounded exponential backoff without hard tripping.
+	cls1, tripped1, d1 := b.RecordClassifiedFailure(errors.New("vrn: временная ошибка Vernier: HTTP 504"))
+	cls2, tripped2, d2 := b.RecordClassifiedFailure(errors.New("HTTP 429 Too Many Requests"))
+	cls3, tripped3, d3 := b.RecordClassifiedFailure(errors.New("context deadline exceeded"))
+	if cls1 != FailureClassTransient || cls2 != FailureClassTransient || cls3 != FailureClassTransient {
+		t.Fatalf("expected transient classes, got %q %q %q", cls1, cls2, cls3)
+	}
+	if tripped1 || tripped2 || tripped3 || b.IsOpen() || len(trips) != 0 {
+		t.Fatalf("transient errors must not hard-trip breaker: trips=%v", trips)
+	}
+	if d1 != 5*time.Second || d2 != 10*time.Second || d3 != 20*time.Second {
+		t.Fatalf("unexpected exponential backoff sequence: %s, %s, %s", d1, d2, d3)
+	}
+	if allowed, reason := b.CanDispatch(); allowed || reason == "" {
+		t.Fatalf("CanDispatch during transient backoff = (%v, %q), want (false, reason)", allowed, reason)
+	}
+
+	// 3. Auto-recovery once backoff window elapses.
+	now = now.Add(21 * time.Second)
+	if allowed, reason := b.CanDispatch(); !allowed || reason != "" {
+		t.Fatalf("expected auto-recovery after backoff expiry, got (%v, %q)", allowed, reason)
+	}
+	if len(recoveries) != 1 {
+		t.Fatalf("expected 1 auto-recovery callback, got %d (%v)", len(recoveries), recoveries)
+	}
+	b.RecordSuccess()
+	if snap := b.Snapshot(); snap.TransientStreak != 0 {
+		t.Fatalf("expected TransientStreak reset after RecordSuccess, got %d", snap.TransientStreak)
+	}
+
+	// 4. Genuine rapid code failures still trip hard fail-fast pause after Limit.
+	if cls, tripped, _ := b.RecordClassifiedFailure(errors.New("exit status 1: build failed")); cls != FailureClassCode || tripped {
+		t.Fatalf("first code failure = (%q, %v), want (code, false)", cls, tripped)
+	}
+	if cls, tripped, _ := b.RecordClassifiedFailure(errors.New("exit status 2: panic")); cls != FailureClassCode || !tripped {
+		t.Fatalf("second code failure = (%q, %v), want (code, true)", cls, tripped)
+	}
+	if !b.IsOpen() || len(trips) != 1 {
+		t.Fatalf("expected hard trip after 2 code failures: open=%v trips=%v", b.IsOpen(), trips)
+	}
+}
