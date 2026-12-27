@@ -143,7 +143,7 @@ func TestPendingResultDeadlockAssessIntegration(t *testing.T) {
 			{
 				ID: "t1", Number: 1213, Title: "Task 1213", Kind: "work", Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
 				Parts: []PartSpec{
-					{Key: "R1", State: "accepted", Paths: []string{"a.go"}, Commits: map[string]string{"repo": sha1}, Due: []string{"repo"}},
+					{Key: "R1", State: "review", Paths: []string{"a.go"}, Commits: map[string]string{"repo": sha1}, Due: []string{"repo"}},
 					{Key: "R2", State: "missing", Paths: []string{"b.go"}},
 				},
 				History: []Review{{ID: 1, Plan: 1, Key: "R1", Commits: map[string]string{"repo": sha1}, Checkout: &Checkout{Branch: "feat/t1-r1", Base: mainSHA}}},
@@ -151,7 +151,7 @@ func TestPendingResultDeadlockAssessIntegration(t *testing.T) {
 			{
 				ID: "t2", Number: 1223, Title: "Task 1223", Kind: "work", Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
 				Parts: []PartSpec{
-					{Key: "R1", State: "accepted", Paths: []string{"b.go"}, Commits: map[string]string{"repo": sha2}, Due: []string{"repo"}},
+					{Key: "R1", State: "review", Paths: []string{"b.go"}, Commits: map[string]string{"repo": sha2}, Due: []string{"repo"}},
 					{Key: "R2", State: "missing", Paths: []string{"a.go"}},
 				},
 				History: []Review{{ID: 2, Plan: 1, Key: "R1", Commits: map[string]string{"repo": sha2}, Checkout: &Checkout{Branch: "feat/t2-r1", Base: mainSHA}}},

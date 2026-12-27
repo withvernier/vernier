@@ -192,13 +192,17 @@ func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t 
 		group:     g,
 		stackBase: stackBase,
 	}
+	var deps map[string]bool
 	for _, res := range g.results {
 		o := res.owner
 		if o.Task == t.Key() && o.Part == p.Key {
 			continue
 		}
-		if o.Task == t.Key() && res.state == "accepted" {
-			if reason := checkSameTaskAcceptedPending(ctx, g, s, t, p, res, stackBase, &sbCheck, workingCopy, derived); reason != nil {
+		if res.state == "accepted" {
+			if deps == nil {
+				deps = transitivePartDeps(s, t, p)
+			}
+			if reason := checkAcceptedPending(ctx, g, s, t, p, res, deps, stackBase, &sbCheck, workingCopy, derived); reason != nil {
 				return reason
 			}
 			continue
@@ -206,9 +210,6 @@ func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t 
 		comparePaths := g.effectivePaths(ctx, s, t, res)
 		paths := NonDerivedOverlappingPaths(p.Paths, comparePaths, derived)
 		if len(paths) == 0 {
-			continue
-		}
-		if res.state == "accepted" && sbCheck.covers(ctx, o.SHA) {
 			continue
 		}
 		if g.check == nil {
