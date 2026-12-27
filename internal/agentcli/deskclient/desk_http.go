@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-const defaultIdleConnTimeout = 45 * time.Second
+const (
+	defaultIdleConnTimeout   = 45 * time.Second
+	defaultLocalHTTPTimeout  = 50 * time.Second
+	defaultRemoteHTTPTimeout = 50 * time.Second
+)
 
 // HTTPClientOptions configures transport security, proxy, CA bundle, and project guard behavior.
 type HTTPClientOptions struct {
@@ -98,7 +102,7 @@ func BuildDeskHTTPClients(origin string) (*http.Client, *http.Client) {
 		IdleConnTimeout: defaultIdleConnTimeout,
 	}
 	return &http.Client{
-			Timeout:       15 * time.Second,
+			Timeout:       defaultLocalHTTPTimeout,
 			Transport:     newRepoGuardTransport(origin, fallbackTr),
 			CheckRedirect: noRedirect,
 		}, &http.Client{
@@ -117,9 +121,9 @@ func BuildDeskHTTPClientsWithOptions(opts HTTPClientOptions) (*http.Client, *htt
 	streamTr := tr.Clone()
 	timeout := opts.Timeout
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		timeout = defaultLocalHTTPTimeout
 		if opts.Remote {
-			timeout = 30 * time.Second
+			timeout = defaultRemoteHTTPTimeout
 		}
 	}
 	origin := OriginFromURL(opts.Origin)
