@@ -1,9 +1,12 @@
 package coordinator
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -15,37 +18,27 @@ func parseClaudeStreamEvent(ev *ParsedEvent, obj map[string]any) {
 		delta := mapField(event, "delta")
 		switch strings.ToLower(stringField(delta, "type")) {
 		case "text_delta":
-			ev.Kind = EventDelta
-			ev.Delta = rawStringField(delta, "text")
+			ev.Kind, ev.Delta = EventDelta, rawStringField(delta, "text")
 			ev.Summary = truncateSummary(ev.Delta)
 			return
 		case "thinking_delta":
-			ev.Kind = EventThinking
-			ev.Delta = rawStringField(delta, "thinking")
+			ev.Kind, ev.Delta = EventThinking, rawStringField(delta, "thinking")
 			ev.Summary = truncateSummary(ev.Delta)
 			return
 		}
 	case "content_block_start":
 		cb := mapField(event, "content_block")
 		if strings.EqualFold(stringField(cb, "type"), "tool_use") {
-			ev.Kind = EventToolStart
-			ev.ToolName = stringField(cb, "name")
-			ev.Tool = &ToolEvent{
-				CallID:   stringField(cb, "id"),
-				Action:   normalizeToolAction(ev.ToolName),
-				ToolName: ev.ToolName,
-			}
+			ev.Kind, ev.ToolName = EventToolStart, stringField(cb, "name")
+			ev.Tool = &ToolEvent{CallID: stringField(cb, "id"), Action: normalizeToolAction(ev.ToolName), ToolName: ev.ToolName}
 			ev.Summary = truncateSummary("tool: " + firstNonEmpty(ev.ToolName, "unknown"))
 			return
 		}
 	case "message_start":
 		msg := mapField(event, "message")
 		ev.Model = firstNonEmpty(stringField(msg, "model"), stringField(obj, "model"))
-		ev.Usage = extractTokenUsage(msg)
-		if ev.Usage != nil {
-			ev.Usage.MessageID = stringField(msg, "id")
-			ev.Usage.Cumulative = false
-			ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
+		if ev.Usage = extractTokenUsage(msg); ev.Usage != nil {
+			ev.Usage.MessageID, ev.Usage.Cumulative, ev.Usage.Model = stringField(msg, "id"), false, firstNonEmpty(ev.Usage.Model, ev.Model)
 		}
 	}
 	ev.Kind = EventProgress
@@ -73,8 +66,7 @@ func parseAgyStepUpdate(ev *ParsedEvent, obj map[string]any, state *claudeParser
 		} else if sid := firstNonEmpty(stringField(su, "step_id"), stringField(su, "id")); sid != "" {
 			ev.Usage.MessageID = "step:" + sid
 		}
-		ev.Usage.Cumulative = false
-		ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
+		ev.Usage.Cumulative, ev.Usage.Model = false, firstNonEmpty(ev.Usage.Model, ev.Model)
 	}
 	stepType := strings.ToLower(firstNonEmpty(stringField(su, "step_type"), stringField(su, "stepType")))
 	if stepType == "tool" {
@@ -101,10 +93,6 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 		CallID: callID, Action: normalizeToolAction(toolName), ToolName: toolName,
 		Paths: extractToolPathsFromMap(params), Command: extractToolCommandFromMap(params),
 	}
-	if code, ok := extractAgyExitCode(su, toolInfo); ok {
-		c := int(code)
-		te.ExitCode = &c
-	}
 	switch stateStr {
 	case "ACTIVE", "RUNNING", "PENDING", "STARTED":
 		ev.Kind = EventToolStart
@@ -116,30 +104,48 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 	default:
 		ev.Kind = EventProgress
 	}
+	result := mapField(toolInfo, "result")
+	rawOutput := firstNonEmptyRaw(rawStringField(toolInfo, "output"), rawStringField(result, "output"), rawStringField(su, "output"), rawStringField(toolInfo, "error"), rawStringField(su, "error"))
+	cmd := te.Command
+	if ev.Kind == EventToolEnd {
+		cmd = firstNonEmpty(cmd, state.popCommand(callID))
+		if te.Command == "" {
+			te.Command = cmd
+		}
+	}
+	if code, ok := extractAgyExitCode(su, toolInfo, result); ok {
+		c := int(code)
+		te.ExitCode = &c
+	} else if ev.Kind == EventToolEnd && (te.Action == "exec" || cmd != "") {
+		if code, ok := extractCommandExitCode(rawOutput); ok {
+			c := int(code)
+			te.ExitCode = &c
+		}
+	}
 	if te.ExitCode != nil && *te.ExitCode != 0 {
 		ev.IsError = true
 	}
-	rawOutput := firstNonEmptyRaw(rawStringField(toolInfo, "output"), rawStringField(toolInfo, "error"), rawStringField(su, "error"))
-	errText := firstNonEmpty(stringField(su, "error"), stringField(toolInfo, "error"), stringField(toolInfo, "output"))
+	if ev.Kind == EventToolEnd && detectVrnEvalFailure(cmd, rawOutput) {
+		ev.IsError = true
+	}
+	errText := firstNonEmpty(stringField(su, "error"), stringField(toolInfo, "error"), stringField(toolInfo, "output"), stringField(result, "output"))
 	if stateStr == "DENIED" || stateStr == "REJECTED" {
 		te.Denied, te.DenyCode = true, strings.ToLower(stateStr)
 	} else if denied, denyCode := detectToolDeny(ev.IsError, errText); denied {
 		te.Denied, te.DenyCode = true, denyCode
 	}
-	if ev.Kind == EventToolEnd {
-		cmd := firstNonEmpty(te.Command, state.popCommand(callID))
-		if ev.IsError && !te.Denied && IsTestCommand(cmd) {
-			te.FailureDigest = ExtractTestFailureDigest(rawOutput, te.ExitCode)
-		}
+	if ev.Kind == EventToolEnd && ev.IsError && !te.Denied && IsTestCommand(cmd) {
+		te.FailureDigest = ExtractTestFailureDigest(rawOutput, te.ExitCode)
 	}
 	ev.ToolName, ev.Tool = toolName, te
-	result := mapField(toolInfo, "result")
-	ev.classifyToolFailure(firstNonEmptyRaw(rawOutput, rawStringField(result, "output")), su, toolInfo, result)
+	ev.classifyToolFailure(rawOutput, su, toolInfo, result)
 	ev.Summary = truncateSummary(strings.TrimSpace("tool: " + firstNonEmpty(toolName, stateStr, "tool")))
 }
 
-func extractAgyExitCode(su, toolInfo map[string]any) (int64, bool) {
-	for _, m := range []map[string]any{toolInfo, su, mapField(toolInfo, "result")} {
+var reAgyCommandExitCode = regexp.MustCompile(`(?i)^command exited with code (-?\d+)\.?$`)
+
+func extractAgyExitCode(su, toolInfo, result map[string]any) (int64, bool) {
+	for _, m := range []map[string]any{toolInfo, su, result} {
 		if code, ok := firstIntField(m, "exit_code", "exitCode"); ok {
 			return code, true
 		}
@@ -147,25 +153,76 @@ func extractAgyExitCode(su, toolInfo map[string]any) (int64, bool) {
 	return 0, false
 }
 
+func extractCommandExitCode(output string) (int64, bool) {
+	seen := 0
+	for line := range strings.SplitSeq(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.EqualFold(trimmed, "command output:") || seen >= 16 {
+			return 0, false
+		}
+		if m := reAgyCommandExitCode.FindStringSubmatch(trimmed); len(m) == 2 {
+			if code, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				return code, true
+			}
+		}
+		seen++
+	}
+	return 0, false
+}
+
+func isVrnEvaluateCommand(cmd string) bool {
+	for _, seg := range shellSegments(cmd) {
+		tokens := stripLeadingEnv(seg)
+		if len(tokens) >= 3 && strings.ToLower(filepath.Base(tokens[0])) == "vrn" &&
+			tokens[1] == "agent" && (tokens[2] == "eval" || tokens[2] == "evaluate") {
+			return true
+		}
+	}
+	return false
+}
+
+func detectVrnEvalFailure(cmd, output string) bool {
+	if !isVrnEvaluateCommand(cmd) || strings.TrimSpace(output) == "" {
+		return false
+	}
+	body := output
+	if idx := strings.Index(strings.ToLower(body), "command output:"); idx >= 0 {
+		body = body[idx+len("command output:"):]
+	}
+	start, end := strings.IndexByte(body, '{'), strings.LastIndexByte(body, '}')
+	if start < 0 || end <= start {
+		return false
+	}
+	var rep struct {
+		Passed         *bool  `json:"passed"`
+		DirtyAfterEval bool   `json:"dirty_after_eval"`
+		Checks         []any  `json:"checks"`
+		TreeSHA        string `json:"tree_sha"`
+		EvidenceSHA256 string `json:"evidence_sha256"`
+	}
+	if json.Unmarshal([]byte(body[start:end+1]), &rep) != nil || rep.Passed == nil {
+		return false
+	}
+	if rep.TreeSHA == "" && rep.EvidenceSHA256 == "" && len(rep.Checks) == 0 {
+		return false
+	}
+	return !*rep.Passed || rep.DirtyAfterEval
+}
+
 func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[string]any) {
 	ev.ToolName = firstNonEmpty(stringField(item, "tool"), stringField(item, "name"), itemType)
-	callID := stringField(item, "id")
-	te := &ToolEvent{
-		CallID:   callID,
-		Action:   normalizeToolAction(ev.ToolName),
-		ToolName: ev.ToolName,
-	}
+	te := &ToolEvent{CallID: stringField(item, "id"), Action: normalizeToolAction(ev.ToolName), ToolName: ev.ToolName}
 	switch itemType {
 	case "command_execution":
-		te.Action = "exec"
-		te.Command = stringField(item, "command")
+		te.Action, te.Command = "exec", stringField(item, "command")
 	case "file_change":
-		te.Action = "write"
-		te.Paths = extractCodexFileChangePaths(item)
+		te.Action, te.Paths = "write", extractCodexFileChangePaths(item)
 	default:
 		if args := firstMapField(item, "arguments", "input", "parameters"); args != nil {
-			te.Paths = extractToolPathsFromMap(args)
-			te.Command = extractToolCommandFromMap(args)
+			te.Paths, te.Command = extractToolPathsFromMap(args), extractToolCommandFromMap(args)
 		} else if p := stringField(item, "path"); p != "" {
 			te.Paths = []string{p}
 		}
@@ -184,9 +241,9 @@ func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[strin
 			te.ExitCode = &c
 		}
 		nonZero := te.ExitCode != nil && *te.ExitCode != 0
-		ev.IsError = nonZero || strings.EqualFold(stringField(item, "status"), "failed")
+		rawOut := firstNonEmptyRaw(rawStringField(item, "aggregated_output"), rawStringField(item, "error"))
+		ev.IsError = nonZero || strings.EqualFold(stringField(item, "status"), "failed") || detectVrnEvalFailure(te.Command, rawOut)
 		if ev.IsError {
-			rawOut := firstNonEmptyRaw(rawStringField(item, "aggregated_output"), rawStringField(item, "error"))
 			te.Denied, te.DenyCode = detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error")))
 			if !te.Denied && IsTestCommand(te.Command) {
 				te.FailureDigest = ExtractTestFailureDigest(rawOut, te.ExitCode)
@@ -209,10 +266,8 @@ func extractCodexFileChangePaths(item map[string]any) []string {
 	var paths []string
 	seen := make(map[string]bool)
 	add := func(raw string) {
-		p := strings.TrimSpace(raw)
-		if p != "" && !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
+		if p := strings.TrimSpace(raw); p != "" && !seen[p] {
+			seen[p], paths = true, append(paths, p)
 		}
 	}
 	for _, entry := range sliceField(item, "changes") {
@@ -364,10 +419,33 @@ func isTestSegment(tokens []string) bool {
 	case "mvn", "mvnw":
 		return slices.ContainsFunc(args, func(a string) bool { return a == "test" || a == "verify" })
 	case "vrn":
-		return len(args) >= 2 && args[0] == "agent" && args[1] == "eval"
+		return len(args) >= 2 && args[0] == "agent" && (args[1] == "eval" || args[1] == "evaluate")
 	default:
 		return false
 	}
+}
+
+func loopExecTarget(cmd string) string {
+	norm := strings.Join(strings.Fields(cmd), " ")
+	if norm == "" || !IsTestCommand(norm) {
+		return norm
+	}
+	segs := shellSegments(norm)
+	for _, seg := range segs {
+		tokens := stripLeadingEnv(seg)
+		if len(tokens) == 0 || !isTestSegment(tokens) {
+			continue
+		}
+		bin := strings.ToLower(filepath.Base(tokens[0]))
+		acpKnown := bin == "pytest" ||
+			(slices.Contains([]string{"go", "bun", "npm", "pnpm", "yarn", "cargo"}, bin) && len(tokens) >= 2 && tokens[1] == "test") ||
+			((bin == "python" || bin == "python3") && len(tokens) >= 3 && tokens[1] == "-m" && tokens[2] == "pytest")
+		if acpKnown && len(segs) == 1 {
+			return strings.Join(tokens, " ")
+		}
+		return "go test " + norm
+	}
+	return norm
 }
 
 // ClassifyShellCommand extracts approximate file read and write targets from a shell command.
@@ -442,6 +520,11 @@ func shellSegments(cmd string) [][]string {
 			quote = c
 		case c == ' ' || c == '\t':
 			flush(false)
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			flush(true)
+			i++
+		case c == ')':
+			flush(true)
 		case c == ';' || c == '\n' || c == '|' || (c == '&' && i+1 < len(cmd) && cmd[i+1] == '&'):
 			flush(true)
 			if (c == '|' || c == '&') && i+1 < len(cmd) && cmd[i+1] == c {
@@ -498,10 +581,7 @@ func positionalArgs(args []string) []string {
 }
 
 func rawStringField(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	if s, ok := m[key].(string); ok {
+	if s, ok := m[key].(string); m != nil && ok {
 		return s
 	}
 	return ""

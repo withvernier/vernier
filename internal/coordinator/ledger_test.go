@@ -337,3 +337,210 @@ func TestRunLedgerIgnoresCumulativeAndTerminalResultUsageForContextPressure(t *t
 		t.Fatalf("per-step usage at 85%% must trigger compact context_pressure, got %+v", dec)
 	}
 }
+
+func TestRunLedgerAgyCommandExitCodeAndEvaluateEditFailLoop(t *testing.T) {
+	t.Parallel()
+	p := NewLineParser("agy")
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: "agy", ExistsFn: func(string) bool { return false }})
+
+	observeAgy := func(su map[string]any) {
+		acc.Observe(p.ParseLine(StreamStdout, agyStepJSON(t, su)))
+	}
+	editAndRun := func(step int, cmd, output string) {
+		observeAgy(map[string]any{
+			"step_index": step, "step_type": "tool", "state": "DONE", "tool_name": "edit_file",
+			"tool_info": map[string]any{"parameters": map[string]any{"Path": fmt.Sprintf("pkg/f%d.go", step)}},
+		})
+		observeAgy(map[string]any{
+			"step_index": step + 1, "step_type": "tool", "state": "ACTIVE", "tool_name": "run_command",
+			"tool_info": map[string]any{"parameters": map[string]any{"CommandLine": cmd}},
+		})
+		observeAgy(map[string]any{
+			"step_index": step + 1, "step_type": "tool", "state": "DONE", "tool_name": "run_command",
+			"tool_info": map[string]any{"output": output},
+		})
+	}
+
+	editAndRun(1, "go test ./internal/foo", "Command exited with code 1.\n\nCommand output:\n--- FAIL: TestA (0.00s)\nFAIL\tvernier/internal/foo\t0.01s")
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelNone {
+		t.Fatalf("1 agy edit-fail cycle should not warn, got %+v", dec)
+	}
+	editAndRun(3, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'", "Command exited with code 1.\n\nCommand output:\n{\"passed\":false,\"dirty_after_eval\":false,\"tree_sha\":\"t1\",\"checks\":[{\"exit_code\":1}]}")
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != RotCodeEditFailLoop {
+		t.Fatalf("2 agy edit-fail cycles want warn/edit_fail_loop, got %+v", dec)
+	}
+	editAndRun(5, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'", "Command exited with code 1.\n\nCommand output:\n{\"passed\":false,\"dirty_after_eval\":false,\"tree_sha\":\"t2\",\"checks\":[{\"exit_code\":1}]}")
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != RotCodeEditFailLoop {
+		t.Fatalf("3 agy edit-fail cycles want compact/edit_fail_loop, got %+v", dec)
+	}
+	editAndRun(7, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'", "Command exited with code 0.\n\nCommand output:\n{\"passed\":true,\"dirty_after_eval\":false,\"tree_sha\":\"t3\",\"checks\":[{\"exit_code\":0}]}")
+	snap := acc.Snapshot()
+	if snap.ToolErrorsTotal != 3 || snap.TestRuns != 4 || snap.TestRunsFailed != 3 || snap.TestRunsPassed != 1 || snap.EditFailLoops != 3 {
+		t.Fatalf("unexpected agy ledger snapshot: %+v", snap)
+	}
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelNone {
+		t.Fatalf("passing evaluate should clear edit_fail_loop, got %+v", dec)
+	}
+}
+
+func TestRunLedgerLoopPatternsExecutionAndEnvBlocked(t *testing.T) {
+	t.Parallel()
+
+	t.Run("test_flake_loop_with_interleaved_reads", func(t *testing.T) {
+		t.Parallel()
+		p := NewLineParser("agy")
+		acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: "agy", ExistsFn: func(string) bool { return false }})
+		failOut := "Command exited with code 1.\n\nCommand output:\n--- FAIL: TestFlaky (0.00s)\nFAIL\tvernier/internal/foo\t0.01s"
+		runTest := func(idx int, cmd string) {
+			acc.Observe(p.ParseLine(StreamStdout, agyStepJSON(t, map[string]any{
+				"step_index": idx, "step_type": "tool", "state": "DONE", "tool_name": "run_command",
+				"tool_info": map[string]any{"parameters": map[string]any{"CommandLine": cmd}, "output": failOut},
+			})))
+		}
+		readFile := func(idx int, path string) {
+			acc.Observe(p.ParseLine(StreamStdout, agyStepJSON(t, map[string]any{
+				"step_index": idx, "step_type": "tool", "state": "DONE", "tool_name": "read_file",
+				"tool_info": map[string]any{"parameters": map[string]any{"Path": path}},
+			})))
+		}
+
+		runTest(1, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'")
+		readFile(2, "internal/foo/a.go")
+		runTest(3, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'")
+		if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != "test_flake_loop" {
+			t.Fatalf("2 identical failing evaluates want warn/test_flake_loop, got %+v", dec)
+		}
+		readFile(4, "internal/foo/b.go")
+		runTest(5, "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./internal/foo'")
+		snap := acc.Snapshot()
+		if snap.Rot.Level != RotLevelCompact || snap.Rot.Code != "test_flake_loop" || snap.Rot.LoopPattern != "test_flake_loop" || snap.Rot.LoopPatternCount != 3 {
+			t.Fatalf("3 identical failing evaluates want compact/test_flake_loop, got %+v", snap.Rot)
+		}
+	})
+
+	t.Run("env_blocked_loop_via_agy_output", func(t *testing.T) {
+		t.Parallel()
+		p := NewLineParser("agy")
+		acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: "agy", ExistsFn: func(string) bool { return false }})
+		for i := 1; i <= 3; i++ {
+			acc.Observe(p.ParseLine(StreamStdout, agyStepJSON(t, map[string]any{
+				"step_index": i * 2, "step_type": "tool", "state": "DONE", "tool_name": "run_command",
+				"tool_info": map[string]any{
+					"parameters": map[string]any{"CommandLine": "docker build ."},
+					"output":     "Command exited with code 127.\n\nCommand output:\nzsh: command not found: docker",
+				},
+			})))
+			if i == 2 {
+				if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != "env_blocked_loop" {
+					t.Fatalf("2 env_blocked fails want warn/env_blocked_loop, got %+v", dec)
+				}
+			}
+		}
+		if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != "env_blocked_loop" {
+			t.Fatalf("3 env_blocked fails want compact/env_blocked_loop, got %+v", dec)
+		}
+	})
+
+	t.Run("window_identical_failing_command_interleaved_with_reads", func(t *testing.T) {
+		t.Parallel()
+		acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: "agy", ExistsFn: func(string) bool { return false }})
+		code := 1
+		for i := 1; i <= 3; i++ {
+			acc.Observe(ParsedEvent{Kind: EventToolEnd, IsError: true, ToolName: "run_command", Tool: &ToolEvent{
+				CallID: fmt.Sprintf("b%d", i), Action: "exec", ToolName: "run_command", Command: "go build ./...", ExitCode: &code,
+			}})
+			if i < 3 {
+				acc.Observe(ParsedEvent{Kind: EventToolEnd, ToolName: "read_file", Tool: &ToolEvent{
+					CallID: fmt.Sprintf("rd%d", i), Action: "read", ToolName: "read_file", Paths: []string{fmt.Sprintf("f%d.go", i)},
+				}})
+			}
+		}
+		if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != RotCodeIdenticalLoop {
+			t.Fatalf("3 identical failing commands in window want warn/identical_tool_loop, got %+v", dec)
+		}
+	})
+}
+
+func TestRunLedgerLoopPatternsReadScopeAndNoFalsePositives(t *testing.T) {
+	t.Parallel()
+
+	t.Run("read_loop_and_scope_bounce", func(t *testing.T) {
+		t.Parallel()
+		acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, ExistsFn: func(string) bool { return false }})
+		for i := 0; i < 6; i++ {
+			path := "a.go"
+			if i%2 == 1 {
+				path = "b.go"
+			}
+			acc.Observe(ParsedEvent{Kind: EventToolEnd, ToolName: "Read", Tool: &ToolEvent{CallID: fmt.Sprintf("r%d", i), Action: "read", ToolName: "Read", Paths: []string{path}}})
+			if i == 3 {
+				if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != "read_loop" {
+					t.Fatalf("2 read cycles want warn/read_loop, got %+v", dec)
+				}
+			}
+		}
+		if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != "read_loop" {
+			t.Fatalf("3 read cycles want compact/read_loop, got %+v", dec)
+		}
+
+		bounce := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, ExistsFn: func(string) bool { return true }})
+		for i := 1; i <= 3; i++ {
+			bounce.Observe(ParsedEvent{Kind: EventToolEnd, IsError: true, ToolName: "Edit", Tool: &ToolEvent{
+				CallID: fmt.Sprintf("d%d", i), Action: "write", ToolName: "Edit", Paths: []string{"secret.go"},
+				Denied: true, DenyCode: "write_scope_denied",
+			}})
+			if i == 2 {
+				if dec := bounce.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != "scope_bounce" {
+					t.Fatalf("2 scope bounces want warn/scope_bounce, got %+v", dec)
+				}
+			}
+		}
+		if dec := bounce.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != "scope_bounce" {
+			t.Fatalf("3 scope bounces want compact/scope_bounce, got %+v", dec)
+		}
+	})
+
+	t.Run("normal_multistep_progress_has_no_false_positives", func(t *testing.T) {
+		t.Parallel()
+		acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: "agy", ExistsFn: func(string) bool { return true }})
+		okCode, failCode := 0, 1
+		steps := []ParsedEvent{
+			{Kind: EventToolEnd, ToolName: "read_file", Tool: &ToolEvent{CallID: "s1", Action: "read", ToolName: "read_file", Paths: []string{"a.go"}}},
+			{Kind: EventToolEnd, ToolName: "read_file", Tool: &ToolEvent{CallID: "s2", Action: "read", ToolName: "read_file", Paths: []string{"b.go"}}},
+			{Kind: EventToolEnd, ToolName: "run_command", Tool: &ToolEvent{CallID: "s3", Action: "exec", ToolName: "run_command", Command: "git status", ExitCode: &okCode}},
+			{Kind: EventToolEnd, ToolName: "edit_file", Tool: &ToolEvent{CallID: "s4", Action: "write", ToolName: "edit_file", Paths: []string{"a.go"}}},
+			{Kind: EventToolEnd, ToolName: "read_file", Tool: &ToolEvent{CallID: "s5", Action: "read", ToolName: "read_file", Paths: []string{"a.go"}}},
+			{Kind: EventToolEnd, ToolName: "read_file", Tool: &ToolEvent{CallID: "s6", Action: "read", ToolName: "read_file", Paths: []string{"b.go"}}},
+			{Kind: EventToolEnd, IsError: true, ToolName: "run_command", Tool: &ToolEvent{
+				CallID: "s7", Action: "exec", ToolName: "run_command", Command: "go test ./pkg", ExitCode: &failCode,
+				FailureDigest: &TestFailureDigest{FailureKind: FailureKindAssertion, FailedTests: []string{"TestOne"}},
+			}},
+			{Kind: EventToolEnd, ToolName: "run_command", Tool: &ToolEvent{CallID: "s8", Action: "exec", ToolName: "run_command", Command: "git status", ExitCode: &okCode}},
+			{Kind: EventToolEnd, IsError: true, ToolName: "run_command", Tool: &ToolEvent{
+				CallID: "s9", Action: "exec", ToolName: "run_command", Command: "go test ./pkg", ExitCode: &failCode,
+				FailureDigest: &TestFailureDigest{FailureKind: FailureKindAssertion, FailedTests: []string{"TestTwo"}},
+			}},
+			{Kind: EventToolEnd, ToolName: "edit_file", Tool: &ToolEvent{CallID: "s10", Action: "write", ToolName: "edit_file", Paths: []string{"b.go"}}},
+			{Kind: EventToolEnd, ToolName: "run_command", Tool: &ToolEvent{CallID: "s11", Action: "exec", ToolName: "run_command", Command: "git status", ExitCode: &okCode}},
+			{Kind: EventToolEnd, ToolName: "run_command", Tool: &ToolEvent{CallID: "s12", Action: "exec", ToolName: "run_command", Command: "./bin/vrn agent evaluate -ref HEAD -cmd 'go test ./pkg'", ExitCode: &okCode}},
+		}
+		for _, ev := range steps {
+			acc.Observe(ev)
+		}
+		snap := acc.Snapshot()
+		if snap.Rot.Level != RotLevelNone || snap.Rot.LoopPattern != "" {
+			t.Fatalf("normal multi-step progress must not trigger rot or loop_pattern: %+v", snap.Rot)
+		}
+	})
+
+	t.Run("rot_detector_evaluates_snapshot_loop_pattern", func(t *testing.T) {
+		t.Parallel()
+		det := RotDetector{Config: DefaultRotConfig()}
+		if got := det.Evaluate(RunLedgerSnapshot{Rot: RotState{LoopPattern: "test_flake_loop", LoopPatternCount: 2}}); got.Level != RotLevelWarn || got.Code != "test_flake_loop" {
+			t.Fatalf("snapshot loop_pattern=2 want warn/test_flake_loop, got %+v", got)
+		}
+		if got := det.Evaluate(RunLedgerSnapshot{Rot: RotState{LoopPattern: "env_blocked_loop", LoopPatternCount: 3}}); got.Level != RotLevelCompact || got.Code != "env_blocked_loop" {
+			t.Fatalf("snapshot loop_pattern=3 want compact/env_blocked_loop, got %+v", got)
+		}
+	})
+}
