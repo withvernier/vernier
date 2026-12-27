@@ -124,6 +124,7 @@ func (input MergeBatchRequest) normalizeItemsList() ([]mergeBatchItem, error) {
 
 type preparedBatchMerge struct {
 	rev           int64
+	stateData     json.RawMessage
 	targetHead    string
 	alreadyMerged bool
 	items         []mergeBatchItem
@@ -165,6 +166,7 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 	if input.CleanupWorktree {
 		pins = merge.CaptureCleanupPins(ctx, repo.Path)
 	}
+	a.PreemptMergePrewarm()
 	prep, err := a.prepareBatchMerge(ctx, input, items, repo)
 	if err != nil {
 		return MergeBatchResponse{}, err
@@ -244,7 +246,7 @@ func (a *Service) prepareBatchMerge(
 	repo gitcheck.Repository,
 ) (preparedBatchMerge, error) {
 	var empty preparedBatchMerge
-	data, snap, selection, err := a.resolveBatchSelection(ctx, repo, input, items)
+	data, snap, selection, livePlans, err := a.resolveBatchSelection(ctx, repo, input, items)
 	if err != nil {
 		return empty, err
 	}
@@ -260,14 +262,26 @@ func (a *Service) prepareBatchMerge(
 		}, nil
 	}
 	selected := selection.Plans
+	if err := validateAtomicTaskSelection(livePlans, selected, data); err != nil {
+		return empty, err
+	}
 	expectedReqs, err := snap.PendingRequests(input.Rev, selected...)
 	if err != nil {
 		return empty, err
 	}
 
-	return a.prepareBatchPlansWithDerivedAndBisect(
+	prep, err := a.prepareBatchPlansWithDerivedAndBisect(
 		ctx, repo, input, effectiveTargetHead, snap, data, remainingBatchItems(items, selection.SkippedMerged), selected, expectedReqs,
 	)
+	if err == nil && prep.selfHealed {
+		if atomicErr := validateAtomicTaskSelection(livePlans, prep.plans, data); atomicErr != nil {
+			return empty, atomicErr
+		}
+	}
+	if err == nil {
+		prep.stateData = data
+	}
+	return prep, err
 }
 
 func (a *Service) resolveBatchSelection(
@@ -275,14 +289,14 @@ func (a *Service) resolveBatchSelection(
 	repo gitcheck.Repository,
 	input MergeBatchRequest,
 	items []mergeBatchItem,
-) (json.RawMessage, merge.Snapshot, merge.BatchSelection, error) {
+) (json.RawMessage, merge.Snapshot, merge.BatchSelection, []gitcheck.Integration, error) {
 	liveTargetHead, headErr := repo.Head(ctx, repo.Branch)
 	if headErr != nil {
 		liveTargetHead = ""
 	}
 	if liveTargetHead != "" && liveTargetHead != input.TargetHead {
 		if !repo.Contains(ctx, input.TargetHead, liveTargetHead) {
-			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
 		}
 		if a.DB != nil {
 			_, _ = a.observeGitRepoWithRev(ctx, repo)
@@ -290,33 +304,33 @@ func (a *Service) resolveBatchSelection(
 	}
 	var data json.RawMessage
 	if err := a.DB.QueryRow(ctx, a.StateQuery).Scan(&data); err != nil {
-		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, err
 	}
 	snap, err := merge.ParseSnapshot(data)
 	if err != nil {
-		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, err
 	}
 	if err := ValidateMergeRevFloor(input.Rev, snap.Rev); err != nil {
-		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, err
 	}
 
 	livePlans, err := a.promoteLiveBatchPlans(ctx, repo, a.Integrations(ctx, data), input, items, liveTargetHead)
 	if err != nil {
-		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, err
 	}
 	selection, err := selectBatchPlansWithTargetAdvance(ctx, repo, livePlans, input, items, liveTargetHead)
 	if err != nil {
-		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, err
 	}
 	if selection.TargetAdvanced {
 		if !repo.Contains(ctx, input.TargetHead, selection.TargetHead) {
-			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
 		}
 		if len(selection.SkippedMerged) == 0 && !a.isHarnessTrackedTargetAdvance(ctx, repo, input.TargetHead, selection.TargetHead) {
-			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, nil, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
 		}
 	}
-	return data, snap, selection, nil
+	return data, snap, selection, livePlans, nil
 }
 
 func checkBatchIntegrationWithCompat(
@@ -446,7 +460,7 @@ func (a *Service) applyPreparedBatchMerge(
 	repo gitcheck.Repository,
 	prep preparedBatchMerge,
 ) ([]int64, string, error) {
-	applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	applyCtx, cancel := context.WithTimeout(ctx, mergeLockApplyTimeout)
 	defer cancel()
 
 	unlock, err := LockRepoMerge(applyCtx, repo.Path)
@@ -458,29 +472,8 @@ func (a *Service) applyPreparedBatchMerge(
 	}
 	defer unlock()
 
-	var data json.RawMessage
-	if err := a.DB.QueryRow(applyCtx, a.StateQuery).Scan(&data); err != nil {
-		return nil, "", mapMergeTimeoutErr(applyCtx, err)
-	}
-	snap, err := merge.ParseSnapshot(data)
-	if err != nil {
+	if err := a.revalidateBatchUnderLock(applyCtx, repo, input, prep); err != nil {
 		return nil, "", err
-	}
-	if err := ValidateMergeRevFloor(input.Rev, snap.Rev); err != nil {
-		return nil, "", err
-	}
-	if snap.Rev != prep.rev {
-		if err := a.revalidatePreparedBatchLocked(applyCtx, repo, data, snap, input, prep); err != nil {
-			return nil, "", mapMergeTimeoutErr(applyCtx, err)
-		}
-	} else {
-		liveSuite, err := BatchIntegrationSuite(applyCtx, repo, input.TargetHead, prep.plans, data)
-		if err != nil {
-			return nil, "", mapMergeTimeoutErr(applyCtx, err)
-		}
-		if prep.Suite.ID == "" || liveSuite.ID != prep.Suite.ID {
-			return nil, "", stale
-		}
 	}
 
 	planReqs, allRequests, err := a.pendingBatchMergeRequests(applyCtx, repo, input.Rev, prep.plans, prep.expectedReqs)
@@ -498,7 +491,9 @@ func (a *Service) applyPreparedBatchMerge(
 		return nil, "", problem(err.Error())
 	}
 
-	appliedHead := a.recordVerifiedBatchMerge(applyCtx, repo, prep.verified, planReqs)
+	recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(ctx), mergeRecordDBTimeout)
+	defer recordCancel()
+	appliedHead := a.recordVerifiedBatchMerge(recordCtx, repo, prep.verified, planReqs)
 	return allRequests, appliedHead, nil
 }
 

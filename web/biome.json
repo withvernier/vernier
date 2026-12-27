@@ -67,7 +67,7 @@
       }
     },
     {
-      "includes": ["test/**"],
+      "includes": ["test/**", "src/**/*.test.ts", "src/**/*.test.tsx"],
       "linter": {
         "rules": {
           "correctness": {

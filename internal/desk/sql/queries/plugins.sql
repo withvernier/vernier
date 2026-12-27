@@ -146,3 +146,50 @@ RETURNING project_id, plugin_id, poll_offset, corr_map, seen_decisions, updated_
 -- name: TelegramStateDelete :execrows
 DELETE FROM telegram_bridge_state
 WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id);
+
+-- name: PluginBridgeStateGet :one
+SELECT cursor, corr_map, seen_decisions, metadata, updated_at
+FROM plugin_bridge_state
+WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id);
+
+-- name: PluginBridgeStateUpsert :one
+INSERT INTO plugin_bridge_state (
+    project_id, plugin_id, cursor, corr_map, seen_decisions, metadata
+) VALUES (
+    sqlc.arg(project_id), sqlc.arg(plugin_id), sqlc.arg(cursor),
+    sqlc.arg(corr_map), sqlc.arg(seen_decisions), sqlc.arg(metadata)
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    cursor = CASE
+        WHEN EXCLUDED.cursor = '' THEN plugin_bridge_state.cursor
+        WHEN plugin_bridge_state.cursor ~ '^(0|[1-9][0-9]*)$'
+            AND EXCLUDED.cursor ~ '^(0|[1-9][0-9]*)$'
+            THEN GREATEST(plugin_bridge_state.cursor::numeric, EXCLUDED.cursor::numeric)::text
+        ELSE EXCLUDED.cursor
+    END,
+    corr_map = EXCLUDED.corr_map,
+    seen_decisions = EXCLUDED.seen_decisions,
+    metadata = EXCLUDED.metadata,
+    updated_at = now()
+RETURNING cursor, corr_map, seen_decisions, metadata, updated_at;
+
+-- name: PluginBridgeStateUpdateCursor :one
+INSERT INTO plugin_bridge_state (
+    project_id, plugin_id, cursor
+) VALUES (
+    sqlc.arg(project_id), sqlc.arg(plugin_id), sqlc.arg(cursor)
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    cursor = CASE
+        WHEN EXCLUDED.cursor = '' THEN plugin_bridge_state.cursor
+        WHEN plugin_bridge_state.cursor ~ '^(0|[1-9][0-9]*)$'
+            AND EXCLUDED.cursor ~ '^(0|[1-9][0-9]*)$'
+            THEN GREATEST(plugin_bridge_state.cursor::numeric, EXCLUDED.cursor::numeric)::text
+        ELSE EXCLUDED.cursor
+    END,
+    updated_at = now()
+RETURNING cursor, corr_map, seen_decisions, metadata, updated_at;
+
+-- name: PluginBridgeStateDelete :execrows
+DELETE FROM plugin_bridge_state
+WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id);

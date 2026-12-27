@@ -3,15 +3,21 @@
 ## Worktrees, ветки и синхронизация
 
 - Для независимой части бери текущую вершину целевой ветки (`main`). Для зависимой части предварительно проверь приёмку каждого родителя вне цели; не начинай от возвращённого результата.
-- **Зависимая ветка `R2` от принятого `R1` (ещё не в `main`)**:
-  1. Создай ветку и worktree от принятого коммита `<R1_SHA>` и зарегистрируй запуск `vrn agent start VRN-N -rev N -part R2`.
-  2. **Не делай `git merge main` внутри запуска `R2` от старого `<R1_SHA>`**: при `submit` сервер сверяет `CheckDiff(base, HEAD)` по точным деревьям, и файлы из `main` окажутся вне `-path`. Если `main` не переносил файлы `R2`, коммить `R2` прямо поверх `<R1_SHA>` (A4 сам выполнит бесконтактный 3-way merge).
-  3. Если `main` уже отрефакторил файлы `R2`, пересобери задачу от актуального `main` обновлённым планом с объединёнными путями `R1 ∪ R2` на свежей базе `main`.
-- `worktree audit [-stale-after 72h]` — read-only проверка состояния Git worktree (команда `vrn worktree prune` доступна только оператору).
+- **Безопасный bootstrap на `main`/`master` (`isSafeWorktreeBootstrap`):** без активного запуска `PreToolUse` разрешает ровно два шаблона:
+  1. **Одна standalone-команда** `git worktree add [-b <branch>|--detach|--track|--no-track|--lock] .worktrees/<name> [<ref>]` (без `&&`, `$()`, редиректов и env-присваиваний; путь строго внутри `.worktrees/<name>`).
+  2. **Пара команд** `cd .worktrees/<name> && vrn agent start ...` (без `$()`, редиректов и env-присваиваний).
+  Не объединяй `git worktree add ... && cd ...` в одну команду и не вызывай `../../bin/vrn` из worktree (используй `vrn agent` из `PATH` или абсолютный путь).
+- **Стекирование веток (`stack_base` и `Vernier stack v1`):**
+  1. `vrn agent next VRN-N` вычисляет `stack_base` (`part`, `branch`, `sha`, `extra_parents`, `command`, `hint`) для принятых невлитых предшественников. Кросс-задачный стекинг разрешается автоматически на задачи в `merge_due` (все части `accepted`) либо по явному `-depends VRN-M:R1`.
+  2. Для одиночного родителя создай ветку и worktree от принятого `<R1_SHA>` и зарегистрируй запуск `vrn agent start VRN-N -rev N -part R2`.
+  3. Для diamond-зависимостей (`>= 2` принятых родителей) планировщик и `coord.MaterializeStack` собирают детерминированный бесконтактный join-коммит **`Vernier stack v1`** (`Vernier Stack <stack@vernier.local>`, timestamp первичного родителя, отсортированные `parents[1:]`, проверяемый `Engine.VerifiedStack` без мутации `main` или индекса). Выполняй команды из `stack_base.command` (с учётом standalone `git worktree add` на `main`) и не переписывай join-коммит вручную.
+  4. **Не делай `git merge main` внутри запуска `R2` от старого `<R1_SHA>`**: при `submit` сервер сверяет `CheckDiff(base, HEAD)` по точным деревьям, и файлы из `main` окажутся вне `-path`. Если `main` не переносил файлы `R2`, коммить `R2` прямо поверх `<R1_SHA>` (A4 сам выполнит бесконтактный 3-way merge).
+  5. Если `main` уже отрефакторил файлы `R2`, пересобери задачу от актуального `main` обновлённым планом с объединёнными путями `R1 ∪ R2` на свежей базе `main`.
+- `worktree audit [-stale-after 1h] [-branch NAME]` — read-only проверка состояния Git worktree (дефолт `1h` при доступном Desk; `72h` — fail-closed порог при недоступном Desk; команда `vrn worktree prune` доступна только оператору).
 - `start VRN-N -rev N -part R1 [-holder AGENT]` -- привязывает запуск к отдельной рабочей ветке и каталогу. **Всегда вызывай `vrn agent start` до коммитов и `git cherry-pick`** на ветке (иначе `start` отклонит непринятый коммит с ошибкой `нет приёмки коммита`). При `resume` продолжай существующий запуск, при `locate_checkout` перейди в привязанную копию.
 - `stop VRN-N -rev N -run ID [-holder AGENT]` -- явная остановка своего активного запуска.
 - **Чистое обновление базы (`main` ушёл вперёд во время запуска):** не выполняй сырой `git rebase main` под активным запуском (`submit` проверяет `CheckDiff(run.BaseSha, HEAD)` и отклонит разошедшуюся базу). Используй чистую последовательность: сохрани правки (коммит/stash) -> `vrn agent stop` -> `git reset --hard main` -> `vrn agent start` (новый `run`) -> перенеси правки (`git cherry-pick` / `stash pop`).
-- `merge-sync [-branch main] [--continue | --abort]` -- безопасное вливание целевой ветки в текущий worktree при отставании или запросе синхронизации из Sliding Desk. После ручного разрешения конфликтов вызови `merge-sync --continue`, для отката -- `merge-sync --abort`. Не переписывай принятые коммиты (никакого rebase/force-push поверх принятых SHA).
+- `merge-sync [-target main] [-dir .] [--continue | --abort]` -- безопасное вливание целевой ветки в текущий worktree при отставании или запросе синхронизации из Sliding Desk. После ручного разрешения конфликтов вызови `merge-sync --continue`, для отката -- `merge-sync --abort`. Не переписывай принятые коммиты (никакого rebase/force-push поверх принятых SHA).
 
 ## Структурное 3-way слияние, BLRD и `BisectBatch` (`ADR-0038`, `ADR-0041`, `ADR-0043`)
 
@@ -40,14 +46,15 @@
 ## Обновление плана: `-replace` против `-impact R<N>`
 
 - **`plan ... -replace`** используй **только** для замены ещё не утверждённого плана, находящегося в `plan_review`.
-- При изменении утверждённого плана отправь **все строки** в прежнем порядке. Укажи `-impact` для каждой затронутой части, без `-replace`. Проверь сохранность остальных частей по [порядку ниже](#сужение-путей).
+- При изменении утверждённого плана отправь **все строки** в прежнем порядке, без `-replace`. При смене `-spec`, `-change` (OpenSpec) или `-pdf` опускание `-impact` инвалидирует все части `R1..Rk` (`materialImpact`); повторяемый флаг `-impact R<N>` сужает инвалидацию только на указанные части. Проверь сохранность остальных частей по [порядку ниже](#сужение-путей).
 
-## Границы записи (`check-write` и trailing `/`)
+## Границы записи (`check-write -all` и trailing `/`)
 
 - В плане `plan` каждый каталог в `-path` **обязан оканчиваться на `/`** (например, `internal/agentcli/`), а файл указывается точным путём; glob-шаблоны (`*`, `**`) запрещены.
 - До отправки плана сравни пути с другими частями, активными запусками и невлитыми результатами. Когда состав изменений известен заранее, указывай **точные пути файлов** (`src/foo.go`, `test/foo.test.tsx`) вместо широких каталогов -- это сразу разводит параллельные волны и избавляет от лишних раундов `narrow_scope`. Включай тесты, новые файлы и общие артефакты сборки.
-- `PreToolUse` уже контролирует `allowed_paths` детерминированно на каждый вызов инструментов записи. Чтобы не тратить лишние ходы на пофайловые проверки, вызывай `check-write` **один раз batch-вызовом** со всеми затрагиваемыми путями перед началом правок:
+- `PreToolUse` уже контролирует `allowed_paths` детерминированно на каждый вызов инструментов записи. Предпочитай один вызов **`check-write -all`** (автоматически берёт все `Paths` утверждённой части) или явный batch `-path`:
   ```text
+  vrn agent check-write VRN-N -run ID -part R1 -all
   vrn agent check-write VRN-N -run ID -part R1 -path PATH1 -path PATH2 [...]
   ```
 - Передавай все затрагиваемые пути в одном вызове (при переименовании — оба имени). Повторяй `check-write` только если добавляются пути вне уже проверенного набора или изменились `run`/план. Записывай файлы только после `allowed: true`; при отказе или потере связи оставь файлы нетронутыми и проверь `next VRN-N`.
@@ -80,18 +87,19 @@
 - Передача запуска без накопления дрейфа (clean-slate handoff):
   - `handoff show VRN-N -run ID -part R1 -to AGENT [-holder AGENT]`
   - `handoff offer VRN-N -rev N -run ID -part R1 -to AGENT [-holder AGENT] [-body TEXT]`
+  - `handoff watch -handoff ID [-timeout 2m]`
   - `handoff accept VRN-N -rev N -handoff ID -holder AGENT -accept [-body TEXT]`
   - `handoff decline VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]`
   - `handoff cancel VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]`
 
 ## Команды цикла задачи и навигации
 
-- `proposal -rev N -title TEXT -body TEXT` — новая просьба без номера задачи (никогда не упоминай `VRN-N` в теле нового предложения).
+- `proposal -rev N -title TEXT -body TEXT [-row TEXT ...] [-path PATH ...] [-check SCENARIO ...]` — новая просьба без номера задачи (никогда не упоминай `VRN-N` в теле нового предложения; флаги `-row/-path/-check` добавляют инлайн-черновик `` ```vrn-plan ``).
 - `ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-recommend A] [-recommend-reason TEXT] [-affects VRN-M[=OPTION][:REASON] ...]` — вопрос A1 с вариантами, опциональной рекомендацией воркера (проверяется на совпадение с `-option`) и последствиями (уточнение не заменяет приёмку).
 - `plan VRN-N -rev N -row TEXT [-source ID] [-path PATH ...] [-depends REF ...] [-input VRN-M:R1 ...] [-check SCENARIO ...] [-spec FILE.md | -change SLUG [-draft DIR]] [-pdf NAME.pdf ...] [-impact R1 ...] [-replace]` — план A2. Повторяй критерии в прежнем порядке, `-source` и `-path` указывай после соответствующего `-row`.
 - `critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES` — запрос решения A3 с остановкой зависимой работы до одобрения (операторский при `a0–a2`; делегируется Координатору при явном выборе оператором `control_level = a3 | a4` и 100% зелёных `A0`; изменение самого `control_level` строго операторское, `403` для агентов).
 - `progress VRN-N -rev N -body TEXT [-part R1 | -reply LETTER]` — отчёт о существенных фактах или ответ в ветке.
 - `check VRN-N -rev N -check ID (-pass | -fail) [-body TEXT] [-digest SHA256]` — отчёт по объявленной входной проверке.
-- `submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-issue KEY -jira-body TEXT]` — сдача одного коммита на приёмку; успешная подача завершает запуск.
+- `submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-no-push] [-issue KEY -jira-body TEXT]` — сдача одного коммита на приёмку (`-no-push` отключает push `refs/vernier/runs/<id>` в `--mode=remote`); успешная подача завершает запуск.
 - `wave spawn --parent-run ID (--workers JSON | --workers-file PATH)` и `wave status <wave_id>` — запуск и мониторинг подворкеров с монотонным сужением Progent `scope`.
-- Навигация и чтение: `next VRN-N`, `show VRN-N`, `review REQUEST`, `thread LETTER`, `search QUERY`. Для чтения тела из stdin используй `-body -`.
+- Навигация, внимание и диагностика: `brief [-ready|-compact|-schedule|-full]`, `next VRN-N [-compact]`, `show (VRN-N|MAIL-N|review-N) [-compact]`, `review REQUEST`, `thread LETTER`, `search QUERY`, `attention list|resolve`, `friction list [-status] [-category] [-severity] [-task] [-limit]`, `uri parse|format|validate|normalize`, `journal list|show|search`, `merge-checks list [-repo KEY]`. Для чтения тела из stdin используй `-body -`.

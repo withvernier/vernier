@@ -3,8 +3,11 @@ package plugindesk
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"vernier/internal/plugins"
+	"vernier/internal/security"
 	"vernier/pkg/pluginapi"
 )
 
@@ -36,12 +40,13 @@ type DeskNotifyPayload struct {
 	Recommended int // 1-based index into Options; 0 means no recommendation.
 	ReviewID    int64
 	QuestionID  int64
+	LetterID    int64
 	Rev         int64
 	Private     bool
 }
 
 // NewRuntimeWithTelegramBridge constructs a lightweight Runtime wrapping an
-// already-initialized TelegramBridge (primarily for deterministic Desk tests).
+// already-initialized legacy TelegramBridge (retained for Wave 2 tests).
 func NewRuntimeWithTelegramBridge(projectID string, bridge *TelegramBridge) *Runtime {
 	return &Runtime{
 		projectID:    strings.TrimSpace(projectID),
@@ -50,21 +55,242 @@ func NewRuntimeWithTelegramBridge(projectID string, bridge *TelegramBridge) *Run
 	}
 }
 
-// NotifyDeskEvent dispatches a Desk A1-A3 event to the active TelegramBridge
-// asynchronously with a bounded concurrency slot and a 5-second timeout.
+// NewRuntimeWithChatManager constructs a lightweight Runtime wrapping an
+// already-initialized ChatBridgeManager (for deterministic Desk tests).
+func NewRuntimeWithChatManager(projectID string, mgr *ChatBridgeManager) *Runtime {
+	return &Runtime{
+		projectID:    strings.TrimSpace(projectID),
+		hasCustomReg: true,
+		chatMgr:      mgr,
+	}
+}
+
+// ChatBridgeManager returns the dynamic capability-driven chat.interactive supervisor for this Runtime.
+func (rt *Runtime) ChatBridgeManager() *ChatBridgeManager {
+	if rt == nil {
+		return nil
+	}
+	return rt.ensureChatManager()
+}
+
+// HasActiveChatBridge reports whether at least one interactive chat bridge is active.
+func (rt *Runtime) HasActiveChatBridge() bool {
+	if rt == nil {
+		return false
+	}
+	if mgr := rt.ChatBridgeManager(); mgr != nil && mgr.Count() > 0 {
+		return true
+	}
+	return rt.TelegramBridge() != nil
+}
+
+// SetChatFacade attaches or replaces the DeskChatFacade and reconciles all chat.interactive plugins.
+func (rt *Runtime) SetChatFacade(facade DeskChatFacade) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.chatFacade = facade
+	rt.mu.Unlock()
+	if mgr := rt.ensureChatManager(); mgr != nil {
+		mgr.SetFacade(facade)
+	}
+}
+
+// SetChatClientFactory injects a custom ChatClientFactory (typically in tests) and reconciles chat bridges.
+func (rt *Runtime) SetChatClientFactory(factory ChatClientFactory) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.chatClientFactory = factory
+	rt.mu.Unlock()
+	if mgr := rt.ensureChatManager(); mgr != nil {
+		mgr.SetClientFactory(factory)
+	}
+}
+
+// SetChatPollTiming configures polling interval and max backoff for chat.interactive bridges managed by Runtime.
+func (rt *Runtime) SetChatPollTiming(pollInterval, maxBackoff time.Duration) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.chatPollInterval, rt.chatBackoff = pollInterval, maxBackoff
+	mgr := rt.chatMgr
+	rt.mu.Unlock()
+	if mgr != nil {
+		mgr.mu.Lock()
+		mgr.pollInterval, mgr.maxBackoff = pollInterval, maxBackoff
+		mgr.mu.Unlock()
+	}
+}
+
+func (rt *Runtime) ensureChatManager() *ChatBridgeManager {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.chatMgr != nil || rt.reg == nil {
+		return rt.chatMgr
+	}
+	rt.chatMgr = NewChatBridgeManager(ChatBridgeManagerConfig{
+		ProjectID:     rt.projectID,
+		ScratchRoot:   rt.scratchRoot,
+		Registry:      rt.reg,
+		Source:        runtimeChatPluginSource{rt: rt},
+		Facade:        rt.chatFacade,
+		ClientFactory: rt.chatClientFactory,
+		PollInterval:  rt.chatPollInterval,
+		MaxBackoff:    rt.chatBackoff,
+	})
+	return rt.chatMgr
+}
+
+func (rt *Runtime) reconcileChatBridges() {
+	if mgr := rt.ensureChatManager(); mgr != nil {
+		mgr.ReconcileAll(context.Background())
+	}
+}
+
+func (rt *Runtime) closeChatManager(ctx context.Context) error {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	mgr := rt.chatMgr
+	rt.mu.Unlock()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Close(ctx)
+}
+
+type runtimeChatPluginSource struct{ rt *Runtime }
+
+func (s runtimeChatPluginSource) ListChatPlugins() []ChatPluginDescriptor {
+	if s.rt == nil || s.rt.reg == nil {
+		return nil
+	}
+	list := s.rt.reg.List()
+	out := make([]ChatPluginDescriptor, 0, len(list))
+	for _, st := range list {
+		if slices.Contains(st.Capabilities, pluginapi.CapabilityChatInteractive) {
+			out = append(out, s.rt.buildChatPluginDescriptor(st))
+		}
+	}
+	return out
+}
+
+func (s runtimeChatPluginSource) GetChatPlugin(pluginID string) (ChatPluginDescriptor, bool) {
+	if s.rt == nil || s.rt.reg == nil {
+		return ChatPluginDescriptor{}, false
+	}
+	st, ok := s.rt.reg.Get(strings.TrimSpace(pluginID))
+	if !ok || !slices.Contains(st.Capabilities, pluginapi.CapabilityChatInteractive) {
+		return ChatPluginDescriptor{}, false
+	}
+	return s.rt.buildChatPluginDescriptor(st), true
+}
+
+func (s runtimeChatPluginSource) ListSecretStatus(pluginID string) ([]plugins.SecretStatus, error) {
+	if s.rt == nil || s.rt.reg == nil {
+		return nil, plugins.ErrPluginNotFound
+	}
+	return s.rt.reg.ListSecretStatus(strings.TrimSpace(pluginID))
+}
+
+func (rt *Runtime) buildChatPluginDescriptor(st plugins.PluginStatus) ChatPluginDescriptor {
+	rt.mu.Lock()
+	disc := rt.discovered[st.ID]
+	projectID := rt.projectID
+	secretBox := rt.secretBox
+	var rawCfg map[string]any
+	var persisted map[string]persistedPluginSecret
+	if cur := rt.state[st.ID]; cur != nil {
+		rawCfg = filterNonSecretConfig(cur.Config, disc.Manifest)
+		persisted = maps.Clone(cur.Secrets)
+	}
+	rt.mu.Unlock()
+	manifest := disc.Manifest
+	return ChatPluginDescriptor{
+		PluginID:   st.ID,
+		Status:     st,
+		Discovered: disc,
+		Config:     rawCfg,
+		OpenSecrets: func() (map[string]string, error) {
+			return openPluginManifestSecrets(secretBox, projectID, st.ID, manifest, persisted)
+		},
+	}
+}
+
+func openPluginManifestSecrets(
+	secretBox *plugins.SecretBox,
+	projectID, pluginID string,
+	manifest *pluginapi.Manifest,
+	persisted map[string]persistedPluginSecret,
+) (map[string]string, error) {
+	if manifest == nil {
+		return nil, nil
+	}
+	keys := manifest.SecretKeys()
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	required := RequiredManifestSecretKeys(manifest)
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		sec, ok := persisted[k]
+		if !ok || (sec.KeyID == "" && len(sec.Ciphertext) == 0) {
+			if slices.Contains(required, k) {
+				clear(out)
+				return nil, fmt.Errorf("chat bridge (%s): missing required secret %q", pluginID, k)
+			}
+			continue
+		}
+		if secretBox == nil {
+			clear(out)
+			return nil, plugins.ErrSecretBoxUnavailable
+		}
+		plain, err := secretBox.OpenSecret(projectID, pluginID, k, security.EncryptedSecret{
+			KeyID: sec.KeyID, Nonce: sec.Nonce, Ciphertext: sec.Ciphertext,
+		})
+		if err != nil {
+			clear(out)
+			return nil, err
+		}
+		out[k] = plain
+	}
+	return out, nil
+}
+
+func (rt *Runtime) chatNotifyTargets() (*ChatBridgeManager, *TelegramBridge) {
+	if rt == nil {
+		return nil, nil
+	}
+	mgr := rt.ChatBridgeManager()
+	if mgr != nil && mgr.Count() == 0 {
+		mgr = nil
+	}
+	return mgr, rt.TelegramBridge()
+}
+
+// NotifyDeskEvent dispatches a Desk A1-A3 event to all active chat.interactive bridges
+// (and any legacy TelegramBridge) asynchronously with bounded concurrency and a 5-second timeout.
 // Private events are hard-dropped fail-closed before any event construction.
 func (rt *Runtime) NotifyDeskEvent(payload DeskNotifyPayload) {
 	if rt == nil || payload.Private {
 		return
 	}
-	bridge := rt.TelegramBridge()
-	if bridge == nil {
+	mgr, tgBridge := rt.chatNotifyTargets()
+	if mgr == nil && tgBridge == nil {
 		return
 	}
 	select {
 	case deskNotifySem <- struct{}{}:
 	default:
-		log.Printf("telegram notify (%s %s): skipped (outbound queue busy)",
+		log.Printf("chat notify (%s %s): skipped (outbound queue busy)",
 			sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64))
 		return
 	}
@@ -73,41 +299,97 @@ func (rt *Runtime) NotifyDeskEvent(payload DeskNotifyPayload) {
 		defer func() { <-deskNotifySem }()
 		ctx, cancel := context.WithTimeout(context.Background(), deskNotifyTimeout)
 		defer cancel()
-		if err := deliverDeskNotify(ctx, bridge, projectID, payload); err != nil {
+		if err := deliverDeskNotifyTargets(ctx, mgr, tgBridge, projectID, payload); err != nil {
 			safeErr, _ := plugins.SanitizeEgressText(err.Error())
-			log.Printf("telegram notify (%s %s): %s",
+			log.Printf("chat notify (%s %s): %s",
 				sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64), safeErr)
 		}
 	}()
 }
 
-// NotifyDeskEventSync delivers a Desk A1-A3 event synchronously through the
-// active TelegramBridge. Private events are hard-dropped fail-closed.
+// NotifyDeskEventSync delivers a Desk A1-A3 event synchronously through all active
+// chat.interactive bridges (and any legacy TelegramBridge). Private events are hard-dropped fail-closed.
 func (rt *Runtime) NotifyDeskEventSync(ctx context.Context, payload DeskNotifyPayload) error {
 	if rt == nil || payload.Private {
 		return nil
 	}
-	bridge := rt.TelegramBridge()
-	if bridge == nil {
+	mgr, tgBridge := rt.chatNotifyTargets()
+	if mgr == nil && tgBridge == nil {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return deliverDeskNotify(ctx, bridge, rt.projectID, payload)
+	return deliverDeskNotifyTargets(ctx, mgr, tgBridge, rt.projectID, payload)
 }
 
-func deliverDeskNotify(ctx context.Context, bridge *TelegramBridge, projectID string, payload DeskNotifyPayload) error {
-	if bridge == nil {
+// NotifyWatchedTaskEvent dispatches a watched-task notification asynchronously ONLY to
+// chat.interactive bridges currently watching taskKey. Private events are hard-dropped fail-closed.
+func (rt *Runtime) NotifyWatchedTaskEvent(taskKey string, payload DeskNotifyPayload) {
+	if rt == nil || payload.Private {
+		return
+	}
+	mgr := rt.ChatBridgeManager()
+	if mgr == nil || !mgr.IsTaskWatchedAny(taskKey) {
+		return
+	}
+	select {
+	case deskNotifySem <- struct{}{}:
+	default:
+		log.Printf("chat watch notify (%s): skipped (outbound queue busy)", sanitizeDeskSingleLine(taskKey, 64))
+		return
+	}
+	projectID := rt.projectID
+	go func() {
+		defer func() { <-deskNotifySem }()
+		ctx, cancel := context.WithTimeout(context.Background(), deskNotifyTimeout)
+		defer cancel()
+		if err := deliverWatchedTaskNotify(ctx, mgr, projectID, taskKey, payload); err != nil {
+			safeErr, _ := plugins.SanitizeEgressText(err.Error())
+			log.Printf("chat watch notify (%s): %s", sanitizeDeskSingleLine(taskKey, 64), safeErr)
+		}
+	}()
+}
+
+// NotifyWatchedTaskEventSync delivers a watched-task notification synchronously ONLY to
+// chat.interactive bridges currently watching taskKey. Private events are hard-dropped fail-closed.
+func (rt *Runtime) NotifyWatchedTaskEventSync(ctx context.Context, taskKey string, payload DeskNotifyPayload) error {
+	if rt == nil || payload.Private {
 		return nil
 	}
-	// Fail-closed 2D IFC double-check before building any pluginapi.NotifyEvent.
+	mgr := rt.ChatBridgeManager()
+	if mgr == nil || !mgr.IsTaskWatchedAny(taskKey) {
+		return nil
+	}
+	return deliverWatchedTaskNotify(cmp.Or(ctx, context.Background()), mgr, rt.projectID, taskKey, payload)
+}
+
+func deliverDeskNotifyTargets(ctx context.Context, mgr *ChatBridgeManager, tgBridge *TelegramBridge, projectID string, payload DeskNotifyPayload) error {
 	if payload.Private {
 		return nil
 	}
 	ev := buildDeskNotifyEvent(projectID, payload)
 	confidentiality := deskNotifyConfidentiality(payload.Private)
-	return bridge.Notify(ctx, ev, confidentiality)
+	var errs []error
+	if mgr != nil {
+		if err := mgr.NotifyAll(ctx, ev, confidentiality); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if tgBridge != nil && (mgr == nil || mgr.Bridge(tgBridge.pluginID) == nil) {
+		if err := tgBridge.Notify(ctx, ev, confidentiality); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func deliverWatchedTaskNotify(ctx context.Context, mgr *ChatBridgeManager, projectID, taskKey string, payload DeskNotifyPayload) error {
+	if mgr == nil || payload.Private {
+		return nil
+	}
+	ev := buildDeskNotifyEvent(projectID, payload)
+	return mgr.NotifyWatchedTask(ctx, taskKey, ev, deskNotifyConfidentiality(payload.Private))
 }
 
 func deskNotifyConfidentiality(private bool) string {
@@ -165,6 +447,9 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 	if payload.QuestionID > 0 && !isMerge {
 		attrs["question_id"] = strconv.FormatInt(payload.QuestionID, 10)
 		attachQuestionOptionsAttrs(attrs, payload.Options, payload.Recommended)
+	}
+	if payload.LetterID > 0 && !isMerge {
+		attrs["letter_id"] = strconv.FormatInt(payload.LetterID, 10)
 	}
 
 	dedupeKey := buildDeskNotifyDedupeKey(level, action, eventType, taskKey, isMerge, payload)
@@ -227,6 +512,8 @@ func buildDeskNotifyDedupeKey(level, action, eventType, taskKey string, isMerge 
 		return fmt.Sprintf("%s:review:%d", cmp.Or(level, "A2"), payload.ReviewID)
 	case payload.QuestionID > 0:
 		return fmt.Sprintf("%s:question:%d", cmp.Or(level, "A1"), payload.QuestionID)
+	case payload.LetterID > 0:
+		return fmt.Sprintf("%s:letter:%d", cmp.Or(level, "A2"), payload.LetterID)
 	default:
 		if taskKey != "" {
 			return fmt.Sprintf("%s:%s:%s:%d", cmp.Or(level, "desk"), cmp.Or(action, eventType, "event"), taskKey, payload.Rev)

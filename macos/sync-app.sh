@@ -150,7 +150,7 @@ apply_swap() {
   # Both bundles are on the same volume. A failed exchange leaves the target untouched.
   atomic_swap_vernier_bundle "$APP_DST" "$BUILD_DIR/Vernier.app" "$(cat "$BUILD_DIR/original")"
   if [[ "$NO_LAUNCH" != "1" ]]; then
-    open "$APP_DST"
+    env -u VRN_DESK_REPO -u VRN_DESK_URL open "$APP_DST"
   fi
 }
 

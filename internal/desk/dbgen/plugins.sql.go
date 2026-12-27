@@ -11,6 +11,160 @@ import (
 	"time"
 )
 
+const pluginBridgeStateDelete = `-- name: PluginBridgeStateDelete :execrows
+DELETE FROM plugin_bridge_state
+WHERE project_id = $1 AND plugin_id = $2
+`
+
+type PluginBridgeStateDeleteParams struct {
+	ProjectID string `json:"project_id"`
+	PluginID  string `json:"plugin_id"`
+}
+
+func (q *Queries) PluginBridgeStateDelete(ctx context.Context, arg PluginBridgeStateDeleteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pluginBridgeStateDelete, arg.ProjectID, arg.PluginID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pluginBridgeStateGet = `-- name: PluginBridgeStateGet :one
+SELECT cursor, corr_map, seen_decisions, metadata, updated_at
+FROM plugin_bridge_state
+WHERE project_id = $1 AND plugin_id = $2
+`
+
+type PluginBridgeStateGetParams struct {
+	ProjectID string `json:"project_id"`
+	PluginID  string `json:"plugin_id"`
+}
+
+type PluginBridgeStateGetRow struct {
+	Cursor        string          `json:"cursor"`
+	CorrMap       json.RawMessage `json:"corr_map"`
+	SeenDecisions json.RawMessage `json:"seen_decisions"`
+	Metadata      json.RawMessage `json:"metadata"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+func (q *Queries) PluginBridgeStateGet(ctx context.Context, arg PluginBridgeStateGetParams) (PluginBridgeStateGetRow, error) {
+	row := q.db.QueryRow(ctx, pluginBridgeStateGet, arg.ProjectID, arg.PluginID)
+	var i PluginBridgeStateGetRow
+	err := row.Scan(
+		&i.Cursor,
+		&i.CorrMap,
+		&i.SeenDecisions,
+		&i.Metadata,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const pluginBridgeStateUpdateCursor = `-- name: PluginBridgeStateUpdateCursor :one
+INSERT INTO plugin_bridge_state (
+    project_id, plugin_id, cursor
+) VALUES (
+    $1, $2, $3
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    cursor = CASE
+        WHEN EXCLUDED.cursor = '' THEN plugin_bridge_state.cursor
+        WHEN plugin_bridge_state.cursor ~ '^(0|[1-9][0-9]*)$'
+            AND EXCLUDED.cursor ~ '^(0|[1-9][0-9]*)$'
+            THEN GREATEST(plugin_bridge_state.cursor::numeric, EXCLUDED.cursor::numeric)::text
+        ELSE EXCLUDED.cursor
+    END,
+    updated_at = now()
+RETURNING cursor, corr_map, seen_decisions, metadata, updated_at
+`
+
+type PluginBridgeStateUpdateCursorParams struct {
+	ProjectID string `json:"project_id"`
+	PluginID  string `json:"plugin_id"`
+	Cursor    string `json:"cursor"`
+}
+
+type PluginBridgeStateUpdateCursorRow struct {
+	Cursor        string          `json:"cursor"`
+	CorrMap       json.RawMessage `json:"corr_map"`
+	SeenDecisions json.RawMessage `json:"seen_decisions"`
+	Metadata      json.RawMessage `json:"metadata"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+func (q *Queries) PluginBridgeStateUpdateCursor(ctx context.Context, arg PluginBridgeStateUpdateCursorParams) (PluginBridgeStateUpdateCursorRow, error) {
+	row := q.db.QueryRow(ctx, pluginBridgeStateUpdateCursor, arg.ProjectID, arg.PluginID, arg.Cursor)
+	var i PluginBridgeStateUpdateCursorRow
+	err := row.Scan(
+		&i.Cursor,
+		&i.CorrMap,
+		&i.SeenDecisions,
+		&i.Metadata,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const pluginBridgeStateUpsert = `-- name: PluginBridgeStateUpsert :one
+INSERT INTO plugin_bridge_state (
+    project_id, plugin_id, cursor, corr_map, seen_decisions, metadata
+) VALUES (
+    $1, $2, $3,
+    $4, $5, $6
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    cursor = CASE
+        WHEN EXCLUDED.cursor = '' THEN plugin_bridge_state.cursor
+        WHEN plugin_bridge_state.cursor ~ '^(0|[1-9][0-9]*)$'
+            AND EXCLUDED.cursor ~ '^(0|[1-9][0-9]*)$'
+            THEN GREATEST(plugin_bridge_state.cursor::numeric, EXCLUDED.cursor::numeric)::text
+        ELSE EXCLUDED.cursor
+    END,
+    corr_map = EXCLUDED.corr_map,
+    seen_decisions = EXCLUDED.seen_decisions,
+    metadata = EXCLUDED.metadata,
+    updated_at = now()
+RETURNING cursor, corr_map, seen_decisions, metadata, updated_at
+`
+
+type PluginBridgeStateUpsertParams struct {
+	ProjectID     string          `json:"project_id"`
+	PluginID      string          `json:"plugin_id"`
+	Cursor        string          `json:"cursor"`
+	CorrMap       json.RawMessage `json:"corr_map"`
+	SeenDecisions json.RawMessage `json:"seen_decisions"`
+	Metadata      json.RawMessage `json:"metadata"`
+}
+
+type PluginBridgeStateUpsertRow struct {
+	Cursor        string          `json:"cursor"`
+	CorrMap       json.RawMessage `json:"corr_map"`
+	SeenDecisions json.RawMessage `json:"seen_decisions"`
+	Metadata      json.RawMessage `json:"metadata"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+func (q *Queries) PluginBridgeStateUpsert(ctx context.Context, arg PluginBridgeStateUpsertParams) (PluginBridgeStateUpsertRow, error) {
+	row := q.db.QueryRow(ctx, pluginBridgeStateUpsert,
+		arg.ProjectID,
+		arg.PluginID,
+		arg.Cursor,
+		arg.CorrMap,
+		arg.SeenDecisions,
+		arg.Metadata,
+	)
+	var i PluginBridgeStateUpsertRow
+	err := row.Scan(
+		&i.Cursor,
+		&i.CorrMap,
+		&i.SeenDecisions,
+		&i.Metadata,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const pluginDeleteConfig = `-- name: PluginDeleteConfig :execrows
 DELETE FROM plugin_config
 WHERE project_id = $1 AND plugin_id = $2

@@ -105,6 +105,11 @@ func (n *ChiefJournalNote) UnmarshalJSON(data []byte) error {
 
 // ValidateChiefJournalNote enforces the <= 600-char ceiling, bans LLM confidence %, and normalizes refs.
 func ValidateChiefJournalNote(note *ChiefJournalNote) (*ChiefJournalNote, error) {
+	return ValidateChiefJournalNoteWithPrefix(note, "")
+}
+
+// ValidateChiefJournalNoteWithPrefix enforces journal_note invariants using taskPrefix (defaulting to VRN).
+func ValidateChiefJournalNoteWithPrefix(note *ChiefJournalNote, taskPrefix string) (*ChiefJournalNote, error) {
 	if note == nil {
 		return nil, nil
 	}
@@ -123,7 +128,7 @@ func ValidateChiefJournalNote(note *ChiefJournalNote) (*ChiefJournalNote, error)
 	if ContainsLLMConfidencePct(title + "\n" + body) {
 		return nil, errors.New("journal_note содержит запрещённые проценты уверенности LLM")
 	}
-	refs := collectUniqueJournalRefs(note.Refs, title, body)
+	refs := collectUniqueJournalRefs(taskPrefix, note.Refs, title, body)
 	return &ChiefJournalNote{
 		Title:        title,
 		BodyMarkdown: body,
@@ -144,8 +149,9 @@ func deriveJournalNoteTitle(body string) string {
 	return truncateUTF8Bytes(line, 100)
 }
 
-func collectUniqueJournalRefs(explicit []string, texts ...string) []string {
+func collectUniqueJournalRefs(taskPrefix string, explicit []string, texts ...string) []string {
 	seen := make(map[string]bool)
+	normPrefix, hasPrefix := resolveTaskPrefix(taskPrefix)
 	var out []string
 	add := func(ref string) {
 		ref = strings.TrimSpace(ref)
@@ -153,7 +159,7 @@ func collectUniqueJournalRefs(explicit []string, texts ...string) []string {
 			return
 		}
 		key := strings.ToLower(ref)
-		if strings.HasPrefix(strings.ToUpper(ref), "VRN-") {
+		if hasPrefix && strings.HasPrefix(strings.ToUpper(ref), normPrefix+"-") {
 			ref = strings.ToUpper(ref)
 			key = ref
 		}
@@ -166,7 +172,7 @@ func collectUniqueJournalRefs(explicit []string, texts ...string) []string {
 	for _, r := range explicit {
 		add(r)
 	}
-	for _, r := range ExtractVerifiableRefs(texts) {
+	for _, r := range ExtractVerifiableRefsWithPrefix(texts, taskPrefix) {
 		add(r)
 	}
 	return out
@@ -354,6 +360,11 @@ func BuildJournalDigestPromptForLocale(entryDate, kind string, factsJSON []byte,
 
 // ParseJournalDigestOutput parses an ephemeral Chief digest response into ChiefDigestOutput.
 func ParseJournalDigestOutput(raw string) (ChiefDigestOutput, error) {
+	return ParseJournalDigestOutputWithPrefix(raw, "")
+}
+
+// ParseJournalDigestOutputWithPrefix parses an ephemeral Chief digest response using taskPrefix (defaulting to VRN).
+func ParseJournalDigestOutputWithPrefix(raw, taskPrefix string) (ChiefDigestOutput, error) {
 	text := outputText(raw)
 	if text == "" {
 		return ChiefDigestOutput{}, errors.New("пустой ответ генератора итога дня")
@@ -377,6 +388,6 @@ func ParseJournalDigestOutput(raw string) (ChiefDigestOutput, error) {
 	if ContainsLLMConfidencePct(out.Title + "\n" + out.BodyMarkdown) {
 		return ChiefDigestOutput{}, errors.New("итог дня содержит запрещённые проценты уверенности LLM")
 	}
-	out.Refs = collectUniqueJournalRefs(out.Refs, out.Title, out.BodyMarkdown)
+	out.Refs = collectUniqueJournalRefs(taskPrefix, out.Refs, out.Title, out.BodyMarkdown)
 	return out, nil
 }

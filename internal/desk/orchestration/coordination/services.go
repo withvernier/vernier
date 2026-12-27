@@ -72,6 +72,10 @@ type EventStream interface {
 	Subscribe(ctx context.Context, sub sse.Subscription) error
 }
 
+type revProvider interface {
+	LastRev() int64
+}
+
 // RuntimeHost exposes the live listen port and redaction tokens for dispatch prompts.
 type RuntimeHost interface {
 	ListenPort() string
@@ -114,10 +118,52 @@ type Services struct {
 	Host
 	coordinatorServices coordinatorServices
 	openStateCache      openStateCache
+	scheduleCache       scheduleCache
+	lastObservedRev     atomic.Int64
 	autonomy            atomic.Pointer[Autonomy]
 	reviewSubthreadMu   sync.RWMutex
 	reviewSubthreadExec coordinator.IntakeExecutor
 	reviewTwoTierProv   ReviewSubthreadTwoTierProvider
+}
+
+// PublishEvent records any positive revision in memory and forwards the event to EventStream.
+func (a *Services) PublishEvent(ev StreamEvent) {
+	if a == nil {
+		return
+	}
+	a.observeRev(ev.Rev)
+	a.Host.PublishEvent(ev)
+}
+
+func (a *Services) observeRev(rev int64) {
+	if a == nil || rev <= 0 {
+		return
+	}
+	for {
+		cur := a.lastObservedRev.Load()
+		if rev <= cur {
+			return
+		}
+		if a.lastObservedRev.CompareAndSwap(cur, rev) {
+			return
+		}
+	}
+}
+
+// LastObservedRev returns the highest desk revision observed in memory via the
+// event broker or prior publishes without querying PostgreSQL.
+func (a *Services) LastObservedRev() int64 {
+	if a == nil {
+		return 0
+	}
+	var rev int64
+	if rp, ok := a.EventStream.(revProvider); ok {
+		rev = rp.LastRev()
+	}
+	if local := a.lastObservedRev.Load(); local > rev {
+		rev = local
+	}
+	return rev
 }
 
 // SetReviewSubthreadExecutor overrides the 0-tool advisor executor (primarily for tests).

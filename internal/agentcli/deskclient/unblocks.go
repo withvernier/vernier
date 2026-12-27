@@ -4,11 +4,63 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
+
+var prefixedTaskKeyCache sync.Map
+
+func resolveTaskPrefix(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return defaultTaskPrefix, true
+	}
+	norm := strings.ToUpper(strings.TrimSpace(raw))
+	if !taskPrefixPattern.MatchString(norm) {
+		return "", false
+	}
+	return norm, true
+}
+
+// TaskKeyForPrefix returns a cached regexp matching ^<PREFIX>-[1-9][0-9]*$ for the normalized prefix (default VRN).
+func TaskKeyForPrefix(prefix string) *regexp.Regexp {
+	norm := normalizeTaskPrefix(prefix)
+	if cached, ok := prefixedTaskKeyCache.Load(norm); ok {
+		return cached.(*regexp.Regexp)
+	}
+	compiled := regexp.MustCompile(`^` + norm + `-[1-9][0-9]*$`)
+	actual, _ := prefixedTaskKeyCache.LoadOrStore(norm, compiled)
+	return actual.(*regexp.Regexp)
+}
+
+// ValidTaskKey reports whether raw matches ^<PREFIX>-[1-9][0-9]*$ for prefix (defaulting empty prefix to VRN).
+func ValidTaskKey(raw, prefix string) bool {
+	norm, ok := resolveTaskPrefix(prefix)
+	if !ok {
+		return false
+	}
+	return TaskKeyForPrefix(norm).MatchString(strings.TrimSpace(raw))
+}
+
+// ParseTaskKeyNumber parses "<PREFIX>-<N>" for prefix (defaulting empty prefix to VRN) and returns N > 0.
+func ParseTaskKeyNumber(raw, prefix string) (int64, bool) {
+	norm, ok := resolveTaskPrefix(prefix)
+	if !ok {
+		return 0, false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if !TaskKeyForPrefix(norm).MatchString(trimmed) {
+		return 0, false
+	}
+	num, err := strconv.ParseInt(strings.TrimPrefix(trimmed, norm+"-"), 10, 64)
+	if err != nil || num <= 0 {
+		return 0, false
+	}
+	return num, true
+}
 
 type AffectSpec struct {
 	TaskRef string
@@ -17,6 +69,19 @@ type AffectSpec struct {
 }
 
 func ParseAffectsFlag(raw string) (AffectSpec, error) {
+	return parseAffectsFlag(raw, "")
+}
+
+// ParseAffectsFlagForPrefix parses -affects and validates the task key strictly against taskPrefix (default VRN).
+func ParseAffectsFlagForPrefix(raw, taskPrefix string) (AffectSpec, error) {
+	norm, ok := resolveTaskPrefix(taskPrefix)
+	if !ok {
+		return AffectSpec{}, fmt.Errorf("некорректный префикс задачи %q", taskPrefix)
+	}
+	return parseAffectsFlag(raw, norm)
+}
+
+func parseAffectsFlag(raw, strictPrefix string) (AffectSpec, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return AffectSpec{}, errors.New("укажите задачу в виде VRN-N[=Вариант][:Причина]")
@@ -44,7 +109,11 @@ func ParseAffectsFlag(raw string) (AffectSpec, error) {
 		spec.TaskRef = strings.TrimSpace(raw[:colonIdx])
 		spec.Reason = strings.TrimSpace(raw[colonIdx+1:])
 	}
-	if !TaskKey.MatchString(spec.TaskRef) {
+	validRef := TaskKey.MatchString(spec.TaskRef)
+	if strictPrefix != "" {
+		validRef = TaskKeyForPrefix(strictPrefix).MatchString(spec.TaskRef)
+	}
+	if !validRef {
 		return AffectSpec{}, errors.New("укажите номер задачи в виде VRN-N в -affects")
 	}
 	if strings.ContainsAny(spec.Option, "\r\n") || utf8.RuneCountInString(spec.Option) > 120 {
@@ -104,24 +173,24 @@ func UnblocksLabel(count int) string {
 	}
 }
 
-func (c Client) taskLink(taskCode string, tasksByID map[string]Task, taskID string) string {
+func (c Client) taskLink(taskCode, taskPrefix string, tasksByID map[string]Task, taskID string) string {
 	if t, ok := tasksByID[taskID]; ok && t.Number > 0 {
 		return c.Link("task", t.Number)
 	}
-	if num, err := strconv.ParseInt(strings.TrimPrefix(taskCode, "VRN-"), 10, 64); err == nil && num > 0 {
+	if num, ok := ParseTaskKeyNumber(taskCode, taskPrefix); ok {
 		return c.Link("task", num)
 	}
 	return ""
 }
 
-func (c Client) formatUnblockedTasks(list []UnblockedTask, tasksByID map[string]Task) []Object {
+func (c Client) formatUnblockedTasks(list []UnblockedTask, taskPrefix string, tasksByID map[string]Task) []Object {
 	out := make([]Object, 0, len(list))
 	for _, u := range list {
 		item := Object{
 			"task":  u.Task,
 			"title": u.Title,
 		}
-		if url := c.taskLink(u.Task, tasksByID, u.TaskID); url != "" {
+		if url := c.taskLink(u.Task, taskPrefix, tasksByID, u.TaskID); url != "" {
 			item["url"] = url
 		}
 		if u.Reason != "" {
@@ -154,7 +223,7 @@ func (c Client) BriefDecisions(s State) []Object {
 			"url":            url,
 			"title":          title,
 			"unblocks_count": info.Count,
-			"unblocks":       c.formatUnblockedTasks(info.Tasks, tasksByID),
+			"unblocks":       c.formatUnblockedTasks(info.Tasks, s.TaskPrefix, tasksByID),
 		}
 		if taskRef != "" {
 			row["task"] = taskRef
@@ -172,7 +241,7 @@ func (c Client) BriefDecisions(s State) []Object {
 				optRow := Object{
 					"option": opt.Option,
 					"count":  opt.Count,
-					"tasks":  c.formatUnblockedTasks(opt.Tasks, tasksByID),
+					"tasks":  c.formatUnblockedTasks(opt.Tasks, s.TaskPrefix, tasksByID),
 				}
 				if label := UnblocksLabel(opt.Count); label != "" {
 					optRow["label"] = label

@@ -16,6 +16,7 @@ import (
 )
 
 func TestSlotPoolRecoversCorruptedAndDirtySlot(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
 
@@ -62,12 +63,15 @@ func TestSlotPoolRecoversCorruptedAndDirtySlot(t *testing.T) {
 }
 
 func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
+	t.Parallel()
+	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
+	commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	t.Run("slot directory is symlink", func(t *testing.T) {
-		repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
-		commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Parallel()
 		baseDir := filepath.Join(t.TempDir(), "eval-slots")
 		repoSlotDir := filepath.Join(baseDir, repoSlotHash(commonDir))
 		if err := os.MkdirAll(repoSlotDir, 0o700); err != nil {
@@ -93,11 +97,7 @@ func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
 	})
 
 	t.Run("repo hash parent inside eval-slots is symlink", func(t *testing.T) {
-		repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
-		commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Parallel()
 		baseDir := filepath.Join(t.TempDir(), "eval-slots")
 		if err := os.MkdirAll(baseDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -111,10 +111,13 @@ func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
 		if _, err := pool.Acquire(t.Context(), repoDir, commitSHA, treeSHA); !errors.Is(err, errSlotSymlink) {
 			t.Fatalf("expected errSlotSymlink for repo slot dir, got %v", err)
 		}
+		if _, statErr := os.Stat(victimDir); statErr != nil {
+			t.Fatalf("symlink target dir was modified: %v", statErr)
+		}
 	})
 
 	t.Run("eval-slots base dir is symlink", func(t *testing.T) {
-		repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
+		t.Parallel()
 		victimDir := t.TempDir()
 		symlinkBase := filepath.Join(t.TempDir(), "eval-slots")
 		if err := os.Symlink(victimDir, symlinkBase); err != nil {
@@ -125,14 +128,13 @@ func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
 		if _, err := pool.Acquire(t.Context(), repoDir, commitSHA, treeSHA); !errors.Is(err, errSlotSymlink) {
 			t.Fatalf("expected errSlotSymlink for base dir, got %v", err)
 		}
+		if _, statErr := os.Stat(victimDir); statErr != nil {
+			t.Fatalf("symlink base target dir was modified: %v", statErr)
+		}
 	})
 
 	t.Run("lock file is symlink", func(t *testing.T) {
-		repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
-		commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Parallel()
 		baseDir := filepath.Join(t.TempDir(), "eval-slots")
 		repoSlotDir := filepath.Join(baseDir, repoSlotHash(commonDir))
 		if err := os.MkdirAll(repoSlotDir, 0o700); err != nil {
@@ -150,14 +152,13 @@ func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
 		if _, err := pool.Acquire(t.Context(), repoDir, commitSHA, treeSHA); !errors.Is(err, errSlotSymlink) {
 			t.Fatalf("expected errSlotSymlink for lock file, got %v", err)
 		}
+		if data, readErr := os.ReadFile(victimFile); readErr != nil || string(data) != "untouched\n" {
+			t.Fatalf("symlink lock target was modified: err=%v data=%q", readErr, string(data))
+		}
 	})
 
 	t.Run("slot .git is symlink", func(t *testing.T) {
-		repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
-		commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Parallel()
 		baseDir := filepath.Join(t.TempDir(), "eval-slots")
 		slotDir := filepath.Join(baseDir, repoSlotHash(commonDir), "slot-0")
 		if err := os.MkdirAll(slotDir, 0o700); err != nil {
@@ -175,6 +176,7 @@ func TestSlotPoolFailClosedOnSymlinks(t *testing.T) {
 }
 
 func TestSlotPoolRespectsExternalFlockAndContextCancel(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
 	if err != nil {
@@ -244,6 +246,7 @@ func TestSlotPoolRespectsExternalFlockAndContextCancel(t *testing.T) {
 }
 
 func TestSlotPoolCapsConcurrentAcquiresAtFour(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
 	pool.slotCount = defaultEvalSlotCount
@@ -274,7 +277,7 @@ func TestSlotPoolCapsConcurrentAcquiresAtFour(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond)
 			active.Add(-1)
 			slot.Release(false)
 		}(i)
@@ -290,6 +293,7 @@ func TestSlotPoolCapsConcurrentAcquiresAtFour(t *testing.T) {
 }
 
 func TestSlotPoolSixConcurrentCallsShareFourSlots(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
 	pool := newSlotPool(filepath.Join(t.TempDir(), "eval-slots"))
 	pool.slotCount = defaultEvalSlotCount
@@ -379,6 +383,7 @@ func TestSlotPoolSixConcurrentCallsShareFourSlots(t *testing.T) {
 }
 
 func TestSlotPoolCleansOnlyStaleOrphanedCtxEvalWorktrees(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	git := func(args ...string) {
 		t.Helper()
@@ -482,6 +487,7 @@ func TestSlotPoolCleansOnlyStaleOrphanedCtxEvalWorktrees(t *testing.T) {
 }
 
 func TestSlotPoolExternalBusyDoesNotCloseNotifyOrBusySpin(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	commonDir, err := resolveRepoCommonGitDir(t.Context(), repoDir)
 	if err != nil {
@@ -539,5 +545,34 @@ func TestSlotPoolExternalBusyDoesNotCloseNotifyOrBusySpin(t *testing.T) {
 	}
 	if inUseLen != 0 {
 		t.Fatalf("expected p.inUse to be empty after busy unclaim, got %d", inUseLen)
+	}
+}
+
+func TestResolvePoolSlotCountDefaultsToThreeOrFour(t *testing.T) {
+	t.Parallel()
+	noEnv := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		cpus int
+		want int
+	}{
+		{cpus: 1, want: 3},
+		{cpus: 4, want: 3},
+		{cpus: 8, want: 3},
+		{cpus: 11, want: 3},
+		{cpus: 12, want: 4},
+		{cpus: 16, want: 4},
+	} {
+		if got := resolvePoolSlotCount(tc.cpus, noEnv); got != tc.want {
+			t.Fatalf("resolvePoolSlotCount(%d, noEnv) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+	override := func(k string) (string, bool) {
+		if k == evalSlotsEnvKey {
+			return "2", true
+		}
+		return "", false
+	}
+	if got := resolvePoolSlotCount(16, override); got != 2 {
+		t.Fatalf("resolvePoolSlotCount(16, override=2) = %d, want 2", got)
 	}
 }

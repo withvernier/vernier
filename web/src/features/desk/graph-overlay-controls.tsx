@@ -68,7 +68,7 @@ export function GraphAdrCoverageBadge({
 }
 
 export function GraphAdrCoverageStrip({
-  embedded, coverage, focusedGapNodeId, focusedGapEdgeId, onFocusGap, onDismiss,
+  embedded: _embedded, coverage, focusedGapNodeId, focusedGapEdgeId, onFocusGap, onDismiss,
 }: {
   embedded: boolean; coverage: AdrCoverageSummary;
   focusedGapNodeId: string | null; focusedGapEdgeId: string | null;

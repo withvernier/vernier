@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"vernier/internal/desk/riskpath"
 )
 
 // ChecksStatus represents the machine-verified (T0) checks axis of a PublishedResult.
@@ -65,10 +67,28 @@ const (
 )
 
 var (
-	internalTaskIDPattern = regexp.MustCompile(`(?i)\bVRN-[0-9]+\b`)
-	sourcePrefixPattern   = regexp.MustCompile(`(?i)(^|[\s(:"'` + "`" + `])(internal|cmd|web|pkg|src|openspec|docs|\.git)/`)
-	sourceExtPattern      = regexp.MustCompile(`(?i)\b[\w.-]+\.(go|ts|tsx|js|jsx|sql|yaml|yml|md|sh|swift)\b`)
+	defaultInternalTaskIDPattern = compileInternalTaskIDPattern(riskpath.DefaultTaskPrefix)
+	internalTaskIDPatternCache   sync.Map
+	sourcePrefixPattern          = regexp.MustCompile(`(?i)(^|[\s(:"'` + "`" + `])(internal|cmd|web|pkg|src|openspec|docs|\.git)/`)
+	sourceExtPattern             = regexp.MustCompile(`(?i)\b[\w.-]+\.(go|ts|tsx|js|jsx|sql|yaml|yml|md|sh|swift)\b`)
 )
+
+func compileInternalTaskIDPattern(prefix string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(prefix) + `-[0-9]+\b`)
+}
+
+func internalTaskIDPatternForPrefix(prefix string) *regexp.Regexp {
+	norm := riskpath.NormalizeTaskPrefix(prefix)
+	if norm == riskpath.DefaultTaskPrefix {
+		return defaultInternalTaskIDPattern
+	}
+	if cached, ok := internalTaskIDPatternCache.Load(norm); ok {
+		return cached.(*regexp.Regexp)
+	}
+	compiled := compileInternalTaskIDPattern(norm)
+	actual, _ := internalTaskIDPatternCache.LoadOrStore(norm, compiled)
+	return actual.(*regexp.Regexp)
+}
 
 // PublishedResultScope isolates results and external keys to a specific
 // (project_id, audience_id, connection_id) boundary.
@@ -118,6 +138,7 @@ type PublishedBasisRef struct {
 type PublishedResultInput struct {
 	ResultRef          string
 	ExternalKey        string
+	TaskPrefix         string
 	Revision           int64
 	Summary            string
 	Checks             ChecksStatus
@@ -156,13 +177,14 @@ type PublishedResult struct {
 // T0+T1 PublishedResult without leaking code paths, private items, hidden
 // counts, or internal task IDs.
 func ProjectPublishedResult(in PublishedResultInput) (PublishedResult, error) {
+	taskIDPattern := internalTaskIDPatternForPrefix(in.TaskPrefix)
 	ref := strings.TrimSpace(in.ResultRef)
-	if err := validateExternalIdentifier("result_ref", ref); err != nil {
+	if err := validateExternalIdentifier("result_ref", ref, taskIDPattern); err != nil {
 		return PublishedResult{}, err
 	}
 	extKey := strings.TrimSpace(in.ExternalKey)
 	if extKey != "" {
-		if err := validateExternalIdentifier("external_key", extKey); err != nil {
+		if err := validateExternalIdentifier("external_key", extKey, taskIDPattern); err != nil {
 			return PublishedResult{}, err
 		}
 	}
@@ -184,12 +206,12 @@ func ProjectPublishedResult(in PublishedResultInput) (PublishedResult, error) {
 		if summary == "" {
 			return PublishedResult{}, errors.New("published result: summary is required")
 		}
-		if hasInternalLeak(summary) {
+		if hasInternalLeak(summary, taskIDPattern) {
 			return PublishedResult{}, errors.New("published result: summary must not contain code paths or internal task IDs")
 		}
 	}
 
-	basis, basisStale := projectPublishedBasis(in.Basis, withdrawn)
+	basis, basisStale := projectPublishedBasis(in.Basis, withdrawn, taskIDPattern)
 	acceptance := in.Acceptance
 	switch {
 	case withdrawn:
@@ -298,7 +320,7 @@ func resolveDeploymentStatus(ev *DeploymentEvidence) DeploymentStatus {
 	return DeploymentConfirmed
 }
 
-func projectPublishedBasis(inputs []PublishedBasisInput, withdrawn bool) ([]PublishedBasisRef, bool) {
+func projectPublishedBasis(inputs []PublishedBasisInput, withdrawn bool, taskIDPattern *regexp.Regexp) ([]PublishedBasisRef, bool) {
 	stale := false
 	for _, item := range inputs {
 		if item.StaleInput {
@@ -311,7 +333,7 @@ func projectPublishedBasis(inputs []PublishedBasisInput, withdrawn bool) ([]Publ
 	out := make([]PublishedBasisRef, 0, len(inputs))
 	seen := make(map[string]bool, len(inputs))
 	for _, item := range inputs {
-		ref, ok := projectBasisItem(item)
+		ref, ok := projectBasisItem(item, taskIDPattern)
 		if !ok {
 			continue
 		}
@@ -325,7 +347,7 @@ func projectPublishedBasis(inputs []PublishedBasisInput, withdrawn bool) ([]Publ
 	return out, stale
 }
 
-func projectBasisItem(item PublishedBasisInput) (PublishedBasisRef, bool) {
+func projectBasisItem(item PublishedBasisInput, taskIDPattern *regexp.Regexp) (PublishedBasisRef, bool) {
 	if item.Private || !item.Allowed {
 		return PublishedBasisRef{}, false
 	}
@@ -336,7 +358,7 @@ func projectBasisItem(item PublishedBasisInput) (PublishedBasisRef, bool) {
 	ref := strings.TrimSpace(item.Ref)
 	kind := strings.TrimSpace(item.Kind)
 	title := strings.TrimSpace(item.Title)
-	if ref == "" || kind == "" || hasInternalLeak(ref) || hasInternalLeak(title) {
+	if ref == "" || kind == "" || hasInternalLeak(ref, taskIDPattern) || hasInternalLeak(title, taskIDPattern) {
 		return PublishedBasisRef{}, false
 	}
 	if hasControlRune(ref) || hasControlRune(kind) || hasControlRune(title) {
@@ -383,8 +405,8 @@ func normalizePublishableTierOrigin(tier TrustTier, rawOrigin string) (string, b
 	}
 }
 
-func validateExternalIdentifier(name, value string) error {
-	if value == "" || hasControlRune(value) || hasInternalLeak(value) {
+func validateExternalIdentifier(name, value string, taskIDPattern *regexp.Regexp) error {
+	if value == "" || hasControlRune(value) || hasInternalLeak(value, taskIDPattern) {
 		return fmt.Errorf("published result: invalid %s", name)
 	}
 	return nil
@@ -394,11 +416,14 @@ func hasControlRune(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
 }
 
-func hasInternalLeak(s string) bool {
+func hasInternalLeak(s string, taskIDPattern *regexp.Regexp) bool {
 	if s == "" {
 		return false
 	}
-	if internalTaskIDPattern.MatchString(s) || sourcePrefixPattern.MatchString(s) || sourceExtPattern.MatchString(s) {
+	if taskIDPattern == nil {
+		taskIDPattern = defaultInternalTaskIDPattern
+	}
+	if taskIDPattern.MatchString(s) || sourcePrefixPattern.MatchString(s) || sourceExtPattern.MatchString(s) {
 		return true
 	}
 	if strings.Contains(s, "../") || strings.Contains(s, `..\`) || strings.ContainsRune(s, '\\') {

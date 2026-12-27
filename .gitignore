@@ -17,3 +17,5 @@
 .ctx/
 .vrn/
 .vrn-agent/
+.agents/hooks.json
+.codex/hooks.json

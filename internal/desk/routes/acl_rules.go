@@ -103,6 +103,7 @@ var (
 		"GET /api/agent/merge-checks":    aclOperatorAgent,
 		"GET /api/plan-diff/{id}":        aclOperatorAgent,
 		"GET /api/plan-check/{id}":       aclOperatorOnly,
+		"POST /api/plan-draft/parse":     aclOperatorAgent,
 		"POST /api/check-write":          aclOperatorAgentWrite,
 		"POST /api/check-outcome":        aclOperatorAgentWrite,
 		"GET /api/graph/http":            aclOperatorOnly,
@@ -198,6 +199,7 @@ var (
 		"POST /api/runners/{id}/stop":           aclOperatorAdmin,
 
 		// Agent ToolsBridge plugin tools and sources (ADR-0064 Phase 5.2, 2D IFC quarantined).
+		"GET /api/agent/plugins":                     aclOperatorAgent,
 		"GET /api/agent/plugins/{id}/tools":          aclOperatorAgent,
 		"POST /api/agent/plugins/{id}/tools/call":    aclOperatorAgentWrite,
 		"GET /api/agent/plugins/{id}/sources":        aclOperatorAgent,

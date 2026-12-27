@@ -12,7 +12,9 @@ export interface HookBindingItem {
   base_sha: string;
   branch: string;
   critical_status?: string;
+  hold_active?: boolean;
   holder?: string;
+  lease_fingerprint?: string;
   parent_run_id?: number;
   part: string;
   part_state?: string;

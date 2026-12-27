@@ -355,13 +355,14 @@ func TestPluginsToolsBridgeACLOperatorAndAgentRoutes(t *testing.T) {
 		path        string
 		memberWrite bool
 	}{
+		{http.MethodGet, "/api/agent/plugins", false},
 		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/tools", false},
 		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/tools/call", true},
 		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/sources", false},
 		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/sources/fetch", false},
 	}
 
-	// Agent /api/agent/plugins/{id}/tools|sources allow operator and agent, deny connector/unknown.
+	// Agent /api/agent/plugins and /api/agent/plugins/{id}/tools|sources allow operator and agent, deny connector/unknown.
 	for _, ep := range agentToolsEndpoints {
 		for _, role := range []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown} {
 			allowed, matched := reg.Authorize(role, ep.method, ep.path)
@@ -411,6 +412,73 @@ func TestPluginsToolsBridgeACLOperatorAndAgentRoutes(t *testing.T) {
 	} {
 		if reg.CanAccess(deskkit.RoleOperator, ep.method, ep.path) || reg.CanAccess(deskkit.RoleAgent, ep.method, ep.path) {
 			t.Fatalf("unregistered %s %s must remain denied", ep.method, ep.path)
+		}
+	}
+}
+
+func TestAgentPluginsListACLAndSecurityMiddlewareHTTP(t *testing.T) {
+	reg := DefaultACLRegistry()
+	for _, ep := range []struct{ method, path string }{
+		{http.MethodPost, "/api/agent/plugins"},
+		{http.MethodPut, "/api/agent/plugins"},
+		{http.MethodPatch, "/api/agent/plugins"},
+		{http.MethodDelete, "/api/agent/plugins"},
+		{http.MethodGet, "/api/agent/plugins/"},
+		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github"},
+	} {
+		if reg.CanAccess(deskkit.RoleOperator, ep.method, ep.path) || reg.CanAccess(deskkit.RoleAgent, ep.method, ep.path) {
+			t.Fatalf("unregistered %s %s must remain denied", ep.method, ep.path)
+		}
+	}
+
+	localHandler := newPluginsTestMiddlewareHandler(false)
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"operator", "Bearer op-local", http.StatusOK},
+		{"agent", "Bearer agent-tok", http.StatusOK},
+		{"connector", "Bearer conn-tok", http.StatusForbidden},
+		{"unknown", "", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/agent/plugins", nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", tc.token)
+		} else {
+			req.Header.Set("X-VRN-Desk", "1")
+		}
+		rec := httptest.NewRecorder()
+		localHandler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("local HTTP GET /api/agent/plugins caller=%s: status=%d, want %d", tc.name, rec.Code, tc.want)
+		}
+	}
+
+	remoteHandler := newPluginsTestMiddlewareHandler(true)
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"admin", "Bearer admin-tok", http.StatusOK},
+		{"viewer", "Bearer viewer-tok", http.StatusOK},
+		{"agent", "Bearer agent-tok", http.StatusOK},
+		{"connector", "Bearer conn-tok", http.StatusForbidden},
+		{"unauth", "", http.StatusUnauthorized},
+	} {
+		headers := map[string]string{
+			"X-Forwarded-Host":  "desk.example.com",
+			"X-Forwarded-Proto": "https",
+		}
+		if tc.token != "" {
+			headers["Authorization"] = tc.token
+		} else {
+			headers["X-VRN-Desk"] = "1"
+		}
+		rec := invokeRemoteHandler(remoteHandler, http.MethodGet, "/api/agent/plugins", "10.0.0.2:9000", headers)
+		if rec.Code != tc.want {
+			t.Fatalf("remote HTTP GET /api/agent/plugins caller=%s: status=%d, want %d", tc.name, rec.Code, tc.want)
 		}
 	}
 }

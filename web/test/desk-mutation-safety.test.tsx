@@ -4,9 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getGetStateQueryKey } from "@/api/generated/desk";
 import type { Command, Integration, StateSnapshot } from "@/api/generated/model";
 import { mapSnapshotToLiveItems, useDeskData, type DeskInboxItem } from "@/api/use-desk-data";
+import { dispatchNativeCommand } from "@/app/use-macos-bridge";
 import { buildMergeBatchPayload } from "@/features/desk/batch-selection";
 import { CaliperMergeBar } from "@/features/desk/sheets/vernier-caliper-sections";
 import { resolveDeskApprovalTarget } from "@/features/desk/sliding/desk-decision-dialogs";
+import { parseMacosNativeCommand } from "@/lib/runtime-schemas";
 import { buildStreamEntities } from "@/lib/stream-items";
 
 const originalFetch = globalThis.fetch;
@@ -56,7 +58,8 @@ it("keeps single and batch worktrees unless cleanup was requested", async () => 
   };
   expect(buildMergeBatchPayload(batch, 43).cleanup_worktree).toBe(false);
   expect(buildMergeBatchPayload(batch, 43, { cleanupWorktree: true }).cleanup_worktree).toBe(true);
-  expect(renderToStaticMarkup(<CaliperMergeBar />)).not.toContain('checked=""');
+  expect(renderToStaticMarkup(<CaliperMergeBar />)).toContain('checked=""');
+  expect(renderToStaticMarkup(<CaliperMergeBar cleanupWorktree={false} />)).not.toContain('checked=""');
   expect(renderToStaticMarkup(<CaliperMergeBar cleanupWorktree />)).toContain('checked=""');
   const sent: boolean[] = [];
   globalThis.fetch = (async (_input, init) => {
@@ -121,4 +124,22 @@ it("never submits a decision with an invented or missing live revision", async (
   expect(await missing.decideItems([item], "approved")).toBe(false);
   expect(await desk("live", false).decideItems([item], "approved")).toBe(false);
   expect(calls).toBe(0);
+});
+
+it("accepts and dispatches the native macOS ⌘2 chat command", () => {
+  expect(parseMacosNativeCommand("chat")).toEqual({ ok: true, data: "chat" });
+  let kitOpen: boolean | null = null;
+  let overlayClosed = false;
+  const handled = dispatchNativeCommand("chat", {
+    setKitOpen: (v) => { kitOpen = Boolean(v); },
+    setActiveOverlay: (v) => { overlayClosed = v === null; },
+    toggleOverlay: () => {},
+    openPrimaryEntity: () => {},
+    openStreamSheet: () => {},
+    setNewTaskOpen: () => {},
+    refresh: () => {},
+  });
+  expect(handled).toBe(true);
+  expect(kitOpen).toBe(false);
+  expect(overlayClosed).toBe(true);
 });

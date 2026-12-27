@@ -39,8 +39,10 @@ type (
 		AuthRoot, RepoRoot, ProjectID, OperatorToken, MasterKey string
 		IsRemote                                                bool
 		PluginsConfig                                           *runtimeconfig.Plugins
+		ChatFacade                                              DeskChatFacade
 		TelegramActions                                         TelegramDeskActions
 		GitHubSink                                              GitHubSignalSink
+		ConfluenceSink                                          ConfluenceSignalSink
 		Discover                                                *plugins.DiscoverOptions
 		Registry                                                *plugins.Registry
 		SecretBox                                               *plugins.SecretBox
@@ -84,24 +86,29 @@ type (
 		Config  map[string]any                   `json:"config,omitempty"`
 		Secrets map[string]persistedPluginSecret `json:"secrets,omitempty"`
 	}
-	// Runtime owns per-project plugin registry state, AEAD secret persistence, and TelegramBridge lifecycle.
+	// Runtime owns per-project plugin registry state, AEAD secret persistence, and plugin bridge lifecycles.
 	Runtime struct {
-		mu                           sync.Mutex
-		reg                          *plugins.Registry
-		discovered                   map[string]plugins.DiscoveredPlugin
-		state                        map[string]*persistedPluginState
-		secretBox                    *plugins.SecretBox
-		statePath, scratchRoot       string
-		projectID                    string
-		hasCustomReg, closed         bool
-		tgMu                         sync.Mutex
-		tgActions                    TelegramDeskActions
-		tgClientFactory              TelegramClientFactory
-		tgBridge                     *TelegramBridge
-		tgCleanup                    func(context.Context) error
-		tgPollInterval, tgMaxBackoff time.Duration
-		toolsBridge                  *plugins.ToolsBridge
-		gh                           githubRuntimeState
+		mu                            sync.Mutex
+		reg                           *plugins.Registry
+		discovered                    map[string]plugins.DiscoveredPlugin
+		state                         map[string]*persistedPluginState
+		secretBox                     *plugins.SecretBox
+		statePath, scratchRoot        string
+		projectID                     string
+		hasCustomReg, closed          bool
+		chatMgr                       *ChatBridgeManager
+		chatFacade                    DeskChatFacade
+		chatClientFactory             ChatClientFactory
+		chatPollInterval, chatBackoff time.Duration
+		tgMu                          sync.Mutex
+		tgActions                     TelegramDeskActions
+		tgClientFactory               TelegramClientFactory
+		tgBridge                      *TelegramBridge
+		tgCleanup                     func(context.Context) error
+		tgPollInterval, tgMaxBackoff  time.Duration
+		toolsBridge                   *plugins.ToolsBridge
+		gh                            githubRuntimeState
+		cf                            confluenceRuntimeState
 	}
 )
 
@@ -111,7 +118,7 @@ var (
 )
 
 // OpenRuntime initializes a per-project Runtime, loads persisted ciphertext-only state,
-// and auto-starts TelegramBridge when vrn-plugin-telegram is enabled and configured.
+// and auto-starts enabled chat.interactive and signal bridges via capability-driven supervisors.
 func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
 	discoverOpts, projID := buildDiscoverOptions(opts), cmp.Or(strings.TrimSpace(opts.ProjectID), "local")
 	pinsPath, scratchRoot, statePath := strings.TrimSpace(effectivePluginsConfig(opts).PinsFile), "", ""
@@ -138,12 +145,16 @@ func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions, gh: githubRuntimeState{sink: opts.GitHubSink}}
+	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, chatFacade: opts.ChatFacade, tgActions: opts.TelegramActions, gh: githubRuntimeState{sink: opts.GitHubSink}, cf: confluenceRuntimeState{sink: opts.ConfluenceSink}}
 	if !hasCustom {
 		loadPersistedState(rt)
 	}
-	rt.reconcileTelegramBridge()
+	rt.reconcileChatBridges()
+	if rt.chatFacade == nil && rt.tgActions != nil {
+		rt.reconcileTelegramBridge()
+	}
 	rt.reconcileGitHubBridge()
+	rt.reconcileConfluenceBridge()
 	return rt, nil
 }
 func (rt *Runtime) Registry() *plugins.Registry {
@@ -173,8 +184,7 @@ func (rt *Runtime) Close(ctx context.Context) error {
 	rt.closed = true
 	custom, reg := rt.hasCustomReg, rt.reg
 	rt.mu.Unlock()
-	err := rt.stopTelegramBridge(ctx)
-	err = cmp.Or(err, rt.stopGitHubBridge(ctx))
+	err := cmp.Or(rt.closeChatManager(ctx), rt.stopTelegramBridge(ctx), rt.stopGitHubBridge(ctx), rt.stopConfluenceBridge(ctx))
 	if !custom && reg != nil {
 		err = cmp.Or(err, reg.Shutdown(ctx))
 	}
@@ -340,7 +350,7 @@ func (rt *Runtime) mutateState(id string, fn func(*persistedPluginState)) {
 }
 func (rt *Runtime) writeUpdatedInfo(w http.ResponseWriter, id string, reconcile bool) {
 	if reconcile {
-		rt.reconcileTelegramIfMatch(id)
+		rt.reconcilePluginBridges(id)
 	}
 	updated, _ := rt.reg.Get(id)
 	deskkit.WriteJSON(w, http.StatusOK, rt.buildInfo(updated))
@@ -354,41 +364,6 @@ func handleToggle(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r
 	}
 	rt.mutateState(st.ID, func(s *persistedPluginState) { s.Enabled = enable })
 	rt.writeUpdatedInfo(w, st.ID, true)
-}
-func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		BinarySHA256     string `json:"binary_sha256,omitempty"`
-		ToolSchemaSHA256 string `json:"tool_schema_sha256,omitempty"`
-	}
-	if !st.Executable || decodePluginJSON(r.Body, &req, true, true) != nil {
-		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос доверия или неисполняемый плагин.")
-		return
-	}
-	rt.mu.Lock()
-	disc := rt.discovered[st.ID]
-	rt.mu.Unlock()
-	binSHA, schemaSHA, permsDigest, err := strings.ToLower(strings.TrimSpace(req.BinarySHA256)), strings.ToLower(strings.TrimSpace(req.ToolSchemaSHA256)), "", error(nil)
-	if binSHA == "" {
-		if disc.BinaryPath == "" {
-			err = fmt.Errorf("%w: binary path unavailable for %s", plugins.ErrPluginNotExecutable, st.ID)
-		} else {
-			binSHA, err = plugins.ComputeFileSHA256(disc.BinaryPath)
-		}
-	}
-	if err == nil && disc.Manifest != nil {
-		if schemaSHA == "" {
-			schemaSHA, _ = plugins.ComputeToolSchemaSHA256(*disc.Manifest)
-		}
-		permsDigest, _ = plugins.ComputePermissionsDigest(disc.Manifest.Permissions)
-	}
-	if err == nil {
-		err = rt.reg.Trust(st.ID, plugins.TrustPin{PluginID: st.ID, Version: st.Version, BinarySHA256: binSHA, ToolSchemaSHA256: schemaSHA, PermissionsDigest: permsDigest})
-	}
-	if err != nil {
-		writePluginErr(w, r, err)
-		return
-	}
-	rt.writeUpdatedInfo(w, st.ID, false)
 }
 func handleTest(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), pluginHealthTestTimeout)
@@ -455,7 +430,7 @@ func handleSecret(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r
 			return
 		}
 		rt.mutateState(st.ID, func(s *persistedPluginState) { delete(s.Secrets, key) })
-		rt.reconcileTelegramIfMatch(st.ID)
+		rt.reconcilePluginBridges(st.ID)
 		deskkit.WriteJSON(w, http.StatusOK, map[string]any{"key": key, "configured": false})
 		return
 	}
@@ -488,14 +463,21 @@ func handleSecret(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r
 			})
 		}
 	}
-	rt.reconcileTelegramIfMatch(st.ID)
+	rt.reconcilePluginBridges(st.ID)
 	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"key": key, "configured": true, "updated_at": now.Format(time.RFC3339)})
 }
-func (rt *Runtime) reconcileTelegramIfMatch(id string) {
-	if id == DefaultTelegramPluginID {
+func (rt *Runtime) reconcilePluginBridges(id string) {
+	if mgr := rt.ensureChatManager(); mgr != nil {
+		mgr.ReconcilePlugin(context.Background(), id)
+	}
+	rt.mu.Lock()
+	legacyBridge := rt.chatFacade == nil && rt.tgActions != nil
+	rt.mu.Unlock()
+	if legacyBridge {
 		rt.reconcileTelegramBridge()
 	}
 	rt.reconcileGitHubIfMatch(id)
+	rt.reconcileConfluenceIfMatch(id)
 }
 func (rt *Runtime) buildInfo(st plugins.PluginStatus) PluginInfo {
 	rt.mu.Lock()

@@ -1,5 +1,4 @@
 import { MessageSquare } from "lucide-react";
-import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip } from "@/components/ui/tooltip";

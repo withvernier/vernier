@@ -371,6 +371,14 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 	const secretVal = "vrn-persisted-secret-must-be-aead-only-42"
 
 	pluginsDir, _, manifest := setupTestPluginFixture(t)
+	// Lazy-init persistence test does not inject ExtraArgsForPlugin to spawn the test binary as a helper,
+	// so keep its fixture on document.extract while tools.provide auto-probing is covered with helper args.
+	manifest.Capabilities = []pluginapi.Capability{pluginapi.CapabilityDocumentExtract}
+	if rawManifest, err := json.Marshal(manifest); err != nil {
+		t.Fatalf("marshal persistence manifest: %v", err)
+	} else if err := os.WriteFile(filepath.Join(pluginsDir, "demo", "manifest.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write persistence manifest: %v", err)
+	}
 	root := t.TempDir()
 	t.Setenv("VRN_PLUGINS_DIR", pluginsDir)
 	t.Setenv("VRN_MASTER_KEY", "")
@@ -452,9 +460,21 @@ func TestPluginsAPIToolsAndSourcesEndToEnd(t *testing.T) {
 	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", `{"name":"demo.write"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("agent write tool without approval = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
-	writeBody := `{"name":"demo.write","bound_approval_digest":"` + strings.Repeat("b", 64) + `"}`
+	validDigest := strings.Repeat("b", 64)
+	writeBody := `{"name":"demo.write","bound_approval_digest":"` + validDigest + `"}`
+	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", writeBody); rec.Code != http.StatusForbidden {
+		t.Fatalf("agent write tool with unverified digest = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if err := app.plugins.SetWriteApprovalVerifier(plugins.WriteApprovalVerifierFunc(func(_ context.Context, check plugins.WriteApprovalCheck) error {
+		if check.PluginID == manifest.ID && check.ToolName == "demo.write" && check.ToolSchemaSHA256 == schemaSHA && check.BoundApprovalDigest == validDigest {
+			return nil
+		}
+		return plugins.ErrWriteToolApprovalRequired
+	})); err != nil {
+		t.Fatalf("SetWriteApprovalVerifier: %v", err)
+	}
 	if rec := doPluginAPIRequest(h, host, agTok, http.MethodPost, "/api/agent/plugins/"+manifest.ID+"/tools/call", writeBody); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"called:demo.write:agent"`) {
-		t.Fatalf("agent write tool with approval = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("agent write tool with verified approval = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := doPluginAPIRequest(h, host, agTok, http.MethodGet, "/api/agent/plugins/"+manifest.ID+"/sources?prefix=gh://org/app/", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `gh://org/app/issues/1`) {
 		t.Fatalf("agent GET sources = %d: %s", rec.Code, rec.Body.String())

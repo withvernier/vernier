@@ -6,7 +6,8 @@
   "description": "Bidirectional official Vernier Telegram plugin (Long Polling, notifications, replies, commands, and opt-in inline decisions)",
   "capabilities": [
     "notify.send",
-    "signal.telegram"
+    "signal.telegram",
+    "chat.interactive"
   ],
   "permissions": {
     "network": [

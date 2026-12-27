@@ -1,10 +1,13 @@
 package desk
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/stdlib"
@@ -13,11 +16,93 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-// pg_dump targets the postgres database, so never use the shared test server.
-func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration) (*App, string) {
+func cloneFastLocalPGData(t *testing.T, prefix, sourcePGData string) (bin, dataDir, pgData string) {
+	t.Helper()
+	requireDeskPostgres(t)
+	if sourcePGData == "" && (sharedPG == nil || sharedPG.BlankPGData() == "") {
+		return bootstrapLocalPGData(t, prefix)
+	}
+	dataDir = newTempDeskDir(t, prefix)
+	pgData = filepath.Join(dataDir, "postgres")
+	if sourcePGData != "" {
+		if err := desktest.ClonePGDataDir(sourcePGData, pgData); err != nil {
+			t.Fatalf("clone pgdata template %s: %v", sourcePGData, err)
+		}
+	} else if err := sharedPG.CloneBlankPGData(pgData); err != nil {
+		t.Fatalf("clone shared blank pgdata: %v", err)
+	}
+	conf, err := os.OpenFile(filepath.Join(pgData, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.ReplaceAll(dataDir, "'", "''")
+	_, err = fmt.Fprintf(conf, "\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nmax_connections = 14\nshared_buffers = '16MB'\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\nautovacuum = off\nwal_level = minimal\nmax_wal_senders = 0\njit = off\n", escaped)
+	closeErr := conf.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("write test postgresql.conf: %v (close: %v)", err, closeErr)
+	}
+	if sharedPG != nil && sharedPG.ShimBin() != "" {
+		return sharedPG.ShimBin(), dataDir, pgData
+	}
+	bin, err = pgops.BinDir(t.Context(), pgData)
+	if err != nil {
+		t.Fatalf("pgBinDir: %v", err)
+	}
+	return bin, dataDir, pgData
+}
+
+func buildBaseMigratedPGDataTemplate(t *testing.T, version int64) string {
 	t.Helper()
 	ctx := t.Context()
-	bin, root, data := bootstrapLocalPGData(t, "vrn-up-")
+	bin, root, data := cloneFastLocalPGData(t, "vrn-up-tpl-", "")
+	stop, err := pgops.EnsureLocalRunning(ctx, bin, root, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := desktest.OpenPool(ctx, root, "postgres")
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	app := &App{db: db, pg: pgops.Server{PGResolution: PGResolution{BinDir: bin}, Root: root}}
+	if err := migrationsFor(app).execMigration(ctx, "000_create_schema.sql"); err != nil {
+		db.Close()
+		stop()
+		t.Fatal(err)
+	}
+	sqlDB := stdlib.OpenDBFromPool(db)
+	base, err := newMigrationProvider(sqlDB, newMigrationSession())
+	if err != nil {
+		_ = sqlDB.Close()
+		db.Close()
+		stop()
+		t.Fatal(err)
+	}
+	if _, err := base.UpTo(ctx, max(1, version)); err != nil {
+		_ = sqlDB.Close()
+		db.Close()
+		stop()
+		t.Fatal(err)
+	}
+	migrationsFor(app).ensureTrgm(ctx, newMigrationSession())
+	_ = sqlDB.Close()
+	db.Close()
+	stop()
+	if _, err := os.Stat(filepath.Join(data, "postmaster.pid")); !os.IsNotExist(err) {
+		t.Fatalf("base template postmaster.pid survived shutdown: %v", err)
+	}
+	return data
+}
+
+// pg_dump targets the postgres database, so never use the shared test server.
+func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration, baseTemplatePGData ...string) (*App, string) {
+	t.Helper()
+	ctx := t.Context()
+	tpl := ""
+	if len(baseTemplatePGData) > 0 {
+		tpl = baseTemplatePGData[0]
+	}
+	bin, root, data := cloneFastLocalPGData(t, "vrn-up-", tpl)
 	if err := os.WriteFile(filepath.Join(root, "desk.v1"), []byte("vernier"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -32,23 +117,27 @@ func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration)
 	}
 	t.Cleanup(db.Close)
 	app := &App{db: db, pg: pgops.Server{PGResolution: PGResolution{BinDir: bin}, Root: root}}
-	if err := migrationsFor(app).execMigration(ctx, "000_create_schema.sql"); err != nil {
-		t.Fatal(err)
-	}
 	sqlDB := stdlib.OpenDBFromPool(db)
 	defer sqlDB.Close()
-	base, err := newMigrationProvider(sqlDB, newMigrationSession())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := base.UpTo(ctx, max(1, version)); err != nil {
-		t.Fatal(err)
-	}
-	if version == 0 {
-		mustExec(t, ctx, db, "DROP TABLE ctx_next.goose_db_version")
+	if tpl == "" {
+		if err := migrationsFor(app).execMigration(ctx, "000_create_schema.sql"); err != nil {
+			t.Fatal(err)
+		}
+		base, err := newMigrationProvider(sqlDB, newMigrationSession())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := base.UpTo(ctx, max(1, version)); err != nil {
+			t.Fatal(err)
+		}
+		if version == 0 {
+			mustExec(t, ctx, db, "DROP TABLE ctx_next.goose_db_version")
+		}
 	}
 	if len(extra) > 0 {
-		migrationsFor(app).ensureTrgm(ctx, newMigrationSession())
+		if tpl == "" {
+			migrationsFor(app).ensureTrgm(ctx, newMigrationSession())
+		}
 		var executed []string
 		provider, err := pgops.NewExtraMigrationProvider(sqlDB, extra, &executed)
 		if err != nil {
@@ -87,15 +176,23 @@ func migrationSnapshots(t *testing.T, root string, want int) string {
 }
 
 func TestMigrationBackupUpgradeMatrix(t *testing.T) {
+	requireDeskPostgres(t)
 	all, err := pgops.DiscoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bases := deskMigrations(newMigrationSession())
 	last := bases[len(bases)-1].Version
-	check := func(t *testing.T, version int64, extra []pgops.ExtraMigration) {
+	baseLastPGData := buildBaseMigratedPGDataTemplate(t, last)
+	sem := make(chan struct{}, max(2, min(runtime.GOMAXPROCS(0), 6)))
+
+	check := func(t *testing.T, version int64, extra []pgops.ExtraMigration, templatePGData string) {
+		t.Parallel()
+		sem <- struct{}{}
+		defer func() { <-sem }()
+
 		ctx := t.Context()
-		old, root := migrationFixture(t, version, extra)
+		old, root := migrationFixture(t, version, extra, templatePGData)
 		hasIndex := len(extra) > 0 && extra[len(extra)-1].Version >= 30
 		if hasIndex {
 			mustExec(t, ctx, old.db, `INSERT INTO rag_sources(source_key,title,root_path,authority,trust)
@@ -145,12 +242,16 @@ func TestMigrationBackupUpgradeMatrix(t *testing.T) {
 			assertRowInt(t, ctx, old.db, "SELECT count(*) FROM desk_extra_migrations WHERE version_id > 0", len(extra))
 		}
 	}
-	t.Run("legacy", func(t *testing.T) { check(t, 0, nil) })
+	t.Run("legacy", func(t *testing.T) { check(t, 0, nil, "") })
 	for _, base := range bases {
-		t.Run(fmt.Sprintf("base-%d", base.Version), func(t *testing.T) { check(t, base.Version, nil) })
+		baseVer := base.Version
+		t.Run(fmt.Sprintf("base-%d", baseVer), func(t *testing.T) { check(t, baseVer, nil, "") })
 	}
 	for i := 1; i < len(all); i++ {
-		t.Run(fmt.Sprintf("extra-%d", all[i-1].Version), func(t *testing.T) { check(t, last, all[:i]) })
+		prefix := all[:i]
+		t.Run(fmt.Sprintf("extra-%d", prefix[len(prefix)-1].Version), func(t *testing.T) {
+			check(t, last, prefix, baseLastPGData)
+		})
 	}
 }
 
@@ -248,4 +349,81 @@ func TestMigrationBackupProbedRepair(t *testing.T) {
 	migrationSnapshots(t, root, 1)
 	assertTablesExist(t, ctx, a.db, "ctx_next.review_diff_comment")
 	assertUpgradeData(t, a)
+}
+
+func TestMigrationBackupInitDBTemplateCache(t *testing.T) {
+	requireDeskPostgres(t)
+	cacheRoot := t.TempDir()
+	binDir := sharedPG.BinDir()
+
+	var initCalls atomic.Int32
+	fakeInit := func(_ context.Context, dst string) error {
+		initCalls.Add(1)
+		for _, sub := range []string{"base", "global"} {
+			if err := os.MkdirAll(filepath.Join(dst, sub), 0o700); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dst, "PG_VERSION"), []byte("17\n"), 0o600); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, "postgresql.conf"), []byte("# test\n"), 0o600)
+	}
+
+	dst1 := filepath.Join(t.TempDir(), "pgdata-1")
+	if err := desktest.CloneInitDBTemplate(t.Context(), cacheRoot, binDir, dst1, fakeInit); err != nil {
+		t.Fatalf("first CloneInitDBTemplate failed: %v", err)
+	}
+	dst2 := filepath.Join(t.TempDir(), "pgdata-2")
+	if err := desktest.CloneInitDBTemplate(t.Context(), cacheRoot, binDir, dst2, fakeInit); err != nil {
+		t.Fatalf("second CloneInitDBTemplate failed: %v", err)
+	}
+	if got := initCalls.Load(); got != 1 {
+		t.Fatalf("initFn called %d times, want 1 (cached template reuse)", got)
+	}
+	for _, dst := range []string{dst1, dst2} {
+		if raw, err := os.ReadFile(filepath.Join(dst, "PG_VERSION")); err != nil || strings.TrimSpace(string(raw)) != "17" {
+			t.Fatalf("cloned PG_VERSION in %s: %q, err=%v", dst, raw, err)
+		}
+	}
+
+	// Corrupt cached template with postmaster.pid -> must rebuild automatically.
+	tplDir, err := desktest.EnsureInitDBTemplate(t.Context(), cacheRoot, binDir, fakeInit)
+	if err != nil {
+		t.Fatalf("EnsureInitDBTemplate failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tplDir, "postmaster.pid"), []byte("12345\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst3 := filepath.Join(t.TempDir(), "pgdata-3")
+	if err := desktest.CloneInitDBTemplate(t.Context(), cacheRoot, binDir, dst3, fakeInit); err != nil {
+		t.Fatalf("rebuild CloneInitDBTemplate failed: %v", err)
+	}
+	if got := initCalls.Load(); got != 2 {
+		t.Fatalf("initFn called %d times after invalidation, want 2", got)
+	}
+	if _, err := os.Stat(filepath.Join(dst3, "postmaster.pid")); !os.IsNotExist(err) {
+		t.Fatalf("rebuilt clone must not contain postmaster.pid: %v", err)
+	}
+
+	// Replace cached template path with a symlink -> must fail closed without touching target.
+	victim := t.TempDir()
+	if err := os.RemoveAll(tplDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, tplDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktest.CloneInitDBTemplate(t.Context(), cacheRoot, binDir, filepath.Join(t.TempDir(), "pgdata-4"), fakeInit); err == nil {
+		t.Fatal("expected symlink template path to fail closed")
+	}
+
+	// Verify sharedPG.CloneBlankPGData clones a real clean initdb directory.
+	realClone := filepath.Join(t.TempDir(), "pgdata-real")
+	if err := sharedPG.CloneBlankPGData(realClone); err != nil {
+		t.Fatalf("sharedPG.CloneBlankPGData failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(realClone, "PG_VERSION")); err != nil {
+		t.Fatalf("real blank clone missing PG_VERSION: %v", err)
+	}
 }

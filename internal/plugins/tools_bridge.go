@@ -81,17 +81,25 @@ type pinnedToolCatalog struct {
 // plugins with tool-schema rug-pull pinning, write-tool bound-approval gating,
 // and mandatory 2D IFC egress quarantine (untrusted_external + dynamic_tail_only).
 type ToolsBridge struct {
-	registry *Registry
-	mu       sync.Mutex
-	pinned   map[string]pinnedToolCatalog
+	registry            *Registry
+	mu                  sync.Mutex
+	pinned              map[string]pinnedToolCatalog
+	approvalVerifier    WriteApprovalVerifier
+	strictWriteApproval bool
 }
 
 // NewToolsBridge constructs a ToolsBridge wrapping reg.
-func NewToolsBridge(reg *Registry) (*ToolsBridge, error) {
+func NewToolsBridge(reg *Registry, opts ...ToolsBridgeOption) (*ToolsBridge, error) {
 	if reg == nil {
 		return nil, errors.New("plugins tools bridge: registry is required")
 	}
-	return &ToolsBridge{registry: reg, pinned: make(map[string]pinnedToolCatalog)}, nil
+	b := &ToolsBridge{registry: reg, pinned: make(map[string]pinnedToolCatalog)}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(b)
+		}
+	}
+	return b, nil
 }
 
 func (b *ToolsBridge) checkReady() error {
@@ -153,11 +161,11 @@ func (b *ToolsBridge) CallTool(ctx context.Context, pluginID string, params plug
 	if err := params.Validate(); err != nil {
 		return ToolCallOutcome{}, err
 	}
-	spec, err := b.resolvePinnedTool(ctx, id, params.Name)
+	spec, schemaSHA, err := b.resolvePinnedTool(ctx, id, params.Name)
 	if err != nil {
 		return ToolCallOutcome{}, err
 	}
-	normParams, err := enforceWriteToolGate(spec, params)
+	normParams, err := b.enforceWriteToolGate(ctx, id, schemaSHA, spec, params)
 	if err != nil {
 		return ToolCallOutcome{}, err
 	}
@@ -247,40 +255,44 @@ func (b *ToolsBridge) FetchSource(ctx context.Context, pluginID string, params p
 	}
 
 	var res pluginapi.SourceFetchResult
+	var safeFile *pluginapi.FileRef
+	var fileWarnings []string
 	if err := b.withCapabilityWorker(ctx, id, pluginapi.CapabilitySourceProvide, func(callCtx context.Context, w *managedWorker) error {
-		return w.client.Call(callCtx, pluginapi.MethodSourceFetch, params, &res)
+		if callErr := w.client.Call(callCtx, pluginapi.MethodSourceFetch, params, &res); callErr != nil {
+			return callErr
+		}
+		if res.Item.URI == "" {
+			res.Item.URI = params.URI
+		}
+		if valErr := res.Validate(); valErr != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidToolOutput, valErr)
+		}
+		var fileErr error
+		safeFile, fileWarnings, fileErr = verifyAndSanitizeSourceFileRef(res.File, w.scratchDir, params.MaxBytes)
+		return fileErr
 	}); err != nil {
 		return SourceFetchOutcome{}, err
-	}
-	if res.Item.URI == "" {
-		res.Item.URI = params.URI
-	}
-	if err := res.Validate(); err != nil {
-		return SourceFetchOutcome{}, fmt.Errorf("%w: %w", ErrInvalidToolOutput, err)
-	}
-	if res.File != nil && res.File.SizeBytes > params.MaxBytes {
-		return SourceFetchOutcome{}, fmt.Errorf("%w: file size %d exceeds max_bytes %d", ErrInvalidToolOutput, res.File.SizeBytes, params.MaxBytes)
 	}
 
 	boundedContent, truncated, capWarnings := capUTF8Output(res.Content, int(params.MaxBytes))
 	cleanContent, contentWarnings := SanitizeEgressText(boundedContent)
 	cleanItem, itemWarnings := sanitizeSourceItem(res.Item)
-	allWarnings := slices.Concat(sanitizeWarningSlice(res.Warnings), capWarnings, contentWarnings, itemWarnings)
+	allWarnings := slices.Concat(sanitizeWarningSlice(res.Warnings), capWarnings, contentWarnings, itemWarnings, fileWarnings)
 
 	return SourceFetchOutcome{
-		PluginID: id, Item: cleanItem, Content: cleanContent, File: res.File, Truncated: truncated,
+		PluginID: id, Item: cleanItem, Content: cleanContent, File: safeFile, Truncated: truncated,
 		Warnings: dedupeStrings(allWarnings), Integrity: IntegrityUntrustedExternal, PromptSurface: PromptSurfaceDynamicTailOnly,
 	}, nil
 }
 
-func (b *ToolsBridge) resolvePinnedTool(ctx context.Context, pluginID, toolName string) (pluginapi.PluginToolSpec, error) {
+func (b *ToolsBridge) resolvePinnedTool(ctx context.Context, pluginID, toolName string) (pluginapi.PluginToolSpec, string, error) {
 	expectedSchemaSHA, err := b.pinnedToolSchemaHash(pluginID, pluginapi.CapabilityToolsProvide)
 	if err != nil {
-		return pluginapi.PluginToolSpec{}, err
+		return pluginapi.PluginToolSpec{}, "", err
 	}
 	if strings.TrimSpace(expectedSchemaSHA) == "" {
 		b.evictPinned(pluginID)
-		return pluginapi.PluginToolSpec{}, fmt.Errorf("%w: %s missing tool_schema_sha256 pin", ErrUntrustedPlugin, pluginID)
+		return pluginapi.PluginToolSpec{}, "", fmt.Errorf("%w: %s missing tool_schema_sha256 pin", ErrUntrustedPlugin, pluginID)
 	}
 
 	b.mu.Lock()
@@ -289,41 +301,21 @@ func (b *ToolsBridge) resolvePinnedTool(ctx context.Context, pluginID, toolName 
 
 	if !cached || VerifyToolSchemaPin(catalog.schemaSHA256, expectedSchemaSHA) != nil {
 		if _, _, err := b.ListTools(ctx, pluginID); err != nil {
-			return pluginapi.PluginToolSpec{}, err
+			return pluginapi.PluginToolSpec{}, "", err
 		}
 		b.mu.Lock()
 		catalog, cached = b.pinned[pluginID]
 		b.mu.Unlock()
 		if !cached {
-			return pluginapi.PluginToolSpec{}, fmt.Errorf("%w: %s/%s", ErrToolNotFound, pluginID, toolName)
+			return pluginapi.PluginToolSpec{}, "", fmt.Errorf("%w: %s/%s", ErrToolNotFound, pluginID, toolName)
 		}
 	}
 
 	spec, ok := catalog.byName[toolName]
 	if !ok {
-		return pluginapi.PluginToolSpec{}, fmt.Errorf("%w: %s/%s", ErrToolNotFound, pluginID, toolName)
+		return pluginapi.PluginToolSpec{}, "", fmt.Errorf("%w: %s/%s", ErrToolNotFound, pluginID, toolName)
 	}
-	return spec, nil
-}
-
-func enforceWriteToolGate(spec pluginapi.PluginToolSpec, params pluginapi.ToolCallParams) (pluginapi.ToolCallParams, error) {
-	role := strings.ToLower(strings.TrimSpace(params.CallerRole))
-	if role == "" {
-		role = CallerRoleAgent
-	}
-	if role != CallerRoleAgent && role != CallerRoleOperator {
-		return pluginapi.ToolCallParams{}, fmt.Errorf("%w: unsupported caller_role %q", ErrWriteToolApprovalRequired, params.CallerRole)
-	}
-	digest := strings.ToLower(strings.TrimSpace(params.BoundApprovalDigest))
-	if !spec.ReadOnly && role == CallerRoleAgent {
-		if !isValidSHA256Hex(digest) {
-			return pluginapi.ToolCallParams{}, fmt.Errorf("%w: tool %q requires 64-hex bound_approval_digest", ErrWriteToolApprovalRequired, spec.Name)
-		}
-	}
-	out := params
-	out.CallerRole = role
-	out.BoundApprovalDigest = digest
-	return out, nil
+	return spec, catalog.schemaSHA256, nil
 }
 
 func (b *ToolsBridge) pinnedToolSchemaHash(id string, cap pluginapi.Capability) (string, error) {

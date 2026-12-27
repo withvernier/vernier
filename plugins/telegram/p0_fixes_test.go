@@ -327,3 +327,249 @@ func assertBalancedTelegramHTML(s string) error {
 	}
 	return nil
 }
+
+func TestRouteTrackedReplyWithoutQuestionID(t *testing.T) {
+	// 1. Private chat: swipe-reply to tracked non-question notification (TaskKey/ReviewID, empty QuestionID)
+	// must fall through to KindCoordinatorChat instead of emitting KindReply without QuestionID.
+	router := NewInboundRouter(PluginConfig{
+		ChatID:         testChatID,
+		AllowedUserIDs: []string{testUserID},
+		RedactionMode:  RedactionSummary,
+	}, nil)
+	router.TrackMessage(CorrelationEntry{MessageID: 501, TaskKey: "VRN-1351", ReviewID: "card:88", Rev: 3})
+	router.TrackMessage(CorrelationEntry{MessageID: 502, TaskKey: "VRN-1351", QuestionID: "   "})
+	router.TrackMessage(CorrelationEntry{MessageID: 503, TaskKey: "VRN-1351", QuestionID: "q-42"})
+	router.TrackMessage(CorrelationEntry{MessageID: 504, TaskKey: "VRN-1351", ReviewID: "99", Rev: 5, AwaitingReturnReason: true})
+
+	evCardReply, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 1001, "private", "Какой контекст по карточке?", &Message{MessageID: 501}))
+	if err != nil || evCardReply == nil {
+		t.Fatalf("RouteUpdate(private tracked non-question) = (%+v, %v)", evCardReply, err)
+	}
+	if evCardReply.Kind != KindCoordinatorChat || evCardReply.ChatType != "private" || evCardReply.QuestionID != "" || evCardReply.Text != "Какой контекст по карточке?" {
+		t.Fatalf("expected KindCoordinatorChat in private chat, got %+v", evCardReply)
+	}
+
+	evBlankQID, err := router.RouteUpdate(t.Context(), makeUserMsg(2, 1002, "private", "Уточнение по задаче", &Message{MessageID: 502}))
+	if err != nil || evBlankQID == nil || evBlankQID.Kind != KindCoordinatorChat {
+		t.Fatalf("expected KindCoordinatorChat for whitespace QuestionID, got (%+v, %v)", evBlankQID, err)
+	}
+
+	// Control 1: tracked A1 question with non-empty QuestionID still emits KindReply with QuestionID.
+	evQuestion, err := router.RouteUpdate(t.Context(), makeUserMsg(3, 1003, "private", "Выбирай вариант B", &Message{MessageID: 503}))
+	if err != nil || evQuestion == nil {
+		t.Fatalf("RouteUpdate(tracked question) = (%+v, %v)", evQuestion, err)
+	}
+	if evQuestion.Kind != KindReply || evQuestion.QuestionID != "q-42" || evQuestion.TaskKey != "VRN-1351" || evQuestion.ChatType != "private" || evQuestion.Text != "Выбирай вариант B" {
+		t.Fatalf("expected KindReply with QuestionID=q-42, got %+v", evQuestion)
+	}
+
+	// Control 2: tracked prompt with AwaitingReturnReason=true still emits KindReturnReason.
+	evReturn, err := router.RouteUpdate(t.Context(), makeUserMsg(4, 1004, "private", "Нужно поправить бюджет строк", &Message{MessageID: 504}))
+	if err != nil || evReturn == nil {
+		t.Fatalf("RouteUpdate(tracked return_reason) = (%+v, %v)", evReturn, err)
+	}
+	if evReturn.Kind != KindReturnReason || evReturn.ReviewID != "99" || evReturn.Rev != 5 || evReturn.TaskKey != "VRN-1351" || evReturn.QuestionID != "" {
+		t.Fatalf("expected KindReturnReason, got %+v", evReturn)
+	}
+
+	// 2. Group chat: swipe-reply to tracked non-question notification must return nil (dropped),
+	// whereas tracked A1 question reply in group chat still routes as KindReply.
+	const groupChatID = "-100700001"
+	groupRouter := NewInboundRouter(PluginConfig{
+		ChatID:         groupChatID,
+		AllowedUserIDs: []string{testUserID},
+		RedactionMode:  RedactionSummary,
+	}, nil)
+	groupRouter.TrackMessage(CorrelationEntry{MessageID: 601, TaskKey: "VRN-1351", ReviewID: "card:88", Rev: 3})
+	groupRouter.TrackMessage(CorrelationEntry{MessageID: 602, TaskKey: "VRN-1351", QuestionID: "q-77"})
+
+	groupNonQuestion := TelegramUpdate{
+		UpdateID: 10,
+		Message: &Message{
+			MessageID:      2001,
+			From:           &BotUser{ID: 700001},
+			Chat:           Chat{ID: -100700001, Type: "group"},
+			Text:           "Обсуждение уведомления в группе",
+			ReplyToMessage: &Message{MessageID: 601},
+		},
+	}
+	if ev, err := groupRouter.RouteUpdate(t.Context(), groupNonQuestion); err != nil || ev != nil {
+		t.Fatalf("expected nil event for group swipe-reply without QuestionID, got (%+v, %v)", ev, err)
+	}
+
+	groupQuestion := TelegramUpdate{
+		UpdateID: 11,
+		Message: &Message{
+			MessageID:      2002,
+			From:           &BotUser{ID: 700001},
+			Chat:           Chat{ID: -100700001, Type: "group"},
+			Text:           "Ответ на вопрос в группе",
+			ReplyToMessage: &Message{MessageID: 602},
+		},
+	}
+	if ev, err := groupRouter.RouteUpdate(t.Context(), groupQuestion); err != nil || ev == nil || ev.Kind != KindReply || ev.QuestionID != "q-77" || ev.ChatType != "group" {
+		t.Fatalf("expected KindReply in group for tracked QuestionID, got (%+v, %v)", ev, err)
+	}
+}
+
+func TestInboundReplyToMessageIDAndWaveAckPreservesMarkup(t *testing.T) {
+	router := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, RedactionMode: RedactionSummary}, nil)
+	router.TrackMessage(CorrelationEntry{MessageID: 503, TaskKey: "VRN-1354", QuestionID: "q-42"})
+	router.TrackMessage(CorrelationEntry{MessageID: 504, TaskKey: "VRN-1354", ReviewID: "99", Rev: 5, AwaitingReturnReason: true})
+
+	evRestart, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 1001, "private", "Ответ после рестарта", &Message{MessageID: 500}))
+	if err != nil || evRestart == nil || evRestart.Kind != KindCoordinatorChat || evRestart.ReplyToMessageID != 500 {
+		t.Fatalf("untracked private swipe-reply = (%+v, %v), want ReplyToMessageID=500", evRestart, err)
+	}
+	if rawJSON, _ := json.Marshal(evRestart); !strings.Contains(string(rawJSON), `"reply_to_message_id":500`) {
+		t.Fatalf("expected reply_to_message_id in JSON: %s", rawJSON)
+	}
+	evPlain, _ := router.RouteUpdate(t.Context(), makeUserMsg(2, 1002, "private", "Обычное сообщение", nil))
+	if plainJSON, _ := json.Marshal(evPlain); evPlain == nil || evPlain.ReplyToMessageID != 0 || strings.Contains(string(plainJSON), "reply_to_message_id") {
+		t.Fatalf("non-reply must omit reply_to_message_id: ev=%+v json=%s", evPlain, plainJSON)
+	}
+	if evQ, _ := router.RouteUpdate(t.Context(), makeUserMsg(3, 1003, "private", "Вариант 1", &Message{MessageID: 503})); evQ == nil || evQ.Kind != KindReply || evQ.ReplyToMessageID != 503 {
+		t.Fatalf("tracked question reply = %+v, want ReplyToMessageID=503", evQ)
+	}
+	if evRet, _ := router.RouteUpdate(t.Context(), makeUserMsg(4, 1004, "private", "Причина возврата", &Message{MessageID: 504})); evRet == nil || evRet.Kind != KindReturnReason || evRet.ReplyToMessageID != 504 {
+		t.Fatalf("tracked return_reason = %+v, want ReplyToMessageID=504", evRet)
+	}
+	if evCmd, _ := router.RouteUpdate(t.Context(), makeUserMsg(5, 1005, "private", "/status", &Message{MessageID: 505})); evCmd == nil || evCmd.Kind != KindCommand || evCmd.ReplyToMessageID != 505 {
+		t.Fatalf("slash reply = %+v, want ReplyToMessageID=505", evCmd)
+	}
+
+	var mu sync.Mutex
+	var cleared []int64
+	var answered []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		if strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup") {
+			if id, ok := body["message_id"].(float64); ok {
+				cleared = append(cleared, int64(id))
+			}
+		} else if strings.HasSuffix(r.URL.Path, "/answerCallbackQuery") {
+			if txt, ok := body["text"].(string); ok {
+				answered = append(answered, txt)
+			}
+		}
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer srv.Close()
+
+	p, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	for _, ack := range []TelegramAckCallbackParams{
+		{CallbackQueryID: "cb-wave-1", MessageID: 77, Accepted: true, AckText: "Принято"},
+		{CallbackQueryID: "cb-card-1", MessageID: 88, DecisionKey: "card:12", Accepted: true, AckText: "Принято"},
+		{CallbackQueryID: "cb-ret-1", MessageID: 99, Accepted: true, AwaitingReason: true, ReviewID: "42", Rev: 3, AckText: "Причина"},
+	} {
+		raw, _ := json.Marshal(ack)
+		if _, err := p.handleTelegramAckCallback(t.Context(), raw); err != nil {
+			t.Fatalf("handleTelegramAckCallback(%s): %v", ack.CallbackQueryID, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cleared) != 2 || cleared[0] != 88 || cleared[1] != 99 || len(answered) != 3 {
+		t.Fatalf("cleared=%v (want [88 99]), answered=%v (want 3)", cleared, answered)
+	}
+}
+
+func TestHTMLChunkPreCutStackNoEmptyTagChunksAndSafeHTMLTruncation(t *testing.T) {
+	preChunks := SplitHTMLMessageChunks("Intro:\n<pre>line1  \n  indented_line_2\n  indented_line_3</pre>", 36)
+	if len(preChunks) < 2 || !strings.Contains(preChunks[0], "line1  \n</pre>") || !strings.HasPrefix(preChunks[1], "<pre>  indented") {
+		t.Fatalf("unexpected pre chunks (cutStack whitespace loss): %q", preChunks)
+	}
+	for i, ch := range preChunks {
+		if err := assertBalancedTelegramHTML(ch); err != nil || !hasVisibleHTMLContent(ch) {
+			t.Fatalf("preChunks[%d] invalid (%v): %q", i, err, ch)
+		}
+	}
+	if got := SplitHTMLMessageChunks("<b>   \n</b>", 40); len(got) != 0 {
+		t.Fatalf("tag-only input must yield nil chunks, got %q", got)
+	}
+	for _, sample := range []string{
+		"<b>" + strings.Repeat("a", 33) + "\n</b>",
+		"<pre><code>" + strings.Repeat("x", 22) + "\n   </code></pre>",
+		"<b>" + strings.Repeat("w", 28) + " </b><i>   </i>",
+	} {
+		chunks := SplitHTMLMessageChunks(sample, 40)
+		if len(chunks) == 0 {
+			t.Fatalf("expected non-empty chunks for %q", sample)
+		}
+		for i, ch := range chunks {
+			if err := assertBalancedTelegramHTML(ch); err != nil || !hasVisibleHTMLContent(ch) {
+				t.Fatalf("invalid/empty chunk[%d] for %q (%v): %q", i, sample, err, ch)
+			}
+		}
+	}
+
+	qHTML := FormatHTMLNotifyMessage(NotifyEvent{
+		EventType: "decision.blocked", TaskKey: "VRN-1354", GateLevel: "A1", QuestionID: "77",
+		Title: strings.Repeat("<tag>&", 200), Summary: strings.Repeat("a<b&c>d ", 180),
+		Options: []string{strings.Repeat("<opt>&", 20), strings.Repeat("val>", 20)}, Recommended: 1,
+		DeepLinkURI: "https://vernier.local/q/77?a=1&b=2",
+	}, RedactionSummary)
+	if utf8.RuneCountInString(qHTML) <= maxMessageRunes || assertBalancedTelegramHTML(qHTML) != nil || !strings.Contains(qHTML, `</a>`) {
+		t.Fatalf("formatQuestionHTMLNotifyMessage truncated/broke HTML (runes=%d)", utf8.RuneCountInString(qHTML))
+	}
+
+	var mu sync.Mutex
+	var edited []map[string]any
+	var sent []capturedSendMsg
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			edited = append(edited, body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":77}}`)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body capturedSendMsg
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			sent = append(sent, body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":78,"chat":{"id":700001,"type":"private"}}}`)
+		default:
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		}
+	}))
+	defer srv.Close()
+
+	p, err := newPluginWithBaseURL(nil, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	rawEdit, _ := json.Marshal(TelegramEditMessageParams{MessageID: 77, ParseMode: ParseModeHTML, Text: "<b>Стрим</b>\n<pre><code>" + strings.Repeat("if a &lt; b &amp;&amp; b &gt; 0 { ok() }\n", 120) + "</code></pre>"})
+	if _, err := p.handleTelegramEditMessage(t.Context(), rawEdit); err != nil {
+		t.Fatalf("handleTelegramEditMessage(longHTML): %v", err)
+	}
+	rawReply, _ := json.Marshal(TelegramReplyParams{ParseMode: ParseModeHTML, Text: "<b>Отчёт</b>\n<pre><code>" + strings.Repeat("x := a &lt; b &amp;&amp; c &gt; d\n", 1400) + "</code></pre>"})
+	if _, err := p.handleTelegramReply(t.Context(), rawReply); err != nil {
+		t.Fatalf("handleTelegramReply(veryLongHTML): %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	editText, _ := edited[0]["text"].(string)
+	if len(edited) != 1 || edited[0]["parse_mode"] != ParseModeHTML || assertBalancedTelegramHTML(editText) != nil || utf8.RuneCountInString(editText) > maxMessageRunes {
+		t.Fatalf("editMessageText invalid HTML/size: calls=%d runes=%d", len(edited), utf8.RuneCountInString(editText))
+	}
+	if len(sent) < 2 {
+		t.Fatalf("expected >=2 HTML chunks from handleTelegramReply, got %d", len(sent))
+	}
+	for i, req := range sent {
+		if req.ParseMode != ParseModeHTML || assertBalancedTelegramHTML(req.Text) != nil || !hasVisibleHTMLContent(req.Text) {
+			t.Fatalf("sent[%d] invalid HTML: parse_mode=%q", i, req.ParseMode)
+		}
+	}
+}
