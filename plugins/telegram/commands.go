@@ -57,6 +57,7 @@ var (
 	cardIDRe          = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	telegramHTMLTagRe = regexp.MustCompile(`(?i)</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>`)
 	fallbackTaskRe    = regexp.MustCompile(`(?i)\b(VRN-[1-9][0-9]*)\b`)
+	watchTaskKeyRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	fallbackReviewRe  = regexp.MustCompile(`(?i)\breview\s*#([1-9][0-9]*)\b`)
 	fallbackRevRe     = regexp.MustCompile(`(?i)\brev[:#\s]+([1-9][0-9]*)\b`)
 	fallbackQuestRe   = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])(?i:вопрос|question)\s*#([A-Za-z0-9._-]{1,32})`)
@@ -72,6 +73,8 @@ func DefaultBotCommands() []BotCommand {
 		ReloadBotCommand(),
 		DeveloperBotCommand(),
 		{Command: "task", Description: "Создать задачу: /task <описание>"},
+		{Command: "watch", Description: "Подписаться на задачу: /watch [TASK-N]"},
+		{Command: "unwatch", Description: "Отписаться от задачи: /unwatch TASK-N"},
 		{Command: "stop", Description: "Остановить задачу: /stop VRN-N"},
 		{Command: "pause", Description: "Приостановить автозапуск новых задач"},
 		{Command: "resume", Description: "Возобновить работу смены"},
@@ -367,10 +370,30 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *Inbo
 			ev.Kind, ev.Command, ev.Text = KindTaskPrompt, "task", arg
 			return ev
 		}
+	case "/watch":
+		return parseWatchSlash(ev, "watch", arg, true)
+	case "/unwatch":
+		return parseWatchSlash(ev, "unwatch", arg, false)
 	case "/merge", "/reload":
 		return parseMergeReloadSlash(ev, cmd, arg)
 	case "/developer":
 		return parseDeveloperSlash(ev, arg)
+	}
+	return nil
+}
+
+func parseWatchSlash(ev *InboundEvent, command, arg string, allowEmpty bool) *InboundEvent {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		if !allowEmpty {
+			return nil
+		}
+		ev.Kind, ev.Command = KindCommand, command
+		return ev
+	}
+	if key := strings.ToUpper(trimmed); watchTaskKeyRe.MatchString(key) {
+		ev.Kind, ev.Command, ev.TaskKey = KindCommand, command, key
+		return ev
 	}
 	return nil
 }
