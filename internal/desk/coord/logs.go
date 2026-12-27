@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,43 +27,36 @@ type LogBuffer interface {
 }
 
 type DispatchLogStream struct {
-	mu           sync.Mutex
-	dispatchID   int64
-	logPath      string
-	file         *os.File
-	ring         LogBuffer
-	fileWritten  int64
-	maxFileBytes int64
-	truncated    bool
-	closed       bool
-	lastSSEAt    time.Time
-	onPublish    func(dispatchID int64)
+	mu             sync.Mutex
+	dispatchID     int64
+	logPath        string
+	file           *os.File
+	fileOpenFailed bool
+	ring           LogBuffer
+	fileWritten    int64
+	maxFileBytes   int64
+	truncated      bool
+	closed         bool
+	lastSSEAt      time.Time
+	onPublish      func(dispatchID int64)
+	onClose        func(*DispatchLogStream)
 }
 
-func newDispatchLogStream(dispatchID int64, logPath string, maxFileBytes int64, onPublish func(int64), ring LogBuffer) (*DispatchLogStream, error) {
+func newDispatchLogStream(
+	dispatchID int64, logPath string, maxFileBytes int64,
+	onPublish func(int64), onClose func(*DispatchLogStream), ring LogBuffer,
+) *DispatchLogStream {
 	if maxFileBytes <= 0 {
 		maxFileBytes = coordinator.DefaultLogMaxBytes
 	}
-	var file *os.File
-	if strings.TrimSpace(logPath) != "" {
-		dir := filepath.Dir(logPath)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("create coordinator log dir: %w", err)
-		}
-		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("open coordinator log file: %w", err)
-		}
-		file = f
-	}
 	return &DispatchLogStream{
 		dispatchID:   dispatchID,
-		logPath:      logPath,
-		file:         file,
+		logPath:      strings.TrimSpace(logPath),
 		ring:         ring,
 		maxFileBytes: maxFileBytes,
 		onPublish:    onPublish,
-	}, nil
+		onClose:      onClose,
+	}
 }
 
 func (s *DispatchLogStream) Append(stream coordinator.StreamKind, line string) {
@@ -73,7 +67,9 @@ func (s *DispatchLogStream) Append(stream coordinator.StreamKind, line string) {
 	var shouldPublish bool
 	s.mu.Lock()
 	if !s.closed {
-		_, _ = s.ring.Write([]byte(formatted))
+		if s.ring != nil {
+			_, _ = s.ring.Write([]byte(formatted))
+		}
 		s.writeFileLocked(formatted)
 		if s.onPublish != nil && time.Since(s.lastSSEAt) >= coordLogSSEThrottle {
 			s.lastSSEAt = time.Now()
@@ -86,8 +82,28 @@ func (s *DispatchLogStream) Append(stream coordinator.StreamKind, line string) {
 	}
 }
 
+func (s *DispatchLogStream) ensureFileLocked() bool {
+	if s.file != nil {
+		return true
+	}
+	if s.fileOpenFailed || s.logPath == "" {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(s.logPath), 0o700); err != nil {
+		s.fileOpenFailed = true
+		return false
+	}
+	f, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		s.fileOpenFailed = true
+		return false
+	}
+	s.file = f
+	return true
+}
+
 func (s *DispatchLogStream) writeFileLocked(entry string) {
-	if s.file == nil || s.truncated {
+	if s.truncated || !s.ensureFileLocked() {
 		return
 	}
 	if s.fileWritten+int64(len(entry)) > s.maxFileBytes {
@@ -102,13 +118,23 @@ func (s *DispatchLogStream) writeFileLocked(entry string) {
 }
 
 func (s *DispatchLogStream) Tail(maxLines int) string {
+	lines, _ := s.tail(maxLines)
+	return lines
+}
+
+func (s *DispatchLogStream) tail(maxLines int) (string, bool) {
 	if s == nil {
-		return ""
+		return "", false
 	}
 	if maxLines <= 0 {
 		maxLines = defaultCoordLogTailLines
 	}
-	return s.ring.Tail(maxLines)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.ring == nil {
+		return "", false
+	}
+	return s.ring.Tail(maxLines), true
 }
 
 func (s *DispatchLogStream) Close() {
@@ -123,9 +149,15 @@ func (s *DispatchLogStream) Close() {
 	s.closed = true
 	f := s.file
 	s.file = nil
+	s.ring = nil
+	onClose := s.onClose
+	s.onClose = nil
 	s.mu.Unlock()
 	if f != nil {
 		_ = f.Close()
+	}
+	if onClose != nil {
+		onClose(s)
 	}
 }
 
@@ -165,17 +197,41 @@ func (ls *LogStore) Open(dispatchID int64) (*DispatchLogStream, string, error) {
 	if ls.baseDir != "" {
 		logPath = filepath.Join(ls.baseDir, fmt.Sprintf("dispatch-%d.log", dispatchID))
 	}
-	stream, err := newDispatchLogStream(dispatchID, logPath, ls.maxFileBytes, ls.onPublish, ls.newBuffer(defaultCoordLogRingBytes))
-	if err != nil {
-		return nil, "", err
+	var ring LogBuffer
+	if ls.newBuffer != nil {
+		ring = ls.newBuffer(defaultCoordLogRingBytes)
 	}
+	stream := newDispatchLogStream(dispatchID, logPath, ls.maxFileBytes, ls.onPublish, func(closed *DispatchLogStream) {
+		ls.detachStream(dispatchID, closed)
+	}, ring)
 	ls.mu.Lock()
-	if prev, ok := ls.streams[dispatchID]; ok {
-		prev.Close()
-	}
+	prev := ls.streams[dispatchID]
 	ls.streams[dispatchID] = stream
 	ls.mu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
 	return stream, logPath, nil
+}
+
+func (ls *LogStore) detachStream(dispatchID int64, stream *DispatchLogStream) {
+	if ls == nil {
+		return
+	}
+	ls.mu.Lock()
+	if cur, ok := ls.streams[dispatchID]; ok && cur == stream {
+		delete(ls.streams, dispatchID)
+	}
+	ls.mu.Unlock()
+}
+
+func (ls *LogStore) Len() int {
+	if ls == nil {
+		return 0
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return len(ls.streams)
 }
 
 func (ls *LogStore) Tail(dispatchID int64, maxLines int) (string, bool) {
@@ -185,13 +241,14 @@ func (ls *LogStore) Tail(dispatchID int64, maxLines int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return stream.Tail(maxLines), true
+	return stream.tail(maxLines)
 }
 
 func (ls *LogStore) CloseStream(dispatchID int64) {
-	ls.mu.RLock()
+	ls.mu.Lock()
 	stream := ls.streams[dispatchID]
-	ls.mu.RUnlock()
+	delete(ls.streams, dispatchID)
+	ls.mu.Unlock()
 	if stream != nil {
 		stream.Close()
 	}
@@ -203,6 +260,7 @@ func (ls *LogStore) CloseAll() {
 	for _, s := range ls.streams {
 		streams = append(streams, s)
 	}
+	clear(ls.streams)
 	ls.mu.Unlock()
 	for _, s := range streams {
 		s.Close()
@@ -218,6 +276,9 @@ func ReadTailFromFile(path string, maxLines int) (string, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
 		return "", err
 	}
 	defer f.Close()

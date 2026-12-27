@@ -79,6 +79,7 @@ func (s *DeskCoordinatorSupervisor) launchDispatchProcess(
 	spec.logStream = logStream
 	ad, err := s.launchManagedDispatch(spec)
 	if err != nil {
+		s.logs.CloseStream(spec.dispatch.ID)
 		logStream.Close()
 		s.recordLaunchBreakerFailure(err)
 		return err
@@ -95,10 +96,15 @@ func (spec managedDispatchSpec) processDir() string {
 }
 
 func (s *DeskCoordinatorSupervisor) cleanupDispatchFastFailure(ad *ActiveDispatch, res coordinator.RunResult, status string, maxTimedOut bool) {
-	if coordinator.IsPlanDispatch(ad.partKey) {
+	if ad == nil {
 		return
 	}
-	CoordinatorWorktrees().CleanupFastFailure(res, status, maxTimedOut, ad.resumed, s.fastFailCleanupWindow(), ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
+	if !coordinator.IsPlanDispatch(ad.partKey) {
+		if !CoordinatorWorktrees().CleanupFastFailure(res, status, maxTimedOut, ad.resumed, s.fastFailCleanupWindow(), ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA) {
+			s.recycleFinishedDispatchWorktree(ad, status)
+		}
+	}
+	s.pruneOrphanWorktreesForRepo(ad.repoPath)
 }
 
 func (s *DeskCoordinatorSupervisor) verifyPlanOutcome(taskID string) (string, string) {
