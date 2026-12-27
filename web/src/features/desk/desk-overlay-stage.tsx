@@ -181,6 +181,9 @@ export interface DeskOverlayStageProps {
   retrospectiveTask?: TodayShiftOverlayProps["retrospectiveTask"];
   chiefChatDraft?: string;
   onChiefChatDraftChange?: (next: string) => void;
+  chatMinimized?: boolean;
+  onMinimizeChat?: () => void;
+  onChatStreamingChange?: (streaming: boolean) => void;
 }
 
 const OVERLAY_WIDTH_BY_KIND: Record<Exclude<DeskOverlayMode, null>["kind"], string> = {
@@ -258,6 +261,7 @@ function renderOverlayContent(
           initialSettingsOpen={initialSettingsOpen} initialSettingsSection={initialSettingsSection}
           layout={props.chatLayout} onLayoutChange={props.onChatLayoutChange}
           onSessionsOpenChange={props.onChatSessionsOpenChange}
+          onMinimize={props.onMinimizeChat} onStreamingChange={props.onChatStreamingChange}
           onClose={onClose} onOpenEntity={onOpenEntityFromOverlay}
         />
       </React.Suspense>
@@ -292,10 +296,15 @@ function renderOverlayContent(
 }
 
 function DeskOverlayPanel(
-  props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] },
+  props: DeskOverlayStageProps & {
+    mode: Exclude<DeskOverlayMode, null>;
+    openDocIds: string[];
+    chatLayout: "drawer" | "expanded";
+    onChatLayoutChange: (next: "drawer" | "expanded") => void;
+  },
 ) {
   const tr = useT();
-  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">("drawer");
+  const { chatLayout, onChatLayoutChange } = props;
   const [chatSessionsOpen, setChatSessionsOpen] = React.useState(false);
   const isChatMode = props.mode.kind === "chat" || props.mode.kind === "coordinator";
   const panelKey =
@@ -320,7 +329,7 @@ function DeskOverlayPanel(
       exit="exit"
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "flex h-full max-h-[920px] w-full flex-col transition-[max-width] duration-200",
+        "pointer-events-auto flex h-full max-h-[920px] w-full flex-col transition-[max-width] duration-200",
         panelWidthClass,
       )}
     >
@@ -329,7 +338,7 @@ function DeskOverlayPanel(
           {
             ...props,
             chatLayout,
-            onChatLayoutChange: setChatLayout,
+            onChatLayoutChange,
             onChatSessionsOpenChange: setChatSessionsOpen,
           },
           tr,
@@ -340,7 +349,8 @@ function DeskOverlayPanel(
 }
 
 export function DeskOverlayStage(props: DeskOverlayStageProps) {
-  const { mode, onClose, sheets } = props;
+  const { mode, onClose, sheets, chatMinimized = false } = props;
+  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">("drawer");
   const openDocIds = React.useMemo(
     () =>
       sheets
@@ -348,8 +358,11 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
         .map((s) => s.docQuery),
     [sheets],
   );
+  const isChatMode = mode?.kind === "chat" || mode?.kind === "coordinator";
+  const isFloatingDrawer = isChatMode && chatLayout === "drawer";
+  const isHiddenMinimized = isChatMode && chatMinimized;
   const stageRef = React.useRef<HTMLDivElement>(null);
-  useOverlayFocusTrap(stageRef, mode?.kind ?? null);
+  useOverlayFocusTrap(stageRef, isFloatingDrawer || isHiddenMinimized ? null : (mode?.kind ?? null));
 
   return (
     <AnimatePresence>
@@ -359,18 +372,30 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           tabIndex={-1}
           key="desk-overlay-stage-backdrop"
           data-desk-overlay={mode.kind}
+          data-desk-overlay-blocking={isFloatingDrawer ? "false" : "true"}
+          data-desk-overlay-minimized={isHiddenMinimized ? "true" : "false"}
+          aria-hidden={isHiddenMinimized || undefined}
           variants={OVERLAY_BACKDROP_VARIANTS}
           initial="hidden"
           animate="visible"
           exit="exit"
-          onClick={onClose}
+          onClick={isFloatingDrawer ? undefined : onClose}
           className={cn(
-            "inset-0 flex flex-col items-center p-3 sm:p-6 outline-none",
-            "absolute z-40 justify-center bg-canvas/72 dark:bg-canvas/78 backdrop-blur-[6px]",
+            "inset-0 flex flex-col items-center p-3 sm:p-6 outline-none absolute z-40 justify-center",
+            isFloatingDrawer
+              ? "bg-transparent pointer-events-none"
+              : "bg-canvas/45 dark:bg-canvas/52 backdrop-blur-[6px]",
+            isHiddenMinimized && "hidden pointer-events-none",
           )}
         >
           <AnimatePresence mode="wait">
-            <DeskOverlayPanel {...props} mode={mode} openDocIds={openDocIds} />
+            <DeskOverlayPanel
+              {...props}
+              mode={mode}
+              openDocIds={openDocIds}
+              chatLayout={chatLayout}
+              onChatLayoutChange={setChatLayout}
+            />
           </AnimatePresence>
         </motion.div>
       )}
