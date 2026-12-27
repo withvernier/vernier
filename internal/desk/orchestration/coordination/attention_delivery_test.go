@@ -3,6 +3,7 @@ package coordination_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -453,5 +454,75 @@ WHERE r.parent_id = $1`, src2).Scan(&replyID, &replyBody, &authorship); err != n
 	finalRows := readAttentionRows(t, f, task)
 	if len(finalRows) != 3 || finalRows[2].Status != "replied" || finalRows[2].CompletedAt == nil {
 		t.Fatalf("expected 3rd task_attention row closed as replied, got %+v", finalRows)
+	}
+}
+
+func TestAttentionDeliveryDraftProfileFallbackOnFastProfileError(t *testing.T) {
+	f := newChiefFixture(t)
+	svc := f.app.coordination()
+	svc.StopCoordinator()
+	svc.StopCoordinatorChief()
+
+	// Case 1: fast profile fails zero-tool validation and no builtin fast binary is on PATH -> falls back to primary chief profile.
+	svc.SetCoordinatorLookPath(func(bin string) (string, error) {
+		if bin == "custom-chief" {
+			return "/usr/local/bin/custom-chief", nil
+		}
+		return "", errors.New("not found")
+	})
+	svc.CoordinatorEngine().SetRunnerProfile("custom-fast", coordinator.RunnerProfile{
+		Label: "Broken Fast", Binary: "",
+	})
+	svc.CoordinatorEngine().SetRunnerProfile("custom-chief", coordinator.RunnerProfile{
+		Label: "Custom Chief", Binary: "custom-chief", Args: []string{"--mode", "chat"},
+		Parser: coordinator.ParserText, PromptMode: coordinator.PromptModeStdin,
+	})
+	execAttentionSQL(t, f, "UPDATE coordinator_settings SET chief_enabled = true, chief_profile = 'custom-chief' WHERE id = 1")
+
+	task1 := f.createApprovedTask(t, "Fallback to primary chief profile", []string{"pkg/a.go"})
+	sendRoutableAttention(t, f, task1)
+	execAttentionSQL(t, f, "UPDATE task_attention SET created_at = statement_timestamp() - interval '3 seconds' WHERE task_id = $1", task1)
+
+	draft := &stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{Output: `{"kind":"thread_reply","body":"Fallback chief draft ready."}`}, nil
+	}}
+	svc.SetCoordinatorChiefExecutor(draft)
+	if err := svc.CoordinatorEngine().ReconcileOnce(t.Context()); err != nil {
+		t.Fatalf("ReconcileOnce (fallback): %v", err)
+	}
+
+	rows1 := readAttentionRows(t, f, task1)
+	if len(rows1) != 1 || rows1[0].Status != "waiting_approval" || rows1[0].OutcomeKind == nil || *rows1[0].OutcomeKind != "thread_reply" {
+		t.Fatalf("expected waiting_approval thread_reply, got %+v", rows1)
+	}
+	reqs1 := draft.snapshotReqs()
+	if len(reqs1) != 1 || reqs1[0].ProfileID != "custom-chief" || reqs1[0].Timeout != 25*time.Second ||
+		!reqs1[0].Ephemeral || coordinator.ValidateZeroToolProfile(reqs1[0].Profile) != nil {
+		t.Fatalf("expected fallback to hardened custom-chief profile, got %+v", reqs1)
+	}
+
+	// Case 2: resolveFastChiefProfile returns an error and fallback chief profile also fails validation -> escalates cleanly without invoking executor.
+	svc.SetCoordinatorLookPath(func(string) (string, error) {
+		return "", errors.New("not found")
+	})
+	svc.CoordinatorEngine().SetRunnerProfile("broken-chief", coordinator.RunnerProfile{
+		Label: "Broken Chief", Binary: "",
+	})
+	execAttentionSQL(t, f, "UPDATE coordinator_settings SET chief_enabled = true, chief_profile = 'broken-chief' WHERE id = 1")
+
+	task2 := f.createApprovedTask(t, "Broken profile escalates cleanly", []string{"pkg/a.go"})
+	sendRoutableAttention(t, f, task2)
+	execAttentionSQL(t, f, "UPDATE task_attention SET created_at = statement_timestamp() - interval '3 seconds' WHERE task_id = $1", task2)
+
+	if err := svc.CoordinatorEngine().ReconcileOnce(t.Context()); err != nil {
+		t.Fatalf("ReconcileOnce (broken profile): %v", err)
+	}
+	rows2 := readAttentionRows(t, f, task2)
+	if len(rows2) != 1 || rows2[0].Status != "escalated" || rows2[0].ActionCardID == nil ||
+		rows2[0].ChiefTurnID != nil || rows2[0].OutcomeKind == nil || *rows2[0].OutcomeKind != "operator_escalation" {
+		t.Fatalf("expected operator_escalation when both fast and chief profiles fail validation, got %+v", rows2)
+	}
+	if reqs2 := draft.snapshotReqs(); len(reqs2) != 1 {
+		t.Fatalf("expected no additional Chief executor call when profile validation fails, got %+v", reqs2)
 	}
 }
