@@ -93,10 +93,12 @@ func stackBaseForPartWithState(ctx context.Context, s Snapshot, t Task, p PartSp
 	if len(siblings) == 0 {
 		return nil
 	}
-	requiredSet, requiredList := collectRequiredStackSiblingsCached(ctx, st, s, t, p, siblings)
-	best := selectBestStackCandidate(ctx, st, p, siblings, requiredSet, requiredList)
+	deps := transitivePartDeps(s, t, p)
+	requiredSet, requiredList := collectRequiredStackSiblingsCached(ctx, st, s, t, p, siblings, deps)
+	allowed := filterAllowedStackCandidates(t, p, siblings, deps)
+	best := selectBestStackCandidate(ctx, st, p, allowed, requiredSet, requiredList)
 	if best == nil {
-		return buildStackBaseDiamond(ctx, st, t, p, requiredList)
+		return buildAllowedStackBaseDiamond(ctx, st, t, p, requiredList, deps)
 	}
 	return buildStackBaseCandidateCached(ctx, st, t, p, best.task, best.part, best.label(), true)
 }
@@ -229,8 +231,7 @@ func (g *pendingGroup) verifyStackCandidatesWithHead(ctx context.Context, r gitc
 	}
 }
 
-func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState, s Snapshot, t Task, p PartSpec, siblings []stackCandidate) (map[string]bool, []stackCandidate) {
-	deps := transitivePartDeps(s, t, p)
+func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState, s Snapshot, t Task, p PartSpec, siblings []stackCandidate, deps map[string]bool) (map[string]bool, []stackCandidate) {
 	derived := s.derivedPathsForBranch(t.Repo, t.Branch, nil)
 	requiredSet := make(map[string]bool, len(siblings))
 	var requiredList []stackCandidate
