@@ -292,10 +292,11 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 }
 func (b *TelegramBridge) Notify(ctx context.Context, ev pluginapi.NotifyEvent, confidentiality string) error {
 	c := strings.TrimSpace(confidentiality)
-	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEventForTelegram(ev, c), Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
-	if err == nil && res.Status == plugins.NotifyStatusSent {
+	private := strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))
+	if !private {
 		b.cacheQuestionOptionsFromEvent(ev)
 	}
+	_, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEventForTelegram(ev, c), Visibility: plugins.NotifyVisibility(c), Private: private})
 	return err
 }
 func (b *TelegramBridge) NotifyStats() plugins.NotifyDispatcherStats { return b.dispatcher.Stats() }
