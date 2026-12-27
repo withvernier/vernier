@@ -4,11 +4,15 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { PairEscalatedPartSpec } from './pairEscalatedPartSpec.ts';
 
 export interface PairFinishRequest {
   auto_merge?: boolean;
   checks_passed: boolean;
+  escalate_to_plan_waves?: boolean;
   escalation_override?: boolean;
+  /** @nullable */
+  escalation_parts?: PairEscalatedPartSpec[] | null;
   reflexion_ok?: boolean;
   run_id: number;
   sha?: string;

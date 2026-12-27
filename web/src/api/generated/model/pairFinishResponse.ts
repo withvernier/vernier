@@ -4,15 +4,23 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { PairEscalationHandoff } from './pairEscalationHandoff.ts';
 
 export interface PairFinishResponse {
+  escalated_mode?: string;
+  escalation_handoff?: PairEscalationHandoff;
   escalation_level?: string;
   /** @nullable */
   escalation_reasons?: string[] | null;
+  latest_tree_sha?: string;
+  live_ref?: string;
   merge_error?: string;
   merge_kind?: string;
   merged?: boolean;
+  mode?: string;
   policy_profile?: string;
+  preserved_evidence?: number;
+  preserved_snapshots?: number;
   ready_to_merge?: boolean;
   request_id: number;
   rev: number;

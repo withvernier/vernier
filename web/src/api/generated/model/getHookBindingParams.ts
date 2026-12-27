@@ -10,4 +10,5 @@ export type GetHookBindingParams = {
   part?: string;
   worktree?: string;
   run?: string;
+  lease_fingerprint?: string;
 };

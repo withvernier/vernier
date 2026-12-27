@@ -28,9 +28,24 @@
       "ActionResult": {
         "additionalProperties": false,
         "properties": {
+          "a0_invalidated": {
+            "type": "boolean"
+          },
+          "changed_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "check": {
             "format": "int64",
             "type": "integer"
+          },
+          "checkpoint_tree_sha": {
+            "type": "string"
           },
           "delivery": {
             "type": "string"
@@ -38,6 +53,12 @@
           "handoff": {
             "format": "int64",
             "type": "integer"
+          },
+          "hold_active": {
+            "type": "boolean"
+          },
+          "lease_fingerprint": {
+            "type": "string"
           },
           "letter": {
             "format": "int64",
@@ -52,6 +73,16 @@
               "array",
               "null"
             ]
+          },
+          "live_snapshot": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
           },
           "request": {
             "format": "int64",
@@ -927,6 +958,40 @@
         ],
         "type": "object"
       },
+      "Auth": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_logins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "allow_local_cookie": {
+            "type": "boolean"
+          },
+          "allowed_oauth_issuers": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "oauth_default_role": {
+            "type": "string"
+          },
+          "session_ttl": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "AuthProviderInfo": {
         "additionalProperties": false,
         "properties": {
@@ -1140,6 +1205,32 @@
           "override_rate",
           "a1_followed_count",
           "a1_total_count"
+        ],
+        "type": "object"
+      },
+      "Backup": {
+        "additionalProperties": false,
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "interval": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "keep": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timeout": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interval",
+          "keep",
+          "timeout"
         ],
         "type": "object"
       },
@@ -1465,6 +1556,40 @@
           "token_login_enabled",
           "auth_providers"
         ],
+        "type": "object"
+      },
+      "CaptureLiveSnapshotRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_kind": {
+            "type": "string"
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "file_blobs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "parent_tree_sha": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "CheckOutcomeItem": {
@@ -2259,6 +2384,18 @@
           "accept": {
             "type": "boolean"
           },
+          "accept_unobserved": {
+            "type": "boolean"
+          },
+          "accept_unobserved_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "approve_plan": {
             "type": "boolean"
           },
@@ -2458,6 +2595,33 @@
         ],
         "type": "object"
       },
+      "CompatWarning": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_key": {
+            "type": "string"
+          },
+          "env_var": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "shadowed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "env_var",
+          "canonical_key",
+          "replacement",
+          "message"
+        ],
+        "type": "object"
+      },
       "Component": {
         "additionalProperties": false,
         "properties": {
@@ -2495,6 +2659,53 @@
           "container",
           "code",
           "capabilities"
+        ],
+        "type": "object"
+      },
+      "Config": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/Auth"
+          },
+          "backup": {
+            "$ref": "#/components/schemas/Backup"
+          },
+          "coordinator": {
+            "$ref": "#/components/schemas/Coordinator"
+          },
+          "database": {
+            "$ref": "#/components/schemas/Database"
+          },
+          "eval": {
+            "$ref": "#/components/schemas/Eval"
+          },
+          "git": {
+            "$ref": "#/components/schemas/Git"
+          },
+          "integrations": {
+            "$ref": "#/components/schemas/Integrations"
+          },
+          "logging": {
+            "$ref": "#/components/schemas/Logging"
+          },
+          "plugins": {
+            "$ref": "#/components/schemas/Plugins"
+          },
+          "rag": {
+            "$ref": "#/components/schemas/RAG"
+          },
+          "server": {
+            "$ref": "#/components/schemas/Server"
+          },
+          "startup": {
+            "$ref": "#/components/schemas/Startup"
+          }
+        },
+        "required": [
+          "backup",
+          "startup",
+          "integrations"
         ],
         "type": "object"
       },
@@ -2589,6 +2800,60 @@
         "required": [
           "records"
         ],
+        "type": "object"
+      },
+      "Coordinator": {
+        "additionalProperties": false,
+        "properties": {
+          "chief_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "config_dir": {
+            "type": "string"
+          },
+          "host_cli_max_parallel": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "host_cli_sem_dir": {
+            "type": "string"
+          },
+          "host_cli_sem_wait_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_parallel": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "runner_allowed_binaries": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trusted_mcp_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "worker_gomaxprocs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "CoordinatorActionCardView": {
@@ -3714,6 +3979,54 @@
         ],
         "type": "object"
       },
+      "CreateOperatorHunkNoteInput": {
+        "additionalProperties": false,
+        "properties": {
+          "blob_oid": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "hunk_fingerprint": {
+            "type": "string"
+          },
+          "hunk_header": {
+            "type": "string"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "live_snapshot_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "parent_note_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "part": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tree_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
       "Criteria": {
         "additionalProperties": false,
         "properties": {
@@ -3823,6 +4136,44 @@
           "p50_ms",
           "p95_ms"
         ],
+        "type": "object"
+      },
+      "Database": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_insecure_tls": {
+            "type": "boolean"
+          },
+          "auto_backup": {
+            "type": "boolean"
+          },
+          "auto_download": {
+            "type": "boolean"
+          },
+          "bin": {
+            "type": "string"
+          },
+          "cache_dir": {
+            "type": "string"
+          },
+          "max_conns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mirror_url": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "statement_timeout_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "DayActiveRunItem": {
@@ -4246,6 +4597,23 @@
         ],
         "type": "object"
       },
+      "DeleteOperatorHunkNoteResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
+        ],
+        "type": "object"
+      },
       "DetectedRunner": {
         "additionalProperties": false,
         "properties": {
@@ -4309,6 +4677,10 @@
             "type": "string"
           },
           "line_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_note_id": {
             "format": "int64",
             "type": "integer"
           }
@@ -4529,6 +4901,52 @@
         ],
         "type": "object"
       },
+      "EffectiveConfigResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/Config"
+          },
+          "config_path": {
+            "type": "string"
+          },
+          "env_audit": {
+            "$ref": "#/components/schemas/EnvAuditReport"
+          },
+          "loaded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "provenance": {
+            "items": {
+              "$ref": "#/components/schemas/Provenance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/CompatWarning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "config",
+          "loaded_at",
+          "provenance",
+          "env_audit"
+        ],
+        "type": "object"
+      },
       "Entity": {
         "additionalProperties": false,
         "properties": {
@@ -4543,6 +4961,30 @@
           "id",
           "name"
         ],
+        "type": "object"
+      },
+      "EnvAuditReport": {
+        "additionalProperties": false,
+        "properties": {
+          "deprecated": {
+            "items": {
+              "$ref": "#/components/schemas/CompatWarning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unknown": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "EpisodeTrace": {
@@ -4725,6 +5167,29 @@
         },
         "type": "object"
       },
+      "Eval": {
+        "additionalProperties": false,
+        "properties": {
+          "gomaxprocs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "no_shared_node_modules_symlink": {
+            "type": "boolean"
+          },
+          "slots": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "temp_dir": {
+            "type": "string"
+          },
+          "worktree_copy_node_modules": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ExitInterviewRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4840,6 +5305,52 @@
         "required": [
           "path",
           "body"
+        ],
+        "type": "object"
+      },
+      "FileProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "epistemic": {
+            "type": "string"
+          },
+          "hunks": {
+            "items": {
+              "$ref": "#/components/schemas/HunkProvenance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "old_blob_oid": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "label",
+          "epistemic",
+          "reason"
         ],
         "type": "object"
       },
@@ -4966,6 +5477,27 @@
           "first_error_events",
           "context_bytes_total"
         ],
+        "type": "object"
+      },
+      "Git": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_fetch": {
+            "type": "boolean"
+          },
+          "mergiraf_bin": {
+            "type": "string"
+          },
+          "push_on_merge": {
+            "type": "boolean"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "structural_merge": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "GitDiffResponse": {
@@ -5271,7 +5803,13 @@
           "critical_status": {
             "type": "string"
           },
+          "hold_active": {
+            "type": "boolean"
+          },
           "holder": {
+            "type": "string"
+          },
+          "lease_fingerprint": {
             "type": "string"
           },
           "parent_run_id": {
@@ -5376,8 +5914,14 @@
               "null"
             ]
           },
+          "lease_fingerprint": {
+            "type": "string"
+          },
           "lease_key_id": {
             "type": "string"
+          },
+          "lease_unchanged": {
+            "type": "boolean"
           },
           "policy_lease": {
             "$ref": "#/components/schemas/PolicyLease"
@@ -5438,6 +5982,48 @@
           "title",
           "excerpt",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "HunkProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "epistemic": {
+            "type": "string"
+          },
+          "hunk_fingerprint": {
+            "type": "string"
+          },
+          "hunk_header": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "old_blob_oid": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "hunk_header",
+          "hunk_fingerprint",
+          "label",
+          "epistemic",
+          "reason"
         ],
         "type": "object"
       },
@@ -5753,6 +6339,75 @@
         ],
         "type": "object"
       },
+      "Integrations": {
+        "additionalProperties": false,
+        "properties": {
+          "embed_http_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "embed_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "git_remote_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jira_retry_budget": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jira_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "llama_startup_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_file_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pdf_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pr_hosts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PRHost"
+            },
+            "type": "object"
+          },
+          "pr_timeout": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tree_max_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tree_max_files": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "jira_timeout",
+          "jira_retry_budget",
+          "git_remote_timeout",
+          "pr_timeout",
+          "llama_startup_timeout",
+          "embed_timeout",
+          "embed_http_timeout",
+          "pdf_timeout",
+          "max_file_bytes",
+          "tree_max_bytes",
+          "tree_max_files"
+        ],
+        "type": "object"
+      },
       "KnowledgeDecisionDocument": {
         "additionalProperties": false,
         "properties": {
@@ -6037,6 +6692,159 @@
         ],
         "type": "object"
       },
+      "LiveSnapshotRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_kind": {
+            "type": "string"
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "file_blobs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "parent_tree_sha": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "ref_oid": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "task_id",
+          "part",
+          "repo",
+          "seq",
+          "tree_sha",
+          "file_blobs",
+          "trigger_kind",
+          "origin_kind",
+          "actor_kind",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "LiveTreeSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_kind": {
+            "type": "string"
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "file_blobs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "parent_tree_sha": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "base_sha",
+          "tree_sha",
+          "live_ref",
+          "file_blobs",
+          "trigger_kind",
+          "origin_kind",
+          "actor_kind",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "Logging": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "LogsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6141,6 +6949,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "self_heal": {
+            "type": "boolean"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -6166,6 +6977,9 @@
         "additionalProperties": false,
         "properties": {
           "combinedTreeOid": {
+            "type": "string"
+          },
+          "diagnostic": {
             "type": "string"
           },
           "merged": {
@@ -6198,6 +7012,18 @@
             "format": "int64",
             "type": "integer"
           },
+          "selfHealed": {
+            "type": "boolean"
+          },
+          "skippedItems": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBatchSkippedItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "target": {
             "type": "string"
           },
@@ -6216,6 +7042,33 @@
           "mergedCount",
           "requestCount",
           "mergedItems"
+        ],
+        "type": "object"
+      },
+      "MergeBatchSkippedItem": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "tasks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
         ],
         "type": "object"
       },
@@ -7181,6 +8034,132 @@
         ],
         "type": "object"
       },
+      "OperatorHunkNote": {
+        "additionalProperties": false,
+        "properties": {
+          "author_id": {
+            "type": "string"
+          },
+          "blob_oid": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "confidentiality": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current_blob_oid": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "hunk_fingerprint": {
+            "type": "string"
+          },
+          "hunk_header": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "latest_request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "latest_tree_sha": {
+            "type": "string"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "live_snapshot_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "parent_note_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "part": {
+            "type": "string"
+          },
+          "promoted_comment_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "part",
+          "repo",
+          "file_path",
+          "author_id",
+          "body",
+          "status",
+          "confidentiality",
+          "stale",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "OperatorHunkNotesListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "confidentiality": {
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorHunkNote"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "confidentiality",
+          "notes"
+        ],
+        "type": "object"
+      },
       "OptimizationMetricsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -7350,6 +8329,21 @@
         ],
         "type": "object"
       },
+      "PRHost": {
+        "additionalProperties": false,
+        "properties": {
+          "api_base": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "type": "object"
+      },
       "PRInfo": {
         "additionalProperties": false,
         "properties": {
@@ -7437,6 +8431,12 @@
       "PairAbortResponse": {
         "additionalProperties": false,
         "properties": {
+          "live_ref_cleaned": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
           "rev": {
             "format": "int64",
             "type": "integer"
@@ -7464,6 +8464,239 @@
         ],
         "type": "object"
       },
+      "PairEscalatedPartSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "depends": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "required_checks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "paths"
+        ],
+        "type": "object"
+      },
+      "PairEscalationHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "current_tree_sha": {
+            "type": "string"
+          },
+          "escalated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/PairPreservedEvidence"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from_mode": {
+            "type": "string"
+          },
+          "from_session_mode": {
+            "type": "string"
+          },
+          "invariants": {
+            "$ref": "#/components/schemas/WorkspaceModeInvariants"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PairEscalatedPartSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "snapshot_digest": {
+            "type": "string"
+          },
+          "source_run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "stale_evidence_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "taint_source": {
+            "type": "string"
+          },
+          "tainted": {
+            "type": "boolean"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "to_mode": {
+            "type": "string"
+          },
+          "to_session_mode": {
+            "type": "string"
+          },
+          "tree_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/LiveTreeSnapshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "valid_evidence_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wave_plan": {
+            "$ref": "#/components/schemas/WavePlanResponse"
+          },
+          "write_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/WriteBlobSnapshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from_mode",
+          "to_mode",
+          "from_session_mode",
+          "to_session_mode",
+          "source_run_id",
+          "task_id",
+          "task_key",
+          "repo",
+          "root",
+          "branch",
+          "base_sha",
+          "current_tree_sha",
+          "live_ref",
+          "escalated_at",
+          "reason",
+          "tainted",
+          "invariants",
+          "allowed_paths",
+          "parts",
+          "write_snapshots",
+          "tree_snapshots",
+          "evidence",
+          "valid_evidence_count",
+          "stale_evidence_count",
+          "snapshot_digest"
+        ],
+        "type": "object"
+      },
+      "PairEvidenceRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "check_key": {
+            "type": "string"
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "exit_code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "check_key",
+          "tree_sha",
+          "passed",
+          "exit_code",
+          "evidence_ref",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
       "PairFinishRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7473,8 +8706,20 @@
           "checks_passed": {
             "type": "boolean"
           },
+          "escalate_to_plan_waves": {
+            "type": "boolean"
+          },
           "escalation_override": {
             "type": "boolean"
+          },
+          "escalation_parts": {
+            "items": {
+              "$ref": "#/components/schemas/PairEscalatedPartSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "reflexion_ok": {
             "type": "boolean"
@@ -7499,6 +8744,12 @@
       "PairFinishResponse": {
         "additionalProperties": false,
         "properties": {
+          "escalated_mode": {
+            "type": "string"
+          },
+          "escalation_handoff": {
+            "$ref": "#/components/schemas/PairEscalationHandoff"
+          },
           "escalation_level": {
             "type": "string"
           },
@@ -7511,6 +8762,12 @@
               "null"
             ]
           },
+          "latest_tree_sha": {
+            "type": "string"
+          },
+          "live_ref": {
+            "type": "string"
+          },
           "merge_error": {
             "type": "string"
           },
@@ -7520,8 +8777,19 @@
           "merged": {
             "type": "boolean"
           },
+          "mode": {
+            "type": "string"
+          },
           "policy_profile": {
             "type": "string"
+          },
+          "preserved_evidence": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "preserved_snapshots": {
+            "format": "int64",
+            "type": "integer"
           },
           "ready_to_merge": {
             "type": "boolean"
@@ -7558,6 +8826,25 @@
         ],
         "type": "object"
       },
+      "PairPreservedEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/PairEvidenceRecord"
+          },
+          "stale_reason": {
+            "type": "string"
+          },
+          "valid_for_current_tree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "record",
+          "valid_for_current_tree"
+        ],
+        "type": "object"
+      },
       "PairStartRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7568,6 +8855,9 @@
             "type": "string"
           },
           "holder": {
+            "type": "string"
+          },
+          "mode": {
             "type": "string"
           },
           "paths": {
@@ -7616,6 +8906,15 @@
           "branch": {
             "type": "string"
           },
+          "initial_tree_sha": {
+            "type": "string"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
           "part": {
             "type": "string"
           },
@@ -7629,6 +8928,9 @@
           "run_id": {
             "format": "int64",
             "type": "integer"
+          },
+          "session_mode": {
+            "type": "string"
           },
           "task_id": {
             "type": "string"
@@ -7653,6 +8955,9 @@
       "PartActionability": {
         "additionalProperties": false,
         "properties": {
+          "action_scope": {
+            "type": "string"
+          },
           "available_actions": {
             "items": {
               "type": "string"
@@ -7661,6 +8966,15 @@
               "array",
               "null"
             ]
+          },
+          "blocked_by_part": {
+            "type": "string"
+          },
+          "blocked_by_task": {
+            "type": "string"
+          },
+          "blocked_hint": {
+            "type": "string"
           },
           "completion": {
             "$ref": "#/components/schemas/ActionabilityCompletion"
@@ -8139,6 +9453,24 @@
         ],
         "type": "object"
       },
+      "Plugins": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_custom": {
+            "type": "boolean"
+          },
+          "custom_dir": {
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "pins_file": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PolicyLease": {
         "additionalProperties": false,
         "properties": {
@@ -8151,13 +9483,22 @@
               "null"
             ]
           },
+          "critical_status": {
+            "type": "string"
+          },
           "expires_at": {
             "format": "int64",
             "type": "integer"
           },
+          "hold_active": {
+            "type": "boolean"
+          },
           "issued_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "lease_fingerprint": {
+            "type": "string"
           },
           "part_key": {
             "type": "string"
@@ -8179,6 +9520,9 @@
           },
           "taint_blocked": {
             "type": "boolean"
+          },
+          "task_id": {
+            "type": "string"
           },
           "task_key": {
             "type": "string"
@@ -8800,6 +10144,173 @@
         ],
         "type": "object"
       },
+      "PromoteOperatorHunkNoteInput": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": "string"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "line_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PromoteOperatorHunkNoteResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "$ref": "#/components/schemas/OperatorHunkNote"
+          },
+          "promoted_comment_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "note",
+          "promoted_comment_id",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "Provenance": {
+        "additionalProperties": false,
+        "properties": {
+          "deprecated": {
+            "type": "boolean"
+          },
+          "env_var": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ProvenanceReport": {
+        "additionalProperties": false,
+        "properties": {
+          "coverage": {
+            "type": "string"
+          },
+          "epistemic": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileProvenance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_unobserved_diff": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ProvenanceSummary"
+          },
+          "unobserved_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "epistemic",
+          "coverage",
+          "files",
+          "has_unobserved_diff",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ProvenanceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_observed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "blind_edit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "carried_over": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "human_direct": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "not_observed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_files": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unobserved_diff": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_files",
+          "agent_observed",
+          "blind_edit",
+          "carried_over",
+          "human_direct",
+          "unobserved_diff",
+          "not_observed"
+        ],
+        "type": "object"
+      },
       "QuestionImpact": {
         "additionalProperties": false,
         "properties": {
@@ -8834,6 +10345,70 @@
           "start",
           "end"
         ],
+        "type": "object"
+      },
+      "RAG": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_roots": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "embed_allow_insecure_http": {
+            "type": "boolean"
+          },
+          "embed_api_key": {
+            "type": "string"
+          },
+          "embed_model": {
+            "type": "string"
+          },
+          "embed_provider": {
+            "type": "string"
+          },
+          "embed_url": {
+            "type": "string"
+          },
+          "llama_cache_dir": {
+            "type": "string"
+          },
+          "llama_embed_model": {
+            "type": "string"
+          },
+          "llama_idle_ttl": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "llama_rerank_model": {
+            "type": "string"
+          },
+          "llama_server_bin": {
+            "type": "string"
+          },
+          "models_dir": {
+            "type": "string"
+          },
+          "rerank_api_key": {
+            "type": "string"
+          },
+          "rerank_model": {
+            "type": "string"
+          },
+          "rerank_provider": {
+            "type": "string"
+          },
+          "rerank_url": {
+            "type": "string"
+          },
+          "vector_backend": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Reason": {
@@ -8910,6 +10485,37 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "RecordWriteBlobSnapshotRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "prev_blob_oid": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tool_call_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
         ],
         "type": "object"
       },
@@ -9371,6 +10977,389 @@
         ],
         "type": "object"
       },
+      "ReviewProvenanceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "base_sha": {
+            "type": "string"
+          },
+          "base_tree_sha": {
+            "type": "string"
+          },
+          "has_snapshot": {
+            "type": "boolean"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "prev_request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ProvenanceReport"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rev": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rev",
+          "task_id",
+          "request_id",
+          "has_snapshot",
+          "provenance"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadAnchor": {
+        "additionalProperties": false,
+        "properties": {
+          "base_sha": {
+            "type": "string"
+          },
+          "base_tree_sha": {
+            "type": "string"
+          },
+          "blob_oid": {
+            "type": "string"
+          },
+          "compare_request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "hunk_fingerprint": {
+            "type": "string"
+          },
+          "hunk_header": {
+            "type": "string"
+          },
+          "line_key": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scope_kind": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_kind"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadHypothesis": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence_note": {
+            "type": "string"
+          },
+          "epistemic_class": {
+            "type": "string"
+          },
+          "grounded_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "statement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "epistemic_class",
+          "statement",
+          "grounded_by",
+          "confidence_note"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadObservedFact": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "type": "string"
+          },
+          "cited": {
+            "type": "boolean"
+          },
+          "epistemic_class": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "statement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "epistemic_class",
+          "source",
+          "statement",
+          "cited"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "blob_oid": {
+            "description": "Optional Git blob OID of file_path",
+            "type": "string"
+          },
+          "compare_request_id": {
+            "description": "Optional prior review_request ID for decision_delta",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dry_run": {
+            "description": "Assemble server facts and prompt without invoking the LLM subprocess",
+            "type": "boolean"
+          },
+          "file_path": {
+            "description": "Relative file path for hunk or file scope",
+            "type": "string"
+          },
+          "history": {
+            "description": "Optional ephemeral prior subthread turns",
+            "items": {
+              "$ref": "#/components/schemas/ReviewSubthreadTurn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "hunk_fingerprint": {
+            "description": "Optional SHA-256 hunk fingerprint",
+            "type": "string"
+          },
+          "hunk_header": {
+            "description": "Optional unified diff hunk header",
+            "type": "string"
+          },
+          "line_key": {
+            "description": "Optional line anchor key",
+            "type": "string"
+          },
+          "part": {
+            "description": "Optional plan part filter (e.g. R1)",
+            "type": "string"
+          },
+          "profile_id": {
+            "description": "Optional CLI profile ID (hardened to 0 write tools)",
+            "type": "string"
+          },
+          "question": {
+            "description": "Operator question for the read-only advisor",
+            "type": "string"
+          },
+          "repo": {
+            "description": "Optional repository key",
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Optional review_request ID anchor",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope_kind": {
+            "description": "Diff anchor granularity: hunk, file, or decision_delta",
+            "enum": [
+              "hunk",
+              "file",
+              "decision_delta"
+            ],
+            "type": "string"
+          },
+          "tree_sha": {
+            "description": "Optional immutable tree_sha anchor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_kind",
+          "question"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_hypotheses": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSubthreadHypothesis"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/ReviewSubthreadAnchor"
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "executed": {
+            "type": "boolean"
+          },
+          "grounding_status": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "observed_facts": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSubthreadObservedFact"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "private_notes_excluded": {
+            "type": "boolean"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "unknowns": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSubthreadUnknown"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "zero_tool_verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "anchor",
+          "ephemeral",
+          "read_only",
+          "zero_tool_verified",
+          "private_notes_excluded",
+          "executed",
+          "summary",
+          "observed_facts",
+          "agent_hypotheses",
+          "unknowns",
+          "grounding_status"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadTurn": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "type": "object"
+      },
+      "ReviewSubthreadUnknown": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic",
+          "status",
+          "reason",
+          "source"
+        ],
+        "type": "object"
+      },
       "RiskProfile": {
         "additionalProperties": false,
         "properties": {
@@ -9480,6 +11469,13 @@
           "level": {
             "type": "string"
           },
+          "loop_pattern": {
+            "type": "string"
+          },
+          "loop_pattern_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "step_input_tokens": {
             "format": "int64",
             "type": "integer"
@@ -9580,6 +11576,186 @@
           "edits_after_last_test",
           "max_same_file_edits",
           "rot"
+        ],
+        "type": "object"
+      },
+      "RunSnapshotDiffResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "base_tree": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PatchFile"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "from_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "head_tree": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "to_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "to_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "repo",
+          "base_tree",
+          "head_tree",
+          "files"
+        ],
+        "type": "object"
+      },
+      "RunSnapshotsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "blob_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "live_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "live_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/LiveSnapshotRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "part": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "write_blob_snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/RunWriteBlobSnapshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "task_id",
+          "part",
+          "repo",
+          "live_ref",
+          "active",
+          "live_count",
+          "blob_count",
+          "live_snapshots",
+          "write_blob_snapshots"
+        ],
+        "type": "object"
+      },
+      "RunWriteBlobSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "prev_blob_oid": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "task_id",
+          "part",
+          "repo",
+          "seq",
+          "tool_call_id",
+          "file_path",
+          "prev_blob_oid",
+          "new_blob_oid",
+          "origin_kind",
+          "created_at"
         ],
         "type": "object"
       },
@@ -10210,6 +12386,82 @@
         ],
         "type": "object"
       },
+      "Server": {
+        "additionalProperties": false,
+        "properties": {
+          "container_mode": {
+            "type": "boolean"
+          },
+          "db_max_conns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "mcp_allowed_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "public_host": {
+            "type": "string"
+          },
+          "public_url": {
+            "type": "string"
+          },
+          "rag_allowed_roots": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "runner_allowed_binaries": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trusted_proxies": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ui_dir": {
+            "type": "string"
+          },
+          "worktree_gc_age": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "worktree_gc_interval": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "SkillTokenCacheUsage": {
         "additionalProperties": false,
         "properties": {
@@ -10483,6 +12735,19 @@
           "samples",
           "p50_ms",
           "p90_ms"
+        ],
+        "type": "object"
+      },
+      "Startup": {
+        "additionalProperties": false,
+        "properties": {
+          "migration_idle_timeout": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "migration_idle_timeout"
         ],
         "type": "object"
       },
@@ -10799,6 +13064,9 @@
       "TaskActionability": {
         "additionalProperties": false,
         "properties": {
+          "action_scope": {
+            "type": "string"
+          },
           "available_actions": {
             "items": {
               "type": "string"
@@ -10807,6 +13075,15 @@
               "array",
               "null"
             ]
+          },
+          "blocked_by_part": {
+            "type": "string"
+          },
+          "blocked_by_task": {
+            "type": "string"
+          },
+          "blocked_hint": {
+            "type": "string"
           },
           "code": {
             "type": "string"
@@ -11721,6 +13998,18 @@
         ],
         "type": "object"
       },
+      "UpdateOperatorHunkNoteInput": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Waiting": {
         "additionalProperties": false,
         "properties": {
@@ -12623,6 +14912,399 @@
         ],
         "type": "object"
       },
+      "WorkerLiveStreamCheckpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "a0_invalidated": {
+            "type": "boolean"
+          },
+          "actor_kind": {
+            "type": "string"
+          },
+          "base_sha": {
+            "type": "string"
+          },
+          "changed_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "diff_url": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "parent_tree_sha": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "tree_sha",
+          "trigger_kind",
+          "origin_kind",
+          "actor_kind",
+          "live_ref",
+          "file_count",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WorkerLiveStreamEpisodeSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "blind_edit_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "coverage": {
+            "type": "string"
+          },
+          "current_phase": {
+            "type": "string"
+          },
+          "edits_after_last_test": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "phases": {
+            "items": {
+              "$ref": "#/components/schemas/PhaseSpan"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "test_runs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "test_runs_failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "test_runs_passed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_steps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "coverage",
+          "total_steps",
+          "test_runs",
+          "test_runs_passed",
+          "test_runs_failed",
+          "edits_after_last_test"
+        ],
+        "type": "object"
+      },
+      "WorkerLiveStreamEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_kind": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "critical_status": {
+            "type": "string"
+          },
+          "diff_url": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "from_tree_sha": {
+            "type": "string"
+          },
+          "hold_active": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lease_fingerprint": {
+            "type": "string"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "prev_blob_oid": {
+            "type": "string"
+          },
+          "redacted": {
+            "type": "boolean"
+          },
+          "repeat": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sanitized": {
+            "type": "boolean"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshot_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshot_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subtype": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "tree_sha": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "id",
+          "kind",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "WorkerLiveStreamLease": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "critical_status": {
+            "type": "string"
+          },
+          "hold_active": {
+            "type": "boolean"
+          },
+          "lease_fingerprint": {
+            "type": "string"
+          },
+          "part_state": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "taint_blocked": {
+            "type": "boolean"
+          },
+          "verdict": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "hold_active",
+          "taint_blocked"
+        ],
+        "type": "object"
+      },
+      "WorkerLiveStreamSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerLiveStreamCheckpoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cursor_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "diff_base_url": {
+            "type": "string"
+          },
+          "dispatch_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "episode": {
+            "$ref": "#/components/schemas/WorkerLiveStreamEpisodeSummary"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerLiveStreamEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "lease": {
+            "$ref": "#/components/schemas/WorkerLiveStreamLease"
+          },
+          "live_ref": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "redacted_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "rev": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sanitized_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "topology": {
+            "type": "string"
+          },
+          "total_events": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "rev",
+          "run_id",
+          "task_id",
+          "part",
+          "repo",
+          "mode",
+          "topology",
+          "active",
+          "status",
+          "live_ref",
+          "cursor_seq",
+          "total_events",
+          "sanitized_count",
+          "redacted_count",
+          "lease",
+          "episode",
+          "checkpoints",
+          "events",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "WorkspaceAction": {
         "additionalProperties": false,
         "properties": {
@@ -12643,8 +15325,16 @@
           "editor": {
             "type": "string"
           },
+          "file": {
+            "type": "string"
+          },
           "head": {
             "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           },
           "run": {
             "format": "int64",
@@ -12675,6 +15365,38 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "WorkspaceModeInvariants": {
+        "additionalProperties": false,
+        "properties": {
+          "a0_required": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "no_human_surveillance": {
+            "type": "boolean"
+          },
+          "shared_snapshot_model": {
+            "type": "boolean"
+          },
+          "stable_prefix_preserved": {
+            "type": "boolean"
+          },
+          "two_d_ifc_enforced": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "a0_required",
+          "two_d_ifc_enforced",
+          "no_human_surveillance",
+          "stable_prefix_preserved",
+          "shared_snapshot_model"
         ],
         "type": "object"
       },
@@ -12732,6 +15454,9 @@
           "head": {
             "type": "string"
           },
+          "holdActive": {
+            "type": "boolean"
+          },
           "part": {
             "type": "string"
           },
@@ -12759,6 +15484,56 @@
           "state",
           "comparison",
           "blocked"
+        ],
+        "type": "object"
+      },
+      "WriteBlobSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "new_blob_oid": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "prev_blob_oid": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "run_id",
+          "file_path",
+          "new_blob_oid",
+          "origin_kind",
+          "created_at"
         ],
         "type": "object"
       },
@@ -14493,6 +17268,34 @@
         "summary": "Inspect status and saved outcome of an idempotent command"
       }
     },
+    "/api/config/effective": {
+      "get": {
+        "operationId": "get-effective-config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveConfigResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read effective process configuration with provenance and redacted secrets"
+      }
+    },
     "/api/coordinator/autonomy": {
       "get": {
         "operationId": "get-coordinator-autonomy",
@@ -15877,6 +18680,152 @@
           }
         },
         "summary": "Read the current sanitized worktree diff for a coordinator dispatch (operator-only)"
+      }
+    },
+    "/api/coordinator/dispatches/{id}/live-stream": {
+      "get": {
+        "operationId": "get-coordinator-dispatch-live-stream",
+        "parameters": [
+          {
+            "description": "Work run or coordinator dispatch identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Work run or coordinator dispatch identifier",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Return events strictly after this sequence number",
+            "explode": false,
+            "in": "query",
+            "name": "after_seq",
+            "schema": {
+              "description": "Return events strictly after this sequence number",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of events to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum number of events to return",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Include Tier-1 write_blob events (true/false, default true)",
+            "explode": false,
+            "in": "query",
+            "name": "include_blobs",
+            "schema": {
+              "description": "Include Tier-1 write_blob events (true/false, default true)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerLiveStreamSnapshot"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Read normalized, sanitized live-stream events for a coordinator dispatch (operator-only)",
+        "tags": [
+          "Coordinator"
+        ]
       }
     },
     "/api/coordinator/dispatches/{id}/logs": {
@@ -18230,6 +21179,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "lease_fingerprint",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -18241,7 +21198,14 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-VRN-Lease-Fingerprint": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -19178,7 +22142,7 @@
             "description": "Internal Server Error"
           }
         },
-        "summary": "Abort an active operator-only pair session"
+        "summary": "Abort an active operator-only pair live-thread session"
       }
     },
     "/api/pair/finish": {
@@ -19256,7 +22220,7 @@
             "description": "Internal Server Error"
           }
         },
-        "summary": "Finish an operator-only pair fast-track session"
+        "summary": "Finish or escalate an operator-only pair live-thread session"
       }
     },
     "/api/pair/start": {
@@ -19334,7 +22298,7 @@
             "description": "Internal Server Error"
           }
         },
-        "summary": "Start an operator-only pair fast-track session"
+        "summary": "Start an operator-only pair live-thread session"
       }
     },
     "/api/plan-check/{id}": {
@@ -20492,6 +23456,106 @@
         "summary": "Read single review request detail with openspec, evidence reports, and diff comments"
       }
     },
+    "/api/reviews/{id}/provenance": {
+      "get": {
+        "operationId": "get-review-provenance",
+        "parameters": [
+          {
+            "description": "Review request ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Review request ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewProvenanceResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Read deterministic HunkProvenance projection for a review request without running Git (ADR-0061)",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
     "/api/revision": {
       "get": {
         "operationId": "get-revision",
@@ -20777,6 +23841,624 @@
           }
         },
         "summary": "Stop a running CLI agent process group and release its work_run (operator-only)"
+      }
+    },
+    "/api/runs/{id}/live-stream": {
+      "get": {
+        "operationId": "get-run-live-stream",
+        "parameters": [
+          {
+            "description": "Work run or coordinator dispatch identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Work run or coordinator dispatch identifier",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Return events strictly after this sequence number",
+            "explode": false,
+            "in": "query",
+            "name": "after_seq",
+            "schema": {
+              "description": "Return events strictly after this sequence number",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of events to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum number of events to return",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Include Tier-1 write_blob events (true/false, default true)",
+            "explode": false,
+            "in": "query",
+            "name": "include_blobs",
+            "schema": {
+              "description": "Include Tier-1 write_blob events (true/false, default true)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerLiveStreamSnapshot"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Read normalized, sanitized live-stream events for a work_run over EpisodeRecorder and two-tier snapshots (operator-only)",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/runs/{id}/snapshots": {
+      "get": {
+        "operationId": "list-run-snapshots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after_seq",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "blob_after_seq",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "trigger_kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "file_path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSnapshotsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Read Level-1 write-blob and Level-2 live snapshots for a work_run (DB-only)",
+        "tags": [
+          "Work"
+        ]
+      },
+      "post": {
+        "operationId": "create-run-live-snapshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureLiveSnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSnapshotRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Capture or record a Level-2 WorktreeTreeSHA checkpoint in refs/vernier/live/\u003crun_id\u003e",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/runs/{id}/snapshots/blobs": {
+      "post": {
+        "operationId": "create-run-write-blob-snapshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordWriteBlobSnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunWriteBlobSnapshot"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Record a Level-1 O(1) per-file write blob snapshot for an active work_run",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/runs/{id}/snapshots/diff": {
+      "get": {
+        "operationId": "diff-run-snapshots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "from_seq",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "to_seq",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "from_id",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "to_id",
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "from_tree",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "to_tree",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSnapshotDiffResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Compute bounded tree..tree unified diff between two live checkpoints",
+        "tags": [
+          "Work"
+        ]
       }
     },
     "/api/search": {
@@ -21380,6 +25062,877 @@
           }
         },
         "summary": "Record a worker outcome for an assigned task_attention obligation (ADR-0058)"
+      }
+    },
+    "/api/tasks/{id}/hunk-notes": {
+      "get": {
+        "operationId": "list-task-hunk-notes",
+        "parameters": [
+          {
+            "description": "Task UUID, key, or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key, or number",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional plan part filter (e.g. R1)",
+            "explode": false,
+            "in": "query",
+            "name": "part",
+            "schema": {
+              "description": "Optional plan part filter (e.g. R1)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional review_request ID filter",
+            "explode": false,
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "description": "Optional review_request ID filter",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional note status filter",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Optional note status filter",
+              "enum": [
+                "active",
+                "resolved",
+                "promoted"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorHunkNotesListResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "List private operator hunk notes and team review threads for a task (ADR-0062, ADR-0063)",
+        "tags": [
+          "Work"
+        ]
+      },
+      "post": {
+        "operationId": "create-task-hunk-note",
+        "parameters": [
+          {
+            "description": "Task UUID, key, or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key, or number",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOperatorHunkNoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorHunkNote"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Create a private operator hunk note or reply in a team review thread (ADR-0062, ADR-0063)",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/tasks/{id}/hunk-notes/{note_id}": {
+      "delete": {
+        "operationId": "delete-task-hunk-note",
+        "parameters": [
+          {
+            "description": "Task UUID, key, or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key, or number",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Operator hunk note ID",
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "description": "Operator hunk note ID",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOperatorHunkNoteResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Delete a private operator hunk note and cascade its thread replies",
+        "tags": [
+          "Work"
+        ]
+      },
+      "patch": {
+        "operationId": "update-task-hunk-note",
+        "parameters": [
+          {
+            "description": "Task UUID, key, or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key, or number",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Operator hunk note ID",
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "description": "Operator hunk note ID",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOperatorHunkNoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorHunkNote"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Update body or active/resolved status of a private operator hunk note",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/tasks/{id}/hunk-notes/{note_id}/promote": {
+      "post": {
+        "operationId": "promote-task-hunk-note",
+        "parameters": [
+          {
+            "description": "Task UUID, key, or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key, or number",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Operator hunk note ID",
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "description": "Operator hunk note ID",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteOperatorHunkNoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromoteOperatorHunkNoteResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Explicitly promote a private hunk note into an immutable review_diff_comment",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/tasks/{id}/provenance": {
+      "get": {
+        "operationId": "get-task-provenance",
+        "parameters": [
+          {
+            "description": "Task UUID, VRN-N key, or numeric ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, VRN-N key, or numeric ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional plan part filter (e.g. R1)",
+            "explode": false,
+            "in": "query",
+            "name": "part",
+            "schema": {
+              "description": "Optional plan part filter (e.g. R1)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional review_request ID filter",
+            "explode": false,
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "description": "Optional review_request ID filter",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewProvenanceResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Read deterministic HunkProvenance projection for a task part or review request without running Git (ADR-0061)",
+        "tags": [
+          "Work"
+        ]
+      }
+    },
+    "/api/tasks/{id}/review-subthread": {
+      "post": {
+        "operationId": "post-task-review-subthread",
+        "parameters": [
+          {
+            "description": "Task UUID, key (e.g. VRN-1224), or number",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task UUID, key (e.g. VRN-1224), or number",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSubthreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSubthreadResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Run an ephemeral Read-only Review Subthread grounded on FactSheet, EpisodeTrace, snapshots, HunkProvenance, Evaluator, and specs (ADR-0063 §5)",
+        "tags": [
+          "Work"
+        ]
       }
     },
     "/api/telemetry": {
