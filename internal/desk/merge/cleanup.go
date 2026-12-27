@@ -122,12 +122,41 @@ func cleanupStatusAllowsRemoval(statusOut string) (allowed bool, hasAllowedIgnor
 	return true, hasAllowedIgnored
 }
 
+var allowedIgnoredCleanupPaths = []string{
+	"web/node_modules",
+	"web/dist",
+	"internal/desk/ui/dist",
+	"docs-site/node_modules",
+	"docs-site/.vitepress/cache",
+	"docs-site/.vitepress/dist",
+	"docs-site/.vitepress/generated-sidebar.json",
+	"node_modules",
+	"bin",
+	"dist",
+	"tmp",
+	".vrn",
+	".vrn-agent",
+	".ctx",
+	".cache",
+}
+
 func isAllowedIgnoredCleanupEntry(entry string) bool {
 	if !strings.HasPrefix(entry, "!! ") {
 		return false
 	}
-	rel := strings.TrimPrefix(entry, "!! ")
-	return rel == "web/node_modules" || rel == "web/node_modules/" || strings.HasPrefix(rel, "web/node_modules/")
+	rel := strings.TrimSuffix(strings.TrimPrefix(entry, "!! "), "/")
+	if rel == "" {
+		return false
+	}
+	if rel == ".DS_Store" || strings.HasSuffix(rel, "/.DS_Store") {
+		return true
+	}
+	for _, allowed := range allowedIgnoredCleanupPaths {
+		if rel == allowed || strings.HasPrefix(rel, allowed+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeCleanupBranch(raw string) string {

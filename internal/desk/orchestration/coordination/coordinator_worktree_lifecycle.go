@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
@@ -63,6 +64,7 @@ func (s *DeskCoordinatorSupervisor) acquireDispatchWorktree(
 	ctx context.Context, q *dbgen.Queries, repo gitcheck.Repository, d CoordinatorDispatch, baseRef string,
 ) (wtPath, branch, baseSHA string, err error) {
 	s.recyclePriorPartWorktrees(ctx, q, repo.Path, d)
+	s.PruneOrphanWorktrees(ctx, q, repo, 0)
 	if s.worktreePool != nil {
 		wtPath, branch, baseSHA, err = s.worktreePool.Acquire(ctx, repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
 	} else {
@@ -77,7 +79,11 @@ func (s *DeskCoordinatorSupervisor) acquireDispatchWorktree(
 		return "", "", "", err
 	}
 	if expectedSHA := strings.TrimSpace(d.StackBaseSHA); expectedSHA != "" && baseSHA != expectedSHA {
-		deskruntime.CleanupRunnerWorktreeContext(ctx, repo.Path, wtPath, branch)
+		if s.worktreePool != nil {
+			s.worktreePool.Release(ctx, repo.Path, wtPath, branch)
+		} else {
+			deskruntime.CleanupRunnerWorktreeContext(ctx, repo.Path, wtPath, branch)
+		}
 		err = fmt.Errorf("фактическая база worktree (%.7s) не совпадает с подтверждённой принятой основой (%.7s)", baseSHA, expectedSHA)
 		s.recordLaunchBreakerFailure(err)
 		return "", "", "", err
@@ -86,6 +92,134 @@ func (s *DeskCoordinatorSupervisor) acquireDispatchWorktree(
 		deskruntime.ProvisionWorktreeNodeModules(ctx, repo.Path, wtPath)
 	}
 	return wtPath, branch, baseSHA, nil
+}
+
+// PruneOrphanWorktrees safely removes orphaned .worktrees/coord-* directories in repo
+// that are not tracked by any active dispatch, active work_run, unmerged completed dispatch,
+// or idle WorktreePool slot.
+func (s *DeskCoordinatorSupervisor) PruneOrphanWorktrees(
+	ctx context.Context, q *dbgen.Queries, repo gitcheck.Repository, grace time.Duration,
+) coord.PruneOrphansResult {
+	if s == nil || q == nil || strings.TrimSpace(repo.Path) == "" {
+		return coord.PruneOrphansResult{}
+	}
+	protectedPaths, protectedBranches := s.activeWorktreeProtections()
+	bindings, err := q.HookListActiveBindings(ctx, dbgen.HookListActiveBindingsParams{})
+	if err != nil {
+		return coord.PruneOrphansResult{}
+	}
+	for _, b := range bindings {
+		if key := canonicalWorktreePath(b.Root); key != "" {
+			protectedPaths[key] = struct{}{}
+		}
+		if br := strings.TrimPrefix(strings.TrimSpace(b.Branch), "refs/heads/"); br != "" {
+			protectedBranches[br] = struct{}{}
+		}
+	}
+	rows, err := q.CoordinatorListDispatches(ctx, priorPartWorktreeLookupLimit)
+	if err != nil {
+		return coord.PruneOrphansResult{}
+	}
+	preserveUnmerged := make(map[string]struct{})
+	for _, row := range rows {
+		br := strings.TrimPrefix(strings.TrimSpace(row.Branch), "refs/heads/")
+		if isActiveDispatchStatus(row.Status) {
+			if key := canonicalWorktreePath(row.WorktreePath); key != "" {
+				protectedPaths[key] = struct{}{}
+			}
+			if br != "" {
+				protectedBranches[br] = struct{}{}
+			}
+			continue
+		}
+		if row.Status == coordinator.DispatchCompleted && br != "" {
+			preserveUnmerged[br] = struct{}{}
+		}
+	}
+	pool := s.worktreePool
+	if pool == nil {
+		pool = coord.NewWorktreePool(runnerWorktreeRuntime{}, 0)
+	}
+	return pool.PruneOrphans(ctx, repo.Path, coord.OrphanPruneOptions{
+		ProtectedPaths:           protectedPaths,
+		ProtectedBranches:        protectedBranches,
+		PreserveUnmergedBranches: preserveUnmerged,
+		TargetBranch:             repo.Branch,
+		GraceWindow:              grace,
+	})
+}
+
+func (s *DeskCoordinatorSupervisor) pruneOrphanWorktreesForRepo(repoPath string) {
+	if s == nil || s.app == nil || s.app.DB == nil || strings.TrimSpace(repoPath) == "" {
+		return
+	}
+	repo, ok := s.resolveRepoByPath(repoPath)
+	if !ok {
+		repo = gitcheck.Repository{Path: repoPath, Branch: "main"}
+	}
+	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
+		s.PruneOrphanWorktrees(ctx, q, repo, 0)
+	})
+}
+
+func (s *DeskCoordinatorSupervisor) recycleFinishedDispatchWorktree(ad *ActiveDispatch, status string) bool {
+	if s == nil || ad == nil || status != coordinator.DispatchCompleted || ad.resumed {
+		return false
+	}
+	if strings.TrimSpace(ad.repoPath) == "" || strings.TrimSpace(ad.worktreePath) == "" || strings.TrimSpace(ad.branch) == "" {
+		return false
+	}
+	if s.isWorktreeActive(ad.worktreePath) || !coord.IsCoordinatorWorktreePath(ad.repoPath, ad.worktreePath, ad.branch) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), coord.CleanupGitTimeout)
+	defer cancel()
+	if !CoordinatorWorktrees().Empty(ctx, ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA) {
+		return false
+	}
+	if s.worktreePool != nil {
+		return s.worktreePool.Release(ctx, ad.repoPath, ad.worktreePath, ad.branch)
+	}
+	deskruntime.CleanupRunnerWorktreeContext(ctx, ad.repoPath, ad.worktreePath, ad.branch)
+	return false
+}
+
+func (s *DeskCoordinatorSupervisor) resolveRepoByPath(repoPath string) (gitcheck.Repository, bool) {
+	target := canonicalWorktreePath(repoPath)
+	if target == "" || s == nil || s.app == nil {
+		return gitcheck.Repository{}, false
+	}
+	if repo, ok := s.app.ActiveRepo(); ok && canonicalWorktreePath(repo.Path) == target {
+		return repo, true
+	}
+	for _, repo := range s.app.Repos {
+		if canonicalWorktreePath(repo.Path) == target {
+			return repo, true
+		}
+	}
+	return gitcheck.Repository{}, false
+}
+
+func (s *DeskCoordinatorSupervisor) activeWorktreeProtections() (map[string]struct{}, map[string]struct{}) {
+	paths := make(map[string]struct{})
+	branches := make(map[string]struct{})
+	if s == nil {
+		return paths, branches
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ad := range s.active {
+		if ad == nil {
+			continue
+		}
+		if key := canonicalWorktreePath(ad.worktreePath); key != "" {
+			paths[key] = struct{}{}
+		}
+		if br := strings.TrimPrefix(strings.TrimSpace(ad.branch), "refs/heads/"); br != "" {
+			branches[br] = struct{}{}
+		}
+	}
+	return paths, branches
 }
 
 func (s *DeskCoordinatorSupervisor) recyclePriorPartWorktrees(ctx context.Context, q *dbgen.Queries, repoPath string, d CoordinatorDispatch) {
