@@ -579,6 +579,7 @@ func pluginsFor(a *App) (*plugindesk.Runtime, error) {
 		OperatorToken:   creds.OperatorToken(),
 		TelegramActions: newAppTelegramActions(a),
 		GitHubSink:      newAppGitHubSink(a),
+		ConfluenceSink:  newAppConfluenceSink(a),
 	}, a.pluginCfg)
 	if err != nil {
 		return nil, err
