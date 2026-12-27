@@ -213,6 +213,10 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if e.app == nil || e.app.DB == nil {
 		return CoordinatorChiefWakeResponse{}, errors.New("база данных не инициализирована")
 	}
+	instr := coord.TruncateOperatorInstruction(req.Instruction)
+	if resp, handled, err := e.tryExecuteLockFreeFastChat(ctx, req, instr); handled || err != nil {
+		return resp, err
+	}
 	releasePreempt, _ := e.preempt.preemptForInteractive()
 	e.turnMu.Lock()
 	releasePreempt()
@@ -222,7 +226,7 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
-	now, instr := time.Now().UTC(), coord.TruncateOperatorInstruction(req.Instruction)
+	now := time.Now().UTC()
 	batch := coordinator.CoalescedBatch{
 		BatchID: fmt.Sprintf("wake-%d", now.UnixMilli()), Priority: coordinator.PriorityP0,
 		TriggerKinds: []string{"operator_message"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
@@ -234,25 +238,17 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
-	if e.shouldUseFastChat(req, instr) {
-		if fastTurn, fallback, fErr := e.executeFastChatTurn(ctx, q, snap, sess, batch, instr); fErr != nil {
-			return CoordinatorChiefWakeResponse{}, fErr
-		} else if !fallback {
-			return CoordinatorChiefWakeResponse{
-				Session: coord.MapCoordinatorSessionRow(sess), Turn: coord.TurnViewFromRow(fastTurn),
-				Cards: []CoordinatorActionCardView{}, Silent: true, StateDigest: snap.StateDigest,
-			}, nil
-		}
-	}
 	sess, turn, cards, deferred, rejected, err := e.executeMainTurn(ctx, q, snap, sess, batch, instr, req.ProfileID)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
 	var ephTurnView *CoordinatorTurnView
-	if ephTurn, ephCards, ephDeferred, ephRejected, ran := e.maybeRunEphemeralIntake(ctx, q, snap, sess.ID, req); ran {
-		v := coord.TurnViewFromRow(ephTurn)
-		ephTurnView = &v
-		cards, deferred, rejected = append(cards, ephCards...), deferred+ephDeferred, append(rejected, ephRejected...)
+	if !shouldSkipWakeIntake(req) {
+		if ephTurn, ephCards, ephDeferred, ephRejected, ran := e.maybeRunEphemeralIntake(ctx, q, snap, sess.ID, req); ran {
+			v := coord.TurnViewFromRow(ephTurn)
+			ephTurnView = &v
+			cards, deferred, rejected = append(cards, ephCards...), deferred+ephDeferred, append(rejected, ephRejected...)
+		}
 	}
 	return CoordinatorChiefWakeResponse{
 		Session: coord.MapCoordinatorSessionRow(sess), Turn: coord.TurnViewFromRow(turn), EphemeralTurn: ephTurnView,
@@ -317,11 +313,12 @@ func (e *ChiefEngine) PersistActionCards(
 		}
 		rationaleJSON, rErr := json.Marshal(card.Rationale)
 		pgops.LogNonFatalErr("chief.marshal_card_rationale", rErr)
-		var exp *time.Time
+		ttl := coord.DefaultActionCardTTL(card.Kind)
 		if card.ExpiresInSeconds > 0 {
-			t := time.Now().UTC().Add(time.Duration(card.ExpiresInSeconds) * time.Second)
-			exp = &t
+			ttl = time.Duration(card.ExpiresInSeconds) * time.Second
 		}
+		expTime := time.Now().UTC().Add(ttl)
+		exp := &expTime
 		inserted, iErr := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
 			TurnID: turnID, Kind: card.Kind, Priority: int32(card.Priority), RiskLevel: card.RiskLevel,
 			Confidentiality: conf, DedupeKey: card.DedupeKey, StateDigest: card.StateDigest,
@@ -370,7 +367,7 @@ func (e *ChiefEngine) decideCard(ctx context.Context, cardID int64, req Coordina
 	if card.Status != coordinator.CardStatusPending {
 		return CoordinatorCardDecideResponse{}, coord.ChiefConflictError{Message: fmt.Sprintf("карточка #%d уже имеет статус %s", card.ID, card.Status)}
 	}
-	snap, err := e.BuildStateSnapshot(ctx, q)
+	snap, err := e.cards().SnapshotReadOnly(ctx, q)
 	if err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
@@ -492,7 +489,7 @@ func (e *ChiefEngine) computeStateDigest(ctx context.Context) (string, error) {
 	if e.app == nil || e.app.DB == nil {
 		return "", errors.New("база данных не инициализирована")
 	}
-	snap, err := e.BuildStateSnapshot(ctx, dbgen.New(e.app.DB))
+	snap, err := e.cards().SnapshotReadOnly(ctx, dbgen.New(e.app.DB))
 	return snap.StateDigest, err
 }
 func (e *ChiefEngine) verifyActionCardCitations(ctx context.Context, q *dbgen.Queries, card coordinator.ActionCardDraft) error {

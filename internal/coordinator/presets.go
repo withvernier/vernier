@@ -22,6 +22,12 @@ var builtinPresetOrder = []string{
 	"opencode-acp",
 }
 
+var fastBuiltinPresetOrder = []string{
+	"agy-fast",
+	"claude-haiku",
+	"codex-mini",
+}
+
 // DefaultEnvAllow returns the safe allowlist of environment variables forwarded to child CLI agents.
 // Operator and connector tokens are never included.
 func DefaultEnvAllow() []string {
@@ -96,6 +102,48 @@ func BuiltinPresets() map[string]RunnerProfile {
 			EnvAllow:   slices.Clone(allow),
 		},
 	}
+}
+
+// FastBuiltinPresetOrder returns the deterministic order of built-in fast runner presets.
+func FastBuiltinPresetOrder() []string {
+	return slices.Clone(fastBuiltinPresetOrder)
+}
+
+// FastBuiltinPresets returns lightweight, low-latency CLI runner presets for Fast Chat and digest turns.
+func FastBuiltinPresets() map[string]RunnerProfile {
+	allow := DefaultEnvAllow()
+	return map[string]RunnerProfile{
+		"agy-fast": {
+			Label:      "Antigravity Fast (agy --effort low)",
+			Binary:     "agy",
+			Args:       []string{"--dangerously-skip-permissions", "--effort", "low", "--output-format", "stream-json", "-p={{prompt}}"},
+			Parser:     ParserClaudeJSONL,
+			PromptMode: PromptModeArg,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"claude-haiku": {
+			Label:      "Claude Code Haiku (claude --model haiku)",
+			Binary:     "claude",
+			Args:       []string{"--dangerously-skip-permissions", "--model", "haiku", "-p", "--output-format", "stream-json", "--verbose"},
+			Parser:     ParserClaudeJSONL,
+			PromptMode: PromptModeStdin,
+			EnvAllow:   slices.Clone(allow),
+		},
+		"codex-mini": {
+			Label:      "Codex Mini (codex --model codex-mini)",
+			Binary:     "codex",
+			Args:       []string{"--model", "codex-mini", "--sandbox", "workspace-write", "exec", "--json", "-"},
+			Parser:     ParserCodexJSONL,
+			PromptMode: PromptModeStdin,
+			EnvAllow:   slices.Clone(allow),
+		},
+	}
+}
+
+// LookupFastBuiltinPreset returns a built-in fast runner preset by profile ID.
+func LookupFastBuiltinPreset(id string) (RunnerProfile, bool) {
+	prof, ok := FastBuiltinPresets()[strings.ToLower(strings.TrimSpace(id))]
+	return prof, ok
 }
 
 // IsACPProfile reports whether a runner profile uses the ACP JSON-RPC transport.

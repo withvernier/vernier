@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/locale"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/schedule"
 )
 
 const (
@@ -135,15 +140,208 @@ func hasWordPrefix(text, prefix string) bool {
 	}
 }
 
+func shouldSkipWakeIntake(req CoordinatorChiefWakeRequest) bool {
+	return req.skipIntake || (req.Force && !req.IncludeIntake && strings.TrimSpace(req.Instruction) != "")
+}
+
+func (e *ChiefEngine) tryExecuteLockFreeFastChat(
+	ctx context.Context, req CoordinatorChiefWakeRequest, instr string,
+) (CoordinatorChiefWakeResponse, bool, error) {
+	if !e.shouldUseFastChat(req, instr) {
+		return CoordinatorChiefWakeResponse{}, false, nil
+	}
+	q := dbgen.New(e.app.DB)
+	snap, err := e.buildFastStateSnapshot(ctx, q)
+	if err != nil {
+		return CoordinatorChiefWakeResponse{}, true, err
+	}
+	sess, err := e.ensureFastChatSession(ctx, q, snap)
+	if err != nil {
+		return CoordinatorChiefWakeResponse{}, true, err
+	}
+	now := time.Now().UTC()
+	batch := coordinator.CoalescedBatch{
+		BatchID: fmt.Sprintf("wake-%d", now.UnixMilli()), Priority: coordinator.PriorityP0,
+		TriggerKinds: []string{"operator_message"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
+		HasOperatorMsg: true, RawEventCount: 1, FirstEventAt: now, FlushedAt: now,
+		Events: []coordinator.CoalescedEvent{{Kind: "operator_message", EntityKey: "operator", Priority: coordinator.PriorityP0, Rev: snap.Rev, Instruction: instr, CollapsedCount: 1, FirstSeenAt: now, LastSeenAt: now}},
+	}
+	fastTurn, fallback, fErr := e.executeFastChatTurn(ctx, q, snap, sess, batch, instr)
+	if fErr != nil {
+		return CoordinatorChiefWakeResponse{}, true, fErr
+	}
+	if fallback {
+		return CoordinatorChiefWakeResponse{}, false, nil
+	}
+	e.coalescer.Budget().RecordProcessedEvents(1)
+	return CoordinatorChiefWakeResponse{
+		Session: coord.MapCoordinatorSessionRow(sess), Turn: coord.TurnViewFromRow(fastTurn),
+		Cards: []CoordinatorActionCardView{}, Silent: true, StateDigest: snap.StateDigest,
+	}, true, nil
+}
+
+func (e *ChiefEngine) ensureFastChatSession(
+	ctx context.Context, q *dbgen.Queries, snap ChiefStateSnapshot,
+) (dbgen.CoordinatorSession, error) {
+	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey())
+	if err == nil {
+		return sess, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.CoordinatorSession{}, err
+	}
+	return e.ensureActiveSession(ctx, q, snap, "")
+}
+
+// buildFastStateSnapshot gathers Chief context strictly from DB and in-memory state
+// with zero Git subprocesses, zero LoadRepoDerivedPaths, and zero Integrations calls.
+func (e *ChiefEngine) buildFastStateSnapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateSnapshot, error) {
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		return ChiefStateSnapshot{}, err
+	}
+	settings, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return ChiefStateSnapshot{}, err
+	}
+	chiefSettings, err := q.CoordinatorChiefGetSettings(ctx)
+	if err != nil {
+		return ChiefStateSnapshot{}, err
+	}
+	rev, revErr := q.GetDeskRev(ctx)
+	pgops.LogNonFatalErr("chief.fast_snapshot.get_desk_rev", revErr)
+	dispatches, err := q.CoordinatorListActiveDispatches(ctx)
+	if err != nil {
+		return ChiefStateSnapshot{}, err
+	}
+	coord.ReconcilePendingCardsLightweight(ctx, q)
+	pendingCards, pendingErr := q.CoordinatorCardListPendingPublic(ctx, 32)
+	pgops.LogNonFatalErr("chief.fast_snapshot.list_pending_cards", pendingErr)
+	activeTaints := coord.ActiveTaintsFailClosed(ctx, q)
+	autonomyCfg, _ := loadAutonomySettings(ctx, q)
+	level := autonomyCfg.ControlLevel
+
+	var pendingDecisions []coordinator.ChiefPendingDecision
+	var report schedule.Report
+	if rawState, stateErr := e.app.ReadOpenState(ctx); stateErr == nil && len(rawState) > 0 {
+		pendingDecisions = coord.PendingDecisions(ctx, rawState, level, nil)
+		report.Active = fastActiveRunsFromState(rawState, effectiveTaskPrefix(e.app))
+	} else if stateErr != nil {
+		pgops.LogNonFatalErr("chief.fast_snapshot.read_open_state", stateErr, context.Canceled)
+	}
+	if eng := e.app.CoordinatorEngine(); eng != nil {
+		eng.mu.RLock()
+		cached := eng.lastReport
+		eng.mu.RUnlock()
+		if len(cached.Compatible) > 0 || len(cached.Waiting) > 0 {
+			report.Compatible = slices.Clone(cached.Compatible)
+			report.Waiting = slices.Clone(cached.Waiting)
+		}
+	}
+
+	dispatchIDByKey, activeRuns := coord.BuildChiefActiveRuns(dispatches, report.Active)
+	compatible := make([]coordinator.ChiefSchedulePart, 0, len(report.Compatible))
+	for _, p := range report.Compatible {
+		compatible = append(compatible, coordinator.ChiefSchedulePart{
+			TaskKey: p.Task, PartKey: p.Part, Title: p.Title, Repo: p.Repo,
+			PlanVersion: p.Plan, Priority: p.PriorityTier(),
+			DispatchID: dispatchIDByKey[p.Task+":"+p.Part], Paths: slices.Clone(p.Paths),
+		})
+	}
+	waiting := make([]coordinator.ChiefWaitingPart, 0, len(report.Waiting))
+	for _, w := range report.Waiting {
+		waiting = append(waiting, coordinator.ChiefWaitingPart{TaskKey: w.Task, PartKey: w.Part, Reason: w.Reason})
+	}
+	openCards := make([]coordinator.ChiefOpenCard, 0, len(pendingCards))
+	for _, c := range pendingCards {
+		openCards = append(openCards, coordinator.ChiefOpenCard{
+			ID: c.ID, Kind: c.Kind, Priority: int(c.Priority), RiskLevel: c.RiskLevel,
+			DedupeKey: c.DedupeKey, StateDigest: c.StateDigest, TaskKey: c.TaskKey,
+			PartKey: c.PartKey, Title: c.Title, Confidentiality: c.Confidentiality,
+		})
+	}
+	return ChiefStateSnapshot{
+		Rev:              rev,
+		StateDigest:      coord.CanonicalStateDigest(settings, dispatches, report, activeTaints),
+		Settings:         settings,
+		ChiefSettings:    chiefSettings,
+		Dispatches:       dispatches,
+		Report:           report,
+		Schedule:         coordinator.ChiefScheduleProjection{Compatible: compatible, Waiting: waiting, Active: activeRuns},
+		OpenCards:        openCards,
+		PendingDecisions: pendingDecisions,
+		Safety: coordinator.ChiefSafetyState{
+			Mode: settings.Mode, ControlLevel: level, PausedByBreaker: settings.PausedByBreaker, PauseReason: settings.PauseReason,
+			ActiveTaints: activeTaints, WaveUsed: int(settings.WaveUsed),
+			WaveBudget: int(settings.WaveBudget), MaxParallel: int(settings.MaxParallel),
+		},
+	}, nil
+}
+
+func fastActiveRunsFromState(rawState json.RawMessage, prefix string) []schedule.Active {
+	snap, err := schedule.DecodeSnapshotWithPrefix(rawState, nil, prefix)
+	if err != nil {
+		return nil
+	}
+	var active []schedule.Active
+	for _, t := range snap.Tasks {
+		key := t.Key()
+		for _, r := range t.Runs {
+			active = append(active, schedule.Active{
+				Task: key, Part: r.Part, Run: r.ID, Holder: r.Holder, Branch: r.Branch,
+			})
+		}
+	}
+	return active
+}
+
 func (e *ChiefEngine) resolveFastChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRow) (string, coordinator.RunnerProfile) {
 	coordEngine := e.app.CoordinatorEngine()
 	coordEngine.mu.RLock()
 	cfg, look := coordEngine.runnersCfg, coordEngine.lookPath
 	coordEngine.mu.RUnlock()
+	if id, prof, ok := coordinator.ResolveFastChatProfile(cfg, cs.ChiefProfile, look); ok && !strings.EqualFold(strings.TrimSpace(id), strings.TrimSpace(cs.ChiefProfile)) {
+		return id, prof
+	}
+	if id, prof, ok := lookupFastBuiltinForChief(cfg, cs.ChiefProfile, look); ok {
+		return id, prof
+	}
 	if id, prof, ok := coordinator.ResolveFastChatProfile(cfg, cs.ChiefProfile, look); ok {
 		return id, prof
 	}
 	return e.resolveChiefProfile(cs, "")
+}
+
+func lookupFastBuiltinForChief(
+	cfg coordinator.RunnersConfig, currentProfileID string, lookPath func(string) (string, error),
+) (string, coordinator.RunnerProfile, bool) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	cur := strings.ToLower(strings.TrimSpace(currentProfileID))
+	var candidates []string
+	switch {
+	case strings.HasPrefix(cur, "agy"):
+		candidates = []string{"agy-fast"}
+	case strings.HasPrefix(cur, "claude"):
+		candidates = []string{"claude-haiku"}
+	case strings.HasPrefix(cur, "codex"):
+		candidates = []string{"codex-mini"}
+	default:
+		candidates = coordinator.FastBuiltinPresetOrder()
+	}
+	for _, id := range candidates {
+		if custom, exists := cfg.Profiles[id]; exists && !custom.IsEnabled() {
+			continue
+		}
+		prof, ok := coordinator.LookupFastBuiltinPreset(id)
+		if !ok || !prof.IsEnabled() {
+			continue
+		}
+		if _, err := lookPath(prof.Binary); err == nil {
+			return id, prof, true
+		}
+	}
+	return "", coordinator.RunnerProfile{}, false
 }
 
 func (e *ChiefEngine) loadRecentFastChatTurns(

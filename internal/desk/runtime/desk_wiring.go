@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/schedule"
@@ -562,6 +563,7 @@ func (b *TelegramDeskBridge) ListPendingCards(ctx context.Context) ([]TelegramAc
 	if err != nil {
 		return nil, err
 	}
+	coord.ReconcilePendingCardsLightweight(ctx, q)
 	rows, err := q.CoordinatorCardListPendingPublic(ctx, 10)
 	if err != nil {
 		return nil, err

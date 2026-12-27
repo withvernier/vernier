@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/orchestration/coordination"
 )
@@ -337,5 +340,190 @@ func TestChiefFastChatDoesNotFallbackOnCancellation(t *testing.T) {
 	}
 	if got := len(exec.snapshotReqs()); got != 1 {
 		t.Fatalf("cancelled fast chat must not fall back to main turn; executor calls = %d, want 1", got)
+	}
+}
+
+func TestChiefFastChatExecutesLockFreeWhileMainTurnHoldsTurnMu(t *testing.T) {
+	f := newChiefFixture(t)
+	_ = seedFastChatSessionWithTurn(t, f, "main-cli-lockfree")
+	f.app.coordination().CoordinatorEngine().SetRunnerProfile("agy-fast", coordinator.RunnerProfile{
+		Label: "Antigravity Fast", Binary: "agy", Args: []string{"-m", "flash", "-p={{prompt}}"},
+		Parser: coordinator.ParserClaudeJSONL, PromptMode: coordinator.PromptModeArg,
+	})
+	mainEntered, releaseMain := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		if req.Ephemeral {
+			return coordinator.ChiefExecResult{Output: "Быстрый ответ без ожидания turnMu."}, nil
+		}
+		once.Do(func() { close(mainEntered) })
+		<-releaseMain
+		return coordinator.ChiefExecResult{SessionID: "main-cli-lockfree", Output: chiefVrnActionsOutput("Основной ход завершён.", true, nil)}, nil
+	}})
+
+	eng := f.app.coordination().ChiefEngine()
+	type wakeRes struct {
+		resp coordination.CoordinatorChiefWakeResponse
+		err  error
+	}
+	mainDone, fastDone := make(chan wakeRes, 1), make(chan wakeRes, 1)
+	go func() {
+		resp, err := eng.Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "запусти волну и создай карточки"})
+		mainDone <- wakeRes{resp: resp, err: err}
+	}()
+	select {
+	case <-mainEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for main turn to acquire turnMu")
+	}
+	go func() {
+		resp, err := eng.Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "что сейчас в работе?"})
+		fastDone <- wakeRes{resp: resp, err: err}
+	}()
+	select {
+	case res := <-fastDone:
+		if res.err != nil || res.resp.Turn.Status != coordinator.TurnStatusCompleted || res.resp.Turn.TurnSummary != "Быстрый ответ без ожидания turnMu." {
+			close(releaseMain)
+			t.Fatalf("unexpected lock-free fast chat result: resp=%+v err=%v", res.resp.Turn, res.err)
+		}
+	case <-time.After(3 * time.Second):
+		close(releaseMain)
+		t.Fatal("fast chat blocked waiting for turnMu held by main turn")
+	}
+	close(releaseMain)
+	if res := <-mainDone; res.err != nil || res.resp.Turn.Status != coordinator.TurnStatusCompleted {
+		t.Fatalf("main turn failed: resp=%+v err=%v", res.resp.Turn, res.err)
+	}
+}
+
+func TestChiefFastChatUsesFastBuiltinPresetWhenBinaryOnPath(t *testing.T) {
+	f := newChiefFixture(t)
+	_ = seedFastChatSessionWithTurn(t, f, "main-cli-builtin-fast")
+	f.app.coordination().SetCoordinatorLookPath(func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", errors.New("not found")
+	})
+	exec := &stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{Output: "Использую встроенный agy-fast."}, nil
+	}}
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
+	resp, err := f.app.coordination().ChiefEngine().Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "что ты умеешь?"})
+	if err != nil || resp.Turn.Status != coordinator.TurnStatusCompleted {
+		t.Fatalf("Wake: resp=%+v err=%v", resp.Turn, err)
+	}
+	if reqs := exec.snapshotReqs(); len(reqs) != 1 || reqs[0].ProfileID != "agy-fast" {
+		t.Fatalf("expected builtin agy-fast profile, got reqs=%+v", reqs)
+	}
+}
+
+func TestChiefPersistActionCardsAppliesDefaultTTL(t *testing.T) {
+	f := newChiefFixture(t)
+	_ = seedFastChatSessionWithTurn(t, f, "main-cli-ttl")
+	before := time.Now().UTC()
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{
+			SessionID: "main-cli-ttl",
+			Output: chiefVrnActionsOutput("Карточки созданы", false, []coordinator.ActionCardDraft{
+				{Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskLow, DedupeKey: "plan:default-ttl", Title: "Карточка с дефолтным TTL", Rationale: []string{"DefaultActionCardTTL"}, ProposedAction: json.RawMessage(`{"action":"draft"}`)},
+				{Kind: coordinator.CardKindRecoveryAction, Priority: 1, RiskLevel: coordinator.RiskLow, DedupeKey: "recovery:explicit-ttl", Title: "Карточка с явным TTL", Rationale: []string{"ExpiresInSeconds"}, ProposedAction: json.RawMessage(`{"action":"reset_breaker"}`), ExpiresInSeconds: 600},
+			}),
+		}, nil
+	}})
+	resp, err := f.app.coordination().ChiefEngine().Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "запусти волну и создай карточки"})
+	if err != nil || len(resp.Cards) != 2 {
+		t.Fatalf("Wake: err=%v cards=%d rejected=%v", err, len(resp.Cards), resp.RejectedCards)
+	}
+	byKey := map[string]coordination.CoordinatorActionCardView{}
+	for _, c := range resp.Cards {
+		byKey[c.DedupeKey] = c
+	}
+	defCard, expCard := byKey["plan:default-ttl"], byKey["recovery:explicit-ttl"]
+	if defCard.ExpiresAt == nil || expCard.ExpiresAt == nil {
+		t.Fatalf("expected non-nil ExpiresAt on both cards: def=%v exp=%v", defCard.ExpiresAt, expCard.ExpiresAt)
+	}
+	wantDef := coord.DefaultActionCardTTL(coordinator.CardKindPlanProposal)
+	if got := defCard.ExpiresAt.Sub(before); got < wantDef-time.Minute || got > wantDef+time.Minute {
+		t.Fatalf("default card TTL = %s, want ~%s", got, wantDef)
+	}
+	if got := expCard.ExpiresAt.Sub(before); got < 540*time.Second || got > 660*time.Second {
+		t.Fatalf("explicit card TTL = %s, want ~600s", got)
+	}
+}
+
+func TestChiefWakeForceWithoutIncludeIntakeSkipsEphemeralIntake(t *testing.T) {
+	f := newChiefFixture(t)
+	_ = seedFastChatSessionWithTurn(t, f, "main-cli-skip-intake")
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+		raw, _ := json.Marshal(coordinator.ChunkExtract{
+			ChunkIndex: 0, SuggestedTaskKey: "VRN-789", Intent: "clarification",
+			Claims: []coordinator.IntakeClaim{{Statement: "Тестовый публичный intake", QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
+		})
+		return string(raw), nil
+	}})
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{
+		SourceKind: "eml", SourceRef: "eml:skip-intake-test", Body: "Публичный intake для теста SkipIntake", Confidentiality: "public", Sync: true,
+	}); rec.Code != http.StatusAccepted {
+		t.Fatalf("enqueue intake = %d %s", rec.Code, rec.Body.String())
+	}
+	exec := &stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		if req.Ephemeral {
+			return coordinator.ChiefExecResult{Output: chiefVrnActionsOutput("Синтез intake", true, nil)}, nil
+		}
+		return coordinator.ChiefExecResult{SessionID: "main-cli-skip-intake", Output: chiefVrnActionsOutput("Основной ход Telegram выполнен", true, nil)}, nil
+	}}
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
+	eng := f.app.coordination().ChiefEngine()
+	respForced, err := eng.Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "запусти волну и создай карточки", IncludeIntake: false, Force: true})
+	if err != nil || respForced.EphemeralTurn != nil || len(exec.snapshotReqs()) != 1 {
+		t.Fatalf("expected forced Wake to skip ephemeral intake: err=%v eph=%+v calls=%d", err, respForced.EphemeralTurn, len(exec.snapshotReqs()))
+	}
+	if respNormal, err := eng.Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "запусти волну"}); err != nil || respNormal.EphemeralTurn == nil {
+		t.Fatalf("expected normal Wake to run ephemeral intake: err=%v eph=%+v", err, respNormal.EphemeralTurn)
+	}
+}
+
+func TestChiefSnapshotAndListCardsReconcileStalePendingCards(t *testing.T) {
+	f := newChiefFixture(t)
+	sess := seedFastChatSessionWithTurn(t, f, "main-cli-reconcile")
+	q, ctx := dbgen.New(f.app.db), t.Context()
+	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
+		SessionID: sess.ID, TriggerBatchID: "reconcile-seed", TriggerKinds: []byte(`["operator_message"]`),
+		TriggerRev: 1, InputDigest: "digest-1", PacketBytes: 64, OperatorInstruction: "seed",
+	})
+	if err != nil {
+		t.Fatalf("insert turn: %v", err)
+	}
+	staleCard, err := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
+		TurnID: turn.ID, Kind: coordinator.CardKindRecoveryAction, Priority: 1, RiskLevel: coordinator.RiskLow,
+		Confidentiality: coordinator.IntakeConfidentialityPublic, DedupeKey: "recovery:stale-reset-breaker",
+		StateDigest: "digest-1", Title: "Снять паузу координатора", Summary: "Устаревшая карточка #24",
+		Rationale: []byte(`["stale"]`), ProposedAction: []byte(`{"action":"reset_breaker"}`),
+	})
+	if err != nil {
+		t.Fatalf("insert stale card: %v", err)
+	}
+	eng := f.app.coordination().ChiefEngine()
+	snap, err := eng.BuildStateSnapshot(ctx, q)
+	if err != nil {
+		t.Fatalf("BuildStateSnapshot: %v", err)
+	}
+	for _, oc := range snap.OpenCards {
+		if oc.ID == staleCard.ID {
+			t.Fatalf("stale card #%d must not appear in OpenCards", staleCard.ID)
+		}
+	}
+	listResp, err := eng.ListCards(ctx, coordinator.CardStatusPending, "", "", 50)
+	if err != nil {
+		t.Fatalf("ListCards: %v", err)
+	}
+	for _, c := range listResp.Cards {
+		if c.ID == staleCard.ID {
+			t.Fatalf("stale card #%d must not appear in pending ListCards", staleCard.ID)
+		}
+	}
+	if updated, err := q.CoordinatorCardGetByID(ctx, staleCard.ID); err != nil || updated.Status != coordinator.CardStatusExpired {
+		t.Fatalf("stale card status = %q err=%v, want expired", updated.Status, err)
 	}
 }
