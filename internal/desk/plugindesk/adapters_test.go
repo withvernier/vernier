@@ -447,3 +447,25 @@ func TestPluginAdaptersEndToEndRoutingAndIFC(t *testing.T) {
 		t.Fatal("expected NewJiraPluginPublisher(rtFn, nil) == nil after disabling plugin")
 	}
 }
+
+func TestOpenRuntimeWithConfigPreservesGitHubSink(t *testing.T) {
+	sink := GitHubSignalSinkFunc(func(context.Context, string, GitHubSignalV1) error { return nil })
+	disc := plugins.DiscoverOptions{
+		PluginsDir:       t.TempDir(),
+		DisableSystemDir: true,
+		DisableUserDir:   true,
+	}
+	rt, err := OpenRuntimeWithConfig(RuntimeOptions{
+		AuthRoot:   t.TempDir(),
+		ProjectID:  "proj-gh-sink",
+		Discover:   &disc,
+		GitHubSink: sink,
+	}, &PluginConfig{PluginsDir: disc.PluginsDir})
+	if err != nil {
+		t.Fatalf("OpenRuntimeWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }()
+	if rt.gh.sink == nil {
+		t.Fatal("OpenRuntimeWithConfig dropped opts.GitHubSink")
+	}
+}

@@ -205,7 +205,7 @@ func doToolsJSONReq(t *testing.T, mux *http.ServeMux, method, target string, bod
 
 func TestToolsAPIEndToEndOperatorAndAgent(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
-	_, mux, pluginID := setupToolsAPITestRuntime(t)
+	rt, mux, pluginID := setupToolsAPITestRuntime(t)
 
 	// 1. List tools on both operator and agent routes returns pinned schema and 2D IFC labels.
 	for _, path := range []string{
@@ -257,24 +257,8 @@ func TestToolsAPIEndToEndOperatorAndAgent(t *testing.T) {
 		t.Fatalf("agent write tool without digest = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Agent write tool with valid 64-hex bound_approval_digest succeeds and enforces caller_role=agent.
-	validDigest := strings.Repeat("a", 64)
-	rec = doToolsJSONReq(t, mux, http.MethodPost, "/api/agent/plugins/"+pluginID+"/tools/call", map[string]any{
-		"name":                  "github.create_issue",
-		"arguments":             map[string]any{"title": "Approved"},
-		"caller_role":           "operator",
-		"bound_approval_digest": validDigest,
-	}, &deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:1"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("agent write tool with digest = %d: %s", rec.Code, rec.Body.String())
-	}
-	var writeOut plugins.ToolCallOutcome
-	if err := json.Unmarshal(rec.Body.Bytes(), &writeOut); err != nil {
-		t.Fatalf("decode write outcome: %v", err)
-	}
-	if writeOut.Structured["caller_role"] != plugins.CallerRoleAgent {
-		t.Fatalf("agent route allowed caller_role spoof: %+v", writeOut.Structured)
-	}
+	// 4. Agent write tool with forged digest MUST fail closed (403); verified approval succeeds with caller_role=agent.
+	assertAgentWriteApprovalEnforcement(t, rt, mux, pluginID)
 
 	// 5. Operator route allows direct write tool for operator, denies agent in context (defense-in-depth).
 	rec = doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+pluginID+"/tools/call", map[string]any{
@@ -341,5 +325,68 @@ func TestToolsAPISourcesAndErrors(t *testing.T) {
 	}
 	if rec := doToolsJSONReq(t, mux, http.MethodGet, "/api/agent/plugins/"+pluginID+"/tools", nil, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("disabled plugin tools = %d, want 409", rec.Code)
+	}
+}
+
+func assertAgentWriteApprovalEnforcement(t *testing.T, rt *Runtime, mux *http.ServeMux, pluginID string) {
+	t.Helper()
+	agentPrincipal := &deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:1"}
+	callPath := "/api/agent/plugins/" + pluginID + "/tools/call"
+
+	forgedRec := doToolsJSONReq(t, mux, http.MethodPost, callPath, map[string]any{
+		"name":                  "github.create_issue",
+		"arguments":             map[string]any{"title": "Forged"},
+		"caller_role":           "operator",
+		"bound_approval_digest": strings.Repeat("a", 64),
+	}, agentPrincipal)
+	if forgedRec.Code != http.StatusForbidden {
+		t.Fatalf("agent write tool with forged digest = %d, want 403: %s", forgedRec.Code, forgedRec.Body.String())
+	}
+
+	validArgs := map[string]any{"title": "Approved"}
+	validArgsSHA, err := plugins.CanonicalToolArgsSHA256(validArgs)
+	if err != nil {
+		t.Fatalf("CanonicalToolArgsSHA256: %v", err)
+	}
+	schemaSHA, err := pluginapi.CanonicalToolSpecsSHA256(testToolsAPISpecs())
+	if err != nil {
+		t.Fatalf("CanonicalToolSpecsSHA256: %v", err)
+	}
+	validDigest := strings.Repeat("b", 64)
+	if err := rt.SetWriteApprovalVerifier(plugins.WriteApprovalVerifierFunc(func(_ context.Context, check plugins.WriteApprovalCheck) error {
+		if check.PluginID == pluginID && check.ToolName == "github.create_issue" &&
+			check.ToolSchemaSHA256 == schemaSHA && check.CanonicalArgsSHA256 == validArgsSHA &&
+			check.BoundApprovalDigest == validDigest && check.CallerRole == plugins.CallerRoleAgent {
+			return nil
+		}
+		return plugins.ErrWriteToolApprovalRequired
+	})); err != nil {
+		t.Fatalf("SetWriteApprovalVerifier: %v", err)
+	}
+
+	tamperedRec := doToolsJSONReq(t, mux, http.MethodPost, callPath, map[string]any{
+		"name":                  "github.create_issue",
+		"arguments":             map[string]any{"title": "Tampered"},
+		"bound_approval_digest": validDigest,
+	}, agentPrincipal)
+	if tamperedRec.Code != http.StatusForbidden {
+		t.Fatalf("agent write tool with tampered args = %d, want 403: %s", tamperedRec.Code, tamperedRec.Body.String())
+	}
+
+	okRec := doToolsJSONReq(t, mux, http.MethodPost, callPath, map[string]any{
+		"name":                  "github.create_issue",
+		"arguments":             validArgs,
+		"caller_role":           "operator",
+		"bound_approval_digest": validDigest,
+	}, agentPrincipal)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("agent write tool with verified approval = %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var writeOut plugins.ToolCallOutcome
+	if err := json.Unmarshal(okRec.Body.Bytes(), &writeOut); err != nil {
+		t.Fatalf("decode write outcome: %v", err)
+	}
+	if writeOut.Structured["caller_role"] != plugins.CallerRoleAgent {
+		t.Fatalf("agent route allowed caller_role spoof: %+v", writeOut.Structured)
 	}
 }

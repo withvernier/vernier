@@ -474,3 +474,59 @@ func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 		t.Fatalf("expected 3 cleanups total, got %d", cleanups.Load())
 	}
 }
+
+func TestTrustSeparatesConfigSchemaFromToolSchema(t *testing.T) {
+	rt, h, _, manifest := setupTestRuntimeAndMux(t)
+	wantConfigSHA, err := plugins.ComputeConfigSchemaSHA256(manifest)
+	if err != nil {
+		t.Fatalf("ComputeConfigSchemaSHA256: %v", err)
+	}
+
+	// 1. Default POST /trust with empty body records manifest hash into ConfigSchemaSHA256
+	// and leaves ToolSchemaSHA256 empty (never overwriting runtime tool schema pin with manifest hash).
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", ""); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (empty) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok := rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != "" {
+		t.Fatalf("ToolSchemaSHA256 = %q, want empty after default trust", st.ToolSchemaSHA256)
+	}
+
+	// 2. Explicit tool_schema_sha256 pins ToolSchemaSHA256 independently from ConfigSchemaSHA256.
+	explicitToolSHA := strings.Repeat("a", 64)
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust",
+		`{"tool_schema_sha256":"`+explicitToolSHA+`"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (explicit tool schema) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok = rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != explicitToolSHA {
+		t.Fatalf("ToolSchemaSHA256 = %q, want %q", st.ToolSchemaSHA256, explicitToolSHA)
+	}
+
+	// 3. Re-trusting without tool_schema_sha256 preserves existing ToolSchemaSHA256 and keeps ConfigSchemaSHA256 intact.
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (re-trust empty json) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok = rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 after re-trust = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != explicitToolSHA {
+		t.Fatalf("ToolSchemaSHA256 after re-trust = %q, want preserved %q", st.ToolSchemaSHA256, explicitToolSHA)
+	}
+}

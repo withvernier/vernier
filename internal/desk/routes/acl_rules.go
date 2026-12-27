@@ -103,6 +103,7 @@ var (
 		"GET /api/agent/merge-checks":    aclOperatorAgent,
 		"GET /api/plan-diff/{id}":        aclOperatorAgent,
 		"GET /api/plan-check/{id}":       aclOperatorOnly,
+		"POST /api/plan-draft/parse":     aclOperatorAgent,
 		"POST /api/check-write":          aclOperatorAgentWrite,
 		"POST /api/check-outcome":        aclOperatorAgentWrite,
 		"GET /api/graph/http":            aclOperatorOnly,

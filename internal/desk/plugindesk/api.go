@@ -357,41 +357,6 @@ func handleToggle(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r
 	rt.mutateState(st.ID, func(s *persistedPluginState) { s.Enabled = enable })
 	rt.writeUpdatedInfo(w, st.ID, true)
 }
-func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		BinarySHA256     string `json:"binary_sha256,omitempty"`
-		ToolSchemaSHA256 string `json:"tool_schema_sha256,omitempty"`
-	}
-	if !st.Executable || decodePluginJSON(r.Body, &req, true, true) != nil {
-		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Некорректный запрос доверия или неисполняемый плагин.")
-		return
-	}
-	rt.mu.Lock()
-	disc := rt.discovered[st.ID]
-	rt.mu.Unlock()
-	binSHA, schemaSHA, permsDigest, err := strings.ToLower(strings.TrimSpace(req.BinarySHA256)), strings.ToLower(strings.TrimSpace(req.ToolSchemaSHA256)), "", error(nil)
-	if binSHA == "" {
-		if disc.BinaryPath == "" {
-			err = fmt.Errorf("%w: binary path unavailable for %s", plugins.ErrPluginNotExecutable, st.ID)
-		} else {
-			binSHA, err = plugins.ComputeFileSHA256(disc.BinaryPath)
-		}
-	}
-	if err == nil && disc.Manifest != nil {
-		if schemaSHA == "" {
-			schemaSHA, _ = plugins.ComputeToolSchemaSHA256(*disc.Manifest)
-		}
-		permsDigest, _ = plugins.ComputePermissionsDigest(disc.Manifest.Permissions)
-	}
-	if err == nil {
-		err = rt.reg.Trust(st.ID, plugins.TrustPin{PluginID: st.ID, Version: st.Version, BinarySHA256: binSHA, ToolSchemaSHA256: schemaSHA, PermissionsDigest: permsDigest})
-	}
-	if err != nil {
-		writePluginErr(w, r, err)
-		return
-	}
-	rt.writeUpdatedInfo(w, st.ID, false)
-}
 func handleTest(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), pluginHealthTestTimeout)
 	defer cancel()
