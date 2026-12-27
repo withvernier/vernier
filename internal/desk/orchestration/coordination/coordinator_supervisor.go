@@ -471,8 +471,8 @@ func (s *DeskCoordinatorSupervisor) promptState(ctx context.Context) json.RawMes
 	if s == nil || s.app == nil || s.app.DB == nil {
 		return nil
 	}
-	var state json.RawMessage
-	if err := s.app.DB.QueryRow(ctx, s.app.StateQuery).Scan(&state); err != nil {
+	state, err := s.app.ReadOpenState(ctx)
+	if err != nil {
 		return nil
 	}
 	return state

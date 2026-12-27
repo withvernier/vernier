@@ -128,8 +128,8 @@ func (d onboardingDesk) Find(ctx context.Context) onboarding.OnboardingPrepareTa
 	if a == nil || a.DB == nil {
 		return none
 	}
-	var raw json.RawMessage
-	if err := a.DB.QueryRow(ctx, a.StateQuery).Scan(&raw); err != nil {
+	raw, err := a.ReadOpenState(ctx)
+	if err != nil {
 		return none
 	}
 	var snap struct {

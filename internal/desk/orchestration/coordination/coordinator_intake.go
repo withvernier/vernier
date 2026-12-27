@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -428,8 +427,8 @@ func (e *IntakeEngine) handleExternalMailSignal(ctx context.Context, letterID in
 	}
 	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var rawState json.RawMessage
-	if err := e.app.DB.QueryRow(rCtx, e.app.StateQuery).Scan(&rawState); err != nil {
+	rawState, err := e.app.ReadOpenState(rCtx)
+	if err != nil {
 		return
 	}
 	coord.HandleExternalMail(rCtx, dbgen.New(e.app.DB), rawState, letterID, e.enqueue)

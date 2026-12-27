@@ -163,8 +163,8 @@ func (e *ChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, card 
 	if !ok || repoKey == "" {
 		return nil, "", deskkit.Problem("Проект не подключён к Git-репозиторию для A4-слияния")
 	}
-	var rawState json.RawMessage
-	if err := e.app.DB.QueryRow(ctx, e.app.StateQuery).Scan(&rawState); err != nil {
+	rawState, err := e.app.ReadOpenState(ctx)
+	if err != nil {
 		return nil, "", err
 	}
 	rev, sha, err := resolveUnblockMergeTarget(rawState, repoKey, e.taskPrefix(), card, req)

@@ -59,9 +59,10 @@ type MergeCommandStore interface {
 // Worker is shared by all requests for one application. The other dependencies
 // can be assembled per request without copying any locks or goroutine state.
 type Service struct {
-	DB         *pgxpool.Pool
-	StateQuery string
-	Worker     *Worker
+	DB                *pgxpool.Pool
+	StateQuery        string
+	StateSummaryQuery string
+	Worker            *Worker
 	Repositories
 	Observation
 	Commands

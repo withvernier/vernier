@@ -454,8 +454,8 @@ func (c *Engine) liveActiveRuns(ctx context.Context, fallback []schedule.Active)
 	if c.app == nil || c.app.DB == nil {
 		return fallback
 	}
-	var rawState json.RawMessage
-	if err := c.app.DB.QueryRow(ctx, c.app.StateQuery).Scan(&rawState); err != nil {
+	rawState, err := c.app.ReadOpenState(ctx)
+	if err != nil {
 		pgops.LogNonFatalErr("coordinator.status.read_state", err)
 		return fallback
 	}
