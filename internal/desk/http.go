@@ -462,7 +462,9 @@ func handleEvents(a *App, w http.ResponseWriter, r *http.Request) {
 
 func eventKindForAction(action string) string {
 	switch action {
-	case "receive", "ask", "critical", "note", "request_sync":
+	case "critical":
+		return "critical"
+	case "receive", "ask", "note", "request_sync":
 		return "mail"
 	case "approve", "decide":
 		return "decision"

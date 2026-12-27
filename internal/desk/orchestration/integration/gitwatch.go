@@ -206,8 +206,17 @@ func (a *Service) observeGitRepoWithRev(ctx context.Context, repo gitcheck.Repos
 
 func (a *Service) ObserveOutOfBandCommits(ctx context.Context) error {
 	for _, repo := range a.watchedRepos(ctx, false) {
+		var beforeRev int64
+		if a.DB != nil {
+			beforeRev, _ = dbgen.New(a.DB).GetDeskRev(ctx)
+		}
 		if err := a.observeOutOfBandCommitsRepo(ctx, repo); err != nil {
 			return err
+		}
+		if a.DB != nil {
+			if afterRev, err := dbgen.New(a.DB).GetDeskRev(ctx); err == nil && afterRev > beforeRev {
+				a.PublishEvent(deskkit.StreamEvent{Rev: afterRev, Kind: "oob_git"})
+			}
 		}
 	}
 	return nil

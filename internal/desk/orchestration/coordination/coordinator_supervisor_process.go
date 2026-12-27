@@ -342,7 +342,11 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		}
 	}
 	s.FinalizeDispatchTelemetry(ad, res, status, errMsg)
-	s.publishCoordinatorEvent("coordinator", ad.id)
+	eventKind := "coordinator"
+	if status == coordinator.DispatchFailed {
+		eventKind = "dispatch_failed"
+	}
+	s.publishCoordinatorEvent(eventKind, ad.id)
 }
 
 func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) bool {
