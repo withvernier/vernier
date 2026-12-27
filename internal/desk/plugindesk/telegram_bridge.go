@@ -201,16 +201,11 @@ func NewTelegramBridge(client TelegramPluginClient, actions TelegramDeskActions,
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	redactionMode := cmp.Or(cfg.RedactionMode, pluginapi.NotifyRedactionSummary)
-	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: redactionMode, now: nowFn, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1), questionOpts: newQuestionOptionsCache(maxQuestionOptionsCache)}
-	sendFn := notifySenderFunc(func(ctx context.Context, p pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
-		return b.sendNotificationTracked(ctx, p)
-	})
-	dispatcher, err := plugins.NewNotifyDispatcher(plugins.NotifyDispatcherConfig{Sender: sendFn, BudgetConfig: cfg.NotifyBudget, RedactionMode: cfg.RedactionMode, Now: cfg.Now})
-	if err != nil {
+	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: cmp.Or(cfg.RedactionMode, pluginapi.NotifyRedactionSummary), now: nowFn, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1), questionOpts: newQuestionOptionsCache(maxQuestionOptionsCache)}
+	var err error
+	if b.dispatcher, err = plugins.NewNotifyDispatcher(plugins.NotifyDispatcherConfig{Sender: notifySenderFunc(b.sendNotificationTracked), BudgetConfig: cfg.NotifyBudget, RedactionMode: cfg.RedactionMode, Now: cfg.Now}); err != nil {
 		return nil, err
 	}
-	b.dispatcher = dispatcher
 	b.initStateAndDeveloperMode(cfg.StateStore)
 	b.gate = plugins.NewIngressGate(b.policy, plugins.IngressHandler{
 		OnPrompt: b.handlePrompt,
@@ -337,8 +332,7 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 	if !ok {
 		return false
 	}
-	var reply telegramReplyState
-	var replyMarkup telegramReplyMarkupState
+	reply, replyMarkup := telegramReplyState{}, telegramReplyMarkupState{}
 	reqCtx := context.WithValue(context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramReplyMarkupCtxKey{}, &replyMarkup), telegramEventCtxKey{}, ev)
 	if err := b.handleWithStateDedup(reqCtx, ev, cmd); err != nil {
 		b.ackCallbackResult(ctx, ev, false, err)
@@ -374,7 +368,13 @@ func (b *TelegramBridge) translateInboundEvent(ev TelegramInboundEvent) (plugina
 	case "coordinator_chat":
 		cmd.Kind = pluginapi.IngressKindPrompt
 	case "reply":
-		cmd.Kind = pluginapi.IngressKindReply
+		if strings.TrimSpace(cmd.QuestionID) != "" {
+			cmd.Kind = pluginapi.IngressKindReply
+		} else if chatType == "private" {
+			cmd.Kind = pluginapi.IngressKindPrompt
+		} else {
+			return pluginapi.IngressCommand{}, false
+		}
 	case "command":
 		cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, strings.ToLower(strings.TrimSpace(ev.Command))
 	case telegramQuestionCallbackKind:
@@ -438,8 +438,7 @@ func (rt *Runtime) reconcileTelegramBridge() {
 	defer rt.tgMu.Unlock()
 	rt.mu.Lock()
 	closed, actions, factory, disc, secretBox, projectID, scratchRoot, pollInt, maxBack := rt.closed, rt.tgActions, rt.tgClientFactory, rt.discovered[DefaultTelegramPluginID], rt.secretBox, rt.projectID, rt.scratchRoot, rt.tgPollInterval, rt.tgMaxBackoff
-	var rawCfg map[string]any
-	var botSecret persistedPluginSecret
+	rawCfg, botSecret := map[string]any(nil), persistedPluginSecret{}
 	if cur := rt.state[DefaultTelegramPluginID]; cur != nil {
 		rawCfg, botSecret = maps.Clone(cur.Config), cur.Secrets["bot_token"]
 	}
