@@ -2,6 +2,7 @@ import {
   type CoordinatorSettingsSection,
   type CoordinatorWorkspaceTab,
   coordinatorUIStore,
+  useCoordinatorUIStore,
 } from "./ui-store";
 
 export const OPEN_COORDINATOR_EVENT = "vrn:open-coordinator";
@@ -61,6 +62,10 @@ export function setCoordinatorLiveMode(live: boolean): void {
 
 export function getCoordinatorLiveMode(): boolean {
   return coordinatorUIStore.getState().liveMode;
+}
+
+export function useCoordinatorLiveMode(): boolean {
+  return useCoordinatorUIStore((state) => state.liveMode);
 }
 
 export function subscribeCoordinatorLiveMode(listener: () => void): () => void {

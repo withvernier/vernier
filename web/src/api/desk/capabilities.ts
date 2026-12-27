@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
+import { subscribeWithSelector } from "zustand/middleware";
+import { createStore } from "zustand/vanilla";
 import { getCapabilities } from "@/api/generated/desk";
 import type { CapabilitiesResponse } from "@/api/generated/model/capabilitiesResponse";
 import { setRemoteServerMode } from "./auth-session";
@@ -57,18 +59,42 @@ export const LOCAL_DEFAULT_CAPABILITIES: ServerCapabilities = Object.freeze({
 export const CAPABILITIES_QUERY_KEY = ["/api/capabilities"] as const;
 export const CURRENT_USER_QUERY_KEY = ["/api/auth/me"] as const;
 
-let capabilitiesSnapshot: ServerCapabilities = LOCAL_DEFAULT_CAPABILITIES;
-let currentUserSnapshot: CurrentUser | null = null;
-const capabilityListeners = new Set<() => void>();
-const userListeners = new Set<() => void>();
-
-function emitCapabilities(): void {
-  for (const listener of Array.from(capabilityListeners)) listener();
+export interface ServerCapabilitiesStoreState {
+  capabilities: ServerCapabilities;
+  currentUser: CurrentUser | null;
+  capabilitiesRev: number;
+  currentUserRev: number;
+  setCapabilities: (next: ServerCapabilities) => void;
+  setCurrentUser: (next: CurrentUser | null) => void;
+  reset: () => void;
 }
 
-function emitCurrentUser(): void {
-  for (const listener of Array.from(userListeners)) listener();
-}
+export const serverCapabilitiesStore =
+  createStore<ServerCapabilitiesStoreState>()(
+    subscribeWithSelector((set) => ({
+      capabilities: LOCAL_DEFAULT_CAPABILITIES,
+      currentUser: null,
+      capabilitiesRev: 0,
+      currentUserRev: 0,
+      setCapabilities: (next) =>
+        set((state) => ({
+          capabilities: next,
+          capabilitiesRev: state.capabilitiesRev + 1,
+        })),
+      setCurrentUser: (next) =>
+        set((state) => ({
+          currentUser: next,
+          currentUserRev: state.currentUserRev + 1,
+        })),
+      reset: () =>
+        set((state) => ({
+          capabilities: LOCAL_DEFAULT_CAPABILITIES,
+          currentUser: null,
+          capabilitiesRev: state.capabilitiesRev + 1,
+          currentUserRev: state.currentUserRev + 1,
+        })),
+    })),
+  );
 
 const PROVIDER_LABELS: Record<string, string> = {
   github: "GitHub",
@@ -177,20 +203,19 @@ export function normalizeCurrentUser(
 }
 
 export function setServerCapabilitiesSnapshot(next: ServerCapabilities): void {
-  capabilitiesSnapshot = next;
   setRemoteServerMode(next.mode === "remote");
-  emitCapabilities();
+  serverCapabilitiesStore.getState().setCapabilities(next);
 }
 
 export function getServerCapabilitiesSnapshot(): ServerCapabilities {
-  return capabilitiesSnapshot;
+  return serverCapabilitiesStore.getState().capabilities;
 }
 
 export function subscribeServerCapabilities(listener: () => void): () => void {
-  capabilityListeners.add(listener);
-  return () => {
-    capabilityListeners.delete(listener);
-  };
+  return serverCapabilitiesStore.subscribe(
+    (state) => state.capabilitiesRev,
+    () => listener(),
+  );
 }
 
 export function useServerCapabilitiesSnapshot(): ServerCapabilities {
@@ -202,19 +227,18 @@ export function useServerCapabilitiesSnapshot(): ServerCapabilities {
 }
 
 export function setCurrentUserSnapshot(next: CurrentUser | null): void {
-  currentUserSnapshot = next;
-  emitCurrentUser();
+  serverCapabilitiesStore.getState().setCurrentUser(next);
 }
 
 export function getCurrentUserSnapshot(): CurrentUser | null {
-  return currentUserSnapshot;
+  return serverCapabilitiesStore.getState().currentUser;
 }
 
 export function subscribeCurrentUser(listener: () => void): () => void {
-  userListeners.add(listener);
-  return () => {
-    userListeners.delete(listener);
-  };
+  return serverCapabilitiesStore.subscribe(
+    (state) => state.currentUserRev,
+    () => listener(),
+  );
 }
 
 export function useCurrentUserSnapshot(): CurrentUser | null {
@@ -226,7 +250,7 @@ export function useCurrentUserSnapshot(): CurrentUser | null {
 }
 
 export function resolveCurrentActorSender(fallback = "Вы"): string {
-  const user = currentUserSnapshot;
+  const user = serverCapabilitiesStore.getState().currentUser;
   if (!user?.authenticated) return fallback;
   const label = user.display_name.trim() || user.login?.trim() || "";
   if (!label || label === "local" || label === "operator" || label === "developer") {
@@ -260,7 +284,7 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
       setServerCapabilitiesSnapshot(LOCAL_DEFAULT_CAPABILITIES);
       return LOCAL_DEFAULT_CAPABILITIES;
     }
-    return capabilitiesSnapshot;
+    return serverCapabilitiesStore.getState().capabilities;
   }
 }
 
@@ -328,9 +352,6 @@ export function useCurrentUser(enabled = true) {
 }
 
 export function resetCapabilitiesAndUserForTests(): void {
-  capabilitiesSnapshot = LOCAL_DEFAULT_CAPABILITIES;
-  currentUserSnapshot = null;
   setRemoteServerMode(false);
-  emitCapabilities();
-  emitCurrentUser();
+  serverCapabilitiesStore.getState().reset();
 }
