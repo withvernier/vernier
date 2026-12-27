@@ -171,16 +171,18 @@ type SendMessageParams struct {
 }
 
 type NotifyEvent struct {
-	EventType   string `json:"event_type"`
-	TaskKey     string `json:"task_key,omitempty"`
-	GateLevel   string `json:"gate_level,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Summary     string `json:"summary,omitempty"`
-	DeepLinkURI string `json:"deep_link_uri,omitempty"`
-	ReviewID    string `json:"review_id,omitempty"`
-	Rev         int64  `json:"rev,omitempty"`
-	QuestionID  string `json:"question_id,omitempty"`
-	ChatType    string `json:"chat_type,omitempty"`
+	EventType   string   `json:"event_type"`
+	TaskKey     string   `json:"task_key,omitempty"`
+	GateLevel   string   `json:"gate_level,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended,omitempty"`
+	DeepLinkURI string   `json:"deep_link_uri,omitempty"`
+	ReviewID    string   `json:"review_id,omitempty"`
+	Rev         int64    `json:"rev,omitempty"`
+	QuestionID  string   `json:"question_id,omitempty"`
+	ChatType    string   `json:"chat_type,omitempty"`
 }
 
 // BotClient is a pinned HTTPS Telegram Bot API client.
@@ -482,6 +484,9 @@ func BuildDecisionKeyboard(reviewID string, rev int64, deepLinkURI string) *Inli
 
 // FormatNotifyMessage formats a Vernier notification according to redaction_mode.
 func FormatNotifyMessage(ev NotifyEvent, redactionMode string) string {
+	if isQuestionNotifyEvent(ev) {
+		return formatQuestionPlainNotifyMessage(ev, redactionMode)
+	}
 	header := formatNotifyPlainHeader(ev)
 	deepLink := sanitizeSingleLine(ev.DeepLinkURI)
 	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {

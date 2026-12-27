@@ -183,6 +183,9 @@ func findChunkCut(rem []rune, maxRunes, minCut int) (int, bool) {
 // FormatHTMLNotifyMessage formats a Vernier notification with safely escaped
 // Telegram HTML markup while respecting redaction_mode.
 func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
+	if isQuestionNotifyEvent(ev) {
+		return formatQuestionHTMLNotifyMessage(ev, redactionMode)
+	}
 	if isCompletionNotifyEvent(ev) {
 		return formatCompletionHTMLNotifyMessage(ev, redactionMode)
 	}

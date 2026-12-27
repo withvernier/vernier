@@ -211,6 +211,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	if cardID, action, ok := parseCardCallback(cb.Data); ok {
 		return r.routeCardCallback(ctx, updateID, cb, chatID, userID, cardID, action)
 	}
+	if qid, idx, ok := ParseQuestionCallback(cb.Data); ok {
+		return r.routeQuestionCallback(ctx, updateID, cb, chatID, userID, qid, idx)
+	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
 		return nil, nil
@@ -482,14 +485,7 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	var kb *InlineKeyboardMarkup
-	if router.CanAcceptRemoteDecision(effectiveChatType(cfg.ChatID, ev.ChatType)) {
-		if cardID, ok := extractActionCardID(ev); ok {
-			kb = BuildActionCardKeyboard(cardID, ev.DeepLinkURI)
-		} else if ev.EventType == "decision.blocked" && ev.ReviewID != "" && ev.Rev > 0 {
-			kb = BuildDecisionKeyboard(ev.ReviewID, ev.Rev, ev.DeepLinkURI)
-		}
-	}
+	kb := selectNotifyKeyboard(ev, cfg, router)
 	msgID, err := bot.SendMessage(ctx, SendMessageParams{
 		ChatID:                cfg.ChatID,
 		Text:                  FormatHTMLNotifyMessage(ev, cfg.RedactionMode),
