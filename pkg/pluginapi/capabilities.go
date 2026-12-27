@@ -22,12 +22,17 @@ const (
 	CapabilityResearchSearch Capability = "research.search"
 	// CapabilityCommentPublish publishes an approved comment to an external issue tracker (e.g. Jira).
 	CapabilityCommentPublish Capability = "comment.publish"
+	// CapabilityMemoryIndex indexes and ranks public shared-context records by document ID (ADR-0054 / ADR-0064).
+	CapabilityMemoryIndex Capability = "memory.index"
 
 	// Capability JSON-RPC method names.
-	MethodDocumentExtract = "document/extract"
-	MethodResearchSearch  = "research/search"
-	MethodResearchFetch   = "research/fetch"
-	MethodCommentPublish  = "comment/publish"
+	MethodDocumentExtract  = "document/extract"
+	MethodResearchSearch   = "research/search"
+	MethodResearchFetch    = "research/fetch"
+	MethodCommentPublish   = "comment/publish"
+	MethodMemoryRank       = "memory/rank"
+	MethodMemoryRetain     = "memory/retain"
+	MethodMemoryInvalidate = "memory/invalidate"
 
 	// DefaultMaxFileRefBytes caps FileRef reads when no explicit limit is given (64 MiB).
 	DefaultMaxFileRefBytes int64 = 64 << 20
@@ -41,7 +46,7 @@ var (
 // IsKnownCapability reports whether c is one of Vernier's built-in core capabilities.
 func IsKnownCapability(c Capability) bool {
 	switch c {
-	case CapabilityDocumentExtract, CapabilityResearchSearch, CapabilityCommentPublish:
+	case CapabilityDocumentExtract, CapabilityResearchSearch, CapabilityCommentPublish, CapabilityMemoryIndex:
 		return true
 	default:
 		return false
