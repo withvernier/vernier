@@ -12,14 +12,16 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
-	// DefaultOllamaBaseURL is the local Ollama daemon address.
+	// DefaultOllamaBaseURL is the built-in loopback fallback for DefaultEndpointConfig.
 	DefaultOllamaBaseURL = "http://127.0.0.1:11434"
 	// DefaultOllamaModel is the default lightweight multilingual embedding model.
 	DefaultOllamaModel = "qwen3-embedding:0.6b"
-	// DefaultOpenAIBaseURL is the default OpenAI-compatible embeddings host.
+	// DefaultOpenAIBaseURL is the built-in OpenAI-compatible host fallback for DefaultEndpointConfig.
 	DefaultOpenAIBaseURL = "https://api.openai.com"
 	// DefaultOpenAIModel is the default OpenAI embedding model.
 	DefaultOpenAIModel = "text-embedding-3-small"
@@ -30,6 +32,72 @@ const (
 	// DefaultEmbedTimeout bounds a single embedding batch HTTP request.
 	DefaultEmbedTimeout = 60 * time.Second
 )
+
+// EndpointConfig holds resolved default base URLs for RAG HTTP embedders and rerankers.
+type EndpointConfig struct {
+	OllamaBaseURL   string
+	OpenAIBaseURL   string
+	RerankerBaseURL string
+}
+
+// DefaultEndpointConfig returns the built-in fallback base URLs for RAG HTTP clients.
+func DefaultEndpointConfig() EndpointConfig {
+	return EndpointConfig{
+		OllamaBaseURL:   DefaultOllamaBaseURL,
+		OpenAIBaseURL:   DefaultOpenAIBaseURL,
+		RerankerBaseURL: DefaultRerankerBaseURL,
+	}
+}
+
+// EndpointConfigFromRAG resolves RAG HTTP base URL defaults from runtimeconfig.RAG,
+// falling back to DefaultEndpointConfig for unset endpoints.
+func EndpointConfigFromRAG(cfg runtimeconfig.RAG) EndpointConfig {
+	endpoints := DefaultEndpointConfig()
+	if embedURL := normalizeEndpointBaseURL(cfg.EmbedURL); embedURL != "" {
+		switch strings.ToLower(strings.TrimSpace(cfg.EmbedProvider)) {
+		case EmbedProviderOpenAI:
+			endpoints.OpenAIBaseURL = embedURL
+		case EmbedProviderOllama:
+			endpoints.OllamaBaseURL = embedURL
+		default:
+			endpoints.OllamaBaseURL = embedURL
+			endpoints.OpenAIBaseURL = embedURL
+		}
+	}
+	if rerankURL := normalizeEndpointBaseURL(cfg.RerankURL); rerankURL != "" {
+		endpoints.RerankerBaseURL = rerankURL
+	}
+	return endpoints
+}
+
+// EndpointConfigFromRuntime resolves RAG HTTP base URL defaults from the active runtimeconfig.
+func EndpointConfigFromRuntime() EndpointConfig {
+	return EndpointConfigFromRAG(loadRAGConfig())
+}
+
+// DefaultOllamaBaseURLFromConfig resolves the Ollama base URL from runtimeconfig.RAG.
+func DefaultOllamaBaseURLFromConfig(cfg runtimeconfig.RAG) string {
+	return EndpointConfigFromRAG(cfg).OllamaBaseURL
+}
+
+// DefaultOpenAIBaseURLFromConfig resolves the OpenAI-compatible base URL from runtimeconfig.RAG.
+func DefaultOpenAIBaseURLFromConfig(cfg runtimeconfig.RAG) string {
+	return EndpointConfigFromRAG(cfg).OpenAIBaseURL
+}
+
+func normalizeEndpointBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func resolveEndpointBaseURL(explicit string, ragCfg *runtimeconfig.RAG, pick func(EndpointConfig) string) string {
+	if base := normalizeEndpointBaseURL(explicit); base != "" {
+		return base
+	}
+	if ragCfg != nil {
+		return pick(EndpointConfigFromRAG(*ragCfg))
+	}
+	return pick(EndpointConfigFromRuntime())
+}
 
 var (
 	// ErrInvalidVectorBytes indicates an encoded float32 byte slice has invalid length.
@@ -225,6 +293,7 @@ type OllamaConfig struct {
 	Timeout      time.Duration
 	ProbeTimeout time.Duration
 	HTTPClient   *http.Client
+	RAGConfig    *runtimeconfig.RAG
 }
 
 // OllamaEmbedder calls Ollama POST /api/embed and L2-normalizes returned vectors.
@@ -232,11 +301,12 @@ type OllamaEmbedder struct {
 	httpEmbedClient
 }
 
-// NewOllamaEmbedder creates an OllamaEmbedder with safe defaults.
+// NewOllamaEmbedder creates an OllamaEmbedder with config-layer endpoint defaults.
 func NewOllamaEmbedder(cfg OllamaConfig) *OllamaEmbedder {
+	baseURL := resolveEndpointBaseURL(cfg.BaseURL, cfg.RAGConfig, func(e EndpointConfig) string { return e.OllamaBaseURL })
 	return &OllamaEmbedder{
 		httpEmbedClient: newHTTPEmbedClient(
-			cfg.BaseURL, DefaultOllamaBaseURL, cfg.Model, DefaultOllamaModel, "",
+			baseURL, DefaultEndpointConfig().OllamaBaseURL, cfg.Model, DefaultOllamaModel, "",
 			cfg.BatchSize, cfg.Timeout, cfg.ProbeTimeout, cfg.HTTPClient,
 		),
 	}
@@ -283,6 +353,7 @@ type OpenAIConfig struct {
 	Timeout      time.Duration
 	ProbeTimeout time.Duration
 	HTTPClient   *http.Client
+	RAGConfig    *runtimeconfig.RAG
 }
 
 // OpenAIEmbedder calls POST /v1/embeddings with optional Bearer auth.
@@ -290,11 +361,12 @@ type OpenAIEmbedder struct {
 	httpEmbedClient
 }
 
-// NewOpenAIEmbedder creates an OpenAI-compatible embedder with safe defaults.
+// NewOpenAIEmbedder creates an OpenAI-compatible embedder with config-layer endpoint defaults.
 func NewOpenAIEmbedder(cfg OpenAIConfig) *OpenAIEmbedder {
+	baseURL := resolveEndpointBaseURL(cfg.BaseURL, cfg.RAGConfig, func(e EndpointConfig) string { return e.OpenAIBaseURL })
 	return &OpenAIEmbedder{
 		httpEmbedClient: newHTTPEmbedClient(
-			cfg.BaseURL, DefaultOpenAIBaseURL, cfg.Model, DefaultOpenAIModel, cfg.APIKey,
+			baseURL, DefaultEndpointConfig().OpenAIBaseURL, cfg.Model, DefaultOpenAIModel, cfg.APIKey,
 			cfg.BatchSize, cfg.Timeout, cfg.ProbeTimeout, cfg.HTTPClient,
 		),
 	}
