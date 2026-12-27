@@ -8,8 +8,16 @@ import type {
   MergeRequest,
   StateSnapshot,
 } from "@/api/generated/model";
-import { DeskApiError } from "@/api/mutator";
+import {
+  type DecideConflictRetryOptions,
+  isConflictError,
+  resolveExpectedCardIdentity,
+  retryOnceOnGlobalRevDrift,
+} from "./conflict-retry";
 import type { DeskInboxItem } from "./types";
+
+export { isConflictError };
+export type { DecideConflictRetryOptions };
 
 export const DEFAULT_COMMAND_POLL_INTERVAL_MS = 400;
 export const DEFAULT_COMMAND_POLL_TIMEOUT_MS = 15 * 60 * 1000;
@@ -130,6 +138,7 @@ export async function resolveMergeCommandResult(params: {
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   signal?: AbortSignal;
+  conflictRetry?: DecideConflictRetryOptions;
 }): Promise<unknown> {
   const { response, commandId, getCommandStatus: fetchStatus, pollIntervalMs, pollTimeoutMs, signal } = params;
   if (!response || typeof response !== "object") return response;
@@ -277,14 +286,6 @@ export function resolveMergeTaskKeys(targets: DeskInboxItem[]): string[] {
     .filter((t) => Boolean(t.liveRef?.merge))
     .map((t) => t.task?.trim() || t.liveRef?.taskId?.trim() || t.id)
     .filter(Boolean);
-}
-
-export function isConflictError(err: unknown): boolean {
-  if (err instanceof DeskApiError) return err.status === 409;
-  if (typeof err === "object" && err !== null && "status" in err) {
-    return (err as { status?: unknown }).status === 409;
-  }
-  return false;
 }
 
 function buildReturnMergeCommand(params: {
@@ -443,6 +444,7 @@ export interface ExecuteDecideItemsBatchParams {
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   signal?: AbortSignal;
+  conflictRetry?: DecideConflictRetryOptions;
 }
 
 function pushUniqueWarning(list: string[], raw: unknown, source?: string): void {
@@ -475,7 +477,7 @@ function buildBatchOutcome(rev: number, verified?: boolean, cleanupWarnings?: st
 
 type SingleStepOutcome = DecideItemsBatchOutcome & { targetHead?: string };
 
-async function executeSingleDecideItem(item: DeskInboxItem, curRev: number, params: ExecuteDecideItemsBatchParams): Promise<SingleStepOutcome> {
+async function executeSingleDecideItemAttempt(item: DeskInboxItem, curRev: number, params: ExecuteDecideItemsBatchParams): Promise<SingleStepOutcome> {
   const { verdict, reason, defaultRepo, cleanupWorktree = false, diffComments, backgroundMerge = true, postAction, postMerge, getCommandStatus: fetchCommandStatus, pollIntervalMs, pollTimeoutMs, signal } = params;
   if (item.liveRef?.merge) {
     if (verdict === "approved") {
@@ -502,6 +504,21 @@ async function executeSingleDecideItem(item: DeskInboxItem, curRev: number, para
     return { rev: nextRevFromResponse(res, curRev) };
   }
   throw new Error(`Не удалось определить целевой запрос для ${item.task || "элемента"} (нет requestId/letterId)`);
+}
+
+async function executeSingleDecideItem(item: DeskInboxItem, curRev: number, params: ExecuteDecideItemsBatchParams): Promise<SingleStepOutcome> {
+  const { conflictRetry, verdict } = params;
+  if (!conflictRetry || (item.liveRef?.merge && verdict === "approved")) {
+    return executeSingleDecideItemAttempt(item, curRev, params);
+  }
+  const expectedIdentity = resolveExpectedCardIdentity(item, conflictRetry);
+  return retryOnceOnGlobalRevDrift({
+    initialRev: curRev,
+    expectedIdentity,
+    targetItem: item,
+    fetchFreshState: () => conflictRetry.fetchFreshState(item),
+    execute: (rev) => executeSingleDecideItemAttempt(item, rev, params),
+  });
 }
 
 export async function executeDecideItemsBatchWithOutcome(params: ExecuteDecideItemsBatchParams): Promise<DecideItemsBatchOutcome> {
