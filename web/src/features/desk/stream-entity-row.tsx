@@ -8,18 +8,10 @@ import {
 import * as React from "react";
 import {
   getActionabilityScheduleBlocker,
-  isActionabilityMergeBlocked,
   type TaskActionability,
 } from "@/api/desk/actionability";
-import {
-  isMergeBlocked,
-  mergeBlockedReason,
-  type NextStepView,
-  resolveNextStepView,
-  shouldDisplayPartKey,
-} from "@/api/desk/card-status";
+import { resolveNextStepView } from "@/api/desk/card-status";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
-import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { type DecisionLevel, LEVEL_COLOR } from "@/lib/color-coding";
 import { highlightMatch } from "@/lib/ergonomics";
@@ -27,21 +19,21 @@ import { t, useT } from "@/lib/i18n";
 import {
   computeEntityProgress,
   entityStateMeta,
-  isPlanReviewEntity,
   parsePriorityPrefix,
   type StreamEntity,
 } from "@/lib/stream-items";
 import type { StreamCollision } from "@/lib/vernier-insights";
 import type { useStreamBatchState } from "./stream-batch-panel";
+import {
+  isBlockedMergeRow,
+  isMergeDueRow,
+  resolveMergeBlockedAlarmReason,
+  resolveRowStatusText,
+  type StreamRowVariant,
+} from "./stream-entity-status";
 import { StreamLiveDot, StreamLivePartBadge } from "./stream-live-indicator";
 
-export type StreamRowVariant =
-  | "waiting"
-  | "external"
-  | "work"
-  | "maintenance"
-  | "recent"
-  | "archive";
+export type { StreamRowVariant };
 
 const LEVEL_TEXT: Record<DecisionLevel, string> = {
   L1: "text-l1-fg",
@@ -75,74 +67,6 @@ function formatCollisionPathSample(raw?: string): string | undefined {
   return segs.length >= 2 ? segs.slice(-2).join("/") : last;
 }
 
-function hasQuestionDecision(item: StreamEntity): boolean {
-  return (
-    item.kind === "question" ||
-    item.inboxItem?.kind === "question" ||
-    Boolean(item.liveRef?.options?.length) ||
-    item.letters.some(
-      (l) => !l.obsolete && Boolean(l.options?.length) && !l.answer,
-    )
-  );
-}
-
-function resolveRowStatusText(
-  item: StreamEntity,
-  variant: StreamRowVariant,
-  isBlockedMerge: boolean,
-  nextStep: NextStepView,
-  actionability?: TaskActionability,
-  hasScheduleBlocker = false,
-): string | null {
-  if (hasScheduleBlocker && (variant === "work" || variant === "waiting")) {
-    return nextStep.factLabel;
-  }
-  if (variant === "waiting") {
-    if (isBlockedMerge) return t("stream.statusMergeBlocked");
-    if (isProposal(item)) return t("stream.statusProposal");
-    if (item.level === "L4") return t("stream.statusMerge");
-    if (item.level === "L3") return t("stream.statusCritical");
-    if (hasQuestionDecision(item)) return t("stream.statusAnswer");
-    if (isPlanReviewEntity(item, "stream-row")) return t("stream.statusPlan");
-    const part =
-      actionability?.primary_part?.trim() ||
-      item.liveRef?.partKey?.trim() ||
-      item.part?.trim();
-    if (part && part.toLowerCase() !== "plan") {
-      return shouldDisplayPartKey(item, part, actionability)
-        ? t("stream.statusReviewPart", { part })
-        : t("stream.statusReviewPart", { part: "" }).trim();
-    }
-    return item.level === "L1" ? null : t("stream.statusPlan");
-  }
-  if (variant === "external") {
-    if (item.channelLabel) return item.channelLabel;
-    const author = item.author.split("·")[0]?.trim();
-    if (item.origin === "external_ai") {
-      return author && !/^(внешний ai|external ai)/i.test(author)
-        ? t("stream.statusExternalAiWithAuthor", { author })
-        : t("stream.statusExternalAi");
-    }
-    return author || t("stream.statusExternal");
-  }
-  if (variant === "maintenance") return t("stream.statusKnowledgeCheck");
-  if (variant === "work") {
-    if (item.kind === "group") return t("state.group");
-    return nextStep.factLabel === t("state.inProgress") ? null : nextStep.factLabel;
-  }
-  if (variant === "archive") {
-    const closed = (item.closedStatus ?? "").trim().toLowerCase();
-    if (closed === "superseded") {
-      return item.supersededBy
-        ? t("stream.statusSupersededTo", { code: item.supersededBy })
-        : t("state.superseded");
-    }
-    if (closed === "cancelled" || closed === "canceled") return t("state.cancelled");
-    if (item.state.trim().toLowerCase() === "dismissed") return t("state.dismissed");
-  }
-  return null;
-}
-
 type StreamRowModel = ReturnType<typeof deriveStreamRowModel>;
 
 interface StreamRowSubProps {
@@ -171,7 +95,7 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
     );
   }
   if (variant === "waiting") {
-    const dotCls = m.isBlockedMerge ? "bg-danger-fg" : m.scheduleBlocker ? STATE_DOT[m.meta.variant] : LEVEL_COLOR[item.level].dot;
+    const dotCls = m.isBlockedMerge ? "bg-danger-fg" : m.scheduleBlocker ? STATE_DOT[m.meta.variant] : LEVEL_COLOR[m.visualLevel].dot;
     return dot(dotCls, m.statusText ?? m.meta.label);
   }
   if (variant === "external") {
@@ -229,7 +153,7 @@ function StreamRowPassportMeta({ item, variant, m }: StreamRowSubProps) {
     m.statusText === t("stream.statusIdle");
   const statusCls =
     variant === "waiting"
-      ? cn("font-semibold", m.isBlockedMerge ? "text-danger-fg" : m.scheduleBlocker ? STATE_TEXT[m.meta.variant] : LEVEL_TEXT[item.level])
+      ? cn("font-semibold", m.isBlockedMerge ? "text-danger-fg" : m.scheduleBlocker ? STATE_TEXT[m.meta.variant] : LEVEL_TEXT[m.visualLevel])
       : isIdle
         ? "inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
         : variant === "work" && (m.scheduleBlocker || m.meta.variant === "danger" || m.meta.variant === "warning")
@@ -291,13 +215,10 @@ function StreamRowSignalLine({ item, variant, m }: StreamRowSubProps) {
       </div>
     );
   }
-  const blockedReason = m.isBlockedMerge
-    ? (mergeBlockedReason(item.liveRef?.merge) ?? m.nextStep.stopReason)
-    : item.liveRef?.merge?.mergeBlocked?.trim() || null;
-  if (blockedReason) {
+  if (m.blockedReason) {
     return (
       <div data-merge-blocked-alarm="true" className="flex items-center gap-1.5 pt-0.5 text-[10.5px] leading-snug font-medium text-danger-fg">
-        <span className="truncate font-mono">≠ {blockedReason}</span>
+        <span className="truncate font-mono">≠ {m.blockedReason}</span>
       </div>
     );
   }
@@ -393,9 +314,15 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
     isActiveVariant && !item.closedStatus && item.kind !== "group" && actionability?.lifecycle === "open"
       ? getActionabilityScheduleBlocker(actionability)
       : null;
-  const isBlockedMerge =
-    (variant === "waiting" && item.level === "L4" && isMergeBlocked(item.liveRef?.merge)) ||
-    isActionabilityMergeBlocked(actionability);
+  const isMergeDue = isMergeDueRow(item, actionability);
+  const isBlockedMerge = isBlockedMergeRow(item, variant, actionability);
+  const visualLevel: DecisionLevel = isMergeDue ? "L4" : item.level;
+  const blockedReason = resolveMergeBlockedAlarmReason(
+    item,
+    isBlockedMerge,
+    nextStep,
+    actionability,
+  );
   const isLiveWorker = isActiveVariant && item.runs.length > 0;
   const { priority, cleanTitle } = parsePriorityPrefix(item.taskItem?.title || item.title);
   const prog = !isActiveVariant
@@ -414,7 +341,10 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
     meta,
     nextStep,
     scheduleBlocker,
+    isMergeDue,
     isBlockedMerge,
+    visualLevel,
+    blockedReason,
     isActiveVariant,
     itemCollisions: isActiveVariant
       ? (props.itemCollisions ?? props.activeCollisionsByCode?.get(item.code) ?? EMPTY_COLLISIONS)
