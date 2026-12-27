@@ -249,6 +249,40 @@ func TestDefaultEvalGoMaxProcs(t *testing.T) {
 			t.Fatalf("defaultEvalGoMaxProcs(%d) = %d, want %d", tc.cpus, got, tc.want)
 		}
 	}
+
+	t.Run("request DefaultGoMaxProcs overrides adaptive default unless explicit env set", func(t *testing.T) {
+		noEnv := func(string) (string, bool) { return "", false }
+		got := ensureEvalGoMaxProcsWithDefault([]string{"PATH=/usr/bin"}, 16, 2, noEnv)
+		if !slices.Equal(got, []string{"PATH=/usr/bin", "GOMAXPROCS=2"}) {
+			t.Fatalf("defaultMaxProcs=2 got %v, want GOMAXPROCS=2", got)
+		}
+
+		explicit := ensureEvalGoMaxProcsWithDefault([]string{"PATH=/usr/bin", "GOMAXPROCS=6"}, 16, 2, noEnv)
+		if !slices.Equal(explicit, []string{"PATH=/usr/bin", "GOMAXPROCS=6"}) {
+			t.Fatalf("explicit GOMAXPROCS must be preserved, got %v", explicit)
+		}
+
+		override := func(k string) (string, bool) {
+			if k == evalGoMaxProcsEnvKey {
+				return "4", true
+			}
+			return "", false
+		}
+		gotEnv := ensureEvalGoMaxProcsWithDefault([]string{"PATH=/usr/bin"}, 16, 2, override)
+		if !slices.Equal(gotEnv, []string{"PATH=/usr/bin", "GOMAXPROCS=4"}) {
+			t.Fatalf("VRN_EVAL_GOMAXPROCS must override request default, got %v", gotEnv)
+		}
+
+		t.Setenv(evalGoMaxProcsEnvKey, "")
+		env, cleanup, err := prepareEvalCommandEnvWith([]string{"PATH=/usr/bin"}, 2)
+		if err != nil {
+			t.Fatalf("prepareEvalCommandEnvWith failed: %v", err)
+		}
+		defer cleanup()
+		if _, val, found := lastEnvEntry(env, "GOMAXPROCS"); !found || val != "2" {
+			t.Fatalf("prepareEvalCommandEnvWith(2) GOMAXPROCS=(%v, %q), want (true, \"2\")", found, val)
+		}
+	})
 }
 
 func TestResolveEvalGoMaxProcs(t *testing.T) {

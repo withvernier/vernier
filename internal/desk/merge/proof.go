@@ -496,13 +496,14 @@ func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commi
 	}
 	if len(commands) > 0 || len(s.Commands) == 0 {
 		report, evalErr := eval.Evaluate(ctx, eval.Request{
-			PolicyCommit: policyCommit,
-			RepoDir:      repo.Path,
-			Ref:          commit,
-			Commands:     commands,
-			Timeout:      s.Deadline(),
+			PolicyCommit:      policyCommit,
+			RepoDir:           repo.Path,
+			Ref:               commit,
+			Commands:          commands,
+			Timeout:           s.Deadline(),
+			DefaultGoMaxProcs: DefaultMergeGoMaxProcs,
 		})
-		diagSuite := mergediag.Suite{Commands: commands, Scenarios: scenarios}
+		diagSuite := mergediag.Suite{Commands: commands, Scenarios: scenarios, Timeout: s.Deadline()}
 		if diag := diagSuite.Diagnose(commit, tree, report, evalErr, ctx.Err()); diag != nil {
 			return empty, &CheckError{Diagnostic: *diag}
 		}

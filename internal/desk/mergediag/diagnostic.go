@@ -4,11 +4,14 @@ package mergediag
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,6 +22,7 @@ const (
 	MissingCmd     = "l4_missing_cmd"
 	CheckFailed    = "l4_check_failed"
 	DirtyEval      = "l4_dirty_eval"
+	Timeout        = "l4_timeout"
 	Interrupted    = "l4_interrupted"
 	MutationFailed = "l4_mutation_failed"
 	EvalFailed     = "l4_eval_failed"
@@ -56,6 +60,7 @@ type Diagnostic struct {
 	Index               int      `json:"index,omitempty"`
 	Total               int      `json:"total,omitempty"`
 	ExitCode            int      `json:"exit_code,omitempty"`
+	BudgetSec           int      `json:"budget_sec,omitempty"`
 	TreeSHA             string   `json:"tree_sha,omitempty"`
 	CommitSHA           string   `json:"commit_sha,omitempty"`
 	FirstFailure        string   `json:"first_failure,omitempty"`
@@ -74,6 +79,7 @@ func (d Diagnostic) isCommandMismatch() bool {
 type Suite struct {
 	Commands  []string
 	Scenarios []string
+	Timeout   time.Duration
 }
 
 func (s Suite) scenarioAt(index int) string {
@@ -118,6 +124,10 @@ func (s Suite) Diagnose(commit, tree string, report eval.Report, evalErr, ctxErr
 		CommitSHA: cmp.Or(strings.TrimSpace(report.CommitSHA), strings.TrimSpace(commit)),
 	}
 	switch {
+	case errors.Is(ctxErr, context.DeadlineExceeded) || (ctxErr == nil && errors.Is(evalErr, context.DeadlineExceeded)):
+		d.Code = Timeout
+		d.BudgetSec = budgetSeconds(s.Timeout)
+		s.attachTimeoutCheck(d, report.Checks)
 	case ctxErr != nil:
 		d.Code = Interrupted
 	case evalErr != nil || report.CommitSHA != commit || report.TreeSHA != tree || len(report.Checks) != len(s.Commands):
@@ -133,7 +143,10 @@ func (s Suite) Diagnose(commit, tree string, report eval.Report, evalErr, ctxErr
 		d.FirstFailure = FirstFailureLine(rawCombinedEvalOutput(report.Checks))
 	default:
 		for i, check := range report.Checks {
-			if check.ExitCode < 0 {
+			if check.FailureKind == eval.FailureTimeout {
+				d.Code = Timeout
+				d.BudgetSec = budgetSeconds(s.Timeout)
+			} else if check.ExitCode < 0 {
 				d.Code = Interrupted
 			} else if check.Command != s.Commands[i] {
 				d.Code = CheckFailed
@@ -206,6 +219,22 @@ func (d Diagnostic) Format() string {
 			msg = fmt.Sprintf(
 				"%s не прошла (код %d) [%s: scenario=%s, exit_code=%d, tree_sha=%s]. Ветка не изменена. Исправьте причину и повторите слияние.",
 				prefix, d.ExitCode, CheckFailed, scenario, d.ExitCode, d.TreeSHA,
+			)
+		}
+	case Timeout:
+		budget := ""
+		if d.BudgetSec > 0 {
+			budget = fmt.Sprintf(", budget_sec=%d", d.BudgetSec)
+		}
+		if d.Index > 0 && d.Total > 0 {
+			msg = fmt.Sprintf(
+				"Проверка %d из %d («%s») превысила таймаут [%s: scenario=%s%s, tree_sha=%s]. Увеличьте $limits.checks_sec в конфигурации проверок слияния и повторите слияние.",
+				d.Index, d.Total, scenario, Timeout, scenario, budget, d.TreeSHA,
+			)
+		} else {
+			msg = fmt.Sprintf(
+				"Проверка слияния превысила таймаут [%s: tree_sha=%s%s]. Увеличьте $limits.checks_sec в конфигурации проверок слияния и повторите слияние.",
+				Timeout, d.TreeSHA, budget,
 			)
 		}
 	case Interrupted:

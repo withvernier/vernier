@@ -7,8 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"vernier/internal/eval"
 )
 
 // MaxLogBytes applies both before and after the caller scrubs the artifact.
@@ -17,10 +20,32 @@ const (
 	maxDirtyFilesHeaderBytes = 64 << 10
 )
 
+func budgetSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int((d + time.Second - 1) / time.Second)
+}
+
+func (s Suite) attachTimeoutCheck(d *Diagnostic, checks []eval.CheckResult) {
+	for i, check := range checks {
+		if check.FailureKind != eval.FailureTimeout {
+			continue
+		}
+		d.Scenario, d.Command = s.scenarioAt(i), check.Command
+		if i < len(s.Commands) {
+			d.Command = s.Commands[i]
+		}
+		d.Index, d.Total = i+1, max(len(s.Commands), len(checks))
+		d.FirstFailure, d.Output = FirstFailureLine(check.Output), check.Output
+		return
+	}
+}
+
 // HasArtifact reports whether this failure contains evidence worth saving.
 func (d Diagnostic) HasArtifact() bool {
 	switch d.Code {
-	case CheckFailed, MutationFailed:
+	case CheckFailed, MutationFailed, Timeout:
 		return true
 	case DirtyEval:
 		return len(d.DirtyFiles) > 0 || strings.TrimSpace(d.Output) != ""
@@ -49,6 +74,9 @@ func (d Diagnostic) ArtifactLog() string {
 	}
 	if d.Code == CheckFailed && !d.isCommandMismatch() {
 		fmt.Fprintf(&b, "exit_code: %d\n", d.ExitCode)
+	}
+	if d.BudgetSec > 0 {
+		fmt.Fprintf(&b, "budget_sec: %d\n", d.BudgetSec)
 	}
 	if d.CommitSHA != "" {
 		fmt.Fprintf(&b, "commit_sha: %s\n", d.CommitSHA)
@@ -96,6 +124,14 @@ func (d Diagnostic) ArtifactCaption(maxRunes int) string {
 			raw = fmt.Sprintf("A4 %s: scenario=%s expected_command=%s actual_command=%s tree_sha=%s", d.Code, scenario, cmp.Or(d.Command, scenario), d.ActualCommand, d.TreeSHA)
 		} else {
 			raw = fmt.Sprintf("A4 %s: scenario=%s exit_code=%d tree_sha=%s", d.Code, scenario, d.ExitCode, d.TreeSHA)
+		}
+		if d.FirstFailure != "" {
+			raw += " first_failure=" + d.FirstFailure
+		}
+	case Timeout:
+		raw = fmt.Sprintf("A4 %s: scenario=%s tree_sha=%s", d.Code, scenario, d.TreeSHA)
+		if d.BudgetSec > 0 {
+			raw += fmt.Sprintf(" budget_sec=%d", d.BudgetSec)
 		}
 		if d.FirstFailure != "" {
 			raw += " first_failure=" + d.FirstFailure
@@ -162,6 +198,10 @@ func ParseLog(raw string) (Diagnostic, bool) {
 		case "exit_code":
 			if code, err := strconv.Atoi(val); err == nil {
 				d.ExitCode = code
+			}
+		case "budget_sec":
+			if sec, err := strconv.Atoi(val); err == nil && sec > 0 {
+				d.BudgetSec = sec
 			}
 		case "commit_sha":
 			d.CommitSHA = val
