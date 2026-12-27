@@ -422,3 +422,106 @@ func partEntriesOverlapDir(cleanDir, prefix string, entries []preflightPathEntry
 	}
 	return false
 }
+
+const (
+	broadDirMinFiles   = 25
+	broadDirMinSubDirs = 3
+)
+
+var broadUmbrellaDirs = map[string]bool{
+	"internal": true, "cmd": true, "pkg": true,
+	"web": true, "web/src": true, "src": true,
+	"app": true, "apps": true, "packages": true,
+	"services": true, "libs": true, "lib": true,
+	"openspec": true, "docs": true,
+}
+
+func isRepoRootScope(raw string) bool {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	return trimmed == "." || trimmed == "./" || trimmed == "/"
+}
+
+func dirScopeStats(idx *repoTreeIndex, clean string) (fileCount, subDirCount int) {
+	if idx == nil || clean == "" {
+		return 0, 0
+	}
+	prefix := clean + "/"
+	for _, f := range idx.allFiles {
+		if strings.HasPrefix(f, prefix) {
+			fileCount++
+		}
+	}
+	for _, d := range idx.allDirs {
+		if strings.HasPrefix(d, prefix) {
+			subDirCount++
+		}
+	}
+	return fileCount, subDirCount
+}
+
+func checkOverlyBroadDirectoryScopes(idx *repoTreeIndex, parts []PlanPreflightPart) []PlanPreflightWarning {
+	var warnings []PlanPreflightWarning
+	for _, part := range parts {
+		seen := make(map[string]bool, len(part.Paths))
+		for _, raw := range part.Paths {
+			if isRepoRootScope(raw) {
+				if seen["."] {
+					continue
+				}
+				seen["."] = true
+				fileCount := 0
+				if idx != nil {
+					fileCount = len(idx.allFiles)
+				}
+				warnings = append(warnings, PlanPreflightWarning{
+					Code:       OverlyBroadDirectoryScopeCode,
+					Part:       part.Part,
+					Path:       raw,
+					FileCount:  fileCount,
+					Message:    fmt.Sprintf("Проверка путей: путь %s охватывает корень репозитория — слишком широкий scope блокирует параллельные части и ослабляет контроль записи", raw),
+					Suggestion: "укажите конкретные целевые файлы или узкие листовые пакеты вместо корня репозитория",
+				})
+				continue
+			}
+
+			clean, hasSlash := normalizePreflightPath(raw)
+			if clean == "" || seen[clean] {
+				continue
+			}
+			existsDir := idx != nil && hasIndexedDir(idx, clean)
+			if !hasSlash && !existsDir {
+				continue
+			}
+
+			lower := strings.ToLower(clean)
+			isUmbrella := broadUmbrellaDirs[lower]
+			fileCount, subDirCount := dirScopeStats(idx, clean)
+			isStructurallyBroad := fileCount >= broadDirMinFiles && subDirCount >= broadDirMinSubDirs
+			if !isUmbrella && !isStructurallyBroad {
+				continue
+			}
+			seen[clean] = true
+
+			msg := fmt.Sprintf("Проверка путей: каталог %s слишком широкий (корневой каталог-зонтик) — блокирует параллельное выполнение и размывает границы записи", raw)
+			if isStructurallyBroad {
+				msg = fmt.Sprintf("Проверка путей: каталог %s слишком широкий (%d файлов в %d подкаталогах) — блокирует параллельное выполнение и размывает границы записи", raw, fileCount, subDirCount)
+			} else if fileCount > 0 {
+				msg = fmt.Sprintf("Проверка путей: каталог %s слишком широкий (корневой каталог-зонтик, %d файлов) — блокирует параллельное выполнение и размывает границы записи", raw, fileCount)
+			}
+			warnings = append(warnings, PlanPreflightWarning{
+				Code:       OverlyBroadDirectoryScopeCode,
+				Part:       part.Part,
+				Path:       raw,
+				FileCount:  fileCount,
+				Message:    msg,
+				Suggestion: fmt.Sprintf("сузьте %s до конкретных файлов или узкого листового каталога пакета (например %s/<pkg>/...)", raw, clean),
+			})
+		}
+	}
+	return warnings
+}
+
+func hasIndexedDir(idx *repoTreeIndex, clean string) bool {
+	_, ok := idx.dirs[clean]
+	return ok
+}
