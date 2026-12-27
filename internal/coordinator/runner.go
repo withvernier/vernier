@@ -29,10 +29,11 @@ type StartProcessOptions struct {
 	MCPServers      []acp.MCPServerConfig
 	ExtraEnv        map[string]string
 	LookupEnv       func(string) (string, bool)
-	MaxLineBytes    int
-	StopGrace       time.Duration
-	OnEvent         func(ParsedEvent)
-	OnRawLine       func(StreamKind, string)
+	MaxLineBytes         int
+	StopGrace            time.Duration
+	SkipHostCLISemaphore bool
+	OnEvent              func(ParsedEvent)
+	OnRawLine            func(StreamKind, string)
 }
 
 // RunResult summarizes the exit outcome of a supervised child process.

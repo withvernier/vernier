@@ -407,6 +407,7 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 	mp, err := StartProcess(runCtx, StartProcessOptions{
 		Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt, ResumeSessionID: resumeID,
 		ExtraEnv: extraEnv, LookupEnv: req.LookupEnv, StopGrace: e.StopGrace,
+		SkipHostCLISemaphore: true,
 		OnEvent: func(ev ParsedEvent) {
 			if ev.Stream != StreamStderr && sawFirstEvent.CompareAndSwap(false, true) {
 				stopWatchdog()

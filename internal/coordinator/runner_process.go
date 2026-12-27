@@ -450,6 +450,9 @@ func isHostCLIAgentBinary(raw string) bool {
 }
 
 func requiresHostCLISemaphore(opts StartProcessOptions) bool {
+	if opts.SkipHostCLISemaphore {
+		return false
+	}
 	if opts.Isolation != nil {
 		return isHostCLIAgentBinary(opts.Profile.Binary)
 	}
