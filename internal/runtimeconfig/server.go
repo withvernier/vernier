@@ -8,27 +8,35 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
 
 // Server configures remote-server deployment behavior and container-safe runtime defaults.
 type Server struct {
-	Mode               string        `yaml:"mode,omitempty"`
-	PublicURL          string        `yaml:"public_url,omitempty"`
-	TrustedProxies     []string      `yaml:"trusted_proxies,omitempty"`
-	DBMaxConns         int           `yaml:"db_max_conns,omitempty"`
-	WorktreeGCAge      time.Duration `yaml:"worktree_gc_age,omitempty"`
-	WorktreeGCInterval time.Duration `yaml:"worktree_gc_interval,omitempty"`
-	ContainerMode      bool          `yaml:"container_mode,omitempty"`
+	Mode                  string        `yaml:"mode,omitempty" koanf:"mode" json:"mode,omitempty"`
+	Listen                string        `yaml:"listen,omitempty" koanf:"listen" json:"listen,omitempty"`
+	Port                  int           `yaml:"port,omitempty" koanf:"port" json:"port,omitempty"`
+	PublicHost            string        `yaml:"public_host,omitempty" koanf:"public_host" json:"public_host,omitempty"`
+	PublicURL             string        `yaml:"public_url,omitempty" koanf:"public_url" json:"public_url,omitempty"`
+	UIDir                 string        `yaml:"ui_dir,omitempty" koanf:"ui_dir" json:"ui_dir,omitempty"`
+	TrustedProxies        []string      `yaml:"trusted_proxies,omitempty" koanf:"trusted_proxies" json:"trusted_proxies,omitempty"`
+	RAGAllowedRoots       []string      `yaml:"rag_allowed_roots,omitempty" koanf:"rag_allowed_roots" json:"rag_allowed_roots,omitempty"`
+	RunnerAllowedBinaries []string      `yaml:"runner_allowed_binaries,omitempty" koanf:"runner_allowed_binaries" json:"runner_allowed_binaries,omitempty"`
+	MCPAllowedOrigins     []string      `yaml:"mcp_allowed_origins,omitempty" koanf:"mcp_allowed_origins" json:"mcp_allowed_origins,omitempty"`
+	DBMaxConns            int           `yaml:"db_max_conns,omitempty" koanf:"db_max_conns" json:"db_max_conns,omitempty"`
+	WorktreeGCAge         time.Duration `yaml:"worktree_gc_age,omitempty" koanf:"worktree_gc_age" json:"worktree_gc_age,omitempty"`
+	WorktreeGCInterval    time.Duration `yaml:"worktree_gc_interval,omitempty" koanf:"worktree_gc_interval" json:"worktree_gc_interval,omitempty"`
+	ContainerMode         bool          `yaml:"container_mode,omitempty" koanf:"container_mode" json:"container_mode,omitempty"`
 }
 
 // Auth configures session and identity-provider boundaries for remote deployments.
 type Auth struct {
-	SessionTTL          time.Duration `yaml:"session_ttl,omitempty"`
-	AllowLocalCookie    *bool         `yaml:"allow_local_cookie,omitempty"`
-	AllowedOAuthIssuers []string      `yaml:"allowed_oauth_issuers,omitempty"`
+	SessionTTL          time.Duration `yaml:"session_ttl,omitempty" koanf:"session_ttl" json:"session_ttl,omitempty"`
+	AllowLocalCookie    *bool         `yaml:"allow_local_cookie,omitempty" koanf:"allow_local_cookie" json:"allow_local_cookie,omitempty"`
+	AllowedOAuthIssuers []string      `yaml:"allowed_oauth_issuers,omitempty" koanf:"allowed_oauth_issuers" json:"allowed_oauth_issuers,omitempty"`
+	OAuthDefaultRole    string        `yaml:"oauth_default_role,omitempty" koanf:"oauth_default_role" json:"oauth_default_role,omitempty"`
+	AdminLogins         []string      `yaml:"admin_logins,omitempty" koanf:"admin_logins" json:"admin_logins,omitempty"`
 }
 
 // RemoteMode reports whether the effective server mode is remote.
@@ -44,18 +52,28 @@ func IsRemoteMode() bool {
 // IsContainerMode reports whether container-friendly permission checks are enabled
 // via VRN_CONTAINER_MODE=1/true/yes or VRN_MODE=remote.
 func IsContainerMode() bool {
-	if IsRemoteMode() {
+	return isContainerModeWithLookup(nil, os.LookupEnv)
+}
+
+func isContainerModeWithLookup(explicit *bool, lookup func(string) (string, bool)) bool {
+	if explicit != nil && *explicit {
 		return true
 	}
-	v, ok := parseEnvBool(os.Getenv("VRN_CONTAINER_MODE"))
-	return ok && v
+	if mode, ok := lookup("VRN_MODE"); ok && strings.EqualFold(strings.TrimSpace(mode), "remote") {
+		return true
+	}
+	if raw, ok := lookup("VRN_CONTAINER_MODE"); ok {
+		v, valid := parseEnvBool(raw)
+		return valid && v
+	}
+	return false
 }
 
 func parseEnvBool(raw string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes":
+	case "1", "true", "yes", "on":
 		return true, true
-	case "0", "false", "no":
+	case "0", "false", "no", "off":
 		return false, true
 	default:
 		return false, false
@@ -63,15 +81,26 @@ func parseEnvBool(raw string) (bool, bool) {
 }
 
 func resolveConfigPath() (path string, explicit bool, err error) {
-	if raw := strings.TrimSpace(os.Getenv("VRN_CONFIG_FILE")); raw != "" {
+	return resolveConfigPathWithOptions("", IsContainerMode(), os.LookupEnv)
+}
+
+func resolveConfigPathWithOptions(explicitFlagPath string, containerMode bool, lookup func(string) (string, bool)) (path string, explicit bool, err error) {
+	if raw := strings.TrimSpace(explicitFlagPath); raw != "" {
 		if !filepath.IsAbs(raw) {
-			return "", true, errors.New("VRN_CONFIG_FILE: ожидается абсолютный путь")
+			return "", true, errors.New("--config: ожидается абсолютный путь")
 		}
 		return filepath.Clean(raw), true, nil
 	}
+	if raw, ok := lookup("VRN_CONFIG_FILE"); ok && strings.TrimSpace(raw) != "" {
+		trimmed := strings.TrimSpace(raw)
+		if !filepath.IsAbs(trimmed) {
+			return "", true, errors.New("VRN_CONFIG_FILE: ожидается абсолютный путь")
+		}
+		return filepath.Clean(trimmed), true, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
-		if IsContainerMode() {
+		if containerMode {
 			return "", false, nil
 		}
 		return "", false, errors.New("нет абсолютного домашнего каталога для runtime.yaml")
@@ -115,46 +144,6 @@ func readContainerConfig(path string, required bool) ([]byte, error) {
 	return data, err
 }
 
-func envServerOverrides(c *Config) error {
-	if raw, ok := os.LookupEnv("VRN_MODE"); ok {
-		c.Server.Mode = strings.ToLower(strings.TrimSpace(raw))
-		c.Sources["server.mode"] = "VRN_MODE"
-	}
-	if raw, ok := os.LookupEnv("VRN_PUBLIC_URL"); ok {
-		c.Server.PublicURL = strings.TrimSpace(raw)
-		c.Sources["server.public_url"] = "VRN_PUBLIC_URL"
-	}
-	if raw, ok := os.LookupEnv("VRN_CONTAINER_MODE"); ok {
-		v, valid := parseEnvBool(raw)
-		if !valid {
-			return errors.New("VRN_CONTAINER_MODE: ожидается 1/0 или true/false")
-		}
-		c.Server.ContainerMode = v
-		c.Sources["server.container_mode"] = "VRN_CONTAINER_MODE"
-	}
-	if raw, ok := os.LookupEnv("VRN_TRUSTED_PROXIES"); ok {
-		c.Server.TrustedProxies = splitCSV(raw)
-		c.Sources["server.trusted_proxies"] = "VRN_TRUSTED_PROXIES"
-	}
-	if raw, ok := os.LookupEnv("VRN_DB_MAX_CONNS"); ok && strings.TrimSpace(raw) != "" {
-		n, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil {
-			return errors.New("VRN_DB_MAX_CONNS: ожидается целое число")
-		}
-		c.Server.DBMaxConns = n
-		c.Sources["server.db_max_conns"] = "VRN_DB_MAX_CONNS"
-	}
-	if raw, ok := os.LookupEnv("VRN_AUTH_SESSION_TTL"); ok && strings.TrimSpace(raw) != "" {
-		d, err := time.ParseDuration(strings.TrimSpace(raw))
-		if err != nil {
-			return errors.New("VRN_AUTH_SESSION_TTL: ожидается длительность с единицей времени")
-		}
-		c.Auth.SessionTTL = d
-		c.Sources["auth.session_ttl"] = "VRN_AUTH_SESSION_TTL"
-	}
-	return nil
-}
-
 func splitCSV(raw string) []string {
 	var out []string
 	for part := range strings.SplitSeq(raw, ",") {
@@ -170,6 +159,9 @@ func checkServer(s Server) error {
 	if mode != "" && mode != "local" && mode != "remote" {
 		return errors.New("server.mode: ожидается local или remote")
 	}
+	if s.Port < 0 || s.Port > 65535 {
+		return errors.New("server.port: от 0 до 65535")
+	}
 	if s.PublicURL != "" {
 		if err := validatePublicURL(s.PublicURL, mode == "remote"); err != nil {
 			return err
@@ -178,6 +170,11 @@ func checkServer(s Server) error {
 	for _, entry := range s.TrustedProxies {
 		if !validProxyEntry(entry) {
 			return fmt.Errorf("server.trusted_proxies: некорректный IP или CIDR %q", entry)
+		}
+	}
+	for _, origin := range s.MCPAllowedOrigins {
+		if !validHTTPSOrigin(origin) {
+			return fmt.Errorf("server.mcp_allowed_origins: ожидается HTTPS origin без авторизации, запроса и фрагмента: %q", origin)
 		}
 	}
 	if s.DBMaxConns != 0 && (s.DBMaxConns < 1 || s.DBMaxConns > 256) {

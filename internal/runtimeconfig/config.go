@@ -1,4 +1,5 @@
-// Package runtimeconfig loads non-secret, operator-owned Vernier settings.
+// Package runtimeconfig loads operator-owned Vernier configuration across
+// defaults, runtime.yaml, compat environment variables, and CLI flags (ADR-0065).
 package runtimeconfig
 
 import (
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	koanfyaml "github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/rawbytes"
+	"github.com/knadh/koanf/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,43 +28,50 @@ const (
 )
 
 type Backup struct {
-	Directory string        `yaml:"directory,omitempty"`
-	Interval  time.Duration `yaml:"interval"`
-	Keep      int           `yaml:"keep"`
-	Timeout   time.Duration `yaml:"timeout"`
+	Directory string        `yaml:"directory,omitempty" koanf:"directory" json:"directory,omitempty"`
+	Interval  time.Duration `yaml:"interval" koanf:"interval" json:"interval"`
+	Keep      int           `yaml:"keep" koanf:"keep" json:"keep"`
+	Timeout   time.Duration `yaml:"timeout" koanf:"timeout" json:"timeout"`
 }
 
 type Startup struct {
-	MigrationIdleTimeout time.Duration `yaml:"migration_idle_timeout"`
+	MigrationIdleTimeout time.Duration `yaml:"migration_idle_timeout" koanf:"migration_idle_timeout" json:"migration_idle_timeout"`
 }
 
 type PRHost struct {
-	Provider string `yaml:"provider"`
-	APIBase  string `yaml:"api_base,omitempty"`
+	Provider string `yaml:"provider" koanf:"provider" json:"provider"`
+	APIBase  string `yaml:"api_base,omitempty" koanf:"api_base" json:"api_base,omitempty"`
 }
 
 type Integrations struct {
-	JiraTimeout         time.Duration     `yaml:"jira_timeout"`
-	JiraRetryBudget     time.Duration     `yaml:"jira_retry_budget"`
-	GitRemoteTimeout    time.Duration     `yaml:"git_remote_timeout"`
-	PRTimeout           time.Duration     `yaml:"pr_timeout"`
-	LlamaStartupTimeout time.Duration     `yaml:"llama_startup_timeout"`
-	EmbedTimeout        time.Duration     `yaml:"embed_timeout"`
-	EmbedHTTPTimeout    time.Duration     `yaml:"embed_http_timeout"`
-	PDFTimeout          time.Duration     `yaml:"pdf_timeout"`
-	MaxFileBytes        int               `yaml:"max_file_bytes"`
-	TreeMaxBytes        int               `yaml:"tree_max_bytes"`
-	TreeMaxFiles        int               `yaml:"tree_max_files"`
-	PRHosts             map[string]PRHost `yaml:"pr_hosts,omitempty"`
+	JiraTimeout         time.Duration     `yaml:"jira_timeout" koanf:"jira_timeout" json:"jira_timeout"`
+	JiraRetryBudget     time.Duration     `yaml:"jira_retry_budget" koanf:"jira_retry_budget" json:"jira_retry_budget"`
+	GitRemoteTimeout    time.Duration     `yaml:"git_remote_timeout" koanf:"git_remote_timeout" json:"git_remote_timeout"`
+	PRTimeout           time.Duration     `yaml:"pr_timeout" koanf:"pr_timeout" json:"pr_timeout"`
+	LlamaStartupTimeout time.Duration     `yaml:"llama_startup_timeout" koanf:"llama_startup_timeout" json:"llama_startup_timeout"`
+	EmbedTimeout        time.Duration     `yaml:"embed_timeout" koanf:"embed_timeout" json:"embed_timeout"`
+	EmbedHTTPTimeout    time.Duration     `yaml:"embed_http_timeout" koanf:"embed_http_timeout" json:"embed_http_timeout"`
+	PDFTimeout          time.Duration     `yaml:"pdf_timeout" koanf:"pdf_timeout" json:"pdf_timeout"`
+	MaxFileBytes        int               `yaml:"max_file_bytes" koanf:"max_file_bytes" json:"max_file_bytes"`
+	TreeMaxBytes        int               `yaml:"tree_max_bytes" koanf:"tree_max_bytes" json:"tree_max_bytes"`
+	TreeMaxFiles        int               `yaml:"tree_max_files" koanf:"tree_max_files" json:"tree_max_files"`
+	PRHosts             map[string]PRHost `yaml:"pr_hosts,omitempty" koanf:"pr_hosts" json:"pr_hosts,omitempty"`
 }
 
 type Config struct {
-	Backup       Backup            `yaml:"backup"`
-	Startup      Startup           `yaml:"startup"`
-	Integrations Integrations      `yaml:"integrations"`
-	Server       Server            `yaml:"server,omitempty"`
-	Auth         Auth              `yaml:"auth,omitempty"`
-	Sources      map[string]string `yaml:"-"`
+	Backup       Backup            `yaml:"backup" koanf:"backup" json:"backup"`
+	Startup      Startup           `yaml:"startup" koanf:"startup" json:"startup"`
+	Integrations Integrations      `yaml:"integrations" koanf:"integrations" json:"integrations"`
+	Server       Server            `yaml:"server,omitempty" koanf:"server" json:"server,omitempty"`
+	Auth         Auth              `yaml:"auth,omitempty" koanf:"auth" json:"auth,omitempty"`
+	Database     Database          `yaml:"database,omitempty" koanf:"database" json:"database,omitempty"`
+	RAG          RAG               `yaml:"rag,omitempty" koanf:"rag" json:"rag,omitempty"`
+	Eval         Eval              `yaml:"eval,omitempty" koanf:"eval" json:"eval,omitempty"`
+	Git          Git               `yaml:"git,omitempty" koanf:"git" json:"git,omitempty"`
+	Plugins      Plugins           `yaml:"plugins,omitempty" koanf:"plugins" json:"plugins,omitempty"`
+	Coordinator  Coordinator       `yaml:"coordinator,omitempty" koanf:"coordinator" json:"coordinator,omitempty"`
+	Logging      Logging           `yaml:"logging,omitempty" koanf:"logging" json:"logging,omitempty"`
+	Sources      map[string]string `yaml:"-" koanf:"-" json:"-"`
 }
 
 func Defaults() Config {
@@ -72,7 +83,10 @@ func Defaults() Config {
 			LlamaStartupTimeout: 30 * time.Second, EmbedTimeout: time.Minute, EmbedHTTPTimeout: 8 * time.Second, PDFTimeout: 15 * time.Second,
 			MaxFileBytes: 10 << 20, TreeMaxBytes: 64 << 20, TreeMaxFiles: 16384,
 		},
-		Sources: make(map[string]string),
+		Database: Database{Mode: "auto"},
+		RAG:      RAG{VectorBackend: "auto"},
+		Logging:  Logging{Level: "info", Format: "text"},
+		Sources:  make(map[string]string),
 	}
 }
 
@@ -116,29 +130,11 @@ func Load() (Config, error) { return LoadForProject("") }
 // LoadForProject accepts only backup overrides for a project. No repository
 // file can select service endpoints or influence another project's retention.
 func LoadForProject(project string) (Config, error) {
-	path, explicit, err := resolveConfigPath()
+	snap, err := LoadSnapshot(LoadOptions{Project: project})
 	if err != nil {
 		return Config{}, err
 	}
-	var data []byte
-	if path != "" {
-		if IsContainerMode() {
-			data, err = readContainerConfig(path, explicit)
-		} else {
-			data, err = readPrivate(path, explicit)
-		}
-		if err != nil {
-			return Config{}, fmt.Errorf("%s: %w", path, err)
-		}
-	}
-	cfg, err := parse(data, project)
-	if err != nil {
-		if path == "" {
-			return Config{}, err
-		}
-		return Config{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return cfg, nil
+	return snap.Config, nil
 }
 
 type document struct {
@@ -149,50 +145,102 @@ type document struct {
 }
 
 func parse(data []byte, project string) (Config, error) {
+	cfg, _, _, err := parseWithOptions(data, project, os.LookupEnv, nil)
+	return cfg, err
+}
+
+func parseWithOptions(
+	data []byte,
+	project string,
+	lookup func(string) (string, bool),
+	flags map[string]FlagOverride,
+) (Config, map[string]Provenance, []CompatWarning, error) {
 	doc := document{Config: Defaults()}
-	var node yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&node); err != io.EOF {
-		if err != nil || len(node.Content) != 1 || node.Content[0].Kind != yaml.MappingNode || dec.Decode(new(yaml.Node)) != io.EOF {
-			return Config{}, errors.New("ожидается один документ YAML с именованными полями")
-		}
-		if err := recordSources(node.Content[0], "", doc.Sources, 0); err != nil {
-			return Config{}, err
-		}
-		if err := strict(data, &doc); err != nil {
-			return Config{}, err
+	prov := defaultProvenance()
+
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := decodeAndVerifyYAML(data, &doc, prov); err != nil {
+			return Config{}, nil, nil, err
 		}
 	}
 	if err := validate(doc.Config); err != nil {
-		return Config{}, err
+		return Config{}, nil, nil, err
 	}
+	if err := applyProjectOverrides(&doc, project, prov); err != nil {
+		return Config{}, nil, nil, err
+	}
+	warnings, err := applyEnvOverrides(&doc.Config, prov, lookup)
+	if err != nil {
+		return Config{}, nil, nil, err
+	}
+	if err := applyFlagOverrides(&doc.Config, prov, flags); err != nil {
+		return Config{}, nil, nil, err
+	}
+	if err := validate(doc.Config); err != nil {
+		return Config{}, nil, nil, err
+	}
+	return doc.Config, prov, warnings, nil
+}
+
+func decodeAndVerifyYAML(data []byte, doc *document, prov map[string]Provenance) error {
+	var node yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&node); err == io.EOF {
+		return nil
+	} else if err != nil || len(node.Content) != 1 || node.Content[0].Kind != yaml.MappingNode || dec.Decode(new(yaml.Node)) != io.EOF {
+		return errors.New("ожидается один документ YAML с именованными полями")
+	}
+	if err := recordSources(node.Content[0], "", doc.Sources, prov, 0); err != nil {
+		return err
+	}
+	// Load through koanf/v2 to validate and normalize the YAML tree on top of koanf's parser.
+	k := koanf.New(".")
+	if err := k.Load(rawbytes.Provider(data), koanfyaml.Parser()); err != nil {
+		return fmt.Errorf("ошибка параметров: %w", err)
+	}
+	// Strict schema decoding rejects unknown fields, duplicate keys, and bad duration literals.
+	if err := strict(data, doc); err != nil {
+		return err
+	}
+	syncSharedFields(&doc.Config, prov)
+	return nil
+}
+
+func applyProjectOverrides(doc *document, project string, prov map[string]Provenance) error {
 	base := doc.Backup
 	for id, override := range doc.Projects {
 		if strings.TrimSpace(id) == "" || override.Backup.Kind != yaml.MappingNode {
-			return Config{}, errors.New("projects: укажите идентификатор проекта и backup")
+			return errors.New("projects: укажите идентификатор проекта и backup")
 		}
 		merged := base
 		raw, err := yaml.Marshal(&override.Backup)
 		if err != nil {
-			return Config{}, err
+			return err
 		}
 		if err = strict(raw, &merged); err != nil {
-			return Config{}, fmt.Errorf("projects.%s.backup: %w", id, err)
+			return fmt.Errorf("projects.%s.backup: %w", id, err)
 		}
 		if err = checkBackup(merged); err != nil {
-			return Config{}, fmt.Errorf("projects.%s: %w", id, err)
+			return fmt.Errorf("projects.%s: %w", id, err)
 		}
 		if id == project {
 			doc.Backup = merged
 			for i := 0; i < len(override.Backup.Content); i += 2 {
-				doc.Sources["backup."+override.Backup.Content[i].Value] = "projects." + id
+				key := "backup." + override.Backup.Content[i].Value
+				src := "projects." + id
+				doc.Sources[key] = src
+				if prov != nil {
+					prov[key] = Provenance{
+						Key:    key,
+						Kind:   SourceProject,
+						Source: src,
+						Secret: IsSecretKey(key),
+					}
+				}
 			}
 		}
 	}
-	if err := envOverrides(&doc.Config); err != nil {
-		return Config{}, err
-	}
-	return doc.Config, validate(doc.Config)
+	return nil
 }
 
 func strict(raw []byte, dst any) error {
@@ -204,7 +252,7 @@ func strict(raw []byte, dst any) error {
 	return nil
 }
 
-func recordSources(node *yaml.Node, path string, src map[string]string, depth int) error {
+func recordSources(node *yaml.Node, path string, src map[string]string, prov map[string]Provenance, depth int) error {
 	if node.Kind == yaml.SequenceNode {
 		if depth > 5 {
 			return fmt.Errorf("строка %d: недопустимое поле", node.Line)
@@ -214,18 +262,14 @@ func recordSources(node *yaml.Node, path string, src map[string]string, depth in
 				return fmt.Errorf("%s: ожидается значение", path)
 			}
 		}
-		if !strings.HasPrefix(path, "projects.") {
-			src[path] = "runtime.yaml"
-		}
+		recordFileSource(path, src, prov)
 		return nil
 	}
 	if node.Kind != yaml.MappingNode {
 		if node.Kind != yaml.ScalarNode || node.Tag == "!!null" {
 			return fmt.Errorf("%s: ожидается значение", path)
 		}
-		if !strings.HasPrefix(path, "projects.") {
-			src[path] = "runtime.yaml"
-		}
+		recordFileSource(path, src, prov)
 		return nil
 	}
 	for i := 0; i < len(node.Content); i += 2 {
@@ -237,40 +281,26 @@ func recordSources(node *yaml.Node, path string, src map[string]string, depth in
 		if path != "" {
 			name = path + "." + name
 		}
-		if err := recordSources(node.Content[i+1], name, src, depth+1); err != nil {
+		if err := recordSources(node.Content[i+1], name, src, prov, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func envOverrides(c *Config) error {
-	for _, v := range []struct {
-		name, key string
-		target    *time.Duration
-	}{
-		{"VRN_BACKUP_INTERVAL", "backup.interval", &c.Backup.Interval},
-		{"VRN_BACKUP_TIMEOUT", "backup.timeout", &c.Backup.Timeout},
-		{"VRN_MIGRATION_IDLE_TIMEOUT", "startup.migration_idle_timeout", &c.Startup.MigrationIdleTimeout},
-	} {
-		if raw, ok := os.LookupEnv(v.name); ok {
-			d, err := time.ParseDuration(raw)
-			if err != nil {
-				return fmt.Errorf("%s: ожидается длительность с единицей времени", v.name)
-			}
-			*v.target = d
-			c.Sources[v.key] = v.name
+func recordFileSource(path string, src map[string]string, prov map[string]Provenance) {
+	if strings.HasPrefix(path, "projects.") {
+		return
+	}
+	src[path] = "runtime.yaml"
+	if prov != nil {
+		prov[path] = Provenance{
+			Key:    path,
+			Kind:   SourceFile,
+			Source: string(SourceFile),
+			Secret: IsSecretKey(path),
 		}
 	}
-	if raw, ok := os.LookupEnv("VRN_BACKUP_KEEP"); ok {
-		n, err := strconv.Atoi(raw)
-		if err != nil {
-			return errors.New("VRN_BACKUP_KEEP: ожидается целое число")
-		}
-		c.Backup.Keep = n
-		c.Sources["backup.keep"] = "VRN_BACKUP_KEEP"
-	}
-	return envServerOverrides(c)
 }
 
 func checkBackup(b Backup) error {
@@ -296,7 +326,19 @@ func validate(c Config) error {
 	if d := c.Startup.MigrationIdleTimeout; d < time.Second || d > 24*time.Hour || d%time.Millisecond != 0 {
 		return errors.New("startup.migration_idle_timeout: от 1s до 24h с точностью до миллисекунд")
 	}
-	i := c.Integrations
+	if err := checkIntegrations(c.Integrations); err != nil {
+		return err
+	}
+	if err := checkServer(c.Server); err != nil {
+		return err
+	}
+	if err := checkAuth(c.Auth); err != nil {
+		return err
+	}
+	return validateSubconfigs(c)
+}
+
+func checkIntegrations(i Integrations) error {
 	for key, d := range map[string]time.Duration{
 		"jira_timeout": i.JiraTimeout, "jira_retry_budget": i.JiraRetryBudget, "git_remote_timeout": i.GitRemoteTimeout,
 		"pr_timeout": i.PRTimeout, "llama_startup_timeout": i.LlamaStartupTimeout, "embed_timeout": i.EmbedTimeout,
@@ -323,10 +365,7 @@ func validate(c Config) error {
 			return errors.New("integrations.pr_hosts: ожидается хост в нижнем регистре и HTTPS API на том же хосте и порте без авторизации, запроса и фрагмента")
 		}
 	}
-	if err := checkServer(c.Server); err != nil {
-		return err
-	}
-	return checkAuth(c.Auth)
+	return nil
 }
 
 func validEndpoint(raw, host string) bool {
