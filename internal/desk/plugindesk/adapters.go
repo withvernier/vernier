@@ -131,11 +131,13 @@ func OpenRuntimeWithConfig(opts RuntimeOptions, cfg *PluginConfig) (*Runtime, er
 		reg: reg, discovered: discoverPluginMap(disc), state: map[string]*persistedPluginState{},
 		secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot,
 		projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions,
+		gh: githubRuntimeState{sink: opts.GitHubSink},
 	}
 	if !hasCustom {
 		loadPersistedState(rt)
 	}
 	rt.reconcileTelegramBridge()
+	rt.reconcileGitHubBridge()
 	return rt, nil
 }
 
