@@ -204,7 +204,7 @@ func TestTelegramBridgeAuthorizedCommandsAndChat(t *testing.T) {
 	if actions.statusCalls != 1 {
 		t.Fatalf("statusCalls = %d, want 1", actions.statusCalls)
 	}
-	if !slices.Equal(actions.prompts, []string{"Добавь кэш для RAG", "Какие задачи блокируют релиз?"}) {
+	if !slices.Equal(actions.prompts, []string{"/task Добавь кэш для RAG", "Какие задачи блокируют релиз?"}) {
 		t.Fatalf("prompts = %#v", actions.prompts)
 	}
 	if len(actions.answers) != 1 || actions.answers[0] != (fakeAnswerCall{taskKey: "VRN-1270", questionID: "77", text: "Берём вариант B"}) {

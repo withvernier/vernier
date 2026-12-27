@@ -459,15 +459,9 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 			pushTelegramActionCards(ctx, a, resp.Cards)
 			return resp.Turn.TurnSummary, len(resp.Cards), nil
 		},
-		ApplyAnswer: func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error {
-			_, err := applyChange(a, ctx, Command{Action: "answer", Task: taskKey, ID: letterID, Answer: answer, Rev: rev})
-			return err
-		},
-		ResolveRunnerTask: func(ctx context.Context, taskKey string) (string, string, error) { return runners(a).ResolveRunnerTask(ctx, taskKey) },
-		ApplyStopRun: func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error {
-			_, err := applyChange(a, ctx, Command{Action: "stop", Task: taskID, Run: runID, Holder: holder, Rev: rev})
-			return err
-		},
+		ApplyAnswer:          func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error { _, err := applyChange(a, ctx, Command{Action: "answer", Task: taskKey, ID: letterID, Answer: answer, Rev: rev}); return err },
+		ResolveRunnerTask:    func(ctx context.Context, taskKey string) (string, string, error) { return runners(a).ResolveRunnerTask(ctx, taskKey) },
+		ApplyStopRun:         func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error { _, err := applyChange(a, ctx, Command{Action: "stop", Task: taskID, Run: runID, Holder: holder, Rev: rev}); return err },
 		StopRunnerBestEffort: func(taskID string, runID int64, holder string) { runners(a).StopRunnerWorkRunBestEffort(taskID, runID, holder) },
 		ApplyDecision:        func(ctx context.Context, reviewID, rev int64, action, reason string) error { return applyTelegramDecision(a, ctx, reviewID, rev, action, reason) },
 		DecideActionCard: func(ctx context.Context, cardID int64, decision string) (string, error) {
@@ -502,6 +496,9 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 				return "", err
 			}
 			if note := strings.TrimSpace(res.ExecutionNote); note != "" {
+				if chiefDecision == "reject" {
+					return fmt.Sprintf("❌ Карточка #%d отклонена: %s", cardID, note), nil
+				}
 				return fmt.Sprintf("✅ Карточка #%d принята: %s", cardID, note), nil
 			}
 			return "", nil
@@ -556,8 +553,13 @@ func startTelegramActionCardPusher(a *App) {
 	go func() {
 		defer a.warmupWG.Done()
 		for ev := range evCh {
-			if ev.Kind == "coordinator_card" && !ev.Private && ev.Request > 0 {
-				pushTelegramActionCardByID(ctx, a, ev.Request)
+			if !ev.Private {
+				if rt := currentPlugins(a); rt != nil && rt.TelegramBridge() != nil {
+					rt.TelegramBridge().RecordProcessedEventKind(ev.Kind, 1)
+				}
+				if ev.Kind == "coordinator_card" && ev.Request > 0 {
+					pushTelegramActionCardByID(ctx, a, ev.Request)
+				}
 			}
 		}
 	}()

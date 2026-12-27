@@ -438,55 +438,31 @@ func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPending
 	blockers, bErr := q.DayListCriticalPriorities(ctx)
 	reviews, revErr := q.DayListReviewPriorities(ctx)
 	questions, qErr := q.DayListQuestionPriorities(ctx, true)
-	if err := cmp.Or(rErr, bErr, revErr, qErr); err != nil {
+	merges, mErr := q.DayListMergePriorities(ctx)
+	if err := cmp.Or(rErr, bErr, revErr, qErr, mErr); err != nil {
 		return nil, err
 	}
-	items := make([]TelegramPendingItem, 0, len(blockers)+len(reviews)+len(questions))
+	items := make([]TelegramPendingItem, 0, len(blockers)+len(merges)+len(reviews)+len(questions))
 	for _, c := range blockers {
 		conf := "public"
 		if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, c.LetterID); lErr != nil || row.Private {
 			conf = "private"
 		}
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A3",
-			Kind:            "critical",
-			TaskKey:         formatTelegramTaskKey(c.Number),
-			Part:            strings.TrimSpace(c.Part),
-			Title:           strings.TrimSpace(c.ChangeText),
-			Summary:         strings.TrimSpace(c.ChangeText),
-			QuestionID:      strconv.FormatInt(c.LetterID, 10),
-			Rev:             rev,
-			Confidentiality: conf,
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A3", Kind: "critical", TaskKey: formatTelegramTaskKey(c.Number), Part: strings.TrimSpace(c.Part), Title: strings.TrimSpace(c.ChangeText), Summary: strings.TrimSpace(c.ChangeText), QuestionID: strconv.FormatInt(c.LetterID, 10), Rev: rev, Confidentiality: conf})
+	}
+	for _, m := range merges {
+		partLabel := ""
+		if m.PartsDue > 0 {
+			partLabel = fmt.Sprintf("частей: %d", m.PartsDue)
+		}
+		items = append(items, TelegramPendingItem{GateLevel: "A4", Kind: "merge", TaskKey: formatTelegramTaskKey(m.Number), Part: partLabel, Title: strings.TrimSpace(m.Title), Summary: strings.TrimSpace(m.Title), Rev: rev, Confidentiality: "public"})
 	}
 	for _, r := range reviews {
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A2",
-			Kind:            strings.TrimSpace(r.Kind),
-			TaskKey:         formatTelegramTaskKey(r.Number),
-			Part:            strings.TrimSpace(r.Part),
-			Title:           strings.TrimSpace(r.Title),
-			Summary:         strings.TrimSpace(r.Title),
-			ReviewID:        r.ID,
-			Rev:             rev,
-			Confidentiality: "public",
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A2", Kind: strings.TrimSpace(r.Kind), TaskKey: formatTelegramTaskKey(r.Number), Part: strings.TrimSpace(r.Part), Title: strings.TrimSpace(r.Title), Summary: strings.TrimSpace(r.Title), ReviewID: r.ID, Rev: rev, Confidentiality: "public"})
 	}
 	slices.SortFunc(questions, func(a, b dbgen.DayListQuestionPrioritiesRow) int { return cmp.Compare(b.LetterID, a.LetterID) })
-	if len(questions) > 5 {
-		questions = questions[:5]
-	}
 	for _, qRow := range questions {
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A1",
-			Kind:            "question",
-			TaskKey:         formatTelegramTaskKey(qRow.Number),
-			Title:           strings.TrimSpace(qRow.Title),
-			Summary:         strings.TrimSpace(qRow.Title),
-			QuestionID:      strconv.FormatInt(qRow.LetterID, 10),
-			Rev:             rev,
-			Confidentiality: "public",
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A1", Kind: "question", TaskKey: formatTelegramTaskKey(qRow.Number), Title: strings.TrimSpace(qRow.Title), Summary: strings.TrimSpace(qRow.Title), QuestionID: strconv.FormatInt(qRow.LetterID, 10), Rev: rev, Confidentiality: "public"})
 	}
 	return items, nil
 }

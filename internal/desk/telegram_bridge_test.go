@@ -3,14 +3,19 @@ package desk
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"go.uber.org/goleak"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/plugindesk"
+	"vernier/internal/desk/runtime"
 	"vernier/internal/plugins"
 	"vernier/pkg/pluginapi"
 )
@@ -86,5 +91,94 @@ func TestTelegramBridgeRegistryAdapterAndAppActionsGuards(t *testing.T) {
 	}
 	if _, err := appActs.DecideReview(ctx, 1, 1, "approve", ""); err == nil {
 		t.Fatal("expected error for uninitialized App.DecideReview")
+	}
+}
+
+func TestTelegramDeskListPendingA4MergesAndHonestA1CountAndDismissReply(t *testing.T) {
+	requireDeskPostgres(t)
+	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), "", "main")
+	ctx := t.Context()
+
+	// Seed a task with 7 open public A1 questions so ListPending must return all 7 (no early truncation to 5).
+	taskID := "11111111-1111-4111-8111-111111111317"
+	if _, err := a.db.Exec(ctx, `INSERT INTO task (id, kind, title, owner_id) VALUES ($1, 'work', 'Вопросы Telegram', 'local')`, taskID); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	var taskNum int32
+	if err := a.db.QueryRow(ctx, `INSERT INTO item (task_id) VALUES ($1) RETURNING number`, taskID).Scan(&taskNum); err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+	taskKey := fmt.Sprintf("VRN-%d", taskNum)
+	for i := 1; i <= 7; i++ {
+		var msgID int64
+		if err := a.db.QueryRow(ctx, `INSERT INTO message (account, thread_key, external_id) VALUES ('local', 'thr-tg', $1) RETURNING id`, fmt.Sprintf("tg-q-%d", i)).Scan(&msgID); err != nil {
+			t.Fatalf("insert message %d: %v", i, err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO letter (id, sender, title, body, private) VALUES ($1, 'agent', $2, 'body', false)`, msgID, fmt.Sprintf("Вопрос %d", i)); err != nil {
+			t.Fatalf("insert letter %d: %v", i, err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)`, msgID, taskID); err != nil {
+			t.Fatalf("insert message_task %d: %v", i, err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, 1, ARRAY['Вариант A', 'Вариант B'])`, msgID); err != nil {
+			t.Fatalf("insert question %d: %v", i, err)
+		}
+	}
+
+	// Verify DayListMergePriorities query executes cleanly and ListPending returns all 7 A1 items.
+	q := dbgen.New(a.db)
+	if _, err := q.DayListMergePriorities(ctx); err != nil {
+		t.Fatalf("DayListMergePriorities: %v", err)
+	}
+	bridge := runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
+		Queries: func() (*dbgen.Queries, error) { return q, nil },
+	})
+	items, err := bridge.ListPending(ctx)
+	if err != nil {
+		t.Fatalf("ListPending: %v", err)
+	}
+	a1Count := 0
+	for _, it := range items {
+		if it.GateLevel == "A1" && it.TaskKey == taskKey {
+			a1Count++
+		}
+	}
+	if a1Count != 7 {
+		t.Fatalf("ListPending returned %d A1 questions, want 7 (no early truncation)", a1Count)
+	}
+
+	// Verify DecideActionCard dismiss never claims "принята" even if ExecutionNote is non-empty.
+	sess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{
+		ProjectKey: a.coordination().ChiefEngine().ProjectKey(),
+		ProfileID:  "agy",
+	})
+	if err != nil {
+		t.Fatalf("create chief session: %v", err)
+	}
+	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
+		SessionID:      sess.ID,
+		TriggerBatchID: "tg-dismiss-batch",
+		TriggerKinds:   []byte(`["operator_message"]`),
+		TriggerRev:     1,
+		InputDigest:    "digest-1",
+	})
+	if err != nil {
+		t.Fatalf("insert chief turn: %v", err)
+	}
+	var cardID int64
+	if err := a.db.QueryRow(ctx, `
+		INSERT INTO coordinator_action_card (turn_id, kind, priority, risk_level, dedupe_key, state_digest, task_key, title, summary, rationale, proposed_action, confidentiality, status)
+		VALUES ($1, 'recovery_action', 1, 'low', 'tg-dismiss-test', 'digest-1', $2, 'Тестовая карточка', 'summary', '[]'::jsonb, '{}'::jsonb, 'public', 'pending')
+		RETURNING id
+	`, turn.ID, taskKey).Scan(&cardID); err != nil {
+		t.Fatalf("insert coordinator_action_card: %v", err)
+	}
+	acts := newAppTelegramActions(a).(plugindesk.TelegramCardDeskActions)
+	reply, err := acts.DecideActionCard(ctx, cardID, "dismiss")
+	if err != nil {
+		t.Fatalf("DecideActionCard(dismiss): %v", err)
+	}
+	if strings.Contains(reply, "принята") {
+		t.Fatalf("dismiss reply erroneously says accepted: %q", reply)
 	}
 }

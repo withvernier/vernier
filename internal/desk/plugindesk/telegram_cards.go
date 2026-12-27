@@ -360,7 +360,7 @@ func (b *TelegramBridge) handleDecideCardCommand(ctx context.Context, cmd plugin
 	return fmt.Sprintf("❌ Карточка #%d отклонена.", cardID), nil
 }
 
-func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2, a1 []TelegramPendingItem, totalA1 int) {
+func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a4, a3, a2, a1 []TelegramPendingItem, totalA1 int) {
 	if maxA1 <= 0 {
 		maxA1 = maxPendingA1Questions
 	}
@@ -370,6 +370,8 @@ func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2
 		}
 		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
 		switch gate {
+		case "A4":
+			a4 = append(a4, item)
 		case "A3":
 			a3 = append(a3, item)
 		case "A1":
@@ -389,7 +391,7 @@ func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2
 	if len(a1) > maxA1 {
 		a1 = a1[:maxA1]
 	}
-	return a3, a2, a1, totalA1
+	return a4, a3, a2, a1, totalA1
 }
 
 func parseQuickQuestionAnswer(text string) (string, string, bool) {
