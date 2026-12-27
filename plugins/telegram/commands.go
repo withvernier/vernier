@@ -185,6 +185,9 @@ func trimLeadingSpaces(r []rune) []rune {
 // FormatHTMLNotifyMessage formats a Vernier notification with safely escaped
 // Telegram HTML markup while respecting redaction_mode.
 func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
+	if isCompletionNotifyEvent(ev) {
+		return formatCompletionHTMLNotifyMessage(ev, redactionMode)
+	}
 	header := formatNotifyHTMLHeader(ev)
 	linkLine := formatHTMLDeepLink(ev.DeepLinkURI)
 	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
@@ -205,6 +208,73 @@ func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
 		lines = append(lines, linkLine)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func isCompletionNotifyEvent(ev NotifyEvent) bool {
+	if isActionCardEvent(ev) {
+		return false
+	}
+	evType := strings.ToLower(strings.TrimSpace(ev.EventType))
+	if evType == "shift.summary" || evType == "merge_completed" || evType == "merge.completed" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(ev.GateLevel), "MERGE")
+}
+
+func formatCompletionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
+	taskKey := sanitizeSingleLine(ev.TaskKey)
+	linkLine := formatHTMLDeepLink(ev.DeepLinkURI)
+	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
+		header := "✅ <b>Сводка смены</b>"
+		if taskKey != "" {
+			header = "✅ <b>" + html.EscapeString(taskKey) + "</b>"
+		} else if !strings.EqualFold(strings.TrimSpace(ev.EventType), "shift.summary") {
+			header = "✅ <b>Слияние завершено</b>"
+		}
+		if linkLine == "" {
+			return header
+		}
+		return header + "\n" + linkLine
+	}
+	rawTitle := sanitizeSingleLine(ev.Title)
+	displayTitle := trimCompletionTitlePrefix(rawTitle, taskKey)
+	var header string
+	switch {
+	case taskKey != "" && displayTitle != "":
+		header = "✅ <b>" + html.EscapeString(taskKey) + "</b> — " + html.EscapeString(displayTitle)
+	case taskKey != "":
+		header = "✅ <b>" + html.EscapeString(taskKey) + "</b>"
+	case displayTitle != "":
+		header = "✅ <b>" + html.EscapeString(displayTitle) + "</b>"
+	default:
+		header = "✅ <b>Сводка смены</b>"
+	}
+	lines := []string{header}
+	summary := sanitizeMessageText(ev.Summary)
+	if summary != "" && !isDuplicateNotifySummary(rawTitle, summary) && !isDuplicateNotifySummary(displayTitle, summary) {
+		lines = append(lines, html.EscapeString(summary))
+	}
+	if linkLine != "" {
+		lines = append(lines, linkLine)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func trimCompletionTitlePrefix(title, taskKey string) string {
+	t := strings.TrimSpace(strings.TrimPrefix(title, "✅"))
+	if t == "" || taskKey == "" {
+		return t
+	}
+	if len(t) >= len(taskKey) && strings.EqualFold(t[:len(taskKey)], taskKey) {
+		rest := t[len(taskKey):]
+		if rest == "" {
+			return ""
+		}
+		if r := []rune(rest)[0]; unicode.IsSpace(r) || strings.ContainsRune(":-—–·", r) {
+			t = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rest), ":-—–·"))
+		}
+	}
+	return t
 }
 
 func formatNotifyHTMLHeader(ev NotifyEvent) string {
