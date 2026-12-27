@@ -7,7 +7,9 @@ import {
 } from "@/api/desk/auth-session";
 import {
   bindEventSourceHandlers,
+  canOpenDeskEventSource,
   type DeskEventSourceLike,
+  openDeskEventSource,
 } from "@/api/desk/sse-hub";
 import {
   computeReconnectDelayMs,
@@ -122,7 +124,8 @@ function connectChiefStreamSource(params: {
   onReconnect: () => void;
 }): () => void {
   const { url, attemptRef, onConnected, onEvent, onReconnect } = params;
-  const source = new EventSource(url);
+  const source = openDeskEventSource(url);
+  if (!source) return () => {};
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
@@ -190,7 +193,7 @@ export function useChiefStream(
   );
 
   React.useEffect(() => {
-    if (!enabled || authRequired || !online || typeof EventSource === "undefined") {
+    if (!enabled || authRequired || !online || !canOpenDeskEventSource()) {
       setState((prev) => (prev.connected ? { ...prev, connected: false } : prev));
       return;
     }

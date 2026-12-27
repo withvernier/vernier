@@ -19,6 +19,7 @@
     "clsx": "^2.1.1",
     "dompurify": "^3.5.1",
     "es-toolkit": "^1.54.0",
+    "eventsource-client": "^1.2.0",
     "graphology": "^0.26.0",
     "highlight.js": "11.11.1",
     "lowlight": "3.3.0",
