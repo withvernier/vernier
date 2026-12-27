@@ -11,6 +11,11 @@ import (
 	"strings"
 	"vernier/internal/agentcli/deskclient"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"go.abhg.dev/goldmark/frontmatter"
 	"gopkg.in/yaml.v3"
 
 	"vernier/internal/langast"
@@ -226,6 +231,19 @@ func impactADRs(fsys fs.FS, catalog openspec.Catalog, fallback bool, components,
 	return matched, evidence
 }
 
+var impactADRParser = goldmark.New(
+	goldmark.WithExtensions(&frontmatter.Extender{
+		Formats: []frontmatter.Format{{
+			Name:  "YAML",
+			Delim: '-',
+			Unmarshal: func(raw []byte, dst any) error {
+				*dst.(*[]byte) = raw
+				return nil
+			},
+		}},
+	}),
+).Parser()
+
 func readImpactADRs(fsys fs.FS) []openspec.ADR {
 	entries, err := fs.ReadDir(fsys, "docs/adr")
 	if err != nil {
@@ -241,19 +259,31 @@ func readImpactADRs(fsys fs.FS) []openspec.ADR {
 		if err != nil {
 			continue
 		}
-		front, found := strings.CutPrefix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "---\n")
-		if !found {
+		norm := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		if !strings.HasPrefix(norm, "---\n") {
 			continue
 		}
-		metadata, body, found := strings.Cut(front, "\n---\n")
+		src := []byte(norm)
+		pc := parser.NewContext()
+		doc := impactADRParser.Parse(text.NewReader(src), parser.WithContext(pc))
+		meta := frontmatter.Get(pc)
+		var rawYAML []byte
+		if meta == nil || meta.Decode(&rawYAML) != nil {
+			continue
+		}
+		end := len("---\n") + len(rawYAML)
+		if end > len(norm) || (norm[end:] != "---" && !strings.HasPrefix(norm[end:], "---\n")) {
+			continue
+		}
 		var adr openspec.ADR
-		if !found || yaml.Unmarshal([]byte(metadata), &adr) != nil {
+		if yaml.Unmarshal(rawYAML, &adr) != nil {
 			continue
 		}
 		adr.ID, adr.Path = entry.Name()[:8], rel
-		for line := range strings.SplitSeq(body, "\n") {
-			if title, ok := strings.CutPrefix(line, "# "); ok {
-				adr.Title = title
+		for child := doc.FirstChild(); child != nil; child = child.NextSibling() {
+			if h, ok := child.(*ast.Heading); ok && h.Level == 1 && h.Lines().Len() > 0 {
+				seg := h.Lines().At(0)
+				adr.Title = strings.TrimSpace(string(seg.Value(src)))
 				break
 			}
 		}

@@ -131,7 +131,7 @@ func TestComputeHunkFingerprintSurvivesLineNumberShiftsAndParseDiffHunks(t *test
 		"diff --git a/pkg/calc.go b/pkg/calc.go",
 		"--- a/pkg/calc.go",
 		"+++ b/pkg/calc.go",
-		"@@ -10,2 +10,2 @@ func Add()",
+		"@@ -10,1 +10,1 @@ func Add()",
 		"-return a + b",
 		"+return a + b + 1",
 	}, "\n")
@@ -139,7 +139,7 @@ func TestComputeHunkFingerprintSurvivesLineNumberShiftsAndParseDiffHunks(t *test
 		"diff --git a/pkg/calc.go b/pkg/calc.go",
 		"--- a/pkg/calc.go",
 		"+++ b/pkg/calc.go",
-		"@@ -95,2 +120,2 @@ func Add()",
+		"@@ -95,1 +120,1 @@ func Add()",
 		"-return a + b",
 		"+return a + b + 1",
 	}, "\n")
@@ -220,5 +220,78 @@ func TestClassifyHunkProvenanceDeletedFileAndHumanDirectSnapshot(t *testing.T) {
 	})
 	if rep.HasUnobservedDiff || rep.Summary.AgentObserved != 1 || rep.Summary.HumanDirect != 1 {
 		t.Fatalf("expected deleted agent file and human_direct snapshot without unobserved_diff, got %+v", rep)
+	}
+}
+
+func TestParseDiffHunksGoGitDiffEdgeCases(t *testing.T) {
+	if got := ParseDiffHunks("   \n\t\n"); len(got) != 0 {
+		t.Fatalf("expected empty map for whitespace patch, got %+v", got)
+	}
+
+	patch := strings.Join([]string{
+		"diff --git a/docs/front.md b/docs/front.md",
+		"--- a/docs/front.md",
+		"+++ b/docs/front.md",
+		"@@ -1,2 +1,2 @@",
+		"---",
+		" title: old",
+		"+++",
+		"@@ -10,2 +10,2 @@ section",
+		" ctx",
+		"-old line\r",
+		"+new line\r",
+		`\ No newline at end of file`,
+		"diff --git a/gone.go b/gone.go",
+		"deleted file mode 100644",
+		"--- a/gone.go",
+		"+++ /dev/null",
+		"@@ -1,1 +0,0 @@",
+		"-package gone",
+		"diff --git a/added.go b/added.go",
+		"new file mode 100644",
+		"--- /dev/null",
+		"+++ b/added.go",
+		"@@ -0,0 +1,1 @@",
+		"+package added",
+		"diff --git a/old_name.go b/new_name.go",
+		"similarity index 80%",
+		"rename from old_name.go",
+		"rename to new_name.go",
+		"--- a/old_name.go",
+		"+++ b/new_name.go",
+		"@@ -1,1 +1,1 @@",
+		"-var x = 1",
+		"+var x = 2",
+		"diff --git a/bin.dat b/bin.dat",
+		"Binary files a/bin.dat and b/bin.dat differ",
+	}, "\n")
+
+	got := ParseDiffHunks(patch)
+	if _, hasBin := got["bin.dat"]; hasBin {
+		t.Fatalf("binary file should not produce text hunks: %+v", got["bin.dat"])
+	}
+
+	front := got["docs/front.md"]
+	if len(front) != 2 {
+		t.Fatalf("docs/front.md hunks = %d, want 2: %+v", len(front), front)
+	}
+	if !slices.Equal(front[0].OldLines, []string{"--"}) || !slices.Equal(front[0].NewLines, []string{"++"}) {
+		t.Fatalf("front[0] lines = (%q, %q), want ([--], [++])", front[0].OldLines, front[0].NewLines)
+	}
+	if front[1].Header != "@@ -10,2 +10,2 @@ section" {
+		t.Fatalf("front[1].Header = %q, want %q", front[1].Header, "@@ -10,2 +10,2 @@ section")
+	}
+	if !slices.Equal(front[1].OldLines, []string{"old line"}) || !slices.Equal(front[1].NewLines, []string{"new line"}) {
+		t.Fatalf("front[1] CRLF/no-EOL lines = (%q, %q)", front[1].OldLines, front[1].NewLines)
+	}
+
+	if gone := got["gone.go"]; len(gone) != 1 || !slices.Equal(gone[0].OldLines, []string{"package gone"}) || len(gone[0].NewLines) != 0 {
+		t.Fatalf("gone.go hunks = %+v", gone)
+	}
+	if added := got["added.go"]; len(added) != 1 || len(added[0].OldLines) != 0 || !slices.Equal(added[0].NewLines, []string{"package added"}) {
+		t.Fatalf("added.go hunks = %+v", added)
+	}
+	if renamed := got["new_name.go"]; len(renamed) != 1 || !slices.Equal(renamed[0].OldLines, []string{"var x = 1"}) || !slices.Equal(renamed[0].NewLines, []string{"var x = 2"}) {
+		t.Fatalf("new_name.go hunks = %+v", renamed)
 	}
 }

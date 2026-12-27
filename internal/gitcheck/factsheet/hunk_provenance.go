@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bluekeyes/go-gitdiff/gitdiff"
+
 	"vernier/internal/gitcheck/gitcmd"
 )
 
@@ -160,41 +162,40 @@ func ComputeHunkFingerprint(oldLines, newLines []string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// ParseDiffHunks extracts per-file content hunks from a unified git diff patch.
+// ParseDiffHunks extracts per-file content hunks from a unified git diff patch
+// using bluekeyes/go-gitdiff.
 func ParseDiffHunks(patch string) map[string][]HunkInput {
 	out := make(map[string][]HunkInput)
-	var curPath string
-	var curHunk *HunkInput
-
-	flushHunk := func() {
-		if curPath != "" && curHunk != nil {
-			out[curPath] = append(out[curPath], *curHunk)
-		}
-		curHunk = nil
+	if strings.TrimSpace(patch) == "" {
+		return out
 	}
-
-	for _, rawLine := range strings.Split(patch, "\n") {
-		line := strings.TrimSuffix(rawLine, "\r")
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			flushHunk()
-			curPath = parseDiffGitPath(line)
-		case strings.HasPrefix(line, "+++ "):
-			if p := parsePlusPlusPath(line); p != "" {
-				curPath = p
+	files, _, _ := gitdiff.Parse(strings.NewReader(patch))
+	for _, file := range files {
+		if len(file.TextFragments) == 0 {
+			continue
+		}
+		rawPath := file.NewName
+		if rawPath == "" || rawPath == "/dev/null" {
+			rawPath = file.OldName
+		}
+		p := normalizeProvenancePath(rawPath)
+		if p == "" {
+			continue
+		}
+		for _, frag := range file.TextFragments {
+			hunk := HunkInput{Header: frag.Header()}
+			for _, line := range frag.Lines {
+				body := strings.TrimSuffix(strings.TrimSuffix(line.Line, "\n"), "\r")
+				switch line.Op {
+				case gitdiff.OpDelete:
+					hunk.OldLines = append(hunk.OldLines, body)
+				case gitdiff.OpAdd:
+					hunk.NewLines = append(hunk.NewLines, body)
+				}
 			}
-		case strings.HasPrefix(line, "@@ "):
-			flushHunk()
-			if curPath != "" {
-				curHunk = &HunkInput{Header: line}
-			}
-		case curHunk != nil && strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-			curHunk.OldLines = append(curHunk.OldLines, line[1:])
-		case curHunk != nil && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			curHunk.NewLines = append(curHunk.NewLines, line[1:])
+			out[p] = append(out[p], hunk)
 		}
 	}
-	flushHunk()
 	return out
 }
 
@@ -507,22 +508,4 @@ func normalizeBlobOID(raw string) string {
 		return ""
 	}
 	return oid
-}
-
-func parseDiffGitPath(line string) string {
-	rest := strings.TrimPrefix(line, "diff --git ")
-	parts := strings.Split(rest, " b/")
-	if len(parts) < 2 {
-		return ""
-	}
-	return normalizeProvenancePath(parts[len(parts)-1])
-}
-
-func parsePlusPlusPath(line string) string {
-	p := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
-	if p == "/dev/null" {
-		return ""
-	}
-	p = strings.TrimPrefix(p, "b/")
-	return normalizeProvenancePath(p)
 }

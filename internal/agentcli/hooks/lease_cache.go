@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/renameio/v2"
+
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/ops"
 	"vernier/internal/agentcli/workflow"
@@ -125,28 +127,7 @@ func writeDiskPolicyLease(cacheKey string, entry CachedPolicyLease) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".lease-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	_ = renameio.WriteFile(path, raw, 0o600, renameio.WithTempDir(dir))
 }
 
 func deletePolicyLeaseKey(cacheKey string) {

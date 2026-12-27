@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/google/renameio/v2"
 )
 
 const (
@@ -453,22 +455,13 @@ func downloadLlamaModel(ctx context.Context, spec LlamaModelSpec, modelsDir stri
 	}
 	totalBytes := resp.ContentLength
 	dest := filepath.Join(dir, name)
-	f, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	t, err := renameio.NewPendingFile(dest, renameio.WithTempDir(dir), renameio.WithStaticPermissions(0o644))
 	if err != nil {
 		return "", fmt.Errorf("rag: create temp model file: %w", err)
 	}
-	tmpPath := f.Name()
-	_ = f.Chmod(0o644)
-	closed, renamed, hasher, written, lastReport := false, false, sha256.New(), int64(0), int64(0)
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-		if !renamed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	w := io.MultiWriter(f, hasher)
+	defer func() { _ = t.Cleanup() }()
+	hasher, written, lastReport := sha256.New(), int64(0), int64(0)
+	w := io.MultiWriter(t, hasher)
 	if onProgress != nil {
 		w = io.MultiWriter(w, writerFunc(func(p []byte) (int, error) {
 			if written += int64(len(p)); written-lastReport >= 256*1024 {
@@ -485,16 +478,9 @@ func downloadLlamaModel(ctx context.Context, spec LlamaModelSpec, modelsDir stri
 	if want, got := strings.ToLower(strings.TrimSpace(spec.SHA256)), hex.EncodeToString(hasher.Sum(nil)); want != "" && got != want {
 		return "", fmt.Errorf("%w: got %s, want %s", ErrLlamaChecksumMismatch, got, want)
 	}
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	closed = true
-	if err := cmp.Or(syncErr, closeErr); err != nil {
-		return "", fmt.Errorf("rag: write model file: %w", err)
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
+	if err := t.CloseAtomicallyReplace(); err != nil {
 		return "", fmt.Errorf("rag: finalize model file: %w", err)
 	}
-	renamed = true
 	if onProgress != nil {
 		onProgress(LlamaDownloadProgress{DownloadedBytes: n, TotalBytes: totalBytes})
 	}

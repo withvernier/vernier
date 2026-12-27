@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"bytes"
 	"sort"
 	"strings"
 	"unicode"
@@ -11,6 +12,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/frontmatter"
 )
 
 var (
@@ -257,17 +259,39 @@ func extractDocumentTitle(path, body string) string {
 	return path
 }
 
+var bm25FrontmatterParser = func() parser.Parser {
+	p := goldmark.DefaultParser()
+	p.AddOptions(parser.WithBlockParsers(util.Prioritized(
+		closedFrontmatterParser{BlockParser: &frontmatter.Parser{
+			Formats: []frontmatter.Format{
+				{Name: "YAML", Delim: '-', Unmarshal: func(raw []byte, dst any) error { *dst.(*[]byte) = raw; return nil }},
+				{Name: "TOML", Delim: '+', Unmarshal: func(raw []byte, dst any) error { *dst.(*[]byte) = raw; return nil }},
+			},
+		}}, 0,
+	)))
+	return p
+}()
+
 func frontmatterEnd(lines []string) int {
-	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
+	if len(lines) < 2 {
 		return -1
 	}
-	limit := min(len(lines), 40)
-	for i := 1; i < limit; i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			return i
-		}
+	src := []byte(strings.Join(lines, "\n"))
+	if !hasClosedFrontmatter(src) {
+		return -1
 	}
-	return -1
+	pc := parser.NewContext()
+	bm25FrontmatterParser.Parse(text.NewReader(src), parser.WithContext(pc))
+	fm := frontmatter.Get(pc)
+	var raw []byte
+	if fm == nil || fm.Decode(&raw) != nil {
+		return -1
+	}
+	end := 1 + bytes.Count(raw, []byte("\n"))
+	if end >= len(lines) {
+		return -1
+	}
+	return end
 }
 
 func isMarkdownHeading(line string) bool {

@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/sourcegraph/jsonrpc2"
 
 	"vernier/pkg/pluginapi"
 )
@@ -32,26 +35,14 @@ type ClientOptions struct {
 	PostClose      func()
 }
 
-type rpcOutcome struct {
-	result json.RawMessage
-	rpcErr *pluginapi.RPCError
-	err    error
-}
-
-// Client speaks bounded NDJSON JSON-RPC 2.0 over a plugin's stdin/stdout streams.
+// Client speaks bounded NDJSON JSON-RPC 2.0 over a plugin's stdin/stdout streams
+// using sourcegraph/jsonrpc2 for request/response correlation and dispatch.
 type Client struct {
-	writer        io.Writer
-	maxFrameBytes int
-	opts          ClientOptions
+	conn   *jsonrpc2.Conn
+	stream *ndjsonStream
+	opts   ClientOptions
 
-	writeMu   sync.Mutex
-	nextID    atomic.Int64
-	pendingMu sync.Mutex
-	pending   map[string]chan rpcOutcome
-	closed    bool
-	termErr   error
-
-	done      chan struct{}
+	nextID    atomic.Uint64
 	closeOnce sync.Once
 }
 
@@ -65,14 +56,20 @@ func NewClient(r io.Reader, w io.Writer, opts ...ClientOptions) *Client {
 	if cfg.MaxFrameBytes <= 0 {
 		cfg.MaxFrameBytes = pluginapi.DefaultMaxFrameBytes
 	}
-	c := &Client{
+	stream := &ndjsonStream{
 		writer:        w,
 		maxFrameBytes: cfg.MaxFrameBytes,
-		opts:          cfg,
-		pending:       make(map[string]chan rpcOutcome),
-		done:          make(chan struct{}),
+		onReadError:   cfg.OnReadError,
+		readDone:      make(chan struct{}),
 	}
-	go c.readLoop(r)
+	if r != nil {
+		stream.reader = bufio.NewReaderSize(r, min(64<<10, cfg.MaxFrameBytes)+2)
+	}
+	c := &Client{stream: stream, opts: cfg}
+	// Diagnostics are delivered through OnReadError. Late responses to canceled
+	// calls have no matching pending entry and are ignored quietly.
+	c.conn = jsonrpc2.NewConn(context.Background(), stream, c,
+		jsonrpc2.SetLogger(log.New(io.Discard, "", 0)))
 	return c
 }
 
@@ -104,7 +101,7 @@ func NewProcessClient(proc *ChildProcess, opts ...ClientOptions) *Client {
 }
 
 // Done is closed when the client's read loop terminates.
-func (c *Client) Done() <-chan struct{} { return c.done }
+func (c *Client) Done() <-chan struct{} { return c.conn.DisconnectNotify() }
 
 // Initialize executes the plugin/initialize handshake.
 func (c *Client) Initialize(ctx context.Context, params pluginapi.InitializeParams) (pluginapi.InitializeResult, error) {
@@ -138,11 +135,13 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	rawParams, err := marshalOptionalParams(params)
-	if err != nil {
+	if strings.TrimSpace(method) == "" {
+		return fmt.Errorf("%w: empty method", ErrProtocol)
+	}
+	if err := c.stream.checkOpen(); err != nil {
 		return err
 	}
-	return c.writeFrame(pluginapi.Notification{JSONRPC: pluginapi.JSONRPCVersion, Method: method, Params: rawParams})
+	return c.connectionError(c.conn.Notify(ctx, method, params))
 }
 
 // Call invokes a JSON-RPC 2.0 method and decodes the result into out (if non-nil).
@@ -157,34 +156,43 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	if strings.TrimSpace(method) == "" {
 		return fmt.Errorf("%w: empty method", ErrProtocol)
 	}
-	rawParams, err := marshalOptionalParams(params)
+	if err := c.stream.checkOpen(); err != nil {
+		return err
+	}
+
+	id := c.nextID.Add(1)
+	var raw json.RawMessage
+	err := c.conn.Call(ctx, method, params, &raw, jsonrpc2.PickID(jsonrpc2.ID{Num: id}))
 	if err != nil {
-		return err
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			c.sendCancelBestEffort(id)
+			return err
+		}
+		var rpcErr *jsonrpc2.Error
+		if errors.As(err, &rpcErr) {
+			return &pluginapi.RPCError{
+				Code:    int(rpcErr.Code),
+				Message: rpcErr.Message,
+				Data:    rawValue(rpcErr.Data),
+			}
+		}
+		return c.connectionError(err)
 	}
+	if out != nil && len(raw) > 0 && string(bytes.TrimSpace(raw)) != "null" {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("%w: decode %s result: %w", ErrProtocol, method, err)
+		}
+	}
+	return nil
+}
 
-	idKey := strconv.FormatInt(c.nextID.Add(1), 10)
-	idRaw := json.RawMessage(idKey)
-	ch := make(chan rpcOutcome, 1)
-	if err := c.registerPending(idKey, ch); err != nil {
-		return err
+// Handle dispatches inbound JSON-RPC notifications from the plugin.
+func (c *Client) Handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.Request) {
+	if !req.Notif {
+		return
 	}
-	if err := c.writeFrame(pluginapi.Request{
-		JSONRPC: pluginapi.JSONRPCVersion, ID: idRaw, Method: method, Params: rawParams,
-	}); err != nil {
-		c.deletePending(idKey)
-		return err
-	}
-
-	select {
-	case outcome := <-ch:
-		return decodeCallOutcome(method, outcome, out)
-	case <-ctx.Done():
-		c.deletePending(idKey)
-		c.sendCancelBestEffort(idRaw)
-		return ctx.Err()
-	case <-c.done:
-		c.deletePending(idKey)
-		return c.terminalError()
+	if c.opts.OnNotification != nil {
+		c.opts.OnNotification(req.Method, rawValue(req.Params))
 	}
 }
 
@@ -193,16 +201,13 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 func (c *Client) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		c.pendingMu.Lock()
-		c.closed = true
-		if c.termErr == nil {
-			c.termErr = ErrTransportClosed
-		}
-		c.pendingMu.Unlock()
+		c.stream.markClosed(ErrTransportClosed)
+		_ = c.conn.Close()
 		if c.opts.Closer != nil {
 			closeErr = c.opts.Closer()
 		}
-		<-c.done
+		<-c.stream.readDone
+		<-c.conn.DisconnectNotify()
 		if c.opts.PostClose != nil {
 			c.opts.PostClose()
 		}
@@ -210,96 +215,45 @@ func (c *Client) Close() error {
 	return closeErr
 }
 
-func (c *Client) readLoop(r io.Reader) {
-	defer close(c.done)
-	if r == nil {
-		c.finishAllPending(ErrTransportClosed)
-		return
-	}
-	br := bufio.NewReaderSize(r, min(64<<10, c.maxFrameBytes)+2)
-	for {
-		frame, err := pluginapi.ReadFrame(br, c.maxFrameBytes)
-		if err != nil {
-			termErr := classifyReadError(err)
-			if !errors.Is(err, io.EOF) && c.opts.OnReadError != nil {
-				c.opts.OnReadError(termErr)
-			}
-			c.finishAllPending(termErr)
-			return
-		}
-		if err := c.handleFrame(frame); err != nil {
-			if c.opts.OnReadError != nil {
-				c.opts.OnReadError(err)
-			}
-			c.finishAllPending(err)
-			return
-		}
-	}
+func (c *Client) sendCancelBestEffort(id uint64) {
+	idRaw := json.RawMessage(strconv.FormatUint(id, 10))
+	_ = c.conn.Notify(context.Background(), pluginapi.MethodCancel, pluginapi.CancelParams{ID: idRaw})
 }
 
-func classifyReadError(err error) error {
-	if errors.Is(err, io.EOF) {
-		return ErrTransportClosed
+func (c *Client) connectionError(err error) error {
+	if errors.Is(err, jsonrpc2.ErrClosed) {
+		return c.stream.terminalError()
 	}
-	if errors.Is(err, pluginapi.ErrFrameTooLarge) {
+	return err
+}
+
+// ndjsonStream adapts bounded pluginapi NDJSON framing to jsonrpc2.ObjectStream.
+// Any frame limit violation or protocol error terminates the stream and fails
+// all pending calls with the recorded terminal error.
+type ndjsonStream struct {
+	reader        *bufio.Reader
+	writer        io.Writer
+	maxFrameBytes int
+	onReadError   func(error)
+
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	closed       bool
+	termErr      error
+	readDone     chan struct{}
+	readDoneOnce sync.Once
+}
+
+func (s *ndjsonStream) WriteObject(v any) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.checkOpen(); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %w", ErrTransportClosed, err)
-}
-
-func (c *Client) handleFrame(frame []byte) error {
-	var probe struct {
-		JSONRPC string              `json:"jsonrpc"`
-		ID      json.RawMessage     `json:"id"`
-		Method  string              `json:"method"`
-		Params  json.RawMessage     `json:"params"`
-		Result  json.RawMessage     `json:"result"`
-		Error   *pluginapi.RPCError `json:"error"`
-	}
-	if err := json.Unmarshal(frame, &probe); err != nil {
-		return fmt.Errorf("%w: invalid JSON frame: %w", ErrProtocol, err)
-	}
-	if probe.JSONRPC != pluginapi.JSONRPCVersion {
-		return fmt.Errorf("%w: expected jsonrpc 2.0, got %q", ErrProtocol, probe.JSONRPC)
-	}
-	if probe.Method != "" && len(bytes.TrimSpace(probe.ID)) == 0 {
-		if c.opts.OnNotification != nil {
-			c.opts.OnNotification(probe.Method, bytes.Clone(probe.Params))
-		}
-		return nil
-	}
-	idKey := strings.TrimSpace(string(probe.ID))
-	if idKey == "" || idKey == "null" {
-		return fmt.Errorf("%w: response missing valid id", ErrProtocol)
-	}
-	c.pendingMu.Lock()
-	ch := c.pending[idKey]
-	delete(c.pending, idKey)
-	c.pendingMu.Unlock()
-	if ch != nil {
-		ch <- rpcOutcome{result: bytes.Clone(probe.Result), rpcErr: probe.Error}
-	}
-	return nil
-}
-
-func (c *Client) sendCancelBestEffort(idRaw json.RawMessage) {
-	if rawParams, err := json.Marshal(pluginapi.CancelParams{ID: idRaw}); err == nil {
-		_ = c.writeFrame(pluginapi.Notification{
-			JSONRPC: pluginapi.JSONRPCVersion, Method: pluginapi.MethodCancel, Params: rawParams,
-		})
-	}
-}
-
-func (c *Client) writeFrame(v any) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := c.checkOpen(); err != nil {
-		return err
-	}
-	if c.writer == nil {
+	if s.writer == nil {
 		return ErrTransportClosed
 	}
-	if err := pluginapi.WriteFrame(c.writer, v, c.maxFrameBytes); err != nil {
+	if err := pluginapi.WriteFrame(s.writer, v, s.maxFrameBytes); err != nil {
 		if errors.Is(err, pluginapi.ErrFrameTooLarge) {
 			return err
 		}
@@ -308,81 +262,113 @@ func (c *Client) writeFrame(v any) error {
 	return nil
 }
 
-func (c *Client) registerPending(idKey string, ch chan rpcOutcome) error {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	if c.closed {
-		return c.lockedTerminalError()
+func (s *ndjsonStream) ReadObject(v any) error {
+	err := s.readObject(v)
+	if err != nil {
+		termErr := classifyReadError(err)
+		alreadyClosed := s.markClosed(termErr)
+		if !alreadyClosed && !errors.Is(err, io.EOF) && s.onReadError != nil {
+			s.onReadError(termErr)
+		}
+		s.readDoneOnce.Do(func() { close(s.readDone) })
 	}
-	c.pending[idKey] = ch
+	return err
+}
+
+func (s *ndjsonStream) readObject(v any) error {
+	if s.reader == nil || s.isClosed() {
+		return io.EOF
+	}
+	frame, err := pluginapi.ReadFrame(s.reader, s.maxFrameBytes)
+	if err != nil {
+		return err
+	}
+	return decodePluginFrame(frame, v)
+}
+
+func (s *ndjsonStream) Close() error {
+	s.markClosed(ErrTransportClosed)
 	return nil
 }
 
-func (c *Client) deletePending(idKey string) {
-	c.pendingMu.Lock()
-	delete(c.pending, idKey)
-	c.pendingMu.Unlock()
+func (s *ndjsonStream) markClosed(err error) (alreadyClosed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	alreadyClosed = s.closed
+	s.closed = true
+	if s.termErr == nil {
+		s.termErr = err
+	}
+	return alreadyClosed
 }
 
-func (c *Client) finishAllPending(err error) {
-	c.pendingMu.Lock()
-	c.closed = true
-	if c.termErr == nil {
-		c.termErr = err
-	}
-	term := c.lockedTerminalError()
-	pending := c.pending
-	c.pending = make(map[string]chan rpcOutcome)
-	c.pendingMu.Unlock()
-	for _, ch := range pending {
-		ch <- rpcOutcome{err: term}
-	}
+func (s *ndjsonStream) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
-func (c *Client) checkOpen() error {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	if c.closed {
-		return c.lockedTerminalError()
+func (s *ndjsonStream) checkOpen() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return s.lockedTerminalError()
 	}
 	return nil
 }
 
-func (c *Client) terminalError() error {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	return c.lockedTerminalError()
+func (s *ndjsonStream) terminalError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lockedTerminalError()
 }
 
-func (c *Client) lockedTerminalError() error {
-	if c.termErr != nil {
-		return c.termErr
+func (s *ndjsonStream) lockedTerminalError() error {
+	if s.termErr != nil {
+		return s.termErr
 	}
 	return ErrTransportClosed
 }
 
-func marshalOptionalParams(params any) (json.RawMessage, error) {
-	if params == nil {
-		return nil, nil
+func classifyReadError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return ErrTransportClosed
 	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return nil, fmt.Errorf("marshal rpc params: %w", err)
+	if errors.Is(err, pluginapi.ErrFrameTooLarge) || errors.Is(err, ErrProtocol) {
+		return err
 	}
-	return raw, nil
+	return fmt.Errorf("%w: %w", ErrTransportClosed, err)
 }
 
-func decodeCallOutcome(method string, outcome rpcOutcome, out any) error {
-	if outcome.err != nil {
-		return outcome.err
+func decodePluginFrame(frame []byte, v any) error {
+	var probe struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
 	}
-	if outcome.rpcErr != nil {
-		return outcome.rpcErr
+	if err := json.Unmarshal(frame, &probe); err != nil {
+		return fmt.Errorf("%w: invalid JSON frame: %w", ErrProtocol, err)
 	}
-	if out != nil && len(outcome.result) > 0 && string(bytes.TrimSpace(outcome.result)) != "null" {
-		if err := json.Unmarshal(outcome.result, out); err != nil {
-			return fmt.Errorf("%w: decode %s result: %w", ErrProtocol, method, err)
+	if probe.JSONRPC != pluginapi.JSONRPCVersion {
+		return fmt.Errorf("%w: expected jsonrpc 2.0, got %q", ErrProtocol, probe.JSONRPC)
+	}
+	idKey := strings.TrimSpace(string(probe.ID))
+	if probe.Method == "" {
+		if idKey == "" || idKey == "null" {
+			return fmt.Errorf("%w: response missing valid id", ErrProtocol)
 		}
+	} else if idKey == "null" {
+		return fmt.Errorf("%w: request missing valid id", ErrProtocol)
+	}
+	if err := json.Unmarshal(frame, v); err != nil {
+		return fmt.Errorf("%w: invalid JSON-RPC message: %w", ErrProtocol, err)
 	}
 	return nil
+}
+
+func rawValue(value *json.RawMessage) json.RawMessage {
+	if value == nil {
+		return nil
+	}
+	return bytes.Clone(*value)
 }
