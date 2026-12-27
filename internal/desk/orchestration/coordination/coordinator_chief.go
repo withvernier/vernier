@@ -16,6 +16,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/observability"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/research"
 	"vernier/internal/schedule"
@@ -61,10 +62,7 @@ func (a *Services) ChiefEngine() *ChiefEngine {
 		return services.chief
 	}
 	eng := &ChiefEngine{app: a, stopped: services.closing, executor: coordinator.ChiefCLIExecutor{}}
-	eng.coalescer = coordinator.NewEventCoalescer(coordinator.CoalescerConfig{
-		StateDigestFunc: eng.computeStateDigest,
-		OnBatch:         eng.onCoalescedBatch,
-	})
+	eng.coalescer = coordinator.NewEventCoalescer(coordinator.CoalescerConfig{StateDigestFunc: eng.computeStateDigest, OnBatch: eng.onCoalescedBatch})
 	services.chief = eng
 	return eng
 }
@@ -204,11 +202,18 @@ func (e *ChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinator.Co
 		pgops.LogNonFatalErr("chief.ensure_active_session", err, context.Canceled)
 		return
 	}
-	_, _, _, _, _, turnErr := e.executeMainTurn(bgCtx, q, snap, sess, batch, "", "")
-	pgops.LogNonFatalErr("chief.execute_main_turn", turnErr, context.Canceled)
-	if bgCtx.Err() == nil && slices.Contains(batch.TriggerKinds, "intake_ready") {
+	hasIntake := slices.Contains(batch.TriggerKinds, "intake_ready")
+	if !isIntakeOnlyBatch(batch) {
+		_, _, _, _, _, turnErr := e.executeMainTurn(bgCtx, q, snap, sess, batch, "", "")
+		pgops.LogNonFatalErr("chief.execute_main_turn", turnErr, context.Canceled)
+	}
+	if bgCtx.Err() == nil && hasIntake {
 		_, _, _, _, _ = e.runEphemeralIntakeTurn(bgCtx, q, snap, sess.ID, "")
 	}
+}
+
+func isIntakeOnlyBatch(batch coordinator.CoalescedBatch) bool {
+	return !batch.HasOperatorMsg && !batch.HasUrgentFriction && len(batch.TriggerKinds) > 0 && !slices.ContainsFunc(batch.TriggerKinds, func(k string) bool { return k != "intake_ready" })
 }
 
 func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest) (CoordinatorChiefWakeResponse, error) {
@@ -428,17 +433,9 @@ func (e *ChiefEngine) referenceVerifier() coord.ReferenceVerifier {
 	}
 	return append(dirs, e.ProjectWorkDir())
 }
-
-func chiefCardExecutable(kind string, action json.RawMessage) bool {
-	return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows)
-}
-func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView {
-	return coord.MapCoordinatorCardRow(r, chiefCardExecutable)
-}
-func (e *ChiefEngine) ComputeScheduleReport(ctx context.Context) (schedule.Report, error) {
-	r, _, err := e.computeScheduleReportWithState(ctx)
-	return r, err
-}
+func chiefCardExecutable(kind string, action json.RawMessage) bool { return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows) }
+func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView { return coord.MapCoordinatorCardRow(r, chiefCardExecutable) }
+func (e *ChiefEngine) ComputeScheduleReport(ctx context.Context) (schedule.Report, error) { r, _, err := e.computeScheduleReportWithState(ctx); return r, err }
 
 func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
 	if e.app == nil || e.app.DB == nil {
@@ -485,31 +482,43 @@ func (e *ChiefEngine) BuildStateSnapshot(ctx context.Context, q *dbgen.Queries) 
 	return e.cards().Snapshot(ctx, q)
 }
 func (e *ChiefEngine) ListCards(ctx context.Context, status, kind, taskKey string, limit int) (CoordinatorCardsListResponse, error) {
-	var q *dbgen.Queries
-	if e.app != nil && e.app.DB != nil {
-		q = dbgen.New(e.app.DB)
+	if e.app == nil || e.app.DB == nil {
+		return e.cards().List(ctx, nil, status, kind, taskKey, limit, chiefCardExecutable)
 	}
-	return e.cards().List(ctx, q, status, kind, taskKey, limit, chiefCardExecutable)
+	return e.cards().List(ctx, dbgen.New(e.app.DB), status, kind, taskKey, limit, chiefCardExecutable)
 }
 func (e *ChiefEngine) computeStateDigest(ctx context.Context) (string, error) {
 	if e.app == nil || e.app.DB == nil {
 		return "", errors.New("база данных не инициализирована")
 	}
-	snap, err := e.cards().SnapshotReadOnly(ctx, dbgen.New(e.app.DB))
-	return snap.StateDigest, err
+	q := dbgen.New(e.app.DB)
+	snap, err := e.cards().SnapshotReadOnly(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	e.enrichStateDigest(ctx, q, &snap, true)
+	return snap.StateDigest, nil
+}
+func (e *ChiefEngine) enrichStateDigest(ctx context.Context, q *dbgen.Queries, snap *ChiefStateSnapshot, withCards bool) {
+	sinceID, above := e.loadIntakeWatermarkState(ctx)
+	briefs, _, _ := selectPendingIntakeBriefs(ctx, q, sinceID, above)
+	intakeIDs := make([]int64, len(briefs))
+	for i, b := range briefs {
+		intakeIDs[i] = b.JobID
+	}
+	sig := coord.StateDigestSignals{PendingDecisions: snap.PendingDecisions, IntakeReadyIDs: intakeIDs, Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA)}
+	if withCards {
+		sig.OpenCards = snap.OpenCards
+	}
+	snap.StateDigest = coord.EnrichCanonicalStateDigest(snap.StateDigest, sig)
 }
 func (e *ChiefEngine) verifyActionCardCitations(ctx context.Context, q *dbgen.Queries, card coordinator.ActionCardDraft) error {
-	texts := append([]string{card.Title, card.Summary, card.Foil}, card.Rationale...)
-	return research.CheckCitations(ctx, texts, func(c context.Context, ref research.CitationRef) (bool, error) {
+	return research.CheckCitations(ctx, append([]string{card.Title, card.Summary, card.Foil}, card.Rationale...), func(c context.Context, ref research.CitationRef) (bool, error) {
 		return q.ResearchPaperExistsForCitation(c, dbgen.ResearchPaperExistsForCitationParams{PaperID: ref.CanonicalID, Doi: ref.DOI})
 	})
 }
 func (e *ChiefEngine) Stopped() bool { e.mu.RLock(); defer e.mu.RUnlock(); return e.stopped }
-func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.coalescer
-}
+func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer { e.mu.RLock(); defer e.mu.RUnlock(); return e.coalescer }
 
 const intakeInFlightScanLimit int32 = 1000
 
@@ -517,9 +526,7 @@ var publicInFlightIntakeStatuses = [...]string{coordinator.IntakeStatusQueued, c
 
 // ComputeSafeIntakeWatermark advances the intake watermark without skipping any in-flight
 // or unsynthesized public intake job at or above minPendingID (> 0).
-func ComputeSafeIntakeWatermark(
-	sinceID int64, includedIDs []int64, synthesizedAbove map[int64]struct{}, minPendingID int64,
-) (int64, map[int64]struct{}) {
+func ComputeSafeIntakeWatermark(sinceID int64, includedIDs []int64, synthesizedAbove map[int64]struct{}, minPendingID int64) (int64, map[int64]struct{}) {
 	merged := make(map[int64]struct{}, len(synthesizedAbove)+len(includedIDs))
 	for id := range synthesizedAbove {
 		if id > sinceID {
@@ -548,8 +555,7 @@ func ComputeSafeIntakeWatermark(
 
 func (e *ChiefEngine) loadIntakeWatermarkState(ctx context.Context) (int64, map[int64]struct{}) {
 	e.mu.RLock()
-	sinceID := e.lastIntakeID
-	above := make(map[int64]struct{}, len(e.synthesizedAboveWatermark))
+	sinceID, above := e.lastIntakeID, make(map[int64]struct{}, len(e.synthesizedAboveWatermark))
 	for id := range e.synthesizedAboveWatermark {
 		above[id] = struct{}{}
 	}
@@ -568,9 +574,7 @@ func (e *ChiefEngine) loadIntakeWatermarkState(ctx context.Context) (int64, map[
 func (e *ChiefEngine) storeIntakeWatermarkState(watermark int64, remaining map[int64]struct{}) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if watermark > e.lastIntakeID {
-		e.lastIntakeID = watermark
-	}
+	e.lastIntakeID = max(e.lastIntakeID, watermark)
 	pruned := make(map[int64]struct{}, len(remaining))
 	for id := range remaining {
 		if id > e.lastIntakeID {

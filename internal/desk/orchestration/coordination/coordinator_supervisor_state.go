@@ -91,14 +91,14 @@ func (s *DeskCoordinatorSupervisor) handleBreakerTrip(reason string) {
 		pgops.LogNonFatalErr("supervisor.breaker_trip.ensure_settings", q.CoordinatorEnsureSettings(ctx))
 		_, err := q.CoordinatorSetPausedByBreaker(ctx, reason)
 		pgops.LogNonFatalErr("supervisor.breaker_trip.set_paused", err)
-		s.publishCoordinatorEvent("coordinator", 0)
+		s.publishCoordinatorEvent("breaker_tripped", 0)
 	})
 }
 
 func (s *DeskCoordinatorSupervisor) markDispatchStalled(dispatchID int64) {
 	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
 		if _, err := q.CoordinatorMarkDispatchStalled(ctx, dispatchID); err == nil {
-			s.publishCoordinatorEvent("coordinator", dispatchID)
+			s.publishCoordinatorEvent("dispatch_stalled", dispatchID)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			pgops.LogNonFatalErrf(err, "supervisor.mark_dispatch_stalled(id=%d)", dispatchID)
 		}
