@@ -119,6 +119,7 @@ export function parseDeskSSEEvent(raw: unknown): SafeParseResult<DeskSSEEvent> {
 
 export const MACOS_STATIC_NATIVE_COMMANDS = [
   "coordinator",
+  "chat",
   "stream",
   "today",
   "knowledge",
