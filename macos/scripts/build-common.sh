@@ -80,6 +80,12 @@ compile_vernier_swift_shell() {
     -o "$output_bin"
 }
 
+_prepare_adhoc_codesign_target() {
+  local target="$1"
+  xattr -cr "$target" 2>/dev/null || true
+  codesign --remove-signature "$target" >/dev/null 2>&1 || true
+}
+
 sign_item() {
   local target="${1:-}"
   local identity="${2:-${SIGN_IDENTITY:--}}"
@@ -88,7 +94,13 @@ sign_item() {
     return 1
   fi
   if [[ "$identity" == "-" ]]; then
-    codesign --force --sign - "$target"
+    _prepare_adhoc_codesign_target "$target"
+    if ! codesign --force --sign - "$target"; then
+      echo "codesign ad-hoc failed for $target; retrying once..." >&2
+      sleep 0.2
+      _prepare_adhoc_codesign_target "$target"
+      codesign --force --sign - "$target"
+    fi
   else
     codesign --force --options runtime --timestamp --sign "$identity" "$target"
   fi

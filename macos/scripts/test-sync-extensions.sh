@@ -41,14 +41,39 @@ codesign --force --sign - "$APP"
 # verification, compilation, bundle copying, and swapping use macOS tools.
 cat > "$TMP/tools/codesign" <<'SH'
 #!/bin/bash
+if [[ -n "${CODESIGN_ALL_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$CODESIGN_ALL_LOG"
+fi
 if [[ -n "${CODESIGN_LOG:-}" && "$1" == --force ]]; then
   printf '%s\n' "${@: -1}" >> "$CODESIGN_LOG"
+fi
+if [[ -n "${CODESIGN_FAIL_ONCE_STATE:-}" && "$1" == --force && "$2" == --sign && "$3" == "-" ]]; then
+  if [[ ! -f "$CODESIGN_FAIL_ONCE_STATE" ]]; then
+    : > "$CODESIGN_FAIL_ONCE_STATE"
+    echo "${@: -1}: internal error in Code Signing subsystem" >&2
+    exit 1
+  fi
+fi
+if [[ -n "${CODESIGN_ALWAYS_FAIL:-}" && "$1" == --force ]]; then
+  echo "${@: -1}: internal error in Code Signing subsystem" >&2
+  exit 1
+fi
+if [[ -n "${CODESIGN_FAKE_DEV_LOG:-}" && "$1" == --force && "$*" == *"--options runtime"* ]]; then
+  printf '%s\n' "$*" >> "$CODESIGN_FAKE_DEV_LOG"
+  exit 0
 fi
 if [[ "$1" == -dv && "$2" == "$VERNIER_APP_DST" && -n "${FIXTURE_TEAM:-}" ]]; then
   echo "TeamIdentifier=$FIXTURE_TEAM" >&2
   exit
 fi
 exec /usr/bin/codesign "$@"
+SH
+cat > "$TMP/tools/xattr" <<'SH'
+#!/bin/bash
+if [[ -n "${XATTR_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$XATTR_LOG"
+fi
+exec /usr/bin/xattr "$@"
 SH
 cat > "$TMP/tools/xcrun" <<'SH'
 #!/bin/bash
@@ -179,6 +204,63 @@ test_build_common_helpers() {
       exit 1
     fi
     codesign --verify --strict "$tree/sub/libdeep.dylib" "$tree/libtop.dylib" "$tree/runner"
+
+    # Ad-hoc sign_item clears extended attributes, strips prior signature best-effort,
+    # and retries once on transient Code Signing subsystem failure.
+    local adhoc_bin="$TMP/adhoc-retry-bin"
+    printf 'int main(void) { return 0; }\n' | cc -x c - -o "$adhoc_bin"
+    xattr -w com.vernier.test_attr "stale-xattr" "$adhoc_bin"
+    [[ "$(xattr -p com.vernier.test_attr "$adhoc_bin")" == "stale-xattr" ]]
+
+    local cs_all="$TMP/adhoc-codesign-all.log"
+    local xa_log="$TMP/adhoc-xattr.log"
+    local fail_once="$TMP/adhoc-fail-once.state"
+    : > "$cs_all"
+    : > "$xa_log"
+    rm -f "$fail_once"
+
+    CODESIGN_ALL_LOG="$cs_all" XATTR_LOG="$xa_log" CODESIGN_FAIL_ONCE_STATE="$fail_once" \
+      sign_item "$adhoc_bin" "-"
+
+    if xattr -p com.vernier.test_attr "$adhoc_bin" >/dev/null 2>&1; then
+      echo "Expected xattr -cr to strip com.vernier.test_attr before ad-hoc signing" >&2
+      exit 1
+    fi
+    [[ "$(grep -cFx -- "-cr $adhoc_bin" "$xa_log")" -eq 2 ]]
+    [[ "$(grep -cFx -- "--remove-signature $adhoc_bin" "$cs_all")" -eq 2 ]]
+    [[ "$(grep -cFx -- "--force --sign - $adhoc_bin" "$cs_all")" -eq 2 ]]
+    # Verify exact sequence: remove-signature -> force sign (fail) -> remove-signature -> force sign (ok)
+    [[ "$(sed -n '1p' "$cs_all")" == "--remove-signature $adhoc_bin" ]]
+    [[ "$(sed -n '2p' "$cs_all")" == "--force --sign - $adhoc_bin" ]]
+    [[ "$(sed -n '3p' "$cs_all")" == "--remove-signature $adhoc_bin" ]]
+    [[ "$(sed -n '4p' "$cs_all")" == "--force --sign - $adhoc_bin" ]]
+    codesign --verify --strict "$adhoc_bin"
+
+    # Persistent failure fails after exactly 1 retry (2 force-sign attempts total).
+    local cs_fail_log="$TMP/adhoc-codesign-fail.log"
+    : > "$cs_fail_log"
+    if CODESIGN_ALL_LOG="$cs_fail_log" CODESIGN_ALWAYS_FAIL=1 sign_item "$adhoc_bin" "-" >/dev/null 2>&1; then
+      echo "Expected sign_item to fail when codesign fails persistently" >&2
+      exit 1
+    fi
+    [[ "$(grep -cFx -- "--force --sign - $adhoc_bin" "$cs_fail_log")" -eq 2 ]]
+
+    # Non-ad-hoc Developer ID path does not strip xattrs/signatures or retry ad-hoc logic.
+    local dev_bin="$TMP/dev-id-bin"
+    cp "$adhoc_bin" "$dev_bin"
+    xattr -w com.vernier.test_attr "keep-for-dev" "$dev_bin"
+    local cs_dev_all="$TMP/dev-codesign-all.log"
+    local xa_dev_log="$TMP/dev-xattr.log"
+    local dev_fake_log="$TMP/dev-fake.log"
+    : > "$cs_dev_all"
+    : > "$xa_dev_log"
+    : > "$dev_fake_log"
+    CODESIGN_ALL_LOG="$cs_dev_all" XATTR_LOG="$xa_dev_log" CODESIGN_FAKE_DEV_LOG="$dev_fake_log" \
+      sign_item "$dev_bin" "Developer ID Application: Fixture (ABCDEFGHIJ)"
+    [[ ! -s "$xa_dev_log" ]]
+    ! grep -Fq -- "--remove-signature" "$cs_dev_all"
+    [[ "$(grep -cF -- "--options runtime --timestamp --sign Developer ID Application: Fixture (ABCDEFGHIJ) $dev_bin" "$dev_fake_log")" -eq 1 ]]
+    [[ "$(xattr -p com.vernier.test_attr "$dev_bin")" == "keep-for-dev" ]]
   )
 
   if VERSION="bad-ver" sync_fixture >"$TMP/bad-ver.out" 2>&1; then
