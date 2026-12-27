@@ -401,24 +401,22 @@ func (r Repository) checkPlanPathDriftFallbackCached(ctx context.Context, head s
 	if err := ensureVerifiedAndTree(ctx, r, head, st); err != nil {
 		return nil, err
 	}
-	var missing, uncached []string
+	var missing []string
 	for _, entry := range scope {
 		if st.hasPath(entry) {
 			continue
 		}
 		missing = append(missing, entry)
-		if _, ok := st.lastCommit[entry]; !ok {
-			uncached = append(uncached, entry)
-		}
 	}
-	if len(uncached) > 0 {
-		if err := batchProbeLastCommits(ctx, r, head, uncached, st.lastCommit); err != nil {
-			return nil, err
-		}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	if err := ensureDeletedHistory(ctx, r, head, st); err != nil {
+		return nil, err
 	}
 	var drifts []PathDrift
 	for _, entry := range missing {
-		lastCommit := st.lastCommit[entry]
+		lastCommit := st.lookupDeletedCommit(entry)
 		if lastCommit == "" {
 			continue
 		}
