@@ -16,7 +16,6 @@ import type {
   TypedEvidenceCard,
 } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
-import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 
 import type { TaskActionability } from "@/api/desk/actionability";

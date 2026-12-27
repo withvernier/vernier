@@ -22,7 +22,6 @@ import { HTTPRegistryPanel } from "@/features/desk/http-registry";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { type GraphArchifyState, useGraphArchifyTools } from "@/features/desk/use-graph-archify";
 import { type GraphSceneState, useGraphOverlayScene } from "@/features/desk/use-graph-scene";
-import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import {
