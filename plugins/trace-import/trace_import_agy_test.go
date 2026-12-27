@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 const traceJSONLFixtureTime = "2026-12-24T00:00:00Z"

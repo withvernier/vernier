@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 const codexTraceFixtureTime = "2026-04-02T03:04:05Z"

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "vernier.trace-import",
+  "name": "Vernier Local Trace Importer",
+  "version": "1.0.0",
+  "description": "Out-of-process importer for scrubbed local agent traces (codex, agy, claude, cursor, opencode) isolating SQLite/WASM outside the CLI binary.",
+  "capabilities": [
+    "trace.import"
+  ],
+  "permissions": {},
+  "min_protocol": 1,
+  "max_protocol": 1
+}

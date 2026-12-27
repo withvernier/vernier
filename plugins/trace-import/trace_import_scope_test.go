@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bufio"
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/gitcheck/gitcmd"
-	"vernier/internal/projectid"
+	"vernier/plugins/trace-import/internal/gitcmd"
+	"vernier/plugins/trace-import/internal/projectid"
 )
 
 func traceImportGit(t *testing.T, dir string, args ...string) {

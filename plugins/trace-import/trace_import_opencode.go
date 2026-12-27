@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 var openCodeTraceSchema = []traceSQLiteTable{

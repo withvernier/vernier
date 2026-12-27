@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bufio"
@@ -17,7 +17,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 const (

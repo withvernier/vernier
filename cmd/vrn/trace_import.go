@@ -10,13 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/coordinator"
+	"vernier/internal/gitcheck"
+	"vernier/internal/projectid"
 )
 
 type TraceCmd struct {
@@ -27,53 +30,21 @@ type TraceImportCmd struct {
 	Source string `required:"" enum:"codex,agy,claude,cursor,opencode,auto" help:"Log source (codex, agy, claude, cursor, opencode, or auto)."`
 }
 
-type traceImportAdapter struct {
-	name string
-	root func(home string) string
-	read func(context.Context, traceImportScope, string) (traceJSONLBatch, error)
+const maxTraceImportCheckoutPath = 4096
+
+type traceImportSourceBatch struct {
+	Source   string               `json:"source"`
+	Episodes []traceImportEpisode `json:"episodes,omitempty"`
+	Skipped  map[string]int       `json:"skipped,omitempty"`
 }
 
-var traceImportAdapters = []traceImportAdapter{
-	{"codex", func(home string) string {
-		return traceImportRoot("CODEX_HOME", filepath.Join(home, ".codex"))
-	}, importCodexTraceSessions},
-	{"agy", func(home string) string {
-		return filepath.Join(home, ".gemini", "antigravity-cli")
-	}, importAgyTraceSessions},
-	{"claude", func(home string) string {
-		return filepath.Join(traceImportRoot("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude")), "projects")
-	}, importClaudeTraceSessions},
-	{"cursor", traceImportCursorRoot, importCursorTraceSessions},
-	{"opencode", func(home string) string {
-		return filepath.Join(traceImportRoot("XDG_DATA_HOME", filepath.Join(home, ".local", "share")), "opencode")
-	}, importOpenCodeTraceSessions},
-}
-
-func traceImportRoot(key, fallback string) string {
-	if path := os.Getenv(key); filepath.IsAbs(path) {
-		return path
-	}
-	return fallback
-}
-
-func traceImportCursorRoot(home string) string {
-	var config string
-	switch runtime.GOOS {
-	case "darwin":
-		config = filepath.Join(home, "Library", "Application Support")
-	case "windows":
-		config = traceImportRoot("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-	default:
-		config = traceImportRoot("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	}
-	return filepath.Join(config, "Cursor", "User")
-}
+type traceImportCollector func(ctx context.Context, checkout, home, source string) ([]traceImportSourceBatch, error)
 
 func (c *TraceImportCmd) Run(env *ctxRunEnv) error {
-	return runTraceImport(env, c.Source, traceImportAdapters)
+	return runTraceImport(env, c.Source, collectTraceImportViaPlugin)
 }
 
-func runTraceImport(env *ctxRunEnv, source string, adapters []traceImportAdapter) error {
+func runTraceImport(env *ctxRunEnv, source string, collect traceImportCollector) error {
 	if env.target.Remote {
 		return errors.New("Trace import requires a local Desk.")
 	}
@@ -81,7 +52,7 @@ func runTraceImport(env *ctxRunEnv, source string, adapters []traceImportAdapter
 	if err != nil {
 		return errors.New("Could not verify the current Git checkout.")
 	}
-	scope, err := newTraceImportScope(env.ctx, checkout)
+	projectRoot, err := resolveVerifiedTraceCheckout(env.ctx, checkout)
 	if err != nil {
 		return errors.New("Trace import requires a verified Git checkout.")
 	}
@@ -90,7 +61,7 @@ func runTraceImport(env *ctxRunEnv, source string, adapters []traceImportAdapter
 		return errors.New("Could not resolve the local Desk.")
 	}
 	defer client.Close()
-	repoHash := deskclient.RepoRootHash(scope.repo.projectRoot)
+	repoHash := deskclient.RepoRootHash(projectRoot)
 	project, err := verifyTraceImportDesk(env.ctx, &client, repoHash)
 	if err != nil {
 		return err
@@ -99,7 +70,14 @@ func runTraceImport(env *ctxRunEnv, source string, adapters []traceImportAdapter
 	if err != nil || !filepath.IsAbs(home) {
 		return errors.New("Could not locate local agent log directories.")
 	}
-	episodes, skipped := collectTraceImportEpisodes(env.ctx, env.out, scope, home, source, adapters)
+	if collect == nil {
+		collect = collectTraceImportViaPlugin
+	}
+	batches, err := collect(env.ctx, checkout, home, source)
+	if err != nil {
+		return err
+	}
+	episodes, skipped := sanitizeTraceImportBatches(env.out, batches)
 	sent, err := sendTraceImportEpisodes(env.ctx, &client, repoHash, project, episodes)
 	if err != nil {
 		fmt.Fprintf(env.out, "Trace import: %d imported, %d duplicates, %d skipped, %d unconfirmed.\n",
@@ -108,6 +86,36 @@ func runTraceImport(env *ctxRunEnv, source string, adapters []traceImportAdapter
 	}
 	_, err = fmt.Fprintf(env.out, "Trace import: %d imported, %d duplicates, %d skipped.\n", sent.Imported, sent.Duplicates, skipped)
 	return err
+}
+
+func resolveVerifiedTraceCheckout(ctx context.Context, path string) (string, error) {
+	if !validTraceCheckoutPath(path) {
+		return "", errors.New("invalid checkout path")
+	}
+	dir, err := filepath.EvalSymlinks(path)
+	if err != nil || !validTraceCheckoutPath(dir) {
+		return "", errors.New("could not resolve checkout path")
+	}
+	projectRoot, ok := projectid.Resolve(dir)
+	if !ok {
+		return "", errors.New("checkout is outside a Git repository")
+	}
+	out, err := gitcheck.DirRaw(ctx, dir, "rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-common-dir")
+	inside, common, found := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
+	if err != nil || !found || inside != "true" || !validTraceCheckoutPath(common) {
+		return "", errors.New("could not verify Git work tree")
+	}
+	common, err = filepath.EvalSymlinks(common)
+	if err != nil || !validTraceCheckoutPath(common) {
+		return "", errors.New("could not resolve Git common dir")
+	}
+	return projectRoot, nil
+}
+
+func validTraceCheckoutPath(path string) bool {
+	return len(path) <= maxTraceImportCheckoutPath && utf8.ValidString(path) &&
+		filepath.IsAbs(path) && filepath.Clean(path) == path && strings.TrimSpace(path) == path &&
+		strings.IndexFunc(path, unicode.IsControl) == -1
 }
 
 func verifyTraceImportDesk(ctx context.Context, client *deskclient.Client, repoHash string) (string, error) {
@@ -169,65 +177,64 @@ type traceImportResult struct {
 	Duplicates int `json:"duplicates"`
 }
 
-func collectTraceImportEpisodes(ctx context.Context, out io.Writer, scope traceImportScope, home, source string,
-	adapters []traceImportAdapter,
-) ([]traceImportEpisode, int) {
+var knownTraceImportSkipReasons = []string{
+	"batch_limit", "checkout_unverified", "no_tool_evidence", "ownership_conflict",
+	"ownership_malformed", "ownership_missing", "ownership_oversized",
+	"payload_unavailable", "repository_mismatch", "source_unavailable",
+	"sqlite_snapshot_unavailable", "sqlite_schema_unsupported",
+}
+
+func sanitizeTraceImportBatches(out io.Writer, batches []traceImportSourceBatch) ([]traceImportEpisode, int) {
 	var episodes []traceImportEpisode
 	var skipped int
-	for _, adapter := range adapters {
-		if ctx.Err() != nil {
-			break
-		}
-		if source != "auto" && adapter.name != source {
-			continue
-		}
-		batch, err := adapter.read(ctx, scope, adapter.root(home))
-		if err != nil {
-			batch.add(traceJSONLEpisode{}, err)
-		}
-		slices.SortStableFunc(batch.Episodes, func(a, b traceJSONLEpisode) int {
-			return strings.Compare(a.SessionDigest, b.SessionDigest)
-		})
-		for _, candidate := range batch.Episodes {
-			if episode, ok := sanitizeTraceImportEpisode(adapter.name, candidate); ok {
-				episodes = append(episodes, episode)
-			} else {
-				batch.add(traceJSONLEpisode{}, traceImportPayloadUnavailable)
+	for _, batch := range batches {
+		counts := make(map[string]int, len(batch.Skipped))
+		for reason, count := range batch.Skipped {
+			if count > 0 {
+				counts[reason] += count
 			}
 		}
-		skipped += reportTraceImportSkips(out, adapter.name, batch.Skipped)
+		sorted := slices.Clone(batch.Episodes)
+		slices.SortStableFunc(sorted, func(a, b traceImportEpisode) int {
+			return strings.Compare(a.SessionIDHash, b.SessionIDHash)
+		})
+		for _, candidate := range sorted {
+			if ep, ok := sanitizeTraceImportWireEpisode(batch.Source, candidate); ok {
+				episodes = append(episodes, ep)
+			} else {
+				counts["payload_unavailable"]++
+			}
+		}
+		skipped += reportTraceImportSkips(out, batch.Source, counts)
 	}
 	return episodes, skipped
 }
 
-func sanitizeTraceImportEpisode(source string, candidate traceJSONLEpisode) (traceImportEpisode, bool) {
+func sanitizeTraceImportWireEpisode(source string, candidate traceImportEpisode) (traceImportEpisode, bool) {
 	when := candidate.ObservedAt.UTC()
 	if when.IsZero() || when.Year() < 1 || when.Year() > 9999 ||
-		(candidate.SessionDigest != "" && !traceImportDigest.MatchString(candidate.SessionDigest)) {
+		(candidate.SessionIDHash != "" && !traceImportDigest.MatchString(candidate.SessionIDHash)) {
 		return traceImportEpisode{}, false
 	}
-	raw, err := candidate.Trace.MarshalCompactJSON()
-	if err != nil {
+	trace, err := coordinator.ValidateImportedEpisodeJSON(candidate.Trace)
+	if err != nil || trace.TotalSteps == 0 {
 		return traceImportEpisode{}, false
 	}
-	if trace, err := coordinator.ValidateImportedEpisodeJSON(raw); err != nil || trace.TotalSteps == 0 {
-		return traceImportEpisode{}, false
-	}
-	return traceImportEpisode{Source: source, ObservedAt: when, SessionIDHash: candidate.SessionDigest, Trace: raw}, true
+	return traceImportEpisode{
+		Source:        source,
+		ObservedAt:    when,
+		SessionIDHash: candidate.SessionIDHash,
+		Trace:         candidate.Trace,
+	}, true
 }
 
-func reportTraceImportSkips(out io.Writer, source string, counts map[traceImportSkip]int) int {
+func reportTraceImportSkips(out io.Writer, source string, counts map[string]int) int {
 	var total, known int
 	for _, count := range counts {
 		total += count
 	}
-	// List only known codes. Adapter or input errors may contain local data.
-	for _, reason := range []traceImportSkip{
-		traceImportBatchLimit, traceImportCheckoutUnverified, traceImportNoEvidence, traceImportOwnershipConflict,
-		traceImportOwnershipMalformed, traceImportOwnershipMissing, traceImportOwnershipOversized,
-		traceImportPayloadUnavailable, traceImportRepositoryMismatch, traceImportSourceUnavailable,
-		traceImportSQLiteSnapshot, traceImportSQLiteUnsupported,
-	} {
+	// List only known codes. Plugin or input errors may contain local data.
+	for _, reason := range knownTraceImportSkipReasons {
 		if count := counts[reason]; count > 0 {
 			fmt.Fprintf(out, "Skipped %s: %s (%d).\n", source, reason, count)
 			known += count
