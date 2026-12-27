@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { deskFetch } from "./http-helpers";
+import { getTaskAttention } from "@/api/generated/desk";
 
 const attentionCount = z.number().int().nonnegative();
 const taskAttentionSchema = z.object({
@@ -36,13 +36,9 @@ export async function fetchTaskAttention(
   taskId: string,
   signal?: AbortSignal,
 ): Promise<TaskAttention> {
-  const response = await deskFetch<unknown>(
-    `/api/tasks/${encodeURIComponent(taskId)}/attention`,
-    {
-      method: "GET",
-      cache: "no-store",
-      signal,
-    },
-  );
+  const response = await getTaskAttention(encodeURIComponent(taskId), undefined, {
+    cache: "no-store",
+    signal,
+  });
   return taskAttentionSchema.parse(response);
 }

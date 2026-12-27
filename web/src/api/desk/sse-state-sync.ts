@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { throttle } from "es-toolkit";
 import * as React from "react";
 import {
   getGetDaySummaryQueryKey,
@@ -211,7 +212,6 @@ function attachDeskSSEInternal(
     primaryDeskSSETokens.add(token);
     detachAllStandaloneSSE();
   }
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingState = false;
   let pendingStateMinRev: number | undefined;
   let pendingStateForce = false;
@@ -223,7 +223,6 @@ function attachDeskSSEInternal(
   const detailScope = createDeskSSEDetailScopeAccumulator();
 
   const flush = () => {
-    timer = null;
     const doState = pendingState;
     const minRev = pendingStateForce ? undefined : pendingStateMinRev;
     const scope = detailScope.consume();
@@ -235,6 +234,8 @@ function attachDeskSSEInternal(
     if (doKnowledge) callbacks.invalidateKnowledge();
     if (doClaims) callbacks.invalidateClaims?.();
   };
+
+  const scheduleFlush = throttle(flush, debounceMs, { edges: ["trailing"] });
 
   const handleEvent = (ev: Event) => {
     const parsed = parseDeskSSEEvent((ev as MessageEvent).data);
@@ -262,7 +263,7 @@ function attachDeskSSEInternal(
     }
     if (hitKnowledge) pendingKnowledge = true;
     if (hitClaims) pendingClaims = true;
-    if (timer === null) timer = setTimeout(flush, debounceMs);
+    scheduleFlush();
   };
 
   const unbind = bindEventSourceHandlers(source, {
@@ -278,7 +279,7 @@ function attachDeskSSEInternal(
       }
       callbacks.onConnectionChange?.(true);
       if (isReconnect) {
-        if (timer !== null) clearTimeout(timer);
+        scheduleFlush.cancel();
         pendingState = pendingKnowledge = pendingClaims = pendingStateForce = true;
         detailScope.markAll();
         flush();
@@ -294,10 +295,7 @@ function attachDeskSSEInternal(
   return () => {
     if (detached) return;
     detached = true;
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    scheduleFlush.cancel();
     detailScope.reset();
     unbind();
     const wasConnected = connectedDeskSSETokens.delete(token);

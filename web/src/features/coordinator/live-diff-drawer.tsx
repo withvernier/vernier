@@ -1,5 +1,6 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CodeXml, FileDiff as FileDiffIcon, Lock, LockOpen, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
@@ -7,6 +8,7 @@ import { useServerCapabilitiesSnapshot } from "@/api/desk/capabilities";
 import { openInEditorWithHold, releaseRunHold, useRunHoldState } from "@/api/desk/hold";
 import { getDeskApiError } from "@/api/desk/http-helpers";
 import { getLiveDiff, type LiveDiffSnapshot } from "@/api/desk/live-diff";
+import { getGetCoordinatorDispatchLiveDiffQueryKey } from "@/api/generated/desk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -49,47 +51,43 @@ export function LiveDiffButton({
   );
 }
 
+function formatLiveDiffError(failure: unknown): string {
+  const status = getDeskApiError(failure)?.status;
+  if (status === 401 || status === 403) {
+    return "Operator access is required to view this worktree.";
+  }
+  if (status === 404) {
+    return "The worktree is no longer available.";
+  }
+  return "Could not refresh the live diff.";
+}
+
 function useLiveDiff(dispatchId: number) {
-  const [snapshot, setSnapshot] = React.useState<LiveDiffSnapshot>();
-  const [error, setError] = React.useState("");
-  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  const queryClient = useQueryClient();
+  const queryKey = getGetCoordinatorDispatchLiveDiffQueryKey(dispatchId);
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    let previous: LiveDiffSnapshot | undefined;
+  const query = useQuery<LiveDiffSnapshot>({
+    queryKey,
+    queryFn: ({ signal }) => {
+      const previous = queryClient.getQueryData<LiveDiffSnapshot>(queryKey);
+      return getLiveDiff(dispatchId, { previous, signal });
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: (current) => {
+      const status = getDeskApiError(current.state.error)?.status;
+      if (status === 401 || status === 403 || status === 404) return false;
+      return current.state.data?.running ? LIVE_DIFF_POLL_MS : false;
+    },
+  });
 
-    async function refresh() {
-      try {
-        previous = await getLiveDiff(dispatchId, { previous, signal });
-        if (signal.aborted) return;
-        setSnapshot(previous);
-        setError("");
-      } catch (failure) {
-        if (signal.aborted) return;
-        const status = getDeskApiError(failure)?.status;
-        if (status === 401 || status === 403) {
-          setSnapshot(undefined);
-          setError("Operator access is required to view this worktree.");
-          return;
-        }
-        if (status === 404) {
-          setError("The worktree is no longer available.");
-          return;
-        }
-        setError("Could not refresh the live diff.");
-      }
-      if (previous?.running) timer = setTimeout(refresh, LIVE_DIFF_POLL_MS);
-    }
-
-    setError("");
-    void refresh();
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [dispatchId, attempt]);
+  const errorStatus = getDeskApiError(query.error)?.status;
+  const snapshot =
+    errorStatus === 401 || errorStatus === 403 ? undefined : query.data;
+  const error = query.error ? formatLiveDiffError(query.error) : "";
+  const retry = React.useCallback(() => {
+    void query.refetch();
+  }, [query.refetch]);
 
   return { snapshot, error, retry };
 }

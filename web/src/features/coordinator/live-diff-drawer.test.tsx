@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test";
+import {
+  environmentManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { JSDOM } from "jsdom";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -50,9 +55,13 @@ function mount(fetchImpl: typeof fetch) {
     pretendToBeVisual: true,
   });
   const win = dom.window;
-  const setTimer = globalThis.setTimeout;
-  const clearTimer = globalThis.clearTimeout;
-  const polls = new Map<ReturnType<typeof setTimer>, () => void>();
+  const setInt = globalThis.setInterval;
+  const clearInt = globalThis.clearInterval;
+  const polls = new Map<ReturnType<typeof setInt>, () => void>();
+  environmentManager.setIsServer(() => false);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
   const restore = overrideGlobals({
     window: win,
     document: win.document,
@@ -72,32 +81,49 @@ function mount(fetchImpl: typeof fetch) {
     cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch: fetchImpl,
-    setTimeout: (callback: () => void, delay?: number, ...args: unknown[]) => {
-      if (delay !== LIVE_DIFF_POLL_MS) return setTimer(callback, delay, ...args);
-      const timer = setTimer(() => {}, delay);
+    setInterval: (callback: () => void, delay?: number, ...args: unknown[]) => {
+      if (delay !== LIVE_DIFF_POLL_MS) return setInt(callback, delay, ...args);
+      const timer = setInt(() => {}, delay);
       polls.set(timer, callback);
       return timer;
     },
-    clearTimeout: (timer: ReturnType<typeof setTimer>) => {
+    clearInterval: (timer: ReturnType<typeof setInt>) => {
       polls.delete(timer);
-      clearTimer(timer);
+      clearInt(timer);
     },
   });
   const content = win.document.getElementById("root")!;
   const root = createRoot(content);
+  const flush = () =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
   return {
-    render: (element: ReactElement | null) => act(async () => root.render(element)),
-    click: (selector: string) => act(async () => content.querySelector<HTMLButtonElement>(selector)!.click()),
+    render: async (element: ReactElement | null) => {
+      await act(async () =>
+        root.render(
+          element ? (
+            <QueryClientProvider client={queryClient}>{element}</QueryClientProvider>
+          ) : null,
+        ),
+      );
+      await flush();
+    },
+    click: async (selector: string) => {
+      await act(async () => content.querySelector<HTMLButtonElement>(selector)!.click());
+      await flush();
+    },
     content,
     pendingPolls: () => polls.size,
     poll: async () => {
-      const [timer, callback] = [...polls.entries()][0]!;
-      polls.delete(timer);
-      clearTimer(timer);
+      const [, callback] = [...polls.entries()][0]!;
       await act(async () => { callback(); });
+      await flush();
     },
     cleanup: async () => {
       await act(async () => root.unmount());
+      queryClient.clear();
+      environmentManager.setIsServer(() => typeof window === "undefined");
       restore();
       win.close();
     },

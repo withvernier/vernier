@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { type QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
+import { useContext, useEffect } from "react";
 import { fetchTaskAttention, type TaskAttention } from "@/api/desk/attention";
-import { acquireSharedDeskEventSource } from "@/api/desk/sse-hub";
-import { attachDeskSSE } from "@/api/desk/sse-state-sync";
+import { acquireStandaloneDeskSSE } from "@/api/desk/sse-state-sync";
+import { getGetTaskAttentionQueryKey } from "@/api/generated/desk";
 import { Badge } from "@/components/ui/badge";
 import { type MessageKey, useT } from "@/lib/i18n";
 
@@ -52,62 +53,40 @@ function badgeStatus({
   }
 }
 
-const FALLBACK_REFRESH_INTERVAL_MS = 15_000;
+export const ATTENTION_REFRESH_INTERVAL_MS = 15_000;
 
-function useTaskAttentionStatus(taskId: string): BadgeStatus | null {
-  const [result, setResult] = useState<{
-    taskId: string;
-    status: BadgeStatus | null;
-  }>();
-
+function useTaskAttentionStatus(
+  taskId: string,
+  queryClient: QueryClient,
+): BadgeStatus | null {
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: number | undefined;
-    let inFlight = false;
+    if (typeof EventSource === "undefined") return;
+    return acquireStandaloneDeskSSE(queryClient);
+  }, [queryClient]);
 
-    async function refresh() {
-      if (inFlight || signal.aborted) return;
-      inFlight = true;
-      window.clearTimeout(timer);
-      try {
-        if (!document.hidden) {
-          const { summary } = await fetchTaskAttention(taskId, signal);
-          if (!signal.aborted)
-            setResult({ taskId, status: badgeStatus(summary) });
-        }
-      } catch {
-        if (!signal.aborted) setResult({ taskId, status: null });
-      } finally {
-        inFlight = false;
-        if (!signal.aborted)
-          timer = window.setTimeout(refresh, FALLBACK_REFRESH_INTERVAL_MS);
-      }
-    }
+  const query = useQuery<TaskAttention>(
+    {
+      queryKey: getGetTaskAttentionQueryKey(taskId),
+      queryFn: ({ signal }) => fetchTaskAttention(taskId, signal),
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchInterval: ATTENTION_REFRESH_INTERVAL_MS,
+    },
+    queryClient,
+  );
 
-    const detachSSE =
-      typeof EventSource !== "undefined"
-        ? attachDeskSSE(acquireSharedDeskEventSource(), {
-            invalidateState: () => {
-              void refresh();
-            },
-            invalidateKnowledge: () => {},
-          })
-        : undefined;
-
-    void refresh();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-      detachSSE?.();
-    };
-  }, [taskId]);
-
-  return result?.taskId === taskId ? result.status : null;
+  if (query.isError || !query.data) return null;
+  return badgeStatus(query.data.summary);
 }
 
-export function TaskAttentionBadge({ taskId }: { taskId: string }) {
-  const status = useTaskAttentionStatus(taskId);
+function TaskAttentionBadgeConnected({
+  taskId,
+  queryClient,
+}: {
+  taskId: string;
+  queryClient: QueryClient;
+}) {
+  const status = useTaskAttentionStatus(taskId, queryClient);
   const t = useT();
 
   return (
@@ -119,4 +98,15 @@ export function TaskAttentionBadge({ taskId }: { taskId: string }) {
       )}
     </div>
   );
+}
+
+export function TaskAttentionBadge({ taskId }: { taskId: string }) {
+  const queryClient = useContext(QueryClientContext);
+  const t = useT();
+
+  if (!queryClient) {
+    return <div role="status" aria-label={t("attention.announcement")} />;
+  }
+
+  return <TaskAttentionBadgeConnected taskId={taskId} queryClient={queryClient} />;
 }
