@@ -112,3 +112,37 @@ ORDER BY field_name ASC;
 -- name: PluginDeleteEncryptedSecret :execrows
 DELETE FROM plugin_encrypted_secret
 WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id) AND field_name = sqlc.arg(field_name);
+
+-- name: TelegramStateGet :one
+SELECT project_id, plugin_id, poll_offset, corr_map, seen_decisions, updated_at
+FROM telegram_bridge_state
+WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id);
+
+-- name: TelegramStateUpsert :one
+INSERT INTO telegram_bridge_state (
+    project_id, plugin_id, poll_offset, corr_map, seen_decisions
+) VALUES (
+    sqlc.arg(project_id), sqlc.arg(plugin_id), sqlc.arg(poll_offset),
+    sqlc.arg(corr_map), sqlc.arg(seen_decisions)
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    poll_offset = GREATEST(telegram_bridge_state.poll_offset, EXCLUDED.poll_offset),
+    corr_map = EXCLUDED.corr_map,
+    seen_decisions = EXCLUDED.seen_decisions,
+    updated_at = now()
+RETURNING project_id, plugin_id, poll_offset, corr_map, seen_decisions, updated_at;
+
+-- name: TelegramStateAdvanceOffset :one
+INSERT INTO telegram_bridge_state (
+    project_id, plugin_id, poll_offset
+) VALUES (
+    sqlc.arg(project_id), sqlc.arg(plugin_id), sqlc.arg(poll_offset)
+)
+ON CONFLICT (project_id, plugin_id) DO UPDATE SET
+    poll_offset = GREATEST(telegram_bridge_state.poll_offset, EXCLUDED.poll_offset),
+    updated_at = now()
+RETURNING project_id, plugin_id, poll_offset, corr_map, seen_decisions, updated_at;
+
+-- name: TelegramStateDelete :execrows
+DELETE FROM telegram_bridge_state
+WHERE project_id = sqlc.arg(project_id) AND plugin_id = sqlc.arg(plugin_id);
