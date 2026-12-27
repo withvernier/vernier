@@ -325,7 +325,8 @@ func TestStateSQLAndSummarySQLProjectTaskLinkNumbersSymmetrically(t *testing.T) 
 			name: "state.sql",
 			sql:  string(fullBytes),
 			want: []string{
-				"(SELECT si.number FROM item si WHERE si.task_id::text = t.superseded_by_task) AS superseded_by_number,",
+				"SELECT si.number AS superseded_by_number,",
+				"LEFT JOIN item si ON si.task_id = CASE WHEN pg_input_is_valid(t.superseded_by_task, 'uuid') THEN t.superseded_by_task::uuid END",
 				"'task_id',pi.input_task_id,'task','VRN-'||ii.number,'task_number',ii.number,'title',it.title,'part',pi.input_part,",
 			},
 		},
@@ -333,7 +334,8 @@ func TestStateSQLAndSummarySQLProjectTaskLinkNumbersSymmetrically(t *testing.T) 
 			name: "state_summary.sql",
 			sql:  string(summaryBytes),
 			want: []string{
-				"(SELECT si.number FROM item si WHERE si.task_id::text = st.superseded_by_task) AS superseded_by_number,",
+				"SELECT si.number AS superseded_by_number,",
+				"LEFT JOIN item si ON si.task_id = CASE WHEN pg_input_is_valid(st.superseded_by_task, 'uuid') THEN st.superseded_by_task::uuid END",
 				"'task_id',pi.input_task_id,'task','VRN-'||ii.number,'task_number',ii.number,'title',it.title,'part',pi.input_part,",
 			},
 		},

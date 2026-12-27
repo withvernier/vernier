@@ -156,11 +156,12 @@ legacy_sync AS (
     AND NOT EXISTS (SELECT FROM message peer JOIN letter pl ON pl.id=peer.id
                     WHERE peer.thread_key=sl.thread_key AND pl.private)
 ),
--- Keep the legacy text comparison for superseded IDs, once per referenced target.
+-- Safely cast valid UUID strings to use item(task_id) index, once per referenced target.
 superseded_numbers AS MATERIALIZED (
-  SELECT (SELECT si.number FROM item si WHERE si.task_id::text = st.superseded_by_task) AS superseded_by_number,
+  SELECT si.number AS superseded_by_number,
          st.superseded_by_task
   FROM (SELECT DISTINCT superseded_by_task FROM selected_tasks WHERE superseded_by_task IS NOT NULL) st
+  LEFT JOIN item si ON si.task_id = CASE WHEN pg_input_is_valid(st.superseded_by_task, 'uuid') THEN st.superseded_by_task::uuid END
 ),
 active_runs AS (
   SELECT u.* FROM work_run u JOIN selected_tasks st ON st.id=u.task_id

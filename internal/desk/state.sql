@@ -22,11 +22,12 @@ selected_tasks AS (
   LEFT JOIN work_progress w ON w.task_id=t.id
   LEFT JOIN current_plan p ON p.task_id=t.id
 ),
--- Keep the legacy text comparison for superseded IDs, once per referenced target.
+-- Safely cast valid UUID strings to use item(task_id) index, once per referenced target.
 superseded_numbers AS MATERIALIZED (
-  SELECT (SELECT si.number FROM item si WHERE si.task_id::text = t.superseded_by_task) AS superseded_by_number,
+  SELECT si.number AS superseded_by_number,
          t.superseded_by_task
   FROM (SELECT DISTINCT superseded_by_task FROM selected_tasks WHERE superseded_by_task IS NOT NULL) t
+  LEFT JOIN item si ON si.task_id = CASE WHEN pg_input_is_valid(t.superseded_by_task, 'uuid') THEN t.superseded_by_task::uuid END
 ),
 active_runs AS (
   SELECT u.* FROM work_run u JOIN selected_tasks st ON st.id=u.task_id
