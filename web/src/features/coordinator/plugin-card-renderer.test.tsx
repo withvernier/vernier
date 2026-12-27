@@ -9,6 +9,7 @@ import {
   normalizePluginUICard,
   type PluginUICard,
 } from "@/api/desk/plugin-cards";
+import { t } from "@/lib/i18n";
 import { overrideGlobals } from "../../../test/with-window";
 import { PluginCardRenderer } from "./plugin-card-renderer";
 
@@ -316,8 +317,8 @@ describe("PluginCardRenderer", () => {
       const cancelBtn = h.container.querySelector(
         "[data-plugin-action-cancel='jira.publish']",
       ) as HTMLButtonElement | null;
-      expect(confirmBtn?.textContent).toBe("Подтвердить");
-      expect(cancelBtn?.textContent).toBe("Отмена");
+      expect(confirmBtn?.textContent).toBe(t("plugins.actions.confirm"));
+      expect(cancelBtn?.textContent).toBe(t("plugins.actions.cancel"));
 
       // Cancel dismisses confirmation without executing.
       await React.act(async () => {
