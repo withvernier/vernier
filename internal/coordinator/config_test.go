@@ -331,3 +331,112 @@ func TestCoordinatorExecutionConfigRejectsInvalidLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigContainerModePermissionsSymlinksAndFailClosed(t *testing.T) {
+	t.Cleanup(func() { SetDefaultContainerMode(false) })
+
+	// Kubernetes ConfigMap-style mount: 0755 dir, ..data symlink, 0440/0644 target files.
+	cmDir := t.TempDir()
+	if err := os.Chmod(cmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(cmDir, "..2026_12_27")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(realDir, CoordinatorConfigFilename), "mode: armed\nmax_parallel: 3\n", 0o644)
+	writeFileMode(t, filepath.Join(realDir, RunnersConfigFilename), "default_profile: codex\nprofiles:\n  codex:\n    binary: codex\n", 0o440)
+	if err := os.Symlink(filepath.Join(realDir, CoordinatorConfigFilename), filepath.Join(cmDir, CoordinatorConfigFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realDir, RunnersConfigFilename), filepath.Join(cmDir, RunnersConfigFilename)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local mode rejects ConfigMap symlinks / 0644.
+	if _, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: cmDir, Environ: func() []string { return nil }}); !errors.Is(err, ErrInsecureConfigPath) {
+		t.Fatalf("expected local mode to reject ConfigMap symlink, got: %v", err)
+	}
+
+	// 1. Container mode via DI setter loads both coordinator.yaml and runners.yaml.
+	SetDefaultContainerMode(true)
+	if !IsContainerMode() {
+		t.Fatal("expected IsContainerMode() == true after SetDefaultContainerMode(true)")
+	}
+	coordCfg, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: cmDir, Environ: func() []string { return nil }})
+	if err != nil {
+		t.Fatalf("container_mode DI LoadCoordinatorConfig: %v", err)
+	}
+	if coordCfg.Mode != ModeArmed || coordCfg.MaxParallel != 3 {
+		t.Fatalf("unexpected container_mode coordinator config: %+v", coordCfg)
+	}
+	runnersCfg, err := LoadRunnersConfig(LoadOptions{ConfigDir: cmDir, Environ: func() []string { return nil }})
+	if err != nil {
+		t.Fatalf("container_mode DI LoadRunnersConfig: %v", err)
+	}
+	if runnersCfg.DefaultProfile != "codex" || runnersCfg.Profiles["codex"].Binary != "codex" {
+		t.Fatalf("unexpected container_mode runners config: %+v", runnersCfg)
+	}
+	// SaveCoordinatorConfig still refuses writing through symlinks even in container_mode.
+	if err := SaveCoordinatorConfig(filepath.Join(cmDir, CoordinatorConfigFilename), DefaultCoordinatorConfig()); !errors.Is(err, ErrInsecureConfigPath) {
+		t.Fatalf("expected SaveCoordinatorConfig to refuse symlink in container_mode, got: %v", err)
+	}
+	SetDefaultContainerMode(false)
+
+	// 2. Container mode via VRN_CONTAINER_MODE=true and VRN_COORDINATOR_CONFIG_DIR (no false unknown key).
+	coordEnvCfg, err := LoadCoordinatorConfig(LoadOptions{
+		Environ: func() []string {
+			return []string{
+				"VRN_CONTAINER_MODE=true",
+				"VRN_COORDINATOR_CONFIG_DIR=" + cmDir,
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("container_mode via env: %v", err)
+	}
+	if coordEnvCfg.Mode != ModeArmed || coordEnvCfg.MaxParallel != 3 {
+		t.Fatalf("unexpected env container_mode config: %+v", coordEnvCfg)
+	}
+
+	// 3. Container mode via VRN_MODE=remote also accepts ConfigMap mount.
+	if _, err := LoadRunnersConfig(LoadOptions{
+		ConfigDir: cmDir,
+		Environ:   func() []string { return []string{"VRN_MODE=remote"} },
+	}); err != nil {
+		t.Fatalf("VRN_MODE=remote LoadRunnersConfig: %v", err)
+	}
+
+	// 4. Invalid VRN_CONTAINER_MODE fails closed.
+	if _, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir: cmDir,
+		Environ:   func() []string { return []string{"VRN_CONTAINER_MODE=maybe"} },
+	}); err == nil || !strings.Contains(err.Error(), "VRN_CONTAINER_MODE") {
+		t.Fatalf("expected invalid VRN_CONTAINER_MODE to fail closed, got: %v", err)
+	}
+
+	// 5. World-writable file (0646) and world-writable dir (0777) are rejected even in container_mode.
+	wwDir := t.TempDir()
+	if err := os.Chmod(wwDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(wwDir, CoordinatorConfigFilename), "mode: suggest\n", 0o646)
+	if _, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir: wwDir,
+		Environ:   func() []string { return []string{"VRN_CONTAINER_MODE=1"} },
+	}); !errors.Is(err, ErrInsecureConfigPath) {
+		t.Fatalf("expected world-writable file 0646 to be rejected in container_mode, got: %v", err)
+	}
+
+	wwParent := t.TempDir()
+	if err := os.Chmod(wwParent, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(wwParent, CoordinatorConfigFilename), "mode: suggest\n", 0o644)
+	if _, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir: wwParent,
+		Environ:   func() []string { return []string{"VRN_CONTAINER_MODE=1"} },
+	}); !errors.Is(err, ErrInsecureConfigPath) {
+		t.Fatalf("expected world-writable dir 0777 to be rejected in container_mode, got: %v", err)
+	}
+}

@@ -9,11 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk"
+	"vernier/internal/runtimeconfig"
 )
 
 func TestResolveServeConfigRemoteMode(t *testing.T) {
@@ -279,4 +282,219 @@ func TestResolveServeConfigDBFlagsAndWorktreeGC(t *testing.T) {
 	stopGC := startWorktreeGCLoop(gcCtx, app, 50*time.Millisecond, time.Hour)
 	cancel()
 	stopGC()
+}
+
+func writePrivateRuntimeYAML(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func mapLookup(vals map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := vals[k]
+		return v, ok
+	}
+}
+
+func TestResolveServeConfigSnapshotServerAndAuthFields(t *testing.T) {
+	t.Cleanup(func() {
+		runtimeconfig.ResetCurrentSnapshot()
+		coordinator.SetDefaultContainerMode(false)
+	})
+
+	cfgPath := writePrivateRuntimeYAML(t, `server:
+  mode: remote
+  listen: "0.0.0.0"
+  port: 9443
+  public_url: "https://desk.yaml.example:9443"
+  ui_dir: "/srv/ui"
+  trusted_proxies:
+    - "10.0.0.0/8"
+    - "127.0.0.1"
+  rag_allowed_roots:
+    - "/srv/rag-a"
+  runner_allowed_binaries:
+    - "codex"
+    - "claude"
+  mcp_allowed_origins:
+    - "https://mcp.yaml.example"
+  db_max_conns: 24
+  worktree_gc_interval: 20m
+  worktree_gc_age: 48h
+  container_mode: true
+auth:
+  session_ttl: 12h
+  allow_local_cookie: false
+  allowed_oauth_issuers:
+    - "https://github.com"
+    - "https://gitlab.corp.example"
+  oauth_default_role: "Maintainer"
+  admin_logins:
+    - "alice"
+    - "bob"
+database:
+  url: "postgres://u:secret@pg.yaml.example:5432/vernier"
+  mode: "system"
+`)
+
+	resolved, err := resolveServeConfig(serveOptions{
+		ConfigPath: cfgPath,
+		LookupEnv:  mapLookup(nil),
+	})
+	if err != nil {
+		t.Fatalf("resolveServeConfig from runtime.yaml: %v", err)
+	}
+	if resolved.Snapshot == nil || runtimeconfig.CurrentSnapshot() != resolved.Snapshot {
+		t.Fatalf("expected ConfigSnapshot to be returned and cached in CurrentSnapshot")
+	}
+	if resolved.ServerConfig.Mode != desk.ModeRemote || resolved.BindAddr != "0.0.0.0:9443" || resolved.Network != "tcp" {
+		t.Fatalf("unexpected mode/bind: mode=%q bind=%q net=%q", resolved.ServerConfig.Mode, resolved.BindAddr, resolved.Network)
+	}
+	if resolved.ExpectedHost != "desk.yaml.example:9443" || resolved.PublicOrigin != "https://desk.yaml.example:9443" {
+		t.Fatalf("unexpected public target: host=%q origin=%q", resolved.ExpectedHost, resolved.PublicOrigin)
+	}
+	if resolved.UIDir != "/srv/ui" || resolved.DatabaseURL != "postgres://u:secret@pg.yaml.example:5432/vernier" || resolved.DatabaseMode != "system" {
+		t.Fatalf("unexpected ui/db fields: ui=%q db=%q mode=%q", resolved.UIDir, resolved.DatabaseURL, resolved.DatabaseMode)
+	}
+	if resolved.DBMaxConns != 24 || !resolved.ContainerMode || !coordinator.IsContainerMode() {
+		t.Fatalf("unexpected db/container fields: maxConns=%d container=%v coordContainer=%v", resolved.DBMaxConns, resolved.ContainerMode, coordinator.IsContainerMode())
+	}
+	if resolved.WorktreeGCInterval != 20*time.Minute || resolved.WorktreeGCAge != 48*time.Hour {
+		t.Fatalf("unexpected GC durations: interval=%v age=%v", resolved.WorktreeGCInterval, resolved.WorktreeGCAge)
+	}
+	if len(resolved.ServerConfig.TrustedProxies) != 2 ||
+		!slices.Equal(resolved.ServerConfig.RAGAllowedRoots, []string{"/srv/rag-a"}) ||
+		!slices.Equal(resolved.ServerConfig.RunnerAllowedBinaries, []string{"codex", "claude"}) ||
+		!slices.Equal(resolved.ServerConfig.MCPAllowedOrigins, []string{"https://mcp.yaml.example"}) {
+		t.Fatalf("unexpected ServerConfig lists: %+v", resolved.ServerConfig)
+	}
+	if resolved.AuthConfig.SessionTTL != 12*time.Hour ||
+		resolved.AuthConfig.AllowLocalCookie == nil || *resolved.AuthConfig.AllowLocalCookie ||
+		resolved.AuthConfig.OAuthDefaultRole != "maintainer" ||
+		!slices.Equal(resolved.AuthConfig.AllowedOAuthIssuers, []string{"https://github.com", "https://gitlab.corp.example"}) ||
+		!slices.Equal(resolved.AuthConfig.AdminLogins, []string{"alice", "bob"}) {
+		t.Fatalf("unexpected AuthConfig: %+v", resolved.AuthConfig)
+	}
+	if resolved.OAuthConfig.SessionTTL != 12*time.Hour || resolved.OAuthConfig.DefaultRole != "maintainer" ||
+		!slices.Equal(resolved.OAuthConfig.IssuerAllowlist, []string{"https://github.com", "https://gitlab.corp.example"}) {
+		t.Fatalf("unexpected OAuthConfig: %+v", resolved.OAuthConfig)
+	}
+
+	// Verify env overrides file and CLI flags override env/file (including explicit PublicHost vs YAML PublicURL).
+	overridden, err := resolveServeConfig(serveOptions{
+		ConfigPath: cfgPath,
+		Port:       9555,
+		PublicHost: "override.internal.example",
+		LookupEnv: mapLookup(map[string]string{
+			"VRN_RAG_ALLOWED_ROOTS": "/srv/rag-env",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("resolveServeConfig with overrides: %v", err)
+	}
+	if overridden.BindAddr != "0.0.0.0:9555" || overridden.ExpectedHost != "override.internal.example" || overridden.PublicOrigin != "https://override.internal.example" {
+		t.Fatalf("CLI flag overrides failed: bind=%q host=%q origin=%q", overridden.BindAddr, overridden.ExpectedHost, overridden.PublicOrigin)
+	}
+	if !slices.Equal(overridden.ServerConfig.RAGAllowedRoots, []string{"/srv/rag-env"}) {
+		t.Fatalf("env override for VRN_RAG_ALLOWED_ROOTS failed: got %v", overridden.ServerConfig.RAGAllowedRoots)
+	}
+	if prov := overridden.Snapshot.ProvenanceFor("server.port"); prov.Kind != runtimeconfig.SourceFlag || prov.Source != "flag:--port" {
+		t.Fatalf("unexpected provenance for server.port: %+v", prov)
+	}
+}
+
+func TestResolveServeConfigFailClosedOnInvalidRuntimeConfig(t *testing.T) {
+	t.Cleanup(func() {
+		runtimeconfig.ResetCurrentSnapshot()
+		coordinator.SetDefaultContainerMode(false)
+	})
+
+	cases := []struct {
+		name string
+		yaml string
+		opts func(path string) serveOptions
+	}{
+		{
+			name: "unknown_yaml_field",
+			yaml: "server:\n  bogus_field: true\n",
+			opts: func(p string) serveOptions { return serveOptions{ConfigPath: p, LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "missing_explicit_config_path",
+			opts: func(string) serveOptions {
+				return serveOptions{ConfigPath: filepath.Join(t.TempDir(), "does-not-exist.yaml"), LookupEnv: mapLookup(nil)}
+			},
+		},
+		{
+			name: "relative_config_path",
+			opts: func(string) serveOptions { return serveOptions{ConfigPath: "relative/runtime.yaml", LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "invalid_mcp_origin_scheme",
+			yaml: "server:\n  mcp_allowed_origins:\n    - \"http://insecure.example\"\n",
+			opts: func(p string) serveOptions { return serveOptions{ConfigPath: p, LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "invalid_auth_session_ttl",
+			yaml: "auth:\n  session_ttl: 1m\n",
+			opts: func(p string) serveOptions { return serveOptions{ConfigPath: p, LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "invalid_auth_oauth_issuer",
+			yaml: "auth:\n  allowed_oauth_issuers:\n    - \"http://insecure-idp.example\"\n",
+			opts: func(p string) serveOptions { return serveOptions{ConfigPath: p, LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "invalid_auth_default_role",
+			yaml: "auth:\n  oauth_default_role: superroot\n",
+			opts: func(p string) serveOptions { return serveOptions{ConfigPath: p, LookupEnv: mapLookup(nil)} },
+		},
+		{
+			name: "invalid_env_int",
+			yaml: "server:\n  mode: local\n",
+			opts: func(p string) serveOptions {
+				return serveOptions{ConfigPath: p, LookupEnv: mapLookup(map[string]string{"VRN_DB_MAX_CONNS": "not-an-int"})}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ""
+			if tc.yaml != "" {
+				path = writePrivateRuntimeYAML(t, tc.yaml)
+			}
+			if _, err := resolveServeConfig(tc.opts(path)); err == nil {
+				t.Fatalf("expected fail-closed error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// Container mode allows 0644 (non-world-writable) runtime.yaml, while local mode rejects it.
+	cDir := t.TempDir()
+	if err := os.Chmod(cDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cPath := filepath.Join(cDir, "runtime.yaml")
+	if err := os.WriteFile(cPath, []byte("server:\n  db_max_conns: 16\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServeConfig(serveOptions{ConfigPath: cPath, Mode: "local", LookupEnv: mapLookup(nil)}); err == nil {
+		t.Fatal("expected local mode to reject 0644 runtime.yaml")
+	}
+	res, err := resolveServeConfig(serveOptions{ConfigPath: cPath, ContainerMode: true, LookupEnv: mapLookup(nil)})
+	if err != nil {
+		t.Fatalf("expected container_mode to accept 0644 runtime.yaml, got: %v", err)
+	}
+	if res.DBMaxConns != 16 || !res.ContainerMode {
+		t.Fatalf("unexpected container_mode resolution: %+v", res)
+	}
 }

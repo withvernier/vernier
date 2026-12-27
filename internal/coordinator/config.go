@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,9 +33,77 @@ const (
 )
 
 var (
-	// ErrInsecureConfigPath indicates a symlink, wrong owner, hardlink, or permission != 0600.
+	// ErrInsecureConfigPath indicates a symlink, wrong owner, hardlink, or permission != 0600
+	// (or world-writable file/directory in container_mode).
 	ErrInsecureConfigPath = errors.New("небезопасный файл конфигурации координатора")
+
+	defaultContainerMode atomic.Bool
 )
+
+// SetDefaultContainerMode enables or disables container-safe config file permissions
+// via DI (allowing ConfigMap/Secret symlinks and group-readable modes while still
+// rejecting world-writable paths) without mutating process env (ADR-0065).
+func SetDefaultContainerMode(enabled bool) {
+	defaultContainerMode.Store(enabled)
+}
+
+// IsContainerMode reports whether container-safe config file permissions are enabled via DI.
+func IsContainerMode() bool {
+	return defaultContainerMode.Load()
+}
+
+func parseContainerBool(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func lookupFromEnviron(environFn func() []string, key string) (string, bool) {
+	entries := os.Environ()
+	if environFn != nil {
+		entries = environFn()
+	}
+	var (
+		val   string
+		found bool
+	)
+	for _, entry := range entries {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && k == key {
+			val = v
+			found = true
+		}
+	}
+	return val, found
+}
+
+func resolveContainerMode(environFn func() []string) (bool, error) {
+	if environFn == nil && defaultContainerMode.Load() {
+		return true, nil
+	}
+	modeRaw, hasMode := lookupFromEnviron(environFn, "VRN_MODE")
+	modeRemote := hasMode && strings.EqualFold(strings.TrimSpace(modeRaw), "remote")
+
+	if raw, ok := lookupFromEnviron(environFn, "VRN_CONTAINER_MODE"); ok && strings.TrimSpace(raw) != "" {
+		enabled, valid := parseContainerBool(raw)
+		if !valid {
+			return false, fmt.Errorf("VRN_CONTAINER_MODE: ожидается 1/0 или true/false (получено %q)", raw)
+		}
+		return enabled || modeRemote, nil
+	}
+	if modeRemote {
+		return true, nil
+	}
+	if environFn != nil {
+		return defaultContainerMode.Load(), nil
+	}
+	return false, nil
+}
 
 // DefaultConfigDir returns ~/.vernier for operator-owned coordinator configs.
 func DefaultConfigDir() (string, error) {
@@ -97,6 +166,10 @@ func readSecureConfigFile(path string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("%w: файл %s изменился при открытии или нарушает права 0600", ErrInsecureConfigPath, path)
 	}
 
+	return readBoundedConfigBytes(f, path)
+}
+
+func readBoundedConfigBytes(f *os.File, path string) ([]byte, bool, error) {
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s: %w", path, err)
@@ -105,6 +178,46 @@ func readSecureConfigFile(path string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("%w: %s превышает лимит %d байт", ErrInsecureConfigPath, path, maxConfigFileBytes)
 	}
 	return data, true, nil
+}
+
+func readConfigFile(path string, containerMode bool) ([]byte, bool, error) {
+	if containerMode {
+		return readContainerConfigFile(path)
+	}
+	return readSecureConfigFile(path)
+}
+
+// readContainerConfigFile allows Kubernetes ConfigMap/Secret symlinks and fsGroup
+// permissions (0770/2770 dirs, 0440/0640/0644 files) while rejecting world-writable paths.
+func readContainerConfigFile(path string) ([]byte, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, false, nil
+	}
+	dir := filepath.Dir(path)
+	dirInfo, err := os.Stat(dir)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode().Perm()&0o002 != 0 {
+		return nil, false, fmt.Errorf("%w: каталог %s должен быть каталогом без прав записи для other", ErrInsecureConfigPath, dir)
+	}
+	before, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0o002 != 0 {
+		return nil, false, fmt.Errorf("%w: %s не является обычным файлом или доступен на запись всем", ErrInsecureConfigPath, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: open %s: %w", ErrInsecureConfigPath, path, err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(opened, before) || !opened.Mode().IsRegular() || opened.Mode().Perm()&0o002 != 0 {
+		return nil, false, fmt.Errorf("%w: файл %s изменился при открытии или доступен на запись всем", ErrInsecureConfigPath, path)
+	}
+	return readBoundedConfigBytes(f, path)
 }
 
 func unmarshalStrict(k *koanf.Koanf, dst any) error {
@@ -123,6 +236,9 @@ func resolveConfigDir(opts LoadOptions) (string, error) {
 	if strings.TrimSpace(opts.ConfigDir) != "" {
 		return opts.ConfigDir, nil
 	}
+	if envDir, ok := lookupFromEnviron(opts.Environ, "VRN_COORDINATOR_CONFIG_DIR"); ok && strings.TrimSpace(envDir) != "" {
+		return strings.TrimSpace(envDir), nil
+	}
 	return DefaultConfigDir()
 }
 
@@ -130,6 +246,10 @@ func resolveConfigDir(opts LoadOptions) (string, error) {
 // and VRN_COORDINATOR_* environment variables via koanf/v2 with strict unknown-key rejection.
 func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
 	cfg := DefaultCoordinatorConfig()
+	containerMode, err := resolveContainerMode(opts.Environ)
+	if err != nil {
+		return CoordinatorConfig{}, err
+	}
 	dir, err := resolveConfigDir(opts)
 	if err != nil {
 		return CoordinatorConfig{}, err
@@ -137,7 +257,7 @@ func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
 
 	k := koanf.New(koanfDelim)
 	globalPath := filepath.Join(dir, CoordinatorConfigFilename)
-	if data, exists, err := readSecureConfigFile(globalPath); err != nil {
+	if data, exists, err := readConfigFile(globalPath, containerMode); err != nil {
 		return CoordinatorConfig{}, err
 	} else if exists && len(strings.TrimSpace(string(data))) > 0 {
 		if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
@@ -156,7 +276,7 @@ func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
 	}
 
 	if strings.TrimSpace(opts.ProjectConfigPath) != "" {
-		if err := loadProjectCoordinatorFile(opts.ProjectConfigPath, &cfg); err != nil {
+		if err := loadProjectCoordinatorFile(opts.ProjectConfigPath, &cfg, containerMode); err != nil {
 			return CoordinatorConfig{}, err
 		}
 	}
@@ -196,8 +316,8 @@ func applyProjectOverride(cfg *CoordinatorConfig, ov ProjectOverride) {
 	}
 }
 
-func loadProjectCoordinatorFile(path string, cfg *CoordinatorConfig) error {
-	data, exists, err := readSecureConfigFile(path)
+func loadProjectCoordinatorFile(path string, cfg *CoordinatorConfig, containerMode bool) error {
+	data, exists, err := readConfigFile(path, containerMode)
 	if err != nil {
 		return err
 	}
@@ -226,7 +346,7 @@ func loadCoordinatorEnv(environFn func() []string, cfg *CoordinatorConfig) error
 		EnvironFunc: environFn,
 		TransformFunc: func(k, v string) (string, any) {
 			trimmed := strings.TrimPrefix(k, "VRN_COORDINATOR_")
-			if trimmed == "" {
+			if trimmed == "" || trimmed == "CONFIG_DIR" {
 				return "", nil
 			}
 			return strings.ToLower(trimmed), v
@@ -248,6 +368,10 @@ func loadCoordinatorEnv(environFn func() []string, cfg *CoordinatorConfig) error
 // strictly rejecting unknown keys and insecure permissions while preserving key casing.
 func LoadRunnersConfig(opts LoadOptions) (RunnersConfig, error) {
 	cfg := DefaultRunnersConfig()
+	containerMode, err := resolveContainerMode(opts.Environ)
+	if err != nil {
+		return RunnersConfig{}, err
+	}
 	dir, err := resolveConfigDir(opts)
 	if err != nil {
 		return RunnersConfig{}, err
@@ -255,7 +379,7 @@ func LoadRunnersConfig(opts LoadOptions) (RunnersConfig, error) {
 
 	k := koanf.New(koanfDelim)
 	globalPath := filepath.Join(dir, RunnersConfigFilename)
-	if data, exists, err := readSecureConfigFile(globalPath); err != nil {
+	if data, exists, err := readConfigFile(globalPath, containerMode); err != nil {
 		return RunnersConfig{}, err
 	} else if exists && len(strings.TrimSpace(string(data))) > 0 {
 		if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
@@ -264,7 +388,7 @@ func LoadRunnersConfig(opts LoadOptions) (RunnersConfig, error) {
 	}
 
 	if strings.TrimSpace(opts.ProjectRunnersPath) != "" {
-		if data, exists, err := readSecureConfigFile(opts.ProjectRunnersPath); err != nil {
+		if data, exists, err := readConfigFile(opts.ProjectRunnersPath, containerMode); err != nil {
 			return RunnersConfig{}, err
 		} else if exists && len(strings.TrimSpace(string(data))) > 0 {
 			if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
@@ -343,12 +467,18 @@ type ConfigWatcher struct {
 
 // NewConfigWatcher starts watching the config directory and triggers onReload after changes.
 func NewConfigWatcher(opts LoadOptions, onReload func(CoordinatorConfig, RunnersConfig), onError func(error)) (*ConfigWatcher, error) {
+	containerMode, err := resolveContainerMode(opts.Environ)
+	if err != nil {
+		return nil, err
+	}
 	dir, err := resolveConfigDir(opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("prepare watched config dir: %w", err)
+	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() || !containerMode {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("prepare watched config dir: %w", err)
+		}
 	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
