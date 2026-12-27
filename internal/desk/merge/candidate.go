@@ -100,11 +100,11 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 	if err != nil {
 		return d, deskkit.Problem(c.Part + ": " + err.Error())
 	}
-	// Only a start may share generated outputs. Submissions still compare
-	// the actual changed files, including those outputs. Pin the policy to
-	// the same target commit as the divergence check and fail closed.
+	// Both start and submit may share generated outputs when a valid
+	// derived_paths policy is pinned to the target commit. Fail closed
+	// when the policy is missing or invalid.
 	var derived []string
-	if !submitting && c.Action == "start" && hasOtherPendingParts(parts, c) {
+	if (submitting || c.Action == "start") && hasOtherPendingParts(parts, c) {
 		rules, err := schedule.LoadDerivedRules(ctx, schedule.Repo{Path: r.Path, Branch: r.Branch}, d.TargetSHA)
 		if err == nil {
 			for _, rule := range rules {
