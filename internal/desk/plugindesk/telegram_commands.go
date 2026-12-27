@@ -198,6 +198,14 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		return b.handleWaveCommand(ctx)
 	case telegramWaveActionCmd:
 		return b.handleWaveActionCommand(ctx, cmd)
+	case telegramMergeCommand:
+		return b.handleMergeCommand(ctx, cmd)
+	case telegramMergeActionCmd:
+		return b.handleMergeActionCommand(ctx, cmd)
+	case telegramReloadCommand:
+		return b.handleReloadCommand(ctx, cmd)
+	case telegramReloadActionCmd:
+		return b.handleReloadActionCommand(ctx, cmd)
 	case "stop":
 		if strings.TrimSpace(cmd.TaskKey) == "" {
 			return errors.New("telegram bridge: stop requires task_key")
@@ -256,6 +264,8 @@ func (b *TelegramBridge) formatHelpMessage(ctx context.Context) string {
 		"/pause — поставить Координатор на паузу",
 		"/resume — возобновить работу Координатора",
 		"/wave — управление волной (режим, параллельность, бюджет)",
+		"/merge [VRN-N|all] — слияние готовых задач (A4)",
+		"/reload — пересборка и перезапуск текущего проекта",
 		"/help — показать эту справку",
 		"",
 		fmt.Sprintf("Режим Координатора: %s", mode),
@@ -310,6 +320,7 @@ func (b *TelegramBridge) handlePendingCommand(ctx context.Context) (string, erro
 	}
 	if len(a4) > 0 {
 		sections = append(sections, formatPendingSectionHTML("🔀 Слияния (A4)", a4, b.redactionMode))
+		b.attachPendingMergeKeyboard(ctx, a4)
 	}
 	if len(a2) > 0 {
 		sections = append(sections, formatPendingSectionHTML("📋 Приёмка (A2)", a2, b.redactionMode))
