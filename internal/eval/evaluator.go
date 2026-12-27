@@ -38,8 +38,9 @@ type Request struct {
 	MutateBaseRef    string        `json:"mutate_base_ref,omitempty"`
 	MaxMutants       int           `json:"max_mutants,omitempty"`
 	MinMutationScore float64       `json:"min_mutation_score,omitempty"`
-	Commands         []string      `json:"commands"`
-	Timeout          time.Duration `json:"timeout,omitempty"`
+	Commands          []string      `json:"commands"`
+	Timeout           time.Duration `json:"timeout,omitempty"`
+	DefaultGoMaxProcs int           `json:"-"`
 }
 
 // FailureKind describes how a command check failed.
@@ -192,7 +193,7 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	defer boot.clean()
 	checks := make([]CheckResult, 0, len(commands))
 	allChecksPassed := true
-	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnv(os.Environ())
+	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnvWith(os.Environ(), req.DefaultGoMaxProcs)
 	if err != nil {
 		return Report{}, err
 	}
@@ -515,6 +516,10 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 }
 
 func cleanCommandEnv(base []string) []string {
+	return cleanCommandEnvWith(base, 0)
+}
+
+func cleanCommandEnvWith(base []string, defaultGoMaxProcs int) []string {
 	out := make([]string, 0, len(base))
 	for _, entry := range base {
 		k, _, _ := strings.Cut(entry, "=")
@@ -525,7 +530,7 @@ func cleanCommandEnv(base []string) []string {
 			out = append(out, entry)
 		}
 	}
-	return ensureEvalGoCacheEnv(out)
+	return ensureEvalGoCacheEnvWithMaxProcs(out, defaultGoMaxProcs)
 }
 
 type tailBuffer struct {

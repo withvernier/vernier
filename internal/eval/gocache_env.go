@@ -40,9 +40,13 @@ var (
 // worktree evaluations reuse compiled build and module caches instead of
 // cold-recompiling, and bounds GOMAXPROCS unless explicitly configured.
 func ensureEvalGoCacheEnv(env []string) []string {
+	return ensureEvalGoCacheEnvWithMaxProcs(env, 0)
+}
+
+func ensureEvalGoCacheEnvWithMaxProcs(env []string, defaultGoMaxProcs int) []string {
 	out := ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv)
 	out = ensureEvalGoFlagsTrimpath(out)
-	return ensureEvalGoMaxProcsWith(out, runtime.NumCPU(), os.LookupEnv)
+	return ensureEvalGoMaxProcsWithDefault(out, runtime.NumCPU(), defaultGoMaxProcs, os.LookupEnv)
 }
 
 func defaultEvalGoMaxProcs(numCPU int) int {
@@ -50,6 +54,10 @@ func defaultEvalGoMaxProcs(numCPU int) int {
 }
 
 func resolveEvalGoMaxProcs(numCPU int, lookupEnv func(string) (string, bool)) int {
+	return resolveEvalGoMaxProcsWithDefault(numCPU, 0, lookupEnv)
+}
+
+func resolveEvalGoMaxProcsWithDefault(numCPU, defaultMaxProcs int, lookupEnv func(string) (string, bool)) int {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
@@ -58,15 +66,22 @@ func resolveEvalGoMaxProcs(numCPU int, lookupEnv func(string) (string, bool)) in
 			return n
 		}
 	}
+	if defaultMaxProcs > 0 {
+		return defaultMaxProcs
+	}
 	return defaultEvalGoMaxProcs(numCPU)
 }
 
 func ensureEvalGoMaxProcsWith(env []string, numCPU int, lookupEnv func(string) (string, bool)) []string {
+	return ensureEvalGoMaxProcsWithDefault(env, numCPU, 0, lookupEnv)
+}
+
+func ensureEvalGoMaxProcsWithDefault(env []string, numCPU, defaultMaxProcs int, lookupEnv func(string) (string, bool)) []string {
 	idx, val, found := lastEnvEntry(env, "GOMAXPROCS")
 	if found && val != "" {
 		return env
 	}
-	entry := "GOMAXPROCS=" + strconv.Itoa(resolveEvalGoMaxProcs(numCPU, lookupEnv))
+	entry := "GOMAXPROCS=" + strconv.Itoa(resolveEvalGoMaxProcsWithDefault(numCPU, defaultMaxProcs, lookupEnv))
 	out := slices.Clone(env)
 	if found {
 		out[idx] = entry
@@ -104,11 +119,15 @@ func resolveEvalSlotCount(numCPU int, lookupEnv func(string) (string, bool)) int
 // GOTMPDIR outside the worktree. Callers must defer the returned cleanup func
 // so GOTMPDIR is removed on normal completion, cancellation, or timeout.
 func prepareEvalCommandEnv(base []string) ([]string, func(), error) {
+	return prepareEvalCommandEnvWith(base, 0)
+}
+
+func prepareEvalCommandEnvWith(base []string, defaultGoMaxProcs int) ([]string, func(), error) {
 	goTmpDir, cleanup, err := createEvalGoTmpDir()
 	if err != nil {
 		return nil, func() {}, err
 	}
-	env := setEnvEntry(cleanCommandEnv(base), "GOTMPDIR", goTmpDir)
+	env := setEnvEntry(cleanCommandEnvWith(base, defaultGoMaxProcs), "GOTMPDIR", goTmpDir)
 	return env, cleanup, nil
 }
 

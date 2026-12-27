@@ -7,7 +7,11 @@ import (
 	"vernier/internal/eval"
 )
 
-const DefaultMergeBudget = 150 * time.Second
+const DefaultMergeBudget = 300 * time.Second
+
+// DefaultMergeGoMaxProcs bounds default CPU parallelism for A4 merge checks
+// unless GOMAXPROCS or VRN_EVAL_GOMAXPROCS is explicitly configured.
+const DefaultMergeGoMaxProcs = 2
 
 // Single and batch merge each materialize one final tree and check one suite.
 // Preserve the old outer limit for policies without explicit durations. When a

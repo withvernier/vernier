@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
@@ -199,4 +200,96 @@ func TestMergeDiagMutationFailure(t *testing.T) {
 	if ds == nil || ds.Code != MutationFailed || !ds.HasArtifact() || !strings.Contains(ds.FirstFailure, "survived=1") {
 		t.Fatalf("expected MutationFailed for survived mutant, got %+v", ds)
 	}
+}
+
+func TestDiagnoseTimeoutVsInterrupted(t *testing.T) {
+	suite := Suite{
+		Commands:  []string{"git diff --check", "go test ./..."},
+		Scenarios: []string{"git diff --check", "unit"},
+		Timeout:   300 * time.Second,
+	}
+
+	t.Run("deadline exceeded classifies as l4_timeout with budget and checks_sec hint", func(t *testing.T) {
+		report := eval.Report{
+			CommitSHA: "c1",
+			TreeSHA:   "t1",
+			Checks: []eval.CheckResult{
+				{Command: "git diff --check", Passed: true},
+				{Command: "go test ./...", ExitCode: -1, FailureKind: eval.FailureTimeout, Passed: false, Output: "=== RUN TestSlow\nerror: hanging test\n"},
+			},
+		}
+		d := suite.Diagnose("c1", "t1", report, nil, context.DeadlineExceeded)
+		if d == nil || d.Code != Timeout || d.BudgetSec != 300 || !d.HasArtifact() {
+			t.Fatalf("expected Timeout diagnostic with budget 300 and artifact, got %+v", d)
+		}
+		if d.Index != 2 || d.Total != 2 || d.Scenario != "unit" || d.Command != "go test ./..." || d.FirstFailure != "error: hanging test" {
+			t.Fatalf("expected timed-out check details attached, got %+v", d)
+		}
+		msg := d.Format()
+		for _, want := range []string{Timeout, "scenario=unit", "budget_sec=300", "$limits.checks_sec", "Причина: error: hanging test."} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("Format() = %q, want %q", msg, want)
+			}
+		}
+		caption := d.ArtifactCaption(300)
+		for _, want := range []string{Timeout, "scenario=unit", "budget_sec=300", "first_failure=error: hanging test"} {
+			if !strings.Contains(caption, want) {
+				t.Fatalf("ArtifactCaption() = %q, want %q", caption, want)
+			}
+		}
+		parsed, ok := ParseLog(d.ArtifactLog())
+		if !ok || parsed.Code != Timeout || parsed.BudgetSec != 300 || parsed.Scenario != "unit" {
+			t.Fatalf("ParseLog round-trip failed: ok=%v parsed=%+v", ok, parsed)
+		}
+	})
+
+	t.Run("deadline exceeded without check report still classifies as l4_timeout with artifact", func(t *testing.T) {
+		d := suite.Diagnose("c1", "t1", eval.Report{}, nil, context.DeadlineExceeded)
+		if d == nil || d.Code != Timeout || d.BudgetSec != 300 || !d.HasArtifact() {
+			t.Fatalf("expected Timeout diagnostic, got %+v", d)
+		}
+		msg := d.Format()
+		for _, want := range []string{Timeout, "tree_sha=t1", "budget_sec=300", "$limits.checks_sec"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("Format() = %q, want %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("check FailureTimeout classifies as l4_timeout even with negative exit code and nil ctxErr", func(t *testing.T) {
+		report := eval.Report{
+			CommitSHA: "c1",
+			TreeSHA:   "t1",
+			Checks: []eval.CheckResult{
+				{Command: "git diff --check", Passed: true},
+				{Command: "go test ./...", ExitCode: -1, FailureKind: eval.FailureTimeout, Passed: false, Output: "timed out waiting"},
+			},
+		}
+		d := suite.Diagnose("c1", "t1", report, nil, nil)
+		if d == nil || d.Code != Timeout || d.BudgetSec != 300 || d.Index != 2 || !d.HasArtifact() {
+			t.Fatalf("expected Timeout for FailureTimeout check, got %+v", d)
+		}
+	})
+
+	t.Run("context.Canceled and non-timeout negative exit stay l4_interrupted", func(t *testing.T) {
+		canceled := suite.Diagnose("c1", "t1", eval.Report{}, nil, context.Canceled)
+		if canceled == nil || canceled.Code != Interrupted || canceled.HasArtifact() {
+			t.Fatalf("expected Interrupted for context.Canceled, got %+v", canceled)
+		}
+		if strings.Contains(canceled.Format(), "$limits.checks_sec") {
+			t.Fatalf("Interrupted format must not include timeout hint: %q", canceled.Format())
+		}
+
+		killed := suite.Diagnose("c1", "t1", eval.Report{
+			CommitSHA: "c1",
+			TreeSHA:   "t1",
+			Checks: []eval.CheckResult{
+				{Command: "git diff --check", Passed: true},
+				{Command: "go test ./...", ExitCode: -1, FailureKind: eval.FailureInfra, Passed: false, Output: "terminated"},
+			},
+		}, nil, nil)
+		if killed == nil || killed.Code != Interrupted || !killed.HasArtifact() {
+			t.Fatalf("expected Interrupted for killed process, got %+v", killed)
+		}
+	})
 }
