@@ -247,8 +247,8 @@ func evalPreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir
 			}
 		}
 	}
-	if strings.TrimSpace(ev.ToolPayload) != "" && isWriteTool(ev.ToolName) {
-		if m, matched, err := CheckContentSecrets(ctx, ev.ToolPayload); err != nil {
+	if scanText := extractAddedSecretScanText(ev.ToolPayload); strings.TrimSpace(scanText) != "" && isWriteTool(ev.ToolName) {
+		if m, matched, err := CheckContentSecrets(ctx, scanText); err != nil {
 			res.Allowed = false
 			res.Reason = "проверка содержимого инструмента на секреты завершилась ошибкой; выполнение отклонено"
 			return res

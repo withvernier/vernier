@@ -210,7 +210,7 @@ func InvalidatePolicyLeaseOnRev(origin, workDir string, rev int64) {
 // CachedPolicyLeaseFingerprint returns the last cached structural lease_fingerprint for (origin, workDir)
 // so lightweight renewal requests can compare fingerprints without reading a full desk snapshot.
 func CachedPolicyLeaseFingerprint(c deskclient.Client, workDir string) string {
-	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || strings.TrimSpace(workDir) == "" {
+	if strings.TrimSpace(c.EffectiveBaseURL()) == "" || strings.TrimSpace(workDir) == "" {
 		return ""
 	}
 	key := policyLeaseCacheKey(c.EffectiveBaseURL(), workDir)
@@ -307,9 +307,9 @@ func evictCachedPolicyLeaseMatches(origin, key string, entry CachedPolicyLease, 
 }
 
 // LookupCachedPolicyLease returns a cryptographically verified, non-expired, non-tainted
-// PolicyLease cached for (c.EffectiveBaseURL(), workDir) in remote mode.
+// PolicyLease cached for (c.EffectiveBaseURL(), workDir) in local or remote mode.
 func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64) (*CachedPolicyLease, bool) {
-	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || strings.TrimSpace(workDir) == "" {
+	if strings.TrimSpace(c.EffectiveBaseURL()) == "" || strings.TrimSpace(workDir) == "" {
 		return nil, false
 	}
 	secret := resolveClientLeaseSecret(c)
@@ -363,7 +363,7 @@ func LookupCachedPolicyLease(c deskclient.Client, workDir, taskFlag, partFlag st
 
 // StoreCachedPolicyLease verifies and caches a server-signed PolicyLease for (c.EffectiveBaseURL(), workDir).
 func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir string, bound *RunBinding, phase string, lease *hook.PolicyLease, sig, keyID string) {
-	if (!c.Remote && !workflow.IsRemoteOrigin(c.EffectiveOrigin())) || bound == nil {
+	if strings.TrimSpace(c.EffectiveBaseURL()) == "" || bound == nil {
 		return
 	}
 	baseURL := c.EffectiveBaseURL()
@@ -427,6 +427,53 @@ func StoreCachedPolicyLease(ctx context.Context, c deskclient.Client, workDir st
 	if localRoot != "" && policyLeaseCacheKey(baseURL, localRoot) != policyLeaseCacheKey(baseURL, workDir) {
 		storeEntry(localRoot)
 	}
+}
+
+// StoreLocalPolicyLease signs and caches a short-lived local PolicyLease from a verified local binding.
+func StoreLocalPolicyLease(ctx context.Context, c deskclient.Client, workDir string, bound *RunBinding, s deskclient.State, taint security.TaintState) {
+	if c.ConfigErr != nil || c.IsRemote() || bound == nil || strings.TrimSpace(c.EffectiveBaseURL()) == "" {
+		return
+	}
+	baseURL := c.EffectiveBaseURL()
+	if bound.HoldActive || taint.IsActiveTaint() {
+		InvalidatePolicyLeaseCache(baseURL, workDir)
+		if bound.Root != "" && bound.Root != workDir {
+			InvalidatePolicyLeaseCache(baseURL, bound.Root)
+		}
+		return
+	}
+	secret := resolveClientLeaseSecret(c)
+	if len(secret) == 0 {
+		return
+	}
+	phase, allowedPaths := ResolveRunPhaseAndPaths(s, bound)
+	now := policyLeaseNow().UTC()
+	lease := hook.PolicyLease{
+		RunID:            bound.RunID,
+		TaskID:           strings.TrimSpace(bound.TaskID),
+		TaskKey:          bound.TaskKey,
+		PartKey:          bound.Part,
+		PlanVersion:      bound.Plan,
+		Phase:            string(phase),
+		CriticalStatus:   strings.TrimSpace(bound.CriticalStatus),
+		HoldActive:       bound.HoldActive,
+		LeaseFingerprint: strings.TrimSpace(bound.LeaseFingerprint),
+		AllowedPaths:     append([]string(nil), allowedPaths...),
+		Rev:              bound.Rev,
+		TaintBlocked:     false,
+		IssuedAt:         now.Unix(),
+		ExpiresAt:        now.Add(maxLocalPolicyLeaseCacheTTL).Unix(),
+	}
+	if lease.LeaseFingerprint == "" {
+		if fp, err := lease.ComputeFingerprint(); err == nil {
+			lease.LeaseFingerprint = fp
+		}
+	}
+	sig, err := hook.SignPolicyLease(lease, secret)
+	if err != nil {
+		return
+	}
+	StoreCachedPolicyLease(ctx, c, workDir, bound, string(phase), &lease, sig, hook.PolicyLeaseKeyID(secret))
 }
 
 func cachedLeaseToBindingAndState(entry *CachedPolicyLease, holderFlag string) (*RunBinding, deskclient.State) {

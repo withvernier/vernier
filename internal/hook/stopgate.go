@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,11 +38,12 @@ type ChecksConfig struct {
 
 // CheckSpec configures a single project verification command executed by Stop-gate.
 type CheckSpec struct {
-	ID         string   `json:"id"`
-	Argv       []string `json:"argv"`
-	Dir        string   `json:"dir,omitempty"`
-	TimeoutSec int      `json:"timeout_sec,omitempty"`
-	Required   *bool    `json:"required,omitempty"`
+	ID          string   `json:"id"`
+	Argv        []string `json:"argv"`
+	Dir         string   `json:"dir,omitempty"`
+	TimeoutSec  int      `json:"timeout_sec,omitempty"`
+	Required    *bool    `json:"required,omitempty"`
+	WhenChanged []string `json:"when_changed,omitempty"`
 }
 
 // IsRequired returns whether a failing check blocks stop (defaults to true when omitted).
@@ -57,6 +59,7 @@ type CheckResult struct {
 	ID            string `json:"id"`
 	Required      bool   `json:"required"`
 	Passed        bool   `json:"passed"`
+	Skipped       bool   `json:"skipped,omitempty"`
 	ExitCode      int    `json:"exit_code"`
 	DurationMS    int64  `json:"duration_ms"`
 	EvidenceRef   string `json:"evidence_ref"`
@@ -74,10 +77,13 @@ type ArchCheckFunc func(ctx context.Context, workRoot string) (string, error)
 
 // StopGateConfig controls execution of Stop-gate checks.
 type StopGateConfig struct {
-	WorkRoot       string
-	ChecksFile     string
-	ArchCheck      ArchCheckFunc
-	DefaultTimeout time.Duration
+	WorkRoot         string
+	ChecksFile       string
+	ArchCheck        ArchCheckFunc
+	DefaultTimeout   time.Duration
+	ChangedFiles     []string
+	StopHookActive   bool
+	SkipCleanSession bool
 }
 
 // DefaultArchCheck validates the OpenSpec catalog, C4 architecture manifest, and Reflexion AST in workRoot.
@@ -188,6 +194,9 @@ func LoadChecksConfig(workRoot, checksFile string) (ChecksConfig, bool, error) {
 				return ChecksConfig{}, true, fmt.Errorf("проверка %q: %w", spec.ID, err)
 			}
 		}
+		if err := validateWhenChangedPatterns(spec.ID, spec.WhenChanged); err != nil {
+			return ChecksConfig{}, true, err
+		}
 	}
 
 	return cfg, true, nil
@@ -196,6 +205,9 @@ func LoadChecksConfig(workRoot, checksFile string) (ChecksConfig, bool, error) {
 // RunStopGate executes all configured checks from .vrn/checks.json plus the mandatory arch_check.
 // Invalid config or any failing required check fails closed (Passed == false).
 func RunStopGate(ctx context.Context, cfg StopGateConfig) StopGateReport {
+	if cfg.StopHookActive {
+		return StopGateReport{Passed: true}
+	}
 	root, err := validateWorkRoot(cfg.WorkRoot)
 	if err != nil {
 		return StopGateReport{
@@ -203,6 +215,26 @@ func RunStopGate(ctx context.Context, cfg StopGateConfig) StopGateReport {
 			Checks: []CheckResult{
 				makeCheckResult("config_invalid", true, false, 1, 0, err.Error()),
 			},
+		}
+	}
+
+	var (
+		changedFiles    []string
+		hasChangedFiles bool
+	)
+	resolveChanged := func() ([]string, bool) {
+		if !hasChangedFiles {
+			if cfg.ChangedFiles != nil {
+				changedFiles, hasChangedFiles = normalizeChangedFiles(cfg.ChangedFiles), true
+			} else if files, ok := detectGitChangedFiles(ctx, root); ok {
+				changedFiles, hasChangedFiles = files, true
+			}
+		}
+		return changedFiles, hasChangedFiles
+	}
+	if cfg.SkipCleanSession {
+		if files, ok := resolveChanged(); ok && len(files) == 0 {
+			return StopGateReport{Passed: true}
 		}
 	}
 
@@ -222,6 +254,14 @@ func RunStopGate(ctx context.Context, cfg StopGateConfig) StopGateReport {
 	}
 
 	for _, spec := range checksCfg.Checks {
+		if len(spec.WhenChanged) > 0 {
+			if files, ok := resolveChanged(); ok && !matchesAnyWhenChanged(spec.WhenChanged, files) {
+				res := makeCheckResult(spec.ID, spec.IsRequired(), true, 0, 0, "skipped: no matching changed files")
+				res.Skipped = true
+				report.Checks = append(report.Checks, res)
+				continue
+			}
+		}
 		res := runSingleCheck(ctx, root, spec, cfg.DefaultTimeout)
 		report.Checks = append(report.Checks, res)
 		if res.Required && (!res.Passed || res.ExitCode != 0) {
@@ -443,4 +483,117 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 func (b *limitedBuffer) String() string {
 	return b.buf.String()
+}
+
+func validateWhenChangedPatterns(checkID string, patterns []string) error {
+	for _, raw := range patterns {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.ContainsAny(p, "\x00\r\n") {
+			return fmt.Errorf("проверка %q: некорректный шаблон when_changed %q", checkID, raw)
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
+			if seg == "**" || seg == "" {
+				continue
+			}
+			if _, err := path.Match(seg, "x"); err != nil {
+				return fmt.Errorf("проверка %q: некорректный glob when_changed %q: %w", checkID, raw, err)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeChangedFiles(files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, raw := range files {
+		p := strings.TrimPrefix(path.Clean(filepath.ToSlash(strings.TrimSpace(raw))), "./")
+		if p != "" && p != "." {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func detectGitChangedFiles(ctx context.Context, root string) ([]string, bool) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil, false
+	}
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "-uall")
+	cmd.Dir = root
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	if len(out) == 0 {
+		return []string{}, true
+	}
+	parts := bytes.Split(out, []byte{0})
+	files := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		rec := parts[i]
+		if len(rec) < 4 {
+			continue
+		}
+		if p := string(rec[3:]); p != "" {
+			files = append(files, p)
+		}
+		if (rec[0] == 'R' || rec[0] == 'C' || rec[1] == 'R' || rec[1] == 'C') && i+1 < len(parts) {
+			i++
+			if orig := string(parts[i]); orig != "" {
+				files = append(files, orig)
+			}
+		}
+	}
+	return normalizeChangedFiles(files), true
+}
+
+func matchesAnyWhenChanged(patterns, files []string) bool {
+	for _, f := range files {
+		for _, p := range patterns {
+			if matchWhenChangedPattern(p, f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchWhenChangedPattern(pattern, relPath string) bool {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(pattern)), "./")
+	f := strings.TrimPrefix(path.Clean(filepath.ToSlash(strings.TrimSpace(relPath))), "./")
+	if p == "" || f == "" {
+		return false
+	}
+	if strings.HasSuffix(p, "/") {
+		return strings.HasPrefix(f, p)
+	}
+	return matchGlobSegments(strings.Split(p, "/"), strings.Split(f, "/"))
+}
+
+func matchGlobSegments(pat, seg []string) bool {
+	for len(pat) > 0 {
+		if pat[0] == "**" {
+			for len(pat) > 1 && pat[1] == "**" {
+				pat = pat[1:]
+			}
+			if len(pat) == 1 {
+				return true
+			}
+			for i := 0; i <= len(seg); i++ {
+				if matchGlobSegments(pat[1:], seg[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(seg) == 0 {
+			return false
+		}
+		if ok, err := path.Match(pat[0], seg[0]); err != nil || !ok {
+			return false
+		}
+		pat, seg = pat[1:], seg[1:]
+	}
+	return len(seg) == 0
 }

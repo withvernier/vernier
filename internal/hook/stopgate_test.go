@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -220,5 +221,114 @@ traces:
 	summary, err := DefaultArchCheck(context.Background(), root)
 	if err != nil || !strings.Contains(summary, "reflexion ok") {
 		t.Fatalf("expected DefaultArchCheck pass with reflexion ok, got summary=%q err=%v", summary, err)
+	}
+}
+
+func initStopGateGitRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(root, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := `{"checks":[{"id":"go-vet","argv":["sh","-c","echo 'ran go-vet'; exit 1"],"required":true,"when_changed":["**/*.go","go.mod","go.sum"]}]}`
+	if err := os.WriteFile(filepath.Join(root, ".vrn", "checks.json"), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".vrn/checks.json")
+	runGit("commit", "-m", "init checks")
+	return root
+}
+
+func TestStopGateWhenChangedSkipsAndRuns(t *testing.T) {
+	root := initStopGateGitRepo(t)
+	archOK := func(context.Context, string) (string, error) { return "C4 ok", nil }
+
+	// 1. Web/docs-only changes skip go-vet (would exit 1 if executed).
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("docs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: root, ArchCheck: archOK})
+	if !rep.Passed || len(rep.Checks) != 2 || !rep.Checks[0].Skipped || !rep.Checks[0].Passed {
+		t.Fatalf("expected go-vet skipped on docs-only change, got %+v", rep)
+	}
+
+	// 2. Explicit ChangedFiles with root-level .go or nested .go triggers go-vet.
+	for _, files := range [][]string{{"main.go"}, {"internal/hook/stopgate.go"}, {"go.mod"}} {
+		rep = RunStopGate(context.Background(), StopGateConfig{WorkRoot: root, ArchCheck: archOK, ChangedFiles: files})
+		if rep.Passed || rep.Checks[0].Skipped || rep.Checks[0].ExitCode != 1 {
+			t.Fatalf("expected go-vet executed for %v, got %+v", files, rep)
+		}
+	}
+
+	// 3. Invalid when_changed pattern fails closed with config_invalid.
+	badRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(badRoot, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRoot, ".vrn", "checks.json"), []byte(`{"checks":[{"id":"bad","argv":["true"],"when_changed":["[unclosed"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badRep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: badRoot, ArchCheck: archOK})
+	if badRep.Passed || len(badRep.Checks) != 1 || badRep.Checks[0].ID != "config_invalid" {
+		t.Fatalf("expected config_invalid for bad when_changed, got %+v", badRep)
+	}
+}
+
+func TestStopGateSkipOnStopHookActiveAndCleanSession(t *testing.T) {
+	root := initStopGateGitRepo(t)
+	archCalled := false
+	archFail := func(context.Context, string) (string, error) {
+		archCalled = true
+		return "", errors.New("arch should not run")
+	}
+
+	// 1. Clean git worktree with SkipCleanSession skips both checks and arch_check.
+	rep := RunStopGate(context.Background(), StopGateConfig{
+		WorkRoot: root, ArchCheck: archFail, SkipCleanSession: true,
+	})
+	if !rep.Passed || len(rep.Checks) != 0 || archCalled {
+		t.Fatalf("expected clean session skip, got rep=%+v archCalled=%v", rep, archCalled)
+	}
+
+	// 2. Dirty git worktree with StopHookActive skips both checks and arch_check.
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep = RunStopGate(context.Background(), StopGateConfig{
+		WorkRoot: root, ArchCheck: archFail, StopHookActive: true,
+	})
+	if !rep.Passed || len(rep.Checks) != 0 || archCalled {
+		t.Fatalf("expected StopHookActive skip, got rep=%+v archCalled=%v", rep, archCalled)
+	}
+
+	// 3. Dirty git worktree without StopHookActive runs checks even when SkipCleanSession is true.
+	rep = RunStopGate(context.Background(), StopGateConfig{
+		WorkRoot: root, ArchCheck: archFail, SkipCleanSession: true,
+	})
+	if rep.Passed || !archCalled {
+		t.Fatalf("expected dirty worktree to run stop-gate, got rep=%+v archCalled=%v", rep, archCalled)
+	}
+}
+
+func TestRepoChecksJSONValid(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, exists, err := LoadChecksConfig(repoRoot, "")
+	if err != nil || !exists {
+		t.Fatalf("expected valid .vrn/checks.json in repo root, exists=%v err=%v", exists, err)
+	}
+	if len(cfg.Checks) == 0 || cfg.Checks[0].ID != "go-vet" || len(cfg.Checks[0].WhenChanged) == 0 {
+		t.Fatalf("expected go-vet with when_changed in .vrn/checks.json, got %+v", cfg.Checks)
 	}
 }
