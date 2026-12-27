@@ -80,6 +80,7 @@ func newDeskRouteRegistry() *RouteRegistry {
 		coordination.RegisterLiveStreamSSE(mux, a.coordination(), stream, []string{sseTopicOperator, sseTopicAgent}, isRemote, diffBaseURL)
 	})
 	registerCoreFeatureRoutes(reg)
+	reg.MustRegisterAPI("config-effective", registerConfigAPI)
 	reg.MustRegisterAPI("provenance", func(api huma.API, a *App) {
 		deps := reports.ProvenanceDeps{IsTaskKey: planning.IsTask}
 		if a != nil {

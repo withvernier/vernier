@@ -59,6 +59,7 @@ type CLI struct {
 	Status   StatusCmd   `cmd:"" group:"Операторские команды:" help:"Показать краткую сводку Почты, решений и слияний."`
 	Open     OpenCmd     `cmd:"" group:"Операторские команды:" help:"Открыть раздел Почты или сущность (VRN-N, review-N, msg-N) в браузере."`
 	Desk     DeskCmd     `cmd:"" passthrough:"" group:"Операторские команды:" help:"Управление локальным сервером vrn-desk (start, stop, restart, status)."`
+	Config   ConfigCmd   `cmd:"" name:"config" passthrough:"" group:"Операторские команды:" help:"Диагностика и проверка конфигурации runtime.yaml (show, validate)."`
 	Demo     DemoCmd     `cmd:"" group:"Операторские команды:" help:"Zero-config запуск учебного Sliding Desk без ручной настройки PostgreSQL 17."`
 	Backup   BackupCmd   `cmd:"" passthrough:"" group:"Операторские команды:" help:"Резервное копирование PostgreSQL через vrn-desk backup."`
 	Worktree WorktreeCmd `cmd:"" passthrough:"" group:"Операторские команды:" help:"Аудит и безопасная очистка Git worktree (audit, prune)."`
@@ -430,7 +431,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 
 func skipRootTargetResolution(name string, cli *CLI) bool {
 	switch name {
-	case "agent", "hook", "setup", "init", "backup", "demo", "login", "logout", "version", "completion", "i18n":
+	case "agent", "hook", "setup", "init", "backup", "demo", "login", "logout", "version", "completion", "i18n", "config":
 		return true
 	case "desk":
 		return agentcli.WantsHelp(cli.Desk.Args)

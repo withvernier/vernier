@@ -15,6 +15,8 @@ type DoctorOptions struct {
 	HomeDir    string
 	Executable string
 	HookProbe  func(ctx context.Context) error
+	Environ    []string
+	ConfigPath string
 }
 
 func Doctor(ctx context.Context, checkDesk func(context.Context) (object, bool), opts DoctorOptions) object {
@@ -54,9 +56,10 @@ func Doctor(ctx context.Context, checkDesk func(context.Context) (object, bool),
 	codexRulesCheck, codexRulesOK := CheckCodexRulesAndSkills(homeDir)
 	freshnessCheck, freshnessOK := CheckBinaryFreshness(checkCtx, repoRoot, inGit, exePath)
 	latencyCheck, latencyOK := CheckHookLatency(checkCtx, exePath, opts.HookProbe)
+	configCheck, configOK := CheckConfigEnv(opts.ConfigPath, opts.Environ)
 	cliPathCheck := CheckCLIInPath()
 
-	overallOK := deskOK && gitOK && pgOK && wtOK && specOK && hooksOK && codexRulesOK && freshnessOK && latencyOK
+	overallOK := deskOK && gitOK && pgOK && wtOK && specOK && hooksOK && codexRulesOK && freshnessOK && latencyOK && configOK
 	checks := object{
 		"desk":             deskCheck,
 		"git":              gitCheck,
@@ -68,6 +71,7 @@ func Doctor(ctx context.Context, checkDesk func(context.Context) (object, bool),
 		"codex_rules":      codexRulesCheck,
 		"binary_freshness": freshnessCheck,
 		"hook_latency":     latencyCheck,
+		"config":           configCheck,
 		"cli_path":         cliPathCheck,
 	}
 	if opts.Garden {
