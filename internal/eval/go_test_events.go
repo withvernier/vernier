@@ -223,6 +223,8 @@ type goTestEvents struct {
 	pending         []byte
 	discard         bool
 	running         map[testIdentity]bool // true when the test has children
+	benchDone       map[testIdentity]bool
+	pkgBenchDone    map[string]int
 	leaf            map[string]bool       // wait for package completion before accepting a test
 	activePkgs      map[string]bool
 	noTestsPkg      map[string]bool
@@ -243,9 +245,11 @@ type goTestEvents struct {
 
 func newGoTestEvents(remaining int) *goTestEvents {
 	return &goTestEvents{
-		remaining:  remaining,
-		running:    make(map[testIdentity]bool),
-		leaf:       make(map[string]bool),
+		remaining:    remaining,
+		running:      make(map[testIdentity]bool),
+		benchDone:    make(map[testIdentity]bool),
+		pkgBenchDone: make(map[string]int),
+		leaf:         make(map[string]bool),
 		activePkgs: make(map[string]bool),
 		noTestsPkg: make(map[string]bool),
 		pkgPassed:  make(map[string]int),
@@ -377,6 +381,8 @@ func (s *goTestEvents) handleBoundary() {
 	s.curCompleted = false
 	s.sawAnyEvent = false
 	clear(s.running)
+	clear(s.benchDone)
+	clear(s.pkgBenchDone)
 	clear(s.leaf)
 	clear(s.activePkgs)
 	clear(s.noTestsPkg)
@@ -395,6 +401,10 @@ func (s *goTestEvents) observePackageEvent(ev goTestEvent) {
 		delete(s.pkgFailed, ev.Package)
 		delete(s.pkgSkipped, ev.Package)
 	case "output":
+		if isBenchmarkResultLine(ev.Output) {
+			s.pkgBenchDone[ev.Package]++
+			return
+		}
 		// Go can report PASS for the parent of a nonexistent -run subtest.
 		if strings.Contains(ev.Output, "[no tests to run]") ||
 			strings.Contains(ev.Output, "[no test files]") ||
@@ -417,6 +427,11 @@ func (s *goTestEvents) finishPackage(pkg string, pkgPassed bool) {
 	delete(s.activePkgs, pkg)
 	s.completedPkgs++
 	s.curCompleted = true
+	if benchPassed := s.finalizePackageBenchmarks(pkg, pkgPassed); benchPassed > 0 {
+		delete(s.noTestsPkg, pkg)
+		s.leaf[pkg] = true
+		s.pkgPassed[pkg] += benchPassed
+	}
 	if !s.noTestsPkg[pkg] {
 		if pkgPassed {
 			s.passed = s.passed || s.leaf[pkg]
@@ -435,6 +450,42 @@ func (s *goTestEvents) finishPackage(pkg string, pkgPassed bool) {
 	delete(s.pkgSkipped, pkg)
 }
 
+func (s *goTestEvents) finalizePackageBenchmarks(pkg string, pkgPassed bool) int {
+	var passed int
+	for id, children := range s.running {
+		if id.pkg != pkg || !strings.HasPrefix(id.name, "Benchmark") {
+			continue
+		}
+		delete(s.running, id)
+		if pkgPassed && !children && s.benchDone[id] {
+			passed++
+		}
+	}
+	for id := range s.benchDone {
+		if id.pkg == pkg {
+			delete(s.benchDone, id)
+		}
+	}
+	if passed == 0 && pkgPassed && s.pkgBenchDone[pkg] > 0 {
+		passed = s.pkgBenchDone[pkg]
+	}
+	delete(s.pkgBenchDone, pkg)
+	return passed
+}
+
+func isBenchmarkResultLine(output string) bool {
+	fields := strings.Fields(output)
+	if len(fields) < 4 || !strings.HasPrefix(fields[0], "Benchmark") || len(fields[1]) == 0 {
+		return false
+	}
+	for i := 0; i < len(fields[1]); i++ {
+		if fields[1][i] < '0' || fields[1][i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *goTestEvents) observeTestEvent(ev goTestEvent) {
 	s.activePkgs[ev.Package] = true
 	id := testIdentity{ev.Package, ev.Test}
@@ -451,6 +502,10 @@ func (s *goTestEvents) observeTestEvent(ev goTestEvent) {
 				s.running[parent] = true
 				break
 			}
+		}
+	case "output":
+		if strings.HasPrefix(ev.Test, "Benchmark") && isBenchmarkResultLine(ev.Output) {
+			s.benchDone[id] = true
 		}
 	case "pass", "fail", "skip":
 		children, ran := s.running[id]

@@ -103,7 +103,7 @@ func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...st
 	if b.profile == "" {
 		if len(dirs) == 1 {
 			if ctx.Err() == nil {
-				if noSharedNodeModulesSymlink() {
+				if noSharedNodeModulesSymlink() || (!allowSharedNodeModulesSymlink() && hasWebLockfile(dirs[0])) {
 					return plan.prepareIsolatedWebModules(ctx, b, dirs[0])
 				}
 				b.clean = linkSharedWebNodeModules(plan.main, plan.repo, dirs[0])
@@ -294,6 +294,16 @@ func linkSharedWebNodeModules(mainRoot, repoRoot, worktreeDir string) func() {
 			_ = os.Remove(dstNodeModules)
 		}
 	})
+}
+
+func hasWebLockfile(worktreeDir string) bool {
+	webDir := filepath.Join(worktreeDir, "web")
+	for _, name := range []string{"bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"} {
+		if info, err := os.Lstat(filepath.Join(webDir, name)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // prepareIsolatedWebModules avoids creating a shared mutable symlink to web/node_modules
