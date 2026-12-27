@@ -30,10 +30,11 @@ type slotPool struct {
 	slotCount   int
 	pruneMinAge time.Duration
 
-	mu          sync.Mutex
-	inUse       map[string]bool
-	notify      chan struct{}
-	prunedRepos sync.Map
+	mu              sync.Mutex
+	inUse           map[string]bool
+	notify          chan struct{}
+	prunedRepos     sync.Map
+	prunedSlotRoots sync.Map
 }
 
 type acquiredSlot struct {
@@ -71,6 +72,7 @@ func (p *slotPool) Acquire(ctx context.Context, repoRoot, commitSHA, treeSHA str
 		return nil, err
 	}
 	repoSlotDir := filepath.Join(slotsRoot, repoSlotHash(commonGitDir))
+	p.maybePruneStaleRepoSlotDirs(slotsRoot, repoSlotDir)
 	if err := ensureRealDir(repoSlotDir, 0o700); err != nil {
 		return nil, fmt.Errorf("eval: prepare repo slot dir: %w", err)
 	}
