@@ -195,18 +195,18 @@ func (c *ArchTraceCmd) Run(r *cliContext) error {
 }
 
 type ArchCheckCmd struct {
-	Erosion         bool     `name:"erosion" help:"Включить проверку эрозии кода."`
-	Reflexion       bool     `name:"reflexion" help:"Сверить фактические зависимости кода с C4-манифестом."`
-	Strict          bool     `name:"strict" help:"Завершать проверку с ошибкой при наличии divergences."`
-	ReportOnly      bool     `name:"report-only" help:"Вывести отчёт без возврата ошибки."`
-	IncludeBaseline bool     `name:"include-baseline" help:"Включить базовые нарушения в вывод."`
-	Full            bool     `name:"full" help:"Полный вывод отчёта."`
-	Verbose         bool     `name:"verbose" help:"Подробный вывод отчёта."`
-	Base            string   `name:"base" help:"Базовый Git-коммит для режима ratchet."`
-	Dir             string   `name:"dir" default:"." help:"Корневой каталог проверки."`
-	MaxFuncLines    int      `name:"max-func-lines" default:"120" help:"Лимит строк на функцию."`
-	MaxFileLines    int      `name:"max-file-lines" default:"600" help:"Лимит строк на файл."`
-	MaxCloneRatio   float64  `name:"max-clone-ratio" default:"0.15" help:"Допустимая доля дублирования кода."`
+	Erosion                   bool     `name:"erosion" help:"Включить проверку эрозии кода."`
+	Reflexion                 bool     `name:"reflexion" help:"Сверить фактические зависимости кода с C4-манифестом."`
+	Strict                    bool     `name:"strict" help:"Завершать проверку с ошибкой при наличии divergences."`
+	ReportOnly                bool     `name:"report-only" help:"Вывести отчёт без возврата ошибки."`
+	IncludeBaseline           bool     `name:"include-baseline" help:"Включить базовые нарушения в вывод."`
+	Full                      bool     `name:"full" help:"Полный вывод отчёта."`
+	Verbose                   bool     `name:"verbose" help:"Подробный вывод отчёта."`
+	Base                      string   `name:"base" help:"Базовый Git-коммит для режима ratchet."`
+	Dir                       string   `name:"dir" default:"." help:"Корневой каталог проверки."`
+	MaxFuncLines              int      `name:"max-func-lines" default:"120" help:"Лимит строк на функцию."`
+	MaxFileLines              int      `name:"max-file-lines" default:"600" help:"Лимит строк на файл."`
+	MaxCloneRatio             float64  `name:"max-clone-ratio" default:"0.15" help:"Допустимая доля дублирования кода."`
 	MaxNesting                int      `name:"max-nesting" default:"0" help:"Лимит глубины вложенности управляющих конструкций (0 — отключено)."`
 	MaxCognitiveComplexity    int      `name:"max-cognitive-complexity" default:"0" help:"Лимит когнитивной сложности функции (0 — отключено)."`
 	RequestTrace              bool     `name:"request-trace" help:"Включить проверку request-trace."`
@@ -345,7 +345,7 @@ type EvaluateCmd struct {
 	Runner         string        `name:"runner" help:"Раннер регрессии: go, bun или junit."`
 	Pkg            string        `name:"pkg" help:"Go-пакет или путь тестового файла для bun/junit."`
 	Test           string        `name:"test" help:"Точное имя теста для регрессионного режима."`
-	Scenario       string        `name:"scenario" help:"Имя сценария для блока scenario_evidence."`
+	Scenario       []string      `name:"scenario" sep:"none" help:"Имя сценария для блока scenario_evidence/evidence (повторяемый)."`
 	Cmd            []string      `name:"cmd" sep:"none" help:"Команда проверки (повторяемая)."`
 	RunTrap        string        `name:"run" hidden:""`
 	ExtraArgs      []string      `arg:"" optional:"" hidden:""`
@@ -371,7 +371,7 @@ func (c *EvaluateCmd) toOpts() codecheck.EvaluateOptions {
 		Runner:         c.Runner,
 		Pkg:            c.Pkg,
 		Test:           c.Test,
-		Scenario:       c.Scenario,
+		Scenarios:      c.Scenario,
 		Cmds:           c.Cmd,
 		HasRunTrap:     c.hasRunTrap || c.RunTrap != "",
 		ExtraArgs:      c.ExtraArgs,
