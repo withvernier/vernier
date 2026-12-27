@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -450,13 +451,31 @@ func (w Work) saveResultRisk(c Command, request int64, repo gitcheck.Repository)
 	})
 }
 
+func submitEligibleForChiefGreenFastPath(in coord.AutonomyGateInput) bool {
+	if in.Risk != reviewpolicy.RiskLow || in.Tainted || in.SourceUntrusted ||
+		in.HasOpenA1 || in.HasOpenL1 || in.PreflightFailed || in.PreflightWarnings > 0 ||
+		len(in.DirtyPaths) > 0 || in.DiffLOC > coord.AutonomyMaxAutoLOC {
+		return false
+	}
+	if slices.ContainsFunc(in.Paths, coord.IsProtectedPerimeterPath) {
+		return false
+	}
+	return boolPtrTrue(in.EvaluatorPassed) &&
+		boolPtrTrue(in.TreeSHAMatched) &&
+		boolPtrTrue(in.TestGuardPassed) &&
+		boolPtrTrue(in.ReflexionPassed) &&
+		boolPtrTrue(in.ErosionPassed)
+}
+
+func boolPtrTrue(v *bool) bool { return v != nil && *v }
+
 func (w Work) maybeAutoAcceptSubmit(taskID string, c Command, out *Result) {
 	if out == nil || out.Request <= 0 || w.Services == nil {
 		return
 	}
 	q := dbgen.New(w.Tx)
 	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
-	if !ok || chiefEnabled || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA2) {
+	if !ok || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA2) {
 		return
 	}
 	sub, err := q.AutonomyGetSubmitContext(w.Context, out.Request)
@@ -464,6 +483,9 @@ func (w Work) maybeAutoAcceptSubmit(taskID string, c Command, out *Result) {
 		return
 	}
 	in, sha := w.BuildSubmitAutonomyInput(taskID, c, sub)
+	if chiefEnabled && !submitEligibleForChiefGreenFastPath(in) {
+		return
+	}
 	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, in, in.Paths)
 	RecordAutonomyDecisionLog(w.Context, q, taskID, in.TaskKey, sub.Part, int(sub.PlanRev), out.Request, "A2", sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec)
 	if !dec.Allowed {
@@ -476,7 +498,7 @@ func (w Work) maybeAutoAcceptSubmit(taskID string, c Command, out *Result) {
 		return
 	}
 	_ = w.AfterApprove(out.Request)
-	if cfg.ControlLevel == coord.ControlLevelA4 && sub.Repo != "" && sha != "" {
+	if cfg.ControlLevel == coord.ControlLevelA4 && sub.Repo != "" && sha != "" && w.Services.SchedulePostCommitA4 != nil {
 		w.Services.SchedulePostCommitA4(AutoCandidate{
 			TaskID: taskID, TaskKey: in.TaskKey, PartKey: sub.Part, PlanVersion: int(sub.PlanRev),
 			RequestID: out.Request, CommitSHA: sha, ActorID: AutonomyActorSystem, GateInput: in, Settings: cfg,
