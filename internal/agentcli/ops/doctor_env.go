@@ -75,6 +75,10 @@ func checkWorktreesIn(ctx context.Context, dir string) (object, bool) {
 
 func checkOpenSpec(dir string) (object, bool) {
 	catalog, err := openspec.Load(dir)
+	return checkOpenSpecCatalog(catalog, err)
+}
+
+func checkOpenSpecCatalog(catalog openspec.Catalog, err error) (object, bool) {
 	if err != nil {
 		return object{"ok": false, "error": err.Error()}, false
 	}
@@ -88,6 +92,10 @@ func checkOpenSpec(dir string) (object, bool) {
 
 func CheckADRMediation(dir string) object {
 	catalog, err := openspec.Load(dir)
+	return checkADRMediationCatalog(dir, catalog, err)
+}
+
+func checkADRMediationCatalog(dir string, catalog openspec.Catalog, err error) object {
 	if err != nil {
 		return object{
 			"ok":      false,
