@@ -24,7 +24,70 @@ func isACPProfile(profile RunnerProfile) bool {
 		strings.EqualFold(strings.TrimSpace(profile.PromptMode), PromptModeACP)
 }
 
+type warmACPPoolCtxKey struct{}
+
+var (
+	defaultWarmACPPoolMu   sync.RWMutex
+	defaultWarmACPPoolInst *WarmACPSessionPool
+)
+
+// DefaultWarmACPSessionPool returns the installed process-wide warm ACP session pool, or nil if unset.
+func DefaultWarmACPSessionPool() *WarmACPSessionPool {
+	defaultWarmACPPoolMu.RLock()
+	defer defaultWarmACPPoolMu.RUnlock()
+	return defaultWarmACPPoolInst
+}
+
+// SetDefaultWarmACPSessionPool installs (or clears when nil) the process-wide warm ACP session pool.
+func SetDefaultWarmACPSessionPool(pool *WarmACPSessionPool) *WarmACPSessionPool {
+	defaultWarmACPPoolMu.Lock()
+	prev := defaultWarmACPPoolInst
+	defaultWarmACPPoolInst = pool
+	defaultWarmACPPoolMu.Unlock()
+	return prev
+}
+
+// ContextWithWarmACPPool binds a specific WarmACPSessionPool to ctx for StartProcess ACP calls.
+func ContextWithWarmACPPool(ctx context.Context, pool *WarmACPSessionPool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, warmACPPoolCtxKey{}, pool)
+}
+
+// WarmACPPoolFromContext extracts a WarmACPSessionPool from ctx, or nil if unset.
+func WarmACPPoolFromContext(ctx context.Context) *WarmACPSessionPool {
+	if ctx == nil {
+		return nil
+	}
+	pool, _ := ctx.Value(warmACPPoolCtxKey{}).(*WarmACPSessionPool)
+	return pool
+}
+
+func shouldUseWarmACPPool(opts StartProcessOptions) bool {
+	if opts.Isolation != nil {
+		return false
+	}
+	if strings.TrimSpace(opts.ExtraEnv[ChiefEphemeralEnv]) == "1" {
+		return false
+	}
+	return true
+}
+
 func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*ManagedProcess, error) {
+	if shouldUseWarmACPPool(opts) {
+		pool := WarmACPPoolFromContext(parentCtx)
+		if pool == nil {
+			pool = DefaultWarmACPSessionPool()
+		}
+		if pool != nil {
+			return pool.StartTurn(parentCtx, opts)
+		}
+	}
+	return startColdACPProcess(parentCtx, opts)
+}
+
+func startColdACPProcess(parentCtx context.Context, opts StartProcessOptions) (*ManagedProcess, error) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
@@ -236,6 +299,12 @@ func (p *ManagedProcess) isACPClosing() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.acpClosing
+}
+
+func (p *ManagedProcess) isStopRequested() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopRequested
 }
 
 func (p *ManagedProcess) stopACP(ctx context.Context, grace time.Duration) error {
