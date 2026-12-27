@@ -496,3 +496,84 @@ func TestShouldCompactSessionWithRot(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldCompactSessionWithRotRealWindowOccupancy(t *testing.T) {
+	t.Parallel()
+	// High cumulative tokens_in (e.g., prompt-cached turns) must NOT trigger compaction
+	// when real single-step occupancy (StepInputTokens/ContextWindowTokens) is below 80%.
+	if compact, reason := ShouldCompactSessionWithRot(5, 20, 900_000, 200_000, ChiefRotState{
+		StepInputTokens:     80_000,
+		ContextWindowTokens: 200_000,
+	}); compact {
+		t.Fatalf("unexpected compaction on cumulative tokens when real occupancy is 40%%: %q", reason)
+	}
+
+	// Large 1M context window: 50% stays active despite 1.5M cumulative tokens, 80% compacts.
+	if compact, reason := ShouldCompactSessionWithRot(6, 20, 1_500_000, 200_000, ChiefRotState{
+		StepInputTokens:     500_000,
+		ContextWindowTokens: 1_000_000,
+	}); compact {
+		t.Fatalf("unexpected compaction at 50%% of 1M window: %q", reason)
+	}
+	if compact, reason := ShouldCompactSessionWithRot(6, 20, 1_500_000, 200_000, ChiefRotState{
+		StepInputTokens:     800_000,
+		ContextWindowTokens: 1_000_000,
+	}); !compact || !strings.Contains(reason, "80%") {
+		t.Fatalf("expected compaction at 80%% of 1M window, got compact=%v reason=%q", compact, reason)
+	}
+
+	// When StepInputTokens > 0 but ContextWindowTokens is unset, fall back to maxTokens as window size.
+	if compact, reason := ShouldCompactSessionWithRot(4, 20, 600_000, 200_000, ChiefRotState{
+		StepInputTokens: 150_000,
+	}); compact {
+		t.Fatalf("unexpected compaction at 75%% of maxTokens fallback window: %q", reason)
+	}
+	if compact, reason := ShouldCompactSessionWithRot(4, 20, 600_000, 200_000, ChiefRotState{
+		StepInputTokens: 160_000,
+	}); !compact || !strings.Contains(reason, "80%") {
+		t.Fatalf("expected compaction at 80%% of maxTokens fallback window, got compact=%v reason=%q", compact, reason)
+	}
+
+	// Turn limit and Context Rot signals still compact even when real window occupancy is low.
+	if compact, reason := ShouldCompactSessionWithRot(20, 20, 50_000, 200_000, ChiefRotState{
+		StepInputTokens:     20_000,
+		ContextWindowTokens: 200_000,
+	}); !compact || reason == "" {
+		t.Fatalf("expected turn limit compaction with low window occupancy, got compact=%v reason=%q", compact, reason)
+	}
+	if compact, reason := ShouldCompactSessionWithRot(3, 20, 50_000, 200_000, ChiefRotState{
+		ConsecutiveParseErrors: 2,
+		StepInputTokens:        20_000,
+		ContextWindowTokens:    200_000,
+	}); !compact || reason == "" {
+		t.Fatalf("expected parse-error rot compaction with low window occupancy, got compact=%v reason=%q", compact, reason)
+	}
+}
+
+func TestChiefContextMutexLockContextAndTryLock(t *testing.T) {
+	t.Parallel()
+	var mu ContextMutex
+	if !mu.TryLock() {
+		t.Fatal("TryLock on unlocked ContextMutex failed")
+	}
+	if mu.TryLock() {
+		t.Fatal("TryLock succeeded while already locked")
+	}
+	// Contended LockContext returns immediately when ctx is cancelled/timed out.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := mu.LockContext(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("LockContext contended = %v, want DeadlineExceeded", err)
+	}
+	mu.Unlock()
+	// Already-cancelled context must fail closed without acquiring unlocked mutex.
+	cancelledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if err := mu.LockContext(cancelledCtx); err != context.Canceled {
+		t.Fatalf("LockContext pre-cancelled = %v, want Canceled", err)
+	}
+	if err := mu.LockContext(context.Background()); err != nil {
+		t.Fatalf("LockContext uncontended = %v", err)
+	}
+	mu.Unlock()
+}
