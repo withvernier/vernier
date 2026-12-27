@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -371,22 +372,49 @@ func TestCoordinatorChiefExecProposalsAndHarnessWhilePaused(t *testing.T) {
 	}
 }
 
+func TestExecuteCardContour3ThreadReplyDirect(t *testing.T) {
+	f := newChiefFixture(t)
+	svc := f.app.coordination()
+	svc.StopCoordinator()
+	task := f.createApprovedTask(t, "Direct Contour3 thread_reply", []string{"pkg/a.go"})
+	src := sendRoutableAttention(t, f, task)
+	execAttentionSQL(t, f, "UPDATE task_attention SET created_at = statement_timestamp() - interval '3 seconds' WHERE task_id = $1", task)
+	svc.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{Output: `{"kind":"thread_reply","body":"Прямой ответ через Contour3."}`}, nil
+	}})
+	execAttentionSQL(t, f, "UPDATE coordinator_settings SET chief_enabled = true WHERE id = 1")
+	if err := svc.CoordinatorEngine().ReconcileOnce(t.Context()); err != nil {
+		t.Fatalf("ReconcileOnce: %v", err)
+	}
+	execAttentionSQL(t, f, "UPDATE coordinator_settings SET chief_enabled = false WHERE id = 1")
+	q := dbgen.New(f.app.db)
+	card, err := q.CoordinatorCardGetByID(t.Context(), *readAttentionRows(t, f, task)[0].ActionCardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, note, err := svc.ChiefEngine().ExecuteCardContour3(t.Context(), q, card, card.ProposedAction)
+	if err != nil || !strings.Contains(note, "ответ в тред отправлен") || !strings.Contains(note, "закрыто task_attention: 1") {
+		t.Fatalf("ExecuteCardContour3(thread_reply) = (%q, %v)", note, err)
+	}
+	if closed := readAttentionRows(t, f, task)[0]; closed.Status != "replied" || closed.CompletedAt == nil || closed.OutcomeRef == nil {
+		t.Fatalf("expected closed replied attention row for source %d, got %+v", src, closed)
+	}
+}
+
+type execTestDeskLetter struct {
+	ID                  int64  `json:"id"`
+	Title, Status, Task string
+}
 type execTestDeskState struct {
 	Tasks []struct {
-		ID     string `json:"id"`
-		Number int    `json:"number"`
-		State  string `json:"state"`
-		Parts  []struct {
+		ID, State string
+		Number    int
+		Parts     []struct {
 			Key     string `json:"key"`
 			Request int64  `json:"request"`
 		} `json:"parts"`
 	} `json:"tasks"`
-	Letters []struct {
-		ID     int64  `json:"id"`
-		Title  string `json:"title"`
-		Status string `json:"status"`
-		Task   string `json:"task"`
-	} `json:"letters"`
+	Letters []execTestDeskLetter `json:"letters"`
 }
 
 func readDeskStateJSON(t *testing.T, f *coordTestFixture) execTestDeskState {
@@ -396,10 +424,10 @@ func readDeskStateJSON(t *testing.T, f *coordTestFixture) execTestDeskState {
 		t.Fatalf("GET /api/state = %d %s", rec.Code, rec.Body.String())
 	}
 	var env StateSnapshot
+	var st execTestDeskState
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 		t.Fatal(err)
 	}
-	var st execTestDeskState
 	if err := json.Unmarshal(env.Data, &st); err != nil {
 		t.Fatal(err)
 	}
@@ -408,15 +436,13 @@ func readDeskStateJSON(t *testing.T, f *coordTestFixture) execTestDeskState {
 
 func createUnplannedTask(t *testing.T, f *coordTestFixture, title string) (string, string) {
 	t.Helper()
-	rev := f.currentRev(t)
-	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "create", Title: title, Repo: f.app.project, Rev: rev})
+	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "create", Title: title, Repo: f.app.project, Rev: f.currentRev(t)})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create task = %d %s", rec.Code, rec.Body.String())
 	}
 	var res transaction.Result
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
-	snap := readDeskStateJSON(t, f)
-	for _, tk := range snap.Tasks {
+	for _, tk := range readDeskStateJSON(t, f).Tasks {
 		if tk.ID == res.Task {
 			return tk.ID, fmt.Sprintf("VRN-%d", tk.Number)
 		}
@@ -427,8 +453,7 @@ func createUnplannedTask(t *testing.T, f *coordTestFixture, title string) (strin
 
 func createPendingLetter(t *testing.T, f *coordTestFixture, title, body string) int64 {
 	t.Helper()
-	rev := f.currentRev(t)
-	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "receive", Title: title, Body: body, Sender: "Внешний", Rev: rev})
+	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "receive", Title: title, Body: body, Sender: "Внешний", Rev: f.currentRev(t)})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("receive letter = %d %s", rec.Code, rec.Body.String())
 	}
@@ -462,9 +487,8 @@ func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, r
 	runExecGit(t, repoDir, "add", ".")
 	runExecGit(t, repoDir, "commit", "-m", "chore: seed pkg files")
 	taskID := f.createApprovedTask(t, "P0 · Merge-ready task", []string{relPath})
-	snap := readDeskStateJSON(t, f)
 	var taskKey string
-	for _, tk := range snap.Tasks {
+	for _, tk := range readDeskStateJSON(t, f).Tasks {
 		if tk.ID == taskID {
 			taskKey = fmt.Sprintf("VRN-%d", tk.Number)
 			break
@@ -474,37 +498,25 @@ func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, r
 	wtDir := filepath.Join(t.TempDir(), "wt")
 	runExecGit(t, repoDir, "worktree", "add", "-b", branch, wtDir, baseSHA)
 	wtDir = runExecGit(t, wtDir, "rev-parse", "--show-toplevel")
-
-	rev := f.currentRev(t)
-	startRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
-		Action: "start", Task: taskID, Part: "R1", Root: wtDir, Branch: branch, SHA: baseSHA, Rev: rev,
-	})
+	startRec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "start", Task: taskID, Part: "R1", Root: wtDir, Branch: branch, SHA: baseSHA, Rev: f.currentRev(t)})
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("start run = %d %s", startRec.Code, startRec.Body.String())
 	}
 	var started transaction.Result
 	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
-
 	if err := os.WriteFile(filepath.Join(wtDir, relPath), []byte("package pkg\n\nfunc Ready() bool { return true }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runExecGit(t, wtDir, "add", relPath)
 	runExecGit(t, wtDir, "commit", "-m", "feat: ready change")
 	sha := runExecGit(t, wtDir, "rev-parse", "HEAD")
-
-	rev = f.currentRev(t)
-	subRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
-		Action: "submit", Task: taskID, Part: "R1", Root: wtDir, Branch: branch, Run: started.Run, SHA: sha, Body: "готово", Rev: rev,
-	})
+	subRec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "submit", Task: taskID, Part: "R1", Root: wtDir, Branch: branch, Run: started.Run, SHA: sha, Body: "готово", Rev: f.currentRev(t)})
 	if subRec.Code != http.StatusOK {
 		t.Fatalf("submit = %d %s", subRec.Code, subRec.Body.String())
 	}
 	var subRes transaction.Result
 	_ = json.Unmarshal(subRec.Body.Bytes(), &subRes)
-
-	rev = f.currentRev(t)
-	appRec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "approve", ID: subRes.Request, Rev: rev})
-	if appRec.Code != http.StatusOK {
+	if appRec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "approve", ID: subRes.Request, Rev: f.currentRev(t)}); appRec.Code != http.StatusOK {
 		t.Fatalf("approve result = %d %s", appRec.Code, appRec.Body.String())
 	}
 	if st := taskStateByID(readDeskStateJSON(t, f), taskID); st != "merge_due" {
@@ -571,30 +583,14 @@ func taskStateByID(snap execTestDeskState, id string) string {
 	}
 	return ""
 }
-
 func hasLetterWithTitleAndStatus(snap execTestDeskState, title, status string) bool {
-	for _, l := range snap.Letters {
-		if l.Title == title && l.Status == status {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(snap.Letters, func(l execTestDeskLetter) bool { return l.Title == title && l.Status == status })
 }
-
 func hasLetterWithTitleAndTask(snap execTestDeskState, title, taskID string) bool {
-	for _, l := range snap.Letters {
-		if l.Title == title && l.Task == taskID {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(snap.Letters, func(l execTestDeskLetter) bool { return l.Title == title && l.Task == taskID })
 }
-
 func hasLetterStatusAndTask(snap execTestDeskState, letterID int64, status, taskID string) bool {
-	for _, l := range snap.Letters {
-		if l.ID == letterID && l.Status == status && (taskID == "" || l.Task == taskID) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(snap.Letters, func(l execTestDeskLetter) bool {
+		return l.ID == letterID && l.Status == status && (taskID == "" || l.Task == taskID)
+	})
 }

@@ -75,9 +75,47 @@ func (e *ChiefEngine) ExecuteCardContour3(ctx context.Context, q *dbgen.Queries,
 	case coordinator.CardKindGateDecision:
 		actions := coord.GateActions{Executor: chiefGateExecutor{e: e, ctx: ctx, q: q, card: card}}
 		return actions.Execute(payload)
+	case coordinator.CardKindEscalationA3, coordinator.CardKindEscalationL3:
+		return e.routeEscalationContour3(ctx, q, card, payload)
 	default:
 		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты A1–A4 сохранены)", card.Kind), nil
 	}
+}
+
+func (e *ChiefEngine) routeEscalationContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
+	req, isReply, err := parseAttentionThreadReplyPayload(card, payload)
+	if err != nil {
+		return nil, "", err
+	}
+	if !isReply {
+		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты A1–A4 сохранены)", card.Kind), nil
+	}
+	taskID, err := e.resolveTaskID(ctx, q, card.TaskKey)
+	if err != nil {
+		return nil, "", err
+	}
+	if taskID == "" {
+		return nil, "", deskkit.Problem("Для thread_reply укажите task_key")
+	}
+	parentID := resolveThreadReplyParentLetter(req.Sources)
+	if parentID == 0 {
+		parentID = e.findFallbackAttentionParentLetter(ctx, q, taskID, card.ID)
+	}
+	title := clampRuneLen(FirstNonEmptyTrimmed(req.Title, "Ответ по треду"), 160)
+	res, err := e.applyDeskCmd(transaction.WithDelegatedTaskMessage(ctx), q, Command{
+		Action: "receive", Task: taskID, ID: parentID, Title: title, Body: req.Body, Sender: "Вы",
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	closed, err := e.closeAttentionRowsForThreadReply(ctx, taskID, card.TaskKey, card.ID, res.Letter)
+	if err != nil {
+		return nil, "", err
+	}
+	if closed > 0 {
+		return nil, fmt.Sprintf("ответ в тред отправлен (письмо #%d), закрыто task_attention: %d", res.Letter, closed), nil
+	}
+	return nil, fmt.Sprintf("ответ в тред отправлен (письмо #%d)", res.Letter), nil
 }
 
 func (e *ChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbgen.Queries, engine *Engine, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
