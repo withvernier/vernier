@@ -10,12 +10,11 @@ import (
 )
 
 type stackCandidate struct {
-	task     Task
-	part     PartSpec
-	sha      string
-	order    int
-	verified bool
-	sameTask bool
+	task               Task
+	part               PartSpec
+	sha                string
+	order              int
+	verified, sameTask bool
 }
 
 func (c stackCandidate) id() string { return c.task.Key() + ":" + c.part.Key }
@@ -28,6 +27,7 @@ func (c stackCandidate) label() string {
 }
 
 type taskStackState struct {
+	group        *pendingGroup
 	probes       *stackProbes
 	repo         gitcheck.Repository
 	targetHead   string
@@ -52,25 +52,24 @@ func StackBaseForPart(ctx context.Context, s Snapshot, t Task, p PartSpec) *Stac
 }
 
 func buildTaskStackState(ctx context.Context, s Snapshot, t Task, headCache TargetHeadCache, group *pendingGroup) *taskStackState {
-	if t.Repo == "" {
+	if t.Repo == "" || s.Repos[t.Repo].Path == "" {
 		return nil
 	}
-	repoPath := s.Repos[t.Repo].Path
-	if repoPath == "" {
-		return nil
-	}
-	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
+	r := gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch}
 	targetHead := ResolveTargetHead(ctx, s, t, headCache)
-	siblings := collectUnmergedAcceptedParts(ctx, r, targetHead, s, t)
+	if group != nil && taskInSnapshot(s, t) {
+		return group.cachedTaskStackState(ctx, r, targetHead, s, t)
+	}
+	siblings := collectUnmergedAcceptedParts(ctx, r, targetHead, s, t, nil)
 	if len(siblings) == 0 {
 		return nil
 	}
 	if group == nil {
-		group = &pendingGroup{accepted: buildAcceptedCommitMap(s, t)}
+		group = &pendingGroup{accepted: buildAcceptedCommitMap(s, t), diffCache: map[diffCacheKey]diffCacheEntry{}}
 	}
 	group.verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, siblings)
 	return &taskStackState{
-		probes: group.probes, repo: r, targetHead: targetHead, siblings: siblings,
+		group: group, probes: group.probes, repo: r, targetHead: targetHead, siblings: siblings,
 		effPaths: map[string][]string{}, branchHead: map[string]string{}, contains: map[[2]string]bool{},
 	}
 }
@@ -134,16 +133,16 @@ func offlineStackBaseForPart(t Task, p PartSpec) *StackBase {
 }
 
 func offlineSiblingScore(t Task, p, other PartSpec) int {
-	if partDependsOn(t, p, other.Key) {
+	switch {
+	case partDependsOn(t, p, other.Key):
 		return 3
-	}
-	if len(p.Paths) > 0 && len(other.Paths) > 0 && gitcheck.ScopesOverlap(p.Paths, other.Paths) {
+	case len(p.Paths) > 0 && len(other.Paths) > 0 && gitcheck.ScopesOverlap(p.Paths, other.Paths):
 		return 2
-	}
-	if PartOrder(other.Key) < PartOrder(p.Key) {
+	case PartOrder(other.Key) < PartOrder(p.Key):
 		return 1
+	default:
+		return 0
 	}
-	return 0
 }
 
 func forEachApprovedBranchTask(s Snapshot, t Task, fn func(Task)) {
@@ -180,9 +179,11 @@ func buildAcceptedCommitMap(s Snapshot, t Task) map[string]bool {
 	return accepted
 }
 
-func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, targetHead string, s Snapshot, t Task) []stackCandidate {
+func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, targetHead string, s Snapshot, t Task, mergedCache map[string]bool) []stackCandidate {
 	var siblings []stackCandidate
-	mergedCache := map[string]bool{}
+	if mergedCache == nil {
+		mergedCache = map[string]bool{}
+	}
 	isMerged := func(sha string) bool {
 		if merged, ok := mergedCache[sha]; ok {
 			return merged
@@ -193,7 +194,9 @@ func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, ta
 		} else if _, err := r.Verify(ctx, sha); err == nil {
 			merged = true
 		}
-		mergedCache[sha] = merged
+		if ctx.Err() == nil {
+			mergedCache[sha] = merged
+		}
 		return merged
 	}
 	forEachApprovedBranchTask(s, t, func(task Task) {
@@ -204,9 +207,7 @@ func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, ta
 			if other.State != "accepted" || sha == "" || !slices.Contains(other.Due, t.Repo) || isMerged(sha) {
 				continue
 			}
-			siblings = append(siblings, stackCandidate{
-				task: task, part: other, sha: sha, order: PartOrder(other.Key), sameTask: same,
-			})
+			siblings = append(siblings, stackCandidate{task: task, part: other, sha: sha, order: PartOrder(other.Key), sameTask: same})
 		}
 	})
 	return siblings
@@ -221,7 +222,7 @@ func (g *pendingGroup) verifyStackCandidatesWithHead(ctx context.Context, r gitc
 	for i := range siblings {
 		sha := siblings[i].sha
 		if targetHead != "" {
-			siblings[i].verified = g.verifyLineage(ctx, r, targetHead, sha)
+			siblings[i].verified = g.verifyLineageCached(ctx, r, targetHead, sha)
 		} else if branch == "" {
 			siblings[i].verified = g.accepted[sha] && r.CheckCommit(ctx, sha) == nil
 		}
@@ -240,8 +241,11 @@ func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState,
 			cacheKey := candKey + ":" + cand.sha
 			effPaths, ok := st.effPaths[cacheKey]
 			if !ok {
-				effPaths = effectiveSiblingPaths(ctx, st.repo, cand.task, cand.part, cand.sha)
-				st.effPaths[cacheKey] = effPaths
+				_, base := PartReviewCheckout(cand.task, cand.part, cand.sha)
+				effPaths = st.group.cachedCommitPaths(ctx, st.repo, base, cand.sha, cand.part.Paths)
+				if ctx.Err() == nil {
+					st.effPaths[cacheKey] = effPaths
+				}
 			}
 			needed = len(NonDerivedOverlappingPaths(p.Paths, effPaths, derived)) > 0
 		}
@@ -251,15 +255,6 @@ func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState,
 		}
 	}
 	return requiredSet, requiredList
-}
-
-func effectiveSiblingPaths(ctx context.Context, r gitcheck.Repository, t Task, other PartSpec, sha string) []string {
-	_, base := PartReviewCheckout(t, other, sha)
-	paths, err := r.CommitChangedPaths(ctx, base, sha)
-	if err != nil || len(paths) == 0 {
-		return other.Paths
-	}
-	return paths
 }
 
 func compareStackCandidates(a, b stackCandidate) int {
@@ -366,8 +361,9 @@ func (st *taskStackState) containsCommit(ctx context.Context, ancestor, tip stri
 	key := [2]string{ancestor, tip}
 	ok, cached := st.contains[key]
 	if !cached {
-		ok = st.repo.Contains(ctx, ancestor, tip)
-		st.contains[key] = ok
+		if ok = st.repo.Contains(ctx, ancestor, tip); ctx.Err() == nil {
+			st.contains[key] = ok
+		}
 	}
 	return ok
 }
@@ -387,10 +383,9 @@ func buildStackBaseCandidateCached(ctx context.Context, st *taskStackState, t Ta
 	if branch != "" {
 		head, ok := st.branchHead[branch]
 		if !ok {
-			if h, err := st.repo.Head(ctx, branch); err == nil {
-				head = h
+			if head, _ = st.repo.Head(ctx, branch); ctx.Err() == nil {
+				st.branchHead[branch] = head
 			}
-			st.branchHead[branch] = head
 		}
 		if head == sha {
 			verifiedBranch = branch
@@ -506,13 +501,12 @@ func transitivePartDeps(s Snapshot, t Task, p PartSpec) map[string]bool {
 }
 
 type stackBaseChecker struct {
-	repo       gitcheck.Repository
-	group      *pendingGroup
-	stackBase  *StackBase
-	parents    []string
-	checked    bool
-	targetHead string
-	lineageOK  bool
+	repo               gitcheck.Repository
+	group              *pendingGroup
+	stackBase          *StackBase
+	parents            []string
+	targetHead         string
+	checked, lineageOK bool
 }
 
 func (c *stackBaseChecker) covers(ctx context.Context, sha string) bool {
@@ -521,8 +515,14 @@ func (c *stackBaseChecker) covers(ctx context.Context, sha string) bool {
 	}
 	if !c.checked {
 		c.checked = true
-		head, err := c.repo.Head(ctx, c.repo.Branch)
-		if err == nil && head != "" {
+		head := ""
+		if c.group != nil && c.group.stackCacheReady {
+			head = c.group.stackCacheTargetHead
+		}
+		if head == "" {
+			head, _ = c.repo.Head(ctx, c.repo.Branch)
+		}
+		if head != "" {
 			c.targetHead = head
 			c.parents = slices.Concat([]string{c.stackBase.SHA}, c.stackBase.ExtraParents)
 			c.lineageOK = c.verifyBase(ctx)
@@ -542,7 +542,7 @@ func (c *stackBaseChecker) covers(ctx context.Context, sha string) bool {
 
 func (c *stackBaseChecker) verifyBase(ctx context.Context) bool {
 	for _, sha := range c.parents {
-		if !c.group.verifyLineage(ctx, c.repo, c.targetHead, sha) {
+		if !c.group.verifyLineageCached(ctx, c.repo, c.targetHead, sha) {
 			return false
 		}
 	}

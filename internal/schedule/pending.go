@@ -18,10 +18,7 @@ type pendingResult struct {
 	base   string
 }
 
-type diffCacheKey struct {
-	base string
-	sha  string
-}
+type diffCacheKey struct{ base, sha string }
 
 type diffCacheEntry struct {
 	paths []string
@@ -34,11 +31,18 @@ type pendingTarget struct{ repo, branch string }
 type PendingIndex map[pendingTarget]*pendingGroup
 
 type pendingGroup struct {
-	probes    *stackProbes
-	results   []pendingResult
-	accepted  map[string]bool
-	diffCache map[diffCacheKey]diffCacheEntry
-	check     func(string) (bool, error)
+	probes                      *stackProbes
+	results                     []pendingResult
+	accepted                    map[string]bool
+	diffCache                   map[diffCacheKey]diffCacheEntry
+	check                       func(string) (bool, error)
+	stackCacheReady             bool
+	stackCacheTargetHead        string
+	stackCandidates             []stackCandidate
+	stackEffPaths               map[string][]string
+	stackBranchHead             map[string]string
+	stackContains, lineageCache map[[2]string]bool
+	stackMergedCache            map[string]bool
 }
 
 // NewPendingIndex constructs a pending-result lookup table from tasks.
@@ -56,10 +60,7 @@ func NewPendingIndex(tasks []Task) PendingIndex {
 			}
 			g := idx[key]
 			if g == nil {
-				g = &pendingGroup{
-					accepted:  map[string]bool{},
-					diffCache: map[diffCacheKey]diffCacheEntry{},
-				}
+				g = &pendingGroup{accepted: map[string]bool{}, diffCache: map[diffCacheKey]diffCacheEntry{}}
 				idx[key] = g
 			}
 			if _, seen := g.accepted[sha]; !seen || p.State == "review" {
@@ -67,13 +68,7 @@ func NewPendingIndex(tasks []Task) PendingIndex {
 			}
 			branch, base := PartReviewCheckout(t, p, sha)
 			owner := Owner{Kind: "pending_result", Task: t.Key(), Part: p.Key, SHA: sha, Branch: branch}
-			g.results = append(g.results, pendingResult{
-				owner:  owner,
-				paths:  p.Paths,
-				state:  p.State,
-				branch: branch,
-				base:   base,
-			})
+			g.results = append(g.results, pendingResult{owner: owner, paths: p.Paths, state: p.State, branch: branch, base: base})
 		}
 	}
 	return idx
@@ -112,26 +107,89 @@ func (g *pendingGroup) effectivePaths(ctx context.Context, s Snapshot, t Task, r
 	if res.state != "accepted" {
 		return res.paths
 	}
-	cacheKey := diffCacheKey{base: res.base, sha: res.owner.SHA}
-	if entry, ok := g.diffCache[cacheKey]; ok {
-		if entry.ok {
-			return entry.paths
+	r := gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch}
+	return g.cachedCommitPaths(ctx, r, res.base, res.owner.SHA, res.paths)
+}
+
+func (g *pendingGroup) cachedCommitPaths(ctx context.Context, r gitcheck.Repository, base, sha string, fallback []string) []string {
+	key := diffCacheKey{base: base, sha: sha}
+	if g != nil && g.diffCache != nil {
+		if entry, ok := g.diffCache[key]; ok {
+			if entry.ok {
+				return entry.paths
+			}
+			return fallback
 		}
-		return res.paths
 	}
-	repoPath := s.Repos[t.Repo].Path
-	if repoPath == "" {
-		g.diffCache[cacheKey] = diffCacheEntry{ok: false}
-		return res.paths
+	var paths []string
+	var err error
+	if r.Path != "" {
+		paths, err = r.CommitChangedPaths(ctx, base, sha)
 	}
-	r := gitcheck.Repository{Key: t.Repo, Path: repoPath, Branch: t.Branch}
-	paths, err := r.CommitChangedPaths(ctx, res.base, res.owner.SHA)
-	if err != nil || len(paths) == 0 {
-		g.diffCache[cacheKey] = diffCacheEntry{ok: false}
-		return res.paths
+	ok := r.Path != "" && err == nil && len(paths) > 0
+	if g != nil && g.diffCache != nil && ctx.Err() == nil {
+		g.diffCache[key] = diffCacheEntry{paths: paths, ok: ok}
 	}
-	g.diffCache[cacheKey] = diffCacheEntry{paths: paths, ok: true}
-	return paths
+	if ok {
+		return paths
+	}
+	return fallback
+}
+
+func (g *pendingGroup) verifyLineageCached(ctx context.Context, r gitcheck.Repository, target, sha string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	key := [2]string{target, sha}
+	if ok, seen := g.lineageCache[key]; seen {
+		return ok
+	}
+	ok := g.verifyLineage(ctx, r, target, sha)
+	if ctx.Err() == nil {
+		if g.lineageCache == nil {
+			g.lineageCache = map[[2]string]bool{}
+		}
+		g.lineageCache[key] = ok
+	}
+	return ok
+}
+
+func taskInSnapshot(s Snapshot, t Task) bool {
+	return slices.ContainsFunc(s.Tasks, func(task Task) bool {
+		return task.Verdict == "approve" && task.Repo == t.Repo && task.Branch == t.Branch && task.Key() == t.Key()
+	})
+}
+
+func (g *pendingGroup) cachedTaskStackState(ctx context.Context, r gitcheck.Repository, targetHead string, s Snapshot, t Task) *taskStackState {
+	if !g.stackCacheReady || g.stackCacheTargetHead != targetHead {
+		g.stackCacheReady, g.stackCacheTargetHead = false, targetHead
+		g.stackMergedCache = map[string]bool{}
+		g.stackBranchHead = map[string]string{}
+		if g.stackEffPaths == nil {
+			g.stackEffPaths = map[string][]string{}
+		}
+		if g.stackContains == nil {
+			g.stackContains = map[[2]string]bool{}
+		}
+		cands := collectUnmergedAcceptedParts(ctx, r, targetHead, s, t, g.stackMergedCache)
+		if len(cands) > 0 {
+			g.verifyStackCandidatesWithHead(ctx, r, t.Branch, targetHead, cands)
+		}
+		g.stackCandidates = cands
+		g.stackCacheReady = ctx.Err() == nil
+	}
+	if len(g.stackCandidates) == 0 {
+		return nil
+	}
+	taskKey := t.Key()
+	siblings := slices.Clone(g.stackCandidates)
+	for i := range siblings {
+		siblings[i].sameTask = siblings[i].task.Key() == taskKey
+	}
+	return &taskStackState{
+		group: g, probes: g.probes, repo: r, targetHead: targetHead, siblings: siblings,
+		effPaths: g.stackEffPaths, branchHead: g.stackBranchHead, contains: g.stackContains,
+	}
 }
 
 func (g *pendingGroup) probe(ctx context.Context, s Snapshot, t Task, workingCopy WorkingCopyFunc) func(string) (bool, error) {
@@ -187,11 +245,7 @@ func (idx PendingIndex) BlockerWithStackBase(ctx context.Context, s Snapshot, t 
 	if g == nil || (len(p.Paths) == 0 && len(p.Depends) == 0) {
 		return nil
 	}
-	sbCheck := stackBaseChecker{
-		repo:      gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch},
-		group:     g,
-		stackBase: stackBase,
-	}
+	sbCheck := stackBaseChecker{repo: gitcheck.Repository{Key: t.Repo, Path: s.Repos[t.Repo].Path, Branch: t.Branch}, group: g, stackBase: stackBase}
 	var deps map[string]bool
 	for _, res := range g.results {
 		o := res.owner
@@ -313,13 +367,7 @@ func checkPartPathDriftWithCache(ctx context.Context, s Snapshot, t Task, p Part
 	for _, d := range drifts {
 		paths = append(paths, d.Path)
 	}
-	return &Reason{
-		Code:    "plan_path_drift",
-		Message: FormatPathDriftMessage(t, p, s.Rev, drifts),
-		Paths:   paths,
-		Drifts:  drifts,
-		Next:    "replan",
-	}
+	return &Reason{Code: "plan_path_drift", Message: FormatPathDriftMessage(t, p, s.Rev, drifts), Paths: paths, Drifts: drifts, Next: "replan"}
 }
 
 // FormatPathDriftList formats renamed and deleted path drifts for user messages.
@@ -371,12 +419,7 @@ func BuildUnblock(s Snapshot, t Task, p PartSpec, reasons []Reason, byKey map[st
 func buildStructuredUnblock(s Snapshot, t Task, p PartSpec, primary Reason, text, planCmd string, byKey map[string]Task, stackBase *StackBase) *UnblockHint {
 	switch primary.Code {
 	case "plan_path_drift":
-		return &UnblockHint{
-			Action:  "replan_path_drift",
-			Target:  t.Key() + ":" + p.Key,
-			Command: planCmd,
-			Hint:    FormatPathDriftMessage(t, p, s.Rev, primary.Drifts),
-		}
+		return &UnblockHint{Action: "replan_path_drift", Target: t.Key() + ":" + p.Key, Command: planCmd, Hint: FormatPathDriftMessage(t, p, s.Rev, primary.Drifts)}
 	case "pending_result":
 		target, cmd := "", ""
 		if primary.Owner != nil {
@@ -408,26 +451,11 @@ func buildStructuredUnblock(s Snapshot, t Task, p PartSpec, primary Reason, text
 	case "critical_l3":
 		switch criticalUnblockStep(primary) {
 		case "request_critical":
-			return &UnblockHint{
-				Action:  "request_critical",
-				Target:  t.Key() + ":" + p.Key,
-				Command: criticalRequestCommand(s, t, p),
-				Hint:    text,
-			}
+			return &UnblockHint{Action: "request_critical", Target: t.Key() + ":" + p.Key, Command: criticalRequestCommand(s, t, p), Hint: text}
 		case "check_authority":
-			return &UnblockHint{
-				Action:  "check_authority",
-				Target:  t.Key() + ":" + p.Key,
-				Command: "vrn agent show " + t.Key(),
-				Hint:    text,
-			}
+			return &UnblockHint{Action: "check_authority", Target: t.Key() + ":" + p.Key, Command: "vrn agent show " + t.Key(), Hint: text}
 		case "inspect":
-			return &UnblockHint{
-				Action:  "inspect",
-				Target:  t.Key() + ":" + p.Key,
-				Command: "vrn agent show " + t.Key(),
-				Hint:    text,
-			}
+			return &UnblockHint{Action: "inspect", Target: t.Key() + ":" + p.Key, Command: "vrn agent show " + t.Key(), Hint: text}
 		default:
 			cmd, target := "", t.Key()+":"+p.Key
 			if primary.Letter > 0 {
