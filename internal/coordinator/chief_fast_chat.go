@@ -197,16 +197,80 @@ func BuildChiefFastChatPrompt(in ChiefFastChatInput, locale string) ([]byte, str
 	return packetJSON, b.String(), nil
 }
 
+// BuildFastChatZeroToolProfile hardens a resolved Fast Chat profile into a validated
+// 0-tool CLI profile (no tool/shell/auto-approve flags, VRN_INTAKE_TOOLS=0), preserving
+// safe model/effort selection flags from the base profile when present.
+func BuildFastChatZeroToolProfile(profileID string, base RunnerProfile) (RunnerProfile, error) {
+	prof := BuildZeroToolProfile(profileID, base)
+	prof.Args = prependSafeFastChatFlags(prof.Args, base.Args)
+	if err := ValidateZeroToolProfile(prof); err != nil {
+		return RunnerProfile{}, err
+	}
+	return prof, nil
+}
+
 // ResolveFastChatProfile selects a faster enabled runner profile within the same provider family
-// when available, falling back to currentProfileID (or ResolveProfile defaults).
+// when available, falling back to currentProfileID (or ResolveProfile defaults), and hardens it
+// into a validated 0-tool CLI profile.
 func ResolveFastChatProfile(cfg RunnersConfig, currentProfileID string, lookPath func(string) (string, error)) (string, RunnerProfile, bool) {
 	candidates := fastChatProfileCandidates(cfg, currentProfileID)
 	for _, candidate := range candidates {
 		if id, prof, ok := ResolveProfile(cfg, candidate, lookPath); ok {
-			return id, prof, true
+			if hardened, err := BuildFastChatZeroToolProfile(id, prof); err == nil {
+				return id, hardened, true
+			}
 		}
 	}
-	return ResolveProfile(cfg, currentProfileID, lookPath)
+	id, prof, ok := ResolveProfile(cfg, currentProfileID, lookPath)
+	if !ok {
+		return "", RunnerProfile{}, false
+	}
+	hardened, err := BuildFastChatZeroToolProfile(id, prof)
+	if err != nil {
+		return "", RunnerProfile{}, false
+	}
+	return id, hardened, true
+}
+
+func prependSafeFastChatFlags(dst, src []string) []string {
+	var extra []string
+	for i := 0; i < len(src); i++ {
+		arg := strings.TrimSpace(src[i])
+		switch arg {
+		case "-m", "--model", "--effort":
+			if i+1 < len(src) {
+				val := strings.TrimSpace(src[i+1])
+				if val != "" && !strings.HasPrefix(val, "-") && !hasFastChatArgFlag(dst, arg) && !hasFastChatArgFlag(extra, arg) {
+					extra = append(extra, arg, val)
+				}
+				i++
+			}
+		default:
+			for _, prefix := range []string{"-m=", "--model=", "--effort="} {
+				if strings.HasPrefix(arg, prefix) && len(arg) > len(prefix) {
+					flag := strings.TrimSuffix(prefix, "=")
+					if !hasFastChatArgFlag(dst, flag) && !hasFastChatArgFlag(extra, flag) {
+						extra = append(extra, arg)
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return dst
+	}
+	return append(extra, dst...)
+}
+
+func hasFastChatArgFlag(args []string, flag string) bool {
+	prefix := flag + "="
+	for _, a := range args {
+		if a == flag || strings.HasPrefix(a, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func fastChatProfileCandidates(cfg RunnersConfig, currentProfileID string) []string {
