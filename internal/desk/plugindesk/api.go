@@ -40,6 +40,7 @@ type (
 		IsRemote                                                bool
 		PluginsConfig                                           *runtimeconfig.Plugins
 		TelegramActions                                         TelegramDeskActions
+		GitHubSink                                              GitHubSignalSink
 		Discover                                                *plugins.DiscoverOptions
 		Registry                                                *plugins.Registry
 		SecretBox                                               *plugins.SecretBox
@@ -99,6 +100,8 @@ type (
 		tgBridge                     *TelegramBridge
 		tgCleanup                    func(context.Context) error
 		tgPollInterval, tgMaxBackoff time.Duration
+		toolsBridge                  *plugins.ToolsBridge
+		gh                           githubRuntimeState
 	}
 )
 
@@ -135,11 +138,12 @@ func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions}
+	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions, gh: githubRuntimeState{sink: opts.GitHubSink}}
 	if !hasCustom {
 		loadPersistedState(rt)
 	}
 	rt.reconcileTelegramBridge()
+	rt.reconcileGitHubBridge()
 	return rt, nil
 }
 func (rt *Runtime) Registry() *plugins.Registry {
@@ -170,6 +174,7 @@ func (rt *Runtime) Close(ctx context.Context) error {
 	custom, reg := rt.hasCustomReg, rt.reg
 	rt.mu.Unlock()
 	err := rt.stopTelegramBridge(ctx)
+	err = cmp.Or(err, rt.stopGitHubBridge(ctx))
 	if !custom && reg != nil {
 		err = cmp.Or(err, reg.Shutdown(ctx))
 	}
@@ -226,6 +231,7 @@ func MountMux(mux *http.ServeMux, resolve func() (*Runtime, error)) {
 	} {
 		mount(pat, fn)
 	}
+	mountToolsRoutes(mux, resolve)
 }
 func buildDiscoverOptions(opts RuntimeOptions) plugins.DiscoverOptions {
 	if opts.Discover != nil {
@@ -489,6 +495,7 @@ func (rt *Runtime) reconcileTelegramIfMatch(id string) {
 	if id == DefaultTelegramPluginID {
 		rt.reconcileTelegramBridge()
 	}
+	rt.reconcileGitHubIfMatch(id)
 }
 func (rt *Runtime) buildInfo(st plugins.PluginStatus) PluginInfo {
 	rt.mu.Lock()

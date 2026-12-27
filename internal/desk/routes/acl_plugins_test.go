@@ -300,3 +300,117 @@ func TestSecurityMiddlewarePluginsHTTP403ForAgentsAndConnectors(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginsToolsBridgeACLOperatorAndAgentRoutes(t *testing.T) {
+	reg := DefaultACLRegistry()
+
+	operatorToolsEndpoints := []struct {
+		method         string
+		path           string
+		maintainerOnly bool
+	}{
+		{http.MethodGet, "/api/plugins/vrn-plugin-github/tools", false},
+		{http.MethodPost, "/api/plugins/vrn-plugin-github/tools/call", true},
+		{http.MethodGet, "/api/plugins/vrn-plugin-github/sources", false},
+		{http.MethodPost, "/api/plugins/vrn-plugin-github/sources/fetch", false},
+	}
+
+	// Operator /api/plugins/{id}/tools|sources remain strictly operator-only.
+	for _, ep := range operatorToolsEndpoints {
+		for _, role := range []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown} {
+			allowed, matched := reg.Authorize(role, ep.method, ep.path)
+			want := role == deskkit.RoleOperator
+			if !matched || allowed != want {
+				t.Fatalf("local operator %s %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, role, matched, allowed, want)
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			p       deskkit.Principal
+			readOK  bool
+			maintOK bool
+		}{
+			{"admin", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true, true},
+			{"maintainer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, true, true},
+			{"member", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, true, false},
+			{"viewer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, true, false},
+			{"agent", deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}, false, false},
+			{"connector", deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}, false, false},
+		} {
+			want := tc.readOK
+			if ep.maintainerOnly {
+				want = tc.maintOK
+			}
+			allowed, matched := reg.AuthorizePrincipal(tc.p, ep.method, ep.path, true)
+			if !matched || allowed != want {
+				t.Fatalf("remote operator %s %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, tc.name, matched, allowed, want)
+			}
+		}
+	}
+
+	agentToolsEndpoints := []struct {
+		method      string
+		path        string
+		memberWrite bool
+	}{
+		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/tools", false},
+		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/tools/call", true},
+		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/sources", false},
+		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/sources/fetch", false},
+	}
+
+	// Agent /api/agent/plugins/{id}/tools|sources allow operator and agent, deny connector/unknown.
+	for _, ep := range agentToolsEndpoints {
+		for _, role := range []deskkit.PrincipalRole{deskkit.RoleOperator, deskkit.RoleAgent, deskkit.RoleConnector, deskkit.RoleUnknown} {
+			allowed, matched := reg.Authorize(role, ep.method, ep.path)
+			want := role == deskkit.RoleOperator || role == deskkit.RoleAgent
+			if !matched || allowed != want {
+				t.Fatalf("local agent %s %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, role, matched, allowed, want)
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			p       deskkit.Principal
+			readOK  bool
+			writeOK bool
+		}{
+			{"admin", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true, true},
+			{"maintainer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, true, true},
+			{"member", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, true, true},
+			{"viewer", deskkit.Principal{Role: deskkit.RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, true, false},
+			{"agent", deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:token"}, true, true},
+			{"connector", deskkit.Principal{Role: deskkit.RoleConnector, ID: "connector:token"}, false, false},
+		} {
+			want := tc.readOK
+			if ep.memberWrite {
+				want = tc.writeOK
+			}
+			allowed, matched := reg.AuthorizePrincipal(tc.p, ep.method, ep.path, true)
+			if !matched || allowed != want {
+				t.Fatalf("remote agent %s %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+					ep.method, ep.path, tc.name, matched, allowed, want)
+			}
+		}
+	}
+
+	// Unregistered methods on agent/operator tools & sources endpoints remain denied.
+	for _, ep := range []struct{ method, path string }{
+		{http.MethodPost, "/api/plugins/vrn-plugin-github/tools"},
+		{http.MethodGet, "/api/plugins/vrn-plugin-github/tools/call"},
+		{http.MethodPost, "/api/plugins/vrn-plugin-github/sources"},
+		{http.MethodGet, "/api/plugins/vrn-plugin-github/sources/fetch"},
+		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/tools"},
+		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/tools/call"},
+		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/sources"},
+		{http.MethodGet, "/api/agent/plugins/vrn-plugin-github/sources/fetch"},
+		{http.MethodPost, "/api/agent/plugins/vrn-plugin-github/enable"},
+		{http.MethodPut, "/api/agent/plugins/vrn-plugin-github/secrets/github_token"},
+	} {
+		if reg.CanAccess(deskkit.RoleOperator, ep.method, ep.path) || reg.CanAccess(deskkit.RoleAgent, ep.method, ep.path) {
+			t.Fatalf("unregistered %s %s must remain denied", ep.method, ep.path)
+		}
+	}
+}
