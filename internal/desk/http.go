@@ -255,6 +255,7 @@ func notifyTelegramBridge(a *App, event *NotifyEvent) {
 		Recommended: event.Recommended,
 		ReviewID:    event.ReviewID,
 		QuestionID:  event.QuestionID,
+		LetterID:    event.LetterID,
 		Rev:         event.Rev,
 		Private:     event.Private,
 	})
