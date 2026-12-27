@@ -164,9 +164,20 @@ function StreamRowPassportMeta({ item, variant, m }: StreamRowSubProps) {
   const statusTitle = isIdle
     ? t("stream.statusIdleTitle")
     : (m.scheduleBlocker?.hint ?? (m.scheduleBlocker ? m.nextStep.stopReason : null) ?? undefined);
+  const codeBadgeCls = m.isFocused
+    ? "border-info-border bg-info-bg/90 font-semibold text-info-fg"
+    : variant === "archive"
+      ? "border-border-subtle/80 bg-surface-subtle/60 font-medium text-muted-foreground/85"
+      : "border-border-subtle bg-surface-subtle/80 font-medium text-foreground/90";
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-none">
-      <span className={cn("shrink-0 font-mono tabular-nums", variant === "archive" && !m.isFocused ? "font-medium text-muted-foreground/85" : m.isFocused ? "font-semibold text-foreground" : "font-medium text-muted-foreground")}>
+      <span
+        data-task-code-badge="true"
+        className={cn(
+          "inline-flex shrink-0 items-center rounded-md border px-1.5 py-0 font-mono text-[10px] leading-[15px] tabular-nums",
+          codeBadgeCls,
+        )}
+      >
         {item.code}
       </span>
       {m.statusText && (
