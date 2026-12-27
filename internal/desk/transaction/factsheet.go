@@ -24,7 +24,7 @@ func (pf *ActionPreflight) matchesFactSheet(c Command, repoKey string) bool {
 	return pf != nil && pf.action == "submit" &&
 		pf.run == c.Run && pf.task == c.Task && pf.part == c.Part &&
 		pf.repo == repoKey && pf.root == c.Root && pf.branch == c.Branch &&
-		pf.sha == c.SHA && len(pf.factSheet) > 0
+		pf.sha == c.SHA && (pf.factSheetAttempted || len(pf.factSheet) > 0)
 }
 
 func preflightCommitFactSheet(ctx context.Context, q *dbgen.Queries, c Command, repo gitcheck.Repository, baseSHA string) json.RawMessage {

@@ -410,17 +410,60 @@ func (w Work) endRun(c Command, request int64) error {
 		return err
 	}
 	if metaErr == nil {
-		w.cleanupLiveSnapshotRef(c.Run, meta)
+		runID := c.Run
+		candidates := w.liveSnapshotCleanupCandidates(meta)
+		if len(candidates) > 0 {
+			if !deferPostCommit(w.Context, func(postCtx context.Context) {
+				cleanupLiveSnapshotRefCandidates(postCtx, runID, candidates)
+			}) {
+				cleanupLiveSnapshotRefCandidates(w.Context, runID, candidates)
+			}
+		}
 	}
 	return nil
 }
 
-// cleanupLiveSnapshotRef deterministically removes refs/vernier/live/<run_id> when a run ends
-// without touching refs/vernier/runs/<run_id> or immutable review_request_git_snapshot rows.
-func (w Work) cleanupLiveSnapshotRef(runID int64, meta dbgen.RunSnapshotGetRunMetaRow) {
-	if runID <= 0 {
+type postCommitHooksKey struct{}
+
+// PostCommitHooks collects side effects (such as Git ref cleanup) that must run
+// after the enclosing PostgreSQL transaction commits rather than while holding DB locks.
+type PostCommitHooks struct {
+	fns []func(context.Context)
+}
+
+func WithPostCommitHooks(ctx context.Context) (context.Context, *PostCommitHooks) {
+	h := &PostCommitHooks{}
+	return context.WithValue(ctx, postCommitHooksKey{}, h), h
+}
+
+func (h *PostCommitHooks) Reset() {
+	if h == nil {
 		return
 	}
+	h.fns = h.fns[:0]
+}
+
+func (h *PostCommitHooks) Run(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	for _, fn := range h.fns {
+		if fn != nil {
+			fn(ctx)
+		}
+	}
+}
+
+func deferPostCommit(ctx context.Context, fn func(context.Context)) bool {
+	h, _ := ctx.Value(postCommitHooksKey{}).(*PostCommitHooks)
+	if h == nil {
+		return false
+	}
+	h.fns = append(h.fns, fn)
+	return true
+}
+
+func (w Work) liveSnapshotCleanupCandidates(meta dbgen.RunSnapshotGetRunMetaRow) []string {
 	var candidates []string
 	if w.Services != nil && meta.Repo != "" && meta.Repo != "none" {
 		if r, ok := w.Services.RepoForBranch(meta.Repo, meta.TargetBranch); ok && strings.TrimSpace(r.Path) != "" {
@@ -432,10 +475,16 @@ func (w Work) cleanupLiveSnapshotRef(runID int64, meta dbgen.RunSnapshotGetRunMe
 	if root := strings.TrimSpace(meta.Root); root != "" && (len(candidates) == 0 || candidates[0] != root) {
 		candidates = append(candidates, root)
 	}
-	if len(candidates) == 0 {
+	return candidates
+}
+
+// cleanupLiveSnapshotRefCandidates deterministically removes refs/vernier/live/<run_id> when a run ends
+// without touching refs/vernier/runs/<run_id> or immutable review_request_git_snapshot rows.
+func cleanupLiveSnapshotRefCandidates(parentCtx context.Context, runID int64, candidates []string) {
+	if runID <= 0 || len(candidates) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(w.Context, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 	defer cancel()
 	for _, dir := range candidates {
 		if err := gitcheck.DefaultSnapshotBackend.CleanupLiveSnapshotRef(ctx, dir, runID); err == nil {
