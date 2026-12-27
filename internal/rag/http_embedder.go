@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -43,31 +42,46 @@ type HTTPEmbedder struct {
 	client   *http.Client
 }
 
-// HTTPEmbedderFromEnv builds an HTTPEmbedder from VRN_EMBED_* environment variables.
-// Returns (nil, nil) when VRN_EMBED_URL is unset so local lexical search runs without embeddings.
-func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
-	baseURL := strings.TrimSpace(os.Getenv("VRN_EMBED_URL"))
+func loadRuntimeConfig() (runtimeconfig.Config, error) {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config, nil
+	}
+	return runtimeconfig.Load()
+}
+
+func loadRAGConfig() runtimeconfig.RAG {
+	cfg, err := loadRuntimeConfig()
+	if err != nil {
+		return runtimeconfig.Defaults().RAG
+	}
+	return cfg.RAG
+}
+
+// HTTPEmbedderFromConfig builds an HTTPEmbedder from runtimeconfig RAG and Integrations subconfigs.
+// Returns (nil, nil) when ragCfg.EmbedURL is empty so local lexical search runs without embeddings.
+func HTTPEmbedderFromConfig(ragCfg runtimeconfig.RAG, intCfg runtimeconfig.Integrations) (*HTTPEmbedder, error) {
+	baseURL := strings.TrimSpace(ragCfg.EmbedURL)
 	if baseURL == "" {
 		return nil, nil
 	}
-	cfg, err := runtimeconfig.Load()
+	return NewHTTPEmbedder(HTTPEmbedderConfig{
+		BaseURL:           baseURL,
+		Model:             strings.TrimSpace(ragCfg.EmbedModel),
+		APIKey:            strings.TrimSpace(ragCfg.EmbedAPIKey),
+		Provider:          strings.TrimSpace(ragCfg.EmbedProvider),
+		AllowInsecureHTTP: ragCfg.EmbedAllowInsecureHTTP,
+		Timeout:           intCfg.EmbedHTTPTimeout,
+	})
+}
+
+// HTTPEmbedderFromEnv builds an HTTPEmbedder using runtimeconfig (runtime.yaml + compat env registry).
+// Returns (nil, nil) when rag.embed_url is unset so local lexical search runs without embeddings.
+func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
+	cfg, err := loadRuntimeConfig()
 	if err != nil {
 		return nil, err
 	}
-	allowHTTP := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")), "true") ||
-		strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")) == "1"
-	provider := strings.TrimSpace(os.Getenv("VRN_RAG_EMBED_PROVIDER"))
-	if provider == "" {
-		provider = strings.TrimSpace(os.Getenv("VRN_EMBED_PROVIDER"))
-	}
-	return NewHTTPEmbedder(HTTPEmbedderConfig{
-		BaseURL:           baseURL,
-		Model:             strings.TrimSpace(os.Getenv("VRN_EMBED_MODEL")),
-		APIKey:            strings.TrimSpace(os.Getenv("VRN_EMBED_KEY")),
-		Provider:          provider,
-		AllowInsecureHTTP: allowHTTP,
-		Timeout:           cfg.Integrations.EmbedHTTPTimeout,
-	})
+	return HTTPEmbedderFromConfig(cfg.RAG, cfg.Integrations)
 }
 
 // NewHTTPEmbedder validates configuration and constructs a bounded HTTP embedding client.
@@ -177,9 +191,6 @@ func isOllamaEmbedPath(cleanPath string) bool {
 
 func resolveEmbedEndpoint(u *url.URL, rawProvider string) (string, string, error) {
 	provider := strings.ToLower(strings.TrimSpace(rawProvider))
-	if provider == "" {
-		provider = strings.ToLower(strings.TrimSpace(os.Getenv("VRN_RAG_EMBED_PROVIDER")))
-	}
 	if provider == "" {
 		provider = EmbedProviderAuto
 	}

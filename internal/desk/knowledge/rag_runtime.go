@@ -3,7 +3,6 @@ package knowledge
 import (
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +20,39 @@ type ragRuntimeState struct {
 	llamaReranker     *rag.LlamaManagedReranker
 	llamaRerankKey    string
 	pullModelOverride PullModelFunc
+	ragCfg            *runtimeconfig.RAG
+	intCfg            *runtimeconfig.Integrations
+}
+
+// SetRuntimeConfig injects validated runtimeconfig RAG and Integrations subconfigs into RAGService.
+func (st *RAGService) SetRuntimeConfig(ragCfg runtimeconfig.RAG, intCfg runtimeconfig.Integrations) {
+	ragCopy := ragCfg
+	intCopy := intCfg
+	st.mu.Lock()
+	st.runtime.ragCfg = &ragCopy
+	st.runtime.intCfg = &intCopy
+	st.pgvec.resetCache()
+	st.mu.Unlock()
+}
+
+func (st *RAGService) loadEffectiveConfigs() (runtimeconfig.RAG, runtimeconfig.Integrations, error) {
+	st.mu.RLock()
+	ragCfg, intCfg := st.runtime.ragCfg, st.runtime.intCfg
+	st.mu.RUnlock()
+	if ragCfg != nil {
+		if intCfg != nil {
+			return *ragCfg, *intCfg, nil
+		}
+		return *ragCfg, runtimeconfig.Defaults().Integrations, nil
+	}
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.RAG, snap.Config.Integrations, nil
+	}
+	profile, err := runtimeconfig.Load()
+	if err != nil {
+		return runtimeconfig.Defaults().RAG, runtimeconfig.Defaults().Integrations, err
+	}
+	return profile.RAG, profile.Integrations, nil
 }
 
 type LlamaModelStatus struct {
@@ -98,55 +130,54 @@ func (st *RAGService) Embedder() rag.Embedder {
 	if override != nil {
 		return override
 	}
-	profile, err := runtimeconfig.Load()
+	ragCfg, cfg, err := st.loadEffectiveConfigs()
 	if err != nil {
 		return nil
 	}
-	cfg := profile.Integrations
-	provider := strings.ToLower(firstEnv("VRN_RAG_EMBED_PROVIDER", "VRN_EMBED_PROVIDER"))
+	provider := strings.ToLower(strings.TrimSpace(ragCfg.EmbedProvider))
 	switch provider {
 	case "none", "off", "disabled":
 		return nil
 	case "openai":
 		return rag.NewOpenAIEmbedder(rag.OpenAIConfig{
-			BaseURL: firstEnv("VRN_RAG_EMBED_URL", "VRN_EMBED_URL"),
-			Model:   firstEnv("VRN_RAG_EMBED_MODEL", "VRN_EMBED_MODEL"),
-			APIKey:  firstEnv("VRN_RAG_EMBED_API_KEY", "VRN_EMBED_KEY", "OPENAI_API_KEY"),
+			BaseURL: strings.TrimSpace(ragCfg.EmbedURL),
+			Model:   strings.TrimSpace(ragCfg.EmbedModel),
+			APIKey:  strings.TrimSpace(ragCfg.EmbedAPIKey),
 			Timeout: cfg.EmbedTimeout,
 		})
 	case "ollama":
-		return newRAGEnvOllamaEmbedder(cfg.EmbedTimeout)
+		return newRAGOllamaEmbedder(ragCfg, cfg.EmbedTimeout)
 	case "llama", "llama-server":
-		bin, src := rag.FindLlamaServer()
-		modelsDir := rag.DefaultModelsDir()
-		model := rag.ResolveModelPath(modelsDir, rag.LlamaRoleEmbed)
-		return st.cachedLlamaEmbedder(bin, src, modelsDir, model, cfg)
+		bin, src := rag.FindLlamaServerWithConfig(ragCfg)
+		modelsDir := rag.DefaultModelsDirFromConfig(ragCfg)
+		model := rag.ResolveModelPathWithConfig(modelsDir, rag.LlamaRoleEmbed, ragCfg)
+		return st.cachedLlamaEmbedder(bin, src, modelsDir, model, ragCfg, cfg)
 	case "", "auto":
-		if firstEnv("VRN_RAG_EMBED_URL", "VRN_EMBED_URL") != "" {
-			return newRAGEnvOllamaEmbedder(cfg.EmbedTimeout)
+		if strings.TrimSpace(ragCfg.EmbedURL) != "" {
+			return newRAGOllamaEmbedder(ragCfg, cfg.EmbedTimeout)
 		}
-		bin, src := rag.FindLlamaServer()
-		modelsDir := rag.DefaultModelsDir()
-		if model := rag.ResolveModelPath(modelsDir, rag.LlamaRoleEmbed); bin != "" && model != "" {
-			return st.cachedLlamaEmbedder(bin, src, modelsDir, model, cfg)
+		bin, src := rag.FindLlamaServerWithConfig(ragCfg)
+		modelsDir := rag.DefaultModelsDirFromConfig(ragCfg)
+		if model := rag.ResolveModelPathWithConfig(modelsDir, rag.LlamaRoleEmbed, ragCfg); bin != "" && model != "" {
+			return st.cachedLlamaEmbedder(bin, src, modelsDir, model, ragCfg, cfg)
 		}
-		return newRAGEnvOllamaEmbedder(cfg.EmbedTimeout)
+		return newRAGOllamaEmbedder(ragCfg, cfg.EmbedTimeout)
 	default:
-		return newRAGEnvOllamaEmbedder(cfg.EmbedTimeout)
+		return newRAGOllamaEmbedder(ragCfg, cfg.EmbedTimeout)
 	}
 }
 
-func newRAGEnvOllamaEmbedder(timeout time.Duration) rag.Embedder {
+func newRAGOllamaEmbedder(ragCfg runtimeconfig.RAG, timeout time.Duration) rag.Embedder {
 	return rag.NewOllamaEmbedder(rag.OllamaConfig{
-		BaseURL: firstEnv("VRN_RAG_EMBED_URL", "VRN_EMBED_URL", "OLLAMA_HOST"),
-		Model:   firstEnv("VRN_RAG_EMBED_MODEL", "VRN_EMBED_MODEL"),
+		BaseURL: strings.TrimSpace(ragCfg.EmbedURL),
+		Model:   strings.TrimSpace(ragCfg.EmbedModel),
 		Timeout: timeout,
 	})
 }
 
-func (st *RAGService) cachedLlamaEmbedder(bin, src, modelsDir, modelPath string, cfg runtimeconfig.Integrations) *rag.LlamaManagedEmbedder {
-	idleTTL := rag.DefaultLlamaIdleTTLFromEnv()
-	modelID := firstEnv("VRN_RAG_EMBED_MODEL", "VRN_EMBED_MODEL")
+func (st *RAGService) cachedLlamaEmbedder(bin, src, modelsDir, modelPath string, ragCfg runtimeconfig.RAG, cfg runtimeconfig.Integrations) *rag.LlamaManagedEmbedder {
+	idleTTL := rag.DefaultLlamaIdleTTLFromConfig(ragCfg)
+	modelID := strings.TrimSpace(ragCfg.EmbedModel)
 	key := strings.Join([]string{bin, modelsDir, modelPath, modelID, idleTTL.String(), cfg.LlamaStartupTimeout.String(), cfg.EmbedTimeout.String()}, "|")
 
 	st.mu.Lock()
@@ -156,6 +187,7 @@ func (st *RAGService) cachedLlamaEmbedder(bin, src, modelsDir, modelPath string,
 		return emb
 	}
 	prev := st.runtime.llamaEmbedder
+	ragCopy := ragCfg
 	emb := rag.NewLlamaManagedEmbedder(rag.LlamaServerConfig{
 		BinaryPath:     bin,
 		BinarySource:   src,
@@ -165,6 +197,7 @@ func (st *RAGService) cachedLlamaEmbedder(bin, src, modelsDir, modelPath string,
 		IdleTTL:        idleTTL,
 		StartupTimeout: cfg.LlamaStartupTimeout,
 		RequestTimeout: cfg.EmbedTimeout,
+		RAGConfig:      &ragCopy,
 	})
 	st.runtime.llamaEmbedder, st.runtime.llamaEmbedKey = emb, key
 	st.mu.Unlock()
@@ -181,39 +214,39 @@ func (st *RAGService) Reranker() rag.Reranker {
 	if override != nil {
 		return override
 	}
-	profile, err := runtimeconfig.Load()
+	ragCfg, intCfg, err := st.loadEffectiveConfigs()
 	if err != nil {
 		return nil
 	}
-	provider := strings.ToLower(firstEnv("VRN_RAG_RERANK_PROVIDER", "VRN_RERANK_PROVIDER"))
+	provider := strings.ToLower(strings.TrimSpace(ragCfg.RerankProvider))
 	switch provider {
 	case "none", "off", "disabled":
 		return nil
 	case "llama", "llama-server":
-		bin, src := rag.FindLlamaServer()
-		modelsDir := rag.DefaultModelsDir()
-		model := rag.ResolveModelPath(modelsDir, rag.LlamaRoleRerank)
-		return st.cachedLlamaReranker(bin, src, modelsDir, model, profile.Integrations.LlamaStartupTimeout)
+		bin, src := rag.FindLlamaServerWithConfig(ragCfg)
+		modelsDir := rag.DefaultModelsDirFromConfig(ragCfg)
+		model := rag.ResolveModelPathWithConfig(modelsDir, rag.LlamaRoleRerank, ragCfg)
+		return st.cachedLlamaReranker(bin, src, modelsDir, model, ragCfg, intCfg.LlamaStartupTimeout)
 	default:
-		if url := firstEnv("VRN_RAG_RERANK_URL", "VRN_RERANK_URL"); url != "" {
+		if url := strings.TrimSpace(ragCfg.RerankURL); url != "" {
 			return rag.NewLlamaReranker(rag.LlamaRerankerConfig{
 				BaseURL: url,
-				Model:   firstEnv("VRN_RAG_RERANK_MODEL", "VRN_RERANK_MODEL"),
-				APIKey:  firstEnv("VRN_RAG_RERANK_API_KEY", "VRN_RERANK_API_KEY"),
+				Model:   strings.TrimSpace(ragCfg.RerankModel),
+				APIKey:  strings.TrimSpace(ragCfg.RerankAPIKey),
 			})
 		}
-		bin, src := rag.FindLlamaServer()
-		modelsDir := rag.DefaultModelsDir()
-		if model := rag.ResolveModelPath(modelsDir, rag.LlamaRoleRerank); bin != "" && model != "" {
-			return st.cachedLlamaReranker(bin, src, modelsDir, model, profile.Integrations.LlamaStartupTimeout)
+		bin, src := rag.FindLlamaServerWithConfig(ragCfg)
+		modelsDir := rag.DefaultModelsDirFromConfig(ragCfg)
+		if model := rag.ResolveModelPathWithConfig(modelsDir, rag.LlamaRoleRerank, ragCfg); bin != "" && model != "" {
+			return st.cachedLlamaReranker(bin, src, modelsDir, model, ragCfg, intCfg.LlamaStartupTimeout)
 		}
 		return nil
 	}
 }
 
-func (st *RAGService) cachedLlamaReranker(bin, src, modelsDir, modelPath string, startupTimeout time.Duration) *rag.LlamaManagedReranker {
-	idleTTL := rag.DefaultLlamaIdleTTLFromEnv()
-	modelID := firstEnv("VRN_RAG_RERANK_MODEL", "VRN_RERANK_MODEL")
+func (st *RAGService) cachedLlamaReranker(bin, src, modelsDir, modelPath string, ragCfg runtimeconfig.RAG, startupTimeout time.Duration) *rag.LlamaManagedReranker {
+	idleTTL := rag.DefaultLlamaIdleTTLFromConfig(ragCfg)
+	modelID := strings.TrimSpace(ragCfg.RerankModel)
 	key := strings.Join([]string{bin, modelsDir, modelPath, modelID, idleTTL.String(), startupTimeout.String()}, "|")
 
 	st.mu.Lock()
@@ -223,6 +256,7 @@ func (st *RAGService) cachedLlamaReranker(bin, src, modelsDir, modelPath string,
 		return rer
 	}
 	prev := st.runtime.llamaReranker
+	ragCopy := ragCfg
 	rer := rag.NewLlamaManagedReranker(rag.LlamaServerConfig{
 		BinaryPath:     bin,
 		BinarySource:   src,
@@ -231,6 +265,7 @@ func (st *RAGService) cachedLlamaReranker(bin, src, modelsDir, modelPath string,
 		ModelID:        modelID,
 		IdleTTL:        idleTTL,
 		StartupTimeout: startupTimeout,
+		RAGConfig:      &ragCopy,
 	})
 	st.runtime.llamaReranker, st.runtime.llamaRerankKey = rer, key
 	st.mu.Unlock()
@@ -272,9 +307,10 @@ func (st *RAGService) EmbedderStatus(ctx context.Context) map[string]any {
 }
 
 func (st *RAGService) RuntimeStatus() RuntimeStatus {
-	bin, src := rag.FindLlamaServer()
-	modelsDir := rag.DefaultModelsDir()
-	idleTTLSeconds := int(rag.DefaultLlamaIdleTTLFromEnv().Seconds())
+	ragCfg, _, _ := st.loadEffectiveConfigs()
+	bin, src := rag.FindLlamaServerWithConfig(ragCfg)
+	modelsDir := rag.DefaultModelsDirFromConfig(ragCfg)
+	idleTTLSeconds := int(rag.DefaultLlamaIdleTTLFromConfig(ragCfg).Seconds())
 
 	st.mu.RLock()
 	managedEmb, managedRer := st.runtime.llamaEmbedder, st.runtime.llamaReranker
@@ -288,8 +324,8 @@ func (st *RAGService) RuntimeStatus() RuntimeStatus {
 		LlamaBinarySource: src,
 		ModelsDir:         modelsDir,
 		IdleTTLSeconds:    idleTTLSeconds,
-		EmbedModel:        buildRAGLlamaModelStatus(modelsDir, rag.LlamaRoleEmbed, embedRunning),
-		RerankModel:       buildRAGLlamaModelStatus(modelsDir, rag.LlamaRoleRerank, rerankRunning),
+		EmbedModel:        buildRAGLlamaModelStatus(modelsDir, rag.LlamaRoleEmbed, ragCfg, embedRunning),
+		RerankModel:       buildRAGLlamaModelStatus(modelsDir, rag.LlamaRoleRerank, ragCfg, rerankRunning),
 	}
 }
 
@@ -304,9 +340,9 @@ func overrideLlamaRunning(v any) bool {
 	}
 }
 
-func buildRAGLlamaModelStatus(modelsDir, role string, running bool) LlamaModelStatus {
+func buildRAGLlamaModelStatus(modelsDir, role string, ragCfg runtimeconfig.RAG, running bool) LlamaModelStatus {
 	spec, _ := rag.DefaultLlamaModelSpec(role)
-	modelPath := rag.ResolveModelPath(modelsDir, role)
+	modelPath := rag.ResolveModelPathWithConfig(modelsDir, role, ragCfg)
 	id, file := spec.ID, spec.FileName
 	if modelPath != "" {
 		file = filepath.Base(modelPath)
@@ -321,15 +357,6 @@ func buildRAGLlamaModelStatus(modelsDir, role string, running bool) LlamaModelSt
 		Running:   running,
 		SizeMB:    spec.SizeMB,
 	}
-}
-
-func firstEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func (st *RAGService) PullModel(ctx context.Context, spec rag.LlamaModelSpec, dir string) (string, error) {
