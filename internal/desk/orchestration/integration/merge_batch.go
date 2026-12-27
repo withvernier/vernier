@@ -119,13 +119,15 @@ func (input MergeBatchRequest) normalizeItemsList() ([]mergeBatchItem, error) {
 }
 
 type preparedBatchMerge struct {
-	rev          int64
-	items        []mergeBatchItem
-	plans        []gitcheck.Integration
-	expectedReqs []int64
-	Suite        mergeSuite
-	verified     gitcheck.VerifiedBatchIntegration
-	compat       gitcheck.BatchCompatibility
+	rev           int64
+	targetHead    string
+	alreadyMerged bool
+	items         []mergeBatchItem
+	plans         []gitcheck.Integration
+	expectedReqs  []int64
+	Suite         mergeSuite
+	verified      gitcheck.VerifiedBatchIntegration
+	compat        gitcheck.BatchCompatibility
 }
 
 type batchPlanRequests struct {
@@ -160,7 +162,25 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 	if err != nil {
 		return MergeBatchResponse{}, err
 	}
-	requests, appliedHead, err := a.applyPreparedBatchMerge(ctx, input, repo, prep)
+	if prep.alreadyMerged {
+		a.TriggerMergePrewarm("merge_batch", "")
+		return MergeBatchResponse{
+			Rev:          prep.rev,
+			Merged:       true,
+			Verified:     true,
+			Mode:         "batch",
+			Target:       repo.Branch,
+			TargetHead:   prep.targetHead,
+			MergedCount:  0,
+			RequestCount: 0,
+			MergedItems:  []mergeBatchMergedItem{},
+		}, nil
+	}
+	effectiveInput := input
+	if prep.targetHead != "" {
+		effectiveInput.TargetHead = prep.targetHead
+	}
+	requests, appliedHead, err := a.applyPreparedBatchMerge(ctx, effectiveInput, repo, prep)
 	if err != nil {
 		return MergeBatchResponse{}, err
 	}
@@ -214,23 +234,22 @@ func (a *Service) prepareBatchMerge(
 	repo gitcheck.Repository,
 ) (preparedBatchMerge, error) {
 	var empty preparedBatchMerge
-	var data json.RawMessage
-	if err := a.DB.QueryRow(ctx, a.StateQuery).Scan(&data); err != nil {
-		return empty, err
-	}
-	snap, err := merge.ParseSnapshot(data)
+	data, snap, selection, err := a.resolveBatchSelection(ctx, repo, input, items)
 	if err != nil {
 		return empty, err
 	}
-	if err := ValidateMergeRevFloor(input.Rev, snap.Rev); err != nil {
-		return empty, err
+	effectiveTargetHead := selection.TargetHead
+	if effectiveTargetHead == "" {
+		effectiveTargetHead = input.TargetHead
 	}
-
-	livePlans := a.Integrations(ctx, data)
-	selected, err := selectBatchPlans(livePlans, input, items)
-	if err != nil {
-		return empty, err
+	if selection.TargetAdvanced && len(selection.Plans) == 0 && len(selection.SkippedMerged) > 0 {
+		return preparedBatchMerge{
+			rev:           snap.Rev,
+			targetHead:    effectiveTargetHead,
+			alreadyMerged: true,
+		}, nil
 	}
+	selected := selection.Plans
 	expectedReqs, err := snap.PendingRequests(input.Rev, selected...)
 	if err != nil {
 		return empty, err
@@ -240,36 +259,83 @@ func (a *Service) prepareBatchMerge(
 	if err != nil {
 		return empty, err
 	}
-	compat := repo.CheckBatchCompatibility(ctx, input.TargetHead, selected)
+	compat := repo.CheckBatchCompatibility(ctx, effectiveTargetHead, selected)
 	if len(compat.Conflicts) > 0 || len(compat.Compatible) != len(selected) {
-		diag := diagnoseBatchCompatFailure(ctx, repo, input.TargetHead, selected)
+		diag := diagnoseBatchCompatFailure(ctx, repo, effectiveTargetHead, selected)
 		return empty, formatBatchConflictErrorWithDiagnostic(compat, diag)
 	}
-	suite, err := BatchIntegrationSuite(ctx, repo, input.TargetHead, compat.Compatible, data)
+	suite, err := BatchIntegrationSuite(ctx, repo, effectiveTargetHead, compat.Compatible, data)
 	if err != nil {
 		return empty, err
 	}
 	transform := merge.DerivedTreeTransform(repo, rules, a.Worker.commandTimeout())
 	verified, verifiedCompat, err := checkBatchIntegrationWithCompat(
-		ctx, repo, input.TargetHead, selected, suite.ID, transform, suite.Run(repo), &compat,
+		ctx, repo, effectiveTargetHead, selected, suite.ID, transform, suite.Run(repo), &compat,
 	)
 	if err != nil {
-		diag := diagnoseBatchIntegrationFailure(ctx, repo, input.TargetHead, selected, data, transform)
+		diag := diagnoseBatchIntegrationFailure(ctx, repo, effectiveTargetHead, selected, data, transform)
 		return empty, formatBatchFailureWithDiagnostic(err.Error(), diag)
 	}
 	if len(verifiedCompat.Conflicts) > 0 || len(verifiedCompat.Compatible) != len(selected) {
-		diag := diagnoseBatchCompatFailure(ctx, repo, input.TargetHead, selected)
+		diag := diagnoseBatchCompatFailure(ctx, repo, effectiveTargetHead, selected)
 		return empty, formatBatchConflictErrorWithDiagnostic(verifiedCompat, diag)
 	}
 	return preparedBatchMerge{
 		rev:          snap.Rev,
-		items:        slices.Clone(items),
+		targetHead:   effectiveTargetHead,
+		items:        remainingBatchItems(items, selection.SkippedMerged),
 		plans:        verified.Plans(),
 		expectedReqs: expectedReqs,
 		Suite:        suite,
 		verified:     verified,
 		compat:       verifiedCompat,
 	}, nil
+}
+
+func (a *Service) resolveBatchSelection(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	input MergeBatchRequest,
+	items []mergeBatchItem,
+) (json.RawMessage, merge.Snapshot, merge.BatchSelection, error) {
+	liveTargetHead, headErr := repo.Head(ctx, repo.Branch)
+	if headErr != nil {
+		liveTargetHead = ""
+	}
+	if liveTargetHead != "" && liveTargetHead != input.TargetHead {
+		if !repo.Contains(ctx, input.TargetHead, liveTargetHead) {
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+		}
+		if a.DB != nil {
+			_, _ = a.observeGitRepoWithRev(ctx, repo)
+		}
+	}
+	var data json.RawMessage
+	if err := a.DB.QueryRow(ctx, a.StateQuery).Scan(&data); err != nil {
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+	}
+	snap, err := merge.ParseSnapshot(data)
+	if err != nil {
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+	}
+	if err := ValidateMergeRevFloor(input.Rev, snap.Rev); err != nil {
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+	}
+
+	livePlans := a.Integrations(ctx, data)
+	selection, err := selectBatchPlansWithTargetAdvance(ctx, repo, livePlans, input, items, liveTargetHead)
+	if err != nil {
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+	}
+	if selection.TargetAdvanced {
+		if !repo.Contains(ctx, input.TargetHead, selection.TargetHead) {
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+		}
+		if len(selection.SkippedMerged) == 0 && !a.isHarnessTrackedTargetAdvance(ctx, repo, input.TargetHead, selection.TargetHead) {
+			return nil, merge.Snapshot{}, merge.BatchSelection{}, problem("Состав пакетного слияния или ветки изменились. Обновите письмо и сверьте Git.")
+		}
+	}
+	return data, snap, selection, nil
 }
 
 func checkBatchIntegrationWithCompat(
@@ -295,6 +361,88 @@ func checkBatchIntegrationWithCompat(
 
 func selectBatchPlans(livePlans []gitcheck.Integration, input MergeBatchRequest, items []mergeBatchItem) ([]gitcheck.Integration, error) {
 	return merge.SelectBatchPlans(livePlans, merge.BatchInput{Target: input.Target, TargetHead: input.TargetHead, UpdateCheckout: input.UpdateCheckout}, toMergeBatchItems(items))
+}
+
+func selectBatchPlansWithTargetAdvance(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	livePlans []gitcheck.Integration,
+	input MergeBatchRequest,
+	items []mergeBatchItem,
+	liveTargetHead string,
+) (merge.BatchSelection, error) {
+	return merge.SelectBatchPlansWithTargetAdvance(
+		livePlans,
+		merge.BatchInput{Target: input.Target, TargetHead: input.TargetHead, UpdateCheckout: input.UpdateCheckout},
+		toMergeBatchItems(items),
+		liveTargetHead,
+		func(item merge.BatchItem, targetHead string) bool {
+			return isBatchItemAlreadyMerged(ctx, repo, item, targetHead)
+		},
+	)
+}
+
+func isBatchItemAlreadyMerged(ctx context.Context, repo gitcheck.Repository, item merge.BatchItem, targetHead string) bool {
+	if !isValidHexSHA40(targetHead) {
+		return false
+	}
+	if item.SyncHead != "" && repo.Contains(ctx, item.SyncHead, targetHead) {
+		return true
+	}
+	if item.SHA != "" {
+		return repo.Contains(ctx, item.SHA, targetHead)
+	}
+	if item.Source == "" {
+		return false
+	}
+	head, err := repo.Head(ctx, item.Source)
+	if err != nil || !isValidHexSHA40(head) {
+		return false
+	}
+	return repo.Contains(ctx, head, targetHead)
+}
+
+func (a *Service) isHarnessTrackedTargetAdvance(ctx context.Context, repo gitcheck.Repository, oldHead, newHead string) bool {
+	if a == nil || a.DB == nil || !isValidHexSHA40(oldHead) || !isValidHexSHA40(newHead) || oldHead == newHead {
+		return false
+	}
+	raw, err := RunReadOnlyGit(ctx, repo.Path, "rev-list", "--first-parent", "--max-count=65", oldHead+".."+newHead)
+	if err != nil {
+		return false
+	}
+	commits := strings.Fields(raw)
+	if len(commits) == 0 || len(commits) > 64 {
+		return false
+	}
+	q := dbgen.New(a.DB)
+	for _, sha := range commits {
+		tracked, err := q.OOBCommitAlreadyTracked(ctx, dbgen.OOBCommitAlreadyTrackedParams{
+			Repo:      repo.Key,
+			Branch:    repo.Branch,
+			CommitSha: sha,
+		})
+		if err != nil || !tracked {
+			return false
+		}
+	}
+	return true
+}
+
+func remainingBatchItems(items []mergeBatchItem, skipped []merge.BatchItem) []mergeBatchItem {
+	if len(skipped) == 0 {
+		return slices.Clone(items)
+	}
+	skipSources := make(map[string]struct{}, len(skipped))
+	for _, it := range skipped {
+		skipSources[it.Source] = struct{}{}
+	}
+	out := make([]mergeBatchItem, 0, len(items))
+	for _, it := range items {
+		if _, skip := skipSources[it.Source]; !skip {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func formatBatchConflictError(compat gitcheck.BatchCompatibility) error {

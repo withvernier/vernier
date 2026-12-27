@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
@@ -31,6 +32,151 @@ func TestSelectBatchPlans(t *testing.T) {
 		mutate(&p)
 		if _, err := SelectBatchPlans([]gitcheck.Integration{p}, input, []BatchItem{{Source: "a"}}); err == nil {
 			t.Fatalf("accepted %+v", p)
+		}
+	}
+}
+
+func TestSelectBatchPlansWithTargetAdvance(t *testing.T) {
+	input := BatchInput{Target: "main", TargetHead: "head-1", UpdateCheckout: true}
+	items := []BatchItem{
+		{Source: "a", SHA: "sha-a", SyncHead: "sync-a"},
+		{Source: "b", SHA: "sha-b"},
+		{Source: "c", SHA: "sha-c", SyncHead: "sync-c"},
+	}
+
+	t.Run("no_target_advance_delegates_strictly", func(t *testing.T) {
+		plans := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-1", Source: "a", SHA: "sha-a", SyncHead: "sync-a", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-1", Source: "b", SHA: "sha-b", CanMerge: true, UpdateCheckout: true},
+		}
+		callbackCalled := false
+		res, err := SelectBatchPlansWithTargetAdvance(plans, input, items[:2], "head-1", func(BatchItem, string) bool {
+			callbackCalled = true
+			return true
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.TargetAdvanced || res.TargetHead != "head-1" || len(res.SkippedMerged) != 0 || len(res.Plans) != 2 || callbackCalled {
+			t.Fatalf("unexpected result: %+v callbackCalled=%v", res, callbackCalled)
+		}
+		if _, err := SelectBatchPlansWithTargetAdvance(plans, input, items, "head-1", func(BatchItem, string) bool {
+			return true
+		}); err == nil {
+			t.Fatalf("expected error for missing branch without target advance")
+		}
+	})
+
+	t.Run("skips_already_merged_and_keeps_remaining_on_new_target_head", func(t *testing.T) {
+		plans := []gitcheck.Integration{
+			{Target: "main", TargetHead: "head-2", Source: "c", SHA: "sha-c", SyncHead: "sync-c", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-2", Source: "b", SHA: "sha-b", CanMerge: true, UpdateCheckout: true},
+		}
+		var checked []string
+		res, err := SelectBatchPlansWithTargetAdvance(plans, input, items, "head-2", func(it BatchItem, head string) bool {
+			checked = append(checked, it.Source+"@"+head)
+			return it.Source == "a" && it.SHA == "sha-a" && head == "head-2"
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.TargetAdvanced || res.TargetHead != "head-2" {
+			t.Fatalf("target advance mismatch: %+v", res)
+		}
+		if len(res.SkippedMerged) != 1 || res.SkippedMerged[0].Source != "a" {
+			t.Fatalf("SkippedMerged = %+v, want [a]", res.SkippedMerged)
+		}
+		if len(res.Plans) != 2 || res.Plans[0].Source != "b" || res.Plans[1].Source != "c" || res.Plans[0].TargetHead != "head-2" {
+			t.Fatalf("Plans = %+v, want [b c] on head-2", res.Plans)
+		}
+		if !slices.Equal(checked, []string{"a@head-2"}) {
+			t.Fatalf("checked = %v, want [a@head-2]", checked)
+		}
+	})
+
+	t.Run("infers_new_target_head_and_handles_unrelated_advance", func(t *testing.T) {
+		plans := []gitcheck.Integration{
+			{Target: "other", TargetHead: "other-head", Source: "x", SHA: "sha-x", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-2", Source: "b", SHA: "sha-b", CanMerge: true, UpdateCheckout: true},
+			{Target: "main", TargetHead: "head-2", Source: "c", SHA: "sha-c", SyncHead: "sync-c", CanMerge: true, UpdateCheckout: true},
+		}
+		res, err := SelectBatchPlansWithTargetAdvance(plans, input, items[1:], "", nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.TargetAdvanced || res.TargetHead != "head-2" || len(res.SkippedMerged) != 0 || len(res.Plans) != 2 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("all_items_already_merged_into_new_target_head", func(t *testing.T) {
+		res, err := SelectBatchPlansWithTargetAdvance(nil, input, items[:2], "head-2", func(_ BatchItem, head string) bool {
+			return head == "head-2"
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.TargetAdvanced || res.TargetHead != "head-2" || len(res.Plans) != 0 || len(res.SkippedMerged) != 2 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("rejects_missing_unmerged_changed_sha_and_invalid_plans", func(t *testing.T) {
+		assertTargetAdvanceRejections(t, input, items)
+	})
+}
+
+func assertTargetAdvanceRejections(t *testing.T, input BatchInput, items []BatchItem) {
+	t.Helper()
+	basePlans := []gitcheck.Integration{
+		{Target: "main", TargetHead: "head-2", Source: "b", SHA: "sha-b", CanMerge: true, UpdateCheckout: true},
+	}
+	if _, err := SelectBatchPlansWithTargetAdvance(basePlans, input, items[:2], "head-2", func(BatchItem, string) bool {
+		return false
+	}); err == nil {
+		t.Fatalf("expected error when missing branch is not merged")
+	}
+	if _, err := SelectBatchPlansWithTargetAdvance(basePlans, input, items[:2], "head-2", nil); err == nil {
+		t.Fatalf("expected error when callback is nil and branch is missing")
+	}
+
+	changedSHA := []gitcheck.Integration{
+		{Target: "main", TargetHead: "head-2", Source: "a", SHA: "sha-a-new", SyncHead: "sync-a", CanMerge: true, UpdateCheckout: true},
+		basePlans[0],
+	}
+	if _, err := SelectBatchPlansWithTargetAdvance(changedSHA, input, items[:2], "head-2", func(BatchItem, string) bool {
+		return true
+	}); err == nil {
+		t.Fatalf("expected error when branch SHA changed even if callback returns true")
+	}
+
+	inconsistent := []gitcheck.Integration{
+		{Target: "main", TargetHead: "head-2", Source: "a", SHA: "sha-a", SyncHead: "sync-a", CanMerge: true, UpdateCheckout: true},
+		{Target: "main", TargetHead: "head-3", Source: "b", SHA: "sha-b", CanMerge: true, UpdateCheckout: true},
+	}
+	if _, err := SelectBatchPlansWithTargetAdvance(inconsistent, input, items[:2], "", nil); err == nil {
+		t.Fatalf("expected error for inconsistent live TargetHead values")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*gitcheck.Integration)
+		stale  bool
+	}{
+		{name: "cannot_merge", mutate: func(p *gitcheck.Integration) { p.CanMerge = false }, stale: true},
+		{name: "update_checkout", mutate: func(p *gitcheck.Integration) { p.UpdateCheckout = false }},
+		{name: "merge_blocked", mutate: func(p *gitcheck.Integration) { p.MergeBlocked = "blocked" }},
+		{name: "warnings", mutate: func(p *gitcheck.Integration) { p.Warnings = []string{"warn"} }},
+		{name: "conflicts", mutate: func(p *gitcheck.Integration) { p.Conflicts = []string{"file.go"} }},
+	} {
+		p := basePlans[0]
+		tc.mutate(&p)
+		_, err := SelectBatchPlansWithTargetAdvance([]gitcheck.Integration{p}, input, []BatchItem{items[1]}, "head-2", nil)
+		if err == nil {
+			t.Fatalf("%s: expected error for invalid plan on new TargetHead", tc.name)
+		}
+		if tc.stale && !errors.Is(err, deskkit.Stale) {
+			t.Fatalf("%s: err = %v, want deskkit.Stale", tc.name, err)
 		}
 	}
 }
