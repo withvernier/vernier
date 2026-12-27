@@ -32,21 +32,25 @@ func (l *EvalCmdList) Set(value string) error {
 
 type EvalCLIReport struct {
 	eval.Report
-	ScenarioEvidence *openspec.ScenarioEvidence `json:"scenario_evidence,omitempty"`
-	OutcomeRecorded  bool                       `json:"outcome_recorded,omitempty"`
-	ArtifactRecorded bool                       `json:"artifact_recorded,omitempty"`
+	ScenarioEvidence *openspec.ScenarioEvidence  `json:"scenario_evidence,omitempty"`
+	Evidence         []openspec.ScenarioEvidence `json:"evidence,omitempty"`
+	OutcomeRecorded  bool                        `json:"outcome_recorded,omitempty"`
+	OutcomeError     string                      `json:"outcome_error,omitempty"`
+	ArtifactRecorded bool                        `json:"artifact_recorded,omitempty"`
 }
 
 type RegressionCLIReport struct {
 	eval.RegressionReport
-	ScenarioEvidence *openspec.ScenarioEvidence `json:"scenario_evidence,omitempty"`
-	OutcomeRecorded  bool                       `json:"outcome_recorded,omitempty"`
-	ArtifactRecorded bool                       `json:"artifact_recorded,omitempty"`
+	ScenarioEvidence *openspec.ScenarioEvidence  `json:"scenario_evidence,omitempty"`
+	Evidence         []openspec.ScenarioEvidence `json:"evidence,omitempty"`
+	OutcomeRecorded  bool                        `json:"outcome_recorded,omitempty"`
+	OutcomeError     string                      `json:"outcome_error,omitempty"`
+	ArtifactRecorded bool                        `json:"artifact_recorded,omitempty"`
 }
 
 const evaluateUsage = `использование:
-  vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME] -cmd "<cmd>" [-cmd ...]
-  vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME]`
+  vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 5m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME ...] -cmd "<cmd>" [-cmd ...]
+  vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 5m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME ...]`
 
 type EvaluateOptions struct {
 	Ref            string
@@ -62,6 +66,7 @@ type EvaluateOptions struct {
 	Pkg            string
 	Test           string
 	Scenario       string
+	Scenarios      []string
 	Cmds           []string
 	HasRunTrap     bool
 	ExtraArgs      []string
@@ -103,7 +108,10 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 	baseTrim := strings.TrimSpace(opts.Base)
 	pkgTrim := strings.TrimSpace(opts.Pkg)
 	testTrim := strings.TrimSpace(opts.Test)
-	scenarioTrim := strings.TrimSpace(opts.Scenario)
+	scenarios, err := resolveEvaluateScenarios(opts.Scenario, opts.Scenarios)
+	if err != nil {
+		return err
+	}
 	if opts.CompareBase {
 		if opts.Runner != "" || pkgTrim != "" || testTrim != "" {
 			return errors.New("флаг -compare-base несовместим с регрессионным режимом (-pkg/-test/-runner)")
@@ -111,7 +119,7 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 	} else if opts.Mutate && (opts.Runner != "" || pkgTrim != "" || testTrim != "") {
 		return errors.New("флаг -mutate несовместим с регрессионным режимом (-pkg/-test/-runner)")
 	} else if opts.Runner != "" || baseTrim != "" || pkgTrim != "" || testTrim != "" {
-		return runRegressionEvaluate(ctx, c, hooks, out, strings.TrimSpace(dir), baseTrim, strings.TrimSpace(ref), pkgTrim, testTrim, scenarioTrim, opts.Runner, cmds, timeout)
+		return runRegressionEvaluate(ctx, c, hooks, out, strings.TrimSpace(dir), baseTrim, strings.TrimSpace(ref), pkgTrim, testTrim, scenarios, opts.Runner, cmds, timeout)
 	}
 	if opts.Mutate {
 		if opts.MutateMax < 0 {
@@ -124,11 +132,6 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 
 	if len(cmds) == 0 {
 		return errors.New("укажите хотя бы одну команду проверки через -cmd")
-	}
-	if scenarioTrim != "" {
-		if err := validateScenarioName(scenarioTrim); err != nil {
-			return err
-		}
 	}
 
 	report, err := eval.Evaluate(ctx, eval.Request{
@@ -151,16 +154,19 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 	}
 
 	payload := EvalCLIReport{Report: report}
-	if scenarioTrim != "" {
-		ev, err := BuildEvalScenarioEvidence(scenarioTrim, report)
+	if len(scenarios) > 0 {
+		evs, err := BuildEvalScenarioEvidences(scenarios, report)
 		if err != nil {
 			return err
 		}
-		payload.ScenarioEvidence = ev
+		payload.Evidence = evs
+		if len(evs) == 1 {
+			payload.ScenarioEvidence = &evs[0]
+		}
 	}
 	if !report.DirtyAfterEval {
 		if report.Passed {
-			payload.OutcomeRecorded = RecordEvalReportOutcome(c, ctx, strings.TrimSpace(dir), report)
+			payload.OutcomeRecorded, payload.OutcomeError = RecordEvalReportOutcomeWithError(c, ctx, strings.TrimSpace(dir), report)
 		}
 		if hooks.RecordEvalArtifact != nil {
 			payload.ArtifactRecorded = hooks.RecordEvalArtifact(ctx, strings.TrimSpace(dir), report)
@@ -205,7 +211,7 @@ func FormatEvaluateFailure(report eval.Report, minMutationScore float64) error {
 	return fmt.Errorf("проверки evaluator завершились с ошибкой: tree:%s evidence:%s", report.TreeSHA, report.EvidenceSHA256)
 }
 
-func runRegressionEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, out io.Writer, dir, baseRef, headRef, pkg, testName, scenario, runner string, cmds []string, timeout time.Duration) error {
+func runRegressionEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, out io.Writer, dir, baseRef, headRef, pkg, testName string, scenarios []string, runner string, cmds []string, timeout time.Duration) error {
 	var command string
 	if runner == "junit" {
 		if len(cmds) != 1 {
@@ -217,11 +223,6 @@ func runRegressionEvaluate(ctx context.Context, c deskclient.Client, hooks Evalu
 	}
 	if baseRef == "" || pkg == "" || testName == "" {
 		return errors.New("для регрессионного режима укажите -base, -pkg и -test")
-	}
-	if scenario != "" {
-		if err := validateScenarioName(scenario); err != nil {
-			return err
-		}
 	}
 
 	report, err := eval.EvaluateRegression(ctx, eval.RegressionRequest{
@@ -241,16 +242,19 @@ func runRegressionEvaluate(ctx context.Context, c deskclient.Client, hooks Evalu
 	}
 
 	payload := RegressionCLIReport{RegressionReport: report}
-	if scenario != "" {
-		ev, err := BuildRegressionScenarioEvidence(scenario, report)
+	if len(scenarios) > 0 {
+		evs, err := BuildRegressionScenarioEvidences(scenarios, report)
 		if err != nil {
 			return err
 		}
-		payload.ScenarioEvidence = ev
+		payload.Evidence = evs
+		if len(evs) == 1 {
+			payload.ScenarioEvidence = &evs[0]
+		}
 	}
 	if !report.HeadRun.DirtyAfterEval && !report.BaseRun.DirtyAfterEval {
 		if report.Passed && report.Verdict == eval.VerdictConfirmed {
-			payload.OutcomeRecorded = RecordRegressionReportOutcome(c, ctx, dir, report)
+			payload.OutcomeRecorded, payload.OutcomeError = RecordRegressionReportOutcomeWithError(c, ctx, dir, report)
 		}
 		if hooks.RecordRegressionArtifact != nil {
 			payload.ArtifactRecorded = hooks.RecordRegressionArtifact(ctx, dir, report)
@@ -275,6 +279,60 @@ func validateScenarioName(scenario string) error {
 		return errors.New("параметр -scenario должен быть непустой строкой до 200 символов без управляющих символов")
 	}
 	return nil
+}
+
+func resolveEvaluateScenarios(single string, many []string) ([]string, error) {
+	total := len(many)
+	if strings.TrimSpace(single) != "" {
+		total++
+	}
+	if total == 0 {
+		return nil, nil
+	}
+	raw := make([]string, 0, total)
+	if strings.TrimSpace(single) != "" {
+		raw = append(raw, single)
+	}
+	raw = append(raw, many...)
+
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		if err := validateScenarioName(item); err != nil {
+			return nil, err
+		}
+		trimmed := strings.TrimSpace(item)
+		if _, dup := seen[trimmed]; dup {
+			return nil, fmt.Errorf("повтор сценария %q", trimmed)
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+func BuildEvalScenarioEvidences(scenarios []string, report eval.Report) ([]openspec.ScenarioEvidence, error) {
+	out := make([]openspec.ScenarioEvidence, 0, len(scenarios))
+	for _, sc := range scenarios {
+		ev, err := BuildEvalScenarioEvidence(sc, report)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ev)
+	}
+	return out, nil
+}
+
+func BuildRegressionScenarioEvidences(scenarios []string, report eval.RegressionReport) ([]openspec.ScenarioEvidence, error) {
+	out := make([]openspec.ScenarioEvidence, 0, len(scenarios))
+	for _, sc := range scenarios {
+		ev, err := BuildRegressionScenarioEvidence(sc, report)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ev)
+	}
+	return out, nil
 }
 
 func FormatEvalTestCommands(checks []eval.CheckResult) string {

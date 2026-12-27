@@ -22,7 +22,7 @@ import (
 
 const (
 	// DefaultTimeout is the default execution timeout for an evaluation run.
-	DefaultTimeout = 2 * time.Minute
+	DefaultTimeout = 5 * time.Minute
 	// MaxOutputBytes bounds captured combined command output to the last 8 KiB.
 	MaxOutputBytes = 8 * 1024
 )
@@ -198,6 +198,7 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		return Report{}, err
 	}
 	defer cleanupGoTmpDir()
+	cmdEnv = isolateEvalHostCLISemDir(cmdEnv)
 
 	for _, cmdStr := range commands {
 		res := runSingleCommand(evalCtx, slot.Dir, cmdEnv, cmdStr)
@@ -524,7 +525,7 @@ func cleanCommandEnvWith(base []string, defaultGoMaxProcs int) []string {
 	for _, entry := range base {
 		k, _, _ := strings.Cut(entry, "=")
 		switch k {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "VRN_HOST_CLI_SEM_DIR":
 			continue
 		default:
 			out = append(out, entry)
