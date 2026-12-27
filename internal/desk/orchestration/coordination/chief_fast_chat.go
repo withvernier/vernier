@@ -454,6 +454,9 @@ func (e *ChiefEngine) executeFastChatTurn(
 		pgops.LogNonFatalErr("chief.fast_chat_build_prompt", err)
 		return dbgen.CoordinatorTurn{}, true, nil
 	}
+	if directTurn, handled, directErr := e.tryExecuteDirectFastChat(ctx, q, snap, sess, batch, instr, pktRaw, prompt); handled {
+		return directTurn, false, directErr
+	}
 	fastProfileID, fastProfile, profErr := e.resolveFastChiefProfile(snap.ChiefSettings)
 	if profErr != nil {
 		return dbgen.CoordinatorTurn{}, false, fmt.Errorf("fast chat zero-tool profile: %w", profErr)
