@@ -173,6 +173,35 @@ func resolveBuiltinDerivedRule(ctx context.Context, repoPath, head string, rule 
 	if err != nil {
 		return fmt.Errorf("не удалось подтвердить выходы %q: %w", rule.Regen, err)
 	}
+	verified := make(map[string]struct{})
+	var verifiedPaths []string
+	for entry := range strings.SplitSeq(string(raw), "\x00") {
+		name, ok := strings.CutPrefix(entry, head+":"+prefix)
+		if !ok {
+			continue
+		}
+		full := prefix + name
+		if !regularDerivedMode(entries[full]) {
+			continue
+		}
+		if _, seen := verified[full]; !seen {
+			verified[full] = struct{}{}
+			verifiedPaths = append(verifiedPaths, full)
+		}
+	}
+	if len(verifiedPaths) == 0 {
+		return fmt.Errorf("неполные выходы генератора %q", rule.Regen)
+	}
+	allGenerated := true
+	for path, mode := range entries {
+		if !strings.HasPrefix(path, prefix) || mode == "040000" {
+			continue
+		}
+		if _, ok := verified[path]; !ok {
+			allGenerated = false
+			break
+		}
+	}
 	rule.Paths = nil
 	if rule.Regen == DerivedAPI {
 		if entries[builtinOpenAPIPath] != "100644" {
@@ -180,15 +209,10 @@ func resolveBuiltinDerivedRule(ctx context.Context, repoPath, head string, rule 
 		}
 		rule.Paths = append(rule.Paths, builtinOpenAPIPath)
 	}
-	for entry := range strings.SplitSeq(string(raw), "\x00") {
-		name, ok := strings.CutPrefix(entry, head+":"+prefix)
-		if ok && regularDerivedMode(entries[prefix+name]) {
-			rule.Paths = append(rule.Paths, prefix+name)
-		}
+	if allGenerated {
+		rule.Paths = append(rule.Paths, prefix)
 	}
-	if len(rule.Paths) == 0 || (rule.Regen == DerivedAPI && len(rule.Paths) == 1) {
-		return fmt.Errorf("неполные выходы генератора %q", rule.Regen)
-	}
+	rule.Paths = append(rule.Paths, verifiedPaths...)
 	return nil
 }
 
