@@ -66,15 +66,11 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		var body struct {
-			Commands []BotCommand `json:"commands"`
-		}
+		var body struct{ Commands []BotCommand `json:"commands"` }
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode setMyCommands: %v", err)
 		}
-		mu.Lock()
-		registered = body.Commands
-		mu.Unlock()
+		mu.Lock(); registered = body.Commands; mu.Unlock()
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer okSrv.Close()
@@ -83,10 +79,8 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
-	mu.Lock()
-	got := append([]BotCommand(nil), registered...)
-	mu.Unlock()
-	want := []string{"status", "pending", "wave", "merge", "reload", "developer", "task", "stop", "pause", "resume", "help"}
+	mu.Lock(); got := append([]BotCommand(nil), registered...); mu.Unlock()
+	want := []string{"status", "pending", "wave", "merge", "reload", "developer", "task", "watch", "unwatch", "stop", "pause", "resume", "help"}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d commands (%+v), want %d", len(got), got, len(want))
 	}
@@ -131,9 +125,7 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		mu.Lock()
-		shouldFail := failNext
-		mu.Unlock()
+		mu.Lock(); shouldFail := failNext; mu.Unlock()
 		if shouldFail {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":500,"description":"upstream error for bot%s"}`, testBotToken)
@@ -143,9 +135,7 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode sendChatAction: %v", err)
 		}
-		mu.Lock()
-		actions = append(actions, req)
-		mu.Unlock()
+		mu.Lock(); actions = append(actions, req); mu.Unlock()
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer srv.Close()
@@ -451,23 +441,15 @@ func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 			var body capturedSendMsg
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			sends = append(sends, body)
-			mu.Unlock()
+			mu.Lock(); sends = append(sends, body); mu.Unlock()
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":701,"chat":{"id":700001,"type":"private"}}}`)
 		case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
-			mu.Lock()
-			cleared++
-			mu.Unlock()
+			mu.Lock(); cleared++; mu.Unlock()
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
-			var body struct {
-				Text string `json:"text"`
-			}
+			var body struct{ Text string `json:"text"` }
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			answers = append(answers, body.Text)
-			mu.Unlock()
+			mu.Lock(); answers = append(answers, body.Text); mu.Unlock()
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		default:
 			http.NotFound(w, r)
@@ -587,6 +569,25 @@ func TestCompletionAndMergeHTMLRenderingNoButtons(t *testing.T) {
 	for i, s := range sends {
 		if s.ParseMode != ParseModeHTML || s.ReplyMarkup != nil || !strings.HasPrefix(s.Text, "✅ <b>VRN-") {
 			t.Fatalf("send[%d] must be clean HTML without inline buttons: %+v", i, s)
+		}
+	}
+}
+
+func TestWatchSlashCommands(t *testing.T) {
+	for _, tc := range []struct{ text, cmd, key string }{
+		{"/watch", "watch", ""}, {"/watch@VernierBot", "watch", ""},
+		{"/watch VRN-1348", "watch", "VRN-1348"}, {"/watch vrn-1348", "watch", "VRN-1348"},
+		{"/watch PROJ-42", "watch", "PROJ-42"}, {"/watch@VernierBot proj-42", "watch", "PROJ-42"},
+		{"/unwatch VRN-1348", "unwatch", "VRN-1348"}, {"/unwatch proj-42", "unwatch", "PROJ-42"},
+	} {
+		ev := parseSlashCommand(1, 10, testUserID, testChatID, tc.text)
+		if ev == nil || ev.Kind != KindCommand || ev.Command != tc.cmd || ev.TaskKey != tc.key {
+			t.Fatalf("parseSlashCommand(%q) = %+v, want cmd=%q key=%q", tc.text, ev, tc.cmd, tc.key)
+		}
+	}
+	for _, bad := range []string{"/watch bad", "/watch VRN-0", "/watch 123-45", "/watch VRN-1 extra", "/unwatch", "/unwatch invalid", "/unwatch PROJ-0"} {
+		if ev := parseSlashCommand(2, 11, testUserID, testChatID, bad); ev != nil {
+			t.Fatalf("parseSlashCommand(%q) = %+v, want nil", bad, ev)
 		}
 	}
 }
