@@ -67,6 +67,9 @@ func DefaultBotCommands() []BotCommand {
 	return []BotCommand{
 		{Command: "status", Description: "Статус смены и активных задач"},
 		{Command: "pending", Description: "Ожидающие решения и вопросы"},
+		WaveBotCommand(),
+		MergeBotCommand(),
+		ReloadBotCommand(),
 		{Command: "task", Description: "Создать задачу: /task <описание>"},
 		{Command: "stop", Description: "Остановить задачу: /stop VRN-N"},
 		{Command: "pause", Description: "Приостановить автозапуск новых задач"},
@@ -379,15 +382,10 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *Inbo
 			ev.Kind, ev.Command, ev.Text = KindTaskPrompt, "task", arg
 			return ev
 		}
+	case "/merge", "/reload":
+		return parseMergeReloadSlash(ev, cmd, arg)
 	}
 	return nil
-}
-
-func splitSlashToken(text string) (string, string) {
-	if idx := strings.IndexFunc(text, unicode.IsSpace); idx >= 0 {
-		return strings.TrimSpace(text[:idx]), strings.TrimSpace(text[idx:])
-	}
-	return strings.TrimSpace(text), ""
 }
 
 func extractFallbackCorrelation(replyText string) (CorrelationEntry, bool) {
@@ -424,18 +422,6 @@ func isReturnReasonPrompt(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "возврат") || strings.Contains(lower, "причин") ||
 		strings.Contains(lower, "return reason") || strings.Contains(lower, "reason for return")
-}
-
-func (p *Plugin) registerBotCommandsBestEffort(ctx context.Context, bot *BotClient) {
-	if bot == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, setMyCommandsTimeout)
-	defer cancel()
-	_ = bot.SetMyCommands(cmdCtx, DefaultBotCommands())
 }
 
 func (p *Plugin) handleTelegramChatAction(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -217,6 +217,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	if action, value, ok := ParseWaveCallback(cb.Data); ok {
 		return r.routeWaveCallback(ctx, updateID, cb, chatID, userID, action, value)
 	}
+	if ev, handled, err := r.routeMergeReloadCallback(ctx, updateID, cb, chatID, userID); handled {
+		return ev, err
+	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
 		return nil, nil

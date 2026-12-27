@@ -86,7 +86,7 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 	mu.Lock()
 	got := append([]BotCommand(nil), registered...)
 	mu.Unlock()
-	want := []string{"status", "pending", "task", "stop", "pause", "resume", "help"}
+	want := []string{"status", "pending", "wave", "merge", "reload", "task", "stop", "pause", "resume", "help"}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d commands (%+v), want %d", len(got), got, len(want))
 	}
