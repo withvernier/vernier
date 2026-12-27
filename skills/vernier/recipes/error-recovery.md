@@ -1,19 +1,24 @@
-# Рецепт: Восстановление после ошибок
+# Восстановление после ошибок
 
-Быстрая таблица симптомов и команд восстановления. Сначала читай `remediation.next_cmd` в ответе CLI.
+Сначала читай `remediation.next_cmd` в ответе `vrn agent`.
 
-| Ошибка / симптом | Причина | Восстановление |
+| Симптом | Причина | Восстановление |
 |---|---|---|
-| `409` / `снимок устарел` | Ревизия изменилась | Перечитай `brief`/`show VRN-N`, возьми новый `rev` и повтори 1 раз |
-| `tree_sha` (нет прогона) | Нет `check-outcome` для `HEAD` | Запусти `evaluate -ref HEAD -scenario "<CHECK>" -cmd "<cmd>"` в worktree (`outcome_recorded: true`) |
-| `outside allowed_paths` | Файл вне `-path` части | Не обходи хук: `discover -title "..." -body "..." -path <p>` или `ask` и стоп |
-| `dirty_after_eval` | `-cmd` изменил worktree | Вынеси tmp/кеш в `/tmp` или `t.TempDir()`, перекоммить и повтори `evaluate` |
-| `ErrTaintBlocked` (`403`) | Запуск/линия под taint | Стоп правок; `progress VRN-N -rev "$REV" -part R1 -body "..."`, жди `endorse_run` |
-| `checks_due` | Нет `-evidence` или `-check` | Прогони `evaluate -ref HEAD` по всем `-check` и пересдай с `-evidence -` |
-| `test-guard` `assertions_reduced` after a split | Counts are per test name | Keep the original assertions under that test name and rerun the guard |
-| Check also fails on `main` | Pre-existing failure | Confirm the same failure on the unchanged base with a targeted check. Report the SHA and failure via `progress` and `friction` and request a scope decision if blocked |
-| `mergeBlocked`/`dirtyPaths` | Грязный чекаут/конфликт | Проверь `show VRN-N`, не трогай чужой `main`; в worktree: `merge-sync` (`--continue`/`--abort`) |
-| `нет приёмки коммита <sha>` на `start` | На ветке есть коммит до `start` | Откати ветку на `main` (или принятую базу), вызови `vrn agent start`, затем `git cherry-pick <sha>` |
-| `CheckDiff(base, HEAD)` после rebase | База `run.BaseSha` разошлась | `vrn agent stop`, `git reset --hard main`, `vrn agent start` (новый `run`), перенеси правки |
-| `connection refused` к `vrn-desk` | Desk перезапустился/сменил порт | Проверь активный порт (`lsof` / повтор после старта) и перезапусти `vrn agent watch` |
-| Legacy `checks_due` после `-impact` | Текст `-row` не изменился | Уточни текст `-row` с `-impact R1` (сброс версии в `stale`), пересдай `evaluate` + `submit -evidence -` |
+| `409` / устарел снимок | Сменилась ревизия | Обнови `brief`/`show -compact`, повтори 1 раз |
+| `tree_sha` | Нет прогона `HEAD` | `evaluate -ref HEAD -scenario "<C>" -cmd "<cmd>"` (`outcome_recorded: true`) |
+| `outside allowed_paths` | Файл вне `-path` | `vrn agent discover` или `ask` и стоп (хук не обходи) |
+| `PreToolUse` shell/scope | Вне worktree, отн. путь `vrn`, `VAR=$(...)` в read-only, цепочка `git worktree add` | `vrn agent` (абс. путь), standalone `git worktree add`, в памяти; в `zsh` — `printf '%s'` |
+| `coedit_conflict` | Файл изменён на диске | Перечитай файл и повтори правку |
+| `hold_active=true` | Активен hold | Read-only; стоп правок, жди снятия (`wait`/`watch`) |
+| `Stop-gate` блокирует | Упал `.vrn/checks.json` (`when_changed`) или `task_attention` | Почини проверку (`check_outcome`) или закрой `attention list`/`resolve` |
+| `PolicyLease` / `403` | Истёк/отозван lease (45s/60s, SSE) | Сверь `next -compact` и `check-write -all`, следуй `remediation.next_cmd` |
+| `TrajectoryTracker` | Цикл отказов/правок | Прерви повторы, разбери причину или `ask` |
+| `dirty_after_eval` | `-cmd` изменил worktree | Пиши артефакты тестов во временный каталог теста/память, перекоммить, повтори `evaluate` |
+| `ErrTaintBlocked` (`403`) | Запуск под taint | Стоп правок; `progress ...`, жди `endorse_run` |
+| `checks_due` | Нет `-evidence`/`-check` | `evaluate -ref HEAD` (`.evidence`) и `submit -evidence -` |
+| `assertions_reduced` | Ослаблены проверки | Верни assertions под исходным именем, повтори `test-guard` |
+| Сбой на `main` | Дефект базы | Подтверди на чистой базе, сообщи SHA в `progress` и `friction` |
+| `mergeBlocked`/`dirtyPaths` | Конфликт/грязная копия | Не трогай чужой `main`; в worktree: `merge-sync -target <br>` (`--continue`/`--abort`) |
+| Коммит до `start`/rebase | Разошлась `run.BaseSha` | `stop` -> `git reset --hard main` -> `start` -> `cherry-pick` |
+| `connection refused` | Сменился порт Desk | Проверь порт и перезапусти `vrn agent watch` |
+| Legacy `checks_due` (`-impact`) | `-row` не менялся | Уточни `-row` с `-impact R1`, повтори `evaluate` + `submit -evidence -` |

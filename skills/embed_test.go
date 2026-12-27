@@ -194,3 +194,95 @@ func TestSkillSHA256Deterministic(t *testing.T) {
 		t.Fatalf("path rename must change digest: %s", shaC)
 	}
 }
+
+func TestSkillAndRecipeContracts(t *testing.T) {
+	skillRaw, err := ReadFile(SkillPath)
+	if err != nil {
+		t.Fatalf("ReadFile(SkillPath) failed: %v", err)
+	}
+	skillText := string(skillRaw)
+	for _, forbidden := range []string{"./bin/vrn", "../../bin/vrn", "/tmp/", "mktemp"} {
+		if strings.Contains(skillText, forbidden) {
+			t.Errorf("SKILL.md must not contain forbidden pattern %q", forbidden)
+		}
+	}
+	for _, token := range []string{
+		"check-write", "-all", "Stop-gate", ".vrn/checks.json",
+		"PolicyLease", "coedit_conflict", "hold_active", "TrajectoryTracker",
+		"task_attention", ".evidence", "merge-sync -target",
+		"ADR-0064", "ADR-0065", "ADR-0066",
+		"vrn plugin", "vrn rag", "vrn config", "vrn login", "vrn logout",
+	} {
+		if !strings.Contains(skillText, token) {
+			t.Errorf("SKILL.md missing required updated contract token %q", token)
+		}
+	}
+
+	openAIRaw, err := ReadFile(OpenAIYAMLPath)
+	if err != nil {
+		t.Fatalf("ReadFile(OpenAIYAMLPath) failed: %v", err)
+	}
+	openAIText := string(openAIRaw)
+	for _, token := range []string{"display_name:", "short_description:", "default_prompt:", "vrn agent"} {
+		if !strings.Contains(openAIText, token) {
+			t.Errorf("agents/openai.yaml missing required token %q", token)
+		}
+	}
+
+	commonForbidden := []string{"/tmp/", "mktemp", "../../bin/vrn", "./bin/vrn"}
+	cases := []struct {
+		rel       string
+		required  []string
+		forbidden []string
+	}{
+		{
+			rel: "recipes/evaluate-and-submit.md",
+			required: []string{
+				".evidence", ".scenario_evidence", "check-write", "-all",
+				"Stop-gate", ".vrn/checks.json", "task_attention", "printf", "-no-push",
+			},
+			forbidden: append(slices.Clone(commonForbidden), "/tmp/ev1.json"),
+		},
+		{
+			rel:       "recipes/discovery.md",
+			required:  []string{"discovery draft", "discovery check", "discovery promote", "PreToolUse"},
+			forbidden: append(slices.Clone(commonForbidden), `> "$file"`),
+		},
+		{
+			rel: "recipes/error-recovery.md",
+			required: []string{
+				"coedit_conflict", "hold_active", "Stop-gate", "PolicyLease",
+				"TrajectoryTracker", "merge-sync -target", "task_attention",
+			},
+			forbidden: append(slices.Clone(commonForbidden), "в /tmp", "merge-sync -branch"),
+		},
+		{
+			rel:       "recipes/plan-l2.md",
+			required:  []string{"520", "proposal", "check-write", "-all", ".evidence", "code refs"},
+			forbidden: commonForbidden,
+		},
+		{
+			rel:       "recipes/adversarial-self-review.md",
+			required:  []string{"Stop-gate", "task_attention", ".evidence", "520", "check-write"},
+			forbidden: commonForbidden,
+		},
+	}
+
+	for _, tc := range cases {
+		raw, rerr := ReadFile("vernier/" + tc.rel)
+		if rerr != nil {
+			t.Fatalf("ReadFile(vernier/%s) failed: %v", tc.rel, rerr)
+		}
+		text := string(raw)
+		for _, tok := range tc.required {
+			if !strings.Contains(text, tok) {
+				t.Errorf("%s missing required token %q", tc.rel, tok)
+			}
+		}
+		for _, tok := range tc.forbidden {
+			if strings.Contains(text, tok) {
+				t.Errorf("%s must not contain forbidden anti-pattern %q", tc.rel, tok)
+			}
+		}
+	}
+}

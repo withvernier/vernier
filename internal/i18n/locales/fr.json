@@ -17,7 +17,7 @@
   "cli.help.doctor": "Utilisation :\n  vrn doctor [--brownfield]\n\nVérifie l'état de l'environnement, les hooks agy/codex, vrn.rules, OpenSpec et le serveur local vrn-desk.\n\nOptions :\n  --brownfield  Vérifier la préparation brownfield d'un dépôt existant",
   "cli.help.i18n": "Utilisation :\n  vrn i18n [--json]\n\nAffiche la langue active du CLI, la résolution d'environnement (VRN_LANG/LC_ALL/LC_MESSAGES/LANG), les langues prises en charge et le nombre de clés.\n\nOptions :\n  --json    Afficher la sortie au format JSON",
   "cli.help.init": "Utilisation :\n  vrn init [--dry-run]\n\nInitialise OpenSpec (openspec/) et les hooks de cycle de vie agy/codex dans le dépôt Git courant.\n\nOptions :\n  --dry-run    Afficher le plan de modifications sans écrire de fichiers",
-  "cli.help.worktree": "Utilisation :\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\nAudite et nettoie en toute sécurité les Git worktrees inactifs.\n\nSous-commandes :\n  audit     Lister tous les worktrees et copies obsolètes sans les supprimer\n  prune     Supprimer les worktrees obsolètes sûrs (prend en charge --dry-run)",
+  "cli.help.worktree": "Utilisation :\n  vrn worktree audit [--stale-after 1h]\n  vrn worktree prune [--stale-after 1h] [--dry-run]\n\nAudite et nettoie en toute sécurité les Git worktrees inactifs.\n\nSous-commandes :\n  audit     Lister tous les worktrees et copies obsolètes sans les supprimer\n  prune     Supprimer les worktrees obsolètes sûrs (prend en charge --dry-run)",
   "cli.i18n.catalog_keys": "Clés du catalogue : {count}",
   "cli.i18n.current_locale": "Langue active : {locale}",
   "cli.i18n.supported_locales": "Langues prises en charge : {locales}",
