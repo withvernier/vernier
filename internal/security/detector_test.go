@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -139,14 +142,102 @@ func TestScanAndRedactHonorCancelledContext(t *testing.T) {
 
 func TestFailClosedOnDetectorInitError(t *testing.T) {
 	initErr := errors.New("boom")
-	if _, _, err := scanWithDetector(context.Background(), nil, initErr, "hello"); !errors.Is(err, initErr) {
+	if _, err := scanWithDetector(context.Background(), nil, initErr, "hello"); !errors.Is(err, initErr) {
 		t.Fatalf("expected fail-closed init error, got %v", err)
 	}
 	if _, _, err := redactWithDetector(context.Background(), nil, initErr, "hello"); !errors.Is(err, initErr) {
 		t.Fatalf("expected fail-closed redact error, got %v", err)
 	}
-	if _, _, err := scanWithDetector(context.Background(), nil, nil, "hello"); err == nil {
+	if _, err := scanWithDetector(context.Background(), nil, nil, "hello"); err == nil {
 		t.Fatal("expected fail-closed error on nil detector")
+	}
+}
+
+func TestScanStringDetectsExtendedSecretFamilies(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "anthropic",
+			input: "val=" + strings.Join([]string{"sk", "ant", "api03", strings.Repeat("aB12", 9)}, "-"),
+		},
+		{
+			name:  "slack",
+			input: "val=" + strings.Join([]string{"xoxb", "123456789012", "1234567890123", strings.Repeat("Xy78", 6)}, "-"),
+		},
+		{
+			name:  "gitlab",
+			input: "val=" + strings.Join([]string{"glpat", strings.Repeat("Zz91", 6)}, "-"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			has, findings, err := HasSecrets(ctx, tc.input)
+			if err != nil || !has || len(findings) == 0 {
+				t.Fatalf("HasSecrets(%s) = (%v, %+v, %v)", tc.name, has, findings, err)
+			}
+		})
+	}
+}
+
+func TestPluginDetectorRoundTripAndFailClosed(t *testing.T) {
+	if _, err := NewPluginDetector("   "); err == nil {
+		t.Fatal("expected error for empty plugin binary path")
+	}
+	missing, err := NewPluginDetector(filepath.Join(t.TempDir(), "does-not-exist"))
+	if err != nil {
+		t.Fatalf("NewPluginDetector: %v", err)
+	}
+	defer missing.Close()
+	if _, err := missing.Scan(context.Background(), "token="+syntheticGitHubPAT()); err == nil {
+		t.Fatal("expected fail-closed error when plugin binary is missing")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	scriptPath := filepath.Join(t.TempDir(), "mock-secret-scan.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"plugin/initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocol_version":1}}\n'
+      ;;
+    *'"secret/scan"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"findings":[{"rule_id":"github-pat","start_line":1,"redacted":"[REDACTED:github-pat]"}]}}\n'
+      ;;
+    *'"secret/redact"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"text":"token=[REDACTED:github-pat]","findings":[{"rule_id":"github-pat","start_line":1,"redacted":"[REDACTED:github-pat]"}]}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write mock plugin: %v", err)
+	}
+
+	det, err := NewPluginDetector(scriptPath)
+	if err != nil {
+		t.Fatalf("NewPluginDetector: %v", err)
+	}
+	defer det.Close()
+
+	findings, err := scanWithDetector(context.Background(), det, nil, "token="+syntheticGitHubPAT())
+	if err != nil || len(findings) != 1 || findings[0].RuleID != "github-pat" {
+		t.Fatalf("plugin Scan = (%+v, %v)", findings, err)
+	}
+	redacted, rFindings, err := redactWithDetector(context.Background(), det, nil, "token="+syntheticGitHubPAT())
+	if err != nil || len(rFindings) != 1 || redacted != "token=[REDACTED:github-pat]" {
+		t.Fatalf("plugin Redact = (%q, %+v, %v)", redacted, rFindings, err)
+	}
+
+	SetDefaultDetector(det)
+	defer ResetDefaultDetector()
+	diFindings, err := ScanString(context.Background(), "token="+syntheticGitHubPAT())
+	if err != nil || len(diFindings) != 1 || diFindings[0].RuleID != "github-pat" {
+		t.Fatalf("DI ScanString = (%+v, %v)", diFindings, err)
 	}
 }
 
