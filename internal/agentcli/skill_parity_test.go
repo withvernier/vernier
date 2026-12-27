@@ -53,7 +53,9 @@ func TestSkillCommandParity(t *testing.T) {
 		"search", "proposal", "ask", "critical", "progress", "discover",
 		"plan", "check", "start", "check-write", "test-guard", "evaluate",
 		"audit", "stop", "submit", "consult", "handoff", "wait", "merge-sync",
-		"wave",
+		"wave", "metrics", "uri", "artifact", "discovery", "journal",
+		"attention", "rag", "research", "friction", "merge-checks", "intake",
+		"fleet",
 	}
 	for _, cmd := range agentCommands {
 		pattern := regexp.MustCompile(`(?m)(?:^|[^a-zA-Z0-9_-])` + regexp.QuoteMeta(cmd) + `(?:$|[^a-zA-Z0-9_-])`)
@@ -70,6 +72,12 @@ func TestSkillCommandParity(t *testing.T) {
 		"vrn close",
 		"vrn backup",
 		"vrn worktree prune",
+		"vrn plugin",
+		"vrn rag",
+		"vrn config",
+		"vrn doctor",
+		"vrn login",
+		"vrn logout",
 	}
 	for _, op := range operatorBoundaries {
 		if !strings.Contains(allDocs, op) {
@@ -160,6 +168,8 @@ func TestSkillOperationalContracts(t *testing.T) {
 		"vrn agent code",
 		"checks_due",
 		"-impact",
+		"-target",
+		"-all",
 		"wait -request",
 		"headless",
 		"Chrome",
@@ -172,6 +182,15 @@ func TestSkillOperationalContracts(t *testing.T) {
 		"/api/oob/",
 		"spec archive",
 		"vrn agent spec archive",
+		"when_changed",
+		".vrn/checks.json",
+		"ToolsBridge",
+		"Vernier stack v1",
+		"ADR-0064",
+		"ADR-0065",
+		"ADR-0066",
+		"PolicyLease",
+		"coedit_conflict",
 	}
 	for _, token := range contracts {
 		if !strings.Contains(allDocs, token) {

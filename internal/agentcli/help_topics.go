@@ -7,15 +7,15 @@ vrn-agent [-port 8791] COMMAND
   ack [-consumer NAME] [-project NAME] [-task VRN-N [-run ID]] -cursor TOKEN
   review REQUEST
   brief [-holder AGENT] [-ready] [-compact]
-  doctor [-brownfield]
-  worktree audit [-stale-after 72h]
-  spec list [-full] | spec show NAME | spec validate [CHANGE] | spec archive SLUG [--dry-run] [--dir DIR] | spec (abstract|overview|read|ls|tree) VERNIER_URI
+  doctor [-brownfield] [-garden]
+  worktree audit [-stale-after 1h] [-branch NAME]
+  spec list [-full] | spec show NAME | spec validate [CHANGE] | spec archive SLUG [--dry-run] [--dir DIR] | spec (abstract|overview|read|ls|tree|browse) VERNIER_URI
   adr list | adr show ADR-NNNN
   arch trace [-full] [CAPABILITY|COMPONENT|ADR-NNNN|FILE]
-  arch check [-reflexion] [-strict] [-erosion] [-base REF] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]
+  arch check [-reflexion] [-strict] [-erosion] [-base REF] [-max-func-lines N] [-max-file-lines N] [-max-nesting N] [-max-cognitive-complexity N] [-max-clone-ratio F] [-dir DIR]
   arch bootstrap [-dir DIR] [--write] [--force]
   code (map [DIR] [-budget 8192] | outline PATH | refs SYMBOL [DIR] | impact PATH_OR_SYMBOL... | http [-snapshot FILE] [-base REF]) [-dir ROOT]
-  context [VRN-N] [--part R<N>] [--tier auto|l0|l1|l2] [--since CURSOR] [--search QUERY]
+  context [VRN-N] [--part R<N>] [--tier auto|l0|l1|l2] [--with-cursor] [--since CURSOR] [--search QUERY]
   next [-compact] VRN-N
   show [-compact] VRN-N
   thread LETTER
@@ -28,29 +28,32 @@ vrn-agent [-port 8791] COMMAND
   plan VRN-N -rev N -row TEXT [-source ID] [-path PATH ...] [-depends REF ...] [-input VRN-M:R1 ...] [-check SCENARIO ...] [-row TEXT ...] [-spec FILE.md | -change SLUG [-draft DIR]] [-pdf NAME.pdf ...] [-impact R1 ...] [-replace]
   check VRN-N -rev N -check ID (-pass | -fail) [-body TEXT] [-digest SHA256]
   start VRN-N -rev N -part R1 [-holder AGENT]
-  check-write VRN-N -run ID -part R1 -path PATH [-path PATH ...]
+  check-write VRN-N -run ID -part R1 (-all | -path PATH [-path PATH ...])
   test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]
-  evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base REF]] -cmd CMD [-cmd ...]
+  evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base REF]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME ...] -cmd CMD [-cmd ...]
   stop VRN-N -rev N -run ID [-holder AGENT]
-  submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-issue KEY -jira-body TEXT]
+  submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-no-push] [-issue KEY -jira-body TEXT]
   metrics [-window 7d]
   artifact attach -kind KIND -file PATH [-run ID | -request ID | -task VRN-N -part R1] [-caption TEXT] [-group KEY] [-variant VARIANT]
-  discovery (init | check FILE | promote FILE -id ID -rev N)
+  discovery (draft | check FILE | promote FILE -id ID -rev N)
   audit [-dir DIR] [-warn-only] [PATH ...]
   consult VRN-N [-part R1] [-to AGENT] [-rev N -body TEXT [-reply LETTER] [-holder AGENT]]
   handoff show VRN-N -run ID -part R1 -to AGENT [-holder AGENT]
   handoff offer VRN-N -rev N -run ID -part R1 -to AGENT [-holder AGENT] [-body TEXT]
+  handoff watch -handoff ID [-timeout 2m]
   handoff accept VRN-N -rev N -handoff ID -holder AGENT -accept [-body TEXT]
   handoff decline VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]
   handoff cancel VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]
   wait (-letter N | -request N | --reply-to N) [-timeout 2m]
   wave (spawn -parent-run ID (-workers JSON | -workers-file PATH) | status -wave ID)
+  attention (list [-task VRN-N] [-run ID] | resolve -id ID -run RUN -outcome OUTCOME)
+  uri (parse | format | validate | normalize) URI
   journal (list [-pinned] [-kind KIND] [-date YYYY-MM-DD] | show ID | search QUERY)
-  rag (sources | search QUERY | read [-toc] RAG_URI)
+  rag (sources | search [-source KEY] [-authority 1..4] [-limit 8] QUERY | read [-toc] [-section TITLE] [-max-bytes 12000] RAG_URI)
   research (search [-sources arxiv,openalex] [-limit N] [-offline] QUERY | fetch ID)
   friction (-category CAT [-severity low|med|high] [-summary TEXT] [-suggestion TEXT] | list)
   merge-checks list [-repo KEY]
-  merge-sync [-branch main] [--continue | --abort]
+  merge-sync [-target main] [-dir .] [--continue | --abort]
   intake (list [-status STATUS] [-limit N] | show ID)
   fleet (status | logs ID)
 Use -body - to read stdin.`
