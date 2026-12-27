@@ -137,8 +137,24 @@ func preflightActionWithRevFloor(a *App, ctx context.Context, c Command) (*trans
 	}
 }
 
+const (
+	defaultApplyChangeTimeout = 12 * time.Second
+	submitApplyChangeTimeout  = 45 * time.Second
+)
+
+func applyChangeTimeout(action string) time.Duration {
+	if action == "submit" {
+		return submitApplyChangeTimeout
+	}
+	return defaultApplyChangeTimeout
+}
+
 func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	timeout := applyChangeTimeout(c.Action)
+	if c.Action == "submit" {
+		_ = routes.ExtendWriteDeadline(ctx, timeout+5*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if c.Action == "return_merge" {
 		unlock, err := a.mergeService().GuardMergeReturn(ctx)
@@ -161,10 +177,12 @@ func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, er
 	if !perTask {
 		preLockTasks = resolvePreLockTaskIDs(a, ctx, c)
 	}
+	ctx, postCommit := transaction.WithPostCommitHooks(ctx)
 	var result transaction.Result
 	var event *NotifyEvent
 	var nextRev int64
 	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+		postCommit.Reset()
 		repo := a.project
 		if repo == "" && preflight != nil {
 			repo = preflight.Repository()
@@ -190,6 +208,7 @@ func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, er
 	if err != nil {
 		return result, err
 	}
+	postCommit.Run(ctx)
 	publishChangeResult(ctx, a, c, &result, nextRev, event)
 	return result, nil
 }

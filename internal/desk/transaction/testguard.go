@@ -49,7 +49,12 @@ func (w Work) checkTestGuard(c Command) (*testGuardEval, error) {
 		return nil, problem("Репозиторий не подключен")
 	}
 
-	report, err := repo.CheckTestWeakening(w.Context, baseSHA, c.SHA)
+	var report gitcheck.TestWeakeningReport
+	if pf := ActionPreflightFromContext(w.Context); pf.matchesTestGuard(c, repoKey, baseSHA) {
+		report, err = pf.testGuardReport, pf.testGuardErr
+	} else {
+		report, err = repo.CheckTestWeakening(w.Context, baseSHA, c.SHA)
+	}
 	if err != nil {
 		return nil, problem(fmt.Sprintf("%s: проверка ослабления тестов не выполнена: %s", c.Part, err))
 	}

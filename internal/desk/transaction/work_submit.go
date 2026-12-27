@@ -429,7 +429,13 @@ func (w Work) saveResultRisk(c Command, request int64, repo gitcheck.Repository)
 		base = row.BaseSha
 		scope = reviewpolicy.JSONPathsToStrings(row.Paths)
 	}
-	stats, err := repo.DiffStats(w.Context, base, c.SHA)
+	var stats gitcheck.DiffStats
+	var err error
+	if pf := ActionPreflightFromContext(w.Context); pf.matchesDiffStats(c, repo.Key, base) {
+		stats, err = pf.diffStats, pf.diffStatsErr
+	} else {
+		stats, err = repo.DiffStats(w.Context, base, c.SHA)
+	}
 	if err != nil {
 		stats = gitcheck.DiffStats{Paths: scope, Unknown: true}
 	}

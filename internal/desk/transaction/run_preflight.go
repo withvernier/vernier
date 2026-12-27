@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,29 +16,40 @@ import (
 type actionPreflightKey struct{}
 
 type ActionPreflight struct {
-	action      string
-	task        string
-	part        string
-	plan        int
-	run         int64
-	repo        string
-	root        string
-	branch      string
-	base        string
-	sha         string
-	scope       []string
-	remote      bool
-	remoteRef   string
-	head        string
-	headErr     error
-	contains    bool
-	diffChecked bool
-	diffErr     error
-	candChecked bool
-	candDigest  string
-	candDiv     gitcheck.Divergence
-	candErr     error
-	factSheet   json.RawMessage
+	action             string
+	task               string
+	part               string
+	plan               int
+	run                int64
+	repo               string
+	root               string
+	branch             string
+	base               string
+	sha                string
+	scope              []string
+	remote             bool
+	remoteRef          string
+	head               string
+	headErr            error
+	contains           bool
+	diffChecked        bool
+	diffErr            error
+	candChecked        bool
+	candDigest         string
+	candDiv            gitcheck.Divergence
+	candErr            error
+	testGuardChecked   bool
+	testGuardReport    gitcheck.TestWeakeningReport
+	testGuardErr       error
+	diffBlobsChecked   bool
+	diffBlobs          map[string]string
+	diffBlobsErr       error
+	baseTreeSHA        string
+	diffStatsChecked   bool
+	diffStats          gitcheck.DiffStats
+	diffStatsErr       error
+	factSheet          json.RawMessage
+	factSheetAttempted bool
 }
 
 func WithActionPreflight(ctx context.Context, pf *ActionPreflight) context.Context {
@@ -86,6 +98,25 @@ func (pf *ActionPreflight) matchesCandidate(c Command, repo string, scope []stri
 		pf.repo == repo && pf.branch == c.Branch && pf.sha == c.SHA &&
 		pf.remote == wantRemote && pf.remoteRef == wantRemoteRef &&
 		slices.Equal(pf.scope, scope)
+}
+
+func (pf *ActionPreflight) matchesTestGuard(c Command, repoKey, baseSHA string) bool {
+	return pf != nil && pf.action == "submit" && pf.testGuardChecked &&
+		pf.run == c.Run && pf.task == c.Task && pf.part == c.Part &&
+		pf.repo == repoKey && pf.base == baseSHA && pf.sha == c.SHA
+}
+
+func (pf *ActionPreflight) matchesDiffBlobs(repoKey, baseSHA, headSHA string) bool {
+	return pf != nil && pf.action == "submit" && pf.diffBlobsChecked &&
+		strings.EqualFold(strings.TrimSpace(pf.repo), strings.TrimSpace(repoKey)) &&
+		strings.EqualFold(strings.TrimSpace(pf.base), strings.TrimSpace(baseSHA)) &&
+		strings.EqualFold(strings.TrimSpace(pf.sha), strings.TrimSpace(headSHA))
+}
+
+func (pf *ActionPreflight) matchesDiffStats(c Command, repoKey, baseSHA string) bool {
+	return pf != nil && pf.action == "submit" && pf.diffStatsChecked &&
+		pf.run == c.Run && pf.task == c.Task && pf.part == c.Part &&
+		pf.repo == repoKey && pf.base == baseSHA && pf.sha == c.SHA
 }
 
 func (a *Services) PreflightAction(ctx context.Context, c Command) (*ActionPreflight, error) {
@@ -199,7 +230,22 @@ func (a *Services) PreflightSubmit(ctx context.Context, q *dbgen.Queries, c Comm
 		if pf.diffErr == nil {
 			pf.candDiv, pf.candDigest, pf.candErr = preflightCandidateForCommand(ctx, q, c, r, paths, true, isRemote, remoteRef)
 			pf.candChecked = true
+			pf.testGuardReport, pf.testGuardErr = r.CheckTestWeakening(ctx, row.BaseSha, c.SHA)
+			pf.testGuardChecked = true
+			pf.diffBlobs, pf.diffBlobsErr = r.DiffFileBlobs(ctx, row.BaseSha, c.SHA)
+			pf.diffBlobsChecked = true
+			if baseSHA := strings.ToLower(strings.TrimSpace(row.BaseSha)); snapshotFullSHAPattern.MatchString(baseSHA) {
+				if resolvedBaseTree, err := r.CommitTreeSHA(ctx, baseSHA); err == nil {
+					resolvedBaseTree = strings.ToLower(strings.TrimSpace(resolvedBaseTree))
+					if snapshotFullSHAPattern.MatchString(resolvedBaseTree) {
+						pf.baseTreeSHA = resolvedBaseTree
+					}
+				}
+			}
+			pf.diffStats, pf.diffStatsErr = r.DiffStats(ctx, row.BaseSha, c.SHA)
+			pf.diffStatsChecked = true
 			pf.factSheet = preflightCommitFactSheet(ctx, q, c, r, row.BaseSha)
+			pf.factSheetAttempted = true
 		}
 	}
 	return pf, nil

@@ -3,6 +3,8 @@
 package testguard
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,7 +12,9 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/gitcheck/gitcmd"
 )
@@ -106,12 +110,7 @@ func AnalyzeTestPair(file string, beforeSrc, afterSrc []byte) ([]TestWeakeningFi
 	if err != nil {
 		return nil, err
 	}
-	return compareAnalyzedTestFiles([]analyzedTestFile{{
-		path:        file,
-		lang:        classifyTestFile(file),
-		beforeTests: beforeTests,
-		afterTests:  afterTests,
-	}}), nil
+	return compareAnalyzedTestFiles([]analyzedTestFile{{path: file, lang: classifyTestFile(file), beforeTests: beforeTests, afterTests: afterTests}}), nil
 }
 
 func firstNewSkipLine(beforeLines, afterLines []int) int {
@@ -140,16 +139,12 @@ func firstNewSkipLine(beforeLines, afterLines []int) int {
 
 func sortTestWeakeningFindings(findings []TestWeakeningFinding) {
 	slices.SortFunc(findings, func(a, b TestWeakeningFinding) int {
-		if a.File != b.File {
-			return strings.Compare(a.File, b.File)
-		}
-		if a.Line != b.Line {
-			return a.Line - b.Line
-		}
-		if a.Function != b.Function {
-			return strings.Compare(a.Function, b.Function)
-		}
-		return strings.Compare(string(a.Kind), string(b.Kind))
+		return cmp.Or(
+			strings.Compare(a.File, b.File),
+			cmp.Compare(a.Line, b.Line),
+			strings.Compare(a.Function, b.Function),
+			strings.Compare(string(a.Kind), string(b.Kind)),
+		)
 	})
 }
 
@@ -165,25 +160,16 @@ type digestEntry struct {
 func ComputeTestWeakeningDigest(findings []TestWeakeningFinding) string {
 	sorted := append([]TestWeakeningFinding(nil), findings...)
 	sortTestWeakeningFindings(sorted)
-	items := make([]digestEntry, 0, len(sorted))
-	for _, f := range sorted {
-		items = append(items, digestEntry{
-			File:        f.File,
-			Function:    f.Function,
-			Kind:        f.Kind,
-			BeforeCount: f.BeforeCount,
-			AfterCount:  f.AfterCount,
-		})
+	items := make([]digestEntry, len(sorted))
+	for i, f := range sorted {
+		items[i] = digestEntry{f.File, f.Function, f.Kind, f.BeforeCount, f.AfterCount}
 	}
 	raw, _ := json.Marshal(items)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 type rawDiffEntry struct {
-	oldMode string
-	newMode string
-	status  string
-	path    string
+	oldMode, newMode, oldOID, newOID, status, path string
 }
 
 func parseRawDiffZ(raw []byte) ([]rawDiffEntry, error) {
@@ -198,6 +184,8 @@ func parseRawDiffZ(raw []byte) ([]rawDiffEntry, error) {
 		entries = append(entries, rawDiffEntry{
 			oldMode: strings.TrimPrefix(fields[0], ":"),
 			newMode: fields[1],
+			oldOID:  fields[2],
+			newOID:  fields[3],
 			status:  fields[4],
 			path:    name,
 		})
@@ -206,20 +194,53 @@ func parseRawDiffZ(raw []byte) ([]rawDiffEntry, error) {
 	return entries, nil
 }
 
+func readBlobsBatch(ctx context.Context, r gitcmd.Repo, oids []string) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(oids))
+	unique := make([]string, 0, len(oids))
+	var input strings.Builder
+	for _, oid := range oids {
+		if _, seen := out[oid]; oid == "" || seen {
+			continue
+		}
+		out[oid] = nil
+		unique = append(unique, oid)
+		input.WriteString(oid + "\n")
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := r.IsolatedCommand(ctx, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(input.String())
+	data, err := gitcmd.CommandOutput(ctx, cmd)
+	if err != nil {
+		return nil, errors.New("не удалось прочитать блобы Git")
+	}
+	for _, oid := range unique {
+		header, rest, ok := bytes.Cut(data, []byte("\n"))
+		parts := strings.Fields(string(header))
+		if !ok || len(parts) != 3 || parts[1] != "blob" {
+			return nil, fmt.Errorf("не удалось прочитать объект %s", oid)
+		}
+		size, perr := strconv.Atoi(parts[2])
+		if perr != nil || size < 0 || len(rest) <= size || rest[size] != '\n' {
+			return nil, fmt.Errorf("не удалось прочитать объект %s", oid)
+		}
+		out[oid], data = rest[:size:size], rest[size+1:]
+	}
+	return out, nil
+}
+
 // CheckTestWeakening compares changed and deleted supported test files between base and head commits.
 func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (TestWeakeningReport, error) {
-	report := TestWeakeningReport{
-		BaseSHA:      base,
-		HeadSHA:      head,
-		FilesChecked: []string{},
-		Findings:     []TestWeakeningFinding{},
-	}
+	report := TestWeakeningReport{BaseSHA: base, HeadSHA: head, FilesChecked: []string{}, Findings: []TestWeakeningFinding{}}
 	for _, sha := range []string{base, head} {
 		if err := r.CheckCommit(ctx, sha); err != nil {
 			return report, err
 		}
 	}
-	raw, err := r.Raw(ctx, "diff", "--raw", "--no-renames", "-z",
+	raw, err := r.Raw(ctx, "diff", "--raw", "--full-index", "--no-renames", "-z",
 		"--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--ignore-submodules=none",
 		base, head, "--")
 	if err != nil {
@@ -230,33 +251,25 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 		return report, err
 	}
 
-	deletedProdDirs := collectDeletedProdDirs(entries)
-	analyzed := make([]analyzedTestFile, 0, len(entries))
-	deletedIdx := make([]int, 0)
-	prodChanges := make([]ProdFileChange, 0)
-	testSources := map[string][]byte{}
+	type pendingTest struct {
+		e         rawDiffEntry
+		lang      testLang
+		isDeleted bool
+	}
+	var prodEntries []rawDiffEntry
+	var testEntries []pendingTest
+	var oids []string
 	for _, e := range entries {
 		lang := classifyTestFile(e.path)
 		if lang == langNone {
 			if classifyProdFile(e.path) == prodLangNone || e.status == "D" || e.newMode == "000000" || e.newMode == "120000" || !gitcmd.ValidPath(e.path) {
 				continue
 			}
-			var beforeSrc, afterSrc []byte
 			if e.status != "A" && e.oldMode != "000000" {
-				beforeSrc, err = r.Blob(ctx, base, e.path)
-				if err != nil {
-					return report, err
-				}
+				oids = append(oids, e.oldOID)
 			}
-			afterSrc, err = r.Blob(ctx, head, e.path)
-			if err != nil {
-				return report, err
-			}
-			prodChanges = append(prodChanges, ProdFileChange{
-				Path:      e.path,
-				BeforeSrc: beforeSrc,
-				AfterSrc:  afterSrc,
-			})
+			oids = append(oids, e.newOID)
+			prodEntries = append(prodEntries, e)
 			continue
 		}
 		if !gitcmd.ValidPath(e.path) {
@@ -265,43 +278,55 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 		if e.newMode == "120000" {
 			return report, fmt.Errorf("изменение символической ссылки %q запрещено", e.path)
 		}
-		report.FilesChecked = append(report.FilesChecked, e.path)
-
-		var beforeSrc, afterSrc []byte
-		if e.status != "A" && e.oldMode != "000000" {
-			beforeSrc, err = r.Blob(ctx, base, e.path)
-			if err != nil {
-				return report, err
-			}
-		}
 		isDeleted := e.status == "D" || e.newMode == "000000"
+		if e.status != "A" && e.oldMode != "000000" {
+			oids = append(oids, e.oldOID)
+		}
 		if !isDeleted {
-			afterSrc, err = r.Blob(ctx, head, e.path)
-			if err != nil {
-				return report, err
-			}
-			testSources[e.path] = afterSrc
+			oids = append(oids, e.newOID)
 		}
-		beforeTests, err := analyzeTestSource(e.path, beforeSrc)
-		if err != nil {
-			return report, err
-		}
-		afterTests, err := analyzeTestSource(e.path, afterSrc)
-		if err != nil {
-			return report, err
-		}
-		if isDeleted {
-			deletedIdx = append(deletedIdx, len(analyzed))
-		}
-		analyzed = append(analyzed, analyzedTestFile{
-			path:        e.path,
-			lang:        lang,
-			beforeTests: beforeTests,
-			afterTests:  afterTests,
-		})
+		testEntries = append(testEntries, pendingTest{e: e, lang: lang, isDeleted: isDeleted})
+	}
+	blobs, err := readBlobsBatch(ctx, r, oids)
+	if err != nil {
+		return report, err
 	}
 
-	markRemovedPackageTests(analyzed, deletedIdx, deletedProdDirs, commitHasRemainingProdFiles(ctx, r, head))
+	blobOf := func(ok bool, oid string) []byte {
+		if !ok {
+			return nil
+		}
+		return blobs[oid]
+	}
+	prodChanges := make([]ProdFileChange, 0, len(prodEntries))
+	for _, e := range prodEntries {
+		prodChanges = append(prodChanges, ProdFileChange{Path: e.path, BeforeSrc: blobOf(e.status != "A" && e.oldMode != "000000", e.oldOID), AfterSrc: blobs[e.newOID]})
+	}
+	analyzed := make([]analyzedTestFile, 0, len(testEntries))
+	deletedIdx := make([]int, 0)
+	testSources := make(map[string][]byte, len(testEntries))
+	for _, t := range testEntries {
+		report.FilesChecked = append(report.FilesChecked, t.e.path)
+		beforeSrc := blobOf(t.e.status != "A" && t.e.oldMode != "000000", t.e.oldOID)
+		afterSrc := blobOf(!t.isDeleted, t.e.newOID)
+		if !t.isDeleted {
+			testSources[t.e.path] = afterSrc
+		}
+		beforeTests, err := analyzeTestSource(t.e.path, beforeSrc)
+		if err != nil {
+			return report, err
+		}
+		afterTests, err := analyzeTestSource(t.e.path, afterSrc)
+		if err != nil {
+			return report, err
+		}
+		if t.isDeleted {
+			deletedIdx = append(deletedIdx, len(analyzed))
+		}
+		analyzed = append(analyzed, analyzedTestFile{path: t.e.path, lang: t.lang, beforeTests: beforeTests, afterTests: afterTests})
+	}
+
+	markRemovedPackageTests(analyzed, deletedIdx, collectDeletedProdDirs(entries), commitHasRemainingProdFiles(ctx, r, head))
 	report.Findings = compareAnalyzedTestFiles(analyzed)
 	if len(prodChanges) > 0 {
 		report.Findings = append(report.Findings, analyzeProdDiffChanges(prodChanges, testSources, commitSiblingTestsLoader(ctx, r, head))...)
@@ -316,22 +341,17 @@ type dirLangKey struct {
 	lang prodLang
 }
 
-func prodLangForTestLang(kind testLang) prodLang {
-	switch kind {
-	case langGo:
-		return prodLangGo
-	case langTS, langTSX, langJS:
-		return prodLangJS
-	case langPython:
-		return prodLangPython
-	case langJava:
-		return prodLangJava
-	case langSwift:
-		return prodLangSwift
-	default:
-		return prodLangNone
-	}
+var testToProdLang = map[testLang]prodLang{
+	langGo:     prodLangGo,
+	langTS:     prodLangJS,
+	langTSX:    prodLangJS,
+	langJS:     prodLangJS,
+	langPython: prodLangPython,
+	langJava:   prodLangJava,
+	langSwift:  prodLangSwift,
 }
+
+func prodLangForTestLang(kind testLang) prodLang { return testToProdLang[kind] }
 
 func collectDeletedProdDirs(entries []rawDiffEntry) map[dirLangKey]bool {
 	out := map[dirLangKey]bool{}
@@ -349,12 +369,7 @@ func collectDeletedProdDirs(entries []rawDiffEntry) map[dirLangKey]bool {
 	return out
 }
 
-func markRemovedPackageTests(
-	analyzed []analyzedTestFile,
-	deletedIdx []int,
-	deletedProdDirs map[dirLangKey]bool,
-	hasRemainingProd func(dir string, lang prodLang) bool,
-) {
+func markRemovedPackageTests(analyzed []analyzedTestFile, deletedIdx []int, deletedProdDirs map[dirLangKey]bool, hasRemainingProd func(string, prodLang) bool) {
 	if len(deletedIdx) == 0 || len(deletedProdDirs) == 0 {
 		return
 	}
@@ -402,20 +417,33 @@ func commitHasRemainingProdFiles(ctx context.Context, r gitcmd.Repo, commit stri
 
 func commitSiblingTestsLoader(ctx context.Context, r gitcmd.Repo, commit string) func(dir string) map[string][]byte {
 	return func(dir string) map[string][]byte {
-		args := []string{"ls-tree", "-z", "--name-only", commit}
+		args := []string{"ls-tree", "-z", commit}
 		if dir != "" && dir != "." {
-			args = append(args, dir+"/")
+			args = append(args, "--", dir+"/")
 		}
 		raw, err := r.Raw(ctx, args...)
 		if err != nil {
 			return nil
 		}
-		out := map[string][]byte{}
-		for name := range strings.SplitSeq(string(raw), "\x00") {
-			if name == "" || classifyTestFile(name) == langNone || !gitcmd.ValidPath(name) {
+		nameToOID := map[string]string{}
+		var oids []string
+		for entry := range strings.SplitSeq(string(raw), "\x00") {
+			meta, name, ok := strings.Cut(entry, "\t")
+			if !ok || name == "" || classifyTestFile(name) == langNone || !gitcmd.ValidPath(name) {
 				continue
 			}
-			if data, berr := r.Blob(ctx, commit, name); berr == nil && len(data) > 0 {
+			if f := strings.Fields(meta); len(f) == 3 && f[1] == "blob" {
+				nameToOID[name] = f[2]
+				oids = append(oids, f[2])
+			}
+		}
+		blobs, err := readBlobsBatch(ctx, r, oids)
+		if err != nil {
+			return nil
+		}
+		out := make(map[string][]byte, len(nameToOID))
+		for name, oid := range nameToOID {
+			if data := blobs[oid]; len(data) > 0 {
 				out[name] = data
 			}
 		}
@@ -533,14 +561,7 @@ func splitDiffLines(src []byte) []string {
 }
 
 func makeProdFinding(kind TestWeakeningKind, severity, file, fn string, line int, msg string) TestWeakeningFinding {
-	f := TestWeakeningFinding{
-		Kind:     kind,
-		Severity: severity,
-		File:     file,
-		Function: fn,
-		Line:     line,
-		Message:  msg,
-	}
+	f := TestWeakeningFinding{Kind: kind, Severity: severity, File: file, Function: fn, Line: line, Message: msg}
 	f.Remediation = buildProdDiffRemediation(f)
 	return f
 }

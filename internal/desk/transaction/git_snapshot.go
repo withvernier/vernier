@@ -123,16 +123,26 @@ func (w Work) persistReviewGitSnapshot(
 	if !snapshotFullSHAPattern.MatchString(baseSHA) {
 		baseSHA = ""
 	}
+	pf := ActionPreflightFromContext(w.Context)
+	pfBlobsMatched := pf.matchesDiffBlobs(repoKey, baseSHA, headSHA)
 	baseTreeSHA := ""
 	if baseSHA != "" {
-		if resolvedBaseTree, err := repo.CommitTreeSHA(w.Context, baseSHA); err == nil {
+		if pfBlobsMatched && snapshotFullSHAPattern.MatchString(pf.baseTreeSHA) {
+			baseTreeSHA = pf.baseTreeSHA
+		} else if resolvedBaseTree, err := repo.CommitTreeSHA(w.Context, baseSHA); err == nil {
 			resolvedBaseTree = strings.ToLower(strings.TrimSpace(resolvedBaseTree))
 			if snapshotFullSHAPattern.MatchString(resolvedBaseTree) {
 				baseTreeSHA = resolvedBaseTree
 			}
 		}
 	}
-	blobs, err := repo.DiffFileBlobs(w.Context, baseSHA, headSHA)
+	var blobs map[string]string
+	var err error
+	if pfBlobsMatched {
+		blobs, err = pf.diffBlobs, pf.diffBlobsErr
+	} else {
+		blobs, err = repo.DiffFileBlobs(w.Context, baseSHA, headSHA)
+	}
 	if err != nil && baseSHA != "" {
 		blobs, err = repo.DiffFileBlobs(w.Context, "", headSHA)
 	}

@@ -158,7 +158,12 @@ func (w Work) checkUnobservedDiff(c Command) (*unobservedDiffAcceptance, error) 
 	if !ok {
 		return nil, problem("Репозиторий не подключен")
 	}
-	diffBlobs, err := repo.DiffFileBlobs(w.Context, runCtx.BaseSha, c.SHA)
+	var diffBlobs map[string]string
+	if pf := ActionPreflightFromContext(w.Context); pf.matchesDiffBlobs(runCtx.Repo, runCtx.BaseSha, c.SHA) {
+		diffBlobs, err = pf.diffBlobs, pf.diffBlobsErr
+	} else {
+		diffBlobs, err = repo.DiffFileBlobs(w.Context, runCtx.BaseSha, c.SHA)
+	}
 	if err != nil {
 		return nil, problem(fmt.Sprintf("%s: проверка unobserved_diff не выполнена: %s", c.Part, err))
 	}
