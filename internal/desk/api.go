@@ -404,8 +404,8 @@ func mountPluginsMux(mux *http.ServeMux, a *App) {
 
 type appTelegramActions struct {
 	*runtime.TelegramDeskBridge
+	app *App
 }
-
 var (
 	_ plugindesk.TelegramExtendedDeskActions = appTelegramActions{}
 	_ plugindesk.TelegramCardDeskActions     = appTelegramActions{}
@@ -444,7 +444,7 @@ func (a appTelegramActions) ListPending(ctx context.Context) ([]plugindesk.Teleg
 
 func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 	startTelegramActionCardPusher(a)
-	return appTelegramActions{TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
+	return appTelegramActions{app: a, TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
 		Queries: func() (*dbgen.Queries, error) {
 			if a == nil || a.db == nil {
 				return nil, errors.New("telegram bridge: desk app database unavailable")

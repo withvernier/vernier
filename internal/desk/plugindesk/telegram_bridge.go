@@ -23,7 +23,7 @@ import (
 
 const (
 	// DefaultTelegramPluginID is the canonical manifest ID of vrn-plugin-telegram.
-	DefaultTelegramPluginID = "vrn-plugin-telegram"
+	DefaultTelegramPluginID       = "vrn-plugin-telegram"
 	telegramMethodPollOnce        = "telegram/poll_once"
 	telegramMethodReply           = "telegram/reply"
 	telegramAwaitReturnCmd        = "await_return_reason"
@@ -46,17 +46,17 @@ type (
 		MessageID        int64  `json:"message_id,omitempty"`
 		ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
 		CallbackQueryID  string `json:"callback_query_id,omitempty"`
-		UserID          string `json:"user_id"`
-		ChatID         string `json:"chat_id"`
-		ChatType       string `json:"chat_type,omitempty"`
-		TaskKey        string `json:"task_key,omitempty"`
-		QuestionID     string `json:"question_id,omitempty"`
-		ReviewID       string `json:"review_id,omitempty"`
-		Rev            int64  `json:"rev,omitempty"`
-		Action         string `json:"action,omitempty"`
-		Command        string `json:"command,omitempty"`
-		Text           string `json:"text,omitempty"`
-		AwaitingReason bool   `json:"awaiting_reason,omitempty"`
+		UserID           string `json:"user_id"`
+		ChatID           string `json:"chat_id"`
+		ChatType         string `json:"chat_type,omitempty"`
+		TaskKey          string `json:"task_key,omitempty"`
+		QuestionID       string `json:"question_id,omitempty"`
+		ReviewID         string `json:"review_id,omitempty"`
+		Rev              int64  `json:"rev,omitempty"`
+		Action           string `json:"action,omitempty"`
+		Command          string `json:"command,omitempty"`
+		Text             string `json:"text,omitempty"`
+		AwaitingReason   bool   `json:"awaiting_reason,omitempty"`
 	}
 	TelegramReplyParams struct {
 		Text                  string `json:"text"`
@@ -105,7 +105,7 @@ type (
 		ExternalID string `json:"external_id,omitempty"`
 		Error      string `json:"error,omitempty"`
 	}
-	notifySenderFunc func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
+	notifySenderFunc       func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
 	registryTelegramClient struct {
 		reg *plugins.Registry
 		rpc TelegramRPCInvoker
@@ -259,6 +259,7 @@ func (b *TelegramBridge) Start(ctx context.Context) {
 		lifeCtx, cancel := context.WithCancel(cmp.Or(ctx, context.Background()))
 		b.running, b.lifeCtx, b.lifeCancel, b.done = true, lifeCtx, cancel, make(chan struct{})
 		b.startStateWorker()
+		b.startReloadNotificationCheck(lifeCtx)
 		go b.pollLoop(lifeCtx, b.done)
 	}
 }
