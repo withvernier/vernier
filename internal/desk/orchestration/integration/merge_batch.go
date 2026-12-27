@@ -37,6 +37,7 @@ type MergeBatchRequest struct {
 	Confirm         bool             `json:"confirm_l4" required:"false"`
 	CleanupWorktree bool             `json:"cleanup_worktree,omitempty" required:"false"`
 	Background      bool             `json:"background,omitempty" required:"false"`
+	SelfHeal        bool             `json:"self_heal,omitempty" required:"false"`
 }
 
 type mergeBatchMergedItem struct {
@@ -50,16 +51,19 @@ type mergeBatchMergedItem struct {
 
 type MergeBatchResponse struct {
 	Rev          int64                  `json:"rev,omitempty"`
-	Merged       bool                   `json:"merged"`
-	Verified     bool                   `json:"verified"`
-	Pending      bool                   `json:"pending,omitempty"`
-	Mode         string                 `json:"mode"`
-	Target       string                 `json:"target"`
-	TargetHead   string                 `json:"targetHead,omitempty"`
-	CombinedTree string                 `json:"combinedTreeOid,omitempty"`
-	MergedCount  int                    `json:"mergedCount"`
-	RequestCount int                    `json:"requestCount"`
-	MergedItems  []mergeBatchMergedItem `json:"mergedItems"`
+	Merged       bool                    `json:"merged"`
+	Verified     bool                    `json:"verified"`
+	Pending      bool                    `json:"pending,omitempty"`
+	SelfHealed   bool                    `json:"selfHealed,omitempty"`
+	Mode         string                  `json:"mode"`
+	Target       string                  `json:"target"`
+	TargetHead   string                  `json:"targetHead,omitempty"`
+	CombinedTree string                  `json:"combinedTreeOid,omitempty"`
+	MergedCount  int                     `json:"mergedCount"`
+	RequestCount int                     `json:"requestCount"`
+	MergedItems  []mergeBatchMergedItem  `json:"mergedItems"`
+	SkippedItems []mergeBatchSkippedItem `json:"skippedItems,omitempty"`
+	Diagnostic   string                  `json:"diagnostic,omitempty"`
 }
 
 func (input MergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
@@ -128,6 +132,9 @@ type preparedBatchMerge struct {
 	Suite         mergeSuite
 	verified      gitcheck.VerifiedBatchIntegration
 	compat        gitcheck.BatchCompatibility
+	selfHealed    bool
+	skippedItems  []mergeBatchSkippedItem
+	diagnostic    string
 }
 
 type batchPlanRequests struct {
@@ -192,6 +199,7 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 		Rev:          rev,
 		Merged:       true,
 		Verified:     verified,
+		SelfHealed:   prep.selfHealed,
 		Mode:         "batch",
 		Target:       repo.Branch,
 		TargetHead:   appliedHead,
@@ -199,6 +207,8 @@ func (a *Service) MergeBatchFromMail(ctx context.Context, input MergeBatchReques
 		MergedCount:  len(mergedPlans),
 		RequestCount: len(requests),
 		MergedItems:  make([]mergeBatchMergedItem, 0, len(mergedPlans)),
+		SkippedItems: slices.Clone(prep.skippedItems),
+		Diagnostic:   prep.diagnostic,
 	}
 	pushWarn := pushOnMergeIfEnabled(ctx, repo.Path, repo.Branch)
 	for _, p := range mergedPlans {
@@ -255,41 +265,9 @@ func (a *Service) prepareBatchMerge(
 		return empty, err
 	}
 
-	rules, err := merge.ApprovedDerivedArtifactRules(repo)
-	if err != nil {
-		return empty, err
-	}
-	compat := repo.CheckBatchCompatibility(ctx, effectiveTargetHead, selected)
-	if len(compat.Conflicts) > 0 || len(compat.Compatible) != len(selected) {
-		diag := diagnoseBatchCompatFailure(ctx, repo, effectiveTargetHead, selected)
-		return empty, formatBatchConflictErrorWithDiagnostic(compat, diag)
-	}
-	suite, err := BatchIntegrationSuite(ctx, repo, effectiveTargetHead, compat.Compatible, data)
-	if err != nil {
-		return empty, err
-	}
-	transform := merge.DerivedTreeTransform(repo, rules, a.Worker.commandTimeout())
-	verified, verifiedCompat, err := checkBatchIntegrationWithCompat(
-		ctx, repo, effectiveTargetHead, selected, suite.ID, transform, suite.Run(repo), &compat,
+	return a.prepareBatchPlansWithDerivedAndBisect(
+		ctx, repo, input, effectiveTargetHead, snap, data, remainingBatchItems(items, selection.SkippedMerged), selected, expectedReqs,
 	)
-	if err != nil {
-		diag := diagnoseBatchIntegrationFailure(ctx, repo, effectiveTargetHead, selected, data, transform)
-		return empty, formatBatchFailureWithDiagnostic(err.Error(), diag)
-	}
-	if len(verifiedCompat.Conflicts) > 0 || len(verifiedCompat.Compatible) != len(selected) {
-		diag := diagnoseBatchCompatFailure(ctx, repo, effectiveTargetHead, selected)
-		return empty, formatBatchConflictErrorWithDiagnostic(verifiedCompat, diag)
-	}
-	return preparedBatchMerge{
-		rev:          snap.Rev,
-		targetHead:   effectiveTargetHead,
-		items:        remainingBatchItems(items, selection.SkippedMerged),
-		plans:        verified.Plans(),
-		expectedReqs: expectedReqs,
-		Suite:        suite,
-		verified:     verified,
-		compat:       verifiedCompat,
-	}, nil
 }
 
 func (a *Service) resolveBatchSelection(
@@ -322,7 +300,10 @@ func (a *Service) resolveBatchSelection(
 		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
 	}
 
-	livePlans := a.Integrations(ctx, data)
+	livePlans, err := a.promoteLiveBatchPlans(ctx, repo, a.Integrations(ctx, data), input, items, liveTargetHead)
+	if err != nil {
+		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
+	}
 	selection, err := selectBatchPlansWithTargetAdvance(ctx, repo, livePlans, input, items, liveTargetHead)
 	if err != nil {
 		return nil, merge.Snapshot{}, merge.BatchSelection{}, err
