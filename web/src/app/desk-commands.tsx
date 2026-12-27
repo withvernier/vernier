@@ -53,6 +53,7 @@ export interface DeskCommandsProps {
   setNewTaskOpen?: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   workspaceMaturity?: WorkspaceMaturityState;
+  hideChatButton?: boolean;
 }
 
 export function getNextSupportedLocale(current: Locale): Locale {
@@ -468,7 +469,7 @@ export function DeskCommands({
   activeOverlay, closeOverlay, toggleOverlay, openOverlay, activeRunsCount,
   dark, setDark, themePreference, activeThemePreset, systemThemePreset,
   setThemePreference, notifyEnabled, toggleNotifications, setShortcutsOpen,
-  workspaceMaturity,
+  workspaceMaturity, hideChatButton = false,
 }: DeskCommandsProps) {
   const t = useT();
   const isChatActive = activeOverlay?.kind === "chat" || activeOverlay?.kind === "coordinator";
@@ -519,15 +520,17 @@ export function DeskCommands({
         hideSecondaryLevels={hideSecondaryLevels}
       />
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle/80 hidden md:inline-block" />
-      <ChatOverlayButton
-        active={isChatActive}
-        activeRunsCount={totalActiveRuns}
-        stalledCount={stalledCount}
-        hasError={hasCoordError}
-        isBreakerPaused={isBreakerPaused}
-        unreadCount={chatBadgeUnread}
-        onClick={handleToggleChat}
-      />
+      {!hideChatButton && (
+        <ChatOverlayButton
+          active={isChatActive}
+          activeRunsCount={totalActiveRuns}
+          stalledCount={stalledCount}
+          hasError={hasCoordError}
+          isBreakerPaused={isBreakerPaused}
+          unreadCount={chatBadgeUnread}
+          onClick={handleToggleChat}
+        />
+      )}
       <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
       <UserAccountBadge />
       <DeskUtilitiesMenu

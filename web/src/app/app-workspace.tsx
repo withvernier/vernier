@@ -1,4 +1,5 @@
 import * as React from "react";
+import { FloatingChatFab } from "@/features/coordinator/floating-chat-fab";
 import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
 import { SlidingDesk } from "@/features/desk/sliding-desk";
 import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
@@ -132,6 +133,7 @@ export function AppWorkspaceHeader({
         setNewTaskOpen={setNewTaskOpen}
         setShortcutsOpen={setShortcutsOpen}
         workspaceMaturity={workspaceMaturity}
+        hideChatButton
       />
     </header>
   );
@@ -223,15 +225,57 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
 }
 
 function AppDeskContent({ workspace, controls }: WorkspaceViewProps) {
+  const [chatMinimized, setChatMinimized] = React.useState(false);
+  const [chatStreaming, setChatStreaming] = React.useState(false);
+  const isChatOpen =
+    workspace.activeOverlay?.kind === "chat" ||
+    workspace.activeOverlay?.kind === "coordinator";
+
+  React.useEffect(() => {
+    if (!isChatOpen && chatMinimized) setChatMinimized(false);
+    if (!isChatOpen && chatStreaming) setChatStreaming(false);
+  }, [isChatOpen, chatMinimized, chatStreaming]);
+
+  const handleOpenOrRestoreChat = React.useCallback(() => {
+    if (isChatOpen && chatMinimized) {
+      setChatMinimized(false);
+      return;
+    }
+    setChatMinimized(false);
+    workspace.openOverlay({ kind: "chat" });
+  }, [isChatOpen, chatMinimized, workspace.openOverlay]);
+
   return (
     <div className="relative h-full">
-      <AppDeskCanvas workspace={workspace} controls={controls} />
-      <AppDeskOverlay workspace={workspace} controls={controls} />
+      <AppDeskCanvas
+        workspace={workspace}
+        controls={controls}
+        chatMinimized={chatMinimized}
+      />
+      <AppDeskOverlay
+        workspace={workspace}
+        controls={controls}
+        chatMinimized={chatMinimized}
+        onMinimizeChat={() => setChatMinimized(true)}
+        onChatStreamingChange={setChatStreaming}
+      />
+      <FloatingChatFab
+        isLive={workspace.dataMode === "live" && workspace.desk.liveReady}
+        activeRunsCount={workspace.desk.activeRunsCount}
+        isOpen={isChatOpen}
+        minimized={chatMinimized}
+        isStreaming={chatStreaming}
+        onOpen={handleOpenOrRestoreChat}
+      />
     </div>
   );
 }
 
-function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
+function AppDeskCanvas({
+  workspace,
+  controls,
+  chatMinimized,
+}: WorkspaceViewProps & { chatMinimized: boolean }) {
   const {
     navigation, desk, activeOverlay, setActiveOverlay, setNewTaskOpen, entities,
     realityGraph, pendingCount, searchInputRef, workspaceMaturity,
@@ -277,9 +321,11 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         activeTrailRoot={activeTrailRoot}
         savedTrailCounts={savedTrailCounts}
         overlayMode={
-          activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today"
-            ? "chat"
-            : (activeOverlay?.kind ?? null)
+          chatMinimized && (activeOverlay?.kind === "chat" || activeOverlay?.kind === "coordinator")
+            ? null
+            : activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today"
+              ? "chat"
+              : (activeOverlay?.kind ?? null)
         }
         linkedSheetId={null}
         scope={scope}
@@ -330,7 +376,17 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
   );
 }
 
-function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
+function AppDeskOverlay({
+  workspace,
+  controls,
+  chatMinimized,
+  onMinimizeChat,
+  onChatStreamingChange,
+}: WorkspaceViewProps & {
+  chatMinimized: boolean;
+  onMinimizeChat: () => void;
+  onChatStreamingChange: (streaming: boolean) => void;
+}) {
   const {
     activeOverlay,
     closeOverlay,
@@ -406,6 +462,9 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       retrospectiveTask={canCreateRetrospectiveTask ? desk.retrospectiveTask : undefined}
       chiefChatDraft={navigation.persistedChiefChatDraft}
       onChiefChatDraftChange={navigation.persistChiefChatDraft}
+      chatMinimized={chatMinimized}
+      onMinimizeChat={onMinimizeChat}
+      onChatStreamingChange={onChatStreamingChange}
     />
   );
 }
