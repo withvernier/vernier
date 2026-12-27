@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -24,6 +25,7 @@ func RegenerateDerivedConflicts(ctx context.Context, gitDir, workDir, tmpRoot, b
 	if err := os.Mkdir(repeatDir, 0700); err != nil {
 		return "", err
 	}
+	workIdx := filepath.Join(tmpRoot, "work.index")
 	repeatIdx := filepath.Join(tmpRoot, "repeat.index")
 	if _, err := RunScratchGit(ctx, gitDir, repeatDir, repeatIdx, "read-tree", base); err != nil {
 		return "", err
@@ -31,30 +33,65 @@ func RegenerateDerivedConflicts(ctx context.Context, gitDir, workDir, tmpRoot, b
 	if _, err := RunScratchGit(ctx, gitDir, repeatDir, repeatIdx, "checkout-index", "-a", "-f"); err != nil {
 		return "", err
 	}
-	var expected string
-	for _, dir := range []string{workDir, repeatDir} {
-		tree := base
-		for _, rule := range rules {
-			if err := runMergeRegen(ctx, dir, rule.Regen, timeout); err != nil {
-				return "", err
-			}
-			nextTree, err := verifyBuiltinDerivedOutputs(ctx, gitDir, dir, tree, repeatIdx, rule)
-			if err != nil {
-				return "", err
-			}
-			tree = nextTree
-		}
-		for _, path := range conflicts {
-			if err := VerifyDerivedWorkFile(dir, path); err != nil {
-				return "", err
-			}
-		}
-		if expected != "" && tree != expected {
-			return "", errors.New("перегенерация derived_paths невоспроизводима")
-		}
-		expected = tree
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type regenTarget struct {
+		dir string
+		idx string
 	}
-	return expected, nil
+	targets := [2]regenTarget{
+		{dir: workDir, idx: workIdx},
+		{dir: repeatDir, idx: repeatIdx},
+	}
+	var trees [2]string
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(slot int, t regenTarget) {
+			defer wg.Done()
+			tree, err := runBuiltinDerivedRegenOnce(runCtx, gitDir, t.dir, t.idx, base, conflicts, rules, timeout)
+			if err != nil {
+				errs[slot] = err
+				cancel()
+				return
+			}
+			trees[slot] = tree
+		}(i, target)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return "", err
+		}
+	}
+	if trees[0] != trees[1] {
+		return "", errors.New("перегенерация derived_paths невоспроизводима")
+	}
+	return trees[0], nil
+}
+
+func runBuiltinDerivedRegenOnce(ctx context.Context, gitDir, dir, idx, base string, conflicts []string, rules []schedule.DerivedRule, timeout time.Duration) (string, error) {
+	tree := base
+	for _, rule := range rules {
+		if err := runMergeRegen(ctx, dir, rule.Regen, timeout); err != nil {
+			return "", err
+		}
+		nextTree, err := verifyBuiltinDerivedOutputs(ctx, gitDir, dir, tree, idx, rule)
+		if err != nil {
+			return "", err
+		}
+		tree = nextTree
+	}
+	for _, path := range conflicts {
+		if err := VerifyDerivedWorkFile(dir, path); err != nil {
+			return "", err
+		}
+	}
+	return tree, nil
 }
 
 func runMergeRegen(ctx context.Context, workDir, recipe string, timeout time.Duration) error {
