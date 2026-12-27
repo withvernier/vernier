@@ -120,24 +120,100 @@ INSERT INTO desk_pdf (request_id, name, digest, content)
 VALUES ($1, $2, $3, $4);
 
 -- name: ListActiveBranchRequiredChecks :many
+WITH candidates AS MATERIALIZED (
+    SELECT
+        t.id AS task_id,
+        t.kind,
+        t.closed_status,
+        i.number,
+        i.repo,
+        i.branch,
+        h.current_plan_rev AS plan_rev,
+        h.current_verdict AS verdict
+    FROM item i
+    JOIN task t ON t.id = i.task_id
+    JOIN task_plan_head h ON h.task_id = t.id
+    WHERE btrim(i.branch) = sqlc.arg(branch)::text
+      AND (sqlc.arg(repo)::text = '' OR btrim(i.repo) = sqlc.arg(repo)::text)
+      AND (sqlc.arg(exclude_task_id)::text = '' OR t.id::text <> sqlc.arg(exclude_task_id)::text)
+      AND t.closed_status IS NULL
+      AND EXISTS (
+          SELECT 1
+          FROM plan_part pp
+          WHERE pp.task_id = t.id
+            AND pp.plan_rev = h.current_plan_rev
+            AND cardinality(pp.required_checks) > 0
+      )
+),
+scored AS MATERIALIZED (
+    SELECT
+        c.task_id,
+        c.number,
+        c.repo,
+        c.branch,
+        c.plan_rev,
+        c.closed_status,
+        CASE
+            WHEN c.kind <> 'work' THEN ''
+            WHEN c.verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(c.verdict, 'review')
+            WHEN NOT EXISTS (
+                SELECT 1
+                FROM part_state_projection psp
+                WHERE psp.task_id = c.task_id
+                  AND psp.active
+            ) OR EXISTS (
+                SELECT 1
+                FROM part_state_projection psp
+                WHERE psp.task_id = c.task_id
+                  AND psp.active
+                  AND psp.state <> 'accepted'
+            ) THEN 'results_due'
+            WHEN EXISTS (
+                SELECT 1
+                FROM part_state_projection psp
+                CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+                WHERE psp.task_id = c.task_id
+                  AND psp.active
+                  AND NOT COALESCE((
+                      SELECT o.passed
+                      FROM check_attempt a
+                      LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                      WHERE a.request_id = psp.request_id
+                        AND a.check_key = k
+                      ORDER BY a.id DESC
+                      LIMIT 1
+                  ), false)
+            ) THEN 'checks_due'
+            WHEN EXISTS (
+                SELECT 1
+                FROM part_state_projection psp
+                CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+                WHERE psp.task_id = c.task_id
+                  AND psp.active
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM git_proof g
+                      WHERE g.request_id = psp.request_id
+                        AND g.repo = tb.key
+                        AND g.branch = tb.value
+                        AND g.reviewed_commit = psp.commits ->> tb.key
+                  )
+            ) THEN 'merge_due'
+            ELSE 'evidence_complete'
+        END::text AS state
+    FROM candidates c
+)
 SELECT
-    t.id::text AS task_id,
-    i.number,
-    i.repo,
-    i.branch,
-    COALESCE(t.closed_status, w.state, '')::text AS state,
-    COALESCE(t.closed_status, '')::text AS closed_status,
+    s.task_id::text AS task_id,
+    s.number,
+    s.repo,
+    s.branch,
+    COALESCE(s.closed_status, s.state, '')::text AS state,
+    COALESCE(s.closed_status, '')::text AS closed_status,
     pp.part,
     pp.required_checks
-FROM task t
-JOIN item i ON i.task_id = t.id
-JOIN current_plan p ON p.task_id = t.id
-JOIN plan_part pp ON pp.task_id = t.id AND pp.plan_rev = p.plan_rev
-LEFT JOIN work_progress w ON w.task_id = t.id
-WHERE btrim(i.branch) = sqlc.arg(branch)::text
-  AND (sqlc.arg(repo)::text = '' OR btrim(i.repo) = sqlc.arg(repo)::text)
-  AND (sqlc.arg(exclude_task_id)::text = '' OR t.id::text <> sqlc.arg(exclude_task_id)::text)
-  AND t.closed_status IS NULL
-  AND COALESCE(w.state, '') NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
+FROM scored s
+JOIN plan_part pp ON pp.task_id = s.task_id AND pp.plan_rev = s.plan_rev
+WHERE s.state NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
   AND cardinality(pp.required_checks) > 0
-ORDER BY i.number, substring(pp.part, 2)::int;
+ORDER BY s.number, substring(pp.part, 2)::int;
