@@ -26,10 +26,136 @@ const (
 	CoordinatorConfigFilename = "coordinator.yaml"
 	RunnersConfigFilename     = "runners.yaml"
 
+	RoutingPolicyAuto  = "auto"
+	RoutingPolicyFixed = "fixed"
+
 	koanfDelim         = "::"
 	maxConfigFileBytes = 256 << 10
 	watchDebounce      = 100 * time.Millisecond
 )
+
+// NormalizeRoutingPolicy normalizes routing_policy to "auto" or "fixed".
+// Empty value defaults to RoutingPolicyAuto.
+func NormalizeRoutingPolicy(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", RoutingPolicyAuto:
+		return RoutingPolicyAuto, true
+	case RoutingPolicyFixed:
+		return RoutingPolicyFixed, true
+	default:
+		return "", false
+	}
+}
+
+// ValidRoutingPolicy reports whether policy is a valid routing_policy value.
+func ValidRoutingPolicy(policy string) bool {
+	_, ok := NormalizeRoutingPolicy(policy)
+	return ok
+}
+
+func extractRoutingPolicy(k *koanf.Koanf, key string) (string, bool, error) {
+	if !k.Exists(key) {
+		return "", false, nil
+	}
+	raw := strings.TrimSpace(k.String(key))
+	norm, ok := NormalizeRoutingPolicy(raw)
+	if !ok {
+		return "", false, fmt.Errorf("invalid routing_policy %q (allowed: auto, fixed)", raw)
+	}
+	k.Delete(key)
+	return norm, true, nil
+}
+
+func extractCoordinatorRoutingPolicies(k *koanf.Koanf) (string, map[string]string, error) {
+	top, _, err := extractRoutingPolicy(k, "routing_policy")
+	if err != nil {
+		return "", nil, err
+	}
+	prefix := "projects" + koanfDelim
+	suffix := koanfDelim + "routing_policy"
+	byProject := map[string]string{}
+	for _, key := range k.Keys() {
+		if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
+			continue
+		}
+		proj := strings.TrimSuffix(strings.TrimPrefix(key, prefix), suffix)
+		if proj == "" || strings.Contains(proj, koanfDelim) {
+			continue
+		}
+		norm, _, err := extractRoutingPolicy(k, key)
+		if err != nil {
+			return "", nil, fmt.Errorf("project %q: %w", proj, err)
+		}
+		byProject[proj] = norm
+	}
+	return top, byProject, nil
+}
+
+// LoadRoutingPolicy resolves the effective routing_policy (auto/fixed) across
+// global coordinator.yaml, project overrides, and VRN_COORDINATOR_ROUTING_POLICY.
+func LoadRoutingPolicy(opts LoadOptions) (string, error) {
+	policy := RoutingPolicyAuto
+	dir, err := resolveConfigDir(opts)
+	if err != nil {
+		return "", err
+	}
+	globalPath := filepath.Join(dir, CoordinatorConfigFilename)
+	if data, exists, err := readSecureConfigFile(globalPath); err != nil {
+		return "", err
+	} else if exists && len(strings.TrimSpace(string(data))) > 0 {
+		k := koanf.New(koanfDelim)
+		if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+			return "", fmt.Errorf("parse %s: %w", globalPath, err)
+		}
+		top, byProject, err := extractCoordinatorRoutingPolicies(k)
+		if err != nil {
+			return "", fmt.Errorf("invalid %s: %w", CoordinatorConfigFilename, err)
+		}
+		if top != "" {
+			policy = top
+		}
+		if opts.ProjectKey != "" {
+			if projPolicy, ok := byProject[opts.ProjectKey]; ok && projPolicy != "" {
+				policy = projPolicy
+			}
+		}
+	}
+	if strings.TrimSpace(opts.ProjectConfigPath) != "" {
+		if data, exists, err := readSecureConfigFile(opts.ProjectConfigPath); err != nil {
+			return "", err
+		} else if exists && len(strings.TrimSpace(string(data))) > 0 {
+			pk := koanf.New(koanfDelim)
+			if err := pk.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+				return "", fmt.Errorf("parse %s: %w", opts.ProjectConfigPath, err)
+			}
+			if ov, ok, err := extractRoutingPolicy(pk, "routing_policy"); err != nil {
+				return "", fmt.Errorf("invalid project override %s: %w", opts.ProjectConfigPath, err)
+			} else if ok {
+				policy = ov
+			}
+		}
+	}
+	ek := koanf.New(koanfDelim)
+	if err := ek.Load(env.Provider(koanfDelim, env.Opt{
+		Prefix:      "VRN_COORDINATOR_",
+		EnvironFunc: opts.Environ,
+		TransformFunc: func(k, v string) (string, any) {
+			trimmed := strings.TrimPrefix(k, "VRN_COORDINATOR_")
+			if trimmed == "" {
+				return "", nil
+			}
+			return strings.ToLower(trimmed), v
+		},
+	}), nil); err != nil {
+		return "", fmt.Errorf("load VRN_COORDINATOR_* env: %w", err)
+	}
+	if envPolicy, ok, err := extractRoutingPolicy(ek, "routing_policy"); err != nil {
+		return "", fmt.Errorf("invalid VRN_COORDINATOR_* env: %w", err)
+	} else if ok {
+		policy = envPolicy
+	}
+	return policy, nil
+}
 
 var (
 	// ErrInsecureConfigPath indicates a symlink, wrong owner, hardlink, or permission != 0600.
@@ -145,6 +271,10 @@ func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
 		}
 	}
 
+	if _, _, err := extractCoordinatorRoutingPolicies(k); err != nil {
+		return CoordinatorConfig{}, fmt.Errorf("invalid %s: %w", CoordinatorConfigFilename, err)
+	}
+
 	if err := unmarshalStrict(k, &cfg); err != nil {
 		return CoordinatorConfig{}, fmt.Errorf("invalid %s: %w", CoordinatorConfigFilename, err)
 	}
@@ -208,6 +338,9 @@ func loadProjectCoordinatorFile(path string, cfg *CoordinatorConfig) error {
 	if err := pk.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
+	if _, _, err := extractRoutingPolicy(pk, "routing_policy"); err != nil {
+		return fmt.Errorf("invalid project override %s: %w", path, err)
+	}
 	var ov ProjectOverride
 	if err := unmarshalStrict(pk, &ov); err != nil {
 		return fmt.Errorf("invalid project override %s: %w", path, err)
@@ -234,6 +367,12 @@ func loadCoordinatorEnv(environFn func() []string, cfg *CoordinatorConfig) error
 	}), nil)
 	if err != nil {
 		return fmt.Errorf("load VRN_COORDINATOR_* env: %w", err)
+	}
+	if len(ek.Keys()) == 0 {
+		return nil
+	}
+	if _, _, err := extractRoutingPolicy(ek, "routing_policy"); err != nil {
+		return fmt.Errorf("invalid VRN_COORDINATOR_* env: %w", err)
 	}
 	if len(ek.Keys()) == 0 {
 		return nil
