@@ -93,7 +93,7 @@ CREATE TABLE decision (
 
 CREATE FUNCTION protect_plan() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM FROM task WHERE id = NEW.task_id FOR UPDATE;
+    PERFORM FROM task WHERE id = NEW.task_id FOR NO KEY UPDATE;
     IF EXISTS (SELECT FROM review_request WHERE task_id=NEW.task_id
                AND plan_rev=NEW.plan_rev AND part IS NULL)
     THEN RAISE EXCEPTION 'plan already presented'; END IF;
@@ -119,7 +119,7 @@ ORDER BY r.task_id,r.plan_rev DESC;
 CREATE FUNCTION validate_request() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE targets jsonb;
 BEGIN
-    PERFORM FROM task WHERE id=NEW.task_id AND kind='work' FOR UPDATE;
+    PERFORM FROM task WHERE id=NEW.task_id AND kind='work' FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'expected work task'; END IF;
     IF NEW.part IS NULL THEN
         IF EXISTS (SELECT FROM current_plan WHERE task_id=NEW.task_id AND plan_rev>=NEW.plan_rev)
@@ -203,7 +203,7 @@ WHERE (r.part IS NULL AND p.verdict IS NULL)
 
 CREATE FUNCTION validate_answer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM FROM task WHERE id=(SELECT task_id FROM review_request WHERE id=NEW.request_id) FOR UPDATE;
+    PERFORM FROM task WHERE id=(SELECT task_id FROM review_request WHERE id=NEW.request_id) FOR NO KEY UPDATE;
     IF NOT EXISTS (SELECT FROM inbox WHERE id=NEW.request_id AND reviewer=NEW.actor_id)
     THEN RAISE EXCEPTION 'not current or not assigned'; END IF;
     RETURN NEW;
