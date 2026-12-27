@@ -2,6 +2,7 @@ import type { GitDiffResponse, PlanCheck, PlanDiffResponse } from "@/api/generat
 import type { DiffLine } from "@/components/ui/code-diff";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { matchesPlannedPath, normalizeDiffPath } from "@/features/desk/sheets/diff-flow-order";
+import { pluralRu } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { EntityDiffTarget } from "./stream-diff-pane";
 
@@ -52,15 +53,6 @@ export function humanDiffFileTag(tag?: string): string {
 
 const OPENSPEC_PREVIEW_LIMIT = 140;
 const referenceOpenSpecFiles = new WeakSet<MockDiffFile>();
-
-function pluralLinesRu(n: number): string {
-  const abs = Math.abs(n) % 100;
-  const last = abs % 10;
-  if (abs >= 11 && abs <= 14) return "строк";
-  if (last === 1) return "строка";
-  if (last >= 2 && last <= 4) return "строки";
-  return "строк";
-}
 
 function splitOpenSpecLines(body: string): string[] {
   if (body.length === 0) return [];
@@ -277,7 +269,7 @@ export function buildRawDiffFiles({
       if (hiddenLines > 0) {
         lines.push({
           type: "hunk",
-          text: `@@ … скрыто ещё ${hiddenLines} ${pluralLinesRu(hiddenLines)} из ${totalLines} (полный текст во вкладке OpenSpec) @@`,
+          text: `@@ … скрыто ещё ${pluralRu(hiddenLines, "строка", "строки", "строк")} из ${totalLines} (полный текст во вкладке OpenSpec) @@`,
         });
       }
       const refFile: MockDiffFile = {
