@@ -107,27 +107,21 @@ func ComputeUIVersion(fsys fs.ReadFileFS, root string) string {
 		if err != nil {
 			panic(err)
 		}
+		sum := sha256.Sum256(data)
 		h.Write([]byte(name))
 		h.Write([]byte{0})
-		sum := sha256.Sum256(data)
 		h.Write(sum[:])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }
 
-// ResolveDefaultDeskPort returns the default Desk HTTP port, honoring VRN_PORT when valid.
 func ResolveDefaultDeskPort() int {
-	raw := strings.TrimSpace(os.Getenv("VRN_PORT"))
-	if p, err := strconv.Atoi(raw); err == nil && p >= 1 && p <= 65535 {
+	if p, err := strconv.Atoi(strings.TrimSpace(os.Getenv("VRN_PORT"))); err == nil && p >= 1 && p <= 65535 {
 		return p
 	}
 	return 8791
 }
-
-// DefaultDeskHost returns the loopback host:port used for local Desk requests.
 func DefaultDeskHost() string { return fmt.Sprintf("127.0.0.1:%d", ResolveDefaultDeskPort()) }
-
-// FetchOpenAPISpecJSON executes an in-memory GET /api/openapi.json request against h.
 func FetchOpenAPISpecJSON(h http.Handler, host, operatorToken string) ([]byte, error) {
 	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/openapi.json", nil)
 	req.Host = host
@@ -140,8 +134,6 @@ func FetchOpenAPISpecJSON(h http.Handler, host, operatorToken string) ([]byte, e
 	}
 	return rec.Body.Bytes(), nil
 }
-
-// APIBodyLimitForRequest returns the maximum allowed request body size in bytes.
 func APIBodyLimitForRequest(r *http.Request, reviewArtifactLimit, backupUploadLimit int64) int64 {
 	if r != nil && r.Method == http.MethodPost {
 		switch r.URL.Path {
@@ -153,8 +145,6 @@ func APIBodyLimitForRequest(r *http.Request, reviewArtifactLimit, backupUploadLi
 	}
 	return deskkit.MaxAPIBodyBytes
 }
-
-// ResolveSSETopic selects the SSE topic authorized for principal p.
 func ResolveSSETopic(p deskkit.Principal, operatorTopic, agentTopic string) (string, bool) {
 	switch p.Role {
 	case deskkit.RoleOperator:
@@ -181,32 +171,18 @@ type PreLockTaskCollector struct {
 func NewPreLockTaskCollector(ctx context.Context, q *dbgen.Queries, isTaskRef func(string) bool) *PreLockTaskCollector {
 	return &PreLockTaskCollector{ctx: ctx, q: q, isTaskRef: isTaskRef, seen: make(map[string]struct{})}
 }
-
 func (tc *PreLockTaskCollector) Len() int { return len(tc.ids) }
-
 func (tc *PreLockTaskCollector) Add(id string) {
-	id = strings.TrimSpace(id)
-	if !deskkit.IsUUID(id) {
+	if id = strings.TrimSpace(id); !deskkit.IsUUID(id) {
 		return
 	}
-	if _, dup := tc.seen[id]; dup {
-		return
-	}
-	tc.seen[id] = struct{}{}
-	tc.ids = append(tc.ids, id)
-}
-
-func (tc *PreLockTaskCollector) AddAll(ids []string) {
-	for _, id := range ids {
-		tc.Add(id)
+	if _, dup := tc.seen[id]; !dup {
+		tc.seen[id] = struct{}{}
+		tc.ids = append(tc.ids, id)
 	}
 }
-
-func (tc *PreLockTaskCollector) SortedIDs() []string {
-	slices.Sort(tc.ids)
-	return tc.ids
-}
-
+func (tc *PreLockTaskCollector) AddAll(ids []string) { for _, id := range ids { tc.Add(id) } }
+func (tc *PreLockTaskCollector) SortedIDs() []string { slices.Sort(tc.ids); return tc.ids }
 func (tc *PreLockTaskCollector) AddByNumber(num int) {
 	if num <= 0 {
 		return
@@ -216,40 +192,27 @@ func (tc *PreLockTaskCollector) AddByNumber(num int) {
 		tc.Add(id)
 	}
 }
-
 func (tc *PreLockTaskCollector) AddRef(ref string) {
-	ref = strings.TrimSpace(ref)
-	if deskkit.IsUUID(ref) {
+	if ref = strings.TrimSpace(ref); deskkit.IsUUID(ref) {
 		tc.Add(ref)
 		return
 	}
-	upper := strings.ToUpper(ref)
-	if tc.isTaskRef == nil || !tc.isTaskRef(upper) {
-		return
-	}
-	if _, numPart, ok := strings.Cut(upper, "-"); ok {
-		if num, err := strconv.Atoi(numPart); err == nil {
-			tc.AddByNumber(num)
+	if upper := strings.ToUpper(ref); tc.isTaskRef != nil && tc.isTaskRef(upper) {
+		if _, numPart, ok := strings.Cut(upper, "-"); ok {
+			if num, err := strconv.Atoi(numPart); err == nil {
+				tc.AddByNumber(num)
+			}
 		}
 	}
 }
-
-func (tc *PreLockTaskCollector) AddRefs(refs []string) {
-	for _, ref := range refs {
-		tc.AddRef(ref)
-	}
-}
+func (tc *PreLockTaskCollector) AddRefs(refs []string) { for _, ref := range refs { tc.AddRef(ref) } }
 
 // ScheduleWaitingBlocker holds a normalized schedule waiting blocker for actionability overlays.
 type ScheduleWaitingBlocker struct {
 	Task, Part, Reason, Hint     string
 	BlockedByTask, BlockedByPart string
 }
-
-// ScheduleWaitingReasonMap maps schedule reason codes to projection overlay reason strings.
-type ScheduleWaitingReasonMap struct {
-	Deadlock, PendingResult, PathConflict string
-}
+type ScheduleWaitingReasonMap struct{ Deadlock, PendingResult, PathConflict string }
 
 // BuildScheduleWaitingBlockers filters waiting schedule entries by repoFilter
 // and maps their highest-priority blocking reason.
@@ -263,16 +226,11 @@ func BuildScheduleWaitingBlockers(waiting []schedule.Waiting, repoFilter string,
 		if !ok {
 			continue
 		}
-		blocker := ScheduleWaitingBlocker{
-			Task:   w.Task,
-			Part:   w.Part,
-			Reason: mapped,
-			Hint:   cmp.Or(strings.TrimSpace(w.UnblockHint), strings.TrimSpace(best.Message), strings.TrimSpace(w.Reason)),
-		}
+		b := ScheduleWaitingBlocker{Task: w.Task, Part: w.Part, Reason: mapped, Hint: cmp.Or(strings.TrimSpace(w.UnblockHint), strings.TrimSpace(best.Message), strings.TrimSpace(w.Reason))}
 		if best.Owner != nil {
-			blocker.BlockedByTask, blocker.BlockedByPart = best.Owner.Task, best.Owner.Part
+			b.BlockedByTask, b.BlockedByPart = best.Owner.Task, best.Owner.Part
 		}
-		blockers = append(blockers, blocker)
+		blockers = append(blockers, b)
 	}
 	return blockers
 }
@@ -282,8 +240,7 @@ func selectScheduleWaitingReason(reasons []schedule.Reason, mappedReasons Schedu
 	var bestMapped string
 	bestPrio := 0
 	for _, r := range reasons {
-		var mapped string
-		var prio int
+		mapped, prio := "", 0
 		switch r.Code {
 		case schedule.ReasonPendingResultDeadlock:
 			mapped, prio = mappedReasons.Deadlock, 3
@@ -309,19 +266,14 @@ func ResolveActionabilityViewer(ctx context.Context, q *dbgen.Queries) (string, 
 	if !p.IsAgent() || id == "" {
 		return "", nil
 	}
-	// An agent token can belong to a human. It only acts as a viewer of
-	// assigned work when its actor is an active agent.
 	actor, err := q.IdentityGetActor(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil {
+	if err != nil || actor.Kind != "agent" || actor.DisabledAt != nil {
 		return "", err
 	}
-	if actor.Kind == "agent" && actor.DisabledAt == nil {
-		return id, nil
-	}
-	return "", nil
+	return id, nil
 }
 
 // TelegramOperatorContext attaches the telegram operator principal to ctx.
@@ -329,25 +281,24 @@ func TelegramOperatorContext(ctx context.Context) context.Context {
 	return deskkit.WithPrincipal(cmp.Or(ctx, context.Background()), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:telegram"})
 }
 
-// TelegramPendingItem describes a pending A1 question, A2 review, or A3 critical blocker.
 type TelegramPendingItem struct {
-	GateLevel, Kind, TaskKey, Part string
-	Title, Summary, QuestionID     string
-	ReviewID, Rev                  int64
-	Confidentiality                string
+	GateLevel, Kind, TaskKey, Part, Title, Summary, QuestionID, Confidentiality string
+	ReviewID, Rev                                                               int64
 }
-
-// TelegramActionCard describes a pending public Coordinator Action Card.
 type TelegramActionCard struct {
-	ID                                            int64
-	Kind, RiskLevel, TaskKey, Part                string
-	Title, Summary, Confidentiality               string
+	ID                                                                int64
+	Kind, RiskLevel, TaskKey, Part, Title, Summary, Confidentiality   string
+}
+type TelegramWaveState struct {
+	Mode                                         string
+	MaxParallel, WaveBudget, ActiveRuns, PendingCards int
 }
 
 // TelegramDeskDeps wires Desk database and command callbacks into TelegramDeskBridge.
 type TelegramDeskDeps struct {
 	Queries               func() (*dbgen.Queries, error)
 	WakeCoordinator       func(ctx context.Context, instruction string) (summary string, cardCount int, err error)
+	WakeCoordinatorStream func(ctx context.Context, instruction string, onDelta func(delta string)) (summary string, cardCount int, err error)
 	ApplyAnswer           func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error
 	ResolveRunnerTask     func(ctx context.Context, taskKey string) (taskID, key string, err error)
 	ApplyStopRun          func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error
@@ -356,6 +307,7 @@ type TelegramDeskDeps struct {
 	DecideActionCard      func(ctx context.Context, cardID int64, decision string) (string, error)
 	SetCoordinatorPaused  func(ctx context.Context, paused bool) (mode string, err error)
 	GetCoordinatorMode    func(ctx context.Context) (mode string, err error)
+	UpdateWaveControl     func(ctx context.Context, action, value string) (TelegramWaveState, error)
 	ApproveDecisionAction string
 	ReturnDecisionAction  string
 }
@@ -373,6 +325,7 @@ func (b *TelegramDeskBridge) queries() (*dbgen.Queries, error) {
 	}
 	return b.deps.Queries()
 }
+func (b *TelegramDeskBridge) TelegramStateQueries() (*dbgen.Queries, error) { return b.queries() }
 
 func (b *TelegramDeskBridge) SendCoordinatorPrompt(ctx context.Context, text string) (string, error) {
 	if _, err := b.queries(); err != nil || strings.TrimSpace(text) == "" {
@@ -407,18 +360,17 @@ func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error)
 	}
 	rev, rErr := q.GetDeskRev(ctx)
 	runs, aErr := q.DayListActiveRuns(ctx)
-	reqs, qErr := q.DayListLifecycleRequests(ctx)
-	blockers, bErr := q.DayListCriticalPriorities(ctx)
-	if err := cmp.Or(rErr, aErr, qErr, bErr); err != nil {
+	pendingItems, pErr := b.ListPending(ctx)
+	if err := cmp.Or(rErr, aErr, pErr); err != nil {
 		return "", err
 	}
-	pending := 0
-	for _, r := range reqs {
-		if strings.TrimSpace(r.Verdict) == "" {
-			pending++
+	blockers := 0
+	for _, item := range pendingItems {
+		if item.GateLevel == "A3" {
+			blockers++
 		}
 	}
-	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))
+	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), len(pendingItems), blockers)
 	if mode, mErr := b.GetCoordinatorMode(ctx); mErr == nil && strings.TrimSpace(mode) != "" {
 		header += "\nРежим Координатора: " + strings.TrimSpace(mode)
 	}
@@ -438,55 +390,31 @@ func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPending
 	blockers, bErr := q.DayListCriticalPriorities(ctx)
 	reviews, revErr := q.DayListReviewPriorities(ctx)
 	questions, qErr := q.DayListQuestionPriorities(ctx, true)
-	if err := cmp.Or(rErr, bErr, revErr, qErr); err != nil {
+	merges, mErr := q.DayListMergePriorities(ctx)
+	if err := cmp.Or(rErr, bErr, revErr, qErr, mErr); err != nil {
 		return nil, err
 	}
-	items := make([]TelegramPendingItem, 0, len(blockers)+len(reviews)+len(questions))
+	items := make([]TelegramPendingItem, 0, len(blockers)+len(merges)+len(reviews)+len(questions))
 	for _, c := range blockers {
 		conf := "public"
 		if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, c.LetterID); lErr != nil || row.Private {
 			conf = "private"
 		}
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A3",
-			Kind:            "critical",
-			TaskKey:         formatTelegramTaskKey(c.Number),
-			Part:            strings.TrimSpace(c.Part),
-			Title:           strings.TrimSpace(c.ChangeText),
-			Summary:         strings.TrimSpace(c.ChangeText),
-			QuestionID:      strconv.FormatInt(c.LetterID, 10),
-			Rev:             rev,
-			Confidentiality: conf,
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A3", Kind: "critical", TaskKey: formatTelegramTaskKey(c.Number), Part: strings.TrimSpace(c.Part), Title: strings.TrimSpace(c.ChangeText), Summary: strings.TrimSpace(c.ChangeText), QuestionID: strconv.FormatInt(c.LetterID, 10), Rev: rev, Confidentiality: conf})
+	}
+	for _, m := range merges {
+		partLabel := ""
+		if m.PartsDue > 0 {
+			partLabel = fmt.Sprintf("частей: %d", m.PartsDue)
+		}
+		items = append(items, TelegramPendingItem{GateLevel: "A4", Kind: "merge", TaskKey: formatTelegramTaskKey(m.Number), Part: partLabel, Title: strings.TrimSpace(m.Title), Summary: strings.TrimSpace(m.Title), Rev: rev, Confidentiality: "public"})
 	}
 	for _, r := range reviews {
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A2",
-			Kind:            strings.TrimSpace(r.Kind),
-			TaskKey:         formatTelegramTaskKey(r.Number),
-			Part:            strings.TrimSpace(r.Part),
-			Title:           strings.TrimSpace(r.Title),
-			Summary:         strings.TrimSpace(r.Title),
-			ReviewID:        r.ID,
-			Rev:             rev,
-			Confidentiality: "public",
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A2", Kind: strings.TrimSpace(r.Kind), TaskKey: formatTelegramTaskKey(r.Number), Part: strings.TrimSpace(r.Part), Title: strings.TrimSpace(r.Title), Summary: strings.TrimSpace(r.Title), ReviewID: r.ID, Rev: rev, Confidentiality: "public"})
 	}
 	slices.SortFunc(questions, func(a, b dbgen.DayListQuestionPrioritiesRow) int { return cmp.Compare(b.LetterID, a.LetterID) })
-	if len(questions) > 5 {
-		questions = questions[:5]
-	}
 	for _, qRow := range questions {
-		items = append(items, TelegramPendingItem{
-			GateLevel:       "A1",
-			Kind:            "question",
-			TaskKey:         formatTelegramTaskKey(qRow.Number),
-			Title:           strings.TrimSpace(qRow.Title),
-			Summary:         strings.TrimSpace(qRow.Title),
-			QuestionID:      strconv.FormatInt(qRow.LetterID, 10),
-			Rev:             rev,
-			Confidentiality: "public",
-		})
+		items = append(items, TelegramPendingItem{GateLevel: "A1", Kind: "question", TaskKey: formatTelegramTaskKey(qRow.Number), Title: strings.TrimSpace(qRow.Title), Summary: strings.TrimSpace(qRow.Title), QuestionID: strconv.FormatInt(qRow.LetterID, 10), Rev: rev, Confidentiality: "public"})
 	}
 	return items, nil
 }
@@ -514,6 +442,87 @@ func (b *TelegramDeskBridge) GetCoordinatorMode(ctx context.Context) (string, er
 		return "", err
 	}
 	return strings.TrimSpace(st.Mode), nil
+}
+
+func (b *TelegramDeskBridge) GetWaveState(ctx context.Context) (TelegramWaveState, error) {
+	q, err := b.queries()
+	if err != nil {
+		return TelegramWaveState{}, err
+	}
+	st, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return TelegramWaveState{}, err
+	}
+	runs, _ := q.DayListActiveRuns(ctx)
+	cards, _ := q.CoordinatorCardListPendingPublic(ctx, 32)
+	return TelegramWaveState{Mode: strings.TrimSpace(st.Mode), MaxParallel: int(st.MaxParallel), WaveBudget: int(st.WaveBudget), ActiveRuns: len(runs), PendingCards: len(cards)}, nil
+}
+func (b *TelegramDeskBridge) UpdateWaveControl(ctx context.Context, action, value string) (TelegramWaveState, error) {
+	if b.deps.UpdateWaveControl != nil {
+		return b.deps.UpdateWaveControl(TelegramOperatorContext(ctx), action, value)
+	}
+	q, err := b.queries()
+	if err != nil {
+		return TelegramWaveState{}, err
+	}
+	st, err := q.CoordinatorGetSettings(ctx)
+	if err != nil {
+		return TelegramWaveState{}, err
+	}
+	act, val := strings.ToLower(strings.TrimSpace(action)), strings.ToLower(strings.TrimSpace(value))
+	mode, parallel, budget, pauseReason := strings.TrimSpace(st.Mode), int(st.MaxParallel), int(st.WaveBudget), st.PauseReason
+	switch act {
+	case "refresh":
+		return b.GetWaveState(ctx)
+	case "mode":
+		if val != "armed" && val != "suggest" && val != "paused" {
+			return TelegramWaveState{}, fmt.Errorf("telegram bridge: invalid wave mode %q", value)
+		}
+		mode, pauseReason = val, map[bool]string{true: "paused via Telegram /wave", false: ""}[val == "paused"]
+	case "parallel":
+		next, ok := applyWaveNumericDelta(parallel, val, 1, 1, 16)
+		if !ok {
+			return TelegramWaveState{}, fmt.Errorf("telegram bridge: invalid parallel value %q", value)
+		}
+		parallel = next
+	case "budget":
+		if val == "unlim" {
+			budget = 0
+		} else if next, ok := applyWaveNumericDelta(budget, val, 5, 0, 500); ok {
+			budget = next
+		} else {
+			return TelegramWaveState{}, fmt.Errorf("telegram bridge: invalid budget value %q", value)
+		}
+	default:
+		return TelegramWaveState{}, fmt.Errorf("telegram bridge: unsupported wave action %q", action)
+	}
+	if _, err := q.CoordinatorUpdateSettings(ctx, dbgen.CoordinatorUpdateSettingsParams{Mode: mode, MaxParallel: int32(parallel), WaveBudget: int32(budget), DefaultProfile: st.DefaultProfile, PauseReason: pauseReason, PausedByBreaker: st.PausedByBreaker && mode == "paused"}); err != nil {
+		return TelegramWaveState{}, err
+	}
+	return b.GetWaveState(ctx)
+}
+func applyWaveNumericDelta(cur int, val string, step, minVal, maxVal int) (int, bool) {
+	if val == "inc" {
+		return min(cur+step, maxVal), true
+	}
+	if val == "dec" {
+		return max(cur-step, minVal), true
+	}
+	n, err := strconv.Atoi(val)
+	return max(minVal, min(n, maxVal)), err == nil
+}
+func (b *TelegramDeskBridge) SendCoordinatorPromptStream(ctx context.Context, text string, onDelta func(delta string)) (string, error) {
+	if b == nil || b.deps.WakeCoordinatorStream == nil {
+		return b.SendCoordinatorPrompt(ctx, text)
+	}
+	if _, err := b.queries(); err != nil || strings.TrimSpace(text) == "" {
+		return "", cmp.Or(err, errors.New("telegram bridge: prompt text is empty"))
+	}
+	summary, cards, err := b.deps.WakeCoordinatorStream(TelegramOperatorContext(ctx), strings.TrimSpace(text), onDelta)
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(strings.TrimSpace(summary), map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", cards), false: "Сообщение передано Координатору."}[cards > 0]), nil
 }
 
 func formatTelegramTaskKey(num int32) string {

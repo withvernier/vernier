@@ -17,7 +17,7 @@
   "cli.help.doctor": "Usage:\n  vrn doctor [--brownfield]\n\nChecks environment health, agy/codex hooks, vrn.rules, OpenSpec, and local vrn-desk.\n\nFlags:\n  --brownfield  Check brownfield readiness of an existing repository",
   "cli.help.i18n": "Usage:\n  vrn i18n [--json]\n\nShows active CLI locale, environment locale resolution (VRN_LANG/LC_ALL/LC_MESSAGES/LANG), supported locales, and catalog key count.\n\nFlags:\n  --json    Print output in JSON format",
   "cli.help.init": "Usage:\n  vrn init [--dry-run]\n\nInitializes OpenSpec (openspec/) and agy/codex lifecycle hooks in the current Git repository.\n\nFlags:\n  --dry-run    Show planned changes without writing files",
-  "cli.help.worktree": "Usage:\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\nAudit and safely prune inactive Git worktrees.\n\nSubcommands:\n  audit     List all worktrees and stale working trees without removing them\n  prune     Remove safe stale worktrees (supports --dry-run)",
+  "cli.help.worktree": "Usage:\n  vrn worktree audit [--stale-after 1h]\n  vrn worktree prune [--stale-after 1h] [--dry-run]\n\nAudit and safely prune inactive Git worktrees.\n\nSubcommands:\n  audit     List all worktrees and stale working trees without removing them\n  prune     Remove safe stale worktrees (supports --dry-run)",
   "cli.i18n.catalog_keys": "Catalog keys: {count}",
   "cli.i18n.current_locale": "Active locale: {locale}",
   "cli.i18n.supported_locales": "Supported locales: {locales}",

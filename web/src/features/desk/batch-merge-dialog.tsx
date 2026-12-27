@@ -382,7 +382,7 @@ function shrinkRemovedSources(before: CompatibleMergeBatch, after: CompatibleMer
 function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null) {
   const [reviewed, setReviewed] = React.useState(open ? batch : undefined);
   const [autoMergedSources, setAutoMergedSources] = React.useState<string[]>([]);
-  const [cleanupWorktree, setCleanupWorktree] = React.useState(false);
+  const [cleanupWorktree, setCleanupWorktree] = React.useState(true);
   const [result, setResult] = React.useState<MergeBatchResponse | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -397,7 +397,7 @@ function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null)
     if (!open) {
       setReviewed(undefined);
       setAutoMergedSources([]);
-      setCleanupWorktree(false);
+      setCleanupWorktree(true);
       setResult(null);
       setErrorMsg(null);
     } else if (pureShrink && reviewed && batch) {
@@ -406,13 +406,13 @@ function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null)
       setReviewed(batch);
     } else {
       setReviewed((previous) => previous === undefined ? batch : previous);
-      if (changed) setCleanupWorktree(false);
+      if (changed) setCleanupWorktree(true);
     }
   }, [open, batch, changed, pureShrink, reviewed]);
 
   function reviewCurrent() {
     setAutoMergedSources([]);
-    setCleanupWorktree(false);
+    setCleanupWorktree(true);
     setErrorMsg(null);
     setReviewed(batch);
   }

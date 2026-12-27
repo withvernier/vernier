@@ -82,13 +82,13 @@ func (c Dispatcher) SyncCompatible(
 	}
 	runnersCfg, lookPath, sup := c.Runners, c.lookPathFn(), c.Supervisor
 	project := c.projectKey()
-	changed, err := supersedeStalePlanDispatches(ctx, q, sup, compatible, project)
+	changed, err := supersedeStalePlanDispatches(ctx, q, sup, compatible, project, taskByKey)
 	if err != nil {
 		return changed, err
 	}
 
 	defaultID, defaultProfile, hasDefault := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
-	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
+	runningCount, err := c.countRunningWithManual(ctx, q)
 	if err != nil {
 		return changed, err
 	}
@@ -106,7 +106,8 @@ func (c Dispatcher) SyncCompatible(
 		if err != nil {
 			return changed, err
 		}
-		if blocked {
+		task := taskByKey[part.Task]
+		if blocked || c.stackDispatchBlocked(ctx, sup, part, task, taskByKey) {
 			continue
 		}
 		if !coordinator.IsPlanDispatch(part.Part) && settings.Mode == coordinator.ModeArmed &&
@@ -121,7 +122,6 @@ func (c Dispatcher) SyncCompatible(
 				continue
 			}
 		}
-		task := taskByKey[part.Task]
 		profileID, profile, hasProfile := c.selectDispatchProfile(
 			settings, runnersCfg, lookPath, defaultID, defaultProfile, hasDefault, recommendations, part, task, failedCount,
 		)
@@ -159,7 +159,7 @@ func (c Dispatcher) SyncCompatible(
 		}
 		waveUsed = upd.WaveUsed
 		runningCount++
-		if !c.StartViaSupervisor(ctx, q, sup, approved, profile, hasProfile) {
+		if !c.launchOrDefer(ctx, q, sup, approved, profile, hasProfile) {
 			runningCount--
 		}
 	}
@@ -551,4 +551,47 @@ func preLaunchStatus(cause error) string {
 		return coordinator.DispatchStopped
 	}
 	return coordinator.DispatchFailed
+}
+
+// PendingDispatchLaunch holds an approved queued dispatch awaiting launch outside Engine.refreshMu.
+type PendingDispatchLaunch struct {
+	Row        dbgen.CoordinatorDispatch
+	Profile    coordinator.RunnerProfile
+	HasProfile bool
+}
+
+type dispatchSyncStateKey struct{}
+type dispatchSyncState struct {
+	manualActiveCount int32
+	deferLaunches     *[]PendingDispatchLaunch
+}
+
+// SyncCompatibleDeferred reserves dispatches under refreshMu and returns launches to start outside the lock.
+func (c Dispatcher) SyncCompatibleDeferred(
+	ctx context.Context, q *dbgen.Queries, settings dbgen.CoordinatorSetting,
+	compatible []schedule.Part, taskByKey map[string]schedule.Task, triggerKind string, rev int64, manualActiveCount int32,
+) (bool, []PendingDispatchLaunch, error) {
+	var launches []PendingDispatchLaunch
+	syncCtx := context.WithValue(ctx, dispatchSyncStateKey{}, &dispatchSyncState{manualActiveCount: max(manualActiveCount, 0), deferLaunches: &launches})
+	changed, err := c.SyncCompatible(syncCtx, q, settings, compatible, taskByKey, triggerKind, rev)
+	return changed, launches, err
+}
+
+func (c Dispatcher) countRunningWithManual(ctx context.Context, q *dbgen.Queries) (int32, error) {
+	running, err := q.CoordinatorCountRunningDispatches(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if state, ok := ctx.Value(dispatchSyncStateKey{}).(*dispatchSyncState); ok && state != nil && state.manualActiveCount > 0 {
+		running += state.manualActiveCount
+	}
+	return running, nil
+}
+
+func (c Dispatcher) launchOrDefer(ctx context.Context, q *dbgen.Queries, sup Supervisor, row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, hasProfile bool) bool {
+	if state, ok := ctx.Value(dispatchSyncStateKey{}).(*dispatchSyncState); ok && state != nil && state.deferLaunches != nil {
+		*state.deferLaunches = append(*state.deferLaunches, PendingDispatchLaunch{Row: row, Profile: profile, HasProfile: hasProfile})
+		return true
+	}
+	return c.StartViaSupervisor(ctx, q, sup, row, profile, hasProfile)
 }

@@ -479,6 +479,48 @@ private func testLiveAgents() throws {
     print("PASS status commands and agent panel routing")
 }
 
+@MainActor
+private func testRepeatedStopAllForTerminationPreservesOpenProjects() throws {
+    let fm = FileManager.default
+    let tempRoot = fm.temporaryDirectory.appendingPathComponent("vrn-term-idem-\(UUID().uuidString)", isDirectory: true)
+    let repoA = tempRoot.appendingPathComponent("alpha", isDirectory: true)
+    let repoB = tempRoot.appendingPathComponent("beta", isDirectory: true)
+    try fm.createDirectory(at: repoA, withIntermediateDirectories: true)
+    try fm.createDirectory(at: repoB, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(atPath: tempRoot.path) }
+
+    let canonicalA = LegacyDataMigrator.canonicalPath(repoA.path)
+    let canonicalB = LegacyDataMigrator.canonicalPath(repoB.path)
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let registry = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false, isPortAvailable: { _ in true })
+    _ = try XCTUnwrap(registry.openOrFocus(repoPath: repoA.path), "open alpha")
+    _ = try XCTUnwrap(registry.openOrFocus(repoPath: repoB.path), "open beta")
+    let expectedRepos = [canonicalA, canonicalB]
+    let expectedTargets = try XCTUnwrap(registry.settings.openTargets, "openTargets persisted before termination")
+    try XCTAssertEqual(defaults.stringArray(forKey: ProjectWindowRegistry.openReposDefaultsKey), expectedRepos)
+    try XCTAssertEqual(expectedTargets.count, 2, "two open targets persisted before termination")
+
+    // Simulates applicationShouldTerminate followed by applicationWillTerminate on /reload or Cmd+Q.
+    _ = registry.stopAllForTermination()
+    try XCTAssertTrue(registry.isTerminating)
+    try XCTAssertTrue(registry.controllersByRepo.isEmpty)
+    try XCTAssertEqual(defaults.stringArray(forKey: ProjectWindowRegistry.openReposDefaultsKey), expectedRepos)
+    try XCTAssertEqual(registry.settings.openTargets, expectedTargets)
+
+    let secondTask = registry.stopAllForTermination()
+    try XCTAssertNil(secondTask, "repeated stopAllForTermination must be a no-op")
+    try XCTAssertEqual(defaults.stringArray(forKey: ProjectWindowRegistry.openReposDefaultsKey), expectedRepos, "openRepos must not be wiped")
+    try XCTAssertEqual(registry.settings.openTargets, expectedTargets, "openTargets must not be wiped")
+
+    let relaunched = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false, isPortAvailable: { _ in true })
+    relaunched.restoreWindowsOnLaunch(envRepo: nil)
+    try XCTAssertEqual(relaunched.openRepoPaths, expectedRepos, "all open projects restored after reload")
+    _ = relaunched.stopAllForTermination()
+    print("PASS repeated stopAllForTermination preserves open projects")
+}
+
 @main
 struct WindowNotificationsTests {
     @MainActor
@@ -492,6 +534,7 @@ struct WindowNotificationsTests {
         try await testPeerWindowWebViewHandlersAndCleanup()
         try testPortAllocationPolicy()
         try testEqualPeerRegistryLifecycleAndPersistence()
+        try testRepeatedStopAllForTerminationPreservesOpenProjects()
         try testFullScreenChromeDetachesAndRestoresUnifiedToolbar()
         try testMarkControllerActiveIdempotency()
     }

@@ -1,5 +1,7 @@
 package rag
 
+import "vernier/internal/runtimeconfig"
+
 import (
 	"cmp"
 	"context"
@@ -65,12 +67,14 @@ func DefaultLlamaModelSpec(role string) (LlamaModelSpec, bool) {
 	}
 	return LlamaModelSpec{}, false
 }
-func DefaultLlamaIdleTTLFromEnv() time.Duration {
-	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("VRN_RAG_LLAMA_IDLE_TTL"))); err == nil && d > 0 {
-		return d
+// DefaultLlamaIdleTTLFromConfig resolves idle TTL from runtimeconfig.RAG with DefaultLlamaIdleTTL fallback.
+func DefaultLlamaIdleTTLFromConfig(cfg runtimeconfig.RAG) time.Duration {
+	if cfg.LlamaIdleTTL > 0 {
+		return cfg.LlamaIdleTTL
 	}
 	return DefaultLlamaIdleTTL
 }
+func DefaultLlamaIdleTTLFromEnv() time.Duration { return DefaultLlamaIdleTTLFromConfig(loadRAGConfig()) }
 
 // LlamaServerConfig, LlamaRuntimeStatus, and LlamaServerProcess manage on-demand llama-server instances.
 type (
@@ -84,6 +88,7 @@ type (
 		OnStatus                                                      RerankStatusFunc
 		ExtraArgs, Env                                                []string
 		HTTPClient                                                    *http.Client
+		RAGConfig                                                     *runtimeconfig.RAG
 	}
 	LlamaRuntimeStatus struct {
 		Role           string `json:"role"`
@@ -134,7 +139,7 @@ func (p *LlamaServerProcess) Available(_ context.Context) bool { return p.Status
 // Status returns a snapshot of binary/model discovery and child process state.
 func (p *LlamaServerProcess) Status() LlamaRuntimeStatus {
 	bin, src, model := p.resolvePaths()
-	ttl := cmp.Or(max(p.cfg.IdleTTL, 0), DefaultLlamaIdleTTLFromEnv())
+	ttl := p.effectiveIdleTTL()
 	p.mu.Lock()
 	closed, proc, lastErr := p.closed, p.proc, p.lastErr
 	p.mu.Unlock()
@@ -209,7 +214,7 @@ func (p *LlamaServerProcess) release() {
 		return
 	}
 	p.stopTimerLocked()
-	if ttl, gen := cmp.Or(max(p.cfg.IdleTTL, 0), DefaultLlamaIdleTTLFromEnv()), p.proc; ttl > 0 {
+	if ttl, gen := p.effectiveIdleTTL(), p.proc; ttl > 0 {
 		p.idleTimer = time.AfterFunc(ttl, func() {
 			p.startMu.Lock()
 			defer p.startMu.Unlock()
@@ -324,14 +329,32 @@ func (p *LlamaServerProcess) terminateProcess(proc *runningLlamaProc) {
 	}
 }
 
+func (p *LlamaServerProcess) effectiveIdleTTL() time.Duration {
+	if p.cfg.IdleTTL > 0 {
+		return p.cfg.IdleTTL
+	}
+	if p.cfg.RAGConfig != nil {
+		return DefaultLlamaIdleTTLFromConfig(*p.cfg.RAGConfig)
+	}
+	return DefaultLlamaIdleTTLFromEnv()
+}
+
 func (p *LlamaServerProcess) resolvePaths() (bin, src, model string) {
 	if exp := strings.TrimSpace(p.cfg.BinaryPath); exp == "" {
-		bin, src = FindLlamaServer()
+		if p.cfg.RAGConfig != nil {
+			bin, src = FindLlamaServerWithConfig(*p.cfg.RAGConfig)
+		} else {
+			bin, src = FindLlamaServer()
+		}
 	} else if c := expandHomePath(exp); isFile(c, true) {
 		bin, src = c, cmp.Or(strings.TrimSpace(p.cfg.BinarySource), "config")
 	}
 	if exp := strings.TrimSpace(p.cfg.ModelPath); exp == "" {
-		model = ResolveModelPath(p.cfg.ModelsDir, p.cfg.Role)
+		if p.cfg.RAGConfig != nil {
+			model = ResolveModelPathWithConfig(p.cfg.ModelsDir, p.cfg.Role, *p.cfg.RAGConfig)
+		} else {
+			model = ResolveModelPath(p.cfg.ModelsDir, p.cfg.Role)
+		}
 	} else if c := expandHomePath(exp); isFile(c, false) {
 		model = c
 	}

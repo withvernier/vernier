@@ -19,6 +19,7 @@ import type {
   CoordinatorAutonomyOverrideRequest,
   CoordinatorAutonomyStatus,
 } from "./autonomy-api";
+import { isTerminalCardStatus } from "./card-conflict-retry";
 import {
   GateDecisionActionBar,
   GateDecisionDetails,
@@ -173,11 +174,14 @@ function resolveCard(
 ) {
   const risk = (c.risk_level || "low").toLowerCase();
   const statusLower = (c.status || "").toLowerCase();
+  const isTerminal = isTerminalCardStatus(statusLower);
+  const effectiveExpiredReason = isTerminal ? undefined : expiredReason;
   const isExp =
-    Boolean(expiredReason) ||
-    statusLower === "expired" ||
-    statusLower === "stale";
-  const isProminentExp = isExp && (Boolean(expiredReason) || isLatestTurn);
+    !isTerminal &&
+    (Boolean(effectiveExpiredReason) ||
+      statusLower === "expired" ||
+      statusLower === "stale");
+  const isProminentExp = isExp && (Boolean(effectiveExpiredReason) || isLatestTurn);
   const isPend = statusLower === "pending" && !isExp;
   const isGateDecision = isGateDecisionCard(c);
   const isActiveGate =

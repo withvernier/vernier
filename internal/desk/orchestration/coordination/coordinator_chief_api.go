@@ -18,6 +18,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/schedule"
 )
 
 type CoordinatorChiefSettingsView = coord.CoordinatorChiefSettingsView
@@ -123,7 +124,7 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		OperationID: "get-coordinator-cards", Method: http.MethodGet, Path: "/api/coordinator/cards",
 		Summary: "List Chief Coordinator Action Cards filtered by status, kind, or task_key (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *chiefCardsListInput) (*chiefCardsListOutput, error) {
-		res, err := eng.ListCards(ctx, in.Status, in.Kind, in.TaskKey, in.Limit)
+		res, err := eng.listCardsCached(ctx, in.Status, in.Kind, in.TaskKey, in.Limit)
 		return &chiefCardsListOutput{Body: res}, mapChiefErr(err)
 	})
 	huma.Register(api, huma.Operation{
@@ -158,12 +159,31 @@ func mapChiefErr(err error) error {
 	}
 }
 
+type cachedChiefCardSnapshotSource struct {
+	chiefCardSnapshotSource
+}
+
+func (s cachedChiefCardSnapshotSource) ScheduleWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
+	return s.e.app.CachedScheduleReportWithState(ctx)
+}
+
+func (e *ChiefEngine) cachedCards() coord.ChiefCards {
+	return coord.ChiefCards{Source: cachedChiefCardSnapshotSource{chiefCardSnapshotSource: chiefCardSnapshotSource{e: e}}}
+}
+
+func (e *ChiefEngine) listCardsCached(ctx context.Context, status, kind, taskKey string, limit int) (CoordinatorCardsListResponse, error) {
+	if e.app == nil || e.app.DB == nil {
+		return e.cachedCards().List(ctx, nil, status, kind, taskKey, limit, chiefCardExecutable)
+	}
+	return e.cachedCards().List(ctx, dbgen.New(e.app.DB), status, kind, taskKey, limit, chiefCardExecutable)
+}
+
 func (e *ChiefEngine) status(ctx context.Context) (CoordinatorChiefStatusResponse, error) {
 	if e.app == nil || e.app.DB == nil {
 		return CoordinatorChiefStatusResponse{}, errors.New("база данных не инициализирована")
 	}
 	q := dbgen.New(e.app.DB)
-	snap, err := e.BuildStateSnapshot(ctx, q)
+	snap, err := e.cachedCards().Snapshot(ctx, q)
 	if err != nil {
 		return CoordinatorChiefStatusResponse{}, err
 	}
@@ -210,7 +230,7 @@ func (e *ChiefEngine) closeActiveSessionForReset(ctx context.Context, reason str
 	e.turnMu.Lock()
 	defer e.turnMu.Unlock()
 	q := dbgen.New(e.app.DB)
-	snap, snapErr := e.BuildStateSnapshot(ctx, q)
+	snap, snapErr := e.cachedCards().Snapshot(ctx, q)
 	pgops.LogNonFatalErr("chief.reset_session.build_snapshot", snapErr)
 	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.ProjectKey())
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -356,6 +376,7 @@ func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.R
 	rc := http.NewResponseController(w)
 	pgops.LogNonFatalErr("chief.stream.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-cache")
 	session, err := sse.Upgrade(w, r)
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, "streaming unsupported")

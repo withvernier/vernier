@@ -15,6 +15,8 @@ import (
 	"time"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
+	"vernier/internal/processenv"
+	"vernier/internal/runtimeconfig"
 )
 
 func RunnerShortSuffix() string {
@@ -26,12 +28,7 @@ func RunnerShortSuffix() string {
 }
 
 func RunnerGitEnv() []string {
-	return []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-	}
+	return processenv.BuildGitEnv(processenv.GitSpec{IsolatedConfig: true}, nil)
 }
 
 func CreateRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string, baseRef ...string) (wtPath, branch, baseSHA string, err error) {
@@ -92,24 +89,51 @@ type NodeModulesProvisionOptions struct {
 	CopyFallback bool
 }
 
-// DefaultNodeModulesProvisionOptions resolves provisioning policy from environment variables.
-// Remote mode (VRN_MODE=remote) disables shared mutable node_modules symlinks by default.
-func DefaultNodeModulesProvisionOptions() NodeModulesProvisionOptions {
-	noSymlink := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_MODE")), "remote") ||
-		envTruthy("VRN_NO_SHARED_NODE_MODULES_SYMLINK")
+// NodeModulesProvisionOptionsFromConfig constructs worktree node_modules provisioning
+// policy from typed runtimeconfig.Eval and server mode (ADR-0065).
+func NodeModulesProvisionOptionsFromConfig(evalCfg runtimeconfig.Eval, mode string) NodeModulesProvisionOptions {
+	noSymlink := strings.EqualFold(strings.TrimSpace(mode), "remote") || evalCfg.NoSharedNodeModulesSymlink
 	return NodeModulesProvisionOptions{
 		NoSharedNodeModulesSymlink: noSymlink,
-		CopyFallback:               envTruthy("VRN_WORKTREE_COPY_NODE_MODULES"),
+		CopyFallback:               evalCfg.WorktreeCopyNodeModules,
 	}
 }
 
-func envTruthy(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
+// DefaultNodeModulesProvisionOptions resolves provisioning policy from runtimeconfig.
+// Remote mode (server.mode=remote) disables shared mutable node_modules symlinks by default.
+func DefaultNodeModulesProvisionOptions() NodeModulesProvisionOptions {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return NodeModulesProvisionOptionsFromConfig(snap.Config.Eval, snap.Config.Server.Mode)
 	}
+	mode := ""
+	if runtimeconfig.IsRemoteMode() {
+		mode = "remote"
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{
+		LookupEnv: filteredWorktreeEnvLookup,
+	}); err == nil {
+		if mode == "" {
+			mode = snap.Config.Server.Mode
+		}
+		return NodeModulesProvisionOptionsFromConfig(snap.Config.Eval, mode)
+	}
+	return NodeModulesProvisionOptions{NoSharedNodeModulesSymlink: mode == "remote"}
+}
+
+func filteredWorktreeEnvLookup(key string) (string, bool) {
+	if key != "VRN_NO_SHARED_NODE_MODULES_SYMLINK" && key != "VRN_WORKTREE_COPY_NODE_MODULES" {
+		return "", false
+	}
+	prefix := key + "="
+	for _, entry := range os.Environ() {
+		if val, ok := strings.CutPrefix(entry, prefix); ok {
+			if strings.TrimSpace(val) == "" {
+				return "", false
+			}
+			return val, true
+		}
+	}
+	return "", false
 }
 
 // ProvisionWorktreeNodeModules clones (CoW when supported) or provisions node_modules into a worktree.

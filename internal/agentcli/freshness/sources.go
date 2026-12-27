@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,16 @@ var buildFiles = []string{
 	"internal/desk/sql/schema/schema.sql", "internal/desk/sql/schema/tables.sql", "internal/desk/sql/schema/extensions.sql",
 	"internal/desk/ui/placeholder.txt", "skills/embed.go",
 }
+
+var buildFilesSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(buildFiles))
+	for _, f := range buildFiles {
+		m[f] = struct{}{}
+	}
+	return m
+}()
+
+const fastSourceLogWindow = 64
 
 // Snapshot distinguishes the current HEAD from the last commit that
 // changed build inputs. A deletion can make the binary stale even when
@@ -50,28 +61,164 @@ func Inspect(ctx context.Context, dir string, inGit bool) Snapshot {
 		return Snapshot{External: true}
 	}
 	var snap Snapshot
-	snap.NewestFile, snap.NewestTime = newestSourceFile(dir)
 	if !inGit {
+		snap.NewestFile, snap.NewestTime = newestSourceFile(dir)
 		snap.Known = snap.NewestFile != ""
 		return snap
 	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.NewestFile, snap.NewestTime = newestSourceFile(dir)
+	}()
+
 	const format = "--format=%H%x00%ct"
 	head, headErr := runGit(ctx, dir, "log", "-1", format)
 	snap.HeadSHA, snap.HeadTime = parseCommit(head)
 	if headErr != nil || snap.HeadTime.IsZero() {
+		wg.Wait()
 		return snap
 	}
-	paths := pathspecs()
-	// Compare merges against the target's first parent, so merge commits only
-	// count when they bring source changes into the branch.
-	args := append([]string{"log", "-1", "--first-parent", format, "--"}, paths...)
-	product, productErr := runGit(ctx, dir, args...)
-	_, snap.SourceTime = parseCommit(product)
-	args = append([]string{"diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", "HEAD", "--"}, paths...)
-	deleted, deletionErr := runGit(ctx, dir, args...)
-	snap.Deleted, _, _ = strings.Cut(deleted, "\x00")
-	snap.Known = productErr == nil && !snap.SourceTime.IsZero() && deletionErr == nil
+
+	var (
+		sourceTime  time.Time
+		sourceErr   error
+		deletedPath string
+		deletionErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sourceTime, sourceErr = latestSourceCommitTime(ctx, dir)
+	}()
+	go func() {
+		defer wg.Done()
+		deletedPath, deletionErr = firstDeletedSourceFile(ctx, dir)
+	}()
+	wg.Wait()
+
+	snap.SourceTime = sourceTime
+	snap.Deleted = deletedPath
+	snap.Known = sourceErr == nil && !snap.SourceTime.IsZero() && deletionErr == nil
 	return snap
+}
+
+func latestSourceCommitTime(ctx context.Context, dir string) (time.Time, error) {
+	args := append([]string{
+		"log", "-n", strconv.Itoa(fastSourceLogWindow),
+		"--first-parent", "-m", "--no-renames", "--name-only", "-z",
+		"--format=%x1e%ct%x00", "--",
+	}, coarsePaths()...)
+	raw, err := runGit(ctx, dir, args...)
+	if err == nil {
+		if ts, found := parseFirstMatchingCommitTime(raw); found {
+			return ts, nil
+		}
+		// Fewer than fastSourceLogWindow commits exist in the repo under coarsePaths:
+		// no matching build source commit exists at all.
+		if strings.Count(raw, "\x1e") < fastSourceLogWindow {
+			return time.Time{}, nil
+		}
+	}
+	// Fallback when the last fastSourceLogWindow commits only touched excluded paths (e.g. *_test.go).
+	const format = "--format=%H%x00%ct"
+	fallbackArgs := append([]string{"log", "-1", "--first-parent", format, "--"}, pathspecs()...)
+	product, productErr := runGit(ctx, dir, fallbackArgs...)
+	if productErr != nil {
+		return time.Time{}, productErr
+	}
+	_, ts := parseCommit(product)
+	return ts, nil
+}
+
+func parseFirstMatchingCommitTime(raw string) (time.Time, bool) {
+	for rec := range strings.SplitSeq(raw, "\x1e") {
+		if rec == "" {
+			continue
+		}
+		tsRaw, rest, ok := strings.Cut(rec, "\x00")
+		if !ok {
+			continue
+		}
+		sec, err := strconv.ParseInt(strings.TrimSpace(tsRaw), 10, 64)
+		if err != nil {
+			continue
+		}
+		for p := range strings.SplitSeq(rest, "\x00") {
+			p = strings.TrimLeft(p, "\r\n")
+			if p == "" {
+				continue
+			}
+			if isBuildSourcePath(p) {
+				return time.Unix(sec, 0).UTC(), true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func firstDeletedSourceFile(ctx context.Context, dir string) (string, error) {
+	raw, err := runGit(ctx, dir, "diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	for p := range strings.SplitSeq(raw, "\x00") {
+		if p != "" && isBuildSourcePath(p) {
+			return p, nil
+		}
+	}
+	return "", nil
+}
+
+func coarsePaths() []string {
+	paths := make([]string, 0, len(buildFiles)+len(goRoots)+3)
+	paths = append(paths, buildFiles...)
+	paths = append(paths, goRoots...)
+	paths = append(paths, "skills", "web/src", "web/public")
+	return paths
+}
+
+func isBuildSourcePath(relPath string) bool {
+	relPath = filepath.ToSlash(strings.TrimSpace(relPath))
+	if relPath == "" {
+		return false
+	}
+	if _, ok := buildFilesSet[relPath]; ok {
+		return true
+	}
+	for _, root := range []string{migrationRoot, usageSpecsRoot, "skills", "web/src", "web/public"} {
+		if rel, ok := strings.CutPrefix(relPath, root+"/"); ok {
+			return !hasSkippedSegment(rel) && isSource(root, pathBase(rel))
+		}
+	}
+	for _, root := range goRoots {
+		if rel, ok := strings.CutPrefix(relPath, root+"/"); ok {
+			return !hasSkippedSegment(rel) && isSource(root, pathBase(rel))
+		}
+	}
+	return false
+}
+
+func hasSkippedSegment(rel string) bool {
+	idx := strings.LastIndexByte(rel, '/')
+	if idx < 0 {
+		return false
+	}
+	for seg := range strings.SplitSeq(rel[:idx], "/") {
+		if seg != "" && skipDir(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathBase(rel string) string {
+	if idx := strings.LastIndexByte(rel, '/'); idx >= 0 {
+		return rel[idx+1:]
+	}
+	return rel
 }
 
 func hasVernierSources(ctx context.Context, dir string, inGit bool) bool {

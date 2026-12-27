@@ -1,5 +1,5 @@
 import {
-  ChevronDown, History, Inbox, ListChecks, Maximize2, MessageSquare, Minimize2, Plus,
+  ChevronDown, History, Inbox, ListChecks, Maximize2, MessageSquare, Minimize2, Minus, Plus,
 } from "lucide-react";
 import * as React from "react";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
@@ -101,9 +101,8 @@ export interface AgentChatOverlayViewProps {
   onResetSession: (reason?: string) => Promise<unknown> | void;
   onDecideCard: (id: number, req: CoordinatorCardDecideRequest) => Promise<unknown> | void;
   onRebuildExpiredCard?: (card: CoordinatorActionCardView) => Promise<unknown> | void;
-  onOpenSettings?: () => void;
-  onOpenTask?: (taskKey: string) => void;
-  onClose: () => void;
+  onOpenSettings?: () => void; onOpenTask?: (taskKey: string) => void;
+  onMinimize?: () => void; onStreamingChange?: (streaming: boolean) => void; onClose: () => void;
 }
 type ViewProps = AgentChatOverlayViewProps;
 
@@ -211,6 +210,7 @@ function useAgentChatController(p: ViewProps) {
     () => resolveLiveChatTurn({ chatEntries: p.chatEntries, liveTurn: p.liveTurn, busyAction: p.busyAction, runningSinceMs: p.runningSinceMs, isViewingHistory }),
     [p.chatEntries, p.liveTurn, p.busyAction, p.runningSinceMs, isViewingHistory],
   );
+  React.useEffect(() => { p.onStreamingChange?.(live.isRunning); }, [live.isRunning, p.onStreamingChange]);
   const isBusy = Boolean(p.busyAction) || live.isRunning;
   const timeline = React.useMemo(() => buildChatTimeline(live.visibleEntries, p.cards), [live.visibleEntries, p.cards]);
   const visibleTimeline = onlyCards ? timeline.filter((it) => it.kind === "card" || it.turnCards.length > 0) : timeline;
@@ -323,10 +323,7 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
-  const layoutLabel =
-    ctl.chatLayout === "drawer"
-      ? tr("coordinator.chatExpandLayout")
-      : tr("coordinator.chatCollapseLayout");
+  const layoutLabel = ctl.chatLayout === "drawer" ? tr("coordinator.chatExpandLayout") : tr("coordinator.chatCollapseLayout");
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
@@ -359,14 +356,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             {ctl.pendingCardsCount > 0 && <span className="font-mono text-[10px] text-info-fg">{ctl.pendingCardsCount}</span>}
           </Button>
           {p.enabled && p.onEnqueueIntake && (
-            <Button
-              variant={ctl.showIntake ? "secondary" : "ghost"}
-              size="xs"
-              aria-pressed={ctl.showIntake}
-              aria-label={tr("coordinator.tabIntake")}
-              data-agent-chat-toggle-intake="true"
-              onClick={() => ctl.setIntakeOpen((open) => !open)}
-            >
+            <Button variant={ctl.showIntake ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.showIntake} aria-label={tr("coordinator.tabIntake")} data-agent-chat-toggle-intake="true" onClick={() => ctl.setIntakeOpen((open) => !open)}>
               <Inbox className="size-3" />
               <span className="hidden sm:inline">{tr("coordinator.tabIntake")}</span>
             </Button>
@@ -376,6 +366,13 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               {ctl.chatLayout === "drawer" ? <Maximize2 className="size-3.5" /> : <Minimize2 className="size-3.5" />}
             </Button>
           </Tooltip>
+          {p.onMinimize && (
+            <Tooltip content={tr("common.collapse")}>
+              <Button variant="ghost" size="icon-sm" aria-label={tr("common.collapse")} data-chat-minimize="true" onClick={p.onMinimize} className="size-7 rounded-lg">
+                <Minus className="size-3.5" />
+              </Button>
+            </Tooltip>
+          )}
         </>
       }
       onClose={p.onClose}
@@ -505,7 +502,7 @@ export function AgentChatOverlayView(p: ViewProps) {
   const isStageHosted = p.layout !== undefined;
   return (
     <div
-      role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
+      role="dialog" aria-modal={ctl.chatLayout === "expanded" ? "true" : "false"} aria-label={tr("nav.chatAgent")}
       data-agent-chat-overlay="true"
       data-chat-layout={ctl.chatLayout}
       onClick={(e) => e.stopPropagation()}
@@ -556,6 +553,7 @@ export function AgentChatOverlay(p: {
   initialSettingsOpen?: boolean; initialSettingsSection?: ChatSettingsSection;
   layout?: "drawer" | "expanded"; onLayoutChange?: (next: "drawer" | "expanded") => void;
   onSessionsOpenChange?: (open: boolean) => void;
+  onMinimize?: () => void; onStreamingChange?: (streaming: boolean) => void;
   onClose: () => void; onOpenEntity: (code: string) => void;
 }) {
   const coord = useCoordinator(p.isLive);
@@ -589,6 +587,7 @@ export function AgentChatOverlay(p: {
       onDryRun={coord.dryRunRunner} onWake={chief.wakeChief} onAbortWake={chief.abortWake}
       onCancelTurn={chief.cancelTurn} onResetSession={chief.resetSession}
       onDecideCard={chief.decideCard} onRebuildExpiredCard={chief.rebuildExpiredCard}
+      onMinimize={p.onMinimize} onStreamingChange={p.onStreamingChange}
       onOpenTask={p.onOpenEntity} onClose={p.onClose}
     />
   );

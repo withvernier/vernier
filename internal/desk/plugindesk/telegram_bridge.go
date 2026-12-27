@@ -23,11 +23,12 @@ import (
 
 const (
 	// DefaultTelegramPluginID is the canonical manifest ID of vrn-plugin-telegram.
-	DefaultTelegramPluginID = "vrn-plugin-telegram"
-	telegramMethodPollOnce  = "telegram/poll_once"
-	telegramMethodReply     = "telegram/reply"
-	telegramAwaitReturnCmd  = "await_return_reason"
-	maxTelegramReplyRunes   = 3500
+	DefaultTelegramPluginID       = "vrn-plugin-telegram"
+	telegramMethodPollOnce        = "telegram/poll_once"
+	telegramMethodReply           = "telegram/reply"
+	telegramAwaitReturnCmd        = "await_return_reason"
+	maxTelegramReplyRunes         = 3500
+	defaultTelegramNotifyCooldown = 30 * time.Second
 )
 
 type (
@@ -40,21 +41,23 @@ type (
 		NextOffset int64                  `json:"next_offset"`
 	}
 	TelegramInboundEvent struct {
-		Kind            string `json:"kind"`
-		UpdateID        int64  `json:"update_id"`
-		MessageID       int64  `json:"message_id,omitempty"`
-		CallbackQueryID string `json:"callback_query_id,omitempty"`
-		UserID          string `json:"user_id"`
-		ChatID         string `json:"chat_id"`
-		ChatType       string `json:"chat_type,omitempty"`
-		TaskKey        string `json:"task_key,omitempty"`
-		QuestionID     string `json:"question_id,omitempty"`
-		ReviewID       string `json:"review_id,omitempty"`
-		Rev            int64  `json:"rev,omitempty"`
-		Action         string `json:"action,omitempty"`
-		Command        string `json:"command,omitempty"`
-		Text           string `json:"text,omitempty"`
-		AwaitingReason bool   `json:"awaiting_reason,omitempty"`
+		Kind             string `json:"kind"`
+		UpdateID         int64  `json:"update_id"`
+		MessageID        int64  `json:"message_id,omitempty"`
+		ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
+		CallbackQueryID  string `json:"callback_query_id,omitempty"`
+		CallbackData     string `json:"callback_data,omitempty"`
+		UserID           string `json:"user_id"`
+		ChatID           string `json:"chat_id"`
+		ChatType         string `json:"chat_type,omitempty"`
+		TaskKey          string `json:"task_key,omitempty"`
+		QuestionID       string `json:"question_id,omitempty"`
+		ReviewID         string `json:"review_id,omitempty"`
+		Rev              int64  `json:"rev,omitempty"`
+		Action           string `json:"action,omitempty"`
+		Command          string `json:"command,omitempty"`
+		Text             string `json:"text,omitempty"`
+		AwaitingReason   bool   `json:"awaiting_reason,omitempty"`
 	}
 	TelegramReplyParams struct {
 		Text                  string `json:"text"`
@@ -64,6 +67,8 @@ type (
 		QuestionID            string `json:"question_id,omitempty"`
 		ReviewID              string `json:"review_id,omitempty"`
 		Rev                   int64  `json:"rev,omitempty"`
+		AwaitingReturnReason  bool   `json:"awaiting_return_reason,omitempty"`
+		ReplyMarkup           any    `json:"reply_markup,omitempty"`
 		DisableWebPagePreview bool   `json:"disable_web_page_preview,omitempty"`
 	}
 	TelegramReplyResult struct {
@@ -77,6 +82,7 @@ type (
 		Policy                   plugins.IngressPolicy
 		RedactionMode            pluginapi.NotifyRedactionMode
 		NotifyBudget             coordinator.BudgetConfig
+		StateStore               TelegramStateStore
 		Now                      func() time.Time
 	}
 	TelegramPluginClient interface {
@@ -100,12 +106,7 @@ type (
 		ExternalID string `json:"external_id,omitempty"`
 		Error      string `json:"error,omitempty"`
 	}
-	telegramReplyCtxKey struct{}
-	telegramReplyState  struct {
-		text      string
-		parseMode string
-	}
-	notifySenderFunc func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
+	notifySenderFunc       func(context.Context, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error)
 	registryTelegramClient struct {
 		reg *plugins.Registry
 		rpc TelegramRPCInvoker
@@ -122,25 +123,26 @@ type (
 	}
 	// TelegramBridge supervises Long Polling against vrn-plugin-telegram with IngressGate and NotifyDispatcher.
 	TelegramBridge struct {
-		pluginID                 string
-		client                   TelegramPluginClient
-		actions                  TelegramDeskActions
-		policy                   plugins.IngressPolicy
-		redactionMode            pluginapi.NotifyRedactionMode
-		now                      func() time.Time
-		gate                     *plugins.IngressGate
-		dispatcher               *plugins.NotifyDispatcher
-		pollInterval, maxBackoff time.Duration
-		pollTimeoutSec           int
-		mu                       sync.Mutex
-		offset                   int64
-		running                  bool
-		lifeCtx                  context.Context
-		lifeCancel               context.CancelFunc
-		done                     chan struct{}
-		promptWG                 sync.WaitGroup
-		promptSem                chan struct{}
-		questionOpts             *questionOptionsCache
+		pluginID                          string
+		client                            TelegramPluginClient
+		actions                           TelegramDeskActions
+		policy                            plugins.IngressPolicy
+		redactionMode                     pluginapi.NotifyRedactionMode
+		now                               func() time.Time
+		gate                              *plugins.IngressGate
+		dispatcher                        *plugins.NotifyDispatcher
+		pollInterval, maxBackoff          time.Duration
+		pollTimeoutSec                    int
+		mu                                sync.Mutex
+		offset                            int64
+		running, developerMode, devLoaded bool
+		lifeCtx                           context.Context
+		lifeCancel                        context.CancelFunc
+		done                              chan struct{}
+		promptWG                          sync.WaitGroup
+		promptSem                         chan struct{}
+		questionOpts                      *questionOptionsCache
+		stateWire                         *telegramStateWire
 	}
 )
 
@@ -177,7 +179,7 @@ func (c *registryTelegramClient) SendNotification(ctx context.Context, pluginID 
 	if c.rpc == nil && c.reg != nil {
 		return c.reg.SendNotification(ctx, params)
 	}
-	payload := buildTelegramFlatNotifyEvent(params.Event)
+	payload := buildTelegramNotifySendPayload(params.Event)
 	var rawResp telegramPluginNotifyResp
 	if err := c.callRPC(ctx, pluginID, pluginapi.MethodNotifySend, payload, &rawResp); err != nil {
 		return pluginapi.NotifySendResult{}, err
@@ -195,19 +197,16 @@ func NewTelegramBridge(client TelegramPluginClient, actions TelegramDeskActions,
 		return nil, errors.New("telegram bridge: client and actions are required")
 	}
 	pluginID, pollInterval := cmp.Or(strings.TrimSpace(cfg.PluginID), DefaultTelegramPluginID), cmp.Or(max(cfg.PollInterval, 0), 2*time.Second)
-	sendFn := notifySenderFunc(func(ctx context.Context, p pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
-		return client.SendNotification(ctx, pluginID, p)
-	})
-	dispatcher, err := plugins.NewNotifyDispatcher(plugins.NotifyDispatcherConfig{Sender: sendFn, BudgetConfig: cfg.NotifyBudget, RedactionMode: cfg.RedactionMode, Now: cfg.Now})
-	if err != nil {
-		return nil, err
-	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	redactionMode := cmp.Or(cfg.RedactionMode, pluginapi.NotifyRedactionSummary)
-	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: redactionMode, now: nowFn, dispatcher: dispatcher, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1), questionOpts: newQuestionOptionsCache(maxQuestionOptionsCache)}
+	b := &TelegramBridge{pluginID: pluginID, client: client, actions: actions, policy: cloneIngressPolicy(cfg.Policy), redactionMode: cmp.Or(cfg.RedactionMode, pluginapi.NotifyRedactionSummary), now: nowFn, pollInterval: pollInterval, pollTimeoutSec: min(cmp.Or(max(cfg.PollTimeoutSec, 0), 25), 50), maxBackoff: max(cmp.Or(max(cfg.MaxBackoff, 0), 30*time.Second), pollInterval), promptSem: make(chan struct{}, 1), questionOpts: newQuestionOptionsCache(maxQuestionOptionsCache)}
+	var err error
+	if b.dispatcher, err = plugins.NewNotifyDispatcher(plugins.NotifyDispatcherConfig{Sender: notifySenderFunc(b.sendNotificationTracked), BudgetConfig: cfg.NotifyBudget, RedactionMode: cfg.RedactionMode, Now: cfg.Now}); err != nil {
+		return nil, err
+	}
+	b.initStateAndDeveloperMode(cfg.StateStore)
 	b.gate = plugins.NewIngressGate(b.policy, plugins.IngressHandler{
 		OnPrompt: b.handlePrompt,
 		OnReply: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
@@ -236,11 +235,7 @@ func (b *TelegramBridge) PollOnce(ctx context.Context) (int, error) {
 	for _, ev := range res.Events {
 		high = max(high, ev.UpdateID+1)
 	}
-	if high > 0 {
-		b.mu.Lock()
-		b.offset = max(b.offset, high)
-		b.mu.Unlock()
-	}
+	b.advanceOffset(ctx, high)
 	processed := 0
 	for _, ev := range res.Events {
 		if ctx.Err() != nil {
@@ -253,11 +248,14 @@ func (b *TelegramBridge) PollOnce(ctx context.Context) (int, error) {
 	return processed, nil
 }
 func (b *TelegramBridge) Start(ctx context.Context) {
+	b.ensureStateAndDeveloperModeLoaded(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.running {
 		lifeCtx, cancel := context.WithCancel(cmp.Or(ctx, context.Background()))
 		b.running, b.lifeCtx, b.lifeCancel, b.done = true, lifeCtx, cancel, make(chan struct{})
+		b.startStateWorker()
+		b.startReloadNotificationCheck(lifeCtx)
 		go b.pollLoop(lifeCtx, b.done)
 	}
 }
@@ -274,6 +272,7 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 	waitAll := func() {
 		<-done
 		b.promptWG.Wait()
+		b.flushStateWorker()
 	}
 	if ctx != nil && ctx.Done() != nil {
 		finished := make(chan struct{})
@@ -285,7 +284,6 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 		case <-finished:
 			return nil
 		case <-ctx.Done():
-			<-finished
 			return ctx.Err()
 		}
 	}
@@ -294,10 +292,11 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 }
 func (b *TelegramBridge) Notify(ctx context.Context, ev pluginapi.NotifyEvent, confidentiality string) error {
 	c := strings.TrimSpace(confidentiality)
-	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: ev, Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
-	if err == nil && res.Status == plugins.NotifyStatusSent {
+	private := strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))
+	if !private {
 		b.cacheQuestionOptionsFromEvent(ev)
 	}
+	_, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEventForTelegram(ev, c), Visibility: plugins.NotifyVisibility(c), Private: private})
 	return err
 }
 func (b *TelegramBridge) NotifyStats() plugins.NotifyDispatcherStats { return b.dispatcher.Stats() }
@@ -306,13 +305,18 @@ func (b *TelegramBridge) pollLoop(ctx context.Context, done chan struct{}) {
 	backoff := b.pollInterval
 	for ctx.Err() == nil {
 		wait := b.pollInterval
-		if _, err := b.PollOnce(ctx); ctx.Err() != nil {
+		n, err := b.PollOnce(ctx)
+		if ctx.Err() != nil {
 			return
-		} else if err != nil {
+		}
+		if err != nil {
 			log.Printf("telegram bridge: poll failed: %v", sanitizeTelegramErrorForLog(err))
 			wait, backoff = backoff, min(backoff*2, b.maxBackoff)
 		} else {
 			backoff = b.pollInterval
+			if n > 0 {
+				continue
+			}
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -324,20 +328,25 @@ func (b *TelegramBridge) pollLoop(ctx context.Context, done chan struct{}) {
 	}
 }
 func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEvent) bool {
+	ev = b.enrichInboundEvent(ev)
 	cmd, ok := b.translateInboundEvent(ev)
 	if !ok {
 		return false
 	}
-	var reply telegramReplyState
-	reqCtx := context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramEventCtxKey{}, ev)
-	if err := b.gate.Handle(reqCtx, cmd); err != nil {
-		b.ackCallbackResult(ctx, ev, false, err)
+	reply, replyMarkup := telegramReplyState{}, telegramReplyMarkupState{}
+	reqCtx := context.WithValue(context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramReplyMarkupCtxKey{}, &replyMarkup), telegramEventCtxKey{}, ev)
+	if err := b.handleWithStateDedup(reqCtx, ev, cmd); err != nil {
+		b.ackCallbackResult(ctx, ev, errors.Is(err, plugins.ErrIngressReplay), err)
 		b.handleGateError(ctx, ev, cmd, err)
 		return false
 	}
 	b.ackCallbackResult(ctx, ev, true, nil)
 	if text := strings.TrimSpace(reply.text); text != "" {
-		b.sendReplyWithParseMode(ctx, ev, text, reply.parseMode)
+		parseMode := reply.parseMode
+		if cmd.Kind == pluginapi.IngressKindPrompt && parseMode == "" && !reply.awaitingReturnReason && !strings.HasPrefix(text, "⏳") {
+			text, parseMode = RenderMarkdownToTelegramHTML(text), telegramParseModeHTML
+		}
+		b.sendReplyTracked(ctx, ev, text, parseMode, reply.awaitingReturnReason, replyMarkup.markup)
 	}
 	return true
 }
@@ -352,10 +361,21 @@ func (b *TelegramBridge) translateInboundEvent(ev TelegramInboundEvent) (plugina
 		cmd.ReviewID = rid
 	}
 	switch strings.TrimSpace(ev.Kind) {
-	case "task_prompt", "coordinator_chat":
+	case "task_prompt":
+		cmd.Kind = pluginapi.IngressKindPrompt
+		if trimmed := strings.TrimSpace(ev.Text); trimmed != "" && !strings.HasPrefix(strings.ToLower(trimmed), "/task") {
+			cmd.Text = "/task " + trimmed
+		}
+	case "coordinator_chat":
 		cmd.Kind = pluginapi.IngressKindPrompt
 	case "reply":
-		cmd.Kind = pluginapi.IngressKindReply
+		if strings.TrimSpace(cmd.QuestionID) != "" {
+			cmd.Kind = pluginapi.IngressKindReply
+		} else if chatType == "private" {
+			cmd.Kind = pluginapi.IngressKindPrompt
+		} else {
+			return pluginapi.IngressCommand{}, false
+		}
 	case "command":
 		cmd.Kind, cmd.Action = pluginapi.IngressKindCommand, strings.ToLower(strings.TrimSpace(ev.Command))
 	case telegramQuestionCallbackKind:
@@ -375,15 +395,6 @@ func (b *TelegramBridge) translateInboundEvent(ev TelegramInboundEvent) (plugina
 		return pluginapi.IngressCommand{}, false
 	}
 	return cmd, true
-}
-func cloneIngressPolicy(p plugins.IngressPolicy) plugins.IngressPolicy {
-	users := make(map[string]bool, len(p.AllowedUsers))
-	for u, ok := range p.AllowedUsers {
-		if ok && strings.TrimSpace(u) != "" {
-			users[strings.TrimSpace(u)] = true
-		}
-	}
-	return plugins.IngressPolicy{AllowedUsers: users, AllowedChannelID: strings.TrimSpace(p.AllowedChannelID), AllowRemoteDecisions: p.AllowRemoteDecisions, RequirePrivateChatForDecisions: true}
 }
 
 // SetTelegramClientFactory overrides live Telegram plugin RPC wiring (used by tests).
@@ -428,8 +439,7 @@ func (rt *Runtime) reconcileTelegramBridge() {
 	defer rt.tgMu.Unlock()
 	rt.mu.Lock()
 	closed, actions, factory, disc, secretBox, projectID, scratchRoot, pollInt, maxBack := rt.closed, rt.tgActions, rt.tgClientFactory, rt.discovered[DefaultTelegramPluginID], rt.secretBox, rt.projectID, rt.scratchRoot, rt.tgPollInterval, rt.tgMaxBackoff
-	var rawCfg map[string]any
-	var botSecret persistedPluginSecret
+	rawCfg, botSecret := map[string]any(nil), persistedPluginSecret{}
 	if cur := rt.state[DefaultTelegramPluginID]; cur != nil {
 		rawCfg, botSecret = maps.Clone(cur.Config), cur.Secrets["bot_token"]
 	}
@@ -443,6 +453,7 @@ func (rt *Runtime) reconcileTelegramBridge() {
 	if !ok || !st.Enabled || secErr != nil || !cfgOK || !slices.ContainsFunc(secList, func(s plugins.SecretStatus) bool { return s.Key == "bot_token" && s.Configured }) {
 		return
 	}
+	cfg.StateStore = resolveTelegramStateStore(actions, projectID, cfg.PluginID)
 	client, cleanup, err := rt.makeTelegramClient(factory, disc, st, rawCfg, cfg, secretBox, projectID, scratchRoot, botSecret)
 	bridge, bErr := (*TelegramBridge)(nil), error(nil)
 	if err == nil && client != nil {
@@ -500,7 +511,7 @@ func buildTelegramBridgeConfig(cfg map[string]any, pollInterval, maxBackoff time
 	if v, ok := cfg["poll_timeout_seconds"].(float64); ok {
 		pollTimeout = int(v)
 	}
-	return TelegramBridgeConfig{PluginID: DefaultTelegramPluginID, PollInterval: pollInterval, MaxBackoff: maxBackoff, PollTimeoutSec: pollTimeout, Policy: plugins.IngressPolicy{AllowedUsers: users, AllowedChannelID: chatID, AllowRemoteDecisions: allowDecisions, RequirePrivateChatForDecisions: true}, RedactionMode: redaction}, true
+	return TelegramBridgeConfig{PluginID: DefaultTelegramPluginID, PollInterval: pollInterval, MaxBackoff: maxBackoff, PollTimeoutSec: pollTimeout, Policy: plugins.IngressPolicy{AllowedUsers: users, AllowedChannelID: chatID, AllowRemoteDecisions: allowDecisions, RequirePrivateChatForDecisions: true}, RedactionMode: redaction, NotifyBudget: coordinator.BudgetConfig{DedupeCooldown: defaultTelegramNotifyCooldown}}, true
 }
 func (r *liveTelegramRPC) Call(ctx context.Context, method string, params, out any) error {
 	r.mu.Lock()

@@ -37,7 +37,11 @@ type ChiefEngine struct {
 	wg                        sync.WaitGroup
 	cardLocks                 chiefCardLocks
 	preempt                   chiefTurnPreempt
+	scheduleCache             chiefScheduleCache
 }
+
+// StreamHub returns the Chief turn stream hub for live delta subscribers.
+func (e *ChiefEngine) StreamHub() *coord.ChiefTurnStreamHub { return e.streamHub() }
 
 func (e *ChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
 	e.mu.RLock()
@@ -232,7 +236,7 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	releasePreempt()
 	defer e.turnMu.Unlock()
 	q := dbgen.New(e.app.DB)
-	snap, err := e.BuildStateSnapshot(ctx, q)
+	snap, schedFallback, err := e.buildWakeSnapshot(ctx, q)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
@@ -248,7 +252,7 @@ func (e *ChiefEngine) Wake(ctx context.Context, req CoordinatorChiefWakeRequest)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
-	sess, turn, cards, deferred, rejected, err := e.executeMainTurn(ctx, q, snap, sess, batch, instr, req.ProfileID)
+	sess, turn, cards, deferred, rejected, err := e.executeWakeMainTurn(ctx, q, snap, sess, batch, instr, req.ProfileID, schedFallback)
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
@@ -305,6 +309,10 @@ func (e *ChiefEngine) PersistActionCards(
 			continue
 		}
 		if err := e.verifyActionCardCitations(ctx, q, card); err != nil {
+			rejected = append(rejected, fmt.Sprintf("%s: %v", card.DedupeKey, err))
+			continue
+		}
+		if err := e.validatePersistCard(card, snap); err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s: %v", card.DedupeKey, err))
 			continue
 		}
@@ -423,19 +431,10 @@ func (e *ChiefEngine) decideCard(ctx context.Context, cardID int64, req Coordina
 	return CoordinatorCardDecideResponse{Card: MapCoordinatorCardRow(updated), Dispatches: dispatches, ExecutionNote: execNote, StateDigest: newDigest}, nil
 }
 
-func (e *ChiefEngine) referenceVerifier() coord.ReferenceVerifier {
-	if e.app == nil {
-		return nil
-	}
-	dirs := make(coord.ReferenceVerifier, 0, len(e.app.Repos)+1)
-	for _, repo := range e.app.Repos {
-		dirs = append(dirs, repo.Path)
-	}
-	return append(dirs, e.ProjectWorkDir())
+func (e *ChiefEngine) ComputeScheduleReport(ctx context.Context) (schedule.Report, error) {
+	r, _, err := e.computeScheduleReportWithState(ctx)
+	return r, err
 }
-func chiefCardExecutable(kind string, action json.RawMessage) bool { return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows) }
-func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView { return coord.MapCoordinatorCardRow(r, chiefCardExecutable) }
-func (e *ChiefEngine) ComputeScheduleReport(ctx context.Context) (schedule.Report, error) { r, _, err := e.computeScheduleReportWithState(ctx); return r, err }
 
 func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
 	if e.app == nil || e.app.DB == nil {
@@ -458,10 +457,14 @@ func (e *ChiefEngine) computeScheduleReportWithState(ctx context.Context) (sched
 	}
 	e.app.CoordinatorEngine().applyTaskPriorities(&snap)
 	snap.LoadRepoDerivedPaths(ctx)
-	report := schedule.Build(ctx, snap, "", schedule.Options{})
+	report := e.buildScheduleReport(ctx, snap)
 	if report.Failure != nil {
+		if degraded, ok := e.degradeScheduleReportOnTimeout(ctx, snap, report); ok {
+			return degraded, rawState, nil
+		}
 		return report, rawState, report.Failure
 	}
+	e.recordScheduleCache(report)
 	return report, rawState, nil
 }
 
@@ -518,7 +521,11 @@ func (e *ChiefEngine) verifyActionCardCitations(ctx context.Context, q *dbgen.Qu
 	})
 }
 func (e *ChiefEngine) Stopped() bool { e.mu.RLock(); defer e.mu.RUnlock(); return e.stopped }
-func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer { e.mu.RLock(); defer e.mu.RUnlock(); return e.coalescer }
+func (e *ChiefEngine) Coalescer() *coordinator.EventCoalescer {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.coalescer
+}
 
 const intakeInFlightScanLimit int32 = 1000
 

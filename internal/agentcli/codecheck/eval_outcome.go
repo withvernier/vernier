@@ -31,15 +31,22 @@ type evalOutcomeWireCheck struct {
 	Facts         *eval.TestRunFacts `json:"facts,omitempty"`
 }
 
-// recordEvalReportOutcome persists a verified isolated evaluation outcome to vrn-desk
+// RecordEvalReportOutcome persists a verified isolated evaluation outcome to vrn-desk
 // when evaluate runs on the active worktree HEAD of a bound work_run.
 func RecordEvalReportOutcome(c deskclient.Client, ctx context.Context, dir string, report eval.Report) bool {
+	recorded, _ := RecordEvalReportOutcomeWithError(c, ctx, dir, report)
+	return recorded
+}
+
+// RecordEvalReportOutcomeWithError persists a verified isolated evaluation outcome to vrn-desk
+// and returns a diagnostic error string when recording fails.
+func RecordEvalReportOutcomeWithError(c deskclient.Client, ctx context.Context, dir string, report eval.Report) (bool, string) {
 	if !report.Passed || report.DirtyAfterEval || len(report.Checks) == 0 {
-		return false
+		return false, ""
 	}
 	evidenceRef := formatEvalEvidenceRef(report.EvidenceSHA256)
 	if evidenceRef == "" {
-		return false
+		return false, "missing evidence_sha256"
 	}
 	checks := make([]evalOutcomeWireCheck, 0, len(report.Checks))
 	for i, item := range report.Checks {
@@ -58,15 +65,22 @@ func RecordEvalReportOutcome(c deskclient.Client, ctx context.Context, dir strin
 	return postEvalOutcomeForActiveRun(c, ctx, dir, report.CommitSHA, report.TreeSHA, checks)
 }
 
-// recordRegressionReportOutcome persists a verified regression evaluation outcome to vrn-desk
+// RecordRegressionReportOutcome persists a verified regression evaluation outcome to vrn-desk
 // when regression evaluation passes on the active worktree HEAD of a bound work_run.
 func RecordRegressionReportOutcome(c deskclient.Client, ctx context.Context, dir string, report eval.RegressionReport) bool {
+	recorded, _ := RecordRegressionReportOutcomeWithError(c, ctx, dir, report)
+	return recorded
+}
+
+// RecordRegressionReportOutcomeWithError persists a verified regression evaluation outcome to vrn-desk
+// and returns a diagnostic error string when recording fails.
+func RecordRegressionReportOutcomeWithError(c deskclient.Client, ctx context.Context, dir string, report eval.RegressionReport) (bool, string) {
 	if !report.Passed || report.Verdict != eval.VerdictConfirmed || report.HeadRun.DirtyAfterEval || report.BaseRun.DirtyAfterEval {
-		return false
+		return false, ""
 	}
 	evidenceRef := formatEvalEvidenceRef(report.EvidenceSHA256)
 	if evidenceRef == "" {
-		return false
+		return false, "missing evidence_sha256"
 	}
 	checks := []evalOutcomeWireCheck{{
 		CheckKey:      "eval-regression",
@@ -101,29 +115,31 @@ func regressionRunFacts(report eval.RegressionReport) *eval.TestRunFacts {
 	}
 }
 
-func postEvalOutcomeForActiveRun(c deskclient.Client, ctx context.Context, dir, commitSHA, treeSHA string, checks []evalOutcomeWireCheck) bool {
+func postEvalOutcomeForActiveRun(c deskclient.Client, ctx context.Context, dir, commitSHA, treeSHA string, checks []evalOutcomeWireCheck) (bool, string) {
 	commitSHA = strings.TrimSpace(commitSHA)
 	treeSHA = strings.TrimSpace(treeSHA)
 	if !deskclient.FullSHAPattern.MatchString(commitSHA) || !deskclient.FullSHAPattern.MatchString(treeSHA) || len(checks) == 0 {
-		return false
+		return false, "invalid commit_sha, tree_sha, or empty checks"
 	}
 	absDir := ResolveEvalWorkDir(dir)
 	if absDir == "" {
-		return false
+		return false, "resolve eval work dir failed"
 	}
 
+	var lastErr string
 	for attempt := 0; attempt < 2; attempt++ {
 		reqCtx, cancel := context.WithTimeout(ctx, EvalOutcomeSyncTimeout)
-		recorded, retryable := tryPostEvalOutcomeOnce(reqCtx, c, absDir, commitSHA, treeSHA, checks)
+		recorded, retryable, errMsg := tryPostEvalOutcomeOnce(reqCtx, c, absDir, commitSHA, treeSHA, checks)
 		cancel()
 		if recorded {
-			return true
+			return true, ""
 		}
+		lastErr = errMsg
 		if !retryable {
-			return false
+			return false, lastErr
 		}
 	}
-	return false
+	return false, lastErr
 }
 
 func tryPostEvalOutcomeOnce(
@@ -131,13 +147,19 @@ func tryPostEvalOutcomeOnce(
 	c deskclient.Client,
 	absDir, commitSHA, treeSHA string,
 	checks []evalOutcomeWireCheck,
-) (recorded bool, retryable bool) {
+) (recorded bool, retryable bool, errMsg string) {
 	bound, _, _, stateErr, runErr := hooks.ResolveRunWithTaint(ctx, c, absDir, "", "", "", 0)
-	if stateErr != nil || runErr != nil || bound == nil {
-		return false, false
+	if stateErr != nil {
+		return false, false, fmt.Sprintf("resolve run state: %v", stateErr)
+	}
+	if runErr != nil {
+		return false, false, fmt.Sprintf("resolve active run: %v", runErr)
+	}
+	if bound == nil {
+		return false, false, ""
 	}
 	if bound.HeadSHA != "" && !strings.EqualFold(strings.TrimSpace(bound.HeadSHA), commitSHA) {
-		return false, false
+		return false, false, fmt.Sprintf("HEAD mismatch: active run %s != evaluated %s", strings.TrimSpace(bound.HeadSHA), commitSHA)
 	}
 
 	payload := object{
@@ -158,8 +180,11 @@ func tryPostEvalOutcomeOnce(
 		payload["holder"] = bound.Holder
 	}
 	raw, err := json.Marshal(payload)
-	if err != nil || len(raw) > evalOutcomeMaxPayload {
-		return false, false
+	if err != nil {
+		return false, false, fmt.Sprintf("marshal check-outcome: %v", err)
+	}
+	if len(raw) > evalOutcomeMaxPayload {
+		return false, false, fmt.Sprintf("check-outcome payload exceeds %d bytes", evalOutcomeMaxPayload)
 	}
 
 	var reply struct {
@@ -169,14 +194,18 @@ func tryPostEvalOutcomeOnce(
 	}
 	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, bound.Part); err != nil {
 		if strings.Contains(err.Error(), "снимок устарел") {
-			return false, true
+			return false, true, err.Error()
 		}
 		if hasExtendedOutcomeFields(checks) && isUnsupportedOutcomeFieldError(err) {
 			return retryPostLegacyEvalOutcome(ctx, c, payload, bound.Part, checks)
 		}
-		return false, false
+		return false, false, err.Error()
 	}
-	return reply.Recorded == len(checks) && reply.Run == bound.RunID && reply.Part == bound.Part, false
+	if reply.Recorded != len(checks) || reply.Run != bound.RunID || reply.Part != bound.Part {
+		return false, false, fmt.Sprintf("unexpected check-outcome reply: recorded=%d/%d run=%d/%d part=%q/%q",
+			reply.Recorded, len(checks), reply.Run, bound.RunID, reply.Part, bound.Part)
+	}
+	return true, false, ""
 }
 
 func hasExtendedOutcomeFields(checks []evalOutcomeWireCheck) bool {
@@ -199,7 +228,7 @@ func isUnsupportedOutcomeFieldError(err error) bool {
 		strings.Contains(msg, "validation failed")
 }
 
-func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payload object, part string, checks []evalOutcomeWireCheck) (bool, bool) {
+func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payload object, part string, checks []evalOutcomeWireCheck) (bool, bool, string) {
 	legacy := make([]evalOutcomeWireCheck, len(checks))
 	for i, ch := range checks {
 		ch.Command = ""
@@ -208,8 +237,11 @@ func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payloa
 	}
 	payload["checks"] = legacy
 	raw, err := json.Marshal(payload)
-	if err != nil || len(raw) > evalOutcomeMaxPayload {
-		return false, false
+	if err != nil {
+		return false, false, fmt.Sprintf("marshal legacy check-outcome: %v", err)
+	}
+	if len(raw) > evalOutcomeMaxPayload {
+		return false, false, fmt.Sprintf("legacy check-outcome payload exceeds %d bytes", evalOutcomeMaxPayload)
 	}
 	var reply struct {
 		Recorded int    `json:"recorded"`
@@ -218,11 +250,15 @@ func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payloa
 	}
 	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, part); err != nil {
 		if strings.Contains(err.Error(), "снимок устарел") {
-			return false, true
+			return false, true, err.Error()
 		}
-		return false, false
+		return false, false, err.Error()
 	}
-	return reply.Recorded == len(legacy) && reply.Part == part, false
+	if reply.Recorded != len(legacy) || reply.Part != part {
+		return false, false, fmt.Sprintf("unexpected legacy check-outcome reply: recorded=%d/%d part=%q/%q",
+			reply.Recorded, len(legacy), reply.Part, part)
+	}
+	return true, false, ""
 }
 
 func ResolveEvalWorkDir(dir string) string {

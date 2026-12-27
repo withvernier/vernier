@@ -22,7 +22,7 @@ bunMock?.module("@base-ui/utils/useIsoLayoutEffect", () => ({
   },
 }));
 
-import type { Integration } from "@/api/generated/model";
+import type { Integration, MergeBatchRequest } from "@/api/generated/model";
 import { overrideGlobals } from "../../../test/with-window";
 import {
   BatchMergeCandidateList,
@@ -296,6 +296,158 @@ describe("BatchMergeDialog live queue shrink behavior", () => {
       expect(confirmAfterSha).not.toBeNull();
       expect(confirmAfterSha!.disabled).toBe(true);
       expect(doc.querySelector('[data-queue-review="true"]')).not.toBeNull();
+    } finally {
+      await React.act(async () => {
+        root.unmount();
+      });
+      env.cleanup();
+    }
+  });
+});
+
+describe("BatchMergeDialog cleanupWorktree default and explicit opt-out", () => {
+  it("opens with cleanup checkbox checked and submits cleanup_worktree: true by default", async () => {
+    const env = createDialogDomEnv();
+    const qc = new QueryClient();
+    const root = createRoot(env.container);
+    const payloads: MergeBatchRequest[] = [];
+
+    try {
+      const batch = makeBatch([
+        makeItem("work/vrn-1", SHA_A),
+        makeItem("work/vrn-2", SHA_B),
+      ]);
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client: qc },
+            React.createElement(BatchMergeDialog, {
+              open: true,
+              onOpenChange: () => {},
+              batch,
+              rev: 100,
+              blrdPlan: null,
+              submitMergeBatch: async (payload) => {
+                payloads.push(payload);
+                return {
+                  merged: true,
+                  mergedCount: 2,
+                  mode: "batch",
+                  requestCount: 2,
+                  target: "main",
+                  targetHead: HEAD_2,
+                  verified: true,
+                  mergedItems: [],
+                };
+              },
+            }),
+          ),
+        );
+      });
+
+      const doc = env.dom.window.document;
+      const checkbox = doc.querySelector(
+        'input[type="checkbox"]',
+      ) as HTMLInputElement | null;
+      expect(checkbox).not.toBeNull();
+      expect(checkbox!.checked).toBe(true);
+
+      const confirmBtn = doc.querySelector(
+        '[data-batch-merge-confirm="true"]',
+      ) as HTMLButtonElement | null;
+      expect(confirmBtn).not.toBeNull();
+
+      await React.act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]!.cleanup_worktree).toBe(true);
+    } finally {
+      await React.act(async () => {
+        root.unmount();
+      });
+      env.cleanup();
+    }
+  });
+
+  it("sends cleanup_worktree: false when operator unchecks the checkbox and resets to true on reopen", async () => {
+    const env = createDialogDomEnv();
+    const qc = new QueryClient();
+    const root = createRoot(env.container);
+    const payloads: MergeBatchRequest[] = [];
+    const batch = makeBatch([
+      makeItem("work/vrn-1", SHA_A),
+      makeItem("work/vrn-2", SHA_B),
+    ]);
+
+    const renderDialog = async (open: boolean) => {
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client: qc },
+            React.createElement(BatchMergeDialog, {
+              open,
+              onOpenChange: () => {},
+              batch,
+              rev: 100,
+              blrdPlan: null,
+              submitMergeBatch: async (payload) => {
+                payloads.push(payload);
+                return {
+                  merged: true,
+                  mergedCount: 2,
+                  mode: "batch",
+                  requestCount: 2,
+                  target: "main",
+                  targetHead: HEAD_2,
+                  verified: true,
+                  mergedItems: [],
+                };
+              },
+            }),
+          ),
+        );
+      });
+    };
+
+    try {
+      await renderDialog(true);
+      const doc = env.dom.window.document;
+      const checkbox = doc.querySelector(
+        'input[type="checkbox"]',
+      ) as HTMLInputElement | null;
+      expect(checkbox).not.toBeNull();
+      expect(checkbox!.checked).toBe(true);
+
+      await React.act(async () => {
+        checkbox!.click();
+      });
+      expect(checkbox!.checked).toBe(false);
+
+      const confirmBtn = doc.querySelector(
+        '[data-batch-merge-confirm="true"]',
+      ) as HTMLButtonElement | null;
+      expect(confirmBtn).not.toBeNull();
+
+      await React.act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]!.cleanup_worktree).toBe(false);
+
+      // Closing and reopening resets cleanup checkbox back to true.
+      await renderDialog(false);
+      await renderDialog(true);
+
+      const reopenedCheckbox = doc.querySelector(
+        'input[type="checkbox"]',
+      ) as HTMLInputElement | null;
+      expect(reopenedCheckbox).not.toBeNull();
+      expect(reopenedCheckbox!.checked).toBe(true);
     } finally {
       await React.act(async () => {
         root.unmount();

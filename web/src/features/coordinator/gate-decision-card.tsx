@@ -148,8 +148,9 @@ export function GateDecisionDetails({
   if (!isGateDecisionCard(card)) return null;
   const payload = parseGateDecisionPayload(card.proposed_action);
   if (!payload) return null;
+  const isPending = (card.status || "").trim().toLowerCase() === "pending";
   const hasAnswer = Boolean(payload.answer);
-  const hasRec = payload.followedRecommendation !== undefined;
+  const hasRec = !isPending && payload.followedRecommendation !== undefined;
   const hasReason = Boolean(payload.reason && payload.reason !== card.summary);
   if (!hasAnswer && !hasRec && !hasReason) return null;
 
@@ -163,7 +164,7 @@ export function GateDecisionDetails({
           {tr("coordinator.gateChosenAnswer", { answer: payload.answer })}
         </span>
       )}
-      {payload.followedRecommendation !== undefined && (
+      {hasRec && (
         <Badge
           variant={payload.followedRecommendation ? "success" : "warning"}
           data-gate-decision-followed={String(payload.followedRecommendation)}

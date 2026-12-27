@@ -32,6 +32,19 @@ WHERE q.answer IS NULL
   AND (NOT sqlc.arg(exclude_private)::boolean OR NOT l.private)
 ORDER BY q.letter_id ASC;
 
+-- name: DayListMergePriorities :many
+SELECT COALESCE(i.number, 0)::integer AS number,
+       t.title,
+       COUNT(p.part)::integer AS parts_due
+FROM work_progress w
+JOIN task t ON t.id = w.task_id
+JOIN item i ON i.task_id = t.id
+JOIN part_progress p ON p.task_id = t.id AND cardinality(p.repos_due) > 0
+WHERE w.state = 'merge_due'
+  AND t.closed_status IS NULL
+GROUP BY i.number, t.title
+ORDER BY i.number ASC;
+
 -- name: DayListActiveRuns :many
 SELECT u.id, COALESCE(i.number, 0)::integer AS number, u.part, u.branch, u.holder,
        COALESCE(SUM(rt.tokens_in), 0)::bigint AS tokens_in,

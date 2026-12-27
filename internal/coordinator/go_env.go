@@ -69,7 +69,7 @@ func prepareProcessEnv(opts StartProcessOptions, args []string) (preparedProcess
 		if !filepath.IsAbs(opts.Binary) || filepath.Base(opts.Binary) != "docker" {
 			return preparedProcessEnv{}, errors.New("isolation: Docker CLI required")
 		}
-		releaseSem, err := acquireHostCLISlotForProcess(opts)
+		releaseSem, err := acquireHostCLISlotForProcess(context.Background(), opts)
 		if err != nil {
 			return preparedProcessEnv{}, err
 		}
@@ -86,7 +86,7 @@ func prepareProcessEnv(opts StartProcessOptions, args []string) (preparedProcess
 		}, nil
 	}
 
-	releaseSem, err := acquireHostCLISlotForProcess(opts)
+	releaseSem, err := acquireHostCLISlotForProcess(context.Background(), opts)
 	if err != nil {
 		return preparedProcessEnv{}, err
 	}
@@ -104,10 +104,10 @@ func prepareProcessEnv(opts StartProcessOptions, args []string) (preparedProcess
 }
 
 // prepareWorkerGoEnv enriches a local (non-Docker) worker environment with shared
-// host GOCACHE/GOMODCACHE, -trimpath in GOFLAGS (without duplication), a bounded
-// GOMAXPROCS default, and a dedicated per-run GOTMPDIR removed by the returned cleanup.
+// host GOCACHE/GOMODCACHE, -trimpath and -p in GOFLAGS (without duplication),
+// dynamically scaled GOMAXPROCS/UV_THREADPOOL_SIZE, and a per-run GOTMPDIR.
 func prepareWorkerGoEnv(env []string) ([]string, func(), error) {
-	return prepareWorkerGoEnvWithOptions(env, hostWorkerGoCacheEnv, "", runtime.NumCPU(), os.LookupEnv)
+	return prepareWorkerGoEnvWithOptions(env, hostWorkerGoCacheEnv, "", runtime.NumCPU(), nil)
 }
 
 func prepareWorkerGoEnvWith(
@@ -115,7 +115,7 @@ func prepareWorkerGoEnvWith(
 	resolveCache func() (goCache, goModCache string),
 	tmpBaseDir string,
 ) ([]string, func(), error) {
-	return prepareWorkerGoEnvWithOptions(env, resolveCache, tmpBaseDir, runtime.NumCPU(), os.LookupEnv)
+	return prepareWorkerGoEnvWithOptions(env, resolveCache, tmpBaseDir, runtime.NumCPU(), nil)
 }
 
 func prepareWorkerGoEnvWithOptions(
@@ -126,25 +126,43 @@ func prepareWorkerGoEnvWithOptions(
 	lookupEnv func(string) (string, bool),
 ) ([]string, func(), error) {
 	out := ensureWorkerGoCacheEnvWith(env, resolveCache)
-	out = ensureWorkerGoFlagsTrimpath(out)
 	out = ensureWorkerGoMaxProcsWith(out, numCPU, lookupEnv)
+	procs := effectiveWorkerProcs(out, numCPU, lookupEnv)
+	out = ensureWorkerGoFlags(out, procs)
+	out = ensureWorkerThreadPoolSize(out, procs)
 	return ensureWorkerGoTmpDir(out, tmpBaseDir)
 }
 
-func defaultWorkerGoMaxProcs(numCPU int) int {
-	return max(2, numCPU/2)
+func defaultWorkerGoMaxProcs(numCPU, maxParallel int) int {
+	if numCPU < 1 {
+		numCPU = 1
+	}
+	if maxParallel < 1 {
+		maxParallel = DefaultHostCLIMaxParallel(numCPU)
+	}
+	return min(max(1, numCPU/maxParallel), max(2, numCPU/2))
 }
 
 func resolveWorkerGoMaxProcs(numCPU int, lookupEnv func(string) (string, bool)) int {
-	if lookupEnv == nil {
-		lookupEnv = os.LookupEnv
+	envLookup := lookupEnv
+	if envLookup == nil {
+		envLookup = os.LookupEnv
 	}
-	if raw, ok := lookupEnv(workerGoMaxProcsEnvKey); ok {
+	if raw, ok := envLookup(workerGoMaxProcsEnvKey); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
 			return n
 		}
 	}
-	return defaultWorkerGoMaxProcs(numCPU)
+	return defaultWorkerGoMaxProcs(numCPU, resolveHostCLIMaxParallel(numCPU, lookupEnv))
+}
+
+func effectiveWorkerProcs(env []string, numCPU int, lookupEnv func(string) (string, bool)) int {
+	if _, val, found := lastEnvEntry(env, "GOMAXPROCS"); found {
+		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return resolveWorkerGoMaxProcs(numCPU, lookupEnv)
 }
 
 func ensureWorkerGoMaxProcsWith(env []string, numCPU int, lookupEnv func(string) (string, bool)) []string {
@@ -158,6 +176,29 @@ func ensureWorkerGoMaxProcsWith(env []string, numCPU int, lookupEnv func(string)
 		out[idx] = entry
 	} else {
 		out = append(out, entry)
+	}
+	return out
+}
+
+func ensureWorkerGoFlags(env []string, procs int) []string {
+	out := ensureWorkerGoFlagsTrimpath(env)
+	if procs < 1 {
+		procs = 1
+	}
+	idx, val, found := lastEnvEntry(out, "GOFLAGS")
+	if found && hasParallelFlag(val) {
+		return out
+	}
+	pFlag := "-p=" + strconv.Itoa(procs)
+	out = slices.Clone(out)
+	nextVal := pFlag
+	if val != "" {
+		nextVal = val + " " + pFlag
+	}
+	if found {
+		out[idx] = "GOFLAGS=" + nextVal
+	} else {
+		out = append(out, "GOFLAGS="+nextVal)
 	}
 	return out
 }
@@ -189,6 +230,35 @@ func hasTrimpathFlag(goflags string) bool {
 		}
 	}
 	return false
+}
+
+func hasParallelFlag(goflags string) bool {
+	for field := range strings.FieldsSeq(goflags) {
+		trimmed := strings.Trim(field, `"'`)
+		if trimmed == "-p" || trimmed == "--p" ||
+			strings.HasPrefix(trimmed, "-p=") || strings.HasPrefix(trimmed, "--p=") {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureWorkerThreadPoolSize(env []string, procs int) []string {
+	idx, val, found := lastEnvEntry(env, "UV_THREADPOOL_SIZE")
+	if found && val != "" {
+		return env
+	}
+	if procs < 1 {
+		procs = 1
+	}
+	entry := "UV_THREADPOOL_SIZE=" + strconv.Itoa(procs)
+	out := slices.Clone(env)
+	if found {
+		out[idx] = entry
+	} else {
+		out = append(out, entry)
+	}
+	return out
 }
 
 func ensureWorkerGoCacheEnvWith(env []string, resolve func() (goCache, goModCache string)) []string {

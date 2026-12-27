@@ -95,6 +95,29 @@ func (s *DeskCoordinatorSupervisor) handleBreakerTrip(reason string) {
 	})
 }
 
+func (s *DeskCoordinatorSupervisor) handleBreakerRecover(_ string) {
+	if s == nil {
+		return
+	}
+	s.publishCoordinatorEvent("coordinator", 0)
+}
+
+// BreakerBackoffRemaining returns the active transient 504/429 backoff duration, if any.
+func (s *DeskCoordinatorSupervisor) BreakerBackoffRemaining() time.Duration {
+	if s == nil || s.breaker == nil {
+		return 0
+	}
+	return s.breaker.RetryAfter()
+}
+
+// BreakerSnapshot returns the classified FailFastBreaker diagnostic snapshot.
+func (s *DeskCoordinatorSupervisor) BreakerSnapshot() coordinator.BreakerSnapshot {
+	if s == nil || s.breaker == nil {
+		return coordinator.BreakerSnapshot{}
+	}
+	return s.breaker.Snapshot()
+}
+
 func (s *DeskCoordinatorSupervisor) markDispatchStalled(dispatchID int64) {
 	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
 		if _, err := q.CoordinatorMarkDispatchStalled(ctx, dispatchID); err == nil {
@@ -113,6 +136,11 @@ func (s *DeskCoordinatorSupervisor) touchDispatchActivity(dispatchID int64) {
 
 func (s *DeskCoordinatorSupervisor) publishCoordinatorEvent(kind string, dispatchID int64) {
 	if s.app == nil {
+		return
+	}
+	if kind == "coordinator_log" {
+		rev := s.app.LastObservedRev()
+		s.app.PublishEvent(StreamEvent{Rev: rev, Kind: kind, Request: dispatchID, Private: true})
 		return
 	}
 	var rev int64

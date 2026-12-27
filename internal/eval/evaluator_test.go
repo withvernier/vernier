@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,48 +15,21 @@ import (
 
 func initEvalTestRepo(t *testing.T) (repoDir, commitSHA, treeSHA string) {
 	t.Helper()
+	tplDir, commitSHA, treeSHA, err := getEvalTestRepoTemplate()
+	if err != nil {
+		t.Fatalf("init eval test repo template: %v", err)
+	}
 	repoDir = t.TempDir()
-	if resolved, err := filepath.EvalSymlinks(repoDir); err == nil {
+	if resolved, evalErr := filepath.EvalSymlinks(repoDir); evalErr == nil {
 		repoDir = resolved
 	}
-
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-C", repoDir,
-			"-c", "user.name=Eval Tester",
-			"-c", "user.email=eval@example.invalid",
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "commit.gpgSign=false",
-		}, args...)...)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-		return strings.TrimSpace(string(out))
+	if err := os.CopyFS(repoDir, os.DirFS(tplDir)); err != nil {
+		t.Fatalf("copy eval test repo template: %v", err)
 	}
-
-	git("init", "-b", "main", "--template=")
-	if err := os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("committed-content\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	git("add", "--", "hello.txt")
-	git("commit", "-m", "initial commit")
-
-	commitSHA = git("rev-parse", "--verify", "HEAD^{commit}")
-	treeSHA = git("rev-parse", "--verify", "HEAD^{tree}")
+	commonDir := filepath.Join(repoDir, ".git")
 	t.Cleanup(func() {
-		if commonDir, err := resolveRepoCommonGitDir(context.Background(), repoDir); err == nil {
-			if slotsRoot, err := defaultEvalPool.resolveEvalSlotsRoot(); err == nil {
-				_ = os.RemoveAll(filepath.Join(slotsRoot, repoSlotHash(commonDir)))
-			}
+		if slotsRoot, err := defaultEvalPool.resolveEvalSlotsRoot(); err == nil {
+			_ = os.RemoveAll(filepath.Join(slotsRoot, repoSlotHash(commonDir)))
 		}
 	})
 	return repoDir, commitSHA, treeSHA
@@ -75,6 +47,7 @@ func assertNoLingeringWorktrees(t *testing.T, repoDir string) {
 }
 
 func TestEvaluateReadOnlySuccessByTreeSHA(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 
 	// Dirty the source repo working tree to verify the evaluator runs against the
@@ -139,6 +112,7 @@ func TestEvaluateReadOnlySuccessByTreeSHA(t *testing.T) {
 }
 
 func TestEvaluateFailingCommand(t *testing.T) {
+	t.Parallel()
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 
 	report, err := Evaluate(t.Context(), Request{
@@ -171,8 +145,11 @@ func TestEvaluateFailingCommand(t *testing.T) {
 }
 
 func TestEvaluateDetectsTreeMutation(t *testing.T) {
+	t.Parallel()
+	repoDir, _, treeSHA := initEvalTestRepo(t)
+
 	t.Run("untracked file created during eval", func(t *testing.T) {
-		repoDir, _, treeSHA := initEvalTestRepo(t)
+		t.Parallel()
 		report, err := Evaluate(t.Context(), Request{
 			RepoDir:  repoDir,
 			Ref:      "HEAD",
@@ -200,7 +177,7 @@ func TestEvaluateDetectsTreeMutation(t *testing.T) {
 	})
 
 	t.Run("tracked file modified during eval", func(t *testing.T) {
-		repoDir, _, _ := initEvalTestRepo(t)
+		t.Parallel()
 		report, err := Evaluate(t.Context(), Request{
 			RepoDir:  repoDir,
 			Ref:      "HEAD",
@@ -212,11 +189,14 @@ func TestEvaluateDetectsTreeMutation(t *testing.T) {
 		if report.Passed || !report.DirtyAfterEval || !slices.Contains(report.DirtyFiles, "hello.txt") {
 			t.Fatalf("expected tracked mutation to fail read-only invariant, got %+v", report)
 		}
+		if data, readErr := os.ReadFile(filepath.Join(repoDir, "hello.txt")); readErr != nil || string(data) != "committed-content\n" {
+			t.Fatalf("tracked mutation leaked into source repository: err=%v data=%q", readErr, string(data))
+		}
 		assertNoLingeringWorktrees(t, repoDir)
 	})
 
 	t.Run("commit inside detached worktree changes HEAD tree", func(t *testing.T) {
-		repoDir, _, _ := initEvalTestRepo(t)
+		t.Parallel()
 		cmd := `echo stealth > stealth.txt && git -c user.name=x -c user.email=x@x.invalid add stealth.txt && git -c user.name=x -c user.email=x@x.invalid -c commit.gpgSign=false commit -m stealth`
 		report, err := Evaluate(t.Context(), Request{
 			RepoDir:  repoDir,
@@ -234,6 +214,7 @@ func TestEvaluateDetectsTreeMutation(t *testing.T) {
 }
 
 func TestEvaluateOutputBoundedAndValidation(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
 
 	// Output exceeding 8 KiB is bounded to last 8 KiB.
@@ -283,29 +264,8 @@ func TestEvaluateOutputBoundedAndValidation(t *testing.T) {
 }
 
 func TestEvaluateReusesSharedWebNodeModulesCleanly(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
-	git := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-C", dir,
-			"-c", "user.name=Eval Tester",
-			"-c", "user.email=eval@example.invalid",
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "commit.gpgSign=false",
-		}, args...)...)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-		return strings.TrimSpace(string(out))
-	}
 
 	// Commit web/package.json (without web/node_modules, and even without .gitignore).
 	webDir := filepath.Join(repoDir, "web")
@@ -315,8 +275,8 @@ func TestEvaluateReusesSharedWebNodeModulesCleanly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(webDir, "package.json"), []byte(`{"name":"test-web"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git(repoDir, "add", "--", "web/package.json")
-	git(repoDir, "commit", "-m", "add web package")
+	evalTestGit(t, repoDir, "add", "--", "web/package.json")
+	evalTestGit(t, repoDir, "commit", "-m", "add web package")
 
 	// Populate untracked web/node_modules in main repository only.
 	sharedMarker := filepath.Join(webDir, "node_modules", "sample-pkg", "marker.txt")
@@ -347,7 +307,7 @@ func TestEvaluateReusesSharedWebNodeModulesCleanly(t *testing.T) {
 	// 2. Evaluate from a linked worktree (which has NO web/node_modules of its own):
 	//    must resolve git-common-dir parent and reuse main repo's web/node_modules cleanly.
 	linkedWT := filepath.Join(t.TempDir(), "linked-wt")
-	git(repoDir, "worktree", "add", "-b", "feat-linked", linkedWT, "HEAD")
+	evalTestGit(t, repoDir, "worktree", "add", "-b", "feat-linked", linkedWT, "HEAD")
 	defer func() {
 		_, _ = gitRaw(context.Background(), repoDir, "worktree", "remove", "--force", linkedWT)
 	}()
@@ -391,27 +351,8 @@ func TestEvaluateReusesSharedWebNodeModulesCleanly(t *testing.T) {
 }
 
 func TestEvaluateFixedSlotPreservesGoTestCacheAndWorktreeList(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-C", repoDir,
-			"-c", "user.name=Eval Tester",
-			"-c", "user.email=eval@example.invalid",
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "commit.gpgSign=false",
-		}, args...)...)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-	}
 
 	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/evalcache\n\ngo 1.22\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -422,8 +363,8 @@ func TestEvaluateFixedSlotPreservesGoTestCacheAndWorktreeList(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "calc_test.go"), []byte("package evalcache\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"bad sum\")\n\t}\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "--", "go.mod", "calc.go", "calc_test.go")
-	git("commit", "-m", "add sample go package")
+	evalTestGit(t, repoDir, "add", "--", "go.mod", "calc.go", "calc_test.go")
+	evalTestGit(t, repoDir, "commit", "-m", "add sample go package")
 
 	beforeWorktrees, err := gitOutput(t.Context(), repoDir, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -478,6 +419,7 @@ func TestEvaluateFixedSlotPreservesGoTestCacheAndWorktreeList(t *testing.T) {
 }
 
 func TestEvaluateKillsProcessGroupGrandchildrenOnTimeout(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	// Spawn a background grandchild holding stdout open (fd inheritance) and sleeping 60s.
@@ -488,7 +430,7 @@ func TestEvaluateKillsProcessGroupGrandchildrenOnTimeout(t *testing.T) {
 		RepoDir:  repoDir,
 		Ref:      "HEAD",
 		Commands: []string{cmd},
-		Timeout:  200 * time.Millisecond,
+		Timeout:  500 * time.Millisecond,
 	})
 	elapsed := time.Since(start)
 	if err != nil {
@@ -524,27 +466,8 @@ func TestEvaluateKillsProcessGroupGrandchildrenOnTimeout(t *testing.T) {
 }
 
 func TestEvaluateRejectsZeroTestsExecuted(t *testing.T) {
+	t.Parallel()
 	repoDir, _, _ := initEvalTestRepo(t)
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-C", repoDir,
-			"-c", "user.name=Eval Tester",
-			"-c", "user.email=eval@example.invalid",
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "commit.gpgSign=false",
-		}, args...)...)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-	}
 
 	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/zerotest\n\ngo 1.22\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -558,8 +481,8 @@ func TestEvaluateRejectsZeroTestsExecuted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "sample_test.go"), []byte("package zerotest\n\nimport \"testing\"\n\nfunc TestReal(t *testing.T) {\n\tif 1+1 != 2 {\n\t\tt.Fatal(\"bad math\")\n\t}\n}\n\nfunc TestSkippedOnly(t *testing.T) {\n\tt.Skip(\"skipped\")\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "--", "go.mod", "empty/empty.go", "sample_test.go")
-	git("commit", "-m", "add test packages")
+	evalTestGit(t, repoDir, "add", "--", "go.mod", "empty/empty.go", "sample_test.go")
+	evalTestGit(t, repoDir, "commit", "-m", "add test packages")
 
 	for _, tc := range []struct {
 		name string
@@ -570,6 +493,7 @@ func TestEvaluateRejectsZeroTestsExecuted(t *testing.T) {
 		{"all_skipped_verbose", "go test -v -run ^TestSkippedOnly$ ."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			report, err := Evaluate(t.Context(), Request{
 				RepoDir:  repoDir,
 				Ref:      "HEAD",
@@ -585,16 +509,19 @@ func TestEvaluateRejectsZeroTestsExecuted(t *testing.T) {
 		})
 	}
 
-	okReport, err := Evaluate(t.Context(), Request{
-		RepoDir:  repoDir,
-		Ref:      "HEAD",
-		Commands: []string{"go test -run ^TestReal$ ."},
-		Timeout:  60 * time.Second,
+	t.Run("real_test", func(t *testing.T) {
+		t.Parallel()
+		okReport, err := Evaluate(t.Context(), Request{
+			RepoDir:  repoDir,
+			Ref:      "HEAD",
+			Commands: []string{"go test -run ^TestReal$ ."},
+			Timeout:  60 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Evaluate(real) unexpected error: %v", err)
+		}
+		if !okReport.Passed || !okReport.Checks[0].Passed {
+			t.Fatalf("expected real test to pass, got %+v", okReport)
+		}
 	})
-	if err != nil {
-		t.Fatalf("Evaluate(real) unexpected error: %v", err)
-	}
-	if !okReport.Passed || !okReport.Checks[0].Passed {
-		t.Fatalf("expected real test to pass, got %+v", okReport)
-	}
 }

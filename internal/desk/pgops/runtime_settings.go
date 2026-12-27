@@ -137,7 +137,11 @@ func InspectBackups(ctx context.Context, root string, b runtimeconfig.Backup) (B
 	return s, ctx.Err()
 }
 
+// AutoBackupEnabledFromConfig reports whether automatic backups are enabled in runtimeconfig.Database.
+func AutoBackupEnabledFromConfig(cfg runtimeconfig.Database) bool {
+	return runtimeconfig.BoolValue(cfg.AutoBackup, true)
+}
+
 func AutoBackupEnabled() bool {
-	raw := strings.TrimSpace(os.Getenv("VRN_AUTO_BACKUP"))
-	return raw != "0" && !strings.EqualFold(raw, "false")
+	return AutoBackupEnabledFromConfig(loadDatabaseConfig())
 }

@@ -98,9 +98,9 @@ func stackBaseForPartWithState(ctx context.Context, s Snapshot, t Task, p PartSp
 	allowed := filterAllowedStackCandidates(t, p, siblings, deps)
 	best := selectBestStackCandidate(ctx, st, p, allowed, requiredSet, requiredList)
 	if best == nil {
-		return buildAllowedStackBaseDiamond(ctx, st, t, p, requiredList, deps)
+		return ensureFreshStackBaseAgainstTarget(ctx, st, s, t, p, buildAllowedStackBaseDiamond(ctx, st, t, p, requiredList, deps))
 	}
-	return buildStackBaseCandidateCached(ctx, st, t, p, best.task, best.part, best.label(), true)
+	return ensureFreshStackBaseAgainstTarget(ctx, st, s, t, p, buildStackBaseCandidateCached(ctx, st, t, p, best.task, best.part, best.label(), true))
 }
 
 func offlineStackBaseForPart(t Task, p PartSpec) *StackBase {
@@ -201,6 +201,7 @@ func collectUnmergedAcceptedParts(ctx context.Context, r gitcheck.Repository, ta
 		}
 		return merged
 	}
+	prewarmMergedCache(ctx, r, targetHead, s, t, mergedCache)
 	forEachApprovedBranchTask(s, t, func(task Task) {
 		same := task.Key() == t.Key()
 		for i := range task.Parts {
@@ -221,6 +222,7 @@ func (g *pendingGroup) verifyStackCandidatesWithHead(ctx context.Context, r gitc
 			targetHead = h
 		}
 	}
+	g.prewarmLineageCache(ctx, r, targetHead, siblings)
 	for i := range siblings {
 		sha := siblings[i].sha
 		if targetHead != "" {
@@ -235,6 +237,7 @@ func collectRequiredStackSiblingsCached(ctx context.Context, st *taskStackState,
 	derived := s.derivedPathsForBranch(t.Repo, t.Branch, nil)
 	requiredSet := make(map[string]bool, len(siblings))
 	var requiredList []stackCandidate
+	prewarmSiblingDiffCache(ctx, st, p, siblings, deps)
 	for _, cand := range siblings {
 		candKey := strings.ToUpper(cand.id())
 		needed := deps[candKey]

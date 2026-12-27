@@ -178,3 +178,73 @@ func TestBuildChiefPromptIncludesClarifyGateAndVerificationRule(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildChiefTurnPacketEnrichedContextAndLanguagesNoToolRead(t *testing.T) {
+	t.Parallel()
+
+	pkt, raw, err := BuildChiefTurnPacket(ChiefPacketInput{
+		FailedDispatches: []ChiefFailedDispatch{
+			{ID: 42, TaskKey: "VRN-1310", PartKey: "R2", Status: "failed", ErrorMessage: "exit 1", ExitCode: 1},
+		},
+		PendingDecisions: []ChiefPendingDecision{
+			{Gate: "A4", Kind: "merge_blocked", TaskKey: "VRN-1310", Title: "feat -> main", MergeBlocked: "conflicts: go.mod", Integrity: "trusted", Delegable: false},
+		},
+		TaskAttention: []ChiefTaskAttention{
+			{ID: 7, TaskKey: "VRN-1310", SourceLetterID: 1642, Status: "pending"},
+		},
+		PinnedBrief: "Wave convention: always run go vet.",
+		Languages:   &ChiefLanguagePolicy{Document: "ru", Communication: "ru", Enforce: "block"},
+		RecentFastChat: []ChiefFastChatTurn{
+			{Instruction: "что в очереди?", Summary: "В работе VRN-1310 R2."},
+		},
+		Safety: ChiefSafetyState{
+			Mode: "active", ControlLevel: "a2", BreakerState: "closed", DiskFreeMB: 1024, DiskLow: true,
+		},
+		Instruction: "проверь статус",
+	})
+	if err != nil {
+		t.Fatalf("BuildChiefTurnPacket: %v", err)
+	}
+	if len(raw) > MaxChiefTurnPacketBytes {
+		t.Fatalf("packet len = %d > %d", len(raw), MaxChiefTurnPacketBytes)
+	}
+	if len(pkt.FailedDispatches) != 1 || len(pkt.TaskAttention) != 1 || len(pkt.RecentFastChat) != 1 ||
+		pkt.PinnedBrief == "" || pkt.Languages == nil || pkt.PendingDecisions[0].MergeBlocked != "conflicts: go.mod" ||
+		!pkt.Safety.DiskLow || pkt.Safety.BreakerState != "closed" {
+		t.Fatalf("unexpected enriched packet: %+v", pkt)
+	}
+
+	prompt := BuildChiefPromptForLocale(raw, false, "en")
+	for _, want := range []string{
+		"do NOT call a tool to read `.vernier/policy.yaml`",
+		"Preferred operator locale is Russian (ru)",
+		"Language enforcement mode: `block`",
+		"conflicts: go.mod",
+		"Wave convention: always run go vet.",
+		"В работе VRN-1310 R2.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "Before composing a response, check the project working directory's `.vernier/policy.yaml`") {
+		t.Fatalf("prompt must not instruct Chief to read .vernier/policy.yaml via a tool:\n%s", prompt)
+	}
+
+	// Verify budget shrinking gracefully trims enriched context under tight limits.
+	tightPkt, tightRaw, err := BuildChiefTurnPacket(ChiefPacketInput{
+		PinnedBrief: strings.Repeat("brief ", 400),
+		RecentFastChat: []ChiefFastChatTurn{
+			{Instruction: "q1", Summary: strings.Repeat("a", 200)},
+			{Instruction: "q2", Summary: strings.Repeat("b", 200)},
+		},
+		Safety:   ChiefSafetyState{Mode: "active"},
+		MaxBytes: 512,
+	})
+	if err != nil {
+		t.Fatalf("BuildChiefTurnPacket tight budget: %v", err)
+	}
+	if !tightPkt.Trimmed || len(tightRaw) > 512 {
+		t.Fatalf("expected trimmed packet <= 512 bytes, got trimmed=%v len=%d", tightPkt.Trimmed, len(tightRaw))
+	}
+}

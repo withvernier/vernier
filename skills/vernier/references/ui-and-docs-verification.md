@@ -57,6 +57,10 @@ google-chrome --headless=new --remote-debugging-port=9222 --disable-gpu --no-fir
 - `document.documentElement.scrollWidth <= window.innerWidth` (нет горизонтального скролла и вылезающих блоков);
 - **ноль** ошибок в консоли браузера и необработанных runtime-исключений;
 - **визуально открой и проверь каждый PNG** перед `submit` (вёрстка, контраст в обеих темах, шапка, таблицы, бейджи, перенос длинных строк, отсутствие сырого markdown `**`, а также переходы по глубоким ссылкам Desk `?open=...`, `#task-N`, `#day`).
+- **Прикрепление артефактов к запуску/ревью:** прикладывай проверенные скриншоты (а также `command_log`, `http_trace`, `terminal_capture`) через:
+  ```text
+  vrn agent artifact attach -kind screenshot -file PATH [-run ID | -request ID | -task VRN-N -part R1] -variant before|after|desktop|mobile [-caption TEXT]
+  ```
 
 ## Критерии качества UI и UX (ADR-0025 — проверять при каждой правке `web/` и `macos/`)
 

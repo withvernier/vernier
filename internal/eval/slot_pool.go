@@ -94,7 +94,7 @@ func (p *slotPool) Acquire(ctx context.Context, repoRoot, commitSHA, treeSHA str
 		lock:      slotLock,
 		commitSHA: commitSHA,
 	}
-	if err := prepareSlotNodeModules(ctx, filepath.Dir(commonGitDir), repoRoot, slotDir); err != nil {
+	if err := prepareSlotNodeModules(ctx, slotsRoot, filepath.Dir(commonGitDir), repoRoot, slotDir); err != nil {
 		slot.Release(true)
 		return nil, err
 	}
@@ -494,6 +494,7 @@ func (p *slotPool) maybeCleanupOrphanedWorktrees(repoRoot, commonGitDir string) 
 }
 
 func cleanupOrphanedEvalWorktrees(repoRoot, commonGitDir string, minAge time.Duration) {
+	cleanupOrphanedGoTmpDirs(minAge)
 	worktreesDir := filepath.Join(commonGitDir, "worktrees")
 	wtInfo, err := os.Lstat(worktreesDir)
 	if err != nil || !wtInfo.IsDir() || wtInfo.Mode()&os.ModeSymlink != 0 {
@@ -505,6 +506,7 @@ func cleanupOrphanedEvalWorktrees(repoRoot, commonGitDir string, minAge time.Dur
 	}
 
 	tmpRoot := evalTempRoot()
+	osTmpRoot, _ := existingRealDir(os.TempDir())
 	now := time.Now()
 
 	for _, entry := range entries {
@@ -534,7 +536,8 @@ func cleanupOrphanedEvalWorktrees(repoRoot, commonGitDir string, minAge time.Dur
 			wtGitFile := strings.TrimSpace(string(rawGitDir))
 			if wtGitFile != "" && filepath.IsAbs(wtGitFile) {
 				wtDir := filepath.Clean(filepath.Dir(wtGitFile))
-				if isSafeTempEvalWorktreeDir(wtDir, tmpRoot, repoRoot, commonGitDir) {
+				if isSafeTempEvalWorktreeDir(wtDir, tmpRoot, repoRoot, commonGitDir) ||
+					(osTmpRoot != "" && osTmpRoot != tmpRoot && isSafeTempEvalWorktreeDir(wtDir, osTmpRoot, repoRoot, commonGitDir)) {
 					_ = os.RemoveAll(wtDir)
 				}
 			}

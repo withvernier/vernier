@@ -17,6 +17,8 @@ import (
 	"unicode"
 
 	"github.com/gofrs/flock"
+
+	"vernier/internal/processenv"
 )
 
 var alwaysStrippedEnvKeys = map[string]bool{
@@ -36,7 +38,7 @@ func IsForbiddenAgentEnvKey(key string) bool {
 	if upper == "" {
 		return true
 	}
-	if alwaysStrippedEnvKeys[upper] || forbiddenEnvKeys[upper] {
+	if processenv.IsForbiddenKey(upper) || alwaysStrippedEnvKeys[upper] || forbiddenEnvKeys[upper] {
 		return true
 	}
 	return strings.Contains(upper, "OPERATOR_TOKEN") ||
@@ -343,9 +345,10 @@ const (
 	hostCLISemDirEnvKey      = "VRN_HOST_CLI_SEM_DIR"
 	hostCLISemWaitEnvKey     = "VRN_HOST_CLI_SEM_WAIT_TIMEOUT"
 
-	hostCLISemMinParallel = 2
-	hostCLISemMaxDefault  = 6
-	hostCLISemPollPeriod  = 25 * time.Millisecond
+	hostCLISemMinParallel        = 2
+	hostCLISemMaxDefault         = 6
+	hostCLISemPollPeriod         = 25 * time.Millisecond
+	defaultHostCLISemWaitTimeout = 5 * time.Second
 )
 
 var (
@@ -368,7 +371,7 @@ func NewHostCLISemaphore(dir string, limit int) *HostCLISemaphore {
 	}
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	if cleanDir == "" || cleanDir == "." {
-		cleanDir = resolveHostCLISemDir(os.LookupEnv)
+		cleanDir = resolveHostCLISemDir(nil)
 	}
 	return &HostCLISemaphore{
 		dir:          cleanDir,
@@ -390,6 +393,9 @@ func DefaultHostCLIMaxParallel(numCPU int) int {
 
 func resolveHostCLIMaxParallel(numCPU int, lookupEnv func(string) (string, bool)) int {
 	if lookupEnv == nil {
+		if cfg := currentHostCLIConfig(); cfg != nil && cfg.MaxParallel > 0 {
+			return cfg.MaxParallel
+		}
 		lookupEnv = os.LookupEnv
 	}
 	if raw, ok := lookupEnv(hostCLIMaxParallelEnvKey); ok {
@@ -402,6 +408,9 @@ func resolveHostCLIMaxParallel(numCPU int, lookupEnv func(string) (string, bool)
 
 func resolveHostCLISemDir(lookupEnv func(string) (string, bool)) string {
 	if lookupEnv == nil {
+		if cfg := currentHostCLIConfig(); cfg != nil && strings.TrimSpace(cfg.Dir) != "" {
+			return filepath.Clean(strings.TrimSpace(cfg.Dir))
+		}
 		lookupEnv = os.LookupEnv
 	}
 	if raw, ok := lookupEnv(hostCLISemDirEnvKey); ok {
@@ -417,6 +426,9 @@ func resolveHostCLISemDir(lookupEnv func(string) (string, bool)) string {
 
 func resolveHostCLISemWaitTimeout(lookupEnv func(string) (string, bool)) time.Duration {
 	if lookupEnv == nil {
+		if cfg := currentHostCLIConfig(); cfg != nil && cfg.WaitTimeout > 0 {
+			return cfg.WaitTimeout
+		}
 		lookupEnv = os.LookupEnv
 	}
 	if raw, ok := lookupEnv(hostCLISemWaitEnvKey); ok {
@@ -424,7 +436,7 @@ func resolveHostCLISemWaitTimeout(lookupEnv func(string) (string, bool)) time.Du
 			return d
 		}
 	}
-	return 0
+	return defaultHostCLISemWaitTimeout
 }
 
 func isHostCLIAgentBinary(raw string) bool {
@@ -438,6 +450,9 @@ func isHostCLIAgentBinary(raw string) bool {
 }
 
 func requiresHostCLISemaphore(opts StartProcessOptions) bool {
+	if opts.SkipHostCLISemaphore {
+		return false
+	}
 	if opts.Isolation != nil {
 		return isHostCLIAgentBinary(opts.Profile.Binary)
 	}
@@ -445,21 +460,24 @@ func requiresHostCLISemaphore(opts StartProcessOptions) bool {
 		isHostCLIAgentBinary(opts.Profile.Binary)
 }
 
-func acquireHostCLISlotForProcess(opts StartProcessOptions) (func(), error) {
+func acquireHostCLISlotForProcess(ctx context.Context, opts StartProcessOptions) (func(), error) {
 	if !requiresHostCLISemaphore(opts) {
 		return nil, nil
 	}
-	sem := NewHostCLISemaphore(
-		resolveHostCLISemDir(os.LookupEnv),
-		resolveHostCLIMaxParallel(runtime.NumCPU(), os.LookupEnv),
-	)
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if waitTimeout := resolveHostCLISemWaitTimeout(os.LookupEnv); waitTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, waitTimeout)
-		defer cancel()
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return sem.Acquire(ctx)
+	sem := NewHostCLISemaphore(
+		resolveHostCLISemDir(nil),
+		resolveHostCLIMaxParallel(runtime.NumCPU(), nil),
+	)
+	waitTimeout := resolveHostCLISemWaitTimeout(nil)
+	if waitTimeout <= 0 {
+		waitTimeout = defaultHostCLISemWaitTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+	defer cancel()
+	return sem.Acquire(waitCtx)
 }
 
 // TryAcquire attempts to lock one free host CLI slot without blocking.

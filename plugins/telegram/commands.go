@@ -40,23 +40,29 @@ type (
 		Rev             int64  `json:"rev,omitempty"`
 	}
 	// TelegramAckCallbackResult reports completion of telegram/ack_callback.
-	TelegramAckCallbackResult struct{ OK bool `json:"ok"` }
+	TelegramAckCallbackResult struct {
+		OK bool `json:"ok"`
+	}
 	// BotCommand represents a Telegram Bot API slash command menu item.
 	BotCommand struct {
 		Command     string `json:"command"`
 		Description string `json:"description"`
 	}
 	// TelegramChatActionParams configures the telegram/chat_action JSON-RPC method.
-	TelegramChatActionParams struct{ Action string `json:"action"` }
+	TelegramChatActionParams struct {
+		Action string `json:"action"`
+	}
 	// TelegramChatActionResult reports completion of telegram/chat_action.
-	TelegramChatActionResult struct{ OK bool `json:"ok"` }
+	TelegramChatActionResult struct {
+		OK bool `json:"ok"`
+	}
 )
 
 var (
 	botCommandNameRe  = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 	cardIDRe          = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	telegramHTMLTagRe = regexp.MustCompile(`(?i)</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>`)
-	fallbackTaskRe    = regexp.MustCompile(`(?i)\b(VRN-[1-9][0-9]*)\b`)
+	watchTaskKeyRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	fallbackReviewRe  = regexp.MustCompile(`(?i)\breview\s*#([1-9][0-9]*)\b`)
 	fallbackRevRe     = regexp.MustCompile(`(?i)\brev[:#\s]+([1-9][0-9]*)\b`)
 	fallbackQuestRe   = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])(?i:вопрос|question)\s*#([A-Za-z0-9._-]{1,32})`)
@@ -67,8 +73,14 @@ func DefaultBotCommands() []BotCommand {
 	return []BotCommand{
 		{Command: "status", Description: "Статус смены и активных задач"},
 		{Command: "pending", Description: "Ожидающие решения и вопросы"},
+		WaveBotCommand(),
+		MergeBotCommand(),
+		ReloadBotCommand(),
+		DeveloperBotCommand(),
 		{Command: "task", Description: "Создать задачу: /task <описание>"},
-		{Command: "stop", Description: "Остановить задачу: /stop VRN-N"},
+		{Command: "watch", Description: "Подписаться на задачу: /watch [TASK-N]"},
+		{Command: "unwatch", Description: "Отписаться от задачи: /unwatch TASK-N"},
+		{Command: "stop", Description: "Остановить задачу: /stop TASK-N"},
 		{Command: "pause", Description: "Приостановить автозапуск новых задач"},
 		{Command: "resume", Description: "Возобновить работу смены"},
 		{Command: "help", Description: "Список команд и справка"},
@@ -183,22 +195,7 @@ func findChunkCut(rem []rune, maxRunes, minCut int) (int, bool) {
 // FormatHTMLNotifyMessage formats a Vernier notification with safely escaped
 // Telegram HTML markup while respecting redaction_mode.
 func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
-	if isCompletionNotifyEvent(ev) {
-		return formatCompletionHTMLNotifyMessage(ev, redactionMode)
-	}
-	header, linkLine := formatNotifyHTMLHeader(ev), formatHTMLDeepLink(ev.DeepLinkURI)
-	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
-		return joinNonEmptyLines(header, linkLine)
-	}
-	lines := []string{header}
-	title := sanitizeSingleLine(ev.Title)
-	if title != "" {
-		lines = append(lines, "<b>"+html.EscapeString(title)+"</b>")
-	}
-	if summary := sanitizeMessageText(ev.Summary); summary != "" && !isDuplicateNotifySummary(title, summary) {
-		lines = append(lines, html.EscapeString(summary))
-	}
-	return joinNonEmptyLines(append(lines, linkLine)...)
+	return FormatHTMLNotifyPayload(NotifySendPayload{NotifyEvent: ev}, redactionMode)
 }
 
 func joinNonEmptyLines(parts ...string) string {
@@ -220,7 +217,7 @@ func isCompletionNotifyEvent(ev NotifyEvent) bool {
 		strings.EqualFold(strings.TrimSpace(ev.GateLevel), "MERGE")
 }
 
-func formatCompletionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
+func formatCompletionHTMLNotifyMessage(ev NotifyEvent, details NotifyDetails, redactionMode string) string {
 	taskKey, linkLine := sanitizeSingleLine(ev.TaskKey), formatHTMLDeepLink(ev.DeepLinkURI)
 	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
 		header := "✅ <b>Сводка смены</b>"
@@ -242,11 +239,13 @@ func formatCompletionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) str
 	case displayTitle != "":
 		header = "✅ <b>" + html.EscapeString(displayTitle) + "</b>"
 	}
+	lines := []string{header}
 	summary := sanitizeMessageText(ev.Summary)
 	if summary != "" && !isDuplicateNotifySummary(rawTitle, summary) && !isDuplicateNotifySummary(displayTitle, summary) {
-		return joinNonEmptyLines(header, html.EscapeString(summary), linkLine)
+		lines = append(lines, html.EscapeString(summary))
 	}
-	return joinNonEmptyLines(header, linkLine)
+	lines = append(lines, formatNotifyDetailLinesHTML(rawTitle, summary, details)...)
+	return joinNonEmptyLines(append(lines, linkLine)...)
 }
 
 func trimCompletionTitlePrefix(title, taskKey string) string {
@@ -304,19 +303,17 @@ func formatActionCardHeader(ev NotifyEvent, asHTML bool) string {
 		}
 		return head
 	}
-	out := "<b>" + html.EscapeString(head) + "</b>"
 	if taskKey != "" {
-		out += " · <code>" + html.EscapeString(taskKey) + "</code>"
+		return "<b>" + html.EscapeString(head) + "</b> · <code>" + html.EscapeString(taskKey) + "</code>"
 	}
-	return out
+	return "<b>" + html.EscapeString(head) + "</b>"
 }
 
 func formatActionCardHTMLHeader(ev NotifyEvent) string  { return formatActionCardHeader(ev, true) }
 func formatActionCardPlainHeader(ev NotifyEvent) string { return formatActionCardHeader(ev, false) }
 
 func formatHTMLDeepLink(raw string) string {
-	if safeURL := sanitizeHTTPSLink(raw); safeURL != "" {
-		escaped := html.EscapeString(safeURL)
+	if escaped := html.EscapeString(sanitizeHTTPSLink(raw)); escaped != "" {
 		return `<a href="` + escaped + `">` + escaped + `</a>`
 	}
 	return html.EscapeString(sanitizeSingleLine(raw))
@@ -355,45 +352,70 @@ func stripHTMLFallback(raw string) string {
 	return sanitizeMessageText(raw)
 }
 
-func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *InboundEvent {
+func parseSlashCommand(updateID, msgID int64, userID, chatID, text string, customKeyRe ...*regexp.Regexp) *InboundEvent {
 	if !strings.HasPrefix(text, "/") {
 		return nil
+	}
+	keyRe := taskKeyRe
+	if len(customKeyRe) > 0 && customKeyRe[0] != nil {
+		keyRe = customKeyRe[0]
 	}
 	cmd, arg := splitSlashToken(text)
 	cmd, _, _ = strings.Cut(strings.ToLower(cmd), "@")
 	ev := &InboundEvent{UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID}
 	switch cmd {
-	case "/start", "/help", "/status", "/pending", "/pause", "/resume":
-		ev.Kind, ev.Command = KindCommand, strings.TrimPrefix(cmd, "/")
+	case "/start", "/help", "/status", "/pending", "/wave", "/pause", "/resume":
+		ev.Kind, ev.Command, ev.Text = KindCommand, strings.TrimPrefix(cmd, "/"), arg
 		return ev
 	case "/stop":
-		if key := strings.ToUpper(arg); taskKeyRe.MatchString(key) {
+		if key := strings.ToUpper(arg); keyRe.MatchString(key) {
 			ev.Kind, ev.Command, ev.TaskKey = KindCommand, "stop", key
 			return ev
 		}
 	case "/task":
 		if arg != "" {
-			ev.Kind, ev.Text = KindTaskPrompt, arg
+			ev.Kind, ev.Command, ev.Text = KindTaskPrompt, "task", arg
+			if key := strings.ToUpper(arg); keyRe.MatchString(key) {
+				ev.TaskKey = key
+			}
 			return ev
 		}
+	case "/watch":
+		return parseWatchSlash(ev, "watch", arg, true)
+	case "/unwatch":
+		return parseWatchSlash(ev, "unwatch", arg, false)
+	case "/merge", "/reload":
+		return parseMergeReloadSlash(ev, cmd, arg)
+	case "/developer":
+		return parseDeveloperSlash(ev, arg)
 	}
 	return nil
 }
 
-func splitSlashToken(text string) (string, string) {
-	if idx := strings.IndexFunc(text, unicode.IsSpace); idx >= 0 {
-		return strings.TrimSpace(text[:idx]), strings.TrimSpace(text[idx:])
+func parseWatchSlash(ev *InboundEvent, command, arg string, allowEmpty bool) *InboundEvent {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" && allowEmpty {
+		ev.Kind, ev.Command = KindCommand, command
+		return ev
 	}
-	return strings.TrimSpace(text), ""
+	if key := strings.ToUpper(trimmed); watchTaskKeyRe.MatchString(key) {
+		ev.Kind, ev.Command, ev.TaskKey = KindCommand, command, key
+		return ev
+	}
+	return nil
 }
 
-func extractFallbackCorrelation(replyText string) (CorrelationEntry, bool) {
+func extractFallbackCorrelation(replyText string, customTaskRe ...*regexp.Regexp) (CorrelationEntry, bool) {
 	clean := sanitizeMessageText(replyText)
 	if clean == "" {
 		return CorrelationEntry{}, false
 	}
+	taskRe := fallbackTaskRe
+	if len(customTaskRe) > 0 && customTaskRe[0] != nil {
+		taskRe = customTaskRe[0]
+	}
 	var entry CorrelationEntry
-	if m := fallbackTaskRe.FindStringSubmatch(clean); len(m) == 2 {
+	if m := taskRe.FindStringSubmatch(clean); len(m) == 2 {
 		entry.TaskKey = strings.ToUpper(m[1])
 	}
 	if m := fallbackReviewRe.FindStringSubmatch(clean); len(m) == 2 {
@@ -408,11 +430,9 @@ func extractFallbackCorrelation(replyText string) (CorrelationEntry, bool) {
 		entry.AwaitingReturnReason = true
 		return entry, true
 	}
-	if entry.TaskKey != "" {
-		if m := fallbackQuestRe.FindStringSubmatch(clean); len(m) == 2 {
-			entry.QuestionID = m[1]
-			return entry, true
-		}
+	if m := fallbackQuestRe.FindStringSubmatch(clean); entry.TaskKey != "" && len(m) == 2 {
+		entry.QuestionID = m[1]
+		return entry, true
 	}
 	return CorrelationEntry{}, false
 }
@@ -421,18 +441,6 @@ func isReturnReasonPrompt(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "возврат") || strings.Contains(lower, "причин") ||
 		strings.Contains(lower, "return reason") || strings.Contains(lower, "reason for return")
-}
-
-func (p *Plugin) registerBotCommandsBestEffort(ctx context.Context, bot *BotClient) {
-	if bot == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, setMyCommandsTimeout)
-	defer cancel()
-	_ = bot.SetMyCommands(cmdCtx, DefaultBotCommands())
 }
 
 func (p *Plugin) handleTelegramChatAction(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -458,8 +466,7 @@ func (p *Plugin) handleTelegramChatAction(ctx context.Context, raw json.RawMessa
 
 func extractActionCardID(ev NotifyEvent) (string, bool) {
 	rid := strings.TrimSpace(ev.ReviewID)
-	if strings.HasPrefix(rid, "card:") {
-		id := strings.TrimPrefix(rid, "card:")
+	if id, ok := strings.CutPrefix(rid, "card:"); ok {
 		return id, cardIDRe.MatchString(id)
 	}
 	if (strings.EqualFold(strings.TrimSpace(ev.EventType), "coordinator.card") ||
@@ -497,10 +504,7 @@ func parseCardCallback(data string) (string, string, bool) {
 }
 
 func (r *InboundRouter) markDecisionSeenLocked(key string) {
-	if key == "" {
-		return
-	}
-	if _, exists := r.seenDecisions[key]; exists {
+	if _, exists := r.seenDecisions[key]; key == "" || exists {
 		return
 	}
 	if len(r.seenOrder) >= defaultSeenDecisionsCap {
@@ -542,7 +546,7 @@ func (r *InboundRouter) routeCardCallback(ctx context.Context, updateID int64, c
 	}
 	return &InboundEvent{
 		Kind: KindCommand, UpdateID: updateID, MessageID: cb.Message.MessageID, CallbackQueryID: cb.ID,
-		UserID: userID, ChatID: chatID, TaskKey: corr.TaskKey, ReviewID: cardID, Action: action, Command: "decide_card", Text: action,
+		UserID: userID, ChatID: chatID, ChatType: cb.Message.Chat.Type, TaskKey: corr.TaskKey, ReviewID: cardID, Action: action, Command: "decide_card", Text: action,
 	}, nil
 }
 
@@ -561,8 +565,9 @@ func (r *InboundRouter) AckCallback(ctx context.Context, p TelegramAckCallbackPa
 		}
 		return
 	}
+	decisionKey := strings.TrimSpace(p.DecisionKey)
 	r.mu.Lock()
-	r.markDecisionSeenLocked(strings.TrimSpace(p.DecisionKey))
+	r.markDecisionSeenLocked(decisionKey)
 	if p.AwaitingReason && p.MessageID > 0 {
 		corr := r.corrMap[p.MessageID]
 		corr.MessageID, corr.ReviewID, corr.Rev, corr.AwaitingReturnReason = p.MessageID, strings.TrimSpace(p.ReviewID), p.Rev, true
@@ -571,7 +576,7 @@ func (r *InboundRouter) AckCallback(ctx context.Context, p TelegramAckCallbackPa
 	}
 	r.mu.Unlock()
 	if r.bot != nil {
-		if p.MessageID > 0 {
+		if p.MessageID > 0 && (decisionKey != "" || p.AwaitingReason) {
 			_ = r.bot.ClearReplyMarkup(ctx, r.cfg.ChatID, p.MessageID)
 		}
 		if cbID != "" {

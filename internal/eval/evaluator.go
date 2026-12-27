@@ -22,7 +22,7 @@ import (
 
 const (
 	// DefaultTimeout is the default execution timeout for an evaluation run.
-	DefaultTimeout = 2 * time.Minute
+	DefaultTimeout = 5 * time.Minute
 	// MaxOutputBytes bounds captured combined command output to the last 8 KiB.
 	MaxOutputBytes = 8 * 1024
 )
@@ -38,8 +38,10 @@ type Request struct {
 	MutateBaseRef    string        `json:"mutate_base_ref,omitempty"`
 	MaxMutants       int           `json:"max_mutants,omitempty"`
 	MinMutationScore float64       `json:"min_mutation_score,omitempty"`
-	Commands         []string      `json:"commands"`
-	Timeout          time.Duration `json:"timeout,omitempty"`
+	Commands          []string      `json:"commands"`
+	Timeout           time.Duration `json:"timeout,omitempty"`
+	FailFast          bool          `json:"fail_fast,omitempty"`
+	DefaultGoMaxProcs int           `json:"-"`
 }
 
 // FailureKind describes how a command check failed.
@@ -168,7 +170,8 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		}
 	}
 
-	slot, err := pool.Acquire(ctx, repoRoot, commitSHA, treeSHA)
+	skipWebModules := commandsSkipWebNodeModules(commands)
+	slot, err := pool.Acquire(withSkipWebModulesIf(ctx, skipWebModules), repoRoot, commitSHA, treeSHA)
 	if err != nil {
 		return Report{}, err
 	}
@@ -185,26 +188,19 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	evalCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	boot, err := plan.prepare(evalCtx, "", slot.Dir)
+	boot, err := plan.prepare(withSkipWebModulesIf(evalCtx, skipWebModules), "", slot.Dir)
 	if err != nil {
 		return Report{}, err
 	}
 	defer boot.clean()
-	checks := make([]CheckResult, 0, len(commands))
-	allChecksPassed := true
-	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnv(os.Environ())
+	cmdEnv, cleanupGoTmpDir, err := prepareEvalCommandEnvWith(os.Environ(), req.DefaultGoMaxProcs)
 	if err != nil {
 		return Report{}, err
 	}
 	defer cleanupGoTmpDir()
+	cmdEnv = isolateEvalHostCLISemDir(cmdEnv)
 
-	for _, cmdStr := range commands {
-		res := runSingleCommand(evalCtx, slot.Dir, cmdEnv, cmdStr)
-		if !res.Passed {
-			allChecksPassed = false
-		}
-		checks = append(checks, res)
-	}
+	checks, allChecksPassed := runEvalCommands(evalCtx, slot.Dir, cmdEnv, commands, req.FailFast)
 
 	boot.clean()
 	dirtyAfterEval, dirtyFiles := verifyReadOnlyInvariant(slot.Dir, treeSHA)
@@ -515,17 +511,21 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 }
 
 func cleanCommandEnv(base []string) []string {
+	return cleanCommandEnvWith(base, 0)
+}
+
+func cleanCommandEnvWith(base []string, defaultGoMaxProcs int) []string {
 	out := make([]string, 0, len(base))
 	for _, entry := range base {
 		k, _, _ := strings.Cut(entry, "=")
 		switch k {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "VRN_HOST_CLI_SEM_DIR":
 			continue
 		default:
 			out = append(out, entry)
 		}
 	}
-	return ensureEvalGoCacheEnv(out)
+	return ensureEvalGoCacheEnvWithMaxProcs(out, defaultGoMaxProcs)
 }
 
 type tailBuffer struct {

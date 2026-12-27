@@ -68,7 +68,12 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 		decisionKey = rid + ":" + strconv.FormatInt(ev.Rev, 10)
 	}
 	ackText := "Принято"
-	if accepted {
+	awaitingReason := accepted && ev.AwaitingReason
+	if errors.Is(handleErr, plugins.ErrIngressReplay) {
+		accepted = true
+		awaitingReason = false
+		ackText = "Уже обработано ранее"
+	} else if accepted {
 		if strings.EqualFold(strings.TrimSpace(ev.Command), telegramActionCardCmd) && strings.EqualFold(strings.TrimSpace(ev.Action), "dismiss") {
 			ackText = "Отклонено"
 		} else if isQuestionCallbackEvent(ev) {
@@ -85,7 +90,7 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 		DecisionKey:     decisionKey,
 		Accepted:        accepted,
 		AckText:         ackText,
-		AwaitingReason:  accepted && ev.AwaitingReason,
+		AwaitingReason:  awaitingReason,
 		ReviewID:        strings.TrimSpace(ev.ReviewID),
 		Rev:             ev.Rev,
 	})
@@ -264,13 +269,16 @@ func formatActionCardNotifyTitle(card TelegramActionCard) string {
 	title := sanitizeSingleLineText(cmp.Or(card.Title, card.Summary), 140)
 	switch {
 	case ref != "" && title != "":
-		return fmt.Sprintf("[Карточка #%d] %s — %s", card.ID, ref, title)
+		if strings.HasPrefix(title, ref) {
+			return title
+		}
+		return fmt.Sprintf("%s — %s", ref, title)
 	case title != "":
-		return fmt.Sprintf("[Карточка #%d] %s", card.ID, title)
+		return title
 	case ref != "":
-		return fmt.Sprintf("[Карточка #%d] %s", card.ID, ref)
+		return ref
 	default:
-		return fmt.Sprintf("[Карточка #%d]", card.ID)
+		return fmt.Sprintf("Карточка #%d", card.ID)
 	}
 }
 
@@ -360,7 +368,7 @@ func (b *TelegramBridge) handleDecideCardCommand(ctx context.Context, cmd plugin
 	return fmt.Sprintf("❌ Карточка #%d отклонена.", cardID), nil
 }
 
-func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2, a1 []TelegramPendingItem, totalA1 int) {
+func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a4, a3, a2, a1 []TelegramPendingItem, totalA1 int) {
 	if maxA1 <= 0 {
 		maxA1 = maxPendingA1Questions
 	}
@@ -370,6 +378,8 @@ func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2
 		}
 		gate := cmp.Or(strings.ToUpper(strings.TrimSpace(item.GateLevel)), "A2")
 		switch gate {
+		case "A4":
+			a4 = append(a4, item)
 		case "A3":
 			a3 = append(a3, item)
 		case "A1":
@@ -389,7 +399,7 @@ func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a3, a2
 	if len(a1) > maxA1 {
 		a1 = a1[:maxA1]
 	}
-	return a3, a2, a1, totalA1
+	return a4, a3, a2, a1, totalA1
 }
 
 func parseQuickQuestionAnswer(text string) (string, string, bool) {

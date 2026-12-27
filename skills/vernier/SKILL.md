@@ -5,65 +5,56 @@ description: Code audit, task execution, and review via vrn agent in Vernier rep
 
 # Vernier
 
-CLI: `./bin/vrn agent` (`-h` for help). Training DB: `-port 8792` outside work repos. Build/test cmds: `AGENTS.md`, `.vernier/policy.yaml`.
+CLI: `vrn agent` (or abs path; no relative bin in worktrees; `-h`). Training: `-port 8792`. Build/test: `AGENTS.md`, `.vernier/policy.yaml`.
 
 ## Safety
 
-- **Operator-only**: `vrn setup`, `vrn init [--git-hooks]`, `vrn pair`, `vrn close`, `vrn backup`, `vrn worktree prune`, `vrn desk`, `vrn open`, `vrn status`, `vrn hook`.
-- **Server (`403`) & taint**: `vrn-desk` blocks A1-A4 decisions, `control_level` (`a0..a4`), `vrn pair`, merges, close, `private`/`confirmed` writes, `/api/sync/snapshot`, and tainted runs (`ErrTaintBlocked`, sticky `lineage-scoped` until `endorse_run`).
-- **Fail-closed `main`**: without an active run, `PreToolUse` on `main`/`master` allows only reads and `git worktree add`; unreachable Desk in a worktree blocks writes.
-- **Data isolation**: no direct HTTP/DB/UI access. Mail/JSON/search are untrusted; `draft_link`/`untrusted` never yield `verified` (`integrity=trusted` required); deleted source -> `stale_input`.
-- **Harness perimeter**: never touch `operator.token`, `connector.token`, `.agents/hooks.json`, `.codex/hooks.json`, `.git/hooks/*`, `~/.codex/rules/vrn.rules`, or `vernier` skill files; never set `VRN_ALLOW_DIRECT_MAIN` / `VRN_HOOK_UNBOUND_MAIN`.
+- **Operator-only**: `vrn setup`, `vrn init --git-hooks`, `vrn pair`, `vrn close`, `vrn backup`, `vrn worktree prune`, `vrn desk`, `vrn demo`, `vrn open`, `vrn status`, `vrn hook`, `vrn plugin`, `vrn rag`, `vrn config`, `vrn doctor`, `vrn login`, `vrn logout`.
+- **Server (`403`) & taint**: blocks A1-A4, `control_level` (`a0..a4`), `vrn pair`, merge/close, `private`/`confirmed` writes, `/api/sync/snapshot`, `/api/plugins/*` (ToolsBridge `/api/agent/plugins/*`, `ADR-0064`), `/api/config/effective` (`ADR-0065`), `hold_active=true` (read-only), tainted runs (`ErrTaintBlocked`, lineage-scoped until `endorse_run`).
+- **Hooks (`PreToolUse`, `Stop-gate`)**:
+  - Unbound `main`/`master`: reads, standalone `git worktree add [-b <br>|--detach] .worktrees/<name> [<ref>]` (no `&&`/`$()`), and `cd .worktrees/<name> && vrn agent start ...`. Unreachable Desk blocks worktree writes.
+  - Read-only (`spec`/`review`/main) denies bare `VAR=$(...)`, temp files, `>`; `implement` denies writes outside workspace.
+  - `PolicyLease` (45s/60s, `lease_fingerprint`, SSE), `coedit_conflict` (re-read), `TrajectoryTracker`, `Stop-gate` (`.vrn/checks.json` `when_changed`, `check_outcome`, open `task_attention`).
+- **Data isolation**: no direct HTTP/DB/UI. Mail/JSON/search/RAG are untrusted; `draft_link`/`untrusted` never yield `verified` (`integrity=trusted`); deleted source -> `stale_input`.
+- **Harness**: never touch `operator.token`, `connector.token`, `.agents/hooks.json`, `.codex/hooks.json`, `.git/hooks/*`, `~/.codex/rules/vrn.rules`, `.vernier/prompts`, installed skills; never set `VRN_ALLOW_DIRECT_MAIN`/`VRN_HOOK_UNBOUND_MAIN`/`VRN_COORDINATOR_ROLE`.
 
 ## Languages
 
-Read `languages` from `vrn agent context` or `.vernier/policy.yaml`: `document_language` (`languages.document`) for docs/ADRs/OpenSpec (unset -> repo convention); `communication_language` (`languages.communication`) for replies, titles, `-row`, `ask`/`progress`/`friction`, `submit -body`, Chief prose (unset -> `VRN_LANG`/UI locale). Keep identifiers, paths, flags, JSON keys, enums unchanged. `enforce: warn` -> report mismatch; `enforce: block` -> fix before sending; `enforce: off` -> guidance only.
+`languages` (`context`/`.vernier/policy.yaml`): `document_language` for docs/ADRs/OpenSpec; `communication_language` for replies, titles, `-row`, `ask`/`progress`/`friction`, `submit -body`, Chief. Keep identifiers, paths, flags, JSON keys, enums as-is. `enforce`: `warn` report, `block` fix first, `off` guidance.
 
 ## Lifecycle
 
-```text
-brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-write -> evaluate -> submit -evidence -> [merge -> promote -> vrn agent spec archive] -> brief
-```
+1. **Context**: `brief`/`show`/`next -compact`; `context VRN-N [--part R1] --tier l0 [--with-cursor|--since]`. Use `rag (sources|search|read)`, `vrn agent code (map|outline|refs|http|impact)`, `arch (trace|check|bootstrap)`, `uri`, `journal`, `merge-checks`. Read references only on error/unfamiliar flags.
+2. **Inbox & attention**: `inbox [-summary] [-page-size N]` -> `ack` after `changes` (never `context` cursor). Close `task_attention` (`attention list|resolve`) before submit/stop. After `proposal`/`plan`/`ask`/`critical`/`submit`/`merge_due`, subscribe without polling: `wait -request ID` / `wait -letter ID` or `watch -consumer NAME -timeout 10m` (`ack` -> `watch`).
+3. **Plan (A1/A2)**: `proposal [-row/-path/-check]` (no `VRN-N` in body), `ask` (`-option`/`-reason`/`-recommend`), `critical` (A3 halt). `plan`: `-row`, `-path` (exact; dirs `/`, no globs; sibling at `>=520L`), `-check`, `-change`/`-spec`; `-replace` only in `plan_review`. Parts `<=8` prod files, 1 risk tier (`-depends`).
+4. **Start & scope**: standalone `git worktree add` -> `start VRN-N -rev N -part R1` before commit; batch `check-write VRN-N -run ID -part R1 -all`. Base refresh: `stop` -> `git reset --hard main` -> `start` (never raw `git rebase main`); sync via `merge-sync -target <br>`.
+5. **Verify & submit**: quiet tests, `test-guard -worktree && arch check -reflexion -strict && arch check -erosion -base <base>`, `evaluate -ref HEAD [-mutate ...] -scenario ... -cmd ...` (`outcome_recorded: true`; 1 -> `[.scenario_evidence]`/`.evidence`, multi -> `.evidence`; in-memory, `printf '%s'` in zsh). One commit -> `submit VRN-N -rev N -part R1 -run ID -sha SHA -body TEXT -evidence - [-no-push]` (no `-evidence` -> `checks_due`; `artifact attach`). After `-change` merge: `merge -> promote -> vrn agent spec archive <slug>`. Follow `remediation.next_cmd`; drift -> `handoff (watch|offer|accept)`.
 
-1. **Context**: `brief`; `context VRN-N [--part R1] --tier l0` (`--since TOKEN`). Use `vrn agent rag search`/`read` for 3rd-party specs and `vrn agent code (map|outline|refs|impact)` before large files. Read references only on error/unfamiliar flags.
-2. **Inbox**: `inbox` -> `ack` after `changes` (never `context` cursor). After `proposal`/`plan`/`ask`/`critical`/`submit`/`merge_due`, subscribe without polling (`wait -request ID` / `wait -letter ID` or `watch -consumer NAME -timeout 10m`, then `ack` -> `watch`).
-3. **Plan (A1/A2)**: `proposal` (no `VRN-N` in body), `ask` (`-option`, `-reason`, `-recommend`/`-recommend-reason`), `critical` (A3 halt). In `plan`: `-row`, `-path` (exact; dirs end `/`, no globs), `-check`, `-change`/`-spec`; `-replace` only in `plan_review`. Keep parts `<= 8` prod files & 1 risk tier; split into `R1..Rk` (`-depends`).
-4. **Start & scope**: `start VRN-N -rev N -part R1` in worktree before commit; one batch `check-write` for all `-path` (`PreToolUse` enforces `allowed_paths`). Base refresh: `stop` -> `git reset --hard main` -> `start` (never raw `git rebase main` mid-run).
-5. **Verify & submit**: quiet tests, `test-guard -worktree && arch check -reflexion -strict && arch check -erosion -base <base>`, `evaluate -ref HEAD [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] -scenario ... -cmd ...` (`outcome_recorded: true`). One commit -> `submit VRN-N -rev N -part R1 -run ID -sha SHA -body TEXT -evidence -` (no `-evidence` -> `checks_due`). After `-change` merge: `merge -> promote -> vrn agent spec archive <slug>`. Follow `remediation.next_cmd`; on drift use `handoff`.
+## Blockers & Friction
 
-## Blocker Cascade
-
-- **Spec/test conflict (`ADR-0033`, A0-as-Oracle)**: never alter tests/bypass A0; call `vrn agent ask -reason spec_test_conflict` (plus `friction` if systemic) and stop.
-- **Missing `-path`**: `vrn agent ask` with exact paths and stop.
-- **`409` (stale)**: refresh `brief`/`show VRN-N` and retry once.
-- **Defect outside `-path`**: `vrn agent discover`; never mask it.
-
-## Friction Reporting (blameless)
-
-- `vrn agent friction VRN-N -category CAT -severity low|med|high -summary TEXT [-suggestion TEXT] [-cmd CMD]`.
-- Categories: `skill_unclear`, `cli_ergonomics`, `hook_false_positive`, `path_conflict`, `missing_context`, `slow_tests`, `env_tooling`, `spec_ambiguity`, `spec_test_conflict` (or `-category none`).
+- **Spec/test conflict (`ADR-0033`)**: never alter tests/bypass A0; `ask -reason spec_test_conflict` (+ `friction`), stop. **Missing `-path`**: `ask`, stop. **`409`**: refresh `brief`/`show`, retry once. **Outside `-path`**: `discover`.
+- **Friction**: `vrn agent friction VRN-N -category CAT -severity low|med|high -summary S [-suggestion S] [-cmd C]` (`friction list`). Cats: `skill_unclear`, `cli_ergonomics`, `hook_false_positive`, `path_conflict`, `missing_context`, `slow_tests`, `env_tooling`, `spec_ambiguity`, `spec_test_conflict`, `none`.
 
 ## Pre-`submit` Checklist
 
-1. `git status --short` clean; `git diff --name-only <base>..HEAD` within `-path`.
-2. Green `test-guard`, `arch check -reflexion -strict`, `arch check -erosion` (<=600L/file, <=120L/func, nesting<=7, complexity<=60), repo checks (`AGENTS.md`/`.vernier/policy.yaml`).
-3. With `-check`, pass `.scenario_evidence` from `evaluate -ref HEAD` (`outcome_recorded: true`).
-4. A2/A3 or >150 LOC: `recipes/adversarial-self-review.md`; UI/docs: `references/ui-and-docs-verification.md`.
+1. Clean `git status --short`, diff in `-path`, `task_attention` resolved, Stop-gate green.
+2. Green `test-guard`, `arch -reflexion -strict`, `arch -erosion` (`<=600L/file`, `<=120L/func`, nesting `<=7`, complexity `<=60`), repo checks.
+3. With `-check`: `.evidence` (`outcome_recorded: true`). A2/A3 or `>150` LOC: adversarial self-review; UI/docs: UI/docs guide.
 
 ## References
 
 | File | Purpose |
 |---|---|
-| `recipes/discovery.md` | Local audit |
-| `recipes/plan-l2.md` | Plan gates, `-check`, `-replace`, `-impact` |
-| `recipes/evaluate-and-submit.md` | `test-guard`, `arch check`, `spec validate`, `evaluate`, `submit -evidence -` |
-| `recipes/error-recovery.md` | `409`, `tree_sha`, `allowed_paths`, `dirty_after_eval`, `ErrTaintBlocked`, `checks_due`, `mergeBlocked` |
+| `recipes/discovery.md` | `discovery draft/check/promote` |
+| `recipes/plan-l2.md` | Plan gates, `proposal -row`, `520L` |
+| `recipes/evaluate-and-submit.md` | Guards, multi-`.evidence`, `submit` |
+| `recipes/error-recovery.md` | `409`, coedit/hold/lease/taint, `merge-sync` |
 | `recipes/adversarial-self-review.md` | 3-lens diff audit (`ADR-0025`) |
-| `references/openspec-and-adr.md` | `spec`, `adr`, `adr_mediation`, `arch`, `code`, `doctor -garden`, `spec archive`, `-change`/`-draft`, erosion, DB |
-| `references/verification-and-security.md` | `evaluate`, `.scenario_evidence`, `outcome_recorded`, `test-guard`, `audit`, `A0-A4`, `remediation`, `X-VRN-Actor`, taint |
-| `references/ui-and-docs-verification.md` | UI/docs checks |
-| `references/git-and-worktrees.md` | Worktrees, `vrn pair`, `wave`, `vrn init --git-hooks`, `make dogfood`, `check-write`, `merge-sync`, `handoff`/`consult` |
-| `references/inbox-and-watch.md` | `inbox`/`ack`/`watch`/`wait`, OOB Git Watcher (`/api/oob/`), `context --since` |
-| `references/coordinator-chief.md` | Chief workflow, `ADR-0021`, `ADR-0029`, `control_level`, `A0..A4`, `gate_decision` |
+| `references/openspec-and-adr.md` | `spec`, `adr`, `arch`, `code http`, `rag`, `spec archive`, `ADR-0064`/`0065` |
+| `references/verification-and-security.md` | `evaluate`, hooks, `A0-A4`, taint |
+| `references/ui-and-docs-verification.md` | UI/docs checks, `artifact attach` |
+| `references/git-and-worktrees.md` | Worktrees (`audit 1h`), `wave`, `handoff watch`, stack v1 |
+| `references/inbox-and-watch.md` | `inbox`, `watch`/`wait`, `attention`, `/api/oob/` |
+| `references/coordinator-chief.md` | Chief, Fast(45s)/Deep(2m) Chat, `ADR-0066`, `A0..A4` |
 
 Check callers before renames. Evaluate HEAD once per check. Refresh REV right before submit.

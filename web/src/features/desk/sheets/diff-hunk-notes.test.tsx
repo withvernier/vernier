@@ -476,9 +476,10 @@ describe("DiffHunkNotesPanel and DiffSheet integration", () => {
 
       const createCall = calls.find((c) => c.method === "POST" && c.url.endsWith("/hunk-notes"));
       expect(createCall).toBeDefined();
-      expect((createCall?.body as Record<string, unknown>).file_path).toBe("internal/auth/policy.go");
-      expect((createCall?.body as Record<string, unknown>).blob_oid).toBe("b".repeat(40));
-      expect((createCall?.body as Record<string, unknown>).tree_sha).toBe("a".repeat(40));
+      const createBody = (createCall?.body ?? {}) as Record<string, unknown>;
+      expect(createBody.file_path).toBe("internal/auth/policy.go");
+      expect(createBody.blob_oid).toBe("b".repeat(40));
+      expect(createBody.tree_sha).toBe("a".repeat(40));
 
       // Clicking Promote opens explicit confirmation drawer WITHOUT sending /promote yet.
       const promoteBtn = env.container.querySelector<HTMLButtonElement>('[data-hunk-note-promote="100"]');

@@ -72,25 +72,9 @@ func TestCoordinatorChiefExecPlanProposalAndEscalationL3(t *testing.T) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-plan-exec",
 			Output: chiefVrnActionsOutput("Карточки плана и эскалации", false, []coordinator.ActionCardDraft{
-				{
-					Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "plan:l1-new", Title: "Новое L1-предложение",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(`{"title":"Усилить мониторинг очереди","body":"Добавить метрику задержки обработки карточек."}`),
-				},
-				{
-					Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "plan:l2-" + taskKey, TaskKey: taskKey, Title: "Подать L2-план",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"task_key":%q,"rows":[{"text":"Реализовать модуль A","paths":["pkg/a.go"]}]}`, taskKey)),
-				},
-				{
-					Kind: coordinator.CardKindEscalationL3, Priority: 0, RiskLevel: coordinator.RiskHigh,
-					DedupeKey: "esc:" + taskKey, TaskKey: taskKey, Title: "Требуется ручное решение L3",
-					Rationale:      []string{taskKey},
-					Foil:           "Продолжить без ревью: риск регрессии контракта",
-					ProposedAction: json.RawMessage(`{"note":"advisory"}`),
-				},
+				{Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "plan:l1-new", Title: "Новое L1-предложение", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{"title":"Усилить мониторинг очереди","body":"Добавить метрику задержки обработки карточек."}`)},
+				{Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "plan:l2-" + taskKey, TaskKey: taskKey, Title: "Подать L2-план", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"task_key":%q,"rows":[{"text":"Реализовать модуль A","paths":["pkg/a.go"]}]}`, taskKey))},
+				{Kind: coordinator.CardKindEscalationL3, Priority: 0, RiskLevel: coordinator.RiskHigh, DedupeKey: "esc:" + taskKey, TaskKey: taskKey, Title: "Требуется ручное решение L3", Rationale: []string{taskKey}, Foil: "Продолжить без ревью: риск регрессии контракта", ProposedAction: json.RawMessage(`{"note":"advisory"}`)},
 			}),
 		}, nil
 	}})
@@ -156,30 +140,10 @@ func TestCoordinatorChiefExecTriageIntake(t *testing.T) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-triage",
 			Output: chiefVrnActionsOutput("Карточки разбора intake", false, []coordinator.ActionCardDraft{
-				{
-					Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "triage:link", TaskKey: taskKey, Title: "Привязать письмо к задаче",
-					Rationale:      []string{fmt.Sprintf("%s letter:%d", taskKey, linkLetterID)},
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"link_task","letter_id":%d,"task_key":%q}`, linkLetterID, taskKey)),
-				},
-				{
-					Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "triage:dismiss", Title: "Отклонить шумное письмо",
-					Rationale:      []string{fmt.Sprintf("letter:%d", dismissLetterID)},
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"dismiss","letter_id":%d}`, dismissLetterID)),
-				},
-				{
-					Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "triage:proposal", Title: "Создать предложение из intake",
-					Rationale:      []string{fmt.Sprintf("intake:%d", intakeJob.ID)},
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"create_proposal","intake_job_id":%d,"title":"Предложение по intake"}`, intakeJob.ID)),
-				},
-				{
-					Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "triage:advisory", Title: "Только к сведению",
-					Rationale:      []string{fmt.Sprintf("intake:%d", intakeJob.ID)},
-					ProposedAction: json.RawMessage(`{"source_ref":"eml:triage-1"}`),
-				},
+				{Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "triage:link", TaskKey: taskKey, Title: "Привязать письмо к задаче", Rationale: []string{fmt.Sprintf("%s letter:%d", taskKey, linkLetterID)}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"link_task","letter_id":%d,"task_key":%q}`, linkLetterID, taskKey))},
+				{Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "triage:dismiss", Title: "Отклонить шумное письмо", Rationale: []string{fmt.Sprintf("letter:%d", dismissLetterID)}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"dismiss","letter_id":%d}`, dismissLetterID))},
+				{Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "triage:proposal", Title: "Создать предложение из intake", Rationale: []string{fmt.Sprintf("intake:%d", intakeJob.ID)}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"create_proposal","intake_job_id":%d,"title":"Предложение по intake"}`, intakeJob.ID))},
+				{Kind: coordinator.CardKindTriageIntake, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "triage:advisory", Title: "Только к сведению", Rationale: []string{fmt.Sprintf("intake:%d", intakeJob.ID)}, ProposedAction: json.RawMessage(`{"source_ref":"eml:triage-1"}`)},
 			}),
 		}, nil
 	}})
@@ -229,28 +193,9 @@ func TestCoordinatorChiefExecUnblockConflictMergeAndReplan(t *testing.T) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-unblock",
 			Output: chiefVrnActionsOutput("Карточки разблокировки", false, []coordinator.ActionCardDraft{
-				{
-					Kind: coordinator.CardKindUnblockConflict, Priority: 0, RiskLevel: coordinator.RiskHigh,
-					DedupeKey: "unblock:merge:" + taskKey, TaskKey: taskKey, PartKey: "R1",
-					Title:          "Влить принятый результат через L4",
-					Rationale:      []string{fmt.Sprintf("%s commit:%s", taskKey, submittedSHA)},
-					Foil:           "Отложить слияние: зависимые части останутся в waiting",
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"merge_result","task_key":%q,"part":"R1"}`, taskKey)),
-				},
-				{
-					Kind: coordinator.CardKindUnblockConflict, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "unblock:replan:" + taskKey, TaskKey: taskKey,
-					Title:          "Предложить перепланирование границ",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"create_replan_proposal","task_key":%q,"title":"Сузить границы R1","body":"Разделить изменения на независимые файлы."}`, taskKey)),
-				},
-				{
-					Kind: coordinator.CardKindUnblockConflict, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "unblock:advisory:" + taskKey, TaskKey: taskKey,
-					Title:          "Консультативная заметка по конфликту",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(`{"reason":"пересечение путей"}`),
-				},
+				{Kind: coordinator.CardKindUnblockConflict, Priority: 0, RiskLevel: coordinator.RiskHigh, DedupeKey: "unblock:merge:" + taskKey, TaskKey: taskKey, PartKey: "R1", Title: "Влить принятый результат через L4", Rationale: []string{fmt.Sprintf("%s commit:%s", taskKey, submittedSHA)}, Foil: "Отложить слияние: зависимые части останутся в waiting", ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"merge_result","task_key":%q,"part":"R1"}`, taskKey))},
+				{Kind: coordinator.CardKindUnblockConflict, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "unblock:replan:" + taskKey, TaskKey: taskKey, Title: "Предложить перепланирование границ", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"create_replan_proposal","task_key":%q,"title":"Сузить границы R1","body":"Разделить изменения на независимые файлы."}`, taskKey))},
+				{Kind: coordinator.CardKindUnblockConflict, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "unblock:advisory:" + taskKey, TaskKey: taskKey, Title: "Консультативная заметка по конфликту", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{"reason":"пересечение путей"}`)},
 			}),
 		}, nil
 	}})
@@ -325,19 +270,8 @@ func TestCoordinatorChiefExecProposalsAndHarnessWhilePaused(t *testing.T) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-paused-proposals",
 			Output: chiefVrnActionsOutput("Предложения при паузе", false, []coordinator.ActionCardDraft{
-				{
-					Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "paused:plan:1", Title: "План при паузе",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(`{"title":"Новое предложение при паузе","body":"Создаётся в Desk даже при ModePaused."}`),
-				},
-				{
-					Kind: coordinator.CardKindHarnessImprovement, Priority: 1, RiskLevel: coordinator.RiskMedium,
-					DedupeKey: "paused:harness:1", Title: "Улучшить harness при паузе",
-					Summary:        "Автофоллбек на заголовок и summary карточки.",
-					Rationale:      []string{taskKey},
-					ProposedAction: json.RawMessage(`{}`),
-				},
+				{Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "paused:plan:1", Title: "План при паузе", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{"title":"Новое предложение при паузе","body":"Создаётся в Desk даже при ModePaused."}`)},
+				{Kind: coordinator.CardKindHarnessImprovement, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "paused:harness:1", Title: "Улучшить harness при паузе", Summary: "Автофоллбек на заголовок и summary карточки.", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{}`)},
 			}),
 		}, nil
 	}})
@@ -401,8 +335,90 @@ func TestExecuteCardContour3ThreadReplyDirect(t *testing.T) {
 	}
 }
 
+func TestDispatchBatchValidationRejectsInvalidProposedActionBeforePersist(t *testing.T) {
+	f := newChiefFixture(t)
+	taskID := f.createApprovedTask(t, "P1 · Valid target", []string{"pkg/a.go"})
+	taskKey := taskKeyByID(t, f, taskID)
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{SessionID: "sess-db-validate", Output: chiefVrnActionsOutput("Проверка валидации dispatch_batch", false, []coordinator.ActionCardDraft{
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:empty", TaskKey: taskKey, PartKey: "R1", Title: "Пустой payload", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{}`)},
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:bad-part", TaskKey: taskKey, PartKey: "R1", Title: "Пустой part_key", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"parts":[{"task_key":%q,"part_key":""}]}`, taskKey))},
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:incompat", TaskKey: "VRN-999", PartKey: "R1", Title: "Несовместимая часть", Rationale: []string{"VRN-999"}, ProposedAction: json.RawMessage(`{"parts":[{"task_key":"VRN-999","part_key":"R1"}]}`)},
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:bad-id", TaskKey: taskKey, PartKey: "R1", Title: "Несуществующий dispatch_id", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(`{"dispatch_ids":[99999]}`)},
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:valid-parts", TaskKey: taskKey, PartKey: "R1", Title: "Валидная часть без pending_confirm", Rationale: []string{taskKey}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"parts":[{"task_key":%q,"part_key":"R1"}],"profile_id":"claude"}`, taskKey))},
+		})}, nil
+	}})
+	wakeResp := mustWakeChief(t, f, "проверь валидацию карточек dispatch_batch")
+	if len(wakeResp.Cards) != 1 || wakeResp.Cards[0].DedupeKey != "db:valid-parts" || len(wakeResp.RejectedCards) != 4 {
+		t.Fatalf("expected 1 valid card and 4 rejected, got cards=%+v rejected=%v", wakeResp.Cards, wakeResp.RejectedCards)
+	}
+	if listed := mustListPendingCards(t, f); len(listed.Cards) != 1 || listed.Cards[0].DedupeKey != "db:valid-parts" {
+		t.Fatalf("expected only valid dispatch_batch card persisted, got %+v", listed.Cards)
+	}
+}
+func TestDispatchBatchPartsMaterializesOrExpiresOnConflict(t *testing.T) {
+	f := newChiefFixture(t)
+	q := dbgen.New(f.app.db)
+	taskA, taskB := taskKeyByID(t, f, f.createApprovedTask(t, "P1 · Parts materialize A", []string{"pkg/a.go"})), taskKeyByID(t, f, f.createApprovedTask(t, "P1 · Parts conflict B", []string{"pkg/b.go"}))
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{SessionID: "sess-db-parts", Output: chiefVrnActionsOutput("Запуск по parts", false, []coordinator.ActionCardDraft{
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:parts:" + taskA, TaskKey: taskA, PartKey: "R1", Title: "Запустить " + taskA, Rationale: []string{taskA}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"parts":[{"task_key":%q,"part_key":"R1"}],"profile_id":"claude"}`, taskA))},
+			{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:parts:" + taskB, TaskKey: taskB, PartKey: "R1", Title: "Запустить " + taskB, Rationale: []string{taskB}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"parts":[{"task_key":%q,"part_key":"R1"}],"profile_id":"claude"}`, taskB))},
+		})}, nil
+	}})
+	wakeResp := mustWakeChief(t, f, "подготовь карточки по parts")
+	cardA, cardB := findCardByDedupe(t, wakeResp.Cards, "db:parts:"+taskA), findCardByDedupe(t, wakeResp.Cards, "db:parts:"+taskB)
+	if !cardA.Executable || !cardB.Executable {
+		t.Fatalf("expected parts cards executable: A=%v B=%v", cardA.Executable, cardB.Executable)
+	}
+	resA := mustAcceptCard(t, f, cardA.ID, cardA.StateDigest)
+	if len(resA.Dispatches) != 1 || resA.Dispatches[0].TaskKey != taskA || f.sup.startedCount() != 1 {
+		t.Fatalf("expected cardA to materialize and launch %s, got dispatches=%+v started=%d", taskA, resA.Dispatches, f.sup.startedCount())
+	}
+	var dispatchB int64
+	for _, d := range f.getStatus(t).Dispatches {
+		if d.TaskKey == taskB && d.Status == coordinator.DispatchPendingConfirm {
+			dispatchB = d.ID
+		}
+	}
+	if dispatchB == 0 {
+		t.Fatalf("expected pending dispatch for %s after refresh", taskB)
+	}
+	if _, err := q.CoordinatorSkipDispatch(t.Context(), dispatchB); err != nil {
+		t.Fatalf("skip dispatchB: %v", err)
+	}
+	recB := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardB.ID), coordination.CoordinatorCardDecideRequest{Decision: "accept", ExpectedStateDigest: cardB.StateDigest})
+	if recB.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for skipped parts cardB, got %d %s", recB.Code, recB.Body.String())
+	}
+	if rowB, err := q.CoordinatorCardGetByID(t.Context(), cardB.ID); err != nil || rowB.Status != coordinator.CardStatusExpired {
+		t.Fatalf("expected cardB marked expired, got status=%q err=%v", rowB.Status, err)
+	}
+	taskC := taskKeyByID(t, f, f.createApprovedTask(t, "P1 · Parts paused C", []string{"pkg/c.go"}))
+	cardC := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium, DedupeKey: "db:parts:" + taskC, TaskKey: taskC, PartKey: "R1", Title: "Запустить " + taskC, Rationale: []string{taskC}, ProposedAction: json.RawMessage(fmt.Sprintf(`{"parts":[{"task_key":%q,"part_key":"R1"}]}`, taskC))})
+	cur, _ := q.CoordinatorGetSettings(t.Context())
+	_, _ = q.CoordinatorUpdateSettings(t.Context(), dbgen.CoordinatorUpdateSettingsParams{Mode: coordinator.ModePaused, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget, DefaultProfile: cur.DefaultProfile, PauseReason: "pause"})
+	rowC, _ := q.CoordinatorCardGetByID(t.Context(), cardC.ID)
+	if _, _, err := f.app.coordination().ChiefEngine().ExecuteCardContour3(t.Context(), q, rowC, rowC.ProposedAction); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("expected paused conflict error on ExecuteCardContour3, got %v", err)
+	}
+	if expiredC, err := q.CoordinatorCardGetByID(t.Context(), cardC.ID); err != nil || expiredC.Status != coordinator.CardStatusExpired {
+		t.Fatalf("expected cardC marked expired on Contour 3 conflict, got status=%q err=%v", expiredC.Status, err)
+	}
+}
+func taskKeyByID(t *testing.T, f *coordTestFixture, taskID string) string {
+	t.Helper()
+	for _, tk := range readDeskStateJSON(t, f).Tasks {
+		if tk.ID == taskID {
+			return fmt.Sprintf("VRN-%d", tk.Number)
+		}
+	}
+	t.Fatalf("task %s not found in /api/state", taskID)
+	return ""
+}
+
 type execTestDeskLetter struct {
-	ID                  int64  `json:"id"`
+	ID                  int64 `json:"id"`
 	Title, Status, Task string
 }
 type execTestDeskState struct {
@@ -433,7 +449,6 @@ func readDeskStateJSON(t *testing.T, f *coordTestFixture) execTestDeskState {
 	}
 	return st
 }
-
 func createUnplannedTask(t *testing.T, f *coordTestFixture, title string) (string, string) {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "create", Title: title, Repo: f.app.project, Rev: f.currentRev(t)})
@@ -450,7 +465,6 @@ func createUnplannedTask(t *testing.T, f *coordTestFixture, title string) (strin
 	t.Fatalf("created task %s not found in /api/state", res.Task)
 	return "", ""
 }
-
 func createPendingLetter(t *testing.T, f *coordTestFixture, title, body string) int64 {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{Action: "receive", Title: title, Body: body, Sender: "Внешний", Rev: f.currentRev(t)})
@@ -461,19 +475,13 @@ func createPendingLetter(t *testing.T, f *coordTestFixture, title, body string) 
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
 	return res.Letter
 }
-
 func enqueueCompletedPublicIntake(t *testing.T, f *coordTestFixture, ref, body string) coordination.CoordinatorIntakeJobView {
 	t.Helper()
 	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
-		raw, _ := json.Marshal(coordinator.ChunkExtract{
-			ChunkIndex: 0, Intent: "feature_request",
-			Claims: []coordinator.IntakeClaim{{Statement: body, QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
-		})
+		raw, _ := json.Marshal(coordinator.ChunkExtract{ChunkIndex: 0, Intent: "feature_request", Claims: []coordinator.IntakeClaim{{Statement: body, QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}}})
 		return string(raw), nil
 	}})
-	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{
-		SourceKind: "eml", SourceRef: ref, Body: body, Confidentiality: "public", Sync: true,
-	})
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{SourceKind: "eml", SourceRef: ref, Body: body, Confidentiality: "public", Sync: true})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("enqueue intake = %d %s", rec.Code, rec.Body.String())
 	}
@@ -481,7 +489,6 @@ func enqueueCompletedPublicIntake(t *testing.T, f *coordTestFixture, ref, body s
 	_ = json.Unmarshal(rec.Body.Bytes(), &job)
 	return job
 }
-
 func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, relPath string) (string, string, string) {
 	t.Helper()
 	runExecGit(t, repoDir, "add", ".")
@@ -524,7 +531,6 @@ func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, r
 	}
 	return taskID, taskKey, sha
 }
-
 func runExecGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"}, args...)...)
@@ -535,7 +541,6 @@ func runExecGit(t *testing.T, dir string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
-
 func findCardByDedupe(t *testing.T, cards []coordination.CoordinatorActionCardView, dedupe string) coordination.CoordinatorActionCardView {
 	t.Helper()
 	for _, c := range cards {
@@ -546,7 +551,6 @@ func findCardByDedupe(t *testing.T, cards []coordination.CoordinatorActionCardVi
 	t.Fatalf("card with dedupe_key=%q not found in %+v", dedupe, cards)
 	return coordination.CoordinatorActionCardView{}
 }
-
 func mustListPendingCards(t *testing.T, f *coordTestFixture) coordination.CoordinatorCardsListResponse {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodGet, "/api/coordinator/cards?status=pending", nil)
@@ -559,12 +563,9 @@ func mustListPendingCards(t *testing.T, f *coordTestFixture) coordination.Coordi
 	}
 	return resp
 }
-
 func mustAcceptCard(t *testing.T, f *coordTestFixture, cardID int64, digest string) coordination.CoordinatorCardDecideResponse {
 	t.Helper()
-	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), coordination.CoordinatorCardDecideRequest{
-		Decision: "accept", ExpectedStateDigest: digest,
-	})
+	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), coordination.CoordinatorCardDecideRequest{Decision: "accept", ExpectedStateDigest: digest})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("accept card #%d = %d %s", cardID, rec.Code, rec.Body.String())
 	}

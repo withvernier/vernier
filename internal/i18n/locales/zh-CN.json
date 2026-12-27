@@ -17,7 +17,7 @@
   "cli.help.doctor": "用法:\n  vrn doctor [--brownfield]\n\n检查环境状态、agy/codex 钩子、vrn.rules、OpenSpec 与本地 vrn-desk。\n\n选项:\n  --brownfield  检查现有仓库的存量迁移就绪度",
   "cli.help.i18n": "用法:\n  vrn i18n [--json]\n\n显示当前 CLI 语言环境、环境变量解析结果（VRN_LANG/LC_ALL/LC_MESSAGES/LANG）、支持的语言及词条数量。\n\n选项:\n  --json    以 JSON 格式输出结果",
   "cli.help.init": "用法:\n  vrn init [--dry-run]\n\n在当前 Git 仓库中初始化 OpenSpec（openspec/）与 agy/codex 生命周期钩子。\n\n选项:\n  --dry-run    仅显示变更计划而不写入文件",
-  "cli.help.worktree": "用法:\n  vrn worktree audit [--stale-after 72h]\n  vrn worktree prune [--stale-after 72h] [--dry-run]\n\n审计并安全清理闲置的 Git worktree。\n\n子命令:\n  audit     列出所有 worktree 及过期工作树而不删除\n  prune     安全删除过期 worktree（支持 --dry-run）",
+  "cli.help.worktree": "用法:\n  vrn worktree audit [--stale-after 1h]\n  vrn worktree prune [--stale-after 1h] [--dry-run]\n\n审计并安全清理闲置的 Git worktree。\n\n子命令:\n  audit     列出所有 worktree 及过期工作树而不删除\n  prune     安全删除过期 worktree（支持 --dry-run）",
   "cli.i18n.catalog_keys": "词条总数: {count}",
   "cli.i18n.current_locale": "当前语言环境: {locale}",
   "cli.i18n.supported_locales": "支持的语言环境: {locales}",

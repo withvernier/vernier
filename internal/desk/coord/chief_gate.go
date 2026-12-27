@@ -23,7 +23,16 @@ func PendingDecisions(ctx context.Context, rawState json.RawMessage, ctrlLevel s
 	}
 	if integrations != nil {
 		for _, plan := range integrations(ctx, rawState) {
-			if !plan.CanMerge || len(plan.Warnings) > 0 || len(plan.Conflicts) > 0 || plan.MergeBlocked != "" {
+			if reason := integrationMergeBlockReason(plan); reason != "" {
+				out = append(out, coordinator.ChiefPendingDecision{
+					Gate: "A4", Kind: "merge_blocked", SHA: plan.SHA, SourceBranch: plan.Source, TargetBranch: plan.Target,
+					Title:        fmt.Sprintf("%s -> %s", plan.Source, plan.Target),
+					MergeBlocked: reason,
+					Integrity:    "trusted", Delegable: false,
+				})
+				continue
+			}
+			if !plan.CanMerge {
 				continue
 			}
 			out = append(out, coordinator.ChiefPendingDecision{
@@ -35,6 +44,19 @@ func PendingDecisions(ctx context.Context, rawState json.RawMessage, ctrlLevel s
 	}
 	coordinator.SortPendingDecisions(out)
 	return out
+}
+
+func integrationMergeBlockReason(plan gitcheck.Integration) string {
+	if reason := strings.TrimSpace(plan.MergeBlocked); reason != "" {
+		return reason
+	}
+	if len(plan.Conflicts) > 0 {
+		return "conflicts: " + strings.Join(plan.Conflicts, ", ")
+	}
+	if len(plan.Warnings) > 0 {
+		return "warnings: " + strings.Join(plan.Warnings, "; ")
+	}
+	return ""
 }
 
 type GateCommand struct {

@@ -320,6 +320,25 @@ function useReconcileSentReplyDrafts(
   }, [entities, projectKey, setReplyDrafts, clearReplyTargetsFor]);
 }
 
+function useCleanupWorktreeOptOut(versions: Map<string, string>) {
+  const [optOutVersions, setOptOutVersions] = React.useState<
+    Record<string, string | undefined>
+  >({});
+  const setCleanupWorktreeByCode = React.useCallback(
+    (code: string, checked: boolean) => {
+      const version = checked ? undefined : versions.get(code);
+      setOptOutVersions((prev) => ({ ...prev, [code]: version }));
+    },
+    [versions],
+  );
+  const isCleanupWorktree = React.useCallback(
+    (code: string) =>
+      !(Boolean(optOutVersions[code]) && optOutVersions[code] === versions.get(code)),
+    [optOutVersions, versions],
+  );
+  return { setCleanupWorktreeByCode, isCleanupWorktree };
+}
+
 export function useDeskDrafts({
   projectKey, entities,
 }: Pick<SlidingDeskProps, "projectKey" | "entities">) {
@@ -402,15 +421,8 @@ export function useDeskDrafts({
   const [diffFocusByCode, setDiffFocusByCode] = React.useState<
     Record<string, DiffFocusTarget & { seq: number }>
   >({});
-  const [cleanupVersions, setCleanupVersions] = React.useState<Record<string, string | undefined>>({});
-  const setCleanupWorktreeByCode = React.useCallback((code: string, checked: boolean) => {
-    const version = checked ? versions.get(code) : undefined;
-    setCleanupVersions((prev) => ({ ...prev, [code]: version }));
-  }, [versions]);
-  const isCleanupWorktree = React.useCallback(
-    (code: string) => Boolean(cleanupVersions[code]) && cleanupVersions[code] === versions.get(code),
-    [cleanupVersions, versions],
-  );
+  const { setCleanupWorktreeByCode, isCleanupWorktree } =
+    useCleanupWorktreeOptOut(versions);
 
   return {
     queryClient,

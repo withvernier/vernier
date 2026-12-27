@@ -15,7 +15,6 @@ import (
 	"vernier/internal/desk/dbgen/metricsdb"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/locale"
-	"vernier/internal/desk/observability"
 	"vernier/internal/desk/pgops"
 )
 
@@ -24,12 +23,8 @@ func (e *ChiefEngine) executeMainTurn(
 	batch coordinator.CoalescedBatch, instruction, requestedProfile string,
 ) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, error) {
 	profileID, profile := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
-	journalCtx := e.loadJournalContextForPacket(ctx, q)
-	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: journalCtx, Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
-		IntentDrift: e.chiefPlanIntentDrift(ctx, snap.PendingDecisions),
-		Safety:      snap.Safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
-	})
+	pktIn, ragSnippets := e.buildMainTurnPacketInput(ctx, q, snap, sess.ID, batch, sess.CompactionSummary, instruction)
+	_, pktRaw, err := coordinator.BuildChiefTurnPacket(pktIn)
 	if err != nil {
 		return sess, dbgen.CoordinatorTurn{}, nil, 0, nil, err
 	}
@@ -54,7 +49,7 @@ func (e *ChiefEngine) executeMainTurn(
 		hub.FinishTurn(activeTurnID, coordinator.TurnStatusFailed, "", "turn interrupted")
 	}()
 	attempt, rejectedFormat := executeChiefWithFormatRetry(turnCtx, exec, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, locale.FromContext(ctx)),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptWithRAG(pktRaw, false, locale.FromContext(ctx), ragSnippets),
 		ResumeSessionID: sess.CliSessionID, Port: e.ChiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
@@ -149,11 +144,8 @@ func (e *ChiefEngine) retryAfterResumeFailure(
 	if err != nil {
 		return sess, dbgen.CoordinatorTurn{}, coordinator.ChiefExecResult{}, err, false
 	}
-	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
-		IntentDrift: e.chiefPlanIntentDrift(ctx, snap.PendingDecisions),
-		Safety:      snap.Safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
-	})
+	pktIn, ragSnippets := e.buildMainTurnPacketInput(ctx, q, snap, freshSess.ID, batch, summary, instruction)
+	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(pktIn)
 	pgops.LogNonFatalErr("chief.retry_build_packet", pktErr)
 	turn, insErr := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
 		SessionID: freshSess.ID, TriggerBatchID: batch.BatchID + "-fallback", TriggerKinds: kindsJSON,
@@ -164,7 +156,7 @@ func (e *ChiefEngine) retryAfterResumeFailure(
 	defer cancelRetry()
 	hub.BeginTurn(turn.ID, freshSess.ID, profileID, cancelRetry)
 	res, runErr := e.resolveExecutor().ExecuteTurn(retryCtx, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, locale.FromContext(ctx)),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptWithRAG(pktRaw, false, locale.FromContext(ctx), ragSnippets),
 		ResumeSessionID: "", Port: e.ChiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})

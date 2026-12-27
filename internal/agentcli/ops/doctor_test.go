@@ -1,6 +1,7 @@
 package ops_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -268,5 +269,140 @@ func TestDoctorBinaryFreshnessCoversDeskAndWebSrc(t *testing.T) {
 	webRes, webOK := ops.CheckBinaryFreshness(t.Context(), repo, false, binPath)
 	if webOK || webRes["stale"] != true || webRes["newest_source"] != "web/src/App.tsx" {
 		t.Fatalf("expected stale binary for newer web/src/App.tsx, got ok=%v res=%+v", webOK, webRes)
+	}
+}
+
+func writePrivateDoctorConfig(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "runtime.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDoctorCheckConfigEnvUnknownDeprecatedAndInvalid(t *testing.T) {
+	validCfg := writePrivateDoctorConfig(t, "logging:\n  level: info\n")
+
+	// 1. Clean environment with valid IPC and CLI VRN_* keys reports status=ok without warnings.
+	cleanEnv := []string{
+		"PATH=/usr/bin",
+		"VRN_PORT=8791",
+		"VRN_DISPATCH_ID=disp-1",
+		"VRN_AGENT_STATE_DIR=/tmp/state",
+		"VRN_REPO=vernier",
+		"VRN_PROFILE=local",
+		"VRN_LOG_LEVEL=debug",
+	}
+	cleanRes, cleanOK := ops.CheckConfigEnv(validCfg, cleanEnv)
+	if !cleanOK || cleanRes["ok"] != true || cleanRes["status"] != "ok" || cleanRes["warning"] != false {
+		t.Fatalf("expected clean config check ok, got ok=%v res=%+v", cleanOK, cleanRes)
+	}
+	if cleanRes["unknown_count"] != 0 || cleanRes["deprecated_count"] != 0 {
+		t.Fatalf("expected zero unknown/deprecated counts, got %+v", cleanRes)
+	}
+
+	// 2. Unknown and deprecated VRN_* emit status=warning without leaking secret values.
+	warnEnv := []string{
+		"VRN_UNKNOWN_TYPO=1",
+		"VRN_EMBED_KEY=sk-doctor-secret-leak-check",
+		"DATABASE_URL=postgres://user:pg-doctor-secret@db.local:5432/vrn",
+	}
+	warnRes, warnOK := ops.CheckConfigEnv(validCfg, warnEnv)
+	if !warnOK || warnRes["status"] != "warning" || warnRes["warning"] != true {
+		t.Fatalf("expected warning status for unknown/deprecated env, got ok=%v res=%+v", warnOK, warnRes)
+	}
+	rawWarn, err := json.Marshal(warnRes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawWarn), "sk-doctor-secret-leak-check") || strings.Contains(string(rawWarn), "pg-doctor-secret") {
+		t.Fatalf("doctor config check leaked secret values: %s", rawWarn)
+	}
+	unknown, _ := warnRes["unknown_env"].([]string)
+	if !slices.Equal(unknown, []string{"VRN_UNKNOWN_TYPO"}) {
+		t.Fatalf("unexpected unknown_env: %+v", warnRes["unknown_env"])
+	}
+	if warnRes["deprecated_count"] != 2 {
+		t.Fatalf("expected deprecated_count=2 (DATABASE_URL, VRN_EMBED_KEY), got %+v", warnRes)
+	}
+
+	// 3. Invalid runtime.yaml fails closed (ok=false, status=error).
+	invalidCfg := writePrivateDoctorConfig(t, "not_a_known_field: 123\n")
+	errRes, errOK := ops.CheckConfigEnv(invalidCfg, cleanEnv)
+	if errOK || errRes["ok"] != false || errRes["status"] != "error" || errRes["config_valid"] != false {
+		t.Fatalf("expected error status for invalid config, got ok=%v res=%+v", errOK, errRes)
+	}
+	if hint, _ := errRes["hint"].(string); !strings.Contains(hint, "vrn config validate") {
+		t.Fatalf("expected hint with vrn config validate, got %q", hint)
+	}
+}
+
+func TestDoctorReportIncludesConfigCheck(t *testing.T) {
+	invalidCfg := writePrivateDoctorConfig(t, "logging:\n  level: bogus_level\n")
+	report := ops.Doctor(t.Context(), func(_ context.Context) (object, bool) {
+		return object{"ok": true}, true
+	}, ops.DoctorOptions{
+		WorkDir:    t.TempDir(),
+		HomeDir:    t.TempDir(),
+		ConfigPath: invalidCfg,
+		Environ:    []string{"VRN_UNKNOWN_DOCTOR_VAR=1"},
+		HookProbe:  func(_ context.Context) error { return nil },
+	})
+	checks, _ := report["checks"].(object)
+	cfgCheck, exists := checks["config"].(object)
+	if !exists {
+		t.Fatalf("expected checks.config in doctor report, got keys=%v", checks)
+	}
+	if report["ok"] != false || cfgCheck["ok"] != false || cfgCheck["status"] != "error" {
+		t.Fatalf("expected invalid config to fail doctor report: ok=%v config=%+v", report["ok"], cfgCheck)
+	}
+	unknown, _ := cfgCheck["unknown_env"].([]string)
+	if !slices.Equal(unknown, []string{"VRN_UNKNOWN_DOCTOR_VAR"}) {
+		t.Fatalf("expected unknown_env in checks.config, got %+v", cfgCheck)
+	}
+}
+
+func TestDoctorParallelPerCheckTimeoutsIsolateHookLatency(t *testing.T) {
+	hookStarted := make(chan struct{})
+	deskRelease := make(chan struct{})
+
+	report := ops.Doctor(t.Context(), func(ctx context.Context) (object, bool) {
+		select {
+		case <-hookStarted:
+		case <-ctx.Done():
+			return object{"ok": false, "error": ctx.Err().Error()}, false
+		}
+		close(deskRelease)
+		return object{"ok": true}, true
+	}, ops.DoctorOptions{
+		WorkDir: t.TempDir(),
+		HomeDir: t.TempDir(),
+		HookProbe: func(ctx context.Context) error {
+			close(hookStarted)
+			if dl, ok := ctx.Deadline(); !ok || time.Until(dl) <= 0 {
+				t.Errorf("expected fresh positive deadline for hook_latency check")
+			}
+			select {
+			case <-deskRelease:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		},
+	})
+
+	checks, _ := report["checks"].(object)
+	deskCheck, _ := checks["desk"].(object)
+	latencyCheck, _ := checks["hook_latency"].(object)
+	if deskCheck["ok"] != true {
+		t.Fatalf("expected desk check ok=true when running concurrently with hook_latency, got %+v", deskCheck)
+	}
+	if latencyCheck["ok"] != true {
+		t.Fatalf("expected hook_latency ok=true with isolated per-check timeout, got %+v", latencyCheck)
 	}
 }

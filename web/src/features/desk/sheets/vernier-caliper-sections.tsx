@@ -365,7 +365,7 @@ export function CaliperMergeBar({
           <input
             type="checkbox"
             data-merge-cleanup-worktree="true"
-            checked={cleanupWorktree ?? false}
+            checked={cleanupWorktree ?? true}
             disabled={isMutating}
             onChange={(e) => onCleanupWorktreeChange?.(e.target.checked)}
             className="size-3.5 shrink-0 rounded border-border accent-primary cursor-pointer"

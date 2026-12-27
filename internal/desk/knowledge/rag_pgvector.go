@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -248,7 +247,10 @@ func (st *RAGService) resolveVectorBackendMode() string {
 	mode := st.pgvec.modeOverride
 	st.mu.RUnlock()
 	if mode == "" {
-		mode = strings.ToLower(strings.TrimSpace(os.Getenv(envRAGVectorBackend)))
+		ragCfg, _, err := st.loadEffectiveConfigs()
+		if err == nil {
+			mode = strings.ToLower(strings.TrimSpace(ragCfg.VectorBackend))
+		}
 	}
 	switch mode {
 	case "hnsw", "local", "memory":

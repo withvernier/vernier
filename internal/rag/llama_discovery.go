@@ -7,21 +7,28 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"vernier/internal/runtimeconfig"
 )
 
-// DefaultModelsDir returns the directory holding local GGUF models.
-func DefaultModelsDir() string {
-	if raw := strings.TrimSpace(os.Getenv("VRN_RAG_MODELS_DIR")); raw != "" {
+// DefaultModelsDirFromConfig returns the directory holding local GGUF models from runtimeconfig.RAG.
+func DefaultModelsDirFromConfig(cfg runtimeconfig.RAG) string {
+	if raw := strings.TrimSpace(cfg.ModelsDir); raw != "" {
 		return expandHomePath(raw)
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(cmp.Or(strings.TrimSpace(home), "."), ".vernier", "models")
 }
 
-// FindLlamaServer discovers llama-server in priority order:
-// env override, bundled app helper, ~/.vernier/helpers/llama, cached portable runtime, PATH.
-func FindLlamaServer() (string, string) {
-	if envBin := strings.TrimSpace(os.Getenv("VRN_LLAMA_SERVER_BIN")); envBin != "" {
+// DefaultModelsDir returns the directory holding local GGUF models.
+func DefaultModelsDir() string {
+	return DefaultModelsDirFromConfig(loadRAGConfig())
+}
+
+// FindLlamaServerWithConfig discovers llama-server using runtimeconfig.RAG in priority order:
+// explicit config override, bundled app helper, ~/.vernier/helpers/llama, cached portable runtime, PATH.
+func FindLlamaServerWithConfig(cfg runtimeconfig.RAG) (string, string) {
+	if envBin := strings.TrimSpace(cfg.LlamaServerBin); envBin != "" {
 		if p := expandHomePath(envBin); isFile(p, true) {
 			return p, "env"
 		}
@@ -43,7 +50,7 @@ func FindLlamaServer() (string, string) {
 			return homeBin, "home"
 		}
 	}
-	if cached := findCachedLlamaRuntime(); cached != "" {
+	if cached := findCachedLlamaRuntimeInDir(defaultLlamaCacheDirFromConfig(cfg)); cached != "" {
 		return cached, "runtime"
 	}
 	if looked, err := exec.LookPath("llama-server"); err == nil && isFile(looked, true) {
@@ -52,11 +59,22 @@ func FindLlamaServer() (string, string) {
 	return "", ""
 }
 
-// ResolveModelPath resolves the installed GGUF file path for role ("embed" or "rerank").
-func ResolveModelPath(modelsDir, role string) string {
-	dir, role := cmp.Or(strings.TrimSpace(modelsDir), DefaultModelsDir()), strings.ToLower(strings.TrimSpace(role))
-	envKey := map[string]string{LlamaRoleEmbed: "VRN_RAG_LLAMA_EMBED_MODEL", LlamaRoleRerank: "VRN_RAG_LLAMA_RERANK_MODEL"}[role]
-	if ov := strings.TrimSpace(os.Getenv(envKey)); envKey != "" && ov != "" {
+// FindLlamaServer discovers llama-server using the active runtimeconfig.RAG settings.
+func FindLlamaServer() (string, string) {
+	return FindLlamaServerWithConfig(loadRAGConfig())
+}
+
+// ResolveModelPathWithConfig resolves the installed GGUF file path for role ("embed" or "rerank") using runtimeconfig.RAG.
+func ResolveModelPathWithConfig(modelsDir, role string, cfg runtimeconfig.RAG) string {
+	dir, role := cmp.Or(strings.TrimSpace(modelsDir), DefaultModelsDirFromConfig(cfg)), strings.ToLower(strings.TrimSpace(role))
+	var ov string
+	switch role {
+	case LlamaRoleEmbed:
+		ov = strings.TrimSpace(cfg.LlamaEmbedModel)
+	case LlamaRoleRerank:
+		ov = strings.TrimSpace(cfg.LlamaRerankModel)
+	}
+	if ov != "" {
 		exp := expandHomePath(ov)
 		if p := filepath.Join(dir, exp); !filepath.IsAbs(exp) && !strings.ContainsRune(exp, filepath.Separator) && isFile(p, false) {
 			return p
@@ -71,8 +89,13 @@ func ResolveModelPath(modelsDir, role string) string {
 	return ""
 }
 
-func defaultLlamaCacheDir() string {
-	if raw := strings.TrimSpace(os.Getenv("VRN_LLAMA_CACHE_DIR")); raw != "" {
+// ResolveModelPath resolves the installed GGUF file path for role ("embed" or "rerank").
+func ResolveModelPath(modelsDir, role string) string {
+	return ResolveModelPathWithConfig(modelsDir, role, loadRAGConfig())
+}
+
+func defaultLlamaCacheDirFromConfig(cfg runtimeconfig.RAG) string {
+	if raw := strings.TrimSpace(cfg.LlamaCacheDir); raw != "" {
 		return expandHomePath(raw)
 	}
 	home, err := os.UserHomeDir()
@@ -82,8 +105,7 @@ func defaultLlamaCacheDir() string {
 	return filepath.Join(strings.TrimSpace(home), ".vernier", "runtime")
 }
 
-func findCachedLlamaRuntime() string {
-	cacheDir := defaultLlamaCacheDir()
+func findCachedLlamaRuntimeInDir(cacheDir string) string {
 	if cacheDir == "" {
 		return ""
 	}

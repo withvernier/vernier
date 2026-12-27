@@ -404,11 +404,13 @@ func mountPluginsMux(mux *http.ServeMux, a *App) {
 
 type appTelegramActions struct {
 	*runtime.TelegramDeskBridge
+	app *App
 }
-
 var (
-	_ plugindesk.TelegramExtendedDeskActions = appTelegramActions{}
-	_ plugindesk.TelegramCardDeskActions     = appTelegramActions{}
+	_ plugindesk.TelegramExtendedDeskActions  = appTelegramActions{}
+	_ plugindesk.TelegramCardDeskActions      = appTelegramActions{}
+	_ plugindesk.TelegramQuestionDeskActions  = appTelegramActions{}
+	_ plugindesk.TelegramStreamingDeskActions = appTelegramActions{}
 )
 
 func (a appTelegramActions) ListPendingCards(ctx context.Context) ([]plugindesk.TelegramActionCard, error) {
@@ -441,10 +443,10 @@ func (a appTelegramActions) ListPending(ctx context.Context) ([]plugindesk.Teleg
 	}
 	return out, nil
 }
-
 func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 	startTelegramActionCardPusher(a)
-	return appTelegramActions{TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
+	startTelegramWatchPusher(a)
+	return appTelegramActions{app: a, TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
 		Queries: func() (*dbgen.Queries, error) {
 			if a == nil || a.db == nil {
 				return nil, errors.New("telegram bridge: desk app database unavailable")
@@ -453,34 +455,26 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 		},
 		WakeCoordinator: func(ctx context.Context, instruction string) (string, int, error) {
 			resp, err := a.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: instruction, IncludeIntake: false, Force: true})
-			if err != nil {
-				return "", 0, err
-			}
-			pushTelegramActionCards(ctx, a, resp.Cards)
-			return resp.Turn.TurnSummary, len(resp.Cards), nil
+			return resp.Turn.TurnSummary, len(resp.Cards), err
 		},
-		ApplyAnswer: func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error {
-			_, err := applyChange(a, ctx, Command{Action: "answer", Task: taskKey, ID: letterID, Answer: answer, Rev: rev})
-			return err
+		WakeCoordinatorStream: func(ctx context.Context, instruction string, onDelta func(delta string)) (string, int, error) {
+			eng := a.coordination().ChiefEngine()
+			return runtime.RunChiefWakeStream(ctx, eng.StreamHub(), func(runCtx context.Context) (string, int, error) {
+				resp, err := eng.Wake(runCtx, coordination.CoordinatorChiefWakeRequest{Instruction: instruction, IncludeIntake: false, Force: true})
+				return resp.Turn.TurnSummary, len(resp.Cards), err
+			}, onDelta)
 		},
-		ResolveRunnerTask: func(ctx context.Context, taskKey string) (string, string, error) { return runners(a).ResolveRunnerTask(ctx, taskKey) },
-		ApplyStopRun: func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error {
-			_, err := applyChange(a, ctx, Command{Action: "stop", Task: taskID, Run: runID, Holder: holder, Rev: rev})
-			return err
-		},
+		ApplyAnswer:          func(ctx context.Context, taskKey string, letterID int64, answer string, rev int64) error { _, err := applyChange(a, ctx, Command{Action: "answer", Task: taskKey, ID: letterID, Answer: answer, Rev: rev}); return err },
+		ResolveRunnerTask:    func(ctx context.Context, taskKey string) (string, string, error) { return runners(a).ResolveRunnerTask(ctx, taskKey) },
+		ApplyStopRun:         func(ctx context.Context, taskID string, runID int64, holder string, rev int64) error { _, err := applyChange(a, ctx, Command{Action: "stop", Task: taskID, Run: runID, Holder: holder, Rev: rev}); return err },
 		StopRunnerBestEffort: func(taskID string, runID int64, holder string) { runners(a).StopRunnerWorkRunBestEffort(taskID, runID, holder) },
 		ApplyDecision:        func(ctx context.Context, reviewID, rev int64, action, reason string) error { return applyTelegramDecision(a, ctx, reviewID, rev, action, reason) },
 		DecideActionCard: func(ctx context.Context, cardID int64, decision string) (string, error) {
 			if a == nil || a.db == nil {
 				return "", errors.New("telegram bridge: desk app database unavailable")
 			}
-			chiefDecision := ""
-			switch strings.ToLower(strings.TrimSpace(decision)) {
-			case "approve":
-				chiefDecision = "accept"
-			case "dismiss":
-				chiefDecision = "reject"
-			default:
+			chiefDecision := map[string]string{"approve": "accept", "dismiss": "reject"}[strings.ToLower(strings.TrimSpace(decision))]
+			if chiefDecision == "" {
 				return "", errors.New("telegram bridge: invalid action card decision")
 			}
 			card, err := dbgen.New(a.db).CoordinatorCardGetByID(ctx, cardID)
@@ -493,15 +487,14 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 			if strings.EqualFold(strings.TrimSpace(card.Confidentiality), "private") {
 				return "", errors.New("telegram bridge: private action card cannot be decided remotely")
 			}
-			res, err := a.coordination().ChiefEngine().DecideCard(ctx, cardID, coordination.CoordinatorCardDecideRequest{
-				Decision:            chiefDecision,
-				ExpectedStateDigest: card.StateDigest,
-				Note:                "decided via Telegram",
-			})
+			res, err := a.coordination().ChiefEngine().DecideCard(ctx, cardID, coordination.CoordinatorCardDecideRequest{Decision: chiefDecision, ExpectedStateDigest: card.StateDigest, Note: "decided via Telegram"})
 			if err != nil {
 				return "", err
 			}
 			if note := strings.TrimSpace(res.ExecutionNote); note != "" {
+				if chiefDecision == "reject" {
+					return fmt.Sprintf("❌ Карточка #%d отклонена: %s", cardID, note), nil
+				}
 				return fmt.Sprintf("✅ Карточка #%d принята: %s", cardID, note), nil
 			}
 			return "", nil
@@ -515,20 +508,14 @@ func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 				mode, reason = "paused", "paused via Telegram"
 			}
 			res, err := a.coordination().CoordinatorEngine().UpdateMode(ctx, coordination.CoordinatorModeRequest{Mode: mode, PauseReason: reason})
-			if err != nil {
-				return "", err
-			}
-			return res.Mode, nil
+			return res.Mode, err
 		},
 		GetCoordinatorMode: func(ctx context.Context) (string, error) {
 			if a == nil || a.db == nil {
 				return "", errors.New("telegram bridge: desk app database unavailable")
 			}
 			st, err := dbgen.New(a.db).CoordinatorGetSettings(ctx)
-			if err != nil {
-				return "", err
-			}
-			return st.Mode, nil
+			return st.Mode, err
 		},
 		ApproveDecisionAction: pluginapi.IngressDecisionApprove,
 		ReturnDecisionAction:  pluginapi.IngressDecisionReturn,
@@ -556,8 +543,13 @@ func startTelegramActionCardPusher(a *App) {
 	go func() {
 		defer a.warmupWG.Done()
 		for ev := range evCh {
-			if ev.Kind == "coordinator_card" && !ev.Private && ev.Request > 0 {
-				pushTelegramActionCardByID(ctx, a, ev.Request)
+			if !ev.Private {
+				if rt := currentPlugins(a); rt != nil && rt.TelegramBridge() != nil {
+					rt.TelegramBridge().RecordProcessedEventKind(ev.Kind, 1)
+				}
+				if ev.Kind == "coordinator_card" && ev.Request > 0 {
+					pushTelegramActionCardByID(ctx, a, ev.Request)
+				}
 			}
 		}
 	}()

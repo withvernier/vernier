@@ -9,6 +9,7 @@ import {
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export interface PluginCardRendererProps {
   card: PluginUICard;
@@ -54,6 +55,7 @@ function ActionButtonBlock({
   onCancelConfirm,
   onExecute,
 }: ActionButtonBlockProps) {
+  const t = useT();
   const actionId = block.action_id ?? "";
   const label = block.label ?? "";
   if (!actionId || !label) return null;
@@ -82,7 +84,7 @@ function ActionButtonBlock({
               onExecute(pluginId, actionId);
             }}
           >
-            Подтвердить
+            {t("plugins.actions.confirm")}
           </Button>
           <Button
             type="button"
@@ -92,7 +94,7 @@ function ActionButtonBlock({
             data-plugin-action-cancel={actionId}
             onClick={onCancelConfirm}
           >
-            Отмена
+            {t("plugins.actions.cancel")}
           </Button>
         </div>
       </div>

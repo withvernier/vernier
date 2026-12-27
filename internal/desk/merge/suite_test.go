@@ -51,18 +51,61 @@ func TestBuildIntegrationSuite(t *testing.T) {
 	}
 }
 
+func suiteGitEnv() []string {
+	base := os.Environ()
+	env := make([]string, 0, len(base)+8)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch {
+		case k == "LC_ALL",
+			k == "GIT_CONFIG_GLOBAL",
+			k == "GIT_CONFIG_NOSYSTEM",
+			k == "GIT_CONFIG_COUNT",
+			strings.HasPrefix(k, "GIT_CONFIG_KEY_"),
+			strings.HasPrefix(k, "GIT_CONFIG_VALUE_"),
+			k == "GIT_TERMINAL_PROMPT",
+			k == "GIT_AUTHOR_NAME",
+			k == "GIT_AUTHOR_EMAIL",
+			k == "GIT_COMMITTER_NAME",
+			k == "GIT_COMMITTER_EMAIL":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"LC_ALL=C",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func initSuiteGitRepo(t *testing.T) (gitcheck.Repository, func(...string) string, func(string, string) string) {
 	t.Helper()
 	dir := t.TempDir()
+	env := suiteGitEnv()
 	runGit := func(args ...string) string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
+		fullArgs := append([]string{
+			"-C", dir,
+			"-c", "core.hooksPath=/dev/null",
+			"-c", "core.fsmonitor=false",
+			"-c", "commit.gpgSign=false",
+			"-c", "tag.gpgSign=false",
+		}, args...)
+		cmd := exec.CommandContext(t.Context(), "git", fullArgs...)
+		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -82,7 +125,7 @@ func initSuiteGitRepo(t *testing.T) (gitcheck.Repository, func(...string) string
 		runGit("commit", "-m", "update "+rel)
 		return runGit("rev-parse", "HEAD")
 	}
-	runGit("init", "-b", "main")
+	runGit("init", "--template=", "-b", "main")
 	commitFile("README.md", "base\n")
 	return gitcheck.Repository{Key: "repo", Path: dir, Branch: "main"}, runGit, commitFile
 }
@@ -197,7 +240,7 @@ func TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths(t *testing.T) {
 	docsBSHA := commitFile("docs/b.md", "same content\n")
 
 	runLog := filepath.Join(t.TempDir(), "runs.log")
-	t.Setenv("VRN_TEST_PATHS_CACHE_LOG", runLog)
+	cmd := "echo run >> " + shellQuote(runLog)
 	countRuns := func() int {
 		raw, err := os.ReadFile(runLog)
 		if err != nil || strings.TrimSpace(string(raw)) == "" {
@@ -207,7 +250,11 @@ func TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths(t *testing.T) {
 	}
 
 	// Same policy on two branches with different touched paths produces distinct suite IDs.
-	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"echo run >> \"$VRN_TEST_PATHS_CACHE_LOG\"","paths":["docs/"]}}`)
+	policy1, err := json.Marshal(map[string]any{"*": map[string]any{"command": cmd, "paths": []string{"docs/"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VRN_MERGE_CHECKS", string(policy1))
 	planA := []gitcheck.Integration{{TargetHead: base, SHA: docsASHA, Commits: []string{docsASHA}}}
 	planB := []gitcheck.Integration{{TargetHead: base, SHA: docsBSHA, Commits: []string{docsBSHA}}}
 	suiteA1, err := buildTestSuite(t, repo, base, planA, json.RawMessage(`{}`), false)
@@ -234,7 +281,11 @@ func TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths(t *testing.T) {
 	}
 
 	// Changing policy paths for the exact same commit/tree MUST change suite ID and miss proof cache.
-	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"echo run >> \"$VRN_TEST_PATHS_CACHE_LOG\"","paths":["docs/","*.md"]}}`)
+	policy2, err := json.Marshal(map[string]any{"*": map[string]any{"command": cmd, "paths": []string{"docs/", "*.md"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VRN_MERGE_CHECKS", string(policy2))
 	suiteA2, err := buildTestSuite(t, repo, base, planA, json.RawMessage(`{}`), false)
 	if err != nil {
 		t.Fatal(err)

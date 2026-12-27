@@ -72,6 +72,10 @@ func BuildChiefIntakeTurnPacket(in ChiefPacketInput, items []ChiefIntakeBrief) (
 func BuildChiefTurnPacket(in ChiefPacketInput) (CoordinatorTurnPacket, []byte, error) {
 	var briefs []IntakeBrief
 	var pendingDecs []ChiefPendingDecision
+	var failedDispatches []ChiefFailedDispatch
+	var taskAttention []ChiefTaskAttention
+	var recentFastChat []ChiefFastChatTurn
+	var pinnedBrief string
 	handoff := strings.TrimSpace(in.SessionHandoff)
 	if in.EphemeralIntake {
 		briefs, handoff = filterPublicIntakeBriefs(in.IntakeBriefs), ""
@@ -79,11 +83,15 @@ func BuildChiefTurnPacket(in ChiefPacketInput) (CoordinatorTurnPacket, []byte, e
 		lvl := strings.ToLower(strings.TrimSpace(in.Safety.ControlLevel))
 		allowA3 := lvl == "a3" || lvl == "a4"
 		pendingDecs = boundPendingDecisions(in.PendingDecisions, allowA3)
+		failedDispatches = boundFailedDispatches(in.FailedDispatches)
+		taskAttention = boundTaskAttention(in.TaskAttention)
+		pinnedBrief = boundPinnedBrief(in.PinnedBrief)
+		recentFastChat = compactFastChatTurns(in.RecentFastChat)
 	}
 	safety := in.Safety
 	safety.ActiveTaints = slices.Clone(in.Safety.ActiveTaints)
 	pkt := CoordinatorTurnPacket{
-		Batch: sanitizePacketBatch(in.Batch), OpenCards: filterPublicOpenCards(in.OpenCards), PendingDecisions: pendingDecs, IntakeBriefs: briefs, Journal: boundJournalContext(in.Journal, MaxChiefJournalPacketBytes), Friction: boundFrictionContext(in.Friction, MaxChiefFrictionPacketBytes), Safety: safety,
+		Batch: sanitizePacketBatch(in.Batch), FailedDispatches: failedDispatches, OpenCards: filterPublicOpenCards(in.OpenCards), PendingDecisions: pendingDecs, TaskAttention: taskAttention, IntakeBriefs: briefs, Journal: boundJournalContext(in.Journal, MaxChiefJournalPacketBytes), Friction: boundFrictionContext(in.Friction, MaxChiefFrictionPacketBytes), PinnedBrief: pinnedBrief, Languages: sanitizeLanguagePolicy(in.Languages), RecentFastChat: recentFastChat, Safety: safety,
 		Schedule:       ChiefScheduleProjection{Compatible: nonNilSlice(slices.Clone(in.Schedule.Compatible)), Waiting: nonNilSlice(slices.Clone(in.Schedule.Waiting)), Active: nonNilSlice(slices.Clone(in.Schedule.Active))},
 		SessionHandoff: truncateUTF8Bytes(handoff, MaxChiefCompactionBytes), Instruction: truncateUTF8Bytes(strings.TrimSpace(in.Instruction), MaxChiefOperatorInstructionBytes), Ephemeral: in.EphemeralIntake,
 	}
@@ -238,7 +246,10 @@ func shrinkPacketStage(pkt *CoordinatorTurnPacket, stage int) bool {
 	switch stage {
 	case 0:
 		if pkt.SessionHandoff == "" {
-			return shrinkFrictionOrJournalStage(pkt)
+			if shrinkFrictionOrJournalStage(pkt) {
+				return true
+			}
+			return shrinkPacketContextStage(pkt)
 		}
 		if len(pkt.SessionHandoff) > 256 {
 			pkt.SessionHandoff = truncateUTF8Bytes(pkt.SessionHandoff, len(pkt.SessionHandoff)/2)
@@ -474,18 +485,6 @@ type chiefPromptTemplateData struct {
 	PacketJSON          string
 }
 
-func chiefPromptLanguageGuidance(locale string) string {
-	guidance := BuildChiefLanguageGuidance(locale)
-	if directive := FormatDualLanguageDirective("", locale); directive != "" {
-		guidance += "\nUse this communication_language fallback when the operator has not explicitly switched languages:\n" + directive
-	}
-	return guidance + "\nBefore composing a response, check the project working directory's `.vernier/policy.yaml` for `languages`. " +
-		"`languages.document` sets document_language for project documentation, including ADRs and OpenSpec. " +
-		"`languages.communication` sets communication_language for replies, all human-readable card and journal fields, and any proposed task titles or plan rows. " +
-		"Configured values take precedence over locale fallback for their respective prose. When document_language is unset, follow existing repository documentation conventions. " +
-		"With `languages.enforce: warn`, check the applicable language and report any mismatch. With `block`, fix mismatches before responding."
-}
-
 // BuildChiefPromptForLocale builds the Chief Coordinator prompt with explicit operator locale guidance.
 func BuildChiefPromptForLocale(packetJSON []byte, ephemeralIntake bool, locale string) string {
 	return BuildChiefPromptWithRAG(packetJSON, ephemeralIntake, locale, nil)
@@ -500,7 +499,7 @@ func renderChiefPrompt(packetJSON []byte, ephemeralIntake bool, locale string) s
 	}
 	instructions += "\nUse intent_drift_advisories as historical evidence for the matching plan request or linked Intake brief. Existing delegation and approval rules apply."
 	return renderEmbeddedOrUserPrompt(tmplName, chiefPromptTemplateData{
-		LanguageGuidance:    chiefPromptLanguageGuidance(locale),
+		LanguageGuidance:    chiefPromptLanguageGuidanceForPacket(packetJSON, locale),
 		CardInstructions:    instructions,
 		MaxJournalNoteRunes: MaxChiefJournalNoteRunes,
 		PacketJSON:          string(packetJSON),
@@ -513,13 +512,20 @@ func ParseChiefTurnOutput(raw string) (ChiefTurnOutput, error) {
 	if text == "" {
 		return ChiefTurnOutput{}, errors.New("empty chief output")
 	}
-	payload, ok := chiefPayload(text, "vrn-actions")
+	payload, fenced, ok := chiefPayloadWithMeta(text, "vrn-actions")
 	if !ok {
 		return ChiefTurnOutput{}, errors.New("missing ```vrn-actions JSON block in chief output")
 	}
 	normalized, err := ValidateAndNormalizeChiefTurnOutputJSON([]byte(payload))
 	if err != nil {
-		return ChiefTurnOutput{}, err
+		if !fenced && err.Error() == "invalid vrn-actions JSON: trailing data" {
+			if recovered, ok := extractLastValidChiefJSONObject(payload); ok {
+				normalized, err = recovered, nil
+			}
+		}
+		if err != nil {
+			return ChiefTurnOutput{}, err
+		}
 	}
 	var out ChiefTurnOutput
 	if err := decodeActionsJSON(normalized, &out, false); err != nil {

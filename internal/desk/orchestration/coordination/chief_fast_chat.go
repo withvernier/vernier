@@ -25,7 +25,8 @@ import (
 
 const (
 	fastChatActorKind        = "chief"
-	fastChatRecentQueryLimit = 6
+	fastChatBatchPrefix      = "fast-chat-"
+	fastChatRecentQueryLimit = 12
 	fastChatMaxRecentTurns   = 4
 )
 
@@ -178,7 +179,7 @@ func (e *ChiefEngine) tryExecuteLockFreeFastChat(
 	}
 	now := time.Now().UTC()
 	batch := coordinator.CoalescedBatch{
-		BatchID: fmt.Sprintf("wake-%d", now.UnixMilli()), Priority: coordinator.PriorityP0,
+		BatchID: fmt.Sprintf("%s%d", fastChatBatchPrefix, now.UnixMilli()), Priority: coordinator.PriorityP0,
 		TriggerKinds: []string{"operator_message"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
 		HasOperatorMsg: true, RawEventCount: 1, FirstEventAt: now, FlushedAt: now,
 		Events: []coordinator.CoalescedEvent{{Kind: "operator_message", EntityKey: "operator", Priority: coordinator.PriorityP0, Rev: snap.Rev, Instruction: instr, CollapsedCount: 1, FirstSeenAt: now, LastSeenAt: now}},
@@ -245,14 +246,9 @@ func (e *ChiefEngine) buildFastStateSnapshot(ctx context.Context, q *dbgen.Queri
 	} else if stateErr != nil {
 		pgops.LogNonFatalErr("chief.fast_snapshot.read_open_state", stateErr, context.Canceled)
 	}
-	if eng := e.app.CoordinatorEngine(); eng != nil {
-		eng.mu.RLock()
-		cached := eng.lastReport
-		eng.mu.RUnlock()
-		if len(cached.Compatible) > 0 || len(cached.Waiting) > 0 {
-			report.Compatible = slices.Clone(cached.Compatible)
-			report.Waiting = slices.Clone(cached.Waiting)
-		}
+	if cached, _, ok := e.cachedScheduleReport(); ok {
+		report.Compatible = slices.Clone(cached.Compatible)
+		report.Waiting = slices.Clone(cached.Waiting)
 	}
 
 	dispatchIDByKey, activeRuns := coord.BuildChiefActiveRuns(dispatches, report.Active)
@@ -368,6 +364,18 @@ func lookupFastBuiltinForChief(
 func (e *ChiefEngine) loadRecentFastChatTurns(
 	ctx context.Context, q *dbgen.Queries, sessionID int64,
 ) []coordinator.ChiefFastChatTurn {
+	return e.loadRecentSessionTurns(ctx, q, sessionID, false)
+}
+
+func (e *ChiefEngine) loadRecentFastChatOnlyTurns(
+	ctx context.Context, q *dbgen.Queries, sessionID int64,
+) []coordinator.ChiefFastChatTurn {
+	return e.loadRecentSessionTurns(ctx, q, sessionID, true)
+}
+
+func (e *ChiefEngine) loadRecentSessionTurns(
+	ctx context.Context, q *dbgen.Queries, sessionID int64, fastChatOnly bool,
+) []coordinator.ChiefFastChatTurn {
 	if q == nil || sessionID <= 0 {
 		return nil
 	}
@@ -382,6 +390,9 @@ func (e *ChiefEngine) loadRecentFastChatTurns(
 	turns := make([]coordinator.ChiefFastChatTurn, 0, min(len(rows), fastChatMaxRecentTurns))
 	for _, row := range rows {
 		if row.Status != coordinator.TurnStatusCompleted {
+			continue
+		}
+		if fastChatOnly && !strings.HasPrefix(row.TriggerBatchID, fastChatBatchPrefix) {
 			continue
 		}
 		ins := strings.TrimSpace(row.OperatorInstruction)
@@ -427,7 +438,7 @@ func (e *ChiefEngine) executeFastChatTurn(
 	batch coordinator.CoalescedBatch, instr string,
 ) (dbgen.CoordinatorTurn, bool, error) {
 	pktRaw, prompt, err := coordinator.BuildChiefFastChatPrompt(coordinator.ChiefFastChatInput{
-		Safety:           snap.Safety,
+		Safety:           e.enrichChiefSafetyState(snap.Safety),
 		Schedule:         snap.Schedule,
 		OpenCards:        snap.OpenCards,
 		PendingDecisions: snap.PendingDecisions,
@@ -437,6 +448,16 @@ func (e *ChiefEngine) executeFastChatTurn(
 	if err != nil {
 		pgops.LogNonFatalErr("chief.fast_chat_build_prompt", err)
 		return dbgen.CoordinatorTurn{}, true, nil
+	}
+	freshnessNote, scheduleDegraded := e.scheduleTimeoutFreshness(time.Now().UTC())
+	if scheduleDegraded {
+		prompt += "\nSchedule freshness notice: " + freshnessNote + "\n"
+	}
+	if directTurn, handled, directErr := e.tryExecuteDirectFastChat(ctx, q, snap, sess, batch, instr, pktRaw, prompt); handled {
+		if directErr == nil && scheduleDegraded && directTurn.Status == coordinator.TurnStatusCompleted {
+			directTurn = e.applyWakeFreshnessFooter(ctx, q, directTurn, freshnessNote)
+		}
+		return directTurn, false, directErr
 	}
 	fastProfileID, fastProfile, profErr := e.resolveFastChiefProfile(snap.ChiefSettings)
 	if profErr != nil {
@@ -453,27 +474,9 @@ func (e *ChiefEngine) executeFastChatTurn(
 
 	kindsJSON, kErr := json.Marshal(batch.TriggerKinds)
 	pgops.LogNonFatalErr("chief.fast_chat_marshal_trigger_kinds", kErr)
-	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
-		SessionID:           sess.ID,
-		TriggerBatchID:      batch.BatchID,
-		TriggerKinds:        kindsJSON,
-		TriggerRev:          batch.TriggerRev,
-		InputDigest:         snap.StateDigest,
-		PacketBytes:         int32(len(pktRaw)),
-		OperatorInstruction: coord.TruncateOperatorInstruction(instr),
-	})
-	if err != nil {
-		return dbgen.CoordinatorTurn{}, false, err
-	}
-	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
 
-	hub := e.streamHub()
 	turnCtx, cancelTurn := context.WithCancel(ctx)
-	hub.BeginTurn(turn.ID, sess.ID, fastProfileID, cancelTurn)
-	defer func() {
-		cancelTurn()
-		hub.FinishTurn(turn.ID, coordinator.TurnStatusFailed, "", "turn interrupted")
-	}()
+	defer cancelTurn()
 
 	startedAt := time.Now()
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(turnCtx, coordinator.ChiefExecRequest{
@@ -485,15 +488,13 @@ func (e *ChiefEngine) executeFastChatTurn(
 		Port:            "",
 		Ephemeral:       true,
 		Timeout:         coordinator.DefaultChiefFastChatTimeout,
-		OnEvent:         func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	cancelled := IsChiefTurnCancelled(turnCtx, execErr)
 	if cancelled {
 		st, errMsg := chiefTurnFailureStatusAndMessage(execErr, true, execRes.TimedOut)
 		e.recordChiefTurnTelemetry(ctx, fastChatActorKind, fastProfileID, st, execRes, execErr, time.Since(startedAt))
-		_, fin, _, _, _, failErr := e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
-		return fin, false, failErr
+		return dbgen.CoordinatorTurn{}, false, deskkit.Problem(errMsg)
 	}
 
 	replyText := extractFastChatReply(execRes.Output)
@@ -507,8 +508,23 @@ func (e *ChiefEngine) executeFastChatTurn(
 			telErr = errors.New(errMsg)
 		}
 		e.recordChiefTurnTelemetry(ctx, fastChatActorKind, fastProfileID, st, execRes, telErr, time.Since(startedAt))
-		e.finishFastChatTurnFallback(ctx, q, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
 		return dbgen.CoordinatorTurn{}, true, nil
+	}
+	if scheduleDegraded {
+		replyText = appendScheduleFreshnessFooter(replyText, freshnessNote)
+	}
+
+	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
+		SessionID:           sess.ID,
+		TriggerBatchID:      batch.BatchID,
+		TriggerKinds:        kindsJSON,
+		TriggerRev:          batch.TriggerRev,
+		InputDigest:         snap.StateDigest,
+		PacketBytes:         int32(len(pktRaw)),
+		OperatorInstruction: coord.TruncateOperatorInstruction(instr),
+	})
+	if err != nil {
+		return dbgen.CoordinatorTurn{}, false, err
 	}
 
 	e.recordChiefTurnTelemetry(ctx, fastChatActorKind, fastProfileID, coordinator.TurnStatusCompleted, execRes, nil, time.Since(startedAt))
@@ -519,32 +535,8 @@ func (e *ChiefEngine) executeFastChatTurn(
 		RawOutputBlobSha256: rawBlobSHA,
 	})
 	if err != nil {
-		hub.FinishTurn(turn.ID, coordinator.TurnStatusFailed, "", err.Error())
 		return turn, false, err
 	}
-	hub.FinishTurn(finished.ID, coordinator.TurnStatusCompleted, replyText, "")
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
 	return finished, false, nil
-}
-
-func (e *ChiefEngine) finishFastChatTurnFallback(
-	ctx context.Context, q *dbgen.Queries, turnID int64, status, rawBlobSHA, msg string, rev int64,
-) {
-	dbCtx := ctx
-	var cancel context.CancelFunc
-	if dbCtx == nil {
-		dbCtx = context.Background()
-	} else if dbCtx.Err() != nil {
-		dbCtx, cancel = context.WithTimeout(context.WithoutCancel(dbCtx), 3*time.Second)
-		defer cancel()
-	}
-	_, fErr := q.CoordinatorChiefFinishTurn(dbCtx, dbgen.CoordinatorChiefFinishTurnParams{
-		ID:                  turnID,
-		Status:              status,
-		RawOutputBlobSha256: rawBlobSHA,
-		ErrorMessage:        msg,
-	})
-	pgops.LogNonFatalErrf(fErr, "chief.fast_chat_finish_failed(id=%d)", turnID)
-	e.streamHub().FinishTurn(turnID, status, "", msg)
-	e.app.PublishEvent(StreamEvent{Rev: rev, Kind: "coordinator_turn", Request: turnID, Private: true})
 }

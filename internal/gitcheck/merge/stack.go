@@ -9,9 +9,10 @@ import (
 	"vernier/internal/gitcheck/gitcmd"
 )
 
-// VerifiedStack checks a deterministic, content-free join of reviewed tips.
-// The caller still checks every incoming ancestor. A false entry in accepted
-// is an explicit refusal, including when a second review is outstanding.
+// VerifiedStack checks a deterministic, content-free join of reviewed tips
+// (either pending in accepted or already merged into target). The caller still
+// checks every incoming ancestor. A false entry in accepted is an explicit
+// refusal, including when a second review is outstanding.
 func (r Engine) VerifiedStack(ctx context.Context, id, target string, accepted map[string]bool) bool {
 	if _, listed := accepted[id]; listed || !gitcmd.SHAPattern.MatchString(id) {
 		return false
@@ -25,7 +26,6 @@ func (r Engine) VerifiedStack(ctx context.Context, id, target string, accepted m
 	if !slices.IsSorted(parents[1:]) {
 		return false
 	}
-	hasAccepted := false
 	seen := make(map[string]bool, len(parents))
 	for _, parent := range parents {
 		if !gitcmd.SHAPattern.MatchString(parent) || seen[parent] {
@@ -36,13 +36,9 @@ func (r Engine) VerifiedStack(ctx context.Context, id, target string, accepted m
 			if !ok {
 				return false
 			}
-			hasAccepted = true
 		} else if !gitcmd.SHAPattern.MatchString(target) || !r.Contains(ctx, parent, target) {
 			return false
 		}
-	}
-	if !hasAccepted {
-		return false
 	}
 	return r.matchesStack(ctx, id, parents)
 }
