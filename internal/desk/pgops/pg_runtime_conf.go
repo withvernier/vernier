@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 // PGMode controls how Vernier locates or bootstraps PostgreSQL 17 binaries.
@@ -76,6 +78,7 @@ type pgResolveOptions struct {
 	LocalSearchDirs      []string
 	ArtifactOverride     *pgPortableArtifact
 	HTTPClient           *http.Client
+	Config               *runtimeconfig.Database
 }
 
 // ParsePGMode validates a PostgreSQL runtime mode string (empty defaults to auto).
@@ -92,27 +95,52 @@ func ParsePGMode(raw string) (PGMode, error) {
 	}
 }
 
-// PGModeFromEnv parses VRN_PG_MODE (defaults to auto).
+// PGModeFromConfig parses database.mode from runtimeconfig.Database (empty defaults to auto).
+func PGModeFromConfig(cfg runtimeconfig.Database) (PGMode, error) {
+	return ParsePGMode(cfg.Mode)
+}
+
+// PGModeFromEnv parses database.mode via runtimeconfig (defaults to auto).
 func PGModeFromEnv() (PGMode, error) {
-	return ParsePGMode(os.Getenv("VRN_PG_MODE"))
+	cfg, err := loadRuntimeConfig()
+	if err != nil {
+		return "", err
+	}
+	return PGModeFromConfig(cfg.Database)
+}
+
+func pgAutoDownloadFromConfig(cfg runtimeconfig.Database) bool {
+	return runtimeconfig.BoolValue(cfg.AutoDownload, false)
+}
+
+func pgNoDownloadFromConfig(cfg runtimeconfig.Database) bool {
+	return cfg.AutoDownload != nil && !*cfg.AutoDownload
 }
 
 func pgAutoDownloadFromEnv() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("VRN_PG_AUTO_DOWNLOAD")))
-	return v == "1" || v == "true" || v == "yes"
+	return pgAutoDownloadFromConfig(loadDatabaseConfig())
 }
 
 func pgNoDownloadFromEnv() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("VRN_PG_NO_DOWNLOAD")))
-	return v == "1" || v == "true" || v == "yes"
+	return pgNoDownloadFromConfig(loadDatabaseConfig())
 }
 
 func normalizePGResolveOptions(opts pgResolveOptions) pgResolveOptions {
+	var dbCfg runtimeconfig.Database
+	if opts.Config != nil {
+		dbCfg = *opts.Config
+	} else {
+		dbCfg = loadDatabaseConfig()
+	}
 	if opts.Mode == "" {
-		opts.Mode = PGModeAuto
+		if parsed, err := ParsePGMode(dbCfg.Mode); err == nil {
+			opts.Mode = parsed
+		} else {
+			opts.Mode = PGModeAuto
+		}
 	}
 	if opts.BinOverride == "" {
-		opts.BinOverride = strings.TrimSpace(os.Getenv("VRN_PG_BIN"))
+		opts.BinOverride = strings.TrimSpace(dbCfg.Bin)
 	}
 	if !opts.UseExplicitPathEnv && opts.PathEnv == "" {
 		opts.PathEnv = os.Getenv("PATH")
@@ -127,11 +155,11 @@ func normalizePGResolveOptions(opts pgResolveOptions) pgResolveOptions {
 		opts.GOARCH = runtime.GOARCH
 	}
 	if opts.CacheDir == "" {
-		opts.CacheDir = defaultPGCacheDir()
+		opts.CacheDir = defaultPGCacheDirFromConfig(dbCfg)
 	}
 	if opts.MirrorBaseURL == "" {
-		if envMirror := strings.TrimSpace(os.Getenv("VRN_PG_MIRROR_URL")); envMirror != "" {
-			opts.MirrorBaseURL = strings.TrimRight(envMirror, "/")
+		if mirror := strings.TrimSpace(dbCfg.MirrorURL); mirror != "" {
+			opts.MirrorBaseURL = strings.TrimRight(mirror, "/")
 		} else {
 			opts.MirrorBaseURL = defaultPGMirrorBaseURL
 		}
@@ -144,8 +172,8 @@ func normalizePGResolveOptions(opts pgResolveOptions) pgResolveOptions {
 	return opts
 }
 
-func defaultPGCacheDir() string {
-	if envDir := strings.TrimSpace(os.Getenv("VRN_PG_CACHE_DIR")); envDir != "" {
+func defaultPGCacheDirFromConfig(cfg runtimeconfig.Database) string {
+	if envDir := strings.TrimSpace(cfg.CacheDir); envDir != "" {
 		return envDir
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -205,9 +233,10 @@ func ToolEnv(binDir string) []string {
 	if cur := os.Getenv("PATH"); cur != "" {
 		pathVal = binDir + string(os.PathListSeparator) + cur
 	}
+	home, _ := os.UserHomeDir()
 	env := []string{
 		"PATH=" + pathVal,
-		"HOME=" + os.Getenv("HOME"),
+		"HOME=" + home,
 		"LC_ALL=C",
 	}
 	libDir := filepath.Clean(filepath.Join(filepath.Dir(binDir), "lib"))

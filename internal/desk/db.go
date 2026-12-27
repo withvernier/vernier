@@ -79,16 +79,8 @@ type App struct {
 	pluginCfg        *plugindesk.PluginConfig
 }
 
-// SetUIDir configures an optional filesystem directory to serve live UI files
-// from disk instead of embedded assets.
-func (a *App) SetUIDir(dir string) {
-	a.uiDir = strings.TrimSpace(dir)
-}
-
-// SetNotifier configures an optional asynchronous OS desktop notifier.
-func (a *App) SetNotifier(n Notifier) {
-	a.notifier = n
-}
+func (a *App) SetUIDir(dir string) { a.uiDir = strings.TrimSpace(dir) }
+func (a *App) SetNotifier(n Notifier) { a.notifier = n }
 
 // Options configures optional database and container runtime overrides when opening Desk.
 type Options struct {
@@ -97,23 +89,18 @@ type Options struct {
 	ContainerMode bool
 	RemoteMode    bool
 	Plugins       *plugindesk.PluginConfig
+	RuntimeConfig *runtimeconfig.Config
 }
 
 func Open(ctx context.Context, root, path, branch string) (*App, error) {
 	return open(ctx, root, path, branch, false, Options{})
 }
-
-// OpenWithOptions starts a Desk workspace with explicit database or runtime options.
 func OpenWithOptions(ctx context.Context, root, path, branch string, opts Options) (*App, error) {
 	return open(ctx, root, path, branch, false, opts)
 }
-
-// OpenProject starts a separate workspace without sample tasks or repositories.
 func OpenProject(ctx context.Context, root, path, branch string) (*App, error) {
 	return OpenProjectWithOptions(ctx, root, path, branch, Options{})
 }
-
-// OpenProjectWithOptions starts a separate project workspace with explicit database or runtime options.
 func OpenProjectWithOptions(ctx context.Context, root, path, branch string, opts Options) (*App, error) {
 	if path == "" {
 		return nil, errors.New("для проекта нужен -repo")
@@ -124,8 +111,11 @@ func OpenProjectWithOptions(ctx context.Context, root, path, branch string, opts
 func open(ctx context.Context, root, path, branch string, project bool, opts Options) (*App, error) {
 	startTime := time.Now()
 	databaseURL := pgops.ResolveDatabaseURL(opts.DatabaseURL)
+	if opts.RuntimeConfig != nil {
+		databaseURL = pgops.ResolveDatabaseURLFromConfig(opts.DatabaseURL, opts.RuntimeConfig.Database)
+	}
 	externalDB := databaseURL != ""
-	containerMode := opts.ContainerMode || runtimeconfig.IsContainerMode()
+	containerMode := opts.ContainerMode || runtimeconfig.IsContainerMode() || (opts.RuntimeConfig != nil && (opts.RuntimeConfig.Server.ContainerMode || opts.RuntimeConfig.RemoteMode()))
 	root, err := prepareDataRootWithMode(root, containerMode)
 	if err != nil {
 		return nil, err
@@ -157,7 +147,16 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 	if err = initIntegrations(a, ctx, root, path, branch, project); err != nil {
 		return nil, err
 	}
-	settings, err := runtimeconfig.LoadForProject(a.project)
+	var settings runtimeconfig.Config
+	if opts.RuntimeConfig != nil {
+		settings = *opts.RuntimeConfig
+	} else {
+		settings, err = runtimeconfig.LoadForProject(a.project)
+		if err != nil {
+			return nil, err
+		}
+	}
+	a.embedder, err = rag.HTTPEmbedderFromConfig(settings.RAG, settings.Integrations)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +170,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		}
 		a.started = true
 	}
-	if err = connectAndInitializeDBWithOptions(a, ctx, root, project, databaseURL, opts.DBMaxConns, opts.RemoteMode); err != nil {
+	if err = connectAndInitializeDBWithOptions(a, ctx, root, project, databaseURL, opts.DBMaxConns, opts.RemoteMode, settings.Database); err != nil {
 		return nil, err
 	}
 	if err = a.mergeService().ReconcileMerges(ctx); err != nil {
@@ -251,11 +250,6 @@ func prepareDataRootWithMode(root string, containerMode bool) (string, error) {
 }
 
 func initIntegrations(a *App, ctx context.Context, root, path, branch string, project bool) error {
-	var err error
-	a.embedder, err = rag.HTTPEmbedderFromEnv()
-	if err != nil {
-		return err
-	}
 	if project {
 		client, err := jira.FromEnv()
 		if err != nil {
@@ -302,32 +296,33 @@ const (
 	maxDBStatementTimeoutMS     = 1<<31 - 1
 )
 
-func resolveDBStatementTimeoutMS() int {
-	raw := strings.TrimSpace(os.Getenv("VRN_DB_STATEMENT_TIMEOUT_MS"))
-	if raw == "" {
-		return defaultDBStatementTimeoutMS
+func resolveDBStatementTimeoutMS(dbCfg runtimeconfig.Database) (int, error) {
+	if dbCfg.StatementTimeoutMS == 0 {
+		return defaultDBStatementTimeoutMS, nil
 	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minDBStatementTimeoutMS || v > maxDBStatementTimeoutMS {
-		return defaultDBStatementTimeoutMS
+	if dbCfg.StatementTimeoutMS < minDBStatementTimeoutMS || dbCfg.StatementTimeoutMS > maxDBStatementTimeoutMS {
+		return 0, errors.New("database.statement_timeout_ms: ожидается от 1000 до 3600000 мс")
 	}
-	return v
+	return dbCfg.StatementTimeoutMS, nil
 }
 
 func connectAndInitializeDB(a *App, ctx context.Context, root string, project bool) error {
-	return connectAndInitializeDBWithOptions(a, ctx, root, project, "", 0, false)
+	return connectAndInitializeDBWithOptions(a, ctx, root, project, "", 0, false, runtimeconfig.Defaults().Database)
 }
 
-func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string, project bool, databaseURL string, maxConns int, remoteMode bool) error {
+func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string, project bool, databaseURL string, maxConns int, remoteMode bool, dbCfg runtimeconfig.Database) error {
+	timeoutMS, err := resolveDBStatementTimeoutMS(dbCfg)
+	if err != nil {
+		return err
+	}
 	externalDB := strings.TrimSpace(databaseURL) != ""
-	var err error
 	if externalDB {
-		a.db, _, err = pgops.ConnectExternalPool(ctx, pgops.ExternalDBOptions{
-			DatabaseURL:        databaseURL,
-			MaxConns:           maxConns,
-			StatementTimeoutMS: resolveDBStatementTimeoutMS(),
-			RemoteMode:         remoteMode,
-		})
+		extOpts := pgops.ExternalDBOptionsFromConfig(dbCfg, remoteMode)
+		extOpts.DatabaseURL, extOpts.StatementTimeoutMS = databaseURL, timeoutMS
+		if maxConns != 0 {
+			extOpts.MaxConns = maxConns
+		}
+		a.db, _, err = pgops.ConnectExternalPool(ctx, extOpts)
 		if err != nil {
 			return err
 		}
@@ -336,14 +331,16 @@ func connectAndInitializeDBWithOptions(a *App, ctx context.Context, root string,
 		if err != nil {
 			return err
 		}
+		resolvedConns, err := pgops.ResolveDBMaxConnsFromConfig(maxConns, dbCfg, false)
+		if err != nil {
+			return err
+		}
 		cfg.ConnConfig.Host = root
 		cfg.ConnConfig.Fallbacks = nil
 		cfg.ConnConfig.RuntimeParams = map[string]string{
-			"search_path":       "ctx_next,pg_catalog",
-			"statement_timeout": strconv.Itoa(resolveDBStatementTimeoutMS()),
-			"jit":               "off",
+			"search_path": "ctx_next,pg_catalog", "statement_timeout": strconv.Itoa(timeoutMS), "jit": "off",
 		}
-		cfg.MaxConns = pgops.ResolveDBMaxConns(maxConns, false)
+		cfg.MaxConns = resolvedConns
 		a.db, err = pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			return err
@@ -496,22 +493,15 @@ func InspectBackups(ctx context.Context, root string, b runtimeconfig.Backup) (B
 	return pgops.InspectBackups(ctx, root, b)
 }
 
-// BackupCreate dumps the local schema and atomically writes its manifest.
 func BackupCreate(ctx context.Context, opts BackupCreateOptions) (BackupCreateResult, error) {
 	return pgops.BackupCreate(ctx, opts)
 }
-
-// BackupVerify validates a manifest and its dump.
 func BackupVerify(ctx context.Context, backupDir string) (BackupManifest, error) {
 	return pgops.BackupVerify(ctx, backupDir)
 }
-
-// BackupRestore applies a verified dump using the same extension SQL as Desk migrations.
 func BackupRestore(ctx context.Context, opts BackupRestoreOptions) (BackupRestoreResult, error) {
 	return pgops.BackupRestore(ctx, opts, createTrgmExtensionSQL)
 }
-
-// BackupPrune retains the newest valid backup directories.
 func BackupPrune(ctx context.Context, backupsRoot string, keep int) (BackupPruneResult, error) {
 	return pgops.BackupPrune(ctx, backupsRoot, keep)
 }
