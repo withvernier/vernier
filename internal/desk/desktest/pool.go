@@ -63,12 +63,53 @@ func (c *Cluster) ConnectAdmin(ctx context.Context) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
+func (c *Cluster) getAdminPool(ctx context.Context) (*pgxpool.Pool, error) {
+	c.adminMu.Lock()
+	defer c.adminMu.Unlock()
+	if c.adminClosed {
+		return nil, fmt.Errorf("test cluster %s is closed", filepath.Base(c.dir))
+	}
+	if c.adminPool != nil {
+		return c.adminPool, nil
+	}
+	cfg, err := pgxpool.ParseConfig("user=ctx_local dbname=postgres sslmode=disable port=5432")
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.Host = c.dir
+	cfg.ConnConfig.Fallbacks = nil
+	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	cfg.MaxConns = 4
+	cfg.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.adminPool = pool
+	return pool, nil
+}
+
+func (c *Cluster) closeAdminPool() {
+	c.adminMu.Lock()
+	c.adminClosed = true
+	pool := c.adminPool
+	c.adminPool = nil
+	c.adminMu.Unlock()
+	if pool != nil {
+		pool.Close()
+	}
+}
+
 func (c *Cluster) execAdmin(ctx context.Context, query string) error {
-	conn, err := c.ConnectAdmin(ctx)
+	pool, err := c.getAdminPool(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close(ctx)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
 	// Revalidate the actual connection before any DDL on a borrowed socket.
 	if c.owner == nil {
 		var name string

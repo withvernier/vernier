@@ -103,6 +103,7 @@ type InboundEvent struct {
 	UpdateID        int64  `json:"update_id"`
 	MessageID       int64  `json:"message_id,omitempty"`
 	CallbackQueryID string `json:"callback_query_id,omitempty"`
+	CallbackData    string `json:"callback_data,omitempty"`
 	UserID          string `json:"user_id"`
 	ChatID          string `json:"chat_id"`
 	ChatType        string `json:"chat_type,omitempty"`
@@ -220,6 +221,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	if ev, handled, err := r.routeMergeReloadCallback(ctx, updateID, cb, chatID, userID); handled {
 		return ev, err
 	}
+	if ev, handled, err := r.routeDeveloperCallback(ctx, updateID, cb, chatID, userID); handled {
+		return ev, err
+	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
 		return nil, nil
@@ -314,17 +318,19 @@ func (r *InboundRouter) routeTrackedReply(updateID, msgID int64, replyTo *Messag
 	}
 	r.mu.Unlock()
 	if !ok {
-		entry, ok = extractFallbackCorrelation(replyTo.Text)
-		if !ok {
+		if entry, ok = extractFallbackCorrelation(replyTo.Text); !ok {
 			return nil
 		}
 		if entry.AwaitingReturnReason {
 			kind = KindReturnReason
 		}
 	}
+	if kind == KindReply && strings.TrimSpace(entry.QuestionID) == "" {
+		return nil
+	}
 	ev := &InboundEvent{Kind: kind, UpdateID: updateID, MessageID: msgID, UserID: userID, ChatID: chatID, TaskKey: entry.TaskKey, ReviewID: entry.ReviewID, Rev: entry.Rev, Text: text}
 	if kind == KindReply {
-		ev.QuestionID = entry.QuestionID
+		ev.QuestionID = strings.TrimSpace(entry.QuestionID)
 	}
 	return ev
 }
@@ -423,6 +429,9 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 			return nil, err
 		}
 	}
+	if err := p.registerChatInteractiveHandlers(srv); err != nil {
+		return nil, err
+	}
 	p.server = srv
 	return p, nil
 }
@@ -485,10 +494,11 @@ func (p *Plugin) onShutdown(_ context.Context) error {
 }
 
 func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any, error) {
-	var ev NotifyEvent
-	if err := decodeStrictRPC(raw, &ev); err != nil || strings.TrimSpace(ev.EventType) == "" {
+	var payload NotifySendPayload
+	if err := decodeStrictRPC(raw, &payload); err != nil || strings.TrimSpace(payload.EventType) == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid notify/send params")
 	}
+	ev := payload.NotifyEvent
 	cfg, bot, router, err := p.requireState()
 	if err != nil {
 		return nil, err
@@ -496,7 +506,7 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	kb := selectNotifyKeyboard(ev, cfg, router)
 	msgID, err := bot.SendMessage(ctx, SendMessageParams{
 		ChatID:                cfg.ChatID,
-		Text:                  FormatHTMLNotifyMessage(ev, cfg.RedactionMode),
+		Text:                  FormatHTMLNotifyPayload(payload, cfg.RedactionMode),
 		ParseMode:             ParseModeHTML,
 		ReplyMarkup:           kb,
 		DisableWebPagePreview: true,

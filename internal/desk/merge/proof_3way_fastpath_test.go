@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,15 +14,18 @@ import (
 	"vernier/internal/openspec"
 )
 
-func initGoFastPathRepo(t *testing.T) (gitcheck.Repository, func(...string) string, func(string, string) string) {
+func goFastPathCmdWithLog(logPath, baseCmd string) (cmd string, useInlineEnv bool) {
+	prefix := "VRN_TEST_3WAY_A_LOG=" + logPath
+	if isSafeEnvAssignment(prefix) {
+		return prefix + " " + baseCmd, true
+	}
+	return baseCmd, false
+}
+
+func initGoFastPathRepo(t *testing.T, fallbackLogPath string) (gitcheck.Repository, func(...string) string, func(string, string) string) {
 	t.Helper()
 	repo, runGit, commitFile := initSuiteGitRepo(t)
-	commitFile("go.mod", "module example.com/fastpath\n\ngo 1.24\n")
-	commitFile("pkg/shared/shared.go", "package shared\n\nfunc Value() int { return 1 }\n")
-	commitFile("pkg/mid/mid.go", "package mid\n\nimport \"example.com/fastpath/pkg/shared\"\n\nfunc Mid() int { return shared.Value() }\n")
-	commitFile("pkg/testutil/util.go", "package testutil\n\nfunc Want() int { return 1 }\n")
-	commitFile("pkg/a/a.go", "package a\n\nimport \"example.com/fastpath/pkg/mid\"\n\nfunc A() int { return mid.Mid() }\n")
-	commitFile("pkg/a/a_test.go", `package a
+	aTestBody := `package a
 
 import (
 	"os"
@@ -43,9 +47,35 @@ func TestA(t *testing.T) {
 		t.Fatalf("A() = %d, want %d", A(), testutil.Want())
 	}
 }
-`)
-	commitFile("pkg/b/b.go", "package b\n\nfunc B() int { return 2 }\n")
-	commitFile("pkg/b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { if B() != 2 { t.Fatal(B()) } }\n")
+`
+	if fallbackLogPath != "" {
+		aTestBody = strings.Replace(aTestBody,
+			`if logPath := os.Getenv("VRN_TEST_3WAY_A_LOG"); logPath != "" {`,
+			`logPath := os.Getenv("VRN_TEST_3WAY_A_LOG"); if logPath == "" { logPath = `+strconv.Quote(fallbackLogPath)+` }; if logPath != "" {`,
+			1,
+		)
+	}
+	files := map[string]string{
+		"go.mod":               "module example.com/fastpath\n\ngo 1.24\n",
+		"pkg/shared/shared.go": "package shared\n\nfunc Value() int { return 1 }\n",
+		"pkg/mid/mid.go":       "package mid\n\nimport \"example.com/fastpath/pkg/shared\"\n\nfunc Mid() int { return shared.Value() }\n",
+		"pkg/testutil/util.go": "package testutil\n\nfunc Want() int { return 1 }\n",
+		"pkg/a/a.go":           "package a\n\nimport \"example.com/fastpath/pkg/mid\"\n\nfunc A() int { return mid.Mid() }\n",
+		"pkg/a/a_test.go":      aTestBody,
+		"pkg/b/b.go":           "package b\n\nfunc B() int { return 2 }\n",
+		"pkg/b/b_test.go":      "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { if B() != 2 { t.Fatal(B()) } }\n",
+	}
+	for rel, body := range files {
+		full := filepath.Join(repo.Path, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "init go fastpath fixture")
 	return repo, runGit, commitFile
 }
 
@@ -59,6 +89,7 @@ func makeThreeWayMergedCommit(t *testing.T, runGit func(...string) string, targe
 }
 
 func TestPackageScopedFastPathCommandParser(t *testing.T) {
+	t.Parallel()
 	validCases := []struct {
 		cmd  string
 		want []goTestPackageSpec
@@ -112,27 +143,28 @@ func TestPackageScopedFastPathCommandParser(t *testing.T) {
 }
 
 func TestPackageScopedFastPathDisjointMainChangeReusesProof(t *testing.T) {
-	repo, runGit, commitFile := initGoFastPathRepo(t)
-	commitFile(".vernier/migration-dirs", "migrations\n")
-	commitFile("migrations/001_init.sql", "SELECT 1;\n")
-	base := runGit("rev-parse", "main")
-
 	tmp := t.TempDir()
 	aLog := filepath.Join(tmp, "pkg-a.log")
 	starLog := filepath.Join(tmp, "star.log")
 	holdLog := filepath.Join(tmp, "holdout.log")
-	t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
-	t.Setenv("VRN_TEST_3WAY_STAR_LOG", starLog)
-	t.Setenv("VRN_TEST_3WAY_HOLD_LOG", holdLog)
+	pkgACmd, inlineEnv := goFastPathCmdWithLog(aLog, "go test -count=1 ./pkg/a")
+	fallbackLog := ""
+	if !inlineEnv {
+		fallbackLog = aLog
+	}
+
+	repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
+	commitFile(".vernier/migration-dirs", "migrations\n")
+	commitFile("migrations/001_init.sql", "SELECT 1;\n")
+	base := runGit("rev-parse", "main")
 
 	// Branch touches pkg/a only.
 	runGit("switch", "-c", "feat/pkg-a", base)
 	candSHA := commitFile("pkg/a/extra.go", "package a\n\nconst Extra = 42\n")
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
 
-	pkgACmd := "go test -count=1 ./pkg/a"
-	starCmd := `go build ./... && echo star >> "$VRN_TEST_3WAY_STAR_LOG"`
-	holdCmd := `echo hold >> "$VRN_TEST_3WAY_HOLD_LOG"`
+	starCmd := "go build ./... && echo star >> " + shellQuote(starLog)
+	holdCmd := "echo hold >> " + shellQuote(holdLog)
 
 	_, aReport := makeRealEvalProof(t, repo, candSHA, "pkg-a", pkgACmd)
 	_, starReport := makeRealEvalProof(t, repo, candSHA, "*", starCmd)
@@ -225,16 +257,21 @@ func TestPackageScopedFastPathDisjointMainChangeReusesProof(t *testing.T) {
 }
 
 func TestPackageScopedFastPathTransitiveDepChangeReruns(t *testing.T) {
+	t.Parallel()
 	t.Run("transitive production dependency changed on main reruns check", func(t *testing.T) {
-		repo, runGit, commitFile := initGoFastPathRepo(t)
-		base := runGit("rev-parse", "main")
+		t.Parallel()
 		aLog := filepath.Join(t.TempDir(), "trans-prod.log")
-		t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
+		pkgACmd, inlineEnv := goFastPathCmdWithLog(aLog, "go test -count=1 ./pkg/a")
+		fallbackLog := ""
+		if !inlineEnv {
+			fallbackLog = aLog
+		}
+		repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
+		base := runGit("rev-parse", "main")
 
 		runGit("switch", "-c", "feat/trans-prod", base)
 		candSHA := commitFile("pkg/a/note.go", "package a\n\nconst Note = 1\n")
 		candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
-		pkgACmd := "go test -count=1 ./pkg/a"
 		proofEv, _ := makeRealEvalProof(t, repo, candSHA, "pkg-a", pkgACmd)
 
 		// Main modifies pkg/shared (pkg/a -> pkg/mid -> pkg/shared).
@@ -258,15 +295,19 @@ func TestPackageScopedFastPathTransitiveDepChangeReruns(t *testing.T) {
 	})
 
 	t.Run("test-only dependency changed on main reruns check", func(t *testing.T) {
-		repo, runGit, commitFile := initGoFastPathRepo(t)
-		base := runGit("rev-parse", "main")
+		t.Parallel()
 		aLog := filepath.Join(t.TempDir(), "trans-test.log")
-		t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
+		pkgACmd, inlineEnv := goFastPathCmdWithLog(aLog, "go test -count=1 ./pkg/a")
+		fallbackLog := ""
+		if !inlineEnv {
+			fallbackLog = aLog
+		}
+		repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
+		base := runGit("rev-parse", "main")
 
 		runGit("switch", "-c", "feat/trans-test", base)
 		candSHA := commitFile("pkg/a/note.go", "package a\n\nconst Note = 2\n")
 		candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
-		pkgACmd := "go test -count=1 ./pkg/a"
 		proofEv, _ := makeRealEvalProof(t, repo, candSHA, "pkg-a", pkgACmd)
 
 		// Main modifies pkg/testutil imported only by pkg/a/a_test.go.
@@ -291,6 +332,7 @@ func TestPackageScopedFastPathTransitiveDepChangeReruns(t *testing.T) {
 }
 
 func TestPackageScopedFastPathGlobalInvalidatorsAndSubtreeRulesRerun(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		cmd      string
@@ -337,15 +379,20 @@ func TestPackageScopedFastPathGlobalInvalidatorsAndSubtreeRulesRerun(t *testing.
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, runGit, commitFile := initGoFastPathRepo(t)
-			base := runGit("rev-parse", "main")
+			t.Parallel()
 			aLog := filepath.Join(t.TempDir(), "inv.log")
-			t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
+			cmd, inlineEnv := goFastPathCmdWithLog(aLog, tc.cmd)
+			fallbackLog := ""
+			if !inlineEnv {
+				fallbackLog = aLog
+			}
+			repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
+			base := runGit("rev-parse", "main")
 
 			runGit("switch", "-c", "feat/inv", base)
 			candSHA := commitFile("pkg/a/feat.go", "package a\n\nconst Feat = 1\n")
 			candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
-			proofEv, _ := makeRealEvalProof(t, repo, candSHA, "pkg-a", tc.cmd)
+			proofEv, _ := makeRealEvalProof(t, repo, candSHA, "pkg-a", cmd)
 
 			runGit("switch", "main")
 			mainHead := commitFile(tc.mainPath, tc.mainBody)
@@ -353,7 +400,7 @@ func TestPackageScopedFastPathGlobalInvalidatorsAndSubtreeRulesRerun(t *testing.
 
 			suite := Suite{
 				ID:               "3way-inv-" + mergedSHA,
-				Commands:         []string{tc.cmd},
+				Commands:         []string{cmd},
 				Scenarios:        []string{"pkg-a"},
 				SubmittedTreeSHA: candTree,
 				VerifiedEvidence: []VerifiedScenarioProof{proofEv},
@@ -368,8 +415,9 @@ func TestPackageScopedFastPathGlobalInvalidatorsAndSubtreeRulesRerun(t *testing.
 	}
 }
 
-func TestPackageScopedFastPathFailClosedGuards(t *testing.T) {
-	repo, runGit, commitFile := initGoFastPathRepo(t)
+func setupFailClosedGuardFixture(t *testing.T, fallbackLog string) (gitcheck.Repository, string, string, string) {
+	t.Helper()
+	repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
 	base := runGit("rev-parse", "main")
 
 	runGit("switch", "-c", "feat/guards", base)
@@ -379,7 +427,12 @@ func TestPackageScopedFastPathFailClosedGuards(t *testing.T) {
 	runGit("switch", "main")
 	mainHead := commitFile("pkg/b/other.go", "package b\n\nconst Other = 1\n")
 	mergedSHA, _ := makeThreeWayMergedCommit(t, runGit, mainHead, candSHA)
+	return repo, candSHA, candTree, mergedSHA
+}
 
+func TestPackageScopedFastPathFailClosedGuards(t *testing.T) {
+	t.Parallel()
+	sharedRepo, sharedCandSHA, sharedCandTree, sharedMergedSHA := setupFailClosedGuardFixture(t, "")
 	pkgACmd := "go test -count=1 ./pkg/a"
 
 	for _, tc := range []struct {
@@ -418,15 +471,20 @@ func TestPackageScopedFastPathFailClosedGuards(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			aLog := filepath.Join(t.TempDir(), "guard.log")
-			t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
-			proofEv, _ := makeRealEvalProof(t, repo, candSHA, tc.scenario, tc.cmd)
+			cmd, inlineEnv := goFastPathCmdWithLog(aLog, tc.cmd)
+			repo, candSHA, candTree, mergedSHA := sharedRepo, sharedCandSHA, sharedCandTree, sharedMergedSHA
+			if !inlineEnv {
+				repo, candSHA, candTree, mergedSHA = setupFailClosedGuardFixture(t, aLog)
+			}
+			proofEv, _ := makeRealEvalProof(t, repo, candSHA, tc.scenario, cmd)
 			if tc.mutate != nil {
 				tc.mutate(&proofEv)
 			}
 			suite := Suite{
 				ID:               "3way-guard-" + tc.name + "-" + mergedSHA,
-				Commands:         []string{tc.cmd},
+				Commands:         []string{cmd},
 				Scenarios:        []string{tc.scenario},
 				SubmittedTreeSHA: candTree,
 				VerifiedEvidence: []VerifiedScenarioProof{proofEv},
@@ -442,18 +500,21 @@ func TestPackageScopedFastPathFailClosedGuards(t *testing.T) {
 }
 
 func TestPackageScopedFastPathEmbedFileChangeReruns(t *testing.T) {
-	repo, runGit, commitFile := initGoFastPathRepo(t)
+	t.Parallel()
+	aLog := filepath.Join(t.TempDir(), "embed.log")
+	pkgACmd, inlineEnv := goFastPathCmdWithLog(aLog, "go test -count=1 ./pkg/a")
+	fallbackLog := ""
+	if !inlineEnv {
+		fallbackLog = aLog
+	}
+	repo, runGit, commitFile := initGoFastPathRepo(t, fallbackLog)
 	commitFile("pkg/shared/assets/data.txt", "v1\n")
 	commitFile("pkg/shared/embed.go", "package shared\n\nimport _ \"embed\"\n\n//go:embed assets/data.txt\nvar Embedded string\n")
 	base := runGit("rev-parse", "main")
 
-	aLog := filepath.Join(t.TempDir(), "embed.log")
-	t.Setenv("VRN_TEST_3WAY_A_LOG", aLog)
-
 	runGit("switch", "-c", "feat/embed", base)
 	candSHA := commitFile("pkg/a/emb.go", "package a\n\nconst Emb = 1\n")
 	candTree := runGit("rev-parse", "--verify", candSHA+"^{tree}")
-	pkgACmd := "go test -count=1 ./pkg/a"
 	proofEv, _ := makeRealEvalProof(t, repo, candSHA, "pkg-a", pkgACmd)
 
 	// Main changes an embedded asset inside transitive dep pkg/shared.

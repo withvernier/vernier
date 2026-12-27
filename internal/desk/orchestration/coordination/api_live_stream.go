@@ -19,7 +19,8 @@ import (
 )
 
 var (
-	liveStreamSSEPollInterval      = 350 * time.Millisecond
+	liveStreamSSEPollInterval      = 1500 * time.Millisecond
+	liveStreamSSECoalesceWindow    = 150 * time.Millisecond
 	liveStreamSSEKeepaliveInterval = 15 * time.Second
 )
 
@@ -66,11 +67,26 @@ type liveStreamSSECompletePayload struct {
 	Timestamp  string `json:"ts"`
 }
 
-type liveStreamWakeAdapter struct {
-	wake chan struct{}
+type liveStreamWakeTarget struct {
+	runID      int64
+	dispatchID int64
+	taskID     string
+	taskKey    string
 }
 
-func (a *liveStreamWakeAdapter) Send(_ *sse.Message) error {
+type liveStreamWakeAdapter struct {
+	wake   chan struct{}
+	target liveStreamWakeTarget
+}
+
+func (a *liveStreamWakeAdapter) Send(m *sse.Message) error {
+	if m == nil || m.Type.String() != "update" {
+		return nil
+	}
+	ev, ok := decodeLiveWakeEvent(m)
+	if !ok || !a.target.matches(ev) {
+		return nil
+	}
 	select {
 	case a.wake <- struct{}{}:
 	default:
@@ -79,6 +95,43 @@ func (a *liveStreamWakeAdapter) Send(_ *sse.Message) error {
 }
 
 func (*liveStreamWakeAdapter) Flush() error { return nil }
+
+func decodeLiveWakeEvent(m *sse.Message) (StreamEvent, bool) {
+	var dataLines []string
+	for line := range strings.SplitSeq(m.String(), "\n") {
+		if payload, ok := strings.CutPrefix(line, "data: "); ok {
+			dataLines = append(dataLines, payload)
+		}
+	}
+	if len(dataLines) == 0 {
+		return StreamEvent{}, false
+	}
+	var ev StreamEvent
+	if err := json.Unmarshal([]byte(strings.Join(dataLines, "\n")), &ev); err != nil {
+		return StreamEvent{}, false
+	}
+	return ev, true
+}
+
+func (t liveStreamWakeTarget) matches(ev StreamEvent) bool {
+	kind := strings.TrimSpace(ev.Kind)
+	switch kind {
+	case "", "connected", "coordinator_turn", "coordinator_card", "coordinator_journal",
+		"coordinator_intake", "intake_ready", "git", "oob_git", "mail", "friction",
+		"task_attention", "wave_spawn", "breaker_tripped":
+		return false
+	case "coordinator_log", "coordinator", "dispatch_failed", "dispatch_stalled":
+		return t.dispatchID > 0 && ev.Request > 0 && ev.Request == t.dispatchID
+	}
+	if ev.Run > 0 {
+		return t.runID > 0 && ev.Run == t.runID
+	}
+	task := strings.TrimSpace(ev.Task)
+	if task != "" {
+		return (t.taskID != "" && task == t.taskID) || (t.taskKey != "" && strings.EqualFold(task, t.taskKey))
+	}
+	return false
+}
 
 func requireLiveStreamPrincipal(ctx context.Context) error {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
@@ -173,10 +226,10 @@ func handleWorkerLiveStreamSSE(
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	loadFull := func(ctx context.Context) (WorkerLiveStreamSnapshot, error) {
+	loadPage := func(ctx context.Context, cursor int64) (WorkerLiveStreamSnapshot, error) {
 		f := WorkerLiveStreamFilter{
-			AfterSeq:     0,
-			Limit:        1000,
+			AfterSeq:     cursor,
+			Limit:        defaultLiveStreamLimit,
 			IncludeBlobs: includeBlobs,
 			IsRemote:     isRemote != nil && isRemote(ctx),
 		}
@@ -192,7 +245,7 @@ func handleWorkerLiveStreamSSE(
 		}
 		return snap, loadErr
 	}
-	initial, err := loadFull(r.Context())
+	initial, err := loadPage(r.Context(), afterSeq)
 	if err != nil {
 		writeLiveStreamSSEError(w, r, err)
 		return
@@ -201,6 +254,7 @@ func handleWorkerLiveStreamSSE(
 	rc := http.NewResponseController(w)
 	pgops.LogNonFatalErr("live_stream.sse.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-cache")
 	session, err := sse.Upgrade(w, r)
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, "Потоковая передача не поддерживается.")
@@ -210,34 +264,71 @@ func handleWorkerLiveStreamSSE(
 	if err := writeLiveSSEFrame(session, "", "connected", buildConnectedSSEPayload(initial)); err != nil {
 		return
 	}
-	seen, nextSeq := make(map[string]bool, len(initial.Events)), afterSeq
-	for _, ev := range initial.Events {
-		seen[ev.ID] = true
-		if ev.Seq <= afterSeq {
-			continue
-		}
-		if ev.Seq > nextSeq {
-			nextSeq = ev.Seq
-		}
-		if err := writeLiveSSEFrame(session, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
-			return
-		}
-	}
-	if !initial.Active {
-		_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(initial, nextSeq))
+	seen, cursorSeq := make(map[string]bool, len(initial.Events)), afterSeq
+	latest, ok := emitLiveStreamSnapshot(r.Context(), session, initial, loadPage, seen, &cursorSeq)
+	if !ok {
 		return
 	}
-	streamActiveWorkerSSE(stream, topics, session, r, loadFull, seen, nextSeq)
+	if !latest.Active {
+		_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(latest, cursorSeq))
+		return
+	}
+	target := liveStreamWakeTarget{
+		runID:      latest.RunID,
+		dispatchID: latest.DispatchID,
+		taskID:     strings.TrimSpace(latest.TaskID),
+		taskKey:    strings.TrimSpace(latest.TaskKey),
+	}
+	if byDispatch && target.dispatchID == 0 {
+		target.dispatchID = targetID
+	}
+	if !byDispatch && target.runID == 0 {
+		target.runID = targetID
+	}
+	streamActiveWorkerSSE(stream, topics, target, session, r, loadPage, seen, cursorSeq)
+}
+
+func emitLiveStreamSnapshot(
+	ctx context.Context,
+	session *sse.Session,
+	snap WorkerLiveStreamSnapshot,
+	loadPage func(context.Context, int64) (WorkerLiveStreamSnapshot, error),
+	seen map[string]bool,
+	cursorSeq *int64,
+) (WorkerLiveStreamSnapshot, bool) {
+	for {
+		for _, ev := range snap.Events {
+			if ev.Seq > *cursorSeq {
+				*cursorSeq = ev.Seq
+			}
+			if seen[ev.ID] {
+				continue
+			}
+			seen[ev.ID] = true
+			if err := writeLiveSSEFrame(session, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
+				return snap, false
+			}
+		}
+		if !snap.Truncated || len(snap.Events) == 0 {
+			return snap, true
+		}
+		nextSnap, err := loadPage(ctx, *cursorSeq)
+		if err != nil {
+			return snap, true
+		}
+		snap = nextSnap
+	}
 }
 
 func streamActiveWorkerSSE(
 	stream EventStream,
 	topics []string,
+	target liveStreamWakeTarget,
 	session *sse.Session,
 	r *http.Request,
-	loadFull func(context.Context) (WorkerLiveStreamSnapshot, error),
+	loadPage func(context.Context, int64) (WorkerLiveStreamSnapshot, error),
 	seen map[string]bool,
-	nextSeq int64,
+	cursorSeq int64,
 ) {
 	ctx := r.Context()
 	wakeCh := make(chan struct{}, 1)
@@ -246,7 +337,7 @@ func streamActiveWorkerSSE(
 		defer cancelSub()
 		go func() {
 			_ = stream.Subscribe(subCtx, sse.Subscription{
-				Client: &liveStreamWakeAdapter{wake: wakeCh},
+				Client: &liveStreamWakeAdapter{wake: wakeCh, target: target},
 				Topics: topics,
 			})
 		}()
@@ -257,24 +348,39 @@ func streamActiveWorkerSSE(
 	keepaliveTicker := time.NewTicker(liveStreamSSEKeepaliveInterval)
 	defer keepaliveTicker.Stop()
 
+	var (
+		coalesceTimer   *time.Timer
+		coalesceC       <-chan time.Time
+		coalescePending bool
+	)
+	stopCoalesce := func() {
+		if coalesceTimer == nil {
+			return
+		}
+		if !coalesceTimer.Stop() {
+			select {
+			case <-coalesceTimer.C:
+			default:
+			}
+		}
+		coalesceC = nil
+		coalescePending = false
+	}
+	defer stopCoalesce()
+
 	flushUpdates := func() bool {
-		snap, err := loadFull(ctx)
+		stopCoalesce()
+		pollTicker.Reset(liveStreamSSEPollInterval)
+		snap, err := loadPage(ctx, cursorSeq)
 		if err != nil {
 			return false
 		}
-		for _, ev := range snap.Events {
-			if seen[ev.ID] {
-				continue
-			}
-			seen[ev.ID] = true
-			nextSeq++
-			ev.Seq = nextSeq
-			if err := writeLiveSSEFrame(session, strconv.FormatInt(ev.Seq, 10), "live_event", ev); err != nil {
-				return true
-			}
+		latest, ok := emitLiveStreamSnapshot(ctx, session, snap, loadPage, seen, &cursorSeq)
+		if !ok {
+			return true
 		}
-		if !snap.Active {
-			_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(snap, nextSeq))
+		if !latest.Active {
+			_ = writeLiveSSEFrame(session, "", "complete", buildCompleteSSEPayload(latest, cursorSeq))
 			return true
 		}
 		return false
@@ -285,6 +391,24 @@ func streamActiveWorkerSSE(
 		case <-ctx.Done():
 			return
 		case <-wakeCh:
+			if liveStreamSSECoalesceWindow <= 0 {
+				if flushUpdates() {
+					return
+				}
+				continue
+			}
+			if !coalescePending {
+				if coalesceTimer == nil {
+					coalesceTimer = time.NewTimer(liveStreamSSECoalesceWindow)
+				} else {
+					coalesceTimer.Reset(liveStreamSSECoalesceWindow)
+				}
+				coalesceC = coalesceTimer.C
+				coalescePending = true
+			}
+		case <-coalesceC:
+			coalesceC = nil
+			coalescePending = false
 			if flushUpdates() {
 				return
 			}

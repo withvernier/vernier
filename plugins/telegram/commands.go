@@ -57,6 +57,7 @@ var (
 	cardIDRe          = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	telegramHTMLTagRe = regexp.MustCompile(`(?i)</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(?:\s+[^>]*)?>`)
 	fallbackTaskRe    = regexp.MustCompile(`(?i)\b(VRN-[1-9][0-9]*)\b`)
+	watchTaskKeyRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	fallbackReviewRe  = regexp.MustCompile(`(?i)\breview\s*#([1-9][0-9]*)\b`)
 	fallbackRevRe     = regexp.MustCompile(`(?i)\brev[:#\s]+([1-9][0-9]*)\b`)
 	fallbackQuestRe   = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])(?i:вопрос|question)\s*#([A-Za-z0-9._-]{1,32})`)
@@ -70,7 +71,10 @@ func DefaultBotCommands() []BotCommand {
 		WaveBotCommand(),
 		MergeBotCommand(),
 		ReloadBotCommand(),
+		DeveloperBotCommand(),
 		{Command: "task", Description: "Создать задачу: /task <описание>"},
+		{Command: "watch", Description: "Подписаться на задачу: /watch [TASK-N]"},
+		{Command: "unwatch", Description: "Отписаться от задачи: /unwatch TASK-N"},
 		{Command: "stop", Description: "Остановить задачу: /stop VRN-N"},
 		{Command: "pause", Description: "Приостановить автозапуск новых задач"},
 		{Command: "resume", Description: "Возобновить работу смены"},
@@ -186,25 +190,7 @@ func findChunkCut(rem []rune, maxRunes, minCut int) (int, bool) {
 // FormatHTMLNotifyMessage formats a Vernier notification with safely escaped
 // Telegram HTML markup while respecting redaction_mode.
 func FormatHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
-	if isQuestionNotifyEvent(ev) {
-		return formatQuestionHTMLNotifyMessage(ev, redactionMode)
-	}
-	if isCompletionNotifyEvent(ev) {
-		return formatCompletionHTMLNotifyMessage(ev, redactionMode)
-	}
-	header, linkLine := formatNotifyHTMLHeader(ev), formatHTMLDeepLink(ev.DeepLinkURI)
-	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
-		return joinNonEmptyLines(header, linkLine)
-	}
-	lines := []string{header}
-	title := sanitizeSingleLine(ev.Title)
-	if title != "" {
-		lines = append(lines, "<b>"+html.EscapeString(title)+"</b>")
-	}
-	if summary := sanitizeMessageText(ev.Summary); summary != "" && !isDuplicateNotifySummary(title, summary) {
-		lines = append(lines, html.EscapeString(summary))
-	}
-	return joinNonEmptyLines(append(lines, linkLine)...)
+	return FormatHTMLNotifyPayload(NotifySendPayload{NotifyEvent: ev}, redactionMode)
 }
 
 func joinNonEmptyLines(parts ...string) string {
@@ -226,7 +212,7 @@ func isCompletionNotifyEvent(ev NotifyEvent) bool {
 		strings.EqualFold(strings.TrimSpace(ev.GateLevel), "MERGE")
 }
 
-func formatCompletionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) string {
+func formatCompletionHTMLNotifyMessage(ev NotifyEvent, details NotifyDetails, redactionMode string) string {
 	taskKey, linkLine := sanitizeSingleLine(ev.TaskKey), formatHTMLDeepLink(ev.DeepLinkURI)
 	if strings.TrimSpace(redactionMode) == RedactionMetadataOnly {
 		header := "✅ <b>Сводка смены</b>"
@@ -248,11 +234,13 @@ func formatCompletionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) str
 	case displayTitle != "":
 		header = "✅ <b>" + html.EscapeString(displayTitle) + "</b>"
 	}
+	lines := []string{header}
 	summary := sanitizeMessageText(ev.Summary)
 	if summary != "" && !isDuplicateNotifySummary(rawTitle, summary) && !isDuplicateNotifySummary(displayTitle, summary) {
-		return joinNonEmptyLines(header, html.EscapeString(summary), linkLine)
+		lines = append(lines, html.EscapeString(summary))
 	}
-	return joinNonEmptyLines(header, linkLine)
+	lines = append(lines, formatNotifyDetailLinesHTML(rawTitle, summary, details)...)
+	return joinNonEmptyLines(append(lines, linkLine)...)
 }
 
 func trimCompletionTitlePrefix(title, taskKey string) string {
@@ -382,8 +370,30 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string) *Inbo
 			ev.Kind, ev.Command, ev.Text = KindTaskPrompt, "task", arg
 			return ev
 		}
+	case "/watch":
+		return parseWatchSlash(ev, "watch", arg, true)
+	case "/unwatch":
+		return parseWatchSlash(ev, "unwatch", arg, false)
 	case "/merge", "/reload":
 		return parseMergeReloadSlash(ev, cmd, arg)
+	case "/developer":
+		return parseDeveloperSlash(ev, arg)
+	}
+	return nil
+}
+
+func parseWatchSlash(ev *InboundEvent, command, arg string, allowEmpty bool) *InboundEvent {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		if !allowEmpty {
+			return nil
+		}
+		ev.Kind, ev.Command = KindCommand, command
+		return ev
+	}
+	if key := strings.ToUpper(trimmed); watchTaskKeyRe.MatchString(key) {
+		ev.Kind, ev.Command, ev.TaskKey = KindCommand, command, key
+		return ev
 	}
 	return nil
 }

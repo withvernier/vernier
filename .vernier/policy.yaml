@@ -45,6 +45,8 @@ plan_coupling:
     when:
       - "internal/agentcli/*_cmd.go"
       - "internal/agentcli/cmd_*.go"
+      - "internal/agentcli/deskcmd/*_cmd.go"
+      - "internal/agentcli/deskcmd/cmd_*.go"
     suggest:
       - "internal/agentcli/cli.go"
     reason: "Новые или изменённые команды CLI часто требуют регистрации в cli.go"
@@ -52,10 +54,15 @@ plan_coupling:
   - name: desk-api-routes
     when:
       - "internal/desk/api_*.go"
+      - "internal/desk/config_api.go"
+      - "internal/desk/orchestration/*/api_*.go"
+      - "internal/desk/plugindesk/api.go"
     suggest:
       - "internal/desk/http.go"
-      - "internal/desk/principal.go"
-    reason: "Изменения HTTP API desk часто требуют обновления маршрутизации в http.go или прав доступа в principal.go"
+      - "internal/desk/route_registry.go"
+      - "internal/desk/routes/acl_rules.go"
+      - "internal/desk/auth/principal.go"
+    reason: "Изменения HTTP API desk часто требуют обновления маршрутизации в http.go/route_registry.go, ACL в routes/acl_rules.go или ролей в auth/principal.go"
 
 derived_paths:
   - paths:

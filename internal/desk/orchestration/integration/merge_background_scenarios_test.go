@@ -215,7 +215,7 @@ func TestMergeOperationBudget(t *testing.T) {
 		{"old generation", `{"*":"true","derived_artifacts":[{"triggers":["a"],"outputs":["b"],"command":"run"}]}`, merge.DefaultMergeBudget},
 		{"long check", `{"*":"true","$limits":{"checks_sec":480}}`, 510 * time.Second},
 		{"sequential", `{"*":"true","$limits":{"checks_sec":480},"derived_artifacts":[{"triggers":["a"],"outputs":["b"],"command":"build","timeout_sec":60},{"triggers":["b"],"outputs":["c"],"command":"gen"}]}`, 690 * time.Second},
-		{"generation only", `{"*":"true","derived_artifacts":[{"triggers":["a"],"outputs":["b"],"command":"run","timeout_sec":600}]}`, 750 * time.Second},
+		{"generation only", `{"*":"true","derived_artifacts":[{"triggers":["a"],"outputs":["b"],"command":"run","timeout_sec":600}]}`, 930 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("VRN_MERGE_CHECKS", tc.raw)

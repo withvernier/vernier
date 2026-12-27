@@ -38,31 +38,34 @@ export function LiveDiffButton({
   onClick: React.MouseEventHandler<HTMLButtonElement>;
   compact?: boolean;
 }) {
+  const t = useT();
+  const label = t("liveDiff.buttonLabel");
   return (
     <Button
       type="button" variant="ghost" size={compact ? "icon-sm" : "xs"}
-      aria-haspopup="dialog" aria-label="Live diff" title="Live diff"
+      aria-haspopup="dialog" aria-label={label} title={label}
       data-live-diff-trigger
       onClick={onClick}
     >
       <FileDiffIcon className="size-3.5" aria-hidden="true" />
-      {!compact && "Live diff"}
+      {!compact && label}
     </Button>
   );
 }
 
-function formatLiveDiffError(failure: unknown): string {
+function formatLiveDiffError(failure: unknown, t: ReturnType<typeof useT>): string {
   const status = getDeskApiError(failure)?.status;
   if (status === 401 || status === 403) {
-    return "Operator access is required to view this worktree.";
+    return t("liveDiff.errors.forbidden");
   }
   if (status === 404) {
-    return "The worktree is no longer available.";
+    return t("liveDiff.errors.notFound");
   }
-  return "Could not refresh the live diff.";
+  return t("liveDiff.errors.refreshFailed");
 }
 
 function useLiveDiff(dispatchId: number) {
+  const t = useT();
   const queryClient = useQueryClient();
   const queryKey = getGetCoordinatorDispatchLiveDiffQueryKey(dispatchId);
 
@@ -84,7 +87,7 @@ function useLiveDiff(dispatchId: number) {
   const errorStatus = getDeskApiError(query.error)?.status;
   const snapshot =
     errorStatus === 401 || errorStatus === 403 ? undefined : query.data;
-  const error = query.error ? formatLiveDiffError(query.error) : "";
+  const error = query.error ? formatLiveDiffError(query.error, t) : "";
   const retry = React.useCallback(() => {
     void query.refetch();
   }, [query.refetch]);
@@ -160,27 +163,32 @@ function LiveDiffChanges({
   onOpenFile?: (filePath: string) => void;
   openFileLabel?: string;
 }) {
+  const t = useT();
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "numeric", second: "numeric" })
     .format(new Date(snapshot.updated_at));
+  const checkedPrefix = t("liveDiff.checkedAt", { time: "\u0000" });
+  const [beforeTime, afterTime] = checkedPrefix.split("\u0000");
   return (
     <>
       <p className="text-xs text-muted-foreground">
         <span className={snapshot.running ? "font-medium text-success-fg" : undefined}>
-          {snapshot.running ? "Running" : "Run ended"}
+          {snapshot.running ? t("liveDiff.statusRunning") : t("liveDiff.statusEnded")}
         </span>
-        {" · Checked at "}
+        {" · "}
+        {beforeTime}
         <time dateTime={snapshot.updated_at}>{time}</time>
+        {afterTime}
       </p>
       {snapshot.truncated && (
         <p role="status" className="rounded-lg bg-surface-subtle p-2 text-sm text-warning-fg">
-          This snapshot is incomplete. Some worktree changes are omitted.
+          {t("liveDiff.truncatedNotice")}
         </p>
       )}
       {!snapshot.files.length && !snapshot.truncated && (
-        <p role="status" className="text-sm text-muted-foreground">No worktree changes.</p>
+        <p role="status" className="text-sm text-muted-foreground">{t("liveDiff.emptyNotice")}</p>
       )}
       {!!snapshot.files.length && (
-        <ul aria-label="Changed files" className="divide-y divide-border-subtle rounded-lg border border-border-subtle">
+        <ul aria-label={t("liveDiff.changedFilesAria")} className="divide-y divide-border-subtle rounded-lg border border-border-subtle">
           {snapshot.files.map((file, index) => (
             <li
               key={`${index}:${file.path}`}
@@ -201,7 +209,7 @@ function LiveDiffChanges({
               )}
               <span className="capitalize text-muted-foreground">{file.status}</span>
               {file.binary ? (
-                <span className="text-muted-foreground">Binary</span>
+                <span className="text-muted-foreground">{t("liveDiff.binaryLabel")}</span>
               ) : (
                 <span className="shrink-0 font-mono tabular-nums">
                   <span className="text-success-fg">+{file.added}</span>
@@ -327,6 +335,7 @@ export function LiveDiffDrawer({
   onClose: () => void;
   finalFocus?: React.RefObject<HTMLButtonElement | null>;
 }) {
+  const t = useT();
   return (
     <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
@@ -340,10 +349,10 @@ export function LiveDiffDrawer({
       >
         <DialogHeader className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle pr-5">
           <div className="min-w-0">
-            <DialogTitle>Live diff</DialogTitle>
+            <DialogTitle>{t("liveDiff.title")}</DialogTitle>
             <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={target?.label}>{target?.label}</p>
           </div>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Close live diff" onClick={onClose}>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("liveDiff.closeAria")} onClick={onClose}>
             <X className="size-4" aria-hidden="true" />
           </Button>
         </DialogHeader>

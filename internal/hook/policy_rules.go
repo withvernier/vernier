@@ -49,6 +49,9 @@ func isChiefReadOnlyVrnAgent(args []string) (bool, string) {
 	if len(rest) > 1 {
 		sub2 = strings.ToLower(strings.TrimSpace(rest[1]))
 	}
+	if sub == "plugin" {
+		return isChiefReadOnlyPluginArgs(rest[1:])
+	}
 	if (sub == "spec" && chiefReadOnlySpecSubs[sub2]) ||
 		(sub == "adr" && (sub2 == "list" || sub2 == "show")) ||
 		(sub == "arch" && (sub2 == "trace" || sub2 == "check")) ||
@@ -58,6 +61,31 @@ func isChiefReadOnlyVrnAgent(args []string) (bool, string) {
 		return true, ""
 	}
 	return false, fmt.Sprintf("vrn agent subcommand %q is not in chief read-only allowlist", strings.TrimSpace(strings.Join(rest[:min(2, len(rest))], " ")))
+}
+
+func isChiefReadOnlyPluginArgs(rest []string) (bool, string) {
+	if len(rest) == 0 {
+		return false, `vrn agent subcommand "plugin" is not in chief read-only allowlist`
+	}
+	sub := strings.ToLower(strings.TrimSpace(rest[0]))
+	switch sub {
+	case "list", "tools", "sources", "fetch", "-h", "--help":
+		return true, ""
+	case "call":
+		for _, arg := range rest[1:] {
+			if arg == "--" {
+				break
+			}
+			flagName, _, _ := strings.Cut(arg, "=")
+			trimmed := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(flagName, "--"), "-"))
+			if trimmed == "approval-digest" || trimmed == "bound-approval-digest" {
+				return false, fmt.Sprintf("vrn agent plugin call flag %q is not allowed in chief read-only mode", arg)
+			}
+		}
+		return true, ""
+	default:
+		return false, fmt.Sprintf("vrn agent subcommand %q is not in chief read-only allowlist", "plugin "+sub)
+	}
 }
 
 func isReadOnlyCommand(cmd ShellCommand) (bool, string) {

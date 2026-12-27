@@ -327,3 +327,87 @@ func assertBalancedTelegramHTML(s string) error {
 	}
 	return nil
 }
+
+func TestRouteTrackedReplyWithoutQuestionID(t *testing.T) {
+	// 1. Private chat: swipe-reply to tracked non-question notification (TaskKey/ReviewID, empty QuestionID)
+	// must fall through to KindCoordinatorChat instead of emitting KindReply without QuestionID.
+	router := NewInboundRouter(PluginConfig{
+		ChatID:         testChatID,
+		AllowedUserIDs: []string{testUserID},
+		RedactionMode:  RedactionSummary,
+	}, nil)
+	router.TrackMessage(CorrelationEntry{MessageID: 501, TaskKey: "VRN-1351", ReviewID: "card:88", Rev: 3})
+	router.TrackMessage(CorrelationEntry{MessageID: 502, TaskKey: "VRN-1351", QuestionID: "   "})
+	router.TrackMessage(CorrelationEntry{MessageID: 503, TaskKey: "VRN-1351", QuestionID: "q-42"})
+	router.TrackMessage(CorrelationEntry{MessageID: 504, TaskKey: "VRN-1351", ReviewID: "99", Rev: 5, AwaitingReturnReason: true})
+
+	evCardReply, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 1001, "private", "Какой контекст по карточке?", &Message{MessageID: 501}))
+	if err != nil || evCardReply == nil {
+		t.Fatalf("RouteUpdate(private tracked non-question) = (%+v, %v)", evCardReply, err)
+	}
+	if evCardReply.Kind != KindCoordinatorChat || evCardReply.ChatType != "private" || evCardReply.QuestionID != "" || evCardReply.Text != "Какой контекст по карточке?" {
+		t.Fatalf("expected KindCoordinatorChat in private chat, got %+v", evCardReply)
+	}
+
+	evBlankQID, err := router.RouteUpdate(t.Context(), makeUserMsg(2, 1002, "private", "Уточнение по задаче", &Message{MessageID: 502}))
+	if err != nil || evBlankQID == nil || evBlankQID.Kind != KindCoordinatorChat {
+		t.Fatalf("expected KindCoordinatorChat for whitespace QuestionID, got (%+v, %v)", evBlankQID, err)
+	}
+
+	// Control 1: tracked A1 question with non-empty QuestionID still emits KindReply with QuestionID.
+	evQuestion, err := router.RouteUpdate(t.Context(), makeUserMsg(3, 1003, "private", "Выбирай вариант B", &Message{MessageID: 503}))
+	if err != nil || evQuestion == nil {
+		t.Fatalf("RouteUpdate(tracked question) = (%+v, %v)", evQuestion, err)
+	}
+	if evQuestion.Kind != KindReply || evQuestion.QuestionID != "q-42" || evQuestion.TaskKey != "VRN-1351" || evQuestion.ChatType != "private" || evQuestion.Text != "Выбирай вариант B" {
+		t.Fatalf("expected KindReply with QuestionID=q-42, got %+v", evQuestion)
+	}
+
+	// Control 2: tracked prompt with AwaitingReturnReason=true still emits KindReturnReason.
+	evReturn, err := router.RouteUpdate(t.Context(), makeUserMsg(4, 1004, "private", "Нужно поправить бюджет строк", &Message{MessageID: 504}))
+	if err != nil || evReturn == nil {
+		t.Fatalf("RouteUpdate(tracked return_reason) = (%+v, %v)", evReturn, err)
+	}
+	if evReturn.Kind != KindReturnReason || evReturn.ReviewID != "99" || evReturn.Rev != 5 || evReturn.TaskKey != "VRN-1351" || evReturn.QuestionID != "" {
+		t.Fatalf("expected KindReturnReason, got %+v", evReturn)
+	}
+
+	// 2. Group chat: swipe-reply to tracked non-question notification must return nil (dropped),
+	// whereas tracked A1 question reply in group chat still routes as KindReply.
+	const groupChatID = "-100700001"
+	groupRouter := NewInboundRouter(PluginConfig{
+		ChatID:         groupChatID,
+		AllowedUserIDs: []string{testUserID},
+		RedactionMode:  RedactionSummary,
+	}, nil)
+	groupRouter.TrackMessage(CorrelationEntry{MessageID: 601, TaskKey: "VRN-1351", ReviewID: "card:88", Rev: 3})
+	groupRouter.TrackMessage(CorrelationEntry{MessageID: 602, TaskKey: "VRN-1351", QuestionID: "q-77"})
+
+	groupNonQuestion := TelegramUpdate{
+		UpdateID: 10,
+		Message: &Message{
+			MessageID:      2001,
+			From:           &BotUser{ID: 700001},
+			Chat:           Chat{ID: -100700001, Type: "group"},
+			Text:           "Обсуждение уведомления в группе",
+			ReplyToMessage: &Message{MessageID: 601},
+		},
+	}
+	if ev, err := groupRouter.RouteUpdate(t.Context(), groupNonQuestion); err != nil || ev != nil {
+		t.Fatalf("expected nil event for group swipe-reply without QuestionID, got (%+v, %v)", ev, err)
+	}
+
+	groupQuestion := TelegramUpdate{
+		UpdateID: 11,
+		Message: &Message{
+			MessageID:      2002,
+			From:           &BotUser{ID: 700001},
+			Chat:           Chat{ID: -100700001, Type: "group"},
+			Text:           "Ответ на вопрос в группе",
+			ReplyToMessage: &Message{MessageID: 602},
+		},
+	}
+	if ev, err := groupRouter.RouteUpdate(t.Context(), groupQuestion); err != nil || ev == nil || ev.Kind != KindReply || ev.QuestionID != "q-77" || ev.ChatType != "group" {
+		t.Fatalf("expected KindReply in group for tracked QuestionID, got (%+v, %v)", ev, err)
+	}
+}

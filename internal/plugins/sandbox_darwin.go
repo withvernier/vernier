@@ -5,11 +5,14 @@ package plugins
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
 var seatbeltExecPath = "/usr/bin/sandbox-exec"
+
+func applyPlatformProcAttr(_ *exec.Cmd) {}
 
 // WrapCommand generates a minimal macOS Seatbelt (.sb) profile in scratchDir and
 // wraps binPath with /usr/bin/sandbox-exec when available, falling back cleanly
@@ -103,7 +106,7 @@ func buildSeatbeltProfile(spec SandboxSpec, binPath, homeDir string) (string, er
 		return "", err
 	}
 
-	// Explicit sensitive-directory denials placed after broad allows (last-rule wins).
+	// Explicit sensitive-directory and credential-file denials placed after broad allows (last-rule wins).
 	if strings.TrimSpace(homeDir) != "" {
 		var denyPaths []string
 		for _, rel := range []string{".ssh", ".aws", ".gnupg"} {
@@ -112,7 +115,29 @@ func buildSeatbeltProfile(spec SandboxSpec, binPath, homeDir string) (string, er
 		if err := writeSubpathRule(&b, "deny file-read*", denyPaths); err != nil {
 			return "", err
 		}
+		if err := writeSubpathRule(&b, "deny file-write*", denyPaths); err != nil {
+			return "", err
+		}
+		var denyLiterals []string
+		for _, rel := range []string{
+			filepath.Join(".vernier", "runtime.yaml"),
+			filepath.Join(".vernier", "operator.token"),
+			filepath.Join(".vernier", "connector.token"),
+			filepath.Join(".vernier", "master.key"),
+			filepath.Join(".vernier", "plugins-state.json"),
+			filepath.Join(".vernier", "plugin-pins.json"),
+		} {
+			denyLiterals = append(denyLiterals, expandMacPaths(filepath.Join(homeDir, rel))...)
+		}
+		if err := writeLiteralRule(&b, "deny file-read*", denyLiterals); err != nil {
+			return "", err
+		}
+		if err := writeLiteralRule(&b, "deny file-write*", denyLiterals); err != nil {
+			return "", err
+		}
 	}
+	// Block reading or writing runtime.yaml and *.token anywhere on disk (e.g. inside worktree or custom authRoot).
+	b.WriteString("(deny file-read* file-write* (regex #\"(^|/)runtime\\.yaml$\") (regex #\"\\.token$\"))\n")
 
 	switch strings.ToLower(strings.TrimSpace(spec.NetworkMode)) {
 	case "", "none":
@@ -142,6 +167,14 @@ func expandMacPaths(raw string) []string {
 }
 
 func writeSubpathRule(b *strings.Builder, action string, paths []string) error {
+	return writePathRule(b, action, "subpath", paths)
+}
+
+func writeLiteralRule(b *strings.Builder, action string, paths []string) error {
+	return writePathRule(b, action, "literal", paths)
+}
+
+func writePathRule(b *strings.Builder, action, kind string, paths []string) error {
 	seen := make(map[string]struct{}, len(paths))
 	var quoted []string
 	for _, p := range paths {
@@ -156,7 +189,7 @@ func writeSubpathRule(b *strings.Builder, action string, paths []string) error {
 		if err != nil {
 			return err
 		}
-		quoted = append(quoted, "(subpath "+q+")")
+		quoted = append(quoted, "("+kind+" "+q+")")
 	}
 	if len(quoted) == 0 {
 		return nil

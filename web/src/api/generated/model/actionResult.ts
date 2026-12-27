@@ -7,12 +7,21 @@
 import type { PlanPreflightWarning } from './planPreflightWarning.ts';
 
 export interface ActionResult {
+  a0_invalidated?: boolean;
+  /** @nullable */
+  changed_files?: string[] | null;
   check?: number;
+  checkpoint_tree_sha?: string;
   delivery?: string;
   handoff?: number;
+  hold_active?: boolean;
+  lease_fingerprint?: string;
   letter?: number;
   /** @nullable */
   letters?: number[] | null;
+  live_snapshot?: number;
+  origin?: string;
+  part?: string;
   request?: number;
   rev?: number;
   run?: number;

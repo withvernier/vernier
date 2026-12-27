@@ -360,18 +360,17 @@ func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error)
 	}
 	rev, rErr := q.GetDeskRev(ctx)
 	runs, aErr := q.DayListActiveRuns(ctx)
-	reqs, qErr := q.DayListLifecycleRequests(ctx)
-	blockers, bErr := q.DayListCriticalPriorities(ctx)
-	if err := cmp.Or(rErr, aErr, qErr, bErr); err != nil {
+	pendingItems, pErr := b.ListPending(ctx)
+	if err := cmp.Or(rErr, aErr, pErr); err != nil {
 		return "", err
 	}
-	pending := 0
-	for _, r := range reqs {
-		if strings.TrimSpace(r.Verdict) == "" {
-			pending++
+	blockers := 0
+	for _, item := range pendingItems {
+		if item.GateLevel == "A3" {
+			blockers++
 		}
 	}
-	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))
+	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), len(pendingItems), blockers)
 	if mode, mErr := b.GetCoordinatorMode(ctx); mErr == nil && strings.TrimSpace(mode) != "" {
 		header += "\nРежим Координатора: " + strings.TrimSpace(mode)
 	}

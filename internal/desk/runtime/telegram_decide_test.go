@@ -2,10 +2,12 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -272,4 +274,214 @@ func assertTelegramPendingError(t *testing.T, err error) {
 	if strings.Contains(err.Error(), "Обновите страницу") {
 		t.Fatalf("error leaked web UI text: %q", err.Error())
 	}
+}
+
+type fakeRows[T any] struct {
+	pgx.Rows
+	items []T
+	idx   int
+	scan  func(item T, dest ...any) error
+}
+
+func newFakeRows[T any](items []T, scan func(item T, dest ...any) error) pgx.Rows {
+	return &fakeRows[T]{items: items, idx: -1, scan: scan}
+}
+
+func (r *fakeRows[T]) Close()                 {}
+func (r *fakeRows[T]) Err() error             { return nil }
+func (r *fakeRows[T]) Next() bool             { r.idx++; return r.idx < len(r.items) }
+func (r *fakeRows[T]) Scan(dest ...any) error { return r.scan(r.items[r.idx], dest...) }
+
+type fakeShiftStatusDB struct {
+	rev        int64
+	activeRuns []dbgen.DayListActiveRunsRow
+	lifecycle  []dbgen.DayListLifecycleRequestsRow
+	criticals  []dbgen.DayListCriticalPrioritiesRow
+	reviews    []dbgen.DayListReviewPrioritiesRow
+	questions  []dbgen.DayListQuestionPrioritiesRow
+	merges     []dbgen.DayListMergePrioritiesRow
+	reviewsErr error
+}
+
+func (f *fakeShiftStatusDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errors.New("unexpected Exec in fakeShiftStatusDB")
+}
+
+func (f *fakeShiftStatusDB) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	return 0, errors.New("unexpected CopyFrom in fakeShiftStatusDB")
+}
+
+func (f *fakeShiftStatusDB) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	switch {
+	case strings.Contains(query, "GetDeskRev"):
+		return fakeDecideRow{scanFn: func(dest ...any) error {
+			*(dest[0].(*int64)) = f.rev
+			return nil
+		}}
+	case strings.Contains(query, "NotifyGetLetterStatusPrivate"):
+		return fakeDecideRow{scanFn: func(dest ...any) error {
+			*(dest[0].(*string)) = "open"
+			*(dest[1].(*bool)) = false
+			return nil
+		}}
+	default:
+		return fakeDecideRow{scanFn: func(...any) error {
+			return fmt.Errorf("unexpected QueryRow in fakeShiftStatusDB: %s", query)
+		}}
+	}
+}
+
+func (f *fakeShiftStatusDB) Query(_ context.Context, query string, _ ...any) (pgx.Rows, error) {
+	switch {
+	case strings.Contains(query, "DayListActiveRuns"):
+		return newFakeRows(f.activeRuns, func(row dbgen.DayListActiveRunsRow, d ...any) error {
+			*(d[0].(*int64)), *(d[1].(*int32)), *(d[2].(*string)) = row.ID, row.Number, row.Part
+			*(d[3].(*string)), *(d[4].(*string)) = row.Branch, row.Holder
+			*(d[5].(*int64)), *(d[6].(*int64)), *(d[7].(*int64)), *(d[8].(*float64)) = row.TokensIn, row.TokensOut, row.DurationMs, row.CostUsd
+			return nil
+		}), nil
+	case strings.Contains(query, "DayListLifecycleRequests"):
+		return newFakeRows(f.lifecycle, func(row dbgen.DayListLifecycleRequestsRow, d ...any) error {
+			*(d[0].(*int32)), *(d[1].(*int64)), *(d[2].(*int32)), *(d[3].(*string)) = row.Number, row.ID, row.PlanRev, row.Part
+			*(d[4].(*time.Time)), *(d[5].(*json.RawMessage)) = row.RequestedAt, row.Commits
+			*(d[6].(*string)), *(d[7].(*string)), *(d[8].(**time.Time)) = row.Verdict, row.Reason, row.DecidedAt
+			return nil
+		}), nil
+	case strings.Contains(query, "DayListCriticalPriorities"):
+		return newFakeRows(f.criticals, func(row dbgen.DayListCriticalPrioritiesRow, d ...any) error {
+			*(d[0].(*int64)), *(d[1].(*int32)), *(d[2].(*string)), *(d[3].(*string)) = row.LetterID, row.Number, row.Part, row.ChangeText
+			return nil
+		}), nil
+	case strings.Contains(query, "DayListReviewPriorities"):
+		if f.reviewsErr != nil {
+			return nil, f.reviewsErr
+		}
+		return newFakeRows(f.reviews, func(row dbgen.DayListReviewPrioritiesRow, d ...any) error {
+			*(d[0].(*int64)), *(d[1].(*string)), *(d[2].(*string)), *(d[3].(*int32)), *(d[4].(*string)) = row.ID, row.Kind, row.Part, row.Number, row.Title
+			return nil
+		}), nil
+	case strings.Contains(query, "DayListQuestionPriorities"):
+		return newFakeRows(f.questions, func(row dbgen.DayListQuestionPrioritiesRow, d ...any) error {
+			*(d[0].(*int64)), *(d[1].(*int32)), *(d[2].(*string)) = row.LetterID, row.Number, row.Title
+			return nil
+		}), nil
+	case strings.Contains(query, "DayListMergePriorities"):
+		return newFakeRows(f.merges, func(row dbgen.DayListMergePrioritiesRow, d ...any) error {
+			*(d[0].(*int32)), *(d[1].(*string)), *(d[2].(*int32)) = row.Number, row.Title, row.PartsDue
+			return nil
+		}), nil
+	default:
+		return nil, fmt.Errorf("unexpected Query in fakeShiftStatusDB: %s", query)
+	}
+}
+
+func TestTelegramDeskBridgeGetShiftStatusPendingCount(t *testing.T) {
+	staleLifecycle := []dbgen.DayListLifecycleRequestsRow{
+		{Number: 1200, ID: 10, PlanRev: 1, Part: "R1", Verdict: ""},
+		{Number: 1201, ID: 11, PlanRev: 1, Part: "", Verdict: ""},
+	}
+	sixRuns := []dbgen.DayListActiveRunsRow{
+		{ID: 101, Number: 1301, Part: "R1"},
+		{ID: 102, Number: 1302, Part: "R1"},
+		{ID: 103, Number: 1303, Part: "R2"},
+		{ID: 104, Number: 1304, Part: "R1"},
+		{ID: 105, Number: 1305, Part: "R1"},
+		{ID: 106, Number: 1306, Part: "R1"},
+	}
+
+	newBridge := func(db *fakeShiftStatusDB, mode string) *TelegramDeskBridge {
+		return NewTelegramDeskBridge(TelegramDeskDeps{
+			Queries:            func() (*dbgen.Queries, error) { return dbgen.New(db), nil },
+			GetCoordinatorMode: func(context.Context) (string, error) { return mode, nil },
+		})
+	}
+
+	t.Run("stale closed or superseded review_requests without verdict do not inflate pending count", func(t *testing.T) {
+		db := &fakeShiftStatusDB{rev: 14100, activeRuns: sixRuns, lifecycle: staleLifecycle}
+		bridge := newBridge(db, "suggest")
+
+		pending, err := bridge.ListPending(context.Background())
+		if err != nil {
+			t.Fatalf("ListPending error: %v", err)
+		}
+		if len(pending) != 0 {
+			t.Fatalf("ListPending len = %d, want 0", len(pending))
+		}
+		status, err := bridge.GetShiftStatus(context.Background())
+		if err != nil {
+			t.Fatalf("GetShiftStatus error: %v", err)
+		}
+		for _, want := range []string{
+			"Смена Vernier (rev 14100)",
+			"Активных запусков: 6",
+			"Ожидают решения: 0",
+			"Критических блокеров: 0",
+			"Режим Координатора: suggest",
+			"- VRN-1301 R1 (run #101)",
+			"- VRN-1305 R1 (run #105)",
+		} {
+			if !strings.Contains(status, want) {
+				t.Fatalf("status missing %q:\n%s", want, status)
+			}
+		}
+		if strings.Contains(status, "VRN-1306") {
+			t.Fatalf("status should show at most 5 active runs:\n%s", status)
+		}
+	})
+
+	t.Run("active inbox review and A1 question increment pending count matching ListPending", func(t *testing.T) {
+		db := &fakeShiftStatusDB{
+			rev:       14101,
+			lifecycle: staleLifecycle,
+			reviews:   []dbgen.DayListReviewPrioritiesRow{{ID: 501, Kind: "result", Part: "R1", Number: 1358, Title: "Sync /status"}},
+			questions: []dbgen.DayListQuestionPrioritiesRow{{LetterID: 901, Number: 1358, Title: "Вопрос A1"}},
+		}
+		bridge := newBridge(db, "armed")
+
+		pending, err := bridge.ListPending(context.Background())
+		if err != nil {
+			t.Fatalf("ListPending error: %v", err)
+		}
+		status, err := bridge.GetShiftStatus(context.Background())
+		if err != nil {
+			t.Fatalf("GetShiftStatus error: %v", err)
+		}
+		wantPending := fmt.Sprintf("Ожидают решения: %d", len(pending))
+		if len(pending) != 2 || !strings.Contains(status, wantPending) || !strings.Contains(status, "Критических блокеров: 0") {
+			t.Fatalf("mismatch status vs ListPending (len=%d):\n%s", len(pending), status)
+		}
+	})
+
+	t.Run("critical A3 blocker and A4 merge match ListPending and critical count", func(t *testing.T) {
+		db := &fakeShiftStatusDB{
+			rev:       14102,
+			lifecycle: staleLifecycle,
+			criticals: []dbgen.DayListCriticalPrioritiesRow{{LetterID: 701, Number: 1358, Part: "R1", ChangeText: "A3 halt"}},
+			merges:    []dbgen.DayListMergePrioritiesRow{{Number: 1350, Title: "Merge ready", PartsDue: 1}},
+			reviews:   []dbgen.DayListReviewPrioritiesRow{{ID: 502, Kind: "plan", Number: 1359, Title: "Plan review"}},
+			questions: []dbgen.DayListQuestionPrioritiesRow{{LetterID: 902, Number: 1359, Title: "Вопрос A1"}},
+		}
+		bridge := newBridge(db, "paused")
+
+		pending, err := bridge.ListPending(context.Background())
+		if err != nil {
+			t.Fatalf("ListPending error: %v", err)
+		}
+		status, err := bridge.GetShiftStatus(context.Background())
+		if err != nil {
+			t.Fatalf("GetShiftStatus error: %v", err)
+		}
+		wantPending := fmt.Sprintf("Ожидают решения: %d", len(pending))
+		if len(pending) != 4 || !strings.Contains(status, wantPending) || !strings.Contains(status, "Критических блокеров: 1") {
+			t.Fatalf("mismatch status vs ListPending (len=%d):\n%s", len(pending), status)
+		}
+	})
+
+	t.Run("ListPending error propagates from GetShiftStatus", func(t *testing.T) {
+		db := &fakeShiftStatusDB{rev: 14103, reviewsErr: errors.New("reviews query failed")}
+		bridge := newBridge(db, "armed")
+		if _, err := bridge.GetShiftStatus(context.Background()); err == nil || !strings.Contains(err.Error(), "reviews query failed") {
+			t.Fatalf("expected reviews query error, got: %v", err)
+		}
+	})
 }

@@ -6,6 +6,8 @@
  */
 
 export interface PairAbortResponse {
+  live_ref_cleaned?: boolean;
+  mode?: string;
   rev: number;
   run_id: number;
   status: string;

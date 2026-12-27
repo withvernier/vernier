@@ -441,9 +441,9 @@ func (a appTelegramActions) ListPending(ctx context.Context) ([]plugindesk.Teleg
 	}
 	return out, nil
 }
-
 func newAppTelegramActions(a *App) plugindesk.TelegramDeskActions {
 	startTelegramActionCardPusher(a)
+	startTelegramWatchPusher(a)
 	return appTelegramActions{app: a, TelegramDeskBridge: runtime.NewTelegramDeskBridge(runtime.TelegramDeskDeps{
 		Queries: func() (*dbgen.Queries, error) {
 			if a == nil || a.db == nil {

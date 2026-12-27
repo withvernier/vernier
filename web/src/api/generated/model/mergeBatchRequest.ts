@@ -15,6 +15,7 @@ export interface MergeBatchRequest {
   items?: MergeBatchItem[] | null;
   repo?: string;
   rev?: number;
+  self_heal?: boolean;
   /** @nullable */
   sources?: string[] | null;
   target?: string;

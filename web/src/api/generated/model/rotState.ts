@@ -11,5 +11,7 @@ export interface RotState {
   context_window_pct?: number;
   identical_loops?: number;
   level?: string;
+  loop_pattern?: string;
+  loop_pattern_count?: number;
   step_input_tokens?: number;
 }

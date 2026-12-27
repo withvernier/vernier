@@ -15,6 +15,7 @@ import (
 const bootstrapPolicy = ".vernier/policy.yaml"
 
 func TestBootstrapEvaluation(t *testing.T) {
+	t.Parallel()
 	f := newGoFixtureRepo(t)
 	f.write(bootstrapPolicy, "version: 1\nworktree:\n  bootstrap_cmd: copy-node-modules\n")
 	f.commitAll("configure bootstrap")
@@ -37,17 +38,26 @@ func TestBootstrapEvaluation(t *testing.T) {
 }
 
 func TestBootstrapRegression(t *testing.T) {
+	t.Parallel()
 	_, bunErr := exec.LookPath("bun")
-	for _, policy := range []string{"", "worktree: {bootstrap_cmd: copy-web-node-modules}"} {
-		f := newGoFixtureRepo(t)
-		if policy != "" {
-			f.write(bootstrapPolicy, policy)
-		}
-		f.write("web/value.ts", "export const x=0")
-		base, _ := f.commitAll("base")
-		f.write(bootstrapPolicy, "worktree: {bootstrap_cmd: none}")
-		f.write("web/value.ts", "export const x=1")
-		f.write("web/value.test.ts", `import {expect, test} from "bun:test";
+	for _, tc := range []struct {
+		name   string
+		policy string
+	}{
+		{name: "implicit", policy: ""},
+		{name: "explicit_copy_web", policy: "worktree: {bootstrap_cmd: copy-web-node-modules}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newGoFixtureRepo(t)
+			if tc.policy != "" {
+				f.write(bootstrapPolicy, tc.policy)
+			}
+			f.write("web/value.ts", "export const x=0")
+			base, _ := f.commitAll("base")
+			f.write(bootstrapPolicy, "worktree: {bootstrap_cmd: none}")
+			f.write("web/value.ts", "export const x=1")
+			f.write("web/value.test.ts", `import {expect, test} from "bun:test";
 import {readFileSync,writeFileSync} from "node:fs";
 import {x} from "./value";
 test("value",()=>{
@@ -56,32 +66,34 @@ test("value",()=>{
  writeFileSync(file,"changed");
  expect(original ? x : 1-x).toBe(1)
 })`)
-		head, _ := f.commitAll("fix")
-		req := RegressionRequest{RepoDir: f.dir, BaseRef: base, HeadRef: head, Runner: "bun", Package: "web/value.test.ts", Test: "value"}
-		if policy != "" {
-			if got, err := EvaluateRegression(t.Context(), req); err == nil || got.Passed || got.EvidenceSHA256 != "" {
+			head, _ := f.commitAll("fix")
+			req := RegressionRequest{RepoDir: f.dir, BaseRef: base, HeadRef: head, Runner: "bun", Package: "web/value.test.ts", Test: "value"}
+			if tc.policy != "" {
+				if got, err := EvaluateRegression(t.Context(), req); err == nil || got.Passed || got.EvidenceSHA256 != "" {
+					t.Fatal(err, got)
+				}
+			}
+			f.write("web/node_modules/marker", "original")
+			got, err := EvaluateRegression(t.Context(), req)
+			if err != nil || got.Bootstrap != copyWebModules || ValidateRegressionEvidence(got) != nil {
 				t.Fatal(err, got)
 			}
-		}
-		f.write("web/node_modules/marker", "original")
-		got, err := EvaluateRegression(t.Context(), req)
-		if err != nil || got.Bootstrap != copyWebModules || ValidateRegressionEvidence(got) != nil {
-			t.Fatal(err, got)
-		}
-		if bunErr != nil {
-			if got.Passed || got.HeadRun.Outcome != OutcomeSetupFailed || got.BaseRun.Outcome != OutcomeSetupFailed {
-				t.Fatal(got)
+			if bunErr != nil {
+				if got.Passed || got.HeadRun.Outcome != OutcomeSetupFailed || got.BaseRun.Outcome != OutcomeSetupFailed {
+					t.Fatal(got)
+				}
+			} else if !got.Passed || got.Verdict != VerdictConfirmed {
+				t.Fatal(err, got)
 			}
-		} else if !got.Passed || got.Verdict != VerdictConfirmed {
-			t.Fatal(err, got)
-		}
-		if b, err := os.ReadFile(filepath.Join(f.dir, "web/node_modules/marker")); err != nil || string(b) != "original" {
-			t.Fatal(err, string(b))
-		}
+			if b, err := os.ReadFile(filepath.Join(f.dir, "web/node_modules/marker")); err != nil || string(b) != "original" {
+				t.Fatal(err, string(b))
+			}
+		})
 	}
 }
 
 func TestBootstrapFailures(t *testing.T) {
+	t.Parallel()
 	f := newGoFixtureRepo(t)
 	for _, raw := range []string{"worktree: {bootstrap_cmd: 'echo bad'}", "worktree: {bootstrap: none}", "---\n{}\n---\n{}"} {
 		f.write(bootstrapPolicy, raw)

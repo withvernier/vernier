@@ -86,6 +86,7 @@ type RetryConfig struct {
 type ClientConfig struct {
 	BaseURL     string
 	APIToken    string
+	CACertPEM   string
 	Timeout     time.Duration
 	RetryBudget time.Duration
 }
@@ -159,6 +160,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if !bearerRe.MatchString(token) {
 		return nil, errors.New("укажите корректный api_token для Jira")
 	}
+	tlsCfg, err := pluginapi.BuildTLSConfig(cfg.CACertPEM)
+	if err != nil {
+		return nil, fmt.Errorf("некорректный ca_cert_pem для Jira: %w", err)
+	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -177,6 +182,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			Transport: &http.Transport{
 				MaxResponseHeaderBytes: maxResponseHeaderBytes,
 				IdleConnTimeout:        30 * time.Second,
+				TLSClientConfig:        tlsCfg,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -510,6 +516,10 @@ func ReadSecretsFromReader(r io.Reader) (map[string]string, error) {
 // and optional fd:3 secrets. Secrets are never read from plaintext Config or env.
 func ConfigFromInit(init pluginapi.InitContext, fdSecrets map[string]string) (ClientConfig, error) {
 	rawURL, _ := init.Config["base_url"].(string)
+	caCertPEM, err := pluginapi.ExtractCACertPEM(init.Config)
+	if err != nil {
+		return ClientConfig{}, err
+	}
 	token := init.Secrets["api_token"]
 	if token == "" && fdSecrets != nil {
 		token = fdSecrets["api_token"]
@@ -525,6 +535,7 @@ func ConfigFromInit(init pluginapi.InitContext, fdSecrets map[string]string) (Cl
 	return ClientConfig{
 		BaseURL:     rawURL,
 		APIToken:    token,
+		CACertPEM:   caCertPEM,
 		Timeout:     timeout,
 		RetryBudget: retryBudget,
 	}, nil

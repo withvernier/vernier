@@ -22,7 +22,6 @@ const (
 	telegramWaveCommand       = "wave"
 	telegramWaveActionCmd     = "wave_action"
 	telegramWavePrefix        = "w:"
-	telegramStreamPlaceholder = "⏳ Думаю…"
 )
 
 var (
@@ -238,97 +237,131 @@ func setTelegramReplyFull(ctx context.Context, text, parseMode string, awaitingR
 	}
 }
 
-func (b *TelegramBridge) runStreamingPromptWorker(
-	ctx context.Context, ev TelegramInboundEvent, text string,
-	streamActions TelegramStreamingDeskActions, editClient TelegramEditMessageClient,
-) {
-	placeholder, err := b.client.Reply(ctx, b.pluginID, TelegramReplyParams{
-		Text:                  telegramStreamPlaceholder,
+type telegramStreamSession struct {
+	bridge     *TelegramBridge
+	ev         TelegramInboundEvent
+	editClient TelegramEditMessageClient
+	stopTyping func()
+	interval   time.Duration
+
+	mu       sync.Mutex
+	buf      strings.Builder
+	lastSent string
+	lastEdit time.Time
+
+	sendMu sync.Mutex
+	msgID  int64
+}
+
+func (s *telegramStreamSession) appendDelta(ctx context.Context, delta string) {
+	if delta == "" || ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	s.buf.WriteString(delta)
+	s.mu.Unlock()
+	s.flushPreview(ctx, false)
+}
+
+func (s *telegramStreamSession) flushPreview(ctx context.Context, force bool) {
+	s.mu.Lock()
+	now := s.bridge.now()
+	if !force && !s.lastEdit.IsZero() && now.Sub(s.lastEdit) < s.interval {
+		s.mu.Unlock()
+		return
+	}
+	raw := strings.TrimSpace(s.buf.String())
+	if raw == "" || raw == s.lastSent || plugins.CheckOutboundCommentSafe(raw) != nil {
+		s.mu.Unlock()
+		return
+	}
+	preview := RenderMarkdownToTelegramHTML(raw)
+	if plugins.CheckOutboundCommentSafe(preview) != nil {
+		s.mu.Unlock()
+		return
+	}
+	chunks := chunkTelegramText(preview, maxTelegramReplyRunes)
+	if len(chunks) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.lastEdit = now
+	s.mu.Unlock()
+
+	justCreated, sent := s.sendPreviewChunk(ctx, chunks[0])
+	if justCreated {
+		s.stopTyping()
+	}
+	if sent {
+		s.mu.Lock()
+		s.lastSent = raw
+		s.mu.Unlock()
+	}
+}
+
+func (s *telegramStreamSession) sendPreviewChunk(ctx context.Context, chunk string) (justCreated, sent bool) {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if ctx.Err() != nil {
+		return false, false
+	}
+	if s.msgID == 0 {
+		if id := s.bridge.sendStreamInitialReply(ctx, s.ev, chunk); id > 0 {
+			s.msgID = id
+			return true, true
+		}
+		return false, false
+	}
+	if _, err := s.editClient.EditMessage(ctx, s.bridge.pluginID, TelegramEditMessageParams{
+		MessageID:             s.msgID,
+		Text:                  chunk,
+		ParseMode:             telegramParseModeHTML,
+		DisableWebPagePreview: true,
+	}); err != nil {
+		return false, false
+	}
+	return false, true
+}
+
+func (s *telegramStreamSession) currentState() (msgID int64, buffered string) {
+	s.sendMu.Lock()
+	msgID = s.msgID
+	s.sendMu.Unlock()
+	s.mu.Lock()
+	buffered = strings.TrimSpace(s.buf.String())
+	s.mu.Unlock()
+	return msgID, buffered
+}
+
+func (b *TelegramBridge) sendStreamInitialReply(ctx context.Context, ev TelegramInboundEvent, text string) int64 {
+	res, err := b.client.Reply(ctx, b.pluginID, TelegramReplyParams{
+		Text:                  text,
+		ParseMode:             telegramParseModeHTML,
 		ReplyToMessageID:      ev.MessageID,
+		TaskKey:               strings.TrimSpace(ev.TaskKey),
+		QuestionID:            strings.TrimSpace(ev.QuestionID),
+		ReviewID:              strings.TrimSpace(ev.ReviewID),
+		Rev:                   ev.Rev,
 		DisableWebPagePreview: true,
 	})
-	if err != nil || placeholder.MessageID <= 0 {
-		// Fall back to regular non-streaming prompt flow if placeholder could not be posted.
-		reply, pErr := streamActions.SendCoordinatorPromptStream(ctx, text, nil)
-		if ctx.Err() != nil {
-			return
-		}
-		if pErr != nil {
-			log.Printf("telegram bridge: coordinator stream prompt failed: %v", sanitizeTelegramErrorForLog(pErr))
-			b.sendReply(ctx, ev, formatTelegramErrorReply(pErr))
-			return
-		}
-		b.sendReplyWithParseMode(ctx, ev, RenderMarkdownToTelegramHTML(cmp.Or(strings.TrimSpace(reply), "Сообщение передано Координатору.")), telegramParseModeHTML)
-		return
+	if err != nil {
+		log.Printf("telegram bridge: streaming initial reply failed: %v", sanitizeTelegramErrorForLog(err))
+		return 0
 	}
+	return res.MessageID
+}
 
-	msgID := placeholder.MessageID
-	interval := telegramStreamEditInterval
-	if interval <= 0 {
-		interval = 1200 * time.Millisecond
-	}
-
-	var mu sync.Mutex
-	var buf strings.Builder
-	var lastSent string
-	var lastEdit time.Time
-
-	flushPreview := func(force bool) {
-		mu.Lock()
-		now := b.now()
-		if !force && !lastEdit.IsZero() && now.Sub(lastEdit) < interval {
-			mu.Unlock()
-			return
-		}
-		raw := strings.TrimSpace(buf.String())
-		if raw == "" || raw == lastSent {
-			mu.Unlock()
-			return
-		}
-		if plugins.CheckOutboundCommentSafe(raw) != nil {
-			mu.Unlock()
-			return
-		}
-		lastSent, lastEdit = raw, now
-		mu.Unlock()
-
-		preview := RenderMarkdownToTelegramHTML(raw)
-		if chunks := chunkTelegramText(preview, maxTelegramReplyRunes); len(chunks) > 0 {
-			_, _ = editClient.EditMessage(ctx, b.pluginID, TelegramEditMessageParams{
-				MessageID:             msgID,
-				Text:                  chunks[0],
-				ParseMode:             telegramParseModeHTML,
-				DisableWebPagePreview: true,
-			})
-		}
-	}
-
-	reply, pErr := streamActions.SendCoordinatorPromptStream(ctx, text, func(delta string) {
-		if delta == "" || ctx.Err() != nil {
-			return
-		}
-		mu.Lock()
-		buf.WriteString(delta)
-		mu.Unlock()
-		flushPreview(false)
-	})
-	if ctx.Err() != nil {
-		return
-	}
-	if pErr != nil {
-		log.Printf("telegram bridge: coordinator stream prompt failed: %v", sanitizeTelegramErrorForLog(pErr))
-		_, _ = editClient.EditMessage(ctx, b.pluginID, TelegramEditMessageParams{
-			MessageID:             msgID,
-			Text:                  formatTelegramErrorReply(pErr),
-			DisableWebPagePreview: true,
-		})
-		return
-	}
-
-	finalRaw := cmp.Or(strings.TrimSpace(reply), strings.TrimSpace(buf.String()), "Сообщение передано Координатору.")
+func (b *TelegramBridge) deliverStreamingFinal(
+	ctx context.Context, ev TelegramInboundEvent, editClient TelegramEditMessageClient,
+	msgID int64, finalRaw string,
+) {
 	finalHTML, parseMode := RenderMarkdownToTelegramHTML(finalRaw), telegramParseModeHTML
 	if plugins.CheckOutboundCommentSafe(finalRaw) != nil || plugins.CheckOutboundCommentSafe(finalHTML) != nil {
 		finalHTML, parseMode = telegramSecretBlockedMsg, ""
+	}
+	if msgID <= 0 {
+		b.sendReplyWithParseMode(ctx, ev, finalHTML, parseMode)
+		return
 	}
 	chunks := chunkTelegramText(finalHTML, maxTelegramReplyRunes)
 	if len(chunks) == 0 {
@@ -350,4 +383,52 @@ func (b *TelegramBridge) runStreamingPromptWorker(
 			DisableWebPagePreview: true,
 		})
 	}
+}
+
+func (b *TelegramBridge) runStreamingPromptWorker(
+	ctx context.Context, ev TelegramInboundEvent, text string,
+	streamActions TelegramStreamingDeskActions, editClient TelegramEditMessageClient,
+) {
+	stopTyping := b.startTypingHeartbeat(ctx)
+	defer stopTyping()
+
+	interval := telegramStreamEditInterval
+	if interval <= 0 {
+		interval = 1200 * time.Millisecond
+	}
+	sess := &telegramStreamSession{
+		bridge:     b,
+		ev:         ev,
+		editClient: editClient,
+		stopTyping: stopTyping,
+		interval:   interval,
+	}
+
+	reply, pErr := streamActions.SendCoordinatorPromptStream(ctx, text, func(delta string) {
+		sess.appendDelta(ctx, delta)
+	})
+	stopTyping()
+	if ctx.Err() != nil {
+		return
+	}
+
+	msgID, buffered := sess.currentState()
+	if pErr != nil {
+		log.Printf("telegram bridge: coordinator stream prompt failed: %v", sanitizeTelegramErrorForLog(pErr))
+		errText := formatTelegramErrorReply(pErr)
+		if msgID > 0 {
+			if _, editErr := editClient.EditMessage(ctx, b.pluginID, TelegramEditMessageParams{
+				MessageID:             msgID,
+				Text:                  errText,
+				DisableWebPagePreview: true,
+			}); editErr == nil {
+				return
+			}
+		}
+		b.sendReply(ctx, ev, errText)
+		return
+	}
+
+	finalRaw := cmp.Or(strings.TrimSpace(reply), buffered, "Сообщение передано Координатору.")
+	b.deliverStreamingFinal(ctx, ev, editClient, msgID, finalRaw)
 }
