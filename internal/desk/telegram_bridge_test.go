@@ -182,3 +182,144 @@ func TestTelegramDeskListPendingA4MergesAndHonestA1CountAndDismissReply(t *testi
 		t.Fatalf("dismiss reply erroneously says accepted: %q", reply)
 	}
 }
+
+type fakeDeskTelegramWaveClient struct {
+	mu      sync.Mutex
+	batches []plugindesk.TelegramPollOnceResult
+	replies []plugindesk.TelegramReplyParams
+	edits   []plugindesk.TelegramEditMessageParams
+}
+
+func (c *fakeDeskTelegramWaveClient) PollOnce(_ context.Context, _ string, _ plugindesk.TelegramPollOnceParams) (plugindesk.TelegramPollOnceResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.batches) == 0 {
+		return plugindesk.TelegramPollOnceResult{}, nil
+	}
+	res := c.batches[0]
+	c.batches = c.batches[1:]
+	return res, nil
+}
+
+func (c *fakeDeskTelegramWaveClient) Reply(_ context.Context, _ string, params plugindesk.TelegramReplyParams) (plugindesk.TelegramReplyResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replies = append(c.replies, params)
+	return plugindesk.TelegramReplyResult{MessageID: int64(100 + len(c.replies)), ExternalID: fmt.Sprintf("%d", 100+len(c.replies))}, nil
+}
+
+func (c *fakeDeskTelegramWaveClient) SendNotification(_ context.Context, _ string, _ pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
+	return pluginapi.NotifySendResult{Delivered: true}, nil
+}
+
+func (c *fakeDeskTelegramWaveClient) EditMessage(_ context.Context, _ string, params plugindesk.TelegramEditMessageParams) (plugindesk.TelegramEditMessageResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.edits = append(c.edits, params)
+	return plugindesk.TelegramEditMessageResult{MessageID: params.MessageID}, nil
+}
+
+func TestTelegramBridgeAppWaveActionsEndToEnd(t *testing.T) {
+	ctx := t.Context()
+
+	// Uninitialized App actions satisfy all required interfaces and fail closed without panicking.
+	uninit := newAppTelegramActions(&App{})
+	if _, ok := uninit.(plugindesk.TelegramExtendedDeskActions); !ok {
+		t.Fatal("newAppTelegramActions does not satisfy plugindesk.TelegramExtendedDeskActions")
+	}
+	if _, ok := uninit.(plugindesk.TelegramCardDeskActions); !ok {
+		t.Fatal("newAppTelegramActions does not satisfy plugindesk.TelegramCardDeskActions")
+	}
+	uninitWave, ok := uninit.(plugindesk.TelegramWaveDeskActions)
+	if !ok {
+		t.Fatal("newAppTelegramActions does not satisfy plugindesk.TelegramWaveDeskActions")
+	}
+	if _, err := uninitWave.GetWaveState(ctx); err == nil {
+		t.Fatal("expected error for uninitialized App.GetWaveState")
+	}
+	if _, err := uninitWave.UpdateWaveControl(ctx, "mode", "paused"); err == nil {
+		t.Fatal("expected error for uninitialized App.UpdateWaveControl")
+	}
+	var zeroActions appTelegramActions
+	if _, err := zeroActions.GetWaveState(ctx); err == nil {
+		t.Fatal("expected error for zero appTelegramActions.GetWaveState")
+	}
+	if _, err := zeroActions.UpdateWaveControl(ctx, "mode", "paused"); err == nil {
+		t.Fatal("expected error for zero appTelegramActions.UpdateWaveControl")
+	}
+
+	requireDeskPostgres(t)
+	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), "", "main")
+	actions := newAppTelegramActions(a)
+	waveActions, ok := actions.(plugindesk.TelegramWaveDeskActions)
+	if !ok {
+		t.Fatal("newAppTelegramActions(app) does not satisfy plugindesk.TelegramWaveDeskActions")
+	}
+
+	client := &fakeDeskTelegramWaveClient{
+		batches: []plugindesk.TelegramPollOnceResult{{
+			NextOffset: 710,
+			Events: []plugindesk.TelegramInboundEvent{
+				{Kind: "command", UpdateID: 701, MessageID: 11, UserID: "86481605", ChatID: "86481605", ChatType: "private", Command: "wave"},
+				{Kind: "command", UpdateID: 702, MessageID: 55, UserID: "86481605", ChatID: "86481605", ChatType: "private", Command: "wave_action", Action: "mode", Text: "paused"},
+				{Kind: "command", UpdateID: 703, MessageID: 55, UserID: "86481605", ChatID: "86481605", ChatType: "private", Command: "wave_action", Action: "parallel", Text: "4"},
+				{Kind: "command", UpdateID: 704, MessageID: 55, UserID: "86481605", ChatID: "86481605", ChatType: "private", Command: "wave_action", Action: "budget", Text: "25"},
+			},
+		}},
+	}
+	bridge, err := plugindesk.NewTelegramBridge(client, actions, plugindesk.TelegramBridgeConfig{
+		Policy: plugins.IngressPolicy{
+			AllowedUsers:         map[string]bool{"86481605": true},
+			AllowedChannelID:     "86481605",
+			AllowRemoteDecisions: true,
+		},
+		RedactionMode: pluginapi.NotifyRedactionSummary,
+	})
+	if err != nil {
+		t.Fatalf("NewTelegramBridge: %v", err)
+	}
+
+	n, err := bridge.PollOnce(ctx)
+	if err != nil || n != 4 {
+		t.Fatalf("PollOnce = (%d, %v), want (4, nil)", n, err)
+	}
+	if len(client.replies) != 1 {
+		t.Fatalf("replies = %d, want 1 (%+v)", len(client.replies), client.replies)
+	}
+	if strings.Contains(client.replies[0].Text, "управление волной недоступно") {
+		t.Fatalf("/wave reply unexpectedly returned unavailable error: %q", client.replies[0].Text)
+	}
+	if !strings.Contains(client.replies[0].Text, "Управление волной") || client.replies[0].ReplyMarkup == nil {
+		t.Fatalf("unexpected /wave reply: %+v", client.replies[0])
+	}
+	if len(client.edits) != 3 {
+		t.Fatalf("edits = %d, want 3 (%+v)", len(client.edits), client.edits)
+	}
+	for i, ed := range client.edits {
+		if strings.Contains(ed.Text, "управление волной недоступно") {
+			t.Fatalf("edit[%d] unexpectedly returned unavailable error: %q", i, ed.Text)
+		}
+	}
+	finalEdit := client.edits[2]
+	if finalEdit.MessageID != 55 || finalEdit.ReplyMarkup == nil ||
+		!strings.Contains(finalEdit.Text, "<code>paused</code>") ||
+		!strings.Contains(finalEdit.Text, "<b>4</b>") ||
+		!strings.Contains(finalEdit.Text, "<b>25</b>") {
+		t.Fatalf("unexpected final wave_action edit: %+v", finalEdit)
+	}
+
+	st, err := waveActions.GetWaveState(ctx)
+	if err != nil {
+		t.Fatalf("GetWaveState after PollOnce: %v", err)
+	}
+	if st.Mode != "paused" || st.MaxParallel != 4 || st.WaveBudget != 25 {
+		t.Fatalf("GetWaveState = %+v, want Mode=paused MaxParallel=4 WaveBudget=25", st)
+	}
+	updated, err := waveActions.UpdateWaveControl(ctx, "budget", "unlim")
+	if err != nil {
+		t.Fatalf("UpdateWaveControl(budget, unlim): %v", err)
+	}
+	if updated.WaveBudget != 0 {
+		t.Fatalf("UpdateWaveControl(budget, unlim) = %+v, want WaveBudget=0", updated)
+	}
+}
