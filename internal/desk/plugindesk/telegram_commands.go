@@ -121,6 +121,13 @@ func (b *TelegramBridge) runPromptWorker(ctx context.Context, ev TelegramInbound
 	}
 	stopTyping := b.startTypingHeartbeat(ctx)
 	defer stopTyping()
+	if streamActions, hasStream := b.actions.(TelegramStreamingDeskActions); hasStream {
+		if editClient, hasEdit := b.client.(TelegramEditMessageClient); hasEdit {
+			stopTyping()
+			b.runStreamingPromptWorker(ctx, ev, text, streamActions, editClient)
+			return
+		}
+	}
 	reply, err := b.actions.SendCoordinatorPrompt(ctx, text)
 	stopTyping()
 	if ctx.Err() != nil {
@@ -187,6 +194,10 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		return captureTelegramReply(ctx, "Координатор поставлен на паузу.", func() (string, error) { return b.handlePauseCommand(ctx, true) })
 	case "resume":
 		return captureTelegramReply(ctx, "Координатор возобновлён.", func() (string, error) { return b.handlePauseCommand(ctx, false) })
+	case telegramWaveCommand:
+		return b.handleWaveCommand(ctx)
+	case telegramWaveActionCmd:
+		return b.handleWaveActionCommand(ctx, cmd)
 	case "stop":
 		if strings.TrimSpace(cmd.TaskKey) == "" {
 			return errors.New("telegram bridge: stop requires task_key")
@@ -244,6 +255,7 @@ func (b *TelegramBridge) formatHelpMessage(ctx context.Context) string {
 		"/stop VRN-N — остановить активный запуск задачи",
 		"/pause — поставить Координатор на паузу",
 		"/resume — возобновить работу Координатора",
+		"/wave — управление волной (режим, параллельность, бюджет)",
 		"/help — показать эту справку",
 		"",
 		fmt.Sprintf("Режим Координатора: %s", mode),
@@ -356,19 +368,24 @@ func (b *TelegramBridge) sendReplyWithParseMode(ctx context.Context, ev Telegram
 }
 
 func (b *TelegramBridge) sendReplyOptions(ctx context.Context, ev TelegramInboundEvent, text, parseMode string, awaitingReturnReason bool) {
+	b.sendReplyFull(ctx, ev, text, parseMode, awaitingReturnReason, nil)
+}
+
+func (b *TelegramBridge) sendReplyFull(ctx context.Context, ev TelegramInboundEvent, text, parseMode string, awaitingReturnReason bool, replyMarkup any) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
 		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
-		text, parseMode, awaitingReturnReason = telegramSecretBlockedMsg, "", false
+		text, parseMode, awaitingReturnReason, replyMarkup = telegramSecretBlockedMsg, "", false, nil
 	}
 	chunks := chunkTelegramText(text, maxTelegramReplyRunes)
 	for i, chunk := range chunks {
 		replyTo := int64(0)
+		var markup any
 		if i == 0 {
-			replyTo = ev.MessageID
+			replyTo, markup = ev.MessageID, replyMarkup
 		}
 		if _, err := b.client.Reply(ctx, b.pluginID, TelegramReplyParams{
 			Text:                  chunk,
@@ -379,6 +396,7 @@ func (b *TelegramBridge) sendReplyOptions(ctx context.Context, ev TelegramInboun
 			ReviewID:              strings.TrimSpace(ev.ReviewID),
 			Rev:                   ev.Rev,
 			AwaitingReturnReason:  awaitingReturnReason && i == 0,
+			ReplyMarkup:           markup,
 			DisableWebPagePreview: true,
 		}); err != nil {
 			log.Printf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err))

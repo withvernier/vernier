@@ -66,6 +66,7 @@ type (
 		ReviewID              string `json:"review_id,omitempty"`
 		Rev                   int64  `json:"rev,omitempty"`
 		AwaitingReturnReason  bool   `json:"awaiting_return_reason,omitempty"`
+		ReplyMarkup           any    `json:"reply_markup,omitempty"`
 		DisableWebPagePreview bool   `json:"disable_web_page_preview,omitempty"`
 	}
 	TelegramReplyResult struct {
@@ -330,7 +331,8 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 		return false
 	}
 	var reply telegramReplyState
-	reqCtx := context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramEventCtxKey{}, ev)
+	var replyMarkup telegramReplyMarkupState
+	reqCtx := context.WithValue(context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramReplyMarkupCtxKey{}, &replyMarkup), telegramEventCtxKey{}, ev)
 	if err := b.gate.Handle(reqCtx, cmd); err != nil {
 		b.ackCallbackResult(ctx, ev, false, err)
 		b.handleGateError(ctx, ev, cmd, err)
@@ -342,7 +344,7 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 		if cmd.Kind == pluginapi.IngressKindPrompt && parseMode == "" && !reply.awaitingReturnReason && !strings.HasPrefix(text, "⏳") {
 			text, parseMode = RenderMarkdownToTelegramHTML(text), telegramParseModeHTML
 		}
-		b.sendReplyOptions(ctx, ev, text, parseMode, reply.awaitingReturnReason)
+		b.sendReplyFull(ctx, ev, text, parseMode, reply.awaitingReturnReason, replyMarkup.markup)
 	}
 	return true
 }
