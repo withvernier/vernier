@@ -134,6 +134,67 @@ func formatDirtyCheckoutBlocked(paths []string, total int) string {
 	return fmt.Sprintf("в целевой ветке есть изменения файлов или индекса (%s). Сохраните их перед слиянием", list)
 }
 
+const defaultUpdateCheckoutErrMsg = "Git отклонил обновление рабочей копии. Проверьте незакоммиченные файлы и локальные хуки"
+
+func isOverwriteConflictHeader(line string) bool {
+	return strings.Contains(line, "would be overwritten by merge:") ||
+		strings.Contains(line, "would be overwritten by checkout:") ||
+		strings.Contains(line, "local changes to the following files would be overwritten")
+}
+
+func parseOverwriteConflictPaths(gitOutput []byte, previewLimit int) ([]string, int) {
+	if len(gitOutput) == 0 {
+		return nil, 0
+	}
+	var preview []string
+	seen := make(map[string]struct{})
+	collecting := false
+	total := 0
+	for rawLine := range strings.SplitSeq(string(gitOutput), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if isOverwriteConflictHeader(line) {
+			collecting = true
+			continue
+		}
+		if !collecting {
+			continue
+		}
+		if !strings.HasPrefix(line, "\t") {
+			collecting = false
+			continue
+		}
+		path := strings.TrimSpace(line)
+		if path == "" {
+			collecting = false
+			continue
+		}
+		if _, dup := seen[path]; dup {
+			continue
+		}
+		seen[path] = struct{}{}
+		total++
+		if len(preview) < previewLimit {
+			preview = append(preview, path)
+		}
+	}
+	return preview, total
+}
+
+// FormatUpdateCheckoutError extracts conflicting file paths from git merge/checkout
+// stderr without leaking raw command output, preserving the base error prefix.
+func FormatUpdateCheckoutError(gitOutput []byte) error {
+	const previewLimit = 5
+	paths, total := parseOverwriteConflictPaths(gitOutput, previewLimit)
+	if len(paths) == 0 {
+		return errors.New(defaultUpdateCheckoutErrMsg)
+	}
+	list := strings.Join(paths, ", ")
+	if extra := total - len(paths); extra > 0 {
+		list = fmt.Sprintf("%s и ещё %d", list, extra)
+	}
+	return fmt.Errorf("Git отклонил обновление рабочей копии: локальные файлы будут перезаписаны (%s). Удалите или перенесите их и повторите слияние", list)
+}
+
 func (r Engine) updateCheckout(ctx context.Context, p Integration, newHead string) error {
 	if !r.Contains(ctx, p.TargetHead, newHead) {
 		return errors.New("целевая ветка изменилась")
@@ -144,8 +205,8 @@ func (r Engine) updateCheckout(ctx context.Context, p Integration, newHead strin
 	// Git protects untracked paths, including ignored files, and must never stash user changes.
 	cmd := r.Command(ctx, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", newHead)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=")
-	if err := cmd.Run(); err != nil {
-		return errors.New("Git отклонил обновление рабочей копии. Проверьте незакоммиченные файлы и локальные хуки")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return FormatUpdateCheckoutError(out)
 	}
 	if tip, err := r.directTip(ctx, p.Target); err != nil || tip != newHead {
 		return errors.New("не удалось подтвердить вершину целевой ветки")

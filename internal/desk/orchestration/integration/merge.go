@@ -19,6 +19,7 @@ import (
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
+	gitmerge "vernier/internal/gitcheck/merge"
 	"vernier/internal/schedule"
 )
 
@@ -442,8 +443,8 @@ func updateDerivedTargetRef(ctx context.Context, repo gitcheck.Repository, p git
 			"-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
 			"merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", newHead)
 		cmd.Env = merge.ScratchGitEnv("", "", "")
-		if err := cmd.Run(); err != nil {
-			return errors.New("Git отклонил обновление рабочей копии. Проверьте незакоммиченные файлы и локальные хуки")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return gitmerge.FormatUpdateCheckoutError(out)
 		}
 		if tip, err := repo.Head(ctx, p.Target); err != nil || tip != newHead {
 			return errors.New("не удалось подтвердить вершину целевой ветки")
