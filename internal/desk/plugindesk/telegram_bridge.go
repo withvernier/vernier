@@ -46,6 +46,7 @@ type (
 		MessageID        int64  `json:"message_id,omitempty"`
 		ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
 		CallbackQueryID  string `json:"callback_query_id,omitempty"`
+		CallbackData     string `json:"callback_data,omitempty"`
 		UserID           string `json:"user_id"`
 		ChatID           string `json:"chat_id"`
 		ChatType         string `json:"chat_type,omitempty"`
@@ -122,26 +123,26 @@ type (
 	}
 	// TelegramBridge supervises Long Polling against vrn-plugin-telegram with IngressGate and NotifyDispatcher.
 	TelegramBridge struct {
-		pluginID                 string
-		client                   TelegramPluginClient
-		actions                  TelegramDeskActions
-		policy                   plugins.IngressPolicy
-		redactionMode            pluginapi.NotifyRedactionMode
-		now                      func() time.Time
-		gate                     *plugins.IngressGate
-		dispatcher               *plugins.NotifyDispatcher
-		pollInterval, maxBackoff time.Duration
-		pollTimeoutSec           int
-		mu                       sync.Mutex
-		offset                   int64
-		running                  bool
-		lifeCtx                  context.Context
-		lifeCancel               context.CancelFunc
-		done                     chan struct{}
-		promptWG                 sync.WaitGroup
-		promptSem                chan struct{}
-		questionOpts             *questionOptionsCache
-		stateWire                *telegramStateWire
+		pluginID                          string
+		client                            TelegramPluginClient
+		actions                           TelegramDeskActions
+		policy                            plugins.IngressPolicy
+		redactionMode                     pluginapi.NotifyRedactionMode
+		now                               func() time.Time
+		gate                              *plugins.IngressGate
+		dispatcher                        *plugins.NotifyDispatcher
+		pollInterval, maxBackoff          time.Duration
+		pollTimeoutSec                    int
+		mu                                sync.Mutex
+		offset                            int64
+		running, developerMode, devLoaded bool
+		lifeCtx                           context.Context
+		lifeCancel                        context.CancelFunc
+		done                              chan struct{}
+		promptWG                          sync.WaitGroup
+		promptSem                         chan struct{}
+		questionOpts                      *questionOptionsCache
+		stateWire                         *telegramStateWire
 	}
 )
 
@@ -178,7 +179,7 @@ func (c *registryTelegramClient) SendNotification(ctx context.Context, pluginID 
 	if c.rpc == nil && c.reg != nil {
 		return c.reg.SendNotification(ctx, params)
 	}
-	payload := buildTelegramFlatNotifyEvent(params.Event)
+	payload := buildTelegramNotifySendPayload(params.Event)
 	var rawResp telegramPluginNotifyResp
 	if err := c.callRPC(ctx, pluginID, pluginapi.MethodNotifySend, payload, &rawResp); err != nil {
 		return pluginapi.NotifySendResult{}, err
@@ -210,7 +211,7 @@ func NewTelegramBridge(client TelegramPluginClient, actions TelegramDeskActions,
 		return nil, err
 	}
 	b.dispatcher = dispatcher
-	b.initStateWire(cfg.StateStore)
+	b.initStateAndDeveloperMode(cfg.StateStore)
 	b.gate = plugins.NewIngressGate(b.policy, plugins.IngressHandler{
 		OnPrompt: b.handlePrompt,
 		OnReply: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
@@ -252,7 +253,7 @@ func (b *TelegramBridge) PollOnce(ctx context.Context) (int, error) {
 	return processed, nil
 }
 func (b *TelegramBridge) Start(ctx context.Context) {
-	b.ensureStateLoaded(ctx)
+	b.ensureStateAndDeveloperModeLoaded(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.running {
@@ -296,7 +297,7 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 }
 func (b *TelegramBridge) Notify(ctx context.Context, ev pluginapi.NotifyEvent, confidentiality string) error {
 	c := strings.TrimSpace(confidentiality)
-	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: ev, Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
+	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEventForTelegram(ev, c), Visibility: plugins.NotifyVisibility(c), Private: strings.EqualFold(c, string(plugins.NotifyVisibilityPrivate))})
 	if err == nil && res.Status == plugins.NotifyStatusSent {
 		b.cacheQuestionOptionsFromEvent(ev)
 	}

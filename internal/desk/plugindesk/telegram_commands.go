@@ -88,13 +88,14 @@ func (b *TelegramBridge) handlePrompt(ctx context.Context, cmd pluginapi.Ingress
 			return b.actions.AnswerQuestion(ctx, "", qid, answer)
 		})
 	}
+	promptText := b.applyDeveloperPromptContext(cmd.Text)
 	b.sendTypingBestEffort(ctx)
 	ev, _ := ctx.Value(telegramEventCtxKey{}).(TelegramInboundEvent)
-	if b.dispatchPromptAsync(ev, cmd.Text) {
+	if b.dispatchPromptAsync(ev, promptText) {
 		return nil
 	}
 	return captureTelegramReply(ctx, "Сообщение передано Координатору.", func() (string, error) {
-		return b.actions.SendCoordinatorPrompt(ctx, cmd.Text)
+		return b.actions.SendCoordinatorPrompt(ctx, promptText)
 	})
 }
 
@@ -206,6 +207,10 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		return b.handleReloadCommand(ctx, cmd)
 	case telegramReloadActionCmd:
 		return b.handleReloadActionCommand(ctx, cmd)
+	case telegramDeveloperCommand:
+		return b.handleDeveloperCommand(ctx, cmd)
+	case telegramDeveloperActionCmd:
+		return b.handleDeveloperActionCommand(ctx, cmd)
 	case "stop":
 		if strings.TrimSpace(cmd.TaskKey) == "" {
 			return errors.New("telegram bridge: stop requires task_key")
@@ -266,6 +271,7 @@ func (b *TelegramBridge) formatHelpMessage(ctx context.Context) string {
 		"/wave — управление волной (режим, параллельность, бюджет)",
 		"/merge [VRN-N|all] — слияние готовых задач (A4)",
 		"/reload — пересборка и перезапуск текущего проекта",
+		"/developer [on|off|fleet|logs|doctor|git|breaker|retry|prune] — режим разработчика и пульт Desk",
 		"/help — показать эту справку",
 		"",
 		fmt.Sprintf("Режим Координатора: %s", mode),

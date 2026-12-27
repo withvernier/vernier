@@ -22,7 +22,8 @@ const (
 	// MaxTelegramCorrEntries caps persisted message->context correlation entries.
 	MaxTelegramCorrEntries = 2000
 	// MaxTelegramSeenDecisions caps persisted deduplicated callback decision keys.
-	MaxTelegramSeenDecisions = 4000
+	MaxTelegramSeenDecisions      = 4000
+	telegramStateDeveloperModeKey = "__vrn_meta:developer_mode"
 )
 
 var telegramStatePluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
@@ -42,7 +43,14 @@ type TelegramBridgeState struct {
 	PollOffset    int64                               `json:"poll_offset"`
 	CorrMap       map[string]TelegramCorrelationEntry `json:"corr_map"`
 	SeenDecisions map[string]int64                    `json:"seen_decisions"`
+	DeveloperMode bool                                `json:"developer_mode,omitempty"`
 	UpdatedAt     time.Time                           `json:"updated_at"`
+}
+
+// TelegramDeveloperModeStore is an optional extension of TelegramStateStore
+// for persisting the /developer mode toggle without altering the base interface.
+type TelegramDeveloperModeStore interface {
+	SetDeveloperMode(ctx context.Context, enabled bool) error
 }
 
 // TelegramStateStore persists TelegramBridge state across Desk and plugin restarts.
@@ -126,7 +134,16 @@ func (s *PGTelegramStateStore) saveLocked(ctx context.Context, state TelegramBri
 		return TelegramBridgeState{}, errors.New("telegram state store: poll_offset must be non-negative")
 	}
 	corrMap := normalizeAndPruneMap(state.CorrMap, MaxTelegramCorrEntries, func(e TelegramCorrelationEntry) int64 { return e.RecordedAtUnix })
-	seenDecisions := normalizeAndPruneMap(state.SeenDecisions, MaxTelegramSeenDecisions, func(ts int64) int64 { return ts })
+	cleanSeen := make(map[string]int64, len(state.SeenDecisions))
+	for k, v := range state.SeenDecisions {
+		if ck := strings.TrimSpace(k); ck != "" && ck != telegramStateDeveloperModeKey {
+			cleanSeen[ck] = v
+		}
+	}
+	seenDecisions := normalizeAndPruneMap(cleanSeen, MaxTelegramSeenDecisions, func(ts int64) int64 { return ts })
+	if state.DeveloperMode {
+		seenDecisions[telegramStateDeveloperModeKey] = 1
+	}
 	corrRaw, err := json.Marshal(corrMap)
 	if err != nil {
 		return TelegramBridgeState{}, fmt.Errorf("telegram state store: marshal corr_map: %w", err)
@@ -218,6 +235,23 @@ func (s *PGTelegramStateStore) MarkDecisionSeen(ctx context.Context, key string,
 	return err
 }
 
+// SetDeveloperMode persists the /developer mode toggle while preserving poll_offset and maps.
+func (s *PGTelegramStateStore) SetDeveloperMode(ctx context.Context, enabled bool) error {
+	if s == nil {
+		return errors.New("telegram state store: nil store")
+	}
+	ctx = cmp.Or(ctx, context.Background())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.loadLocked(ctx)
+	if err != nil {
+		return err
+	}
+	state.DeveloperMode = enabled
+	_, err = s.saveLocked(ctx, state)
+	return err
+}
+
 // Delete removes the persisted state row for this (project_id, plugin_id).
 func (s *PGTelegramStateStore) Delete(ctx context.Context) error {
 	if s == nil {
@@ -260,6 +294,10 @@ func decodeTelegramBridgeState(row dbgen.TelegramBridgeState) (TelegramBridgeSta
 		}
 		if out.SeenDecisions == nil {
 			out.SeenDecisions = map[string]int64{}
+		}
+		if flag, ok := out.SeenDecisions[telegramStateDeveloperModeKey]; ok {
+			out.DeveloperMode = flag > 0
+			delete(out.SeenDecisions, telegramStateDeveloperModeKey)
 		}
 	}
 	return out, nil
