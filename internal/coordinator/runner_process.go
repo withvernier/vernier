@@ -345,9 +345,10 @@ const (
 	hostCLISemDirEnvKey      = "VRN_HOST_CLI_SEM_DIR"
 	hostCLISemWaitEnvKey     = "VRN_HOST_CLI_SEM_WAIT_TIMEOUT"
 
-	hostCLISemMinParallel = 2
-	hostCLISemMaxDefault  = 6
-	hostCLISemPollPeriod  = 25 * time.Millisecond
+	hostCLISemMinParallel        = 2
+	hostCLISemMaxDefault         = 6
+	hostCLISemPollPeriod         = 25 * time.Millisecond
+	defaultHostCLISemWaitTimeout = 5 * time.Second
 )
 
 var (
@@ -435,7 +436,7 @@ func resolveHostCLISemWaitTimeout(lookupEnv func(string) (string, bool)) time.Du
 			return d
 		}
 	}
-	return 0
+	return defaultHostCLISemWaitTimeout
 }
 
 func isHostCLIAgentBinary(raw string) bool {
@@ -456,21 +457,24 @@ func requiresHostCLISemaphore(opts StartProcessOptions) bool {
 		isHostCLIAgentBinary(opts.Profile.Binary)
 }
 
-func acquireHostCLISlotForProcess(opts StartProcessOptions) (func(), error) {
+func acquireHostCLISlotForProcess(ctx context.Context, opts StartProcessOptions) (func(), error) {
 	if !requiresHostCLISemaphore(opts) {
 		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	sem := NewHostCLISemaphore(
 		resolveHostCLISemDir(nil),
 		resolveHostCLIMaxParallel(runtime.NumCPU(), nil),
 	)
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if waitTimeout := resolveHostCLISemWaitTimeout(nil); waitTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, waitTimeout)
-		defer cancel()
+	waitTimeout := resolveHostCLISemWaitTimeout(nil)
+	if waitTimeout <= 0 {
+		waitTimeout = defaultHostCLISemWaitTimeout
 	}
-	return sem.Acquire(ctx)
+	waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+	defer cancel()
+	return sem.Acquire(waitCtx)
 }
 
 // TryAcquire attempts to lock one free host CLI slot without blocking.

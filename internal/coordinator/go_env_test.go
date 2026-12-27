@@ -5,11 +5,19 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func init() {
+	if os.Getenv(hostCLISemDirEnvKey) == "" {
+		_ = os.Setenv(hostCLISemDirEnvKey, filepath.Join(os.TempDir(), "vrn-coord-test-sem-"+strconv.Itoa(os.Getpid())))
+	}
+}
 
 func TestWorkerGoEnvPopulatesHostCachesTrimpathAndPerRunTmpDir(t *testing.T) {
 	t.Parallel()
@@ -37,9 +45,12 @@ func TestWorkerGoEnvPopulatesHostCachesTrimpathAndPerRunTmpDir(t *testing.T) {
 	}
 	defer cleanup2()
 
+	wantProcs := strconv.Itoa(resolveWorkerGoMaxProcs(runtime.NumCPU(), nil))
 	assertEnvValue(t, env1, "GOCACHE", "/host/gocache")
 	assertEnvValue(t, env1, "GOMODCACHE", "/host/gomodcache")
-	assertEnvValue(t, env1, "GOFLAGS", "-trimpath")
+	assertEnvValue(t, env1, "GOMAXPROCS", wantProcs)
+	assertEnvValue(t, env1, "GOFLAGS", "-trimpath -p="+wantProcs)
+	assertEnvValue(t, env1, "UV_THREADPOOL_SIZE", wantProcs)
 
 	_, dir1, ok1 := lastEnvEntry(env1, "GOTMPDIR")
 	_, dir2, ok2 := lastEnvEntry(env2, "GOTMPDIR")
@@ -79,7 +90,8 @@ func TestWorkerGoEnvPreservesExplicitOverridesAndAvoidsDuplicateTrimpath(t *test
 	env := []string{
 		"GOCACHE=/custom/gocache",
 		"GOMODCACHE=/custom/gomodcache",
-		"GOFLAGS=-mod=readonly -trimpath",
+		"GOFLAGS=-mod=readonly -trimpath -p=4",
+		"UV_THREADPOOL_SIZE=6",
 		"GOTMPDIR=" + customTmp,
 	}
 	got, cleanup, err := prepareWorkerGoEnvWith(env, resolve, tmpBase)
@@ -94,14 +106,17 @@ func TestWorkerGoEnvPreservesExplicitOverridesAndAvoidsDuplicateTrimpath(t *test
 	}
 	assertEnvValue(t, got, "GOCACHE", "/custom/gocache")
 	assertEnvValue(t, got, "GOMODCACHE", "/custom/gomodcache")
-	assertEnvValue(t, got, "GOFLAGS", "-mod=readonly -trimpath")
+	assertEnvValue(t, got, "GOFLAGS", "-mod=readonly -trimpath -p=4")
+	assertEnvValue(t, got, "UV_THREADPOOL_SIZE", "6")
 	assertEnvValue(t, got, "GOTMPDIR", customTmp)
 
-	// Appends -trimpath to existing GOFLAGS without duplicating, and replaces empty entries.
+	// Appends -trimpath and -p to existing GOFLAGS without duplicating, and replaces empty entries.
+	wantProcs := strconv.Itoa(resolveWorkerGoMaxProcs(runtime.NumCPU(), nil))
 	got2, cleanup2, err := prepareWorkerGoEnvWith([]string{
 		"GOCACHE=",
 		"GOMODCACHE=",
 		"GOFLAGS=-mod=readonly",
+		"UV_THREADPOOL_SIZE=",
 		"GOTMPDIR=",
 	}, resolve, tmpBase)
 	if err != nil {
@@ -113,16 +128,19 @@ func TestWorkerGoEnvPreservesExplicitOverridesAndAvoidsDuplicateTrimpath(t *test
 	defer cleanup2()
 	assertEnvValue(t, got2, "GOCACHE", "/host/gocache")
 	assertEnvValue(t, got2, "GOMODCACHE", "/host/gomodcache")
-	assertEnvValue(t, got2, "GOFLAGS", "-mod=readonly -trimpath")
+	assertEnvValue(t, got2, "GOFLAGS", "-mod=readonly -trimpath -p="+wantProcs)
+	assertEnvValue(t, got2, "UV_THREADPOOL_SIZE", wantProcs)
 	_, allocated, ok := lastEnvEntry(got2, "GOTMPDIR")
 	if !ok || allocated == "" {
 		t.Fatalf("expected allocated GOTMPDIR, got %q", allocated)
 	}
 
-	// Recognizes --trimpath and -trimpath=true without duplication.
+	// Recognizes --trimpath, -trimpath=true, and -p without duplication.
 	for _, existing := range []string{"--trimpath", "-trimpath=true", "'-trimpath' -v"} {
-		out := ensureWorkerGoFlagsTrimpath([]string{"GOFLAGS=" + existing})
-		assertEnvValue(t, out, "GOFLAGS", existing)
+		assertEnvValue(t, ensureWorkerGoFlagsTrimpath([]string{"GOFLAGS=" + existing}), "GOFLAGS", existing)
+	}
+	for _, existing := range []string{"-trimpath -p=3", "--trimpath --p=2"} {
+		assertEnvValue(t, ensureWorkerGoFlags([]string{"GOFLAGS=" + existing}, 5), "GOFLAGS", existing)
 	}
 }
 
@@ -198,11 +216,11 @@ touch "${GOTMPDIR}/artifact.tmp"
 	if first["GOTMPDIR"] == second["GOTMPDIR"] {
 		t.Fatalf("expected distinct GOTMPDIR per run, both got %q", first["GOTMPDIR"])
 	}
-	if !hasTrimpathFlag(first["GOFLAGS"]) {
-		t.Fatalf("expected -trimpath in GOFLAGS, got %q", first["GOFLAGS"])
+	if !hasTrimpathFlag(first["GOFLAGS"]) || !hasParallelFlag(first["GOFLAGS"]) {
+		t.Fatalf("expected -trimpath and -p in GOFLAGS, got %q", first["GOFLAGS"])
 	}
-	if second["GOFLAGS"] != "-v -trimpath" {
-		t.Fatalf("expected no duplicate -trimpath in GOFLAGS, got %q", second["GOFLAGS"])
+	if strings.Count(second["GOFLAGS"], "-trimpath") != 1 || !hasParallelFlag(second["GOFLAGS"]) {
+		t.Fatalf("expected single -trimpath and -p in GOFLAGS, got %q", second["GOFLAGS"])
 	}
 }
 
@@ -298,35 +316,28 @@ exec sleep 30
 }
 
 func TestStartProcessGoTmpDirCleanupOnCancelAndTimeout(t *testing.T) {
-	script := `
-touch "$GOTMPDIR/pending.tmp"
-printf 'GOTMP=%s\n' "$GOTMPDIR"
-exec sleep 30
-`
-	t.Run("cancel", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		gotTmpCh := make(chan string, 1)
-		proc, err := StartProcess(ctx, StartProcessOptions{
-			Binary: "/bin/sh",
-			Profile: RunnerProfile{
-				Binary:     "/bin/sh",
-				Args:       []string{"-c", script},
-				Parser:     ParserText,
-				PromptMode: PromptModeStdin,
-			},
+	script := "touch \"$GOTMPDIR/pending.tmp\"\nprintf 'GOTMP=%s\\n' \"$GOTMPDIR\"\nexec sleep 30\n"
+	mkOpts := func(ch chan string) StartProcessOptions {
+		return StartProcessOptions{
+			Binary:    "/bin/sh",
+			Profile:   RunnerProfile{Binary: "/bin/sh", Args: []string{"-c", script}, Parser: ParserText, PromptMode: PromptModeStdin},
 			WorkDir:   t.TempDir(),
 			StopGrace: 300 * time.Millisecond,
 			OnRawLine: func(stream StreamKind, line string) {
 				if stream == StreamStdout && strings.HasPrefix(line, "GOTMP=") {
 					select {
-					case gotTmpCh <- strings.TrimSpace(strings.TrimPrefix(line, "GOTMP=")):
+					case ch <- strings.TrimSpace(strings.TrimPrefix(line, "GOTMP=")):
 					default:
 					}
 				}
 			},
-		})
+		}
+	}
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		gotTmpCh := make(chan string, 1)
+		proc, err := StartProcess(ctx, mkOpts(gotTmpCh))
 		if err != nil {
 			t.Fatalf("StartProcess: %v", err)
 		}
@@ -337,31 +348,11 @@ exec sleep 30
 			t.Fatalf("expected GOTMPDIR %q removed on context cancel, stat err=%v", gotTmp, err)
 		}
 	})
-
 	t.Run("timeout", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 		defer cancel()
-
 		gotTmpCh := make(chan string, 1)
-		proc, err := StartProcess(ctx, StartProcessOptions{
-			Binary: "/bin/sh",
-			Profile: RunnerProfile{
-				Binary:     "/bin/sh",
-				Args:       []string{"-c", script},
-				Parser:     ParserText,
-				PromptMode: PromptModeStdin,
-			},
-			WorkDir:   t.TempDir(),
-			StopGrace: 300 * time.Millisecond,
-			OnRawLine: func(stream StreamKind, line string) {
-				if stream == StreamStdout && strings.HasPrefix(line, "GOTMP=") {
-					select {
-					case gotTmpCh <- strings.TrimSpace(strings.TrimPrefix(line, "GOTMP=")):
-					default:
-					}
-				}
-			},
-		})
+		proc, err := StartProcess(ctx, mkOpts(gotTmpCh))
 		if err != nil {
 			t.Fatalf("StartProcess: %v", err)
 		}
@@ -485,17 +476,32 @@ func TestPrepareWorkerGoEnvLimitsGoMaxProcs(t *testing.T) {
 
 	noEnv := func(string) (string, bool) { return "", false }
 	for _, tc := range []struct {
-		cpus int
-		want string
+		cpus        int
+		maxParallel string
+		want        string
 	}{
-		{1, "2"}, {2, "2"}, {3, "2"}, {4, "2"}, {6, "3"}, {8, "4"}, {16, "8"},
+		{1, "", "1"}, {2, "", "1"}, {4, "", "2"}, {6, "", "2"},
+		{8, "", "2"}, {12, "", "2"}, {16, "", "2"}, {24, "", "4"}, {32, "", "5"},
+		{16, "4", "4"}, {16, "2", "8"}, {16, "1", "8"}, {16, "8", "2"},
 	} {
-		got, cleanup, err := prepareWorkerGoEnvWithOptions([]string{"PATH=/usr/bin"}, nil, t.TempDir(), tc.cpus, noEnv)
+		lookup := noEnv
+		if tc.maxParallel != "" {
+			mp := tc.maxParallel
+			lookup = func(k string) (string, bool) {
+				if k == hostCLIMaxParallelEnvKey {
+					return mp, true
+				}
+				return "", false
+			}
+		}
+		got, cleanup, err := prepareWorkerGoEnvWithOptions([]string{"PATH=/usr/bin"}, nil, t.TempDir(), tc.cpus, lookup)
 		if err != nil {
-			t.Fatalf("cpus=%d: %v", tc.cpus, err)
+			t.Fatalf("cpus=%d maxParallel=%q: %v", tc.cpus, tc.maxParallel, err)
 		}
 		runCleanup(cleanup)
 		assertEnvValue(t, got, "GOMAXPROCS", tc.want)
+		assertEnvValue(t, got, "GOFLAGS", "-trimpath -p="+tc.want)
+		assertEnvValue(t, got, "UV_THREADPOOL_SIZE", tc.want)
 	}
 
 	envOverride := func(k string) (string, bool) {
@@ -510,16 +516,16 @@ func TestPrepareWorkerGoEnvLimitsGoMaxProcs(t *testing.T) {
 	}
 	runCleanup(cleanup)
 	assertEnvValue(t, got, "GOMAXPROCS", "5")
+	assertEnvValue(t, got, "GOFLAGS", "-trimpath -p=5")
 
-	// Preserves explicit profile GOMAXPROCS even when VRN_WORKER_GOMAXPROCS is set.
 	explicit, cleanup2, err := prepareWorkerGoEnvWithOptions([]string{"GOMAXPROCS=7"}, nil, t.TempDir(), 16, envOverride)
 	if err != nil {
 		t.Fatalf("explicit override: %v", err)
 	}
 	runCleanup(cleanup2)
 	assertEnvValue(t, explicit, "GOMAXPROCS", "7")
+	assertEnvValue(t, explicit, "GOFLAGS", "-trimpath -p=7")
 
-	// Replaces empty GOMAXPROCS entry and ignores invalid VRN_WORKER_GOMAXPROCS values.
 	for _, bad := range []string{"", "0", "-3", "auto"} {
 		badLookup := func(k string) (string, bool) {
 			if k == workerGoMaxProcsEnvKey {
@@ -527,8 +533,12 @@ func TestPrepareWorkerGoEnvLimitsGoMaxProcs(t *testing.T) {
 			}
 			return "", false
 		}
-		out := ensureWorkerGoMaxProcsWith([]string{"GOMAXPROCS="}, 10, badLookup)
-		assertEnvValue(t, out, "GOMAXPROCS", "5")
+		assertEnvValue(t, ensureWorkerGoMaxProcsWith([]string{"GOMAXPROCS="}, 10, badLookup), "GOMAXPROCS", "2")
+	}
+
+	// Default host CLI semaphore timeout must be bounded (5s) and honor ctx cancel.
+	if d := resolveHostCLISemWaitTimeout(noEnv); d != defaultHostCLISemWaitTimeout {
+		t.Fatalf("default host CLI sem wait timeout=%v, want %v", d, defaultHostCLISemWaitTimeout)
 	}
 }
 
@@ -537,14 +547,8 @@ func TestPrepareWorkerGoEnvStartProcessPassesGoMaxProcs(t *testing.T) {
 	run := func(profEnv map[string]string) string {
 		outCh := make(chan string, 1)
 		proc, err := StartProcess(t.Context(), StartProcessOptions{
-			Binary: "/bin/sh",
-			Profile: RunnerProfile{
-				Binary:     "/bin/sh",
-				Args:       []string{"-c", `printf 'GOMAXPROCS=%s\n' "${GOMAXPROCS:-}"`},
-				Parser:     ParserText,
-				PromptMode: PromptModeStdin,
-				Env:        profEnv,
-			},
+			Binary:  "/bin/sh",
+			Profile: RunnerProfile{Binary: "/bin/sh", Args: []string{"-c", `printf 'GOMAXPROCS=%s\n' "${GOMAXPROCS:-}"`}, Parser: ParserText, PromptMode: PromptModeStdin, Env: profEnv},
 			WorkDir: t.TempDir(),
 			OnRawLine: func(stream StreamKind, line string) {
 				if stream == StreamStdout && strings.HasPrefix(line, "GOMAXPROCS=") {
@@ -563,11 +567,31 @@ func TestPrepareWorkerGoEnvStartProcessPassesGoMaxProcs(t *testing.T) {
 		}
 		return waitForLineValue(t, outCh, 5*time.Second)
 	}
-
 	if got := run(nil); got != "3" {
 		t.Fatalf("worker GOMAXPROCS=%q, want 3", got)
 	}
 	if got := run(map[string]string{"GOMAXPROCS": "6"}); got != "6" {
 		t.Fatalf("profile-overridden GOMAXPROCS=%q, want 6", got)
+	}
+}
+
+func TestHostCLISemaphoreAcquireHonorsContext(t *testing.T) {
+	semDir := t.TempDir()
+	t.Setenv(hostCLISemDirEnvKey, semDir)
+	t.Setenv(hostCLIMaxParallelEnvKey, "1")
+	t.Setenv(hostCLISemWaitEnvKey, "")
+
+	sem := NewHostCLISemaphore(semDir, 1)
+	release, ok, err := sem.TryAcquire()
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire: ok=%v err=%v", ok, err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
+	_, err = acquireHostCLISlotForProcess(ctx, StartProcessOptions{Binary: "claude"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquireHostCLISlotForProcess err=%v, want DeadlineExceeded", err)
 	}
 }

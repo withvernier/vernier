@@ -329,57 +329,18 @@ func (a *Services) RefreshCoordinator(ctx context.Context, triggerKind string, t
 
 func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (CoordinatorStatusResponse, error) {
 	c.signalAttentionRiver()
-	c.refreshMu.Lock()
-	defer c.refreshMu.Unlock()
 	if c.app.DB == nil {
 		return CoordinatorStatusResponse{}, errors.New("база данных не инициализирована")
 	}
-	if triggerKind == fleetReconcileTrigger {
-		ok, err := canReconcileFleet(ctx, dbgen.New(c.app.DB))
-		if err != nil || !ok {
-			return CoordinatorStatusResponse{}, err
-		}
-	}
-	snap, report, err := c.BuildScheduleSnapshot(ctx)
-	if err != nil {
+	out, err := c.refreshLocked(ctx, triggerKind)
+	if err != nil || out.skipped {
 		return CoordinatorStatusResponse{}, err
 	}
-
-	q := dbgen.New(c.app.DB)
-	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
-		return CoordinatorStatusResponse{}, err
+	launchPendingDispatches(ctx, out.dispatcher, dbgen.New(c.app.DB), out.launches)
+	if out.changed {
+		c.app.PublishEvent(StreamEvent{Rev: out.rev, Kind: "coordinator", Private: true})
 	}
-	settings, err := q.CoordinatorGetSettings(ctx)
-	if err != nil {
-		return CoordinatorStatusResponse{}, err
-	}
-	taskByKey := make(map[string]schedule.Task, len(snap.Tasks))
-	for _, t := range snap.Tasks {
-		taskByKey[t.Key()] = t
-	}
-	compatible, err := collectDispatchCandidates(ctx, q, report.Compatible, snap.Tasks, taskByKey, c.app.Project)
-	if err != nil {
-		return CoordinatorStatusResponse{}, err
-	}
-	compatible, err = withoutReservedDispatches(ctx, q, snap, compatible)
-	if err != nil {
-		return CoordinatorStatusResponse{}, err
-	}
-	keepKeys := make([]string, 0, len(compatible))
-	for _, p := range compatible {
-		keepKeys = append(keepKeys, p.Task+":"+p.Part)
-	}
-	if err := q.CoordinatorDeleteStalePending(ctx, keepKeys); err != nil {
-		return CoordinatorStatusResponse{}, err
-	}
-	changed, err := c.Dispatcher().SyncCompatible(ctx, q, settings, compatible, taskByKey, triggerKind, snap.Rev)
-	if err != nil {
-		return CoordinatorStatusResponse{}, err
-	}
-	if changed {
-		c.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator", Private: true})
-	}
-	return c.status(ctx, report.Active, true)
+	return c.status(ctx, out.active, true)
 }
 
 func (c *Engine) Status(ctx context.Context) (CoordinatorStatusResponse, error) {
