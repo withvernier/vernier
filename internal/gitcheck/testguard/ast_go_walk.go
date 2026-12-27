@@ -6,14 +6,54 @@ import (
 	"slices"
 )
 
+type envVarStack struct {
+	scopes []map[string]bool
+}
+
+func (s *envVarStack) push() {
+	s.scopes = append(s.scopes, map[string]bool{})
+}
+
+func (s *envVarStack) pop() {
+	s.scopes = s.scopes[:len(s.scopes)-1]
+}
+
+func (s *envVarStack) set(name string, isEnv bool) {
+	if name == "" || name == "_" || len(s.scopes) == 0 {
+		return
+	}
+	s.scopes[len(s.scopes)-1][name] = isEnv
+}
+
+func (s *envVarStack) isEnvVar(name string) bool {
+	for i := len(s.scopes) - 1; i >= 0; i-- {
+		if v, ok := s.scopes[i][name]; ok {
+			return v
+		}
+	}
+	return false
+}
+
 type funcBodyInspector struct {
 	fset       *token.FileSet
 	ti         testingImport
 	selfName   string
 	helpers    map[string]helperSummary
 	stack      scopeStack
+	envVars    envVarStack
+	inEnvGuard int
 	assertions int
 	skipLines  []int
+}
+
+func (insp *funcBodyInspector) pushScope() {
+	insp.stack.push()
+	insp.envVars.push()
+}
+
+func (insp *funcBodyInspector) popScope() {
+	insp.stack.pop()
+	insp.envVars.pop()
 }
 
 func inspectFuncBody(fset *token.FileSet, ti testingImport, params *ast.FieldList, body *ast.BlockStmt, selfName string, helpers map[string]helperSummary) (int, []int) {
@@ -26,10 +66,10 @@ func inspectFuncBody(fset *token.FileSet, ti testingImport, params *ast.FieldLis
 		selfName: selfName,
 		helpers:  helpers,
 	}
-	insp.stack.push()
+	insp.pushScope()
 	insp.stack.bindParams(params, ti)
 	insp.walk(body)
-	insp.stack.pop()
+	insp.popScope()
 	slices.Sort(insp.skipLines)
 	return insp.assertions, insp.skipLines
 }
@@ -40,14 +80,14 @@ func (insp *funcBodyInspector) walk(node ast.Node) {
 	}
 	switch n := node.(type) {
 	case *ast.BlockStmt:
-		insp.stack.push()
+		insp.pushScope()
 		for _, stmt := range n.List {
 			insp.walk(stmt)
 			if insp.isUnconditionalTerminator(stmt) {
 				break
 			}
 		}
-		insp.stack.pop()
+		insp.popScope()
 		return
 	case *ast.FuncLit:
 		// Uninvoked closures must not be counted as executed assertions.
@@ -71,8 +111,11 @@ func (insp *funcBodyInspector) walk(node ast.Node) {
 		for _, v := range n.Values {
 			insp.walk(v)
 		}
-		for _, id := range n.Names {
+		multiEnv := len(n.Values) == 1 && len(n.Names) > 1 && insp.isEnvOrOSValueExpr(n.Values[0])
+		for i, id := range n.Names {
 			insp.stack.set(id.Name, false)
+			isEnv := multiEnv || (i < len(n.Values) && insp.isEnvOrOSValueExpr(n.Values[i]))
+			insp.envVars.set(id.Name, isEnv)
 		}
 		return
 	case *ast.RangeStmt:
@@ -119,17 +162,17 @@ func (insp *funcBodyInspector) walkCall(n *ast.CallExpr) {
 }
 
 func (insp *funcBodyInspector) walkFuncLit(fl *ast.FuncLit) {
-	insp.stack.push()
+	insp.pushScope()
 	insp.stack.bindParams(fl.Type.Params, insp.ti)
 	insp.walk(fl.Body)
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) walkRapidFuncLit(fl *ast.FuncLit) {
-	insp.stack.push()
+	insp.pushScope()
 	insp.bindRapidParams(fl.Type.Params)
 	insp.walk(fl.Body)
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) bindRapidParams(params *ast.FieldList) {
@@ -145,7 +188,7 @@ func (insp *funcBodyInspector) bindRapidParams(params *ast.FieldList) {
 }
 
 func (insp *funcBodyInspector) walkIf(n *ast.IfStmt) {
-	insp.stack.push()
+	insp.pushScope()
 	insp.walk(n.Init)
 	insp.walk(n.Cond)
 	if v, ok := evalConstBool(n.Cond); ok {
@@ -154,15 +197,20 @@ func (insp *funcBodyInspector) walkIf(n *ast.IfStmt) {
 		} else {
 			insp.walk(n.Else)
 		}
+	} else if insp.isEnvOrOSGuardExpr(n.Cond) {
+		insp.inEnvGuard++
+		insp.walk(n.Body)
+		insp.walk(n.Else)
+		insp.inEnvGuard--
 	} else {
 		insp.walk(n.Body)
 		insp.walk(n.Else)
 	}
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) walkFor(n *ast.ForStmt) {
-	insp.stack.push()
+	insp.pushScope()
 	insp.walk(n.Init)
 	insp.walk(n.Cond)
 	if n.Cond == nil {
@@ -172,7 +220,7 @@ func (insp *funcBodyInspector) walkFor(n *ast.ForStmt) {
 		insp.walk(n.Post)
 		insp.walk(n.Body)
 	}
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) isUnconditionalTerminator(stmt ast.Stmt) bool {
@@ -313,20 +361,27 @@ func unwrapFuncLit(expr ast.Expr) *ast.FuncLit {
 }
 
 func (insp *funcBodyInspector) walkScoped(nodes ...ast.Node) {
-	insp.stack.push()
+	insp.pushScope()
 	for _, n := range nodes {
 		insp.walk(n)
 	}
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) walkAssign(n *ast.AssignStmt) {
 	for _, rhs := range n.Rhs {
 		insp.walk(rhs)
 	}
-	if n.Tok == token.DEFINE {
+	multiEnv := len(n.Rhs) == 1 && len(n.Lhs) > 1 && insp.isEnvOrOSValueExpr(n.Rhs[0])
+	if n.Tok == token.DEFINE || n.Tok == token.ASSIGN {
 		for i, lhs := range n.Lhs {
-			if id, ok := lhs.(*ast.Ident); ok {
+			id, ok := lhs.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			isEnv := multiEnv || (i < len(n.Rhs) && insp.isEnvOrOSValueExpr(n.Rhs[i]))
+			insp.envVars.set(id.Name, isEnv)
+			if n.Tok == token.DEFINE {
 				isT := false
 				if i < len(n.Rhs) {
 					if rhsID, ok := n.Rhs[i].(*ast.Ident); ok && insp.stack.isTestingVar(rhsID.Name) {
@@ -343,18 +398,20 @@ func (insp *funcBodyInspector) walkAssign(n *ast.AssignStmt) {
 }
 
 func (insp *funcBodyInspector) walkRange(n *ast.RangeStmt) {
-	insp.stack.push()
+	insp.pushScope()
 	insp.walk(n.X)
 	if n.Tok == token.DEFINE {
 		if id, ok := n.Key.(*ast.Ident); ok {
 			insp.stack.set(id.Name, false)
+			insp.envVars.set(id.Name, false)
 		}
 		if id, ok := n.Value.(*ast.Ident); ok {
 			insp.stack.set(id.Name, false)
+			insp.envVars.set(id.Name, false)
 		}
 	}
 	insp.walk(n.Body)
-	insp.stack.pop()
+	insp.popScope()
 }
 
 func (insp *funcBodyInspector) inspectCall(n *ast.CallExpr) {
@@ -364,7 +421,7 @@ func (insp *funcBodyInspector) inspectCall(n *ast.CallExpr) {
 			if insp.stack.isTestingVar(id.Name) {
 				if isAssertionMethod(fn.Sel.Name) {
 					insp.assertions++
-				} else if isSkipMethod(fn.Sel.Name) {
+				} else if isSkipMethod(fn.Sel.Name) && insp.inEnvGuard == 0 {
 					insp.skipLines = append(insp.skipLines, insp.fset.Position(n.Pos()).Line)
 				}
 			} else if (id.Name == "assert" || id.Name == "require") && fn.Sel.Name != "New" {
@@ -375,12 +432,137 @@ func (insp *funcBodyInspector) inspectCall(n *ast.CallExpr) {
 		if insp.helpers != nil && fn.Name != insp.selfName && !insp.stack.isDeclared(fn.Name) {
 			if h, ok := insp.helpers[fn.Name]; ok {
 				insp.assertions += h.assertions
-				for range h.skips {
-					insp.skipLines = append(insp.skipLines, insp.fset.Position(n.Pos()).Line)
+				if insp.inEnvGuard == 0 {
+					for range h.skips {
+						insp.skipLines = append(insp.skipLines, insp.fset.Position(n.Pos()).Line)
+					}
 				}
 			}
 		}
 	}
+}
+
+func (insp *funcBodyInspector) isEnvOrOSGuardExpr(expr ast.Expr) bool {
+	expr = unwrapParen(expr)
+	if expr == nil {
+		return false
+	}
+	switch e := expr.(type) {
+	case *ast.UnaryExpr:
+		return e.Op == token.NOT && insp.isEnvOrOSGuardExpr(e.X)
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND:
+			return insp.isEnvOrOSGuardExpr(e.X) || insp.isEnvOrOSGuardExpr(e.Y)
+		case token.LOR:
+			return insp.isEnvOrOSGuardExpr(e.X) && insp.isEnvOrOSGuardExpr(e.Y)
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			if insp.isOSConstantTautology(e) {
+				return false
+			}
+			return insp.isEnvOrOSValueExpr(e.X) || insp.isEnvOrOSValueExpr(e.Y)
+		}
+	case *ast.Ident:
+		return insp.envVars.isEnvVar(e.Name)
+	case *ast.CallExpr:
+		return insp.isTestingShortCall(e) || insp.isStringsEnvBoolCall(e)
+	}
+	return false
+}
+
+func (insp *funcBodyInspector) isOSConstantTautology(e *ast.BinaryExpr) bool {
+	if e.Op != token.NEQ {
+		return false
+	}
+	if insp.isRuntimeOSOrArch(e.X) {
+		if s, ok := evalConstString(e.Y); ok && s == "" {
+			return true
+		}
+	}
+	if insp.isRuntimeOSOrArch(e.Y) {
+		if s, ok := evalConstString(e.X); ok && s == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (insp *funcBodyInspector) isRuntimeOSOrArch(expr ast.Expr) bool {
+	sel, ok := unwrapParen(expr).(*ast.SelectorExpr)
+	if !ok || (sel.Sel.Name != "GOOS" && sel.Sel.Name != "GOARCH") {
+		return false
+	}
+	id, ok := unwrapParen(sel.X).(*ast.Ident)
+	return ok && id.Name == "runtime" && !insp.stack.isDeclared("runtime")
+}
+
+func (insp *funcBodyInspector) isTestingShortCall(call *ast.CallExpr) bool {
+	if len(call.Args) != 0 {
+		return false
+	}
+	sel, ok := unwrapParen(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Short" {
+		return false
+	}
+	id, ok := unwrapParen(sel.X).(*ast.Ident)
+	return ok && insp.ti.aliases[id.Name] && !insp.stack.isDeclared(id.Name)
+}
+
+func (insp *funcBodyInspector) isStringsEnvBoolCall(call *ast.CallExpr) bool {
+	sel, ok := unwrapParen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := unwrapParen(sel.X).(*ast.Ident)
+	if !ok || id.Name != "strings" || insp.stack.isDeclared("strings") {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "EqualFold", "HasPrefix", "HasSuffix", "Contains":
+		for _, arg := range call.Args {
+			if insp.isEnvOrOSValueExpr(arg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (insp *funcBodyInspector) isEnvOrOSValueExpr(expr ast.Expr) bool {
+	expr = unwrapParen(expr)
+	if expr == nil {
+		return false
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return insp.envVars.isEnvVar(e.Name)
+	case *ast.SelectorExpr:
+		return insp.isRuntimeOSOrArch(e)
+	case *ast.CallExpr:
+		if insp.isTestingShortCall(e) {
+			return true
+		}
+		if sel, ok := unwrapParen(e.Fun).(*ast.SelectorExpr); ok {
+			id, ok := unwrapParen(sel.X).(*ast.Ident)
+			if !ok || insp.stack.isDeclared(id.Name) {
+				return false
+			}
+			switch id.Name {
+			case "os":
+				return sel.Sel.Name == "Getenv" || sel.Sel.Name == "LookupEnv" || sel.Sel.Name == "Geteuid" || sel.Sel.Name == "Getuid"
+			case "exec":
+				return sel.Sel.Name == "LookPath"
+			case "strings":
+				if (sel.Sel.Name == "TrimSpace" || sel.Sel.Name == "ToLower" || sel.Sel.Name == "ToUpper") && len(e.Args) == 1 {
+					return insp.isEnvOrOSValueExpr(e.Args[0])
+				}
+			}
+		}
+		if id, ok := unwrapParen(e.Fun).(*ast.Ident); ok && id.Name == "len" && !insp.stack.isDeclared("len") && len(e.Args) == 1 {
+			return insp.isEnvOrOSValueExpr(e.Args[0])
+		}
+	}
+	return false
 }
 
 func (insp *funcBodyInspector) walkChildren(node ast.Node) {

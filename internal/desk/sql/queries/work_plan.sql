@@ -26,16 +26,44 @@ SELECT
         FROM approved_plan p
         JOIN part_criterion pc USING (task_id, plan_rev)
         JOIN criterion cr USING (task_id, code, revision)
-        JOIN desk_scope bounds ON (bounds.task_id, bounds.plan_rev, bounds.part) = (pc.task_id, pc.plan_rev, pc.part)
+        LEFT JOIN desk_scope bounds ON (bounds.task_id, bounds.plan_rev, bounds.part) = (pc.task_id, pc.plan_rev, pc.part)
         JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
         LEFT JOIN submission prev_sub ON prev_sub.request_id = p.request_id
         WHERE p.task_id = sqlc.arg(task_id)::uuid
           AND pc.code = sqlc.arg(code)::text
           AND cr.meaning = sqlc.arg(meaning)::text
           AND COALESCE(cr.source_version_id, 0) = sqlc.arg(source_version_id)::bigint
-          AND COALESCE(bounds.paths, '[]'::jsonb) = sqlc.arg(paths)::jsonb
-          AND COALESCE((prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends', '[]'::jsonb) = sqlc.arg(depends)::jsonb
-          AND pp.required_checks = sqlc.arg(required_checks)::text[]
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(bounds.paths) = 'array' THEN bounds.paths ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(sqlc.arg(paths)::jsonb) = 'array' THEN sqlc.arg(paths)::jsonb ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[])
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof((prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends') = 'array'
+                       THEN (prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends'
+                       ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(sqlc.arg(depends)::jsonb) = 'array' THEN sqlc.arg(depends)::jsonb ELSE '[]'::jsonb END
+              ) AS x
+          ), '{}'::text[])
+          AND COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM unnest(pp.required_checks) AS x
+          ), '{}'::text[]) = COALESCE((
+              SELECT array_agg(x ORDER BY x)
+              FROM unnest(sqlc.arg(required_checks)::text[]) AS x
+          ), '{}'::text[])
     ), 0)::int AS matched_revision,
     COALESCE((
         SELECT max(revision)
