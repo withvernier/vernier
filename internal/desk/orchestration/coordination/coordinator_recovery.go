@@ -29,6 +29,7 @@ import (
 const (
 	chiefInterruptedByRestartMsg = "interrupted_by_restart: ход Шеф-Координатора прерван при перезапуске vrn-desk"
 	chiefRecoveryWakeInstruction = "Предыдущий ход по сообщению оператора был прерван перезапуском vrn-desk (interrupted_by_restart). Проверь актуальное состояние и заверши ответ в текущей сессии."
+	coordinatorRecoveryWindow    = 25 * time.Second
 )
 
 var (
@@ -311,7 +312,7 @@ func (c *Engine) AutoResumeInterruptedDispatches(ctx context.Context) {
 	if c.app == nil || c.app.DB == nil {
 		return
 	}
-	rCtx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	rCtx, cancel := context.WithTimeout(ctx, coordinatorRecoveryWindow)
 	defer cancel()
 	q := dbgen.New(c.app.DB)
 	if err := q.CoordinatorEnsureSettings(rCtx); err != nil {
@@ -353,6 +354,7 @@ func (c *Engine) AutoResumeInterruptedDispatches(ctx context.Context) {
 		if blockErr != nil || blocked {
 			continue
 		}
+		beforeRunning := runningCount
 		resumed, _, launchErr := c.launchAutoResume(rCtx, q, prev, part, settings, runnersCfg, lookPath, sup, eligibility.snap.Rev, &runningCount)
 		if launchErr != nil {
 			log.Printf("coordinator auto-resume error (%s %s dispatch=%d): %v", prev.TaskKey, prev.PartKey, prev.ID, launchErr)
@@ -360,11 +362,22 @@ func (c *Engine) AutoResumeInterruptedDispatches(ctx context.Context) {
 		}
 		if resumed {
 			resumedAny = true
-			next, err := c.loadRecoveryEligibility(rCtx, q)
+			if runningCount > beforeRunning {
+				key := [2]string{part.Task, part.Part}
+				delete(eligibility.eligible, key)
+				eligibility.blocked[key] = "part_already_running"
+				if len(part.Paths) > 0 {
+					eligibility.occupied = append(eligibility.occupied, occupiedPartScope{
+						repo:  part.Repo,
+						paths: slices.Clone(part.Paths),
+					})
+				}
+			}
+			rev, err := q.GetDeskRev(rCtx)
 			if err != nil {
 				break
 			}
-			eligibility = next
+			eligibility.snap.Rev = rev
 		}
 	}
 	if resumedAny {
@@ -505,7 +518,7 @@ func (c *Engine) reconcileOrphanedChiefTurns(ctx context.Context) {
 	if c.app == nil || c.app.DB == nil {
 		return
 	}
-	rCtx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	rCtx, cancel := context.WithTimeout(ctx, coordinatorRecoveryWindow)
 	defer cancel()
 	q := dbgen.New(c.app.DB)
 	cancelled, err := q.CoordinatorChiefCancelOrphanedTurns(rCtx, chiefInterruptedByRestartMsg)
@@ -552,7 +565,7 @@ func (c *Engine) reconcileOrphanedIntakeJobs(ctx context.Context) {
 	if c.app == nil || c.app.DB == nil {
 		return
 	}
-	rCtx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	rCtx, cancel := context.WithTimeout(ctx, coordinatorRecoveryWindow)
 	defer cancel()
 	pgops.LogNonFatalErr("coordinator_recovery.reconcile_intake_river", c.app.IntakeEngine().ReconcilePendingIntakeToRiver(rCtx), context.Canceled)
 }
@@ -561,7 +574,7 @@ func (c *Engine) reconcileOrphanedDispatches(ctx context.Context) {
 	if c.app.DB == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	ctx, cancel := context.WithTimeout(ctx, coordinatorRecoveryWindow)
 	defer cancel()
 	coord.ReconcileOrphans(ctx, dbgen.New(c.app.DB), c.ResolveSupervisor, TerminateOrphanDispatchProcessGroup, func(ctx context.Context, row dbgen.CoordinatorDispatch) {
 		if taskID, err := (&DeskCoordinatorSupervisor{app: c.app}).resolveDispatchTaskID(ctx, MapDispatchRow(row)); err == nil {

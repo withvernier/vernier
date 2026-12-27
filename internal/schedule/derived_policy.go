@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -16,12 +18,13 @@ import (
 )
 
 const (
-	DerivedSQL         = "make sqlc"
-	DerivedAPI         = "make generate-api"
-	derivedPolicyPath  = ".vernier/policy.yaml"
-	builtinGenDBDir    = "internal/desk/dbgen/"
-	builtinGenClient   = "web/src/api/generated/"
-	builtinOpenAPIPath = "web/openapi.json"
+	DerivedSQL                  = "make sqlc"
+	DerivedAPI                  = "make generate-api"
+	derivedPolicyPath           = ".vernier/policy.yaml"
+	builtinGenDBDir             = "internal/desk/dbgen/"
+	builtinGenClient            = "web/src/api/generated/"
+	builtinOpenAPIPath          = "web/openapi.json"
+	derivedRulesCacheMaxEntries = 256
 )
 
 // DerivedRule identifies a supported generator and its complete set of outputs.
@@ -30,10 +33,81 @@ type DerivedRule struct {
 	Regen string   `yaml:"regen"`
 }
 
+type derivedRulesCacheKey struct {
+	repoPath string
+	headSHA  string
+}
+
+type derivedRulesCache struct {
+	mu      sync.RWMutex
+	max     int
+	entries map[derivedRulesCacheKey][]DerivedRule
+	order   []derivedRulesCacheKey
+}
+
+var (
+	defaultDerivedRulesCache = &derivedRulesCache{max: derivedRulesCacheMaxEntries}
+	runDerivedGitFn          = runDerivedGit
+)
+
+func cloneDerivedRules(rules []DerivedRule) []DerivedRule {
+	if rules == nil {
+		return nil
+	}
+	out := make([]DerivedRule, len(rules))
+	for i, r := range rules {
+		out[i] = DerivedRule{
+			Paths: slices.Clone(r.Paths),
+			Regen: r.Regen,
+		}
+	}
+	return out
+}
+
+func (c *derivedRulesCache) get(key derivedRulesCacheKey) ([]DerivedRule, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	rules, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	return cloneDerivedRules(rules), true
+}
+
+func (c *derivedRulesCache) set(key derivedRulesCacheKey, rules []DerivedRule) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.max <= 0 {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[derivedRulesCacheKey][]DerivedRule)
+	}
+	if _, exists := c.entries[key]; !exists {
+		for len(c.entries) >= c.max && len(c.order) > 0 {
+			oldest := c.order[0]
+			c.order = c.order[1:]
+			delete(c.entries, oldest)
+		}
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = cloneDerivedRules(rules)
+}
+
+func (c *derivedRulesCache) clear() {
+	c.mu.Lock()
+	c.entries = nil
+	c.order = nil
+	c.mu.Unlock()
+}
+
 // LoadDerivedRules reads only the committed target policy, never the active checkout.
 func LoadDerivedRules(ctx context.Context, repo Repo, head string) ([]DerivedRule, error) {
 	if repo.Path == "" || repo.Branch == "" {
 		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if head == "" {
 		var err error
@@ -42,15 +116,30 @@ func LoadDerivedRules(ctx context.Context, repo Repo, head string) ([]DerivedRul
 			return nil, err
 		}
 	}
+	cacheKey := derivedRulesCacheKey{repoPath: filepath.Clean(repo.Path), headSHA: head}
+	if head != "" {
+		if cached, ok := defaultDerivedRulesCache.get(cacheKey); ok {
+			return cached, nil
+		}
+	}
 	data, err := ReadDerivedPolicy(ctx, repo, head)
-	if err != nil || len(data) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(data) == 0 {
+		if head != "" {
+			defaultDerivedRulesCache.set(cacheKey, nil)
+		}
+		return nil, nil
 	}
 	rules, err := parseDerivedRules(data)
 	if err != nil {
 		return nil, err
 	}
 	if len(rules) == 0 {
+		if head != "" {
+			defaultDerivedRulesCache.set(cacheKey, nil)
+		}
 		return nil, nil
 	}
 	var entries map[string]string
@@ -69,6 +158,9 @@ func LoadDerivedRules(ctx context.Context, repo Repo, head string) ([]DerivedRul
 			return nil, err
 		}
 	}
+	if head != "" {
+		defaultDerivedRulesCache.set(cacheKey, rules)
+	}
 	return rules, nil
 }
 
@@ -77,7 +169,7 @@ func resolveBuiltinDerivedRule(ctx context.Context, repoPath, head string, rule 
 	if !hasDerivedInputs(ctx, repoPath, head, rule.Regen, inputs, entries) {
 		return fmt.Errorf("неполные входы генератора %q", rule.Regen)
 	}
-	raw, err := runDerivedGit(ctx, repoPath, "grep", "-l", "-z", "--no-textconv", "-F", "-e", marker, head, "--", prefix)
+	raw, err := runDerivedGitFn(ctx, repoPath, "grep", "-l", "-z", "--no-textconv", "-F", "-e", marker, head, "--", prefix)
 	if err != nil {
 		return fmt.Errorf("не удалось подтвердить выходы %q: %w", rule.Regen, err)
 	}
@@ -115,14 +207,14 @@ func ReadDerivedPolicy(ctx context.Context, repo Repo, head string) ([]byte, err
 	if err := (gitcheck.Repository{Path: repo.Path}).CheckCommit(ctx, head); err != nil {
 		return nil, err
 	}
-	entry, err := runDerivedGit(ctx, repo.Path, "ls-tree", head, "--", derivedPolicyPath)
+	entry, err := runDerivedGitFn(ctx, repo.Path, "ls-tree", head, "--", derivedPolicyPath)
 	if err != nil || len(entry) == 0 {
 		return nil, err
 	}
 	if !strings.HasPrefix(string(entry), "100644 blob ") && !strings.HasPrefix(string(entry), "100755 blob ") {
 		return nil, fmt.Errorf("некорректный файл %s", derivedPolicyPath)
 	}
-	return runDerivedGit(ctx, repo.Path, "show", head+":"+derivedPolicyPath)
+	return runDerivedGitFn(ctx, repo.Path, "show", head+":"+derivedPolicyPath)
 }
 
 func runDerivedGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -163,7 +255,7 @@ func GeneratedOutput(recipe, path, header string) bool {
 }
 
 func hasDerivedInputs(ctx context.Context, repo, head, recipe string, inputs []string, entries map[string]string) bool {
-	makefile, err := runDerivedGit(ctx, repo, "show", head+":Makefile")
+	makefile, err := runDerivedGitFn(ctx, repo, "show", head+":Makefile")
 	if err != nil || !hasDerivedTarget(string(makefile), recipe) {
 		return false
 	}
@@ -198,7 +290,7 @@ func hasDerivedTarget(makefile, recipe string) bool {
 }
 
 func derivedTreeEntries(ctx context.Context, repo, head string) (map[string]string, error) {
-	raw, err := runDerivedGit(ctx, repo, "ls-tree", "-r", "-t", "-z", head)
+	raw, err := runDerivedGitFn(ctx, repo, "ls-tree", "-r", "-t", "-z", head)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +310,7 @@ func regularDerivedMode(mode string) bool {
 }
 
 func validSQLInputs(ctx context.Context, repo, head string, entries map[string]string) bool {
-	raw, err := runDerivedGit(ctx, repo, "show", head+":sqlc.yaml")
+	raw, err := runDerivedGitFn(ctx, repo, "show", head+":sqlc.yaml")
 	if err != nil {
 		return false
 	}
