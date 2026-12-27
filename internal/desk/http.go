@@ -246,15 +246,17 @@ func notifyTelegramBridge(a *App, event *NotifyEvent) {
 		return
 	}
 	rt.NotifyDeskEvent(plugindesk.DeskNotifyPayload{
-		Level:      event.Level,
-		Action:     event.Action,
-		TaskKey:    event.TaskKey,
-		Title:      event.Title,
-		Body:       event.Body,
-		ReviewID:   event.ReviewID,
-		QuestionID: event.QuestionID,
-		Rev:        event.Rev,
-		Private:    event.Private,
+		Level:       event.Level,
+		Action:      event.Action,
+		TaskKey:     event.TaskKey,
+		Title:       event.Title,
+		Body:        event.Body,
+		Options:     event.Options,
+		Recommended: event.Recommended,
+		ReviewID:    event.ReviewID,
+		QuestionID:  event.QuestionID,
+		Rev:         event.Rev,
+		Private:     event.Private,
 	})
 }
 

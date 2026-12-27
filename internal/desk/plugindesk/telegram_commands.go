@@ -68,6 +68,20 @@ func (c *registryTelegramClient) SendChatAction(ctx context.Context, pluginID, a
 	return c.callRPC(ctx, pluginID, telegramMethodChatAction, TelegramChatActionParams{Action: action}, &out)
 }
 
+// RecordProcessedEvents feeds non-private Desk event volume into the bridge's InterventionBudget.
+func (b *TelegramBridge) RecordProcessedEvents(count int) {
+	if b != nil && b.dispatcher != nil {
+		b.dispatcher.RecordProcessedEvents(count)
+	}
+}
+
+// RecordProcessedEventKind feeds non-exempt Desk event volume into the bridge's InterventionBudget.
+func (b *TelegramBridge) RecordProcessedEventKind(kind string, count int) {
+	if b != nil && b.dispatcher != nil {
+		b.dispatcher.RecordProcessedEventKind(kind, count)
+	}
+}
+
 func (b *TelegramBridge) handlePrompt(ctx context.Context, cmd pluginapi.IngressCommand) error {
 	if qid, answer, ok := parseQuickQuestionAnswer(cmd.Text); ok {
 		return captureTelegramReply(ctx, fmt.Sprintf("Ответ на вопрос #%s записан.", qid), func() (string, error) {
@@ -117,7 +131,8 @@ func (b *TelegramBridge) runPromptWorker(ctx context.Context, ev TelegramInbound
 		b.sendReply(ctx, ev, formatTelegramErrorReply(err))
 		return
 	}
-	b.sendReply(ctx, ev, cmp.Or(strings.TrimSpace(reply), "Сообщение передано Координатору."))
+	textOut := RenderMarkdownToTelegramHTML(cmp.Or(strings.TrimSpace(reply), "Сообщение передано Координатору."))
+	b.sendReplyWithParseMode(ctx, ev, textOut, telegramParseModeHTML)
 }
 
 func (b *TelegramBridge) startTypingHeartbeat(ctx context.Context) func() {
@@ -181,9 +196,12 @@ func (b *TelegramBridge) handleCommand(ctx context.Context, cmd pluginapi.Ingres
 		if cmd.ReviewID <= 0 || cmd.Rev <= 0 {
 			return errors.New("telegram bridge: await_return_reason requires review_id and rev")
 		}
-		return captureTelegramReply(ctx, fmt.Sprintf("Ответьте на это сообщение с причиной возврата для review #%d (rev %d).", cmd.ReviewID, cmd.Rev), func() (string, error) { return "", nil })
+		setTelegramReplyState(ctx, fmt.Sprintf("Ответьте на это сообщение с причиной возврата для review #%d (rev %d).", cmd.ReviewID, cmd.Rev), "", true)
+		return nil
 	case telegramActionCardCmd:
 		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleDecideCardCommand(ctx, cmd) })
+	case telegramAnswerQuestionCmd:
+		return captureTelegramReply(ctx, "", func() (string, error) { return b.handleAnswerQuestionCallback(ctx, cmd) })
 	default:
 		return fmt.Errorf("telegram bridge: unsupported command %q", cmd.Action)
 	}
@@ -266,8 +284,8 @@ func (b *TelegramBridge) handlePendingCommand(ctx context.Context) (string, erro
 			return "", err
 		}
 	}
-	a3, a2, a1, totalA1 := partitionPublicPendingItems(items, maxPendingA1Questions)
-	total := len(cardLines) + len(a3) + len(a2) + totalA1
+	a4, a3, a2, a1, totalA1 := partitionPublicPendingItems(items, maxPendingA1Questions)
+	total := len(cardLines) + len(a4) + len(a3) + len(a2) + totalA1
 	if total == 0 {
 		return "Очередь решений пуста.", nil
 	}
@@ -277,6 +295,9 @@ func (b *TelegramBridge) handlePendingCommand(ctx context.Context) (string, erro
 	}
 	if len(a3) > 0 {
 		sections = append(sections, formatPendingSectionHTML("🚨 Блокеры (A3)", a3, b.redactionMode))
+	}
+	if len(a4) > 0 {
+		sections = append(sections, formatPendingSectionHTML("🔀 Слияния (A4)", a4, b.redactionMode))
 	}
 	if len(a2) > 0 {
 		sections = append(sections, formatPendingSectionHTML("📋 Приёмка (A2)", a2, b.redactionMode))
@@ -327,17 +348,21 @@ func (b *TelegramBridge) isAuthorizedOrigin(cmd pluginapi.IngressCommand) bool {
 }
 
 func (b *TelegramBridge) sendReply(ctx context.Context, ev TelegramInboundEvent, text string) {
-	b.sendReplyWithParseMode(ctx, ev, text, "")
+	b.sendReplyOptions(ctx, ev, text, "", false)
 }
 
 func (b *TelegramBridge) sendReplyWithParseMode(ctx context.Context, ev TelegramInboundEvent, text, parseMode string) {
+	b.sendReplyOptions(ctx, ev, text, parseMode, false)
+}
+
+func (b *TelegramBridge) sendReplyOptions(ctx context.Context, ev TelegramInboundEvent, text, parseMode string, awaitingReturnReason bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
 		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
-		text, parseMode = telegramSecretBlockedMsg, ""
+		text, parseMode, awaitingReturnReason = telegramSecretBlockedMsg, "", false
 	}
 	chunks := chunkTelegramText(text, maxTelegramReplyRunes)
 	for i, chunk := range chunks {
@@ -353,6 +378,7 @@ func (b *TelegramBridge) sendReplyWithParseMode(ctx context.Context, ev Telegram
 			QuestionID:            strings.TrimSpace(ev.QuestionID),
 			ReviewID:              strings.TrimSpace(ev.ReviewID),
 			Rev:                   ev.Rev,
+			AwaitingReturnReason:  awaitingReturnReason && i == 0,
 			DisableWebPagePreview: true,
 		}); err != nil {
 			log.Printf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err))
@@ -433,28 +459,6 @@ func setTelegramReplyWithParseMode(ctx context.Context, text, parseMode string) 
 		dst.text = strings.TrimSpace(text)
 		dst.parseMode = strings.TrimSpace(parseMode)
 	}
-}
-
-func sanitizeTelegramErrorForLog(err error) string {
-	if err == nil {
-		return ""
-	}
-	msg := sanitizeSingleLineText(err.Error(), maxTelegramErrorRunes)
-	if msg == "" {
-		return "unknown error"
-	}
-	if plugins.CheckOutboundCommentSafe(msg) != nil {
-		return "error redacted by secret filter"
-	}
-	return msg
-}
-
-func formatTelegramErrorReply(err error) string {
-	msg := sanitizeTelegramErrorForLog(err)
-	if msg == "" || msg == "error redacted by secret filter" {
-		return "⚠️ Не удалось выполнить запрос."
-	}
-	return "⚠️ Ошибка: " + msg
 }
 
 func sanitizeSingleLineText(s string, maxRunes int) string {
