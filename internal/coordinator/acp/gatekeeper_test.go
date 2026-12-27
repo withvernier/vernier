@@ -38,7 +38,7 @@ func TestGatekeeperWritePathPolicyAndProtectedPaths(t *testing.T) {
 
 	root := t.TempDir()
 	var audited []AuditEntry
-	policy := DefaultGatekeeperPolicy(root, "internal/foo/a.go", "internal/pkg/", "docs/**/*.md")
+	policy := DefaultGatekeeperPolicy(root, "internal/foo/a.go", "internal/pkg/", "docs/**/*.{md,txt}", "bad/[unclosed")
 	policy.MaxIdenticalCalls = 10
 	policy.OnDecision = func(e AuditEntry) { audited = append(audited, e) }
 	gk := NewGatekeeper(policy)
@@ -70,6 +70,20 @@ func TestGatekeeperWritePathPolicyAndProtectedPaths(t *testing.T) {
 			wantAllow:  true,
 			wantKind:   PermissionKindAllowOnce,
 			wantReason: ReasonPathInScope,
+		},
+		{
+			name:       "in_scope_glob_zero_segments_and_braces",
+			req:        makePermReq("tc-3b", "edit", "Edit root doc", `{"file_path":"docs/readme.txt"}`),
+			wantAllow:  true,
+			wantKind:   PermissionKindAllowOnce,
+			wantReason: ReasonPathInScope,
+		},
+		{
+			name:       "malformed_glob_fails_closed",
+			req:        makePermReq("tc-3c", "edit", "Edit bad glob", `{"file_path":"bad/file.go"}`),
+			wantAllow:  false,
+			wantKind:   PermissionKindRejectOnce,
+			wantReason: ReasonPathOutsideScope,
 		},
 		{
 			name:       "out_of_scope_write",
@@ -178,6 +192,9 @@ func TestGatekeeperShellCommandPolicy(t *testing.T) {
 		"git diff --stat",
 		"bun test",
 		"git log -n 5 | head -n 5",
+		`git log --format="%h %s" | head -n 5`,
+		`rg "foo|bar" internal/`,
+		`grep 'a > b && c' internal/foo/a.go`,
 	}
 	for i, cmd := range allowedCmds {
 		dec := gk.EvaluatePermission(makePermReq(fmt.Sprintf("sh-ok-%d", i), "execute", "Run", fmt.Sprintf(`{"command":%q}`, cmd)))
@@ -195,6 +212,15 @@ func TestGatekeeperShellCommandPolicy(t *testing.T) {
 		"echo hi > out.txt",
 		"git diff | tee patch.diff",
 		"git status && rm -rf tmp",
+		"git status\nrm -rf internal/foo",
+		"git status & rm -rf internal/foo",
+		"echo $(rm -rf internal/foo)",
+		"cat <(rm -rf internal/foo)",
+		"FOO=bar git status",
+		"'go' test '-o' '/tmp/bin' ./...",
+		"cat $'\\x2e\\x2e/outside.txt'",
+		"cat 'unterminated",
+		"git status $FLAGS",
 		"cat ../outside.txt",
 		"cat /etc/passwd",
 		"go test -o /tmp/bin ./...",
@@ -206,15 +232,19 @@ func TestGatekeeperShellCommandPolicy(t *testing.T) {
 		}
 	}
 
-	// With DenyShellWrites=false, in-worktree commands are allowed while worktree escape stays blocked.
+	// With DenyShellWrites=false, in-worktree commands are allowed while worktree escape and syntax errors stay blocked.
 	relaxed := DefaultGatekeeperPolicy(root, "internal/foo/a.go")
 	relaxed.DenyShellWrites = false
 	gkRelaxed := NewGatekeeper(relaxed)
-	if dec := gkRelaxed.EvaluatePermission(makePermReq("sh-rel-1", "shell", "Touch", `{"command":"touch internal/foo/a.go"}`)); !dec.Allowed {
-		t.Fatalf("expected in-worktree command allowed when DenyShellWrites=false, got %+v", dec)
+	for i, cmd := range []string{"touch internal/foo/a.go", "echo ok > internal/foo/a.go"} {
+		if dec := gkRelaxed.EvaluatePermission(makePermReq(fmt.Sprintf("sh-rel-ok-%d", i), "shell", "Write", fmt.Sprintf(`{"command":%q}`, cmd))); !dec.Allowed {
+			t.Fatalf("expected in-worktree command %q allowed when DenyShellWrites=false, got %+v", cmd, dec)
+		}
 	}
-	if dec := gkRelaxed.EvaluatePermission(makePermReq("sh-rel-2", "shell", "Escape", `{"command":"cat ../secret"}`)); dec.Allowed || dec.Reason != ReasonShellWriteBlocked {
-		t.Fatalf("expected worktree escape blocked even when DenyShellWrites=false, got %+v", dec)
+	for i, cmd := range []string{"cat ../secret", "cat $HOME/secret", "cd", "echo bad > ../escape.txt", "touch 'unterminated"} {
+		if dec := gkRelaxed.EvaluatePermission(makePermReq(fmt.Sprintf("sh-rel-bad-%d", i), "shell", "Escape", fmt.Sprintf(`{"command":%q}`, cmd))); dec.Allowed || dec.Reason != ReasonShellWriteBlocked {
+			t.Fatalf("expected escaping/malformed command %q blocked when DenyShellWrites=false, got %+v", cmd, dec)
+		}
 	}
 }
 

@@ -123,6 +123,7 @@ func TestParseRejectsInvalidPaths(t *testing.T) {
 		`{"web":{"command":"bun test","paths":["./"]}}`,
 		`{"web":{"command":"bun test","paths":["web/\u0000private_value"]}}`,
 		`{"web":{"command":"bun test","paths":["web/[unclosed"]}}`,
+		`{"web":{"command":"bun test","paths":["web/{a,b"]}}`,
 		`{"web":{"command":"bun test","accept_verified_scenarios":true,"paths":["web/"]}}`,
 		`{"web":{"command":"bun test","paths":["web/"],"private_value":1}}`,
 	} {
@@ -180,7 +181,13 @@ func TestCheckMatchesPaths(t *testing.T) {
 		{"**/*.sql", "internal/desk/sql/migrations/001.sql", true},
 		{"**/*.sql", "internal/desk/sql/migrations/001.txt", false},
 		{"internal/*/migrations/", "internal/desk/migrations/001.sql", true},
+		{"internal/*/migrations/", "internal/desk/migrations", true},
 		{"internal/*/migrations/", "internal/desk/other/001.sql", false},
+		{"docs/**/*.md", "docs/readme.md", true},
+		{"docs/**/*.{md,txt}", "docs/adr/0059.txt", true},
+		{"docs/**/*.{md,txt}", "docs/adr/0059.go", false},
+		{"**", "any/nested/file.go", true},
+		{"web/[unclosed", "web/a.ts", false},
 	}
 	for _, tc := range cases {
 		if got := MatchPath(tc.pattern, tc.file); got != tc.want {

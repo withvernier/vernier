@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
@@ -262,13 +263,8 @@ func normalizePathPattern(raw string) (string, error) {
 	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return "", fmt.Errorf("%w: invalid path pattern", errInvalid)
 	}
-	for seg := range strings.SplitSeq(cleaned, "/") {
-		if seg == "**" {
-			continue
-		}
-		if _, err := path.Match(seg, ""); err != nil {
-			return "", fmt.Errorf("%w: malformed glob pattern", errInvalid)
-		}
+	if !doublestar.ValidatePattern(cleaned) {
+		return "", fmt.Errorf("%w: malformed glob pattern", errInvalid)
 	}
 	if isDir {
 		return cleaned + "/", nil
@@ -371,7 +367,7 @@ func MatchProtectedPath(pattern, target string) bool {
 	}
 	foldedPat := foldProtectedPath(normPat)
 	foldedTarget := foldProtectedPath(strings.TrimSuffix(normTarget, "/"))
-	patHasGlob := strings.ContainsAny(foldedPat, "*?[")
+	patHasGlob := strings.ContainsAny(foldedPat, "*?[{")
 	patTrim := strings.TrimSuffix(foldedPat, "/")
 	if !patHasGlob {
 		if foldedTarget == patTrim || strings.HasPrefix(foldedTarget, patTrim+"/") {
@@ -389,9 +385,9 @@ func matchGlobUnderDir(foldedPat, foldedDir string) bool {
 	patIsDir := strings.HasSuffix(foldedPat, "/")
 	patTrim := strings.TrimSuffix(foldedPat, "/")
 	patSegs := strings.Split(patTrim, "/")
-	dirSegs := strings.Split(foldedDir, "/")
 	for k := 1; k <= len(patSegs); k++ {
-		if !matchGlobSegments(patSegs[:k], dirSegs) {
+		prefix := strings.Join(patSegs[:k], "/")
+		if ok, err := doublestar.Match(prefix, foldedDir); err != nil || !ok {
 			continue
 		}
 		if k < len(patSegs) || patIsDir || patSegs[k-1] == "**" {
@@ -415,45 +411,22 @@ func MatchPath(pattern, file string) bool {
 }
 
 func matchNormalizedPattern(pattern, file string) bool {
-	hasGlob := strings.ContainsAny(pattern, "*?[")
+	hasGlob := strings.ContainsAny(pattern, "*?[{")
 	if strings.HasSuffix(pattern, "/") {
+		prefix := strings.TrimSuffix(pattern, "/")
 		if !hasGlob {
-			prefix := strings.TrimSuffix(pattern, "/")
 			return file == prefix || strings.HasPrefix(file, prefix+"/")
+		}
+		if ok, err := doublestar.Match(prefix, file); err == nil && ok {
+			return true
 		}
 		pattern += "**"
 	}
 	if !hasGlob {
 		return file == pattern
 	}
-	return matchGlobSegments(strings.Split(pattern, "/"), strings.Split(file, "/"))
-}
-
-func matchGlobSegments(patSegs, fileSegs []string) bool {
-	n := len(fileSegs)
-	prev := make([]bool, n+1)
-	curr := make([]bool, n+1)
-	prev[0] = true
-	for _, seg := range patSegs {
-		clear(curr)
-		if seg == "**" {
-			curr[0] = prev[0]
-			for j := 1; j <= n; j++ {
-				curr[j] = prev[j] || curr[j-1]
-			}
-		} else {
-			for j := 1; j <= n; j++ {
-				if !prev[j-1] {
-					continue
-				}
-				if ok, err := path.Match(seg, fileSegs[j-1]); err == nil && ok {
-					curr[j] = true
-				}
-			}
-		}
-		prev, curr = curr, prev
-	}
-	return prev[n]
+	ok, err := doublestar.Match(pattern, file)
+	return err == nil && ok
 }
 
 func parseDerivedArtifactRules(raw json.RawMessage) ([]DerivedArtifactRule, error) {

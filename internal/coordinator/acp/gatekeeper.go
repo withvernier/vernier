@@ -9,6 +9,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
@@ -334,7 +338,11 @@ func (g *Gatekeeper) evaluateExecute(tc *PermissionToolCall, toolKind string) (P
 	cmdStr, cwd := tc.extractCommand()
 	cmdNorm := normalizeSpaces(cmdStr)
 	_, cwdOK := normalizePathInRoot(g.worktreeRoot, cwd)
-	if cmdNorm == "" || (cwd != "" && !cwdOK) || shellEscapesWorktree(cmdNorm, g.worktreeRoot) || (g.denyShellWrites && !isReadOnlyShellCommand(cmdNorm)) {
+	if cmdNorm == "" || (cwd != "" && !cwdOK) {
+		return PermissionDecision{Kind: PermissionKindRejectOnce, Reason: ReasonShellWriteBlocked, ToolKind: toolKind, Command: cmdNorm}, cmdNorm
+	}
+	file, ok := parseShellFile(cmdStr)
+	if !ok || shellFileEscapesWorktree(file, g.worktreeRoot) || (g.denyShellWrites && (len(file.Stmts) != 1 || !isReadOnlyStmt(file.Stmts[0]))) {
 		return PermissionDecision{Kind: PermissionKindRejectOnce, Reason: ReasonShellWriteBlocked, ToolKind: toolKind, Command: cmdNorm}, cmdNorm
 	}
 	reason := ReasonShellAllowed
@@ -386,63 +394,165 @@ func pathMatchesAllowed(relSlash string, allowedPaths []string) bool {
 		if protected != "" && trimmed != protected && !strings.HasPrefix(trimmed, protected+"/") {
 			continue
 		}
-		if (isDir && (relSlash == trimmed || strings.HasPrefix(relSlash, trimmed+"/"))) || (!isDir && (relSlash == trimmed || (strings.ContainsAny(trimmed, "*?[") && matchSegments(strings.Split(trimmed, "/"), strings.Split(relSlash, "/"))))) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchSegments(pSegs, tSegs []string) bool {
-	for len(pSegs) > 0 {
-		if pSegs[0] == "**" {
-			for i := 0; i <= len(tSegs); i++ {
-				if len(pSegs) == 1 || matchSegments(pSegs[1:], tSegs[i:]) {
-					return true
-				}
+		if isDir {
+			if relSlash == trimmed || strings.HasPrefix(relSlash, trimmed+"/") {
+				return true
 			}
-			return false
-		}
-		if len(tSegs) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pSegs[0], tSegs[0]); err != nil || !ok {
-			return false
-		}
-		pSegs, tSegs = pSegs[1:], tSegs[1:]
-	}
-	return len(tSegs) == 0
-}
-
-func shellEscapesWorktree(cmd, worktreeRoot string) bool {
-	for _, tok := range strings.Fields(cmd) {
-		clean := strings.Trim(tok, "\"'`,;()|&")
-		if clean == "" || clean == "/dev/null" {
-			continue
-		}
-		check := clean
-		if _, val, ok := strings.Cut(clean, "="); ok {
-			check = val
-		}
-		_, inRoot := normalizePathInRoot(worktreeRoot, clean)
-		if slices.Contains(strings.Split(filepath.ToSlash(check), "/"), "..") || strings.HasPrefix(clean, "~/") || clean == "~" || (strings.HasPrefix(clean, "/") && worktreeRoot != "" && !inRoot) {
+		} else if relSlash == trimmed {
 			return true
+		} else if strings.ContainsAny(trimmed, "*?[{") {
+			if ok, err := doublestar.Match(trimmed, relSlash); err == nil && ok {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func isReadOnlyShellCommand(cmd string) bool {
-	if slices.ContainsFunc([]string{">", ";", "&&", "||", "`", "$(", "\n", "\r", "<(", ">("}, func(op string) bool { return strings.Contains(cmd, op) }) {
+func parseShellFile(raw string) (*syntax.File, bool) {
+	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, 0) {
+		return nil, false
+	}
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(raw), "")
+	return file, err == nil && file != nil && len(file.Stmts) > 0
+}
+
+func shellFileEscapesWorktree(file *syntax.File, worktreeRoot string) bool {
+	escaped := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if escaped || n == nil {
+			return false
+		}
+		switch node := n.(type) {
+		case *syntax.CallExpr:
+			if worktreeRoot != "" && isEscapingCD(node.Args) {
+				escaped = true
+			}
+		case *syntax.Word:
+			if token, ok := decodeShellWord(node, false); !ok || tokenEscapesWorktree(token, worktreeRoot) {
+				escaped = true
+			}
+		}
+		return !escaped
+	})
+	return escaped
+}
+
+func isEscapingCD(args []*syntax.Word) bool {
+	if len(args) == 0 {
 		return false
 	}
-	for _, stage := range strings.Split(cmd, "|") {
-		tokens := strings.Fields(strings.TrimSpace(stage))
-		if len(tokens) == 0 || !isReadOnlyStage(filepath.Base(tokens[0]), tokens[1:]) {
+	bin, ok := decodeShellWord(args[0], true)
+	if !ok || bin != "cd" {
+		return false
+	}
+	if len(args) == 1 {
+		return true
+	}
+	arg, ok := decodeShellWord(args[1], true)
+	return !ok || arg == "-"
+}
+
+func tokenEscapesWorktree(token, worktreeRoot string) bool {
+	clean := strings.TrimSpace(token)
+	_, val, _ := strings.Cut(clean, "=")
+	for _, c := range []string{clean, val} {
+		if c == "" || c == "/dev/null" {
+			continue
+		}
+		if slices.Contains(strings.Split(filepath.ToSlash(c), "/"), "..") || c == "~" || strings.HasPrefix(c, "~/") {
+			return true
+		}
+		if strings.HasPrefix(c, "/") && worktreeRoot != "" {
+			if _, inRoot := normalizePathInRoot(worktreeRoot, c); !inRoot {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isReadOnlyStmt(stmt *syntax.Stmt) bool {
+	if stmt == nil || stmt.Cmd == nil || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 {
+		return false
+	}
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(cmd.Assigns) > 0 || len(cmd.Args) == 0 {
 			return false
+		}
+		tokens := make([]string, 0, len(cmd.Args))
+		for _, w := range cmd.Args {
+			tok, ok := decodeShellWord(w, true)
+			if !ok {
+				return false
+			}
+			tokens = append(tokens, tok)
+		}
+		return isReadOnlyStage(filepath.Base(tokens[0]), tokens[1:])
+	case *syntax.BinaryCmd:
+		return cmd.Op == syntax.Pipe && isReadOnlyStmt(cmd.X) && isReadOnlyStmt(cmd.Y)
+	default:
+		return false
+	}
+}
+
+func decodeShellWord(w *syntax.Word, strictStatic bool) (string, bool) {
+	if w == nil || len(w.Parts) == 0 {
+		return "", !strictStatic
+	}
+	var b strings.Builder
+	if !appendShellWordParts(&b, w.Parts, false, strictStatic) {
+		return "", false
+	}
+	return b.String(), true
+}
+
+func appendShellWordParts(b *strings.Builder, parts []syntax.WordPart, inDouble, strictStatic bool) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			val, err := expandShellLit(p, inDouble)
+			if err != nil {
+				return false
+			}
+			b.WriteString(val)
+		case *syntax.SglQuoted:
+			val := p.Value
+			if p.Dollar {
+				var err error
+				if val, err = expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}}); err != nil {
+					return false
+				}
+			}
+			b.WriteString(val)
+		case *syntax.DblQuoted:
+			if !appendShellWordParts(b, p.Parts, true, strictStatic) {
+				return false
+			}
+		default:
+			if strictStatic {
+				return false
+			}
+			if pe, ok := p.(*syntax.ParamExp); ok && pe.Param != nil && pe.Param.Value == "HOME" {
+				b.WriteByte('~')
+			} else {
+				b.WriteByte('$')
+			}
 		}
 	}
 	return true
+}
+
+func expandShellLit(lit *syntax.Lit, inDouble bool) (string, error) {
+	if inDouble {
+		return expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{&syntax.DblQuoted{Parts: []syntax.WordPart{lit}}}})
+	}
+	if strings.HasPrefix(lit.Value, "~") {
+		rest, err := expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: lit.Value[1:]}}})
+		return "~" + rest, err
+	}
+	return expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{lit}})
 }
 
 func isReadOnlyStage(bin string, args []string) bool {
