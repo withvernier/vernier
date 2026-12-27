@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -114,11 +115,16 @@ func (c Dispatcher) SyncCompatible(
 			}
 		}
 		profileID, profile, hasProfile := defaultID, defaultProfile, hasDefault
+		recommended := false
 		if useRecommendation && !coordinator.IsPlanDispatch(part.Part) && len(recommendations) > 0 {
 			workload := ClassifyReliabilityWorkload(part.Paths, part.Title, nil)
 			if rec, ok := recommendations[dispatchReliabilityWorkload(workload)]; ok {
 				profileID, profile, hasProfile = rec.id, rec.profile, true
+				recommended = true
 			}
+		}
+		if !recommended {
+			profileID, profile, hasProfile = SelectFastDispatchProfile(runnersCfg, profileID, profile, hasProfile, part, lookPath, os.LookupEnv)
 		}
 		params := c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev)
 		if part.StackBase != nil && len(part.StackBase.ExtraParents) > 0 {
@@ -179,10 +185,16 @@ func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Pa
 			baseRef = sbSHA
 		}
 	}
-	pathsJSON, err := json.Marshal(part.Paths)
-	c.reportErr("coordinator.marshal_dispatch_paths", err)
-	if len(pathsJSON) == 0 {
+	var pathsJSON []byte
+	if len(part.Paths) == 0 {
 		pathsJSON = []byte("[]")
+	} else {
+		var err error
+		pathsJSON, err = json.Marshal(part.Paths)
+		c.reportErr("coordinator.marshal_dispatch_paths", err)
+		if len(pathsJSON) == 0 {
+			pathsJSON = []byte("[]")
+		}
 	}
 	return dbgen.CoordinatorUpsertPendingDispatchParams{
 		TaskID: taskID, TaskKey: part.Task, TaskTitle: part.Title, PartKey: part.Part,
