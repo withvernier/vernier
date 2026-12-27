@@ -21,6 +21,9 @@ func isExtraReadOnlyCommand(base string, args []string) (handled bool, ok bool, 
 	case "golangci-lint":
 		ok, reason = isReadOnlyGolangciLint(args)
 		return true, ok, reason
+	case "kubectl":
+		ok, reason = isReadOnlyKubectl(args)
+		return true, ok, reason
 	default:
 		return false, false, ""
 	}
