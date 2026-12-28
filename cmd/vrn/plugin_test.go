@@ -243,6 +243,13 @@ func setupLocalPluginFixture(t *testing.T) (home, bundledDir, helperPath, script
 	t.Helper()
 	home, bundledDir = t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("VRN_RUNTIME_PORTS_DIR", filepath.Join(home, "ports"))
+	for _, key := range []string{"VRN_PORT", "VRN_SERVER_URL", "VRN_PROJECT", "VRN_REPO", "VRN_PROFILE", "VRN_TOKEN", "VRN_OPERATOR_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	if err := os.Unsetenv("VRN_PORT"); err != nil {
+		t.Fatal(err)
+	}
 	origOpts := pluginDiscoverOptsFn
 	pluginDiscoverOptsFn = func() plugins.DiscoverOptions {
 		return plugins.DiscoverOptions{

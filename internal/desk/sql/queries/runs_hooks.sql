@@ -38,7 +38,11 @@ WHERE u.ended_at IS NULL
   AND (
       sqlc.arg(task_filter)::text = ''
       OR u.task_id::text = sqlc.arg(task_filter)::text
-      OR ('VRN-' || i.number) = sqlc.arg(task_filter)::text
+      OR i.number = CASE
+          WHEN upper(btrim(sqlc.arg(task_filter)::text)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$'
+           AND pg_input_is_valid(split_part(upper(btrim(sqlc.arg(task_filter)::text)), '-', 2), 'integer')
+          THEN split_part(upper(btrim(sqlc.arg(task_filter)::text)), '-', 2)::int
+      END
   )
 ORDER BY i.number ASC, u.id ASC;
 

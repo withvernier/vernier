@@ -52,29 +52,31 @@ type OAuthConfig struct {
 	AllowInsecureHTTPForTest bool
 }
 
-// LoadOAuthConfigFromEnv reads OAuth provider settings from standard VRN_OAUTH_* env vars
-// and runtimeconfig (auth.allowed_oauth_issuers and auth.session_ttl / VRN_AUTH_SESSION_TTL).
-func LoadOAuthConfigFromEnv() OAuthConfig {
-	allowlist := ParseCSVList(os.Getenv("VRN_OAUTH_ISSUER_ALLOWLIST"))
-	var sessionTTL time.Duration
-	if rc, err := runtimeconfig.Load(); err == nil {
-		allowlist = mergeUniqueStrings(allowlist, rc.Auth.AllowedOAuthIssuers)
-		if rc.Auth.SessionTTL > 0 {
-			sessionTTL = rc.Auth.SessionTTL
+// LoadOAuthConfig builds OAuthConfig from preloaded runtimeconfig.Auth and an optional
+// env lookup function for provider client credentials and self-hosted endpoints.
+func LoadOAuthConfig(authCfg runtimeconfig.Auth, lookup func(string) string) OAuthConfig {
+	get := func(key string) string {
+		if lookup == nil {
+			return ""
 		}
-	} else if rawTTL := strings.TrimSpace(os.Getenv("VRN_AUTH_SESSION_TTL")); rawTTL != "" {
-		if d, pErr := time.ParseDuration(rawTTL); pErr == nil && d > 0 {
-			sessionTTL = d
-		}
+		return strings.TrimSpace(lookup(key))
+	}
+	allowlist := mergeUniqueStrings(nil, authCfg.AllowedOAuthIssuers)
+	if rawAllowlist := get("VRN_OAUTH_ISSUER_ALLOWLIST"); rawAllowlist != "" {
+		allowlist = mergeUniqueStrings(ParseCSVList(rawAllowlist), allowlist)
+	}
+	defaultRole := normalizeProjectRole(authCfg.OAuthDefaultRole)
+	if defaultRole == "" {
+		defaultRole = normalizeProjectRole(get("VRN_OAUTH_DEFAULT_ROLE"))
 	}
 	cfg := OAuthConfig{
 		IssuerAllowlist: allowlist,
-		DefaultRole:     normalizeProjectRole(os.Getenv("VRN_OAUTH_DEFAULT_ROLE")),
-		SessionTTL:      sessionTTL,
+		DefaultRole:     defaultRole,
+		SessionTTL:      authCfg.SessionTTL,
 	}
-	if id, sec := strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_CLIENT_ID")), strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_CLIENT_SECRET")); id != "" && sec != "" {
-		base := strings.TrimRight(strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_URL")), "/")
-		apiBase := strings.TrimRight(strings.TrimSpace(os.Getenv("VRN_OAUTH_GITHUB_API_URL")), "/")
+	if id, sec := get("VRN_OAUTH_GITHUB_CLIENT_ID"), get("VRN_OAUTH_GITHUB_CLIENT_SECRET"); id != "" && sec != "" {
+		base := strings.TrimRight(get("VRN_OAUTH_GITHUB_URL"), "/")
+		apiBase := strings.TrimRight(get("VRN_OAUTH_GITHUB_API_URL"), "/")
 		if base == "" {
 			base = "https://github.com"
 		}
@@ -87,20 +89,26 @@ func LoadOAuthConfigFromEnv() OAuthConfig {
 		}
 		cfg.GitHub = &OAuthProviderConfig{Name: "github", BaseURL: base, APIBaseURL: apiBase, ClientID: id, ClientSecret: sec}
 	}
-	if id, sec := strings.TrimSpace(os.Getenv("VRN_OAUTH_GITLAB_CLIENT_ID")), strings.TrimSpace(os.Getenv("VRN_OAUTH_GITLAB_CLIENT_SECRET")); id != "" && sec != "" {
-		base := strings.TrimRight(strings.TrimSpace(os.Getenv("VRN_OAUTH_GITLAB_URL")), "/")
+	if id, sec := get("VRN_OAUTH_GITLAB_CLIENT_ID"), get("VRN_OAUTH_GITLAB_CLIENT_SECRET"); id != "" && sec != "" {
+		base := strings.TrimRight(get("VRN_OAUTH_GITLAB_URL"), "/")
 		if base == "" {
 			base = "https://gitlab.com"
 		}
 		cfg.GitLab = &OAuthProviderConfig{Name: "gitlab", BaseURL: base, APIBaseURL: base, ClientID: id, ClientSecret: sec}
 	}
-	if id, sec := strings.TrimSpace(os.Getenv("VRN_OAUTH_GITEA_CLIENT_ID")), strings.TrimSpace(os.Getenv("VRN_OAUTH_GITEA_CLIENT_SECRET")); id != "" && sec != "" {
-		base := strings.TrimRight(strings.TrimSpace(os.Getenv("VRN_OAUTH_GITEA_URL")), "/")
+	if id, sec := get("VRN_OAUTH_GITEA_CLIENT_ID"), get("VRN_OAUTH_GITEA_CLIENT_SECRET"); id != "" && sec != "" {
+		base := strings.TrimRight(get("VRN_OAUTH_GITEA_URL"), "/")
 		if base != "" {
 			cfg.Gitea = &OAuthProviderConfig{Name: "gitea", BaseURL: base, APIBaseURL: base, ClientID: id, ClientSecret: sec}
 		}
 	}
 	return cfg
+}
+
+// LoadOAuthConfigFromEnv reads OAuth provider settings via the centralized runtimeconfig
+// loader and provider credential environment variables.
+func LoadOAuthConfigFromEnv() OAuthConfig {
+	return LoadOAuthConfig(loadAuthRuntimeConfig(), os.Getenv)
 }
 
 // EnabledProviders returns sorted names of all valid, allowlisted configured providers.

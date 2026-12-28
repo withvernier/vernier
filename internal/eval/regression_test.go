@@ -9,31 +9,53 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-type goFixtureRepo struct {
-	t   *testing.T
-	dir string
-}
+var (
+	evalFixtureRootOnce sync.Once
+	evalFixtureRootDir  string
+	evalFixtureRootErr  error
 
-func newGoFixtureRepo(t *testing.T) *goFixtureRepo {
-	t.Helper()
-	dir := t.TempDir()
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
+	goFixtureTplOnce sync.Once
+	goFixtureTplDir  string
+	goFixtureTplErr  error
+
+	evalRepoTplOnce   sync.Once
+	evalRepoTplDir    string
+	evalRepoTplCommit string
+	evalRepoTplTree   string
+	evalRepoTplErr    error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if evalFixtureRootDir != "" {
+		_ = os.RemoveAll(evalFixtureRootDir)
 	}
-	f := &goFixtureRepo{t: t, dir: dir}
-	f.git("init", "-b", "main", "--template=")
-	f.write("go.mod", "module example.com/evalfixture\n\ngo 1.24\n")
-	return f
+	os.Exit(code)
 }
 
-func (f *goFixtureRepo) git(args ...string) string {
-	f.t.Helper()
-	cmd := exec.CommandContext(f.t.Context(), "git", append([]string{
-		"-C", f.dir,
+func evalFixtureTemplateRoot() (string, error) {
+	evalFixtureRootOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "vrn-eval-fixture-tpl-*")
+		if err != nil {
+			evalFixtureRootErr = err
+			return
+		}
+		if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil {
+			dir = resolved
+		}
+		evalFixtureRootDir = dir
+	})
+	return evalFixtureRootDir, evalFixtureRootErr
+}
+
+func runEvalTestGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{
+		"-C", dir,
 		"-c", "user.name=Eval Tester",
 		"-c", "user.email=eval@example.invalid",
 		"-c", "core.hooksPath=/dev/null",
@@ -48,9 +70,115 @@ func (f *goFixtureRepo) git(args ...string) string {
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		f.t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		return "", fmt.Errorf("git %v failed: %w\n%s", args, err, string(out))
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
+}
+
+func evalTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := runEvalTestGit(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func getGoFixtureTemplate() (string, error) {
+	goFixtureTplOnce.Do(func() {
+		root, err := evalFixtureTemplateRoot()
+		if err != nil {
+			goFixtureTplErr = err
+			return
+		}
+		dir := filepath.Join(root, "go-fixture")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			goFixtureTplErr = err
+			return
+		}
+		if _, err := runEvalTestGit(context.Background(), dir, "init", "-b", "main", "--template="); err != nil {
+			goFixtureTplErr = err
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/evalfixture\n\ngo 1.24\n"), 0o600); err != nil {
+			goFixtureTplErr = err
+			return
+		}
+		goFixtureTplDir = dir
+	})
+	return goFixtureTplDir, goFixtureTplErr
+}
+
+func getEvalTestRepoTemplate() (dir, commitSHA, treeSHA string, err error) {
+	evalRepoTplOnce.Do(func() {
+		root, rootErr := evalFixtureTemplateRoot()
+		if rootErr != nil {
+			evalRepoTplErr = rootErr
+			return
+		}
+		d := filepath.Join(root, "eval-repo")
+		if mkErr := os.MkdirAll(d, 0o700); mkErr != nil {
+			evalRepoTplErr = mkErr
+			return
+		}
+		ctx := context.Background()
+		if _, gitErr := runEvalTestGit(ctx, d, "init", "-b", "main", "--template="); gitErr != nil {
+			evalRepoTplErr = gitErr
+			return
+		}
+		if wErr := os.WriteFile(filepath.Join(d, "hello.txt"), []byte("committed-content\n"), 0o600); wErr != nil {
+			evalRepoTplErr = wErr
+			return
+		}
+		if _, gitErr := runEvalTestGit(ctx, d, "add", "--", "hello.txt"); gitErr != nil {
+			evalRepoTplErr = gitErr
+			return
+		}
+		if _, gitErr := runEvalTestGit(ctx, d, "commit", "-m", "initial commit"); gitErr != nil {
+			evalRepoTplErr = gitErr
+			return
+		}
+		cSHA, cErr := runEvalTestGit(ctx, d, "rev-parse", "--verify", "HEAD^{commit}")
+		if cErr != nil {
+			evalRepoTplErr = cErr
+			return
+		}
+		tSHA, tErr := runEvalTestGit(ctx, d, "rev-parse", "--verify", "HEAD^{tree}")
+		if tErr != nil {
+			evalRepoTplErr = tErr
+			return
+		}
+		evalRepoTplDir = d
+		evalRepoTplCommit = cSHA
+		evalRepoTplTree = tSHA
+	})
+	return evalRepoTplDir, evalRepoTplCommit, evalRepoTplTree, evalRepoTplErr
+}
+
+type goFixtureRepo struct {
+	t   *testing.T
+	dir string
+}
+
+func newGoFixtureRepo(t *testing.T) *goFixtureRepo {
+	t.Helper()
+	tplDir, err := getGoFixtureTemplate()
+	if err != nil {
+		t.Fatalf("init go fixture template: %v", err)
+	}
+	dir := t.TempDir()
+	if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil {
+		dir = resolved
+	}
+	if err := os.CopyFS(dir, os.DirFS(tplDir)); err != nil {
+		t.Fatalf("copy go fixture template: %v", err)
+	}
+	return &goFixtureRepo{t: t, dir: dir}
+}
+
+func (f *goFixtureRepo) git(args ...string) string {
+	f.t.Helper()
+	return evalTestGit(f.t, f.dir, args...)
 }
 
 func (f *goFixtureRepo) write(rel, content string) {
@@ -77,11 +205,13 @@ func (f *goFixtureRepo) refsSnapshot() string {
 }
 
 func TestEvaluateRegressionNewTestConfirmsFix(t *testing.T) {
+	t.Parallel()
 	t.Run("new regression test added with fix reproduces assertion failure on base and passes on head", assertNewRegressionTestConfirmsFix)
 	t.Run("existing subtest unchanged between base and head confirms fix without overlay", assertExistingSubtestConfirmsFix)
 }
 
 func assertNewRegressionTestConfirmsFix(t *testing.T) {
+	t.Parallel()
 	repo := newGoFixtureRepo(t)
 	repo.write("calc/calc.go", `package calc
 
@@ -202,6 +332,7 @@ func verifyConfirmedRegressionReport(t *testing.T, r RegressionReport, baseCommi
 }
 
 func assertExistingSubtestConfirmsFix(t *testing.T) {
+	t.Parallel()
 	repo := newGoFixtureRepo(t)
 	repo.write("calc/calc.go", "package calc\n\nfunc Double(x int) int { return x }\n")
 	repo.write("calc/calc_test.go", `package calc
@@ -244,6 +375,7 @@ func TestDoubleCases(t *testing.T) {
 }
 
 func TestEvaluateRegressionCancelAndErrorPreserveRepoAndRefs(t *testing.T) {
+	t.Parallel()
 	repo := newGoFixtureRepo(t)
 	repo.write("calc/calc.go", "package calc\n\nimport \"time\"\n\nfunc Slow() int {\n\ttime.Sleep(10 * time.Second)\n\treturn 1\n}\n")
 	baseCommit, _ := repo.commitAll("base slow")

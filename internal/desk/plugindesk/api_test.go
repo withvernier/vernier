@@ -73,7 +73,12 @@ func TestPluginsAPIHelperProcess(t *testing.T) {
 	if err != nil {
 		os.Exit(2)
 	}
-	srv, err := pluginapi.NewServer(testPluginsAPIManifest(), pluginapi.ServerOptions{
+	manifest := testPluginsAPIManifest()
+	withTools := slices.Contains(os.Args, "--vrn-tools-provide")
+	if withTools {
+		manifest.Capabilities = append(manifest.Capabilities, pluginapi.CapabilityToolsProvide)
+	}
+	srv, err := pluginapi.NewServer(manifest, pluginapi.ServerOptions{
 		OnInitialize: func(context.Context, pluginapi.InitContext) error { return nil },
 		OnHealth: func(context.Context) (pluginapi.HealthResult, error) {
 			msg := "healthy"
@@ -85,6 +90,11 @@ func TestPluginsAPIHelperProcess(t *testing.T) {
 	})
 	if err != nil {
 		os.Exit(2)
+	}
+	if withTools {
+		_ = srv.Handle(pluginapi.MethodToolsList, func(context.Context, json.RawMessage) (any, error) {
+			return pluginapi.ToolsListResult{Tools: []pluginapi.PluginToolSpec{{Name: "demo.read", Description: "Read demo", ReadOnly: true}}}, nil
+		})
 	}
 	if err := srv.Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		os.Exit(3)
@@ -126,9 +136,12 @@ func setupTestPluginFixtureWithManifest(t *testing.T, dirName, binName string, m
 	return pluginsDir, binPath
 }
 
-func setupTestRuntimeAndMux(t *testing.T) (*Runtime, *http.ServeMux, string, pluginapi.Manifest) {
+func setupTestRuntimeAndMux(t *testing.T, manifests ...pluginapi.Manifest) (*Runtime, *http.ServeMux, string, pluginapi.Manifest) {
 	t.Helper()
 	manifest := testPluginsAPIManifest()
+	if len(manifests) > 0 {
+		manifest = manifests[0]
+	}
 	pluginsDir, binPath := setupTestPluginFixtureWithManifest(t, "demo", "vrn-plugin-demo", manifest)
 	t.Setenv("VRN_PLUGINS_DIR", pluginsDir)
 	t.Setenv("HOME", t.TempDir())
@@ -146,6 +159,10 @@ func setupTestRuntimeAndMux(t *testing.T) (*Runtime, *http.ServeMux, string, plu
 		t.Fatalf("NewSecretBox: %v", err)
 	}
 	discOpts := plugins.DiscoverOptions{PluginsDir: pluginsDir, DisableSystemDir: true, DisableUserDir: true}
+	extraArgs := []string{"-test.run=^TestPluginsAPIHelperProcess$", "--", "--vrn-plugins-api-helper"}
+	if slices.Contains(manifest.Capabilities, pluginapi.CapabilityToolsProvide) {
+		extraArgs = append(extraArgs, "--vrn-tools-provide")
+	}
 	reg, err := plugins.NewRegistry(plugins.RegistryOptions{
 		Discover:        discOpts,
 		PinStore:        plugins.NewPinStore(filepath.Join(t.TempDir(), "pins.json")),
@@ -156,7 +173,7 @@ func setupTestRuntimeAndMux(t *testing.T) (*Runtime, *http.ServeMux, string, plu
 		ShutdownGrace:   300 * time.Millisecond,
 		DisableSandbox:  true,
 		ExtraArgsForPlugin: func(plugins.DiscoveredPlugin) []string {
-			return []string{"-test.run=^TestPluginsAPIHelperProcess$", "--", "--vrn-plugins-api-helper"}
+			return extraArgs
 		},
 	})
 	if err != nil {
@@ -472,5 +489,85 @@ func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 	}
 	if cleanups.Load() != 3 {
 		t.Fatalf("expected 3 cleanups total, got %d", cleanups.Load())
+	}
+}
+
+func TestTrustSeparatesConfigSchemaFromToolSchema(t *testing.T) {
+	rt, h, _, manifest := setupTestRuntimeAndMux(t)
+	wantConfigSHA, err := plugins.ComputeConfigSchemaSHA256(manifest)
+	if err != nil {
+		t.Fatalf("ComputeConfigSchemaSHA256: %v", err)
+	}
+
+	// 1. Default POST /trust with empty body records manifest hash into ConfigSchemaSHA256
+	// and leaves ToolSchemaSHA256 empty (never overwriting runtime tool schema pin with manifest hash).
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", ""); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (empty) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok := rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != "" {
+		t.Fatalf("ToolSchemaSHA256 = %q, want empty after default trust", st.ToolSchemaSHA256)
+	}
+
+	// 2. Explicit tool_schema_sha256 pins ToolSchemaSHA256 independently from ConfigSchemaSHA256.
+	explicitToolSHA := strings.Repeat("a", 64)
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust",
+		`{"tool_schema_sha256":"`+explicitToolSHA+`"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (explicit tool schema) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok = rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != explicitToolSHA {
+		t.Fatalf("ToolSchemaSHA256 = %q, want %q", st.ToolSchemaSHA256, explicitToolSHA)
+	}
+
+	// 3. Re-trusting without tool_schema_sha256 preserves existing ToolSchemaSHA256 and keeps ConfigSchemaSHA256 intact.
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (re-trust empty json) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok = rt.reg.Get(manifest.ID)
+	if !ok {
+		t.Fatalf("plugin %s missing from registry", manifest.ID)
+	}
+	if st.ConfigSchemaSHA256 != wantConfigSHA {
+		t.Fatalf("ConfigSchemaSHA256 after re-trust = %q, want %q", st.ConfigSchemaSHA256, wantConfigSHA)
+	}
+	if st.ToolSchemaSHA256 != explicitToolSHA {
+		t.Fatalf("ToolSchemaSHA256 after re-trust = %q, want preserved %q", st.ToolSchemaSHA256, explicitToolSHA)
+	}
+}
+
+func TestTrustAutoPinsToolSchemaForToolsProvide(t *testing.T) {
+	manifest := testPluginsAPIManifest()
+	manifest.Capabilities = append(manifest.Capabilities, pluginapi.CapabilityToolsProvide)
+	rt, h, _, manifest := setupTestRuntimeAndMux(t, manifest)
+	wantToolSHA, err := pluginapi.CanonicalToolSpecsSHA256([]pluginapi.PluginToolSpec{{Name: "demo.read", Description: "Read demo", ReadOnly: true}})
+	if err != nil {
+		t.Fatalf("CanonicalToolSpecsSHA256: %v", err)
+	}
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", ""); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (auto-probe) = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, ok := rt.reg.Get(manifest.ID)
+	if !ok || st.ToolSchemaSHA256 != wantToolSHA || st.ToolSchemaSHA256 == st.ConfigSchemaSHA256 {
+		t.Fatalf("auto-pinned status = (%+v, %v), want ToolSchemaSHA256=%q", st, ok, wantToolSHA)
+	}
+	explicitSHA := strings.Repeat("c", 64)
+	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+manifest.ID+"/trust", `{"tool_schema_sha256":"`+explicitSHA+`"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /trust (explicit) = %d: %s", rec.Code, rec.Body.String())
+	}
+	if st, _ = rt.reg.Get(manifest.ID); st.ToolSchemaSHA256 != explicitSHA {
+		t.Fatalf("explicit ToolSchemaSHA256 = %q, want %q", st.ToolSchemaSHA256, explicitSHA)
 	}
 }

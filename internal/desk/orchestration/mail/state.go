@@ -4,8 +4,15 @@ package mail
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
@@ -15,9 +22,28 @@ import (
 )
 
 const (
-	StateModeFull    = "full"
-	StateModeSummary = "summary"
+	StateModeFull               = "full"
+	StateModeSummary            = "summary"
+	integrationsCacheTTL        = 1500 * time.Millisecond
+	integrationsCacheMaxEntries = 32
 )
+
+type integrationsCacheKey struct {
+	cache                        *StateCache
+	project, active, checkout    string
+	dirty                        bool
+	gitFingerprint, rawDigest    [32]byte
+}
+
+type cachedIntegrationsEntry struct {
+	expiresAt time.Time
+	plans     []gitcheck.Integration
+}
+
+var integrationsMemo struct {
+	mu      sync.Mutex
+	entries map[integrationsCacheKey]cachedIntegrationsEntry
+}
 
 // StateSnapshot is the typed response returned by GET /api/state.
 type StateSnapshot struct {
@@ -129,11 +155,82 @@ func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (Stat
 	if err != nil {
 		return StateSnapshot{}, err
 	}
-	snapshot.Merges = s.Source.Integrations(ctx, raw)
+	snapshot.Merges = s.cachedIntegrations(ctx, snapshot, raw)
 	snapshot.Unblocks = loaded.unblocks
 	snapshot.Risks = loaded.risks
 	snapshot.Data = raw
 	return snapshot, nil
+}
+
+func (s State) cachedIntegrations(ctx context.Context, snap StateSnapshot, raw json.RawMessage) []gitcheck.Integration {
+	if s.Cache == nil {
+		return s.Source.Integrations(ctx, raw)
+	}
+	key := integrationsCacheKey{
+		cache: s.Cache, project: snap.Project, active: snap.ActiveBranch,
+		checkout: snap.CheckoutBranch, dirty: snap.CheckoutDirty,
+		gitFingerprint: computeReposGitFingerprint(snap.Repos), rawDigest: sha256.Sum256(raw),
+	}
+	now := time.Now()
+	integrationsMemo.mu.Lock()
+	if entry, ok := integrationsMemo.entries[key]; ok && now.Before(entry.expiresAt) {
+		plans := cloneIntegrationsSlice(entry.plans)
+		integrationsMemo.mu.Unlock()
+		return plans
+	}
+	integrationsMemo.mu.Unlock()
+
+	plans := s.Source.Integrations(ctx, raw)
+	integrationsMemo.mu.Lock()
+	if integrationsMemo.entries == nil {
+		integrationsMemo.entries = make(map[integrationsCacheKey]cachedIntegrationsEntry, 8)
+	}
+	if len(integrationsMemo.entries) >= integrationsCacheMaxEntries {
+		clear(integrationsMemo.entries)
+	}
+	integrationsMemo.entries[key] = cachedIntegrationsEntry{expiresAt: time.Now().Add(integrationsCacheTTL), plans: cloneIntegrationsSlice(plans)}
+	integrationsMemo.mu.Unlock()
+	return plans
+}
+
+func computeReposGitFingerprint(repos map[string]gitcheck.Repository) [32]byte {
+	if len(repos) == 0 {
+		return [32]byte{}
+	}
+	keys := make([]string, 0, len(repos))
+	for k := range repos {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		r := repos[k]
+		_, _ = h.Write([]byte(k + "\x00" + r.Path + "\x00" + r.Branch + "\x00"))
+		if r.Path == "" {
+			continue
+		}
+		for _, rel := range []string{"HEAD", "packed-refs", "index", filepath.Join("refs", "heads", r.Branch)} {
+			if info, err := os.Stat(filepath.Join(r.Path, ".git", rel)); err == nil {
+				_, _ = h.Write([]byte(rel + ":" + strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10) + "\x00"))
+			}
+		}
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func cloneIntegrationsSlice(in []gitcheck.Integration) []gitcheck.Integration {
+	if in == nil {
+		return nil
+	}
+	out := make([]gitcheck.Integration, len(in))
+	for i, p := range in {
+		p.Commits, p.Tasks, p.Warnings = slices.Clone(p.Commits), slices.Clone(p.Tasks), slices.Clone(p.Warnings)
+		p.DirtyPaths, p.Conflicts, p.BatchConflicts = slices.Clone(p.DirtyPaths), slices.Clone(p.Conflicts), slices.Clone(p.BatchConflicts)
+		out[i] = p
+	}
+	return out
 }
 
 func (s State) readAndFilterState(

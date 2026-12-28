@@ -31,11 +31,12 @@ var (
 
 // TrustPin records operator-approved cryptographic digests for one plugin.
 type TrustPin struct {
-	PluginID          string `json:"plugin_id"`
-	Version           string `json:"version"`
-	BinarySHA256      string `json:"binary_sha256"`
-	ToolSchemaSHA256  string `json:"tool_schema_sha256,omitempty"`
-	PermissionsDigest string `json:"permissions_digest,omitempty"`
+	PluginID           string `json:"plugin_id"`
+	Version            string `json:"version"`
+	BinarySHA256       string `json:"binary_sha256"`
+	ConfigSchemaSHA256 string `json:"config_schema_sha256,omitempty"`
+	ToolSchemaSHA256   string `json:"tool_schema_sha256,omitempty"`
+	PermissionsDigest  string `json:"permissions_digest,omitempty"`
 }
 
 // Validate checks structural invariants of a TrustPin.
@@ -46,6 +47,9 @@ func (p TrustPin) Validate() error {
 	}
 	if !isValidSHA256Hex(p.BinarySHA256) {
 		return fmt.Errorf("%w: invalid binary_sha256 for %q", ErrPinMismatch, id)
+	}
+	if p.ConfigSchemaSHA256 != "" && !isValidSHA256Hex(p.ConfigSchemaSHA256) {
+		return fmt.Errorf("%w: invalid config_schema_sha256 for %q", ErrSchemaDrift, id)
 	}
 	if p.ToolSchemaSHA256 != "" && !isValidSHA256Hex(p.ToolSchemaSHA256) {
 		return fmt.Errorf("%w: invalid tool_schema_sha256 for %q", ErrSchemaDrift, id)
@@ -104,6 +108,7 @@ func (s *PinStore) LoadPins() (map[string]TrustPin, error) {
 	for _, pin := range payload.Pins {
 		pin.PluginID = strings.TrimSpace(pin.PluginID)
 		pin.BinarySHA256 = strings.ToLower(strings.TrimSpace(pin.BinarySHA256))
+		pin.ConfigSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ConfigSchemaSHA256))
 		pin.ToolSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ToolSchemaSHA256))
 		pin.PermissionsDigest = strings.ToLower(strings.TrimSpace(pin.PermissionsDigest))
 		if err := pin.Validate(); err != nil {
@@ -126,6 +131,7 @@ func (s *PinStore) SavePins(pins map[string]TrustPin) error {
 		}
 		pin.PluginID = strings.TrimSpace(pin.PluginID)
 		pin.BinarySHA256 = strings.ToLower(strings.TrimSpace(pin.BinarySHA256))
+		pin.ConfigSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ConfigSchemaSHA256))
 		pin.ToolSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ToolSchemaSHA256))
 		pin.PermissionsDigest = strings.ToLower(strings.TrimSpace(pin.PermissionsDigest))
 		if err := pin.Validate(); err != nil {
@@ -236,6 +242,23 @@ func VerifyToolSchemaPin(gotHash, expectedHash string) error {
 		return fmt.Errorf("%w: got %s, want %s", ErrSchemaDrift, got, expected)
 	}
 	return nil
+}
+
+// VerifyConfigSchemaPin verifies a manifest/config schema SHA-256 digest against the
+// pinned ConfigSchemaSHA256 using constant-time comparison. Fails closed on drift or missing pin.
+func VerifyConfigSchemaPin(gotHash, expectedHash string) error {
+	return VerifyToolSchemaPin(gotHash, expectedHash)
+}
+
+// ComputeConfigSchemaSHA256 returns the deterministic SHA-256 digest of a JSON-serializable
+// plugin manifest or config schema, kept distinct from runtime tools/list ToolSchemaSHA256.
+func ComputeConfigSchemaSHA256(schema any) (string, error) {
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return "", fmt.Errorf("marshal config schema: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // ComputeToolSchemaSHA256 returns the deterministic SHA-256 digest of a JSON-serializable tool schema.

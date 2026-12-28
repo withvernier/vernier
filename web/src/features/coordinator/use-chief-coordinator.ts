@@ -1,15 +1,18 @@
 import * as React from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { DeskApiError } from "@/api/mutator";
 import { invalidateDeskState } from "@/api/desk/sse";
 import {
-  getGetCoordinatorCardsQueryKey, getGetCoordinatorChiefStatusQueryKey,
+  getCoordinatorCards, getGetCoordinatorCardsQueryKey, getGetCoordinatorChiefStatusQueryKey,
   getGetCoordinatorIntakeQueryKey, getGetCoordinatorStatusQueryKey, getGetStateQueryKey,
   postCoordinatorCardDecide, postCoordinatorChiefSessionReset, postCoordinatorChiefWake,
   postCoordinatorDispatchResume, postCoordinatorIntakeEnqueue,
   useGetCoordinatorCards, useGetCoordinatorChiefStatus, useGetCoordinatorIntake,
 } from "@/api/generated/desk";
+import {
+  clearExpiredCardId, decideCardWithConflictRetry, describeDecideCardOutcome,
+  isConflict409Error, pruneTerminalExpiredCards,
+} from "./card-conflict-retry";
 import {
   attachChiefCoordinatorSSE, getChiefUnreadCount, incrementChiefUnread,
   markChiefRead, parseChiefSSEPayload, subscribeChiefUnread, subscribeSharedChiefSSE,
@@ -30,7 +33,7 @@ import { useChiefChatHistory, type ChiefHistorySyncReason } from "./use-chief-ch
 
 export {
   attachChiefCoordinatorSSE, getChiefUnreadCount, incrementChiefUnread,
-  markChiefRead, parseChiefSSEPayload, subscribeChiefUnread, type ChiefSSEEvent,
+  isConflict409Error, markChiefRead, parseChiefSSEPayload, subscribeChiefUnread, type ChiefSSEEvent,
 };
 
 const CHIEF_PROFILE_STORAGE_KEY = "vrn.coordinator.chief_profile";
@@ -42,16 +45,6 @@ function readStoredProfile(key: string): string {
 
 function writeStoredProfile(key: string, value: string): void {
   writeScopedStorageItem(key, value || null);
-}
-
-export function isConflict409Error(err: unknown): boolean {
-  if (err instanceof DeskApiError && err.status === 409) return true;
-  if (!err || typeof err !== "object") return false;
-  const record = err as { status?: unknown; code?: unknown; message?: unknown };
-  if (record.status === 409 || record.code === 409) return true;
-  if (typeof record.code === "string" && record.code.toLowerCase() === "conflict") return true;
-  const msg = typeof record.message === "string" ? record.message.toLowerCase() : "";
-  return msg.includes("409") || msg.includes("conflict") || msg.includes("expired") || msg.includes("state_digest");
 }
 
 function invalidateChiefQueries(queryClient: QueryClient) {
@@ -243,26 +236,22 @@ function useChiefCardAndIntakeActions(
     async (id: number, req: CoordinatorCardDecideRequest): Promise<CoordinatorCardDecideResponse | null> => {
       setBusyAction(`card:${id}`);
       try {
-        const res = await postCoordinatorCardDecide(id, req);
-        setExpiredCardIds((prev) => {
-          if (!(id in prev)) return prev;
-          const next = { ...prev };
-          delete next[id];
-          return next;
+        const outcome = await decideCardWithConflictRetry(id, req, {
+          decide: postCoordinatorCardDecide,
+          refreshCards: async () => {
+            const fresh = await getCoordinatorCards();
+            queryClient.setQueryData(getGetCoordinatorCardsQueryKey(), fresh);
+            return fresh;
+          },
         });
+        const fb = describeDecideCardOutcome(outcome, req);
+        if (fb.expiredAction === "clear") setExpiredCardIds((prev) => clearExpiredCardId(prev, id));
+        else if (fb.expiredAction === "set") setExpiredCardIds((prev) => ({ ...prev, [id]: fb.expiredMessage ?? "" }));
         invalidateChiefQueries(queryClient);
-        if (req.decision === "accept") void invalidateDeskState(queryClient);
-        toast.success(req.decision === "accept" ? res.execution_note || "Карточка принята" : "Карточка отклонена");
-        return res;
+        if (fb.invalidateDesk) void invalidateDeskState(queryClient);
+        toast[fb.toastKind](fb.toastMessage);
+        return fb.res;
       } catch (err) {
-        if (isConflict409Error(err)) {
-          const msg = err instanceof Error ? err.message : "Состояние проекта изменилось (409). Пересоберите карточку.";
-          setExpiredCardIds((prev) => ({ ...prev, [id]: msg }));
-          invalidateChiefQueries(queryClient);
-          void invalidateDeskState(queryClient);
-          toast.warning("Карточка устарела (409) — пересоберите план Шефа");
-          return null;
-        }
         toast.error(err instanceof Error ? err.message : "Ошибка решения по карточке");
         return null;
       } finally {
@@ -525,6 +514,9 @@ export function useChiefCoordinator(
   }, [enabled, isViewingActiveSession, cardsQuery.data, history.historyCards, history.historySession?.id, history.selectedSessionId]);
 
   const cardsStateDigest = cardsQuery.data?.state_digest || chiefStatus?.state_digest || "";
+  React.useEffect(() => {
+    setExpiredCardIds((prev) => pruneTerminalExpiredCards(prev, cards));
+  }, [cards]);
   const intakeJobs = React.useMemo(
     () => (loadIntake && Array.isArray(intakeQuery.data?.jobs) ? intakeQuery.data.jobs : []),
     [loadIntake, intakeQuery.data],

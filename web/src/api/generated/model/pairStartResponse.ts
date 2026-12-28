@@ -10,10 +10,14 @@ export interface PairStartResponse {
   allowed_paths: string[] | null;
   base_sha: string;
   branch: string;
+  initial_tree_sha?: string;
+  live_ref?: string;
+  mode?: string;
   part: string;
   rev: number;
   root: string;
   run_id: number;
+  session_mode?: string;
   task_id: string;
   task_key: string;
 }

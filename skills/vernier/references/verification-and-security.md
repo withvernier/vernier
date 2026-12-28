@@ -20,11 +20,14 @@ vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -tes
 - `mutation` (при `-mutate`, `ADR-0036`) - diff-scoped AST-мутационный гейт по изменённым строкам Go-файлов относительно `-mutate-base` (по умолчанию `HEAD~1`, до `-mutate-max 16` мутантов классов `rel_op`, `bool_op`, `bool_lit`, `boundary`): `mutants_generated`, `mutants_killed`, `mutants_survived`, `mutation_score`, `incomplete`, `findings`; работает **fail-closed** — при `incomplete: true` (таймаут/пропуск/ошибки сборки) или `mutation_score < -mutate-min-score` выставляет `passed: false`;
 - `evidence_sha256` - криптографический дайджест отчёта `evaluate` (связанный с `bootstrap` и `facts_v1`);
 - `outcome_recorded` - `true`, если `vrn-desk` зафиксировал прогон для текущего `run` и `tree_sha`;
-- `scenario_evidence` - готовый объект `openspec.ScenarioEvidence` (при переданном `-scenario`), содержащий точный `sha`, `tree_sha` и верифицированный формат `report`:
-  - для обычного прогона: `eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=<N> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`;
-  - для регрессии BASE vs HEAD: `regression=confirmed test=<test_id> test_sha256=<hash> base=<base_sha>(tree:<base_tree>,assertion_failed) head=<head_sha>(tree:<head_tree>,passed) overlay=<bool> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`.
+- `evidence` и `scenario_evidence` - готовые объекты `openspec.ScenarioEvidence` при переданном `-scenario` (**флаг `-scenario` повторяемый**):
+  - при **1** `-scenario`: отчёт содержит **и** `.evidence` (массив длины 1), **и** `.scenario_evidence` (объект);
+  - при **`>= 2`** `-scenario` в одном вызове: отчёт содержит **только `.evidence` (массив)**, а `.scenario_evidence` опускается (`nil`);
+  - формат `report`:
+    - для обычного прогона: `eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=<N> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`;
+    - для регрессии BASE vs HEAD: `regression=confirmed test=<test_id> test_sha256=<hash> base=<base_sha>(tree:<base_tree>,assertion_failed) head=<head_sha>(tree:<head_tree>,passed) overlay=<bool> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`.
 
-> **Важно**: корневой JSON-вывод `evaluate` - это **не** формат `submit -evidence`. Для `submit -evidence` нужно извлечь поле `.scenario_evidence` каждого прогона в JSON-массив.
+> **Важно**: корневой JSON-вывод `evaluate` - это **не** формат `submit -evidence`. Для `submit -evidence -` нужно передать JSON-массив `.evidence` (или `[.scenario_evidence]` для одиночного прогона).
 
 ### Сравнение BASE и HEAD (`-compare-base` и регрессия `go` / `bun` / `junit`)
 
@@ -86,16 +89,44 @@ vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -tes
 }
 ```
 
-Безопасная сборка массива `.scenario_evidence` через временные файлы (в `zsh` **не используй `echo "$EV"`** — встроенный `echo` портит escape-последовательности в JSON; используй `python3`/`jq` и `printf '%s'`):
+Безопасная сборка массива `.evidence` **без записи в `/tmp/`** (в `implement`-фазе `PreToolUse` блокирует выход за границу workspace, включая `/tmp/`; в `zsh` **никогда не используй `echo "$EV"`**, используй `printf '%s\n'`):
 
 ```sh
-vrn agent evaluate -ref HEAD -scenario "<CHECK_1>" -cmd "<cmd1>" > /tmp/ev1.json
-vrn agent evaluate -ref HEAD -scenario "<CHECK_2>" -cmd "<cmd2>" > /tmp/ev2.json
-EV_JSON=$(python3 -c 'import json,sys; print(json.dumps([json.load(open(p))["scenario_evidence"] for p in sys.argv[1:]], ensure_ascii=False))' /tmp/ev1.json /tmp/ev2.json)
-# альтернатива с jq: EV_JSON=$(jq -cs '[.[].scenario_evidence]' /tmp/ev1.json /tmp/ev2.json)
-printf '%s' "$EV_JSON" | vrn agent submit VRN-N -rev "$REV" -part R1 -run "$RUN" -sha "$(git rev-parse HEAD)" -evidence - -body "..."
-rm -f /tmp/ev1.json /tmp/ev2.json
+# 1) Один или несколько сценариев на один набор -cmd (прямой пайп):
+vrn agent evaluate -ref HEAD -scenario "<CHECK_1>" -scenario "<CHECK_2>" -cmd "<cmd>" \
+  | jq -ce 'select(.passed and .outcome_recorded) | .evidence' \
+  | vrn agent submit VRN-N -rev "$REV" -part R1 -run "$RUN" -sha "$(git rev-parse HEAD)" -evidence - -body "..."
+
+# 2) Объединение нескольких отдельных evaluate-прогонов в памяти (implement-фаза):
+EV1=$(vrn agent evaluate -ref HEAD -scenario "<CHECK_1>" -cmd "<cmd1>" | jq -ce 'select(.passed and .outcome_recorded) | .evidence // [.scenario_evidence]') &&
+EV2=$(vrn agent evaluate -ref HEAD -scenario "<CHECK_2>" -cmd "<cmd2>" | jq -ce 'select(.passed and .outcome_recorded) | .evidence // [.scenario_evidence]') &&
+REV=$(vrn agent show -compact VRN-N | jq -r '.rev') &&
+printf '%s\n%s\n' "$EV1" "$EV2" | jq -cs 'add' \
+  | vrn agent submit VRN-N -rev "$REV" -part R1 -run "$RUN" -sha "$(git rev-parse HEAD)" -evidence - -body "..."
 ```
+
+## Stop-gate, `.vrn/checks.json`, `PolicyLease`, Co-edit и Trajectory Diagnostics
+
+- **`.vrn/checks.json` и `Stop-gate` (`internal/hook/stopgate.go`):**
+  - Строгий JSON (`DisallowUnknownFields`, <=256 KiB, без симлинков). Поля проверки: `id` (`^[a-z0-9][a-z0-9._-]{0,63}$`; зарезервированы `arch_check`, `config_invalid`), `argv` (прямой запуск без shell), `dir`, `timeout_sec` (default `120`, max `600`), `required` (default `true`), `when_changed` (glob-шаблоны, например `["**/*.go", "go.mod", "go.sum"]`).
+  - `when_changed` сверяется с `git status --porcelain=v1 -z -uall`; при отсутствии совпадений проверка помечается `skipped: true, passed: true`.
+  - Если сессия «чистая» (`SkipCleanSession`: нет привязки, фаза `spec`/`review`, или `WriteOps == 0 && FilesWritten == 0` при чистом `git status`), Stop-gate пропускается; после любых правок обязательно запускаются подходящие проверки `.vrn/checks.json` и `arch_check` (OpenSpec C4 + Reflexion).
+  - Stop-gate обязан зафиксировать `POST /api/check-outcome` (`source: "stop_gate"`, `tree_sha`) в `vrn-desk` (при недоступном Desk — fail-closed) и **блокирует завершение хода** при открытых `task_attention` (`waiting_worker` -> закрой через `vrn agent attention resolve`) или `config_invalid`.
+- **`PolicyLease` (`45s/60s`, `ADR-0053`, `ADR-0062`):** подписанная HMAC-SHA256 аренда (`DefaultPolicyLeaseTTL = 45s`, `MaxPolicyLeaseTTL = 60s`), кэшируемая в `$XDG_STATE_HOME/vrn-agent/hook-leases/`. Инвалидируется по структурному `lease_fingerprint` (`hold_active`, `taint_blocked`, `critical_status`, `allowed_paths`, `phase`, `plan_version`, `run_inactive`) и по SSE `policy_lease_invalidated`; при `hold_active` или `taint_blocked` никогда не кэшируется.
+- **Co-edit detection (`CoEditTracker`):** отслеживает SHA-256 записанных агентом файлов вне Git. При ручной правке человека `PreToolUse` блокирует запись (`coedit_conflict`); для снятия конфликта перечитай файл явным read-инструментом (`AcknowledgeReads`).
+- **Trajectory Diagnostics (`TrajectoryTracker`):** выдаёт `RotWarning` при `edit-thrashing` (`>= 4` правок одного файла подряд), `denied-loop` (`>= 3` отказов `pre_tool` подряд), `edit-fail-loop` (`>= 2` циклов правка -> падение тестов) и учитывает `blind_edits`.
+- **Ловушки `PreToolUse` по фазам:**
+  - Read-only (`spec`/`review`/unbound `main`/`hold_active=true`/`VRN_COORDINATOR_ROLE=chief`): разрешены `vrn`, `./bin/vrn` или абсолютный путь (запрещён `../../bin/vrn`), запрещены bare `VAR=$(...)`, `>`, `mktemp`, динамические `$CMD`; для `git worktree add` допустим только standalone-вызов в `.worktrees/<name>`.
+  - `implement`: запрещена запись вне `boundRoot` (включая `/tmp/` и `../`), мутация защищённых контрактов (`openspec/**`, `docs/adr/**`) без включения в `-path`, и opaque mutators (`python3 -c`, `node -e`, `awk`, `sed -f`, `git apply`, `patch`) со скрытыми путями.
+
+## Плагины (`ADR-0064`), `ToolsBridge` и конфигурация (`ADR-0065`)
+
+- **Операторские границы (`403` для агентов):** `/api/plugins`, `/api/plugins/*`, `/api/config/effective`, а также CLI-команды `vrn plugin`, `vrn rag`, `vrn config`, `vrn doctor`, `vrn login`, `vrn logout`.
+- **Агентский шлюз `ToolsBridge` (`/api/agent/plugins/{id}/{tools,tools/call,sources,sources/fetch}`):**
+  - Предоставляет агентам возможности `tools.provide` и `source.provide` доверенных out-of-process плагинов (`Manifest v1`, NDJSON JSON-RPC 2.0 over stdio, `FileRef`, секреты строго через `fd:3` AEAD).
+  - Схемы инструментов защищены `tool_schema_sha256` pinning (`paused_drift` fail-closed); write-инструменты требуют `bound_approval_digest` (`human_direct`).
+  - Все ответы `ToolsBridge` жёстко маркируются 2D IFC (`integrity: untrusted_external`, `prompt_surface: dynamic_tail_only`, `INV-002`).
+- **Дополнительные агентские команды проверки:** `vrn agent merge-checks list [-repo KEY]` (список A4-проверок слияния), `vrn agent artifact attach` (прикрепление скриншотов и логов).
 
 ## Тихие прогоны тестов и цепочка проверок
 
@@ -136,6 +167,7 @@ rm -f /tmp/ev1.json /tmp/ev2.json
 - Сервер `vrn-desk` отвечает `403 Forbidden` на агентские запросы:
   - решения A1–A4, изменение `control_level` (`PUT /api/coordinator/autonomy`), `POST /api/coordinator/autonomy/override`, приёмка, возврат, слияние Git, закрытие задач (`close_task`);
   - операторский `vrn pair` (`POST /api/pair/start|finish|abort`);
+  - управление плагинами (`/api/plugins`, `/api/plugins/*`) и эффективной конфигурацией (`/api/config/effective`);
   - чтение приватной зоны (`/api/zones?zone=private`);
   - запись в подтверждённую зону (`confirmed`);
   - снятие снимков синхронизации (`/api/sync/snapshot`).
@@ -151,4 +183,4 @@ rm -f /tmp/ev1.json /tmp/ev2.json
 - При нарушении границ запуск помечается `taint_run`: побочные эффекты (`check-write`, `submit`, `handoff`, `wave spawn`) отклоняются ошибкой `ErrTaintBlocked` (HTTP `403`). Метка taint **липко переносится** через `stop`, `start`, `handoff` и линию `wave` (`lineage-scoped`) до операторского `endorse_run`.
 - При `taint_run` немедленно останови изменения, зафиксируй причину через `progress` и передай контроль оператору.
 - Эпистемические утверждения (`claims`): `draft_link` и свидетельства с `integrity != "trusted"` не переводят утверждение в `verified`, а удаление исходного файла в Git переводит наблюдение в `stale_input`.
-- Запрещено читать или менять `operator.token`, `connector.token`, `.agents/hooks.json`, `.codex/hooks.json`, `.git/hooks/*`, `~/.codex/rules/vrn.rules` и установленные файлы навыка `vernier`, передавать `VRN_ALLOW_DIRECT_MAIN` / `VRN_HOOK_UNBOUND_MAIN`, а также вызывать операторские команды (`vrn setup`, `vrn init`, `vrn pair`, `vrn close`, `vrn backup`, `vrn worktree prune`).
+- Запрещено читать или менять `operator.token`, `connector.token`, `.agents/hooks.json`, `.codex/hooks.json`, `.git/hooks/*`, `~/.codex/rules/vrn.rules`, `.vernier/prompts` и установленные файлы навыка `vernier`, передавать `VRN_ALLOW_DIRECT_MAIN` / `VRN_HOOK_UNBOUND_MAIN` / `VRN_COORDINATOR_ROLE`, а также вызывать операторские команды (`vrn setup`, `vrn init`, `vrn pair`, `vrn close`, `vrn backup`, `vrn worktree prune`, `vrn desk`, `vrn demo`, `vrn open`, `vrn status`, `vrn hook`, `vrn plugin`, `vrn rag`, `vrn config`, `vrn doctor`, `vrn login`, `vrn logout`).

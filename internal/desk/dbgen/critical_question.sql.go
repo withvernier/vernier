@@ -167,6 +167,40 @@ func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) 
 	return task_id, err
 }
 
+const questionAnswerFreeText = `-- name: QuestionAnswerFreeText :one
+UPDATE question q
+SET options = CASE
+        WHEN $1::text = ANY(q.options) THEN q.options
+        WHEN cardinality(q.options) < 8 THEN array_append(q.options, $1::text)
+        WHEN q.options[8] <> q.recommended_option THEN array_append(q.options[1:7], $1::text)
+        ELSE array_append(q.options[1:6] || ARRAY[q.options[8]], $1::text)
+    END,
+    answer = $1::text,
+    answered_at = clock_timestamp(),
+    answered_by = $2::text
+FROM message_task mt
+LEFT JOIN current_plan p ON p.task_id = mt.task_id
+WHERE mt.message_id = q.letter_id
+  AND q.letter_id = $3::bigint
+  AND q.answer IS NULL
+  AND q.plan_rev = COALESCE(p.plan_rev, 0)
+  AND btrim($1::text) <> ''
+RETURNING mt.task_id::text AS task_id
+`
+
+type QuestionAnswerFreeTextParams struct {
+	Answer     string `json:"answer"`
+	AnsweredBy string `json:"answered_by"`
+	LetterID   int64  `json:"letter_id"`
+}
+
+func (q *Queries) QuestionAnswerFreeText(ctx context.Context, arg QuestionAnswerFreeTextParams) (string, error) {
+	row := q.db.QueryRow(ctx, questionAnswerFreeText, arg.Answer, arg.AnsweredBy, arg.LetterID)
+	var task_id string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
 const questionGetTaskKind = `-- name: QuestionGetTaskKind :one
 SELECT kind
 FROM task

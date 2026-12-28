@@ -8,13 +8,17 @@
 export interface PolicyLease {
   /** @nullable */
   allowed_paths: string[] | null;
+  critical_status?: string;
   expires_at: number;
+  hold_active?: boolean;
   issued_at: number;
+  lease_fingerprint?: string;
   part_key: string;
   phase: string;
   plan_version: number;
   rev: number;
   run_id: number;
   taint_blocked: boolean;
+  task_id?: string;
   task_key: string;
 }

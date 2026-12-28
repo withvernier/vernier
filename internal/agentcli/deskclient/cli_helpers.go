@@ -10,12 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/alecthomas/kong"
 
 	"vernier/internal/i18n"
 )
@@ -45,10 +49,256 @@ var WantsHelpFunc = func(args []string) bool {
 	return false
 }
 
-func Flags(name string) *flag.FlagSet {
-	f := flag.NewFlagSet(name, flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	return f
+type flagSpec struct {
+	name, usage, defValue string
+	isBool                bool
+	set                   func(string) error
+}
+
+// FlagSet parses command-line flags using github.com/alecthomas/kong while preserving
+// compatibility with legacy single-dash/double-dash flag declarations and Visit callbacks.
+type FlagSet struct {
+	name    string
+	specs   []*flagSpec
+	byName  map[string]*flagSpec
+	visited map[string]bool
+	args    []string
+}
+
+func Flags(name string) *FlagSet {
+	return &FlagSet{name: name, byName: map[string]*flagSpec{}, visited: map[string]bool{}}
+}
+
+func (f *FlagSet) addSpec(spec *flagSpec) {
+	if _, exists := f.byName[spec.name]; exists {
+		if idx := slices.IndexFunc(f.specs, func(s *flagSpec) bool { return s.name == spec.name }); idx >= 0 {
+			f.specs[idx] = spec
+		}
+	} else {
+		f.specs = append(f.specs, spec)
+	}
+	f.byName[spec.name] = spec
+}
+
+func (f *FlagSet) BoolVar(p *bool, name string, value bool, usage string) {
+	*p = value
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: strconv.FormatBool(value), isBool: true, set: func(raw string) error {
+		v, err := strconv.ParseBool(raw)
+		if err == nil {
+			*p = v
+		}
+		return err
+	}})
+}
+
+func (f *FlagSet) Bool(name string, value bool, usage string) *bool {
+	p := new(bool)
+	f.BoolVar(p, name, value, usage)
+	return p
+}
+
+func (f *FlagSet) IntVar(p *int, name string, value int, usage string) {
+	*p = value
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: strconv.Itoa(value), set: func(raw string) error {
+		v, err := strconv.ParseInt(raw, 0, strconv.IntSize)
+		if err == nil {
+			*p = int(v)
+		}
+		return err
+	}})
+}
+
+func (f *FlagSet) Int(name string, value int, usage string) *int {
+	p := new(int)
+	f.IntVar(p, name, value, usage)
+	return p
+}
+
+func (f *FlagSet) Int64Var(p *int64, name string, value int64, usage string) {
+	*p = value
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: strconv.FormatInt(value, 10), set: func(raw string) error {
+		v, err := strconv.ParseInt(raw, 0, 64)
+		if err == nil {
+			*p = v
+		}
+		return err
+	}})
+}
+
+func (f *FlagSet) Int64(name string, value int64, usage string) *int64 {
+	p := new(int64)
+	f.Int64Var(p, name, value, usage)
+	return p
+}
+
+func (f *FlagSet) StringVar(p *string, name string, value string, usage string) {
+	*p = value
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: value, set: func(raw string) error {
+		*p = raw
+		return nil
+	}})
+}
+
+func (f *FlagSet) String(name string, value string, usage string) *string {
+	p := new(string)
+	f.StringVar(p, name, value, usage)
+	return p
+}
+
+func (f *FlagSet) DurationVar(p *time.Duration, name string, value time.Duration, usage string) {
+	*p = value
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: value.String(), set: func(raw string) error {
+		v, err := time.ParseDuration(raw)
+		if err == nil {
+			*p = v
+		}
+		return err
+	}})
+}
+
+func (f *FlagSet) Duration(name string, value time.Duration, usage string) *time.Duration {
+	p := new(time.Duration)
+	f.DurationVar(p, name, value, usage)
+	return p
+}
+
+func (f *FlagSet) Var(value flag.Value, name string, usage string) {
+	bf, ok := value.(interface{ IsBoolFlag() bool })
+	f.addSpec(&flagSpec{name: name, usage: usage, defValue: value.String(), isBool: ok && bf.IsBoolFlag(), set: value.Set})
+}
+
+func (f *FlagSet) Func(name string, usage string, fn func(string) error) {
+	f.addSpec(&flagSpec{name: name, usage: usage, set: fn})
+}
+
+func (f *FlagSet) Parse(args []string) error {
+	f.visited = map[string]bool{}
+	f.args = nil
+
+	fields := make([]reflect.StructField, 0, len(f.specs)+1)
+	opts := make([]kong.Option, 0, len(f.specs)+5)
+	opts = append(opts, kong.Name(f.name), kong.Writers(io.Discard, io.Discard), kong.NoDefaultHelp(), kong.WithHyphenPrefixedParameters(true), kong.Exit(func(int) {}))
+	for i, spec := range f.specs {
+		typeName := "f" + strconv.Itoa(i)
+		fields = append(fields, reflect.StructField{
+			Name: "F" + strconv.Itoa(i),
+			Type: reflect.TypeOf(struct{}{}),
+			Tag:  reflect.StructTag(fmt.Sprintf(`name:%q type:%q`, spec.name, typeName)),
+		})
+		s := spec
+		apply := func(raw string) error {
+			if err := s.set(raw); err != nil {
+				return err
+			}
+			f.visited[s.name] = true
+			return nil
+		}
+		if s.isBool {
+			opts = append(opts, kong.NamedMapper(typeName, kongBoolFlagMapper{set: apply}))
+		} else {
+			opts = append(opts, kong.NamedMapper(typeName, kongValueFlagMapper{name: s.name, set: apply}))
+		}
+	}
+	fields = append(fields, reflect.StructField{Name: "Args", Type: reflect.TypeOf([]string(nil)), Tag: `arg:"" optional:""`})
+
+	targetVal := reflect.New(reflect.StructOf(fields))
+	parser, err := kong.New(targetVal.Interface(), opts...)
+	if err != nil {
+		return err
+	}
+	if _, err := parser.Parse(f.normalizeArgs(args)); err != nil {
+		return err
+	}
+	if parsedArgs, ok := targetVal.Elem().Field(len(f.specs)).Interface().([]string); ok {
+		f.args = parsedArgs
+	}
+	return nil
+}
+
+func (f *FlagSet) normalizeArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	afterTerminator, expectValue := false, false
+	for _, arg := range args {
+		if afterTerminator || expectValue {
+			out = append(out, arg)
+			expectValue = false
+			continue
+		}
+		if arg == "--" {
+			afterTerminator = true
+			out = append(out, arg)
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" || strings.HasPrefix(arg, "---") {
+			out = append(out, arg)
+			continue
+		}
+		single := !strings.HasPrefix(arg, "--")
+		stripped := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		name, hasEq := SplitFlagName(stripped)
+		if spec, ok := f.byName[name]; ok {
+			out = append(out, "--"+stripped)
+			expectValue = !hasEq && !spec.isBool
+		} else if single && len(name) > 1 {
+			out = append(out, "--"+stripped)
+		} else {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
+func (f *FlagSet) Args() []string { return f.args }
+func (f *FlagSet) NArg() int      { return len(f.args) }
+func (f *FlagSet) Arg(i int) string {
+	if i < 0 || i >= len(f.args) {
+		return ""
+	}
+	return f.args[i]
+}
+
+func (f *FlagSet) Visit(fn func(*flag.Flag)) {
+	names := make([]string, 0, len(f.visited))
+	for name := range f.visited {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if spec := f.byName[name]; spec != nil {
+			fn(&flag.Flag{Name: spec.name, Usage: spec.usage, DefValue: spec.defValue})
+		}
+	}
+}
+
+type kongBoolFlagMapper struct{ set func(string) error }
+
+func (kongBoolFlagMapper) IsBool() bool { return true }
+func (m kongBoolFlagMapper) Decode(ctx *kong.DecodeContext, _ reflect.Value) error {
+	raw := "true"
+	if ctx.Scan.Peek().Type == kong.FlagValueToken {
+		tok, err := ctx.Scan.PopValue("bool")
+		if err != nil {
+			return err
+		}
+		raw = tok.String()
+	}
+	return m.set(raw)
+}
+
+type kongValueFlagMapper struct {
+	name string
+	set  func(string) error
+}
+
+func (m kongValueFlagMapper) Decode(ctx *kong.DecodeContext, _ reflect.Value) error {
+	tok, err := ctx.Scan.PopValue("value")
+	if err != nil {
+		return err
+	}
+	if tok.IsEOL() {
+		return fmt.Errorf("flag needs an argument: -%s", m.name)
+	}
+	return m.set(tok.String())
 }
 
 type MultiFlag []string

@@ -58,8 +58,9 @@ type PluginStatus struct {
 	LastUsedAt       *time.Time             `json:"last_used_at,omitempty"`
 	SandboxMode      SandboxMode            `json:"sandbox_mode,omitempty"`
 	LastError        string                 `json:"last_error,omitempty"`
-	BinarySHA256     string                 `json:"binary_sha256,omitempty"`
-	ToolSchemaSHA256 string                 `json:"tool_schema_sha256,omitempty"`
+	BinarySHA256       string                 `json:"binary_sha256,omitempty"`
+	ConfigSchemaSHA256 string                 `json:"config_schema_sha256,omitempty"`
+	ToolSchemaSHA256   string                 `json:"tool_schema_sha256,omitempty"`
 }
 
 // RegistryOptions configures plugin discovery, pinning, secrets, sandboxing, and worker pools.
@@ -191,15 +192,19 @@ func (r *Registry) refreshBundledPinLocked(entry *pluginEntry, item DiscoveredPl
 		return false
 	}
 	updated := TrustPin{
-		PluginID:          item.ID,
-		Version:           cmp.Or(item.Version, existingPin.Version),
-		BinarySHA256:      strings.ToLower(item.BundledVerifiedSHA256),
-		ToolSchemaSHA256:  existingPin.ToolSchemaSHA256,
-		PermissionsDigest: existingPin.PermissionsDigest,
+		PluginID:           item.ID,
+		Version:            cmp.Or(item.Version, existingPin.Version),
+		BinarySHA256:       strings.ToLower(item.BundledVerifiedSHA256),
+		ConfigSchemaSHA256: existingPin.ConfigSchemaSHA256,
+		ToolSchemaSHA256:   existingPin.ToolSchemaSHA256,
+		PermissionsDigest:  existingPin.PermissionsDigest,
 	}
 	if item.Manifest != nil {
-		if sum, err := ComputeToolSchemaSHA256(*item.Manifest); err == nil {
-			updated.ToolSchemaSHA256 = sum
+		if sum, err := ComputeConfigSchemaSHA256(*item.Manifest); err == nil {
+			updated.ConfigSchemaSHA256 = sum
+			if !slices.Contains(item.Manifest.Capabilities, pluginapi.CapabilityToolsProvide) {
+				updated.ToolSchemaSHA256 = sum
+			}
 		}
 		if permSum, err := ComputePermissionsDigest(item.Manifest.Permissions); err == nil {
 			updated.PermissionsDigest = permSum
@@ -248,6 +253,7 @@ func (r *Registry) Trust(id string, pin TrustPin) error {
 	id = strings.TrimSpace(id)
 	pin.PluginID = cmp.Or(strings.TrimSpace(pin.PluginID), id)
 	pin.BinarySHA256 = strings.ToLower(strings.TrimSpace(pin.BinarySHA256))
+	pin.ConfigSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ConfigSchemaSHA256))
 	pin.ToolSchemaSHA256 = strings.ToLower(strings.TrimSpace(pin.ToolSchemaSHA256))
 	pin.PermissionsDigest = strings.ToLower(strings.TrimSpace(pin.PermissionsDigest))
 	if err := pin.Validate(); err != nil {
@@ -530,7 +536,9 @@ func snapshotEntry(entry *pluginEntry) PluginStatus {
 		st.Name, st.Capabilities = entry.discovered.Manifest.Name, slices.Clone(entry.discovered.Manifest.Capabilities)
 	}
 	if entry.pin != nil {
-		st.BinarySHA256, st.ToolSchemaSHA256 = entry.pin.BinarySHA256, entry.pin.ToolSchemaSHA256
+		st.BinarySHA256 = entry.pin.BinarySHA256
+		st.ConfigSchemaSHA256 = entry.pin.ConfigSchemaSHA256
+		st.ToolSchemaSHA256 = entry.pin.ToolSchemaSHA256
 	}
 	return st
 }

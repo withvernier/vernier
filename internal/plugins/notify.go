@@ -36,7 +36,15 @@ const (
 	NotifyStatusBlockedSecret      NotifyDispatchStatus = "blocked_secret"
 	NotifyStatusRejectedInvalid    NotifyDispatchStatus = "rejected_invalid"
 	NotifyStatusFailed             NotifyDispatchStatus = "failed"
+
+	defaultNotifyDedupeCooldown = time.Minute
 )
+
+type notifyDedupeRecord struct {
+	at       time.Time
+	digest   string
+	priority pluginapi.NotifyPriority
+}
 
 // NotifySender dispatches validated, redacted notify.v1 payloads over plugin IPC.
 // *Registry implements NotifySender.
@@ -91,14 +99,17 @@ type NotifyDispatcherConfig struct {
 // (4) coordinator.InterventionBudget throttling (P0 bypass, dedupe cooldown, deferred digest),
 // (5) out-of-process RPC dispatch through Registry.
 type NotifyDispatcher struct {
-	sender        NotifySender
-	budget        *coordinator.InterventionBudget
-	redactionMode pluginapi.NotifyRedactionMode
-	now           func() time.Time
+	sender         NotifySender
+	budget         *coordinator.InterventionBudget
+	redactionMode  pluginapi.NotifyRedactionMode
+	now            func() time.Time
+	dedupeCooldown time.Duration
 
-	mu       sync.Mutex
-	deferred []pluginapi.NotifyDigestItem
-	stats    NotifyDispatcherStats
+	mu             sync.Mutex
+	inFlightDedupe map[string]struct{}
+	sentDedupe     map[string]notifyDedupeRecord
+	deferred       []pluginapi.NotifyDigestItem
+	stats          NotifyDispatcherStats
 }
 
 // NewNotifyDispatcher constructs a NotifyDispatcher with validated defaults.
@@ -123,10 +134,13 @@ func NewNotifyDispatcher(cfg NotifyDispatcherConfig) (*NotifyDispatcher, error) 
 		budget = coordinator.NewInterventionBudget(bCfg)
 	}
 	return &NotifyDispatcher{
-		sender:        cfg.Sender,
-		budget:        budget,
-		redactionMode: mode,
-		now:           nowFn,
+		sender:         cfg.Sender,
+		budget:         budget,
+		redactionMode:  mode,
+		now:            nowFn,
+		dedupeCooldown: cmp.Or(max(time.Duration(0), cfg.BudgetConfig.DedupeCooldown), defaultNotifyDedupeCooldown),
+		inFlightDedupe: make(map[string]struct{}),
+		sentDedupe:     make(map[string]notifyDedupeRecord),
 	}, nil
 }
 
@@ -238,7 +252,17 @@ func (d *NotifyDispatcher) Dispatch(ctx context.Context, env NotifyEnvelope) (No
 		return NotifyDispatchResult{Status: NotifyStatusDeferredDigest, BudgetDecision: decision, StrippedRunes: stripped}, nil
 	}
 
-	return d.deliverAllowed(ctx, params, decision, stripped)
+	if reason, ok := d.reserveDedupe(params.Event); !ok {
+		d.incStat(func(s *NotifyDispatcherStats) { s.SuppressedCooldown++ })
+		dec := coordinator.BudgetDecision{Action: coordinator.BudgetActionSuppressCooldown, Reason: reason}
+		return NotifyDispatchResult{Status: NotifyStatusSuppressedCooldown, BudgetDecision: dec, StrippedRunes: stripped}, nil
+	}
+	delivered := false
+	defer func() { d.finishDedupe(params.Event, delivered) }()
+
+	res, err := d.deliverAllowed(ctx, params, decision, stripped)
+	delivered = err == nil && res.Status == NotifyStatusSent
+	return res, err
 }
 
 // FlushDigest sends all pending deferred notifications as a shift.summary event.
@@ -528,4 +552,45 @@ func (d *NotifyDispatcher) incStat(fn func(*NotifyDispatcherStats)) {
 	d.mu.Lock()
 	fn(&d.stats)
 	d.mu.Unlock()
+}
+
+func (d *NotifyDispatcher) reserveDedupe(ev pluginapi.NotifyEvent) (string, bool) {
+	key := strings.TrimSpace(ev.DedupeKey)
+	if key == "" {
+		return "", true
+	}
+	now, digest := d.now().UTC(), strings.TrimSpace(ev.StateDigest)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, busy := d.inFlightDedupe[key]; busy {
+		return "dedupe_in_flight", false
+	}
+	if d.dedupeCooldown > 0 && len(d.sentDedupe) > 0 {
+		maps.DeleteFunc(d.sentDedupe, func(_ string, rec notifyDedupeRecord) bool { return now.Sub(rec.at) >= d.dedupeCooldown })
+		if rec, ok := d.sentDedupe[key]; ok && (digest == "" || rec.digest == "" || digest == rec.digest) &&
+			!(ev.Priority == pluginapi.NotifyPriorityP0 && rec.priority != pluginapi.NotifyPriorityP0) {
+			return "dedupe_cooldown", false
+		}
+	}
+	if d.inFlightDedupe == nil {
+		d.inFlightDedupe = make(map[string]struct{})
+	}
+	d.inFlightDedupe[key] = struct{}{}
+	return "", true
+}
+
+func (d *NotifyDispatcher) finishDedupe(ev pluginapi.NotifyEvent, delivered bool) {
+	key := strings.TrimSpace(ev.DedupeKey)
+	if key == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.inFlightDedupe, key)
+	if delivered && d.dedupeCooldown > 0 {
+		if d.sentDedupe == nil {
+			d.sentDedupe = make(map[string]notifyDedupeRecord)
+		}
+		d.sentDedupe[key] = notifyDedupeRecord{at: d.now().UTC(), digest: strings.TrimSpace(ev.StateDigest), priority: ev.Priority}
+	}
 }

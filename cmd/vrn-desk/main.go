@@ -1,10 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -14,10 +14,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/alecthomas/kong"
 	"gopkg.in/yaml.v3"
 	"vernier/internal/desk"
 	"vernier/internal/desk/plugindesk"
@@ -40,23 +42,17 @@ func resolveDeskBuildInfo() desk.BuildInfo {
 		info.Version = "dev"
 	}
 	if bi, ok := debug.ReadBuildInfo(); ok {
-		var dirty bool
-		for _, setting := range bi.Settings {
-			switch setting.Key {
+		dirty := false
+		for _, s := range bi.Settings {
+			switch s.Key {
 			case "vcs.revision":
-				if info.Commit == "" && setting.Value != "" {
-					if len(setting.Value) > 12 {
-						info.Commit = setting.Value[:12]
-					} else {
-						info.Commit = setting.Value
-					}
+				if info.Commit == "" && s.Value != "" {
+					info.Commit = s.Value[:min(len(s.Value), 12)]
 				}
 			case "vcs.time":
-				if info.BuildTime == "" {
-					info.BuildTime = setting.Value
-				}
+				info.BuildTime = cmp.Or(info.BuildTime, s.Value)
 			case "vcs.modified":
-				dirty = setting.Value == "true"
+				dirty = s.Value == "true"
 			}
 		}
 		if dirty && info.Commit != "" && !strings.HasSuffix(info.Commit, "-dirty") {
@@ -110,23 +106,124 @@ const backupUsage = `vrn-desk backup COMMAND
   backup restore [-backup PATH | -file FILE] [-data DIR] [--dry-run] [PATH]
   backup prune   [-dir DIR] [--keep N]`
 
+type deskServeCLI struct {
+	Data                  string `name:"data" help:"Отдельный каталог приложения"`
+	Mode                  string `name:"mode" env:"VRN_MODE" help:"Режим сервера: local (по умолчанию) или remote (или VRN_MODE)"`
+	Listen                string `name:"listen" default:"127.0.0.1" help:"Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker; любой IP в remote)"`
+	Port                  int    `name:"port" default:"8791" help:"Локальный порт HTTP"`
+	PublicHost            string `name:"public-host" env:"VRN_DOCKER_PUBLIC_HOST" help:"Ожидаемый заголовок Host (loopback в local, произвольный хост в remote)"`
+	PublicURL             string `name:"public-url" env:"VRN_PUBLIC_URL" help:"Публичный URL сервера, например https://desk.example.com (или VRN_PUBLIC_URL)"`
+	TrustedProxies        string `name:"trusted-proxies" env:"VRN_TRUSTED_PROXIES" help:"Список доверенных reverse-proxy IP/CIDR через запятую (или VRN_TRUSTED_PROXIES)"`
+	RAGAllowedRoots       string `name:"rag-allowed-roots" env:"VRN_RAG_ALLOWED_ROOTS" help:"Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)"`
+	RunnerAllowedBinaries string `name:"runner-allowed-binaries" env:"VRN_RUNNER_ALLOWED_BINARIES" help:"Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)"`
+	MCPAllowedOrigins     string `name:"mcp-allowed-origins" env:"VRN_TRUSTED_MCP_ORIGINS" help:"Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)"`
+	DatabaseURL           string `name:"database-url" env:"VRN_DATABASE_URL" help:"Строка подключения внешнего PostgreSQL 17+ (или VRN_DATABASE_URL / DATABASE_URL)"`
+	DBMaxConns            int    `name:"db-max-conns" default:"0" help:"Максимальное число подключений к PostgreSQL (или VRN_DB_MAX_CONNS)"`
+	ContainerMode         bool   `name:"container-mode" help:"Контейнерный режим прав доступа к каталогам и конфигам (или VRN_CONTAINER_MODE)"`
+	Repo                  string `name:"repo" help:"Локальный Git-репозиторий для проверки своих задач"`
+	Branch                string `name:"branch" help:"Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)"`
+	Project               bool   `name:"project" help:"Рабочий режим без учебных данных, требуется -repo"`
+	Maildir               string `name:"maildir" help:"Каталог входящих файлов .eml"`
+	Notify                bool   `name:"notify" help:"Отправлять нативные Desktop-уведомления ОС о новых запросах L1–L3"`
+	UIDir                 string `name:"ui-dir" env:"VRN_UI_DIR" help:"Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)"`
+	PGMode                string `name:"pg-mode" env:"VRN_PG_MODE" help:"Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)"`
+	PluginsDir            string `name:"plugins-dir" help:"Каталог официальных out-of-process плагинов (или VRN_PLUGINS_DIR)"`
+	PluginsCustomDir      string `name:"plugins-custom-dir" help:"Каталог пользовательских плагинов (или VRN_PLUGINS_CUSTOM_DIR)"`
+	PluginsPinsFile       string `name:"plugins-pins-file" help:"Файл закреплённых SHA-256 пинов плагинов (или VRN_PLUGIN_PINS_FILE)"`
+	PluginsAllowCustom    bool   `name:"plugins-allow-custom" help:"Разрешить загрузку пользовательских плагинов (по умолчанию false в --mode=remote; или VRN_PLUGINS_ALLOW_CUSTOM)"`
+}
+
+type deskBackupCLI struct {
+	Create struct {
+		Data, Out, Backup, File, DSN string
+		Extra                        []string `arg:"" optional:""`
+	} `cmd:""`
+	Verify struct {
+		Backup, File string
+		Args         []string `arg:"" optional:""`
+	} `cmd:""`
+	Restore struct {
+		Backup, File, Data string
+		DryRun             bool     `name:"dry-run"`
+		Args               []string `arg:"" optional:""`
+	} `cmd:""`
+	Prune struct {
+		Dir, Out string
+		Keep     int      `default:"5"`
+		Args     []string `arg:"" optional:""`
+	} `cmd:""`
+}
+
+func hasDeskFlagExplicit(kctx *kong.Context, name string) bool {
+	return kctx != nil && slices.ContainsFunc(kctx.Path, func(p *kong.Path) bool {
+		return p != nil && p.Flag != nil && p.Flag.Name == name
+	})
+}
+
+func normalizeDeskFlags(args []string, boolFlags map[string]bool) ([]string, error) {
+	out := make([]string, 0, len(args))
+	afterTerminator, expectValue, lastFlag := false, false, ""
+	for _, arg := range args {
+		if afterTerminator || expectValue {
+			out, expectValue = append(out, arg), false
+		} else if arg == "--" {
+			afterTerminator, out = true, append(out, arg)
+		} else if strings.HasPrefix(arg, "-") && arg != "-" && !strings.HasPrefix(arg, "---") {
+			single := !strings.HasPrefix(arg, "--")
+			stripped := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+			name, _, hasEq := strings.Cut(stripped, "=")
+			if single && len(name) > 1 {
+				out = append(out, "--"+stripped)
+			} else {
+				out = append(out, arg)
+			}
+			if !hasEq && !boolFlags[name] {
+				expectValue, lastFlag = true, name
+			}
+		} else {
+			out = append(out, arg)
+		}
+	}
+	if expectValue {
+		return nil, fmt.Errorf("flag needs an argument: -%s", lastFlag)
+	}
+	return out, nil
+}
+
+func parseDeskSilentKong(name string, target any, args []string, boolFlags map[string]bool) (*kong.Context, error) {
+	parser, err := kong.New(target, kong.Name(name), kong.Writers(io.Discard, io.Discard), kong.NoDefaultHelp(), kong.WithHyphenPrefixedParameters(true), kong.Exit(func(int) {}))
+	if err != nil {
+		return nil, err
+	}
+	norm, err := normalizeDeskFlags(args, boolFlags)
+	if err != nil {
+		return nil, err
+	}
+	return parser.Parse(norm)
+}
+
 func printRuntimeConfig(out io.Writer, args []string) error {
-	flags := flag.NewFlagSet("config", flag.ContinueOnError)
-	data := flags.String("data", "", "Дополнительно проверить копии в каталоге данных")
-	if err := flags.Parse(args); err != nil {
+	var cli struct {
+		Data    string   `name:"data" help:"Дополнительно проверить копии в каталоге данных"`
+		Project []string `arg:"" optional:""`
+	}
+	if _, err := parseDeskSilentKong("config", &cli, args, nil); err != nil {
 		return err
 	}
-	if flags.NArg() > 1 {
+	if len(cli.Project) > 1 {
 		return errors.New("vrn-desk config [-data DIR] [project-key]")
 	}
-	project := flags.Arg(0)
+	project := ""
+	if len(cli.Project) == 1 {
+		project = cli.Project[0]
+	}
 	cfg, err := runtimeconfig.LoadForProject(project)
 	if err != nil {
 		return err
 	}
 	var status *desk.BackupStatus
-	if *data != "" {
-		report, err := desk.InspectBackups(context.Background(), *data, cfg.Backup)
+	if cli.Data != "" {
+		report, err := desk.InspectBackups(context.Background(), cli.Data, cfg.Backup)
 		if err != nil {
 			return err
 		}
@@ -141,6 +238,70 @@ func printRuntimeConfig(out io.Writer, args []string) error {
 		AutoBackup bool                 `yaml:"auto_backup"`
 		Status     *desk.BackupStatus   `yaml:"backup_status,omitempty"`
 	}{cfg, cfg.Sources, desk.AutoBackupEnabled(), status})
+}
+
+func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (serveOptions, plugindesk.PluginConfig, string, bool, bool, error) {
+	var cli deskServeCLI
+	exited, exitCode := false, 0
+	parser, err := kong.New(&cli, kong.Name("vrn-desk"), kong.Writers(out, errOut), kong.WithHyphenPrefixedParameters(true), kong.Exit(func(code int) { exited, exitCode = true, code }))
+	if err != nil {
+		return serveOptions{}, plugindesk.PluginConfig{}, "", false, false, err
+	}
+	boolFlags := map[string]bool{"h": true, "help": true, "container-mode": true, "project": true, "notify": true, "plugins-allow-custom": true}
+	norm, err := normalizeDeskFlags(args, boolFlags)
+	if err != nil {
+		return serveOptions{}, plugindesk.PluginConfig{}, "", false, false, err
+	}
+	kctx, err := parser.Parse(norm)
+	if exited {
+		if exitCode == 0 {
+			return serveOptions{}, plugindesk.PluginConfig{}, "", false, true, nil
+		}
+		return serveOptions{}, plugindesk.PluginConfig{}, "", false, false, errors.New("некорректные аргументы vrn-desk")
+	}
+	if err != nil {
+		return serveOptions{}, plugindesk.PluginConfig{}, "", false, false, err
+	}
+	pluginEnv, defaultDir := plugindesk.PluginConfigFromEnv(), filepath.Join(home, ".vernier")
+	if !hasDeskFlagExplicit(kctx, "data") {
+		cli.Data = defaultDir
+	}
+	if !hasDeskFlagExplicit(kctx, "plugins-dir") {
+		cli.PluginsDir = pluginEnv.PluginsDir
+	}
+	if !hasDeskFlagExplicit(kctx, "plugins-custom-dir") {
+		cli.PluginsCustomDir = pluginEnv.CustomDir
+	}
+	if !hasDeskFlagExplicit(kctx, "plugins-pins-file") {
+		cli.PluginsPinsFile = pluginEnv.PinsFile
+	}
+	if !hasDeskFlagExplicit(kctx, "container-mode") {
+		cli.ContainerMode = runtimeconfig.IsContainerMode()
+	}
+	notifyExplicit, allowCustomExplicit := hasDeskFlagExplicit(kctx, "notify"), hasDeskFlagExplicit(kctx, "plugins-allow-custom")
+	if !notifyExplicit {
+		cli.Notify = desk.NotifyEnabledFromEnv()
+	}
+	if !allowCustomExplicit {
+		cli.PluginsAllowCustom = pluginEnv.AllowCustom
+	}
+	if !cli.Project && cli.Data == defaultDir {
+		cli.Data = filepath.Join(home, ".vernier-demo")
+	}
+	opts := serveOptions{
+		Dir: cli.Data, Listen: cli.Listen, Port: cli.Port, Mode: strings.TrimSpace(cli.Mode),
+		PublicHost: cli.PublicHost, PublicURL: strings.TrimSpace(cli.PublicURL),
+		TrustedProxies: strings.TrimSpace(cli.TrustedProxies), RAGAllowedRoots: strings.TrimSpace(cli.RAGAllowedRoots),
+		RunnerAllowedBinaries: strings.TrimSpace(cli.RunnerAllowedBinaries), MCPAllowedOrigins: strings.TrimSpace(cli.MCPAllowedOrigins),
+		DatabaseURL: strings.TrimSpace(cli.DatabaseURL), DBMaxConns: cli.DBMaxConns, ContainerMode: cli.ContainerMode,
+		Repo: cli.Repo, Branch: cli.Branch, Project: cli.Project, Maildir: cli.Maildir,
+		Notify: cli.Notify, NotifyExplicit: notifyExplicit, UIDir: strings.TrimSpace(cli.UIDir),
+	}
+	pluginCfg := plugindesk.PluginConfig{
+		PluginsDir: strings.TrimSpace(cli.PluginsDir), CustomDir: strings.TrimSpace(cli.PluginsCustomDir),
+		PinsFile: strings.TrimSpace(cli.PluginsPinsFile), AllowCustom: cli.PluginsAllowCustom,
+	}
+	return opts, pluginCfg, strings.TrimSpace(cli.PGMode), allowCustomExplicit, false, nil
 }
 
 func main() {
@@ -163,44 +324,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dir := flag.String("data", filepath.Join(home, ".vernier"), "Отдельный каталог приложения")
-	mode := flag.String("mode", strings.TrimSpace(os.Getenv("VRN_MODE")), "Режим сервера: local (по умолчанию) или remote (или VRN_MODE)")
-	listen := flag.String("listen", "127.0.0.1", "Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker; любой IP в remote)")
-	port := flag.Int("port", 8791, "Локальный порт HTTP")
-	publicHost := flag.String("public-host", os.Getenv("VRN_DOCKER_PUBLIC_HOST"), "Ожидаемый заголовок Host (loopback в local, произвольный хост в remote)")
-	publicURL := flag.String("public-url", strings.TrimSpace(os.Getenv("VRN_PUBLIC_URL")), "Публичный URL сервера, например https://desk.example.com (или VRN_PUBLIC_URL)")
-	trustedProxies := flag.String("trusted-proxies", strings.TrimSpace(os.Getenv("VRN_TRUSTED_PROXIES")), "Список доверенных reverse-proxy IP/CIDR через запятую (или VRN_TRUSTED_PROXIES)")
-	ragAllowedRoots := flag.String("rag-allowed-roots", strings.TrimSpace(os.Getenv("VRN_RAG_ALLOWED_ROOTS")), "Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)")
-	runnerAllowedBinaries := flag.String("runner-allowed-binaries", strings.TrimSpace(os.Getenv("VRN_RUNNER_ALLOWED_BINARIES")), "Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)")
-	mcpAllowedOrigins := flag.String("mcp-allowed-origins", strings.TrimSpace(os.Getenv("VRN_TRUSTED_MCP_ORIGINS")), "Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)")
-	databaseURL := flag.String("database-url", strings.TrimSpace(os.Getenv("VRN_DATABASE_URL")), "Строка подключения внешнего PostgreSQL 17+ (или VRN_DATABASE_URL / DATABASE_URL)")
-	dbMaxConns := flag.Int("db-max-conns", 0, "Максимальное число подключений к PostgreSQL (или VRN_DB_MAX_CONNS)")
-	containerMode := flag.Bool("container-mode", runtimeconfig.IsContainerMode(), "Контейнерный режим прав доступа к каталогам и конфигам (или VRN_CONTAINER_MODE)")
-	repo := flag.String("repo", "", "Локальный Git-репозиторий для проверки своих задач")
-	branch := flag.String("branch", "", "Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)")
-	project := flag.Bool("project", false, "Рабочий режим без учебных данных, требуется -repo")
-	maildir := flag.String("maildir", "", "Каталог входящих файлов .eml")
-	notify := flag.Bool("notify", desk.NotifyEnabledFromEnv(), "Отправлять нативные Desktop-уведомления ОС о новых запросах L1–L3")
-	uiDir := flag.String("ui-dir", strings.TrimSpace(os.Getenv("VRN_UI_DIR")), "Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)")
-	pgMode := flag.String("pg-mode", strings.TrimSpace(os.Getenv("VRN_PG_MODE")), "Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)")
-	pluginEnv := plugindesk.PluginConfigFromEnv()
-	pluginsDir := flag.String("plugins-dir", pluginEnv.PluginsDir, "Каталог официальных out-of-process плагинов (или VRN_PLUGINS_DIR)")
-	pluginsCustomDir := flag.String("plugins-custom-dir", pluginEnv.CustomDir, "Каталог пользовательских плагинов (или VRN_PLUGINS_CUSTOM_DIR)")
-	pluginsPinsFile := flag.String("plugins-pins-file", pluginEnv.PinsFile, "Файл закреплённых SHA-256 пинов плагинов (или VRN_PLUGIN_PINS_FILE)")
-	pluginsAllowCustom := flag.Bool("plugins-allow-custom", pluginEnv.AllowCustom, "Разрешить загрузку пользовательских плагинов (по умолчанию false в --mode=remote; или VRN_PLUGINS_ALLOW_CUSTOM)")
-	flag.Parse()
-	notifyExplicit := false
-	allowCustomExplicit := false
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "notify":
-			notifyExplicit = true
-		case "plugins-allow-custom":
-			allowCustomExplicit = true
-		}
-	})
-	if strings.TrimSpace(*pgMode) != "" {
-		parsedMode, err := desk.ParsePGMode(*pgMode)
+	opts, pluginCfg, pgMode, allowCustomExplicit, helpShown, err := parseDeskServeFlags(home, os.Args[1:], os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if helpShown {
+		return
+	}
+	if pgMode != "" {
+		parsedMode, err := desk.ParsePGMode(pgMode)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -208,37 +341,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	if !*project && *dir == filepath.Join(home, ".vernier") {
-		*dir = filepath.Join(home, ".vernier-demo")
-	}
-	pluginCfg := plugindesk.PluginConfig{
-		PluginsDir:  strings.TrimSpace(*pluginsDir),
-		CustomDir:   strings.TrimSpace(*pluginsCustomDir),
-		PinsFile:    strings.TrimSpace(*pluginsPinsFile),
-		AllowCustom: *pluginsAllowCustom,
-	}
-	if err := serveWithPluginConfig(ctx, serveOptions{
-		Dir:                   *dir,
-		Listen:                *listen,
-		Port:                  *port,
-		Mode:                  *mode,
-		PublicHost:            *publicHost,
-		PublicURL:             *publicURL,
-		TrustedProxies:        *trustedProxies,
-		RAGAllowedRoots:       *ragAllowedRoots,
-		RunnerAllowedBinaries: *runnerAllowedBinaries,
-		MCPAllowedOrigins:     *mcpAllowedOrigins,
-		DatabaseURL:           *databaseURL,
-		DBMaxConns:            *dbMaxConns,
-		ContainerMode:         *containerMode,
-		Repo:                  *repo,
-		Branch:                *branch,
-		Project:               *project,
-		Maildir:               *maildir,
-		Notify:                *notify,
-		NotifyExplicit:        notifyExplicit,
-		UIDir:                 *uiDir,
-	}, pluginCfg, allowCustomExplicit); err != nil {
+	if err := serveWithPluginConfig(ctx, opts, pluginCfg, allowCustomExplicit); err != nil {
 		os.Exit(writeServeError(os.Stderr, err))
 	}
 }
@@ -247,88 +350,56 @@ func runBackup(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(backupUsage)
 	}
-	sub, rest := args[0], args[1:]
-	newFlags := func(name string) *flag.FlagSet {
-		f := flag.NewFlagSet("backup "+name, flag.ContinueOnError)
-		f.SetOutput(io.Discard)
-		return f
+	var cli deskBackupCLI
+	kctx, err := parseDeskSilentKong("backup", &cli, args, map[string]bool{"dry-run": true})
+	if err != nil {
+		return errors.New(backupUsage)
 	}
 	var payload any
-	var err error
-	switch sub {
+	switch kctx.Selected().Name {
 	case "create":
-		f := newFlags("create")
-		dataDir := f.String("data", "", "")
-		outDir := f.String("out", "", "")
-		backupDir := f.String("backup", "", "")
-		archiveFile := f.String("file", "", "")
-		dsn := f.String("dsn", "", "")
-		if f.Parse(rest) != nil || f.NArg() != 0 {
+		if len(cli.Create.Extra) != 0 {
 			return errors.New(backupUsage)
 		}
-		if strings.TrimSpace(*archiveFile) != "" && strings.TrimSpace(*backupDir) != "" {
+		if strings.TrimSpace(cli.Create.File) != "" && strings.TrimSpace(cli.Create.Backup) != "" {
 			return errors.New("нельзя одновременно указывать -file и -backup")
 		}
 		payload, err = desk.BackupCreate(ctx, desk.BackupCreateOptions{
-			DataDir:     strings.TrimSpace(*dataDir),
-			OutDir:      strings.TrimSpace(*outDir),
-			BackupDir:   strings.TrimSpace(*backupDir),
-			ArchiveFile: strings.TrimSpace(*archiveFile),
-			DSN:         strings.TrimSpace(*dsn),
+			DataDir: strings.TrimSpace(cli.Create.Data), OutDir: strings.TrimSpace(cli.Create.Out),
+			BackupDir: strings.TrimSpace(cli.Create.Backup), ArchiveFile: strings.TrimSpace(cli.Create.File),
+			DSN: strings.TrimSpace(cli.Create.DSN),
 		})
 	case "verify":
-		f := newFlags("verify")
-		backupDir := f.String("backup", "", "")
-		archiveFile := f.String("file", "", "")
-		if f.Parse(rest) != nil || f.NArg() > 1 {
-			return errors.New(backupUsage)
-		}
-		target, targetErr := resolveBackupTarget(*backupDir, *archiveFile, f.Args())
+		target, targetErr := resolveBackupTarget(cli.Verify.Backup, cli.Verify.File, cli.Verify.Args)
 		if targetErr != nil {
 			return targetErr
 		}
-		var m desk.BackupManifest
-		m, err = desk.BackupVerify(ctx, target)
-		if err == nil {
+		if m, verifyErr := desk.BackupVerify(ctx, target); verifyErr != nil {
+			err = verifyErr
+		} else {
 			payload = map[string]any{"valid": true, "manifest": m}
 		}
 	case "restore":
-		f := newFlags("restore")
-		backupDir := f.String("backup", "", "")
-		archiveFile := f.String("file", "", "")
-		dataDir := f.String("data", "", "")
-		dryRun := f.Bool("dry-run", false, "")
-		if f.Parse(rest) != nil || f.NArg() > 1 {
-			return errors.New(backupUsage)
-		}
-		target, targetErr := resolveBackupTarget(*backupDir, *archiveFile, f.Args())
+		target, targetErr := resolveBackupTarget(cli.Restore.Backup, cli.Restore.File, cli.Restore.Args)
 		if targetErr != nil {
 			return targetErr
 		}
 		payload, err = desk.BackupRestore(ctx, desk.BackupRestoreOptions{
-			BackupDir: target,
-			DataDir:   strings.TrimSpace(*dataDir),
-			DryRun:    *dryRun,
+			BackupDir: target, DataDir: strings.TrimSpace(cli.Restore.Data), DryRun: cli.Restore.DryRun,
 		})
 	case "prune":
-		f := newFlags("prune")
-		dir := f.String("dir", "", "")
-		outDir := f.String("out", "", "")
-		keep := f.Int("keep", 5, "")
-		if f.Parse(rest) != nil || f.NArg() > 1 {
+		if len(cli.Prune.Args) > 1 {
 			return errors.New(backupUsage)
 		}
-		root := strings.TrimSpace(*dir)
-		if root == "" {
-			root = strings.TrimSpace(*outDir)
+		pos := ""
+		if len(cli.Prune.Args) == 1 {
+			pos = strings.TrimSpace(cli.Prune.Args[0])
 		}
-		if root == "" && f.NArg() == 1 {
-			root = strings.TrimSpace(f.Arg(0))
-		}
+		root := cmp.Or(strings.TrimSpace(cli.Prune.Dir), strings.TrimSpace(cli.Prune.Out), pos)
 		if root == "" {
 			return errors.New(backupUsage)
 		}
-		payload, err = desk.BackupPrune(ctx, root, *keep)
+		payload, err = desk.BackupPrune(ctx, root, cli.Prune.Keep)
 	default:
 		return errors.New(backupUsage)
 	}
@@ -339,18 +410,18 @@ func runBackup(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func resolveBackupTarget(backupFlag, fileFlag string, args []string) (string, error) {
-	b := strings.TrimSpace(backupFlag)
-	f := strings.TrimSpace(fileFlag)
+	if len(args) > 1 {
+		return "", errors.New(backupUsage)
+	}
+	b, f := strings.TrimSpace(backupFlag), strings.TrimSpace(fileFlag)
 	if b != "" && f != "" {
 		return "", errors.New("нельзя одновременно указывать -backup и -file")
 	}
-	target := b
-	if target == "" {
-		target = f
+	pos := ""
+	if len(args) == 1 {
+		pos = strings.TrimSpace(args[0])
 	}
-	if target == "" && len(args) == 1 {
-		target = strings.TrimSpace(args[0])
-	}
+	target := cmp.Or(b, f, pos)
 	if target == "" {
 		return "", errors.New(backupUsage)
 	}

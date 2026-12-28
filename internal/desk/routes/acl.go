@@ -10,10 +10,6 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
-func init() {
-	defaultACLRuleMap["POST /api/plan-draft/parse"] = aclOperatorAgent
-}
-
 func compileACLRule(rule RouteACLRule) (compiledACLRule, error) {
 	if !isValidACLMethod(rule.Method) {
 		return compiledACLRule{}, fmt.Errorf("invalid ACL HTTP method %q", rule.Method)
@@ -191,8 +187,30 @@ func isValidPathParam(seg string) bool {
 }
 
 func checkReservedBoundary(rule compiledACLRule) error {
-	operatorOnlyExact := []string{"/api/coordinator", "/api/git/merge", "/api/git/merge-batch", "/api/git/merge-batch/plan", "/api/decisions/batch", "/api/runners", "/api/pair", "/api/sync/snapshot", "/api/plugins"}
-	operatorOnlyPrefixes := []string{"/api/coordinator/", "/api/runners/", "/api/pair/", "/api/plugins/"}
+	operatorOnlyExact := []string{
+		"/api/coordinator",
+		"/api/git/merge",
+		"/api/git/merge-batch",
+		"/api/git/merge-batch/plan",
+		"/api/decisions/batch",
+		"/api/runners",
+		"/api/pair",
+		"/api/sync/snapshot",
+		"/api/plugins",
+		"/api/config/effective",
+		"/api/auth/tokens",
+		"/api/auth/members",
+		"/api/auth/git-secrets",
+	}
+	operatorOnlyPrefixes := []string{
+		"/api/coordinator/",
+		"/api/runners/",
+		"/api/pair/",
+		"/api/plugins/",
+		"/api/backup/",
+		"/api/auth/tokens/",
+		"/api/auth/members/",
+	}
 
 	hasNonOperator := rule.roleSet[deskkit.RoleAgent] || rule.roleSet[deskkit.RoleConnector]
 	if hasNonOperator {

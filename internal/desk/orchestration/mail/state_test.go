@@ -350,3 +350,60 @@ func TestSnapshotIncludesEffectiveTaskPrefix(t *testing.T) {
 		t.Fatalf("expected JSON task_prefix=ACME, got %v (err=%v)", raw["task_prefix"], err)
 	}
 }
+
+type countingIntegrationsSource struct {
+	cachedTestSource
+	intCalls atomic.Int32
+}
+
+func (s *countingIntegrationsSource) Integrations(ctx context.Context, raw json.RawMessage) []gitcheck.Integration {
+	s.intCalls.Add(1)
+	return s.cachedTestSource.Integrations(ctx, raw)
+}
+
+func TestStateCacheIntegrationsHitAndInvalidation(t *testing.T) {
+	src := &countingIntegrationsSource{
+		cachedTestSource: cachedTestSource{
+			checkoutBranch: "main",
+			merges:         []gitcheck.Integration{{Repo: "vernier", Target: "main", Tasks: []string{"VRN-1"}}},
+		},
+	}
+	src.rev.Store(100)
+	state := State{Source: src, Enricher: &passThroughEnricher{}, Cache: NewStateCache()}
+	opCtx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleOperator})
+
+	first, err := state.Snapshot(opCtx)
+	if err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	// Mutating returned merges must not poison the cached entry.
+	first.Merges[0].Tasks[0] = "MUTATED"
+
+	second, err := state.Snapshot(opCtx)
+	if err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+	if got := src.intCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 Integrations() call across identical rev+branch snapshots, got %d", got)
+	}
+	if second.Merges[0].Tasks[0] != "VRN-1" {
+		t.Fatalf("cached merges corrupted by caller mutation: %+v", second.Merges)
+	}
+
+	// Branch switch invalidates Integrations cache immediately without rev bump.
+	src.mu.Lock()
+	src.checkoutBranch = "feat/next"
+	src.merges = []gitcheck.Integration{{Repo: "vernier", Target: "feat/next", Tasks: []string{"VRN-2"}}}
+	src.mu.Unlock()
+
+	third, err := state.Snapshot(opCtx)
+	if err != nil {
+		t.Fatalf("third snapshot: %v", err)
+	}
+	if got := src.intCalls.Load(); got != 2 {
+		t.Fatalf("expected cache miss on checkoutBranch switch, got %d calls", got)
+	}
+	if third.Merges[0].Target != "feat/next" {
+		t.Fatalf("expected fresh merges for feat/next, got %+v", third.Merges)
+	}
+}

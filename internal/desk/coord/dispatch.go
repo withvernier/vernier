@@ -106,7 +106,8 @@ func (c Dispatcher) SyncCompatible(
 		if err != nil {
 			return changed, err
 		}
-		if blocked {
+		task := taskByKey[part.Task]
+		if blocked || c.stackDispatchBlocked(ctx, sup, part, task, taskByKey) {
 			continue
 		}
 		if !coordinator.IsPlanDispatch(part.Part) && settings.Mode == coordinator.ModeArmed &&
@@ -121,7 +122,6 @@ func (c Dispatcher) SyncCompatible(
 				continue
 			}
 		}
-		task := taskByKey[part.Task]
 		profileID, profile, hasProfile := c.selectDispatchProfile(
 			settings, runnersCfg, lookPath, defaultID, defaultProfile, hasDefault, recommendations, part, task, failedCount,
 		)

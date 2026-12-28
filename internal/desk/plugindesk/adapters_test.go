@@ -447,3 +447,74 @@ func TestPluginAdaptersEndToEndRoutingAndIFC(t *testing.T) {
 		t.Fatal("expected NewJiraPluginPublisher(rtFn, nil) == nil after disabling plugin")
 	}
 }
+
+func TestOpenRuntimeWithConfigPreservesGitHubSink(t *testing.T) {
+	sink := GitHubSignalSinkFunc(func(context.Context, string, GitHubSignalV1) error { return nil })
+	disc := plugins.DiscoverOptions{
+		PluginsDir:       t.TempDir(),
+		DisableSystemDir: true,
+		DisableUserDir:   true,
+	}
+	rt, err := OpenRuntimeWithConfig(RuntimeOptions{
+		AuthRoot:   t.TempDir(),
+		ProjectID:  "proj-gh-sink",
+		Discover:   &disc,
+		GitHubSink: sink,
+	}, &PluginConfig{PluginsDir: disc.PluginsDir})
+	if err != nil {
+		t.Fatalf("OpenRuntimeWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }()
+	if rt.gh.sink == nil {
+		t.Fatal("OpenRuntimeWithConfig dropped opts.GitHubSink")
+	}
+}
+
+func TestPluginAdaptersCore3CutoverErrorMappingAndFailClosed(t *testing.T) {
+	rt, reg, pluginID, binPath := setupAdaptersRuntimeFixture(t)
+	rtFn := func() *Runtime { return rt }
+
+	// 1. With vrn-plugin-office disabled and nil fallback, Core fails closed for .xlsx/.docx
+	// (excelize/v2 and in-process Office parsers removed in ADR-0064 cutover).
+	office := NewOfficeBinaryExtractor(rtFn, nil)
+	for _, rel := range []string{"reports/q1.xlsx", "specs/contract.docx"} {
+		if _, err := office.ExtractBinary(context.Background(), rel, []byte("zip"), rag.ExtractOptions{}); !errors.Is(err, rag.ErrBinaryExtractorUnavailable) || !errors.Is(err, rag.ErrUnsupportedFormat) {
+			t.Fatalf("disabled plugin ExtractBinary(%s) = %v, want ErrBinaryExtractorUnavailable+ErrUnsupportedFormat", rel, err)
+		}
+	}
+
+	// 2. Typed JSON-RPC error codes from vrn-plugin-office and vrn-plugin-research map to Core sentinels.
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{officeErrCodeUnsupportedFormat, rag.ErrUnsupportedFormat},
+		{officeErrCodeOfficeEntryTooLarge, rag.ErrOfficeEntryTooLarge},
+		{officeErrCodeInvalidOfficeArchive, rag.ErrInvalidOfficeArchive},
+		{officeErrCodePDFConverterUnavailable, rag.ErrPDFConverterUnavailable},
+		{officeErrCodePDFOutputTooLarge, rag.ErrPDFOutputTooLarge},
+	} {
+		mapped := mapOfficePluginError(pluginapi.NewRPCError(tc.code, "plugin error"))
+		if !errors.Is(mapped, tc.want) {
+			t.Fatalf("mapOfficePluginError(%d) = %v, want %v", tc.code, mapped, tc.want)
+		}
+	}
+	if err := mapResearchPluginError(pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, "research paper not found: arxiv:9999.99999")); !errors.Is(err, research.ErrPaperNotFound) {
+		t.Fatalf("mapResearchPluginError(not found) = %v, want ErrPaperNotFound", err)
+	}
+	if err := mapResearchPluginError(pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid research paper identifier: bad")); !errors.Is(err, research.ErrInvalidPaperID) {
+		t.Fatalf("mapResearchPluginError(invalid id) = %v, want ErrInvalidPaperID", err)
+	}
+
+	// 3. Enabling plugin routes office/research/jira out-of-process and populates QueryHash.
+	trustAndEnableAdapterPlugin(t, reg, pluginID, binPath)
+	doc, err := office.ExtractBinary(context.Background(), "reports/q1.xlsx", []byte("Sheet1"), rag.ExtractOptions{MaxFileBytes: 1 << 20})
+	if err != nil || !strings.Contains(doc.Title, "Plugin Extracted") {
+		t.Fatalf("enabled office ExtractBinary = (%+v, %v)", doc, err)
+	}
+	resProv := NewResearchPluginProvider(rtFn, nil)
+	sr, err := resProv.Search(context.Background(), research.SearchRequest{Query: "consensus", Limit: 3})
+	if err != nil || sr.QueryHash == "" || len(sr.Papers) != 1 {
+		t.Fatalf("enabled research Search = (%+v, %v)", sr, err)
+	}
+}

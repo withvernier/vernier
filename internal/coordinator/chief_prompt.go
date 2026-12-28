@@ -512,13 +512,20 @@ func ParseChiefTurnOutput(raw string) (ChiefTurnOutput, error) {
 	if text == "" {
 		return ChiefTurnOutput{}, errors.New("empty chief output")
 	}
-	payload, ok := chiefPayload(text, "vrn-actions")
+	payload, fenced, ok := chiefPayloadWithMeta(text, "vrn-actions")
 	if !ok {
 		return ChiefTurnOutput{}, errors.New("missing ```vrn-actions JSON block in chief output")
 	}
 	normalized, err := ValidateAndNormalizeChiefTurnOutputJSON([]byte(payload))
 	if err != nil {
-		return ChiefTurnOutput{}, err
+		if !fenced && err.Error() == "invalid vrn-actions JSON: trailing data" {
+			if recovered, ok := extractLastValidChiefJSONObject(payload); ok {
+				normalized, err = recovered, nil
+			}
+		}
+		if err != nil {
+			return ChiefTurnOutput{}, err
+		}
 	}
 	var out ChiefTurnOutput
 	if err := decodeActionsJSON(normalized, &out, false); err != nil {

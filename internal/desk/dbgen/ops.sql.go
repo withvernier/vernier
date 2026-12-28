@@ -15,10 +15,58 @@ SELECT t.id::text AS id,
        i.number,
        t.title,
        t.kind,
-       COALESCE(w.state, '')::text AS state
+       CASE
+           WHEN t.kind <> 'work' THEN ''
+           WHEN h.task_id IS NULL THEN 'needs_plan'
+           WHEN h.current_verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(h.current_verdict, 'review')
+           WHEN NOT EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+           ) OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND psp.state <> 'accepted'
+           ) THEN 'results_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT COALESCE((
+                     SELECT o.passed
+                     FROM check_attempt a
+                     LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                     WHERE a.request_id = psp.request_id
+                       AND a.check_key = k
+                     ORDER BY a.id DESC
+                     LIMIT 1
+                 ), false)
+           ) THEN 'checks_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM git_proof g
+                     WHERE g.request_id = psp.request_id
+                       AND g.repo = tb.key
+                       AND g.branch = tb.value
+                       AND g.reviewed_commit = psp.commits ->> tb.key
+                 )
+           ) THEN 'merge_due'
+           ELSE 'evidence_complete'
+       END::text AS state
 FROM task t
 JOIN item i ON i.task_id = t.id
-LEFT JOIN work_progress w ON w.task_id = t.id
+LEFT JOIN task_plan_head h ON h.task_id = t.id
 ORDER BY i.number
 `
 
@@ -127,18 +175,56 @@ func (q *Queries) OpsHasDeskProjectTable(ctx context.Context) (bool, error) {
 }
 
 const opsListPendingGitBranchesBySHA = `-- name: OpsListPendingGitBranchesBySHA :many
+WITH candidates AS MATERIALIZED (
+    SELECT psp.task_id, psp.request_id
+    FROM item i
+    JOIN task t ON t.id = i.task_id
+    JOIN task_plan_head h ON h.task_id = t.id
+    JOIN part_state_projection psp ON psp.task_id = t.id
+    WHERE i.repo = $1
+      AND i.branch = $2
+      AND t.kind = 'work'
+      AND h.current_verdict = 'approve'
+      AND psp.active
+      AND psp.state = 'accepted'
+      AND psp.request_id IS NOT NULL
+      AND psp.target_branches ->> i.repo = i.branch
+      AND psp.commits ->> i.repo = $3
+      AND NOT EXISTS (
+          SELECT 1
+          FROM git_proof g
+          WHERE g.request_id = psp.request_id
+            AND g.repo = i.repo
+            AND g.branch = i.branch
+            AND g.reviewed_commit = psp.commits ->> i.repo
+      )
+)
 SELECT DISTINCT u.branch
-FROM part_progress p
-JOIN item i USING (task_id)
-JOIN work_progress w USING (task_id)
-JOIN work_run u ON u.request_id = p.request_id
-WHERE i.repo = $1
-  AND i.branch = $2
-  AND p.target_branches ->> i.repo = i.branch
-  AND p.state = 'accepted'
-  AND w.state = 'merge_due'
-  AND i.repo = ANY(p.repos_due)
-  AND p.commits ->> i.repo = $3
+FROM candidates c
+JOIN work_run u ON u.request_id = c.request_id
+WHERE NOT EXISTS (
+        SELECT 1
+        FROM part_state_projection other_p
+        WHERE other_p.task_id = c.task_id
+          AND other_p.active
+          AND other_p.state <> 'accepted'
+      )
+  AND NOT EXISTS (
+        SELECT 1
+        FROM part_state_projection other_p
+        CROSS JOIN LATERAL unnest(other_p.required_checks) AS k
+        WHERE other_p.task_id = c.task_id
+          AND other_p.active
+          AND NOT COALESCE((
+              SELECT o.passed
+              FROM check_attempt a
+              LEFT JOIN check_outcome o ON o.attempt_id = a.id
+              WHERE a.request_id = other_p.request_id
+                AND a.check_key = k
+              ORDER BY a.id DESC
+              LIMIT 1
+          ), false)
+      )
 `
 
 type OpsListPendingGitBranchesBySHAParams struct {
@@ -258,10 +344,61 @@ func (q *Queries) SyncGetLatestLetter(ctx context.Context, arg SyncGetLatestLett
 }
 
 const syncGetTaskByID = `-- name: SyncGetTaskByID :one
-SELECT i.task_id::text AS task_id, i.repo, wp.state
+SELECT i.task_id::text AS task_id,
+       i.repo,
+       CASE
+           WHEN h.task_id IS NULL THEN 'needs_plan'
+           WHEN h.current_verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(h.current_verdict, 'review')
+           WHEN NOT EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+           ) OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND psp.state <> 'accepted'
+           ) THEN 'results_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT COALESCE((
+                     SELECT o.passed
+                     FROM check_attempt a
+                     LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                     WHERE a.request_id = psp.request_id
+                       AND a.check_key = k
+                     ORDER BY a.id DESC
+                     LIMIT 1
+                 ), false)
+           ) THEN 'checks_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM git_proof g
+                     WHERE g.request_id = psp.request_id
+                       AND g.repo = tb.key
+                       AND g.branch = tb.value
+                       AND g.reviewed_commit = psp.commits ->> tb.key
+                 )
+           ) THEN 'merge_due'
+           ELSE 'evidence_complete'
+       END::text AS state
 FROM item i
-JOIN work_progress wp USING (task_id)
+JOIN task t ON t.id = i.task_id
+LEFT JOIN task_plan_head h ON h.task_id = t.id
 WHERE i.task_id = $1::uuid
+  AND t.kind = 'work'
 `
 
 type SyncGetTaskByIDRow struct {
@@ -278,10 +415,61 @@ func (q *Queries) SyncGetTaskByID(ctx context.Context, dollar_1 string) (SyncGet
 }
 
 const syncGetTaskByNumber = `-- name: SyncGetTaskByNumber :one
-SELECT i.task_id::text AS task_id, i.repo, wp.state
+SELECT i.task_id::text AS task_id,
+       i.repo,
+       CASE
+           WHEN h.task_id IS NULL THEN 'needs_plan'
+           WHEN h.current_verdict IS DISTINCT FROM 'approve' THEN 'plan_' || COALESCE(h.current_verdict, 'review')
+           WHEN NOT EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+           ) OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND psp.state <> 'accepted'
+           ) THEN 'results_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT COALESCE((
+                     SELECT o.passed
+                     FROM check_attempt a
+                     LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                     WHERE a.request_id = psp.request_id
+                       AND a.check_key = k
+                     ORDER BY a.id DESC
+                     LIMIT 1
+                 ), false)
+           ) THEN 'checks_due'
+           WHEN EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+               WHERE psp.task_id = t.id
+                 AND psp.active
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM git_proof g
+                     WHERE g.request_id = psp.request_id
+                       AND g.repo = tb.key
+                       AND g.branch = tb.value
+                       AND g.reviewed_commit = psp.commits ->> tb.key
+                 )
+           ) THEN 'merge_due'
+           ELSE 'evidence_complete'
+       END::text AS state
 FROM item i
-JOIN work_progress wp USING (task_id)
+JOIN task t ON t.id = i.task_id
+LEFT JOIN task_plan_head h ON h.task_id = t.id
 WHERE i.number = $1
+  AND t.kind = 'work'
 `
 
 type SyncGetTaskByNumberRow struct {

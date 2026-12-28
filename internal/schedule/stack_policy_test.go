@@ -2,7 +2,11 @@ package schedule
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 func TestStackPolicyHelperPredicates(t *testing.T) {
@@ -294,5 +298,172 @@ func TestStackPolicyBlocksMixedDiamondWithIncompleteEpicAndChecksDue(t *testing.
 	}
 	if sb := StackBaseForPart(t.Context(), snap, overlapChecks, overlapChecks.Parts[0]); sb != nil {
 		t.Fatalf("expected nil stack base when overlapping checks_due task without explicit dep, got %+v", sb)
+	}
+}
+
+func TestStackBaseFreshnessAgainstMainPreventsVRN1288R3Deadlock(t *testing.T) {
+	repo := initTestRepo(t)
+	commitTestFile(t, repo, "go.mod", "module vernier\n")
+	commitTestFile(t, repo, "internal/agentcli/deskclient/retry.go", "package deskclient\nfunc Retry() int { return 1 }\n")
+	m0 := gitRun(t, repo, "rev-parse", "main")
+
+	// R2 branches from M0 and modifies go.mod (accepted).
+	gitRun(t, repo, "checkout", "-b", "feat/vrn-1288-r2", m0)
+	shaR2 := commitTestFile(t, repo, "go.mod", "module vernier\n// r2\n")
+
+	// Main advances to M1 modifying retry.go (which is in R3.Paths, not R2.Paths).
+	gitRun(t, repo, "checkout", "main")
+	m1 := commitTestFile(t, repo, "internal/agentcli/deskclient/retry.go", "package deskclient\nfunc Retry() int { return 2 }\n")
+
+	task := Task{
+		ID: "vrn-1288", Number: 1288, Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []PartSpec{
+			{Key: "R2", State: "accepted", Paths: []string{"go.mod"}, Commits: map[string]string{"repo": shaR2}, Due: []string{"repo"}},
+			{Key: "R3", State: "missing", Paths: []string{"go.mod", "internal/agentcli/deskclient/retry.go"}, Depends: []string{"R2"}},
+			{Key: "R4", State: "missing", Paths: []string{"go.mod", "pkg/unrelated.go"}, Depends: []string{"R2"}},
+		},
+		History: []Review{{
+			ID: 100, Plan: 1, Key: "R2", Commits: map[string]string{"repo": shaR2},
+			Checkout: &Checkout{Branch: "feat/vrn-1288-r2", Base: m0},
+		}},
+	}
+	snap := Snapshot{Rev: 10, Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{task}}
+
+	// R3 touches retry.go modified on main -> StackBase must join main (M1) into VerifiedStack parents.
+	sbR3 := StackBaseForPart(t.Context(), snap, task, task.Parts[1])
+	if sbR3 == nil || sbR3.Part != "R2" || sbR3.SHA != shaR2 || sbR3.Branch != "" || !slices.Equal(sbR3.ExtraParents, []string{m1}) {
+		t.Fatalf("R3 stack base = %+v, want R2 (%s) + ExtraParents=[%s] with empty Branch", sbR3, shaR2, m1)
+	}
+	if !strings.Contains(sbR3.Command, shaR2) || !strings.Contains(sbR3.Command, "merge --no-ff --no-edit "+m1) {
+		t.Fatalf("unexpected R3 stack command: %q", sbR3.Command)
+	}
+
+	// Control: R4 does not overlap retry.go changed on main -> stays plain single-parent R2 stack base.
+	sbR4 := StackBaseForPart(t.Context(), snap, task, task.Parts[2])
+	if sbR4 == nil || sbR4.Part != "R2" || sbR4.SHA != shaR2 || sbR4.Branch != "feat/vrn-1288-r2" || len(sbR4.ExtraParents) != 0 {
+		t.Fatalf("R4 control stack base = %+v, want plain R2 (%s, feat/vrn-1288-r2)", sbR4, shaR2)
+	}
+
+	// Assess must keep R3 eligible with the refreshed join base.
+	adm, err := Assess(t.Context(), snap, "", Options{})
+	if err != nil {
+		t.Fatalf("Assess: %v", err)
+	}
+	var foundR3 *Part
+	for i := range adm.Eligible {
+		if adm.Eligible[i].Task == "VRN-1288" && adm.Eligible[i].Part == "R3" {
+			foundR3 = &adm.Eligible[i]
+			break
+		}
+	}
+	if foundR3 == nil || foundR3.StackBase == nil || !slices.Equal(foundR3.StackBase.ExtraParents, []string{m1}) {
+		t.Fatalf("expected VRN-1288:R3 eligible with main in ExtraParents, got eligible=%+v waiting=%+v", adm.Eligible, adm.Waiting)
+	}
+
+	// End-to-end submit verification: commit R3 on top of canonical Vernier stack v1 (shaR2 + M1)
+	// must pass CheckCandidate and CheckDiff without conflict against main.
+	gitRepo := gitcheck.Repository{Key: "repo", Path: repo, Branch: "main"}
+	batch := gitRepo.CheckBatchCompatibility(t.Context(), shaR2, []gitcheck.Integration{{SHA: m1, CanMerge: true}})
+	if len(batch.Compatible) != 1 || batch.CombinedTreeOID == "" {
+		t.Fatalf("CheckBatchCompatibility failed: %+v", batch)
+	}
+	stamp := gitRun(t, repo, "show", "-s", "--format=%ct", shaR2, "--")
+	cmd := gitcmd.Repo{Path: repo}.IsolatedCommand(t.Context(), "commit-tree", batch.CombinedTreeOID, "-p", shaR2, "-p", m1, "-m", "Vernier stack v1")
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		prefix := "GIT_" + role + "_"
+		cmd.Env = append(cmd.Env, prefix+"NAME=Vernier Stack", prefix+"EMAIL=stack@vernier.local", prefix+"DATE=@"+stamp+" +0000")
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("commit-tree Vernier stack v1: %v\n%s", err, out)
+	}
+	stackSHA := strings.TrimSpace(string(out))
+
+	gitRun(t, repo, "checkout", "-b", "feat/vrn-1288-r3", stackSHA)
+	shaR3 := commitTestFile(t, repo, "internal/agentcli/deskclient/retry.go", "package deskclient\nfunc Retry() int { return 3 }\n")
+	gitRun(t, repo, "checkout", "main")
+
+	if _, err := gitRepo.CheckCandidate(t.Context(), "feat/vrn-1288-r3", shaR3, map[string]bool{shaR2: true}, true); err != nil {
+		t.Fatalf("CheckCandidate on Vernier stack v1 (R2+main) failed: %v", err)
+	}
+	if err := gitRepo.CheckDiff(t.Context(), stackSHA, shaR3, task.Parts[1].Paths); err != nil {
+		t.Fatalf("CheckDiff on R3 failed: %v", err)
+	}
+}
+
+func TestStackPolicyBlocksReturnedPartOnIncompleteCrossTaskDepVRN1306R1(t *testing.T) {
+	repo := initTestRepo(t)
+	mainHead := gitRun(t, repo, "rev-parse", "main")
+
+	gitRun(t, repo, "checkout", "-b", "feat/vrn-1302-r5", mainHead)
+	shaR5 := commitTestFile(t, repo, "internal/coordinator/runner_process.go", "package coordinator\n// r5\n")
+	gitRun(t, repo, "checkout", "-b", "feat/vrn-1302-r3", mainHead)
+	shaR3 := commitTestFile(t, repo, "pkg/r3.go", "package pkg\n// r3\n")
+	gitRun(t, repo, "checkout", "-b", "feat/vrn-1302-r6", mainHead)
+	shaR6 := commitTestFile(t, repo, "pkg/r6.go", "package pkg\n// r6\n")
+	gitRun(t, repo, "checkout", "main")
+
+	depTask := Task{
+		ID: "vrn-1302", Number: 1302, Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []PartSpec{
+			{Key: "R3", State: "missing", Paths: []string{"pkg/r3.go"}},
+			{Key: "R5", State: "accepted", Paths: []string{"internal/coordinator/runner_process.go"}, Commits: map[string]string{"repo": shaR5}, Due: []string{"repo"}},
+			{Key: "R6", State: "missing", Paths: []string{"pkg/r6.go"}},
+		},
+		History: []Review{{
+			ID: 3500, Plan: 1, Key: "R5", Commits: map[string]string{"repo": shaR5},
+			Checkout: &Checkout{Branch: "feat/vrn-1302-r5", Base: mainHead},
+		}},
+	}
+	returnedTask := Task{
+		ID: "vrn-1306", Number: 1306, Repo: "repo", Branch: "main", State: "results_due", Verdict: "approve", Plan: 1,
+		Parts: []PartSpec{{
+			Key: "R1", State: "returned",
+			Paths:   []string{"internal/coordinator/runner_process.go"},
+			Depends: []string{"VRN-1302:R5"},
+		}},
+		History: []Review{{
+			ID: 3629, Plan: 1, Key: "R1", Decision: "return",
+			Checkout: &Checkout{Branch: "coord/vrn-1306-r1", Base: shaR5},
+		}},
+	}
+
+	// While VRN-1302 is incomplete (R3/R6 missing), returned VRN-1306 R1 must not re-stack on VRN-1302:R5.
+	snapBlocked := Snapshot{Rev: 20, Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{depTask, returnedTask}}
+	if sb := StackBaseForPart(t.Context(), snapBlocked, returnedTask, returnedTask.Parts[0]); sb != nil {
+		t.Fatalf("expected nil stack base for returned VRN-1306 R1 on incomplete VRN-1302, got %+v", sb)
+	}
+	admBlocked, err := Assess(t.Context(), snapBlocked, "", Options{})
+	if err != nil {
+		t.Fatalf("Assess(blocked): %v", err)
+	}
+	for _, el := range admBlocked.Eligible {
+		if el.Task == "VRN-1306" {
+			t.Fatalf("returned VRN-1306 R1 must not be eligible while VRN-1302 is incomplete: %+v", el)
+		}
+	}
+
+	// Once VRN-1302 completes all parts and enters merge_due, VRN-1306 R1 unblocks cleanly.
+	depReady := depTask
+	depReady.State = "merge_due"
+	depReady.Parts = []PartSpec{
+		{Key: "R3", State: "accepted", Paths: []string{"pkg/r3.go"}, Commits: map[string]string{"repo": shaR3}, Due: []string{"repo"}},
+		{Key: "R5", State: "accepted", Paths: []string{"internal/coordinator/runner_process.go"}, Commits: map[string]string{"repo": shaR5}, Due: []string{"repo"}},
+		{Key: "R6", State: "accepted", Paths: []string{"pkg/r6.go"}, Commits: map[string]string{"repo": shaR6}, Due: []string{"repo"}},
+	}
+	snapReady := Snapshot{Rev: 21, Repos: map[string]Repo{"repo": {Path: repo, Branch: "main"}}, Tasks: []Task{depReady, returnedTask}}
+	sbReady := StackBaseForPart(t.Context(), snapReady, returnedTask, returnedTask.Parts[0])
+	if sbReady == nil || sbReady.Part != "VRN-1302:R5" || sbReady.SHA != shaR5 {
+		t.Fatalf("expected stack base VRN-1302:R5 (%s) after dep becomes merge_due, got %+v", shaR5, sbReady)
+	}
+
+	// After VRN-1302:R5 merges into main, VRN-1306 R1 becomes eligible directly on main (nil StackBase).
+	gitRun(t, repo, "merge", "--ff-only", shaR5)
+	admMerged, err := Assess(t.Context(), snapReady, "", Options{})
+	if err != nil {
+		t.Fatalf("Assess(merged): %v", err)
+	}
+	if len(admMerged.Eligible) != 1 || admMerged.Eligible[0].Task != "VRN-1306" || admMerged.Eligible[0].StackBase != nil {
+		t.Fatalf("expected VRN-1306 R1 eligible on main after merge, got eligible=%+v waiting=%+v", admMerged.Eligible, admMerged.Waiting)
 	}
 }

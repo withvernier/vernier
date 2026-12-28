@@ -15,7 +15,7 @@ RELEASE_STRICT_WINDOWS ?= 0
 BUNDLE_POSTGRES ?= 1
 BUNDLE_LLAMA ?= 1
 BUNDLE_PLUGINS ?= 1
-OFFICIAL_PLUGINS ?= office research jira telegram
+OFFICIAL_PLUGINS ?= office research jira telegram trace-import
 PLUGIN_BIN_DIR := bin/plugins
 export VERNIER_APP_DST ?= /Applications/Vernier.app
 
@@ -95,9 +95,29 @@ sqlc:
 	mkdir -p "$$(dirname "$(SQLC_STAMP)")"; \
 	printf '%s\n' "$$current_hash" > "$(SQLC_STAMP)"
 
+OAPI_CODEGEN_VERSION ?= v2.9.0
+.PHONY: generate-go-client
+
+generate-go-client:
+	@set -eu; \
+	mkdir -p internal/agentcli/deskclient/oapigen; \
+	oapi_bin=""; \
+	for cand in "$$(command -v oapi-codegen 2>/dev/null || true)" "$$($(GO) env GOPATH)/bin/oapi-codegen"; do \
+		if [ -n "$$cand" ] && [ -x "$$cand" ] && "$$cand" -version 2>/dev/null | grep -Fq "$(OAPI_CODEGEN_VERSION)"; then \
+			oapi_bin="$$cand"; \
+			break; \
+		fi; \
+	done; \
+	if [ -n "$$oapi_bin" ]; then \
+		"$$oapi_bin" -config internal/agentcli/deskclient/oapi_codegen.yaml web/openapi.json; \
+	else \
+		$(GO) run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION) -config internal/agentcli/deskclient/oapi_codegen.yaml web/openapi.json; \
+	fi
+
 generate-api:
 	$(GO) run -mod=readonly scripts/gen_openapi.go -out web/openapi.json
 	cd web && $(BUN) install --frozen-lockfile --ignore-scripts && $(BUN) ./node_modules/.bin/orval --config orval.config.ts
+	$(MAKE) generate-go-client
 
 # A branch switch can leave node_modules/.bin present with an older dependency set.
 web-deps:

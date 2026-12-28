@@ -204,20 +204,6 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if errors.Is(err, ErrPDFConverterUnavailable) {
-		maxBytes := DefaultPDFMaxOutputBytes
-		switch c := conv.(type) {
-		case *PDFToTextConverter:
-			maxBytes = c.MaxOutputBytes
-		case *PDFConverterChain:
-			maxBytes = c.MaxOutputBytes
-		}
-		text, fallbackErr := readPDFText(ctx, data, maxBytes)
-		if fallbackErr != nil {
-			return nil, errors.Join(err, fallbackErr)
-		}
-		rawText, err = text, nil
-	}
 	if err != nil {
 		return nil, err
 	}

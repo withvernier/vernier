@@ -3,12 +3,11 @@ package gitcheck
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 )
-
-const driftBatchChunkSize = 150
 
 type driftCacheKey struct {
 	repoPath string
@@ -16,16 +15,20 @@ type driftCacheKey struct {
 }
 
 type driftHeadState struct {
-	verified   bool
-	treeLoaded bool
-	treeFiles  map[string]struct{}
-	treeDirs   map[string]struct{}
-	lastCommit map[string]string
-	drRecords  map[string][]drRecord
+	verified      bool
+	treeLoaded    bool
+	treeFiles     map[string]struct{}
+	treeDirs      map[string]struct{}
+	deletedLoaded bool
+	deletedFiles  map[string]string
+	deletedDirs   map[string]string
+	deletedBase   *driftHeadState
+	lastCommit    map[string]string
+	drRecords     map[string][]drRecord
 }
 
-// PlanDriftCache memoizes tree listings and Git history probes across multiple
-// CheckPlanPathDrift calls against the same repository and commit.
+// PlanDriftCache memoizes tree listings and single-pass Git deletion history
+// across multiple CheckPlanPathDrift calls against the same repository and commit.
 type PlanDriftCache struct {
 	mu    sync.Mutex
 	heads map[driftCacheKey]*driftHeadState
@@ -49,8 +52,8 @@ func (c *PlanDriftCache) headState(repoPath, head string) *driftHeadState {
 	return st
 }
 
-// Prewarm loads the tree listing once for head and batch-probes all missing
-// scope paths across scopes in O(1) Git calls when paths are brand-new files.
+// Prewarm loads the tree listing once for head and runs a single-pass deletion
+// history index if any planned scope path is absent from head's tree.
 func (c *PlanDriftCache) Prewarm(ctx context.Context, r Repository, head string, scopes [][]string) error {
 	if c == nil || r.Path == "" || strings.TrimSpace(head) == "" || len(scopes) == 0 {
 		return nil
@@ -67,7 +70,116 @@ func (c *PlanDriftCache) Prewarm(ctx context.Context, r Repository, head string,
 	if len(missing) == 0 {
 		return nil
 	}
-	return batchProbeLastCommits(ctx, r, head, missing, st.lastCommit)
+	return ensureDeletedHistory(ctx, r, head, st)
+}
+
+// WarmDerivedHead derives a cached head state for derivedHead (e.g. stackBase.SHA)
+// incrementally from an already-loaded baseHead (e.g. target branch HEAD) using
+// one small diff and range log instead of re-scanning the entire repository history.
+func (c *PlanDriftCache) WarmDerivedHead(ctx context.Context, r Repository, baseHead, derivedHead string) error {
+	if c == nil || r.Path == "" {
+		return nil
+	}
+	baseHead = strings.TrimSpace(baseHead)
+	derivedHead = strings.TrimSpace(derivedHead)
+	if baseHead == "" || derivedHead == "" || baseHead == derivedHead {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	baseSt, ok := c.heads[driftCacheKey{repoPath: r.Path, head: baseHead}]
+	if !ok || !baseSt.treeLoaded {
+		return nil
+	}
+	st := c.headState(r.Path, derivedHead)
+	if st.treeLoaded && (st.deletedLoaded || !baseSt.deletedLoaded) {
+		return nil
+	}
+	if !st.verified {
+		if err := r.CheckCommit(ctx, derivedHead); err != nil {
+			return err
+		}
+		st.verified = true
+	}
+	if !st.treeLoaded {
+		if err := deriveTreeFromBase(ctx, r, baseHead, derivedHead, baseSt, st); err != nil {
+			return err
+		}
+	}
+	if !st.deletedLoaded && baseSt.deletedLoaded {
+		if err := deriveDeletedHistoryFromBase(ctx, r, baseHead, derivedHead, baseSt, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deriveTreeFromBase(ctx context.Context, r Repository, baseHead, derivedHead string, baseSt, dst *driftHeadState) error {
+	raw, err := r.gitRaw(ctx, "diff", "--name-status", "--no-renames", "-z",
+		"--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--ignore-submodules=none",
+		baseHead, derivedHead, "--")
+	if err != nil {
+		return ensureVerifiedAndTree(ctx, r, derivedHead, dst)
+	}
+	files := maps.Clone(baseSt.treeFiles)
+	if files == nil {
+		files = map[string]struct{}{}
+	}
+	var added []string
+	removedAny := false
+	for rest := string(raw); rest != ""; {
+		status, tail, ok := strings.Cut(rest, "\x00")
+		if !ok || status == "" {
+			break
+		}
+		p, next, ok := strings.Cut(tail, "\x00")
+		if !ok {
+			break
+		}
+		rest = next
+		switch status[0] {
+		case 'D':
+			delete(files, p)
+			removedAny = true
+		case 'A', 'M', 'T', 'C':
+			files[p] = struct{}{}
+			added = append(added, p)
+		}
+	}
+	var dirs map[string]struct{}
+	if removedAny {
+		dirs = buildTreeDirs(files)
+	} else {
+		dirs = maps.Clone(baseSt.treeDirs)
+		if dirs == nil {
+			dirs = map[string]struct{}{}
+		}
+		for _, p := range added {
+			addFileAncestors(dirs, p)
+		}
+	}
+	dst.treeFiles = files
+	dst.treeDirs = dirs
+	dst.treeLoaded = true
+	return nil
+}
+
+func deriveDeletedHistoryFromBase(ctx context.Context, r Repository, baseHead, derivedHead string, baseSt, dst *driftHeadState) error {
+	isAnc, err := r.isAncestor(ctx, baseHead, derivedHead)
+	if err != nil || !isAnc {
+		return ensureDeletedHistory(ctx, r, derivedHead, dst)
+	}
+	raw, err := r.gitRaw(ctx, "log", "-m", "--diff-filter=D", "--no-renames", "--name-only", "-z", "--format=%x1e%H%x00", baseHead+".."+derivedHead)
+	if err != nil {
+		return errors.New("не удалось проверить историю пути в Git")
+	}
+	delFiles, delDirs := parseDeletedHistoryLog(raw)
+	dst.deletedFiles = delFiles
+	dst.deletedDirs = delDirs
+	dst.deletedBase = baseSt
+	dst.deletedLoaded = true
+	return nil
 }
 
 func ensureVerifiedAndTree(ctx context.Context, r Repository, head string, st *driftHeadState) error {
@@ -91,16 +203,78 @@ func ensureVerifiedAndTree(ctx context.Context, r Repository, head string, st *d
 			continue
 		}
 		files[entry] = struct{}{}
-		for i := 0; i < len(entry); i++ {
-			if entry[i] == '/' {
-				dirs[entry[:i+1]] = struct{}{}
-			}
-		}
+		addFileAncestors(dirs, entry)
 	}
 	st.treeFiles = files
 	st.treeDirs = dirs
 	st.treeLoaded = true
 	return nil
+}
+
+func buildTreeDirs(files map[string]struct{}) map[string]struct{} {
+	dirs := make(map[string]struct{}, 256)
+	for entry := range files {
+		addFileAncestors(dirs, entry)
+	}
+	return dirs
+}
+
+func addFileAncestors(dirs map[string]struct{}, entry string) {
+	for i := 0; i < len(entry); i++ {
+		if entry[i] == '/' {
+			dirs[entry[:i+1]] = struct{}{}
+		}
+	}
+}
+
+func ensureDeletedHistory(ctx context.Context, r Repository, head string, st *driftHeadState) error {
+	if st.deletedLoaded {
+		return nil
+	}
+	raw, err := r.gitRaw(ctx, "log", "-m", "--diff-filter=D", "--no-renames", "--name-only", "-z", "--format=%x1e%H%x00", head)
+	if err != nil {
+		return errors.New("не удалось проверить историю пути в Git")
+	}
+	st.deletedFiles, st.deletedDirs = parseDeletedHistoryLog(raw)
+	st.deletedBase = nil
+	st.deletedLoaded = true
+	return nil
+}
+
+func parseDeletedHistoryLog(raw []byte) (map[string]string, map[string]string) {
+	delFiles := make(map[string]string, 128)
+	delDirs := make(map[string]string, 64)
+	for rec := range strings.SplitSeq(string(raw), "\x1e") {
+		if rec == "" {
+			continue
+		}
+		shaRaw, rest, ok := strings.Cut(rec, "\x00")
+		if !ok {
+			continue
+		}
+		sha := strings.TrimSpace(shaRaw)
+		if !shaPattern.MatchString(sha) {
+			continue
+		}
+		for p := range strings.SplitSeq(rest, "\x00") {
+			p = strings.TrimLeft(p, "\r\n")
+			if p == "" {
+				continue
+			}
+			if _, exists := delFiles[p]; !exists {
+				delFiles[p] = sha
+			}
+			for i := 0; i < len(p); i++ {
+				if p[i] == '/' {
+					dir := p[:i+1]
+					if _, exists := delDirs[dir]; !exists {
+						delDirs[dir] = sha
+					}
+				}
+			}
+		}
+	}
+	return delFiles, delDirs
 }
 
 func (st *driftHeadState) hasPath(entry string) bool {
@@ -110,6 +284,22 @@ func (st *driftHeadState) hasPath(entry string) bool {
 	}
 	_, ok := st.treeFiles[entry]
 	return ok
+}
+
+func (st *driftHeadState) lookupDeletedCommit(entry string) string {
+	isDir := strings.HasSuffix(entry, "/")
+	for cur := st; cur != nil; cur = cur.deletedBase {
+		if isDir {
+			if sha := cur.deletedDirs[entry]; sha != "" {
+				return sha
+			}
+		} else {
+			if sha := cur.deletedFiles[entry]; sha != "" {
+				return sha
+			}
+		}
+	}
+	return ""
 }
 
 func collectUncheckedMissing(st *driftHeadState, scopes [][]string) []string {
@@ -122,6 +312,9 @@ func collectUncheckedMissing(st *driftHeadState, scopes [][]string) []string {
 		}
 		for _, entry := range normalized {
 			if st.hasPath(entry) {
+				continue
+			}
+			if st.deletedLoaded {
 				continue
 			}
 			if _, cached := st.lastCommit[entry]; cached {
@@ -139,39 +332,20 @@ func collectUncheckedMissing(st *driftHeadState, scopes [][]string) []string {
 }
 
 func batchProbeLastCommits(ctx context.Context, r Repository, head string, paths []string, dst map[string]string) error {
-	for start := 0; start < len(paths); start += driftBatchChunkSize {
-		end := min(start+driftBatchChunkSize, len(paths))
-		if err := probeChunkLastCommits(ctx, r, head, paths[start:end], dst); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func probeChunkLastCommits(ctx context.Context, r Repository, head string, chunk []string, dst map[string]string) error {
-	if len(chunk) == 0 {
+	if len(paths) == 0 {
 		return nil
 	}
-	args := make([]string, 0, 7+len(chunk))
-	args = append(args, "--literal-pathspecs", "log", "-n", "1", "--format=%H", head, "--")
-	args = append(args, chunk...)
-	lastCommit, err := r.git(ctx, args...)
+	raw, err := r.gitRaw(ctx, "log", "-m", "--diff-filter=D", "--no-renames", "--name-only", "-z", "--format=%x1e%H%x00", head)
 	if err != nil {
 		return errors.New("не удалось проверить историю пути в Git")
 	}
-	if lastCommit == "" {
-		for _, p := range chunk {
-			dst[p] = ""
+	delFiles, delDirs := parseDeletedHistoryLog(raw)
+	for _, p := range paths {
+		if strings.HasSuffix(p, "/") {
+			dst[p] = delDirs[p]
+		} else {
+			dst[p] = delFiles[p]
 		}
-		return nil
 	}
-	if len(chunk) == 1 {
-		dst[chunk[0]] = lastCommit
-		return nil
-	}
-	mid := len(chunk) / 2
-	if err := probeChunkLastCommits(ctx, r, head, chunk[:mid], dst); err != nil {
-		return err
-	}
-	return probeChunkLastCommits(ctx, r, head, chunk[mid:], dst)
+	return nil
 }

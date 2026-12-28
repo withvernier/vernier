@@ -86,6 +86,11 @@ func (b *TelegramDeskBridge) decideActionCardWithStaleHandling(ctx context.Conte
 }
 
 func inspectReviewPendingState(ctx context.Context, q *dbgen.Queries, reviewID int64) (alreadyDecided, stillPending bool) {
+	if crit, err := q.ResolveCriticalActionRequest(ctx, reviewID); err == nil {
+		if st, sErr := q.CriticalGetGateStatus(ctx, dbgen.CriticalGetGateStatusParams{TaskID: crit.TaskID, Part: crit.Part}); sErr == nil && strings.EqualFold(strings.TrimSpace(st), "pending") {
+			return false, true
+		}
+	}
 	if hasDecision, err := q.AutonomyHasDecision(ctx, reviewID); err == nil && hasDecision {
 		return true, false
 	}
@@ -139,7 +144,7 @@ func isTelegramActionCardConflictErr(err error) bool {
 }
 
 func formatTelegramReviewApplied(act string, reviewID int64) string {
-	return fmt.Sprintf("Решение %s для review #%d применено (origin=human_direct).", act, reviewID)
+	return fmt.Sprintf("Решение %s для review #%d применено.", act, reviewID)
 }
 
 func formatTelegramReviewAlreadyDecided(reviewID int64) string {
@@ -148,4 +153,51 @@ func formatTelegramReviewAlreadyDecided(reviewID int64) string {
 
 func formatTelegramCardAlreadyProcessed(cardID int64) string {
 	return fmt.Sprintf("✅ Карточка #%d уже обработана ранее.", cardID)
+}
+
+// RunChiefWakeStream subscribes to ChiefTurnStreamHub before executing wakeFn,
+// forwards text_delta chunks to onDelta, and cleanly tears down the subscription
+// before returning so no goroutines leak.
+func RunChiefWakeStream(
+	ctx context.Context,
+	hub *coord.ChiefTurnStreamHub,
+	wakeFn func(context.Context) (string, int, error),
+	onDelta func(delta string),
+) (string, int, error) {
+	if hub == nil || onDelta == nil {
+		return wakeFn(ctx)
+	}
+	_, _, ch, unsub := hub.Subscribe(0)
+	stopPump := make(chan struct{})
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		var targetTurnID int64
+		for {
+			select {
+			case <-stopPump:
+				return
+			case <-ctx.Done():
+				return
+			case ev, ok := <-ch:
+				if !ok {
+					return
+				}
+				if targetTurnID == 0 && ev.TurnID > 0 && (ev.Type == "turn_start" || ev.Type == "text_delta") {
+					targetTurnID = ev.TurnID
+				}
+				if targetTurnID > 0 && ev.TurnID > 0 && ev.TurnID != targetTurnID {
+					continue
+				}
+				if ev.Type == "text_delta" && ev.Delta != "" {
+					onDelta(ev.Delta)
+				}
+			}
+		}
+	}()
+	summary, cards, err := wakeFn(ctx)
+	close(stopPump)
+	unsub()
+	<-pumpDone
+	return summary, cards, err
 }

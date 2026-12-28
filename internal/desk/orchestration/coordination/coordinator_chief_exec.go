@@ -26,6 +26,25 @@ func hasValidCriteriaRows(rows []Criteria) bool {
 	return slices.ContainsFunc(rows, func(r Criteria) bool { return strings.TrimSpace(r.Text) != "" })
 }
 
+func (e *ChiefEngine) referenceVerifier() coord.ReferenceVerifier {
+	if e.app == nil {
+		return nil
+	}
+	dirs := make(coord.ReferenceVerifier, 0, len(e.app.Repos)+1)
+	for _, repo := range e.app.Repos {
+		dirs = append(dirs, repo.Path)
+	}
+	return append(dirs, e.ProjectWorkDir())
+}
+
+func chiefCardExecutable(kind string, action json.RawMessage) bool {
+	return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows)
+}
+
+func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView {
+	return coord.MapCoordinatorCardRow(r, chiefCardExecutable)
+}
+
 func (e *ChiefEngine) taskPrefix() string {
 	if e == nil {
 		return riskpath.DefaultTaskPrefix
@@ -59,7 +78,7 @@ func (e *ChiefEngine) ExecuteCardContour3(ctx context.Context, q *dbgen.Queries,
 	}
 	switch card.Kind {
 	case coordinator.CardKindDispatchBatch:
-		return e.routeDispatchBatchContour3(ctx, q, e.app.CoordinatorEngine(), payload)
+		return e.routeDispatchBatchContour3(ctx, q, e.app.CoordinatorEngine(), card, payload)
 	case coordinator.CardKindRecoveryAction:
 		if err := coord.ValidateRecoveryActionPayload(payload); err != nil {
 			return nil, "", err
@@ -116,68 +135,6 @@ func (e *ChiefEngine) routeEscalationContour3(ctx context.Context, q *dbgen.Quer
 		return nil, fmt.Sprintf("ответ в тред отправлен (письмо #%d), закрыто task_attention: %d", res.Letter, closed), nil
 	}
 	return nil, fmt.Sprintf("ответ в тред отправлен (письмо #%d)", res.Letter), nil
-}
-
-func (e *ChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbgen.Queries, engine *Engine, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
-	settings, err := q.CoordinatorGetSettings(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	if settings.PausedByBreaker {
-		return nil, "", coord.ChiefConflictError{Message: "Контур 3 заблокирован: сработал FailFastBreaker"}
-	}
-	if sup, ok := engine.ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil && sup.breaker != nil && sup.breaker.IsOpen() {
-		return nil, "", coord.ChiefConflictError{Message: "Контур 3 заблокирован: circuit breaker в состоянии Open"}
-	}
-	if coord.HasActiveTaintFailClosed(ctx, q) {
-		return nil, "", deskkit.ErrTaintBlocked
-	}
-	if _, err := engine.Refresh(ctx, "card_accept", 0); err != nil {
-		return nil, "", err
-	}
-	engine.mu.RLock()
-	compat := slices.Clone(engine.lastReport.Compatible)
-	engine.mu.RUnlock()
-	compatSet := make(map[string]bool, len(compat))
-	for _, p := range compat {
-		compatSet[p.Task+":"+p.Part] = true
-	}
-	var req coordinator.DispatchBatchPayload
-	_ = json.Unmarshal(payload, &req)
-	ids := append(req.DispatchIDs, req.IDs...)
-	activeRows, err := q.CoordinatorListActiveDispatches(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	byID, byKey := make(map[int64]dbgen.CoordinatorDispatch, len(activeRows)), make(map[string]dbgen.CoordinatorDispatch, len(activeRows))
-	for _, r := range activeRows {
-		byID[r.ID], byKey[r.TaskKey+":"+r.PartKey] = r, r
-	}
-	for _, p := range req.Parts {
-		key := strings.TrimSpace(p.TaskKey) + ":" + strings.TrimSpace(p.PartKey)
-		if !compatSet[key] {
-			return nil, "", coord.ChiefConflictError{Message: fmt.Sprintf("часть %s несовместима по актуальному MWIS (schedule.Build)", key)}
-		}
-		if row, ok := byKey[key]; ok && !slices.Contains(ids, row.ID) {
-			ids = append(ids, row.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return nil, "", deskkit.Problem("В proposed_action dispatch_batch не указаны валидные dispatch_ids или parts")
-	}
-	verified := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		row, ok := byID[id]
-		if !ok || row.Status != coordinator.DispatchPendingConfirm || !compatSet[row.TaskKey+":"+row.PartKey] {
-			return nil, "", coord.ChiefConflictError{Message: fmt.Sprintf("запуск #%d больше не совместим по MWIS или уже не в pending_confirm", id)}
-		}
-		verified = append(verified, id)
-	}
-	dispatches, err := engine.ApproveDispatches(ctx, verified, req.ProfileID)
-	if err != nil {
-		return nil, "", err
-	}
-	return dispatches, coord.DispatchBatchNote(dispatches), nil
 }
 
 func (e *ChiefEngine) routeUnblockConflictContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestDerivedValidationRejectsUnexpectedPathsAndLinks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "allowed.txt"), []byte("ok"), 0600); err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestDerivedValidationRejectsUnexpectedPathsAndLinks(t *testing.T) {
 }
 
 func TestDerivedTimeoutAndEnvironment(t *testing.T) {
+	t.Parallel()
 	env := cleanDerivedCommandEnv([]string{"PATH=/bin", "GIT_DIR=malicious", "SAFE=bad"})
 	for _, item := range env {
 		if strings.HasPrefix(item, "GIT_DIR=") {

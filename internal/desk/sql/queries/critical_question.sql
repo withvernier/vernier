@@ -76,6 +76,26 @@ WHERE mt.message_id = q.letter_id
   AND sqlc.arg(answer)::text = ANY(q.options)
 RETURNING mt.task_id::text AS task_id;
 
+-- name: QuestionAnswerFreeText :one
+UPDATE question q
+SET options = CASE
+        WHEN sqlc.arg(answer)::text = ANY(q.options) THEN q.options
+        WHEN cardinality(q.options) < 8 THEN array_append(q.options, sqlc.arg(answer)::text)
+        WHEN q.options[8] <> q.recommended_option THEN array_append(q.options[1:7], sqlc.arg(answer)::text)
+        ELSE array_append(q.options[1:6] || ARRAY[q.options[8]], sqlc.arg(answer)::text)
+    END,
+    answer = sqlc.arg(answer)::text,
+    answered_at = clock_timestamp(),
+    answered_by = sqlc.arg(answered_by)::text
+FROM message_task mt
+LEFT JOIN current_plan p ON p.task_id = mt.task_id
+WHERE mt.message_id = q.letter_id
+  AND q.letter_id = sqlc.arg(letter_id)::bigint
+  AND q.answer IS NULL
+  AND q.plan_rev = COALESCE(p.plan_rev, 0)
+  AND btrim(sqlc.arg(answer)::text) <> ''
+RETURNING mt.task_id::text AS task_id;
+
 -- name: QuestionOverrideAnswer :one
 UPDATE question q
 SET answer = sqlc.arg(answer)::text,

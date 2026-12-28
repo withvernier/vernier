@@ -138,6 +138,8 @@ function useWorkspace(task: number): WorkspaceViewProps {
   const [error, setError] = React.useState("");
   const [opened, setOpened] = React.useState<WorkspaceOpened>();
   const sequence = React.useRef(0);
+  const rowsRef = React.useRef<WorkspaceRow[] | undefined>(undefined);
+  rowsRef.current = data?.rows;
   const editors = selectVisibleEditors(data);
   const editor = editors.find((e) => e.id === preferred) ?? editors[0];
   const perform = React.useCallback(
@@ -146,7 +148,7 @@ function useWorkspace(task: number): WorkspaceViewProps {
       if (!quiet) { setBusy(true); setError(""); setOpened(undefined); }
       try {
         if (action.action === "editor" && action.run && action.editor) {
-          const row = data?.rows.find((r) => r.run === action.run);
+          const row = rowsRef.current?.find((r) => r.run === action.run);
           const res = await openInEditorWithHold({
             taskNumber: task, taskCode: formatTaskKey(task), part: row?.part,
             runId: action.run, branch: row?.branch, editorId: action.editor,
@@ -169,7 +171,7 @@ function useWorkspace(task: number): WorkspaceViewProps {
         if (seq === sequence.current) setBusy(false);
       }
     },
-    [data?.rows, task],
+    [task],
   );
   const onReleaseHold = React.useCallback(async (row: WorkspaceRow) => {
     const seq = ++sequence.current;
@@ -212,7 +214,7 @@ function useWorkspace(task: number): WorkspaceViewProps {
   };
 }
 
-function WorkspacePanel({ task, onOpenDiff }: {
+export function WorkspacePanel({ task, onOpenDiff }: {
   task: number;
   onOpenDiff?: (target: LiveDiffTarget) => void;
 }) {

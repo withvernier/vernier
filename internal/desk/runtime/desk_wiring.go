@@ -27,19 +27,12 @@ import (
 
 // MissingUIHTML is served on "/" when the embedded UI bundle has not been built.
 const MissingUIHTML = `<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Vernier</title>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vernier</title>
 <style>body{font-family:system-ui,-apple-system,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1.5rem;line-height:1.5;color:#1f2328}code{background:#f3f4f6;padding:.15rem .35rem;border-radius:4px}</style>
-</head>
-<body>
-<h1>Vernier Desk UI не собран</h1>
+</head><body><h1>Vernier Desk UI не собран</h1>
 <p>Встроенный бандл <code>internal/desk/ui/dist</code> отсутствует в этом бинарнике.</p>
 <p>Соберите UI и перезапустите сервер командой <code>make web-build &amp;&amp; make build</code> или передайте <code>-ui-dir internal/desk/ui/dist</code>.</p>
-</body>
-</html>
+</body></html>
 `
 
 // EmbeddedUIFS returns the ui/dist subtree if an embedded UI bundle exists.
@@ -48,10 +41,7 @@ func EmbeddedUIFS(fsys fs.FS) (fs.FS, bool) {
 		return nil, false
 	}
 	sub, err := fs.Sub(fsys, "ui/dist")
-	if err != nil {
-		return nil, false
-	}
-	return sub, true
+	return sub, err == nil
 }
 
 // ServeUIHandler serves static UI assets with SPA fallback to index.html,
@@ -94,11 +84,10 @@ func ServeUIHandler(ui fs.FS) http.Handler {
 func ComputeUIVersion(fsys fs.ReadFileFS, root string) string {
 	var paths []string
 	_ = fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+		if err == nil && !d.IsDir() {
+			paths = append(paths, p)
 		}
-		paths = append(paths, p)
-		return nil
+		return err
 	})
 	sort.Strings(paths)
 	h := sha256.New()
@@ -146,17 +135,13 @@ func APIBodyLimitForRequest(r *http.Request, reviewArtifactLimit, backupUploadLi
 	return deskkit.MaxAPIBodyBytes
 }
 func ResolveSSETopic(p deskkit.Principal, operatorTopic, agentTopic string) (string, bool) {
-	switch p.Role {
-	case deskkit.RoleOperator:
-		if p.CanReviewOrMerge() {
-			return operatorTopic, true
-		}
-		return agentTopic, true
-	case deskkit.RoleAgent:
-		return agentTopic, true
-	default:
-		return "", false
+	if p.Role == deskkit.RoleOperator && p.CanReviewOrMerge() {
+		return operatorTopic, true
 	}
+	if p.Role == deskkit.RoleOperator || p.Role == deskkit.RoleAgent {
+		return agentTopic, true
+	}
+	return "", false
 }
 
 // PreLockTaskCollector deduplicates task UUIDs to pre-lock before revision acquisition.
@@ -173,23 +158,24 @@ func NewPreLockTaskCollector(ctx context.Context, q *dbgen.Queries, isTaskRef fu
 }
 func (tc *PreLockTaskCollector) Len() int { return len(tc.ids) }
 func (tc *PreLockTaskCollector) Add(id string) {
-	if id = strings.TrimSpace(id); !deskkit.IsUUID(id) {
-		return
-	}
-	if _, dup := tc.seen[id]; !dup {
-		tc.seen[id] = struct{}{}
-		tc.ids = append(tc.ids, id)
+	if id = strings.TrimSpace(id); deskkit.IsUUID(id) {
+		if _, dup := tc.seen[id]; !dup {
+			tc.seen[id], tc.ids = struct{}{}, append(tc.ids, id)
+		}
 	}
 }
-func (tc *PreLockTaskCollector) AddAll(ids []string) { for _, id := range ids { tc.Add(id) } }
+func (tc *PreLockTaskCollector) AddAll(ids []string) {
+	for _, id := range ids {
+		tc.Add(id)
+	}
+}
 func (tc *PreLockTaskCollector) SortedIDs() []string { slices.Sort(tc.ids); return tc.ids }
 func (tc *PreLockTaskCollector) AddByNumber(num int) {
-	if num <= 0 {
-		return
-	}
-	n32 := int32(num)
-	if id, err := tc.q.SubmitGetTaskIDByNumber(tc.ctx, &n32); err == nil {
-		tc.Add(id)
+	if num > 0 {
+		n32 := int32(num)
+		if id, err := tc.q.SubmitGetTaskIDByNumber(tc.ctx, &n32); err == nil {
+			tc.Add(id)
+		}
 	}
 }
 func (tc *PreLockTaskCollector) AddRef(ref string) {
@@ -205,7 +191,11 @@ func (tc *PreLockTaskCollector) AddRef(ref string) {
 		}
 	}
 }
-func (tc *PreLockTaskCollector) AddRefs(refs []string) { for _, ref := range refs { tc.AddRef(ref) } }
+func (tc *PreLockTaskCollector) AddRefs(refs []string) {
+	for _, ref := range refs {
+		tc.AddRef(ref)
+	}
+}
 
 // ScheduleWaitingBlocker holds a normalized schedule waiting blocker for actionability overlays.
 type ScheduleWaitingBlocker struct {
@@ -237,8 +227,7 @@ func BuildScheduleWaitingBlockers(waiting []schedule.Waiting, repoFilter string,
 
 func selectScheduleWaitingReason(reasons []schedule.Reason, mappedReasons ScheduleWaitingReasonMap) (string, schedule.Reason, bool) {
 	var bestReason schedule.Reason
-	var bestMapped string
-	bestPrio := 0
+	bestMapped, bestPrio := "", 0
 	for _, r := range reasons {
 		mapped, prio := "", 0
 		switch r.Code {
@@ -286,11 +275,11 @@ type TelegramPendingItem struct {
 	ReviewID, Rev                                                               int64
 }
 type TelegramActionCard struct {
-	ID                                                                int64
-	Kind, RiskLevel, TaskKey, Part, Title, Summary, Confidentiality   string
+	ID                                                              int64
+	Kind, RiskLevel, TaskKey, Part, Title, Summary, Confidentiality string
 }
 type TelegramWaveState struct {
-	Mode                                         string
+	Mode                                              string
 	MaxParallel, WaveBudget, ActiveRuns, PendingCards int
 }
 
@@ -335,10 +324,8 @@ func (b *TelegramDeskBridge) SendCoordinatorPrompt(ctx context.Context, text str
 	if err != nil {
 		return "", err
 	}
-	fallback := map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", cards), false: "Сообщение передано Координатору."}[cards > 0]
-	return cmp.Or(strings.TrimSpace(summary), fallback), nil
+	return cmp.Or(strings.TrimSpace(summary), map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", cards), false: "Сообщение передано Координатору."}[cards > 0]), nil
 }
-
 func (b *TelegramDeskBridge) AnswerQuestion(ctx context.Context, taskKey, questionID, text string) (string, error) {
 	q, err := b.queries()
 	letterID, pErr := strconv.ParseInt(strings.TrimSpace(questionID), 10, 64)
@@ -352,7 +339,6 @@ func (b *TelegramDeskBridge) AnswerQuestion(ctx context.Context, taskKey, questi
 	}
 	return fmt.Sprintf("Ответ на вопрос #%d записан.", letterID), err
 }
-
 func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error) {
 	q, err := b.queries()
 	if err != nil {
@@ -360,18 +346,17 @@ func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error)
 	}
 	rev, rErr := q.GetDeskRev(ctx)
 	runs, aErr := q.DayListActiveRuns(ctx)
-	reqs, qErr := q.DayListLifecycleRequests(ctx)
-	blockers, bErr := q.DayListCriticalPriorities(ctx)
-	if err := cmp.Or(rErr, aErr, qErr, bErr); err != nil {
+	pendingItems, pErr := b.ListPending(ctx)
+	if err := cmp.Or(rErr, aErr, pErr); err != nil {
 		return "", err
 	}
-	pending := 0
-	for _, r := range reqs {
-		if strings.TrimSpace(r.Verdict) == "" {
-			pending++
+	blockers := 0
+	for _, item := range pendingItems {
+		if item.GateLevel == "A3" {
+			blockers++
 		}
 	}
-	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), pending, len(blockers))
+	header := fmt.Sprintf("Смена Vernier (rev %d)\nАктивных запусков: %d\nОжидают решения: %d\nКритических блокеров: %d", rev, len(runs), len(pendingItems), blockers)
 	if mode, mErr := b.GetCoordinatorMode(ctx); mErr == nil && strings.TrimSpace(mode) != "" {
 		header += "\nРежим Координатора: " + strings.TrimSpace(mode)
 	}
@@ -381,7 +366,6 @@ func (b *TelegramDeskBridge) GetShiftStatus(ctx context.Context) (string, error)
 	}
 	return strings.Join(lines, "\n"), nil
 }
-
 func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPendingItem, error) {
 	q, err := b.queries()
 	if err != nil {
@@ -404,10 +388,7 @@ func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPending
 		items = append(items, TelegramPendingItem{GateLevel: "A3", Kind: "critical", TaskKey: formatTelegramTaskKey(c.Number), Part: strings.TrimSpace(c.Part), Title: strings.TrimSpace(c.ChangeText), Summary: strings.TrimSpace(c.ChangeText), QuestionID: strconv.FormatInt(c.LetterID, 10), Rev: rev, Confidentiality: conf})
 	}
 	for _, m := range merges {
-		partLabel := ""
-		if m.PartsDue > 0 {
-			partLabel = fmt.Sprintf("частей: %d", m.PartsDue)
-		}
+		partLabel := map[bool]string{true: fmt.Sprintf("частей: %d", m.PartsDue)}[m.PartsDue > 0]
 		items = append(items, TelegramPendingItem{GateLevel: "A4", Kind: "merge", TaskKey: formatTelegramTaskKey(m.Number), Part: partLabel, Title: strings.TrimSpace(m.Title), Summary: strings.TrimSpace(m.Title), Rev: rev, Confidentiality: "public"})
 	}
 	for _, r := range reviews {
@@ -421,15 +402,11 @@ func (b *TelegramDeskBridge) ListPending(ctx context.Context) ([]TelegramPending
 }
 
 func (b *TelegramDeskBridge) SetCoordinatorPaused(ctx context.Context, paused bool) (string, error) {
-	if _, err := b.queries(); err != nil {
-		return "", err
-	}
-	if b.deps.SetCoordinatorPaused == nil {
-		return "", errors.New("telegram bridge: coordinator pause callback unavailable")
+	if _, err := b.queries(); err != nil || b.deps.SetCoordinatorPaused == nil {
+		return "", cmp.Or(err, errors.New("telegram bridge: coordinator pause callback unavailable"))
 	}
 	return b.deps.SetCoordinatorPaused(TelegramOperatorContext(ctx), paused)
 }
-
 func (b *TelegramDeskBridge) GetCoordinatorMode(ctx context.Context) (string, error) {
 	if b != nil && b.deps.GetCoordinatorMode != nil {
 		return b.deps.GetCoordinatorMode(TelegramOperatorContext(ctx))
@@ -439,12 +416,8 @@ func (b *TelegramDeskBridge) GetCoordinatorMode(ctx context.Context) (string, er
 		return "", err
 	}
 	st, err := q.CoordinatorGetSettings(ctx)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(st.Mode), nil
+	return strings.TrimSpace(st.Mode), err
 }
-
 func (b *TelegramDeskBridge) GetWaveState(ctx context.Context) (TelegramWaveState, error) {
 	q, err := b.queries()
 	if err != nil {
@@ -479,7 +452,7 @@ func (b *TelegramDeskBridge) UpdateWaveControl(ctx context.Context, action, valu
 		if val != "armed" && val != "suggest" && val != "paused" {
 			return TelegramWaveState{}, fmt.Errorf("telegram bridge: invalid wave mode %q", value)
 		}
-		mode, pauseReason = val, map[bool]string{true: "paused via Telegram /wave", false: ""}[val == "paused"]
+		mode, pauseReason = val, map[bool]string{true: "paused via Telegram /wave"}[val == "paused"]
 	case "parallel":
 		next, ok := applyWaveNumericDelta(parallel, val, 1, 1, 16)
 		if !ok {
@@ -527,12 +500,8 @@ func (b *TelegramDeskBridge) SendCoordinatorPromptStream(ctx context.Context, te
 }
 
 func formatTelegramTaskKey(num int32) string {
-	if num > 0 {
-		return fmt.Sprintf("VRN-%d", num)
-	}
-	return ""
+	return map[bool]string{true: fmt.Sprintf("VRN-%d", num)}[num > 0]
 }
-
 func (b *TelegramDeskBridge) StopTaskRun(ctx context.Context, taskKey string) (string, error) {
 	q, err := b.queries()
 	if err != nil {
@@ -547,18 +516,15 @@ func (b *TelegramDeskBridge) StopTaskRun(ctx context.Context, taskKey string) (s
 		return fmt.Sprintf("Нет активных запусков для %s.", key), err
 	}
 	for _, run := range runs {
-		rev, err := q.GetDeskRev(ctx)
-		if err == nil {
-			err = b.deps.ApplyStopRun(TelegramOperatorContext(ctx), taskID, run.ID, run.Holder, rev)
-		}
-		if err != nil {
+		if rev, rErr := q.GetDeskRev(ctx); rErr != nil {
+			return "", rErr
+		} else if err := b.deps.ApplyStopRun(TelegramOperatorContext(ctx), taskID, run.ID, run.Holder, rev); err != nil {
 			return "", err
 		}
 		b.deps.StopRunnerBestEffort(taskID, run.ID, run.Holder)
 	}
 	return fmt.Sprintf("Остановлено запусков для %s: %d.", key, len(runs)), nil
 }
-
 func (b *TelegramDeskBridge) DecideReview(ctx context.Context, reviewID, rev int64, action, reason string) (string, error) {
 	act := strings.ToLower(strings.TrimSpace(action))
 	if _, err := b.queries(); err != nil || reviewID <= 0 || rev <= 0 || (act != b.deps.ApproveDecisionAction && act != b.deps.ReturnDecisionAction) {
@@ -566,7 +532,45 @@ func (b *TelegramDeskBridge) DecideReview(ctx context.Context, reviewID, rev int
 	}
 	return b.decideReviewWithStaleHandling(ctx, reviewID, rev, act, strings.TrimSpace(reason))
 }
-
+func (b *TelegramDeskBridge) DecideProposal(ctx context.Context, letterID, rev int64, action string) (string, error) {
+	act := strings.ToLower(strings.TrimSpace(action))
+	q, err := b.queries()
+	if err != nil || letterID <= 0 || rev <= 0 || (act != "take" && act != "dismiss") || b.deps.ApplyDecision == nil {
+		return "", cmp.Or(err, errors.New("telegram bridge: invalid proposal decision parameters"))
+	}
+	doneMsg := fmt.Sprintf("✅ Предложение #%d уже обработано ранее.", letterID)
+	if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, letterID); lErr == nil {
+		if row.Private {
+			return "", errors.New("telegram bridge: private proposal cannot be decided remotely")
+		}
+		if row.Status != "pending" {
+			return doneMsg, nil
+		}
+	}
+	opCtx := TelegramOperatorContext(ctx)
+	if err = b.deps.ApplyDecision(opCtx, letterID, rev, act, ""); err != nil {
+		if isAlreadyResolvedTelegramErr(err) {
+			return doneMsg, nil
+		}
+		if !isTelegramStaleErr(err) {
+			return "", err
+		}
+		if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, letterID); lErr == nil && row.Status != "pending" {
+			return doneMsg, nil
+		}
+		freshRev, rErr := q.GetDeskRev(ctx)
+		if rErr != nil || freshRev <= rev {
+			return "", errors.New(telegramReviewStaleErrMsg)
+		}
+		if err = b.deps.ApplyDecision(opCtx, letterID, freshRev, act, ""); err != nil {
+			if isAlreadyResolvedTelegramErr(err) {
+				return doneMsg, nil
+			}
+			return "", err
+		}
+	}
+	return map[bool]string{true: fmt.Sprintf("✅ Предложение #%d принято в работу.", letterID), false: fmt.Sprintf("❌ Предложение #%d отклонено.", letterID)}[act == "take"], nil
+}
 func (b *TelegramDeskBridge) ListPendingCards(ctx context.Context) ([]TelegramActionCard, error) {
 	q, err := b.queries()
 	if err != nil {
@@ -579,21 +583,16 @@ func (b *TelegramDeskBridge) ListPendingCards(ctx context.Context) ([]TelegramAc
 	}
 	cards := make([]TelegramActionCard, 0, len(rows))
 	for _, r := range rows {
-		if strings.EqualFold(strings.TrimSpace(r.Confidentiality), "private") {
-			continue
+		if !strings.EqualFold(strings.TrimSpace(r.Confidentiality), "private") {
+			cards = append(cards, TelegramActionCard{ID: r.ID, Kind: strings.TrimSpace(r.Kind), RiskLevel: strings.TrimSpace(r.RiskLevel), TaskKey: strings.TrimSpace(r.TaskKey), Part: strings.TrimSpace(r.PartKey), Title: strings.TrimSpace(r.Title), Summary: strings.TrimSpace(r.Summary), Confidentiality: cmp.Or(strings.TrimSpace(r.Confidentiality), "public")})
 		}
-		cards = append(cards, TelegramActionCard{ID: r.ID, Kind: strings.TrimSpace(r.Kind), RiskLevel: strings.TrimSpace(r.RiskLevel), TaskKey: strings.TrimSpace(r.TaskKey), Part: strings.TrimSpace(r.PartKey), Title: strings.TrimSpace(r.Title), Summary: strings.TrimSpace(r.Summary), Confidentiality: cmp.Or(strings.TrimSpace(r.Confidentiality), "public")})
 	}
 	return cards, nil
 }
-
 func (b *TelegramDeskBridge) DecideActionCard(ctx context.Context, cardID int64, decision string) (string, error) {
 	act := strings.ToLower(strings.TrimSpace(decision))
-	if _, err := b.queries(); err != nil || cardID <= 0 || (act != "approve" && act != "dismiss") {
+	if _, err := b.queries(); err != nil || cardID <= 0 || (act != "approve" && act != "dismiss") || b.deps.DecideActionCard == nil {
 		return "", cmp.Or(err, errors.New("telegram bridge: invalid action card decision parameters"))
-	}
-	if b.deps.DecideActionCard == nil {
-		return "", errors.New("telegram bridge: action card decision callback unavailable")
 	}
 	return b.decideActionCardWithStaleHandling(ctx, cardID, act)
 }

@@ -5,9 +5,11 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { MergeBatchMergedItem } from './mergeBatchMergedItem.ts';
+import type { MergeBatchSkippedItem } from './mergeBatchSkippedItem.ts';
 
 export interface MergeBatchResponse {
   combinedTreeOid?: string;
+  diagnostic?: string;
   merged: boolean;
   mergedCount: number;
   /** @nullable */
@@ -16,6 +18,9 @@ export interface MergeBatchResponse {
   pending?: boolean;
   requestCount: number;
   rev?: number;
+  selfHealed?: boolean;
+  /** @nullable */
+  skippedItems?: MergeBatchSkippedItem[] | null;
   target: string;
   targetHead?: string;
   verified: boolean;

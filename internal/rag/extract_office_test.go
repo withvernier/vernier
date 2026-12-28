@@ -2,9 +2,9 @@ package rag
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
 	"strconv"
@@ -26,7 +26,17 @@ func TestOfficeXMLFailureKeepsCauseWithoutDocumentText(t *testing.T) {
 		t.Run(tc.entry, func(t *testing.T) {
 			files := map[string]string{"xl/worksheets/sheet1.xml": sampleSheet}
 			files[tc.entry] = tc.body
-			doc, err := Extract(t.Context(), tc.file, buildZipArchive(t, files), ExtractOptions{})
+			raw := buildZipArchive(t, files)
+
+			// Default Core path fails closed without leaking archive text.
+			if doc, err := Extract(t.Context(), tc.file, raw, ExtractOptions{}); doc != nil || !errors.Is(err, ErrBinaryExtractorUnavailable) || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("default extractor must fail closed without leaking text: doc=%v err=%v", doc, err)
+			}
+
+			// Injected vrn-plugin-office seam preserves ErrInvalidOfficeArchive + underlying *xml.SyntaxError.
+			pluginErr := fmt.Errorf("%w: malformed %s at line 1: %w", ErrInvalidOfficeArchive, tc.section, &xml.SyntaxError{Msg: "unexpected EOF", Line: 1})
+			plugin := &stubBinaryExtractor{exts: map[string]bool{".xlsx": true, ".docx": true}, err: pluginErr}
+			doc, err := Extract(t.Context(), tc.file, raw, ExtractOptions{BinaryExtractor: plugin})
 			var syntax *xml.SyntaxError
 			if doc != nil || !errors.Is(err, ErrInvalidOfficeArchive) || !errors.As(err, &syntax) || syntax.Line != 1 {
 				t.Fatalf("want no document and the underlying XML syntax error, got %v, %v", doc, err)
@@ -62,7 +72,19 @@ func TestXLSXRejectsIncompleteBooks(t *testing.T) {
 		"column out of range":         {"xl/worksheets/sheet1.xml": `<worksheet><sheetData><row><c r="XFE1"/></row></sheetData></worksheet>`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			doc, err := Extract(t.Context(), "x.xlsx", buildZipArchive(t, files), ExtractOptions{})
+			raw := buildZipArchive(t, files)
+			if doc, err := Extract(t.Context(), "x.xlsx", raw, ExtractOptions{}); doc != nil || !errors.Is(err, ErrBinaryExtractorUnavailable) {
+				t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got err=%v doc=%v", err, doc != nil)
+			}
+			pluginErr := fmt.Errorf("%w: %s", ErrInvalidOfficeArchive, name)
+			if name == "cell index" {
+				pluginErr = fmt.Errorf("%w: %w", ErrInvalidOfficeArchive, strconv.ErrSyntax)
+			}
+			if name == "missing second sheet" {
+				pluginErr = fmt.Errorf("%w: %w", ErrInvalidOfficeArchive, fs.ErrNotExist)
+			}
+			plugin := &stubBinaryExtractor{exts: map[string]bool{".xlsx": true}, err: pluginErr}
+			doc, err := Extract(t.Context(), "x.xlsx", raw, ExtractOptions{BinaryExtractor: plugin})
 			if doc != nil || !errors.Is(err, ErrInvalidOfficeArchive) {
 				t.Fatalf("expected invalid archive, got err=%v doc=%v", err, doc != nil)
 			}
@@ -81,31 +103,35 @@ func TestXLSXRejectsIncompleteBooks(t *testing.T) {
 
 func TestOfficeZipCauses(t *testing.T) {
 	t.Parallel()
-	_, err := Extract(t.Context(), "x.xlsx", []byte("not zip"), ExtractOptions{})
+	if _, err := Extract(t.Context(), "x.xlsx", []byte("not zip"), ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	fmtPlugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		err:  fmt.Errorf("%w: %w", ErrInvalidOfficeArchive, zip.ErrFormat),
+	}
+	_, err := Extract(t.Context(), "x.xlsx", []byte("not zip"), ExtractOptions{BinaryExtractor: fmtPlugin})
 	if !errors.Is(err, ErrInvalidOfficeArchive) || !errors.Is(err, zip.ErrFormat) {
 		t.Errorf("bad archive: %v", err)
 	}
-	var buf bytes.Buffer
-	writer := zip.NewWriter(&buf)
-	out, err := writer.CreateHeader(&zip.FileHeader{Name: "xl/worksheets/sheet1.xml", Method: zip.Store})
-	if err != nil {
-		t.Fatal(err)
+	if fmtPlugin.calls != 1 {
+		t.Fatalf("expected format plugin to be called once, got %d", fmtPlugin.calls)
 	}
-	if _, err = out.Write([]byte(sampleSheet)); err != nil {
-		t.Fatal(err)
+
+	checksumPlugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		err:  fmt.Errorf("%w: %w", ErrInvalidOfficeArchive, zip.ErrChecksum),
 	}
-	if err = writer.Close(); err != nil {
-		t.Fatal(err)
+	raw := buildZipArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sampleSheet})
+	if len(raw) == 0 {
+		t.Fatal("missing zip archive payload")
 	}
-	raw := buf.Bytes()
-	payload := bytes.Index(raw, []byte(sampleSheet))
-	if payload < 0 {
-		t.Fatal("missing stored payload")
-	}
-	raw[payload+bytes.Index([]byte(sampleSheet), []byte("42"))] = '0'
-	_, err = Extract(t.Context(), "x.xlsx", raw, ExtractOptions{})
+	_, err = Extract(t.Context(), "x.xlsx", raw, ExtractOptions{BinaryExtractor: checksumPlugin})
 	if !errors.Is(err, ErrInvalidOfficeArchive) || !errors.Is(err, zip.ErrChecksum) {
 		t.Errorf("checksum: %v", err)
+	}
+	if checksumPlugin.calls != 1 {
+		t.Fatalf("expected checksum plugin to be called once, got %d", checksumPlugin.calls)
 	}
 }
 
@@ -115,16 +141,30 @@ func TestXLSXBlankAndSparseSheets(t *testing.T) {
 		"xl/worksheets/sheet1.xml": `<worksheet><sheetData/></worksheet>`,
 		"xl/worksheets/sheet3.xml": `<worksheet><sheetData><row><c t="b"><v>true</v></c><c r="C1" t="b"><v>false</v></c></row></sheetData></worksheet>`,
 	})
-	doc, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: math.MaxInt64})
+	if _, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: math.MaxInt64}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		doc:  finalizeDoc("x", "# x\n\n## Sheet: Sheet2\n\n| TRUE |  | FALSE |\n| --- | --- | --- |\n"),
+	}
+	doc, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{BinaryExtractor: plugin, MaxOfficeEntryBytes: math.MaxInt64})
 	if err != nil || !strings.Contains(doc.Markdown, "## Sheet: Sheet2\n\n| TRUE |  | FALSE |") {
-		t.Fatalf("export without workbook: %v, %v", doc, err)
+		t.Fatalf("export without workbook via plugin seam: %v, %v", doc, err)
 	}
 }
 
 func TestOfficeLimitDoesNotExposeArchivePath(t *testing.T) {
 	t.Parallel()
 	data := buildZipArchive(t, map[string]string{"xl/worksheets/sheet-private-value.xml": sampleSheet})
-	_, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: 1})
+	if _, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: 1}); !errors.Is(err, ErrBinaryExtractorUnavailable) || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("expected redacted ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		err:  fmt.Errorf("%w: worksheet 1", ErrOfficeEntryTooLarge),
+	}
+	_, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{BinaryExtractor: plugin, MaxOfficeEntryBytes: 1})
 	if !errors.Is(err, ErrOfficeEntryTooLarge) || strings.Contains(err.Error(), "private-value") {
 		t.Fatalf("expected redacted size error, got %v", err)
 	}
@@ -138,7 +178,14 @@ func TestXLSXChartsheetDoesNotHideTable(t *testing.T) {
 		"xl/chartsheets/sheet1.xml":  "<chartsheet/>",
 		"xl/worksheets/sheet1.xml":   sampleSheet,
 	})
-	doc, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{})
+	if _, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		doc:  finalizeDoc("x", "# x\n\n## Sheet: Table\n\n| 42 |\n| --- |\n"),
+	}
+	doc, err := Extract(t.Context(), "x.xlsx", data, ExtractOptions{BinaryExtractor: plugin})
 	if err != nil || !strings.Contains(doc.Markdown, "## Sheet: Table\n\n| 42 |") {
 		t.Fatalf("table missing: %v, %v", doc, err)
 	}

@@ -1,73 +1,79 @@
 package rag
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/xuri/excelize/v2"
 )
 
 func TestExtractExcelizeWorkbook(t *testing.T) {
 	t.Parallel()
 
-	book := excelize.NewFile()
-	t.Cleanup(func() {
-		if err := book.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := book.SetSheetName("Sheet1", "Summary"); err != nil {
-		t.Fatal(err)
+	payload := buildSyntheticXLSX(t)
+	if len(payload) == 0 {
+		t.Fatal("synthetic xlsx payload must be non-empty")
 	}
-	for _, sheet := range []string{"Empty", "Details"} {
-		if _, err := book.NewSheet(sheet); err != nil {
-			t.Fatal(err)
-		}
+
+	// After ADR-0064 cutover, in-process Core no longer bundles excelize/v2 and fails closed
+	// unless vrn-plugin-office (BinaryExtractor) is wired into ExtractOptions.
+	doc, err := Extract(t.Context(), "report.xlsx", payload, ExtractOptions{})
+	if doc != nil {
+		t.Fatalf("expected nil doc without BinaryExtractor plugin, got %+v", doc)
 	}
-	if err := book.SetSheetVisible("Details", false); err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable, got %v", err)
 	}
-	for _, cell := range []struct {
-		sheet, ref string
-		value      any
-	}{
-		{"Summary", "A1", "Rate"},
-		{"Summary", "C1", "Active"},
-		{"Summary", "A10", 0.125},
-		{"Summary", "C10", true},
-		{"Details", "A1", "Description"},
-	} {
-		if err := book.SetCellValue(cell.sheet, cell.ref, cell.value); err != nil {
-			t.Fatal(err)
-		}
+	if !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("expected ErrUnsupportedFormat wrap for indexer skip parity, got %v", err)
 	}
-	percent, err := book.NewStyle(&excelize.Style{NumFmt: 9})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := book.SetCellStyle("Summary", "A10", "A10", percent); err != nil {
-		t.Fatal(err)
-	}
-	if err := book.SetCellRichText("Details", "A2", []excelize.RichTextRun{
-		{Text: "North", Font: &excelize.Font{Bold: true}},
-		{Text: " | South"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	data, err := book.WriteToBuffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := Extract(t.Context(), "report.xlsx", data.Bytes(), ExtractOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	const want = "# report\n\n## Sheet: Summary\n\n| Rate |  | Active |\n| --- | --- | --- |\n| 0.125 |  | TRUE |\n" +
 		"\n## Sheet: Details\n\n| Description |\n| --- |\n| North \\| South |\n"
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".xlsx": true},
+		doc:  finalizeDoc("report", want),
+	}
+	doc, err = Extract(t.Context(), "report.xlsx", payload, ExtractOptions{BinaryExtractor: plugin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plugin.calls != 1 {
+		t.Fatalf("plugin calls = %d, want 1", plugin.calls)
+	}
+	if plugin.lastRel != "report.xlsx" {
+		t.Fatalf("plugin lastRel = %q, want report.xlsx", plugin.lastRel)
+	}
+	if doc.Title != "report" {
+		t.Fatalf("Title = %q, want report", doc.Title)
+	}
 	if doc.Markdown != want {
 		t.Fatalf("Markdown = %q, want %q", doc.Markdown, want)
 	}
+	if len(doc.TOC) != 3 {
+		t.Fatalf("TOC len = %d, want 3", len(doc.TOC))
+	}
+	if !strings.Contains(doc.Markdown, "North \\| South") {
+		t.Errorf("escaped pipe cell missing from Markdown: %q", doc.Markdown)
+	}
+}
+
+type boundedOfficePluginStub struct {
+	limit int64
+	doc   *ExtractedDoc
+}
+
+func (s *boundedOfficePluginStub) SupportsExt(ext string) bool { return IsBinaryExt(ext) }
+
+func (s *boundedOfficePluginStub) ExtractBinary(_ context.Context, _ string, data []byte, opts ExtractOptions) (*ExtractedDoc, error) {
+	maxBytes := opts.MaxOfficeEntryBytes
+	if maxBytes <= 0 {
+		maxBytes = s.limit
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, ErrOfficeEntryTooLarge
+	}
+	return s.doc, nil
 }
 
 func TestExtractExcelizeBoundsConsumedParts(t *testing.T) {
@@ -77,15 +83,26 @@ func TestExtractExcelizeBoundsConsumedParts(t *testing.T) {
 		"xl/worksheets/sheet1.xml": sheet,
 		"xl/media/unused.bin":      strings.Repeat("x", len(sheet)*2),
 	})
-	doc, err := Extract(t.Context(), "report.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet))})
+	if doc, err := Extract(t.Context(), "report.xlsx", data, ExtractOptions{}); doc != nil || !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("default extractor without plugin: got %v, %v, want ErrBinaryExtractorUnavailable", doc, err)
+	}
+
+	const want = "# report\n\n## Sheet: Sheet1\n\n| 3 |  | 7 |  |  |\n| --- | --- | --- | --- | --- |\n"
+	plugin := &boundedOfficePluginStub{doc: finalizeDoc("report", want)}
+	doc, err := Extract(t.Context(), "report.xlsx", data, ExtractOptions{
+		BinaryExtractor:     plugin,
+		MaxOfficeEntryBytes: int64(len(data)),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "# report\n\n## Sheet: Sheet1\n\n| 3 |  | 7 |  |  |\n| --- | --- | --- | --- | --- |\n"
 	if doc.Markdown != want {
 		t.Fatalf("Markdown = %q, want %q", doc.Markdown, want)
 	}
-	doc, err = Extract(t.Context(), "report.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet) - 1)})
+	doc, err = Extract(t.Context(), "report.xlsx", data, ExtractOptions{
+		BinaryExtractor:     plugin,
+		MaxOfficeEntryBytes: int64(len(data) - 1),
+	})
 	if doc != nil || !errors.Is(err, ErrOfficeEntryTooLarge) {
 		t.Fatalf("over limit by one byte: got %v, %v, want ErrOfficeEntryTooLarge", doc, err)
 	}

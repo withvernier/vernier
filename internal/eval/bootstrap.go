@@ -101,6 +101,9 @@ func resolveBootstrap(ctx context.Context, repo, commit string) (bootstrapPlan, 
 func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...string) (bootstrap, error) {
 	b := bootstrap{profile: plan.profile, clean: func() {}}
 	if b.profile == "" {
+		if shouldSkipWebModules(ctx) {
+			return b, nil
+		}
 		if len(dirs) == 1 {
 			if ctx.Err() == nil {
 				if noSharedNodeModulesSymlink() || (!allowSharedNodeModulesSymlink() && hasWebLockfile(dirs[0])) {

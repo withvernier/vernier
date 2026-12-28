@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/cenkalti/backoff/v5"
 	"github.com/sony/gobreaker/v2"
 
 	"vernier/pkg/pluginapi"
@@ -43,6 +43,8 @@ var (
 	ErrDaemonUnavailable = errors.New("plugins: daemon worker unavailable")
 	// ErrCircuitOpen indicates the daemon circuit breaker is open (degraded_open).
 	ErrCircuitOpen = errors.New("plugins: daemon circuit breaker open")
+
+	errDaemonRestart = errors.New("plugins: daemon worker restart")
 )
 
 // DaemonConfig configures supervision, health probing, backoff, and circuit breaking.
@@ -246,48 +248,58 @@ func (d *Daemon) superviseLoop() {
 	defer d.markFirstDone()
 	defer d.setState(DaemonStateStopped, "daemon stopped")
 
-	backoff := d.cfg.MinBackoff
-	for d.lifeCtx.Err() == nil {
-		if d.cb.State() != gobreaker.StateOpen {
-			d.setState(DaemonStateStarting, "spawning daemon worker")
-		}
-		w, err := d.spawnOnce()
-		d.markFirstDone()
-		if err != nil {
-			if d.lifeCtx.Err() != nil {
-				return
-			}
-			d.recordFailure(err)
-			if !d.sleepBackoff(backoff) {
-				return
-			}
-			backoff = min(backoff*2, d.cfg.MaxBackoff)
-			continue
-		}
+	bo := d.newRestartBackOff()
+	_, _ = backoff.Retry(d.lifeCtx, func() (struct{}, error) {
+		return struct{}{}, d.runWorkerCycle(bo)
+	}, backoff.WithBackOff(bo), backoff.WithMaxElapsedTime(0))
+}
 
-		startedAt := time.Now()
-		d.setWorker(w)
-		if d.cb.State() != gobreaker.StateOpen {
-			d.setState(DaemonStateReady, "daemon worker ready")
-		}
-		crashed, errReason := d.monitorWorker(w, startedAt, &backoff)
-		d.clearWorker(w)
-		_ = w.shutdown(context.Background(), d.cfg.ShutdownGrace)
+func (d *Daemon) newRestartBackOff() *backoff.ExponentialBackOff {
+	exp := backoff.NewExponentialBackOff()
+	exp.InitialInterval = d.cfg.MinBackoff
+	exp.MaxInterval = d.cfg.MaxBackoff
+	exp.Multiplier = 2
+	exp.RandomizationFactor = 0.5
+	exp.Reset()
+	return exp
+}
 
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if crashed {
-			d.recordFailure(errReason)
-		}
-		if time.Since(startedAt) >= d.cfg.HealthyResetAfter {
-			backoff = d.cfg.MinBackoff
-		}
-		if !d.sleepBackoff(backoff) {
-			return
-		}
-		backoff = min(backoff*2, d.cfg.MaxBackoff)
+func (d *Daemon) runWorkerCycle(bo *backoff.ExponentialBackOff) error {
+	if d.cb.State() != gobreaker.StateOpen {
+		d.setState(DaemonStateStarting, "spawning daemon worker")
 	}
+	w, err := d.spawnOnce()
+	d.markFirstDone()
+	if err != nil {
+		if d.lifeCtx.Err() != nil {
+			return backoff.Permanent(d.lifeCtx.Err())
+		}
+		d.recordFailure(err)
+		return err
+	}
+
+	startedAt := time.Now()
+	d.setWorker(w)
+	if d.cb.State() != gobreaker.StateOpen {
+		d.setState(DaemonStateReady, "daemon worker ready")
+	}
+	crashed, errReason := d.monitorWorker(w, startedAt, bo)
+	d.clearWorker(w)
+	_ = w.shutdown(context.Background(), d.cfg.ShutdownGrace)
+
+	if d.lifeCtx.Err() != nil {
+		return backoff.Permanent(d.lifeCtx.Err())
+	}
+	if crashed {
+		d.recordFailure(errReason)
+	}
+	if time.Since(startedAt) >= d.cfg.HealthyResetAfter {
+		bo.Reset()
+	}
+	if errReason != nil {
+		return errReason
+	}
+	return errDaemonRestart
 }
 
 func (d *Daemon) spawnOnce() (*managedWorker, error) {
@@ -304,7 +316,7 @@ func (d *Daemon) spawnOnce() (*managedWorker, error) {
 	return w, nil
 }
 
-func (d *Daemon) monitorWorker(w *managedWorker, startedAt time.Time, backoff *time.Duration) (bool, error) {
+func (d *Daemon) monitorWorker(w *managedWorker, startedAt time.Time, bo *backoff.ExponentialBackOff) (bool, error) {
 	ticker := time.NewTicker(d.cfg.HealthInterval)
 	defer ticker.Stop()
 
@@ -334,7 +346,7 @@ func (d *Daemon) monitorWorker(w *managedWorker, startedAt time.Time, backoff *t
 			}
 			consecutiveFailures = 0
 			if time.Since(startedAt) >= d.cfg.HealthyResetAfter {
-				*backoff = d.cfg.MinBackoff
+				bo.Reset()
 			}
 		}
 	}
@@ -367,26 +379,6 @@ func (d *Daemon) recordFailure(err error) {
 	}
 	d.setLastError(err)
 	_, _ = d.cb.Execute(func() (struct{}, error) { return struct{}{}, err })
-}
-
-func (d *Daemon) sleepBackoff(base time.Duration) bool {
-	timer := time.NewTimer(jitteredBackoff(base, d.cfg.MinBackoff, d.cfg.MaxBackoff))
-	defer timer.Stop()
-	select {
-	case <-d.lifeCtx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func jitteredBackoff(base, minB, maxB time.Duration) time.Duration {
-	d := max(minB, min(base, maxB))
-	half := d / 2
-	if half <= 0 {
-		return d
-	}
-	return half + time.Duration(rand.Int64N(int64(half)+1))
 }
 
 func (d *Daemon) checkRunning() error {

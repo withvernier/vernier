@@ -327,3 +327,70 @@ func TestTelegramQuestionCallbackPolicyFailClosed(t *testing.T) {
 		})
 	}
 }
+
+type timeoutQuestionTelegramClient struct {
+	fakeQuestionTelegramClient
+}
+
+func (c *timeoutQuestionTelegramClient) SendNotification(context.Context, string, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
+	return pluginapi.NotifySendResult{}, context.DeadlineExceeded
+}
+
+func TestTelegramQuestionOptionsCachedBeforeDispatchTimeout(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := &timeoutQuestionTelegramClient{
+		fakeQuestionTelegramClient: fakeQuestionTelegramClient{
+			fakeTelegramPluginClient: fakeTelegramPluginClient{
+				batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
+					NextOffset: 5002,
+					Events: []TelegramInboundEvent{{
+						Kind: "question_callback", UpdateID: 5001, MessageID: 801,
+						CallbackQueryID: "cb-91", UserID: "86481605", ChatID: "86481605", ChatType: "private",
+						TaskKey: "VRN-1381", QuestionID: "91", Action: "q:91:2",
+					}},
+				}}},
+			},
+		},
+	}
+	// Plain fakeTelegramDeskActions does NOT implement GetQuestionOptions — resolution must hit cache.
+	actions := &fakeTelegramDeskActions{}
+	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
+		AllowedUsers:         map[string]bool{"86481605": true},
+		AllowedChannelID:     "86481605",
+		AllowRemoteDecisions: true,
+	}, pluginapi.NotifyRedactionSummary)
+	rt := NewRuntimeWithTelegramBridge("proj-timeout", bridge)
+
+	err := rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
+		Level: "A1", Action: "ask", TaskKey: "VRN-1381", QuestionID: 91,
+		Title: "Выбор хранилища", Options: []string{"PostgreSQL", "SQLite"}, Rev: 10,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("NotifyDeskEventSync(timeout) err = %v, want context.DeadlineExceeded", err)
+	}
+	if opts, ok := bridge.questionOpts.get("91"); !ok || !slices.Equal(opts, []string{"PostgreSQL", "SQLite"}) {
+		t.Fatalf("cached options for #91 = (%v, %v), want [PostgreSQL SQLite]", opts, ok)
+	}
+	// Private question must never be cached even before dispatch.
+	_ = rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
+		Level: "A1", Action: "ask", TaskKey: "VRN-1381", QuestionID: 92,
+		Title: "Секретный вопрос", Options: []string{"SecretA", "SecretB"}, Rev: 11, Private: true,
+	})
+	if _, ok := bridge.questionOpts.get("92"); ok {
+		t.Fatal("private question #92 must not be cached")
+	}
+
+	if n, err := bridge.PollOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("PollOnce(after timeout) = (%d, %v), want (1, nil)", n, err)
+	}
+	actions.mu.Lock()
+	answers := slices.Clone(actions.answers)
+	actions.mu.Unlock()
+	want := []fakeAnswerCall{{taskKey: "VRN-1381", questionID: "91", text: "SQLite"}}
+	if !slices.Equal(answers, want) {
+		t.Fatalf("answers = %+v, want %+v", answers, want)
+	}
+}
