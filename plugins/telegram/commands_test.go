@@ -385,6 +385,10 @@ func TestFallbackReplyCorrelationAfterRestart(t *testing.T) {
 	if err != nil || ev5 == nil || ev5.Kind != KindCoordinatorChat || ev5.Text != "Хорошо, понял" {
 		t.Fatalf("unrelated reply should route to coordinator_chat: ev=%+v err=%v", ev5, err)
 	}
+	appRouter := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, TaskPrefix: "app"}, nil)
+	if evApp, err := appRouter.RouteUpdate(t.Context(), makeUserMsg(6, 15, "private", "Готово", &Message{MessageID: 9006, Text: "[APP] APP-42 · question.asked\nвопрос #77: Проверить?"})); err != nil || evApp == nil || evApp.Kind != KindReply || evApp.TaskKey != "APP-42" || evApp.QuestionID != "77" {
+		t.Fatalf("custom prefix fallback reply = (%+v, %v), want APP-42 q#77", evApp, err)
+	}
 }
 
 func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
