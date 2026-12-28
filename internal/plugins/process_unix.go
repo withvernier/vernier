@@ -11,6 +11,7 @@ import (
 
 func configureProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	applyPlatformProcAttr(cmd)
 }
 
 func processGroupID(pid int) int {
