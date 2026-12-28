@@ -16,15 +16,23 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
+	// DefaultRerankerBaseURL is the built-in loopback fallback for DefaultEndpointConfig.
 	DefaultRerankerBaseURL        = "http://127.0.0.1:8081"
 	DefaultRerankerModel          = "bge-reranker-v2-m3"
 	DefaultRerankTimeout          = 2 * time.Second
 	DefaultRerankMaxCandidates    = 30
 	DefaultRerankMaxResponseBytes = 4 * 1024 * 1024
 )
+
+// DefaultRerankerBaseURLFromConfig resolves the reranker base URL from runtimeconfig.RAG.
+func DefaultRerankerBaseURLFromConfig(cfg runtimeconfig.RAG) string {
+	return EndpointConfigFromRAG(cfg).RerankerBaseURL
+}
 
 var (
 	ErrInvalidRerankResponse = errors.New("rag: invalid rerank response")
@@ -83,14 +91,15 @@ type LlamaRerankerConfig struct {
 	DisableAuthorityBoost, StrictErrors bool
 	OnStatus                            RerankStatusFunc
 	HTTPClient                          *http.Client
+	RAGConfig                           *runtimeconfig.RAG
 }
 
 // LlamaReranker calls POST <baseURL>/v1/rerank with bounded IO and graceful RRF fallback.
 type LlamaReranker struct{ cfg LlamaRerankerConfig }
 
-// NewLlamaReranker constructs a LlamaReranker with safe local defaults.
+// NewLlamaReranker constructs a LlamaReranker with config-layer endpoint defaults.
 func NewLlamaReranker(cfg LlamaRerankerConfig) *LlamaReranker {
-	cfg.BaseURL = cmp.Or(strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), DefaultRerankerBaseURL)
+	cfg.BaseURL = resolveEndpointBaseURL(cfg.BaseURL, cfg.RAGConfig, func(e EndpointConfig) string { return e.RerankerBaseURL })
 	cfg.Model = cmp.Or(strings.TrimSpace(cfg.Model), DefaultRerankerModel)
 	cfg.Timeout = cmp.Or(max(cfg.Timeout, 0), DefaultRerankTimeout)
 	cfg.ProbeTimeout = cmp.Or(max(cfg.ProbeTimeout, 0), DefaultProbeTimeout)

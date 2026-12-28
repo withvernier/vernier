@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -121,8 +120,18 @@ func (s *IdentityStore) DeleteProjectMember(ctx context.Context, actorID string)
 	})
 }
 
-// EffectiveSessionTTL resolves the DB user session lifetime from explicit OAuthConfig,
-// runtimeconfig, or VRN_AUTH_SESSION_TTL, falling back to UserSessionTTL (7d).
+func loadAuthRuntimeConfig() runtimeconfig.Auth {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Auth
+	}
+	if rc, err := runtimeconfig.Load(); err == nil {
+		return rc.Auth
+	}
+	return runtimeconfig.Auth{}
+}
+
+// EffectiveSessionTTL resolves the DB user session lifetime from explicit OAuthConfig
+// or centralized runtimeconfig (auth.session_ttl / VRN_AUTH_SESSION_TTL), falling back to UserSessionTTL (7d).
 func (a *Credentials) EffectiveSessionTTL() time.Duration {
 	if a != nil {
 		a.cfgMu.RLock()
@@ -132,13 +141,8 @@ func (a *Credentials) EffectiveSessionTTL() time.Duration {
 			return cfg.SessionTTL
 		}
 	}
-	if rc, err := runtimeconfig.Load(); err == nil && rc.Auth.SessionTTL > 0 {
-		return rc.Auth.SessionTTL
-	}
-	if rawTTL := strings.TrimSpace(os.Getenv("VRN_AUTH_SESSION_TTL")); rawTTL != "" {
-		if d, err := time.ParseDuration(rawTTL); err == nil && d > 0 {
-			return d
-		}
+	if authCfg := loadAuthRuntimeConfig(); authCfg.SessionTTL > 0 {
+		return authCfg.SessionTTL
 	}
 	return UserSessionTTL
 }
