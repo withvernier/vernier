@@ -403,7 +403,7 @@ func (b *TelegramBridge) sendReplyTracked(ctx context.Context, ev TelegramInboun
 		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
 		text, parseMode, awaitingReturnReason, replyMarkup = telegramSecretBlockedMsg, "", false, nil
 	}
-	chunks := chunkTelegramText(text, maxTelegramReplyRunes)
+	chunks := chunkTelegramMessage(text, parseMode, maxTelegramReplyRunes)
 	for i, chunk := range chunks {
 		replyTo := int64(0)
 		var markup any
@@ -495,6 +495,13 @@ func (b *TelegramBridge) enrichInboundEvent(ev TelegramInboundEvent) TelegramInb
 func (b *TelegramBridge) handleWithStateDedup(reqCtx context.Context, ev TelegramInboundEvent, cmd pluginapi.IngressCommand) error {
 	checkKey, recordKey := decisionKeysForInbound(ev, cmd)
 	if checkKey != "" && b.isAuthorizedOrigin(cmd) && b.isDecisionSeen(checkKey) {
+		if cmd.Action == telegramAnswerQuestionCmd {
+			if qid, idx, err := extractQuestionCallbackTarget(ev, cmd); err != nil {
+				return err
+			} else if _, err := b.resolveQuestionOptionAnswer(reqCtx, qid, idx, ev.Text); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("%w: persisted decision %s", plugins.ErrIngressReplay, checkKey)
 	}
 	if err := b.gate.Handle(reqCtx, cmd); err != nil {

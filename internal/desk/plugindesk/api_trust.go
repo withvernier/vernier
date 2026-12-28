@@ -1,12 +1,15 @@
 package plugindesk
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/plugins"
+	"vernier/pkg/pluginapi"
 )
 
 func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r *http.Request) {
@@ -25,7 +28,8 @@ func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r 
 
 	binSHA := strings.ToLower(strings.TrimSpace(req.BinarySHA256))
 	configSHA := strings.ToLower(strings.TrimSpace(req.ConfigSchemaSHA256))
-	toolSHA := strings.ToLower(strings.TrimSpace(req.ToolSchemaSHA256))
+	explicitToolSHA := strings.ToLower(strings.TrimSpace(req.ToolSchemaSHA256))
+	toolSHA := explicitToolSHA
 	if toolSHA == "" {
 		toolSHA = strings.ToLower(strings.TrimSpace(st.ToolSchemaSHA256))
 	}
@@ -44,6 +48,15 @@ func handleTrust(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r 
 		}
 		if err == nil {
 			permsDigest, err = plugins.ComputePermissionsDigest(disc.Manifest.Permissions)
+		}
+		if err == nil && explicitToolSHA == "" && slices.Contains(disc.Manifest.Capabilities, pluginapi.CapabilityToolsProvide) {
+			var probedSHA string
+			probedSHA, err = rt.reg.ProbeToolSchemaSHA256(r.Context(), st.ID, binSHA)
+			if errors.Is(err, plugins.ErrToolSchemaProbeSkippedConfig) {
+				err = nil
+			} else if err == nil {
+				toolSHA = probedSHA
+			}
 		}
 	}
 	if err == nil {

@@ -31,7 +31,6 @@ const (
 )
 
 var (
-	intakeTaskKeyRe    = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
 	validIntakeSources = map[string]bool{IntakeSourceEML: true, IntakeSourceJira: true, IntakeSourceMCP: true, IntakeSourceExternalAI: true, IntakeSourceDerived: true}
 	validIntakeIntents = map[string]bool{"clarification": true, "bug_report": true, "scope_change": true, "review_note": true, "status_update": true, "noise": true}
 	validPolarities    = map[string]bool{"asserts": true, "contradicts": true}
@@ -108,13 +107,13 @@ type IntakeExecutor interface {
 
 // IntakeSpoke orchestrates Contour 1 (Map-Reduce <= 8 KiB, 0 tools, strict schema + audit gate).
 type IntakeSpoke struct {
-	ProfileID     string
-	BaseProfile   RunnerProfile
-	Executor      IntakeExecutor
-	Auditor       IntakeTextAuditor
-	MaxChunkBytes int
-	Timeout       time.Duration
-	OnProgress    IntakeProgressFunc
+	ProfileID, TaskPrefix string
+	BaseProfile           RunnerProfile
+	Executor              IntakeExecutor
+	Auditor               IntakeTextAuditor
+	MaxChunkBytes         int
+	Timeout               time.Duration
+	OnProgress            IntakeProgressFunc
 }
 
 func ValidIntakeSourceKind(kind string) bool {
@@ -136,20 +135,6 @@ func CanonicalIntakeDigest(sourceKind, sourceRef, blobSHA, confidentiality strin
 func isIntakeEnvBlocked(k string) bool {
 	u := strings.ToUpper(strings.TrimSpace(k))
 	return u == "" || u == "SHELL" || IsForbiddenAgentEnvKey(u)
-}
-
-func cmpOr(v, fallback string) string {
-	if v != "" {
-		return v
-	}
-	return fallback
-}
-
-func nonNilSlice[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
 }
 
 // BuildZeroToolProfile constructs a hardened 0-tool RunnerProfile for Quarantined Intake Spoke.
@@ -354,17 +339,6 @@ func nextChunkCut(s string, start, budget int) int {
 	return limit
 }
 
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
 // Process executes the full Contour 1 Map-Reduce pipeline and fail-closed validation gate.
 func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRunResult, error) {
 	sourceKind, sourceRef, blobSHA := strings.ToLower(strings.TrimSpace(input.SourceKind)), strings.TrimSpace(input.SourceRef), strings.ToLower(strings.TrimSpace(input.SourceBlobSHA256))
@@ -391,7 +365,7 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
-		ext, err := ParseStrictChunkExtract(rawOut, ch.Index, len(normBody))
+		ext, err := ParseStrictChunkExtractWithPrefix(rawOut, ch.Index, len(normBody), s.TaskPrefix)
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
@@ -407,7 +381,7 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
-		reduced, err := ParseStrictReducePayload(rawReduced, len(normBody))
+		reduced, err := ParseStrictReducePayloadWithPrefix(rawReduced, len(normBody), s.TaskPrefix)
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
@@ -419,7 +393,7 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 			RiskSignals: nonNilSlice(reduced.RiskSignals), Entities: nonNilSlice(reduced.Entities), ChunkCount: len(chunks),
 		}
 	}
-	briefJSON, err := ValidateIntakeBrief(ctx, brief, len(normBody), s.Auditor)
+	briefJSON, err := ValidateIntakeBriefWithPrefix(ctx, brief, len(normBody), s.Auditor, s.TaskPrefix)
 	if err != nil {
 		return IntakeRunResult{}, err
 	}
@@ -436,6 +410,10 @@ func (s *IntakeSpoke) execute(ctx context.Context, profile RunnerProfile, prompt
 }
 
 func ParseStrictChunkExtract(raw string, expectedChunkIndex, sourceLen int) (ChunkExtract, error) {
+	return ParseStrictChunkExtractWithPrefix(raw, expectedChunkIndex, sourceLen, "")
+}
+
+func ParseStrictChunkExtractWithPrefix(raw string, expectedChunkIndex, sourceLen int, taskPrefix string) (ChunkExtract, error) {
 	var out ChunkExtract
 	if err := decodeStrictIntake(raw, &out, "ChunkExtract"); err != nil {
 		return ChunkExtract{}, err
@@ -443,10 +421,14 @@ func ParseStrictChunkExtract(raw string, expectedChunkIndex, sourceLen int) (Chu
 	if out.ChunkIndex != expectedChunkIndex {
 		return ChunkExtract{}, &IntakeValidationError{Reason: fmt.Sprintf("chunk_index=%d != %d", out.ChunkIndex, expectedChunkIndex)}
 	}
-	return out, validateExtractFields(out.Intent, out.SuggestedTaskKey, out.Claims, out.RiskSignals, out.Entities, sourceLen)
+	return out, validateExtractFields(out.Intent, out.SuggestedTaskKey, out.Claims, out.RiskSignals, out.Entities, sourceLen, taskPrefix)
 }
 
 func ParseStrictReducePayload(raw string, sourceLen int) (ReducePayload, error) {
+	return ParseStrictReducePayloadWithPrefix(raw, sourceLen, "")
+}
+
+func ParseStrictReducePayloadWithPrefix(raw string, sourceLen int, taskPrefix string) (ReducePayload, error) {
 	var out ReducePayload
 	if err := decodeStrictIntake(raw, &out, "ReducePayload"); err != nil {
 		return ReducePayload{}, err
@@ -455,7 +437,7 @@ func ParseStrictReducePayload(raw string, sourceLen int) (ReducePayload, error) 
 	if out.Summary == "" || len(out.Summary) > MaxIntakeSummaryBytes {
 		return ReducePayload{}, &IntakeValidationError{Reason: "summary пустой или превышает лимит"}
 	}
-	return out, validateExtractFields(out.Intent, out.SuggestedTaskKey, out.Claims, out.RiskSignals, out.Entities, sourceLen)
+	return out, validateExtractFields(out.Intent, out.SuggestedTaskKey, out.Claims, out.RiskSignals, out.Entities, sourceLen, taskPrefix)
 }
 
 func DeterministicReduce(input IntakeInput, extracts []ChunkExtract) IntakeBrief {
@@ -501,13 +483,17 @@ func appendUniqueStrings(dst, items []string, seen map[string]bool, limit int) [
 }
 
 func ValidateIntakeBrief(ctx context.Context, brief IntakeBrief, sourceLen int, auditor IntakeTextAuditor) ([]byte, error) {
+	return ValidateIntakeBriefWithPrefix(ctx, brief, sourceLen, auditor, "")
+}
+
+func ValidateIntakeBriefWithPrefix(ctx context.Context, brief IntakeBrief, sourceLen int, auditor IntakeTextAuditor, taskPrefix string) ([]byte, error) {
 	if brief.Integrity != IntakeIntegrityUntrusted || (brief.Confidentiality != IntakeConfidentialityPublic && brief.Confidentiality != IntakeConfidentialityPrivate) {
 		return nil, &IntakeValidationError{Reason: fmt.Sprintf("нарушен IFC IntakeBrief: integrity=%q confidentiality=%q", brief.Integrity, brief.Confidentiality)}
 	}
 	if !ValidIntakeSourceKind(brief.SourceKind) || strings.TrimSpace(brief.SourceRef) == "" || strings.TrimSpace(brief.SourceBlobSHA256) == "" || strings.TrimSpace(brief.Summary) == "" || len(brief.Summary) > MaxIntakeSummaryBytes {
 		return nil, &IntakeValidationError{Reason: "некорректные обязательные поля IntakeBrief"}
 	}
-	if err := validateExtractFields(brief.Intent, brief.SuggestedTaskKey, brief.Claims, brief.RiskSignals, brief.Entities, sourceLen); err != nil {
+	if err := validateExtractFields(brief.Intent, brief.SuggestedTaskKey, brief.Claims, brief.RiskSignals, brief.Entities, sourceLen, taskPrefix); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(brief)
@@ -531,11 +517,11 @@ func ValidateIntakeBrief(ctx context.Context, brief IntakeBrief, sourceLen int, 
 	return raw, nil
 }
 
-func validateExtractFields(intent, suggestedTask string, claims []IntakeClaim, risks, entities []string, sourceLen int) error {
+func validateExtractFields(intent, suggestedTask string, claims []IntakeClaim, risks, entities []string, sourceLen int, taskPrefix string) error {
 	if !validIntakeIntents[strings.TrimSpace(intent)] {
 		return &IntakeValidationError{Reason: fmt.Sprintf("недопустимый intent %q", intent)}
 	}
-	if st := strings.TrimSpace(suggestedTask); st != "" && !intakeTaskKeyRe.MatchString(st) {
+	if st := strings.TrimSpace(suggestedTask); st != "" && !ValidTaskKey(st, taskPrefix) {
 		return &IntakeValidationError{Reason: fmt.Sprintf("некорректный suggested_task_key %q", st)}
 	}
 	if len(claims) > MaxIntakeClaims {

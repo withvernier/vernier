@@ -71,16 +71,70 @@ WHERE repo = sqlc.arg(repo)::text
 RETURNING base_branch, active_branch;
 
 -- name: CountOpenTasksByBranch :many
-SELECT i.branch,
+WITH open_items AS MATERIALIZED (
+    SELECT i.branch,
+           t.id AS task_id,
+           t.kind,
+           h.task_id AS head_task_id,
+           h.current_verdict
+    FROM item i
+    JOIN task t ON t.id = i.task_id
+    LEFT JOIN task_plan_head h ON h.task_id = t.id
+    WHERE i.repo = $1
+      AND t.kind <> 'group'
+      AND t.closed_status IS NULL
+)
+SELECT o.branch,
        count(*)::integer AS task_count
-FROM item i
-JOIN task t ON t.id = i.task_id
-LEFT JOIN work_progress w ON w.task_id = t.id
-WHERE i.repo = $1
-  AND t.kind <> 'group'
-  AND t.closed_status IS NULL
-  AND coalesce(w.state, '') <> 'evidence_complete'
-GROUP BY i.branch;
+FROM open_items o
+WHERE o.kind <> 'work'
+   OR o.head_task_id IS NULL
+   OR o.current_verdict IS DISTINCT FROM 'approve'
+   OR NOT EXISTS (
+       SELECT 1
+       FROM part_state_projection psp
+       WHERE psp.task_id = o.task_id
+         AND psp.active
+   )
+   OR EXISTS (
+       SELECT 1
+       FROM part_state_projection psp
+       WHERE psp.task_id = o.task_id
+         AND psp.active
+         AND psp.state <> 'accepted'
+   )
+   OR EXISTS (
+       SELECT 1
+       FROM part_state_projection psp
+       CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+       WHERE psp.task_id = o.task_id
+         AND psp.active
+         AND NOT COALESCE((
+             SELECT co.passed
+             FROM check_attempt a
+             LEFT JOIN check_outcome co ON co.attempt_id = a.id
+             WHERE a.request_id = psp.request_id
+               AND a.check_key = k
+             ORDER BY a.id DESC
+             LIMIT 1
+         ), false)
+   )
+   OR EXISTS (
+       SELECT 1
+       FROM part_state_projection psp
+       CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+       WHERE psp.task_id = o.task_id
+         AND psp.active
+         AND NOT EXISTS (
+             SELECT 1
+             FROM git_proof g
+             WHERE g.request_id = psp.request_id
+               AND g.repo = tb.key
+               AND g.branch = tb.value
+               AND g.reviewed_commit = psp.commits ->> tb.key
+         )
+   )
+GROUP BY o.branch;
 
 -- name: ListActiveRunsWithTargetBranch :many
 SELECT u.id,

@@ -51,7 +51,7 @@ type acquiredSlot struct {
 func newSlotPool(baseDir string) *slotPool {
 	return &slotPool{
 		baseDir:     strings.TrimSpace(baseDir),
-		slotCount:   resolveEvalSlotCount(runtime.NumCPU(), os.LookupEnv),
+		slotCount:   resolvePoolSlotCount(runtime.NumCPU(), os.LookupEnv),
 		pruneMinAge: defaultOrphanEvalWorktreeAge,
 		inUse:       make(map[string]bool),
 		notify:      make(chan struct{}),
@@ -127,7 +127,7 @@ func (s *acquiredSlot) Release(dirtyAfterEval bool) {
 			_ = os.RemoveAll(s.Dir)
 			return
 		}
-		if _, err := gitCombined(cleanupCtx, s.Dir, "clean", "-ffdx"); err != nil {
+		if err := cleanSlotWorktree(cleanupCtx, s.Dir, !dirtyAfterEval); err != nil {
 			_ = os.RemoveAll(s.Dir)
 			return
 		}
@@ -176,7 +176,7 @@ func resolveDefaultEvalSlotsRoot() (string, error) {
 func (p *slotPool) acquireSlotLock(ctx context.Context, repoSlotDir string) (string, *flock.Flock, error) {
 	count := p.slotCount
 	if count <= 0 {
-		count = resolveEvalSlotCount(runtime.NumCPU(), os.LookupEnv)
+		count = resolvePoolSlotCount(runtime.NumCPU(), os.LookupEnv)
 	}
 
 	for {
@@ -336,8 +336,8 @@ func syncAndVerifySlot(ctx context.Context, slotDir, objectsDir, commitSHA, tree
 	if out, err := gitCombined(ctx, slotDir, "checkout", "--detach", "--force", commitSHA); err != nil {
 		return fmt.Errorf("eval: checkout %s in slot: %w (%s)", commitSHA, err, strings.TrimSpace(string(out)))
 	}
-	if out, err := gitCombined(ctx, slotDir, "clean", "-ffdx"); err != nil {
-		return fmt.Errorf("eval: clean slot: %w (%s)", err, strings.TrimSpace(string(out)))
+	if err := cleanSlotWorktree(ctx, slotDir, true); err != nil {
+		return err
 	}
 	return verifySlotCleanAtCommit(ctx, slotDir, commitSHA, treeSHA)
 }

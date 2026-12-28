@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
@@ -132,12 +131,13 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 	if len(pending) == 0 {
 		return nil
 	}
-	intCtx, intCancel := context.WithTimeout(ctx, 8*time.Second)
+	intCtx, intCancel := context.WithTimeout(ctx, mergeIntPlanTimeout)
 	defer intCancel()
 	plans := repo.Integrations(intCtx, pending, blocked)
 	if hasReadyIntegrationPlan(plans) {
 		annotateReadyPlans(ctx, repo, plans, data)
 	}
+	enforceAtomicTaskUnits(ctx, repo, plans, data)
 	return plans
 }
 
@@ -218,7 +218,7 @@ func hasReadyIntegrationPlan(plans []gitcheck.Integration) bool {
 }
 
 func annotateReadyPlans(ctx context.Context, repo gitcheck.Repository, plans []gitcheck.Integration, data json.RawMessage) {
-	checkoutCtx, checkoutCancel := context.WithTimeout(ctx, 8*time.Second)
+	checkoutCtx, checkoutCancel := context.WithTimeout(ctx, mergeCheckoutTimeout)
 	defer checkoutCancel()
 	checkout, err := repo.CheckoutTarget(checkoutCtx)
 	for i := range plans {
@@ -227,7 +227,7 @@ func annotateReadyPlans(ctx context.Context, repo gitcheck.Repository, plans []g
 		}
 		annotateReadyPlan(checkoutCtx, repo, &plans[i], checkout, err, data)
 	}
-	batchCtx, batchCancel := context.WithTimeout(ctx, 5*time.Second)
+	batchCtx, batchCancel := context.WithTimeout(ctx, mergeBatchCompatTimeout)
 	defer batchCancel()
 	repo.AnnotateBatchCompatibility(batchCtx, plans)
 }

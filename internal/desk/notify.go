@@ -44,6 +44,7 @@ type NotifyEvent struct {
 	TaskKey     string
 	ReviewID    int64
 	QuestionID  int64
+	LetterID    int64
 	Action      string
 	Private     bool
 	Options     []string
@@ -298,7 +299,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			Action:     c.Action,
 		}
 	case "plan":
-		if res.Request <= 0 {
+		if res.Request <= 0 || reviewRequestAlreadyDecided(ctx, tx, res.Request) {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
@@ -317,7 +318,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			Action:   c.Action,
 		}
 	case "submit":
-		if res.Request <= 0 {
+		if res.Request <= 0 || reviewRequestAlreadyDecided(ctx, tx, res.Request) {
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
@@ -338,6 +339,17 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 	}
 }
 
+func reviewRequestAlreadyDecided(ctx context.Context, tx pgx.Tx, requestID int64) bool {
+	if tx == nil || requestID <= 0 {
+		return false
+	}
+	decided, err := dbgen.New(tx).AutonomyHasDecision(ctx, requestID)
+	if err != nil {
+		return true
+	}
+	return decided
+}
+
 func buildReceiveNotifyEvent(ctx context.Context, tx pgx.Tx, loc string, c Command, res transaction.Result, rev int64) *NotifyEvent {
 	if c.ID != 0 || res.Letter <= 0 {
 		return nil
@@ -353,16 +365,17 @@ func buildReceiveNotifyEvent(ctx context.Context, tx pgx.Tx, loc string, c Comma
 		if row.Private || row.Status != "pending" {
 			return nil
 		}
-	} else if c.Task != "" {
+	} else if c.Task != "" || res.Task != "" {
 		return nil
 	}
 	return &NotifyEvent{
-		Level:  NotifyLevelA2,
-		Key:    fmt.Sprintf("msg-%d", res.Letter),
-		Title:  locale.NotifyTitle(loc, "receive", "", ""),
-		Body:   sanitizeNotifyText(firstNonEmpty(c.Title, c.Body), maxNotifyBodyRunes),
-		Rev:    rev,
-		Action: c.Action,
+		Level:    NotifyLevelA2,
+		Key:      fmt.Sprintf("msg-%d", res.Letter),
+		Title:    locale.NotifyTitle(loc, "receive", "", ""),
+		Body:     sanitizeNotifyText(firstNonEmpty(c.Title, c.Body), maxNotifyBodyRunes),
+		Rev:      rev,
+		LetterID: res.Letter,
+		Action:   c.Action,
 	}
 }
 

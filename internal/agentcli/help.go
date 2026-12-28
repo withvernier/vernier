@@ -177,7 +177,7 @@ var publicAgentCommands = []string{
 	"metrics", "inbox", "watch", "ack", "doctor", "worktree", "spec", "adr", "arch", "code",
 	"context", "check", "check-write", "test-guard", "evaluate", "artifact", "discovery", "audit",
 	"consult", "handoff", "wait", "wave", "journal", "rag", "research",
-	"friction", "merge-checks", "merge-sync", "intake", "fleet",
+	"friction", "merge-checks", "merge-sync", "intake", "fleet", "plugin",
 }
 
 // SuggestCommand returns the closest candidate within Levenshtein distance <= 2, or "".

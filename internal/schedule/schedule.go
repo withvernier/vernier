@@ -283,8 +283,10 @@ func evaluatePartReasons(
 		}
 	}
 
-	if driftReason := checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, driftCache, pending[pendingTarget{t.Repo, t.Branch}]); driftReason != nil {
-		reasons = append(reasons, *driftReason)
+	if _, mismatched := branchMismatchReason(reasons); !mismatched {
+		if driftReason := checkPartPathDriftWithCache(ctx, s, t, p, stackBase, headCache, driftCache, pending[pendingTarget{t.Repo, t.Branch}]); driftReason != nil {
+			reasons = append(reasons, *driftReason)
+		}
 	}
 
 	return reasons
@@ -307,6 +309,9 @@ func prewarmPlanDriftCache(
 	order := []batchKey{}
 	for _, t := range tasks {
 		if t.Kind == "group" || t.State != "results_due" || t.Verdict != "approve" || t.Repo == "" {
+			continue
+		}
+		if isInactiveBranchTask(s, t) {
 			continue
 		}
 		if s.Repos[t.Repo].Path == "" {

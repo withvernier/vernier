@@ -35,6 +35,7 @@ type mergePrewarmer struct {
 	pending    bool
 	pendingReq Trigger
 	running    bool
+	passCancel context.CancelFunc
 	workerDone chan struct{}
 	listenDone chan struct{}
 	completed  int64
@@ -241,11 +242,14 @@ func (a *Service) runMergePrewarmWorker(ctx context.Context, p *mergePrewarmer) 
 			p.pending = false
 			p.pendingReq = Trigger{}
 			p.running = true
+			passCtx, passCancel := p.beginPassLocked(ctx)
 			p.mu.Unlock()
 
-			a.RunMergePrewarmPass(ctx, req)
+			a.RunMergePrewarmPass(passCtx, req)
+			passCancel()
 
 			p.mu.Lock()
+			p.passCancel = nil
 			p.running = false
 			p.completed++
 			if !p.pending || p.closed {

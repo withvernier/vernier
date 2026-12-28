@@ -210,14 +210,62 @@ WHERE cd.status = 'pending_confirm'
 		SELECT 1
 		FROM item i
 		JOIN task t ON t.id = i.task_id
-		LEFT JOIN work_progress w ON w.task_id = i.task_id
+		LEFT JOIN task_plan_head h ON h.task_id = t.id
 		JOIN desk_project dp ON dp.repo = i.repo
 		WHERE i.task_id = cd.task_id
 			AND t.closed_status IS NULL
-			AND coalesce(w.state, '') <> 'evidence_complete'
 			AND btrim(dp.active_branch) <> ''
 			AND btrim(i.branch) <> ''
 			AND i.branch <> dp.active_branch
+			AND (
+				t.kind <> 'work'
+				OR h.task_id IS NULL
+				OR h.current_verdict IS DISTINCT FROM 'approve'
+				OR NOT EXISTS (
+					SELECT 1
+					FROM part_state_projection psp
+					WHERE psp.task_id = t.id
+						AND psp.active
+				)
+				OR EXISTS (
+					SELECT 1
+					FROM part_state_projection psp
+					WHERE psp.task_id = t.id
+						AND psp.active
+						AND psp.state <> 'accepted'
+				)
+				OR EXISTS (
+					SELECT 1
+					FROM part_state_projection psp
+					CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+					WHERE psp.task_id = t.id
+						AND psp.active
+						AND NOT COALESCE((
+							SELECT o.passed
+							FROM check_attempt a
+							LEFT JOIN check_outcome o ON o.attempt_id = a.id
+							WHERE a.request_id = psp.request_id
+								AND a.check_key = k
+							ORDER BY a.id DESC
+							LIMIT 1
+						), false)
+				)
+				OR EXISTS (
+					SELECT 1
+					FROM part_state_projection psp
+					CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+					WHERE psp.task_id = t.id
+						AND psp.active
+						AND NOT EXISTS (
+							SELECT 1
+							FROM git_proof g
+							WHERE g.request_id = psp.request_id
+								AND g.repo = tb.key
+								AND g.branch = tb.value
+								AND g.reviewed_commit = psp.commits ->> tb.key
+						)
+				)
+			)
 	);
 
 -- name: CoordinatorDeletePendingForTaskPart :exec

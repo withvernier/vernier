@@ -15,31 +15,43 @@ import (
 )
 
 const (
-	MethodNotifySend       = "notify/send"
-	MethodTelegramReply    = "telegram/reply"
-	MethodTelegramPollOnce = "telegram/poll_once"
-
+	MethodNotifySend           = "notify/send"
+	MethodTelegramReply        = "telegram/reply"
+	MethodTelegramPollOnce     = "telegram/poll_once"
 	NotifyStatusDelivered      = "delivered"
 	NotifyStatusRetryableError = "retryable_error"
 	NotifyStatusPermanentError = "permanent_error"
-
-	KindDecisionCallback = "decision_callback"
-	KindCommand          = "command"
-	KindTaskPrompt       = "task_prompt"
-	KindReturnReason     = "return_reason"
-	KindReply            = "reply"
-	KindCoordinatorChat  = "coordinator_chat"
-
-	maxInboundTextRunes     = 4000
-	defaultCorrelationLimit = 512
-	defaultSeenDecisionsCap = 1024
+	KindDecisionCallback       = "decision_callback"
+	KindCommand                = "command"
+	KindTaskPrompt             = "task_prompt"
+	KindReturnReason           = "return_reason"
+	KindReply                  = "reply"
+	KindCoordinatorChat        = "coordinator_chat"
+	DefaultTaskPrefix          = "VRN"
+	maxInboundTextRunes        = 4000
+	defaultCorrelationLimit    = 512
+	defaultSeenDecisionsCap    = 1024
 )
 
 var (
-	chatIDRe  = regexp.MustCompile(`^-?[1-9][0-9]{0,20}$`)
-	userIDRe  = regexp.MustCompile(`^[1-9][0-9]{0,20}$`)
-	taskKeyRe = regexp.MustCompile(`^(?i)VRN-[1-9][0-9]*$`)
+	chatIDRe                  = regexp.MustCompile(`^-?[1-9][0-9]{0,20}$`)
+	userIDRe                  = regexp.MustCompile(`^[1-9][0-9]{0,20}$`)
+	taskPrefixRe              = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+	taskKeyRe, fallbackTaskRe = compileTaskRegexes(DefaultTaskPrefix)
 )
+
+// NormalizeTaskPrefix trims and uppercases raw, falling back to DefaultTaskPrefix when invalid.
+func NormalizeTaskPrefix(raw string) string {
+	if norm := strings.ToUpper(strings.TrimSpace(raw)); taskPrefixRe.MatchString(norm) {
+		return norm
+	}
+	return DefaultTaskPrefix
+}
+
+func compileTaskRegexes(prefix string) (*regexp.Regexp, *regexp.Regexp) {
+	p := regexp.QuoteMeta(NormalizeTaskPrefix(prefix))
+	return regexp.MustCompile(`^(?i)` + p + `-[1-9][0-9]*$`), regexp.MustCompile(`(?i)\b(` + p + `-[1-9][0-9]*)\b`)
+}
 
 // PluginConfig holds validated runtime configuration for vrn-plugin-telegram.
 type PluginConfig struct {
@@ -48,6 +60,7 @@ type PluginConfig struct {
 	RedactionMode        string   `json:"redaction_mode"`
 	AllowRemoteDecisions bool     `json:"allow_remote_decisions"`
 	PollTimeoutSeconds   int      `json:"poll_timeout_seconds"`
+	TaskPrefix           string   `json:"task_prefix,omitempty"`
 	BotToken             string   `json:"-"`
 }
 
@@ -61,7 +74,7 @@ func ConfigFromInit(init pluginapi.InitContext, fdSecrets map[string]string) (Pl
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return PluginConfig{}, errors.New("telegram: malformed config fields")
 	}
-	cfg.ChatID, cfg.RedactionMode = strings.TrimSpace(cfg.ChatID), strings.TrimSpace(cfg.RedactionMode)
+	cfg.ChatID, cfg.RedactionMode, cfg.TaskPrefix = strings.TrimSpace(cfg.ChatID), strings.TrimSpace(cfg.RedactionMode), NormalizeTaskPrefix(cfg.TaskPrefix)
 	if !chatIDRe.MatchString(cfg.ChatID) || (cfg.RedactionMode != RedactionSummary && cfg.RedactionMode != RedactionMetadataOnly) || cfg.PollTimeoutSeconds < 5 || cfg.PollTimeoutSeconds > 50 {
 		return PluginConfig{}, errors.New("telegram: invalid chat_id, redaction_mode, or poll_timeout_seconds")
 	}
@@ -99,52 +112,55 @@ type CorrelationEntry struct {
 }
 
 type InboundEvent struct {
-	Kind            string `json:"kind"`
-	UpdateID        int64  `json:"update_id"`
-	MessageID       int64  `json:"message_id,omitempty"`
-	CallbackQueryID string `json:"callback_query_id,omitempty"`
-	CallbackData    string `json:"callback_data,omitempty"`
-	UserID          string `json:"user_id"`
-	ChatID          string `json:"chat_id"`
-	ChatType        string `json:"chat_type,omitempty"`
-	TaskKey         string `json:"task_key,omitempty"`
-	QuestionID      string `json:"question_id,omitempty"`
-	ReviewID        string `json:"review_id,omitempty"`
-	Rev             int64  `json:"rev,omitempty"`
-	Action          string `json:"action,omitempty"`
-	Command         string `json:"command,omitempty"`
-	Text            string `json:"text,omitempty"`
-	AwaitingReason  bool   `json:"awaiting_reason,omitempty"`
+	Kind             string `json:"kind"`
+	UpdateID         int64  `json:"update_id"`
+	MessageID        int64  `json:"message_id,omitempty"`
+	ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
+	CallbackQueryID  string `json:"callback_query_id,omitempty"`
+	CallbackData     string `json:"callback_data,omitempty"`
+	UserID           string `json:"user_id"`
+	ChatID           string `json:"chat_id"`
+	ChatType         string `json:"chat_type,omitempty"`
+	TaskKey          string `json:"task_key,omitempty"`
+	QuestionID       string `json:"question_id,omitempty"`
+	ReviewID         string `json:"review_id,omitempty"`
+	LetterID         string `json:"letter_id,omitempty"`
+	Rev              int64  `json:"rev,omitempty"`
+	Action           string `json:"action,omitempty"`
+	Command          string `json:"command,omitempty"`
+	Text             string `json:"text,omitempty"`
+	AwaitingReason   bool   `json:"awaiting_reason,omitempty"`
 }
 
 // InboundRouter enforces fail-closed allowlist, replay protection, and routing.
 type InboundRouter struct {
-	cfg                PluginConfig
-	allowedUsers       map[string]struct{}
-	bot                *BotClient
-	deferCallbackAck   bool
-	mu                 sync.Mutex
-	lastUpdateID       int64
-	pendingReturnMsgID int64
-	corrMap            map[int64]CorrelationEntry
-	corrOrder          []int64
-	seenDecisions      map[string]struct{}
-	seenOrder          []string
+	cfg                       PluginConfig
+	allowedUsers              map[string]struct{}
+	bot                       *BotClient
+	taskKeyRe, fallbackTaskRe *regexp.Regexp
+	deferCallbackAck          bool
+	mu                        sync.Mutex
+	lastUpdateID              int64
+	pendingReturnMsgID        int64
+	corrMap                   map[int64]CorrelationEntry
+	corrOrder                 []int64
+	seenDecisions             map[string]struct{}
+	seenOrder                 []string
 }
 
 func NewInboundRouter(cfg PluginConfig, bot *BotClient) *InboundRouter {
+	cfg.TaskPrefix = NormalizeTaskPrefix(cfg.TaskPrefix)
 	allowed := make(map[string]struct{}, len(cfg.AllowedUserIDs))
 	for _, u := range cfg.AllowedUserIDs {
 		allowed[u] = struct{}{}
 	}
-	return &InboundRouter{cfg: cfg, allowedUsers: allowed, bot: bot, corrMap: map[int64]CorrelationEntry{}, seenDecisions: map[string]struct{}{}}
+	keyRe, fbRe := compileTaskRegexes(cfg.TaskPrefix)
+	return &InboundRouter{cfg: cfg, allowedUsers: allowed, bot: bot, taskKeyRe: keyRe, fallbackTaskRe: fbRe, corrMap: map[int64]CorrelationEntry{}, seenDecisions: map[string]struct{}{}}
 }
 
-// CanAcceptRemoteDecision returns true ONLY in an opt-in single-user private chat.
 func (r *InboundRouter) CanAcceptRemoteDecision(chatType string) bool {
 	return r != nil && r.cfg.AllowRemoteDecisions && chatType == "private" && len(r.allowedUsers) == 1
 }
-
 func (r *InboundRouter) NextOffset() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -153,7 +169,6 @@ func (r *InboundRouter) NextOffset() int64 {
 	}
 	return r.lastUpdateID + 1
 }
-
 func (r *InboundRouter) TrackMessage(entry CorrelationEntry) {
 	if r == nil || entry.MessageID <= 0 {
 		return
@@ -162,7 +177,6 @@ func (r *InboundRouter) TrackMessage(entry CorrelationEntry) {
 	defer r.mu.Unlock()
 	r.trackMessageLocked(entry)
 }
-
 func (r *InboundRouter) trackMessageLocked(entry CorrelationEntry) {
 	if _, exists := r.corrMap[entry.MessageID]; !exists {
 		if len(r.corrOrder) >= defaultCorrelationLimit {
@@ -211,6 +225,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	}
 	if cardID, action, ok := parseCardCallback(cb.Data); ok {
 		return r.routeCardCallback(ctx, updateID, cb, chatID, userID, cardID, action)
+	}
+	if letterID, rev, action, ok := parseProposalCallback(cb.Data); ok {
+		return r.routeProposalCallback(ctx, updateID, cb, chatID, userID, letterID, rev, action)
 	}
 	if qid, idx, ok := ParseQuestionCallback(cb.Data); ok {
 		return r.routeQuestionCallback(ctx, updateID, cb, chatID, userID, qid, idx)
@@ -282,8 +299,9 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 		r.replyMediaUnsupported(ctx, chatID, msg)
 		return nil
 	}
-	if ev := parseSlashCommand(updateID, msg.MessageID, userID, chatID, text); ev != nil {
-		ev.ChatType = msg.Chat.Type
+	replyToID := replyToMessageID(msg)
+	if ev := parseSlashCommand(updateID, msg.MessageID, userID, chatID, text, r.taskKeyRe); ev != nil {
+		ev.ChatType, ev.ReplyToMessageID = msg.Chat.Type, replyToID
 		return ev
 	}
 	if r.replyInvalidSlash(ctx, chatID, msg.MessageID, text) {
@@ -291,12 +309,12 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 	}
 	if msg.ReplyToMessage != nil {
 		if ev := r.routeTrackedReply(updateID, msg.MessageID, msg.ReplyToMessage, userID, chatID, text); ev != nil {
-			ev.ChatType = msg.Chat.Type
+			ev.ChatType, ev.ReplyToMessageID = msg.Chat.Type, replyToID
 			return ev
 		}
 	}
 	if msg.Chat.Type == "private" {
-		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
+		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, ReplyToMessageID: replyToID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
 	}
 	return nil
 }
@@ -318,7 +336,7 @@ func (r *InboundRouter) routeTrackedReply(updateID, msgID int64, replyTo *Messag
 	}
 	r.mu.Unlock()
 	if !ok {
-		if entry, ok = extractFallbackCorrelation(replyTo.Text); !ok {
+		if entry, ok = extractFallbackCorrelation(replyTo.Text, r.fallbackTaskRe); !ok {
 			return nil
 		}
 		if entry.AwaitingReturnReason {
@@ -350,39 +368,37 @@ func parseDecisionCallback(data string) (string, int64, string, bool) {
 	return parts[0], rev, parts[2], true
 }
 
-type NotifySendResult struct {
-	Status     string `json:"status"`
-	ExternalID string `json:"external_id,omitempty"`
-	Error      string `json:"error,omitempty"`
-}
-
-type TelegramReplyParams struct {
-	Text                  string                `json:"text"`
-	ParseMode             string                `json:"parse_mode,omitempty"`
-	ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
-	TaskKey               string                `json:"task_key,omitempty"`
-	QuestionID            string                `json:"question_id,omitempty"`
-	ReviewID              string                `json:"review_id,omitempty"`
-	Rev                   int64                 `json:"rev,omitempty"`
-	AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
-	ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-	DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
-}
-
-type TelegramReplyResult struct {
-	MessageID  int64  `json:"message_id"`
-	ExternalID string `json:"external_id"`
-}
-
-type TelegramPollOnceParams struct {
-	Offset         int64 `json:"offset,omitempty"`
-	TimeoutSeconds *int  `json:"timeout_seconds,omitempty"`
-}
-
-type TelegramPollOnceResult struct {
-	Events     []InboundEvent `json:"events"`
-	NextOffset int64          `json:"next_offset"`
-}
+type (
+	NotifySendResult struct {
+		Status     string `json:"status"`
+		ExternalID string `json:"external_id,omitempty"`
+		Error      string `json:"error,omitempty"`
+	}
+	TelegramReplyParams struct {
+		Text                  string                `json:"text"`
+		ParseMode             string                `json:"parse_mode,omitempty"`
+		ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
+		TaskKey               string                `json:"task_key,omitempty"`
+		QuestionID            string                `json:"question_id,omitempty"`
+		ReviewID              string                `json:"review_id,omitempty"`
+		Rev                   int64                 `json:"rev,omitempty"`
+		AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
+		ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+		DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
+	}
+	TelegramReplyResult struct {
+		MessageID  int64  `json:"message_id"`
+		ExternalID string `json:"external_id"`
+	}
+	TelegramPollOnceParams struct {
+		Offset         int64 `json:"offset,omitempty"`
+		TimeoutSeconds *int  `json:"timeout_seconds,omitempty"`
+	}
+	TelegramPollOnceResult struct {
+		Events     []InboundEvent `json:"events"`
+		NextOffset int64          `json:"next_offset"`
+	}
+)
 
 // Plugin wires BotClient and InboundRouter to a pluginapi.Server.
 type Plugin struct {
@@ -398,7 +414,6 @@ type Plugin struct {
 func NewPlugin(fdSecrets map[string]string) (*Plugin, error) {
 	return newPluginWithBaseURL(fdSecrets, DefaultAPIBaseURL)
 }
-
 func NewPluginServer(fdSecrets map[string]string) (*pluginapi.Server, error) {
 	p, err := NewPlugin(fdSecrets)
 	if err != nil {
@@ -437,7 +452,6 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 }
 
 func (p *Plugin) Server() *pluginapi.Server { return p.server }
-
 func (p *Plugin) requireState() (PluginConfig, *BotClient, *InboundRouter, error) {
 	p.mu.RLock()
 	cfg, bot, router := p.cfg, p.bot, p.router
@@ -447,7 +461,6 @@ func (p *Plugin) requireState() (PluginConfig, *BotClient, *InboundRouter, error
 	}
 	return cfg, bot, router, nil
 }
-
 func (p *Plugin) onInitialize(ctx context.Context, init pluginapi.InitContext) error {
 	cfg, err := ConfigFromInit(init, p.fdSecrets)
 	if err != nil {
@@ -492,7 +505,6 @@ func (p *Plugin) onShutdown(_ context.Context) error {
 	}
 	return nil
 }
-
 func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any, error) {
 	var payload NotifySendPayload
 	if err := decodeStrictRPC(raw, &payload); err != nil || strings.TrimSpace(payload.EventType) == "" {
@@ -503,18 +515,11 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	kb := selectNotifyKeyboard(ev, cfg, router)
-	msgID, err := bot.SendMessage(ctx, SendMessageParams{
-		ChatID:                cfg.ChatID,
-		Text:                  FormatHTMLNotifyPayload(payload, cfg.RedactionMode),
-		ParseMode:             ParseModeHTML,
-		ReplyMarkup:           kb,
-		DisableWebPagePreview: true,
-	})
+	kb := selectNotifyKeyboardWithProposal(ev, cfg, router)
+	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: FormatHTMLNotifyPayload(payload, cfg.RedactionMode), ParseMode: ParseModeHTML, ReplyMarkup: kb, DisableWebPagePreview: true})
 	if err != nil {
 		status := NotifyStatusPermanentError
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Retryable {
+		if apiErr := new(APIError); errors.As(err, &apiErr) && apiErr.Retryable {
 			status = NotifyStatusRetryableError
 		}
 		return NotifySendResult{Status: status, Error: err.Error()}, nil
@@ -532,7 +537,7 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if !ok {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
 	}
-	text := clampRunes(sanitizeMessageText(params.Text), maxReplyTotalRunes)
+	text := sanitizeOutboundText(params.Text, parseMode, maxReplyTotalRunes)
 	if text == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
 	}
@@ -586,14 +591,4 @@ func (p *Plugin) handleTelegramPollOnce(ctx context.Context, raw json.RawMessage
 		}
 	}
 	return TelegramPollOnceResult{Events: events, NextOffset: router.NextOffset()}, nil
-}
-
-func effectiveChatType(chatID, explicit string) string {
-	if strings.HasPrefix(strings.TrimSpace(chatID), "-") {
-		return "group"
-	}
-	if t := strings.TrimSpace(explicit); t != "" {
-		return t
-	}
-	return "private"
 }

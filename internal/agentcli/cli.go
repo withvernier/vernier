@@ -142,6 +142,7 @@ type CLI struct {
 	MergeSync   MergeSyncCmd   `cmd:"" name:"merge-sync" help:"Безопасно влить целевую ветку в текущий Git worktree."`
 	Intake      IntakeCmd      `cmd:"" help:"Read-only доступ агента к санитизированным публичным IntakeBrief (list, show)."`
 	Fleet       FleetCmd       `cmd:"" help:"Read-only доступ агента к статусу флота воркеров и хвосту логов (status, logs)."`
+	Plugin      PluginCmd      `cmd:"" name:"plugin" help:"Доступ агента к инструментам и источникам плагинов через ToolsBridge (list, tools, call, sources, fetch)."`
 }
 
 // AfterApply resolves the project port from .vernier/port when neither an explicit

@@ -105,3 +105,70 @@ func TestInspectTracksDeskSQLSchema(t *testing.T) {
 		t.Fatalf("git selected %q, want %q", files, schemaFiles)
 	}
 }
+
+func TestInspectGitFastPathIgnoresExcludedAndDetectsDeletedSource(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		s, err := runGit(t.Context(), dir, append([]string{
+			"-c", "user.name=Test", "-c", "user.email=test@example.com",
+		}, args...)...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return s
+	}
+	git("init", "--template=", "-b", "main")
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Commit 1: real build input.
+	write("cmd/vrn/main.go", "package main\n")
+	write("internal/core.go", "package internal\n")
+	git("add", ".")
+	git("commit", "--date", "1700000100 +0000", "-m", "initial source")
+	srcSnap := Inspect(t.Context(), dir, true)
+	if !srcSnap.Known || srcSnap.SourceTime.IsZero() || srcSnap.Deleted != "" {
+		t.Fatalf("expected known snapshot after source commit: %+v", srcSnap)
+	}
+	wantSourceTime := srcSnap.SourceTime
+
+	// Commit 2: excluded test file only — SourceTime must NOT advance to commit 2.
+	write("internal/core_test.go", "package internal\n")
+	write("web/src/foo.test.tsx", "export {}\n")
+	git("add", ".")
+	git("commit", "--date", "1700000200 +0000", "-m", "tests only")
+	afterTestSnap := Inspect(t.Context(), dir, true)
+	if !afterTestSnap.Known {
+		t.Fatalf("expected known snapshot after test-only commit: %+v", afterTestSnap)
+	}
+	if !afterTestSnap.SourceTime.Equal(wantSourceTime) {
+		t.Fatalf("excluded test commit advanced SourceTime: got %v, want %v", afterTestSnap.SourceTime, wantSourceTime)
+	}
+
+	// Deleting an excluded test file must NOT mark Deleted.
+	if err := os.Remove(filepath.Join(dir, "internal/core_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	delTestSnap := Inspect(t.Context(), dir, true)
+	if delTestSnap.Deleted != "" {
+		t.Fatalf("deleted test file should be ignored, got Deleted=%q", delTestSnap.Deleted)
+	}
+
+	// Deleting a tracked build source MUST mark Deleted.
+	if err := os.Remove(filepath.Join(dir, "internal/core.go")); err != nil {
+		t.Fatal(err)
+	}
+	delSrcSnap := Inspect(t.Context(), dir, true)
+	if !delSrcSnap.Known || delSrcSnap.Deleted != "internal/core.go" {
+		t.Fatalf("expected Deleted=internal/core.go, got %+v", delSrcSnap)
+	}
+}

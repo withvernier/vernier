@@ -40,6 +40,9 @@ type ChiefEngine struct {
 	scheduleCache             chiefScheduleCache
 }
 
+// StreamHub returns the Chief turn stream hub for live delta subscribers.
+func (e *ChiefEngine) StreamHub() *coord.ChiefTurnStreamHub { return e.streamHub() }
+
 func (e *ChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
 	e.mu.RLock()
 	hub := e.stream

@@ -371,6 +371,14 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 	const secretVal = "vrn-persisted-secret-must-be-aead-only-42"
 
 	pluginsDir, _, manifest := setupTestPluginFixture(t)
+	// Lazy-init persistence test does not inject ExtraArgsForPlugin to spawn the test binary as a helper,
+	// so keep its fixture on document.extract while tools.provide auto-probing is covered with helper args.
+	manifest.Capabilities = []pluginapi.Capability{pluginapi.CapabilityDocumentExtract}
+	if rawManifest, err := json.Marshal(manifest); err != nil {
+		t.Fatalf("marshal persistence manifest: %v", err)
+	} else if err := os.WriteFile(filepath.Join(pluginsDir, "demo", "manifest.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write persistence manifest: %v", err)
+	}
 	root := t.TempDir()
 	t.Setenv("VRN_PLUGINS_DIR", pluginsDir)
 	t.Setenv("VRN_MASTER_KEY", "")

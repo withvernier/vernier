@@ -323,3 +323,75 @@ func TestTelegramBridgeAppWaveActionsEndToEnd(t *testing.T) {
 		t.Fatalf("UpdateWaveControl(budget, unlim) = %+v, want WaveBudget=0", updated)
 	}
 }
+
+func TestTelegramDeskR3GetQuestionOptionsFreeTextA1AndStreaming(t *testing.T) {
+	requireDeskPostgres(t)
+	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), "", "main")
+	ctx := t.Context()
+
+	rawActs := newAppTelegramActions(a)
+	qActs, ok := rawActs.(plugindesk.TelegramQuestionDeskActions)
+	if !ok {
+		t.Fatal("newAppTelegramActions does not implement plugindesk.TelegramQuestionDeskActions")
+	}
+	if _, ok := rawActs.(plugindesk.TelegramStreamingDeskActions); !ok {
+		t.Fatal("newAppTelegramActions does not implement plugindesk.TelegramStreamingDeskActions")
+	}
+
+	taskID := "22222222-2222-4222-8222-222222221354"
+	if _, err := a.db.Exec(ctx, `INSERT INTO task (id, kind, title, owner_id) VALUES ($1, 'work', 'A1 свободный ответ', 'local')`, taskID); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	var taskNum int32
+	if err := a.db.QueryRow(ctx, `INSERT INTO item (task_id) VALUES ($1) RETURNING number`, taskID).Scan(&taskNum); err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+	taskKey := fmt.Sprintf("VRN-%d", taskNum)
+
+	seedQuestion := func(extID string, priv bool) int64 {
+		t.Helper()
+		var msgID int64
+		if err := a.db.QueryRow(ctx, `INSERT INTO message (account, thread_key, external_id) VALUES ('local', 'thr-r3', $1) RETURNING id`, extID).Scan(&msgID); err != nil {
+			t.Fatalf("insert message: %v", err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO letter (id, sender, title, body, private) VALUES ($1, 'agent', 'Выбор', 'body', $2)`, msgID, priv); err != nil {
+			t.Fatalf("insert letter: %v", err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)`, msgID, taskID); err != nil {
+			t.Fatalf("insert message_task: %v", err)
+		}
+		if _, err := a.db.Exec(ctx, `INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, 0, ARRAY['PostgreSQL', 'SQLite'])`, msgID); err != nil {
+			t.Fatalf("insert question: %v", err)
+		}
+		return msgID
+	}
+
+	pubID := seedQuestion("r3-pub-q", false)
+	privID := seedQuestion("r3-priv-q", true)
+
+	// 1. GetQuestionOptions returns options for public question and fails closed for private question.
+	opts, err := qActs.GetQuestionOptions(ctx, fmt.Sprintf("%d", pubID))
+	if err != nil || !slices.Equal(opts, []string{"PostgreSQL", "SQLite"}) {
+		t.Fatalf("GetQuestionOptions(public) = (%v, %v), want [PostgreSQL SQLite]", opts, err)
+	}
+	if privOpts, err := qActs.GetQuestionOptions(ctx, fmt.Sprintf("%d", privID)); err != nil || len(privOpts) != 0 {
+		t.Fatalf("GetQuestionOptions(private) = (%v, %v), want (nil, nil)", privOpts, err)
+	}
+
+	// 2. Free-text A1 answer via Telegram succeeds and persists custom text.
+	if _, err := rawActs.AnswerQuestion(ctx, taskKey, fmt.Sprintf("%d", pubID), "Используем отдельный конфиг-файл"); err != nil {
+		t.Fatalf("AnswerQuestion(free text via Telegram): %v", err)
+	}
+	var stored string
+	if err := a.db.QueryRow(ctx, `SELECT COALESCE(answer, '') FROM question WHERE letter_id = $1`, pubID).Scan(&stored); err != nil {
+		t.Fatalf("query stored answer: %v", err)
+	}
+	if stored != "Используем отдельный конфиг-файл" {
+		t.Fatalf("stored answer = %q, want %q", stored, "Используем отдельный конфиг-файл")
+	}
+
+	// 3. Re-answering the already answered question still fails closed.
+	if _, err := rawActs.AnswerQuestion(ctx, taskKey, fmt.Sprintf("%d", pubID), "Повторный ответ"); err == nil {
+		t.Fatal("expected error when re-answering already answered question")
+	}
+}
