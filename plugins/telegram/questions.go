@@ -15,12 +15,12 @@ const (
 	// QuestionCallbackPrefix is the callback_data prefix for A1 question option buttons.
 	QuestionCallbackPrefix = "q:"
 
-	questionAnswerCommand    = "answer_question"
-	questionSwipeHint        = "↩️ Свайп-ответ для своего текста"
-	maxQuestionOptions       = 8
-	maxQuestionOptionRunes   = 120
-	maxQuestionButtonRunes   = 48
-	maxQuestionBodyRunes     = 1500
+	questionAnswerCommand  = "answer_question"
+	questionSwipeHint      = "↩️ Свайп-ответ для своего текста"
+	maxQuestionOptions     = 8
+	maxQuestionOptionRunes = 120
+	maxQuestionButtonRunes = 48
+	maxQuestionBodyRunes   = 1500
 )
 
 var (
@@ -109,7 +109,7 @@ func formatQuestionHTMLNotifyMessage(ev NotifyEvent, redactionMode string) strin
 		lines = append(lines, strings.Join(optLines, "\n"))
 	}
 	lines = append(lines, hintLine, linkLine)
-	return clampRunes(joinNonEmptyLines(lines...), maxMessageRunes)
+	return joinNonEmptyLines(lines...)
 }
 
 func formatQuestionPlainNotifyMessage(ev NotifyEvent, redactionMode string) string {
@@ -203,6 +203,16 @@ func ParseQuestionCallback(data string) (string, int, bool) {
 		return "", 0, false
 	}
 	return parts[0], idx, true
+}
+
+func effectiveChatType(chatID, explicit string) string {
+	if strings.HasPrefix(strings.TrimSpace(chatID), "-") {
+		return "group"
+	}
+	if t := strings.TrimSpace(explicit); t != "" {
+		return t
+	}
+	return "private"
 }
 
 func selectNotifyKeyboard(ev NotifyEvent, cfg PluginConfig, router *InboundRouter) *InlineKeyboardMarkup {

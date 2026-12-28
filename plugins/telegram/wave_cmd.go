@@ -235,7 +235,7 @@ func (p *Plugin) handleTelegramEditMessage(ctx context.Context, raw json.RawMess
 	if !ok {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
 	}
-	text := clampRunes(sanitizeMessageText(params.Text), maxMessageRunes)
+	text := sanitizeOutboundText(params.Text, parseMode, 0)
 	if text == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
 	}

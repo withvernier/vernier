@@ -40,16 +40,22 @@ type (
 		Rev             int64  `json:"rev,omitempty"`
 	}
 	// TelegramAckCallbackResult reports completion of telegram/ack_callback.
-	TelegramAckCallbackResult struct{ OK bool `json:"ok"` }
+	TelegramAckCallbackResult struct {
+		OK bool `json:"ok"`
+	}
 	// BotCommand represents a Telegram Bot API slash command menu item.
 	BotCommand struct {
 		Command     string `json:"command"`
 		Description string `json:"description"`
 	}
 	// TelegramChatActionParams configures the telegram/chat_action JSON-RPC method.
-	TelegramChatActionParams struct{ Action string `json:"action"` }
+	TelegramChatActionParams struct {
+		Action string `json:"action"`
+	}
 	// TelegramChatActionResult reports completion of telegram/chat_action.
-	TelegramChatActionResult struct{ OK bool `json:"ok"` }
+	TelegramChatActionResult struct {
+		OK bool `json:"ok"`
+	}
 )
 
 var (
@@ -560,8 +566,9 @@ func (r *InboundRouter) AckCallback(ctx context.Context, p TelegramAckCallbackPa
 		}
 		return
 	}
+	decisionKey := strings.TrimSpace(p.DecisionKey)
 	r.mu.Lock()
-	r.markDecisionSeenLocked(strings.TrimSpace(p.DecisionKey))
+	r.markDecisionSeenLocked(decisionKey)
 	if p.AwaitingReason && p.MessageID > 0 {
 		corr := r.corrMap[p.MessageID]
 		corr.MessageID, corr.ReviewID, corr.Rev, corr.AwaitingReturnReason = p.MessageID, strings.TrimSpace(p.ReviewID), p.Rev, true
@@ -570,7 +577,7 @@ func (r *InboundRouter) AckCallback(ctx context.Context, p TelegramAckCallbackPa
 	}
 	r.mu.Unlock()
 	if r.bot != nil {
-		if p.MessageID > 0 {
+		if p.MessageID > 0 && (decisionKey != "" || p.AwaitingReason) {
 			_ = r.bot.ClearReplyMarkup(ctx, r.cfg.ChatID, p.MessageID)
 		}
 		if cbID != "" {
