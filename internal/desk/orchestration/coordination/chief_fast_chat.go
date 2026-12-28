@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -328,23 +329,65 @@ func (e *ChiefEngine) resolveFastChiefProfile(cs dbgen.CoordinatorChiefGetSettin
 	return id, hardened, nil
 }
 
+func profileBinaryName(binary string) string {
+	trimmed := strings.TrimSpace(binary)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.ToLower(filepath.Base(trimmed))
+}
+
+func lookupCurrentProfileMeta(cfg coordinator.RunnersConfig, profileID string) (coordinator.RunnerProfile, bool) {
+	id := strings.TrimSpace(profileID)
+	if id == "" {
+		return coordinator.RunnerProfile{}, false
+	}
+	merged := coordinator.MergeProfiles(cfg)
+	if prof, ok := merged[id]; ok {
+		return prof, true
+	}
+	for k, prof := range merged {
+		if strings.EqualFold(k, id) {
+			return prof, true
+		}
+	}
+	return coordinator.RunnerProfile{}, false
+}
+
+func fastPresetMatchesProfile(
+	currentProfileID string, currentProf coordinator.RunnerProfile, hasCurrent bool, preset coordinator.RunnerProfile,
+) bool {
+	presetBin := profileBinaryName(preset.Binary)
+	if presetBin == "" {
+		return false
+	}
+	if hasCurrent {
+		if curBin := profileBinaryName(currentProf.Binary); curBin != "" {
+			return curBin == presetBin || strings.HasPrefix(curBin, presetBin+"-")
+		}
+	}
+	curID := strings.ToLower(strings.TrimSpace(currentProfileID))
+	return curID == presetBin || strings.HasPrefix(curID, presetBin+"-")
+}
+
 func lookupFastBuiltinForChief(
 	cfg coordinator.RunnersConfig, currentProfileID string, lookPath func(string) (string, error),
 ) (string, coordinator.RunnerProfile, bool) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	cur := strings.ToLower(strings.TrimSpace(currentProfileID))
-	var candidates []string
-	switch {
-	case strings.HasPrefix(cur, "agy"):
-		candidates = []string{"agy-fast"}
-	case strings.HasPrefix(cur, "claude"):
-		candidates = []string{"claude-haiku"}
-	case strings.HasPrefix(cur, "codex"):
-		candidates = []string{"codex-mini"}
-	default:
-		candidates = coordinator.FastBuiltinPresetOrder()
+	order := coordinator.FastBuiltinPresetOrder()
+	currentProf, hasCurrent := lookupCurrentProfileMeta(cfg, currentProfileID)
+	var matched []string
+	for _, id := range order {
+		preset, ok := coordinator.LookupFastBuiltinPreset(id)
+		if ok && fastPresetMatchesProfile(currentProfileID, currentProf, hasCurrent, preset) {
+			matched = append(matched, id)
+		}
+	}
+	candidates := matched
+	if len(candidates) == 0 {
+		candidates = order
 	}
 	for _, id := range candidates {
 		if custom, exists := cfg.Profiles[id]; exists && !custom.IsEnabled() {
