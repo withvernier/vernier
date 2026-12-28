@@ -509,7 +509,9 @@ func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
 			mu.Unlock()
 			_, _ = io.WriteString(w, `{"ok":true,"result":{}}`)
 		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
-			var p struct{ Text string `json:"text"` }
+			var p struct {
+				Text string `json:"text"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&p)
 			mu.Lock()
 			answered = append(answered, p.Text)
@@ -566,4 +568,31 @@ func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
 		t.Fatalf("unexpected final ack state: cleared=%d answered=%v", cleared, answered)
 	}
 	mu.Unlock()
+}
+
+func TestCustomTaskPrefixRoutingAndFallback(t *testing.T) {
+	cfgApp, err := ConfigFromInit(pluginapi.InitContext{Config: map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "task_prefix": " app "}, Secrets: map[string]string{"bot_token": testBotToken}}, nil)
+	cfgDef, err2 := ConfigFromInit(pluginapi.InitContext{Config: map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}}, Secrets: map[string]string{"bot_token": testBotToken}}, nil)
+	if err != nil || cfgApp.TaskPrefix != "APP" || err2 != nil || cfgDef.TaskPrefix != DefaultTaskPrefix {
+		t.Fatalf("ConfigFromInit: app=(%+v,%v) def=(%+v,%v)", cfgApp, err, cfgDef, err2)
+	}
+	appRouter, defRouter := NewInboundRouter(cfgApp, nil), NewInboundRouter(cfgDef, nil)
+	appRouter.TrackMessage(CorrelationEntry{MessageID: 600, TaskKey: "APP-42", QuestionID: "q-42"})
+	for i, tc := range []struct {
+		r                    *InboundRouter
+		text, kind, cmd, key string
+	}{{appRouter, "/task app-42", KindTaskPrompt, "task", "APP-42"}, {appRouter, "/stop app-42", KindCommand, "stop", "APP-42"}, {defRouter, "/task VRN-99", KindTaskPrompt, "task", "VRN-99"}, {defRouter, "/stop vrn-99", KindCommand, "stop", "VRN-99"}} {
+		if ev, err := tc.r.RouteUpdate(t.Context(), makeUserMsg(int64(i+1), int64(20+i), "private", tc.text, nil)); err != nil || ev == nil || ev.Kind != tc.kind || ev.Command != tc.cmd || ev.TaskKey != tc.key {
+			t.Fatalf("%s = (%+v, %v)", tc.text, ev, err)
+		}
+	}
+	if ev, err := appRouter.RouteUpdate(t.Context(), makeUserMsg(5, 24, "private", "/stop VRN-42", nil)); err != nil || ev != nil {
+		t.Fatalf("/stop VRN-42 on APP prefix must be rejected: (%+v, %v)", ev, err)
+	}
+	if ev, err := appRouter.RouteUpdate(t.Context(), makeUserMsg(6, 25, "private", "Ок", &Message{MessageID: 600})); err != nil || ev == nil || ev.Kind != KindReply || ev.TaskKey != "APP-42" || ev.QuestionID != "q-42" {
+		t.Fatalf("tracked APP-42 reply = (%+v, %v)", ev, err)
+	}
+	if ev, err := appRouter.RouteUpdate(t.Context(), makeUserMsg(7, 26, "private", "Фикс", &Message{MessageID: 601, Text: "[APP] APP-42 · decision.blocked\nReply with return reason for review #108 rev 3"})); err != nil || ev == nil || ev.Kind != KindReturnReason || ev.TaskKey != "APP-42" || ev.ReviewID != "108" || ev.Rev != 3 {
+		t.Fatalf("fallback APP-42 return_reason = (%+v, %v)", ev, err)
+	}
 }
