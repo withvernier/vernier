@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -208,14 +208,18 @@ func (a *Service) recordRevertCommit(ctx context.Context, repo gitcheck.Reposito
 }
 
 func pushOnMergeIfEnabled(ctx context.Context, repoPath, target string) string {
-	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") != "1" {
+	gitCfg := effectiveGitConfig()
+	if !runtimeconfig.BoolValue(gitCfg.PushOnMerge, false) {
 		return ""
 	}
 	target = strings.TrimSpace(target)
 	if strings.TrimSpace(repoPath) == "" || target == "" {
 		return ""
 	}
-	remote := configuredIntegrationRemote()
+	remote := strings.TrimSpace(gitCfg.Remote)
+	if remote == "" {
+		remote = "origin"
+	}
 	if pushErr := runBestEffortRemoteGit(ctx, repoPath, "push", "--", remote, target); pushErr != nil {
 		log.Printf("git push %s %s после слияния не выполнен: %v", remote, target, pushErr)
 		return fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, target, pushErr)

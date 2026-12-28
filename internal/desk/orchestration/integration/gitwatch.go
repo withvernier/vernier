@@ -19,6 +19,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 )
 
 // WatchGit records inclusion in the local target branch until ctx is canceled.
@@ -89,8 +90,18 @@ func (a *Service) watchedRepos(ctx context.Context, includeOpenTaskBranches bool
 	return out
 }
 
+func effectiveGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); err == nil && snap != nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
+}
+
 func configuredIntegrationRemote() string {
-	if r := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE")); r != "" {
+	if r := strings.TrimSpace(effectiveGitConfig().Remote); r != "" {
 		return r
 	}
 	return "origin"
@@ -113,8 +124,13 @@ func runBestEffortRemoteGit(ctx context.Context, repoPath string, args ...string
 // A working project observes its active branch, base branch, and any branch with open tasks.
 func (a *Service) ObserveGit(ctx context.Context) error {
 	repos := a.watchedRepos(ctx, true)
-	if os.Getenv("VRN_GIT_AUTO_FETCH") == "1" {
-		remote, seen := configuredIntegrationRemote(), make(map[string]bool, len(repos))
+	gitCfg := effectiveGitConfig()
+	if runtimeconfig.BoolValue(gitCfg.AutoFetch, false) {
+		remote := strings.TrimSpace(gitCfg.Remote)
+		if remote == "" {
+			remote = "origin"
+		}
+		seen := make(map[string]bool, len(repos))
 		for _, repo := range repos {
 			if ctx.Err() != nil || repo.Path == "" || seen[repo.Path] {
 				continue

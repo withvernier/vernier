@@ -29,6 +29,7 @@ import (
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
+	"vernier/internal/runtimeconfig"
 )
 
 //go:embed ui
@@ -226,13 +227,23 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 		a.notifier.Notify(*event)
 	}
 	notifyTelegramBridge(a, event)
-	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && os.Getenv("VRN_GIT_AUTO_FETCH") != "1" {
+	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && !runtimeconfig.BoolValue(effectiveDeskGitConfig().AutoFetch, false) {
 		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if err := a.mergeService().ObserveGit(obsCtx); err != nil && ctx.Err() == nil {
 			pgops.LogNonFatalErrf(err, "observe git (action=%s rev=%d task=%s request=%d)", c.Action, nextRev, result.Task, result.Request)
 		}
 	}
+}
+
+func effectiveDeskGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); err == nil && snap != nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
 }
 
 func hasActiveTelegramBridge(a *App) bool {

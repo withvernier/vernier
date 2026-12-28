@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/processenv"
 	"vernier/internal/security"
 )
 
@@ -143,20 +143,21 @@ func resolveEffectiveHookLeaseConfig(ctx context.Context, explicit HookLeaseConf
 	if ctxCfg, ok := hookLeaseConfigFromContext(ctx); ok && len(ctxCfg.Secret) > 0 {
 		cfg = ctxCfg
 	}
+	hookEnv := processenv.ParseHookEnv(nil)
 	if len(cfg.Secret) == 0 {
-		if raw := strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_SECRET")); raw != "" {
-			cfg.Secret = []byte(raw)
+		if hookEnv.LeaseSecret != "" {
+			cfg.Secret = []byte(hookEnv.LeaseSecret)
 		} else if tok := strings.TrimSpace(bearerToken); tok != "" {
 			cfg.Secret = security.DeriveBearerLeaseSecret(tok)
 			if strings.TrimSpace(cfg.KeyID) == "" {
 				cfg.KeyID = bearerDerivedLeaseKeyID
 			}
-		} else if tok := strings.TrimSpace(os.Getenv("VRN_AGENT_TOKEN")); tok != "" {
-			cfg.Secret = security.DeriveBearerLeaseSecret(tok)
+		} else if hookEnv.AgentToken != "" {
+			cfg.Secret = security.DeriveBearerLeaseSecret(hookEnv.AgentToken)
 		}
 	}
 	if strings.TrimSpace(cfg.KeyID) == "" {
-		cfg.KeyID = strings.TrimSpace(os.Getenv("VRN_HOOK_LEASE_KEY_ID"))
+		cfg.KeyID = hookEnv.LeaseKeyID
 	}
 	if cfg.TTL <= 0 {
 		cfg.TTL = defaultHookPolicyLeaseTTL
