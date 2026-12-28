@@ -429,6 +429,9 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 			return nil, err
 		}
 	}
+	if err := p.registerChatInteractiveHandlers(srv); err != nil {
+		return nil, err
+	}
 	p.server = srv
 	return p, nil
 }
