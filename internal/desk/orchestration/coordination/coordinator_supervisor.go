@@ -138,6 +138,7 @@ func newDeskCoordinatorSupervisor(app *Services, coordCfg coordinator.Coordinato
 		}
 	}
 	s.logs = coord.NewLogStore(s.logDir, coordCfg.LogMaxBytes, func(id int64) { s.publishCoordinatorEvent("coordinator_log", id) }, func(size int) coord.LogBuffer { return deskruntime.NewLogBuffer(size) })
+	scheduleCoordinatorLogPrune(s.logDir)
 	bCfg := coordinator.BreakerConfigFromCoordinator(coordCfg, s.handleBreakerTrip)
 	if s.breakerLimit > 0 {
 		bCfg.Limit = s.breakerLimit
