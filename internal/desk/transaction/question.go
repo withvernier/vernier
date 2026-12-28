@@ -110,14 +110,31 @@ func (w Work) ask(c Command, out *Result) (string, error) {
 
 func (w Work) answer(c Command) (string, error) {
 	answeredBy := "operator"
-	if actorID := strings.TrimSpace(deskkit.PrincipalFromContext(w.Context).ActorID); actorID != "" {
+	p := deskkit.PrincipalFromContext(w.Context)
+	if actorID := strings.TrimSpace(p.ActorID); actorID != "" {
 		answeredBy = actorID
 	} else if strings.TrimSpace(c.Sender) == AutonomyActorCoordinator {
 		answeredBy = AutonomyActorCoordinator
 	}
-	return dbgen.New(w.Tx).QuestionAnswer(w.Context, dbgen.QuestionAnswerParams{
-		Answer:     c.Answer,
+	q := dbgen.New(w.Tx)
+	answerText := strings.TrimSpace(c.Answer)
+	taskID, err := q.QuestionAnswer(w.Context, dbgen.QuestionAnswerParams{
+		Answer:     answerText,
 		AnsweredBy: answeredBy,
 		LetterID:   c.ID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) && p.ID == "operator:telegram" && answerText != "" {
+		if secErr := CheckNoSecrets(w.Context, answerText); secErr != nil {
+			return "", secErr
+		}
+		if len([]rune(answerText)) > 500 {
+			return "", problem("Свободный ответ на вопрос не должен превышать 500 символов")
+		}
+		return q.QuestionAnswerFreeText(w.Context, dbgen.QuestionAnswerFreeTextParams{
+			Answer:     answerText,
+			AnsweredBy: answeredBy,
+			LetterID:   c.ID,
+		})
+	}
+	return taskID, err
 }
