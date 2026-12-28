@@ -9,38 +9,83 @@ import (
 	"vernier/internal/gitcheck/gitcmd"
 )
 
+// StackCheckStatus classifies the verification outcome for a candidate Vernier stack v1 commit.
+type StackCheckStatus int
+
+const (
+	StackCheckNotStack StackCheckStatus = iota
+	StackCheckVerified
+	StackCheckBlockedParent
+)
+
+// StackCheckResult reports whether a commit is a verified Vernier stack v1 or a
+// canonical stack rejected because one or more parents were explicitly refused.
+type StackCheckResult struct {
+	Status         StackCheckStatus
+	BlockedParents []string
+}
+
 // VerifiedStack checks a deterministic, content-free join of reviewed tips
 // (either pending in accepted or already merged into target). The caller still
 // checks every incoming ancestor. A false entry in accepted is an explicit
 // refusal, including when a second review is outstanding.
 func (r Engine) VerifiedStack(ctx context.Context, id, target string, accepted map[string]bool) bool {
+	return r.checkStack(ctx, id, target, accepted, false).Status == StackCheckVerified
+}
+
+// CheckStack inspects a candidate Vernier stack v1 commit and distinguishes a
+// canonical stack with refused parents from forged or unapproved commits.
+func (r Engine) CheckStack(ctx context.Context, id, target string, accepted map[string]bool) StackCheckResult {
+	return r.checkStack(ctx, id, target, accepted, true)
+}
+
+func (r Engine) checkStack(
+	ctx context.Context,
+	id, target string,
+	accepted map[string]bool,
+	diagnoseBlocked bool,
+) StackCheckResult {
 	if _, listed := accepted[id]; listed || !gitcmd.SHAPattern.MatchString(id) {
-		return false
+		return StackCheckResult{Status: StackCheckNotStack}
 	}
 	line, err := r.Run(ctx, "rev-list", "--parents", "-1", id, "--")
 	fields := strings.Fields(line)
 	if err != nil || len(fields) < 3 || fields[0] != id {
-		return false
+		return StackCheckResult{Status: StackCheckNotStack}
 	}
 	parents := fields[1:]
 	if !slices.IsSorted(parents[1:]) {
-		return false
+		return StackCheckResult{Status: StackCheckNotStack}
 	}
 	seen := make(map[string]bool, len(parents))
+	var blockedParents []string
 	for _, parent := range parents {
 		if !gitcmd.SHAPattern.MatchString(parent) || seen[parent] {
-			return false
+			return StackCheckResult{Status: StackCheckNotStack}
 		}
 		seen[parent] = true
-		if ok, listed := accepted[parent]; listed {
-			if !ok {
-				return false
+		ok, listed := accepted[parent]
+		switch {
+		case listed && ok:
+		case listed && !ok:
+			if !diagnoseBlocked {
+				return StackCheckResult{Status: StackCheckNotStack}
 			}
-		} else if !gitcmd.SHAPattern.MatchString(target) || !r.Contains(ctx, parent, target) {
-			return false
+			blockedParents = append(blockedParents, parent)
+		case !gitcmd.SHAPattern.MatchString(target) || !r.Contains(ctx, parent, target):
+			return StackCheckResult{Status: StackCheckNotStack}
 		}
 	}
-	return r.matchesStack(ctx, id, parents)
+	if !r.matchesStack(ctx, id, parents) {
+		return StackCheckResult{Status: StackCheckNotStack}
+	}
+	if len(blockedParents) > 0 {
+		return StackCheckResult{
+			Status:         StackCheckBlockedParent,
+			BlockedParents: blockedParents,
+		}
+	}
+	return StackCheckResult{Status: StackCheckVerified}
 }
 
 // Rebuild the tree independently. Neither a message nor a matching tree

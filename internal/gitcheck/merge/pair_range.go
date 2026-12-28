@@ -40,29 +40,66 @@ func (r Engine) checkIncomingCommits(
 		return err
 	}
 	var accepted map[string]bool
+	var head string
+	var headLoaded bool
 	for _, id := range commits {
 		if reason := blocked[id]; reason != "" {
 			return errors.New(reason)
 		}
-		if pending[id] == nil && !scoped[id] {
-			if accepted == nil {
-				accepted = make(map[string]bool, len(pending))
-				for sha, c := range pending {
-					accepted[sha] = c != nil && blocked[sha] == ""
-				}
-				for sha, reason := range blocked {
-					if reason != "" {
-						accepted[sha] = false
-					}
-				}
-			}
-			if head, err := r.Head(ctx, r.Branch); err == nil && r.VerifiedStack(ctx, id, head, accepted) {
-				continue
-			}
-			return errors.New("В ветке есть коммит без подтверждённой приёмки " + shortSHA(id) + ".")
+		if pending[id] != nil || scoped[id] {
+			continue
 		}
+		if accepted == nil {
+			accepted = buildAcceptedCommitMap(pending, blocked)
+		}
+		if !headLoaded {
+			if h, err := r.Head(ctx, r.Branch); err == nil {
+				head = h
+			}
+			headLoaded = true
+		}
+		if head != "" {
+			check := r.CheckStack(ctx, id, head, accepted)
+			switch check.Status {
+			case StackCheckVerified:
+				continue
+			case StackCheckBlockedParent:
+				if stackErr := formatBlockedStackError(id, check.BlockedParents, blocked); stackErr != nil {
+					return stackErr
+				}
+			}
+		}
+		return errors.New("В ветке есть коммит без подтверждённой приёмки " + shortSHA(id) + ".")
 	}
 	return nil
+}
+
+func buildAcceptedCommitMap(pending map[string]*Candidate, blocked map[string]string) map[string]bool {
+	accepted := make(map[string]bool, len(pending)+len(blocked))
+	for sha, c := range pending {
+		accepted[sha] = c != nil && blocked[sha] == ""
+	}
+	for sha, reason := range blocked {
+		if reason != "" {
+			accepted[sha] = false
+		}
+	}
+	return accepted
+}
+
+func formatBlockedStackError(stackSHA string, blockedParents []string, blocked map[string]string) error {
+	if len(blockedParents) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(blockedParents))
+	for _, parent := range blockedParents {
+		reason := blocked[parent]
+		if reason == "" {
+			return nil
+		}
+		parts = append(parts, fmt.Sprintf("родитель %s заблокирован (%s)", shortSHA(parent), reason))
+	}
+	return fmt.Errorf("Vernier stack v1 %s: %s", shortSHA(stackSHA), strings.Join(parts, "; "))
 }
 
 func (r Engine) expandAcceptedPairRanges(
