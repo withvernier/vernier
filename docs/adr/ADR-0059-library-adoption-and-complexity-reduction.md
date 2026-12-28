@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [rag, knowledge, desk, desk-orchestration, desk-transaction, model, coord, coordinator, ui-api, ui-kit, ui-desk, ui-hq]
 capabilities: [context-sources, mail, agent-inbox, coordinator-waves, desk-workbench, work-review]
 ---
@@ -54,7 +54,7 @@ Desk сохраняет привязку `state` и `nonce` к одноразо�
 
 ### 7. Просмотр диффов
 
-`@pierre/diffs` **1.7.3, Apache-2.0** заменяет самописный просмотрщик диффов и ранее пробовавшийся `@git-diff-view/react` в `web/src/components/ui/code-diff.tsx` и `web/src/features/coordinator/live-diff-drawer.tsx`. Встроенная виртуализация и механизм inline-аннотаций и комментариев позволяют полностью удалить `@git-diff-view/react`, промежуточный адаптер (`code-diff-view-adapter.tsx`), самописный рендерер строк (`code-diff-rows.tsx`) и Vite-плагин `createLazyLowlightPlugin`. Сохраняются фильтры, порядок файлов по [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md), привязка комментариев и аннотаций к сторонам и строкам (включая дельты решений и приватные заметки по [ADR-0061](ADR-0061-hunk-provenance-unobserved-diff-and-decision-tree-snapshots.md) и [ADR-0062](ADR-0062-private-operator-hunk-notes-and-structural-run-lease.md)), а также состояния бинарных и недоступных файлов. [pierre/diffs](https://www.npmjs.com/package/@pierre/diffs/v/1.7.3).
+`@pierre/diffs` **1.7.3, Apache-2.0** заменяет ранее пробовавшийся `@git-diff-view/react` и Vite-плагин `createLazyLowlightPlugin` в `web/src/components/ui/code-diff.tsx` (через адаптер `web/src/components/ui/code-diff-view-adapter.tsx`) и `web/src/features/coordinator/live-diff-drawer.tsx`. При этом `web/src/components/ui/code-diff-view-adapter.tsx` и рендерер строк `web/src/components/ui/code-diff-rows.tsx` (вместе с `web/src/components/ui/code-diff-virtual-table.tsx`) осознанно сохраняются как review-fallback для сценариев с интерактивными inline-комментариями, линейными аннотациями, действием открытия строки в редакторе, подсветкой активной строки, свёрнутой «шторкой» предпросмотра, виртуализацией крупных диффов и средами без Shadow DOM. Сохраняются фильтры, порядок файлов по [ADR-0034](ADR-0034-human-oversight-and-diff-flow.md), привязка комментариев и аннотаций к сторонам и строкам (включая дельты решений и приватные заметки по [ADR-0061](ADR-0061-hunk-provenance-unobserved-diff-and-decision-tree-snapshots.md) и [ADR-0062](ADR-0062-private-operator-hunk-notes-and-structural-run-lease.md)), а также состояния бинарных и недоступных файлов. [pierre/diffs](https://www.npmjs.com/package/@pierre/diffs/v/1.7.3).
 
 Проверяются unified и split виды, пустой дифф, переименование, удаление, бинарный патч, строки с небезопасной разметкой, inline-комментарии/аннотации и навигация в больших патчах. CI сравнивает время первого отображения, размер клиентской сборки и отзывчивость прокрутки с прежним просмотрщиком.
 
@@ -76,7 +76,7 @@ Desk сохраняет привязку `state` и `nonce` к одноразо�
 - Точечные исправления в текущих реализациях сохраняют нулевую стоимость перехода, но оставляют весь объём инфраструктурного кода на сопровождении. Этот путь сохраняется как резерв для направлений, которые не проходят проверку эквивалентности.
 - Полная замена подсистем переносит в сторонние API доменные состояния и правила. Тонкий адаптер ограничивает область миграции и даёт отдельный путь отката для каждого направления.
 - `@dagrejs/dagre` (3.1.5, MIT) изначально планировался для направленных раскладок `RealityGraph`, однако при доменном упорядочивании слоёв (`customOrder`) его координаты отбрасывались. Удаление зависимости упрощает `web/package.json` и оставляет единую модель `graphology` поверх детерминированной стратифицированной раскладки.
-- `@git-diff-view/react` (0.1.8, MIT) изначально использовался для просмотрщика диффов, но при наличии inline-комментариев основной ревью-поток откатывался на старый рендерер строк, сохраняя дублирующий код и специальный Vite-shim для `lowlight`. Переход на `@pierre/diffs` (**1.7.3, Apache-2.0**) закрывает рендеринг, виртуализацию и inline-аннотации/комментарии в одном контуре.
+- `@git-diff-view/react` (0.1.8, MIT) изначально использовался для просмотрщика диффов, но требовал отдельного Vite-shim для `lowlight` и усложнял сопровождение. Переход на `@pierre/diffs` (**1.7.3, Apache-2.0**) убирает `@git-diff-view/react` и `createLazyLowlightPlugin`, оставляя `web/src/components/ui/code-diff-view-adapter.tsx` и `web/src/components/ui/code-diff-rows.tsx` в роли узкого review-fallback для интерактивных комментариев, аннотаций, активной строки и виртуализации.
 - Для клиентских таймеров [`@tanstack/pacer`](https://www.npmjs.com/package/@tanstack/pacer) также покрывает очереди и rate limiting. Текущим вызовам достаточно примитивов `es-toolkit`. Расширенные возможности стоит оценивать при появлении соответствующего сценария.
 
 ## Этапы внедрения
@@ -99,12 +99,12 @@ Desk сохраняет привязку `state` и `nonce` к одноразо�
 - Нарушение контракта, потеря данных или изоляции, выход за согласованный предел производительности либо ошибка восстановления блокируют включение. Для адаптеров откат возвращает прежний путь и его набор зависимостей. Производный RAG-индекс пересобирается из сохранённых данных.
 - Для River откат останавливает захват новых заданий, сверяет незавершённые работы с доменными записями и восстанавливает прежний исполнитель с теми же ключами эффектов. Аддитивные миграции и доменный аудит сохраняются до завершения сверки.
 
-### Готовность к переводу в `accepted`
+### Статус внедрения
 
-По регламенту [реестра ADR](README.md) статус `proposed` сохраняется до явного решения владельца. Текст ADR-0059 и ссылки на пути репозитория приведены в соответствие с требованиями `ValidateAcceptedADRPaths`. Перевод в `accepted` выполняется сменой поля `status` и обновлением сводки в [реестре ADR](README.md) после завершения и приёмки всех оставшихся направлений:
+Все запланированные направления миграции завершены и приняты, ссылки на пути репозитория соответствуют требованиям `ValidateAcceptedADRPaths`, а запись переведена в статус `accepted` с обновлением сводки в [реестре ADR](README.md):
 
-- Go-ядро и RAG: завершение волны A1 (`VRN-1286`) и волны A2 (`VRN-1287` R1–R3: `task_attention` на River без legacy-поллера, `HybridIndex` на `HNSWVectorIndex` с бенчмарками и опциональный `pgvector` через `pgvector-go/pgx`).
-- Web UI: завершение волны A4 (`VRN-1289`: `es-toolkit`, `MultiDirectedGraph` в `RealityGraph` с удалением `@dagrejs/dagre`, `@pierre/diffs` в `CodeDiffCard` и `live-diff-drawer.tsx` с удалением `@git-diff-view/react`).
+- Go-ядро и RAG: завершены волна A1 (`VRN-1286`) и волна A2 (`VRN-1287` R1–R3: `task_attention` на River без legacy-поллера, `HybridIndex` на `HNSWVectorIndex` с бенчмарками и опциональный `pgvector` через `pgvector-go/pgx`).
+- Web UI: завершена волна A4 (`VRN-1289`: `es-toolkit`, `MultiDirectedGraph` в `RealityGraph` с удалением `@dagrejs/dagre`, `@pierre/diffs` в `CodeDiffCard` и `web/src/features/coordinator/live-diff-drawer.tsx` с удалением `@git-diff-view/react` и сохранением `web/src/components/ui/code-diff-view-adapter.tsx`/`web/src/components/ui/code-diff-rows.tsx` как review-fallback).
 
 ## Последствия
 

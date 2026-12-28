@@ -422,6 +422,69 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification`
 - Test: `internal/openspec/invariants_test.go#TestBundleValidateChecksInvariants`
 
+### Requirement: Единая слоистая конфигурация runtime.yaml, ConfigSnapshot с provenance и compat-реестр env (ADR-0065)
+
+Компонент `security` (`internal/runtimeconfig`) SHALL загружать инфраструктурную конфигурацию процесса в строгом приоритете `defaults` < `runtime.yaml` (с `projects.<id>` и `KnownFields(true)`) < зарегистрированный compat-реестр переменных окружения < явно переданные CLI-флаги, возвращать кэшированный неизменяемый `ConfigSnapshot` с `provenance` каждого поля и выполнять fail-fast валидацию без тихих откатов согласно [ADR-0065](../../../docs/adr/ADR-0065-unified-layered-configuration.md).
+
+#### Scenario: Приоритет слоёв, кэшируемый ConfigSnapshot с provenance и compat-реестр алиасов
+
+- **WHEN** конфигурация задаётся одновременно в `runtime.yaml` (включая `projects.<id>`), переменных окружения из compat-реестра (включая устаревшие алиасы) и CLI-флагах
+- **THEN** `LoadSnapshot` применяет строгий порядок приоритета `defaults < runtime.yaml < env < flags`, фиксирует `provenance` для каждого ключа и формирует предупреждения по устаревшим и неизвестным переменным `VRN_*`
+- Test: `internal/runtimeconfig/snapshot_test.go#TestUnifiedSchemaLoadSnapshotAndProvenance`
+- Test: `internal/runtimeconfig/snapshot_test.go#TestCompatEnvRegistryAliasesAndAudit`
+- Test: `internal/runtimeconfig/config_test.go#TestRuntimeConfigPrecedence`
+
+#### Scenario: Fail-fast валидация субконфигов, проверка прав файла и поддержка container_mode
+
+- **WHEN** `runtime.yaml` расположен по небезопасному пути или содержит неизвестный ключ, передано невалидное значение субконфига либо процесс запущен с `container_mode` (в том числе в `internal/coordinator`)
+- **THEN** загрузка завершается ошибкой fail-fast без тихого отката к значениям по умолчанию, небезопасные пути и права отклоняются, а `container_mode` допускает безопасное чтение смонтированных файлов конфигурации без world-writable прав
+- Test: `internal/runtimeconfig/snapshot_test.go#TestSubconfigFailFastValidationAndCache`
+- Test: `internal/runtimeconfig/config_test.go#TestRuntimeConfigRejectsUnsafePath`
+- Test: `internal/runtimeconfig/server_test.go#TestContainerModeAndConfigFile`
+- Test: `internal/coordinator/config_test.go#TestConfigContainerModePermissionsSymlinksAndFailClosed`
+
+### Requirement: Типизированный внутренний IPC-контракт процессов internal/processenv и AST-страж arch.env-hygiene (ADR-0065)
+
+Компоненты `processenv` (`internal/processenv`) и `spec-catalog` (`internal/openspec/env_hygiene.go`) SHALL инкапсулировать сборку и разбор окружения дочерних процессов (раннеры, плагины по Zero-Trust Env Allowlist, хуки, `git`, `eval`) без мутации глобального `os.Setenv` и механически запрещать новые прямые вызовы `os.Getenv`/`os.LookupEnv`/`os.Setenv` в продакшен-коде доменных пакетов `internal/**` через AST-страж `arch.env-hygiene` с brownfield ratchet (`CompareEnvHygieneFS`).
+
+#### Scenario: Сборка и разбор окружения раннеров, плагинов, хуков, git и eval в internal/processenv
+
+- **WHEN** `internal/processenv` строит и разбирает окружение для раннера Координатора, out-of-process плагина, хука, `git` или `eval`
+- **THEN** передаются исключительно зарегистрированные переменные контракта, Zero-Trust allowlist плагина исключает операторские и провайдерские секреты, а разбор восстанавливает типизированные параметры без использования глобального `os.Setenv`
+- Test: `internal/processenv/processenv_test.go#TestRegistryAndPredicates`
+- Test: `internal/processenv/processenv_test.go#TestBuildAndParseRunnerEnv`
+- Test: `internal/processenv/processenv_test.go#TestBuildAndParsePluginEnvZeroTrust`
+- Test: `internal/processenv/processenv_test.go#TestBuildAndParseHookGitEvalEnv`
+
+#### Scenario: Обнаружение доменных вызовов os.Getenv/LookupEnv/Setenv и brownfield ratchet в arch.env-hygiene
+
+- **WHEN** `arch.env-hygiene` анализирует продакшен Go-файлы в `internal/**` с разрешёнными граничными пакетами (`runtimeconfig`, `processenv`, `agentcli`, `hook`) и сравнивает текущее дерево с базовым `baseFS`
+- **THEN** граничные пакеты и тестовые файлы исключаются, существующие базовые вызовы учитываются без сдвига номеров строк, а любой новый прямой вызов `os.Getenv`/`os.LookupEnv`/`os.Setenv` в доменном пакете переводит отчёт в `OK = false` с `arch.env-hygiene`
+- Test: `internal/openspec/env_hygiene_test.go#TestEnvHygieneDetectsDomainCalls`
+- Test: `internal/openspec/env_hygiene_test.go#TestEnvHygieneExclusions`
+- Test: `internal/openspec/env_hygiene_test.go#TestEnvHygieneRatchet`
+- Test: `internal/openspec/env_hygiene_test.go#TestEnvHygieneRepoSmoke`
+
+### Requirement: Диагностика эффективной конфигурации GET /api/config/effective, vrn config и vrn doctor (ADR-0065)
+
+Компоненты `desk` (`internal/desk/config_api.go`) и `agent` (`cmd/vrn/config_cmd.go`, `internal/agentcli/ops/`) SHALL предоставлять операторский эндпоинт `GET /api/config/effective` (с ACL `403` для агентов и коннекторов), офлайн-команды `vrn config show`/`vrn config validate` и проверку окружения в `vrn doctor` с выводом `provenance`, аудитом неизвестных/deprecated `VRN_*` и обязательной маскировкой секретных значений.
+
+#### Scenario: Маскировка секретов, provenance, аудит VRN_* и ACL на GET /api/config/effective
+
+- **WHEN** оператор запрашивает `GET /api/config/effective` при наличии секретных переменных (`VRN_DATABASE_URL`, ключей RAG/Rerank) и неизвестной переменной `VRN_*`, либо к эндпоинту обращается агент или коннектор
+- **THEN** оператор получает эффективную конфигурацию с замаскированными секретами, картой `provenance` и результатами `env_audit`, а запросы агента и коннектора отклоняются по ACL
+- Test: `internal/desk/config_api_test.go#TestConfigEffectiveEndpointRedactionProvenanceAndEnvAudit`
+- Test: `internal/desk/config_api_test.go#TestConfigEffectiveEndpointACLAndFallback`
+
+#### Scenario: Операторские команды vrn config show|validate и проверка VRN_* в vrn doctor
+
+- **WHEN** оператор запускает `vrn config show`, `vrn config validate` или `vrn doctor` при наличии неизвестных, устаревших или невалидных переменных `VRN_*`
+- **THEN** `vrn config show` маскирует секреты и показывает `provenance`, `vrn config validate` отклоняет ошибки схемы и в строгом режиме фиксирует предупреждения, а `vrn doctor` включает в отчёт диагностику неизвестных, устаревших и невалидных `VRN_*`
+- Test: `cmd/vrn/config_cmd_test.go#TestConfigShowProvenanceAndSecretRedaction`
+- Test: `cmd/vrn/config_cmd_test.go#TestConfigValidateSuccessStrictAndErrors`
+- Test: `internal/agentcli/ops/doctor_test.go#TestDoctorCheckConfigEnvUnknownDeprecatedAndInvalid`
+- Test: `internal/agentcli/ops/doctor_test.go#TestDoctorReportIncludesConfigCheck`
+
 ## Invariants
 
 ### Invariant: INV-011 Глобальная уникальность и FS-валидация декларативных инвариантов INV-*
