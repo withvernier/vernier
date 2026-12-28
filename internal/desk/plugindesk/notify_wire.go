@@ -36,6 +36,7 @@ type DeskNotifyPayload struct {
 	Recommended int // 1-based index into Options; 0 means no recommendation.
 	ReviewID    int64
 	QuestionID  int64
+	LetterID    int64
 	Rev         int64
 	Private     bool
 }
@@ -166,6 +167,9 @@ func buildDeskNotifyEvent(projectID string, payload DeskNotifyPayload) pluginapi
 		attrs["question_id"] = strconv.FormatInt(payload.QuestionID, 10)
 		attachQuestionOptionsAttrs(attrs, payload.Options, payload.Recommended)
 	}
+	if payload.LetterID > 0 && !isMerge {
+		attrs["letter_id"] = strconv.FormatInt(payload.LetterID, 10)
+	}
 
 	dedupeKey := buildDeskNotifyDedupeKey(level, action, eventType, taskKey, isMerge, payload)
 	stateDigest := ""
@@ -227,6 +231,8 @@ func buildDeskNotifyDedupeKey(level, action, eventType, taskKey string, isMerge 
 		return fmt.Sprintf("%s:review:%d", cmp.Or(level, "A2"), payload.ReviewID)
 	case payload.QuestionID > 0:
 		return fmt.Sprintf("%s:question:%d", cmp.Or(level, "A1"), payload.QuestionID)
+	case payload.LetterID > 0:
+		return fmt.Sprintf("%s:letter:%d", cmp.Or(level, "A2"), payload.LetterID)
 	default:
 		if taskKey != "" {
 			return fmt.Sprintf("%s:%s:%s:%d", cmp.Or(level, "desk"), cmp.Or(action, eventType, "event"), taskKey, payload.Rev)

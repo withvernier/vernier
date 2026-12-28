@@ -280,7 +280,7 @@ func (s *telegramStreamSession) flushPreview(ctx context.Context, force bool) {
 		s.mu.Unlock()
 		return
 	}
-	chunks := chunkTelegramText(preview, maxTelegramReplyRunes)
+	chunks := chunkTelegramMessage(preview, telegramParseModeHTML, maxTelegramReplyRunes)
 	if len(chunks) == 0 {
 		s.mu.Unlock()
 		return
@@ -363,7 +363,7 @@ func (b *TelegramBridge) deliverStreamingFinal(
 		b.sendReplyWithParseMode(ctx, ev, finalHTML, parseMode)
 		return
 	}
-	chunks := chunkTelegramText(finalHTML, maxTelegramReplyRunes)
+	chunks := chunkTelegramMessage(finalHTML, parseMode, maxTelegramReplyRunes)
 	if len(chunks) == 0 {
 		return
 	}

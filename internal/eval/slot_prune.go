@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/gofrs/flock"
 )
 
 func (p *slotPool) maybePruneStaleRepoSlotDirs(slotsRoot, currentRepoSlotDir string) {
+	maybeGCWebModulesCache(slotsRoot, time.Now())
 	if _, loaded := p.prunedSlotRoots.LoadOrStore(slotsRoot, struct{}{}); loaded {
 		return
 	}
@@ -52,6 +54,9 @@ func (p *slotPool) pruneStaleRepoSlotDirs(slotsRoot, skipRepoSlotDir string) int
 
 	pruned := 0
 	for _, entry := range entries {
+		if entry.Name() == webModulesCacheDirName {
+			continue
+		}
 		repoSlotDir := filepath.Join(slotsRoot, entry.Name())
 		if skipClean != "" && filepath.Clean(repoSlotDir) == skipClean {
 			continue

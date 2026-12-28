@@ -23,6 +23,7 @@ type capturedSendMsg struct {
 	ReplyMarkup      *InlineKeyboardMarkup `json:"reply_markup"`
 }
 
+func withMu(mu *sync.Mutex, fn func()) { mu.Lock(); defer mu.Unlock(); fn() }
 func newNotifyCaptureServer(t *testing.T, rejectHTML func() bool, msgID int64) (*httptest.Server, func() []capturedSendMsg) {
 	t.Helper()
 	var mu sync.Mutex
@@ -40,9 +41,7 @@ func newNotifyCaptureServer(t *testing.T, rejectHTML func() bool, msgID int64) (
 		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 			t.Errorf("decode sendMessage: %v", err)
 		}
-		mu.Lock()
-		reqs = append(reqs, b)
-		mu.Unlock()
+		withMu(&mu, func() { reqs = append(reqs, b) })
 		if rejectHTML != nil && rejectHTML() && b.ParseMode == ParseModeHTML {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}`)
@@ -51,13 +50,26 @@ func newNotifyCaptureServer(t *testing.T, rejectHTML func() bool, msgID int64) (
 		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":700001,"type":"private"}}}`, msgID)
 	}))
 	t.Cleanup(srv.Close)
-	return srv, func() []capturedSendMsg {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]capturedSendMsg(nil), reqs...)
-	}
+	return srv, func() []capturedSendMsg { mu.Lock(); defer mu.Unlock(); return append([]capturedSendMsg(nil), reqs...) }
 }
-
+func mustTestPlugin(t *testing.T, baseURL string, cfg map[string]any) *Plugin {
+	t.Helper()
+	p, err := newPluginWithBaseURL(nil, baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initPluginForTest(t, p, cfg)
+	return p
+}
+func mustSendNotifyEvent(t *testing.T, p *Plugin, ev NotifyEvent) NotifySendResult {
+	t.Helper()
+	raw, _ := json.Marshal(ev)
+	res, err := p.handleNotifySend(t.Context(), raw)
+	if err != nil {
+		t.Fatalf("handleNotifySend(%+v): %v", ev, err)
+	}
+	return res.(NotifySendResult)
+}
 func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 	var mu sync.Mutex
 	var registered []BotCommand
@@ -66,20 +78,19 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		var body struct{ Commands []BotCommand `json:"commands"` }
+		var body struct {
+			Commands []BotCommand `json:"commands"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode setMyCommands: %v", err)
 		}
-		mu.Lock(); registered = body.Commands; mu.Unlock()
+		withMu(&mu, func() { registered = body.Commands })
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer okSrv.Close()
-	p, err := newPluginWithBaseURL(nil, okSrv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
-	mu.Lock(); got := append([]BotCommand(nil), registered...); mu.Unlock()
+	mustTestPlugin(t, okSrv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
+	var got []BotCommand
+	withMu(&mu, func() { got = append([]BotCommand(nil), registered...) })
 	want := []string{"status", "pending", "wave", "merge", "reload", "developer", "task", "watch", "unwatch", "stop", "pause", "resume", "help"}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d commands (%+v), want %d", len(got), got, len(want))
@@ -95,11 +106,7 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":false,"error_code":500,"description":"temporary failure"}`)
 	}))
 	defer failSrv.Close()
-	pFail, err := newPluginWithBaseURL(nil, failSrv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initPluginForTest(t, pFail, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
+	mustTestPlugin(t, failSrv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
 	bot, err := newBotClientWithBaseURL(okSrv.URL, testBotToken, DefaultRequestTimeout)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +132,8 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		mu.Lock(); shouldFail := failNext; mu.Unlock()
+		shouldFail := false
+		withMu(&mu, func() { shouldFail = failNext })
 		if shouldFail {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":500,"description":"upstream error for bot%s"}`, testBotToken)
@@ -135,7 +143,7 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode sendChatAction: %v", err)
 		}
-		mu.Lock(); actions = append(actions, req); mu.Unlock()
+		withMu(&mu, func() { actions = append(actions, req) })
 		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 	}))
 	defer srv.Close()
@@ -176,16 +184,12 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 	if r := call(`{"jsonrpc":"2.0","id":4,"method":"telegram/chat_action","params":{"action":"dance"}}`); r.Error == nil {
 		t.Fatal("expected invalid params error for unsupported action")
 	}
-	mu.Lock()
-	failNext = true
-	mu.Unlock()
-	rErr := call(`{"jsonrpc":"2.0","id":5,"method":"telegram/chat_action","params":{"action":"typing"}}`)
-	if rErr.Error == nil || strings.Contains(rErr.Error.Message, testBotToken) {
+	withMu(&mu, func() { failNext = true })
+	if rErr := call(`{"jsonrpc":"2.0","id":5,"method":"telegram/chat_action","params":{"action":"typing"}}`); rErr.Error == nil || strings.Contains(rErr.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on 500, got %+v", rErr.Error)
 	}
 	srv.Close()
-	rNet := call(`{"jsonrpc":"2.0","id":6,"method":"telegram/chat_action","params":{"action":"typing"}}`)
-	if rNet.Error == nil || strings.Contains(rNet.Error.Message, testBotToken) {
+	if rNet := call(`{"jsonrpc":"2.0","id":6,"method":"telegram/chat_action","params":{"action":"typing"}}`); rNet.Error == nil || strings.Contains(rNet.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on network failure, got %+v", rNet.Error)
 	}
 	_ = call(`{"jsonrpc":"2.0","id":7,"method":"plugin/shutdown"}`)
@@ -207,12 +211,11 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 
 func TestExtendedSlashCommands(t *testing.T) {
 	router := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, RedactionMode: RedactionSummary}, nil)
-	cases := []struct{ text, want string }{
+	for i, tc := range []struct{ text, want string }{
 		{"/start", "start"}, {"/start@WithVernierBot", "start"}, {"/help", "help"}, {"/HELP@WithVernierBot", "help"},
 		{"/pending", "pending"}, {"/pending@WithVernierBot", "pending"}, {"/pause", "pause"}, {"/pause@WithVernierBot", "pause"},
 		{"/resume", "resume"}, {"/resume@WithVernierBot", "resume"}, {"/status@WithVernierBot", "status"},
-	}
-	for i, tc := range cases {
+	} {
 		ev, err := router.RouteUpdate(t.Context(), makeUserMsg(int64(i+1), int64(100+i), "private", tc.text, nil))
 		if err != nil || ev == nil {
 			t.Fatalf("RouteUpdate(%q) = ev=%+v err=%v", tc.text, ev, err)
@@ -221,8 +224,7 @@ func TestExtendedSlashCommands(t *testing.T) {
 			t.Fatalf("RouteUpdate(%q) = kind=%q cmd=%q, want kind=%q cmd=%q", tc.text, ev.Kind, ev.Command, KindCommand, tc.want)
 		}
 	}
-	ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 99, Message: &Message{MessageID: 999, From: &BotUser{ID: 888888}, Chat: Chat{ID: 700001, Type: "private"}, Text: "/pause@WithVernierBot"}})
-	if err != nil || ev != nil {
+	if ev, err := router.RouteUpdate(t.Context(), TelegramUpdate{UpdateID: 99, Message: &Message{MessageID: 999, From: &BotUser{ID: 888888}, Chat: Chat{ID: 700001, Type: "private"}, Text: "/pause@WithVernierBot"}}); err != nil || ev != nil {
 		t.Fatalf("unauthorized /pause must be dropped: ev=%+v err=%v", ev, err)
 	}
 }
@@ -231,9 +233,7 @@ func TestSplitMessageChunksAndMultiMessageSend(t *testing.T) {
 	if got := SplitMessageChunks("   \n\t ", 3500); len(got) != 0 {
 		t.Fatalf("blank text should yield nil chunks, got %v", got)
 	}
-
-	// Build a >7200 rune Cyrillic message with paragraph breaks.
-	para := strings.Repeat("Сводка статуса задачи Vernier. ", 60) // ~1860 runes
+	para := strings.Repeat("Сводка статуса задачи Vernier. ", 60)
 	longText := para + "\n" + para + "\n" + para + "\n" + para
 	chunks := SplitMessageChunks(longText, maxMessageRunes)
 	if len(chunks) < 3 {
@@ -244,19 +244,12 @@ func TestSplitMessageChunksAndMultiMessageSend(t *testing.T) {
 			t.Fatalf("chunk[%d] rune count = %d, want 1..%d", i, n, maxMessageRunes)
 		}
 	}
-	joined := strings.Join(chunks, " ")
-	if !strings.HasPrefix(joined, "Сводка статуса") || !strings.HasSuffix(joined, "Vernier.") {
+	if joined := strings.Join(chunks, " "); !strings.HasPrefix(joined, "Сводка статуса") || !strings.HasSuffix(joined, "Vernier.") {
 		t.Fatalf("chunking dropped text boundaries")
 	}
-
-	// Single unbroken token > 3500 runes must hard-split without losing any rune.
-	unbroken := strings.Repeat("Я", 7050)
-	hardChunks := SplitMessageChunks(unbroken, maxMessageRunes)
-	if len(hardChunks) != 3 || utf8.RuneCountInString(strings.Join(hardChunks, "")) != 7050 {
+	if hardChunks := SplitMessageChunks(strings.Repeat("Я", 7050), maxMessageRunes); len(hardChunks) != 3 || utf8.RuneCountInString(strings.Join(hardChunks, "")) != 7050 {
 		t.Fatalf("unbroken chunks len=%d total=%d, want 3 / 7050", len(hardChunks), utf8.RuneCountInString(strings.Join(hardChunks, "")))
 	}
-
-	// Verify BotClient.SendMessage sends sequential chunks with reply_to on first and reply_markup on last.
 	var mu sync.Mutex
 	var sent []capturedSendMsg
 	nextID := int64(500)
@@ -269,11 +262,8 @@ func TestSplitMessageChunksAndMultiMessageSend(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			t.Errorf("decode sendMessage: %v", err)
 		}
-		mu.Lock()
-		nextID++
-		id := nextID
-		sent = append(sent, p)
-		mu.Unlock()
+		var id int64
+		withMu(&mu, func() { nextID++; id = nextID; sent = append(sent, p) })
 		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":700001,"type":"private"}}}`, id)
 	}))
 	defer srv.Close()
@@ -312,33 +302,20 @@ func TestHTMLParseModeEscapingAndFallback(t *testing.T) {
 	}
 	var mu sync.Mutex
 	rejectHTML := false
-	srv, getReqs := newNotifyCaptureServer(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return rejectHTML
-	}, 801)
-	p, err := newPluginWithBaseURL(nil, srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	srv, getReqs := newNotifyCaptureServer(t, func() bool { mu.Lock(); defer mu.Unlock(); return rejectHTML }, 801)
+	p := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
 	rawOK, _ := json.Marshal(TelegramReplyParams{Text: "<b>Готово</b>", ParseMode: "HTML"})
 	if _, err := p.handleTelegramReply(t.Context(), rawOK); err != nil {
 		t.Fatalf("handleTelegramReply(HTML): %v", err)
 	}
-	mu.Lock()
-	rejectHTML = true
-	mu.Unlock()
+	withMu(&mu, func() { rejectHTML = true })
 	rawBad, _ := json.Marshal(TelegramReplyParams{Text: "<b>Status</b>: 1 < 2 &amp; ok", ParseMode: "HTML"})
-	res, err := p.handleTelegramReply(t.Context(), rawBad)
-	if err != nil || res.(TelegramReplyResult).MessageID != 801 {
+	if res, err := p.handleTelegramReply(t.Context(), rawBad); err != nil || res.(TelegramReplyResult).MessageID != 801 {
 		t.Fatalf("handleTelegramReply(HTML fallback): res=%+v err=%v", res, err)
 	}
 	ev.ReviewID, ev.Rev = "rev-42", 3
-	rawNotify, _ := json.Marshal(ev)
-	nRes, err := p.handleNotifySend(t.Context(), rawNotify)
-	if err != nil || nRes.(NotifySendResult).Status != NotifyStatusDelivered {
-		t.Fatalf("handleNotifySend(HTML fallback): res=%+v err=%v", nRes, err)
+	if nRes := mustSendNotifyEvent(t, p, ev); nRes.Status != NotifyStatusDelivered {
+		t.Fatalf("handleNotifySend(HTML fallback): res=%+v", nRes)
 	}
 	rawInvalid, _ := json.Marshal(TelegramReplyParams{Text: "hi", ParseMode: "MarkdownV2"})
 	if _, err := p.handleTelegramReply(t.Context(), rawInvalid); err == nil {
@@ -363,27 +340,25 @@ func TestHTMLParseModeEscapingAndFallback(t *testing.T) {
 }
 
 func TestFallbackReplyCorrelationAfterRestart(t *testing.T) {
-	// Fresh router with empty corrMap simulates Vernier.app restart.
 	router := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, RedactionMode: RedactionSummary}, nil)
-	ev1, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 10, "private", "Добавьте тест на fallback", &Message{MessageID: 9001, Text: "Ответьте на это сообщение с причиной возврата для review #42 (rev 7)."}))
-	if err != nil || ev1 == nil || ev1.Kind != KindReturnReason || ev1.ReviewID != "42" || ev1.Rev != 7 || ev1.Text != "Добавьте тест на fallback" {
+	if ev1, err := router.RouteUpdate(t.Context(), makeUserMsg(1, 10, "private", "Добавьте тест на fallback", &Message{MessageID: 9001, Text: "Ответьте на это сообщение с причиной возврата для review #42 (rev 7)."})); err != nil || ev1 == nil || ev1.Kind != KindReturnReason || ev1.ReviewID != "42" || ev1.Rev != 7 || ev1.Text != "Добавьте тест на fallback" {
 		t.Fatalf("unexpected fallback return_reason event: ev=%+v err=%v", ev1, err)
 	}
-	ev2, err := router.RouteUpdate(t.Context(), makeUserMsg(2, 11, "private", "Missing edge case", &Message{MessageID: 9002, Text: "[VRN] VRN-1294 · decision.blocked · A2\nReply with return reason for review #108 rev 3"}))
-	if err != nil || ev2 == nil || ev2.Kind != KindReturnReason || ev2.TaskKey != "VRN-1294" || ev2.ReviewID != "108" || ev2.Rev != 3 {
+	if ev2, err := router.RouteUpdate(t.Context(), makeUserMsg(2, 11, "private", "Missing edge case", &Message{MessageID: 9002, Text: "[VRN] VRN-1294 · decision.blocked · A2\nReply with return reason for review #108 rev 3"})); err != nil || ev2 == nil || ev2.Kind != KindReturnReason || ev2.TaskKey != "VRN-1294" || ev2.ReviewID != "108" || ev2.Rev != 3 {
 		t.Fatalf("unexpected fallback English return_reason event: ev=%+v err=%v", ev2, err)
 	}
-	ev3, err := router.RouteUpdate(t.Context(), makeUserMsg(3, 12, "private", "Используй 15s", &Message{MessageID: 9003, Text: "[VRN] VRN-1294 · question.asked\nвопрос #77: Какой таймаут выбрать?"}))
-	if err != nil || ev3 == nil || ev3.Kind != KindReply || ev3.TaskKey != "VRN-1294" || ev3.QuestionID != "77" || ev3.Text != "Используй 15s" {
+	if ev3, err := router.RouteUpdate(t.Context(), makeUserMsg(3, 12, "private", "Используй 15s", &Message{MessageID: 9003, Text: "[VRN] VRN-1294 · question.asked\nвопрос #77: Какой таймаут выбрать?"})); err != nil || ev3 == nil || ev3.Kind != KindReply || ev3.TaskKey != "VRN-1294" || ev3.QuestionID != "77" || ev3.Text != "Используй 15s" {
 		t.Fatalf("unexpected fallback Russian question reply: ev=%+v err=%v", ev3, err)
 	}
-	ev4, err := router.RouteUpdate(t.Context(), makeUserMsg(4, 13, "private", "Proceed", &Message{MessageID: 9004, Text: "VRN-512 question #q-19: Confirm deploy?"}))
-	if err != nil || ev4 == nil || ev4.Kind != KindReply || ev4.TaskKey != "VRN-512" || ev4.QuestionID != "q-19" {
+	if ev4, err := router.RouteUpdate(t.Context(), makeUserMsg(4, 13, "private", "Proceed", &Message{MessageID: 9004, Text: "VRN-512 question #q-19: Confirm deploy?"})); err != nil || ev4 == nil || ev4.Kind != KindReply || ev4.TaskKey != "VRN-512" || ev4.QuestionID != "q-19" {
 		t.Fatalf("unexpected fallback English question reply: ev=%+v err=%v", ev4, err)
 	}
-	ev5, err := router.RouteUpdate(t.Context(), makeUserMsg(5, 14, "private", "Хорошо, понял", &Message{MessageID: 9005, Text: "Смена активна, блокировок нет."}))
-	if err != nil || ev5 == nil || ev5.Kind != KindCoordinatorChat || ev5.Text != "Хорошо, понял" {
+	if ev5, err := router.RouteUpdate(t.Context(), makeUserMsg(5, 14, "private", "Хорошо, понял", &Message{MessageID: 9005, Text: "Смена активна, блокировок нет."})); err != nil || ev5 == nil || ev5.Kind != KindCoordinatorChat || ev5.Text != "Хорошо, понял" {
 		t.Fatalf("unrelated reply should route to coordinator_chat: ev=%+v err=%v", ev5, err)
+	}
+	appRouter := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, TaskPrefix: "app"}, nil)
+	if evApp, err := appRouter.RouteUpdate(t.Context(), makeUserMsg(6, 15, "private", "Готово", &Message{MessageID: 9006, Text: "[APP] APP-42 · question.asked\nвопрос #77: Проверить?"})); err != nil || evApp == nil || evApp.Kind != KindReply || evApp.TaskKey != "APP-42" || evApp.QuestionID != "77" {
+		t.Fatalf("custom prefix fallback reply = (%+v, %v), want APP-42 q#77", evApp, err)
 	}
 }
 
@@ -411,14 +386,9 @@ func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
 		t.Fatalf("card metadata_only plain leaked or broke header: %q", gotMetaPlain)
 	}
 	srv, getReqs := newNotifyCaptureServer(t, func() bool { return true }, 911)
-	p, err := newPluginWithBaseURL(nil, srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionMetadataOnly, "allow_remote_decisions": false})
-	rawCard, _ := json.Marshal(evFull)
-	if res, err := p.handleNotifySend(t.Context(), rawCard); err != nil || res.(NotifySendResult).Status != NotifyStatusDelivered {
-		t.Fatalf("card fallback notify/send failed: res=%+v err=%v", res, err)
+	p := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionMetadataOnly, "allow_remote_decisions": false})
+	if res := mustSendNotifyEvent(t, p, evFull); res.Status != NotifyStatusDelivered {
+		t.Fatalf("card fallback notify/send failed: res=%+v", res)
 	}
 	gotReqs := getReqs()
 	if len(gotReqs) != 2 || gotReqs[0].ParseMode != ParseModeHTML || gotReqs[1].ParseMode != "" || gotReqs[0].ReplyMarkup != nil || gotReqs[1].ReplyMarkup != nil {
@@ -428,8 +398,8 @@ func TestActionCardHTMLRenderingAndRedaction(t *testing.T) {
 		t.Fatalf("card metadata_only fallback leaked or retained HTML: %q", gotReqs[1].Text)
 	}
 }
-
-func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
+func newCallbackCaptureServer(t *testing.T, msgID int64) (*httptest.Server, func() ([]capturedSendMsg, []string, int)) {
+	t.Helper()
 	var mu sync.Mutex
 	var sends []capturedSendMsg
 	var answers []string
@@ -441,43 +411,44 @@ func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 			var body capturedSendMsg
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock(); sends = append(sends, body); mu.Unlock()
-			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":701,"chat":{"id":700001,"type":"private"}}}`)
+			withMu(&mu, func() { sends = append(sends, body) })
+			_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":700001,"type":"private"}}}`, msgID)
 		case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
-			mu.Lock(); cleared++; mu.Unlock()
+			withMu(&mu, func() { cleared++ })
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
-			var body struct{ Text string `json:"text"` }
+			var body struct {
+				Text string `json:"text"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock(); answers = append(answers, body.Text); mu.Unlock()
+			withMu(&mu, func() { answers = append(answers, body.Text) })
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
-
-	pOn, err := newPluginWithBaseURL(nil, srv.URL)
-	if err != nil {
-		t.Fatal(err)
+	t.Cleanup(srv.Close)
+	return srv, func() ([]capturedSendMsg, []string, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]capturedSendMsg(nil), sends...), append([]string(nil), answers...), cleared
 	}
-	initPluginForTest(t, pOn, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+}
+func makeCBUpdate(updID, msgID int64, cbID, data, chatType string) TelegramUpdate {
+	return TelegramUpdate{UpdateID: updID, CallbackQuery: &CallbackQuery{ID: cbID, From: BotUser{ID: 700001}, Message: &Message{MessageID: msgID, Chat: Chat{ID: 700001, Type: chatType}}, Data: data}}
+}
+func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
+	srv, snap := newCallbackCaptureServer(t, 701)
+	pOn := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
 	for _, ev := range []NotifyEvent{
 		{EventType: "coordinator.card", GateLevel: "CARD", ReviewID: "42", TaskKey: "VRN-1295", Title: "Слить ветку", Summary: "Слить ветку"},
 		{EventType: "decision.blocked", GateLevel: "CARD", ReviewID: "card:77", TaskKey: "VRN-1296", Title: "Запустить 2 части"},
 	} {
-		raw, _ := json.Marshal(ev)
-		if _, err := pOn.handleNotifySend(t.Context(), raw); err != nil {
-			t.Fatalf("handleNotifySend(%+v): %v", ev, err)
-		}
+		mustSendNotifyEvent(t, pOn, ev)
 	}
-	pOff, _ := newPluginWithBaseURL(nil, srv.URL)
-	initPluginForTest(t, pOff, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionMetadataOnly, "allow_remote_decisions": false})
-	rawOff, _ := json.Marshal(NotifyEvent{EventType: "decision.blocked", GateLevel: "CARD", ReviewID: "card:99", Title: "Secret Card", Summary: "Secret Summary"})
-	if _, err := pOff.handleNotifySend(t.Context(), rawOff); err != nil {
-		t.Fatalf("handleNotifySend(off): %v", err)
-	}
-	mu.Lock()
+	pOff := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "redaction_mode": RedactionMetadataOnly, "allow_remote_decisions": false})
+	mustSendNotifyEvent(t, pOff, NotifyEvent{EventType: "decision.blocked", GateLevel: "CARD", ReviewID: "card:99", Title: "Secret Card", Summary: "Secret Summary"})
+	sends, _, _ := snap()
 	if len(sends) != 3 || sends[0].ReplyMarkup == nil || sends[1].ReplyMarkup == nil || sends[2].ReplyMarkup != nil {
 		t.Fatalf("sends = %+v, want [kb, kb, nil]", sends)
 	}
@@ -492,32 +463,66 @@ func TestActionCardButtonsAndCallbackRouting(t *testing.T) {
 	if r0, r1 := sends[0].ReplyMarkup.InlineKeyboard[0], sends[1].ReplyMarkup.InlineKeyboard[0]; r0[0].CallbackData != "c:42:approve" || r0[1].CallbackData != "c:42:dismiss" || r1[0].CallbackData != "c:77:approve" || r1[1].CallbackData != "c:77:dismiss" {
 		t.Fatalf("unexpected card buttons: %+v / %+v", r0, r1)
 	}
-	mu.Unlock()
-
 	bot, _ := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
 	rOn := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: true}, bot)
-	mkCB := func(updID int64, cbID, data, chatType string) TelegramUpdate {
-		return TelegramUpdate{UpdateID: updID, CallbackQuery: &CallbackQuery{ID: cbID, From: BotUser{ID: 700001}, Message: &Message{MessageID: 701, Chat: Chat{ID: 700001, Type: chatType}}, Data: data}}
-	}
-	ev1, err := rOn.RouteUpdate(t.Context(), mkCB(1, "cb1", "c:42:approve", "private"))
-	if err != nil || ev1 == nil || ev1.Kind != KindCommand || ev1.Command != "decide_card" || ev1.ReviewID != "42" || ev1.Action != "approve" || ev1.Text != "approve" {
+	if ev1, err := rOn.RouteUpdate(t.Context(), makeCBUpdate(1, 701, "cb1", "c:42:approve", "private")); err != nil || ev1 == nil || ev1.Kind != KindCommand || ev1.Command != "decide_card" || ev1.ReviewID != "42" || ev1.Action != "approve" || ev1.Text != "approve" {
 		t.Fatalf("approve callback = (%+v, %v)", ev1, err)
 	}
-	if dup, err := rOn.RouteUpdate(t.Context(), mkCB(2, "cb2", "c:42:dismiss", "private")); err != nil || dup != nil {
+	if dup, err := rOn.RouteUpdate(t.Context(), makeCBUpdate(2, 701, "cb2", "c:42:dismiss", "private")); err != nil || dup != nil {
 		t.Fatalf("replay card callback must be dropped: (%+v, %v)", dup, err)
 	}
-	ev2, err := rOn.RouteUpdate(t.Context(), mkCB(3, "cb3", "c:77:dismiss", "private"))
-	if err != nil || ev2 == nil || ev2.Command != "decide_card" || ev2.ReviewID != "77" || ev2.Action != "dismiss" {
+	if ev2, err := rOn.RouteUpdate(t.Context(), makeCBUpdate(3, 701, "cb3", "c:77:dismiss", "private")); err != nil || ev2 == nil || ev2.Command != "decide_card" || ev2.ReviewID != "77" || ev2.Action != "dismiss" {
 		t.Fatalf("dismiss callback = (%+v, %v)", ev2, err)
 	}
 	rOff := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: false}, bot)
-	if denied, err := rOff.RouteUpdate(t.Context(), mkCB(4, "cb4", "c:99:approve", "private")); err != nil || denied != nil {
+	if denied, err := rOff.RouteUpdate(t.Context(), makeCBUpdate(4, 701, "cb4", "c:99:approve", "private")); err != nil || denied != nil {
 		t.Fatalf("disabled remote decision must fail closed: (%+v, %v)", denied, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	_, answers, cleared := snap()
 	if cleared != 3 || len(answers) != 4 || answers[0] != "Принято" || answers[1] != "Решение уже обработано" || answers[2] != "Отклонено" || !strings.Contains(answers[3], "отключены") {
 		t.Fatalf("cleared=%d answers=%v", cleared, answers)
+	}
+}
+
+func TestProposalNotifyButtonsCleanHTMLAndCallbackGuards(t *testing.T) {
+	evProp := NotifyEvent{EventType: "decision.blocked", GateLevel: "A2", LetterID: "42", Rev: 105, Title: "Новое предложение", Summary: "Добавить <HTML> & кнопки", DeepLinkURI: "https://vernier.example.invalid/msg/42"}
+	gotHTML, gotPlain, gotMeta := FormatHTMLNotifyMessage(evProp, RedactionSummary), FormatNotifyMessage(evProp, RedactionSummary), FormatHTMLNotifyMessage(evProp, RedactionMetadataOnly)
+	taskless := FormatHTMLNotifyMessage(NotifyEvent{EventType: "decision.blocked", GateLevel: "A2", Title: "Нужно решение"}, RedactionSummary)
+	if BuildProposalKeyboard("", 10, "") != nil || BuildProposalKeyboard("42", 0, "") != nil ||
+		!strings.HasPrefix(gotHTML, "<b>📥 Предложение #42</b>\n") || strings.Contains(gotHTML, "[VRN]") || strings.Contains(gotHTML, "decision.blocked") || !strings.Contains(gotHTML, "Добавить &lt;HTML&gt; &amp; кнопки") ||
+		!strings.HasPrefix(gotPlain, "📥 Предложение #42\n") || strings.Contains(gotPlain, "[VRN]") || strings.Contains(gotPlain, "decision.blocked") ||
+		!strings.HasPrefix(gotMeta, "<b>📥 Предложение #42</b>") || strings.Contains(gotMeta, "Добавить") || strings.Contains(gotMeta, "Новое предложение") ||
+		!strings.HasPrefix(taskless, "<b>📋 Требуется решение (A2)</b>\n") || strings.Contains(taskless, "[VRN]") || strings.Contains(taskless, "decision.blocked") {
+		t.Fatalf("proposal/A2 formatting mismatch: html=%q plain=%q meta=%q taskless=%q", gotHTML, gotPlain, gotMeta, taskless)
+	}
+	srv, snap := newCallbackCaptureServer(t, 720)
+	evGroup := evProp
+	evGroup.ChatType = "group"
+	mustSendNotifyEvent(t, mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true}), evProp)
+	mustSendNotifyEvent(t, mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": false}), evProp)
+	mustSendNotifyEvent(t, mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true}), evGroup)
+	sends, _, _ := snap()
+	if len(sends) != 3 || sends[0].ReplyMarkup == nil || sends[1].ReplyMarkup != nil || sends[2].ReplyMarkup != nil {
+		t.Fatalf("proposal sends markup mismatch: %+v", sends)
+	}
+	if row0 := sends[0].ReplyMarkup.InlineKeyboard[0]; len(row0) != 2 || row0[0].CallbackData != "p:42:105:take" || row0[1].CallbackData != "p:42:105:dismiss" || !strings.Contains(row0[0].Text, "Принять в работу") || !strings.Contains(row0[1].Text, "Отклонить") {
+		t.Fatalf("unexpected proposal buttons: %+v", row0)
+	}
+	bot, _ := newBotClientWithBaseURL(srv.URL, testBotToken, DefaultRequestTimeout)
+	rOn := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: true}, bot)
+	rOff := NewInboundRouter(PluginConfig{ChatID: testChatID, AllowedUserIDs: []string{testUserID}, AllowRemoteDecisions: false}, bot)
+	evTake, err1 := rOn.RouteUpdate(t.Context(), makeCBUpdate(1, 720, "p1", "p:42:105:take", "private"))
+	dup, err2 := rOn.RouteUpdate(t.Context(), makeCBUpdate(2, 720, "p2", "p:42:105:dismiss", "private"))
+	evDis, err3 := rOn.RouteUpdate(t.Context(), makeCBUpdate(3, 720, "p3", "p:77:106:dismiss", "private"))
+	denGrp, err4 := rOn.RouteUpdate(t.Context(), makeCBUpdate(4, 720, "p4", "p:88:107:take", "group"))
+	denOff, err5 := rOff.RouteUpdate(t.Context(), makeCBUpdate(5, 720, "p5", "p:89:108:take", "private"))
+	if err1 != nil || evTake == nil || evTake.Kind != KindCommand || evTake.Command != "decide_proposal" || evTake.LetterID != "42" || evTake.Rev != 105 || evTake.Action != "take" ||
+		err2 != nil || dup != nil || err3 != nil || evDis == nil || evDis.Command != "decide_proposal" || evDis.LetterID != "77" || evDis.Rev != 106 || evDis.Action != "dismiss" ||
+		err4 != nil || denGrp != nil || err5 != nil || denOff != nil {
+		t.Fatalf("proposal routing mismatch: take=(%+v,%v) dup=(%+v,%v) dis=(%+v,%v) grp=(%+v,%v) off=(%+v,%v)", evTake, err1, dup, err2, evDis, err3, denGrp, err4, denOff, err5)
+	}
+	if _, answers, cleared := snap(); cleared != 3 || len(answers) != 5 || answers[0] != "Принято в работу" || answers[1] != "Решение уже обработано" || answers[2] != "Отклонено" {
+		t.Fatalf("proposal acks mismatch: cleared=%d answers=%v", cleared, answers)
 	}
 }
 
@@ -547,19 +552,14 @@ func TestCompletionAndMergeHTMLRenderingNoButtons(t *testing.T) {
 		t.Fatalf("metadata_only completion HTML leaked or malformed: %q", gotMeta)
 	}
 	srv, getSends := newNotifyCaptureServer(t, nil, 950)
-	p, err := newPluginWithBaseURL(nil, srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
+	p := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
 	for _, ev := range []NotifyEvent{
 		{EventType: "shift.summary", TaskKey: "VRN-1301", Title: "влита в main"},
 		{EventType: "merge_completed", TaskKey: "VRN-1302", Title: "готово", ReviewID: "99", Rev: 5},
 		{EventType: "merge.completed", GateLevel: "MERGE", TaskKey: "VRN-1303", Title: "merged"},
 	} {
-		raw, _ := json.Marshal(ev)
-		if res, err := p.handleNotifySend(t.Context(), raw); err != nil || res.(NotifySendResult).Status != NotifyStatusDelivered {
-			t.Fatalf("handleNotifySend(%+v) = (%+v, %v)", ev, res, err)
+		if res := mustSendNotifyEvent(t, p, ev); res.Status != NotifyStatusDelivered {
+			t.Fatalf("handleNotifySend(%+v) = %+v", ev, res)
 		}
 	}
 	sends := getSends()

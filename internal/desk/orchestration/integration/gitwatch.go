@@ -505,9 +505,8 @@ func (a *Service) recordConflictForRepo(ctx context.Context, r gitcheck.Reposito
 		if err != nil || !state.Active || state.Exists {
 			return err
 		}
-		if !r.StillCurrent(ctx, d) {
-			return nil
-		}
+		// Never run git subprocesses (r.StillCurrent) while holding LockDeskRevForUpdate.
+		// Branch/target freshness was already verified right before opening this transaction.
 		msg := action.Command{Task: b.Task, ID: state.Root, Sender: "Git", Title: "Конфликты с целевой веткой",
 			Body: fmt.Sprintf("Ветка %s (%.7s) конфликтует с %s (%.7s). Проверьте файлы до сдачи или слияния.\n\n%s", d.Branch, d.BranchSHA, d.Target, d.TargetSHA, deskkit.FormatOverlapPaths(d.Conflicts))}
 		if err = a.ReceiveConflict(ctx, tx, msg, account, key); err != nil {

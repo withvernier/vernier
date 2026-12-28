@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/alecthomas/kong"
 
 	"vernier/internal/agentcli"
 	"vernier/internal/agentcli/deskclient"
@@ -109,6 +110,83 @@ type cliCyclePhase struct {
 	P95MS   int64 `json:"p95_ms"`
 }
 
+type metricsCLI struct {
+	Window string   `name:"window" default:"7d" help:"Окно агрегации: 24h, 7d, 30d, all"`
+	Export string   `name:"export" help:"Формат экспорта: json, jsonl (OTel GenAI), prometheus"`
+	Out    string   `name:"out" help:"Путь для сохранения вывода (по умолчанию stdout)"`
+	Extra  []string `arg:"" optional:""`
+}
+
+func parseMetricsArgs(args []string) (metricsCLI, error) {
+	var cli metricsCLI
+	parser, err := kong.New(
+		&cli,
+		kong.Name("metrics"),
+		kong.Writers(io.Discard, io.Discard),
+		kong.NoDefaultHelp(),
+		kong.WithHyphenPrefixedParameters(true),
+		kong.Exit(func(int) {}),
+	)
+	if err != nil {
+		return cli, err
+	}
+	norm, err := normalizeMetricsFlags(args)
+	if err != nil {
+		return cli, fmt.Errorf("некорректные аргументы vrn metrics: %w", err)
+	}
+	if _, err := parser.Parse(norm); err != nil {
+		return cli, fmt.Errorf("некорректные аргументы vrn metrics: %w", err)
+	}
+	if len(cli.Extra) > 0 {
+		return cli, fmt.Errorf("лишние аргументы vrn metrics: %s", strings.Join(cli.Extra, " "))
+	}
+	return cli, nil
+}
+
+func normalizeMetricsFlags(args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	afterTerminator := false
+	expectValue := false
+	lastFlag := ""
+	for _, arg := range args {
+		if afterTerminator {
+			out = append(out, arg)
+			continue
+		}
+		if expectValue {
+			out = append(out, arg)
+			expectValue = false
+			continue
+		}
+		if arg == "--" {
+			afterTerminator = true
+			out = append(out, arg)
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			name, hasEq := deskclient.SplitFlagName(arg[1:])
+			out = append(out, "--"+arg[1:])
+			if !hasEq && (name == "window" || name == "export" || name == "out") {
+				expectValue, lastFlag = true, name
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			name, hasEq := deskclient.SplitFlagName(arg[2:])
+			out = append(out, arg)
+			if !hasEq && (name == "window" || name == "export" || name == "out") {
+				expectValue, lastFlag = true, name
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	if expectValue {
+		return nil, fmt.Errorf("flag needs an argument: -%s", lastFlag)
+	}
+	return out, nil
+}
+
 func runMetricsCommandEnv(env *ctxRunEnv, args []string) error {
 	if isRunnerReplay(args) {
 		return runRunnerReplay(env.out, args[1:])
@@ -126,26 +204,18 @@ func runMetricsCommandEnv(env *ctxRunEnv, args []string) error {
 		return err
 	}
 
-	fs := flag.NewFlagSet("metrics", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	window := fs.String("window", "7d", "Окно агрегации: 24h, 7d, 30d, all")
-	exportFmt := fs.String("export", "", "Формат экспорта: json, jsonl (OTel GenAI), prometheus")
-	outPath := fs.String("out", "", "Путь для сохранения вывода (по умолчанию stdout)")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("некорректные аргументы vrn metrics: %w", err)
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("лишние аргументы vrn metrics: %s", strings.Join(fs.Args(), " "))
+	opts, err := parseMetricsArgs(args)
+	if err != nil {
+		return err
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(*exportFmt))
-	win := strings.TrimSpace(*window)
+	mode := strings.ToLower(strings.TrimSpace(opts.Export))
+	win := strings.TrimSpace(opts.Window)
 	if win == "" {
 		win = "7d"
 	}
 
 	var payload []byte
-	var err error
 	switch mode {
 	case "":
 		raw, fetchErr := fetchDeskMetricsEnv(env, "/api/metrics/optimization?window="+url.QueryEscape(win), true)
@@ -179,7 +249,7 @@ func runMetricsCommandEnv(env *ctxRunEnv, args []string) error {
 		return errors.New("неподдерживаемый формат -export (доступны: json, jsonl, prometheus)")
 	}
 
-	if target := strings.TrimSpace(*outPath); target != "" {
+	if target := strings.TrimSpace(opts.Out); target != "" {
 		if err := os.WriteFile(target, payload, 0o600); err != nil {
 			return fmt.Errorf("запись %s: %w", target, err)
 		}

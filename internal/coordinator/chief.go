@@ -38,7 +38,6 @@ const (
 var (
 	validRiskLevels    = map[string]bool{RiskLow: true, RiskMedium: true, RiskHigh: true}
 	llmConfidencePctRe = regexp.MustCompile(`(?i)(?:\b(?:llm\s+)?confidence\s*[:=]?\s*\d{1,3}(?:\.\d+)?\s*%|\b\d{1,3}(?:\.\d+)?\s*%\s*(?:llm\s+)?confidence\b|уверенност[ьи]\s*(?:llm|модели)?\s*[:=]?\s*\d{1,3}(?:\.\d+)?\s*%|\d{1,3}(?:\.\d+)?\s*%\s*уверенност[ьи]|"confidence"\s*:\s*0?\.\d+)`)
-	verifiableRefRe    = regexp.MustCompile(`(?i)(?:\bVRN-[1-9][0-9]*\b|\b(?:dispatch|intake|claim|letter|run|card|review|request)(?:_id|_job_id)?\s*[:=#]\s*[A-Za-z0-9_:-]+|\b(?:commit|sha(?:256)?)\s*[:=#]\s*[0-9a-f]{7,64}\b)`)
 )
 
 type ChiefSchedulePart struct {
@@ -232,15 +231,25 @@ func (cfg CoordinatorConfig) ChiefTurnTimeout(batch CoalescedBatch, instruction 
 	}
 	return cfg.ChiefExecutionTimeout()
 }
-func ExtractVerifiableRefs(lines []string) (out []string) {
+func ExtractVerifiableRefs(lines []string) []string {
+	return ExtractVerifiableRefsWithPrefix(lines, "")
+}
+
+func ExtractVerifiableRefsWithPrefix(lines []string, taskPrefix string) (out []string) {
+	re := verifiableRefRegexp(taskPrefix)
 	for _, s := range lines {
-		out = append(out, verifiableRefRe.FindAllString(s, -1)...)
+		out = append(out, re.FindAllString(s, -1)...)
 	}
 	return out
 }
 
 // ValidateActionCard validates an ActionCardDraft against ADR-0021 and ADR-0012 invariants.
 func ValidateActionCard(card ActionCardDraft, defaultStateDigest string) (ActionCardDraft, error) {
+	return ValidateActionCardWithPrefix(card, defaultStateDigest, "")
+}
+
+// ValidateActionCardWithPrefix validates an ActionCardDraft using taskPrefix for verifiable task refs (defaulting to VRN).
+func ValidateActionCardWithPrefix(card ActionCardDraft, defaultStateDigest, taskPrefix string) (ActionCardDraft, error) {
 	card.Kind = strings.ToLower(strings.TrimSpace(card.Kind))
 	if !ValidCardKind(card.Kind) {
 		return ActionCardDraft{}, fmt.Errorf("недопустимый тип карточки %q", card.Kind)
@@ -284,7 +293,7 @@ func ValidateActionCard(card ActionCardDraft, defaultStateDigest string) (Action
 		if card.Foil == "" {
 			return ActionCardDraft{}, errors.New("для high-риска и escalation_a3 обязателен непустой foil")
 		}
-		if !slices.ContainsFunc(card.Rationale, verifiableRefRe.MatchString) {
+		if !slices.ContainsFunc(card.Rationale, verifiableRefRegexp(taskPrefix).MatchString) {
 			return ActionCardDraft{}, errors.New("для high-риска и escalation_a3 требуется минимум одна проверяемая ссылка в rationale")
 		}
 	}

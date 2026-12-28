@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
-	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -402,7 +403,7 @@ func (r *Registry) spawnPluginWorker(ctx context.Context, id string) (*managedWo
 	}
 	proc, err := SpawnProcess(ctx, SpawnConfig{
 		PluginID: id, BinaryPath: disc.BinaryPath, Args: args, ScratchDir: workerScratch,
-		ExpectedSHA256: pin.BinarySHA256, RequirePin: true, Sandbox: r.buildSandboxSpec(disc, workerScratch),
+		ExpectedSHA256: pin.BinarySHA256, RequirePin: true, Sandbox: r.buildSandboxSpecWithConfig(disc, workerScratch, cfgCopy),
 		RequireOSSandbox: r.opts.RequireOSSandbox, Secrets: secretsPlain, ShutdownGrace: r.opts.ShutdownGrace,
 	})
 	if err != nil {
@@ -428,14 +429,91 @@ func (r *Registry) spawnPluginWorker(ctx context.Context, id string) (*managedWo
 }
 
 func (r *Registry) buildSandboxSpec(disc DiscoveredPlugin, workerScratch string) *SandboxSpec {
+	return r.buildSandboxSpecWithConfig(disc, workerScratch, r.configCopy(disc.ID))
+}
+
+func (r *Registry) buildSandboxSpecWithConfig(disc DiscoveredPlugin, workerScratch string, cfg map[string]any) *SandboxSpec {
 	if r.opts.DisableSandbox {
 		return nil
 	}
 	spec := &SandboxSpec{PluginDir: disc.PluginDir, ScratchDir: workerScratch, NetworkMode: "none"}
-	if disc.Manifest != nil && len(disc.Manifest.Permissions.Network) > 0 {
-		spec.NetworkMode, spec.AllowedHosts = "allowlist_https", slices.Clone(disc.Manifest.Permissions.Network)
+	if allowed := sandboxAllowedHosts(disc.Manifest, cfg); len(allowed) > 0 {
+		spec.NetworkMode, spec.AllowedHosts = "allowlist_https", allowed
 	}
 	return spec
+}
+
+func (r *Registry) configCopy(id string) map[string]any {
+	if r == nil || id == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.entries[id]
+	if !ok || len(entry.config) == 0 {
+		return nil
+	}
+	return maps.Clone(entry.config)
+}
+
+func sandboxAllowedHosts(manifest *pluginapi.Manifest, cfg map[string]any) []string {
+	if manifest == nil {
+		return nil
+	}
+	var allowed []string
+	seen := make(map[string]struct{}, len(manifest.Permissions.Network)+2)
+	for _, rawHost := range manifest.Permissions.Network {
+		host := strings.TrimSpace(rawHost)
+		key := strings.ToLower(host)
+		if host == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		allowed = append(allowed, host)
+	}
+	effectiveCfg := manifest.ConfigSchema.ApplyDefaults(cfg)
+	for _, field := range manifest.ConfigSchema.Fields {
+		if field.Type != pluginapi.FieldTypeURL || field.Secret {
+			continue
+		}
+		raw, ok := effectiveCfg[field.Name].(string)
+		if !ok {
+			continue
+		}
+		host, ok := extractAllowedHostFromURL(raw)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		allowed = append(allowed, host)
+	}
+	return allowed
+}
+
+func extractAllowedHostFromURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "?#%\\\r\n\t\x00 ") {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.User != nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || strings.ContainsAny(host, "/*?#@ \t\r\n\x00\\") {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(scheme == "http" && (host == "127.0.0.1" || host == "::1")) {
+		return "", false
+	}
+	return host, true
 }
 
 func (r *Registry) verifyInitSchemaPin(initRes pluginapi.InitializeResult, pin TrustPin) error {

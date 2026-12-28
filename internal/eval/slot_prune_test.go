@@ -1,10 +1,13 @@
 package eval
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gofrs/flock"
 )
@@ -246,5 +249,151 @@ func TestPruneStaleRepoSlotDirsTriggeredOnAcquire(t *testing.T) {
 	repoBSlotDir := filepath.Join(slotsRoot, repoSlotHash(commonB))
 	if _, err := os.Stat(repoBSlotDir); err != nil {
 		t.Fatalf("expected repoB slot dir to remain intact: %v", err)
+	}
+}
+
+func testSHA256Hex(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return fmt.Sprintf("%x", sum)
+}
+
+func TestPruneWebModulesCacheRemovesExpiredExcessAndStaleStages(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), webModulesCacheDirName)
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	mkEntry := func(name string, age time.Duration) string {
+		t.Helper()
+		dir := filepath.Join(cacheRoot, name)
+		if err := os.MkdirAll(filepath.Join(dir, "node_modules"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mt := now.Add(-age)
+		if err := os.Chtimes(dir, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	expiredA := mkEntry(testSHA256Hex("expired-a"), 10*24*time.Hour)
+	keepExpired := mkEntry(testSHA256Hex("keep-expired"), 10*24*time.Hour)
+	freshNewest := mkEntry(testSHA256Hex("fresh-1"), 1*time.Hour)
+	freshSecond := mkEntry(testSHA256Hex("fresh-2"), 2*time.Hour)
+	freshExcess := mkEntry(testSHA256Hex("fresh-3"), 3*time.Hour)
+	staleStage := mkEntry("stage-stale", 2*time.Hour)
+	freshStage := mkEntry("stage-fresh", 5*time.Minute)
+
+	// Symlink entry with a valid hex name must be ignored fail-closed.
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victimFile := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(victimFile, []byte("precious\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkEntry := filepath.Join(cacheRoot, testSHA256Hex("symlink"))
+	if err := os.Symlink(victim, symlinkEntry); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned := pruneWebModulesCache(
+		cacheRoot,
+		now,
+		7*24*time.Hour,
+		3,
+		30*time.Minute,
+		filepath.Base(keepExpired),
+	)
+	if pruned != 3 {
+		t.Fatalf("expected 3 pruned entries (expiredA, freshExcess, staleStage), got %d", pruned)
+	}
+
+	for name, path := range map[string]string{
+		"expiredA":    expiredA,
+		"freshExcess": freshExcess,
+		"staleStage":  staleStage,
+	} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be pruned, stat err=%v", name, err)
+		}
+	}
+	for name, path := range map[string]string{
+		"keepExpired": keepExpired,
+		"freshNewest": freshNewest,
+		"freshSecond": freshSecond,
+		"freshStage":  freshStage,
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected %s to be preserved, err=%v", name, err)
+		}
+	}
+	if data, err := os.ReadFile(victimFile); err != nil || string(data) != "precious\n" {
+		t.Fatalf("symlink target was modified: err=%v data=%q", err, string(data))
+	}
+}
+
+func TestPruneWebModulesCacheTriggeredOnAcquireAndStore(t *testing.T) {
+	slotsRoot := filepath.Join(t.TempDir(), "eval-slots")
+	cacheRoot := filepath.Join(slotsRoot, webModulesCacheDirName)
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	oldHashDir := filepath.Join(cacheRoot, testSHA256Hex("very-old"))
+	if err := os.MkdirAll(filepath.Join(oldHashDir, "node_modules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-15 * 24 * time.Hour)
+	if err := os.Chtimes(oldHashDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, commit, tree := initEvalTestRepo(t)
+	pool := newSlotPool(slotsRoot)
+	slot, err := pool.Acquire(t.Context(), repo, commit, tree)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	slot.Release(false)
+
+	if _, err := os.Stat(oldHashDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Acquire GC to remove expired web-modules-cache entry, stat err=%v", err)
+	}
+
+	// Seed defaultWebModulesCacheMaxEntries fresh entries and store one more:
+	// storeCachedSlotWebModules must prune the oldest excess entry.
+	base := time.Now()
+	var oldestPath string
+	for i := 0; i < defaultWebModulesCacheMaxEntries; i++ {
+		dir := filepath.Join(cacheRoot, testSHA256Hex(fmt.Sprintf("entry-%d", i)))
+		if err := os.MkdirAll(filepath.Join(dir, "node_modules"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mt := base.Add(-time.Duration(i+1) * time.Hour)
+		if err := os.Chtimes(dir, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+		oldestPath = dir
+	}
+
+	srcWeb := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(filepath.Join(srcWeb, "node_modules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcWeb, "node_modules", "marker"), []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newHash := webLockHash{digest: sha256.Sum256([]byte("brand-new")), present: true}
+	storeCachedSlotWebModules(t.Context(), slotsRoot, newHash, srcWeb)
+
+	if _, err := os.Stat(oldestPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected oldest excess cache entry to be pruned on store, stat err=%v", err)
+	}
+	_, newEntryDir, _ := slotWebModulesCacheEntry(slotsRoot, newHash)
+	if _, err := os.Stat(filepath.Join(newEntryDir, "node_modules", "marker")); err != nil {
+		t.Fatalf("expected newly stored cache entry to exist: %v", err)
 	}
 }
