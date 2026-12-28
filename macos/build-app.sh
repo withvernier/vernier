@@ -14,7 +14,8 @@ RESOURCES="$CONTENTS/Resources"
 BUNDLE_POSTGRES="${BUNDLE_POSTGRES:-1}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
-OFFICIAL_PLUGINS=(office research jira telegram github confluence)
+OFFICIAL_PLUGINS_RAW="${OFFICIAL_PLUGINS:-office research jira telegram trace-import hindsight github confluence secret-scan}"
+read -r -a OFFICIAL_PLUGINS_LIST <<< "$OFFICIAL_PLUGINS_RAW"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 
 validate_app_version_env
@@ -26,7 +27,7 @@ should_bundle_plugins() {
 
 plugins_built() {
   local plugin
-  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+  for plugin in "${OFFICIAL_PLUGINS_LIST[@]}"; do
     [[ -x "$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin" ]] || return 1
     [[ -f "$ROOT_DIR/bin/plugins/$plugin/manifest.json" || -f "$ROOT_DIR/plugins/$plugin/manifest.json" ]] || return 1
   done
@@ -39,7 +40,7 @@ stage_official_plugins() {
     exit 1
   }
   mkdir -p "$HELPERS/plugins" "$RESOURCES/plugins"
-  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+  for plugin in "${OFFICIAL_PLUGINS_LIST[@]}"; do
     bin_src="$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin"
     manifest_src="$ROOT_DIR/bin/plugins/$plugin/manifest.json"
     if [[ ! -f "$manifest_src" ]]; then
@@ -60,7 +61,7 @@ write_bundle_plugin_checksums() {
   (
     cd "$CONTENTS"
     {
-      for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+      for plugin in "${OFFICIAL_PLUGINS_LIST[@]}"; do
         printf '%s\n' "Helpers/plugins/$plugin/vrn-plugin-$plugin"
         printf '%s\n' "Resources/plugins/$plugin/manifest.json"
       done
@@ -76,7 +77,7 @@ if [[ ! -x "$ROOT_DIR/bin/vrn-desk" || ! -x "$ROOT_DIR/bin/vrn" || ! -x "$ROOT_D
   (cd "$ROOT_DIR" && make build-core)
 fi
 if should_bundle_plugins && ! plugins_built; then
-  (cd "$ROOT_DIR" && make build-plugins)
+  (cd "$ROOT_DIR" && OFFICIAL_PLUGINS="$OFFICIAL_PLUGINS_RAW" make build-plugins)
 fi
 
 echo "[2/6] Preparing macOS app icon..."

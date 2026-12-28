@@ -8,7 +8,8 @@ MACOS_DIR="$ROOT_DIR/macos"
 APP_DST="${VERNIER_APP_DST:-/Applications/Vernier.app}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
-OFFICIAL_PLUGINS=(office research jira telegram github confluence)
+OFFICIAL_PLUGINS_RAW="${OFFICIAL_PLUGINS:-office research jira telegram trace-import hindsight github confluence secret-scan}"
+read -r -a OFFICIAL_PLUGINS_LIST <<< "$OFFICIAL_PLUGINS_RAW"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 SKIP_BUILD=0
 NO_LAUNCH=0
@@ -180,7 +181,7 @@ sync_official_plugins() {
   fi
   rm -rf "$HELPERS/plugins" "$RESOURCES/plugins"
   mkdir -p "$HELPERS/plugins" "$RESOURCES/plugins"
-  for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+  for plugin in "${OFFICIAL_PLUGINS_LIST[@]}"; do
     bin_src="$ROOT_DIR/bin/plugins/$plugin/vrn-plugin-$plugin"
     manifest_src="$ROOT_DIR/bin/plugins/$plugin/manifest.json"
     if [[ ! -f "$manifest_src" ]]; then
@@ -199,7 +200,7 @@ sync_official_plugins() {
   (
     cd "$CONTENTS"
     {
-      for plugin in "${OFFICIAL_PLUGINS[@]}"; do
+      for plugin in "${OFFICIAL_PLUGINS_LIST[@]}"; do
         printf '%s\n' "Helpers/plugins/$plugin/vrn-plugin-$plugin"
         printf '%s\n' "Resources/plugins/$plugin/manifest.json"
       done
@@ -212,7 +213,7 @@ sync_official_plugins() {
 
 if [[ ! -e "$APP_DST" ]]; then
   if [[ "$SKIP_BUILD" != 1 ]]; then
-    (cd "$ROOT_DIR" && BUNDLE_LLAMA="$BUNDLE_LLAMA" BUNDLE_PLUGINS="$BUNDLE_PLUGINS" make macos-app)
+    (cd "$ROOT_DIR" && BUNDLE_LLAMA="$BUNDLE_LLAMA" BUNDLE_PLUGINS="$BUNDLE_PLUGINS" OFFICIAL_PLUGINS="$OFFICIAL_PLUGINS_RAW" make macos-app)
   fi
   export VERNIER_APP_DST="$APP_DST"
   if [[ "$NO_LAUNCH" == 1 ]]; then
@@ -231,7 +232,7 @@ if [[ -d "$APP_DST/Contents/Resources/Metadata.appintents" ]] &&
 fi
 if [[ "$SKIP_BUILD" != "1" ]]; then
   if [[ "$BUNDLE_PLUGINS" == "1" ]]; then
-    (cd "$ROOT_DIR" && make build-all)
+    (cd "$ROOT_DIR" && OFFICIAL_PLUGINS="$OFFICIAL_PLUGINS_RAW" make build-all)
   else
     (cd "$ROOT_DIR" && make build-core)
   fi

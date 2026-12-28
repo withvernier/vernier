@@ -15,7 +15,7 @@ RELEASE_STRICT_WINDOWS ?= 0
 BUNDLE_POSTGRES ?= 1
 BUNDLE_LLAMA ?= 1
 BUNDLE_PLUGINS ?= 1
-OFFICIAL_PLUGINS ?= office research jira telegram trace-import hindsight github confluence
+OFFICIAL_PLUGINS ?= office research jira telegram trace-import hindsight github confluence secret-scan
 PLUGIN_BIN_DIR := bin/plugins
 export VERNIER_APP_DST ?= /Applications/Vernier.app
 
@@ -62,7 +62,7 @@ dogfood: build-core $(if $(filter 1,$(BUNDLE_PLUGINS)),build-plugins)
 	./bin/vrn doctor
 	@if [ "$$(uname -s)" = "Darwin" ] && [ -d "$${VERNIER_APP_DST}" ]; then \
 		echo "Syncing $${VERNIER_APP_DST} in-place..."; \
-		VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/sync-app.sh --skip-build --no-launch; \
+		VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) OFFICIAL_PLUGINS="$(OFFICIAL_PLUGINS)" bash macos/sync-app.sh --skip-build --no-launch; \
 	fi
 
 sqlc:
@@ -156,7 +156,7 @@ web-build:
 	printf '%s %s\n' "$$input_hash" "$$output_hash" > "$(WEB_STAMP)"
 
 macos-app: build-core $(if $(filter 1,$(BUNDLE_PLUGINS)),build-plugins)
-	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/build-app.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) OFFICIAL_PLUGINS="$(OFFICIAL_PLUGINS)" bash macos/build-app.sh
 
 macos-dmg: macos-app
 	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )bash macos/build-dmg.sh
@@ -165,7 +165,7 @@ macos-install: macos-app
 	bash macos/install-app.sh
 
 macos-sync:
-	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) bash macos/sync-app.sh
+	VERSION="$(VERSION)" $(if $(BUILD_NUMBER),BUILD_NUMBER="$(BUILD_NUMBER)" )BUNDLE_LLAMA=$(BUNDLE_LLAMA) BUNDLE_PLUGINS=$(BUNDLE_PLUGINS) OFFICIAL_PLUGINS="$(OFFICIAL_PLUGINS)" bash macos/sync-app.sh
 
 macos-test:
 	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh && bash macos/scripts/test-install-app.sh
@@ -187,7 +187,7 @@ test-pages:
 test-web: web-deps
 	cd web && ./node_modules/.bin/tsc --noEmit && $(BUN) test && $(BUN) run build
 
-test: test-go test-pages test-web
+test: test-go test-plugins test-pages test-web
 
 LINT_EXEC = set -eu; \
 	lint_bin=""; \
