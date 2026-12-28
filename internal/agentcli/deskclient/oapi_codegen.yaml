@@ -1,0 +1,61 @@
+# Code generation config for the Vernier Desk OpenAPI 3.1 Go client.
+# Regenerate via: make generate-go-client (or make generate-api).
+#
+# Per docs/libraries.md and openspec/architecture.yaml, generate only the
+# operations used by internal/agentcli and cmd/vrn (excluding UI/knowledge-only
+# endpoints) so the agent component stays within its declared C4 boundaries.
+package: oapigen
+output: internal/agentcli/deskclient/oapigen/client.gen.go
+generate:
+  models: true
+  client: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  prefer-skip-optional-pointer-on-container-types: true
+  resolve-type-name-collisions: true
+  include-operation-ids:
+    # Core Desk state, actions, revision, capabilities, search, and detail reads
+    - get-state
+    - get-revision
+    - get-capabilities
+    - post-action
+    - get-actionability
+    - get-task-detail
+    - get-letter-detail
+    - get-review-detail
+    - post-search
+    - post-find
+    - get-knowledge-doc
+    # Hooks, write checks, evaluation outcomes, and merge checks
+    - post-check-write
+    - post-check-outcome
+    - get-hook-binding
+    - get-agent-merge-checks
+    # Agent coordinator fleet, intake, and journal
+    - get-agent-coordinator-fleet-status
+    - get-agent-coordinator-fleet-logs
+    - get-agent-coordinator-intake
+    - get-agent-coordinator-intake-by-id
+    - get-agent-coordinator-journal
+    - post-agent-coordinator-journal
+    - get-agent-coordinator-journal-by-id
+    - get-coordinator-journal
+    - post-coordinator-journal
+    - get-coordinator-journal-by-id
+    # Task attention, run snapshots, waves, pair mode, OOB drift, metrics, telemetry, trace
+    - get-task-attention
+    - resolve-task-attention
+    - list-run-snapshots
+    - create-run-live-snapshot
+    - create-run-write-blob-snapshot
+    - diff-run-snapshots
+    - post-wave-plan
+    - post-wave-spawn
+    - get-wave-status
+    - post-pair-start
+    - post-pair-finish
+    - post-pair-abort
+    - post-oob-check-drift
+    - get-optimization-metrics
+    - post-telemetry-event
+    - import-trace
