@@ -547,3 +547,32 @@ func TestSlotPoolExternalBusyDoesNotCloseNotifyOrBusySpin(t *testing.T) {
 		t.Fatalf("expected p.inUse to be empty after busy unclaim, got %d", inUseLen)
 	}
 }
+
+func TestResolvePoolSlotCountDefaultsToThreeOrFour(t *testing.T) {
+	t.Parallel()
+	noEnv := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		cpus int
+		want int
+	}{
+		{cpus: 1, want: 3},
+		{cpus: 4, want: 3},
+		{cpus: 8, want: 3},
+		{cpus: 11, want: 3},
+		{cpus: 12, want: 4},
+		{cpus: 16, want: 4},
+	} {
+		if got := resolvePoolSlotCount(tc.cpus, noEnv); got != tc.want {
+			t.Fatalf("resolvePoolSlotCount(%d, noEnv) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+	override := func(k string) (string, bool) {
+		if k == evalSlotsEnvKey {
+			return "2", true
+		}
+		return "", false
+	}
+	if got := resolvePoolSlotCount(16, override); got != 2 {
+		t.Fatalf("resolvePoolSlotCount(16, override=2) = %d, want 2", got)
+	}
+}
