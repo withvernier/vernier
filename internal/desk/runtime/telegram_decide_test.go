@@ -12,20 +12,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 )
 
 type fakeDecideDB struct {
-	deskRev     int64
-	deskRevErr  error
-	hasDecision bool
-	hasDecErr   error
-	inboxTaskID string
-	inboxErr    error
-	cardStatus  string
-	cardErr     error
+	deskRev        int64
+	deskRevErr     error
+	hasDecision    bool
+	hasDecErr      error
+	inboxTaskID    string
+	inboxErr       error
+	cardStatus     string
+	cardErr        error
+	critTaskID     string
+	critPart       string
+	critGateStatus string
+	critGateErr    error
 }
 
 type fakeDecideRow struct {
@@ -48,6 +53,25 @@ func (f *fakeDecideDB) CopyFrom(context.Context, pgx.Identifier, []string, pgx.C
 
 func (f *fakeDecideDB) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 	switch {
+	case strings.Contains(query, "ResolveCriticalActionRequest"):
+		return fakeDecideRow{scanFn: func(dest ...any) error {
+			if f.critTaskID == "" {
+				return pgx.ErrNoRows
+			}
+			*(dest[0].(*string)) = f.critTaskID
+			*(dest[1].(*int32)) = 1
+			*(dest[2].(*string)) = f.critPart
+			*(dest[3].(*string)) = "sha"
+			return nil
+		}}
+	case strings.Contains(query, "CriticalGetGateStatus"):
+		return fakeDecideRow{scanFn: func(dest ...any) error {
+			if f.critGateErr != nil {
+				return f.critGateErr
+			}
+			*(dest[0].(*string)) = f.critGateStatus
+			return nil
+		}}
 	case strings.Contains(query, "GetDeskRev"):
 		return fakeDecideRow{scanFn: func(dest ...any) error {
 			if f.deskRevErr != nil {
@@ -113,7 +137,7 @@ func TestTelegramDecide(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if want := "Решение approve для review #42 применено (origin=human_direct)."; reply != want {
+		if want := "Решение approve для review #42 применено."; reply != want {
 			t.Fatalf("reply = %q, want %q", reply, want)
 		}
 		if len(seenRevs) != 1 || seenRevs[0] != 10 {
@@ -139,11 +163,85 @@ func TestTelegramDecide(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error after fresh rev retry: %v", err)
 		}
-		if want := "Решение approve для review #42 применено (origin=human_direct)."; reply != want {
+		if want := "Решение approve для review #42 применено."; reply != want {
 			t.Fatalf("reply = %q, want %q", reply, want)
 		}
 		if len(seenRevs) != 2 || seenRevs[0] != 10 || seenRevs[1] != 15 {
 			t.Fatalf("seenRevs = %v, want [10 15]", seenRevs)
+		}
+	})
+}
+
+func TestTelegramDecideA3AndWakeStream(t *testing.T) {
+	t.Run("A3 critical_request stale retries when critical_gate is still pending", func(t *testing.T) {
+		db := &fakeDecideDB{
+			deskRev:        22,
+			hasDecision:    false,
+			inboxErr:       pgx.ErrNoRows,
+			critTaskID:     "task-a3",
+			critPart:       "R1",
+			critGateStatus: "pending",
+		}
+		var seenRevs []int64
+		bridge := newTestTelegramDecideBridge(db, func(_ context.Context, _ int64, rev int64, _, _ string) error {
+			seenRevs = append(seenRevs, rev)
+			if rev == 10 {
+				return deskkit.Stale
+			}
+			if rev == 22 {
+				return nil
+			}
+			return fmt.Errorf("unexpected rev %d", rev)
+		}, nil)
+		reply, err := bridge.DecideReview(context.Background(), 700, 10, "approve", "")
+		if err != nil {
+			t.Fatalf("unexpected error for pending A3 retry: %v", err)
+		}
+		if want := "Решение approve для review #700 применено."; reply != want {
+			t.Fatalf("reply = %q, want %q", reply, want)
+		}
+		if len(seenRevs) != 2 || seenRevs[0] != 10 || seenRevs[1] != 22 {
+			t.Fatalf("seenRevs = %v, want [10 22]", seenRevs)
+		}
+	})
+
+	t.Run("A3 critical_request already approved returns already decided reply", func(t *testing.T) {
+		db := &fakeDecideDB{
+			deskRev:        22,
+			hasDecision:    false,
+			inboxErr:       pgx.ErrNoRows,
+			critTaskID:     "task-a3",
+			critPart:       "R1",
+			critGateStatus: "approved",
+		}
+		bridge := newTestTelegramDecideBridge(db, func(_ context.Context, _ int64, _ int64, _, _ string) error {
+			return deskkit.Stale
+		}, nil)
+		reply, err := bridge.DecideReview(context.Background(), 700, 10, "approve", "")
+		if err != nil {
+			t.Fatalf("unexpected error for already decided A3: %v", err)
+		}
+		if want := "✅ Решение по review #700 уже принято ранее."; reply != want {
+			t.Fatalf("reply = %q, want %q", reply, want)
+		}
+	})
+
+	t.Run("RunChiefWakeStream forwards live deltas cleanly", func(t *testing.T) {
+		hub := coord.NewChiefTurnStreamHub()
+		var deltas []string
+		summary, cards, err := RunChiefWakeStream(context.Background(), hub, func(context.Context) (string, int, error) {
+			hub.BeginTurn(501, 1, "fast", func() {})
+			hub.ObserveEvent(501, coordinator.ParsedEvent{Kind: coordinator.EventDelta, Stream: coordinator.StreamStdout, Delta: "Привет, "})
+			hub.ObserveEvent(501, coordinator.ParsedEvent{Kind: coordinator.EventDelta, Stream: coordinator.StreamStdout, Delta: "оператор!"})
+			hub.FinishTurn(501, "ok", "Привет, оператор!", "")
+			time.Sleep(15 * time.Millisecond)
+			return "Привет, оператор!", 1, nil
+		}, func(d string) { deltas = append(deltas, d) })
+		if err != nil || summary != "Привет, оператор!" || cards != 1 {
+			t.Fatalf("RunChiefWakeStream = (%q, %d, %v)", summary, cards, err)
+		}
+		if got := strings.Join(deltas, ""); got != "Привет, оператор!" {
+			t.Fatalf("streamed deltas = %q, want %q", got, "Привет, оператор!")
 		}
 	})
 }
