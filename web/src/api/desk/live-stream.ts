@@ -1,7 +1,18 @@
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { z } from "zod";
-import { buildDeskUrl, deskFetch, getDeskApiError } from "./http-helpers";
+import {
+  diffRunSnapshots,
+  getCoordinatorDispatchLiveStream,
+  getRunLiveStream as getRunLiveStreamApi,
+} from "@/api/generated/desk";
+import type {
+  WorkerLiveStreamCheckpoint as GeneratedWorkerLiveStreamCheckpoint,
+  WorkerLiveStreamEpisodeSummary as GeneratedWorkerLiveStreamEpisodeSummary,
+  WorkerLiveStreamEvent as GeneratedWorkerLiveStreamEvent,
+  WorkerLiveStreamLease as GeneratedWorkerLiveStreamLease,
+  WorkerLiveStreamSnapshot as GeneratedWorkerLiveStreamSnapshot,
+} from "@/api/generated/model";
+import { buildDeskUrl, getDeskApiError } from "./http-helpers";
 
 export const WORKSPACE_MODES = ["pair_live_thread", "plan_waves"] as const;
 export type WorkspaceMode = (typeof WORKSPACE_MODES)[number];
@@ -19,167 +30,248 @@ export const LIVE_EVENT_KINDS = [
 ] as const;
 export type LiveStreamEventKind = (typeof LIVE_EVENT_KINDS)[number];
 
-const optionalString = z
-  .string()
-  .nullable()
-  .transform((v) => {
-    const trimmed = v?.trim();
-    return trimmed ? trimmed : undefined;
-  })
-  .optional();
+const WORKSPACE_MODE_SET = new Set<string>(WORKSPACE_MODES);
+const TOPOLOGY_SET = new Set<string>(LIVE_STREAM_TOPOLOGIES);
+const EVENT_KIND_SET = new Set<string>(LIVE_EVENT_KINDS);
 
-const stringArray = z
-  .array(z.string())
-  .nullable()
-  .transform((v) => v ?? [])
-  .optional()
-  .default([]);
+export type WorkerLiveStreamLease = GeneratedWorkerLiveStreamLease;
 
-export const liveStreamLeaseSchema = z.object({
-  active: z.boolean().default(false),
-  hold_active: z.boolean().default(false),
-  critical_status: optionalString,
-  taint_blocked: z.boolean().default(false),
-  lease_fingerprint: optionalString,
-  phase: optionalString,
-  part_state: optionalString,
-  verdict: optionalString,
-});
-export type WorkerLiveStreamLease = z.infer<typeof liveStreamLeaseSchema>;
+export type WorkerLiveStreamPhaseSpan = {
+  phase: string;
+  start_step?: number;
+  end_step?: number;
+  tool_calls?: number;
+};
 
-export const liveStreamPhaseSpanSchema = z.object({
-  phase: z.string(),
-  start_step: z.number().int().nonnegative().optional(),
-  end_step: z.number().int().nonnegative().optional(),
-});
+export type WorkerLiveStreamEpisodeSummary = Omit<
+  GeneratedWorkerLiveStreamEpisodeSummary,
+  "phases" | "blind_edit_files"
+> & {
+  phases: WorkerLiveStreamPhaseSpan[];
+  blind_edit_files: string[];
+};
 
-export const liveStreamEpisodeSummarySchema = z.object({
-  coverage: z.string().default("none"),
-  current_phase: optionalString,
-  total_steps: z.number().int().nonnegative().default(0),
-  test_runs: z.number().int().nonnegative().default(0),
-  test_runs_passed: z.number().int().nonnegative().default(0),
-  test_runs_failed: z.number().int().nonnegative().default(0),
-  edits_after_last_test: z.number().int().nonnegative().default(0),
-  phases: z.array(liveStreamPhaseSpanSchema).nullable().optional().transform((v) => v ?? []),
-  blind_edit_files: stringArray,
-});
-export type WorkerLiveStreamEpisodeSummary = z.infer<typeof liveStreamEpisodeSummarySchema>;
+export type WorkerLiveStreamCheckpoint = Omit<
+  GeneratedWorkerLiveStreamCheckpoint,
+  "changed_files" | "a0_invalidated" | "created_at"
+> & {
+  changed_files: string[];
+  a0_invalidated: boolean;
+  created_at?: string;
+};
 
-export const liveStreamCheckpointSchema = z.object({
-  id: z.number().int().nonnegative(),
-  seq: z.number().int().nonnegative(),
-  base_sha: optionalString,
-  parent_tree_sha: optionalString,
-  tree_sha: z.string(),
-  trigger_kind: z.string(),
-  origin_kind: z.string(),
-  actor_kind: z.string(),
-  live_ref: z.string().default(""),
-  changed_files: stringArray,
-  file_count: z.number().int().nonnegative().default(0),
-  a0_invalidated: z.boolean().optional().default(false),
-  diff_url: optionalString,
-  created_at: optionalString,
-});
-export type WorkerLiveStreamCheckpoint = z.infer<typeof liveStreamCheckpointSchema>;
+export type WorkerLiveStreamEvent = Omit<
+  GeneratedWorkerLiveStreamEvent,
+  "kind" | "paths" | "sanitized" | "redacted"
+> & {
+  kind: LiveStreamEventKind;
+  paths: string[];
+  sanitized: boolean;
+  redacted: boolean;
+};
 
-export const liveStreamEventSchema = z.object({
-  seq: z.number().int().nonnegative(),
-  id: z.string(),
-  kind: z.enum(LIVE_EVENT_KINDS),
-  subtype: optionalString,
-  phase: optionalString,
-  summary: z.string(),
-  tool_name: optionalString,
-  tool_call_id: optionalString,
-  action: optionalString,
-  paths: stringArray,
-  file_path: optionalString,
-  prev_blob_oid: optionalString,
-  new_blob_oid: optionalString,
-  snapshot_id: z.number().int().nonnegative().optional(),
-  snapshot_seq: z.number().int().nonnegative().optional(),
-  from_tree_sha: optionalString,
-  tree_sha: optionalString,
-  trigger_kind: optionalString,
-  origin_kind: optionalString,
-  actor_kind: optionalString,
-  diff_url: optionalString,
-  code: optionalString,
-  repeat: z.number().int().nonnegative().optional(),
-  hold_active: z.boolean().optional(),
-  critical_status: optionalString,
-  lease_fingerprint: optionalString,
-  sanitized: z.boolean().optional().default(false),
-  redacted: z.boolean().optional().default(false),
-  timestamp: optionalString,
-});
-export type WorkerLiveStreamEvent = z.infer<typeof liveStreamEventSchema>;
+export type WorkerLiveStreamSnapshot = Omit<
+  GeneratedWorkerLiveStreamSnapshot,
+  | "mode"
+  | "topology"
+  | "truncated"
+  | "episode"
+  | "checkpoints"
+  | "events"
+  | "updated_at"
+> & {
+  mode: WorkspaceMode;
+  topology: LiveStreamTopology;
+  truncated: boolean;
+  episode: WorkerLiveStreamEpisodeSummary;
+  checkpoints: WorkerLiveStreamCheckpoint[];
+  events: WorkerLiveStreamEvent[];
+  updated_at?: string;
+};
 
-export const liveStreamSnapshotSchema = z.object({
-  schema_version: z.number().int().positive().default(1),
-  rev: z.number().int().nonnegative().default(0),
-  run_id: z.number().int().nonnegative().default(0),
-  dispatch_id: z.number().int().nonnegative().optional(),
-  task_id: z.string().default(""),
-  task_key: optionalString,
-  part: z.string().default(""),
-  repo: z.string().default(""),
-  mode: z.enum(WORKSPACE_MODES).default("plan_waves"),
-  topology: z.enum(LIVE_STREAM_TOPOLOGIES).default("local"),
-  active: z.boolean().default(false),
-  status: z.string().default(""),
-  live_ref: z.string().default(""),
-  diff_base_url: optionalString,
-  cursor_seq: z.number().int().nonnegative().default(0),
-  total_events: z.number().int().nonnegative().default(0),
-  truncated: z.boolean().optional().default(false),
-  sanitized_count: z.number().int().nonnegative().default(0),
-  redacted_count: z.number().int().nonnegative().default(0),
-  lease: liveStreamLeaseSchema.default({ active: false, hold_active: false, taint_blocked: false }),
-  episode: liveStreamEpisodeSummarySchema.default({
-    coverage: "none",
-    total_steps: 0,
-    test_runs: 0,
-    test_runs_passed: 0,
-    test_runs_failed: 0,
-    edits_after_last_test: 0,
-    phases: [],
-    blind_edit_files: [],
-  }),
-  checkpoints: z.array(liveStreamCheckpointSchema).nullable().optional().transform((v) => v ?? []),
-  events: z.array(liveStreamEventSchema).nullable().optional().transform((v) => v ?? []),
-  updated_at: optionalString,
-});
-export type WorkerLiveStreamSnapshot = z.infer<typeof liveStreamSnapshotSchema>;
-
-export const checkpointDiffResponseSchema = z.object({
-  run_id: z.number().int().positive(),
-  from_tree: z.string().default(""),
-  to_tree: z.string().default(""),
-  patch: z.string().default(""),
-  truncated: z.boolean().optional().default(false),
-  files: z
-    .array(
-      z.object({
-        path: z.string(),
-        status: z.string().default("modified"),
-        added: z.number().int().nonnegative().optional().default(0),
-        deleted: z.number().int().nonnegative().optional().default(0),
-      }),
-    )
-    .nullable()
-    .optional()
-    .transform((v) => v ?? []),
-});
-export type RunCheckpointDiffResponse = z.infer<typeof checkpointDiffResponseSchema>;
+export interface RunCheckpointDiffResponse {
+  run_id: number;
+  from_tree: string;
+  to_tree: string;
+  patch: string;
+  truncated: boolean;
+  files: Array<{
+    path: string;
+    status: string;
+    added: number;
+    deleted: number;
+  }>;
+}
 
 export interface LiveStreamFetchOptions {
   afterSeq?: number;
   limit?: number;
   includeBlobs?: boolean;
   signal?: AbortSignal;
+}
+
+function optionalTrimmedString(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizeStringArray(value: string[] | null | undefined): string[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function normalizeCheckpoint(
+  raw: GeneratedWorkerLiveStreamCheckpoint,
+): WorkerLiveStreamCheckpoint {
+  return {
+    id: raw.id,
+    seq: raw.seq,
+    base_sha: optionalTrimmedString(raw.base_sha),
+    parent_tree_sha: optionalTrimmedString(raw.parent_tree_sha),
+    tree_sha: raw.tree_sha,
+    trigger_kind: raw.trigger_kind,
+    origin_kind: raw.origin_kind,
+    actor_kind: raw.actor_kind,
+    live_ref: raw.live_ref ?? "",
+    changed_files: normalizeStringArray(raw.changed_files),
+    file_count: raw.file_count ?? 0,
+    a0_invalidated: Boolean(raw.a0_invalidated),
+    diff_url: optionalTrimmedString(raw.diff_url),
+    created_at: optionalTrimmedString(raw.created_at),
+  };
+}
+
+function normalizeEvent(raw: GeneratedWorkerLiveStreamEvent): WorkerLiveStreamEvent {
+  if (!EVENT_KIND_SET.has(raw.kind)) {
+    throw new Error(`Invalid live-stream event kind: ${String(raw.kind)}`);
+  }
+  return {
+    seq: raw.seq,
+    id: raw.id,
+    kind: raw.kind as LiveStreamEventKind,
+    subtype: optionalTrimmedString(raw.subtype),
+    phase: optionalTrimmedString(raw.phase),
+    summary: raw.summary,
+    tool_name: optionalTrimmedString(raw.tool_name),
+    tool_call_id: optionalTrimmedString(raw.tool_call_id),
+    action: optionalTrimmedString(raw.action),
+    paths: normalizeStringArray(raw.paths),
+    file_path: optionalTrimmedString(raw.file_path),
+    prev_blob_oid: optionalTrimmedString(raw.prev_blob_oid),
+    new_blob_oid: optionalTrimmedString(raw.new_blob_oid),
+    snapshot_id: raw.snapshot_id,
+    snapshot_seq: raw.snapshot_seq,
+    from_tree_sha: optionalTrimmedString(raw.from_tree_sha),
+    tree_sha: optionalTrimmedString(raw.tree_sha),
+    trigger_kind: optionalTrimmedString(raw.trigger_kind),
+    origin_kind: optionalTrimmedString(raw.origin_kind),
+    actor_kind: optionalTrimmedString(raw.actor_kind),
+    diff_url: optionalTrimmedString(raw.diff_url),
+    code: optionalTrimmedString(raw.code),
+    repeat: raw.repeat,
+    hold_active: raw.hold_active,
+    critical_status: optionalTrimmedString(raw.critical_status),
+    lease_fingerprint: optionalTrimmedString(raw.lease_fingerprint),
+    sanitized: Boolean(raw.sanitized),
+    redacted: Boolean(raw.redacted),
+    timestamp: optionalTrimmedString(raw.timestamp),
+  };
+}
+
+function normalizeLiveStreamSnapshot(
+  raw: GeneratedWorkerLiveStreamSnapshot,
+): WorkerLiveStreamSnapshot {
+  const mode: WorkspaceMode = WORKSPACE_MODE_SET.has(raw.mode)
+    ? (raw.mode as WorkspaceMode)
+    : "plan_waves";
+  const topology: LiveStreamTopology = TOPOLOGY_SET.has(raw.topology)
+    ? (raw.topology as LiveStreamTopology)
+    : "local";
+  const lease = raw.lease ?? { active: false, hold_active: false, taint_blocked: false };
+  const episode = raw.episode;
+  return {
+    schema_version: raw.schema_version ?? 1,
+    rev: raw.rev ?? 0,
+    run_id: raw.run_id ?? 0,
+    dispatch_id: raw.dispatch_id,
+    task_id: raw.task_id ?? "",
+    task_key: optionalTrimmedString(raw.task_key),
+    part: raw.part ?? "",
+    repo: raw.repo ?? "",
+    mode,
+    topology,
+    active: Boolean(raw.active),
+    status: raw.status ?? "",
+    live_ref: raw.live_ref ?? "",
+    diff_base_url: optionalTrimmedString(raw.diff_base_url),
+    cursor_seq: raw.cursor_seq ?? 0,
+    total_events: raw.total_events ?? 0,
+    truncated: Boolean(raw.truncated),
+    sanitized_count: raw.sanitized_count ?? 0,
+    redacted_count: raw.redacted_count ?? 0,
+    lease: {
+      active: Boolean(lease.active),
+      hold_active: Boolean(lease.hold_active),
+      critical_status: optionalTrimmedString(lease.critical_status),
+      taint_blocked: Boolean(lease.taint_blocked),
+      lease_fingerprint: optionalTrimmedString(lease.lease_fingerprint),
+      phase: optionalTrimmedString(lease.phase),
+      part_state: optionalTrimmedString(lease.part_state),
+      verdict: optionalTrimmedString(lease.verdict),
+    },
+    episode: {
+      coverage: episode?.coverage ?? "none",
+      current_phase: optionalTrimmedString(episode?.current_phase),
+      total_steps: episode?.total_steps ?? 0,
+      test_runs: episode?.test_runs ?? 0,
+      test_runs_passed: episode?.test_runs_passed ?? 0,
+      test_runs_failed: episode?.test_runs_failed ?? 0,
+      edits_after_last_test: episode?.edits_after_last_test ?? 0,
+      phases: Array.isArray(episode?.phases) ? episode.phases : [],
+      blind_edit_files: normalizeStringArray(episode?.blind_edit_files),
+    },
+    checkpoints: Array.isArray(raw.checkpoints)
+      ? raw.checkpoints.map(normalizeCheckpoint)
+      : [],
+    events: Array.isArray(raw.events) ? raw.events.map(normalizeEvent) : [],
+    updated_at: optionalTrimmedString(raw.updated_at),
+  };
+}
+
+type RawCheckpointDiffPayload = {
+  run_id?: number;
+  base_tree?: string;
+  head_tree?: string;
+  from_tree?: string;
+  to_tree?: string;
+  patch?: string;
+  truncated?: boolean;
+  files?: Array<{
+    path: string;
+    status?: string;
+    added?: number;
+    deleted?: number;
+  }> | null;
+};
+
+function normalizeCheckpointDiff(
+  raw: RawCheckpointDiffPayload,
+  fallbackRunId: number,
+): RunCheckpointDiffResponse {
+  return {
+    run_id: raw.run_id ?? fallbackRunId,
+    from_tree: raw.from_tree ?? raw.base_tree ?? "",
+    to_tree: raw.to_tree ?? raw.head_tree ?? "",
+    patch: raw.patch ?? "",
+    truncated: Boolean(raw.truncated),
+    files: Array.isArray(raw.files)
+      ? raw.files.map((file) => ({
+          path: file.path,
+          status: file.status ?? "modified",
+          added: file.added ?? 0,
+          deleted: file.deleted ?? 0,
+        }))
+      : [],
+  };
 }
 
 export function isLiveStreamAccessDenied(error: unknown): boolean {
@@ -199,49 +291,51 @@ export async function getRunLiveStream(
   runId: number,
   options: LiveStreamFetchOptions = {},
 ): Promise<WorkerLiveStreamSnapshot> {
-  const raw = await deskFetch<unknown>(`/api/runs/${runId}/live-stream`, {
-    query: {
+  const raw = await getRunLiveStreamApi(
+    runId,
+    {
       after_seq: options.afterSeq,
       limit: options.limit,
-      include_blobs: options.includeBlobs,
+      include_blobs:
+        options.includeBlobs !== undefined ? String(options.includeBlobs) : undefined,
     },
-    signal: options.signal,
-    cache: "no-store",
-  });
-  return liveStreamSnapshotSchema.parse(raw);
+    { signal: options.signal, cache: "no-store" },
+  );
+  return normalizeLiveStreamSnapshot(raw);
 }
 
 export async function getDispatchLiveStream(
   dispatchId: number,
   options: LiveStreamFetchOptions = {},
 ): Promise<WorkerLiveStreamSnapshot> {
-  const raw = await deskFetch<unknown>(`/api/coordinator/dispatches/${dispatchId}/live-stream`, {
-    query: {
+  const raw = await getCoordinatorDispatchLiveStream(
+    dispatchId,
+    {
       after_seq: options.afterSeq,
       limit: options.limit,
-      include_blobs: options.includeBlobs,
+      include_blobs:
+        options.includeBlobs !== undefined ? String(options.includeBlobs) : undefined,
     },
-    signal: options.signal,
-    cache: "no-store",
-  });
-  return liveStreamSnapshotSchema.parse(raw);
+    { signal: options.signal, cache: "no-store" },
+  );
+  return normalizeLiveStreamSnapshot(raw);
 }
 
 export async function getRunCheckpointDiff(
   runId: number,
   params: { fromTree?: string; toTree?: string; fromSeq?: number; toSeq?: number; signal?: AbortSignal } = {},
 ): Promise<RunCheckpointDiffResponse> {
-  const raw = await deskFetch<unknown>(`/api/runs/${runId}/snapshots/diff`, {
-    query: {
+  const raw = (await diffRunSnapshots(
+    runId,
+    {
       from_tree: params.fromTree,
       to_tree: params.toTree,
       from_seq: params.fromSeq,
       to_seq: params.toSeq,
     },
-    signal: params.signal,
-    cache: "no-store",
-  });
-  return checkpointDiffResponseSchema.parse(raw);
+    { signal: params.signal, cache: "no-store" },
+  )) as unknown as RawCheckpointDiffPayload;
+  return normalizeCheckpointDiff(raw, runId);
 }
 
 export function buildRunLiveStreamSSEUrl(
