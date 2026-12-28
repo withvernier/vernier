@@ -219,7 +219,11 @@ WHERE u.ended_at IS NULL
   AND (
       $3::text = ''
       OR u.task_id::text = $3::text
-      OR ('VRN-' || i.number) = $3::text
+      OR i.number = CASE
+          WHEN upper(btrim($3::text)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$'
+           AND pg_input_is_valid(split_part(upper(btrim($3::text)), '-', 2), 'integer')
+          THEN split_part(upper(btrim($3::text)), '-', 2)::int
+      END
   )
 ORDER BY i.number ASC, u.id ASC
 `
