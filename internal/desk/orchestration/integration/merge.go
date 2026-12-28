@@ -161,6 +161,7 @@ func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest)
 	if !input.Confirm {
 		return gitcheck.Repository{}, nil, "", "", problem("Подтвердите слияние в Почте.")
 	}
+	a.PreemptMergePrewarm()
 	prep, err := a.PrepareMerge(ctx, input, repo)
 	if err != nil {
 		return gitcheck.Repository{}, nil, "", "", err
@@ -168,7 +169,7 @@ func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest)
 	if err := validatePreparedPlanBeforeLock(ctx, input, prep); err != nil {
 		return gitcheck.Repository{}, nil, "", "", err
 	}
-	lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	lockCtx, cancel := context.WithTimeout(ctx, mergeLockApplyTimeout)
 	defer cancel()
 
 	unlock, err := LockRepoMerge(lockCtx, repo.Path)
@@ -182,7 +183,9 @@ func (a *Service) mergeReviewedWithHead(ctx context.Context, input MergeRequest)
 		return gitcheck.Repository{}, nil, "", "", err
 	}
 	mode := firstNonEmptyTrimmed(receipt.Plan.MergeMode, gitcheck.MergeModeFastForward)
-	appliedSHA := a.recordReviewedMerge(lockCtx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
+	recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(ctx), mergeRecordDBTimeout)
+	defer recordCancel()
+	appliedSHA := a.recordReviewedMerge(recordCtx, repo, receipt.Plan, mode, receipt.primaryTaskID, receipt.requests)
 	return repo, receipt.requests, mode, appliedSHA, nil
 }
 
@@ -223,7 +226,7 @@ func (a *Service) applyPendingMerge(ctx context.Context, repo gitcheck.Repositor
 		if err != nil {
 			return mergeReceipt{}, mapMergeTimeoutErr(ctx, err)
 		}
-		plan, suite, err = a.revalidatePreparedPlanLocked(ctx, repo, data, snap, input, prep)
+		plan, suite, err = a.revalidatePreparedPlanSingleFast(ctx, repo, data, snap, input, prep)
 		if err != nil {
 			return mergeReceipt{}, err
 		}
@@ -279,39 +282,37 @@ func (a *Service) PrepareMerge(ctx context.Context, input MergeRequest, repo git
 	if err != nil {
 		return empty, err
 	}
-	for _, p := range a.Integrations(ctx, data) {
-		if !input.matches(p) {
-			continue
-		}
-		p = applyPrincipalMergeAuthor(ctx, p)
-		prep, err := pinMergePlan(snap, input.Rev, p)
-		if err != nil {
-			return empty, err
-		}
-		prep.stateData = data
-		hasDerivedPolicy := len(derivedRules) > 0 || len(rules) > 0 || derivedErr != nil
-		if hasDerivedPolicy && len(p.Conflicts) > 0 && p.SyncHead == "" && p.MergeBlocked == "" &&
-			len(p.Warnings) == 1 && len(p.Commits) > 0 && p.Commits[0] == p.SHA {
-			if derivedErr != nil {
-				return empty, problem(derivedErr.Error())
-			}
-			if _, ok := merge.MatchDerivedConflictRules(p.Conflicts, derivedRules); ok {
-				prep.preparedMergeResult, err = a.prepareDerivedConflictMerge(ctx, repo, p, input, data, derivedRules, rules)
-				prep.derivedConflicts = sortedStringSlice(p.Conflicts)
-				return prep, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
-			}
-			return prep, nil
-		}
-		if p.UpdateCheckout != input.UpdateCheckout {
-			return empty, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
-		}
-		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
-			return prep, nil
-		}
-		prep.preparedMergeResult, prep.upgradedFFToThreeWay, err = a.prepareCleanDerivedPlan(ctx, repo, p, data, prep.preparedMergeResult, rules)
-		return prep, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
+	p, ok := a.integrationForSingleMerge(ctx, repo, input, data)
+	if !ok {
+		return empty, nil
 	}
-	return empty, nil
+	p = applyPrincipalMergeAuthor(ctx, p)
+	prep, err := pinMergePlan(snap, input.Rev, p)
+	if err != nil {
+		return empty, err
+	}
+	prep.stateData = data
+	hasDerivedPolicy := len(derivedRules) > 0 || len(rules) > 0 || derivedErr != nil
+	if hasDerivedPolicy && len(p.Conflicts) > 0 && p.SyncHead == "" && p.MergeBlocked == "" &&
+		len(p.Warnings) == 1 && len(p.Commits) > 0 && p.Commits[0] == p.SHA {
+		if derivedErr != nil {
+			return empty, problem(derivedErr.Error())
+		}
+		if _, ok := merge.MatchDerivedConflictRules(p.Conflicts, derivedRules); ok {
+			prep.preparedMergeResult, err = a.prepareDerivedConflictMerge(ctx, repo, p, input, data, derivedRules, rules)
+			prep.derivedConflicts = sortedStringSlice(p.Conflicts)
+			return prep, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
+		}
+		return prep, nil
+	}
+	if p.UpdateCheckout != input.UpdateCheckout {
+		return empty, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
+	}
+	if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
+		return prep, nil
+	}
+	prep.preparedMergeResult, prep.upgradedFFToThreeWay, err = a.prepareCleanDerivedPlan(ctx, repo, p, data, prep.preparedMergeResult, rules)
+	return prep, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
 }
 
 func (a *Service) prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, data json.RawMessage, prep preparedMergeResult, rules []merge.DerivedArtifactRule) (preparedMergeResult, bool, error) {
