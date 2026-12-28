@@ -202,6 +202,45 @@ func TestCronValidationAndMatching(t *testing.T) {
 	}
 }
 
+func TestCronAndGlobEdgeCases(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	for _, tc := range []struct {
+		expr string
+		at   time.Time
+		want bool
+	}{
+		{"0 9 * * MON-FRI", time.Date(2026, 12, 28, 9, 0, 45, 0, time.UTC), true},
+		{"0 9 * * MON-FRI", time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC), false},
+		{"0 9 15 * 1", time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC), true},
+		{"0 9 15 * 1", time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), true},
+		{"0 9 15 * 1", time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), false},
+	} {
+		if got, err := MatchesCron(tc.expr, tc.at); err != nil || got != tc.want {
+			t.Fatalf("MatchesCron(%q, %v) = (%v, %v), want (%v, nil)", tc.expr, tc.at, got, err, tc.want)
+		}
+	}
+	for _, expr := range []string{"0\n9 * * *", "* * * * 8", "@daily"} {
+		if err := ValidateCronExpr(expr); !errors.Is(err, ErrInvalidCronExpr) {
+			t.Fatalf("ValidateCronExpr(%q) = %v, want ErrInvalidCronExpr", expr, err)
+		}
+	}
+	for _, tc := range []struct {
+		pattern, s string
+		want       bool
+	}{
+		{"jira.issue.{created,updated}", "jira.issue.updated", true},
+		{"jira.issue.{created,updated}", "jira.issue.deleted", false},
+		{"repo/**/workflows.yaml", "repo/a/b/workflows.yaml", true},
+		{"proj-?", "proj-1", true},
+		{"[unclosed", "abc", false},
+	} {
+		if got := matchGlob(tc.pattern, tc.s); got != tc.want {
+			t.Fatalf("matchGlob(%q, %q) = %v, want %v", tc.pattern, tc.s, got, tc.want)
+		}
+	}
+}
+
 func TestWorkflowEnginePrivateHardDropAndMultiStepChaining(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
