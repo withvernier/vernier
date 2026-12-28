@@ -20,12 +20,8 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
-	"gopkg.in/yaml.v3"
-	"vernier/internal/coordinator"
-	"vernier/internal/coordinator/acp"
 	"vernier/internal/desk"
 	"vernier/internal/desk/plugindesk"
-	"vernier/internal/runtimeconfig"
 )
 
 var (
@@ -109,6 +105,7 @@ const backupUsage = `vrn-desk backup COMMAND
   backup prune   [-dir DIR] [--keep N]`
 
 type deskServeCLI struct {
+	Config                string `name:"config" help:"Путь к файлу runtime.yaml (или VRN_CONFIG_FILE)"`
 	Data                  string `name:"data" help:"Отдельный каталог приложения"`
 	Mode                  string `name:"mode" help:"Режим сервера: local (по умолчанию) или remote (или VRN_MODE)"`
 	Listen                string `name:"listen" default:"127.0.0.1" help:"Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker; любой IP в remote)"`
@@ -204,44 +201,6 @@ func parseDeskSilentKong(name string, target any, args []string, boolFlags map[s
 	return parser.Parse(norm)
 }
 
-func printRuntimeConfig(out io.Writer, args []string) error {
-	var cli struct {
-		Data    string   `name:"data" help:"Дополнительно проверить копии в каталоге данных"`
-		Project []string `arg:"" optional:""`
-	}
-	if _, err := parseDeskSilentKong("config", &cli, args, nil); err != nil {
-		return err
-	}
-	if len(cli.Project) > 1 {
-		return errors.New("vrn-desk config [-data DIR] [project-key]")
-	}
-	project := ""
-	if len(cli.Project) == 1 {
-		project = cli.Project[0]
-	}
-	cfg, err := runtimeconfig.LoadForProject(project)
-	if err != nil {
-		return err
-	}
-	var status *desk.BackupStatus
-	if cli.Data != "" {
-		report, err := desk.InspectBackups(context.Background(), cli.Data, cfg.Backup)
-		if err != nil {
-			return err
-		}
-		status = &report
-	}
-	enc := yaml.NewEncoder(out)
-	defer enc.Close()
-	enc.SetIndent(2)
-	return enc.Encode(struct {
-		Config     runtimeconfig.Config `yaml:"settings"`
-		Sources    map[string]string    `yaml:"overrides"`
-		AutoBackup bool                 `yaml:"auto_backup"`
-		Status     *desk.BackupStatus   `yaml:"backup_status,omitempty"`
-	}{cfg, cfg.Sources, desk.AutoBackupEnabled(), status})
-}
-
 func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (serveOptions, plugindesk.PluginConfig, string, bool, bool, error) {
 	var cli deskServeCLI
 	exited, exitCode := false, 0
@@ -271,10 +230,8 @@ func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (ser
 	if !hasDeskFlagExplicit(kctx, "listen") {
 		cli.Listen = ""
 	}
-	if !hasDeskFlagExplicit(kctx, "port") {
-		if snap, loadErr := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); loadErr == nil && snap.Config.Server.Port > 0 {
-			cli.Port = 0
-		}
+	if !hasDeskFlagExplicit(kctx, "port") && hasConfiguredServePort(cli.Config) {
+		cli.Port = 0
 	}
 	notifyExplicit, allowCustomExplicit := hasDeskFlagExplicit(kctx, "notify"), hasDeskFlagExplicit(kctx, "plugins-allow-custom")
 	if !notifyExplicit {
@@ -291,6 +248,7 @@ func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (ser
 		DatabaseURL: strings.TrimSpace(cli.DatabaseURL), DBMaxConns: cli.DBMaxConns, ContainerMode: cli.ContainerMode,
 		Repo: cli.Repo, Branch: cli.Branch, Project: cli.Project, Maildir: cli.Maildir,
 		Notify: cli.Notify, NotifyExplicit: notifyExplicit, UIDir: strings.TrimSpace(cli.UIDir),
+		ConfigPath: strings.TrimSpace(cli.Config),
 	}
 	pluginCfg := plugindesk.PluginConfig{
 		PluginsDir: strings.TrimSpace(cli.PluginsDir), CustomDir: strings.TrimSpace(cli.PluginsCustomDir),
@@ -326,13 +284,6 @@ func main() {
 	}
 	if helpShown {
 		return
-	}
-	if pgMode != "" {
-		parsedMode, err := desk.ParsePGMode(pgMode)
-		if err != nil {
-			log.Fatal(err)
-		}
-		pgMode = string(parsedMode)
 	}
 	if err := serveWithPluginConfig(ctx, opts, pluginCfg, allowCustomExplicit, pgMode); err != nil {
 		os.Exit(writeServeError(os.Stderr, err))
@@ -434,38 +385,15 @@ func serveWithOptions(ctx context.Context, opts serveOptions) error {
 }
 
 func serveWithPluginConfig(ctx context.Context, opts serveOptions, pluginCfg plugindesk.PluginConfig, allowCustomExplicit bool, pgMode string) error {
-	resolved, err := resolveServeConfig(opts)
+	resolved, wiredPlugins, err := resolveServeRuntime(opts, pluginCfg, allowCustomExplicit, pgMode)
 	if err != nil {
 		return err
 	}
-	if resolved.Snapshot != nil {
-		if pgMode != "" {
-			updated := *resolved.Snapshot
-			updated.Config.Database.Mode = pgMode
-			runtimeconfig.SetCurrentSnapshot(&updated)
-			resolved.Snapshot, resolved.DatabaseMode = &updated, pgMode
-		}
-		rcPlugins := plugindesk.PluginConfigFromRuntimeConfig(resolved.Snapshot.Config.Plugins)
-		pluginCfg.PluginsDir = cmp.Or(strings.TrimSpace(pluginCfg.PluginsDir), rcPlugins.PluginsDir)
-		pluginCfg.CustomDir = cmp.Or(strings.TrimSpace(pluginCfg.CustomDir), rcPlugins.CustomDir)
-		pluginCfg.PinsFile = cmp.Or(strings.TrimSpace(pluginCfg.PinsFile), rcPlugins.PinsFile)
-		if !allowCustomExplicit {
-			pluginCfg.AllowCustom = runtimeconfig.BoolValue(resolved.Snapshot.Config.Plugins.AllowCustom, false)
-		}
-		promptsDir := ""
-		if cfgDir := strings.TrimSpace(resolved.Snapshot.Config.Coordinator.ConfigDir); cfgDir != "" {
-			promptsDir = filepath.Join(cfgDir, "prompts")
-		}
-		coordinator.SetDefaultPromptsDir(promptsDir)
-	} else if resolved.ServerConfig.IsRemote() && !allowCustomExplicit {
-		pluginCfg.AllowCustom = false
-	}
-	acp.SetDefaultTrustedMCPOrigins(resolved.ServerConfig.MCPAllowedOrigins)
 	l, err := net.Listen(resolved.Network, resolved.BindAddr)
 	if err != nil {
 		return err
 	}
-	return serveOnListenerWithPlugins(ctx, opts, resolved, l, &pluginCfg)
+	return serveOnListenerWithPlugins(ctx, opts, resolved, l, &wiredPlugins)
 }
 
 func serveOnListener(ctx context.Context, opts serveOptions, resolved resolvedServeConfig, l net.Listener) error {
@@ -478,13 +406,7 @@ func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved
 	if expectedHost == "" {
 		expectedHost = l.Addr().String()
 	}
-	deskOpts := desk.Options{
-		DatabaseURL:   resolved.DatabaseURL,
-		DBMaxConns:    resolved.DBMaxConns,
-		ContainerMode: resolved.ContainerMode,
-		RemoteMode:    resolved.ServerConfig.IsRemote(),
-		Plugins:       pluginCfg,
-	}
+	deskOpts := buildDeskOptions(resolved, pluginCfg)
 	var (
 		app *desk.App
 		err error
@@ -494,7 +416,7 @@ func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved
 		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
 	case (deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote()) && strings.TrimSpace(opts.Repo) != "":
 		app, err = desk.OpenProjectWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
-	case deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote() || deskOpts.DBMaxConns > 0 || deskOpts.ContainerMode || deskOpts.Plugins != nil:
+	case deskOpts.DatabaseURL != "" || resolved.ServerConfig.IsRemote() || deskOpts.DBMaxConns > 0 || deskOpts.ContainerMode || deskOpts.Plugins != nil || deskOpts.RuntimeConfig != nil:
 		app, err = desk.OpenWithOptions(ctx, opts.Dir, opts.Repo, opts.Branch, deskOpts)
 	default:
 		app, err = desk.Open(ctx, opts.Dir, opts.Repo, opts.Branch)
