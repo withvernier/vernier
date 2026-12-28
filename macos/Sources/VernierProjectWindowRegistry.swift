@@ -360,6 +360,9 @@ final class ProjectWindowRegistry {
 
     @discardableResult
     func stopAllForTermination(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) -> Task<Void, Never>? {
+        if isTerminating {
+            return nil
+        }
         isTerminating = true
         persistCurrentOpenRepos()
         let all = orderedControllers
