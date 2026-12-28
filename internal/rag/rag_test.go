@@ -160,7 +160,17 @@ func TestExtractXLSXAndTableChunking(t *testing.T) {
 	ctx := context.Background()
 
 	xlsxBytes := buildSyntheticXLSX(t)
-	doc, err := Extract(ctx, "mapping/fields.xlsx", xlsxBytes, ExtractOptions{})
+	if _, err := Extract(ctx, "mapping/fields.xlsx", xlsxBytes, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+
+	var md strings.Builder
+	md.WriteString("# fields\n\n## Sheet: Сводка\n\n| A1 |  | C1_val |\n| --- | --- | --- |\n\n## Sheet: Тарифы\n\n| Код | Поле | Описание |\n| --- | --- | --- |\n")
+	for i := 2; i <= 11; i++ {
+		fmt.Fprintf(&md, "| K%02d | field_%02d | Описание правила расчёта тарифа строка %02d |\n", i, i, i)
+	}
+	plugin := &boundedOfficePluginStub{doc: finalizeDoc("fields", md.String())}
+	doc, err := Extract(ctx, "mapping/fields.xlsx", xlsxBytes, ExtractOptions{BinaryExtractor: plugin})
 	if err != nil {
 		t.Fatalf("extract xlsx: %v", err)
 	}
@@ -196,28 +206,31 @@ func TestExtractXLSXAndTableChunking(t *testing.T) {
 		}
 	}
 
-	if _, err := Extract(ctx, "mapping/fields.xlsx", xlsxBytes, ExtractOptions{MaxOfficeEntryBytes: 64}); !errors.Is(err, ErrOfficeEntryTooLarge) {
+	if _, err := Extract(ctx, "mapping/fields.xlsx", xlsxBytes, ExtractOptions{BinaryExtractor: plugin, MaxOfficeEntryBytes: 64}); !errors.Is(err, ErrOfficeEntryTooLarge) {
 		t.Fatalf("expected ErrOfficeEntryTooLarge, got %v", err)
 	}
 }
 
 func TestExtractXLSXWithoutWorkbook(t *testing.T) {
 	t.Parallel()
-	// Some exports contain only worksheets. Preserve sparse columns and the last empty cell.
 	const sheet = `<worksheet><sheetData><row>
 		<c r="A1" t="inlineStr"><is><r><t>Тест</t></r><r><t>овый</t></r></is></c>
 		<c r="C1" t="b"><v>1</v></c><c r="D1" t="b"><v>0</v></c><c r="E1"/>
 	</row></sheetData></worksheet>`
 	data := buildZipArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
-	doc, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet))})
+	if _, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	const want = "# data\n\n## Sheet: Sheet1\n\n| Тестовый |  | TRUE | FALSE |  |\n| --- | --- | --- | --- | --- |\n"
+	plugin := &boundedOfficePluginStub{doc: finalizeDoc("data", want)}
+	doc, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{BinaryExtractor: plugin, MaxOfficeEntryBytes: int64(len(data))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "# data\n\n## Sheet: Sheet1\n\n| Тестовый |  | TRUE | FALSE |  |\n| --- | --- | --- | --- | --- |\n"
 	if doc.Markdown != want {
 		t.Fatalf("unexpected worksheet Markdown: %q", doc.Markdown)
 	}
-	_, err = Extract(t.Context(), "data.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet) - 1)})
+	_, err = Extract(t.Context(), "data.xlsx", data, ExtractOptions{BinaryExtractor: plugin, MaxOfficeEntryBytes: int64(len(data) - 1)})
 	if !errors.Is(err, ErrOfficeEntryTooLarge) {
 		t.Fatalf("over limit by one byte: got %v, want ErrOfficeEntryTooLarge", err)
 	}
@@ -230,7 +243,11 @@ func TestExtractXLSXRejectsBrokenXML(t *testing.T) {
 		"xl/sharedStrings.xml":     `<sst><si><t>unfinished`,
 	} {
 		data := buildZipArchive(t, map[string]string{name: broken})
-		_, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{})
+		if _, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+			t.Errorf("%s default: got %v, want ErrBinaryExtractorUnavailable", name, err)
+		}
+		plugin := &stubBinaryExtractor{exts: map[string]bool{".xlsx": true}, err: ErrInvalidOfficeArchive}
+		_, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{BinaryExtractor: plugin})
 		if !errors.Is(err, ErrInvalidOfficeArchive) {
 			t.Errorf("%s: got %v, want ErrInvalidOfficeArchive", name, err)
 		}
@@ -241,7 +258,16 @@ func TestExtractDOCX(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	doc, err := Extract(ctx, "specs/contract.docx", buildSyntheticDOCX(t), ExtractOptions{})
+	docxBytes := buildSyntheticDOCX(t)
+	if _, err := Extract(ctx, "specs/contract.docx", docxBytes, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("expected ErrBinaryExtractorUnavailable without plugin, got %v", err)
+	}
+	const wantMD = "# Контракт интеграции\n\n## Требования SLA\n\nВремя ответа сервиса не превышает 500ms.\n\n| Параметр | Значение |\n| --- | --- |\n| timeout | 15s |\n"
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".docx": true},
+		doc:  extractMarkdown("contract", wantMD),
+	}
+	doc, err := Extract(ctx, "specs/contract.docx", docxBytes, ExtractOptions{BinaryExtractor: plugin})
 	if err != nil || doc.Title != "Контракт интеграции" {
 		t.Fatalf("extract docx: err=%v title=%q", err, doc.Title)
 	}

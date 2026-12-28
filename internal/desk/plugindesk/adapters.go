@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,15 @@ import (
 	"vernier/internal/research"
 	"vernier/internal/runtimeconfig"
 	"vernier/pkg/pluginapi"
+)
+
+// Typed JSON-RPC 2.0 application error codes returned by vrn-plugin-office.
+const (
+	officeErrCodeUnsupportedFormat       = -32101
+	officeErrCodeOfficeEntryTooLarge     = -32102
+	officeErrCodeInvalidOfficeArchive    = -32103
+	officeErrCodePDFConverterUnavailable = -32104
+	officeErrCodePDFOutputTooLarge       = -32105
 )
 
 // PluginConfig configures out-of-process plugin discovery and trust pins from CLI flags or runtimeconfig.
@@ -232,7 +242,7 @@ func (e *officeBinaryExtractor) ExtractBinary(ctx context.Context, relPath strin
 			return convertPluginDocumentResult(res), nil
 		}
 		if !errors.Is(err, plugins.ErrCapabilityUnavailable) {
-			return nil, err
+			return nil, mapOfficePluginError(err)
 		}
 	}
 	fb := rag.DefaultBinaryExtractor()
@@ -242,6 +252,27 @@ func (e *officeBinaryExtractor) ExtractBinary(ctx context.Context, relPath strin
 		}
 	}
 	return fb.ExtractBinary(ctx, relPath, data, opts)
+}
+
+func mapOfficePluginError(err error) error {
+	var rpcErr *pluginapi.RPCError
+	if !errors.As(err, &rpcErr) {
+		return err
+	}
+	switch rpcErr.Code {
+	case officeErrCodeUnsupportedFormat:
+		return fmt.Errorf("%w: %w", rag.ErrUnsupportedFormat, err)
+	case officeErrCodeOfficeEntryTooLarge:
+		return fmt.Errorf("%w: %w", rag.ErrOfficeEntryTooLarge, err)
+	case officeErrCodeInvalidOfficeArchive:
+		return fmt.Errorf("%w: %w", rag.ErrInvalidOfficeArchive, err)
+	case officeErrCodePDFConverterUnavailable:
+		return fmt.Errorf("%w: %w", rag.ErrPDFConverterUnavailable, err)
+	case officeErrCodePDFOutputTooLarge:
+		return fmt.Errorf("%w: %w", rag.ErrPDFOutputTooLarge, err)
+	default:
+		return err
+	}
 }
 
 func convertPluginDocumentResult(res *pluginapi.DocumentExtractResult) *rag.ExtractedDoc {
@@ -325,14 +356,20 @@ func (p *researchPluginProvider) Search(ctx context.Context, req research.Search
 			for i, rp := range res.Papers {
 				papers[i] = convertPluginResearchPaper(rp)
 			}
+			query := cmp.Or(res.Query, req.Query)
+			sources := slices.Clone(res.Sources)
 			return research.SanitizeSearchResult(ctx, research.SearchResult{
-				Query: cmp.Or(res.Query, req.Query), Sources: slices.Clone(res.Sources),
-				Papers: papers, Cached: res.Cached, OfflineFallback: res.OfflineFallback,
-				Warnings: slices.Clone(res.Warnings),
+				Query:           query,
+				QueryHash:       research.ComputeQueryHash(query, sources, req.Limit),
+				Sources:         sources,
+				Papers:          papers,
+				Cached:          res.Cached,
+				OfflineFallback: res.OfflineFallback,
+				Warnings:        slices.Clone(res.Warnings),
 			}), nil
 		}
 		if !errors.Is(err, plugins.ErrCapabilityUnavailable) {
-			return research.SearchResult{}, err
+			return research.SearchResult{}, mapResearchPluginError(err)
 		}
 	}
 	fb, err := p.resolveFallback()
@@ -356,7 +393,7 @@ func (p *researchPluginProvider) Fetch(ctx context.Context, rawID string) (resea
 			}), nil
 		}
 		if !errors.Is(err, plugins.ErrCapabilityUnavailable) {
-			return research.FetchResult{}, err
+			return research.FetchResult{}, mapResearchPluginError(err)
 		}
 	}
 	fb, err := p.resolveFallback()
@@ -364,6 +401,25 @@ func (p *researchPluginProvider) Fetch(ctx context.Context, rawID string) (resea
 		return research.FetchResult{}, err
 	}
 	return fb.Fetch(ctx, rawID)
+}
+
+func mapResearchPluginError(err error) error {
+	var rpcErr *pluginapi.RPCError
+	if !errors.As(err, &rpcErr) {
+		return err
+	}
+	msg := strings.ToLower(rpcErr.Message)
+	switch rpcErr.Code {
+	case pluginapi.ErrCodeUnavailable:
+		if strings.Contains(msg, "paper not found") {
+			return fmt.Errorf("%w: %w", research.ErrPaperNotFound, err)
+		}
+	case pluginapi.ErrCodeInvalidParams:
+		if strings.Contains(msg, "invalid research paper identifier") || strings.Contains(msg, "malformed") {
+			return fmt.Errorf("%w: %w", research.ErrInvalidPaperID, err)
+		}
+	}
+	return err
 }
 
 func convertPluginResearchPaper(p pluginapi.ResearchPaper) research.Paper {

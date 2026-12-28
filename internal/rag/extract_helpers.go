@@ -2,7 +2,6 @@ package rag
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	stdhtml "html"
 	"net/url"
@@ -13,7 +12,6 @@ import (
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
-	"github.com/dslipak/pdf"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -375,71 +373,4 @@ func parseRAGHTML(data []byte) (*html.Node, error) {
 
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// readPDFText keeps form feeds between pages, including pages without text.
-func readPDFText(ctx context.Context, data []byte, maxBytes int) (out string, err error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultPDFMaxOutputBytes
-	}
-	// The PDF reader can panic when resolving malformed objects.
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			out, err = "", fmt.Errorf("rag: read PDF: %v", recovered)
-		}
-	}()
-	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return "", fmt.Errorf("rag: read PDF: %w", err)
-	}
-	var text strings.Builder
-	for i, pages := 1, reader.NumPage(); i <= pages; i++ {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		page := reader.Page(i)
-		if page.V.IsNull() {
-			return "", fmt.Errorf("rag: PDF page %d missing", i)
-		}
-		pageText, err := pdfPageText(page)
-		if err != nil {
-			return "", fmt.Errorf("rag: read PDF page %d: %w", i, err)
-		}
-		separatorBytes := 0
-		if i > 1 {
-			separatorBytes = 1
-		}
-		if len(pageText) > maxBytes-text.Len()-separatorBytes {
-			return "", ErrPDFOutputTooLarge
-		}
-		if i > 1 {
-			text.WriteByte('\f')
-		}
-		text.WriteString(pageText)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return text.String(), nil
-}
-
-func pdfPageText(page pdf.Page) (string, error) {
-	switch page.V.Key("Contents").Kind() {
-	case pdf.Null:
-		return "", nil
-	case pdf.Array:
-		// GetPlainText accepts a single stream. Content also reads stream arrays.
-		var text strings.Builder
-		var y float64
-		for i, glyph := range page.Content().Text {
-			if i > 0 && glyph.Y != y {
-				text.WriteByte('\n')
-			}
-			text.WriteString(glyph.S)
-			y = glyph.Y
-		}
-		return text.String(), nil
-	default:
-		return page.GetPlainText(nil)
-	}
 }
