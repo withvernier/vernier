@@ -212,23 +212,90 @@ func (q *Queries) OOBUpdateCommitDrift(ctx context.Context, arg OOBUpdateCommitD
 }
 
 const refreshFindKnowledgeLetterThread = `-- name: RefreshFindKnowledgeLetterThread :one
-SELECT l.id, m.thread_key, COALESCE(mt.task_id::text, '')::text AS task_id
-FROM letter l
-JOIN message m ON m.id = l.id
-LEFT JOIN message_task mt ON mt.message_id = l.id
-LEFT JOIN task t ON t.id = mt.task_id
-LEFT JOIN item i ON i.task_id = t.id
-LEFT JOIN work_progress wp ON wp.task_id = t.id
-WHERE m.account = 'knowledge' AND NOT l.private AND l.title = $1
-  AND EXISTS (
-      SELECT FROM knowledge_reviewed k
-      WHERE k.letter_id = l.id AND k.repo = $2 AND k.branch = $3
-  )
-  AND (
-      (i.repo = $2 AND i.branch = $3 AND t.closed_status IS NULL AND wp.state <> 'evidence_complete')
-      OR (mt.task_id IS NULL AND l.status = 'pending')
-  )
-ORDER BY i.number DESC NULLS LAST, l.id
+WITH candidates AS MATERIALIZED (
+    SELECT l.id,
+           l.status,
+           m.thread_key,
+           mt.task_id,
+           i.number,
+           h.task_id AS head_task_id,
+           h.current_verdict
+    FROM letter l
+    JOIN message m ON m.id = l.id
+    LEFT JOIN message_task mt ON mt.message_id = l.id
+    LEFT JOIN task t ON t.id = mt.task_id
+    LEFT JOIN item i ON i.task_id = t.id
+    LEFT JOIN task_plan_head h ON h.task_id = t.id
+    WHERE m.account = 'knowledge'
+      AND NOT l.private
+      AND l.title = $1
+      AND EXISTS (
+          SELECT 1
+          FROM knowledge_reviewed k
+          WHERE k.letter_id = l.id
+            AND k.repo = $2
+            AND k.branch = $3
+      )
+      AND (
+          (i.repo = $2 AND i.branch = $3 AND t.closed_status IS NULL AND t.kind = 'work')
+          OR (mt.task_id IS NULL AND l.status = 'pending')
+      )
+)
+SELECT c.id, c.thread_key, COALESCE(c.task_id::text, '')::text AS task_id
+FROM candidates c
+WHERE (c.task_id IS NULL AND c.status = 'pending')
+   OR (
+       c.task_id IS NOT NULL
+       AND (
+           c.head_task_id IS NULL
+           OR c.current_verdict IS DISTINCT FROM 'approve'
+           OR NOT EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = c.task_id
+                 AND psp.active
+           )
+           OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               WHERE psp.task_id = c.task_id
+                 AND psp.active
+                 AND psp.state <> 'accepted'
+           )
+           OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+               WHERE psp.task_id = c.task_id
+                 AND psp.active
+                 AND NOT COALESCE((
+                     SELECT o.passed
+                     FROM check_attempt a
+                     LEFT JOIN check_outcome o ON o.attempt_id = a.id
+                     WHERE a.request_id = psp.request_id
+                       AND a.check_key = k
+                     ORDER BY a.id DESC
+                     LIMIT 1
+                 ), false)
+           )
+           OR EXISTS (
+               SELECT 1
+               FROM part_state_projection psp
+               CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+               WHERE psp.task_id = c.task_id
+                 AND psp.active
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM git_proof g
+                     WHERE g.request_id = psp.request_id
+                       AND g.repo = tb.key
+                       AND g.branch = tb.value
+                       AND g.reviewed_commit = psp.commits ->> tb.key
+                 )
+           )
+       )
+   )
+ORDER BY c.number DESC NULLS LAST, c.id
 LIMIT 1
 `
 
@@ -340,23 +407,91 @@ func (q *Queries) RefreshInsertReply(ctx context.Context, arg RefreshInsertReply
 }
 
 const refreshListPendingKnowledge = `-- name: RefreshListPendingKnowledge :many
-SELECT DISTINCT ON (g.reviewed_commit, o.bundle ->> 'change')
-    COALESCE(i.number, 0)::integer AS number, plan.id AS plan_id, g.reviewed_commit, o.bundle
-FROM git_proof g
-JOIN current_part x ON x.request_id = g.request_id AND x.state = 'accepted'
-JOIN work_progress w ON w.task_id = x.task_id AND w.state = 'evidence_complete'
-JOIN item i ON i.task_id = x.task_id AND i.repo = g.repo AND i.branch = g.branch
-JOIN review_request r ON r.id = g.request_id
-JOIN review_request plan ON plan.task_id = r.task_id AND plan.plan_rev = r.plan_rev AND plan.part IS NULL
-JOIN desk_openspec o ON o.request_id = plan.id
-WHERE g.repo = $1 AND g.branch = $2 AND g.reviewed_commit = x.commits ->> g.repo
+WITH candidates AS MATERIALIZED (
+    SELECT x.task_id,
+           i.number,
+           plan.id AS plan_id,
+           g.request_id,
+           g.reviewed_commit,
+           o.bundle
+    FROM git_proof g
+    JOIN part_state_projection x
+      ON x.request_id = g.request_id
+     AND x.active
+     AND x.state = 'accepted'
+    JOIN item i
+      ON i.task_id = x.task_id
+     AND i.repo = g.repo
+     AND i.branch = g.branch
+    JOIN task t
+      ON t.id = x.task_id
+     AND t.kind = 'work'
+    JOIN task_plan_head h
+      ON h.task_id = t.id
+     AND h.current_verdict = 'approve'
+    JOIN review_request r ON r.id = g.request_id
+    JOIN review_request plan
+      ON plan.task_id = r.task_id
+     AND plan.plan_rev = r.plan_rev
+     AND plan.part IS NULL
+    JOIN desk_openspec o ON o.request_id = plan.id
+    WHERE g.repo = $1
+      AND g.branch = $2
+      AND g.reviewed_commit = x.commits ->> g.repo
+      AND NOT EXISTS (
+          SELECT 1
+          FROM knowledge_reviewed k
+          WHERE k.repo = g.repo
+            AND k.branch = g.branch
+            AND k.reviewed_commit = g.reviewed_commit
+            AND k.change_name = o.bundle ->> 'change'
+      )
+)
+SELECT DISTINCT ON (c.reviewed_commit, c.bundle ->> 'change')
+    COALESCE(c.number, 0)::integer AS number,
+    c.plan_id,
+    c.reviewed_commit,
+    c.bundle
+FROM candidates c
+WHERE NOT EXISTS (
+        SELECT 1
+        FROM part_state_projection psp
+        WHERE psp.task_id = c.task_id
+          AND psp.active
+          AND psp.state <> 'accepted'
+      )
   AND NOT EXISTS (
-      SELECT FROM knowledge_reviewed k
-      WHERE k.repo = g.repo AND k.branch = g.branch
-        AND k.reviewed_commit = g.reviewed_commit
-        AND k.change_name = o.bundle ->> 'change'
-  )
-ORDER BY g.reviewed_commit, o.bundle ->> 'change', g.request_id
+        SELECT 1
+        FROM part_state_projection psp
+        CROSS JOIN LATERAL unnest(psp.required_checks) AS k
+        WHERE psp.task_id = c.task_id
+          AND psp.active
+          AND NOT COALESCE((
+              SELECT co.passed
+              FROM check_attempt a
+              LEFT JOIN check_outcome co ON co.attempt_id = a.id
+              WHERE a.request_id = psp.request_id
+                AND a.check_key = k
+              ORDER BY a.id DESC
+              LIMIT 1
+          ), false)
+      )
+  AND NOT EXISTS (
+        SELECT 1
+        FROM part_state_projection psp
+        CROSS JOIN LATERAL jsonb_each_text(psp.target_branches) AS tb(key, value)
+        WHERE psp.task_id = c.task_id
+          AND psp.active
+          AND NOT EXISTS (
+              SELECT 1
+              FROM git_proof gp
+              WHERE gp.request_id = psp.request_id
+                AND gp.repo = tb.key
+                AND gp.branch = tb.value
+                AND gp.reviewed_commit = psp.commits ->> tb.key
+          )
+      )
+ORDER BY c.reviewed_commit, c.bundle ->> 'change', c.request_id
 `
 
 type RefreshListPendingKnowledgeParams struct {
