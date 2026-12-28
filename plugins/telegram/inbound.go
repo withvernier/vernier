@@ -99,22 +99,23 @@ type CorrelationEntry struct {
 }
 
 type InboundEvent struct {
-	Kind            string `json:"kind"`
-	UpdateID        int64  `json:"update_id"`
-	MessageID       int64  `json:"message_id,omitempty"`
-	CallbackQueryID string `json:"callback_query_id,omitempty"`
-	CallbackData    string `json:"callback_data,omitempty"`
-	UserID          string `json:"user_id"`
-	ChatID          string `json:"chat_id"`
-	ChatType        string `json:"chat_type,omitempty"`
-	TaskKey         string `json:"task_key,omitempty"`
-	QuestionID      string `json:"question_id,omitempty"`
-	ReviewID        string `json:"review_id,omitempty"`
-	Rev             int64  `json:"rev,omitempty"`
-	Action          string `json:"action,omitempty"`
-	Command         string `json:"command,omitempty"`
-	Text            string `json:"text,omitempty"`
-	AwaitingReason  bool   `json:"awaiting_reason,omitempty"`
+	Kind             string `json:"kind"`
+	UpdateID         int64  `json:"update_id"`
+	MessageID        int64  `json:"message_id,omitempty"`
+	ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
+	CallbackQueryID  string `json:"callback_query_id,omitempty"`
+	CallbackData     string `json:"callback_data,omitempty"`
+	UserID           string `json:"user_id"`
+	ChatID           string `json:"chat_id"`
+	ChatType         string `json:"chat_type,omitempty"`
+	TaskKey          string `json:"task_key,omitempty"`
+	QuestionID       string `json:"question_id,omitempty"`
+	ReviewID         string `json:"review_id,omitempty"`
+	Rev              int64  `json:"rev,omitempty"`
+	Action           string `json:"action,omitempty"`
+	Command          string `json:"command,omitempty"`
+	Text             string `json:"text,omitempty"`
+	AwaitingReason   bool   `json:"awaiting_reason,omitempty"`
 }
 
 // InboundRouter enforces fail-closed allowlist, replay protection, and routing.
@@ -282,8 +283,9 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 		r.replyMediaUnsupported(ctx, chatID, msg)
 		return nil
 	}
+	replyToID := replyToMessageID(msg)
 	if ev := parseSlashCommand(updateID, msg.MessageID, userID, chatID, text); ev != nil {
-		ev.ChatType = msg.Chat.Type
+		ev.ChatType, ev.ReplyToMessageID = msg.Chat.Type, replyToID
 		return ev
 	}
 	if r.replyInvalidSlash(ctx, chatID, msg.MessageID, text) {
@@ -291,12 +293,12 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 	}
 	if msg.ReplyToMessage != nil {
 		if ev := r.routeTrackedReply(updateID, msg.MessageID, msg.ReplyToMessage, userID, chatID, text); ev != nil {
-			ev.ChatType = msg.Chat.Type
+			ev.ChatType, ev.ReplyToMessageID = msg.Chat.Type, replyToID
 			return ev
 		}
 	}
 	if msg.Chat.Type == "private" {
-		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
+		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, ReplyToMessageID: replyToID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
 	}
 	return nil
 }
@@ -532,7 +534,7 @@ func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (
 	if !ok {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
 	}
-	text := clampRunes(sanitizeMessageText(params.Text), maxReplyTotalRunes)
+	text := sanitizeOutboundText(params.Text, parseMode, maxReplyTotalRunes)
 	if text == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
 	}
@@ -586,14 +588,4 @@ func (p *Plugin) handleTelegramPollOnce(ctx context.Context, raw json.RawMessage
 		}
 	}
 	return TelegramPollOnceResult{Events: events, NextOffset: router.NextOffset()}, nil
-}
-
-func effectiveChatType(chatID, explicit string) string {
-	if strings.HasPrefix(strings.TrimSpace(chatID), "-") {
-		return "group"
-	}
-	if t := strings.TrimSpace(explicit); t != "" {
-		return t
-	}
-	return "private"
 }

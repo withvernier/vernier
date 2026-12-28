@@ -25,6 +25,9 @@ func SplitHTMLMessageChunks(text string, maxRunes int) []string {
 		maxRunes = maxMessageRunes
 	}
 	if utf8.RuneCountInString(clean) <= maxRunes {
+		if !hasVisibleHTMLContent(clean) {
+			return nil
+		}
 		return []string{clean}
 	}
 	rem := clean
@@ -34,7 +37,7 @@ func SplitHTMLMessageChunks(text string, maxRunes int) []string {
 		prefix := buildOpenTags(openStack)
 		prefixRunes := utf8.RuneCountInString(prefix)
 		if prefixRunes+utf8.RuneCountInString(rem) <= maxRunes {
-			if chunk := prefix + rem; strings.TrimSpace(chunk) != "" {
+			if chunk := prefix + rem; hasVisibleHTMLContent(chunk) {
 				chunks = append(chunks, chunk)
 			}
 			break
@@ -47,11 +50,11 @@ func SplitHTMLMessageChunks(text string, maxRunes int) []string {
 			return SplitMessageChunks(stripHTMLFallback(clean), maxRunes)
 		}
 		body := rem[:cutBytes]
-		if splitOnSpace && !insidePreTag(openStack) {
+		if splitOnSpace && !insidePreTag(cutStack) {
 			body = strings.TrimRightFunc(body, unicode.IsSpace)
 		}
 		chunk := prefix + body + buildCloseTags(cutStack)
-		if strings.TrimSpace(chunk) != "" {
+		if hasVisibleHTMLContent(chunk) {
 			chunks = append(chunks, chunk)
 		}
 		openStack = cutStack
@@ -84,10 +87,9 @@ func findHTMLChunkCut(rem string, maxRunes, prefixRunes int, initialStack []html
 		stack = nextStack
 
 		bestAny, anyStack = pos, cloneHTMLStack(stack)
-		totalRunes := prefixRunes + bodyRunes
-		if tok == "\n" && (totalRunes >= minCut || bestNewline < 0) {
+		if tok == "\n" {
 			bestNewline, newlineStack = pos, cloneHTMLStack(stack)
-		} else if (tok == " " || tok == "\t") && (totalRunes >= minCut || bestSpace < 0) {
+		} else if tok == " " || tok == "\t" {
 			bestSpace, spaceStack = pos, cloneHTMLStack(stack)
 		}
 	}
@@ -131,11 +133,62 @@ func scanHTMLEntity(s string) int {
 		if c == ';' && i >= 2 {
 			return i + 1
 		}
-		if c == '&' || c == '<' || c == '>' || c == ' ' || c == '\n' || c == '\t' {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '#') {
 			return 0
 		}
 	}
 	return 0
+}
+
+func hasVisibleHTMLContent(chunk string) bool {
+	return strings.TrimSpace(telegramHTMLTagRe.ReplaceAllString(chunk, "")) != ""
+}
+
+func clampHTMLRunes(text string, maxRunes int) string {
+	clean := sanitizeMessageText(text)
+	if clean == "" || maxRunes <= 0 || utf8.RuneCountInString(clean) <= maxRunes {
+		return clean
+	}
+	cutBytes, splitOnSpace, cutStack := findHTMLChunkCut(clean, maxRunes, 0, nil)
+	if cutBytes <= 0 {
+		return clampRunes(stripHTMLFallback(clean), maxRunes)
+	}
+	body := clean[:cutBytes]
+	if splitOnSpace && !insidePreTag(cutStack) {
+		body = strings.TrimRightFunc(body, unicode.IsSpace)
+	}
+	chunk := body + buildCloseTags(cutStack)
+	if !hasVisibleHTMLContent(chunk) {
+		return clampRunes(stripHTMLFallback(clean), maxRunes)
+	}
+	return chunk
+}
+
+func sanitizeOutboundText(raw, parseMode string, maxRunes int) string {
+	clean := sanitizeMessageText(raw)
+	if clean == "" {
+		return ""
+	}
+	if parseMode == ParseModeHTML {
+		if !hasVisibleHTMLContent(clean) {
+			return ""
+		}
+		if maxRunes > 0 {
+			return clampHTMLRunes(clean, maxRunes)
+		}
+		return clean
+	}
+	if maxRunes > 0 {
+		return clampRunes(clean, maxRunes)
+	}
+	return clean
+}
+
+func replyToMessageID(msg *Message) int64 {
+	if msg == nil || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageID <= 0 {
+		return 0
+	}
+	return msg.ReplyToMessage.MessageID
 }
 
 func applyHTMLTag(stack []htmlTag, tagStr string) []htmlTag {
