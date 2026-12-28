@@ -11,11 +11,13 @@ import (
 	"vernier/internal/desk/plugindesk"
 )
 
+const testGitHubPluginID = "vrn-plugin-github"
+
 func readSignalHeadRevision(t *testing.T, app *App, project, item string) string {
 	t.Helper()
 	row, err := dbgen.New(app.db).GetSignalV1ItemHead(t.Context(), dbgen.GetSignalV1ItemHeadParams{
 		ProjectID:    project,
-		ConnectionID: githubSignalConnectionID,
+		ConnectionID: SourceSignalConnectionID(testGitHubPluginID),
 		Item:         item,
 	})
 	if err != nil {
@@ -33,13 +35,13 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 	app := openSharedProjectApp(t, newTempDeskDir(t, "github-bridge-"), initTestGitRepo(t), "main")
 	ctx := t.Context()
 
-	sink := newAppGitHubSink(app)
+	sink := NewAppSourceSignalSink(app)
 	if sink == nil {
-		t.Fatal("newAppGitHubSink returned nil")
+		t.Fatal("NewAppSourceSignalSink returned nil")
 	}
 
 	// 1. First observe signal registers connection, persists Signal v1, and enqueues Coordinator Intake.
-	sig1 := plugindesk.GitHubSignalV1{
+	sig1 := plugindesk.SourceSignalV1{
 		Schema:   "signal.v1",
 		Op:       "observe",
 		Item:     "github:org/app:issue:42",
@@ -47,20 +49,27 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 		Thread:   "github:org/app#42",
 		Title:    "org/app#42: Fix webhook retries",
 		Text:     "Retries should only run before request write.",
-		Author:   plugindesk.GitHubSignalAuthor{Label: "alice", Kind: "human"},
+		Author:   plugindesk.SourceSignalAuthor{Label: "alice", Kind: "human"},
 		Path:     "org/app/issues/42#issuecomment-5001",
 	}
-	if err := sink.DeliverGitHubSignal(ctx, "org/app", sig1); err != nil {
-		t.Fatalf("DeliverGitHubSignal(v1): %v", err)
+	delivery := plugindesk.SourceSignalDelivery{
+		PluginID:   testGitHubPluginID,
+		Scope:      "org/app",
+		OriginHost: "api.github.com",
+		Signal:     sig1,
+	}
+	if err := sink.DeliverSourceSignal(ctx, delivery); err != nil {
+		t.Fatalf("DeliverSourceSignal(v1): %v", err)
 	}
 
 	store := knowledge.NewSignalV1Store(app.db)
 	project := projectIDForIdentity(app)
-	conn, err := store.Connection(ctx, project, githubSignalConnectionID)
+	connID := SourceSignalConnectionID(testGitHubPluginID)
+	conn, err := store.Connection(ctx, project, connID)
 	if err != nil {
 		t.Fatalf("signal connection not created: %v", err)
 	}
-	if conn.State != knowledge.ConnectionEnabled || conn.OriginHost != defaultGitHubOriginHost {
+	if conn.State != knowledge.ConnectionEnabled || conn.OriginHost != "api.github.com" {
 		t.Fatalf("unexpected connection: %+v", conn)
 	}
 
@@ -77,8 +86,8 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 	}
 
 	// 2. Duplicate delivery is idempotent and does NOT create another intake job.
-	if err := sink.DeliverGitHubSignal(ctx, "org/app", sig1); err != nil {
-		t.Fatalf("DeliverGitHubSignal(dup): %v", err)
+	if err := sink.DeliverSourceSignal(ctx, delivery); err != nil {
+		t.Fatalf("DeliverSourceSignal(dup): %v", err)
 	}
 	jobsAfterDup, err := dbgen.New(app.db).CoordinatorIntakeListQueuedJobs(ctx, 20)
 	if err != nil || len(jobsAfterDup) != 1 {
@@ -89,8 +98,10 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 	sig2 := sig1
 	sig2.Revision = "sha256:rev-issue-42-v2"
 	sig2.Text = "Updated issue body with reproduction steps."
-	if err := sink.DeliverGitHubSignal(ctx, "org/app", sig2); err != nil {
-		t.Fatalf("DeliverGitHubSignal(v2): %v", err)
+	delivery2 := delivery
+	delivery2.Signal = sig2
+	if err := sink.DeliverSourceSignal(ctx, delivery2); err != nil {
+		t.Fatalf("DeliverSourceSignal(v2): %v", err)
 	}
 	if gotRev := readSignalHeadRevision(t, app, project, sig1.Item); gotRev != sig2.Revision {
 		t.Fatalf("updated head revision = %q, want %q", gotRev, sig2.Revision)
@@ -109,12 +120,14 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 	sig3 := sig1
 	sig3.Item = "github:org/app:issue:99"
 	sig3.Revision = "sha256:rev-issue-99-v1"
-	if err := sink.DeliverGitHubSignal(ctx, "org/app", sig3); err != nil {
-		t.Fatalf("DeliverGitHubSignal(paused): %v", err)
+	delivery3 := delivery
+	delivery3.Signal = sig3
+	if err := sink.DeliverSourceSignal(ctx, delivery3); err != nil {
+		t.Fatalf("DeliverSourceSignal(paused): %v", err)
 	}
 	if _, err := dbgen.New(app.db).GetSignalV1ItemHead(ctx, dbgen.GetSignalV1ItemHeadParams{
 		ProjectID:    project,
-		ConnectionID: githubSignalConnectionID,
+		ConnectionID: connID,
 		Item:         sig3.Item,
 	}); err == nil {
 		t.Fatal("paused connection must not persist new signal items")
@@ -122,13 +135,13 @@ func TestGitHubSignalSinkDeliversToSignalStorePipelineAndIntake(t *testing.T) {
 }
 
 func TestNormalizeGitHubSignalEnvelopeStripsFragmentAndLeadingSlash(t *testing.T) {
-	env := normalizeGitHubSignalEnvelope(plugindesk.GitHubSignalV1{
+	env := normalizeSourceSignalEnvelope(plugindesk.SourceSignalV1{
 		Schema:   "signal.v1",
 		Op:       "observe",
 		Item:     "github:org/app:issue:1:comment:5",
 		Revision: "sha256:abc",
 		Path:     "/org/app/issues/1#issuecomment-5",
-		Author:   plugindesk.GitHubSignalAuthor{Label: "octocat", Kind: "human"},
+		Author:   plugindesk.SourceSignalAuthor{Label: "octocat", Kind: "human"},
 	})
 	if env.Path != "org/app/issues/1" {
 		t.Fatalf("Path = %q, want org/app/issues/1", env.Path)
@@ -136,7 +149,7 @@ func TestNormalizeGitHubSignalEnvelopeStripsFragmentAndLeadingSlash(t *testing.T
 	if env.Author.Label != "octocat" || env.Author.Kind != "human" {
 		t.Fatalf("Author = %+v", env.Author)
 	}
-	if err := (appGitHubSink{}).DeliverGitHubSignal(context.Background(), "org/app", plugindesk.GitHubSignalV1{}); err == nil {
+	if err := (appSourceSignalSink{}).DeliverSourceSignal(context.Background(), plugindesk.SourceSignalDelivery{PluginID: testGitHubPluginID}); err == nil {
 		t.Fatal("nil app sink must fail closed")
 	}
 }

@@ -2,7 +2,6 @@ package plugindesk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -20,47 +19,46 @@ import (
 	"vernier/pkg/pluginapi"
 )
 
+const testConfluenceSourcePluginID = "vrn-plugin-confluence"
+
 type fakeConfluenceClient struct {
 	mu      sync.Mutex
-	calls   []ConfluencePollUpdatesParams
-	results []ConfluencePollUpdatesResult
+	calls   []SourcePollParams
+	results []SourcePollResult
 	errs    []error
 	idx     int
 }
 
-func (f *fakeConfluenceClient) PollUpdates(_ context.Context, _ string, params ConfluencePollUpdatesParams) (ConfluencePollUpdatesResult, error) {
+func (f *fakeConfluenceClient) PollSignals(_ context.Context, _ string, params SourcePollParams) (SourcePollResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, params)
 	i := f.idx
 	f.idx++
-	var err error
-	if i < len(f.errs) {
-		err = f.errs[i]
-	}
-	if err != nil {
-		return ConfluencePollUpdatesResult{}, err
+	if i < len(f.errs) && f.errs[i] != nil {
+		return SourcePollResult{}, f.errs[i]
 	}
 	if i < len(f.results) {
 		return f.results[i], nil
 	}
-	return ConfluencePollUpdatesResult{}, nil
+	return SourcePollResult{}, nil
 }
 
 func testConfluenceManifest() pluginapi.Manifest {
 	return pluginapi.Manifest{
 		ManifestVersion: pluginapi.ManifestVersionV1,
-		ID:              DefaultConfluencePluginID,
+		ID:              testConfluenceSourcePluginID,
 		Name:            "Vernier Confluence Server/DC Plugin",
 		Version:         "1.0.0",
-		Description:     "Confluence bridge lifecycle test manifest",
+		Description:     "Confluence source signal lifecycle test manifest",
 		Capabilities: []pluginapi.Capability{
 			pluginapi.CapabilitySourceProvide,
 			pluginapi.CapabilityToolsProvide,
 			pluginapi.CapabilityCommentPublish,
-			CapabilitySignalConfluence,
+			CapabilitySensorPoll,
 		},
 		Permissions: pluginapi.Permissions{
+			Network: []string{"confluence.corp.example.com"},
 			Secrets: []string{"api_token"},
 		},
 		ConfigSchema: pluginapi.ConfigSchema{
@@ -77,26 +75,26 @@ func testConfluenceManifest() pluginapi.Manifest {
 	}
 }
 
-func testConfluencePollResults(syntheticPAT string) []ConfluencePollUpdatesResult {
-	rev2 := ConfluenceSignalV1{
+func testConfluencePollResults(syntheticPAT string) []SourcePollResult {
+	rev2 := SourceSignalV1{
 		Schema: "signal.v1", Op: "observe", Item: "confluence:ARCH:page:101",
 		Revision: "rev-2", Replaces: "rev-1", Title: "ARCH/101: Updated", Text: "Second revision",
 	}
-	return []ConfluencePollUpdatesResult{
+	return []SourcePollResult{
 		{
-			SpaceKeys: []string{"ARCH"}, NextSince: "2026-12-27T12:00:00Z",
-			Signals: []ConfluenceSignalV1{
+			Scope: "ARCH", OriginHost: "confluence.corp.example.com", NextSince: "2026-12-27T12:00:00Z",
+			Signals: []SourceSignalV1{
 				{
 					Schema: "signal.v1", Op: "observe", Item: "confluence:ARCH:page:101", Revision: "rev-1",
 					Title: "ARCH/101: Architecture", Text: "Leaked token=" + syntheticPAT,
-					Author: ConfluenceSignalAuthor{Label: "alice", Kind: "human"}, Path: "wiki/pages/101",
+					Author: SourceSignalAuthor{Label: "alice", Kind: "human"}, Path: "wiki/pages/101",
 				},
 				{Schema: "signal.v1", Op: "delete_all", Item: "bad", Revision: "r1"},
 				{Schema: "signal.v1", Op: "observe", Item: "confluence:ARCH:page:101", Revision: "rev-1", Title: "dup", Text: "dup"},
 			},
 		},
-		{SpaceKeys: []string{"ARCH"}, NextSince: "2026-12-27T12:05:00Z", Signals: []ConfluenceSignalV1{rev2}},
-		{SpaceKeys: []string{"ARCH"}, NextSince: "2026-12-27T12:05:00Z", Signals: []ConfluenceSignalV1{rev2}},
+		{Scope: "ARCH", OriginHost: "confluence.corp.example.com", NextSince: "2026-12-27T12:05:00Z", Signals: []SourceSignalV1{rev2}},
+		{Scope: "ARCH", OriginHost: "confluence.corp.example.com", NextSince: "2026-12-27T12:05:00Z", Signals: []SourceSignalV1{rev2}},
 	}
 }
 
@@ -105,117 +103,120 @@ func TestConfluenceBridgePollSanitizeDedupAndRetry(t *testing.T) {
 	syntheticPAT := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)
 	client := &fakeConfluenceClient{results: testConfluencePollResults(syntheticPAT)}
 
-	var delivered []ConfluenceSignalV1
+	var delivered []SourceSignalV1
 	failOnce := true
-	bridge, err := NewConfluenceBridge(client, ConfluenceSignalSinkFunc(func(_ context.Context, baseURL string, sig ConfluenceSignalV1) error {
-		if baseURL != "https://confluence.corp.example.com/wiki" {
-			t.Fatalf("unexpected baseURL %q", baseURL)
+	poller, err := NewSourceSignalPoller(client, SourceSignalSinkFunc(func(_ context.Context, d SourceSignalDelivery) error {
+		if d.OriginHost != "confluence.corp.example.com" {
+			t.Fatalf("unexpected origin_host %q", d.OriginHost)
 		}
-		if sig.Revision == "rev-2" && failOnce {
+		if d.Signal.Revision == "rev-2" && failOnce {
 			failOnce = false
 			return errors.New("transient pg error")
 		}
-		delivered = append(delivered, sig)
+		delivered = append(delivered, d.Signal)
 		return nil
-	}), ConfluenceBridgeConfig{
-		BaseURL:         "https://confluence.corp.example.com/wiki/",
-		SpaceKeys:       []string{"ARCH", "SEC"},
-		CQLFilter:       `label = "adr"`,
-		IncludeComments: false,
-		PollInterval:    20 * time.Millisecond,
-		MaxDedup:        2,
-		PublishedCommentIDs: func(context.Context) []string {
+	}), ManagedSourcePlugin{
+		PluginID:   testConfluenceSourcePluginID,
+		Scope:      "ARCH",
+		OriginHost: "https://confluence.corp.example.com/wiki/",
+		Config: map[string]any{
+			"base_url":         "https://confluence.corp.example.com/wiki/",
+			"space_keys":       []string{"ARCH", "SEC"},
+			"cql_filter":       `label = "adr"`,
+			"include_comments": false,
+		},
+	}, SourceSignalBridgeManagerOptions{
+		PollInterval: 20 * time.Millisecond,
+		MaxDedup:     2,
+		ExcludeIDs: func(context.Context, string) []string {
 			return []string{"5002"}
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewConfluenceBridge: %v", err)
+		t.Fatalf("NewSourceSignalPoller: %v", err)
 	}
-	if !slices.Equal(bridge.SpaceKeys(), []string{"ARCH", "SEC"}) {
-		t.Fatalf("unexpected space keys: %v", bridge.SpaceKeys())
+	if poller.plugin.OriginHost != "confluence.corp.example.com" {
+		t.Fatalf("unexpected normalized origin_host: %q", poller.plugin.OriginHost)
 	}
 
 	ctx := context.Background()
-	n, err := bridge.PollOnce(ctx)
+	n, err := poller.PollOnce(ctx)
 	if err != nil || n != 1 || len(delivered) != 1 {
 		t.Fatalf("poll 1: n=%d err=%v delivered=%d", n, err, len(delivered))
 	}
 	if strings.Contains(delivered[0].Text, "ghp_") {
 		t.Fatalf("secret leaked in delivered Confluence signal: %q", delivered[0].Text)
 	}
-	if st := bridge.Stats(); st.Since != "2026-12-27T12:00:00Z" || st.Duplicates != 1 || st.Delivered != 1 {
+	if st := poller.Stats(); st.Since != "2026-12-27T12:00:00Z" || st.Duplicates != 1 || st.Delivered != 1 {
 		t.Fatalf("unexpected stats after poll 1: %+v", st)
 	}
 
 	// Poll 2 fails sink delivery; since must remain at 12:00:00Z and rev-2 must not be marked seen.
-	if _, err := bridge.PollOnce(ctx); err == nil {
+	if _, err := poller.PollOnce(ctx); err == nil {
 		t.Fatal("poll 2 expected sink error")
 	}
-	if st := bridge.Stats(); st.Since != "2026-12-27T12:00:00Z" || st.Errors != 1 || st.LastError == "" {
+	if st := poller.Stats(); st.Since != "2026-12-27T12:00:00Z" || st.Errors != 1 || st.LastError == "" {
 		t.Fatalf("unexpected stats after failed poll 2: %+v", st)
 	}
 
 	// Poll 3 retries rev-2 and advances since.
-	n, err = bridge.PollOnce(ctx)
+	n, err = poller.PollOnce(ctx)
 	if err != nil || n != 1 || len(delivered) != 2 {
 		t.Fatalf("poll 3: n=%d err=%v delivered=%d", n, err, len(delivered))
 	}
-	if st := bridge.Stats(); st.Since != "2026-12-27T12:05:00Z" || st.LastError != "" || st.Delivered != 2 {
+	if st := poller.Stats(); st.Since != "2026-12-27T12:05:00Z" || st.LastError != "" || st.Delivered != 2 {
 		t.Fatalf("unexpected stats after poll 3: %+v", st)
 	}
 
-	// Verify PollUpdates received explicit include_comments=false, cql_filter, published_comment_ids, and since cursor.
+	// Verify PollSignals received config, exclude_ids, and since cursor.
 	if len(client.calls) != 3 || client.calls[1].Since != "2026-12-27T12:00:00Z" ||
-		client.calls[0].CQLFilter != `label = "adr"` ||
-		client.calls[0].IncludeComments == nil || *client.calls[0].IncludeComments ||
-		!slices.Equal(client.calls[0].PublishedCommentIDs, []string{"5002"}) {
+		client.calls[0].Config["cql_filter"] != `label = "adr"` ||
+		client.calls[0].Config["include_comments"] != false ||
+		!slices.Equal(client.calls[0].ExcludeIDs, []string{"5002"}) {
 		t.Fatalf("unexpected poll params: %+v", client.calls)
 	}
 }
 
 func TestConfluenceBridgeValidationConfigAndSandbox(t *testing.T) {
-	sink := ConfluenceSignalSinkFunc(func(context.Context, string, ConfluenceSignalV1) error { return nil })
+	sink := SourceSignalSinkFunc(func(context.Context, SourceSignalDelivery) error { return nil })
 	fc := &fakeConfluenceClient{}
-	if _, err := NewConfluenceBridge(nil, sink, ConfluenceBridgeConfig{BaseURL: "https://wiki.example.com"}); err == nil {
+	validPlugin := ManagedSourcePlugin{PluginID: testConfluenceSourcePluginID, OriginHost: "https://wiki.example.com"}
+	if _, err := NewSourceSignalPoller(nil, sink, validPlugin, SourceSignalBridgeManagerOptions{}); err == nil {
 		t.Fatal("expected error for nil client")
 	}
-	if _, err := NewConfluenceBridge(fc, nil, ConfluenceBridgeConfig{BaseURL: "https://wiki.example.com"}); err == nil {
+	if _, err := NewSourceSignalPoller(fc, nil, validPlugin, SourceSignalBridgeManagerOptions{}); err == nil {
 		t.Fatal("expected error for nil sink")
 	}
-	for _, bad := range []string{"", "http://wiki.example.com", "https://user:pass@wiki.example.com", "https://wiki.example.com?a=1"} {
-		if _, err := NewConfluenceBridge(fc, sink, ConfluenceBridgeConfig{BaseURL: bad}); err == nil {
-			t.Fatalf("expected validation error for base_url %q", bad)
+	for _, bad := range []string{"", "../bad", "bad/id", "bad id"} {
+		if _, err := NewSourceSignalPoller(fc, sink, ManagedSourcePlugin{PluginID: bad}, SourceSignalBridgeManagerOptions{}); err == nil {
+			t.Fatalf("expected validation error for plugin_id %q", bad)
 		}
 	}
-	if b, err := NewConfluenceBridge(fc, sink, ConfluenceBridgeConfig{BaseURL: "http://127.0.0.1:8090/wiki/"}); err != nil || b.BaseURL() != "http://127.0.0.1:8090/wiki" {
-		t.Fatalf("loopback base_url failed: b=%v err=%v", b, err)
+	if p, err := NewSourceSignalPoller(fc, sink, ManagedSourcePlugin{PluginID: testConfluenceSourcePluginID, OriginHost: "http://127.0.0.1:8090/wiki/"}, SourceSignalBridgeManagerOptions{}); err != nil || p.plugin.OriginHost != "127.0.0.1:8090" {
+		t.Fatalf("loopback origin_host failed: p=%v err=%v", p, err)
 	}
 
-	if _, ok := buildConfluenceBridgeConfig(map[string]any{"base_url": "https://wiki.example.com", "poll_enabled": false}, 0, 0, nil); ok {
-		t.Fatal("poll_enabled=false must disable Confluence bridge config")
+	for _, badHost := range []string{"", "https://user:pass@wiki.example.com", "ftp://wiki.example.com"} {
+		if got := NormalizeOriginHost(badHost); got != "" {
+			t.Fatalf("NormalizeOriginHost(%q) = %q, want empty", badHost, got)
+		}
 	}
-	cfg, ok := buildConfluenceBridgeConfig(map[string]any{
-		"base_url":              "https://wiki.example.com/confluence/",
-		"space_keys":            "ARCH, OPS",
-		"cql_filter":            "type = page",
-		"include_comments":      false,
-		"poll_interval_seconds": json.Number("45"),
-	}, 0, 0, nil)
-	if !ok || cfg.BaseURL != "https://wiki.example.com/confluence" || !slices.Equal(cfg.SpaceKeys, []string{"ARCH", "OPS"}) ||
-		cfg.IncludeComments || cfg.PollInterval != 45*time.Second || cfg.CQLFilter != "type = page" {
-		t.Fatalf("unexpected ConfluenceBridgeConfig: ok=%v cfg=%+v", ok, cfg)
+	if d := resolvePollInterval(0, map[string]any{"poll_interval_seconds": 45}); d != 45*time.Second {
+		t.Fatalf("resolvePollInterval = %v, want 45s", d)
 	}
 
 	m := testConfluenceManifest()
-	spec := buildConfluenceSandboxSpec(plugins.DiscoveredPlugin{BinaryPath: "/opt/plugins/vrn-plugin-confluence", Manifest: &m}, "/tmp/cf", map[string]any{"base_url": "https://wiki.example.com/confluence"})
-	if spec == nil || spec.NetworkMode != "allowlist_https" || !slices.Equal(spec.AllowedHosts, []string{"wiki.example.com"}) {
-		t.Fatalf("unexpected sandbox spec: %+v", spec)
+	if host := ResolveManifestOriginHost(&m, map[string]any{"base_url": "https://wiki.example.com/confluence"}); host != "wiki.example.com" {
+		t.Fatalf("ResolveManifestOriginHost(cfg) = %q, want wiki.example.com", host)
+	}
+	if host := ResolveManifestOriginHost(&m, nil); host != "confluence.corp.example.com" {
+		t.Fatalf("ResolveManifestOriginHost(manifest) = %q, want confluence.corp.example.com", host)
 	}
 }
 
-func setupConfluenceLifecycleRuntime(t *testing.T, sink ConfluenceSignalSink) (*Runtime, *http.ServeMux, string) {
+func setupConfluenceLifecycleRuntime(t *testing.T, sink SourceSignalSink) (*Runtime, *http.ServeMux, string) {
 	t.Helper()
-	pluginsDir, binPath := setupTestPluginFixtureWithManifest(t, "confluence", DefaultConfluencePluginID, testConfluenceManifest())
+	pluginsDir, binPath := setupTestPluginFixtureWithManifest(t, "confluence", testConfluenceSourcePluginID, testConfluenceManifest())
 	t.Setenv("VRN_PLUGINS_DIR", pluginsDir)
 	t.Setenv("HOME", t.TempDir())
 	rawKey := make([]byte, security.SecretKeySize)
@@ -238,7 +239,7 @@ func setupConfluenceLifecycleRuntime(t *testing.T, sink ConfluenceSignalSink) (*
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	rt, err := OpenRuntime(RuntimeOptions{AuthRoot: t.TempDir(), ProjectID: "proj-cf-life", Discover: &discOpts, Registry: reg, SecretBox: box, ConfluenceSink: sink})
+	rt, err := OpenRuntime(RuntimeOptions{AuthRoot: t.TempDir(), ProjectID: "proj-cf-life", Discover: &discOpts, Registry: reg, SecretBox: box, SourceSignalSink: sink})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
@@ -257,58 +258,62 @@ func TestConfluenceBridgeStartStopAndRuntimeLifecycle(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	var deliveredCount atomic.Int32
 	var cleanupCount atomic.Int32
-	signalCh := make(chan ConfluenceSignalV1, 4)
-	rt, mux, binPath := setupConfluenceLifecycleRuntime(t, ConfluenceSignalSinkFunc(func(_ context.Context, _ string, sig ConfluenceSignalV1) error {
+	signalCh := make(chan SourceSignalV1, 4)
+	rt, mux, binPath := setupConfluenceLifecycleRuntime(t, SourceSignalSinkFunc(func(_ context.Context, d SourceSignalDelivery) error {
 		deliveredCount.Add(1)
 		select {
-		case signalCh <- sig:
+		case signalCh <- d.Signal:
 		default:
 		}
 		return nil
 	}))
 
-	rt.SetConfluencePollTiming(15*time.Millisecond, 50*time.Millisecond)
-	rt.SetConfluenceClientFactory(func(_ *plugins.Registry, cfg ConfluenceBridgeConfig) (ConfluencePluginClient, func(context.Context) error, error) {
-		fc := &fakeConfluenceClient{
-			results: []ConfluencePollUpdatesResult{
-				{
-					SpaceKeys: cfg.SpaceKeys,
-					NextSince: "2026-12-27T13:00:00Z",
-					Signals: []ConfluenceSignalV1{
-						{Schema: "signal.v1", Op: "observe", Item: "confluence:ARCH:page:7", Revision: "r1", Title: "ARCH/7: Spec", Text: "Hello"},
+	rt.configureSourceManager(func(o *SourceSignalBridgeManagerOptions) {
+		o.PollInterval = 15 * time.Millisecond
+		o.MaxBackoff = 50 * time.Millisecond
+		o.ClientFactory = func(_ *plugins.Registry, plugin ManagedSourcePlugin) (SourcePollClient, func(context.Context) error, error) {
+			fc := &fakeConfluenceClient{
+				results: []SourcePollResult{
+					{
+						Scope:     plugin.Scope,
+						NextSince: "2026-12-27T13:00:00Z",
+						Signals: []SourceSignalV1{
+							{Schema: "signal.v1", Op: "observe", Item: "confluence:ARCH:page:7", Revision: "r1", Title: "ARCH/7: Spec", Text: "Hello"},
+						},
 					},
 				},
-			},
+			}
+			return fc, func(context.Context) error {
+				cleanupCount.Add(1)
+				return nil
+			}, nil
 		}
-		return fc, func(context.Context) error {
-			cleanupCount.Add(1)
-			return nil
-		}, nil
 	})
 
-	if rt.ConfluenceBridge() != nil {
-		t.Fatal("ConfluenceBridge must not start before plugin is trusted, configured, secret-set, and enabled")
+	if rt.SourceSignalManager().Poller(testConfluenceSourcePluginID) != nil {
+		t.Fatal("Confluence source poller must not start before plugin is trusted, configured, secret-set, and enabled")
 	}
 
 	binSHA, err := plugins.ComputeFileSHA256(binPath)
 	if err != nil {
 		t.Fatalf("ComputeFileSHA256: %v", err)
 	}
-	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+DefaultConfluencePluginID+"/trust", map[string]any{"binary_sha256": binSHA}, nil); rec.Code != http.StatusOK {
+	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+testConfluenceSourcePluginID+"/trust", map[string]any{"binary_sha256": binSHA}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("trust = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := doToolsJSONReq(t, mux, http.MethodPut, "/api/plugins/"+DefaultConfluencePluginID+"/secrets/api_token", map[string]any{"value": "test-pat-value"}, nil); rec.Code != http.StatusOK {
+	if rec := doToolsJSONReq(t, mux, http.MethodPut, "/api/plugins/"+testConfluenceSourcePluginID+"/secrets/api_token", map[string]any{"value": "test-pat-value"}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("secret = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+DefaultConfluencePluginID+"/config", map[string]any{"base_url": "https://confluence.corp.example.com/wiki", "space_keys": []string{"ARCH"}, "poll_enabled": true}, nil); rec.Code != http.StatusOK {
+	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+testConfluenceSourcePluginID+"/config", map[string]any{"base_url": "https://confluence.corp.example.com/wiki", "space_keys": []string{"ARCH"}, "poll_enabled": true}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("config = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+DefaultConfluencePluginID+"/enable", nil, nil); rec.Code != http.StatusOK {
+	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+testConfluenceSourcePluginID+"/enable", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	if rt.ConfluenceBridge() == nil || rt.ConfluenceBridge().BaseURL() != "https://confluence.corp.example.com/wiki" {
-		t.Fatalf("ConfluenceBridge failed to auto-start: %v", rt.ConfluenceBridge())
+	managed, ok := rt.SourceSignalManager().ManagedPlugin(testConfluenceSourcePluginID)
+	if !ok || !managed.PollActive || managed.OriginHost != "confluence.corp.example.com" || rt.SourceSignalManager().Poller(testConfluenceSourcePluginID) == nil {
+		t.Fatalf("Confluence source poller failed to auto-start: ok=%v managed=%+v", ok, managed)
 	}
 	select {
 	case sig := <-signalCh:
@@ -316,29 +321,29 @@ func TestConfluenceBridgeStartStopAndRuntimeLifecycle(t *testing.T) {
 			t.Fatalf("unexpected delivered signal: %+v", sig)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for auto-started ConfluenceBridge poll")
+		t.Fatal("timed out waiting for auto-started Confluence source poller")
 	}
 
-	// Disabling polling via config patch stops the bridge; re-enabling restarts it.
-	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+DefaultConfluencePluginID+"/config", map[string]any{"poll_enabled": false}, nil); rec.Code != http.StatusOK {
+	// Disabling polling via config patch stops the poller; re-enabling restarts it.
+	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+testConfluenceSourcePluginID+"/config", map[string]any{"poll_enabled": false}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("config disable poll = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.ConfluenceBridge() != nil {
-		t.Fatal("ConfluenceBridge must stop when poll_enabled becomes false")
+	if rt.SourceSignalManager().Poller(testConfluenceSourcePluginID) != nil {
+		t.Fatal("Confluence source poller must stop when poll_enabled becomes false")
 	}
-	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+DefaultConfluencePluginID+"/config", map[string]any{"poll_enabled": true}, nil); rec.Code != http.StatusOK {
+	if rec := doToolsJSONReq(t, mux, http.MethodPatch, "/api/plugins/"+testConfluenceSourcePluginID+"/config", map[string]any{"poll_enabled": true}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("config enable poll = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.ConfluenceBridge() == nil {
-		t.Fatal("ConfluenceBridge must restart when poll_enabled becomes true")
+	if rt.SourceSignalManager().Poller(testConfluenceSourcePluginID) == nil {
+		t.Fatal("Confluence source poller must restart when poll_enabled becomes true")
 	}
 
-	// Disabling the plugin stops the bridge and invokes cleanup.
-	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+DefaultConfluencePluginID+"/disable", nil, nil); rec.Code != http.StatusOK {
+	// Disabling the plugin stops the poller and invokes cleanup.
+	if rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/plugins/"+testConfluenceSourcePluginID+"/disable", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("disable = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.ConfluenceBridge() != nil {
-		t.Fatal("ConfluenceBridge must stop when plugin is disabled")
+	if rt.SourceSignalManager().Poller(testConfluenceSourcePluginID) != nil {
+		t.Fatal("Confluence source poller must stop when plugin is disabled")
 	}
 	if cleanupCount.Load() < 2 {
 		t.Fatalf("expected cleanup to be called on reconcile/disable, got %d", cleanupCount.Load())
@@ -347,32 +352,30 @@ func TestConfluenceBridgeStartStopAndRuntimeLifecycle(t *testing.T) {
 
 type fakeConfluenceRPCInvoker struct {
 	gotMethod string
-	gotParams ConfluencePollUpdatesParams
+	gotParams SourcePollParams
 }
 
 func (f *fakeConfluenceRPCInvoker) Call(_ context.Context, method string, params, out any) error {
 	f.gotMethod = method
-	if p, ok := params.(ConfluencePollUpdatesParams); ok {
+	if p, ok := params.(SourcePollParams); ok {
 		f.gotParams = p
 	}
-	if res, ok := out.(*ConfluencePollUpdatesResult); ok {
-		*res = ConfluencePollUpdatesResult{SpaceKeys: []string{"ARCH"}, NextSince: "2026-12-27T14:00:00Z"}
+	if res, ok := out.(*SourcePollResult); ok {
+		*res = SourcePollResult{Scope: "ARCH", NextSince: "2026-12-27T14:00:00Z"}
 	}
 	return nil
 }
 
 func TestNewRegistryConfluenceClientRPC(t *testing.T) {
-	if _, err := NewRegistryConfluenceClient(nil).PollUpdates(context.Background(), DefaultConfluencePluginID, ConfluencePollUpdatesParams{}); err == nil {
+	if _, err := NewRegistrySourcePollClient(nil).PollSignals(context.Background(), testConfluenceSourcePluginID, SourcePollParams{}); err == nil {
 		t.Fatal("expected error for nil RPC invoker")
 	}
-	inc := true
 	inv := &fakeConfluenceRPCInvoker{}
-	res, err := NewRegistryConfluenceClient(inv).PollUpdates(context.Background(), DefaultConfluencePluginID, ConfluencePollUpdatesParams{
-		SpaceKeys:       []string{"ARCH"},
-		IncludeComments: &inc,
+	res, err := NewRegistrySourcePollClient(inv).PollSignals(context.Background(), testConfluenceSourcePluginID, SourcePollParams{
+		Config: map[string]any{"space_keys": []string{"ARCH"}, "include_comments": true},
 	})
-	if err != nil || inv.gotMethod != confluenceMethodPollUpdates || res.NextSince != "2026-12-27T14:00:00Z" ||
-		!slices.Equal(inv.gotParams.SpaceKeys, []string{"ARCH"}) || inv.gotParams.IncludeComments == nil || !*inv.gotParams.IncludeComments {
+	if err != nil || inv.gotMethod != MethodSensorPoll || res.NextSince != "2026-12-27T14:00:00Z" ||
+		inv.gotParams.Config["include_comments"] != true {
 		t.Fatalf("unexpected RPC call result: method=%q params=%+v res=%+v err=%v", inv.gotMethod, inv.gotParams, res, err)
 	}
 }

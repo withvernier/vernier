@@ -572,20 +572,21 @@ func pluginsFor(a *App) (*plugindesk.Runtime, error) {
 	}
 	creds := credentials(a)
 	chatFacade := newAppChatSurfaceFacade(a)
+	sourceSink := NewAppSourceSignalSink(a)
 	rt, err := plugindesk.OpenRuntimeWithConfig(plugindesk.RuntimeOptions{
-		AuthRoot:       a.authRoot,
-		RepoRoot:       repoRoot,
-		ProjectID:      projectIDForIdentity(a),
-		IsRemote:       creds.IsRemote(),
-		OperatorToken:  creds.OperatorToken(),
-		ChatFacade:     chatFacade,
-		GitHubSink:     newAppGitHubSink(a),
-		ConfluenceSink: newAppConfluenceSink(a),
+		AuthRoot:         a.authRoot,
+		RepoRoot:         repoRoot,
+		ProjectID:        projectIDForIdentity(a),
+		IsRemote:         creds.IsRemote(),
+		OperatorToken:    creds.OperatorToken(),
+		ChatFacade:       chatFacade,
+		SourceSignalSink: sourceSink,
 	}, a.pluginCfg)
 	if err != nil {
 		return nil, err
 	}
 	rt.SetChatFacade(chatFacade)
+	rt.SetSourceSignalSink(sourceSink)
 	a.plugins = rt
 	return rt, nil
 }
