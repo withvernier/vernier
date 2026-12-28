@@ -65,7 +65,7 @@ SELECT DISTINCT ON (e.scenario)
 FROM review_scenario_evidence e
 JOIN review_request r ON r.id = e.request_id
 JOIN item i ON i.task_id = r.task_id
-WHERE ('VRN-' || i.number) = sqlc.arg(task_key)::text
+WHERE i.number = CASE WHEN upper(btrim(sqlc.arg(task_key)::text)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2), 'integer') THEN split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2)::int END
 ORDER BY e.scenario, e.id DESC;
 
 -- name: PRDeliveryListRunChecks :many
@@ -74,7 +74,7 @@ SELECT DISTINCT ON (o.check_key)
        o.passed::boolean AS passed
 FROM run_check_outcome o
 JOIN item i ON i.task_id = o.task_id
-WHERE ('VRN-' || i.number) = sqlc.arg(task_key)::text
+WHERE i.number = CASE WHEN upper(btrim(sqlc.arg(task_key)::text)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2), 'integer') THEN split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2)::int END
 ORDER BY o.check_key, o.id DESC;
 
 -- name: PRDeliveryTaskUpsert :exec
@@ -96,13 +96,13 @@ SELECT dt.task_key::text AS task_key,
        dt.source_branch::text AS source_branch,
        dt.reviewed_sha::text AS reviewed_sha
 FROM pr_delivery_tasks dt
-LEFT JOIN item i ON ('VRN-' || i.number) = dt.task_key
+LEFT JOIN item i ON i.number = CASE WHEN upper(btrim(dt.task_key)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(dt.task_key)), '-', 2), 'integer') THEN split_part(upper(btrim(dt.task_key)), '-', 2)::int END
 LEFT JOIN task t ON t.id = i.task_id
 WHERE dt.delivery_id = sqlc.arg(delivery_id)::bigint
 ORDER BY COALESCE(i.number, 0) ASC, dt.task_key ASC;
 
 -- name: PRDeliveryGetTaskMeta :one
-SELECT ('VRN-' || i.number)::text AS task_key,
+SELECT (split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 1) || '-' || i.number)::text AS task_key,
        t.title::text AS title,
        COALESCE(NULLIF(wr.branch, ''), NULLIF(gp.branch, ''), NULLIF(i.branch, ''), '')::text AS source_branch,
        COALESCE(NULLIF(gp.reviewed_commit, ''), NULLIF(rr.commits ->> sqlc.arg(repo)::text, ''), '')::text AS reviewed_sha
@@ -123,11 +123,11 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) gp ON true
 LEFT JOIN work_run wr ON wr.request_id = rr.id
-WHERE ('VRN-' || i.number) = sqlc.arg(task_key)::text;
+WHERE i.number = CASE WHEN upper(btrim(sqlc.arg(task_key)::text)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2), 'integer') THEN split_part(upper(btrim(sqlc.arg(task_key)::text)), '-', 2)::int END;
 
 -- name: PRDeliveryDiscoverBranchTasks :many
 SELECT DISTINCT ON (i.number)
-       ('VRN-' || i.number)::text AS task_key,
+       COALESCE(NULLIF(existing_dt.task_key, ''), (COALESCE(NULLIF(repo_prefix.prefix, ''), 'VRN') || '-' || i.number))::text AS task_key,
        t.title::text AS title,
        COALESCE(NULLIF(wr.branch, ''), NULLIF(gp.branch, ''), NULLIF(i.branch, ''), sqlc.arg(source_branch)::text)::text AS source_branch,
        COALESCE(NULLIF(gp.reviewed_commit, ''), NULLIF(rr.commits ->> sqlc.arg(repo)::text, ''), '')::text AS reviewed_sha
@@ -137,6 +137,22 @@ JOIN review_request rr ON rr.task_id = i.task_id AND rr.part IS NOT NULL
 LEFT JOIN decision d ON d.request_id = rr.id
 LEFT JOIN git_proof gp ON gp.request_id = rr.id AND gp.repo = sqlc.arg(repo)::text
 LEFT JOIN work_run wr ON wr.request_id = rr.id
+LEFT JOIN LATERAL (
+    SELECT upper(btrim(dt.task_key)) AS task_key
+    FROM pr_delivery_tasks dt JOIN pr_deliveries pd ON pd.id = dt.delivery_id
+    WHERE pd.repo = sqlc.arg(repo)::text AND i.number = CASE WHEN upper(btrim(dt.task_key)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(dt.task_key)), '-', 2), 'integer') THEN split_part(upper(btrim(dt.task_key)), '-', 2)::int END
+    ORDER BY pd.updated_at DESC, pd.id DESC LIMIT 1
+) existing_dt ON true
+LEFT JOIN LATERAL (
+    SELECT split_part(upper(btrim(k.task_key)), '-', 1) AS prefix
+    FROM (
+        SELECT pd.task_key, pd.updated_at, pd.id FROM pr_deliveries pd WHERE pd.repo = sqlc.arg(repo)::text AND pd.task_key <> ''
+        UNION ALL
+        SELECT dt.task_key, pd.updated_at, pd.id FROM pr_delivery_tasks dt JOIN pr_deliveries pd ON pd.id = dt.delivery_id WHERE pd.repo = sqlc.arg(repo)::text
+    ) k
+    WHERE upper(btrim(k.task_key)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$'
+    ORDER BY k.updated_at DESC, k.id DESC LIMIT 1
+) repo_prefix ON true
 WHERE t.kind = 'work'
   AND COALESCE(d.verdict, 'approve') = 'approve'
   AND (
@@ -165,7 +181,10 @@ WITH latest AS (
     FROM review_scenario_evidence e
     JOIN review_request r ON r.id = e.request_id
     JOIN item i ON i.task_id = r.task_id
-    WHERE ('VRN-' || i.number) = ANY(sqlc.arg(task_keys)::text[])
+    WHERE i.number = ANY(ARRAY(
+        SELECT CASE WHEN upper(btrim(tk.raw)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(tk.raw)), '-', 2), 'integer') THEN split_part(upper(btrim(tk.raw)), '-', 2)::int END
+        FROM unnest(sqlc.arg(task_keys)::text[]) AS tk(raw)
+    ))
     ORDER BY i.task_id, e.scenario, e.id DESC
 )
 SELECT name::text AS name,
@@ -181,7 +200,10 @@ WITH latest AS (
            o.passed::boolean AS passed
     FROM run_check_outcome o
     JOIN item i ON i.task_id = o.task_id
-    WHERE ('VRN-' || i.number) = ANY(sqlc.arg(task_keys)::text[])
+    WHERE i.number = ANY(ARRAY(
+        SELECT CASE WHEN upper(btrim(tk.raw)) ~ '^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' AND pg_input_is_valid(split_part(upper(btrim(tk.raw)), '-', 2), 'integer') THEN split_part(upper(btrim(tk.raw)), '-', 2)::int END
+        FROM unnest(sqlc.arg(task_keys)::text[]) AS tk(raw)
+    ))
     ORDER BY i.task_id, o.check_key, o.id DESC
 )
 SELECT name::text AS name,

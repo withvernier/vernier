@@ -249,3 +249,65 @@ func TestPublishedResultStaleInputAndWithdrawalLifecycle(t *testing.T) {
 		t.Fatalf("withdrawn result reverted on stale_input: %+v", stillWithdrawn)
 	}
 }
+
+func TestPublishedResultCustomTaskPrefixLeakProtection(t *testing.T) {
+	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	t.Run("custom prefix blocks custom internal IDs in summary identifiers and basis", func(t *testing.T) {
+		in := basePublishedResultInput(t0)
+		in.TaskPrefix = "app"
+		in.Basis = append(in.Basis,
+			PublishedBasisInput{Ref: "task:APP-42", Kind: "task", Tier: TrustTierT1, Origin: "human_direct", Allowed: true},
+			PublishedBasisInput{Ref: "adr:ADR-0056", Kind: "adr", Tier: TrustTierT1, Origin: "human_direct", Title: "Follow-up for app-42", Allowed: true},
+		)
+
+		res, err := ProjectPublishedResult(in)
+		if err != nil {
+			t.Fatalf("ProjectPublishedResult(APP): %v", err)
+		}
+		if len(res.Basis) != 2 {
+			t.Fatalf("basis len = %d (%+v); want 2 safe items excluding APP-42 basis leaks", len(res.Basis), res.Basis)
+		}
+
+		for _, leak := range []string{"Closed APP-42", "Merged app-42 in release"} {
+			bad := basePublishedResultInput(t0)
+			bad.TaskPrefix = "APP"
+			bad.Summary = leak
+			if _, err := ProjectPublishedResult(bad); err == nil {
+				t.Fatalf("expected error for leaking custom task ID summary %q", leak)
+			}
+		}
+
+		badRef := basePublishedResultInput(t0)
+		badRef.TaskPrefix = "APP"
+		badRef.ResultRef = "APP-42"
+		if _, err := ProjectPublishedResult(badRef); err == nil {
+			t.Fatal("expected error when result_ref exposes custom internal task ID APP-42")
+		}
+
+		badExt := basePublishedResultInput(t0)
+		badExt.TaskPrefix = "APP"
+		badExt.ExternalKey = "app-42"
+		if _, err := ProjectPublishedResult(badExt); err == nil {
+			t.Fatal("expected error when external_key exposes custom internal task ID app-42")
+		}
+	})
+
+	t.Run("default VRN control case remains protected when prefix omitted or invalid", func(t *testing.T) {
+		for _, prefix := range []string{"", "   ", "bad-prefix"} {
+			bad := basePublishedResultInput(t0)
+			bad.TaskPrefix = prefix
+			bad.Summary = "Closed VRN-1344"
+			if _, err := ProjectPublishedResult(bad); err == nil {
+				t.Fatalf("prefix=%q: expected error for VRN-1344 leak", prefix)
+			}
+
+			ok := basePublishedResultInput(t0)
+			ok.TaskPrefix = prefix
+			ok.Summary = "External partner ticket APP-42 verified"
+			if _, err := ProjectPublishedResult(ok); err != nil {
+				t.Fatalf("prefix=%q: unexpected error for non-internal key APP-42: %v", prefix, err)
+			}
+		}
+	})
+}
