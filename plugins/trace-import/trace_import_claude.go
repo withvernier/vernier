@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bufio"
@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 const (

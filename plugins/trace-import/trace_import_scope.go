@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"vernier/internal/gitcheck"
-	"vernier/internal/projectid"
+	gitcheck "vernier/plugins/trace-import/internal/gitcmd"
+	"vernier/plugins/trace-import/internal/projectid"
 )
 
 const (

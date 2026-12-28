@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 // importAgyTraceSessions supports workspaces.json (a list of workspacePath

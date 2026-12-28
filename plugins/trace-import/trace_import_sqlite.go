@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"context"

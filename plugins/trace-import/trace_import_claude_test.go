@@ -1,4 +1,4 @@
-package main
+package traceimport
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/coordinator"
+	"vernier/plugins/trace-import/internal/coordinator"
 )
 
 func TestClaudeTraceImportVerifiesCwdAndKeepsLinkedTools(t *testing.T) {
