@@ -403,7 +403,7 @@ func (b *TelegramBridge) sendReplyFull(ctx context.Context, ev TelegramInboundEv
 		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
 		text, parseMode, awaitingReturnReason, replyMarkup = telegramSecretBlockedMsg, "", false, nil
 	}
-	chunks := chunkTelegramText(text, maxTelegramReplyRunes)
+	chunks := chunkTelegramMessage(text, parseMode, maxTelegramReplyRunes)
 	for i, chunk := range chunks {
 		replyTo := int64(0)
 		var markup any
