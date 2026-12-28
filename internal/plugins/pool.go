@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -522,6 +523,16 @@ func (r *Registry) verifyInitSchemaPin(initRes pluginapi.InitializeResult, pin T
 	}
 	hashFn := r.opts.ToolSchemaHashFunc
 	if hashFn == nil {
+		if slices.Contains(initRes.Manifest.Capabilities, pluginapi.CapabilityToolsProvide) {
+			if pin.ConfigSchemaSHA256 == "" {
+				return nil
+			}
+			gotCfg, err := ComputeConfigSchemaSHA256(initRes.Manifest)
+			if err != nil {
+				return err
+			}
+			return VerifyToolSchemaPin(gotCfg, pin.ConfigSchemaSHA256)
+		}
 		hashFn = func(res pluginapi.InitializeResult) (string, error) { return ComputeToolSchemaSHA256(res.Manifest) }
 	}
 	gotHash, err := hashFn(initRes)
