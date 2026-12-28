@@ -53,6 +53,7 @@ type (
 		TaskKey          string `json:"task_key,omitempty"`
 		QuestionID       string `json:"question_id,omitempty"`
 		ReviewID         string `json:"review_id,omitempty"`
+		LetterID         string `json:"letter_id,omitempty"`
 		Rev              int64  `json:"rev,omitempty"`
 		Action           string `json:"action,omitempty"`
 		Command          string `json:"command,omitempty"`
@@ -212,7 +213,12 @@ func NewTelegramBridge(client TelegramPluginClient, actions TelegramDeskActions,
 		OnReply: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
 			return captureTelegramReply(ctx, "Ответ записан.", func() (string, error) { return b.actions.AnswerQuestion(ctx, cmd.TaskKey, cmd.QuestionID, cmd.Text) })
 		},
-		OnCommand: b.handleCommand,
+		OnCommand: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
+			if cmd.Action == telegramProposalCmd {
+				return captureTelegramReply(ctx, "", func() (string, error) { return b.handleDecideProposalCommand(ctx, cmd) })
+			}
+			return b.handleCommand(ctx, cmd)
+		},
 		OnDecision: func(ctx context.Context, cmd pluginapi.IngressCommand) error {
 			return captureTelegramReply(ctx, fmt.Sprintf("Решение %s для review #%d (rev %d) применено.", cmd.Action, cmd.ReviewID, cmd.Rev), func() (string, error) {
 				return b.actions.DecideReview(ctx, cmd.ReviewID, cmd.Rev, cmd.Action, strings.TrimSpace(cmd.Text))
@@ -269,17 +275,10 @@ func (b *TelegramBridge) Stop(ctx context.Context) error {
 		return nil
 	}
 	cancel()
-	waitAll := func() {
-		<-done
-		b.promptWG.Wait()
-		b.flushStateWorker()
-	}
+	waitAll := func() { <-done; b.promptWG.Wait(); b.flushStateWorker() }
 	if ctx != nil && ctx.Done() != nil {
 		finished := make(chan struct{})
-		go func() {
-			defer close(finished)
-			waitAll()
-		}()
+		go func() { defer close(finished); waitAll() }()
 		select {
 		case <-finished:
 			return nil
