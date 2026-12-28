@@ -406,3 +406,111 @@ func TestTelegramBridgeReplyWithoutQuestionIDFallsBackToPrompt(t *testing.T) {
 		t.Fatalf("group replies = %+v, want only AnswerQuestion reply for q-77", groupReplies)
 	}
 }
+
+type fakeAckCallbackClient struct {
+	fakeTelegramPluginClient
+	acks []TelegramAckCallbackParams
+}
+
+func (c *fakeAckCallbackClient) AckCallback(_ context.Context, _ string, params TelegramAckCallbackParams) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acks = append(c.acks, params)
+	return nil
+}
+
+func TestTelegramP0HardeningHTMLChunkingMarkdownSanitizeReplayAndCardTitle(t *testing.T) {
+	// 1. RenderMarkdownToTelegramHTML: nested inline code inside links (no TGPH leak) + __dunder__ preserved.
+	nested := "Смотри [`internal/desk/api.go`](https://example.com/a) и __init__ / foo__bar__baz / __жирный текст__."
+	rendered := RenderMarkdownToTelegramHTML(nested)
+	if strings.Contains(rendered, "TGPH") || strings.Contains(rendered, "\x00") {
+		t.Fatalf("placeholder leaked in rendered HTML: %q", rendered)
+	}
+	for _, want := range []string{
+		`<a href="https://example.com/a"><code>internal/desk/api.go</code></a>`,
+		"__init__",
+		"foo__bar__baz",
+		"<b>жирный текст</b>",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered HTML missing %q:\n%s", want, rendered)
+		}
+	}
+
+	// Many inline code tokens (> 700) must not overflow placeholder encoding.
+	var manyCode strings.Builder
+	for i := range 700 {
+		if i > 0 {
+			manyCode.WriteByte(' ')
+		}
+		fmt.Fprintf(&manyCode, "`c%d`", i)
+	}
+	renderedMany := RenderMarkdownToTelegramHTML(manyCode.String())
+	if strings.Contains(renderedMany, "TGPH") || !strings.Contains(renderedMany, "<code>c699</code>") {
+		t.Fatalf("many-token markdown render failed or leaked placeholder")
+	}
+
+	// 2. HTML-aware chunking balances <pre><code> and <b> across chunk boundaries without cutting tags.
+	longHTML := "<b>Заголовок</b>\n<pre><code>" + strings.Repeat("line := a &amp; b\n", 300) + "</code></pre>"
+	chunks := chunkTelegramMessage(longHTML, telegramParseModeHTML, 400)
+	if len(chunks) < 2 {
+		t.Fatalf("expected >= 2 HTML chunks, got %d", len(chunks))
+	}
+	for i, ch := range chunks {
+		if strings.Count(ch, "<pre>") != strings.Count(ch, "</pre>") ||
+			strings.Count(ch, "<code>") != strings.Count(ch, "</code>") ||
+			strings.Count(ch, "<b>") != strings.Count(ch, "</b>") {
+			t.Fatalf("chunk %d has unbalanced HTML tags:\n%s", i, ch)
+		}
+	}
+
+	// 3. Raw Go/pgx/bridge error sanitization.
+	errCases := []struct {
+		raw       string
+		want      string
+		forbidden string
+	}{
+		{"no rows in result set", "запись не найдена", "no rows"},
+		{"plugins: duplicate ingress decision 42:7", "уже обработан", "plugins: duplicate"},
+		{"context deadline exceeded", "время ожидания", "deadline exceeded"},
+		{"telegram bridge: invalid question_id", "invalid question_id", "telegram bridge:"},
+	}
+	for _, tc := range errCases {
+		got := formatTelegramErrorReply(errors.New(tc.raw))
+		if !strings.Contains(got, tc.want) || strings.Contains(strings.ToLower(got), strings.ToLower(tc.forbidden)) {
+			t.Fatalf("formatTelegramErrorReply(%q) = %q, want %q without %q", tc.raw, got, tc.want, tc.forbidden)
+		}
+	}
+
+	// 4. ErrIngressReplay callback acks with Accepted=true (removes stale buttons) and clean toast.
+	ackClient := &fakeAckCallbackClient{
+		fakeTelegramPluginClient: fakeTelegramPluginClient{
+			batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
+				NextOffset: 902,
+				Events: []TelegramInboundEvent{
+					{Kind: "decision_callback", UpdateID: 901, MessageID: 77, CallbackQueryID: "cb-1", UserID: "86481605", ChatID: "86481605", ChatType: "private", ReviewID: "42", Rev: 7, Action: "approve"},
+					{Kind: "decision_callback", UpdateID: 902, MessageID: 77, CallbackQueryID: "cb-2", UserID: "86481605", ChatID: "86481605", ChatType: "private", ReviewID: "42", Rev: 7, Action: "approve"},
+				},
+			}}},
+		},
+	}
+	bridge := newTestTelegramBridge(t, ackClient, &fakeTelegramDeskActions{}, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "86481605", AllowRemoteDecisions: true,
+	}, pluginapi.NotifyRedactionSummary)
+	if n, err := bridge.PollOnce(context.Background()); err != nil || n != 1 {
+		t.Fatalf("PollOnce(replay callback) = (%d, %v), want (1, nil)", n, err)
+	}
+	if len(ackClient.acks) != 2 {
+		t.Fatalf("acks = %d, want 2 (%+v)", len(ackClient.acks), ackClient.acks)
+	}
+	replayAck := ackClient.acks[1]
+	if !replayAck.Accepted || replayAck.AwaitingReason || replayAck.AckText != "Уже обработано ранее" {
+		t.Fatalf("replay ack = %+v, want Accepted=true AwaitingReason=false AckText='Уже обработано ранее'", replayAck)
+	}
+
+	// 5. Action Card notify title must not include redundant [Карточка #N] prefix.
+	title := formatActionCardNotifyTitle(TelegramActionCard{ID: 51, TaskKey: "VRN-1354", Part: "R2", Title: "Запустить волну"})
+	if strings.Contains(title, "[Карточка #51]") || title != "VRN-1354 R2 — Запустить волну" {
+		t.Fatalf("formatActionCardNotifyTitle = %q, want 'VRN-1354 R2 — Запустить волну'", title)
+	}
+}

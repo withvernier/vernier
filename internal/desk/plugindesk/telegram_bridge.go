@@ -336,7 +336,7 @@ func (b *TelegramBridge) processEvent(ctx context.Context, ev TelegramInboundEve
 	reply, replyMarkup := telegramReplyState{}, telegramReplyMarkupState{}
 	reqCtx := context.WithValue(context.WithValue(context.WithValue(ctx, telegramReplyCtxKey{}, &reply), telegramReplyMarkupCtxKey{}, &replyMarkup), telegramEventCtxKey{}, ev)
 	if err := b.handleWithStateDedup(reqCtx, ev, cmd); err != nil {
-		b.ackCallbackResult(ctx, ev, false, err)
+		b.ackCallbackResult(ctx, ev, errors.Is(err, plugins.ErrIngressReplay), err)
 		b.handleGateError(ctx, ev, cmd, err)
 		return false
 	}
