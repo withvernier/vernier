@@ -12,7 +12,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -435,12 +434,7 @@ func callDeskOperatorPlugin(env *ctxRunEnv, method, reqPath string, payload any,
 		return nil, err
 	}
 	hc := &http.Client{Timeout: timeout, Transport: tr}
-	tokens := loadOperatorTokenCandidates(env.port, probeDataDirFromContext(ctx))
-	for _, cand := range []string{env.rawToken, env.target.Token, os.Getenv("VRN_OPERATOR_TOKEN")} {
-		if tok := strings.TrimSpace(cand); tok != "" && !slices.Contains(tokens, tok) {
-			tokens = append([]string{tok}, tokens...)
-		}
-	}
+	tokens := resolveLocalOperatorTokens(env, env.port, probeDataDirFromContext(ctx), nil)
 	if len(tokens) == 0 {
 		return nil, errors.New("operator token for vrn-desk not found (run 'vrn desk start')")
 	}

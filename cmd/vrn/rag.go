@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 
 	"vernier/internal/agentcli"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/runtimeconfig"
 )
 
 func init() {
@@ -389,10 +389,7 @@ func callDeskOperatorRAG(env *ctxRunEnv, method, reqPath string, payload any, ti
 	}
 	hc := &http.Client{Timeout: timeout, Transport: tr}
 
-	tokens := loadOperatorTokenCandidates(env.port, probeDataDirFromContext(ctx))
-	if envTok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); envTok != "" {
-		tokens = append([]string{envTok}, tokens...)
-	}
+	tokens := resolveLocalOperatorTokens(env, env.port, probeDataDirFromContext(ctx), nil)
 	if len(tokens) == 0 {
 		return nil, errors.New("токен оператора vrn-desk не найден (запустите vrn desk start)")
 	}
@@ -467,4 +464,56 @@ func writePrettyJSON(out io.Writer, raw []byte) error {
 	}
 	_, err := out.Write(raw)
 	return err
+}
+
+// cliRuntimeConfig holds CLI-level settings resolved via the unified runtimeconfig layer
+// and bootstrap CLI lookup without ad-hoc os.Getenv calls across command handlers.
+type cliRuntimeConfig struct {
+	DeskBin          string
+	DataDir          string
+	OperatorToken    string
+	PluginsDir       string
+	PluginsCustomDir string
+}
+
+func resolveCLIRuntimeConfig(lookup func(string) (string, bool)) cliRuntimeConfig {
+	if lookup == nil {
+		lookup = lookupFromEnviron(nil)
+	}
+	get := func(key string) string {
+		v, _ := lookup(key)
+		return strings.TrimSpace(v)
+	}
+	cfg := cliRuntimeConfig{
+		DeskBin:       get("VRN_DESK_BIN"),
+		DataDir:       get("VRN_DATA_DIR"),
+		OperatorToken: get("VRN_OPERATOR_TOKEN"),
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{LookupEnv: lookup}); err == nil {
+		cfg.PluginsDir = strings.TrimSpace(snap.Config.Plugins.Dir)
+		if customDir := strings.TrimSpace(snap.Config.Plugins.CustomDir); customDir != "" && runtimeconfig.BoolValue(snap.Config.Plugins.AllowCustom, true) {
+			cfg.PluginsCustomDir = customDir
+		}
+	}
+	return cfg
+}
+
+func resolveLocalOperatorTokens(env *ctxRunEnv, port int, dataDir string, lookup func(string) (string, bool)) []string {
+	cfg := resolveCLIRuntimeConfig(lookup)
+	var tokens []string
+	add := func(raw string) {
+		if tok := strings.TrimSpace(raw); tok != "" && !slices.Contains(tokens, tok) {
+			tokens = append(tokens, tok)
+		}
+	}
+	// Strict priority: CLI (--token / target token) > env (VRN_OPERATOR_TOKEN) > dataDir/default operator.token files.
+	if env != nil {
+		add(env.rawToken)
+		add(env.target.Token)
+	}
+	add(cfg.OperatorToken)
+	for _, tok := range loadOperatorTokenCandidates(port, dataDir) {
+		add(tok)
+	}
+	return tokens
 }

@@ -62,7 +62,8 @@ type pluginDoctorReport struct {
 
 func defaultPluginDiscoverOptions() plugins.DiscoverOptions {
 	userDir, _ := defaultUserPluginsDir()
-	return plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR")), UserDir: userDir}
+	cfg := resolveCLIRuntimeConfig(nil)
+	return plugins.DiscoverOptions{PluginsDir: cfg.PluginsDir, CustomDir: cfg.PluginsCustomDir, UserDir: userDir}
 }
 
 func defaultUserPluginsDir() (string, error) {

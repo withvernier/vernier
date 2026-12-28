@@ -21,6 +21,8 @@ import (
 
 	"github.com/alecthomas/kong"
 	"gopkg.in/yaml.v3"
+	"vernier/internal/coordinator"
+	"vernier/internal/coordinator/acp"
 	"vernier/internal/desk"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/runtimeconfig"
@@ -108,16 +110,16 @@ const backupUsage = `vrn-desk backup COMMAND
 
 type deskServeCLI struct {
 	Data                  string `name:"data" help:"Отдельный каталог приложения"`
-	Mode                  string `name:"mode" env:"VRN_MODE" help:"Режим сервера: local (по умолчанию) или remote (или VRN_MODE)"`
+	Mode                  string `name:"mode" help:"Режим сервера: local (по умолчанию) или remote (или VRN_MODE)"`
 	Listen                string `name:"listen" default:"127.0.0.1" help:"Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker; любой IP в remote)"`
 	Port                  int    `name:"port" default:"8791" help:"Локальный порт HTTP"`
-	PublicHost            string `name:"public-host" env:"VRN_DOCKER_PUBLIC_HOST" help:"Ожидаемый заголовок Host (loopback в local, произвольный хост в remote)"`
-	PublicURL             string `name:"public-url" env:"VRN_PUBLIC_URL" help:"Публичный URL сервера, например https://desk.example.com (или VRN_PUBLIC_URL)"`
-	TrustedProxies        string `name:"trusted-proxies" env:"VRN_TRUSTED_PROXIES" help:"Список доверенных reverse-proxy IP/CIDR через запятую (или VRN_TRUSTED_PROXIES)"`
-	RAGAllowedRoots       string `name:"rag-allowed-roots" env:"VRN_RAG_ALLOWED_ROOTS" help:"Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)"`
-	RunnerAllowedBinaries string `name:"runner-allowed-binaries" env:"VRN_RUNNER_ALLOWED_BINARIES" help:"Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)"`
-	MCPAllowedOrigins     string `name:"mcp-allowed-origins" env:"VRN_TRUSTED_MCP_ORIGINS" help:"Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)"`
-	DatabaseURL           string `name:"database-url" env:"VRN_DATABASE_URL" help:"Строка подключения внешнего PostgreSQL 17+ (или VRN_DATABASE_URL / DATABASE_URL)"`
+	PublicHost            string `name:"public-host" help:"Ожидаемый заголовок Host (loopback в local, произвольный хост в remote)"`
+	PublicURL             string `name:"public-url" help:"Публичный URL сервера, например https://desk.example.com (или VRN_PUBLIC_URL)"`
+	TrustedProxies        string `name:"trusted-proxies" help:"Список доверенных reverse-proxy IP/CIDR через запятую (или VRN_TRUSTED_PROXIES)"`
+	RAGAllowedRoots       string `name:"rag-allowed-roots" help:"Дополнительные разрешённые каталоги RAG в remote-режиме через запятую (или VRN_RAG_ALLOWED_ROOTS)"`
+	RunnerAllowedBinaries string `name:"runner-allowed-binaries" help:"Белый список имён бинарников раннеров в remote-режиме через запятую (или VRN_RUNNER_ALLOWED_BINARIES)"`
+	MCPAllowedOrigins     string `name:"mcp-allowed-origins" help:"Доверенные HTTPS origins MCP для ACP через запятую (или VRN_TRUSTED_MCP_ORIGINS)"`
+	DatabaseURL           string `name:"database-url" help:"Строка подключения внешнего PostgreSQL 17+ (или VRN_DATABASE_URL / DATABASE_URL)"`
 	DBMaxConns            int    `name:"db-max-conns" default:"0" help:"Максимальное число подключений к PostgreSQL (или VRN_DB_MAX_CONNS)"`
 	ContainerMode         bool   `name:"container-mode" help:"Контейнерный режим прав доступа к каталогам и конфигам (или VRN_CONTAINER_MODE)"`
 	Repo                  string `name:"repo" help:"Локальный Git-репозиторий для проверки своих задач"`
@@ -125,8 +127,8 @@ type deskServeCLI struct {
 	Project               bool   `name:"project" help:"Рабочий режим без учебных данных, требуется -repo"`
 	Maildir               string `name:"maildir" help:"Каталог входящих файлов .eml"`
 	Notify                bool   `name:"notify" help:"Отправлять нативные Desktop-уведомления ОС о новых запросах L1–L3"`
-	UIDir                 string `name:"ui-dir" env:"VRN_UI_DIR" help:"Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)"`
-	PGMode                string `name:"pg-mode" env:"VRN_PG_MODE" help:"Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)"`
+	UIDir                 string `name:"ui-dir" help:"Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)"`
+	PGMode                string `name:"pg-mode" help:"Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)"`
 	PluginsDir            string `name:"plugins-dir" help:"Каталог официальных out-of-process плагинов (или VRN_PLUGINS_DIR)"`
 	PluginsCustomDir      string `name:"plugins-custom-dir" help:"Каталог пользовательских плагинов (или VRN_PLUGINS_CUSTOM_DIR)"`
 	PluginsPinsFile       string `name:"plugins-pins-file" help:"Файл закреплённых SHA-256 пинов плагинов (или VRN_PLUGIN_PINS_FILE)"`
@@ -262,28 +264,21 @@ func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (ser
 	if err != nil {
 		return serveOptions{}, plugindesk.PluginConfig{}, "", false, false, err
 	}
-	pluginEnv, defaultDir := plugindesk.PluginConfigFromEnv(), filepath.Join(home, ".vernier")
+	defaultDir := filepath.Join(home, ".vernier")
 	if !hasDeskFlagExplicit(kctx, "data") {
 		cli.Data = defaultDir
 	}
-	if !hasDeskFlagExplicit(kctx, "plugins-dir") {
-		cli.PluginsDir = pluginEnv.PluginsDir
+	if !hasDeskFlagExplicit(kctx, "listen") {
+		cli.Listen = ""
 	}
-	if !hasDeskFlagExplicit(kctx, "plugins-custom-dir") {
-		cli.PluginsCustomDir = pluginEnv.CustomDir
-	}
-	if !hasDeskFlagExplicit(kctx, "plugins-pins-file") {
-		cli.PluginsPinsFile = pluginEnv.PinsFile
-	}
-	if !hasDeskFlagExplicit(kctx, "container-mode") {
-		cli.ContainerMode = runtimeconfig.IsContainerMode()
+	if !hasDeskFlagExplicit(kctx, "port") {
+		if snap, loadErr := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); loadErr == nil && snap.Config.Server.Port > 0 {
+			cli.Port = 0
+		}
 	}
 	notifyExplicit, allowCustomExplicit := hasDeskFlagExplicit(kctx, "notify"), hasDeskFlagExplicit(kctx, "plugins-allow-custom")
 	if !notifyExplicit {
 		cli.Notify = desk.NotifyEnabledFromEnv()
-	}
-	if !allowCustomExplicit {
-		cli.PluginsAllowCustom = pluginEnv.AllowCustom
 	}
 	if !cli.Project && cli.Data == defaultDir {
 		cli.Data = filepath.Join(home, ".vernier-demo")
@@ -337,11 +332,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if err := os.Setenv("VRN_PG_MODE", string(parsedMode)); err != nil {
-			log.Fatal(err)
-		}
+		pgMode = string(parsedMode)
 	}
-	if err := serveWithPluginConfig(ctx, opts, pluginCfg, allowCustomExplicit); err != nil {
+	if err := serveWithPluginConfig(ctx, opts, pluginCfg, allowCustomExplicit, pgMode); err != nil {
 		os.Exit(writeServeError(os.Stderr, err))
 	}
 }
@@ -429,12 +422,7 @@ func resolveBackupTarget(backupFlag, fileFlag string, args []string) (string, er
 }
 
 func resolveServeAddresses(listen string, port int, publicHost string) (string, string, error) {
-	resolved, err := resolveServeConfig(serveOptions{
-		Listen:     listen,
-		Port:       port,
-		Mode:       string(desk.ModeLocal),
-		PublicHost: publicHost,
-	})
+	resolved, err := resolveServeConfig(serveOptions{Listen: listen, Port: port, Mode: string(desk.ModeLocal), PublicHost: publicHost})
 	if err != nil {
 		return "", "", err
 	}
@@ -442,20 +430,37 @@ func resolveServeAddresses(listen string, port int, publicHost string) (string, 
 }
 
 func serveWithOptions(ctx context.Context, opts serveOptions) error {
-	return serveWithPluginConfig(ctx, opts, plugindesk.PluginConfigFromEnv(), false)
+	return serveWithPluginConfig(ctx, opts, plugindesk.PluginConfig{}, false, "")
 }
 
-func serveWithPluginConfig(ctx context.Context, opts serveOptions, pluginCfg plugindesk.PluginConfig, allowCustomExplicit bool) error {
+func serveWithPluginConfig(ctx context.Context, opts serveOptions, pluginCfg plugindesk.PluginConfig, allowCustomExplicit bool, pgMode string) error {
 	resolved, err := resolveServeConfig(opts)
 	if err != nil {
 		return err
 	}
-	if resolved.ServerConfig.IsRemote() && !allowCustomExplicit && strings.TrimSpace(os.Getenv("VRN_PLUGINS_ALLOW_CUSTOM")) == "" {
+	if resolved.Snapshot != nil {
+		if pgMode != "" {
+			updated := *resolved.Snapshot
+			updated.Config.Database.Mode = pgMode
+			runtimeconfig.SetCurrentSnapshot(&updated)
+			resolved.Snapshot, resolved.DatabaseMode = &updated, pgMode
+		}
+		rcPlugins := plugindesk.PluginConfigFromRuntimeConfig(resolved.Snapshot.Config.Plugins)
+		pluginCfg.PluginsDir = cmp.Or(strings.TrimSpace(pluginCfg.PluginsDir), rcPlugins.PluginsDir)
+		pluginCfg.CustomDir = cmp.Or(strings.TrimSpace(pluginCfg.CustomDir), rcPlugins.CustomDir)
+		pluginCfg.PinsFile = cmp.Or(strings.TrimSpace(pluginCfg.PinsFile), rcPlugins.PinsFile)
+		if !allowCustomExplicit {
+			pluginCfg.AllowCustom = runtimeconfig.BoolValue(resolved.Snapshot.Config.Plugins.AllowCustom, false)
+		}
+		promptsDir := ""
+		if cfgDir := strings.TrimSpace(resolved.Snapshot.Config.Coordinator.ConfigDir); cfgDir != "" {
+			promptsDir = filepath.Join(cfgDir, "prompts")
+		}
+		coordinator.SetDefaultPromptsDir(promptsDir)
+	} else if resolved.ServerConfig.IsRemote() && !allowCustomExplicit {
 		pluginCfg.AllowCustom = false
 	}
-	if len(resolved.ServerConfig.MCPAllowedOrigins) > 0 {
-		_ = os.Setenv("VRN_TRUSTED_MCP_ORIGINS", strings.Join(resolved.ServerConfig.MCPAllowedOrigins, ","))
-	}
+	acp.SetDefaultTrustedMCPOrigins(resolved.ServerConfig.MCPAllowedOrigins)
 	l, err := net.Listen(resolved.Network, resolved.BindAddr)
 	if err != nil {
 		return err
@@ -509,7 +514,7 @@ func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved
 	if resolved.Notify {
 		app.SetNotifier(desk.NewOSNotifier())
 	}
-	if trimmedUI := strings.TrimSpace(opts.UIDir); trimmedUI != "" {
+	if trimmedUI := strings.TrimSpace(resolved.UIDir); trimmedUI != "" {
 		app.SetUIDir(trimmedUI)
 	}
 	if opts.Project || (resolved.ServerConfig.IsRemote() && strings.TrimSpace(opts.Repo) != "") {
