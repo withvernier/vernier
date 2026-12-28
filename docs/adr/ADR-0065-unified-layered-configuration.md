@@ -1,6 +1,6 @@
 ---
-status: proposed
-affects_c4: [security, desk, desk-orchestration, desk-shared, agent, coordinator, knowledge, rag, gitcheck, eval, spec-catalog, plugins-host]
+status: accepted
+affects_c4: [security, processenv, desk, desk-orchestration, desk-shared, agent, coordinator, knowledge, rag, gitcheck, eval, spec-catalog, plugins-host]
 capabilities: [spec-governance, worktree-git, context-sources, coordinator-waves, desk-workbench]
 ---
 
@@ -129,4 +129,4 @@ capabilities: [spec-governance, worktree-git, context-sources, coordinator-waves
 - Валидация спецификаций и ADR: `vrn agent spec validate`
 - Тесты AST-стража гигиены окружения: `go test -race ./internal/openspec/...`
 - Проверка C4-границ и эрозии: `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion -base main`
-- По волнам R2–R6: модульные и интеграционные тесты `internal/runtimeconfig`, `internal/processenv`, `cmd/vrn-desk`, `internal/coordinator`, `internal/desk/pgops`, `internal/desk/knowledge`, `internal/rag`, `internal/eval`, `internal/gitcheck/merge`, `internal/desk/plugindesk`, `cmd/vrn` и `internal/agentcli/doctor`.
+- По волнам R2–R6: модульные и интеграционные тесты `internal/runtimeconfig`, `internal/processenv`, `cmd/vrn-desk`, `internal/coordinator`, `internal/desk/pgops`, `internal/desk/knowledge`, `internal/rag`, `internal/eval`, `internal/gitcheck/merge`, `internal/desk/plugindesk`, `cmd/vrn` и `internal/agentcli/ops`.

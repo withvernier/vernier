@@ -84,7 +84,7 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 
 ### Контур 3: Детерминированный MWIS + `DeskCoordinatorSupervisor`
 
-- Сохраняется как единственный контур запуска и контроля воркеров (`internal/schedule` + `internal/desk/coordinator.go` + `internal/desk/orchestration/coordination/coordinator_supervisor.go`).
+- Сохраняется как единственный контур запуска и контроля воркеров (`internal/schedule` + `internal/desk/transaction.go` + `internal/desk/orchestration/coordination/coordinator_supervisor.go`).
 - Принятие оператором карточки `dispatch_batch` или `recovery_action` транслируется в существующие детерминированные операции (`approveDispatches`, `retryDispatch`, `skipDispatches`, `ResetBreaker`), которые заново проверяют MWIS-совместимость путей, `max_parallel`, `wave_budget`, уникальный индекс `coordinator_dispatch_active_uniq`, отсутствие `taint` и состояние `FailFastBreaker`.
 - В режиме `armed` автоматический запуск по-прежнему ограничен низкорисковыми детерминированными диспатчами Контура 3; карточки `plan_proposal`, `triage_intake`, `escalation_l3` и любые `high`-риски всегда требуют явного решения оператора.
 
