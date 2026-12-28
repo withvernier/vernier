@@ -89,9 +89,12 @@ func CleanupMergedWorktreesWithProtected(
 		if head, err := repo.WorktreeHead(ctx, pin.Path, sourceBranch); err != nil || head != pin.Head {
 			return "", "", fmt.Sprintf("ветка или каталог %s изменились перед очисткой", sourceBranch)
 		}
-		rmOut, rmErr := RunCleanupGit(ctx, repoPath, "worktree", "remove", "--", pin.Path)
-		if rmErr != nil && hasAllowedIgnored {
+		var rmOut string
+		var rmErr error
+		if hasAllowedIgnored {
 			rmOut, rmErr = RunCleanupGit(ctx, repoPath, "worktree", "remove", "--force", "--", pin.Path)
+		} else {
+			rmOut, rmErr = RunCleanupGit(ctx, repoPath, "worktree", "remove", "--", pin.Path)
 		}
 		if rmErr != nil {
 			return "", "", fmt.Sprintf("не удалось удалить worktree %s: %s", pin.Path, formatCleanupErr(rmOut, rmErr))
