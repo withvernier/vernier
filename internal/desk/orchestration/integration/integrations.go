@@ -137,6 +137,7 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 	if hasReadyIntegrationPlan(plans) {
 		annotateReadyPlans(ctx, repo, plans, data)
 	}
+	enforceAtomicTaskUnits(ctx, repo, plans, data)
 	return plans
 }
 

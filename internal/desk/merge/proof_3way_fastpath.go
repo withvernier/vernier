@@ -42,8 +42,11 @@ func (s Suite) commandsToEvaluateThreeWayFastPath(
 		return s.Commands, s.Scenarios, err
 	}
 	proofCommit, ok, err := resolveThreeWayProofParent(ctx, repo, commit, targetHead)
-	if err != nil || !ok {
+	if err != nil {
 		return s.Commands, s.Scenarios, err
+	}
+	if !ok {
+		return s.narrowCommandsByImpact(ctx, repo, commit, targetHead, policyBlob, false, nil, s.Commands, s.Scenarios, nil)
 	}
 	if blob, err := resolvePolicyBlob(ctx, repo, proofCommit); err != nil || blob != policyBlob {
 		return s.Commands, s.Scenarios, err
@@ -80,7 +83,7 @@ func (s Suite) commandsToEvaluateThreeWayFastPath(
 			scenarios = append(scenarios, scenario)
 		}
 	}
-	return commands, scenarios, nil
+	return s.narrowCommandsByImpact(ctx, repo, commit, targetHead, policyBlob, true, changedPaths, commands, scenarios, idx)
 }
 
 func (s Suite) tryReuseThreeWayCommand(

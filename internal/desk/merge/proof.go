@@ -485,7 +485,7 @@ func (s Suite) commandsToEvaluate(ctx context.Context, repo gitcheck.Repository,
 			scenarios = append(scenarios, scenario)
 		}
 	}
-	return commands, scenarios, nil
+	return s.narrowCommandsByImpact(ctx, repo, commit, targetHead, policyBlob, false, nil, commands, scenarios, nil)
 }
 
 func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, migrations migrationConfig, key integrationProofKey, cancelable bool) (gitcheck.IntegrationProof, error) {
