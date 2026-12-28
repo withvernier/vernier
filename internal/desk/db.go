@@ -79,7 +79,7 @@ type App struct {
 	pluginCfg        *plugindesk.PluginConfig
 }
 
-func (a *App) SetUIDir(dir string) { a.uiDir = strings.TrimSpace(dir) }
+func (a *App) SetUIDir(dir string)    { a.uiDir = strings.TrimSpace(dir) }
 func (a *App) SetNotifier(n Notifier) { a.notifier = n }
 
 // Options configures optional database and container runtime overrides when opening Desk.
@@ -571,19 +571,21 @@ func pluginsFor(a *App) (*plugindesk.Runtime, error) {
 		repoRoot = strings.TrimSpace(repo.Path)
 	}
 	creds := credentials(a)
+	chatFacade := newAppChatSurfaceFacade(a)
 	rt, err := plugindesk.OpenRuntimeWithConfig(plugindesk.RuntimeOptions{
-		AuthRoot:        a.authRoot,
-		RepoRoot:        repoRoot,
-		ProjectID:       projectIDForIdentity(a),
-		IsRemote:        creds.IsRemote(),
-		OperatorToken:   creds.OperatorToken(),
-		TelegramActions: newAppTelegramActions(a),
-		GitHubSink:      newAppGitHubSink(a),
-		ConfluenceSink:  newAppConfluenceSink(a),
+		AuthRoot:       a.authRoot,
+		RepoRoot:       repoRoot,
+		ProjectID:      projectIDForIdentity(a),
+		IsRemote:       creds.IsRemote(),
+		OperatorToken:  creds.OperatorToken(),
+		ChatFacade:     chatFacade,
+		GitHubSink:     newAppGitHubSink(a),
+		ConfluenceSink: newAppConfluenceSink(a),
 	}, a.pluginCfg)
 	if err != nil {
 		return nil, err
 	}
+	rt.SetChatFacade(chatFacade)
 	a.plugins = rt
 	return rt, nil
 }
