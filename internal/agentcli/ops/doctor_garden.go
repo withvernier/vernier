@@ -23,6 +23,11 @@ import (
 )
 
 func analyzeBrownfield(ctx context.Context, repoRoot string, inGit bool) object {
+	catalog, loadErr := openspec.Load(repoRoot)
+	return analyzeBrownfieldWithCatalog(ctx, repoRoot, inGit, catalog, loadErr)
+}
+
+func analyzeBrownfieldWithCatalog(ctx context.Context, repoRoot string, inGit bool, catalog openspec.Catalog, loadErr error) object {
 	hasOpenSpecDir := isDir(filepath.Join(repoRoot, "openspec"))
 	hasConfigYAML := isRegularFile(filepath.Join(repoRoot, "openspec/config.yaml"))
 	hasArchYAML := isRegularFile(filepath.Join(repoRoot, "openspec/architecture.yaml"))
@@ -32,7 +37,6 @@ func analyzeBrownfield(ctx context.Context, repoRoot string, inGit bool) object 
 	specCount := countSpecs(filepath.Join(repoRoot, "openspec/specs"))
 	adrCount := countADRs(filepath.Join(repoRoot, "docs/adr"))
 
-	catalog, loadErr := openspec.Load(repoRoot)
 	openspecValid := loadErr == nil
 	if openspecValid {
 		specCount = len(catalog.Specs)
