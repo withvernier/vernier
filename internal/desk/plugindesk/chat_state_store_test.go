@@ -1,6 +1,7 @@
 package plugindesk
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -12,6 +13,11 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/desktest"
+)
+
+const (
+	testTelegramPluginID       = "vrn-plugin-telegram"
+	testLegacyDeveloperModeKey = "__vrn_meta:developer_mode"
 )
 
 func openChatStateTestPool(t *testing.T) *pgxpool.Pool {
@@ -45,7 +51,7 @@ func TestChatBridgeStateStoreValidation(t *testing.T) {
 			t.Fatalf("expected plugin_id %q to be rejected", badPlugin)
 		}
 	}
-	for _, goodPlugin := range []string{DefaultTelegramPluginID, "vrn-plugin-slack", "chat.v2_bridge", "tg-1"} {
+	for _, goodPlugin := range []string{testTelegramPluginID, "vrn-plugin-slack", "chat.v2_bridge", "tg-1"} {
 		if !isValidChatBridgePluginID(goodPlugin) {
 			t.Fatalf("expected plugin_id %q to be valid", goodPlugin)
 		}
@@ -196,7 +202,7 @@ func testChatBridgeStateStoreRoundTripAndIsolation(t *testing.T, pool *pgxpool.P
 	}
 
 	// Multi-plugin isolation within the same project_id.
-	tgStore, err := NewPGChatBridgeStateStore(pool, "proj-rt", DefaultTelegramPluginID)
+	tgStore, err := NewPGChatBridgeStateStore(pool, "proj-rt", testTelegramPluginID)
 	if err != nil {
 		t.Fatalf("NewPGChatBridgeStateStore (telegram): %v", err)
 	}
@@ -225,7 +231,7 @@ func testChatBridgeStateStoreRoundTripAndIsolation(t *testing.T, pool *pgxpool.P
 func testChatBridgeStateStoreCursorSemantics(t *testing.T, pool *pgxpool.Pool) {
 	ctx := t.Context()
 
-	numStore, err := NewPGChatBridgeStateStore(pool, "proj-cur", DefaultTelegramPluginID)
+	numStore, err := NewPGChatBridgeStateStore(pool, "proj-cur", testTelegramPluginID)
 	if err != nil {
 		t.Fatalf("NewPGChatBridgeStateStore (numeric): %v", err)
 	}
@@ -463,37 +469,48 @@ func testChatBridgeStateStorePruningAndDelete(t *testing.T, pool *pgxpool.Pool) 
 
 func testChatBridgeStateStoreBackfillFromTelegram(t *testing.T, pool *pgxpool.Pool) {
 	ctx := t.Context()
+	q := dbgen.New(pool)
 
-	tgStore1, err := NewPGTelegramStateStore(pool, "proj-bf", DefaultTelegramPluginID)
-	if err != nil {
-		t.Fatalf("NewPGTelegramStateStore(1): %v", err)
-	}
-	if _, err := tgStore1.Save(ctx, TelegramBridgeState{
-		PollOffset: 4201,
-		CorrMap: map[string]TelegramCorrelationEntry{
-			"1001": {
-				TaskKey:              "VRN-1307",
-				QuestionID:           "q-9",
-				ReviewID:             "77",
-				Rev:                  3,
-				AwaitingReturnReason: true,
-				RecordedAtUnix:       1700000100,
-			},
+	corr1, err := json.Marshal(map[string]ChatCorrelationEntry{
+		"1001": {
+			TaskKey:              "VRN-1307",
+			QuestionID:           "q-9",
+			ReviewID:             "77",
+			Rev:                  3,
+			AwaitingReturnReason: true,
+			RecordedAtUnix:       1700000100,
 		},
-		SeenDecisions: map[string]int64{"77:3": 1700000200},
-		DeveloperMode: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal corr1: %v", err)
+	}
+	seen1, err := json.Marshal(map[string]int64{
+		"77:3":                     1700000200,
+		testLegacyDeveloperModeKey: 1,
+	})
+	if err != nil {
+		t.Fatalf("marshal seen1: %v", err)
+	}
+	if _, err := q.TelegramStateUpsert(ctx, dbgen.TelegramStateUpsertParams{
+		ProjectID:     "proj-bf",
+		PluginID:      testTelegramPluginID,
+		PollOffset:    4201,
+		CorrMap:       corr1,
+		SeenDecisions: seen1,
 	}); err != nil {
 		t.Fatalf("seed telegram state 1: %v", err)
 	}
 
-	tgStore2, err := NewPGTelegramStateStore(pool, "proj-bf-zero", DefaultTelegramPluginID)
+	seen2, err := json.Marshal(map[string]int64{"card:1": 1700000300})
 	if err != nil {
-		t.Fatalf("NewPGTelegramStateStore(2): %v", err)
+		t.Fatalf("marshal seen2: %v", err)
 	}
-	if _, err := tgStore2.Save(ctx, TelegramBridgeState{
+	if _, err := q.TelegramStateUpsert(ctx, dbgen.TelegramStateUpsertParams{
+		ProjectID:     "proj-bf-zero",
+		PluginID:      testTelegramPluginID,
 		PollOffset:    0,
-		SeenDecisions: map[string]int64{"card:1": 1700000300},
-		DeveloperMode: false,
+		CorrMap:       json.RawMessage(`{}`),
+		SeenDecisions: seen2,
 	}); err != nil {
 		t.Fatalf("seed telegram state 2: %v", err)
 	}
@@ -506,7 +523,7 @@ func testChatBridgeStateStoreBackfillFromTelegram(t *testing.T, pool *pgxpool.Po
 		t.Fatalf("execute migration 071 backfill: %v", err)
 	}
 
-	chatStore1, err := NewPGChatBridgeStateStore(pool, "proj-bf", DefaultTelegramPluginID)
+	chatStore1, err := NewPGChatBridgeStateStore(pool, "proj-bf", testTelegramPluginID)
 	if err != nil {
 		t.Fatalf("NewPGChatBridgeStateStore(1): %v", err)
 	}
@@ -523,14 +540,14 @@ func testChatBridgeStateStoreBackfillFromTelegram(t *testing.T, pool *pgxpool.Po
 	if got1.SeenDecisions["77:3"] != 1700000200 {
 		t.Fatalf("unexpected backfilled SeenDecisions: %+v", got1.SeenDecisions)
 	}
-	if _, leaked := got1.SeenDecisions[telegramStateDeveloperModeKey]; leaked {
+	if _, leaked := got1.SeenDecisions[testLegacyDeveloperModeKey]; leaked {
 		t.Fatalf("developer mode sentinel leaked into SeenDecisions: %+v", got1.SeenDecisions)
 	}
 	if !got1.DeveloperMode() {
 		t.Fatalf("expected DeveloperMode=true in backfilled Metadata, got %+v", got1.Metadata)
 	}
 
-	chatStore2, err := NewPGChatBridgeStateStore(pool, "proj-bf-zero", DefaultTelegramPluginID)
+	chatStore2, err := NewPGChatBridgeStateStore(pool, "proj-bf-zero", testTelegramPluginID)
 	if err != nil {
 		t.Fatalf("NewPGChatBridgeStateStore(2): %v", err)
 	}
